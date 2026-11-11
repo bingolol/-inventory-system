@@ -13,6 +13,7 @@ tests/integration/conftest.py 会在收集期把 `database.SessionLocal` 全局�
 """
 import pytest
 from test_support.http_client import IsolatedTestClient
+from test_support.auth import test_auth_headers
 
 # 工作区与建库不在这里的导入期做：e2e 的库自举放进夹具（_bootstrap_workspace），
 # 由 pytest 在收集完成后、用例执行前装配。导入期建库会与同进程其它层的类级整表重建
@@ -54,6 +55,6 @@ def account_id():
 @pytest.fixture(scope="module")
 def client(account_id):
     """全 module 共享的 TestClient（user 身份）"""
-    with IsolatedTestClient(app) as c:
+    with IsolatedTestClient(app, token_provider=lambda: test_auth_headers(account_id=account_id)) as c:
         c.headers.update({"X-Operator": "user", "X-Account-ID": str(account_id)})
         yield c

@@ -242,11 +242,12 @@ ping()  # 返回 "ok" 说明后端正常
 
 | Header | 说明 |
 |--------|------|
-| `X-Account-ID` | 账本 ID（区分多套账，缺失返回 401） |
+| `Authorization: Bearer <token>` | 登录令牌；模板用 `INVENTORY_API_USERNAME` / `INVENTORY_API_PASSWORD` 自动换取，缺失时接口返回 401 |
+| `X-Account-ID` | 账本 ID（区分多套账，缺失返回 401；认证启用后必须与账号绑定的账本一致） |
 | `X-Operator: ai` | AI 请求标识（写入操作日志） |
 | `Content-Type: application/json` | 写操作必需 |
 
-模板脚本已封装好这些头；只有绕过模板直接调 HTTP 时才需要自己拼。
+模板脚本已封装好这些头；只有绕过模板直接调 HTTP 时才需要自己拼。服务账号建议由管理员单独建一个只用于 AI 的账号，便于审计追责。
 
 ### 默认账本
 

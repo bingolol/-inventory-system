@@ -1,10 +1,17 @@
 """--check 要把「表结构未迁移」和「数据库未初始化」说清楚。"""
+import importlib.util
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 from sqlalchemy.exc import OperationalError
 
-import scripts.seed_knowledge_rules as seed
+# backend/scripts 是正式包、仓库根 scripts 是运维脚本目录，同名包会互相遮蔽；
+# 这里按文件路径加载，确保测的是根 scripts 里那份（正常用法仍是 python scripts/... 直接执行）。
+_SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'seed_knowledge_rules.py'
+_spec = importlib.util.spec_from_file_location('seed_knowledge_rules', _SCRIPT)
+seed = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(seed)
 
 
 class _FakeSession:

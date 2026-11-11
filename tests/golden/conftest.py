@@ -18,11 +18,12 @@ if _GOLDEN not in sys.path:
 
 import pytest
 from test_support.http_client import IsolatedTestClient
+from test_support.auth import test_auth_headers
 from main import app
 
 # ═══ 共享 client fixture ═══
 @pytest.fixture
 def client():
-    with IsolatedTestClient(app) as c:
+    with IsolatedTestClient(app, token_provider=test_auth_headers) as c:
         c.headers.update({"X-Operator": "user"})
         yield c

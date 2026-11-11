@@ -128,7 +128,7 @@ class TestErrorChannelMigrationT5:
 
     def test_generic_500_action_contacts_admin(self, monkeypatch):
         """通用异常处理器的 action 必须与注册表一致（contact_admin，曾漂移为 none）"""
-        from fastapi.testclient import TestClient
+        from test_support.http_client import IsolatedTestClient
         from main import app
         import routers.income_tax as income_tax_mod
 
@@ -136,7 +136,7 @@ class TestErrorChannelMigrationT5:
             raise RuntimeError("测试注入故障")
 
         monkeypatch.setattr(income_tax_mod, "generate_income_statement", boom)
-        with TestClient(app, raise_server_exceptions=False) as c:
+        with IsolatedTestClient(app, raise_server_exceptions=False) as c:
             r = c.get("/api/income-tax-report?year=2026",
                       headers={"X-Account-ID": "1", "X-Operator": "user"})
         assert r.status_code == 500

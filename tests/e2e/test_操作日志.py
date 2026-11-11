@@ -15,6 +15,9 @@
 import time
 import pytest
 from test_support.http_client import IsolatedTestClient as TestClient
+# 认证启用后操作日志的 operator 取登录账号名；X-Operator 只是通道声明，
+# 不再覆盖真实身份（见 account_dep.get_operator）。
+from test_support.auth import TEST_ADMIN_USERNAME
 
 # 工作区与库由 tests/conftest.py 与 tests/e2e/conftest.py 在收集期建好；
 # 本文件不在导入期写库：导入期的建账与账本 ID 快照会与类级 drop_all/create_all
@@ -174,7 +177,7 @@ class TestUserHeaderWritesUser:
         product_id = _get_entity_id(resp.json())
 
         # 验证最新操作日志的 operator 字段
-        log = _query_last_log_for(client, "product", product_id, "user",
+        log = _query_last_log_for(client, "product", product_id, TEST_ADMIN_USERNAME,
                                    detail_substring="创建商品")
         assert log.operation == "create"
 
@@ -189,7 +192,7 @@ class TestUserHeaderWritesUser:
         assert resp.status_code in (200, 201), f"创建客户失败: {resp.text}"
         customer_id = _get_entity_id(resp.json())
 
-        _query_last_log_for(client, "customer", customer_id, "user",
+        _query_last_log_for(client, "customer", customer_id, TEST_ADMIN_USERNAME,
                             detail_substring="创建客户")
 
 
@@ -283,7 +286,7 @@ class TestExplicitUserHeader:
         assert resp.status_code in (200, 201)
         product_id = _get_entity_id(resp.json())
 
-        _query_last_log_for(client, "product", product_id, "user",
+        _query_last_log_for(client, "product", product_id, TEST_ADMIN_USERNAME,
                             detail_substring="创建商品")
 
 
@@ -415,7 +418,7 @@ class TestGetOperatorDependency:
         product_id = _get_entity_id(r.json())
 
         # 验证日志：operator 应该是 user
-        log = _query_last_log_for(client, "product", product_id, "user",
+        log = _query_last_log_for(client, "product", product_id, TEST_ADMIN_USERNAME,
                                    detail_substring="创建商品")
 
 
@@ -633,7 +636,7 @@ class TestE2EAISaleLifecycle:
 
         # 验证 operator 全部是 user
         for log in cancel_logs:
-            assert log.operator == "user", \
+            assert log.operator == TEST_ADMIN_USERNAME, \
                 f"所有 User 操作日志应 operator=user，但 id={log.id} 是 {log.operator!r}"
 
         # 验证 created_at 是本地时间
@@ -683,7 +686,7 @@ class TestWriteWithoutIdentityIsRefused:
 
         用不存在的 record_id：依赖先于端点体执行，所以拒的原因是身份，不是找不到记录。
         """
-        with TestClient(app) as c:
+        with TestClient(app, token_provider=False) as c:
             c.headers.update({"X-Account-ID": str(ACCOUNT_ID)})
             resp = c.post(f"/api/accounts/{ACCOUNT_ID}/taxpayer-identities/999999/confirm")
         assert resp.status_code == 403, f"网关豁免路径同样要拒缺身份写入：{resp.status_code} {resp.text}"

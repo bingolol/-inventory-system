@@ -21,16 +21,21 @@ import json, sys
 from fastapi.testclient import TestClient
 from main import app
 import database
+from tests.factories import ensure_default_account
+from test_support.auth import ensure_test_admin, test_auth_headers
 database.set_maintenance_mode(True)
 database.Base.metadata.create_all(database.get_engine())
-database.set_maintenance_mode(False)
+try:
+    db = database.SessionLocal()
+    ensure_default_account(db, account_id=1, name='sample-a', code='sample-a')
+    ensure_default_account(db, account_id=2, name='sample-b', code='sample-b')
+    ensure_test_admin(db, account_id=1)
+    db.close()
+finally:
+    database.set_maintenance_mode(False)
 client = TestClient(app)
 identity = client.get('/api/health').json()['identity']
-headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user'}
-for code in ('sample-a', 'sample-b'):
-    response = client.post('/api/accounts', json={'name': code, 'code': code, 'type': 'company',
-                            'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city'}, headers=headers)
-    assert response.status_code == 200, response.text
+headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user', **test_auth_headers()}
 from mcp_server import account_context, tools
 """
 

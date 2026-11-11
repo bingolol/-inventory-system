@@ -23,6 +23,7 @@ from commands.orders import CreateInvoice
 from errors import BusinessError, ErrorCode
 from factories import api_create_product, api_create_supplier
 from helpers import get_account_id, make_headers
+from test_support.auth import TEST_ADMIN_USERNAME
 from models import Inventory, Invoice, OperationLog, PurchaseInvoiceDiscrepancy, PurchaseOrder
 from models_finance import AccountMove
 from models_todos import TodoDecision
@@ -294,7 +295,7 @@ class TestResolveViaTodoDecision:
         resolved = db.query(PurchaseInvoiceDiscrepancy).filter(
             PurchaseInvoiceDiscrepancy.id == row.id).one()
         assert resolved.status == "resolved"
-        assert resolved.resolved_by == "user"
+        assert resolved.resolved_by == TEST_ADMIN_USERNAME
         assert resolved.resolved_at is not None
 
         decision = db.query(TodoDecision).filter(

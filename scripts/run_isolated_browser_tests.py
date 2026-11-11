@@ -179,7 +179,14 @@ def main():
         ], ROOT / 'backend', environment, backend_log)
         processes.append(backend)
         wait_for_identity(backend, manifest['backend_url'], manifest, backend_log)
-        headers = {'X-Instance-ID': manifest['identity']['instance_id'], 'X-Operator': 'user'}
+        identity_headers = {'X-Instance-ID': manifest['identity']['instance_id'], 'X-Operator': 'user'}
+        # 先注册首个管理员（会建默认账本），认证启用后建账本才有合法身份；
+        # 再带着令牌建两个业务账本，浏览器用例按名字选账本。
+        registered = request_json(manifest['backend_url'] + '/api/auth/register', data={
+            'username': manifest['username'], 'password': manifest['password'],
+            'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city',
+        }, headers=identity_headers)
+        headers = {**identity_headers, 'Authorization': 'Bearer ' + registered['access_token']}
         for kind in ('company', 'personal'):
             account = request_json(manifest['backend_url'] + '/api/accounts', data={
                 'name': '隔离测试' + ('公司' if kind == 'company' else '个人'),
@@ -187,10 +194,6 @@ def main():
                 'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city',
             }, headers=headers)
             manifest['account_id' if kind == 'company' else 'personal_account_id'] = account['id']
-        request_json(manifest['backend_url'] + '/api/auth/register', data={
-            'username': manifest['username'], 'password': manifest['password'],
-            'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city',
-        }, headers=headers)
         manifest_file.write_text(json.dumps(manifest), encoding='utf-8')
         agent = subprocess.run([sys.executable, '-c', '''
 import json, os

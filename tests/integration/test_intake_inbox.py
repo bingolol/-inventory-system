@@ -7,6 +7,7 @@ import os
 import uuid
 
 import pytest
+from test_support.auth import TEST_ADMIN_USERNAME
 
 from database import SessionLocal
 from models import (
@@ -399,7 +400,7 @@ class TestIntakeNoteCorrection:
             assert "关联前旧提示" in log.detail
             assert "已关联设备发票，旧提示作废" in log.detail
             assert "关联后旧提示容易误导" in log.detail
-            assert log.operator == "user"
+            assert log.operator == TEST_ADMIN_USERNAME
             assert log.created_at is not None
             after = _accounting_snapshot(db)
         finally:

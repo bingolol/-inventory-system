@@ -44,6 +44,7 @@ atexit.register(_cleanup_temp_db)
 # ═══ fixtures ═══
 import pytest
 from test_support.http_client import IsolatedTestClient
+from test_support.auth import test_auth_headers
 from main import app
 from factories import ensure_default_account
 
@@ -93,6 +94,6 @@ def db():
 
 @pytest.fixture(scope="module")
 def client():
-    with IsolatedTestClient(app) as c:
+    with IsolatedTestClient(app, token_provider=test_auth_headers) as c:
         c.headers.update({"X-Operator": "user"})
         yield c
