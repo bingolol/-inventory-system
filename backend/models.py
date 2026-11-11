@@ -707,7 +707,15 @@ class Expense(Base):
     image_url = Column(String(500), default="", comment="附件图片URL")
     is_reversed = Column(Boolean, default=False, comment="是否已被冲红")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
+    request_id = Column(String(100), nullable=True,
+                        comment="前端生成的幂等键；同账本唯一，空值不参与唯一索引")
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
+
+    __table_args__ = (
+        Index("uq_expenses_account_request_id", "account_id", "request_id",
+              unique=True,
+              sqlite_where=text("request_id IS NOT NULL AND request_id <> ''")),
+    )
 
     payment = relationship("Payment", backref=EntityType.EXPENSE.value, foreign_keys=[payment_id])
 

@@ -23,6 +23,9 @@ class ExpenseCreate(ExpenseBase):
     advancer_name: Optional[str] = Field(None, max_length=100)
     advance_date: Optional[date] = None
     currency: Optional[str] = Field(None, description="币种；仅支持 CNY")
+    request_id: Optional[str] = Field(
+        None, max_length=100,
+        description="前端生成的幂等键；同账本唯一，重复提交返回首次结果")
 
     @field_validator("currency")
     @classmethod

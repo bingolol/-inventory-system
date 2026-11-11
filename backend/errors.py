@@ -187,6 +187,7 @@ class ErrorCode(str, Enum):
     EXPENSE_NOT_FOUND = "EXPENSE_NOT_FOUND"
     EXPENSE_CATEGORY_INVALID = "EXPENSE_CATEGORY_INVALID"
     EXPENSE_FUNCTIONAL_CATEGORY_INVALID = "EXPENSE_FUNCTIONAL_CATEGORY_INVALID"
+    EXPENSE_DUPLICATE_SUSPECTED = "EXPENSE_DUPLICATE_SUSPECTED"
 
     # 固定资产 (8.5xxx)
     FIXED_ASSET_NOT_FOUND = "FIXED_ASSET_NOT_FOUND"
@@ -681,6 +682,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "费用不存在: ID={expense_id}",
         "STOP_RETRYING. 费用记录不存在，请检查ID是否正确。"
+    ),
+    ErrorCode.EXPENSE_DUPLICATE_SUSPECTED: (
+        409, ActionType.USER_CONFIRM,
+        "检测到 {window_seconds} 秒内已有一条内容完全相同的费用（ID={expense_id}，{category} {amount}），疑似重复提交",
+        "STOP_RETRYING. 请向用户确认是否确需再记一笔；如果是重试，请复用原 request_id 或稍后再试。"
     ),
     ErrorCode.EXPENSE_CATEGORY_INVALID: (
         422, ActionType.USER_SELECT,
