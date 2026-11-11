@@ -22,7 +22,7 @@
             <el-option v-for="y in years" :key="y" :label="String(y)" :value="y" />
           </el-select>
           <el-select v-model="quarter" size="small" style="width:90px" @change="query">
-            <el-option v-for="q in [1,2,3,4]" :key="q" :label="'第'+q+'季度'" :value="q" />
+            <el-option v-for="q in quartersOf(year)" :key="q" :label="'第'+q+'季度'" :value="q" />
           </el-select>
         </div>
       </div>
@@ -458,7 +458,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, watch, onMounted } from 'vue'
 import accountingGuideApi from '../api/accountingGuide'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
@@ -467,8 +467,8 @@ import { currentYear, currentQuarter } from '../utils/date'
 
 const year = ref(currentYear())
 const quarter = ref(currentQuarter())
-// D-06：年份下限取账本身份基线，避免下拉直接给出必然 409 的属期
-const { years, loadYears } = useReportYears(0)
+// D-06/SS-D06：年份与季度共用账本身份基线，换年时同步收紧季度可选范围
+const { years, loadYears, quartersOf, clampQuarter } = useReportYears(0)
 const data = ref(null)
 const loading = ref(false)
 const activeModule = ref('module-1')
@@ -488,6 +488,8 @@ const modules = [
 const fmt = (v) => formatMoney(v)
 
 const query = async () => {
+  // 属期起点早于基线的季度后端会 409；查询前按年收紧，不把越界值发出去
+  quarter.value = clampQuarter(year.value, quarter.value)
   loading.value = true
   try {
     data.value = await accountingGuideApi.getAccountingGuide(year.value, quarter.value)
@@ -498,6 +500,10 @@ const query = async () => {
     loading.value = false
   }
 }
+
+watch(year, value => {
+  quarter.value = clampQuarter(value, quarter.value)
+})
 
 const scrollToModule = (id) => {
   activeModule.value = id
@@ -515,8 +521,9 @@ const onScroll = () => {
   }
 }
 
-onMounted(() => {
-  loadYears()
+onMounted(async () => {
+  await loadYears()
+  quarter.value = clampQuarter(year.value, quarter.value)
   query()
   document.querySelector('.ag-main')?.addEventListener('scroll', onScroll)
 })

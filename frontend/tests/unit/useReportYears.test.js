@@ -45,8 +45,42 @@ describe('useReportYears（D-06）', () => {
 
   it('基线接口失败：退回当年，不提供必失败选项', async () => {
     accountsApi.getTaxpayerIdentities.mockRejectedValue(new Error('boom'))
-    const { years, loadYears } = useReportYears(0)
+    const { years, loadYears, monthsOf, quartersOf } = useReportYears(0)
     await loadYears()
     expect(years.value).toEqual([currentYear()])
+    expect(monthsOf(currentYear())).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    expect(quartersOf(currentYear())).toEqual([1, 2, 3, 4])
+  })
+
+  it('SS-D06：基线当年的月份从基线月起，季度取包含基线月的季度', async () => {
+    const baselineYear = currentYear() - 1
+    accountsApi.getTaxpayerIdentities.mockResolvedValue([
+      { id: 1, effective_date: `${baselineYear}-12-01`, superseded_by_id: null },
+    ])
+    const { loadYears, monthsOf, quartersOf, clampMonth, clampQuarter } = useReportYears(0)
+    await loadYears()
+
+    // 2025-11 早于基线 2025-12-01，不得出现在可选月份里
+    expect(monthsOf(baselineYear)).toEqual([12])
+    expect(quartersOf(baselineYear)).toEqual([4])
+    expect(clampMonth(baselineYear, 11)).toBe(12)
+    expect(clampQuarter(baselineYear, 1)).toBe(4)
+
+    // 基线之后的年份不受影响
+    expect(monthsOf(currentYear())).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+    expect(quartersOf(currentYear())).toEqual([1, 2, 3, 4])
+  })
+
+  it('SS-D06：基线在当年 3 月时，当年 1-2 月与第一季度前段不提供', async () => {
+    accountsApi.getTaxpayerIdentities.mockResolvedValue([
+      { id: 1, effective_date: `${currentYear()}-03-15`, superseded_by_id: null },
+    ])
+    const { loadYears, monthsOf, quartersOf, clampMonth, clampQuarter } = useReportYears(0)
+    await loadYears()
+
+    expect(monthsOf(currentYear())[0]).toBe(3)
+    expect(quartersOf(currentYear())).toEqual([1, 2, 3, 4])
+    expect(clampMonth(currentYear(), 1)).toBe(3)
+    expect(clampQuarter(currentYear(), 1)).toBe(1)
   })
 })
