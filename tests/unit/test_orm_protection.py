@@ -11,7 +11,7 @@ from errors import BusinessError
 class TestBeforeUpdateStockMove:
     def test_cannot_update_stock_move(self, db):
         db.add(models.Account(id=1, name="test", type="company", code="t1", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city'))
-        db.add(models.Product(id=1, account_id=1, name="p1", purchase_price_l3=Decimal("10"), track_inventory_l3=True))
+        db.add(models.Product(id=1, account_id=1, name="p1", sku="P-1", purchase_price_l3=Decimal("10"), track_inventory_l3=True))
         db.flush()
 
         move = models.StockMove(

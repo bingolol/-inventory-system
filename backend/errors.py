@@ -159,6 +159,8 @@ class ErrorCode(str, Enum):
     # 商品 (5xxx)
     PRODUCT_NOT_FOUND = "PRODUCT_NOT_FOUND"
     PRODUCT_HAS_TRANSACTIONS = "PRODUCT_HAS_TRANSACTIONS"
+    # 商品编码在账本内必须唯一（同一账本内 SKU 已被其他商品占用）
+    PRODUCT_SKU_DUPLICATE = "PRODUCT_SKU_DUPLICATE"
 
     # 账本 (5.5xxx)
     ACCOUNT_HAS_BUSINESS_DATA = "ACCOUNT_HAS_BUSINESS_DATA"
@@ -611,6 +613,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.USER_CONFIRM,
         "该商品存在 {purchase_count} 条采购记录和 {sale_count} 条销售记录，无法删除",
         "STOP_RETRYING. 商品有业务记录，无法删除。请向用户说明情况，询问是否停用而非删除。"
+    ),
+    ErrorCode.PRODUCT_SKU_DUPLICATE: (
+        409, ActionType.USER_INPUT,
+        "商品编码「{sku}」在当前账本已被商品「{name}」(ID={product_id}) 使用，请换一个编码",
+        "STOP_RETRYING. 商品编码在账本内必须唯一；改用未被占用的编码，或更新已有商品。"
     ),
 
     # 账本

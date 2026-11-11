@@ -209,7 +209,9 @@ class Product(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     name = Column(String(100), nullable=False, comment="商品名称")
-    sku = Column(String(50), index=True, comment="商品编码")
+    # SKU 在账本内必填且唯一（#唯一性约束）：NULL 不参与 SQLite 唯一索引，
+    # 所以必须 nullable=False；应用层写入前归一化（NFKC/去空白/大写）。
+    sku = Column(String(50), nullable=False, index=True, comment="商品编码")
     category = Column(String(50), default="", comment="分类")
     # 计量单位是主数据真相源：与 MCP 建品路径同一个值，不许库里再留一份默认（#242/#250）
     unit = Column(String(20), comment="单位")
@@ -225,6 +227,10 @@ class Product(Base):
                              primaryjoin="and_(Product.id==Inventory.product_id, Product.account_id==Inventory.account_id)")
     purchase_items = relationship("PurchaseItem", back_populates="product")
     sale_items = relationship("SaleItem", back_populates="product")
+
+    __table_args__ = (
+        UniqueConstraint('account_id', 'sku', name='uix_account_product_sku'),
+    )
 
 
 class Supplier(Base):

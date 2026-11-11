@@ -53,6 +53,7 @@ def create_product(data: schemas.ProductCreate, account_id: int = Depends(get_ac
         ), db)
     db.refresh(product)
     inv = product.inventory
+    warning = getattr(product, "duplicate_name_warning", None)
     
     # 返回 OperationResult 格式
     result = OperationResult(
@@ -66,6 +67,7 @@ def create_product(data: schemas.ProductCreate, account_id: int = Depends(get_ac
             "unit": product.unit, "purchase_price": float(product.purchase_price_l3), "sale_price": float(product.sale_price_l3),
             "min_stock": product.min_stock_l3, "track_inventory": product.track_inventory_l3,
             "description": product.description,
+            "warnings": [warning] if warning else [],
             "created_at": product.created_at.isoformat() if product.created_at else None,
             "updated_at": product.updated_at.isoformat() if product.updated_at else None,
             "current_stock": inv.quantity_l4 if inv else 0
@@ -119,6 +121,7 @@ def update_product(product_id: int, data: schemas.ProductUpdate, account_id: int
         raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
     db.refresh(p)
     inv = p.inventory
+    warning = getattr(p, "duplicate_name_warning", None)
     
     result = OperationResult(
         operation=OperationType.UPDATE,
@@ -126,7 +129,8 @@ def update_product(product_id: int, data: schemas.ProductUpdate, account_id: int
         entity_id=p.id,
         summary=f"商品 {p.name} 更新成功",
         ai_hint="商品已更新。",
-        data={"id": p.id, "name": p.name, "purchase_price": float(p.purchase_price_l3), "sale_price": float(p.sale_price_l3)},
+        data={"id": p.id, "name": p.name, "purchase_price": float(p.purchase_price_l3), "sale_price": float(p.sale_price_l3),
+              "warnings": [warning] if warning else []},
     changes={}, success=True)
     return result.to_dict()
 
