@@ -58,6 +58,7 @@ def load_registry() -> dict[str, ConstraintSpec]:
     # 这里把包路径指向当前模块，保证注册表只有一份。
     sys.modules["migrations.unique_constraints_common"] = sys.modules[__name__]
     from migrations import (  # noqa: F401
+        uq_document_sequences,
         uq_invoices_code_no,
         uq_partner_tax_id,
         uq_products_sku,

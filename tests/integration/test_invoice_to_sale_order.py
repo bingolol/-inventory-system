@@ -24,7 +24,7 @@ def _next_inv_no():
     """生成唯一发票号（进程内计数器 + uuid，避免共享 DB 冲突）"""
     global _INV_COUNTER
     _INV_COUNTER += 1
-    return f"INV-OUT-{uuid.uuid4().hex[:8]}-{_INV_COUNTER}"
+    return f"INV-OUT-{uuid.uuid4().hex[:8].upper()}-{_INV_COUNTER}"
 
 
 def _base_out_invoice_payload():

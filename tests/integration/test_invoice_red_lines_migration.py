@@ -62,7 +62,7 @@ def test_backfill_only_marks_legacy_red_invoices(db):
 
     account_id = 1
     old = Invoice(
-        account_id=account_id, invoice_no=f'OLD-RED-{uuid.uuid4().hex[:6]}',
+        account_id=account_id, invoice_no=f'OLD-RED-{uuid.uuid4().hex[:6].upper()}',
         direction='out', invoice_type='ordinary',
         amount_without_tax_l1=Decimal('-100.00'),
         tax_amount_l1=Decimal('-13.00'), amount_with_tax_l1=Decimal('-113.00'),
@@ -72,7 +72,7 @@ def test_backfill_only_marks_legacy_red_invoices(db):
     certification_status_l3='n_a',
     )
     new_draft = Invoice(
-        account_id=account_id, invoice_no=f'NEW-RED-{uuid.uuid4().hex[:6]}',
+        account_id=account_id, invoice_no=f'NEW-RED-{uuid.uuid4().hex[:6].upper()}',
         direction='out', invoice_type='ordinary',
         amount_without_tax_l1=Decimal('-100.00'),
         tax_amount_l1=Decimal('-13.00'), amount_with_tax_l1=Decimal('-113.00'),

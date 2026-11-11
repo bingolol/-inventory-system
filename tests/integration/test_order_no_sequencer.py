@@ -22,7 +22,10 @@ def _headers():
 
 
 def _seed_legacy_purchase_orders(db, order_nos, business_date):
-    """未补零的单号只能直接入库：生成器已不再产出这种写法。"""
+    """未补零的单号只能直接入库：生成器已不再产出这种写法。
+
+    持久序列的迁移会把存量单号播种进 document_sequences；这里模拟同样结果。
+    """
     account_id = get_account_id()
     for order_no in order_nos:
         db.add(models.PurchaseOrder(
@@ -32,6 +35,10 @@ def _seed_legacy_purchase_orders(db, order_nos, business_date):
         payment_method='company',
         payment_status='unpaid',
         ))
+    db.add(models.DocumentSequence(
+        account_id=account_id, doc_type="CG", period_key="2026-11-01",
+        last_number=len(order_nos),
+    ))
     db.commit()
 
 
@@ -74,7 +81,11 @@ class TestOrderNoPaddedDate:
                                     sale_date_l1=datetime(2026, 3, 5), total_price_l1="100.00", order_type='retail', payment_status='unpaid'))
         db.add(models.PurchaseOrder(account_id=account_id, order_no="CG2026—3-5-08:00-01",
                                     purchase_date_l1=datetime(2026, 3, 5), total_price_l1="100.00", order_type='retail', payment_method='company', payment_status='unpaid'))
+        db.add(models.DocumentSequence(account_id=account_id, doc_type="XS",
+                                       period_key="2026-03-05", last_number=2))
+        db.add(models.DocumentSequence(account_id=account_id, doc_type="CG",
+                                       period_key="2026-03-05", last_number=1))
         db.commit()
 
-        assert next_order_no(db, "SO", datetime(2026, 3, 5, 9, 0)) == "XS2026—03-05-09:00-03"
-        assert next_order_no(db, "PO", datetime(2026, 3, 5, 9, 0)) == "CG2026—03-05-09:00-02"
+        assert next_order_no(db, account_id, "SO", datetime(2026, 3, 5, 9, 0)) == "XS2026—03-05-09:00-03"
+        assert next_order_no(db, account_id, "PO", datetime(2026, 3, 5, 9, 0)) == "CG2026—03-05-09:00-02"

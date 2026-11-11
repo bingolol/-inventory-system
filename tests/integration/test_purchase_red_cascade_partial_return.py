@@ -30,7 +30,7 @@ def _quick_purchase_single_line(client, db, product_id, *,
                                 invoice_type="special"):
     net = (Decimal(unit_price) * quantity).quantize(Decimal("0.01"))
     tax = (net * Decimal(tax_rate)).quantize(Decimal("0.01"))
-    invoice_no = f"P87-BLUE-{uuid.uuid4().hex[:10]}"
+    invoice_no = f"P87-BLUE-{uuid.uuid4().hex[:10].upper()}"
     response = client.post('/api/invoices/quick', headers=_headers(), json={
 
         "certification_status": 'n_a',
@@ -59,7 +59,7 @@ def _partial_return(client, order_id, product_id, *, return_date, quantity):
 def _no_line_red_correction(client, db, original, *, net, tax, gross,
                             issue_date="2026-06-20"):
     """无行红字更正票：走 /api/invoices（quick 入口强制至少 1 行明细）。"""
-    invoice_no = f"P87-RED-{uuid.uuid4().hex[:10]}"
+    invoice_no = f"P87-RED-{uuid.uuid4().hex[:10].upper()}"
     response = client.post('/api/invoices', headers=_headers(), json={
         "certification_status": 'n_a',
         'invoice_no': invoice_no,

@@ -364,7 +364,7 @@ def test_mcp_payment_hint_uses_other_payables_for_private_advance(client, db):
 
     account_id = get_account_id()
     order = models.PurchaseOrder(
-        account_id=account_id, order_no="CG-TEST-PRIV-1",
+        account_id=account_id, order_no="CG2026—11-01-10:00-77",
         purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
         payment_method="private_advance",
     order_type='retail',

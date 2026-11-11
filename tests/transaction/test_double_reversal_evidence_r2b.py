@@ -1,9 +1,9 @@
-"""B-3（R2c 修复后钉子）：一次 items=[] 删除恰好写一条 purchase_order_reversal 流水
+"""B-3（R2c 修复后钉子）：一次 items=[] 作废恰好写一条 purchase_order_reversal 流水
 
-update_purchase_items 的整单删除形态（items=[]）走 canonical 取消/删除路径，
-冲销统一由 purchase_order.deleted 事件驱动；orchestrator 直连 reverse 只保留
-在部分明细更新（删部分行）的冲红-重建路线。一次删除在库存侧恰好一条反向
-流水、凭证侧恰好一张冲红凭证，池只被冲一次。
+update_purchase_items 的整单作废形态（items=[]）走 canonical 取消路径，
+冲销统一由 purchase_order.cancelled 事件驱动；orchestrator 直连 reverse 只保留
+在部分明细更新（删部分行）的冲红-重建路线。一次作废在库存侧恰好一条反向
+流水、凭证侧恰好一张冲红凭证，池只被冲一次。已发生业务的单据不做硬删除。
 """
 import json
 import os
@@ -38,7 +38,7 @@ def _pool(db, product_id):
 
 
 def test_items_empty_delete_writes_single_reversal_move(db):
-    """items=[] 删除已过账采购单：库存反向流水恰好一条，池只被冲一次"""
+    """items=[] 作废已过账采购单：单据保留为 cancelled，库存反向流水恰好一条，池只被冲一次"""
     product = make_product(db, 1, track_inventory=True, purchase_price=Decimal("10"))
     supplier = make_supplier(db, 1)
     purchase_a = _make_purchase(db, [
@@ -57,11 +57,13 @@ def test_items_empty_delete_writes_single_reversal_move(db):
         order_id=purchase_a.id, items=[],
     ), db)
     db.flush()
-    assert result is None, "items=[] 语义是删除整单"
-    assert db.query(PurchaseOrder).filter(
-        PurchaseOrder.id == purchase_a.id).first() is None
+    assert result is None, "items=[] 语义是整单作废"
+    kept = db.query(PurchaseOrder).filter(
+        PurchaseOrder.id == purchase_a.id).first()
+    assert kept is not None, "已发生业务的采购单禁止硬删除，应保留并作废"
+    assert kept.status == "cancelled"
 
-    # 一次删除恰好一条反向流水（冲销由 purchase_order.deleted 事件统一驱动）
+    # 一次作废恰好一条反向流水（冲销由 purchase_order.cancelled 事件统一驱动）
     reversals = db.query(StockMove).filter(
         StockMove.source_type == "purchase_order_reversal",
         StockMove.source_id == purchase_a.id,

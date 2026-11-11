@@ -61,6 +61,26 @@ class Account(Base):
     created_at = Column(DateTime, default=datetime.now)
 
 
+class DocumentSequence(Base):
+    """单据号持久序列：按账本+单据类型+周期原子取号，禁止 COUNT(*)+1。
+
+    订单周期键为营业日 YYYY-MM-DD；垫付/发票等年度单号为 YYYY。
+    last_number 只增不减；删除/作废单据不回退序号，避免号码复用。
+    """
+    __tablename__ = "document_sequences"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    doc_type = Column(String(20), nullable=False, comment="单据类型: CG/XS/PA/INV")
+    period_key = Column(String(20), nullable=False, comment="周期键: 订单 YYYY-MM-DD；年度单号 YYYY")
+    last_number = Column(Integer, nullable=False, default=0, comment="该周期已发放的最大序号")
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('account_id', 'doc_type', 'period_key', name='uix_document_sequence'),
+    )
+
+
 class TaxpayerTypeHistory(Base):
     __tablename__ = "taxpayer_type_history"
 

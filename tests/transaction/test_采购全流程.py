@@ -87,19 +87,22 @@ class Test取消采购单:
 
 
 class Test删除采购单:
-    """删除采购单 — 成功与错误路径"""
+    """删除采购单 — 已发生业务的单据禁止硬删除"""
 
     def test_delete_not_found(self, db):
         with pytest.raises(BusinessError, match="ORDER_NOT_FOUND|不存在"):
             dispatch(DeleteOrder(order_type="purchase", account_id=1, operator="test", order_id=99999), db)
 
-    def test_delete_success(self, db):
+    def test_delete_posted_order_is_blocked(self, db):
+        """创建即完成并入账，已有库存/凭证，硬删除必须被拒绝并引导改作废"""
         p = make_product(db, 1, track_inventory=False)
         s = make_supplier(db, 1)
         items = [{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
-        result = dispatch(DeleteOrder(order_type="purchase", account_id=1, operator="test", order_id=order.id), db)
-        assert result is True
+        with pytest.raises(BusinessError) as excinfo:
+            dispatch(DeleteOrder(order_type="purchase", account_id=1, operator="test", order_id=order.id), db)
+        assert excinfo.value.code == "ORDER_HAS_BUSINESS_RECORDS"
+        assert db.query(PurchaseOrder).filter(PurchaseOrder.id == order.id).first() is not None
 
 
 class Test更新采购单:
@@ -121,15 +124,17 @@ class Test更新采购单:
         with pytest.raises(BusinessError, match="ORDER_DUPLICATE_PRODUCT|重复"):
             dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="test", order_id=order.id, items=dupe_items), db)
 
-    def test_update_to_empty_deletes_order(self, db):
+    def test_update_to_empty_voids_order(self, db):
+        """items=[] 语义是整单作废：单据保留、状态 cancelled，不硬删除"""
         p = make_product(db, 1, track_inventory=False)
         s = make_supplier(db, 1)
         items = [{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
         result = dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="test", order_id=order.id, items=[]), db)
         assert result is None
-        deleted = db.query(PurchaseOrder).filter(PurchaseOrder.id == order.id).first()
-        assert deleted is None
+        kept = db.query(PurchaseOrder).filter(PurchaseOrder.id == order.id).first()
+        assert kept is not None, "已发生业务的采购单禁止硬删除"
+        assert kept.status == "cancelled"
 
     def test_update_success(self, db):
         p1 = make_product(db, 1, track_inventory=False, purchase_price=Decimal("10"))

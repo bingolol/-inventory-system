@@ -45,7 +45,7 @@ from models_facts import BusinessFactRecord
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 from schemas.project import ProjectCostEntryCreate, ProjectIssueCreate
-from tests.factories import ensure_default_account, make_product
+from tests.factories import ensure_default_account, make_order_no, make_product
 
 
 def _make_project(db, name=None):
@@ -66,7 +66,7 @@ def _make_stock(db, quantity=10, unit_price=Decimal("10"),
                            sale_price=Decimal("888"))
     order = PurchaseOrder(
         account_id=1,
-        order_no=f"PO-{uuid.uuid4().hex[:8]}",
+        order_no=make_order_no(),
         inventory_account_code_l3=inventory_code,
         status=OrderStatus.COMPLETED,
         purchase_date_l1=datetime(2026, 6, 1),

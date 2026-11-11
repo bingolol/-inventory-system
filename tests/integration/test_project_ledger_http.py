@@ -94,12 +94,12 @@ def _seed_product_with_stock(db, quantity=10):
     from enums import OrderStatus
     from models import PurchaseItem, PurchaseOrder
     from account_codes import RAW_MATERIALS
-    from tests.factories import make_product
+    from tests.factories import make_order_no, make_product
 
     product = make_product(db, 1, purchase_price=Decimal("999"), sale_price=Decimal("888"))
     order = PurchaseOrder(
         account_id=1,
-        order_no=f"PO-{uuid.uuid4().hex[:8]}",
+        order_no=make_order_no(),
         inventory_account_code_l3=RAW_MATERIALS,
         status=OrderStatus.COMPLETED,
         purchase_date_l1=datetime(2026, 6, 1),

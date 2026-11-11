@@ -48,7 +48,7 @@ def _no_invoice_purchase(client, supplier_id, product_id, quantity, price, evide
 
 
 def _invoice_purchase(client, product_id, quantity, unit_price, tax_rate, amount_with_tax, tax_amount):
-    invoice_no = f"PO-{uuid.uuid4().hex[:10]}"
+    invoice_no = f"PO-{uuid.uuid4().hex[:10].upper()}"
     resp = client.post("/api/invoices/quick", json={
         "certification_status": "n_a",
         "is_red_invoice": False,

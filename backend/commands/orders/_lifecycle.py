@@ -10,13 +10,63 @@ import models
 from crud.invoices import get_active_invoice_by_no
 from crud.orders import get_purchase_order, get_sale_order
 from account_codes import INVENTORY_ACCOUNT_CODES
-from enums import OrderStatus
+from enums import EntityType, OrderStatus
 from errors import BusinessError, ErrorCode, legal_values_text
 from events import emit
 from lineage import reads, writes
 
 from ._intake import OrderIntake, SaleIntakeAdapter, PurchaseIntakeAdapter
 from models import Account, Product, PurchaseItem, PurchaseOrder, SaleItem, SaleOrder
+from models_finance import AccountMove
+
+
+def _assert_order_deletable(db: Any, account_id: int, order: Any, order_type: str) -> None:
+    """只允许删除尚未发生业务的空白/草稿单；已发生业务改作废/红冲。"""
+    blockers = []
+    if order.status != OrderStatus.PENDING:
+        blockers.append(f"状态={order.status}")
+    invoice_count = db.query(models.Invoice).filter(
+        models.Invoice.account_id == account_id,
+        models.Invoice.related_order_type == order_type,
+        models.Invoice.related_order_id == order.id,
+    ).count()
+    if invoice_count:
+        blockers.append(f"已关联 {invoice_count} 张发票")
+    move_count = db.query(models.StockMove).filter(
+        models.StockMove.account_id == account_id,
+        models.StockMove.source_type == order_type,
+        models.StockMove.source_id == order.id,
+    ).count()
+    if move_count:
+        blockers.append(f"已有 {move_count} 条库存流水")
+    journal_count = db.query(AccountMove).filter(
+        AccountMove.source_type == order_type,
+        AccountMove.source_id == order.id,
+    ).count()
+    if journal_count:
+        blockers.append(f"已有 {journal_count} 张记账凭证")
+    if order_type == EntityType.SALE_ORDER.value:
+        receipt_count = db.query(models.Receipt).filter(
+            models.Receipt.account_id == account_id,
+            models.Receipt.settled_entity_type == order_type,
+            models.Receipt.settled_entity_id == order.id,
+        ).count()
+        if receipt_count:
+            blockers.append(f"已有 {receipt_count} 条收款记录")
+    else:
+        payment_count = db.query(models.Payment).filter(
+            models.Payment.account_id == account_id,
+            models.Payment.settled_entity_type == order_type,
+            models.Payment.settled_entity_id == order.id,
+        ).count()
+        if payment_count:
+            blockers.append(f"已有 {payment_count} 条付款记录")
+    if blockers:
+        raise BusinessError(
+            code=ErrorCode.ORDER_HAS_BUSINESS_RECORDS,
+            data={"order_no": order.order_no, "details": "、".join(blockers)},
+        )
+
 
 
 class OrderLifecycle:
@@ -174,6 +224,9 @@ class OrderLifecycle:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                                 data={"order_type": "销售单", "order_id": order_id})
 
+        if delete:
+            _assert_order_deletable(db, account_id, order, EntityType.SALE_ORDER.value)
+
         old_status = order.status
 
         if not delete:
@@ -219,6 +272,9 @@ class OrderLifecycle:
         if not order:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                                 data={"order_type": "采购单", "order_id": order_id})
+
+        if delete:
+            _assert_order_deletable(db, account_id, order, EntityType.PURCHASE_ORDER.value)
 
         if not delete and order.status == OrderStatus.CANCELLED:
             raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,

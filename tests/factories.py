@@ -203,6 +203,17 @@ def make_supplier(db, account_id, name=None):
     return p
 
 
+def make_order_no(prefix="CG"):
+    """生成可被持久序列迁移解析的唯一单号，仅供测试造数使用。
+
+    格式与 utils.sequencer.next_order_no 一致：
+    {前缀}{年}—{月}-{日}-{时}:{分}-{序号}（各段 1-2 位数字）。
+    """
+    digits = f"{uuid.uuid4().int % 10**10:010d}"
+    return (f"{prefix}2026—{digits[0:2]}-{digits[2:4]}-"
+            f"{digits[4:6]}:{digits[6:8]}-{digits[8:10]}")
+
+
 def api_create_product(client, headers, **overrides):
     """通过 API 创建商品，返回 (id, json)"""
     tag = uniq("F")

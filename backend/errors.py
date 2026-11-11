@@ -43,6 +43,8 @@ class ErrorCode(str, Enum):
     ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
     ORDER_INVALID_STATE = "ORDER_INVALID_STATE"
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
+    # 已发生业务的单据禁止硬删除，必须作废/红冲
+    ORDER_HAS_BUSINESS_RECORDS = "ORDER_HAS_BUSINESS_RECORDS"
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
     UNIT_PRICE_ZERO_UNSUPPORTED = "UNIT_PRICE_ZERO_UNSUPPORTED"
     PURCHASE_LINE_TAX_DETAIL_REQUIRED = "PURCHASE_LINE_TAX_DETAIL_REQUIRED"
@@ -339,6 +341,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.USER_SELECT,
         "当前状态 {status} 不允许 {action}",
         "STOP_RETRYING. 状态不允许该操作，请向用户说明当前状态，并询问想执行什么操作。"
+    ),
+    ErrorCode.ORDER_HAS_BUSINESS_RECORDS: (
+        409, ActionType.USER_CONFIRM,
+        "单据 {order_no} 已有业务记录（{details}），不能硬删除；请改用作废或红冲",
+        "STOP_RETRYING. 已发生业务的单据禁止删除，保留审计轨迹；改走作废/红冲流程。"
     ),
     ErrorCode.ORDER_EMPTY_ITEMS: (
         422, ActionType.USER_INPUT,
