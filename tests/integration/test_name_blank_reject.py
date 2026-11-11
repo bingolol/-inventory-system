@@ -95,7 +95,7 @@ class TestCustomerNameBlank:
 class TestProductNameBlank:
     def _payload(self, name):
         return {
-            "name": name, "sku": None, "unit": "个",
+            "name": name, "sku": "SKU-NAME-BLANK", "unit": "个",
             "purchase_price": 10.00, "sale_price": 20.00,
             "min_stock": 0, "initial_stock": 0, "track_inventory": True,
             "category": "测试",

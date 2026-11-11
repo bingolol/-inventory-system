@@ -382,7 +382,7 @@ def test_create_purchase_accrual(client):
 
     client.post("/api/products", json={
         "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-        "name": "商品A",
+        "name": "商品A", "sku": "ACC-PROD-A",
         "category": "类别A",
         "purchase_price": 100,
         "sale_price": 150
@@ -431,7 +431,7 @@ def test_pay_purchase(client):
     # 创建商品
     product_resp = client.post("/api/products", json={
         "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-        "name": "商品C",
+        "name": "商品C", "sku": "ACC-PROD-C",
         "category": "类别C",
         "purchase_price": 50,
         "sale_price": 80
@@ -497,7 +497,7 @@ def test_create_sale_accrual(client):
 
     client.post("/api/products", json={
         "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-        "name": "商品D",
+        "name": "商品D", "sku": "ACC-PROD-D",
         "category": "类别D",
         "purchase_price": 100,
         "sale_price": 150
@@ -566,7 +566,7 @@ def test_receive_sale(client):
     # 创建商品
     client.post("/api/products", json={
         "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-        "name": "商品E",
+        "name": "商品E", "sku": "ACC-PROD-E",
         "category": "类别E",
         "purchase_price": 80,
         "sale_price": 120
@@ -632,7 +632,7 @@ def test_receive_sale_without_bank_uses_default_and_reverses_bank(client):
     client.post("/api/customers", json={"name": "默认银行客户"}, headers={"X-Account-ID": "1"})
     product = client.post("/api/products", json={
         "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-        "name": "默认银行商品", "purchase_price": 80, "sale_price": 100,
+        "name": "默认银行商品", "sku": "ACC-DEFAULT-BANK", "purchase_price": 80, "sale_price": 100,
     }, headers={"X-Account-ID": "1"})
     product_id = get_entity_id(product.json())
 
@@ -1087,7 +1087,7 @@ def test_full_business_flow(client):
     # ── 4. 创建商品 ──
     product_resp = client.post("/api/products", json={
         "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-        "name": "商品A",
+        "name": "商品A", "sku": "ACC-FULL-A",
         "category": "电子产品",
         "purchase_price": 100,
         "sale_price": 150

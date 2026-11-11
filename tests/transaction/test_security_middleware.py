@@ -76,7 +76,7 @@ class TestGatewayIntegration:
         """X-Operator: user → 网关放行 → 中间件给令牌 → 可写"""
         resp = client.post("/api/products", json={
             "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-            "name": "user-prod", "purchase_price": 10, "sale_price": 20, "unit": "个",
+            "name": "user-prod", "sku": "SEC-USER-PROD", "purchase_price": 10, "sale_price": 20, "unit": "个",
         }, headers={"X-Operator": "user", "X-Account-ID": str(account_id)})
         assert resp.status_code == 200
 
@@ -87,7 +87,7 @@ class TestGatewayIntegration:
         try:
             resp = client.post("/api/products", json={
                 "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-                "name": "noop-prod", "purchase_price": 10, "sale_price": 20, "unit": "个",
+                "name": "noop-prod", "sku": "SEC-NOOP-PROD", "purchase_price": 10, "sale_price": 20, "unit": "个",
             }, headers={"X-Account-ID": str(account_id)})
             assert resp.status_code == 403
         finally:
@@ -98,7 +98,7 @@ class TestGatewayIntegration:
         """X-Operator: ai + 白名单端点 → 可写"""
         resp = client.post("/api/products", json={
             "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-            "name": "ai-prod", "purchase_price": 10, "sale_price": 20, "unit": "个",
+            "name": "ai-prod", "sku": "SEC-AI-PROD", "purchase_price": 10, "sale_price": 20, "unit": "个",
         }, headers={"X-Operator": "ai", "X-Account-ID": str(account_id)})
         assert resp.status_code == 200
 
