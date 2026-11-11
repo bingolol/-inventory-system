@@ -198,9 +198,9 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/tax/income-tax-declaration",
                "企业所得税申报快照（本地外部申报事实：季度预缴 A200000 / 年度汇算清缴 A100000，不报送税务机关、不生成凭证）：历史快照金额必须按已申报事实显式传值，不传会被账本测算顶替；已存在同属期快照返回 409，覆盖须用户明确确认后传 force=true（删旧留审计）；不为匹配缴款修改历史数值",
                params_hint="period(YYYY-Qn 季度预缴/YYYY 年度汇算清缴),special_business_prepaid,"
-                           "actual_tax_payable?(实际应纳：A200000/A100000 第31行),"
-                           "declared_prepaid_cumulative?(本年累计已预缴：A200000 第30行/年度 A100000 第32行),"
-                           "tax_supplement?(应补退：季度 A200000 第32行/年度 A100000 第33行，须等于实际应纳-已预缴-特定业务预缴),"
+                           "actual_tax_payable?(实际应纳：季度 A200000（2021年版）第27−28行/年度 A100000（现行表样）第36行),"
+                           "declared_prepaid_cumulative?(本年累计已预缴：季度 A200000（2021年版）第30行/年度 A100000（现行表样）第37行),"
+                           "tax_supplement?(应补退：季度 A200000（2021年版）第32行/年度 A100000（现行表样）第38行分摊前、无调整时等于第45行，须等于累计实际应纳-累计已预缴-特定业务预缴),"
                            "reduction_amount?,form_version?,source_evidence?(原始来源),"
                            "declared_at?(实际申报日期，缺证留空不写今天),notes?",
                canonical=True, replaces=[]),

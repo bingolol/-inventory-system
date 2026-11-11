@@ -353,7 +353,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
                     data={"details": (
-                        f"{due_row}与公式不一致：实际应纳所得税额 {actual_tax_payable} "
+                        f"{due_row}与公式不一致：本年累计实际应纳所得税额 {cumulative_actual} "
                         f"- 本年累计已预缴 {declared_prepaid} - 特定业务预缴 {special_prepaid} "
                         f"= {expected_supplement}，但录入 {tax_supplement}"
                     )},
@@ -375,6 +375,9 @@ class DeclareIncomeTaxHandler(CommandHandler):
             tax_payable_l1=(actual_tax_payable + reduction).quantize(Q2, rounding=ROUND_HALF_UP),
             reduction_amount_l1=reduction,
             actual_tax_payable_l1=actual_tax_payable,
+            # 累计应纳随快照落库（GT-D12）：此前只在响应 system_estimate 里，
+            # 看快照的人只能拿「已预缴 + 应补」反推。
+            cumulative_actual_tax_payable_l1=cumulative_actual.quantize(Q2, rounding=ROUND_HALF_UP),
             declared_prepaid_cumulative_l1=declared_prepaid,
             special_business_prepaid_l1=special_prepaid,
             tax_supplement_l1=tax_supplement,
@@ -408,6 +411,9 @@ class DeclareIncomeTaxHandler(CommandHandler):
             "tax_payable_l1": _d(declaration.tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             "reduction_amount_l1": _d(declaration.reduction_amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             "actual_tax_payable_l1": _d(declaration.actual_tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "cumulative_actual_tax_payable_l1": (
+                None if declaration.cumulative_actual_tax_payable_l1 is None
+                else _d(declaration.cumulative_actual_tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP)),
             "declared_prepaid_cumulative_l1": _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             "special_business_prepaid_l1": _d(declaration.special_business_prepaid_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             "tax_supplement_l1": _d(declaration.tax_supplement_l1).quantize(Q2, rounding=ROUND_HALF_UP),

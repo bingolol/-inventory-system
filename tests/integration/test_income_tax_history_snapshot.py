@@ -131,6 +131,9 @@ class TestCaliberNotes:
     def test_list_output_carries_field_calibers(self, client):
         resp = _declare(client, period="2026-Q3")
         assert resp.status_code in (200, 201), resp.text
+        # GT-D12：累计应纳随创建响应一并返回，并落进快照
+        assert Decimal(str(resp.json()["data"]["declaration"][
+            "cumulative_actual_tax_payable_l1"])) == Decimal("87.84")
         listed = client.get("/api/tax/income-tax-declarations", headers=HEADERS).json()
         row = next(r for r in listed if r["period"] == "2026-Q3")
         notes = row["caliber_notes"]
@@ -149,6 +152,40 @@ class TestCaliberNotes:
 
         # 标注只增不改：数值字段与既断言逐分一致
         assert Decimal(str(row["actual_tax_payable_l1"])) == Decimal("87.84")
+
+    def test_every_amount_field_has_caliber_and_form_version(self, client):
+        """GT-D12：金额字段一个不漏，行次引用必须带表名与版本。"""
+        listed = client.get("/api/tax/income-tax-declarations", headers=HEADERS).json()
+        row = next(r for r in listed if r["period"] == "2026-Q3")
+        notes = row["caliber_notes"]
+
+        amount_fields = {
+            "operating_revenue_l1", "operating_cost_l1", "tax_and_surcharge_l1",
+            "operating_expenses_l1", "actual_profit_l1", "tax_rate_l1",
+            "tax_payable_l1", "reduction_amount_l1", "actual_tax_payable_l1",
+            "declared_prepaid_cumulative_l1", "special_business_prepaid_l1",
+            "tax_supplement_l1", "cumulative_actual_tax_payable_l1",
+        }
+        assert set(notes) == amount_fields
+        for field in amount_fields:
+            note = notes[field]
+            assert any(token in note for token in
+                       ("本季本期数", "本年累计", "年度数", "无期间口径")), (field, note)
+
+        # 同一 schema 里 A200000 第30行（已预缴）与 A100000 第30行（应纳）不再混写：
+        # 季度快照的每个行次都带表名与版本。
+        for field in ("tax_payable_l1", "reduction_amount_l1", "actual_tax_payable_l1",
+                      "declared_prepaid_cumulative_l1", "special_business_prepaid_l1",
+                      "tax_supplement_l1"):
+            assert "A200000（2021年版）" in notes[field], (field, notes[field])
+        assert "A100000" not in " ".join(notes.values())
+
+    def test_cumulative_actual_is_persisted_and_queryable(self, client):
+        """GT-D12：累计应纳落进快照，GET 直接可读，不再靠「预缴+应补」反推。"""
+        listed = client.get("/api/tax/income-tax-declarations", headers=HEADERS).json()
+        row = next(r for r in listed if r["period"] == "2026-Q3")
+        assert Decimal(str(row["cumulative_actual_tax_payable_l1"])) == Decimal("87.84")
+        assert "本年累计" in row["caliber_notes"]["cumulative_actual_tax_payable_l1"]
 
     def test_annual_snapshot_uses_annual_form_rows(self, client):
         """#299 年度快照按 A100000 行次标注：不再误用季度表 A200000 名称与行次。
@@ -169,19 +206,20 @@ class TestCaliberNotes:
                       "tax_and_surcharge_l1", "operating_expenses_l1", "actual_profit_l1"):
             assert "年度数" in notes[field], (field, notes[field])
             assert "不可直接对照" not in notes[field], (field, notes[field])
-        assert "A100000 第1行 营业收入" in notes["operating_revenue_l1"]
-        assert "A100000 第18行 利润总额" in notes["actual_profit_l1"]
-        assert "A100000 第30行" in notes["tax_payable_l1"]
+        assert "A100000（现行表样）第1行 营业收入" in notes["operating_revenue_l1"]
+        assert "A100000（现行表样）第18行 利润总额" in notes["actual_profit_l1"]
+        assert "A100000（现行表样）第30行" in notes["tax_payable_l1"]
 
-        # 外部申报行：原表行次 第31/36/37/45行，不出现 A200000 行次与旧版行号
-        assert "A100000 第31行" in notes["reduction_amount_l1"]
+        # 外部申报行：原表行次 第31/36/37/45行，不出现季度表行次与旧版行号
+        assert "A100000（现行表样）第31行" in notes["reduction_amount_l1"]
         assert "第31.1行" in notes["reduction_amount_l1"]
-        assert "A100000 第36行" in notes["actual_tax_payable_l1"]
-        assert "A100000 第37行" in notes["declared_prepaid_cumulative_l1"]
+        assert "A100000（现行表样）第36行" in notes["actual_tax_payable_l1"]
+        assert "A100000（现行表样）第37行" in notes["declared_prepaid_cumulative_l1"]
         assert "本年累计预缴" in notes["declared_prepaid_cumulative_l1"]
-        assert "A100000 第45行" in notes["tax_supplement_l1"]
+        assert "A100000（现行表样）第38行" in notes["tax_supplement_l1"]
+        assert "第45行" in notes["tax_supplement_l1"]
         assert "本年实际应补（退）" in notes["tax_supplement_l1"]
-        assert "第38行" in notes["tax_supplement_l1"] and "分摊前口径" in notes["tax_supplement_l1"]
+        assert "分摊前口径" in notes["tax_supplement_l1"]
         for field, note in notes.items():
             assert "A200000" not in note, (field, note)
             assert "第33行" not in note and "第13行" not in note and "第26行" not in note, (field, note)
@@ -207,7 +245,8 @@ class TestCaliberNotes:
                 "/api/tax/income-tax-declarations", headers=HEADERS).json()
                 if r["period"] == "2026-Q3")
         assert row["form_version"] == "A200000"
-        assert "A200000 营业收入按本年累计填列" in row["caliber_notes"]["operating_revenue_l1"]
+        assert "A200000（2021年版）第1行 营业收入" in row["caliber_notes"]["operating_revenue_l1"]
+        assert "本年累计金额" in row["caliber_notes"]["operating_revenue_l1"]
         assert "第30行 本年累计已预缴" in row["caliber_notes"]["declared_prepaid_cumulative_l1"]
         assert "第32行 本期应补（退）" in row["caliber_notes"]["tax_supplement_l1"]
 

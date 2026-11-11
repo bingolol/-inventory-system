@@ -61,6 +61,7 @@ def _q1_q2(client, db):
     q1 = _declare(client, "2026-Q1")
     assert _amount(q1["declaration"], "actual_profit_l1") == Decimal("36000.00")
     assert _amount(q1["declaration"], "actual_tax_payable_l1") == Decimal("1800.00")
+    assert _amount(q1["declaration"], "cumulative_actual_tax_payable_l1") == Decimal("1800.00")
     assert _amount(q1["declaration"], "declared_prepaid_cumulative_l1") == Decimal("0")
     assert _amount(q1["declaration"], "tax_supplement_l1") == Decimal("1800.00")
 
@@ -68,6 +69,7 @@ def _q1_q2(client, db):
     q2 = _declare(client, "2026-Q2")
     assert _amount(q2["declaration"], "actual_profit_l1") == Decimal("9000.00")
     assert _amount(q2["system_estimate"], "cumulative_actual_tax_payable") == Decimal("2250.00")
+    assert _amount(q2["declaration"], "cumulative_actual_tax_payable_l1") == Decimal("2250.00")
     assert _amount(q2["declaration"], "declared_prepaid_cumulative_l1") == Decimal("1800.00")
     assert _amount(q2["declaration"], "tax_supplement_l1") == Decimal("450.00")
     return q2
