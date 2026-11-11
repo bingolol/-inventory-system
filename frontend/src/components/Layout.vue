@@ -322,6 +322,11 @@ onMounted(() => {
   // 临时密码（管理员建号/重置）必须先改密才能继续使用
   if (authStore.mustChangePassword) openPasswordDialog(true)
 })
+// App.vue 始终挂载 Layout：在 /login 时 Layout 已 mount，登录后 router.push('/')
+// 不会再触发 onMounted，所以必须监听标记翻转来补开弹窗，否则临时密码可绕过强制改密。
+watch(() => authStore.mustChangePassword, (val) => {
+  if (val && !pwdDialogVisible.value) openPasswordDialog(true)
+})
 onUnmounted(() => {
   clearInterval(dateTimer)
   window.removeEventListener(INTAKE_CHANGED_EVENT, refreshIntakeBadge)
