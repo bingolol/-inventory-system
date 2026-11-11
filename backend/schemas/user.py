@@ -1,9 +1,22 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from services.auth_policy import (
+    PASSWORD_MAX_LENGTH,
+    PASSWORD_MIN_LENGTH,
+    normalize_username,
+    validate_password_strength,
+    validate_username,
+)
 
 
 class LoginRequest(BaseModel):
     username: str
     password: str
+
+    @field_validator("username")
+    @classmethod
+    def _normalize_login_username(cls, value: str) -> str:
+        return normalize_username(value)
 
 
 class InitialSetupRequest(BaseModel):
@@ -17,6 +30,19 @@ class InitialSetupRequest(BaseModel):
     password: str
     taxpayer_type: str
     urban_tax_rate_tier: str
+
+    @field_validator("username")
+    @classmethod
+    def _check_username(cls, value: str) -> str:
+        value = normalize_username(value)
+        validate_username(value)
+        return value
+
+    @field_validator("password")
+    @classmethod
+    def _check_password(cls, value: str) -> str:
+        validate_password_strength(value)
+        return value
 
 
 class AutoLoginSetupRequest(BaseModel):
@@ -33,6 +59,14 @@ class BootstrapInitRequest(BaseModel):
     urban_tax_rate_tier: str
 
 
+class BootstrapStatusResponse(BaseModel):
+    """空库引导状态：can_bootstrap 为真时前端才显示“初始化系统”。"""
+
+    has_users: bool
+    has_active_admin: bool
+    can_bootstrap: bool
+
+
 class LoginResponse(BaseModel):
     access_token: str
     refresh_token: str
@@ -41,6 +75,7 @@ class LoginResponse(BaseModel):
     account_id: int
     role: str
     expires_in: int
+    must_change_password: bool = False
 
 
 class RefreshRequest(BaseModel):
@@ -49,20 +84,69 @@ class RefreshRequest(BaseModel):
 
 class RefreshResponse(BaseModel):
     access_token: str
+    refresh_token: str
     token_type: str = "bearer"
     expires_in: int
+    refresh_expires_in: int
 
 
 class ChangePasswordRequest(BaseModel):
     old_password: str
-    new_password: str = Field(..., min_length=6, description="新密码至少6位")
+    new_password: str = Field(..., min_length=PASSWORD_MIN_LENGTH,
+                              max_length=PASSWORD_MAX_LENGTH,
+                              description=f"新密码至少{PASSWORD_MIN_LENGTH}位")
+
+    @field_validator("new_password")
+    @classmethod
+    def _check_new_password(cls, value: str) -> str:
+        validate_password_strength(value)
+        return value
 
 
 class CreateUserRequest(BaseModel):
-    """管理员建号：口令强度与本人改密对齐（至少6位）。"""
+    """管理员建号：口令强度与本人改密对齐。"""
 
     username: str = Field(..., min_length=2, max_length=50, description="用户名全局唯一")
-    password: str = Field(..., min_length=6, description="密码至少6位")
+    password: str = Field(..., min_length=PASSWORD_MIN_LENGTH,
+                          max_length=PASSWORD_MAX_LENGTH,
+                          description=f"密码至少{PASSWORD_MIN_LENGTH}位")
+
+    @field_validator("username")
+    @classmethod
+    def _check_username(cls, value: str) -> str:
+        value = normalize_username(value)
+        validate_username(value)
+        return value
+
+    @field_validator("password")
+    @classmethod
+    def _check_password(cls, value: str) -> str:
+        validate_password_strength(value)
+        return value
+
+
+class ResetPasswordRequest(BaseModel):
+    """管理员重置他人密码：不传新密码时由服务端生成一次性临时密码。"""
+
+    new_password: str | None = Field(None, min_length=PASSWORD_MIN_LENGTH,
+                                     max_length=PASSWORD_MAX_LENGTH)
+
+    @field_validator("new_password")
+    @classmethod
+    def _check_new_password(cls, value: str | None) -> str | None:
+        if value is not None:
+            validate_password_strength(value)
+        return value
+
+
+class ResetPasswordResponse(BaseModel):
+    username: str
+    temporary_password: str
+    must_change_password: bool
+
+
+class SetUserStatusRequest(BaseModel):
+    is_active: bool
 
 
 class UserCreatedResponse(BaseModel):
@@ -72,6 +156,7 @@ class UserCreatedResponse(BaseModel):
     username: str
     role: str
     account_id: int
+    must_change_password: bool
 
 
 class UserListItem(BaseModel):
@@ -80,6 +165,10 @@ class UserListItem(BaseModel):
     role: str
     is_active: bool
     created_at: str
+    must_change_password: bool
+    failed_login_count: int
+    locked_until: str | None
+    last_login_at: str | None
 
 
 class UserListResponse(BaseModel):
@@ -91,6 +180,7 @@ class UserInfoResponse(BaseModel):
     account_id: int
     is_active: bool
     role: str
+    must_change_password: bool
 
 
 class LogoutResponse(BaseModel):

@@ -120,21 +120,36 @@
 
   <ConfirmDialog ref="confirmDialogRef" />
 
-  <!-- 修改密码对话框 -->
-  <el-dialog v-model="pwdDialogVisible" title="修改密码" width="400px" :close-on-click-modal="false">
+  <!-- 修改密码对话框：首次登录/管理员重置后的临时密码必须在这里改掉 -->
+  <el-dialog
+    v-model="pwdDialogVisible"
+    :title="forcedPasswordChange ? '首次登录必须修改密码' : '修改密码'"
+    width="400px"
+    :close-on-click-modal="false"
+    :close-on-press-escape="!forcedPasswordChange"
+    :show-close="!forcedPasswordChange"
+  >
+    <el-alert
+      v-if="forcedPasswordChange"
+      title="当前使用的是管理员设置的临时密码，修改后才能继续使用系统。"
+      type="warning"
+      :closable="false"
+      show-icon
+      style="margin-bottom: 14px;"
+    />
     <el-form ref="pwdFormRef" :model="pwdForm" :rules="pwdRules" label-width="90px">
       <el-form-item label="当前密码" prop="old_password">
         <el-input v-model="pwdForm.old_password" type="password" show-password />
       </el-form-item>
       <el-form-item label="新密码" prop="new_password">
-        <el-input v-model="pwdForm.new_password" type="password" show-password />
+        <el-input v-model="pwdForm.new_password" type="password" show-password placeholder="至少8位，含字母和数字" />
       </el-form-item>
       <el-form-item label="确认新密码" prop="confirm">
         <el-input v-model="pwdForm.confirm" type="password" show-password />
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button @click="pwdDialogVisible = false">取消</el-button>
+      <el-button v-if="!forcedPasswordChange" @click="pwdDialogVisible = false">取消</el-button>
       <el-button type="primary" :loading="pwdLoading" @click="handleChangePassword">确认修改</el-button>
     </template>
   </el-dialog>
@@ -172,16 +187,35 @@ const username = computed(() => authStore.username || '用户')
 
 // ── 修改密码 ──
 const pwdDialogVisible = ref(false)
+const forcedPasswordChange = ref(false)
 const pwdLoading = ref(false)
 const pwdFormRef = ref(null)
 const pwdForm = reactive({ old_password: '', new_password: '', confirm: '' })
 const pwdRules = {
   old_password: [{ required: true, message: '请输入当前密码', trigger: 'blur' }],
-  new_password: [{ required: true, min: 6, message: '新密码至少6位', trigger: 'blur' }],
+  new_password: [
+    { required: true, message: '请输入新密码', trigger: 'blur' },
+    { min: 8, message: '新密码至少8位', trigger: 'blur' },
+    {
+      validator: (rule, value, cb) => (/[A-Za-z]/.test(value || '') && /\d/.test(value || ''))
+        ? cb()
+        : cb(new Error('新密码必须同时包含字母和数字')),
+      trigger: 'blur',
+    },
+  ],
   confirm: [
     { required: true, message: '请确认新密码', trigger: 'blur' },
     { validator: (rule, value, cb) => value === pwdForm.new_password ? cb() : cb(new Error('两次密码不一致')), trigger: 'blur' },
   ],
+}
+
+function openPasswordDialog(forced = false) {
+  pwdForm.old_password = ''
+  pwdForm.new_password = ''
+  pwdForm.confirm = ''
+  pwdFormRef.value?.clearValidate()
+  forcedPasswordChange.value = forced
+  pwdDialogVisible.value = true
 }
 
 async function handleChangePassword() {
@@ -190,7 +224,7 @@ async function handleChangePassword() {
   pwdLoading.value = true
   try {
     await api.post('/auth/change-password', { old_password: pwdForm.old_password, new_password: pwdForm.new_password })
-    ElMessage.success('密码修改成功，请重新登录')
+    ElMessage.success('密码修改成功，请用新密码重新登录')
     pwdDialogVisible.value = false
     authStore.logout()
     router.push('/login')
@@ -203,11 +237,7 @@ async function handleChangePassword() {
 
 function handleUserCommand(cmd) {
   if (cmd === 'change-password') {
-    pwdForm.old_password = ''
-    pwdForm.new_password = ''
-    pwdForm.confirm = ''
-    pwdFormRef.value?.clearValidate()
-    pwdDialogVisible.value = true
+    openPasswordDialog(false)
   } else if (cmd === 'logout') {
     authStore.logout()
     router.push('/login')
@@ -289,6 +319,8 @@ onMounted(() => {
   enumsStore.fetchEnums()
   refreshIntakeBadge()
   window.addEventListener(INTAKE_CHANGED_EVENT, refreshIntakeBadge)
+  // 临时密码（管理员建号/重置）必须先改密才能继续使用
+  if (authStore.mustChangePassword) openPasswordDialog(true)
 })
 onUnmounted(() => {
   clearInterval(dateTimer)

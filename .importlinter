@@ -36,7 +36,8 @@
 # 同一行用冒号连接的成员互可 import；管道连接互不可 import。
 # services、migrations 是无 __init__.py 的 namespace 包，grimp 不扫描其内部
 # （下游边不可见），只作为被 import 的目标登记顶级名一份。
-# scripts/、data/ 目录内无 Python 模块，不参与 import 图，无需登记。
+# scripts/ 是 namespace 包（本机运维命令，import services/models），登记在服务层；
+# data/ 目录内无 Python 模块，不参与 import 图。
 
 [importlinter]
 include_external_packages = true
@@ -51,7 +52,7 @@ layers =
     backend.routers : routers
     backend.commands : backend.handlers : commands : handlers
     backend.knowledge : backend.accounting_guide : backend.truth_source_scanner : knowledge : accounting_guide
-    backend.schemas : backend.crud : backend.reports : backend.rules : backend.policy : services : schemas : crud : reports : backend.accounting_engine : backend.cost_engine : backend.engine_asset_base : backend.engine_bank : backend.engine_bank_reconcile : backend.engine_finance : backend.engine_fixed_asset : backend.engine_income_tax : backend.engine_intangible_asset : backend.engine_inventory : backend.engine_journal : backend.engine_ledger : backend.engine_period_close : backend.engine_receivable : backend.engine_tax : backend.engine_tax_check : backend.finance_integration : backend.finance_orchestrator : rules : policy : accounting_engine : cost_engine : engine_asset_base : engine_bank : engine_bank_reconcile : engine_finance : engine_fixed_asset : engine_income_tax : engine_intangible_asset : engine_inventory : engine_journal : engine_ledger : engine_period_close : engine_receivable : engine_tax : engine_tax_check : finance_integration : finance_orchestrator
+    backend.schemas : backend.crud : backend.reports : backend.rules : backend.policy : services : schemas : crud : reports : backend.accounting_engine : backend.cost_engine : backend.engine_asset_base : backend.engine_bank : backend.engine_bank_reconcile : backend.engine_finance : backend.engine_fixed_asset : backend.engine_income_tax : backend.engine_intangible_asset : backend.engine_inventory : backend.engine_journal : backend.engine_ledger : backend.engine_period_close : backend.engine_receivable : backend.engine_tax : backend.engine_tax_check : backend.finance_integration : backend.finance_orchestrator : rules : policy : accounting_engine : cost_engine : engine_asset_base : engine_bank : engine_bank_reconcile : engine_finance : engine_fixed_asset : engine_income_tax : engine_intangible_asset : engine_inventory : engine_journal : engine_ledger : engine_period_close : engine_receivable : engine_tax : engine_tax_check : finance_integration : finance_orchestrator : backend.scripts
     backend.models : backend.models_bank : backend.models_facts : backend.models_finance : backend.models_knowledge : backend.models_reporting : backend.models_tax_evidence : backend.models_todos : backend.database : backend.lineage : backend.middleware : backend.domain : backend.utils : backend.enums : backend.errors : backend.events : backend.operation_result : backend.source_ref : backend.uow : backend.account_codes : backend.account_dep : backend.dependencies : backend.workspace : backend.image_utils : backend.ai_gateway : backend.instance_identity : backend.single_instance : models : models_bank : models_facts : models_finance : models_knowledge : models_reporting : models_tax_evidence : models_todos : database : lineage : middleware : domain : utils : enums : errors : events : operation_result : source_ref : uow : account_codes : account_dep : dependencies : workspace : image_utils : ai_gateway : instance_identity : single_instance : migrations
 
 [importlinter:contract:forbidden]

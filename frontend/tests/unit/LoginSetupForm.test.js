@@ -39,7 +39,7 @@ async function mountLoginAsFirstTime() {
   // 枚举 store 走 default 导出调用，两个实例都要 mock 到同一载荷
   commonApi.getEnums.mockResolvedValue(ENUMS_PAYLOAD)
   getEnums.mockResolvedValue(ENUMS_PAYLOAD)
-  api.get.mockResolvedValue({ hasUsers: false })
+  api.get.mockResolvedValue({ hasUsers: false, can_bootstrap: true })
   api.post.mockResolvedValue({
     access_token: 'tok', refresh_token: 'ref', username: 'bigboss',
     account_id: 1, role: 'admin', expires_in: 7200,
@@ -132,7 +132,7 @@ describe('首次建账表单（D1）', () => {
 
   it('登录形态（非首次）不渲染这两个下拉', async () => {
     getEnums.mockResolvedValue(ENUMS_PAYLOAD)
-    api.get.mockResolvedValue({ hasUsers: true })
+    api.get.mockResolvedValue({ hasUsers: true, can_bootstrap: false })
     const Login = (await import('../../src/views/Login.vue')).default
     const wrapper = mount(Login, {
       global: {

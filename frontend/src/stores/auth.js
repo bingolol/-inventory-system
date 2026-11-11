@@ -7,6 +7,7 @@ const STORAGE_KEY_USERNAME = 'auth_username'
 const STORAGE_KEY_ACCOUNT_ID = 'auth_account_id'
 const STORAGE_KEY_EXPIRES = 'auth_expires_at'
 const STORAGE_KEY_ROLE = 'auth_role'
+const STORAGE_KEY_MUST_CHANGE = 'auth_must_change_password'
 
 function _now() {
   return Date.now()
@@ -20,6 +21,7 @@ export const useAuthStore = defineStore('auth', {
     accountId: parseInt(localStorage.getItem(STORAGE_KEY_ACCOUNT_ID) || '0'),
     expiresAt: parseInt(localStorage.getItem(STORAGE_KEY_EXPIRES) || '0'),
     role: localStorage.getItem(STORAGE_KEY_ROLE) || '',
+    mustChangePassword: localStorage.getItem(STORAGE_KEY_MUST_CHANGE) === '1',
   }),
 
   getters: {
@@ -37,6 +39,7 @@ export const useAuthStore = defineStore('auth', {
         localStorage.setItem(STORAGE_KEY_ACCOUNT_ID, String(this.accountId))
         localStorage.setItem(STORAGE_KEY_EXPIRES, String(this.expiresAt))
         localStorage.setItem(STORAGE_KEY_ROLE, this.role)
+        localStorage.setItem(STORAGE_KEY_MUST_CHANGE, this.mustChangePassword ? '1' : '0')
       }
     },
 
@@ -47,29 +50,29 @@ export const useAuthStore = defineStore('auth', {
       localStorage.removeItem(STORAGE_KEY_ACCOUNT_ID)
       localStorage.removeItem(STORAGE_KEY_EXPIRES)
       localStorage.removeItem(STORAGE_KEY_ROLE)
+      localStorage.removeItem(STORAGE_KEY_MUST_CHANGE)
     },
 
-    async login(username, password) {
-      const data = await api.post('/auth/login', { username, password })
+    _applyLoginData(data) {
       this.accessToken = data.access_token
       this.refreshToken = data.refresh_token
       this.username = data.username
       this.accountId = data.account_id
       this.role = data.role || ''
+      this.mustChangePassword = !!data.must_change_password
       this.expiresAt = _now() + (data.expires_in || 7200) * 1000
       this._persist()
+    },
+
+    async login(username, password) {
+      const data = await api.post('/auth/login', { username, password })
+      this._applyLoginData(data)
       return data
     },
 
     async autoLogin() {
       const data = await api.post('/auth/auto-login')
-      this.accessToken = data.access_token
-      this.refreshToken = data.refresh_token
-      this.username = data.username
-      this.accountId = data.account_id
-      this.role = data.role || ''
-      this.expiresAt = _now() + (data.expires_in || 7200) * 1000
-      this._persist()
+      this._applyLoginData(data)
       return data
     },
 
@@ -80,13 +83,7 @@ export const useAuthStore = defineStore('auth', {
         taxpayer_type: taxpayerType,
         urban_tax_rate_tier: urbanTaxRateTier,
       })
-      this.accessToken = data.access_token
-      this.refreshToken = data.refresh_token
-      this.username = data.username
-      this.accountId = data.account_id
-      this.role = data.role || ''
-      this.expiresAt = _now() + (data.expires_in || 7200) * 1000
-      this._persist()
+      this._applyLoginData(data)
       return data
     },
 
@@ -95,6 +92,8 @@ export const useAuthStore = defineStore('auth', {
       try {
         const data = await api.post('/auth/refresh', { refresh_token: this.refreshToken })
         this.accessToken = data.access_token
+        // 刷新令牌每次轮换：旧值立即作废，必须存下新值
+        if (data.refresh_token) this.refreshToken = data.refresh_token
         this.expiresAt = _now() + (data.expires_in || 7200) * 1000
         this._persist()
         return true
@@ -112,10 +111,16 @@ export const useAuthStore = defineStore('auth', {
       if (!this.isLoggedIn) return false
       try {
         const me = await api.get('/auth/me')
+        let changed = false
         if (me.role && me.role !== this.role) {
           this.role = me.role
-          this._persist()
+          changed = true
         }
+        if (!!me.must_change_password !== this.mustChangePassword) {
+          this.mustChangePassword = !!me.must_change_password
+          changed = true
+        }
+        if (changed) this._persist()
         return true
       } catch {
         return false
@@ -138,6 +143,7 @@ export const useAuthStore = defineStore('auth', {
       this.accountId = 0
       this.expiresAt = 0
       this.role = ''
+      this.mustChangePassword = false
       this._clearStorage()
     },
   },

@@ -20,6 +20,9 @@ LEGACY_BACKFILL = {
     ("project_cost_transfers", "status"): "'posted'",
     # 存量用户一律视为管理员：唯一使用者即系统管理员，新号只能由管理员建出（role='user'）
     ("users", "role"): "'admin'",
+    # 存量账号没有失败计数/强制改密状态：从零开始，不因升级被锁或被迫改密
+    ("users", "failed_login_count"): "0",
+    ("users", "must_change_password"): "0",
     # 注意：accounts.urban_tax_rate_tier_l3 故意不登记——城建税档次是逐账本的
     # 政策事实，不许迁移代填；旧库缺此列时启动报错，由操作者显式定档后登记。
 }

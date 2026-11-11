@@ -14,7 +14,7 @@ const toRoute = (entry) => ({
   path: entry.path,
   name: entry.view,
   component: viewComponent(entry.view),
-  meta: { title: entry.title, desc: entry.desc ?? '' },
+  meta: { title: entry.title, desc: entry.desc ?? '', adminOnly: !!entry.adminOnly },
 })
 
 // 两套账本共用部分页面（如操作日志、数据备份），按路径去重，公司账本定义优先
@@ -61,6 +61,10 @@ router.beforeEach(async (to) => {
       if (!refreshed) {
         return '/login'
       }
+    }
+    // 管理员专属页面：前端先挡一层，后端接口仍以 403 为准
+    if (to.meta.adminOnly && auth.role !== 'admin') {
+      return '/'
     }
   }
 })

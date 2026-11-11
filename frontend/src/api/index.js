@@ -168,6 +168,8 @@ api.interceptors.response.use(
         const data = await api.post('/auth/refresh', { refresh_token: refreshToken }, { _skipAuth: true })
         const newToken = data.access_token
         authStore.accessToken = newToken
+        // 刷新令牌每次轮换：不保存新值会导致下一次 401 时拿着已作废的旧令牌
+        if (data.refresh_token) authStore.refreshToken = data.refresh_token
         authStore.expiresAt = Date.now() + (data.expires_in || 7200) * 1000
         authStore._persist()
         _onRefreshed(newToken)

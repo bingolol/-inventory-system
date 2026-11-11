@@ -98,7 +98,7 @@ class TestLegacyBranchRemoved:
         db.commit()
 
         resp = client.post("/api/auth/change-password", json={
-            "old_password": "fresh-pass", "new_password": "brand-new-pass",
+            "old_password": "fresh-pass", "new_password": "brand-new-pass-1",
         }, headers={"Authorization": f"Bearer {token}"})
 
         assert resp.status_code == 409, resp.text
@@ -128,11 +128,11 @@ class TestPbkdf2PathUnchanged:
         token = login.json()["access_token"]
 
         resp = client.post("/api/auth/change-password", json={
-            "old_password": "fresh-pass", "new_password": "brand-new-pass",
+            "old_password": "fresh-pass", "new_password": "brand-new-pass-1",
         }, headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 200, resp.text
 
         db.refresh(modern_user)
         assert modern_user.password_salt != "0123456789abcdef0123456789abcdef"
         assert modern_user.password_hash == _pbkdf2_hash(
-            "brand-new-pass", modern_user.password_salt)
+            "brand-new-pass-1", modern_user.password_salt)

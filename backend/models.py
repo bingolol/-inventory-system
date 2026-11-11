@@ -26,6 +26,13 @@ class User(Base):
     # 无声明默认值：创建用户必须显式给 role；旧库补列由 LEGACY_BACKFILL 登记为 admin
     role = Column(String(20), nullable=False, comment="系统角色(admin/user)")
     is_active = Column(Boolean, default=True)
+    # 登录防爆破：连续失败次数与锁定截止时间；成功后归零
+    failed_login_count = Column(Integer, nullable=False, default=0, comment="连续登录失败次数")
+    locked_until = Column(DateTime, nullable=True, comment="锁定截止时间(NULL表示未锁定)")
+    # 管理员建号/重置后的临时口令：下次登录必须先改密
+    must_change_password = Column(Boolean, nullable=False, default=False, comment="下次登录必须改密")
+    password_changed_at = Column(DateTime, nullable=True, comment="最近一次改密时间")
+    last_login_at = Column(DateTime, nullable=True, comment="最近一次登录时间")
     created_at = Column(DateTime, default=datetime.now)
 
 
