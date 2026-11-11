@@ -24,7 +24,7 @@ from models_finance import (
     VATDeclaration, SurchargeDeclaration, IncomeTaxDeclaration,
 )
 from lineage import reads
-from account_codes import CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, VAT_INPUT, VAT_OUTPUT
+from account_codes import CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_UNPAID_TRANSFER
 from operation_result import EntityType
 from models import FixedAsset, FixedAssetDepreciation, Invoice, SaleItem, TaxpayerTypeHistory
 
@@ -83,7 +83,12 @@ def compute_carry_forward(db, account, start_date, profile=None):
         return _d(r)
     prev_input = _deb(VAT_INPUT, prev_end) - _crd(VAT_INPUT, prev_end)
     prev_output = _crd(VAT_OUTPUT, prev_end) - _deb(VAT_OUTPUT, prev_end)
-    return max(prev_input - prev_output, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
+    # 转出未交增值税（222106）是「应交增值税」明细的借方：已缴的属期把它转出后，
+    # 留抵余额必须把它加回，否则每个有应纳的月份都会把留抵少算一笔（GT-D01）。
+    # 口径与资产负债表 _vat_net（VAT_INPUT + VAT_UNPAID_TRANSFER 取净借方）一致。
+    prev_transfer_out = _deb(VAT_UNPAID_TRANSFER, prev_end) - _crd(VAT_UNPAID_TRANSFER, prev_end)
+    return max(prev_input - prev_output + prev_transfer_out, Decimal("0")).quantize(
+        Q2, rounding=ROUND_HALF_UP)
 
 
 def compute_vat_prepaid(db, account_id, year, quarter):

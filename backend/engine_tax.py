@@ -26,7 +26,7 @@ from lineage import reads
 from policy.entity_profile import build_profile
 from policy.policy_engine import calculate_vat as policy_vat
 from policy.vat_facts import resolve_small_scale_vat_policy
-from account_codes import VAT_INPUT, VAT_OUTPUT
+from account_codes import VAT_INPUT, VAT_OUTPUT, VAT_UNPAID_TRANSFER
 from operation_result import EntityType
 
 logger = logging.getLogger("inventory")
@@ -180,8 +180,13 @@ class TaxAccrualEngine:
         out_d, out_c = sn.biz_dc(VAT_OUTPUT, start, end)
         in_d, in_c = sn.biz_dc(VAT_INPUT, start, end)
         prev_end = start - timedelta(seconds=1)
+        # 留抵 = 222102 进项 + 222106 转出未交 − 222101 销项：转出未交是应交增值税
+        # 明细的借方（已缴属期转出），漏掉就会把留抵少算（GT-D01），
+        # 口径与 crud.finance.tax_declarations.compute_carry_forward 一致。
         carry_forward = max(
-            sn.bal_at(VAT_INPUT, prev_end) - sn.crd_at(VAT_OUTPUT, prev_end),
+            sn.bal_at(VAT_INPUT, prev_end)
+            + sn.bal_at(VAT_UNPAID_TRANSFER, prev_end)
+            - sn.crd_at(VAT_OUTPUT, prev_end),
             Decimal("0"),
         )
         return max((out_c - out_d) - carry_forward - (in_d - in_c), Decimal("0"))
