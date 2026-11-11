@@ -17,10 +17,9 @@ from crud.finance._profit import (
 )
 from lineage import reads
 from operation_result import EntityType
-from policy.entity_profile import build_profile, refine_small_micro
+from policy.entity_profile import build_profile
 from services.taxpayer_history import resolve_identity_for_period
 from policy.policy_engine import calculate_income_tax as policy_income_tax
-from policy.income_tax_facts import load_income_tax_facts
 from utils import Q2
 from utils.price import ROUND_HALF_UP
 from utils.period import parse_period
@@ -106,6 +105,8 @@ class IncomeTaxEngine:
         }
 
         # ── 3. 税率判定 ──
+        # 小微优惠判定统一在 policy.calculate_income_tax 内完成（月结与 A200000
+        # 申报表同一真相源），这里不再单独 refine；回显用结果里的实际口径。
         income_type = profile.income_type
 
         if income_type == "personal":
@@ -118,11 +119,6 @@ class IncomeTaxEngine:
                        "posted": posted_trace},
             )
 
-        if income_type == "general":
-            facts = load_income_tax_facts(period_start.date())
-            if cumulative_profit <= facts.small_micro_threshold:
-                profile = refine_small_micro(profile, cumulative_profit, facts.small_micro_threshold)
-
         result = policy_income_tax(profile=profile, profit=cumulative_profit)
 
         return IncomeTaxResult(
@@ -131,7 +127,8 @@ class IncomeTaxEngine:
             delta_l2=(result.tax_payable - posted).quantize(Q2, rounding=ROUND_HALF_UP),
             trace={
                 "profit": profit_trace,
-                "rate": {"income_type": income_type, "final_type": profile.income_type,
+                "rate": {"income_type": income_type,
+                         "final_type": result.applied_income_type,
                          "rate": float(result.tax_rate),
                          "reduction": result.reduction_item or "",
                          "profit_l2": float(cumulative_profit)},

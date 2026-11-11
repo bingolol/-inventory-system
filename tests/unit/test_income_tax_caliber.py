@@ -143,3 +143,64 @@ class TestMissingAccountNoGuess:
         with pytest.raises(BusinessError) as exc:
             generate_income_tax_prepayment(db, 999, 2026, 1)
         assert exc.value.code == ErrorCode.ACCOUNT_NOT_FOUND
+
+
+class TestGeneralTaxpayerSmallMicroConvergence:
+    """GT-D02：一般纳税人身份 + 利润 ≤300 万，月结与 A200000 必须同一口径。
+
+    修复前 A200000 路径不调用 refine_small_micro：同一事实月结 840.64、
+    申报表 4203.20、减免填 0。收敛后两条路都经 policy.calculate_income_tax。
+    """
+
+    def test_month_close_and_prepayment_agree(self, db):
+        from engine_income_tax import IncomeTaxEngine
+
+        account = models.Account(
+            id=2, name="一般纳税人小微", type="company", code="gen-smallmicro",
+            taxpayer_type_l3="general", urban_tax_rate_tier_l3="city")
+        db.add(account)
+        db.flush()
+        db.add(models.TaxpayerTypeHistory(
+            account_id=2, taxpayer_type_l3="general",
+            effective_period="2025-12", effective_date=date(2025, 12, 1),
+            basis="测试基线", confirmation_status="confirmed",
+            confirmed_at=datetime(2025, 12, 1), is_initial=True))
+        db.flush()
+
+        ledger_id = get_or_create_ledger_id(db, 2)
+
+        def _la(code):
+            return db.query(models_finance.LedgerAccount).filter(
+                models_finance.LedgerAccount.ledger_id == ledger_id,
+                models_finance.LedgerAccount.code == code).first().id
+
+        # 收入 10000、成本 5000、费用 2000 → 利润 3000（低于 300 万小微门槛）
+        for name, day, lines in [
+            ("确认收入", date(2026, 3, 10),
+             [("1122", "10000", "0"), ("6001", "0", "10000")]),
+            ("结转成本", date(2026, 3, 10),
+             [("6401", "5000", "0"), ("1405", "0", "5000")]),
+            ("支付费用", date(2026, 3, 20),
+             [("6601", "2000", "0"), ("1002", "0", "2000")]),
+        ]:
+            move = models_finance.AccountMove(
+                ledger_id=ledger_id, name=name, move_type="manual",
+                date_l1=day, state="posted")
+            db.add(move)
+            db.flush()
+            db.add_all([
+                models_finance.AccountMoveLine(
+                    move_id=move.id, ledger_account_id=_la(code),
+                    debit_l2=Decimal(debit), credit_l2=Decimal(credit))
+                for code, debit, credit in lines
+            ])
+        db.commit()
+
+        month = IncomeTaxEngine(db).calculate(2, "2026-03")
+        prepay = generate_income_tax_prepayment(db, 2, 2026, 1)
+
+        # 3000 × 25% × 20% = 150；减免 = 法定 750 − 150 = 600
+        assert month.tax_payable_l2 == Decimal("150.00")
+        assert prepay["actual_tax_payable"] == Decimal("150.00")
+        assert prepay["small_micro_discount"] == Decimal("600.00")
+        assert month.trace["rate"]["final_type"] == "small_micro"
