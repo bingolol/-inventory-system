@@ -1,4 +1,6 @@
-from pydantic import BaseModel, Field, field_validator
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
 from services.auth_policy import (
     PASSWORD_MAX_LENGTH,
@@ -152,6 +154,8 @@ class SetUserStatusRequest(BaseModel):
 class UserCreatedResponse(BaseModel):
     """建号不是登录：只回账号信息，不发令牌。"""
 
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     username: str
     role: str
@@ -160,15 +164,26 @@ class UserCreatedResponse(BaseModel):
 
 
 class UserListItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     username: str
     role: str
     is_active: bool
-    created_at: str
+    created_at: datetime | None
     must_change_password: bool
     failed_login_count: int
-    locked_until: str | None
-    last_login_at: str | None
+    locked_until: datetime | None
+    last_login_at: datetime | None
+
+    @field_serializer("created_at", "locked_until", "last_login_at")
+    def _format_datetime(self, value, info):
+        """展示层统一到分钟；created_at 缺值给空串，锁定/登录时间保持 NULL。"""
+        if value is None:
+            return "" if info.field_name == "created_at" else None
+        if isinstance(value, str):
+            return value
+        return value.strftime("%Y-%m-%d %H:%M")
 
 
 class UserListResponse(BaseModel):
@@ -176,6 +191,8 @@ class UserListResponse(BaseModel):
 
 
 class UserInfoResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     username: str
     account_id: int
     is_active: bool

@@ -336,13 +336,7 @@ def get_me(db: Session = Depends(get_db),
     user = _resolve_user(authorization, db)
     if user is None:
         raise HTTPException(status_code=401, detail="未登录或令牌无效")
-    return UserInfoResponse(
-        username=user.username,
-        account_id=user.account_id,
-        is_active=user.is_active,
-        role=user.role,
-        must_change_password=bool(user.must_change_password),
-    )
+    return UserInfoResponse.model_validate(user)
 
 
 def _require_admin(authorization: str, db: Session) -> models.User:
@@ -381,9 +375,7 @@ def create_user(body: CreateUserRequest, db: Session = Depends(get_db),
     db.add(user)
     db.commit()
 
-    return UserCreatedResponse(id=user.id, username=user.username,
-                               role=user.role, account_id=user.account_id,
-                               must_change_password=True)
+    return UserCreatedResponse.model_validate(user)
 
 
 @router.get("/api/auth/users", response_model=UserListResponse)
@@ -391,20 +383,7 @@ def list_users(db: Session = Depends(get_db),
                authorization: str = Header("", alias="Authorization")):
     _require_admin(authorization, db)
     rows = db.query(models.User).order_by(models.User.id).all()
-    return UserListResponse(users=[
-        UserListItem(
-            id=u.id,
-            username=u.username,
-            role=u.role,
-            is_active=u.is_active,
-            created_at=u.created_at.strftime("%Y-%m-%d %H:%M") if u.created_at else "",
-            must_change_password=bool(u.must_change_password),
-            failed_login_count=u.failed_login_count or 0,
-            locked_until=u.locked_until.strftime("%Y-%m-%d %H:%M") if u.locked_until else None,
-            last_login_at=u.last_login_at.strftime("%Y-%m-%d %H:%M") if u.last_login_at else None,
-        )
-        for u in rows
-    ])
+    return UserListResponse(users=[UserListItem.model_validate(u) for u in rows])
 
 
 def _get_user_or_404(db: Session, user_id: int) -> models.User:
@@ -475,17 +454,7 @@ def set_user_status(user_id: int, body: SetUserStatusRequest,
         target.failed_login_count = 0
         target.locked_until = None
     db.commit()
-    return UserListItem(
-        id=target.id,
-        username=target.username,
-        role=target.role,
-        is_active=target.is_active,
-        created_at=target.created_at.strftime("%Y-%m-%d %H:%M") if target.created_at else "",
-        must_change_password=bool(target.must_change_password),
-        failed_login_count=target.failed_login_count or 0,
-        locked_until=target.locked_until.strftime("%Y-%m-%d %H:%M") if target.locked_until else None,
-        last_login_at=target.last_login_at.strftime("%Y-%m-%d %H:%M") if target.last_login_at else None,
-    )
+    return UserListItem.model_validate(target)
 
 
 @router.post("/api/auth/users/{user_id}/unlock", response_model=UserListItem)
@@ -497,17 +466,7 @@ def unlock_user(user_id: int, db: Session = Depends(get_db),
     target.failed_login_count = 0
     target.locked_until = None
     db.commit()
-    return UserListItem(
-        id=target.id,
-        username=target.username,
-        role=target.role,
-        is_active=target.is_active,
-        created_at=target.created_at.strftime("%Y-%m-%d %H:%M") if target.created_at else "",
-        must_change_password=bool(target.must_change_password),
-        failed_login_count=0,
-        locked_until=None,
-        last_login_at=target.last_login_at.strftime("%Y-%m-%d %H:%M") if target.last_login_at else None,
-    )
+    return UserListItem.model_validate(target)
 
 
 @router.post("/api/auth/logout", response_model=LogoutResponse)
