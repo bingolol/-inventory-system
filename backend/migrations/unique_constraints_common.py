@@ -61,6 +61,7 @@ def load_registry() -> dict[str, ConstraintSpec]:
         uq_bank_reference_opening,
         uq_document_sequences,
         uq_expenses_request_id,
+        uq_invoice_blue_product,
         uq_invoices_code_no,
         uq_partner_tax_id,
         uq_products_sku,

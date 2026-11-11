@@ -3,6 +3,9 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
+import pytest
+from sqlalchemy.exc import IntegrityError
+
 from commands.base import dispatch
 from commands.product_commands import AdjustInventory
 from database import SessionLocal, set_maintenance_mode
@@ -455,7 +458,13 @@ def test_sale_return_without_red_marks_red_invoice_pending(client, db):
     assert allocation.basis_json['red_invoice_pending'] is True
 
 
-def test_same_product_multiple_blue_lines_need_explicit_mapping(client, db):
+def test_same_product_multiple_blue_lines_now_rejected_at_db(client, db):
+    """历史遗留的同票同商品蓝票行已无法再造（部分唯一索引兜底）。
+
+    旧用例用 ORM 直插两条同商品蓝票行，验证红票逐行显式映射。蓝票同票同商品
+    唯一下沉到 DB 后，这种蓝票状态本身已不可出现；红票多行分别冲不同原票行
+    的放行由 test_invoice_blue_product_unique.py 在 DB 层按原票行 ID 验证。
+    """
     _switch_to_general(client)
     product = ensure_test_product()
     invoice_no = f'LEGACY-DUP-{uuid.uuid4().hex[:10].upper()}'
@@ -471,25 +480,25 @@ def test_same_product_multiple_blue_lines_need_explicit_mapping(client, db):
     )
     db.add(original)
     db.flush()
-    for tax, gross in ((Decimal('13.00'), Decimal('113.00')),
-                       (Decimal('13.00'), Decimal('113.00'))):
+    db.add(InvoiceItem(
+        invoice_id=original.id, product_id=product, quantity_l1=1,
+        unit_price_l1=Decimal('100.00'), tax_rate_l1=Decimal('0.13'),
+        total_price_l1=Decimal('100.00'), tax_amount_l1=Decimal('13.00'),
+        amount_with_tax_l1=Decimal('113.00'),
+    ))
+    db.flush()
+
+    with pytest.raises(IntegrityError) as exc:
         db.add(InvoiceItem(
             invoice_id=original.id, product_id=product, quantity_l1=1,
             unit_price_l1=Decimal('100.00'), tax_rate_l1=Decimal('0.13'),
-            total_price_l1=Decimal('100.00'), tax_amount_l1=tax,
-            amount_with_tax_l1=gross,
+            total_price_l1=Decimal('100.00'), tax_amount_l1=Decimal('13.00'),
+            amount_with_tax_l1=Decimal('113.00'),
         ))
-    db.commit()
-    db.refresh(original)
-
-    items = _red_items(original, [(0, 1, '-100.00', '-13.00', '-113.00'),
-                                  (1, 1, '-100.00', '-13.00', '-113.00')])
-    created = _post_red(client, original, items)
-    assert created.status_code == 200, created.text
-    red = db.query(Invoice).filter(
-        Invoice.invoice_no == created.json()['data']['invoice_no']).one()
-    assert len(red.items) == 2
-    assert len({item.original_invoice_item_id for item in red.items}) == 2
+        db.flush()
+    assert 'UNIQUE constraint failed' in str(exc.value)
+    assert 'invoice_items.invoice_id, invoice_items.product_id' in str(exc.value)
+    db.rollback()
 
 
 def test_sale_allowance_does_not_touch_inventory(client, db):

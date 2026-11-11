@@ -603,6 +603,10 @@ class InvoiceItem(Base):
     __table_args__ = (
         # 红票同一原行每张票只允许一行；普通票全为空不受影响
         UniqueConstraint('invoice_id', 'original_invoice_item_id', name='uix_invoice_item_original'),
+        # 蓝票（未关联原票行）同票同商品唯一；红票行带原票行 ID，不进本索引，
+        # 因此红票多行分别冲不同蓝票行仍放行（红冲迁移不能恢复整表唯一）。
+        Index('uq_invoice_items_blue_product', 'invoice_id', 'product_id', unique=True,
+              sqlite_where=text("original_invoice_item_id IS NULL")),
     )
 
 
