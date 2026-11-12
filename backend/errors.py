@@ -255,6 +255,23 @@ class ErrorCode(str, Enum):
     AUTH_USER_MANAGE_FORBIDDEN = "AUTH_USER_MANAGE_FORBIDDEN"
     # 建号用户名与现有用户冲突（#300）
     AUTH_USERNAME_TAKEN = "AUTH_USERNAME_TAKEN"
+    # ── 全局认证边界（B2）──
+    # 受保护接口缺少登录令牌
+    AUTH_REQUIRED = "AUTH_REQUIRED"
+    # 令牌伪造、过期或用户已停用
+    AUTH_TOKEN_INVALID = "AUTH_TOKEN_INVALID"
+    # 非管理员访问未授予的账本
+    ACCOUNT_ACCESS_DENIED = "ACCOUNT_ACCESS_DENIED"
+    # 非管理员调用账本写接口或成员接口
+    ADMIN_REQUIRED = "ADMIN_REQUIRED"
+    # 临时密码未改：服务端业务拦截
+    PASSWORD_CHANGE_REQUIRED = "PASSWORD_CHANGE_REQUIRED"
+    # 用户管理（AP-8 收敛）
+    AUTH_USER_NOT_FOUND = "AUTH_USER_NOT_FOUND"
+    AUTH_CANNOT_DISABLE_SELF = "AUTH_CANNOT_DISABLE_SELF"
+    AUTH_LAST_ADMIN_PROTECTED = "AUTH_LAST_ADMIN_PROTECTED"
+    AUTH_CANNOT_RESET_SELF = "AUTH_CANNOT_RESET_SELF"
+    AUTH_ACCOUNT_LOCKED = "AUTH_ACCOUNT_LOCKED"
 
 
 # ErrorCode → (HTTP status, default action, 中文消息模板, AI指令)
@@ -954,6 +971,56 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "用户名已存在：{username}，请换一个用户名。",
         "STOP_RETRYING. 用户名全局唯一，换名即可，不得覆盖或改动现有账号。"
     ),
+    ErrorCode.AUTH_REQUIRED: (
+        401, ActionType.LOGIN,
+        "未登录或登录已过期，请重新登录。",
+        "STOP_RETRYING. 先完成登录获取令牌，再携带 Authorization: Bearer <token> 重试。"
+    ),
+    ErrorCode.AUTH_TOKEN_INVALID: (
+        401, ActionType.LOGIN,
+        "登录令牌无效或已过期，请重新登录。",
+        "STOP_RETRYING. 不重用、不伪造令牌；重新登录获取新令牌后再试。"
+    ),
+    ErrorCode.ACCOUNT_ACCESS_DENIED: (
+        403, ActionType.USER_SELECT,
+        "当前账号无权访问该账本，请选择自己有权限的账本。",
+        "STOP_RETRYING. 不跨账本读写；请从 GET /api/accounts 返回的账本中选择。"
+    ),
+    ErrorCode.ADMIN_REQUIRED: (
+        403, ActionType.CONTACT_ADMIN,
+        "该操作仅限管理员账号。",
+        "STOP_RETRYING. 不重试、不绕过角色检查；需要变更账本配置时请联系管理员。"
+    ),
+    ErrorCode.PASSWORD_CHANGE_REQUIRED: (
+        403, ActionType.USER_INPUT,
+        "当前账号必须先修改临时密码，才能继续业务操作。",
+        "STOP_RETRYING. 先调用 POST /api/auth/change-password 修改密码，再重试业务请求。"
+    ),
+    ErrorCode.AUTH_USER_NOT_FOUND: (
+        404, ActionType.USER_INPUT,
+        "用户不存在。",
+        "STOP_RETRYING. 核对用户 ID；不得按用户名猜一个已有账号。"
+    ),
+    ErrorCode.AUTH_CANNOT_DISABLE_SELF: (
+        409, ActionType.USER_INPUT,
+        "不能停用当前登录的管理员账号。",
+        "STOP_RETRYING. 停用自己会立即断开当前会话，请改用其他管理员操作。"
+    ),
+    ErrorCode.AUTH_LAST_ADMIN_PROTECTED: (
+        409, ActionType.CONTACT_ADMIN,
+        "不能停用最后一个启用的管理员。",
+        "STOP_RETRYING. 先启用或创建另一个管理员，再停用当前账号。"
+    ),
+    ErrorCode.AUTH_CANNOT_RESET_SELF: (
+        422, ActionType.USER_INPUT,
+        "重置自己的密码请使用“修改密码”，不走管理员重置。",
+        "STOP_RETRYING. 改用 POST /api/auth/change-password。"
+    ),
+    ErrorCode.AUTH_ACCOUNT_LOCKED: (
+        429, ActionType.USER_INPUT,
+        "账号因连续密码错误已锁定，请稍后再试；也可由管理员在“用户管理”中解锁。",
+        "STOP_RETRYING. 等待锁定到期或由管理员解锁；不得继续尝试口令。"
+    ),
 }
 
 
@@ -982,6 +1049,7 @@ class BusinessError(Exception):
         action_data: dict[str, Any] | None = None,
         data: dict[str, Any] | None = None,
         ai_instruction: str | None = None,
+        headers: dict[str, str] | None = None,
     ):
         if not isinstance(code, ErrorCode):
             raise TypeError("BusinessError.code 必须是 ErrorCode")
@@ -1000,6 +1068,7 @@ class BusinessError(Exception):
         self.data = data or {}
         # AI 指令：优先用传入的，否则从 registry 取默认值
         self.ai_instruction = ai_instruction or ERROR_INSTRUCTION_MAP.get(code, "")
+        self.headers = headers or {}
         super().__init__(self.message)
 
     def to_dict(self) -> dict[str, Any]:
