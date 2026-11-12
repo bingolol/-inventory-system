@@ -2,6 +2,7 @@
 
 import pytest
 
+import models
 from database import SessionLocal, init_db, set_maintenance_mode
 from commands.base import dispatch
 from commands.partner_commands import CreatePartner, UpdatePartner
@@ -74,11 +75,30 @@ class TestPartnerUniqueness:
         assert second.id != first.id
 
     def test_customer_and_supplier_tax_ids_are_scoped_separately(self, command_db):
-        supplier = _create(command_db, "同名税号供应商", "91320000TEST00001X", partner_type="supplier")
-        customer = _create(command_db, "同名税号客户", "91320000TEST00001X", partner_type="customer")
+        """同一税号在供应商表与客户表各自成立：两张独立表互不串。
+
+        主键是各表自增，跨表相等是正常现象，不能拿 id 不相等表达表隔离。
+        """
+        tax_id = "91320000TEST00001X"
+        supplier = _create(command_db, "同名税号供应商", tax_id, partner_type="supplier")
+        customer = _create(command_db, "同名税号客户", tax_id, partner_type="customer")
         command_db.commit()
-        assert supplier.tax_id == customer.tax_id == "91320000TEST00001X"
-        assert supplier.id != customer.id
+        assert supplier.tax_id == customer.tax_id == tax_id
+
+        # 各自表内按税号都查得到，且查到的就是自己
+        assert command_db.query(models.Supplier).filter(
+            models.Supplier.account_id == ACCOUNT_ID,
+            models.Supplier.tax_id == tax_id,
+        ).one().id == supplier.id
+        assert command_db.query(models.Customer).filter(
+            models.Customer.account_id == ACCOUNT_ID,
+            models.Customer.tax_id == tax_id,
+        ).one().id == customer.id
+
+        # 隔离不是「两边都没查」：同表内再建同税号仍必须被拒
+        with pytest.raises(BusinessError) as exc:
+            _create(command_db, "同税号供应商二", tax_id, partner_type="supplier")
+        assert exc.value.code == ErrorCode.PARTNER_TAX_ID_DUPLICATE
 
     def test_update_tax_id_conflict_rejected(self, command_db):
         first = _create(command_db, "更新税号甲", "91320000UPD00001X")

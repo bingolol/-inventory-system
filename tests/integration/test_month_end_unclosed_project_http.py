@@ -101,3 +101,21 @@ def test_month_end_http_completes_after_confirmation_without_project_transfer(
     # 拍板红线：月结不自动结转项目成本——4001 累计贷方仍为 0，借方余额原样滞留存货类
     db.expire_all()
     assert _production_cost_credit_total(db) == Decimal('0.00')
+
+
+# MonthClose.vue / FinancialReports.vue 实际读取的键。前端带 X-Operator: user，
+# 不走 AI 网关的 {ok, entity} 信封，拿到的是 handler 透传的扁平结果 dict。
+FRONTEND_READ_KEYS = ("curr_vat", "target_income_tax", "depreciation_count")
+
+
+def test_month_close_response_contains_keys_read_by_pages(client, unclosed_ledger):
+    """月结响应必须含页面读取的全部键，且没有信封 data（页面直接读顶层）。"""
+    response = client.post('/api/finance/month-close',
+                           json={'period': PERIOD, 'require_confirm': False},
+                           headers={**make_headers(), 'X-Operator': 'user'})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert 'data' not in body, f'前端直接读顶层，实际键: {sorted(body)}'
+    missing = [key for key in FRONTEND_READ_KEYS if key not in body]
+    assert not missing, f'月结响应缺页面读取键 {missing}; 实际键: {sorted(body)}'

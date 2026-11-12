@@ -1,22 +1,21 @@
 """单据号迁移：解析失败必须阻断，序号段吃满三位以上。"""
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 
 from migrations.uq_document_sequences import _ORDER_RE, _seed_values, apply, check
 from migrations.unique_constraints_common import ConstraintConflict
 
-
-def _engine(tmp_path):
-    engine = create_engine(f"sqlite:///{tmp_path / 'seq.db'}")
-    with engine.begin() as conn:
-        conn.execute(text(
-            "CREATE TABLE purchase_orders (id INTEGER PRIMARY KEY, account_id INTEGER, order_no TEXT)"))
-        conn.execute(text(
-            "CREATE TABLE sale_orders (id INTEGER PRIMARY KEY, account_id INTEGER, order_no TEXT)"))
-        conn.execute(text(
-            "CREATE TABLE personal_advances (id INTEGER PRIMARY KEY, account_id INTEGER, advance_no TEXT)"))
-    return engine
+# 迁移只读这三张表的两列；用单元层共享内存库夹具后重建最小表，避免在单元测试里
+# 另建数据库引擎或碰真实 inventory.db（AP-10）。
+_MINIMAL_SCHEMA = (
+    "DROP TABLE IF EXISTS purchase_orders",
+    "CREATE TABLE purchase_orders (id INTEGER PRIMARY KEY, account_id INTEGER, order_no TEXT)",
+    "DROP TABLE IF EXISTS sale_orders",
+    "CREATE TABLE sale_orders (id INTEGER PRIMARY KEY, account_id INTEGER, order_no TEXT)",
+    "DROP TABLE IF EXISTS personal_advances",
+    "CREATE TABLE personal_advances (id INTEGER PRIMARY KEY, account_id INTEGER, advance_no TEXT)",
+)
 
 
 def test_order_regex_accepts_any_sequence_width():
@@ -39,9 +38,11 @@ def test_seed_values_reads_three_digit_sequence():
     }]
 
 
-def test_unparsable_doc_no_blocks_instead_of_guessing(tmp_path):
-    engine = _engine(tmp_path)
+def test_unparsable_doc_no_blocks_instead_of_guessing(db):
+    engine = db.get_bind()
     with engine.begin() as conn:
+        for statement in _MINIMAL_SCHEMA:
+            conn.execute(text(statement))
         conn.execute(text(
             "INSERT INTO purchase_orders (id, account_id, order_no) VALUES (1, 1, 'PO-001')"))
 
