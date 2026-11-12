@@ -288,7 +288,8 @@ const {
   beforeSubmit: (f) => {
     const isAdvance = f.payment_method === 'private_advance'
     return {
-      // 新建时前端真正生成幂等键：双击/重试复用同一 id，同内容不再只靠 60 秒窗口
+      // 新建时生成幂等键：每次提交一个 request_id，后端同键只建一单；
+      // 重复点击由 submitting 拦截，跨请求重试由 60 秒窗口与 409 确认出口兜底
       ...(currentExpenseId.value ? {} : { request_id: newRequestId() }),
       category: f.category,
       functional_category: f.functional_category,
