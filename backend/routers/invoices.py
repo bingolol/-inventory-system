@@ -45,6 +45,19 @@ from services.red_invoice import invoice_red_summary, item_red_summary
 router = APIRouter()
 
 
+def _raise_duplicate_product_if_hit(err_msg: str, items) -> None:
+    """把部分唯一索引冲突还原成 409 同商品重复，不让它落成 500/通用校验错误。"""
+    if "invoice_items.invoice_id" not in err_msg or "invoice_items.product_id" not in err_msg:
+        return
+    from collections import Counter
+    counts = Counter(getattr(item, "product_id", None) for item in (items or []))
+    product_ids = [pid for pid, cnt in counts.items() if cnt > 1]
+    raise BusinessError(
+        code=ErrorCode.ORDER_DUPLICATE_PRODUCT,
+        data={"product_ids": product_ids or ["未定位（数据库唯一约束）"]},
+    )
+
+
 def _duplicate_invoice_error(db: Session, account_id: int, invoice_no: Optional[str],
                              invoice_code: Optional[str] = "") -> BusinessError:
     """并发写入撞唯一索引时回查已有发票，让提示带上可定位的已有记录信息。"""
@@ -360,8 +373,10 @@ async def quick_create_invoice(
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "创建发票失败，请检查输入数据"})
     except IntegrityError as ie:
         err_msg = str(ie.orig) if ie.orig else str(ie)
+        # 错误顺位（BR-37）：票号唯一 409 → 同商品重复 409 → 其余校验错误
         if "uix_account_invoice_no" in err_msg or "invoices.account_id" in err_msg:
             raise _duplicate_invoice_error(db, account_id, invoice.invoice_no, invoice.invoice_code)
+        _raise_duplicate_product_if_hit(err_msg, invoice.items)
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"发票保存失败: {err_msg}"})
     db.refresh(db_invoice)
     if db_asset is not None:
@@ -609,7 +624,13 @@ async def update_invoice(
                 **update_kwargs
             )
             invoice = dispatch(cmd, db)
-    except IntegrityError:
+    except IntegrityError as ie:
+        err_msg = str(ie.orig) if ie.orig else str(ie)
+        # 错误顺位（BR-37）：票号唯一 409 → 同商品重复 409 → 其余按票号回查兜底
+        if "uix_account_invoice_no" in err_msg or "invoices.account_id" in err_msg:
+            raise _duplicate_invoice_error(db, account_id, invoice_update.invoice_no,
+                                           invoice_update.invoice_code)
+        _raise_duplicate_product_if_hit(err_msg, invoice_update.items)
         raise _duplicate_invoice_error(db, account_id, invoice_update.invoice_no,
                                        invoice_update.invoice_code)
     db.refresh(invoice)

@@ -965,6 +965,15 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "蓝字发票不得携带 related_original_invoice_id；红字发票请设置 is_red_invoice=true"},
             )
+        # BR-37：同一蓝票同商品多行在应用层先拒，顺序在票号唯一之后、金额/税率身份之前
+        if not cmd.is_red_invoice:
+            dup_pids = [pid for pid, cnt in Counter(it['product_id'] for it in cmd.items).items()
+                        if cnt > 1]
+            if dup_pids:
+                raise BusinessError(
+                    code=ErrorCode.ORDER_DUPLICATE_PRODUCT,
+                    data={"product_ids": dup_pids},
+                )
         # BR-27: tax_amount 为外部输入（发票上的实际税额），系统不推导
         amount_with_tax = to_decimal(cmd.amount_with_tax)
         tax_amount = to_decimal(cmd.tax_amount)

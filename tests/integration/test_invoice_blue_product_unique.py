@@ -55,7 +55,7 @@ def _item(db, invoice, product_id, *, original_invoice_item_id=None):
 
 
 def test_blue_duplicate_product_rejected_by_api(client):
-    """应用层先拦：同一蓝票同商品多行 422 ORDER_DUPLICATE_PRODUCT。"""
+    """应用层先拦：同一蓝票同商品多行 409 ORDER_DUPLICATE_PRODUCT。"""
     product_id = ensure_test_product()
     payload = {
         "invoice_no": f"BLUE-API-{uuid.uuid4().hex[:10].upper()}",
@@ -77,8 +77,38 @@ def test_blue_duplicate_product_rejected_by_api(client):
         ],
     }
     response = client.post("/api/invoices/quick", json=payload, headers=_headers())
-    assert response.status_code == 422, response.text
+    assert response.status_code == 409, response.text
     assert response.json()["error"]["code"] == "ORDER_DUPLICATE_PRODUCT"
+
+
+def test_invoice_number_duplicate_wins_over_duplicate_product(client, db):
+    """同一请求同时违反票号唯一与同商品重复：按顺位先报 409 INVOICE_DUPLICATE_NUMBER。"""
+    product_id = ensure_test_product()
+    existing = _invoice(db)
+    db.commit()
+
+    payload = {
+        "invoice_no": existing.invoice_no,
+        "invoice_code": "",
+        "direction": "in",
+        "invoice_type": "special",
+        "amount_with_tax": "226.00",
+        "tax_rate": "0.13",
+        "tax_amount": "26.00",
+        "counterparty_name": "蓝票唯一性供应商",
+        "seller_name": "蓝票唯一性供应商",
+        "buyer_name": "本公司",
+        "issue_date": "2026-06-15",
+        "is_red_invoice": False,
+        "purchase_order_action": "auto_create",
+        "items": [
+            {"product_id": product_id, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.13"},
+            {"product_id": product_id, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.13"},
+        ],
+    }
+    response = client.post("/api/invoices/quick", json=payload, headers=_headers())
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "INVOICE_DUPLICATE_NUMBER"
 
 
 def test_blue_duplicate_product_rejected_by_partial_unique_index(db):
