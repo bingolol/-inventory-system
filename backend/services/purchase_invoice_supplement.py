@@ -35,6 +35,14 @@ def _q2(value) -> Decimal:
     return Decimal(str(value or 0)).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
+def _required_money(value, field: str, label: str) -> Decimal:
+    """金额真相源字段缺值即拒（AP-7.3）：不把 None 折成 0 继续入账。"""
+    if value is None:
+        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": field, "field_label": label})
+    return Decimal(str(value)).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
 def _as_date(value) -> date | None:
     if value is None:
         return None
@@ -97,7 +105,8 @@ def post_supplement_adjustment(db, account_id: int, invoice):
 
     for field, label in (("amount_without_tax_l1", "发票不含税金额"),
                          ("tax_amount_l1", "发票税额"),
-                         ("amount_with_tax_l1", "发票价税合计")):
+                         ("amount_with_tax_l1", "发票价税合计"),
+                         ("issue_date_l1", "发票开票日期")):
         if getattr(invoice, field) is None:
             raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
                                 data={"field": f"Invoice.{field}", "field_label": label})
@@ -109,11 +118,15 @@ def post_supplement_adjustment(db, account_id: int, invoice):
     if existing is not None:
         return None
 
-    invoice_date = invoice.issue_date_l1 or purchase_order.purchase_date_l1
+    invoice_date = invoice.issue_date_l1
     deductible = _deductible(db, account_id, invoice_date)
 
-    vat_input = _q2(invoice.tax_amount_l1) if deductible else Decimal("0.00")
-    payable_adjustment = _q2(invoice.amount_with_tax_l1) - _q2(purchase_order.total_price_l1)
+    vat_input = (_required_money(invoice.tax_amount_l1, "Invoice.tax_amount_l1", "发票税额")
+                 if deductible else Decimal("0.00"))
+    payable_adjustment = (
+        _required_money(invoice.amount_with_tax_l1, "Invoice.amount_with_tax_l1", "发票价税合计")
+        - _required_money(purchase_order.total_price_l1,
+                          "PurchaseOrder.total_price_l1", "采购单价税合计"))
     inventory_total = vat_input - payable_adjustment   # 正数=冲减存货，负数=增加存货
     if vat_input == 0 and payable_adjustment == 0 and inventory_total == 0:
         return None
@@ -121,13 +134,16 @@ def post_supplement_adjustment(db, account_id: int, invoice):
     # ── 存货/费用分摊：按采购行含税金额占比，尾差给最后一项 ──
     from engine_inventory import InventoryEngine
     inventory_engine = InventoryEngine(db)
-    po_gross = _q2(purchase_order.total_price_l1)
+    po_gross = _required_money(purchase_order.total_price_l1,
+                               "PurchaseOrder.total_price_l1", "采购单价税合计")
     buckets = []  # (排序键, 商品ID或None, 含税金额)
     for item in sorted(purchase_order.items or [], key=lambda row: row.id):
         product = db.query(models.Product).filter(models.Product.id == item.product_id).first()
         tracked = bool(product and product.track_inventory_l3)
         buckets.append((item.product_id, item.product_id if tracked else None,
-                        _q2(item.total_price_l1)))
+                        _required_money(item.total_price_l1,
+                                        f"PurchaseOrderItem[{item.id}].total_price_l1",
+                                        "采购明细行含税金额")))
     if inventory_total != 0 and (po_gross == 0 or not buckets):
         raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
                             data={"field": "PurchaseOrder.items",

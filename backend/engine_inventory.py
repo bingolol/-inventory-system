@@ -203,7 +203,15 @@ class InventoryEngine:
                       "product_id": product_id, "details": "无入库流水，不能做价值调整"},
             )
 
-        old_value = Decimal(str(inv.total_value_l4 or 0))
+        if inv.total_value_l4 is None or inv.quantity_l4 is None:
+            missing = "Inventory.total_value_l4" if inv.total_value_l4 is None \
+                else "Inventory.quantity_l4"
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": missing, "field_label": "存货账面价值/数量",
+                      "product_id": product_id},
+            )
+        old_value = Decimal(str(inv.total_value_l4))
         new_value = old_value + delta_value
         if new_value < 0:
             raise BusinessError(
@@ -213,7 +221,7 @@ class InventoryEngine:
                     "补票成本调整会让存货出现负值；请先核对出库/退货时点"
                 )},
             )
-        quantity = Decimal(str(inv.quantity_l4 or 0))
+        quantity = Decimal(str(inv.quantity_l4))
         average_cost = ((new_value / quantity).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
                         if quantity > 0 else Decimal("0"))
 
