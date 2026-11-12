@@ -29,7 +29,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import database  # noqa: E402  （先定好工作区数据库路径，再导入模型）
 import models  # noqa: E402
 from enums import UserRole  # noqa: E402
-from services.auth_policy import active_admin_count, validate_password_strength  # noqa: E402
+from errors import BusinessError  # noqa: E402
+from services.auth_policy import disable_admin_guarded, validate_password_strength  # noqa: E402
 from services.passwords import (  # noqa: E402
     generate_salt,
     generate_temporary_password,
@@ -109,8 +110,10 @@ def unlock_user(db, username: str) -> None:
 def set_active(db, username: str, is_active: bool) -> None:
     user = _get_user(db, username)
     if not is_active:
-        if user.role == UserRole.ADMIN and user.is_active and active_admin_count(db, user.id) == 0:
-            raise CommandError("不能停用最后一个启用的管理员")
+        if user.role == UserRole.ADMIN and user.is_active:
+            # 与 HTTP 停用同一套判定：先拿写锁再数，两条 CLI 并发停用
+            # 不会把启用管理员清零（判定只留 active_admin_count 一处）。
+            disable_admin_guarded(db, user.id)
         _revoke_tokens(db, user)
     else:
         user.failed_login_count = 0
@@ -197,6 +200,9 @@ def run(argv: list[str] | None = None) -> int:
                 return 0
     except CommandError as exc:
         print(f"失败：{exc}", file=sys.stderr)
+        return 2
+    except BusinessError as exc:
+        print(f"失败：{exc.message}", file=sys.stderr)
         return 2
     finally:
         db.close()

@@ -203,6 +203,82 @@ class TestLastAdminConcurrency:
             models.UserAccount.user_id == user.id).count()
         assert remaining == 1
 
+    def test_concurrent_cli_disable_keeps_one_active_admin(self, db, monkeypatch):
+        from scripts import auth_admin
+
+        left = ensure_test_user(db, username="cc-cli-left", password="cc-pass-1",
+                                role="admin")
+        right = ensure_test_user(db, username="cc-cli-right", password="cc-pass-1",
+                                 role="admin")
+        others = db.query(models.User).filter(
+            models.User.role == "admin",
+            models.User.is_active == True,
+            models.User.id.notin_([left.id, right.id]),
+        ).all()
+
+        real_count = auth_policy.active_admin_count
+        both_counted = threading.Barrier(2)
+        barrier_breaks = []
+
+        def slow_count(session, exclude_user_id=None):
+            value = real_count(session, exclude_user_id)
+            # 两边都数完才放行：无写锁时两条 CLI 都在任何写入之前拿到旧值；
+            # 有写锁时后到者被挡在 BEGIN IMMEDIATE，屏障超时后单独继续。
+            try:
+                both_counted.wait(timeout=1)
+            except threading.BrokenBarrierError:
+                barrier_breaks.append(threading.current_thread().name)
+            return value
+
+        start = threading.Barrier(2)
+        out = []
+
+        def worker(username):
+            session = database.SessionLocal()
+            try:
+                start.wait(timeout=10)
+                auth_admin.set_active(session, username, False)
+                out.append(("ok", username))
+            except BusinessError as exc:
+                session.rollback()
+                out.append(("error", exc.code))
+            except Exception as exc:  # 线程内异常不静默，交给断言暴露
+                session.rollback()
+                out.append(("boom", repr(exc)))
+            finally:
+                session.close()
+
+        try:
+            for other in others:
+                _set_active(db, other.id, False)
+            monkeypatch.setattr(auth_policy, "active_admin_count", slow_count)
+            database.set_maintenance_mode(True)  # CLI 正常在 _maintenance() 内写库
+
+            threads = [
+                threading.Thread(target=worker, args=(left.username,)),
+                threading.Thread(target=worker, args=(right.username,)),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+
+            assert len(out) == 2, out
+            ok = [item for item in out if item[0] == "ok"]
+            errors = [item for item in out if item[0] == "error"]
+            assert len(ok) == 1, out
+            assert len(errors) == 1, out
+            assert errors[0][1] == ErrorCode.AUTH_LAST_ADMIN_PROTECTED, out
+            db.expire_all()
+            assert active_admin_count(db) >= 1
+        finally:
+            database.set_maintenance_mode(False)
+            monkeypatch.undo()
+            for other in others:
+                _set_active(db, other.id, True)
+            _set_active(db, left.id, True)
+            _set_active(db, right.id, True)
+
     def test_begin_immediate_blocks_second_writer(self, db):
         first = database.SessionLocal()
         second = database.SessionLocal()

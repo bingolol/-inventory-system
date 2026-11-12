@@ -254,13 +254,17 @@ class TestAdminCliHelpers:
 
     def test_disable_last_admin_refused(self, db):
         from scripts import auth_admin
+        from errors import BusinessError, ErrorCode, ERROR_STATUS_MAP
 
         admin = _make_user(db, f"cli-last-{uuid.uuid4().hex[:6]}", "cli-last-pass-1", "admin")
         # 让当前库里只剩这一个启用的管理员（同类的其它用例可能留下管理员）
         db.query(models.User).filter(models.User.id != admin.id).update({"is_active": False})
         db.commit()
-        with pytest.raises(auth_admin.CommandError):
+        # CLI 与 HTTP 共用同一个错误码；命令行入口在 main() 里转成操作者文案。
+        with pytest.raises(BusinessError) as caught:
             auth_admin.set_active(db, admin.username, False)
+        assert caught.value.code == ErrorCode.AUTH_LAST_ADMIN_PROTECTED
+        assert ERROR_STATUS_MAP[ErrorCode.AUTH_LAST_ADMIN_PROTECTED] == 409
 
     def test_generated_temporary_password_shape(self):
         from scripts import auth_admin
