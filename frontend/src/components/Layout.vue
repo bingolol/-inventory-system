@@ -85,7 +85,7 @@
       <el-form-item label="资产总额">
         <el-input-number v-model="renameForm.total_assets" :min="0" :step="10000" controls-position="right" placeholder="元" />
       </el-form-item>
-      <div class="settings-hint">用于小型微利企业资格判定（从业人数≤300 人、资产总额≤5000 万元）；留空表示未采集，不享受小微优惠。</div>
+      <div class="settings-hint">用于小型微利企业资格判定（从业人数≤300 人、资产总额≤5000 万元）；未采集时按 25% 预缴并提示补录。已录入只能修改，不能清空回未采集。</div>
     </el-form>
     <template #footer>
       <el-button @click="renameDialogVisible = false">取消</el-button>
