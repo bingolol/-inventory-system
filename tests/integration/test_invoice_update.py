@@ -237,7 +237,7 @@ def test_line_edit_rejects_duplicate_product_lines(client):
     response = client.put(
         f'/api/invoices/{invoice_id}', json={'items': items}, headers=_headers())
 
-    assert response.status_code == 409, response.text
+    assert response.status_code == 422, response.text
     assert response.json()['error']['code'] == 'ORDER_DUPLICATE_PRODUCT'
 
 

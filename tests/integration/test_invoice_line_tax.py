@@ -435,6 +435,6 @@ def test_duplicate_product_lines_are_rejected(client):
     payload = _sale_invoice_payload(product_id, product_id)
     before = client.get('/api/invoices', headers=_headers()).json()['total']
     response = _post_quick(client, payload)
-    assert response.status_code == 409, response.text
+    assert response.status_code == 422, response.text
     assert '重复' in response.text
     assert client.get('/api/invoices', headers=_headers()).json()['total'] == before

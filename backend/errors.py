@@ -403,7 +403,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "请改用 purchase_order_action=link_existing 并带 related_order_id 关联既有采购单，不要重试 auto_create。"
     ),
     ErrorCode.ORDER_DUPLICATE_PRODUCT: (
-        409, ActionType.USER_INPUT,
+        422, ActionType.USER_INPUT,
         "同一张单据不可出现两行同一商品，重复商品ID: {product_ids}；"
         "蓝票请按不同商品分行录入，折扣/赠品用金额或数量调整表达，不要拆成同商品多行。",
         "STOP_RETRYING. 同一商品多行属于票据异常，请向用户确认按不同商品分行或合并同商品行；不要静默合并。"

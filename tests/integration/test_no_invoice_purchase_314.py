@@ -277,7 +277,7 @@ class TestNoInvoicePurchaseValidation:
                 {"product_id": product_id, "quantity": 2, "unit_price": "10.00"},
             ],
         )
-        assert resp.status_code == 409, resp.text
+        assert resp.status_code == 422, resp.text
         assert resp.json()["error"]["code"] == ErrorCode.ORDER_DUPLICATE_PRODUCT.value
 
     def test_missing_idempotency_key_rejected(self, client):

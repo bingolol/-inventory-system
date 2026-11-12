@@ -189,6 +189,17 @@ MESSAGE_OVERRIDE_BASELINE = {
 }
 
 
+def test_order_duplicate_product_status_pinned_to_422():
+    """BR-37 同票同商品重复的状态码锁定为 422（终审批准口径）。
+
+    三步合并期间这个码在 409/422 之间被来回改过，且每次都靠改用例断言消红。
+    这里直接钉注册表，任何一侧再改都会在本条失败，逼改动方先说明理由。
+    """
+    from errors import ERROR_STATUS_MAP, ErrorCode
+
+    assert ERROR_STATUS_MAP[ErrorCode.ORDER_DUPLICATE_PRODUCT] == 422
+
+
 def test_business_error_message_override_frozen():
     """BusinessError(message=) 覆盖冻结：新增必须走 data 模板；清理后须同步收缩基线"""
     current = Counter()

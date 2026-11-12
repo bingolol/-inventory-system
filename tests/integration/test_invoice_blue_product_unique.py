@@ -55,7 +55,7 @@ def _item(db, invoice, product_id, *, original_invoice_item_id=None):
 
 
 def test_blue_duplicate_product_rejected_by_api(client):
-    """应用层先拦：同一蓝票同商品多行 409 ORDER_DUPLICATE_PRODUCT。"""
+    """应用层先拦：同一蓝票同商品多行 422 ORDER_DUPLICATE_PRODUCT。"""
     product_id = ensure_test_product()
     payload = {
         "invoice_no": f"BLUE-API-{uuid.uuid4().hex[:10].upper()}",
@@ -77,7 +77,7 @@ def test_blue_duplicate_product_rejected_by_api(client):
         ],
     }
     response = client.post("/api/invoices/quick", json=payload, headers=_headers())
-    assert response.status_code == 409, response.text
+    assert response.status_code == 422, response.text
     assert response.json()["error"]["code"] == "ORDER_DUPLICATE_PRODUCT"
 
 

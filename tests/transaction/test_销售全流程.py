@@ -167,7 +167,7 @@ class Test创建销售单:
         """分摊后 unit_price 保留6位小数"""
 
     def test_duplicate_product_blocked(self, client, ids):
-        """销售单重复商品 → 409 ORDER_DUPLICATE_PRODUCT（发票驱动）"""
+        """销售单重复商品 → 422 ORDER_DUPLICATE_PRODUCT（发票驱动）"""
         resp = client.post("/api/invoices/quick", json={
 
             "certification_status": 'n_a',
@@ -181,11 +181,11 @@ class Test创建销售单:
                 {"product_id": ids["pid"], "quantity": 3, "unit_price": "200", "tax_rate": "0"},
             ],
         }, headers=HEADERS)
-        assert resp.status_code == 409, f"应返回 409，实为 {resp.status_code}: {resp.text}"
+        assert resp.status_code == 422, f"应返回 422，实为 {resp.status_code}: {resp.text}"
         assert resp.json()["error"]["code"] == "ORDER_DUPLICATE_PRODUCT"
 
     def test_purchase_duplicate_product_blocked(self, client, ids):
-        """采购单重复商品 → 409 ORDER_DUPLICATE_PRODUCT（发票驱动）"""
+        """采购单重复商品 → 422 ORDER_DUPLICATE_PRODUCT（发票驱动）"""
         resp = client.post("/api/invoices/quick", json={
 
             "certification_status": 'n_a',
@@ -199,7 +199,7 @@ class Test创建销售单:
                 {"product_id": ids["pid"], "quantity": 3, "unit_price": "200", "tax_rate": "0"},
             ],
         }, headers=HEADERS)
-        assert resp.status_code == 409, f"应返回 409，实为 {resp.status_code}: {resp.text}"
+        assert resp.status_code == 422, f"应返回 422，实为 {resp.status_code}: {resp.text}"
         assert resp.json()["error"]["code"] == "ORDER_DUPLICATE_PRODUCT"
 
     def test_different_products_ok(self, client, ids):
