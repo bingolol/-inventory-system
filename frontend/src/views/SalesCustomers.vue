@@ -26,6 +26,7 @@
             title="客户管理"
             search-placeholder="搜索客户名称"
             name-label="客户名称"
+            partner-label="客户"
             add-label="新增客户"
             add-title="新增客户"
             edit-title="编辑客户"

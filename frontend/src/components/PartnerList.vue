@@ -70,6 +70,7 @@ const props = defineProps({
   addLabel: { type: String, default: '新增' },
   addTitle: { type: String, default: '新增' },
   editTitle: { type: String, default: '编辑' },
+  partnerLabel: { type: String, default: '记录' },
   api: { type: Object, required: true }
 })
 
@@ -91,7 +92,7 @@ const {
 } = useCrudDialog({
   api: {
     // 重名走「409 提示 + 用户确认后二次提交」，confirm_duplicate_name 由包装层显式传值
-    create: (data) => createPartnerWithConfirm(props.api.create, data),
+    create: (data) => createPartnerWithConfirm(props.api.create, data, props.partnerLabel),
     update: (id, data) => props.api.update(id, data)
   },
   createEmptyForm: () => ({ name: '', contact: '', phone: '', address: '', notes: '' }),
