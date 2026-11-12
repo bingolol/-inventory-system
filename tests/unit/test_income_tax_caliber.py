@@ -157,7 +157,8 @@ class TestGeneralTaxpayerSmallMicroConvergence:
 
         account = models.Account(
             id=2, name="一般纳税人小微", type="company", code="gen-smallmicro",
-            taxpayer_type_l3="general", urban_tax_rate_tier_l3="city")
+            taxpayer_type_l3="general", urban_tax_rate_tier_l3="city",
+            employee_count_l3=10, total_assets_l3=Decimal("1000000"))
         db.add(account)
         db.flush()
         db.add(models.TaxpayerTypeHistory(

@@ -54,7 +54,10 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
     taxpayer_type: 'small_scale',
     urban_tax_rate_tier: '',
     income_tax_method: 'unset',
-    vat_filing_cycle: ''
+    vat_filing_cycle: '',
+    // GT-D10：小型微利两项法定条件，留空表示未采集（不享受小微优惠）
+    employee_count: null,
+    total_assets: null
   })
   const createForm = ref(emptyCreateForm())
   const createLoading = ref(false)
@@ -82,6 +85,15 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
     if (isIndividualBusiness) {
       payload.income_tax_method = createForm.value.income_tax_method
       payload.vat_filing_cycle = createForm.value.vat_filing_cycle
+    }
+    // 小型微利条件：采集到就提交，未填不提交（后端保持 NULL，不按 0 处理）
+    if (createForm.value.type !== 'personal') {
+      if (createForm.value.employee_count !== null && createForm.value.employee_count !== '') {
+        payload.employee_count = createForm.value.employee_count
+      }
+      if (createForm.value.total_assets !== null && createForm.value.total_assets !== '') {
+        payload.total_assets = createForm.value.total_assets
+      }
     }
     createLoading.value = true
     try {

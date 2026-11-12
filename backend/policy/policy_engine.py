@@ -12,7 +12,7 @@ from typing import Optional
 
 from policy.vat_facts import resolve_small_scale_vat_policy
 from policy.income_tax_facts import load_income_tax_facts
-from policy.entity_profile import EntityProfile, refine_small_micro
+from policy.entity_profile import EntityProfile, refine_small_micro, small_micro_disqualifier
 from errors import BusinessError, ErrorCode
 from enums import VAT_FILING_TAXPAYER_TYPES
 from utils import _d, Q2
@@ -171,12 +171,16 @@ def calculate_income_tax(
     income_facts = load_income_tax_facts(ref_date)
     profit = _d(profit)
 
-    # 小型微利判定只在这里做一次：一般纳税人身份不排斥小微优惠，利润在门槛内即按
-    # 小微口径计税。月结（engine_income_tax）与 A200000 申报表（tax_declarations）
-    # 都走本函数，禁止各自 refine——两边各判一次就会一边优惠一边法定（缺陷 GT-D02）。
-    if (apply_small_micro and profile.income_type == "general"
-            and profit <= income_facts.small_micro_threshold):
-        profile = refine_small_micro(profile, profit, income_facts.small_micro_threshold)
+    # 小型微利判定只在这里做一次：一般纳税人身份不排斥小微优惠，但必须同时满足
+    # 利润、从业人数、资产总额三项法定条件（GT-D10）。月结（engine_income_tax）与
+    # A200000 申报表（tax_declarations）都走本函数，禁止各自 refine——两边各判一次
+    # 就会一边优惠一边法定（缺陷 GT-D02）。
+    small_micro_reject = ""
+    if apply_small_micro and profile.income_type == "general":
+        small_micro_reject = small_micro_disqualifier(
+            profile, profit, income_facts.small_micro_threshold) or ""
+        if not small_micro_reject:
+            profile = refine_small_micro(profile, profit, income_facts.small_micro_threshold)
 
     if profile.income_type == "personal":
         return IncomeTaxResult(
@@ -204,6 +208,8 @@ def calculate_income_tax(
         tax_payable = (profit * statutory_rate).quantize(Q2, rounding=ROUND_HALF_UP)
         if profile.income_type == "small_micro":
             reduction_item = f"不符合小型微利企业优惠条件（>{income_facts.small_micro_threshold}）"
+        elif small_micro_reject:
+            reduction_item = f"不符合小型微利企业优惠条件（{small_micro_reject}）"
         else:
             reduction_item = "一般企业（法定税率25%）"
 

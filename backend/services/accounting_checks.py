@@ -381,6 +381,8 @@ def income_tax_check(profit: Decimal, income_type: Optional[str], ref_date: date
                 effective_date=profile.effective_date,
                 urban_tax_rate_tier=profile.urban_tax_rate_tier,
                 ref_date_assumed=profile.ref_date_assumed,
+                employee_count=profile.employee_count,
+                total_assets=profile.total_assets,
             )
         result = policy_income_tax(profile, profit, ref_date=ref_date,
                                    apply_small_micro=caliber is None)

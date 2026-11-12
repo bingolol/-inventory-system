@@ -111,6 +111,16 @@
           <el-radio value="other">其他地区（1%）</el-radio>
         </el-radio-group>
       </el-form-item>
+      <!-- GT-D10：小型微利除利润外还有从业人数≤300、资产总额≤5000万两项法定条件；
+           按实际采集，留空则不享受小微优惠（系统不代填 0）。 -->
+      <template v-if="createForm.type !== 'personal'">
+        <el-form-item label="从业人数">
+          <el-input-number v-model="createForm.employee_count" :min="0" :step="1" controls-position="right" placeholder="人（含劳务派遣）" />
+        </el-form-item>
+        <el-form-item label="资产总额">
+          <el-input-number v-model="createForm.total_assets" :min="0" :step="10000" controls-position="right" placeholder="元" />
+        </el-form-item>
+      </template>
     </el-form>
     <template #footer>
       <el-button @click="createDialogVisible = false">取消</el-button>

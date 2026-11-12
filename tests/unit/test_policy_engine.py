@@ -35,6 +35,10 @@ def _income_profile(income_type: str) -> EntityProfile:
         income_type=income_type,
         surcharge_halved_l3=(income_type != "general"),
         effective_date=date(2026, 6, 30),
+        # GT-D10：小微判定还需从业人数与资产总额；这两个用例验证 GT-D02 收敛，
+        # 按满足条件的采集值构造（缺值场景另见 test_small_micro_conditions_gt_d10）。
+        employee_count=10,
+        total_assets=Decimal("1000000"),
     )
 
 
