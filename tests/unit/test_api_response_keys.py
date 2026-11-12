@@ -38,6 +38,12 @@ API_MODULES = tuple(sorted(
 
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 _UPPER_METHODS = {method.upper() for method in _HTTP_METHODS}
+# 命令派发端点的统一响应信封（backend/operation_result.py::OperationResult.to_dict）。
+# handler 若 `return dispatch(...)` 的裸变量，按这组真实键登记，而不是落进未解析清单。
+OPERATION_RESULT_KEYS = frozenset({
+    "success", "operation", "entity_type", "entity_id",
+    "summary", "changes", "ai_hint", "data",
+})
 _JS_SUFFIXES = {".js", ".ts", ".vue"}
 _API_DEF_RE = re.compile(
     r"export\s+const\s+(\w+)\s*=\s*(?:\([^)]*\)|\w+)\s*=>\s*api\.(get|post|put|patch|delete)\(\s*"
@@ -271,9 +277,6 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/business-facts'),
     ('POST', '/api/business-todos/decision'),
     ('POST', '/api/cash-flows/transactions/{}/reverse'),
-    ('POST', '/api/customers'),
-    ('POST', '/api/expenses/{}/reverse'),
-    ('POST', '/api/finance/month-close'),
     ('POST', '/api/fixed-assets/batch-depreciate'),
     ('POST', '/api/fixed-assets/{}/depreciate'),
     ('POST', '/api/fixed-assets/{}/dispose'),
@@ -283,8 +286,6 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/invoices/{}/certify'),
     ('POST', '/api/invoices/{}/reverse'),
     ('POST', '/api/opening-balances'),
-    ('POST', '/api/payments'),
-    ('POST', '/api/payments/{}/reverse'),
     ('POST', '/api/personal-advances/{}/repay'),
     ('POST', '/api/personal-advances/{}/repayments/{}/reverse'),
     ('POST', '/api/personal-advances/{}/reverse'),
@@ -304,8 +305,6 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     # tests/integration/test_no_invoice_purchase_314.py 与 test_no_invoice_sale.py 钉住。
     ('POST', '/api/purchases/no-invoice'),
     ('POST', '/api/sales/no-invoice'),
-    ('POST', '/api/receipts'),
-    ('POST', '/api/receipts/{}/reverse'),
     ('POST', '/api/report-explanations'),
     ('POST', '/api/report-explanations/draft'),
     ('POST', '/api/report-explanations/{}/archive'),
@@ -438,12 +437,24 @@ def _handler_fields(endpoint):
     returns = [node for node in ast.walk(tree) if isinstance(node, ast.Return)]
     if not returns:
         return set(), {}, True, False
+    # 命令派发端点的 return 是一个裸变量（如 `return result`），字面量解析不到。
+    # 该变量由 dispatch(...) 赋值时，响应必为 OperationResult 统一信封，按真实键登记。
+    dispatched = {
+        target.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+        and _call_name(node.value) in {"dispatch", "dispatch_command"}
+    }
     for node in returns:
         value = node.value
+        if isinstance(value, ast.Name) and value.id in dispatched:
+            fields |= OPERATION_RESULT_KEYS
+            continue
         if isinstance(value, ast.Call):
-            name = value.func.id if isinstance(value.func, ast.Name) else (
-                value.func.attr if isinstance(value.func, ast.Attribute) else ""
-            )
+            name = _call_name(value)
             if name in {"Response", "StreamingResponse", "FileResponse", "HTMLResponse"}:
                 non_json = True
                 continue
@@ -470,6 +481,14 @@ def _handler_fields(endpoint):
             continue
         unresolved = True
     return fields, children, unresolved, non_json
+
+
+def _call_name(node: ast.Call) -> str:
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    return ""
 
 
 @lru_cache(maxsize=None)
