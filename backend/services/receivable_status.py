@@ -23,7 +23,7 @@ from typing import Optional
 from sqlalchemy import func
 
 import models
-from enums import PaymentStatus
+from enums import InvoiceDirection, PaymentStatus
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from utils import Q2, to_decimal
@@ -70,7 +70,7 @@ def received_amount(db, account_id: int, sale_order_id: int) -> Decimal:
         models.Invoice.account_id == account_id,
         models.Invoice.related_order_type == SALE_ORDER,
         models.Invoice.related_order_id == sale_order_id,
-        models.Invoice.direction == "out",
+        models.Invoice.direction == InvoiceDirection.OUT,
     ).all()]
     if invoice_ids:
         via_invoice = db.query(func.coalesce(func.sum(models.Receipt.amount_l1), 0)).filter(
