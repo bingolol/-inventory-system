@@ -16,12 +16,13 @@ import models
 from domain.line_tax import resolve_line_tax
 from domain.purchase_purpose import resolve_inventory_account_code
 from enums import (CertificationStatus, InvoiceChangeType, InvoiceDirection, InvoiceReviewStatus,
-                   InvoiceType, OrderSourceKind, OrderStatus, PaymentMethod)
+                   InvoiceType, OrderSourceKind, OrderStatus, PaymentMethod, TaxpayerType)
 from utils import to_decimal, Q2
 from utils.price import without_tax_from, line_amount_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from schemas.invoice import normalize_invoice_code, normalize_invoice_no, validate_private_advance_purchase
 from services.personal_advance_link import create_linked_purchase_advance
+from services.purchase_invoice_supplement import post_supplement_adjustment
 from services.payable_status import recalculate_payment_status
 from services.asset_category import ensure_fixed_asset_category_change
 
@@ -32,6 +33,8 @@ from accounting_engine import AccountingEngine
 from lineage import reads, writes
 
 from policy.entity_profile import build_profile
+from policy.taxpayer_context import context_for_date
+from policy.vat_facts import resolve_small_scale_vat_policy, validate_small_scale_invoice_rate
 from crud.invoice_linkage import validate_link_target
 from rules import enforce_rules
 from services.accounting_periods import is_period_closed, period_label
@@ -210,6 +213,38 @@ def _register_purchase_invoice_discrepancy(db, account_id: int, invoice, purchas
     return row
 
 
+def _validate_small_scale_out_invoice_rate(db, account_id: int, *, direction,
+                                           invoice_type, is_red_invoice: bool,
+                                           ref_date: date, rates, invoice_no) -> None:
+    """小规模纳税人销项专用发票税率前置校验（缺陷 SS-D02，创建与 PATCH 共用）。
+
+    小规模销项专票只允许 1%/3%（3% 为放弃减税，政策事实见 policy.vat_facts）。
+    全局合法税率集合 {1,3,6,9,13}% 没有身份/方向/票种维度，6% 专票能一路
+    落账并生成销售单、凭证与出库，直到季度报表才 422，账套已被污染。
+    这里在写库前按业务日期的身份段校验，与申报侧
+    crud.finance.tax_declarations 共用同一个 validate_small_scale_invoice_rate。
+
+    范围限定专票：普票的 3% 放开/放弃减税口径另有政策分支，不在本次缺陷内；
+    红字发票按原票税率冲回，不在创建/更新侧拦。
+    """
+    if is_red_invoice or direction != InvoiceDirection.OUT:
+        return
+    if invoice_type != InvoiceType.SPECIAL:
+        return
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    if account is None:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND,
+                            data={"account_id": account_id})
+    context = context_for_date(db, account, ref_date)
+    if context.taxpayer_type == TaxpayerType.GENERAL:
+        return
+    policy = resolve_small_scale_vat_policy(ref_date)
+    for rate in rates:
+        if rate is None:
+            continue
+        validate_small_scale_invoice_rate(policy, invoice_type, to_decimal(rate), invoice_no)
+
+
 # ═══════════════════════════════════════════════════════════
 # 1. CreateInvoice — 创建发票
 # ═══════════════════════════════════════════════════════════
@@ -382,6 +417,18 @@ class CreateInvoiceHandler(CommandHandler):
         if cmd.purpose not in (None, ""):
             resolve_inventory_account_code(cmd.purpose)
 
+        # 小规模销项专票税率前置校验：身份 + 业务日期 + 方向 + 票种（缺陷 SS-D02），
+        # 在写库前拦截，避免已生成销售单/凭证/出库后再由报表侧 422。
+        rates = []
+        if cmd.tax_rate is not None:
+            rates.append(cmd.tax_rate)
+        rates.extend(it.get('tax_rate') for it in cmd.items if it.get('tax_rate') is not None)
+        _validate_small_scale_out_invoice_rate(
+            db, cmd.account_id, direction=cmd.direction, invoice_type=cmd.invoice_type,
+            is_red_invoice=cmd.is_red_invoice,
+            ref_date=_as_date(cmd.business_date) or _as_date(issue_date),
+            rates=rates, invoice_no=cmd.invoice_no)
+
         db_invoice = models.Invoice(
             account_id=cmd.account_id,
             invoice_no=invoice_no,
@@ -481,6 +528,9 @@ class CreateInvoiceHandler(CommandHandler):
                 ).first()
                 _register_purchase_invoice_discrepancy(
                     db, cmd.account_id, db_invoice, linked_purchase_order)
+                # GT-D07：补票已认证时立即做价税分离入账；未认证则等认证命令再入账
+                if db_invoice.certification_status_l3 == CertificationStatus.CERTIFIED:
+                    post_supplement_adjustment(db, cmd.account_id, db_invoice)
             elif cmd.purchase_order_action == "auto_create":
                 _reject_duplicate_no_invoice_purchase(db, cmd, db_invoice)
                 purchase_order = _invoice_orders._auto_generate_purchase_order(
@@ -774,8 +824,22 @@ class UpdateInvoiceHandler(CommandHandler):
             ).first()
             _register_purchase_invoice_discrepancy(
                 db, cmd.account_id, invoice, linked_purchase_order)
+        # GT-D07：更新路径也可能把补票置为已认证或补建关联，统一在落库后补记价税分离
+        if (invoice.certification_status_l3 == CertificationStatus.CERTIFIED
+                and invoice.direction == InvoiceDirection.IN):
+            post_supplement_adjustment(db, cmd.account_id, invoice)
         if cmd.tax_rate_provided:
             invoice.tax_rate_l1 = cmd.tax_rate
+        # PATCH 同样能把小规模销项专票改成 6%：按更新后的有效方向/票种/日期再校验一次
+        update_rates = [invoice.tax_rate_l1]
+        if cmd.items is not None:
+            update_rates.extend(it.get('tax_rate') for it in cmd.items
+                                if it.get('tax_rate') is not None)
+        _validate_small_scale_out_invoice_rate(
+            db, cmd.account_id, direction=invoice.direction,
+            invoice_type=invoice.invoice_type, is_red_invoice=invoice.is_red_invoice,
+            ref_date=_as_date(invoice.issue_date_l1), rates=update_rates,
+            invoice_no=invoice.invoice_no)
         if red_prepared is not None:
             invoice.change_type_l1 = red_prepared['change_type']
             invoice.original_business_date_l1 = red_prepared['original_business_date']
@@ -879,6 +943,9 @@ class CertifyInvoiceHandler(CommandHandler):
         log_op(db, cmd.account_id, "update", EntityType.INVOICE.value, cmd.invoice_id,
              f"认证发票: {invoice.invoice_no}", operator=cmd.operator)
         db.flush()
+        # GT-D07：无票采购后补专票认证后补记价税分离，票账同步；幂等，重复认证不重复入账
+        post_supplement_adjustment(db, cmd.account_id, invoice)
+        db.flush()
         return invoice
 
 
@@ -922,6 +989,7 @@ class CreateInvoiceWithFixedAsset(Command):
     pdf_path: Optional[str] = None
     # 进项认证结论：无收件确认事实时由调用方显式声明（API 入口必填），本命令不代答
     certification_status: Optional[str] = None
+    certification_date: Any = None
 
     def __post_init__(self):
         # 红字发票的原票引用在构造时即为必填：与 CreateInvoice 同一契约
@@ -1027,7 +1095,7 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
         elif cmd.certification_status is not None:
             certification = {
                 'certification_status_l3': cmd.certification_status,
-                'certification_date_l3': None,
+                'certification_date_l3': cmd.certification_date,
             }
         else:
             raise BusinessError(

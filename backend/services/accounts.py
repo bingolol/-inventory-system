@@ -40,7 +40,9 @@ def update_account_profile(db: Session, account_id: int, name: str,
                            basis: Optional[str] = None,
                            urban_tax_rate_tier: Optional[str] = None,
                            income_tax_method: Optional[str] = None,
-                           vat_filing_cycle: Optional[str] = None):
+                           vat_filing_cycle: Optional[str] = None,
+                           employee_count: Optional[int] = None,
+                           total_assets=None):
     """更新账本名称、纳税人身份、城建税档次与个体工商户配置；改类型必须提供生效日期和依据。
 
     身份记录由 record_type_change 追加，CRUD 只负责持久化。
@@ -108,6 +110,19 @@ def update_account_profile(db: Session, account_id: int, name: str,
                f"城建税档次变更: {old_tier} -> {urban_tax_rate_tier}")
     for field, value in provided.items():
         column, label, _ = _INDIVIDUAL_CONFIG[field]
+        old_value = getattr(account, column)
+        if value == old_value:
+            continue
+        setattr(account, column, value)
+        log_op(db, account_id, "update", "account", account_id,
+               f"{label}变更: {old_value} -> {value}")
+    # GT-D10：小型微利两项法定条件的采集值；只写显式传入的项，缺值保持 NULL
+    for column, label, value in (
+        ("employee_count_l3", "从业人数", employee_count),
+        ("total_assets_l3", "资产总额", total_assets),
+    ):
+        if value is None:
+            continue
         old_value = getattr(account, column)
         if value == old_value:
             continue

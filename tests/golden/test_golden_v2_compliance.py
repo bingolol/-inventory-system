@@ -97,7 +97,8 @@ class TestGolden001v2:
         purchase_total = purchase_amount + purchase_tax
         r = c.post("/api/invoices/quick", json={
 
-            "certification_status": 'n_a',
+            # GT-D06：进项专票按已认证录入，采购成本取不含税口径
+            "certification_status": 'certified', "certification_date": "2026-01-05",
             "is_red_invoice": False,
             "invoice_no": "INV-V2-IN", "direction": "in", "invoice_type": "special",
             "seller_name": "准则供应商", "buyer_name": "本公司",

@@ -12,8 +12,12 @@ export const deleteSale = (id) => api.delete(`/sales/${id}`)
 // 无票通道（有票仍走发票驱动 /api/invoices/quick；POST /api/purchases 与 /api/sales 已停用）
 export const createNoInvoicePurchase = (data) => api.post('/purchases/no-invoice', data)
 export const createNoInvoiceSale = (data) => api.post('/sales/no-invoice', data)
+// 未来属期挂起的单据：业务日期到达后手动确认转正；状态机拒绝重复确认（只生效一次）
+export const confirmSuspendedPurchase = (id) => api.post(`/purchases/${id}/confirm-suspension`)
+export const confirmSuspendedSale = (id) => api.post(`/sales/${id}/confirm-suspension`)
 export default {
   getPurchases, createPurchase, updatePurchase, deletePurchase,
   getSales, createSale, updateSale, deleteSale,
   createNoInvoicePurchase, createNoInvoiceSale,
+  confirmSuspendedPurchase, confirmSuspendedSale,
 }

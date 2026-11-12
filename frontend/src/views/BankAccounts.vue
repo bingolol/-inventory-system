@@ -1,5 +1,6 @@
 <template>
   <div v-loading="loading">
+    <div class="page-title-row"><span class="page-title">银行账户</span></div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
       <el-select v-model="currentAccountId" placeholder="选择银行账户" style="width:240px;" @change="onAccountChange">
         <el-option v-for="acc in accounts" :key="acc.id" :label="`${acc.bank_name} (${maskAccount(acc.account_number)})`" :value="acc.id">
@@ -222,4 +223,5 @@ useAccountAwareData(async () => { await loadAccounts(); if (currentAccountId.val
 .bg { display:inline-block; padding:1px 8px; border-radius:4px; font-size:11px; font-weight:500; }
 .bs { background:var(--success-light); color:var(--success); }
 .bd { background:var(--danger-light); color:var(--danger); }
+.page-title-row { margin-bottom: 16px; }
 </style>

@@ -6,6 +6,7 @@ surcharge_halved_l3（附加税减半）来自 Account 配置，独立于 income
 
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from typing import Optional, TYPE_CHECKING
 
 from enums import ACCOUNT_KIND_INDIVIDUAL_BUSINESS, ACCOUNT_KIND_PERSONAL
@@ -17,7 +18,11 @@ from services.taxpayer_history import resolve_historical_taxpayer_type
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
-    from decimal import Decimal
+
+
+# GT-D10：小型微利企业法定条件（财政部 税务总局公告 2023 年第 12 号）
+SMALL_MICRO_MAX_EMPLOYEES = 300
+SMALL_MICRO_MAX_TOTAL_ASSETS = Decimal("50000000")
 
 
 @dataclass(frozen=True)
@@ -30,6 +35,9 @@ class EntityProfile:
     # True = 调用方没给属期，effective_date 是「按今天」取的（§2.9 禁止的回落形态，
     # 保留只为 #196 的参考计算用途；真实计算必须显式传属期）
     ref_date_assumed: bool = False
+    # GT-D10：小型微利另两项法定条件；None＝未采集，不当作 0（见 small_micro_disqualifier）
+    employee_count: Optional[int] = None
+    total_assets: Optional[Decimal] = None
 
 
 def resolve_taxpayer_type_by_date(account: "Account", db: "Session", ref_date: date) -> str:
@@ -56,6 +64,8 @@ def vat_deduction_enabled(account: "Account") -> bool:
     return context_for_taxpayer_type(taxpayer_type).enable_vat_deduction
 
 
+@reads(Account.employee_count_l3)
+@reads(Account.total_assets_l3)
 def build_profile(account: "Account", ref_date: Optional[date] = None,
                   vat_type_override: Optional[str] = None,
                   surcharge_halved_l3: Optional[bool] = None) -> EntityProfile:
@@ -107,6 +117,8 @@ def build_profile(account: "Account", ref_date: Optional[date] = None,
         effective_date=effective_date,
         urban_tax_rate_tier=getattr(account, "urban_tax_rate_tier_l3", None) if account else None,
         ref_date_assumed=ref_date_assumed,
+        employee_count=getattr(account, "employee_count_l3", None) if account else None,
+        total_assets=getattr(account, "total_assets_l3", None) if account else None,
     )
 
 
@@ -136,20 +148,42 @@ def load_account_with_profile(db: "Session", account_id: int,
     )
 
 
+def small_micro_disqualifier(profile: EntityProfile, profit: "Decimal",
+                             threshold: "Decimal") -> Optional[str]:
+    """返回不符合小型微利条件的原因；全部满足时返回 None（GT-D10）。
+
+    三项法定条件必须同时满足：年应纳税所得额、从业人数、资产总额。
+    缺采集值不代填 0，返回明确原因，由调用方按法定税率计算并回显。
+    """
+    if profit > threshold:
+        return f"年应纳税所得额超过 {threshold}"
+    if profile.employee_count is None:
+        return "从业人数未采集（不能确认≤300人）"
+    if profile.employee_count > SMALL_MICRO_MAX_EMPLOYEES:
+        return f"从业人数 {profile.employee_count} 人超过 {SMALL_MICRO_MAX_EMPLOYEES} 人"
+    if profile.total_assets is None:
+        return "资产总额未采集（不能确认≤5000万元）"
+    if Decimal(str(profile.total_assets)) > SMALL_MICRO_MAX_TOTAL_ASSETS:
+        return f"资产总额 {profile.total_assets} 元超过 5000 万元"
+    return None
+
+
 def refine_small_micro(profile: EntityProfile, profit: "Decimal", threshold: "Decimal") -> EntityProfile:
-    """对一般纳税人进一步判定小型微利企业身份（利润门槛）。
+    """对一般纳税人进一步判定小型微利企业身份（利润 + 人数 + 资产三项门槛）。
 
     仅影响 income_type（所得税税率），不影响 surcharge_halved_l3。
     """
     if profile.income_type != "general":
         return profile
-    if profit <= threshold:
-        return EntityProfile(
-            vat_type=profile.vat_type,
-            income_type="small_micro",
-            surcharge_halved_l3=profile.surcharge_halved_l3,  # 保持原值，不覆盖
-            effective_date=profile.effective_date,
-            urban_tax_rate_tier=profile.urban_tax_rate_tier,
-            ref_date_assumed=profile.ref_date_assumed,
-        )
-    return profile
+    if small_micro_disqualifier(profile, profit, threshold) is not None:
+        return profile
+    return EntityProfile(
+        vat_type=profile.vat_type,
+        income_type="small_micro",
+        surcharge_halved_l3=profile.surcharge_halved_l3,  # 保持原值，不覆盖
+        effective_date=profile.effective_date,
+        urban_tax_rate_tier=profile.urban_tax_rate_tier,
+        ref_date_assumed=profile.ref_date_assumed,
+        employee_count=profile.employee_count,
+        total_assets=profile.total_assets,
+    )

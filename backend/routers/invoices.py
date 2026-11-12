@@ -11,6 +11,7 @@ import logging
 import os
 
 from database import get_db
+import models
 from models import Invoice
 from schemas import (
     DeriveAmountsLineInput, DeriveAmountsLineResult, DeriveAmountsRequest,
@@ -157,6 +158,60 @@ def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
     )
 
 
+def _purchase_discrepancy_payload(db: Session, invoice: Invoice) -> Optional[dict]:
+    """后补专票与采购单金额不一致时，把已登记的差额回显到创建/更新响应（SS-D04）。
+
+    差额行由 CreateInvoice/UpdateInvoice 的 _register_purchase_invoice_discrepancy
+    写入（pending，系统不自动调账）。这里只读回显，并列出系统真实支持的处置动作；
+    响应只多一个字段，不改变既有字段与幂等行为。
+    """
+    row = db.query(models.PurchaseInvoiceDiscrepancy).filter(
+        models.PurchaseInvoiceDiscrepancy.account_id == invoice.account_id,
+        models.PurchaseInvoiceDiscrepancy.invoice_id == invoice.id,
+    ).order_by(models.PurchaseInvoiceDiscrepancy.id.desc()).first()
+    if row is None:
+        return None
+    invoice_total = _d(row.invoice_total_l1)
+    purchase_total = _d(row.purchase_total_l1)
+    difference = _d(row.difference_l1)
+    pending = row.status == "pending"
+    return {
+        "id": row.id,
+        "status": row.status,
+        "invoice_total": float(invoice_total),
+        "purchase_total": float(purchase_total),
+        "difference": float(difference),
+        "purchase_order_id": row.purchase_order_id,
+        "message": (f"后补发票含税 {invoice_total} 元与采购单含税 {purchase_total} 元"
+                    f"相差 {difference} 元，已登记待处理；系统不自动调账"),
+        "action_required": pending,
+        "todo_key": f"invoice_discrepancy:{row.id}",
+        "available_actions": [
+            {
+                "action": "resolve_invoice_discrepancy",
+                "label": "确认差额并标记已处理",
+                "endpoint": "/api/business-todos/decision",
+            },
+            {
+                "action": "keep_pending",
+                "label": "暂不处理，保留待办",
+                "endpoint": None,
+            },
+        ] if pending else [],
+    }
+
+
+def _with_purchase_discrepancy(out: dict, db: Session, invoice: Invoice) -> dict:
+    """把差额登记并入 OperationResult.data，并用 ai_hint 明示待处理（SS-D04）。"""
+    payload = _purchase_discrepancy_payload(db, invoice)
+    if payload is None:
+        return out
+    out.setdefault("data", {})["purchase_invoice_discrepancy"] = payload
+    if payload["action_required"]:
+        out["ai_hint"] = payload["message"]
+    return out
+
+
 @router.get("", response_model=InvoiceListResponse)
 async def get_invoices(
     direction: Optional[str] = None,
@@ -280,7 +335,7 @@ async def create_invoice(
         ai_hint="发票已创建。",
         data=_invoice_to_out(db_invoice, db).model_dump(),
     changes={}, success=True)
-    return result.to_dict()
+    return _with_purchase_discrepancy(result.to_dict(), db, db_invoice)
 
 
 @router.post("/quick")
@@ -336,9 +391,13 @@ async def quick_create_invoice(
                     start_date=fa.start_date,
                     accumulated_depreciation=fa.accumulated_depreciation,
                     asset_status=fa.asset_status,
-                    # 快捷录入的发票默认无需进项认证，与下方普通创建分支同一入口口径；
-                    # 需要认证的票走收件确认（带抵扣结论）或 /certify 通道显式改判
-                    certification_status=CertificationStatus.N_A)
+                    # 认证事实随录入携带（GT-D06）；未提供按不适用处理
+                    certification_status=(
+                        invoice.certification_status
+                        or (CertificationStatus.PENDING
+                            if invoice.direction == "in" and invoice.invoice_type == "special"
+                            else CertificationStatus.N_A)),
+                    certification_date=invoice.certification_date)
                 result = dispatch(cmd, db)
                 db_invoice = result[EntityType.INVOICE.value]
                 db_asset = result["asset"]
@@ -377,7 +436,12 @@ async def quick_create_invoice(
                     change_date=invoice.change_date,
                     review_status=invoice.review_status,
                     review_reason=invoice.review_reason,
-                certification_status=CertificationStatus.N_A)
+                    certification_status=(
+                        invoice.certification_status
+                        or (CertificationStatus.PENDING
+                            if invoice.direction == "in" and invoice.invoice_type == "special"
+                            else CertificationStatus.N_A)),
+                    certification_date=invoice.certification_date)
                 db_invoice = dispatch(cmd, db)
                 db_asset = None
     except ValueError as e:
@@ -407,6 +471,7 @@ async def quick_create_invoice(
         data=_invoice_to_out(db_invoice, db).model_dump(),
     changes={}, success=True)
     out = op.to_dict()
+    _with_purchase_discrepancy(out, db, db_invoice)
     if db_invoice.related_order_id and db_invoice.related_order_type == EntityType.SALE_ORDER.value:
         out["sale_order_id"] = db_invoice.related_order_id
     if db_asset is not None:
@@ -467,7 +532,13 @@ async def upload_pdf(
                 issue_date=issue_date,
                 pdf_path=file_path,
                 notes=notes,
-            certification_status=CertificationStatus.N_A, items=[], payment_method='company')
+            # GT-D03：进项专票上传后是「待认证」，不是「无需认证」；
+            # 普通票与销项票才是不适用认证。
+            certification_status=(
+                CertificationStatus.PENDING
+                if direction == "in" and invoice_type == "special"
+                else CertificationStatus.N_A),
+            items=[], payment_method='company')
             db_invoice = dispatch(cmd, db)
     except IntegrityError:
         raise _duplicate_invoice_error(db, account_id, invoice_no, invoice_code)
@@ -659,7 +730,7 @@ async def update_invoice(
         ai_hint="发票已更新。",
         data=_invoice_to_out(invoice, db).model_dump(),
     changes={}, success=True)
-    return result.to_dict()
+    return _with_purchase_discrepancy(result.to_dict(), db, invoice)
 
 
 @router.delete("/{invoice_id}")

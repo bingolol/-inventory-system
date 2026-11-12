@@ -51,7 +51,7 @@ const stubs = {
   Warning: true
 }
 
-function createWrapper(props = {}) {
+function createWrapper(props = {}, extraStubs = {}) {
   return mount(OrderFormDialog, {
     props: {
       visible: true,
@@ -70,7 +70,7 @@ function createWrapper(props = {}) {
       hidePaymentStatus: true,
       ...props
     },
-    global: { stubs }
+    global: { stubs: { ...stubs, ...extraStubs } }
   })
 }
 
@@ -148,4 +148,47 @@ describe('OrderFormDialog', () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('partner-change')).toEqual([['客户A']])
   })
+
+  // GT-D09：采购创建弹窗必须有字段级规则，而不是只靠全局 toast
+  it('purchase create declares field-level rules for supplier/date/invoice', () => {
+    const wrapper = createWrapper({
+      orderType: 'purchase',
+      partnerField: 'supplier_id',
+      showDate: true,
+      showTaxRate: true,
+      showInvoiceFields: true
+    })
+    const rules = wrapper.vm.rules
+    expect(rules.supplier_id[0].required).toBe(true)
+    expect(rules.business_date[0].required).toBe(true)
+    expect(rules.invoice_no[0].required).toBe(true)
+    expect(rules.invoice_type[0].required).toBe(true)
+    expect(rules.tax_rate[0].required).toBe(true)
+  })
+
+  it('validate returns false when the form reports invalid fields', async () => {
+    const wrapper = createWrapper({}, {
+      'el-form': {
+        props: ['model', 'rules'],
+        template: '<form><slot /></form>',
+        methods: { validate: () => Promise.reject(new Error('invalid')) }
+      }
+    })
+    expect(await wrapper.vm.validate()).toBe(false)
+  })
+
+  it('validate returns true when the form passes', async () => {
+    const wrapper = createWrapper({}, {
+      'el-form': {
+        props: ['model', 'rules'],
+        template: '<form><slot /></form>',
+        methods: { validate: () => Promise.resolve(true) }
+      }
+    })
+    expect(await wrapper.vm.validate()).toBe(true)
+  })
+
+  // GT-D09 的字段级错误渲染由 e2e（tests/e2e/purchases.spec.js）覆盖：
+  // Element Plus 的 AsyncValidator 在 vitest/jsdom 下会停在 is-validating，
+  // 单测只能断言 rules 契约，断言不到真实错误文案。
 })

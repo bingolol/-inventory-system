@@ -110,7 +110,8 @@ def add_confirmed_identity_baseline(db, account_id, taxpayer_type="general"):
 
 def ensure_default_account(db, account_id=1, name="测试账本", code="test",
                            taxpayer_type="small_scale", identity="baseline",
-                           urban_tax_rate_tier="city"):
+                           urban_tax_rate_tier="city",
+                           employee_count=10, total_assets=1000000):
     """确保账本 Account + Ledger + LedgerAccount 存在（临时数据库 setup 后调用）。
 
     #124 候选 3 参数化：name/code/taxpayer_type/identity 可配，吸收
@@ -133,7 +134,9 @@ def ensure_default_account(db, account_id=1, name="测试账本", code="test",
     if not acc:
         acc = Account(id=account_id, name=name, code=code,
                       type="company", taxpayer_type_l3=taxpayer_type,
-                      urban_tax_rate_tier_l3=urban_tax_rate_tier)
+                      urban_tax_rate_tier_l3=urban_tax_rate_tier,
+                      employee_count_l3=employee_count,
+                      total_assets_l3=total_assets)
         db.add(acc)
         db.flush()
     acc.taxpayer_type_l3 = taxpayer_type

@@ -6,7 +6,7 @@ purchase_order_action='auto_create'），禁止直接 CreateOrder。
 RED→GREEN loop 验证 Buyer 侧的采购行为能正确触发会计系统和库存引擎。
 """
 import pytest
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from models import Account, Product, PurchaseOrder, PurchaseItem
@@ -90,7 +90,8 @@ class TestPurchaseCreateTriggersAccounting:
                 "unit_price": "10.00",
                 "tax_rate": "0.13",
             }],
-        certification_status='n_a', payment_method='company'), db)
+        certification_status='certified', certification_date=date(2026, 6, 1),
+            payment_method='company'), db)
         db.flush()
         order = db.query(PurchaseOrder).filter(
             PurchaseOrder.id == invoice.related_order_id
@@ -167,7 +168,8 @@ class TestPurchaseCreateTriggersAccounting:
                 "unit_price": "10.00",
                 "tax_rate": "0.13",
             }],
-        certification_status='n_a', payment_method='company'), db)
+        certification_status='certified', certification_date=date(2026, 6, 1),
+            payment_method='company'), db)
         db.flush()
         order = db.query(PurchaseOrder).filter(
             PurchaseOrder.id == invoice.related_order_id

@@ -19,7 +19,9 @@ from tests.factories import ensure_identity_baseline
 @pytest.fixture
 def small_scale_account(db):
     a = Account(id=1, name="小规模测试", type="company", code="py-test",
-                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
+                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city',
+                # GT-D10：小规模同样要过人数/资产两道门；本用例验证跨年补提口径，给合法小微事实
+                employee_count_l3=10, total_assets_l3=Decimal("1000000"))
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)

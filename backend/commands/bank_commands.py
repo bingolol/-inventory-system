@@ -53,6 +53,11 @@ class CreateBankAccountHandler(CommandHandler):
                 ai_instruction="STOP_RETRYING. 期初余额必须走 OpeningBalance 流程，不能在开户时直接录入。"
             )
 
+        # 期初银行余额只归属首个银行账户：开户前先数一次，第二个及以后的账户从 0 起
+        is_first_bank_account = db.query(BankAccount).filter(
+            BankAccount.account_id == cmd.account_id,
+        ).count() == 0
+
         bank_account = BankAccount(
             account_id=cmd.account_id,
             bank_name=data.bank_name,
@@ -63,8 +68,9 @@ class CreateBankAccountHandler(CommandHandler):
         db.add(bank_account)
         db.flush()
 
-        # 反向同步：若账本已有期初余额中的 bank_balance 但此前无银行账户导致未同步
-        latest_ob = db.query(_models.OpeningBalance).filter(
+        # 反向同步：若账本已有期初余额中的 bank_balance 但此前无银行账户导致未同步。
+        # 已有账户时不能再同步一次，否则同一笔期初被记进两个账户，账户子账合计翻倍。
+        latest_ob = None if not is_first_bank_account else db.query(_models.OpeningBalance).filter(
             _models.OpeningBalance.account_id == cmd.account_id,
         ).order_by(_models.OpeningBalance.date_l1.desc()).first()
         if latest_ob and latest_ob.bank_balance_l1 and latest_ob.bank_balance_l1 > 0:

@@ -15,8 +15,10 @@ class TaxCheckInput(BaseModel):
 
     period: str = Field(pattern=r'^[1-9][0-9]{3}-(0[1-9]|1[0-2])$', description='核对月份，格式YYYY-MM。每项结果另列实际取数期间')
     sales: Amount | None = Field(None, description='与结果所列发票口径对应的外部销售额；未知不填，确认无金额填0')
-    output_vat: Amount | None = Field(None, description='外部销项税额；一般纳税人核对填此项')
-    output_vat_special: Amount | None = Field(None, description='外部专票销项税额：小规模核对填此项，普票与无票销售不进核对基数；一般纳税人不消费')
+    output_vat: Amount | None = Field(
+        None,
+        description='外部销项税额。一般纳税人填申报表销项税额；小规模填专票票面销项税额'
+                    '（普票与无票销售不进核对基数）。两种身份同一字段，按身份段各自取数')
     input_vat: Amount | None = Field(None, description='外部进项税额')
     unpaid_vat: Amount | None = Field(None, description='外部月末未交增值税余额，非本期应补税额')
     income_tax: Amount | None = Field(None, description='外部本月所得税费用，非累计所得税、已预缴或应补税额')

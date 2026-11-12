@@ -54,6 +54,10 @@ class Account(Base):
     taxpayer_name_l1 = Column(String(200), nullable=True, comment="[L1-外部] 纳税人名称", info={"source":"external"})
     surcharge_halved_l3 = Column(Boolean, default=DEFAULT_SURCHARGE_HALVED_L3, comment="[L3-政策] 附加税减半标志（创建账本时配置，年末评估更新）", info={"source":"policy"})
     urban_tax_rate_tier_l3 = Column(String(20), nullable=False, comment="[L3-政策] 城建税档次: city(市区7%) / county(县城镇5%) / other(其他1%)", info={"source":"policy"})
+    # GT-D10：小型微利判定除利润外还有两项法定条件；缺值为 NULL，不代填 0，
+    # 读取端据此明确拒绝优惠（见 policy/entity_profile.small_micro_disqualifier）。
+    employee_count_l3 = Column(Integer, nullable=True, comment="[L3-政策] 小型微利判定：从业人数（人，含劳务派遣）", info={"source":"policy"})
+    total_assets_l3 = Column(Numeric(18, 2), nullable=True, comment="[L3-政策] 小型微利判定：资产总额（元）", info={"source":"policy"})
     # 个体工商户的两项建账配置：只在该类型账本上有值，其他账本保持 NULL。
     # 可空是为了让旧库升级能直接加列（不猜回填）；个体户建账入口强制显式选择申报周期。
     income_tax_method_l3 = Column(String(20), nullable=True, comment="[L3-政策] 经营所得征收方式: deemed(核定) / audit(查账) / unset(未定)；仅个体工商户账本有值", info={"source":"policy"})

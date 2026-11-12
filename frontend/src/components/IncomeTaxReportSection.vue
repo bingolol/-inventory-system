@@ -5,10 +5,8 @@
         <el-option v-for="year in years" :key="year" :label="year" :value="year" />
       </el-select>
       <el-select v-model="queryForm.quarter" placeholder="季度" style="width:120px">
-        <el-option label="第一季度" :value="1" />
-        <el-option label="第二季度" :value="2" />
-        <el-option label="第三季度" :value="3" />
-        <el-option label="第四季度" :value="4" />
+        <el-option v-for="q in quartersOf(queryForm.year)" :key="q"
+          :label="['第一季度','第二季度','第三季度','第四季度'][q - 1]" :value="q" />
       </el-select>
     </FilterBar>
 
@@ -29,6 +27,15 @@
           </div>
         </div>
       </div>
+
+      <!-- GT-D10：利润在门槛内但两项法定条件未采集时，明确告知按 25% 估算并给补录入口 -->
+      <el-alert
+        v-if="r.small_micro_unconfirmed"
+        type="warning" :closable="false" show-icon class="it-unconfirmed"
+      >
+        <template #title>{{ r.reduction_item || '小微资格未确认，按 25% 估算' }}</template>
+        <el-button type="primary" link @click="openAccountSettings">去账本设置补录从业人数 / 资产总额</el-button>
+      </el-alert>
 
       <div class="it-waterfall">
         <div class="it-step it-step-positive">
@@ -89,44 +96,60 @@ import { validGuidePeriod } from '../utils/taxGuideContext'
 import invoicesApi from '../api/invoices'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useReportYears } from '../composables/useReportYears'
 import { handleError } from '../utils/errorHandler'
-import { currentYear, currentQuarter, generateYears } from '../utils/date'
+import { currentYear, currentQuarter } from '../utils/date'
 import FilterBar from './FilterBar.vue'
+import { useAccountStore } from '../stores/account'
+
+const accountStore = useAccountStore()
+const openAccountSettings = () => accountStore.requestAccountSettings()
 
 const route = useRoute()
 const guidePeriod = validGuidePeriod(route.query.guidePeriod) ? route.query.guidePeriod : null
 const queryForm = ref({ year: guidePeriod ? Number(guidePeriod.slice(0, 4)) : currentYear(), quarter: guidePeriod ? Math.ceil(Number(guidePeriod.slice(5)) / 3) : currentQuarter() })
-const years = ref([])
+// D-06/SS-D06：年份与季度共用账本身份基线，年份切换时同步收紧季度可选范围
+const { years, loadYears, quartersOf, clampQuarter } = useReportYears(0)
 const r = ref(null)
 const loading = ref(false)
 
-const genYears = () => {
-  years.value = generateYears(-3, 0)
-}
-
 const resetFilters = () => {
-  queryForm.value = { year: currentYear(), quarter: currentQuarter() }
+  queryForm.value = {
+    year: currentYear(),
+    quarter: clampQuarter(currentYear(), currentQuarter()),
+  }
   getReport()
 }
 
 const getReport = async () => {
+  // 属期起点早于基线的季度后端会 409；查询前按年收紧，不把越界值发出去
+  queryForm.value.quarter = clampQuarter(queryForm.value.year, queryForm.value.quarter)
   loading.value = true
   try { r.value = await invoicesApi.getIncomeTaxReport(queryForm.value.year, queryForm.value.quarter) }
   catch (e) { handleError(e, { defaultMsg: '获取所得税报表失败，请检查所选季度是否有收入数据' }) }
   finally { loading.value = false }
 }
 
-genYears()
+watch(() => queryForm.value.year, year => {
+  queryForm.value.quarter = clampQuarter(year, queryForm.value.quarter)
+})
+
 watch(() => route.query.guidePeriod, value => {
   if (!validGuidePeriod(value)) return
   queryForm.value = { year: Number(value.slice(0, 4)), quarter: Math.ceil(Number(value.slice(5)) / 3) }
+  queryForm.value.quarter = clampQuarter(queryForm.value.year, queryForm.value.quarter)
   getReport()
 })
-useAccountAwareData(getReport)
+useAccountAwareData(async () => {
+  await loadYears()
+  queryForm.value.quarter = clampQuarter(queryForm.value.year, queryForm.value.quarter)
+  getReport()
+})
 </script>
 
 <style scoped>
 .it-page { animation: itFade 0.3s ease; margin-top: 16px; }
+.it-unconfirmed { margin-top: 16px; }
 @keyframes itFade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
 .it-hero {

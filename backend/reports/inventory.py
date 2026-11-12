@@ -18,7 +18,11 @@ def stock_components(moves):
         quantity, value = aggregates.get(move.product_id, (Decimal('0'), Decimal('0')))
         delta = _d(move.quantity_l1)
         quantity += delta
-        value += abs(_d(move.total_cost_l2)) * (Decimal('1') if delta > 0 else Decimal('-1'))
+        if delta == 0:
+            # 纯价值调整（补票价税分离等）：数量为 0，成本按带符号金额参与聚合
+            value += _d(move.total_cost_l2)
+        else:
+            value += abs(_d(move.total_cost_l2)) * (Decimal('1') if delta > 0 else Decimal('-1'))
         aggregates[move.product_id] = quantity, value
         move_ids.append(('stock_move', move.id))
     return aggregates, move_ids

@@ -70,7 +70,14 @@
         </el-table-column>
         <el-table-column v-if="orderType==='purchase'" prop="payment_method" label="支付方式" min-width="100" align="center"><template #default="{ row }"><span class="status-badge" :class="row.payment_method==='company'?'primary':'warning'">{{ enumsStore.getLabel('payment_method', row.payment_method) }}</span></template></el-table-column>
         <el-table-column prop="payment_status" :label="term.paymentStatusLabel" min-width="100" align="center"><template #default="{ row }"><StatusTag :status="row.payment_status" type="payment_status" size="small" /></template></el-table-column>
-        <el-table-column prop="status" label="状态" min-width="90"><template #default="{ row }"><StatusTag :status="row.status" type="order" size="small" /></template></el-table-column>
+        <el-table-column prop="status" label="状态" min-width="190">
+          <template #default="{ row }">
+            <StatusTag :status="row.status" type="order" size="small" />
+            <span v-if="row.status==='suspended'" class="suspended-hint">
+              业务日期 {{ formatDate(row.business_date) }} 未到，届时确认生效
+            </span>
+          </template>
+        </el-table-column>
         <el-table-column prop="business_date" :label="term.dateLabel" min-width="110"><template #default="{ row }">{{ formatDate(row.business_date) }}</template></el-table-column>
         <el-table-column prop="notes" label="备注" min-width="100" />
         <el-table-column v-if="orderType==='sale'" label="附件" min-width="70" align="center">
@@ -82,6 +89,9 @@
         <el-table-column label="操作" width="200" fixed="right">
           <template #default="{ row }">
             <el-button size="small" link type="primary" @click="showEdit(row)">编辑</el-button>
+            <el-popconfirm v-if="row.status==='suspended' && props.api.confirmSuspension" title="业务日期已到才能确认；确认后补记库存与凭证，只记一次" @confirm="handleConfirmSuspension(row)">
+              <template #reference><el-button size="small" link type="primary" style="margin-left:4px">到期确认</el-button></template>
+            </el-popconfirm>
             <el-dropdown v-if="row.status==='pending'" style="margin-left:4px">
               <el-button size="small" link type="primary">状态<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
               <template #dropdown><el-dropdown-menu><el-dropdown-item @click="orderForm.changeStatus(row.id,'completed')">完成</el-dropdown-item><el-dropdown-item v-if="!onCancel" @click="orderForm.changeStatus(row.id,'cancelled')">取消</el-dropdown-item></el-dropdown-menu></template>
@@ -112,6 +122,7 @@
     </el-card>
 
     <OrderFormDialog
+      ref="createDialogRef"
       v-model:visible="orderForm.dialogVisible.value"
       :is-edit="false"
       :form="orderForm.form.value"
@@ -125,7 +136,7 @@
       :partner-label="term.partnerLabel"
       :partner-field="term.partnerField"
       :partner-mode="term.partnerMode"
-      :show-date="orderType==='sale'"
+      :show-date="true"
       :show-tax-rate-on-edit="orderType!=='sale'"
       :show-stock="term.showStock"
       :show-custom-price="term.showCustomPrice"
@@ -230,6 +241,20 @@ const accountStore = useAccountStore()
 const accountName = computed(() => accountStore.currentAccount?.name || '')
 const noInvoiceLabel = computed(() => (props.orderType === 'sale' ? '新建无票销售' : '新建无票采购'))
 const noInvoiceDialogVisible = ref(false)
+// GT-D09：表单字段级校验结果由弹窗暴露的 validate() 返回，失败不再进入提交
+const createDialogRef = ref(null)
+
+// 未来属期挂起单据：属期到达后手动确认转正。不自动生效——自动任务与手动确认并存
+// 容易重复入账；状态机只允许 suspended→completed 一次，重复确认会被后端拒绝。
+async function handleConfirmSuspension(row) {
+  try {
+    await props.api.confirmSuspension(row.id)
+    ElMessage.success('已确认生效，库存与凭证只记一次')
+    loadData()
+  } catch (error) {
+    handleError(error, { defaultMsg: '确认生效失败，请检查业务日期是否已到' })
+  }
+}
 
 const {
   list, loading, keyword, dateRange, statusFilter, pagination,
@@ -386,6 +411,10 @@ async function _createPurchase(keepOpen) {
 }
 
 async function handleSave(keepOpen = false) {
+  if (createDialogRef.value) {
+    const valid = await createDialogRef.value.validate()
+    if (!valid) return
+  }
   if (props.orderType === 'sale') {
     try {
       await _createSaleViaInvoice(keepOpen)
@@ -420,6 +449,12 @@ async function handleEditSave() {
 <style scoped>
 .evidence-line {
   margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.suspended-hint {
+  display: block;
+  margin-top: 2px;
   font-size: 12px;
   color: var(--el-text-color-secondary);
 }

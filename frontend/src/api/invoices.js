@@ -4,7 +4,9 @@ export const getInvoices = (params) => api.get('/invoices', { params })
 export const getInvoice = (id) => api.get(`/invoices/${id}`)
 export const createInvoice = (data) => api.post('/invoices', data)
 export const updateInvoice = (id, data) => api.put(`/invoices/${id}`, data)
-export const certifyInvoice = (id) => api.post(`/invoices/${id}/certify`)
+// GT-D03：认证日期由用户录入（与平台用途确认日期一致），不能省略
+export const certifyInvoice = (id, certificationDate) =>
+  api.post(`/invoices/${id}/certify`, { certification_date: certificationDate })
 export const reverseInvoice = (id, reason) => api.post(`/invoices/${id}/reverse`, null, { params: { reason } })
 export const quickCreateInvoice = (data) => api.post('/invoices/quick', data)
 // 金额推导预填：计算权在后端唯一真相源 utils/price.py，前端不自带公式

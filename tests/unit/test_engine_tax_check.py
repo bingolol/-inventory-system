@@ -15,8 +15,8 @@ from tests.factories import ensure_default_account
 
 
 ZERO_DECLARED = {
-    # #329 默认账本为小规模：销项核对基数只含专票，手工对照值用新键 output_vat_special
-    "sales": 0, "output_vat_special": 0, "input_vat": 0,
+    # 默认账本为小规模：销项核对基数只含专票，外部对照统一走 output_vat（D-07）
+    "sales": 0, "output_vat": 0, "input_vat": 0,
     "unpaid_vat": 0, "income_tax": 0,
     "vat_payable_l1": 0, "surcharge": 0, "gross_profit": 0,
 }
@@ -62,7 +62,7 @@ class TestTaxCheckEngine:
 
     def test_zero_diff_within_tolerance_passes(self, db, ledger):
         """diff ≤ 0.01 视为通过（四舍五入容差）"""
-        declared = dict(ZERO_DECLARED, output_vat_special=0.005)
+        declared = dict(ZERO_DECLARED, output_vat=0.005)
         result = TaxCheckEngine(db, 1).execute("2026-06", declared=declared)
 
         assert _check(result, "销项税额")["passed"] is True

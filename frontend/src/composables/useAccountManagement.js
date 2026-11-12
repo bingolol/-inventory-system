@@ -14,15 +14,18 @@ import { handleError } from '../utils/errorHandler'
  * @param {Function} config.onAccountsChanged - 账本列表变更后的回调（如重新加载）
  */
 export function useAccountManagement({ accounts, accountStore, onAccountsChanged }) {
-  // ── 重命名 ──
+  // ── 账本设置（名称 + 小型微利两项法定条件）──
   const renameDialogVisible = ref(false)
-  const renameForm = ref({ name: '' })
+  const renameForm = ref({ name: '', employee_count: null, total_assets: null })
   const renameLoading = ref(false)
 
   const openRenameDialog = () => {
     const acc = accounts.value.find(a => a.id === Number(accountStore.currentAccountId))
     if (!acc) { ElMessage.warning('请先选择一个账本'); return }
     renameForm.value.name = acc.name
+    // GT-D10：存量账本补录入口；未采集保持 null，不代填 0
+    renameForm.value.employee_count = acc.employee_count ?? null
+    renameForm.value.total_assets = acc.total_assets ?? null
     renameDialogVisible.value = true
   }
 
@@ -31,8 +34,15 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
     if (!name) { ElMessage.warning('账本名称不能为空'); return }
     renameLoading.value = true
     try {
-      await accountsApi.updateAccount(Number(accountStore.currentAccountId), { name })
-      ElMessage.success('账本名称已更新')
+      const payload = { name }
+      if (renameForm.value.employee_count !== null && renameForm.value.employee_count !== '') {
+        payload.employee_count = renameForm.value.employee_count
+      }
+      if (renameForm.value.total_assets !== null && renameForm.value.total_assets !== '') {
+        payload.total_assets = renameForm.value.total_assets
+      }
+      await accountsApi.updateAccount(Number(accountStore.currentAccountId), payload)
+      ElMessage.success('账本设置已更新')
       renameDialogVisible.value = false
       await onAccountsChanged()
     } catch (e) {
@@ -54,7 +64,10 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
     taxpayer_type: 'small_scale',
     urban_tax_rate_tier: '',
     income_tax_method: 'unset',
-    vat_filing_cycle: ''
+    vat_filing_cycle: '',
+    // GT-D10：小型微利两项法定条件，留空表示未采集（不享受小微优惠）
+    employee_count: null,
+    total_assets: null
   })
   const createForm = ref(emptyCreateForm())
   const createLoading = ref(false)
@@ -82,6 +95,15 @@ export function useAccountManagement({ accounts, accountStore, onAccountsChanged
     if (isIndividualBusiness) {
       payload.income_tax_method = createForm.value.income_tax_method
       payload.vat_filing_cycle = createForm.value.vat_filing_cycle
+    }
+    // 小型微利条件：采集到就提交，未填不提交（后端保持 NULL，不按 0 处理）
+    if (createForm.value.type !== 'personal') {
+      if (createForm.value.employee_count !== null && createForm.value.employee_count !== '') {
+        payload.employee_count = createForm.value.employee_count
+      }
+      if (createForm.value.total_assets !== null && createForm.value.total_assets !== '') {
+        payload.total_assets = createForm.value.total_assets
+      }
     }
     createLoading.value = true
     try {

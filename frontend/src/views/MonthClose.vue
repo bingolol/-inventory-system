@@ -35,6 +35,15 @@
           <div class="result-item"><span class="result-label">所得税</span><span class="result-value">¥{{ formatMoney(lastResult.target_income_tax) }}</span></div>
         </div>
       </div>
+
+      <!-- GT-D10：缺从业人数/资产总额时，所得税按 25% 预缴，必须说明原因并给补录入口 -->
+      <el-alert
+        v-if="lastResult?.income_tax_unconfirmed"
+        type="warning" :closable="false" show-icon class="income-tax-hint"
+      >
+        <template #title>{{ lastResult.income_tax_note || '小微资格未确认，按 25% 预缴' }}</template>
+        <el-button type="primary" link @click="openAccountSettings">去账本设置补录从业人数 / 资产总额</el-button>
+      </el-alert>
     </el-card>
   </div>
 </template>
@@ -49,6 +58,10 @@ import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
 import { currentMonth } from '../utils/date'
+import { useAccountStore } from '../stores/account'
+
+const accountStore = useAccountStore()
+const openAccountSettings = () => accountStore.requestAccountSettings()
 
 const period = ref(currentMonth())
 const monthClosing = ref(false)
@@ -97,4 +110,5 @@ const handleMonthClose = async () => {
 .result-item { background:var(--bg-card); border-radius:8px; padding:12px; text-align:center; }
 .result-label { display:block; font-size:11px; color:var(--text-secondary); margin-bottom:4px; }
 .result-value { font-size:18px; font-weight:700; color:var(--text-primary); font-family:var(--font-mono); }
+.income-tax-hint { margin-top:12px; }
 </style>

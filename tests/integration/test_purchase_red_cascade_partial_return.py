@@ -17,36 +17,51 @@ import uuid
 from datetime import date
 from decimal import Decimal
 
-from factories import api_create_product
+from factories import api_create_product, api_create_supplier
 from helpers import get_account_id
 from models import Account, Invoice, StockMove
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
+from tests.integration.test_voucher_taxpayer_identity import (
+    _create_intake, _run_intake_business)
 
 
-def _quick_purchase_single_line(client, db, product_id, *,
-                                invoice_date="2026-06-15", quantity=3,
-                                unit_price="100.00", tax_rate="0.13",
-                                invoice_type="special"):
-    net = (Decimal(unit_price) * quantity).quantize(Decimal("0.01"))
-    tax = (net * Decimal(tax_rate)).quantize(Decimal("0.01"))
-    invoice_no = f"P87-BLUE-{uuid.uuid4().hex[:10].upper()}"
-    response = client.post('/api/invoices/quick', headers=_headers(), json={
+def _purchase_with_certified_special(client, db, product_id, *,
+                                     invoice_date="2026-06-15", quantity=3,
+                                     unit_price="100.00", tax_rate="0.13",
+                                     deductible=True):
+    """经收件确认建立专票采购：专票进项抵扣以认证为前提（GT-D06）。
 
-        "certification_status": 'n_a',
-        "is_red_invoice": False,
-        'invoice_no': invoice_no, 'direction': 'in', 'invoice_type': invoice_type,
-        'amount_with_tax': str(net + tax), 'tax_rate': None, 'tax_amount': str(tax),
-        'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
-        'buyer_name': '本账本', 'issue_date': invoice_date,
-        'purchase_order_action': 'auto_create', 'payment_method': 'company',
-        'items': [{'product_id': product_id, 'quantity': quantity,
-                   'unit_price': unit_price, 'tax_rate': tax_rate,
-                   'tax_amount': str(tax), 'amount_with_tax': str(net + tax)}],
-    })
-    assert response.status_code == 200, response.text
-    invoice = db.query(Invoice).filter(Invoice.invoice_no == invoice_no).one()
-    return invoice, invoice.related_order_id
+    unit_price 为不含税单价；收件事实的明细单价是含税口径，这里换算后提交。
+    """
+    net_unit = Decimal(unit_price)
+    rate = Decimal(tax_rate)
+    gross_unit = (net_unit * (1 + rate)).quantize(Decimal("0.01"))
+    line_tax = (gross_unit - net_unit).quantize(Decimal("0.01"))
+    supplier_name = f"虚构供应商-{uuid.uuid4().hex[:6]}"
+    supplier_id, _ = api_create_supplier(client, _headers(), name=supplier_name)
+    intake_id = _create_intake(
+        client, direction="in", invoice_type="special", counterparty=supplier_name,
+        issue_date=invoice_date,
+        amount_with_tax=str((gross_unit * quantity).quantize(Decimal("0.01"))),
+        tax_amount=str((line_tax * quantity).quantize(Decimal("0.01"))),
+        tax_rate=tax_rate)
+    facts = {
+        "business_kind": "purchase", "purpose": "resale",
+        "actual_date": invoice_date, "delivery_completed": True,
+        "partner_id": supplier_id,
+        "amount_with_tax": str((gross_unit * quantity).quantize(Decimal("0.01"))),
+        "tax_amount": str((line_tax * quantity).quantize(Decimal("0.01"))),
+        "input_tax_deducted": deductible,
+        "items": [{"product_id": product_id, "quantity": quantity,
+                   "unit_price": str(gross_unit), "tax_rate": tax_rate}],
+        "settlement": "unpaid",
+    }
+    if deductible:
+        facts["input_tax_deduction_date"] = invoice_date
+    result = _run_intake_business(client, intake_id, facts)
+    db.expire_all()
+    return db.get(Invoice, result["invoice_id"]), result["business_id"]
 
 
 def _partial_return(client, order_id, product_id, *, return_date, quantity):
@@ -74,6 +89,13 @@ def _no_line_red_correction(client, db, original, *, net, tax, gross,
     })
     assert response.status_code == 200, response.text
     red_id = response.json()['data']['id']
+    db.expire_all()
+    red = db.get(Invoice, red_id)
+    # 原进项专票已认证（GT-D06 后专票须认证才抵扣），红票进入人工核对状态；
+    # 本用例验证的是核对通过后的级联凭证，这里模拟人工复核结论。
+    red.review_status_l1 = 'confirmed'
+    red.review_reason_l1 = ''
+    db.commit()
     db.expire_all()
     return db.get(Invoice, red_id)
 
@@ -112,7 +134,7 @@ def test_no_line_red_after_partial_purchase_return_posts_contract_journal(client
     """#87 复现主用例：部分退货后无行红字票冲红剩余，凭证必须按构建侧契约落账。"""
     _switch_to_general(client)
     product_id, _ = api_create_product(client, _headers())
-    blue, order_id = _quick_purchase_single_line(client, db, product_id)
+    blue, order_id = _purchase_with_certified_special(client, db, product_id)
     _partial_return(client, order_id, product_id, return_date='2026-06-18', quantity=1)
     red = _no_line_red_correction(
         client, db, blue,
@@ -150,7 +172,7 @@ def test_no_line_red_voucher_date_follows_booked_period_across_months(client, db
     及 _red_cascade 有行采购分支同一口径。"""
     _switch_to_general(client)
     product_id, _ = api_create_product(client, _headers())
-    blue, order_id = _quick_purchase_single_line(client, db, product_id)
+    blue, order_id = _purchase_with_certified_special(client, db, product_id)
     _partial_return(client, order_id, product_id, return_date='2026-06-18', quantity=1)
     red = _no_line_red_correction(
         client, db, blue,
@@ -172,7 +194,7 @@ def test_identity_switch_general_to_small_red_transfer_follows_purchase_segment(
     _switch_to_general(client)
     _switch_back_to_small(client, '2026-06-16')
     product_id, _ = api_create_product(client, _headers())
-    blue, order_id = _quick_purchase_single_line(client, db, product_id)
+    blue, order_id = _purchase_with_certified_special(client, db, product_id)
     _partial_return(client, order_id, product_id, return_date='2026-06-18', quantity=1)
     red = _no_line_red_correction(
         client, db, blue,
@@ -200,8 +222,9 @@ def test_identity_switch_small_to_general_red_has_no_input_tax_transfer(client, 
     assert switched.status_code == 200, switched.text
     product_id, _ = api_create_product(client, _headers())
     # 6/15 小规模段采购：价税合计 339 全额进 1405，无 222102 借方
-    blue, order_id = _quick_purchase_single_line(
-        client, db, product_id, tax_rate='0.00', unit_price='113.00', quantity=3)
+    blue, order_id = _purchase_with_certified_special(
+        client, db, product_id, tax_rate='0.00', unit_price='113.00', quantity=3,
+        deductible=False)
     _partial_return(client, order_id, product_id, return_date='2026-06-18', quantity=1)
     red = _no_line_red_correction(
         client, db, blue, net=Decimal('226.00'), tax=Decimal('0.00'),

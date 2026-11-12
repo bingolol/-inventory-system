@@ -1,5 +1,6 @@
 <template>
   <div class="d" v-loading="loading">
+    <div class="page-title-row"><span class="page-title">仪表盘</span></div>
     <el-alert v-if="errors.profit || errors.inventory || errors.receivable || errors.tax" type="warning" :closable="false" show-icon style="margin-bottom:12px;">
       <template #title>
         部分数据加载失败，<el-button type="primary" link @click="loadAll">点击重试</el-button>
@@ -173,6 +174,7 @@ useAccountAwareData(loadAll)
 
 <style scoped>
 .d { animation: df 0.2s ease; }
+.page-title-row { margin-bottom: 16px; }
 @keyframes df { from { opacity: 0; } to { opacity: 1; } }
 
 .d-row { display: flex; gap: 16px; margin-bottom: 20px; }

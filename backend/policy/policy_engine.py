@@ -5,16 +5,16 @@
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
 from policy.vat_facts import resolve_small_scale_vat_policy
 from policy.income_tax_facts import load_income_tax_facts
-from policy.entity_profile import EntityProfile
+from policy.entity_profile import EntityProfile, refine_small_micro, small_micro_disqualifier
 from errors import BusinessError, ErrorCode
-from enums import VAT_FILING_TAXPAYER_TYPES
+from enums import INCOME_TAX_SMALL_MICRO_CANDIDATE_TYPES, VAT_FILING_TAXPAYER_TYPES
 from utils import _d, Q2
 
 logger = logging.getLogger("inventory")
@@ -48,6 +48,13 @@ class IncomeTaxResult:
     reduction_amount: Decimal
     actual_tax: Decimal
     reduction_item: str
+    # 实际适用的所得税口径（personal/small_micro/general）：一般纳税人在利润门槛内
+    # 会被收敛为 small_micro，调用方要用这一项回显，不能拿入参画像另判（D-02）
+    applied_income_type: str = ""
+    # GT-D10：利润在门槛内但从业人数/资产总额未采集时，小微资格未确认。
+    # 调用方必须把这一项回显给用户（按 25% 预缴 + 去哪儿补录），不能静默出数。
+    small_micro_unconfirmed: bool = False
+    small_micro_missing: str = ""  # 未采集项中文名，逗号分隔，如「从业人数、资产总额」
 
 
 def calculate_vat(
@@ -156,21 +163,60 @@ def calculate_income_tax(
     profile: EntityProfile,
     profit: Decimal,
     ref_date: Optional[date] = None,
+    apply_small_micro: bool = True,
 ) -> IncomeTaxResult:
+    """计算企业所得税。
+
+    apply_small_micro=True（默认）时，一般纳税人画像在利润门槛内收敛为小型微利，
+    月结与 A200000 申报表等「实际记账」调用方共用这一判定。显式声明口径的诊断
+    端点（如 /api/accounting/income-tax?income_type=general）传 False，按指定口径
+    推导，不被自动收敛覆盖。
+    """
     income_facts = load_income_tax_facts(ref_date)
     profit = _d(profit)
+
+    # 小型微利判定只在这里做一次：一般纳税人身份不排斥小微优惠，但必须同时满足
+    # 利润、从业人数、资产总额三项法定条件（GT-D10）。月结（engine_income_tax）与
+    # A200000 申报表（tax_declarations）都走本函数，禁止各自 refine——两边各判一次
+    # 就会一边优惠一边法定（缺陷 GT-D02）。
+    small_micro_reject = ""
+    small_micro_unconfirmed = False
+    small_micro_missing = ""
+    if apply_small_micro and profile.income_type in INCOME_TAX_SMALL_MICRO_CANDIDATE_TYPES:
+        small_micro_reject = small_micro_disqualifier(
+            profile, profit, income_facts.small_micro_threshold) or ""
+        if not small_micro_reject:
+            profile = refine_small_micro(profile, profit, income_facts.small_micro_threshold)
+        else:
+            if profile.income_type == "small_micro":
+                # GT-D10：小规模只决定增值税身份，不构成所得税小微资格。
+                # 任一法定条件不满足时同样按 25%，不能因为 vat_type=small_scale 直接给 5%。
+                profile = replace(profile, income_type="general")
+            if profit <= income_facts.small_micro_threshold:
+                # GT-D10：利润在门槛内却没通过，只可能是两项事实未采集。
+                # 这不是「不符合」，是「无法确认」——必须回显并提示补录，不能静默按 25%。
+                missing = []
+                if profile.employee_count is None:
+                    missing.append("从业人数")
+                if profile.total_assets is None:
+                    missing.append("资产总额")
+                if missing:
+                    small_micro_unconfirmed = True
+                    small_micro_missing = "、".join(missing)
 
     if profile.income_type == "personal":
         return IncomeTaxResult(
             profit=profit, tax_rate=Decimal("0"), tax_payable=Decimal("0"),
             reduction_amount=Decimal("0"), actual_tax=Decimal("0"),
-            reduction_item="个体工商户缴纳个人所得税，不计提企业所得税")
+            reduction_item="个体工商户缴纳个人所得税，不计提企业所得税",
+            applied_income_type=profile.income_type)
 
     if profit < Decimal("0"):
         return IncomeTaxResult(
             profit=profit, tax_rate=Decimal("0"), tax_payable=Decimal("0"),
             reduction_amount=Decimal("0"), actual_tax=Decimal("0"),
-            reduction_item="亏损，不计提所得税")
+            reduction_item="亏损，不计提所得税",
+            applied_income_type=profile.income_type)
 
     statutory_rate = income_facts.statutory_rate
     reduction_amount = Decimal("0")
@@ -184,13 +230,21 @@ def calculate_income_tax(
         tax_payable = (profit * statutory_rate).quantize(Q2, rounding=ROUND_HALF_UP)
         if profile.income_type == "small_micro":
             reduction_item = f"不符合小型微利企业优惠条件（>{income_facts.small_micro_threshold}）"
+        elif small_micro_unconfirmed:
+            reduction_item = (
+                f"小微资格未确认（{small_micro_missing}未采集），按 25% 预缴，请到账本设置补录")
+        elif small_micro_reject:
+            reduction_item = f"不符合小型微利企业优惠条件（{small_micro_reject}）"
         else:
             reduction_item = "一般企业（法定税率25%）"
 
     return IncomeTaxResult(
         profit=profit, tax_rate=statutory_rate, tax_payable=tax_payable,
         reduction_amount=reduction_amount, actual_tax=tax_payable,
-        reduction_item=reduction_item)
+        reduction_item=reduction_item,
+        applied_income_type=profile.income_type,
+        small_micro_unconfirmed=small_micro_unconfirmed,
+        small_micro_missing=small_micro_missing)
 
 
 class PolicyEngine:

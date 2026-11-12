@@ -14,9 +14,9 @@ from services.taxpayer_history import record_type_change
 
 
 def test_missing_external_amount_is_explained_and_explicit_zero_is_comparable(client):
-    # #329 默认账本为小规模：销项核对基数只含专票，手工核对填 output_vat_special
+    # 小规模销项核对基数只含专票，外部对照与一般纳税人共用 output_vat 单字段（D-07）
     response = client.get('/api/tax/check', params={'period': '2026-09', 'sales': '0',
-        'output_vat_special': '12.34', 'vat_payable_l1': '0'}, headers=headers())
+        'output_vat': '12.34', 'vat_payable_l1': '0'}, headers=headers())
     assert response.status_code == 200, response.text
     data = response.json()
     checks = {row['key']: row for row in data['checks']}
@@ -559,6 +559,32 @@ def test_small_scale_output_vat_checks_special_invoices_only(client, db):
     assert '仅专票' in output_vat['basis']
     # 销售额核对不受分流影响：仍核不含税收入合计（100+100+500）
     assert checks['sales']['book_exact'] == '700.00'
+
+
+def test_small_scale_manual_output_vat_single_field_is_consumed(client, db):
+    """D-07 回归：小规模手工核对填 output_vat 必须被消费，不得因键名分叉显示数据缺失。
+
+    修复前引擎只读 output_vat_special，页面填 output_vat 永远 no_data；
+    现在两种身份共用 output_vat，专票票面税额 1.00 填 1.00 即核对通过。
+    """
+    _post_invoice(client, "OUT-SP-D07", 'special', '100.00', '1.00')
+
+    response = client.get('/api/tax/check', params={
+        'period': '2026-09', 'output_vat': '1.00'}, headers=headers())
+    assert response.status_code == 200, response.text
+    segment = next(s for s in response.json()['segments']
+                   if s['taxpayer_type'] == 'small_scale')
+    output_vat = next(r for r in segment['checks'] if r['key'] == 'output_vat')
+    assert output_vat['declared_exact'] == '1.00'
+    assert output_vat['status'] == 'ok', "页面填写 output_vat 不得再回落成数据缺失"
+
+
+def test_output_vat_special_alias_is_rejected(client):
+    """D-07：口径收敛为单字段后，旧别名 output_vat_special 显式拒绝，不再静默忽略。"""
+    response = client.get('/api/tax/check', params={
+        'period': '2026-09', 'output_vat_special': '1.00'}, headers=headers())
+    assert response.status_code == 422, response.text
+    assert response.json()['error']['code'] == 'TAX_CHECK_PARAMETERS_INVALID'
 
 
 def test_small_scale_output_vat_includes_3pct_special_bucket(client, db):

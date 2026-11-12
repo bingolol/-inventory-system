@@ -24,7 +24,7 @@ from models_finance import (
     VATDeclaration, SurchargeDeclaration, IncomeTaxDeclaration,
 )
 from lineage import reads
-from account_codes import CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, VAT_INPUT, VAT_OUTPUT
+from account_codes import CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_UNPAID_TRANSFER
 from operation_result import EntityType
 from models import FixedAsset, FixedAssetDepreciation, Invoice, SaleItem, TaxpayerTypeHistory
 
@@ -83,7 +83,12 @@ def compute_carry_forward(db, account, start_date, profile=None):
         return _d(r)
     prev_input = _deb(VAT_INPUT, prev_end) - _crd(VAT_INPUT, prev_end)
     prev_output = _crd(VAT_OUTPUT, prev_end) - _deb(VAT_OUTPUT, prev_end)
-    return max(prev_input - prev_output, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
+    # 转出未交增值税（222106）是「应交增值税」明细的借方：已缴的属期把它转出后，
+    # 留抵余额必须把它加回，否则每个有应纳的月份都会把留抵少算一笔（GT-D01）。
+    # 口径与资产负债表 _vat_net（VAT_INPUT + VAT_UNPAID_TRANSFER 取净借方）一致。
+    prev_transfer_out = _deb(VAT_UNPAID_TRANSFER, prev_end) - _crd(VAT_UNPAID_TRANSFER, prev_end)
+    return max(prev_input - prev_output + prev_transfer_out, Decimal("0")).quantize(
+        Q2, rounding=ROUND_HALF_UP)
 
 
 def compute_vat_prepaid(db, account_id, year, quarter):
@@ -183,10 +188,13 @@ def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
     # 无票销售（不开票但真实发生）：销售额与销项税额取销售单自身的 L1/L2 事实，
     # 并入「未开票收入」口径。凭证与申报同源——两者都来自同一张销售单的
     # total_price_l1 / tax_amount_l1，不做第二套推算。
+    # 状态过滤与凭证侧同口径（_event_handlers：SUSPENDED 直接 return，不生成凭证、
+    # 不产生 stock_moves）：挂起=未来属期单据未入账，报表也不得计入，否则同一事实
+    # 两套口径（GT-D08）。
     no_invoice_sales = db.query(models.SaleOrder).filter(
         models.SaleOrder.account_id == account_id,
         models.SaleOrder.source_type == OrderSourceKind.NO_INVOICE,
-        models.SaleOrder.status != OrderStatus.CANCELLED,
+        models.SaleOrder.status.notin_([OrderStatus.CANCELLED, OrderStatus.SUSPENDED]),
         models.SaleOrder.sale_date_l1 >= start_date,
         models.SaleOrder.sale_date_l1 < end_date_exclusive,
     ).all()
@@ -394,10 +402,14 @@ def load_declared_values_for(db: Session, account_id: int,
     ).first()
     if vat:
         declared["sales"] = _d(vat.total_revenue_l1)
-        declared["output_vat"] = _d(vat.output_tax_l1)
-        # 小规模销项核对基数（专票票面税额）；NULL 不返回键，核对引擎记 no_data（缺失不猜）
-        if vat.output_tax_special_l1 is not None:
-            declared["output_vat_special"] = _d(vat.output_tax_special_l1)
+        # 销项核对外部对照只有一个键 output_vat，按该属期快照的身份取口径：
+        # 一般纳税人取票面税额合计；小规模只认专票票面税额（普票与无票销售不进基数）。
+        # 存量小规模快照专票拆分为 NULL 时不出键，交给核对引擎记 no_data（缺失不猜 0）。
+        if vat.taxpayer_type == TaxpayerType.SMALL_SCALE:
+            if vat.output_tax_special_l1 is not None:
+                declared["output_vat"] = _d(vat.output_tax_special_l1)
+        else:
+            declared["output_vat"] = _d(vat.output_tax_l1)
         declared["input_vat"] = _d(vat.input_tax_l1)
         payable = (_d(vat.declared_vat_l1) if vat.declared_vat_l1 is not None
                    else _d(vat.vat_payable_l1))
@@ -696,8 +708,31 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
         prepaid_tax = (_d(latest.declared_prepaid_cumulative_l1)
                        + _d(latest.tax_supplement_l1)).quantize(Q2, rounding=ROUND_HALF_UP)
 
-    # 本期应补退所得税额
-    tax_supplement = (tax_result.actual_tax - prepaid_tax).quantize(Q2, rounding=ROUND_HALF_UP)
+    # 本期应补（退）所得税额（A200000 第32行 / A100000 第38行）：
+    # 「累计实际应纳 − 本年累计已预缴」。本季实际应纳只反映当季，与累计已预缴
+    # 直接相减跨季必出负数（GT-D11），因此按 1月1日 至本属期末的累计税基重算一次。
+    if quarter is None:
+        cumulative_actual_tax = tax_result.actual_tax
+    else:
+        cumulative_statement = generate_income_statement(
+            db, account_id, datetime(year, 1, 1).strftime("%Y-%m-%d"), end_date_str)
+        cumulative_profit = cumulative_statement.get("gross_profit_total")
+        if cumulative_profit is None:
+            # 缺键折 0 会把「不知道累计利润」当成「利润为 0」，本期应补直接变负数，
+            # 正是 GT-D11 要消灭的症状换了个触发条件（AP-7.3）。
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "income_statement.gross_profit_total",
+                      "field_label": "累计利润总额（本期应补的计税依据）"},
+            )
+        cumulative_tax_result = policy_income_tax(
+            profile=profile,
+            profit=_d(cumulative_profit),
+            ref_date=start_date.date(),
+        )
+        cumulative_actual_tax = cumulative_tax_result.actual_tax
+    tax_supplement = (cumulative_actual_tax - prepaid_tax).quantize(
+        Q2, rounding=ROUND_HALF_UP)
 
     return {
         "period": quarter_period(year, quarter) if quarter is not None else str(year),
@@ -717,9 +752,17 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
         "tax_reduction_income": Decimal('0').quantize(Q2, rounding=ROUND_HALF_UP),
         "actual_profit": tax_result.profit.quantize(Q2, rounding=ROUND_HALF_UP),
         "tax_rate": tax_result.tax_rate,
+        "income_type": tax_result.applied_income_type,
+        # GT-D10：申报侧也要能说明「为什么不是 5%」，不只给 25% 的数字
+        "small_micro_unconfirmed": tax_result.small_micro_unconfirmed,
+        "small_micro_missing": tax_result.small_micro_missing,
+        "reduction_item": tax_result.reduction_item,
         "tax_payable": tax_result.tax_payable.quantize(Q2, rounding=ROUND_HALF_UP),
         "small_micro_discount": tax_result.reduction_amount.quantize(Q2, rounding=ROUND_HALF_UP),
         "actual_tax_payable": tax_result.actual_tax.quantize(Q2, rounding=ROUND_HALF_UP),
+        # 累计口径的实际应纳：本期应补的另一端，供申报与核对回溯（GT-D11）。
+        "cumulative_actual_tax_payable": cumulative_actual_tax.quantize(
+            Q2, rounding=ROUND_HALF_UP),
         "special_business_prepaid": Decimal('0').quantize(Q2, rounding=ROUND_HALF_UP),
         "prepaid_tax": prepaid_tax.quantize(Q2, rounding=ROUND_HALF_UP),
         "tax_supplement": tax_supplement,

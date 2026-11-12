@@ -178,7 +178,10 @@ def test_line_tax_missing_does_not_rewrite_explicit_gross(client):
 def _multi_line_purchase_payload(product_a, product_b, *, invoice_type='special'):
     return {
 
-        "certification_status": 'n_a', "is_red_invoice": False,
+        # GT-D06：专票只有认证才抵扣；本组用例验证专票行税额分摊，按已认证专票录入
+        "certification_status": 'certified' if invoice_type == 'special' else 'n_a',
+        "certification_date": '2026-06-15' if invoice_type == 'special' else None,
+        "is_red_invoice": False,
         'invoice_no': f'LINE-BUY-{uuid.uuid4().hex[:10].upper()}',
         'direction': 'in',
         'invoice_type': invoice_type,
@@ -296,7 +299,8 @@ def test_three_line_mixed_rate_purchase_reconciles(client, db):
     products = [api_create_product(client, _headers())[0] for _ in range(3)]
     payload = {
 
-        "certification_status": 'n_a', "is_red_invoice": False,
+        "certification_status": 'certified', "certification_date": '2026-06-15',
+        "is_red_invoice": False,
         'invoice_no': f'LINE-3-{uuid.uuid4().hex[:10].upper()}',
         'direction': 'in', 'invoice_type': 'special',
         'amount_with_tax': '327.00', 'tax_amount': '27.00', 'tax_rate': None,

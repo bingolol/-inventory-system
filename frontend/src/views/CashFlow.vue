@@ -1,7 +1,7 @@
 <template>
   <div v-loading="loading">
     <div class="box" style="margin-bottom:16px;">
-      <div class="bh"><span class="bt">现金流量表</span>
+      <div class="bh"><span class="page-title">现金流量表</span>
         <el-button size="small" type="primary" @click="showCreateDialog">新增流水</el-button>
       </div>
       <FilterBar @search="load" @reset="resetDates">

@@ -35,6 +35,10 @@ def _income_profile(income_type: str) -> EntityProfile:
         income_type=income_type,
         surcharge_halved_l3=(income_type != "general"),
         effective_date=date(2026, 6, 30),
+        # GT-D10：小微判定还需从业人数与资产总额；这两个用例验证 GT-D02 收敛，
+        # 按满足条件的采集值构造（缺值场景另见 test_small_micro_conditions_gt_d10）。
+        employee_count=10,
+        total_assets=Decimal("1000000"),
     )
 
 
@@ -176,11 +180,30 @@ def test_calculate_income_tax_negative_profit():
 
 
 def test_calculate_income_tax_general_25pct():
-    """一般企业：利润50万，税率25%"""
+    """一般企业：利润超过小微门槛（300 万），按法定 25% 计税"""
     result = calculate_income_tax(
         profile=_income_profile("general"),
-        profit=Decimal('500000'),
+        profit=Decimal('3500000'),
     )
-    # 应纳税额 = 500000 × 25% = 125000
-    assert result.tax_payable == Decimal('125000.00')
+    # 应纳税额 = 3500000 × 25% = 875000
+    assert result.tax_payable == Decimal('875000.00')
     assert result.tax_rate == Decimal('0.25')
+    assert result.applied_income_type == "general"
+    assert result.reduction_amount == Decimal('0.00')
+
+
+def test_general_profile_within_threshold_uses_small_micro():
+    """缺陷 GT-D02 收敛：一般纳税人画像 + 利润 ≤300 万，统一在政策引擎判定小微。
+
+    月结与 A200000 申报表都调用 calculate_income_tax，判定只此一处；
+    修复前申报表路径不 refine，同一事实会按 25% 算出 4 倍税额、减免填 0。
+    """
+    result = calculate_income_tax(
+        profile=_income_profile("general"),
+        profit=Decimal('16812.80'),
+    )
+    # 16812.80 × 25% × 20% = 840.64；减免 = 法定 4203.20 − 840.64 = 3362.56
+    assert result.tax_payable == Decimal('840.64')
+    assert result.reduction_amount == Decimal('3362.56')
+    assert result.applied_income_type == "small_micro"
+    assert "小型微利企业" in result.reduction_item

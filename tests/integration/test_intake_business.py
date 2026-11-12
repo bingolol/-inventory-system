@@ -118,6 +118,13 @@ class TestFailedBusiness:
 class TestCompanySale:
     def test_service_delivered_in_october_uses_confirmed_date_and_company_receipt(self, client):
         intake_id, product_id = complete_purchase(client, '跨期服务.pdf')
+        # 13% 专票销项只可能来自一般纳税人段（SS-D02 小规模仅 1%/3%）：
+        # 采购记账后、销售业务日期前切换到一般纳税人，保持本用例验证跨期与收款的口径
+        configured = client.put(f'/api/accounts/{get_account_id()}', json={
+            'name': '虚构一般纳税人', 'taxpayer_type': 'general',
+            'effective_date': '2026-10-01', 'basis': '测试跨期服务一般纳税人段'},
+            headers=headers())
+        assert configured.status_code == 200, configured.text
         api_create_customer(client, headers(), name='虚构无关客户')
         customer_id, customer = api_create_customer(client, headers(), name='虚构维修客户')
         bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'fictional-01'}, headers=headers())

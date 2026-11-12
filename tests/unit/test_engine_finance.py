@@ -2,12 +2,14 @@
 import pytest
 from helpers import FIXED_DATE
 from decimal import Decimal
-from models import Account, Product, PurchaseOrder, PurchaseItem, SaleOrder, SaleItem
+from models import (Account, Invoice, Product, PurchaseOrder, PurchaseItem,
+                    SaleOrder, SaleItem)
 from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,
 )
 from engine_finance import FinanceEngine
-from enums import OrderStatus, PaymentMethod
+from enums import (CertificationStatus, InvoiceDirection, InvoiceType,
+                   OrderStatus, PaymentMethod)
 from tests.factories import ensure_identity_baseline
 
 
@@ -146,6 +148,89 @@ class TestRecordPurchase:
             AccountMove.source_id == po.id,
         ).count()
         assert count == 1
+
+
+class TestUncertifiedInputVat:
+    """GT-D06：未认证专票不得计入可抵扣进项税额，认证后才分离。"""
+
+    def _build(self, db, product, certification):
+        po = PurchaseOrder(
+            account_id=1, order_no="PO-GT-D06", supplier_id=1,
+            total_price_l1=Decimal("1130.00"),
+            tax_amount_l1=Decimal("130.00"),
+            status=OrderStatus.COMPLETED,
+            payment_method=PaymentMethod.COMPANY,
+            purchase_date_l1=FIXED_DATE,
+            inventory_account_code_l3="1405",
+            order_type='retail',
+            payment_status='unpaid',
+        )
+        db.add(po)
+        db.flush()
+        db.add(PurchaseItem(
+            order_id=po.id, product_id=product.id,
+            quantity_l1=10, unit_price_l1=Decimal("100.00"),
+            tax_rate_l1=Decimal("0.13"), tax_amount_l1=Decimal("130.00"),
+            total_price_l1=Decimal("1000.00"),
+        ))
+        db.add(Invoice(
+            account_id=1, invoice_no="IN-GT-D06", direction=InvoiceDirection.IN,
+            invoice_type=InvoiceType.SPECIAL, counterparty_name="供应商",
+            seller_name="供应商", buyer_name="测试",
+            amount_without_tax_l1=Decimal("1000.00"),
+            tax_amount_l1=Decimal("130.00"),
+            amount_with_tax_l1=Decimal("1130.00"),
+            issue_date_l1=FIXED_DATE,
+            is_red_invoice=False,
+            change_type_l1="",
+            review_status_l1="",
+            notes="",
+            certification_status_l3=certification,
+            related_order_type="purchase_order", related_order_id=po.id,
+        ))
+        db.commit()
+        return po
+
+    def test_uncertified_special_does_not_debit_input_vat(self, db, account, accts, product):
+        po = self._build(db, product, CertificationStatus.N_A)
+        fin = FinanceEngine(db, account_id=1)
+        assert fin.input_vat_deductible(po) is False
+
+        fin.record_purchase(po)
+        db.flush()
+        move = db.query(AccountMove).filter(
+            AccountMove.source_type == "purchase_order",
+            AccountMove.source_id == po.id,
+        ).one()
+        lines = db.query(AccountMoveLine).filter(
+            AccountMoveLine.move_id == move.id).all()
+        codes = {
+            db.query(LedgerAccount).filter(
+                LedgerAccount.id == line.ledger_account_id).one().code: line
+            for line in lines
+        }
+        assert "222102" not in codes, "未认证专票不得计入可抵扣进项"
+        assert codes["1405"].debit_l2 == Decimal("1130.00")
+
+    def test_certified_special_is_deductible(self, db, account, accts, product):
+        po = self._build(db, product, CertificationStatus.CERTIFIED)
+        fin = FinanceEngine(db, account_id=1)
+        assert fin.input_vat_deductible(po) is True
+
+        fin.record_purchase(po)
+        db.flush()
+        move = db.query(AccountMove).filter(
+            AccountMove.source_type == "purchase_order",
+            AccountMove.source_id == po.id,
+        ).one()
+        codes = {
+            db.query(LedgerAccount).filter(
+                LedgerAccount.id == line.ledger_account_id).one().code: line
+            for line in db.query(AccountMoveLine).filter(
+                AccountMoveLine.move_id == move.id).all()
+        }
+        assert codes["222102"].debit_l2 == Decimal("130.00")
+        assert codes["1405"].debit_l2 == Decimal("1000.00")
 
 
 class TestRecordSale:

@@ -48,7 +48,9 @@ async def get_accounting_guide(
     m3 = build_module_income_tax(db, account_id, start_date, end_date, profile)
     m4 = build_module_surcharge(m2["vat_payable_l1"], profile.surcharge_halved_l3,
                                 profile.urban_tax_rate_tier,
-                                ref_date=(end_date - timedelta(days=1)).date())
+                                ref_date=(end_date - timedelta(days=1)).date(),
+                                quarterly_sales=m2["quarterly_total"],
+                                apply_edu_exemption=(profile.vat_type == "small_scale"))
     m5 = build_module_month_close()
     m6 = build_module_expenses()
     m7 = build_module_cogs()
@@ -60,12 +62,14 @@ async def get_accounting_guide(
             "type": account.type, "name": account.name,
             "taxpayer_type": profile.vat_type,
             "taxpayer_label": "小规模纳税人" if profile.vat_type == "small_scale" else "一般纳税人",
-            "income_type": profile.income_type,
+            # GT-D10：展示必须用实际生效口径（applied），不能拿候选的 profile.income_type，
+            # 否则小规模超人数时头部写 5%、module_3 却按 25%，同页两个数打架。
+            "income_type": m3["entity_type"],
             "income_label": {
                 "personal": "个体工商户（不缴企业所得税）",
                 "small_micro": "小型微利企业（5%）",
                 "general": "一般企业（25%）",
-            }.get(profile.income_type, "未知"),
+            }.get(m3["entity_type"], "未知"),
             "surcharge_halved_l3": profile.surcharge_halved_l3,
         },
         "period": {

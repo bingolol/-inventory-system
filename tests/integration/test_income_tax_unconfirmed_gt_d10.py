@@ -1,0 +1,86 @@
+"""GT-D10：申报链路与会计指引必须与实际生效口径一致。
+
+- 小规模缺从业人数/资产总额：A200000 的 system_estimate 要带未确认标记与补录提示，
+  且按 25% 出数（不是只给数字不解释）。
+- 小规模人数超限：会计指引头部标签与 module_3 必须同为 25%，不能一个 5% 一个 25%。
+"""
+from datetime import date
+from decimal import Decimal
+
+import models
+import models_finance
+from helpers import extract_data, make_headers
+
+HEADERS = make_headers()
+
+
+def _ledger(db):
+    return db.query(models_finance.Ledger).filter(
+        models_finance.Ledger.code == "test").one()
+
+
+def _move(db, day, lines, name):
+    ledger = _ledger(db)
+    move = models_finance.AccountMove(
+        ledger_id=ledger.id, name=name, move_type="manual",
+        date_l1=day, state="posted")
+    db.add(move)
+    db.flush()
+    for code, debit, credit in lines:
+        la = db.query(models_finance.LedgerAccount).filter(
+            models_finance.LedgerAccount.ledger_id == ledger.id,
+            models_finance.LedgerAccount.code == code).one()
+        db.add(models_finance.AccountMoveLine(
+            move_id=move.id, ledger_account_id=la.id,
+            debit_l2=Decimal(debit), credit_l2=Decimal(credit)))
+    db.commit()
+
+
+def test_small_scale_missing_facts_declaration_carries_unconfirmed_marker(client, db):
+    account = db.query(models.Account).first()
+    account.taxpayer_type_l3 = "small_scale"
+    account.employee_count_l3 = None
+    account.total_assets_l3 = None
+    db.commit()
+
+    _move(db, date(2026, 3, 20),
+          [("1122", "40000", "0"), ("6001", "0", "40000")], "Q1-收入")
+    _move(db, date(2026, 3, 20),
+          [("6401", "4000", "0"), ("1405", "0", "4000")], "Q1-成本")
+
+    resp = client.post("/api/tax/income-tax-declaration", json={
+        "period": "2026-Q1", "special_business_prepaid": 0}, headers=HEADERS)
+    assert resp.status_code in (200, 201), resp.text
+    data = extract_data(resp.json())
+    system = data["system_estimate"]
+
+    assert data["declaration"]["income_type"] == "general"
+    assert Decimal(str(data["declaration"]["actual_tax_payable_l1"])) == Decimal("9000.00")
+    assert system["small_micro_unconfirmed"] is True
+    assert system["small_micro_missing"] == "从业人数、资产总额"
+    assert "按 25% 预缴" in system["reduction_item"]
+    assert "补录" in system["reduction_item"]
+
+
+def test_small_scale_over_headcount_guide_label_matches_module_3(client):
+    suffix = date.today().strftime("%Y%m%d")
+    created = client.post("/api/accounts", json={
+        "type": "company", "urban_tax_rate_tier": "city",
+        "name": "虚构超人数小规模", "code": f"gt-d10-guide-{suffix}",
+        "taxpayer_type": "small_scale",
+        "employee_count": 301, "total_assets": 1000000,
+    }, headers=make_headers(operator="user"))
+    assert created.status_code == 200, created.text
+    account_id = created.json()["id"]
+    account_headers = make_headers(operator="user", account_id=str(account_id))
+    today = date.today()
+    quarter = (today.month - 1) // 3 + 1
+
+    guide = client.get("/api/accounting-guide", params={
+        "year": today.year, "quarter": quarter}, headers=account_headers)
+    assert guide.status_code == 200, guide.text
+    payload = guide.json()
+
+    assert payload["profile"]["income_type"] == "general"
+    assert payload["profile"]["income_label"] == "一般企业（25%）"
+    assert payload["module_3_income_tax"]["entity_type"] == "general"

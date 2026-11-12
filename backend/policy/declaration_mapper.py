@@ -94,7 +94,10 @@ def map_income_tax_to_prepayment_form(
     }
 
     return {
-        "income_type": profile.income_type,
+        "income_type": result.applied_income_type,
         "reduction_item": result.reduction_item,
+        # GT-D10：申报结果同样要能说明「为什么不是 5%」
+        "small_micro_unconfirmed": result.small_micro_unconfirmed,
+        "small_micro_missing": result.small_micro_missing,
         "rows": rows,
     }

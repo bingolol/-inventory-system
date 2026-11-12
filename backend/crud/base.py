@@ -69,7 +69,8 @@ def update_account(db: Session, account, name: str):
 
 def create_account(db: Session, name: str, type: str = "company", code: str = "", taxpayer_type: str = "small_scale",
                    initial_effective_date: date | None = None, *, urban_tax_rate_tier: str,
-                   income_tax_method: str | None = None, vat_filing_cycle: str | None = None):
+                   income_tax_method: str | None = None, vat_filing_cycle: str | None = None,
+                   employee_count: int | None = None, total_assets=None):
     """创建新账本，自动生成唯一 code，并写入已确认的初始身份记录。
 
     urban_tax_rate_tier 为 L3 政策配置，必须由入口显式给出（city / county / other），
@@ -84,7 +85,9 @@ def create_account(db: Session, name: str, type: str = "company", code: str = ""
     account = models.Account(name=name, type=type, code=code, taxpayer_type_l3=taxpayer_type,
                              urban_tax_rate_tier_l3=urban_tax_rate_tier,
                              income_tax_method_l3=income_tax_method,
-                             vat_filing_cycle_l3=vat_filing_cycle)
+                             vat_filing_cycle_l3=vat_filing_cycle,
+                             employee_count_l3=employee_count,
+                             total_assets_l3=total_assets)
     db.add(account)
     db.flush()
     record_initial_history(db, account, taxpayer_type,

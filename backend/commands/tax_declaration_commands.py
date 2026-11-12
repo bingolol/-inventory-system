@@ -282,6 +282,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
     @writes(IncomeTaxDeclaration.tax_payable_l1)
     @writes(IncomeTaxDeclaration.reduction_amount_l1)
     @writes(IncomeTaxDeclaration.actual_tax_payable_l1)
+    @writes(IncomeTaxDeclaration.cumulative_actual_tax_payable_l1)
     @writes(IncomeTaxDeclaration.special_business_prepaid_l1)
     def handle(self, cmd: DeclareIncomeTax, db: Any) -> Any:
         import models
@@ -336,7 +337,12 @@ class DeclareIncomeTaxHandler(CommandHandler):
         actual_tax_payable = (system["actual_tax_payable"] if cmd.actual_tax_payable is None
                               else _d(cmd.actual_tax_payable)).quantize(Q2, rounding=ROUND_HALF_UP)
         special_prepaid = _d(cmd.special_business_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
-        expected_supplement = (actual_tax_payable - declared_prepaid - special_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
+        # 第32行/第38行＝累计实际应纳 − 本年累计已预缴 − 特定业务预缴：两端必须同为
+        # 累计口径。本季实际应纳与累计已预缴直接相减跨季必出负数（GT-D11）；
+        # 申报人订正本季实际应纳时，按订正差额同步调整累计数。
+        cumulative_actual = (_d(system["cumulative_actual_tax_payable"])
+                             + (actual_tax_payable - _d(system["actual_tax_payable"])))
+        expected_supplement = (cumulative_actual - declared_prepaid - special_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
         if cmd.tax_supplement is None:
             tax_supplement = expected_supplement
         else:
@@ -348,7 +354,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
                     data={"details": (
-                        f"{due_row}与公式不一致：实际应纳所得税额 {actual_tax_payable} "
+                        f"{due_row}与公式不一致：本年累计实际应纳所得税额 {cumulative_actual} "
                         f"- 本年累计已预缴 {declared_prepaid} - 特定业务预缴 {special_prepaid} "
                         f"= {expected_supplement}，但录入 {tax_supplement}"
                     )},
@@ -360,7 +366,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
             period=cmd.period,
             period_start=period_start,
             period_end=period_end,
-            income_type=profile.income_type,
+            income_type=system["income_type"],
             operating_revenue_l1=system["operating_revenue"],
             operating_cost_l1=system["operating_cost"],
             tax_and_surcharge_l1=system["tax_and_surcharge"],
@@ -370,6 +376,9 @@ class DeclareIncomeTaxHandler(CommandHandler):
             tax_payable_l1=(actual_tax_payable + reduction).quantize(Q2, rounding=ROUND_HALF_UP),
             reduction_amount_l1=reduction,
             actual_tax_payable_l1=actual_tax_payable,
+            # 累计应纳随快照落库（GT-D12）：此前只在响应 system_estimate 里，
+            # 看快照的人只能拿「已预缴 + 应补」反推。
+            cumulative_actual_tax_payable_l1=cumulative_actual.quantize(Q2, rounding=ROUND_HALF_UP),
             declared_prepaid_cumulative_l1=declared_prepaid,
             special_business_prepaid_l1=special_prepaid,
             tax_supplement_l1=tax_supplement,
@@ -403,6 +412,9 @@ class DeclareIncomeTaxHandler(CommandHandler):
             "tax_payable_l1": _d(declaration.tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             "reduction_amount_l1": _d(declaration.reduction_amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             "actual_tax_payable_l1": _d(declaration.actual_tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "cumulative_actual_tax_payable_l1": (
+                None if declaration.cumulative_actual_tax_payable_l1 is None
+                else _d(declaration.cumulative_actual_tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP)),
             "declared_prepaid_cumulative_l1": _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             "special_business_prepaid_l1": _d(declaration.special_business_prepaid_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             "tax_supplement_l1": _d(declaration.tax_supplement_l1).quantize(Q2, rounding=ROUND_HALF_UP),
@@ -417,8 +429,13 @@ class DeclareIncomeTaxHandler(CommandHandler):
             "system_estimate": {
                 "tax_payable": system["tax_payable"],
                 "actual_tax_payable": system["actual_tax_payable"],
+                "cumulative_actual_tax_payable": system["cumulative_actual_tax_payable"],
                 "prepaid_tax": system["prepaid_tax"],
                 "tax_supplement": system["tax_supplement"],
+                # GT-D10：小规模缺值时申报侧同样要带未确认标记与补录提示
+                "small_micro_unconfirmed": system["small_micro_unconfirmed"],
+                "small_micro_missing": system["small_micro_missing"],
+                "reduction_item": system["reduction_item"],
             },
             "differences": {
                 "system_vs_declared_tax_payable": (actual_tax_payable - _d(system["actual_tax_payable"])).quantize(Q2, rounding=ROUND_HALF_UP),

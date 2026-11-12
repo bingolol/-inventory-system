@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from datetime import date, datetime
+from decimal import Decimal
 
 from enums import (
     ACCOUNT_KIND_INDIVIDUAL_BUSINESS,
@@ -24,6 +25,9 @@ class AccountOut(BaseModel):
     urban_tax_rate_tier: str = Field(validation_alias="urban_tax_rate_tier_l3")
     income_tax_method: str | None = Field(default=None, validation_alias="income_tax_method_l3")
     vat_filing_cycle: str | None = Field(default=None, validation_alias="vat_filing_cycle_l3")
+    # GT-D10：小型微利判定所需的两项法定条件；None＝未采集
+    employee_count: int | None = Field(default=None, validation_alias="employee_count_l3", ge=0)
+    total_assets: Decimal | None = Field(default=None, validation_alias="total_assets_l3", ge=0)
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
@@ -37,6 +41,9 @@ class AccountUpdate(BaseModel):
     urban_tax_rate_tier: str | None = Field(default=None, pattern=URBAN_TAX_RATE_TIER_PATTERN)
     income_tax_method: str | None = Field(default=None, pattern=INCOME_TAX_METHOD_PATTERN)
     vat_filing_cycle: str | None = Field(default=None, pattern=VAT_FILING_CYCLE_PATTERN)
+    # 小型微利判定条件：账本设置里补录；缺值不享受小微优惠（GT-D10）
+    employee_count: int | None = Field(default=None, ge=0)
+    total_assets: Decimal | None = Field(default=None, ge=0)
 
 
 class AccountCreate(BaseModel):
@@ -52,6 +59,9 @@ class AccountCreate(BaseModel):
     income_tax_method: str | None = Field(default=None, pattern=INCOME_TAX_METHOD_PATTERN)
     # 个体工商户的增值税申报周期：申报事实由经营者确认，缺值不猜。
     vat_filing_cycle: str | None = Field(default=None, pattern=VAT_FILING_CYCLE_PATTERN)
+    # 小型微利两项法定条件：建账时按实际采集，未填则后续不享受小微优惠（GT-D10）
+    employee_count: int | None = Field(default=None, ge=0)
+    total_assets: Decimal | None = Field(default=None, ge=0)
     # L3 政策配置，不是 L1 外部事实；基线是 INITIAL_IDENTITY_BASELINE_DATE（早于此日的业务无身份依据）。
     # 默认取基线而非建账当天，否则新账本连一条早于建账日的历史业务都录不进去。
     initial_effective_date: date | None = Field(default_factory=lambda: INITIAL_IDENTITY_BASELINE_DATE)

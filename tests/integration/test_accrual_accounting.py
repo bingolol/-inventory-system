@@ -128,6 +128,35 @@ def test_create_bank_account(client):
     assert data["balance"] == "0.00"
 
 
+def test_second_bank_account_does_not_duplicate_opening_balance(client):
+    """期初银行余额只同步到首个银行账户，第二账户从 0 起，流入后不叠加期初。"""
+    _setup_opening_balance(client, 100000)  # 首个账户承接 100000 期初
+
+    resp = client.post("/api/bank-accounts", json={
+        "balance": 0,
+        "bank_name": "建设银行",
+        "account_number": "6227001234567890123",
+    }, headers={"X-Account-ID": "1"})
+    assert resp.status_code == 200, resp.text
+    second = resp.json()
+    assert second["balance"] == "0.00", "第二个银行账户不得再次同步期初银行余额"
+
+    inflow = client.post("/api/bank-transactions", json={
+        "bank_account_id": get_entity_id(second),
+        "transaction_type": "inflow",
+        "amount": 5000,
+        "transaction_date": "2026-02-01",
+        "description": "第二账户流入",
+        "reference_no": "BANK-SECOND-IN",
+    }, headers={"X-Account-ID": "1"})
+    assert inflow.status_code == 200, inflow.text
+    assert inflow.json()["balance_after"] == "5000.00", "流入不得叠加已归属首账户的期初"
+
+    accounts = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"}).json()["items"]
+    assert sum(Decimal(item["balance"]) for item in accounts) == Decimal("105000.00"), \
+        "账户子账合计 = 期初 100000 + 第二账户流入 5000"
+
+
 def test_list_bank_accounts(client):
     """查询银行账户列表"""
     # 先创建

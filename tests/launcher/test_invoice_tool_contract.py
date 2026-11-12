@@ -177,6 +177,12 @@ sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
     def test_mixed_tax_rates_keep_face_tax_amount(self):
         """混合税率按行保留，整张税额使用票面输入"""
         result = self.run_scenario("""
+# 混合 13%/1% 税率只可能出现在一般纳税人段；小规模专票仅 1%/3%（SS-D02）
+account_id = tools.get_connection_context({})['accounts'][0]['id']
+switched = client.put(f'/api/accounts/{account_id}', json={
+    'name': 'tool-contract', 'taxpayer_type': 'general',
+    'effective_date': '2026-01-01', 'basis': '测试：一般纳税人段'}, headers=headers)
+assert switched.status_code == 200, switched.text
 result = tools.create_sale_order_with_invoice({
     'customer_name': '客户甲', 'sale_date': '2026-09-30', 'issue_date': '2026-10-09',
     'invoice_no': 'REAL-0003', 'invoice_type': 'special',
