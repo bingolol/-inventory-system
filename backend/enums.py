@@ -538,6 +538,8 @@ RED_INVOICE_CHANGE_TYPES = tuple(
 CHANGE_TYPES_NEEDING_CHANGE_DATE = (InvoiceChangeType.RETURN, InvoiceChangeType.ALLOWANCE)
 # 可申报增值税的身份；small_micro 是所得税优惠资格，不是增值税申报身份
 VAT_FILING_TAXPAYER_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
+# 需要过小型微利三项法定条件的所得税口径：一般企业与小规模都要判定（GT-D10）
+INCOME_TAX_SMALL_MICRO_CANDIDATE_TYPES = (TaxpayerType.GENERAL, TaxpayerType.SMALL_MICRO)
 # 发票可关联的单据类型：关联校验、schema pattern 与 422 合法值提示共用
 INVOICE_LINK_ORDER_TYPE_VALUES = (
     EntityType.SALE_ORDER.value, EntityType.PURCHASE_ORDER.value,

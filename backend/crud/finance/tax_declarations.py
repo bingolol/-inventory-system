@@ -752,6 +752,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
         "tax_reduction_income": Decimal('0').quantize(Q2, rounding=ROUND_HALF_UP),
         "actual_profit": tax_result.profit.quantize(Q2, rounding=ROUND_HALF_UP),
         "tax_rate": tax_result.tax_rate,
+        "income_type": tax_result.applied_income_type,
         "tax_payable": tax_result.tax_payable.quantize(Q2, rounding=ROUND_HALF_UP),
         "small_micro_discount": tax_result.reduction_amount.quantize(Q2, rounding=ROUND_HALF_UP),
         "actual_tax_payable": tax_result.actual_tax.quantize(Q2, rounding=ROUND_HALF_UP),

@@ -14,15 +14,21 @@ PROFIT = Decimal("500000")
 THRESHOLD_PROFIT = Decimal("3000000")
 
 
-def _profile(*, employee_count=10, total_assets=Decimal("1000000"), income_type="general"):
+def _profile(*, employee_count=10, total_assets=Decimal("1000000"), income_type="general",
+             vat_type="general"):
     return EntityProfile(
-        vat_type="general",
+        vat_type=vat_type,
         income_type=income_type,
         surcharge_halved_l3=False,
         effective_date=REF_DATE,
         employee_count=employee_count,
         total_assets=total_assets,
     )
+
+
+def _small_scale(*, employee_count=10, total_assets=Decimal("1000000")):
+    return _profile(employee_count=employee_count, total_assets=total_assets,
+                    income_type="small_micro", vat_type="small_scale")
 
 
 def test_general_within_all_three_conditions_gets_small_micro_rate():
@@ -112,3 +118,46 @@ def test_personal_income_type_is_unaffected():
 
     assert result.applied_income_type == "personal"
     assert result.tax_payable == Decimal("0.00")
+
+
+PROFIT_2M = Decimal("2000000")
+
+
+def test_small_scale_over_employee_limit_pays_25_percent_not_5_percent():
+    """公司+小规模是建账默认组合：利润 200 万但人数超限，必须 50 万而非 10 万。"""
+    result = calculate_income_tax(
+        _small_scale(employee_count=301), PROFIT_2M, ref_date=REF_DATE)
+
+    assert result.applied_income_type == "general"
+    assert result.tax_payable == Decimal("500000.00")
+    assert result.small_micro_unconfirmed is False
+    assert "从业人数" in result.reduction_item
+
+
+def test_small_scale_over_total_assets_limit_pays_25_percent():
+    result = calculate_income_tax(
+        _small_scale(total_assets=Decimal("50000000.01")), PROFIT_2M, ref_date=REF_DATE)
+
+    assert result.applied_income_type == "general"
+    assert result.tax_payable == Decimal("500000.00")
+    assert "资产总额" in result.reduction_item
+
+
+def test_small_scale_missing_facts_is_unconfirmed_and_pays_25_percent():
+    """缺值不折 0、不当作符合：小规模同样按 25% 预缴并给出补录提示。"""
+    result = calculate_income_tax(
+        _small_scale(employee_count=None, total_assets=None), PROFIT_2M, ref_date=REF_DATE)
+
+    assert result.applied_income_type == "general"
+    assert result.tax_payable == Decimal("500000.00")
+    assert result.small_micro_unconfirmed is True
+    assert result.small_micro_missing == "从业人数、资产总额"
+    assert "按 25% 预缴" in result.reduction_item
+    assert "补录" in result.reduction_item
+
+
+def test_small_scale_within_all_conditions_still_gets_5_percent():
+    result = calculate_income_tax(_small_scale(), PROFIT_2M, ref_date=REF_DATE)
+
+    assert result.applied_income_type == "small_micro"
+    assert result.tax_payable == Decimal("100000.00")

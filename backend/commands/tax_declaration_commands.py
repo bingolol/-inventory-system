@@ -366,7 +366,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
             period=cmd.period,
             period_start=period_start,
             period_end=period_end,
-            income_type=profile.income_type,
+            income_type=system["income_type"],
             operating_revenue_l1=system["operating_revenue"],
             operating_cost_l1=system["operating_cost"],
             tax_and_surcharge_l1=system["tax_and_surcharge"],

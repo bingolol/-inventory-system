@@ -132,7 +132,7 @@ class IncomeTaxEngine:
             small_micro_reduction_item=result.reduction_item or "",
             trace={
                 "profit": profit_trace,
-                "rate": {"income_type": income_type,
+                "rate": {"income_type": result.applied_income_type,
                          "final_type": result.applied_income_type,
                          "rate": float(result.tax_rate),
                          "reduction": result.reduction_item or "",

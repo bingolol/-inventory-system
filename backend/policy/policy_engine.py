@@ -5,7 +5,7 @@
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
@@ -14,7 +14,7 @@ from policy.vat_facts import resolve_small_scale_vat_policy
 from policy.income_tax_facts import load_income_tax_facts
 from policy.entity_profile import EntityProfile, refine_small_micro, small_micro_disqualifier
 from errors import BusinessError, ErrorCode
-from enums import VAT_FILING_TAXPAYER_TYPES
+from enums import INCOME_TAX_SMALL_MICRO_CANDIDATE_TYPES, VAT_FILING_TAXPAYER_TYPES
 from utils import _d, Q2
 
 logger = logging.getLogger("inventory")
@@ -182,22 +182,27 @@ def calculate_income_tax(
     small_micro_reject = ""
     small_micro_unconfirmed = False
     small_micro_missing = ""
-    if apply_small_micro and profile.income_type == "general":
+    if apply_small_micro and profile.income_type in INCOME_TAX_SMALL_MICRO_CANDIDATE_TYPES:
         small_micro_reject = small_micro_disqualifier(
             profile, profit, income_facts.small_micro_threshold) or ""
         if not small_micro_reject:
             profile = refine_small_micro(profile, profit, income_facts.small_micro_threshold)
-        elif profit <= income_facts.small_micro_threshold:
-            # GT-D10：利润在门槛内却没收敛，只可能是两项事实未采集。
-            # 这不是「不符合」，是「无法确认」——必须回显并提示补录，不能静默按 25%。
-            missing = []
-            if profile.employee_count is None:
-                missing.append("从业人数")
-            if profile.total_assets is None:
-                missing.append("资产总额")
-            if missing:
-                small_micro_unconfirmed = True
-                small_micro_missing = "、".join(missing)
+        else:
+            if profile.income_type == "small_micro":
+                # GT-D10：小规模只决定增值税身份，不构成所得税小微资格。
+                # 任一法定条件不满足时同样按 25%，不能因为 vat_type=small_scale 直接给 5%。
+                profile = replace(profile, income_type="general")
+            if profit <= income_facts.small_micro_threshold:
+                # GT-D10：利润在门槛内却没通过，只可能是两项事实未采集。
+                # 这不是「不符合」，是「无法确认」——必须回显并提示补录，不能静默按 25%。
+                missing = []
+                if profile.employee_count is None:
+                    missing.append("从业人数")
+                if profile.total_assets is None:
+                    missing.append("资产总额")
+                if missing:
+                    small_micro_unconfirmed = True
+                    small_micro_missing = "、".join(missing)
 
     if profile.income_type == "personal":
         return IncomeTaxResult(

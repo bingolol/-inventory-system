@@ -235,10 +235,11 @@ def build_module_income_tax(db: Session, account_id: int, start_date: datetime, 
                   "cls": "subtotal"})
 
     entity_label = ""
-    if profile.income_type == "personal":
+    applied_type = tax_result.applied_income_type
+    if applied_type == "personal":
         entity_label = "个体工商户，不缴纳企业所得税（缴个人所得税，本系统不处理）"
-    elif profile.income_type == "small_micro":
-        entity_label = "小型微利企业（年利润 ≤ 300 万适用），实际税率 5%（= 法定税率 25% × 优惠减按 20%）"
+    elif applied_type == "small_micro":
+        entity_label = "小型微利企业（年利润 ≤ 300 万、从业人数 ≤ 300 人、资产总额 ≤ 5000 万），实际税率 5%（= 法定税率 25% × 优惠减按 20%）"
     else:
         entity_label = "一般企业，法定税率 25%"
 
@@ -257,7 +258,7 @@ def build_module_income_tax(db: Session, account_id: int, start_date: datetime, 
         "non_op_expense": float(non_op_expense), "taxable_income": float(taxable_income),
         "tax_rate": float(tax_result.tax_rate), "tax_payable": float(tax_result.tax_payable),
         "reduction_amount": float(tax_result.reduction_amount), "reduction_item": tax_result.reduction_item,
-        "entity_type": profile.income_type,
-        "is_loss": float(taxable_income) <= 0 and profile.income_type != "personal",
-        "is_personal": profile.income_type == "personal", "steps": steps,
+        "entity_type": applied_type,
+        "is_loss": float(taxable_income) <= 0 and applied_type != "personal",
+        "is_personal": applied_type == "personal", "steps": steps,
     }
