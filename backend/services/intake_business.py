@@ -13,7 +13,7 @@ from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
 from utils.price import line_amount_from, ROUND_HALF_UP
-from enums import INTAKE_EXCLUDED_EXPENSE_CATEGORIES
+from enums import INTAKE_EXCLUDED_EXPENSE_CATEGORIES, PURCHASE_PURPOSE_VALUES
 from operation_result import EntityType
 
 
@@ -27,7 +27,7 @@ def validate_business(db, account_id, intake, facts):
     f = BusinessFacts.model_validate(facts)
     if not f.delivery_completed:
         raise BusinessError(code=ErrorCode.INTAKE_DELIVERY_PENDING)
-    if f.business_kind == 'purchase' and (intake.direction != 'in' or f.purpose not in ('materials', 'resale')):
+    if f.business_kind == 'purchase' and (intake.direction != 'in' or f.purpose not in PURCHASE_PURPOSE_VALUES):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
     if f.business_kind == 'sale' and (intake.direction != 'out' or f.purpose not in ('resale', 'service')):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
