@@ -185,6 +185,7 @@ import { resolveImageUrl, handleError } from '../api/index'
 import { buildSaleInvoicePayload, buildPurchaseInvoicePayload } from '../utils/saleInvoice'
 import { keepHeaderClearItems } from '../utils/orderFormReset'
 import { getTaxRate, setTaxRate } from '../utils/taxRateMemory'
+import { createPartnerWithConfirm } from '../utils/partnerConfirm'
 import StatusTag from './StatusTag.vue'
 import OrderFormDialog from './OrderFormDialog.vue'
 import NoInvoiceOrderDialog from './NoInvoiceOrderDialog.vue'
@@ -279,11 +280,15 @@ async function resolveCustomerId(name) {
   const existing = partners.value.find(c => c.name === name.trim())
   if (existing) return existing.id
   try {
-    const created = await partnersApi.createCustomer({ name: name.trim() })
-    partners.value.push(created)
-    return created.id
+    const created = await createPartnerWithConfirm(partnersApi.createCustomer, { name: name.trim() }, '客户')
+    const id = created?.entity_id ?? created?.data?.id
+    if (!id) throw new Error('创建客户未返回客户ID')
+    partners.value.push({ id, name: created?.data?.name || name.trim() })
+    return id
   } catch (e) {
-    handleError(e, { defaultMsg: '创建客户失败，请检查网络后重试' })
+    // 用户在重名确认框点取消：不当作错误提示
+    if (e?.cancelled) return null
+    handleError(e, { defaultMsg: '创建客户失败，请核对客户名称后重试' })
     return null
   }
 }
