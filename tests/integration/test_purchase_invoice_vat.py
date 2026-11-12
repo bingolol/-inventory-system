@@ -6,7 +6,7 @@
 应随存货成本入账（借 1405 = 101，贷 2241 = 101），库存报表为 101。
 
 边界：
-- 已勾选/未勾选专票：一般纳税人仍按可抵扣挂 222102（申报层只计已认证）。
+- 专票：只有已认证才挂 222102；未认证时税额随存货成本入账（GT-D06）。
 - 小规模纳税人：专票/普票一律不抵扣，价税合计入成本。
 - 票种未知（无发票的采购单）：不得推断可抵扣，见 unit/test_engine_finance.py。
 """
@@ -36,10 +36,12 @@ def _switch_to_general(client):
 
 def _quick_purchase(client, product_id, *, invoice_type, tax_rate,
                     amount_with_tax, tax_amount, unit_price, quantity=1,
-                    payment_method="private_advance", items=None):
+                    payment_method="private_advance", items=None,
+                    certification_status="n_a", certification_date=None):
     payload = {
 
-        "certification_status": 'n_a',
+        "certification_status": certification_status,
+        "certification_date": certification_date,
         "is_red_invoice": False,
         "invoice_no": f"VAT-{uuid.uuid4().hex[:10]}",
         "direction": "in",
@@ -278,10 +280,10 @@ class TestOrdinaryInvoiceCannotDeduct:
 
 
 class TestSpecialInvoiceDeductionBoundaries:
-    """专票边界：勾选与否在账面都挂 222102；申报只计已认证"""
+    """专票边界：只有已认证专票才挂 222102；未认证时税额随成本入账（GT-D06）"""
 
-    def test_uncertified_special_still_books_input_tax(self, client, db):
-        """未勾选专票：借 1405=100、借 222102=1，库存成本不含税"""
+    def test_uncertified_special_does_not_book_input_tax(self, client, db):
+        """未勾选专票：借 1405=101（含税成本），不挂 222102"""
         _switch_to_general(client)
         product_id, _ = api_create_product(client, _headers())
 
@@ -296,34 +298,28 @@ class TestSpecialInvoiceDeductionBoundaries:
         assert invoice.certification_status_l3 != "certified"
 
         amounts = _amounts(db, order.id)
-        assert amounts["222102"] == (Decimal("1.00"), Decimal("0"))
-        assert amounts["1405"] == (Decimal("100.00"), Decimal("0"))
+        assert "222102" not in amounts
+        assert amounts["1405"] == (Decimal("101.00"), Decimal("0"))
         assert amounts["2241"] == (Decimal("0"), Decimal("101.00"))
 
         stock_move, inventory = _stock(db, order.id, product_id)
-        assert stock_move.total_cost_l2 == Decimal("100.00")
-        assert inventory.total_value_l4 == Decimal("100.00")
+        assert stock_move.total_cost_l2 == Decimal("101.00")
+        assert inventory.total_value_l4 == Decimal("101.00")
 
     def test_certified_special_books_input_tax(self, client, db):
-        """已勾选专票：认证后仍为 222102=1，账面口径与未勾选一致"""
+        """已认证专票：采购凭证借 1405=100、借 222102=1，库存成本不含税"""
         _switch_to_general(client)
         product_id, _ = api_create_product(client, _headers())
 
         data = _quick_purchase(
             client, product_id, invoice_type="special", tax_rate="0.01",
             amount_with_tax="101.00", tax_amount="1.00", unit_price="100.00",
+            certification_status="certified", certification_date="2026-06-15",
         )
-        response = client.post(f"/api/invoices/{data['id']}/certify",
-                               json={"certification_date": "2026-06-20"},
-                               headers=_headers())
-        assert response.status_code == 200, response.text
-
         invoice = db.query(Invoice).filter(Invoice.id == data["id"]).one()
         assert invoice.certification_status_l3 == "certified"
 
-        order = db.query(PurchaseOrder).filter(
-            PurchaseOrder.id == data["related_order_id"]).one()
-        amounts = _amounts(db, order.id)
+        amounts = _amounts(db, data["related_order_id"])
         assert amounts["222102"] == (Decimal("1.00"), Decimal("0"))
         assert amounts["1405"] == (Decimal("100.00"), Decimal("0"))
 

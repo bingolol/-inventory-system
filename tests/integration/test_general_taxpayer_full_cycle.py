@@ -244,7 +244,8 @@ class TestGeneralTaxpayerFullCycle:
         for idx, (day, qty, price, amount, tax, total) in enumerate(purchases, 1):
             r = c.post("/api/invoices/quick", json={
 
-                "certification_status": 'n_a',
+                "certification_status": 'certified',
+                "certification_date": f"2026-01-{day:02d}",
                 "is_red_invoice": False,
                 "invoice_no": f"INV-IN-{UNIQUE}-{idx}",
                 "direction": "in", "invoice_type": "special",

@@ -331,9 +331,9 @@ async def quick_create_invoice(
                     start_date=fa.start_date,
                     accumulated_depreciation=fa.accumulated_depreciation,
                     asset_status=fa.asset_status,
-                    # 快捷录入的发票默认无需进项认证，与下方普通创建分支同一入口口径；
-                    # 需要认证的票走收件确认（带抵扣结论）或 /certify 通道显式改判
-                    certification_status=CertificationStatus.N_A)
+                    # 认证事实随录入携带（GT-D06）；未提供按不适用处理
+                    certification_status=invoice.certification_status or CertificationStatus.N_A,
+                    certification_date=invoice.certification_date)
                 result = dispatch(cmd, db)
                 db_invoice = result[EntityType.INVOICE.value]
                 db_asset = result["asset"]
@@ -371,7 +371,8 @@ async def quick_create_invoice(
                     change_date=invoice.change_date,
                     review_status=invoice.review_status,
                     review_reason=invoice.review_reason,
-                certification_status=CertificationStatus.N_A)
+                    certification_status=invoice.certification_status or CertificationStatus.N_A,
+                    certification_date=invoice.certification_date)
                 db_invoice = dispatch(cmd, db)
                 db_asset = None
     except ValueError as e:

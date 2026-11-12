@@ -222,14 +222,35 @@ class TestPurchaseVoucherIdentity:
         assert _date_of(move) == "2026-06-16"
 
     def test_purchase_on_switch_day_deducts_special_invoice_input_vat(self, client, db):
+        """切换当日取得已认证专票：按采购业务日期属一般段，进项可抵扣。
+
+        GT-D06：专票只有已认证才计入可抵扣进项，未认证票的税额随成本入账。
+        """
         _switch_to_general(db)
         product_id = ensure_test_product(get_account_id())
-        data = _quick_invoice(client, _purchase_payload(product_id, "2026-06-17"))
+        supplier_name = "虚构身份测试卖方-切换日"
+        supplier_id, _ = api_create_supplier(client, _headers(), name=supplier_name)
+        intake_id = _create_intake(
+            client, direction="in", invoice_type="special",
+            counterparty=supplier_name, issue_date="2026-06-17",
+            amount_with_tax="1130.00", tax_amount="130.00", tax_rate="0.13",
+        )
+        result = _run_intake_business(client, intake_id, {
+            "business_kind": "purchase", "purpose": "resale",
+            "actual_date": "2026-06-17", "delivery_completed": True,
+            "partner_id": supplier_id, "amount_with_tax": "1130.00",
+            "tax_amount": "130.00", "input_tax_deducted": True,
+            "input_tax_deduction_date": "2026-06-17",
+            "items": [{"product_id": product_id, "quantity": 10,
+                       "unit_price": "113.00", "tax_rate": "0.13"}],
+            "settlement": "unpaid",
+        })
 
-        _, amounts = _voucher(db, "purchase_order", data["related_order_id"])
+        move, amounts = _voucher(db, "purchase_order", result["business_id"])
         assert amounts["222102"][0] == Decimal("130.00")
         assert amounts["1405"][0] == Decimal("1000.00")
         assert amounts["2202"][1] == Decimal("1130.00")
+        assert _date_of(move) == "2026-06-17"
 
     def test_purchase_return_uses_original_purchase_identity(self, client, db):
         _switch_to_general(db)

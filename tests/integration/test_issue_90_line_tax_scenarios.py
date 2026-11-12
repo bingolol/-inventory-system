@@ -31,7 +31,10 @@ def _purchase_payload(invoice_no, items, *, invoice_type='special',
                       net='0.00', tax='0.00', gross='0.00'):
     return {
 
-        "certification_status": 'n_a', "is_red_invoice": False,
+        # GT-D06：专票只有认证才抵扣；本组用例验证专票行税额分摊，按已认证专票录入
+        "certification_status": 'certified' if invoice_type == 'special' else 'n_a',
+        "certification_date": '2026-06-15' if invoice_type == 'special' else None,
+        "is_red_invoice": False,
         'invoice_no': invoice_no,
         'direction': 'in',
         'invoice_type': invoice_type,
@@ -302,6 +305,13 @@ def test_scenario5_red_line_keeps_own_tax_and_cascades_original_cost(client, db)
     })
     assert red.status_code == 200, red.text
     red_id = red.json()['data']['id']
+    # 原进项专票已认证（GT-D06），红票进入人工核对；本用例验证核对通过后的级联凭证
+    db.expire_all()
+    red_invoice = db.get(Invoice, red_id)
+    red_invoice.review_status_l1 = 'confirmed'
+    red_invoice.review_reason_l1 = ''
+    db.commit()
+    db.expire_all()
 
     reversed_original = client.post(
         f'/api/invoices/{original.id}/reverse',

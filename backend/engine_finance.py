@@ -14,7 +14,7 @@ from utils import Q2
 # BR-27: 税额是实体字段，引擎只读不推导
 from domain.line_tax import LineTax, require_balanced, resolve_line_tax, summarize_lines
 from errors import BusinessError, ErrorCode
-from enums import OrderStatus
+from enums import CertificationStatus, OrderStatus
 from lineage import reads
 from policy.taxpayer_context import context_for_date, context_for_taxpayer_type
 
@@ -90,8 +90,9 @@ class FinanceEngine:
             models.Invoice.related_order_type == EntityType.PURCHASE_ORDER.value,
             models.Invoice.related_order_id == order.id,
             models.Invoice.direction == InvoiceDirection.IN,
+            models.Invoice.is_red_invoice == False,
             models.Invoice.is_reversed == False,
-        ).first()
+        ).order_by(models.Invoice.id).first()
 
     def input_vat_deductible(self, order, config=None) -> bool:
         """进项税是否可抵扣（决定借 222102 还是并入存货成本）
@@ -110,7 +111,9 @@ class FinanceEngine:
             return order.input_tax_deducted_l1 is True
         if invoice.invoice_type == InvoiceType.ORDINARY:
             return False
-        return order.input_tax_deducted_l1 is not False
+        # 专票只有已认证才计入可抵扣进项税额（GT-D06）：未认证时税额随成本入账，
+        # 认证时由补票价税分离把税额从存货转出到 222102，账面与申报同源。
+        return invoice.certification_status_l3 == CertificationStatus.CERTIFIED
 
     @staticmethod
     @reads(models.PurchaseItem.tax_amount_l1)

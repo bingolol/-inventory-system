@@ -275,6 +275,11 @@ class InvoiceQuickCreate(BaseModel):
     change_date: Optional[str] = Field(None, description="实际退货/折让日期；return/allowance 必填")
     review_status: Optional[str] = Field(None, pattern=INVOICE_REVIEW_STATUS_PATTERN)
     review_reason: Optional[str] = Field(None, max_length=500)
+    # GT-D06：专票进项抵扣以认证为前提，录入时必须能携带认证状态与认证日期；
+    # 未提供按 n_a 处理（与既有入口口径一致，认证可在创建后走 /certify 补办）
+    certification_status: Optional[str] = Field(
+        None, description="认证状态：certified=已认证 / pending=待认证 / n_a=不适用；缺省 n_a")
+    certification_date: Optional[date] = None
     image_url: Optional[str] = None
     notes: str = ""
     # 可选：发票同时入账固定资产（合并自原 POST /with-fixed-asset）
