@@ -99,6 +99,35 @@ def test_general_identity_special_6pct_accepted(client, db):
     assert response.status_code == 200, response.text
 
 
+def test_update_small_scale_special_to_6pct_rejected(client, db):
+    """审查整改：更新路径（PUT /api/invoices/{id}）同样不得把小规模专票改成 6%。"""
+    invoice_no = uniq("OUT-SP-UPD6")
+    created = client.post("/api/invoices", json={
+        "certification_status": "n_a",
+        "is_red_invoice": False,
+        "invoice_no": invoice_no,
+        "direction": "out",
+        "invoice_type": "special",
+        "tax_rate": "0.01",
+        "amount_without_tax": "100.00",
+        "tax_amount": "1.00",
+        "amount_with_tax": "101.00",
+        "counterparty_name": "虚构客户",
+        "issue_date": "2026-09-05T00:00:00",
+    }, headers=headers())
+    assert created.status_code == 200, created.text
+    invoice = db.query(models.Invoice).filter(
+        models.Invoice.invoice_no == invoice_no).one()
+
+    response = client.put(f"/api/invoices/{invoice.id}",
+                          json={"tax_rate": "0.06"}, headers=headers())
+
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "VAT_INVOICE_RATE_UNSUPPORTED"
+    db.refresh(invoice)
+    assert Decimal(str(invoice.tax_rate_l1)) == Decimal("0.01")
+
+
 def test_small_scale_inbound_special_6pct_accepted(client, db):
     """方向维度：进项专票 6% 与销项规则无关，小规模采购不得被误拦。"""
     invoice_no = uniq("IN-SP-6PCT")
