@@ -716,9 +716,18 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     else:
         cumulative_statement = generate_income_statement(
             db, account_id, datetime(year, 1, 1).strftime("%Y-%m-%d"), end_date_str)
+        cumulative_profit = cumulative_statement.get("gross_profit_total")
+        if cumulative_profit is None:
+            # 缺键折 0 会把「不知道累计利润」当成「利润为 0」，本期应补直接变负数，
+            # 正是 GT-D11 要消灭的症状换了个触发条件（AP-7.3）。
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "income_statement.gross_profit_total",
+                      "field_label": "累计利润总额（本期应补的计税依据）"},
+            )
         cumulative_tax_result = policy_income_tax(
             profile=profile,
-            profit=_d(cumulative_statement.get("gross_profit_total", 0)),
+            profit=_d(cumulative_profit),
             ref_date=start_date.date(),
         )
         cumulative_actual_tax = cumulative_tax_result.actual_tax
