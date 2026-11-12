@@ -103,6 +103,10 @@ class PurchaseOrderOut(BaseModel):
     # 单据来源形态（invoice=发票驱动 / no_invoice=无票采购），与「已开票」列
     # （来自发票关联表）是两个概念；旧行 NULL=来源未知，不按有无票号反推。
     source_type: Optional[str] = None
+    # 进项抵扣状态（#316）：无票采购按含税全额入存货成本、不产生进项税，恒为
+    # not_deductible；发票驱动采购能否抵扣取决于身份段与票种认证，系统不在此猜，
+    # 置空由票面认证状态回答。
+    deduction_status: Optional[str] = None
     evidence: Optional[str] = None
     notes: str
     image_url: Optional[str] = ""

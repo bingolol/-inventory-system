@@ -69,6 +69,14 @@
           </template>
         </el-table-column>
         <el-table-column v-if="orderType==='purchase'" prop="payment_method" label="支付方式" min-width="100" align="center"><template #default="{ row }"><span class="status-badge" :class="row.payment_method==='company'?'primary':'warning'">{{ enumsStore.getLabel('payment_method', row.payment_method) }}</span></template></el-table-column>
+        <!-- 扣除状态（#316）：无票采购按含税全额入成本、不产生进项税，恒不可抵扣；
+             发票驱动采购能否抵扣由票种认证与身份段回答，后端不发值，这里只显示 — -->
+        <el-table-column v-if="orderType==='purchase'" label="扣除状态" min-width="90" align="center">
+          <template #default="{ row }">
+            <span v-if="row.deduction_status === 'not_deductible'" class="status-badge info">不可抵扣</span>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="payment_status" :label="term.paymentStatusLabel" min-width="100" align="center"><template #default="{ row }"><StatusTag :status="row.payment_status" type="payment_status" size="small" /></template></el-table-column>
         <el-table-column prop="status" label="状态" min-width="190">
           <template #default="{ row }">
@@ -325,13 +333,17 @@ function onPartnerChange(name) {
 function _showCreateFeedback(validItems) {
   const fb = term.value.feedback
   // 库存回执按事实分流：商品是否跟踪库存（track_inventory=false 不产生扣减），
-  // 不能对不跟踪库存的商品显示「库存扣减」。
-  const untrackedCount = validItems.filter((i) => {
+  // 不能对不跟踪库存的商品显示「库存扣减」。商品目录未就绪时查不到商品、
+  // 分不了流，跳过库存细节而不是默认按「跟踪」显示。
+  const productsReady = products.value.length > 0
+  const untrackedCount = productsReady ? validItems.filter((i) => {
     const product = products.value.find(p => p.id === i.product_id)
     return product ? product.track_inventory === false : false
-  }).length
+  }).length : 0
   let inventoryDetail
-  if (untrackedCount === 0) {
+  if (!productsReady) {
+    inventoryDetail = null
+  } else if (untrackedCount === 0) {
     inventoryDetail = { label: fb.inventoryLabel, value: fb.inventoryValue || `${validItems.length} 种` }
   } else if (untrackedCount === validItems.length) {
     inventoryDetail = { label: '库存', value: '商品不跟踪库存，无扣减' }
@@ -343,7 +355,7 @@ function _showCreateFeedback(validItems) {
     type: 'success',
     message: fb.createSuccess,
     details: [
-      inventoryDetail,
+      ...(inventoryDetail ? [inventoryDetail] : []),
       ...(fb.itemCountLabel ? [{ label: fb.itemCountLabel, value: `${validItems.length} 种` }] : []),
       ...(fb.totalQtyLabel ? [{ label: fb.totalQtyLabel, value: `${validItems.reduce((sum, i) => sum + i.quantity, 0)} 件` }] : [])
     ]
