@@ -377,33 +377,33 @@ class TestGetOperatorDependency:
     """直接验证 account_dep.get_operator 依赖函数的行为"""
 
     def test_get_operator_has_no_fallback_identity(self):
-        """X-Operator 没有兜底默认值；两个身份来源都缺时直接拒（#243）。"""
+        """X-Operator 不再作为身份输入；无令牌直接拒（#243 / B2）。"""
         import inspect
         from account_dep import get_operator
-        from errors import BusinessError
-        sig = inspect.signature(get_operator)
-        default = sig.parameters["x_operator"].default
-        # FastAPI 把 Header(None) 包成 HeaderInfo，取它承载的 default 才是真默认值
-        actual_default = getattr(default, "default", default)
-        assert actual_default is None, (
-            f"X-Operator 不许带兜底身份（旧值是 'user'），实际={actual_default!r}")
-        with pytest.raises(BusinessError):
-            get_operator(x_operator=None, authorization="")
+        from errors import BusinessError, ErrorCode
+        assert "x_operator" not in inspect.signature(get_operator).parameters
+        with pytest.raises(BusinessError) as exc:
+            get_operator(authorization="")
+        assert exc.value.code is ErrorCode.AUTH_REQUIRED
 
-    def test_get_operator_explicit_ai(self):
-        """传 ai → 返回 ai"""
+    def test_get_operator_tokenless_ai_is_rejected(self):
+        """无令牌时声明 ai 也不能当身份：兜底通道已删除。"""
         from account_dep import get_operator
-        result = get_operator(x_operator="ai", authorization="")
-        assert result == "ai"
+        from errors import BusinessError, ErrorCode
+        with pytest.raises(BusinessError) as exc:
+            get_operator(authorization="")
+        assert exc.value.code is ErrorCode.AUTH_REQUIRED
 
-    def test_get_operator_explicit_user(self):
-        """传 user → 返回 user"""
+    def test_get_operator_tokenless_user_is_rejected(self):
+        """无令牌时声明 user 同样拒绝。"""
         from account_dep import get_operator
-        result = get_operator(x_operator="user", authorization="")
-        assert result == "user"
+        from errors import BusinessError, ErrorCode
+        with pytest.raises(BusinessError) as exc:
+            get_operator(authorization="")
+        assert exc.value.code is ErrorCode.AUTH_REQUIRED
 
     def test_explicit_user_via_http(self, client):
-        """通过 HTTP 传 X-Operator: user → 日志 operator=user（覆盖 router 集成链路）"""
+        """带令牌 + X-Operator: user → 操作人取令牌账号名（X-Operator 只作通道声明）"""
         sku = f"OP-DEFAULT-HTTP-{UNIQUE}"
         r = client.post("/api/products", json={
             "min_stock": 0, "track_inventory": True, "initial_stock": 0,

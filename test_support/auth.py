@@ -57,8 +57,13 @@ def ensure_test_user(db=None, account_id=None, username=TEST_ADMIN_USERNAME,
             _commit(db)
             db.refresh(user)
         # 每个测试账号同样要有一条成员行；B2 之后非管理员靠它判断账本可见性。
-        for account_id in {user.account_id, account.id}:
-            _ensure_membership(db, user, account_id)
+        # AI 服务账号按 4A 口径授予全部现有账本，其余账号只授予自己与当前账本。
+        if username == TEST_AI_USERNAME:
+            account_ids = [row[0] for row in db.query(models.Account.id).all()]
+        else:
+            account_ids = {user.account_id, account.id}
+        for target_id in account_ids:
+            _ensure_membership(db, user, target_id)
         return user
     finally:
         if own:

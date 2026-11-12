@@ -26,35 +26,36 @@ class _ClosingSession:
 
 # ── 入口：account_dep.get_operator ──────────────────────────
 
-def test_no_header_no_token_is_rejected_not_named_user():
-    """既没有 Bearer 也没有 X-Operator → 拒，不返回 'user'。"""
+def test_no_token_is_rejected_not_named_user():
+    """没有 Bearer → 拒，不返回 'user'，也不接受 X-Operator 顶替。"""
     with pytest.raises(BusinessError) as exc:
-        get_operator(x_operator=None, authorization="")
-    assert exc.value.code is ErrorCode.OPERATOR_NOT_IDENTIFIED
+        get_operator(authorization="")
+    assert exc.value.code is ErrorCode.AUTH_REQUIRED
 
 
-def test_empty_operator_header_is_not_an_identity():
-    """空串头是「没填」，不是身份；也不许折成默认操作人。"""
-    with pytest.raises(BusinessError):
-        get_operator(x_operator="", authorization="")
+def test_empty_bearer_is_not_an_identity():
+    """空的 Bearer 头是「没填」，不是身份；也不许折成默认操作人。"""
+    with pytest.raises(BusinessError) as exc:
+        get_operator(authorization="Bearer ")
+    assert exc.value.code is ErrorCode.AUTH_REQUIRED
 
 
-def test_declared_channel_identities_pass_through():
-    """调用方显式声明的身份原样使用，不改写、不折叠成同一个标签。"""
-    assert get_operator(x_operator="ai", authorization="") == "ai"
-    assert get_operator(x_operator="user", authorization="") == "user"
-    assert get_operator(x_operator="migrate_222104", authorization="") == "migrate_222104"
+def test_x_operator_is_not_an_identity_input():
+    """X-Operator 只作通道声明，函数签名里不再接收它。"""
+    import inspect
+    assert "x_operator" not in inspect.signature(get_operator).parameters
 
 
 def test_bearer_token_yields_the_real_account_name(monkeypatch):
-    """有效登录态优先：操作人是账号名，不是通道标签。
+    """有效登录态是唯一身份来源：操作人是账号名，不是通道标签。
 
     get_operator 在函数体内 import，所以补丁打在来源模块上。
     """
     monkeypatch.setattr("dependencies.get_user_from_token",
-                        lambda token, db: SimpleNamespace(username="admin"))
+                        lambda token, db: SimpleNamespace(username="admin",
+                                                          must_change_password=False))
     monkeypatch.setattr("database.SessionLocal", _ClosingSession)
-    assert get_operator(x_operator="user", authorization="Bearer whatever") == "admin"
+    assert get_operator(authorization="Bearer whatever") == "admin"
 
 
 # ── 事件层：handlers._emit_log ─────────────────────────────

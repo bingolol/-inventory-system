@@ -1,6 +1,6 @@
 """B2 全局认证边界：401/403 负向用例与账本可见性。
 
-AUTH_GUARD_ENABLED 默认关闭；本类每个用例打开开关，另有一条验证默认关闭不拦截。
+AUTH_GUARD_ENABLED 默认开启；关闭必须显式设 AUTH_GUARD_ENABLED=0，不靠缺省表达。
 """
 import uuid
 
@@ -13,11 +13,6 @@ from test_support.auth import ensure_test_user, issue_test_token
 from test_support.http_client import IsolatedTestClient
 
 BOOTSTRAP_BODY = {"taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"}
-
-
-@pytest.fixture(autouse=True)
-def _guard_on(monkeypatch):
-    monkeypatch.setenv("AUTH_GUARD_ENABLED", "1")
 
 
 @pytest.fixture
@@ -127,10 +122,53 @@ class TestAuthGuard:
         assert resp.status_code == 403, resp.text
         assert _code(resp) == "PASSWORD_CHANGE_REQUIRED"
 
-    def test_disabled_guard_does_not_block(self, monkeypatch):
+    def test_temp_password_blocks_business_write_until_changed(self, client, db):
+        """临时密码用户直接写业务接口被拒，改密后恢复（覆盖 106 处 get_operator）。"""
+        user = ensure_test_user(db, username="temp-pwd", password="temp-pass-1",
+                                role="user")
+        database.set_maintenance_mode(True)
+        try:
+            user.must_change_password = True
+            db.commit()
+        finally:
+            database.set_maintenance_mode(False)
+        token = issue_test_token(db, user)
+        headers = {"Authorization": f"Bearer {token}",
+                   "X-Account-ID": str(user.account_id)}
+        body = {
+            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
+            "name": f"改密拦截-{uuid.uuid4().hex[:8]}",
+            "sku": f"PWD-{uuid.uuid4().hex[:8]}", "unit": "个",
+            "purchase_price": 10.00, "sale_price": 20.00, "category": "测试",
+        }
+
+        blocked = client.post("/api/products", json=body, headers=headers)
+        assert blocked.status_code == 403, blocked.text
+        assert _code(blocked) == "PASSWORD_CHANGE_REQUIRED"
+
+        changed = client.post("/api/auth/change-password", json={
+            "old_password": "temp-pass-1", "new_password": "temp-pass-2",
+        }, headers={"Authorization": f"Bearer {token}"})
+        assert changed.status_code == 200, changed.text
+
+        new_token = issue_test_token(db, user)
+        allowed = client.post("/api/products", json=body,
+                              headers={"Authorization": f"Bearer {new_token}",
+                                       "X-Account-ID": str(user.account_id)})
+        assert allowed.status_code in (200, 201), allowed.text
+
+    def test_default_guard_blocks_without_token(self, monkeypatch):
+        """缺省即开启：不设置环境变量也必须拒绝无令牌请求。"""
         monkeypatch.delenv("AUTH_GUARD_ENABLED", raising=False)
         with IsolatedTestClient(app, token_provider=False) as raw:
-            raw.headers.update({"X-Operator": "user"})
-            account_id = raw.get("/api/accounts").json()[0]["id"]
+            resp = raw.get("/api/products")
+        assert resp.status_code == 401, resp.text
+        assert _code(resp) == "AUTH_REQUIRED"
+
+    def test_explicit_disable_does_not_block(self, client, monkeypatch):
+        """只有显式设成关闭值才放行；缺省不算关闭。"""
+        monkeypatch.setenv("AUTH_GUARD_ENABLED", "0")
+        account_id = client.get("/api/accounts").json()[0]["id"]
+        with IsolatedTestClient(app, token_provider=False) as raw:
             resp = raw.get("/api/products", headers={"X-Account-ID": str(account_id)})
         assert resp.status_code == 200, resp.text
