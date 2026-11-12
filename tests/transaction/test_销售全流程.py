@@ -23,10 +23,23 @@ from tests.factories import (
 from tests.helpers import get_entity_id, uniq
 
 from enums import OrderStatus
-from models import SaleOrder, SaleItem, Inventory, StockMove, Invoice
+from models import SaleOrder, SaleItem, Inventory, StockMove, Invoice, Account, User, UserAccount
+from database import set_maintenance_mode
 
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
+
+
+def _clear_identity_tables(db):
+    """bootstrap/init 只允许空库：模块前置先清身份与账本，再建账。"""
+    set_maintenance_mode(True)
+    try:
+        db.query(UserAccount).delete(synchronize_session=False)
+        db.query(User).delete(synchronize_session=False)
+        db.query(Account).delete(synchronize_session=False)
+        db.commit()
+    finally:
+        set_maintenance_mode(False)
 
 
 def round2(v):
@@ -36,6 +49,7 @@ def round2(v):
 @pytest.fixture(scope="module", autouse=True)
 def bootstrap(client, db):
     """模块级前置：初始化账本 + 科目表"""
+    _clear_identity_tables(db)
     resp = client.post("/api/bootstrap/init", json={
         "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"})
     assert resp.status_code == 200, f"bootstrap 失败: {resp.text}"

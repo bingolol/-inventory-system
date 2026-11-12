@@ -23,6 +23,8 @@ def _make_user(db, username, password, role, account_id=1):
         account_id=account_id,
         is_active=True,
         role=role,
+        failed_login_count=0,
+        must_change_password=False,
     )
     db.add(user)
     db.commit()
@@ -95,7 +97,22 @@ class TestLoginLockout:
         for _ in range(5):
             resp = _login(client, target.username, "wrong-pass-1")
         assert resp.status_code == 429, resp.text
-        assert "锁定" in resp.json()["detail"]
+        assert resp.json()["error"]["code"] == "AUTH_ACCOUNT_LOCKED"
+        assert resp.headers.get("Retry-After")
+
+        # 停用账号 + 错误口令仍是 401，不能靠 403 枚举用户名
+        disabled = _make_user(db, f"disabled-{uuid.uuid4().hex[:6]}", "disabled-pass-1", "user")
+        import database
+        database.set_maintenance_mode(True)
+        try:
+            disabled.is_active = False
+            db.commit()
+        finally:
+            database.set_maintenance_mode(False)
+        wrong = _login(client, disabled.username, "wrong-pass-1")
+        assert wrong.status_code == 401, wrong.text
+        right = _login(client, disabled.username, "disabled-pass-1")
+        assert right.status_code == 403, right.text
 
         # 锁定期间即使口令正确也进不来
         still_locked = _login(client, target.username, "lock-user-pass-1")

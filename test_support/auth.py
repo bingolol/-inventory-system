@@ -50,11 +50,15 @@ def ensure_test_user(db=None, account_id=None, username=TEST_ADMIN_USERNAME,
                 account_id=account.id,
                 role=role,
                 is_active=True,
+                failed_login_count=0,
                 must_change_password=False,
             )
             db.add(user)
             _commit(db)
             db.refresh(user)
+        # 每个测试账号同样要有一条成员行；B2 之后非管理员靠它判断账本可见性。
+        for account_id in {user.account_id, account.id}:
+            _ensure_membership(db, user, account_id)
         return user
     finally:
         if own:
@@ -124,3 +128,14 @@ def _commit(db):
         db.commit()
     finally:
         database.set_maintenance_mode(False)
+
+
+def _ensure_membership(db, user, account_id):
+    exists = db.query(models.UserAccount.id).filter(
+        models.UserAccount.user_id == user.id,
+        models.UserAccount.account_id == account_id,
+    ).first()
+    if exists is None:
+        db.add(models.UserAccount(user_id=user.id, account_id=account_id,
+                                  granted_by="system:test-fixture"))
+        _commit(db)

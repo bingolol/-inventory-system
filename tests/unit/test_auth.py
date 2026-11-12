@@ -18,6 +18,7 @@ def admin_session(db):
         password_hash=_hash_password("admin", salt),
         password_salt=salt,
         account_id=1, role="admin", is_active=True,
+        failed_login_count=0, must_change_password=False,
     ))
     db.commit()
     return db

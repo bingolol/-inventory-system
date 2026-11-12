@@ -33,6 +33,8 @@ def legacy_user(db):
         account_id=1,
         role="admin",
         is_active=True,
+        failed_login_count=0,
+        must_change_password=False,
     )
     db.add(user)
     db.commit()
@@ -49,6 +51,8 @@ def modern_user(db):
         account_id=1,
         role="admin",
         is_active=True,
+        failed_login_count=0,
+        must_change_password=False,
     )
     db.add(user)
     db.commit()

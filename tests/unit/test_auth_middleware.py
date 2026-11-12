@@ -23,6 +23,8 @@ def _make_user_and_token(session, username="admin"):
         account_id=account.id,
         role="admin",
         is_active=True,
+        failed_login_count=0,
+        must_change_password=False,
     )
     session.add(user)
     session.flush()
