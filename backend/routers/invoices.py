@@ -7,6 +7,7 @@ from typing import Optional
 from datetime import datetime
 from fastapi.responses import FileResponse
 from decimal import Decimal
+import logging
 import os
 
 from database import get_db
@@ -43,6 +44,7 @@ from operation_result import OperationResult, EntityType, OperationType
 from services.red_invoice import invoice_red_summary, item_red_summary
 
 router = APIRouter()
+logger = logging.getLogger("inventory")
 
 
 def _raise_duplicate_product_if_hit(err_msg: str, items) -> None:
@@ -256,8 +258,17 @@ async def create_invoice(
             db_invoice = dispatch(cmd, db)
     except ValueError as e:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "创建发票失败，请检查输入数据"})
-    except IntegrityError:
-        raise _duplicate_invoice_error(db, account_id, invoice.invoice_no, invoice.invoice_code)
+    except IntegrityError as ie:
+        err_msg = str(ie.orig) if ie.orig else str(ie)
+        # 错误顺位（BR-37）：票号唯一 409 → 同商品重复 409 → 其余冲突 422
+        if "uix_account_invoice_no" in err_msg or "invoices.account_id" in err_msg:
+            raise _duplicate_invoice_error(db, account_id, invoice.invoice_no, invoice.invoice_code)
+        _raise_duplicate_product_if_hit(err_msg, invoice.items)
+        logger.warning("发票创建完整性冲突: %s", err_msg)
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "发票保存失败：数据存在唯一性冲突，请核对发票号码与明细后重试"},
+        )
     db.refresh(db_invoice)
     
     # 返回 OperationResult 格式
