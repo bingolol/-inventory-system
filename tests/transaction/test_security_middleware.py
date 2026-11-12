@@ -8,7 +8,8 @@ from database import set_maintenance_mode
 
 
 @pytest.fixture(scope="module")
-def client():
+def client(bootstrap_db):
+    """认证默认开启后，测试身份需要先有账本；空库先由 bootstrap_db 建默认账本。"""
     from main import app
     with TestClient(app) as c:
         c.headers.update({"X-Operator": "user"})

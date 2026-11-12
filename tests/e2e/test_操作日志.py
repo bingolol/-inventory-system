@@ -689,15 +689,14 @@ class TestWriteWithoutIdentityIsRefused:
         with TestClient(app, token_provider=False) as c:
             c.headers.update({"X-Account-ID": str(ACCOUNT_ID)})
             resp = c.post(f"/api/accounts/{ACCOUNT_ID}/taxpayer-identities/999999/confirm")
-        assert resp.status_code == 403, f"网关豁免路径同样要拒缺身份写入：{resp.status_code} {resp.text}"
+        assert resp.status_code == 401, f"网关豁免路径同样要拒缺身份写入：{resp.status_code} {resp.text}"
         body = resp.json()
-        assert body["error"]["code"] == "OPERATOR_NOT_IDENTIFIED", body
-        assert "不把它顶替成任何具体身份" in body["error"]["message"], body
+        assert body["error"]["code"] == "AUTH_REQUIRED", body
 
     def test_gateway_exempt_write_with_declared_identity_passes_the_gate(self):
-        """正对照：同一请求带上 X-Operator 后不再因身份被拒（剩下的错是业务错）。"""
+        """带令牌时身份来自令牌；X-Operator 只作通道声明，剩下的错是业务错。"""
         with TestClient(app) as c:
             c.headers.update({"X-Account-ID": str(ACCOUNT_ID), "X-Operator": "user"})
             resp = c.post(f"/api/accounts/{ACCOUNT_ID}/taxpayer-identities/999999/confirm")
-        assert resp.status_code != 403 or "OPERATOR_NOT_IDENTIFIED" not in resp.text, (
-            f"带了显式身份仍被当成缺操作人：{resp.status_code} {resp.text}")
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["error"]["code"] == "VALIDATION_ERROR", resp.text

@@ -16,6 +16,22 @@ def db():
     cleanup()
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _bind_global_session(db):
+    """AuthGuard 直接读 database.SessionLocal / get_engine；事务层必须把它们指向
+    本模块临时库，否则中间件在另一个库校验令牌，合法令牌会被当成 AUTH_TOKEN_INVALID，
+    整表复位也会作用到别的库上。"""
+    import database
+    from sqlalchemy.orm import sessionmaker
+    original_session = database.SessionLocal
+    original_engine = database._engine
+    database._engine = db.get_bind()
+    database.SessionLocal = sessionmaker(bind=db.get_bind())
+    yield
+    database.SessionLocal = original_session
+    database._engine = original_engine
+
+
 @pytest.fixture(scope="module")
 def bootstrap_db(db):
     """Ensure Account+Ledger exist for all tests in module（#124 参数化调用）"""
