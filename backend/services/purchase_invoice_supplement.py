@@ -31,10 +31,6 @@ logger = logging.getLogger("inventory")
 SOURCE_MODEL = EntityType.PURCHASE_INVOICE_SUPPLEMENT.value
 
 
-def _q2(value) -> Decimal:
-    return Decimal(str(value or 0)).quantize(Q2, rounding=ROUND_HALF_UP)
-
-
 def _required_money(value, field: str, label: str) -> Decimal:
     """金额真相源字段缺值即拒（AP-7.3）：不把 None 折成 0 继续入账。"""
     if value is None:
