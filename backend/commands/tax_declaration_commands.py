@@ -282,6 +282,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
     @writes(IncomeTaxDeclaration.tax_payable_l1)
     @writes(IncomeTaxDeclaration.reduction_amount_l1)
     @writes(IncomeTaxDeclaration.actual_tax_payable_l1)
+    @writes(IncomeTaxDeclaration.cumulative_actual_tax_payable_l1)
     @writes(IncomeTaxDeclaration.special_business_prepaid_l1)
     def handle(self, cmd: DeclareIncomeTax, db: Any) -> Any:
         import models
