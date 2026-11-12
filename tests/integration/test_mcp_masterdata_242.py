@@ -32,6 +32,7 @@ class Test商品主数据不再猜:
     )
     def test_缺必填项被拒(self, client, db, payload, expected_fragment):
         _set_account()
+        payload = {**payload, "sku": f"SKU-242-{expected_fragment}"}
         with pytest.raises(BusinessError) as caught:
             tools.add_product(payload)
         assert caught.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
@@ -40,14 +41,36 @@ class Test商品主数据不再猜:
     def test_显式不追踪库存被正常接受(self, client, db):
         """显式 False 必须通过：缺值与显式 False 可区分，这是本票要钉住的第二条。"""
         _set_account()
-        result = tools.add_product({"name": "虚构服务丁", "category": "服务",
+        result = tools.add_product({"name": "虚构服务丁", "sku": "SKU-242-SVC",
+                                    "category": "服务",
                                     "unit": "次", "track_inventory": False})
         assert result["ok"] is True, result
         assert result["product"]["track_inventory_l3"] is False, result
 
     def test_显式追踪库存被正常接受(self, client, db):
         _set_account()
-        result = tools.add_product({"name": "虚构实物戊", "category": "商品",
+        result = tools.add_product({"name": "虚构实物戊", "sku": "SKU-242-GOODS",
+                                    "category": "商品",
                                     "unit": "个", "track_inventory": True})
         assert result["ok"] is True, result
         assert result["product"]["track_inventory_l3"] is True, result
+
+    def test_缺SKU被拒(self, client, db):
+        """SKU 同账本必填：助手不得用名称猜一个可能撞车的编码。"""
+        _set_account()
+        with pytest.raises(BusinessError) as caught:
+            tools.add_product({"name": "虚构商品己", "category": "商品",
+                               "unit": "个", "track_inventory": True})
+        assert caught.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+        assert "商品编码" in caught.value.message, caught.value.message
+
+    def test_重复SKU被拒(self, client, db):
+        """同一账本内 SKU 重复返回可读错误，不透出 SQLite IntegrityError。"""
+        _set_account()
+        tools.add_product({"name": "虚构编码商品甲", "sku": "SKU-242-DUP",
+                           "category": "商品", "unit": "个", "track_inventory": True})
+        with pytest.raises(BusinessError) as caught:
+            tools.add_product({"name": "虚构编码商品乙", "sku": "sku-242-dup",
+                               "category": "商品", "unit": "个", "track_inventory": True})
+        assert caught.value.code == ErrorCode.PRODUCT_SKU_DUPLICATE
+        assert caught.value.data["sku"] == "SKU-242-DUP"

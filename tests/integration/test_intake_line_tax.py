@@ -24,7 +24,7 @@ def _prepare_multi_line_purchase(client, line_tax_b='6.00'):
     supplier_id, _ = api_create_supplier(client, headers(), name='虚构多行供应商')
     product_a, _ = api_create_product(client, headers())
     product_b, _ = api_create_product(client, headers())
-    invoice_no = f'INTAKE-LINE-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'INTAKE-LINE-{uuid.uuid4().hex[:10].upper()}'
     draft = client.patch(f'/api/intakes/{intake_id}', json={
 
         "certification_status": 'n_a', "is_red_invoice": False,
@@ -116,7 +116,7 @@ def test_line_tax_exceeding_line_gross_is_rejected(client):
     supplier_id, _ = api_create_supplier(client, headers(), name='虚构超税额供应商')
     product_a, _ = api_create_product(client, headers())
     product_b, _ = api_create_product(client, headers())
-    invoice_no = f'INTAKE-OVER-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'INTAKE-OVER-{uuid.uuid4().hex[:10].upper()}'
     draft = client.patch(f'/api/intakes/{intake_id}', json={
 
         "certification_status": 'n_a', "is_red_invoice": False,
@@ -151,7 +151,7 @@ def test_zero_tax_multi_line_intake_allows_missing_line_tax(client, db):
     supplier_id, _ = api_create_supplier(client, headers(), name='虚构零税额供应商')
     product_a, _ = api_create_product(client, headers())
     product_b, _ = api_create_product(client, headers())
-    invoice_no = f'INTAKE-ZERO-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'INTAKE-ZERO-{uuid.uuid4().hex[:10].upper()}'
     draft = client.patch(f'/api/intakes/{intake_id}', json={
 
         "certification_status": 'n_a', "is_red_invoice": False,

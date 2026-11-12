@@ -1,10 +1,9 @@
-"""R2d：一次 items=[] 删除销售单恰好写一条 sale_order_reversal 流水
+"""R2d：一次 items=[] 作废销售单恰好写一条 sale_order_reversal 流水
 
-update_sale_items 的整单删除形态（items=[]）对已完成单曾先直连 orchestrator
-reverse，再发 sale_order.deleted——事件侧再冲一次，一次删除写出两条反向
-流水（与采购侧修复前同构）。改造后走 canonical 取消/删除路径（与
-CancelOrder/DeleteOrder 同一条事件链），冲销统一由 sale_order.deleted 事件
-驱动：库存侧恰好一条反向流水、凭证侧恰好一张冲红凭证。
+update_sale_items 的整单作废形态（items=[]）对已完成单走 canonical 取消路径
+（与 CancelOrder 同一条事件链），冲销统一由 sale_order.cancelled 事件
+驱动：库存侧恰好一条反向流水、凭证侧恰好一张冲红凭证。已发生业务的单据
+不做硬删除，保留审计轨迹。
 """
 import pytest
 from datetime import datetime
@@ -48,7 +47,7 @@ def _pool(db, product_id):
 
 
 def test_sale_items_empty_delete_writes_single_reversal_move(db):
-    """items=[] 删除已过账销售单：库存反向流水恰好一条，池只被冲一次"""
+    """items=[] 作废已过账销售单：单据保留为 cancelled，库存反向流水恰好一条，池只被冲一次"""
     product = make_product(db, 1, track_inventory=True,
                            purchase_price=Decimal("10"), sale_price=Decimal("20"))
     customer = make_customer(db, 1)
@@ -70,11 +69,13 @@ def test_sale_items_empty_delete_writes_single_reversal_move(db):
         order_id=sale.id, items=[],
     ), db)
     db.flush()
-    assert result is None, "items=[] 语义是删除整单"
-    assert db.query(SaleOrder).filter(
-        SaleOrder.id == sale.id).first() is None
+    assert result is None, "items=[] 语义是整单作废"
+    kept = db.query(SaleOrder).filter(
+        SaleOrder.id == sale.id).first()
+    assert kept is not None, "已发生业务的销售单禁止硬删除，应保留并作废"
+    assert kept.status == "cancelled"
 
-    # 一次删除恰好一条反向流水（冲销由 sale_order.deleted 事件统一驱动）
+    # 一次作废恰好一条反向流水（冲销由 sale_order.cancelled 事件统一驱动）
     reversals = db.query(StockMove).filter(
         StockMove.source_type == "sale_order_reversal",
         StockMove.source_id == sale.id,

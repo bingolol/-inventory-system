@@ -250,15 +250,13 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
         )
 
     if len(items) == 0:
-        # 整单删除形态：走 canonical 取消/删除路径（与 CancelOrder/DeleteOrder
-        # 同一条事件链），冲销统一由 purchase_order.deleted 事件驱动；不在此
-        # 直连 orchestrator reverse——事件侧还会再冲一次，一次删除会写出两条
-        # purchase_order_reversal 反向流水（R2b/B-3）。池吸收守卫在事件处理器
-        # 冲销前拦截。cascade 会自动删除关联 items，避免先删 items 再删 order
-        # 的双重删除警告
+        # 整单作废形态：已发生业务的单据禁止硬删除（唯一性约束口径 4），
+        # 走 canonical 取消路径（与 CancelOrder 同一条事件链），冲销统一由
+        # purchase_order.cancelled 事件驱动；不在此直连 orchestrator reverse——
+        # 事件侧还会再冲一次，一次作废会写出两条 purchase_order_reversal 反向流水（R2b/B-3）。
         OrderLifecycle.cancel_or_delete_purchase_order(
             db=db, account_id=account_id, operator=operator,
-            order_id=order_id, delete=True,
+            order_id=order_id, delete=False,
         )
         return None
 

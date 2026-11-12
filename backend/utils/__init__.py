@@ -3,11 +3,27 @@ from datetime import datetime
 from typing import Optional, Type, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import ColumnElement
+import re
+import unicodedata
 
 from errors import BusinessError, ErrorCode
 
 Q2 = Decimal('0.01')
 ZERO = Decimal('0')
+
+_WHITESPACE = re.compile(r"[\s\u3000]+")
+
+
+def normalize_business_key(value: Optional[str]) -> str:
+    """业务唯一键归一化：NFKC（全角转半角）+ 去所有空白 + 转大写。
+
+    SKU/税号/发票代码与号码等「同一业务键的不同写法」必须先归一化再比对，
+    否则唯一索引只能挡住逐字相同的重复。
+    """
+    if value is None:
+        return ""
+    return _WHITESPACE.sub("", unicodedata.normalize("NFKC", str(value))).upper()
+
 
 
 def to_decimal(val):

@@ -49,7 +49,7 @@ def cf_test_db():
     db.add(ba); db.flush()
 
     # 销售收款（CF01 = 销售商品收到现金）；#216 后列无默认值，测试构造显式给分类
-    tx1 = BankTransaction(
+    tx1 = BankTransaction(is_reversed=False,
         account_id=1, bank_account_id=ba.id,
         transaction_type="inflow", amount_l1=Decimal("11300"),
         transaction_date_l1=datetime(2025, 3, 15),
@@ -59,7 +59,7 @@ def cf_test_db():
         description="销售收款",
     )
     # 费用支付（CF06 = 支付其他经营现金）
-    tx2 = BankTransaction(
+    tx2 = BankTransaction(is_reversed=False,
         account_id=1, bank_account_id=ba.id,
         transaction_type="outflow", amount_l1=Decimal("2000"),
         transaction_date_l1=datetime(2025, 3, 20),

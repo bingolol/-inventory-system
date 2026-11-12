@@ -11,13 +11,13 @@ import time
 from typing import Any, Optional
 
 import models
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 
 from .base import Command, CommandHandler, register
 from crud.base import log_op, get_or_create_inventory
 from errors import BusinessError, ErrorCode, legal_values_text
-from utils import Q2
+from utils import Q2, normalize_business_key
 from utils.price import line_amount_from
 from engine_inventory import InventoryEngine
 from lineage import writes, reads
@@ -25,6 +25,66 @@ from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_CODES, NON_OPER
                            OTHER_RECEIVABLES, PENDING_PROPERTY_GAINS_LOSSES)
 from operation_result import EntityType
 from models import Product
+
+
+def _normalize_required_sku(raw: str) -> str:
+    """SKU 同账本必填：归一化后为空即拒绝，不以空串落库。"""
+    sku = normalize_business_key(raw)
+    if not sku:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"field": "sku", "details": "商品编码(sku)不能为空"},
+            ai_instruction="STOP_RETRYING. 商品编码在账本内必填且唯一，纯空格不是有效编码。",
+        )
+    return sku
+
+
+def _find_product_by_sku(db: Any, account_id: int, sku: str,
+                         exclude_id: Optional[int] = None) -> Optional[Product]:
+    query = db.query(models.Product).filter(
+        models.Product.account_id == account_id,
+        models.Product.sku == sku,
+    )
+    if exclude_id is not None:
+        query = query.filter(models.Product.id != exclude_id)
+    return query.first()
+
+
+def _raise_sku_duplicate(account_id: int, sku: str, existing: Product) -> None:
+    raise BusinessError(
+        code=ErrorCode.PRODUCT_SKU_DUPLICATE,
+        data={
+            "field": "sku",
+            "sku": sku,
+            "product_id": existing.id,
+            "name": existing.name,
+            "account_id": account_id,
+        },
+    )
+
+
+def _name_duplicate_warning(db: Any, account_id: int, name: str,
+                            exclude_id: Optional[int] = None) -> Optional[dict]:
+    """商品名不做唯一：重名只返回提示，不拦截创建。"""
+    normalized_name = (name or "").strip()
+    if not normalized_name:
+        return None
+    query = db.query(models.Product).filter(
+        models.Product.account_id == account_id,
+        func.trim(models.Product.name) == normalized_name,
+    )
+    if exclude_id is not None:
+        query = query.filter(models.Product.id != exclude_id)
+    existing = query.first()
+    if not existing:
+        return None
+    return {
+        "code": "PRODUCT_NAME_DUPLICATE_WARNING",
+        "field": "name",
+        "message": f"商品名称「{normalized_name}」已存在（ID={existing.id}），名称不唯一，已按新商品创建",
+        "product_id": existing.id,
+    }
+
 
 
 # ═══════════════════════════════════════════════════════════
@@ -72,11 +132,15 @@ class CreateProductHandler(CommandHandler):
                     data={"details": f"期初库存日期格式无效: {cmd.initial_stock_date}，应为 YYYY-MM-DD"},
                 ) from error
 
-        # 1. 创建商品
+        # 1. 创建商品（SKU 先归一化并预检账本内唯一；名称重名只提示不拦截）
+        sku = _normalize_required_sku(cmd.sku)
+        existing = _find_product_by_sku(db, cmd.account_id, sku)
+        if existing:
+            _raise_sku_duplicate(cmd.account_id, sku, existing)
         product = models.Product(
             account_id=cmd.account_id,
             name=cmd.name,
-            sku=cmd.sku,
+            sku=sku,
             category=cmd.category,
             unit=cmd.unit,
             purchase_price_l3=cmd.purchase_price,
@@ -87,6 +151,9 @@ class CreateProductHandler(CommandHandler):
         )
         db.add(product)
         db.flush()
+        warning = _name_duplicate_warning(db, cmd.account_id, cmd.name, exclude_id=product.id)
+        if warning:
+            product.duplicate_name_warning = warning
 
         # 2. 创建初始库存流水（opening_date 仅在需要建期初库存时解析）
         if opening_date is not None:
@@ -156,10 +223,15 @@ class UpdateProductHandler(CommandHandler):
         if not product:
             return None
 
-        # 2. 部分更新
+        # 2. 部分更新（SKU 归一化 + 账本内唯一预检；名称重名只提示）
+        if cmd.sku is not None:
+            sku = _normalize_required_sku(cmd.sku)
+            existing = _find_product_by_sku(db, cmd.account_id, sku, exclude_id=product.id)
+            if existing:
+                _raise_sku_duplicate(cmd.account_id, sku, existing)
+            product.sku = sku
         updates = {
             'name': cmd.name,
-            'sku': cmd.sku,
             'category': cmd.category,
             'unit': cmd.unit,
             'purchase_price_l3': cmd.purchase_price,
@@ -171,6 +243,10 @@ class UpdateProductHandler(CommandHandler):
         for k, v in updates.items():
             if v is not None:
                 setattr(product, k, v)
+        db.flush()
+        warning = _name_duplicate_warning(db, cmd.account_id, product.name, exclude_id=product.id)
+        if warning:
+            product.duplicate_name_warning = warning
 
         # 3. 日志
         log_op(db, cmd.account_id, "update", EntityType.PRODUCT.value, product.id,

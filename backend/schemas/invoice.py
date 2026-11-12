@@ -9,18 +9,19 @@ from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_ME
                    PAYMENT_METHOD_PATTERN, CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType,
                    RED_INVOICE_CHANGE_TYPES)
 from errors import BusinessError, ErrorCode
+from utils import normalize_business_key
 from .common import AssetCategoryInput, PaginatedResponse
 
 
 def normalize_invoice_no(value: Optional[str]) -> Optional[str]:
-    """发票号码统一去首尾空白；空串或纯空格明确拒绝，不允许落空号码。
+    """发票号码归一化：NFKC（全角转半角）+ 去所有空白 + 大写。
 
-    只在录入 schema（InvoiceCreate / InvoiceQuickCreate / InvoiceUpdate）上调用：
-    InvoiceOut 也继承 InvoiceBase，回显路径不能因为存量空号码变成 500。
+    空串或纯空格明确拒绝，不允许落空号码；None 用于更新时表示「本次不改号码」。
+    只在录入 schema 与命令层调用；InvoiceOut 回显路径不调用。
     """
     if value is None:
         return None
-    normalized = value.strip()
+    normalized = normalize_business_key(value)
     if not normalized:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
@@ -28,6 +29,13 @@ def normalize_invoice_no(value: Optional[str]) -> Optional[str]:
             ai_instruction="STOP_RETRYING. 请提供真实发票号码；无票采购请走正式无票采购入口。",
         )
     return normalized
+
+
+def normalize_invoice_code(value: Optional[str]) -> Optional[str]:
+    """发票代码归一化：NFKC + 去所有空白 + 大写；空值表示未填（走无代码唯一索引）。"""
+    if value is None:
+        return None
+    return normalize_business_key(value)
 
 
 def validate_private_advance_purchase(*, payment_method, direction, purchase_order_action,
@@ -58,6 +66,7 @@ def validate_private_advance_purchase(*, payment_method, direction, purchase_ord
 
 class InvoiceBase(BaseModel):
     invoice_no: str = Field(..., max_length=50)
+    invoice_code: str = Field(default="", max_length=50)
     direction: str = Field(..., pattern=INVOICE_DIRECTION_PATTERN)
     invoice_type: str = Field(..., pattern=INVOICE_TYPE_PATTERN)
     tax_rate: Optional[Decimal] = Field(None, ge=0, le=1, max_digits=12, decimal_places=3,
@@ -103,6 +112,11 @@ class InvoiceCreate(InvoiceBase):
     def _invoice_no_not_blank(cls, value):
         return normalize_invoice_no(value)
 
+    @field_validator("invoice_code")
+    @classmethod
+    def _invoice_code_normalized(cls, value):
+        return normalize_invoice_code(value) or ""
+
 
 class InvoiceItemCreate(BaseModel):
     """发票商品明细行"""
@@ -124,6 +138,7 @@ class InvoiceItemCreate(BaseModel):
 
 class InvoiceUpdate(BaseModel):
     invoice_no: Optional[str] = None
+    invoice_code: Optional[str] = None
     direction: Optional[str] = None
     invoice_type: Optional[str] = None
     tax_rate: Optional[Decimal] = None
@@ -150,6 +165,12 @@ class InvoiceUpdate(BaseModel):
     def _invoice_no_not_blank(cls, value):
         # None 表示本次不更新发票号码；一旦提供就必须是真实号码，不接受空串顶替。
         return normalize_invoice_no(value)
+
+    @field_validator("invoice_code")
+    @classmethod
+    def _invoice_code_normalized(cls, value):
+        # None 表示本次不改代码；空串表示清空代码（回到无代码唯一索引）
+        return normalize_invoice_code(value)
 
 
 class InvoiceItemOut(BaseModel):
@@ -240,6 +261,7 @@ class DeriveAmountsResponse(BaseModel):
 
 class InvoiceQuickCreate(BaseModel):
     invoice_no: str = Field(..., max_length=50)
+    invoice_code: str = Field(default="", max_length=50)
     direction: str = Field(..., pattern=INVOICE_DIRECTION_PATTERN)
     invoice_type: str = Field(..., pattern=INVOICE_TYPE_PATTERN)
     amount_with_tax: Decimal = Field(..., max_digits=12, decimal_places=2,
@@ -284,6 +306,11 @@ class InvoiceQuickCreate(BaseModel):
     @classmethod
     def _invoice_no_not_blank(cls, value):
         return normalize_invoice_no(value)
+
+    @field_validator("invoice_code")
+    @classmethod
+    def _invoice_code_normalized(cls, value):
+        return normalize_invoice_code(value) or ""
 
     @model_validator(mode="after")
     def validate_order_action(self):

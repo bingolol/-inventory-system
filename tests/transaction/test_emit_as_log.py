@@ -99,8 +99,8 @@ class TestEmitAsLogSingleWrite:
         assert logs[0].operation == "update"
         assert "取消销售单" in logs[0].detail
 
-    def test_delete_purchase_exactly_one_log(self, db):
-        """删除采购单 → 恰好 1 条日志，operation=delete"""
+    def test_delete_posted_purchase_is_blocked_without_log(self, db):
+        """已入账采购单硬删除 → 拒绝，且不写删除日志（审计轨迹保留）"""
         p = make_product(db, 1, track_inventory=False)
         s = make_supplier(db, 1)
         db.flush()
@@ -113,9 +113,10 @@ class TestEmitAsLogSingleWrite:
         deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
         before = _max_log_id(db)
 
-        dispatch(DeleteOrder(order_type="purchase", account_id=1, operator="user", order_id=order.id), db)
+        from errors import BusinessError
+        with pytest.raises(BusinessError) as excinfo:
+            dispatch(DeleteOrder(order_type="purchase", account_id=1, operator="user", order_id=order.id), db)
+        assert excinfo.value.code == "ORDER_HAS_BUSINESS_RECORDS"
 
         logs = _logs_since(db, before, "purchase_order", order.id)
-        assert len(logs) == 1, f"删除采购单应恰好 1 条日志，实际 {len(logs)} 条: {[l.detail for l in logs]}"
-        assert logs[0].operation == "delete"
-        assert "删除采购单" in logs[0].detail
+        assert logs == [], f"被拒绝的硬删除不应写日志，实际 {[l.detail for l in logs]}"

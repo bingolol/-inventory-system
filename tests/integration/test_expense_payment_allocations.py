@@ -1,4 +1,5 @@
 """费用付款分摊：一张付款覆盖多张费用，逐条定向核销与逐张状态重算。"""
+import uuid
 from decimal import Decimal
 
 from sqlalchemy import func
@@ -20,7 +21,7 @@ def _create_expense(client, amount, expense_date, category="房租"):
         "payment_method": 'company', "payment_status": 'unpaid',
         "category": category, "functional_category": "管理费用",
         "amount": amount, "expense_date": expense_date,
-        "description": "虚构分摊费用",
+        "description": f"虚构分摊费用-{uuid.uuid4().hex[:8]}",
     }, headers=H)
     assert response.status_code == 200, response.text
     return get_entity_id(response.json())

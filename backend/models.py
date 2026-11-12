@@ -61,6 +61,28 @@ class Account(Base):
     created_at = Column(DateTime, default=datetime.now)
 
 
+class DocumentSequence(Base):
+    """单据号持久序列：按账本+单据类型+周期原子取号，禁止 COUNT(*)+1。
+
+    订单周期键为营业日 YYYY-MM-DD；垫付/发票等年度单号为 YYYY。
+    last_number 只增不减；删除/作废单据不回退序号，避免号码复用。
+    """
+    __tablename__ = "document_sequences"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    doc_type = Column(String(20), nullable=False, comment="单据类型: CG/XS/PA/INV")
+    period_key = Column(String(20), nullable=False, comment="周期键: 订单 YYYY-MM-DD；年度单号 YYYY")
+    # 无声明默认：取号入口（utils/sequencer）显式写入 1，旧库缺失列由
+    # auto_migrate.LEGACY_BACKFILL 登记回填，不从模型猜值。
+    last_number = Column(Integer, nullable=False, comment="该周期已发放的最大序号")
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('account_id', 'doc_type', 'period_key', name='uix_document_sequence'),
+    )
+
+
 class TaxpayerTypeHistory(Base):
     __tablename__ = "taxpayer_type_history"
 
@@ -111,6 +133,12 @@ class OpeningBalance(Base):
     is_reversed = Column(Boolean, default=False, comment="是否已冲红/作废")
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        # 同一账本同一日期只允许一条未冲红期初；冲红后同日期可重录
+        Index("uq_opening_balances_account_date_active", "account_id", "date_l1",
+              unique=True, sqlite_where=text("is_reversed = 0")),
+    )
 
     account = relationship("Account", backref="opening_balances")
 
@@ -209,7 +237,9 @@ class Product(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     name = Column(String(100), nullable=False, comment="商品名称")
-    sku = Column(String(50), index=True, comment="商品编码")
+    # SKU 在账本内必填且唯一（#唯一性约束）：NULL 不参与 SQLite 唯一索引，
+    # 所以必须 nullable=False；应用层写入前归一化（NFKC/去空白/大写）。
+    sku = Column(String(50), nullable=False, index=True, comment="商品编码")
     category = Column(String(50), default="", comment="分类")
     # 计量单位是主数据真相源：与 MCP 建品路径同一个值，不许库里再留一份默认（#242/#250）
     unit = Column(String(20), comment="单位")
@@ -226,6 +256,13 @@ class Product(Base):
     purchase_items = relationship("PurchaseItem", back_populates="product")
     sale_items = relationship("SaleItem", back_populates="product")
 
+    __table_args__ = (
+        UniqueConstraint('account_id', 'sku', name='uix_account_product_sku'),
+        # DB 层兜底：应用层归一化已拒绝空白 SKU，但裸 SQL/迁移脚本仍可写空串；
+        # NOT NULL 只挡 NULL，空串必须由 CHECK 挡。
+        CheckConstraint("trim(sku) <> ''", name='ck_products_sku_not_blank'),
+    )
+
 
 class Supplier(Base):
     __tablename__ = "suppliers"
@@ -233,6 +270,8 @@ class Supplier(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     name = Column(String(100), nullable=False, comment="供应商名称")
+    # 税号选填；填了就必须同账本唯一。空串/NULL 不参与唯一索引（SQLite 期望行为）。
+    tax_id = Column(String(50), default="", comment="税号（选填；填了同账本唯一）")
     contact = Column(String(50), default="", comment="联系人")
     phone = Column(String(20), default="", comment="电话")
     address = Column(String(200), default="", comment="地址")
@@ -241,6 +280,11 @@ class Supplier(Base):
 
     purchase_orders = relationship("PurchaseOrder", back_populates="supplier")
 
+    __table_args__ = (
+        Index('uix_account_supplier_tax_id', 'account_id', 'tax_id', unique=True,
+              sqlite_where=text("tax_id IS NOT NULL AND tax_id <> ''")),
+    )
+
 
 class Customer(Base):
     __tablename__ = "customers"
@@ -248,6 +292,8 @@ class Customer(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     name = Column(String(100), nullable=False, comment="客户名称")
+    # 税号选填；填了就必须同账本唯一。空串/NULL 不参与唯一索引（SQLite 期望行为）。
+    tax_id = Column(String(50), default="", comment="税号（选填；填了同账本唯一）")
     contact = Column(String(50), default="", comment="联系人")
     phone = Column(String(20), default="", comment="电话")
     address = Column(String(200), default="", comment="地址")
@@ -255,6 +301,11 @@ class Customer(Base):
     created_at = Column(DateTime, default=datetime.now)
 
     sale_orders = relationship("SaleOrder", back_populates="customer")
+
+    __table_args__ = (
+        Index('uix_account_customer_tax_id', 'account_id', 'tax_id', unique=True,
+              sqlite_where=text("tax_id IS NOT NULL AND tax_id <> ''")),
+    )
 
 
 class PurchaseOrder(Base):
@@ -483,6 +534,8 @@ class Invoice(Base):
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     invoice_no = Column(String(50), nullable=False, comment="发票号码")
+    # 发票代码选填；填了就与号码组成同账本唯一。空串/NULL 走无代码唯一索引。
+    invoice_code = Column(String(50), nullable=True, default="", comment="发票代码（选填；填了与号码同账本唯一）")
     direction = Column(String(10), nullable=False, comment="方向: in 进项 / out 销项")
     invoice_type = Column(String(20), nullable=False, comment="类型: ordinary 普票 / special 专票")
     tax_rate_l1 = Column(Numeric(12, 3), nullable=True, comment="[L1-外部] 整票税率（单税率摘要；多税率票为空）", info={"source":"external"})
@@ -517,7 +570,12 @@ class Invoice(Base):
     items = relationship("InvoiceItem", back_populates=EntityType.INVOICE.value, cascade="all, delete-orphan")
 
     __table_args__ = (
-        UniqueConstraint('account_id', 'invoice_no', name='uix_account_invoice_no'),
+        # 有代码：代码+号码同账本唯一；无代码：号码同账本唯一。
+        # 两个部分唯一索引互斥，避免「有代码票」和「无代码票」在同一号码上误判。
+        Index('uix_account_invoice_no_only', 'account_id', 'invoice_no', unique=True,
+              sqlite_where=text("invoice_code IS NULL OR invoice_code = ''")),
+        Index('uix_account_invoice_code_no', 'account_id', 'invoice_code', 'invoice_no', unique=True,
+              sqlite_where=text("invoice_code IS NOT NULL AND invoice_code <> ''")),
         # DB 层兜底:防止 agent 越过 handler 直接写非法 related_order_type
         CheckConstraint(
             "related_order_type IS NULL OR related_order_type IN ('sale_order','purchase_order','expense','fixed_asset')",
@@ -547,6 +605,10 @@ class InvoiceItem(Base):
     __table_args__ = (
         # 红票同一原行每张票只允许一行；普通票全为空不受影响
         UniqueConstraint('invoice_id', 'original_invoice_item_id', name='uix_invoice_item_original'),
+        # 蓝票（未关联原票行）同票同商品唯一；红票行带原票行 ID，不进本索引，
+        # 因此红票多行分别冲不同蓝票行仍放行（红冲迁移不能恢复整表唯一）。
+        Index('uq_invoice_items_blue_product', 'invoice_id', 'product_id', unique=True,
+              sqlite_where=text("original_invoice_item_id IS NULL")),
     )
 
 
@@ -660,7 +722,15 @@ class Expense(Base):
     image_url = Column(String(500), default="", comment="附件图片URL")
     is_reversed = Column(Boolean, default=False, comment="是否已被冲红")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
+    request_id = Column(String(100), nullable=True,
+                        comment="前端生成的幂等键；同账本唯一，空值不参与唯一索引")
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
+
+    __table_args__ = (
+        Index("uq_expenses_account_request_id", "account_id", "request_id",
+              unique=True,
+              sqlite_where=text("request_id IS NOT NULL AND request_id <> ''")),
+    )
 
     payment = relationship("Payment", backref=EntityType.EXPENSE.value, foreign_keys=[payment_id])
 
@@ -748,7 +818,20 @@ class BankTransaction(Base):
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
     source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名 related_entity_type 经 validation_alias 映射到本列")
     source_id = Column(Integer, nullable=True, comment="来源单据ID（与 source_type 成对）")
+    # 无声明默认：录入入口显式写 False，旧库缺失列由回填登记补 0，
+    # 避免 NULL 逃出部分唯一索引的 is_reversed = 0 条件。
+    is_reversed = Column(Boolean, nullable=False, comment="是否已冲红；冲红后同流水号可重录")
+    reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
     created_at = Column(DateTime, default=datetime.now)
+
+    __table_args__ = (
+        # 同账本+同银行账户下，未冲红的流水号唯一；冲红后同号可重录
+        Index("uq_bank_transactions_account_ref_active",
+              "account_id", "bank_account_id", "reference_no",
+              unique=True,
+              sqlite_where=text(
+                  "is_reversed = 0 AND reference_no IS NOT NULL AND trim(reference_no) <> ''")),
+    )
 
     account = relationship("Account", backref="bank_transactions")
     bank_account = relationship("BankAccount", backref="transactions")
@@ -1055,19 +1138,27 @@ class ProjectCostTransferItem(Base):
 # ═══════════════════════════════════════════════════════════
 
 _IMMUTABLE_TABLES = {
-    StockMove: "StockMove 是库存真相源，一经生成严禁修改",
-    FixedAssetDepreciation: "FixedAssetDepreciation 是折旧真相源，一经生成严禁修改",
-    BankTransaction: "BankTransaction 是银行流水真相源，一经生成严禁修改",
-    IntangibleAssetAmortization: "IntangibleAssetAmortization 是摊销流水真相源，一经生成严禁修改",
+    StockMove: ("StockMove 是库存真相源，一经生成严禁修改", set()),
+    FixedAssetDepreciation: ("FixedAssetDepreciation 是折旧真相源，一经生成严禁修改", set()),
+    # 冲红只允许改冲红标记列，账务事实仍不可变
+    BankTransaction: ("BankTransaction 是银行流水真相源，一经生成严禁修改",
+                      {"is_reversed", "reversed_at"}),
+    IntangibleAssetAmortization: ("IntangibleAssetAmortization 是摊销流水真相源，一经生成严禁修改", set()),
 }
 
-for _table, _msg in _IMMUTABLE_TABLES.items():
-    def _make_guard(msg: str):
+for _table, (_msg, _allowed_updates) in _IMMUTABLE_TABLES.items():
+    def _make_guard(msg: str, allowed_updates: set):
         def _raise(mapper, connection, target):
+            if allowed_updates:
+                from sqlalchemy import inspect as sa_inspect
+                changed = {attr.key for attr in sa_inspect(target).attrs
+                           if attr.history.has_changes()}
+                if not (changed - allowed_updates):
+                    return
             from errors import BusinessError, ErrorCode
             raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": msg})
         return _raise
-    event.listens_for(_table, 'before_update')(_make_guard(_msg))
+    event.listens_for(_table, 'before_update')(_make_guard(_msg, _allowed_updates))
 
 
 # ═══════════════════════════════════════════════════════════

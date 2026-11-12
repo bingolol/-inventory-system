@@ -28,8 +28,8 @@ def guarded_session(db):
         "INSERT INTO fixed_asset_depreciations (id, asset_id, account_id, period, amount_l2) "
         "VALUES (1, 1, 1, '2026-01', 1)",
         "INSERT INTO bank_transactions (id, account_id, bank_account_id, transaction_type, "
-        "amount_l1, balance_after_l4, transaction_date_l1, flow_category_l2) "
-        "VALUES (1, 1, 1, 'inflow', 1, 1, '2026-01-01', 'operating')",
+        "amount_l1, balance_after_l4, transaction_date_l1, flow_category_l2, is_reversed) "
+        "VALUES (1, 1, 1, 'inflow', 1, 1, '2026-01-01', 'operating', 0)",
         "INSERT INTO intangible_asset_amortizations (id, asset_id, account_id, period, amount_l2) "
         "VALUES (1, 1, 1, '2026-01', 1)",
     ]

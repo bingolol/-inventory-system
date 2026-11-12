@@ -40,13 +40,13 @@ def ids(client):
     pid = get_entity_id(resp.json())
     
     # 客户
-    resp = client.post("/api/customers", json={
+    resp = client.post("/api/customers", json={"confirm_duplicate_name": False,
         "name": f"客户-{u}", "contact": "测试", "phone": "13800000001"
     }, headers=HEADERS)
     cid = get_entity_id(resp.json())
     
     # 供应商
-    resp = client.post("/api/suppliers", json={
+    resp = client.post("/api/suppliers", json={"confirm_duplicate_name": False,
         "name": f"供应商-{u}", "contact": "测试", "phone": "13900000001"
     }, headers=HEADERS)
     sid = get_entity_id(resp.json())

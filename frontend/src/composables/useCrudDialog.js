@@ -68,6 +68,8 @@ export function useCrudDialog(config) {
       dialogVisible.value = false
       onSuccess?.(editingId.value, payload)
     } catch (e) {
+      // 用户在重名确认框点取消：静默返回，不把取消当成错误提示
+      if (e?.cancelled) return
       handleError(e, { defaultMsg: '保存失败' })
     } finally {
       submitting.value = false

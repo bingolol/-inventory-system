@@ -154,8 +154,10 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
                 )
                 order = dispatch(cmd, db)
                 if order is None:
-                    # items 为空 → 自动删除
-                    raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
+                    # items=[] 语义为整单作废：单据保留为 cancelled，不硬删除
+                    order = crud.get_purchase_order(db, account_id, purchase_id)
+                    if order is None:
+                        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
 
             # 2) 无 items 时的状态切换 → Cancel
             if not has_items and data.status is not None:

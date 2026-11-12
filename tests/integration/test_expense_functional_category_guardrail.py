@@ -1,4 +1,6 @@
 """#131 费用功能分类护栏：接口拒绝非法值，合法 4 值在费用创建与收件执行两条链路行为不变。"""
+import uuid
+
 from enums import EXPENSE_FUNCTIONAL_CATEGORIES
 from tests.factories import create_intake, headers
 
@@ -10,7 +12,8 @@ EXPENSE_FACTS_BASE = {
 
 
 def _post_expense(client, functional_category=None):
-    body = {"functional_category": '管理费用', "payment_method": 'company', "payment_status": 'unpaid', 'category': '办公用品', 'amount': '100.00', 'expense_date': '2026-09-10'}
+    body = {"functional_category": '管理费用', "payment_method": 'company', "payment_status": 'unpaid', 'category': '办公用品', 'amount': '100.00', 'expense_date': '2026-09-10',
+            "description": f"虚构功能分类-{uuid.uuid4().hex[:8]}"}
     if functional_category is not None:
         body['functional_category'] = functional_category
     return client.post('/api/expenses', headers=headers(), json=body)

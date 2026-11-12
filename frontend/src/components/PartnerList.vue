@@ -58,6 +58,7 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { usePagination } from '../composables/usePagination'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { handleError } from '../api/index'
+import { createPartnerWithConfirm } from '../utils/partnerConfirm'
 import FilterBar from './FilterBar.vue'
 import FormGroup from './FormGroup.vue'
 import FormField from './FormField.vue'
@@ -89,7 +90,8 @@ const {
   save
 } = useCrudDialog({
   api: {
-    create: (data) => props.api.create(data),
+    // 重名走「409 提示 + 用户确认后二次提交」，confirm_duplicate_name 由包装层显式传值
+    create: (data) => createPartnerWithConfirm(props.api.create, data),
     update: (id, data) => props.api.update(id, data)
   },
   createEmptyForm: () => ({ name: '', contact: '', phone: '', address: '', notes: '' }),

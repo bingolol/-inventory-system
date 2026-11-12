@@ -38,7 +38,19 @@ def _immutable_update_triggers():
         ("trg_immutable_depreciations", "fixed_asset_depreciations",
          "FixedAssetDepreciation 是折旧真相源，禁止 UPDATE"),
         ("trg_immutable_bank_transactions", "bank_transactions",
-         "BankTransaction 是银行流水真相源，禁止 UPDATE"),
+         "BankTransaction 是银行流水真相源，禁止修改账务事实，错误更正请通过红冲实现",
+         "NEW.account_id IS NOT OLD.account_id "
+         "OR NEW.bank_account_id IS NOT OLD.bank_account_id "
+         "OR NEW.transaction_type IS NOT OLD.transaction_type "
+         "OR NEW.amount_l1 IS NOT OLD.amount_l1 "
+         "OR NEW.balance_after_l4 IS NOT OLD.balance_after_l4 "
+         "OR NEW.transaction_date_l1 IS NOT OLD.transaction_date_l1 "
+         "OR NEW.description IS NOT OLD.description "
+         "OR NEW.reference_no IS NOT OLD.reference_no "
+         "OR NEW.flow_category_l2 IS NOT OLD.flow_category_l2 "
+         "OR NEW.cash_flow_item_code_l2 IS NOT OLD.cash_flow_item_code_l2 "
+         "OR NEW.source_type IS NOT OLD.source_type "
+         "OR NEW.source_id IS NOT OLD.source_id"),
         ("trg_immutable_amortizations", "intangible_asset_amortizations",
          "IntangibleAssetAmortization 是摊销流水真相源，禁止 UPDATE"),
         ("trg_immutable_account_move_lines", "account_move_lines",

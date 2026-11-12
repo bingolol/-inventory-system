@@ -43,6 +43,8 @@ class ErrorCode(str, Enum):
     ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
     ORDER_INVALID_STATE = "ORDER_INVALID_STATE"
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
+    # 已发生业务的单据禁止硬删除，必须作废/红冲
+    ORDER_HAS_BUSINESS_RECORDS = "ORDER_HAS_BUSINESS_RECORDS"
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
     UNIT_PRICE_ZERO_UNSUPPORTED = "UNIT_PRICE_ZERO_UNSUPPORTED"
     PURCHASE_LINE_TAX_DETAIL_REQUIRED = "PURCHASE_LINE_TAX_DETAIL_REQUIRED"
@@ -159,6 +161,8 @@ class ErrorCode(str, Enum):
     # 商品 (5xxx)
     PRODUCT_NOT_FOUND = "PRODUCT_NOT_FOUND"
     PRODUCT_HAS_TRANSACTIONS = "PRODUCT_HAS_TRANSACTIONS"
+    # 商品编码在账本内必须唯一（同一账本内 SKU 已被其他商品占用）
+    PRODUCT_SKU_DUPLICATE = "PRODUCT_SKU_DUPLICATE"
 
     # 账本 (5.5xxx)
     ACCOUNT_HAS_BUSINESS_DATA = "ACCOUNT_HAS_BUSINESS_DATA"
@@ -172,6 +176,9 @@ class ErrorCode(str, Enum):
     SUPPLIER_NOT_FOUND = "SUPPLIER_NOT_FOUND"
     CUSTOMER_HAS_ORDERS = "CUSTOMER_HAS_ORDERS"
     CUSTOMER_NOT_FOUND = "CUSTOMER_NOT_FOUND"
+    # 伙伴税号同账本唯一；名称不唯一，但重名创建需显式确认
+    PARTNER_TAX_ID_DUPLICATE = "PARTNER_TAX_ID_DUPLICATE"
+    PARTNER_NAME_SUSPECTED_DUPLICATE = "PARTNER_NAME_SUSPECTED_DUPLICATE"
 
     # 现金流 (7xxx)
     CASH_FLOW_NOT_FOUND = "CASH_FLOW_NOT_FOUND"
@@ -180,6 +187,8 @@ class ErrorCode(str, Enum):
     EXPENSE_NOT_FOUND = "EXPENSE_NOT_FOUND"
     EXPENSE_CATEGORY_INVALID = "EXPENSE_CATEGORY_INVALID"
     EXPENSE_FUNCTIONAL_CATEGORY_INVALID = "EXPENSE_FUNCTIONAL_CATEGORY_INVALID"
+    EXPENSE_DUPLICATE_SUSPECTED = "EXPENSE_DUPLICATE_SUSPECTED"
+    BANK_TRANSACTION_DUPLICATE = "BANK_TRANSACTION_DUPLICATE"
 
     # 固定资产 (8.5xxx)
     FIXED_ASSET_NOT_FOUND = "FIXED_ASSET_NOT_FOUND"
@@ -335,6 +344,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "当前状态 {status} 不允许 {action}",
         "STOP_RETRYING. 状态不允许该操作，请向用户说明当前状态，并询问想执行什么操作。"
     ),
+    ErrorCode.ORDER_HAS_BUSINESS_RECORDS: (
+        409, ActionType.USER_CONFIRM,
+        "单据 {order_no} 已有业务记录（{details}），不能硬删除；请改用作废或红冲",
+        "STOP_RETRYING. 已发生业务的单据禁止删除，保留审计轨迹；改走作废/红冲流程。"
+    ),
     ErrorCode.ORDER_EMPTY_ITEMS: (
         422, ActionType.USER_INPUT,
         "{order_type}至少包含1个商品",
@@ -354,9 +368,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "请改用 purchase_order_action=link_existing 并带 related_order_id 关联既有采购单，不要重试 auto_create。"
     ),
     ErrorCode.ORDER_DUPLICATE_PRODUCT: (
-        422, ActionType.USER_INPUT,
-        "同一商品不可重复添加，重复商品ID: {product_ids}；请按票面拆票，或合并同商品行后再录入。",
-        "STOP_RETRYING. 同一商品多行属于票据异常，请向用户确认拆票或合并；不要静默合并。"
+        409, ActionType.USER_INPUT,
+        "同一张单据不可出现两行同一商品，重复商品ID: {product_ids}；"
+        "蓝票请按不同商品分行录入，折扣/赠品用金额或数量调整表达，不要拆成同商品多行。",
+        "STOP_RETRYING. 同一商品多行属于票据异常，请向用户确认按不同商品分行或合并同商品行；不要静默合并。"
     ),
     ErrorCode.PURCHASE_CANCEL_COST_POOL_INSUFFICIENT: (
         409, ActionType.USER_INPUT,
@@ -383,8 +398,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.INVOICE_DUPLICATE_NUMBER: (
         409, ActionType.USER_INPUT,
-        "发票号码已存在: {invoice_number}",
-        "STOP_RETRYING. 发票号码重复，请向用户确认正确的发票号码。"
+        "发票号码「{invoice_number}」在当前账本已存在（已有记录 ID={existing_id}，"
+        "票号={existing_invoice_no}，代码={existing_invoice_code}，对方={counterparty_name}）；"
+        "请核对是否重复录入，或改用已有记录。",
+        "STOP_RETRYING. 发票号码重复，请向用户确认正确的发票号码；已有记录用 data.existing_id 定位。"
     ),
     ErrorCode.INVOICE_INVALID_DATE: (
         422, ActionType.USER_INPUT,
@@ -612,6 +629,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "该商品存在 {purchase_count} 条采购记录和 {sale_count} 条销售记录，无法删除",
         "STOP_RETRYING. 商品有业务记录，无法删除。请向用户说明情况，询问是否停用而非删除。"
     ),
+    ErrorCode.PRODUCT_SKU_DUPLICATE: (
+        409, ActionType.USER_INPUT,
+        "商品编码「{sku}」在当前账本已被商品「{name}」(ID={product_id}) 使用，请换一个编码",
+        "STOP_RETRYING. 商品编码在账本内必须唯一；改用未被占用的编码，或更新已有商品。"
+    ),
 
     # 账本
     ErrorCode.ACCOUNT_HAS_BUSINESS_DATA: (
@@ -630,6 +652,16 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "供应商不存在: ID={supplier_id}",
         "STOP_RETRYING. 供应商不存在，请检查供应商ID或名称是否正确。"
+    ),
+    ErrorCode.PARTNER_TAX_ID_DUPLICATE: (
+        409, ActionType.USER_INPUT,
+        "{label}税号「{tax_id}」在当前账本已被「{name}」(ID={partner_id}) 使用，请核对后再录入",
+        "STOP_RETRYING. 税号填了就必须同账本唯一；核对是否重复建档，或改用已有档案。"
+    ),
+    ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE: (
+        409, ActionType.USER_CONFIRM,
+        "{label}名称「{name}」已存在（ID={partner_id}）——疑似重复，确认继续创建吗？",
+        "STOP_RETRYING. 名称允许重名，但必须由用户确认；确认后带 confirm_duplicate_name=true 重新提交。"
     ),
     ErrorCode.CUSTOMER_HAS_ORDERS: (
         409, ActionType.USER_CONFIRM,
@@ -654,6 +686,18 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "费用不存在: ID={expense_id}",
         "STOP_RETRYING. 费用记录不存在，请检查ID是否正确。"
+    ),
+    ErrorCode.EXPENSE_DUPLICATE_SUSPECTED: (
+        409, ActionType.USER_CONFIRM,
+        "检测到 {window_seconds} 秒内已有一条内容完全相同的费用（ID={expense_id}，{category} {amount}），疑似重复提交；"
+        "如确认是另一笔费用，请带 confirm_duplicate_expense_id={expense_id} 重试",
+        "STOP_RETRYING. 请向用户确认是否确需再记一笔；如果是重试，请复用原 request_id；"
+        "确认是另一笔时带 confirm_duplicate_expense_id 重试。"
+    ),
+    ErrorCode.BANK_TRANSACTION_DUPLICATE: (
+        409, ActionType.USER_CONFIRM,
+        "银行流水号「{reference_no}」在该银行账户已有未冲红记录（ID={transaction_id}）",
+        "STOP_RETRYING. 同一流水号未冲红前不能重录；如确需重录，请先冲红原流水再登记。"
     ),
     ErrorCode.EXPENSE_CATEGORY_INVALID: (
         422, ActionType.USER_SELECT,

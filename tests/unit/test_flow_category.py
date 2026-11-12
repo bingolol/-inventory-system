@@ -36,7 +36,7 @@ def seed_data(db):
 class TestNoColumnDefault:
     def test_bank_transaction_missing_category_rejected(self, db, seed_data):
         """flow_category_l2 无列默认值：直接构造缺分类被 NOT NULL 约束拒绝（#216）"""
-        tx = models.BankTransaction(
+        tx = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
             transaction_type="inflow", amount_l1=Decimal("1000"),
             balance_after_l4=Decimal("11000"),
@@ -72,7 +72,7 @@ class TestBankTransactionFlowCategory:
     def test_flow_category_persists(self, db, seed_data, transaction_type, amount,
                                     balance_after, category):
         """BankTransaction.flow_category_l2 三类分类都能落库读回"""
-        tx = models.BankTransaction(
+        tx = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
             transaction_type=transaction_type, amount_l1=Decimal(amount),
             balance_after_l4=Decimal(balance_after),
@@ -142,7 +142,7 @@ class TestCashFlowStatementClassification:
         """经营活动流水正确分类"""
         from crud.finance import generate_cash_flow_statement
 
-        tx1 = models.BankTransaction(
+        tx1 = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
             transaction_type="inflow", amount_l1=Decimal("1000"),
             balance_after_l4=Decimal("11000"),
@@ -159,7 +159,7 @@ class TestCashFlowStatementClassification:
         """投资活动流水正确分类"""
         from crud.finance import generate_cash_flow_statement
 
-        tx = models.BankTransaction(
+        tx = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
             transaction_type="outflow", amount_l1=Decimal("5000"),
             balance_after_l4=Decimal("5000"),
@@ -177,7 +177,7 @@ class TestCashFlowStatementClassification:
         """筹资活动流水正确分类"""
         from crud.finance import generate_cash_flow_statement
 
-        tx = models.BankTransaction(
+        tx = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
             transaction_type="inflow", amount_l1=Decimal("50000"),
             balance_after_l4=Decimal("60000"),
@@ -195,21 +195,21 @@ class TestCashFlowStatementClassification:
         """混合分类正确"""
         from crud.finance import generate_cash_flow_statement
 
-        tx1 = models.BankTransaction(
+        tx1 = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
             transaction_type="inflow", amount_l1=Decimal("1000"),
             balance_after_l4=Decimal("11000"),
             transaction_date_l1=datetime(2026, 1, 15),
             flow_category_l2="operating",
         )
-        tx2 = models.BankTransaction(
+        tx2 = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
             transaction_type="outflow", amount_l1=Decimal("5000"),
             balance_after_l4=Decimal("6000"),
             transaction_date_l1=datetime(2026, 1, 20),
             flow_category_l2="investing",
         )
-        tx3 = models.BankTransaction(
+        tx3 = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
             transaction_type="inflow", amount_l1=Decimal("50000"),
             balance_after_l4=Decimal("56000"),

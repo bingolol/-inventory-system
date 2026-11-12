@@ -27,10 +27,12 @@ def create_customer(data: schemas.CustomerCreate, account_id: int = Depends(get_
             operator=operator,
             partner_type="customer",
             name=data.name,
+            tax_id=data.tax_id,
             contact=data.contact,
             phone=data.phone,
             address=data.address,
             notes=data.notes,
+            confirm_duplicate_name=data.confirm_duplicate_name,
         ), db)
     db.refresh(c)
     
@@ -40,7 +42,7 @@ def create_customer(data: schemas.CustomerCreate, account_id: int = Depends(get_
         entity_id=c.id,
         summary=f"客户 {c.name} 创建成功",
         ai_hint="客户已创建。如需创建销售单，请通过发票录入：POST /api/invoices/quick（direction='out', sale_order_action='auto_create'）。",
-        data={"id": c.id, "name": c.name, "contact": c.contact, "phone": c.phone},
+        data={"id": c.id, "name": c.name, "tax_id": c.tax_id, "contact": c.contact, "phone": c.phone},
     changes={}, success=True)
     return result.to_dict()
 
@@ -59,6 +61,7 @@ def update_customer(customer_id: int, data: schemas.CustomerUpdate, account_id: 
             partner_type="customer",
             partner_id=customer_id,
             name=data.name,
+            tax_id=data.tax_id,
             contact=data.contact,
             phone=data.phone,
             address=data.address,
@@ -74,7 +77,7 @@ def update_customer(customer_id: int, data: schemas.CustomerUpdate, account_id: 
         entity_id=c.id,
         summary=f"客户 {c.name} 更新成功",
         ai_hint="客户已更新。",
-        data={"id": c.id, "name": c.name, "contact": c.contact, "phone": c.phone},
+        data={"id": c.id, "name": c.name, "tax_id": c.tax_id, "contact": c.contact, "phone": c.phone},
     changes={}, success=True)
     return result.to_dict()
 

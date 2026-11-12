@@ -525,30 +525,57 @@ def setup_basic_data(arguments: dict) -> dict:
 
     def _create(db, _aid):
         import models
-        result = {"products": [], "customers": [], "suppliers": [], "bank_account": None}
+        from sqlalchemy import func
+        confirm_duplicate_name = bool(arguments.get("confirm_duplicate_name", False))
+        result = {"products": [], "customers": [], "suppliers": [], "bank_account": None,
+                  "warnings": []}
         # 商品 (与 sim 一致: track_inventory_l3 决定 1405 库存 / 6601 费用)
         for p in products:
-            obj = models.Product(
-                account_id=account_id,
-                name=p["name"],
-                sku=p.get("sku", f"SKU-{p['name'][:4]}"),
+            payload = {
+                "name": p["name"],
+                # SKU 必填且同账本唯一；缺值即拒，不再按名称猜一个可能撞车的编码
+                "sku": _require_argument(p, "sku", "商品编码"),
                 # 主数据与布尔真相源一律由调用方显式给：缺值就拒，不替用户猜
                 # 「商品」「个」或「追踪库存」（§2.9；猜出来的值直接进主数据与 COGS 路径）
-                category=_require_argument(p, "category", "商品类别"),
-                unit=_require_argument(p, "unit", "计量单位"),
-                track_inventory_l3=_require_argument(p, "track_inventory", "是否追踪库存"),
-            )
+                "category": _require_argument(p, "category", "商品类别"),
+                "unit": _require_argument(p, "unit", "计量单位"),
+                "track_inventory_l3": _require_argument(p, "track_inventory", "是否追踪库存"),
+            }
+            result["warnings"].extend(_product_before_add(db, account_id, payload))
+            obj = models.Product(account_id=account_id, **payload)
             db.add(obj)
             db.flush()
             result["products"].append({"id": obj.id, "name": obj.name, "track_inventory": obj.track_inventory_l3})
-        # 客户
+        # 客户（名称允许重名，但必须显式确认）
         for name in customers:
+            if not confirm_duplicate_name:
+                conflict = db.query(models.Customer).filter(
+                    models.Customer.account_id == account_id,
+                    func.trim(models.Customer.name) == name.strip(),
+                ).first()
+                if conflict:
+                    raise BusinessError(
+                        code=ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE,
+                        data={"field": "name", "label": "客户", "name": name.strip(),
+                              "partner_id": conflict.id, "account_id": account_id},
+                    )
             c = models.Customer(account_id=account_id, name=name)
             db.add(c)
             db.flush()
             result["customers"].append({"id": c.id, "name": c.name})
-        # 供应商
+        # 供应商（名称允许重名，但必须显式确认）
         for name in suppliers:
+            if not confirm_duplicate_name:
+                conflict = db.query(models.Supplier).filter(
+                    models.Supplier.account_id == account_id,
+                    func.trim(models.Supplier.name) == name.strip(),
+                ).first()
+                if conflict:
+                    raise BusinessError(
+                        code=ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE,
+                        data={"field": "name", "label": "供应商", "name": name.strip(),
+                              "partner_id": conflict.id, "account_id": account_id},
+                    )
             s = models.Supplier(account_id=account_id, name=name)
             db.add(s)
             db.flush()
@@ -2798,19 +2825,28 @@ def reverse_payment(arguments: dict) -> dict:
 # ══════════════════════════════════════════════════════════════
 # 27-30. 主数据细粒度创建 (P3, 替代粗粒度 setup_basic_data)
 # ══════════════════════════════════════════════════════════════
-def _add_single_entity(model_cls, arguments: dict, field_name: str, build_dict_fn) -> dict:
-    """通用单条主数据创建 (开写权限, operator='ai')。"""
+def _add_single_entity(model_cls, arguments: dict, field_name: str, build_dict_fn,
+                       before_add=None) -> dict:
+    """通用单条主数据创建 (开写权限, operator='ai')。
+
+    before_add(db, account_id, payload) 在落库前执行，用于唯一键预检并返回提示列表。
+    """
     from database import SessionLocal, _request_write_perm
     account_id = account_context.require_account_id()
     db = SessionLocal()
     db.expire_on_commit = False
     token = _request_write_perm.set(True)
     try:
-        obj = model_cls(account_id=account_id, **build_dict_fn(arguments))
+        payload = build_dict_fn(arguments)
+        warnings = before_add(db, account_id, payload) if before_add else []
+        obj = model_cls(account_id=account_id, **payload)
         db.add(obj)
         db.flush()
         db.commit()
-        return {"ok": True, field_name: _safe_serialize(obj)}
+        result = {"ok": True, field_name: _safe_serialize(obj)}
+        if warnings:
+            result["warnings"] = warnings
+        return result
     except Exception:
         db.rollback()
         raise
@@ -2819,12 +2855,89 @@ def _add_single_entity(model_cls, arguments: dict, field_name: str, build_dict_f
         db.close()
 
 
+def _product_before_add(db, account_id: int, payload: dict):
+    """商品落库前：SKU 同账本唯一预检；名称重名只返回提示。"""
+    import models
+    from sqlalchemy import func
+    from utils import normalize_business_key
+
+    sku = normalize_business_key(payload.get("sku"))
+    if not sku:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"field": "sku", "details": "商品编码(sku)不能为空"},
+            ai_instruction="STOP_RETRYING. 商品编码在账本内必填且唯一，纯空格不是有效编码。",
+        )
+    payload["sku"] = sku
+    existing = db.query(models.Product).filter(
+        models.Product.account_id == account_id,
+        models.Product.sku == sku,
+    ).first()
+    if existing:
+        raise BusinessError(
+            code=ErrorCode.PRODUCT_SKU_DUPLICATE,
+            data={"field": "sku", "sku": sku, "product_id": existing.id,
+                  "name": existing.name, "account_id": account_id},
+        )
+    warnings = []
+    name = (payload.get("name") or "").strip()
+    if name:
+        same_name = db.query(models.Product).filter(
+            models.Product.account_id == account_id,
+            func.trim(models.Product.name) == name,
+        ).first()
+        if same_name:
+            warnings.append({
+                "code": "PRODUCT_NAME_DUPLICATE_WARNING",
+                "field": "name",
+                "message": f"商品名称「{name}」已存在（ID={same_name.id}），名称不唯一，已按新商品创建",
+                "product_id": same_name.id,
+            })
+    return warnings
+
+
+
+def _partner_before_add(db, account_id: int, payload: dict, arguments: dict,
+                        model, label: str):
+    """伙伴落库前：税号同账本唯一；重名创建必须显式确认。"""
+    from sqlalchemy import func
+    from utils import normalize_business_key
+
+    tax_id = normalize_business_key(payload.get("tax_id"))
+    payload["tax_id"] = tax_id
+    if tax_id:
+        conflict = db.query(model).filter(
+            model.account_id == account_id,
+            model.tax_id == tax_id,
+        ).first()
+        if conflict:
+            raise BusinessError(
+                code=ErrorCode.PARTNER_TAX_ID_DUPLICATE,
+                data={"field": "tax_id", "tax_id": tax_id, "label": label,
+                      "partner_id": conflict.id, "name": conflict.name,
+                      "account_id": account_id},
+            )
+    if not arguments.get("confirm_duplicate_name", False):
+        name = (payload.get("name") or "").strip()
+        if name:
+            conflict = db.query(model).filter(
+                model.account_id == account_id,
+                func.trim(model.name) == name,
+            ).first()
+            if conflict:
+                raise BusinessError(
+                    code=ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE,
+                    data={"field": "name", "label": label, "name": name,
+                          "partner_id": conflict.id, "account_id": account_id},
+                )
+
+
 def add_product(arguments: dict) -> dict:
     """新增单个商品 (写操作)。
 
     参数:
         name: str  商品名称
-        sku: str  SKU (可选, 默认按名称生成)
+        sku: str  SKU（必填；同账本内唯一，写入前归一化）
         category: str  类别（必填，不设默认值：缺值即拒，须向用户确认）
         unit: str  单位（必填，同上）
         track_inventory: bool  是否跟踪库存（必填，不设默认值：缺值与显式 False 必须可区分；
@@ -2838,38 +2951,57 @@ def add_product(arguments: dict) -> dict:
     def _build(args):
         return {
             "name": name,
-            "sku": args.get("sku", f"SKU-{name[:8]}"),
+            "sku": _require_argument(args, "sku", "商品编码"),
             "category": _require_argument(args, "category", "商品类别"),
             "unit": _require_argument(args, "unit", "计量单位"),
             "track_inventory_l3": _require_argument(args, "track_inventory", "是否追踪库存"),
         }
-    return _add_single_entity(models.Product, arguments, EntityType.PRODUCT.value, _build)
+    return _add_single_entity(models.Product, arguments, EntityType.PRODUCT.value, _build,
+                              before_add=_product_before_add)
 
 
 def add_customer(arguments: dict) -> dict:
     """新增单个客户 (写操作)。
 
     参数:
-        name: str  客户名称
+        name: str  客户名称（允许重名，但需 confirm_duplicate_name=true）
+        tax_id: str  税号（选填；填了同账本唯一）
     """
     import models
     name = arguments.get("name")
     if not name:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-    return _add_single_entity(models.Customer, arguments, EntityType.CUSTOMER.value, lambda a: {"name": name})
+
+    def _build(args):
+        return {"name": name, "tax_id": args.get("tax_id", "")}
+
+    def _check(db, account_id, payload):
+        return _partner_before_add(db, account_id, payload, arguments,
+                                   models.Customer, "客户")
+    return _add_single_entity(models.Customer, arguments, EntityType.CUSTOMER.value,
+                              _build, before_add=_check)
 
 
 def add_supplier(arguments: dict) -> dict:
     """新增单个供应商 (写操作)。
 
     参数:
-        name: str  供应商名称
+        name: str  供应商名称（允许重名，但需 confirm_duplicate_name=true）
+        tax_id: str  税号（选填；填了同账本唯一）
     """
     import models
     name = arguments.get("name")
     if not name:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-    return _add_single_entity(models.Supplier, arguments, EntityType.SUPPLIER.value, lambda a: {"name": name})
+
+    def _build(args):
+        return {"name": name, "tax_id": args.get("tax_id", "")}
+
+    def _check(db, account_id, payload):
+        return _partner_before_add(db, account_id, payload, arguments,
+                                   models.Supplier, "供应商")
+    return _add_single_entity(models.Supplier, arguments, EntityType.SUPPLIER.value,
+                              _build, before_add=_check)
 
 
 def add_bank_account(arguments: dict) -> dict:
@@ -3330,15 +3462,20 @@ TOOL_TEMPLATES = [
                         "type": "object",
                         "properties": {
                             "name": {"type": "string"},
-                            "sku": {"type": "string"},
+                            "sku": {"type": "string", "description": "商品编码（必填，同账本唯一）"},
                             "category": {"type": "string", "description": "商品/服务"},
                             "unit": {"type": "string"},
                             "track_inventory": {"type": "boolean", "description": "是否跟踪库存"},
                         },
+                        "required": ["name", "sku", "category", "unit", "track_inventory"],
                     },
                 },
                 "customers": {"type": "array", "items": {"type": "string"}, "description": "客户名称列表"},
                 "suppliers": {"type": "array", "items": {"type": "string"}, "description": "供应商名称列表"},
+                "confirm_duplicate_name": {
+                    "type": "boolean", "default": False,
+                    "description": "客户/供应商重名时由用户确认后置 true；名称本身不唯一",
+                },
                 "bank_account": {
                     "type": "object",
                     "properties": {
@@ -3917,34 +4054,38 @@ TOOL_TEMPLATES = [
             "type": "object",
             "properties": {
                 "name": {"type": "string"},
-                "sku": {"type": "string"},
+                "sku": {"type": "string", "description": "商品编码（必填，同账本唯一）"},
                 # 不设 default：助手必须向用户追问，不能拿「商品」「个」「追踪库存」当默认值
                 "category": {"type": "string", "description": "商品类别（必填，须向用户确认）"},
                 "unit": {"type": "string", "description": "计量单位（必填，须向用户确认）"},
                 "track_inventory": {"type": "boolean",
                                     "description": "是否追踪库存（必填，True→1405 库存, False→6601 费用；须向用户确认）"},
             },
-            "required": ["name", "category", "unit", "track_inventory"],
+            "required": ["name", "sku", "category", "unit", "track_inventory"],
         },
     },
     {
         "name": "add_customer",
-        "description": "新增单个客户 (写操作)。",
+        "description": "新增单个客户 (写操作)。名称允许重名，但重名需用户确认后带 confirm_duplicate_name=true。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": {"type": "string"},
+                "tax_id": {"type": "string", "description": "税号（选填；填了同账本唯一）"},
+                "confirm_duplicate_name": {"type": "boolean", "default": False},
             },
             "required": ["name"],
         },
     },
     {
         "name": "add_supplier",
-        "description": "新增单个供应商 (写操作)。",
+        "description": "新增单个供应商 (写操作)。名称允许重名，但重名需用户确认后带 confirm_duplicate_name=true。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": {"type": "string"},
+                "tax_id": {"type": "string", "description": "税号（选填；填了同账本唯一）"},
+                "confirm_duplicate_name": {"type": "boolean", "default": False},
             },
             "required": ["name"],
         },

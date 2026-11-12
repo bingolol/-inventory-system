@@ -359,10 +359,20 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
 async def integrity_error_handler(request: Request, exc: IntegrityError):
     msg = str(exc.orig) if hasattr(exc, 'orig') else str(exc)
     logger.warning(f"数据完整性冲突: {msg}")
-    if "sku" in msg.lower() or "unique" in msg.lower():
+    # 预检之外的并发兜底：商品 SKU 唯一索引冲突仍返回可读中文信封，
+    # 不把 SQLite 的 IntegrityError 原文漏给前端。
+    if "products.sku" in msg or ("sku" in msg.lower() and "products" in msg.lower()):
         return JSONResponse(status_code=409, content=BusinessError(
             code=ErrorCode.DUPLICATE_ENTRY,
-            data={"details": "商品编码已存在"},
+            data={"details": "商品编码已存在（同一账本内 SKU 必须唯一），请换一个编码"},
+        ).to_dict())
+    if "suppliers.tax_id" in msg or "customers.tax_id" in msg:
+        label = "供应商" if "suppliers.tax_id" in msg else "客户"
+        return JSONResponse(status_code=409, content=BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": f"{label}税号已存在（同一账本内税号必须唯一），"
+                             "请核对已有档案，或留空税号后再建档",
+                  "field": "tax_id"},
         ).to_dict())
     return JSONResponse(status_code=409, content=BusinessError(
         code=ErrorCode.DUPLICATE_ENTRY,

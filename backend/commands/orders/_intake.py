@@ -299,7 +299,7 @@ class OrderIntake:
         # #83：未来业务日期允许录入，但单据挂起；不得静默把日期改成今天。
         suspended = is_future_business_date(date_value)
         if order_no is None:
-            order_no = gen_order_no(db, self.adapter.order_prefix, date_value)
+            order_no = gen_order_no(db, account_id, self.adapter.order_prefix, date_value)
 
         order = self.adapter.order_model(
             account_id=account_id,

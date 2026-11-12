@@ -67,7 +67,7 @@ def _quick_sale_multi_line(client, db, lines, *, invoice_date='2026-06-15',
         })
         total_net += net
         total_tax += tax
-    invoice_no = f'S181-BLUE-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'S181-BLUE-{uuid.uuid4().hex[:10].upper()}'
     response = client.post('/api/invoices/quick', headers=_headers(), json={
 
         "certification_status": 'n_a',
@@ -119,7 +119,7 @@ def _post_red(client, db, original, items, *, change_type='return',
     net = sum(Decimal(str(it.get('amount_without_tax', '0'))) for it in items)
     tax = sum(Decimal(str(it.get('tax_amount', '0'))) for it in items)
     gross = sum(Decimal(str(it.get('amount_with_tax', '0'))) for it in items)
-    invoice_no = f'S181-RED-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'S181-RED-{uuid.uuid4().hex[:10].upper()}'
     payload = {
 
         "certification_status": 'n_a',
@@ -147,7 +147,7 @@ def _post_red(client, db, original, items, *, change_type='return',
 
 def _no_line_red_correction(client, db, original, *, net, tax, gross,
                             issue_date='2026-06-20'):
-    invoice_no = f'S181-RED-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'S181-RED-{uuid.uuid4().hex[:10].upper()}'
     response = client.post('/api/invoices', headers=_headers(), json={
         "certification_status": 'n_a',
         'invoice_no': invoice_no,

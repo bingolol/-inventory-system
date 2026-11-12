@@ -7,7 +7,7 @@ from decimal import Decimal
 from database import SessionLocal, init_db, set_maintenance_mode
 from commands.base import dispatch
 from commands.product_commands import CreateProduct, AdjustInventory
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 
 
 @pytest.fixture(autouse=True)
@@ -175,3 +175,103 @@ class TestProductCommands:
             StockMove.product_id == product.id,
         ).one()
         assert move.total_cost_l2 == Decimal("100.00")
+
+    def test_create_product_requires_sku(self, command_db):
+        """SKU 同账本必填：纯空白不允许落库。"""
+        with pytest.raises(BusinessError) as exc:
+            dispatch(CreateProduct(
+                account_id=ACCOUNT_ID, operator=OPERATOR,
+                name="无编码商品", sku="   ",
+                purchase_price=10, sale_price=20,
+                track_inventory=True), command_db)
+        assert exc.value.code == ErrorCode.VALIDATION_ERROR
+        assert "sku" in exc.value.data.get("details", "").lower()
+
+    def test_create_product_duplicate_sku_rejected(self, command_db):
+        """同一账本内 SKU 归一化后重复：拒绝并指出冲突商品。"""
+        from models import Product
+        first = dispatch(CreateProduct(
+            account_id=ACCOUNT_ID, operator=OPERATOR,
+            name="编码冲突甲", sku="dup-sku-001",
+            purchase_price=10, sale_price=20,
+            track_inventory=True), command_db)
+        command_db.commit()
+        assert first.sku == "DUP-SKU-001", "SKU 落库前必须归一化为大写"
+
+        with pytest.raises(BusinessError) as exc:
+            dispatch(CreateProduct(
+                account_id=ACCOUNT_ID, operator=OPERATOR,
+                name="编码冲突乙", sku=" ＤＵＰ－ＳＫＵ－００１ ",
+                purchase_price=10, sale_price=20,
+                track_inventory=True), command_db)
+        assert exc.value.code == ErrorCode.PRODUCT_SKU_DUPLICATE
+        assert exc.value.data["product_id"] == first.id
+        assert exc.value.data["name"] == "编码冲突甲"
+
+    def test_create_product_same_name_allowed_with_warning(self, command_db):
+        """商品名不做唯一：重名创建成功，只附带提示。"""
+        first = dispatch(CreateProduct(
+            account_id=ACCOUNT_ID, operator=OPERATOR,
+            name="重名商品", sku="NAME-DUP-001",
+            purchase_price=10, sale_price=20,
+            track_inventory=True), command_db)
+        second = dispatch(CreateProduct(
+            account_id=ACCOUNT_ID, operator=OPERATOR,
+            name="重名商品", sku="NAME-DUP-002",
+            purchase_price=10, sale_price=20,
+            track_inventory=True), command_db)
+        command_db.commit()
+        warning = getattr(second, "duplicate_name_warning", None)
+        assert warning is not None
+        assert warning["product_id"] == first.id
+        assert warning["field"] == "name"
+
+    def test_same_sku_allowed_in_another_account(self, command_db):
+        """唯一性限定在同一账本内：另一个账本可以用相同 SKU。"""
+        from tests.factories import ensure_default_account
+        ensure_default_account(command_db, account_id=2, name="测试账本2", code="test2")
+        dispatch(CreateProduct(
+            account_id=ACCOUNT_ID, operator=OPERATOR,
+            name="账本1商品", sku="SHARED-SKU",
+            purchase_price=10, sale_price=20,
+            track_inventory=True), command_db)
+        second = dispatch(CreateProduct(
+            account_id=2, operator=OPERATOR,
+            name="账本2商品", sku="SHARED-SKU",
+            purchase_price=10, sale_price=20,
+            track_inventory=True), command_db)
+        command_db.commit()
+        assert second.account_id == 2
+
+
+class TestProductSkuNotBlankAtDbLevel:
+    """裸 SQL 绕过应用层归一化时，DB CHECK 必须挡住空串/纯空白 SKU。"""
+
+    def _insert_raw(self, command_db, sku):
+        from sqlalchemy import text
+        command_db.execute(text(
+            "INSERT INTO products (account_id, name, sku, track_inventory_l3) "
+            "VALUES (:account_id, :name, :sku, 1)"
+        ), {"account_id": ACCOUNT_ID, "name": "裸写空SKU", "sku": sku})
+
+    def test_raw_sql_empty_sku_rejected(self, command_db):
+        from sqlalchemy.exc import IntegrityError
+        with pytest.raises(IntegrityError) as exc:
+            self._insert_raw(command_db, "")
+        assert "ck_products_sku_not_blank" in str(exc.value)
+
+    def test_raw_sql_whitespace_sku_rejected(self, command_db):
+        from sqlalchemy.exc import IntegrityError
+        with pytest.raises(IntegrityError) as exc:
+            self._insert_raw(command_db, "   ")
+        assert "ck_products_sku_not_blank" in str(exc.value)
+
+    def test_raw_sql_sku_survives_trim_ok(self, command_db):
+        """CHECK 只挡 trim 后为空；带空白的正常 SKU 仍允许落库。"""
+        from sqlalchemy import text
+        self._insert_raw(command_db, " RAW-SKU-001 ")
+        command_db.commit()
+        stored = command_db.execute(text(
+            "SELECT sku FROM products WHERE sku = ' RAW-SKU-001 '"
+        )).scalar_one()
+        assert stored == " RAW-SKU-001 "

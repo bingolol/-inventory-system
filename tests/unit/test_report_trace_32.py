@@ -71,7 +71,7 @@ def _seed_ledger(db):
                               balance_l4=Decimal('300'))
     db.add(bank)
     db.flush()
-    db.add(models.BankTransaction(
+    db.add(models.BankTransaction(is_reversed=False,
         account_id=_account_id(db), bank_account_id=bank.id, transaction_type='inflow',
         amount_l1=Decimal('300'), balance_after_l4=Decimal('300'),
         transaction_date_l1=datetime(2026, 9, 12),
@@ -349,13 +349,13 @@ def test_interest_row_traces_bank_inflow_only(db):
                               account_number='INT-1', balance_l4=Decimal('0'))
     db.add(bank)
     db.flush()
-    interest_txn = models.BankTransaction(
+    interest_txn = models.BankTransaction(is_reversed=False,
         account_id=account_id, bank_account_id=bank.id, transaction_type='inflow',
         amount_l1=Decimal('100'), balance_after_l4=Decimal('100'),
         transaction_date_l1=datetime(2026, 9, 12), flow_category_l2='operating',
         cash_flow_item_code_l2='CF01', description='银行利息入账',
     )
-    fee_txn = models.BankTransaction(
+    fee_txn = models.BankTransaction(is_reversed=False,
         account_id=account_id, bank_account_id=bank.id, transaction_type='outflow',
         amount_l1=Decimal('50'), balance_after_l4=Decimal('50'),
         transaction_date_l1=datetime(2026, 9, 13), flow_category_l2='operating',
@@ -677,7 +677,7 @@ def test_quarterly_comparison_uses_previous_quarter(db, report):
 def test_cash_flow_comparison_uses_previous_month_transactions(db, report):
     bank = db.query(models.BankAccount).filter(
         models.BankAccount.account_number == 'TRACE-32').one()
-    db.add(models.BankTransaction(
+    db.add(models.BankTransaction(is_reversed=False,
         account_id=_account_id(db), bank_account_id=bank.id, transaction_type='inflow',
         amount_l1=Decimal('120'), balance_after_l4=Decimal('120'),
         transaction_date_l1=datetime(2026, 8, 12),

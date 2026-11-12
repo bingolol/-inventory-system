@@ -27,7 +27,7 @@ def seed_sale_with_receipt(db):
     receipt = models.Receipt(id=1, account_id=1, receipt_type="sale", settled_entity_type="sale_order", settled_entity_id=100, amount_l1=Decimal("11300"), receipt_method="company", receipt_date_l1=datetime(2026, 1, 16), bank_account_id=1, bank_transaction_id=1)
     db.add(receipt)
 
-    bank_tx = models.BankTransaction(id=1, account_id=1, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("11300"), balance_after_l4=Decimal("11300"), transaction_date_l1=datetime(2026, 1, 16), description="收款", source_type="receipt", source_id=1, flow_category_l2="operating")
+    bank_tx = models.BankTransaction(is_reversed=False, id=1, account_id=1, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("11300"), balance_after_l4=Decimal("11300"), transaction_date_l1=datetime(2026, 1, 16), description="收款", source_type="receipt", source_id=1, flow_category_l2="operating")
     db.add(bank_tx)
 
     db.flush()
@@ -49,7 +49,7 @@ def seed_purchase_with_payment(db):
     payment = models.Payment(id=1, account_id=1, payment_type="purchase", settled_entity_type="purchase_order", settled_entity_id=200, amount_l1=Decimal("5650"), payment_method="company", payment_date_l1=datetime(2026, 2, 2), bank_account_id=1, bank_transaction_id=2, withholding_tax_amount_l1=0)
     db.add(payment)
 
-    bank_tx = models.BankTransaction(id=2, account_id=1, bank_account_id=1, transaction_type="outflow", amount_l1=Decimal("5650"), balance_after_l4=Decimal("0"), transaction_date_l1=datetime(2026, 2, 2), description="付款", source_type="payment", source_id=1, flow_category_l2="operating")
+    bank_tx = models.BankTransaction(is_reversed=False, id=2, account_id=1, bank_account_id=1, transaction_type="outflow", amount_l1=Decimal("5650"), balance_after_l4=Decimal("0"), transaction_date_l1=datetime(2026, 2, 2), description="付款", source_type="payment", source_id=1, flow_category_l2="operating")
     db.add(bank_tx)
 
     db.flush()
@@ -94,7 +94,7 @@ class TestReverseReceipts:
         db.add(models.Account(id=1, name="测试账本", type="company", code="test", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city'))
         db.add(models.BankAccount(id=1, account_id=account_id, bank_name="测试银行", account_number="123456", balance_l4=Decimal("50000")))
         db.add(models.Receipt(id=1, account_id=account_id, receipt_type="other", settled_entity_type="other", settled_entity_id=1, amount_l1=Decimal("50000"), receipt_method="company", receipt_date_l1=datetime(2026, 1, 16), bank_account_id=1, bank_transaction_id=1))
-        db.add(models.BankTransaction(id=1, account_id=account_id, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("50000"), balance_after_l4=Decimal("50000"), transaction_date_l1=datetime(2026, 1, 16), description="借款流入", source_type="receipt", source_id=1, flow_category_l2="financing"))
+        db.add(models.BankTransaction(is_reversed=False, id=1, account_id=account_id, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("50000"), balance_after_l4=Decimal("50000"), transaction_date_l1=datetime(2026, 1, 16), description="借款流入", source_type="receipt", source_id=1, flow_category_l2="financing"))
         db.flush()
 
         reverse_single_receipt(db, account_id, 1)

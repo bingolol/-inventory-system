@@ -24,7 +24,7 @@ def _post_quick(client, payload):
 
 
 def _invoice_no(prefix):
-    return f'{prefix}-{uuid.uuid4().hex[:10]}'
+    return f'{prefix}-{uuid.uuid4().hex[:10].upper()}'
 
 
 def _purchase_payload(invoice_no, items, *, invoice_type='special',

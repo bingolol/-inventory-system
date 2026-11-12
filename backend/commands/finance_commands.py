@@ -71,6 +71,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
         existing = db.query(models.OpeningBalance).filter(
             models.OpeningBalance.account_id == cmd.account_id,
             models.OpeningBalance.date_l1 == ob_date,
+            models.OpeningBalance.is_reversed == False,
         ).first()
         if existing:
             raise BusinessError(code=ErrorCode.BALANCE_ALREADY_EXISTS, data={"date": cmd.date})
@@ -268,8 +269,9 @@ class UpdateOpeningBalanceHandler(CommandHandler):
         from finance_integration import reverse_journal
         reverse_journal(db, cmd.account_id, EntityType.OPENING_BALANCE.value, old_ob.id, force=True)
 
-        # 5. 标记旧记录作废
+        # 5. 标记旧记录作废（先落库，部分唯一索引才允许同日新记录插入）
         old_ob.is_reversed = True
+        db.flush()
 
         # 6. 创建新记录
         ob_date = datetime.strptime(new_date, "%Y-%m-%d").date()
@@ -666,11 +668,12 @@ class ReverseBankTransactionHandler(CommandHandler):
             )
 
         if getattr(tx, "is_reversed", False):
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"银行流水 #{cmd.bank_transaction_id} 已冲红"},
-                ai_instruction="STOP_RETRYING. 该银行流水已冲红。",
-            )
+            # 幂等：重复冲红不报错、不再生成第二条镜像流水
+            return {
+                "message": "银行流水已冲红，未重复生成冲销流水",
+                "bank_transaction_id": cmd.bank_transaction_id,
+                "is_reversed": True,
+            }
 
         result = reverse_bank_transaction(db, cmd.account_id, cmd.bank_transaction_id)
         if not result:

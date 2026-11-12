@@ -23,7 +23,7 @@ from models import Project, ProjectCostEntry, PurchaseItem, PurchaseOrder, SaleO
 from models_facts import BusinessFactRecord
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
-from tests.factories import ensure_default_account, make_product
+from tests.factories import ensure_default_account, make_order_no, make_product
 from tests.unit.test_engine_period_close import post_manual_move
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
@@ -53,7 +53,7 @@ def _seed(db, stock_quantity=10):
                            sale_price=Decimal("888"))
     order = PurchaseOrder(
         account_id=1,
-        order_no=f"PO-{uuid.uuid4().hex[:8]}",
+        order_no=make_order_no(),
         inventory_account_code_l3=RAW_MATERIALS,
         status=OrderStatus.COMPLETED,
         purchase_date_l1=datetime(2026, 6, 1),

@@ -5,7 +5,7 @@ routers 只负责解析请求并 dispatch。后续业务规则校验只需在 Ha
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -46,6 +46,53 @@ from account_codes import ACCOUNTS_PAYABLE, ADMINISTRATIVE_EXPENSES, CITY_CONSTR
 # ═══════════════════════════════════════════════════════════
 # Expense Commands
 # ═══════════════════════════════════════════════════════════
+
+# 同一账本内“内容完全相同”的短时重复窗口：超过该窗口仍允许登记，
+# 避免把同一天的两笔同额同摘要费用永久判死。
+EXPENSE_DUPLICATE_WINDOW_SECONDS = 60
+
+
+def _expense_result(db, account_id, db_expense, linked_advance, replayed=False):
+    """费用创建/幂等重放共用同一响应结构，避免重放时返回另一种格式。"""
+    changes = (
+        {"advance_id": linked_advance.id,
+         "other_payable": {"amount": f"+{db_expense.amount_l1}"}}
+        if linked_advance
+        else {"payable": {"amount": f"+{db_expense.amount_l1}"}}
+    )
+    if replayed:
+        changes = {**changes, "replayed": True}
+    return OperationResult(
+        operation=OperationType.CREATE,
+        entity_type=EntityType.EXPENSE,
+        entity_id=db_expense.id,
+        summary=(f"费用已存在，返回首次创建结果（幂等重放），ID={db_expense.id}"
+                 if replayed
+                 else f"费用创建成功，类别：{db_expense.category}，金额 {db_expense.amount_l1}"),
+        ai_hint=("同一 request_id 已登记过，未重复建单、未重复过账。"
+                 if replayed
+                 else (f"个人垫付费用已创建并关联垫付明细 #{linked_advance.id}；无需重复付款。"
+                       if linked_advance
+                       else "费用已创建，状态为未付款。如需付款，请调用 POST /api/payments。")),
+        data={
+            "id": db_expense.id,
+            "account_id": db_expense.account_id,
+            "category": db_expense.category,
+            "functional_category": db_expense.functional_category,
+            "amount": float(db_expense.amount_l1),
+            "expense_date": (db_expense.expense_date_l1.isoformat()
+                             if db_expense.expense_date_l1 else None),
+            "has_invoice": linkage_has_invoice(
+                db, account_id, EntityType.EXPENSE.value, db_expense.id),
+            "payment_method": db_expense.payment_method,
+            "payment_status": db_expense.payment_status,
+            "description": db_expense.description,
+            "image_url": db_expense.image_url or "",
+            "request_id": db_expense.request_id,
+            "created_at": (db_expense.created_at.isoformat()
+                           if db_expense.created_at else None),
+        },
+        changes=changes, success=True).to_dict()
 
 @dataclass
 class CreateExpense(Command):
@@ -89,6 +136,47 @@ class CreateExpenseHandler(CommandHandler):
                 },
             )
 
+        # ── 幂等键：同账本内同 request_id 只建一单，重试返回首次结果 ──
+        request_id = (expense.request_id or "").strip() or None
+        if request_id:
+            existing = db.query(Expense).filter(
+                Expense.account_id == account_id,
+                Expense.request_id == request_id,
+            ).first()
+            if existing is not None:
+                linked = get_linked_expense_advance(db, account_id, existing.id)
+                return _expense_result(db, account_id, existing, linked, replayed=True)
+
+        # ── 同内容短时间重复（无幂等键或换了键）：409 让人确认，不静默建单 ──
+        recent = db.query(Expense).filter(
+            Expense.account_id == account_id,
+            Expense.is_reversed == False,
+            Expense.category == expense.category,
+            Expense.functional_category == expense.functional_category,
+            Expense.amount_l1 == expense.amount,
+            Expense.expense_date_l1 == expense.expense_date,
+            Expense.payment_method == expense.payment_method,
+            Expense.description == expense.description,
+            Expense.created_at >= datetime.now() - timedelta(
+                seconds=EXPENSE_DUPLICATE_WINDOW_SECONDS),
+        ).order_by(Expense.id.desc()).first()
+        # 确认出口：用户看过 409 提示后回传提示中的 expense_id，才允许同内容再记一笔。
+        # 只认精确 ID，防止客户端用任意值绕过窗口。
+        confirmed = (recent is not None
+                     and expense.confirm_duplicate_expense_id == recent.id)
+        if recent is not None and not confirmed:
+            raise BusinessError(
+                code=ErrorCode.EXPENSE_DUPLICATE_SUSPECTED,
+                data={
+                    "expense_id": recent.id,
+                    "window_seconds": EXPENSE_DUPLICATE_WINDOW_SECONDS,
+                    "category": expense.category,
+                    "amount": f"{expense.amount:.2f}",
+                    "confirm_field": "confirm_duplicate_expense_id",
+                    "confirm_value": recent.id,
+                },
+            )
+
         db_expense = Expense(
             account_id=account_id,
             category=expense.category,
@@ -99,6 +187,7 @@ class CreateExpenseHandler(CommandHandler):
             payment_status="paid" if private_advance else "unpaid",
             description=expense.description,
             image_url=expense.image_url or "",
+            request_id=request_id,
         )
         db.add(db_expense)
         db.flush()
@@ -135,29 +224,7 @@ class CreateExpenseHandler(CommandHandler):
              f"创建费用:{db_expense.category} {db_expense.amount_l1}", operator=cmd.operator)
 
         db.refresh(db_expense)
-        return OperationResult(
-            operation=OperationType.CREATE,
-            entity_type=EntityType.EXPENSE,
-            entity_id=db_expense.id,
-            summary=f"费用创建成功，类别：{db_expense.category}，金额 {db_expense.amount_l1}",
-            ai_hint=(f"个人垫付费用已创建并关联垫付明细 #{linked_advance.id}；无需重复付款。"
-                     if linked_advance else "费用已创建，状态为未付款。如需付款，请调用 POST /api/payments。"),
-            data={
-                "id": db_expense.id,
-                "account_id": db_expense.account_id,
-                "category": db_expense.category,
-                "functional_category": db_expense.functional_category,
-                "amount": float(db_expense.amount_l1),
-                "expense_date": db_expense.expense_date_l1.isoformat() if db_expense.expense_date_l1 else None,
-                "has_invoice": linkage_has_invoice(db, account_id, EntityType.EXPENSE.value, db_expense.id),
-                "payment_method": db_expense.payment_method,
-                "payment_status": db_expense.payment_status,
-                "description": db_expense.description,
-                "image_url": db_expense.image_url or "",
-                "created_at": db_expense.created_at.isoformat() if db_expense.created_at else None,
-            },
-            changes=({"advance_id": linked_advance.id, "other_payable": {"amount": f"+{db_expense.amount_l1}"}}
-                     if linked_advance else {"payable": {"amount": f"+{db_expense.amount_l1}"}}),success=True).to_dict()
+        return _expense_result(db, account_id, db_expense, linked_advance)
 
 
 @dataclass

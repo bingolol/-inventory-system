@@ -97,6 +97,7 @@ doc-type: catalog
 | [前端规范.md](规范/前端规范.md) | 前端视觉、组件、代码与自检清单 |
 | [agent_skills.md](agents/agent_skills.md) | 项目独有技能（bs-diag / audit-truth-source / finance-agent）与加载位置 |
 | [记忆系统运维.md](规范/记忆系统运维.md) | 记忆系统（Mnemon）钩子、草稿、写入、打分与事件收口手册 |
+| [护栏欠账登记.md](规范/护栏欠账登记.md) | 已确认但不改基线消红的护栏欠账（守卫编号、当前值、基线值、判定理由、复核条件）与豁免口径建议 |
 | [文件索引.md](架构/文件索引.md) | 全仓库代码文件分类索引（catalog） |
 | [INDEX.md](./INDEX.md) | 本文件：文档目录（catalog） |
 

@@ -364,7 +364,7 @@ class TestDraftReconcilePositive:
                            account_number="DRAFT-FIN", balance_l4=Decimal("0"))
         db.add(bank)
         db.flush()
-        tx = BankTransaction(account_id=1, bank_account_id=bank.id, transaction_type="outflow",
+        tx = BankTransaction(is_reversed=False, account_id=1, bank_account_id=bank.id, transaction_type="outflow",
                              amount_l1=EXTRA_EXP, balance_after_l4=Decimal("0"),
                              transaction_date_l1=datetime(2026, 6, 25, 9, 0, 0),
                              description="draft 手续费", flow_category_l2="operating")
@@ -567,7 +567,7 @@ class TestDraftReconcileCounterEvidence:
                            account_number="RECON-6603", balance_l4=Decimal("0"))
         db.add(bank)
         db.flush()
-        tx = BankTransaction(account_id=1, bank_account_id=bank.id, transaction_type="outflow",
+        tx = BankTransaction(is_reversed=False, account_id=1, bank_account_id=bank.id, transaction_type="outflow",
                              amount_l1=BANK_6603_AMOUNT, balance_after_l4=Decimal("0"),
                              transaction_date_l1=datetime(2026, 6, 21, 9, 0, 0),
                              description="缴纳税费手续费", flow_category_l2="operating")

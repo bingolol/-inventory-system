@@ -3,6 +3,9 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
+import pytest
+from sqlalchemy.exc import IntegrityError
+
 from commands.base import dispatch
 from commands.product_commands import AdjustInventory
 from database import SessionLocal, set_maintenance_mode
@@ -51,7 +54,7 @@ def _purchase_invoice(client, db, *, quantities=(2, 1), unit_price='100.00',
         })
         total_net += net
         total_tax += tax
-    invoice_no = f'RED-ORIG-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'RED-ORIG-{uuid.uuid4().hex[:10].upper()}'
     response = _post_quick(client, {
 
         "certification_status": 'n_a', "is_red_invoice": False,
@@ -74,7 +77,7 @@ def _sale_invoice(client, db, *, quantity=3, unit_price='100.00',
     _seed_stock(product, quantity=100, unit_cost='50.00')
     net = (Decimal(unit_price) * quantity).quantize(Decimal('0.01'))
     tax = (net * Decimal(tax_rate)).quantize(Decimal('0.01'))
-    invoice_no = f'RED-SALE-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'RED-SALE-{uuid.uuid4().hex[:10].upper()}'
     response = _post_quick(client, {
 
         "certification_status": 'n_a', "is_red_invoice": False,
@@ -119,7 +122,7 @@ def _post_red(client, original, items, *, change_type='return',
     payload = {
 
         "certification_status": 'n_a',
-        'invoice_no': f'RED-{uuid.uuid4().hex[:10]}',
+        'invoice_no': f'RED-{uuid.uuid4().hex[:10].upper()}',
         'direction': original.direction, 'invoice_type': original.invoice_type,
         'amount_with_tax': str(gross), 'amount_without_tax': str(net),
         'tax_rate': tax_rate, 'tax_amount': str(tax),
@@ -455,10 +458,16 @@ def test_sale_return_without_red_marks_red_invoice_pending(client, db):
     assert allocation.basis_json['red_invoice_pending'] is True
 
 
-def test_same_product_multiple_blue_lines_need_explicit_mapping(client, db):
+def test_same_product_multiple_blue_lines_now_rejected_at_db(client, db):
+    """历史遗留的同票同商品蓝票行已无法再造（部分唯一索引兜底）。
+
+    旧用例用 ORM 直插两条同商品蓝票行，验证红票逐行显式映射。蓝票同票同商品
+    唯一下沉到 DB 后，这种蓝票状态本身已不可出现；红票多行分别冲不同原票行
+    的放行由 test_invoice_blue_product_unique.py 在 DB 层按原票行 ID 验证。
+    """
     _switch_to_general(client)
     product = ensure_test_product()
-    invoice_no = f'LEGACY-DUP-{uuid.uuid4().hex[:10]}'
+    invoice_no = f'LEGACY-DUP-{uuid.uuid4().hex[:10].upper()}'
     original = Invoice(
         account_id=1, invoice_no=invoice_no, direction='out',
         invoice_type='ordinary', amount_without_tax_l1=Decimal('200.00'),
@@ -471,25 +480,25 @@ def test_same_product_multiple_blue_lines_need_explicit_mapping(client, db):
     )
     db.add(original)
     db.flush()
-    for tax, gross in ((Decimal('13.00'), Decimal('113.00')),
-                       (Decimal('13.00'), Decimal('113.00'))):
+    db.add(InvoiceItem(
+        invoice_id=original.id, product_id=product, quantity_l1=1,
+        unit_price_l1=Decimal('100.00'), tax_rate_l1=Decimal('0.13'),
+        total_price_l1=Decimal('100.00'), tax_amount_l1=Decimal('13.00'),
+        amount_with_tax_l1=Decimal('113.00'),
+    ))
+    db.flush()
+
+    with pytest.raises(IntegrityError) as exc:
         db.add(InvoiceItem(
             invoice_id=original.id, product_id=product, quantity_l1=1,
             unit_price_l1=Decimal('100.00'), tax_rate_l1=Decimal('0.13'),
-            total_price_l1=Decimal('100.00'), tax_amount_l1=tax,
-            amount_with_tax_l1=gross,
+            total_price_l1=Decimal('100.00'), tax_amount_l1=Decimal('13.00'),
+            amount_with_tax_l1=Decimal('113.00'),
         ))
-    db.commit()
-    db.refresh(original)
-
-    items = _red_items(original, [(0, 1, '-100.00', '-13.00', '-113.00'),
-                                  (1, 1, '-100.00', '-13.00', '-113.00')])
-    created = _post_red(client, original, items)
-    assert created.status_code == 200, created.text
-    red = db.query(Invoice).filter(
-        Invoice.invoice_no == created.json()['data']['invoice_no']).one()
-    assert len(red.items) == 2
-    assert len({item.original_invoice_item_id for item in red.items}) == 2
+        db.flush()
+    assert 'UNIQUE constraint failed' in str(exc.value)
+    assert 'invoice_items.invoice_id, invoice_items.product_id' in str(exc.value)
+    db.rollback()
 
 
 def test_sale_allowance_does_not_touch_inventory(client, db):
@@ -620,7 +629,7 @@ def _blue_sale_payload(product, *, quantity, unit_price='20.00', tag='QTY'):
     return {
 
         "certification_status": 'n_a', "is_red_invoice": False,
-        'invoice_no': f'BOUNDARY-{tag}-{uuid.uuid4().hex[:10]}',
+        'invoice_no': f'BOUNDARY-{tag}-{uuid.uuid4().hex[:10].upper()}',
         'direction': 'out', 'invoice_type': 'ordinary',
         'amount_with_tax': str(Decimal(unit_price) * max(quantity, 0)),
         'tax_rate': '0', 'tax_amount': '0.00',
@@ -708,3 +717,87 @@ def test_sale_without_stock_record_rejected(client):
     assert body['error']['code'] == 'VALIDATION_ERROR'
     assert '无库存记录' in str(body['error'])
     assert '库存不足' not in str(body['error'])
+
+
+def _purchase_invoice_two_lines(client, db):
+    """两行不同商品、不同单价与数量，逐行税额可区分（26 与 39）。"""
+    products = [api_create_product(client, _headers())[0] for _ in range(2)]
+    items = [
+        {'product_id': products[0], 'quantity': 2, 'unit_price': '100.00',
+         'tax_rate': '0.13', 'tax_amount': '26.00', 'amount_with_tax': '226.00'},
+        {'product_id': products[1], 'quantity': 1, 'unit_price': '300.00',
+         'tax_rate': '0.13', 'tax_amount': '39.00', 'amount_with_tax': '339.00'},
+    ]
+    invoice_no = f'RED-2LINE-{uuid.uuid4().hex[:10].upper()}'
+    response = _post_quick(client, {
+        "certification_status": 'n_a', "is_red_invoice": False,
+        'invoice_no': invoice_no, 'direction': 'in', 'invoice_type': 'special',
+        'amount_with_tax': '565.00', 'tax_rate': '0.13', 'tax_amount': '65.00',
+        'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
+        'buyer_name': '本账本', 'issue_date': '2026-06-15',
+        'purchase_order_action': 'auto_create', 'payment_method': 'company',
+        'items': items,
+    })
+    assert response.status_code == 200, response.text
+    invoice = db.query(Invoice).filter(Invoice.invoice_no == invoice_no).one()
+    blue_items = sorted(invoice.items, key=lambda item: item.id)
+    return invoice, products, blue_items
+
+
+def test_two_line_red_reverses_tax_and_stock_per_mapped_blue_line(client, db):
+    """两行红票分别冲两条不同蓝票行：税额与库存按行各自计算，不重复不遗漏。
+
+    蓝票同票同商品已由部分唯一索引禁止，因此可映射的原票行只能各自对应
+    不同商品；这里用两行不同商品、税额 13/39 来验证逐行链路——若把整票税额
+    复制到每一行会得到 104，若只取首行会得到 13/13，两种错误都能被下面的
+    合计 52、逐行 [-13, -39]、凭证进项税 52、两条 -1 库存冲减同时抓住。
+    """
+    _switch_to_general(client)
+    original, products, blue_items = _purchase_invoice_two_lines(client, db)
+    assert [item.tax_amount_l1 for item in blue_items] == [
+        Decimal('26.00'), Decimal('39.00')]
+
+    items = _red_items(original, [(0, 1, '-100.00', '-13.00', '-113.00'),
+                                  (1, 1, '-300.00', '-39.00', '-339.00')])
+    created = _post_red(client, original, items)
+    assert created.status_code == 200, created.text
+    red_id = created.json()['data']['id']
+
+    db.expire_all()
+    red = db.get(Invoice, red_id)
+    red_items = sorted(red.items, key=lambda item: item.id)
+    assert red.tax_amount_l1 == Decimal('-52.00')
+    assert [(item.product_id, item.tax_amount_l1) for item in red_items] == [
+        (products[0], Decimal('-13.00')), (products[1], Decimal('-39.00'))]
+    assert [item.original_invoice_item_id for item in red_items] == [
+        item.id for item in blue_items]
+
+    response = _reverse(client, original.id, red_id)
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert db.get(Invoice, red_id).booked_date_l1 == date(2026, 6, 20)
+
+    stock_moves = db.query(StockMove).filter(
+        StockMove.source_id == red_id,
+        StockMove.source_type == 'purchase_order_reversal',
+    ).all()
+    assert len(stock_moves) == 2
+    assert sorted((row.product_id, row.quantity_l1) for row in stock_moves) == sorted([
+        (products[0], Decimal('-1')), (products[1], Decimal('-1'))])
+
+    move = db.query(AccountMove).filter(
+        AccountMove.source_type == 'purchase_return',
+        AccountMove.source_id == red_id,
+    ).order_by(AccountMove.id.desc()).first()
+    assert move is not None
+    rows = db.query(
+        LedgerAccount.code, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
+    ).join(AccountMoveLine, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
+        AccountMoveLine.move_id == move.id).all()
+    amounts = {
+        code: (Decimal(str(debit or 0)), Decimal(str(credit or 0)))
+        for code, debit, credit in rows
+    }
+    assert amounts['222102'] == (Decimal('0.00'), Decimal('52.00'))
+    assert amounts['2202'] == (Decimal('452.00'), Decimal('0.00'))
+    assert db.get(Invoice, original.id).is_reversed is False

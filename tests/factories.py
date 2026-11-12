@@ -40,7 +40,7 @@ def ensure_test_product(account_id=None, min_stock=1000):
             product = Product(
                 account_id=aid,
                 name=f"测试商品-{tag}",
-                sku=f"SKU-TEST-{tag}",
+                sku=f"SKU-TEST-{tag}".upper(),
                 unit="个",
                 purchase_price_l3=10,
                 sale_price_l3=20,
@@ -167,7 +167,7 @@ def make_product(db, account_id, name=None, track_inventory=True, purchase_price
     p = Product(
         account_id=account_id,
         name=name or f"商品-{tag}",
-        sku=f"SKU-{tag}",
+        sku=f"SKU-{tag}".upper(),
         unit="个",
         purchase_price_l3=purchase_price,
         sale_price_l3=sale_price,
@@ -203,6 +203,17 @@ def make_supplier(db, account_id, name=None):
     return p
 
 
+def make_order_no(prefix="CG"):
+    """生成可被持久序列迁移解析的唯一单号，仅供测试造数使用。
+
+    格式与 utils.sequencer.next_order_no 一致：
+    {前缀}{年}—{月}-{日}-{时}:{分}-{序号}（各段 1-2 位数字）。
+    """
+    digits = f"{uuid.uuid4().int % 10**10:010d}"
+    return (f"{prefix}2026—{digits[0:2]}-{digits[2:4]}-"
+            f"{digits[4:6]}:{digits[6:8]}-{digits[8:10]}")
+
+
 def api_create_product(client, headers, **overrides):
     """通过 API 创建商品，返回 (id, json)"""
     tag = uniq("F")
@@ -221,6 +232,8 @@ def api_create_customer(client, headers, **overrides):
     tag = uniq("FC")
     payload = {
         "name": f"工厂客户-{tag}", "contact": "测试", "phone": f"138{tag[:8]}",
+        # 测试夹具显式确认重名：名称本身不做唯一，重名只是需要确认
+        "confirm_duplicate_name": True,
     }
     payload.update(overrides)
     resp = client.post("/api/customers", json=payload, headers=headers)
@@ -231,6 +244,8 @@ def api_create_supplier(client, headers, **overrides):
     tag = uniq("FS")
     payload = {
         "name": f"工厂供应商-{tag}", "contact": "测试", "phone": f"139{tag[:8]}",
+        # 测试夹具显式确认重名：名称本身不做唯一，重名只是需要确认
+        "confirm_duplicate_name": True,
     }
     payload.update(overrides)
     resp = client.post("/api/suppliers", json=payload, headers=headers)

@@ -149,8 +149,10 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
                 )
                 order = dispatch(cmd, db)
                 if order is None:
-                    # items 为空 → 自动删除，与原逻辑一致返回 404
-                    raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": sale_id})
+                    # items=[] 语义为整单作废：单据保留为 cancelled，不硬删除
+                    order = crud.get_sale_order(db, account_id, sale_id)
+                    if order is None:
+                        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": sale_id})
 
             # 2) 无 items 时的状态切换 → Cancel / Restore
             if not has_items and data.status is not None:

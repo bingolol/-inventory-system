@@ -18,7 +18,7 @@ def _headers():
 
 
 def _uniq(prefix="BLANK"):
-    return f"{prefix}-{uuid.uuid4().hex[:10]}"
+    return f"{prefix}-{uuid.uuid4().hex[:10]}".upper()
 
 
 def _quick_out_payload(product_id, invoice_no):
