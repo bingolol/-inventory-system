@@ -122,6 +122,7 @@
     </el-card>
 
     <OrderFormDialog
+      ref="createDialogRef"
       v-model:visible="orderForm.dialogVisible.value"
       :is-edit="false"
       :form="orderForm.form.value"
@@ -239,6 +240,8 @@ const accountStore = useAccountStore()
 const accountName = computed(() => accountStore.currentAccount?.name || '')
 const noInvoiceLabel = computed(() => (props.orderType === 'sale' ? '新建无票销售' : '新建无票采购'))
 const noInvoiceDialogVisible = ref(false)
+// GT-D09：表单字段级校验结果由弹窗暴露的 validate() 返回，失败不再进入提交
+const createDialogRef = ref(null)
 
 // 未来属期挂起单据：属期到达后手动确认转正。不自动生效——自动任务与手动确认并存
 // 容易重复入账；状态机只允许 suspended→completed 一次，重复确认会被后端拒绝。
@@ -403,6 +406,10 @@ async function _createPurchase(keepOpen) {
 }
 
 async function handleSave(keepOpen = false) {
+  if (createDialogRef.value) {
+    const valid = await createDialogRef.value.validate()
+    if (!valid) return
+  }
   if (props.orderType === 'sale') {
     try {
       await _createSaleViaInvoice(keepOpen)

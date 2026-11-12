@@ -6,9 +6,9 @@
     width="680px"
     destroy-on-close
   >
-    <el-form label-width="80px">
+    <el-form ref="formRef" :model="form" :rules="rules" label-width="80px">
       <!-- 客户/供应商 -->
-      <el-form-item :label="partnerLabel">
+      <el-form-item :label="partnerLabel" :prop="partnerField">
         <el-select
           v-if="partnerMode === 'select'"
           v-model="form[partnerField]"
@@ -31,12 +31,12 @@
       </el-form-item>
 
       <!-- 日期 -->
-      <el-form-item v-if="showDate && !isEdit" :label="term.dateLabel">
+      <el-form-item v-if="showDate && !isEdit" :label="term.dateLabel" :prop="term.dateFormField">
         <el-date-picker v-model="form[term.dateFormField]" type="date" placeholder="选择日期" format="YYYY-MM-DD" value-format="YYYY-MM-DD" style="width:100%" />
       </el-form-item>
 
       <!-- 税率 -->
-      <el-form-item v-if="showTaxRate && (!isEdit || showTaxRateOnEdit)" label="税率">
+      <el-form-item v-if="showTaxRate && (!isEdit || showTaxRateOnEdit)" label="税率" prop="tax_rate">
         <el-select v-model="form.tax_rate" style="width:100%">
           <el-option v-for="opt in TAX_RATE_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
@@ -44,10 +44,10 @@
 
       <!-- 发票信息（销售创建走发票驱动，必填票号） -->
       <template v-if="showInvoiceFields">
-        <el-form-item label="发票号码" required>
+        <el-form-item label="发票号码" required prop="invoice_no">
           <el-input v-model="form.invoice_no" placeholder="请输入发票号码" />
         </el-form-item>
-        <el-form-item label="发票类型" required>
+        <el-form-item label="发票类型" required prop="invoice_type">
           <el-select v-model="form.invoice_type" style="width:100%">
             <el-option label="普通发票" value="ordinary" />
             <el-option label="专用发票" value="special" />
@@ -131,7 +131,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import ImageUpload from './ImageUpload.vue'
 import OrderItemEditor from './OrderItemEditor.vue'
 import { useEnumsStore } from '../stores/enums'
@@ -183,6 +183,38 @@ const term = computed(() => {
     confirmText: props.confirmText,
   }
 })
+
+// GT-D09：字段级错误由 el-form :rules 呈现，不再只靠全局 toast
+const formRef = ref(null)
+const rules = computed(() => {
+  const r = {}
+  if (props.orderType === 'purchase') {
+    r[props.partnerField] = [{ required: true, message: `请选择${props.partnerLabel || '供应商'}`, trigger: 'change' }]
+  }
+  if (props.showDate && !props.isEdit) {
+    r[term.value.dateFormField] = [{ required: true, message: `请选择${term.value.dateLabel}`, trigger: 'change' }]
+  }
+  if (props.showTaxRate && (!props.isEdit || props.showTaxRateOnEdit)) {
+    r.tax_rate = [{ required: true, message: '请选择税率', trigger: 'change' }]
+  }
+  if (props.showInvoiceFields) {
+    r.invoice_no = [{ required: true, message: '请输入发票号码', trigger: 'blur' }]
+    r.invoice_type = [{ required: true, message: '请选择发票类型', trigger: 'change' }]
+  }
+  return r
+})
+
+async function validate() {
+  if (!formRef.value) return true
+  try {
+    await formRef.value.validate()
+    return true
+  } catch {
+    return false
+  }
+}
+
+defineExpose({ validate, rules })
 
 defineEmits(['update:visible', 'save', 'save-and-new', 'partner-change', 'clear-feedback'])
 </script>

@@ -14,7 +14,7 @@
     <div class="ag-main" v-loading="loading">
       <div class="ag-topbar">
         <div>
-          <div class="ag-topbar-title">会计规则指引</div>
+          <div class="ag-topbar-title page-title">会计规则指引</div>
           <div class="ag-topbar-sub">面向零基础 · 用实际数据一步步讲解</div>
         </div>
         <div class="ag-filters">
@@ -539,6 +539,7 @@ onMounted(async () => {
 .ag-main { flex: 1; overflow-y: auto; padding: 0; }
 .ag-topbar { position: sticky; top: 0; z-index: 10; background: var(--bg-page); padding: 20px 32px 16px; border-bottom: 1px solid var(--border-lighter); display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .ag-topbar-title { font-size: 18px; font-weight: 800; color: var(--text-primary); }
+.ag-topbar-title.page-title { font-size: 18px; color: var(--text-primary); }
 .ag-topbar-sub { font-size: 13px; color: var(--text-placeholder); }
 .ag-filters { margin-left: auto; display: flex; gap: 8px; }
 .ag-content { padding: 0 32px 60px; }

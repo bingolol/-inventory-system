@@ -1,5 +1,6 @@
 <template>
   <div class="kr" data-testid="knowledge-rules-page">
+    <div class="page-title-row"><span class="page-title">规则库</span></div>
     <el-alert type="info" :closable="false" show-icon class="kr-note"
       title="规则库只读：页面和数字下钻都按 rule_id 读取规则，不把正文复制到其他文档；规则修改走 YAML 与 seed 脚本。" />
 
@@ -410,6 +411,7 @@ onMounted(async () => {
 
 <style scoped>
 .kr { display: flex; flex-direction: column; gap: 18px; }
+.page-title-row { margin-bottom: -6px; }
 .kr-note { margin-bottom: 2px; }
 .kr-section h3, .kr h3 { margin: 0 0 10px; }
 .kr-search-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }

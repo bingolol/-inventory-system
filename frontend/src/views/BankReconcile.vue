@@ -1,5 +1,6 @@
 <template>
   <div v-loading="loading">
+    <div class="page-title-row"><span class="page-title">银行对账</span></div>
     <StatCards :items="[
       { label: '对账期间', value: period, color: 'primary' },
       { label: '调节表状态', value: reconciliation?.status || '-', color: statusColor },
@@ -223,4 +224,5 @@ useAccountAwareData(loadReconciliation)
 .bg { display:inline-block; padding:1px 8px; border-radius:4px; font-size:11px; font-weight:500; }
 .bs { background:var(--success-light); color:var(--success); }
 .bd { background:var(--danger-light); color:var(--danger); }
+.page-title-row { margin-bottom: 16px; }
 </style>

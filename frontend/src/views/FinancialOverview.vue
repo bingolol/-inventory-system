@@ -1,5 +1,6 @@
 <template>
   <div class="fo" v-loading="loading">
+    <div class="page-title-row"><span class="page-title">财务总览</span></div>
     <el-alert v-if="loadErrors" type="warning" :closable="false" show-icon style="margin-bottom:12px;">
       <template #title>
         部分数据加载失败，<el-button type="primary" link @click="loadAll">点击重试</el-button>
@@ -176,6 +177,7 @@ useAccountAwareData(loadAll)
 
 <style scoped>
 .fo { animation: ff 0.2s ease; }
+.page-title-row { margin-bottom: 16px; }
 @keyframes ff { from { opacity: 0; } to { opacity: 1; } }
 
 .fo-row { display: flex; gap: 12px; margin-bottom: 14px; }

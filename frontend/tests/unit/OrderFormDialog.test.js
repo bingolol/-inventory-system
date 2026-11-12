@@ -51,7 +51,7 @@ const stubs = {
   Warning: true
 }
 
-function createWrapper(props = {}) {
+function createWrapper(props = {}, extraStubs = {}) {
   return mount(OrderFormDialog, {
     props: {
       visible: true,
@@ -70,7 +70,7 @@ function createWrapper(props = {}) {
       hidePaymentStatus: true,
       ...props
     },
-    global: { stubs }
+    global: { stubs: { ...stubs, ...extraStubs } }
   })
 }
 
@@ -147,5 +147,44 @@ describe('OrderFormDialog', () => {
     select.vm.$emit('change', '客户A')
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('partner-change')).toEqual([['客户A']])
+  })
+
+  // GT-D09：采购创建弹窗必须有字段级规则，而不是只靠全局 toast
+  it('purchase create declares field-level rules for supplier/date/invoice', () => {
+    const wrapper = createWrapper({
+      orderType: 'purchase',
+      partnerField: 'supplier_id',
+      showDate: true,
+      showTaxRate: true,
+      showInvoiceFields: true
+    })
+    const rules = wrapper.vm.rules
+    expect(rules.supplier_id[0].required).toBe(true)
+    expect(rules.business_date[0].required).toBe(true)
+    expect(rules.invoice_no[0].required).toBe(true)
+    expect(rules.invoice_type[0].required).toBe(true)
+    expect(rules.tax_rate[0].required).toBe(true)
+  })
+
+  it('validate returns false when the form reports invalid fields', async () => {
+    const wrapper = createWrapper({}, {
+      'el-form': {
+        props: ['model', 'rules'],
+        template: '<form><slot /></form>',
+        methods: { validate: () => Promise.reject(new Error('invalid')) }
+      }
+    })
+    expect(await wrapper.vm.validate()).toBe(false)
+  })
+
+  it('validate returns true when the form passes', async () => {
+    const wrapper = createWrapper({}, {
+      'el-form': {
+        props: ['model', 'rules'],
+        template: '<form><slot /></form>',
+        methods: { validate: () => Promise.resolve(true) }
+      }
+    })
+    expect(await wrapper.vm.validate()).toBe(true)
   })
 })

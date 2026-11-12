@@ -39,6 +39,25 @@ test.describe('侧栏导航', () => {
     await expect(page.locator('.si.active .si-txt')).toHaveText('会计账簿')
   })
 
+  // GT-D09：此前 7 个页面缺统一 .page-title，页面结构审计为 0
+  const PAGE_TITLE_ROUTES = [
+    ['/', '仪表盘'],
+    ['/cash-flows', '现金流量表'],
+    ['/knowledge-rules', '规则库'],
+    ['/financial-overview', '财务总览'],
+    ['/bank-accounts', '银行账户'],
+    ['/bank-reconcile', '银行对账'],
+    ['/accounting-guide', '会计规则指引']
+  ]
+  for (const [route, title] of PAGE_TITLE_ROUTES) {
+    test(`页面 ${route} 有统一 .page-title`, async ({ page }) => {
+      await page.goto(route)
+      const pageTitle = page.locator('.page-title').first()
+      await expect(pageTitle).toBeVisible()
+      await expect(pageTitle).toHaveText(title)
+    })
+  }
+
   test('个人账本页可达且页内标题为菜单名', async ({ page }) => {
     await page.goto('/personal')
     await expect(page.locator('.app-bar-title')).toHaveText('流水账')
