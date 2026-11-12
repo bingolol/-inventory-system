@@ -1,7 +1,8 @@
 """全局认证边界：未登录 401、伪令牌 401、跨账本 403、非管理员写账本 403。
 
-开关：AUTH_GUARD_ENABLED，默认关闭（1/true/yes/on 才启用）。
-4A（AI 服务账号 + 环境变量口令 + 登录换令牌）验证通过前，强制校验不得默认打开。
+开关：AUTH_GUARD_ENABLED，缺省开启；只有显式设成 0/false/no/off 才关闭。
+客户端凭证由 4A 同批交付（`scripts/auth_admin.py ensure-service-account` 播种服务账号，
+客户端登录换令牌并续期），不存在“锁已上、钥匙未配”的默认状态。
 只覆盖 HTTP 入口；MCP 是 `mcp_server/server.py` 的进程内调用，不经过这里。
 
 位置：注册在 AIGatewayMiddleware 之后、InstanceBindingMiddleware 之前，
