@@ -185,6 +185,7 @@ class InventoryEngine:
             return Decimal("0")
 
         existing = self.db.query(models.StockMove).filter(
+            models.StockMove.account_id == account_id,
             models.StockMove.source_type == source_type,
             models.StockMove.source_id == source_id,
             models.StockMove.product_id == product_id,
