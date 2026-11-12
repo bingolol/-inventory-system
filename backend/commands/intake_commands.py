@@ -138,7 +138,13 @@ def _changes_conflict_with_intake(existing: models.InvoiceIntake, changes: dict)
 
 
 def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) -> None:
-    """票号命中正式发票则关联；字段不一致或命中其他收件则拒绝覆盖"""
+    """票号命中正式发票则关联；字段不一致或命中其他收件则拒绝覆盖
+
+    命中检测按 normalize_invoice_no 归一化后比对：正式发票落库前统一归一化
+    （CreateInvoice handler），收件原文「ABC 123」要能命中发票「ABC123」；
+    收件表按原文存（uix_account_intake_invoice_no 钉原文），升级建票时由
+    handler 再做同一归一化。
+    """
     invoice_no = _clean_text(intake.invoice_no)
     intake.invoice_no = invoice_no
 
@@ -147,11 +153,13 @@ def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) 
         intake.invoice_id = None
         return
 
+    from schemas.invoice import normalize_invoice_no
+    normalized_no = normalize_invoice_no(invoice_no)
     # 避免查询触发 autoflush，把尚未核对的新票号先写进唯一约束
     with db.no_autoflush:
         existing_invoice = db.query(models.Invoice).filter(
             models.Invoice.account_id == account_id,
-            models.Invoice.invoice_no == invoice_no,
+            models.Invoice.invoice_no == normalized_no,
         ).first()
         if existing_invoice:
             conflicts = _field_conflicts(intake, existing_invoice)
