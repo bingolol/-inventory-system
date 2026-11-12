@@ -401,6 +401,125 @@ def _openapi_contract():
     return fields_by_endpoint, children_by_endpoint
 
 
+# ── 未进入读键比对的端点登记 ────────────────────────────────────────────────
+# 调用点无法被静态关联（函数按引用传递 / 直调 axios）的端点。键为 (方法, 路径)，
+# 值为 (成因, 后端是否已声明响应键, 读键风险说明)。
+# 成因：ref = 函数按引用传递（composable api:{...}、回调参数、apiFn 动态选择）；
+#       direct = 绕过 api 模块直调 axios。
+# 守卫要求本表与实测盲区严格相等：新掉进盲区的端点必须报红，不允许静默漏掉；
+# 「无读键需求」必须写清页面不读返回值的依据，「有读键」必须写清读哪些键、由谁兜底。
+BLIND_SPOTS: dict[tuple[str, str], tuple[str, bool, str]] = {
+    # —— 按引用传递 ——
+    ('DELETE', '/api/customers/{}'):
+        ("ref", False, "无读键需求：PartnerList 走 useCrudDialog，删除后不读返回值"),
+    ('DELETE', '/api/purchases/{}'):
+        ("ref", False, "无读键需求：SupplyChain 走 useCrudDialog，删除后不读返回值"),
+    ('DELETE', '/api/sales/{}'):
+        ("ref", False, "无读键需求：SalesCustomers 走 useCrudDialog，删除后不读返回值"),
+    ('DELETE', '/api/suppliers/{}'):
+        ("ref", False, "无读键需求：SupplyChain 走 useCrudDialog，删除后不读返回值"),
+    ('GET', '/api/payments'):
+        ("ref", True, "有读键：FundTransactions 读 items/summary/total；由 "
+                      "tests/integration/test_fund_list_response_keys.py 兜底"),
+    ('GET', '/api/receipts'):
+        ("ref", True, "有读键：FundTransactions 读 items/summary/total；由 "
+                      "tests/integration/test_fund_list_response_keys.py 兜底"),
+    ('POST', '/api/bank-accounts'):
+        ("ref", True, "无读键需求：BankAccounts 走 useCrudDialog，创建后不读返回值"),
+    ('POST', '/api/cash-flows/transactions'):
+        ("ref", True, "无读键需求：CashFlow 走 useCrudDialog，创建后不读返回值"),
+    ('POST', '/api/customers'):
+        ("ref", False, "有读键：OrderListView 快捷建客户读 entity_id（OperationResult 信封）；"
+                       "PartnerList 入口走 useCrudDialog 不读"),
+    ('POST', '/api/personal'):
+        ("ref", True, "无读键需求：Personal 走 useCrudDialog，创建后不读返回值"),
+    ('POST', '/api/personal-advances'):
+        ("ref", False, "无读键需求：PersonalAdvances 走 useCrudDialog，创建后不读返回值"),
+    ('POST', '/api/purchases'):
+        ("ref", False, "无读键需求：SupplyChain 走 useCrudDialog，创建后不读返回值"),
+    ('POST', '/api/sales'):
+        ("ref", False, "无读键需求：SalesCustomers 走 useCrudDialog，创建后不读返回值"),
+    ('POST', '/api/suppliers'):
+        ("ref", False, "无读键需求：SupplyChain 走 useCrudDialog，创建后不读返回值"),
+    ('PUT', '/api/bank-accounts/{}'):
+        ("ref", True, "无读键需求：BankAccounts 走 useCrudDialog，更新后不读返回值"),
+    ('PUT', '/api/customers/{}'):
+        ("ref", False, "无读键需求：PartnerList 走 useCrudDialog，更新后不读返回值"),
+    ('PUT', '/api/expenses/{}'):
+        ("ref", True, "无读键需求：Expenses 走 useCrudDialog，更新后不读返回值"),
+    ('PUT', '/api/personal/{}'):
+        ("ref", True, "无读键需求：Personal 走 useCrudDialog，更新后不读返回值"),
+    ('PUT', '/api/purchases/{}'):
+        ("ref", False, "无读键需求：SupplyChain 走 useCrudDialog，更新后不读返回值"),
+    ('PUT', '/api/sales/{}'):
+        ("ref", False, "无读键需求：SalesCustomers 走 useCrudDialog，更新后不读返回值"),
+    ('PUT', '/api/suppliers/{}'):
+        ("ref", False, "无读键需求：SupplyChain 走 useCrudDialog，更新后不读返回值"),
+    # —— 直调 axios（绕过 api 模块）——
+    ('DELETE', '/api/confirm/{}'):
+        ("direct", True, "无读键需求：ConfirmDialog 取消确认只弹成功提示"),
+    ('GET', '/api/auth/has-users'):
+        ("direct", True, "有读键：Login 读 hasUsers 决定是否首次初始化"),
+    ('GET', '/api/auth/me'):
+        ("direct", True, "有读键：auth store 读 username/account_id/role"),
+    ('GET', '/api/auth/users'):
+        ("direct", True, "有读键：UsersManage 渲染用户列表"),
+    ('GET', '/api/confirm/pending'):
+        ("direct", True, "有读键：ConfirmDialog 读 confirm_token/summary 渲染待确认列表"),
+    ('GET', '/api/health'):
+        ("direct", True, "有读键：ConnectionStatus 读 identity"),
+    ('POST', '/api/auth/auto-login'):
+        ("direct", True, "有读键：token/refresh_token/username/account_id/role/expires_in"),
+    ('POST', '/api/auth/change-password'):
+        ("direct", True, "无读键需求：Layout 修改密码后只弹成功提示"),
+    ('POST', '/api/auth/login'):
+        ("direct", True, "有读键：token/refresh_token/username/account_id/role/expires_in"),
+    ('POST', '/api/auth/logout'):
+        ("direct", True, "无读键需求：auth store 只清本地登录态"),
+    ('POST', '/api/auth/refresh'):
+        ("direct", True, "有读键：access_token/expires_in"),
+    ('POST', '/api/auth/register'):
+        ("direct", True, "有读键：token/refresh_token/username/account_id/role/expires_in"),
+    ('POST', '/api/auth/users'):
+        ("direct", True, "无读键需求：UsersManage 建用户后只刷新列表"),
+    ('POST', '/api/confirm/{}'):
+        ("direct", True, "无读键需求：ConfirmDialog 执行后只弹成功提示"),
+    ('POST', '/api/invoices/upload'):
+        ("direct", True, "有读键：InvoiceFormDialog 读 pdf_path"),
+}
+
+
+def _blind_spot_endpoints() -> dict[tuple[str, str], str]:
+    """实测盲区：前端有引用、但调用点无法静态关联到路由的端点 → 成因。"""
+    modules = _api_functions()
+    calls, _unresolved = _frontend_calls()
+    detected = {(method, endpoint) for *_rest, method, endpoint, _site in calls}
+    causes: dict[tuple[str, str], set[str]] = {}
+    for path in FRONTEND_SRC.rglob("*"):
+        if path.suffix not in {".js", ".vue", ".ts"} or path.parent == API_DIR:
+            continue
+        text = path.read_text(encoding="utf-8")
+        aliases = {m.group(1): m.group(2) for m in _DEFAULT_IMPORT_RE.finditer(text)}
+        for alias, module in aliases.items():
+            for func, (method, endpoint) in modules.get(module, {}).items():
+                for match in re.finditer(rf"\b{re.escape(alias)}\.{re.escape(func)}\b", text):
+                    following = text[match.end():match.end() + 8].lstrip()
+                    if not following.startswith("("):
+                        causes.setdefault((method, endpoint), set()).add("ref")
+        if not re.search(r"import\s+api\s+from\s+['\"][^'\"]*api(?:/index)?['\"]", text):
+            continue
+        for match in re.finditer(r"\bapi\.(get|post|put|patch|delete)\(\s*([`'\"])(.+?)\2", text, re.S):
+            method, _quote, raw = match.groups()
+            url = raw if raw.startswith("/api") else "/api" + raw
+            endpoint = (method.upper(), re.sub(r"\$\{[^}]*\}", "{}", url))
+            causes.setdefault(endpoint, set()).add("direct")
+    return {
+        endpoint: ("direct" if "direct" in found else "ref")
+        for endpoint, found in causes.items()
+        if endpoint not in detected
+    }
+
+
 @lru_cache(maxsize=None)
 def _route_endpoints():
     from fastapi.routing import APIRoute
@@ -885,6 +1004,20 @@ def test_unresolved_endpoints_are_explicitly_registered():
         "出现未登记的空 schema/无法解析端点；请补 response_model、补 handler 解析或登记：\n"
         + "\n".join(f"{m} {p}" for m, p in sorted(set(unresolved_endpoints) - KNOWN_UNRESOLVED_ENDPOINTS))
     )
+
+
+def test_blind_spot_registry_matches_actual_frontend_calls():
+    """盲区登记必须与实测严格相等：新盲区报红，恢复后要删登记，成因也要一致。"""
+    actual = _blind_spot_endpoints()
+    registered = {endpoint: entry[0] for endpoint, entry in BLIND_SPOTS.items()}
+    newly_blind = sorted(set(actual) - set(registered))
+    restored = sorted(set(registered) - set(actual))
+    assert not newly_blind and not restored, (
+        f"新掉进盲区（必须登记成因与读键风险）: {newly_blind}；"
+        f"已恢复静态检查（请删除登记项）: {restored}"
+    )
+    mismatched = {ep: (actual[ep], registered[ep]) for ep in actual if actual[ep] != registered[ep]}
+    assert not mismatched, f"成因与实测不符: {mismatched}"
 
 
 def test_no_ordinal_identity_in_baselines():
