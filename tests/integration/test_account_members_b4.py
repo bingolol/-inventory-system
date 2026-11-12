@@ -177,12 +177,22 @@ class TestAccountMembersB4:
                            json={"user_id": member.id}).status_code == 200
 
         old_token = issue_test_token(db, member)
+        original_account_id = member.account_id
         resp = client.delete(
             f"/api/accounts/{member.account_id}/members/{member.id}")
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["default_account_moved"] is True
         assert body["new_default_account_id"] == second.id
+
+        audit = db.query(models.AuthAuditLog).filter(
+            models.AuthAuditLog.event_type == auth_audit.ACCOUNT_REVOKED,
+            models.AuthAuditLog.account_id == original_account_id).order_by(
+            models.AuthAuditLog.id.desc()).first()
+        detail = json.loads(audit.detail)
+        assert audit.actor_username == "test-admin"
+        assert detail["default_account_moved"] is True
+        assert detail["new_default_account_id"] == second.id
 
         db.expire_all()
         refreshed = db.query(models.User).filter(models.User.id == member.id).one()
