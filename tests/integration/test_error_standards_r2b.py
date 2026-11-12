@@ -61,7 +61,7 @@ class TestBankTransactionListSemantic:
         )
         db.add(account)
         db.flush()
-        db.add(models.BankTransaction(
+        db.add(models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=account.id, transaction_type="inflow",
             amount_l1=100, balance_after_l4=100,
             transaction_date_l1=__import__("datetime").datetime(2026, 6, 1),

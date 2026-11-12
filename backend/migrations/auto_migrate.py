@@ -17,6 +17,10 @@ LEGACY_BACKFILL = {
     ("invoices", "is_red_invoice"): "0",
     # 归集行计数与结转状态：结转单创建即过账，存量行为 0 行/过账态
     ("project_cost_transfers", "entry_count"): "0",
+    # 单号持久序列的起点：存量尚未发放任何号码
+    ("document_sequences", "last_number"): "0",
+    # 旧流水都是未冲红记录；NULL 会逃出 is_reversed = 0 的部分唯一索引
+    ("bank_transactions", "is_reversed"): "0",
     ("project_cost_transfers", "status"): "'posted'",
     # 存量用户一律视为管理员：唯一使用者即系统管理员，新号只能由管理员建出（role='user'）
     ("users", "role"): "'admin'",

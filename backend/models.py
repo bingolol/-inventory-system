@@ -73,7 +73,9 @@ class DocumentSequence(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     doc_type = Column(String(20), nullable=False, comment="单据类型: CG/XS/PA/INV")
     period_key = Column(String(20), nullable=False, comment="周期键: 订单 YYYY-MM-DD；年度单号 YYYY")
-    last_number = Column(Integer, nullable=False, default=0, comment="该周期已发放的最大序号")
+    # 无声明默认：取号入口（utils/sequencer）显式写入 1，旧库缺失列由
+    # auto_migrate.LEGACY_BACKFILL 登记回填，不从模型猜值。
+    last_number = Column(Integer, nullable=False, comment="该周期已发放的最大序号")
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
     __table_args__ = (
@@ -816,7 +818,9 @@ class BankTransaction(Base):
     cash_flow_item_code_l2 = Column(String(10), nullable=True, comment="[L2-计算] 现金流量表项目代码: CF01~CF19", info={"source":"engine"})
     source_type = Column(String(30), nullable=True, comment="来源单据类型（EntityType 成员值: payment/receipt/...）；对外字段名 related_entity_type 经 validation_alias 映射到本列")
     source_id = Column(Integer, nullable=True, comment="来源单据ID（与 source_type 成对）")
-    is_reversed = Column(Boolean, default=False, comment="是否已冲红；冲红后同流水号可重录")
+    # 无声明默认：录入入口显式写 False，旧库缺失列由回填登记补 0，
+    # 避免 NULL 逃出部分唯一索引的 is_reversed = 0 条件。
+    is_reversed = Column(Boolean, nullable=False, comment="是否已冲红；冲红后同流水号可重录")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
     created_at = Column(DateTime, default=datetime.now)
 

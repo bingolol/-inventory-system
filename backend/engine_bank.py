@@ -130,6 +130,7 @@ class BankEngine:
             cash_flow_item_code_l2=cash_flow_item_code,
             source_type=source_type,
             source_id=source_id,
+            is_reversed=False,
         )
         self.db.add(tx)
         self.db.flush()
