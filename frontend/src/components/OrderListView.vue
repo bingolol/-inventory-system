@@ -196,7 +196,7 @@ import { resolveImageUrl, handleError } from '../api/index'
 import { buildSaleInvoicePayload, buildPurchaseInvoicePayload } from '../utils/saleInvoice'
 import { keepHeaderClearItems } from '../utils/orderFormReset'
 import { getTaxRate, setTaxRate } from '../utils/taxRateMemory'
-import { createPartnerWithConfirm } from '../utils/partnerConfirm'
+import { ensureCustomerId } from '../utils/partnerEnsure'
 import StatusTag from './StatusTag.vue'
 import OrderFormDialog from './OrderFormDialog.vue'
 import NoInvoiceOrderDialog from './NoInvoiceOrderDialog.vue'
@@ -304,14 +304,8 @@ function showEdit(row) {
 async function resolveCustomerId(name) {
   if (props.orderType !== 'sale') return null
   if (!name?.trim()) return null
-  const existing = partners.value.find(c => c.name === name.trim())
-  if (existing) return existing.id
   try {
-    const created = await createPartnerWithConfirm(partnersApi.createCustomer, { name: name.trim() }, '客户')
-    const id = created?.entity_id ?? created?.data?.id
-    if (!id) throw new Error('创建客户未返回客户ID')
-    partners.value.push({ id, name: created?.data?.name || name.trim() })
-    return id
+    return await ensureCustomerId({ name, partners: partners.value, createFn: partnersApi.createCustomer })
   } catch (e) {
     // 用户在重名确认框点取消：不当作错误提示
     if (e?.cancelled) return null
@@ -363,6 +357,15 @@ async function _createSaleViaInvoice(keepOpen) {
 
   const validItems = f.items.filter(i => i.product_id && i.quantity > 0)
   if (validItems.length === 0) { ElMessage.warning('请至少添加一个有效商品'); return }
+
+  // P2：发票驱动会在后端按名称静默复用/新建 Customer，提交前必须先走一次重名确认；
+  // 本地预载命中直接复用，不额外请求。名称统一 trim，避免后端按原文匹配时再建一条。
+  if (f.customer_name?.trim()) {
+    const customerName = f.customer_name.trim()
+    const customerId = await resolveCustomerId(customerName)
+    if (customerId == null) return
+    f.customer_name = customerName
+  }
 
   const payload = await buildSaleInvoicePayload({ form: f, accountName: accountName.value, items: validItems })
   await invoicesApi.quickCreateInvoice(payload)

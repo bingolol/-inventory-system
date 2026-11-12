@@ -20,6 +20,8 @@ def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
 
     business_date 为确认后的实际销售日期；未提供时沿用开票日期（既有行为）。
     """
+    # 客户按名称复用/新建：UI 侧（销售单/销售发票）在提交前已走重名确认（P2），
+    # 这里保留按名称兜底，供无 UI 的接口调用与历史导入使用，不再额外弹确认。
     customer = db.query(models.Customer).filter(
         models.Customer.account_id == account_id,
         models.Customer.name == invoice.counterparty_name,
