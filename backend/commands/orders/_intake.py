@@ -326,6 +326,7 @@ class OrderIntake:
         enable_vat = vat_deduction_enabled(account)
         items_data, total_tax = self._calculate_items(db, account_id, items, enable_vat)
 
+        applied_gross_tax = None
         if total_price is not None:
             if any(it.get("tax_amount_l1") is not None or it.get("amount_with_tax_l1") is not None
                    for it in items_data):
@@ -333,8 +334,13 @@ class OrderIntake:
                     code=ErrorCode.VALIDATION_ERROR,
                     data={"details": "已有票面行税额的订单不能同时指定整单总价"},
                 )
-            from crud.orders import _distribute_total_price
-            _distribute_total_price(items_data, total_price)
+            if isinstance(self.adapter, SaleIntakeAdapter):
+                # 口径 A：销售单的锁定值 = 含税总额，分摊后改写单价并反算行税额
+                from crud.orders import apply_gross_total
+                applied_gross_tax = apply_gross_total(items_data, total_price)
+            else:
+                from crud.orders import _distribute_total_price
+                _distribute_total_price(items_data, total_price)
 
         for it in items_data:
             item_kwargs = {
@@ -357,7 +363,9 @@ class OrderIntake:
         all_line_tax = bool(items_data) and all(value is not None for value in line_taxes)
         all_line_gross = bool(items_data) and all(value is not None for value in line_grosses)
         # 行税额齐备时以行为准；否则沿用整票税额，避免新旧口径混用。
-        if all_line_tax:
+        if applied_gross_tax is not None:
+            resolved_tax = applied_gross_tax
+        elif all_line_tax:
             resolved_tax = sum(line_taxes, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
         else:
             resolved_tax = _d(tax_amount).quantize(Q2, rounding=ROUND_HALF_UP) if tax_amount is not None else total_tax.quantize(Q2, rounding=ROUND_HALF_UP)

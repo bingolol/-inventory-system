@@ -36,6 +36,7 @@
           <span class="subtotal-arrow">→</span>
           <NumberInput v-model="totalPriceModel" :precision="2" :min="0" size="small" placeholder="自定义金额" style="width:130px;" />
           <span class="total-amount">锁定总额: ¥{{ formatMoney(totalPriceModel ?? orderTotal) }}</span>
+          <span style="margin-left:8px;color:#909399;font-size:12px;">（按含税总额分摊，会改写各行单价）</span>
         </div>
       </template>
       <template v-else>

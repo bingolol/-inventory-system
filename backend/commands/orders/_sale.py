@@ -14,7 +14,7 @@ from commands.base import Command, CommandHandler
 from ._lifecycle import OrderLifecycle
 from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
-from crud.orders import get_sale_order, _distribute_total_price
+from crud.orders import get_sale_order, apply_gross_total
 from utils import _d, Q2
 from utils.price import without_tax_from, line_amount_from, tax_from_rate, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
@@ -429,8 +429,11 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         })
         total += line_total
 
+    applied_gross_tax = None
     if total_price is not None:
-        _distribute_total_price(items_data, total_price)
+        # 口径 A：锁定值 = 含税总额；分摊后改写单价，税额取差额，保证
+        # Σ净额 + Σ行税额 == 锁定总额，且逐行净额 == round(单价×数量, 2)
+        applied_gross_tax = apply_gross_total(items_data, total_price)
 
     for it in items_data:
         new_item = models.SaleItem(
@@ -446,6 +449,7 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
     final_total = sum(_d(it['total_price_l1']) for it in items_data)
     if total_price is not None:
         order.total_price_l1 = _d(total_price).quantize(Q2, rounding=ROUND_HALF_UP)
+        order.tax_amount_l1 = applied_gross_tax
     else:
         # 未指定自定义金额：单价不动，按数量重算含税总额（与创建口径一致）
         # total = 不含税合计 + 行税额；税额也要回写，否则凭证会出现 net = 总价 - 旧税额

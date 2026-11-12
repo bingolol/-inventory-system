@@ -13,10 +13,114 @@ import models
 from .base import gen_order_no, log_op, get_or_create_inventory
 from operation_result import EntityType
 from utils import to_decimal, Q2, get_or_404
-from utils.price import MONEY_QUANT
+from utils.price import MONEY_QUANT, split_amounts, tax_from_rate
 from enums import OrderType
 
 logger = logging.getLogger("inventory")
+
+
+def _solve_net_for_gross(residual_gross, rate):
+    """求 2 位净额 n，使 n + round(n*rate, 2) == residual_gross。
+
+    2 分粒度的税额可能跳号（税额每次涨 1 分、净额也涨 1 分时为 2 分步长），
+    找不到精确解时返回最接近的净额，由调用方把 1 分差落到税额上。
+    """
+    residual = to_decimal(residual_gross)
+    net = split_amounts(residual, rate)[0]
+    for _ in range(8):
+        tax = tax_from_rate(net, rate)
+        diff = residual - (net + tax)
+        if diff == 0:
+            return net, tax, True
+        net = (net + diff).quantize(Q2, rounding=ROUND_HALF_UP)
+    return net, (residual - net).quantize(Q2, rounding=ROUND_HALF_UP), False
+
+
+def apply_gross_total(items_data: list, gross_total):
+    """锁定含税总额：按原净额比例分摊到各行并改写单价（口径 A）。
+
+    不变量（保存后必须成立，误差 0）：
+      1. Σ item.total_price_l1 + Σ 行税额 == gross_total
+      2. item.total_price_l1 == round(unit_price_l1 * quantity_l1, 2)
+
+    行税额 = round(item.total_price_l1 * tax_rate_l1, 2)；前 n-1 行按原净额
+    比例分配，末行吸收分摊尾差。若末行因 2 分粒度跳号无法同时满足两条等式，
+    1 分差落到末行税额上（订单 tax_amount 取 gross_total - Σ净额，仍精确）。
+    返回整单税额（Decimal，2 位）。
+    """
+    gross = to_decimal(gross_total).quantize(Q2, rounding=ROUND_HALF_UP)
+    n = len(items_data)
+    if n == 0:
+        return Decimal('0').quantize(Q2, rounding=ROUND_HALF_UP)
+
+    qtys = [Decimal(str(it['quantity_l1'])) for it in items_data]
+    rates = [to_decimal(it['tax_rate_l1']) for it in items_data]
+    weights = [to_decimal(it['total_price_l1']) for it in items_data]
+    weight_sum = sum(weights)
+    if weight_sum <= 0:
+        weights = list(qtys)
+        weight_sum = sum(weights)
+    if weight_sum <= 0:
+        weights = [Decimal('1')] * n
+        weight_sum = Decimal(n)
+
+    # 1) 解净额池 N：N + Σ round(net_i * rate_i) == gross（税额依赖净额，迭代收敛）
+    weighted_rate = sum(w * r for w, r in zip(weights, rates)) / weight_sum
+    net_pool = split_amounts(gross, weighted_rate)[0]
+    shares = []
+    for _ in range(20):
+        shares = []
+        acc = Decimal('0')
+        for i in range(n - 1):
+            share = (net_pool * weights[i] / weight_sum).quantize(Q2, rounding=ROUND_HALF_UP)
+            shares.append(share)
+            acc += share
+        shares.append((net_pool - acc).quantize(Q2, rounding=ROUND_HALF_UP))
+        tax_sum = sum(tax_from_rate(s, r) for s, r in zip(shares, rates))
+        new_pool = (gross - tax_sum).quantize(Q2, rounding=ROUND_HALF_UP)
+        if new_pool == net_pool:
+            break
+        net_pool = new_pool
+
+    # 2) 净额 -> 6 位单价；前 n-1 行按比例，末行吸收剩余含税额
+    units = []
+    line_nets = []
+    for i in range(n - 1):
+        unit = (shares[i] / qtys[i]).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
+        line_net = (unit * qtys[i]).quantize(Q2, rounding=ROUND_HALF_UP)
+        units.append(unit)
+        line_nets.append(line_net)
+
+    used_gross = sum(
+        line_nets[i] + tax_from_rate(line_nets[i], rates[i])
+        for i in range(n - 1)
+    )
+    residual = (gross - used_gross).quantize(Q2, rounding=ROUND_HALF_UP)
+    net_last, _tax_last, _exact = _solve_net_for_gross(residual, rates[-1])
+    unit_last = (net_last / qtys[-1]).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
+    line_net_last = (unit_last * qtys[-1]).quantize(Q2, rounding=ROUND_HALF_UP)
+    if line_net_last != net_last:
+        # 6 位单价回乘差 1 分：微调末行单价对齐净额
+        for step in range(1, 101):
+            hit = None
+            for sign in (Decimal('1'), Decimal('-1')):
+                cand = unit_last + sign * step * Decimal('0.000001')
+                if (cand * qtys[-1]).quantize(Q2, rounding=ROUND_HALF_UP) == net_last:
+                    hit = cand
+                    break
+            if hit is not None:
+                unit_last = hit
+                line_net_last = net_last
+                break
+    units.append(unit_last)
+    line_nets.append(line_net_last)
+
+    for it, unit, net in zip(items_data, units, line_nets):
+        it['unit_price_l1'] = unit
+        it['total_price_l1'] = net
+
+    # 税额取差额，保证两条不变量都精确成立
+    return (gross - sum(line_nets)).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _distribute_total_price(items_data: list, target_total):
