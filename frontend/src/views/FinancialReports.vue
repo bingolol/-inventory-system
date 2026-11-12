@@ -66,12 +66,12 @@ const handleMonthClose = async () => {
   monthClosing.value = true
   try {
     const res = await financeApi.monthClose(monthClosePeriod.value)
-    const data = res?.data || res
+    // 前端带 X-Operator: user，不走 AI 网关信封，响应就是扁平结果 dict
+    const data = res ?? {}
     ElMessage.success(`${monthClosePeriod.value} 月结完成`)
     let msg = ''
     if (data.curr_vat !== undefined) msg += `\n当前增值税: ¥${data.curr_vat}`
     if (data.target_income_tax !== undefined) msg += `\n所得税: ¥${data.target_income_tax}`
-    if (data.surcharge !== undefined) msg += `\n附加税: ¥${data.surcharge}`
     if (data.depreciation_count !== undefined) msg += `\n折旧: ${data.depreciation_count}项`
     if (msg) ElMessage.info(`月结详情:${msg}`, 6000)
   } catch (e) { handleError(e, { defaultMsg: '月结失败，请检查该期间是否已月结或存在未处理事务' }) }
