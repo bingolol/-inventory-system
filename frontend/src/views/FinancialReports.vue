@@ -66,7 +66,7 @@ const handleMonthClose = async () => {
   monthClosing.value = true
   try {
     const res = await financeApi.monthClose(monthClosePeriod.value)
-    const data = res?.entity || res
+    const data = res?.data || res
     ElMessage.success(`${monthClosePeriod.value} 月结完成`)
     let msg = ''
     if (data.curr_vat !== undefined) msg += `\n当前增值税: ¥${data.curr_vat}`

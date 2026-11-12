@@ -69,7 +69,7 @@ const handleMonthClose = async () => {
   monthClosing.value = true
   try {
     const res = await financeApi.monthClose(period.value)
-    const data = res?.entity || res
+    const data = res?.data || res
     ElMessage.success(`${period.value} 月结完成`)
     lastResult.value = data
     lastPeriod.value = period.value
