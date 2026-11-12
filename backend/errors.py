@@ -280,6 +280,9 @@ class ErrorCode(str, Enum):
     AUTH_REGISTRATION_CLOSED = "AUTH_REGISTRATION_CLOSED"
     # 删除账本前置拒绝：仍被用户设为默认账本
     ACCOUNT_DEFAULT_IN_USE = "ACCOUNT_DEFAULT_IN_USE"
+    # 账本成员授权（B4）
+    ACCOUNT_MEMBER_NOT_FOUND = "ACCOUNT_MEMBER_NOT_FOUND"
+    ACCOUNT_LAST_MEMBERSHIP_PROTECTED = "ACCOUNT_LAST_MEMBERSHIP_PROTECTED"
     # 登录频率限制（进程内 20 次/5 分钟）
     AUTH_LOGIN_RATE_LIMITED = "AUTH_LOGIN_RATE_LIMITED"
     # 账号已停用
@@ -1055,6 +1058,16 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.USER_INPUT,
         "该账本仍被用户设为默认账本，请先把这些用户的默认账本改到其他账本。",
         "STOP_RETRYING. 先调整相关用户的默认账本，再删除该账本。"
+    ),
+    ErrorCode.ACCOUNT_MEMBER_NOT_FOUND: (
+        404, ActionType.USER_INPUT,
+        "该用户不是这个账本的成员。",
+        "STOP_RETRYING. 先调用 GET /api/accounts/{account_id}/members 核对现有成员。"
+    ),
+    ErrorCode.ACCOUNT_LAST_MEMBERSHIP_PROTECTED: (
+        409, ActionType.CONTACT_ADMIN,
+        "不能移除用户的最后一个账本。",
+        "STOP_RETRYING. 先给该用户授予另一个账本，再撤销这个成员关系。"
     ),
     ErrorCode.AUTH_LOGIN_RATE_LIMITED: (
         429, ActionType.RETRY,

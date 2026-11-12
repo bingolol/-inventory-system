@@ -30,6 +30,22 @@ def validate_username(username: str) -> None:
         )
 
 
+def active_admin_count(db, exclude_user_id: int | None = None) -> int:
+    """可用管理员数量：role=admin 且 is_active，可按用户排除。
+
+    放在服务层，供用户停用与账本成员撤销共用；路由层不再各写一份。
+    """
+    import models
+    from enums import UserRole
+    query = db.query(models.User).filter(
+        models.User.role == UserRole.ADMIN,
+        models.User.is_active == True,
+    )
+    if exclude_user_id is not None:
+        query = query.filter(models.User.id != exclude_user_id)
+    return query.count()
+
+
 def validate_password_strength(password: str) -> None:
     """口令：8-128 位，至少一个字母和一个数字；不做无依据的符号强制。"""
     if len(password or "") < PASSWORD_MIN_LENGTH:

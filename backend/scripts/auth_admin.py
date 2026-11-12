@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import database  # noqa: E402  （先定好工作区数据库路径，再导入模型）
 import models  # noqa: E402
 from enums import UserRole  # noqa: E402
-from services.auth_policy import validate_password_strength  # noqa: E402
+from services.auth_policy import active_admin_count, validate_password_strength  # noqa: E402
 from services.passwords import (  # noqa: E402
     generate_salt,
     generate_temporary_password,
@@ -67,16 +67,6 @@ def _revoke_tokens(db, user: models.User) -> None:
     db.query(models.UserToken).filter(models.UserToken.user_id == user.id).delete(
         synchronize_session=False
     )
-
-
-def _active_admin_count(db, exclude_user_id: int | None = None) -> int:
-    query = db.query(models.User).filter(
-        models.User.role == UserRole.ADMIN,
-        models.User.is_active == True,  # noqa: E712 - SQLAlchemy 列比较
-    )
-    if exclude_user_id is not None:
-        query = query.filter(models.User.id != exclude_user_id)
-    return query.count()
 
 
 def list_users(db) -> list[dict]:
@@ -119,7 +109,7 @@ def unlock_user(db, username: str) -> None:
 def set_active(db, username: str, is_active: bool) -> None:
     user = _get_user(db, username)
     if not is_active:
-        if user.role == UserRole.ADMIN and user.is_active and _active_admin_count(db, user.id) == 0:
+        if user.role == UserRole.ADMIN and user.is_active and active_admin_count(db, user.id) == 0:
             raise CommandError("不能停用最后一个启用的管理员")
         _revoke_tokens(db, user)
     else:

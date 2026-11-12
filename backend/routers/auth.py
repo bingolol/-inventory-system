@@ -23,7 +23,7 @@ from schemas.user import (
     ResetPasswordRequest, ResetPasswordResponse, SetUserStatusRequest,
     BootstrapStatusResponse,
 )
-from services.auth_policy import LOCKOUT_MINUTES, MAX_LOGIN_FAILURES
+from services.auth_policy import LOCKOUT_MINUTES, MAX_LOGIN_FAILURES, active_admin_count
 from services.passwords import generate_salt as _generate_salt
 from services.passwords import generate_temporary_password as _generate_temporary_password
 from services.passwords import hash_password as _hash_password
@@ -449,16 +449,6 @@ def _revoke_user_tokens(db: Session, user_id: int) -> None:
     db.query(models.UserToken).filter(models.UserToken.user_id == user_id).delete(synchronize_session=False)
 
 
-def _active_admin_count(db: Session, exclude_user_id: int | None = None) -> int:
-    query = db.query(models.User).filter(
-        models.User.role == UserRole.ADMIN,
-        models.User.is_active == True,
-    )
-    if exclude_user_id is not None:
-        query = query.filter(models.User.id != exclude_user_id)
-    return query.count()
-
-
 @router.post("/api/auth/users/{user_id}/reset-password", response_model=ResetPasswordResponse)
 def admin_reset_password(user_id: int, body: ResetPasswordRequest, request: Request,
                          db: Session = Depends(get_db),
@@ -502,7 +492,7 @@ def set_user_status(user_id: int, body: SetUserStatusRequest, request: Request,
     if not body.is_active:
         if target.id == admin.id:
             raise BusinessError(code=ErrorCode.AUTH_CANNOT_DISABLE_SELF)
-        if target.role == UserRole.ADMIN and target.is_active and _active_admin_count(db, target.id) == 0:
+        if target.role == UserRole.ADMIN and target.is_active and active_admin_count(db, target.id) == 0:
             raise BusinessError(code=ErrorCode.AUTH_LAST_ADMIN_PROTECTED)
         _revoke_user_tokens(db, target.id)
     target.is_active = body.is_active
