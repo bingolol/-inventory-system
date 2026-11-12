@@ -209,6 +209,24 @@ class SaleItemOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class SaleItemUpdate(BaseModel):
+    """销售单更新明细：税率缺省表示沿用原单同商品行，不推断默认值（BR-29）。
+
+    新建路径仍用 `SaleItemCreate`（tax_rate 必填）；更新是对既有订单的全量替换，
+    前端只回传 product_id/quantity/unit_price 时不得因为缺 tax_rate 整单 422。
+    """
+    product_id: int
+    quantity: int = Field(..., gt=0)
+    unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6,
+        description="不含税单价，必须大于 0。0 单价行（赠品/无偿赠送）本系统不支持")
+    tax_rate: Optional[Decimal] = Field(
+        None, ge=0, le=1, max_digits=12, decimal_places=3,
+        description="缺省时沿用原单同商品行税率；原单没有该商品行则拒绝，不默认 0")
+
+    def to_orm_kwargs(self) -> dict:
+        return _item_to_orm_mapper.map(self.model_dump())
+
+
 _sale_order_lifecycle_mapper = SchemaMapper([
     FieldMap("customer_id"),
     FieldMap("deduct_inventory"),
@@ -244,7 +262,7 @@ class SaleOrderUpdate(BaseModel):
     notes: Optional[str] = None
     image_url: Optional[str] = None
     total_price: Optional[Decimal] = None
-    items: Optional[List[SaleItemCreate]] = None
+    items: Optional[List[SaleItemUpdate]] = None
 
 
 class SaleOrderOut(BaseModel):

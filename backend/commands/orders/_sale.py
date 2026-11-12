@@ -389,6 +389,14 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         # 删除事件
         orch.reverse_sale_order(order, operator, force=True)
 
+    # 更新路径的税率缺省口径（P1-1）：既有订单改数量/单价时不回传 tax_rate，
+    # 沿用原单同商品行的税率；原单没有该商品行则拒绝，绝不默认 0（BR-29）。
+    old_tax_rates = {
+        item.product_id: item.tax_rate_l1
+        for item in (order.items or [])
+        if item.tax_rate_l1 is not None
+    }
+
     for item in order.items[:]:
         db.delete(item)
     db.flush()
@@ -399,12 +407,22 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         product = get_product(db, account_id, it['product_id'])
         if not product:
             raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": it['product_id']})
+        tax_rate = it.get('tax_rate_l1')
+        if tax_rate is None:
+            tax_rate = old_tax_rates.get(it['product_id'])
+        if tax_rate is None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": (
+                    f"商品 {it['product_id']} 未提供行税率，且原单没有同商品行可沿用；"
+                    "请在明细中显式填写 tax_rate")},
+            )
         line_total = line_amount_from(it['quantity_l1'], it['unit_price_l1'])
         items_data.append({
             'product_id': it['product_id'],
             'quantity_l1': it['quantity_l1'],
             'unit_price_l1': it['unit_price_l1'],
-            'tax_rate_l1': it['tax_rate_l1'],
+            'tax_rate_l1': tax_rate,
             'total_price_l1': line_total,
         })
         total += line_total

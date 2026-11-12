@@ -129,7 +129,9 @@ export function useOrderForm(config) {
       items: (row.items || []).map(item => ({
         product_id: item.product_id,
         quantity: Number(item.quantity),
-        unit_price: Number(item.unit_price)
+        unit_price: Number(item.unit_price),
+        // P1-1：编辑只改数量/单价时后端沿用原行税率；这里保留原值，避免整行丢失
+        tax_rate: item.tax_rate == null ? undefined : Number(item.tax_rate)
       })),
       ...defaults
     }
