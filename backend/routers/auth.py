@@ -23,7 +23,11 @@ from schemas.user import (
     ResetPasswordRequest, ResetPasswordResponse, SetUserStatusRequest,
     BootstrapStatusResponse,
 )
-from services.auth_policy import LOCKOUT_MINUTES, MAX_LOGIN_FAILURES, active_admin_count
+from services.auth_policy import (
+    LOCKOUT_MINUTES,
+    MAX_LOGIN_FAILURES,
+    disable_admin_guarded,
+)
 from services.passwords import generate_salt as _generate_salt
 from services.passwords import generate_temporary_password as _generate_temporary_password
 from services.passwords import hash_password as _hash_password
@@ -492,8 +496,9 @@ def set_user_status(user_id: int, body: SetUserStatusRequest, request: Request,
     if not body.is_active:
         if target.id == admin.id:
             raise BusinessError(code=ErrorCode.AUTH_CANNOT_DISABLE_SELF)
-        if target.role == UserRole.ADMIN and target.is_active and active_admin_count(db, target.id) == 0:
-            raise BusinessError(code=ErrorCode.AUTH_LAST_ADMIN_PROTECTED)
+        if target.role == UserRole.ADMIN and target.is_active:
+            # 判定在服务层：先拿写锁再数，避免两个管理员并发互停双双放行。
+            target = disable_admin_guarded(db, user_id)
         _revoke_user_tokens(db, target.id)
     target.is_active = body.is_active
     if body.is_active:

@@ -34,6 +34,7 @@ def active_admin_count(db, exclude_user_id: int | None = None) -> int:
     """可用管理员数量：role=admin 且 is_active，可按用户排除。
 
     放在服务层，供用户停用与账本成员撤销共用；路由层不再各写一份。
+    注意：单独调用它是“先数再写”，必须配合 begin_immediate 使用。
     """
     import models
     from enums import UserRole
@@ -44,6 +45,26 @@ def active_admin_count(db, exclude_user_id: int | None = None) -> int:
     if exclude_user_id is not None:
         query = query.filter(models.User.id != exclude_user_id)
     return query.count()
+
+
+def disable_admin_guarded(db, target_id: int):
+    """停用账号前的自锁保护：先拿写锁，再确认至少还剩一个可用管理员。
+
+    路由不各写一份判定。先数再写会让两个管理员并发互停时双双放行，
+    最终一个可用管理员都不剩；begin_immediate 把读计数并入同一个写事务。
+    """
+    from uow import begin_immediate
+    import models
+    from enums import UserRole
+    from errors import BusinessError, ErrorCode
+
+    begin_immediate(db)
+    target = db.query(models.User).filter(models.User.id == target_id).one()
+    if (target.role == UserRole.ADMIN and target.is_active
+            and active_admin_count(db, exclude_user_id=target.id) == 0):
+        raise BusinessError(code=ErrorCode.AUTH_LAST_ADMIN_PROTECTED,
+                            data={"user_id": target.id})
+    return target
 
 
 def validate_password_strength(password: str) -> None:

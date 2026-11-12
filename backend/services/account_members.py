@@ -11,6 +11,7 @@ from enums import UserRole
 from errors import BusinessError, ErrorCode
 from services import auth_audit
 from services.auth_policy import active_admin_count
+from uow import begin_immediate
 
 
 def require_admin(actor) -> models.User:
@@ -74,8 +75,12 @@ def list_members(db, account_id: int, actor) -> list[dict]:
 
 
 def grant_member(db, account_id: int, user_id: int, actor, request=None) -> dict:
-    """授予成员；已存在时原样返回，不重复写审计。"""
+    """授予成员；已存在时原样返回，不重复写审计。
+
+    先拿写锁再查重：并发重复授予否则会双双通过查重、撞唯一约束报 500。
+    """
     require_admin(actor)
+    begin_immediate(db)
     _get_account(db, account_id)
     target = _get_user(db, user_id)
 
@@ -100,8 +105,13 @@ def grant_member(db, account_id: int, user_id: int, actor, request=None) -> dict
 
 
 def revoke_member(db, account_id: int, user_id: int, actor, request=None) -> dict:
-    """撤销成员；守卫顺序：存在性 → 最后一个账本 → 最后一个可用管理员 → 默认账本改写。"""
+    """撤销成员；守卫顺序：存在性 → 最后一个账本 → 最后一个可用管理员 → 默认账本改写。
+
+    守卫与删除放在同一个写事务里：两个管理员并发互撤，或同时撤掉同一用户的两个
+    账本时，若先各自读到旧计数再写，就会双双放行，把用户撤成零成员。
+    """
     require_admin(actor)
+    begin_immediate(db)
     _get_account(db, account_id)
     target = _get_user(db, user_id)
     member = _get_membership(db, account_id, user_id)

@@ -5,10 +5,29 @@ CRUD 函数只做 db.flush()，不调 commit()/rollback()。
 """
 
 from contextlib import contextmanager
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 import logging
 
 logger = logging.getLogger("inventory")
+
+
+def begin_immediate(db: Session) -> None:
+    """把接下来“先读后判再写”的操作并入同一个 SQLite 写事务。
+
+    pysqlite 的 legacy 事务模式只在 DML 前隐式 BEGIN，SELECT 落在自动提交里；
+    两个管理员并发互停/互撤时，双方都能在对方提交前读到旧计数，
+    “最后一个管理员”这类守卫会双双放行。BEGIN IMMEDIATE 先拿写锁，
+    后到者排队，读到的必然是最新已提交状态。
+
+    已在事务里（例如同一请求内先做过写操作）则不动。
+    """
+    dbapi = db.connection().connection.dbapi_connection
+    if dbapi is None or not hasattr(dbapi, "in_transaction"):
+        return
+    if dbapi.in_transaction:
+        return
+    db.execute(text("BEGIN IMMEDIATE"))
 
 
 @contextmanager
