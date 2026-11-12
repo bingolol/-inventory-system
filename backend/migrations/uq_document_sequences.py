@@ -4,8 +4,10 @@
 - 采购/销售/垫付单号改用 document_sequences 原子取号，禁止 COUNT(*)+1 / max+1。
 - 单号在账本内唯一；空单号不参与唯一索引。
 - 迁移先扫描存量单号：同账本重复就停下报告，不自动改号。
-- 无法解析的存量单号只记入 warnings：它们不可能与生成式单号撞号，
-  只是不参与序列播种，因此不阻断迁移。
+- 无法解析的存量单号同样阻断迁移：解析不出序号就无法正确播种持久序列，
+  猜一个值继续会让后续取号撞号或跳号；必须人工核对单号后重跑。
+- 序号段至少两位且允许三位以上：sequencer 用 {seq:02d} 生成，超过 99 后
+  会自然变成三位，正则必须吃满，不能把自家新单号漏掉。
 - 回滚删除序列与唯一索引；不回改已生成单号。
 """
 from __future__ import annotations
@@ -26,7 +28,7 @@ TITLE = "单据号持久序列与单号唯一"
 TABLE = "document_sequences"
 
 _ORDER_RE = re.compile(
-    r"^(CG|RG|XS)(\d{4})[—-](\d{1,2})-(\d{1,2})-(\d{1,2}):(\d{1,2})-(\d{1,2})$"
+    r"^(CG|RG|XS)(\d{4})[—-](\d{1,2})-(\d{1,2})-(\d{1,2}):(\d{1,2})-(\d{2,})$"
 )
 _ADVANCE_RE = re.compile(r"^PA-(\d{4})-(\d+)$")
 _UNIQUE_INDEXES = (
@@ -81,14 +83,16 @@ def _seed_values(scans: list[dict]) -> list[dict]:
             if table == "personal_advances":
                 match = _ADVANCE_RE.match(doc_no)
                 if not match:
-                    continue
+                    raise RuntimeError(
+                        f"无法解析{scan['label']}单号，迁移停止: id={row['id']} doc_no={doc_no!r}")
                 account_id = row["account_id"]
                 key = (account_id, "PA", match.group(1))
                 number = int(match.group(2))
             else:
                 match = _ORDER_RE.match(doc_no)
                 if not match:
-                    continue
+                    raise RuntimeError(
+                        f"无法解析{scan['label']}单号，迁移停止: id={row['id']} doc_no={doc_no!r}")
                 account_id = row["account_id"]
                 prefix, year, month, day = (match.group(1), int(match.group(2)),
                                             int(match.group(3)), int(match.group(4)))
@@ -127,9 +131,9 @@ def check(engine) -> dict:
     if duplicates:
         blockers.append({"type": "duplicate_doc_no", "groups": duplicates[:20],
                          "total": len(duplicates)})
-    warnings = []
     if failures:
-        warnings.append({"type": "unparsable_doc_no", "rows": failures[:20],
+        # 不能猜序号继续：解析失败与重复单号同级阻断，人工核对后重跑。
+        blockers.append({"type": "unparsable_doc_no", "rows": failures[:20],
                          "total": len(failures)})
     return {
         "table_exists": has_table,
@@ -138,8 +142,7 @@ def check(engine) -> dict:
         "needs_migration": (not has_table) or bool(missing_indexes),
         "blocked": bool(blockers),
         "blockers": blockers,
-        "warnings": warnings,
-        "seeds_preview": _seed_values(scans)[:20],
+        "seeds_preview": [] if failures else _seed_values(scans)[:20],
     }
 
 
