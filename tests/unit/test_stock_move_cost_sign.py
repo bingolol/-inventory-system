@@ -199,3 +199,70 @@ def test_正常流水三处数值不变(seeded):
     assert check_as03(db, {"product_id": pid}) == []
     assert generate_balance_sheet(db, ACCOUNT_ID, "2026-12-31")["inventory"] == Decimal("600.00")
     assert Decimal(str(get_overview(db, ACCOUNT_ID).total_stock_value)).quantize(Q2) == Decimal("600.00")
+
+
+# ═══════════════════════════════════════════════════════════
+# 零数量带符号流水（GT-D07 补票增值）：SQL 聚合与 accessor 对账
+# ═══════════════════════════════════════════════════════════
+
+def test_零数量带符号流水三处同数(seeded):
+    """round1 审查 S1 回归：adjust_value 的 qty=0 带符号流水是定号约定的唯一例外形状。
+
+    修复前 crud.reports 与 business_readiness 的 SQL CASE 对 qty==0 落反号分支，
+    +100 补票增值被记成 −100：同一份数据 get_overview 给 850、accessor/L4 缓存给 1050。
+    三处（get_overview SQL / stock_components accessor / Inventory.total_value_l4）
+    对同一批流水必须同数。
+    """
+    db, pid, eng = seeded
+    eng.inbound(ACCOUNT_ID, pid, 10, Decimal("100"), "purchase_order", 9201,
+                move_date=_dt(1))
+    # 补票增值（GT-D07 小规模形状：发票 1100 > 采购 1000）→ qty=0、成本 +100
+    eng.adjust_value(ACCOUNT_ID, pid, Decimal("100"), "purchase_invoice_supplement",
+                     9202, move_date=_dt(2))
+    # 第二张票 950 < 1000 → 冲减 50 → qty=0、成本 −50
+    eng.adjust_value(ACCOUNT_ID, pid, Decimal("-50"), "purchase_invoice_supplement",
+                     9203, move_date=_dt(3))
+    db.flush()
+
+    zero_moves = [m for m in _rows(db) if m.quantity_l1 == 0]
+    assert [(str(m.quantity_l1), str(m.total_cost_l2)) for m in zero_moves] == [
+        ("0", "100.00"), ("0", "-50.00")]
+
+    # accessor（唯一 L2 聚合实现）：零数量按带符号成本参与聚合
+    from reports.inventory import stock_components
+    aggregates, _ = stock_components(_rows(db))
+    assert aggregates[pid] == (Decimal("10"), Decimal("1050.00"))
+
+    # L4 缓存（引擎维护）
+    inv = db.query(models.Inventory).filter(
+        models.Inventory.product_id == pid).first()
+    assert inv.total_value_l4 == Decimal("1050.00")
+
+    # get_overview SQL 第二实现：必须与 accessor 同数（修复前 850）
+    overview = get_overview(db, ACCOUNT_ID)
+    assert Decimal(str(overview.total_stock_value)).quantize(Q2) == Decimal("1050.00"), (
+        "get_overview 的 SQL 聚合对 qty=0 带符号流水的定号与 accessor 不一致")
+
+
+def test_审计净额判定零数量调整按带符号口径(seeded):
+    """round1 审查 S1 的 business_readiness 面：可疑测试来源净额判定用同一 SQL 口径。
+
+    构造 verify round1 的假想形状（inventory_adjustment 来源 + qty=0 +100）：
+    净额应为 +100.00（该来源确有账面净额，须报出），修复前报 −100.00。
+    """
+    db, pid, eng = seeded
+    eng.inbound(ACCOUNT_ID, pid, 10, Decimal("100"), "purchase_order", 9301,
+                move_date=_dt(1))
+    eng.adjust_value(ACCOUNT_ID, pid, Decimal("100"), "inventory_adjustment",
+                     9302, move_date=_dt(2))
+    db.add(models.OperationLog(
+        account_id=ACCOUNT_ID, operation="adjust", entity_type="inventory",
+        entity_id=pid, detail="测试库存价值调整 9302", operator="test",
+        business_source={"status": "posted", "id": 9302, "date": "2026-06-02"}))
+    db.flush()
+
+    suspicious = [i for i in business_precheck(db, ACCOUNT_ID, date(2026, 6, 30))
+                  if i["code"] == "suspicious_source" and i.get("amount") is not None]
+    assert len(suspicious) == 1, f"应恰好报出 9302 一个可疑来源，实际：{suspicious}"
+    assert Decimal(suspicious[0]["amount"]) == Decimal("100.00"), (
+        "business_readiness 的 SQL 定号对 qty=0 带符号流水与 accessor 不一致")
