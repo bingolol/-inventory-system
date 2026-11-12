@@ -274,6 +274,19 @@ class ErrorCode(str, Enum):
     AUTH_ACCOUNT_LOCKED = "AUTH_ACCOUNT_LOCKED"
     # 空库引导入口已被使用过（B2 双空校验）
     BOOTSTRAP_ALREADY_INITIALIZED = "BOOTSTRAP_ALREADY_INITIALIZED"
+    # 用户名或口令错误（登录/刷新失败，AP-8 收敛）
+    AUTH_INVALID_CREDENTIALS = "AUTH_INVALID_CREDENTIALS"
+    # 已初始化后关闭注册入口（AP-8 收敛）
+    AUTH_REGISTRATION_CLOSED = "AUTH_REGISTRATION_CLOSED"
+    # 删除账本前置拒绝：仍被用户设为默认账本
+    ACCOUNT_DEFAULT_IN_USE = "ACCOUNT_DEFAULT_IN_USE"
+    # 登录频率限制（进程内 20 次/5 分钟）
+    AUTH_LOGIN_RATE_LIMITED = "AUTH_LOGIN_RATE_LIMITED"
+    # 账号已停用
+    AUTH_ACCOUNT_DISABLED = "AUTH_ACCOUNT_DISABLED"
+    # 改密：旧口令错误 / 新旧口令相同
+    AUTH_OLD_PASSWORD_INCORRECT = "AUTH_OLD_PASSWORD_INCORRECT"
+    AUTH_PASSWORD_UNCHANGED = "AUTH_PASSWORD_UNCHANGED"
 
 
 # ErrorCode → (HTTP status, default action, 中文消息模板, AI指令)
@@ -1027,6 +1040,41 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         403, ActionType.USER_INPUT,
         "系统已初始化，bootstrap/init 仅限空库调用。",
         "STOP_RETRYING. 库内已有用户或账本；请用管理员账号登录，不要重复初始化。"
+    ),
+    ErrorCode.AUTH_INVALID_CREDENTIALS: (
+        401, ActionType.LOGIN,
+        "用户名或密码错误。",
+        "STOP_RETRYING. 核对用户名与口令；不要把口令错误当成令牌过期去刷新。"
+    ),
+    ErrorCode.AUTH_REGISTRATION_CLOSED: (
+        403, ActionType.USER_INPUT,
+        "系统已初始化，请使用管理员账号登录；新账号由管理员创建。",
+        "STOP_RETRYING. 已有用户时注册入口关闭；登录后由管理员在用户管理中建号。"
+    ),
+    ErrorCode.ACCOUNT_DEFAULT_IN_USE: (
+        409, ActionType.USER_INPUT,
+        "该账本仍被用户设为默认账本，请先把这些用户的默认账本改到其他账本。",
+        "STOP_RETRYING. 先调整相关用户的默认账本，再删除该账本。"
+    ),
+    ErrorCode.AUTH_LOGIN_RATE_LIMITED: (
+        429, ActionType.RETRY,
+        "登录尝试次数过多，请5分钟后再试。",
+        "WAIT. 5 分钟内不要继续尝试登录；等待窗口结束后再试。"
+    ),
+    ErrorCode.AUTH_ACCOUNT_DISABLED: (
+        403, ActionType.CONTACT_ADMIN,
+        "账号已停用，请联系管理员。",
+        "STOP_RETRYING. 停用账号不能登录；请联系管理员启用或换用其他账号。"
+    ),
+    ErrorCode.AUTH_OLD_PASSWORD_INCORRECT: (
+        422, ActionType.USER_INPUT,
+        "旧密码错误。",
+        "STOP_RETRYING. 请用户核对当前口令后重试；不要尝试猜测或绕过。"
+    ),
+    ErrorCode.AUTH_PASSWORD_UNCHANGED: (
+        422, ActionType.USER_INPUT,
+        "新密码不能与当前密码相同。",
+        "STOP_RETRYING. 请用户换一个不同的新口令。"
     ),
 }
 

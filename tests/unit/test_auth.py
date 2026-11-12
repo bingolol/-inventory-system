@@ -27,11 +27,13 @@ def admin_session(db):
 class TestLogin:
     def test_wrong_password_returns_401(self, admin_session):
         with pytest.raises(Exception) as exc:
-            login(LoginRequest(username="admin", password="wrong"), db=admin_session)
+            login(LoginRequest(username="admin", password="wrong"),
+                  request=None, db=admin_session)
         assert "401" in str(exc.value) or "用户名或密码错误" in str(exc.value)
 
     def test_correct_password_returns_token(self, admin_session):
-        result = login(LoginRequest(username="admin", password="admin"), db=admin_session)
+        result = login(LoginRequest(username="admin", password="admin"),
+                       request=None, db=admin_session)
         assert result.access_token
         assert result.username == "admin"
         account = admin_session.query(models.Account).one()
@@ -50,7 +52,8 @@ class TestAutoLoginPasswordIsNotGuessed:
     def test_missing_env_refuses_before_writing_anything(self, db, monkeypatch):
         monkeypatch.delenv(self.ENV, raising=False)
         with pytest.raises(BusinessError) as exc:
-            auto_login(AutoLoginSetupRequest(taxpayer_type='small_scale', urban_tax_rate_tier='city'), db)
+            auto_login(AutoLoginSetupRequest(taxpayer_type='small_scale', urban_tax_rate_tier='city'),
+                       request=None, db=db)
         assert exc.value.code is ErrorCode.AUTO_LOGIN_PASSWORD_NOT_CONFIGURED
         # 拒在建号之前：不许留下「有账本没口令」的半成品初始化
         assert db.query(models.User).count() == 0
@@ -58,19 +61,23 @@ class TestAutoLoginPasswordIsNotGuessed:
 
     def test_configured_env_is_the_only_password_source(self, db, monkeypatch):
         monkeypatch.setenv(self.ENV, "从环境来的口令")
-        result = auto_login(AutoLoginSetupRequest(taxpayer_type='small_scale', urban_tax_rate_tier='city'), db)
+        result = auto_login(AutoLoginSetupRequest(taxpayer_type='small_scale', urban_tax_rate_tier='city'),
+                            request=None, db=db)
         assert result.username == "admin"
         user = db.query(models.User).one()
         assert user.password_hash != _hash_password("admin", user.password_salt)
         assert user.password_hash == _hash_password("从环境来的口令", user.password_salt)
         # 猜出来的 admin 进不来，真口令进得来
         with pytest.raises(Exception):
-            login(LoginRequest(username="admin", password="admin"), db=db)
-        assert login(LoginRequest(username="admin", password="从环境来的口令"), db=db).access_token
+            login(LoginRequest(username="admin", password="admin"),
+                  request=None, db=db)
+        assert login(LoginRequest(username="admin", password="从环境来的口令"),
+                     request=None, db=db).access_token
 
     def test_empty_env_is_not_treated_as_a_password(self, db, monkeypatch):
         """空串是「没填」，不能当成口令哈希入库，也不能落回任何默认值。"""
         monkeypatch.setenv(self.ENV, "")
         with pytest.raises(BusinessError) as exc:
-            auto_login(AutoLoginSetupRequest(taxpayer_type='small_scale', urban_tax_rate_tier='city'), db)
+            auto_login(AutoLoginSetupRequest(taxpayer_type='small_scale', urban_tax_rate_tier='city'),
+                       request=None, db=db)
         assert exc.value.code is ErrorCode.AUTO_LOGIN_PASSWORD_NOT_CONFIGURED

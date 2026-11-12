@@ -5,12 +5,13 @@ import time
 import os
 from collections import defaultdict
 from datetime import datetime, timedelta
-from fastapi import APIRouter, HTTPException, Depends, Header
+from fastapi import APIRouter, Depends, Header, Query, Request
 from sqlalchemy.orm import Session
 from database import get_db
 from dependencies import get_user_from_token
 from enums import UserRole
 from errors import BusinessError, ErrorCode
+from services import auth_audit
 import models
 from models import Account, UserAccount
 from schemas.user import (
@@ -54,7 +55,7 @@ def _check_login_rate_limit(username: str):
     attempts = _login_attempts[username]
     _login_attempts[username] = [t for t in attempts if now - t < _LOGIN_WINDOW]
     if len(_login_attempts[username]) >= _MAX_LOGIN_ATTEMPTS:
-        raise HTTPException(status_code=429, detail="登录尝试次数过多，请5分钟后再试",
+        raise BusinessError(code=ErrorCode.AUTH_LOGIN_RATE_LIMITED,
                             headers={"Retry-After": str(_LOGIN_WINDOW)})
     _login_attempts[username].append(now)
 
@@ -89,7 +90,7 @@ def _purge_expired_tokens(db: Session) -> None:
     ).delete(synchronize_session=False)
 
 
-def _issue_session(db: Session, user: models.User) -> LoginResponse:
+def _issue_session(db: Session, user: models.User, request: Request | None = None) -> LoginResponse:
     access_raw, access_hash, refresh_raw, refresh_hash = _make_token_pair()
     now = _now()
     db.add(models.UserToken(
@@ -102,6 +103,9 @@ def _issue_session(db: Session, user: models.User) -> LoginResponse:
     user.last_login_at = now
     user.failed_login_count = 0
     user.locked_until = None
+    # 成功登录与令牌签发同事务：审计回滚则登录不成立。
+    auth_audit.record(db, auth_audit.LOGIN_SUCCESS, success=True, actor=user,
+                      request=request, detail={"username": user.username})
     db.commit()
     return LoginResponse(
         access_token=access_raw,
@@ -123,18 +127,36 @@ def _locked_seconds(user: models.User) -> int:
 
 def _lockout_error(user: models.User) -> BusinessError:
     seconds = _locked_seconds(user)
+    minutes = max(1, (seconds + 59) // 60)
     return BusinessError(
         code=ErrorCode.AUTH_ACCOUNT_LOCKED,
-        data={"retry_after_seconds": seconds},
+        message=(f"账号因连续密码错误已锁定，请 {minutes} 分钟后重试；"
+                 "也可由管理员在“用户管理”中解锁。"),
+        data={"retry_after_seconds": seconds, "retry_after_minutes": minutes},
         headers={"Retry-After": str(seconds)},
     )
 
 
-def _record_login_failure(db: Session, user: models.User) -> None:
+def _record_login_failure(db: Session, user: models.User,
+                          request: Request | None = None) -> bool:
+    """失败计数与审计独立提交，之后调用方再抛 401/429。返回是否已触发锁定。"""
     user.failed_login_count = (user.failed_login_count or 0) + 1
-    if user.failed_login_count >= MAX_LOGIN_FAILURES:
+    locked = user.failed_login_count >= MAX_LOGIN_FAILURES
+    if locked:
         user.locked_until = _now() + timedelta(minutes=LOCKOUT_MINUTES)
+    auth_audit.record(
+        db, auth_audit.LOGIN_FAILURE, success=False, actor=user, request=request,
+        detail={"username": user.username,
+                "failed_login_count": user.failed_login_count},
+    )
+    if locked:
+        auth_audit.record(
+            db, auth_audit.LOGIN_LOCKED, success=False, actor=user, request=request,
+            detail={"username": user.username,
+                    "locked_until": user.locked_until.isoformat()},
+        )
     db.commit()
+    return locked
 
 
 @router.get("/api/auth/has-users")
@@ -163,13 +185,14 @@ def bootstrap_status(db: Session = Depends(get_db)):
 
 
 @router.post("/api/auth/register", response_model=LoginResponse)
-def register(body: InitialSetupRequest, db: Session = Depends(get_db)):
+def register(body: InitialSetupRequest, request: Request,
+             db: Session = Depends(get_db)):
     """首次初始化：仅当库里没有任何用户时创建首个管理员。
 
     已有用户时一律拒绝；新增账号只能由管理员在“用户管理”中创建。
     """
     if db.query(models.User).count() > 0:
-        raise HTTPException(status_code=403, detail="系统已初始化，请使用管理员账号登录；新账号由管理员创建")
+        raise BusinessError(code=ErrorCode.AUTH_REGISTRATION_CLOSED)
 
     validate_initial_tax_fields(body.taxpayer_type, body.urban_tax_rate_tier)
     account = db.query(models.Account).first()
@@ -197,18 +220,23 @@ def register(body: InitialSetupRequest, db: Session = Depends(get_db)):
     db.flush()
     db.add(UserAccount(user_id=user.id, account_id=account.id,
                        granted_by="system:register"))
-    return _issue_session(db, user)
+    return _issue_session(db, user, request)
 
 
 @router.post("/api/auth/login", response_model=LoginResponse)
-def login(body: LoginRequest, db: Session = Depends(get_db)):
+def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     _check_login_rate_limit(body.username)
     user = db.query(models.User).filter(models.User.username == body.username).first()
 
     # 未知用户名：仍做一次同等代价的哈希，响应与口令错误一致，不暴露账号是否存在
     if user is None:
         _hash_password(body.password, _DUMMY_SALT)
-        raise HTTPException(status_code=401, detail="用户名或密码错误")
+        auth_audit.record_and_commit(
+            db, auth_audit.LOGIN_FAILURE, success=False, request=request,
+            actor_username=body.username,
+            detail={"username": body.username, "reason": "unknown_user"},
+        )
+        raise BusinessError(code=ErrorCode.AUTH_INVALID_CREDENTIALS)
 
     if _locked_seconds(user) > 0:
         raise _lockout_error(user)
@@ -218,27 +246,29 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
         _reject_legacy_format(user)
 
     if not secrets.compare_digest(user.password_hash, _hash_password(body.password, user.password_salt)):
-        _record_login_failure(db, user)
-        if _locked_seconds(user) > 0:
+        locked = _record_login_failure(db, user, request)
+        if locked:
             raise _lockout_error(user)
-        raise HTTPException(status_code=401, detail="用户名或密码错误")
+        raise BusinessError(code=ErrorCode.AUTH_INVALID_CREDENTIALS)
 
     # 停用判定放在口令校验之后：先验口令，避免 403/401 差异被用来枚举用户名。
     if not user.is_active:
-        raise HTTPException(status_code=403, detail="账号已停用，请联系管理员")
+        raise BusinessError(code=ErrorCode.AUTH_ACCOUNT_DISABLED)
 
     _purge_expired_tokens(db)
-    return _issue_session(db, user)
+    return _issue_session(db, user, request)
 
 
 @router.post("/api/auth/auto-login", response_model=LoginResponse)
-def auto_login(body: AutoLoginSetupRequest, db: Session = Depends(get_db)):
+def auto_login(body: AutoLoginSetupRequest, request: Request,
+               db: Session = Depends(get_db)):
     """首次初始化：仅当数据库无用户时可用。
     自动创建默认账本 + admin 账号，口令取 AUTO_LOGIN_PASSWORD 环境变量；
     没配该变量即拒绝建号——猜一个口令写进哈希，等于给任何知道这条路径的人留门。
     纳税人类型与城建税档次由请求显式携带，不落默认值。"""
     if db.query(models.User).count() > 0:
-        raise HTTPException(status_code=403, detail="auto-login 仅限首次初始化使用，请通过正常登录")
+        raise BusinessError(code=ErrorCode.AUTH_REGISTRATION_CLOSED,
+                            message="auto-login 仅限首次初始化使用，请通过正常登录。")
 
     pwd = os.environ.get("AUTO_LOGIN_PASSWORD")
     if not pwd:
@@ -269,7 +299,7 @@ def auto_login(body: AutoLoginSetupRequest, db: Session = Depends(get_db)):
     db.flush()
     db.add(UserAccount(user_id=user.id, account_id=acct.id,
                        granted_by="system:auto-login"))
-    return _issue_session(db, user)
+    return _issue_session(db, user, request)
 
 
 @router.post("/api/auth/refresh", response_model=RefreshResponse)
@@ -282,11 +312,13 @@ def refresh_token(body: RefreshRequest, db: Session = Depends(get_db)):
         models.UserToken.refresh_expires_at > now,
     ).first()
     if row is None:
-        raise HTTPException(status_code=401, detail="刷新令牌无效或已过期")
+        raise BusinessError(code=ErrorCode.AUTH_TOKEN_INVALID,
+                            message="刷新令牌无效或已过期，请重新登录。")
 
     user = db.query(models.User).filter(models.User.id == row.user_id, models.User.is_active == True).first()
     if user is None:
-        raise HTTPException(status_code=401, detail="用户不存在或已停用")
+        raise BusinessError(code=ErrorCode.AUTH_TOKEN_INVALID,
+                            message="用户不存在或已停用，请重新登录。")
 
     access_raw, access_hash, refresh_raw, refresh_hash = _make_token_pair()
     row.access_token_hash = access_hash
@@ -305,21 +337,22 @@ def refresh_token(body: RefreshRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/api/auth/change-password")
-def change_password(body: ChangePasswordRequest, db: Session = Depends(get_db),
+def change_password(body: ChangePasswordRequest, request: Request,
+                    db: Session = Depends(get_db),
                     authorization: str = Header("", alias="Authorization")):
     user = _resolve_user(authorization, db)
     if user is None:
-        raise HTTPException(status_code=401, detail="未登录或令牌无效")
+        raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
 
     # 验证旧密码：只支持 PBKDF2 格式，旧格式一律拒
     if user.password_salt is None:
         _reject_legacy_format(user)
 
     if not secrets.compare_digest(user.password_hash, _hash_password(body.old_password, user.password_salt)):
-        raise HTTPException(status_code=422, detail="旧密码错误")
+        raise BusinessError(code=ErrorCode.AUTH_OLD_PASSWORD_INCORRECT)
 
     if secrets.compare_digest(_hash_password(body.new_password, user.password_salt), user.password_hash):
-        raise HTTPException(status_code=422, detail="新密码不能与当前密码相同")
+        raise BusinessError(code=ErrorCode.AUTH_PASSWORD_UNCHANGED)
 
     # 换新盐 + 新哈希；强制改密标记清除
     user.password_salt = _generate_salt()
@@ -330,6 +363,8 @@ def change_password(body: ChangePasswordRequest, db: Session = Depends(get_db),
     user.locked_until = None
     # 使该用户所有 token 失效
     db.query(models.UserToken).filter(models.UserToken.user_id == user.id).delete(synchronize_session=False)
+    auth_audit.record(db, auth_audit.PASSWORD_CHANGED, success=True, actor=user,
+                      request=request, detail={"username": user.username})
     db.commit()
 
     return {"message": "密码修改成功，请重新登录"}
@@ -340,7 +375,7 @@ def get_me(db: Session = Depends(get_db),
            authorization: str = Header("", alias="Authorization")):
     user = _resolve_user(authorization, db)
     if user is None:
-        raise HTTPException(status_code=401, detail="未登录或令牌无效")
+        raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
     return UserInfoResponse.model_validate(user)
 
 
@@ -348,7 +383,7 @@ def _require_admin(authorization: str, db: Session) -> models.User:
     """用户管理（建号/列表/重置/启停/解锁）仅限管理员。"""
     user = _resolve_user(authorization, db)
     if user is None:
-        raise HTTPException(status_code=401, detail="未登录或令牌无效")
+        raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
     if user.role != UserRole.ADMIN:
         raise BusinessError(code=ErrorCode.AUTH_USER_MANAGE_FORBIDDEN)
     if user.must_change_password:
@@ -357,7 +392,8 @@ def _require_admin(authorization: str, db: Session) -> models.User:
 
 
 @router.post("/api/auth/users", response_model=UserCreatedResponse)
-def create_user(body: CreateUserRequest, db: Session = Depends(get_db),
+def create_user(body: CreateUserRequest, request: Request,
+                db: Session = Depends(get_db),
                 authorization: str = Header("", alias="Authorization")):
     """管理员建号：新号挂建号管理员的账本、角色固定 'user'，首次登录必须改密。"""
     admin = _require_admin(authorization, db)
@@ -384,6 +420,10 @@ def create_user(body: CreateUserRequest, db: Session = Depends(get_db),
     db.flush()
     db.add(UserAccount(user_id=user.id, account_id=admin.account_id,
                        granted_by=admin.username))
+    auth_audit.record(db, auth_audit.USER_CREATED, success=True, actor=admin,
+                      request=request, account_id=admin.account_id,
+                      detail={"username": user.username, "role": user.role,
+                              "must_change_password": bool(user.must_change_password)})
     db.commit()
 
     return UserCreatedResponse.model_validate(user)
@@ -419,7 +459,7 @@ def _active_admin_count(db: Session, exclude_user_id: int | None = None) -> int:
 
 
 @router.post("/api/auth/users/{user_id}/reset-password", response_model=ResetPasswordResponse)
-def admin_reset_password(user_id: int, body: ResetPasswordRequest,
+def admin_reset_password(user_id: int, body: ResetPasswordRequest, request: Request,
                          db: Session = Depends(get_db),
                          authorization: str = Header("", alias="Authorization")):
     """管理员重置他人密码：可自带新密码，也可由服务端生成一次性临时密码。
@@ -441,6 +481,10 @@ def admin_reset_password(user_id: int, body: ResetPasswordRequest,
     target.failed_login_count = 0
     target.locked_until = None
     _revoke_user_tokens(db, target.id)
+    auth_audit.record(db, auth_audit.PASSWORD_RESET, success=True, actor=admin,
+                      request=request, account_id=target.account_id,
+                      detail={"username": target.username, "user_id": target.id,
+                              "must_change_password": True})
     db.commit()
 
     return ResetPasswordResponse(username=target.username, temporary_password=temporary,
@@ -448,7 +492,7 @@ def admin_reset_password(user_id: int, body: ResetPasswordRequest,
 
 
 @router.post("/api/auth/users/{user_id}/status", response_model=UserListItem)
-def set_user_status(user_id: int, body: SetUserStatusRequest,
+def set_user_status(user_id: int, body: SetUserStatusRequest, request: Request,
                     db: Session = Depends(get_db),
                     authorization: str = Header("", alias="Authorization")):
     """启用/停用账号。停用立即吊销该用户全部会话；不能停用自己或最后一个管理员。"""
@@ -464,24 +508,31 @@ def set_user_status(user_id: int, body: SetUserStatusRequest,
     if body.is_active:
         target.failed_login_count = 0
         target.locked_until = None
+    auth_audit.record(db, auth_audit.USER_STATUS_CHANGED, success=True, actor=admin,
+                      request=request, account_id=target.account_id,
+                      detail={"username": target.username, "user_id": target.id,
+                              "is_active": bool(body.is_active)})
     db.commit()
     return UserListItem.model_validate(target)
 
 
 @router.post("/api/auth/users/{user_id}/unlock", response_model=UserListItem)
-def unlock_user(user_id: int, db: Session = Depends(get_db),
+def unlock_user(user_id: int, request: Request, db: Session = Depends(get_db),
                 authorization: str = Header("", alias="Authorization")):
     """管理员解锁：清空失败计数与锁定截止时间。"""
-    _require_admin(authorization, db)
+    admin = _require_admin(authorization, db)
     target = _get_user_or_404(db, user_id)
     target.failed_login_count = 0
     target.locked_until = None
+    auth_audit.record(db, auth_audit.USER_UNLOCKED, success=True, actor=admin,
+                      request=request, account_id=target.account_id,
+                      detail={"username": target.username, "user_id": target.id})
     db.commit()
     return UserListItem.model_validate(target)
 
 
 @router.post("/api/auth/logout", response_model=LogoutResponse)
-def logout(db: Session = Depends(get_db),
+def logout(request: Request, db: Session = Depends(get_db),
            authorization: str = Header("", alias="Authorization")):
     """退出登录：幂等。令牌已失效（如改密后已吊销）也返回成功，前端不必处理二次报错。"""
     user = _resolve_user(authorization, db)
@@ -492,8 +543,56 @@ def logout(db: Session = Depends(get_db),
     current_hash = hashlib.sha256(token.encode()).hexdigest()
     db.query(models.UserToken).filter(models.UserToken.access_token_hash == current_hash).delete()
     _purge_expired_tokens(db)
+    auth_audit.record(db, auth_audit.LOGOUT, success=True, actor=user,
+                      request=request, detail={"username": user.username})
     db.commit()
     return LogoutResponse(message="已退出登录")
+
+
+@router.get("/api/auth/audit-logs")
+def list_audit_logs(page: int = Query(1, ge=1),
+                    page_size: int = Query(20, ge=1, le=200),
+                    event_type: str | None = Query(None, max_length=40),
+                    username: str | None = Query(None, max_length=50),
+                    account_id: int | None = Query(None),
+                    success: bool | None = Query(None),
+                    start: datetime | None = Query(None),
+                    end: datetime | None = Query(None),
+                    db: Session = Depends(get_db),
+                    authorization: str = Header("", alias="Authorization")):
+    """认证审计查询：只给管理员，按时间倒序分页。"""
+    _require_admin(authorization, db)
+    query = db.query(models.AuthAuditLog)
+    if event_type:
+        query = query.filter(models.AuthAuditLog.event_type == event_type)
+    if username:
+        query = query.filter(models.AuthAuditLog.actor_username == username)
+    if account_id is not None:
+        query = query.filter(models.AuthAuditLog.account_id == account_id)
+    if success is not None:
+        query = query.filter(models.AuthAuditLog.success == success)
+    if start is not None:
+        query = query.filter(models.AuthAuditLog.created_at >= start)
+    if end is not None:
+        query = query.filter(models.AuthAuditLog.created_at <= end)
+
+    total = query.count()
+    rows = (query.order_by(models.AuthAuditLog.created_at.desc(),
+                           models.AuthAuditLog.id.desc())
+            .offset((page - 1) * page_size).limit(page_size).all())
+    items = [{
+        "id": row.id,
+        "event_type": row.event_type,
+        "success": bool(row.success),
+        "actor_user_id": row.actor_user_id,
+        "actor_username": row.actor_username,
+        "account_id": row.account_id,
+        "source_ip": row.source_ip,
+        "user_agent": row.user_agent,
+        "detail": row.detail,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    } for row in rows]
+    return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 def _resolve_user(authorization: str, db: Session) -> models.User | None:
