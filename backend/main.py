@@ -58,8 +58,8 @@ def _startup():
     # 启动时强制跑，ERROR/测试失败 → sys.exit(1) 拒绝启动
     _run_truth_source_hard_constraints()
     from middleware.auth_guard import auth_guard_enabled
-    logger.info("AuthGuard %s", "已启用" if auth_guard_enabled()
-                else "未启用（AUTH_GUARD_ENABLED 未置 1）")
+    logger.info("AuthGuard %s", "已启用（默认）" if auth_guard_enabled()
+                else "已显式关闭（AUTH_GUARD_ENABLED=0）")
     # ── 清理过期 confirm token ──
     from middleware.confirm_middleware import confirm_store
     confirm_store.cleanup_expired()
@@ -682,13 +682,15 @@ def list_accounts(db: Session = Depends(get_db),
                   authorization: str = Header("", alias="Authorization")):
     """账本列表：管理员看全部；普通用户只看 user_accounts 里被授予的账本。
 
-    AuthGuard 关闭时（默认）没有令牌的调用保持旧行为返回全部，避免开关未启用时
-    把既有本地单用户用法一起打断。
+    身份在这里自己校验，不依赖中间件：账本列表属于业务数据，
+    无有效令牌一律 401，显式关闭 AuthGuard 也不能把全部账本吐出去。
     """
     user = None
     if authorization.startswith("Bearer "):
         user = get_user_from_token(authorization[7:], db)
-    if user is None or user.role == "admin":
+    if user is None:
+        raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
+    if user.role == "admin":
         return crud.list_accounts(db)
     member_ids = db.query(models.UserAccount.account_id).filter(
         models.UserAccount.user_id == user.id
@@ -698,11 +700,17 @@ def list_accounts(db: Session = Depends(get_db),
 
 def _require_password_changed(authorization: str = Header("", alias="Authorization"),
                               db: Session = Depends(get_db)) -> None:
-    """临时密码未改时禁止账本写操作；无令牌时不拦（AuthGuard 关闭的旧用法）。"""
+    """账本写操作必须有登录身份，且临时密码未改时一律拒绝。
+
+    不依赖 AuthGuard：无令牌返回 401，带令牌但待改密返回 PASSWORD_CHANGE_REQUIRED。
+    """
+    user = None
     if authorization.startswith("Bearer "):
         user = get_user_from_token(authorization[7:], db)
-        if user is not None and user.must_change_password:
-            raise BusinessError(code=ErrorCode.PASSWORD_CHANGE_REQUIRED)
+    if user is None:
+        raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
+    if user.must_change_password:
+        raise BusinessError(code=ErrorCode.PASSWORD_CHANGE_REQUIRED)
 
 
 @app.post("/api/accounts", response_model=schemas.AccountOut)
@@ -809,9 +817,9 @@ def delete_account(account_id: int, db: Session = Depends(get_db),
                 models.User.account_id == account_id
             ).first()
             if in_use is not None:
-                raise HTTPException(
-                    status_code=409,
-                    detail="该账本仍被用户设为默认账本，请先把这些用户的默认账本改到其他账本",
+                raise BusinessError(
+                    code=ErrorCode.ACCOUNT_DEFAULT_IN_USE,
+                    data={"account_id": account_id},
                 )
             db.query(models.UserAccount).filter(
                 models.UserAccount.account_id == account_id
