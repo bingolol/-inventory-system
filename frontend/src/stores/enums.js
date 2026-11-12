@@ -58,6 +58,14 @@ export const useEnumsStore = defineStore('enums', {
       return values.map(v => ({ label: labels[v] || v, value: v }))
     },
 
+    // 采购用途选项（#314）：值集唯一出处 backend/enums.PurchasePurpose，经 /api/enums 下发
+    purchasePurposeOptions(state) {
+      if (!state.enums) return []
+      const values = state.enums.values.purchase_purpose || []
+      const labels = state.enums.labels.purchase_purpose || {}
+      return values.map(v => ({ label: labels[v] || v, value: v }))
+    },
+
     // 发票类型选项
     invoiceTypeOptions(state) {
       if (!state.enums) return []

@@ -63,8 +63,8 @@ class OrderIntakeAdapter(ABC):
     """销售/采购 intake 适配器接口。"""
 
     line_tax_fields = False
-    # 是否支持「无票采购」入口（#314）：只有采购 adapter 能开这道门，
-    # 销售侧仍只允许发票驱动，避免这条参数变成通用后门。
+    # 是否支持「无票」入口：基类默认关闭；销售/采购 adapter 各自显式打开
+    # （#314 无票采购、#328 无票销售），避免这条参数变成通用后门。
     supports_no_invoice = False
 
     @property

@@ -93,6 +93,25 @@ def _duplicate_invoice_error(db: Session, account_id: int, invoice_no: Optional[
     )
 
 
+def _map_invoice_integrity_error(db: Session, account_id: int, err_msg: str, items,
+                                 invoice_no: Optional[str], invoice_code: Optional[str],
+                                 action: str) -> None:
+    """发票写入 IntegrityError 的统一映射（错误顺位 BR-37）：
+
+    票号唯一 409 → 同商品重复 422 → 其余冲突 422 通用话术。
+    其余冲突不能报成票号重复（409 INVOICE_DUPLICATE_NUMBER）：红字行重复关联
+    （uix_invoice_item_original）等非票号约束落进兜底时会误导定位。
+    """
+    if "uix_account_invoice_no" in err_msg or "invoices.account_id" in err_msg:
+        raise _duplicate_invoice_error(db, account_id, invoice_no, invoice_code)
+    _raise_duplicate_product_if_hit(err_msg, items)
+    logger.warning("发票%s完整性冲突: %s", action, err_msg)
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": "发票保存失败：数据存在唯一性冲突，请核对发票号码与明细后重试"},
+    )
+
+
 # PDF 文件存储路径
 PDF_DIR = _get_pdfs_dir()
 if not os.path.exists(PDF_DIR):
@@ -315,17 +334,10 @@ async def create_invoice(
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "创建发票失败，请检查输入数据"})
     except IntegrityError as ie:
         err_msg = str(ie.orig) if ie.orig else str(ie)
-        # 错误顺位（BR-37）：票号唯一 409 → 同商品重复 422 → 其余冲突 422
-        if "uix_account_invoice_no" in err_msg or "invoices.account_id" in err_msg:
-            raise _duplicate_invoice_error(db, account_id, invoice.invoice_no, invoice.invoice_code)
-        _raise_duplicate_product_if_hit(err_msg, invoice.items)
-        logger.warning("发票创建完整性冲突: %s", err_msg)
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "发票保存失败：数据存在唯一性冲突，请核对发票号码与明细后重试"},
-        )
+        _map_invoice_integrity_error(db, account_id, err_msg, invoice.items,
+                                     invoice.invoice_no, invoice.invoice_code, "创建")
     db.refresh(db_invoice)
-    
+
     # 返回 OperationResult 格式
     result = OperationResult(
         operation=OperationType.CREATE,
@@ -448,15 +460,8 @@ async def quick_create_invoice(
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "创建发票失败，请检查输入数据"})
     except IntegrityError as ie:
         err_msg = str(ie.orig) if ie.orig else str(ie)
-        # 错误顺位（BR-37）：票号唯一 409 → 同商品重复 422 → 其余校验错误
-        if "uix_account_invoice_no" in err_msg or "invoices.account_id" in err_msg:
-            raise _duplicate_invoice_error(db, account_id, invoice.invoice_no, invoice.invoice_code)
-        _raise_duplicate_product_if_hit(err_msg, invoice.items)
-        logger.warning("发票快捷创建完整性冲突: %s", err_msg)
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "发票保存失败：数据存在唯一性冲突，请核对发票号码与明细后重试"},
-        )
+        _map_invoice_integrity_error(db, account_id, err_msg, invoice.items,
+                                     invoice.invoice_no, invoice.invoice_code, "快捷创建")
     db.refresh(db_invoice)
     if db_asset is not None:
         db.refresh(db_asset)
@@ -540,8 +545,11 @@ async def upload_pdf(
                 else CertificationStatus.N_A),
             items=[], payment_method='company')
             db_invoice = dispatch(cmd, db)
-    except IntegrityError:
-        raise _duplicate_invoice_error(db, account_id, invoice_no, invoice_code)
+    except IntegrityError as ie:
+        err_msg = str(ie.orig) if ie.orig else str(ie)
+        # 与 create/quick/update 同款映射：非票号约束冲突不报 409 票号重复
+        _map_invoice_integrity_error(db, account_id, err_msg, None,
+                                     invoice_no, invoice_code, "上传")
     db.refresh(db_invoice)
     return _invoice_to_out(db_invoice, db)
 
@@ -712,13 +720,10 @@ async def update_invoice(
             invoice = dispatch(cmd, db)
     except IntegrityError as ie:
         err_msg = str(ie.orig) if ie.orig else str(ie)
-        # 错误顺位（BR-37）：票号唯一 409 → 同商品重复 422 → 其余按票号回查兜底
-        if "uix_account_invoice_no" in err_msg or "invoices.account_id" in err_msg:
-            raise _duplicate_invoice_error(db, account_id, invoice_update.invoice_no,
-                                           invoice_update.invoice_code)
-        _raise_duplicate_product_if_hit(err_msg, invoice_update.items)
-        raise _duplicate_invoice_error(db, account_id, invoice_update.invoice_no,
-                                       invoice_update.invoice_code)
+        # 兜底与 create/quick 同款 422 通用话术：其余约束冲突（如红字行重复关联
+        # uix_invoice_item_original）不是票号重复，报 409 INVOICE_DUPLICATE_NUMBER 会误导定位
+        _map_invoice_integrity_error(db, account_id, err_msg, invoice_update.items,
+                                     invoice_update.invoice_no, invoice_update.invoice_code, "更新")
     db.refresh(invoice)
     
     # 返回 OperationResult 格式

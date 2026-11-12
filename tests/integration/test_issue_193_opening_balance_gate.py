@@ -3,15 +3,14 @@
 两档独立判定，都要显式确认（force=True）才落库：
 档1 遮蔽——已有未冲红期初且新期初日期不早于它，与有没有业务凭证无关；
 档2 补建——没有原期初但账套已有已过账业务凭证，期初晚于业务会重复计入。
-PUT/DELETE 由 readonly 中间件无条件 403，命令层另有一道拒绝门禁兜住直接 dispatch。
+PUT/DELETE 由 readonly 中间件无条件 403（期初只支持重开，不提供改删命令入口）。
 """
 import pytest
 from commands.base import dispatch
 from commands.finance_commands import (
-    CreateOpeningBalance, DeleteOpeningBalance, UpdateOpeningBalance,
+    CreateOpeningBalance,
 )
 from decimal import Decimal
-from errors import BusinessError
 from models import OperationLog, OpeningBalance
 from tests.helpers import headers
 
@@ -152,42 +151,6 @@ class TestLateTierConfirmation:
         ).order_by(OperationLog.id.desc()).first()
         assert "1 张已过账业务凭证" in audit.detail
         assert "遮蔽原期初" not in audit.detail
-
-
-class TestCommandLayerGate:
-    """命令层门禁：已有业务凭证时直接 dispatch 也要被拒。"""
-
-    def test_update_command_rejected_after_business_posted(self, client, db):
-        ob_id = post_opening(client, FIRST_OPENING).json()["data"]["id"]
-        add_bank_inflow(client)
-
-        with pytest.raises(BusinessError) as exc_info:
-            dispatch(UpdateOpeningBalance(
-                account_id=1, operator="test", opening_balance_id=ob_id,
-                bank_balance="300000", paid_in_capital="300000"), db)
-        assert exc_info.value.code == "OPENING_BALANCE_HAS_POSTED_MOVES"
-        assert "修改" in exc_info.value.message
-
-    def test_delete_command_rejected_after_business_posted(self, client, db):
-        ob_id = openings(db)[0].id
-
-        with pytest.raises(BusinessError) as exc_info:
-            dispatch(DeleteOpeningBalance(
-                account_id=1, operator="test", opening_balance_id=ob_id), db)
-        assert exc_info.value.code == "OPENING_BALANCE_HAS_POSTED_MOVES"
-        assert "删除" in exc_info.value.message
-
-
-class TestCommandLayerAllowsCleanLedger:
-    """无业务凭证时命令层照常可改期初。"""
-
-    def test_update_command_allowed_on_clean_ledger(self, client, db):
-        ob_id = post_opening(client, FIRST_OPENING).json()["data"]["id"]
-
-        updated = dispatch(UpdateOpeningBalance(
-            account_id=1, operator="test", opening_balance_id=ob_id,
-            bank_balance="200000", paid_in_capital="200000"), db)
-        assert Decimal(str(updated.bank_balance_l1)) == Decimal("200000")
 
 
 class TestHttpPutDeleteStillBlocked:

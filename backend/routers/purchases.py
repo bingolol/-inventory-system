@@ -16,7 +16,7 @@ from commands.orders import (
     ConfirmSuspendedOrder,
     CreateNoInvoicePurchase, audit_rejected_no_invoice,
 )
-from enums import OrderStatus, OrderType
+from enums import OrderStatus, OrderSourceKind, OrderType, PURCHASE_DEDUCTION_NOT_DEDUCTIBLE
 from operation_result import OperationResult, EntityType, OperationType
 from crud.invoice_linkage import has_invoice as linkage_has_invoice, bulk_has_invoice
 
@@ -50,6 +50,9 @@ def _build_purchase_out(order, invoiced: bool = False):
         status=order.status,
         has_invoice=invoiced,
         source_type=order.source_type,
+        # 无票采购不产生进项税，抵扣状态是事实；发票驱动采购不在此猜（见 schema 注释）
+        deduction_status=(PURCHASE_DEDUCTION_NOT_DEDUCTIBLE
+                          if order.source_type == OrderSourceKind.NO_INVOICE else None),
         evidence=order.evidence,
         notes=order.notes,
         image_url=order.image_url or "",

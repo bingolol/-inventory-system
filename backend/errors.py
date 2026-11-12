@@ -65,6 +65,10 @@ class ErrorCode(str, Enum):
     INVOICE_LINE_TAX_DETAIL_REQUIRED = 'INVOICE_LINE_TAX_DETAIL_REQUIRED'
     INVOICE_LINE_EDIT_LOCKED = 'INVOICE_LINE_EDIT_LOCKED'
     INVOICE_LINK_ORDER_TYPE_INVALID = 'INVOICE_LINK_ORDER_TYPE_INVALID'
+    # link_existing 关联采购单时供应商必须一致（#316 票面：校验同账本、供应商）
+    INVOICE_LINK_SUPPLIER_MISMATCH = 'INVOICE_LINK_SUPPLIER_MISMATCH'
+    # 同一无票采购只允许一次补票价税分离入账（#316/F2，采购单维度幂等）
+    PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED = 'PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED'
     RED_INVOICE_LINE_LINK_REQUIRED = 'RED_INVOICE_LINE_LINK_REQUIRED'
     RED_INVOICE_EXCEEDS_ORIGINAL = 'RED_INVOICE_EXCEEDS_ORIGINAL'
     RED_INVOICE_REVIEW_REQUIRED = 'RED_INVOICE_REVIEW_REQUIRED'
@@ -948,6 +952,21 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_SELECT,
         "发票关联单据类型“{order_type_label}”不合法，合法值：{valid_values_text}",
         "STOP_RETRYING. 发票只能关联销售订单、采购订单、费用记录或固定资产；不确定类型时先查原单据，不要盲试。"
+    ),
+    ErrorCode.INVOICE_LINK_SUPPLIER_MISMATCH: (
+        422, ActionType.USER_INPUT,
+        "发票对方「{invoice_supplier}」与采购单 {order_no} 的供应商「{purchase_supplier}」不一致，"
+        "不能建立关联；无票采购后补发票必须来自同一供应商（#316），请核对票面对方名称或改用正确的关联目标。",
+        "STOP_RETRYING. 供应商不一致的关联会让差额登记与补账建立在错配关系上；"
+        "请向用户确认正确的供应商后再关联，不要换一张票绕过校验。"
+    ),
+    ErrorCode.PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED: (
+        422, ActionType.USER_INPUT,
+        "采购单 {order_no} 已按发票 {existing_invoice_no} 做过补票价税分离入账（记录 ID={existing_id}）；"
+        "同一采购单只允许一次补账，再关联补票会在认证时产生第二笔独立差额调整、与票面对不上。"
+        "请先核对原补账是否正确，确需重做时走红字冲销流程，不要重复关联补票。",
+        "STOP_RETRYING. 该采购单的价税分离已按首张补票入账，第二张票再补账口径必然不一致；"
+        "请向用户确认业务意图后走红字/调整流程，不要直接重试关联。"
     ),
 
     # 会计准则违规

@@ -10,8 +10,10 @@
     贷/借 2202 应付账款                       C
 勾稽恒等式：V = Σ存货/费用调整 + C，由凭证模板再次校验。
 
-幂等：凭证以 PURCHASE_INVOICE_SUPPLEMENT + 发票ID 做重复过账防御；
-存货价值调整以同一 source 二次调用直接跳过，重复认证不会重复入账。
+幂等：同一发票（PURCHASE_INVOICE_SUPPLEMENT + 发票ID）重复过账直接跳过，
+存货价值调整以同一 source 二次调用直接跳过，重复认证不会重复入账；
+同一采购单维度只允许一次补账，其他发票再关联/再认证显式 422 拒绝（#316/F2）。
+已月结属期按发票业务日期拦截（PERIOD_CLOSED），不让补账改动已关期间。
 """
 import logging
 from datetime import date, datetime
@@ -24,11 +26,34 @@ from errors import BusinessError, ErrorCode
 from finance_integration import post_journal
 from operation_result import EntityType
 from policy.taxpayer_context import context_for_date
+from services.accounting_periods import is_period_closed, period_label
 from utils import Q2
 
 logger = logging.getLogger("inventory")
 
 SOURCE_MODEL = EntityType.PURCHASE_INVOICE_SUPPLEMENT.value
+
+
+def supplement_voucher_invoice(db, account_id: int, purchase_order_id: int,
+                               exclude_invoice_id: int | None = None):
+    """返回该采购单下已补过账的那张发票；没有则 None。
+
+    采购单维度幂等判据（#316/F2）：补账凭证记在发票上（AccountMove.source_id=发票ID），
+    「该采购单是否已补账」要经关联关系回查——linked 到本采购单的其他发票里只要有一张
+    名下存在 purchase_invoice_supplement 凭证，本采购单就算已补账。
+    """
+    query = db.query(models.Invoice).join(
+        models.AccountMove,
+        (models.AccountMove.source_type == SOURCE_MODEL)
+        & (models.AccountMove.source_id == models.Invoice.id),
+    ).filter(
+        models.Invoice.account_id == account_id,
+        models.Invoice.related_order_type == EntityType.PURCHASE_ORDER.value,
+        models.Invoice.related_order_id == purchase_order_id,
+    )
+    if exclude_invoice_id is not None:
+        query = query.filter(models.Invoice.id != exclude_invoice_id)
+    return query.first()
 
 
 def _required_money(value, field: str, label: str) -> Decimal:
@@ -115,6 +140,33 @@ def post_supplement_adjustment(db, account_id: int, invoice):
         return None
 
     invoice_date = invoice.issue_date_l1
+
+    # 已关属期守卫（round1 审查 H1）：补票按发票业务日期入账，落入已月结属期会改动
+    # 已关期间的账面，与订单链路的拦截口径一致（_invoice.py 红字冲销的 PERIOD_CLOSED）
+    if is_period_closed(db, account_id, invoice_date):
+        raise BusinessError(
+            code=ErrorCode.PERIOD_CLOSED,
+            data={
+                "period": period_label(invoice_date),
+                "action": "无票采购补票价税分离入账",
+            },
+        )
+
+    # 采购单维度幂等（round1 审查 F2）：本发票还没有凭证，但同单其他发票已补过账时，
+    # 再入账就是第二笔独立差额调整；显式拒绝。拆票须在首次补账前完成关联。
+    supplemented = supplement_voucher_invoice(db, account_id, purchase_order.id,
+                                              exclude_invoice_id=invoice.id)
+    if supplemented is not None:
+        raise BusinessError(
+            code=ErrorCode.PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED,
+            data={
+                "order_no": purchase_order.order_no or f"#{purchase_order.id}",
+                "order_id": purchase_order.id,
+                "existing_invoice_no": supplemented.invoice_no or "",
+                "existing_id": supplemented.id,
+            },
+        )
+
     deductible = _deductible(db, account_id, invoice_date)
 
     vat_input = (_required_money(invoice.tax_amount_l1, "Invoice.tax_amount_l1", "发票税额")

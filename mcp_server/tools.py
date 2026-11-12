@@ -30,7 +30,7 @@ from lineage import reads
 from enums import (ASSET_CATEGORIES, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
                    INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
-                   VAT_FILING_TAXPAYER_TYPES)
+                   PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES)
 from domain.purchase_purpose import resolve_inventory_account_code
 from finance_integration import (
     PAYMENT_TYPE_PURCHASE, PAYMENT_TYPE_SALARY, PAYMENT_TYPE_TAX, PAYMENT_TYPE_VALUES,
@@ -3685,7 +3685,7 @@ TOOL_TEMPLATES = [
                 },
                 "invoice_type": {"type": "string", "enum": list(INVOICE_TYPE_VALUES), "description": "按票面填写：ordinary 普票 / special 专票"},
                 "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "description": "company=公司付款(贷2202应付账款) / private_advance=个人垫付(贷2241其他应付款)；必须按用户实际结算方式显式传"},
-                "purpose": {"type": "string", "enum": ["materials", "resale"], "default": "resale", "description": "采购用途: materials=维修/生产材料(借1403原材料) / resale=转售商品(借1405库存商品)。维修材料必须显式选 materials，不能默认当商品；不确定时先问用户"},
+                "purpose": {"type": "string", "enum": list(PURCHASE_PURPOSE_VALUES), "default": "resale", "description": "采购用途: materials=维修/生产材料(借1403原材料) / resale=转售商品(借1405库存商品)。维修材料必须显式选 materials，不能默认当商品；不确定时先问用户"},
                 "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False},
             },

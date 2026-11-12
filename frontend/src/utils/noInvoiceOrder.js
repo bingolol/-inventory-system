@@ -22,12 +22,6 @@ export function createIdempotencyKey() {
   return `no-invoice-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
-/** 采购用途 → 存货科目（与 backend/domain/purchase_purpose.py 的映射同口径）。 */
-export const PURCHASE_PURPOSE_OPTIONS = [
-  { value: 'materials', label: '材料（进 1403 原材料）' },
-  { value: 'resale', label: '商品（进 1405 库存商品）' },
-]
-
 const _partnerId = (value) => {
   if (value === null || value === undefined || value === '') return null
   const id = Number(value)

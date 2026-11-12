@@ -25,6 +25,11 @@ def _inventory_caches(db: Session, account_id: int, product_ids: list[int]) -> d
 
 
 @router.get("")
+# Inventory 两个 L4 是成本引擎算好的展示值：出口层只装配进响应不参与计算（§2.12，
+# 作域分层见 lineage.SCOPES）；last_updated 无 _l1~_l4 后缀，不属真相源体系，无法声明
+@reads(Inventory.average_cost_l4)
+@reads(Inventory.total_value_l4)
+@reads(Product.min_stock_l3)
 @reads(Product.purchase_price_l3)
 @reads(Product.sale_price_l3)
 def list_inventory(pag: Pagination = Depends(), alert_only: bool = False, search: str = None, category: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
@@ -51,6 +56,12 @@ def list_inventory(pag: Pagination = Depends(), alert_only: bool = False, search
 
 
 @router.get("/alerts", response_model=list[schemas.InventoryOut])
+# 同 list_inventory：商品 L3 列 + Inventory L4 展示值都要在出口层声明（§2.12）
+@reads(Inventory.average_cost_l4)
+@reads(Inventory.total_value_l4)
+@reads(Product.min_stock_l3)
+@reads(Product.purchase_price_l3)
+@reads(Product.sale_price_l3)
 def get_alerts(account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     items = crud.get_stock_alerts(db, account_id)
     caches = _inventory_caches(db, account_id, [p.id for p, _ in items if p])

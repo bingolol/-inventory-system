@@ -125,6 +125,12 @@ class PaymentMethod:
     PRIVATE_ADVANCE = "private_advance"
 
 
+class PurchasePurpose:
+    """采购用途（#314 无票采购）：唯一映射到存货科目，见 domain/purchase_purpose.py。"""
+    MATERIALS = "materials"
+    RESALE = "resale"
+
+
 class InvoiceDirection:
     IN = "in"
     OUT = "out"
@@ -279,6 +285,11 @@ class OrderSourceKind:
     NO_INVOICE = "no_invoice"          # 无票单据（采购按实际成本入账；销售按含税额价税分离）
 
 
+# 进项抵扣状态（PurchaseOrderOut.deduction_status，#316）：当前唯一显式事实是
+# 无票采购恒不可抵扣；发票驱动采购能否抵扣由票种认证与身份段回答，不发猜测值。
+PURCHASE_DEDUCTION_NOT_DEDUCTIBLE = "not_deductible"
+
+
 # 兼容旧引用名：采购侧此前只有这一种来源形态。
 PurchaseSourceKind = OrderSourceKind
 
@@ -407,6 +418,7 @@ def _enum_pattern(values) -> str:
 ORDER_STATUS_VALUES = _enum_values(OrderStatus)
 PAYMENT_STATUS_VALUES = _enum_values(PaymentStatus)
 PAYMENT_METHOD_VALUES = _enum_values(PaymentMethod)
+PURCHASE_PURPOSE_VALUES = _enum_values(PurchasePurpose)
 INVOICE_DIRECTION_VALUES = _enum_values(InvoiceDirection)
 INVOICE_TYPE_VALUES = _enum_values(InvoiceType)
 CERTIFICATION_STATUS_VALUES = _enum_values(CertificationStatus)
@@ -665,6 +677,11 @@ ENUM_LABELS = {
         PaymentMethod.COMPANY: "公司",
         PaymentMethod.PRIVATE_ADVANCE: "个人垫付",
     },
+    # 采购用途：落哪个存货科目由 domain/purchase_purpose.py 的映射回答，标签不写科目编号
+    "purchase_purpose": {
+        PurchasePurpose.MATERIALS: "材料（维修/生产用）",
+        PurchasePurpose.RESALE: "商品（转售）",
+    },
     "invoice_status": {
         InvoiceStatus.INVOICED: "已开",
         InvoiceStatus.NOT_INVOICED: "未开",
@@ -767,6 +784,8 @@ ALL_ENUMS = {
     # 待收子集（未收款 + 部分收款）：前端收款参考取这里拼查询参数，不在界面抄字面量
     "pending_receipt_payment_status": PENDING_RECEIPT_PAYMENT_STATUSES,
     "payment_method": PAYMENT_METHOD_VALUES,
+    # 采购用途值集（#314）：无票采购/发票驱动共用，前端下拉从这里取，不抄映射
+    "purchase_purpose": PURCHASE_PURPOSE_VALUES,
     # 收款方式与付款方式同域（PaymentMethod）：422 合法值提示从这里取清单（Error-AP8）
     "receipt_method": PAYMENT_METHOD_VALUES,
     "invoice_direction": INVOICE_DIRECTION_VALUES,

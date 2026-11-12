@@ -7,6 +7,23 @@ from utils.price import ROUND_HALF_UP
 from account_codes import INVENTORY_COMPONENT_CODES
 
 
+def signed_stock_cost_case():
+    """StockMove 成本定号的 SQL 表达式：stock_components 的 SQL 形态，唯一第二实现。
+
+    total_cost_l2 是金额绝对值，定号只看 quantity_l1（与 AS-03、balance_sheet 同一写法）；
+    quantity_l1 == 0 是纯价值调整（GT-D07 补票价税分离），金额本身已带符号，按带符号参与聚合。
+    SQL 聚合要写这条口径时只能引用本函数，不得再抄 CASE（get_overview 与 business_readiness）。
+    """
+    from sqlalchemy import case as sql_case
+    from sqlalchemy import func as sql_func
+    from models import StockMove
+    return sql_case(
+        (StockMove.quantity_l1 > 0, sql_func.abs(StockMove.total_cost_l2)),
+        (StockMove.quantity_l1 == 0, StockMove.total_cost_l2),
+        else_=-sql_func.abs(StockMove.total_cost_l2),
+    )
+
+
 def stock_components(moves):
     """按商品聚合 StockMove：返回 ({product_id: (quantity, value)}, move_ids)。
 

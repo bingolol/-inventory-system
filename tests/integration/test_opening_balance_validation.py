@@ -5,7 +5,7 @@
 import pytest
 from decimal import Decimal
 from commands.base import dispatch
-from commands.finance_commands import CreateOpeningBalance, UpdateOpeningBalance
+from commands.finance_commands import CreateOpeningBalance
 from errors import BusinessError
 from models import Account
 
@@ -126,37 +126,4 @@ class TestCreateOpeningBalanceValidation:
         )
         with pytest.raises(BusinessError) as exc_info:
             dispatch(cmd, db)
-        assert exc_info.value.code == "BALANCE_SHEET_UNBALANCED"
-
-
-class TestUpdateOpeningBalanceValidation:
-    """更新期初余额校验"""
-
-    def test_update_to_unbalanced_raises_error(self, db, account):
-        """更新后总资产(100) ≠ 负债(60) + 权益(30) → 报错"""
-        # 先创建一个平衡的期初余额
-        create_cmd = CreateOpeningBalance(
-            account_id=account.id,
-            operator="test",
-            date="2026-11-06",
-            cash_balance=Decimal("100"),
-            bank_balance=Decimal("0"),
-            accounts_receivable=Decimal("0"),
-            inventory_value=Decimal("0"),
-            accounts_payable=Decimal("60"),
-            tax_payable=Decimal("0"),
-            paid_in_capital=Decimal("40"),
-            retained_earnings=Decimal("0"),
-        )
-        ob = dispatch(create_cmd, db)
-
-        # 更新权益使其不平衡
-        update_cmd = UpdateOpeningBalance(
-            account_id=account.id,
-            operator="test",
-            opening_balance_id=ob.id,
-            paid_in_capital=Decimal("30"),
-        )
-        with pytest.raises(BusinessError) as exc_info:
-            dispatch(update_cmd, db)
         assert exc_info.value.code == "BALANCE_SHEET_UNBALANCED"

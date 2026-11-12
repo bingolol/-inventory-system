@@ -19,16 +19,13 @@ from models import PurchaseOrder, SaleOrder, StockMove
 def get_overview(db: Session, account_id: int):
     total_products = db.query(models.Product).filter(models.Product.account_id == account_id).count()
 
-    from sqlalchemy import case as sqlcase
-    # total_cost_l2 是金额绝对值，定号只看 quantity_l1（与 AS-03、balance_sheet 同一写法）
+    from reports.inventory import signed_stock_cost_case
+    # 成本定号口径唯一出处 signed_stock_cost_case（含 quantity_l1==0 的带符号纯价值调整）
     stock_by_product = db.query(
         models.StockMove.product_id,
         sqlfunc.sum(models.StockMove.quantity_l1).label('net_qty'),
         sqlfunc.sum(
-            sqlcase(
-                (models.StockMove.quantity_l1 > 0, sqlfunc.abs(models.StockMove.total_cost_l2)),
-                else_=-sqlfunc.abs(models.StockMove.total_cost_l2)
-            )
+            signed_stock_cost_case()
         ).label('net_value')
     ).filter(
         models.StockMove.account_id == account_id

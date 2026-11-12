@@ -2,7 +2,7 @@
 import calendar
 from datetime import date, datetime
 from decimal import Decimal
-from sqlalchemy import func, case
+from sqlalchemy import func
 import models
 from utils import Q2, end_of_day
 from utils.price import ROUND_HALF_UP
@@ -57,9 +57,9 @@ def business_precheck(db, account_id, as_of):
                 'message': '旧日志缺少具体调整编号和业务日期，请人工核对原始流水；不能用商品净额推断此来源已清除'})
             continue
         # 只合计该具体调整及对应反向流水，其他调整不能抵消它。
-        # total_cost_l2 是金额绝对值，定号只看 quantity_l1（与 AS-03、balance_sheet 同一写法）
-        amount = db.query(func.sum(case((models.StockMove.quantity_l1 > 0, func.abs(models.StockMove.total_cost_l2)),
-            else_=-func.abs(models.StockMove.total_cost_l2)))).filter(models.StockMove.account_id == account_id,
+        # 成本定号口径唯一出处 signed_stock_cost_case（含 quantity_l1==0 的带符号纯价值调整）
+        from reports.inventory import signed_stock_cost_case
+        amount = db.query(func.sum(signed_stock_cost_case())).filter(models.StockMove.account_id == account_id,
             models.StockMove.product_id == log.entity_id,
             models.StockMove.source_id == source['id'],
             models.StockMove.source_type.in_((EntityType.INVENTORY_ADJUSTMENT.value, 'inventory_adjustment_reversal')),

@@ -26,7 +26,7 @@
 
       <el-form-item v-if="orderType === 'purchase'" label="采购用途" required>
         <el-select v-model="form.purpose" style="width:100%">
-          <el-option v-for="opt in PURCHASE_PURPOSE_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
+          <el-option v-for="opt in enumsStore.purchasePurposeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
       </el-form-item>
 
@@ -143,7 +143,6 @@ import {
   buildNoInvoiceSalePayload,
   buildNoInvoicePurchasePayload,
   summarizeNoInvoiceResult,
-  PURCHASE_PURPOSE_OPTIONS,
 } from '../utils/noInvoiceOrder'
 
 const props = defineProps({
