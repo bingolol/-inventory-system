@@ -388,7 +388,11 @@ async def quick_create_invoice(
         if "uix_account_invoice_no" in err_msg or "invoices.account_id" in err_msg:
             raise _duplicate_invoice_error(db, account_id, invoice.invoice_no, invoice.invoice_code)
         _raise_duplicate_product_if_hit(err_msg, invoice.items)
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"发票保存失败: {err_msg}"})
+        logger.warning("发票快捷创建完整性冲突: %s", err_msg)
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "发票保存失败：数据存在唯一性冲突，请核对发票号码与明细后重试"},
+        )
     db.refresh(db_invoice)
     if db_asset is not None:
         db.refresh(db_asset)
