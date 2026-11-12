@@ -955,6 +955,7 @@ class CreateInvoiceWithFixedAsset(Command):
     pdf_path: Optional[str] = None
     # 进项认证结论：无收件确认事实时由调用方显式声明（API 入口必填），本命令不代答
     certification_status: Optional[str] = None
+    certification_date: Any = None
 
     def __post_init__(self):
         # 红字发票的原票引用在构造时即为必填：与 CreateInvoice 同一契约
@@ -1048,7 +1049,7 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
         elif cmd.certification_status is not None:
             certification = {
                 'certification_status_l3': cmd.certification_status,
-                'certification_date_l3': None,
+                'certification_date_l3': cmd.certification_date,
             }
         else:
             raise BusinessError(
