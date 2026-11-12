@@ -267,10 +267,13 @@ class TestProductSkuNotBlankAtDbLevel:
         assert "ck_products_sku_not_blank" in str(exc.value)
 
     def test_raw_sql_sku_survives_trim_ok(self, command_db):
-        """CHECK 只挡 trim 后为空；带空白的正常 SKU 仍允许落库。"""
+        """CHECK 只挡 trim 后为空；带空白的正常 SKU 仍允许落库。
+
+        不提交：写入会留给同一 worker 后续用例的应用启动迁移（uq_products_sku
+        会把它判成未归一化行并阻断启动），fixture 关闭时随事务回滚。
+        """
         from sqlalchemy import text
         self._insert_raw(command_db, " RAW-SKU-001 ")
-        command_db.commit()
         stored = command_db.execute(text(
             "SELECT sku FROM products WHERE sku = ' RAW-SKU-001 '"
         )).scalar_one()
