@@ -135,7 +135,7 @@
       :partner-label="term.partnerLabel"
       :partner-field="term.partnerField"
       :partner-mode="term.partnerMode"
-      :show-date="orderType==='sale'"
+      :show-date="true"
       :show-tax-rate-on-edit="orderType!=='sale'"
       :show-stock="term.showStock"
       :show-custom-price="term.showCustomPrice"
