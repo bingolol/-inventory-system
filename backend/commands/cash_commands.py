@@ -160,7 +160,11 @@ class CreateExpenseHandler(CommandHandler):
             Expense.created_at >= datetime.now() - timedelta(
                 seconds=EXPENSE_DUPLICATE_WINDOW_SECONDS),
         ).order_by(Expense.id.desc()).first()
-        if recent is not None:
+        # 确认出口：用户看过 409 提示后回传提示中的 expense_id，才允许同内容再记一笔。
+        # 只认精确 ID，防止客户端用任意值绕过窗口。
+        confirmed = (recent is not None
+                     and expense.confirm_duplicate_expense_id == recent.id)
+        if recent is not None and not confirmed:
             raise BusinessError(
                 code=ErrorCode.EXPENSE_DUPLICATE_SUSPECTED,
                 data={
@@ -168,6 +172,8 @@ class CreateExpenseHandler(CommandHandler):
                     "window_seconds": EXPENSE_DUPLICATE_WINDOW_SECONDS,
                     "category": expense.category,
                     "amount": f"{expense.amount:.2f}",
+                    "confirm_field": "confirm_duplicate_expense_id",
+                    "confirm_value": recent.id,
                 },
             )
 

@@ -46,7 +46,12 @@ def test_same_content_without_request_id_within_window_conflicts(client, db):
     duplicate = client.post('/api/expenses', headers=H,
                             json=_payload(description=description))
     assert duplicate.status_code == 409, duplicate.text
-    assert duplicate.json()["error"]["code"] == "EXPENSE_DUPLICATE_SUSPECTED"
+    error = duplicate.json()["error"]
+    assert error["code"] == "EXPENSE_DUPLICATE_SUSPECTED"
+    first_id = first.json()['entity_id']
+    assert error["data"]["confirm_field"] == "confirm_duplicate_expense_id"
+    assert error["data"]["confirm_value"] == first_id
+    assert "confirm_duplicate_expense_id" in error["message"]
 
     # 换了 request_id 也拦：内容重复不看幂等键
     another = client.post('/api/expenses', headers=H, json=_payload(
@@ -56,3 +61,17 @@ def test_same_content_without_request_id_within_window_conflicts(client, db):
 
     rows = db.query(Expense).filter(Expense.description == description).all()
     assert len(rows) == 1
+
+    # 错误确认值不能绕过窗口
+    wrong = client.post('/api/expenses', headers=H, json=_payload(
+        description=description, request_id=f"req-{uuid.uuid4().hex}",
+        confirm_duplicate_expense_id=first_id + 999))
+    assert wrong.status_code == 409, wrong.text
+
+    # 用户确认后带精确 expense_id 重试，才允许同内容再记一笔
+    confirmed = client.post('/api/expenses', headers=H, json=_payload(
+        description=description, request_id=f"req-{uuid.uuid4().hex}",
+        confirm_duplicate_expense_id=first_id))
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()['entity_id'] != first_id
+    assert db.query(Expense).filter(Expense.description == description).count() == 2

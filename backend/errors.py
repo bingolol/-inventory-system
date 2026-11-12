@@ -688,8 +688,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.EXPENSE_DUPLICATE_SUSPECTED: (
         409, ActionType.USER_CONFIRM,
-        "检测到 {window_seconds} 秒内已有一条内容完全相同的费用（ID={expense_id}，{category} {amount}），疑似重复提交",
-        "STOP_RETRYING. 请向用户确认是否确需再记一笔；如果是重试，请复用原 request_id 或稍后再试。"
+        "检测到 {window_seconds} 秒内已有一条内容完全相同的费用（ID={expense_id}，{category} {amount}），疑似重复提交；"
+        "如确认是另一笔费用，请带 confirm_duplicate_expense_id={expense_id} 重试",
+        "STOP_RETRYING. 请向用户确认是否确需再记一笔；如果是重试，请复用原 request_id；"
+        "确认是另一笔时带 confirm_duplicate_expense_id 重试。"
     ),
     ErrorCode.BANK_TRANSACTION_DUPLICATE: (
         409, ActionType.USER_CONFIRM,

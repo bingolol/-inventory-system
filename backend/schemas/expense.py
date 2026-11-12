@@ -26,6 +26,10 @@ class ExpenseCreate(ExpenseBase):
     request_id: Optional[str] = Field(
         None, max_length=100,
         description="前端生成的幂等键；同账本唯一，重复提交返回首次结果")
+    confirm_duplicate_expense_id: Optional[int] = Field(
+        None,
+        description="409 EXPENSE_DUPLICATE_SUSPECTED 的确认出口：回传提示中的 expense_id，"
+                    "表示用户已确认这是另一笔同内容费用，允许跳过 60 秒窗口")
 
     @field_validator("currency")
     @classmethod

@@ -128,7 +128,7 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import expensesApi from '../api/expenses'
 import financeApi from '../api/finance'
@@ -243,6 +243,27 @@ const searchExpenses = () => { pagination.resetPage(); getExpenses() }
 const reloadAll = () => { getExpenses(); loadMonthExpense() }
 const resetFilter = () => { filterForm.value = { year: '' }; pagination.resetPage(); getExpenses() }
 
+async function createExpenseWithConfirm(data) {
+  try {
+    return await expensesApi.createExpense(data)
+  } catch (e) {
+    const error = e?.response?.data?.error
+    if (error?.code !== 'EXPENSE_DUPLICATE_SUSPECTED') throw e
+    const duplicateId = error.data?.expense_id
+    await ElMessageBox.confirm(
+      `检测到 ${error.data?.window_seconds ?? 60} 秒内已有一笔内容完全相同的费用（ID=${duplicateId}）。`
+        + '确认这是另一笔费用并继续创建吗？',
+      '疑似重复费用',
+      { type: 'warning', confirmButtonText: '确认创建', cancelButtonText: '取消' }
+    )
+    return expensesApi.createExpense({
+      ...data,
+      request_id: newRequestId(),
+      confirm_duplicate_expense_id: duplicateId,
+    })
+  }
+}
+
 const {
   dialogVisible,
   editingId: currentExpenseId,
@@ -254,7 +275,8 @@ const {
   openEdit: editExpense,
   save: saveExpense
 } = useCrudDialog({
-  api: { create: expensesApi.createExpense, update: expensesApi.updateExpense },
+  // 费用重复提交的确认出口：409 时让用户看过提示后带 confirm_duplicate_expense_id 重试
+  api: { create: createExpenseWithConfirm, update: expensesApi.updateExpense },
   createEmptyForm: () => ({
     category:'', functional_category:'管理费用', amount:0, expense_date:'', description:'',
     // payment_method / payment_status 自 T4 起必填。公司账户=贷 2202 应付，个人垫付=贷 2241
@@ -266,6 +288,8 @@ const {
   beforeSubmit: (f) => {
     const isAdvance = f.payment_method === 'private_advance'
     return {
+      // 新建时前端真正生成幂等键：双击/重试复用同一 id，同内容不再只靠 60 秒窗口
+      ...(currentExpenseId.value ? {} : { request_id: newRequestId() }),
       category: f.category,
       functional_category: f.functional_category,
       amount: f.amount,
