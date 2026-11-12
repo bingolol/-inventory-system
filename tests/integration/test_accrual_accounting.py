@@ -374,7 +374,7 @@ def test_pay_expense(client):
 def test_create_purchase_accrual(client):
     """采购发生时，记录采购但不涉及付款"""
     # 先创建供应商和商品
-    client.post("/api/suppliers", json={
+    client.post("/api/suppliers", json={"confirm_duplicate_name": False,
         "name": "供应商A",
         "contact": "张三",
         "phone": "13800138000"
@@ -421,7 +421,7 @@ def test_pay_purchase(client):
     bank_account_id = bank_list.json()["items"][0]["id"]
 
     # 创建供应商
-    supplier_resp = client.post("/api/suppliers", json={
+    supplier_resp = client.post("/api/suppliers", json={"confirm_duplicate_name": False,
         "name": "供应商C",
         "contact": "王五",
         "phone": "13700137000"
@@ -483,13 +483,13 @@ def test_pay_purchase(client):
 def test_create_sale_accrual(client):
     """销售发生时，记录销售但不涉及收款"""
     # 先创建供应商、客户和商品
-    client.post("/api/suppliers", json={
+    client.post("/api/suppliers", json={"confirm_duplicate_name": False,
         "name": "供应商X",
         "contact": "供应商联系人",
         "phone": "13000130000"
     }, headers={"X-Account-ID": "1"})
 
-    client.post("/api/customers", json={
+    client.post("/api/customers", json={"confirm_duplicate_name": False,
         "name": "客户A",
         "contact": "赵六",
         "phone": "13600136000"
@@ -550,14 +550,14 @@ def test_receive_sale(client):
     bank_account_id = bank_list.json()["items"][0]["id"]
 
     # 创建供应商
-    client.post("/api/suppliers", json={
+    client.post("/api/suppliers", json={"confirm_duplicate_name": False,
         "name": "供应商Y",
         "contact": "供应商联系人2",
         "phone": "13100131000"
     }, headers={"X-Account-ID": "1"})
 
     # 创建客户
-    client.post("/api/customers", json={
+    client.post("/api/customers", json={"confirm_duplicate_name": False,
         "name": "客户B",
         "contact": "钱七",
         "phone": "13500135000"
@@ -628,8 +628,8 @@ def test_receive_sale_without_bank_uses_default_and_reverses_bank(client):
     _setup_opening_balance(client, 50000)
     bank_id = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"}).json()["items"][0]["id"]
 
-    client.post("/api/suppliers", json={"name": "默认银行供应商"}, headers={"X-Account-ID": "1"})
-    client.post("/api/customers", json={"name": "默认银行客户"}, headers={"X-Account-ID": "1"})
+    client.post("/api/suppliers", json={"confirm_duplicate_name": False, "name": "默认银行供应商"}, headers={"X-Account-ID": "1"})
+    client.post("/api/customers", json={"confirm_duplicate_name": False, "name": "默认银行客户"}, headers={"X-Account-ID": "1"})
     product = client.post("/api/products", json={
         "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
         "name": "默认银行商品", "sku": "ACC-DEFAULT-BANK", "purchase_price": 80, "sale_price": 100,
@@ -1066,7 +1066,7 @@ def test_full_business_flow(client):
     bank_account_id = bank_resp.json()["id"]
 
     # ── 3. 创建供应商和客户 ──
-    supplier_resp = client.post("/api/suppliers", json={
+    supplier_resp = client.post("/api/suppliers", json={"confirm_duplicate_name": False,
         "name": "供应商A",
         "contact": "张三",
         "phone": "13800138000"
@@ -1075,7 +1075,7 @@ def test_full_business_flow(client):
     _supd = supplier_resp.json()
     supplier_id = _supd.get("data", _supd)["id"]
 
-    customer_resp = client.post("/api/customers", json={
+    customer_resp = client.post("/api/customers", json={"confirm_duplicate_name": False,
         "name": "客户A",
         "contact": "李四",
         "phone": "13900139000"

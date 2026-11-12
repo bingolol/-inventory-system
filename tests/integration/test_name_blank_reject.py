@@ -37,14 +37,14 @@ class TestSupplierNameBlank:
     def test_create_rejects_blank(self, client):
         before = _count(models.Supplier)
         for blank in _BLANKS:
-            resp = client.post("/api/suppliers", json={"name": blank}, headers=HEADERS)
+            resp = client.post("/api/suppliers", json={"confirm_duplicate_name": False, "name": blank}, headers=HEADERS)
             error = _error_of(resp)
             assert error["code"] == "VALIDATION_ERROR", error
             assert error["data"]["details"] == "名称不能为空", error
         assert _count(models.Supplier) == before
 
     def test_create_accepts_padded_and_stores_verbatim(self, client):
-        resp = client.post("/api/suppliers", json={"name": "  空格供应商  "}, headers=HEADERS)
+        resp = client.post("/api/suppliers", json={"confirm_duplicate_name": False, "name": "  空格供应商  "}, headers=HEADERS)
         assert resp.status_code in (200, 201), resp.text
         supplier_id = get_entity_id(resp.json())
         db = SessionLocal()
@@ -72,7 +72,7 @@ class TestCustomerNameBlank:
     def test_create_rejects_blank(self, client):
         before = _count(models.Customer)
         for blank in _BLANKS:
-            resp = client.post("/api/customers", json={"name": blank}, headers=HEADERS)
+            resp = client.post("/api/customers", json={"confirm_duplicate_name": False, "name": blank}, headers=HEADERS)
             error = _error_of(resp)
             assert error["code"] == "VALIDATION_ERROR", error
             assert error["data"]["details"] == "名称不能为空", error

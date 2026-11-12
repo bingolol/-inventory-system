@@ -90,9 +90,9 @@ class TestGolden008:
             "min_stock": 0, "track_inventory": True,
         }, headers=H)
         assert r.status_code == 200; s["pid"] = _get_id(r, "product")
-        r = c.post("/api/suppliers", json={"name": "税金供应商"}, headers=H)
+        r = c.post("/api/suppliers", json={"confirm_duplicate_name": False, "name": "税金供应商"}, headers=H)
         assert r.status_code == 200; s["sup_id"] = _get_id(r, "supplier")
-        r = c.post("/api/customers", json={"name": "税金客户"}, headers=H)
+        r = c.post("/api/customers", json={"confirm_duplicate_name": False, "name": "税金客户"}, headers=H)
         assert r.status_code == 200; s["cus_id"] = _get_id(r, "customer")
 
         # Step 1+2: 进项发票驱动采购10件并认证（发票驱动路径，替代已停用的 POST /api/purchases）

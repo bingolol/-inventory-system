@@ -181,7 +181,7 @@ class TestUserHeaderWritesUser:
     def test_create_customer_with_user_header(self, client):
         """POST /api/customers 传 X-Operator: user → 日志 operator=user"""
         headers_user = {**HEADERS_BASE, "X-Operator": "user"}
-        resp = client.post("/api/customers", json={
+        resp = client.post("/api/customers", json={"confirm_duplicate_name": False,
             "name": f"默认客户-{UNIQUE}",
             "contact": "测试",
             "phone": "13800000099",
@@ -222,7 +222,7 @@ class TestAIOperatorHeader:
     def test_create_supplier_with_ai_header(self, client):
         """POST /api/suppliers 传 X-Operator: ai → 日志 operator=ai"""
         headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
-        resp = client.post("/api/suppliers", json={
+        resp = client.post("/api/suppliers", json={"confirm_duplicate_name": False,
             "name": f"AI创建供应商-{UNIQUE}",
             "contact": "AI",
             "phone": "13800000098",
@@ -318,7 +318,7 @@ class TestE2EWithOperatorPropagation:
         assert resp_prod.status_code in (200, 201)
         product_id = _get_entity_id(resp_prod.json())
 
-        resp_cust = client.post("/api/customers", json={
+        resp_cust = client.post("/api/customers", json={"confirm_duplicate_name": False,
             "name": f"销售测试客户-{UNIQUE}",
             "contact": "测试",
             "phone": "13800000097",
@@ -451,7 +451,7 @@ class TestE2EAISaleLifecycle:
         product_id = _get_entity_id(r.json())
 
         # 2. 准备客户
-        r = client.post("/api/customers", json={
+        r = client.post("/api/customers", json={"confirm_duplicate_name": False,
             "name": f"AI创建销售单测试客户-{UNIQUE}",
             "contact": "测试", "phone": "13800000060",
         }, headers=HEADERS_BASE)
@@ -532,7 +532,7 @@ class TestE2EAISaleLifecycle:
         }, headers=HEADERS_BASE)
         product_id = _get_entity_id(r.json())
 
-        r = client.post("/api/customers", json={
+        r = client.post("/api/customers", json={"confirm_duplicate_name": False,
             "name": f"AI取消测试客户-{UNIQUE}",
             "contact": "测试", "phone": "13800000061",
         }, headers=HEADERS_BASE)
@@ -579,7 +579,7 @@ class TestE2EAISaleLifecycle:
         }, headers=HEADERS_BASE)
         product_id = _get_entity_id(r.json())
 
-        r = client.post("/api/customers", json={
+        r = client.post("/api/customers", json={"confirm_duplicate_name": False,
             "name": f"User取消测试客户-{UNIQUE}",
             "contact": "测试", "phone": "13800000062",
         }, headers=HEADERS_BASE)

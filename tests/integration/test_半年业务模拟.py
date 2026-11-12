@@ -38,14 +38,14 @@ def created_data(client):
     data = {}
 
     # 创建客户
-    resp = client.post("/api/customers", json={
+    resp = client.post("/api/customers", json={"confirm_duplicate_name": False,
         "name": f"模拟客户-{UNIQUE}", "contact": "财务部", "phone": f"13800000001{UNIQUE}"
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), f"创建客户失败: {resp.text}"
     data["customer_id"] = get_entity_id(resp.json())
 
     # 创建供应商
-    resp = client.post("/api/suppliers", json={
+    resp = client.post("/api/suppliers", json={"confirm_duplicate_name": False,
         "name": f"模拟供应商-{UNIQUE}", "contact": "销售部", "phone": f"13800000002{UNIQUE}"
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), f"创建供应商失败: {resp.text}"

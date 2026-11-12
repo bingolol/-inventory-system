@@ -176,7 +176,7 @@ def over_page_fixture(client, account_id):
             client, tag=tag, index=i, direction="out",
             unit=OUT_UNIT, product_id=product_id))
 
-    supplier = client.post("/api/suppliers", json={
+    supplier = client.post("/api/suppliers", json={"confirm_duplicate_name": False,
         "name": f"180分页合计供应商{tag}",
     })
     assert supplier.status_code in (200, 201), supplier.text

@@ -19,8 +19,9 @@ def _engine(tmp_path):
     return engine
 
 
-def test_order_regex_accepts_three_digit_sequence():
-    """sequencer 用 {seq:02d}，超过 99 后是三位，正则不能漏掉。"""
+def test_order_regex_accepts_any_sequence_width():
+    """两位是现行格式，三位是 99 之后的自然扩展，单位数是更早版本的历史遗留。"""
+    assert _ORDER_RE.match("CG2026—02-17-20:01-1")
     assert _ORDER_RE.match("CG2026—02-17-20:01-01")
     assert _ORDER_RE.match("CG2026—02-17-20:01-100")
     assert _ORDER_RE.match("XS2026—02-17-20:01-1000")

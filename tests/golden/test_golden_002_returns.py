@@ -70,9 +70,9 @@ class TestGolden002:
             "purchase_price":100,"sale_price":200,"min_stock":0,"track_inventory":True,
         }, headers=H); assert r.status_code == 200
         s["p"] = r.json().get("entity",r.json()).get("entity_id")
-        r = c.post("/api/suppliers", json={"name":"S"}, headers=H)
+        r = c.post("/api/suppliers", json={"confirm_duplicate_name": False, "name":"S"}, headers=H)
         s["s"] = r.json().get("entity",r.json()).get("entity_id")
-        r = c.post("/api/customers", json={"name":"C"}, headers=H)
+        r = c.post("/api/customers", json={"confirm_duplicate_name": False, "name":"C"}, headers=H)
         s["c"] = r.json().get("entity",r.json()).get("entity_id")
 
         # 1. 进项发票驱动采购入库（发票驱动路径，替代已停用的 POST /api/purchases）

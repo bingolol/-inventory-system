@@ -86,9 +86,9 @@ class TestGolden001v2:
             "min_stock": 0, "track_inventory": True,
         }, headers=H)
         assert r.status_code == 200; s["pid"] = _get_id(r, "product")
-        r = c.post("/api/suppliers", json={"name": "准则供应商"}, headers=H)
+        r = c.post("/api/suppliers", json={"confirm_duplicate_name": False, "name": "准则供应商"}, headers=H)
         s["sup_id"] = _get_id(r, "supplier")
-        r = c.post("/api/customers", json={"name": "准则客户"}, headers=H)
+        r = c.post("/api/customers", json={"confirm_duplicate_name": False, "name": "准则客户"}, headers=H)
         s["cus_id"] = _get_id(r, "customer")
 
         # 1. 进项发票驱动采购入库（发票驱动路径，替代已停用的 POST /api/purchases）

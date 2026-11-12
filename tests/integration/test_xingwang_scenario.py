@@ -162,10 +162,10 @@ class TestXingWangQ1:
             assert self._qty(c, pid) == 0, f"{k} 应有库存 0"
 
         # 1c. 创建合作伙伴
-        r = c.post("/api/suppliers", json={"name": "深圳华强电子", "contact_person": "张经理"}, headers=HEADERS)
+        r = c.post("/api/suppliers", json={"confirm_duplicate_name": False, "name": "深圳华强电子", "contact_person": "张经理"}, headers=HEADERS)
         assert r.status_code == 200
         s["supplier_id"] = r.json()["entity_id"]
-        r = c.post("/api/customers", json={"name": "北京中关村科技", "contact_person": "李总"}, headers=HEADERS)
+        r = c.post("/api/customers", json={"confirm_duplicate_name": False, "name": "北京中关村科技", "contact_person": "李总"}, headers=HEADERS)
         assert r.status_code == 200
         s["customer_id"] = r.json()["entity_id"]
 

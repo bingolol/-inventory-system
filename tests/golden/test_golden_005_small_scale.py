@@ -94,11 +94,11 @@ class TestSmallScaleTrade:
         assert r.status_code == 200
         s["product_id"] = _get_id(r, "product")
 
-        r = c.post("/api/suppliers", json={"name": "供应商A"}, headers=HEADERS)
+        r = c.post("/api/suppliers", json={"confirm_duplicate_name": False, "name": "供应商A"}, headers=HEADERS)
         assert r.status_code == 200
         s["supplier_id"] = _get_id(r, "supplier")
 
-        r = c.post("/api/customers", json={"name": "客户A"}, headers=HEADERS)
+        r = c.post("/api/customers", json={"confirm_duplicate_name": False, "name": "客户A"}, headers=HEADERS)
         assert r.status_code == 200
         s["customer_id"] = _get_id(r, "customer")
 

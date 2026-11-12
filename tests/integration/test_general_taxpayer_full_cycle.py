@@ -219,11 +219,11 @@ class TestGeneralTaxpayerFullCycle:
         assert r.status_code == 200, r.text
         s["pid"] = r.json()["entity_id"]
 
-        r = c.post("/api/suppliers", json={"name": f"供应商A-{UNIQUE}"}, headers=HEADERS)
+        r = c.post("/api/suppliers", json={"confirm_duplicate_name": False, "name": f"供应商A-{UNIQUE}"}, headers=HEADERS)
         assert r.status_code == 200, r.text
         s["supplier_id"] = r.json()["entity_id"]
 
-        r = c.post("/api/customers", json={"name": f"客户B-{UNIQUE}"}, headers=HEADERS)
+        r = c.post("/api/customers", json={"confirm_duplicate_name": False, "name": f"客户B-{UNIQUE}"}, headers=HEADERS)
         assert r.status_code == 200, r.text
         s["customer_id"] = r.json()["entity_id"]
 

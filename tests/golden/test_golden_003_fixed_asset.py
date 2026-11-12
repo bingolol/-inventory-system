@@ -60,7 +60,7 @@ class TestGolden003:
             "accumulated_amortization":0,"accounts_payable":0,"tax_payable":0,
             "long_term_borrowings":0,"paid_in_capital":100000,"retained_earnings":0,
         }, headers=H)
-        c.post("/api/suppliers", json={"name":"S"}, headers=H)
+        c.post("/api/suppliers", json={"confirm_duplicate_name": False, "name":"S"}, headers=H)
 
         # 1. 创建固定资产 §29
         r = c.post("/api/fixed-assets", json={

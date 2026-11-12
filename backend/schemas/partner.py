@@ -15,8 +15,9 @@ class SupplierBase(BaseModel):
 
 
 class SupplierCreate(SupplierBase):
-    # 名称不唯一；重名时先返回疑似重复，用户确认后带此标记重试
-    confirm_duplicate_name: bool = False
+    # 名称不唯一；重名时先返回疑似重复，用户确认后带此标记重试。
+    # 必填、无默认：请求必须显式表态，缺字段由 422 挡回，不替调用方猜“未确认”。
+    confirm_duplicate_name: bool = Field(..., description="是否已确认重名创建")
 
     @field_validator("name")
     @classmethod
@@ -55,8 +56,9 @@ class CustomerBase(BaseModel):
 
 
 class CustomerCreate(CustomerBase):
-    # 名称不唯一；重名时先返回疑似重复，用户确认后带此标记重试
-    confirm_duplicate_name: bool = False
+    # 名称不唯一；重名时先返回疑似重复，用户确认后带此标记重试。
+    # 必填、无默认：请求必须显式表态，缺字段由 422 挡回，不替调用方猜“未确认”。
+    confirm_duplicate_name: bool = Field(..., description="是否已确认重名创建")
 
     @field_validator("name")
     @classmethod
