@@ -1,4 +1,5 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
+import axios from 'axios'
 
 // Action 处理器：根据后端返回的 action 指令决定前端行为
 const ACTION_HANDLERS = {
@@ -75,6 +76,20 @@ const ACTION_HANDLERS = {
  * 解析后端错误响应，提取结构化信息
  */
 export function parseError(error) {
+  // 主动取消不是失败：静默返回，不能冒充网络错误去诱导用户重试
+  if (axios.isCancel(error) || error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError') {
+    return {
+      code: 'CANCELLED',
+      message: '请求已取消',
+      action: 'none',
+      action_data: {},
+      data: {},
+      ai_instruction: '',
+      status: 0,
+      cancelled: true,
+    }
+  }
+
   // 新格式：{ error: { code, message, action, action_data, data, ai_instruction } }
   if (error.response?.data?.error) {
     const { code, message, action, action_data, data, ai_instruction } = error.response.data.error
@@ -100,9 +115,28 @@ export function parseError(error) {
     return { code: 'UNKNOWN', message, action: 'none', action_data: {}, data: {}, ai_instruction: '', status: error.response.status }
   }
 
-  // 网络错误
+  // 超时：与网络断开区分，文案不诱导用户对已执行的操作重复提交
+  if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT' || /timeout/i.test(error?.message || '')) {
+    return {
+      code: 'TIMEOUT',
+      message: '请求超时，请稍后重试',
+      action: 'none',
+      action_data: {},
+      data: {},
+      ai_instruction: '请求超时，结果未知；不要自动重复提交，先核对业务状态。',
+      status: 0,
+    }
+  }
+
+  // 真正的网络错误：请求已发出但没有拿到响应
+  if (!error.response && error.config) {
+    // 不声称可自动重试：全仓没有 onRetry 调用方，且重复提交有重复计提风险
+    return { code: 'NETWORK_ERROR', message: '网络连接失败，请检查网络', action: 'none', action_data: {}, data: {}, ai_instruction: 'STOP_RETRYING. 网络连接失败，请检查网络后重试。', status: 0 }
+  }
+
+  // 无 config 的本地错误（组件内普通 JS 错误、请求拦截器本地拒绝）不是网络故障
   if (!error.response) {
-    return { code: 'NETWORK_ERROR', message: '网络连接失败，请检查网络', action: 'retry', action_data: {}, data: {}, ai_instruction: 'STOP_RETRYING. 网络连接失败，请检查网络后重试。', status: 0 }
+    return { code: 'UNKNOWN_ERROR', message: error.message || '未知错误', action: 'none', action_data: {}, data: {}, ai_instruction: '', status: 0 }
   }
 
   // 其他
@@ -131,6 +165,12 @@ export function handleError(error, options = {}) {
   } = options
 
   const errorInfo = parseError(error)
+
+  // 取消不提示：被取消的请求不是失败
+  if (errorInfo.code === 'CANCELLED') {
+    console.debug('[API Cancelled]', errorInfo)
+    return errorInfo
+  }
 
   // 用 defaultMsg 兜底空消息
   if (!errorInfo.message || errorInfo.message === '未知错误') {

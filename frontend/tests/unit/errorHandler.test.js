@@ -1,5 +1,16 @@
-import { describe, it, expect } from 'vitest'
-import { parseError } from '../../src/utils/errorHandler'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+vi.mock('element-plus', () => ({
+  ElMessage: { error: vi.fn(), warning: vi.fn() },
+  ElMessageBox: { confirm: vi.fn() },
+}))
+
+import { ElMessage } from 'element-plus'
+import { parseError, handleError } from '../../src/utils/errorHandler'
+
+beforeEach(() => {
+  vi.clearAllMocks()
+})
 
 describe('parseError', () => {
   it('parses new error format', () => {
@@ -55,10 +66,10 @@ describe('parseError', () => {
   })
 
   it('handles network error', () => {
-    const error = { response: undefined, message: 'Network Error' }
+    const error = { config: { url: '/api/products' }, response: undefined, message: 'Network Error' }
     const result = parseError(error)
     expect(result.code).toBe('NETWORK_ERROR')
-    expect(result.action).toBe('retry')
+    expect(result.action).toBe('none')
     expect(result.status).toBe(0)
   })
 
@@ -66,5 +77,36 @@ describe('parseError', () => {
     const error = { response: { status: 500, data: {} } }
     const result = parseError(error)
     expect(result.code).toBe('UNKNOWN')
+  })
+})
+
+describe('parseError 错误分类', () => {
+  it('超时归为 TIMEOUT，文案不是「网络连接失败」', () => {
+    const result = parseError({ code: 'ECONNABORTED', message: 'timeout of 30000ms exceeded', config: { url: '/api/month-close' } })
+    expect(result.code).toBe('TIMEOUT')
+    expect(result.message).toContain('请求超时')
+    expect(result.message).not.toContain('网络连接失败')
+    expect(result.action).toBe('none')
+  })
+
+  it('取消返回取消标记，不归为网络错误', () => {
+    const error = { code: 'ERR_CANCELED', name: 'CanceledError', message: 'canceled', config: { url: '/api/products' } }
+    const result = parseError(error)
+    expect(result.code).toBe('CANCELLED')
+    expect(result.cancelled).toBe(true)
+    expect(result.code).not.toBe('NETWORK_ERROR')
+  })
+
+  it('无 config 的本地错误不冒充网络错误', () => {
+    const result = parseError(new TypeError("Cannot read properties of undefined (reading 'id')"))
+    expect(result.code).toBe('UNKNOWN_ERROR')
+    expect(result.code).not.toBe('NETWORK_ERROR')
+  })
+
+  it('取消不弹 toast：handleError 静默返回', () => {
+    const error = { code: 'ERR_CANCELED', name: 'CanceledError', message: 'canceled', config: { url: '/api/products' } }
+    const result = handleError(error)
+    expect(result.code).toBe('CANCELLED')
+    expect(ElMessage.error).not.toHaveBeenCalled()
   })
 })
