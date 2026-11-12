@@ -148,7 +148,7 @@ def init_db():
         auto_migrate, idempotency_alias, idempotency_keys, immutable_triggers,
         invoice_line_tax, invoice_red_backfill, invoice_red_lines,
         knowledge_rules_v2, payment_idempotency, pending_confirms,
-        repayment_unallocated,
+        repayment_unallocated, user_accounts,
     )
 
     set_maintenance_mode(True)
@@ -157,6 +157,7 @@ def init_db():
         Base.metadata.create_all(bind=_engine)
         invoice_red_lines.run(_engine, Base)
         auto_migrate.run(_engine, Base)
+        user_accounts.run(_engine, Base)
         repayment_unallocated.run(_engine, Base)
         invoice_red_backfill.run(_engine, Base)
         idempotency_keys.run(_engine, Base)

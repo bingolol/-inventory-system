@@ -1,9 +1,9 @@
 import hashlib
 import secrets
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from database import get_db
-from models import Account, User
+from models import Account, User, UserAccount
 from services.finance_reads import ensure_ledger_id as get_or_create_ledger_id
 from schemas.user import BootstrapInitRequest
 from services.taxpayer_history import (INITIAL_IDENTITY_BASELINE_DATE,
@@ -20,9 +20,12 @@ def bootstrap_init(body: BootstrapInitRequest, db: Session = Depends(get_db)):
     admin 初始口令随机生成，仅在本次响应里返回一次，服务端只存哈希——
     不再存在任何写死的口令。
     """
-    existing = db.query(Account).first()
-    if existing:
-        return {"status": "already", "account_id": existing.id}
+    # 只允许在“既无用户也无账本”的空库调用。B2 之后若只判断账本，
+    # 已有用户的库仍能从这里再建一个 admin，等于绕过注册的后门。
+    has_user = db.query(User.id).first() is not None
+    has_account = db.query(Account.id).first() is not None
+    if has_user or has_account:
+        raise HTTPException(status_code=403, detail="系统已初始化，bootstrap/init 仅限空库调用")
 
     validate_initial_tax_fields(body.taxpayer_type, body.urban_tax_rate_tier)
     account = Account(name="公司账本", type="company", code="company",
@@ -40,14 +43,20 @@ def bootstrap_init(body: BootstrapInitRequest, db: Session = Depends(get_db)):
     salt = secrets.token_hex(16)
     initial_password = secrets.token_urlsafe(12)
     password_hash = hashlib.pbkdf2_hmac('sha256', initial_password.encode(), salt.encode(), 100000).hex()
-    db.add(User(
+    admin = User(
         username="admin",
         password_hash=password_hash,
         password_salt=salt,
         account_id=account.id,
         role="admin",
         is_active=True,
-    ))
+        failed_login_count=0,
+        must_change_password=False,
+    )
+    db.add(admin)
+    db.flush()
+    db.add(UserAccount(user_id=admin.id, account_id=account.id,
+                       granted_by="system:bootstrap"))
 
     db.commit()
     return {"status": "ok", "account_id": account.id,

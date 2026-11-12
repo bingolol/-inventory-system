@@ -1,0 +1,124 @@
+"""全局认证边界：未登录 401、伪令牌 401、跨账本 403、非管理员写账本 403。
+
+开关：AUTH_GUARD_ENABLED，默认关闭（1/true/yes/on 才启用）。
+4A（AI 服务账号 + 环境变量口令 + 登录换令牌）验证通过前，强制校验不得默认打开。
+只覆盖 HTTP 入口；MCP 是 `mcp_server/server.py` 的进程内调用，不经过这里。
+
+位置：注册在 AIGatewayMiddleware 之后、InstanceBindingMiddleware 之前，
+执行顺序为 InstanceBinding → AuthGuard → AIGateway。
+"""
+
+import logging
+import os
+
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+
+import database
+import models
+from dependencies import get_user_from_token
+from errors import BusinessError, ErrorCode, ERROR_STATUS_MAP
+
+logger = logging.getLogger("inventory")
+
+# /api 内公开前缀（2A）：认证自身、健康检查、枚举、首次初始化
+PUBLIC_PREFIXES = ("/api/auth", "/api/health", "/api/enums", "/api/bootstrap")
+WRITE_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+
+
+def auth_guard_enabled() -> bool:
+    return os.environ.get("AUTH_GUARD_ENABLED", "").strip().lower() in _TRUE_VALUES
+
+
+def _matches_prefix(path: str, prefix: str) -> bool:
+    """按路径段匹配，避免 /api/auth 误伤 /api/authorization 之类同前缀路径。"""
+    return path == prefix or path.startswith(prefix + "/")
+
+
+class AuthGuardMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not auth_guard_enabled():
+            await self.app(scope, receive, send)
+            return
+
+        path = scope["path"]
+        # 非 /api 路径（前端静态、/uploads、/docs、/openapi.json）不归本中间件管。
+        # /uploads/* 是已接受的边界：文件名随机不等于访问控制。
+        if not path.startswith("/api/") or any(
+                _matches_prefix(path, prefix) for prefix in PUBLIC_PREFIXES):
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        authorization = headers.get("authorization", "")
+        if not authorization.startswith("Bearer ") or not authorization[7:].strip():
+            await self._reject(scope, receive, send, ErrorCode.AUTH_REQUIRED)
+            return
+
+        db = database.SessionLocal()
+        try:
+            user = get_user_from_token(authorization[7:], db)
+            if user is None:
+                await self._reject(scope, receive, send, ErrorCode.AUTH_TOKEN_INVALID)
+                return
+
+            # 管理员可访问全部账本、可调账本写接口
+            if user.role != "admin":
+                # 成员接口先按“管理员专属”判定，再谈成员关系：
+                # 已加入该账本的普通用户也不会先落到写分支拿到别的码。
+                if path.startswith("/api/accounts/") and "/members" in path:
+                    await self._reject(scope, receive, send, ErrorCode.ADMIN_REQUIRED)
+                    return
+
+                path_account_id = self._path_account_id(path)
+                if path_account_id is not None:
+                    if not self._is_member(db, user.id, path_account_id):
+                        await self._reject(scope, receive, send,
+                                           ErrorCode.ACCOUNT_ACCESS_DENIED)
+                        return
+                    if scope["method"] in WRITE_METHODS:
+                        await self._reject(scope, receive, send, ErrorCode.ADMIN_REQUIRED)
+                        return
+                elif path == "/api/accounts" and scope["method"] in WRITE_METHODS:
+                    await self._reject(scope, receive, send, ErrorCode.ADMIN_REQUIRED)
+                    return
+
+                header_account_id = headers.get("x-account-id")
+                if header_account_id:
+                    if not header_account_id.isdigit() or not self._is_member(
+                            db, user.id, int(header_account_id)):
+                        await self._reject(scope, receive, send,
+                                           ErrorCode.ACCOUNT_ACCESS_DENIED)
+                        return
+        finally:
+            db.close()
+
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    def _path_account_id(path: str):
+        parts = path.strip("/").split("/")
+        if len(parts) >= 3 and parts[0] == "api" and parts[1] == "accounts" and parts[2].isdigit():
+            return int(parts[2])
+        return None
+
+    @staticmethod
+    def _is_member(db, user_id: int, account_id: int) -> bool:
+        return db.query(models.UserAccount.id).filter(
+            models.UserAccount.user_id == user_id,
+            models.UserAccount.account_id == account_id,
+        ).first() is not None
+
+    @staticmethod
+    async def _reject(scope, receive, send, code: ErrorCode):
+        logger.warning("AuthGuard 拒绝 %s %s：%s", scope["method"], scope["path"], code.value)
+        error = BusinessError(code=code)
+        response = JSONResponse(
+            status_code=ERROR_STATUS_MAP.get(code, 403),
+            content=error.to_dict(),
+        )
+        await response(scope, receive, send)

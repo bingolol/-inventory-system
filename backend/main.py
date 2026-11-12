@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from fastapi import FastAPI, Request, Depends
+from fastapi import FastAPI, Request, Depends, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -19,6 +19,7 @@ from frontend_static import mount_frontend
 from instance_identity import get_runtime_identity
 from database import get_db, init_db
 from account_dep import get_operator
+from dependencies import get_user_from_token
 from uow import unit_of_work
 import models, schemas, crud
 from image_utils import UPLOAD_DIR, BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, generate_filename, save_image_file, delete_old_image
@@ -56,6 +57,9 @@ def _startup():
     # ── 硬约束：Truth Source Bypass 静态扫描 + 不变量测试 ──
     # 启动时强制跑，ERROR/测试失败 → sys.exit(1) 拒绝启动
     _run_truth_source_hard_constraints()
+    from middleware.auth_guard import auth_guard_enabled
+    logger.info("AuthGuard %s", "已启用" if auth_guard_enabled()
+                else "未启用（AUTH_GUARD_ENABLED 未置 1）")
     # ── 清理过期 confirm token ──
     from middleware.confirm_middleware import confirm_store
     confirm_store.cleanup_expired()
@@ -116,9 +120,11 @@ from ai_gateway import AIGatewayMiddleware
 app.add_middleware(ConfirmMiddleware)              # 最内层
 app.add_middleware(ReadonlyMiddleware)             # 只读拦截：阻止 DELETE 历史数据
 app.add_middleware(WritePermissionMiddleware)      # 中间层
-app.add_middleware(AIGatewayMiddleware)            # 最外层
+app.add_middleware(AIGatewayMiddleware)            # 外一层
+from middleware.auth_guard import AuthGuardMiddleware
+app.add_middleware(AuthGuardMiddleware)            # 认证边界：AIGateway 之外、InstanceBinding 之内
 from middleware.instance_binding import InstanceBindingMiddleware
-app.add_middleware(InstanceBindingMiddleware, identity=app.state.instance_identity)
+app.add_middleware(InstanceBindingMiddleware, identity=app.state.instance_identity)  # 最外层
 
 # ── 422 校验错误处理器：枚举值写错时返回字段名+非法值+合法值列表 ──
 # 字段名 → ALL_ENUMS key 的映射；只放跨接口含义唯一的字段，同名字段一律走 FIELD_ENUM_MAP_BY_PATH
@@ -321,7 +327,8 @@ def _validation_detail(err: dict, path: str) -> str:
 async def business_error_handler(request: Request, exc: BusinessError):
     """业务逻辑错误 → 4xx + 结构化响应"""
     status_code = ERROR_STATUS_MAP.get(exc.code, 422)
-    return JSONResponse(status_code=status_code, content=exc.to_dict())
+    return JSONResponse(status_code=status_code, content=exc.to_dict(),
+                        headers=exc.headers or None)
 
 
 @app.exception_handler(AccountingError)
@@ -671,12 +678,36 @@ async def delete_image(image_url: str = ""):
 
 
 @app.get("/api/accounts", response_model=list[schemas.AccountOut])
-def list_accounts(db: Session = Depends(get_db)):
-    return crud.list_accounts(db)
+def list_accounts(db: Session = Depends(get_db),
+                  authorization: str = Header("", alias="Authorization")):
+    """账本列表：管理员看全部；普通用户只看 user_accounts 里被授予的账本。
+
+    AuthGuard 关闭时（默认）没有令牌的调用保持旧行为返回全部，避免开关未启用时
+    把既有本地单用户用法一起打断。
+    """
+    user = None
+    if authorization.startswith("Bearer "):
+        user = get_user_from_token(authorization[7:], db)
+    if user is None or user.role == "admin":
+        return crud.list_accounts(db)
+    member_ids = db.query(models.UserAccount.account_id).filter(
+        models.UserAccount.user_id == user.id
+    )
+    return db.query(models.Account).filter(models.Account.id.in_(member_ids)).all()
+
+
+def _require_password_changed(authorization: str = Header("", alias="Authorization"),
+                              db: Session = Depends(get_db)) -> None:
+    """临时密码未改时禁止账本写操作；无令牌时不拦（AuthGuard 关闭的旧用法）。"""
+    if authorization.startswith("Bearer "):
+        user = get_user_from_token(authorization[7:], db)
+        if user is not None and user.must_change_password:
+            raise BusinessError(code=ErrorCode.PASSWORD_CHANGE_REQUIRED)
 
 
 @app.post("/api/accounts", response_model=schemas.AccountOut)
-def create_account(body: schemas.AccountCreate, db: Session = Depends(get_db)):
+def create_account(body: schemas.AccountCreate, db: Session = Depends(get_db),
+                   _password_ok: None = Depends(_require_password_changed)):
     try:
         with unit_of_work(db):
             account = crud.create_account(db, name=body.name, type=body.type, code=body.code,
@@ -692,7 +723,8 @@ def create_account(body: schemas.AccountCreate, db: Session = Depends(get_db)):
 
 
 @app.put("/api/accounts/{account_id}", response_model=schemas.AccountOut)
-def update_account(account_id: int, body: schemas.AccountUpdate, db: Session = Depends(get_db)):
+def update_account(account_id: int, body: schemas.AccountUpdate, db: Session = Depends(get_db),
+                   _password_ok: None = Depends(_require_password_changed)):
     from services.accounts import update_account_profile
     with unit_of_work(db):
         account = update_account_profile(
@@ -767,9 +799,23 @@ def correct_taxpayer_identity(account_id: int, record_id: int,
 
 
 @app.delete("/api/accounts/{account_id}")
-def delete_account(account_id: int, db: Session = Depends(get_db)):
+def delete_account(account_id: int, db: Session = Depends(get_db),
+                   _password_ok: None = Depends(_require_password_changed)):
     try:
         with unit_of_work(db):
+            # 该账本仍被用户设为默认账本时禁止删除：否则 users.account_id 悬空，
+            # 下次启动回填会给该用户补一条指向不存在账本的成员行，之后全部请求 403。
+            in_use = db.query(models.User.id).filter(
+                models.User.account_id == account_id
+            ).first()
+            if in_use is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="该账本仍被用户设为默认账本，请先把这些用户的默认账本改到其他账本",
+                )
+            db.query(models.UserAccount).filter(
+                models.UserAccount.account_id == account_id
+            ).delete(synchronize_session=False)
             if not crud.delete_account(db, account_id):
                 raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
         return {"message": "账本已删除"}
