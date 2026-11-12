@@ -149,7 +149,7 @@ import { Plus } from '@element-plus/icons-vue'
 import invoicesApi from '../api/invoices'
 import { resolveImageUrl, handleError, baseURL } from '../api/index'
 import { formatMoney, formatDate } from '../utils/format'
-import { currentYear, currentQuarter, generateYears } from '../utils/date'
+import { currentYear, currentQuarter, generateYears, today } from '../utils/date'
 import { useEnumsStore } from '../stores/enums'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useList } from '../composables/useList'
@@ -283,11 +283,23 @@ async function openOriginal(invoiceId) {
 
 async function handleCertify(id) {
   try {
-    await invoicesApi.certifyInvoice(id)
+    // GT-D03：认证日期是用户确认的税务事实，必须显式录入，不能由前端留空
+    const { value } = await ElMessageBox.prompt(
+      '请输入认证日期（与增值税发票综合服务平台的用途确认日期一致）',
+      '认证日期',
+      {
+        inputValue: today(),
+        inputPattern: /^\d{4}-\d{2}-\d{2}$/,
+        inputErrorMessage: '请输入 YYYY-MM-DD 格式的日期'
+      }
+    )
+    await invoicesApi.certifyInvoice(id, value)
     ElMessage.success('认证成功')
     loadInvoices()
   } catch (error) {
-    handleError(error, { defaultMsg: '认证发票失败，请检查发票认证状态' })
+    if (error !== 'cancel') {
+      handleError(error, { defaultMsg: '认证发票失败，请检查发票认证状态' })
+    }
   }
 }
 

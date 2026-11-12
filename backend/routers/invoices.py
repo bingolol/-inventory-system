@@ -332,7 +332,11 @@ async def quick_create_invoice(
                     accumulated_depreciation=fa.accumulated_depreciation,
                     asset_status=fa.asset_status,
                     # 认证事实随录入携带（GT-D06）；未提供按不适用处理
-                    certification_status=invoice.certification_status or CertificationStatus.N_A,
+                    certification_status=(
+                        invoice.certification_status
+                        or (CertificationStatus.PENDING
+                            if invoice.direction == "in" and invoice.invoice_type == "special"
+                            else CertificationStatus.N_A)),
                     certification_date=invoice.certification_date)
                 result = dispatch(cmd, db)
                 db_invoice = result[EntityType.INVOICE.value]
@@ -371,7 +375,11 @@ async def quick_create_invoice(
                     change_date=invoice.change_date,
                     review_status=invoice.review_status,
                     review_reason=invoice.review_reason,
-                    certification_status=invoice.certification_status or CertificationStatus.N_A,
+                    certification_status=(
+                        invoice.certification_status
+                        or (CertificationStatus.PENDING
+                            if invoice.direction == "in" and invoice.invoice_type == "special"
+                            else CertificationStatus.N_A)),
                     certification_date=invoice.certification_date)
                 db_invoice = dispatch(cmd, db)
                 db_asset = None
@@ -455,7 +463,13 @@ async def upload_pdf(
                 issue_date=issue_date,
                 pdf_path=file_path,
                 notes=notes,
-            certification_status=CertificationStatus.N_A, items=[], payment_method='company')
+            # GT-D03：进项专票上传后是「待认证」，不是「无需认证」；
+            # 普通票与销项票才是不适用认证。
+            certification_status=(
+                CertificationStatus.PENDING
+                if direction == "in" and invoice_type == "special"
+                else CertificationStatus.N_A),
+            items=[], payment_method='company')
             db_invoice = dispatch(cmd, db)
     except IntegrityError:
         raise BusinessError(code=ErrorCode.INVOICE_DUPLICATE_NUMBER, data={"invoice_number": invoice_no})
