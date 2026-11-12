@@ -18,16 +18,27 @@ def _init():
 
 @pytest.fixture
 def command_db():
-    """专用 fixture：需要 SessionLocal、写令牌与默认账本种子，不能复用共享内存 fixture。"""
+    """专用 fixture：需要 SessionLocal、写令牌与默认账本种子，不能复用共享内存 fixture。
+
+    「未提交视图」语义：整条用例共享一个 savepoint 事务，测试里的 commit() 只提交
+    savepoint，夹具末尾连同外层事务一起回滚，不向工作区库留下任何行。
+    要验证「落库后另一会话/API 可见」，必须另用真提交夹具（tests/integration 的 client）。
+    """
+    from sqlalchemy.orm import Session
     from database import _request_write_perm
     token = _request_write_perm.set(True)
-    s = SessionLocal()
+    engine = SessionLocal.kw["bind"]
+    conn = engine.connect()
+    trans = conn.begin()
+    s = Session(bind=conn, join_transaction_mode="create_savepoint")
     try:
         from tests.factories import ensure_default_account
         ensure_default_account(s, account_id=1)
         yield s
     finally:
         s.close()
+        trans.rollback()
+        conn.close()
         _request_write_perm.reset(token)
 
 
