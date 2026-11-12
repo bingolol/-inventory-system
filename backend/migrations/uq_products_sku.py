@@ -12,10 +12,9 @@ SQLite 不支持 ALTER COLUMN / DROP CONSTRAINT，改 NOT NULL 与加表级唯�
 """
 from __future__ import annotations
 
-import re
-import unicodedata
-
 from sqlalchemy import inspect, text
+
+from utils import normalize_business_key
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from migrations.unique_constraints_common import (
@@ -31,13 +30,9 @@ NEW_TABLE = "products_uq_new"
 OLD_TABLE = "products_uq_old"
 _SKU_CHECK_NAME = "ck_products_sku_not_blank"
 
-_WHITESPACE = re.compile(r"[\s\u3000]+")
-
-
 def normalize_sku(value) -> str:
-    if value is None:
-        return ""
-    return _WHITESPACE.sub("", unicodedata.normalize("NFKC", str(value))).upper()
+    """统一复用 utils.normalize_business_key，避免迁移与应用层归一化漂移。"""
+    return normalize_business_key(value)
 
 
 def _rows(engine) -> list[dict]:

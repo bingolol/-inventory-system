@@ -13,10 +13,9 @@
 """
 from __future__ import annotations
 
-import re
-import unicodedata
-
 from sqlalchemy import inspect, text
+
+from utils import normalize_business_key
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from migrations.unique_constraints_common import (
@@ -31,14 +30,12 @@ TABLE = "invoices"
 NEW_TABLE = "invoices_uq_new"
 OLD_TABLE = "invoices_uq_old"
 
-_WHITESPACE = re.compile(r"[\s\u3000]+")
 _NEW_INDEXES = ("uix_account_invoice_no_only", "uix_account_invoice_code_no")
 
 
 def normalize_invoice_key(value) -> str:
-    if value is None:
-        return ""
-    return _WHITESPACE.sub("", unicodedata.normalize("NFKC", str(value))).upper()
+    """统一复用 utils.normalize_business_key，避免迁移与应用层归一化漂移。"""
+    return normalize_business_key(value)
 
 
 def _rows(engine, has_code: bool = True) -> list[dict]:

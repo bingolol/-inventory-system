@@ -11,10 +11,9 @@
 """
 from __future__ import annotations
 
-import re
-import unicodedata
-
 from sqlalchemy import inspect, text
+
+from utils import normalize_business_key
 
 from migrations.unique_constraints_common import (
     ConstraintConflict,
@@ -26,7 +25,6 @@ KEY = "uq_partner_tax_id"
 TITLE = "客户/供应商税号同账本唯一"
 TABLE = "suppliers,customers"
 
-_WHITESPACE = re.compile(r"[\s\u3000]+")
 _TABLES = (
     ("suppliers", "uix_account_supplier_tax_id", "供应商"),
     ("customers", "uix_account_customer_tax_id", "客户"),
@@ -34,9 +32,8 @@ _TABLES = (
 
 
 def normalize_tax_id(value) -> str:
-    if value is None:
-        return ""
-    return _WHITESPACE.sub("", unicodedata.normalize("NFKC", str(value))).upper()
+    """统一复用 utils.normalize_business_key，避免迁移与应用层归一化漂移。"""
+    return normalize_business_key(value)
 
 
 def _index_names(engine, table: str) -> set[str]:
@@ -122,9 +119,10 @@ def _plan(engine) -> list[str]:
             continue
         columns = {column["name"] for column in inspector.get_columns(table)}
         if "tax_id" not in columns:
-            statements.append(
-                f"ALTER TABLE {table} ADD COLUMN tax_id VARCHAR(50) DEFAULT ''"
-            )
+            # 不写列级 DEFAULT ''：新库由 ORM 的 Python 默认填空串，升级库若带
+            # DEFAULT '' 会让裸 SQL 插入的语义与新库不一致；存量行留 NULL，
+            # 由部分唯一索引的 tax_id <> '' 条件自然排除。
+            statements.append(f"ALTER TABLE {table} ADD COLUMN tax_id VARCHAR(50)")
         statements.append(
             f"CREATE UNIQUE INDEX IF NOT EXISTS {index_name} "
             f"ON {table} (account_id, tax_id) "
