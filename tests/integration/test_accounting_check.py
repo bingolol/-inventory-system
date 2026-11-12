@@ -153,6 +153,8 @@ class TestCheckIncomeTaxHistoricalProfile:
             type="company", taxpayer_type_l3="general",
             surcharge_halved_l3=surcharge_halved,
         urban_tax_rate_tier_l3='city',
+            # GT-D10：小规模同样要过人数/资产两道门，给合法小微事实
+            employee_count_l3=10, total_assets_l3=1000000,
         ))
         db.flush()
         db.add(TaxpayerTypeHistory(
@@ -167,19 +169,19 @@ class TestCheckIncomeTaxHistoricalProfile:
         return {**HEADERS, "X-Account-ID": str(account_id)}
 
     def test_income_tax_uses_period_identity(self, client, db):
-        """同一账本：2024 按小规模→小型微利，2026 按一般→法定 25%。"""
+        """同一账本：2024 小规模且在门槛内→小型微利；2026 一般且利润超 300 万→法定 25%。"""
         headers = self._account_with_identity_change(db, 101, False)
 
         before = client.get(
             "/api/accounting/income-tax?profit=500000&ref_date=2024-06-30", headers=headers)
         after = client.get(
-            "/api/accounting/income-tax?profit=500000&ref_date=2026-06-30", headers=headers)
+            "/api/accounting/income-tax?profit=4000000&ref_date=2026-06-30", headers=headers)
 
         assert before.status_code == 200
         assert before.json()["result"]["tax_payable"] == 25000.0
         assert "小型微利企业减免" in before.json()["result"]["reduction_item"]
         assert after.status_code == 200
-        assert after.json()["result"]["tax_payable"] == 125000.0
+        assert after.json()["result"]["tax_payable"] == 1000000.0
 
     def test_income_tax_rejects_unresolvable_identity(self, client, db):
         """无身份记录时不得回退当前 L3 字段猜测，按既有错误通道报错。"""

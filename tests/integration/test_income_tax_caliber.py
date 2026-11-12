@@ -23,6 +23,8 @@ def _account(db, account_id: int, *, account_type: str, taxpayer_type: str,
         id=account_id, name=f"所得税口径测试 {account_id}", code=f"itc-{account_id}",
         type=account_type, taxpayer_type_l3=taxpayer_type,
         surcharge_halved_l3=surcharge_halved, urban_tax_rate_tier_l3="city",
+        # GT-D10：小规模也要过人数/资产两道门；默认给合法小微事实，避免降为 25%
+        employee_count_l3=10, total_assets_l3=1000000,
     ))
     db.add(TaxpayerTypeHistory(
         account_id=account_id, taxpayer_type_l3=taxpayer_type,
