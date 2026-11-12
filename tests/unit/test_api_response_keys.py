@@ -23,6 +23,8 @@ from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
+from operation_result import EntityType, OperationResult, OperationType
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_ROOT = REPO_ROOT / "backend"
 FRONTEND_SRC = REPO_ROOT / "frontend" / "src"
@@ -38,12 +40,18 @@ API_MODULES = tuple(sorted(
 
 _HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 _UPPER_METHODS = {method.upper() for method in _HTTP_METHODS}
-# 命令派发端点的统一响应信封（backend/operation_result.py::OperationResult.to_dict）。
-# handler 若 `return dispatch(...)` 的裸变量，按这组真实键登记，而不是落进未解析清单。
-OPERATION_RESULT_KEYS = frozenset({
-    "success", "operation", "entity_type", "entity_id",
-    "summary", "changes", "ai_hint", "data",
-})
+# 统一响应信封的键直接从 OperationResult 序列化结果派生，不在测试里维护第二份。
+# 用空实例而不是 dataclasses.fields：to_dict 删键时这里必须同步变短。
+OPERATION_RESULT_KEYS = frozenset(OperationResult(
+    operation=OperationType.CREATE,
+    entity_type=EntityType.EXPENSE,
+    entity_id=0,
+    summary="",
+    ai_hint="",
+    data={},
+    changes={},
+    success=True,
+).to_dict().keys())
 _JS_SUFFIXES = {".js", ".ts", ".vue"}
 _API_DEF_RE = re.compile(
     r"export\s+const\s+(\w+)\s*=\s*(?:\([^)]*\)|\w+)\s*=>\s*api\.(get|post|put|patch|delete)\(\s*"
@@ -277,6 +285,10 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/business-facts'),
     ('POST', '/api/business-todos/decision'),
     ('POST', '/api/cash-flows/transactions/{}/reverse'),
+    # 月结：dispatch 原样透传 TaxAccrualEngine.execute 的扁平 dict（无信封），
+    # 返回的是裸变量，静态解析不到键；键形状由
+    # tests/integration/test_month_close_response_keys.py 按前端实际读取键钉住。
+    ('POST', '/api/finance/month-close'),
     ('POST', '/api/fixed-assets/batch-depreciate'),
     ('POST', '/api/fixed-assets/{}/depreciate'),
     ('POST', '/api/fixed-assets/{}/dispose'),
@@ -437,21 +449,20 @@ def _handler_fields(endpoint):
     returns = [node for node in ast.walk(tree) if isinstance(node, ast.Return)]
     if not returns:
         return set(), {}, True, False
-    # 命令派发端点的 return 是一个裸变量（如 `return result`），字面量解析不到。
-    # 该变量由 dispatch(...) 赋值时，响应必为 OperationResult 统一信封，按真实键登记。
-    dispatched = {
-        target.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and isinstance(node.value, ast.Call)
-        for target in node.targets
-        if isinstance(target, ast.Name)
-        and _call_name(node.value) in {"dispatch", "dispatch_command"}
-    }
+    # 命令派发端点：router 里 `result = dispatch(SomeCommand(...), db); return result`。
+    # dispatch 原样透传 handler 的返回值——有的 handler 给 OperationResult 信封，
+    # 有的给 dict 字面量，不能按信封一刀切；按注册表找到 handler 再解析它自己的 return。
+    dispatched = _dispatched_commands(tree)
     for node in returns:
         value = node.value
         if isinstance(value, ast.Name) and value.id in dispatched:
-            fields |= OPERATION_RESULT_KEYS
+            handler = _command_handlers().get(dispatched[value.id])
+            if handler is None:
+                unresolved = True
+                continue
+            handler_fields, handler_unresolved = _callable_return_fields(handler.handle)
+            fields |= handler_fields
+            unresolved = unresolved or handler_unresolved
             continue
         if isinstance(value, ast.Call):
             name = _call_name(value)
@@ -489,6 +500,101 @@ def _call_name(node: ast.Call) -> str:
     if isinstance(node.func, ast.Attribute):
         return node.func.attr
     return ""
+
+
+def _dispatched_commands(tree) -> dict[str, str]:
+    """router 内 `变量 = dispatch(Command(...), db)` 的变量 → 命令类名。"""
+    mapping: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+            continue
+        if _call_name(node.value) not in {"dispatch", "dispatch_command"}:
+            continue
+        if not node.value.args or not isinstance(node.value.args[0], ast.Call):
+            continue
+        command_name = _call_name(node.value.args[0])
+        for target in node.targets:
+            if isinstance(target, ast.Name) and command_name:
+                mapping[target.id] = command_name
+    return mapping
+
+
+@lru_cache(maxsize=None)
+def _command_handlers() -> dict[str, type]:
+    """命令类名 → handler 类，与启动时 dispatch 注册表同源，不另建映射。"""
+    from commands.base import _registry
+    return {command.__name__: handler for command, handler in _registry.items()}
+
+
+def _callable_return_fields(func, depth: int = 0) -> tuple[set[str], bool]:
+    """解析 handler / 同模块 helper 的 return 形状，返回 (fields, unresolved)。"""
+    if depth > 2:
+        return set(), True
+    # handler 多被 @writes 等 functools.wraps 装饰器包一层，先剥到原始函数
+    func = inspect.unwrap(func)
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(func)))
+    except (OSError, TypeError, SyntaxError):
+        return set(), True
+    models = _pydantic_fields()
+    fields: set[str] = set()
+    unresolved = False
+    # `result = OperationResult(...)` / `result = OperationResult(...).to_dict()` 之后再
+    # 补键并 `return result` 的写法，按信封键登记。
+    envelope_names = {
+        target.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+        and _returns_envelope(node.value)
+    }
+    returns = [node for node in ast.walk(tree) if isinstance(node, ast.Return)]
+    if not returns:
+        return set(), True
+    for node in returns:
+        value = node.value
+        if isinstance(value, ast.Name) and value.id in envelope_names:
+            fields |= OPERATION_RESULT_KEYS
+            continue
+        if isinstance(value, ast.Call):
+            name = _call_name(value)
+            if _returns_envelope(value):
+                fields |= OPERATION_RESULT_KEYS
+                continue
+            if name in models:
+                fields |= models[name]
+                continue
+            helper = getattr(func, "__globals__", {}).get(name)
+            if inspect.isfunction(helper) and helper is not func:
+                helper_fields, helper_unresolved = _callable_return_fields(helper, depth + 1)
+                fields |= helper_fields
+                unresolved = unresolved or helper_unresolved
+                continue
+            unresolved = True
+            continue
+        if isinstance(value, ast.Dict):
+            for key in value.keys:
+                if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                    fields.add(key.value)
+                else:
+                    unresolved = True
+            continue
+        unresolved = True
+    return fields, unresolved
+
+
+def _returns_envelope(value) -> bool:
+    """OperationResult(...) 或 OperationResult(...).to_dict() 都是信封序列化。"""
+    if not isinstance(value, ast.Call):
+        return False
+    name = _call_name(value)
+    if name == "OperationResult":
+        return True
+    if name == "to_dict" and isinstance(value.func, ast.Attribute):
+        inner = value.func.value
+        return isinstance(inner, ast.Call) and _call_name(inner) == "OperationResult"
+    return False
 
 
 @lru_cache(maxsize=None)
