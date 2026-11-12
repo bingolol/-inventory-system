@@ -46,19 +46,25 @@ def _as_date(value) -> date | None:
 
 
 def _deductible(db, account_id: int, invoice_date) -> bool:
-    """按发票业务日期的身份段判断进项能否抵扣；身份未确定时按不可抵扣处理并留警告。"""
+    """按发票业务日期的身份段判断进项能否抵扣；身份无法判定时拒绝入账。
+
+    这里不允许吞异常后按不可抵扣继续：能走到身份解析失败的情况只有「未确定 /
+    基线前 / 缺生效日」，结果是已认证专票的进项被永久丢掉、账面却显示入账成功。
+    缺业务日期同样属于无法判定身份，一并抛 TAXPAYER_IDENTITY_UNCONFIRMED。
+    """
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     if account is None:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={"account_id": account_id})
     business_date = _as_date(invoice_date)
-    try:
-        context = context_for_date(db, account, business_date)
-    except BusinessError as error:
-        logger.warning(
-            "补票认证入账按不可抵扣处理：账本 %s 在 %s 的纳税人身份未确定（%s）",
-            account_id, business_date, error.code.value,
+    if business_date is None:
+        raise BusinessError(
+            code=ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED,
+            data={"account_id": account_id, "ref_date": "",
+                  "reason": "missing_business_date",
+                  "reason_label": "发票缺业务日期，无法判定所属身份段"},
         )
-        return False
+    # 身份未确定/基线前/缺生效日由解析器抛 TAXPAYER_IDENTITY_UNCONFIRMED，原样上抛
+    context = context_for_date(db, account, business_date)
     return context.taxpayer_type == TaxpayerType.GENERAL
 
 

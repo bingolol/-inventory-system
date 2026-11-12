@@ -101,6 +101,35 @@ def _ledger_net(db, code):
     return debit, credit
 
 
+def test_identity_unresolved_fails_instead_of_dropping_input_vat(client, db):
+    """审查整改：身份未确定不得按不可抵扣静默入账，必须 409 拒绝。"""
+    _switch_to_general(db)
+    supplier_id, supplier_name, product_id = _supplier_and_product(client)
+    order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
+                                    product_id=product_id, unit_price="100.00")
+    invoice_id, _, _ = _link_special_invoice(
+        db, client, supplier_name=supplier_name, product_id=product_id,
+        net=Decimal("500.00"), tax=Decimal("65.00"), gross=Decimal("565.00"),
+        order_id=order_id, quantity=5)
+
+    # 清空身份记录：认证时无法解析 2026-02-03 的身份段
+    db.query(TaxpayerTypeHistory).filter(
+        TaxpayerTypeHistory.account_id == get_account_id()).delete()
+    db.commit()
+
+    response = client.post(f"/api/invoices/{invoice_id}/certify",
+                           json={"certification_date": "2026-02-03"}, headers=_headers())
+    assert response.status_code == 409, response.text
+    body = response.json()
+    code = ((body.get("entity") or {}).get("error") or body.get("error")
+            or body.get("detail") or {}).get("code")
+    assert code == "TAXPAYER_IDENTITY_UNCONFIRMED", body
+
+    # 不得留下半张补票凭证或已认证状态
+    assert db.query(AccountMove).filter(
+        AccountMove.source_type == "purchase_invoice_supplement").count() == 0
+
+
 def _stock_value(db, product_id):
     row = db.query(Inventory).filter(Inventory.product_id == product_id).one()
     return Decimal(str(row.total_value_l4))
