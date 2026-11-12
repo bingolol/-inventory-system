@@ -537,8 +537,6 @@ def _callable_return_fields(func, depth: int = 0) -> tuple[set[str], bool]:
     except (OSError, TypeError, SyntaxError):
         return set(), True
     models = _pydantic_fields()
-    fields: set[str] = set()
-    unresolved = False
     # `result = OperationResult(...)` / `result = OperationResult(...).to_dict()` 之后再
     # 补键并 `return result` 的写法，按信封键登记。
     envelope_names = {
@@ -552,36 +550,34 @@ def _callable_return_fields(func, depth: int = 0) -> tuple[set[str], bool]:
     returns = [node for node in ast.walk(tree) if isinstance(node, ast.Return)]
     if not returns:
         return set(), True
-    for node in returns:
-        value = node.value
+
+    def branch(value):
         if isinstance(value, ast.Name) and value.id in envelope_names:
-            fields |= OPERATION_RESULT_KEYS
-            continue
+            return set(OPERATION_RESULT_KEYS), False
         if isinstance(value, ast.Call):
             name = _call_name(value)
             if _returns_envelope(value):
-                fields |= OPERATION_RESULT_KEYS
-                continue
+                return set(OPERATION_RESULT_KEYS), False
             if name in models:
-                fields |= models[name]
-                continue
+                return set(models[name]), False
             helper = getattr(func, "__globals__", {}).get(name)
             if inspect.isfunction(helper) and helper is not func:
-                helper_fields, helper_unresolved = _callable_return_fields(helper, depth + 1)
-                fields |= helper_fields
-                unresolved = unresolved or helper_unresolved
-                continue
-            unresolved = True
-            continue
+                return _callable_return_fields(helper, depth + 1)
+            return set(), True
         if isinstance(value, ast.Dict):
-            for key in value.keys:
-                if isinstance(key, ast.Constant) and isinstance(key.value, str):
-                    fields.add(key.value)
-                else:
-                    unresolved = True
-            continue
-        unresolved = True
-    return fields, unresolved
+            keys = {k.value for k in value.keys
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+            return keys, len(keys) != len(value.keys)
+        return set(), True
+
+    branches = [branch(node.value) for node in returns]
+    resolved = {frozenset(f) for f, u in branches if not u}
+    if len(resolved) > 1:
+        # 同一 handler 的多个 return 分支键集不一致：取并集会把「只在某分支出现的键」
+        # 当成总是存在（假绿）。这里判 unresolved，逼调用方显式登记。
+        return set(), True
+    merged = set().union(*(f for f, _ in branches)) if branches else set()
+    return merged, any(u for _, u in branches)
 
 
 def _returns_envelope(value) -> bool:
