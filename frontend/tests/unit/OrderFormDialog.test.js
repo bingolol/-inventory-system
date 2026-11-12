@@ -187,4 +187,8 @@ describe('OrderFormDialog', () => {
     })
     expect(await wrapper.vm.validate()).toBe(true)
   })
+
+  // GT-D09 的字段级错误渲染由 e2e（tests/e2e/purchases.spec.js）覆盖：
+  // Element Plus 的 AsyncValidator 在 vitest/jsdom 下会停在 is-validating，
+  // 单测只能断言 rules 契约，断言不到真实错误文案。
 })

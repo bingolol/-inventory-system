@@ -207,8 +207,8 @@ const rules = computed(() => {
 async function validate() {
   if (!formRef.value) return true
   try {
-    await formRef.value.validate()
-    return true
+    const result = await formRef.value.validate()
+    return result !== false
   } catch {
     return false
   }

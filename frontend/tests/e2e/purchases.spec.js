@@ -72,6 +72,15 @@ test.describe('采购记录', () => {
       await expect(dialog.locator('.el-date-editor')).toBeVisible();
     });
 
+    // GT-D09：空表单提交必须在字段下方给出字段级错误，而不是静默无反应
+    test('新建采购弹窗空表单提交显示字段级错误', async ({ page }) => {
+      await purchasePane(page).getByRole('button', { name: /新建采购/ }).click();
+      const dialog = page.locator('.el-dialog:visible').last();
+      await dialog.locator('.el-dialog__footer button.el-button--primary').click();
+      await expect(dialog.locator('.el-form-item__error').first()).toBeVisible();
+      await expect(dialog.locator('.el-form-item__error').filter({ hasText: '请选择供应商' })).toBeVisible();
+    });
+
     test('第一行数据包含有效内容', async ({ page }) => {
       const row = firstRow(page);
       const rowText = await row.textContent();
