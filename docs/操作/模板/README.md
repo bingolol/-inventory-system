@@ -242,7 +242,7 @@ ping()  # 返回 "ok" 说明后端正常
 
 | Header | 说明 |
 |--------|------|
-| `Authorization: Bearer <token>` | 登录令牌；模板用 `INVENTORY_API_USERNAME` / `INVENTORY_API_PASSWORD` 自动换取，缺失时接口返回 401 |
+| `Authorization: Bearer <token>` | 登录令牌；模板用 `INVENTORY_AI_USERNAME`（默认 `ai`）/ `INVENTORY_AI_PASSWORD` 自动换取并续期，缺失时接口返回 401 |
 | `X-Account-ID` | 账本 ID（区分多套账，缺失返回 401；认证启用后必须与账号绑定的账本一致） |
 | `X-Operator: ai` | AI 请求标识（写入操作日志） |
 | `Content-Type: application/json` | 写操作必需 |
@@ -262,15 +262,28 @@ ping()  # 返回 "ok" 说明后端正常
 
 ### 30 秒快速入门（裸 HTTP）
 
+认证默认开启，受保护接口都要求 `Authorization: Bearer <token>`。先播种服务账号
+（口令只从环境变量读），再登录换令牌：
+
 ```bash
-# 1. 健康检查
+# 0. 播种服务账号（幂等；重复执行会把口令更新为当前环境变量值）
+AI_SERVICE_PASSWORD='<口令>' python scripts/auth_admin.py ensure-service-account
+
+# 0.1 登录换令牌，后续请求都带它
+TOKEN=$(curl -s -X POST http://localhost:8000/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d "{\"username\":\"ai\",\"password\":\"$AI_SERVICE_PASSWORD\"}" \
+  | python -c "import sys,json;print(json.load(sys.stdin)['access_token'])")
+
+# 1. 健康检查（公开）
 curl http://localhost:8000/api/health
 
 # 2. 确认账本（不确定时先问用户）
-curl -H "X-Account-ID: 1" http://localhost:8000/api/accounts
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/accounts
 
 # 3. 开一张销项发票（自动生成销售单；税额按票面填写，系统不推导）
 curl -X POST http://localhost:8000/api/invoices/quick \
+  -H "Authorization: Bearer $TOKEN" \
   -H "X-Account-ID: 1" \
   -H "X-Operator: ai" \
   -H "Content-Type: application/json" \
