@@ -32,14 +32,14 @@
       <el-button size="small" @click="addItem"><el-icon><Plus /></el-icon> 添加商品</el-button>
       <template v-if="showCustomPrice">
         <div style="float:right;display:flex;align-items:center;gap:8px;">
-          <span class="subtotal-label">明细合计: ¥{{ formatMoney(orderTotal) }}</span>
+          <span class="subtotal-label">不含税合计: ¥{{ formatMoney(orderTotal) }}</span>
           <span class="subtotal-arrow">→</span>
           <NumberInput v-model="totalPriceModel" :precision="2" :min="0" size="small" placeholder="自定义金额" style="width:130px;" />
-          <span class="total-amount">订单总额: ¥{{ formatMoney(totalPriceModel ?? orderTotal) }}</span>
+          <span class="total-amount">锁定总额: ¥{{ formatMoney(totalPriceModel ?? orderTotal) }}</span>
         </div>
       </template>
       <template v-else>
-        <span class="total-amount" style="float:right;">订单总额: ¥{{ formatMoney(orderTotal) }}</span>
+        <span class="total-amount" style="float:right;">不含税合计: ¥{{ formatMoney(orderTotal) }}</span>
       </template>
     </div>
   </div>
