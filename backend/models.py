@@ -66,6 +66,22 @@ class UserAccount(Base):
     )
 
 
+# 认证审计：登录、改密、建号、授权拒绝等安全事件；不建外键，用户/账本删除后仍可追溯。
+class AuthAuditLog(Base):
+    __tablename__ = "auth_audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_type = Column(String(40), nullable=False, index=True)
+    success = Column(Boolean, nullable=False, index=True)
+    actor_user_id = Column(Integer, nullable=True, index=True)
+    actor_username = Column(String(50), nullable=True, index=True)
+    account_id = Column(Integer, nullable=True, index=True)
+    source_ip = Column(String(64), nullable=True)
+    user_agent = Column(String(200), nullable=True)
+    detail = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now, index=True)
+
+
 # 账本表：支持多公司/个人记账切换
 class Account(Base):
     __tablename__ = "accounts"
