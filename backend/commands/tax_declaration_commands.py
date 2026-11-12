@@ -432,6 +432,10 @@ class DeclareIncomeTaxHandler(CommandHandler):
                 "cumulative_actual_tax_payable": system["cumulative_actual_tax_payable"],
                 "prepaid_tax": system["prepaid_tax"],
                 "tax_supplement": system["tax_supplement"],
+                # GT-D10：小规模缺值时申报侧同样要带未确认标记与补录提示
+                "small_micro_unconfirmed": system["small_micro_unconfirmed"],
+                "small_micro_missing": system["small_micro_missing"],
+                "reduction_item": system["reduction_item"],
             },
             "differences": {
                 "system_vs_declared_tax_payable": (actual_tax_payable - _d(system["actual_tax_payable"])).quantize(Q2, rounding=ROUND_HALF_UP),

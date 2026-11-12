@@ -753,6 +753,10 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
         "actual_profit": tax_result.profit.quantize(Q2, rounding=ROUND_HALF_UP),
         "tax_rate": tax_result.tax_rate,
         "income_type": tax_result.applied_income_type,
+        # GT-D10：申报侧也要能说明「为什么不是 5%」，不只给 25% 的数字
+        "small_micro_unconfirmed": tax_result.small_micro_unconfirmed,
+        "small_micro_missing": tax_result.small_micro_missing,
+        "reduction_item": tax_result.reduction_item,
         "tax_payable": tax_result.tax_payable.quantize(Q2, rounding=ROUND_HALF_UP),
         "small_micro_discount": tax_result.reduction_amount.quantize(Q2, rounding=ROUND_HALF_UP),
         "actual_tax_payable": tax_result.actual_tax.quantize(Q2, rounding=ROUND_HALF_UP),

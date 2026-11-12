@@ -399,7 +399,7 @@ def income_tax_check(profit: Decimal, income_type: Optional[str], ref_date: date
                 "surcharge_halved_l3": bool(profile.surcharge_halved_l3),
             },
             "rules": [
-                f"所得税口径：{profile.income_type}",
+                f"所得税口径：{result.applied_income_type}",
                 f"法定税率：{result.tax_rate}",
                 f"应纳税所得额：{result.profit}",
                 f"应纳税额：{result.tax_payable}",

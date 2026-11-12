@@ -62,12 +62,14 @@ async def get_accounting_guide(
             "type": account.type, "name": account.name,
             "taxpayer_type": profile.vat_type,
             "taxpayer_label": "小规模纳税人" if profile.vat_type == "small_scale" else "一般纳税人",
-            "income_type": profile.income_type,
+            # GT-D10：展示必须用实际生效口径（applied），不能拿候选的 profile.income_type，
+            # 否则小规模超人数时头部写 5%、module_3 却按 25%，同页两个数打架。
+            "income_type": m3["entity_type"],
             "income_label": {
                 "personal": "个体工商户（不缴企业所得税）",
                 "small_micro": "小型微利企业（5%）",
                 "general": "一般企业（25%）",
-            }.get(profile.income_type, "未知"),
+            }.get(m3["entity_type"], "未知"),
             "surcharge_halved_l3": profile.surcharge_halved_l3,
         },
         "period": {

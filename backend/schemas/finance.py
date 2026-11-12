@@ -342,6 +342,11 @@ class IncomeTaxPrepayment(BaseModel):
     prepaid_tax: Decimal = Decimal('0')        # 已预缴所得税额
     # 十四、本期应补(退)所得税额
     tax_supplement: Decimal = Decimal('0')     # 本期应补(退)所得税额
+    # GT-D10：实际生效口径与未确认说明（申报侧也要能解释为什么不是 5%）
+    income_type: str = ""
+    reduction_item: str = ""
+    small_micro_unconfirmed: bool = False
+    small_micro_missing: str = ""
 
 
 # ── Asset Depreciation Detail (资产加速折旧明细表 A201020) ──
