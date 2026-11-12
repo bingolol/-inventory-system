@@ -7,7 +7,7 @@ import uuid
 from decimal import Decimal
 
 from factories import ensure_test_product
-from models import Invoice, SaleItem
+from models import Invoice, SaleItem, SaleOrder
 from tests.integration.test_purchase_invoice_vat import _headers
 
 
@@ -68,3 +68,46 @@ def test_sale_edit_without_tax_rate_keeps_original_rate(client, db):
     assert items[0].quantity_l1 == 2
     assert items[0].tax_rate_l1 == Decimal('0.13')
     assert items[0].total_price_l1 == Decimal('200.00')
+
+
+def test_sale_edit_quantity_keeps_unit_price_and_recalculates_gross(client, db):
+    """改数量不改价：单价保持 100，含税总额按 12×100×1.13 重算为 1356。"""
+    order_id, product = _sale_order(client, db, quantity=10, unit_price='100.00', tax_rate='0.13')
+
+    response = client.put(f'/api/sales/{order_id}', json={
+        'items': [{'product_id': product, 'quantity': 12, 'unit_price': '100.00'}],
+    }, headers=_headers())
+    assert response.status_code == 200, response.text
+
+    db.expire_all()
+    order = db.get(SaleOrder, order_id)
+    item = db.query(SaleItem).filter(SaleItem.order_id == order_id).one()
+    assert item.unit_price_l1 == Decimal('100')
+    assert item.total_price_l1 == Decimal('1200.00')
+    assert order.tax_amount_l1 == Decimal('156.00')
+    assert order.total_price_l1 == Decimal('1356.00')
+
+
+def test_sale_edit_custom_total_locks_then_clearing_recovers_auto(client, db):
+    """显式自定义金额锁定总额；清空后再改数量恢复自动计算。"""
+    order_id, product = _sale_order(client, db, quantity=10, unit_price='100.00', tax_rate='0.13')
+
+    locked = client.put(f'/api/sales/{order_id}', json={
+        'items': [{'product_id': product, 'quantity': 10, 'unit_price': '100.00'}],
+        'total_price': '1130.00',
+    }, headers=_headers())
+    assert locked.status_code == 200, locked.text
+    db.expire_all()
+    assert db.get(SaleOrder, order_id).total_price_l1 == Decimal('1130.00')
+    assert db.query(SaleItem).filter(SaleItem.order_id == order_id).one().unit_price_l1 == Decimal('113')
+
+    cleared = client.put(f'/api/sales/{order_id}', json={
+        'items': [{'product_id': product, 'quantity': 12, 'unit_price': '100.00'}],
+    }, headers=_headers())
+    assert cleared.status_code == 200, cleared.text
+    db.expire_all()
+    order = db.get(SaleOrder, order_id)
+    item = db.query(SaleItem).filter(SaleItem.order_id == order_id).one()
+    assert item.unit_price_l1 == Decimal('100')
+    assert order.total_price_l1 == Decimal('1356.00')
+    assert order.tax_amount_l1 == Decimal('156.00')

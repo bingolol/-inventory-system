@@ -292,9 +292,10 @@ function onNoInvoiceSaved() {
 
 function showEdit(row) {
   // P1-1：销售单行税率逐行可能不同，编辑框的订单级税率取首个有值行作为新行兜底
+  // 「自定义金额」默认留空 = 自动计算；只有用户显式填写时才锁定总额，改数量不再反算单价
   const saleRowTaxRate = row.items?.find(i => i.tax_rate != null)?.tax_rate
   const defaults = props.orderType === 'sale'
-    ? { customer_name: row[term.value.partnerPropName] || '', tax_rate: saleRowTaxRate != null ? Number(saleRowTaxRate) : undefined, has_invoice: row.has_invoice, payment_status: row.payment_status, notes: row.notes || '', image_url: row.image_url || '', total_price: Number(row.total_price) || null }
+    ? { customer_name: row[term.value.partnerPropName] || '', tax_rate: saleRowTaxRate != null ? Number(saleRowTaxRate) : undefined, has_invoice: row.has_invoice, payment_status: row.payment_status, notes: row.notes || '', image_url: row.image_url || '', total_price: null }
     : { supplier_id: row.supplier_id, tax_rate: row.tax_rate != null ? Number(row.tax_rate) : undefined, has_invoice: row.has_invoice, payment_method: row.payment_method, notes: row.notes || '', image_url: row.image_url || '' }
   orderForm.setEditForm(row, defaults)
   orderForm.editDialogVisible.value = true

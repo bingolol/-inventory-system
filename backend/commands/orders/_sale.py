@@ -16,7 +16,7 @@ from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
 from crud.orders import get_sale_order, _distribute_total_price
 from utils import _d, Q2
-from utils.price import without_tax_from, line_amount_from, ROUND_HALF_UP
+from utils.price import without_tax_from, line_amount_from, tax_from_rate, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
 from services.accounting_periods import is_period_closed, period_label
@@ -403,6 +403,7 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
 
     items_data = []
     total = Decimal('0')
+    tax_total = Decimal('0')
     for it in items:
         product = get_product(db, account_id, it['product_id'])
         if not product:
@@ -418,6 +419,7 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
                     "请在明细中显式填写 tax_rate")},
             )
         line_total = line_amount_from(it['quantity_l1'], it['unit_price_l1'])
+        tax_total += tax_from_rate(line_total, tax_rate)
         items_data.append({
             'product_id': it['product_id'],
             'quantity_l1': it['quantity_l1'],
@@ -442,7 +444,13 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         db.add(new_item)
 
     final_total = sum(_d(it['total_price_l1']) for it in items_data)
-    order.total_price_l1 = _d(total_price) if total_price is not None else final_total.quantize(Q2, rounding=ROUND_HALF_UP)
+    if total_price is not None:
+        order.total_price_l1 = _d(total_price).quantize(Q2, rounding=ROUND_HALF_UP)
+    else:
+        # 未指定自定义金额：单价不动，按数量重算含税总额（与创建口径一致）
+        # total = 不含税合计 + 行税额；税额也要回写，否则凭证会出现 net = 总价 - 旧税额
+        order.tax_amount_l1 = tax_total.quantize(Q2, rounding=ROUND_HALF_UP)
+        order.total_price_l1 = (final_total + tax_total).quantize(Q2, rounding=ROUND_HALF_UP)
     db.flush()
 
     if order.status == OrderStatus.COMPLETED:
