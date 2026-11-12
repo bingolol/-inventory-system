@@ -69,6 +69,22 @@ class BootstrapStatusResponse(BaseModel):
     can_bootstrap: bool
 
 
+class AddAccountMemberRequest(BaseModel):
+    """授予账本成员：只收 user_id，授予人取当前登录管理员。"""
+
+    user_id: int = Field(..., gt=0)
+
+
+class AccountMemberItem(BaseModel):
+    """账本成员视图；与 user_accounts 行一一对应。"""
+
+    user_id: int
+    username: str
+    role: str
+    granted_by: str | None = None
+    created_at: str | None = None
+
+
 class LoginResponse(BaseModel):
     access_token: str
     refresh_token: str
