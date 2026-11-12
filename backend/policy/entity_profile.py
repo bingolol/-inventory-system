@@ -64,6 +64,8 @@ def vat_deduction_enabled(account: "Account") -> bool:
     return context_for_taxpayer_type(taxpayer_type).enable_vat_deduction
 
 
+@reads(Account.employee_count_l3)
+@reads(Account.total_assets_l3)
 def build_profile(account: "Account", ref_date: Optional[date] = None,
                   vat_type_override: Optional[str] = None,
                   surcharge_halved_l3: Optional[bool] = None) -> EntityProfile:
