@@ -95,7 +95,10 @@ def _create_purchase_invoice(db, pid, qty, unit_price, tax_rate):
         purchase_order_action="auto_create",
         items=[{"product_id": pid, "quantity": qty,
                 "unit_price": str(unit_price), "tax_rate": str(tax_rate)}],
-    certification_status='n_a', payment_method='company'), db)
+        # GT-D06：进项专票按已认证录入，采购成本保持不含税口径
+        certification_status='certified',
+        certification_date=PURCHASE_DATE,
+        payment_method='company'), db)
 
 
 def _setup_diluted_stock(db):

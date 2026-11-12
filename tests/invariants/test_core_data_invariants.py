@@ -192,7 +192,11 @@ def _invoice(db, direction, lines, rate, issue_date, invoice_type, header=None):
         purchase_order_action="auto_create" if direction == "in" else None,
         sale_order_action="auto_create" if direction == "out" else None,
         items=items,
-    certification_status='n_a', payment_method='company'), db)
+        # GT-D06：进项专票按已认证录入（本文件验证含税成本口径，不验证认证流程）
+        certification_status='certified' if direction == "in" and invoice_type == "special" else 'n_a',
+        certification_date=(date.fromisoformat(issue_date) if isinstance(issue_date, str) else issue_date)
+        if direction == "in" and invoice_type == "special" else None,
+        payment_method='company'), db)
     db.commit()
     return invoice
 

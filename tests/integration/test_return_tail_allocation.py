@@ -37,7 +37,9 @@ def test_purchase_return_cumulative_tail_closes_exactly(client, db):
     product = api_create_product(client, _headers())[0]
     created = _post_quick(client, {
 
-        "certification_status": 'n_a', "is_red_invoice": False,
+        # GT-D06：专票按已认证录入，采购成本取不含税口径
+        "certification_status": 'certified', "certification_date": '2026-06-15',
+        "is_red_invoice": False,
         'invoice_no': f'TAIL-{uuid.uuid4().hex[:10]}', 'direction': 'in',
         'invoice_type': 'special', 'amount_with_tax': '113.00',
         'tax_rate': None, 'tax_amount': '13.00',
