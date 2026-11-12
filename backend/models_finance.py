@@ -460,7 +460,7 @@ class IncomeTaxDeclaration(Base):
     actual_tax_payable_l1           = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
                                              comment="[L1-外部] A200000 实际应纳所得税额；未录入时取系统测算值，由 DeclareIncomeTax 写入")
     cumulative_actual_tax_payable_l1 = Column(Numeric(14, 2), nullable=True, info={"source":"engine"},
-                                             comment="[L1-外部] 本年累计实际应纳所得税额（1月1日至属期末累计口径）；"
+                                             comment="[L1-系统测算] 本年累计实际应纳所得税额（1月1日至属期末累计口径）；"
                                                      "GT-D12 起随申报快照落库，旧快照为空")
     declared_prepaid_cumulative_l1  = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
                                              comment="[L1-外部] A200000 第30行：本年累计已预缴所得税额")
