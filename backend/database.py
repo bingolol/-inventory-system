@@ -146,7 +146,6 @@ def init_db():
     import models_knowledge
     from migrations import (
         auto_migrate, idempotency_alias, idempotency_keys, immutable_triggers,
-        income_tax_cumulative_actual,
         invoice_line_tax, invoice_red_backfill, invoice_red_lines,
         knowledge_rules_v2, payment_idempotency, pending_confirms,
         repayment_unallocated,
@@ -158,7 +157,6 @@ def init_db():
         Base.metadata.create_all(bind=_engine)
         invoice_red_lines.run(_engine, Base)
         auto_migrate.run(_engine, Base)
-        income_tax_cumulative_actual.run(_engine, Base)
         repayment_unallocated.run(_engine, Base)
         invoice_red_backfill.run(_engine, Base)
         idempotency_keys.run(_engine, Base)
