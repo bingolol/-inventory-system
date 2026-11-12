@@ -42,6 +42,9 @@ class IncomeTaxResult:
     delta_l2: Decimal
     trace: dict
     """{profit, rate, posted} 三组明细，可 JSON 序列化"""
+    # GT-D10：小微资格未确认（从业人数/资产总额未采集）时，调用方必须回显
+    small_micro_unconfirmed: bool = False
+    small_micro_reduction_item: str = ""
 
 
 class IncomeTaxEngine:
@@ -125,6 +128,8 @@ class IncomeTaxEngine:
             profit_l2=cumulative_profit, tax_rate_l2=result.tax_rate,
             tax_payable_l2=result.tax_payable, posted_l2=posted,
             delta_l2=(result.tax_payable - posted).quantize(Q2, rounding=ROUND_HALF_UP),
+            small_micro_unconfirmed=result.small_micro_unconfirmed,
+            small_micro_reduction_item=result.reduction_item or "",
             trace={
                 "profit": profit_trace,
                 "rate": {"income_type": income_type,

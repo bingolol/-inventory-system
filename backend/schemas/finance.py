@@ -300,6 +300,9 @@ class IncomeTaxReport(BaseModel):
     tax_amount: Decimal     # 应纳企业所得税 = taxable_income * tax_rate
     reduction_amount: Decimal = Decimal('0')   # 减免税额
     reduction_item: str = ""  # 减免说明（如"小型微利企业减免"）
+    # GT-D10：利润在门槛内但从业人数/资产总额未采集 → 小微资格未确认
+    small_micro_unconfirmed: bool = False
+    small_micro_missing: str = ""  # 未采集项，如「从业人数、资产总额」
 
 
 # ── Income Tax Prepayment (企业所得税预缴申报表 - A类) ──

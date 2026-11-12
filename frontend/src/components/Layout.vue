@@ -73,8 +73,20 @@
     </el-container>
   </el-container>
 
-  <el-dialog v-model="renameDialogVisible" title="修改账本名称" width="360px">
-    <el-input v-model="renameForm.name" placeholder="请输入账本名称" maxlength="50" show-word-limit />
+  <el-dialog v-model="renameDialogVisible" title="账本设置" width="420px">
+    <el-form label-width="90px">
+      <el-form-item label="账本名称">
+        <el-input v-model="renameForm.name" placeholder="请输入账本名称" maxlength="50" show-word-limit />
+      </el-form-item>
+      <!-- GT-D10：小型微利两项法定条件的补录入口（存量账本没有这个入口就无法享受 5%） -->
+      <el-form-item label="从业人数">
+        <el-input-number v-model="renameForm.employee_count" :min="0" :step="1" controls-position="right" placeholder="人（含劳务派遣）" />
+      </el-form-item>
+      <el-form-item label="资产总额">
+        <el-input-number v-model="renameForm.total_assets" :min="0" :step="10000" controls-position="right" placeholder="元" />
+      </el-form-item>
+      <div class="settings-hint">用于小型微利企业资格判定（从业人数≤300 人、资产总额≤5000 万元）；留空表示未采集，不享受小微优惠。</div>
+    </el-form>
     <template #footer>
       <el-button @click="renameDialogVisible = false">取消</el-button>
       <el-button type="primary" :loading="renameLoading" @click="handleRename">确定</el-button>
@@ -293,6 +305,9 @@ const onAccountChange = (id) => {
 
 const { renameDialogVisible, renameForm, renameLoading, openRenameDialog, handleRename, createDialogVisible, createForm, createLoading, openCreateDialog, handleCreate, openDeleteConfirm } = useAccountManagement({ accounts, accountStore, onAccountsChanged: loadAccounts })
 
+// GT-D10：月结/申报页发现小微资格未确认时，请求打开本页的账本设置补录
+watch(() => accountStore.settingsRequested, () => { openRenameDialog() })
+
 let dateTimer
 onMounted(() => {
   updateDate(); loadAccounts(); dateTimer = setInterval(updateDate, 60000)
@@ -307,6 +322,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.settings-hint { font-size:12px; color:var(--text-placeholder); line-height:1.6; margin-top:-4px; }
 .app-shell { height: 100vh; overflow: hidden; }
 
 /* Sidebar — Claude 暖米色浅色侧栏 */

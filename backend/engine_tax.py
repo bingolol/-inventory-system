@@ -168,6 +168,8 @@ class TaxAccrualEngine:
             "curr_vat": float(curr_vat),
             "cumulative_profit": float(r.profit_l2),
             "target_income_tax": float(r.tax_payable_l2),
+            "income_tax_unconfirmed": r.small_micro_unconfirmed,
+            "income_tax_note": r.small_micro_reduction_item,
             "posted_income_tax": float(r.posted_l2),
             "lines": result_lines,
         }

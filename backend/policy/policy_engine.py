@@ -51,6 +51,10 @@ class IncomeTaxResult:
     # 实际适用的所得税口径（personal/small_micro/general）：一般纳税人在利润门槛内
     # 会被收敛为 small_micro，调用方要用这一项回显，不能拿入参画像另判（D-02）
     applied_income_type: str = ""
+    # GT-D10：利润在门槛内但从业人数/资产总额未采集时，小微资格未确认。
+    # 调用方必须把这一项回显给用户（按 25% 预缴 + 去哪儿补录），不能静默出数。
+    small_micro_unconfirmed: bool = False
+    small_micro_missing: str = ""  # 未采集项中文名，逗号分隔，如「从业人数、资产总额」
 
 
 def calculate_vat(
@@ -176,11 +180,24 @@ def calculate_income_tax(
     # A200000 申报表（tax_declarations）都走本函数，禁止各自 refine——两边各判一次
     # 就会一边优惠一边法定（缺陷 GT-D02）。
     small_micro_reject = ""
+    small_micro_unconfirmed = False
+    small_micro_missing = ""
     if apply_small_micro and profile.income_type == "general":
         small_micro_reject = small_micro_disqualifier(
             profile, profit, income_facts.small_micro_threshold) or ""
         if not small_micro_reject:
             profile = refine_small_micro(profile, profit, income_facts.small_micro_threshold)
+        elif profit <= income_facts.small_micro_threshold:
+            # GT-D10：利润在门槛内却没收敛，只可能是两项事实未采集。
+            # 这不是「不符合」，是「无法确认」——必须回显并提示补录，不能静默按 25%。
+            missing = []
+            if profile.employee_count is None:
+                missing.append("从业人数")
+            if profile.total_assets is None:
+                missing.append("资产总额")
+            if missing:
+                small_micro_unconfirmed = True
+                small_micro_missing = "、".join(missing)
 
     if profile.income_type == "personal":
         return IncomeTaxResult(
@@ -208,6 +225,9 @@ def calculate_income_tax(
         tax_payable = (profit * statutory_rate).quantize(Q2, rounding=ROUND_HALF_UP)
         if profile.income_type == "small_micro":
             reduction_item = f"不符合小型微利企业优惠条件（>{income_facts.small_micro_threshold}）"
+        elif small_micro_unconfirmed:
+            reduction_item = (
+                f"小微资格未确认（{small_micro_missing}未采集），按 25% 预缴，请到账本设置补录")
         elif small_micro_reject:
             reduction_item = f"不符合小型微利企业优惠条件（{small_micro_reject}）"
         else:
@@ -217,7 +237,9 @@ def calculate_income_tax(
         profit=profit, tax_rate=statutory_rate, tax_payable=tax_payable,
         reduction_amount=reduction_amount, actual_tax=tax_payable,
         reduction_item=reduction_item,
-        applied_income_type=profile.income_type)
+        applied_income_type=profile.income_type,
+        small_micro_unconfirmed=small_micro_unconfirmed,
+        small_micro_missing=small_micro_missing)
 
 
 class PolicyEngine:

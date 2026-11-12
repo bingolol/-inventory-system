@@ -5,7 +5,9 @@ export const useAccountStore = defineStore('account', {
     currentAccountId: localStorage.getItem('currentAccountId') || '',
     instanceId: localStorage.getItem('currentAccountInstanceId') || '',
     connectionError: '',
-    accounts: []
+    accounts: [],
+    // GT-D10：任意页面都可请求打开「账本设置」补录小微资格事实
+    settingsRequested: 0
   }),
 
   getters: {
@@ -30,6 +32,9 @@ export const useAccountStore = defineStore('account', {
     },
     setAccounts(list) {
       this.accounts = list
+    },
+    requestAccountSettings() {
+      this.settingsRequested += 1
     }
   }
 })

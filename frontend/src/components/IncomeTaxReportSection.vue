@@ -28,6 +28,15 @@
         </div>
       </div>
 
+      <!-- GT-D10：利润在门槛内但两项法定条件未采集时，明确告知按 25% 估算并给补录入口 -->
+      <el-alert
+        v-if="r.small_micro_unconfirmed"
+        type="warning" :closable="false" show-icon class="it-unconfirmed"
+      >
+        <template #title>{{ r.reduction_item || '小微资格未确认，按 25% 估算' }}</template>
+        <el-button type="primary" link @click="openAccountSettings">去账本设置补录从业人数 / 资产总额</el-button>
+      </el-alert>
+
       <div class="it-waterfall">
         <div class="it-step it-step-positive">
           <div class="it-step-line"></div>
@@ -91,6 +100,10 @@ import { useReportYears } from '../composables/useReportYears'
 import { handleError } from '../utils/errorHandler'
 import { currentYear, currentQuarter } from '../utils/date'
 import FilterBar from './FilterBar.vue'
+import { useAccountStore } from '../stores/account'
+
+const accountStore = useAccountStore()
+const openAccountSettings = () => accountStore.requestAccountSettings()
 
 const route = useRoute()
 const guidePeriod = validGuidePeriod(route.query.guidePeriod) ? route.query.guidePeriod : null
@@ -136,6 +149,7 @@ useAccountAwareData(async () => {
 
 <style scoped>
 .it-page { animation: itFade 0.3s ease; margin-top: 16px; }
+.it-unconfirmed { margin-top: 16px; }
 @keyframes itFade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
 .it-hero {

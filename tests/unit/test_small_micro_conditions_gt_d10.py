@@ -30,6 +30,7 @@ def test_general_within_all_three_conditions_gets_small_micro_rate():
 
     assert result.applied_income_type == "small_micro"
     assert result.tax_payable == Decimal("25000.00")
+    assert result.small_micro_unconfirmed is False
     assert "小型微利企业减免" in result.reduction_item
 
 
@@ -70,7 +71,10 @@ def test_missing_employee_count_is_not_treated_as_zero():
 
     assert result.applied_income_type == "general"
     assert result.tax_payable == Decimal("125000.00")
+    assert result.small_micro_unconfirmed is True
+    assert result.small_micro_missing == "从业人数"
     assert "从业人数未采集" in result.reduction_item
+    assert "按 25% 预缴" in result.reduction_item
 
 
 def test_missing_total_assets_is_not_treated_as_zero():
@@ -78,7 +82,19 @@ def test_missing_total_assets_is_not_treated_as_zero():
 
     assert result.applied_income_type == "general"
     assert result.tax_payable == Decimal("125000.00")
+    assert result.small_micro_unconfirmed is True
+    assert result.small_micro_missing == "资产总额"
     assert "资产总额未采集" in result.reduction_item
+    assert "按 25% 预缴" in result.reduction_item
+
+
+def test_both_facts_missing_marks_unconfirmed_with_both_names():
+    result = calculate_income_tax(
+        _profile(employee_count=None, total_assets=None), PROFIT, ref_date=REF_DATE)
+
+    assert result.small_micro_unconfirmed is True
+    assert result.small_micro_missing == "从业人数、资产总额"
+    assert "补录" in result.reduction_item
 
 
 def test_profit_over_threshold_is_not_small_micro_even_with_facts():

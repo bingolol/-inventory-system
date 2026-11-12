@@ -119,6 +119,8 @@ async def get_income_tax_report(
         tax_amount=tax_result.tax_payable,
         reduction_amount=tax_result.reduction_amount,
         reduction_item=tax_result.reduction_item,
+        small_micro_unconfirmed=tax_result.small_micro_unconfirmed,
+        small_micro_missing=tax_result.small_micro_missing,
     )
 
     return report

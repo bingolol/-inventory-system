@@ -394,6 +394,8 @@ def income_tax_check(profit: Decimal, income_type: Optional[str], ref_date: date
                 "tax_rate": float(result.tax_rate),
                 "tax_payable": float(result.tax_payable),
                 "reduction_item": result.reduction_item,
+                "small_micro_unconfirmed": result.small_micro_unconfirmed,
+                "small_micro_missing": result.small_micro_missing,
                 "surcharge_halved_l3": bool(profile.surcharge_halved_l3),
             },
             "rules": [
