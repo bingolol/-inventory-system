@@ -441,8 +441,14 @@ BLIND_SPOTS: dict[tuple[str, str], tuple[str, bool, str]] = {
         ("ref", False, "无读键需求：PersonalAdvances 走 useCrudDialog，创建后不读返回值"),
     ('POST', '/api/purchases'):
         ("ref", False, "无读键需求：SupplyChain 走 useCrudDialog，创建后不读返回值"),
+    ('POST', '/api/purchases/{}/confirm-suspension'):
+        ("ref", False, "无读键需求：SupplyChain 把 ordersApi.confirmSuspendedPurchase 作为 "
+                       "api.confirmSuspension 传给 OrderListView；handleConfirmSuspension 只 await 后刷新列表，不读返回值"),
     ('POST', '/api/sales'):
         ("ref", False, "无读键需求：SalesCustomers 走 useCrudDialog，创建后不读返回值"),
+    ('POST', '/api/sales/{}/confirm-suspension'):
+        ("ref", False, "无读键需求：SalesCustomers 把 ordersApi.confirmSuspendedSale 作为 "
+                       "api.confirmSuspension 传给 OrderListView；handleConfirmSuspension 只 await 后刷新列表，不读返回值"),
     ('POST', '/api/suppliers'):
         ("ref", False, "无读键需求：SupplyChain 走 useCrudDialog，创建后不读返回值"),
     ('PUT', '/api/bank-accounts/{}'):
