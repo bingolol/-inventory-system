@@ -1,6 +1,7 @@
 """银行对账 Command — 导入对账单、执行对账、强制匹配、生成凭证、确认"""
 
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any, List, Optional
 
 from .base import Command, CommandHandler, register
@@ -65,10 +66,26 @@ class ImportBankStatementHandler(CommandHandler):
                     data={"details": f"对账单行交易日期 transaction_date「{raw_date}」不是 YYYY-MM-DD 格式，"
                                      "请按银行对账单原文核对后重新导入",},
                 )
+            # 金额缺失按 0 入账会把「没对上账」伪装成「平账」：0 是金额值不是空值
+            # （AP-7.3），缺金额与缺交易日期同款 422 显式拒绝；0 本身是合法金额
+            raw_amount = line.get("amount")
+            if raw_amount is None or (isinstance(raw_amount, str) and not raw_amount.strip()):
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "对账单行缺少金额 amount，请按银行对账单原文逐行补齐后重新导入",},
+                )
+            try:
+                amount = Decimal(str(raw_amount))
+            except (InvalidOperation, ValueError, TypeError):
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"对账单行金额 amount「{raw_amount}」不是有效金额，"
+                                     "请按银行对账单原文核对后重新导入",},
+                )
             db.add(models_bank.BankStatementLine(
                 statement_id=stmt.id,
                 transaction_date_l1=transaction_date,
-                amount_l1=line.get("amount", 0), description=line.get("description", ""),
+                amount_l1=amount, description=line.get("description", ""),
             ))
 
         log_op(db, cmd.account_id, "import", "bank_statement", stmt.id,
