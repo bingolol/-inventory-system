@@ -615,8 +615,8 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 
 - **挡掉的是什么**：同一张蓝票把同一商品拆成两行（例如把一次采购拆成两行同商品）。不挡“同一张票有多行不同商品”，也不挡把一张票拆成多张票分别开。
 - **合法替代做法**：① 不同商品各占一行；② 同一商品的不同批次/不同用途拆成不同发票；③ 折扣、赠品、运费等价差用金额或数量调整表达，不要用同商品重复行承载。
-- **执行层**：应用层在蓝票开票/更新时统计 `items` 的 `product_id`，重复即 409 `ORDER_DUPLICATE_PRODUCT`（`commands/orders/_invoice.py` 开票与更新、固资开票三条路径）；DB 部分唯一索引 `uq_invoice_items_blue_product` 兜底（`models.py` InvoiceItem）。红票行携带 `original_invoice_item_id`，不在索引范围内。
-- **错误顺位**：同一请求可能同时违反多条，固定为「票号唯一 409 `INVOICE_DUPLICATE_NUMBER` → 同商品重复 409 `ORDER_DUPLICATE_PRODUCT` → 税率身份 422」；票号重复是账套污染源，必须最先报。
+- **执行层**：应用层在蓝票开票/更新时统计 `items` 的 `product_id`，重复即 422 `ORDER_DUPLICATE_PRODUCT`（`commands/orders/_invoice.py` 开票与更新、固资开票三条路径）；DB 部分唯一索引 `uq_invoice_items_blue_product` 兜底（`models.py` InvoiceItem）。红票行携带 `original_invoice_item_id`，不在索引范围内。
+- **错误顺位**：同一请求可能同时违反多条，固定为「票号唯一 409 `INVOICE_DUPLICATE_NUMBER` → 同商品重复 422 `ORDER_DUPLICATE_PRODUCT` → 税率身份 422」；票号重复是账套污染源，必须最先报。
 - **红票为什么不受影响**：红票行必须关联同一张原发票的原票行（`services/red_invoice.py:374`）且商品一致（同文件 `:379`），而一张原发票里不可能有两条同商品蓝票行。因此“同商品两行红票各冲两个蓝票行”本身不成立，不算未覆盖项。
 - **若将来要放开**：至少同时改三处——① 应用层重复商品校验；② DB 部分唯一索引 `uq_invoice_items_blue_product` 及迁移/回滚；③ 红票映射限制，并补多行同商品的税额/库存分摊与红冲用例。当前不实现。
 
