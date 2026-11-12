@@ -93,7 +93,7 @@ class TestAuthGuard:
     def test_bootstrap_blocked_when_users_exist(self, client, member):
         resp = client.post("/api/bootstrap/init", json=BOOTSTRAP_BODY)
         assert resp.status_code == 403, resp.text
-        assert resp.json()["detail"] == "系统已初始化，bootstrap/init 仅限空库调用"
+        assert _code(resp) == "BOOTSTRAP_ALREADY_INITIALIZED"
 
     def test_public_paths_without_token(self):
         with IsolatedTestClient(app, token_provider=False) as raw:

@@ -142,7 +142,7 @@ class TestBootstrap:
         resp = client.post("/api/bootstrap/init", json={
             "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"})
         assert resp.status_code == 403
-        assert resp.json()["detail"] == "系统已初始化，bootstrap/init 仅限空库调用"
+        assert resp.json()["error"]["code"] == "BOOTSTRAP_ALREADY_INITIALIZED"
 
     def test_reset_restores_guards_when_drops_fail(self, monkeypatch):
         """复位中途失败也必须把表与真相源防线装回来：防线不能留在被摘掉的状态。"""

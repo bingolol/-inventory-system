@@ -272,6 +272,8 @@ class ErrorCode(str, Enum):
     AUTH_LAST_ADMIN_PROTECTED = "AUTH_LAST_ADMIN_PROTECTED"
     AUTH_CANNOT_RESET_SELF = "AUTH_CANNOT_RESET_SELF"
     AUTH_ACCOUNT_LOCKED = "AUTH_ACCOUNT_LOCKED"
+    # 空库引导入口已被使用过（B2 双空校验）
+    BOOTSTRAP_ALREADY_INITIALIZED = "BOOTSTRAP_ALREADY_INITIALIZED"
 
 
 # ErrorCode → (HTTP status, default action, 中文消息模板, AI指令)
@@ -1020,6 +1022,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         429, ActionType.USER_INPUT,
         "账号因连续密码错误已锁定，请稍后再试；也可由管理员在“用户管理”中解锁。",
         "STOP_RETRYING. 等待锁定到期或由管理员解锁；不得继续尝试口令。"
+    ),
+    ErrorCode.BOOTSTRAP_ALREADY_INITIALIZED: (
+        403, ActionType.USER_INPUT,
+        "系统已初始化，bootstrap/init 仅限空库调用。",
+        "STOP_RETRYING. 库内已有用户或账本；请用管理员账号登录，不要重复初始化。"
     ),
 }
 

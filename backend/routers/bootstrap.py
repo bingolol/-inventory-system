@@ -1,8 +1,9 @@
 import hashlib
 import secrets
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from database import get_db
+from errors import BusinessError, ErrorCode
 from models import Account, User, UserAccount
 from services.finance_reads import ensure_ledger_id as get_or_create_ledger_id
 from schemas.user import BootstrapInitRequest
@@ -25,7 +26,7 @@ def bootstrap_init(body: BootstrapInitRequest, db: Session = Depends(get_db)):
     has_user = db.query(User.id).first() is not None
     has_account = db.query(Account.id).first() is not None
     if has_user or has_account:
-        raise HTTPException(status_code=403, detail="系统已初始化，bootstrap/init 仅限空库调用")
+        raise BusinessError(code=ErrorCode.BOOTSTRAP_ALREADY_INITIALIZED)
 
     validate_initial_tax_fields(body.taxpayer_type, body.urban_tax_rate_tier)
     account = Account(name="公司账本", type="company", code="company",
