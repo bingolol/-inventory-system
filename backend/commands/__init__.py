@@ -128,7 +128,6 @@ __all__ = [
     "DeletePersonalTransaction",
     # Finance commands
     "CreateOpeningBalance",
-    "UpdateOpeningBalance",
     # Month-end close
     "MonthEndClose",
     # Bank reconciliation
