@@ -4,16 +4,84 @@
 响应被包装为 {"ok": bool, "entity": {...}, ...} 格式。
 GET 查询走原始格式。
 """
-import os, json, requests as _req
+import os, json, time, requests as _req
 
 _BASE = os.environ.get("INVENTORY_API_BASE", "http://localhost:8000")
 _ACCOUNT_ID = None
 _TIMEOUT = 30
+# AI 服务账号：由 scripts/auth_admin.py ensure-service-account 播种。
+# 旧变量名保留为兼容入口，新部署统一用 INVENTORY_AI_*。
+_USERNAME = os.environ.get("INVENTORY_AI_USERNAME") or os.environ.get("INVENTORY_API_USERNAME") or "ai"
+_PASSWORD = os.environ.get("INVENTORY_AI_PASSWORD") or os.environ.get("INVENTORY_API_PASSWORD")
+_TOKEN = None
+_REFRESH_TOKEN = None
+_ACCESS_EXPIRES_AT = 0.0
+_REFRESH_EXPIRES_AT = 0.0
+_RENEW_BEFORE = 300  # 到期前 5 分钟主动续期
 
 
 def set_account(account_id):
     global _ACCOUNT_ID
     _ACCOUNT_ID = account_id
+
+
+def _auth_headers():
+    headers = {"Content-Type": "application/json"}
+    if os.environ.get('INVENTORY_INSTANCE_ID'):
+        headers['X-Instance-ID'] = os.environ['INVENTORY_INSTANCE_ID']
+    return headers
+
+
+def _store_session(data):
+    global _TOKEN, _REFRESH_TOKEN, _ACCESS_EXPIRES_AT, _REFRESH_EXPIRES_AT
+    _TOKEN = data.get("access_token")
+    _REFRESH_TOKEN = data.get("refresh_token")
+    now = time.monotonic()
+    _ACCESS_EXPIRES_AT = now + int(data.get("expires_in") or 0)
+    _REFRESH_EXPIRES_AT = now + int(data.get("refresh_expires_in") or 0)
+    if _ACCOUNT_ID is None and data.get("account_id") is not None:
+        set_account(data["account_id"])
+
+
+def _login():
+    """用服务账号口令换令牌；未配置口令时返回 None（服务端会 401）。"""
+    if not _PASSWORD:
+        return None
+    r = _req.post(_BASE + "/api/auth/login",
+                  json={"username": _USERNAME, "password": _PASSWORD},
+                  headers=_auth_headers(), timeout=_TIMEOUT)
+    data = _parse(r)
+    if not data.get("access_token"):
+        raise RuntimeError(
+            "服务账号登录失败：请检查 INVENTORY_AI_USERNAME / INVENTORY_AI_PASSWORD，"
+            "并确认已执行 scripts/auth_admin.py ensure-service-account。"
+            f" 服务端返回：{data}"
+        )
+    _store_session(data)
+    return _TOKEN
+
+
+def _refresh():
+    """用 refresh_token 轮换令牌；失败则退回口令登录。"""
+    if not (_REFRESH_TOKEN and time.monotonic() < _REFRESH_EXPIRES_AT):
+        return _login()
+    r = _req.post(_BASE + "/api/auth/refresh",
+                  json={"refresh_token": _REFRESH_TOKEN},
+                  headers=_auth_headers(), timeout=_TIMEOUT)
+    data = _parse(r)
+    if not data.get("access_token"):
+        return _login()
+    _store_session(data)
+    return _TOKEN
+
+
+def _ensure_token():
+    """优先用缓存令牌；临近过期先 refresh，refresh 不可用再重新登录。"""
+    if _TOKEN and time.monotonic() < _ACCESS_EXPIRES_AT - _RENEW_BEFORE:
+        return _TOKEN
+    if _TOKEN:
+        return _refresh()
+    return _login()
 
 
 def _headers(operator=None):
@@ -24,7 +92,24 @@ def _headers(operator=None):
         h["X-Account-Id"] = str(_ACCOUNT_ID)
     if operator:
         h["X-Operator"] = operator
+    token = _ensure_token()
+    if token:
+        h["Authorization"] = f"Bearer {token}"
     return h
+
+
+def _request(method, path, **kwargs):
+    """带令牌请求；401 时刷新/重登后重试一次（令牌过期或已被吊销）。"""
+    global _TOKEN, _REFRESH_TOKEN
+    kwargs["headers"] = _headers("ai" if method in ("POST", "PUT") else None)
+    kwargs["timeout"] = _TIMEOUT
+    r = _req.request(method, _BASE + path, **kwargs)
+    if r.status_code == 401 and _PASSWORD:
+        _TOKEN = None
+        _REFRESH_TOKEN = None
+        kwargs["headers"] = _headers("ai" if method in ("POST", "PUT") else None)
+        r = _req.request(method, _BASE + path, **kwargs)
+    return r
 
 
 def _parse(resp):
@@ -37,8 +122,7 @@ def _parse(resp):
 def post(path, body):
     """POST JSON → 解析 dict。自动带 X-Operator: ai。"""
     try:
-        r = _req.post(_BASE + path, json=body, headers=_headers("ai"), timeout=_TIMEOUT)
-        return _parse(r)
+        return _parse(_request("POST", path, json=body))
     except _req.RequestException as e:
         return {"ok": False, "entity": {"error": {"code": "NETWORK_ERROR", "message": str(e)}}}
 
@@ -46,8 +130,7 @@ def post(path, body):
 def put(path, body):
     """PUT JSON → 解析 dict。自动带 X-Operator: ai。"""
     try:
-        r = _req.put(_BASE + path, json=body, headers=_headers("ai"), timeout=_TIMEOUT)
-        return _parse(r)
+        return _parse(_request("PUT", path, json=body))
     except _req.RequestException as e:
         return {"ok": False, "entity": {"error": {"code": "NETWORK_ERROR", "message": str(e)}}}
 
@@ -55,8 +138,7 @@ def put(path, body):
 def get(path):
     """GET → 解析 dict。查询不走 AI gateway。"""
     try:
-        r = _req.get(_BASE + path, headers=_headers(), timeout=_TIMEOUT)
-        return _parse(r)
+        return _parse(_request("GET", path))
     except _req.RequestException as e:
         return {"error": {"code": "NETWORK_ERROR", "message": str(e)}}
 

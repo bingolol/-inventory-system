@@ -44,7 +44,7 @@
               <el-input
                 v-model="form.password"
                 type="password"
-                placeholder="密码"
+                placeholder="密码（至少8位，含字母和数字）"
                 size="large"
                 :prefix-icon="LockIcon"
                 show-password
@@ -148,6 +148,12 @@
                 {{ loading ? '登录中...' : '登 录' }}
               </el-button>
             </el-form-item>
+
+            <div class="login-hint">
+              账号由管理员创建。忘记密码或被锁定，请在本机运行
+              <code>python backend/scripts/auth_admin.py reset-password 用户名</code>
+              进行受控重置。
+            </div>
           </el-form>
         </template>
 
@@ -156,6 +162,12 @@
             <el-alert :title="error" type="error" :closable="false" show-icon />
           </div>
         </transition>
+
+        <div v-if="isFirstTime" class="login-switch">
+          <el-link type="primary" :underline="false" @click="isFirstTime = false">
+            已经初始化过？直接登录
+          </el-link>
+        </div>
       </el-card>
     </div>
   </div>
@@ -191,8 +203,29 @@ const form = reactive({
 })
 
 const rules = {
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+  username: [
+    { required: true, message: '请输入用户名', trigger: 'blur' },
+    {
+      validator: (rule, value, cb) => {
+        if (isFirstTime.value && (value || '').trim().length < 2) cb(new Error('用户名至少 2 个字符'))
+        else cb()
+      },
+      trigger: 'blur',
+    },
+  ],
+  password: [
+    { required: true, message: '请输入密码', trigger: 'blur' },
+    {
+      // 只对首次建号校验强度；登录不拦老账号（历史口令可能不满足新策略）
+      validator: (rule, value, cb) => {
+        if (!isFirstTime.value) return cb()
+        if ((value || '').length < 8) return cb(new Error('密码至少 8 位'))
+        if (!/[A-Za-z]/.test(value) || !/\d/.test(value)) return cb(new Error('密码必须同时包含字母和数字'))
+        cb()
+      },
+      trigger: 'blur',
+    },
+  ],
   confirmPassword: [
     { required: true, message: '请确认密码', trigger: 'blur' },
     {
@@ -223,12 +256,18 @@ onMounted(async () => {
   // /enums 账本无关，登录页无账本也可加载（拦截器公开端点）。
   enumsStore.fetchEnums()
 
-  // 检查系统是否已初始化，决定显示注册还是登录
+  // 检查系统是否已初始化，决定显示“初始化系统”还是登录。
+  // 只有完全没有任何用户时才允许网页建首个管理员；已有用户时恢复走本机命令。
   try {
-    const res = await api.get('/auth/has-users')
-    isFirstTime.value = !res.hasUsers
+    const res = await api.get('/auth/bootstrap-status')
+    isFirstTime.value = !!res.can_bootstrap
   } catch {
-    // 出错时默认显示登录页
+    try {
+      const res = await api.get('/auth/has-users')
+      isFirstTime.value = !res.hasUsers
+    } catch {
+      // 出错时默认显示登录页
+    }
   }
   isReady.value = true
 })
@@ -268,8 +307,15 @@ async function handleLogin() {
     }
     router.push('/')
   } catch (e) {
-    const detail = e.response?.data?.detail || e.response?.data?.error?.message || '登录失败，请检查网络连接'
-    error.value = detail
+    const status = e.response?.status
+    const detail = e.response?.data?.detail || e.response?.data?.error?.message || ''
+    if (status === 429) {
+      error.value = detail || '登录尝试过多，账号已临时锁定，请稍后再试'
+    } else if (status === 403) {
+      error.value = detail || '账号已停用，请联系管理员'
+    } else {
+      error.value = detail || '登录失败，请检查网络连接'
+    }
   } finally {
     loading.value = false
   }
@@ -381,6 +427,26 @@ async function handleLogin() {
 
 .login-error :deep(.el-alert) {
   border-radius: 8px;
+}
+
+.login-hint {
+  margin-top: 4px;
+  color: #8899aa;
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+.login-hint code {
+  color: #a9c7e8;
+  background: #162030;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.login-switch {
+  text-align: center;
+  margin-top: 8px;
 }
 
 .loading-state {

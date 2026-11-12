@@ -19,13 +19,19 @@ headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user'}
 '''
         first = '''
 import database
+from tests.factories import ensure_default_account
+from test_support.auth import ensure_test_admin, test_auth_headers
 database.set_maintenance_mode(True)
 database.Base.metadata.create_all(database.get_engine())
-database.set_maintenance_mode(False)
-account = client.post('/api/accounts', json={'name': '虚构暂缓重启', 'code': 'todo-restart', 'type': 'company',
-    'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city'}, headers=headers)
-assert account.status_code == 200, account.text
-headers['X-Account-ID'] = str(account.json()['id'])
+try:
+    db = database.SessionLocal()
+    ensure_default_account(db, account_id=1, name='虚构暂缓重启', code='todo-restart')
+    ensure_test_admin(db, account_id=1)
+    db.close()
+finally:
+    database.set_maintenance_mode(False)
+headers['X-Account-ID'] = '1'
+headers.update(test_auth_headers())
 assert client.post('/api/intakes/upload', files={'file': ('虚构重启.pdf', b'%PDF-fictional-todo-restart', 'application/pdf')}, headers=headers).status_code == 200
 task = client.get('/api/business-todos?as_of=2026-10-24', headers=headers).json()['items'][0]
 result = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
@@ -33,17 +39,18 @@ result = client.post('/api/business-todos/decision', json={'key': task['key'], '
 assert result.status_code == 200, result.text
 '''
         second = '''
+from test_support.auth import test_auth_headers
 context = tools.get_connection_context({})
 aid = context['accounts'][0]['id']
 headers['X-Account-ID'] = str(aid)
+headers.update(test_auth_headers())
 tools.set_current_account({'account_id': aid, 'instance_id': identity['instance_id']})
 web = client.get('/api/business-todos?as_of=2026-10-24', headers=headers).json()
 assert tools.TOOL_HANDLERS['get_business_todos']({'as_of': '2026-10-24'}) == web
 assert web['items'][0]['status'] == 'deferred'
 assert web['items'][0]['decision']['reason'] == '虚构用户决定重启后仍保留'
-assert client.post('/api/auth/register', json={'username': 'fictional-todo-reader', 'password': 'fictional-todo-reader-123',
-    'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city'}, headers=headers).status_code == 200
-login = client.post('/api/auth/login', json={'username': 'fictional-todo-reader', 'password': 'fictional-todo-reader-123'}, headers=headers)
+# 重启后登录仍然可用：用第一个进程建的测试管理员口令重新签发令牌
+login = client.post('/api/auth/login', json={'username': 'test-admin', 'password': 'test-admin-pass-1'}, headers=headers)
 assert login.status_code == 200, login.text
 headers['Authorization'] = 'Bearer ' + login.json()['access_token']
 assert tools.TOOL_HANDLERS['list_journal_entries']({})['entries'] == []

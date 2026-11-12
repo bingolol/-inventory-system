@@ -745,12 +745,16 @@ def _purchase_invoice_two_lines(client, db):
 
 
 def test_two_line_red_reverses_tax_and_stock_per_mapped_blue_line(client, db):
-    """两行红票分别冲两条不同蓝票行：税额与库存按行各自计算，不重复不遗漏。
+    """两行红票分别冲两条不同蓝票行：金额与库存按行各自计算，不重复不遗漏。
 
     蓝票同票同商品已由部分唯一索引禁止，因此可映射的原票行只能各自对应
-    不同商品；这里用两行不同商品、税额 13/39 来验证逐行链路——若把整票税额
-    复制到每一行会得到 104，若只取首行会得到 13/13，两种错误都能被下面的
-    合计 52、逐行 [-13, -39]、凭证进项税 52、两条 -1 库存冲减同时抓住。
+    不同商品；这里用两行不同商品、含税 113/339 来验证逐行链路——若把整票
+    含税复制到每一行会得到 565 与 678，若只取首行会得到 113/113，两种错误
+    都能被下面的凭证 2202 借方 452、1405 贷方 452 合计与两条 -1 库存冲减
+    同时抓住。
+
+    原票是未认证专票（GT-D06）：进项税不可抵扣，采购入账时税额已并入存货
+    成本，因此冲红不得出现 222102，冲回的库存成本就是含税金额 452。
     """
     _switch_to_general(client)
     original, products, blue_items = _purchase_invoice_two_lines(client, db)
@@ -798,6 +802,7 @@ def test_two_line_red_reverses_tax_and_stock_per_mapped_blue_line(client, db):
         code: (Decimal(str(debit or 0)), Decimal(str(credit or 0)))
         for code, debit, credit in rows
     }
-    assert amounts['222102'] == (Decimal('0.00'), Decimal('52.00'))
+    assert '222102' not in amounts
+    assert amounts['1405'] == (Decimal('0.00'), Decimal('452.00'))
     assert amounts['2202'] == (Decimal('452.00'), Decimal('0.00'))
     assert db.get(Invoice, original.id).is_reversed is False

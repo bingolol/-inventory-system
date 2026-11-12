@@ -16,8 +16,9 @@ _gateway_authorized = contextvars.ContextVar('_gateway_authorized', default=Fals
     · X-Operator: user → 全部放行（前端正常操作）
     · X-Operator: ai → 白名单校验：命中放行（带 state_after 包装）；否则 403
 
-设计意图：前端在 get_operator() 依赖注入中自动设 X-Operator: user，
-脚本/curl 不设头直接 403；AI Agent 设 ai 走白名单。
+设计意图：X-Operator 只作 AIGateway 的通道判定（user/ai），不再参与身份认定；
+身份一律来自 Bearer 令牌。前端发 user，AI Agent 设 ai 走白名单；
+脚本/curl 不设头时写操作直接 403。
 
 白名单 AI_CAPABILITIES 是"唯一真相源"，同时驱动：
   - 本中间件的放行判断

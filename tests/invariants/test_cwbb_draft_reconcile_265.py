@@ -413,12 +413,18 @@ class TestDraftReconcileHttpPayload:
     """HTTP 侧：?reconcile=true 只追加载荷键，底稿既有响应键逐键不变。"""
 
     @pytest.fixture
-    def client(self, db, book):
+    def client(self, db, book, monkeypatch):
         from main import app
+        import database
         from database import get_db
+        from sqlalchemy.orm import sessionmaker
+        from test_support.auth import test_auth_headers
         from test_support.http_client import IsolatedTestClient
+        monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=db.get_bind()))
         app.dependency_overrides[get_db] = lambda: db
-        with IsolatedTestClient(app) as c:
+        test_auth_headers(account_id=1, db=db)
+        with IsolatedTestClient(
+                app, token_provider=lambda: test_auth_headers(account_id=1, db=db)) as c:
             c.headers.update({"X-Operator": "user", "X-Account-ID": "1"})
             yield c
         app.dependency_overrides.clear()

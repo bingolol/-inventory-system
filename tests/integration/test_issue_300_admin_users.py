@@ -32,6 +32,8 @@ def _make_user(db, username, password, role, account_id=1):
         account_id=account_id,
         is_active=True,
         role=role,
+        failed_login_count=0,
+        must_change_password=False,
     )
     db.add(user)
     db.commit()

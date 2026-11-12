@@ -60,7 +60,7 @@ def _no_invoice_purchase(db, client, *, supplier_id, product_id, unit_price, qua
 
 def _link_special_invoice(db, client, *, supplier_name, product_id, net, tax, gross,
                           order_id, issue_date="2026-02-03", quantity=10):
-    invoice_no = f"GT07-{uuid.uuid4().hex[:10]}"
+    invoice_no = f"GT07-{uuid.uuid4().hex[:10].upper()}"
     response = client.post("/api/invoices/quick", json={
         "invoice_no": invoice_no,
         "direction": "in",
@@ -81,7 +81,7 @@ def _link_special_invoice(db, client, *, supplier_name, product_id, net, tax, gr
                    "unit_price": str(net / quantity), "tax_rate": "0.13"}],
     }, headers=_headers())
     assert response.status_code == 200, response.text
-    db.expire_all()
+    db.rollback()
     invoice_id = db.query(Invoice).filter(Invoice.invoice_no == invoice_no).one().id
     return invoice_id, invoice_no, response.json()
 

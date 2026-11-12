@@ -8,7 +8,8 @@ from database import set_maintenance_mode
 
 
 @pytest.fixture(scope="module")
-def client():
+def client(bootstrap_db):
+    """认证默认开启后，测试身份需要先有账本；空库先由 bootstrap_db 建默认账本。"""
     from main import app
     with TestClient(app) as c:
         c.headers.update({"X-Operator": "user"})
@@ -138,12 +139,11 @@ class TestBootstrap:
         assert data["account_id"] > 0
 
     def test_bootstrap_init_idempotent(self, client):
-        """重复 init 返回 already"""
+        """重复 init 必须拒绝：库内已有用户/账本时不再是建账入口"""
         resp = client.post("/api/bootstrap/init", json={
             "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"})
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["status"] == "already"
+        assert resp.status_code == 403
+        assert resp.json()["error"]["code"] == "BOOTSTRAP_ALREADY_INITIALIZED"
 
     def test_reset_restores_guards_when_drops_fail(self, monkeypatch):
         """复位中途失败也必须把表与真相源防线装回来：防线不能留在被摘掉的状态。"""

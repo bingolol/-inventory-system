@@ -26,6 +26,13 @@ class User(Base):
     # 无声明默认值：创建用户必须显式给 role；旧库补列由 LEGACY_BACKFILL 登记为 admin
     role = Column(String(20), nullable=False, comment="系统角色(admin/user)")
     is_active = Column(Boolean, default=True)
+    # 登录防爆破：连续失败次数与锁定截止时间；成功后归零
+    failed_login_count = Column(Integer, nullable=False, comment="连续登录失败次数")
+    locked_until = Column(DateTime, nullable=True, comment="锁定截止时间(NULL表示未锁定)")
+    # 管理员建号/重置后的临时口令：下次登录必须先改密
+    must_change_password = Column(Boolean, nullable=False, comment="下次登录必须改密")
+    password_changed_at = Column(DateTime, nullable=True, comment="最近一次改密时间")
+    last_login_at = Column(DateTime, nullable=True, comment="最近一次登录时间")
     created_at = Column(DateTime, default=datetime.now)
 
 
@@ -39,6 +46,40 @@ class UserToken(Base):
     access_expires_at = Column(DateTime, nullable=False, comment="访问令牌过期时间")
     refresh_expires_at = Column(DateTime, nullable=False, comment="刷新令牌过期时间")
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
+
+
+# 账本成员：非管理员只能访问自己被授予的账本；管理员不受此表限制。
+# 每个用户建号时必须有一条默认成员行（等于 users.account_id），历史库由迁移回填。
+class UserAccount(Base):
+    __tablename__ = "user_accounts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    granted_by = Column(String(50), nullable=True,
+                        comment="授予人用户名；system:* 表示系统回填或建号自动授予")
+    created_at = Column(DateTime, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "account_id",
+                         name="uq_user_accounts_user_id_account_id"),
+    )
+
+
+# 认证审计：登录、改密、建号、授权拒绝等安全事件；不建外键，用户/账本删除后仍可追溯。
+class AuthAuditLog(Base):
+    __tablename__ = "auth_audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_type = Column(String(40), nullable=False, index=True)
+    success = Column(Boolean, nullable=False, index=True)
+    actor_user_id = Column(Integer, nullable=True, index=True)
+    actor_username = Column(String(50), nullable=True, index=True)
+    account_id = Column(Integer, nullable=True, index=True)
+    source_ip = Column(String(64), nullable=True)
+    user_agent = Column(String(200), nullable=True)
+    detail = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now, index=True)
 
 
 # 账本表：支持多公司/个人记账切换

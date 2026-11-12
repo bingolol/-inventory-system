@@ -88,4 +88,33 @@ describe('auth store 角色字段', () => {
       urban_tax_rate_tier: 'city',
     })
   })
+
+  it('登录响应带 must_change_password 时写入持久化标记', async () => {
+    api.post.mockResolvedValueOnce({ ...LOGIN_RESPONSE, must_change_password: true })
+    const store = useAuthStore()
+
+    await store.login('bigboss', 'secret-123')
+
+    expect(store.mustChangePassword).toBe(true)
+    expect(localStorage.getItem('auth_must_change_password')).toBe('1')
+  })
+
+  it('刷新令牌轮换后保存服务端返回的新 refresh token', async () => {
+    api.post.mockResolvedValueOnce(LOGIN_RESPONSE)
+    const store = useAuthStore()
+    await store.login('bigboss', 'secret-123')
+
+    api.post.mockResolvedValueOnce({
+      access_token: 'tok-new',
+      refresh_token: 'ref-new',
+      expires_in: 7200,
+      refresh_expires_in: 604800,
+    })
+    const ok = await store.refresh()
+
+    expect(ok).toBe(true)
+    expect(store.accessToken).toBe('tok-new')
+    expect(store.refreshToken).toBe('ref-new')
+    expect(localStorage.getItem('auth_refresh_token')).toBe('ref-new')
+  })
 })

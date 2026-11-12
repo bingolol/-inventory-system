@@ -449,6 +449,14 @@ BLIND_SPOTS: dict[tuple[str, str], tuple[str, bool, str]] = {
     ('POST', '/api/sales/{}/confirm-suspension'):
         ("ref", False, "无读键需求：SalesCustomers 把 ordersApi.confirmSuspendedSale 作为 "
                        "api.confirmSuspension 传给 OrderListView；handleConfirmSuspension 只 await 后刷新列表，不读返回值"),
+    ('GET', '/api/auth/bootstrap-status'):
+        ("direct", True, "Login.vue 直接 api.get，运行时拼 /api 前缀；读 can_bootstrap，失败回退 /auth/has-users 读 hasUsers"),
+    ('POST', '/api/auth/users/{}/reset-password'):
+        ("direct", True, "UsersManage.vue 直接 api.post；读 username 与 temporary_password 弹窗展示一次性口令"),
+    ('POST', '/api/auth/users/{}/status'):
+        ("direct", False, "无读键需求：UsersManage.vue 直接 api.post，只 await 后刷新列表，不读返回值"),
+    ('POST', '/api/auth/users/{}/unlock'):
+        ("direct", False, "无读键需求：UsersManage.vue 直接 api.post，只 await 后刷新列表，不读返回值"),
     ('POST', '/api/suppliers'):
         ("ref", False, "无读键需求：SupplyChain 走 useCrudDialog，创建后不读返回值"),
     ('PUT', '/api/bank-accounts/{}'):

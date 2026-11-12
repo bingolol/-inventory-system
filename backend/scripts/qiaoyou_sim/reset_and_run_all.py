@@ -121,6 +121,10 @@ def create_account_and_admin():
             password_hash=pwd_hash,
             password_salt=salt,
             account_id=acc.id,
+            role="admin",
+            is_active=True,
+            failed_login_count=0,
+            must_change_password=False,
         )
         db.add(admin)
         db.flush()

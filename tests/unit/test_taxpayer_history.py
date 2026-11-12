@@ -740,14 +740,14 @@ class TestCreationPaths:
         assert rows[0].effective_date == account.created_at.date()
 
     def test_bootstrap_writes_initial_history(self, db):
-        result = bootstrap_init(BootstrapInitRequest(taxpayer_type="small_scale", urban_tax_rate_tier="city"), db)
+        result = bootstrap_init(BootstrapInitRequest(taxpayer_type="small_scale", urban_tax_rate_tier="city"), None, db)
         rows = _history(db, result["account_id"])
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("small_scale", True)]
         assert rows[0].confirmation_status == "confirmed"
         assert rows[0].basis == "账本创建"
 
     def test_register_writes_initial_history(self, db):
-        result = register(InitialSetupRequest(username="new-user", password="test-password-123", taxpayer_type="small_scale", urban_tax_rate_tier="city"), db)
+        result = register(InitialSetupRequest(username="new-user", password="test-password-123", taxpayer_type="small_scale", urban_tax_rate_tier="city"), None, db)
         rows = _history(db, result.account_id)
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("small_scale", True)]
         assert rows[0].confirmation_status == "confirmed"
@@ -755,7 +755,7 @@ class TestCreationPaths:
     def test_auto_login_writes_initial_history(self, db, monkeypatch):
         # 首次初始化的口令只来自 AUTO_LOGIN_PASSWORD（#243），没有默认值可蹭
         monkeypatch.setenv("AUTO_LOGIN_PASSWORD", "测试口令")
-        result = auto_login(AutoLoginSetupRequest(taxpayer_type="small_scale", urban_tax_rate_tier="city"), db)
+        result = auto_login(AutoLoginSetupRequest(taxpayer_type="small_scale", urban_tax_rate_tier="city"), None, db)
         rows = _history(db, result.account_id)
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("small_scale", True)]
         assert rows[0].confirmation_status == "confirmed"

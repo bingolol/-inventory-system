@@ -23,10 +23,23 @@ from tests.factories import (
 from tests.helpers import get_entity_id, uniq
 
 from enums import OrderStatus
-from models import SaleOrder, SaleItem, Inventory, StockMove, Invoice
+from models import SaleOrder, SaleItem, Inventory, StockMove, Invoice, Account, User, UserAccount
+from database import set_maintenance_mode
 
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
+
+
+def _clear_identity_tables(db):
+    """bootstrap/init 只允许空库：模块前置先清身份与账本，再建账。"""
+    set_maintenance_mode(True)
+    try:
+        db.query(UserAccount).delete(synchronize_session=False)
+        db.query(User).delete(synchronize_session=False)
+        db.query(Account).delete(synchronize_session=False)
+        db.commit()
+    finally:
+        set_maintenance_mode(False)
 
 
 def round2(v):
@@ -36,6 +49,7 @@ def round2(v):
 @pytest.fixture(scope="module", autouse=True)
 def bootstrap(client, db):
     """模块级前置：初始化账本 + 科目表"""
+    _clear_identity_tables(db)
     resp = client.post("/api/bootstrap/init", json={
         "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"})
     assert resp.status_code == 200, f"bootstrap 失败: {resp.text}"
@@ -153,7 +167,7 @@ class Test创建销售单:
         """分摊后 unit_price 保留6位小数"""
 
     def test_duplicate_product_blocked(self, client, ids):
-        """销售单重复商品 → 422（发票驱动）"""
+        """销售单重复商品 → 409 ORDER_DUPLICATE_PRODUCT（发票驱动）"""
         resp = client.post("/api/invoices/quick", json={
 
             "certification_status": 'n_a',
@@ -167,10 +181,11 @@ class Test创建销售单:
                 {"product_id": ids["pid"], "quantity": 3, "unit_price": "200", "tax_rate": "0"},
             ],
         }, headers=HEADERS)
-        assert resp.status_code == 422, f"应返回 422，实为 {resp.status_code}: {resp.text}"
+        assert resp.status_code == 409, f"应返回 409，实为 {resp.status_code}: {resp.text}"
+        assert resp.json()["error"]["code"] == "ORDER_DUPLICATE_PRODUCT"
 
     def test_purchase_duplicate_product_blocked(self, client, ids):
-        """采购单重复商品 → 422（发票驱动）"""
+        """采购单重复商品 → 409 ORDER_DUPLICATE_PRODUCT（发票驱动）"""
         resp = client.post("/api/invoices/quick", json={
 
             "certification_status": 'n_a',
@@ -184,7 +199,8 @@ class Test创建销售单:
                 {"product_id": ids["pid"], "quantity": 3, "unit_price": "200", "tax_rate": "0"},
             ],
         }, headers=HEADERS)
-        assert resp.status_code == 422, f"应返回 422，实为 {resp.status_code}: {resp.text}"
+        assert resp.status_code == 409, f"应返回 409，实为 {resp.status_code}: {resp.text}"
+        assert resp.json()["error"]["code"] == "ORDER_DUPLICATE_PRODUCT"
 
     def test_different_products_ok(self, client, ids):
         """不同商品 → 正常创建（200）"""

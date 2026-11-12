@@ -82,8 +82,8 @@ def test_expense_amount_total_covers_whole_filter_not_the_page(client):
     year = date.today().year
     before = _list_summary(client, year, page_size=1)
 
-    for _ in range(EXPENSE_COUNT):
-        _create_expense(client, EXPENSE_AMOUNT, "截断场景")
+    for index in range(EXPENSE_COUNT):
+        _create_expense(client, EXPENSE_AMOUNT, f"截断场景-{index}")
 
     after = _list_summary(client, year, page_size=1)
     expected_delta = (EXPENSE_AMOUNT * EXPENSE_COUNT).quantize(Q2)

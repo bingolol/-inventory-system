@@ -264,6 +264,41 @@ class ErrorCode(str, Enum):
     AUTH_USER_MANAGE_FORBIDDEN = "AUTH_USER_MANAGE_FORBIDDEN"
     # 建号用户名与现有用户冲突（#300）
     AUTH_USERNAME_TAKEN = "AUTH_USERNAME_TAKEN"
+    # ── 全局认证边界（B2）──
+    # 受保护接口缺少登录令牌
+    AUTH_REQUIRED = "AUTH_REQUIRED"
+    # 令牌伪造、过期或用户已停用
+    AUTH_TOKEN_INVALID = "AUTH_TOKEN_INVALID"
+    # 非管理员访问未授予的账本
+    ACCOUNT_ACCESS_DENIED = "ACCOUNT_ACCESS_DENIED"
+    # 非管理员调用账本写接口或成员接口
+    ADMIN_REQUIRED = "ADMIN_REQUIRED"
+    # 临时密码未改：服务端业务拦截
+    PASSWORD_CHANGE_REQUIRED = "PASSWORD_CHANGE_REQUIRED"
+    # 用户管理（AP-8 收敛）
+    AUTH_USER_NOT_FOUND = "AUTH_USER_NOT_FOUND"
+    AUTH_CANNOT_DISABLE_SELF = "AUTH_CANNOT_DISABLE_SELF"
+    AUTH_LAST_ADMIN_PROTECTED = "AUTH_LAST_ADMIN_PROTECTED"
+    AUTH_CANNOT_RESET_SELF = "AUTH_CANNOT_RESET_SELF"
+    AUTH_ACCOUNT_LOCKED = "AUTH_ACCOUNT_LOCKED"
+    # 空库引导入口已被使用过（B2 双空校验）
+    BOOTSTRAP_ALREADY_INITIALIZED = "BOOTSTRAP_ALREADY_INITIALIZED"
+    # 用户名或口令错误（登录/刷新失败，AP-8 收敛）
+    AUTH_INVALID_CREDENTIALS = "AUTH_INVALID_CREDENTIALS"
+    # 已初始化后关闭注册入口（AP-8 收敛）
+    AUTH_REGISTRATION_CLOSED = "AUTH_REGISTRATION_CLOSED"
+    # 删除账本前置拒绝：仍被用户设为默认账本
+    ACCOUNT_DEFAULT_IN_USE = "ACCOUNT_DEFAULT_IN_USE"
+    # 账本成员授权（B4）
+    ACCOUNT_MEMBER_NOT_FOUND = "ACCOUNT_MEMBER_NOT_FOUND"
+    ACCOUNT_LAST_MEMBERSHIP_PROTECTED = "ACCOUNT_LAST_MEMBERSHIP_PROTECTED"
+    # 登录频率限制（进程内 20 次/5 分钟）
+    AUTH_LOGIN_RATE_LIMITED = "AUTH_LOGIN_RATE_LIMITED"
+    # 账号已停用
+    AUTH_ACCOUNT_DISABLED = "AUTH_ACCOUNT_DISABLED"
+    # 改密：旧口令错误 / 新旧口令相同
+    AUTH_OLD_PASSWORD_INCORRECT = "AUTH_OLD_PASSWORD_INCORRECT"
+    AUTH_PASSWORD_UNCHANGED = "AUTH_PASSWORD_UNCHANGED"
 
 
 # ErrorCode → (HTTP status, default action, 中文消息模板, AI指令)
@@ -368,7 +403,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "请改用 purchase_order_action=link_existing 并带 related_order_id 关联既有采购单，不要重试 auto_create。"
     ),
     ErrorCode.ORDER_DUPLICATE_PRODUCT: (
-        422, ActionType.USER_INPUT,
+        409, ActionType.USER_INPUT,
         "同一张单据不可出现两行同一商品，重复商品ID: {product_ids}；"
         "蓝票请按不同商品分行录入，折扣/赠品用金额或数量调整表达，不要拆成同商品多行。",
         "STOP_RETRYING. 同一商品多行属于票据异常，请向用户确认按不同商品分行或合并同商品行；不要静默合并。"
@@ -998,6 +1033,106 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "用户名已存在：{username}，请换一个用户名。",
         "STOP_RETRYING. 用户名全局唯一，换名即可，不得覆盖或改动现有账号。"
     ),
+    ErrorCode.AUTH_REQUIRED: (
+        401, ActionType.LOGIN,
+        "未登录或登录已过期，请重新登录。",
+        "STOP_RETRYING. 先完成登录获取令牌，再携带 Authorization: Bearer <token> 重试。"
+    ),
+    ErrorCode.AUTH_TOKEN_INVALID: (
+        401, ActionType.LOGIN,
+        "登录令牌无效或已过期，请重新登录。",
+        "STOP_RETRYING. 不重用、不伪造令牌；重新登录获取新令牌后再试。"
+    ),
+    ErrorCode.ACCOUNT_ACCESS_DENIED: (
+        403, ActionType.USER_SELECT,
+        "当前账号无权访问该账本，请选择自己有权限的账本。",
+        "STOP_RETRYING. 不跨账本读写；请从 GET /api/accounts 返回的账本中选择。"
+    ),
+    ErrorCode.ADMIN_REQUIRED: (
+        403, ActionType.CONTACT_ADMIN,
+        "该操作仅限管理员账号。",
+        "STOP_RETRYING. 不重试、不绕过角色检查；需要变更账本配置时请联系管理员。"
+    ),
+    ErrorCode.PASSWORD_CHANGE_REQUIRED: (
+        403, ActionType.USER_INPUT,
+        "当前账号必须先修改临时密码，才能继续业务操作。",
+        "STOP_RETRYING. 先调用 POST /api/auth/change-password 修改密码，再重试业务请求。"
+    ),
+    ErrorCode.AUTH_USER_NOT_FOUND: (
+        404, ActionType.USER_INPUT,
+        "用户不存在。",
+        "STOP_RETRYING. 核对用户 ID；不得按用户名猜一个已有账号。"
+    ),
+    ErrorCode.AUTH_CANNOT_DISABLE_SELF: (
+        409, ActionType.USER_INPUT,
+        "不能停用当前登录的管理员账号。",
+        "STOP_RETRYING. 停用自己会立即断开当前会话，请改用其他管理员操作。"
+    ),
+    ErrorCode.AUTH_LAST_ADMIN_PROTECTED: (
+        409, ActionType.CONTACT_ADMIN,
+        "不能停用最后一个启用的管理员。",
+        "STOP_RETRYING. 先启用或创建另一个管理员，再停用当前账号。"
+    ),
+    ErrorCode.AUTH_CANNOT_RESET_SELF: (
+        422, ActionType.USER_INPUT,
+        "重置自己的密码请使用“修改密码”，不走管理员重置。",
+        "STOP_RETRYING. 改用 POST /api/auth/change-password。"
+    ),
+    ErrorCode.AUTH_ACCOUNT_LOCKED: (
+        429, ActionType.USER_INPUT,
+        "账号因连续密码错误已锁定，请 {retry_after_minutes} 分钟后重试；也可由管理员在“用户管理”中解锁。",
+        "STOP_RETRYING. 等待锁定到期或由管理员解锁；不得继续尝试口令。"
+    ),
+    ErrorCode.BOOTSTRAP_ALREADY_INITIALIZED: (
+        403, ActionType.USER_INPUT,
+        "系统已初始化，bootstrap/init 仅限空库调用。",
+        "STOP_RETRYING. 库内已有用户或账本；请用管理员账号登录，不要重复初始化。"
+    ),
+    ErrorCode.AUTH_INVALID_CREDENTIALS: (
+        401, ActionType.LOGIN,
+        "用户名或密码错误。",
+        "STOP_RETRYING. 核对用户名与口令；不要把口令错误当成令牌过期去刷新。"
+    ),
+    ErrorCode.AUTH_REGISTRATION_CLOSED: (
+        403, ActionType.USER_INPUT,
+        "系统已初始化，请使用管理员账号登录；新账号由管理员创建。",
+        "STOP_RETRYING. 已有用户时注册入口关闭；登录后由管理员在用户管理中建号。"
+    ),
+    ErrorCode.ACCOUNT_DEFAULT_IN_USE: (
+        409, ActionType.USER_INPUT,
+        "该账本仍被用户设为默认账本，请先把这些用户的默认账本改到其他账本。",
+        "STOP_RETRYING. 先调整相关用户的默认账本，再删除该账本。"
+    ),
+    ErrorCode.ACCOUNT_MEMBER_NOT_FOUND: (
+        404, ActionType.USER_INPUT,
+        "该用户不是这个账本的成员。",
+        "STOP_RETRYING. 先调用 GET /api/accounts/{account_id}/members 核对现有成员。"
+    ),
+    ErrorCode.ACCOUNT_LAST_MEMBERSHIP_PROTECTED: (
+        409, ActionType.CONTACT_ADMIN,
+        "不能移除用户的最后一个账本。",
+        "STOP_RETRYING. 先给该用户授予另一个账本，再撤销这个成员关系。"
+    ),
+    ErrorCode.AUTH_LOGIN_RATE_LIMITED: (
+        429, ActionType.RETRY,
+        "登录尝试次数过多，请5分钟后再试。",
+        "WAIT. 5 分钟内不要继续尝试登录；等待窗口结束后再试。"
+    ),
+    ErrorCode.AUTH_ACCOUNT_DISABLED: (
+        403, ActionType.CONTACT_ADMIN,
+        "账号已停用，请联系管理员。",
+        "STOP_RETRYING. 停用账号不能登录；请联系管理员启用或换用其他账号。"
+    ),
+    ErrorCode.AUTH_OLD_PASSWORD_INCORRECT: (
+        422, ActionType.USER_INPUT,
+        "旧密码错误。",
+        "STOP_RETRYING. 请用户核对当前口令后重试；不要尝试猜测或绕过。"
+    ),
+    ErrorCode.AUTH_PASSWORD_UNCHANGED: (
+        422, ActionType.USER_INPUT,
+        "新密码不能与当前密码相同。",
+        "STOP_RETRYING. 请用户换一个不同的新口令。"
+    ),
 }
 
 
@@ -1026,6 +1161,7 @@ class BusinessError(Exception):
         action_data: dict[str, Any] | None = None,
         data: dict[str, Any] | None = None,
         ai_instruction: str | None = None,
+        headers: dict[str, str] | None = None,
     ):
         if not isinstance(code, ErrorCode):
             raise TypeError("BusinessError.code 必须是 ErrorCode")
@@ -1044,6 +1180,7 @@ class BusinessError(Exception):
         self.data = data or {}
         # AI 指令：优先用传入的，否则从 registry 取默认值
         self.ai_instruction = ai_instruction or ERROR_INSTRUCTION_MAP.get(code, "")
+        self.headers = headers or {}
         super().__init__(self.message)
 
     def to_dict(self) -> dict[str, Any]:

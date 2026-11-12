@@ -107,12 +107,12 @@ export async function ensurePaginationRows() {
     await fillList(api, {
       label: '分页预置供应商',
       pathname: '/api/suppliers',
-      build: ordinal => ({ name: `E2E分页供应商${ordinal}` }),
+      build: ordinal => ({ name: `E2E分页供应商${ordinal}`, confirm_duplicate_name: false }),
     })
     await fillList(api, {
       label: '分页预置客户',
       pathname: '/api/customers',
-      build: ordinal => ({ name: `E2E分页客户${ordinal}` }),
+      build: ordinal => ({ name: `E2E分页客户${ordinal}`, confirm_duplicate_name: false }),
     })
 
     // 采购/销售复用上面补足的商品与往来单位，先取 id 再建单
