@@ -2,6 +2,7 @@ import axios from 'axios'
 import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
 import { handleError } from '../utils/errorHandler'
+import { redirectToLogin } from '../utils/authPath'
 import { verifyConnection } from './instanceConnection'
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || ''
 const baseURL = import.meta.env.VITE_API_BASE_URL
@@ -161,7 +162,8 @@ api.interceptors.response.use(
       if (!refreshToken) {
         _isRefreshing = false
         authStore.logout()
-        window.location.href = '/login'
+        // P1-2：已在登录页时不再赋值 location.href，否则同址重载会无限循环
+        redirectToLogin(window.location.pathname)
         return Promise.reject(err)
       }
       try {
@@ -180,7 +182,7 @@ api.interceptors.response.use(
         _isRefreshing = false
         _onRefreshFailed(refreshErr)
         authStore.logout()
-        window.location.href = '/login'
+        redirectToLogin(window.location.pathname)
         return Promise.reject(refreshErr)
       }
     }

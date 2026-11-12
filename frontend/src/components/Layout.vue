@@ -197,6 +197,7 @@ import { ElMessage } from 'element-plus'
 import api from '../api/index'
 import intakeApi, { INTAKE_CHANGED_EVENT } from '../api/intake'
 import { handleError } from '../utils/errorHandler'
+import { isLoginPath, shouldLoadLayoutData } from '../utils/authPath'
 
 const accountStore = useAccountStore()
 const authStore = useAuthStore()
@@ -284,6 +285,11 @@ const isActive = (path) => activeMenuPath.value === path
 // ── 徽标：入口的 badge 字段声明数据源，目前只有资料收件箱的待整理（pending）份数 ──
 const intakePending = ref(0)
 const refreshIntakeBadge = async () => {
+  // P1-2：登录页不发起鉴权请求，否则 401 会触发跳转死循环
+  if (!shouldLoadLayoutData(route.path, authStore.isLoggedIn)) {
+    intakePending.value = 0
+    return
+  }
   try {
     const data = await intakeApi.listIntakes({ status: 'pending', skip: 0, limit: 1 })
     intakePending.value = data?.total ?? 0
@@ -297,7 +303,6 @@ const collapsedTitle = (entry) => {
   const pending = badgeCount(entry)
   return pending > 0 ? `${entry.title}（待整理 ${pending} 份）` : entry.title
 }
-watch(() => route.path, refreshIntakeBadge)
 
 const currentDate = ref('')
 const accounts = ref([])
@@ -324,6 +329,25 @@ const loadAccounts = async () => {
   } catch (e) { handleError(e, { defaultMsg: '加载账本列表失败，请刷新页面重试' }) }
 }
 
+// P1-2：登录页零鉴权加载；登录成功路由进业务页后再补一次，避免首屏 401 循环
+let layoutDataReady = false
+const ensureLayoutData = () => {
+  if (!shouldLoadLayoutData(route.path, authStore.isLoggedIn)) return
+  if (layoutDataReady) return
+  layoutDataReady = true
+  loadAccounts()
+  enumsStore.fetchEnums()
+}
+watch(() => route.path, (path) => {
+  if (isLoginPath(path)) {
+    layoutDataReady = false
+    accounts.value = []
+  } else {
+    ensureLayoutData()
+  }
+  refreshIntakeBadge()
+})
+
 const handleMenuSelect = (index) => { if (index !== route.path) router.push(index) }
 
 const onAccountChange = (id) => {
@@ -340,8 +364,7 @@ watch(() => accountStore.settingsRequested, () => { openRenameDialog() })
 
 let dateTimer
 onMounted(() => {
-  updateDate(); loadAccounts(); dateTimer = setInterval(updateDate, 60000)
-  enumsStore.fetchEnums()
+  updateDate(); ensureLayoutData(); dateTimer = setInterval(updateDate, 60000)
   refreshIntakeBadge()
   window.addEventListener(INTAKE_CHANGED_EVENT, refreshIntakeBadge)
   // 临时密码（管理员建号/重置）必须先改密才能继续使用
