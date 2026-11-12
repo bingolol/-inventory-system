@@ -12,7 +12,7 @@ from dependencies import get_user_from_token
 from enums import UserRole
 from errors import BusinessError, ErrorCode
 import models
-from models import Account
+from models import Account, UserAccount
 from schemas.user import (
     LoginRequest, LoginResponse,
     InitialSetupRequest, AutoLoginSetupRequest,
@@ -121,13 +121,11 @@ def _locked_seconds(user: models.User) -> int:
     return max(0, int(remaining))
 
 
-def _lockout_error(user: models.User) -> HTTPException:
+def _lockout_error(user: models.User) -> BusinessError:
     seconds = _locked_seconds(user)
-    minutes = max(1, (seconds + 59) // 60)
-    return HTTPException(
-        status_code=429,
-        detail=f"账号因连续 {MAX_LOGIN_FAILURES} 次密码错误已锁定，请 {minutes} 分钟后再试；"
-               "也可由管理员在“用户管理”中解锁",
+    return BusinessError(
+        code=ErrorCode.AUTH_ACCOUNT_LOCKED,
+        data={"retry_after_seconds": seconds},
         headers={"Retry-After": str(seconds)},
     )
 
@@ -191,11 +189,14 @@ def register(body: InitialSetupRequest, db: Session = Depends(get_db)):
         account_id=account.id,
         role=UserRole.ADMIN,
         is_active=True,
+        failed_login_count=0,
         must_change_password=False,
         password_changed_at=_now(),
     )
     db.add(user)
     db.flush()
+    db.add(UserAccount(user_id=user.id, account_id=account.id,
+                       granted_by="system:register"))
     return _issue_session(db, user)
 
 
@@ -209,9 +210,6 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
         _hash_password(body.password, _DUMMY_SALT)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
-    if not user.is_active:
-        raise HTTPException(status_code=403, detail="账号已停用，请联系管理员")
-
     if _locked_seconds(user) > 0:
         raise _lockout_error(user)
 
@@ -224,6 +222,10 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
         if _locked_seconds(user) > 0:
             raise _lockout_error(user)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
+
+    # 停用判定放在口令校验之后：先验口令，避免 403/401 差异被用来枚举用户名。
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="账号已停用，请联系管理员")
 
     _purge_expired_tokens(db)
     return _issue_session(db, user)
@@ -259,11 +261,14 @@ def auto_login(body: AutoLoginSetupRequest, db: Session = Depends(get_db)):
         account_id=acct.id,
         role=UserRole.ADMIN,
         is_active=True,
+        failed_login_count=0,
         must_change_password=False,
         password_changed_at=_now(),
     )
     db.add(user)
     db.flush()
+    db.add(UserAccount(user_id=user.id, account_id=acct.id,
+                       granted_by="system:auto-login"))
     return _issue_session(db, user)
 
 
@@ -346,6 +351,8 @@ def _require_admin(authorization: str, db: Session) -> models.User:
         raise HTTPException(status_code=401, detail="未登录或令牌无效")
     if user.role != UserRole.ADMIN:
         raise BusinessError(code=ErrorCode.AUTH_USER_MANAGE_FORBIDDEN)
+    if user.must_change_password:
+        raise BusinessError(code=ErrorCode.PASSWORD_CHANGE_REQUIRED)
     return user
 
 
@@ -369,10 +376,14 @@ def create_user(body: CreateUserRequest, db: Session = Depends(get_db),
         account_id=admin.account_id,
         role=UserRole.USER,
         is_active=True,
+        failed_login_count=0,
         must_change_password=True,
         password_changed_at=_now(),
     )
     db.add(user)
+    db.flush()
+    db.add(UserAccount(user_id=user.id, account_id=admin.account_id,
+                       granted_by=admin.username))
     db.commit()
 
     return UserCreatedResponse.model_validate(user)
@@ -389,7 +400,7 @@ def list_users(db: Session = Depends(get_db),
 def _get_user_or_404(db: Session, user_id: int) -> models.User:
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if user is None:
-        raise HTTPException(status_code=404, detail="用户不存在")
+        raise BusinessError(code=ErrorCode.AUTH_USER_NOT_FOUND)
     return user
 
 
@@ -419,7 +430,7 @@ def admin_reset_password(user_id: int, body: ResetPasswordRequest,
     admin = _require_admin(authorization, db)
     target = _get_user_or_404(db, user_id)
     if target.id == admin.id:
-        raise HTTPException(status_code=422, detail="重置自己的密码请使用“修改密码”，不走管理员重置")
+        raise BusinessError(code=ErrorCode.AUTH_CANNOT_RESET_SELF)
 
     temporary = body.new_password or _generate_temporary_password()
     salt = _generate_salt()
@@ -445,9 +456,9 @@ def set_user_status(user_id: int, body: SetUserStatusRequest,
     target = _get_user_or_404(db, user_id)
     if not body.is_active:
         if target.id == admin.id:
-            raise HTTPException(status_code=409, detail="不能停用当前登录的管理员账号")
+            raise BusinessError(code=ErrorCode.AUTH_CANNOT_DISABLE_SELF)
         if target.role == UserRole.ADMIN and target.is_active and _active_admin_count(db, target.id) == 0:
-            raise HTTPException(status_code=409, detail="不能停用最后一个启用的管理员")
+            raise BusinessError(code=ErrorCode.AUTH_LAST_ADMIN_PROTECTED)
         _revoke_user_tokens(db, target.id)
     target.is_active = body.is_active
     if body.is_active:

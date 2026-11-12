@@ -28,6 +28,8 @@ def get_operator(x_operator: Optional[str] = Header(None, alias="X-Operator"),
         try:
             user = get_user_from_token(token, db)
             if user is not None:
+                if user.must_change_password:
+                    raise BusinessError(code=ErrorCode.PASSWORD_CHANGE_REQUIRED)
                 return user.username
         finally:
             db.close()

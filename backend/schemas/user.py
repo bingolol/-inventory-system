@@ -181,6 +181,8 @@ class UserListItem(BaseModel):
         """展示层统一到分钟；created_at 缺值给空串，锁定/登录时间保持 NULL。"""
         if value is None:
             return "" if info.field_name == "created_at" else None
+        if info.field_name == "locked_until" and isinstance(value, datetime) and value <= datetime.now():
+            return None  # 锁定已自然过期：输出层不再显示“已锁定”
         if isinstance(value, str):
             return value
         return value.strftime("%Y-%m-%d %H:%M")
