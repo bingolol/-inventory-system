@@ -114,6 +114,7 @@ def _issue_session(db: Session, user: models.User, request: Request | None = Non
         account_id=user.account_id,
         role=user.role,
         expires_in=int(ACCESS_TOKEN_TTL.total_seconds()),
+        refresh_expires_in=int(REFRESH_TOKEN_TTL.total_seconds()),
         must_change_password=bool(user.must_change_password),
     )
 

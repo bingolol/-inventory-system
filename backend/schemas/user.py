@@ -77,6 +77,7 @@ class LoginResponse(BaseModel):
     account_id: int
     role: str
     expires_in: int
+    refresh_expires_in: int
     must_change_password: bool = False
 
 
