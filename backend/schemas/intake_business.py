@@ -6,8 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validat
 from errors import BusinessError, ErrorCode, legal_values_text
 from operation_result import EntityType
 from enums import (EXPENSE_FUNCTIONAL_CATEGORIES, INTAKE_BUSINESS_KIND_LABELS,
-                   INTAKE_BUSINESS_KIND_PATTERN, INTAKE_SETTLEMENT_BY_BUSINESS_KIND,
-                   INTAKE_SETTLEMENT_LABELS)
+                   INTAKE_BUSINESS_KIND_PATTERN, INTAKE_BUSINESS_PURPOSE_VALUES,
+                   INTAKE_SETTLEMENT_BY_BUSINESS_KIND, INTAKE_SETTLEMENT_LABELS)
 
 FACT_LABELS = {
     'business_kind': '业务类型', 'purpose': '用途', 'actual_date': '实际交付或服务日期',
@@ -40,7 +40,9 @@ class BusinessFacts(BaseModel):
     # 不用 `Literal[*元组]`（星号下标是 3.11 语法，打包目标 Python 3.10+）。
     # 同层的 purpose 是用途分类，与实体类型无关，不引用这里。
     business_kind: Optional[str] = Field(None, pattern=INTAKE_BUSINESS_KIND_PATTERN)
-    purpose: Optional[Literal['materials', 'resale', 'self_use', 'service', 'expense']] = None
+    # purpose 的合法值唯一出处是 enums.INTAKE_BUSINESS_PURPOSE_VALUES（四分支子集的并集）；
+    # 校验走 validator 派生（Literal 手抄并集是抄本，G-33 的 Literal 判据会拦回流）。
+    purpose: Optional[str] = None
     actual_date: Optional[date] = None
     delivery_completed: Optional[bool] = None
     partner_id: Optional[int] = Field(None, gt=0)
@@ -70,6 +72,14 @@ class BusinessFacts(BaseModel):
         if value is not None and value not in EXPENSE_FUNCTIONAL_CATEGORIES:
             raise ValueError(
                 f"费用功能分类“{value}”不合法，合法值：{legal_values_text(EXPENSE_FUNCTIONAL_CATEGORIES)}")
+        return value
+
+    @field_validator("purpose")
+    @classmethod
+    def _purpose_from_enum(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and value not in INTAKE_BUSINESS_PURPOSE_VALUES:
+            raise ValueError(
+                f"用途“{value}”不合法，合法值：{legal_values_text(INTAKE_BUSINESS_PURPOSE_VALUES)}")
         return value
 
 

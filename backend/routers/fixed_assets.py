@@ -22,6 +22,7 @@ from dependencies import Pagination
 from utils import Q2, _d
 from utils.price import tax_from_rate, with_tax_from, ROUND_HALF_UP
 import crud
+from lineage import reads
 from uow import unit_of_work
 from commands.base import dispatch, dispatch_safe
 from commands.fixed_asset_commands import (
@@ -35,6 +36,7 @@ from operation_result import EntityType
 router = APIRouter()
 
 
+@reads(models.FixedAsset.accumulated_depreciation_l4)
 def _to_out(asset) -> FixedAssetOut:
     return FixedAssetOut(
         id=asset.id,
@@ -55,6 +57,8 @@ def _to_out(asset) -> FixedAssetOut:
 
 
 @router.get("", response_model=FixedAssetListResponse)
+# 列表与合计都只装配引擎算好的累计折旧展示值（行项 + SQL 聚合），出口层声明（§2.12）
+@reads(models.FixedAsset.accumulated_depreciation_l4)
 def list_fixed_assets(
     status: Optional[str] = None,
     pag: Pagination = Depends(),

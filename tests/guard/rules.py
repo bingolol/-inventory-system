@@ -918,17 +918,36 @@ def _regex_alternatives(text: str) -> list[str]:
 
 
 def _detect_g33(rel: str, tree: ast.Module):
-    """业务代码禁止抄写枚举集合（列表/元组/集合字面量与正则候选集），改引用 enums 常量（#139）。
+    """业务代码禁止抄写枚举集合（列表/元组/集合字面量、校验正则候选集与 Literal 值集），改引用 enums 常量（#139）。
 
     判据固定在「≥2 成员且全部来自同一真相源集合」的抄本上：单个值在 in/out、
     pending、company 这类跨命名空间同名词上必然误报，散值不在本规则射程内
     （G-31 科目码、G-32 实体键没有同名词，才做得成逐值拦截）。
+
+    Literal[...] 值集与列表字面量同罪：schema 字段把合法值抄进类型标注，enums 改值时
+    它不会跟着长（#331）。`Literal[*命名元组]` 的解包引用不是抄本（元素是 Starred/名字，
+    不是字符串常量，判据天然看不见）；打包目标 Python 3.10+ 时按仓库惯例走 pattern 或
+    validator 引用命名子集。
+
+    **① 手抄并集的处置（round3 核实版）**：`schemas/intake_business` 的五值 Literal
+    横跨四个分支子集（PurchasePurpose / INTAKE_SALE / INTAKE_FIXED_ASSET /
+    INTAKE_EXPENSE），任何单一子集都装不下它——存量已收编：enums.IntakeBusinessPurpose
+    真值类把并集本身命名成真相源集合，schema 校验走 validator 派生；判据据此能识别
+    「并集形状」的回流，手抄同值域 Literal 即红（正反样例见 SAMPLES["G-33"]，
+    变异自证：收编抄本改回 Literal 看红）。svc 层 expense 分支的标量比较经 round3
+    核实为明确安全区域（值源同源、单值集合语义等价），不在本判据射程。
     """
     if rel == "backend/enums.py":
         return
     skip = _docstring_node_ids(tree) | _fstring_part_node_ids(tree)
+    # Literal[...] 的 slice 也是 ast.Tuple：集合分支跳过它，同一条抄本只报一次
+    literal_slice_ids = {id(node.slice) for node in ast.walk(tree)
+                         if isinstance(node, ast.Subscript)
+                         and isinstance(node.value, ast.Name)
+                         and node.value.id == "Literal"
+                         and isinstance(node.slice, ast.Tuple)}
     for node in ast.walk(tree):
-        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)) and id(node) not in literal_slice_ids:
             values = [element.value for element in node.elts
                       if isinstance(element, ast.Constant) and isinstance(element.value, str)]
             if len(values) < 2 or len(values) != len(node.elts):
@@ -938,6 +957,21 @@ def _detect_g33(rel: str, tree: ast.Module):
                 yield Violation(
                     "G-33", rel, node.lineno,
                     _g33_hint(names, len(set(values))),
+                )
+        elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) \
+                and node.value.id == "Literal":
+            slice_node = node.slice
+            elements = slice_node.elts if isinstance(slice_node, ast.Tuple) else [slice_node]
+            values = [element.value for element in elements
+                      if isinstance(element, ast.Constant) and isinstance(element.value, str)]
+            if len(values) < 2 or len(values) != len(elements):
+                continue
+            names = _copies_of_truth_set(values)
+            if names:
+                yield Violation(
+                    "G-33", rel, node.lineno,
+                    f"校验 Literal 抄写枚举值集（{len(set(values))} 值，属 {'/'.join(names)}），"
+                    f"改由 enums.py 命名子集派生（pattern 或 validator 引用）",
                 )
         elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
                 and id(node) not in skip):
@@ -2817,12 +2851,25 @@ def _detect_g21(rel: str, source: str):
 _G33_JS_ARRAY = re.compile(r"\[([^\[\]{}<>]{2,400}?)\]")
 _G33_JS_QUOTED = re.compile(r"""['"]([^'"\n]{1,24})['"]""")
 _G33_JS_OPTION_LABEL = re.compile(r"""<el-option\b[^>]*?label=["']([^"']+)["']""")
+# 最内层对象字面量（内容不再含花括号）；键位只认 `{` 或 `,` 之后的标识符/引号键，
+# 排除三元表达式 `cond ? 'a' : 'b'`、方法名 `handle()`、解构默认值等伪键。
+_G33_JS_OBJECT = re.compile(r"\{([^{}]{2,400}?)\}")
+_G33_JS_OBJECT_KEY = re.compile(
+    r"""(?:\{|,)\s*(?:([A-Za-z_$][A-Za-z0-9_$]*)|(['"])([^'"\n]{1,24})\2)\s*:""")
 
 
 def _detect_g33_js(rel: str, source: str):
-    """前端禁止抄写枚举下拉集合：选项数组与 <el-option> 字面量组一律改接 /api/enums（#139）。
+    """前端禁止抄写枚举下拉集合：选项数组、<el-option> 字面量组与对象键集一律改接 /api/enums（#139）。
 
     与 Python 侧同一判据——必须≥2 项且全部来自同一真相源集合，散值不判。
+
+    对象字面量键集（#331）：`{ resale: '销售商品', service: '维修等服务' }` 的键位就是
+    值集的键位投影——后端给该枚举加值，这份键表不会跟着长。判据把键集当值集判。
+    **③ branchPurposeLabels 类标签表的明确处置**：值集已同源（选项由 /api/enums 下发的
+    值集 map 生成，字面量只承载界面文案，缺标签回落原值可见不丢选项），收编方向是标签
+    随 /api/enums 下发后前端改读 enumsStore——在那之前，存量 16 处键集抄本按文件登记在
+    allowlist.CLEANUP_ENTRIES（rule=G-33，票号 #331，带理由与上限；违规消失不删条目，
+    apply_allowlist 的过期防呆会红；同一文件新增第 17 处键集抄本立即红）。
     """
     for match in _G33_JS_ARRAY.finditer(source):
         values = _G33_JS_QUOTED.findall(match.group(1))
@@ -2844,6 +2891,19 @@ def _detect_g33_js(rel: str, source: str):
             yield Violation(
                 "G-33", rel, line,
                 f"<el-option> 硬编码枚举选项（{'/'.join(names)}），改 v-for 接 /api/enums 真相源",
+            )
+    for match in _G33_JS_OBJECT.finditer(source):
+        # 对含花括号的完整匹配取键：开括号是首键的锚点，只扫 group(1) 会漏掉第一个键
+        keys = [a or c for a, _, c in _G33_JS_OBJECT_KEY.findall(match.group(0))]
+        if len(keys) < 2:
+            continue
+        names = _copies_of_truth_set(keys)
+        if names:
+            line = source.count("\n", 0, match.start()) + 1
+            yield Violation(
+                "G-33", rel, line,
+                f"对象字面量键位抄写枚举集合（{'/'.join(names)} 的 {len(set(keys))} 键），"
+                f"键位取值改接 /api/enums 真相源；界面文案映射的存量处置见 allowlist.CLEANUP_ENTRIES",
             )
 
 

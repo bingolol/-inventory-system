@@ -21,25 +21,25 @@ scripts/run_test_layers.py 的 QUICK_TARGETS）、pre-commit
 
 绿灯的边界（后来人别把绿灯当「读侧已安全」）
 --------------------------------------------
-判据读的是**装饰器声明表**，不是函数体实际读了什么。所以这条门禁只能证明
-「已声明的部分自洽」，证明不了「报表层没绕过引擎」。三处落差（#155 开工实测行号；
-报表侧 6 处直读与 balance_sheet 的声明清理归 #159，落地后以那边为准）：
-- 声明了但判据看不出绕过：crud/finance/balance_sheet.py:30-32 把 §2.3 的三个
-  禁令字段（SaleOrder.total_price_l1 / PurchaseOrder.total_price_l1 /
-  Expense.amount_l1，即用单据合计代替总账）声明成合法 @reads；
-  crud/finance/tax_declarations.py:549 更松，声明了函数体里根本不读的 Expense.amount_l1。
-- 读了但没声明，TS02 因此看不见：engine_ledger.py:128/137 直接读
-  LedgerAccountBalance.balance_l4（经 LedgerSnapshot.bal() 供利润表/资产负债表消费），
-  0 条 @reads。今天 TS02 是 0 违规，部分原因正是「没人声明」而不是「没人读」。
-- TS02 判据（registry.py 的 validate_invariants）按**作域**分层：
-  出口层（`lineage.SCOPES["export"]` = routers/ 与 commands/ 的响应/回执装配）允许
-  @reads 一个 L4 展示值，其余层读 L4 仍 ERROR。「L4 不参与计算」口径不变，
-  出口层放行的只是「把已算好的派生值装配出去展示」这种作域。
-  分层依据只有 SCOPES 这一张表，判据里不散写目录字符串；加豁免位要在表里加，
-  在判据里 `if "routers" in ...` 算违规写法。
-  仍然不要顺手给报表函数补 @reads——#159 落地前补声明会立刻红 12+ 处；真被 TS02
-  拦住时，出口是改读 L2 聚合/引擎入口（提示文案里已列具体函数），删声明或改 tier
-  不算修复。
+TS01~TS07 与 AS-08/09/10 判的是**声明表自洽**：声明的写入/读取之间不矛盾。
+函数体实际读了什么，声明层看不见——这一缺口由 TS003 体扫描补（#331）：扫描函数体
+里 `<变量>.<列>_l4` 形态的属性读取（本地变量承载 ORM 实体，如 `cache.average_cost_l4`），
+未声明、非写邻、非豁免即红；出口层经本地变量读 L4 列也在射程内。判据本体在
+truth_source_scanner.scan_l4_body_reads()；确属要保留的历史形状在
+truth_source_scanner.L4_BODY_READ_EXEMPTIONS 按 (模块, 函数限定名, 属性名) 登记 + 理由，
+条目数有棘轮上限，形状消失条目即红。
+出口层展示读取（§2.12）必须在 routers/commands 的装配函数上声明 @reads：
+routers.bank_reconcile 三列、routers.inventory 两接口、routers.export /
+routers.products / routers.fixed_assets 的装配函数都已声明
+（test_出口层声明读L4展示值不判红 钉）。仍然不要顺手给报表函数补 @reads——
+非出口层读 L4，声明本身就会被 TS02/AS-08 判红；真被拦住时，出口是改读
+L2 聚合/引擎入口（提示文案里已列具体函数），删声明或改 tier 不算修复。
+TS02 判据（registry.py 的 validate_invariants）按**作域**分层：
+出口层（`lineage.SCOPES["export"]` = routers/ 与 commands/ 的响应/回执装配）允许
+@reads 一个 L4 展示值，其余层读 L4 仍 ERROR。「L4 不参与计算」口径不变，
+出口层放行的只是「把已算好的派生值装配出去展示」这种作域。
+分层依据只有 SCOPES 这一张表，判据里不散写目录字符串；加豁免位要在表里加，
+在判据里 `if "routers" in ...` 算违规写法。
 
 运行：pytest tests/invariants/test_truth_source_gate.py -v
 """
@@ -137,7 +137,8 @@ def test_破坏自检_第二个writes必须触发TS01(monkeypatch, populated_reg
 def test_破坏自检_l4字段被读必须触发TS02(monkeypatch, populated_registry):
     """接线有效性：声明一个读取 L4 派生缓存的 @reads，TS02 必须变红
 
-    新代码把 L4 缓存当计算输入时，没有声明就没有任何报警。
+    新代码把 L4 缓存当计算输入且做了声明时，声明层这条判据拦；未声明的读取
+    由 TS003 体扫描拦（test_破坏自检_出口层未声明读L4列必须触发TS003 钉）。
     读方 ghost_report 不在出口层，所以这条判红不受出口层放行影响；出口层那一侧
     由 test_出口层声明读L4展示值不判红 钉。
     """
@@ -232,3 +233,132 @@ def test_出口层作域只有一张表且非出口层全档判红():
                        "policy.entity_profile", "mcp_server.tools", ""):
         assert not in_scope(not_export, EXPORT_SCOPE), (
             f"{not_export!r} 被判成出口层了——它的 L4 读取会绕过 TS02/AS-08")
+
+
+# ─── TS003 体扫描（#331）：未声明的 L4 属性读取 ───
+
+def _declaration_sets(registry):
+    """声明表的判定键集：reads/writers 各一组 (模块, 函数限定名, 字段路径)。"""
+    reads = {(r.func_module, r.func_qualname, r.field.path) for r in registry.reads}
+    writers = {(w.func_module, w.func_qualname, w.field.path) for w in registry.writes}
+    return reads, writers
+
+
+def test_体扫描全仓无未声明L4读取():
+    """TS003 现役门禁：函数体经本地变量读 L4 列必须「已声明 / 写邻 / 豁免」三选一
+
+    这层补注册表/DSL 只看声明表时看不见的缺口——出口层经本地变量
+    （cache.average_cost_l4 形态）读 L4 列而没补 @reads，TS02/AS-08 都打不中。
+    bank_reconcile 三列与 inventory 两接口的已声明展示读取、引擎对自己派生字段的
+    旧值读，也由这条用例一并钉住不红。
+    """
+    violations = scanner.scan_l4_body_reads()
+    assert not violations, "体扫描发现违规：\n" + scanner.render_violations(violations)
+
+
+def test_破坏自检_出口层未声明读L4列必须触发TS003(populated_registry):
+    """接线有效性：出口层经本地变量读 L4 列而未声明，体扫描必须红
+
+    cache.average_cost_l4 形态正是 TS02/AS-08 的盲区：没有声明时两层都看不见，
+    只有体扫描拦得住。
+    """
+    import ast
+
+    reads, writers = _declaration_sets(populated_registry)
+    tree = ast.parse(
+        "def ghost_read(cache):\n"
+        "    return cache.average_cost_l4\n"
+    )
+    violations = scanner._l4_body_violations(
+        [("routers.ghost", "backend/routers/ghost.py", tree)],
+        scanner._l4_attr_index(), reads, writers)
+    report = scanner.render_violations(scanner.error_violations(violations))
+    assert "TS003" in report and "average_cost_l4" in report, (
+        f"出口层未声明的 L4 读取没有触发 TS003——接线失效。当前报告：{report!r}")
+    assert "routers.ghost" in report, f"报告没点名读方模块：{report!r}"
+
+
+def test_体扫描对已声明出口层读取放行(monkeypatch, populated_registry):
+    """正向对照：同一形态补上 @reads 声明后体扫描放行
+
+    没有这一句，「TS003 没报」在声明路径没接通时也是绿的。
+    """
+    import ast
+
+    from lineage import FieldRef, TIER_L4, ReadRecord
+
+    reader = ReadRecord(
+        field=FieldRef("Inventory.average_cost_l4"), tier=TIER_L4, source="derived",
+        func_qualname="ghost_read", func_module="routers.ghost",
+    )
+    monkeypatch.setattr(populated_registry, "_reads",
+                        [*populated_registry.reads, reader])
+    reads, writers = _declaration_sets(populated_registry)
+    tree = ast.parse(
+        "def ghost_read(cache):\n"
+        "    return cache.average_cost_l4\n"
+    )
+    violations = scanner._l4_body_violations(
+        [("routers.ghost", "backend/routers/ghost.py", tree)],
+        scanner._l4_attr_index(), reads, writers)
+    assert not violations, f"已声明读取被判红：{scanner.render_violations(violations)}"
+
+
+def test_体扫描写邻读与writer旧值读放行(populated_registry):
+    """两条内置放行的正向钉子：写邻读（本函数对该列有赋值）与同字段 writer 旧值读
+
+    引擎增量推导读自己派生目标的旧值（new = old + delta）是合法形状：
+    一条由 @writes/@derives 声明表放行，一条由同函数赋值放行。两条失守都会让
+    engine_inventory/engine_ledger 的既有读取大面积红。
+    """
+    import ast
+
+    reads, writers = _declaration_sets(populated_registry)
+    writers = writers | {("engine_ghost", "ghost_writer", "Inventory.total_value_l4")}
+    tree = ast.parse(
+        "def ghost_writer(cache):\n"
+        "    cache.quantity_l4 = cache.quantity_l4 + 1\n"
+        "    return cache.total_value_l4\n"
+    )
+    violations = scanner._l4_body_violations(
+        [("engine_ghost", "backend/engine_ghost.py", tree)],
+        scanner._l4_attr_index(), reads, writers)
+    assert not violations, f"写邻读/writer 旧值读被判红：{scanner.render_violations(violations)}"
+
+
+def test_体扫描豁免条目生效且棘轮只减不增():
+    """豁免登记口的正向与防退化：登记的形状放行；条目数不许超过棘轮上限
+
+    豁免是「确认保留的历史形状」的登记处，不是 allowlist 的第二张脸：
+    形状消失条目即红（test_体扫描豁免条目形状消失即红 钉），数量只减不增。
+    """
+    import ast
+
+    tree = ast.parse(
+        "class PersonalAdvance:\n"
+        "    @property\n"
+        "    def remaining_amount(self):\n"
+        "        return self.paid_amount_l4\n"
+    )
+    violations = scanner._l4_body_violations(
+        [("models", "backend/models.py", tree)], scanner._l4_attr_index(), set(), set())
+    assert not violations, f"登记在案的豁免形状被判红：{scanner.render_violations(violations)}"
+
+    assert len(scanner.L4_BODY_READ_EXEMPTIONS) <= scanner._TS003_EXEMPTION_RATCHET_MAX, (
+        "豁免条目数涨过棘轮上限——新增豁免必须先论证并上调上限")
+
+
+def test_体扫描豁免条目形状消失即红():
+    """自过期防呆：豁免条目对应的读取形状不在源码（或已被其他规则放行）时必须红
+
+    没有这一条，收编完的豁免条目会留成第二张 allowlist——豁免只在「形状还在且
+    没有更好的放行路」时有效。
+    """
+    import ast
+
+    tree = ast.parse("def unrelated():\n    return 1\n")
+    violations = scanner._l4_body_violations(
+        [("models", "backend/models.py", tree)], scanner._l4_attr_index(), set(), set())
+    report = scanner.render_violations(scanner.error_violations(violations))
+    assert "stale_exemption_entry" in report and "PersonalAdvance.remaining_amount" in report, (
+        f"豁免条目形状消失没有判红——自过期防呆失效。当前报告：{report!r}")

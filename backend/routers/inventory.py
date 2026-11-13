@@ -86,6 +86,10 @@ def get_alerts(account_id: int = Depends(get_account_id), db: Session = Depends(
 
 
 @router.put("/{product_id}", response_model=schemas.InventoryOut)
+# 调整后的回执只装配引擎算好的 L4 展示值（§2.12）；调整本体在 commands → InventoryEngine
+@reads(Inventory.quantity_l4)
+@reads(Inventory.average_cost_l4)
+@reads(Inventory.total_value_l4)
 def adjust_inventory(product_id: int, data: schemas.InventoryAdjust, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
     with unit_of_work(db):
         inv = dispatch(AdjustInventory(

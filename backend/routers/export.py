@@ -14,7 +14,7 @@ from crud.finance.income_statement import generate_income_statement
 from enums import OrderStatus
 from openpyxl import Workbook
 from lineage import reads
-from models import Product
+from models import Inventory, Product
 
 router = APIRouter()
 
@@ -49,6 +49,7 @@ def _stream_csv(rows: list[list], headers: list[str], filename: str):
 @router.get("/products")
 @reads(Product.purchase_price_l3)
 @reads(Product.sale_price_l3)
+@reads(Inventory.quantity_l4)
 def export_products(format: str = "excel", search: str = None, category: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     _, products = crud.list_products(db, account_id, limit=10000, search=search, category=category)
     headers = ["ID", "编码", "名称", "分类", "单位", "进价", "售价", "库存", "预警线", "描述"]
@@ -71,6 +72,8 @@ def export_products(format: str = "excel", search: str = None, category: str = N
 
 
 @router.get("/inventory")
+# 库存价值是成本引擎算好的展示值，经本地变量（inv_cache）装配进导出文件，出口层声明（§2.12）
+@reads(Inventory.total_value_l4)
 def export_inventory(format: str = "excel", alert_only: bool = False, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     _, items = crud.list_inventory(db, account_id, limit=10000, alert_only=alert_only)
     headers = ["ID", "编码", "名称", "分类", "单位", "当前库存", "预警线", "状态", "进价", "售价", "库存价值"]
@@ -163,6 +166,7 @@ def export_sales(format: str = "excel", start_date: str = None, end_date: str = 
 
 
 @router.get("/products-batch")
+@reads(Inventory.quantity_l4)
 def export_products_batch(
     product_ids: str,
     format: str = "excel",

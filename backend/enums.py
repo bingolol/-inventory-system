@@ -429,6 +429,23 @@ ORDER_STATUS_VALUES = _enum_values(OrderStatus)
 PAYMENT_STATUS_VALUES = _enum_values(PaymentStatus)
 PAYMENT_METHOD_VALUES = _enum_values(PaymentMethod)
 PURCHASE_PURPOSE_VALUES = _enum_values(PurchasePurpose)
+
+
+class IntakeBusinessPurpose:
+    """收件业务事实 purpose 的全域（schemas.intake_business.BusinessFacts.purpose 校验用）。
+
+    四个分支子集（INTAKE_*_PURPOSE_VALUES，见上方）的并集；expense 与
+    EntityType.EXPENSE.value 同值。真值类形态让 G-33 的 Literal/集合判据能认出
+    「横跨多分支子集」的手抄并集——单看任何一个子集都装不下它。
+    """
+    MATERIALS = "materials"
+    RESALE = "resale"
+    SERVICE = "service"
+    SELF_USE = "self_use"
+    EXPENSE = "expense"
+
+
+INTAKE_BUSINESS_PURPOSE_VALUES = _enum_values(IntakeBusinessPurpose)
 INVOICE_DIRECTION_VALUES = _enum_values(InvoiceDirection)
 INVOICE_TYPE_VALUES = _enum_values(InvoiceType)
 CERTIFICATION_STATUS_VALUES = _enum_values(CertificationStatus)

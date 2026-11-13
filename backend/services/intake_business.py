@@ -13,8 +13,9 @@ from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
 from utils.price import line_amount_from, ROUND_HALF_UP
-from enums import (INTAKE_EXCLUDED_EXPENSE_CATEGORIES, INTAKE_FIXED_ASSET_PURPOSE_VALUES,
-                   INTAKE_SALE_PURPOSE_VALUES, PURCHASE_PURPOSE_VALUES)
+from enums import (INTAKE_EXCLUDED_EXPENSE_CATEGORIES, INTAKE_EXPENSE_PURPOSE_VALUES,
+                   INTAKE_FIXED_ASSET_PURPOSE_VALUES, INTAKE_SALE_PURPOSE_VALUES,
+                   PURCHASE_PURPOSE_VALUES)
 from operation_result import EntityType
 
 
@@ -64,7 +65,7 @@ def validate_business(db, account_id, intake, facts):
         partner = db.query(partner_model).filter_by(id=f.partner_id, account_id=account_id).first()
         if not partner or partner.name != intake.counterparty_name:
             raise BusinessError(code=ErrorCode.INTAKE_PARTNER_INVALID)
-    elif (f.purpose != EntityType.EXPENSE.value or (has_invoice and f.input_tax_deducted) or
+    elif (f.purpose not in INTAKE_EXPENSE_PURPOSE_VALUES or (has_invoice and f.input_tax_deducted) or
           f.expense_category in INTAKE_EXCLUDED_EXPENSE_CATEGORIES or
           (has_invoice and intake.direction != 'in') or (not has_invoice and f.tax_amount != 0)):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
