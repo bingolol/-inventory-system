@@ -928,6 +928,14 @@ def _detect_g33(rel: str, tree: ast.Module):
     它不会跟着长（#331）。`Literal[*命名元组]` 的解包引用不是抄本（元素是 Starred/名字，
     不是字符串常量，判据天然看不见）；打包目标 Python 3.10+ 时按仓库惯例走 pattern 或
     validator 引用命名子集。
+
+    **① 手抄并集的处置（round3 核实版）**：`schemas/intake_business` 的五值 Literal
+    横跨四个分支子集（PurchasePurpose / INTAKE_SALE / INTAKE_FIXED_ASSET /
+    INTAKE_EXPENSE），任何单一子集都装不下它——存量已收编：enums.IntakeBusinessPurpose
+    真值类把并集本身命名成真相源集合，schema 校验走 validator 派生；判据据此能识别
+    「并集形状」的回流，手抄同值域 Literal 即红（正反样例见 SAMPLES["G-33"]，
+    变异自证：收编抄本改回 Literal 看红）。svc 层 expense 分支的标量比较经 round3
+    核实为明确安全区域（值源同源、单值集合语义等价），不在本判据射程。
     """
     if rel == "backend/enums.py":
         return
