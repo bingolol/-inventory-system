@@ -28,7 +28,7 @@ from operation_result import EntityType
 from services.report_contract import format_amount
 from utils import Q2, _d
 from utils.period import tax_period_bounds
-from utils.price import ROUND_HALF_UP
+from utils.price import quantize, ROUND_HALF_UP
 
 DECLARATION_TABLES = {
     'vat': VATDeclaration,
@@ -78,8 +78,8 @@ def _tax_type_label(tax_type: str) -> str:
     return TAX_TYPE_LABELS.get(tax_type, tax_type)
 
 
-def _q2(value: Decimal) -> Decimal:
-    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
+# 金额对齐到分的唯一出处是 utils.price.quantize（AP-7.2/§2.5）；本地只留调用别名。
+_q2 = quantize
 
 
 def _declared_fact(db: Session, account_id: int, tax_type: str, period: str) -> dict | None:

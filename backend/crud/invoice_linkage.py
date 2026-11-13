@@ -14,7 +14,6 @@ related_order_id + related_order_type 推导。
 """
 
 from typing import Set, List, Optional
-from decimal import Decimal
 from sqlalchemy.orm import Session
 from sqlalchemy import exists as sa_exists
 
@@ -26,8 +25,7 @@ from operation_result import EntityType
 from services.purchase_invoice_supplement import (
     build_second_supplement_error, supplement_voucher_invoice,
 )
-from utils import Q2, to_decimal
-from utils.price import ROUND_HALF_UP
+from utils.price import quantize
 
 # 与 schema pattern、422 合法值提示共用同一真相源集合，避免两套清单漂移
 VALID_ORDER_TYPES = tuple(EntityType(value) for value in INVOICE_LINK_ORDER_TYPE_VALUES)
@@ -167,9 +165,8 @@ def _reject_second_supplement_link(db, account_id: int, purchase_order,
     raise build_second_supplement_error(purchase_order, supplemented)
 
 
-def _q2(value) -> Decimal:
-    """金额对齐到分：ROUND_HALF_UP，仓库统一口径。"""
-    return to_decimal(value).quantize(Q2, rounding=ROUND_HALF_UP)
+# 金额对齐到分的唯一出处是 utils.price.quantize（AP-7.2/§2.5）；本地只留调用别名。
+_q2 = quantize
 
 
 @writes(models.PurchaseInvoiceDiscrepancy.invoice_total_l1)
@@ -230,8 +227,9 @@ def validate_link_target(db: Session, account_id: int, order_type: str, order_id
     上下文时依次执行——
     - 供应商一致门（supplier_recheck=True）：新建关联，或对方名称/关联目标相对库内
       现值变化时执行，错配 422 拒绝；
-    - 单次补账门与差额登记（purchase_gates=True）：新建关联或更新提供 related_order_id
-      时执行，该采购单一经补账拒绝第二张补票关联、金额不一致显式登记差额。
+    - 单次补账门与差额登记（purchase_gates=True）：新建关联、更新提供 related_order_id，
+      或关联目标变化（type 翻转，round4 发现1）时执行，该采购单一经补账拒绝第二张
+      补票关联、金额不一致显式登记差额。
     只传位置参数的调用保持原行为：仅目标校验。
     """
     if not order_type or not order_id:

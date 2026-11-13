@@ -18,7 +18,7 @@ from domain.purchase_purpose import resolve_inventory_account_code
 from enums import (CertificationStatus, InvoiceChangeType, InvoiceDirection, InvoiceReviewStatus,
                    InvoiceType, OrderSourceKind, OrderStatus, PaymentMethod, TaxpayerType)
 from utils import to_decimal, Q2
-from utils.price import without_tax_from, line_amount_from, ROUND_HALF_UP
+from utils.price import quantize, without_tax_from, line_amount_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from schemas.invoice import normalize_invoice_code, normalize_invoice_no, validate_private_advance_purchase
 from services.personal_advance_link import create_linked_purchase_advance
@@ -101,9 +101,8 @@ def _as_date(value) -> Optional[date]:
             data={"details": f"日期格式无效: {value}，应为 YYYY-MM-DD"})
 
 
-def _q2(value) -> Decimal:
-    """金额对齐到分：ROUND_HALF_UP，仓库统一口径。"""
-    return to_decimal(value).quantize(Q2, rounding=ROUND_HALF_UP)
+# 金额对齐到分的唯一出处是 utils.price.quantize（AP-7.2/§2.5）；本地只留调用别名。
+_q2 = quantize
 
 
 def _reject_duplicate_no_invoice_purchase(db, cmd: "CreateInvoice", db_invoice: Invoice) -> None:
@@ -114,7 +113,7 @@ def _reject_duplicate_no_invoice_purchase(db, cmd: "CreateInvoice", db_invoice: 
     同含税合计（Q2 对齐到分后相等）、同生效业务日期（business_date 回落
     issue_date_l1，与自动生单取同一个日期）。
 
-    候选供应商取两条解析的并集（_invoice_candidate_supplier_ids）：counterparty_name ↔
+    候选供应商取两条解析的并集（invoice_candidate_supplier_ids，crud.invoice_linkage）：counterparty_name ↔
     Supplier.name，加上 confirmed_business['partner_id'] 指定的供应商——自动生单在
     confirmed_business 存在时用 partner_id 当供应商，只按票面名称匹配会漏掉 partner 侧的
     无票采购单。候选集限定无票采购且未取消；不按「是否已关联发票」过滤——已关联过的
@@ -788,7 +787,9 @@ class UpdateInvoiceHandler(CommandHandler):
                 invoice=invoice, counterparty_name=invoice.counterparty_name,
                 exclude_invoice_id=invoice.id,
                 supplier_recheck=supplier_recheck_needed,
-                purchase_gates=cmd.related_order_id is not None)
+                # type 翻转即新建采购关联：单次补账门与差额登记不能被 type-only PUT
+                # 绕开（round4 发现1，A 档复现），与供应商一致门同跟关联目标变化。
+                purchase_gates=(cmd.related_order_id is not None or related_target_changed))
         # GT-D07：更新路径也可能把补票置为已认证或补建关联，统一在落库后补记价税分离
         if (invoice.certification_status_l3 == CertificationStatus.CERTIFIED
                 and invoice.direction == InvoiceDirection.IN):
