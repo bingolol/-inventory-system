@@ -1084,6 +1084,10 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 前端下拉选项数组与 el-option 字面量组
             ("frontend/src/views/demo.vue", "<script setup>\nconst options = [\"在用\", \"停用\", \"报废\", \"已冲红\"]\n</script>\n"),
             ("frontend/src/views/demo.vue", "<template>\n  <el-option label=\"在用\" value=\"在用\" />\n  <el-option label=\"停用\" value=\"停用\" />\n</template>\n"),
+            # #331：schema Literal 把值集抄进类型标注（真值集子集同样命中）
+            ("backend/schemas/demo.py", "from typing import Literal\n\nKIND = Literal['materials', 'resale']\n"),
+            # #331：对象字面量键位枚举枚举值（键集 = 值集的键位投影）
+            ("frontend/src/views/demo.vue", "<script setup>\nconst labels = { resale: '销售商品', service: '维修等服务' }\n</script>\n"),
         ],
         [
             # 引用真相源常量
@@ -1098,6 +1102,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             ("backend/services/demo.py", "def doc():\n    \"\"\"在用与停用资产都参与折旧，报废不参与。\"\"\"\n    return None\n"),
             # 前端由真相源渲染下拉，不写死选项
             ("frontend/src/views/demo.vue", "<template>\n  <el-option v-for=\"opt in store.assetStatusOptions\" :key=\"opt.value\" :label=\"opt.label\" :value=\"opt.value\" />\n</template>\n"),
+            # Literal 值不在同一真相源集合（另一命名空间）不判
+            ("backend/schemas/demo.py", "from typing import Literal\n\nUNIT = Literal['元', '万元']\n"),
+            # 对象键位不属枚举值（布局尺寸这类自家词表）不判；键位由真相源派生的映射不判
+            ("frontend/src/views/demo.vue", "<script setup>\nconst size = { width: 100, height: 200 }\nconst labels = enumsStore.purposeLabels\n</script>\n"),
+            # 对象键位后接冒号以外的形态（三元、方法名）不算键，不判
+            ("frontend/src/views/demo.vue", "<script setup>\nconst opt = ok ? 'resale' : 'service'\nfunction resale() {}\n</script>\n"),
         ],
     ),
     "G-34": (
