@@ -198,6 +198,9 @@ class JournalEngine:
             state="posted",
             source_type=source_model,
             source_id=source.get("source_id"),
+            # 补账凭证携带采购单引用（#331），供部分唯一索引在 DB 层拦「一单一补账」；
+            # 其他凭证 source 不带该键 → NULL，不受索引约束
+            purchase_order_ref=source.get("purchase_order_ref"),
             amount_total_l2=sum(Decimal(str(l["debit"])) for l in lines),
             is_reversal=source.get("is_reversal", False),
             reversed_entry_id=source.get("reversed_entry_id"),

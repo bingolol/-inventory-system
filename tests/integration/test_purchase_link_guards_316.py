@@ -13,6 +13,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 import models
 from commands.base import dispatch
@@ -355,6 +356,107 @@ class TestUpdatePathSupplierGuard:
         assert invoice.related_order_id == order_id
 
 
+class TestUpdatePathTypeFlipGuard:
+    """round3 R3-1 / #331 条目4：update 重核判据补 related_order_type。
+
+    修复前 type-only PUT（不传 related_order_id）绕开供应商一致门：sale_order 翻成
+    purchase_order、id 沿用旧值撞号，错配采购关联零门建立（round3 A 档复现，
+    脚本 .scratch/verify-round3/verify_r3_1_type_only.py）。收进 validate_link_target
+    单一入口后，关联目标 = related_order_type + related_order_id 成对，type 翻转
+    同属关联目标变化，必须重核供应商一致。
+    """
+
+    def _bare_in_invoice(self, client, supplier_name):
+        """不带关联的裸进项发票（round3 复现脚本同形态）。"""
+        invoice_no = f"R3TF-{uuid.uuid4().hex[:10].upper()}"
+        response = client.post("/api/invoices", json={
+            "certification_status": "n_a", "is_red_invoice": False,
+            "invoice_no": invoice_no,
+            "direction": "in", "invoice_type": "special",
+            "tax_rate": "0.01", "amount_without_tax": "100.00",
+            "tax_amount": "1.00", "amount_with_tax": "101.00",
+            "counterparty_name": supplier_name,
+            "issue_date": "2026-09-20",
+        }, headers=_headers())
+        assert response.status_code == 200, response.text
+        return invoice_no
+
+    def _link_as_sale_order(self, db, invoice_id, order_id):
+        """撞号前提：库内发票已按 sale_order 关联到与采购单同号的 id（round3 蓝本：
+        两表各自自增 id 撞号，type-only PUT 合成对 (purchase_order, 旧 sale id) 恰好
+        指向真实采购单）。这里用 ORM 直设关联，不依赖自增序号的自然撞号。"""
+        db.expire_all()
+        invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
+        invoice.related_order_type = "sale_order"
+        invoice.related_order_id = order_id
+        db.commit()
+
+    def test_type_only_flip_to_mismatched_purchase_rejected(self, client, db):
+        """只改 related_order_type 翻成采购单：关联目标变化必须重核供应商一致，
+        错配（发票侧 S ≠ 采购单供应商 P）422 拒绝，事务回滚关联不变。"""
+        supplier_p_id, supplier_p_name = _supplier(client)
+        _, supplier_s_name = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_p_id,
+                                        product_id=product_id)
+        invoice_no = self._bare_in_invoice(client, supplier_s_name)
+        invoice_id = _invoice_id(db, invoice_no)
+        self._link_as_sale_order(db, invoice_id, order_id)
+
+        put = client.put(f"/api/invoices/{invoice_id}", json={
+            "related_order_type": "purchase_order",
+        }, headers=_headers())
+        assert put.status_code == 422, put.text
+        assert _error_code(put) == "INVOICE_LINK_SUPPLIER_MISMATCH"
+
+        # 拒绝整事务回滚：type 翻转不落库，关联保持 sale_order 形状
+        db.expire_all()
+        invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
+        assert invoice.related_order_type == "sale_order"
+        assert invoice.related_order_id == order_id
+
+    def test_type_only_flip_with_matching_supplier_passes(self, client, db):
+        """type 翻转本身不是错：发票侧名称与采购单供应商一致时，翻转放行。"""
+        supplier_id, supplier_name = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
+                                        product_id=product_id)
+        invoice_no = self._bare_in_invoice(client, supplier_name)
+        invoice_id = _invoice_id(db, invoice_no)
+        self._link_as_sale_order(db, invoice_id, order_id)
+
+        put = client.put(f"/api/invoices/{invoice_id}", json={
+            "related_order_type": "purchase_order",
+        }, headers=_headers())
+        assert put.status_code == 200, put.text
+        db.expire_all()
+        invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
+        assert invoice.related_order_type == "purchase_order"
+        assert invoice.related_order_id == order_id
+
+    def test_type_only_flip_without_id_collision_blocked_by_target_check(self, client, db):
+        """不撞号时（合成对指向不存在的采购单）先被目标存在性校验拦下：
+        type-only 并非无条件畅通，撞号才是绕到供应商门的前提（round3 对照）。"""
+        supplier_p_id, _ = _supplier(client)
+        _, supplier_s_name = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_p_id,
+                                        product_id=product_id)
+        invoice_no = self._bare_in_invoice(client, supplier_s_name)
+        invoice_id = _invoice_id(db, invoice_no)
+        # 关联到采购单号 +1 的 id：采购表没有这个 id，合成对目标不存在
+        self._link_as_sale_order(db, invoice_id, order_id + 1)
+
+        put = client.put(f"/api/invoices/{invoice_id}", json={
+            "related_order_type": "purchase_order",
+        }, headers=_headers())
+        assert put.status_code == 404, put.text
+        assert _error_code(put) == "ORDER_NOT_FOUND"
+        db.expire_all()
+        invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
+        assert invoice.related_order_type == "sale_order"
+
+
 class TestSupplierMatchViaPartnerId:
     """round2 发现3：名称∪confirmed_business.partner_id 并集判据在 link_existing 的用例。
 
@@ -422,3 +524,79 @@ def _invoice_id(db, invoice_no: str) -> int:
     invoice = db.query(models.Invoice).filter(
         models.Invoice.invoice_no == invoice_no).one()
     return invoice.id
+
+
+class TestSupplementPurchaseRefDBGuard:
+    """#331 条目3：补账凭证落采购单引用列，一单一补账由 DB 部分唯一索引兜底。
+
+    应用层判据（supplement_voucher_invoice 的 query-then-insert）在并发交错时可能
+    两边同时查空；purchase_order_ref + (source_type, purchase_order_ref) 部分唯一
+    索引把第二笔拦在 DB 层。冲红凭证不带引用列，不受索引限制。
+    """
+
+    def _certified_supplement(self, client, db):
+        """走真实链路造一张已补账凭证：无票采购 + 认证补票 → 价税分离入账。"""
+        supplier_id, supplier_name = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
+                                        product_id=product_id)
+        invoice_no, response = _link_invoice(
+            client, supplier_name=supplier_name, product_id=product_id,
+            total="1100.00", order_id=order_id)
+        assert response.status_code == 200, response.text
+        cert = client.post(f"/api/invoices/{_invoice_id(db, invoice_no)}/certify",
+                           json={"certification_date": "2026-02-03"}, headers=_headers())
+        assert cert.status_code == 200, cert.text
+        db.expire_all()
+        return order_id, _supplement_vouchers(db, order_id)
+
+    def test_supplement_voucher_stamps_purchase_order_ref(self, client, db):
+        order_id, vouchers = self._certified_supplement(client, db)
+        assert len(vouchers) == 1
+        assert vouchers[0].purchase_order_ref == order_id
+        # 引用列只落在补账凭证上：同库其他凭证（采购凭证等）保持 NULL
+        stamped = db.query(AccountMove).filter(
+            AccountMove.purchase_order_ref.isnot(None)).all()
+        assert [m.id for m in stamped] == [vouchers[0].id]
+
+    def test_second_supplement_ref_rejected_at_db_level(self, client, db):
+        """顺序双写（绕过应用层 query-then-insert 的并发交错等价形状）：
+        同 (source_type, purchase_order_ref) 第二行被部分唯一索引拒绝。"""
+        order_id, vouchers = self._certified_supplement(client, db)
+        assert len(vouchers) == 1
+        first = vouchers[0]
+
+        ghost = AccountMove(
+            ledger_id=first.ledger_id, name="DB-兜底演练", move_type=first.move_type,
+            date_l1=first.date_l1, state="posted",
+            source_type=NO_INVOICE_SUPPLEMENT, source_id=first.source_id + 1000000,
+            purchase_order_ref=order_id,
+        )
+        db.add(ghost)
+        with pytest.raises(IntegrityError) as exc:
+            db.flush()
+        # SQLite 部分唯一索引报错不带索引名，按冲突列定位到本索引
+        assert "UNIQUE constraint failed" in str(exc.value)
+        assert ("account_moves.source_type, account_moves.purchase_order_ref"
+                in str(exc.value))
+        db.rollback()
+        db.expire_all()
+        assert len(_supplement_vouchers(db, order_id)) == 1
+
+    def test_reversal_voucher_without_ref_allowed(self, client, db):
+        """冲红凭证由 reverse_journal 自建 source、不带采购单引用：NULL 不受索引约束。"""
+        _, vouchers = self._certified_supplement(client, db)
+        first = vouchers[0]
+        reversal = AccountMove(
+            ledger_id=first.ledger_id, name="冲红演练", move_type=first.move_type,
+            date_l1=first.date_l1, state="posted",
+            source_type=NO_INVOICE_SUPPLEMENT, source_id=first.source_id,
+            is_reversal=True,
+        )
+        db.add(reversal)
+        db.flush()
+        db.expire_all()
+        row = db.query(AccountMove).filter(AccountMove.id == reversal.id).one()
+        assert row.is_reversal is True
+        assert row.purchase_order_ref is None
+        db.rollback()

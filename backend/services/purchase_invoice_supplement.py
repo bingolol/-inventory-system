@@ -241,6 +241,9 @@ def post_supplement_adjustment(db, account_id: int, invoice):
         "payable_adjustment": payable_adjustment,
         "source_model": SOURCE_MODEL,
         "source_id": invoice.id,
+        # 采购单引用随凭证落列（#331）：应用层「一单一补账」判据之外的 DB 层兜底，
+        # (source_type, purchase_order_ref) 部分唯一索引在并发/直写时拦第二张
+        "purchase_order_ref": purchase_order.id,
         "date": invoice_date,
     }
     move = post_journal(db, account_id, EntityType.PURCHASE_INVOICE_SUPPLEMENT, source)
