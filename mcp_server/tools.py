@@ -3685,7 +3685,7 @@ TOOL_TEMPLATES = [
                 },
                 "invoice_type": {"type": "string", "enum": list(INVOICE_TYPE_VALUES), "description": "按票面填写：ordinary 普票 / special 专票"},
                 "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "description": "company=公司付款(贷2202应付账款) / private_advance=个人垫付(贷2241其他应付款)；必须按用户实际结算方式显式传"},
-                "purpose": {"type": "string", "enum": list(PURCHASE_PURPOSE_VALUES), "default": "resale", "description": "采购用途: materials=维修/生产材料(借1403原材料) / resale=转售商品(借1405库存商品)。维修材料必须显式选 materials，不能默认当商品；不确定时先问用户"},
+                "purpose": {"type": "string", "enum": list(PURCHASE_PURPOSE_VALUES), "default": "resale", "description": "采购用途: materials=维修/生产材料 / resale=转售商品，落账科目见 domain/purchase_purpose.py 映射。维修材料必须显式选 materials，不能默认当商品；不确定时先问用户"},
                 "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False},
             },
