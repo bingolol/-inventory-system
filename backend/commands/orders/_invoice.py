@@ -23,7 +23,7 @@ from errors import BusinessError, ErrorCode
 from schemas.invoice import normalize_invoice_code, normalize_invoice_no, validate_private_advance_purchase
 from services.personal_advance_link import create_linked_purchase_advance
 from services.purchase_invoice_supplement import (
-    post_supplement_adjustment, supplement_voucher_invoice,
+    post_supplement_adjustment, reject_second_supplement_error, supplement_voucher_invoice,
 )
 from services.payable_status import recalculate_payment_status
 from services.asset_category import ensure_fixed_asset_category_change
@@ -116,28 +116,16 @@ def _reject_duplicate_no_invoice_purchase(db, cmd: "CreateInvoice", db_invoice: 
     同含税合计（Q2 对齐到分后相等）、同生效业务日期（business_date 回落
     issue_date_l1，与自动生单取同一个日期）。
 
-    候选供应商取两条解析的并集：counterparty_name ↔ Supplier.name，加上
-    confirmed_business['partner_id'] 指定的供应商——自动生单在 confirmed_business
-    存在时用 partner_id 当供应商，只按票面名称匹配会漏掉 partner 侧的无票采购单。
-    候选集限定无票采购且未取消；不按「是否已关联发票」过滤——已关联过的也不允许
-    再 auto_create 一张同金额新单。命中即拒绝并提示改用 link_existing 关联原单，
+    候选供应商取两条解析的并集（_invoice_candidate_supplier_ids）：counterparty_name ↔
+    Supplier.name，加上 confirmed_business['partner_id'] 指定的供应商——自动生单在
+    confirmed_business 存在时用 partner_id 当供应商，只按票面名称匹配会漏掉 partner 侧的
+    无票采购单。候选集限定无票采购且未取消；不按「是否已关联发票」过滤——已关联过的
+    也不允许再 auto_create 一张同金额新单。命中即拒绝并提示改用 link_existing 关联原单，
     不创建发票、不创建采购单。
     """
     effective_date = _as_date(cmd.business_date) or db_invoice.issue_date_l1
-    candidate_supplier_ids = {
-        row[0] for row in db.query(models.Supplier.id).filter(
-            models.Supplier.account_id == cmd.account_id,
-            models.Supplier.name == db_invoice.counterparty_name,
-        ).all()
-    }
-    partner_id = (cmd.confirmed_business or {}).get('partner_id')
-    if partner_id is not None:
-        partner = db.query(models.Supplier).filter(
-            models.Supplier.account_id == cmd.account_id,
-            models.Supplier.id == partner_id,
-        ).first()
-        if partner is not None:
-            candidate_supplier_ids.add(partner.id)
+    candidate_supplier_ids = _invoice_candidate_supplier_ids(
+        db, cmd.account_id, db_invoice.counterparty_name, cmd.confirmed_business)
     if not candidate_supplier_ids:
         return
     candidates = db.query(models.PurchaseOrder).filter(
@@ -227,8 +215,8 @@ def _reject_second_supplement_link(db, account_id: int, purchase_order,
 
     补账按采购单维度幂等：该采购单已有任何一张发票的 purchase_invoice_supplement
     凭证时，再关联第二张补票，认证就会做第二笔独立差额调整、两次合计与票面对不上。
-    取票面「拒绝」选项（票面允许的另一个选项是返回原关联）。BR-37 拆票取舍：
-    拆票必须在首次补账前完成关联，已有补账凭证的采购单一律不再接受新的补票关联。
+    取票面「拒绝」选项。该采购单一经补账（首张票认证），不再接受任何第二张补票的
+    关联或认证。
     """
     if purchase_order is None:
         return
@@ -236,15 +224,7 @@ def _reject_second_supplement_link(db, account_id: int, purchase_order,
         db, account_id, purchase_order.id, exclude_invoice_id=exclude_invoice_id)
     if supplemented is None:
         return
-    raise BusinessError(
-        code=ErrorCode.PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED,
-        data={
-            "order_no": purchase_order.order_no or f"#{purchase_order.id}",
-            "order_id": purchase_order.id,
-            "existing_invoice_no": supplemented.invoice_no or "",
-            "existing_id": supplemented.id,
-        },
-    )
+    raise reject_second_supplement_error(purchase_order, supplemented)
 
 
 @writes(models.PurchaseInvoiceDiscrepancy.invoice_total_l1)
@@ -882,6 +862,8 @@ class UpdateInvoiceHandler(CommandHandler):
             if target_type is not None and target_id is not None:
                 validate_link_target(db, cmd.account_id, target_type, target_id)
 
+        original_counterparty_name = invoice.counterparty_name
+        original_related_order_id = invoice.related_order_id
         field_map = {
             'invoice_no': new_no,
             'invoice_code': new_code,
@@ -904,21 +886,31 @@ class UpdateInvoiceHandler(CommandHandler):
             if v is not None:
                 setattr(invoice, k, v)
         # 关联变更落到采购单时核对金额：与采购单不一致的差额显式登记（#316），相等不登记。
-        # 与创建路径同一组门（供应商一致、单次补账），更新路径不能成为绕过入口（F1/F2）
-        if (cmd.related_order_id is not None
-                and invoice.related_order_type == EntityType.PURCHASE_ORDER.value):
+        # 与创建路径同一组门（供应商一致、单次补账），更新路径不能成为绕过入口（F1/F2）。
+        # 供应商一致只在名称或关联目标相对库内现值变化时重核：供应商主数据改名不改变
+        # 发票侧名称，未动名称的 PUT 不重跑（否则改名后合法关联全被误拒）；只改名称
+        # 不带关联参数的 PATCH 也撞这道门，错配关系不能经 PATCH 建立。
+        supplier_recheck_needed = (
+            invoice.counterparty_name != original_counterparty_name
+            or (cmd.related_order_id is not None
+                and cmd.related_order_id != original_related_order_id))
+        if ((cmd.related_order_id is not None or supplier_recheck_needed)
+                and invoice.related_order_type == EntityType.PURCHASE_ORDER.value
+                and invoice.related_order_id is not None):
             linked_purchase_order = db.query(models.PurchaseOrder).filter(
                 models.PurchaseOrder.id == invoice.related_order_id,
                 models.PurchaseOrder.account_id == cmd.account_id,
             ).first()
-            _reject_supplier_mismatched_purchase_link(
-                db, cmd.account_id, invoice.counterparty_name,
-                None, linked_purchase_order)
-            _reject_second_supplement_link(
-                db, cmd.account_id, linked_purchase_order,
-                exclude_invoice_id=invoice.id)
-            _register_purchase_invoice_discrepancy(
-                db, cmd.account_id, invoice, linked_purchase_order)
+            if supplier_recheck_needed:
+                _reject_supplier_mismatched_purchase_link(
+                    db, cmd.account_id, invoice.counterparty_name,
+                    None, linked_purchase_order)
+            if cmd.related_order_id is not None:
+                _reject_second_supplement_link(
+                    db, cmd.account_id, linked_purchase_order,
+                    exclude_invoice_id=invoice.id)
+                _register_purchase_invoice_discrepancy(
+                    db, cmd.account_id, invoice, linked_purchase_order)
         # GT-D07：更新路径也可能把补票置为已认证或补建关联，统一在落库后补记价税分离
         if (invoice.certification_status_l3 == CertificationStatus.CERTIFIED
                 and invoice.direction == InvoiceDirection.IN):

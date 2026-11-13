@@ -4,7 +4,9 @@
   （修复前 A 供应商发票可 link 到 B 供应商的无票采购，HTTP 200）；
 - F2：补账按采购单维度幂等，该采购单已有补票价税分离凭证时第二张票拒绝
   （修复前同采购可被两张票先后认证补账，产生两笔互相独立的差额调整）；
-- H1：补票价税分离入账按发票业务日期加已关属期守卫（修复前无拦截）。
+- H1：补票价税分离入账按发票业务日期加已关属期守卫（修复前无拦截）；
+- round2 P2/发现6：update 路径供应商一致守卫按「名称或关联目标相对库内现值变化才重核」，
+  主数据改名不误拒合法 PUT，只改名称的 PATCH 撞门；并集判据的 partner_id 通道补用例。
 """
 import uuid
 from datetime import date
@@ -13,6 +15,9 @@ from decimal import Decimal
 import pytest
 
 import models
+from commands.base import dispatch
+from commands.orders import CreateInvoice
+from errors import BusinessError, ErrorCode
 from factories import api_create_product, api_create_supplier
 from helpers import get_account_id, make_headers
 from models_finance import AccountMove, AccountPeriod, Ledger
@@ -268,6 +273,148 @@ class TestClosedPeriodSupplementGuard:
         assert invoice.certification_status_l3 != "certified"
         assert _supplement_vouchers(db, order_id) == []
         assert _supplement_moves(db, product_id) == []
+
+
+class TestUpdatePathSupplierGuard:
+    """round2 P2/发现6：update 路径的供应商一致守卫按「变化才重核」。
+
+    修复前的两种错误：供应商主数据改名后，已合法关联发票携带 related_order_id 的任何
+    PUT 都被 422 误拒；已 link 发票单独 PUT 改 counterparty_name 完全绕开重核，
+    错配关系可经 PATCH 建立。
+    """
+
+    def test_put_with_same_link_before_rename_passes(self, client, db):
+        """改名前 PUT(related_order_id 同值 + notes)：同值重传不是关联变更，放行。"""
+        supplier_id, supplier_name = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
+                                        product_id=product_id)
+        invoice_no, response = _link_invoice(
+            client, supplier_name=supplier_name, product_id=product_id,
+            total="1000.00", order_id=order_id)
+        assert response.status_code == 200, response.text
+        invoice_id = _invoice_id(db, invoice_no)
+
+        put = client.put(f"/api/invoices/{invoice_id}", json={
+            "related_order_id": order_id, "related_order_type": "purchase_order",
+            "notes": "改名前对照更新",
+        }, headers=_headers())
+        assert put.status_code == 200, put.text
+
+    def test_put_with_same_link_after_supplier_rename_passes(self, client, db):
+        """改名后 PUT(related_order_id 同值) 放行：发票侧名称未变，不重核供应商一致。"""
+        supplier_id, supplier_name = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
+                                        product_id=product_id)
+        invoice_no, response = _link_invoice(
+            client, supplier_name=supplier_name, product_id=product_id,
+            total="1000.00", order_id=order_id)
+        assert response.status_code == 200, response.text
+        invoice_id = _invoice_id(db, invoice_no)
+
+        rename = client.put(f"/api/suppliers/{supplier_id}",
+                            json={"name": supplier_name + "改名"}, headers=_headers())
+        assert rename.status_code == 200, rename.text
+
+        put = client.put(f"/api/invoices/{invoice_id}", json={
+            "related_order_id": order_id, "related_order_type": "purchase_order",
+            "notes": "改名后更新",
+        }, headers=_headers())
+        assert put.status_code == 200, put.text
+        db.expire_all()
+        invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
+        assert invoice.related_order_id == order_id
+        assert invoice.counterparty_name == supplier_name
+        assert invoice.notes == "改名后更新"
+
+    def test_put_counterparty_change_on_linked_invoice_rejected(self, client, db):
+        """已 link 发票单独 PUT 改 counterparty_name 被拒：名称变了必须重核，
+        错配关系不能经 PATCH 建立。"""
+        supplier_id, supplier_name = _supplier(client)
+        _, other_name = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
+                                        product_id=product_id)
+        invoice_no, response = _link_invoice(
+            client, supplier_name=supplier_name, product_id=product_id,
+            total="1000.00", order_id=order_id)
+        assert response.status_code == 200, response.text
+        invoice_id = _invoice_id(db, invoice_no)
+
+        put = client.put(f"/api/invoices/{invoice_id}", json={
+            "counterparty_name": other_name,
+        }, headers=_headers())
+        assert put.status_code == 422, put.text
+        assert _error_code(put) == "INVOICE_LINK_SUPPLIER_MISMATCH"
+
+        # 拒绝整事务回滚：发票侧名称保持原值，关联不动
+        db.expire_all()
+        invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
+        assert invoice.counterparty_name == supplier_name
+        assert invoice.related_order_id == order_id
+
+
+class TestSupplierMatchViaPartnerId:
+    """round2 发现3：名称∪confirmed_business.partner_id 并集判据在 link_existing 的用例。
+
+    confirmed_business 只在命令层可达（HTTP 发票入口不透传该字段），
+    按命令级 dispatch 构造，与 test_purchase_invoice_discrepancy_316.py 的
+    auto_create partner_id 用例同款。
+    """
+
+    def _link_cmd(self, *, invoice_no, counterparty_name, product_id, order_id,
+                  partner_id):
+        return CreateInvoice(
+            account_id=get_account_id(), operator="user",
+            invoice_no=invoice_no, direction="in", invoice_type="special",
+            tax_rate=Decimal("0.00"), amount_without_tax=Decimal("1000.00"),
+            tax_amount=Decimal("0.00"), amount_with_tax=Decimal("1000.00"),
+            counterparty_name=counterparty_name, seller_name=counterparty_name,
+            buyer_name="本账本", issue_date="2026-02-03",
+            items=[{"product_id": product_id, "quantity": 10,
+                    "unit_price": "100.00", "tax_rate": "0.00"}],
+            purchase_order_action="link_existing",
+            related_order_id=order_id, related_order_type="purchase_order",
+            payment_method="company",
+            confirmed_business={"partner_id": partner_id},
+            certification_status="n_a",
+        )
+
+    def test_partner_id_matching_supplier_link_passes(self, client, db):
+        """票面对手方解析不出采购单供应商，partner_id 指向正确供应商：并集命中放行。"""
+        supplier_id, _ = _supplier(client)
+        _, other_name = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
+                                        product_id=product_id)
+        invoice_no = f"LG-PID-{uuid.uuid4().hex[:10].upper()}"
+
+        invoice = dispatch(self._link_cmd(
+            invoice_no=invoice_no, counterparty_name=other_name,
+            product_id=product_id, order_id=order_id, partner_id=supplier_id), db)
+        assert invoice.related_order_id == order_id
+
+    def test_partner_id_mismatched_supplier_link_rejected(self, client, db):
+        """票面对手方与 partner_id 都解析不出采购单供应商：422 拒绝，不落关联。"""
+        supplier_id, _ = _supplier(client)
+        _, other_name = _supplier(client)
+        third_id, _ = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
+                                        product_id=product_id)
+        invoice_no = f"LG-PID-{uuid.uuid4().hex[:10].upper()}"
+
+        with pytest.raises(BusinessError) as excinfo:
+            dispatch(self._link_cmd(
+                invoice_no=invoice_no, counterparty_name=other_name,
+                product_id=product_id, order_id=order_id, partner_id=third_id), db)
+        assert excinfo.value.code == ErrorCode.INVOICE_LINK_SUPPLIER_MISMATCH
+
+        db.rollback()
+        db.expire_all()
+        assert db.query(models.Invoice).filter(
+            models.Invoice.invoice_no == invoice_no).count() == 0
 
 
 def _invoice_id(db, invoice_no: str) -> int:
