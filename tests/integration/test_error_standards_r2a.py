@@ -279,6 +279,50 @@ class TestImportBadShape422:
         assert "transaction_date" in err.data["details"], err.data
         assert "2026/06/05" in err.data["details"], err.data
 
+    def test_command_line_missing_amount_is_validation_error(self, db):
+        """round2 V1/H2 钉子：缺金额按 0 入账会把「没对上账」伪装成「平账」（0 是金额值
+        不是空值，AP-7.3），缺金额与缺交易日期同款 422 显式拒绝。HTTP 层 amount 必填
+        拦在 pydantic，这条钉的是命令层（MCP/内部调用直达）。"""
+        import models
+        from commands.base import dispatch
+        from commands.bank_reconcile import ImportBankStatement
+
+        db.add(models.BankAccount(account_id=1, bank_name="命令层校验银行",
+                                  account_number=f"CMD-ERRFIX-{_tag()}", balance_l4=0))
+        db.commit()
+        with pytest.raises(BusinessError) as caught:
+            dispatch(ImportBankStatement(
+                account_id=1, operator="user",
+                period_start="2026-06-01", period_end="2026-06-30",
+                opening_balance=0, closing_balance=100,
+                lines=[{"transaction_date": "2026-06-05",
+                        "description": "缺金额行"}]), db)
+        err = caught.value
+        assert err.code == ErrorCode.VALIDATION_ERROR, err.code
+        assert "缺少金额" in err.data["details"], err.data
+        assert "amount" in err.data["details"], err.data
+
+    def test_command_line_non_numeric_amount_is_validation_error(self, db):
+        """round2 V1/H2 钉子：金额不是有效数字同样 422 显式拒绝，不静默按 0。"""
+        import models
+        from commands.base import dispatch
+        from commands.bank_reconcile import ImportBankStatement
+
+        db.add(models.BankAccount(account_id=1, bank_name="命令层校验银行",
+                                  account_number=f"CMD-ERRFIX-{_tag()}", balance_l4=0))
+        db.commit()
+        with pytest.raises(BusinessError) as caught:
+            dispatch(ImportBankStatement(
+                account_id=1, operator="user",
+                period_start="2026-06-01", period_end="2026-06-30",
+                opening_balance=0, closing_balance=100,
+                lines=[{"transaction_date": "2026-06-05", "amount": "十元",
+                        "description": "非数字金额行"}]), db)
+        err = caught.value
+        assert err.code == ErrorCode.VALIDATION_ERROR, err.code
+        assert "不是有效金额" in err.data["details"], err.data
+        assert "十元" in err.data["details"], err.data
+
     def test_router_malformed_seed_json_is_422_not_500(self, client):
         resp = client.post("/api/bank/reconcile",
                            params={"period": "2026-01", "seed": "[{bad json"}, headers=HEADERS)
@@ -286,6 +330,46 @@ class TestImportBadShape422:
         err = _unwrap_error(resp)
         assert err["code"] == ErrorCode.VALIDATION_ERROR.value
         assert "对账单 JSON 解析失败" in err["data"]["details"], err
+
+
+class TestInvoiceIntegrityErrorMapping:
+    """round2 V1/发现2（S4）钉子：发票写入的 IntegrityError 统一走共享映射函数，
+    映射顺位 = 票号唯一 409 → 同商品重复 422 → 其余冲突 422 通用话术。
+
+    行为级可达性：红字行 uix_invoice_item_original 冲突在 update 命令层先被
+    INVOICE_LINE_EDIT_LOCKED 拦（round1 修复会话实测），HTTP 层造不出该冲突形状；
+    这里按函数级钉映射规则本身，update 兜底改回「一切冲突报票号重复」时此处必红。
+    """
+
+    def _map(self, db, err_msg, items=None):
+        from routers.invoices import _map_invoice_integrity_error
+        _map_invoice_integrity_error(db, 1, err_msg, items,
+                                     "MAPPING-PIN-1", "", "更新")
+
+    def test_red_line_original_conflict_maps_to_422_generic(self, db):
+        """非票号/非同商品冲突（红字行重复关联原始行）落 422 通用话术，不误导成票号重复。"""
+        with pytest.raises(BusinessError) as caught:
+            self._map(db, "UNIQUE constraint failed: invoice_items.account_id, "
+                          "invoice_items.original_invoice_item_id")
+        err = caught.value
+        assert err.code == ErrorCode.VALIDATION_ERROR, err.code
+        assert "数据存在唯一性冲突" in err.data["details"], err.data
+
+    def test_invoice_no_conflict_still_maps_to_409_duplicate(self, db):
+        """对照组：票号唯一冲突仍报 INVOICE_DUPLICATE_NUMBER，收窄不误伤。"""
+        with pytest.raises(BusinessError) as caught:
+            self._map(db, "UNIQUE constraint failed: invoices.account_id, "
+                          "invoices.invoice_no")
+        assert caught.value.code == ErrorCode.INVOICE_DUPLICATE_NUMBER, caught.value.code
+
+    def test_same_product_conflict_maps_to_422_duplicate_product(self, db):
+        """对照组：同商品唯一冲突仍报 422 ORDER_DUPLICATE_PRODUCT。"""
+        from types import SimpleNamespace
+        items = [SimpleNamespace(product_id=7), SimpleNamespace(product_id=7)]
+        with pytest.raises(BusinessError) as caught:
+            self._map(db, "UNIQUE constraint failed: invoice_items.invoice_id, "
+                          "invoice_items.product_id", items=items)
+        assert caught.value.code == ErrorCode.ORDER_DUPLICATE_PRODUCT, caught.value.code
 
 
 class TestBankStatementAmountPrecisionPin:

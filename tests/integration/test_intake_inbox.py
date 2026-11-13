@@ -228,6 +228,47 @@ class TestIntakeDuplicateInvoice:
         finally:
             db.close()
 
+    def test_abnormal_invoice_no_text_hits_normalized_invoice(self, client):
+        """round2 V1/F6 钉子：收件票号原文带空格/小写仍命中归一化后的正式发票。
+
+        正式发票落库前统一归一化（NFKC + 去所有空白 + 大写）；收件命中检测按同一
+        归一化比对——原文「f6 ab 123」要 LINKED 到发票「F6AB123」，而不是漏判成
+        新票、重录时才撞 409 票号重复。"""
+        headers = _headers()
+        created = client.post("/api/invoices", json={
+            "certification_status": 'n_a', "is_red_invoice": False,
+            "invoice_no": "F6AB123",
+            "direction": "in",
+            "invoice_type": "ordinary",
+            "tax_rate": "0.01",
+            "amount_without_tax": "100.00",
+            "tax_amount": "1.00",
+            "amount_with_tax": "101.00",
+            "counterparty_name": "虚构供应商",
+            "issue_date": "2026-09-20",
+        }, headers=headers)
+        assert created.status_code == 200, created.text
+        invoice_id = get_entity_id(created.json())
+
+        intake_id = _upload(client).json()["id"]
+        response = _patch(client, intake_id, {
+            "certification_status": 'n_a', "is_red_invoice": False,
+            "invoice_no": " f6 ab 123 "})
+        assert response.status_code == 200, response.text
+        data = response.json()
+
+        assert data["status"] == "linked", data
+        assert data["invoice_id"] == invoice_id
+
+        db = SessionLocal()
+        try:
+            intake = db.query(InvoiceIntake).filter(InvoiceIntake.id == intake_id).one()
+            assert intake.invoice_no == "f6 ab 123", "收件表按原文存，不在收件侧改写"
+            assert db.query(Invoice).filter(
+                Invoice.invoice_no == "F6AB123").count() == 1, "命中关联不新建发票"
+        finally:
+            db.close()
+
     def test_same_invoice_no_in_another_intake_conflicts(self, client):
         """另一份收件已占用同一票号时返回冲突，不覆盖任何一方"""
         first_id = _upload(client, content=PDF_B, name="first.pdf").json()["id"]

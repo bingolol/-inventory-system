@@ -80,11 +80,19 @@ let active = true
 onBeforeUnmount(() => { active = false })
 const options = (entries) => entries.map(([value, label]) => ({ value, label }))
 const businessNames = { purchase_order: '采购记录', sale_order: '销售记录', fixed_asset: '固定资产记录', expense: '费用记录' }
-const purposeOptions = computed(() => ({
-  purchase: options([['materials', '用于以后维修的材料'], ['resale', '用于转售的商品']]),
-  sale: options([['resale', '销售商品'], ['service', '维修等服务']]),
-  fixed_asset: options([['self_use', '公司自用固定资产']]), expense: options([['expense', '已经发生的费用']]),
-}[form.business_kind] || []))
+// 用途值集唯一出处 backend/enums.py：purchase 支走 purchase_purpose，其余分支走
+// intake_purpose_by_business_kind（labels 是本分支的界面文案，'resale' 在采购支文案不同）
+const branchPurposeLabels = {
+  sale: { resale: '销售商品', service: '维修等服务' },
+  fixed_asset: { self_use: '公司自用固定资产' },
+  expense: { expense: '已经发生的费用' },
+}
+const purposeOptions = computed(() => {
+  if (form.business_kind === 'purchase') return enums.purchasePurposeOptions
+  const values = enums.getValues('intake_purpose_by_business_kind')[form.business_kind] || []
+  const labels = branchPurposeLabels[form.business_kind] || {}
+  return values.map(value => ({ value, label: labels[value] || value }))
+})
 // 收付款方式按业务类型取合法组合（判据在 backend/enums.py，界面不抄规则）：
 // 销售回款不能选个人垫付——个人代收客户货款不产生任何收款事实。
 const settlementChoices = computed(() => enums.getValues('intake_settlement_by_business_kind')[form.business_kind] || [])

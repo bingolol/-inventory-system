@@ -56,6 +56,20 @@ def supplement_voucher_invoice(db, account_id: int, purchase_order_id: int,
     return query.first()
 
 
+def reject_second_supplement_error(purchase_order, supplemented) -> BusinessError:
+    """PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED 的统一装配（关联门与入账兜底两处共用）：
+    order_no/existing 发票号给足可定位信息，报文口径只此一份。"""
+    return BusinessError(
+        code=ErrorCode.PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED,
+        data={
+            "order_no": purchase_order.order_no or f"#{purchase_order.id}",
+            "order_id": purchase_order.id,
+            "existing_invoice_no": supplemented.invoice_no or "",
+            "existing_id": supplemented.id,
+        },
+    )
+
+
 def _required_money(value, field: str, label: str) -> Decimal:
     """金额真相源字段缺值即拒（AP-7.3）：不把 None 折成 0 继续入账。"""
     if value is None:
@@ -153,19 +167,12 @@ def post_supplement_adjustment(db, account_id: int, invoice):
         )
 
     # 采购单维度幂等（round1 审查 F2）：本发票还没有凭证，但同单其他发票已补过账时，
-    # 再入账就是第二笔独立差额调整；显式拒绝。拆票须在首次补账前完成关联。
+    # 再入账就是第二笔独立差额调整；显式拒绝。该采购单一经补账（首张票认证），
+    # 不再接受任何第二张补票的关联或认证。
     supplemented = supplement_voucher_invoice(db, account_id, purchase_order.id,
                                               exclude_invoice_id=invoice.id)
     if supplemented is not None:
-        raise BusinessError(
-            code=ErrorCode.PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED,
-            data={
-                "order_no": purchase_order.order_no or f"#{purchase_order.id}",
-                "order_id": purchase_order.id,
-                "existing_invoice_no": supplemented.invoice_no or "",
-                "existing_id": supplemented.id,
-            },
-        )
+        raise reject_second_supplement_error(purchase_order, supplemented)
 
     deductible = _deductible(db, account_id, invoice_date)
 
