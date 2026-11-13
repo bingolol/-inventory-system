@@ -26,13 +26,21 @@ tests/invariants/ 时，打包版加载它必然失败，而失败发生在 laun
    检测代码中残留的 "Truth Source Bypass" 反模式（无装饰器声明的违规）。
    作为兜底，捕获装饰器未覆盖的角落。
 
-运行：python backend/truth_source_scanner.py
+4. AST 体扫描（TS003，#331）：
+   扫描 backend 现役源码的函数体，找 `<变量>.<列>_l4` 形态的属性读取（本地变量
+   承载 ORM 实体，如 `cache.average_cost_l4`），对照声明表判「未声明读取」。
+   注册表/DSL 两层只看**装饰器声明表**，函数体实际读了什么看不见——出口层经
+   本地变量读 L4 列时两层都打不中（TS02/AS-08 的盲区）。识别口径：L4 列名在
+   全部映射列里解析（同名唯一即定位到 `模型.列`，不需要回溯变量类型）；同名歧义
+   （如 `balance_l4`）按候选集列出。放行只有四条：已声明 @reads、本函数是同字段
+   writer（@writes/@derives）、本函数对该列有赋值（增量推导的旧值读）、显式豁免
+   登记（L4_BODY_READ_EXEMPTIONS）。运行：python backend/truth_source_scanner.py
 退出码：0 通过，1 发现违规
 自动门禁：pytest tests/invariants/test_truth_source_gate.py（quick 层）
           scripts/pre_commit_check.py（暂存区链路）
           backend/main.py 启动硬约束
-绿灯边界：注册表/DSL 两层判的是**装饰器声明表**，未声明的读取看不见；
-          「0 违规」不等于「报表层没绕过引擎」，落差清单见
+绿灯边界：注册表/DSL 两层判的是**装饰器声明表**；TS003 补「未声明读取」的可见性。
+          「0 违规」不等于「报表层没绕过引擎」，剩余落差清单见
           tests/invariants/test_truth_source_gate.py 模块文档串。
 """
 import argparse
@@ -418,6 +426,214 @@ def scan_regex() -> list:
 
 
 # ═══════════════════════════════════════════════════════════════
+# Layer 4: AST 体扫描（TS003，#331）——未声明的 L4 属性读取
+# ═══════════════════════════════════════════════════════════════
+#: 判据只看现役生产源码：声明系统自身（lineage）、规则定义（rules）、迁移与归档笔不扫。
+_TS003_SKIP_DIRS = frozenset({"__pycache__", "migrations", "lineage", "data", "rules"})
+_TS003_SKIP_DIR_NAMES = frozenset({"ARCHIVE", "DANGEROUS"})
+#: 打包产物（PyInstaller datas）必须收进的现役目录；缺一个，该目录的读取对启动门禁不可见
+_TS003_EXPECTED_DIRS = ("routers", "commands", "crud", "schemas", "domain")
+
+#: TS003 显式豁免登记口：(模块名, 函数限定名, 属性名) → 理由。
+#: 只登记「确认要保留的历史形状」，新代码不许照抄——同形状再出现而没有条目即红。
+#: 自过期：条目对应的读取形状已从源码消失（比如已补 @reads 收编）时判红，
+#: 要求删条目，防退化成第二张 allowlist；条目数上限见 _TS003_EXEMPTION_RATCHET_MAX。
+L4_BODY_READ_EXEMPTIONS: dict[tuple[str, str, str], str] = {
+    ("routers.check", "check_sale", "quantity_l4"):
+        "出售预检用缓存现存量算 can_proceed 提示（AI/前端导向性建议），权威校验在销售引擎；"
+        "属 L4 决策输入的历史形状，不是出口层展示装配，故不补 @reads，登记挂起",
+    ("commands.product_commands", "AdjustInventoryHandler.handle", "average_cost_l4"):
+        "盘盈估值优先级与盘亏结转按移动加权平均法取账面 average_cost（BR-7 既定口径）；"
+        "L4 决策输入的历史形状，登记挂起（现存量读取由本函数的 quantity_l4 赋值按写邻读放行）",
+    ("engine_ledger", "LedgerEngine.get_balance", "balance_l4"):
+        "TS02 修复提示点名的已命名入口（报表侧经它消费总账余额缓存）；在 engine_ledger 里"
+        "声明 @reads 会立刻被 TS02 判红（非出口层），故显式豁免",
+    ("engine_bank_reconcile", "BankReconcileEngine._recalc_balances", "book_balance_l4"):
+        "调节表账载余额作 adjusted_book_l4 的累加基线；book_balance_l4 按设计不进 from_fields"
+        "（L4 不作下游真相源），由调用方经 _read_book_balance 的凭证行汇总刷新",
+    ("engine_bank_reconcile", "BankReconcileEngine.confirm", "adjusted_book_l4"):
+        "调节不平错误消息装配（展示用途）",
+    ("engine_bank_reconcile", "BankReconcileEngine.confirm", "adjusted_statement_l4"):
+        "调节不平错误消息装配（展示用途）",
+    ("engine_fixed_asset", "FixedAssetEngine.calculate_monthly", "accumulated_depreciation_l4"):
+        "当期折旧以 L4 累计为先验；改读 L2 FixedAssetDepreciation.accumulated_after_l2 属"
+        "数据流改造，登记挂起",
+    ("engine_intangible_asset", "IntangibleAssetEngine.calculate_monthly", "accumulated_amortization_l4"):
+        "当期摊销以 L4 累计为先验；改读 L2 IntangibleAssetAmortization.accumulated_after_l2 属"
+        "数据流改造，登记挂起",
+    ("engine_inventory", "InventoryEngine.adjust_value", "quantity_l4"):
+        "纯价值调整先读现存量作平均成本分母与负值守卫；本函数对 total_value_l4/average_cost_l4"
+        "有赋值（写邻读放行），quantity_l4 非本函数写目标，单独登记",
+    ("models", "PersonalAdvance.remaining_amount", "paid_amount_l4"):
+        "模型便捷属性，仅供响应序列化展示（PersonalAdvanceOut）",
+    ("services.purchase_pool_guard", "_remaining_pool_value", "total_value_l4"):
+        "采购取消成本池余额判据用库存缓存值决策；L4 决策输入的历史形状，登记挂起，"
+        "改读 L2 聚合另行开票",
+    ("ai_gateway", "_build_snapshot", "quantity_l4"):
+        "AI 上下文快照装配（展示用途）",
+    ("crud.personal_advances", "get_personal_advance_summary", "paid_amount_l4"):
+        "台账按人汇总的 SQL 聚合展示入口，供 routers 装配响应",
+    ("crud.personal_advances", "get_personal_advance_totals", "paid_amount_l4"):
+        "台账合计的 SQL 聚合展示入口，供 routers 装配响应",
+}
+#: 豁免条目棘轮：只减不增；新增豁免必须先改这个上限并在评审里说清（#331 现状 14 条）
+_TS003_EXEMPTION_RATCHET_MAX = 14
+
+_TS003_FIX_HINT = (
+    "出口层展示装配就在该函数上补 @reads(模型.列)；拿 L4 做推导的改读 L2 真相源或走"
+    "已命名入口；确属要保留的历史形状在 truth_source_scanner.L4_BODY_READ_EXEMPTIONS "
+    "按 (模块, 函数限定名, 属性名) 登记理由；删豁免或改 tier 不算修复"
+)
+
+
+def _l4_attr_index() -> dict[str, list[str]]:
+    """全部 L4 列按属性名索引：属性名 → [模型.字段]，同名歧义时列表有多条。"""
+    _ensure_path()
+    from lineage import mapped_columns, suffix_tier
+
+    index: dict[str, list[str]] = {}
+    for model_name, columns in mapped_columns().items():
+        for field_name in columns:
+            if suffix_tier(field_name) == "L4":
+                index.setdefault(field_name, []).append(f"{model_name}.{field_name}")
+    return index
+
+
+def _iter_l4_loads(tree: ast.Module, l4_attrs: dict[str, list[str]]):
+    """收集 (属性名, 函数限定名, 行号) 读点与每函数的写属性集合。
+
+    装饰器子树与函数签名（默认值/注解）不采集——声明不是体读；lambda 与嵌套作用域
+    归属最近的具名函数；模块级读取记 "<module>"（没有可声明的函数，只走豁免口）。
+    """
+    loads: list[tuple[str, str, int]] = []
+    stores: dict[str, set[str]] = {}
+
+    def visit_expr(node: ast.AST, qname: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Attribute):
+                if child.attr in l4_attrs and isinstance(child.ctx, (ast.Load, ast.Store)):
+                    key = qname or "<module>"
+                    if isinstance(child.ctx, ast.Load):
+                        loads.append((child.attr, key, child.lineno))
+                    else:
+                        stores.setdefault(key, set()).add(child.attr)
+                visit_expr(child, qname)
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit_function(child, f"{qname}.{child.name}" if qname else child.name)
+            elif isinstance(child, ast.ClassDef):
+                visit_expr(child, f"{qname}.{child.name}" if qname else child.name)
+            else:
+                visit_expr(child, qname)
+
+    def visit_function(fn: ast.AST, fn_qname: str) -> None:
+        for stmt in fn.body:  # 装饰器与参数默认值不是函数体读
+            visit_expr(stmt, fn_qname)
+
+    visit_expr(tree, "")
+    return loads, stores
+
+
+def _l4_body_violations(sources, l4_attrs: dict[str, list[str]],
+                        declared_reads: set, declared_writers: set) -> list:
+    """体扫描判据核心：sources 是 [(模块名, 相对路径, ast.Module)]。
+
+    放行四条（按序）：已声明 @reads（出口层与否由 TS02/AS-08/AS-10 判）；本函数是
+    同字段 writer（@writes/@derives，增量推导读自己的旧值）；本函数对该列有赋值
+    （写邻读）；显式豁免登记。其余一律 ERROR。
+    """
+    violations: list = []
+    matched_exemptions: set[tuple[str, str, str]] = set()
+    for module_name, rel_path, tree in sources:
+        loads, stores = _iter_l4_loads(tree, l4_attrs)
+        for attr, qualname, lineno in loads:
+            candidates = l4_attrs[attr]
+            if any((module_name, qualname, p) in declared_reads for p in candidates):
+                continue
+            if any((module_name, qualname, p) in declared_writers for p in candidates):
+                continue
+            if attr in stores.get(qualname, ()):
+                continue
+            key = (module_name, qualname, attr)
+            if key in L4_BODY_READ_EXEMPTIONS:
+                matched_exemptions.add(key)
+                continue
+            violations.append({
+                "file": rel_path,
+                "line": lineno,
+                "code": f"{qualname} 读取 {attr}",
+                "rule_id": "TS003",
+                "rule_name": "no_undeclared_l4_read",
+                "severity": "ERROR",
+                "message": f"函数体经本地变量读取 L4 列 {'/'.join(candidates)}"
+                           f"（{module_name}.{qualname}）没有任何 @reads/@writes 声明",
+                "fix_hint": _TS003_FIX_HINT,
+            })
+    stale = [key for key in L4_BODY_READ_EXEMPTIONS
+             if key[0] in {module for module, _, _ in sources} and key not in matched_exemptions]
+    for module_name, qualname, attr in sorted(stale):
+        violations.append({
+            "file": "(truth_source_scanner)",
+            "line": 0,
+            "code": f"L4_BODY_READ_EXEMPTIONS[({module_name!r}, {qualname!r}, {attr!r})]",
+            "rule_id": "TS003",
+            "rule_name": "stale_exemption_entry",
+            "severity": "ERROR",
+            "message": f"豁免条目 ({module_name}, {qualname}, {attr}) 对应的读取形状已不在 "
+                       f"{module_name} 的源码里（已收编或已由声明/写邻读放行），"
+                       f"删除该条目——豁免不许留成第二张 allowlist",
+            "fix_hint": "从 L4_BODY_READ_EXEMPTIONS 删除这条过期登记；条目数棘轮同步下调",
+        })
+    return violations
+
+
+def scan_l4_body_reads() -> list:
+    """TS003：函数体经本地变量读 L4 列而未声明的违规列表（#331）。
+
+    识别口径与放行规则见模块文档串第 4 层。打包产物缺现役目录时报 WARNING（TS00）：
+    该目录的读取对启动门禁不可见，属已知降级，开发侧门禁（quick/pre-commit）全量覆盖。
+    """
+    _ensure_path()
+    from lineage import REGISTRY, load_declarations
+
+    load_declarations()
+    l4_attrs = _l4_attr_index()
+    declared_reads = {(r.func_module, r.func_qualname, r.field.path) for r in REGISTRY.reads}
+    declared_writers = {(w.func_module, w.func_qualname, w.field.path) for w in REGISTRY.writes}
+
+    sources = []
+    degraded: list = []
+    for path in sorted(BACKEND_DIR.rglob("*.py")):
+        rel_parts = path.relative_to(BACKEND_DIR).parts[:-1]
+        if _TS003_SKIP_DIRS & set(rel_parts) or _TS003_SKIP_DIR_NAMES & set(rel_parts):
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError, OSError) as error:
+            degraded.append({
+                "file": path.relative_to(REPO_ROOT).as_posix(), "line": 0, "code": "",
+                "rule_id": "TS00", "rule_name": "body_scan_source_unreadable",
+                "severity": "WARNING",
+                "message": f"体扫描解析不了 {path.name}: {type(error).__name__}",
+                "fix_hint": "源码文件必须可解析；解析不了的文件其体读取对门禁不可见",
+            })
+            continue
+        module_name = path.relative_to(BACKEND_DIR).with_suffix("").as_posix().replace("/", ".")
+        sources.append((module_name, path.relative_to(REPO_ROOT).as_posix(), tree))
+
+    violations = degraded + _l4_body_violations(sources, l4_attrs, declared_reads, declared_writers)
+    for dir_name in _TS003_EXPECTED_DIRS:
+        if not (BACKEND_DIR / dir_name).is_dir():
+            violations.append({
+                "file": "(truth_source_scanner)", "line": 0, "code": "",
+                "rule_id": "TS00", "rule_name": "body_scan_source_missing",
+                "severity": "WARNING",
+                "message": f"backend/{dir_name} 不存在，体扫描对这些模块不可见（打包产物缺目录）",
+                "fix_hint": "打包 datas 收齐现役源码目录，或从 _TS003_EXPECTED_DIRS 移除该目录并说明",
+            })
+    return violations
+
+
+# ═══════════════════════════════════════════════════════════════
 # Layer 3: DSL 规则校验
 # ═══════════════════════════════════════════════════════════════
 def scan_rules() -> list:
@@ -457,10 +673,11 @@ def scan_rules() -> list:
 def scan() -> list:
     """扫描 backend 源码，返回 Truth Source 违规列表。
 
-    三层校验合并：
+    四层校验合并：
     1. 装饰器注册表校验（TS01~TS07）
     2. DSL 规则校验（AS-08/09/10/14 交叉校验）
     3. 正则静态扫描（TS001/TS002 兜底）
+    4. AST 体扫描（TS003 未声明的 L4 属性读取，#331）
 
     可被外部调用（如 main.py startup 集成）：
         from truth_source_scanner import scan
@@ -488,6 +705,16 @@ def scan() -> list:
         logger.error("[ERROR] DSL 规则校验失败: %s", e)
 
     violations.extend(scan_regex())
+
+    try:
+        violations.extend(scan_l4_body_reads())
+    except Exception as e:
+        # 体扫描同属「没上膛还报绿」的失效路径：跑不成必须作为违规报出（#331）。
+        violations.append(_violation(
+            "TS00", "body_scan_broken",
+            f"L4 体扫描无法完成: {type(e).__name__}: {e}",
+            "看 traceback；判据没跑成不等于没有违规"))
+        logger.error("[ERROR] L4 体扫描失败: %s", e)
     return violations
 
 

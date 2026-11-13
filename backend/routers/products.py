@@ -10,7 +10,7 @@ from uow import unit_of_work
 from errors import BusinessError, ErrorCode
 from lineage import reads
 from operation_result import OperationResult, EntityType, OperationType
-from models import Product
+from models import Inventory, Product
 
 router = APIRouter()
 
@@ -18,6 +18,7 @@ router = APIRouter()
 @router.get("")
 @reads(Product.purchase_price_l3)
 @reads(Product.sale_price_l3)
+@reads(Inventory.quantity_l4)
 def list_products(pag: Pagination = Depends(), search: str = None, sku: str = None, category: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     total, items = crud.list_products(db, account_id, skip=pag.skip, limit=pag.limit, search=search, sku=sku, category=category)
     result = []
@@ -34,6 +35,8 @@ def list_products(pag: Pagination = Depends(), search: str = None, sku: str = No
 
 
 @router.post("")
+# 创建后的现存量是展示回显（current_stock），出口层声明（§2.12）
+@reads(Inventory.quantity_l4)
 def create_product(data: schemas.ProductCreate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
     with unit_of_work(db):
         product = dispatch(CreateProduct(
@@ -88,6 +91,7 @@ def list_categories(account_id: int = Depends(get_account_id), db: Session = Dep
 
 
 @router.get("/{product_id}", response_model=schemas.ProductOut)
+@reads(Inventory.quantity_l4)
 def get_product(product_id: int, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     p = crud.get_product(db, account_id, product_id)
     inv = p.inventory
