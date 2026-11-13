@@ -26,7 +26,7 @@ from models_finance import (
 )
 from operation_result import EntityType
 from services.report_contract import format_amount
-from utils import Q2, _d
+from utils import Q2
 from utils.period import tax_period_bounds
 from utils.price import quantize, ROUND_HALF_UP
 
