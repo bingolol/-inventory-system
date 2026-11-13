@@ -24,7 +24,7 @@ from errors import BusinessError, ErrorCode, legal_values_text
 from lineage import writes
 from operation_result import EntityType
 from services.purchase_invoice_supplement import (
-    reject_second_supplement_error, supplement_voucher_invoice,
+    build_second_supplement_error, supplement_voucher_invoice,
 )
 from utils import Q2, to_decimal
 from utils.price import ROUND_HALF_UP
@@ -164,7 +164,7 @@ def _reject_second_supplement_link(db, account_id: int, purchase_order,
         db, account_id, purchase_order.id, exclude_invoice_id=exclude_invoice_id)
     if supplemented is None:
         return
-    raise reject_second_supplement_error(purchase_order, supplemented)
+    raise build_second_supplement_error(purchase_order, supplemented)
 
 
 def _q2(value) -> Decimal:

@@ -56,9 +56,10 @@ def supplement_voucher_invoice(db, account_id: int, purchase_order_id: int,
     return query.first()
 
 
-def reject_second_supplement_error(purchase_order, supplemented) -> BusinessError:
+def build_second_supplement_error(purchase_order, supplemented) -> BusinessError:
     """PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED 的统一装配（关联门与入账兜底两处共用）：
-    order_no/existing 发票号给足可定位信息，报文口径只此一份。"""
+    order_no/existing 发票号给足可定位信息，报文口径只此一份。只装配不抛出，
+    与真正执行拒绝的 reject_* 守卫函数区分。"""
     return BusinessError(
         code=ErrorCode.PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED,
         data={
@@ -172,7 +173,7 @@ def post_supplement_adjustment(db, account_id: int, invoice):
     supplemented = supplement_voucher_invoice(db, account_id, purchase_order.id,
                                               exclude_invoice_id=invoice.id)
     if supplemented is not None:
-        raise reject_second_supplement_error(purchase_order, supplemented)
+        raise build_second_supplement_error(purchase_order, supplemented)
 
     deductible = _deductible(db, account_id, invoice_date)
 

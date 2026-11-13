@@ -434,6 +434,32 @@ class TestUpdatePathTypeFlipGuard:
         assert invoice.related_order_type == "purchase_order"
         assert invoice.related_order_id == order_id
 
+    def test_same_id_type_flip_to_mismatched_purchase_rejected(self, client, db):
+        """同族变体（round3 源码推演 → 本钉子行为级钉死）：PUT 带同值 related_order_id
+        + 新 related_order_type（sale_order/1 → purchase_order/1）——旧判据只比 id、
+        id 同值不重核供应商一致；关联目标成对判据下 type 变化即重核，错配 422。"""
+        supplier_p_id, supplier_p_name = _supplier(client)
+        _, supplier_s_name = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_p_id,
+                                        product_id=product_id)
+        invoice_no = self._bare_in_invoice(client, supplier_s_name)
+        invoice_id = _invoice_id(db, invoice_no)
+        self._link_as_sale_order(db, invoice_id, order_id)
+
+        put = client.put(f"/api/invoices/{invoice_id}", json={
+            "related_order_id": order_id,
+            "related_order_type": "purchase_order",
+        }, headers=_headers())
+        assert put.status_code == 422, put.text
+        assert _error_code(put) == "INVOICE_LINK_SUPPLIER_MISMATCH"
+
+        # 拒绝整事务回滚：关联保持 sale_order 形状
+        db.expire_all()
+        invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
+        assert invoice.related_order_type == "sale_order"
+        assert invoice.related_order_id == order_id
+
     def test_type_only_flip_without_id_collision_blocked_by_target_check(self, client, db):
         """不撞号时（合成对指向不存在的采购单）先被目标存在性校验拦下：
         type-only 并非无条件畅通，撞号才是绕到供应商门的前提（round3 对照）。"""
