@@ -180,9 +180,9 @@ def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
 def _purchase_discrepancy_payload(db: Session, invoice: Invoice) -> Optional[dict]:
     """后补专票与采购单金额不一致时，把已登记的差额回显到创建/更新响应（SS-D04）。
 
-    差额行由 CreateInvoice/UpdateInvoice 的 _register_purchase_invoice_discrepancy
-    写入（pending，系统不自动调账）。这里只读回显，并列出系统真实支持的处置动作；
-    响应只多一个字段，不改变既有字段与幂等行为。
+    差额行由 CreateInvoice/UpdateInvoice 关联门里的 _register_purchase_invoice_discrepancy
+    （crud.invoice_linkage，经 validate_link_target 编排）写入（pending，系统不自动调账）。
+    这里只读回显，并列出系统真实支持的处置动作；响应只多一个字段，不改变既有字段与幂等行为。
     """
     row = db.query(models.PurchaseInvoiceDiscrepancy).filter(
         models.PurchaseInvoiceDiscrepancy.account_id == invoice.account_id,

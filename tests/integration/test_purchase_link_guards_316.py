@@ -483,6 +483,79 @@ class TestUpdatePathTypeFlipGuard:
         assert invoice.related_order_type == "sale_order"
 
 
+class TestUpdatePathTypeFlipSupplementGate:
+    """round4 发现1（A 档复现）：type 翻转即新建采购关联，单次补账门与差额登记
+    必须与供应商一致门同跑——purchase_gates 只认 related_order_id 时，type-only
+    PUT 绕开两道门：已补账采购单可被第二张补票关联（违背 F2 口径）、金额不一致
+    不登记差额。修复后 purchase_gates 并入 related_target_changed。
+    """
+
+    def _sale_linked_bare_invoice(self, db, client, supplier_name, order_id):
+        """不带关联的裸进项发票，ORM 直设 sale_order 关联到与采购单撞号的 id
+        （round3 复现脚本同形态：两表各自自增，type-only PUT 合成对恰好指向真实采购单）。"""
+        invoice_no = f"R4SG-{uuid.uuid4().hex[:10].upper()}"
+        response = client.post("/api/invoices", json={
+            "certification_status": "n_a", "is_red_invoice": False,
+            "invoice_no": invoice_no,
+            "direction": "in", "invoice_type": "special",
+            "tax_rate": "0.01", "amount_without_tax": "100.00",
+            "tax_amount": "1.00", "amount_with_tax": "101.00",
+            "counterparty_name": supplier_name,
+            "issue_date": "2026-09-20",
+        }, headers=_headers())
+        assert response.status_code == 200, response.text
+        invoice_id = _invoice_id(db, invoice_no)
+        db.expire_all()
+        invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
+        invoice.related_order_type = "sale_order"
+        invoice.related_order_id = order_id
+        db.commit()
+        return invoice_id
+
+    def test_type_only_flip_onto_supplemented_purchase_rejected(self, client, db):
+        """type-only 翻转撞单次补账门：采购单已被首张票认证补账，第二张补票的
+        关联（哪怕只翻 type 不带 id）422 PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED。"""
+        supplier_id, supplier_name = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
+                                        product_id=product_id)
+        linked_no, linked_resp = _link_invoice(
+            client, supplier_name=supplier_name, product_id=product_id,
+            total="1100.00", order_id=order_id)
+        assert linked_resp.status_code == 200, linked_resp.text
+        cert = client.post(f"/api/invoices/{_invoice_id(db, linked_no)}/certify",
+                           json={"certification_date": "2026-02-03"}, headers=_headers())
+        assert cert.status_code == 200, cert.text
+        invoice_id = self._sale_linked_bare_invoice(db, client, supplier_name, order_id)
+
+        put = client.put(f"/api/invoices/{invoice_id}", json={
+            "related_order_type": "purchase_order",
+        }, headers=_headers())
+        assert put.status_code == 422, put.text
+        assert _error_code(put) == "PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED"
+
+    def test_type_only_flip_amount_mismatch_registers_discrepancy(self, client, db):
+        """type-only 翻转且采购单未补账：门跑差额登记——发票 101 vs 采购 1000，
+        pending 差额行必须落库（修复前 purchase_gates 被跳过，0 行）。"""
+        supplier_id, supplier_name = _supplier(client)
+        product_id = _product(client)
+        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
+                                        product_id=product_id)
+        invoice_id = self._sale_linked_bare_invoice(db, client, supplier_name, order_id)
+
+        put = client.put(f"/api/invoices/{invoice_id}", json={
+            "related_order_type": "purchase_order",
+        }, headers=_headers())
+        assert put.status_code == 200, put.text
+        db.expire_all()
+        row = db.query(models.PurchaseInvoiceDiscrepancy).filter(
+            models.PurchaseInvoiceDiscrepancy.invoice_id == invoice_id,
+            models.PurchaseInvoiceDiscrepancy.purchase_order_id == order_id,
+        ).one()
+        assert row.status == "pending"
+        assert row.difference_l1 == Decimal("-899.00")
+
+
 class TestSupplierMatchViaPartnerId:
     """round2 发现3：名称∪confirmed_business.partner_id 并集判据在 link_existing 的用例。
 
