@@ -73,7 +73,7 @@
              发票驱动采购能否抵扣由票种认证与身份段回答，后端不发值，这里只显示 — -->
         <el-table-column v-if="orderType==='purchase'" label="扣除状态" min-width="90" align="center">
           <template #default="{ row }">
-            <span v-if="row.deduction_status === 'not_deductible'" class="status-badge info">不可抵扣</span>
+            <span v-if="row.deduction_status" class="status-badge info">{{ enumsStore.getLabel('purchase_deduction_status', row.deduction_status) }}</span>
             <span v-else>—</span>
           </template>
         </el-table-column>

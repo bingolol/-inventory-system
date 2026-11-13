@@ -287,7 +287,17 @@ class OrderSourceKind:
 
 # 进项抵扣状态（PurchaseOrderOut.deduction_status，#316）：当前唯一显式事实是
 # 无票采购恒不可抵扣；发票驱动采购能否抵扣由票种认证与身份段回答，不发猜测值。
+# 值集与标签经 /api/enums 下发，前端列表取标签不在界面抄字符串。
 PURCHASE_DEDUCTION_NOT_DEDUCTIBLE = "not_deductible"
+PURCHASE_DEDUCTION_STATUS_VALUES = (PURCHASE_DEDUCTION_NOT_DEDUCTIBLE,)
+
+
+# 收件业务事实的用途域（schemas.intake_business.BusinessFacts.purpose）按分支的合法子集：
+# purchase 支即 PURCHASE_PURPOSE_VALUES，不另立出处；sale/fixed_asset/expense 的子集在
+# 这里命名，服务端分支校验与前端下拉同源取值，不在界面或校验里抄第二份值集。
+INTAKE_SALE_PURPOSE_VALUES = ("resale", "service")
+INTAKE_FIXED_ASSET_PURPOSE_VALUES = ("self_use",)
+INTAKE_EXPENSE_PURPOSE_VALUES = (EntityType.EXPENSE.value,)
 
 
 # 兼容旧引用名：采购侧此前只有这一种来源形态。
@@ -682,6 +692,9 @@ ENUM_LABELS = {
         PurchasePurpose.MATERIALS: "材料（维修/生产用）",
         PurchasePurpose.RESALE: "商品（转售）",
     },
+    "purchase_deduction_status": {
+        PURCHASE_DEDUCTION_NOT_DEDUCTIBLE: "不可抵扣",
+    },
     "invoice_status": {
         InvoiceStatus.INVOICED: "已开",
         InvoiceStatus.NOT_INVOICED: "未开",
@@ -786,6 +799,14 @@ ALL_ENUMS = {
     "payment_method": PAYMENT_METHOD_VALUES,
     # 采购用途值集（#314）：无票采购/发票驱动共用，前端下拉从这里取，不抄映射
     "purchase_purpose": PURCHASE_PURPOSE_VALUES,
+    # 进项抵扣状态值集（#316）：前端扣除状态列取标签，不在界面抄值
+    "purchase_deduction_status": PURCHASE_DEDUCTION_STATUS_VALUES,
+    # 收件业务事实的用途子集（按业务类型取值）：purchase 支走 purchase_purpose，不重复下发
+    "intake_purpose_by_business_kind": {
+        "sale": list(INTAKE_SALE_PURPOSE_VALUES),
+        "fixed_asset": list(INTAKE_FIXED_ASSET_PURPOSE_VALUES),
+        "expense": list(INTAKE_EXPENSE_PURPOSE_VALUES),
+    },
     # 收款方式与付款方式同域（PaymentMethod）：422 合法值提示从这里取清单（Error-AP8）
     "receipt_method": PAYMENT_METHOD_VALUES,
     "invoice_direction": INVOICE_DIRECTION_VALUES,

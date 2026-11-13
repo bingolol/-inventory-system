@@ -13,7 +13,8 @@ from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
 from utils.price import line_amount_from, ROUND_HALF_UP
-from enums import INTAKE_EXCLUDED_EXPENSE_CATEGORIES, PURCHASE_PURPOSE_VALUES
+from enums import (INTAKE_EXCLUDED_EXPENSE_CATEGORIES, INTAKE_FIXED_ASSET_PURPOSE_VALUES,
+                   INTAKE_SALE_PURPOSE_VALUES, PURCHASE_PURPOSE_VALUES)
 from operation_result import EntityType
 
 
@@ -29,9 +30,9 @@ def validate_business(db, account_id, intake, facts):
         raise BusinessError(code=ErrorCode.INTAKE_DELIVERY_PENDING)
     if f.business_kind == 'purchase' and (intake.direction != 'in' or f.purpose not in PURCHASE_PURPOSE_VALUES):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
-    if f.business_kind == 'sale' and (intake.direction != 'out' or f.purpose not in ('resale', 'service')):
+    if f.business_kind == 'sale' and (intake.direction != 'out' or f.purpose not in INTAKE_SALE_PURPOSE_VALUES):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
-    if f.business_kind == EntityType.FIXED_ASSET.value and (intake.direction != 'in' or f.purpose != 'self_use'):
+    if f.business_kind == EntityType.FIXED_ASSET.value and (intake.direction != 'in' or f.purpose not in INTAKE_FIXED_ASSET_PURPOSE_VALUES):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
     if has_invoice and (f.amount_with_tax != intake.amount_with_tax or f.tax_amount != intake.tax_amount):
         raise BusinessError(code=ErrorCode.INTAKE_AMOUNT_CONFLICT)
