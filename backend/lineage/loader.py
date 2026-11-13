@@ -59,6 +59,7 @@ DECLARATION_MODULES: tuple[str, ...] = (
     "commands.orders._no_invoice_sale",
     "commands.orders._order",
     # CRUD / 报表 / 服务层
+    "crud.invoice_linkage",
     "crud.products",
     "crud.reports",
     "crud.finance.balance_sheet",

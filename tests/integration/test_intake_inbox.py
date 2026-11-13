@@ -263,7 +263,9 @@ class TestIntakeDuplicateInvoice:
         db = SessionLocal()
         try:
             intake = db.query(InvoiceIntake).filter(InvoiceIntake.id == intake_id).one()
-            assert intake.invoice_no == "f6 ab 123", "收件表按原文存，不在收件侧改写"
+            assert intake.invoice_no == "f6 ab 123", (
+                "收件表存 strip 后原文（_clean_text），内部空白与大小写不改写；"
+                "归一化只发生在落库与命中比对侧")
             assert db.query(Invoice).filter(
                 Invoice.invoice_no == "F6AB123").count() == 1, "命中关联不新建发票"
         finally:

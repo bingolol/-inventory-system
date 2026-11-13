@@ -95,6 +95,9 @@ class AccountMove(Base):
     source_type     = Column(String(30), comment="来源单据类型（EntityType 成员值）；查询接口与 MCP 仍用 source_model 字段名；"
                                                  "30 位装不下 tax_income_prior_year_close_reversal（36 位），SQLite 不强制长度，宽度定案见 #211")
     source_id       = Column(Integer, comment="来源单据ID（与 source_type 成对）")
+    purchase_order_ref = Column(Integer, comment="补账凭证的采购单引用（#331）：purchase_invoice_supplement 凭证落采购单 ID，"
+                                                 "供 (source_type, purchase_order_ref) 部分唯一索引把「一单一补账」"
+                                                 "拦到 DB 层；其他凭证与冲红凭证为 NULL 不受约束")
 
     amount_total_l2   = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"engine"}, comment="[L2-计算] 价税合计")
     amount_untaxed_l2 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"engine"}, comment="[L2-计算] 不含税金额")
@@ -115,6 +118,11 @@ class AccountMove(Base):
     __table_args__ = (
         Index("ix_move_date", "date_l1"),
         Index("ix_move_source", "source_type", "source_id"),
+        # 一单一补账的 DB 层兜底（#331）：同一采购单至多一张正向补账凭证。
+        # 只填 purchase_order_ref 的凭证受约束；冲红凭证（reverse_journal 自建 source，
+        # 不带该键）恒为 NULL，天然不受限——「一经补账不再补」的口径由应用层守卫维持。
+        Index("uq_account_moves_supplement_purchase", "source_type", "purchase_order_ref",
+              unique=True, sqlite_where=text("purchase_order_ref IS NOT NULL")),
     )
 
 

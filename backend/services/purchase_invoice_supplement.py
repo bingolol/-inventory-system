@@ -56,9 +56,10 @@ def supplement_voucher_invoice(db, account_id: int, purchase_order_id: int,
     return query.first()
 
 
-def reject_second_supplement_error(purchase_order, supplemented) -> BusinessError:
+def build_second_supplement_error(purchase_order, supplemented) -> BusinessError:
     """PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED 的统一装配（关联门与入账兜底两处共用）：
-    order_no/existing 发票号给足可定位信息，报文口径只此一份。"""
+    order_no/existing 发票号给足可定位信息，报文口径只此一份。只装配不抛出，
+    与真正执行拒绝的 reject_* 守卫函数区分。"""
     return BusinessError(
         code=ErrorCode.PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED,
         data={
@@ -172,7 +173,7 @@ def post_supplement_adjustment(db, account_id: int, invoice):
     supplemented = supplement_voucher_invoice(db, account_id, purchase_order.id,
                                               exclude_invoice_id=invoice.id)
     if supplemented is not None:
-        raise reject_second_supplement_error(purchase_order, supplemented)
+        raise build_second_supplement_error(purchase_order, supplemented)
 
     deductible = _deductible(db, account_id, invoice_date)
 
@@ -241,6 +242,9 @@ def post_supplement_adjustment(db, account_id: int, invoice):
         "payable_adjustment": payable_adjustment,
         "source_model": SOURCE_MODEL,
         "source_id": invoice.id,
+        # 采购单引用随凭证落列（#331）：应用层「一单一补账」判据之外的 DB 层兜底，
+        # (source_type, purchase_order_ref) 部分唯一索引在并发/直写时拦第二张
+        "purchase_order_ref": purchase_order.id,
         "date": invoice_date,
     }
     move = post_journal(db, account_id, EntityType.PURCHASE_INVOICE_SUPPLEMENT, source)

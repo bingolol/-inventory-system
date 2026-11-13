@@ -34,7 +34,27 @@ def _immutable_update_triggers():
         ("trg_immutable_stock_moves", "stock_moves",
          "StockMove 是库存真相源，禁止 UPDATE，错误更正请通过红冲调整单实现"),
         ("trg_immutable_account_moves", "account_moves",
-         "AccountMove 是会计凭证真相源，禁止 UPDATE，错误更正请通过红字冲销实现"),
+         "AccountMove 是会计凭证真相源，禁止 UPDATE，错误更正请通过红字冲销实现",
+         # WHEN 只拦账务事实字段：purchase_order_ref 是关联引用（#331），补齐缺失
+         # 引用（NULL→非 NULL，存量回填）放行；已写入的引用被锁定，改动或清空仍拦。
+         "NEW.ledger_id IS NOT OLD.ledger_id "
+         "OR NEW.journal_id IS NOT OLD.journal_id "
+         "OR NEW.name IS NOT OLD.name "
+         "OR NEW.move_type IS NOT OLD.move_type "
+         "OR NEW.date_l1 IS NOT OLD.date_l1 "
+         "OR NEW.state IS NOT OLD.state "
+         "OR NEW.ref IS NOT OLD.ref "
+         "OR NEW.source_type IS NOT OLD.source_type "
+         "OR NEW.source_id IS NOT OLD.source_id "
+         "OR NEW.amount_total_l2 IS NOT OLD.amount_total_l2 "
+         "OR NEW.amount_untaxed_l2 IS NOT OLD.amount_untaxed_l2 "
+         "OR NEW.amount_tax_l2 IS NOT OLD.amount_tax_l2 "
+         "OR NEW.operator_id IS NOT OLD.operator_id "
+         "OR NEW.posted_at IS NOT OLD.posted_at "
+         "OR NEW.reversed_entry_id IS NOT OLD.reversed_entry_id "
+         "OR NEW.is_reversal IS NOT OLD.is_reversal "
+         "OR (OLD.purchase_order_ref IS NOT NULL "
+         "AND NEW.purchase_order_ref IS NOT OLD.purchase_order_ref)"),
         ("trg_immutable_depreciations", "fixed_asset_depreciations",
          "FixedAssetDepreciation 是折旧真相源，禁止 UPDATE"),
         ("trg_immutable_bank_transactions", "bank_transactions",
