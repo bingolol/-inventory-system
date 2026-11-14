@@ -55,6 +55,12 @@ def bootstrap(client, db):
     assert resp.status_code == 200, f"bootstrap 失败: {resp.text}"
     from tests.factories import add_confirmed_identity_baseline
     add_confirmed_identity_baseline(db, resp.json()["account_id"], "small_scale")
+    # 小微资格事实齐备（10 人/100 万）：本模块 t1 逐月月结有应税利润，账本不带
+    # 人数/资产事实会被所得税资格闸（P0-1）按待核 409 阻断月结；t1 断言的是
+    # 净利润与未分配利润变动的恒等式，与适用税率无关。
+    account = db.query(Account).filter(Account.id == resp.json()["account_id"]).first()
+    account.employee_count_l3 = 10
+    account.total_assets_l3 = 1000000
     db.commit()
 
 
