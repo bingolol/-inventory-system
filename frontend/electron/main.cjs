@@ -176,6 +176,7 @@ function createWindow() {
     center: true,
     show: false,
     title: '进销存管理系统',
+    icon: path.join(__dirname, '..', 'dist', 'app_icon.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       devTools: isDev,
