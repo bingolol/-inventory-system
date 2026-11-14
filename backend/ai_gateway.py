@@ -160,6 +160,24 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/projects/transfers/reverse", "红冲一次结转批次：归集行重新未结转，原凭证与明细保留",
                canonical=True, params_hint="transfer_id,reversal_date?,notes?", replaces=[]),
     Capability("POST",   "/api/opening-balances",    "创建期初余额", params_hint="date(YYYY-MM-DD),cash_balance,bank_balance,accounts_receivable,inventory_value,fixed_assets_original,accumulated_depreciation,intangible_assets_original,accumulated_amortization,accounts_payable,tax_payable,long_term_borrowings,paid_in_capital,retained_earnings(以上金额均>=0),force(账套已有凭证时新建期初会遮蔽原期初，须显式确认)", canonical=True, replaces=[]),
+    # ── 小微资格期间事实（所属期资格资料；取数入口 GET /api/accounts/{account_id}/qualification?ref_date=YYYY-MM-DD，接口/前端/助手共用，不再各自判优惠）──
+    Capability("POST",   "/api/accounts/{account_id}/qualification-facts",
+               "新增所属期小微资格事实行（同口径同所属期唯一，重复录入 409；资产值+单位成对传入，万元自动换算成元落库并保留原表表述；缺项留空标待核，不用 0 顶替）",
+               params_hint="caliber(prepayment=季度预缴/annual=年度汇算清缴),year,verify_status(qualified/disqualified/pending_review),"
+                           "quarter?(预缴口径必填 1-4，annual 留空),employee_count?(从业人数，缺则不传),"
+                           "asset_input_value?+asset_input_unit?(元/万元，成对传入),asset_input_text?(原表原样表述),"
+                           "industry_restricted?(true=限制禁止行业/false=非限制/不传=未核实),industry_source?,"
+                           "small_micro_declared?(原表已申报小微勾选),source_file?,source_location?,verify_note?",
+               canonical=True, replaces=[]),
+    Capability("PUT",    "/api/accounts/{account_id}/qualification-facts/{fact_id}",
+               "整行更新资格事实行（口径/年度/季度变更时重查唯一键，撞键 409；资产值+单位仍须成对）",
+               params_hint="caliber(prepayment/annual),year,verify_status(qualified/disqualified/pending_review),"
+                           "quarter?,employee_count?,asset_input_value?+asset_input_unit?,asset_input_text?,"
+                           "industry_restricted?,industry_source?,small_micro_declared?,source_file?,source_location?,verify_note?",
+               canonical=True, replaces=[]),
+    Capability("DELETE", "/api/accounts/{account_id}/qualification-facts/{fact_id}",
+               "删除一条资格事实行（误录入清理；判定结论用 verify_status 表达，不靠删行改史）",
+               canonical=True, replaces=[]),
     Capability('POST', '/api/report-versions', '保存报表版本（仅保存快照，不报送）', params_hint="report_type(monthly/quarterly/annual),date(YYYY-MM-DD),basis_note,expected_fingerprint(64位十六进制)", canonical=True, replaces=[]),
     Capability('POST', '/api/business-todos/decision', '记录用户待办决定及已核对期限，不改变余额（resolve_invoice_discrepancy 除外：把后补发票差额登记行置已处理）', params_hint="as_of,key,expected_fingerprint(64位十六进制),expected_revision,action(defer/resume/set_deadline/resolve_invoice_discrepancy),reason; action=set_deadline 时必须带 deadline{due_on,source,confirmed=true,tax_kind(none/vat/income_tax),period_start,period_end,taxpayer_type(general/small_scale/unverified)}，其他动作不带 deadline", canonical=True, replaces=[]),
     Capability('POST', '/api/report-versions/{version_id}/evidence', '登记固定版本原件，不表示外部成功', params_hint="multipart/form-data: file,kind(historical_report/submission_receipt/payment_receipt)", canonical=True, replaces=[]),

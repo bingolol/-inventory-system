@@ -49,6 +49,14 @@ from .payments import (
     count_receipts,
     get_receipt,
 )
+from .qualification import (
+    convert_asset_input,
+    create_qualification_fact,
+    delete_qualification_fact,
+    get_qualification_fact,
+    list_qualification_facts,
+    update_qualification_fact,
+)
 
 __all__ = [
     # 期初余额
@@ -90,4 +98,11 @@ __all__ = [
     "list_receipts",
     "count_receipts",
     "get_receipt",
+    # 小微资格期间事实
+    "convert_asset_input",
+    "create_qualification_fact",
+    "delete_qualification_fact",
+    "get_qualification_fact",
+    "list_qualification_facts",
+    "update_qualification_fact",
 ]

@@ -15,6 +15,7 @@
         <div class="side-acct-acts">
           <span class="sa-btn" title="新建账本" @click="openCreateDialog">＋</span>
           <span class="sa-btn" title="重命名" @click="openRenameDialog">✎</span>
+          <span class="sa-btn" title="期间资格资料（小型微利）" @click="openQualificationFacts">微</span>
           <span class="sa-btn" title="删除" @click="openDeleteConfirm">−</span>
         </div>
       </div>
@@ -85,7 +86,7 @@
       <el-form-item label="资产总额">
         <el-input-number v-model="renameForm.total_assets" :min="0" :step="10000" controls-position="right" placeholder="元" />
       </el-form-item>
-      <div class="settings-hint">用于小型微利企业资格判定（从业人数≤300 人、资产总额≤5000 万元）；未采集时按 25% 预缴并提示补录。已录入只能修改，不能清空回未采集。</div>
+      <div class="settings-hint">参考值，不作为期间资格依据；期间资格请维护所属期资格事实（侧栏「微」入口）。仅用于展示当前参考配置，已录入只能修改，不能清空回未采集。</div>
     </el-form>
     <template #footer>
       <el-button @click="renameDialogVisible = false">取消</el-button>
@@ -132,6 +133,7 @@
         <el-form-item label="资产总额">
           <el-input-number v-model="createForm.total_assets" :min="0" :step="10000" controls-position="right" placeholder="元" />
         </el-form-item>
+        <div class="settings-hint">参考值，不作为期间资格依据；期间资格请维护所属期资格事实。</div>
       </template>
     </el-form>
     <template #footer>
@@ -141,6 +143,9 @@
   </el-dialog>
 
   <ConfirmDialog ref="confirmDialogRef" />
+
+  <!-- 期间资格资料（小型微利）：按所属期维护资格事实行，资格状态调共用取数入口展示 -->
+  <QualificationFacts ref="qualificationFactsRef" />
 
   <!-- 修改密码对话框：首次登录/管理员重置后的临时密码必须在这里改掉 -->
   <el-dialog
@@ -192,6 +197,7 @@ import { matchMenuPath } from '../utils/menuActive'
 import ConfirmDialog from './ConfirmDialog.vue'
 import TaxGuideReturn from './TaxGuideReturn.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
+import QualificationFacts from './QualificationFacts.vue'
 import { ArrowDown, Fold, Expand } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '../api/index'
@@ -358,6 +364,10 @@ const onAccountChange = (id) => {
 }
 
 const { renameDialogVisible, renameForm, renameLoading, openRenameDialog, handleRename, createDialogVisible, createForm, createLoading, openCreateDialog, handleCreate, openDeleteConfirm } = useAccountManagement({ accounts, accountStore, onAccountsChanged: loadAccounts })
+
+// 期间资格资料（小型微利）：独立面板，不在账本设置里判优惠
+const qualificationFactsRef = ref(null)
+const openQualificationFacts = () => qualificationFactsRef.value?.open()
 
 // GT-D10：月结/申报页发现小微资格未确认时，请求打开本页的账本设置补录
 watch(() => accountStore.settingsRequested, () => { openRenameDialog() })

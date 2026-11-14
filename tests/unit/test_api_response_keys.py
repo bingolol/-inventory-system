@@ -30,9 +30,9 @@ BACKEND_ROOT = REPO_ROOT / "backend"
 FRONTEND_SRC = REPO_ROOT / "frontend" / "src"
 API_DIR = FRONTEND_SRC / "api"
 
-# 仓库里的 API 目录是 31 个 .js：29 个业务模块 + index.js（axios 实例）
+# 仓库里的 API 目录是 32 个 .js：30 个业务模块 + index.js（axios 实例）
 # + instanceConnection.js（本地实例身份校验，不发业务请求）。
-# 后两个不含端点定义，跳过；29 个业务模块必须全部解析。
+# 后两个不含端点定义，跳过；30 个业务模块必须全部解析。
 API_MODULES = tuple(sorted(
     p for p in API_DIR.glob("*.js")
     if p.name not in {"index.js", "instanceConnection.js"}
@@ -206,6 +206,10 @@ KNOWN_MISMATCHES: frozenset[tuple[str, str, str]] = frozenset({
     ('frontend/src/views/FundTransactions.vue#loadCustomers#getCustomers', ('GET', '/api/customers'), 'summary'),
 })
 KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
+    # 期间资格事实行列表整表赋值给表格（rows.value = await ...），无逐键读取可静态
+    # 核对；行键形状由 schemas.qualification.QualificationFactOut 与
+    # tests/integration/test_qualification_facts.py 的 CRUD/形状断言钉住。
+    'frontend/src/components/QualificationFacts.vue#loadAll#listQualificationFacts -> GET /api/accounts/{}/qualification-facts',
     # #266：两处响应经 normalizeTraceReadings 统一抽 values/contributions 后再进组件，
     # 静态解析穿不进该函数，键读取由它一处看管（读 value/contributions，与后端
     # trace 模式响应键一致，组件级 vitest 覆盖）。
@@ -1004,10 +1008,10 @@ def test_contract_is_derived_from_openapi():
 
 
 def test_frontend_api_modules_are_covered():
-    # 31 个 .js = 29 个业务模块 + index.js + instanceConnection.js（后两个不含端点）。
-    assert len(API_MODULES) == 29
+    # 32 个 .js = 30 个业务模块 + index.js + instanceConnection.js（后两个不含端点）。
+    assert len(API_MODULES) == 30
     modules = _api_functions()
-    assert len(modules) == 29
+    assert len(modules) == 30
     assert all(functions for functions in modules.values())
 
 
