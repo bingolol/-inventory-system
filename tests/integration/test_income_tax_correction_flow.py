@@ -1,4 +1,4 @@
-"""所得税正规更正流程 — 命令层 fixture 验证（T4 / P1-1）
+"""所得税正规更正流程 — 命令层 fixture 验证（T4 / P1-1，T2b 合并后适配事实世界）
 
 用 fixture 验证主会话核实的机制假设，全部断言取引擎/命令算出的目标值
 （不硬编码更正后税额；利润/收入/成本凭证是场景输入，不属于税额断言）：
@@ -6,19 +6,22 @@
 1. MonthEndClose(period=…, force=True)：冲红旧 period_close/year_close 凭证后重做
    （12 月含 4103→4104 年结重做）；
 2. TaxAccrualEngine delta 机制：目标 − 已计提（缴款 payment 来源不计入）→
-   正差额 TAX_INCOME / 负差额 TAX_INCOME_REVERSAL，source_id 幂等，重复执行不叠加；
+   正差额 TAX_INCOME / 负差额 TAX_INCOME_REVERSAL；幂等键带
+   「目标:差额:同向次数」后缀（G-T4-1 修复）：同状态重复执行 delta 归零不叠加，
+   差额变化时新键入账，累计收敛到目标；
 3. 月结传 is_prior_year=False：跨年补结历史属期仍记属期日期，不走 6901；
-4. 资格未核实（事实行 pending）时 force 重跑被 INCOME_TAX_QUALIFICATION_PENDING
-   闸门拦截且无任何凭证副作用。
+4. 资格未核实（事实行缺行或 pending_review）时 force 重跑被
+   INCOME_TAX_QUALIFICATION_PENDING 闸门拦截且无任何凭证副作用。
 
-fixture 双通道种值说明（票面纪律）：资格事实走维护 API 录入（2025 annual
-1 人/1800 元/非限制/小微是；2026 prepayment Q1/Q2 1 人/小微是），同时设
-Account.employee_count_l3=1、total_assets_l3=1800。理由：T2b 接线前资格闸门
-读 Account.l3（engine_income_tax → entity_profile.build_profile），接线后读
-资格事实 resolver；双通道保证两个世界行为一致（都为 1 人/1800 元 → 5% 优惠）。
-注意：2026 预缴行按票面认可口径只有人数+小微勾选，resolver 规则 5（缺资产/
-行业）在事实世界里会判 PENDING——T2b 接线后若闸门直接改读 resolver，2026 两期
-会回到待核（本 fixture 靠 Account.l3 通道保持绿），口径对齐由主会话收尾处理。
+资格事实种值（T2b 接线后所得税资格以属期事实行为唯一真相源，
+Account.employee_count_l3/total_assets_l3 不再参与判定）：
+factories.ensure_default_account 会幂等种默认「已核实符合」事实（10 人/100 万，
+覆盖 2024–2026 全口径），场景按需用 clear_qualification_facts / seed_qualification_fact
+显式布置本用例的事实态。2025 annual 用 bigboss 认可的核实数值（1 人/1800 元/
+非限制/小微是）；2026 Q1/Q2 人数与小微勾选照票面（1 人/是），资产/行业取
+**fixture 测试值**（1800 元/非限制）补齐到法定三项——真实 2026 核实依据
+（预缴表资产总额、行业判定）待 bigboss 从原表补齐后才能实际更正；
+资料缺项时 resolver 判 PENDING、月结被拦，该行为本身是对的（另行验证）。
 
 初始 25% 口径计提（模拟凭证 87/90/92 形状：2025-12 计提、2026-01 计提、
 2026-02 冲回）在资格待核（delta==0 放行）下布置；金额取 IncomeTaxEngine 待核
@@ -27,7 +30,7 @@ Account.employee_count_l3=1、total_assets_l3=1800。理由：T2b 接线前资�
 自带单据号而不是引擎键），「原凭证保留」语义由此可断言。
 
 回归覆盖：#6（保留审计 + 传递损益/年结 + 幂等）、#7（申报/实缴/垫付/银行
-事实原样）、待核拦截。
+事实原样）、待核拦截；G-T4-1 修复后同向/反向/重复三类更正场景全断言。
 
 注意：integration conftest 的库重置是类级——场景之间不得共享布置数据，
 每个场景自成一个类；类内方法按定义顺序共享同一份布置（test_01 布置 →
@@ -44,15 +47,17 @@ from commands.base import dispatch
 from commands.month_end import MonthEndClose
 from engine_income_tax import IncomeTaxEngine
 from errors import BusinessError, ErrorCode
-from helpers import make_headers
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
-from tests.factories import ensure_default_account
+from tests.factories import (
+    clear_qualification_facts,
+    ensure_default_account,
+    seed_qualification_fact,
+)
 from tests.unit.test_engine_period_close import post_manual_move
+from utils import Q2
 from utils.period import period_end_date, period_hash
-
-HEADERS = make_headers("user")
-FACTS_URL = "/api/accounts/1/qualification-facts"
+from utils.price import ROUND_HALF_UP
 
 TAX_FAMILY_SOURCE_TYPES = (
     EntityType.TAX_INCOME.value,
@@ -63,10 +68,6 @@ TAX_FAMILY_SOURCE_TYPES = (
     EntityType.TAX_INCOME_PRIOR_YEAR_CLOSE_REVERSAL.value,
 )
 
-# 引擎当年计提/冲回的幂等键 tag（engine_tax.py 计提分支的 source_id 组成）
-ENGINE_INCOME_KEY = "income"
-ENGINE_REVERSAL_KEY = "income_rev"
-
 
 # ───────────────────────────── 布置与读取助手 ─────────────────────────────
 
@@ -76,11 +77,11 @@ def _ledger(db, code="test"):
 
 
 def _make_pending_account(db):
-    """人数/资产清空 → 小微资格待核（GT-D10：缺采集不代填 0）。"""
+    """资格待核态：清空默认资格事实（factories 默认种 2024–2026 已核实符合行，
+    不清空会覆盖本场景的待核 25% 时代）。T2b 接线后资格以事实行为真相源，
+    缺行即待核，不拿 Account 当前值顶数（G-40）。"""
     acc = ensure_default_account(db, account_id=1)
-    acc.employee_count_l3 = None
-    acc.total_assets_l3 = None
-    db.commit()
+    clear_qualification_facts(db)
     return acc
 
 
@@ -130,6 +131,44 @@ def _calc(db, period):
     return IncomeTaxEngine(db).calculate(1, period)
 
 
+def _same_type_move_count(db, period, reverse):
+    """属期窗口内同方向（计提/冲回）已入账凭证数——引擎幂等键序列号口径。
+
+    与 TaxAccrualEngine._current_year_income_source_id 的统计同构
+    （含历史人工/级联修正入账的同类型凭证）。断言点必须在差额凭证入账前取数。
+    """
+    source_type = (EntityType.TAX_INCOME_REVERSAL.value if reverse
+                   else EntityType.TAX_INCOME.value)
+    end_date, close_dt = _period_bounds(period)
+    return db.query(AccountMove).filter(
+        AccountMove.ledger_id == _ledger(db).id,
+        AccountMove.source_type == source_type,
+        AccountMove.date_l1 >= datetime(end_date.year, end_date.month, 1).date(),
+        AccountMove.date_l1 <= close_dt,
+    ).count()
+
+
+def _expected_income_source_id(period, reverse, target, amount, sequence):
+    """引擎后缀幂等键（与 _current_year_income_source_id 组成同构）。"""
+    suffix = (f"{Decimal(target).quantize(Q2, rounding=ROUND_HALF_UP)}:"
+              f"{Decimal(amount).quantize(Q2, rounding=ROUND_HALF_UP)}:{sequence}")
+    tag = f"income_rev:{suffix}" if reverse else f"income:{suffix}"
+    return period_hash(period, tag)
+
+
+def _engine_voucher(db, period, reverse, target, amount, sequence_before):
+    """按期望幂等键取引擎差额凭证（正差额补提 / 负差额冲回）。"""
+    sid = _expected_income_source_id(period, reverse, target, amount, sequence_before)
+    source_type = (EntityType.TAX_INCOME_REVERSAL.value if reverse
+                   else EntityType.TAX_INCOME.value)
+    return db.query(AccountMove).filter(
+        AccountMove.ledger_id == _ledger(db).id,
+        AccountMove.source_type == source_type,
+        AccountMove.source_id == sid,
+        AccountMove.is_reversal == False,  # noqa: E712
+    ).one_or_none()
+
+
 def _close(db, period, force):
     result = dispatch(MonthEndClose(account_id=1, operator="test", period=period,
                                     force=force, require_confirm=False), db)
@@ -164,19 +203,6 @@ def _line_net(db, code, start=None, end=None, exclude_source_types=()):
     return total
 
 
-def _engine_voucher(db, period, direction_reverse):
-    """引擎差额凭证：按属期 + 引擎幂等键取（正差额补提 / 负差额冲回）。"""
-    key = ENGINE_REVERSAL_KEY if direction_reverse else ENGINE_INCOME_KEY
-    source_type = (EntityType.TAX_INCOME_REVERSAL.value if direction_reverse
-                   else EntityType.TAX_INCOME.value)
-    return db.query(AccountMove).filter(
-        AccountMove.ledger_id == _ledger(db).id,
-        AccountMove.source_type == source_type,
-        AccountMove.source_id == period_hash(period, key),
-        AccountMove.is_reversal == False,  # noqa: E712
-    ).one_or_none()
-
-
 def _move_fingerprint(move):
     return (move.id, move.source_type, move.source_id,
             str(move.amount_total_l2), str(move.date_l1)[:10],
@@ -198,56 +224,33 @@ def _count_non_reversal(db, source_type):
     ).count()
 
 
-# ─────────────────── 资格事实维护路径（双通道种值） ───────────────────
+# ─────────────────── 资格事实种值（factories 助手，事实世界） ───────────────────
 
 
-def _annual_2025_payload(**overrides):
-    """bigboss 认可的 2025 年度表核实数值：1 人 / 0.18 万元（1800 元）。"""
-    payload = {
-        "caliber": "annual", "year": 2025,
-        "employee_count": 1,
-        "asset_input_value": "0.18", "asset_input_unit": "万元",
-        "industry_restricted": False, "industry_source": "A000000 第3页",
-        "small_micro_declared": True,
-        "source_file": "2025年度企业所得税年度申报表", "source_location": "A000000 第3页",
-        "verify_status": "qualified",
-    }
-    payload.update(overrides)
-    return payload
+def _seed_verified_facts(db):
+    """种已核实资格事实（factories 助手；T2b 接线后资格以事实行为唯一真相源）。
 
-
-def _prep_2026_q_payload(quarter, **overrides):
-    """bigboss 认可的 2026 预缴表核实数值：1 人 / 小微是（资产/行业未采集）。"""
-    payload = {
-        "caliber": "prepayment", "year": 2026, "quarter": quarter,
-        "employee_count": 1,
-        "small_micro_declared": True,
-        "source_file": f"2026年一季度预缴申报表(Q{quarter})", "source_location": "A200000 第1页",
-        "verify_status": "qualified",
-    }
-    payload.update(overrides)
-    return payload
-
-
-def _seed_verified_facts_via_api(client, db):
-    """双通道之一：资格事实维护路径录入已核实事实（票面认可的原表数值）。
-
-    双通道理由见模块 docstring：T2b 接线前闸门认 Account.l3，接线后认资格
-    事实；两边数值一致（1 人/1800 元 → 5% 优惠）保证合并前后行为一致。
+    2025 annual 用 bigboss 认可的核实数值（1 人/0.18 万元/非限制/小微是）；
+    2026 Q1/Q2 人数与小微勾选照票面（1 人/是），资产/行业取 fixture 测试值
+    （1800 元/非限制）补齐到法定三项——真实 2026 核实依据（预缴表资产总额、
+    行业判定）待 bigboss 从原表补齐后才能实际更正；资料缺项时 resolver 判
+    PENDING、月结被拦，该行为本身是对的（待核拦截由
+    TestPendingBlocksCorrection 单独覆盖）。
     """
-    for payload in (_annual_2025_payload(), _prep_2026_q_payload(1),
-                    _prep_2026_q_payload(2)):
-        resp = client.post(FACTS_URL, json=payload, headers=HEADERS)
-        assert resp.status_code == 200, resp.text
+    seed_qualification_fact(
+        db, 1, caliber="annual", year=2025, quarter=None,
+        employee_count=1, total_assets_yuan=1800,
+        industry_restricted=False, small_micro_declared=True,
+        source_file="2025年度企业所得税年度申报表", source_location="A000000 第3页",
+        verify_status="qualified")
+    for quarter in (1, 2):
+        seed_qualification_fact(
+            db, 1, caliber="prepayment", year=2026, quarter=quarter,
+            employee_count=1, total_assets_yuan=1800,
+            industry_restricted=False, small_micro_declared=True,
+            source_file=f"2026年Q{quarter}季度预缴申报表", source_location="A200000 第1页",
+            verify_status="qualified")
     db.expire_all()
-
-
-def _set_account_l3_qualified(db):
-    """双通道之二：Account.l3 设为与资格事实一致的已核实数值（1 人/1800 元）。"""
-    acc = db.query(models.Account).filter(models.Account.id == 1).one()
-    acc.employee_count_l3 = 1
-    acc.total_assets_l3 = Decimal("1800")
-    db.commit()
 
 
 class TestCrossYearCorrectionFlow:
@@ -267,7 +270,9 @@ class TestCrossYearCorrectionFlow:
 
         # ── 2025-12：利润 2000 → 25% 参考值（引擎算出）→ 历史计提（87 形状）──
         _seed_profit(db, datetime(2025, 12, 20), revenue="2000")
-        ref_2025 = _calc(db, "2025-12").tax_payable_l2          # 待核 25% 参考
+        r_pending = _calc(db, "2025-12")
+        assert r_pending.qualification_status == "pending_review"  # 缺事实行 → 待核
+        ref_2025 = r_pending.tax_payable_l2                      # 待核 25% 参考
         assert ref_2025 > 0
         seed_2025 = _seed_historical_tax_move(
             db, "2025-12", reverse=False, amount=ref_2025, tag="seed_v87")
@@ -398,17 +403,19 @@ class TestCrossYearCorrectionFlow:
         # 缴款借方不进已计提：布置缴款后 delta 仍为 0（#295 排除语义）
         assert _calc(db, "2026-01").delta_l2 == 0
 
-    def test_02_correct_2025_12_after_qualification_verified(self, client, db):
+    def test_02_correct_2025_12_after_qualification_verified(self, db):
         """资格核实录入后重跑 2025-12：delta 自动冲回、原凭证保留、年结重做。"""
         STATE = self.STATE
-        # 双通道种值（理由见 _seed_verified_facts_via_api docstring）
-        _seed_verified_facts_via_api(client, db)
-        _set_account_l3_qualified(db)
+        # 事实世界种值（T2b 接线后资格以属期事实行为唯一真相源）
+        _seed_verified_facts(db)
 
         r_before = _calc(db, "2025-12")
+        assert r_before.qualification_status == "qualified"      # 事实行齐备 → QUALIFIED
         assert r_before.delta_l2 < 0, "已核实资格目标低于 25% 已计提 → 冲回方向"
         target_2025 = r_before.tax_payable_l2
         assert target_2025 < STATE["era_ref_2025"]               # 更正方向：税额下降
+        # 幂等键序列号必须在差额凭证入账前取数（入账后同向计数会 +1）
+        seq_before = _same_type_move_count(db, "2025-12", reverse=True)
 
         result = _close(db, "2025-12", force=True)
         assert result["status"] == "ok"
@@ -420,8 +427,9 @@ class TestCrossYearCorrectionFlow:
         assert r_after.posted_l2 == r_after.tax_payable_l2
         assert r_after.small_micro_unconfirmed is False
 
-        # 引擎差额凭证：冲回方向 + 引擎幂等键 + 属期日期 + 可回查 source
-        rev = _engine_voucher(db, "2025-12", direction_reverse=True)
+        # 引擎差额凭证：冲回方向 + 后缀幂等键 + 属期日期 + 可回查 source
+        rev = _engine_voucher(db, "2025-12", reverse=True, target=target_2025,
+                              amount=abs(r_before.delta_l2), sequence_before=seq_before)
         assert rev is not None
         assert str(rev.date_l1)[:10] == "2025-12-31"             # 记属期日期
         assert rev.source_type == EntityType.TAX_INCOME_REVERSAL.value
@@ -474,19 +482,23 @@ class TestCrossYearCorrectionFlow:
 
         # ── 2026-01：缴款借方不计入已计提（#295），差额独立复算对齐引擎 ──
         r_jan_before = _calc(db, "2026-01")
+        assert r_jan_before.qualification_status == "qualified"  # 2026 Q1 事实行齐备
         assert r_jan_before.delta_l2 < 0
         target_jan = r_jan_before.tax_payable_l2
         posted_excl_payment = _line_net(
             db, "222105", start=date(2026, 1, 1), end=date(2026, 1, 31),
             exclude_source_types=(EntityType.PAYMENT.value,))
         assert r_jan_before.delta_l2 == target_jan - posted_excl_payment
+        seq_jan_before = _same_type_move_count(db, "2026-01", reverse=True)
 
         result_jan = _close(db, "2026-01", force=True)
         assert result_jan["status"] == "ok"
         assert result_jan["is_prior_year"] is False
         r_jan_after = _calc(db, "2026-01")
         assert r_jan_after.delta_l2 == 0
-        rev_jan = _engine_voucher(db, "2026-01", direction_reverse=True)
+        rev_jan = _engine_voucher(db, "2026-01", reverse=True, target=target_jan,
+                                  amount=abs(r_jan_before.delta_l2),
+                                  sequence_before=seq_jan_before)
         assert rev_jan is not None
         assert str(rev_jan.date_l1)[:10] == "2026-01-31"         # 次年补结记属期日期
         assert Decimal(str(rev_jan.amount_total_l2)) == abs(r_jan_before.delta_l2)
@@ -494,11 +506,15 @@ class TestCrossYearCorrectionFlow:
         # ── 2026-02：1 月更正后已计提净额低于目标 → 正差额补提（方向由引擎定）──
         r_feb_before = _calc(db, "2026-02")
         assert r_feb_before.delta_l2 > 0, "1 月冲回后累计已计提 < 目标 → 补提方向"
+        seq_feb_before = _same_type_move_count(db, "2026-02", reverse=False)
         result_feb = _close(db, "2026-02", force=True)
         assert result_feb["status"] == "ok"
         r_feb_after = _calc(db, "2026-02")
         assert r_feb_after.delta_l2 == 0
-        accr_feb = _engine_voucher(db, "2026-02", direction_reverse=False)
+        accr_feb = _engine_voucher(db, "2026-02", reverse=False,
+                                   target=r_feb_before.tax_payable_l2,
+                                   amount=r_feb_before.delta_l2,
+                                   sequence_before=seq_feb_before)
         assert accr_feb is not None
         assert str(accr_feb.date_l1)[:10] == "2026-02-28"
         assert Decimal(str(accr_feb.amount_total_l2)) == r_feb_before.delta_l2
@@ -603,20 +619,24 @@ class TestCrossYearCorrectionFlow:
 
 
 class TestPendingBlocksCorrection:
-    """资格未核实（事实行 pending + Account.l3 缺失）时 force 重跑被闸拦、无副作用。"""
+    """资格未核实（事实行存在但 pending_review）时 force 重跑被闸拦、无副作用。
 
-    def test_pending_fact_row_blocks_force_rerun_without_side_effects(self, client, db):
+    resolver 规则 4：任一行待核 → PENDING（不把未核实当符合）；
+    TestCrossYearCorrectionFlow.test_01 已覆盖「无任何事实行」的清空形态，
+    本类覆盖「行在但未核实」形态——两种待核形态都拦。
+    """
+
+    def test_pending_fact_row_blocks_force_rerun_without_side_effects(self, db):
         _make_pending_account(db)
         _seed_profit(db, datetime(2026, 4, 20), revenue="4000")
-        # 事实行存在但仍是待核状态（维护路径录入，核实状态 pending_review）
-        resp = client.post(FACTS_URL, json={
-            "caliber": "prepayment", "year": 2026, "quarter": 2,
-            "employee_count": 1, "small_micro_declared": True,
-            "source_file": "2026年二季度预缴申报表", "source_location": "A200000 第1页",
-            "verify_status": "pending_review",
-        }, headers=HEADERS)
-        assert resp.status_code == 200, resp.text
+        # 事实行存在但核实状态为待核（factories 助手直插，数值齐全也不放行）
+        seed_qualification_fact(
+            db, 1, caliber="prepayment", year=2026, quarter=2,
+            employee_count=1, total_assets_yuan=1800,
+            industry_restricted=False, small_micro_declared=True,
+            verify_status="pending_review")
         db.expire_all()
+        assert _calc(db, "2026-04").qualification_status == "pending_review"
 
         # 场景自检：确实存在非零待核差额（否则拦截无意义）
         assert _calc(db, "2026-04").delta_l2 != 0
@@ -638,22 +658,17 @@ class TestPendingBlocksCorrection:
         assert _count_non_reversal(db, EntityType.YEAR_CLOSE.value) == 0
 
 
-class TestSecondSameDirectionCorrectionGap:
-    """已知缺口 G-T4-1 的证据用例（xfail 严格标记，修复后转 XPASS 报错提示摘牌）。
+class TestRepeatedCorrectionConvergence:
+    """G-T4-1 修复后的三类更正场景（原 xfail 证据用例转正）：
 
-    缺口：当年计提/冲回的 source_id 固定（period_hash(period,'income'/'income_rev')），
-    同一属期第二次同向更正被 post_journal 幂等防御静默吞掉——引擎想补一张新差额
-    凭证，却因同 source_type+source_id 已存在而返回旧凭证，新差额不入账，
-    已计提净额≠目标，且结果行仍回显"已冲回"，无任何报错。
-    （以前年度路径 _post_prior_year_income_tax 用 target:amount:sequence 后缀
-    已解决同类问题；当年路径未带差额指纹。）
+    幂等键带「目标:差额:同向次数」后缀后——
+    1. 同向二次更正：差额变化出新键入账，累计收敛到目标（修复前被固定键
+       静默吞掉，已计提≠目标且无报错）；
+    2. 反向更正：另一方向的键空间独立，正常入账；
+    3. 重复执行：同状态 delta 归零不进计提分支，凭证集合不再增长。
     """
 
-    @pytest.mark.xfail(strict=True, raises=AssertionError, reason="缺口 G-T4-1："
-                       "当年计提/冲回 source_id 固定，同属期第二次同向更正被幂等防御"
-                       "静默吞掉（拟改点 backend/engine_tax.py 计提/冲回分支，"
-                       "停手报告待主会话定夺）")
-    def test_second_same_direction_correction_posts_new_delta(self, client, db):
+    def test_same_direction_opposite_and_repeat_corrections(self, db):
         _make_pending_account(db)
         _seed_profit(db, datetime(2026, 6, 20), revenue="4000")
         ref = _calc(db, "2026-06").tax_payable_l2
@@ -661,22 +676,45 @@ class TestSecondSameDirectionCorrectionGap:
                                   tag="seed_v100")
         assert _close(db, "2026-06", force=False)["status"] == "ok"
 
-        _seed_verified_facts_via_api(client, db)
-        _set_account_l3_qualified(db)
+        _seed_verified_facts(db)
 
-        # 第一次更正（冲回方向，income_rev 键被占用）：正常落地
+        # 第一次更正（冲回方向）：键 = income_rev:目标:差额:0，正常落地
+        r1 = _calc(db, "2026-06")
+        assert r1.delta_l2 < 0
+        seq1 = _same_type_move_count(db, "2026-06", reverse=True)
         assert _close(db, "2026-06", force=True)["status"] == "ok"
+        rev1 = _engine_voucher(db, "2026-06", reverse=True, target=r1.tax_payable_l2,
+                               amount=abs(r1.delta_l2), sequence_before=seq1)
+        assert rev1 is not None
         assert _calc(db, "2026-06").delta_l2 == 0
 
-        # 反向更正（利润升 → 补提方向，income 键空闲）：正常落地
+        # 反向更正（利润升 → 补提方向）：独立键空间，正常入账
         _seed_profit(db, datetime(2026, 6, 22), revenue="2000")
-        assert _calc(db, "2026-06").delta_l2 > 0
+        r2 = _calc(db, "2026-06")
+        assert r2.delta_l2 > 0
+        seq2 = _same_type_move_count(db, "2026-06", reverse=False)
         assert _close(db, "2026-06", force=True)["status"] == "ok"
+        accr2 = _engine_voucher(db, "2026-06", reverse=False, target=r2.tax_payable_l2,
+                                amount=r2.delta_l2, sequence_before=seq2)
+        assert accr2 is not None
         assert _calc(db, "2026-06").delta_l2 == 0
 
-        # 第二次同向更正（利润再降 → 又是冲回方向）→ 应产出新差额凭证
+        # 第二次同向更正（利润再降 → 又是冲回方向）：序列号递增出新键，不再被吞
         _seed_profit(db, datetime(2026, 6, 25), cost="3000")
-        assert _calc(db, "2026-06").delta_l2 < 0
+        r3 = _calc(db, "2026-06")
+        assert r3.delta_l2 < 0
+        seq3 = _same_type_move_count(db, "2026-06", reverse=True)
+        assert seq3 == seq1 + 1, "第一次更正的冲回凭证计入同向次数"
         assert _close(db, "2026-06", force=True)["status"] == "ok"
-        # 正确行为：更正后 delta 归零（当前实现下被幂等键静默吞掉 → !=0）
+        rev3 = _engine_voucher(db, "2026-06", reverse=True, target=r3.tax_payable_l2,
+                               amount=abs(r3.delta_l2), sequence_before=seq3)
+        assert rev3 is not None, "第二次同向更正必须出新差额凭证（G-T4-1 修复点）"
+        assert rev3.source_id != rev1.source_id, "同向两次更正的幂等键必须不同"
+        assert Decimal(str(rev3.amount_total_l2)) == abs(r3.delta_l2)
         assert _calc(db, "2026-06").delta_l2 == 0
+
+        # 重复执行（无进一步利润变动）：delta 归零不进计提分支，凭证不再增长
+        tax_before = {m.id for m in _tax_family_moves(db)}
+        assert _close(db, "2026-06", force=True)["status"] == "ok"
+        assert _calc(db, "2026-06").delta_l2 == 0
+        assert {m.id for m in _tax_family_moves(db)} == tax_before

@@ -744,13 +744,19 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
                     post_journal(db, account_id, EntityType.TAX_INCOME.value, {
                         "amount": r.delta_l2, "date": close_dt,
                         "source_model": EntityType.TAX_INCOME.value,
-                        "source_id": period_hash(monthly_period, "income"),
+                        # 与月结计提共用同一后缀幂等键（G-T4-1）：差额变化出新键，
+                        # 级联修正重复执行靠 delta==0 守卫，不再重复固定键
+                        "source_id": TaxAccrualEngine(db)._current_year_income_source_id(
+                            ledger_id, monthly_period, period_start, close_dt,
+                            target=r.tax_payable_l2, amount=r.delta_l2, reverse=False),
                     }, force=True)
                 else:
                     post_journal(db, account_id, EntityType.TAX_INCOME_REVERSAL.value, {
                         "amount": abs(r.delta_l2), "date": close_dt,
                         "source_model": EntityType.TAX_INCOME_REVERSAL.value,
-                        "source_id": period_hash(monthly_period, "income_rev"),
+                        "source_id": TaxAccrualEngine(db)._current_year_income_source_id(
+                            ledger_id, monthly_period, period_start, close_dt,
+                            target=r.tax_payable_l2, amount=abs(r.delta_l2), reverse=True),
                     }, force=True)
                 result["income_tax_adjusted"] = float(r.delta_l2)
         except BusinessError:

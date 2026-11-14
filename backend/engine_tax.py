@@ -151,7 +151,9 @@ class TaxAccrualEngine:
                     "amount": r.delta_l2,
                     "date": close_dt,
                     "source_model": EntityType.TAX_INCOME.value,
-                    "source_id": period_hash(period, "income"),
+                    "source_id": self._current_year_income_source_id(
+                        ledger.id, period, period_start, close_dt,
+                        target=r.tax_payable_l2, amount=r.delta_l2, reverse=False),
                 })
                 result_lines.append(f"所得税: +{r.delta_l2}")
                 logger.info(f"月结 {period} 计提所得税: +{r.delta_l2}")
@@ -160,7 +162,9 @@ class TaxAccrualEngine:
                     "amount": abs(r.delta_l2),
                     "date": close_dt,
                     "source_model": EntityType.TAX_INCOME_REVERSAL.value,
-                    "source_id": period_hash(period, "income_rev"),
+                    "source_id": self._current_year_income_source_id(
+                        ledger.id, period, period_start, close_dt,
+                        target=r.tax_payable_l2, amount=abs(r.delta_l2), reverse=True),
                 })
                 result_lines.append(f"所得税: -{abs(r.delta_l2)} (冲回)")
                 logger.info(f"月结 {period} 冲回所得税: {abs(r.delta_l2)}")
@@ -244,6 +248,31 @@ class TaxAccrualEngine:
                     "警告：季度销售额已达到起征点，但已存在增值税减免结转凭证，请核对并冲回"
                 )
         return vat_result.tax_payable
+
+    def _current_year_income_source_id(self, ledger_id: int, period: str,
+                                       period_start, close_dt,
+                                       target: Decimal, amount: Decimal,
+                                       reverse: bool) -> int:
+        """当年所得税计提/冲回差额凭证的幂等 source_id。
+
+        与 _post_prior_year_income_tax 同一后缀方案
+        「目标税额:本次差额:同属期同方向已生成次数」：同一状态重复执行 delta 归零
+        不进计提分支；差额变化时组成新键入账，累计收敛到目标（G-T4-1：原固定键
+        会让同属期第二次同向更正被 post_journal 幂等防御静默吞掉）。
+        次数统计含历史人工/级联修正入账的同类型凭证——它们改变序列号，
+        恰好避免与旧差额撞键。
+        """
+        sequence = self.db.query(AccountMove).filter(
+            AccountMove.ledger_id == ledger_id,
+            AccountMove.source_type == (EntityType.TAX_INCOME_REVERSAL.value if reverse
+                                        else EntityType.TAX_INCOME.value),
+            AccountMove.date_l1 >= period_start.date(),
+            AccountMove.date_l1 <= close_dt,
+        ).count()
+        suffix = (f"{target.quantize(Q2, rounding=ROUND_HALF_UP)}:"
+                  f"{amount.quantize(Q2, rounding=ROUND_HALF_UP)}:{sequence}")
+        tag = f"income_rev:{suffix}" if reverse else f"income:{suffix}"
+        return period_hash(period, tag)
 
     def _post_prior_year_income_tax(self, account_id: int, period: str,
                                     close_dt, amount: Decimal, target: Decimal,
