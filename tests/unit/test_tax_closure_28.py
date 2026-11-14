@@ -168,13 +168,17 @@ class TestIncomeTaxDeclaration:
         assert decl["operating_revenue_l1"] == system["operating_revenue"].quantize(Q2)
         assert decl["operating_cost_l1"] == system["operating_cost"].quantize(Q2)
         assert decl["actual_profit_l1"] == system["actual_profit"].quantize(Q2)
-        assert decl["actual_tax_payable_l1"] == system["actual_tax_payable"].quantize(Q2)
-        assert decl["tax_supplement_l1"] == system["actual_tax_payable"].quantize(Q2)
+        # 官方字段未录入：declaration 官方列保持 NULL 缺项待核，
+        # 系统测算值只在 system_estimate 单列，不顶替官方列
+        assert decl["actual_tax_payable_l1"] is None
+        assert decl["tax_supplement_l1"] is None
+        assert result["system_estimate"]["actual_tax_payable"] == system["actual_tax_payable"].quantize(Q2)
 
         row = db.query(models_finance.IncomeTaxDeclaration).filter_by(
             account_id=_account_id(db, ledger), period="2026-Q3",
         ).one()
-        assert _d(row.actual_tax_payable_l1) == system["actual_tax_payable"].quantize(Q2)
+        assert row.actual_tax_payable_l1 is None
+        assert row.tax_supplement_l1 is None
 
     def test_duplicate_rejected_and_force_replaces(self, db, ledger):
         first = dispatch(DeclareIncomeTax(
@@ -202,10 +206,13 @@ class TestIncomeTaxDeclaration:
         assert row.id == second["declaration"]["id"]
 
     def test_line_32_must_follow_a200000_formula(self, db, ledger):
+        # 公式核验只用官方字段：官方实际应纳 0、累计已预缴 0 → 应补应为 0，
+        # 官方应补录入 999999 自相矛盾 → 拒绝
         with pytest.raises(BusinessError):
             dispatch(DeclareIncomeTax(
                 account_id=1, operator="test", period="2026-Q3",
                 declared_prepaid_cumulative=Decimal("0"),
+                actual_tax_payable=Decimal("0"),
                 tax_supplement=Decimal("999999"),
             special_business_prepaid=Decimal("0")), db)
 
@@ -318,9 +325,12 @@ class TestTaxPaymentAttribution:
     def test_income_tax_payment_debits_222105(self, db, ledger):
         _manual_move(db, [("1122", Decimal("10000"), Decimal("0")),
                           ("6001", Decimal("0"), Decimal("10000"))], name="收入")
+        # 官方申报事实按原表自洽传入：第32行应补 100，缴款基准取申报事实
         declared = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
+            actual_tax_payable=Decimal("100.00"),
+            tax_supplement=Decimal("100.00"),
         special_business_prepaid=Decimal("0")), db)["declaration"]
         amount = Decimal(str(declared["tax_supplement_l1"]))
         assert amount > 0
@@ -456,6 +466,8 @@ class TestTaxDeclarationStatusDebitLines:
         declared = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
+            actual_tax_payable=Decimal("100.00"),
+            tax_supplement=Decimal("100.00"),
         special_business_prepaid=Decimal("0")), db)["declaration"]
         row = derive_tax_status(db, 1, "income_tax", "2026-Q3")
         assert row["debit_lines"] == [{
@@ -492,9 +504,12 @@ class TestTaxCheckAutoLoad:
     def _declare_zero(self, db):
         _vat_declaration(db, payable=Decimal("0"))
         _surcharge_declaration(db, urban=Decimal("0"), education=Decimal("0"), local=Decimal("0"))
+        # 官方全 0 是有效申报事实：显式传 0，核对引擎才有官方基准可装载
         dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
+            actual_tax_payable=Decimal("0"),
+            tax_supplement=Decimal("0"),
         special_business_prepaid=Decimal("0")), db)
 
     def test_undeclared_is_no_data_not_mismatch(self, db, ledger):
@@ -537,6 +552,8 @@ class TestIncomeTaxThreeAmounts:
         result = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("300.00"),
+            actual_tax_payable=system["actual_tax_payable"].quantize(Q2),
+            tax_supplement=(system["actual_tax_payable"] - Decimal("300.00")).quantize(Q2),
         special_business_prepaid=Decimal("0")), db)
         declaration = result["declaration"]
         assert declaration["declared_prepaid_cumulative_l1"] == Decimal("300.00")
@@ -556,8 +573,12 @@ class TestIncomeTaxThreeAmounts:
                      move_date=date(2026, 6, 30), name="Q2收入")
         system = generate_income_tax_prepayment(db, 1, 2026, 2)
         assert system["prepaid_tax"] == Decimal("300.00")
+        # 官方字段按原表自洽传入（累计已预缴 300 与此前申报推定一致）
         result = dispatch(DeclareIncomeTax(
             account_id=1, operator="test", period="2026-Q2",
+            declared_prepaid_cumulative=Decimal("300.00"),
+            actual_tax_payable=system["actual_tax_payable"].quantize(Q2),
+            tax_supplement=(system["actual_tax_payable"] - Decimal("300.00")).quantize(Q2),
         special_business_prepaid=Decimal("0")), db)
         declaration = result["declaration"]
         assert declaration["declared_prepaid_cumulative_l1"] == Decimal("300.00")
@@ -574,6 +595,7 @@ class TestIncomeTaxThreeAmounts:
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
             actual_tax_payable=Decimal("350.00"),
+            tax_supplement=Decimal("350.00"),
         special_business_prepaid=Decimal("0")), db)
         summary = TaxCheckEngine(db, 1).execute("2026-09")["income_tax_summary"]
         assert summary["system_estimated_tax_payable"] == float(system["actual_tax_payable"])
@@ -592,6 +614,7 @@ class TestIncomeTaxThreeAmounts:
             account_id=1, operator="test", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
             actual_tax_payable=Decimal("350.00"),
+            tax_supplement=Decimal("350.00"),
         special_business_prepaid=Decimal("0")), db)
         _tax_payment(db, Decimal("350.00"), "income_tax", "2026-Q3")
         summary = TaxCheckEngine(db, 1).execute("2026-09")["income_tax_summary"]

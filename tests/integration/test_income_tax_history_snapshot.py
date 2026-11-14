@@ -19,6 +19,8 @@ def _declare(client, period="2025", **overrides):
         "actual_tax_payable": "87.84",
         "declared_prepaid_cumulative": "0",
         "reduction_amount": "0",
+        # A100000 第38行＝第36行−第37行（分摊前口径）：官方字段按原表自洽传入
+        "tax_supplement": "87.84",
         "source_evidence": "电子税务局申报查询页（历史事实）",
     }
     payload.update(overrides)
@@ -72,7 +74,8 @@ class TestSnapshotNoPostingNoReportChange:
         assert is_before.status_code == 200, is_before.text
         moves_before = db.query(AccountMove).count()
 
-        resp = _declare(client, period="2026-Q3", actual_tax_payable="375.42")
+        resp = _declare(client, period="2026-Q3", actual_tax_payable="375.42",
+                        tax_supplement="375.42")
         assert resp.status_code in (200, 201), resp.text
 
         db.expire_all()

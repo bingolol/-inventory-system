@@ -180,16 +180,21 @@ class TestIncomeTaxDeclaration:
     """
 
     def test_declare_income_tax_creates_snapshot(self, client):
+        # 官方事实显式传 0：0 是金额值不是空值，原样保存
         resp = client.post("/api/tax/income-tax-declaration", json={
             "special_business_prepaid": 0,
             "period": "2026-Q3",
             "declared_prepaid_cumulative": 0,
+            "actual_tax_payable": 0,
+            "tax_supplement": 0,
         }, headers=HEADERS)
         assert resp.status_code in (200, 201), resp.text
         data = resp.json()["data"]
         assert data["declaration"]["period"] == "2026-Q3"
+        assert data["declaration"]["fact_source"] == "official"
         assert Decimal(str(data["declaration"]["declared_prepaid_cumulative_l1"])) == Decimal("0")
         assert Decimal(str(data["declaration"]["tax_supplement_l1"])) == Decimal("0")
+        assert data["official_fact_check"]["formula_verified"] is True
 
     def test_duplicate_income_tax_declaration_fails(self, client):
         resp = client.post("/api/tax/income-tax-declaration", json={
@@ -236,6 +241,10 @@ class TestIncomeTaxDeclaration:
         assert resp.status_code in (200, 201), resp.text
         listed = client.get("/api/tax/income-tax-declarations", headers=HEADERS).json()
         assert len([row for row in listed if row["period"] == "2026-Q3"]) == 1
+        # force 重建只传了预缴事实：未录入官方列保持 NULL 缺项待核
+        row = next(r for r in listed if r["period"] == "2026-Q3")
+        assert row["tax_supplement_l1"] is None
+        assert row["fact_source"] == "official"
 
 
 class TestAnnualIncomeTaxDeclaration:
@@ -245,11 +254,13 @@ class TestAnnualIncomeTaxDeclaration:
     """
 
     def _declare_annual(self, client, actual="100.00"):
+        # A100000 第38行＝第36行实际应纳−第37行累计预缴（分摊前口径），官方字段齐全自洽
         return client.post("/api/tax/income-tax-declaration?force=true", json={
             "special_business_prepaid": 0,
             "period": "2026",
             "actual_tax_payable": actual,
             "declared_prepaid_cumulative": 0,
+            "tax_supplement": actual,
         }, headers=HEADERS)
 
     def _seed_bank(self, client, balance="200.00"):
@@ -297,6 +308,7 @@ class TestAnnualIncomeTaxDeclaration:
             "period": "2026-Q3",
             "actual_tax_payable": "60.00",
             "declared_prepaid_cumulative": 0,
+            "tax_supplement": "60.00",
         }, headers=HEADERS)
         assert quarterly.status_code in (200, 201), quarterly.text
 

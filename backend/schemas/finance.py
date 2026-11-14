@@ -544,19 +544,19 @@ class IncomeTaxDeclarationCreate(BaseModel):
                         description="YYYY-Qn 季度预缴 或 YYYY 年度汇算清缴")
     declared_prepaid_cumulative: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
-        description="本年累计已预缴所得税额：季度预缴 A200000（2021年版）第30行 / 年度汇算清缴 A100000（现行表样）第37行；不填则由系统按此前申报推定")
+        description="本年累计已预缴所得税额（官方申报事实）：季度预缴 A200000（2021年版）第30行 / 年度汇算清缴 A100000（现行表样）第37行；传入即原样保存，不传=保持为空并标缺项待核，不由系统推定顶替")
     tax_supplement: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
-        description="应补（退）所得税额：季度预缴 A200000（2021年版）第32行 / 年度汇算清缴 A100000（现行表样）第38行（36−37，分摊前口径；无调整时等于第45行）；不填则按公式计算")
+        description="应补（退）所得税额（官方申报事实）：季度预缴 A200000（2021年版）第32行 / 年度汇算清缴 A100000（现行表样）第38行（36−37，分摊前口径；无调整时等于第45行）；负数按原表多缴/退税语义保存；官方实际应纳与累计已预缴齐备时按官方字段核验 应补=累计实际应纳−累计已预缴−特定业务预缴（年度按36−37）；不传=保持为空并标缺项待核")
     actual_tax_payable: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
-        description="实际应纳所得税额：季度 A200000（2021年版）第27行−第28行 / 年度 A100000（现行表样）第36行；不填则采用系统测算值")
+        description="实际应纳所得税额（官方申报事实，本年累计口径）：季度 A200000（2021年版）第27行−第28行 / 年度 A100000（现行表样）第36行；传入即原样保存，不传=保持为空并标缺项待核，不采用系统测算值")
     reduction_amount: Optional[Decimal] = Field(
         None, max_digits=14, decimal_places=2,
-        description="减免所得税额：季度 A200000（2021年版）第28行 / 年度 A100000（现行表样）第31行；不填则采用系统测算值")
+        description="减免所得税额（官方申报事实）：季度 A200000（2021年版）第28行 / 年度 A100000（现行表样）第31行；传入即原样保存，不传=保持为空并标缺项待核，不采用系统测算减免")
     special_business_prepaid: Decimal = Field(
         max_digits=14, decimal_places=2,
-        description="特定业务预缴（征）所得税额：季度 A200000（2021年版）第31行；年度 A100000 无此行，填 0")
+        description="特定业务预缴（征）所得税额（官方申报事实）：季度 A200000（2021年版）第31行；年度 A100000 无此行，填 0")
     form_version: str = Field(default="", description="申报表版本/表单编号")
     source_evidence: str = Field(default="", description="申报表/回执等来源证据")
     notes: str = ""
@@ -575,14 +575,21 @@ class IncomeTaxDeclarationOut(BaseModel):
     operating_expenses_l1: Decimal
     actual_profit_l1: Decimal
     tax_rate_l1: Decimal
-    tax_payable_l1: Decimal
-    reduction_amount_l1: Decimal
-    actual_tax_payable_l1: Decimal
+    tax_payable_l1: Optional[Decimal] = Field(
+        None, description="申报口径应纳税额（A200000 第27行/A100000 第30行）＝官方实际应纳+官方减免；两官方成分齐备时为官方和，任一缺失为空（缺项待核），不拼系统测算值")
+    reduction_amount_l1: Optional[Decimal] = Field(
+        None, description="减免所得税额（官方申报事实）；未录入为空，不取系统测算减免顶替")
+    actual_tax_payable_l1: Optional[Decimal] = Field(
+        None, description="实际应纳所得税额（官方申报事实，本年累计口径）；未录入为空，不取系统测算值顶替")
     cumulative_actual_tax_payable_l1: Optional[Decimal] = Field(
-        None, description="本年累计实际应纳所得税额（1月1日至属期末累计口径）；GT-D12 起随快照落库，旧快照为空")
-    declared_prepaid_cumulative_l1: Decimal
+        None, description="本年累计实际应纳所得税额（1月1日至属期末累计口径）；新口径存官方实际应纳同值，未录入官方时为空；旧快照由系统推定落库（GT-D12），标旧口径待核")
+    declared_prepaid_cumulative_l1: Optional[Decimal] = Field(
+        None, description="本年累计已预缴所得税额（官方申报事实）；未录入为空")
     special_business_prepaid_l1: Decimal
-    tax_supplement_l1: Decimal
+    tax_supplement_l1: Optional[Decimal] = Field(
+        None, description="应补（退）所得税额（官方申报事实）；未录入为空并标缺项待核；负数为多缴/退税语义")
+    fact_source: Optional[str] = Field(
+        None, description="申报事实来源状态：official=官方申报录入口径（非空官方列按官方事实读，空列缺项待核）；None=旧口径快照（官方列来自系统推定或旧订正，标旧口径待核）")
     form_version: str
     source_evidence: str
     notes: str
@@ -591,6 +598,28 @@ class IncomeTaxDeclarationOut(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+    def _official_fact_note(self, field: str, row_desc: str) -> str:
+        """官方事实列的三态口径标注（方案§2）：官方事实 / 缺项待核 / 旧口径待核。"""
+        value = getattr(self, field)
+        if value is None:
+            return (f"缺项待核·外部申报{row_desc}；官方未录入，保持为空，"
+                    "不补系统测算值或 0，涉及该列的核验未完成")
+        if self.fact_source != "official":
+            return (f"旧口径待核·外部申报{row_desc}；旧快照该列来自系统推定或旧订正，"
+                    "来源不明，不认定为官方事实")
+        return f"外部申报事实·{row_desc}"
+
+    def _cumulative_fact_note(self, row_desc: str) -> str:
+        """累计应纳列的三态标注：新口径存官方值，旧快照由系统推定落库（GT-D12）。"""
+        if self.cumulative_actual_tax_payable_l1 is None:
+            return (f"缺项待核·外部申报·本年累计（1月1日至属期末）——{row_desc}；"
+                    "未录入官方累计实际应纳，保持为空，不补系统测算值或 0")
+        if self.fact_source != "official":
+            return (f"旧口径待核·本年累计（1月1日至属期末）——{row_desc}；"
+                    "旧快照由系统按累计利润推定落库（GT-D12），不认定为官方事实")
+        return (f"外部申报事实·本年累计（1月1日至属期末）——{row_desc}；"
+                "取官方实际应纳同值，不再按订正差额推算")
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -606,6 +635,9 @@ class IncomeTaxDeclarationOut(BaseModel):
           与 2025 年度受理件行次一致）；系统测算窗口为全年，与年度表同口径。
         两份表都有「第30行」但含义不同：A200000 第30行＝本年累计已预缴所得税额，
         A100000 第30行＝应纳所得税额。因此每条标注都带表名与版本，不写裸「第30行」。
+
+        官方金额字段按三态标注：官方申报事实（已录入）/ 缺项待核（未录入，保持为空）/
+        旧口径待核（旧快照系统推定值，来源不明）。
         """
         if "-Q" in self.period:
             return {
@@ -615,13 +647,26 @@ class IncomeTaxDeclarationOut(BaseModel):
                 "operating_expenses_l1": "系统测算·本季本期数（属期窗口）——A200000（2021年版）无「营业费用」单行，费用分列第4~7行（销售/管理/研发/财务费用），均为本年累计",
                 "actual_profit_l1": "系统测算·本季本期数（属期窗口）——A200000（2021年版）第25行 实际利润额（18+19−20−21−22−23−24）按本年累计填列，不可直接对照",
                 "tax_rate_l1": "系统测算·适用税率（非金额、无期间口径）——A200000（2021年版）第26行 税率(25%)",
-                "tax_payable_l1": "系统测算·本季本期数——A200000（2021年版）第27行 应纳所得税额（25×26）＝本季实际应纳+本季减免；官方第27行为本年累计",
-                "reduction_amount_l1": "外部申报/系统测算·本季本期数——A200000（2021年版）第28行 减免所得税额（明细自28.1起）；官方第28行为本年累计",
-                "actual_tax_payable_l1": "外部申报/系统测算·本季本期数——A200000（2021年版）第27行−第28行（表内无单列行；第29行 抵免所得税额另计）",
-                "declared_prepaid_cumulative_l1": "外部申报·本年累计——A200000（2021年版）第30行 本年累计已预缴所得税额",
-                "special_business_prepaid_l1": "外部申报·本年累计——A200000（2021年版）第31行 特定业务预缴（征）所得税额",
-                "tax_supplement_l1": "外部申报·本年累计——A200000（2021年版）第32行 本期应补（退）所得税额（27−28−29−30−31）",
-                "cumulative_actual_tax_payable_l1": "系统测算·本年累计（1月1日至属期末）——申报快照落库值；旧快照未记录时为空",
+                "tax_payable_l1": self._official_fact_note(
+                    "tax_payable_l1",
+                    "本年累计——A200000（2021年版）第27行 应纳所得税额（25×26）＝实际应纳+减免；两官方成分齐备为官方和，任一缺失为空"),
+                "reduction_amount_l1": self._official_fact_note(
+                    "reduction_amount_l1",
+                    "本年累计——A200000（2021年版）第28行 减免所得税额（明细自28.1起）"),
+                "actual_tax_payable_l1": self._official_fact_note(
+                    "actual_tax_payable_l1",
+                    "本年累计——A200000（2021年版）第27行−第28行（表内无单列行；第29行 抵免所得税额另计）"),
+                "declared_prepaid_cumulative_l1": self._official_fact_note(
+                    "declared_prepaid_cumulative_l1",
+                    "本年累计——A200000（2021年版）第30行 本年累计已预缴所得税额"),
+                "special_business_prepaid_l1": self._official_fact_note(
+                    "special_business_prepaid_l1",
+                    "本年累计——A200000（2021年版）第31行 特定业务预缴（征）所得税额"),
+                "tax_supplement_l1": self._official_fact_note(
+                    "tax_supplement_l1",
+                    "本年累计——A200000（2021年版）第32行 本期应补（退）所得税额（27−28−29−30−31）；负数为多缴/退税语义"),
+                "cumulative_actual_tax_payable_l1": self._cumulative_fact_note(
+                    "A200000（2021年版）第27行−第28行累计口径"),
             }
         return {
             "operating_revenue_l1": "系统测算·年度数（测算窗口=全年）——A100000（现行表样）第1行 营业收入",
@@ -630,13 +675,26 @@ class IncomeTaxDeclarationOut(BaseModel):
             "operating_expenses_l1": "系统测算·年度数（费用总槽位）——A100000（现行表样）第4~7行分列销售/管理/研发/财务费用，无「营业费用」单行",
             "actual_profit_l1": "系统测算·年度数（测算窗口=全年）——A100000（现行表样）第18行 利润总额（15+16−17）",
             "tax_rate_l1": "系统测算·适用税率（非金额）——A100000（现行表样）第29行 税率(25%)",
-            "tax_payable_l1": "系统测算·年度数——A100000（现行表样）第30行 应纳所得税额（28×29）＝实际应纳+减免",
-            "reduction_amount_l1": "外部申报/系统测算·年度数——A100000（现行表样）第31行 减免所得税额（其中第31.1行 小型微利减免）",
-            "actual_tax_payable_l1": "外部申报/系统测算·年度数——A100000（现行表样）第36行 实际应纳所得税额（33+34−35）",
-            "declared_prepaid_cumulative_l1": "外部申报·本年累计——A100000（现行表样）第37行 本年累计预缴所得税额",
-            "special_business_prepaid_l1": "外部申报·本年度——A100000（现行表样）无此行（仅季度预缴表第31行有），年度汇算填 0",
-            "tax_supplement_l1": "外部申报·本年累计——A100000（现行表样）第38行 本年应补（退）所得税额（36−37，分摊前口径）；无第42~44行调整时等于第45行 本年实际应补（退）",
-            "cumulative_actual_tax_payable_l1": "系统测算·年度数（全年）——申报快照落库值；旧快照未记录时为空",
+            "tax_payable_l1": self._official_fact_note(
+                "tax_payable_l1",
+                "年度数——A100000（现行表样）第30行 应纳所得税额（28×29）＝实际应纳+减免；两官方成分齐备为官方和，任一缺失为空"),
+            "reduction_amount_l1": self._official_fact_note(
+                "reduction_amount_l1",
+                "年度数——A100000（现行表样）第31行 减免所得税额（其中第31.1行 小型微利减免）"),
+            "actual_tax_payable_l1": self._official_fact_note(
+                "actual_tax_payable_l1",
+                "年度数——A100000（现行表样）第36行 实际应纳所得税额（33+34−35）"),
+            "declared_prepaid_cumulative_l1": self._official_fact_note(
+                "declared_prepaid_cumulative_l1",
+                "年度数——A100000（现行表样）第37行 本年累计预缴所得税额"),
+            "special_business_prepaid_l1": self._official_fact_note(
+                "special_business_prepaid_l1",
+                "年度数——A100000（现行表样）无此行（仅季度预缴表第31行有），年度汇算填 0"),
+            "tax_supplement_l1": self._official_fact_note(
+                "tax_supplement_l1",
+                "年度数——A100000（现行表样）第38行 本年应补（退）所得税额（36−37，分摊前口径）；无第42~44行调整时等于第45行 本年实际应补（退）"),
+            "cumulative_actual_tax_payable_l1": self._cumulative_fact_note(
+                "A100000（现行表样）第36行累计口径"),
         }
 
 

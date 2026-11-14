@@ -18,11 +18,13 @@ ANNUAL_ANCHOR = "annual:2026-01-01:2026-12-31"
 
 
 def _declare_annual(client, period="2026", amount="87.84"):
+    # 官方字段按原表自洽传入：应补＝实际应纳−累计预缴（差异块申报侧才有基准金额）
     resp = client.post("/api/tax/income-tax-declaration?force=true", json={
         "special_business_prepaid": 0,
         "period": period,
         "actual_tax_payable": amount,
         "declared_prepaid_cumulative": 0,
+        "tax_supplement": amount,
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), resp.text
     return resp.json()["data"]["declaration"]

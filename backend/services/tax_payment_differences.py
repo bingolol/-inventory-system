@@ -41,6 +41,7 @@ STATUS_LABELS = {
     'unmatched': '申报与实缴未匹配',
     'declared_unpaid': '已申报无缴款',
     'payment_without_declaration': '有缴款无申报快照',
+    'declaration_incomplete': '申报快照缺应补事实（缺项待核）',
 }
 
 DIFFERENCE_NOTES = (
@@ -83,7 +84,11 @@ _q2 = quantize
 
 
 def _declared_fact(db: Session, account_id: int, tax_type: str, period: str) -> dict | None:
-    """申报快照侧事实：快照 id、缴款基准、基准依据与申报日期；未申报返回 None。"""
+    """申报快照侧事实：快照 id、缴款基准、基准依据与申报日期；未申报返回 None。
+
+    income_tax 应补事实缺项（新口径未录入）时快照存在但金额未知：amount 保持 None，
+    不拿 0 或系统测算值顶替，缺口由 status=declaration_incomplete 标缺项待核。
+    """
     snapshot_id, declared = declared_amount_for(db, account_id, tax_type, period)
     if snapshot_id is None:
         return None
@@ -95,13 +100,15 @@ def _declared_fact(db: Session, account_id: int, tax_type: str, period: str) -> 
         ).first()
         if row is not None and row.declared_vat_l1 is None:
             basis = '缺证回落系统建议值'
+    if tax_type == 'income_tax' and declared is None:
+        basis = '申报快照缺应补事实（缺项待核）'
     declared_at = None
     table = DECLARATION_TABLES.get(tax_type)
     if table is not None:
         row = db.query(table).filter(table.account_id == account_id, table.period == period).first()
         declared_at = row.declared_at.date() if row is not None and row.declared_at else None
     return {'snapshot_id': snapshot_id, 'basis': basis, 'declared_date': declared_at,
-            'amount': _q2(declared)}
+            'amount': None if declared is None else _q2(declared)}
 
 
 def _paid_entries(db: Session, account_id: int, tax_type: str, period: str) -> list[dict]:
@@ -167,10 +174,14 @@ def collect_tax_payment_differences(db: Session, account_id: int) -> list[dict]:
         if declared is None and not paid_source and not registered_source:
             continue
         total_paid = paid + registered_total
-        difference = (declared['amount'] - total_paid).quantize(Q2, rounding=ROUND_HALF_UP) \
-            if declared is not None else None
+        declared_amount = declared['amount'] if declared is not None else None
+        difference = (declared_amount - total_paid).quantize(Q2, rounding=ROUND_HALF_UP) \
+            if declared_amount is not None else None
         if declared is None:
             status = 'payment_without_declaration'
+        elif declared_amount is None:
+            # 快照存在但官方应补事实缺项：金额未知标缺项待核，不当作 0 参与差额
+            status = 'declaration_incomplete'
         elif difference == 0:
             status = 'matched'
         elif total_paid == 0:
@@ -181,7 +192,7 @@ def collect_tax_payment_differences(db: Session, account_id: int) -> list[dict]:
             'tax_type': tax_type,
             'tax_type_label': _tax_type_label(tax_type),
             'period': period,
-            'declared_amount': declared['amount'] if declared is not None else None,
+            'declared_amount': declared_amount,
             'paid_amount': paid,
             'registered_amount': registered_total,
             'total_paid_amount': total_paid,
@@ -275,7 +286,7 @@ def payment_differences_view(db: Session, account_id: int) -> dict:
     """差异汇总视图：rows + counts + notes + 222105 借方余额视角；只读，不调平。"""
     rows = collect_tax_payment_differences(db, account_id)
     counts = {key: 0 for key in ('rows', 'matched', 'unmatched', 'declared_unpaid',
-                                 'payment_without_declaration')}
+                                 'payment_without_declaration', 'declaration_incomplete')}
     for row in rows:
         counts[row['status']] += 1
     counts['rows'] = len(rows)
@@ -286,6 +297,8 @@ def payment_differences_view(db: Session, account_id: int) -> dict:
 def _row_explanation(row: dict) -> str:
     if row['status'] == 'payment_without_declaration':
         return '有缴款或登记，但缺同属期申报快照，差额未知；缺证不当作 0。'
+    if row['status'] == 'declaration_incomplete':
+        return '有同属期申报快照，但官方应补（退）事实缺项待核，金额未知；缺证不当作 0。'
     if row['status'] == 'declared_unpaid':
         return '有申报快照、尚无任何缴款或登记；是否已缴需核对电子税务局，不当作已缴清。'
     declared = format_amount(row['declared_amount'])

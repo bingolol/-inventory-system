@@ -435,7 +435,9 @@ class SurchargeDeclaration(Base):
 class IncomeTaxDeclaration(Base):
     """企业所得税预缴申报声明 — 外部申报事实 + 系统测算对照字段
 
-    第30/32行、实际应纳、申报表版本与来源是外部申报事实；
+    官方申报字段（实际应纳、累计应纳、累计已预缴、减免、应补退、特定业务预缴）
+    传入即原样保存为外部申报事实；未录入的官方列保持 NULL（缺项待核），
+    不得用系统测算值或 0 顶替。fact_source 区分官方事实行与旧口径行。
     收入/成本/利润/税率等系统测算字段属于申报表录入侧的对照槽位（层级看列名后缀 _l1，
     来源标注 info source=engine 说明值由引擎填充），只作差异对照，
     不冒充外部申报值。实际缴款额由 Payment(tax_type='income_tax') 单独记录。
@@ -461,21 +463,28 @@ class IncomeTaxDeclaration(Base):
                                              comment="[L1-外部] 申报表录入侧对照槽位，值由系统测算填充，不冒充外部申报值")
     tax_rate_l1                     = Column(Numeric(8, 4), default=Decimal("0"), info={"source":"engine"},
                                              comment="[L1-外部] 申报表录入侧对照槽位，值由系统测算填充，不冒充外部申报值")
-    tax_payable_l1                  = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
-                                             comment="[L1-外部] 申报口径应纳税额 = 实际应纳 + 减免；由 DeclareIncomeTax 写入")
-    reduction_amount_l1             = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
-                                             comment="[L1-外部] 减免所得税额；未录入时取系统测算的小型微利减免，由 DeclareIncomeTax 写入")
-    actual_tax_payable_l1           = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
-                                             comment="[L1-外部] A200000 实际应纳所得税额；未录入时取系统测算值，由 DeclareIncomeTax 写入")
-    cumulative_actual_tax_payable_l1 = Column(Numeric(14, 2), nullable=True, info={"source":"engine"},
-                                             comment="[L1-系统测算] 本年累计实际应纳所得税额（1月1日至属期末累计口径）；"
-                                                     "GT-D12 起随申报快照落库，旧快照为空")
-    declared_prepaid_cumulative_l1  = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
-                                             comment="[L1-外部] A200000 第30行：本年累计已预缴所得税额")
+    tax_payable_l1                  = Column(Numeric(14, 2), info={"source":"external"},
+                                             comment="[L1-外部] 申报口径应纳税额（A200000 第27行/A100000 第30行）＝官方实际应纳+官方减免；"
+                                                     "两官方成分齐备时为官方和，任一缺失为空")
+    reduction_amount_l1             = Column(Numeric(14, 2), info={"source":"external"},
+                                             comment="[L1-外部] 减免所得税额（A200000 第28行/A100000 第31行）官方申报事实；"
+                                                     "未录入为空，不取系统测算减免顶替")
+    actual_tax_payable_l1           = Column(Numeric(14, 2), info={"source":"external"},
+                                             comment="[L1-外部] 实际应纳所得税额（A200000 第27−28行/A100000 第36行，本年累计口径）"
+                                                     "官方申报事实；未录入为空，不取系统测算值顶替")
+    cumulative_actual_tax_payable_l1 = Column(Numeric(14, 2), nullable=True, info={"source":"external"},
+                                             comment="[L1-外部] 本年累计实际应纳所得税额（1月1日至属期末累计口径）；"
+                                                     "新口径存官方实际应纳同值，未录入官方时为空；旧快照由系统推定落库（GT-D12），标旧口径待核")
+    declared_prepaid_cumulative_l1  = Column(Numeric(14, 2), info={"source":"external"},
+                                             comment="[L1-外部] 本年累计已预缴所得税额（A200000 第30行/A100000 第37行）官方申报事实；未录入为空")
     special_business_prepaid_l1     = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
-                                             comment="[L1-外部] 特定业务预缴（征）所得税额")
-    tax_supplement_l1               = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
-                                             comment="[L1-外部] A200000 第32行：本期应补（退）所得税额")
+                                             comment="[L1-外部] 特定业务预缴（征）所得税额（A200000 第31行；A100000 无此行填 0）")
+    tax_supplement_l1               = Column(Numeric(14, 2), info={"source":"external"},
+                                             comment="[L1-外部] 应补（退）所得税额（A200000 第32行/A100000 第38行）官方申报事实；"
+                                                     "未录入为空并标缺项待核；负数为多缴/退税语义")
+    fact_source                     = Column(String(20), nullable=True,
+                                             comment="申报事实来源状态：official=官方申报录入口径（非空官方列按官方事实读，空列缺项待核）；"
+                                                     "NULL=旧口径快照（官方列来自系统推定或旧订正，来源不明，读侧标旧口径待核）")
     form_version                    = Column(String(50), default="", comment="申报表版本/表单编号")
     source_evidence                 = Column(Text, default="", comment="申报表/回执等来源证据")
     notes                           = Column(Text, default="")
