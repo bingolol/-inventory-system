@@ -135,6 +135,20 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
 
 @dataclass(kw_only=True)
 class MonthEndClose(Command):
+    """月结命令。
+
+    所得税正规更正路径（fixture 已核实的机制，见
+    tests/integration/test_income_tax_correction_flow.py）：小微资格经
+    「期间资格资料维护」录入并核实后，按属期升序对每个受影响属期重跑本命令
+    （force=True, require_confirm=False）。计提引擎按「重算目标 − 已计提净额
+    （缴款 payment 来源不计入，#295）」的差额自动生成冲回/补提凭证，
+    source_id 幂等：同一状态重复执行不叠加调整；force 同时冲红旧
+    period_close/year_close 凭证后重做（12 月含 4103→4104 年结），原始凭证
+    保留，审计可回查。跨年更正必须从最早受影响属期开始按时间顺序逐期重跑
+    （后续属期的已计提净额依赖前期更正结果）；补结历史属期仍记属期日期，
+    不走 6901（is_prior_year=False）。历史申报/实缴/垫付/银行流水是外部
+    事实，本命令不读取也不改写。资格待核时重跑被资格闸门拦截且无凭证副作用。
+    """
     period: str = ""                   # YYYY-MM
     force: bool = False                # 强制重跑 period_close(冲红旧凭证后重做)
     require_confirm: bool       # #168：存在未结转项目时阻断在"需确认"步；确认后传 False 重跑
