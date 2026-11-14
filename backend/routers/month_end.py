@@ -1,6 +1,8 @@
-"""月结 API — POST /api/finance/month-close"""
+"""月结 API — POST /api/finance/month-close（执行）+ GET /api/finance/month-close/preview（只读预检）"""
 
-from fastapi import APIRouter, Depends
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session
 
@@ -9,6 +11,7 @@ from account_dep import get_account_id, get_operator
 from uow import unit_of_work
 from commands.base import dispatch
 from commands.month_end import MonthEndClose
+from commands.month_end_preview import preview_month_close
 
 router = APIRouter()
 
@@ -46,3 +49,32 @@ def month_end_close(
             require_confirm=body.require_confirm,
         ), db)
     return result
+
+
+class MonthEndPreviewQuery(BaseModel):
+    """GET 查询参数模型：period 校验复用 POST body 的同一 field_validator 模式。"""
+    period: str  # YYYY-MM
+
+    @field_validator("period")
+    @classmethod
+    def validate_period(cls, v: str) -> str:
+        import re
+        if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", v):
+            raise ValueError("period 格式必须为 YYYY-MM")
+        return v
+
+
+@router.get("/month-close/preview")
+def month_end_close_preview(
+    query: Annotated[MonthEndPreviewQuery, Query()],
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """月结预检（只读，P0-3）：不进 unit_of_work、不 dispatch 写命令、无写副作用。
+
+    返回阻断项/资格待核/预计计提/预计损益结转/未结转项目/银行调节表，
+    全部由 commands.month_end_preview.preview_month_close 纯读函数产出；
+    正式执行（POST /month-close）重新校验一切前置，不信任过时的预检结果。
+    """
+    return preview_month_close(db, account_id, query.period)
