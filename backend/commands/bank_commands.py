@@ -12,16 +12,18 @@ from typing import Any, Optional
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank import BankEngine
-from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG
-from enums import FlowBusinessKind
+from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG, legal_values_text
+from enums import BANK_ENTRY_KIND_VALUES, BankEntryKind, FlowBusinessKind, TransactionType
 from finance_integration import post_bank_fee_journal
 from lineage import writes
 from models import BankAccount, BankTransaction
+from models_finance import AccountMove
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.bank import (
     BankAccountCreate,
     BankAccountUpdate,
     BankTransactionCreate,
+    BankTransactionRecognize,
     BankAccountOut,
     BankTransactionOut,
 )
@@ -192,6 +194,157 @@ class CreateBankTransactionHandler(CommandHandler):
         return BankTransactionOut.model_validate(transaction)
 
 
+@dataclass
+class RecognizeBankTransaction(Command):
+    """确认已有银行流水的业务性质并生成利息/手续费凭证。
+
+    流水是已发生的银行事实：只补总账侧凭证（post_bank_fee_journal），不新建流水、
+    不改银行余额、不回写流水行（immutable 触发器拦 UPDATE，已识别状态由凭证侧
+    存在性表达）；金额、日期、银行账户、方向一律取流水真相源，请求不可传入。
+    凭证 source_type='bank_entry'（语义=「来源是一条银行流水」）+ source_id=流水id，
+    与 CreateBankEntry 落的凭证同键同义：已有凭证时幂等返回原凭证，不再新记账；
+    account_moves 部分唯一索引 uq_account_moves_bank_entry_active 做 DB 层兜底。
+    """
+    bank_transaction_id: int = 0
+    data: Optional[BankTransactionRecognize] = None
+
+
+@register(RecognizeBankTransaction)
+class RecognizeBankTransactionHandler(CommandHandler):
+    # AccountMove 由 post_bank_fee_journal / post_journal 写入；Handler 仅编排校验与幂等。
+    def handle(self, cmd: RecognizeBankTransaction, db: Any) -> Any:
+        import models as _models
+
+        kind = cmd.data.entry_type if cmd.data else ""
+        if kind not in (BankEntryKind.INTEREST_INCOME, BankEntryKind.BANK_FEE):
+            raise BusinessError(
+                code=ErrorCode.BANK_ENTRY_KIND_INVALID,
+                action_data={"options": list(BANK_ENTRY_KIND_VALUES)},
+                data={"entry_type": kind,
+                      "valid_values_text": legal_values_text(BANK_ENTRY_KIND_VALUES)},
+            )
+
+        tx = db.query(BankTransaction).filter(
+            BankTransaction.id == cmd.bank_transaction_id,
+            BankTransaction.account_id == cmd.account_id,
+        ).with_for_update().first()
+        if not tx:
+            raise BusinessError(
+                code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
+                data={"bank_transaction_id": cmd.bank_transaction_id},
+            )
+
+        if tx.is_reversed:
+            raise BusinessError(
+                code=ErrorCode.BANK_TRANSACTION_REVERSED,
+                data={"bank_transaction_id": tx.id},
+            )
+        # 冲红以「存在指向本流水的镜像行」复核（reversal_ops 同口径，宁可多拒）
+        if db.query(BankTransaction.id).filter(
+            BankTransaction.account_id == cmd.account_id,
+            BankTransaction.source_type == EntityType.REVERSAL.value,
+            BankTransaction.source_id == tx.id,
+        ).first():
+            raise BusinessError(
+                code=ErrorCode.BANK_TRANSACTION_REVERSED,
+                data={"bank_transaction_id": tx.id},
+            )
+
+        # 方向一致性：利息收入只配流入、手续费只配流出（金额/方向从流水读取，不可倒选）
+        is_interest = kind == BankEntryKind.INTEREST_INCOME
+        actual_inflow = tx.transaction_type == TransactionType.INFLOW
+        if is_interest != actual_inflow:
+            raise BusinessError(
+                code=ErrorCode.BANK_TRANSACTION_DIRECTION_MISMATCH,
+                data={
+                    "bank_transaction_id": tx.id,
+                    "actual_direction_label": "流入" if actual_inflow else "流出",
+                    "kind_label": "利息收入" if is_interest else "手续费",
+                    "expected_direction_label": "流入" if is_interest else "流出",
+                },
+            )
+
+        if tx.source_type is not None:
+            raise BusinessError(
+                code=ErrorCode.BANK_TRANSACTION_ALREADY_LINKED,
+                data={"bank_transaction_id": tx.id},
+            )
+        # 待分配偿还不写流水来源两列（流水行不可 UPDATE），按「存在未冲销偿还关联」单查
+        if db.query(_models.PersonalAdvanceRepayment.id).filter(
+            _models.PersonalAdvanceRepayment.account_id == cmd.account_id,
+            _models.PersonalAdvanceRepayment.bank_transaction_id == tx.id,
+            _models.PersonalAdvanceRepayment.is_reversed == False,
+        ).first():
+            raise BusinessError(
+                code=ErrorCode.BANK_TRANSACTION_ALREADY_LINKED,
+                data={"bank_transaction_id": tx.id},
+            )
+
+        bank_account = db.query(_models.BankAccount).filter(
+            _models.BankAccount.id == tx.bank_account_id,
+            _models.BankAccount.account_id == cmd.account_id,
+        ).first()
+        if not bank_account:
+            raise BusinessError(
+                code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
+                data={"bank_account_id": tx.bank_account_id},
+            )
+
+        # 同键已有正向凭证（recognize 重复请求 / CreateBankEntry 已落凭证）→ 幂等返回
+        existing_move = db.query(AccountMove).filter(
+            AccountMove.source_type == EntityType.BANK_ENTRY.value,
+            AccountMove.source_id == tx.id,
+            AccountMove.is_reversal == False,
+        ).first()
+
+        amount = _d(tx.amount_l1)
+        direction = "in" if is_interest else "out"
+        move_date = tx.transaction_date_l1.date().isoformat()
+
+        # 只生成凭证：不得再调 BankEngine.record_transaction（会重复增加银行收支）。
+        # post_journal 内置同键幂等（已有正向凭证直接返回），唯一索引兜并发窗口。
+        move = post_bank_fee_journal(
+            db, cmd.account_id, amount, direction, move_date,
+            EntityType.BANK_ENTRY.value, tx.id,
+        )
+
+        kind_label = "利息收入" if is_interest else "手续费"
+        summary = f"银行流水 #{tx.id} 已确认{kind_label}并生成凭证 {move.name}"
+        if existing_move is not None:
+            summary += "（幂等返回原凭证，未重复记账）"
+        basis = cmd.data.basis if cmd.data else ""
+        note = cmd.data.note if cmd.data else ""
+        audit_summary = summary
+        if basis:
+            audit_summary += f"；依据: {basis}"
+        if note:
+            audit_summary += f"；说明: {note}"
+        log_op(db, cmd.account_id, "create", EntityType.BANK_FEE_ENTRY.value, move.id,
+               audit_summary, operator=cmd.operator)
+
+        return OperationResult(
+            operation=OperationType.CREATE,
+            entity_type=EntityType.BANK_FEE_ENTRY,
+            entity_id=move.id,
+            summary=summary,
+            ai_hint="利息/手续费凭证已生成，银行流水与银行余额原样未动（未新建银行收支）；"
+                    "金额、日期、方向取自流水真相源。",
+            changes={},
+            data={
+                "bank_transaction_id": tx.id,
+                "move_id": move.id,
+                "voucher_name": move.name,
+                "entry_type": kind,
+                "amount": float(amount),
+                "date": move_date,
+                "direction": direction,
+                "idempotent": existing_move is not None,
+                "basis": basis,
+                "note": note,
+            },
+            success=True).to_dict()
+
+
 # ═══════════════════════════════════════════════════════════
 # Bank Entry Commands（利息收入 / 手续费）
 # ═══════════════════════════════════════════════════════════
@@ -212,7 +365,7 @@ class CreateBankEntryHandler(CommandHandler):
     def handle(self, cmd: CreateBankEntry, db: Any) -> Any:
         import models as _models
 
-        if cmd.entry_type not in ("interest_income", "bank_fee"):
+        if cmd.entry_type not in BANK_ENTRY_KIND_VALUES:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"无效 entry_type: {cmd.entry_type}，仅支持 interest_income / bank_fee"}

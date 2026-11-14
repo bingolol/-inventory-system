@@ -18,6 +18,7 @@ from commands.bank_reconcile import (
 )
 from errors import BusinessError, ErrorCode, semantic_details_error
 from commands.bank_commands import CreateBankEntry
+from enums import BankEntryKind
 from lineage import reads
 from models_bank import BankReconciliation, BankStatement, BankStatementLine, ReconciliationItem
 
@@ -230,7 +231,7 @@ def generate_reconciliation_entry(
 
 
 class BankEntryBody(BaseModel):
-    entry_type: Literal["interest_income", "bank_fee"]  # interest_income(利息收入) | bank_fee(银行手续费)
+    entry_type: Literal[BankEntryKind.INTEREST_INCOME, BankEntryKind.BANK_FEE]  # enums.BankEntryKind 唯一词汇
     amount: float
     transaction_date: str  # YYYY-MM-DD
     description: str = ""

@@ -188,6 +188,13 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/expenses/{id}/reverse", "费用冲红（冲红总账凭证）", canonical=True, replaces=[]),
     Capability("POST",   "/api/cash-flows/transactions/{id}/reverse", "现金流水冲红", canonical=True, replaces=[]),
     Capability("POST",   "/api/bank-transactions/{id}/reverse", "银行流水红冲（手录流水镜像冲红；利息/手续费凭证+流水双冲）", canonical=True, replaces=[]),
+    Capability("POST",   "/api/bank-transactions/{id}/recognize",
+               "确认已有银行流水的业务性质并生成利息/手续费凭证（关联已有流水，仅生成凭证："
+               "不新建银行流水、不改银行余额；金额/日期/方向一律取流水真相源；"
+               "同一流水重复确认返回原凭证）",
+               params_hint="entry_type(interest_income=利息收入,只能配inflow流水/bank_fee=手续费,只能配outflow流水); "
+                           "可选 basis(确认依据),note(必要说明)。不接受金额/日期/账户/方向",
+               canonical=True, replaces=[]),
     # ── 银行管理 ──
     Capability("POST",   "/api/bank-accounts",       "创建银行账户", params_hint="bank_name,account_number,balance(>=0); 可选 description,currency(仅 CNY)", canonical=True, replaces=[]),
     Capability("POST",   "/api/bank-transactions",   "录入银行流水（手动流水按经营收付口径派生现金流；投资/筹资类应走关联单据路径）", params_hint="bank_account_id,transaction_type(inflow/outflow),amount,transaction_date; 可选 description,reference_no(为空自动分配)", canonical=True, replaces=[]),

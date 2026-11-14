@@ -150,8 +150,8 @@ def init_db():
         knowledge_rules_v2, payment_idempotency, pending_confirms,
         repayment_unallocated, user_accounts, uq_bank_reference_opening,
         uq_document_sequences, uq_expenses_request_id, uq_invoice_blue_product,
-        uq_invoices_code_no, uq_move_supplement_purchase, uq_partner_tax_id,
-        uq_products_sku,
+        uq_invoices_code_no, uq_move_bank_entry_active, uq_move_supplement_purchase,
+        uq_partner_tax_id, uq_products_sku,
     )
 
     set_maintenance_mode(True)
@@ -168,6 +168,7 @@ def init_db():
         uq_expenses_request_id.run(_engine, Base)
         uq_bank_reference_opening.run(_engine, Base)
         uq_move_supplement_purchase.run(_engine, Base)
+        uq_move_bank_entry_active.run(_engine, Base)
         user_accounts.run(_engine, Base)
         repayment_unallocated.run(_engine, Base)
         invoice_red_backfill.run(_engine, Base)

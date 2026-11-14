@@ -205,6 +205,8 @@ class ErrorCode(str, Enum):
     BANK_TRANSACTION_NOT_OUTFLOW = "BANK_TRANSACTION_NOT_OUTFLOW"
     BANK_TRANSACTION_REVERSED = "BANK_TRANSACTION_REVERSED"
     BANK_TRANSACTION_ALREADY_LINKED = "BANK_TRANSACTION_ALREADY_LINKED"
+    BANK_TRANSACTION_DIRECTION_MISMATCH = "BANK_TRANSACTION_DIRECTION_MISMATCH"
+    BANK_ENTRY_KIND_INVALID = "BANK_ENTRY_KIND_INVALID"
 
     # 个人流水与个人垫付 (9.5xxx)
     PERSONAL_CATEGORY_INVALID = "PERSONAL_CATEGORY_INVALID"
@@ -782,13 +784,25 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.BANK_TRANSACTION_REVERSED: (
         409, ActionType.NONE,
-        "银行流水 #{bank_transaction_id} 已冲红，不可生成偿还凭证",
-        "STOP_RETRYING. 该流水已冲红，资金事实已撤销；请核对实际付款流水后重新关联。"
+        "银行流水 #{bank_transaction_id} 已冲红，不可生成凭证",
+        "STOP_RETRYING. 该流水已冲红，资金事实已撤销；请核对实际付款流水后重新关联或确认。"
     ),
     ErrorCode.BANK_TRANSACTION_ALREADY_LINKED: (
         409, ActionType.NONE,
-        "银行流水 #{bank_transaction_id} 已关联业务单据，不可重复生成偿还凭证",
-        "STOP_RETRYING. 该流水已有业务来源，再生成凭证会重复记账；请先核对原单据，不要重复关联。"
+        "银行流水 #{bank_transaction_id} 已关联业务单据，不可重复生成凭证",
+        "STOP_RETRYING. 该流水已有业务来源，再生成凭证会重复记账；请先核对原单据，不要重复关联或确认。"
+    ),
+    ErrorCode.BANK_TRANSACTION_DIRECTION_MISMATCH: (
+        409, ActionType.NONE,
+        "银行流水 #{bank_transaction_id} 是{actual_direction_label}方向，「{kind_label}」只能确认{expected_direction_label}的流水，请改选与流水方向一致的业务性质",
+        "STOP_RETRYING. 利息收入只能确认流入（inflow）流水，手续费只能确认流出（outflow）流水；"
+        "请按流水真实方向改选 entry_type，不要为抵差倒选性质。"
+    ),
+    ErrorCode.BANK_ENTRY_KIND_INVALID: (
+        422, ActionType.USER_SELECT,
+        "银行流水性质“{entry_type}”不合法，合法值：{valid_values_text}",
+        "STOP_RETRYING. 银行流水性质只能取 interest_income（利息收入，确认流入流水）"
+        "或 bank_fee（手续费，确认流出流水）之一，不要自造性质。"
     ),
 
     # 个人流水与个人垫付

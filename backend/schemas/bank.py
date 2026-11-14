@@ -76,9 +76,25 @@ class BankTransactionOut(BankTransactionBase):
     # 对外字段名保持 related_entity_*，列已统一为 source_type/source_id（#211）
     related_entity_type: Optional[str] = Field(None, validation_alias="source_type")
     related_entity_id: Optional[int] = Field(None, validation_alias="source_id")
+    # 已冲红流水不再提供「确认性质」入口（前端按此列隐藏操作，冲红镜像行天然带来源列）
+    is_reversed: bool = Field(default=False, description="是否已冲红")
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+
+class BankTransactionRecognize(BaseModel):
+    """确认已有流水的业务性质并生成利息/手续费凭证。
+
+    金额、日期、银行账户、流入流出方向一律取流水真相源，请求体不得携带
+    （extra=forbid）——流水是已发生的银行事实，本操作只补总账侧凭证，
+    不新建流水、不改银行余额。
+    """
+    entry_type: str = Field(..., description="业务性质: interest_income(利息收入,流入)/bank_fee(手续费,流出)")
+    basis: str = Field(default="", max_length=500, description="确认依据（如银行回单、扣费短信、对账单说明）")
+    note: str = Field(default="", max_length=500, description="必要说明")
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class BankTransactionListSummary(BaseModel):

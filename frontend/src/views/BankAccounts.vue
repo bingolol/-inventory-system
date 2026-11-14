@@ -29,9 +29,10 @@
           <td style="font-family:'Consolas','Monaco',monospace;">{{ formatMoney(t.balance_after) }}</td>
           <td style="color:var(--text-secondary);">{{ t.description||'-' }}</td>
           <td><ActionColumn :actions="[
+            { key: 'recognize', label: '确认性质', show: !t.related_entity_type && !t.is_reversed },
             { key: 'repayment', label: '生成偿还凭证', show: t.transaction_type==='outflow' && !t.related_entity_type },
             { key: 'reverse', label: '冲红', type: 'danger', confirm: '确定冲红？' }
-          ]" @click="(key) => { if (key === 'reverse') handleReverseTx(t); else if (key === 'repayment') openRepaymentDialog(t) }" /></td>
+          ]" @click="(key) => { if (key === 'reverse') handleReverseTx(t); else if (key === 'repayment') openRepaymentDialog(t); else if (key === 'recognize') openRecognizeDialog(t) }" /></td>
         </tr>
       </table>
       <div v-else style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">暂无流水记录</div>
@@ -82,6 +83,30 @@
         <FormField label="说明" label-width="50px"><el-input v-model="repaymentDescription" type="textarea" :rows="2" maxlength="500" placeholder="选填，例如转账回单待核" /></FormField>
       </div>
       <template #footer><el-button @click="repaymentDialogVisible=false">取消</el-button><el-button type="primary" :loading="repaymentSubmitting" data-testid="submit-unallocated-repayment" @click="submitRepayment">生成凭证</el-button></template>
+    </el-dialog>
+
+    <el-dialog v-model="recognizeDialogVisible" title="确认流水性质并生成凭证" width="520px">
+      <div v-if="recognizeTx" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="padding:10px 12px;background:var(--bg-elevated);border-radius:6px;font-size:13px;line-height:1.9;">
+          <div>流水日期：<strong>{{ formatDate(recognizeTx.transaction_date) }}</strong></div>
+          <div>金额：<strong :style="{ color: recognizeTx.transaction_type==='inflow'?'var(--success)':'var(--danger)' }">{{ recognizeTx.transaction_type==='inflow'?'+':'-' }}{{ formatMoney(recognizeTx.amount) }}</strong>（{{ recognizeTx.transaction_type==='inflow'?'流入':'流出' }}）</div>
+          <div>流水号：{{ recognizeTx.reference_no || '—' }}</div>
+          <div style="color:var(--text-secondary);font-size:12px;">金额、日期、账户、方向取自这条流水，不可改写。</div>
+        </div>
+        <FormField label="业务性质" label-width="70px">
+          <el-radio-group v-model="recognizeKind">
+            <el-radio value="interest_income">利息收入（流入流水）</el-radio>
+            <el-radio value="bank_fee">手续费（流出流水）</el-radio>
+          </el-radio-group>
+        </FormField>
+        <div style="font-size:12px;color:var(--text-secondary);line-height:1.8;">
+          凭证：利息收入 借 1002 银行存款 / 贷 6603 财务费用；手续费 借 6603 / 贷 1002。<br>
+          <strong>关联已有流水，仅生成凭证</strong>：不新建流水、不改银行余额；性质须与流水方向一致，重复确认返回原凭证。
+        </div>
+        <FormField label="确认依据" label-width="70px"><el-input v-model="recognizeBasis" type="textarea" :rows="2" maxlength="500" placeholder="选填，例如银行扣费短信截图、对账单说明" /></FormField>
+        <FormField label="说明" label-width="50px"><el-input v-model="recognizeNote" maxlength="500" placeholder="选填" /></FormField>
+      </div>
+      <template #footer><el-button @click="recognizeDialogVisible=false">取消</el-button><el-button type="primary" :loading="recognizeSubmitting" data-testid="submit-recognize-voucher" @click="submitRecognize">生成凭证</el-button></template>
     </el-dialog>
   </div>
 </template>
@@ -205,6 +230,40 @@ const submitRepayment = async () => {
   }
   catch (e) { handleError(e, { defaultMsg:'生成偿还凭证失败' }) }
   finally { repaymentSubmitting.value = false }
+}
+
+const recognizeDialogVisible = ref(false)
+const recognizeSubmitting = ref(false)
+const recognizeTx = ref(null)
+const recognizeKind = ref('bank_fee')
+const recognizeBasis = ref('')
+const recognizeNote = ref('')
+
+const openRecognizeDialog = (row) => {
+  recognizeTx.value = row
+  // 性质按流水方向预选，用户可改选；改错方向由后端拒绝（方向一致性守卫）
+  recognizeKind.value = row.transaction_type === 'inflow' ? 'interest_income' : 'bank_fee'
+  recognizeBasis.value = ''
+  recognizeNote.value = ''
+  recognizeDialogVisible.value = true
+}
+
+const submitRecognize = async () => {
+  if (!recognizeTx.value) return
+  recognizeSubmitting.value = true
+  try {
+    // 只传性质与依据说明：金额、日期、账户、方向由后端取流水真相源
+    await bankTxApi.recognizeBankTransaction(recognizeTx.value.id, {
+      entry_type: recognizeKind.value,
+      basis: recognizeBasis.value,
+      note: recognizeNote.value,
+    })
+    ElMessage.success('凭证已生成：关联已有流水，仅生成凭证，银行余额未动')
+    recognizeDialogVisible.value = false
+    loadTransactions()
+  }
+  catch (e) { handleError(e, { defaultMsg:'生成凭证失败' }) }
+  finally { recognizeSubmitting.value = false }
 }
 
 useAccountAwareData(async () => { await loadAccounts(); if (currentAccountId.value) await loadTransactions() })
