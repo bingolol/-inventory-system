@@ -199,9 +199,14 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/bank-accounts",       "创建银行账户", params_hint="bank_name,account_number,balance(>=0); 可选 description,currency(仅 CNY)", canonical=True, replaces=[]),
     Capability("POST",   "/api/bank-transactions",   "录入银行流水（手动流水按经营收付口径派生现金流；投资/筹资类应走关联单据路径）", params_hint="bank_account_id,transaction_type(inflow/outflow),amount,transaction_date; 可选 description,reference_no(为空自动分配)", canonical=True, replaces=[]),
     # ── 月末结账 ──
-    Capability("POST",   "/api/finance/month-close", "月末结账（自动算税+生成凭证）", params_hint="period:YYYY-MM", canonical=True, replaces=[]),
+    Capability("POST",   "/api/finance/month-close",
+               "月末结账（自动算税+生成凭证）；小型微利资格待核且所得税测算差额非零时硬阻断"
+               "（INCOME_TAX_QUALIFICATION_PENDING，无确认通道），先到账本设置补录资格事实再月结",
+               params_hint="period:YYYY-MM", canonical=True, replaces=[]),
     # ── 税务申报（月结前后需要 AI 可调）──
-    Capability("POST",   "/api/tax/surcharge-declaration", "申报附加税（城建税/教育费附加/地方教育附加）", params_hint="period,urban_construction_tax_l1,education_surcharge_l1,local_education_surcharge_l1", canonical=True, replaces=[]),
+    Capability("POST",   "/api/tax/surcharge-declaration",
+               "申报附加税（城建税/教育费附加/地方教育附加）；所得税资格待核且差额非零时级联修正同闸阻断",
+               params_hint="period,urban_construction_tax_l1,education_surcharge_l1,local_education_surcharge_l1", canonical=True, replaces=[]),
     Capability("POST",   "/api/tax/declare",               "增值税申报（小规模按季，一般纳税人按月）", params_hint="period,taxpayer_type", canonical=True, replaces=[]),
     Capability("POST",   "/api/tax/income-tax-declaration",
                "企业所得税申报快照（本地官方申报事实：季度预缴 A200000 / 年度汇算清缴 A100000，不报送税务机关、不生成凭证）：官方金额字段传入即按官方事实原样保存，不传保持为空并标缺项待核（不由账本测算顶替）；官方实际应纳、累计已预缴、应补退齐全时按官方字段自洽核验应补公式（应补=累计实际应纳−累计已预缴−特定业务预缴，年度按第36行−第37行），矛盾即拒；系统测算只在响应 system_estimate 单列返回，差异保留不凑平；已存在同属期快照返回 409，覆盖须用户明确确认后传 force=true（删旧留审计）；不为匹配缴款修改历史数值",
