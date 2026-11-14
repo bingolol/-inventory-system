@@ -1903,6 +1903,22 @@ _G42_RESULT_OBJECT_FIELDS: tuple[_G42Exempt, ...] = (
         "backend/commands/tax_declaration_commands.py", "tax_payable_l2",
         "engine_income_tax.IncomeTaxResult",
         "申报命令读取所得税测算结果的应缴额字段，不是映射列"),
+    _G42Exempt(
+        "backend/commands/month_end_preview.py", "profit_l2",
+        "engine_income_tax.IncomeTaxResult",
+        "月结预检读取所得税测算结果的利润字段，不是映射列"),
+    _G42Exempt(
+        "backend/commands/month_end_preview.py", "tax_payable_l2",
+        "engine_income_tax.IncomeTaxResult",
+        "月结预检读取所得税测算结果的应缴额字段，不是映射列"),
+    _G42Exempt(
+        "backend/commands/month_end_preview.py", "posted_l2",
+        "engine_income_tax.IncomeTaxResult",
+        "月结预检读取所得税测算结果的已计提字段，不是映射列"),
+    _G42Exempt(
+        "backend/commands/month_end_preview.py", "delta_l2",
+        "engine_income_tax.IncomeTaxResult",
+        "月结预检读取所得税测算结果的差额字段，不是映射列"),
 )
 
 _G42_EXEMPT_KEYS = frozenset((entry.rel, entry.name) for entry in _G42_RESULT_OBJECT_FIELDS)

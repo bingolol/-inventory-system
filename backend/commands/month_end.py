@@ -100,6 +100,8 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
     total = sum((g["unclosed_amount"] for g in items), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 提示文案：可核对的数字来自真相源（行金额合计 + 总账 4001 余额）──
+    # P1-2：未结转项目确认与人工成本结转是两套校验，提示必须把口径说全——
+    # 月结确认不自动结转、不改变用工性质；4001 留存与利润口径；确认流程入口。
     warnings = [
         f"项目「{g['project_name']}」有 {g['entry_count']} 笔归集成本 "
         f"{g['unclosed_amount'].quantize(Q2, rounding=ROUND_HALF_UP):,.2f} 元尚未结转到 {MAIN_BUSINESS_COST} 主营业务成本"
@@ -108,6 +110,18 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
     warnings.append(
         f"未结转项目成本合计 {total:,.2f} 元，{PRODUCTION_COST} 生产成本期末借方余额 "
         f"{balance:,.2f} 元；月结不自动结转项目成本（ADR-0007），确认可继续后月结照常完成"
+    )
+    warnings.append(
+        "月结确认不会自动结转项目成本，也不会改变用工性质；"
+        "人工成本结转另行受用工性质待核限制，两套校验分离"
+    )
+    warnings.append(
+        f"在制/项目成本将保留在 {PRODUCTION_COST}，当期利润未包含该成本；"
+        "继续月结即接受该留存口径"
+    )
+    warnings.append(
+        "请先核对所属期该成本应否继续留存，再按已授权确认流程"
+        "（require_confirm=False）继续月结；不强选工资/劳务性质"
     )
 
     return {

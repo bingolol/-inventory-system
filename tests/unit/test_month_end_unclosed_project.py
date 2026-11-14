@@ -152,7 +152,9 @@ class TestPrecheckDetails:
         assert unclosed["items"][1]["unclosed_amount"] == 1500.00
         assert unclosed["total_unclosed"] == 7087.00
         assert unclosed["production_cost_balance"] == 7387.00
-        assert unclosed["warnings"][-1].startswith("未结转项目成本合计 7,087.00 元")
+        # 合计行的数字钉按前缀定位（P1-2 后 warnings 末尾追加了口径说明行，索引不钉）
+        assert any(w.startswith("未结转项目成本合计 7,087.00 元")
+                   for w in unclosed["warnings"])
 
     def test_zero_amount_project_not_listed(self, db, ledger):
         """归集行金额为 0 的项目不进提示项（≥Q2 才算未结转），全零时整体不提示。"""

@@ -199,6 +199,10 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/bank-accounts",       "创建银行账户", params_hint="bank_name,account_number,balance(>=0); 可选 description,currency(仅 CNY)", canonical=True, replaces=[]),
     Capability("POST",   "/api/bank-transactions",   "录入银行流水（手动流水按经营收付口径派生现金流；投资/筹资类应走关联单据路径）", params_hint="bank_account_id,transaction_type(inflow/outflow),amount,transaction_date; 可选 description,reference_no(为空自动分配)", canonical=True, replaces=[]),
     # ── 月末结账 ──
+    Capability("GET",    "/api/finance/month-close/preview",
+               "月结预检（只读：不出凭证、不改状态；返回阻断项/资格待核/预计计提/预计损益结转/未结转项目/银行调节表；"
+               "执行月结前先读它，不要用 month-close 当预演）",
+               params_hint="无 body；query period=YYYY-MM", canonical=True, replaces=[]),
     Capability("POST",   "/api/finance/month-close", "月末结账（自动算税+生成凭证）", params_hint="period:YYYY-MM", canonical=True, replaces=[]),
     # ── 税务申报（月结前后需要 AI 可调）──
     Capability("POST",   "/api/tax/surcharge-declaration", "申报附加税（城建税/教育费附加/地方教育附加）", params_hint="period,urban_construction_tax_l1,education_surcharge_l1,local_education_surcharge_l1", canonical=True, replaces=[]),
