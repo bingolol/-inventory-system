@@ -17,10 +17,10 @@ from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
 from enums import (
-    ENUM_LABELS, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
+    ENUM_LABELS,
     FlowBusinessKind, OrderStatus, PaymentStatus, flow_business_kind_for_payment,
 )
-from errors import BusinessError, ErrorCode, legal_values_text
+from errors import BusinessError, ErrorCode
 from finance_integration import (
     post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP, get_or_create_ledger_id,
     resolve_payment_debit_account,
@@ -35,6 +35,7 @@ from schemas.payment import PaymentCreate, PaymentOut
 from schemas.receipt import ReceiptCreate, ReceiptOut
 from services.personal_advance_link import create_linked_advance, create_linked_expense_advance, get_linked_advance, get_linked_expense_advance
 from services.expense_payment_allocations import allocation_rows, create_payment_allocations
+from services.expense_entry import resolve_payment_status, validate_expense_entry
 from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
 from services.receivable_status import recalculate_sale_order_status
 from utils import to_decimal, Q2
@@ -107,35 +108,10 @@ class CreateExpenseHandler(CommandHandler):
         account_id = cmd.account_id
         expense = cmd.expense
 
+        # 校验只有一份（services.expense_entry）：HTTP 与 MCP 都在写库前经过这里
+        validate_expense_entry(db, account_id, expense)
+
         private_advance = expense.payment_method == "private_advance"
-        if private_advance and (not (expense.advancer_name or "").strip() or expense.advance_date is None):
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "个人垫付费用须填写实际垫付人及垫付日期"},
-                ai_instruction="STOP_RETRYING. 请确认垫付人和实际垫付日期，不得猜测。")
-        if private_advance and expense.advance_date != expense.expense_date.date():
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "费用日期与垫付日期不同，请先登记公司应付费用，再按实际日期登记个人垫付款"},
-                ai_instruction="STOP_RETRYING. 请分开登记费用和付款，分别使用真实发生日期。")
-
-        if expense.category not in EXPENSE_CATEGORIES:
-            raise BusinessError(
-                code=ErrorCode.EXPENSE_CATEGORY_INVALID,
-                action_data={"options": list(EXPENSE_CATEGORIES)},
-                data={"category": expense.category, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
-            )
-
-        # 填了就必须是 4 个合法功能分类之一（成本/所得税不走这里）
-        if expense.functional_category and expense.functional_category not in EXPENSE_FUNCTIONAL_CATEGORIES:
-            raise BusinessError(
-                code=ErrorCode.EXPENSE_FUNCTIONAL_CATEGORY_INVALID,
-                action_data={"options": list(EXPENSE_FUNCTIONAL_CATEGORIES)},
-                data={
-                    "functional_category": expense.functional_category,
-                    "valid_values": EXPENSE_FUNCTIONAL_CATEGORIES,
-                    "valid_values_text": legal_values_text(EXPENSE_FUNCTIONAL_CATEGORIES),
-                },
-            )
-
         # ── 幂等键：同账本内同 request_id 只建一单，重试返回首次结果 ──
         request_id = (expense.request_id or "").strip() or None
         if request_id:
@@ -184,7 +160,7 @@ class CreateExpenseHandler(CommandHandler):
             amount_l1=expense.amount,
             expense_date_l1=expense.expense_date,
             payment_method=expense.payment_method,
-            payment_status="paid" if private_advance else "unpaid",
+            payment_status=resolve_payment_status(expense),
             description=expense.description,
             image_url=expense.image_url or "",
             request_id=request_id,
@@ -233,6 +209,14 @@ class UpdateExpense(Command):
     expense_update: Optional[ExpenseUpdate] = None
 
 
+# 更新入参字段 → 模型列名。对外字段名保持不变，库内列带 L1 后缀；
+# 这里必须显式映射，裸 setattr 会「返回成功但账没变」。
+_EXPENSE_UPDATE_COLUMNS = {
+    "description": "description",
+    "image_url": "image_url",
+}
+
+
 @register(UpdateExpense)
 class UpdateExpenseHandler(CommandHandler):
     def handle(self, cmd: UpdateExpense, db: Any) -> Any:
@@ -255,21 +239,23 @@ class UpdateExpenseHandler(CommandHandler):
                 ai_instruction="STOP_RETRYING. 该费用已有付款凭证，禁止直接改金额或类别；先冲红付款。",
             )
 
-        if expense_update.payment_method is not None and expense_update.payment_method != expense.payment_method:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "不能直接修改已过账费用的付款方式，请按原单冲红后重新登记"},
-                ai_instruction="STOP_RETRYING. 请按原业务记录冲红并重新登记，不能直接改付款方式。")
-
         update_data = expense_update.model_dump(exclude_unset=True)
-        if expense_update.category is not None and expense_update.category not in EXPENSE_CATEGORIES:
-            raise BusinessError(
-                code=ErrorCode.EXPENSE_CATEGORY_INVALID,
-                action_data={"options": list(EXPENSE_CATEGORIES)},
-                data={"category": expense_update.category, "valid_values_text": legal_values_text(EXPENSE_CATEGORIES)},
-            )
+
+        # 进凭证的字段在契约层（services.expense_entry.build_expense_update）已拒绝，
+        # 这里再守一道：命令层可能被其他入口直接 dispatch，不能只靠入口自觉。
+        _reject_accounting_field_update(update_data)
 
         for field_name, value in update_data.items():
-            setattr(expense, field_name, value)
+            column = _EXPENSE_UPDATE_COLUMNS.get(field_name)
+            if column is None:
+                # 对不上模型列的字段不许静默丢弃：那样接口返回成功而账没变
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"费用不支持修改字段：{field_name}",
+                          "field": field_name},
+                    ai_instruction="STOP_RETRYING. 该字段不可修改；需要更正请冲红后重新登记。",
+                )
+            setattr(expense, column, value)
 
         log_op(db, account_id, "update", EntityType.EXPENSE.value, expense.id,
              f"更新费用:{expense.category} {expense.amount_l1}", operator=cmd.operator)
@@ -282,6 +268,32 @@ class UpdateExpenseHandler(CommandHandler):
             summary=f"费用更新成功，类别：{expense.category}，金额 {expense.amount_l1}",
             ai_hint="费用已更新。",
             data={"id": expense.id, "category": expense.category, "amount": float(expense.amount_l1)},changes={}, success=True).to_dict()
+
+
+def _reject_accounting_field_update(update_data: dict) -> None:
+    """进凭证的字段不许原地改：凭证不可变，改台账不改凭证会造成账账不符。
+
+    金额、类别、功能分类、业务日期都进了总账凭证。凭证表禁止 UPDATE（不可变触发器），
+    所以这些字段只能「冲红原单 + 按新值重记」。允许原地改的话，台账变了而凭证没变，
+    试算平衡和利润表会长期与台账差一笔，且接口还返回成功。
+    """
+    guarded = {
+        "amount": "金额",
+        "category": "费用类别",
+        "functional_category": "费用功能分类",
+        "expense_date": "业务日期",
+    }
+    changed = [label for field, label in guarded.items()
+               if field in update_data and update_data[field] is not None]
+    if changed:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"这些字段已进总账凭证，不能直接修改：{'、'.join(changed)}",
+                  "fields": [field for field in guarded if field in update_data]},
+            ai_instruction=(
+                "STOP_RETRYING. 凭证不可变，改金额/类别/日期必须走「冲红原费用 + 按正确值重新登记」，"
+                "否则台账与总账会不一致。先向用户复述原单并确认冲红。"),
+        )
 
 
 @dataclass
