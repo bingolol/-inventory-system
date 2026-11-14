@@ -14,11 +14,12 @@
 
   - 资格待核（small_micro_unconfirmed）时预检仍可读，但 can_close=False，
     预计计提 delta 明确标注为参考值不可过账（postable=False），缺失字段进
-    阻断原因——绝不伪装"核验通过"。qualification 字段名保持稳定，缺失字段
-    等内容只从引擎回显文本解析，不在预检里另判优惠口径。
+    阻断原因——绝不伪装"核验通过"。qualification 字段名保持稳定；缺失字段/
+    冲突说明由引擎结果结构化携带（IncomeTaxResult.qualification_status /
+    qualification_missing_fields / qualification_conflict_notes），预检不再解析
+    回显文本，也不在预检里另判优惠口径。
 """
 
-import re
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -32,12 +33,11 @@ SOURCE_TAX_ENGINE = "engine_income_tax.IncomeTaxEngine.calculate"
 SOURCE_PNL_BALANCES = "engine_period_close.PeriodCloseEngine.list_subaccount_balances"
 SOURCE_BANK_REC = "models_bank.BankReconciliation.status（与 MonthEndCloseHandler.handle 前置同一读法）"
 
-# 引擎回显文案里的缺失字段形态：小微资格未确认（从业人数、资产总额未采集）
-_MISSING_FIELDS_PATTERN = re.compile(r"小微资格未确认（(.+?)未采集）")
-
 # 阻断项 code 用现有错误码语义组织，不在预检引入新错误码
 _BLOCKER_BANK_UNCONFIRMED = ErrorCode.VALIDATION_ERROR
-_BLOCKER_QUALIFICATION_PENDING = ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+# 与执行闸同一错误码（T1 assert_income_tax_postable 抛 INCOME_TAX_QUALIFICATION_PENDING），
+# 预检与执行对同一资格待核事实报同一个 code
+_BLOCKER_QUALIFICATION_PENDING = ErrorCode.INCOME_TAX_QUALIFICATION_PENDING
 _BLOCKER_UNCLOSED_PROJECTS = ErrorCode.MONTH_END_CONFIRM_REQUIRED
 _BLOCKER_LEDGER_MISSING = ErrorCode.VALIDATION_ERROR
 
@@ -45,14 +45,6 @@ _BLOCKER_LEDGER_MISSING = ErrorCode.VALIDATION_ERROR
 def _f(value: Optional[Decimal]) -> Optional[float]:
     """Decimal → float（两位小数已在引擎内定影）；None 原样返回。"""
     return None if value is None else float(value)
-
-
-def _parse_missing_fields(reduction_item: str) -> list:
-    """从引擎回显文本解析未采集的法定字段名；解析不到返回空清单（不猜）。"""
-    matched = _MISSING_FIELDS_PATTERN.search(reduction_item or "")
-    if not matched:
-        return []
-    return [part for part in re.split(r"[、,，]", matched.group(1)) if part]
 
 
 def _bank_reconciliation_status(db: Any, account_id: int, period: str):
@@ -111,6 +103,8 @@ def _projected_income_tax(db: Any, account_id: int, period: str):
             "status": "unavailable",
             "small_micro_unconfirmed": None,
             "missing_fields": [],
+            "conflict_notes": [],
+            "qualification_status": "",
             "income_type": None,
             "reduction_item": "",
             "note": note,
@@ -125,14 +119,17 @@ def _projected_income_tax(db: Any, account_id: int, period: str):
         return qualification, projected, blockers
 
     unconfirmed = bool(result.small_micro_unconfirmed)
-    missing_fields = _parse_missing_fields(result.small_micro_reduction_item)
+    # 缺失/冲突字段由引擎结果结构化携带（P0-2 接线），不再解析回显文本；
+    # 未接线（None）归一为空清单
+    missing_fields = list(result.qualification_missing_fields or [])
+    conflict_notes = list(result.qualification_conflict_notes or [])
     rate_trace = result.trace.get("rate", {}) or {}
     income_type = rate_trace.get("income_type", "")
 
     if unconfirmed:
         status = "unconfirmed"
         missing_label = "、".join(missing_fields) if missing_fields else "法定采集字段"
-        note = (f"小微资格待核（{missing_label}未采集）：预计计提 delta 为参考值，"
+        note = (f"小微资格待核（{missing_label}待核实）：预计计提 delta 为参考值，"
                 "不可过账；请到账本设置补录后重读预检")
     elif income_type == "personal":
         status = "not_applicable"
@@ -145,6 +142,8 @@ def _projected_income_tax(db: Any, account_id: int, period: str):
         "status": status,
         "small_micro_unconfirmed": unconfirmed,
         "missing_fields": missing_fields,
+        "conflict_notes": conflict_notes,
+        "qualification_status": result.qualification_status or "",
         "income_type": income_type,
         "reduction_item": result.small_micro_reduction_item or "",
         "note": note,
@@ -316,7 +315,8 @@ def preview_month_close(db: Any, account_id: int, period: str) -> dict:
                 "source": "database（schema/connection 异常）",
             }],
             "qualification": {"status": "unavailable", "small_micro_unconfirmed": None,
-                              "missing_fields": [], "income_type": None,
+                              "missing_fields": [], "conflict_notes": [],
+                              "qualification_status": "", "income_type": None,
                               "reduction_item": "", "note": message},
             "projected_income_tax": {"profit": None, "target": None, "posted": None,
                                      "delta": None, "postable": False, "note": message},

@@ -10,7 +10,7 @@ from decimal import Decimal
 
 from models import Account, Product, Invoice
 from models_finance import Ledger, LedgerAccount, AccountMove
-from tests.factories import ensure_identity_baseline
+from tests.factories import ensure_identity_baseline, seed_qualification_fact
 from engine_finance import FinanceEngine
 from engine_tax import TaxAccrualEngine
 from finance_integration import CHART_OF_ACCOUNTS
@@ -25,15 +25,16 @@ from enums import InvoiceDirection, InvoiceType, OrderType, PaymentStatus, Order
 def small_scale_account(db):
     """小规模纳税人账本
 
-    小微资格事实齐备（10 人/100 万）：本文件的判据是月结补提与免税结转，
-    账本不带人数/资产事实会被所得税资格闸（P0-1）按待核阻断计提。
+    小微资格事实齐备（2026 Q2 预缴口径已核实符合）：本文件的判据是月结补提与
+    免税结转，属期无资格事实会被所得税资格闸（P0-2 接线后按待核）阻断计提。
     """
     a = Account(id=1, name="小规模测试", type="company", code="ss-test",
-                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city',
-                employee_count_l3=10, total_assets_l3=1000000)
+                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)
+    seed_qualification_fact(db, a.id, caliber="prepayment", year=2026, quarter=2,
+                            employee_count=10)
     db.commit()
     return a
 

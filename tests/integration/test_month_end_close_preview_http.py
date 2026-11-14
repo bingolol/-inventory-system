@@ -149,10 +149,9 @@ class TestPreviewHttpContract:
 
     def test_preview_pending_qualification_not_masked(self, db, client):
         """②待核资格：200 可读但 can_close=False，资格阻断项 + delta 参考值不可过账。"""
-        account = db.query(models.Account).filter(models.Account.id == 1).one()
-        account.employee_count_l3 = None
-        account.total_assets_l3 = None
-        db.commit()
+        # P0-2 接线：资格真相是属期资格事实，清空事实行即待核（预检与执行闸同码）
+        from tests.factories import clear_qualification_facts
+        clear_qualification_facts(db, 1)
 
         response = client.get(f'/api/finance/month-close/preview?period={PERIOD}',
                               headers=HEADERS)
@@ -162,10 +161,11 @@ class TestPreviewHttpContract:
         assert body["can_close"] is False
         assert body["qualification"]["status"] == "unconfirmed"
         assert body["qualification"]["small_micro_unconfirmed"] is True
-        assert set(body["qualification"]["missing_fields"]) == {"从业人数", "资产总额"}
+        assert set(body["qualification"]["missing_fields"]) == \
+            {"从业人数", "资产总额", "行业限制判定"}
         assert body["projected_income_tax"]["postable"] is False
         blocker = next(b for b in body["blockers"]
-                       if b["code"] == "TRUTH_SOURCE_FIELD_MISSING")
+                       if b["code"] == "INCOME_TAX_QUALIFICATION_PENDING")
         assert blocker["message"] and blocker["source"]
 
     def test_preview_bank_unconfirmed_blocker(self, db, client):
