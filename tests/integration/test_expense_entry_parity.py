@@ -653,6 +653,24 @@ class Test进凭证字段在操作之前就被拦:
         assert _error_code(response) in (ErrorCode.PERIOD_CLOSED.value,
                                         ErrorCode.VALIDATION_ERROR.value), response.text
 
+    def test_进凭证字段传null也算改值被拒(self, client, db):
+        """传 null 不是「没改」：想清空进凭证字段同样是改值，必须拒绝。
+
+        适配层按「与现值相同」剔除时，None 一律按不同处理——否则 `{"amount": null}`
+        会被当成回显字段静默剔掉，接口返回成功而账没动。
+
+        用 11 月而不是 9 月：同类里更早的用例已把 2026-09 月结掉，建单会被月结闸拦。
+        """
+        created = client.post("/api/expenses", headers=make_headers(),
+                              json=_distinct_body(expense_date="2026-11-10"))
+        assert created.status_code == 200, created.text
+        expense_id = _entity(created)["entity_id"]
+
+        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
+                              json={"amount": None})
+        assert response.status_code in (400, 422), response.text
+        assert "金额" in response.text, response.text
+
     def test_改类别被拒且指向冲红(self, client, db):
         """类别属于进凭证的字段：不管值合不合法，更新接口都不接受。
 

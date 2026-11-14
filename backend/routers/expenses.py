@@ -167,9 +167,13 @@ def _drop_unchanged_accounting_fields(db: Session, account_id: int,
 
 
 def _same_value(field: str, submitted, current) -> bool:
-    """按字段类型判「提交值与现值相同」；类型不可比时按「不同」处理（宁可拒绝）。"""
+    """按字段类型判「提交值与现值相同」；类型不可比时按「不同」处理（宁可拒绝）。
+
+    进凭证的五个字段在 `Expense` 上都是 `nullable=False`，现值不会是 None；
+    提交值为 None 说明调用方想把它清空，属于「改值」，一律按不同处理。
+    """
     if submitted is None or current is None:
-        return submitted is None and current is None
+        return False
     if field == "amount":
         try:
             return _d(submitted).quantize(Q2, rounding=ROUND_HALF_UP) == \
