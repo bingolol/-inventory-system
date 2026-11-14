@@ -1,100 +1,52 @@
-"""MCP 会话接缝（#322 候选③）：工具不再自开会话，会话与事务收进派发入口。
+"""MCP 会话接缝（#322 候选③）：会话生命周期、事务与审计身份。
 
-四条行为钉子 + 一条防回归钉子：
-1. 改造后的只读工具仍返回正确数据（知识规则、覆盖矩阵、资产负债表）；
-2. 改造后的写工具仍以 operator='ai' 写审计日志（OperationLog）；
-3. run_write 在函数抛异常时回滚，不留下半条记录；
-4. mcp_server/tools.py 函数体内不得再出现 SessionLocal(（AST 扫描，0 处）。
+放在集成层而不是单元层，是因为这里要验证的行为——`run_write` 自己开 Session、
+commit、rollback、close，以及 `execute_command` 写入时的 operator——**本质上是
+会话生命周期**。单元层用共享内存 fixture 测不到：`run_write` 自己
+`database.SessionLocal()` 开会话，把会话 mock 掉就等于没测被改的东西。
 
-第 4 条是本票完成与否的机械判据：它拦的不是「写法不好看」，而是工具层重新
-长出一条绕过派发入口、自己管事务与写权限的通路。
-
-本模块自建内存库并把 database.SessionLocal 指向它（同 test_knowledge_rules_36
-的既有写法）：工具走的是 database.SessionLocal，不指向夹具库就测不到真实路径。
+静态判据（工具层不得出现 `SessionLocal(`）在 tests/unit/test_mcp_session_seam_static.py。
 """
-import ast
-from pathlib import Path
-
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 import database
 import models
-import models_finance  # noqa: F401  注册 ORM 元数据
-import models_knowledge  # noqa: F401
 from errors import BusinessError, ErrorCode
 from mcp_server import tool_dispatcher
 
-TOOLS_PATH = Path(__file__).resolve().parents[2] / "mcp_server" / "tools.py"
 ACCOUNT_ID = 1
 
 
-def _wrap_init(original_init, calls):
-    """包一层 SecureSession.__init__，给每个新会话挂 after_rollback 监听。
-
-    在 __init__ 里挂是必须的：run_write 自己 new 会话，测试拿不到那个对象，
-    只能从类这一层伸手。
-    """
-    def _init(self, *args, **kwargs):
-        original_init(self, *args, **kwargs)
-        from sqlalchemy import event
-
-        @event.listens_for(self, "after_rollback")
-        def _record(session):
-            calls.append("after_rollback")
-
-    return _init
-
-
 @pytest.fixture
-def seam(monkeypatch, catalog):
-    """隔离内存库 + 默认账本，并把会话工厂换成本库。
+def seam(client, db):
+    """选中默认账本并灌好知识目录，返回集成层的 db 会话供断言。
 
-    返回一个查询用 session；工具调用期间各自开会话，共享同一个内存连接
-    （StaticPool），所以写入对断言可见。
+    不自建引擎、不用 SessionLocal：集成层 conftest 已经把 database.SessionLocal
+    指向本层专用的临时库，run_write 自开的会话与这里的 db 落在同一个库上。
     """
-    from factories import ensure_default_account
-
-    engine = create_engine("sqlite:///:memory:",
-                           connect_args={"check_same_thread": False},
-                           poolclass=StaticPool)
-    database.Base.metadata.create_all(bind=engine)
-    session_factory = sessionmaker(class_=database.SecureSession, bind=engine)
-    monkeypatch.setattr(database, "SessionLocal", session_factory)
-    # account_context 在导入期就把会话工厂绑成了名字（`from database import SessionLocal`），
-    # 只换 database 的名字对它无效；夹具一并对齐，否则它仍查旧库。
-    from mcp_server import account_context
-    monkeypatch.setattr(account_context, "SessionLocal", session_factory)
+    from helpers import get_account_id
+    from knowledge.catalog import load_default_catalog
+    from knowledge.seed import apply_catalog
+    from mcp_server import account_context, tools
 
     database.set_maintenance_mode(True)
     try:
-        bootstrap = session_factory()
-        ensure_default_account(bootstrap, account_id=ACCOUNT_ID)
-        from knowledge.seed import apply_catalog
-        apply_catalog(bootstrap, catalog)
-        bootstrap.commit()
-        bootstrap.close()
+        apply_catalog(db, load_default_catalog())
+        db.commit()
     finally:
         database.set_maintenance_mode(False)
 
-    from mcp_server import account_context, tools
     identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": ACCOUNT_ID,
+    tools.set_current_account({"account_id": get_account_id(),
                                "instance_id": identity["instance_id"]})
-
-    query = session_factory()
     try:
-        yield query
+        yield db
     finally:
-        query.close()
         account_context._current_account_id = 0
-        engine.dispose()
 
 
 # ══════════════════════════════════════════════════════════════
-# 1. 只读工具仍返回正确数据
+# 1. 只读工具走派发入口仍返回正确数据
 # ══════════════════════════════════════════════════════════════
 class Test只读工具走派发入口仍返回正确数据:
     def test_知识规则搜索按目标过滤(self, seam):
@@ -164,9 +116,9 @@ class Test写工具仍以ai身份写审计:
     def test_命令层写入记录ai操作员(self, seam):
         """execute_command 路径的审计 operator 必须是 'ai'。
 
-        主数据 ORM 写入（add_product/setup_basic_data）改造前后都不写 OperationLog，
-        所以审计判据只对命令层写入成立；这里用采购单+发票（CreateInvoiceIntake →
-        PostInvoiceIntake）这条真实命令链取证。
+        主数据 ORM 写入（add_product/setup_basic_data）不写 OperationLog，
+        所以审计判据用采购单+发票（CreateInvoiceIntake → PostInvoiceIntake）
+        这条真实命令链取证。
         """
         from mcp_server import tools
 
@@ -193,8 +145,32 @@ class Test写工具仍以ai身份写审计:
         # 审计要覆盖到真实实体，不能只有一张空壳
         assert {"invoice_intake", "invoice"} <= {row.entity_type for row in rows}
 
+    def test_固定资产建卡当前不可用是既有缺陷(self, seam):
+        """钉住既有缺陷：create_fixed_asset 走不到 run_write，卡在 schema 校验。
+
+        工具没有把 `accumulated_depreciation` / `tax_rate` / `payment_method`
+        传给 `FixedAssetCreate`，而这三个字段在 schema 里是必填——所以这个工具
+        当前**无条件抛 ValidationError**，从来不会写库，也就谈不上审计 operator。
+
+        改造前后行为一致（本票不改业务校验）。写成断言是为了让「修好它」成为
+        一次有意识的行为变更，而不是某天悄悄改变了这个工具的可用性。
+        """
+        from mcp_server import tools
+
+        before = seam.query(models.OperationLog).count()
+        with pytest.raises(Exception) as caught:
+            tools.create_fixed_asset({
+                "name": "接缝设备", "cost": 1000, "purchase_date": "2026-06-01",
+                "useful_life": 36, "salvage_rate": 0.05, "category": "电子设备",
+            })
+        # 失败在 schema 校验，不是业务规则
+        assert "validation error" in str(caught.value).lower(), caught.value
+        assert seam.query(models.OperationLog).count() == before, \
+            "建卡在 schema 就失败，不应产生任何审计或写入"
+        assert seam.query(models.FixedAsset).count() == 0
+
     def test_切换纳税人类型落身份记录(self, seam):
-        """execute_command/run_write 路径都要把身份变更落进真相源表。"""
+        """run_write 路径要把身份变更落进真相源表并标记已确认。"""
         from mcp_server import tools
 
         tools.switch_taxpayer_type({"taxpayer_type": "general",
@@ -226,15 +202,31 @@ class Test写工具仍以ai身份写审计:
 
 
 # ══════════════════════════════════════════════════════════════
-# 3. run_write 异常回滚
+# 3. run_write 的 commit / rollback / close
 # ══════════════════════════════════════════════════════════════
-class TestRunWrite异常回滚:
-    def test_函数抛异常时回滚未提交的写入(self, seam):
-        """同一事务里写一条再抛异常：异常抛出后库里不能有那条记录。
+class TestRunWrite事务边界:
+    def test_成功路径真的提交(self, seam):
+        """不抛异常时记录必须落库，且另一条会话看得见（证明 commit 真的发生）。"""
+        marker = "提交探针商品"
 
-        只靠「close() 会隐式回滚」测不出显式 rollback 是否还在——两者最终都不落库。
-        判据改成观察「事务里已 flush 的行」：抛异常后该行既不在库、也不残留可提交状态。
-        """
+        def _write_ok(session, aid):
+            obj = models.Product(account_id=aid, name=marker, sku="COMMIT-001",
+                                 category="商品", unit="个", track_inventory_l3=True)
+            session.add(obj)
+            session.flush()
+            return obj.id
+
+        new_id = tool_dispatcher.run_write(_write_ok, account_id=ACCOUNT_ID)
+        assert new_id > 0
+        observer = database.SessionLocal()
+        try:
+            assert observer.query(models.Product).filter(
+                models.Product.id == new_id).count() == 1
+        finally:
+            observer.close()
+
+    def test_函数抛异常时未提交的写入不落库(self, seam):
+        """同一事务里写一条再抛异常：异常抛出后库里不能有那条记录。"""
         marker = "回滚探针商品"
 
         def _write_then_fail(session, aid):
@@ -259,24 +251,30 @@ class TestRunWrite异常回滚:
 
         判据用 Session 的 after_rollback 事件：只有显式 session.rollback() 才触发，
         session.close() 不触发（close 走的是引擎级回滚，实测两者不同）。
-        这样即使最终数据看起来一样，也能分辨显式回滚是否还在。
+        只看最终数据会把「显式 rollback」和「靠 close 兜底」判成一样。
         """
         from sqlalchemy import event
+        from sqlalchemy.orm import Session
 
         calls = []
-        monkeypatch.setattr(
-            database.SecureSession, "__init__",
-            _wrap_init(database.SecureSession.__init__, calls))
 
-        def _write_then_fail(session, aid):
-            session.add(models.Product(account_id=aid, name="残留探针商品",
-                                       sku="ROLLBACK-002", category="商品",
-                                       unit="个", track_inventory_l3=True))
-            session.flush()
-            raise RuntimeError("故意失败")
+        def _record(session):
+            calls.append("after_rollback")
 
-        with pytest.raises(RuntimeError):
-            tool_dispatcher.run_write(_write_then_fail, account_id=ACCOUNT_ID)
+        # 监听 Session 基类：run_write 自己 new 会话，测试拿不到那个对象
+        event.listen(Session, "after_rollback", _record)
+        try:
+            def _write_then_fail(session, aid):
+                session.add(models.Product(account_id=aid, name="残留探针商品",
+                                           sku="ROLLBACK-002", category="商品",
+                                           unit="个", track_inventory_l3=True))
+                session.flush()
+                raise RuntimeError("故意失败")
+
+            with pytest.raises(RuntimeError):
+                tool_dispatcher.run_write(_write_then_fail, account_id=ACCOUNT_ID)
+        finally:
+            event.remove(Session, "after_rollback", _record)
 
         assert calls, "run_write 在异常路径必须显式回滚，不能只靠 close() 兜底"
 
@@ -301,65 +299,34 @@ class TestRunWrite异常回滚:
         finally:
             observer.close()
 
-    def test_成功路径真的提交(self, seam):
-        """对照组：同一写法不抛异常时记录必须落库，证明上面的空不是「根本没写」。"""
-        marker = "提交探针商品"
+    def test_异常后会话被关闭(self, seam, monkeypatch):
+        """异常路径也必须 close：否则连接泄漏，长跑进程会耗尽连接池。
 
-        def _write_ok(session, aid):
-            obj = models.Product(account_id=aid, name=marker, sku="COMMIT-001",
-                                 category="商品", unit="个", track_inventory_l3=True)
-            session.add(obj)
-            session.flush()
-            return obj.id
+        判据是 close 是否被调用，不是「close 后再查询会不会抛错」——实测
+        Session.close() 之后再次 query 会重开连接，不抛错，拿它当判据是假绿。
+        """
+        captured = []
+        original = tool_dispatcher._open_session
 
-        new_id = tool_dispatcher.run_write(_write_ok, account_id=ACCOUNT_ID)
-        assert new_id > 0
-        # 独立会话确认真的提交了（不是靠本会话 identity map 看到幻觉）
-        observer = database.SessionLocal()
-        try:
-            assert observer.query(models.Product).filter(
-                models.Product.id == new_id).count() == 1
-        finally:
-            observer.close()
+        def _capture():
+            session = original()
+            closed = []
+            original_close = session.close
 
+            def _close():
+                closed.append(True)
+                original_close()
 
-# ══════════════════════════════════════════════════════════════
-# 4. 防回归钉子：tools.py 函数体内不得再出现 SessionLocal(
-# ══════════════════════════════════════════════════════════════
-def _session_local_calls(tree):
-    """函数体内出现的 SessionLocal( 调用，返回 [(函数名, 行号)]。"""
-    offenders = []
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Call):
-                func = sub.func
-                name = getattr(func, "id", None) or getattr(func, "attr", None)
-                if name == "SessionLocal":
-                    offenders.append((node.name, sub.lineno))
-    return offenders
+            session.close = _close
+            captured.append((session, closed))
+            return session
 
+        def _write_then_fail(session, aid):
+            raise RuntimeError("故意失败")
 
-def test_工具层不再自己开数据库会话():
-    """mcp_server/tools.py 的函数体里 SessionLocal( 必须是 0 处。
+        monkeypatch.setattr(tool_dispatcher, "_open_session", _capture)
+        with pytest.raises(RuntimeError):
+            tool_dispatcher.run_write(_write_then_fail, account_id=ACCOUNT_ID)
 
-    会话、事务、写权限一律由 tool_dispatcher 的三个入口负责；工具只做入参转换
-    与结果整形。出现第二处即意味着有人重新绕开派发入口自己管事务。
-    """
-    tree = ast.parse(TOOLS_PATH.read_text(encoding="utf-8"))
-    offenders = _session_local_calls(tree)
-    assert offenders == [], (
-        f"mcp_server/tools.py 函数体内仍有自开会话: {offenders}；"
-        "请改用 tool_dispatcher.run_readonly / run_write / execute_command")
-
-
-def test_防回归钉子能抓住真实形状():
-    """负样例：把 SessionLocal( 加回函数体，扫描器必须报红（自证判据有效）。"""
-    sample = ast.parse(
-        "def tool(arguments):\n"
-        "    from database import SessionLocal\n"
-        "    db = SessionLocal()\n"
-        "    return db\n"
-    )
-    assert _session_local_calls(sample) == [("tool", 3)]
+        assert captured, "run_write 必须自己开会话（这是本票收进派发入口的前提）"
+        assert captured[0][1], "run_write 异常路径必须关闭会话，不能泄漏连接"
