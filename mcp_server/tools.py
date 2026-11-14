@@ -574,25 +574,15 @@ def setup_basic_data(arguments: dict) -> dict:
             result["bank_account"] = {"id": ba.id, "bank_name": ba.bank_name, "account_number": ba.account_number}
         return result
 
-    # setup_basic_data 是写操作, 但走 ORM 不是 Command, 需要直接开 Session + 写权限
-    from database import SessionLocal, _request_write_perm
-    db = SessionLocal()
-    token = _request_write_perm.set(True)
-    try:
-        result = _create(db, account_id)
-        db.commit()
-        return {
-            "ok": True,
-            "operation": "setup_basic_data",
-            "result": result,
-            "accounting_hint": "基础数据创建不生成会计凭证, 仅建立主数据。",
-        }
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        _request_write_perm.reset(token)
-        db.close()
+    # setup_basic_data 写的是主数据 (商品/客户/供应商/银行账户)，没有对应 Command，
+    # 走 run_write 自带事务与写权限。账本已在上面解析过，显式传入避免重复解析。
+    result = tool_dispatcher.run_write(_create, account_id=account_id)
+    return {
+        "ok": True,
+        "operation": "setup_basic_data",
+        "result": result,
+        "accounting_hint": "基础数据创建不生成会计凭证, 仅建立主数据。",
+    }
 
 
 @reads(Product.purchase_price_l3)
@@ -1099,18 +1089,23 @@ def create_payment(arguments: dict) -> dict:
     account_id = account_context.get_current_account_id()
     if account_id and payment_type in (EntityType.EXPENSE.value, PAYMENT_TYPE_PURCHASE):
         import models
-        from database import SessionLocal
-        with SessionLocal() as lookup_db:
+
+        def _lookup_related(db, aid):
+            expense = purchase = None
             if payment_type == EntityType.EXPENSE.value and related_entity_type == EntityType.EXPENSE.value:
-                related_expense = lookup_db.query(models.Expense).filter(
+                expense = db.query(models.Expense).filter(
                     models.Expense.id == related_entity_id,
-                    models.Expense.account_id == account_id,
+                    models.Expense.account_id == aid,
                 ).first()
             elif payment_type == PAYMENT_TYPE_PURCHASE and related_entity_type == EntityType.PURCHASE_ORDER.value:
-                related_purchase = lookup_db.query(models.PurchaseOrder).filter(
+                purchase = db.query(models.PurchaseOrder).filter(
                     models.PurchaseOrder.id == related_entity_id,
-                    models.PurchaseOrder.account_id == account_id,
+                    models.PurchaseOrder.account_id == aid,
                 ).first()
+            return expense, purchase
+
+        related_expense, related_purchase = tool_dispatcher.run_readonly(
+            _lookup_related, account_id=account_id)
     debit_code = resolve_payment_debit_account(
         payment_type, expense=related_expense, purchase_order=related_purchase)
     if payment_type == PAYMENT_TYPE_TAX:
@@ -1416,33 +1411,27 @@ def create_fixed_asset(arguments: dict) -> dict:
         status="在用",
     )
 
-    # create_fixed_asset 是直接函数调用 (非 Command), 需要手动开写权限
-    from database import SessionLocal, _request_write_perm
+    # create_fixed_asset 是直接函数调用 (非 Command)，走 run_write 自带事务与写权限。
+    # 保持原有 commit 后过期语义 (expire_on_commit 默认 True)：返回的 result 与改造前一致。
     account_id = account_context.require_account_id()
-    db = SessionLocal()
-    token = _request_write_perm.set(True)
-    try:
-        asset = _create_fa(db, account_id, data, operator="ai")
-        db.commit()
-        return {
-            "ok": True,
-            "operation": "create_fixed_asset",
-            "result": _safe_serialize(asset),
-            "amount": float(cost_dec),
-            "monthly_depreciation": float(monthly_depr),
-            "warnings": date_warnings,
-            "accounting_hint": (
-                "固定资产入账: 借:1601 固定资产 贷:2202 应付账款 (公司采购) / "
-                "2241 其他应付款 (个人垫付 private_advance)。"
-                f"次月起按月计提折旧: 借:6601/6602 管理费用/销售费用 贷:1602 累计折旧 (每月 {float(monthly_depr):.2f} 元)。"
-            ),
-        }
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        _request_write_perm.reset(token)
-        db.close()
+
+    def _create(db, aid):
+        return _create_fa(db, aid, data, operator="ai")
+
+    asset = tool_dispatcher.run_write(_create, account_id=account_id)
+    return {
+        "ok": True,
+        "operation": "create_fixed_asset",
+        "result": _safe_serialize(asset),
+        "amount": float(cost_dec),
+        "monthly_depreciation": float(monthly_depr),
+        "warnings": date_warnings,
+        "accounting_hint": (
+            "固定资产入账: 借:1601 固定资产 贷:2202 应付账款 (公司采购) / "
+            "2241 其他应付款 (个人垫付 private_advance)。"
+            f"次月起按月计提折旧: 借:6601/6602 管理费用/销售费用 贷:1602 累计折旧 (每月 {float(monthly_depr):.2f} 元)。"
+        ),
+    }
 
 
 def batch_depreciate(arguments: dict) -> dict:
@@ -1998,12 +1987,10 @@ def _knowledge_account_id(arguments: dict):
 
 def search_knowledge_rules(arguments: dict) -> dict:
     """只读搜索知识规则；只返回目标期末可解析的版本。"""
-    from database import SessionLocal
     from services import knowledge_rules as service
 
-    db = SessionLocal()
-    try:
-        result = service.list_rules(
+    def _read(db, account_id):
+        return service.list_rules(
             db,
             rule_id=arguments.get('rule_id'),
             domain=arguments.get('domain'),
@@ -2013,50 +2000,49 @@ def search_knowledge_rules(arguments: dict) -> dict:
             target_key=arguments.get('target_key'),
             q=arguments.get('q'),
             as_of=arguments.get('as_of'),
-            account_id=_knowledge_account_id(arguments),
+            account_id=account_id,
             version=arguments.get('version'),
         )
-        return {'ok': True, **result}
-    finally:
-        db.close()
+
+    # 知识规则允许无账本（按 global 规则解析），账本由 _knowledge_account_id 显式给出
+    result = tool_dispatcher.run_readonly(
+        _read, account_id=_knowledge_account_id(arguments))
+    return {'ok': True, **result}
 
 
 def get_knowledge_rule(arguments: dict) -> dict:
     """按 rule_id 获取规则版本、来源和关联目标；缺失返回显式 gap。"""
-    from database import SessionLocal
     from services import knowledge_rules as service
 
     rule_id = arguments.get('rule_id')
     if not rule_id:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={'details': 'rule_id 必填'})
-    db = SessionLocal()
-    try:
-        result = service.get_rule(
+
+    def _read(db, account_id):
+        return service.get_rule(
             db, rule_id,
             as_of=arguments.get('as_of'),
-            account_id=_knowledge_account_id(arguments),
+            account_id=account_id,
             version=arguments.get('version'),
         )
-        return {'ok': True, **result}
-    finally:
-        db.close()
+
+    result = tool_dispatcher.run_readonly(
+        _read, account_id=_knowledge_account_id(arguments))
+    return {'ok': True, **result}
 
 
 def get_knowledge_coverage(arguments: dict) -> dict:
     """只读覆盖矩阵：报表行、科目、税种、业务场景的 active/gap。"""
-    from database import SessionLocal
     from services import knowledge_rules as service
 
-    db = SessionLocal()
-    try:
-        result = service.coverage(
-            db, as_of=arguments.get('as_of'),
-            account_id=_knowledge_account_id(arguments),
-        )
-        return {'ok': True, **result}
-    finally:
-        db.close()
+    def _read(db, account_id):
+        return service.coverage(
+            db, as_of=arguments.get('as_of'), account_id=account_id)
+
+    result = tool_dispatcher.run_readonly(
+        _read, account_id=_knowledge_account_id(arguments))
+    return {'ok': True, **result}
 
 
 # ══════════════════════════════════════════════════════════════
@@ -2072,7 +2058,6 @@ def get_balance_sheet(arguments: dict) -> dict:
         date: str  报表日期 (YYYY-MM-DD)
         reconcile: bool  是否返回双路径对账结果 (默认 true)
     """
-    from database import SessionLocal
     from crud.finance._snapshot import LedgerSnapshot
     from reports.engine import ReportEngine
     from reports.definitions.balance_sheet import BALANCE_SHEET
@@ -2088,9 +2073,8 @@ def get_balance_sheet(arguments: dict) -> dict:
     account_id = account_context.require_account_id()
     qd = end_of_day(datetime.strptime(date_str, "%Y-%m-%d"))
 
-    db = SessionLocal()
-    try:
-        sn = LedgerSnapshot(db, account_id, bs_cutoff=qd)
+    def _read(db, aid):
+        sn = LedgerSnapshot(db, aid, bs_cutoff=qd)
         engine = ReportEngine()
         result = engine.execute(BALANCE_SHEET, sn, trace=True, source_mode=EntityType.INVOICE.value)
         # summary: 挑 6-8 个关键数字给 agent 讲给用户
@@ -2101,7 +2085,7 @@ def get_balance_sheet(arguments: dict) -> dict:
             "retained_earnings", "vat_payable_l1",
         ]
         summary = {k: values.get(k, 0) for k in summary_keys if k in values}
-        out = {"ok": True, "date": date_str, "account_id": account_id,
+        out = {"ok": True, "date": date_str, "account_id": aid,
                "summary": summary}
         if not summary_only:
             out["balance_sheet"] = result
@@ -2112,8 +2096,8 @@ def get_balance_sheet(arguments: dict) -> dict:
                 BALANCE_SHEET, recon_values, source_mode=EntityType.INVOICE.value
             ).to_dict()
         return out
-    finally:
-        db.close()
+
+    return tool_dispatcher.run_readonly(_read, account_id=account_id)
 
 
 def get_income_statement(arguments: dict) -> dict:
@@ -2127,7 +2111,6 @@ def get_income_statement(arguments: dict) -> dict:
         end_date: str  结束日期 (YYYY-MM-DD)
         reconcile: bool  是否返回对账结果 (默认 true)
     """
-    from database import SessionLocal
     from crud.finance._snapshot import LedgerSnapshot
     from reports.engine import ReportEngine
     from reports.definitions.income_statement import INCOME_STATEMENT
@@ -2144,9 +2127,8 @@ def get_income_statement(arguments: dict) -> dict:
     sd = datetime.strptime(start_str, "%Y-%m-%d")
     ed = end_of_day(datetime.strptime(end_str, "%Y-%m-%d"))
 
-    db = SessionLocal()
-    try:
-        sn = LedgerSnapshot(db, account_id, bs_cutoff=ed, period_start=sd, period_end=ed)
+    def _read(db, aid):
+        sn = LedgerSnapshot(db, aid, bs_cutoff=ed, period_start=sd, period_end=ed)
         engine = ReportEngine()
         result = engine.execute(INCOME_STATEMENT, sn, trace=True)
         # summary: 关键数字
@@ -2158,14 +2140,14 @@ def get_income_statement(arguments: dict) -> dict:
         ]
         summary = {k: values.get(k, 0) for k in summary_keys if k in values}
         out = {"ok": True, "start_date": start_str, "end_date": end_str,
-               "account_id": account_id, "summary": summary, "income_statement": result}
+               "account_id": aid, "summary": summary, "income_statement": result}
         if reconcile:
             recon = ReportReconciliation(db, sn, report_type="income_statement")
             recon_values = _extract_values(result)
             out["reconciliation"] = recon.reconcile(INCOME_STATEMENT, recon_values).to_dict()
         return out
-    finally:
-        db.close()
+
+    return tool_dispatcher.run_readonly(_read, account_id=account_id)
 
 
 def _extract_values(result: dict) -> dict:
@@ -2773,28 +2755,22 @@ def _add_single_entity(model_cls, arguments: dict, field_name: str, build_dict_f
 
     before_add(db, account_id, payload) 在落库前执行，用于唯一键预检并返回提示列表。
     """
-    from database import SessionLocal, _request_write_perm
     account_id = account_context.require_account_id()
-    db = SessionLocal()
-    db.expire_on_commit = False
-    token = _request_write_perm.set(True)
-    try:
+
+    def _create(db, aid):
         payload = build_dict_fn(arguments)
-        warnings = before_add(db, account_id, payload) if before_add else []
-        obj = model_cls(account_id=account_id, **payload)
+        warnings = before_add(db, aid, payload) if before_add else []
+        obj = model_cls(account_id=aid, **payload)
         db.add(obj)
         db.flush()
-        db.commit()
         result = {"ok": True, field_name: _safe_serialize(obj)}
         if warnings:
             result["warnings"] = warnings
         return result
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        _request_write_perm.reset(token)
-        db.close()
+
+    # commit 后还要序列化 obj 拿 id：关掉 expire_on_commit，否则属性已过期
+    return tool_dispatcher.run_write(_create, expire_on_commit=False,
+                                     account_id=account_id)
 
 
 def _product_before_add(db, account_id: int, payload: dict):
@@ -3202,15 +3178,13 @@ def certify_invoice(arguments: dict) -> dict:
             accounting_hint="认证后进项税可抵扣: 借:222102 应交税费-进项税额 贷:对应科目。",
         )
 
-    from database import SessionLocal, _request_write_perm
     import models
     account_id = account_context.require_account_id()
-    db = SessionLocal()
-    token = _request_write_perm.set(True)
-    try:
+
+    def _certify(db, aid):
         inv = db.query(models.Invoice).filter(
             models.Invoice.id == invoice_id,
-            models.Invoice.account_id == account_id,
+            models.Invoice.account_id == aid,
         ).first()
         if not inv:
             raise BusinessError(code=ErrorCode.INVOICE_NOT_FOUND, data={'invoice_id': invoice_id})
@@ -3219,24 +3193,21 @@ def certify_invoice(arguments: dict) -> dict:
         if inv.invoice_type != "special":
             raise BusinessError(code=ErrorCode.INVOICE_CERTIFICATION_INVALID, data={'details': '只能认证专票 (invoice_type=special)'})
         if inv.certification_status_l3 == "certified":
-            db.close()
-            return {"ok": True, "operation": "certify_invoice",
-                    "result": {"status": "already_certified", "invoice_no": inv.invoice_no}}
+            return {"status": "already_certified", "invoice_no": inv.invoice_no}
         inv.certification_status_l3 = "certified"
-        db.commit()
-        result = {"status": "certified", "invoice_no": inv.invoice_no,
-                  "tax_amount": float(inv.tax_amount_l1) if inv.tax_amount_l1 else 0}
-        return {
-            "ok": True, "operation": "certify_invoice",
-            "result": _safe_serialize(result),
-            "accounting_hint": f"发票 {result['invoice_no']} 认证完成，进项税 {result.get('tax_amount', 0)} 可于下期抵扣。",
-        }
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        _request_write_perm.reset(token)
-        db.close()
+        return {"status": "certified", "invoice_no": inv.invoice_no,
+                "tax_amount": float(inv.tax_amount_l1) if inv.tax_amount_l1 else 0}
+
+    result = tool_dispatcher.run_write(_certify, account_id=account_id)
+    out = {
+        "ok": True, "operation": "certify_invoice",
+        "result": _safe_serialize(result),
+    }
+    # 只有真正认证成功才给会计提示；重复认证保持原样（改造前该分支就没有提示）
+    if result["status"] == "certified":
+        out["accounting_hint"] = (
+            f"发票 {result['invoice_no']} 认证完成，进项税 {result.get('tax_amount', 0)} 可于下期抵扣。")
+    return out
 
 
 def switch_taxpayer_type(arguments: dict) -> dict:
@@ -3295,16 +3266,14 @@ def switch_taxpayer_type(arguments: dict) -> dict:
                 f"自 {effective.isoformat()} 起生效。"),
         )
 
-    from database import SessionLocal, _request_write_perm
     from services.taxpayer_history import record_type_change, recorded_taxpayer_type
     import models
     account_id = account_context.require_account_id()
-    db = SessionLocal()
-    token = _request_write_perm.set(True)
-    try:
-        account = db.query(models.Account).filter(models.Account.id == account_id).first()
+
+    def _switch(db, aid):
+        account = db.query(models.Account).filter(models.Account.id == aid).first()
         if not account:
-            raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={'account_id': account_id})
+            raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={'account_id': aid})
         # 回显当前记录身份走服务唯一读出口，不直读列（G-36，审查 M7）。
         old_type = recorded_taxpayer_type(account)
         record_type_change(
@@ -3312,22 +3281,17 @@ def switch_taxpayer_type(arguments: dict) -> dict:
             effective_date=effective,
             basis=f"助手切换纳税人类型（生效日期 {effective.isoformat()}）",
         )
-        db.commit()
-        result = {"old_type": old_type, "new_type": taxpayer_type,
-                  "effective_date": effective.isoformat()}
-        return {
-            "ok": True, "operation": "switch_taxpayer_type",
-            "result": _safe_serialize(result),
-            "accounting_hint": (
-                f"纳税人类型：{type_labels.get(old_type, old_type)} → "
-                f"{type_labels[taxpayer_type]}，自 {effective.isoformat()} 起生效。"),
-        }
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        _request_write_perm.reset(token)
-        db.close()
+        return {"old_type": old_type, "new_type": taxpayer_type,
+                "effective_date": effective.isoformat()}
+
+    result = tool_dispatcher.run_write(_switch, account_id=account_id)
+    return {
+        "ok": True, "operation": "switch_taxpayer_type",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            f"纳税人类型：{type_labels.get(result['old_type'], result['old_type'])} → "
+            f"{type_labels[taxpayer_type]}，自 {effective.isoformat()} 起生效。"),
+    }
 
 
 def list_sale_orders(arguments: dict) -> dict:
