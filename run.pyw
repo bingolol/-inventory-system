@@ -55,13 +55,13 @@ _python_exe = os.path.join(_python_dir, "python.exe")
 PYTHON_EXE = _python_exe if os.path.exists(_python_exe) else _pythonw
 
 # ── 颜色主题 ──
-COLOR_BG = "#1a1a2e"
-COLOR_CARD = "#16213e"
-COLOR_ACCENT = "#e94560"
-COLOR_TEXT = "#ffffff"
-COLOR_TEXT_DIM = "#8892b0"
-COLOR_SUCCESS = "#64ffda"
-COLOR_ERROR = "#ff6b6b"
+COLOR_BG = "#103f38"
+COLOR_CARD = "#2b5a51"
+COLOR_ACCENT = "#a5d9bd"
+COLOR_TEXT = "#fff8ed"
+COLOR_TEXT_DIM = "#bdd3ca"
+COLOR_SUCCESS = "#d1ebdc"
+COLOR_ERROR = "#ffb6aa"
 
 
 def _log(msg):
@@ -110,22 +110,23 @@ class SplashWindow:
 
     def __init__(self):
         import tkinter as tk
-        from tkinter import ttk
 
         self.tk = tk
-        self.ttk = ttk
         self.root = tk.Tk()
         self.root.title("进销存管理系统")
         self.root.overrideredirect(True)
 
         # 窗口尺寸和居中
-        win_w, win_h = 460, 340
+        win_w, win_h = 560, 320
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
         x = (screen_w - win_w) // 2
         y = (screen_h - win_h) // 2
         self.root.geometry(f"{win_w}x{win_h}+{x}+{y}")
         self.root.configure(bg=COLOR_BG)
+        if sys.platform == "win32":
+            self.root.configure(bg="#ff00ff")
+            self.root.attributes("-transparentcolor", "#ff00ff")
         self.root.attributes("-topmost", True)
 
         self._set_icon()
@@ -140,88 +141,64 @@ class SplashWindow:
 
     def _build_ui(self):
         tk = self.tk
-        ttk = self.ttk
 
-        main = tk.Frame(self.root, bg=COLOR_BG, padx=40, pady=30)
-        main.pack(fill="both", expand=True)
-
-        # ── 图标 ──
-        icon_lbl = tk.Label(
-            main, text="\U0001F4E6", font=("Segoe UI Emoji", 52),
-            bg=COLOR_BG, fg=COLOR_ACCENT,
+        shell = tk.Canvas(self.root, width=560, height=320,
+                          bg=self.root.cget("bg"), highlightthickness=0)
+        shell.pack(fill="both", expand=True)
+        shell.create_polygon(
+            20, 0, 540, 0, 560, 0, 560, 20, 560, 300,
+            560, 320, 540, 320, 20, 320, 0, 320, 0, 300,
+            0, 20, 0, 0, fill=COLOR_BG, smooth=True,
         )
-        icon_lbl.pack(pady=(10, 5))
+        main = tk.Frame(shell, bg=COLOR_BG)
+        main.place(x=36, y=32, width=488, height=256)
 
-        # ── 标题 ──
-        tk.Label(
-            main, text="进销存管理系统",
-            font=("Microsoft YaHei UI", 18, "bold"),
-            bg=COLOR_BG, fg=COLOR_TEXT,
-        ).pack(pady=(0, 4))
+        # 与桌面使用同一品牌图标；持有引用供 Tk 重绘。
+        image = tk.PhotoImage(file=os.path.join(BASE_DIR, "app_icon.png"))
+        factor = max(1, (max(image.width(), image.height()) + 71) // 72)
+        self.brand_image = image.subsample(factor, factor)
+        icon_lbl = tk.Label(main, image=self.brand_image, bg=COLOR_BG, bd=0)
+        icon_lbl.place(x=0, y=0, width=76, height=76)
+        tk.Label(main, text="进销存管理系统",
+                 font=("Microsoft YaHei UI", 22, "bold"),
+                 bg=COLOR_BG, fg=COLOR_TEXT).place(x=96, y=3)
+        tk.Label(main, text="采购 · 销售 · 库存 · 财务",
+                 font=("Microsoft YaHei UI", 10),
+                 bg=COLOR_BG, fg=COLOR_TEXT_DIM).place(x=98, y=48)
 
-        # ── 副标题 ──
-        tk.Label(
-            main, text="Inventory Management System",
-            font=("Segoe UI", 9),
-            bg=COLOR_BG, fg=COLOR_TEXT_DIM,
-        ).pack(pady=(0, 22))
-
-        # ── 状态文字 ──
-        self.status_var = tk.StringVar(value="正在初始化...")
+        self.status_var = tk.StringVar(value="正在准备工作空间…")
         self.status_label = tk.Label(
             main, textvariable=self.status_var,
-            font=("Microsoft YaHei UI", 10),
-            bg=COLOR_BG, fg=COLOR_SUCCESS,
+            font=("Microsoft YaHei UI", 11), bg=COLOR_BG, fg=COLOR_SUCCESS,
         )
-        self.status_label.pack(pady=(0, 12))
-
-        # ── 进度条（按阶段递进，非无限滚动）──
-        style = ttk.Style()
-        style.theme_use("clam")
-        style.configure(
-            "Custom.Horizontal.TProgressbar",
-            troughcolor=COLOR_CARD,
-            background=COLOR_ACCENT,
-            darkcolor=COLOR_ACCENT,
-            lightcolor=COLOR_ACCENT,
-            bordercolor=COLOR_CARD,
-            thickness=6,
+        self.status_label.place(x=0, y=126)
+        self.progress = tk.Canvas(main, bg=COLOR_CARD, highlightthickness=0)
+        self.progress.place(x=2, y=166, width=484, height=6)
+        self.progress_fill = self.progress.create_rectangle(
+            0, 0, 0, 6, fill=COLOR_ACCENT, outline="", state="hidden",
         )
-        self.progress = ttk.Progressbar(
-            main, style="Custom.Horizontal.TProgressbar",
-            mode="determinate", length=360, maximum=100,
-        )
-        self.progress.pack(pady=(0, 6))
-
-        # ── 阶段指示器 ──
         self.stage_var = tk.StringVar(value="")
         self.stage_label = tk.Label(
-            main, textvariable=self.stage_var,
-            font=("Microsoft YaHei UI", 8),
-            bg=COLOR_BG, fg=COLOR_TEXT_DIM,
+            main, textvariable=self.stage_var, anchor="w",
+            font=("Microsoft YaHei UI", 9), bg=COLOR_BG, fg=COLOR_TEXT_DIM,
         )
-        self.stage_label.pack(pady=(0, 15))
+        self.stage_label.place(x=0, y=184, width=488)
+        tk.Label(main, text="本地工作空间",
+                 font=("Microsoft YaHei UI", 9),
+                 bg=COLOR_BG, fg=COLOR_TEXT_DIM).place(x=0, y=234)
 
-        # ── 底部 ──
-        tk.Label(
-            main, text="v1.0.0  \u00b7  桌面客户端",
-            font=("Segoe UI", 8),
-            bg=COLOR_BG, fg=COLOR_TEXT_DIM,
-        ).pack(side="bottom", pady=(10, 0))
-
-        # ── 鼠标拖动 ──
         def _drag_start(e):
-            self.root._dx = e.x
-            self.root._dy = e.y
+            self.root._drag_x = e.x_root - self.root.winfo_x()
+            self.root._drag_y = e.y_root - self.root.winfo_y()
 
         def _drag_move(e):
-            x = self.root.winfo_x() + e.x - self.root._dx
-            y = self.root.winfo_y() + e.y - self.root._dy
+            x = e.x_root - self.root._drag_x
+            y = e.y_root - self.root._drag_y
             self.root.geometry(f"+{x}+{y}")
 
-        for w in (main, icon_lbl):
-            w.bind("<Button-1>", _drag_start)
-            w.bind("<B1-Motion>", _drag_move)
+        for widget in (shell, main, *main.winfo_children()):
+            widget.bind("<Button-1>", _drag_start)
+            widget.bind("<B1-Motion>", _drag_move)
 
     def update_status(self, text, color=None):
         """线程安全更新状态"""
@@ -234,7 +211,10 @@ class SplashWindow:
     def update_progress(self, pct, stage_text=""):
         """线程安全更新进度条和阶段文本"""
         def _do():
-            self.progress['value'] = pct
+            self.progress.coords(self.progress_fill, 0, 0, 484 * pct / 100, 6)
+            self.progress.itemconfigure(
+                self.progress_fill, state="normal" if pct > 0 else "hidden",
+            )
             self.stage_var.set(stage_text)
         self.root.after(0, _do)
 
