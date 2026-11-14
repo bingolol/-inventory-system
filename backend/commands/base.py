@@ -7,7 +7,7 @@
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Dict, Type
+from typing import Any, ClassVar, Dict, Optional, Type
 
 from errors import BusinessError, ErrorCode
 
@@ -27,6 +27,13 @@ class Command(ABC):
 
     account_id: int
     operator: str
+
+    # 该命令写入的业务日期字段名（如 "expense_date"）；None 表示不声明，
+    # 派发前不做月结拦截。声明了就必须是 dataclass 字段，且值为 date/datetime。
+    # 用 ClassVar 声明，dataclass 不会把它当字段，也不受字段默认值顺序约束。
+    # 支持点号路径（如 "expense.expense_date"）：日期藏在子对象里时不必为
+    # 闸门改动 dataclass 结构。
+    business_date_field: ClassVar[Optional[str]] = None
 
 
 class CommandHandler(ABC):
@@ -60,6 +67,55 @@ def register(cmd_type: Type[Command]):
     return decorator
 
 
+def _declared_business_date(cmd: Command):
+    """按 business_date_field 取值；点号分段逐层取，任一层缺失返回 None。
+
+    只取声明的那一条路径，不反射推断、不猜同义字段（G-40 口径）。
+    """
+    field = getattr(type(cmd), "business_date_field", None)
+    if not field:
+        return None
+    value: Any = cmd
+    for part in field.split("."):
+        value = getattr(value, part, None)
+        if value is None:
+            return None
+    return value
+
+
+def _assert_period_open(cmd: Command, db: Any) -> None:
+    """派发前的月结闸门：只拦「已显式声明业务日期」的写命令。
+
+    判据只取 services.accounting_periods.is_period_closed（唯一真相源），
+    这里不重复实现任何月结判断。未声明 business_date_field 的命令不拦；
+    声明了但取值为 None 也不拦——缺值由各命令自己的必填校验报
+    TRUTH_SOURCE_FIELD_MISSING，闸门不代替入参校验。
+    """
+    if not getattr(type(cmd), "business_date_field", None):
+        return
+    value = _declared_business_date(cmd)
+    if value is None:
+        return
+
+    from services.accounting_periods import is_period_closed, period_label
+    try:
+        label = period_label(value)
+    except (TypeError, ValueError):
+        # 解析不出日期：闸门不代替各命令的入参校验报错，交给它们按既有规则处理
+        return
+    if not is_period_closed(db, cmd.account_id, value):
+        return
+    raise BusinessError(
+        code=ErrorCode.PERIOD_CLOSED,
+        data={
+            "period": label,
+            "action": "直接补录",
+            "business_date": label,
+            "command": type(cmd).__name__,
+        },
+    )
+
+
 def dispatch(cmd: Command, db: Any) -> Any:
     """查找已注册的 Handler 并执行 handle()"""
     cmd_type = type(cmd)
@@ -71,6 +127,8 @@ def dispatch(cmd: Command, db: Any) -> Any:
     # 设置审计上下文（供 SQLAlchemy 事件监听器使用）
     from utils.audit import set_audit_context
     set_audit_context(db, account_id=cmd.account_id, operator=cmd.operator)
+    # 月结防线收在派发这一个 seam 上：HTTP、MCP、脚本都从这里过
+    _assert_period_open(cmd, db)
     return handler_cls().handle(cmd, db)
 
 

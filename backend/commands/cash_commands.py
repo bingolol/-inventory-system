@@ -98,6 +98,9 @@ def _expense_result(db, account_id, db_expense, linked_advance, replayed=False):
 class CreateExpense(Command):
     expense: Optional[ExpenseCreate] = None
 
+    # 业务日期在子对象上，不为此改 dataclass 结构；点号路径由派发闸门解析
+    business_date_field = "expense.expense_date"
+
 
 @register(CreateExpense)
 class CreateExpenseHandler(CommandHandler):
@@ -231,6 +234,10 @@ class CreateExpenseHandler(CommandHandler):
 class UpdateExpense(Command):
     expense_id: Optional[int] = None
     expense_update: Optional[ExpenseUpdate] = None
+
+    # 更新也可能改到已月结期间；expense_date 是 Optional[str]，闸门取值后
+    # 交给 is_period_closed 内的 _as_date 解析，为 None 时不拦
+    business_date_field = "expense_update.expense_date"
 
 
 @register(UpdateExpense)
@@ -401,6 +408,8 @@ class DeleteExpenseHandler(CommandHandler):
 @dataclass
 class CreatePayment(Command):
     data: Optional[PaymentCreate] = None
+
+    business_date_field = "data.payment_date"
 
 
 TAX_TYPE_LABELS = {
@@ -1189,6 +1198,8 @@ class ReversePaymentHandler(CommandHandler):
 @dataclass
 class CreateReceipt(Command):
     data: Optional[ReceiptCreate] = None
+
+    business_date_field = "data.receipt_date"
 
 
 @register(CreateReceipt)
