@@ -23,9 +23,14 @@ from enums import InvoiceDirection, InvoiceType, OrderType, PaymentStatus, Order
 
 @pytest.fixture
 def small_scale_account(db):
-    """小规模纳税人账本"""
+    """小规模纳税人账本
+
+    小微资格事实齐备（10 人/100 万）：本文件的判据是月结补提与免税结转，
+    账本不带人数/资产事实会被所得税资格闸（P0-1）按待核阻断计提。
+    """
     a = Account(id=1, name="小规模测试", type="company", code="ss-test",
-                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
+                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city',
+                employee_count_l3=10, total_assets_l3=1000000)
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)

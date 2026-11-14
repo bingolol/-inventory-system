@@ -727,9 +727,12 @@ def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
     if income_exists:
         try:
             from accounting_engine import is_prior_year_period
-            from engine_income_tax import IncomeTaxEngine
+            from engine_income_tax import IncomeTaxEngine, assert_income_tax_postable
             from engine_tax import TaxAccrualEngine
             r = IncomeTaxEngine(db).calculate(account_id, monthly_period)
+            # 资格待核闸门（P0-1）：小微资格未确认且差额非零时不自动过账，
+            # 级联修正整体失败回滚（附加税补录一并中断——不确定不自动入账）。
+            assert_income_tax_postable(r, monthly_period)
             if r.delta_l2 != 0:
                 if is_prior_year_period(period_start.date()):
                     TaxAccrualEngine(db)._post_prior_year_income_tax(

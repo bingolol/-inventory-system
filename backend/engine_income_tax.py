@@ -1,6 +1,6 @@
 """所得税计算引擎 — 纯计算，不写入。"""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Dict, List
@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from models import Account, TaxpayerTypeHistory
 from models_finance import AccountMoveLine
+from errors import BusinessError, ErrorCode
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance._profit import (
     REVENUE_CODES, COST_CODES, EXPENSE_CODES, SURCHARGE_SUB_CODES,
@@ -34,7 +35,11 @@ PAYMENT_SOURCE_TYPES = frozenset({EntityType.PAYMENT.value})
 
 @dataclass
 class IncomeTaxResult:
-    """所得税计算结果 — 全部 _l2 后缀"""
+    """所得税计算结果 — 全部 _l2 后缀
+
+    delta_l2 在小微资格待核（postable=False）时只是按 25% 预缴口径出的参考值，
+    不是可执行金额：调用方必须先过 assert_income_tax_postable 闸门才能据其过账。
+    """
     profit_l2: Decimal
     tax_rate_l2: Decimal
     tax_payable_l2: Decimal
@@ -45,6 +50,47 @@ class IncomeTaxResult:
     # GT-D10：小微资格未确认（从业人数/资产总额未采集）时，调用方必须回显
     small_micro_unconfirmed: bool = False
     small_micro_reduction_item: str = ""
+    # 待核时未采集的法定条件中文名（顿号分隔），供闸门错误定位补录字段
+    small_micro_missing_item: str = ""
+
+    @property
+    def postable(self) -> bool:
+        """「不可过账」显式可判：小微资格待核且 delta≠0 时为 False。
+
+        正反两个方向都拦：计提与冲回本身都未经资格核实，目标值还是参考值。
+        消费方一律以本属性为准，不自己拿 delta_l2 重新判——判定集中一处，
+        避免各调用点口径漂移。派生属性恒与字段一致，不存在被顶替的存量默认。
+        """
+        return not (self.small_micro_unconfirmed
+                    and self.delta_l2 != Decimal("0"))
+
+
+# 资格事实补充入口指引：与 policy_engine 的「请到账本设置补录」口径一致
+QUALIFICATION_SUPPLEMENT_ENTRY = "账本设置（期间资格资料维护）"
+
+
+def assert_income_tax_postable(result: IncomeTaxResult, period: str) -> None:
+    """资格待核闸门（P0-1）：小微资格未确认且测算差额非零时拒绝计提/冲回入账。
+
+    待核时 delta_l2 只是参考值，正反两个方向都不能过账（计提与冲回本身都未经
+    核实）；delta==0（亏损/零税）放行，月结照常结转损益，结果仍带
+    income_tax_unconfirmed 供展示。硬阻断没有确认通道，不提供绕过参数；
+    唯一出口是补录资格事实后重算。
+    """
+    if result.postable:
+        return
+    missing_items = [item for item in (result.small_micro_missing_item or "").split("、") if item]
+    raise BusinessError(
+        code=ErrorCode.INCOME_TAX_QUALIFICATION_PENDING,
+        data={
+            "period": period,
+            "missing_fields": missing_items,
+            "missing_fields_text": result.small_micro_missing_item or "资格资料",
+            "delta_l2": str(result.delta_l2.quantize(Q2, rounding=ROUND_HALF_UP)),
+            "supplement_entry": QUALIFICATION_SUPPLEMENT_ENTRY,
+            "income_tax_unconfirmed": True,
+        },
+    )
 
 
 class IncomeTaxEngine:
@@ -130,6 +176,7 @@ class IncomeTaxEngine:
             delta_l2=(result.tax_payable - posted).quantize(Q2, rounding=ROUND_HALF_UP),
             small_micro_unconfirmed=result.small_micro_unconfirmed,
             small_micro_reduction_item=result.reduction_item or "",
+            small_micro_missing_item=result.small_micro_missing or "",
             trace={
                 "profit": profit_trace,
                 "rate": {"income_type": result.applied_income_type,

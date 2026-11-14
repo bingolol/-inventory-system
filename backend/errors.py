@@ -112,6 +112,10 @@ class ErrorCode(str, Enum):
     DUPLICATE_DECLARATION = 'DUPLICATE_DECLARATION'
     DECLARATION_OVERRIDE_CONFIRM_REQUIRED = 'DECLARATION_OVERRIDE_CONFIRM_REQUIRED'
     MONTH_END_CONFIRM_REQUIRED = 'MONTH_END_CONFIRM_REQUIRED'
+    # 小微资格待核（从业人数/资产总额未采集）且所得税测算差额非零：计提/冲回
+    # 硬阻断（P0-1）。与 MONTH_END_CONFIRM_REQUIRED 不同——没有确认通道，不存在
+    # 绕过参数，唯一出口是补录资格事实后重算。
+    INCOME_TAX_QUALIFICATION_PENDING = 'INCOME_TAX_QUALIFICATION_PENDING'
     REVERSAL_ALREADY_DONE = 'REVERSAL_ALREADY_DONE'
     UNDO_NOT_AVAILABLE = 'UNDO_NOT_AVAILABLE'
     INVOICE_CERTIFICATION_INVALID = 'INVOICE_CERTIFICATION_INVALID'
@@ -538,6 +542,13 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.DUPLICATE_DECLARATION: (409, ActionType.USER_INPUT, '属期 {period} 已存在{tax_type_label}申报记录，禁止重复申报；如需更正请先冲销旧申报。', 'STOP_RETRYING. 不重复申报同一属期；先核对旧申报并走冲销或更正流程。'),
     ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED: (409, ActionType.USER_CONFIRM, '属期 {period} 已存在{tax_type_label}申报记录，如需覆盖请传 force=True 重新执行。', 'STOP_RETRYING. 覆盖申报快照前必须取得用户明确确认，并保留原申报证据。'),
     ErrorCode.MONTH_END_CONFIRM_REQUIRED: (409, ActionType.USER_CONFIRM, '月结 {period} 不可逆，会生成凭证并结转损益；请用户明确确认后重传 require_confirm=False。', 'STOP_RETRYING. 月结不可逆，必须先向用户确认；不得自行确认。'),
+    ErrorCode.INCOME_TAX_QUALIFICATION_PENDING: (
+        409, ActionType.USER_INPUT,
+        '属期 {period} 小型微利资格未确认（{missing_fields_text}未采集），所得税测算差额 {delta_l2} 元'
+        '不得自动计提或冲回入账；请先在{supplement_entry}补录资格事实后重试',
+        'STOP_RETRYING. 小微资格待核是硬阻断，没有确认通道，不存在任何绕过参数；'
+        '测算差额只是参考值，不得当作可入账金额；先补录资格事实再重新执行。'
+    ),
     ErrorCode.REVERSAL_ALREADY_DONE: (409, ActionType.USER_INPUT, '{entity_label} id={entity_id} 已红冲，重复红冲无效。', 'STOP_RETRYING. 不得重复红冲；核对原单与红冲凭证，避免重复冲减。'),
     ErrorCode.UNDO_NOT_AVAILABLE: (404, ActionType.USER_INPUT, '没有可撤销的最近操作。', 'STOP_RETRYING. 先查询最近操作；不要虚构待撤销单据。'),
     ErrorCode.INVOICE_CERTIFICATION_INVALID: (422, ActionType.USER_INPUT, '发票认证条件不满足：{details}', 'STOP_RETRYING. 只有进项专票可认证；核对发票方向、票种和状态。'),

@@ -56,6 +56,13 @@ class TaxAccrualEngine:
         if not ledger:
             return {"status": "error", "msg": "总账未初始化"}
 
+        # ── 所得税计算 + 资格待核闸门（第一道，必须在任何凭证之前）──
+        # 小微资格待核且测算差额非零时整体失败：转出未交增值税、减免结转、
+        # 计提/冲回都不发生（月结命令层在折旧/摊销之前还有第二道同闸门兜底）。
+        from engine_income_tax import IncomeTaxEngine, assert_income_tax_postable
+        r = IncomeTaxEngine(self.db).calculate(account_id, period)
+        assert_income_tax_postable(r, period)
+
         sn = LedgerSnapshot(self.db, account_id, bs_cutoff=close_dt, period_start=period_start, period_end=close_dt)
 
         result_lines = []
@@ -116,10 +123,7 @@ class TaxAccrualEngine:
                 })
                 logger.info(f"月结 {period} 转出未交增值税: {general_vat}")
 
-        # ── 所得税计算（委托 IncomeTaxEngine）──
-        from engine_income_tax import IncomeTaxEngine
-        r = IncomeTaxEngine(self.db).calculate(account_id, period)
-
+        # ── 所得税回显与计提（计算与资格闸门已前移到所有凭证之前，这里用 r）──
         rate_info = r.trace.get("rate", {})
         reason = rate_info.get("reason", "")
         reduction = rate_info.get("reduction", "")

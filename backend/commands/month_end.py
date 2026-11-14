@@ -168,6 +168,14 @@ class MonthEndCloseHandler(CommandHandler):
         from finance_orchestrator import FinanceOrchestrator
         orch = FinanceOrchestrator(db, cmd.account_id)
 
+        # ── 前置: 小微资格待核闸门（P0-1，先于折旧/摊销/计提/结转）──
+        # 折旧影响利润→影响所得税测算，资格待核且测算差额非零时必须在产生任何
+        # 凭证（含折旧/摊销）之前失败；TaxAccrualEngine.execute 内还有第二道同
+        # 闸门兜底（同一事务，后面的 raise 同样整体回滚）。
+        from engine_income_tax import IncomeTaxEngine, assert_income_tax_postable
+        assert_income_tax_postable(
+            IncomeTaxEngine(db).calculate(cmd.account_id, cmd.period), cmd.period)
+
         # ── 折旧/摊销计提（影响利润 → 影响所得税）──
         depreciations = orch.batch_depreciate(cmd.period)
         amortizations = orch.batch_amortize(cmd.period)
