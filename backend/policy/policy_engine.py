@@ -8,11 +8,17 @@ import logging
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Optional
+from typing import List, Optional
 
 from policy.vat_facts import resolve_small_scale_vat_policy
 from policy.income_tax_facts import load_income_tax_facts
 from policy.entity_profile import EntityProfile, refine_small_micro, small_micro_disqualifier
+from policy.qualification import (
+    QUALIFICATION_STATUS_DISQUALIFIED,
+    QUALIFICATION_STATUS_PENDING_REVIEW,
+    QUALIFICATION_STATUS_QUALIFIED,
+    QualificationAssessment,
+)
 from errors import BusinessError, ErrorCode
 from enums import INCOME_TAX_SMALL_MICRO_CANDIDATE_TYPES, VAT_FILING_TAXPAYER_TYPES
 from utils import _d, Q2
@@ -55,6 +61,13 @@ class IncomeTaxResult:
     # 调用方必须把这一项回显给用户（按 25% 预缴 + 去哪儿补录），不能静默出数。
     small_micro_unconfirmed: bool = False
     small_micro_missing: str = ""  # 未采集项中文名，逗号分隔，如「从业人数、资产总额」
+    # P0-2 接线：传入 qualification 时按属期资格判定（三态）与缺失/冲突说明的
+    # 结构化回显，预检/申报侧直接读字段，不再解析 reduction_item 文本；
+    # qualification=None（未接线调用）时三字段为 ""/None，形状只增不改
+    # （G-46：dataclass 默认值只允许显式空形态，清单字段用 None 表示未接线）。
+    qualification_status: str = ""  # qualified/disqualified/pending_review，未接线为 ""
+    qualification_missing_fields: Optional[List[str]] = None  # 未接线 None，接线为清单
+    qualification_conflict_notes: Optional[List[str]] = None
 
 
 def calculate_vat(
@@ -164,6 +177,7 @@ def calculate_income_tax(
     profit: Decimal,
     ref_date: Optional[date] = None,
     apply_small_micro: bool = True,
+    qualification: Optional[QualificationAssessment] = None,
 ) -> IncomeTaxResult:
     """计算企业所得税。
 
@@ -171,6 +185,12 @@ def calculate_income_tax(
     月结与 A200000 申报表等「实际记账」调用方共用这一判定。显式声明口径的诊断
     端点（如 /api/accounting/income-tax?income_type=general）传 False，按指定口径
     推导，不被自动收敛覆盖。
+
+    qualification（P0-2 接线）：policy.qualification.resolve_qualification 按所属期
+    解出的资格判定。传入时资格三态以它为唯一权威（契约拍板：数值与状态分离，
+    PENDING_REVIEW 一律按待核处理，即使 assessment 数值齐全，不拿 assessment
+    数值自行推判定），Account.employee_count_l3/total_assets_l3 不再参与判定；
+    None 保留旧行为（按画像字段判定），兼容未接线调用与诊断端点。
     """
     income_facts = load_income_tax_facts(ref_date)
     profit = _d(profit)
@@ -182,7 +202,27 @@ def calculate_income_tax(
     small_micro_reject = ""
     small_micro_unconfirmed = False
     small_micro_missing = ""
-    if apply_small_micro and profile.income_type in INCOME_TAX_SMALL_MICRO_CANDIDATE_TYPES:
+    if (qualification is not None and apply_small_micro
+            and profile.income_type in INCOME_TAX_SMALL_MICRO_CANDIDATE_TYPES):
+        # 资格以期间 assessment 为准：QUALIFIED 进优惠公式；DISQUALIFIED 按人核
+        # 结论 25%；PENDING_REVIEW 只在利润超限时按 25% 正常（利润超限本身排除
+        # 优惠，与资格资料无关），否则待核并回显 assessment 的缺失/冲突说明。
+        if qualification.status == QUALIFICATION_STATUS_QUALIFIED:
+            profile = replace(profile, income_type="small_micro")
+        elif qualification.status == QUALIFICATION_STATUS_DISQUALIFIED:
+            if profile.income_type == "small_micro":
+                profile = replace(profile, income_type="general")
+            small_micro_reject = qualification.reject_reason or "人工核实不符合小型微利条件"
+        elif qualification.status == QUALIFICATION_STATUS_PENDING_REVIEW:
+            if profit > income_facts.small_micro_threshold:
+                small_micro_reject = f"年应纳税所得额超过 {income_facts.small_micro_threshold}"
+            else:
+                if profile.income_type == "small_micro":
+                    profile = replace(profile, income_type="general")
+                small_micro_unconfirmed = True
+                items = list(qualification.missing_fields) or list(qualification.conflict_notes)
+                small_micro_missing = "、".join(items) if items else "资格资料待核"
+    elif apply_small_micro and profile.income_type in INCOME_TAX_SMALL_MICRO_CANDIDATE_TYPES:
         small_micro_reject = small_micro_disqualifier(
             profile, profit, income_facts.small_micro_threshold) or ""
         if not small_micro_reject:
@@ -228,11 +268,16 @@ def calculate_income_tax(
         reduction_amount = (profit * statutory_rate - tax_payable).quantize(Q2, rounding=ROUND_HALF_UP)
     else:
         tax_payable = (profit * statutory_rate).quantize(Q2, rounding=ROUND_HALF_UP)
-        if profile.income_type == "small_micro":
+        if small_micro_unconfirmed:
+            if qualification is not None and qualification.status == QUALIFICATION_STATUS_PENDING_REVIEW:
+                reduction_item = (
+                    f"小微资格待核（{small_micro_missing}），按 25% 预缴出参考值，"
+                    "请到账本设置补录或核实资格事实")
+            else:
+                reduction_item = (
+                    f"小微资格未确认（{small_micro_missing}未采集），按 25% 预缴，请到账本设置补录")
+        elif profile.income_type == "small_micro":
             reduction_item = f"不符合小型微利企业优惠条件（>{income_facts.small_micro_threshold}）"
-        elif small_micro_unconfirmed:
-            reduction_item = (
-                f"小微资格未确认（{small_micro_missing}未采集），按 25% 预缴，请到账本设置补录")
         elif small_micro_reject:
             reduction_item = f"不符合小型微利企业优惠条件（{small_micro_reject}）"
         else:
@@ -244,7 +289,10 @@ def calculate_income_tax(
         reduction_item=reduction_item,
         applied_income_type=profile.income_type,
         small_micro_unconfirmed=small_micro_unconfirmed,
-        small_micro_missing=small_micro_missing)
+        small_micro_missing=small_micro_missing,
+        qualification_status=qualification.status if qualification is not None else "",
+        qualification_missing_fields=list(qualification.missing_fields) if qualification is not None else None,
+        qualification_conflict_notes=list(qualification.conflict_notes) if qualification is not None else None)
 
 
 class PolicyEngine:

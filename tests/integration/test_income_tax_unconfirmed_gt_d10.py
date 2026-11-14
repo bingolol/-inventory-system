@@ -39,9 +39,11 @@ def _move(db, day, lines, name):
 def test_small_scale_missing_facts_declaration_carries_unconfirmed_marker(client, db):
     account = db.query(models.Account).first()
     account.taxpayer_type_l3 = "small_scale"
-    account.employee_count_l3 = None
-    account.total_assets_l3 = None
     db.commit()
+    # P0-2 接线：资格真相是属期资格事实（2026 Q1 预缴口径），清空事实行即待核，
+    # 不再在 Account.employee_count_l3 上做文章（G-40：缺就是缺，不用账本值顶数）。
+    from tests.factories import clear_qualification_facts
+    clear_qualification_facts(db, account.id)
 
     _move(db, date(2026, 3, 20),
           [("1122", "40000", "0"), ("6001", "0", "40000")], "Q1-收入")
@@ -59,7 +61,8 @@ def test_small_scale_missing_facts_declaration_carries_unconfirmed_marker(client
     assert data["declaration"]["actual_tax_payable_l1"] is None
     assert Decimal(str(system["actual_tax_payable"])) == Decimal("9000.00")
     assert system["small_micro_unconfirmed"] is True
-    assert system["small_micro_missing"] == "从业人数、资产总额"
+    # 待核缺失清单来自属期资格事实 resolver（无行 → 人数/资产/行业三项都待核）
+    assert system["small_micro_missing"] == "从业人数、资产总额、行业限制判定"
     assert "按 25% 预缴" in system["reduction_item"]
     assert "补录" in system["reduction_item"]
 

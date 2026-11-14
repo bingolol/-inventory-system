@@ -13,6 +13,17 @@ from tests.helpers import get_entity_id, headers, uniq
 
 # ── DB-level factories (unit tests) ──
 
+# 测试默认账本的资格事实窗口（P0-2 接线后所得税资格以属期事实为真相源）：
+# 复刻旧默认账态（Account.l3 10 人/100 万且核实符合），覆盖测试常用属期窗口
+# （2024–2026 年度口径 + 各季预缴口径）；资格待核场景用 clear_qualification_facts
+# 清空，不在 Account.employee_count_l3 上做文章。
+DEFAULT_QUALIFICATION_FACT_KEYS = tuple(
+    [("annual", year, None) for year in (2024, 2025, 2026)]
+    + [("prepayment", year, quarter)
+       for year in (2024, 2025, 2026) for quarter in (1, 2, 3, 4)]
+)
+
+
 def ensure_test_product(account_id=None, min_stock=1000):
     """（自 test_helpers.py 并入，#124 候选 4）DB 层工厂：确保测试商品与最低库存"""
     """确保至少存在一个测试商品，返回 product_id
@@ -158,10 +169,69 @@ def ensure_default_account(db, account_id=1, name="测试账本", code="test",
             db.flush()
             db.add(LedgerAccountBalance(ledger_account_id=la.id, balance_l4=0,
                                         debit_total_l4=0, credit_total_l4=0))
+    _seed_default_qualification_facts(db, acc.id)
     db.commit()
     return acc
 
 
+def _seed_default_qualification_facts(db, account_id):
+    """给账本种默认「已核实符合」资格事实（幂等，键已存在不重种）。
+
+    P0-2 接线后所得税资格以属期事实行为真相源；缺行即待核、待核会拦月结，
+    所以测试默认账本按 DEFAULT_QUALIFICATION_FACT_KEYS 窗口种齐，待核场景
+    用 clear_qualification_facts 显式清空。
+    """
+    import models_finance
+    existing = {(row.caliber, row.year, row.quarter) for row in db.query(
+        models_finance.EntityQualificationFact).filter(
+        models_finance.EntityQualificationFact.account_id == account_id).all()}
+    for caliber, year, quarter in DEFAULT_QUALIFICATION_FACT_KEYS:
+        if (caliber, year, quarter) in existing:
+            continue
+        db.add(models_finance.EntityQualificationFact(
+            account_id=account_id, caliber=caliber, year=year, quarter=quarter,
+            employee_count=10, total_assets_yuan=Decimal("1000000"),
+            industry_restricted=False, small_micro_declared=True,
+            source_file="测试默认资格事实", source_location="测试",
+            verify_status="qualified"))
+
+
+def seed_qualification_fact(db, account_id, *, caliber="prepayment", year=2026,
+                            quarter=2, employee_count=1,
+                            total_assets_yuan=1000000, industry_restricted=False,
+                            small_micro_declared=True,
+                            source_file="测试资格事实", source_location="测试页",
+                            verify_status="qualified", verify_note=None):
+    """直插一行小微资格事实（P0-2 接线后所得税资格以事实行为真相源）。
+
+    用于把「以 Account.employee_count_l3/total_assets_l3 当资格真相」的存量用例
+    迁到资格事实：默认种「已核实符合」的合法事实（1 人/100 万/非受限），让该
+    属期资格为 QUALIFIED；待核场景用 clear_qualification_facts 清空，不拿
+    Account 当前值顶数（G-40）。
+    """
+    import models_finance
+    row = models_finance.EntityQualificationFact(
+        account_id=account_id, caliber=caliber, year=year, quarter=quarter,
+        employee_count=employee_count,
+        total_assets_yuan=Decimal(str(total_assets_yuan)),
+        industry_restricted=industry_restricted,
+        small_micro_declared=small_micro_declared,
+        source_file=source_file, source_location=source_location,
+        verify_status=verify_status, verify_note=verify_note)
+    db.add(row)
+    db.commit()
+    return row
+
+
+def clear_qualification_facts(db, account_id=None):
+    """清空（可按账本）小微资格事实行——资格待核场景的种值方式。"""
+    import models_finance
+    query = db.query(models_finance.EntityQualificationFact)
+    if account_id is not None:
+        query = query.filter(
+            models_finance.EntityQualificationFact.account_id == account_id)
+    query.delete(synchronize_session="fetch")
+    db.commit()
 
 
 def make_product(db, account_id, name=None, track_inventory=True, purchase_price=Decimal("10"), sale_price=Decimal("20")):

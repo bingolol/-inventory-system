@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,7 @@ from crud.finance._profit import (
 from lineage import reads
 from operation_result import EntityType
 from policy.entity_profile import build_profile
+from policy.qualification import resolve_qualification
 from services.taxpayer_history import resolve_identity_for_period
 from policy.policy_engine import calculate_income_tax as policy_income_tax
 from utils import Q2
@@ -50,8 +51,14 @@ class IncomeTaxResult:
     # GT-D10：小微资格未确认（从业人数/资产总额未采集）时，调用方必须回显
     small_micro_unconfirmed: bool = False
     small_micro_reduction_item: str = ""
-    # 待核时未采集的法定条件中文名（顿号分隔），供闸门错误定位补录字段
+    # 待核时未采集/待核实的法定条件中文名（顿号分隔，可能含冲突说明），供闸门错误定位
     small_micro_missing_item: str = ""
+    # P0-2 接线：按属期解析的资格三态与结构化缺失/冲突说明（预检直接读字段，
+    # 不再解析回显文本；未接线为 ""/None，形状只增不改；G-46：清单字段默认
+    # 只允许显式空形态，用 None 表示未接线）
+    qualification_status: str = ""  # qualified/disqualified/pending_review，未接线为 ""
+    qualification_missing_fields: Optional[List[str]] = None
+    qualification_conflict_notes: Optional[List[str]] = None
 
     @property
     def postable(self) -> bool:
@@ -168,7 +175,12 @@ class IncomeTaxEngine:
                        "posted": posted_trace},
             )
 
-        result = policy_income_tax(profile=profile, profit=cumulative_profit)
+        # P0-2 接线：小微资格按属期事实解析（12 月→annual，其余月份→季度预缴），
+        # 资格三态以 assessment 为唯一权威，Account.employee_count_l3/total_assets_l3
+        # 不再参与所得税判定（缺事实行即待核，不拿账本当前值顶数）。
+        assessment = resolve_qualification(self.db, account_id, period_start.date())
+        result = policy_income_tax(profile=profile, profit=cumulative_profit,
+                                   qualification=assessment)
 
         return IncomeTaxResult(
             profit_l2=cumulative_profit, tax_rate_l2=result.tax_rate,
@@ -177,6 +189,9 @@ class IncomeTaxEngine:
             small_micro_unconfirmed=result.small_micro_unconfirmed,
             small_micro_reduction_item=result.reduction_item or "",
             small_micro_missing_item=result.small_micro_missing or "",
+            qualification_status=result.qualification_status,
+            qualification_missing_fields=result.qualification_missing_fields,
+            qualification_conflict_notes=result.qualification_conflict_notes,
             trace={
                 "profit": profit_trace,
                 "rate": {"income_type": result.applied_income_type,

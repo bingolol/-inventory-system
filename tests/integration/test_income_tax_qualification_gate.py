@@ -1,13 +1,16 @@
-"""P0-1 所得税资格待核闸门 — 小微资格未确认时计提/冲回不得自动入账。
+"""P0-1 所得税资格待核闸门 + P0-2 资格接线 — 资格待核时计提/冲回不得自动入账。
 
 判据（GT-D10 + 拍板口径）：
-- 待核（从业人数/资产总额未采集）且测算差额非零 → 计提与冲回两个方向都阻断；
+- 待核（属期无资格事实行/事实待核）且测算差额非零 → 计提与冲回两个方向都阻断；
   以前年度补提（is_prior_year=True）同样阻断；附加税级联修正同闸（不确定不自动过账）。
 - 待核且差额为 0（已计提额恰等参考值）→ 月结放行并完成损益结转，
   结果仍回显 income_tax_unconfirmed=True。
-- 明确不符合（人数>300）→ 25% 正常口径计提放行，不算待核（GT-D10）。
+- 明确不符合（资格事实行核实为 disqualified）→ 25% 正常口径计提放行，不算待核（GT-D10）。
 - 失败事务无副作用：无 TAX_INCOME / VAT_TRANSFER_OUT / VAT_EXEMPTION 新凭证（回归#3）；
   月结的闸在 batch_depreciate 之前（先于一切凭证，P0-1 两道闸分别覆盖）。
+- P0-2 接线：资格真相是属期资格事实（resolve_qualification），月结按属期取口径
+  （12 月→annual，其余→季度预缴）；Account.employee_count_l3/total_assets_l3
+  不再参与判定，待核场景以清空资格事实种值。
 
 注意：integration conftest 的库重置是类级（每个类独立 DB），场景之间不得共享
 布置数据——每个用例自成一个类，避免利润叠加导致断言失真。
@@ -18,6 +21,7 @@ from decimal import Decimal
 import pytest
 
 import models
+import models_finance
 from account_codes import INCOME_TAX_PAYABLE
 from commands.base import dispatch
 from commands.month_end import MonthEndClose
@@ -25,7 +29,11 @@ from errors import BusinessError, ErrorCode
 from helpers import make_headers
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
-from tests.factories import ensure_default_account
+from tests.factories import (
+    clear_qualification_facts,
+    ensure_default_account,
+    seed_qualification_fact,
+)
 from tests.unit.test_engine_period_close import post_manual_move
 from utils.period import period_hash
 
@@ -43,12 +51,10 @@ BLOCKED_SOURCE_TYPES = (
 
 
 def _make_pending(db, account_id=1):
-    """人数/资产清空 → 小微资格待核（GT-D10：缺采集不代填 0）。"""
-    acc = ensure_default_account(db, account_id=account_id)
-    acc.employee_count_l3 = None
-    acc.total_assets_l3 = None
-    db.commit()
-    return acc
+    """清空属期资格事实 → 小微资格待核（P0-2：缺事实行即待核，不拿 Account 值顶数）。"""
+    ensure_default_account(db, account_id=account_id)
+    clear_qualification_facts(db, account_id)
+    return db.query(models.Account).filter(models.Account.id == account_id).one()
 
 
 def _make_general_pending(db):
@@ -56,11 +62,14 @@ def _make_general_pending(db):
     月结 VAT 走总账 222101/222102 台账，可验证闸门先于转出凭证。"""
     ensure_default_account(db, account_id=2, name="一般纳税人待核", code="test-ga",
                            taxpayer_type="general")
-    acc = db.query(models.Account).filter(models.Account.id == 2).one()
-    acc.employee_count_l3 = None
-    acc.total_assets_l3 = None
-    db.commit()
-    return acc
+    clear_qualification_facts(db, 2)
+    return db.query(models.Account).filter(models.Account.id == 2).one()
+
+
+def _seed_only(db, account_id, **kwargs):
+    """清掉默认资格事实后只种一行（口径用例需要「该账本只有这一行」）。"""
+    clear_qualification_facts(db, account_id)
+    return seed_qualification_fact(db, account_id, **kwargs)
 
 
 def _ledger(db, code="test"):
@@ -138,7 +147,7 @@ class TestEngineGateBlocksAccrual:
         assert exc.value.code == GATE_CODE
         assert exc.value.action.value == "user_input"
         assert exc.value.data["period"] == PERIOD
-        assert exc.value.data["missing_fields"] == ["从业人数", "资产总额"]
+        assert exc.value.data["missing_fields"] == ["从业人数", "资产总额", "行业限制判定"]
         assert exc.value.data["delta_l2"] == "9000.00"
         assert "账本设置" in exc.value.data["supplement_entry"]
         assert "STOP_RETRYING" in exc.value.ai_instruction
@@ -236,7 +245,7 @@ class TestMonthEndHttpGateError:
         assert error['code'] == GATE_CODE.value
         assert error['action'] == 'user_input'
         assert error['data']['period'] == PERIOD
-        assert error['data']['missing_fields'] == ["从业人数", "资产总额"]
+        assert error['data']['missing_fields'] == ["从业人数", "资产总额", "行业限制判定"]
         assert '账本设置' in error['data']['supplement_entry']
         assert 'STOP_RETRYING' in error['ai_instruction']
         db.expire_all()
@@ -273,10 +282,11 @@ class TestMonthEndPendingZeroDeltaPasses:
 
 
 class TestQualifiedSmallMicroAccrual:
-    """资格齐备且合规 → 5% 优惠计提正确（回归#1）。"""
+    """属期资格事实齐备且核实符合 → 5% 优惠计提正确（回归#1，P0-2 接线）。"""
 
     def test_qualified_small_micro_accrues_at_5_percent(self, db):
-        ensure_default_account(db, account_id=1)   # 默认 10 人 / 100 万资产
+        ensure_default_account(db, account_id=1)
+        _seed_only(db, 1, caliber="prepayment", year=2026, quarter=2)
         _seed_profit(db, "40000", "4000")          # 利润 36000 → 36000×25%×20% = 1800
 
         from engine_tax import TaxAccrualEngine
@@ -289,12 +299,13 @@ class TestQualifiedSmallMicroAccrual:
 
 
 class TestDisqualifiedAccrualAt25Percent:
-    """人数>300 → 明确不符合优惠，按 25% 正常计提放行（回归#2/GT-D10）。"""
+    """资格事实核实为不符合 → 25% 正常计提放行，不算待核（回归#2/GT-D10）。"""
 
-    def test_over_300_employees_accrues_at_25_percent_not_pending(self, db):
-        acc = ensure_default_account(db, account_id=1)
-        acc.employee_count_l3 = 301
-        db.commit()
+    def test_disqualified_fact_accrues_at_25_percent_not_pending(self, db):
+        ensure_default_account(db, account_id=1)
+        _seed_only(db, 1, caliber="prepayment", year=2026, quarter=2,
+                   employee_count=301, verify_status="disqualified",
+                   verify_note="人工核实：从业人数超限")
         _seed_profit(db, "40000", "4000")          # 利润 36000 → 25% = 9000
 
         from engine_tax import TaxAccrualEngine
@@ -304,6 +315,147 @@ class TestDisqualifiedAccrualAt25Percent:
         assert result['target_income_tax'] == 9000.0
         assert result['income_tax_unconfirmed'] is False
         assert _posted_222105_credit(db) == Decimal("9000.00")
+
+
+class TestDecemberCloseReadsAnnualFacts:
+    """P0-2 口径接线：2025-12 月结走 annual 口径（12 月→annual）。"""
+
+    def test_december_close_reads_annual_facts(self, db):
+        """只有 annual/2025 事实行（无 2025 Q4 预缴行）→ 12 月月结仍 5% 优惠。"""
+        ensure_default_account(db, account_id=1)
+        _seed_only(db, 1, caliber="annual", year=2025, quarter=None)
+        _seed_profit(db, "40000", "4000", day=datetime(2025, 6, 20))
+
+        from engine_tax import TaxAccrualEngine
+        result = TaxAccrualEngine(db).execute(1, "2025-12", is_prior_year=False)
+
+        assert result['status'] == 'ok'
+        assert result['target_income_tax'] == 1800.0
+        assert result['income_tax_unconfirmed'] is False
+
+
+class TestPrepaymentPeriodDoesNotBorrowAnnualFacts:
+    """P0-2 口径接线：预缴属期只认 prepayment 行，annual 行不顶数（口径不符不跨用）。"""
+
+    def test_prepayment_period_does_not_borrow_annual_facts(self, db):
+        """2026-06 属期走 prepayment/Q2：只有 annual/2026 行 → 待核。"""
+        ensure_default_account(db, account_id=1)
+        _seed_only(db, 1, caliber="annual", year=2026, quarter=None)
+        _seed_profit(db, "40000", "4000")
+
+        from engine_income_tax import IncomeTaxEngine
+        r = IncomeTaxEngine(db).calculate(1, PERIOD)
+
+        assert r.qualification_status == "pending_review"
+        assert r.small_micro_unconfirmed is True
+        assert r.postable is False
+        assert any("口径不符不跨用" in note for note in r.qualification_conflict_notes)
+
+
+class TestQ2PrepaymentFactsQualifyJuneClose:
+    """P0-2 口径接线：2026-06 属期走 prepayment/Q2，该口径事实行齐 → 5%。"""
+
+    def test_q2_prepayment_facts_qualify_june_close(self, db):
+        ensure_default_account(db, account_id=1)
+        _seed_only(db, 1, caliber="prepayment", year=2026, quarter=2)
+        _seed_profit(db, "40000", "4000")
+
+        from engine_income_tax import IncomeTaxEngine
+        r = IncomeTaxEngine(db).calculate(1, PERIOD)
+
+        assert r.qualification_status == "qualified"
+        assert r.small_micro_unconfirmed is False
+        assert r.tax_rate_l2 == Decimal("0.25")   # 回显法定税率，税额走 5% 公式
+        assert r.tax_payable_l2 == Decimal("1800.00")   # 36000 × 25% × 20%
+
+
+class _DeclarationPathBase:
+    """P0-2 申报路径接线基座：利润表取数 + 预缴表调用。
+
+    每个用例自成一个类（类级库共享，避免利润叠加断言失真）。
+    """
+
+    def _seed_q_income(self, db, year, quarter, revenue="100000", cost="10000"):
+        """直写某季度收入/成本凭证（A200000 取数走利润表）。"""
+        from crud.finance.tax_declarations import _quarter_range
+        start, end_exclusive = _quarter_range(year, quarter)
+        day = start + (end_exclusive - start) / 2
+        post_manual_move(db, _ledger(db).id, [
+            ("1122", Decimal(revenue), Decimal("0")),
+            ("6001", Decimal("0"), Decimal(revenue)),
+        ], day)
+        post_manual_move(db, _ledger(db).id, [
+            ("6401", Decimal(cost), Decimal("0")),
+            ("1405", Decimal("0"), Decimal(cost)),
+        ], day)
+
+    def _result(self, db, **kwargs):
+        from crud.finance.tax_declarations import generate_income_tax_prepayment
+        return generate_income_tax_prepayment(db, 1, **kwargs)
+
+
+class TestAnnualDeclarationReadsAnnualFacts(_DeclarationPathBase):
+    """年度属期（quarter=None）→ annual 口径：annual/2025 事实行 → 5% 优惠。"""
+
+    def test_annual_declaration_reads_annual_facts(self, db):
+        ensure_default_account(db, account_id=1)
+        _seed_only(db, 1, caliber="annual", year=2025, quarter=None)
+        self._seed_q_income(db, 2025, 2)           # 全年利润 90000
+
+        result = self._result(db, year=2025, quarter=None)
+
+        # 90000 × 25% × 20% = 4500；减免 = 法定 22500 − 4500 = 18000
+        assert result["income_type"] == "small_micro"
+        assert result["actual_tax_payable"] == Decimal("4500.00")
+        assert result["small_micro_discount"] == Decimal("18000.00")
+        assert result["small_micro_unconfirmed"] is False
+
+
+class TestQuarterDeclarationReadsPrepaymentFacts(_DeclarationPathBase):
+    """季度属期 → prepayment 口径：prepayment/2026 Q1 事实行 → 5% 优惠。"""
+
+    def test_quarter_declaration_reads_prepayment_facts(self, db):
+        ensure_default_account(db, account_id=1)
+        _seed_only(db, 1, caliber="prepayment", year=2026, quarter=1)
+        self._seed_q_income(db, 2026, 1)
+
+        result = self._result(db, year=2026, quarter=1)
+
+        assert result["income_type"] == "small_micro"
+        assert result["actual_tax_payable"] == Decimal("4500.00")
+        assert result["small_micro_unconfirmed"] is False
+
+
+class TestQ4DeclarationReadsPrepaymentQ4NotAnnual(_DeclarationPathBase):
+    """Q4 预缴期末是 12-31，仍必须读 prepayment/Q4 行而不是 annual 行。"""
+
+    def test_q4_declaration_reads_prepayment_q4_not_annual(self, db):
+        ensure_default_account(db, account_id=1)
+        # 只种 Q4 预缴行：若误读 annual 口径会因无行转待核（25% 参考值 22500）
+        _seed_only(db, 1, caliber="prepayment", year=2026, quarter=4)
+        self._seed_q_income(db, 2026, 4)
+
+        result = self._result(db, year=2026, quarter=4)
+
+        assert result["income_type"] == "small_micro"
+        assert result["actual_tax_payable"] == Decimal("4500.00")
+        assert result["small_micro_unconfirmed"] is False
+
+
+class TestQuarterDeclarationWithoutFactsIsPending(_DeclarationPathBase):
+    """季度属期无事实行 → 待核：25% 参考值 + unconfirmed 标记（不拿 annual 行顶数）。"""
+
+    def test_quarter_declaration_without_facts_is_pending(self, db):
+        ensure_default_account(db, account_id=1)
+        _seed_only(db, 1, caliber="annual", year=2026, quarter=None)
+        self._seed_q_income(db, 2026, 1)
+
+        result = self._result(db, year=2026, quarter=1)
+
+        # 利润 90000 ≤ 300 万 → 待核参考值 25% = 22500
+        assert result["small_micro_unconfirmed"] is True
+        assert result["actual_tax_payable"] == Decimal("22500.00")
+        assert "从业人数" in result["small_micro_missing"]
 
 
 class TestCascadeFixGate:
