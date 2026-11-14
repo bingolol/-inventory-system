@@ -1,6 +1,6 @@
 """月结防线收在命令层 dispatch 一个 seam 上的验收（#322 候选①）。
 
-判据本体只有一处：`services.accounting_periods.is_period_closed`。本文件证明三件事：
+判据本体只有一处：`services.accounting_periods.is_period_closed`。本文件证明四件事：
 
 1. **闸门真在命令层**：已月结期间的写命令在 dispatch 处被拒，HTTP 与 MCP 拿到同一个
    错误码，不再是一个入口放行、另一个入口拒绝。
@@ -8,6 +8,8 @@
    被拒；月结凭证已红冲时（旧 MCP 误判）费用命令放行。
 3. **闸门不越界**：未声明 `business_date_field` 的命令不受影响；声明了但日期为 None
    时不拦（缺值仍由各命令自己的必填校验报）。
+4. **MCP 自研判据全部收编**：`batch_depreciate` / `month_end_close` / 红冲前置提示三处
+   原本各写一份 `source_type=period_close` 计数，现在都调唯一入口。
 """
 from datetime import date, datetime
 from decimal import Decimal
@@ -64,6 +66,18 @@ def _close_via_period_table(db, month=CLOSED_MONTH, state="closed"):
     end = date(year + (mon == 12), 1 if mon == 12 else mon + 1, 1)
     db.add(AccountPeriod(ledger_id=ledger_id, name=month,
                          date_start=start, date_end=end, state=state))
+    db.commit()
+
+
+def _reversed_close_voucher(db, month):
+    """只留一张已红冲的 period_close 凭证：唯一判据应判未月结。"""
+    year, mon = (int(part) for part in month.split("-"))
+    end = date(year + (mon == 12), 1 if mon == 12 else mon + 1, 1)
+    db.add(AccountMove(
+        ledger_id=_ledger(db).id, move_type=EntityType.PERIOD_CLOSE.value,
+        date_l1=end, state="posted",
+        source_type=EntityType.PERIOD_CLOSE.value, is_reversal=True,
+    ))
     db.commit()
 
 
@@ -345,6 +359,61 @@ class TestIdempotentReplayBeatsGate:
         assert again['changes']['replayed'] is True, again
         db.expire_all()
         assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
+
+
+class TestMcpOwnJudgmentsConsolidated:
+    """MCP 内另两处自研月结判据（batch_depreciate / month_end_close）已收编到唯一入口。
+
+    两处原本都是「按 source_type=period_close 计数、要求 state='posted'」：
+    期间表 state='closed' 表达月结时漏判（放行重复折旧/重复月结），
+    月结凭证已红冲时误判（拒绝正常操作）。这里两个反例都要钉住。
+    """
+
+    def test_batch_depreciate_rejected_when_period_table_says_closed(self, db):
+        """漏判反例：期间表已关，重复折旧必须被拒。"""
+        tools = _bind_mcp_account()
+        _close_via_period_table(db, month="2026-05")
+
+        with pytest.raises(BusinessError) as caught:
+            tools.batch_depreciate({"period": "2026-05"})
+
+        assert caught.value.code is ErrorCode.PERIOD_CLOSED, caught.value.message
+        assert caught.value.data["period"] == "2026-05", caught.value.data
+
+    def test_month_end_close_rejected_when_period_table_says_closed(self, db):
+        """漏判反例：期间表已关，重复月结必须被拒（未带 force）。"""
+        tools = _bind_mcp_account()
+        _close_via_period_table(db, month="2026-05")
+
+        with pytest.raises(BusinessError) as caught:
+            tools.month_end_close({"period": "2026-05", "require_confirm": False})
+
+        assert caught.value.code is ErrorCode.PERIOD_CLOSED, caught.value.message
+        assert caught.value.data["period"] == "2026-05", caught.value.data
+
+    def test_batch_depreciate_allowed_when_close_voucher_is_reversed(self, db):
+        """误判反例：月结凭证已红冲，折旧不得再被判成「已月结」。"""
+        tools = _bind_mcp_account()
+        # 同类前序用例可能已写期间表，先撤掉，只留红冲凭证这一种表达
+        _unclose(db, "2026-05")
+        _reversed_close_voucher(db, month="2026-05")
+        assert is_period_closed(db, 1, date(2026, 5, 1)) is False
+
+        result = tools.batch_depreciate({"period": "2026-05", "dry_run": True})
+
+        assert result["dry_run"] is True, result
+        assert result["already_closed"] is False, result
+
+    def test_month_end_close_allowed_when_close_voucher_is_reversed(self, db):
+        """误判反例：月结凭证已红冲，月结不得再被判成「重复月结」。"""
+        tools = _bind_mcp_account()
+        _unclose(db, "2026-05")
+        assert is_period_closed(db, 1, date(2026, 5, 1)) is False
+
+        result = tools.month_end_close({"period": "2026-05", "dry_run": True})
+
+        assert result["dry_run"] is True, result
+        assert result["already_closed"] is False, result
 
 
 class TestDryRunStillChecked:

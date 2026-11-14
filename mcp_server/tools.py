@@ -1458,32 +1458,14 @@ def batch_depreciate(arguments: dict) -> dict:
     _validate_period_by_taxpayer(period, tool_name="month_end_close")
     dry_run = bool(arguments.get("dry_run", False))
 
-    # 检查目标月份是否已月结 (复用 month_end_close 的逻辑)
-    def _check_closed(db, aid):
-        import models
-        from models_finance import AccountMove, Ledger
-        from sqlalchemy import extract
-
-        acct = db.query(models.Account).filter(models.Account.id == aid).first()
-        if not acct:
-            return False
-        ledger = db.query(Ledger).filter(Ledger.code == acct.code).first()
-        if not ledger:
-            return False
-
-        year_part, month_part = period.split("-")
-        cnt = db.query(AccountMove).filter(
-            AccountMove.ledger_id == ledger.id,
-            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
-            AccountMove.state == "posted",
-            extract("year", AccountMove.date_l1) == int(year_part),
-            extract("month", AccountMove.date_l1) == int(month_part),
-        ).count()
-        return cnt > 0
-
+    # 检查目标月份是否已月结：判据只取 services.accounting_periods.is_period_closed
     already_closed = False
     try:
-        already_closed = tool_dispatcher.run_readonly(_check_closed)
+        from services.accounting_periods import is_period_closed as _is_period_closed
+        # period 是 YYYY-MM，取该月 1 号作为查询日期；判据内部按整月匹配
+        probe_date = _parse_date(f"{period}-01")
+        already_closed = tool_dispatcher.run_readonly(
+            lambda db, aid: _is_period_closed(db, aid, probe_date))
     except Exception:
         pass
 
@@ -1924,32 +1906,14 @@ def month_end_close(arguments: dict) -> dict:
     require_confirm = arguments.get("require_confirm", True)
     force = bool(arguments.get("force", False))
 
-    # 检查目标月份是否已月结
-    def _check_closed(db, aid):
-        import models
-        from models_finance import AccountMove, Ledger
-        from sqlalchemy import extract
-
-        acct = db.query(models.Account).filter(models.Account.id == aid).first()
-        if not acct:
-            return False
-        ledger = db.query(Ledger).filter(Ledger.code == acct.code).first()
-        if not ledger:
-            return False
-
-        year_part, month_part = period.split("-")
-        cnt = db.query(AccountMove).filter(
-            AccountMove.ledger_id == ledger.id,
-            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
-            AccountMove.state == "posted",
-            extract("year", AccountMove.date_l1) == int(year_part),
-            extract("month", AccountMove.date_l1) == int(month_part),
-        ).count()
-        return cnt > 0
-
+    # 检查目标月份是否已月结：判据只取 services.accounting_periods.is_period_closed
     already_closed = False
     try:
-        already_closed = tool_dispatcher.run_readonly(_check_closed)
+        from services.accounting_periods import is_period_closed as _is_period_closed
+        # period 是 YYYY-MM，取该月 1 号作为查询日期；判据内部按整月匹配
+        probe_date = _parse_date(f"{period}-01")
+        already_closed = tool_dispatcher.run_readonly(
+            lambda db, aid: _is_period_closed(db, aid, probe_date))
     except Exception:
         pass
 
@@ -2574,26 +2538,15 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             if already_reversed:
                 warnings.append(f"{entity_type} id={entity_id} 已红冲过, 重复红冲无效。")
 
-        # 原单月份已月结检查 (warning, 不阻塞)
+        # 原单月份已月结检查 (warning, 不阻塞)；判据只取唯一入口
         if original_date and not already_reversed:
             try:
-                acct = db.query(models.Account).filter(models.Account.id == aid).first()
-                if acct:
-                    from models_finance import Ledger
-                    ledger = db.query(Ledger).filter(Ledger.code == acct.code).first()
-                    if ledger:
-                        cnt = db.query(AccountMove).filter(
-                            AccountMove.ledger_id == ledger.id,
-                            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
-                            AccountMove.state == "posted",
-                            extract("year", AccountMove.date_l1) == original_date.year,
-                            extract("month", AccountMove.date_l1) == original_date.month,
-                        ).count()
-                        if cnt > 0:
-                            warnings.append(
-                                f"原单日期 {original_date.strftime('%Y-%m')} 所在月份已月结, "
-                                f"红冲会让该月报表失真。如确需纠正, 建议走调整凭证。"
-                            )
+                from services.accounting_periods import is_period_closed as _is_period_closed
+                if _is_period_closed(db, aid, original_date):
+                    warnings.append(
+                        f"原单日期 {original_date.strftime('%Y-%m')} 所在月份已月结, "
+                        f"红冲会让该月报表失真。如确需纠正, 建议走调整凭证。"
+                    )
             except Exception:
                 pass
 
