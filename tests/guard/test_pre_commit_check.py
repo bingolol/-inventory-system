@@ -358,3 +358,91 @@ def test_run_lint_imports_forces_utf8_and_pythonpath_on_child(monkeypatch):
     assert path_parts[0] == str(checks.ROOT)
     assert path_parts[1] == str(checks.BACKEND)
     assert captured["cwd"] == str(checks.ROOT)
+
+
+def test_parse_lint_violations_reads_multiline_number_lists():
+    """多行号列表（l.14, l.15, ...）的违规必须整条解析——解析盲区曾让
+    qiaoyou_sim 三对真实违规从未进棘轮对比（修复前正则只认单行号）。"""
+    checks = _load()
+    output = (
+        "分层方向：低层不得 import 高层\n"
+        "-------------------\n"
+        "\n"
+        "backend.scripts is not allowed to import commands:\n"
+        "\n"
+        "- backend.scripts.qiaoyou_sim.helpers -> commands (l.14, l.15, l.16, l.17)\n"
+        "\n"
+        "- backend.scripts.qiaoyou_sim.reset_and_run_all -> commands (l.214, l.215)\n"
+        "\n"
+        "Contracts: 2 kept, 1 broken.\n"
+    )
+
+    violations = checks._parse_lint_violations(output)
+
+    assert [(src, dst) for src, dst, _ in violations] == [
+        ("backend.scripts.qiaoyou_sim.helpers", "commands"),
+        ("backend.scripts.qiaoyou_sim.reset_and_run_all", "commands"),
+    ]
+    assert violations[0][2] == "14, 15, 16, 17"
+    assert violations[1][2] == "214, 215"
+
+
+def test_parse_lint_violations_joins_console_wrapped_entries():
+    """控制台宽度折行的条目（长源名 + 多行号列表断在逗号后）必须拼接成一条解析，
+    不许整条静默丢失；小节标题与汇总行不许混入条目。"""
+    checks = _load()
+    output = (
+        "backend.scripts is not allowed to import commands:\n"
+        "\n"
+        "- backend.scripts.qiaoyou_sim.run_declarations_and_validate -> commands (l.14, \n"
+        "l.15)\n"
+        "\n"
+        "Broken contracts\n"
+        "----------------\n"
+        "\n"
+        "分层方向：低层不得 import 高层\n"
+        "-------------------\n"
+        "\n"
+        "backend.models is not allowed to import policy:\n"
+        "\n"
+        "- backend.models -> policy (l.9)\n"
+    )
+
+    violations = checks._parse_lint_violations(output)
+
+    assert [(src, dst) for src, dst, _ in violations] == [
+        ("backend.scripts.qiaoyou_sim.run_declarations_and_validate", "commands"),
+        ("backend.models", "policy"),
+    ]
+    assert violations[0][2] == "14, 15"
+
+
+def test_parse_lint_violations_drops_unclosed_buffer_and_section_headers():
+    """没等到 ")" 收口的畸形块不许产出违规；标题行（":" 结尾）不许并入条目。"""
+    checks = _load()
+    output = (
+        "backend.scripts is not allowed to import commands:\n"
+        "- backend.scripts.x -> commands (l.3\n"  # 折行残尾后再无收口，跟着新条目
+        "\n"
+        "- backend.scripts.y -> commands (l.4)\n"
+    )
+
+    violations = checks._parse_lint_violations(output)
+
+    assert [(src, dst) for src, dst, _ in violations] == [
+        ("backend.scripts.y", "commands"),
+    ]
+
+
+def test_real_lint_output_catches_qiaoyou_pairs_with_fixed_parser():
+    """真实仓库输出端到端钉子：修复后的解析必须把 qiaoyou_sim 三对违规全部
+    解析出来（它们是真实存在的分层违规，基线已按棘轮纪律登记）。"""
+    checks = _load()
+    result = checks._run_lint_imports()
+    output = checks._text(result.stdout)
+
+    pairs = {(src, dst) for src, dst, _ in checks._parse_lint_violations(output)}
+
+    assert ("backend.scripts.qiaoyou_sim.helpers", "commands") in pairs
+    assert ("backend.scripts.qiaoyou_sim.reset_and_run_all", "commands") in pairs
+    assert ("backend.scripts.qiaoyou_sim.run_declarations_and_validate", "commands") in pairs
