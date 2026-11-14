@@ -574,6 +574,76 @@ class TaxPaymentRegistration(Base):
 
 
 # ═══════════════════════════════════════════════════════════
+# 小微资格期间事实（L1 外部输入）
+# ═══════════════════════════════════════════════════════════
+
+
+class EntityQualificationFact(Base):
+    """小型微利资格期间事实 — 按所属期保存小微资格资料（L1 外部输入）
+
+    与 Account.employee_count_l3/total_assets_l3（账本当前参考值）分工：本表按
+    「口径 + 年度（+季度）」逐期保存申报表里的资格事实，当前配置覆盖不了历史。
+    取数唯一入口在 policy/qualification.py 的 resolve_qualification（口径选择、
+    冲突降级都在那边），接口、前端与 AI 助手共用，不各自判优惠。
+
+    录入口径（对齐 a0f9595f 官方申报事实）：原表字段原样保存，缺项保持 NULL
+    标待核，不用 0 或推算值顶替（G-40：0 是金额值不是空值）。资产金额录入必须
+    值 + 单位（元/万元）成对显式传入，落库统一换算成元，asset_input_text 保留
+    原表表述（如「0.18万元」）。原表「已申报小微」勾选是申报事实，原样保留；
+    能否用于账内计提由 verify_status 决定。同口径同所属期冲突行都保留（各自
+    带来源），由 resolver 降级待核，不由程序任选一条。
+    """
+    __tablename__ = "entity_qualification_facts"
+
+    id                   = Column(Integer, primary_key=True)
+    account_id           = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True,
+                                  comment="所属账本")
+    caliber              = Column(String(20), nullable=False,
+                                  comment="期间口径: prepayment(季度预缴) / annual(年度汇算清缴)")
+    year                 = Column(Integer, nullable=False, comment="所属年度")
+    quarter              = Column(Integer, nullable=True,
+                                  comment="季度 1-4；annual 行为 NULL（年度口径不分季）")
+    employee_count       = Column(Integer, nullable=True,
+                                  comment="[L1-外部] 从业人数（人，含劳务派遣）；未采集为 NULL，不代填 0",
+                                  info={"source": "external"})
+    total_assets_yuan    = Column(Numeric(18, 2), nullable=True,
+                                  comment="[L1-外部] 资产总额（元，统一落库单位）；未采集为 NULL",
+                                  info={"source": "external"})
+    asset_input_text     = Column(String(50), nullable=True,
+                                  comment="[L1-外部] 原表资产原样表述（如「0.18万元」），换算凭据")
+    asset_input_unit     = Column(String(10), nullable=True,
+                                  comment="[L1-外部] 录入时显式申报的资产单位: 元/万元（万元→元换算凭据）")
+    industry_restricted  = Column(Boolean, nullable=True,
+                                  comment="[L1-外部] 行业是否属限制或禁止行业：True=限制禁止 / False=非限制禁止 / NULL=未核实")
+    industry_source      = Column(String(200), nullable=True,
+                                  comment="[L1-外部] 行业判定依据出处（如「A000000 第3页」）")
+    small_micro_declared = Column(Boolean, nullable=True,
+                                  comment="[L1-外部] 原表「已申报小微」勾选：申报事实原样保留，可独立于核实状态")
+    source_file          = Column(String(200), nullable=True,
+                                  comment="[L1-外部] 来源文件（如「2025年度企业所得税申报表」）")
+    source_location      = Column(String(200), nullable=True,
+                                  comment="[L1-外部] 来源位置（如「A000000 第3页」）")
+    verify_status        = Column(String(20), nullable=False,
+                                  comment="核实状态三态: qualified(已核实符合) / disqualified(已核实不符合) / "
+                                          "pending_review(资料待核)；缺值/冲突都是 pending_review，不当不符合")
+    verify_note          = Column(Text, nullable=True,
+                                  comment="核实说明（如「Q4 表与年度表冲突」「人工核实行业受限」）")
+    created_at           = Column(DateTime, default=datetime.now)
+    updated_at           = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        # 同口径同所属期唯一（重复录入明确报错，不静默覆盖）。SQLite 对 NULL 不去重：
+        # 普通 UniqueConstraint 拦不住 annual 行（quarter=NULL）的重复，按 ccf61297
+        # 「一流水一凭证」的表达式部分索引做法拆两条：季度行与年度行各一条 DB 层兜底，
+        # 服务层另有先查后插的友好报错。
+        Index("uq_qualification_fact_quarter", "account_id", "caliber", "year", "quarter",
+              unique=True, sqlite_where=text("quarter IS NOT NULL")),
+        Index("uq_qualification_fact_annual", "account_id", "caliber", "year",
+              unique=True, sqlite_where=text("quarter IS NULL")),
+    )
+
+
+# ═══════════════════════════════════════════════════════════
 # before_update 事件：会计凭证真相源禁止 UPDATE
 # ═══════════════════════════════════════════════════════════
 

@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from account_codes import (ACCOUNTS_PAYABLE, CHART_OF_ACCOUNTS, FINANCING_ACCOUNT_CODES, INVESTING_ACCOUNT_CODES, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FIXED_ASSETS, GAIN_ACCOUNT_CODES, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_ACCOUNT_CODES, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PRODUCTION_COST, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, TAX_LATE_FEE_EXPENSE, VAT_SMALL_SCALE, VAT_UNPAID)
 from operation_result import EntityType
 # 枚举单一真相源：所有分类枚举在此定义，前后端共享
@@ -88,6 +90,36 @@ class VatFilingCycle:
     """增值税申报周期（个体工商户建账必须显式选择，缺值不猜）。"""
     MONTHLY = "monthly"
     QUARTERLY = "quarterly"
+
+
+class QualificationCaliber:
+    """小微资格事实的期间口径（entity_qualification_facts.caliber）。
+
+    prepayment = 季度预缴口径（A200000），annual = 年度汇算清缴口径（A100000）。
+    同一事实行只属一个口径，resolver 按所属期选口径，不跨口径取数。
+    """
+    PREPAYMENT = "prepayment"
+    ANNUAL = "annual"
+
+
+class QualificationStatus:
+    """小微资格核实三态（entity_qualification_facts.verify_status 与
+    policy.qualification.resolve_qualification 的 status 共用同一值集）。
+
+    pending_review 是显式状态「资料待核」（缺失/冲突/未核实/口径不符），
+    不是按缺值推断的失败；不把"未填"当"不符合"。
+    """
+    QUALIFIED = "qualified"                # 已核实符合
+    DISQUALIFIED = "disqualified"          # 已核实不符合
+    PENDING_REVIEW = "pending_review"      # 资料待核
+
+
+# 资产/金额录入单位（值+单位必须成对显式传入，缺一即拒；落库统一换算成元）。
+# 与 report_evidence 的 amount_unit 同一值集，这里命名一次供 schema 引用。
+ASSET_INPUT_UNIT_YUAN = "元"
+ASSET_INPUT_UNIT_WAN_YUAN = "万元"
+ASSET_INPUT_UNIT_VALUES = (ASSET_INPUT_UNIT_YUAN, ASSET_INPUT_UNIT_WAN_YUAN)
+WAN_YUAN_TO_YUAN = Decimal("10000")
 
 
 # 个体工商户专属建账配置字段的中文名：建账校验与账本设置变更日志共用一处。
@@ -472,6 +504,10 @@ INCOME_TAX_METHOD_VALUES = _enum_values(IncomeTaxMethod)
 INCOME_TAX_METHOD_PATTERN = _enum_pattern(INCOME_TAX_METHOD_VALUES)
 VAT_FILING_CYCLE_VALUES = _enum_values(VatFilingCycle)
 VAT_FILING_CYCLE_PATTERN = _enum_pattern(VAT_FILING_CYCLE_VALUES)
+QUALIFICATION_CALIBER_VALUES = _enum_values(QualificationCaliber)
+QUALIFICATION_CALIBER_PATTERN = _enum_pattern(QUALIFICATION_CALIBER_VALUES)
+QUALIFICATION_STATUS_VALUES = _enum_values(QualificationStatus)
+QUALIFICATION_STATUS_PATTERN = _enum_pattern(QUALIFICATION_STATUS_VALUES)
 ORDER_TYPE_VALUES = _enum_values(OrderType)
 PERSONAL_ADVANCE_STATUS_VALUES = _enum_values(PersonalAdvanceStatus)
 PROJECT_STATUS_VALUES = _enum_values(ProjectStatus)
@@ -803,6 +839,15 @@ ENUM_LABELS = {
         LaborEngagement.LONG_TERM: "长期雇佣",
         LaborEngagement.PENDING: "用工性质待核",
     },
+    "qualification_caliber": {
+        QualificationCaliber.PREPAYMENT: "季度预缴",
+        QualificationCaliber.ANNUAL: "年度汇算清缴",
+    },
+    "qualification_status": {
+        QualificationStatus.QUALIFIED: "已核实符合",
+        QualificationStatus.DISQUALIFIED: "已核实不符合",
+        QualificationStatus.PENDING_REVIEW: "待核",
+    },
     "intake_business_kind": INTAKE_BUSINESS_KIND_LABELS,
     "intake_settlement": INTAKE_SETTLEMENT_LABELS,
     "source_ref_types": SOURCE_REF_TYPE_LABELS,
@@ -862,6 +907,9 @@ ALL_ENUMS = {
     "project_cost_channel": PROJECT_COST_CHANNEL_VALUES,
     "project_cost_transfer_status": PROJECT_COST_TRANSFER_STATUS_VALUES,
     "labor_engagement": LABOR_ENGAGEMENT_VALUES,
+    "qualification_caliber": QUALIFICATION_CALIBER_VALUES,
+    "qualification_status": QUALIFICATION_STATUS_VALUES,
+    "asset_input_units": ASSET_INPUT_UNIT_VALUES,
     "project_cost_credit_accounts": tuple(PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS.values()),
     # 来源引用类型合法值（#210）：单据族由 EntityType 派生 + 报表族由 ReportSourceKind 派生，
     # 接口校验 pattern 与界面标签都取自这里，不在别处抄第二份清单（#212）。

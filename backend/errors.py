@@ -175,6 +175,14 @@ class ErrorCode(str, Enum):
     ACCOUNT_MISMATCH = 'ACCOUNT_MISMATCH'
     INSTANCE_MISMATCH = 'INSTANCE_MISMATCH'
 
+    # 小微资格期间事实（所属期资格资料，entity_qualification_facts）
+    QUALIFICATION_FACT_NOT_FOUND = 'QUALIFICATION_FACT_NOT_FOUND'
+    # 同口径同所属期已有事实行：重复录入明确报错，不静默覆盖
+    QUALIFICATION_FACT_DUPLICATE = 'QUALIFICATION_FACT_DUPLICATE'
+    QUALIFICATION_FACT_INPUT_INVALID = 'QUALIFICATION_FACT_INPUT_INVALID'
+    # 资产金额值与单位必须成对显式传入（元/万元），缺一即拒
+    QUALIFICATION_ASSET_INPUT_INVALID = 'QUALIFICATION_ASSET_INPUT_INVALID'
+
     # 合作伙伴 (6xxx)
     SUPPLIER_HAS_ORDERS = "SUPPLIER_HAS_ORDERS"
     SUPPLIER_NOT_FOUND = "SUPPLIER_NOT_FOUND"
@@ -681,6 +689,28 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.USER_CONFIRM,
         "账本存在 {count} 条{label}，无法删除",
         "STOP_RETRYING. 账本有关联业务数据，无法删除。请先清理关联数据或向用户确认是否停用账本。"
+    ),
+
+    # 小微资格期间事实
+    ErrorCode.QUALIFICATION_FACT_NOT_FOUND: (
+        404, ActionType.USER_INPUT,
+        "资格事实行不存在: ID={fact_id}",
+        "STOP_RETRYING. 资格事实行可能已被删除，请刷新列表后再操作。"
+    ),
+    ErrorCode.QUALIFICATION_FACT_DUPLICATE: (
+        409, ActionType.USER_INPUT,
+        "同一口径同一所属期的资格事实行已存在：{details}",
+        "STOP_RETRYING. 同口径同所属期只允许一行；请修改既有行或先删除再录入，不静默覆盖。"
+    ),
+    ErrorCode.QUALIFICATION_FACT_INPUT_INVALID: (
+        422, ActionType.USER_INPUT,
+        "资格事实录入不完整或口径不一致：{details}",
+        "STOP_RETRYING. 按字段提示补齐：年度必填，季度预缴口径必须带季度(1-4)，年度汇算口径不带季度。"
+    ),
+    ErrorCode.QUALIFICATION_ASSET_INPUT_INVALID: (
+        422, ActionType.USER_INPUT,
+        "资产总额必须值与单位成对显式传入（元/万元）：{details}",
+        "STOP_RETRYING. 不猜测金额单位；请核对原表表述后把数值和单位一并传入，系统按单位换算成元落库。"
     ),
 
     # 合作伙伴

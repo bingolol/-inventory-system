@@ -74,6 +74,11 @@ from .bank import (
     BankTransactionCreate, BankTransactionOut, BankTransactionListSummary, BankTransactionListResponse,
 )
 
+from .qualification import (
+    QualificationFactCreate, QualificationFactUpdate, QualificationFactOut,
+    QualificationAssessmentOut, QualificationSourceOut,
+)
+
 __all__ = [
     # account
     "AccountOut", "AccountUpdate", "AccountCreate",
@@ -130,4 +135,7 @@ __all__ = [
     "CashFlowStatement",
     "InventoryAdjustmentCreate", "InventoryAdjustmentOut",
     "BankTransactionCreate", "BankTransactionOut", "BankTransactionListSummary", "BankTransactionListResponse",
+    # qualification（小微资格期间事实）
+    "QualificationFactCreate", "QualificationFactUpdate", "QualificationFactOut",
+    "QualificationAssessmentOut", "QualificationSourceOut",
 ]

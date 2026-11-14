@@ -28,7 +28,7 @@ from errors import (
     BusinessError, ErrorCode, ERROR_REGISTRY, ERROR_STATUS_MAP, legal_values_text,
 )
 from accounting_engine import AccountingError
-from routers import products, suppliers, customers, purchases, sales, inventory, reports, export, logs, personal, invoices, tax, income_tax, expenses, opening_balances, financial_reports, cash_flows, backup, reconciliations, confirm, fixed_assets, bank_accounts, bank_transactions, payments, receipts, check, accounting_check, ai_capabilities, auth, bootstrap, finance, month_end, tax_check, bank_reconcile, personal_advances, accounting_guide, tax_declaration, tax_payment_views, intakes, knowledge_rules, receivable_reconciliation, projects, account_members
+from routers import products, suppliers, customers, purchases, sales, inventory, reports, export, logs, personal, invoices, tax, income_tax, expenses, opening_balances, financial_reports, cash_flows, backup, reconciliations, confirm, fixed_assets, bank_accounts, bank_transactions, payments, receipts, check, accounting_check, ai_capabilities, auth, bootstrap, finance, month_end, tax_check, bank_reconcile, personal_advances, accounting_guide, tax_declaration, tax_payment_views, intakes, knowledge_rules, receivable_reconciliation, projects, account_members, qualification
 
 # Windows 重定向 stdout/stderr 时 sys.stdout.encoding 为 GBK，
 # 导致 StreamHandler 输出中文乱码。强制 UTF-8 输出流。
@@ -410,6 +410,7 @@ async def generic_error_handler(request: Request, exc: Exception):
 
 app.include_router(auth.router)
 app.include_router(account_members.router)
+app.include_router(qualification.router, prefix="/api/accounts", tags=["小微资格期间事实"])
 app.include_router(invoices.router, prefix="/api/invoices", tags=["发票管理"])
 app.include_router(intakes.router, prefix="/api/intakes", tags=["资料收件"])
 app.include_router(tax.router, prefix="/api/tax-report", tags=["增值税报表"])
