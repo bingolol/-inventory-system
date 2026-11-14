@@ -2,3 +2,6 @@
 # 新增违规必须修复代码，不许往本文件加条目；违规修掉后应删除对应条目。
 # 每行一条：契约 | 源 -> 目标 | 行号 | reason | doc_ref | expires
 分层方向：低层不得 import 高层 | backend.models -> policy | 8 | 模型列引用 policy 默认值（DEFAULT_SURCHARGE_HALVED_L3 / DEFAULT_SALVAGE_RATE）是 §2.10「业务默认值」规定的写法，不是违规；违规来自分层方向本身（models 属低层、policy 属高层）。治理路径是把 policy 常量下沉到低层模块，不是删列默认值（删默认值属 #250 范围，本票不动）。到期前须完成下沉或明确接受该分层例外 | docs/架构/单一真相源原则.md §2.10 | 2027-03-31
+分层方向：低层不得 import 高层 | backend.scripts.qiaoyou_sim.helpers -> commands | l.14, l.15, l.16, l.17 | 模拟建账重放脚本直连命令层 dispatch 是回放链的有意设计（脚本重演业务命令序列）；此前因判据解析盲区（多行号条目漏解析）一直不可见，修复解析后按棘轮纪律登记为显性存量。治理路径是改走 services 层入口或 HTTP API（AP-15） | docs/规范/开发规范.md AP-15 | 2027-05-31
+分层方向：低层不得 import 高层 | backend.scripts.qiaoyou_sim.reset_and_run_all -> commands | l.214, l.215 | 同 helpers 条目：模拟重放脚本直连命令层，此前因解析盲区不可见，修复后登记为显性存量；到期前迁移 services/API | docs/规范/开发规范.md AP-15 | 2027-05-31
+分层方向：低层不得 import 高层 | backend.scripts.qiaoyou_sim.run_declarations_and_validate -> commands | l.14, l.15 | 同 helpers 条目：申报重放脚本直连命令层，此前因解析盲区不可见，修复后登记为显性存量；到期前迁移 services/API | docs/规范/开发规范.md AP-15 | 2027-05-31

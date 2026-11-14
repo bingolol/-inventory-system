@@ -390,21 +390,44 @@ def _run_lint_imports() -> subprocess.CompletedProcess:
     )
 
 
-_IMPORT_VIOLATION_RE = re.compile(r"^-\s+(.+?)\s+->\s+(.+?)\s+\(l\.([0-9, ]+)\)\s*$")
+_IMPORT_VIOLATION_RE = re.compile(r"^-\s+(.+?)\s+->\s+(.+?)\s+\(l\.([\d, l\.]+)\)\s*$")
 
 
 def _parse_lint_violations(output: str) -> list[tuple[str, str, str]]:
     """从 lint-imports 输出解析违规行 [(源, 目标, 行号)]。
 
+    条目以 "- " 开头、以 ")" 收口；控制台宽度会把长条目折行（多行号列表最常见），
+    逐行解析会静默漏掉整条违规——先按条目聚合再匹配。行号组是 "l.N, l.M, ..."
+    重复模式，落库前归一成 "N, M, ..."。
+
     不解析契约归属：两类契约的违规对（forbidden 只拦 routers->引擎，layers 不拦该方向）
     实测不重叠，(源, 目标) 二元组即可与基线条目一一对应。
     """
     violations: list[tuple[str, str, str]] = []
-    for line in output.splitlines():
-        stripped = line.strip()
-        match = _IMPORT_VIOLATION_RE.match(stripped)
-        if match:
-            violations.append((match.group(1), match.group(2), match.group(3)))
+    buffer = ""
+
+    def _flush() -> None:
+        nonlocal buffer
+        if buffer:
+            match = _IMPORT_VIOLATION_RE.match(buffer.strip())
+            if match:
+                violations.append((
+                    match.group(1), match.group(2),
+                    match.group(3).replace("l.", "").strip(),
+                ))
+        buffer = ""
+
+    for raw in output.splitlines():
+        line = raw.rstrip()
+        if line.startswith("- "):
+            _flush()
+            buffer = line
+        elif buffer and line.strip() and not line.strip().endswith(":"):
+            # 条目延续行（折行）；小节标题以 ":" 结尾，不并入
+            buffer += " " + line.strip()
+        if buffer.endswith(")"):
+            _flush()
+    _flush()
     return violations
 
 
