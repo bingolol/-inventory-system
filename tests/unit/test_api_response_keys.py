@@ -285,6 +285,9 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/bank/reconciliation/{}/confirm'),
     ('POST', '/api/bank/reconciliation/{}/generate-entry'),
     ('POST', '/api/bank/statement'),
+    # recognize：dispatch 透传 OperationResult 信封，URL 是模板串（与 reverse 同形状），
+    # 静态解析不到键；键形状由 tests/integration/test_bank_txn_recognize.py 钉住。
+    ('POST', '/api/bank-transactions/{}/recognize'),
     ('POST', '/api/bank-transactions/{}/reverse'),
     ('POST', '/api/business-facts'),
     ('POST', '/api/business-todos/decision'),

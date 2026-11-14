@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import BankTransaction
 from schemas.bank import (
-    BankTransactionCreate, BankTransactionOut,
+    BankTransactionCreate, BankTransactionRecognize, BankTransactionOut,
     BankTransactionListResponse, BankTransactionListSummary,
 )
 from account_dep import get_account_id, get_operator
@@ -17,7 +17,7 @@ from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 from uow import unit_of_work
 from commands.base import dispatch
-from commands.bank_commands import CreateBankTransaction
+from commands.bank_commands import CreateBankTransaction, RecognizeBankTransaction
 from commands.finance_commands import ReverseBankTransaction
 from operation_result import OperationResult, EntityType, OperationType
 
@@ -74,6 +74,27 @@ def create_bank_transaction(
         return dispatch(CreateBankTransaction(
             account_id=account_id,
             operator=operator,
+            data=data,
+        ), db)
+
+
+@router.post("/{bank_transaction_id}/recognize")
+def recognize_bank_transaction(
+    bank_transaction_id: int,
+    data: BankTransactionRecognize,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """确认已有银行流水的业务性质并生成利息/手续费凭证（关联已有流水，仅生成凭证：
+
+    不新建流水、不改银行余额；金额/日期/账户/方向取流水真相源，请求不可传入）
+    """
+    with unit_of_work(db):
+        return dispatch(RecognizeBankTransaction(
+            account_id=account_id,
+            operator=operator,
+            bank_transaction_id=bank_transaction_id,
             data=data,
         ), db)
 

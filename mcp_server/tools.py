@@ -27,7 +27,7 @@ from typing import Any
 from account_codes import ACCOUNT_NAME_BY_CODE, ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
 from lineage import reads
-from enums import (ASSET_CATEGORIES, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
+from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
                    INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES)
@@ -1295,7 +1295,7 @@ def create_bank_entry(arguments: dict) -> dict:
     amount = arguments.get("amount")
     transaction_date_str = arguments.get("transaction_date")
 
-    if entry_type not in ("bank_fee", "interest_income"):
+    if entry_type not in BANK_ENTRY_KIND_VALUES:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'entry_type 必须为 bank_fee (银行扣款) 或 interest_income (利息收入)'})
     if amount is None or amount <= 0:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'amount 必填且必须 > 0'})
@@ -3728,7 +3728,7 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "entry_type": {"type": "string", "enum": ["bank_fee", "interest_income"], "description": "bank_fee 银行扣款 / interest_income 利息收入"},
+                "entry_type": {"type": "string", "enum": list(BANK_ENTRY_KIND_VALUES), "description": "bank_fee 银行扣款 / interest_income 利息收入"},
                 "amount": {"type": "number"},
                 "transaction_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "description": {"type": "string"},

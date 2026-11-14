@@ -201,6 +201,16 @@ class FlowBusinessKind:
     BANK_FEE_INTEREST = "bank_fee_interest"                    # 银行利息收入/手续费
 
 
+class BankEntryKind:
+    """银行流水的确认性质（entry_type 唯一词汇，recognize 与 CreateBankEntry 共用）
+
+    interest_income = 利息收入（借 1002 / 贷 6603 财务费用）；bank_fee = 手续费
+    （借 6603 / 贷 1002）。与流水方向一一对应，不允许为抵差倒选性质。
+    """
+    INTEREST_INCOME = "interest_income"                        # 利息收入：只能确认流入（inflow）流水
+    BANK_FEE = "bank_fee"                                      # 手续费：只能确认流出（outflow）流水
+
+
 # 业务事实类型 → 现金流量分类（唯一映射，#216）
 _FLOW_CATEGORY_BY_BUSINESS_KIND = {
     FlowBusinessKind.PAYMENT_RECEIPT: FlowCategory.OPERATING,
@@ -429,6 +439,7 @@ ORDER_STATUS_VALUES = _enum_values(OrderStatus)
 PAYMENT_STATUS_VALUES = _enum_values(PaymentStatus)
 PAYMENT_METHOD_VALUES = _enum_values(PaymentMethod)
 PURCHASE_PURPOSE_VALUES = _enum_values(PurchasePurpose)
+BANK_ENTRY_KIND_VALUES = _enum_values(BankEntryKind)
 
 
 class IntakeBusinessPurpose:

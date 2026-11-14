@@ -123,6 +123,14 @@ class AccountMove(Base):
         # 不带该键）恒为 NULL，天然不受限——「一经补账不再补」的口径由应用层守卫维持。
         Index("uq_account_moves_supplement_purchase", "source_type", "purchase_order_ref",
               unique=True, sqlite_where=text("purchase_order_ref IS NOT NULL")),
+        # 「一流水一凭证」DB 层兜底（recognize）：利息/手续费凭证按银行流水唯一，
+        # source_type='bank_entry'（来源是一条银行流水）+ source_id=流水id，与
+        # CreateBankEntry 落的凭证同键同义。冲红凭证 is_reversal=1 不在索引内，
+        # 可与原凭证同键共存（红冲双冲）；对账引擎凭证用 'bank_fee_entry'+调节项id，
+        # 另一个键空间不受约束。
+        Index("uq_account_moves_bank_entry_active", "source_type", "source_id",
+              unique=True,
+              sqlite_where=text("source_type = 'bank_entry' AND is_reversal = 0")),
     )
 
 
