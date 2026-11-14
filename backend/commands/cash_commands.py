@@ -101,6 +101,28 @@ class CreateExpense(Command):
     # 业务日期在子对象上，不为此改 dataclass 结构；点号路径由派发闸门解析
     business_date_field = "expense.expense_date"
 
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """同账本内同 request_id 已建单时返回首次结果（幂等重放）。
+
+        派发器在月结闸门之前调用：重试一笔已成功的费用，即使该期间后来月结，
+        也应拿到首次结果而不是 PERIOD_CLOSED。handler 内保留同一段检查，
+        使直接实例化 Handler 的调用路径（不经过 dispatch）行为不变。
+        """
+        expense = self.expense
+        if expense is None:
+            return None
+        request_id = (expense.request_id or "").strip() or None
+        if not request_id:
+            return None
+        existing = db.query(Expense).filter(
+            Expense.account_id == self.account_id,
+            Expense.request_id == request_id,
+        ).first()
+        if existing is None:
+            return None
+        linked = get_linked_expense_advance(db, self.account_id, existing.id)
+        return _expense_result(db, self.account_id, existing, linked, replayed=True)
+
 
 @register(CreateExpense)
 class CreateExpenseHandler(CommandHandler):
@@ -140,15 +162,13 @@ class CreateExpenseHandler(CommandHandler):
             )
 
         # ── 幂等键：同账本内同 request_id 只建一单，重试返回首次结果 ──
+        # 判定与结果组装在命令自己的 replay_if_already_applied 上，派发器在
+        # 月结闸门之前已调过一次；这里再调一次，使直接实例化 Handler 的路径
+        # （不经过 dispatch）行为不变。
+        replayed = cmd.replay_if_already_applied(db)
+        if replayed is not None:
+            return replayed
         request_id = (expense.request_id or "").strip() or None
-        if request_id:
-            existing = db.query(Expense).filter(
-                Expense.account_id == account_id,
-                Expense.request_id == request_id,
-            ).first()
-            if existing is not None:
-                linked = get_linked_expense_advance(db, account_id, existing.id)
-                return _expense_result(db, account_id, existing, linked, replayed=True)
 
         # ── 同内容短时间重复（无幂等键或换了键）：409 让人确认，不静默建单 ──
         recent = db.query(Expense).filter(

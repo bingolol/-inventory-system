@@ -67,6 +67,15 @@ def _close_via_period_table(db, month=CLOSED_MONTH, state="closed"):
     db.commit()
 
 
+def _unclose(db, month):
+    """撤掉期间表的关闭标记，用于「先录成功、再月结、后重试」的场景布置。"""
+    db.query(AccountPeriod).filter(
+        AccountPeriod.ledger_id == _ledger(db).id,
+        AccountPeriod.name == month,
+    ).delete()
+    db.commit()
+
+
 def _bind_mcp_account():
     """把 MCP 的当前账本指到测试账本，工具才能跑 require_account_id。"""
     from helpers import get_account_id
@@ -245,6 +254,97 @@ class TestCashPaymentAndReceiptDeclared:
         error = _error(blocked)
         assert error["code"] == "PERIOD_CLOSED", error
         assert error["data"]["period"] == "2026-11", error
+
+
+class TestIdempotentReplayBeatsGate:
+    """幂等重放优先于月结闸门：重试一笔已成功的写入不该被期间状态拦成 409。"""
+
+    @pytest.fixture
+    def closed_april(self, db):
+        _close_via_period_table(db, month="2026-04")
+        return db
+
+    def test_retry_with_same_request_id_returns_first_result(self, client, closed_april):
+        """录一笔 → 月结 → 同 request_id 重试：返回首次结果，落库仍 1 笔。"""
+        db = closed_april
+        request_id = "probe-replay-001"
+
+        # 月结前先录成功
+        _unclose(db, "2026-04")
+        first = client.post('/api/expenses',
+                            json=_expense_payload("2026-04-10", request_id=request_id),
+                            headers=HEADERS)
+        assert first.status_code == 200, first.text
+        first_id = first.json()['entity_id']
+        _close_via_period_table(db, month="2026-04")
+        db.expire_all()
+        assert is_period_closed(db, 1, date(2026, 4, 10)) is True
+
+        # 期间月结后同 request_id 重试：幂等重放先短路，拿到首次结果而非 409
+        retried = client.post('/api/expenses',
+                              json=_expense_payload("2026-04-10", request_id=request_id),
+                              headers=HEADERS)
+        assert retried.status_code == 200, retried.text
+        body = retried.json()
+        assert body['entity_id'] == first_id, body
+        assert body['changes']['replayed'] is True, body
+        db.expire_all()
+        assert db.query(Expense).count() == 1, "幂等重放不得重复入账"
+
+    def test_new_request_id_in_closed_period_is_still_rejected(self, client, closed_april):
+        """闸门没失效：换一个 request_id 在已月结期间录同内容，仍被 PERIOD_CLOSED 拒。"""
+        db = closed_april
+        _unclose(db, "2026-04")
+        # 与上一条用例的内容刻意不同（金额/摘要），避开 60 秒同内容重复窗口
+        first = client.post('/api/expenses',
+                            json=_expense_payload("2026-04-10", request_id="probe-replay-002",
+                                                  amount="300.00",
+                                                  description="虚构月结期已录费用"),
+                            headers=HEADERS)
+        assert first.status_code == 200, first.text
+        _close_via_period_table(db, month="2026-04")
+        db.expire_all()
+
+        # 换 request_id 且换内容，确保被拒的原因只能是月结闸门
+        blocked = client.post('/api/expenses',
+                              json=_expense_payload("2026-04-10", request_id="probe-replay-003",
+                                                    amount="200.00",
+                                                    description="虚构月结期另一笔"),
+                              headers=HEADERS)
+        assert blocked.status_code == 409, blocked.text
+        assert _error(blocked)["code"] == "PERIOD_CLOSED", blocked.text
+        db.expire_all()
+        assert db.query(Expense).count() == 2, "被闸门拒的新写入不得落库"
+
+
+    def test_direct_handler_call_also_replays(self, db, closed_april):
+        """不经 dispatch 直接实例化 Handler 时，handler 内的幂等兜底同样生效。
+
+        派发器已在闸门之前短路，HTTP 路径走不到 handler 的这段兜底；
+        只有直接实例化 Handler 的调用路径（不经过 dispatch）才依赖它。
+        去掉这段兜底，本用例会重复建单而不是返回首次结果。
+        """
+        from commands.cash_commands import CreateExpense, CreateExpenseHandler
+        from schemas.expense import ExpenseCreate
+
+        request_id = "probe-replay-direct"
+        _unclose(db, "2026-04")
+        # 内容与同类其他用例不同，避开 60 秒同内容重复窗口
+        payload = ExpenseCreate(**_expense_payload(
+            "2026-04-10", request_id=request_id, amount="450.00",
+            description="虚构直接调用 Handler 的幂等重放"))
+        first = CreateExpenseHandler().handle(
+            CreateExpense(account_id=1, operator="test", expense=payload), db)
+        db.commit()
+        _close_via_period_table(db, month="2026-04")
+
+        again = CreateExpenseHandler().handle(
+            CreateExpense(account_id=1, operator="test", expense=payload), db)
+
+        assert again['entity_id'] == first['entity_id'], again
+        assert again['changes']['replayed'] is True, again
+        db.expire_all()
+        assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
 
 
 class TestDryRunStillChecked:

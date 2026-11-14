@@ -35,6 +35,16 @@ class Command(ABC):
     # 闸门改动 dataclass 结构。
     business_date_field: ClassVar[Optional[str]] = None
 
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """若该命令此前已成功执行过（幂等键命中），返回首次结果；否则返回 None。
+
+        由各命令按自己的真相源实现。派发器在月结闸门之前调用它，使
+        「重试一笔已成功的写入」不会因为期间后来月结而被拦成 PERIOD_CLOSED
+        ——幂等键承诺的是重试返回首次结果，不是重试报错。默认不实现（None），
+        即不声明幂等键的命令在闸门前后行为完全不变。
+        """
+        return None
+
 
 class CommandHandler(ABC):
     """处理器基类"""
@@ -101,7 +111,9 @@ def _assert_period_open(cmd: Command, db: Any) -> None:
     try:
         label = period_label(value)
     except (TypeError, ValueError):
-        # 解析不出日期：闸门不代替各命令的入参校验报错，交给它们按既有规则处理
+        # 日期解析失败不在闸门报错：闸门不代替各命令自己的入参校验，由它们报
+        # TRUTH_SOURCE_FIELD_MISSING / VALIDATION_ERROR。这里放行是为了不让
+        # 闸门成为一个新的、口径不同的入参校验点。
         return
     if not is_period_closed(db, cmd.account_id, value):
         return
@@ -127,6 +139,11 @@ def dispatch(cmd: Command, db: Any) -> Any:
     # 设置审计上下文（供 SQLAlchemy 事件监听器使用）
     from utils.audit import set_audit_context
     set_audit_context(db, account_id=cmd.account_id, operator=cmd.operator)
+    # 幂等重放优先于月结闸门：重试一笔已成功的写入不该因为期间后来月结而报错。
+    # 先短路再判闸门，闸门位置仍只在 dispatch 这一处，不后移到各 Handler。
+    replayed = cmd.replay_if_already_applied(db)
+    if replayed is not None:
+        return replayed
     # 月结防线收在派发这一个 seam 上：HTTP、MCP、脚本都从这里过
     _assert_period_open(cmd, db)
     return handler_cls().handle(cmd, db)
