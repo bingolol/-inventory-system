@@ -214,7 +214,12 @@ class TestMissingDeclaredDate:
         assert db.get(Expense, expense_id).description == "只改说明"
 
     def test_update_with_closed_period_date_is_blocked(self, client, db):
-        """同一命令带上已月结期间日期时被拒，证明 UpdateExpense 的声明真接上了。"""
+        """改业务日期先被「进凭证字段不可改」拦住（比月结更早、更根本）。
+
+        业务日期一进凭证就不可原地改，正确做法是冲红重做；这条断言钉住的是
+        「用户不会被引导去改日期绕过月结」，而不是哪道闸先响。月结闸门本身
+        由 CreateExpense 与收付款的用例覆盖。
+        """
         created = client.post('/api/expenses', json=_expense_payload("2026-09-10"),
                               headers=HEADERS)
         assert created.status_code == 200, created.text
@@ -224,14 +229,13 @@ class TestMissingDeclaredDate:
 
         blocked = client.put(f'/api/expenses/{expense_id}',
                              json={"expense_date": "2026-09-11"}, headers=HEADERS)
-        assert blocked.status_code == 409, blocked.text
+        assert blocked.status_code == 422, blocked.text
         error = _error(blocked)
-        assert error["code"] == "PERIOD_CLOSED", error
-        assert error["data"]["period"] == "2026-09", error
+        assert "expense_date" in (error["data"].get("fields") or []), error
+        assert error["data"].get("correct_action") == "reverse_then_recreate", error
         db.expire_all()
         assert db.get(Expense, expense_id).expense_date_l1.date() == date(2026, 9, 10), \
             "被拒的更新不得改到业务日期"
-
 
 class TestCashPaymentAndReceiptDeclared:
     """收付款命令也声明了业务日期：已月结期间的收付款在命令层被拒。"""
