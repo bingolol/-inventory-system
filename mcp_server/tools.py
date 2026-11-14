@@ -121,7 +121,7 @@ def _require_argument(arguments: dict, name: str, label: str):
 
 
 def _check_business_date(biz_date, tool_name: str) -> tuple[bool, list]:
-    """检查业务日期是否跨期或所在月份已月结。
+    """检查业务日期所在月份是否已月结，判据只取 services.accounting_periods。
 
     返回: (is_period_closed, warnings)
         is_period_closed: True 表示该月份已月结, 写操作应被拒绝
@@ -144,31 +144,13 @@ def _check_business_date(biz_date, tool_name: str) -> tuple[bool, list]:
             f"如该月已月结, 补录会让报表和申报数据不一致。建议走调整凭证。"
         )
 
-    # 查该月份是否已月结 (PeriodClose 是否已执行)
+    # 月结判据不在这里另写一份：唯一入口是 services.accounting_periods.is_period_closed
+    from services.accounting_periods import is_period_closed as _is_period_closed
+
     is_closed = False
-    def _check_closed(db, aid):
-        import models
-        from models_finance import AccountMove, Ledger
-        from sqlalchemy import extract
-
-        acct = db.query(models.Account).filter(models.Account.id == aid).first()
-        if not acct:
-            return False
-        ledger = db.query(Ledger).filter(Ledger.code == acct.code).first()
-        if not ledger:
-            return False
-
-        cnt = db.query(AccountMove).filter(
-            AccountMove.ledger_id == ledger.id,
-            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
-            AccountMove.state == "posted",
-            extract("year", AccountMove.date_l1) == biz_date.year,
-            extract("month", AccountMove.date_l1) == biz_date.month,
-        ).count()
-        return cnt > 0
-
     try:
-        is_closed = tool_dispatcher.run_readonly(_check_closed)
+        is_closed = tool_dispatcher.run_readonly(
+            lambda db, aid: _is_period_closed(db, aid, biz_date))
     except Exception:
         # 查询失败不阻塞, 只记 warning
         warnings.append("无法确认该月份是否已月结, 请用户手动核实。")
@@ -766,7 +748,7 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
 
     # 跨期 / 已月结校验（按业务日期，不按开票日期）
     is_closed, date_warnings = _check_business_date(sale_date, "create_sale_order_with_invoice")
-    if is_closed and not dry_run:
+    if is_closed:
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录, 需要走调整凭证。', 'period': sale_date.strftime('%Y-%m'), 'action': '直接补录'})
 
     if dry_run:
@@ -886,7 +868,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
 
     # 跨期 / 已月结校验（按业务日期，不按开票日期）
     is_closed, date_warnings = _check_business_date(purchase_date, "create_purchase_order_with_invoice")
-    if is_closed and not dry_run:
+    if is_closed:
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录, 需要走调整凭证。', 'period': purchase_date.strftime('%Y-%m'), 'action': '直接补录'})
 
     if dry_run:
@@ -999,7 +981,7 @@ def create_receipt(arguments: dict) -> dict:
 
     # 跨期 / 已月结校验
     is_closed, date_warnings = _check_business_date(payment_date_str, "create_receipt")
-    if is_closed and not dry_run:
+    if is_closed:
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': payment_date_str[:7], 'action': '直接补录'})
 
     if dry_run:
@@ -1108,7 +1090,7 @@ def create_payment(arguments: dict) -> dict:
 
     # 跨期 / 已月结校验
     is_closed, date_warnings = _check_business_date(payment_date_str, "create_payment")
-    if is_closed and not dry_run:
+    if is_closed:
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': payment_date_str[:7], 'action': '直接补录'})
 
     # 借方科目由过账引擎同一判定给出；缴税由申报快照派生应交税费明细，不用父科目 2221。
@@ -1227,7 +1209,7 @@ def create_expense(arguments: dict) -> dict:
 
     # 跨期 / 已月结校验
     is_closed, date_warnings = _check_business_date(expense_date_str, "create_expense")
-    if is_closed and not dry_run:
+    if is_closed:
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': expense_date_str[:7], 'action': '直接补录'})
 
     if dry_run:
@@ -1307,7 +1289,7 @@ def create_bank_entry(arguments: dict) -> dict:
 
     # 跨期 / 已月结校验
     is_closed, date_warnings = _check_business_date(transaction_date_str, "create_bank_entry")
-    if is_closed and not dry_run:
+    if is_closed:
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': transaction_date_str[:7], 'action': '直接补录'})
 
     hint = (
@@ -1476,32 +1458,14 @@ def batch_depreciate(arguments: dict) -> dict:
     _validate_period_by_taxpayer(period, tool_name="month_end_close")
     dry_run = bool(arguments.get("dry_run", False))
 
-    # 检查目标月份是否已月结 (复用 month_end_close 的逻辑)
-    def _check_closed(db, aid):
-        import models
-        from models_finance import AccountMove, Ledger
-        from sqlalchemy import extract
-
-        acct = db.query(models.Account).filter(models.Account.id == aid).first()
-        if not acct:
-            return False
-        ledger = db.query(Ledger).filter(Ledger.code == acct.code).first()
-        if not ledger:
-            return False
-
-        year_part, month_part = period.split("-")
-        cnt = db.query(AccountMove).filter(
-            AccountMove.ledger_id == ledger.id,
-            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
-            AccountMove.state == "posted",
-            extract("year", AccountMove.date_l1) == int(year_part),
-            extract("month", AccountMove.date_l1) == int(month_part),
-        ).count()
-        return cnt > 0
-
+    # 检查目标月份是否已月结：判据只取 services.accounting_periods.is_period_closed
     already_closed = False
     try:
-        already_closed = tool_dispatcher.run_readonly(_check_closed)
+        from services.accounting_periods import is_period_closed as _is_period_closed
+        # period 是 YYYY-MM，取该月 1 号作为查询日期；判据内部按整月匹配
+        probe_date = _parse_date(f"{period}-01")
+        already_closed = tool_dispatcher.run_readonly(
+            lambda db, aid: _is_period_closed(db, aid, probe_date))
     except Exception:
         pass
 
@@ -1942,32 +1906,14 @@ def month_end_close(arguments: dict) -> dict:
     require_confirm = arguments.get("require_confirm", True)
     force = bool(arguments.get("force", False))
 
-    # 检查目标月份是否已月结
-    def _check_closed(db, aid):
-        import models
-        from models_finance import AccountMove, Ledger
-        from sqlalchemy import extract
-
-        acct = db.query(models.Account).filter(models.Account.id == aid).first()
-        if not acct:
-            return False
-        ledger = db.query(Ledger).filter(Ledger.code == acct.code).first()
-        if not ledger:
-            return False
-
-        year_part, month_part = period.split("-")
-        cnt = db.query(AccountMove).filter(
-            AccountMove.ledger_id == ledger.id,
-            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
-            AccountMove.state == "posted",
-            extract("year", AccountMove.date_l1) == int(year_part),
-            extract("month", AccountMove.date_l1) == int(month_part),
-        ).count()
-        return cnt > 0
-
+    # 检查目标月份是否已月结：判据只取 services.accounting_periods.is_period_closed
     already_closed = False
     try:
-        already_closed = tool_dispatcher.run_readonly(_check_closed)
+        from services.accounting_periods import is_period_closed as _is_period_closed
+        # period 是 YYYY-MM，取该月 1 号作为查询日期；判据内部按整月匹配
+        probe_date = _parse_date(f"{period}-01")
+        already_closed = tool_dispatcher.run_readonly(
+            lambda db, aid: _is_period_closed(db, aid, probe_date))
     except Exception:
         pass
 
@@ -2592,26 +2538,15 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             if already_reversed:
                 warnings.append(f"{entity_type} id={entity_id} 已红冲过, 重复红冲无效。")
 
-        # 原单月份已月结检查 (warning, 不阻塞)
+        # 原单月份已月结检查 (warning, 不阻塞)；判据只取唯一入口
         if original_date and not already_reversed:
             try:
-                acct = db.query(models.Account).filter(models.Account.id == aid).first()
-                if acct:
-                    from models_finance import Ledger
-                    ledger = db.query(Ledger).filter(Ledger.code == acct.code).first()
-                    if ledger:
-                        cnt = db.query(AccountMove).filter(
-                            AccountMove.ledger_id == ledger.id,
-                            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
-                            AccountMove.state == "posted",
-                            extract("year", AccountMove.date_l1) == original_date.year,
-                            extract("month", AccountMove.date_l1) == original_date.month,
-                        ).count()
-                        if cnt > 0:
-                            warnings.append(
-                                f"原单日期 {original_date.strftime('%Y-%m')} 所在月份已月结, "
-                                f"红冲会让该月报表失真。如确需纠正, 建议走调整凭证。"
-                            )
+                from services.accounting_periods import is_period_closed as _is_period_closed
+                if _is_period_closed(db, aid, original_date):
+                    warnings.append(
+                        f"原单日期 {original_date.strftime('%Y-%m')} 所在月份已月结, "
+                        f"红冲会让该月报表失真。如确需纠正, 建议走调整凭证。"
+                    )
             except Exception:
                 pass
 
@@ -3201,7 +3136,7 @@ def create_personal_advance(arguments: dict) -> dict:
                                 data={'details': '6711 税收滞纳金必须填写说明（属期/缴款书号/事由）'})
 
     is_closed, date_warnings = _check_business_date(advance_date_str, "create_personal_advance")
-    if is_closed and not dry_run:
+    if is_closed:
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': advance_date_str[:7], 'action': '直接补录'})
 
     if dry_run:

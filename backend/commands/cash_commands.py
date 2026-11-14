@@ -94,9 +94,41 @@ def _expense_result(db, account_id, db_expense, linked_advance, replayed=False):
         },
         changes=changes, success=True).to_dict()
 
+def _already_applied_expense(db, account_id, expense):
+    """同账本内同 request_id 已建单时返回该费用行，否则 None。
+
+    幂等判定的唯一实现：派发器的重放钩子与 handler 都调这里，不各写一份查询。
+    """
+    if expense is None:
+        return None
+    request_id = (expense.request_id or "").strip() or None
+    if not request_id:
+        return None
+    return db.query(Expense).filter(
+        Expense.account_id == account_id,
+        Expense.request_id == request_id,
+    ).first()
+
+
 @dataclass
 class CreateExpense(Command):
     expense: Optional[ExpenseCreate] = None
+
+    # 业务日期在子对象上，不为此改 dataclass 结构；点号路径由派发闸门解析
+    business_date_field = "expense.expense_date"
+
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """同账本内同 request_id 已建单时返回首次结果（幂等重放）。
+
+        派发器在月结闸门之前调用：重试一笔已成功的费用，即使该期间后来月结，
+        也应拿到首次结果而不是 PERIOD_CLOSED。handler 内保留同一段判定，
+        使直接实例化 Handler 的调用路径（不经过 dispatch）行为不变。
+        """
+        existing = _already_applied_expense(db, self.account_id, self.expense)
+        if existing is None:
+            return None
+        linked = get_linked_expense_advance(db, self.account_id, existing.id)
+        return _expense_result(db, self.account_id, existing, linked, replayed=True)
 
 
 @register(CreateExpense)
@@ -137,15 +169,14 @@ class CreateExpenseHandler(CommandHandler):
             )
 
         # ── 幂等键：同账本内同 request_id 只建一单，重试返回首次结果 ──
+        # 派发器在月结闸门之前已调过 cmd.replay_if_already_applied；这里再判一次，
+        # 使直接实例化 Handler 的路径（不经过 dispatch）行为不变。返回写成
+        # _expense_result 直接调用，让响应字段护栏能顺着同模块 helper 解析出形状。
         request_id = (expense.request_id or "").strip() or None
-        if request_id:
-            existing = db.query(Expense).filter(
-                Expense.account_id == account_id,
-                Expense.request_id == request_id,
-            ).first()
-            if existing is not None:
-                linked = get_linked_expense_advance(db, account_id, existing.id)
-                return _expense_result(db, account_id, existing, linked, replayed=True)
+        existing = _already_applied_expense(db, account_id, expense)
+        if existing is not None:
+            linked = get_linked_expense_advance(db, account_id, existing.id)
+            return _expense_result(db, account_id, existing, linked, replayed=True)
 
         # ── 同内容短时间重复（无幂等键或换了键）：409 让人确认，不静默建单 ──
         recent = db.query(Expense).filter(
@@ -231,6 +262,10 @@ class CreateExpenseHandler(CommandHandler):
 class UpdateExpense(Command):
     expense_id: Optional[int] = None
     expense_update: Optional[ExpenseUpdate] = None
+
+    # 更新也可能改到已月结期间；expense_date 是 Optional[str]，闸门取值后
+    # 交给 is_period_closed 内的 _as_date 解析，为 None 时不拦
+    business_date_field = "expense_update.expense_date"
 
 
 @register(UpdateExpense)
@@ -401,6 +436,8 @@ class DeleteExpenseHandler(CommandHandler):
 @dataclass
 class CreatePayment(Command):
     data: Optional[PaymentCreate] = None
+
+    business_date_field = "data.payment_date"
 
 
 TAX_TYPE_LABELS = {
@@ -1189,6 +1226,8 @@ class ReversePaymentHandler(CommandHandler):
 @dataclass
 class CreateReceipt(Command):
     data: Optional[ReceiptCreate] = None
+
+    business_date_field = "data.receipt_date"
 
 
 @register(CreateReceipt)
