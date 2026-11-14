@@ -55,7 +55,9 @@ def test_small_scale_missing_facts_declaration_carries_unconfirmed_marker(client
     system = data["system_estimate"]
 
     assert data["declaration"]["income_type"] == "general"
-    assert Decimal(str(data["declaration"]["actual_tax_payable_l1"])) == Decimal("9000.00")
+    # 官方字段未录入：declaration 官方列保持 NULL 缺项待核，系统测算值只在 system_estimate
+    assert data["declaration"]["actual_tax_payable_l1"] is None
+    assert Decimal(str(system["actual_tax_payable"])) == Decimal("9000.00")
     assert system["small_micro_unconfirmed"] is True
     assert system["small_micro_missing"] == "从业人数、资产总额"
     assert "按 25% 预缴" in system["reduction_item"]

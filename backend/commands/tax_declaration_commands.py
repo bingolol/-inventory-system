@@ -222,6 +222,38 @@ class DeclareVATHandler(CommandHandler):
 
 _ANNUAL_PERIOD_PATTERN = re.compile(r"^\d{4}$")
 
+# 官方可选金额字段的展示名：缺项标注与核验说明用中文，英文字段名留在 data 供程序判断
+_OFFICIAL_FIELD_LABELS = {
+    "actual_tax_payable": "实际应纳所得税额",
+    "declared_prepaid_cumulative": "本年累计已预缴所得税额",
+    "reduction_amount": "减免所得税额",
+    "tax_supplement": "应补（退）所得税额",
+}
+
+
+def _fact_or_none(value) -> Optional[Decimal]:
+    """官方申报事实列的入库形态：传了按分量化保存，没传保持 None（缺项待核）。
+
+    0 是金额值不是空值；缺值不写「看起来中性」的默认值（G-40）。
+    """
+    if value is None:
+        return None
+    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def _q2_fact(value) -> Optional[Decimal]:
+    """官方事实列的输出形态：None 保持 None，不折 0。"""
+    if value is None:
+        return None
+    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def _fact_display(value) -> str:
+    """官方事实列的审计展示：缺项写「未录入」，不把缺失显示成 0。"""
+    if value is None:
+        return "未录入"
+    return str(_d(value).quantize(Q2, rounding=ROUND_HALF_UP))
+
 
 def _parse_quarter_period(period: str):
     """解析企业所得税申报属期：YYYY-Qn（季度预缴）或 YYYY（年度汇算清缴）。
@@ -271,8 +303,9 @@ class DeclareIncomeTax(Command):
 
 @register(DeclareIncomeTax)
 class DeclareIncomeTaxHandler(CommandHandler):
-    # A200000 行次快照在此固化：第 1~4 行/实际利润额来自系统测算，税率与减免
-    # 允许申报人订正，实际应纳是缴款与退税的核对基准。
+    # A200000/A100000 行次快照在此固化：第 1~4 行/实际利润额来自系统测算（对照槽位），
+    # 官方金额字段（实际应纳、累计已预缴、减免、应补退）传入即原样保存为外部申报
+    # 事实，未录入的官方列保持 NULL 标缺项待核，不由系统测算顶替。
     @writes(IncomeTaxDeclaration.operating_revenue_l1)
     @writes(IncomeTaxDeclaration.operating_cost_l1)
     @writes(IncomeTaxDeclaration.tax_and_surcharge_l1)
@@ -283,7 +316,9 @@ class DeclareIncomeTaxHandler(CommandHandler):
     @writes(IncomeTaxDeclaration.reduction_amount_l1)
     @writes(IncomeTaxDeclaration.actual_tax_payable_l1)
     @writes(IncomeTaxDeclaration.cumulative_actual_tax_payable_l1)
+    @writes(IncomeTaxDeclaration.declared_prepaid_cumulative_l1)
     @writes(IncomeTaxDeclaration.special_business_prepaid_l1)
+    @writes(IncomeTaxDeclaration.tax_supplement_l1)
     def handle(self, cmd: DeclareIncomeTax, db: Any) -> Any:
         import models
         from crud.finance.tax_declarations import generate_income_tax_prepayment
@@ -312,9 +347,9 @@ class DeclareIncomeTaxHandler(CommandHandler):
             log_op(
                 db, cmd.account_id, "delete", "income_tax_declaration", existing.id,
                 f"所得税申报覆盖删除: 期间={cmd.period}, "
-                f"旧第30行={_d(existing.declared_prepaid_cumulative_l1)}, "
-                f"旧第32行={_d(existing.tax_supplement_l1)}, "
-                f"旧实际应纳={_d(existing.actual_tax_payable_l1)}",
+                f"旧第30行={_fact_display(existing.declared_prepaid_cumulative_l1)}, "
+                f"旧第32行={_fact_display(existing.tax_supplement_l1)}, "
+                f"旧实际应纳={_fact_display(existing.actual_tax_payable_l1)}",
                 operator=cmd.operator,
             )
             db.delete(existing)
@@ -330,36 +365,63 @@ class DeclareIncomeTaxHandler(CommandHandler):
             account, period_start, vat_type_override=identity["taxpayer_type_l3"],
             surcharge_halved_l3=account.surcharge_halved_l3 if account else None)
 
-        declared_prepaid = (system["prepaid_tax"] if cmd.declared_prepaid_cumulative is None
-                            else _d(cmd.declared_prepaid_cumulative)).quantize(Q2, rounding=ROUND_HALF_UP)
-        reduction = (system["small_micro_discount"] if cmd.reduction_amount is None
-                     else _d(cmd.reduction_amount)).quantize(Q2, rounding=ROUND_HALF_UP)
-        actual_tax_payable = (system["actual_tax_payable"] if cmd.actual_tax_payable is None
-                              else _d(cmd.actual_tax_payable)).quantize(Q2, rounding=ROUND_HALF_UP)
+        # 官方申报事实逐列原样保存：传了存值，没传保持 None（缺项待核）。
+        # 0 是金额值不是空值；负应补退按原表多缴/退税语义保存。
+        declared_prepaid = _fact_or_none(cmd.declared_prepaid_cumulative)
+        reduction = _fact_or_none(cmd.reduction_amount)
+        actual_tax_payable = _fact_or_none(cmd.actual_tax_payable)
+        tax_supplement = _fact_or_none(cmd.tax_supplement)
         special_prepaid = _d(cmd.special_business_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
-        # 第32行/第38行＝累计实际应纳 − 本年累计已预缴 − 特定业务预缴：两端必须同为
-        # 累计口径。本季实际应纳与累计已预缴直接相减跨季必出负数（GT-D11）；
-        # 申报人订正本季实际应纳时，按订正差额同步调整累计数。
-        cumulative_actual = (_d(system["cumulative_actual_tax_payable"])
-                             + (actual_tax_payable - _d(system["actual_tax_payable"])))
-        expected_supplement = (cumulative_actual - declared_prepaid - special_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
-        if cmd.tax_supplement is None:
-            tax_supplement = expected_supplement
-        else:
-            tax_supplement = _d(cmd.tax_supplement).quantize(Q2, rounding=ROUND_HALF_UP)
+
+        # 公式核验只用同一份官方申报的对应字段，系统测算不得参与（方案§2）：
+        # 季度 A200000 第32行＝(第27−28行实际应纳)−第30行累计已预缴−第31行特定业务预缴；
+        # 年度 A100000 第38行＝第36行实际应纳−第37行累计预缴（分摊前口径，无特定业务行）。
+        due_row = "A100000 第38行" if quarter is None else "A200000 第32行"
+        formula_missing = [name for name, value in (
+            ("actual_tax_payable", actual_tax_payable),
+            ("declared_prepaid_cumulative", declared_prepaid),
+            ("tax_supplement", tax_supplement),
+        ) if value is None]
+        formula_verified = False
+        if not formula_missing:
+            if quarter is None:
+                expected_supplement = (
+                    actual_tax_payable - declared_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
+            else:
+                expected_supplement = (
+                    actual_tax_payable - declared_prepaid - special_prepaid).quantize(
+                    Q2, rounding=ROUND_HALF_UP)
             if tax_supplement != expected_supplement:
-                # 行次按属期分表（#299）：季度预缴 A200000 第32行 / 年度汇算清缴
-                # A100000 第38行（本年应补（退）＝36−37，分摊前口径，公式与之一致）
-                due_row = "A100000 第38行" if quarter is None else "A200000 第32行"
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
                     data={"details": (
-                        f"{due_row}与公式不一致：本年累计实际应纳所得税额 {cumulative_actual} "
-                        f"- 本年累计已预缴 {declared_prepaid} - 特定业务预缴 {special_prepaid} "
-                        f"= {expected_supplement}，但录入 {tax_supplement}"
+                        f"{due_row}与官方申报字段不一致：官方本年累计实际应纳 {actual_tax_payable} "
+                        f"- 官方本年累计已预缴 {declared_prepaid} - 特定业务预缴 {special_prepaid} "
+                        f"= {expected_supplement}，但官方应补（退）录入 {tax_supplement}"
                     )},
-                    ai_instruction=f"STOP_RETRYING. 请按 {due_row} 口径核对，不修改本期数凑平。",
+                    ai_instruction=(
+                        f"STOP_RETRYING. 官方申报字段自相矛盾，请按 {due_row} 口径核对原表，"
+                        "不修改官方金额凑平。"),
                 )
+            formula_verified = True
+
+        # 缺项标注：缺哪个官方字段、哪项核验因此不能完成（不抛错、不补值）。
+        missing_official_fields = [name for name, value in (
+            ("actual_tax_payable", actual_tax_payable),
+            ("declared_prepaid_cumulative", declared_prepaid),
+            ("reduction_amount", reduction),
+            ("tax_supplement", tax_supplement),
+        ) if value is None]
+        unverified = []
+        if formula_missing:
+            unverified.append(
+                f"{due_row}公式核验未完成：缺官方"
+                + "、".join(_OFFICIAL_FIELD_LABELS[name] for name in formula_missing))
+        if actual_tax_payable is None or reduction is None:
+            absent = [label for label, value in (
+                (_OFFICIAL_FIELD_LABELS["actual_tax_payable"], actual_tax_payable),
+                (_OFFICIAL_FIELD_LABELS["reduction_amount"], reduction)) if value is None]
+            unverified.append("第27行（实际应纳+减免）核验未完成：缺官方" + "、".join(absent))
 
         declaration = IncomeTaxDeclaration(
             account_id=cmd.account_id,
@@ -373,15 +435,19 @@ class DeclareIncomeTaxHandler(CommandHandler):
             operating_expenses_l1=system["operating_expenses"],
             actual_profit_l1=system["actual_profit"],
             tax_rate_l1=_d(system["tax_rate"]).quantize(TAX_RATE_QUANT, rounding=ROUND_HALF_UP),
-            tax_payable_l1=(actual_tax_payable + reduction).quantize(Q2, rounding=ROUND_HALF_UP),
+            # 第27行（A100000 第30行）＝实际应纳+减免：两个官方成分都传了才存官方和，
+            # 任一缺失保持 None，不拼系统值。
+            tax_payable_l1=(None if actual_tax_payable is None or reduction is None
+                            else (actual_tax_payable + reduction).quantize(Q2, rounding=ROUND_HALF_UP)),
             reduction_amount_l1=reduction,
             actual_tax_payable_l1=actual_tax_payable,
-            # 累计应纳随快照落库（GT-D12）：此前只在响应 system_estimate 里，
-            # 看快照的人只能拿「已预缴 + 应补」反推。
-            cumulative_actual_tax_payable_l1=cumulative_actual.quantize(Q2, rounding=ROUND_HALF_UP),
+            # 官方申报表的金额列即本年累计口径：传了官方实际应纳，累计列存同一官方值；
+            # 未传保持 None，不再用「订正差额」推算（GT-D12 旧口径见 fact_source）。
+            cumulative_actual_tax_payable_l1=actual_tax_payable,
             declared_prepaid_cumulative_l1=declared_prepaid,
             special_business_prepaid_l1=special_prepaid,
             tax_supplement_l1=tax_supplement,
+            fact_source="official",
             # 表单编号默认按属期分表（#299）：季度预缴 A200000 / 年度汇算清缴 A100000
             form_version=cmd.form_version or ("A100000" if quarter is None else "A200000"),
             source_evidence=cmd.source_evidence,
@@ -394,7 +460,9 @@ class DeclareIncomeTaxHandler(CommandHandler):
         db.flush()
 
         log_op(db, cmd.account_id, "create", "income_tax_declaration", declaration.id,
-               f"所得税申报声明: 期间={cmd.period}, 第32行={tax_supplement}", operator=cmd.operator)
+               f"所得税申报声明: 期间={cmd.period}, 第32行={_fact_display(tax_supplement)}, "
+               f"官方事实={bool(cmd.actual_tax_payable is not None or cmd.declared_prepaid_cumulative is not None or cmd.reduction_amount is not None or cmd.tax_supplement is not None)}",
+               operator=cmd.operator)
         db.flush()
 
         declaration_data = {
@@ -409,15 +477,14 @@ class DeclareIncomeTaxHandler(CommandHandler):
             "operating_expenses_l1": _d(declaration.operating_expenses_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             "actual_profit_l1": _d(declaration.actual_profit_l1).quantize(Q2, rounding=ROUND_HALF_UP),
             "tax_rate_l1": _d(declaration.tax_rate_l1).quantize(TAX_RATE_QUANT, rounding=ROUND_HALF_UP),
-            "tax_payable_l1": _d(declaration.tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP),
-            "reduction_amount_l1": _d(declaration.reduction_amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
-            "actual_tax_payable_l1": _d(declaration.actual_tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP),
-            "cumulative_actual_tax_payable_l1": (
-                None if declaration.cumulative_actual_tax_payable_l1 is None
-                else _d(declaration.cumulative_actual_tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP)),
-            "declared_prepaid_cumulative_l1": _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "tax_payable_l1": _q2_fact(declaration.tax_payable_l1),
+            "reduction_amount_l1": _q2_fact(declaration.reduction_amount_l1),
+            "actual_tax_payable_l1": _q2_fact(declaration.actual_tax_payable_l1),
+            "cumulative_actual_tax_payable_l1": _q2_fact(declaration.cumulative_actual_tax_payable_l1),
+            "declared_prepaid_cumulative_l1": _q2_fact(declaration.declared_prepaid_cumulative_l1),
             "special_business_prepaid_l1": _d(declaration.special_business_prepaid_l1).quantize(Q2, rounding=ROUND_HALF_UP),
-            "tax_supplement_l1": _d(declaration.tax_supplement_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+            "tax_supplement_l1": _q2_fact(declaration.tax_supplement_l1),
+            "fact_source": declaration.fact_source,
             "form_version": declaration.form_version,
             "source_evidence": declaration.source_evidence,
             "notes": declaration.notes,
@@ -426,6 +493,11 @@ class DeclareIncomeTaxHandler(CommandHandler):
         }
         return {
             "declaration": declaration_data,
+            "official_fact_check": {
+                "formula_verified": formula_verified,
+                "missing_official_fields": missing_official_fields,
+                "unverified_reason": "；".join(unverified),
+            },
             "system_estimate": {
                 "tax_payable": system["tax_payable"],
                 "actual_tax_payable": system["actual_tax_payable"],
@@ -438,8 +510,12 @@ class DeclareIncomeTaxHandler(CommandHandler):
                 "reduction_item": system["reduction_item"],
             },
             "differences": {
-                "system_vs_declared_tax_payable": (actual_tax_payable - _d(system["actual_tax_payable"])).quantize(Q2, rounding=ROUND_HALF_UP),
-                "declared_prepaid_vs_system": (declared_prepaid - _d(system["prepaid_tax"])).quantize(Q2, rounding=ROUND_HALF_UP),
+                "system_vs_declared_tax_payable": (
+                    None if actual_tax_payable is None
+                    else (actual_tax_payable - _d(system["actual_tax_payable"])).quantize(Q2, rounding=ROUND_HALF_UP)),
+                "declared_prepaid_vs_system": (
+                    None if declared_prepaid is None
+                    else (declared_prepaid - _d(system["prepaid_tax"])).quantize(Q2, rounding=ROUND_HALF_UP)),
             },
         }
 

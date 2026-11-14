@@ -652,9 +652,10 @@ def _income_tax_bridge(db: Session, account_id: int, report: dict) -> dict:
     payments = _income_tax_payments(db, account_id, report, declaration)
     paid = (sum((_d(row.amount_l1) for row in payments), Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP)
             if payments else None)
-    declared_prepaid = (None if declaration is None
+    # 官方列未录入（新口径缺项）保持 None：桥列展示未知，不拿 0 或系统值顶替。
+    declared_prepaid = (None if declaration is None or declaration.declared_prepaid_cumulative_l1 is None
                         else _d(declaration.declared_prepaid_cumulative_l1).quantize(Q2, rounding=ROUND_HALF_UP))
-    declared_due = (None if declaration is None
+    declared_due = (None if declaration is None or declaration.tax_supplement_l1 is None
                     else _d(declaration.tax_supplement_l1).quantize(Q2, rounding=ROUND_HALF_UP))
     # 申报两列的快照属期必须可见：第30行是本年累计、第32行是"该属期"的应补（退），
     # 回退取年内上一属期快照时不标属期会被当成同属期数直接对照（#297）。

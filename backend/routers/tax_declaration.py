@@ -115,7 +115,14 @@ def declare_income_tax(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    """提交企业所得税预缴申报声明（A200000 外部申报事实）"""
+    """提交企业所得税申报快照（官方申报事实：季度预缴 A200000 / 年度汇算清缴 A100000）
+
+    官方金额字段（实际应纳/累计已预缴/减免/应补退/特定业务预缴）传入即原样保存为
+    外部申报事实；不传保持为空并标缺项待核，不由账本测算顶替。官方字段齐全时按
+    官方字段自洽核验应补公式，矛盾即拒；系统测算只在响应 system_estimate 单列。
+    已存在同属期快照返回 409，覆盖须用户明确确认后传 force=true（删旧留审计）；
+    不为匹配缴款修改历史数值。
+    """
     with unit_of_work(db):
         result = dispatch(DeclareIncomeTax(
             account_id=account_id,

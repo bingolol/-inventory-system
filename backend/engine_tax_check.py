@@ -296,10 +296,15 @@ class TaxCheckEngine:
             IncomeTaxDeclaration.period == income_period,
         ).first()
         if declaration:
-            summary["declared_tax_payable"] = _d(declaration.actual_tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP)
-            summary["declared_prepaid_cumulative"] = _d(
-                declaration.declared_prepaid_cumulative_l1).quantize(Q2, rounding=ROUND_HALF_UP)
-            summary["declared_tax_supplement"] = _d(declaration.tax_supplement_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+            # 官方列未录入（新口径缺项）保持 None：不拿 0 或系统测算值顶替缺失官方数，
+            # 差异列随 None 保持未知（no_data），缺项标待核由快照口径标注展示。
+            if declaration.actual_tax_payable_l1 is not None:
+                summary["declared_tax_payable"] = _d(declaration.actual_tax_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+            if declaration.declared_prepaid_cumulative_l1 is not None:
+                summary["declared_prepaid_cumulative"] = _d(
+                    declaration.declared_prepaid_cumulative_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+            if declaration.tax_supplement_l1 is not None:
+                summary["declared_tax_supplement"] = _d(declaration.tax_supplement_l1).quantize(Q2, rounding=ROUND_HALF_UP)
 
         paid = tax_paid_amount(self.db, self.account_id, "income_tax", income_period)
         summary["paid_amount"] = paid.quantize(Q2, rounding=ROUND_HALF_UP)

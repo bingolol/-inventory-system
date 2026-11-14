@@ -428,7 +428,10 @@ def load_declared_values_for(db: Session, account_id: int,
         IncomeTaxDeclaration.period == income_period,
     ).first()
     if income:
-        declared["income_tax"] = _d(income.actual_tax_payable_l1)
+        # 官方实际应纳未录入（新口径缺项）不出键，交给核对引擎记 no_data；
+        # 不能拿系统测算值或 0 顶替缺失的官方数。
+        if income.actual_tax_payable_l1 is not None:
+            declared["income_tax"] = _d(income.actual_tax_payable_l1)
         declared["gross_profit"] = _d(income.actual_profit_l1)
 
     return declared
@@ -465,7 +468,11 @@ def declared_amount_for(db: Session, account_id: int, tax_type: str, period: str
             IncomeTaxDeclaration.account_id == account_id,
             IncomeTaxDeclaration.period == period,
         ).first()
-        return (row.id, _d(row.tax_supplement_l1)) if row else (None, None)
+        if row is None:
+            return None, None
+        # 应补（退）事实未录入（新口径缺项）返回 None：快照存在但缴款基准未知，
+        # 不拿 0 或系统测算值顶替（转正闸只看快照是否存在，不受影响）。
+        return (row.id, None if row.tax_supplement_l1 is None else _d(row.tax_supplement_l1))
     return None, None
 
 
@@ -535,6 +542,11 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
     paid = tax_paid_amount(db, account_id, tax_type, period)
     if snapshot_id is None:
         status = "未申报"
+        remaining = None
+    elif declared is None:
+        # 快照存在但官方应补事实缺项（income_tax 新口径未录入应补）：
+        # 缴款基准未知 → 缺项待核，不拿 0 或系统值顶替（缺项不派已缴清/未缴）。
+        status = "缺项待核"
         remaining = None
     else:
         paid_net = max(paid, Decimal("0"))
