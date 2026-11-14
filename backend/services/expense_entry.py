@@ -106,11 +106,24 @@ def build_expense_update(payload: dict):
 
 
 def _reject_illegal_values(payload: dict) -> None:
-    """类别、功能分类、付款方式的合法值判定（所有入口共用的唯一一处）。
+    """币种、类别、功能分类、付款方式的合法值判定（所有入口共用的唯一一处）。
 
     付款方式必须一起判：它决定贷方走 2202 应付账款还是 2241 其他应付款，
     非法值不拦会直接记错科目，而且 `payment_status` 也会跟着派生错。
+
+    币种也在这里判而不是留给模型：模型 validator 抛的 ValueError 会被翻成
+    泛化的「字段校验未通过」，把「多币种暂未实现」这句原话丢掉；先在这里判
+    才能给出具名原因，也才与「先判合法值、后判类型」的次序一致。
     """
+    currency = payload.get("currency")
+    if currency and str(currency).upper() != "CNY":
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"多币种暂未实现，只支持 CNY，收到：{currency}",
+                  "currency": currency,
+                  "supported": ["CNY"]},
+            ai_instruction="STOP_RETRYING. 多币种未实现；不要改币种字段绕过，先向用户确认记账币种。",
+        )
     category = payload.get("category")
     if category not in EXPENSE_CATEGORIES:
         raise BusinessError(
