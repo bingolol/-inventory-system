@@ -1,0 +1,2 @@
+不变量测试超时（>60s），拒绝启动
+手动跑一次看卡在哪：python -m pytest tests/invariants/test_truth_source_invariants.py -q

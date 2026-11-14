@@ -1,0 +1,39 @@
+# 知识卡导出索引文件
+schema_version: 1
+locale: zh-CN
+commit: 8853e6f4c64a48a651756e2496fb74cf4507d3da
+branch: master
+exported_at: "2026-11-04T05:30:51Z"
+modules:
+    root:
+        dir_name: 项目根目录与构建_启动入口
+        title: 项目根目录与构建/启动入口
+        scope:
+            - README.md
+            - PRODUCT.md
+            - GLOSSARY.md
+            - CONTEXT.md
+            - .gitignore
+            - pytest.ini
+            - ruff.toml
+            - alembic.ini
+            - package.json
+            - build.py
+            - installer.py
+            - installer.spec
+            - inventory.spec
+            - launcher.py
+            - run.pyw
+            - Start-Services.bat
+            - start.bat
+            - 一键安装.bat
+            - 一键更新.bat
+            - 仅更新代码.bat
+            - 创建桌面快捷方式.py
+            - 启动系统.vbs
+            - 启动进销存系统.bat
+            - 更新系统.bat
+        source_files: []
+        children: []
+        depends_on: []
+        related_to: []

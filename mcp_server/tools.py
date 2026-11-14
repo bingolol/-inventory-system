@@ -1177,51 +1177,35 @@ def create_payment(arguments: dict) -> dict:
 def create_expense(arguments: dict) -> dict:
     """创建费用 (房租/水电/工资等)。
 
-    对应 sim helpers.create_expense。
-    调用路径: dispatch(CreateExpense(expense=ExpenseCreate(...)))
-    会计影响: 借:6601 管理费用 (或 6602 销售/6603 财务) 贷:2202 应付账款/2241 其他应付款。
+    参数契约、必填判定、合法值与月结校验全部由 `services.expense_entry` 与
+    后端输入模型决定，本函数只做三件事：参数转换、取账本上下文、调命令并整形结果。
 
-    参数:
-        category: str  费用类别 (完整合法值见工具 schema 的 enum，真相源 enums.EXPENSE_CATEGORIES)
-        amount: float  金额
-        expense_date: str  费用日期 (YYYY-MM-DD)
-        description: str  描述
-        functional_category: str  功能分类 (销售费用/管理费用/财务费用/税金及附加)，必须显式传
-        payment_method: str  付款方式 (company/private_advance)，必须显式传
+    会计影响: 借:6601 管理费用 (或 6602 销售/6603 财务) 贷:2202 应付账款/2241 其他应付款。
     """
     from commands.cash_commands import CreateExpense
-    from schemas.expense import ExpenseCreate
+    from services.expense_entry import build_expense, validate_expense_entry
 
-    category = arguments.get("category")
-    amount = arguments.get("amount")
-    expense_date_str = arguments.get("expense_date")
-
-    if not category:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'category 必填'})
-    if amount is None or amount <= 0:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'amount 必填且必须 > 0'})
-    if not expense_date_str:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'expense_date 必填 (YYYY-MM-DD)'})
-
-    expense_date = _to_datetime(expense_date_str)
     dry_run = bool(arguments.get("dry_run", False))
-    amt = Decimal(str(amount))
+    account_id = account_context.require_account_id()
 
-    # 跨期 / 已月结校验
-    is_closed, date_warnings = _check_business_date(expense_date_str, "create_expense")
-    if is_closed:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': expense_date_str[:7], 'action': '直接补录'})
+    expense = build_expense(_expense_payload(arguments))
+
+    # 预演也要跑完整校验：预演通过不承诺正式执行一定成功，正式执行再走一遍。
+    # 校验要读库（月结状态等）但不写库，走只读入口；正式执行由 execute_command 另开写会话。
+    tool_dispatcher.run_readonly(validate_expense_entry, expense, account_id=account_id)
 
     if dry_run:
+        from services.expense_entry import resolve_payment_status
         return _make_dry_run_result(
             operation="create_expense",
-            amount_with_tax=amt,
+            amount_with_tax=expense.amount,
             extra={
-                "category": category,
-                "expense_date": expense_date_str,
-                "functional_category": _require_argument(arguments, "functional_category", "费用功能分类"),
-                "payment_method": _require_argument(arguments, "payment_method", "付款方式"),
-                "warnings": date_warnings,
+                "category": expense.category,
+                "expense_date": expense.expense_date.isoformat(),
+                "functional_category": expense.functional_category,
+                "payment_method": expense.payment_method,
+                "payment_status": resolve_payment_status(expense),
+                "warnings": _period_warnings(expense.expense_date),
             },
             accounting_hint=(
                 "费用入账: 借:6601 管理费用 (或 6602 销售/6603 财务) "
@@ -1229,30 +1213,53 @@ def create_expense(arguments: dict) -> dict:
             ),
         )
 
-    expense = ExpenseCreate(
-        category=category,
-        functional_category=_require_argument(arguments, "functional_category", "费用功能分类"),
-        amount=amt,
-        expense_date=expense_date,
-        payment_method=_require_argument(arguments, "payment_method", "付款方式"),
-        # 新建费用定义上未支付（付款由付款流程推进），状态显式写明
-        payment_status="unpaid",
-        description=arguments.get("description", ""),
-    )
-
     result = tool_dispatcher.execute_command(CreateExpense, expense=expense)
     return {
         "ok": True,
         "operation": "create_expense",
         "result": _safe_serialize(result),
-        "amount": float(amt),
-        "warnings": date_warnings,
+        "amount": float(expense.amount),
+        "warnings": _period_warnings(expense.expense_date),
         "accounting_hint": (
             "费用入账: 借:6601 管理费用 (或 6602 销售/6603 财务) "
             "贷:2202 应付账款 (公司采购) / 2241 其他应付款 (个人垫付 private_advance)。"
             "铁律: 已过账 Expense 禁止直接删除, 必须通过 ReverseExpense 强制冲红。"
         ),
     }
+
+
+def _expense_payload(arguments: dict) -> dict:
+    """工具参数 → 费用输入模型的字段名。付款状态由业务事实派生，不接受调用方传入。"""
+    payload = {
+        "category": arguments.get("category"),
+        "functional_category": arguments.get("functional_category"),
+        "amount": arguments.get("amount"),
+        "expense_date": arguments.get("expense_date"),
+        "payment_method": arguments.get("payment_method"),
+        "description": arguments.get("description", ""),
+    }
+    # 可选字段原样透传：调用方给了就要么生效要么明确报错，不能静默丢掉。
+    # request_id / confirm_duplicate_expense_id 是命令层的幂等键与重复确认出口，
+    # 丢掉会让 MCP 侧重试变成新建、或永远过不了 60 秒重复闸。
+    for name in ("advancer_name", "advance_date", "currency", "image_url",
+                 "request_id", "confirm_duplicate_expense_id"):
+        if name in arguments:
+            payload[name] = arguments[name]
+    return payload
+
+
+def _period_warnings(biz_date) -> list:
+    """跨期提示：只提示不拦截，拦截判据在后端唯一入口。"""
+    if not biz_date:
+        return []
+    day = biz_date.date() if isinstance(biz_date, datetime) else biz_date
+    today = date.today()
+    if day < today.replace(day=1):
+        return [
+            f"业务日期 {day.isoformat()} 属于已过去月份, "
+            f"如该月已月结, 补录会让报表和申报数据不一致。建议走调整凭证。"
+        ]
+    return []
 
 
 # ══════════════════════════════════════════════════════════════
@@ -3348,6 +3355,63 @@ def list_sale_orders(arguments: dict) -> dict:
 # ══════════════════════════════════════════════════════════════
 # Tool 清单 (供 server.py 注册)
 # ══════════════════════════════════════════════════════════════
+# 费用工具的业务说明：只写模型表达不出来的东西（什么情况下要先问用户、
+# 哪些值不能替用户选）。字段类型、必填集合、合法值一律从输入模型派生。
+EXPENSE_TOOL_NOTES = {
+    "category": "费用类别；必须按用户实际支出内容选，不要按金额或描述猜",
+    "functional_category": "费用功能分类决定 6601/6602/6603；必须按用户语义显式传，不要按类别自动归并",
+    "amount": "实际发生金额，必须大于 0；用户没给金额时先问，不要填 0",
+    "expense_date": "费用实际发生日期 YYYY-MM-DD；用户没给日期时先问，不要用今天",
+    "payment_method": "company=公司付款(贷2202应付账款) / private_advance=个人垫付(贷2241其他应付款)；必须按实际结算方式显式传",
+    "advancer_name": "payment_method=private_advance 时必填，实际垫付人姓名",
+    "advance_date": "payment_method=private_advance 时必填，垫付日期须与费用日期同一天",
+    "description": "费用说明，可空",
+}
+
+
+def _expense_input_schema() -> dict:
+    """费用工具参数：从后端输入模型派生，只补模型表达不出的业务说明。
+
+    合法值（类别、功能分类、付款方式）直接引用 `backend/enums.py` 的真相源常量，
+    不在工具里另抄一份清单；模型本身不写死枚举，是为了让 HTTP 与 MCP 在非法值时
+    都落到同一个业务错误码（EXPENSE_CATEGORY_INVALID 等），而不是一边 422 一边 409。
+    """
+    from schemas.expense import ExpenseCreate
+
+    schema = ExpenseCreate.model_json_schema()
+    properties = schema.get("properties", {})
+    # 付款状态由付款方式派生，不是调用方输入
+    properties.pop("payment_status", None)
+
+    enum_sources = {
+        "category": list(EXPENSE_CATEGORIES),
+        "functional_category": list(EXPENSE_FUNCTIONAL_CATEGORIES),
+        "payment_method": list(PAYMENT_METHOD_VALUES),
+    }
+    for name, values in enum_sources.items():
+        if name in properties:
+            properties[name] = {**properties[name], "enum": values}
+    for name, note in EXPENSE_TOOL_NOTES.items():
+        if name in properties:
+            properties[name] = {**properties[name], "description": note}
+
+    required = [name for name in schema.get("required", []) if name != "payment_status"]
+    # dry_run 是工具层参数（模型里没有），必须显式补回：
+    # 只从模型派生会把「预演」这个能力从契约里抹掉，助手就永远看不到它。
+    properties["dry_run"] = {
+        "type": "boolean",
+        "default": False,
+        "description": "True 仅预演金额与会计影响，不写库。预演会跑完整校验，通过也不承诺正式入账一定成功。",
+    }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+        "description": "参数定义来自后端费用输入模型；缺必填字段会明确拒绝，不补默认值。",
+    }
+
+
 TOOL_TEMPLATES = [
     {
         'name': 'get_invoice_intake',
@@ -3635,21 +3699,10 @@ TOOL_TEMPLATES = [
             "用户说「付了房租」「水电费」「工资」「录入费用」时用本 tool。"
             "会计影响: 借:管理费用 贷:应付账款 (公司付款) / 其他应付款 (个人垫付)。"
             "铁律: 已过账费用禁止删除, 必须通过 reverse_expense 冲红。"
-            "支持 dry_run 预演。"
+            "五个业务字段缺一个都拒，系统不替你补默认值：缺哪个就先问用户，不要猜。"
+            "支持 dry_run 预演；预演通过不承诺正式入账一定成功。"
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "category": {"type": "string", "enum": EXPENSE_CATEGORIES},
-                "amount": {"type": "number"},
-                "expense_date": {"type": "string", "description": "YYYY-MM-DD"},
-                "description": {"type": "string"},
-                "functional_category": {"type": "string", "enum": EXPENSE_FUNCTIONAL_CATEGORIES, "description": "费用功能分类决定 6601/6602/6603，必须按用户语义显式传"},
-                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "description": "company=公司付款(贷2202) / private_advance=个人垫付(贷2241其他应付款)；必须显式传"},
-                "dry_run": {"type": "boolean", "default": False},
-            },
-            "required": ["category", "amount", "expense_date", "functional_category", "payment_method"],
-        },
+        "inputSchema": _expense_input_schema(),
     },
     # ── 6. 银行 ──
     {
