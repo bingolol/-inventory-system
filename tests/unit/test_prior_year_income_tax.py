@@ -13,18 +13,20 @@ from engine_tax import TaxAccrualEngine
 from finance_integration import CHART_OF_ACCOUNTS, post_journal
 from models import Account
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
-from tests.factories import ensure_identity_baseline
+from tests.factories import ensure_identity_baseline, seed_qualification_fact
 
 
 @pytest.fixture
 def small_scale_account(db):
     a = Account(id=1, name="小规模测试", type="company", code="py-test",
-                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city',
-                # GT-D10：小规模同样要过人数/资产两道门；本用例验证跨年补提口径，给合法小微事实
-                employee_count_l3=10, total_assets_l3=Decimal("1000000"))
+                taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(a)
     db.flush()
     ensure_identity_baseline(db, a)
+    # P0-2 接线：资格按属期事实判定（用例属期 2026-05 → 预缴 Q2 口径），
+    # 种已核实符合的合法事实，让本文件专注跨年补提口径本身。
+    seed_qualification_fact(db, a.id, caliber="prepayment", year=2026, quarter=2,
+                            employee_count=10)
     db.commit()
     return a
 

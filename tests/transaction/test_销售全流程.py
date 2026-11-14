@@ -53,15 +53,15 @@ def bootstrap(client, db):
     resp = client.post("/api/bootstrap/init", json={
         "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"})
     assert resp.status_code == 200, f"bootstrap 失败: {resp.text}"
-    from tests.factories import add_confirmed_identity_baseline
+    from tests.factories import add_confirmed_identity_baseline, seed_qualification_fact
     add_confirmed_identity_baseline(db, resp.json()["account_id"], "small_scale")
-    # 小微资格事实齐备（10 人/100 万）：本模块 t1 逐月月结有应税利润，账本不带
-    # 人数/资产事实会被所得税资格闸（P0-1）按待核 409 阻断月结；t1 断言的是
-    # 净利润与未分配利润变动的恒等式，与适用税率无关。
-    account = db.query(Account).filter(Account.id == resp.json()["account_id"]).first()
-    account.employee_count_l3 = 10
-    account.total_assets_l3 = 1000000
-    db.commit()
+    # 小微资格事实齐备（2026 Q1 预缴口径已核实符合）：本模块 t1 逐月月结
+    # （2026-01/02/03，同属预缴 Q1）有应税利润，属期无资格事实会被所得税资格闸
+    # （P0-2 接线后按待核）409 阻断月结；t1 断言的是净利润与未分配利润变动的
+    # 恒等式，与适用税率无关。
+    seed_qualification_fact(db, resp.json()["account_id"],
+                            caliber="prepayment", year=2026, quarter=1,
+                            employee_count=10)
 
 
 @pytest.fixture(scope="module")

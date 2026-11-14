@@ -12,7 +12,7 @@ import models
 import models_finance
 from finance_integration import get_or_create_ledger_id
 from crud.finance import generate_income_tax_prepayment
-from tests.factories import ensure_identity_baseline
+from tests.factories import ensure_identity_baseline, seed_qualification_fact
 
 
 @pytest.fixture
@@ -157,8 +157,7 @@ class TestGeneralTaxpayerSmallMicroConvergence:
 
         account = models.Account(
             id=2, name="一般纳税人小微", type="company", code="gen-smallmicro",
-            taxpayer_type_l3="general", urban_tax_rate_tier_l3="city",
-            employee_count_l3=10, total_assets_l3=Decimal("1000000"))
+            taxpayer_type_l3="general", urban_tax_rate_tier_l3="city")
         db.add(account)
         db.flush()
         db.add(models.TaxpayerTypeHistory(
@@ -167,6 +166,9 @@ class TestGeneralTaxpayerSmallMicroConvergence:
             basis="测试基线", confirmation_status="confirmed",
             confirmed_at=datetime(2025, 12, 1), is_initial=True))
         db.flush()
+        # P0-2 接线：月结（2026-03）与预缴表（2026 Q1）都按预缴口径事实判定资格，
+        # 种已核实符合的合法事实，两路才同按 5% 出数（GT-D02 收敛的前提）。
+        seed_qualification_fact(db, 2, caliber="prepayment", year=2026, quarter=1)
 
         ledger_id = get_or_create_ledger_id(db, 2)
 

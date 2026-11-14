@@ -30,7 +30,11 @@ from commands.month_end import collect_unclosed_project_costs
 from commands.month_end_preview import preview_month_close
 from enums import ProjectCostEntryType, ProjectStatus
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
-from tests.factories import ensure_default_account
+from tests.factories import (
+    clear_qualification_facts,
+    ensure_default_account,
+    seed_qualification_fact,
+)
 from tests.unit.test_engine_period_close import post_manual_move
 
 PERIOD = "2026-06"
@@ -132,10 +136,8 @@ class TestReadOnlyContract:
 
 class TestQualificationAndProjectedTax:
     def _unset_small_micro_facts(self, db):
-        account = db.query(models.Account).filter(models.Account.code == "test").one()
-        account.employee_count_l3 = None
-        account.total_assets_l3 = None
-        db.commit()
+        """清空属期资格事实 → 待核（P0-2 接线：资格真相是事实行，不是 Account 值）。"""
+        clear_qualification_facts(db, 1)
 
     def _seed_revenue(self, db, ledger, amount="1000.00"):
         post_manual_move(db, ledger.id, [
@@ -154,7 +156,8 @@ class TestQualificationAndProjectedTax:
         qualification = result["qualification"]
         assert qualification["small_micro_unconfirmed"] is True
         assert qualification["status"] == "unconfirmed"
-        assert set(qualification["missing_fields"]) == {"从业人数", "资产总额"}
+        assert set(qualification["missing_fields"]) == \
+            {"从业人数", "资产总额", "行业限制判定"}
         assert "参考值" in qualification["note"]
         assert "不可过账" in qualification["note"]
 
@@ -164,20 +167,23 @@ class TestQualificationAndProjectedTax:
         assert projected["profit"] == 1000.0
 
         blocker = next(b for b in result["blockers"]
-                       if b["code"] == "TRUTH_SOURCE_FIELD_MISSING")
+                       if b["code"] == "INCOME_TAX_QUALIFICATION_PENDING")
         assert "从业人数" in blocker["message"] or "小微资格" in blocker["message"]
         assert "IncomeTaxEngine" in blocker["source"]
 
     def test_confirmed_qualification_does_not_block(self, db, ledger):
-        """资格已确认（默认账套有人数/资产）：资格不阻断，delta 可过账。"""
+        """资格事实齐备（2026 Q2 预缴口径已核实符合）：资格不阻断，delta 可过账。"""
+        clear_qualification_facts(db, 1)
+        seed_qualification_fact(db, 1, caliber="prepayment", year=2026, quarter=2)
         self._seed_revenue(db, ledger)
 
         result = preview_month_close(db, 1, PERIOD)
 
         assert result["qualification"]["status"] == "confirmed"
+        assert result["qualification"]["qualification_status"] == "qualified"
         assert result["qualification"]["small_micro_unconfirmed"] is False
         assert result["projected_income_tax"]["postable"] is True
-        assert not any(b["code"] == "TRUTH_SOURCE_FIELD_MISSING"
+        assert not any(b["code"] == "INCOME_TAX_QUALIFICATION_PENDING"
                        for b in result["blockers"])
 
 

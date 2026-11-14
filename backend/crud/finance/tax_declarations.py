@@ -18,6 +18,7 @@ from accounting_engine import AccountingEngine
 from policy.entity_profile import load_account_with_profile, load_profile, build_profile
 from services.taxpayer_history import resolve_identity_for_period_by_account
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
+from policy.qualification import resolve_qualification
 from policy.vat_facts import resolve_small_scale_vat_policy, validate_small_scale_invoice_rate
 from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,
@@ -650,6 +651,22 @@ def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: i
 
 # ── 企业所得税预缴申报表 (A类) ──
 
+def _qualification_ref_date(year: int, quarter: int | None):
+    """申报属期 → 资格取数 ref_date（P0-2 接线：用申报期末日期定口径）。
+
+    年度申报期末 12-31 → resolver 归为 annual；季度预缴期末落在季末日 → 归为
+    所在季度。唯一例外是 Q4 预缴：期末 12-31 会被 resolver 归入年结口径
+    （12 月→annual），而季度预缴申报必须读 prepayment/同年 Q4 事实行，所以取
+    11-30（同属期同年度，口径与季度仍由 resolver 统一换算，不在调用点重算）。
+    """
+    if quarter is None:
+        return datetime(year, 12, 31).date()
+    if quarter == 4:
+        return datetime(year, 11, 30).date()
+    _, end_exclusive = _quarter_range(year, quarter)
+    return (end_exclusive - timedelta(days=1)).date()
+
+
 @reads(Invoice.amount_without_tax_l1)
 @reads(TaxpayerTypeHistory.taxpayer_type_l3)
 @reads(IncomeTaxDeclaration.declared_prepaid_cumulative_l1)
@@ -693,16 +710,20 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     # 实际利润额（简化，不考虑纳税调整）
     actual_profit = gross_profit
 
-    # 使用 policy_engine 计算企业所得税
+    # 使用 policy_engine 计算企业所得税；小微资格按申报属期口径取事实行
+    # （年度申报→annual、季度预缴→prepayment），以 assessment 为唯一权威。
     identity = resolve_identity_for_period_by_account(
         db, account_id, start_date, end_date_exclusive - timedelta(days=1))
     profile = build_profile(
         account, start_date.date(), vat_type_override=identity["taxpayer_type_l3"],
         surcharge_halved_l3=account.surcharge_halved_l3)
+    qualification = resolve_qualification(
+        db, account_id, _qualification_ref_date(year, quarter))
     tax_result = policy_income_tax(
         profile=profile,
         profit=actual_profit,
         ref_date=start_date.date(),
+        qualification=qualification,
     )
 
     # 已预缴所得税额：按此前各期的实际申报事实推定（A200000 第30行口径），
@@ -741,6 +762,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
             profile=profile,
             profit=_d(cumulative_profit),
             ref_date=start_date.date(),
+            qualification=qualification,
         )
         cumulative_actual_tax = cumulative_tax_result.actual_tax
     tax_supplement = (cumulative_actual_tax - prepaid_tax).quantize(
