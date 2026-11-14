@@ -469,7 +469,12 @@ class Test进凭证字段在操作之前就被拦:
         assert model.description == "新说明"
 
     def test_拒绝发生在命令层之前(self, client, db, monkeypatch):
-        """dispatch 调用次数不增加，证明拒绝发生在业务链路之前。"""
+        """dispatch 调用次数不增加，证明业务拒绝发生在业务链路之前。
+
+        边界说明：适配层（routers.expenses.update_expense）允许查一次库做载荷收敛，
+        把前端全量表单里「与现值相同」的进凭证字段剔掉；真正的业务拒绝——提交了
+        与现值不同的金额/类别/日期——仍然发生在 dispatch 之前，命令层一次都不进。
+        """
         from commands import base as command_base
 
         created = client.post("/api/expenses", headers=make_headers(),
@@ -534,6 +539,106 @@ class Test进凭证字段在操作之前就被拦:
                           headers=make_headers()).json()["items"]
         row = next(item for item in rows if item["id"] == expense_id)
         assert row["description"] == "新描述", row
+
+    # ── 前端全量载荷：编辑弹窗按 beforeSubmit 回传所有字段，不是只回变化字段 ──
+
+    def _frontend_full_payload(self, **overrides):
+        """`frontend/src/views/Expenses.vue` 编辑态实际提交的载荷形状。
+
+        amount 是 JSON 数值（float）、expense_date 是 `YYYY-MM-DD` 字符串、
+        未填的可选字段是 null——与库里 Decimal/datetime 的类型都不同。
+        """
+        payload = {
+            "category": "办公用品",
+            "functional_category": "管理费用",
+            "amount": 100.0,
+            "expense_date": ACCOUNT_DATE,
+            "description": "前端编辑态回传的原值",
+            "payment_method": "company",
+            "payment_status": "unpaid",
+            "advancer_name": None,
+            "advance_date": None,
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_前端全量载荷只改说明能保存(self, client, db):
+        """网页「编辑 → 改一句说明 → 保存」必须成功。
+
+        进凭证字段虽然也在载荷里，但值与现值相同，适配层剔掉后只剩 description，
+        所以不该被「不能原地改凭证字段」误伤。
+        """
+        created = client.post("/api/expenses", headers=make_headers(),
+                              json=_distinct_body())
+        assert created.status_code == 200, created.text
+        expense_id = _entity(created)["entity_id"]
+
+        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
+                              json=self._frontend_full_payload(description="网页上改的说明"))
+        assert response.status_code == 200, response.text
+
+        rows = client.get("/api/expenses?page=1&page_size=50",
+                          headers=make_headers()).json()["items"]
+        row = next(item for item in rows if item["id"] == expense_id)
+        assert row["description"] == "网页上改的说明", row
+        assert float(row["amount"]) == 100.0, row
+
+    def test_前端全量载荷改金额仍被拒(self, client, db):
+        """同形状载荷里真的改了金额 → 仍要拒绝，文案点名「金额」。"""
+        created = client.post("/api/expenses", headers=make_headers(),
+                              json=_distinct_body())
+        assert created.status_code == 200, created.text
+        expense_id = _entity(created)["entity_id"]
+
+        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
+                              json=self._frontend_full_payload(amount=420.0))
+        assert response.status_code in (400, 422), response.text
+        assert _error_code(response) == ErrorCode.VALIDATION_ERROR.value, response.text
+        assert "金额" in response.text, response.text
+        assert "冲红" in response.text, response.text
+
+        rows = client.get("/api/expenses?page=1&page_size=50",
+                          headers=make_headers()).json()["items"]
+        row = next(item for item in rows if item["id"] == expense_id)
+        assert float(row["amount"]) == 100.0, row
+
+    def test_前端全量载荷只改图片能保存(self, client, db):
+        """不进凭证的字段（图片）在前端全量载荷里也能正常改。"""
+        created = client.post("/api/expenses", headers=make_headers(),
+                              json=_distinct_body())
+        assert created.status_code == 200, created.text
+        expense_id = _entity(created)["entity_id"]
+
+        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
+                              json=self._frontend_full_payload(
+                                  image_url="http://example.test/receipt.png"))
+        assert response.status_code == 200, response.text
+
+        rows = client.get("/api/expenses?page=1&page_size=50",
+                          headers=make_headers()).json()["items"]
+        row = next(item for item in rows if item["id"] == expense_id)
+        assert row["image_url"] == "http://example.test/receipt.png", row
+
+    def test_前端全量载荷改业务日期仍被拒(self, client, db):
+        """改到另一个月 → 仍要 422。
+
+        这里可能被两道闸拦：进凭证字段的契约层拒绝，或（另一个并行任务合入后）
+        命令层 dispatch 里的月结闸。本用例只钉「拒绝 + 台账不变」，
+        不区分是哪一道，以免与并行任务的口径耦合。
+        """
+        created = client.post("/api/expenses", headers=make_headers(),
+                              json=_distinct_body())
+        assert created.status_code == 200, created.text
+        expense_id = _entity(created)["entity_id"]
+
+        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
+                              json=self._frontend_full_payload(expense_date="2026-10-15"))
+        assert response.status_code in (400, 409, 422), response.text
+
+        rows = client.get("/api/expenses?page=1&page_size=50",
+                          headers=make_headers()).json()["items"]
+        row = next(item for item in rows if item["id"] == expense_id)
+        assert row["expense_date"].startswith(ACCOUNT_DATE), row
 
     def test_改到已月结期间被拒(self, client, db):
         created = client.post("/api/expenses", headers=make_headers(),
@@ -783,3 +888,38 @@ class Test三条写入路径共用同一套校验:
         assert executed.status_code in (400, 422), executed.text
 
         assert client.get("/api/expenses", headers=make_headers()).json()["total"] == 0
+
+
+class Test月结后重放不被误拒:
+    """月结之后再重试同一笔已成功的写入：必须重放首次结果，不能被月结闸拦。
+
+    单独成类是因为类级 fixture 每个类一份独立数据库；留在幂等类里会把
+    2026-09 的月结状态带给同类后续用例。
+    """
+
+    def test_期间月结后重试仍返回首次结果而不是月结拒绝(self, client, db):
+        """重放必须先于月结校验：重试一笔已成功的写入，不该因为期间后来月结而被拒。
+
+        否则客户端网络重试一笔已经记好的费用，会拿到「期间已月结」这种与事实
+        无关的错误，既误导用户又可能促使他换日期重录，造出重复业务。
+
+        本用例会把 2026-09 月结掉，所以单独成类：同类共享一个数据库，
+        留在原类里会让后续用例撞上月结闸。
+        """
+        request_id = f"parity-{uuid.uuid4().hex}"
+        description = f"月结后重试-{uuid.uuid4().hex[:8]}"
+        first = client.post("/api/expenses", headers=make_headers(),
+                            json=_http_body(request_id=request_id,
+                                            description=description))
+        assert first.status_code == 200, first.text
+        first_id = _entity(first)["entity_id"]
+
+        _close_period(client, "2026-09")
+
+        retry = client.post("/api/expenses", headers=make_headers(),
+                            json=_http_body(request_id=request_id,
+                                            description=description))
+        assert retry.status_code == 200, retry.text
+        assert _entity(retry)["entity_id"] == first_id, retry.text
+        assert _changes(retry).get("replayed") is True, retry.text
+        assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1

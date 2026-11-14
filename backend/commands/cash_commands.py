@@ -108,11 +108,9 @@ class CreateExpenseHandler(CommandHandler):
         account_id = cmd.account_id
         expense = cmd.expense
 
-        # 校验只有一份（services.expense_entry）：HTTP 与 MCP 都在写库前经过这里
-        validate_expense_entry(db, account_id, expense)
-
-        private_advance = expense.payment_method == "private_advance"
         # ── 幂等键：同账本内同 request_id 只建一单，重试返回首次结果 ──
+        # 重放必须先于入参校验与月结校验：重试一笔已成功的写入，不该因为期间
+        # 后来月结、或同一份入参在业务上已被接受过而被拒。
         request_id = (expense.request_id or "").strip() or None
         if request_id:
             existing = db.query(Expense).filter(
@@ -122,6 +120,11 @@ class CreateExpenseHandler(CommandHandler):
             if existing is not None:
                 linked = get_linked_expense_advance(db, account_id, existing.id)
                 return _expense_result(db, account_id, existing, linked, replayed=True)
+
+        # 校验只有一份（services.expense_entry）：HTTP 与 MCP 都在写库前经过这里
+        validate_expense_entry(db, account_id, expense)
+
+        private_advance = expense.payment_method == "private_advance"
 
         # ── 同内容短时间重复（无幂等键或换了键）：409 让人确认，不静默建单 ──
         recent = db.query(Expense).filter(

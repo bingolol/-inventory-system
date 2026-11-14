@@ -96,7 +96,7 @@ def build_expense_update(payload: dict):
             data={"details": f"不支持的字段：{'、'.join(unknown)}",
                   "fields": unknown,
                   "supported": sorted(ExpenseUpdate.model_fields)},
-            ai_instruction="STOP_RETRYING. 只允许改说明、图片、币种；其它字段不支持更新。",
+            ai_instruction="STOP_RETRYING. 只允许改说明与图片；其它字段不支持更新。",
         )
 
     try:
