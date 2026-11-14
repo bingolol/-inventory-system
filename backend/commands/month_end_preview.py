@@ -22,6 +22,8 @@ import re
 from decimal import Decimal
 from typing import Any, Optional
 
+from sqlalchemy.exc import OperationalError
+
 from errors import BusinessError, ErrorCode
 from commands.month_end import collect_unclosed_project_costs
 
@@ -295,7 +297,40 @@ def preview_month_close(db: Any, account_id: int, period: str) -> dict:
     qualification / projected_income_tax / projected_pnl_carry /
     unclosed_projects / bank_reconciliation / sources。
     can_close 仅在没有任何阻断项时为 True；待核/阻断一律 False，不伪装通过。
+
+    数据库本身异常（无表/锁定等 OperationalError）也返回阻断包而不是抛异常，
+    让预检在异常账态下仍可读。
     """
+    try:
+        return _build_preview(db, account_id, period)
+    except OperationalError as error:
+        message = f"数据库无法读取（异常账态，预检降级为阻断包）：{error}"
+        return {
+            "period": period,
+            "account_id": account_id,
+            "readonly": True,
+            "can_close": False,
+            "blockers": [{
+                "code": _BLOCKER_LEDGER_MISSING.value,
+                "message": message,
+                "source": "database（schema/connection 异常）",
+            }],
+            "qualification": {"status": "unavailable", "small_micro_unconfirmed": None,
+                              "missing_fields": [], "income_type": None,
+                              "reduction_item": "", "note": message},
+            "projected_income_tax": {"profit": None, "target": None, "posted": None,
+                                     "delta": None, "postable": False, "note": message},
+            "projected_pnl_carry": {"items": [], "total_revenue": None,
+                                    "total_expense": None, "net_profit": None,
+                                    "year_end": False, "year_end_transfer": None,
+                                    "already_closed": False},
+            "unclosed_projects": None,
+            "bank_reconciliation": {"all_confirmed": True, "items": []},
+            "sources": ["database（异常账态降级：各块读数不可用）"],
+        }
+
+
+def _build_preview(db: Any, account_id: int, period: str) -> dict:
     bank_info, bank_blockers = _bank_reconciliation_status(db, account_id, period)
     qualification, projected_tax, tax_blockers = _projected_income_tax(
         db, account_id, period)

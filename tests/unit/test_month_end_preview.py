@@ -112,6 +112,23 @@ class TestReadOnlyContract:
         for blocker in result["blockers"]:
             assert blocker["code"] and blocker["message"] and blocker["source"]
 
+    def test_no_schema_database_degrades_to_blocker_package(self, db):
+        """极端异常账态（连表都没有）：预检降级为阻断包，不抛异常、仍可读。"""
+        from database import Base
+        Base.metadata.drop_all(bind=db.get_bind())
+
+        result = preview_month_close(db, 1, PERIOD)
+
+        assert result["readonly"] is True
+        assert result["can_close"] is False
+        assert result["blockers"], "无 schema 时必须有阻断项而不是抛异常"
+        assert result["projected_income_tax"]["postable"] is False
+        assert result["projected_pnl_carry"]["items"] == []
+        assert result["unclosed_projects"] is None
+        assert {"period", "account_id", "blockers", "qualification",
+                "projected_income_tax", "projected_pnl_carry",
+                "unclosed_projects", "bank_reconciliation", "sources"} <= set(result)
+
 
 class TestQualificationAndProjectedTax:
     def _unset_small_micro_facts(self, db):
