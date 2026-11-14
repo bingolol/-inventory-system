@@ -6,18 +6,24 @@
 2. 显式零金额 → 按同一业务规则校验，不能与「缺金额」混为一谈；
 3. 已月结期间录入 → 两个入口给出一致的业务拒绝（同一错误码、同一期间）；
 4. 正常录入 → 入账效果一致（凭证行一致），审计能识别 AI 操作；
-5. 执行中失败 → 不留下半笔业务或半张凭证。
+5. 执行中失败 → 不留下半笔业务或半张凭证；
+6. 幂等键与重复确认出口 → 两个入口都能用、都按同一判据；
+7. 付款方式合法值与付款状态派生 → 两个入口同一结果，状态不由调用方决定。
 
 判据来源：`docs/架构/单一真相源原则.md` §2.9（缺值抛 TRUTH_SOURCE_FIELD_MISSING，
 0 是金额值不是空值）、`services/accounting_periods.is_period_closed`（月结唯一入口）。
 """
 from decimal import Decimal
 
+import itertools
+import uuid
+
 import pytest
 
 import models
 from errors import BusinessError, ErrorCode
 from helpers import get_account_id, make_headers
+from models import Expense
 from models_finance import AccountMove, AccountMoveLine
 from mcp_server import tools
 
@@ -55,6 +61,19 @@ def _mcp_body(**overrides):
     return body
 
 
+_EXPENSE_SEQ = itertools.count(1)
+
+
+def _distinct_body(**overrides):
+    """每次调用给一个不同描述，让每笔费用在业务上确实是另一笔。
+
+    命令层有「60 秒内同内容重复」闸，判据含描述；同一个类里的用例共享同一个
+    类级数据库，同描述连录会撞闸。描述不参与本文件任何断言，只用来区分单据。
+    """
+    overrides.setdefault("description", f"集成用例-{next(_EXPENSE_SEQ)}")
+    return _http_body(**overrides)
+
+
 def _expense_count(client):
     return client.get("/api/expenses", headers=make_headers()).json()["total"]
 
@@ -78,6 +97,33 @@ def _error_code(response):
     if isinstance(entity.get("error"), dict):
         return entity["error"]["code"]
     return None
+
+
+def _entity(response):
+    """取成功响应体：走 OperationResult 信封时在 entity 里，否则就是顶层。"""
+    body = response.json()
+    entity = body.get("entity")
+    return entity if isinstance(entity, dict) else body
+
+
+def _changes(response):
+    """取成功响应的 changes：AI 网关会把 changes 提到 state_after，两处都认。"""
+    body = response.json()
+    changes = body.get("state_after")
+    if isinstance(changes, dict) and changes:
+        return changes
+    return _entity(response).get("changes") or {}
+
+
+def _error_data(response):
+    """取错误详情：普通路由在顶层 error，走 OperationResult 信封的塞在 entity 里。"""
+    body = response.json()
+    if isinstance(body.get("error"), dict):
+        return body["error"]
+    entity = body.get("entity") or {}
+    if isinstance(entity.get("error"), dict):
+        return entity["error"]
+    raise AssertionError(f"响应里没有错误详情：{body}")
 
 
 def _close_period(client, period):
@@ -181,12 +227,16 @@ class Test已月结期间两个入口一致拒绝:
 
 class Test正常录入两个入口入账一致:
     def test_正常录入生成同一组凭证行(self, client, db):
+        # 两笔描述不同：master 的 60 秒同内容重复闸按描述匹配，同描述会被判重复。
+        # 凭证行只由科目与金额决定，描述不同不影响本用例要比的「入账效果一致」。
         http_response = client.post("/api/expenses", headers=make_headers(),
-                                    json=_http_body(amount="100.00"))
+                                    json=_http_body(amount="100.00",
+                                                    description="HTTP 入口登记"))
         assert http_response.status_code == 200, http_response.text
 
         _set_account()
-        mcp_result = tools.create_expense(_mcp_body(amount=100.00))
+        mcp_result = tools.create_expense(_mcp_body(amount=100.00,
+                                                    description="MCP 入口登记"))
         assert mcp_result["ok"] is True, mcp_result
 
         db.expire_all()
@@ -333,6 +383,25 @@ class Test参数转换入口自己就判合法值:
         # 付款状态由付款方式派生，不是输入字段（输入模型里没有这个属性）
         assert resolve_payment_status(expense) == "unpaid"
 
+    def test_付款状态派生只有付款方式一个判据(self):
+        """派生函数本身要按付款方式给两种值：公司付款未付、个人垫付已付。
+
+        钉函数级判据而不是只钉落库值：个人垫付建单后还会由垫付明细重算状态，
+        只看落库值的话，把派生写死成「未付」也照样绿——判据就退化了。
+        """
+        from services.expense_entry import build_expense, resolve_payment_status
+
+        company = build_expense({"category": "其他", "functional_category": "管理费用",
+                                 "amount": 100, "expense_date": "2026-11-06",
+                                 "payment_method": "company"})
+        advance = build_expense({"category": "其他", "functional_category": "管理费用",
+                                 "amount": 100, "expense_date": "2026-11-06",
+                                 "payment_method": "private_advance",
+                                 "advancer_name": "张三",
+                                 "advance_date": "2026-11-06"})
+        assert resolve_payment_status(company) == "unpaid"
+        assert resolve_payment_status(advance) == "paid"
+
 
 class Test错误文案说人话:
     """用户看到的消息里不许出现 pydantic 英文原文，且要说清是哪种约束。"""
@@ -434,7 +503,10 @@ class Test进凭证字段在操作之前就被拦:
         {"category": "房租"},
     ])
     def test_进凭证的字段不能原地改(self, client, db, payload):
-        created = client.post("/api/expenses", headers=make_headers(), json=_http_body())
+        # 每个参数用例都在同一个类级数据库里先建一笔；描述各不相同，
+        # 避免撞上「60 秒同内容重复」闸（闸的判据含描述，与本用例要验的拦截无关）。
+        created = client.post("/api/expenses", headers=make_headers(),
+                              json=_distinct_body())
         assert created.status_code == 200, created.text
         expense_id = created.json()["entity"]["entity_id"]
 
@@ -451,7 +523,9 @@ class Test进凭证字段在操作之前就被拦:
         assert row["functional_category"] == "管理费用", row
 
     def test_描述等不进凭证的字段可以改(self, client, db):
-        created = client.post("/api/expenses", headers=make_headers(), json=_http_body())
+        created = client.post("/api/expenses", headers=make_headers(),
+                              json=_distinct_body())
+        assert created.status_code == 200, created.text
         expense_id = created.json()["entity"]["entity_id"]
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
                               json={"description": "新描述"})
@@ -462,7 +536,8 @@ class Test进凭证字段在操作之前就被拦:
         assert row["description"] == "新描述", row
 
     def test_改到已月结期间被拒(self, client, db):
-        created = client.post("/api/expenses", headers=make_headers(), json=_http_body())
+        created = client.post("/api/expenses", headers=make_headers(),
+                              json=_distinct_body())
         assert created.status_code == 200, created.text
         expense_id = created.json()["entity"]["entity_id"]
         _close_period(client, "2026-09")
@@ -480,7 +555,7 @@ class Test进凭证字段在操作之前就被拦:
         原地改也会造成台账与总账分家，正确做法一律是冲红重录。
         """
         created = client.post("/api/expenses", headers=make_headers(),
-                              json=_http_body(expense_date="2026-11-10"))
+                              json=_distinct_body(expense_date="2026-11-10"))
         assert created.status_code == 200, created.text
         expense_id = created.json()["entity"]["entity_id"]
         for value in ("随手写的类别", "房租"):
@@ -489,6 +564,192 @@ class Test进凭证字段在操作之前就被拦:
             assert response.status_code in (400, 422), (value, response.text)
             assert _error_code(response) == ErrorCode.VALIDATION_ERROR.value, (value, response.text)
             assert "冲红" in response.text, (value, response.text)
+
+
+class Test幂等键与重复确认两个入口一致:
+    """命令层新增的两道闸，HTTP 与 MCP 必须都能用、都按同一判据。
+
+    1. `request_id` 幂等：同账本内同键只建一单，重复提交返回首次结果并标 replayed；
+    2. `confirm_duplicate_expense_id` 确认出口：60 秒同内容重复先 409，
+       回传提示中的 expense_id 才允许再记一笔，任意其它值不得绕过。
+    """
+
+    def test_http_同request_id重复提交返回首次结果(self, client, db):
+        request_id = f"parity-{uuid.uuid4().hex}"
+        description = f"幂等-{uuid.uuid4().hex[:8]}"
+        first = client.post("/api/expenses", headers=make_headers(),
+                            json=_http_body(request_id=request_id,
+                                            description=description))
+        assert first.status_code == 200, first.text
+        first_id = _entity(first)["entity_id"]
+
+        second = client.post("/api/expenses", headers=make_headers(),
+                             json=_http_body(request_id=request_id, amount="999.00",
+                                             description=description))
+        assert second.status_code == 200, second.text
+        body = _entity(second)
+        assert body["entity_id"] == first_id, body
+        assert _changes(second).get("replayed") is True, second.text
+        assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
+
+    def test_mcp_同request_id重复提交返回首次结果(self, client, db):
+        _set_account()
+        request_id = f"parity-{uuid.uuid4().hex}"
+        description = f"幂等-{uuid.uuid4().hex[:8]}"
+        first = tools.create_expense(_mcp_body(request_id=request_id,
+                                               description=description))
+        first_id = first["result"]["entity_id"]
+
+        second = tools.create_expense(_mcp_body(request_id=request_id, amount=999.00,
+                                                description=description))
+        assert second["result"]["entity_id"] == first_id, second
+        assert second["result"]["changes"].get("replayed") is True, second
+        assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
+
+    def test_http_同内容重复409且确认出口才放行(self, client, db):
+        description = f"重复确认-{uuid.uuid4().hex[:8]}"
+        first = client.post("/api/expenses", headers=make_headers(),
+                            json=_http_body(description=description))
+        assert first.status_code == 200, first.text
+        first_id = _entity(first)["entity_id"]
+
+        blocked = client.post("/api/expenses", headers=make_headers(),
+                              json=_http_body(description=description))
+        assert blocked.status_code == 409, blocked.text
+        assert _error_code(blocked) == ErrorCode.EXPENSE_DUPLICATE_SUSPECTED.value, blocked.text
+        error = _error_data(blocked)
+        assert error["data"]["confirm_field"] == "confirm_duplicate_expense_id", error
+        assert error["data"]["confirm_value"] == first_id, error
+
+        # 错误确认值不能绕过窗口
+        wrong = client.post("/api/expenses", headers=make_headers(),
+                            json=_http_body(description=description,
+                                            confirm_duplicate_expense_id=first_id + 999))
+        assert wrong.status_code == 409, wrong.text
+
+        confirmed = client.post("/api/expenses", headers=make_headers(),
+                                json=_http_body(description=description,
+                                                confirm_duplicate_expense_id=first_id))
+        assert confirmed.status_code == 200, confirmed.text
+        assert _entity(confirmed)["entity_id"] != first_id, confirmed.text
+        assert db.query(Expense).filter(Expense.description == description).count() == 2
+
+    def test_mcp_同内容重复409且确认出口才放行(self, client, db):
+        _set_account()
+        description = f"重复确认-{uuid.uuid4().hex[:8]}"
+        first = tools.create_expense(_mcp_body(description=description))
+        first_id = first["result"]["entity_id"]
+
+        error = _mcp_error(_mcp_body(description=description))
+        assert error.code is ErrorCode.EXPENSE_DUPLICATE_SUSPECTED, error.code
+        assert error.data["confirm_field"] == "confirm_duplicate_expense_id", error.data
+        assert error.data["confirm_value"] == first_id, error.data
+
+        wrong = _mcp_error(_mcp_body(description=description,
+                                     confirm_duplicate_expense_id=first_id + 999))
+        assert wrong.code is ErrorCode.EXPENSE_DUPLICATE_SUSPECTED, wrong.code
+
+        confirmed = tools.create_expense(_mcp_body(
+            description=description, confirm_duplicate_expense_id=first_id))
+        assert confirmed["result"]["entity_id"] != first_id, confirmed
+        assert db.query(Expense).filter(Expense.description == description).count() == 2
+
+    @pytest.mark.parametrize("given", ["paid", "瞎写", None])
+    def test_payment_status不是调用方输入两个入口都按付款方式派生(self, client, db, given):
+        """付款状态由付款方式派生：调用方传什么都不影响落库值，两个入口一致。"""
+        body = _http_body(description=f"派生-{uuid.uuid4().hex[:8]}")
+        if given is None:
+            body.pop("payment_status", None)
+        else:
+            body["payment_status"] = given
+        response = client.post("/api/expenses", headers=make_headers(), json=body)
+        assert response.status_code == 200, response.text
+        assert _entity(response)["data"]["payment_status"] == "unpaid", response.text
+
+        _set_account()
+        mcp = tools.create_expense(_mcp_body(description=f"派生-mcp-{uuid.uuid4().hex[:8]}",
+                                             **({} if given is None else {"payment_status": given})))
+        assert mcp["result"]["data"]["payment_status"] == "unpaid", mcp
+
+
+class Test付款方式与付款状态两个入口一致:
+    """付款方式决定贷方科目、付款状态由付款方式派生——两条都是业务事实，不是调用方输入。"""
+
+    def test_非法付款方式两个入口给同一错误码(self, client, db):
+        """付款方式决定贷方走 2202 还是 2241：非法值两个入口都必须拒，不能一个 422 一个放行。"""
+        body = _http_body(payment_method="瞎写")
+        expenses_before = _expense_count(client)
+        http = client.post("/api/expenses", headers=make_headers(), json=body)
+        assert http.status_code in (400, 422), http.text
+        assert _error_code(http) == ErrorCode.VALIDATION_ERROR.value, http.text
+        assert _expense_count(client) == expenses_before
+
+        _set_account()
+        mcp = _mcp_error(_mcp_body(payment_method="瞎写"))
+        assert mcp.code is ErrorCode.VALIDATION_ERROR, mcp.code
+        assert _expense_count(client) == expenses_before
+
+    def test_个人垫付派生为已付两个入口一致(self, client, db):
+        """垫付即已付：状态由付款方式派生，不靠调用方填。"""
+        body = _http_body(payment_method="private_advance", advancer_name="张三",
+                          advance_date=ACCOUNT_DATE,
+                          description=f"垫付-{uuid.uuid4().hex[:8]}")
+        http = client.post("/api/expenses", headers=make_headers(), json=body)
+        assert http.status_code == 200, http.text
+        assert _entity(http)["data"]["payment_status"] == "paid", http.text
+
+        _set_account()
+        mcp = tools.create_expense(_mcp_body(
+            payment_method="private_advance", advancer_name="李四",
+            advance_date=ACCOUNT_DATE,
+            description=f"垫付-mcp-{uuid.uuid4().hex[:8]}"))
+        assert mcp["result"]["data"]["payment_status"] == "paid", mcp
+
+    def test_payment_status不在工具契约里对外暴露(self):
+        """MCP 侧不再把 payment_status 当输入：契约里没有这个字段，传了也不生效。"""
+        from mcp_server.tools import TOOL_TEMPLATES
+
+        template = next(t for t in TOOL_TEMPLATES if t["name"] == "create_expense")
+        assert "payment_status" not in template["inputSchema"]["properties"]
+        assert "payment_status" not in template["inputSchema"].get("required", [])
+
+    def test_工具契约带上幂等键与重复确认出口(self):
+        """两个新字段必须出现在工具契约里，否则助手看不到、也传不进来。
+
+        schema 从 `ExpenseCreate` 派生，所以新增字段自动可见；这条钉的是
+        「派生没被手工清单取代」——手工清单时代正是靠漏字段造成两个入口分叉。
+        """
+        from mcp_server.tools import TOOL_TEMPLATES
+
+        template = next(t for t in TOOL_TEMPLATES if t["name"] == "create_expense")
+        properties = template["inputSchema"]["properties"]
+        for field in ("request_id", "confirm_duplicate_expense_id",
+                      "advancer_name", "advance_date", "image_url", "currency"):
+            assert field in properties, f"工具契约缺字段 {field}：{sorted(properties)}"
+        assert "request_id" not in template["inputSchema"].get("required", [])
+
+    def test_工具契约保留工具层参数dry_run(self):
+        """从模型派生 schema 时，工具层参数 dry_run 不能被派生逻辑抹掉。
+
+        只按 ExpenseCreate 的字段生成 properties，会把「预演」这个能力从契约里
+        删掉——代码里还在用，助手却看不见，等于能力被隐藏。
+        """
+        from mcp_server.tools import TOOL_TEMPLATES
+
+        template = next(t for t in TOOL_TEMPLATES if t["name"] == "create_expense")
+        schema = template["inputSchema"]
+        assert "dry_run" in schema["properties"], "工具层参数 dry_run 从契约里消失了"
+        assert schema["properties"]["dry_run"]["type"] == "boolean"
+        assert "dry_run" not in schema.get("required", []), "dry_run 是可选参数"
+
+    def test_工具契约声明付款方式合法值(self):
+        """付款方式决定贷方科目，契约里必须给出合法值，不能让助手自己试。"""
+        from enums import PAYMENT_METHOD_VALUES
+        from mcp_server.tools import TOOL_TEMPLATES
+
+        template = next(t for t in TOOL_TEMPLATES if t["name"] == "create_expense")
+        field = template["inputSchema"]["properties"]["payment_method"]
+        assert field["enum"] == list(PAYMENT_METHOD_VALUES), field
 
 
 class Test三条写入路径共用同一套校验:

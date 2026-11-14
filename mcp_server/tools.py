@@ -1256,8 +1256,11 @@ def _expense_payload(arguments: dict) -> dict:
         "payment_method": arguments.get("payment_method"),
         "description": arguments.get("description", ""),
     }
-    # 可选字段原样透传：调用方给了就要么生效要么明确报错，不能静默丢掉
-    for name in ("advancer_name", "advance_date", "currency", "image_url"):
+    # 可选字段原样透传：调用方给了就要么生效要么明确报错，不能静默丢掉。
+    # request_id / confirm_duplicate_expense_id 是命令层的幂等键与重复确认出口，
+    # 丢掉会让 MCP 侧重试变成新建、或永远过不了 60 秒重复闸。
+    for name in ("advancer_name", "advance_date", "currency", "image_url",
+                 "request_id", "confirm_duplicate_expense_id"):
         if name in arguments:
             payload[name] = arguments[name]
     return payload

@@ -467,8 +467,10 @@ def test_partially_paid_expense_cannot_be_edited(client, db):
     bank_id = _seed_bank(client)
     expense_id = _create_expense(client, "100.00")
     assert _pay(client, expense_id, "60.00", bank_id=bank_id).status_code == 200
+    # 改描述：金额/类别这类进凭证的字段在参数契约层就被拒（另一道闸，见
+    # test_expense_entry_parity），所以「已付款禁止修改」这条要用不进凭证的字段来验。
     response = client.put(f"/api/expenses/{expense_id}",
-                          json={"amount": "90.00"}, headers=H)
+                          json={"description": "改个说明"}, headers=H)
     assert response.status_code == 422, response.text
     assert "已付款费用禁止修改" in response.text, response.text
     assert _expense(client, expense_id)["payment_status"] == "partial"

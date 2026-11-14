@@ -46,11 +46,20 @@ def test_expense_category_message_is_plain_text(client):
     assert set(error["action_data"]["options"]) == set(EXPENSE_CATEGORIES)
 
 
-def test_expense_update_category_message_shares_the_template(client):
+def test_expense_update_category_message_is_readable_and_points_to_reversal(client):
+    """更新接口不收类别：消息要说清「进凭证的字段不能原地改」并指向冲红。
+
+    判据变化的原因：类别属于进凭证的字段，更新接口在参数契约层就拒（先于合法值
+    判定），所以这里不再可能走到 EXPENSE_CATEGORY_INVALID。仍然钉两件事：
+    消息全中文可读（不吐内部实现形态）、正确做法指向冲红重录。
+    """
     resp = client.put("/api/expenses/1", json={"category": "类别随手写"}, headers=HEADERS)
     error = _error_payload(resp)
-    assert error["code"] == ErrorCode.EXPENSE_CATEGORY_INVALID.value
-    _assert_readable(error["message"], EXPENSE_CATEGORIES)
+    assert error["code"] == ErrorCode.VALIDATION_ERROR.value
+    assert "费用类别" in error["message"], error["message"]
+    assert "冲红" in error["ai_instruction"], error["ai_instruction"]
+    leaked = [marker for marker in _INTERNAL_MARKERS if marker in error["message"]]
+    assert not leaked, f"消息里出现内部实现形态 {leaked}：{error['message']}"
 
 
 def test_personal_category_message_names_the_direction_in_chinese(client):
