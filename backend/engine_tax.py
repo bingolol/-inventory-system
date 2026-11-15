@@ -132,7 +132,10 @@ class TaxAccrualEngine:
         if reduction:
             result_lines.append(f"所得税减免: {reduction}")
 
-        if r.tax_rate_l2 > 0 and r.delta_l2 != 0:
+        # 计提/冲回只由「资格可过账（上面 assert_income_tax_postable 已校验）+
+        # 差额非零」决定：亏损月份目标税额就是 0、税率也为 0，拿税率当记账前提
+        # 会把「累计亏损要冲回旧计提」整段跳过，累计计提永远收敛不到目标。
+        if r.delta_l2 != 0:
             if prior_year:
                 self._post_prior_year_income_tax(
                     account_id, period, close_dt, abs(r.delta_l2),

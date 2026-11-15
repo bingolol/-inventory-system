@@ -144,6 +144,70 @@ class TestPendingReviewAssessment:
         assert "年应纳税所得额超过" in result.reduction_item
 
 
+class TestLossKeepsQualificationState:
+    """亏损提前返回必须携带完整的资格状态（与盈利分支同一份已算出结果）。
+
+    亏损月份目标税额为 0，调用方要据此冲回以前计提；若亏损分支把
+    small_micro_unconfirmed 回落成 False、qualification_status 回落成空串，
+    资格闸门 postable 会变成 True，未核实的冲回就会被放行。
+    """
+
+    def test_loss_pending_review_keeps_unconfirmed_and_status(self):
+        """PENDING + 亏损：待核标记、缺失项、结构化状态全部保留。"""
+        result = calculate_income_tax(
+            profile=_general_profile(), profit=Decimal("-423.17"),
+            qualification=_assessment(
+                QUALIFICATION_STATUS_PENDING_REVIEW,
+                missing_fields=["从业人数", "资产总额", "行业限制判定"]))
+        assert result.tax_payable == Decimal("0")
+        assert result.tax_rate == Decimal("0")
+        assert result.small_micro_unconfirmed is True
+        assert result.small_micro_missing == "从业人数、资产总额、行业限制判定"
+        assert result.qualification_status == "pending_review"
+        assert result.qualification_missing_fields == [
+            "从业人数", "资产总额", "行业限制判定"]
+        assert result.qualification_conflict_notes == []
+
+    def test_loss_pending_conflict_notes_survive(self):
+        """PENDING 的冲突说明（无缺失项时）同样不能在亏损分支丢失。"""
+        note = "资格判定与数值矛盾：verify_status=qualified 但从业人数 500 人超过法定上限 300 人。"
+        result = calculate_income_tax(
+            profile=_general_profile(), profit=Decimal("-100"),
+            qualification=_assessment(
+                QUALIFICATION_STATUS_PENDING_REVIEW, conflict_notes=[note]))
+        assert result.small_micro_unconfirmed is True
+        assert result.small_micro_missing == note
+        assert result.qualification_conflict_notes == [note]
+
+    def test_loss_qualified_keeps_qualified_status(self):
+        """QUALIFIED + 亏损：不置待核，但状态字段照常回显 qualified。"""
+        result = calculate_income_tax(
+            profile=_general_profile(), profit=Decimal("-423.17"),
+            qualification=_assessment(QUALIFICATION_STATUS_QUALIFIED))
+        assert result.tax_payable == Decimal("0")
+        assert result.small_micro_unconfirmed is False
+        assert result.qualification_status == "qualified"
+        assert result.qualification_missing_fields == []
+
+    def test_loss_disqualified_keeps_disqualified_status(self):
+        """DISQUALIFIED + 亏损：状态原样回显，不因亏损变成「未接线」。"""
+        result = calculate_income_tax(
+            profile=_general_profile(), profit=Decimal("-423.17"),
+            qualification=_assessment(
+                QUALIFICATION_STATUS_DISQUALIFIED, reject_reason="人工核实：限制行业"))
+        assert result.tax_payable == Decimal("0")
+        assert result.qualification_status == "disqualified"
+
+    def test_loss_without_assessment_stays_unwired(self):
+        """qualification=None（未接线调用）：亏损仍不猜状态，三字段保持空形态。"""
+        result = calculate_income_tax(
+            profile=_general_profile(), profit=Decimal("-423.17"))
+        assert result.tax_payable == Decimal("0")
+        assert result.qualification_status == ""
+        assert result.qualification_missing_fields is None
+        assert result.qualification_conflict_notes is None
+
+
 class TestLegacyBehaviorPinned:
     def test_none_qualification_keeps_profile_based_decision(self):
         """qualification=None 保留旧行为：画像 employee_count/total_assets 判待核。"""
