@@ -8,7 +8,9 @@
     状态、业务确认记录（business_facts）、BankReconciliation 状态、操作日志；
   - **P1-2 回归（票面回归#8）**：确认月结后无 6401 结转凭证、无用工性质变更，
     LaborEngagement.PENDING 行仍被人工结转拒绝；
-  - **CLI 同构**：scripts.month_close_precheck 输出与端点同一形状。
+  - **CLI 同构**：scripts.month_close_precheck 输出与端点同一形状；
+  - **展示状态与执行权限分离**：未建调节表显示未对账但不阻断、已确认显示已对账、
+    读取失败显示不可用；closed_state 取 is_period_closed 唯一判据；待核事项只读汇总。
 """
 import importlib.util
 import json
@@ -39,7 +41,7 @@ LABOR_EVIDENCE = "bigboss 口述：与联通项目有关，临时工按次结算
 EXPECTED_KEYS = {
     "period", "account_id", "readonly", "can_close", "blockers", "qualification",
     "projected_income_tax", "projected_pnl_carry", "unclosed_projects",
-    "bank_reconciliation", "sources",
+    "bank_reconciliation", "closed_state", "pending_items", "sources",
 }
 
 
@@ -304,3 +306,108 @@ class TestP12ConfirmedCloseKeepsTwoGates:
         assert _error(transfer)['code'] == 'PROJECT_LABOR_ENGAGEMENT_PENDING'
         db.expire_all()
         assert db.query(AccountMove).count() == moves_before
+
+class TestBankStateSemanticsHttp:
+    """银行对账展示状态：未对账 ≠ 已对账，且不改变既有执行门禁。
+
+    类内共用同一个库（class 级重置），所以每条用例先清掉银行账户与收件，
+    保证断言的是本条用例自己布置的账态。
+    """
+
+    def _clean(self, db):
+        db.query(models_bank.BankReconciliation).delete()
+        db.query(models.BankAccount).delete()
+        db.query(models.InvoiceIntake).delete()
+        db.commit()
+
+    def _bank_account(self, db, number="622200101"):
+        ba = models.BankAccount(account_id=1, bank_name="农业银行",
+                                account_number=number, balance_l4=Decimal("0"))
+        db.add(ba)
+        db.flush()
+        return ba
+
+    def test_no_reconciliation_shows_not_started_and_still_closable(self, db, client):
+        self._clean(db)
+        self._bank_account(db)
+        db.commit()
+
+        body = client.get(f'/api/finance/month-close/preview?period={PERIOD}',
+                          headers=HEADERS).json()
+
+        bank = body["bank_reconciliation"]
+        assert bank["state"] == "not_started"
+        assert bank["all_confirmed"] is False, "没有调节表不得返回全部已确认"
+        assert bank["blocking"] is False
+        # 执行规则不变：未建调节表照旧可月结
+        assert body["can_close"] is True
+
+    def test_confirmed_reconciliation_shows_confirmed(self, db, client):
+        self._clean(db)
+        ba = self._bank_account(db, "622200102")
+        db.add(models_bank.BankReconciliation(
+            bank_account_id=ba.id, account_id=1, period=PERIOD, status="confirmed"))
+        db.commit()
+
+        bank = client.get(f'/api/finance/month-close/preview?period={PERIOD}',
+                          headers=HEADERS).json()["bank_reconciliation"]
+
+        assert bank["state"] == "confirmed"
+        assert bank["all_confirmed"] is True
+        assert bank["blocking"] is False
+
+    def test_pending_items_readonly_and_present(self, db, client):
+        """待核清单只读：拿到清单前后逐表快照不变。"""
+        self._clean(db)
+        self._bank_account(db, "622200103")
+        db.add(models.InvoiceIntake(account_id=1, source="upload", status="pending",
+                                    original_filename="水电费.jpg",
+                                    amount_with_tax=Decimal("120.00")))
+        db.commit()
+        before = _snapshot(db)
+
+        body = client.get(f'/api/finance/month-close/preview?period={PERIOD}',
+                          headers=HEADERS).json()
+
+        db.expire_all()
+        assert _snapshot(db) == before
+        pending = body["pending_items"]
+        assert pending["total"] >= 2  # 待处理原件 + 银行对账未开始
+        sources = {i["source_type"] for i in pending["items"]}
+        assert "invoice_intake" in sources
+        assert "bank_reconciliation" in sources
+        assert pending["coverage_gaps"], "覆盖缺口必须显式声明"
+        for item in pending["items"]:
+            assert {"source_type", "subject", "period", "amount", "impact",
+                    "route", "detail"} <= set(item)
+
+    def test_closed_state_after_close(self, db, client):
+        """已月结状态取 is_period_closed：月结前 False，月结后 True，且与 can_close 分开。"""
+        self._clean(db)
+        # 有收入才真正产生 period_close 结转凭证（空账本不会过账结转凭证）
+        from tests.unit.test_engine_period_close import post_manual_move
+        from account_codes import MAIN_BUSINESS_INCOME
+        from models_finance import Ledger
+        from tests.factories import ensure_default_account
+        from datetime import datetime
+        ensure_default_account(db, account_id=1)
+        ledger = db.query(Ledger).filter(Ledger.code == "test").one()
+        post_manual_move(db, ledger.id, [
+            (MAIN_BUSINESS_INCOME, Decimal("0"), Decimal("800.00")),
+        ], datetime(2026, 6, 10))
+        db.commit()
+
+        before = client.get(f'/api/finance/month-close/preview?period={PERIOD}',
+                            headers=HEADERS).json()
+        assert before["closed_state"]["closed"] is False
+
+        response = client.post('/api/finance/month-close', json={
+            'period': PERIOD, 'require_confirm': False}, headers=HEADERS)
+        assert response.status_code == 200, response.text
+
+        after = client.get(f'/api/finance/month-close/preview?period={PERIOD}',
+                           headers=HEADERS).json()
+        assert after["closed_state"]["closed"] is True
+        assert after["closed_state"]["label"] == "已月结"
+        # 已月结不冒充资料已核清：待核清单照样返回
+        assert after["pending_items"]["total"] is not None

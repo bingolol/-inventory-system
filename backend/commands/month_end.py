@@ -78,16 +78,20 @@ def read_bank_reconciliation_status(db: Any, account_id: int, period: str) -> di
                 "source": BANK_RECONCILIATION_SOURCE,
             })
 
+    # 聚合优先级：未确认（阻断）> 未开始（有账户没建表）> 全部已确认。
+    # 部分账户没建调节表时不能说"已对账"，也不能按"已确认"计数。
+    missing_count = len(bank_accounts) - started_count
     if not bank_accounts:
         state = BankReconciliationState.NO_ACCOUNTS
         note = "本账本没有银行账户，本属期无银行对账适用"
-    elif started_count == 0:
-        state = BankReconciliationState.NOT_STARTED
-        note = (f"{len(bank_accounts)} 个银行账户本属期均未建立调节表：银行对账未开始；"
-                "月结执行规则不因未建调节表阻断，但银行对账不算完成")
     elif unconfirmed_count:
         state = BankReconciliationState.UNCONFIRMED
-        note = f"{unconfirmed_count} 个银行账户的调节表尚未确认，月结执行被阻断"
+        note = (f"{unconfirmed_count} 个银行账户的调节表尚未确认，月结执行被阻断"
+                + (f"；另有 {missing_count} 个账户本属期未建调节表" if missing_count else ""))
+    elif missing_count:
+        state = BankReconciliationState.NOT_STARTED
+        note = (f"{missing_count} 个银行账户本属期未建立调节表：银行对账未开始；"
+                "月结执行规则不因未建调节表阻断，但银行对账不算完成")
     else:
         state = BankReconciliationState.CONFIRMED
         note = f"{len(bank_accounts)} 个银行账户的调节表均已确认"
