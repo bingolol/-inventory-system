@@ -748,6 +748,23 @@ INTAKE_SETTLEMENT_BY_BUSINESS_KIND = {
 
 
 # ── 中文标签映射（前端展示用）──
+# 银行对账聚合状态的合法值与中文标签（/api/enums 下发；前端状态词只从这里取）
+BANK_RECONCILIATION_STATE_VALUES = (
+    BankReconciliationState.NO_ACCOUNTS,
+    BankReconciliationState.NOT_STARTED,
+    BankReconciliationState.UNCONFIRMED,
+    BankReconciliationState.CONFIRMED,
+    BankReconciliationState.UNAVAILABLE,
+)
+
+BANK_RECONCILIATION_STATE_LABELS = {
+    BankReconciliationState.NO_ACCOUNTS: "无适用银行账户",
+    BankReconciliationState.NOT_STARTED: "未对账",
+    BankReconciliationState.UNCONFIRMED: "有调节表未确认",
+    BankReconciliationState.CONFIRMED: "已对账",
+    BankReconciliationState.UNAVAILABLE: "读取失败",
+}
+
 ENUM_LABELS = {
     "order_status": {
         OrderStatus.PENDING: "待处理",
@@ -865,6 +882,8 @@ ENUM_LABELS = {
     "intake_business_kind": INTAKE_BUSINESS_KIND_LABELS,
     "intake_settlement": INTAKE_SETTLEMENT_LABELS,
     "source_ref_types": SOURCE_REF_TYPE_LABELS,
+    # 银行对账聚合状态（月结预检下发）：前端只按值取标签，不抄第二份状态清单
+    "bank_reconciliation_state": BANK_RECONCILIATION_STATE_LABELS,
 }
 
 # ── 枚举导出映射（供 /api/enums 使用）──
@@ -931,4 +950,6 @@ ALL_ENUMS = {
     # 资料收件下拉：按业务类型给出可选收付款方式（#184，前端不抄组合规则）
     "intake_settlement_by_business_kind": {
         kind: list(values) for kind, values in INTAKE_SETTLEMENT_BY_BUSINESS_KIND.items()},
+    # 银行对账聚合状态（月结预检下发）：前端只按值取标签，不抄第二份状态清单
+    "bank_reconciliation_state": BANK_RECONCILIATION_STATE_VALUES,
 }
