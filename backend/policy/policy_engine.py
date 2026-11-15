@@ -172,6 +172,45 @@ def calculate_vat(
     )
 
 
+def _build_income_tax_result(
+    *,
+    profile: EntityProfile,
+    profit: Decimal,
+    tax_rate: Decimal,
+    tax_payable: Decimal,
+    reduction_amount: Decimal,
+    reduction_item: str,
+    small_micro_unconfirmed: bool,
+    small_micro_missing: str,
+    qualification: Optional[QualificationAssessment],
+) -> IncomeTaxResult:
+    """所得税结果的唯一构造接缝：资格状态只在这里落字段。
+
+    个体工商户、亏损、正常计税三个出口都走本函数。资格三态/缺项/冲突与待核
+    标记一旦在某个出口漏写，缺省值就把「待核」读成「未接线/已确认」——下游
+    资格闸门（IncomeTaxResult.postable）随即放行未核实的计提与冲回。字段只从
+    调用方已经算出的同一份结果取，这里不重判资格、不猜默认值；未接线
+    （qualification=None）保持 ""/None 的空形态。
+    """
+    return IncomeTaxResult(
+        profit=profit,
+        tax_rate=tax_rate,
+        tax_payable=tax_payable,
+        reduction_amount=reduction_amount,
+        actual_tax=tax_payable,
+        reduction_item=reduction_item,
+        applied_income_type=profile.income_type,
+        small_micro_unconfirmed=small_micro_unconfirmed,
+        small_micro_missing=small_micro_missing,
+        qualification_status=(qualification.status
+                              if qualification is not None else ""),
+        qualification_missing_fields=(list(qualification.missing_fields)
+                                      if qualification is not None else None),
+        qualification_conflict_notes=(list(qualification.conflict_notes)
+                                      if qualification is not None else None),
+    )
+
+
 def calculate_income_tax(
     profile: EntityProfile,
     profit: Decimal,
@@ -245,18 +284,26 @@ def calculate_income_tax(
                     small_micro_missing = "、".join(missing)
 
     if profile.income_type == "personal":
-        return IncomeTaxResult(
-            profit=profit, tax_rate=Decimal("0"), tax_payable=Decimal("0"),
-            reduction_amount=Decimal("0"), actual_tax=Decimal("0"),
+        # 不适用企业所得税是主体口径，不置小微资格待核（待核标记只表示
+        # 「按 25% 参考值出数、不可过账」）；结构化资格信息照常回显。
+        return _build_income_tax_result(
+            profile=profile, profit=profit, tax_rate=Decimal("0"),
+            tax_payable=Decimal("0"), reduction_amount=Decimal("0"),
             reduction_item="个体工商户缴纳个人所得税，不计提企业所得税",
-            applied_income_type=profile.income_type)
+            small_micro_unconfirmed=small_micro_unconfirmed,
+            small_micro_missing=small_micro_missing,
+            qualification=qualification)
 
     if profit < Decimal("0"):
-        return IncomeTaxResult(
-            profit=profit, tax_rate=Decimal("0"), tax_payable=Decimal("0"),
-            reduction_amount=Decimal("0"), actual_tax=Decimal("0"),
+        # 亏损月份目标税额为 0，但已有计提要按差额冲回：待核标记必须随结果
+        # 一起返回，否则资格闸门会把「未经核实的目标 0」当成可过账目标。
+        return _build_income_tax_result(
+            profile=profile, profit=profit, tax_rate=Decimal("0"),
+            tax_payable=Decimal("0"), reduction_amount=Decimal("0"),
             reduction_item="亏损，不计提所得税",
-            applied_income_type=profile.income_type)
+            small_micro_unconfirmed=small_micro_unconfirmed,
+            small_micro_missing=small_micro_missing,
+            qualification=qualification)
 
     statutory_rate = income_facts.statutory_rate
     reduction_amount = Decimal("0")
@@ -283,16 +330,13 @@ def calculate_income_tax(
         else:
             reduction_item = "一般企业（法定税率25%）"
 
-    return IncomeTaxResult(
-        profit=profit, tax_rate=statutory_rate, tax_payable=tax_payable,
-        reduction_amount=reduction_amount, actual_tax=tax_payable,
+    return _build_income_tax_result(
+        profile=profile, profit=profit, tax_rate=statutory_rate,
+        tax_payable=tax_payable, reduction_amount=reduction_amount,
         reduction_item=reduction_item,
-        applied_income_type=profile.income_type,
         small_micro_unconfirmed=small_micro_unconfirmed,
         small_micro_missing=small_micro_missing,
-        qualification_status=qualification.status if qualification is not None else "",
-        qualification_missing_fields=list(qualification.missing_fields) if qualification is not None else None,
-        qualification_conflict_notes=list(qualification.conflict_notes) if qualification is not None else None)
+        qualification=qualification)
 
 
 class PolicyEngine:

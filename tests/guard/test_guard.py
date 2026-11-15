@@ -744,11 +744,12 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 模型类名限定下的真实列
             ("backend/demo.py", "value = BankStatementLine.amount_l1\n"),
             # 测算结果对象字段：名字不是列，但登记在 _G42_RESULT_OBJECT_FIELDS 放行
+            # （样例只取仍登记且宿主仍读取的字段——登记条目随宿主读取消失即作废）
             ("backend/engine_tax.py",
              "def show(results):\n"
              "    for r in results:\n"
              "        if r.delta_l2:\n"
-             "            return r.tax_rate_l2\n"),
+             "            return r.tax_payable_l2\n"),
             # getattr 字符串形态不在射程（边界）
             ("backend/demo.py", "value = getattr(obj, \"amount_l2\")\n"),
             # 跨关系链不在射程：quantity_l4 是 Inventory 的列，p.inventory 是关系（边界）

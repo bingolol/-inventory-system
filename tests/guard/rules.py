@@ -1881,9 +1881,6 @@ class _G42Exempt:
 #: 文件仍在读它、名字仍未混进映射列——清单烂掉即红。
 _G42_RESULT_OBJECT_FIELDS: tuple[_G42Exempt, ...] = (
     _G42Exempt(
-        "backend/engine_tax.py", "tax_rate_l2", "engine_income_tax.IncomeTaxResult",
-        "所得税测算结果对象的税率字段，不是映射列"),
-    _G42Exempt(
         "backend/engine_tax.py", "profit_l2", "engine_income_tax.IncomeTaxResult",
         "所得税测算结果对象的利润字段，不是映射列"),
     _G42Exempt(
