@@ -707,7 +707,8 @@ class RecurringExpensePlan(Base):
                        comment="[L1-外部] 计划金额；unknown 时必须为空，不填 0（0 是金额值不是'不知道'）")
     fact_source = Column(String(500), nullable=False,
                          comment="[L1-外部] 事实来源：谁在何时依据什么确定该计划（必填）")
-    is_active = Column(Boolean, nullable=False, default=True,
+    # 不写列默认值（G-44）：是否适用是用户登记的显式事实，由写入端给出
+    is_active = Column(Boolean, nullable=False,
                        comment="是否适用；False=本计划暂停，不参与缺漏提示")
     notes = Column(Text, nullable=True, comment="备注；空=未填")
     created_at = Column(DateTime, default=datetime.now)

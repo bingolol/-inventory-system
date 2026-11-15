@@ -25,6 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 import models
 from enums import EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES
+from lineage import reads, writes
 from errors import BusinessError, ErrorCode
 from utils import Q2
 from utils.price import ROUND_HALF_UP
@@ -102,6 +103,7 @@ def _validate_amount(kind: str, amount: Optional[Decimal]) -> Optional[Decimal]:
     return value
 
 
+@writes(models.RecurringExpensePlan.amount_l1)
 def create_plan(db: Any, account_id: int, operator: str, *, category: str,
                 functional_category: str, period_start: str,
                 period_end: Optional[str], amount_kind: str,
@@ -199,6 +201,7 @@ def _expense_exists(db: Any, account_id: int, plan: models.RecurringExpensePlan,
     return None if row is None else row[0]
 
 
+@reads(models.RecurringExpensePlan.amount_l1)
 def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
     """某属期的周期费用缺漏提示（只读，不写任何表）。
 
