@@ -28,12 +28,12 @@
         </div>
       </div>
 
-      <!-- GT-D10：利润在门槛内但两项法定条件未采集时，明确告知按 25% 估算并给补录入口 -->
+      <!-- GT-D10：利润在门槛内但两项法定条件未采集时，只说明"待核、不可据此过账"，不写死税率 -->
       <el-alert
         v-if="r.small_micro_unconfirmed"
         type="warning" :closable="false" show-icon class="it-unconfirmed"
       >
-        <template #title>{{ r.reduction_item || '小微资格未确认，按 25% 估算' }}</template>
+        <template #title>{{ r.reduction_item || '小微资格待核：测算结果为参考值，不可据此过账' }}</template>
         <el-button type="primary" link @click="openAccountSettings">去账本设置补录从业人数 / 资产总额</el-button>
       </el-alert>
 
