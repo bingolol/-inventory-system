@@ -12,6 +12,109 @@ from engine_tax import TaxAccrualEngine
 from engine_tax_check import TaxCheckEngine
 from errors import BusinessError, ErrorCode
 
+# 银行对账读法的来源标识：预检阻断项与执行前置报同一个出处，便于回查
+BANK_RECONCILIATION_SOURCE = (
+    "commands.month_end.read_bank_reconciliation_status"
+    "（月结执行前置与只读预检同一读法）")
+
+
+
+# 银行调节表读取的唯一实现：月结执行前置（MonthEndCloseHandler.handle）与只读预检
+# （commands.month_end_preview）都调本函数，展示语义与执行门禁共用同一份判据。
+# 返回结构：
+#   {"state": 聚合状态, "all_confirmed": 全部账户已确认,
+#    "blocking": 是否存在"有调节表但未确认"的执行阻断, "items": [...], "note": str}
+# 聚合状态取值（enums.BankReconciliationState 真相源）：
+#   no_accounts    没有适用的银行账户（期间无从对账，执行同样不拦）
+#   not_started    有账户但本属期一张调节表都没有（未对账，不阻断执行）
+#   unconfirmed    有调节表且存在未确认的（执行阻断）
+#   confirmed      适用账户的调节表全部已确认
+#   unavailable    读取失败（调用方给不出结论时不冒充已对账）
+def read_bank_reconciliation_status(db: Any, account_id: int, period: str) -> dict:
+    """银行对账状态（只读）：逐账户读本属期调节表，聚合状态与阻断分开表达。
+
+    关键口径：没有调节表 = 未对账，不是"已确认"。执行门禁只拦"有调节表且未确认"，
+    与既有月结执行口径一致；展示层不得把"未开始"说成"已完成"。
+    """
+    import models
+    import models_bank
+    from enums import BankReconciliationState
+
+    bank_accounts = db.query(models.BankAccount).filter(
+        models.BankAccount.account_id == account_id,
+    ).order_by(models.BankAccount.id).all()
+
+    items = []
+    blockers = []
+    unconfirmed_count = 0
+    started_count = 0
+    for ba in bank_accounts:
+        rec = db.query(models_bank.BankReconciliation).filter(
+            models_bank.BankReconciliation.bank_account_id == ba.id,
+            models_bank.BankReconciliation.account_id == account_id,
+            models_bank.BankReconciliation.period == period,
+        ).first()
+        confirmed = bool(rec) and rec.status == "confirmed"
+        if rec is not None:
+            started_count += 1
+        if rec is not None and not confirmed:
+            unconfirmed_count += 1
+        items.append({
+            "bank_account_id": ba.id,
+            "bank_name": ba.bank_name,
+            "account_number": ba.account_number,
+            "status": rec.status if rec else None,
+            "confirmed": confirmed,
+            # 未建调节表 = 未对账（状态词与 confirmed 分开，前端不靠 status is None 猜）
+            "state": (BankReconciliationState.CONFIRMED if confirmed
+                      else BankReconciliationState.UNCONFIRMED if rec is not None
+                      else BankReconciliationState.NOT_STARTED),
+        })
+        if rec is not None and not confirmed:
+            blockers.append({
+                "code": ErrorCode.VALIDATION_ERROR.value,
+                "message": f"银行对账未完成: {ba.bank_name}({ba.account_number}) "
+                           f"调节表状态为 {rec.status}，请先完成银行对账并确认",
+                "source": BANK_RECONCILIATION_SOURCE,
+            })
+
+    if not bank_accounts:
+        state = BankReconciliationState.NO_ACCOUNTS
+        note = "本账本没有银行账户，本属期无银行对账适用"
+    elif started_count == 0:
+        state = BankReconciliationState.NOT_STARTED
+        note = (f"{len(bank_accounts)} 个银行账户本属期均未建立调节表：银行对账未开始；"
+                "月结执行规则不因未建调节表阻断，但银行对账不算完成")
+    elif unconfirmed_count:
+        state = BankReconciliationState.UNCONFIRMED
+        note = f"{unconfirmed_count} 个银行账户的调节表尚未确认，月结执行被阻断"
+    else:
+        state = BankReconciliationState.CONFIRMED
+        note = f"{len(bank_accounts)} 个银行账户的调节表均已确认"
+
+    return {
+        "state": state,
+        # 只有"适用账户全部已确认"才是 True；未开始、无账户、未确认都是 False。
+        # 读取失败由调用方包装成 unavailable，这里不伪造结论。
+        "all_confirmed": bool(bank_accounts) and unconfirmed_count == 0 and started_count == len(bank_accounts),
+        "blocking": bool(blockers),
+        "unconfirmed_count": unconfirmed_count,
+        "started_count": started_count,
+        "account_count": len(bank_accounts),
+        "items": items,
+        "note": note,
+    }, blockers
+
+
+def assert_bank_reconciliation_ready(db: Any, account_id: int, period: str) -> None:
+    """月结执行前置：有调节表且未确认即拒绝（与预检共用同一读法）。"""
+    _info, blockers = read_bank_reconciliation_status(db, account_id, period)
+    if blockers:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": blockers[0]["message"]},
+        )
+
 
 def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Optional[dict]:
     """月结前置检查（#168 第二片）：存在尚未结转到 6401 的项目归集成本时给出提示项。
@@ -158,23 +261,10 @@ class MonthEndClose(Command):
 @register(MonthEndClose)
 class MonthEndCloseHandler(CommandHandler):
     def handle(self, cmd: MonthEndClose, db: Any) -> Any:
-        # ── 前置: 银行调节表必须全部 Confirmed ──
-        import models, models_bank
-        bank_accounts = db.query(models.BankAccount).filter(
-            models.BankAccount.account_id == cmd.account_id,
-        ).all()
-        for ba in bank_accounts:
-            rec = db.query(models_bank.BankReconciliation).filter(
-                models_bank.BankReconciliation.bank_account_id == ba.id,
-                models_bank.BankReconciliation.account_id == cmd.account_id,
-                models_bank.BankReconciliation.period == cmd.period,
-            ).first()
-            if rec and rec.status != "confirmed":
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"银行对账未完成: {ba.bank_name}({ba.account_number}) "
-                            f"调节表状态为 {rec.status}，请先完成银行对账并确认"}
-                )
+        # ── 前置: 有调节表且未确认 → 拒绝（与只读预检共用 read_bank_reconciliation_status）──
+        # 本属期还没有调节表的账户不拦：执行规则允许先月结后补对账，
+        # 但"未开始对账"不得在展示层冒充"已对账"。
+        assert_bank_reconciliation_ready(db, cmd.account_id, cmd.period)
 
         # ── 前置: #168 未结转项目提示（只提示不自动结转）──
         # 存在尚未结转到 6401 的项目归集成本时，月结被阻断在"需确认"这一步，

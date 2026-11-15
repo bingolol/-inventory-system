@@ -305,6 +305,20 @@ def flow_business_kind_for_counter_account(counter_account_code: str) -> str:
     return FlowBusinessKind.PAYMENT_RECEIPT
 
 
+class BankReconciliationState:
+    """银行对账聚合状态（预检与页面展示的唯一词汇，月结执行前置同源）
+
+    与"月结能否执行"分开表达：只有 UNCONFIRMED 会阻断执行；NOT_STARTED 是
+    "还没开始对账"的提示，不是"已对账"。无适用账户、读取失败各有独立取值，
+    不得用 True/False 或空清单冒充其中任何一种。
+    """
+    NO_ACCOUNTS = "no_accounts"      # 本账本没有银行账户：本属期无从对账
+    NOT_STARTED = "not_started"      # 有账户但本属期没有调节表：未对账（不阻断执行）
+    UNCONFIRMED = "unconfirmed"      # 有调节表且未确认：执行阻断
+    CONFIRMED = "confirmed"          # 适用账户的调节表全部已确认
+    UNAVAILABLE = "unavailable"      # 读取失败：给不出结论，不冒充已对账
+
+
 class TransactionType:
     INFLOW = "inflow"
     OUTFLOW = "outflow"
