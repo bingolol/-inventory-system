@@ -19,6 +19,14 @@ vi.mock('element-plus', () => ({
 vi.mock('../../src/api/finance', () => ({
   default: {
     monthClose: vi.fn().mockResolvedValue({ curr_vat: 100, target_income_tax: 20, depreciation_count: 3 }),
+    // 月结页带只读预检面板：执行后要刷新预检，mock 必须提供该调用
+    monthClosePreview: vi.fn().mockResolvedValue({
+      period: '2026-06', can_close: true, blockers: [],
+      closed_state: { closed: false, label: '未月结', note: '' },
+      qualification: { note: '' },
+      bank_reconciliation: { state: 'not_started', all_confirmed: false, blocking: false, items: [], note: '' },
+      pending_items: { items: [], total: 0, by_source: {}, amount_unknown_count: 0, coverage_gaps: [], note: '' },
+    }),
   },
 }))
 
@@ -37,6 +45,9 @@ describe('月结详情提示', () => {
         stubs: {
           'el-card': { template: '<div><slot name="header" /><slot /></div>' },
           'el-date-picker': true,
+          'el-alert': { template: '<div class="alert"><slot name="title" /><slot /></div>' },
+          'el-collapse': { template: '<div><slot /></div>' },
+          'el-collapse-item': { template: '<div><slot /></div>' },
           PageHeader: { template: '<div><slot name="actions" /></div>' },
           StatCards: true,
         },

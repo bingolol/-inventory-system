@@ -12,6 +12,8 @@
         </div>
       </template>
 
+      <MonthClosePreview ref="previewRef" :period="monthClosePeriod" class="preview-box" />
+
       <el-tabs v-model="activeTab" @tab-change="handleTabChange">
         <el-tab-pane label="资产负债表" name="balance-sheet">
           <BalanceSheet :date="reportDate" />
@@ -40,6 +42,7 @@ import BalanceSheet from '../components/BalanceSheet.vue'
 import IncomeStatement from '../components/IncomeStatement.vue'
 import OpeningBalanceTab from '../components/OpeningBalanceTab.vue'
 import CWBBXQYKJZZ from '../components/CWBBXQYKJZZ.vue'
+import MonthClosePreview from '../components/MonthClosePreview.vue'
 import { handleError } from '../utils/errorHandler'
 import { today, yearStart, currentMonth } from '../utils/date'
 
@@ -51,6 +54,7 @@ const startDate = ref(guidePeriod ? `${guidePeriod.slice(0, 4)}-01-01` : yearSta
 const endDate = ref(guidePeriod ? `${guidePeriod}-${new Date(Number(guidePeriod.slice(0, 4)), Number(guidePeriod.slice(5)), 0).getDate()}` : today())
 const monthClosePeriod = ref(currentMonth())
 const monthClosing = ref(false)
+const previewRef = ref(null)
 
 const handleTabChange = (tab) => {
   activeTab.value = tab
@@ -59,7 +63,9 @@ const handleTabChange = (tab) => {
 const handleMonthClose = async () => {
   if (!monthClosePeriod.value) { ElMessage.warning('请先选择月结期间'); return }
   try {
-    await ElMessageBox.confirm(`确认执行 ${monthClosePeriod.value} 月结？\n月结将：\n1. 自动计提固定资产折旧\n2. 计算当月增值税\n3. 计提附加税\n4. 计提企业所得税\n5. 结转损益\n\n月结后该期间数据将被锁定，请确认所有业务已录入完毕。`, '月结确认', { confirmButtonText: '执行月结', cancelButtonText: '取消', type: 'warning' })
+    await ElMessageBox.confirm(
+      `确认执行 ${monthClosePeriod.value} 月结？\n\n月结会生成折旧/摊销、税金计提与损益结转凭证，该期间凭证随即锁定；\n需要更正时走既有冲红重结流程（force 重跑），不直接修改已过账凭证。\n附加税不在月结自动计提，由税务申报录入时过账。\n\n请先看上方预检的阻断原因与待核事项。`,
+      '月结确认', { confirmButtonText: '执行月结', cancelButtonText: '取消', type: 'warning' })
   } catch {
     return
   }
@@ -74,6 +80,8 @@ const handleMonthClose = async () => {
     if (data.target_income_tax !== undefined) msg += `\n所得税: ¥${data.target_income_tax}`
     if (data.depreciation_count !== undefined) msg += `\n折旧: ${data.depreciation_count}项`
     if (msg) ElMessage({ type: 'info', message: `月结详情:${msg}`, duration: 6000 })
+    // 执行后刷新预检：状态与待核清单都以最新读数展示
+    await previewRef.value?.refresh?.()
   } catch (e) { handleError(e, { defaultMsg: '月结失败，请检查该期间是否已月结或存在未处理事务' }) }
   finally { monthClosing.value = false }
 }
@@ -83,4 +91,5 @@ const handleMonthClose = async () => {
 .financial-reports-container {
   padding: 0;
 }
+.preview-box { margin-bottom: 16px; }
 </style>

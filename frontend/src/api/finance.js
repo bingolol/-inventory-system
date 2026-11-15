@@ -14,6 +14,8 @@ export const createCashFlowTransaction = (data) => api.post('/cash-flows/transac
 export const reverseCashFlowTransaction = (id) => api.post(`/cash-flows/transactions/${id}/reverse`)
 // Month Close
 export const monthClose = (period) => api.post('/finance/month-close', { period })
+// 月结预检（只读）：阻断项/已月结状态/银行对账状态/待核事项，执行前先读它
+export const monthClosePreview = (period) => api.get('/finance/month-close/preview', { params: { period } })
 // Opening Balance
 export const getOpeningBalances = () => api.get('/opening-balances')
 export const createOpeningBalance = (data) => api.post('/opening-balances', data)
@@ -30,5 +32,5 @@ export default {
   getCashFlowStatement, getCashFlowTransactions, createCashFlowTransaction,
   getOpeningBalances, createOpeningBalance, updateOpeningBalance, deleteOpeningBalance,
   getTrialBalance, getJournalMoves, getJournalMove, getPartnerReceivable,
-  reverseCashFlowTransaction, monthClose,
+  reverseCashFlowTransaction, monthClose, monthClosePreview,
 }
