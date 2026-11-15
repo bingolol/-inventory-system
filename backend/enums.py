@@ -748,6 +748,21 @@ INTAKE_SETTLEMENT_BY_BUSINESS_KIND = {
 
 
 # ── 中文标签映射（前端展示用）──
+# 周期费用计划：金额性质与逐月判定状态的合法值与标签（/api/enums 下发）
+RECURRING_AMOUNT_KIND_VALUES = ("confirmed", "estimated", "unknown")
+RECURRING_AMOUNT_KIND_LABELS = {
+    "confirmed": "已确认金额",
+    "estimated": "估计金额",
+    "unknown": "金额未知",
+}
+
+RECURRING_PERIOD_STATE_VALUES = ("not_applicable", "missing", "expense_linked")
+RECURRING_PERIOD_STATE_LABELS = {
+    "not_applicable": "本月不适用",
+    "missing": "本月确认未发生",
+    "expense_linked": "已落实费用",
+}
+
 # 银行对账聚合状态的合法值与中文标签（/api/enums 下发；前端状态词只从这里取）
 BANK_RECONCILIATION_STATE_VALUES = (
     BankReconciliationState.NO_ACCOUNTS,
@@ -884,6 +899,8 @@ ENUM_LABELS = {
     "source_ref_types": SOURCE_REF_TYPE_LABELS,
     # 银行对账聚合状态（月结预检下发）：前端只按值取标签，不抄第二份状态清单
     "bank_reconciliation_state": BANK_RECONCILIATION_STATE_LABELS,
+    "recurring_amount_kind": RECURRING_AMOUNT_KIND_LABELS,
+    "recurring_period_state": RECURRING_PERIOD_STATE_LABELS,
 }
 
 # ── 枚举导出映射（供 /api/enums 使用）──
@@ -952,4 +969,7 @@ ALL_ENUMS = {
         kind: list(values) for kind, values in INTAKE_SETTLEMENT_BY_BUSINESS_KIND.items()},
     # 银行对账聚合状态（月结预检下发）：前端只按值取标签，不抄第二份状态清单
     "bank_reconciliation_state": BANK_RECONCILIATION_STATE_VALUES,
+    # 周期费用计划：金额性质与逐月判定状态（前端下拉与状态词只从这里取）
+    "recurring_amount_kind": RECURRING_AMOUNT_KIND_VALUES,
+    "recurring_period_state": RECURRING_PERIOD_STATE_VALUES,
 }

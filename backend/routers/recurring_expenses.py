@@ -1,0 +1,99 @@
+"""周期费用计划 API — 防漏录（第二批）
+
+只读写"计划"与"逐月判定"两张表；补录费用一律走既有 POST /api/expenses（CreateExpense），
+本路由不生成费用、不生成凭证、不写银行流水。
+"""
+
+from datetime import date
+from decimal import Decimal
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from account_dep import get_account_id, get_operator
+from commands.recurring_expense_commands import (
+    create_plan,
+    list_plan_gaps,
+    mark_plan_period,
+    plan_payload,
+)
+from database import get_db
+from models import RecurringExpensePlan
+
+router = APIRouter()
+
+
+class PlanCreateRequest(BaseModel):
+    category: str
+    functional_category: str
+    period_start: str = Field(..., description="计划生效属期 YYYY-MM（含）")
+    period_end: Optional[str] = Field(
+        None, description="计划结束属期 YYYY-MM（含）；空=长期有效，不猜结束月")
+    amount_kind: str = Field(..., description="金额性质：confirmed/estimated/unknown")
+    amount: Optional[Decimal] = Field(
+        None, description="计划金额；unknown 时必须留空，不填 0")
+    fact_source: str = Field(..., description="事实来源：谁在何时依据什么确定该计划")
+    notes: str = ""
+
+
+class PlanPeriodMarkRequest(BaseModel):
+    plan_id: int
+    period: str = Field(..., description="属期 YYYY-MM")
+    state: str = Field(..., description="not_applicable 本月不适用 / missing 本月确认未发生")
+    notes: str = ""
+
+
+@router.get("")
+def list_plans(account_id: int = Depends(get_account_id),
+               db: Session = Depends(get_db)):
+    """计划清单（只读）。金额未知原样返回 None，不填 0。"""
+    rows = db.query(RecurringExpensePlan).filter(
+        RecurringExpensePlan.account_id == account_id,
+    ).order_by(RecurringExpensePlan.id).all()
+    return [plan_payload(row) for row in rows]
+
+
+@router.post("")
+def create_recurring_plan(body: PlanCreateRequest,
+                          account_id: int = Depends(get_account_id),
+                          operator: str = Depends(get_operator),
+                          db: Session = Depends(get_db)):
+    """登记周期费用计划：只写计划表，不产生费用/凭证/流水。"""
+    result = create_plan(
+        db, account_id, operator,
+        category=body.category,
+        functional_category=body.functional_category,
+        period_start=body.period_start,
+        period_end=body.period_end,
+        amount_kind=body.amount_kind,
+        amount=body.amount,
+        fact_source=body.fact_source,
+        notes=body.notes,
+    )
+    db.commit()
+    return result
+
+
+@router.get("/gaps")
+def plan_gaps(period: str = Query(..., description="属期 YYYY-MM"),
+              account_id: int = Depends(get_account_id),
+              db: Session = Depends(get_db)):
+    """某属期的周期费用缺漏提示（只读）：没有计划就不猜该有什么支出。"""
+    return list_plan_gaps(db, account_id, period)
+
+
+@router.post("/periods")
+def mark_period(body: PlanPeriodMarkRequest,
+                account_id: int = Depends(get_account_id),
+                operator: str = Depends(get_operator),
+                db: Session = Depends(get_db)):
+    """用户显式判定某属期：不适用 / 确认未发生。这是用户表态，不是程序推断。"""
+    result = mark_plan_period(
+        db, account_id, operator,
+        plan_id=body.plan_id, period=body.period,
+        state=body.state, notes=body.notes,
+    )
+    db.commit()
+    return result

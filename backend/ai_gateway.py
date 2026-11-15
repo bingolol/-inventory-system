@@ -224,6 +224,26 @@ AI_CAPABILITIES: list[Capability] = [
                "unconfirmed 有调节表未确认（阻断）、confirmed 已对账、unavailable 读取失败；"
                "不得把 not_started 说成已对账",
                params_hint="无 body；query period=YYYY-MM", canonical=True, replaces=[]),
+    # ── 周期费用计划（防漏录）──
+    Capability("GET",    "/api/recurring-expense-plans",
+               "周期费用计划清单（只读）：金额未知原样为空，不填 0",
+               params_hint="无 body", canonical=True, replaces=[]),
+    Capability("POST",   "/api/recurring-expense-plans",
+               "登记周期费用计划（房租/水电等每月应发生的费用）：只写计划，不生成费用/凭证/流水；"
+               "金额性质 confirmed 已确认 / estimated 估计 / unknown 未知（未知必须不传金额）；"
+               "fact_source 必填",
+               params_hint="category,functional_category,period_start(YYYY-MM),amount_kind,fact_source; "
+                           "可选 period_end(空=长期),amount(unknown 时不得传),notes",
+               canonical=True, replaces=[]),
+    Capability("GET",    "/api/recurring-expense-plans/gaps",
+               "某属期的周期费用漏录提示（只读）：只检查用户登记过的计划，没有计划不猜该有什么支出；"
+               "估计金额不是实付",
+               params_hint="query period=YYYY-MM", canonical=True, replaces=[]),
+    Capability("POST",   "/api/recurring-expense-plans/periods",
+               "用户显式判定某属期：not_applicable 本月不适用 / missing 本月确认未发生；"
+               "这不是把金额记成 0，已落实费用由费用单自动判定",
+               params_hint="plan_id,period,state(not_applicable/missing); 可选 notes",
+               canonical=True, replaces=[]),
     Capability("POST",   "/api/finance/month-close",
                "月末结账（自动算税+生成凭证）；小型微利资格待核且所得税测算差额非零时硬阻断"
                "（INCOME_TAX_QUALIFICATION_PENDING，无确认通道），先到账本设置补录资格事实再月结",

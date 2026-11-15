@@ -9,6 +9,7 @@
                       未冲红）
   4. bank_reconciliation     银行对账未完成（有调节表且未确认，或本属期未开始）
   5. unclosed_project_cost   未结转项目成本（复用 collect_unclosed_project_costs）
+  6. recurring_expense_gap   周期费用计划在该属期未落实（用户登记过计划才有；没有计划不猜）
 
 口径约束：
   - 只汇总；不写任何表、不改任何金额、不把原件当有效业务、不自动分配偿还。
@@ -37,6 +38,7 @@ ROUTE_INTAKE = "/intake"
 ROUTE_PROJECT_COST = "/project-cost"
 ROUTE_PERSONAL_ADVANCES = "/personal-advances"
 ROUTE_BANK_RECONCILE = "/bank-reconcile"
+ROUTE_EXPENSES = "/expenses"
 
 # 覆盖缺口：第一批明确没做到的扫描，必须显式声明，不能让清单看起来"已核清"
 COVERAGE_GAPS = [
@@ -166,6 +168,26 @@ def _bank_pending(bank_info: dict) -> list:
     return items
 
 
+def _recurring_gaps(db: Any, account_id: int, period: str) -> list:
+    """周期费用缺漏：只在用户登记过计划时才有提示，程序不猜该有什么支出。"""
+    from commands.recurring_expense_commands import list_plan_gaps
+
+    gaps = list_plan_gaps(db, account_id, period)
+    return [
+        _item(
+            "recurring_expense_gap",
+            f"周期费用未见落实 · {row['category']}（{row['amount_kind_label']}）",
+            period,
+            row["amount"],
+            row["impact"],
+            ROUTE_EXPENSES,
+            {"plan_id": row["plan_id"], "state": row["state"],
+             "amount_kind": row["amount_kind"]},
+        )
+        for row in gaps["items"] if row["state"] == "pending"
+    ]
+
+
 def _unclosed_projects(db: Any, account_id: int, period: str) -> list:
     from commands.month_end import collect_unclosed_project_costs
 
@@ -201,6 +223,7 @@ def collect_pending_items(db: Any, account_id: int, period: str, bank_info: dict
         items += _unallocated_repayments(db, account_id)
         items += _bank_pending(bank_info)
         items += _unclosed_projects(db, account_id, period)
+        items += _recurring_gaps(db, account_id, period)
     except BusinessError:
         raise
     except Exception as error:
