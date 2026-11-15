@@ -411,3 +411,45 @@ class TestBankStateSemanticsHttp:
         assert after["closed_state"]["label"] == "已月结"
         # 已月结不冒充资料已核清：待核清单照样返回
         assert after["pending_items"]["total"] is not None
+
+class TestBankGateUnchangedByDisplayFix:
+    """展示修复不改执行规则：有调节表未确认照旧拒绝月结；无调节表照旧允许。"""
+
+    def _clean(self, db):
+        db.query(models_bank.BankReconciliation).delete()
+        db.query(models.BankAccount).delete()
+        db.commit()
+
+    def _bank_account(self, db, number="622200201"):
+        ba = models.BankAccount(account_id=1, bank_name="中国银行",
+                                account_number=number, balance_l4=Decimal("0"))
+        db.add(ba)
+        db.flush()
+        return ba
+
+    def test_unconfirmed_reconciliation_blocks_execution(self, db, client):
+        self._clean(db)
+        ba = self._bank_account(db, "622200201")
+        db.add(models_bank.BankReconciliation(
+            bank_account_id=ba.id, account_id=1, period=PERIOD, status="draft"))
+        db.commit()
+
+        response = client.post('/api/finance/month-close', json={
+            'period': PERIOD, 'require_confirm': False}, headers=HEADERS)
+
+        assert response.status_code == 422, response.text
+        assert "银行对账未完成" in response.text
+        assert _error(response)["code"] == "VALIDATION_ERROR"
+        db.expire_all()
+        assert db.query(AccountMove).count() == 0, "被拒绝的月结不得留下任何凭证"
+
+    def test_missing_reconciliation_still_allows_execution(self, db, client):
+        self._clean(db)
+        self._bank_account(db, "622200202")
+        db.commit()
+
+        response = client.post('/api/finance/month-close', json={
+            'period': PERIOD, 'require_confirm': False}, headers=HEADERS)
+
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "ok"
