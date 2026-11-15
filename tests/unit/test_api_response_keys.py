@@ -261,6 +261,10 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('GET', '/api/business-todos'),
     ('GET', '/api/cash-flows/statement'),
     ('GET', '/api/finance/journal/moves/{}'),
+    # 月结预检返回动态读数包（阻断项/资格/预计结转/银行五态/待核清单），
+    # 各块字段随账态变化，没有固定 response_model；契约由
+    # tests/unit/test_month_end_preview.py 与 tests/integration/test_month_end_close_preview_http.py 钉住。
+    ('GET', '/api/finance/month-close/preview'),
     ('GET', '/api/finance/receivable/partner/{}'),
     ('GET', '/api/finance/reports/trial-balance'),
     ('GET', '/api/financial-reports/balance-sheet'),
