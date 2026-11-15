@@ -218,8 +218,11 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/bank-transactions",   "录入银行流水（手动流水按经营收付口径派生现金流；投资/筹资类应走关联单据路径）", params_hint="bank_account_id,transaction_type(inflow/outflow),amount,transaction_date; 可选 description,reference_no(为空自动分配)", canonical=True, replaces=[]),
     # ── 月末结账 ──
     Capability("GET",    "/api/finance/month-close/preview",
-               "月结预检（只读：不出凭证、不改状态；返回阻断项/资格待核/预计计提/预计损益结转/未结转项目/银行调节表；"
-               "执行月结前先读它，不要用 month-close 当预演）",
+               "月结预检（只读：不出凭证、不改状态；返回阻断项/资格待核/预计计提/预计损益结转/未结转项目/"
+               "银行对账状态/已月结状态/待核事项汇总；执行月结前先读它，不要用 month-close 当预演）。"
+               "银行对账 state 五态：no_accounts 无账户、not_started 未对账（不阻断月结）、"
+               "unconfirmed 有调节表未确认（阻断）、confirmed 已对账、unavailable 读取失败；"
+               "不得把 not_started 说成已对账",
                params_hint="无 body；query period=YYYY-MM", canonical=True, replaces=[]),
     Capability("POST",   "/api/finance/month-close",
                "月末结账（自动算税+生成凭证）；小型微利资格待核且所得税测算差额非零时硬阻断"

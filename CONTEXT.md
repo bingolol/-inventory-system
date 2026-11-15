@@ -264,6 +264,10 @@ L1 发票 (Invoice/PurchaseOrder)
 
 `POST /api/finance/month-close` 按固定顺序执行：银行对账前置检查 → 折旧计提（`FixedAssetEngine.batch_depreciate`）→ 无形资产摊销 → 增值税计算 → 所得税计提 → **损益结转**（`PeriodCloseEngine` 将收入/费用科目余额结转到 4103 本年利润，12 月追加 4103→4104 年结）→ 税务核对。折旧和摊销计入费用从而影响所得税。月结返回含 `depreciation_count`、`amortization_count`、`period_close_count` 字段。**附加税不在月结自动计提**：由税务申报录入时过账（`DeclareSurcharge` → `tax_surcharge`）。
 
+银行对账前置与展示共用 `commands.month_end.read_bank_reconciliation_status`，但两者表达不同的事：执行门禁只拦"本属期已有调节表且状态非 confirmed"；没有调节表的账户**不阻断**月结，但显示为"未对账"（`state=not_started`），不得当作已对账。聚合状态取 `enums.BankReconciliationState`：`no_accounts` / `not_started` / `unconfirmed` / `confirmed` / `unavailable`（读取失败不冒充已确认）。
+
+`GET /api/finance/month-close/preview`（只读，与执行共用同一读法）分别返回：`closed_state`（已月结与否，判据只取 `services.accounting_periods.is_period_closed`）、`can_close`（只由阻断项决定）、`bank_reconciliation`、`pending_items`（待核事项汇总：待处理原件、用工性质待核、待分配偿还、银行对账未完成、未结转项目成本）。"已月结"不等于"资料已核清"，两者分开展示。
+
 ### BR-13: 银行手续费/利息统一走 post_journal
 
 `POST /api/bank/entry`（直录）和 `POST /api/bank/reconciliation/{id}/generate-entry`（对账补录）均通过 `post_journal` → `JournalEngine.post()` → `engine_journal._build_bank_fee_entry` 生成凭证，保证幂等检查（`source_model + source_id`）和借贷平衡校验。
