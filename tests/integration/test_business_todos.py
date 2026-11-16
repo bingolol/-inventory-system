@@ -289,14 +289,29 @@ def test_unmatched_bank_statement_is_specific_unreconciled_todo(client):
 
 
 def test_two_decisions_cannot_silently_overwrite_each_other(client):
-    from concurrent.futures import ThreadPoolExecutor
+    """同一 revision 的第二次决定必须 409，不能静默覆盖第一次。
+
+    原写法用 ThreadPoolExecutor 共享同一个 TestClient 与同一个 DB Session：
+    客户端非线程安全，两请求若被串行化则恒得 [200,409]，测不到真并发；
+    SQLite 锁冲突时还可能冒 500。结果不确定，属假并发。
+    改为顺序重放同一 revision——这才是「不能静默覆盖」的可判据形态。
+    """
     create_intake(client, '虚构并发待办.pdf')
     task = listing(client)['items'][0]
-    data = {'key': task['key'], 'as_of': '2026-10-24', 'expected_fingerprint': task['fingerprint'],
-        'expected_revision': 0, 'action': 'defer', 'reason': '明确暂缓'}
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: client.post('/api/business-todos/decision', json=data, headers=headers()), range(2)))
-    assert sorted(response.status_code for response in results) == [200, 409], [r.text for r in results]
+    data = {'key': task['key'], 'as_of': '2026-10-24',
+            'expected_fingerprint': task['fingerprint'],
+            'expected_revision': 0, 'action': 'defer', 'reason': '明确暂缓'}
+
+    first = client.post('/api/business-todos/decision', json=data, headers=headers())
+    assert first.status_code == 200, first.text
+
+    # 同一 expected_revision 再提交一次（revision 已变成 1）→ 必须冲突
+    second = client.post('/api/business-todos/decision', json=data, headers=headers())
+    assert second.status_code == 409, second.text
+
+    # 第一次的决定必须还在，没被第二次覆盖
+    after = next(row for row in listing(client)['items'] if row['key'] == task['key'])
+    assert after['status'] == 'deferred'
 
 
 def test_database_failure_returns_explicit_failure_not_empty_todos(client):

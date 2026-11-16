@@ -327,7 +327,6 @@ class TestIdempotencyUnification:
         assert expense_response.status_code in (200, 201), expense_response.text
         payload = {
             "withholding_tax_amount": 0,
-            "withholding_tax_amount": 0,
             "payment_type": "expense",
             "related_entity_type": "expense",
             "related_entity_id": expense_response.json()["entity"]["entity_id"],
