@@ -147,25 +147,27 @@ class TestEntityProfileForIndividualBusiness:
 
 
 class TestNonIndividualAccountsUnchanged:
-    def test_company_account_has_no_individual_config(self, client):
-        code = _code("COMP313C")
-        created = client.post("/api/accounts", json={
-            "name": "虚构公司账本", "type": "company", "code": code,
-            "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"},
-            headers=headers())
-        assert created.status_code == 200, created.text
-        assert created.json()["income_tax_method"] is None
-        assert created.json()["vat_filing_cycle"] is None
+    @pytest.mark.parametrize("account_type, code_prefix, name", [
+        pytest.param("company", "COMP313C", "虚构公司账本", id="公司账本"),
+        pytest.param("personal", "PERS313", "虚构个人账本", id="个人账本"),
+    ])
+    def test_non_individual_account_has_no_individual_config(
+            self, client, account_type, code_prefix, name):
+        """非个体户账本不写个体户配置：income_tax_method 与 vat_filing_cycle 都为空。
 
-    def test_personal_account_creation_is_unchanged(self, client):
-        code = _code("PERS313")
+        两类账本走同一建账入口，只换 type；合并后两类都钉住
+        「个体户专属字段不被写入」这条，比原来各自只钉一半更完整。
+        """
+        code = _code(code_prefix)
         created = client.post("/api/accounts", json={
-            "name": "虚构个人账本", "type": "personal", "code": code,
+            "name": name, "type": account_type, "code": code,
             "taxpayer_type": "small_scale", "urban_tax_rate_tier": "city"},
             headers=headers())
         assert created.status_code == 200, created.text
-        assert created.json()["type"] == "personal"
-        assert created.json()["income_tax_method"] is None
+        body = created.json()
+        assert body["type"] == account_type, body
+        assert body["income_tax_method"] is None, body
+        assert body["vat_filing_cycle"] is None, body
 
     def test_schema_allows_audit_and_undecided_methods(self):
         base = dict(name="虚构个体户", type="individual_business",

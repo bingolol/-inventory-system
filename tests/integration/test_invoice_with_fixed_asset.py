@@ -215,49 +215,6 @@ def test_fixed_asset_invoice_skips_line_total_validation(client):
 
 # ── Behavior 2: 发票金额三件套自动计算且平衡（Critical）──
 
-@pytest.mark.golden
-def test_invoice_amounts_auto_calculated_and_balanced(client):
-    """只传含税金额和税率，系统自动计算不含税金额和税额，且三者平衡"""
-    pid = _create_product(client)
-    response = client.post("/api/invoices/quick", json={
-
-        "certification_status": 'n_a',
-        "is_red_invoice": False,
-        "invoice_no": "FA-INV-002",
-        "direction": "in",
-        "invoice_type": "ordinary",
-        "tax_rate": 0.13,
-        "amount_with_tax": 22600,
-        "tax_amount": 2600,
-        "counterparty_name": "供应商B",
-        "seller_name": "供应商B",
-        "buyer_name": "测试公司",
-        "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
-        "purchase_order_action": "auto_create",
-        "fixed_asset": {
-            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
-            "asset_code": "FA-002",
-            "asset_name": "测试设备B",
-            "salvage_rate": 0.05,
-            "useful_life": 120,
-            "start_date": "2026-06-19"
-        }
-    }, headers={"X-Account-ID": "1"})
-
-    assert response.status_code == 200
-    inv = _extract_data(response.json())
-
-    amount_without_tax = Decimal(inv["amount_without_tax"])
-    tax_amount = Decimal(inv["tax_amount"])
-    amount_with_tax = Decimal(inv["amount_with_tax"])
-
-    assert amount_without_tax == Decimal("20000.00"), f"不含税金额错误: {amount_without_tax}"
-    assert tax_amount == Decimal("2600.00"), f"税额错误: {tax_amount}"
-
-    assert amount_without_tax + tax_amount == amount_with_tax, \
-        f"金额不平衡: {amount_without_tax} + {tax_amount} != {amount_with_tax}"
-
 
 # ── Behavior 3: 事务回滚 — 资产创建失败 → 发票也撤销（High）──
 
@@ -721,20 +678,31 @@ def test_dispose_asset_clears_invoice_association(client):
 # ═══════════════════════════════════════════════════════════
 
 @pytest.mark.golden
-def test_invoice_amounts_match_external_input(client):
-    """验证发票不含税金额/税额/价税合计与外部输入一致"""
+@pytest.mark.parametrize("amount_with_tax, tax_amount, expected_net, expected_tax, code, name, life", [
+    pytest.param(11300, 1300, "10000.00", "1300.00", "FA-ENGINE", "引擎测试设备", 60,
+                 id="11300 含税"),
+    pytest.param(22600, 2600, "20000.00", "2600.00", "FA-INV-002", "测试设备B", 120,
+                 id="22600 含税"),
+])
+def test_invoice_amounts_match_external_input(
+        client, amount_with_tax, tax_amount, expected_net, expected_tax, code, name, life):
+    """发票不含税金额/税额/价税合计与外部输入一致，且三者自洽。
+
+    两种金额规模走同一建票路径，只换金额与资产参数；
+    合并后两个输入都做「不含税 + 税额 == 含税」的平衡校验。
+    """
     pid = _create_product(client)
 
     response = client.post("/api/invoices/quick", json={
 
         "certification_status": 'n_a',
         "is_red_invoice": False,
-        "invoice_no": "FA-INV-ENGINE",
+        "invoice_no": code,
         "direction": "in",
         "invoice_type": "ordinary",
         "tax_rate": 0.13,
-        "amount_with_tax": 11300,
-        "tax_amount": 1300,
+        "amount_with_tax": amount_with_tax,
+        "tax_amount": tax_amount,
         "counterparty_name": "供应商L",
         "seller_name": "供应商L",
         "buyer_name": "测试公司",
@@ -742,21 +710,25 @@ def test_invoice_amounts_match_external_input(client):
         "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
-            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
-            "asset_code": "FA-ENGINE",
-            "asset_name": "引擎测试设备",
+            "depreciation_method": '年限平均法', "accumulated_depreciation": 0,
+            "status": '在用', "tax_rate": 0, "payment_method": 'company',
+            "asset_code": code,
+            "asset_name": name,
             "salvage_rate": 0.05,
-            "useful_life": 60,
+            "useful_life": life,
             "start_date": "2026-06-19"
         }
     }, headers={"X-Account-ID": "1"})
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     inv = _extract_data(response.json())
 
-    assert Decimal(str(inv["amount_without_tax"])) == Decimal("10000")
-    assert Decimal(str(inv["tax_amount"])) == Decimal("1300")
-    assert Decimal(str(inv["amount_with_tax"])) == Decimal("11300")
+    net = Decimal(str(inv["amount_without_tax"]))
+    tax = Decimal(str(inv["tax_amount"]))
+    gross = Decimal(str(inv["amount_with_tax"]))
+    assert net == Decimal(expected_net), f"不含税金额错误: {net}"
+    assert tax == Decimal(expected_tax), f"税额错误: {tax}"
+    assert net + tax == gross, f"不含税 {net} + 税额 {tax} ≠ 含税 {gross}"
 
 
 # ═══════════════════════════════════════════════════════════
