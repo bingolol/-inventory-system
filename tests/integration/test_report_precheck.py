@@ -351,7 +351,28 @@ class TestT2ExportGateLifecycle:
         assert exported.status_code == 200, exported.text
 
     def test_waive_requires_reason_and_then_allows_export(self, client):
+        """waive 必须给原因：空原因拒，给了原因才放行导出。
+
+        原来只走「带原因 → ready」，没有负向断言，
+        名字里的 requires_reason 完全没被钉住。
+        """
         warning_id = _create_warning(client, category='pending_confirm', row_code='IS-1')
+
+        # 负向：空原因 / 纯空白都不能 waive
+        for blank_reason in ('', '   '):
+            warning = _warning(client, warning_id)
+            response = client.post(f'/api/report-warnings/{warning_id}/decision', json={
+                'warning_id': warning_id,
+                'expected_revision': warning['decision_revision'],
+                'expected_fingerprint': warning['fingerprint'],
+                'decision': 'waive', 'reason': blank_reason,
+            }, headers=HEADERS)
+            assert response.status_code == 422, \
+                f"空原因 {blank_reason!r} 不该放行：{response.text}"
+            # 空原因是字段级必填校验，落 VALIDATION_ERROR（不是契约级拒绝）
+            assert response.json()['error']['code'] == 'VALIDATION_ERROR'
+
+        # 正向：给了原因才放行
         _decide(client, warning_id, 'waive', '该提示属于上期，已保留说明')
         preview = _preview(client)
         assert preview.json()['ready'] is True, preview.json()['gate']
