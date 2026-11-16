@@ -102,7 +102,9 @@ class TestReadOnlyContract:
         result = preview_month_close(db, 99, PERIOD)  # account 99 不存在
         assert result["can_close"] is False
         codes = [b["code"] for b in result["blockers"]]
-        assert "TRUTH_SOURCE_FIELD_MISSING" in codes or "VALIDATION_ERROR" in codes
+        # 实测两个阻断项都是 VALIDATION_ERROR；原来宽容二选一，
+        # 分不出「总账未初始化」与「真相源字段缺失」两条不同分支
+        assert codes == ["VALIDATION_ERROR", "VALIDATION_ERROR"], codes
         messages = "；".join(b["message"] for b in result["blockers"])
         assert "总账未初始化" in messages
         assert result["projected_pnl_carry"]["items"] == []

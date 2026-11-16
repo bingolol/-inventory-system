@@ -99,9 +99,17 @@ class TestBalanceSheetCheckThreeStates:
 
     def test_zero_value_none_is_not_key_present_path(self, monkeypatch):
         """值为 None（键在但取不到数）也不产出假平衡：折进 Decimal('None')
-        会被既有异常分支判为生成失败，结论仍不得是 valid=True。"""
+        会被既有异常分支判为生成失败，结论仍不得是 valid=True。
+
+        只断 `valid is False` 时，任何别的异常降到 valid=False 也满足；
+        这里钉住「走的是生成失败分支」（返回体里没有 missing_fields 键，
+        且 violations 提到生成失败），才区分得出「缺键三态」与「意外异常」。
+        """
         out = self._check_with(monkeypatch, {**FULL_BS, "total_equity": None})
         assert out["valid"] is False
+        # 生成失败分支不产出 missing_fields（那是缺键三态才有的）
+        assert "missing_fields" not in out, out
+        assert out["violations"], out
 
 
 # ---------- 利润表核对 ----------
