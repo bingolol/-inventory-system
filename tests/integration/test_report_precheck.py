@@ -294,13 +294,14 @@ def _confirm_explanation(client, warning_id):
 
 class TestCashFlowRollingBalance:
     def test_default_date_with_opening_bank_does_not_block_on_cash_balance_rows(self, client, db):
-        today = date.today()
+        # 业务日期固定：期初 2026-01-01、报表期间 2026-09-30。
+        # 原写法用 date.today() 同时派生两者，跨年后语义随日历改变。
         opening = client.post('/api/opening-balances', json={
             "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
-            'date': f'{today.year}-01-01', 'bank_balance': '1.00', 'paid_in_capital': '1.00',
+            'date': '2026-01-01', 'bank_balance': '1.00', 'paid_in_capital': '1.00',
         }, headers=HEADERS)
         assert opening.status_code == 200, opening.text
-        report = _report(client, today.isoformat(), 'monthly')
+        report = _report(client, '2026-09-30', 'monthly')
         assert report['precheck']['ready'] is True
         anchor = f"{report['report_type']}:{report['period_start']}:{report['period_end']}"
 
@@ -315,7 +316,7 @@ class TestCashFlowRollingBalance:
         assert [row.check_code for row in rows] == ['opening_balance_check']
 
         # 导出门只剩年初待确认；现金余额滚动行不产生额外阻断，也不放宽门本身。
-        gate = _preview(client, today.isoformat(), 'monthly').json()
+        gate = _preview(client, '2026-09-30', 'monthly').json()
         assert gate['ready'] is False
         assert [item.get('check_code') for item in gate['gate']['blockers']] == [
             'opening_balance_check']

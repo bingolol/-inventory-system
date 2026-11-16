@@ -201,7 +201,10 @@ def test_partial_red_return_only_reverses_mapped_line_and_once(client, db):
         AccountMove.source_type == 'purchase_return').count()
 
     second = _reverse(client, original.id, red_id)
-    assert second.status_code in (400, 409, 422), second.text
+    # 二次冲红实测是 422 + VALIDATION_ERROR（「该红字发票已冲红，不能重复冲红」）；
+    # 原来三码任选，判不出拒绝来源
+    assert second.status_code == 422, second.text
+    assert second.json()["error"]["code"] == "VALIDATION_ERROR", second.text
     db.expire_all()
     assert db.query(StockMove).filter(
         StockMove.source_id == red_id,
