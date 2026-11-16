@@ -196,39 +196,27 @@ class TestNoInvoicePurchaseIdempotency:
 
 
 class TestNoInvoicePurchaseValidation:
-    def test_zero_quantity_rejected(self, client):
+    @pytest.mark.parametrize("quantity", [0, -3])
+    def test_non_positive_quantity_rejected(self, client, quantity):
+        """数量必须为正：0 与负数都拒（与销售侧同一口径）。"""
         supplier_id = _supplier_id(client)
         product_id, _ = api_create_product(client, _headers())
         resp = _post_no_invoice(
             client, supplier_id=supplier_id,
-            items=[{"product_id": product_id, "quantity": 0, "unit_price": "100.00"}],
+            items=[{"product_id": product_id, "quantity": quantity,
+                    "unit_price": "100.00"}],
         )
         assert resp.status_code == 422, resp.text
 
-    def test_negative_quantity_rejected(self, client):
+    @pytest.mark.parametrize("unit_price", ["0", "-1.00"])
+    def test_non_positive_unit_price_rejected(self, client, unit_price):
+        """单价必须为正：0 与负数都拒。"""
         supplier_id = _supplier_id(client)
         product_id, _ = api_create_product(client, _headers())
         resp = _post_no_invoice(
             client, supplier_id=supplier_id,
-            items=[{"product_id": product_id, "quantity": -3, "unit_price": "100.00"}],
-        )
-        assert resp.status_code == 422, resp.text
-
-    def test_zero_unit_price_rejected(self, client):
-        supplier_id = _supplier_id(client)
-        product_id, _ = api_create_product(client, _headers())
-        resp = _post_no_invoice(
-            client, supplier_id=supplier_id,
-            items=[{"product_id": product_id, "quantity": 1, "unit_price": "0"}],
-        )
-        assert resp.status_code == 422, resp.text
-
-    def test_negative_unit_price_rejected(self, client):
-        supplier_id = _supplier_id(client)
-        product_id, _ = api_create_product(client, _headers())
-        resp = _post_no_invoice(
-            client, supplier_id=supplier_id,
-            items=[{"product_id": product_id, "quantity": 1, "unit_price": "-1.00"}],
+            items=[{"product_id": product_id, "quantity": 1,
+                    "unit_price": unit_price}],
         )
         assert resp.status_code == 422, resp.text
 

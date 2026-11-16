@@ -225,19 +225,27 @@ def _assert_no_bank_transactions(db):
 
 
 class TestPrivateAdvanceTaxPayment:
-    def test_private_advance_does_not_touch_company_bank(self, client, db):
-        bank_id = _seed_bank(client, Decimal("200"))
-        _seed_vat(db, Decimal("1"))
+    def _assert_untouched_bank(self, client, db, bank_id, expected_balance):
+        """个人垫付缴税的共同断言链：不动银行 + 贷 2241 而非 1002 + 状态已缴清。"""
+        assert _assert_no_bank_transactions(db) is None
+        assert _bank_balance(client, bank_id) == expected_balance
 
-        response = _tax_payment(client, Decimal("1"), payment_method="private_advance", advancer_name="虚构垫付人甲")
+        report = client.get(
+            "/api/financial-reports/balance-sheet?date=2026-10-31", headers=HEADERS)
+        assert report.status_code == 200, report.text
+        body = report.json()
+        assert Decimal(str(body["monetary_funds"])) == expected_balance
+        assert Decimal(str(body["other_payable"])) == Decimal("1.00")
+
+    def _run_payment(self, client, db, bank_id):
+        response = _tax_payment(client, Decimal("1"), payment_method="private_advance",
+                                advancer_name="虚构垫付人甲")
         assert response.status_code == 200, response.text
         payment = _payment_row(db, _entity_id(response))
 
         assert payment.payment_method == "private_advance"
         assert payment.bank_account_id is None
         assert payment.bank_transaction_id is None
-        _assert_no_bank_transactions(db)
-        assert _bank_balance(client, bank_id) == Decimal("200.00")
 
         lines = _payment_lines(db, payment.id)
         assert ("222103", Decimal("1.00"), Decimal("0.00")) in lines
@@ -247,32 +255,34 @@ class TestPrivateAdvanceTaxPayment:
         status = _tax_status(db)
         assert status["status"] == "已缴清"
         assert status["paid_amount"] == Decimal("1.00")
+        return payment
 
-        report = client.get(
-            "/api/financial-reports/balance-sheet?date=2026-10-31", headers=HEADERS)
-        assert report.status_code == 200, report.text
-        body = report.json()
-        assert Decimal(str(body["monetary_funds"])) == Decimal("200.00")
-        assert Decimal(str(body["other_payable"])) == Decimal("1.00")
+    def test_private_advance_does_not_touch_company_bank(self, client, db):
+        """余额 200 档：个人垫付缴税完全不动公司银行。"""
+        bank_id = _seed_bank(client, Decimal("200"))
+        _seed_vat(db, Decimal("1"))
+
+        payment = self._run_payment(client, db, bank_id)
+        assert payment.bank_account_id is None
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
+        self._assert_untouched_bank(client, db, bank_id, Decimal("200.00"))
 
 
 class TestPrivateAdvanceTaxPaymentWithSmallBalance:
     def test_100_yuan_bank_stays_untouched(self, client, db):
+        """余额 100 档：小额余额下同样不动银行（与 200 档同一断言链）。
+
+        两档不能并成参数表：`/api/opening-balances` 每账套只允许一条，
+        同一 fixture 上建第二次会 409。所以保留两个类、共用同一组断言助手。
+        """
         bank_id = _seed_bank(client, Decimal("100"))
         _seed_vat(db, Decimal("1"))
 
-        response = _tax_payment(client, Decimal("1"), payment_method="private_advance", advancer_name="虚构垫付人甲")
-        assert response.status_code == 200, response.text
-        payment = _payment_row(db, _entity_id(response))
-
+        helper = TestPrivateAdvanceTaxPayment()
+        payment = helper._run_payment(client, db, bank_id)
         assert payment.bank_account_id is None
-        assert payment.bank_transaction_id is None
-        _assert_no_bank_transactions(db)
         assert _bank_balance(client, bank_id) == Decimal("100.00")
-        lines = _payment_lines(db, payment.id)
-        assert ("222103", Decimal("1.00"), Decimal("0.00")) in lines
-        assert ("2241", Decimal("0.00"), Decimal("1.00")) in lines
-        assert _tax_status(db)["status"] == "已缴清"
+        helper._assert_untouched_bank(client, db, bank_id, Decimal("100.00"))
 
 
 class TestPrivateAdvancePaymentCreatesLinkedDetail:
