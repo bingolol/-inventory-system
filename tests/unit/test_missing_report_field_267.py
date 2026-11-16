@@ -196,20 +196,22 @@ class TestIncomeTaxCaliberRaisesOnMissingKey:
         return income_tax_router._calc_accounting_caliber(
             None, 1, datetime(2026, 1, 1), datetime(2027, 1, 1))
 
-    def test_missing_total_operating_expenses_raises_not_negative(self, monkeypatch):
-        """N2 复现钉：缺 total_operating_expenses 不得再算出 -10.00 写进申报。"""
-        payload = _without(FULL_TAX_IS, "total_operating_expenses")
+    @pytest.mark.parametrize("missing_key", [
+        pytest.param("total_operating_expenses", id="缺营业费用"),
+        pytest.param("revenue", id="缺收入"),
+    ])
+    def test_missing_key_raises_truth_source_error(self, monkeypatch, missing_key):
+        """所得税口径缺键必须抛 TRUTH_SOURCE_FIELD_MISSING 并点名缺哪个键。
+
+        N2 复现钉：缺 total_operating_expenses 时不得再算出 -10.00 写进申报。
+        两档走同一 raise 点，都带 field_label，所以断言统一取并集。
+        """
+        payload = _without(FULL_TAX_IS, missing_key)
         with pytest.raises(BusinessError) as exc:
             self._calc(monkeypatch, payload)
         assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
-        assert exc.value.data["field"] == "total_operating_expenses"
+        assert exc.value.data["field"] == missing_key
         assert exc.value.data["field_label"]
-
-    def test_missing_revenue_raises(self, monkeypatch):
-        payload = _without(FULL_TAX_IS, "revenue")
-        with pytest.raises(BusinessError) as exc:
-            self._calc(monkeypatch, payload)
-        assert exc.value.data["field"] == "revenue"
 
     def test_full_fields_values_unchanged(self, monkeypatch):
         out = self._calc(monkeypatch, dict(FULL_TAX_IS))
