@@ -87,6 +87,9 @@ beforeEach(() => {
 })
 
 describe('首次建账表单（D1）', () => {
+  // mountLoginAsFirstTime 里有动态 import('../../src/views/Login.vue')，
+  // 并行跑全套件时首次编译较慢（单跑约 1.6s，并行时可能超 5s 默认阈值），
+  // 故本条单独放宽到 15s。
   it('渲染纳税人身份与城建税档次两个必选下拉，选项与标签取自 /api/enums', async () => {
     const wrapper = await mountLoginAsFirstTime()
 
@@ -103,7 +106,7 @@ describe('首次建账表单（D1）', () => {
     expect(text).toContain('其他地区（1%）')
     // 初始化按钮仍在
     expect(text).toContain('初始化系统')
-  })
+  }, 15000)
 
   it('提交注册时携带两个字段的取值', async () => {
     const wrapper = await mountLoginAsFirstTime()
