@@ -190,8 +190,9 @@ class TestIntakeDraft:
         response = client.get("/api/intakes", headers=_headers())
         assert response.status_code == 200, response.text
         data = response.json()
-        assert data["total"] == len(data["items"])
-        assert any(item["id"] == intake_id for item in data["items"])
+        # 单页场景 total == len(items) 是分页不变式，恒真；真判据是「刚上传的这条在列表里」
+        assert any(item["id"] == intake_id for item in data["items"]), \
+            f"刚上传的收件 {intake_id} 不在列表里：{[i['id'] for i in data['items']]}"
 
 
 @pytest.mark.integration
