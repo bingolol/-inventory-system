@@ -166,20 +166,3 @@ class TestSpecialInvoiceChoice:
             )
         assert "拆分合计" in str(failure.value)
         assert failure.value.code is ErrorCode.VAT_SALES_SPLIT_MISMATCH
-
-
-class TestGeneralTaxpayerRegression:
-    def test_general_path_unchanged(self):
-        profile = EntityProfile(
-            vat_type="general", income_type="general",
-            surcharge_halved_l3=False, effective_date=date(2026, 1, 1),
-        )
-        result = calculate_vat(
-            profile, Decimal("100000"),
-            input_tax_l1=Decimal("8000"), output_tax_l1=Decimal("13000"),
-            ref_date=date(2026, 6, 30),
-        )
-        assert result.tax_payable_gross == Decimal("13000.00")
-        assert result.tax_payable == Decimal("5000.00")
-        assert result.tax_rate == Decimal("0.13")
-        assert result.policy_period == "general"

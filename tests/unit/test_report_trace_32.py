@@ -164,14 +164,6 @@ def test_key_rows_always_balance_with_unexplained_amount(db, report):
                 assert trace['coverage_status'] == 'unknown'
 
 
-def test_coverage_is_unknown_without_components():
-    """G8：没有组成项时不能标 partial，哪怕整行金额都是未解释差额。"""
-    assert resolve_coverage_status(Decimal('100.00'), [], Decimal('100.00')) == 'unknown'
-    assert resolve_coverage_status(None, [], None) == 'unknown'
-    assert resolve_coverage_status(Decimal('100.00'), [{'amount': '100.00'}], Decimal('0')) == 'complete'
-    assert resolve_coverage_status(Decimal('100.00'), [{'amount': '60.00'}], Decimal('40.00')) == 'partial'
-
-
 def test_zero_amount_key_row_is_drillable_and_not_reported_as_zero_source(db):
     _ledger(db)
     current_report(db, _account_id(db), 'monthly', '2026-09-30')

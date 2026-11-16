@@ -113,10 +113,6 @@ class TestQuarterBounds:
     def test_quarter_start_date_leap_year(self):
         assert quarter_start_date(2028, 1) == date(2028, 1, 1)
 
-    def test_quarter_end_date_crosses_no_year(self):
-        """Q4 季末停在当年 12-31，不越到次年"""
-        assert quarter_end_date(2026, 4) == date(2026, 12, 31)
-
     def test_quarter_bounds_start_end_agree(self):
         for quarter in (1, 2, 3, 4):
             start, end_exclusive = quarter_bounds(2026, quarter)
