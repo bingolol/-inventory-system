@@ -178,11 +178,14 @@ class Test列引用形式:
         assert "列引用" in message and "from_fields=[StockMove.quantity_l1]" in message, (
             "提示要直接给出可照抄的列引用形状，不能只说「改列引用」")
 
-    def test_derives_源字段同样过存在性与层级校验(self, clean_registry, probe_mapping):
-        """票面 AC：存在性校验对 @derives 的 from_fields 同样生效
+    def test_derives_源字段同样过注释前缀校验(self, clean_registry, probe_mapping):
+        """@derives 的 from_fields 源字段走与首参同一套注释前缀校验。
 
         合成列有 _l2 后缀但注释没写层级前缀。作为源字段引用时它必须走和首参同一套
-        校验，报我们的错误而不是装饰器之外的 AttributeError。
+        校验，报我们的 LineageDeclarationError 而不是装饰器之外的 AttributeError。
+
+        注意：这条覆盖的是**注释前缀校验**，不是存在性校验——传入的
+        ProbeModel.amount_l2 是真实存在的映射列。存在性校验由本文件另一条覆盖。
         """
         from lineage import LineageDeclarationError, derives
         from models import Inventory
