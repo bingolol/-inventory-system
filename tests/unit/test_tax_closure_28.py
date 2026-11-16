@@ -449,7 +449,13 @@ class TestTaxDeclarationStatusDebitLines:
         db.flush()
         _vat_declaration(db, period="2026-09", payable=Decimal("100"), taxpayer="general")
         row = derive_tax_status(db, 1, "vat", "2026-09")
-        assert [line["account_code"] for line in row["debit_lines"]] == ["222107"]
+        # 断全字典（与同文件 test_small_scale_... 的写法一致）：
+        # 只断科目码时，金额算错不会红
+        assert row["debit_lines"] == [{
+            "account_code": "222107",
+            "account_name": "未交增值税",
+            "amount": Decimal("100.00"),
+        }], row["debit_lines"]
 
     def test_surcharge_status_exposes_three_debit_lines(self, db, ledger):
         _surcharge_declaration(db)
@@ -470,11 +476,13 @@ class TestTaxDeclarationStatusDebitLines:
             tax_supplement=Decimal("100.00"),
         special_business_prepaid=Decimal("0")), db)["declaration"]
         row = derive_tax_status(db, 1, "income_tax", "2026-Q3")
+        # 期望值写固定常量，不取同次命令的输出：
+        # 取输出等于用被测结果验证被测结果，金额算错也自洽
         assert row["debit_lines"] == [{
             "account_code": "222105",
             "account_name": "应交所得税",
-            "amount": Decimal(str(declared["tax_supplement_l1"])),
-        }]
+            "amount": Decimal("100.00"),
+        }], row["debit_lines"]
 
 
 class TestSurchargeDeclarationPosting:
