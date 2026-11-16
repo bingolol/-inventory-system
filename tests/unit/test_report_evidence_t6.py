@@ -218,7 +218,12 @@ def test_income_tax_declaration_due_makes_posting_pending(db, version):
 
 
 def test_tax_period_range_tolerates_malformed_period():
-    """畸形属期按未知属期返回 None，不得抛 BusinessError 打挂只读证据接口。"""
+    """畸形属期按未知属期返回 None，不得抛 BusinessError 打挂只读证据接口。
+
+    这是私有函数直测（函数名带下划线）：重命名或搬家即红，属代码搬家型。
+    接缝级保护在下面 test_summary_survives_malformed_tax_period——走公开入口
+    evidence_summary，畸形属期同样不能打挂只读接口。
+    """
     from services.report_evidence import _tax_period_range
 
     assert _tax_period_range(None) is None
