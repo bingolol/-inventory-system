@@ -109,12 +109,21 @@ class TestReadOnlyContract:
         assert result["projected_income_tax"]["postable"] is False
 
     def test_every_blocker_has_code_message_source(self, db, ledger):
-        """阻断项三件套：code/message/source 齐全，来源可回查。"""
+        """阻断项三件套：code/message/source 齐全，且 source 能定位到具体实现。
+
+        原来只断 `source` 非空，`source="x"` 也算过——那不叫「可回查」。
+        这里钉住 source 必须指到具体函数（与同文件其他阻断项的写法一致）。
+        """
         seed_unclosed_200(db, ledger)
         result = preview_month_close(db, 1, PERIOD)
         assert result["blockers"], "有未结转项目时必须有阻断项"
         for blocker in result["blockers"]:
-            assert blocker["code"] and blocker["message"] and blocker["source"]
+            assert blocker["code"], blocker
+            assert blocker["message"], blocker
+            # 来源必须可回查：带模块/函数限定名，不是随便一个非空串
+            source = blocker["source"]
+            assert source, blocker
+            assert "." in source, f"来源应指到模块.函数，实际 {source!r}"
 
     def test_no_schema_database_degrades_to_blocker_package(self, db):
         """极端异常账态（连表都没有）：预检降级为阻断包，不抛异常、仍可读。"""
