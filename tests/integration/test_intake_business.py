@@ -286,10 +286,13 @@ class TestCompanyPurchase:
         assert result['result']['payment_id'] > 0
         assert 'personal_advance_id' not in result['result']
         lines = [line for v in result['result']['vouchers'] for line in v['lines']]
-        assert sum(float(line['debit']) for line in lines if line['account_code'] == '1405') == 113
+        assert sum(Decimal(str(line['debit'])) for line in lines
+                   if line['account_code'] == '1405') == Decimal('113'), (
+        '库存商品借方合计应为 113')
         bank_data = client.get('/api/bank-accounts', headers=headers()).json()
         bank_rows = bank_data.get('items', []) if isinstance(bank_data, dict) else bank_data
-        assert float(next(row for row in bank_rows if row['id'] == bank_id)['balance']) == 470
+        assert Decimal(str(next(row for row in bank_rows
+                            if row['id'] == bank_id)['balance'])) == Decimal('470')
         purchases = client.get('/api/purchases', headers=headers()).json()['items']
         assert purchases[0]['payment_status'] == 'partial'
         detail = client.get('/api/finance/receivable/partner/2?partner_type=supplier&as_of_date=2026-10-31', headers=headers())
