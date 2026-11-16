@@ -17,7 +17,7 @@ from engine_fixed_asset import FixedAssetEngine
 from finance_integration import CHART_OF_ACCOUNTS
 from commands.product_commands import AdjustInventory
 from enums import OrderType, PaymentStatus, OrderStatus
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 
 
 # ═══════════════════════════════════════════════════════════
@@ -128,7 +128,10 @@ class TestFix7DisposalDateRequired:
         eng = FixedAssetEngine(db, account_id=1)
         with pytest.raises(BusinessError) as exc_info:
             eng.record_disposal(asset.id, disposal_price=Decimal("50000"))
-        assert "处置日期" in str(exc_info.value.data) or "处置日期" in str(exc_info.value)
+        # 钉错误码 + details 关键词：原来 `or` 两侧本质同一句话，
+        # 只要任意一侧含词就过，且不钉 code
+        assert exc_info.value.code is ErrorCode.VALIDATION_ERROR, exc_info.value.code
+        assert "处置日期" in exc_info.value.data["details"], exc_info.value.data
 
     def test_disposal_with_explicit_date(self, db, asset):
         """传入 disposal_date 应正常处置"""
