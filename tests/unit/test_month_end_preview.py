@@ -280,7 +280,14 @@ class TestBankReconciliationBlocker:
         return ba
 
     def test_draft_reconciliation_blocks(self, db, ledger):
-        """③银行对账未确认 → 阻断项，文案与 handle 前置同一口径。"""
+        """③银行对账未确认 → 阻断项，且与 handle 前置同一口径。
+
+        「同一口径」要真调 handle 才能证：预检说阻断、月结命令也说阻断，
+        才算两处一致。只断预检一侧时，handle 那侧的口径漂移看不出来。
+        """
+        from commands.month_end import MonthEndClose, MonthEndCloseHandler
+        from errors import BusinessError, ErrorCode
+
         ba = self._make_bank_account(db)
         db.add(models_bank.BankReconciliation(
             bank_account_id=ba.id, account_id=1, period=PERIOD, status="draft"))
@@ -295,8 +302,23 @@ class TestBankReconciliationBlocker:
         assert "draft" in blocker["message"]
         assert result["can_close"] is False
 
+        # handle 侧对照：同一份数据下月结命令也必须以同一错误码拒绝
+        with pytest.raises(BusinessError) as failure:
+            MonthEndCloseHandler().handle(
+                MonthEndClose(account_id=1, operator="test", period=PERIOD,
+                              require_confirm=False), db)
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+        assert "银行对账未完成" in failure.value.data["details"]
+
     def test_no_reconciliation_row_does_not_block(self, db, ledger):
-        """无调节表记录不阻断（与 handle 前置语义一致：有表且非 confirmed 才拦）。"""
+        """无调节表记录不阻断（与 handle 前置语义一致：有表且非 confirmed 才拦）。
+
+        「同一口径」要真调 handle 才能证：预检不阻断时，月结命令也不得
+        因「银行对账未完成」拒绝。只断预检一侧时，handle 那侧多拦一笔看不出来。
+        """
+        from commands.month_end import MonthEndClose, MonthEndCloseHandler
+        from errors import BusinessError
+
         self._make_bank_account(db)
         db.commit()
 
@@ -310,6 +332,19 @@ class TestBankReconciliationBlocker:
             result["bank_reconciliation"]
         assert result["bank_reconciliation"]["items"][0]["status"] is None
         assert not any("银行对账" in b["message"] for b in result["blockers"])
+
+        # handle 侧对照：无调节表时不得以「银行对账未完成」为由拒绝
+        # （月结可能因别的业务前置被拒，故只钉这一条原因）
+        raised = None
+        try:
+            MonthEndCloseHandler().handle(
+                MonthEndClose(account_id=1, operator="test", period=PERIOD,
+                              require_confirm=False), db)
+        except BusinessError as failure:
+            raised = failure
+        detail = str(raised.data) if raised is not None else ""
+        assert "银行对账未完成" not in detail, (
+            f"无调节表时 handle 仍以银行对账为由拒绝：{detail}")
 
     def test_confirmed_reconciliation_does_not_block(self, db, ledger):
         ba = self._make_bank_account(db)
