@@ -110,9 +110,16 @@ def test_intangible_asset_status_is_validated_on_create_and_update():
 
 
 def test_asset_category_lists_reach_patterns_and_the_enum_endpoint():
-    """#191 两类资产各自独立清单：清单→pattern→/api/enums 一条链，两类不共用成员。"""
+    """#191 两类资产各自独立清单：清单→pattern→/api/enums 一条链。
+
+    两清单仅在「其他」这个兜底类别上共用。
+    """
     assert ALL_ENUMS["asset_categories"] == ASSET_CATEGORIES
     assert ALL_ENUMS["intangible_asset_categories"] == INTANGIBLE_ASSET_CATEGORIES
+    # 两清单确实共用「其他」这一个兜底类别（实测），所以不能断言互斥；
+    # 钉住当前交集内容，交集一旦扩大就红——这才是「各自独立清单」的可判据形态
+    overlap = set(ASSET_CATEGORIES) & set(INTANGIBLE_ASSET_CATEGORIES)
+    assert overlap == {"其他"}, f"两类资产类别清单的交集变了：{sorted(overlap)}"
     from schemas.finance import FixedAssetCreate, IntangibleAssetCreate
 
     fixed = dict(asset_code="FA-CAT-1", name="虚构类别设备", original_value=100,
