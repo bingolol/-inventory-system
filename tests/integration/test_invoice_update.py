@@ -2,6 +2,8 @@
 import uuid
 from decimal import Decimal
 
+import pytest
+
 from factories import api_create_product
 from models import Invoice, OperationLog
 from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
@@ -57,27 +59,25 @@ def _posted_purchase_invoice(client):
 
 # ── #103 整票税率摘要 ──────────────────────────────────────
 
-def test_tax_rate_summary_can_be_cleared_to_null(client, db):
-    invoice_id = _create_manual_invoice(client)
+@pytest.mark.parametrize("initial_rate, put_rate, expected_rate", [
+    pytest.param("0.13", None, None, id="可清空为null"),
+    pytest.param(None, "0.06", Decimal("0.060"), id="可重新设定"),
+])
+def test_tax_rate_summary_round_trip(client, db, initial_rate, put_rate, expected_rate):
+    """整票税率摘要两个方向都要通：能清成 null，也能从 null 重新设值。
+
+    两档只有初始值与目标值不同，落库断言一致（响应回显 + DB 值）。
+    """
+    invoice_id = _create_manual_invoice(client, tax_rate=initial_rate)
 
     response = client.put(
-        f'/api/invoices/{invoice_id}', json={'tax_rate': None}, headers=_headers())
+        f'/api/invoices/{invoice_id}', json={'tax_rate': put_rate}, headers=_headers())
 
     assert response.status_code == 200, response.text
-    assert response.json()['data']['tax_rate'] is None
+    assert response.json()['data']['tax_rate'] == (
+        None if expected_rate is None else float(expected_rate))
     db.expire_all()
-    assert db.get(Invoice, invoice_id).tax_rate_l1 is None
-
-
-def test_tax_rate_summary_can_be_set_again(client, db):
-    invoice_id = _create_manual_invoice(client, tax_rate=None)
-
-    response = client.put(
-        f'/api/invoices/{invoice_id}', json={'tax_rate': '0.06'}, headers=_headers())
-
-    assert response.status_code == 200, response.text
-    db.expire_all()
-    assert db.get(Invoice, invoice_id).tax_rate_l1 == Decimal('0.060')
+    assert db.get(Invoice, invoice_id).tax_rate_l1 == expected_rate
 
 
 # ── #102 行明细更正 ────────────────────────────────────────

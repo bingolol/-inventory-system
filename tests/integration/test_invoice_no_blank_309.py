@@ -102,22 +102,22 @@ def _assert_blank_rejected(response):
 class TestQuickInvoiceNoBlank:
     """POST /api/invoices/quick 的空号码拦截与首尾空白归一"""
 
-    def test_quick_out_rejects_blank_invoice_no(self, client):
-        product_id = ensure_test_product()
-        before = _residual_counts()
-        for blank in ("", "   "):
-            response = client.post("/api/invoices/quick",
-                                   json=_quick_out_payload(product_id, blank),
-                                   headers=_headers())
-            _assert_blank_rejected(response)
-        assert _residual_counts() == before
+    @pytest.mark.parametrize("direction, blanks", [
+        pytest.param("out", ("", "   "), id="销项"),
+        pytest.param("in", ("", "\t\n "), id="进项"),
+    ])
+    def test_quick_rejects_blank_invoice_no(self, client, direction, blanks):
+        """进销两个方向的空白票号都要拒，且不留残留数据。
 
-    def test_quick_in_rejects_blank_invoice_no(self, client):
+        两档只有 payload 构造器（进/销）与空白串集合不同：
+        销项用空格、进项用制表符与换行，都是 `strip()` 后为空。
+        """
         product_id = ensure_test_product()
+        build = _quick_out_payload if direction == "out" else _quick_in_payload
         before = _residual_counts()
-        for blank in ("", "\t\n "):
+        for blank in blanks:
             response = client.post("/api/invoices/quick",
-                                   json=_quick_in_payload(product_id, blank),
+                                   json=build(product_id, blank),
                                    headers=_headers())
             _assert_blank_rejected(response)
         assert _residual_counts() == before
@@ -183,27 +183,31 @@ class TestManualInvoiceNoBlank:
         finally:
             db.close()
 
-    def test_manual_update_trims_surrounding_spaces(self, client):
+    @pytest.mark.parametrize("put_body, expect_renamed", [
+        pytest.param("trim", True, id="首尾空白被归一"),
+        pytest.param("keep", False, id="未传票号保持原值"),
+    ])
+    def test_manual_update_invoice_no_semantics(self, client, put_body, expect_renamed):
+        """PUT 更新票号的两条语义：给了就归一后写入，没给就保持原值。
+
+        「给了」这一档的入参带首尾空白，验证 `strip()`；「没给」这一档只改 notes，
+        验证缺省字段不被改写（PATCH 语义）。
+        """
         invoice_no = _uniq("UPD-BASE")
         created = client.post("/api/invoices", json=_manual_payload(invoice_no),
                               headers=_headers())
         assert created.status_code == 200, created.text
         invoice_id = created.json()["data"]["id"]
 
-        renamed = _uniq("UPD-TRIM")
-        response = client.put(f"/api/invoices/{invoice_id}",
-                              json={"invoice_no": f" {renamed}  "}, headers=_headers())
-        assert response.status_code == 200, response.text
-        assert response.json()["data"]["invoice_no"] == renamed
-
-    def test_update_without_invoice_no_keeps_original(self, client):
-        invoice_no = _uniq("UPD-KEEP")
-        created = client.post("/api/invoices", json=_manual_payload(invoice_no),
-                              headers=_headers())
-        assert created.status_code == 200, created.text
-        invoice_id = created.json()["data"]["id"]
+        if expect_renamed:
+            renamed = _uniq("UPD-TRIM")
+            body = {"invoice_no": f" {renamed}  "}
+            expected = renamed
+        else:
+            body = {"notes": "只改备注"}
+            expected = invoice_no
 
         response = client.put(f"/api/invoices/{invoice_id}",
-                              json={"notes": "只改备注"}, headers=_headers())
+                              json=body, headers=_headers())
         assert response.status_code == 200, response.text
-        assert response.json()["data"]["invoice_no"] == invoice_no
+        assert response.json()["data"]["invoice_no"] == expected
