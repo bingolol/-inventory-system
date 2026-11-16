@@ -332,7 +332,14 @@ class TestIdempotentReplayBeatsGate:
         assert blocked.status_code == 409, blocked.text
         assert _error(blocked)["code"] == "PERIOD_CLOSED", blocked.text
         db.expire_all()
-        assert db.query(Expense).count() == 2, "被闸门拒的新写入不得落库"
+        # 按 request_id 过滤后计数，不依赖前序用例留下的行：
+        # 只数本用例的两次提交，第一次必须落库、第二次（被闸门拒）必须不落
+        assert db.query(Expense).filter(
+            Expense.request_id == "probe-replay-002").count() == 1, \
+            "第一次提交应落库"
+        assert db.query(Expense).filter(
+            Expense.request_id == "probe-replay-003").count() == 0, \
+            "被闸门拒的新写入不得落库"
 
 
     def test_direct_handler_call_also_replays(self, db, closed_april):
@@ -409,9 +416,14 @@ class TestMcpOwnJudgmentsConsolidated:
         assert result["already_closed"] is False, result
 
     def test_month_end_close_allowed_when_close_voucher_is_reversed(self, db):
-        """误判反例：月结凭证已红冲，月结不得再被判成「重复月结」。"""
+        """误判反例：月结凭证已红冲，月结不得再被判成「重复月结」。
+
+        必须真的布景「已红冲的 period_close 凭证」——只 _unclose 撤掉期间表时，
+        判据靠「期间表本来就没行」也能通过，与宣称的红冲场景无关。
+        """
         tools = _bind_mcp_account()
         _unclose(db, "2026-05")
+        _reversed_close_voucher(db, month="2026-05")
         assert is_period_closed(db, 1, date(2026, 5, 1)) is False
 
         result = tools.month_end_close({"period": "2026-05", "dry_run": True})
