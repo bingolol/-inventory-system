@@ -11,6 +11,10 @@ from helpers import make_headers
 
 HEADERS = make_headers()
 
+XLSX_CONTENT_TYPE = (
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+)
+
 
 def _count_excel_rows(content):
     wb = load_workbook(BytesIO(content))
@@ -59,80 +63,89 @@ class TestExportProducts:
 
 
 class TestExportInventory:
-    def test_export_inventory_excel(self, client):
-        resp = client.get("/api/export/inventory?format=excel", headers=HEADERS)
-        assert resp.status_code == 200
-        assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        assert _count_excel_rows(resp.content) >= 1  # 至少表头行
-
-    def test_export_inventory_alert_only(self, client):
-        resp = client.get("/api/export/inventory?format=excel&alert_only=true", headers=HEADERS)
-        assert resp.status_code == 200
-        assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    @pytest.mark.parametrize("query, label", [
+        pytest.param("format=excel", "默认全量", id="default"),
+        pytest.param("format=excel&alert_only=true", "只看告警", id="alert_only"),
+    ])
+    def test_export_inventory_excel(self, client, query, label):
+        """库存导出两种口径都要出真 xlsx（至少表头行）。"""
+        resp = client.get(f"/api/export/inventory?{query}", headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["content-type"] == XLSX_CONTENT_TYPE
+        assert _count_excel_rows(resp.content) >= 1, label
 
 
 class TestExportPurchases:
-    def test_export_purchases_excel(self, client):
+    @pytest.mark.parametrize("query, label", [
+        pytest.param("format=excel", "默认全量", id="default"),
+        pytest.param("format=excel&start_date=2026-01-01&end_date=2026-12-31",
+                     "日期区间", id="date_filter"),
+    ])
+    def test_export_purchases_excel(self, client, query, label):
+        """采购导出两种口径都要出真 xlsx；日期参数被忽略也会在这里露出来。"""
         api_create_product(client, HEADERS)
         api_create_supplier(client, HEADERS)
-        resp = client.get("/api/export/purchases?format=excel", headers=HEADERS)
-        assert resp.status_code == 200
-        assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        assert _count_excel_rows(resp.content) >= 1
-
-    def test_export_purchases_with_date_filter(self, client):
-        resp = client.get("/api/export/purchases?format=excel&start_date=2026-01-01&end_date=2026-12-31", headers=HEADERS)
-        assert resp.status_code == 200
-        assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        resp = client.get(f"/api/export/purchases?{query}", headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["content-type"] == XLSX_CONTENT_TYPE
+        assert _count_excel_rows(resp.content) >= 1, label
 
 
 class TestExportSales:
-    def test_export_sales_excel(self, client):
+    @pytest.mark.parametrize("query, label", [
+        pytest.param("format=excel", "默认全量", id="default"),
+        pytest.param("format=excel&start_date=2026-01-01&end_date=2026-12-31",
+                     "日期区间", id="date_filter"),
+    ])
+    def test_export_sales_excel(self, client, query, label):
+        """销售导出两种口径都要出真 xlsx。"""
         api_create_product(client, HEADERS)
         api_create_customer(client, HEADERS)
-        resp = client.get("/api/export/sales?format=excel", headers=HEADERS)
-        assert resp.status_code == 200
-        assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        assert _count_excel_rows(resp.content) >= 1
-
-    def test_export_sales_with_date_filter(self, client):
-        resp = client.get("/api/export/sales?format=excel&start_date=2026-01-01&end_date=2026-12-31", headers=HEADERS)
-        assert resp.status_code == 200
-        assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        resp = client.get(f"/api/export/sales?{query}", headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["content-type"] == XLSX_CONTENT_TYPE
+        assert _count_excel_rows(resp.content) >= 1, label
 
 
 class TestExportProductsBatch:
-    def test_export_batch_valid_ids(self, client):
+    @pytest.mark.parametrize("product_ids, label", [
+        pytest.param("", "空 id", id="empty"),
+        pytest.param("abc", "非数字 id", id="non_numeric"),
+    ])
+    def test_export_batch_invalid_ids(self, client, product_ids, label):
+        """products-batch 的 id 参数非法时必须拒，不能静默导出空表。"""
+        resp = client.get(f"/api/export/products-batch?product_ids={product_ids}",
+                          headers=HEADERS)
+        assert resp.status_code in (400, 422), f"{label}: {resp.text}"
+
+    @pytest.mark.parametrize("query_suffix, check", [
+        pytest.param("", "xlsx", id="default_excel"),
+        pytest.param("&format=csv", "csv", id="csv"),
+    ])
+    def test_export_batch_formats(self, client, query_suffix, check):
+        """products-batch 两种格式都出真内容：默认 xlsx，csv 时是真 CSV。"""
         pid, _ = api_create_product(client, HEADERS)
-        resp = client.get(f"/api/export/products-batch?product_ids={pid}", headers=HEADERS)
-        assert resp.status_code == 200
-
-    def test_export_batch_empty_ids(self, client):
-        resp = client.get("/api/export/products-batch?product_ids=", headers=HEADERS)
-        assert resp.status_code in (400, 422)
-
-    def test_export_batch_invalid_ids(self, client):
-        resp = client.get("/api/export/products-batch?product_ids=abc", headers=HEADERS)
-        assert resp.status_code in (400, 422)
-
-    def test_export_batch_csv(self, client):
-        pid, _ = api_create_product(client, HEADERS)
-        resp = client.get(f"/api/export/products-batch?product_ids={pid}&format=csv", headers=HEADERS)
-        assert resp.status_code == 200
-        assert _is_csv(resp.content)
+        resp = client.get(f"/api/export/products-batch?product_ids={pid}{query_suffix}",
+                          headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        if check == "csv":
+            assert _is_csv(resp.content), resp.content[:100]
+        else:
+            assert resp.headers["content-type"] == XLSX_CONTENT_TYPE
 
 
 class TestExportProfit:
-    def test_export_profit_excel(self, client):
-        resp = client.get("/api/export/profit?format=excel", headers=HEADERS)
-        assert resp.status_code == 200
-        assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        assert _count_excel_rows(resp.content) >= 1
-
-    def test_export_profit_with_dates(self, client):
-        resp = client.get("/api/export/profit?format=excel&start_date=2026-01-01&end_date=2026-12-31", headers=HEADERS)
-        assert resp.status_code == 200
-        assert resp.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    @pytest.mark.parametrize("query, label", [
+        pytest.param("format=excel", "默认全量", id="default"),
+        pytest.param("format=excel&start_date=2026-01-01&end_date=2026-12-31",
+                     "日期区间", id="date_filter"),
+    ])
+    def test_export_profit_excel(self, client, query, label):
+        """利润导出两种口径都要出真 xlsx。"""
+        resp = client.get(f"/api/export/profit?{query}", headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["content-type"] == XLSX_CONTENT_TYPE
+        assert _count_excel_rows(resp.content) >= 1, label
 
     def test_export_profit_matches_filing_income_statement(self, client):
         """导出利润数字必须与申报口径利润表逐项相等，订单行只作业务计数。"""

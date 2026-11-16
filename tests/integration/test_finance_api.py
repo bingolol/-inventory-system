@@ -89,16 +89,9 @@ class TestJournalMoves:
         data = resp.json()
         assert data["total"] >= 1
         sale_moves = data["items"]
+        # 先钉非空，再逐条钉类型——空列表时 all() 恒真，不能只靠它
         assert len(sale_moves) >= 1
         assert all(m["move_type"] == "sale_order" for m in sale_moves)
-
-    def test_filter_by_move_type(self, client):
-        resp = client.get("/api/finance/journal/moves",
-                          params={"move_type": "sale_order"},
-                          headers=HEADERS)
-        assert resp.status_code == 200
-        for m in resp.json()["items"]:
-            assert m["move_type"] == "sale_order"
 
     def test_filter_by_date(self, client):
         resp = client.get("/api/finance/journal/moves",
@@ -155,25 +148,14 @@ class TestTrialBalance:
     """试算平衡表 API"""
 
     def test_balanced_after_sale(self, client):
+        """试算平衡表：先造一笔销售，再同时钉服务端结论与原始两数。
+
+        `balanced` 在生产端就是 `total_debit == total_credit` 的别名，
+        只断其中一个等于没断：这里既断 `balanced is True`，
+        也直断借贷两数相等且非零（空库时两者都退化成 0 == 0）。
+        """
         pid = ensure_test_product(1)
         cid = _get_cid(client, "TB1")
-        _create_sale(client, pid, cid)
-
-        resp = client.get("/api/finance/reports/trial-balance",
-                          params={"date": "2026-12-31"},
-                          headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "rows" in data
-        assert "total_debit" in data
-        assert "total_credit" in data
-        assert data["balanced"] is True, \
-            f"试算不平衡: 借={data['total_debit']}, 贷={data['total_credit']}"
-
-    def test_total_debit_equals_total_credit(self, client):
-        """借=贷且金额非零：空库时 balanced 与借贷相等都退化成 0 == 0，必须先造一笔销售。"""
-        pid = ensure_test_product(1)
-        cid = _get_cid(client, "TB2")
         _create_sale(client, pid, cid)
 
         resp = client.get("/api/finance/reports/trial-balance",
@@ -184,8 +166,8 @@ class TestTrialBalance:
         assert data["rows"], data
         assert Decimal(str(data["total_debit"])) > 0, data
         assert Decimal(str(data["total_debit"])) == Decimal(str(data["total_credit"])), data
-        # balanced 是接口自己算的结论，不是借贷两数的同义反复——它必须跟着一致
-        assert data["balanced"] is True, data
+        assert data["balanced"] is True, \
+            f"试算不平衡: 借={data['total_debit']}, 贷={data['total_credit']}"
 
     def test_balance_sheet_reflects_posted_sale(self, client):
         """有业务时资产负债表三项金额非零且仍平衡。
@@ -212,36 +194,31 @@ class TestTrialBalance:
 class TestPartnerReceivable:
     """往来余额 + 账龄 API"""
 
-    def test_customer_balance_and_aging(self, client):
+    @pytest.mark.parametrize("as_of_date", [
+        pytest.param(None, id="默认as_of"),
+        pytest.param("2026-06-30", id="显式as_of"),
+    ])
+    def test_customer_balance_and_aging(self, client, as_of_date):
+        """客户往来余额与账龄：默认 as_of 与显式 as_of 都必须给出四个账龄桶。
+
+        显式传 as_of_date 是前端的常态（AgingReport 总是传），两档只有这一个入参不同。
+        """
         pid = ensure_test_product(1)
         cid = _get_cid(client, "PR1")
         _create_sale(client, pid, cid)
 
+        params = {"partner_type": "customer"}
+        if as_of_date is not None:
+            params["as_of_date"] = as_of_date
         resp = client.get(f"/api/finance/receivable/partner/{cid}",
-                          params={"partner_type": "customer"},
-                          headers=HEADERS)
+                          params=params, headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
         assert data["partner_id"] == cid
         assert data["partner_type"] == "customer"
         assert float(data["balance"]) != 0
         for bucket in ("0-30", "31-60", "61-90", "90+"):
-            assert bucket in data["aging"]
-
-    def test_explicit_as_of_date(self, client):
-        """显式传 as_of_date 仍可用（前端 AgingReport 总是传）"""
-        pid = ensure_test_product(1)
-        cid = _get_cid(client, "PR3")
-        _create_sale(client, pid, cid)
-
-        resp = client.get(f"/api/finance/receivable/partner/{cid}",
-                          params={"partner_type": "customer", "as_of_date": "2026-06-30"},
-                          headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert float(data["balance"]) != 0
-        for bucket in ("0-30", "31-60", "61-90", "90+"):
-            assert bucket in data["aging"]
+            assert bucket in data["aging"], data["aging"]
 
     def test_bad_as_of_date_rejected(self, client):
         """非法日期格式返回 422 而非 500"""
