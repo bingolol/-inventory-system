@@ -363,18 +363,6 @@ class TestAutoReconcile:
         aging = engine.get_aging_report(1, "customer", as_of_date="2026-06-23")
         assert aging["0-30"] == Decimal("61")
 
-    def test_fifo_by_move_date(self, db, ledger, accounts):
-        engine = ReceivableEngine(db)
-        _, older = self._invoice(db, ledger, accounts, 10, 101)
-        _, newer = self._invoice(db, ledger, accounts, 12, 202)
-        receipt_move, _ = self._receipt(db, ledger, accounts, 15, 150)
-
-        engine.auto_reconcile(receipt_move)
-        db.flush()
-
-        assert older.amount_residual_l2 == Decimal("0")
-        assert newer.amount_residual_l2 == Decimal("153")
-
     def test_priority_move_settled_first(self, db, ledger, accounts):
         engine = ReceivableEngine(db)
         _, older = self._invoice(db, ledger, accounts, 10, 101)

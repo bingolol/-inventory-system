@@ -562,11 +562,17 @@ class Test进凭证字段在操作之前就被拦:
         payload.update(overrides)
         return payload
 
-    def test_前端全量载荷只改说明能保存(self, client, db):
-        """网页「编辑 → 改一句说明 → 保存」必须成功。
+    @pytest.mark.parametrize("override, field, expected", [
+        pytest.param({"description": "网页上改的说明"}, "description",
+                     "网页上改的说明", id="改说明"),
+        pytest.param({"image_url": "http://example.test/receipt.png"}, "image_url",
+                     "http://example.test/receipt.png", id="改图片"),
+    ])
+    def test_前端全量载荷只改不进凭证字段能保存(self, client, db, override, field, expected):
+        """网页「编辑 → 改一个不进凭证的字段 → 保存」必须成功。
 
-        进凭证字段虽然也在载荷里，但值与现值相同，适配层剔掉后只剩 description，
-        所以不该被「不能原地改凭证字段」误伤。
+        进凭证字段虽然也在载荷里，但值与现值相同，适配层剔掉后只剩被改的那个字段，
+        所以不该被「不能原地改凭证字段」误伤。两档只有「改哪个字段」不同。
         """
         created = client.post("/api/expenses", headers=make_headers(),
                               json=_distinct_body())
@@ -574,13 +580,14 @@ class Test进凭证字段在操作之前就被拦:
         expense_id = _entity(created)["entity_id"]
 
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
-                              json=self._frontend_full_payload(description="网页上改的说明"))
+                              json=self._frontend_full_payload(**override))
         assert response.status_code == 200, response.text
 
         rows = client.get("/api/expenses?page=1&page_size=50",
                           headers=make_headers()).json()["items"]
         row = next(item for item in rows if item["id"] == expense_id)
-        assert row["description"] == "网页上改的说明", row
+        assert row[field] == expected, row
+        # 进凭证的金额不得被这次保存顺手改掉
         assert float(row["amount"]) == 100.0, row
 
     def test_前端全量载荷改金额仍被拒(self, client, db):
@@ -601,23 +608,6 @@ class Test进凭证字段在操作之前就被拦:
                           headers=make_headers()).json()["items"]
         row = next(item for item in rows if item["id"] == expense_id)
         assert float(row["amount"]) == 100.0, row
-
-    def test_前端全量载荷只改图片能保存(self, client, db):
-        """不进凭证的字段（图片）在前端全量载荷里也能正常改。"""
-        created = client.post("/api/expenses", headers=make_headers(),
-                              json=_distinct_body())
-        assert created.status_code == 200, created.text
-        expense_id = _entity(created)["entity_id"]
-
-        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
-                              json=self._frontend_full_payload(
-                                  image_url="http://example.test/receipt.png"))
-        assert response.status_code == 200, response.text
-
-        rows = client.get("/api/expenses?page=1&page_size=50",
-                          headers=make_headers()).json()["items"]
-        row = next(item for item in rows if item["id"] == expense_id)
-        assert row["image_url"] == "http://example.test/receipt.png", row
 
     def test_前端全量载荷改业务日期仍被拒(self, client, db):
         """改到另一个月 → 仍要 422。
