@@ -413,7 +413,6 @@ def test_fixed_asset_payment_allows_one_payment_and_blocks_repeat(client, db):
 
     payload = {
         "withholding_tax_amount": 0,
-        "withholding_tax_amount": 0,
         "payment_type": "purchase", "related_entity_type": "fixed_asset",
         "related_entity_id": asset_id, "amount": "113.00",
         "payment_method": "company", "payment_date": "2026-10-05",

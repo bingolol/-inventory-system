@@ -279,7 +279,12 @@ class TestNoInvoicePurchaseValidation:
             "purpose": "resale",
             "items": [{"product_id": product_id, "quantity": 1, "unit_price": "10.00"}],
         }, headers=_headers())
+        # 只断 422 时，改必填表后这条会「照样绿」而约束已丢；
+        # 钉住错误码 + 字段名，才是「缺幂等键」这条约束的判据
         assert resp.status_code == 422, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert "idempotency_key" in error["data"]["fields"], error
 
     def test_unknown_supplier_rejected(self, client, db):
         product_id, _ = api_create_product(client, _headers())
