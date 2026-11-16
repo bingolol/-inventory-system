@@ -61,12 +61,28 @@ class Test创建采购单:
         assert len(moves) > 0
 
 
+class Test订单不存在统一拒绝:
+    """四条采购单命令入口：订单不存在时都报 ORDER_NOT_FOUND。
+
+    四个入口（取消/删除/改明细/改字段）各自实现「找不到单就拒」，
+    断言正则与语义完全一致，差异只有调哪个命令、传什么 kwargs。
+    """
+
+    @pytest.mark.parametrize("command_cls, extra_kwargs", [
+        pytest.param(CancelOrder, {}, id="取消"),
+        pytest.param(DeleteOrder, {}, id="删除"),
+        pytest.param(UpdateOrderItems, {"items": []}, id="改明细"),
+        pytest.param(UpdateOrderFields, {"notes": "test"}, id="改字段"),
+    ])
+    def test_not_found_rejected(self, db, command_cls, extra_kwargs):
+        with pytest.raises(BusinessError, match="ORDER_NOT_FOUND|不存在"):
+            dispatch(command_cls(order_type="purchase", account_id=1,
+                                 operator="test", order_id=99999,
+                                 **extra_kwargs), db)
+
+
 class Test取消采购单:
     """取消采购单 — 成功与错误路径"""
-
-    def test_cancel_not_found(self, db):
-        with pytest.raises(BusinessError, match="ORDER_NOT_FOUND|不存在"):
-            dispatch(CancelOrder(order_type="purchase", account_id=1, operator="test", order_id=99999), db)
 
     def test_cancel_already_cancelled(self, db):
         p = make_product(db, 1, track_inventory=False)
@@ -89,10 +105,6 @@ class Test取消采购单:
 class Test删除采购单:
     """删除采购单 — 已发生业务的单据禁止硬删除"""
 
-    def test_delete_not_found(self, db):
-        with pytest.raises(BusinessError, match="ORDER_NOT_FOUND|不存在"):
-            dispatch(DeleteOrder(order_type="purchase", account_id=1, operator="test", order_id=99999), db)
-
     def test_delete_posted_order_is_blocked(self, db):
         """创建即完成并入账，已有库存/凭证，硬删除必须被拒绝并引导改作废"""
         p = make_product(db, 1, track_inventory=False)
@@ -107,12 +119,6 @@ class Test删除采购单:
 
 class Test更新采购单:
     """更新采购单 — 商品变更与字段变更"""
-
-    def test_update_not_found(self, db):
-        with pytest.raises(BusinessError, match="ORDER_NOT_FOUND|不存在"):
-            dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="test", order_id=99999, items=[]), db)
-        with pytest.raises(BusinessError, match="ORDER_NOT_FOUND|不存在"):
-            dispatch(UpdateOrderFields(order_type="purchase", account_id=1, operator="test", order_id=99999, notes="test"), db)
 
     def test_update_duplicate_products(self, db):
         p = make_product(db, 1, track_inventory=False)
