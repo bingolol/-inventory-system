@@ -264,6 +264,22 @@ L1 发票 (Invoice/PurchaseOrder)
 
 `POST /api/finance/month-close` 按固定顺序执行：银行对账前置检查 → 折旧计提（`FixedAssetEngine.batch_depreciate`）→ 无形资产摊销 → 增值税计算 → 所得税计提 → **损益结转**（`PeriodCloseEngine` 将收入/费用科目余额结转到 4103 本年利润，12 月追加 4103→4104 年结）→ 税务核对。折旧和摊销计入费用从而影响所得税。月结返回含 `depreciation_count`、`amortization_count`、`period_close_count` 字段。**附加税不在月结自动计提**：由税务申报录入时过账（`DeclareSurcharge` → `tax_surcharge`）。
 
+银行对账前置与展示共用 `commands.month_end.read_bank_reconciliation_status`，但两者表达不同的事：执行门禁只拦"本属期已有调节表且状态非 confirmed"；没有调节表的账户**不阻断**月结，但显示为"未对账"（`state=not_started`），不得当作已对账。聚合状态取 `enums.BankReconciliationState`：`no_accounts` / `not_started` / `unconfirmed` / `confirmed` / `unavailable`（读取失败不冒充已确认）。
+
+`GET /api/finance/month-close/preview`（只读，与执行共用同一读法）分别返回：`closed_state`（已月结与否，判据只取 `services.accounting_periods.is_period_closed`）、`can_close`（只由阻断项决定）、`bank_reconciliation`、`pending_items`（待核事项汇总：待处理原件、用工性质待核、待分配偿还、银行对账未完成、未结转项目成本）。"已月结"不等于"资料已核清"，两者分开展示。
+
+### BR-12a: 周期费用计划只提示，不猜支出
+
+用户登记周期费用计划（房租每月 1300、水电约 120 等）后，系统在某属期未见该类别费用时给出漏录提示。三条边界：
+
+- **没有计划就没有提示**：程序不推断「应该有什么支出」，只检查用户已登记的计划。
+- **计划 ≠ 费用 ≠ 付款**：计划只写 `recurring_expense_plans`，不自动生成费用单、凭证或银行流水；补录一律走既有 `CreateExpense`（期间锁与审计照旧），付款另走真实付款事实。
+- **估计金额不是实付**：`amount_kind=estimated` 只用于提示口径，永不写成费用金额、不进凭证、不进可抵扣进项；`unknown` 时金额必须为空（DB 约束兜底），0 是金额值不是「不知道」。
+
+逐月状态 `recurring_expense_plan_periods` 只记录用户的显式判定：`not_applicable`（本月不适用）/ `missing`（确认本月未发生）/ `expense_linked`（已落实，由同类别费用单自动判定）。没有记录 = 尚未处理 = 漏录提示。计划生效区间按计划自己的 `period_start`/`period_end` 判断，不按当前配置追溯。
+
+接口：`GET/POST /api/recurring-expense-plans`、`GET /api/recurring-expense-plans/gaps?period=YYYY-MM`、`POST /api/recurring-expense-plans/periods`。
+
 ### BR-13: 银行手续费/利息统一走 post_journal
 
 `POST /api/bank/entry`（直录）和 `POST /api/bank/reconciliation/{id}/generate-entry`（对账补录）均通过 `post_journal` → `JournalEngine.post()` → `engine_journal._build_bank_fee_entry` 生成凭证，保证幂等检查（`source_model + source_id`）和借贷平衡校验。

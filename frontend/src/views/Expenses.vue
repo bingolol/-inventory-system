@@ -10,12 +10,15 @@
       <template #header>
         <PageHeader title="费用管理">
           <template #actions>
+            <el-button @click="planDialogVisible = true">周期费用计划</el-button>
             <el-button type="primary" @click="openCreateDialog">
               <el-icon><Plus /></el-icon> 新增费用
             </el-button>
           </template>
         </PageHeader>
       </template>
+      <RecurringExpenseGaps ref="gapsRef" :period="gapPeriod" class="gaps-box" />
+
       <FilterBar @search="searchExpenses" @reset="resetFilter">
         <el-select v-model="filterForm.year" placeholder="年份" clearable style="width:120px;">
           <el-option v-for="y in years" :key="y" :label="y" :value="y" />
@@ -123,6 +126,62 @@
       </el-form>
       <template #footer><el-button @click="paymentDialogVisible=false">取消</el-button><el-button type="danger" :loading="paymentSubmitting" @click="confirmPayment">确认付款</el-button></template>
     </el-dialog>
+
+    <el-dialog v-model="planDialogVisible" title="周期费用计划" width="720px">
+      <div class="plan-hint">
+        计划只用于提醒"这个月应该有没有这笔费用"，不会自动生成费用、凭证或银行流水；
+        估计金额不是实付，补录仍走新增费用。
+      </div>
+      <el-table :data="plans" size="small" style="width:100%">
+        <template #empty><el-empty description="还没有登记周期费用计划" /></template>
+        <el-table-column prop="category" label="类别" min-width="80" />
+        <el-table-column prop="amount_kind_label" label="金额性质" min-width="100" />
+        <el-table-column label="金额" min-width="110" align="right">
+          <template #default="{ row }">{{ row.amount === null ? '金额未知' : formatMoney(row.amount) }}</template>
+        </el-table-column>
+        <el-table-column label="生效区间" min-width="150">
+          <template #default="{ row }">{{ row.period_start }} ~ {{ row.period_end || '长期' }}</template>
+        </el-table-column>
+        <el-table-column prop="fact_source" label="事实来源" min-width="200" show-overflow-tooltip />
+      </el-table>
+      <el-divider content-position="left">新增计划</el-divider>
+      <el-form label-width="110px">
+        <FormGroup>
+          <FormField label="费用类别" prop="category">
+            <el-select v-model="planForm.category" style="width:100%">
+              <el-option v-for="c in expenseCategories" :key="c" :label="c" :value="c" />
+            </el-select>
+          </FormField>
+          <FormField label="功能分类" prop="functional_category">
+            <el-select v-model="planForm.functional_category" style="width:100%">
+              <el-option v-for="c in functionalCategories" :key="c" :label="c" :value="c" />
+            </el-select>
+          </FormField>
+          <FormField label="金额性质" prop="amount_kind">
+            <el-select v-model="planForm.amount_kind" style="width:100%">
+              <el-option v-for="opt in amountKindOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+            </el-select>
+          </FormField>
+          <FormField label="计划金额">
+            <el-input-number v-model="planForm.amount" :precision="2" :min="0" :disabled="planForm.amount_kind === 'unknown'" style="width:100%" controls-position="right" />
+            <div v-if="planForm.amount_kind === 'unknown'" class="plan-hint">金额未知就留空，不填 0</div>
+          </FormField>
+          <FormField label="开始属期" prop="period_start">
+            <el-date-picker v-model="planForm.period_start" type="month" value-format="YYYY-MM" style="width:100%" />
+          </FormField>
+          <FormField label="结束属期">
+            <el-date-picker v-model="planForm.period_end" type="month" value-format="YYYY-MM" clearable style="width:100%" placeholder="留空=长期有效" />
+          </FormField>
+        </FormGroup>
+        <FormField label="事实来源" prop="fact_source">
+          <el-input v-model="planForm.fact_source" type="textarea" :rows="2" placeholder="谁在何时依据什么确定该计划，例：bigboss 2026-01-05 口述，房租每月 1300 元" />
+        </FormField>
+      </el-form>
+      <template #footer>
+        <el-button @click="planDialogVisible=false">关闭</el-button>
+        <el-button type="primary" :loading="planSubmitting" @click="submitPlan">登记计划</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -149,6 +208,7 @@ import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
 import StatusTag from '../components/StatusTag.vue'
 import ActionColumn from '../components/ActionColumn.vue'
+import RecurringExpenseGaps from '../components/RecurringExpenseGaps.vue'
 
 const enumsStore = useEnumsStore()
 // 枚举未就绪时不渲染原始 payment_status（unpaid 等英文），避免列表先返回时闪一下
@@ -157,6 +217,62 @@ const expenses = ref([])
 const loading = ref(false)
 const years = ref([])
 const filterForm = ref({ year: '' })
+// 漏录提示按"本月"看：与费用列表的年份筛选无关，避免筛了别的年份就把提示藏掉
+const gapsRef = ref(null)
+const gapPeriod = ref(new Date().toISOString().slice(0, 7))
+
+// ── 周期费用计划 ──
+const planDialogVisible = ref(false)
+const planSubmitting = ref(false)
+const plans = ref([])
+// 一次登记意图持有一个请求号：同号重试必须逐字节复用同一份请求体，
+// 所以在对话框内不换号；打开新对话框才另发新号。
+const planRequestId = ref(newRequestId())
+const planForm = ref({
+  category: '房租', functional_category: '管理费用',
+  amount_kind: 'confirmed', amount: null,
+  period_start: gapPeriod.value, period_end: null, fact_source: '',
+})
+const expenseCategories = computed(() => enumsStore.getValues('expense_categories'))
+const functionalCategories = computed(() => enumsStore.getValues('expense_functional_categories'))
+const amountKindOptions = computed(() =>
+  enumsStore.getValues('recurring_amount_kind').map(value => ({
+    value, label: enumsStore.getLabel('recurring_amount_kind', value),
+  })))
+
+async function loadPlans() {
+  try {
+    plans.value = (await expensesApi.getRecurringPlans()) ?? []
+  } catch (e) { handleError(e, { defaultMsg: '周期费用计划读取失败' }) }
+}
+
+async function submitPlan() {
+  if (!planForm.value.fact_source.trim()) {
+    ElMessage.warning('请填写事实来源：谁在何时依据什么确定该计划')
+    return
+  }
+  planSubmitting.value = true
+  try {
+    const payload = { ...planForm.value, request_id: planRequestId.value }
+    // 金额未知时不传金额（不填 0）
+    if (payload.amount_kind === 'unknown') payload.amount = null
+    if (payload.amount === null && payload.amount_kind !== 'unknown') {
+      ElMessage.warning('请填写计划金额，或把金额性质改为"金额未知"')
+      return
+    }
+    await expensesApi.createRecurringPlan(payload)
+    ElMessage.success('计划已登记（不会自动生成费用或付款）')
+    await loadPlans()
+    await gapsRef.value?.refresh?.()
+  } catch (e) { handleError(e, { defaultMsg: '计划登记失败' }) }
+  finally { planSubmitting.value = false }
+}
+
+watch(planDialogVisible, (open) => {
+  if (!open) return
+  planRequestId.value = newRequestId()
+  loadPlans()
+})
 
 const { bankAccounts, loadBankAccounts } = useBankAccounts()
 const paymentDialogVisible = ref(false)
@@ -376,12 +492,13 @@ const confirmPayment = async () => {
   finally { paymentSubmitting.value = false }
 }
 
-useAccountAwareData(getExpenses, loadMonthExpense)
+useAccountAwareData(getExpenses, loadMonthExpense, () => gapsRef.value?.refresh?.())
 // 深链/刷新直接打开本页时也要有枚举，付款状态才能显示中文（不依赖先访问发票页）
 enumsStore.fetchEnums()
 </script>
 
 <style scoped>
+.gaps-box { margin-bottom: 12px; }
 /* 样式已集中到 global.css */
 .text-muted { color: var(--text-placeholder); }
 </style>

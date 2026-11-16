@@ -9,13 +9,18 @@
      不在这里另判优惠。
   3. 预计损益结转与执行同源：预检 items 与 PeriodCloseEngine.execute 实际
      过账的凭证行一一对应（科目/方向/金额），12 月 year_close 金额一致。
-  4. 银行调节表未确认 → 阻断项（与 handle 前置同一读法：有调节表且非
-     confirmed 才阻断，无调节表不阻断）。
+  4. 银行对账状态：与执行前置共用 read_bank_reconciliation_status。未建调节表
+     = 未对账（state=not_started、all_confirmed=False）但不阻断；有表未确认
+     才阻断；无账户 no_accounts；读取失败 unavailable 且不填 all_confirmed=True。
   5. 总账未初始化等异常账态：返回阻断项而不是抛异常。
   6. 未结转项目 → 阻断项 + unclosed_projects 沿用 collect_unclosed_project_costs
      现有形态。
   7. P1-2：warnings 文案钉关键口径词（月结确认不自动结转/不改用工性质/
      两套校验分离/4001 留存/当期利润未含成本/require_confirm=False/不强选性质）。
+  8. 展示与权限分开：closed_state 取 is_period_closed 唯一判据，can_close 只由
+     阻断项决定；已月结不影响资料待核，资料待核也不冒充已月结。
+  9. 待核事项汇总：只汇总已结构化来源（pending 收件/用工性质待核/待分配偿还/
+     银行未完成/未结转成本），金额未知留 None 不填 0，查询失败整体报错。
 """
 import re
 from datetime import datetime
@@ -296,6 +301,8 @@ class TestBankReconciliationBlocker:
         result = preview_month_close(db, 1, PERIOD)
 
         assert result["bank_reconciliation"]["all_confirmed"] is False
+        assert result["bank_reconciliation"]["state"] == "unconfirmed"
+        assert result["bank_reconciliation"]["blocking"] is True
         blocker = next(b for b in result["blockers"] if "银行对账" in b["message"])
         assert blocker["code"] == "VALIDATION_ERROR"
         assert "测试银行" in blocker["message"]
@@ -310,15 +317,14 @@ class TestBankReconciliationBlocker:
         assert failure.value.code is ErrorCode.VALIDATION_ERROR
         assert "银行对账未完成" in failure.value.data["details"]
 
-    def test_no_reconciliation_row_does_not_block(self, db, ledger):
-        """无调节表记录不阻断（与 handle 前置语义一致：有表且非 confirmed 才拦）。
+    def test_no_reconciliation_row_is_not_started_not_confirmed(self, db, ledger):
+        """未建调节表 = 未对账：all_confirmed=False、state=not_started，但不阻断执行。
 
-        「同一口径」要真调 handle 才能证：预检不阻断时，月结命令也不得
-        因「银行对账未完成」拒绝。只断预检一侧时，handle 那侧多拦一笔看不出来。
+        「同一口径」要真调 handle 才能证：预检不阻断时，月结命令也不得因
+        「银行对账未完成」拒绝。
         """
         from commands.month_end import MonthEndClose, MonthEndCloseHandler
         from errors import BusinessError
-
         self._make_bank_account(db)
         db.commit()
 
@@ -327,11 +333,17 @@ class TestBankReconciliationBlocker:
         # 阻断项为空时 any() 恒假：先钉住该账户真的进了评估清单（items 非空），
         # 否则「没有阻断项」可能只是根本没扫到银行账户。
         assert "blockers" in result, result
-        assert result["bank_reconciliation"]["all_confirmed"] is True
-        assert [item["bank_name"] for item in result["bank_reconciliation"]["items"]] == ["测试银行"], \
-            result["bank_reconciliation"]
-        assert result["bank_reconciliation"]["items"][0]["status"] is None
+        bank = result["bank_reconciliation"]
+        assert [item["bank_name"] for item in bank["items"]] == ["测试银行"], bank
+        assert bank["state"] == "not_started"
+        assert bank["all_confirmed"] is False, "没有调节表不得显示全部已确认"
+        assert bank["blocking"] is False, "未开始对账不改变既有执行门禁"
+        assert bank["items"][0]["state"] == "not_started"
+        assert bank["items"][0]["confirmed"] is False
+        assert bank["items"][0]["status"] is None
         assert not any("银行对账" in b["message"] for b in result["blockers"])
+        # 展示状态与执行权限分开：未对账不冒充已完成，也不新增硬阻断
+        assert result["can_close"] is True
 
         # handle 侧对照：无调节表时不得以「银行对账未完成」为由拒绝
         # （月结可能因别的业务前置被拒，故只钉这一条原因）
@@ -353,8 +365,38 @@ class TestBankReconciliationBlocker:
         db.commit()
 
         result = preview_month_close(db, 1, PERIOD)
-        assert result["bank_reconciliation"]["all_confirmed"] is True
+        bank = result["bank_reconciliation"]
+        assert bank["state"] == "confirmed"
+        assert bank["all_confirmed"] is True
+        assert bank["items"][0]["state"] == "confirmed"
         assert not any("银行对账" in b["message"] for b in result["blockers"])
+
+    def test_no_bank_account_is_no_accounts_state(self, db, ledger):
+        """无适用账户：独立取值 no_accounts，不靠余额为零推断，也不说"已对账"。"""
+        result = preview_month_close(db, 1, PERIOD)
+        bank = result["bank_reconciliation"]
+        assert bank["state"] == "no_accounts"
+        assert bank["all_confirmed"] is False
+        assert bank["blocking"] is False
+        assert bank["items"] == []
+
+    def test_unreadable_bank_state_is_unavailable_not_confirmed(self, db, ledger, monkeypatch):
+        """读取失败 → unavailable + all_confirmed=False，不能填 True 冒充已对账。"""
+        import commands.month_end_preview as preview_mod
+
+        def boom(db_, account_id, period):
+            raise RuntimeError("模拟调节表读取失败")
+
+        monkeypatch.setattr(preview_mod, "read_bank_reconciliation_status", boom)
+
+        result = preview_month_close(db, 1, PERIOD)
+
+        bank = result["bank_reconciliation"]
+        assert bank["state"] == "unavailable"
+        assert bank["all_confirmed"] is False
+        assert bank["items"] == []
+        assert result["can_close"] is False
+        assert any("银行对账状态读取失败" in b["message"] for b in result["blockers"])
 
 
 class TestUnclosedProjectsBlocker:
@@ -419,3 +461,154 @@ class TestP12WarningCopy:
         assert any("200元临时工项目" in w and "尚未结转到 6401 主营业务成本" in w
                    for w in result["warnings"])
         assert any(re.search(r"合计 200\.00 元", w) for w in result["warnings"])
+
+class TestClosedStateSeparatedFromPermission:
+    """展示状态与执行权限分开：已月结、可执行、资料核清三件事各说各的。"""
+
+    def test_not_closed_state_but_can_close(self, db, ledger):
+        result = preview_month_close(db, 1, PERIOD)
+        assert result["closed_state"]["closed"] is False
+        assert result["closed_state"]["label"] == "未月结"
+        assert result["can_close"] is True
+
+    def test_closed_state_does_not_fake_pending_clean(self, db, ledger):
+        """已月结不等于资料已核清：状态各自独立，can_close 仍只看阻断项。"""
+        from engine_period_close import PeriodCloseEngine
+        post_manual_move(db, ledger.id, [
+            (MAIN_BUSINESS_INCOME, Decimal("0"), Decimal("800.00")),
+        ], datetime(2026, 6, 10))
+        db.commit()
+        assert PeriodCloseEngine(db).execute(1, PERIOD)["status"] == "ok"
+
+        result = preview_month_close(db, 1, PERIOD)
+
+        assert result["closed_state"]["closed"] is True
+        assert result["closed_state"]["label"] == "已月结"
+        # 已月结仍如实回报待核清单，不因为"已月结"就把待核清空
+        assert "pending_items" in result
+        assert result["pending_items"]["total"] is not None
+
+    def test_closed_state_uses_period_closed_source(self, db, ledger):
+        result = preview_month_close(db, 1, PERIOD)
+        assert "accounting_periods.is_period_closed" in result["closed_state"]["source"]
+
+
+class TestPendingItemsAggregation:
+    """待核事项汇总：只汇总已结构化来源，金额未知留 None，不填 0。"""
+
+    def _pending_intake(self, db, status="pending", filename="房租发票.jpg"):
+        row = models.InvoiceIntake(
+            account_id=1, source="upload", status=status,
+            original_filename=filename, amount_with_tax=Decimal("1300.00"))
+        db.add(row)
+        db.flush()
+        return row
+
+    def test_pending_intake_listed_with_amount(self, db, ledger):
+        row = self._pending_intake(db)
+        db.commit()
+
+        result = preview_month_close(db, 1, PERIOD)
+
+        items = [i for i in result["pending_items"]["items"]
+                 if i["source_type"] == "invoice_intake"]
+        assert len(items) == 1
+        assert items[0]["amount"] == 1300.0
+        assert items[0]["period"] is None, "收件没有结构化属期，不得按文件时间猜"
+        assert items[0]["route"] == "/intake"
+        assert items[0]["detail"]["intake_id"] == row.id
+        assert "尚未入账" in items[0]["impact"]
+
+    def test_linked_or_posted_intake_not_listed(self, db, ledger):
+        self._pending_intake(db, status="linked", filename="已关联.jpg")
+        self._pending_intake(db, status="posted", filename="已入账.jpg")
+        db.commit()
+
+        result = preview_month_close(db, 1, PERIOD)
+
+        assert not [i for i in result["pending_items"]["items"]
+                    if i["source_type"] == "invoice_intake"]
+
+    def test_unknown_amount_stays_none_not_zero(self, db, ledger):
+        db.add(models.InvoiceIntake(
+            account_id=1, source="upload", status="pending",
+            original_filename="无金额.jpg"))  # amount_with_tax 未填
+        db.commit()
+
+        result = preview_month_close(db, 1, PERIOD)
+        pending = result["pending_items"]
+
+        item = next(i for i in pending["items"] if i["source_type"] == "invoice_intake")
+        assert item["amount"] is None
+        assert pending["amount_unknown_count"] >= 1
+
+    def test_unallocated_repayment_listed_without_reposting(self, db, ledger):
+        """待分配偿还：汇总金额、不重复记账、不改垫付台账。"""
+        advance = models.PersonalAdvance(
+            account_id=1, advancer_name="陈洪亮", amount_l1=Decimal("10000.00"),
+            paid_amount_l4=Decimal("10000.00"), advance_date_l1=datetime(2026, 6, 1),
+            debit_account_code="6601", repayment_status="paid")
+        db.add(advance)
+        db.flush()
+        repayment = models.PersonalAdvanceRepayment(
+            account_id=1, advance_id=None, amount_l1=Decimal("10000.00"),
+            repayment_date_l1=datetime(2026, 6, 20))
+        db.add(repayment)
+        db.commit()
+        moves_before = db.query(AccountMove).count()
+
+        result = preview_month_close(db, 1, PERIOD)
+
+        items = [i for i in result["pending_items"]["items"]
+                 if i["source_type"] == "personal_advance_repayment"]
+        assert len(items) == 1
+        assert items[0]["amount"] == 10000.0
+        assert "不得再次付款" in items[0]["impact"]
+        assert db.query(AccountMove).count() == moves_before, "预检不得生成凭证"
+        assert db.query(models.PersonalAdvance).one().paid_amount_l4 == Decimal("10000.00")
+
+    def test_bank_not_started_listed_as_pending(self, db, ledger):
+        ba = models.BankAccount(account_id=1, bank_name="测试银行",
+                                account_number="622200009", balance_l4=Decimal("0"))
+        db.add(ba)
+        db.commit()
+
+        result = preview_month_close(db, 1, PERIOD)
+
+        items = [i for i in result["pending_items"]["items"]
+                 if i["source_type"] == "bank_reconciliation"]
+        assert len(items) == 1
+        assert "未开始" in items[0]["subject"]
+        assert "未对账不等于已对账" in items[0]["impact"]
+
+    def test_unclosed_project_cost_in_pending_and_blockers(self, db, ledger):
+        seed_unclosed_200(db, ledger)
+
+        result = preview_month_close(db, 1, PERIOD)
+
+        items = [i for i in result["pending_items"]["items"]
+                 if i["source_type"] == "project_cost_entry"]
+        assert items and items[0]["amount"] == 200.0
+        assert items[0]["period"] == PERIOD
+        assert any(b["code"] == "MONTH_END_CONFIRM_REQUIRED" for b in result["blockers"])
+
+    def test_coverage_gaps_declared(self, db, ledger):
+        result = preview_month_close(db, 1, PERIOD)
+        gaps = "；".join(result["pending_items"]["coverage_gaps"])
+        assert "无票费用" in gaps, "未结构化的缺口必须显式声明，不能假装覆盖"
+        assert "不等于已核清" in result["pending_items"]["note"]
+
+    def test_query_failure_raises_not_empty_list(self, db, ledger, monkeypatch):
+        """查询失败整体报错，不能返回空清单冒充"没有待核"。"""
+        import commands.month_end_preview as preview_mod
+        from errors import BusinessError
+
+        def boom(*args, **kwargs):
+            raise BusinessError(code=preview_mod.ErrorCode.TODO_QUERY_FAILED,
+                                data={"details": "模拟待核查询失败"})
+
+        monkeypatch.setattr(preview_mod, "collect_pending_items", boom)
+
+        with pytest.raises(BusinessError) as excinfo:
+            preview_month_close(db, 1, PERIOD)
+        assert excinfo.value.code.value == "TODO_QUERY_FAILED"

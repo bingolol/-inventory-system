@@ -686,6 +686,83 @@ class PurchaseInvoiceDiscrepancy(Base):
     )
 
 
+# 周期费用计划（第二批）：用户维护的"每月应当有这笔费用"的声明，不是费用单也不是付款。
+# 计划与费用单、付款三件分开：计划只回答"这个属期应该有没有、金额是估计还是已确认"，
+# 绝不自动生成费用、凭证或银行流水；补录一律经 CreateExpense 正式命令。
+class RecurringExpensePlan(Base):
+    __tablename__ = "recurring_expense_plans"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    category = Column(String(50), nullable=False,
+                      comment="费用类别，取值见真相源 enums.EXPENSE_CATEGORIES（如房租/水电）")
+    functional_category = Column(String(20), nullable=False,
+                                comment="功能分类，取值见 enums.EXPENSE_FUNCTIONAL_CATEGORIES")
+    period_start = Column(String(7), nullable=False, comment="[L1-外部] 计划生效属期 YYYY-MM（含）")
+    period_end = Column(String(7), nullable=True,
+                        comment="[L1-外部] 计划结束属期 YYYY-MM（含）；空=长期有效，不猜结束月")
+    amount_kind = Column(String(20), nullable=False,
+                         comment="金额性质: confirmed 已确认固定金额 / estimated 估计金额 / unknown 金额未知")
+    amount_l1 = Column(Numeric(12, 2), nullable=True,
+                       comment="[L1-外部] 计划金额；unknown 时必须为空，不填 0（0 是金额值不是'不知道'）")
+    fact_source = Column(String(500), nullable=False,
+                         comment="[L1-外部] 事实来源：谁在何时依据什么确定该计划（必填）")
+    # 不写列默认值（G-44）：是否适用是用户登记的显式事实，由写入端给出
+    is_active = Column(Boolean, nullable=False,
+                       comment="是否适用；False=本计划暂停，不参与缺漏提示")
+    notes = Column(Text, nullable=True, comment="备注；空=未填")
+    # 不写列默认值（G-44）：请求号与写入人是调用方带来的显式事实，重放不覆盖
+    request_id = Column(String(100), nullable=True,
+                        comment="客户端生成的幂等请求号；同账本唯一，选填；空=不参与重试判定")
+    created_by = Column(String(100), nullable=True,
+                        comment="首次登记操作人；重放沿用首次值，不覆盖")
+    payload_fingerprint = Column(String(64), nullable=True,
+                                 comment="HTTP 请求体原始字节的 SHA-256；同请求号换字节据此拒绝")
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        CheckConstraint("amount_kind IN ('confirmed','estimated','unknown')",
+                        name="ck_recurring_plan_amount_kind"),
+        # 金额未知必须留空，已确认/估计必须有金额：不允许用 0 冒充未知
+        CheckConstraint(
+            "(amount_kind = 'unknown' AND amount_l1 IS NULL) "
+            "OR (amount_kind <> 'unknown' AND amount_l1 IS NOT NULL)",
+            name="ck_recurring_plan_amount_matches_kind"),
+        Index("ix_recurring_expense_plans_account_period",
+              "account_id", "period_start"),
+        # 同账本同请求号只能落一条；空值不参与约束，跨账套各算各的
+        Index("uq_recurring_expense_plans_account_request_id",
+              "account_id", "request_id", unique=True,
+              sqlite_where=text("request_id IS NOT NULL AND request_id <> ''")),
+    )
+
+
+# 周期费用计划的逐月落实状态：某属期"不适用/未提供"是用户显式判定，不是程序推断。
+# 有计划但没有本行 = 该属期尚未处理（缺漏提示的来源）；有行 = 用户已明确表态。
+class RecurringExpensePlanPeriod(Base):
+    __tablename__ = "recurring_expense_plan_periods"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    plan_id = Column(Integer, ForeignKey("recurring_expense_plans.id"), nullable=False,
+                     index=True, comment="所属周期费用计划")
+    period = Column(String(7), nullable=False, comment="[L1-外部] 属期 YYYY-MM")
+    state = Column(String(20), nullable=False,
+                   comment="该属期状态: not_applicable 不适用 / missing 确认未发生 / expense_linked 已落实费用")
+    expense_id = Column(Integer, ForeignKey("expenses.id"), nullable=True,
+                        comment="已落实时关联的费用单；其余状态为空")
+    decided_by = Column(String(100), nullable=True, comment="做出该判定的操作人")
+    decided_at = Column(DateTime, default=datetime.now, comment="判定时间")
+    notes = Column(Text, nullable=True, comment="判定依据；空=未填")
+
+    __table_args__ = (
+        CheckConstraint("state IN ('not_applicable','missing','expense_linked')",
+                        name="ck_recurring_plan_period_state"),
+        UniqueConstraint("plan_id", "period", name="uix_recurring_plan_period"),
+    )
+
+
 # 资料收件：上传原件与正式发票之间的草稿记录（任务03）
 class InvoiceIntake(Base):
     __tablename__ = "invoice_intakes"

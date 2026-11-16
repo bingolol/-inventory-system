@@ -9,8 +9,14 @@
       * 预计损益结转 ← PeriodCloseEngine.list_subaccount_balances（与执行
         同一余额读法），方向/净额映射沿用 execute 的结转规则；
       * 待确认项目 ← collect_unclosed_project_costs（判据逻辑原样复用）；
-      * 银行调节表 ← BankReconciliation.status（与 handle 前置同一读法：
-        存在调节表且状态非 confirmed 才算未确认，无调节表记录不阻断）。
+      * 银行调节表 ← commands.month_end.read_bank_reconciliation_status（与执行前置
+        同一函数）：聚合状态区分无适用账户/未开始/未确认/已确认/读取失败，
+        执行门禁只拦"有调节表且未确认"，展示上未建调节表一律"未对账"；
+      * 待核事项 ← commands.month_end_pending.collect_pending_items（只汇总既有
+        结构化读法，不新建账本、不按备注关键字冒充完整扫描）。
+
+  展示状态（closed_state / can_close / bank_reconciliation / pending_items）与
+  执行权限分开表达：can_close 只由阻断项决定，已月结与资料核清各自独立成字段。
 
   - 资格待核（small_micro_unconfirmed）时预检仍可读，但 can_close=False，
     预计计提 delta 明确标注为参考值不可过账（postable=False），缺失字段进
@@ -25,13 +31,21 @@ from typing import Any, Optional
 
 from sqlalchemy.exc import OperationalError
 
+from enums import BankReconciliationState
 from errors import BusinessError, ErrorCode
-from commands.month_end import collect_unclosed_project_costs
+from commands.month_end import (
+    BANK_RECONCILIATION_SOURCE,
+    collect_unclosed_project_costs,
+    read_bank_reconciliation_status,
+)
+from commands.month_end_pending import collect_pending_items
 
 SOURCE_UNCLOSED = "commands.month_end.collect_unclosed_project_costs"
 SOURCE_TAX_ENGINE = "engine_income_tax.IncomeTaxEngine.calculate"
 SOURCE_PNL_BALANCES = "engine_period_close.PeriodCloseEngine.list_subaccount_balances"
-SOURCE_BANK_REC = "models_bank.BankReconciliation.status（与 MonthEndCloseHandler.handle 前置同一读法）"
+SOURCE_BANK_REC = BANK_RECONCILIATION_SOURCE
+SOURCE_CLOSED_STATE = "services.accounting_periods.is_period_closed（月结状态唯一判据）"
+SOURCE_PENDING = "commands.month_end_pending.collect_pending_items"
 
 # 阻断项 code 用现有错误码语义组织，不在预检引入新错误码
 _BLOCKER_BANK_UNCONFIRMED = ErrorCode.VALIDATION_ERROR
@@ -48,43 +62,53 @@ def _f(value: Optional[Decimal]) -> Optional[float]:
 
 
 def _bank_reconciliation_status(db: Any, account_id: int, period: str):
-    """银行调节表状态：与 handle 前置同一读法（同表同字段同一阻断语义）。"""
-    import models
-    import models_bank
+    """银行对账状态：直接复用执行前置的同一读法，读取失败返回 unavailable。
 
-    items = []
-    blockers = []
-    bank_accounts = db.query(models.BankAccount).filter(
-        models.BankAccount.account_id == account_id,
-    ).all()
-    for ba in bank_accounts:
-        rec = db.query(models_bank.BankReconciliation).filter(
-            models_bank.BankReconciliation.bank_account_id == ba.id,
-            models_bank.BankReconciliation.account_id == account_id,
-            models_bank.BankReconciliation.period == period,
-        ).first()
-        confirmed = bool(rec) and rec.status == "confirmed"
-        items.append({
-            "bank_account_id": ba.id,
-            "bank_name": ba.bank_name,
-            "account_number": ba.account_number,
-            "status": rec.status if rec else None,
-            "confirmed": confirmed,
-        })
-        if rec and rec.status != "confirmed":
-            blockers.append({
-                "code": _BLOCKER_BANK_UNCONFIRMED.value,
-                "message": f"银行对账未完成: {ba.bank_name}({ba.account_number}) "
-                           f"调节表状态为 {rec.status}，请先完成银行对账并确认",
-                "source": SOURCE_BANK_REC,
-            })
-    # all_confirmed 与 handle 的阻断语义一致：有调节表且非 confirmed 才算未确认，
-    # 该属期还没有调节表记录的银行账户不拦（item.status=None）。
+    读取失败时给不出结论：state=unavailable、all_confirmed=False（不是 True），
+    并附阻断项；绝不用"空清单/True"冒充"全部已确认"。
+    """
+    try:
+        return read_bank_reconciliation_status(db, account_id, period)
+    except BusinessError:
+        raise
+    except Exception as error:
+        message = f"银行对账状态读取失败，无法判断本属期是否已对账：{error}"
+        return {
+            "state": BankReconciliationState.UNAVAILABLE,
+            "all_confirmed": False,
+            "blocking": True,
+            "unconfirmed_count": None,
+            "started_count": None,
+            "account_count": None,
+            "items": [],
+            "note": message,
+        }, [{
+            "code": _BLOCKER_BANK_UNCONFIRMED.value,
+            "message": message,
+            "source": SOURCE_BANK_REC,
+        }]
+
+
+def _closed_state(db: Any, account_id: int, period: str) -> dict:
+    """本属期是否已月结：判据只取 services.accounting_periods.is_period_closed。
+
+    与"能否执行""资料是否核清"分开：已月结不等于无待核事项，也不等于不能再重跑
+    （force=True 冲红重做走既有机制）。
+    """
+    from datetime import datetime
+
+    from services.accounting_periods import is_period_closed
+
+    probe = datetime.strptime(f"{period}-01", "%Y-%m-%d").date()
+    closed = bool(is_period_closed(db, account_id, probe))
     return {
-        "all_confirmed": all(item["confirmed"] or item["status"] is None
-                             for item in items) if items else True,
-        "items": items,
-    }, blockers
+        "period": period,
+        "closed": closed,
+        "label": "已月结" if closed else "未月结",
+        "note": ("本属期已存在结转凭证或期间已关闭；补录与更正走既有期间锁与审计流程"
+                 if closed else "本属期尚未月结"),
+        "source": SOURCE_CLOSED_STATE,
+    }
 
 
 def _projected_income_tax(db: Any, account_id: int, period: str):
@@ -325,7 +349,24 @@ def preview_month_close(db: Any, account_id: int, period: str) -> dict:
                                     "year_end": False, "year_end_transfer": None,
                                     "already_closed": False},
             "unclosed_projects": None,
-            "bank_reconciliation": {"all_confirmed": True, "items": []},
+            # 读取失败不能冒充"全部已确认"：明确不可用状态 + 空的确认值
+            "closed_state": {"period": period, "closed": None, "label": "月结状态不可读",
+                             "note": message, "source": SOURCE_CLOSED_STATE},
+            "bank_reconciliation": {
+                "state": BankReconciliationState.UNAVAILABLE,
+                "all_confirmed": False,
+                "blocking": True,
+                "unconfirmed_count": None,
+                "started_count": None,
+                "account_count": None,
+                "items": [],
+                "note": message,
+            },
+            "pending_items": {
+                "items": [], "total": None, "by_source": {},
+                "amount_known_total": None, "amount_unknown_count": None,
+                "coverage_gaps": [], "note": message,
+            },
             "sources": ["database（异常账态降级：各块读数不可用）"],
         }
 
@@ -347,22 +388,31 @@ def _build_preview(db: Any, account_id: int, period: str) -> dict:
             "source": SOURCE_UNCLOSED,
         })
 
+    closed_state = _closed_state(db, account_id, period)
+    pending = collect_pending_items(db, account_id, period, bank_info)
+
     blockers = bank_blockers + tax_blockers + pnl_blockers + unclosed_blockers
     return {
         "period": period,
         "account_id": account_id,
         "readonly": True,
+        # 执行权限：只由阻断项决定，与"已月结""资料是否核清"分开
         "can_close": not blockers,
         "blockers": blockers,
+        # 展示状态：已月结 / 银行对账 / 待核事项各自独立，互不代替
+        "closed_state": closed_state,
         "qualification": qualification,
         "projected_income_tax": projected_tax,
         "projected_pnl_carry": pnl,
         "unclosed_projects": unclosed,
         "bank_reconciliation": bank_info,
+        "pending_items": pending,
         "sources": [
             SOURCE_UNCLOSED + "（待确认项目判据真相源）",
             SOURCE_TAX_ENGINE + "（资格状态与预计计提，只算不写）",
             SOURCE_PNL_BALANCES + "（预计损益结转余额读法，与执行同一读法）",
             SOURCE_BANK_REC,
+            SOURCE_CLOSED_STATE,
+            SOURCE_PENDING,
         ],
     }
