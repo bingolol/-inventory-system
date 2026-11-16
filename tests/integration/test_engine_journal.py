@@ -446,8 +446,14 @@ class TestErrors:
         assert move.source_type == "expense"
         assert db.query(AccountMove).filter(AccountMove.move_type == "expense").count() == 1
 
-    def test_cash_insufficient_via_expense(self, db, ledger, accounts):
-        """通过费用报销触发库存现金余额不足"""
+    def test_bank_deposit_has_no_balance_check(self, db, ledger, accounts):
+        """1002 银行存款不做余额校验：超支报销照样过账。
+
+        原名字叫 test_cash_insufficient_via_expense（现金不足），
+        但正文注释自认「1002 没有硬性余额校验，所以不会报错」——
+        这条钉的正是「银行账户不校验余额」，与「现金不足该被拒」相反。
+        按实际行为改名，并明确断言两笔都过账（4 行分录）。
+        """
         engine = JournalEngine(db)
         source = {
             "amount": Decimal("100.00"),
@@ -459,9 +465,7 @@ class TestErrors:
         engine.post(ledger.id, "expense", source)
         db.commit()
 
-        # 再次报销 100，但库存现金只有测试代码中写入的余额，
-        # 不过我们测试的是 1002 银行存款，不是 1001 库存现金
-        # 1002 没有硬性余额校验，所以不会报错
+        # 第二笔金额远超任何合理余额，仍必须过账：1002 无余额校验
         source2 = {
             "amount": Decimal("99999.00"),
             "bank_account_id": 10,
@@ -477,7 +481,7 @@ class TestErrors:
                 db.query(AccountMove.id).filter(AccountMove.move_type == "expense")
             )
         ).all()
-        assert len(lines) == 4
+        assert len(lines) == 4, f"两笔费用应各出两行分录，实际 {len(lines)} 行"
 
 
 class TestBalanceUpdated:
