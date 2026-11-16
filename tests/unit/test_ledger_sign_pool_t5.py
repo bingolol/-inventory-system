@@ -7,6 +7,7 @@
 from datetime import date
 from decimal import Decimal
 
+import sqlite3
 import pytest
 from sqlalchemy import text
 
@@ -257,7 +258,10 @@ def test_222104_audit_balance_is_fed_by_the_view(db):
     connection = db.connection()
     connection.execute(text("DROP VIEW " + VIEW_NAME))
     try:
-        with pytest.raises(Exception, match="no such table"):
+        # 钉 SQLAlchemy 的 OperationalError，不用裸 Exception：
+        # 否则把无关异常（AttributeError / TypeError）也当成「视图被消费」的证据
+        from sqlalchemy.exc import OperationalError
+        with pytest.raises(OperationalError, match="no such table"):
             audit_222104(db, ledger.id)
     finally:
         # 视图是本票的生产防线对象，测试里摘掉必须在同一用例内装回，不留给后续用例
@@ -326,8 +330,11 @@ def test_create_all_recreates_a_missing_view_on_existing_tables(db, typed_accoun
     ).scalar() == expected
 
 
-def test_checkfirst_recognises_the_current_definition_only(db):
+def test_checkfirst_recognises_the_current_definition_only():
     """checkfirst 的三种现状分别判：无视图 / 旧定义 / 仅换行差异的当前定义。
+
+    不需要 db fixture：三条断言都是纯字符串比较（`_is_current` 只看定义文本），
+    多余的 fixture 会拖慢并制造「依赖 DB」的错觉。
 
     这一支管住的是「非维护模式下 create_all 不执行 DDL」那条真实约束：
     一致时不动 DDL，视图才不会撞引擎的 DDL 红线（阶段3 曾因此 6 条 setup ERROR）。
