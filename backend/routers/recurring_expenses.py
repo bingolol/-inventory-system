@@ -8,7 +8,7 @@ from datetime import date
 from decimal import Decimal
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,7 @@ from commands.recurring_expense_commands import (
     list_plan_gaps,
     mark_plan_period,
     plan_payload,
+    request_body_fingerprint,
 )
 from database import get_db
 from models import RecurringExpensePlan
@@ -38,8 +39,10 @@ class PlanCreateRequest(BaseModel):
     notes: str = ""
     request_id: Optional[str] = Field(
         None, max_length=100,
-        description="客户端生成的幂等请求号；同账本唯一，重试复用原号返回首次结果，"
-                    "换载荷复用原号会被拒绝；留空表示本次不参与重试判定")
+        description="客户端生成的幂等请求号；同账本唯一。重试须复用原号并逐字节"
+                    "复用第一次的请求体，方可返回首次结果；请求体有任何字节差异"
+                    "（含空格、小数位、字段顺序）复用原号都会被拒绝；"
+                    "留空表示本次不参与重试判定")
 
 
 class PlanPeriodMarkRequest(BaseModel):
@@ -59,8 +62,14 @@ def list_plans(account_id: int = Depends(get_account_id),
     return [plan_payload(row) for row in rows]
 
 
+async def get_raw_body(request: Request) -> bytes:
+    """读取客户端提交的原始请求体字节，供载荷指纹使用。"""
+    return await request.body()
+
+
 @router.post("")
 def create_recurring_plan(body: PlanCreateRequest,
+                          raw_body: bytes = Depends(get_raw_body),
                           account_id: int = Depends(get_account_id),
                           operator: str = Depends(get_operator),
                           db: Session = Depends(get_db)):
@@ -76,6 +85,7 @@ def create_recurring_plan(body: PlanCreateRequest,
         fact_source=body.fact_source,
         notes=body.notes,
         request_id=body.request_id,
+        payload_fingerprint=request_body_fingerprint(raw_body),
     )
     db.commit()
     return result

@@ -781,9 +781,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.EXPENSE_PLAN_REQUEST_ID_CONFLICT: (
         409, ActionType.USER_INPUT,
         "请求号「{request_id}」已用于另一份周期费用计划（计划 ID={plan_id}）；"
-        "两次提交的载荷不同，不能复用同一请求号。重试请沿用原载荷，新建计划请换一个请求号",
-        "STOP_RETRYING. 同一请求号只能重放同一份载荷；不要改金额或类别复用请求号，"
-        "也不要按类别或金额去重。重试沿用原载荷，新建计划另发新请求号。"
+        "两次提交的请求体字节不同，不能复用同一请求号。重试请逐字节复用第一次的"
+        "请求体，新建计划请换一个请求号",
+        "STOP_RETRYING. 同一请求号只能重放逐字节相同的请求体；空格、小数位、"
+        "字段顺序任一变化都算不同载荷。不要按类别或金额去重，也不要改动请求体"
+        "复用原请求号。重试沿用原请求体，新建计划另发新请求号。"
     ),
     ErrorCode.BANK_TRANSACTION_DUPLICATE: (
         409, ActionType.USER_CONFIRM,

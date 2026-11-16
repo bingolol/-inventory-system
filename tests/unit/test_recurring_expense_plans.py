@@ -10,9 +10,10 @@
   7. 估计金额不变成实付：计划金额不进费用单、不进凭证；
   8. 已月结属期照常提示，补录被 CreateExpense 期间锁拦住；
   9. 查询失败整体报错，不返回空清单冒充没有缺漏；
- 10. 请求号与重试：同号同载荷返回原记录，同号不同载荷拒绝，不同号可建多计划；
-     跨账套隔离，写入人/请求号/时间可追溯。
+ 10. 请求号与重试：同号且请求体逐字节相同返回原记录，同号换字节拒绝，不同号
+     可建多计划；跨账套隔离，写入人/请求号/时间可追溯。
 """
+import json
 from datetime import datetime
 from decimal import Decimal
 
@@ -24,6 +25,7 @@ from commands.recurring_expense_commands import (
     create_plan,
     list_plan_gaps,
     mark_plan_period,
+    request_body_fingerprint,
 )
 from models_finance import AccountMove
 from tests.factories import ensure_default_account
@@ -37,6 +39,12 @@ def ledger(db):
     return db
 
 
+def _body_bytes(payload: dict) -> bytes:
+    """命令层用例里模拟客户端提交的 JSON 请求体原始字节。"""
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"),
+                      default=str).encode("utf-8")
+
+
 def _plan(db, **kwargs):
     payload = {
         "category": "房租",
@@ -48,7 +56,8 @@ def _plan(db, **kwargs):
         "fact_source": "bigboss 2026-01-05 口述：房租每月 1300 元，房东固定",
     }
     payload.update(kwargs)
-    return create_plan(db, 1, "user", **payload)
+    return create_plan(db, 1, "user", **payload,
+                       payload_fingerprint=request_body_fingerprint(_body_bytes(payload)))
 
 
 class TestPlanCreation:
@@ -270,14 +279,15 @@ class TestPendingIntegration:
 class TestPlanRequestId:
     """⑩ 请求号与重试语义。
 
-    请求号是客户端对一次登记的唯一标识：同号同载荷返回首次记录，同号异载荷
-    拒绝；不做类别或金额去重，合法多计划靠不同请求号区分；唯一性按账本隔离。
-    写入人、请求号、时间与载荷指纹用于回查首次登记。
+    载荷是客户端提交的请求体原始字节：同号且逐字节相同才返回首次记录，任何
+    字节差异（空格、小数位、字段顺序）复用原号都拒绝。不做类别或金额去重，
+    合法多计划靠不同请求号区分；唯一性按账本隔离。写入人、请求号、时间与
+    载荷指纹用于回查首次登记。
     """
 
     REQ = "plan-water-2026-10-001"
 
-    def _create(self, db, **kwargs):
+    def _create(self, db, *, body_bytes=None, **kwargs):
         payload = {
             "category": "水电",
             "functional_category": "管理费用",
@@ -289,7 +299,11 @@ class TestPlanRequestId:
             "request_id": self.REQ,
         }
         payload.update(kwargs)
-        return create_plan(db, 1, "chen", **payload)
+        raw = _body_bytes(payload) if body_bytes is None else body_bytes
+        fields = {key: value for key, value in payload.items() if key != "request_id"}
+        return create_plan(db, 1, "chen", **fields,
+                           request_id=payload["request_id"],
+                           payload_fingerprint=request_body_fingerprint(raw))
 
     def test_first_write_then_replay_returns_original(self, db, ledger):
         """首次写入一条；重试返回原记录，不新增计划、不重复提醒、不动费用与凭证。"""
@@ -332,7 +346,7 @@ class TestPlanRequestId:
         assert db.query(models.RecurringExpensePlan).count() == 1
 
     def test_conflict_is_rejected_before_payload_validation(self, db, ledger):
-        """同号异载荷即使新载荷本身不合法，也报冲突，不被 422 掩盖。"""
+        """带号的非法载荷先按请求体字节判冲突，不会静默重放成一次成功写入。"""
         from errors import BusinessError
 
         self._create(db)
@@ -340,6 +354,7 @@ class TestPlanRequestId:
         with pytest.raises(BusinessError) as excinfo:
             self._create(db, category="水电费")
         assert excinfo.value.code.value == "EXPENSE_PLAN_REQUEST_ID_CONFLICT"
+        assert db.query(models.RecurringExpensePlan).count() == 1
 
     def test_different_request_ids_keep_legitimate_multiple_plans(self, db, ledger):
         """同类别同金额不去重：不同请求号的两次登记是两条可区分的合法计划。"""
@@ -359,15 +374,44 @@ class TestPlanRequestId:
         assert a["id"] != b["id"]
         assert db.query(models.RecurringExpensePlan).count() == 2
 
-    def test_equivalent_amount_and_whitespace_replay(self, db, ledger):
-        """指纹规范化：120 与 120.00、事实来源首尾空格、notes 空值都算同一份载荷。"""
-        first = self._create(db)
+    def test_notation_and_whitespace_changes_are_rejected(self, db, ledger):
+        """金额小数位、首尾空格、notes 缺省与否都是不同载荷，同号复用一律拒绝。"""
+        from errors import BusinessError
+
+        self._create(db)
         db.commit()
-        replay = self._create(db, amount=Decimal("120.00"),
-                              fact_source="  仅独立副本验收计划，不登记费用或付款  ",
-                              notes=None)
+        variants = (
+            {"amount": Decimal("120.00")},
+            {"fact_source": "  仅独立副本验收计划，不登记费用或付款  "},
+            {"category": " 水电 "},
+            {"notes": "  "},
+        )
+        for changed in variants:
+            with pytest.raises(BusinessError) as excinfo:
+                self._create(db, **changed)
+            assert excinfo.value.code.value == "EXPENSE_PLAN_REQUEST_ID_CONFLICT"
+        assert db.query(models.RecurringExpensePlan).count() == 1, "写法差异不得静默重放或新建"
+
+    def test_field_order_and_json_whitespace_are_different_payloads(self, db, ledger):
+        """业务字段完全相同但请求体字节不同，同样算换载荷，不得重放。"""
+        from errors import BusinessError
+
+        first_payload = {
+            "category": "水电", "functional_category": "管理费用",
+            "period_start": "2025-12", "period_end": "2026-10",
+            "amount_kind": "estimated", "amount": Decimal("120"),
+            "fact_source": "仅独立副本验收计划，不登记费用或付款",
+            "request_id": self.REQ,
+        }
+        self._create(db)
         db.commit()
-        assert replay["id"] == first["id"]
+        reordered = dict(reversed(list(first_payload.items())))
+        spaced = json.dumps(first_payload, ensure_ascii=False, indent=2,
+                            default=str).encode("utf-8")
+        for raw in (_body_bytes(reordered), spaced):
+            with pytest.raises(BusinessError) as excinfo:
+                self._create(db, body_bytes=raw)
+            assert excinfo.value.code.value == "EXPENSE_PLAN_REQUEST_ID_CONFLICT"
         assert db.query(models.RecurringExpensePlan).count() == 1
 
     def test_write_event_is_traceable(self, db, ledger):
@@ -390,11 +434,18 @@ class TestPlanRequestId:
         assert row.created_by == "chen", "重放不得覆盖首次写入人"
 
     def test_cross_account_isolation(self, db, ledger):
-        """请求号唯一性按账本隔离：别的账套同号同载荷可各建一条，提示也分开算。"""
+        """请求号唯一性按账本隔离：别的账套同号且请求体相同可各建一条，提示分开算。"""
         main_account = ensure_default_account(db, account_id=1)
         other_account = ensure_default_account(db, account_id=2, name="第二账本", code="test2")
 
-        first = self._create(db)
+        body = _body_bytes({
+            "category": "水电", "functional_category": "管理费用",
+            "period_start": "2025-12", "period_end": "2026-10",
+            "amount_kind": "estimated", "amount": Decimal("120"),
+            "fact_source": "仅独立副本验收计划，不登记费用或付款",
+            "request_id": self.REQ,
+        })
+        first = self._create(db, body_bytes=body)
         db.commit()
         other = create_plan(
             db, other_account.id, "chen2",
@@ -403,6 +454,7 @@ class TestPlanRequestId:
             amount_kind="estimated", amount=Decimal("120"),
             fact_source="仅独立副本验收计划，不登记费用或付款",
             request_id=self.REQ,
+            payload_fingerprint=request_body_fingerprint(body),
         )
         db.commit()
 

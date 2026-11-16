@@ -225,6 +225,9 @@ const gapPeriod = ref(new Date().toISOString().slice(0, 7))
 const planDialogVisible = ref(false)
 const planSubmitting = ref(false)
 const plans = ref([])
+// 一次登记意图持有一个请求号：同号重试必须逐字节复用同一份请求体，
+// 所以在对话框内不换号；打开新对话框才另发新号。
+const planRequestId = ref(newRequestId())
 const planForm = ref({
   category: '房租', functional_category: '管理费用',
   amount_kind: 'confirmed', amount: null,
@@ -250,7 +253,7 @@ async function submitPlan() {
   }
   planSubmitting.value = true
   try {
-    const payload = { ...planForm.value }
+    const payload = { ...planForm.value, request_id: planRequestId.value }
     // 金额未知时不传金额（不填 0）
     if (payload.amount_kind === 'unknown') payload.amount = null
     if (payload.amount === null && payload.amount_kind !== 'unknown') {
@@ -265,7 +268,11 @@ async function submitPlan() {
   finally { planSubmitting.value = false }
 }
 
-watch(planDialogVisible, (open) => { if (open) loadPlans() })
+watch(planDialogVisible, (open) => {
+  if (!open) return
+  planRequestId.value = newRequestId()
+  loadPlans()
+})
 
 const { bankAccounts, loadBankAccounts } = useBankAccounts()
 const paymentDialogVisible = ref(false)

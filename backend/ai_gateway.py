@@ -234,7 +234,8 @@ AI_CAPABILITIES: list[Capability] = [
                "fact_source 必填",
                params_hint="category,functional_category,period_start(YYYY-MM),amount_kind,fact_source; "
                            "可选 period_end(空=长期),amount(unknown 时不得传),notes,"
-                           "request_id(幂等请求号：重试复用原号返回首次结果，换载荷复用原号会被拒)",
+                           "request_id(幂等请求号：重试须复用原号并逐字节复用第一次请求体，"
+                           "请求体任何字节差异复用原号都会被拒；新建计划另发新号)",
                canonical=True, replaces=[]),
     Capability("GET",    "/api/recurring-expense-plans/gaps",
                "某属期的周期费用漏录提示（只读）：只检查用户登记过的计划，没有计划不猜该有什么支出；"

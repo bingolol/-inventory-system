@@ -717,7 +717,7 @@ class RecurringExpensePlan(Base):
     created_by = Column(String(100), nullable=True,
                         comment="首次登记操作人；重放沿用首次值，不覆盖")
     payload_fingerprint = Column(String(64), nullable=True,
-                                 comment="规范化载荷的 SHA-256；同请求号不同载荷据此拒绝")
+                                 comment="HTTP 请求体原始字节的 SHA-256；同请求号换字节据此拒绝")
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 

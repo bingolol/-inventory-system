@@ -5,7 +5,8 @@
   - 只读性：GET /gaps 前后逐表不变；
   - 已月结属期：缺漏照常提示，补录被既有期间锁拦住（不自动解锁、不覆盖原凭证）；
   - 未知金额经 HTTP 提交时不落 0；
-  - 请求号与重试：同号同载荷重放不新增记录或提示，同号异载荷 409，跨账套隔离。
+  - 请求号与重试：同号且请求体逐字节相同重放不新增记录或提示，换字节复用原号
+    409，跨账套隔离。
 """
 from datetime import datetime
 from decimal import Decimal
@@ -147,7 +148,7 @@ class TestRecurringPlanHttp:
 
 
 class TestRecurringPlanRequestIdHttp:
-    """真实 HTTP 层的重试语义回归：连续两次相同请求只落一条计划。"""
+    """HTTP 层重试语义：同号且请求体逐字节相同只落一条计划，换字节复用原号拒绝。"""
 
     REQ = "http-plan-water-2026-10-001"
 
@@ -232,6 +233,45 @@ class TestRecurringPlanRequestIdHttp:
 
         conflict = self._post(client, self._payload(amount=999), headers=HEADERS_AI_2)
         assert conflict.status_code == 409, conflict.text
+
+    def test_http_body_byte_difference_is_rejected(self, db, client):
+        """业务字段不变但请求体字节不同，同号复用一律拒绝，不静默重放。"""
+        import json
+
+        self._clean(db)
+        base = self._payload()
+        headers = {**HEADERS_AI, "Content-Type": "application/json"}
+        raw_first = json.dumps(base, ensure_ascii=False,
+                               separators=(",", ":")).encode("utf-8")
+        created = client.post('/api/recurring-expense-plans',
+                              content=raw_first, headers=headers)
+        assert created.status_code == 200, created.text
+
+        variants = (
+            json.dumps(dict(reversed(list(base.items()))), ensure_ascii=False,
+                       separators=(",", ":")).encode("utf-8"),
+            json.dumps(base, ensure_ascii=False, indent=2).encode("utf-8"),
+            json.dumps({**base, "amount": 120.00}, ensure_ascii=False,
+                       separators=(",", ":")).encode("utf-8"),
+        )
+        for raw in variants:
+            conflict = client.post('/api/recurring-expense-plans',
+                                   content=raw, headers=headers)
+            assert conflict.status_code == 409, conflict.text
+            assert _error(conflict)["code"] == "EXPENSE_PLAN_REQUEST_ID_CONFLICT"
+        assert len(client.get('/api/recurring-expense-plans',
+                              headers=HEADERS).json()) == 1
+
+    def test_http_invalid_category_with_id_is_not_replayed(self, db, client):
+        """带号的非法类别不得静默重放成一次成功写入，也不得追加计划。"""
+        self._clean(db)
+        created = self._post(client, self._payload())
+        assert created.status_code == 200, created.text
+
+        resp = self._post(client, self._payload(category="水电费"))
+        assert resp.status_code != 200, "非法载荷复用请求号不得返回首次记录"
+        assert len(client.get('/api/recurring-expense-plans',
+                              headers=HEADERS).json()) == 1
 
     def test_http_request_without_id_keeps_existing_behavior(self, db, client):
         """请求号选填：不带号的两次提交仍各自建单，不按类别/金额静默去重。"""
