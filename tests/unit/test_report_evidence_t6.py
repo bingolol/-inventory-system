@@ -234,3 +234,20 @@ def test_tax_period_range_tolerates_malformed_period():
     assert (str(start), str(end)) == ('2026-06-01', '2026-06-30')
     start, end = _tax_period_range('2026-Q2')
     assert (str(start), str(end)) == ('2026-04-01', '2026-06-30')
+
+def test_summary_survives_malformed_tax_period(db, version):
+    """接缝级：畸形属期经公开入口也不得抛异常（不只私有函数内部）。
+
+    `_tax_period_range` 是私有 helper，改名/搬家即红；
+    这条走 `evidence_summary` 这个公开入口，钉的是「只读接口不被打挂」这个业务事实。
+    """
+    # 造一条属期畸形的税种申报：只读证据接口必须容忍，不得抛
+    db.add(VATDeclaration(account_id=1, period='2026/13', taxpayer_type='small_scale',
+        vat_payable_l1=Decimal('100.00'),
+        period_start=date(2026, 7, 1), period_end=date(2026, 9, 30),
+        verification_status='pending'))
+    db.flush()
+
+    summary = _summary(db, version)
+    assert 'tax_due' in summary
+    assert isinstance(summary['tax_due'], list)
