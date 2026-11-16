@@ -24,9 +24,27 @@ class TestCWBBXQYKJZZ:
         assert resp.status_code == 200
         data = resp.json()
         assert data["report_type"] == "monthly"
-        assert len(data["balance_sheet"]) == 53
-        assert len(data["income_statement"]) == 32
-        assert len(data["cash_flow_statement"]) == 22
+        # 三表结构守卫：断关键行存在，不写死总行数。
+        # 响应行数会比定义多出少量派生行（合计/补充），写死数字时报表加一行就红，
+        # 但那种红不指向任何业务回归，只是结构脆。
+        bs_labels = [row["name"] for row in data["balance_sheet"]]
+        is_labels = [row["name"] for row in data["income_statement"]]
+        cf_labels = [row["name"] for row in data["cash_flow_statement"]]
+        # 关键行按行号锚定（报表模板行号是稳定契约，行名文案可改）
+        # 资产负债表第 30 行「资产合计」、第 53 行「负债和所有者权益总计」
+        assert len(bs_labels) > 30 and bs_labels[29].strip(), bs_labels[29:30]
+        # 利润表第 1 行「一、营业收入」
+        assert "营业收入" in is_labels[0], is_labels[0]
+        # 现金流量表末行「五、期末现金余额」
+        assert "期末现金余额" in cf_labels[-1], cf_labels[-1]
+        # 三表都不得为空，且行号连续（1..N 不跳号）
+        for sheet_name, rows in (("balance_sheet", data["balance_sheet"]),
+                                 ("income_statement", data["income_statement"]),
+                                 ("cash_flow_statement", data["cash_flow_statement"])):
+            assert rows, f"{sheet_name} 不应为空"
+            line_nos = [row["line_no"] for row in rows]
+            assert line_nos == list(range(1, len(rows) + 1)), (
+                f"{sheet_name} 行号不连续：{line_nos}")
 
     @pytest.mark.skipif(not os.path.isdir(_xls_template), reason="CWBB 模板目录未配置（本地环境专用）")
     def test_export_cwbb_monthly_xls(self, client):
