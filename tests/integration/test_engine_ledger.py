@@ -186,9 +186,12 @@ class TestCashBalanceCheck:
         assert bal.balance_l4 == Decimal("0")
 
     def test_receivable_negative_allowed(self, db, accounts):
-        """应收账款(asset_receivable)允许负数（视为预收）
-        child1 是 liability_payable，但我们用 cash 的 code=1001 硬编码检查，
-        所以应收账款类型即使负也不会报错。
+        """应收账款(1122)允许负余额（视为预收）。
+
+        生产规则是「只对库存现金 1001 做余额不足校验」
+        （engine_ledger.py:78 `account.code == CASH_ON_HAND`），
+        其余科目一律放行——所以 1122 贷方多出 500 时余额为 -500，不报错。
+        正对照（1001 透支必拒）见 test_cash_negative_raises。
         """
         engine = LedgerEngine(db)
         # 创建一个 asset_receivable 类型的科目

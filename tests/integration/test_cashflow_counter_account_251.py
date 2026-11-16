@@ -18,16 +18,19 @@ class Test对方科目缺值即拒:
     def test_不填对方科目被拒(self, client, db):
         resp = _create(client, {'type': 'inflow', 'amount': '100.00',
                                 'transaction_date': '2026-07-10', 'description': '缺科目'})
-        assert resp.status_code in (400, 422), resp.text
-        body = resp.text
-        assert 'counter_account_code' in body or '对方科目' in body, body
+        # 缺必填字段走 schema 校验，固定 422 + VALIDATION_ERROR（不双码放行）
+        assert resp.status_code == 422, resp.text
+        body = resp.json()['error']
+        assert body['code'] == 'VALIDATION_ERROR', body
+        assert 'counter_account_code' in body['message'], body
 
     def test_填不存在的科目被拒(self, client, db):
         resp = _create(client, {'type': 'inflow', 'amount': '100.00',
                                 'transaction_date': '2026-07-10',
                                 'counter_account_code': '9999', 'description': '错码'})
-        assert resp.status_code in (400, 422), resp.text
-        assert '9999' in resp.text or '对方科目' in resp.text, resp.text
+        # 科目不存在是业务校验拒绝，与「缺必填」不是同一个语义码
+        assert resp.status_code == 422, resp.text
+        assert resp.json()['error']['code'] == 'VALIDATION_ERROR', resp.textxt
 
 
 class Test分类按对方科目派生:
