@@ -320,8 +320,9 @@ class TestBankReconciliationBlocker:
     def test_no_reconciliation_row_is_not_started_not_confirmed(self, db, ledger):
         """未建调节表 = 未对账：all_confirmed=False、state=not_started，但不阻断执行。
 
-        「同一口径」要真调 handle 才能证：预检不阻断时，月结命令也不得因
-        「银行对账未完成」拒绝。
+        「同一口径」靠真调 handle 来证：预检不阻断时，月结命令也不得因
+        「银行对账未完成」拒绝。handle 会真执行月结并写库，故整段调用
+        包在 SAVEPOINT 里回滚，不污染后续用例。
         """
         from commands.month_end import MonthEndClose, MonthEndCloseHandler
         from errors import BusinessError
@@ -346,14 +347,18 @@ class TestBankReconciliationBlocker:
         assert result["can_close"] is True
 
         # handle 侧对照：无调节表时不得以「银行对账未完成」为由拒绝
-        # （月结可能因别的业务前置被拒，故只钉这一条原因）
+        # （月结可能因别的业务前置被拒，故只钉这一条原因）。
+        # handle 成功时会真月结写库，用 SAVEPOINT 包起来后整体回滚。
         raised = None
+        savepoint = db.begin_nested()
         try:
             MonthEndCloseHandler().handle(
                 MonthEndClose(account_id=1, operator="test", period=PERIOD,
                               require_confirm=False), db)
         except BusinessError as failure:
             raised = failure
+        finally:
+            savepoint.rollback()
         detail = str(raised.data) if raised is not None else ""
         assert "银行对账未完成" not in detail, (
             f"无调节表时 handle 仍以银行对账为由拒绝：{detail}")
