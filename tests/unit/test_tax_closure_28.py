@@ -547,14 +547,6 @@ class TestTaxCheckAutoLoad:
         sales = next(c for c in result["checks"] if c["key"] == "sales")
         assert sales["status"] == "mismatch"
 
-    def test_three_income_tax_amounts_are_separated(self, db, ledger):
-        self._declare_zero(db)
-        result = TaxCheckEngine(db, 1).execute("2026-09")
-        summary = result["income_tax_summary"]
-        assert summary["system_estimated_tax_payable"] == 0.0
-        assert summary["declared_tax_payable"] == 0.0
-        assert summary["paid_amount"] == 0.0
-
 
 class TestIncomeTaxThreeAmounts:
     def test_line_30_nonzero_prepaid_is_saved_and_subtracted(self, db, ledger):
@@ -620,6 +612,8 @@ class TestIncomeTaxThreeAmounts:
         assert summary["diff_declared_vs_paid"] == 350.0
         assert summary["diff_system_vs_declared"] != 0
         assert summary["diff_declared_vs_paid"] != 0
+        # 三个键各取各源：值非退化（declared 350 vs paid 0），
+        # 才能证明「三金额分离」——零申报时三键同为 0 的形态抓不到这个缺陷
 
     def test_paid_amount_is_separate_from_declared(self, db, ledger):
         _manual_move(db, [("1122", Decimal("10000"), Decimal("0")),
