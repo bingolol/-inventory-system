@@ -200,25 +200,24 @@ class TestCheckIncomeTaxHistoricalProfile:
         assert error["code"] == "TAXPAYER_IDENTITY_UNCONFIRMED"
         assert error["data"]["reason"] == "no_record"
 
-    def test_income_tax_surcharge_halved_from_account_config(self, client, db):
-        """属期内身份是小规模，但账本配置未减半 → 取配置值 False。"""
-        headers = self._account_with_identity_change(db, 103, False)
+    @pytest.mark.parametrize("account_id, halved, ref_date", [
+        pytest.param(103, False, "2024-06-30", id="未减半-2024"),
+        pytest.param(104, True, "2026-06-30", id="减半-2026"),
+    ])
+    def test_income_tax_surcharge_halved_from_account_config(
+            self, client, db, account_id, halved, ref_date):
+        """减半只认账本配置，不按属期身份推导：配置什么就回显什么。
+
+        两档的 ref_date 不同（2024 属期 vs 2026 属期），是身份期差异，
+        合并时一并作为参数保留，不只保留布尔值。
+        """
+        headers = self._account_with_identity_change(db, account_id, halved)
 
         resp = client.get(
-            "/api/accounting/income-tax?profit=200000&ref_date=2024-06-30", headers=headers)
+            f"/api/accounting/income-tax?profit=200000&ref_date={ref_date}", headers=headers)
 
         assert resp.status_code == 200
-        assert resp.json()["result"]["surcharge_halved_l3"] is False
-
-    def test_income_tax_surcharge_halved_true_from_account_config(self, client, db):
-        """账本配置为减半 → True（同一身份，与上一例只差配置）。"""
-        headers = self._account_with_identity_change(db, 104, True)
-
-        resp = client.get(
-            "/api/accounting/income-tax?profit=200000&ref_date=2026-06-30", headers=headers)
-
-        assert resp.status_code == 200
-        assert resp.json()["result"]["surcharge_halved_l3"] is True
+        assert resp.json()["result"]["surcharge_halved_l3"] is halved
 
     def test_vat_surcharge_halved_from_account_config(self, client, db):
         """显式传小规模也不推导减半；减半只认账本配置。"""
@@ -300,7 +299,11 @@ GOLDEN_DECLARED = Decimal("71.28")
 
 
 def _seed_golden_vat_row(db, declared_vat_l1):
-    """隔离库镜像真实 2026-Q1 增值税快照行（declared_vat_l1=None 表示缺证）。"""
+    """隔离库镜像真实 2026-Q1 增值税快照行（declared_vat_l1=None 表示缺证）。
+
+    行已存在时**覆盖** declared_vat_l1 与 verification_status，而不是沿用旧行：
+    参数化用例在同一 fixture 上连续跑两档，沿用旧行会让第二档读到第一档的数据。
+    """
     row = db.query(models_finance.VATDeclaration).filter_by(
         account_id=1, period="2026-Q1").one_or_none()
     if row is None:
@@ -318,7 +321,11 @@ def _seed_golden_vat_row(db, declared_vat_l1):
             snapshot_at=datetime(2026, 4, 7, 9, 0), created_at=datetime(2026, 4, 7, 9, 0),
         )
         db.add(row)
-        db.commit()
+    else:
+        row.declared_vat_l1 = declared_vat_l1
+        row.verification_status = (
+            "verified" if declared_vat_l1 is not None else "pending")
+    db.commit()
     return row
 
 
@@ -364,25 +371,37 @@ def _check(result, key):
 
 
 class TestVatCheckBaselinePrefersDeclared:
-    """#157：核对装载 vat 双轨——有实际申报数（declared_vat_l1）取实际数。"""
+    """#157：核对装载 vat 双轨——有实际申报数取实际数，缺证回落建议值。
 
-    def test_load_declared_values_prefers_actual(self, db):
-        _seed_golden_vat_row(db, GOLDEN_DECLARED)
+    两条轨道共用同一组断言（装载值与缴款基准必须同一来源），只有 seed 与期望值不同，
+    所以并成一张参数表；两个参数各自保留，缺证侧的回退语义不丢。
+    """
+
+    @pytest.mark.parametrize("declared_vat, expected, track", [
+        pytest.param(GOLDEN_DECLARED, GOLDEN_DECLARED, "有实际申报数", id="actual"),
+        pytest.param(None, GOLDEN_SUGGESTED, "缺证回落建议值", id="fallback"),
+    ])
+    def test_load_declared_values_matches_track(self, db, declared_vat, expected, track):
+        _seed_golden_vat_row(db, declared_vat)
 
         declared = load_declared_values(db, 1, "2026-03")
 
-        assert declared["unpaid_vat"] == GOLDEN_DECLARED
-        assert declared["vat_payable_l1"] == GOLDEN_DECLARED
+        assert declared["unpaid_vat"] == expected, track
+        assert declared["vat_payable_l1"] == expected, track
 
-    def test_baseline_matches_payment_basis(self, db):
+    @pytest.mark.parametrize("declared_vat, expected, track", [
+        pytest.param(GOLDEN_DECLARED, GOLDEN_DECLARED, "有证", id="actual"),
+        pytest.param(None, GOLDEN_SUGGESTED, "缺证", id="fallback"),
+    ])
+    def test_baseline_matches_payment_basis(self, db, declared_vat, expected, track):
         """一致性断言：同一快照下核对装载值 == 缴款基准（declared_amount_for）。"""
-        _seed_golden_vat_row(db, GOLDEN_DECLARED)
+        _seed_golden_vat_row(db, declared_vat)
 
         vat_period, _ = resolve_declaration_periods(db, 1, "2026-03")
         loaded = load_declared_values(db, 1, "2026-03")["vat_payable_l1"]
         _, basis = declared_amount_for(db, 1, "vat", vat_period)
 
-        assert loaded == basis == GOLDEN_DECLARED
+        assert loaded == basis == expected, track
 
     def test_check_uses_actual_declared_amount(self, db):
         """2026-Q1 场景：快照镜像真实行，账面按实际数 71.28 转出未交增值税
@@ -406,27 +425,6 @@ class TestVatCheckBaselinePrefersDeclared:
         assert _check(result, "sales")["passed"] is True
         assert _check(result, "output_vat")["passed"] is True
 
-
-class TestVatCheckBaselineFallbackRegression:
-    """#157 回归：缺证（declared_vat_l1 为 NULL）回落计算建议值，行为不变。"""
-
-    def test_load_falls_back_to_suggestion(self, db):
-        _seed_golden_vat_row(db, None)
-
-        declared = load_declared_values(db, 1, "2026-03")
-
-        assert declared["unpaid_vat"] == GOLDEN_SUGGESTED
-        assert declared["vat_payable_l1"] == GOLDEN_SUGGESTED
-
-    def test_baseline_matches_payment_basis_without_evidence(self, db):
-        """一致性断言（缺证侧）：回落值与缴款基准回落值相同。"""
-        _seed_golden_vat_row(db, None)
-
-        vat_period, _ = resolve_declaration_periods(db, 1, "2026-03")
-        loaded = load_declared_values(db, 1, "2026-03")["vat_payable_l1"]
-        _, basis = declared_amount_for(db, 1, "vat", vat_period)
-
-        assert loaded == basis == GOLDEN_SUGGESTED
 
 
 class TestVatCheckBaselineAtHttpLayer:
