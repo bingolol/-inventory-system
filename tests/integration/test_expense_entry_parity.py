@@ -189,7 +189,13 @@ class Test零金额与缺失可区分:
         expenses_before = _expense_count(client)
         response = client.post("/api/expenses", headers=make_headers(),
                                json=_http_body(amount="0"))
-        assert response.status_code in (400, 422), response.text
+        # 钉 422 + VALIDATION_ERROR + 「金额必须大于 0」：
+        # 只断 `in (400, 422)` 时，「显式 0 被当成缺字段」也满足，
+        # 而本类要证的正是「0 是金额值不是空值」
+        assert response.status_code == 422, response.text
+        error = response.json()["entity"]["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert "金额必须大于 0" in error["data"]["details"], error
         assert _expense_count(client) == expenses_before
 
     def test_mcp_显式零金额与缺失报不同错误(self, client, db):
@@ -377,14 +383,18 @@ class Test参数转换入口自己就判合法值:
         assert "private_advance" in caught.value.message
 
     def test_合法值正常通过(self):
-        from services.expense_entry import build_expense, resolve_payment_status
+        """合法入参能建单，且「其他」分类与金额原样落库。
+
+        付款状态派生不在这里钉：下一条 test_付款状态派生只有付款方式一个判据
+        已用 company/private_advance 两种输入钉住派生函数，本条只钉建单成功。
+        """
+        from services.expense_entry import build_expense
 
         expense = build_expense({"category": "其他", "functional_category": "管理费用",
                                  "amount": 100, "expense_date": "2026-11-06",
                                  "payment_method": "company"})
         assert expense.category == "其他"
-        # 付款状态由付款方式派生，不是输入字段（输入模型里没有这个属性）
-        assert resolve_payment_status(expense) == "unpaid"
+        assert Decimal(str(expense.amount)) == Decimal("100")
 
     def test_付款状态派生只有付款方式一个判据(self):
         """派生函数本身要按付款方式给两种值：公司付款未付、个人垫付已付。
