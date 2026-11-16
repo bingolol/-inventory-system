@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 import models
 from models import IntangibleAsset, Account
-from models_finance import Ledger, LedgerAccount
+from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from engine_intangible_asset import IntangibleAssetEngine
 
 
@@ -156,9 +156,30 @@ class TestBatchAmortize:
 class TestRecordDisposal:
 
     def test_disposal_scrap(self, db, account, accts):
-        """报废（无处置收入）→ 状态变为已报废"""
+        """报废（无处置收入）→ 状态变为已报废，且凭证把净值结转进 6701。
+
+        原来只断状态，凭证漏记或金额错都看不出来；
+        accts fixture 里已备好 1701/1702/6701，这里用上。
+        """
         asset = _create_asset(db, accumulated_amortization_l4=Decimal("100000"))
         eng = IntangibleAssetEngine(db, account_id=1)
         eng.record_disposal(asset.id, disposal_date=date(2025, 6, 30))
         db.refresh(asset)
         assert asset.status == "已报废"
+
+        # 净值 = 原值 120000 − 累计摊销 100000 = 20000，全额进营业外支出
+        move = db.query(AccountMove).filter(
+            AccountMove.source_type == "intangible_asset_disposal",
+        ).order_by(AccountMove.id.desc()).first()
+        assert move is not None, "报废未生成凭证"
+        lines = {
+            line.ledger_account_id: line
+            for line in db.query(AccountMoveLine).filter(
+                AccountMoveLine.move_id == move.id).all()
+        }
+        # 1701 无形资产贷方结转原值
+        assert lines[accts["1701"].id].credit_l2 == Decimal("120000")
+        # 1702 累计摊销借方冲销
+        assert lines[accts["1702"].id].debit_l2 == Decimal("100000")
+        # 6701 营业外支出借方记净值
+        assert lines[accts["6701"].id].debit_l2 == Decimal("20000")
