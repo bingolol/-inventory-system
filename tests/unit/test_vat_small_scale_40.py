@@ -190,13 +190,23 @@ class TestQuarterEndMonthClose:
         assert _d(declaration.output_tax_l1) == Decimal("4000.00")
 
     def test_tax_report_uses_unified_boundary_2027(self, db, ledger):
-        """报表路径同样走统一判断：2027 年（2026—2027 档）正好 30 万元应全额计税。"""
+        """报表路径同样走统一判断：2027 年（2026—2027 档）正好 30 万元应全额计税。
+
+        注意：本层直测路由私有 helper `_calculate_tax_data`（unit 层没有 client
+        fixture，走不了 HTTP）。helper 改名或拆模块时本条会红，那属代码搬家；
+        接缝级同值断言在 integration 层的税率身份用例里。
+        """
         from routers.tax import _calculate_tax_data
         account_id = _account_id(db)
         _invoice(db, "ordinary", Decimal("0.01"), Decimal("300000"), Decimal("3000"), date(2027, 2, 10), "OUT-REPORT-2027")
         data = _calculate_tax_data(db, account_id, datetime(2027, 1, 1), datetime(2027, 4, 1))
         assert data["tax_payable"] == Decimal("3000.00")
         assert data["output_tax_l1"] == Decimal("3000.00")
+        # 与引擎口径交叉核对：报表路径与计提路径必须同值
+        from engine_tax import TaxAccrualEngine
+        accrued = TaxAccrualEngine(db).execute(account_id=account_id, period="2027-03")
+        assert Decimal(str(accrued["curr_vat"])) == data["tax_payable"], (
+            f"报表 {data['tax_payable']} ≠ 引擎 {accrued['curr_vat']}")
 
     def test_tax_report_uses_unified_boundary_2024(self, db, ledger):
         """报表路径同样走统一判断：2024 年（2023—2025 档）正好 30 万元仍免征。"""
@@ -261,15 +271,23 @@ class TestHistoricalProfile:
     """主体类型变更后，历史属期必须按当时身份计算（#40 双轴审查修复回归）。"""
 
     def _convert_to_general_now(self, db):
+        """用真实身份变更命令把账本转成一般纳税人（不手写历史行）。
+
+        原来直接 `db.add(models.TaxpayerTypeHistory(...))` 绕过
+        `services.taxpayer_history.record_type_change`：
+        身份变更命令若回归（例如漏写 confirmed_at / 漏建基线行），
+        这一族用例全绿。
+        """
+        from services.taxpayer_history import record_type_change
+
         account = db.query(models.Account).filter(models.Account.code == "test").one()
-        account.taxpayer_type_l3 = "general"
-        for taxpayer_type, effective_date in (
-                ("small_scale", date(2024, 1, 1)), ("general", date(2026, 1, 1))):
-            db.add(models.TaxpayerTypeHistory(
-                account_id=account.id, taxpayer_type_l3=taxpayer_type,
-                effective_period=effective_date.strftime("%Y-%m"),
-                effective_date=effective_date, basis="测试身份变更",
-                confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1), is_initial=False))
+        # 先补小规模基线（2024-01-01），再由命令切到一般（2026-01-01）
+        record_type_change(db, account, "small_scale",
+                           effective_date=date(2024, 1, 1),
+                           basis="测试身份变更：初始小规模")
+        record_type_change(db, account, "general",
+                           effective_date=date(2026, 1, 1),
+                           basis="测试身份变更：转一般")
         db.flush()
 
     def test_engine_validates_historical_small_scale_rates(self, db, ledger):
