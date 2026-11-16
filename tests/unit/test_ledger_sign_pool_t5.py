@@ -151,7 +151,13 @@ def test_pool_fragment_matches_python(db, types, label):
 
 
 def test_null_side_keeps_the_existing_aggregate_semantics(db):
-    """借贷一侧为 NULL 时，视图按 0 参与定号，与 coalesce(sum(...), 0) 既有口径一致。"""
+    """借贷一侧为 NULL 时，符号池片段按 0 参与定号（表达式层）。
+
+    原 docstring 说「视图按 0 参与定号，与 coalesce(sum(...),0) 既有口径一致」，
+    但这条只把 CASE 片段拼成 SELECT 求值，**没有查视图、没有 SUM、没有 coalesce**。
+    视图一致性由 test_view_ddl_embeds_sign_pool 覆盖，聚合由
+    test_view_row_and_total_match_python_pool 覆盖。这条钉的只是表达式层。
+    """
     connection = db.connection()
     for account_type, expected in [("liability", 5), ("asset", -5)]:
         value = _case_value(connection, account_type, SIGNED_AMOUNT_CASE_SQL,

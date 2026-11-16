@@ -79,6 +79,8 @@ def test_rule_is_a_versioned_chain(catalog, rule_id, old_title, old_to,
     """同号不同义必须走版本链：v1 转 superseded、v2 生效，不覆盖 v1 正文。
 
     两条规则都保留：删任一条就丢一条规则的历史形态。
+    「不覆盖 v1 正文」要真断言 old.body 非空且与新版本正文不同，
+    只断 title/日期/learning_card 时正文被悄悄改写也照样绿。
     """
     rules = sorted((rule for rule in catalog.rules if rule.rule_id == rule_id),
                    key=lambda item: item.version)
@@ -88,6 +90,9 @@ def test_rule_is_a_versioned_chain(catalog, rule_id, old_title, old_to,
     assert (old.title, old.effective_from, old.effective_to) == (
         old_title, '2013-01-01', old_to), rule_id
     assert old.learning_card is None, rule_id
+    # v1 正文必须保留且与新版本不同——这才是「不覆盖」的判据
+    assert old.body, f"{rule_id} v1 正文丢失"
+    assert old.body != current.body, f"{rule_id} v2 直接覆盖了 v1 正文"
     assert must_in in current.title, rule_id
     assert must_not_in not in current.title, rule_id
     assert (current.supersedes_version, current.effective_from) == (1, new_from), rule_id
