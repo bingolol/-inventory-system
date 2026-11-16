@@ -23,7 +23,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from database import SessionLocal, set_maintenance_mode
 from models import Account, OpeningBalance, BankAccount, Product, Inventory, StockMove
 from factories import ensure_test_product
-from helpers import extract_data, make_headers
+from helpers import extract_data, make_headers, round2
 
 ACCOUNT_ID = 1
 HEADERS = make_headers("accounting_test")
@@ -512,7 +512,11 @@ class TestAccountingCaliberCalculation:
     """企业所得税报表：会计准则口径校验"""
 
     def test_income_tax_uses_income_statement(self, client):
-        """所得税报表数据取自利润表（会计准则口径）"""
+        """所得税报表数据取自利润表（会计准则口径）。
+
+        原正文只查 4 个键存在，等于没验证「取自利润表」——键在但值来自别处也绿。
+        这里同时取利润表，逐字段对账，才真的钉住同源。
+        """
         resp = client.get("/api/income-tax-report",
                          params={"year": 2026, "quarter": 2},
                          headers=HEADERS)
@@ -524,6 +528,20 @@ class TestAccountingCaliberCalculation:
         assert "total_cost" in data, "所得税报表缺少营业成本"
         assert "gross_profit" in data, "所得税报表缺少利润总额"
         assert "taxable_income" in data, "所得税报表缺少应纳税所得额"
+
+        # 同源对账：同期间取利润表，收入与成本必须逐分相等
+        is_resp = client.get("/api/financial-reports/income-statement",
+                             params={"start_date": "2026-04-01",
+                                     "end_date": "2026-06-30"},
+                             headers=HEADERS)
+        assert is_resp.status_code == 200, is_resp.text
+        is_data = is_resp.json()
+        assert round2(Decimal(str(data["total_revenue_l1"]))) == \
+            round2(Decimal(str(is_data["revenue"]))), \
+            f"所得税收入 {data['total_revenue_l1']} ≠ 利润表收入 {is_data['revenue']}"
+        assert round2(Decimal(str(data["total_cost"]))) == \
+            round2(Decimal(str(is_data["cost_of_goods_sold"]))), \
+            f"所得税成本 {data['total_cost']} ≠ 利润表成本 {is_data['cost_of_goods_sold']}"
 
 
 # ═══════════════════════════════════════════════════════════════
