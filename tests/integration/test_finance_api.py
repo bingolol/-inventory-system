@@ -68,9 +68,19 @@ class TestAccountChart:
         assert float(cash["balance"]) == 0
 
     def test_non_leaf_not_returned(self, client):
+        """科目表只返回叶子科目：非空 + 全部 is_leaf + 至少有一条已知叶子。
+
+        原写法只有 `all(...)`，空列表时恒真——列表为空也报绿。
+        """
         resp = client.get("/api/finance/accounts/chart", headers=HEADERS)
+        assert resp.status_code == 200, resp.text
         items = resp.json()["items"]
-        assert all(it["is_leaf"] for it in items)
+        assert items, "科目表不应为空"
+        assert all(it["is_leaf"] for it in items), (
+            f"出现非叶子科目：{[it['code'] for it in items if not it['is_leaf']]}")
+        # 已知叶子科目必须在（1001 库存现金），证明列表真取到了账套科目
+        assert any(it["code"] == "1001" for it in items), \
+            f"科目表里没有 1001，取数可能没生效：{[it['code'] for it in items][:10]}"
 
 
 class TestJournalMoves:

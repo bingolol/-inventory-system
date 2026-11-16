@@ -68,6 +68,16 @@ class TestFullTaxScenario:
                         json={"certification_date": "2026-04-15"},
                         headers={"X-Account-ID": str(aid), "X-Operator": "user"})
         assert r.status_code == 200, r.text
+        # 只断 200 时，认证状态没变也能绿：回查落库结果
+        db2 = SessionLocal()
+        try:
+            db2.expire_all()
+            refreshed = db2.query(Invoice).filter(Invoice.id == inv_id).first()
+            assert refreshed.certification_status_l3 == "certified", \
+                refreshed.certification_status_l3
+            assert refreshed.certification_date_l3 is not None, "认证日期未落库"
+        finally:
+            db2.close()
 
     def test_03_create_output_invoice(self, client):
         """销售环节:开销项发票(1%征收率)→ 销项税额"""
