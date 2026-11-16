@@ -1253,6 +1253,9 @@ def test_wrong_key_read_still_reported_with_site_identity(tmp_path):
 def test_site_identities_are_unique(tmp_path):
     # 身份撞车说明锚点不够用（作用域+被调函数不能唯一标识），必须显式暴露而不是静默合并。
     calls = _frontend_calls()[0]
+    # calls 为空时 len(sites) == len(set(sites)) 是 0 == 0，天然成立；
+    # 先钉非空，才证明「身份唯一」这句话有对象可判
+    assert calls, "前端调用点解析为空，下面的唯一性断言无对象可判"
     sites = [call[5] for call in calls]
     assert len(sites) == len(set(sites)), sorted(
         site for site in sites if sites.count(site) > 1)

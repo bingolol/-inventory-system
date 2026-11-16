@@ -233,12 +233,14 @@ class TestFix6ReverseNoneOriginal:
     ):
         """找不到原始 StockMove 时应抛 BusinessError"""
         eng = InventoryEngine(db)
-        with pytest.raises(BusinessError):
+        with pytest.raises(BusinessError) as exc:
             eng.reverse(
                 account_id=1, product_id=1, quantity=5,
                 unit_cost=Decimal("100"),
                 source_type="sale_order", source_id=99999,  # 不存在的 source_id
             )
+        # 钉错误码：只断 BusinessError 时，账户不存在之类的同类错误也会绿
+        assert exc.value.code is ErrorCode.VALIDATION_ERROR, exc.value.code
 
     def test_reverse_with_original_works(
         self, db, small_scale_account, product
