@@ -166,18 +166,15 @@ class TestAIGatewayBlocks:
     """拦截场景：AI 命中非规范写接口 → 403 + ai_instruction 指明替代"""
 
     def test_ai_post_base_invoice_blocked(self, gateway_client):
-        """AI POST /api/invoices（非规范，应走 /quick）→ 403"""
+        """AI POST /api/invoices（非规范，应走 /quick）→ 403 + 指明规范替代"""
         r = gateway_client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": 1}, headers=AI)
         assert r.status_code == 403
         body = r.json()
         assert body["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
-        assert "STOP_RETRYING" in body["error"]["ai_instruction"]
-
-    def test_blocked_suggests_quick_for_invoices(self, gateway_client):
-        """发票变体被拦截时，ai_instruction 应指明 /quick 规范替代"""
-        r = gateway_client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": 1}, headers=AI)
-        suggestion = r.json()["error"]["ai_instruction"]
-        assert "/api/invoices/quick" in suggestion
+        instruction = body["error"]["ai_instruction"]
+        assert "STOP_RETRYING" in instruction
+        # 光说「不许」不够，必须给出可执行的规范入口
+        assert "/api/invoices/quick" in instruction, instruction
 
     def test_ai_post_with_fixed_asset_variant_blocked(self, gateway_client):
         """AI POST /api/invoices/with-fixed-asset（已删变体）→ 403（网关先于路由拦截）"""
