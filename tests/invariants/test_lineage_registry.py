@@ -88,13 +88,18 @@ class TestRegistryCompleteness:
         """关键报表函数都注册了 @reads"""
         read_fields = loaded_registry.all_read_fields()
 
-        # 资产负债表应读 AccountMoveLine（L2 真相源）
-        assert "AccountMoveLine.debit_l2" in read_fields or \
-               "AccountMoveLine.credit_l2" in read_fields
+        # 两张报表各自的读取方都要单独钉住：
+        # 原来两段是逐字相同的条件表达式，第二条没有任何独立判据，
+        # 利润表的读取方实际未被验证。
+        balance_readers = {r.func_qualname for r in
+                           loaded_registry.readers_for("AccountMoveLine.debit_l2")}
+        assert any("balance_sheet" in name for name in balance_readers), \
+            f"资产负债表未声明读 AccountMoveLine.debit_l2：{sorted(balance_readers)}"
 
-        # 利润表应读 AccountMoveLine
-        assert "AccountMoveLine.debit_l2" in read_fields or \
-               "AccountMoveLine.credit_l2" in read_fields
+        income_readers = {r.func_qualname for r in
+                          loaded_registry.readers_for("AccountMoveLine.credit_l2")}
+        assert any("income_statement" in name for name in income_readers), \
+            f"利润表未声明读 AccountMoveLine.credit_l2：{sorted(income_readers)}"
 
     def test_派生关系已声明derives(self, loaded_registry):
         """L4 派生字段的计算来源已声明"""

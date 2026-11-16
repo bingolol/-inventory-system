@@ -10,6 +10,7 @@ from services.report_assembly import (
     AmlLine, COMPONENT_FIELDS, COMPONENT_OPTIONAL_FIELDS, DictTraceSource,
     InvoiceFact, ExpenseLineFact, assemble_trace_components, trace_balance,
 )
+from helpers import assert_trace_equation, assert_component_field_set
 from utils import Q2, _d
 
 REPORT = {'period_start': '2026-09-01', 'period_end': '2026-09-30', 'periods': {}}
@@ -54,20 +55,8 @@ def _assemble(statement, line_no, source, row_amount=None, column=None):
         source, REPORT, statement, row, column or 'end_amount', None, None, row_amount)
 
 
-def _assert_equation(row_amount, components):
-    difference, coverage = trace_balance(row_amount, components)
-    total = sum((_d(item['amount']) for item in components), Decimal('0'))
-    if row_amount is None:
-        assert difference is None
-    else:
-        assert (total + difference).quantize(Q2) == _d(row_amount).quantize(Q2)
-    return difference, coverage
-
-
-def _assert_field_set(components):
-    for item in components:
-        assert COMPONENT_FIELDS <= set(item), item
-        assert set(item) <= COMPONENT_FIELDS | COMPONENT_OPTIONAL_FIELDS, item
+_assert_equation = assert_trace_equation
+_assert_field_set = assert_component_field_set
 
 
 # ═══════════════════════════════════════════════════════════

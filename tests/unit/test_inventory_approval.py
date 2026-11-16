@@ -219,12 +219,28 @@ class TestApprovalTransferOut:
 
 class TestAiGatewayWhitelist:
     def test_approve_endpoint_is_open_to_ai(self):
+        """AI 网关真正放行的条件是 `cap.canonical`（ai_gateway 里的门），不是「匹配到某条记录」。
+
+        `_match` 会返回非规范入口（canonical=False 的历史/内部端点），
+        只断 `is not None` 时把 `canonical` 改成 False 仍绿。
+        """
         from ai_gateway import _match
-        assert _match("POST", "/api/inventory/1/approve") is not None
-        assert _match("PUT", "/api/inventory/1") is not None
+
+        approve = _match("POST", "/api/inventory/1/approve")
+        assert approve is not None, "审批端点未在 AI 能力表登记"
+        assert approve.canonical is True, approve
+
+        adjust = _match("PUT", "/api/inventory/1")
+        assert adjust is not None, "库存调整端点未在 AI 能力表登记"
+        assert adjust.canonical is True, adjust
+
+        # 负向对照：未登记路径不得被匹配，证明上两条不是恒真
+        assert _match("POST", "/api/inventory/1/not-a-real-action") is None
 
 
 class TestReverseAfterApproval:
+    """审批后再冲红：审批凭证与调整凭证都要被冲回。"""
+
     def test_reversing_adjustment_also_reverses_approval(self, db, ledger, full_accts, product):
         _adjust(db, 90)
         db.flush()
@@ -244,6 +260,10 @@ class TestReverseAfterApproval:
         assert d1901 - c1901 == Decimal("0.00"), "冲红后 1901 应结平"
         assert _net(db, ledger, "6601") == (Decimal("1000.00"), Decimal("1000.00"))
         assert _net(db, ledger, "1405") == (Decimal("1000.00"), Decimal("1000.00"))
+
+
+class TestReverseTwiceRejected:
+    """重复冲红守卫：同一调整只能冲一次（与是否审批无关，守卫只看是否已冲红）。"""
 
     def test_reversing_twice_is_rejected_and_does_not_double_reverse(
             self, db, ledger, full_accts, product):

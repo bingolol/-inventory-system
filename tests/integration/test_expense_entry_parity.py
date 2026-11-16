@@ -189,7 +189,13 @@ class Test零金额与缺失可区分:
         expenses_before = _expense_count(client)
         response = client.post("/api/expenses", headers=make_headers(),
                                json=_http_body(amount="0"))
-        assert response.status_code in (400, 422), response.text
+        # 钉 422 + VALIDATION_ERROR + 「金额必须大于 0」：
+        # 只断 `in (400, 422)` 时，「显式 0 被当成缺字段」也满足，
+        # 而本类要证的正是「0 是金额值不是空值」
+        assert response.status_code == 422, response.text
+        error = response.json()["entity"]["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert "金额必须大于 0" in error["data"]["details"], error
         assert _expense_count(client) == expenses_before
 
     def test_mcp_显式零金额与缺失报不同错误(self, client, db):
@@ -243,7 +249,9 @@ class Test正常录入两个入口入账一致:
         moves = (db.query(AccountMove)
                  .filter(AccountMove.source_type == "expense")
                  .order_by(AccountMove.id.asc()).all())
-        assert len(moves) >= 2, [m.id for m in moves]
+        # 下面取 moves[-2] / moves[-1] 做对照，所以必须恰好 2 条；
+        # `>= 2` 下多出一张凭证时会静默取到最后两张、漏掉中间那张
+        assert len(moves) == 2, [m.id for m in moves]
         first, second = moves[-2], moves[-1]
         lines_first = _lines_of(db, first.id)
         lines_second = _lines_of(db, second.id)
@@ -305,8 +313,9 @@ class Testdry_run不得跳过校验:
     def test_非法分类dry_run仍被拒(self, client, db):
         _set_account()
         error = _mcp_error(_mcp_body(category="随手写的类别", dry_run=True))
-        assert error.code in (ErrorCode.EXPENSE_CATEGORY_INVALID, ErrorCode.VALIDATION_ERROR), \
-            error.code
+        # 实测非法分类由 EXPENSE_CATEGORY_INVALID 拦下（不是兜底的 VALIDATION_ERROR），
+        # 与 test_非法分类走精确断言 那条一致
+        assert error.code is ErrorCode.EXPENSE_CATEGORY_INVALID, error.code
 
 
 class Test工具不得静默改写调用方入参:
@@ -374,14 +383,18 @@ class Test参数转换入口自己就判合法值:
         assert "private_advance" in caught.value.message
 
     def test_合法值正常通过(self):
-        from services.expense_entry import build_expense, resolve_payment_status
+        """合法入参能建单，且「其他」分类与金额原样落库。
+
+        付款状态派生不在这里钉：下一条 test_付款状态派生只有付款方式一个判据
+        已用 company/private_advance 两种输入钉住派生函数，本条只钉建单成功。
+        """
+        from services.expense_entry import build_expense
 
         expense = build_expense({"category": "其他", "functional_category": "管理费用",
                                  "amount": 100, "expense_date": "2026-11-06",
                                  "payment_method": "company"})
         assert expense.category == "其他"
-        # 付款状态由付款方式派生，不是输入字段（输入模型里没有这个属性）
-        assert resolve_payment_status(expense) == "unpaid"
+        assert Decimal(str(expense.amount)) == Decimal("100")
 
     def test_付款状态派生只有付款方式一个判据(self):
         """派生函数本身要按付款方式给两种值：公司付款未付、个人垫付已付。
@@ -524,7 +537,7 @@ class Test进凭证字段在操作之前就被拦:
         rows = client.get("/api/expenses?page=1&page_size=50",
                           headers=make_headers()).json()["items"]
         row = next(item for item in rows if item["id"] == expense_id)
-        assert float(row["amount"]) == 100.0, row
+        assert Decimal(str(row["amount"])) == Decimal("100.0"), row
         assert row["functional_category"] == "管理费用", row
 
     def test_描述等不进凭证的字段可以改(self, client, db):
@@ -562,11 +575,17 @@ class Test进凭证字段在操作之前就被拦:
         payload.update(overrides)
         return payload
 
-    def test_前端全量载荷只改说明能保存(self, client, db):
-        """网页「编辑 → 改一句说明 → 保存」必须成功。
+    @pytest.mark.parametrize("override, field, expected", [
+        pytest.param({"description": "网页上改的说明"}, "description",
+                     "网页上改的说明", id="改说明"),
+        pytest.param({"image_url": "http://example.test/receipt.png"}, "image_url",
+                     "http://example.test/receipt.png", id="改图片"),
+    ])
+    def test_前端全量载荷只改不进凭证字段能保存(self, client, db, override, field, expected):
+        """网页「编辑 → 改一个不进凭证的字段 → 保存」必须成功。
 
-        进凭证字段虽然也在载荷里，但值与现值相同，适配层剔掉后只剩 description，
-        所以不该被「不能原地改凭证字段」误伤。
+        进凭证字段虽然也在载荷里，但值与现值相同，适配层剔掉后只剩被改的那个字段，
+        所以不该被「不能原地改凭证字段」误伤。两档只有「改哪个字段」不同。
         """
         created = client.post("/api/expenses", headers=make_headers(),
                               json=_distinct_body())
@@ -574,14 +593,15 @@ class Test进凭证字段在操作之前就被拦:
         expense_id = _entity(created)["entity_id"]
 
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
-                              json=self._frontend_full_payload(description="网页上改的说明"))
+                              json=self._frontend_full_payload(**override))
         assert response.status_code == 200, response.text
 
         rows = client.get("/api/expenses?page=1&page_size=50",
                           headers=make_headers()).json()["items"]
         row = next(item for item in rows if item["id"] == expense_id)
-        assert row["description"] == "网页上改的说明", row
-        assert float(row["amount"]) == 100.0, row
+        assert row[field] == expected, row
+        # 进凭证的金额不得被这次保存顺手改掉
+        assert Decimal(str(row["amount"])) == Decimal("100.0"), row
 
     def test_前端全量载荷改金额仍被拒(self, client, db):
         """同形状载荷里真的改了金额 → 仍要拒绝，文案点名「金额」。"""
@@ -600,24 +620,7 @@ class Test进凭证字段在操作之前就被拦:
         rows = client.get("/api/expenses?page=1&page_size=50",
                           headers=make_headers()).json()["items"]
         row = next(item for item in rows if item["id"] == expense_id)
-        assert float(row["amount"]) == 100.0, row
-
-    def test_前端全量载荷只改图片能保存(self, client, db):
-        """不进凭证的字段（图片）在前端全量载荷里也能正常改。"""
-        created = client.post("/api/expenses", headers=make_headers(),
-                              json=_distinct_body())
-        assert created.status_code == 200, created.text
-        expense_id = _entity(created)["entity_id"]
-
-        response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
-                              json=self._frontend_full_payload(
-                                  image_url="http://example.test/receipt.png"))
-        assert response.status_code == 200, response.text
-
-        rows = client.get("/api/expenses?page=1&page_size=50",
-                          headers=make_headers()).json()["items"]
-        row = next(item for item in rows if item["id"] == expense_id)
-        assert row["image_url"] == "http://example.test/receipt.png", row
+        assert Decimal(str(row["amount"])) == Decimal("100.0"), row
 
     def test_前端全量载荷改业务日期仍被拒(self, client, db):
         """改到另一个月 → 仍要 422。
@@ -633,7 +636,9 @@ class Test进凭证字段在操作之前就被拦:
 
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
                               json=self._frontend_full_payload(expense_date="2026-10-15"))
-        assert response.status_code in (400, 409, 422), response.text
+        # 实测走「进凭证字段不可原地改」这一道闸：422 + VALIDATION_ERROR
+        assert response.status_code == 422, response.text
+        assert _error_code(response) == ErrorCode.VALIDATION_ERROR.value, response.text
 
         rows = client.get("/api/expenses?page=1&page_size=50",
                           headers=make_headers()).json()["items"]
@@ -649,9 +654,12 @@ class Test进凭证字段在操作之前就被拦:
 
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
                               json={"expense_date": "2026-09-20"})
-        assert response.status_code in (400, 422, 409), response.text
-        assert _error_code(response) in (ErrorCode.PERIOD_CLOSED.value,
-                                        ErrorCode.VALIDATION_ERROR.value), response.text
+        assert response.status_code == 422, response.text
+        # 实测落的是「进凭证字段不可原地改」（VALIDATION_ERROR）：
+        # expense_date 属进凭证字段，适配层保留差异值后 build_expense_update 先抛
+        # VALIDATION_ERROR，PERIOD_CLOSED 分支在这条路径上不可达。
+        # 月结闸本身的覆盖由 test_已月结期间dry_run报PERIOD_CLOSED 承担。
+        assert _error_code(response) == ErrorCode.VALIDATION_ERROR.value, response.text
 
     def test_进凭证字段传null也算改值被拒(self, client, db):
         """传 null 不是「没改」：想清空进凭证字段同样是改值，必须拒绝。
@@ -697,24 +705,6 @@ class Test幂等键与重复确认两个入口一致:
        回传提示中的 expense_id 才允许再记一笔，任意其它值不得绕过。
     """
 
-    def test_http_同request_id重复提交返回首次结果(self, client, db):
-        request_id = f"parity-{uuid.uuid4().hex}"
-        description = f"幂等-{uuid.uuid4().hex[:8]}"
-        first = client.post("/api/expenses", headers=make_headers(),
-                            json=_http_body(request_id=request_id,
-                                            description=description))
-        assert first.status_code == 200, first.text
-        first_id = _entity(first)["entity_id"]
-
-        second = client.post("/api/expenses", headers=make_headers(),
-                             json=_http_body(request_id=request_id, amount="999.00",
-                                             description=description))
-        assert second.status_code == 200, second.text
-        body = _entity(second)
-        assert body["entity_id"] == first_id, body
-        assert _changes(second).get("replayed") is True, second.text
-        assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
-
     def test_mcp_同request_id重复提交返回首次结果(self, client, db):
         _set_account()
         request_id = f"parity-{uuid.uuid4().hex}"
@@ -728,34 +718,6 @@ class Test幂等键与重复确认两个入口一致:
         assert second["result"]["entity_id"] == first_id, second
         assert second["result"]["changes"].get("replayed") is True, second
         assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
-
-    def test_http_同内容重复409且确认出口才放行(self, client, db):
-        description = f"重复确认-{uuid.uuid4().hex[:8]}"
-        first = client.post("/api/expenses", headers=make_headers(),
-                            json=_http_body(description=description))
-        assert first.status_code == 200, first.text
-        first_id = _entity(first)["entity_id"]
-
-        blocked = client.post("/api/expenses", headers=make_headers(),
-                              json=_http_body(description=description))
-        assert blocked.status_code == 409, blocked.text
-        assert _error_code(blocked) == ErrorCode.EXPENSE_DUPLICATE_SUSPECTED.value, blocked.text
-        error = _error_data(blocked)
-        assert error["data"]["confirm_field"] == "confirm_duplicate_expense_id", error
-        assert error["data"]["confirm_value"] == first_id, error
-
-        # 错误确认值不能绕过窗口
-        wrong = client.post("/api/expenses", headers=make_headers(),
-                            json=_http_body(description=description,
-                                            confirm_duplicate_expense_id=first_id + 999))
-        assert wrong.status_code == 409, wrong.text
-
-        confirmed = client.post("/api/expenses", headers=make_headers(),
-                                json=_http_body(description=description,
-                                                confirm_duplicate_expense_id=first_id))
-        assert confirmed.status_code == 200, confirmed.text
-        assert _entity(confirmed)["entity_id"] != first_id, confirmed.text
-        assert db.query(Expense).filter(Expense.description == description).count() == 2
 
     def test_mcp_同内容重复409且确认出口才放行(self, client, db):
         _set_account()

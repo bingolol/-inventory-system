@@ -68,7 +68,12 @@ def test_small_scale_missing_facts_declaration_carries_unconfirmed_marker(client
 
 
 def test_small_scale_over_headcount_guide_label_matches_module_3(client):
-    suffix = date.today().strftime("%Y%m%d")
+    """超 300 人的小规模：指南 profile 与 module_3 都判一般企业（25%）。
+
+    季度用固定日期派生（不取 date.today()）：业务日期必须是可复现的常量，
+    否则跨季首日跑会换属期、断言随之漂移。
+    """
+    suffix = date.today().strftime("%Y%m%d")  # 仅作 code 唯一性后缀
     created = client.post("/api/accounts", json={
         "type": "company", "urban_tax_rate_tier": "city",
         "name": "虚构超人数小规模", "code": f"gt-d10-guide-{suffix}",
@@ -78,11 +83,11 @@ def test_small_scale_over_headcount_guide_label_matches_module_3(client):
     assert created.status_code == 200, created.text
     account_id = created.json()["id"]
     account_headers = make_headers(operator="user", account_id=str(account_id))
-    today = date.today()
-    quarter = (today.month - 1) // 3 + 1
+    ref_date = date(2026, 6, 30)
+    quarter = (ref_date.month - 1) // 3 + 1
 
     guide = client.get("/api/accounting-guide", params={
-        "year": today.year, "quarter": quarter}, headers=account_headers)
+        "year": ref_date.year, "quarter": quarter}, headers=account_headers)
     assert guide.status_code == 200, guide.text
     payload = guide.json()
 

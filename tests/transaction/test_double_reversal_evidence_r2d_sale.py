@@ -61,7 +61,7 @@ def test_sale_items_empty_delete_writes_single_reversal_move(db):
     ], customer.id)
     db.flush()
     pool = _pool(db, product.id)
-    assert (pool.quantity_l4, float(pool.total_value_l4)) == (3, 30.00), \
+    assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (3, 30.00), \
         f"造数后池异常: qty={pool.quantity_l4} value={pool.total_value_l4}"
 
     result = dispatch(UpdateOrderItems(
@@ -94,5 +94,5 @@ def test_sale_items_empty_delete_writes_single_reversal_move(db):
         f"凭证侧冲红应恰好一张: 实际 {len(reversal_moves)} 张"
     # 池只被冲一次：3 → 5 件 / 30 → 50 元
     pool = _pool(db, product.id)
-    assert (pool.quantity_l4, float(pool.total_value_l4)) == (5, 50.00), \
+    assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, 50.00), \
         f"单次冲红后的池终值变化了: qty={pool.quantity_l4} value={pool.total_value_l4}"

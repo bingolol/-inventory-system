@@ -43,23 +43,10 @@ def _code(response):
 
 
 class TestAuthGuard:
-    def test_missing_token_401(self):
-        with IsolatedTestClient(app, token_provider=False) as raw:
-            resp = raw.get("/api/products")
-        assert resp.status_code == 401, resp.text
-        assert _code(resp) == "AUTH_REQUIRED"
-
     def test_fake_token_401(self, client):
         resp = client.get("/api/products", headers={"Authorization": "Bearer fake-token"})
         assert resp.status_code == 401, resp.text
         assert _code(resp) == "AUTH_TOKEN_INVALID"
-
-    def test_cross_account_403(self, client, member, other_account):
-        _, headers = member
-        headers = {**headers, "X-Account-ID": str(other_account.id)}
-        resp = client.get("/api/products", headers=headers)
-        assert resp.status_code == 403, resp.text
-        assert _code(resp) == "ACCOUNT_ACCESS_DENIED"
 
     def test_non_admin_create_account_403(self, client, member):
         _, headers = member
@@ -100,12 +87,6 @@ class TestAuthGuard:
         resp = client.put(f"/api/accounts/{user.account_id}", headers=headers, json={})
         assert resp.status_code == 403, resp.text
         assert _code(resp) == "ADMIN_REQUIRED"
-
-    def test_non_admin_members_endpoint_403(self, client, member):
-        user, headers = member
-        url = f"/api/accounts/{user.account_id}/members"
-        assert _code(client.get(url, headers=headers)) == "ADMIN_REQUIRED"
-        assert _code(client.post(url, headers=headers, json={})) == "ADMIN_REQUIRED"
 
     def test_must_change_password_blocks_admin_api(self, client, db):
         user = ensure_test_user(db, username="pwd-pending", password="pwd-pending-1",

@@ -107,28 +107,42 @@ def test_posted_uses_unreversed_tax_moves_and_payment_only_for_tax(db, version):
     _move(db, '冲红-记-缴税-01', 'payment', payment.id, reverse_of=tax_move.id)
     after = _summary(db, version)
     assert after['posted_status'] == 'pending'
-    assert '记-缴税-01' not in [move['name'] for move in after['posted_moves']]
+    # 冲红后 posted_moves 必然为空，`'记-缴税-01' not in [...]` 因此恒真。
+    # 改钉真正要证明的：冲红凭证被识别为冲红、且原凭证不再计入已入账
+    assert after['posted_moves'] == [], after['posted_moves']
+    assert after['tax_due'], "冲红后税款仍未缴，tax_due 不应为空"
 
 
-def test_draft_tax_move_is_not_posted(db, version):
-    """草稿凭证没有过账，不能当作已入账证据。"""
-    _vat_due(db)
+def _draft_tax_move(db):
+    """草稿状态的所得税凭证：没过账，不该算已入账。"""
     _move(db, '记-草稿所得税', 'tax_income', 99, state='draft')
-    summary = _summary(db, version)
-    assert summary['posted_status'] == 'pending'
-    assert summary['posted_moves'] == []
 
 
-def test_non_tax_payment_move_does_not_count_as_posted(db, version):
-    _vat_due(db)
+def _non_tax_payment_move(db):
+    """非税付款凭证：付款类来源不是应缴税款，不该算已入账。"""
     expense = Payment(account_id=1, payment_type='expense', settled_entity_type='expense',
         settled_entity_id=0, amount_l1=Decimal('50.00'), payment_date_l1=datetime(2026, 9, 30), payment_method='company', withholding_tax_amount_l1=0)
     db.add(expense)
     db.flush()
     _move(db, '记-费用付款', 'payment', expense.id)
+
+
+@pytest.mark.parametrize("setup, label", [
+    pytest.param(_draft_tax_move, "草稿凭证没过账", id="draft_tax_move"),
+    pytest.param(_non_tax_payment_move, "非税付款不是已入账证据",
+                 id="non_tax_payment"),
+])
+def test_move_that_is_not_evidence_keeps_pending(db, version, setup, label):
+    """两类不该算作已入账的凭证 → 仍 pending 且 posted_moves 为空。
+
+    草稿档排除「未过账状态」，非税付款档排除「付款来源非税款」，
+    两个排除分支各自保留，只有构造数据不同。
+    """
+    _vat_due(db)
+    setup(db)
     summary = _summary(db, version)
-    assert summary['posted_status'] == 'pending'
-    assert summary['posted_moves'] == []
+    assert summary['posted_status'] == 'pending', label
+    assert summary['posted_moves'] == [], label
 
 
 def test_no_tax_due_and_no_move_is_not_applicable(db, version):
@@ -207,7 +221,12 @@ def test_income_tax_declaration_due_makes_posting_pending(db, version):
 
 
 def test_tax_period_range_tolerates_malformed_period():
-    """畸形属期按未知属期返回 None，不得抛 BusinessError 打挂只读证据接口。"""
+    """畸形属期按未知属期返回 None，不得抛 BusinessError 打挂只读证据接口。
+
+    这是私有函数直测（函数名带下划线）：重命名或搬家即红，属代码搬家型。
+    接缝级保护在下面 test_summary_survives_malformed_tax_period——走公开入口
+    evidence_summary，畸形属期同样不能打挂只读接口。
+    """
     from services.report_evidence import _tax_period_range
 
     assert _tax_period_range(None) is None
@@ -218,3 +237,20 @@ def test_tax_period_range_tolerates_malformed_period():
     assert (str(start), str(end)) == ('2026-06-01', '2026-06-30')
     start, end = _tax_period_range('2026-Q2')
     assert (str(start), str(end)) == ('2026-04-01', '2026-06-30')
+
+def test_summary_survives_malformed_tax_period(db, version):
+    """接缝级：畸形属期经公开入口也不得抛异常（不只私有函数内部）。
+
+    `_tax_period_range` 是私有 helper，改名/搬家即红；
+    这条走 `evidence_summary` 这个公开入口，钉的是「只读接口不被打挂」这个业务事实。
+    """
+    # 造一条属期畸形的税种申报：只读证据接口必须容忍，不得抛
+    db.add(VATDeclaration(account_id=1, period='2026/13', taxpayer_type='small_scale',
+        vat_payable_l1=Decimal('100.00'),
+        period_start=date(2026, 7, 1), period_end=date(2026, 9, 30),
+        verification_status='pending'))
+    db.flush()
+
+    summary = _summary(db, version)
+    assert 'tax_due' in summary
+    assert isinstance(summary['tax_due'], list)

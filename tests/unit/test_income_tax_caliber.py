@@ -112,13 +112,16 @@ class TestIncomeTaxCaliber:
         assert report.taxable_income == Decimal("2700.00")
 
     def test_prepayment_uses_income_statement(self, db, seed_data):
-        """预缴表：会计准则口径取数"""
+        """预缴表：会计准则口径取数（五个字段都来自利润表）。"""
         result = generate_income_tax_prepayment(db, 1, 2026, 1)
         # 营业收入 = 10000
         assert result["operating_revenue"] == Decimal("10000.00")
         # 营业成本 = 5000
         assert result["operating_cost"] == Decimal("5000.00")
-        # 利润总额 = 2700
+        # 注意：这个键名叫 gross_profit，但装的**不是毛利**，是利润总额。
+        # 生产端 tax_declarations.py:708 取的是 is_data["gross_profit_total"]
+        # 并注明「利润总额」，对应预缴表第 10 行口径。键名与语义不符属接口命名问题，
+        # 改动会牵动申报表消费方，此处按现状断言并在注释里点明。
         assert result["gross_profit"] == Decimal("2700.00")
         # 期间费用 = 2000
         assert result["operating_expenses"] == Decimal("2000.00")

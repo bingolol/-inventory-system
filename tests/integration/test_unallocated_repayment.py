@@ -8,6 +8,8 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
+import pytest
+
 import models
 from helpers import get_entity_id, make_headers
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
@@ -174,6 +176,27 @@ def test_request_cannot_supply_amount(client):
         f"金额只能取流水真相源，请求体不得携带金额: {response.text}"
 
 
+@pytest.mark.parametrize("extra_field, value, label", [
+    pytest.param("amount", "9999", "金额", id="amount"),
+    pytest.param("repayment_date", "2026-01-01", "日期", id="repayment_date"),
+    pytest.param("bank_account_id", 999, "银行账户", id="bank_account_id"),
+])
+def test_request_cannot_supply_truth_source_fields(client, extra_field, value, label):
+    """金额/日期/银行账户一律取流水真相源，请求体携带即 422。
+
+    原来只有金额一档（test_request_cannot_supply_amount），
+    但 1860 的名字承诺的是「金额与日期都取自流水」——日期方向从未构造反例。
+    schema 用 extra="forbid"，三个字段都该被拒。
+    """
+    bank_id = _seed_bank(client, Decimal("50000"))
+    tx_id = _record_outflow(client, bank_id, Decimal("10000"))
+    response = client.post(UNALLOCATED_URL, json={
+        "bank_transaction_id": tx_id, extra_field: value,
+    }, headers=HU)
+    assert response.status_code == 422, \
+        f"{label}只能取流水真相源，请求体不得携带: {response.text}"
+
+
 def test_repeat_submit_is_idempotent(client, db):
     bank_id = _seed_bank(client, Decimal("50000"))
     _create_advance(client, Decimal("12000"), "虚构垫付")
@@ -228,7 +251,8 @@ def test_inflow_transaction_rejected(client, db):
     assert response.status_code == 200, response.text
     tx_id = get_entity_id(response.json())
     resp = client.post(UNALLOCATED_URL, json={"bank_transaction_id": tx_id}, headers=HU)
-    assert resp.status_code >= 400, resp.text
+    # 钉 409：>= 400 时 500 也算过，分不出业务拒绝与服务器炸了
+    assert resp.status_code == 409, resp.text
     assert "BANK_TRANSACTION_NOT_OUTFLOW" in resp.text, resp.text
     db.expire_all()
     assert db.query(models.PersonalAdvanceRepayment).count() == 0
@@ -240,7 +264,7 @@ def test_reversed_transaction_rejected(client, db):
     reversed_resp = client.post(f"/api/bank-transactions/{tx_id}/reverse", headers=HU)
     assert reversed_resp.status_code == 200, reversed_resp.text
     resp = client.post(UNALLOCATED_URL, json={"bank_transaction_id": tx_id}, headers=HU)
-    assert resp.status_code >= 400, resp.text
+    assert resp.status_code == 409, resp.text
     assert "BANK_TRANSACTION_REVERSED" in resp.text, resp.text
     db.expire_all()
     assert db.query(models.PersonalAdvanceRepayment).count() == 0
@@ -259,7 +283,7 @@ def test_transaction_with_business_source_rejected(client, db):
     ).first()
     assert tx is not None
     resp = client.post(UNALLOCATED_URL, json={"bank_transaction_id": tx.id}, headers=HU)
-    assert resp.status_code >= 400, resp.text
+    assert resp.status_code == 409, resp.text
     assert "BANK_TRANSACTION_ALREADY_LINKED" in resp.text, resp.text
     db.expire_all()
     assert db.query(models.PersonalAdvanceRepayment).filter(
@@ -354,7 +378,8 @@ def test_reverse_is_idempotent(client, db):
     url = f"/api/personal-advances/repayments/{repayment_id}/reverse"
     assert client.post(url, headers=HU).status_code == 200
     second = client.post(url, headers=HU)
-    assert second.status_code >= 400, second.text
+    assert second.status_code == 409, second.text
+    assert "REPAYMENT_ALREADY_REVERSED" in second.text, second.text
     db.expire_all()
     assert db.query(AccountMove).filter(
         AccountMove.source_type == EntityType.PERSONAL_ADVANCE_REPAY.value,

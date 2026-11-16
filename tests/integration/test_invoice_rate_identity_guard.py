@@ -75,7 +75,10 @@ def test_small_scale_special_1pct_still_accepted(client, db):
 
 
 def test_general_identity_special_6pct_accepted(client, db):
-    """方向外的身份维度：一般纳税人销项专票 6% 合法，不得被小规模规则误拦。"""
+    """方向外的身份维度：一般纳税人销项专票 6% 合法，不得被小规模规则误拦。
+
+    只断 200 时，落库税率被改成别的值也能绿；补回读税率与落库计数（与上一条同档）。
+    """
     account = db.query(models.Account).filter(models.Account.id == 1).one()
     record_type_change(db, account, "general",
                        effective_date=date(2026, 6, 1), basis="一般纳税人登记通知书")
@@ -97,6 +100,11 @@ def test_general_identity_special_6pct_accepted(client, db):
     }, headers=headers())
 
     assert response.status_code == 200, response.text
+    db.expire_all()
+    saved = db.query(models.Invoice).filter(
+        models.Invoice.invoice_no == invoice_no).one()
+    assert Decimal(str(saved.tax_rate_l1)) == Decimal("0.06"), saved.tax_rate_l1
+    assert Decimal(str(saved.tax_amount_l1)) == Decimal("60.00"), saved.tax_amount_l1
 
 
 def test_update_small_scale_special_to_6pct_rejected(client, db):

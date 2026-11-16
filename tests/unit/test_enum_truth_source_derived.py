@@ -110,9 +110,16 @@ def test_intangible_asset_status_is_validated_on_create_and_update():
 
 
 def test_asset_category_lists_reach_patterns_and_the_enum_endpoint():
-    """#191 两类资产各自独立清单：清单→pattern→/api/enums 一条链，两类不共用成员。"""
+    """#191 两类资产各自独立清单：清单→pattern→/api/enums 一条链。
+
+    两清单仅在「其他」这个兜底类别上共用。
+    """
     assert ALL_ENUMS["asset_categories"] == ASSET_CATEGORIES
     assert ALL_ENUMS["intangible_asset_categories"] == INTANGIBLE_ASSET_CATEGORIES
+    # 两清单确实共用「其他」这一个兜底类别（实测），所以不能断言互斥；
+    # 钉住当前交集内容，交集一旦扩大就红——这才是「各自独立清单」的可判据形态
+    overlap = set(ASSET_CATEGORIES) & set(INTANGIBLE_ASSET_CATEGORIES)
+    assert overlap == {"其他"}, f"两类资产类别清单的交集变了：{sorted(overlap)}"
     from schemas.finance import FixedAssetCreate, IntangibleAssetCreate
 
     fixed = dict(asset_code="FA-CAT-1", name="虚构类别设备", original_value=100,
@@ -140,7 +147,13 @@ def test_legacy_asset_category_stays_readable_and_savable():
     """
     from datetime import datetime
 
+    import pytest
+
+    from errors import BusinessError, ErrorCode
     from schemas.finance import FixedAssetOut, FixedAssetUpdate, IntangibleAssetUpdate
+    from services.asset_category import (
+        ensure_fixed_asset_category_change, ensure_intangible_asset_category_change,
+    )
 
     legacy = "老板当年随手写的类别"
     assert FixedAssetUpdate(category=legacy).category == legacy
@@ -152,6 +165,16 @@ def test_legacy_asset_category_stays_readable_and_savable():
         created_at=datetime(2026, 1, 1), updated_at=datetime(2026, 1, 1),
     )
     assert asset.category == legacy
+
+    # 写入口三条判据：原样保存放行、清空放行、改成清单外的值拒绝
+    ensure_fixed_asset_category_change(stored_category=legacy,
+                                       incoming_category=legacy)
+    ensure_intangible_asset_category_change(stored_category=legacy,
+                                            incoming_category=legacy)
+    with pytest.raises(BusinessError) as exc:
+        ensure_fixed_asset_category_change(stored_category=legacy,
+                                           incoming_category="另一个随手写的")
+    assert exc.value.code is ErrorCode.ASSET_CATEGORY_INVALID
 
 
 def test_mcp_fixed_asset_category_is_required_without_default():

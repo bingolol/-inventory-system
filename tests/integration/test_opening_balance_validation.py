@@ -16,114 +16,68 @@ def account(db):
 
 
 class TestCreateOpeningBalanceValidation:
-    """创建期初余额校验"""
+    """创建期初余额校验：资产负债表恒等式必须成立才放行"""
 
-    def test_basic_balance_passes(self, db, account):
-        """流动资产(100) = 流动负债(60) + 权益(40) → 通过"""
+    @pytest.mark.parametrize("date, balances, label", [
+        pytest.param(
+            "2026-11-01",
+            {"cash_balance": "100", "accounts_payable": "60", "paid_in_capital": "40"},
+            "流动资产 100 = 负债 60 + 权益 40", id="basic"),
+        pytest.param(
+            "2026-11-02",
+            {"cash_balance": "100", "fixed_assets_original": "50",
+             "accumulated_depreciation": "10", "accounts_payable": "60",
+             "paid_in_capital": "80"},
+            "总资产 100+50-10=140 = 负债 60 + 权益 80", id="fixed_asset"),
+        pytest.param(
+            "2026-11-03",
+            {"cash_balance": "100", "intangible_assets_original": "30",
+             "accumulated_amortization": "5", "accounts_payable": "50",
+             "long_term_borrowings": "20", "paid_in_capital": "55"},
+            "总资产 100+30-5=125 = 负债 50+20 + 权益 55", id="intangible"),
+    ])
+    def test_balanced_opening_balance_passes(self, db, account, date, balances, label):
+        """三种资产构成都平衡时都要放行，且现金原值落库。
+
+        非流动资产那两档是判别输入：若校验漏算固定资产/无形资产，
+        这两档的「不平衡」会变成「平衡」而放过，本用例会红。
+        """
+        kwargs = {key: Decimal(value) for key, value in balances.items()}
         cmd = CreateOpeningBalance(
             account_id=account.id,
             operator="test",
-            date="2026-11-01",
-            cash_balance=Decimal("100"),
-            bank_balance=Decimal("0"),
-            accounts_receivable=Decimal("0"),
-            inventory_value=Decimal("0"),
-            accounts_payable=Decimal("60"),
-            tax_payable=Decimal("0"),
-            paid_in_capital=Decimal("40"),
-            retained_earnings=Decimal("0"),
+            date=date,
+            **kwargs,
         )
         result = dispatch(cmd, db)
-        assert result is not None
+        assert result is not None, label
         assert result.cash_balance_l1 == Decimal("100"), "期初现金未落库"
 
-    def test_with_fixed_assets_validates_total(self, db, account):
-        """总资产(100+50-10=140) = 负债(60) + 权益(80) → 通过"""
+    @pytest.mark.parametrize("date, balances, label", [
+        pytest.param(
+            "2026-11-04",
+            {"cash_balance": "100", "accounts_payable": "60", "paid_in_capital": "30"},
+            "资产 100 ≠ 负债 60 + 权益 30", id="unbalanced_basic"),
+        pytest.param(
+            "2026-11-05",
+            {"cash_balance": "100", "fixed_assets_original": "50",
+             "accumulated_depreciation": "10", "accounts_payable": "60",
+             "paid_in_capital": "40"},
+            "总资产 140 ≠ 负债 60 + 权益 40（非流动资产必须计入校验）",
+            id="unbalanced_non_current"),
+    ])
+    def test_unbalanced_opening_balance_rejected(self, db, account, date, balances, label):
+        """不平衡必须拒：第二档专钉「非流动资产必须计入校验」。
+
+        若固定资产被漏算，第二档的 100 == 60+40 会成立而放过，本用例会红。
+        """
+        kwargs = {key: Decimal(value) for key, value in balances.items()}
         cmd = CreateOpeningBalance(
             account_id=account.id,
             operator="test",
-            date="2026-11-02",
-            cash_balance=Decimal("100"),
-            bank_balance=Decimal("0"),
-            accounts_receivable=Decimal("0"),
-            inventory_value=Decimal("0"),
-            fixed_assets_original=Decimal("50"),
-            accumulated_depreciation=Decimal("10"),
-            intangible_assets_original=Decimal("0"),
-            accumulated_amortization=Decimal("0"),
-            accounts_payable=Decimal("60"),
-            tax_payable=Decimal("0"),
-            long_term_borrowings=Decimal("0"),
-            paid_in_capital=Decimal("80"),
-            retained_earnings=Decimal("0"),
-        )
-        result = dispatch(cmd, db)
-        assert result is not None
-        assert result.cash_balance_l1 == Decimal("100"), "期初现金未落库"
-
-    def test_with_intangible_assets_validates_total(self, db, account):
-        """总资产(100+30-5=125) = 负债(50+20=70) + 权益(55) → 通过"""
-        cmd = CreateOpeningBalance(
-            account_id=account.id,
-            operator="test",
-            date="2026-11-03",
-            cash_balance=Decimal("100"),
-            bank_balance=Decimal("0"),
-            accounts_receivable=Decimal("0"),
-            inventory_value=Decimal("0"),
-            fixed_assets_original=Decimal("0"),
-            accumulated_depreciation=Decimal("0"),
-            intangible_assets_original=Decimal("30"),
-            accumulated_amortization=Decimal("5"),
-            accounts_payable=Decimal("50"),
-            tax_payable=Decimal("0"),
-            long_term_borrowings=Decimal("20"),
-            paid_in_capital=Decimal("55"),
-            retained_earnings=Decimal("0"),
-        )
-        result = dispatch(cmd, db)
-        assert result is not None
-        assert result.cash_balance_l1 == Decimal("100"), "期初现金未落库"
-
-    def test_unbalanced_raises_error(self, db, account):
-        """总资产(100) ≠ 负债(60) + 权益(30) → 报错"""
-        cmd = CreateOpeningBalance(
-            account_id=account.id,
-            operator="test",
-            date="2026-11-04",
-            cash_balance=Decimal("100"),
-            bank_balance=Decimal("0"),
-            accounts_receivable=Decimal("0"),
-            inventory_value=Decimal("0"),
-            accounts_payable=Decimal("60"),
-            tax_payable=Decimal("0"),
-            paid_in_capital=Decimal("30"),
-            retained_earnings=Decimal("0"),
+            date=date,
+            **kwargs,
         )
         with pytest.raises(BusinessError) as exc_info:
             dispatch(cmd, db)
-        assert exc_info.value.code == "BALANCE_SHEET_UNBALANCED"
-
-    def test_non_current_assets_must_be_counted(self, db, account):
-        """总资产(100+50-10=140) ≠ 负债(60) + 权益(40) → 报错（非流动资产必须计入校验）"""
-        cmd = CreateOpeningBalance(
-            account_id=account.id,
-            operator="test",
-            date="2026-11-05",
-            cash_balance=Decimal("100"),
-            bank_balance=Decimal("0"),
-            accounts_receivable=Decimal("0"),
-            inventory_value=Decimal("0"),
-            fixed_assets_original=Decimal("50"),
-            accumulated_depreciation=Decimal("10"),
-            intangible_assets_original=Decimal("0"),
-            accumulated_amortization=Decimal("0"),
-            accounts_payable=Decimal("60"),
-            tax_payable=Decimal("0"),
-            long_term_borrowings=Decimal("0"),
-            paid_in_capital=Decimal("40"),
-            retained_earnings=Decimal("0"),
-        )
-        with pytest.raises(BusinessError) as exc_info:
-            dispatch(cmd, db)
-        assert exc_info.value.code == "BALANCE_SHEET_UNBALANCED"
+        assert exc_info.value.code == "BALANCE_SHEET_UNBALANCED", label

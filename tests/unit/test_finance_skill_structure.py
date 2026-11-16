@@ -84,8 +84,11 @@ def test_skill_states_tool_contract_wins_on_conflict():
     """skill 必须写明「冲突时以工具契约为准」——这条决定助手遇到不一致时的动作。"""
     text = _read(SKILL_FILE)
     assert "以运行时工具契约为准" in text
-    # 冲突时的动作要具体：以契约为准 + 报告冲突，不能只说「以契约为准」就完事
-    assert "冲突" in text, "skill 没说冲突时怎么处理"
+    # 只断「冲突」二字会被「无冲突」「不冲突」满足；钉住冲突时的两个具体动作：
+    # 判据取工具契约 + 把冲突报告出来。
+    assert "冲突时以工具契约为准" in text, "skill 没说冲突时以哪一侧为准"
+    assert "报告" in text and "冲突" in text, "skill 没说冲突要报告"
+    assert "无冲突" not in text and "不冲突" not in text, "skill 出现否定式冲突表述"
 
 
 def test_skill_has_no_conflicting_date_instructions():

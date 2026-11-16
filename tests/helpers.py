@@ -8,6 +8,10 @@ from models import Account
 
 FIXED_DATE = datetime(2026, 1, 15)
 
+# 用户可见的业务指引文案（payable_status.py:201 的 details 前缀）。
+# 多处断言引用同一常量：文案调整时只改这里，不必满仓找字面量。
+PAID_IN_FULL_HINT = "该单据已付清，剩余应付 0 元"
+
 
 def make_headers(operator="test", account_id="1"):
     """生成标准请求头"""
@@ -84,3 +88,33 @@ def get_account_id():
 def headers(account_id=None):
     """user 操作者请求头；account_id 缺省取第一个账本"""
     return make_headers(operator='user', account_id=account_id or get_account_id())
+
+def assert_trace_equation(row_amount, components):
+    """等式：组成项合计 + 未解释差额 = 行金额；缺组成项时差额如实为整行。
+
+    两个报表装配用例文件原先各抄一份逐字相同的实现，
+    漂移会造成「同一条等式两个口径」，收到这里。
+    """
+    from decimal import Decimal
+
+    from services.report_assembly import trace_balance
+    from utils import Q2, _d
+
+    difference, coverage = trace_balance(row_amount, components)
+    total = sum((_d(item["amount"]) for item in components), Decimal("0"))
+    if row_amount is None:
+        assert difference is None
+    else:
+        assert (total + difference).quantize(Q2) == _d(row_amount).quantize(Q2)
+    return difference, coverage
+
+
+def assert_component_field_set(components):
+    """组成项字段集合锁：所有行次口径都经同一批装配器，不出现手抄的新结构。"""
+    from services.report_assembly import (
+        COMPONENT_FIELDS, COMPONENT_OPTIONAL_FIELDS,
+    )
+
+    for item in components:
+        assert COMPONENT_FIELDS <= set(item), item
+        assert set(item) <= COMPONENT_FIELDS | COMPONENT_OPTIONAL_FIELDS, item

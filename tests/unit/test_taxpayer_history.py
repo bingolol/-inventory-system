@@ -344,22 +344,19 @@ class TestHistoricalResolution:
         assert after["source"] == "history"
 
     def test_before_baseline_is_unknown(self, db):
+        """早于基线：拒猜，reason 用英文码、消息用中文、data 里带中文标签。"""
         account, _, _ = _switch_account(db)
         failure = _identity_error(db, account, date(2025, 11, 30))
         assert failure.data["reason"] == "before_baseline"
+        # 中文标签是唯一锚点：全仓只此一处断 reason_label
+        assert failure.data["reason_label"] == "早于基线"
         assert failure.data["account_id"] == account.id
         assert failure.data["ref_date"] == "2025-11-30"
+        # 消息全等断言：英文码不得外露，中文原因必须在
         assert failure.message == (
             f"账本 {account.id} 在 2025-11-30 的纳税人身份无法确定（早于基线）；"
             "请通过记账助手补录身份记录，或在身份记录维护接口确认后再试")
-
-    def test_reason_message_is_chinese_and_data_keeps_english_code(self, db):
-        account, _, _ = _switch_account(db)
-        failure = _identity_error(db, account, date(2025, 11, 30))
-        assert failure.data["reason"] == "before_baseline"
-        assert failure.data["reason_label"] == "早于基线"
         assert "before_baseline" not in failure.message
-        assert "早于基线" in failure.message
 
     def test_historical_record_without_account_raises_no_record(self, db):
         with pytest.raises(BusinessError) as failure:

@@ -102,19 +102,30 @@ class TestReadOnlyContract:
         result = preview_month_close(db, 99, PERIOD)  # account 99 不存在
         assert result["can_close"] is False
         codes = [b["code"] for b in result["blockers"]]
-        assert "TRUTH_SOURCE_FIELD_MISSING" in codes or "VALIDATION_ERROR" in codes
+        # 实测两个阻断项都是 VALIDATION_ERROR；原来宽容二选一，
+        # 分不出「总账未初始化」与「真相源字段缺失」两条不同分支
+        assert codes == ["VALIDATION_ERROR", "VALIDATION_ERROR"], codes
         messages = "；".join(b["message"] for b in result["blockers"])
         assert "总账未初始化" in messages
         assert result["projected_pnl_carry"]["items"] == []
         assert result["projected_income_tax"]["postable"] is False
 
     def test_every_blocker_has_code_message_source(self, db, ledger):
-        """阻断项三件套：code/message/source 齐全，来源可回查。"""
+        """阻断项三件套：code/message/source 齐全，且 source 能定位到具体实现。
+
+        原来只断 `source` 非空，`source="x"` 也算过——那不叫「可回查」。
+        这里钉住 source 必须指到具体函数（与同文件其他阻断项的写法一致）。
+        """
         seed_unclosed_200(db, ledger)
         result = preview_month_close(db, 1, PERIOD)
         assert result["blockers"], "有未结转项目时必须有阻断项"
         for blocker in result["blockers"]:
-            assert blocker["code"] and blocker["message"] and blocker["source"]
+            assert blocker["code"], blocker
+            assert blocker["message"], blocker
+            # 来源必须可回查：带模块/函数限定名，不是随便一个非空串
+            source = blocker["source"]
+            assert source, blocker
+            assert "." in source, f"来源应指到模块.函数，实际 {source!r}"
 
     def test_no_schema_database_degrades_to_blocker_package(self, db):
         """极端异常账态（连表都没有）：预检降级为阻断包，不抛异常、仍可读。"""
@@ -291,7 +302,13 @@ class TestBankReconciliationBlocker:
 
         result = preview_month_close(db, 1, PERIOD)
 
+        # 阻断项为空时 any() 恒假：先钉住该账户真的进了评估清单（items 非空），
+        # 否则「没有阻断项」可能只是根本没扫到银行账户。
+        assert "blockers" in result, result
         assert result["bank_reconciliation"]["all_confirmed"] is True
+        assert [item["bank_name"] for item in result["bank_reconciliation"]["items"]] == ["测试银行"], \
+            result["bank_reconciliation"]
+        assert result["bank_reconciliation"]["items"][0]["status"] is None
         assert not any("银行对账" in b["message"] for b in result["blockers"])
 
     def test_confirmed_reconciliation_does_not_block(self, db, ledger):
@@ -340,8 +357,11 @@ class TestP12WarningCopy:
         result = collect_unclosed_project_costs(db, 1, PERIOD)
 
         text = "；".join(result["warnings"])
-        assert result["warnings"][-1].startswith("未结转项目成本合计 200.00 元") or any(
-            w.startswith("未结转项目成本合计 200.00 元") for w in result["warnings"])
+        # 去掉 `warnings[-1].startswith(...) or ...` 那半句：
+        # `[-1]` 命中的元素必然也被 any(...) 命中，前半句是死判据；
+        # 且 warnings 为空时 `[-1]` 会先抛 IndexError 变成 error 而非断言失败
+        assert any(w.startswith("未结转项目成本合计 200.00 元")
+                   for w in result["warnings"]), result["warnings"]
         for phrase in (
             "不会自动结转项目成本",
             "不会改变用工性质",

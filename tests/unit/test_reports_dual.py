@@ -120,4 +120,5 @@ def test_dual_source_ledger_mode(both_db):
     result = engine.execute(fields, sn, source_mode="ledger")
 
     # 总账口径：222103 credit=1300 → vat_payable_l1 = 1300
-    assert abs(float(result["vat_payable_l1"]) - 1300) < 0.02
+    # 用 Decimal 比较，不用 float 容差：金额口径应精确到分
+    assert abs(Decimal(str(result["vat_payable_l1"])) - Decimal("1300")) < Decimal("0.02")

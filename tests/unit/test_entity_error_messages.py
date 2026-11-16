@@ -31,4 +31,5 @@ def test_unknown_model_fallback_resolves():
     """未登记模型的兜底也不得泄漏占位符"""
     msg = BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                         data={"order_type": "未知实体", "order_id": 42}).message
-    assert "{" not in msg
+    # 两个花括号都要断：只断 "{" 时残留 "}" 不会被发现（同文件上一条已是双条件）
+    assert "{" not in msg and "}" not in msg, msg

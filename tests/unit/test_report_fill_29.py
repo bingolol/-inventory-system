@@ -484,11 +484,30 @@ class TestExplanationTemplate:
         assert before == after
 
     def test_preview_does_not_mix_wan_yuan_and_yuan(self, db, ledger):
+        """页面按万元、系统按元：两者不混算，差额留待确认。
+
+        原正文只断两个标签存在，没验证「不混算」本身——
+        若实现把 3.4011 万元换算成 34011 元去和系统金额相减，标签仍在，这条照样绿。
+        """
         _seed_report(db)
         warning_id = self._warning(db, unit='万元', current='3.4011', expected='0.9253')
         preview = build_preview(db, 1, ReportExplanationDraftRequest(warning_id=warning_id))
-        assert '页面单位：万元' in preview['body_plain']
-        assert '差额（系统 - 页面）：待确认' in preview['body_plain']
+        body = preview['body_plain']
+
+        # 单位提示必须点明「系统账面单位：元，需换算后核对」
+        assert '页面单位：万元' in body
+        assert '系统账面单位：元，需换算后核对' in body
+
+        # 差额不得算出数值：跨单位相减就是混算，只能待确认
+        assert '差额（系统 - 页面）：待确认' in body
+
+        # 系统账面金额必须原样呈现，不得被乘 10000 换算成万元口径。
+        # 只看「系统账面：」那一行——正文开头的原文摘录里本来就有页面值 34011.03，
+        # 那是用户原文，不是系统换算结果。
+        system_line = next(
+            ln for ln in body.splitlines() if ln.startswith('系统账面：'))
+        assert '34011' not in system_line, (
+            f"系统账面金额不得按 10000 倍换算成万元口径：{system_line}")
 
 def test_format_rule_refs_keeps_superseded_without_pending():
     assert format_rule_refs([{'id': 'ACC-IS-001', 'title': '旧版规则',

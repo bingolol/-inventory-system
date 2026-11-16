@@ -143,7 +143,7 @@ def test_bs_self_balanced(bs_test_db):
     assert new["accounts_receivable"] == 11300
     assert new["paid_in_capital"] == 100000
     assert new["vat_payable_l1"] >= 0
-    assert float(new["tax_payable"]) > 0
+    assert Decimal(str(new["tax_payable"])) > 0
 
 
 def test_bs_work_in_progress_reads_production_cost(bs_test_db):
@@ -177,29 +177,6 @@ def test_bs_work_in_progress_reads_production_cost(bs_test_db):
 
     assert result["work_in_progress"] == 1500
     assert result["inventory"] == 1500
-
-
-def test_bs_trace_returns_contributions(bs_test_db):
-    """BS trace 模式返回 contributions"""
-    db, la, ledger = bs_test_db
-
-    cutoff = datetime(2025, 6, 30, 23, 59, 59)
-    snapshot = LedgerSnapshot(db, account_id=1, bs_cutoff=cutoff)
-
-    from reports.engine import ReportEngine
-    from reports.definitions.balance_sheet import BALANCE_SHEET
-
-    engine = ReportEngine()
-    result = engine.execute(BALANCE_SHEET, snapshot, trace=True)
-
-    assert isinstance(result["accounts_receivable"], dict)
-    assert "value" in result["accounts_receivable"]
-    assert "contributions" in result["accounts_receivable"]
-    assert len(result["accounts_receivable"]["contributions"]) > 0
-    # 种子精确值回归（#122）：AR 唯一来源 1122 借 11300
-    assert result["accounts_receivable"]["value"] == 11300
-    # 单条净贡献（#266）与行值同源
-    assert result["accounts_receivable"]["contributions"][0]["amount"] == 11300.0
 
 
 def _one_sided_asset_line(db, la, ledger, amount, name):

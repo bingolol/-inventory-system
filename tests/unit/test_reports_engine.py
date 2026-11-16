@@ -122,10 +122,10 @@ def test_old_is_vs_new_engine(is_test_db):
     engine = ReportEngine()
     new = engine.execute(INCOME_STATEMENT, snapshot)
 
-    assert float(new["revenue"]) == float(old["revenue"])
-    assert float(new["cost_of_goods_sold"]) == float(old["cost_of_goods_sold"])
-    assert float(new["net_profit"]) == float(old["net_profit"])
-    assert float(new["gross_profit_total"]) == float(old["gross_profit_total"])
+    assert Decimal(str(new["revenue"])) == Decimal(str(old["revenue"]))
+    assert Decimal(str(new["cost_of_goods_sold"])) == Decimal(str(old["cost_of_goods_sold"]))
+    assert Decimal(str(new["net_profit"])) == Decimal(str(old["net_profit"]))
+    assert Decimal(str(new["gross_profit_total"])) == Decimal(str(old["gross_profit_total"]))
 
 
 def test_trace_mode_returns_contributions(is_test_db):

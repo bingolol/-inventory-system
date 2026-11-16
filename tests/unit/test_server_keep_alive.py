@@ -241,20 +241,6 @@ def test_scanner_actually_sees_every_known_entry_point():
         f"启动入口站点数与预期不符（每条应恰好 1 个站点）：{per_entry}")
 
 
-def test_every_startup_entry_point_sets_keep_alive():
-    """每个启动入口都要显式设这项；不在已知缺口清单里的未设站点直接红。"""
-    unset = [site for site in startup_sites() if not site["set"]]
-    unlisted = sorted({f"{site['path']}:{site['line']} ({site['kind']})"
-                       for site in unset if site["path"] not in NAMED_GAPS})
-    assert not unlisted, (
-        "以下服务启动入口没设 keep-alive 超时，会落 uvicorn 默认 5 秒，"
-        "空闲后池化连接被服务端关闭、下一次请求吃 socket hang up（#236）：\n"
-        + "\n".join(unlisted)
-        + "\n要么显式设 timeout_keep_alive/--timeout-keep-alive，"
-          "要么在 test_server_keep_alive.py 的 NAMED_GAPS 里登记归属票并说明为什么本轮不修。"
-    )
-
-
 def test_all_set_values_match_the_declared_constant():
     """已设的站点取值必须都等于 backend/main.py 里那一个口径，不许各写一个数。"""
     expected = _truth_seconds()

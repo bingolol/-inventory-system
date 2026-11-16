@@ -1004,7 +1004,13 @@ def test_contract_is_derived_from_openapi():
     source = Path(__file__).read_text(encoding="utf-8")
     assert "app.openapi()" in source
     fields, _children, _unresolved, _routes = _backend_contract()
-    assert fields, "openapi/handler 未派生出任何端点字段"
+    # 只断非空等于「至少派生了一个端点」，派生链整体坏掉一半也绿。
+    # 钉住覆盖规模与几个必须可解析的代表端点（含路径参数与无 schema 的 handler 兜底）。
+    assert len(fields) > 100, f"派生端点过少，疑似 openapi/handler 解析退化: {len(fields)}"
+    assert ("GET", "/api/invoices") in fields, "GET /api/invoices 未派生出字段"
+    assert ("POST", "/api/invoices/upload") in fields, "POST /api/invoices/upload 未派生出字段"
+    assert ("GET", "/api/purchases") in fields, "GET /api/purchases 未派生出字段"
+    assert fields[("GET", "/api/invoices")], fields[("GET", "/api/invoices")]
 
 
 def test_frontend_api_modules_are_covered():
@@ -1046,14 +1052,14 @@ def test_blind_spot_registry_matches_actual_frontend_calls():
 
 
 def test_no_ordinal_identity_in_baselines():
-    """序号身份（`#2` 结尾）与 `<module>` 身份不得出现在基线名单里。
+    """序号身份（`#2` 结尾）与 `<module>` 身份都不得出现在基线名单里。
 
     序号与 <module> 都是「位置」的变相表达：序号按源码序给重复调用编号，
     <module> 表示解析器没认出那一层。任何一条进基线，都会让「行身份」随
     位置漂移而失效——这正是 #238 要废掉的东西。
 
-    允许存在（当前 2 处 <module> 在真实前端里），但**必须可枚举**：
-    它们出现在 _UNRESOLVED_MODULE_SCOPES 里，且不得同时带序号。
+    当前基线里两类都是 0 处；若将来不得不接受，需要先在测试里登记豁免名单
+    再放开断言，不能直接放宽成「允许存在」。
     """
     offenders = [
         item for item in KNOWN_MISMATCHES
@@ -1247,6 +1253,9 @@ def test_wrong_key_read_still_reported_with_site_identity(tmp_path):
 def test_site_identities_are_unique(tmp_path):
     # 身份撞车说明锚点不够用（作用域+被调函数不能唯一标识），必须显式暴露而不是静默合并。
     calls = _frontend_calls()[0]
+    # calls 为空时 len(sites) == len(set(sites)) 是 0 == 0，天然成立；
+    # 先钉非空，才证明「身份唯一」这句话有对象可判
+    assert calls, "前端调用点解析为空，下面的唯一性断言无对象可判"
     sites = [call[5] for call in calls]
     assert len(sites) == len(set(sites)), sorted(
         site for site in sites if sites.count(site) > 1)

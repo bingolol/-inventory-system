@@ -298,7 +298,7 @@ def test_flow_linked_to_business_source_rejected(client, db):
     response = client.post(_recognize_url(tx.id), json={
         "entry_type": "bank_fee",
     }, headers=HU)
-    assert response.status_code >= 400, response.text
+    assert response.status_code == 409, response.text
     assert "BANK_TRANSACTION_ALREADY_LINKED" in response.text, response.text
     db.expire_all()
     assert _active_move(db, tx.id) is None, "已有业务来源的流水不得再生成利息/手续费凭证"
@@ -324,7 +324,7 @@ def test_flow_linked_to_unallocated_repayment_rejected(client, db):
     response = client.post(_recognize_url(tx_id), json={
         "entry_type": "bank_fee",
     }, headers=HU)
-    assert response.status_code >= 400, response.text
+    assert response.status_code == 409, response.text
     assert "BANK_TRANSACTION_ALREADY_LINKED" in response.text, response.text
     db.expire_all()
     assert _active_move(db, tx_id) is None
@@ -337,7 +337,7 @@ def test_reversed_flow_rejected(client, db):
     assert reversed_resp.status_code == 200, reversed_resp.text
 
     response = client.post(_recognize_url(tx_id), json={"entry_type": "bank_fee"}, headers=HU)
-    assert response.status_code >= 400, response.text
+    assert response.status_code == 409, response.text
     assert "BANK_TRANSACTION_REVERSED" in response.text, response.text
     db.expire_all()
     assert _active_move(db, tx_id) is None
@@ -373,13 +373,13 @@ def test_direction_mismatch_rejected(client, db):
     resp = client.post(_recognize_url(outflow_id), json={
         "entry_type": "interest_income",
     }, headers=HU)
-    assert resp.status_code >= 400, resp.text
+    assert resp.status_code == 409, resp.text
     assert "BANK_TRANSACTION_DIRECTION_MISMATCH" in resp.text, resp.text
 
     resp2 = client.post(_recognize_url(inflow_id), json={
         "entry_type": "bank_fee",
     }, headers=HU)
-    assert resp2.status_code >= 400, resp2.text
+    assert resp2.status_code == 409, resp2.text
     assert "BANK_TRANSACTION_DIRECTION_MISMATCH" in resp2.text, resp2.text
 
     db.expire_all()
@@ -393,7 +393,7 @@ def test_unknown_kind_rejected_with_legal_values(client, db):
     response = client.post(_recognize_url(tx_id), json={
         "entry_type": "cashback",
     }, headers=HU)
-    assert response.status_code >= 400, response.text
+    assert response.status_code == 422, response.text
     assert "BANK_ENTRY_KIND_INVALID" in response.text, response.text
     assert "interest_income" in response.text and "bank_fee" in response.text, \
         "合法值清单必须经 legal_values_text 渲染进消息"

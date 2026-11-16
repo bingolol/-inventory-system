@@ -4,6 +4,7 @@ import pytest
 from datetime import datetime
 from decimal import Decimal
 
+import models
 from database import SessionLocal, init_db, set_maintenance_mode
 from commands.base import dispatch
 from commands.product_commands import CreateProduct, AdjustInventory
@@ -85,7 +86,15 @@ class TestProductCommands:
                 product_id=product.id, quantity=-5,
                 reason="测试负库存",
             gain_account_code='6601'), command_db)
-        assert "库存" in str(exc.value)
+        # 钉错误码：只断「库存」二字时，任何含该词的错误都能让这条绿
+        assert exc.value.code is ErrorCode.VALIDATION_ERROR, exc.value.code
+        assert "不能为负" in exc.value.data["details"], exc.value.data
+        # 被拒后库存必须没变（不能留半截调整）
+        command_db.expire_all()
+        inv = command_db.query(models.Inventory).filter(
+            models.Inventory.product_id == product.id).first()
+        assert inv is None or inv.quantity_l4 == 0, (
+            f"负库存被拒后库存不应变化：{None if inv is None else inv.quantity_l4}")
 
     def test_adjustment_positive_ok(self, command_db):
         """正向库存调整正常执行"""
@@ -143,7 +152,8 @@ class TestProductCommands:
         assert "期初库存日期" in str(exc.value)
 
     def test_create_product_initial_stock_rejects_bad_date(self, command_db):
-        """期初库存日期格式非法时拒绝，不落商品"""
+        """期初库存日期格式非法时拒绝，且不落商品行。"""
+        before = command_db.query(models.Product).count()
         with pytest.raises(BusinessError) as exc:
             dispatch(CreateProduct(
                 account_id=ACCOUNT_ID, operator=OPERATOR,
@@ -152,6 +162,9 @@ class TestProductCommands:
                 initial_stock=5, initial_stock_date="2026/01/15",
             track_inventory=True), command_db)
         assert "格式无效" in str(exc.value)
+        # docstring 承诺「不落商品」：拒单后商品表不得新增行
+        assert command_db.query(models.Product).count() == before, \
+            "日期非法被拒后不应落下商品行"
 
     @pytest.mark.parametrize("zero_price", [None, 0])
     def test_create_product_initial_stock_rejects_zero_cost(self, command_db, zero_price):
@@ -253,6 +266,15 @@ class TestProductCommands:
             track_inventory=True), command_db)
         command_db.commit()
         assert second.account_id == 2
+        # 跨账本唯一性的正向判据：两个账本各留一条、SKU 都是原值
+        command_db.expire_all()
+        rows = command_db.query(models.Product).filter(
+            models.Product.sku == "SHARED-SKU").all()
+        assert len(rows) == 2, f"两个账本应各留一条同 SKU 商品，实际 {len(rows)}"
+        assert {row.account_id for row in rows} == {1, 2}, (
+            f"账本归属不对：{[row.account_id for row in rows]}")
+        assert all(row.sku == "SHARED-SKU" for row in rows), (
+            f"SKU 被改写：{[row.sku for row in rows]}")
 
 
 class TestProductSkuNotBlankAtDbLevel:

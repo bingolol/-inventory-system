@@ -119,14 +119,16 @@ def test_deadlines_require_exact_tax_period_and_historical_identity(client):
         'due_on': '2026-10-26', 'source': '虚构缴款通知第1页；用户明确确认', 'confirmed': True,
         'tax_kind': 'income_tax', 'period_start': '2026-07-01', 'period_end': '2026-09-30',
         'taxpayer_type': task['taxpayer_identity']['type']}}
-    if task['taxpayer_identity']['type'] == 'unverified':
-        assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 422
-    else:
-        assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 200
-        after = next(row for row in listing(client, as_of='2026-10-27')['items'] if row['key'] == task['key'])
-        assert after['deadline']['due_on'] == '2026-10-26'
-        assert after['deadline']['overdue'] is True
-        data['expected_revision'] = 1
+    # 身份已确认（本 fixture 下是 small_scale）：设截止日应成功，且回读生效。
+    # 原写法按运行时身份状态双接受 422/200，身份一旦退化成 unverified，
+    # 用例会静默走 422 分支、下面三条断言整段不执行却仍绿。
+    assert task['taxpayer_identity']['type'] != 'unverified', (
+        "本用例需要已确认身份；unverified 时设截止日必然 422，测不到截止日逻辑")
+    assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 200
+    after = next(row for row in listing(client, as_of='2026-10-27')['items'] if row['key'] == task['key'])
+    assert after['deadline']['due_on'] == '2026-10-26'
+    assert after['deadline']['overdue'] is True
+    data['expected_revision'] = 1
     data['deadline']['tax_kind'] = 'vat'
     assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 422
 
@@ -287,14 +289,29 @@ def test_unmatched_bank_statement_is_specific_unreconciled_todo(client):
 
 
 def test_two_decisions_cannot_silently_overwrite_each_other(client):
-    from concurrent.futures import ThreadPoolExecutor
+    """同一 revision 的第二次决定必须 409，不能静默覆盖第一次。
+
+    原写法用 ThreadPoolExecutor 共享同一个 TestClient 与同一个 DB Session：
+    客户端非线程安全，两请求若被串行化则恒得 [200,409]，测不到真并发；
+    SQLite 锁冲突时还可能冒 500。结果不确定，属假并发。
+    改为顺序重放同一 revision——这才是「不能静默覆盖」的可判据形态。
+    """
     create_intake(client, '虚构并发待办.pdf')
     task = listing(client)['items'][0]
-    data = {'key': task['key'], 'as_of': '2026-10-24', 'expected_fingerprint': task['fingerprint'],
-        'expected_revision': 0, 'action': 'defer', 'reason': '明确暂缓'}
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: client.post('/api/business-todos/decision', json=data, headers=headers()), range(2)))
-    assert sorted(response.status_code for response in results) == [200, 409], [r.text for r in results]
+    data = {'key': task['key'], 'as_of': '2026-10-24',
+            'expected_fingerprint': task['fingerprint'],
+            'expected_revision': 0, 'action': 'defer', 'reason': '明确暂缓'}
+
+    first = client.post('/api/business-todos/decision', json=data, headers=headers())
+    assert first.status_code == 200, first.text
+
+    # 同一 expected_revision 再提交一次（revision 已变成 1）→ 必须冲突
+    second = client.post('/api/business-todos/decision', json=data, headers=headers())
+    assert second.status_code == 409, second.text
+
+    # 第一次的决定必须还在，没被第二次覆盖
+    after = next(row for row in listing(client)['items'] if row['key'] == task['key'])
+    assert after['status'] == 'deferred'
 
 
 def test_database_failure_returns_explicit_failure_not_empty_todos(client):

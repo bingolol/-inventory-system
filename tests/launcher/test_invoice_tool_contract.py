@@ -270,7 +270,6 @@ result = tools.create_purchase_order_with_invoice({
     'amount_with_tax': '505.00', 'tax_amount': '5.00',
     'items': [{'product_id': product_id, 'quantity': 1, 'unit_price': '500.00', 'tax_rate': '0.01'}],
     'payment_method': 'company',
-    'payment_method': 'company',
 })
 assert result['ok'] is True, result
 assert result['purchase_order_id'], result

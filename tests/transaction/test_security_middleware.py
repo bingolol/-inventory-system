@@ -73,13 +73,21 @@ class TestGatewayIntegration:
         resp = client.get("/api/health")
         assert resp.status_code == 200
 
-    def test_post_user_allowed(self, client, account_id):
-        """X-Operator: user → 网关放行 → 中间件给令牌 → 可写"""
+    @pytest.mark.parametrize("operator, name, sku", [
+        pytest.param("user", "user-prod", "SEC-USER-PROD", id="user"),
+        pytest.param("ai", "ai-prod", "SEC-AI-PROD", id="ai"),
+    ])
+    def test_post_allowed_for_both_operators(self, client, account_id, operator, name, sku):
+        """X-Operator: user 与 ai 都能写白名单端点（/api/products）。
+
+        两档只有身份与商品标识不同，断言语义相同；
+        ai 档能过说明 /api/products 在白名单里。
+        """
         resp = client.post("/api/products", json={
             "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-            "name": "user-prod", "sku": "SEC-USER-PROD", "purchase_price": 10, "sale_price": 20, "unit": "个",
-        }, headers={"X-Operator": "user", "X-Account-ID": str(account_id)})
-        assert resp.status_code == 200
+            "name": name, "sku": sku, "purchase_price": 10, "sale_price": 20, "unit": "个",
+        }, headers={"X-Operator": operator, "X-Account-ID": str(account_id)})
+        assert resp.status_code == 200, f"{operator} 应可写白名单端点：{resp.text}"
 
     def test_post_no_operator_blocked(self, client, account_id):
         """无 X-Operator → 网关 403，到不了中间件"""
@@ -94,14 +102,6 @@ class TestGatewayIntegration:
         finally:
             if saved is not None:
                 client.headers["X-Operator"] = saved
-
-    def test_post_ai_whitelisted_allowed(self, client, account_id):
-        """X-Operator: ai + 白名单端点 → 可写"""
-        resp = client.post("/api/products", json={
-            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-            "name": "ai-prod", "sku": "SEC-AI-PROD", "purchase_price": 10, "sale_price": 20, "unit": "个",
-        }, headers={"X-Operator": "ai", "X-Account-ID": str(account_id)})
-        assert resp.status_code == 200
 
     def test_post_ai_not_whitelisted_blocked(self, client, account_id):
         """X-Operator: ai + 非白名单端点(DELETE bank-accounts) → 403"""

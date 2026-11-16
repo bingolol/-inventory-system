@@ -17,7 +17,7 @@ from engine_fixed_asset import FixedAssetEngine
 from finance_integration import CHART_OF_ACCOUNTS
 from commands.product_commands import AdjustInventory
 from enums import OrderType, PaymentStatus, OrderStatus
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 
 
 # ═══════════════════════════════════════════════════════════
@@ -128,7 +128,10 @@ class TestFix7DisposalDateRequired:
         eng = FixedAssetEngine(db, account_id=1)
         with pytest.raises(BusinessError) as exc_info:
             eng.record_disposal(asset.id, disposal_price=Decimal("50000"))
-        assert "处置日期" in str(exc_info.value.data) or "处置日期" in str(exc_info.value)
+        # 钉错误码 + details 关键词：原来 `or` 两侧本质同一句话，
+        # 只要任意一侧含词就过，且不钉 code
+        assert exc_info.value.code is ErrorCode.VALIDATION_ERROR, exc_info.value.code
+        assert "处置日期" in exc_info.value.data["details"], exc_info.value.data
 
     def test_disposal_with_explicit_date(self, db, asset):
         """传入 disposal_date 应正常处置"""
@@ -230,20 +233,23 @@ class TestFix6ReverseNoneOriginal:
     ):
         """找不到原始 StockMove 时应抛 BusinessError"""
         eng = InventoryEngine(db)
-        with pytest.raises(BusinessError):
+        with pytest.raises(BusinessError) as exc:
             eng.reverse(
                 account_id=1, product_id=1, quantity=5,
                 unit_cost=Decimal("100"),
                 source_type="sale_order", source_id=99999,  # 不存在的 source_id
             )
+        # 钉错误码：只断 BusinessError 时，账户不存在之类的同类错误也会绿
+        assert exc.value.code is ErrorCode.VALIDATION_ERROR, exc.value.code
 
     def test_reverse_with_original_works(
         self, db, small_scale_account, product
     ):
         """有原始 StockMove 时应正常红冲"""
         # 创建采购单（_get_move_date 需要从源单据读取日期）
+        # 不自造主键：由数据库自增分配，避免与其它用例的 id=1 冲突
         po = PurchaseOrder(
-            id=1, account_id=1, order_no="PO-TEST-1",
+            account_id=1, order_no="PO-TEST-1",
             order_type=OrderType.RETAIL, payment_status=PaymentStatus.UNPAID,
             status=OrderStatus.COMPLETED,
             purchase_date_l1=datetime(2026, 6, 15),

@@ -44,10 +44,27 @@ class Test创建固定资产:
         assert data["name"] == "测试设备"
 
     def test_list_fixed_assets(self, client):
+        """列表返回 items，且本用例新建的那条必须在里面。
+
+        只查 `"items" in data` 时，列表恒空也绿——判不出「列表真能取到数据」。
+        """
+        asset_code = uniq("FA-LIST")
+        created = client.post("/api/fixed-assets", json={
+            "accumulated_depreciation": 0, "tax_rate": 0, "payment_method": 'company',
+            "asset_code": asset_code, "name": "列表测试设备",
+            "category": "电子设备", "original_value": 1000,
+            "salvage_rate": 0.05, "useful_life": 36,
+            "start_date": "2026-01-01", "depreciation_method": "年限平均法",
+            "status": "在用",
+        }, headers=HEADERS)
+        assert created.status_code == 200, created.text
+
         r = client.get("/api/fixed-assets", headers=HEADERS)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
         data = r.json()
-        assert "items" in data
+        assert "items" in data, data
+        assert any(item["asset_code"] == asset_code for item in data["items"]), \
+            f"新建的 {asset_code} 不在列表里：{[i['asset_code'] for i in data['items']]}"
 
     def test_dispose_fixed_asset(self, client):
         asset_code = uniq("FA-UPD")
@@ -78,59 +95,18 @@ class Test创建固定资产:
 
     def test_readonly_middleware_blocks_delete(self, client):
         r = client.delete("/api/fixed-assets/999999", headers=HEADERS)
-        assert r.status_code in (403, 404)
+        # 只读中间件恒拦为 403 + READONLY_DATA（不是路由 404）：
+        # 二选一放行时，中间件失效退回路由 404 也照样绿
+        assert r.status_code == 403, r.text
+        assert r.json()["error"]["code"] == "READONLY_DATA", r.text
 
 
 class Test发票关联固定资产:
-    """发票关联固定资产 — 删除级联与引擎计算（联动同步矩阵在 integration/test_invoice_with_fixed_asset.py）"""
+    """发票关联固定资产 — 引擎计算（联动同步矩阵在 integration/test_invoice_with_fixed_asset.py）
 
-    def test_delete_invoice_cascades_to_asset(self, client):
-        pid = _product_id(client)
-        body = {
-
-            "certification_status": 'n_a',
-            "is_red_invoice": False,
-            "invoice_no": uniq("FA-INV-DEL"),
-            "direction": "in",
-            "invoice_type": "ordinary",
-            "tax_rate": 0.13,
-            "amount_with_tax": 11300,
-            "tax_amount": 1300,
-            "counterparty_name": "供应商I",
-            "seller_name": "供应商I",
-            "buyer_name": "测试公司",
-            "issue_date": "2026-06-19",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
-            "purchase_order_action": "auto_create",
-            "fixed_asset": {
-                "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
-                "asset_code": uniq("FA-DEL"),
-                "asset_name": "待删除设备",
-                "salvage_rate": 0.05,
-                "useful_life": 60,
-                "start_date": "2026-06-19",
-            },
-        }
-        create_resp = client.post("/api/invoices/quick", json=body, headers=HEADERS)
-        assert create_resp.status_code == 200
-        cr_data = create_resp.json()["data"]
-        invoice_id = cr_data["id"]
-        asset_id = cr_data["fixed_asset"]["id"]
-
-        delete_resp = client.delete(f"/api/invoices/{invoice_id}", headers=HEADERS)
-        if delete_resp.status_code == 403:
-            return  # readonly middleware blocks DELETE — acceptable
-        assert delete_resp.status_code == 200
-
-        invoice_list = client.get("/api/invoices", headers=HEADERS)
-        assert invoice_list.status_code == 200
-        invoices = invoice_list.json()["items"]
-        assert not any(inv["id"] == invoice_id for inv in invoices)
-
-        asset_list = client.get("/api/fixed-assets", headers=HEADERS)
-        assert asset_list.status_code == 200
-        assets = asset_list.json()["items"]
-        assert any(a["id"] == asset_id for a in assets)
+    DELETE /api/invoices/{id} 被只读中间件恒拦 403，发票不可删除、只能红冲；
+    「删除发票级联资产」这条业务路径不存在，相关覆盖由红冲用例承担。
+    """
 
     def test_invoice_calculation_uses_accounting_engine(self, client):
         pid = _product_id(client)

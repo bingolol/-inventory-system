@@ -208,20 +208,22 @@ class TestIncomeTaxDeclaration:
     def test_line_32_must_follow_a200000_formula(self, db, ledger):
         # 公式核验只用官方字段：官方实际应纳 0、累计已预缴 0 → 应补应为 0，
         # 官方应补录入 999999 自相矛盾 → 拒绝
-        with pytest.raises(BusinessError):
+        with pytest.raises(BusinessError) as exc1:
             dispatch(DeclareIncomeTax(
                 account_id=1, operator="test", period="2026-Q3",
                 declared_prepaid_cumulative=Decimal("0"),
                 actual_tax_payable=Decimal("0"),
                 tax_supplement=Decimal("999999"),
             special_business_prepaid=Decimal("0")), db)
+        assert exc1.value.code is ErrorCode.VALIDATION_ERROR, exc1.value.code
 
     def test_quarter_period_required(self, db, ledger):
-        with pytest.raises(BusinessError):
+        with pytest.raises(BusinessError) as exc2:
             dispatch(DeclareIncomeTax(
                 account_id=1, operator="test", period="2026-09",
                 declared_prepaid_cumulative=Decimal("0"),
             special_business_prepaid=Decimal("0")), db)
+        assert exc2.value.code is ErrorCode.VALIDATION_ERROR, exc2.value.code
 
 
 class TestTaxPaymentAttribution:
@@ -449,7 +451,13 @@ class TestTaxDeclarationStatusDebitLines:
         db.flush()
         _vat_declaration(db, period="2026-09", payable=Decimal("100"), taxpayer="general")
         row = derive_tax_status(db, 1, "vat", "2026-09")
-        assert [line["account_code"] for line in row["debit_lines"]] == ["222107"]
+        # 断全字典（与同文件 test_small_scale_... 的写法一致）：
+        # 只断科目码时，金额算错不会红
+        assert row["debit_lines"] == [{
+            "account_code": "222107",
+            "account_name": "未交增值税",
+            "amount": Decimal("100.00"),
+        }], row["debit_lines"]
 
     def test_surcharge_status_exposes_three_debit_lines(self, db, ledger):
         _surcharge_declaration(db)
@@ -470,11 +478,13 @@ class TestTaxDeclarationStatusDebitLines:
             tax_supplement=Decimal("100.00"),
         special_business_prepaid=Decimal("0")), db)["declaration"]
         row = derive_tax_status(db, 1, "income_tax", "2026-Q3")
+        # 期望值写固定常量，不取同次命令的输出：
+        # 取输出等于用被测结果验证被测结果，金额算错也自洽
         assert row["debit_lines"] == [{
             "account_code": "222105",
             "account_name": "应交所得税",
-            "amount": Decimal(str(declared["tax_supplement_l1"])),
-        }]
+            "amount": Decimal("100.00"),
+        }], row["debit_lines"]
 
 
 class TestSurchargeDeclarationPosting:
@@ -516,13 +526,17 @@ class TestTaxCheckAutoLoad:
         result = TaxCheckEngine(db, 1).execute("2026-09")
         assert result["all_passed"] is False
         assert result["declared_source"] == "snapshot"
-        assert all(c["status"] == "no_data" for c in result["checks"])
+        # 空 checks 时 all() 恒真，先钉住核对项真的产出，再钉每项状态
+        assert result["checks"], result
+        assert [c["key"] for c in result["checks"]], result
+        assert all(c["status"] == "no_data" for c in result["checks"]), result["checks"]
 
     def test_declared_and_consistent_passes(self, db, ledger):
         self._declare_zero(db)
         result = TaxCheckEngine(db, 1).execute("2026-09")
         assert result["all_passed"] is True, result["checks"]
-        assert all(c["status"] == "ok" for c in result["checks"])
+        assert result["checks"], result
+        assert all(c["status"] == "ok" for c in result["checks"]), result["checks"]
 
     def test_declared_mismatch_reports_mismatch(self, db, ledger):
         _vat_declaration(db, payable=Decimal("0"))
@@ -598,11 +612,11 @@ class TestIncomeTaxThreeAmounts:
             tax_supplement=Decimal("350.00"),
         special_business_prepaid=Decimal("0")), db)
         summary = TaxCheckEngine(db, 1).execute("2026-09")["income_tax_summary"]
-        assert summary["system_estimated_tax_payable"] == float(system["actual_tax_payable"])
+        assert summary["system_estimated_tax_payable"] == Decimal(str(system["actual_tax_payable"]))
         assert summary["declared_tax_payable"] == 350.0
         assert summary["paid_amount"] == 0.0
-        assert summary["diff_system_vs_declared"] == float(
-            system["actual_tax_payable"] - Decimal("350.00"))
+        assert summary["diff_system_vs_declared"] == Decimal(str(
+            system["actual_tax_payable"] - Decimal("350.00")))
         assert summary["diff_declared_vs_paid"] == 350.0
         assert summary["diff_system_vs_declared"] != 0
         assert summary["diff_declared_vs_paid"] != 0

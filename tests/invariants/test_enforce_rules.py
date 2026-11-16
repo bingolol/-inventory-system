@@ -263,17 +263,22 @@ class Test业务入口拦截:
         assert "enforce_rules" in disposal_src
         assert "AS-07" in disposal_src
 
-    def test_5个入口文件均可正常导入(self):
-        """验证无循环依赖,5 个文件均能正常导入"""
+    def test_入口文件均可正常导入(self):
+        """验证无循环依赖：所有业务入口都能导入，且 enforce_rules 在命名空间里。
+
+        原来名字说 5 个文件，正文只 import 4 个、只断言 3 个模块的
+        enforce_rules——engine_intangible_asset 漏了。这里按实际补齐。
+        """
         import engine_journal
         import engine_inventory
         import engine_fixed_asset
+        import engine_intangible_asset
         import commands.orders
 
         # 验证 enforce_rules 在各模块的命名空间中
-        assert hasattr(engine_journal, "enforce_rules")
-        assert hasattr(engine_inventory, "enforce_rules")
-        assert hasattr(engine_fixed_asset, "enforce_rules")
+        for module in (engine_journal, engine_inventory, engine_fixed_asset,
+                       engine_intangible_asset):
+            assert hasattr(module, "enforce_rules"), module.__name__
 
 
 # ═══════════════════════════════════════════════════════════

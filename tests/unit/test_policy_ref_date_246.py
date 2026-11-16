@@ -8,6 +8,7 @@
 """
 from datetime import date
 
+from decimal import Decimal
 import pytest
 
 from errors import BusinessError, ErrorCode
@@ -33,8 +34,17 @@ class Test报税取档缺属期即拒:
         assert "所属期" in caught.value.message, caught.value.message
 
     def test_传属期能取到档(self):
+        """2025-12-31 必须落到 2023—2025 那一档，不是任意一档。
+
+        只断 `policy is not None` 时，取到错档也绿。
+        """
         policy = resolve_small_scale_vat_policy(date(2025, 12, 31))
         assert policy is not None
+        assert policy.effective_from <= date(2025, 12, 31) <= policy.effective_to, (
+            f"属期不在档位区间内：{policy.effective_from} ~ {policy.effective_to}")
+        # 2023—2025 档：季度 30 万含本数免征
+        assert policy.quarterly_threshold == Decimal("300000.00"), policy.quarterly_threshold
+        assert policy.exemption_includes_threshold is True, policy
 
 
 class Test参考计算回落可观测:
@@ -52,8 +62,10 @@ class Test参考计算回落可观测:
         assert facts.ref_date_assumed is True, facts
 
     def test_所得税传属期时不标记(self):
+        """标记位与日期必须一致：只断标记位时，两者可以不一致而不被发现。"""
         facts = load_income_tax_facts(date(2026, 6, 30))
         assert facts.ref_date_assumed is False, facts
+        assert facts.ref_date == date(2026, 6, 30), facts.ref_date
 
 
 class Test画像回落可观测:

@@ -118,10 +118,12 @@ class TestIntakeUpload:
         assert data["invoice_id"] is None
         assert data["invoice_no"] is None
         assert data["source"] == "upload"
+        # 注意：这 8 个字段名是生产 schema 的副本，生产端没有导出成常量。
+        # 新增/删除必填字段时必须同步改这里，否则本断言会以「清单不符」的形式红。
         assert set(data["missing_fields"]) == {
             "invoice_no", "direction", "invoice_type", "counterparty_name",
             "issue_date", "tax_rate", "amount_with_tax", "tax_amount",
-        }
+        }, data["missing_fields"]
         assert os.path.isfile(data["file_path"])
 
         db = SessionLocal()
@@ -190,8 +192,9 @@ class TestIntakeDraft:
         response = client.get("/api/intakes", headers=_headers())
         assert response.status_code == 200, response.text
         data = response.json()
-        assert data["total"] == len(data["items"])
-        assert any(item["id"] == intake_id for item in data["items"])
+        # 单页场景 total == len(items) 是分页不变式，恒真；真判据是「刚上传的这条在列表里」
+        assert any(item["id"] == intake_id for item in data["items"]), \
+            f"刚上传的收件 {intake_id} 不在列表里：{[i['id'] for i in data['items']]}"
 
 
 @pytest.mark.integration

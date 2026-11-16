@@ -46,6 +46,24 @@ def _add_invoice(db, invoice_no, *, direction, tax_rate, amount_without_tax,
     db.flush()
 
 
+def _count_sql(db, call):
+    """执行 call()，返回 (返回值, 期间执行的 SQL 条数)。"""
+    from sqlalchemy import event
+
+    engine = db.get_bind()
+    counter = {"n": 0}
+
+    def _before(conn, cursor, statement, parameters, context, executemany):
+        counter["n"] += 1
+
+    event.listen(engine, "before_cursor_execute", _before)
+    try:
+        result = call()
+    finally:
+        event.remove(engine, "before_cursor_execute", _before)
+    return result, counter["n"]
+
+
 class TestHasInvoice:
     def test_no_invoice_returns_false(self, db, seed_data):
         assert has_invoice(db, 1, "sale_order", 100) is False
@@ -63,7 +81,13 @@ class TestHasInvoice:
         assert has_invoice(db, 1, "purchase_order", 100) is False
 
     def test_invalid_type_returns_false(self, db, seed_data):
-        assert has_invoice(db, 1, "invalid_type", 100) is False
+        """非法类型必须走早退分支：返回 False 且**不查库**。
+
+        只断返回值时，删掉 `order_type not in VALID_ORDER_TYPES` 守卫
+        断言仍绿（EXISTS 无匹配也返回 False）；这里用 SQL 事件计数
+        证明早退真的没执行查询。
+        """
+        assert _count_sql(db, lambda: has_invoice(db, 1, "invalid_type", 100)) == (False, 0)
 
     def test_expense_has_invoice(self, db, seed_data):
         _add_invoice(db, "INV-003", direction="in", tax_rate="0.06",
@@ -73,11 +97,16 @@ class TestHasInvoice:
 
 
 class TestBulkHasInvoice:
-    def test_empty_ids_returns_empty(self, db, seed_data):
-        assert bulk_has_invoice(db, 1, "sale_order", []) == set()
+    @pytest.mark.parametrize("ids", [
+        pytest.param([], id="空列表-走not ids早退"),
+        pytest.param([100], id="有 id 但无发票-走查询路径"),
+    ])
+    def test_empty_result_cases(self, db, seed_data, ids):
+        """批量查发票关联：空列表与「有 id 但没发票」都返回空集合。
 
-    def test_no_invoices_returns_empty(self, db, seed_data):
-        assert bulk_has_invoice(db, 1, "sale_order", [100]) == set()
+        两档走不同分支（`not ids` 早退 vs 真正查库），所以不能只留一档。
+        """
+        assert bulk_has_invoice(db, 1, "sale_order", ids) == set()
 
     def test_returns_correct_ids(self, db, seed_data):
         sale2 = models.SaleOrder(id=101, account_id=1, order_no="SO-002", total_price_l1=Decimal("500"), sale_date_l1=FIXED_DATE, order_type='retail', payment_status='unpaid')
@@ -92,7 +121,8 @@ class TestBulkHasInvoice:
         assert result == {100}
 
     def test_invalid_type_returns_empty(self, db, seed_data):
-        assert bulk_has_invoice(db, 1, "invalid_type", [100]) == set()
+        """非法类型必须走早退分支：返回空集且**不查库**（理由同上）。"""
+        assert _count_sql(db, lambda: bulk_has_invoice(db, 1, "invalid_type", [100])) == (set(), 0)
 
 
 class TestListInvoices:

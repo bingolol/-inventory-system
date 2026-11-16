@@ -270,10 +270,10 @@ class TestDraftReconcilePositive:
 
         # 具体行：两侧同值
         cap = _row(bs_end, "paid_in_capital")
-        assert cap["engine_value"] == float(CAPITAL) and cap["sql_value"] == float(CAPITAL)
+        assert cap["engine_value"] == Decimal(str(CAPITAL)) and cap["sql_value"] == Decimal(str(CAPITAL))
         profit = _row(_col(payload, "income_statement", "period"), "net_profit")
-        assert profit["engine_value"] == float(SALE_INCOME - COGS - ADMIN_EXP)
-        assert profit["sql_value"] == float(SALE_INCOME - COGS - ADMIN_EXP)
+        assert profit["engine_value"] == Decimal(str(SALE_INCOME - COGS - ADMIN_EXP))
+        assert profit["sql_value"] == Decimal(str(SALE_INCOME - COGS - ADMIN_EXP))
 
     def test_annual_report_compares_cumulative_and_prior(self, db, book):
         """年报官方可见列为 累计+上年（本期列隐藏不比）：两列都出载荷且零差异。
@@ -294,7 +294,7 @@ class TestDraftReconcilePositive:
         profit = _row(prior, "net_profit")
         assert profit["engine_value"] == 0.0 and profit["sql_value"] == 0.0
         cumulative = _col(payload, "income_statement", "cumulative")
-        assert _row(cumulative, "net_profit")["engine_value"] == float(SALE_INCOME - COGS - ADMIN_EXP)
+        assert _row(cumulative, "net_profit")["engine_value"] == Decimal(str(SALE_INCOME - COGS - ADMIN_EXP))
 
     def test_display_calibers_are_declared_not_hidden(self, db, book):
         """展示口径进载荷 note：abs（第19行）与 negate（流出明细行）按映射表声明归一。"""
@@ -334,8 +334,8 @@ class TestDraftReconcilePositive:
         is_period = _col(payload, "income_statement", "period")
         assert is_period["summary"]["mismatched"] == 0, _mismatches(is_period)
         row = _row(is_period, "administrative_expenses")
-        assert row["engine_value"] == float(ADMIN_EXP), "DSL 侧不应吸收 draft 凭证"
-        assert row["sql_value"] == float(ADMIN_EXP), "底稿行不应吸收 draft 凭证"
+        assert row["engine_value"] == Decimal(str(ADMIN_EXP)), "DSL 侧不应吸收 draft 凭证"
+        assert row["sql_value"] == Decimal(str(ADMIN_EXP)), "底稿行不应吸收 draft 凭证"
         profit = _row(is_period, "net_profit")
         assert profit["engine_value"] == profit["sql_value"] == \
             float(SALE_INCOME - COGS - ADMIN_EXP)
@@ -503,9 +503,9 @@ class TestDraftReconcileCounterEvidence:
         assert end_res["summary"]["status"] == "mismatch_found", _mismatches(end_res)
         row = _row(end_res, "raw_materials")
         assert row["matched"] is False
-        assert row["engine_value"] == float(OPENING_RM + BUSINESS_RM), "DSL 侧应含期初存货"
-        assert row["sql_value"] == float(BUSINESS_RM), "底稿行应排除未分类历史期初"
-        assert row["diff"] == float(OPENING_RM)
+        assert row["engine_value"] == Decimal(str(OPENING_RM + BUSINESS_RM)), "DSL 侧应含期初存货"
+        assert row["sql_value"] == Decimal(str(BUSINESS_RM)), "底稿行应排除未分类历史期初"
+        assert row["diff"] == Decimal(str(OPENING_RM))
         assert "期初" in row["note"], "口径分歧必须在 note 里点明不归一"
         # 年初列：底稿行数值为 0 被待确认清成 None → 不硬比（空不是 0），显式跳过
         start_res = _col(payload, "balance_sheet", "start")
@@ -548,9 +548,9 @@ class TestDraftReconcileCounterEvidence:
             row5 = _row(res, "CF05")
             row6 = _row(res, "CF06")
             assert row5["matched"] is False and row6["matched"] is False
-            assert row5["engine_value"] == float(CF_TX_AMOUNT) and row5["sql_value"] == 0.0, \
+            assert row5["engine_value"] == Decimal(str(CF_TX_AMOUNT)) and row5["sql_value"] == 0.0, \
                 "DSL 侧按摘要推断应归 CF05"
-            assert row6["engine_value"] == 0.0 and row6["sql_value"] == float(CF_TX_AMOUNT), \
+            assert row6["engine_value"] == 0.0 and row6["sql_value"] == Decimal(str(CF_TX_AMOUNT)), \
                 "底稿按确认分类应归 CF06"
             # 净流量两侧同源同值：错分只在行间挪动，不改变合计
             assert _row(res, "net_cash_flow")["matched"] is True
@@ -591,9 +591,9 @@ class TestDraftReconcileCounterEvidence:
         row5 = _row(res, "CF05")
         row6 = _row(res, "CF06")
         assert row5["matched"] is False and row6["matched"] is False
-        assert row5["engine_value"] == float(BANK_6603_AMOUNT) and row5["sql_value"] == 0.0, \
+        assert row5["engine_value"] == Decimal(str(BANK_6603_AMOUNT)) and row5["sql_value"] == 0.0, \
             "DSL 侧按摘要推断应归 CF05"
-        assert row6["engine_value"] == 0.0 and row6["sql_value"] == float(BANK_6603_AMOUNT), \
+        assert row6["engine_value"] == 0.0 and row6["sql_value"] == Decimal(str(BANK_6603_AMOUNT)), \
             "底稿按 6603 特判应归 CF06"
 
         savepoint.rollback()

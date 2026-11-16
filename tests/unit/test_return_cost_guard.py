@@ -91,21 +91,20 @@ def test_报错前不写入反向流水(db):
     assert written == 0, "守卫应在 reverse() 之前触发，不留部分写入"
 
 
-def test_成本已锁定时不触发守卫(db):
-    _seed(db, unit_cost=Decimal("100"), total_cost=Decimal("500"))
-    try:
-        _call_return(db)
-    except BusinessError as exc:
-        # exc 即异常本身；若未来这里被触发，断言的是「不是 D-9 成本锁定守卫」
-        details = str(exc.data.get("details", ""))
-        assert GUARD_KEYWORD not in details, f"成本已锁定不应触发 D-9 守卫：{details}"
+@pytest.mark.parametrize("unit_cost, total_cost, label", [
+    pytest.param(Decimal("100"), Decimal("500"), "成本已锁定应正常退货", id="locked"),
+    pytest.param(Decimal("0"), Decimal("0"), "真零成本（赠品）应正常退货",
+                 id="true_zero"),
+])
+def test_不触发守卫时退货正常走完(db, unit_cost, total_cost, label):
+    """反向判据：合法场景下 D-9 守卫不得误报，退货必须正常走完并写出反向流水。
 
-
-def test_真零成本赠品不触发守卫(db):
-    """unit_cost 与 total_cost 同为 0 是合法场景（赠品），不能当成锁定失败"""
-    _seed(db, unit_cost=Decimal("0"), total_cost=Decimal("0"))
-    try:
-        _call_return(db)
-    except BusinessError as exc:
-        details = str(exc.data.get("details", ""))
-        assert GUARD_KEYWORD not in details, f"真零成本不应触发 D-9 守卫：{details}"
+    两档只有成本快照不同：已锁定（100/500）与真零成本赠品（0/0）。
+    原写法把断言写在 except 里，正常路径一条断言都不执行。
+    """
+    _seed(db, unit_cost=unit_cost, total_cost=total_cost)
+    result = _call_return(db)  # 不抛即通过；抛出会带着真实 details 失败
+    assert result is not None, f"{label}：应返回结果"
+    reversal = db.query(models.StockMove).filter(
+        models.StockMove.source_type == "sale_order_reversal").all()
+    assert reversal, f"{label}：应真的写出反向流水"

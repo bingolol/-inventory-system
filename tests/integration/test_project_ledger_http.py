@@ -183,6 +183,15 @@ class TestProjectCostEntryLedger:
         project = _project(client, f'过滤台账-{uuid.uuid4().hex[:6]}')
         first = _outsource(client, project, '20.00', '2026-06-10')
         second = _outsource(client, project, '30.00', '2026-06-11')
+
+        # 结转前：两行都在未结转里，筛选真的按 transferred 分叉
+        before = client.get(f'/api/projects/{project}/cost-entries',
+                            params={'transferred': False}, headers=HEADERS).json()
+        assert {row['id'] for row in before['items']} == {first, second}, before
+        already = client.get(f'/api/projects/{project}/cost-entries',
+                             params={'transferred': True}, headers=HEADERS).json()
+        assert already['items'] == [], already
+
         transfer = client.post('/api/projects/transfers', json={
             'project_id': project, 'transfer_date': '2026-06-30'}, headers=HEADERS)
         assert transfer.status_code == 200, transfer.text
@@ -193,7 +202,6 @@ class TestProjectCostEntryLedger:
         # 整项目结转把两行都吃掉了，未结转筛选为空但合计仍是项目级的真实数字
         assert _exact(unclosed['totals']['collected_total']) == Decimal('50.00')
         assert _exact(unclosed['totals']['transferred_total']) == Decimal('50.00')
-        assert first != second
 
     def test_unknown_project_returns_404(self, client):
         response = client.get('/api/projects/999999/cost-entries', headers=HEADERS)

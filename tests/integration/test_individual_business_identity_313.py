@@ -135,13 +135,15 @@ class TestEntityProfileForIndividualBusiness:
         assert profile.vat_type == "small_scale"
         assert profile.urban_tax_rate_tier == "county"
 
-    def test_personal_account_keeps_its_own_semantics(self, db):
-        account = self._account(db, "personal")
-        assert build_profile(account, REF_DATE).income_type == "personal"
-
-    def test_company_account_mapping_is_unchanged(self, db):
-        account = self._account(db, "company")
-        assert build_profile(account, REF_DATE).income_type == "small_micro"
+    @pytest.mark.parametrize("account_type, expected_income_type", [
+        pytest.param("personal", "personal", id="personal-保持自身语义"),
+        pytest.param("company", "small_micro", id="company-映射不变"),
+    ])
+    def test_income_type_mapping_by_account_type(self, db, account_type,
+                                                 expected_income_type):
+        """账本类型决定 income_type：个人账本仍走个人口径，公司账本仍是小微。"""
+        account = self._account(db, account_type)
+        assert build_profile(account, REF_DATE).income_type == expected_income_type
 
 
 class TestNonIndividualAccountsUnchanged:

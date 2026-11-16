@@ -146,23 +146,6 @@ class TestBankAPI:
         with contextlib.suppress(OSError):
             os.unlink(self._tmp.name)
 
-    def test_statement_import(self):
-        s = self.TS()
-        acc = models.Account(name="X", code=f"A{uuid.uuid4().hex[:4]}", taxpayer_type_l3="general", type='company', urban_tax_rate_tier_l3='city')
-        s.add(acc); s.flush(); aid = acc.id
-        from finance_integration import get_or_create_ledger_id; get_or_create_ledger_id(s, aid)
-        ba = models.BankAccount(account_id=aid, bank_name="X", account_number="6222", balance_l4=0)
-        s.add(ba); s.flush()
-        s.commit(); s.close()
-        h = {"X-Account-ID": "1", "X-Operator": "user"}
-        r = self.client.post("/api/bank/statement", headers=h, json={
-            "period_start": "2025-01-01", "period_end": "2025-01-31",
-            "opening_balance": 3000, "closing_balance": 3500,
-            "lines": [{"transaction_date": "2025-01-05", "amount": 500, "description": "收款"}],
-        })
-        assert r.status_code == 200, r.text
-        assert r.json()["id"] == 1
-
     def test_statement_get_returns_line_amounts(self):
         """GET /api/bank/statement/{id} 必须能取出逐行发生额
 

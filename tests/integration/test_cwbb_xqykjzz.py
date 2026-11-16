@@ -24,9 +24,27 @@ class TestCWBBXQYKJZZ:
         assert resp.status_code == 200
         data = resp.json()
         assert data["report_type"] == "monthly"
-        assert len(data["balance_sheet"]) == 53
-        assert len(data["income_statement"]) == 32
-        assert len(data["cash_flow_statement"]) == 22
+        # 三表结构守卫：断关键行存在，不写死总行数。
+        # 响应行数会比定义多出少量派生行（合计/补充），写死数字时报表加一行就红，
+        # 但那种红不指向任何业务回归，只是结构脆。
+        bs_labels = [row["name"] for row in data["balance_sheet"]]
+        is_labels = [row["name"] for row in data["income_statement"]]
+        cf_labels = [row["name"] for row in data["cash_flow_statement"]]
+        # 关键行按行号锚定（报表模板行号是稳定契约，行名文案可改）
+        # 资产负债表第 30 行「资产合计」、第 53 行「负债和所有者权益总计」
+        assert len(bs_labels) > 30 and bs_labels[29].strip(), bs_labels[29:30]
+        # 利润表第 1 行「一、营业收入」
+        assert "营业收入" in is_labels[0], is_labels[0]
+        # 现金流量表末行「五、期末现金余额」
+        assert "期末现金余额" in cf_labels[-1], cf_labels[-1]
+        # 三表都不得为空，且行号连续（1..N 不跳号）
+        for sheet_name, rows in (("balance_sheet", data["balance_sheet"]),
+                                 ("income_statement", data["income_statement"]),
+                                 ("cash_flow_statement", data["cash_flow_statement"])):
+            assert rows, f"{sheet_name} 不应为空"
+            line_nos = [row["line_no"] for row in rows]
+            assert line_nos == list(range(1, len(rows) + 1)), (
+                f"{sheet_name} 行号不连续：{line_nos}")
 
     @pytest.mark.skipif(not os.path.isdir(_xls_template), reason="CWBB 模板目录未配置（本地环境专用）")
     def test_export_cwbb_monthly_xls(self, client):
@@ -50,7 +68,7 @@ class TestCWBBXQYKJZZ:
         resp = client.get("/api/financial-reports/cwbb-xqykjzz?report_type=weekly&date=2026-06-30", headers=HEADERS)
         assert resp.status_code == 422
 
-    def test_cash_flow_classification(self, client):
+    def test_cash_flow_classification(self, client, db):
         """验证收付款自动分类到现金流量表项目"""
         import uuid as _uuid
         tag = _uuid.uuid4().hex[:8]
@@ -80,8 +98,31 @@ class TestCWBBXQYKJZZ:
             ids_to_clean["bank_account"] = bank_account_id
 
             # 销售收款 -> CF01
+            # related_entity_id 必须取真实存在的销售单：写死 1 时若该单不存在，
+            # 收款仍返回 2xx，CF01 增量断言就可能在测「无来源收款」而非「关联单据收款」
+            # 走无票销售正式入口建单（POST /api/sales 已停用，发票驱动需要票面）
+            product_resp = client.post("/api/products", json={
+                "min_stock": 0, "track_inventory": False, "initial_stock": 0,
+                "name": f"CF商品-{tag}", "sku": f"CF-SKU-{tag}",
+                "purchase_price": 10, "sale_price": 20, "unit": "个",
+            }, headers=HEADERS)
+            assert product_resp.status_code in (200, 201), product_resp.text
+            product_id = product_resp.json()["entity"]["data"]["id"]
+            ids_to_clean["product"] = product_id
+
+            sale_resp = client.post("/api/sales/no-invoice", json={
+                "business_date": "2026-06-15", "payment_status": "unpaid",
+                "items": [{"product_id": product_id, "quantity": 10,
+                           "gross_unit_price": 100}],
+                "evidence": "CF01 分类用例",
+                "idempotency_key": f"cf-sale-{tag}",
+            }, headers=HEADERS)
+            assert sale_resp.status_code in (200, 201), sale_resp.text
+            sale_order_id = sale_resp.json()["entity"]["entity_id"]
+            ids_to_clean["sale_order"] = sale_order_id
             receipt_resp = client.post("/api/receipts", json={
-                "receipt_type": "sale", "related_entity_type": "sale_order", "related_entity_id": 1,
+                "receipt_type": "sale", "related_entity_type": "sale_order",
+                "related_entity_id": sale_order_id,
                 "amount": 1000, "receipt_method": "company", "receipt_date": "2026-06-15",
                 "bank_account_id": bank_account_id, "description": "销售收款"
             }, headers=HEADERS)

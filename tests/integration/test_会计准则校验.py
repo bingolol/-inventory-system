@@ -19,14 +19,42 @@
 import pytest
 import time
 import uuid
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from database import SessionLocal, set_maintenance_mode
 from models import Account, OpeningBalance, BankAccount, Product, Inventory, StockMove
 from factories import ensure_test_product
-from helpers import extract_data, make_headers
+from helpers import extract_data, make_headers, round2
 
 ACCOUNT_ID = 1
 HEADERS = make_headers("accounting_test")
+
+
+def _seed_inspection_data(client):
+    """给巡检类造最小数据集：一张销项发票（含销售单）+ 一笔费用。
+
+    巡检用例是 `for x in items[:10]` 形状，列表为空时循环零次执行、
+    一条断言都不跑却仍报绿；这里保证列表非空。
+    """
+    pid = ensure_test_product(ACCOUNT_ID)
+    invoice = client.post("/api/invoices/quick", json={
+        "certification_status": "n_a", "is_red_invoice": False,
+        "invoice_no": f"ACC-CHK-{uuid.uuid4().hex[:8]}",
+        "direction": "out", "invoice_type": "ordinary",
+        "amount_with_tax": "113.00", "tax_rate": "0.13", "tax_amount": "13.00",
+        "counterparty_name": "巡检客户", "seller_name": "本公司",
+        "buyer_name": "巡检客户", "issue_date": "2026-06-20",
+        "sale_order_action": "auto_create",
+        "items": [{"product_id": pid, "quantity": 1,
+                   "unit_price": "100.00", "tax_rate": "0.13"}],
+    }, headers=HEADERS)
+    assert invoice.status_code == 200, invoice.text
+    expense = client.post("/api/expenses", json={
+        "functional_category": "管理费用", "payment_status": "unpaid",
+        "category": "房租", "amount": f"{100 + uuid.uuid4().int % 900}.00",
+        "expense_date": "2026-06-20", "payment_method": "company",
+        "request_id": f"acc-chk-{uuid.uuid4().hex[:8]}",
+    }, headers=HEADERS)
+    assert expense.status_code in (200, 201), expense.text
 
 
 @pytest.fixture(scope="function")
@@ -133,9 +161,12 @@ class TestBalanceSheetEquation:
         assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         data = resp.json()
         # 验证恒等式
-        total_assets = Decimal(str(data.get("total_assets", 0)))
-        total_liabilities = Decimal(str(data.get("total_liabilities", 0)))
-        total_equity = Decimal(str(data.get("total_equity", 0)))
+        # 三个字段必须存在：`.get(k, 0)` 会让「字段全缺」退化成 0 == 0 而恒真
+        for key in ("total_assets", "total_liabilities", "total_equity"):
+            assert key in data, f"资产负债表缺少 {key}"
+        total_assets = Decimal(str(data["total_assets"]))
+        total_liabilities = Decimal(str(data["total_liabilities"]))
+        total_equity = Decimal(str(data["total_equity"]))
 
         # 允许±0.01的容差（浮点数精度问题）
         diff = abs(total_assets - (total_liabilities + total_equity))
@@ -149,9 +180,11 @@ class TestBalanceSheetEquation:
                          headers=HEADERS)
         assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         data = resp.json()
-        total_assets = Decimal(str(data.get("total_assets", 0)))
-        total_liabilities = Decimal(str(data.get("total_liabilities", 0)))
-        total_equity = Decimal(str(data.get("total_equity", 0)))
+        for key in ("total_assets", "total_liabilities", "total_equity"):
+            assert key in data, f"资产负债表缺少 {key}"
+        total_assets = Decimal(str(data["total_assets"]))
+        total_liabilities = Decimal(str(data["total_liabilities"]))
+        total_equity = Decimal(str(data["total_equity"]))
 
         diff = abs(total_assets - (total_liabilities + total_equity))
         assert diff <= Decimal('0.01'), \
@@ -323,14 +356,21 @@ class TestIncomeTaxCalculation:
         assert resp.status_code == 200, f"所得税报表接口失败: {resp.text}"
         data = resp.json()
         
-        # 验证小微企业优惠: 利润≤300万，税率5%
-        taxable_income = Decimal(str(data.get("taxable_income", 0)))
-        tax_amount = Decimal(str(data.get("tax_amount", 0)))
-        tax_rate = Decimal(str(data.get("tax_rate", 0.25)))
-        
-        # 验证税率合理性
-        assert tax_rate in [Decimal('0.05'), Decimal('0.15'), Decimal('0.25')], \
+        # 三个字段都必须存在：`.get(k, 默认值)` 会让缺字段直接走默认值而绿
+        for key in ("taxable_income", "tax_amount", "tax_rate"):
+            assert key in data, f"所得税报表缺少 {key}"
+
+        taxable_income = Decimal(str(data["taxable_income"]))
+        tax_amount = Decimal(str(data["tax_amount"]))
+        tax_rate = Decimal(str(data["tax_rate"]))
+
+        # 现行政策只有 5%（小微优惠）与 25%（一般）两档，0.15 无对应
+        assert tax_rate in (Decimal('0.05'), Decimal('0.25')), \
             f"所得税税率异常: {tax_rate}"
+        # 应纳 = 应纳税所得额 × 税率（取到分）
+        assert tax_amount == (taxable_income * tax_rate).quantize(
+            Decimal('0.01'), rounding=ROUND_HALF_UP), \
+            f"应纳 {tax_amount} ≠ {taxable_income} × {tax_rate}"
 
     def test_income_tax_report_structure(self, client):
         """所得税报表接口 200 + 关键字段齐（含原恒等式用例钉住的 total_revenue_l1/tax_amount）"""
@@ -379,9 +419,11 @@ class TestInvoiceAmountCalculation:
         data = extract_data(resp.json())
 
         # 验证计算: 不含税金额 = 11300 ÷ 1.13 = 10000
-        amount_without_tax = Decimal(str(data.get("amount_without_tax", 0)))
-        tax_amount = Decimal(str(data.get("tax_amount", 0)))
-        amount_with_tax = Decimal(str(data.get("amount_with_tax", 0)))
+        for _key in ("amount_without_tax", "tax_amount", "amount_with_tax"):
+            assert _key in data, f"缺少 {_key}"
+        amount_without_tax = Decimal(str(data["amount_without_tax"]))
+        tax_amount = Decimal(str(data["tax_amount"]))
+        amount_with_tax = Decimal(str(data["amount_with_tax"]))
         
         assert abs(amount_without_tax - Decimal('10000.00')) <= Decimal('0.01'), \
             f"不含税金额计算错误: 预期10000, 实际{amount_without_tax}"
@@ -433,9 +475,11 @@ class TestInvoiceAmountCalculation:
         
         items = data.get("items", [])
         for inv in items[:10]:  # 检查前10张发票
-            amount_without_tax = Decimal(str(inv.get("amount_without_tax", 0)))
-            tax_amount = Decimal(str(inv.get("tax_amount", 0)))
-            amount_with_tax = Decimal(str(inv.get("amount_with_tax", 0)))
+            for _key in ("amount_without_tax", "tax_amount", "amount_with_tax"):
+                assert _key in inv, f"缺少 {_key}"
+            amount_without_tax = Decimal(str(inv["amount_without_tax"]))
+            tax_amount = Decimal(str(inv["tax_amount"]))
+            amount_with_tax = Decimal(str(inv["amount_with_tax"]))
             
             diff = abs(amount_with_tax - (amount_without_tax + tax_amount))
             assert diff <= Decimal('0.01'), \
@@ -486,12 +530,21 @@ class TestFixedAssetDepreciation:
         salvage_rate = Decimal(str(test_asset.get("salvage_rate", 0.05)))
         useful_life = int(test_asset.get("useful_life", 36))
 
-        # 计算预期折旧
-        salvage_value = original_value * salvage_rate
-        depreciable_value = original_value - salvage_value
-        monthly_depreciation = depreciable_value / useful_life
+        # 年限平均法：月折旧额 = (原值 − 残值) ÷ 使用寿命（月），ROUND_HALF_UP 到分
+        expected_monthly = ((original_value * (Decimal("1") - salvage_rate))
+                            / useful_life).quantize(Decimal("0.01"),
+                                                    rounding=ROUND_HALF_UP)
+        # 10000 × (1−5%) ÷ 36 = 263.89
+        assert expected_monthly == Decimal("263.89"), expected_monthly
 
-        # 验证残值率合理
+        # 真实折旧额必须被断言：资产引擎给出的月折旧额要等于上面的口径
+        from cost_engine import straight_line_depreciation
+        actual_monthly = straight_line_depreciation(
+            original_value, useful_life, Decimal("0"), salvage_rate)
+        assert actual_monthly == expected_monthly, (
+            f"月折旧额不符：引擎 {actual_monthly} ≠ 期望 {expected_monthly}")
+
+        # 残值率合理区间
         assert salvage_rate >= Decimal('0') and salvage_rate <= Decimal('0.10'), \
             f"残值率不合理: {salvage_rate}"
 
@@ -503,7 +556,11 @@ class TestAccountingCaliberCalculation:
     """企业所得税报表：会计准则口径校验"""
 
     def test_income_tax_uses_income_statement(self, client):
-        """所得税报表数据取自利润表（会计准则口径）"""
+        """所得税报表数据取自利润表（会计准则口径）。
+
+        原正文只查 4 个键存在，等于没验证「取自利润表」——键在但值来自别处也绿。
+        这里同时取利润表，逐字段对账，才真的钉住同源。
+        """
         resp = client.get("/api/income-tax-report",
                          params={"year": 2026, "quarter": 2},
                          headers=HEADERS)
@@ -515,6 +572,20 @@ class TestAccountingCaliberCalculation:
         assert "total_cost" in data, "所得税报表缺少营业成本"
         assert "gross_profit" in data, "所得税报表缺少利润总额"
         assert "taxable_income" in data, "所得税报表缺少应纳税所得额"
+
+        # 同源对账：同期间取利润表，收入与成本必须逐分相等
+        is_resp = client.get("/api/financial-reports/income-statement",
+                             params={"start_date": "2026-04-01",
+                                     "end_date": "2026-06-30"},
+                             headers=HEADERS)
+        assert is_resp.status_code == 200, is_resp.text
+        is_data = is_resp.json()
+        assert round2(Decimal(str(data["total_revenue_l1"]))) == \
+            round2(Decimal(str(is_data["revenue"]))), \
+            f"所得税收入 {data['total_revenue_l1']} ≠ 利润表收入 {is_data['revenue']}"
+        assert round2(Decimal(str(data["total_cost"]))) == \
+            round2(Decimal(str(is_data["cost_of_goods_sold"]))), \
+            f"所得税成本 {data['total_cost']} ≠ 利润表成本 {is_data['cost_of_goods_sold']}"
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -582,7 +653,10 @@ class TestAccountBalanceReasonableness:
         
         items = data.get("items", [])
         for item in items:
-            quantity = item.get("quantity", 0)
+            # 字段必须存在：`.get(k, 0)` 下缺字段时 0 >= 0 直接通过，
+            # 「非负」这条判据对缺值无效
+            assert "quantity" in item, item
+            quantity = item["quantity"]
             assert quantity >= 0, f"库存为负数: 商品{item.get('product_id')} 数量{quantity}"
 
     def test_no_negative_accounts_receivable(self, client):
@@ -592,7 +666,8 @@ class TestAccountBalanceReasonableness:
                          headers=HEADERS)
         assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         data = resp.json()
-        ar = Decimal(str(data.get("accounts_receivable", 0)))
+        assert "accounts_receivable" in data, "资产负债表缺少 accounts_receivable"
+        ar = Decimal(str(data["accounts_receivable"]))
         assert ar >= 0, f"应收账款为负数: {ar}"
 
     def test_fixed_assets_net_value(self, client):
@@ -615,6 +690,11 @@ class TestAccountBalanceReasonableness:
 # ═══════════════════════════════════════════════════════════════
 class TestBusinessRuleCompliance:
     """业务规则合规性校验"""
+
+    @pytest.fixture(autouse=True)
+    def _seed_for_inspection(self, client):
+        """巡检类需要真实数据：列表为空时循环零次执行，等于零断言。"""
+        _seed_inspection_data(client)
 
     def test_payment_status_consistency(self, client):
         """支付状态一致性校验"""
@@ -666,6 +746,11 @@ class TestBusinessRuleCompliance:
 # ═══════════════════════════════════════════════════════════════
 class TestTaxCompliance:
     """税务合规性校验"""
+
+    @pytest.fixture(autouse=True)
+    def _seed_for_inspection(self, client):
+        """巡检类需要真实数据：列表为空时循环零次执行，等于零断言。"""
+        _seed_inspection_data(client)
 
     def test_vat_tax_rate_valid(self, client):
         """增值税税率有效性校验"""

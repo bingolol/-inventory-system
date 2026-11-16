@@ -85,7 +85,10 @@ class TestReverseReceipts:
         reversal = [t for t in txs if t.transaction_type == "outflow"]
         assert len(reversal) == 1
         assert reversal[0].amount_l1 == Decimal("11300")
-        # #216：冲红镜像继承原流水的现金流量分类，不用 operating 兜底
+        # #216：冲红镜像继承原流水的现金流量分类。
+        # 注意：这条不具备鉴别力——原流水本身就是 operating，
+        # 硬编码兜底 operating 也满足；真正的鉴别力在下面
+        # test_reversal_inherits_financing_category（原流水 financing）。
         assert reversal[0].flow_category_l2 == "operating"
 
     def test_reversal_inherits_financing_category(self, db):

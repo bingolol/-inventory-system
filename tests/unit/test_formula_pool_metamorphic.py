@@ -28,6 +28,8 @@ SURCHARGE_GRID = [
     (Decimal("7.00"), Decimal("3.00"), Decimal("2.00")),
     (Decimal("3.50"), Decimal("1.50"), Decimal("1.00")),
     (Decimal("0.01"), Decimal("0.02"), Decimal("0.03")),
+    # 大额档：原来单独成一条用例（缺 posted != before 前置断言），并入网格后一并补上
+    (Decimal("700.00"), Decimal("300.00"), Decimal("200.00")),
 ]
 
 
@@ -136,31 +138,3 @@ class TestJournalBalanceReversalMetamorphic:
         reverse_journal(db, 1, "tax_surcharge", 202606)
         db.commit()
         assert _snapshot_of(db, 1, codes) == before
-
-    def test_reversal_pair_balances_to_zero(self, db):
-        """过账 + 冲红形成的凭证对，借方合计与贷方合计各自相消（AS-01 的变换形态）。"""
-        from account_codes import (
-            TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION,
-            TAX_SURCHARGE_LOCAL_EDUCATION,
-        )
-        codes = [TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION,
-                 TAX_SURCHARGE_LOCAL_EDUCATION]
-        ensure_default_account(db, account_id=1)
-        before = _snapshot_of(db, 1, codes)
-
-        post_journal(db, 1, "tax_surcharge", {
-            "taxes": {
-                TAX_SURCHARGE_CITY_CONSTRUCTION: Decimal("700.00"),
-                TAX_SURCHARGE_EDUCATION: Decimal("300.00"),
-                TAX_SURCHARGE_LOCAL_EDUCATION: Decimal("200.00"),
-            },
-            "date": datetime(2026, 6, 30),
-            "source_model": "tax_surcharge",
-            "source_id": 202607,
-        }, force=True)
-        db.commit()
-        reverse_journal(db, 1, "tax_surcharge", 202607)
-        db.commit()
-
-        after = _snapshot_of(db, 1, codes)
-        assert after == before

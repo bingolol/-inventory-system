@@ -10,6 +10,8 @@ tax_supplement）传入即原样保存为外部申报事实；系统测算只在
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 import models
 import models_finance
 from helpers import extract_data, make_headers
@@ -228,30 +230,51 @@ class TestOfficialFieldConsistency:
 
 
 class TestOverrideProtection:
-    """重复请求无 force 409；force 覆盖删旧留审计，官方金额按新申报原样替换。"""
+    """重复请求无 force 409；force 覆盖删旧留审计，官方金额按新申报原样替换。
 
-    def test_duplicate_409_and_force_keeps_audit(self, client, db):
-        first = _declare(client, "2026-Q3", **Q3_FACTS)
+    两个属期各验一次：季度属期走 A200000 第32行，年度属期（period=2024）
+    走 A100000 第38行——后者是 `_parse_quarter_period` 的另一条分支，
+    输入差异必须保留，所以并表而不是删掉年度那条。
+    """
+
+    @pytest.mark.parametrize("period, facts, expected_supplement, supplement_is_null", [
+        pytest.param(
+            "2026-Q3", Q3_FACTS, "375.42", False,
+            id="季度属期-A200000-第32行"),
+        pytest.param(
+            "2024",
+            {"special_business_prepaid": 0, "actual_tax_payable": "87.84",
+             "declared_prepaid_cumulative": "0", "reduction_amount": "0"},
+            "87.84", True,
+            id="年度属期-A100000-第38行-未录应补保持NULL"),
+    ])
+    def test_duplicate_409_and_force_keeps_audit(self, client, db, period, facts,
+                                                 expected_supplement, supplement_is_null):
+        first = _declare(client, period, **facts)
         assert first.status_code in (200, 201), first.text
         old_id = extract_data(first.json())["declaration"]["id"]
 
-        dup = _declare(client, "2026-Q3", **Q3_FACTS)
+        dup = _declare(client, period, **facts)
         assert dup.status_code == 409, dup.text
         assert dup.json()["error"]["code"] == "DECLARATION_OVERRIDE_CONFIRM_REQUIRED"
 
         forced = client.post("/api/tax/income-tax-declaration?force=true", json={
-            "period": "2026-Q3", **Q3_FACTS,
+            "period": period, **facts,
             "source_evidence": "更正后的申报查询页",
         }, headers=HEADERS)
         assert forced.status_code in (200, 201), forced.text
         logs = db.query(models.OperationLog).filter_by(
             entity_type="income_tax_declaration").all()
         assert any(row.operation == "delete" and row.entity_id == old_id
-                   and "375.42" in row.detail for row in logs)
+                   and expected_supplement in row.detail for row in logs), \
+            [row.detail for row in logs]
         assert any(row.operation == "create" for row in logs)
-        # 覆盖后官方金额仍按事实原样
-        row = _row_of(db, "2026-Q3")
-        assert row.tax_supplement_l1 == Decimal("375.42")
+        # 覆盖后官方金额仍按事实原样；未录的官方列保持 NULL，不得补值
+        row = _row_of(db, period)
+        if supplement_is_null:
+            assert row.tax_supplement_l1 is None, "未录官方应补必须保持 NULL"
+        else:
+            assert row.tax_supplement_l1 == Decimal(expected_supplement)
         assert row.source_evidence == "更正后的申报查询页"
 
 

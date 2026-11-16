@@ -105,7 +105,14 @@ def test_classified_tax_late_fee_feeds_income_statement(db):
     assert result["non_operating_expense_other"] == Decimal("0.00")
 
 
-def test_personal_advance_without_business_nature_is_not_assumed_late_fee(db):
+def test_personal_advance_without_business_nature_counts_but_stays_unclassified(db):
+    """未填业务性质：票面 6701 金额照常进滞纳金，同时标未分类待核。
+
+    原名字说「不当作滞纳金」，但正文断言 tax_late_fee == 3.98——
+    金额确实进了滞纳金行（票面科目 6701 是事实），
+    只是同时登记进 unclassified 提醒人工核对来源。
+    名字已按实际行为改正：计数但不默认归类。
+    """
     ensure_default_account(db)
     _advance(db, nature=None, description="Q1所得税滞纳金（旧账摘要，未填业务性质）")
 
@@ -149,17 +156,6 @@ def test_late_fee_reversal_in_later_period_makes_line_29_negative(db):
 
     assert result["tax_late_fee"] == Decimal("-3.98")
     assert result["non_operating_expense"] == Decimal("-3.98")
-
-
-def test_non_operating_expense_is_net_of_reversal_credit(db):
-    ensure_default_account(db)
-    pa = _advance(db)
-    _manual_reversal(db, pa)
-
-    result = _is(db, "2026-07-01", "2026-07-31")
-
-    assert result["non_operating_expense"] == Decimal("-3.98")
-    assert result["tax_late_fee"] == Decimal("-3.98")
 
 
 def test_fixed_asset_disposal_is_other_not_late_fee(db):

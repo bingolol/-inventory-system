@@ -63,38 +63,46 @@ def test_catalog_counts_and_metadata(catalog):
         assert set(facts) <= POLICY_FACT_KEYS, rule.rule_id
 
 
-def test_acc_gl_6711_rule_is_a_versioned_chain(catalog):
-    """6711 从「资产处置损失」改成「营业外支出—税收滞纳金」必须走版本链，不覆盖 v1 正文。"""
-    rules = sorted((rule for rule in catalog.rules if rule.rule_id == 'ACC-GL-6711'),
+@pytest.mark.parametrize(
+    "rule_id, old_title, old_to, new_from, must_in, must_not_in", [
+        pytest.param(
+            'ACC-GL-6711', '科目6711 资产处置损失', '2026-10-30', '2026-10-31',
+            '税收滞纳金', '资产处置损失',
+            id='6711-资产处置损失改税收滞纳金'),
+        pytest.param(
+            'ACC-GL-4001', '科目4001 资本公积', '2026-11-01', '2026-11-02',
+            '生产成本', '资本公积',
+            id='4001-资本公积让号给生产成本'),
+    ])
+def test_rule_is_a_versioned_chain(catalog, rule_id, old_title, old_to,
+                                   new_from, must_in, must_not_in):
+    """同号不同义必须走版本链：v1 转 superseded、v2 生效，不覆盖 v1 正文。
+
+    两条规则都保留：删任一条就丢一条规则的历史形态。
+    「不覆盖 v1 正文」要真断言 old.body 非空且与新版本正文不同，
+    只断 title/日期/learning_card 时正文被悄悄改写也照样绿。
+    """
+    rules = sorted((rule for rule in catalog.rules if rule.rule_id == rule_id),
                    key=lambda item: item.version)
     assert [(rule.version, rule.status) for rule in rules] == [
-        (1, 'superseded'), (2, 'active')]
+        (1, 'superseded'), (2, 'active')], rule_id
     old, current = rules
     assert (old.title, old.effective_from, old.effective_to) == (
-        '科目6711 资产处置损失', '2013-01-01', '2026-10-30')
-    assert old.learning_card is None
-    assert '税收滞纳金' in current.title
-    assert '资产处置损失' not in current.title
-    assert (current.supersedes_version, current.effective_from) == (1, '2026-10-31')
-    assert current.learning_card
+        old_title, '2013-01-01', old_to), rule_id
+    assert old.learning_card is None, rule_id
+    # v1 正文必须保留且与新版本不同——这才是「不覆盖」的判据
+    assert old.body, f"{rule_id} v1 正文丢失"
+    assert old.body != current.body, f"{rule_id} v2 直接覆盖了 v1 正文"
+    assert must_in in current.title, rule_id
+    assert must_not_in not in current.title, rule_id
+    assert (current.supersedes_version, current.effective_from) == (1, new_from), rule_id
+    assert current.learning_card, rule_id
+
+
+def test_catalog_rule_keys_are_unique(catalog):
+    """全局唯一键：同一条规则同版本不得出现两次（与上面版本链用例分开，跨规则）。"""
     keys = [(item.rule_id, item.version) for item in catalog.rules]
     assert len(keys) == len(set(keys))
-
-
-def test_acc_gl_4001_rule_is_a_versioned_chain(catalog):
-    """4001 同号不同义让号（资本公积→生产成本）必须走版本链，不覆盖 v1 正文。"""
-    rules = sorted((rule for rule in catalog.rules if rule.rule_id == 'ACC-GL-4001'),
-                   key=lambda item: item.version)
-    assert [(rule.version, rule.status) for rule in rules] == [
-        (1, 'superseded'), (2, 'active')]
-    old, current = rules
-    assert (old.title, old.effective_from, old.effective_to) == (
-        '科目4001 资本公积', '2013-01-01', '2026-11-01')
-    assert old.learning_card is None
-    assert '生产成本' in current.title
-    assert '资本公积' not in current.title
-    assert (current.supersedes_version, current.effective_from) == (1, '2026-11-02')
-    assert current.learning_card
 
 
 def test_seed_is_idempotent_and_check_passes(db, catalog):

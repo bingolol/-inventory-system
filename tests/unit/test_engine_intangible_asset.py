@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 import models
 from models import IntangibleAsset, Account
-from models_finance import Ledger, LedgerAccount
+from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from engine_intangible_asset import IntangibleAssetEngine
 
 
@@ -80,13 +80,22 @@ class TestMonthlyAmortizationCalculation:
 class TestRecordAmortizationDateLogic:
     """核心日期规则：当月增加当月摊；处置当月不再摊"""
 
-    def test_amortize_in_month_added(self, db, account, accts):
-        """2025-06-15 新增，2025-06 应计提"""
-        asset = _create_asset(db, start_date_l1=date(2025, 6, 15))
+    @pytest.mark.parametrize("start_date, label", [
+        pytest.param(date(2025, 6, 15), "当月新增当月摊", id="in_month_added"),
+        pytest.param(date(2025, 1, 10), "早于期间新增，本期照摊", id="after_start"),
+    ])
+    def test_amortize_when_period_not_before_start(self, db, account, accts,
+                                                  start_date, label):
+        """期间不早于起始月 → 计提一个月，金额 2000.00。
+
+        两档只有起始日不同：「当月新增」与「早于期间」是两个业务口径，
+        都该各跑一次；「期间早于起始」的负向由 test_skip_period_before_start 独占。
+        """
+        asset = _create_asset(db, start_date_l1=start_date)
         eng = IntangibleAssetEngine(db, account_id=1)
         amort = eng.record_amortization(asset.id, period="2025-06")
-        assert amort is not None
-        assert amort.amount_l2 == Decimal("2000.00")
+        assert amort is not None, label
+        assert amort.amount_l2 == Decimal("2000.00"), label
 
     def test_skip_period_before_start(self, db, account, accts):
         """2025-06 新增，2025-05 不计提"""
@@ -94,14 +103,6 @@ class TestRecordAmortizationDateLogic:
         eng = IntangibleAssetEngine(db, account_id=1)
         amort = eng.record_amortization(asset.id, period="2025-05")
         assert amort is None
-
-    def test_amortize_after_start(self, db, account, accts):
-        """2025-01 新增，2025-06 计提"""
-        asset = _create_asset(db, start_date_l1=date(2025, 1, 10))
-        eng = IntangibleAssetEngine(db, account_id=1)
-        amort = eng.record_amortization(asset.id, period="2025-06")
-        assert amort is not None
-        assert amort.amount_l2 == Decimal("2000.00")
 
     def test_skip_retired_asset(self, db, account, accts):
         """已报废资产不计提"""
@@ -143,6 +144,10 @@ class TestBatchAmortize:
         eng = IntangibleAssetEngine(db, account_id=1)
         results = eng.batch_amortize(period="2025-06")
         assert len(results) == 2
+        # 只断条数时「漏算一笔但列表长度不变」测不出来；补两笔金额
+        # 120000/60 = 2000.00、60000/36 = 1666.67
+        amounts = sorted(Decimal(str(item.amount_l2)) for item in results)
+        assert amounts == [Decimal("1666.67"), Decimal("2000.00")], amounts
 
     def test_batch_skips_retired(self, db, account, accts):
         _create_asset(db, asset_code="IA-001")
@@ -155,9 +160,30 @@ class TestBatchAmortize:
 class TestRecordDisposal:
 
     def test_disposal_scrap(self, db, account, accts):
-        """报废（无处置收入）→ 状态变为已报废"""
+        """报废（无处置收入）→ 状态变为已报废，且凭证把净值结转进 6701。
+
+        原来只断状态，凭证漏记或金额错都看不出来；
+        accts fixture 里已备好 1701/1702/6701，这里用上。
+        """
         asset = _create_asset(db, accumulated_amortization_l4=Decimal("100000"))
         eng = IntangibleAssetEngine(db, account_id=1)
         eng.record_disposal(asset.id, disposal_date=date(2025, 6, 30))
         db.refresh(asset)
         assert asset.status == "已报废"
+
+        # 净值 = 原值 120000 − 累计摊销 100000 = 20000，全额进营业外支出
+        move = db.query(AccountMove).filter(
+            AccountMove.source_type == "intangible_asset_disposal",
+        ).order_by(AccountMove.id.desc()).first()
+        assert move is not None, "报废未生成凭证"
+        lines = {
+            line.ledger_account_id: line
+            for line in db.query(AccountMoveLine).filter(
+                AccountMoveLine.move_id == move.id).all()
+        }
+        # 1701 无形资产贷方结转原值
+        assert lines[accts["1701"].id].credit_l2 == Decimal("120000")
+        # 1702 累计摊销借方冲销
+        assert lines[accts["1702"].id].debit_l2 == Decimal("100000")
+        # 6701 营业外支出借方记净值
+        assert lines[accts["6701"].id].debit_l2 == Decimal("20000")

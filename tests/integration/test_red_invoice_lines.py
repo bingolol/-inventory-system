@@ -201,7 +201,10 @@ def test_partial_red_return_only_reverses_mapped_line_and_once(client, db):
         AccountMove.source_type == 'purchase_return').count()
 
     second = _reverse(client, original.id, red_id)
-    assert second.status_code in (400, 409, 422), second.text
+    # 二次冲红实测是 422 + VALIDATION_ERROR（「该红字发票已冲红，不能重复冲红」）；
+    # 原来三码任选，判不出拒绝来源
+    assert second.status_code == 422, second.text
+    assert second.json()["error"]["code"] == "VALIDATION_ERROR", second.text
     db.expire_all()
     assert db.query(StockMove).filter(
         StockMove.source_id == red_id,
@@ -331,7 +334,12 @@ def test_certified_input_invoice_red_is_pending(client, db):
     assert response.json()['error']['code'] == 'RED_INVOICE_REVIEW_REQUIRED'
 
 
-def test_invoice_list_shows_partial_red_and_ignores_draft(client, db):
+def test_invoice_list_shows_partial_red_and_ignores_pending(client, db):
+    """列表显示部分红冲；待核红票不计入已冲。
+
+    原名字里的 draft 与实体状态不符：造出的红票是 review_status='pending'，
+    系统里没有第四种 draft 状态。按实际改名。
+    """
     _switch_to_general(client)
     original, _ = _purchase_invoice(client, db)
     items = _red_items(original, [(0, 1, '-100.00', '-13.00', '-113.00')])

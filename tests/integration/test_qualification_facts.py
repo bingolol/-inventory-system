@@ -96,22 +96,22 @@ def _resolve(client, ref_date):
 
 
 class TestCaliberSelection:
-    """口径选择：12 月→annual；11 月→Q4 预缴；3 月→Q1 预缴。"""
+    """口径选择：12 月→annual；其余月份→对应季度预缴。
 
-    def test_december_is_annual(self):
-        assert resolve_caliber_for_date(date(2025, 12, 31)) == ("annual", None)
+    7 个日期覆盖四条季界与两类口径，每行独立变红。
+    """
 
-    def test_november_is_q4_prepayment(self):
-        assert resolve_caliber_for_date(date(2025, 11, 30)) == ("prepayment", 4)
-
-    def test_march_is_q1_prepayment(self):
-        assert resolve_caliber_for_date(date(2025, 3, 10)) == ("prepayment", 1)
-
-    def test_quarter_boundaries(self):
-        assert resolve_caliber_for_date(date(2025, 1, 1)) == ("prepayment", 1)
-        assert resolve_caliber_for_date(date(2025, 6, 30)) == ("prepayment", 2)
-        assert resolve_caliber_for_date(date(2025, 9, 1)) == ("prepayment", 3)
-        assert resolve_caliber_for_date(date(2025, 12, 1)) == ("annual", None)
+    @pytest.mark.parametrize("value, expected", [
+        pytest.param(date(2025, 12, 31), ("annual", None), id="12-31-年度"),
+        pytest.param(date(2025, 12, 1), ("annual", None), id="12-01-年度起"),
+        pytest.param(date(2025, 11, 30), ("prepayment", 4), id="11-30-Q4"),
+        pytest.param(date(2025, 9, 1), ("prepayment", 3), id="09-01-Q3起"),
+        pytest.param(date(2025, 6, 30), ("prepayment", 2), id="06-30-Q2末"),
+        pytest.param(date(2025, 3, 10), ("prepayment", 1), id="03-10-Q1"),
+        pytest.param(date(2025, 1, 1), ("prepayment", 1), id="01-01-Q1起"),
+    ])
+    def test_caliber_selection(self, value, expected):
+        assert resolve_caliber_for_date(value) == expected
 
 
 class TestPeriodIsolation:
@@ -250,16 +250,17 @@ class TestAssetUnitConversion:
         assert Decimal(str(row["total_assets_yuan"])) == Decimal("30000.00")
         assert row["asset_input_text"] == "30000元"
 
-    def test_value_without_unit_rejected(self, client):
-        resp = _post_fact(client, **_prep_2025_q4(asset_input_value="3.00", asset_input_unit=None))
-        assert resp.status_code == 422, resp.text
+    @pytest.mark.parametrize("value, unit, label", [
+        pytest.param("3.00", None, "有值无单位", id="value_without_unit"),
+        pytest.param(None, "万元", "有单位无值", id="unit_without_value"),
+    ])
+    def test_asset_value_unit_must_be_paired(self, client, value, unit, label):
+        """资产值/单位必须成对：两个方向都拒（同一分支的两个方向）。"""
+        resp = _post_fact(client, **_prep_2025_q4(asset_input_value=value,
+                                                  asset_input_unit=unit))
+        assert resp.status_code == 422, f"{label}: {resp.text}"
         body = resp.json()
-        assert body["error"]["code"] == "QUALIFICATION_ASSET_INPUT_INVALID"
-
-    def test_unit_without_value_rejected(self, client):
-        resp = _post_fact(client, **_prep_2025_q4(asset_input_value=None, asset_input_unit="万元"))
-        assert resp.status_code == 422, resp.text
-        assert resp.json()["error"]["code"] == "QUALIFICATION_ASSET_INPUT_INVALID"
+        assert body["error"]["code"] == "QUALIFICATION_ASSET_INPUT_INVALID", label
 
     def test_illegal_unit_rejected(self, client):
         resp = _post_fact(client, **_prep_2025_q4(
@@ -271,30 +272,31 @@ class TestAssetUnitConversion:
 class TestQualifiedButContradictory:
     """qualified 但数值与法定限矛盾 → 降级 PENDING_REVIEW（不推翻行本身）。"""
 
-    def test_qualified_with_500_employees_downgraded(self, client):
-        resp = _post_fact(client, **_annual_2025(employee_count=500))
-        assert resp.status_code == 200, resp.text
-        data = _resolve(client, "2025-12-15")
-        assert data["status"] == QUALIFICATION_STATUS_PENDING_REVIEW
-        assert any("资格判定与数值矛盾" in note for note in data["conflict_notes"])
-        assert any("300" in note for note in data["conflict_notes"])
-        # 数值原样返回（500 人是事实），不是 None 也不是被改成 300
-        assert data["employee_count"] == 500
+    @pytest.mark.parametrize("overrides, label, expect_limit_300, fact_field, fact_value", [
+        pytest.param({"employee_count": 500}, "人数超限", True, "employee_count", 500,
+                     id="employees-500"),
+        pytest.param({"asset_input_value": "6000", "asset_input_unit": "万元"},
+                     "资产超限", False, None, None, id="assets-6000万"),
+        pytest.param({"industry_restricted": True}, "限制行业", False, None, None,
+                     id="restricted-industry"),
+    ])
+    def test_qualified_with_contradictory_numbers_downgraded(
+            self, client, overrides, label, expect_limit_300, fact_field, fact_value):
+        """qualified 但数值与法定限矛盾 → 降级 PENDING_REVIEW（不推翻行本身）。
 
-    def test_qualified_with_over_50m_assets_downgraded(self, client):
-        resp = _post_fact(client, **_annual_2025(
-            asset_input_value="6000", asset_input_unit="万元"))
-        assert resp.status_code == 200, resp.text
+        三行分别对应生产端三个并列条件（人数 / 资产 / 行业），
+        删任一行就丢一个分支的检测能力，所以三行必须都在表内。
+        """
+        resp = _post_fact(client, **_annual_2025(**overrides))
+        assert resp.status_code == 200, f"{label}: {resp.text}"
         data = _resolve(client, "2025-12-15")
-        assert data["status"] == QUALIFICATION_STATUS_PENDING_REVIEW
-        assert any("资格判定与数值矛盾" in note for note in data["conflict_notes"])
-
-    def test_qualified_with_restricted_industry_downgraded(self, client):
-        resp = _post_fact(client, **_annual_2025(industry_restricted=True))
-        assert resp.status_code == 200, resp.text
-        data = _resolve(client, "2025-12-15")
-        assert data["status"] == QUALIFICATION_STATUS_PENDING_REVIEW
-        assert any("资格判定与数值矛盾" in note for note in data["conflict_notes"])
+        assert data["status"] == QUALIFICATION_STATUS_PENDING_REVIEW, label
+        notes = data["conflict_notes"]
+        assert any("资格判定与数值矛盾" in note for note in notes), label
+        # 人数那档要点名限值 300，并证明原值 500 未被改写；
+        # 另两档不涉及限值文案与原值字段，用 parametrize 的空档表达
+        assert any("300" in note for note in notes) is expect_limit_300, label
+        assert (data.get(fact_field) if fact_field else None) == fact_value, label
 
     def test_missing_industry_keeps_pending_with_named_field(self, client):
         # Q4 行只有人数/资产：行业未核实 → 待核并列出字段名；数值照常返回
@@ -310,24 +312,24 @@ class TestQualifiedButContradictory:
 class TestDisqualifiedVerdict:
     """disqualified → 原样 DISQUALIFIED + reject_reason（人核结论程序不推翻）。"""
 
-    def test_disqualified_row_returned_as_is(self, client):
+    @pytest.mark.parametrize("verify_note", [
+        pytest.param("人工核实：从事限制行业", id="人工核实"),
+        pytest.param("用户确认不符合", id="用户确认"),
+    ])
+    def test_disqualified_row_returned_as_is(self, client, verify_note):
+        """disqualified → 原样 DISQUALIFIED + reject_reason（人核结论程序不推翻）。
+
+        两档的 note 不同但都在法定数值限内：即使数值合格，
+        人工判定为 disqualified 就必须保持，程序不得反推成 qualified。
+        """
         resp = _post_fact(client, **_annual_2025(
             verify_status="disqualified",
-            verify_note="人工核实：从事限制行业"))
+            verify_note=verify_note))
         assert resp.status_code == 200, resp.text
         data = _resolve(client, "2025-12-15")
         assert data["status"] == QUALIFICATION_STATUS_DISQUALIFIED
-        assert data["reject_reason"] == "人工核实：从事限制行业"
+        assert data["reject_reason"] == verify_note
         assert data["missing_fields"] == []
-
-    def test_disqualified_survives_within_legal_values(self, client):
-        # 数值都在法定限内也保持 disqualified：人不推翻
-        resp = _post_fact(client, **_annual_2025(
-            verify_status="disqualified", verify_note="用户确认不符合"))
-        assert resp.status_code == 200, resp.text
-        data = _resolve(client, "2025-12-15")
-        assert data["status"] == QUALIFICATION_STATUS_DISQUALIFIED
-        assert data["reject_reason"] == "用户确认不符合"
 
 
 class TestMissingFacts:
@@ -384,21 +386,23 @@ class TestFactCrudApi:
         listed = client.get(FACTS_URL, headers=HEADERS)
         assert listed.json() == []
 
-    def test_duplicate_quarter_fact_rejected(self, client):
-        assert _post_fact(client, **_prep_2025_q4()).status_code == 200
-        resp = _post_fact(client, **_prep_2025_q4(employee_count=9,
-                                                  source_file="另一份来源"))
-        assert resp.status_code == 409, resp.text
-        body = resp.json()
-        assert body["error"]["code"] == "QUALIFICATION_FACT_DUPLICATE"
-        # 报错点名已存在行，不静默覆盖
-        assert "已存在行" in body["error"]["message"]
+    @pytest.mark.parametrize("caliber, make_payload, label", [
+        pytest.param("quarter", _prep_2025_q4, "Q4 重复", id="quarter"),
+        pytest.param("annual", _annual_2025, "年度重复", id="annual"),
+    ])
+    def test_duplicate_fact_rejected(self, client, caliber, make_payload, label):
+        """同口径同年度同季度只能有一条事实：重复录入 409 并点名已存在行。
 
-    def test_duplicate_annual_fact_rejected(self, client):
-        assert _post_fact(client, **_annual_2025()).status_code == 200
-        resp = _post_fact(client, **_annual_2025())
-        assert resp.status_code == 409, resp.text
-        assert resp.json()["error"]["code"] == "QUALIFICATION_FACT_DUPLICATE"
+        年度档走 `quarter IS NULL` 的过滤分支，与季度档不同分支；
+        两档共用同一条 message 断言（`_duplicate_detail` 对两种口径同文案）。
+        """
+        assert _post_fact(client, **make_payload()).status_code == 200
+        resp = _post_fact(client, **make_payload())
+        assert resp.status_code == 409, f"{label}: {resp.text}"
+        body = resp.json()
+        assert body["error"]["code"] == "QUALIFICATION_FACT_DUPLICATE", label
+        # 报错点名已存在行，不静默覆盖
+        assert "已存在行" in body["error"]["message"], label
 
     def test_annual_db_index_rejects_null_quarter_duplicate(self, client, db):
         """SQLite 对 NULL 不去重——annual 重复靠部分唯一索引兜底（服务层已拦，
@@ -413,15 +417,17 @@ class TestFactCrudApi:
             db.commit()
         db.rollback()
 
-    def test_quarter_required_for_prepayment(self, client):
-        resp = _post_fact(client, **{**_prep_2025_q4(), "quarter": None})
-        assert resp.status_code == 422, resp.text
-        assert resp.json()["error"]["code"] == "QUALIFICATION_FACT_INPUT_INVALID"
-
-    def test_quarter_forbidden_for_annual(self, client):
-        resp = _post_fact(client, **{**_annual_2025(), "quarter": 2})
-        assert resp.status_code == 422, resp.text
-        assert resp.json()["error"]["code"] == "QUALIFICATION_FACT_INPUT_INVALID"
+    @pytest.mark.parametrize("payload, label", [
+        pytest.param({**_prep_2025_q4(), "quarter": None},
+                     "预缴口径必须给季度", id="prepayment_without_quarter"),
+        pytest.param({**_annual_2025(), "quarter": 2},
+                     "年度口径不得带季度", id="annual_with_quarter"),
+    ])
+    def test_quarter_must_match_caliber(self, client, payload, label):
+        """口径与季度必须一致：预缴要季度、年度禁季度，两个方向都拒。"""
+        resp = _post_fact(client, **payload)
+        assert resp.status_code == 422, f"{label}: {resp.text}"
+        assert resp.json()["error"]["code"] == "QUALIFICATION_FACT_INPUT_INVALID", label
 
     def test_update_onto_existing_key_rejected(self, client):
         first = _post_fact(client, **_prep_2026_q(1))

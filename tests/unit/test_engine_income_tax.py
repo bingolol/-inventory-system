@@ -171,8 +171,10 @@ class TestPaymentDebitNotPosted:
         result = TaxAccrualEngine(db).execute(1, "2026-11", is_prior_year=False)
 
         assert result["status"] == "ok"
-        assert result["target_income_tax"] == 30.0
-        assert result["posted_income_tax"] == 0.0
+        # 用 Decimal 比较，不用 float 等值：出现分位税额时浮点等值会脆
+        # （execute 返回 float(curr_vat)，是既定实现，但断言侧应按金额口径比）
+        assert Decimal(str(result["target_income_tax"])) == Decimal("30.00")
+        assert Decimal(str(result["posted_income_tax"])) == Decimal("0.00")
         expense_debit, _expense_credit = _account_balances(db, ledger.id, "6801")
         assert expense_debit == Decimal("30.00")
         pay_debit, pay_credit = _account_balances(db, ledger.id, "222105")

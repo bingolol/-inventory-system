@@ -168,27 +168,37 @@ class TestMissingTruthKeysRejected:
 class TestPurchasePaymentMethod:
     """payment_method 决定贷方 2202/2241：缺值不猜 company"""
 
-    def test_private_advance_posts_other_payables(self, db):
-        lines, _, _ = _build(db, "purchase_order",
-                             _purchase_source(payment_method="private_advance"))
-        assert "2241" in _codes(lines), "个人垫付必须贷 2241 其他应付款"
-
-    def test_company_posts_accounts_payable(self, db):
-        lines, _, _ = _build(db, "purchase_order", _purchase_source())
-        assert "2202" in _codes(lines), "公司采购必须贷 2202 应付账款"
+    @pytest.mark.parametrize("payment_method, expected_code, label", [
+        pytest.param("private_advance", "2241", "个人垫付必须贷 2241 其他应付款",
+                     id="private_advance-2241"),
+        # 用哨兵表示「不传该键」，让 builder 的默认值生效——
+        # 传 None 是「显式给空值」，会被 _require_truth 拒，与缺省语义不同
+        pytest.param("__default__", "2202", "公司采购必须贷 2202 应付账款",
+                     id="company-2202"),
+    ])
+    def test_payment_method_picks_credit_account(self, db, payment_method,
+                                                 expected_code, label):
+        overrides = ({} if payment_method == "__default__"
+                     else {"payment_method": payment_method})
+        lines, _, _ = _build(db, "purchase_order", _purchase_source(**overrides))
+        assert expected_code in _codes(lines), label
 
 
 class TestPurchaseInventoryAccount:
     """存货科目按采购用途登记：缺值不猜 1405"""
 
-    def test_materials_posts_raw_materials(self, db):
-        lines, _, _ = _build(db, "purchase_order",
-                             _purchase_source(inventory_account_code="1403"))
-        assert "1403" in _codes(lines), "维修/生产材料必须借 1403 原材料"
-
-    def test_resale_posts_inventory_goods(self, db):
-        lines, _, _ = _build(db, "purchase_order", _purchase_source())
-        assert "1405" in _codes(lines)
+    @pytest.mark.parametrize("inventory_account_code, expected_code, label", [
+        pytest.param("1403", "1403", "维修/生产材料必须借 1403 原材料",
+                     id="materials-1403"),
+        pytest.param("__default__", "1405", "转售必须借 1405 库存商品",
+                     id="resale-1405"),
+    ])
+    def test_inventory_account_picks_debit_account(self, db, inventory_account_code,
+                                                   expected_code, label):
+        overrides = ({} if inventory_account_code == "__default__"
+                     else {"inventory_account_code": inventory_account_code})
+        lines, _, _ = _build(db, "purchase_order", _purchase_source(**overrides))
+        assert expected_code in _codes(lines), label
 
 
 class TestPurchaseVatDeduction:
@@ -217,14 +227,19 @@ class TestPurchaseVatDeduction:
 class TestSaleTaxpayerIdentity:
     """销项科目由纳税人身份决定：缺身份不猜 general"""
 
-    def test_general_uses_output_vat(self, db):
-        lines, _, _ = _build(db, "sale_order", _sale_source())
-        assert "222101" in _codes(lines)
-
-    def test_small_scale_uses_small_scale_vat(self, db):
-        lines, _, _ = _build(db, "sale_order",
-                             _sale_source(account_config={"taxpayer_type": "small_scale"}))
-        assert "222103" in _codes(lines), "小规模必须贷 222103 应交增值税-小规模"
+    @pytest.mark.parametrize("account_config, expected_code, label", [
+        pytest.param("__default__", "222101", "一般纳税人贷 222101 应交增值税-销项",
+                     id="general-222101"),
+        pytest.param({"taxpayer_type": "small_scale"}, "222103",
+                     "小规模必须贷 222103 应交增值税-小规模",
+                     id="small_scale-222103"),
+    ])
+    def test_taxpayer_type_picks_output_vat_account(self, db, account_config,
+                                                    expected_code, label):
+        overrides = ({} if account_config == "__default__"
+                     else {"account_config": account_config})
+        lines, _, _ = _build(db, "sale_order", _sale_source(**overrides))
+        assert expected_code in _codes(lines), label
 
 
 class TestPaymentAccountsAndPartner:
@@ -262,15 +277,16 @@ class TestDepreciationContraAccount:
         assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
         assert exc.value.data["field"] == "contra_account_code"
 
-    def test_fixed_asset_uses_accumulated_depreciation(self, db):
+    @pytest.mark.parametrize("contra_account_code, label", [
+        pytest.param("1602", "固定资产用累计折旧 1602", id="fixed_asset-1602"),
+        pytest.param("1702", "无形资产摊销不得落成累计折旧",
+                     id="intangible-1702"),
+    ])
+    def test_contra_account_follows_asset_type(self, db, contra_account_code, label):
         lines, _, _ = _build(db, "depreciation",
-                             {"amount": Decimal("190.00"), "contra_account_code": "1602"})
-        assert lines[1]["account_code"] == "1602"
-
-    def test_intangible_uses_accumulated_amortization(self, db):
-        lines, _, _ = _build(db, "depreciation",
-                             {"amount": Decimal("190.00"), "contra_account_code": "1702"})
-        assert lines[1]["account_code"] == "1702", "无形资产摊销不得落成累计折旧"
+                             {"amount": Decimal("190.00"),
+                              "contra_account_code": contra_account_code})
+        assert lines[1]["account_code"] == contra_account_code, label
 
 
 class TestAssetDisposalAndPurchase:
@@ -291,20 +307,18 @@ class TestAssetDisposalAndPurchase:
         source.update(overrides)
         return source
 
-    def test_missing_asset_account_rejected(self, db):
+    @pytest.mark.parametrize("missing_field", [
+        pytest.param("asset_account_code", id="缺原值科目"),
+        pytest.param("contra_account_code", id="缺备抵科目"),
+    ])
+    def test_missing_disposal_account_rejected(self, db, missing_field):
+        """处置凭证两个关键科目都走 _require_truth：缺哪个就点名哪个。"""
         source = self._disposal_source()
-        source.pop("asset_account_code")
+        source.pop(missing_field)
         with pytest.raises(BusinessError) as exc:
             _build(db, "asset_disposal", source)
         assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
-        assert exc.value.data["field"] == "asset_account_code"
-
-    def test_missing_contra_account_rejected(self, db):
-        source = self._disposal_source()
-        source.pop("contra_account_code")
-        with pytest.raises(BusinessError) as exc:
-            _build(db, "asset_disposal", source)
-        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
+        assert exc.value.data["field"] == missing_field, exc.value.data
 
     def test_intangible_disposal_uses_intangible_accounts(self, db):
         lines, _, _ = _build(db, "asset_disposal",
@@ -344,17 +358,22 @@ class TestAssetDisposalAndPurchase:
         assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
         assert exc.value.data["field"] == "account_config.enable_vat_deduction"
 
-    def test_asset_purchase_private_advance_posts_other_payables(self, db):
+    @pytest.mark.parametrize("payment_method, expected_code, expected_partner", [
+        pytest.param("private_advance", "2241", "advancer",
+                     id="private_advance-2241"),
+        pytest.param("__default__", "2202", "supplier", id="company-2202"),
+    ])
+    def test_asset_purchase_credit_account_follows_payment_method(
+            self, db, payment_method, expected_code, expected_partner):
+        overrides = ({} if payment_method == "__default__"
+                     else {"payment_method": payment_method})
         lines, _, _ = _build(db, "fixed_asset_purchase",
-                             self._asset_purchase_source(payment_method="private_advance"))
+                             self._asset_purchase_source(**overrides))
         credit = [line for line in lines if line["credit"] > 0]
-        assert credit[0]["account_code"] == "2241"
-        assert credit[0]["partner_type"] == "advancer"
-
-    def test_asset_purchase_company_posts_accounts_payable(self, db):
-        lines, _, _ = _build(db, "fixed_asset_purchase", self._asset_purchase_source())
-        credit = [line for line in lines if line["credit"] > 0]
-        assert credit[0]["account_code"] == "2202"
+        assert credit[0]["account_code"] == expected_code
+        # 两档的往来对象类型都是显式事实：垫付档由引擎定为 advancer，
+        # 公司档取自 source 的 partner_type（缺值即拒，不猜 supplier）
+        assert credit[0]["partner_type"] == expected_partner
 
 
 _TRUTH_KEYS = (

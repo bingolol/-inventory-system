@@ -11,23 +11,29 @@ PROFIT = 500000
 REF_DATE = "2026-06-30"
 
 
-def _general_account(db, account_id: int) -> dict:
-    db.add(Account(
-        id=account_id, name=f"小微补录测试 {account_id}", code=f"smb-{account_id}",
+def _general_account(db, code_suffix: str) -> tuple[int, dict]:
+    """造一个一般纳税人账本，返回 (自增 id, headers)。
+
+    不自造 id：由数据库自增分配，避免与其它用例的主键冲突。
+    """
+    account = Account(
+        name=f"小微补录测试 {code_suffix}", code=f"smb-{code_suffix}",
         type="company", taxpayer_type_l3="general", urban_tax_rate_tier_l3="city",
-    ))
+    )
+    db.add(account)
+    db.flush()
+    account_id = account.id
     db.add(TaxpayerTypeHistory(
         account_id=account_id, taxpayer_type_l3="general",
         effective_period="2026-01", effective_date=date(2026, 1, 1),
         basis="测试基线", confirmation_status="confirmed",
         confirmed_at=datetime(2026, 1, 1), is_initial=True))
     db.commit()
-    return {"X-Account-ID": str(account_id), "X-Operator": "user"}
+    return account_id, {"X-Account-ID": str(account_id), "X-Operator": "user"}
 
 
 def test_backfill_changes_same_period_income_tax(client, db):
-    account_id = 231
-    headers = _general_account(db, account_id)
+    account_id, headers = _general_account(db, "backfill")
     url = f"/api/accounting/income-tax?profit={PROFIT}&ref_date={REF_DATE}"
 
     before = client.get(url, headers=headers)

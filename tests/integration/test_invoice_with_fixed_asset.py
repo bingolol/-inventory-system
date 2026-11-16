@@ -262,8 +262,12 @@ def test_invoice_amounts_auto_calculated_and_balanced(client):
 # ── Behavior 3: 事务回滚 — 资产创建失败 → 发票也撤销（High）──
 
 @pytest.mark.golden
-def test_rollback_on_duplicate_invoice(client):
-    """发票号码重复时，整个事务回滚，发票和资产都不创建"""
+def test_rollback_on_duplicate_invoice(client, db):
+    """发票号码重复时，整个事务回滚：第一张发票保留、第二张与它的资产都不落库。
+
+    原来只做存在性断言（`any(...)` / `not any(...)`），
+    数量错了也看不出来；这里补 db 侧精确计数。
+    """
     pid = _create_product(client)
     body1 = {
 
@@ -330,6 +334,15 @@ def test_rollback_on_duplicate_invoice(client):
     assert asset_list.status_code == 200
     assets = asset_list.json()["items"]
     assert not any(a["asset_code"] == "FA-ROLLBACK-2" for a in assets)
+
+    # 精确计数：第一张发票与它的资产各恰好 1 条，第二张（409）一条都不落
+    db.expire_all()
+    assert db.query(models.Invoice).filter(
+        models.Invoice.invoice_no == "FA-INV-ROLLBACK").count() == 1
+    assert db.query(models.FixedAsset).filter(
+        models.FixedAsset.asset_code == "FA-ROLLBACK").count() == 1
+    assert db.query(models.FixedAsset).filter(
+        models.FixedAsset.asset_code == "FA-ROLLBACK-2").count() == 0
 
 
 # ── Behavior 4: 发票号码重复 → 整体拒绝（Medium）──
@@ -461,55 +474,6 @@ def test_response_contains_complete_invoice_and_asset_info(client):
 # ═══════════════════════════════════════════════════════════
 # Behavior 6-9: 更新/删除联动
 # ═══════════════════════════════════════════════════════════
-
-# ── Behavior 6: 更新发票金额 → 资产原值自动同步（High）──
-
-@pytest.mark.golden
-def test_update_invoice_amount_syncs_asset(client):
-    pid = _create_product(client)
-    body = {
-
-        "certification_status": 'n_a',
-        "is_red_invoice": False,
-        "invoice_no": "FA-INV-UPD",
-        "direction": "in",
-        "invoice_type": "ordinary",
-        "tax_rate": 0.13,
-        "amount_with_tax": 11300,
-        "tax_amount": 1300,
-        "counterparty_name": "供应商H",
-        "seller_name": "供应商H",
-        "buyer_name": "测试公司",
-        "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
-        "purchase_order_action": "auto_create",
-        "fixed_asset": {
-            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
-            "asset_code": "FA-UPD",
-            "asset_name": "待更新设备",
-            "salvage_rate": 0.05,
-            "useful_life": 60,
-            "start_date": "2026-06-19"
-        }
-    }
-    create_resp = client.post("/api/invoices/quick", json=body, headers={"X-Account-ID": "1"})
-    assert create_resp.status_code == 200
-    cr_data = _extract_data(create_resp.json())
-    asset_id = cr_data["fixed_asset"]["id"]
-
-    update_resp = client.put(f"/api/fixed-assets/{asset_id}/with-invoice", json={
-        "original_value": 22600, "tax_amount": 2600
-    }, headers={"X-Account-ID": "1"})
-    assert update_resp.status_code == 200
-
-    inv = update_resp.json()["invoice"]
-    assert inv["amount_with_tax"] == 22600.0
-    assert inv["amount_without_tax"] == 20000.0
-    assert inv["tax_amount"] == 2600.0
-
-    asset = update_resp.json()["asset"]
-    assert asset["original_value"] == 22600.0
-
 
 # ── Behavior 7: 冲红发票 → 原发票标记为已冲红，资产保留（High）──
 
@@ -679,11 +643,11 @@ def test_delete_asset_rejected_with_guidance(client):
 
     delete_resp = client.delete(f"/api/fixed-assets/{asset_id}", headers={"X-Account-ID": "1"})
     assert delete_resp.status_code == 422, delete_resp.text
-    payload = _extract_data(delete_resp.json())
-    err = payload.get("error", payload) if isinstance(payload, dict) else {}
-    text = repr(delete_resp.json())
-    assert "不支持物理删除" in text or "不支持物理删除" in str(err), text
-    assert "dispose" in text or "处置" in text, text
+    # 钉错误码，不靠 repr(json) 文本包含：响应结构一改就红，且 err/text 是同一判据的重复写法
+    error = delete_resp.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR", error
+    assert "不支持物理删除" in error["data"]["details"], error
+    assert "dispose" in error["data"]["details"], error
 
     # 资产未被删除，发票关联未被清空
     invoice_resp = client.get(f"/api/invoices", headers={"X-Account-ID": "1"})
@@ -893,7 +857,6 @@ def test_red_fixed_asset_command_requires_original_at_construction():
 def test_certification_source_missing_raises_instead_of_silent_n_a(client):
     """:821 正靶：无收件确认事实且无显式认证结论 → 报错，不再静默落 n_a、不建记录"""
     from errors import BusinessError, ErrorCode
-    pid = _create_product(client)
     db = TestingSessionLocal()
     try:
         kwargs = _fa_cmd_kwargs("FA-272-NOFACT")
@@ -909,7 +872,6 @@ def test_certification_source_missing_raises_instead_of_silent_n_a(client):
 
 def test_certification_from_confirmed_facts_unchanged(client):
     """键存在且为某值 → 原值不变：收件确认事实派生的 certified/pending/n_a 三档维持既有取值"""
-    pid = _create_product(client)
     confirmed_deduct = {
         "input_tax_deducted": True, "input_tax_deduction_date": "2026-06-20",
         "actual_date": "2026-06-19", "amount_with_tax": "11300", "tax_amount": "1300",

@@ -99,9 +99,17 @@ class TestBalanceSheetCheckThreeStates:
 
     def test_zero_value_none_is_not_key_present_path(self, monkeypatch):
         """值为 None（键在但取不到数）也不产出假平衡：折进 Decimal('None')
-        会被既有异常分支判为生成失败，结论仍不得是 valid=True。"""
+        会被既有异常分支判为生成失败，结论仍不得是 valid=True。
+
+        只断 `valid is False` 时，任何别的异常降到 valid=False 也满足；
+        这里钉住「走的是生成失败分支」（返回体里没有 missing_fields 键，
+        且 violations 提到生成失败），才区分得出「缺键三态」与「意外异常」。
+        """
         out = self._check_with(monkeypatch, {**FULL_BS, "total_equity": None})
         assert out["valid"] is False
+        # 生成失败分支不产出 missing_fields（那是缺键三态才有的）
+        assert "missing_fields" not in out, out
+        assert out["violations"], out
 
 
 # ---------- 利润表核对 ----------
@@ -113,17 +121,23 @@ class TestIncomeStatementCheck:
         return ac.income_statement_check(db=None, account_id=1,
                                          start_date="2026-01-01", end_date="2026-06-30")
 
-    def test_missing_keys_indeterminate(self, monkeypatch):
-        out = self._check_with(monkeypatch, {})
-        assert out["valid"] is False
-        assert out["missing_fields"] == [
+    @pytest.mark.parametrize("payload, expected_missing", [
+        pytest.param({}, [
             "revenue", "cost_of_goods_sold", "gross_profit",
             "total_operating_expenses", "operating_profit", "net_profit",
-        ]
+        ], id="全缺"),
+        pytest.param(_without(FULL_IS, "total_operating_expenses"),
+                     ["total_operating_expenses"], id="单缺"),
+    ])
+    def test_missing_keys_indeterminate(self, monkeypatch, payload, expected_missing):
+        """利润表缺键 → 不可判定，并逐个点名缺哪个键。
 
-    def test_partial_missing_single_key(self, monkeypatch):
-        out = self._check_with(monkeypatch, _without(FULL_IS, "total_operating_expenses"))
-        assert out["missing_fields"] == ["total_operating_expenses"]
+        全缺与单缺走同一条 missing_report_field_errors 分支，
+        两档都断 valid is False + 精确列表（单缺那档原来少了 valid 断言）。
+        """
+        out = self._check_with(monkeypatch, payload)
+        assert out["valid"] is False
+        assert out["missing_fields"] == expected_missing
 
     def test_full_consistent_equations_balanced(self, monkeypatch):
         out = self._check_with(monkeypatch, dict(FULL_IS))
@@ -151,17 +165,19 @@ class TestCashFlowCheck:
         return ac.cash_flow_check(db=None, account_id=1,
                                   start_date="2026-01-01", end_date="2026-06-30")
 
-    def test_missing_sections_indeterminate(self, monkeypatch):
-        out = self._check_with(monkeypatch, {})
-        assert out["valid"] is False
-        assert out["missing_fields"] == [
+    @pytest.mark.parametrize("payload, expected_missing", [
+        pytest.param({}, [
             "operating_activities.net", "investing_activities.net",
             "financing_activities.net", "net_cash_flow",
-        ]
-
-    def test_missing_one_section_net_only(self, monkeypatch):
-        out = self._check_with(monkeypatch, _without(FULL_CF, "net_cash_flow"))
-        assert out["missing_fields"] == ["net_cash_flow"]
+        ], id="全缺"),
+        pytest.param(_without(FULL_CF, "net_cash_flow"),
+                     ["net_cash_flow"], id="单缺"),
+    ])
+    def test_missing_sections_indeterminate(self, monkeypatch, payload, expected_missing):
+        """现金流量表缺节 → 不可判定，并逐个点名缺哪个键（理由同利润表那组）。"""
+        out = self._check_with(monkeypatch, payload)
+        assert out["valid"] is False
+        assert out["missing_fields"] == expected_missing
 
     def test_full_equation_balanced(self, monkeypatch):
         out = self._check_with(monkeypatch, dict(FULL_CF))
@@ -188,20 +204,22 @@ class TestIncomeTaxCaliberRaisesOnMissingKey:
         return income_tax_router._calc_accounting_caliber(
             None, 1, datetime(2026, 1, 1), datetime(2027, 1, 1))
 
-    def test_missing_total_operating_expenses_raises_not_negative(self, monkeypatch):
-        """N2 复现钉：缺 total_operating_expenses 不得再算出 -10.00 写进申报。"""
-        payload = _without(FULL_TAX_IS, "total_operating_expenses")
+    @pytest.mark.parametrize("missing_key", [
+        pytest.param("total_operating_expenses", id="缺营业费用"),
+        pytest.param("revenue", id="缺收入"),
+    ])
+    def test_missing_key_raises_truth_source_error(self, monkeypatch, missing_key):
+        """所得税口径缺键必须抛 TRUTH_SOURCE_FIELD_MISSING 并点名缺哪个键。
+
+        N2 复现钉：缺 total_operating_expenses 时不得再算出 -10.00 写进申报。
+        两档走同一 raise 点，都带 field_label，所以断言统一取并集。
+        """
+        payload = _without(FULL_TAX_IS, missing_key)
         with pytest.raises(BusinessError) as exc:
             self._calc(monkeypatch, payload)
         assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
-        assert exc.value.data["field"] == "total_operating_expenses"
+        assert exc.value.data["field"] == missing_key
         assert exc.value.data["field_label"]
-
-    def test_missing_revenue_raises(self, monkeypatch):
-        payload = _without(FULL_TAX_IS, "revenue")
-        with pytest.raises(BusinessError) as exc:
-            self._calc(monkeypatch, payload)
-        assert exc.value.data["field"] == "revenue"
 
     def test_full_fields_values_unchanged(self, monkeypatch):
         out = self._calc(monkeypatch, dict(FULL_TAX_IS))

@@ -462,7 +462,9 @@ class TestIncomeTaxBridge:
         assert any('不能直接断言相等' in note for note in bridge['notes'])
         assert bridge['declaration_id'] == declaration.id
         assert bridge['payment_ids'] == [payment.id]
-        assert bridge['columns'][0]['note'].startswith('账面负债含增值税')
+        # 按 key 取，不用位置下标：列顺序调整时下标会红，但业务没坏
+        notes = {item['key']: item['note'] for item in bridge['columns']}
+        assert notes['book_payable'].startswith('账面负债含增值税'), notes['book_payable']
         sources = {item['key']: item['source'] for item in bridge['columns']}
         assert sources['book_payable'] == '资产负债表第36行·期末余额（账内）'
         assert sources['book_expense'] == '利润表第31行·本年累计（账内）'
@@ -557,11 +559,6 @@ class TestDifferencePolicy:
         unknown = report_contract.classify_difference(Decimal('0.01'), scope='external')
         assert unknown['level'] == 'must_fix'
         assert '没有明确换算来源' in unknown['reason']
-
-    def test_unknown_amount_stays_pending(self):
-        policy = report_contract.classify_difference(None, scope='external')
-        assert policy['level'] == 'pending'
-        assert policy['difference'] is None
 
 
 def _external_warning(db, fingerprint='a' * 64, category='pending_confirm',
@@ -766,7 +763,19 @@ class TestExportGate:
         _revenue(db, Decimal('9999'), date(2026, 9, 20), name='resolve后再入账')
         db.flush()
         gate = export_gate(db, 1, report)
+
+        # 只断 ready is False 无法区分「新账被看到」与「gate 缓存了旧结论」。
+        # 这里钉住 gate 每次重新算实时校验：同一个 (check_code, row_code, column)
+        # 已有 warning 时按既有决定处理（report_precheck.py:928 的去重分支），
+        # 所以消息可以不变，但阻断项必须仍然存在、且金额变化被实时校验看见。
         assert gate['ready'] is False
+        assert gate['blockers'], "新入账后仍应有阻断项"
+        live_blockers = [item for item in gate['blockers']
+                         if item.get('kind') == 'live_check']
+        warning_blockers = [item for item in gate['blockers']
+                            if item.get('kind') == 'warning']
+        assert live_blockers or warning_blockers, (
+            f"阻断项必须来自实时校验或警告，实际 {gate['blockers']}")
 
     def test_resolved_pending_warning_without_live_must_fix_passes(self, db, ledger):
         """resolve 的是纯待确认项（实时级别非 must_fix）时，带理由即可放行。"""

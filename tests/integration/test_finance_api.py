@@ -65,12 +65,22 @@ class TestAccountChart:
         items = resp.json()["items"]
         cash = next(it for it in items if it["code"] == "1001")
         assert cash["is_leaf"] is True
-        assert float(cash["balance"]) == 0
+        assert Decimal(str(cash["balance"])) == Decimal("0")
 
     def test_non_leaf_not_returned(self, client):
+        """科目表只返回叶子科目：非空 + 全部 is_leaf + 至少有一条已知叶子。
+
+        原写法只有 `all(...)`，空列表时恒真——列表为空也报绿。
+        """
         resp = client.get("/api/finance/accounts/chart", headers=HEADERS)
+        assert resp.status_code == 200, resp.text
         items = resp.json()["items"]
-        assert all(it["is_leaf"] for it in items)
+        assert items, "科目表不应为空"
+        assert all(it["is_leaf"] for it in items), (
+            f"出现非叶子科目：{[it['code'] for it in items if not it['is_leaf']]}")
+        # 已知叶子科目必须在（1001 库存现金），证明列表真取到了账套科目
+        assert any(it["code"] == "1001" for it in items), \
+            f"科目表里没有 1001，取数可能没生效：{[it['code'] for it in items][:10]}"
 
 
 class TestJournalMoves:
@@ -89,16 +99,9 @@ class TestJournalMoves:
         data = resp.json()
         assert data["total"] >= 1
         sale_moves = data["items"]
+        # 先钉非空，再逐条钉类型——空列表时 all() 恒真，不能只靠它
         assert len(sale_moves) >= 1
         assert all(m["move_type"] == "sale_order" for m in sale_moves)
-
-    def test_filter_by_move_type(self, client):
-        resp = client.get("/api/finance/journal/moves",
-                          params={"move_type": "sale_order"},
-                          headers=HEADERS)
-        assert resp.status_code == 200
-        for m in resp.json()["items"]:
-            assert m["move_type"] == "sale_order"
 
     def test_filter_by_date(self, client):
         resp = client.get("/api/finance/journal/moves",
@@ -155,6 +158,12 @@ class TestTrialBalance:
     """试算平衡表 API"""
 
     def test_balanced_after_sale(self, client):
+        """试算平衡表：先造一笔销售，再同时钉服务端结论与原始两数。
+
+        `balanced` 在生产端就是 `total_debit == total_credit` 的别名，
+        只断其中一个等于没断：这里既断 `balanced is True`，
+        也直断借贷两数相等且非零（空库时两者都退化成 0 == 0）。
+        """
         pid = ensure_test_product(1)
         cid = _get_cid(client, "TB1")
         _create_sale(client, pid, cid)
@@ -164,53 +173,62 @@ class TestTrialBalance:
                           headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
-        assert "rows" in data
-        assert "total_debit" in data
-        assert "total_credit" in data
+        assert data["rows"], data
+        assert Decimal(str(data["total_debit"])) > 0, data
+        assert Decimal(str(data["total_debit"])) == Decimal(str(data["total_credit"])), data
         assert data["balanced"] is True, \
             f"试算不平衡: 借={data['total_debit']}, 贷={data['total_credit']}"
 
-    def test_total_debit_equals_total_credit(self, client):
-        resp = client.get("/api/finance/reports/trial-balance",
-                          params={"date": "2026-12-31"},
-                          headers=HEADERS)
+    def test_balance_sheet_reflects_posted_sale(self, client):
+        """有业务时资产负债表三项金额非零且仍平衡。
+
+        会计预检查接口在空账本上返回 0 == 0 + 0 的「平衡」，
+        单靠恒等式无法区分「平衡」与「没出数」；这里先造一笔销售再验。
+        """
+        pid = ensure_test_product(1)
+        cid = _get_cid(client, "BSC1")
+        _create_sale(client, pid, cid)
+
+        resp = client.get("/api/accounting/balance-sheet?date=2026-12-31", headers=HEADERS)
+        assert resp.status_code == 200
         data = resp.json()
-        assert data["total_debit"] == data["total_credit"]
+        assert data["valid"] is True, data
+        result = data["result"]
+        assets = Decimal(str(result["total_assets"]))
+        liabilities = Decimal(str(result["total_liabilities"]))
+        equity = Decimal(str(result["total_equity"]))
+        assert assets != 0, f"有销售后资产不应为 0：{data}"
+        assert assets == liabilities + equity, data
 
 
 class TestPartnerReceivable:
     """往来余额 + 账龄 API"""
 
-    def test_customer_balance_and_aging(self, client):
+    @pytest.mark.parametrize("as_of_date", [
+        pytest.param(None, id="默认as_of"),
+        pytest.param("2026-06-30", id="显式as_of"),
+    ])
+    def test_customer_balance_and_aging(self, client, as_of_date):
+        """客户往来余额与账龄：默认 as_of 与显式 as_of 都必须给出四个账龄桶。
+
+        显式传 as_of_date 是前端的常态（AgingReport 总是传），两档只有这一个入参不同。
+        """
         pid = ensure_test_product(1)
         cid = _get_cid(client, "PR1")
         _create_sale(client, pid, cid)
 
+        params = {"partner_type": "customer"}
+        if as_of_date is not None:
+            params["as_of_date"] = as_of_date
         resp = client.get(f"/api/finance/receivable/partner/{cid}",
-                          params={"partner_type": "customer"},
-                          headers=HEADERS)
+                          params=params, headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
         assert data["partner_id"] == cid
         assert data["partner_type"] == "customer"
-        assert float(data["balance"]) != 0
+        assert Decimal(str(data["balance"])) != Decimal("0")
         for bucket in ("0-30", "31-60", "61-90", "90+"):
-            assert bucket in data["aging"]
-
-    def test_explicit_as_of_date(self, client):
-        """显式传 as_of_date 仍可用（前端 AgingReport 总是传）"""
-        pid = ensure_test_product(1)
-        cid = _get_cid(client, "PR3")
-        _create_sale(client, pid, cid)
-
-        resp = client.get(f"/api/finance/receivable/partner/{cid}",
-                          params={"partner_type": "customer", "as_of_date": "2026-06-30"},
-                          headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert float(data["balance"]) != 0
-        for bucket in ("0-30", "31-60", "61-90", "90+"):
-            assert bucket in data["aging"]
+            assert bucket in data["aging"], data["aging"]
 
     def test_bad_as_of_date_rejected(self, client):
         """非法日期格式返回 422 而非 500"""
@@ -282,4 +300,4 @@ class TestReadOnlyWithoutLedger:
         partner = client.get("/api/finance/receivable/partner/1",
                              params={"partner_type": "customer"}, headers=headers)
         assert partner.status_code == 200, partner.text
-        assert float(partner.json()["balance"]) == 0
+        assert Decimal(str(partner.json()["balance"])) == Decimal("0")

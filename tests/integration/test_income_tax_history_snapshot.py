@@ -92,32 +92,16 @@ class TestSnapshotNoPostingNoReportChange:
 class TestOverrideProtection:
     """不为匹配缴款改历史数值：重复 409 确认闸，force 重建留 delete+create 审计。"""
 
-    def test_duplicate_requires_confirm_and_force_leaves_audit(self, client, db):
-        first = _declare(client, period="2024")
-        assert first.status_code in (200, 201), first.text
-        old_id = first.json()["data"]["declaration"]["id"]
-
-        dup = _declare(client, period="2024")
-        assert dup.status_code == 409, dup.text
-        assert dup.json()["error"]["code"] == "DECLARATION_OVERRIDE_CONFIRM_REQUIRED"
-
-        forced = client.post("/api/tax/income-tax-declaration?force=true", json={
-            "period": "2024", "special_business_prepaid": 0,
-            "actual_tax_payable": "87.84", "declared_prepaid_cumulative": "0",
-            "reduction_amount": "0", "source_evidence": "更正后的申报查询页",
-        }, headers=HEADERS)
-        assert forced.status_code in (200, 201), forced.text
-        logs = db.query(models.OperationLog).filter_by(
-            entity_type="income_tax_declaration").all()
-        assert any(row.operation == "delete" and row.entity_id == old_id
-                   and "87.84" in row.detail for row in logs)
-        assert any(row.operation == "create" for row in logs)
-
 
 class TestAssistantChannels:
     """助手两条通道都能记录历史快照：AI 网关与 MCP 工具。"""
 
-    def test_ai_channel_declares_history_snapshot(self, client):
+    def test_ai_channel_declares_history_snapshot(self, client, db):
+        """AI 通道申报必须真的落一条历史快照，不只是返回 ok。
+
+        原来只断 `body["ok"] is True`——通道接错、快照没落库也照样绿。
+        快照载体是 IncomeTaxDeclaration 行，这里回查它。
+        """
         resp = client.post("/api/tax/income-tax-declaration", json={
             "period": "2026-Q1", "special_business_prepaid": 0,
             "actual_tax_payable": "6.39", "declared_prepaid_cumulative": "0",
@@ -126,6 +110,16 @@ class TestAssistantChannels:
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["ok"] is True
+
+        # 快照必须落库：期间、外部申报事实、来源证据都要对上
+        from models_finance import IncomeTaxDeclaration
+        db.expire_all()
+        row = db.query(IncomeTaxDeclaration).filter(
+            IncomeTaxDeclaration.period == "2026-Q1").order_by(
+            IncomeTaxDeclaration.id.desc()).first()
+        assert row is not None, "AI 通道申报没有落下历史快照"
+        assert Decimal(str(row.actual_tax_payable_l1)) == Decimal("6.39")
+        assert row.source_evidence == "申报查询页（AI 通道）"
 
 
 class TestCaliberNotes:

@@ -9,7 +9,7 @@ from datetime import datetime, date
 from decimal import Decimal
 
 from models import Account, Product, Invoice
-from models_finance import Ledger, LedgerAccount, AccountMove
+from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from tests.factories import ensure_identity_baseline, seed_qualification_fact
 from engine_finance import FinanceEngine
 from engine_tax import TaxAccrualEngine
@@ -155,10 +155,32 @@ class TestFix1MonthlyCloseSupplement:
         result2 = engine.execute(account_id=1, period="2026-06")
         db.flush()
 
-        # 修复后：第二次也应成功，补提差额
+        # 修复后：第二次也应成功，且必须**真的补提差额**。
+        # 原断言只写 `>=`：target 相等（差额没补）也绿，等于没验「补提」。
         assert result2["status"] == "ok"
-        # target 应该比第一次大（利润增加了）
-        assert result2["target_income_tax"] >= result1["target_income_tax"]
+        assert result2["target_income_tax"] > result1["target_income_tax"], (
+            f"利润增加后目标应上调：{result1['target_income_tax']} → "
+            f"{result2['target_income_tax']}")
+        # 差额必须落成凭证：tax_income 计提凭证的累计金额 == 新目标
+        posted_moves = db.query(AccountMove).filter(
+            AccountMove.source_type == "tax_income",
+            AccountMove.is_reversal == False,
+        ).all()
+        # 差额必须落成凭证：tax_income 计提凭证的借方合计 == 新目标
+        posted_moves = db.query(AccountMove).filter(
+            AccountMove.source_type == "tax_income",
+            AccountMove.is_reversal == False,
+        ).all()
+        assert posted_moves, "第二次月结应补提所得税凭证"
+        accrued = sum(
+            (line.debit_l2 or Decimal("0"))
+            for move in posted_moves
+            for line in db.query(AccountMoveLine).filter(
+                AccountMoveLine.move_id == move.id).all()
+        )
+        assert Decimal(str(accrued)).quantize(Decimal("0.01")) == \
+            Decimal(str(result2["target_income_tax"])).quantize(Decimal("0.01")), (
+                f"累计计提借方 {accrued} 应等于新目标 {result2['target_income_tax']}")
 
 
 # ═══════════════════════════════════════════════════════════

@@ -9,8 +9,8 @@
 注:本测试用同步顺序模拟"高并发",验证的是正确性 + 无状态泄漏 + 性能基线,
 而非真实多线程并发(SQLite + TestClient 不适合真并发,会锁竞争)。
 """
-import time
 import uuid
+from decimal import Decimal
 import pytest
 from ai_gateway import _match, AI_CAPABILITIES
 from factories import ensure_test_product
@@ -42,7 +42,8 @@ class TestGatewayThroughput:
             r_ai = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": i}, headers=ai_h)
             assert r_ai.status_code == 403, f"第{i}轮 AI 应拦截"
             r_user = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": i}, headers=user_h)
-            assert r_user.status_code != 403, f"第{i}轮 user 不应被网关拦截"
+            # 载荷不完整，放行后由业务层拒；钉 422 才能区分「进入业务层」与「网关 403」
+            assert r_user.status_code == 422, f"第{i}轮 user 应进入业务层: {r_user.text}"
 
 
 @pytest.mark.integration
@@ -70,25 +71,38 @@ class TestQuickBatchCreate:
             assert r.status_code == 200, f"第{i}张创建失败: {r.text}"
             data = r.json()["data"]
             ids.append(data["id"])
-            # 金额一致性:113/(1.13)=100, 税额=13
-            assert float(data["amount_without_tax"]) == 100.00
-            assert float(data["tax_amount"]) == 13.00
+            # 金额三件套一致:113/(1.13)=100, 税额=13, 含税=113
+            # docstring 承诺「三件套」，原来只断了两件
+            assert Decimal(str(data["amount_without_tax"])) == Decimal("100.00")
+            assert Decimal(str(data["tax_amount"])) == Decimal("13.00")
+            assert Decimal(str(data["amount_with_tax"])) == Decimal("113.00")
         assert len(set(ids)) == 50, "发票ID应全部唯一"
 
 
 @pytest.mark.unit
 class TestGatewayMatchPerformance:
-    """网关路径匹配性能基线"""
+    """网关路径匹配：批量调用结果稳定（不做耗时断言）。"""
 
-    def test_1000_matches_under_50ms(self):
-        """1000 次路径匹配 < 50ms(无性能退化)"""
-        start = time.perf_counter()
+    def test_repeated_matches_are_stable(self):
+        """同一组路径重复匹配 1000 轮，结果必须始终一致。
+
+        原用例名 `test_1000_matches_under_50ms` 与断言不符：名字说 50ms，
+        断言写 `elapsed < 0.5`（500ms），差一个数量级；
+        而且耗时随机器负载漂移，测试规范明确禁止拿它当回归信号。
+        改为钉「重复调用结果不变」这一确定性判据。
+        """
+        expected = [
+            _match("POST", "/api/invoices/quick"),
+            _match("DELETE", "/api/invoices/123"),
+            _match("POST", "/api/products"),
+        ]
         for _ in range(1000):
-            _match("POST", "/api/invoices/quick")
-            _match("DELETE", "/api/invoices/123")
-            _match("POST", "/api/products")
-        elapsed = time.perf_counter() - start
-        assert elapsed < 0.5, f"1000 次匹配耗时 {elapsed:.3f}s 过长"
+            actual = [
+                _match("POST", "/api/invoices/quick"),
+                _match("DELETE", "/api/invoices/123"),
+                _match("POST", "/api/products"),
+            ]
+            assert actual == expected, f"重复匹配结果漂移：{actual} != {expected}"
 
     def test_capabilities_count_stable(self):
         """白名单条目数稳定(防止误删)"""
@@ -116,7 +130,8 @@ class TestMiddlewareStackMixedLoad:
             results["ai_block"] += 1
             # user 写 → 放行(进入业务层)
             r = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, }, headers=user_h)
-            assert r.status_code != 403
+            # 同上：载荷不完整 → 业务层 422，不是网关 403
+            assert r.status_code == 422, r.text
             results["user_pass"] += 1
             # AI 规范写 /quick → 放行(进入业务层)
             r = client.post("/api/invoices/quick", json={
@@ -131,6 +146,7 @@ class TestMiddlewareStackMixedLoad:
                 "sale_order_action": "auto_create",
                 "items": [{"product_id": pid, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.13"}],
             }, headers=ai_h)
-            assert r.status_code != 403
+            # /quick 是白名单端点，载荷完整时正常建单 → 200
+            assert r.status_code == 200, r.text
             results["ai_pass"] += 1
         assert sum(results.values()) == 120

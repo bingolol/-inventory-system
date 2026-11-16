@@ -47,29 +47,42 @@ def _income_profile(income_type: str) -> EntityProfile:
 # ═══════════════════════════════════════════════════════════
 
 @pytest.mark.golden
-def test_calculate_vat_small_scale_basic():
-    """小规模纳税人：不含税销售额100000，征收率3%，减按1%"""
+def test_calculate_vat_small_scale_reduced_rate():
+    """小规模纳税人：超过季度免征额后按 3% 减按 1% 征收。
+
+    原来这条入参是 10 万（季度 ≤30 万），实际走的是免征分支，
+    docstring 说的「减按 1%」从未执行。改成 40 万：超过免征额，
+    才真正走到减按 1% 的计税路径。
+    """
     # 取档必须带属期：缺值即拒（§2.9），不再回落到「今天」
     result = calculate_vat(
         profile=_small_scale_profile(),
-        total_revenue_l1=Decimal('100000'),
+        total_revenue_l1=Decimal('400000'),
         ref_date=date(2025, 12, 31),
     )
-    # 季度≤30万：普票免税，未传 ordinary/special 默认全部为普票 → tax_payable=0
-    assert result.tax_payable == Decimal('0.00')
-    assert result.tax_rate == Decimal('0.03')
-    assert result.reduction_amount > Decimal('0')
-    assert "免征增值税" in result.reduction_item
+    # 40 万 × 1% = 4000（不是 3% 的 12000）
+    # tax_rate 回显的是名义征收率 3%，减按 1% 体现在 tax_payable 上
+    assert result.tax_rate == Decimal('0.03'), result.tax_rate
+    assert result.tax_payable == Decimal('4000.00'), result.tax_payable
+    # 减征额 = 按 3% 算的 12000 − 实缴 4000 = 8000
+    assert result.reduction_amount == Decimal('8000.00'), result.reduction_amount
 
 
-def test_calculate_vat_small_scale_monthly_exemption():
-    """小规模纳税人：2023—2025 季度销售额不超过30万（含本数），普票免征"""
+def test_calculate_vat_small_scale_quarterly_exemption():
+    """小规模纳税人：季度销售额不超过 30 万（含本数），普票免征。
+
+    原函数名写 monthly（按月），但入参与口径都是季度——
+    小规模本来就是按季申报，名字与数据不符。
+    只断 tax_payable == 0 时，实现对任何小规模一律返回 0 也绿，
+    所以同时断免税文案与「确实按季口径」。
+    """
     result = calculate_vat(
         profile=_small_scale_profile(),
-        total_revenue_l1=Decimal('300000'),  # 季度30万
+        total_revenue_l1=Decimal('300000'),  # 季度 30 万，正好是免征额上限
         ref_date=date(2025, 12, 31),
     )
     assert result.tax_payable == Decimal('0.00')
+    assert "免征增值税" in result.reduction_item, result.reduction_item
     # 附加税已迁移至 SurchargeDeclaration L1 用户录入，引擎不再计算
 
 
@@ -131,6 +144,11 @@ def test_calculate_vat_general_taxpayer_carry_forward():
         output_tax_l1=Decimal('13000'),
     )
     assert result.tax_payable == Decimal('0.00')  # 留抵，应纳税额=0
+    # 只断应纳 0 时，实现「任何情况都返回 0」也绿；
+    # 留抵额必须真的是 进项 15000 − 销项 13000 = 2000
+    assert result.tax_payable_gross == Decimal('13000.00'), result.tax_payable_gross
+    assert (Decimal('15000') - result.tax_payable_gross) == Decimal('2000.00'), (
+        f"留抵额应为 2000，实际 {Decimal('15000') - result.tax_payable_gross}")
 
 
 # ═══════════════════════════════════════════════════════════

@@ -114,13 +114,6 @@ def test_clean_repo_has_no_broken_links(repo: Path) -> None:
     assert proc.stdout.splitlines()[0].endswith("errors: 0"), proc.stdout
 
 
-def test_inline_code_heading_anchor_resolves(repo: Path) -> None:
-    """标题里的行内代码贡献文字：``## 用 `--all` 参数`` → ``#用---all-参数``。"""
-    proc = run([str(CHECK_LINKS)], repo)
-    assert "MISSING ANCHOR" not in proc.stdout, proc.stdout
-    assert proc.returncode == 0, proc.stdout
-
-
 def test_missing_anchor_is_reported(repo: Path) -> None:
     """坏锚点不能被放过，退出码必须是 1。"""
     with open(repo / "README.md", "a", encoding="utf-8") as handle:

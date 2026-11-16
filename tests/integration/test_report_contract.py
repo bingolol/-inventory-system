@@ -129,10 +129,6 @@ class TestReportContractAPI:
         assert baselines.status_code == 200, baselines.text
         assert 'items' in baselines.json()
 
-        baselines = client.get('/api/report-baselines', headers=HEADERS)
-        assert baselines.status_code == 200, baselines.text
-        assert 'items' in baselines.json()
-
     def test_mcp_reads_same_warning_and_trace(self, client, bs39_warning):
         from mcp_server import tools
         identity = tools.get_connection_context({})['identity']

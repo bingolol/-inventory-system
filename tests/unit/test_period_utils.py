@@ -37,13 +37,14 @@ class TestParsePeriodValid:
         assert start == datetime(2026, 6, 1, 0, 0, 0)
         assert end == datetime(2026, 6, 30, 23, 59, 59)
 
-    def test_feb_leap_year(self):
-        _, end = parse_period("2028-02")
-        assert end.day == 29
-
-    def test_feb_non_leap_year(self):
-        _, end = parse_period("2027-02")
-        assert end.day == 28
+    @pytest.mark.parametrize("period, expected_day", [
+        pytest.param("2028-02", 29, id="闰年2月"),
+        pytest.param("2027-02", 28, id="平年2月"),
+    ])
+    def test_feb_last_day(self, period, expected_day):
+        """2 月月末按闰年规则取 28/29 日。"""
+        _, end = parse_period(period)
+        assert end.day == expected_day
 
 
 class TestParsePeriodInvalid:
@@ -96,12 +97,16 @@ class TestQuarterBounds:
     def test_quarter_of_month(self, month, expected):
         assert quarter_of_month(month) == expected
 
-    @pytest.mark.parametrize("quarter,expected", [
-        (1, date(2026, 1, 1)), (2, date(2026, 4, 1)),
-        (3, date(2026, 7, 1)), (4, date(2026, 10, 1)),
+    @pytest.mark.parametrize("year, quarter, expected", [
+        pytest.param(2026, 1, date(2026, 1, 1), id="2026-Q1"),
+        pytest.param(2026, 2, date(2026, 4, 1), id="2026-Q2"),
+        pytest.param(2026, 3, date(2026, 7, 1), id="2026-Q3"),
+        pytest.param(2026, 4, date(2026, 10, 1), id="2026-Q4"),
+        pytest.param(2028, 1, date(2028, 1, 1), id="2028-Q1"),
     ])
-    def test_quarter_start_date(self, quarter, expected):
-        assert quarter_start_date(2026, quarter) == expected
+    def test_quarter_start_date(self, year, quarter, expected):
+        """季初日期：Q1 起点恒为 1 月 1 日，与闰年无关（2028 那行钉住这点）。"""
+        assert quarter_start_date(year, quarter) == expected
 
     @pytest.mark.parametrize("quarter,expected", [
         (1, date(2026, 3, 31)), (2, date(2026, 6, 30)),
@@ -109,13 +114,6 @@ class TestQuarterBounds:
     ])
     def test_quarter_end_date(self, quarter, expected):
         assert quarter_end_date(2026, quarter) == expected
-
-    def test_quarter_start_date_leap_year(self):
-        assert quarter_start_date(2028, 1) == date(2028, 1, 1)
-
-    def test_quarter_end_date_crosses_no_year(self):
-        """Q4 季末停在当年 12-31，不越到次年"""
-        assert quarter_end_date(2026, 4) == date(2026, 12, 31)
 
     def test_quarter_bounds_start_end_agree(self):
         for quarter in (1, 2, 3, 4):

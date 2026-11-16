@@ -41,7 +41,7 @@ def _account_id(db):
 
 def _invoice(db, invoice_type, rate, revenue, tax, issue_date, invoice_no):
     inv = models.Invoice(
-        account_id=1, invoice_no=invoice_no, direction="out", invoice_type=invoice_type,
+        account_id=_account_id(db), invoice_no=invoice_no, direction="out", invoice_type=invoice_type,
         tax_rate_l1=rate, amount_without_tax_l1=revenue, tax_amount_l1=tax,
         amount_with_tax_l1=revenue + tax,
         issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
@@ -151,11 +151,12 @@ class TestQuarterEndMonthClose:
         _invoice(db, "special", Decimal("0.03"), Decimal("10000"), Decimal("300"), date(2026, 3, 10), "OUT-SPC-40-3")
         _sale_journal(db, Decimal("120000"), Decimal("1400"), date(2026, 3, 20), 4001)
 
-        result = TaxAccrualEngine(db).execute(account_id=1, period="2026-03")
+        result = TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2026-03")
         db.flush()
 
         assert result["status"] == "ok"
-        assert result["curr_vat"] == 400.0
+        # 用 Decimal 比较，不用 float 等值：出现分位税额时浮点等值会脆
+        assert Decimal(str(result["curr_vat"])) == Decimal("400.00")
         assert _exemption_amount(db, ledger.id) == Decimal("1000.00")
         assert _net_credit(db, ledger.id, "222103") == Decimal("400.00")
         _assert_moves_balanced(db, ledger.id)
@@ -163,7 +164,11 @@ class TestQuarterEndMonthClose:
         _, declaration = _declare(db, _account_id(db), "2026-Q1")
         assert _d(declaration.vat_payable_l1) == Decimal("400.00")  # 附加税基数
         assert _d(declaration.output_tax_l1) == Decimal("1400.00")  # 票面税额合计
-        assert db.query(models.TaxpayerTypeHistory).filter_by(is_initial=False).count() == 0
+        # 加 account 过滤：不带作用域的绝对计数，一旦 fixture 播种了历史行就误红
+        assert db.query(models.TaxpayerTypeHistory).filter(
+            models.TaxpayerTypeHistory.account_id == _account_id(db),
+            models.TaxpayerTypeHistory.is_initial == False,
+        ).count() == 0
 
     def test_special_invoice_pushes_quarter_over_threshold(self, db, ledger):
         """普票 25 万 + 3% 专票 5 万 = 正好 30 万 → 全部销售额计税。"""
@@ -171,11 +176,11 @@ class TestQuarterEndMonthClose:
         _invoice(db, "special", Decimal("0.03"), Decimal("50000"), Decimal("1500"), date(2026, 2, 20), "OUT-SPC-40-2")
         _sale_journal(db, Decimal("300000"), Decimal("4000"), date(2026, 3, 20), 4002)
 
-        result = TaxAccrualEngine(db).execute(account_id=1, period="2026-03")
+        result = TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2026-03")
         db.flush()
 
         assert result["status"] == "ok"
-        assert result["curr_vat"] == 4000.0
+        assert Decimal(str(result["curr_vat"])) == Decimal("4000.00")
         assert _exemption_amount(db, ledger.id) == Decimal("0.00")
         assert _net_credit(db, ledger.id, "222103") == Decimal("4000.00")
         _assert_moves_balanced(db, ledger.id)
@@ -184,17 +189,27 @@ class TestQuarterEndMonthClose:
         assert _d(declaration.vat_payable_l1) == Decimal("4000.00")
         assert _d(declaration.output_tax_l1) == Decimal("4000.00")
 
-    def test_tax_report_uses_unified_boundary_2026(self, db, ledger):
-        """报表路径同样走统一判断：2027 年正好 30 万元应全额计税。"""
+    def test_tax_report_uses_unified_boundary_2027(self, db, ledger):
+        """报表路径同样走统一判断：2027 年（2026—2027 档）正好 30 万元应全额计税。
+
+        注意：本层直测路由私有 helper `_calculate_tax_data`（unit 层没有 client
+        fixture，走不了 HTTP）。helper 改名或拆模块时本条会红，那属代码搬家；
+        接缝级同值断言在 integration 层的税率身份用例里。
+        """
         from routers.tax import _calculate_tax_data
         account_id = _account_id(db)
         _invoice(db, "ordinary", Decimal("0.01"), Decimal("300000"), Decimal("3000"), date(2027, 2, 10), "OUT-REPORT-2027")
         data = _calculate_tax_data(db, account_id, datetime(2027, 1, 1), datetime(2027, 4, 1))
         assert data["tax_payable"] == Decimal("3000.00")
         assert data["output_tax_l1"] == Decimal("3000.00")
+        # 与引擎口径交叉核对：报表路径与计提路径必须同值
+        from engine_tax import TaxAccrualEngine
+        accrued = TaxAccrualEngine(db).execute(account_id=account_id, period="2027-03")
+        assert Decimal(str(accrued["curr_vat"])) == data["tax_payable"], (
+            f"报表 {data['tax_payable']} ≠ 引擎 {accrued['curr_vat']}")
 
-    def test_tax_report_uses_unified_boundary_2025(self, db, ledger):
-        """报表路径同样走统一判断：2024 年正好 30 万元仍免征。"""
+    def test_tax_report_uses_unified_boundary_2024(self, db, ledger):
+        """报表路径同样走统一判断：2024 年（2023—2025 档）正好 30 万元仍免征。"""
         from routers.tax import _calculate_tax_data
         account_id = _account_id(db)
         _invoice(db, "ordinary", Decimal("0.01"), Decimal("300000"), Decimal("3000"), date(2024, 2, 10), "OUT-REPORT-2024")
@@ -206,7 +221,15 @@ class TestQuarterEndMonthClose:
         """1%/3% 以外的小规模专票税率必须显式报错，不能静默按 1% 计税。"""
         _invoice(db, "special", Decimal("0.05"), Decimal("10000"), Decimal("500"), date(2026, 2, 1), "OUT-SPC-5PCT")
         with pytest.raises(BusinessError) as failure:
-            TaxAccrualEngine(db).execute(account_id=1, period="2026-03")
+            TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2026-03")
+        # 钉错误码（同文件 test_engine_validates_historical_small_scale_rates 已这么写）：
+        # 只断文案时，改标点即红、换错误码反而可能仍绿
+        assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
+        # 被拒后不得留下任何计提凭证（读代码知先聚合后计提，但这是用例保证）
+        db.expire_all()
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type.in_(("tax_income", "tax_income_reversal")),
+        ).count() == 0, "税率不支持被拒后不应落计提凭证"
         assert "仅 1%/3%" in str(failure.value)
 
     def test_2025_exactly_300k_still_exempt(self, db, ledger):
@@ -214,11 +237,11 @@ class TestQuarterEndMonthClose:
         _invoice(db, "ordinary", Decimal("0.01"), Decimal("300000"), Decimal("3000"), date(2025, 2, 10), "OUT-ORD-2025")
         _sale_journal(db, Decimal("300000"), Decimal("3000"), date(2025, 3, 20), 4003)
 
-        result = TaxAccrualEngine(db).execute(account_id=1, period="2025-03")
+        result = TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2025-03")
         db.flush()
 
         assert result["status"] == "ok"
-        assert result["curr_vat"] == 0.0
+        assert Decimal(str(result["curr_vat"])) == Decimal("0.00")
         assert _exemption_amount(db, ledger.id) == Decimal("3000.00")
         assert _net_credit(db, ledger.id, "222103") == Decimal("0.00")
         _assert_moves_balanced(db, ledger.id)
@@ -233,25 +256,38 @@ class TestOrdinaryRateValidation:
         _invoice(db, "ordinary", Decimal("0.03"), Decimal("10000"), Decimal("300"),
                  date(2026, 2, 1), "OUT-ORD-3PCT-40")
         with pytest.raises(BusinessError) as failure:
-            TaxAccrualEngine(db).execute(account_id=1, period="2026-03")
+            TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2026-03")
         assert "普通发票" in str(failure.value)
         assert "3% 放弃减税请开具专用发票" in str(failure.value)
         assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
+        # 被拒后不得留下任何计提凭证（读代码知先聚合后计提，但这是用例保证）
+        db.expire_all()
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type.in_(("tax_income", "tax_income_reversal")),
+        ).count() == 0, "税率不支持被拒后不应落计提凭证"
 
 
 class TestHistoricalProfile:
     """主体类型变更后，历史属期必须按当时身份计算（#40 双轴审查修复回归）。"""
 
     def _convert_to_general_now(self, db):
+        """用真实身份变更命令把账本转成一般纳税人（不手写历史行）。
+
+        原来直接 `db.add(models.TaxpayerTypeHistory(...))` 绕过
+        `services.taxpayer_history.record_type_change`：
+        身份变更命令若回归（例如漏写 confirmed_at / 漏建基线行），
+        这一族用例全绿。
+        """
+        from services.taxpayer_history import record_type_change
+
         account = db.query(models.Account).filter(models.Account.code == "test").one()
-        account.taxpayer_type_l3 = "general"
-        for taxpayer_type, effective_date in (
-                ("small_scale", date(2024, 1, 1)), ("general", date(2026, 1, 1))):
-            db.add(models.TaxpayerTypeHistory(
-                account_id=account.id, taxpayer_type_l3=taxpayer_type,
-                effective_period=effective_date.strftime("%Y-%m"),
-                effective_date=effective_date, basis="测试身份变更",
-                confirmation_status="confirmed", confirmed_at=datetime(2026, 1, 1), is_initial=False))
+        # 先补小规模基线（2024-01-01），再由命令切到一般（2026-01-01）
+        record_type_change(db, account, "small_scale",
+                           effective_date=date(2024, 1, 1),
+                           basis="测试身份变更：初始小规模")
+        record_type_change(db, account, "general",
+                           effective_date=date(2026, 1, 1),
+                           basis="测试身份变更：转一般")
         db.flush()
 
     def test_engine_validates_historical_small_scale_rates(self, db, ledger):
@@ -259,9 +295,14 @@ class TestHistoricalProfile:
         self._convert_to_general_now(db)
         _invoice(db, "special", Decimal("0.05"), Decimal("10000"), Decimal("500"), date(2025, 2, 1), "OUT-SPC-5PCT-HIST")
         with pytest.raises(BusinessError) as failure:
-            TaxAccrualEngine(db).execute(account_id=1, period="2025-03")
+            TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2025-03")
         assert "仅 1%/3%" in str(failure.value)
         assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
+        # 被拒后不得留下任何计提凭证（读代码知先聚合后计提，但这是用例保证）
+        db.expire_all()
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type.in_(("tax_income", "tax_income_reversal")),
+        ).count() == 0, "税率不支持被拒后不应落计提凭证"
 
     def test_report_and_declaration_use_period_profile(self, db, ledger):
         """现已转一般：2024-Q1 报表与申报仍按小规模含本数免征。"""
@@ -316,11 +357,37 @@ class TestHistoricalProfile:
         with pytest.raises(BusinessError) as failure:
             _declare(db, _account_id(db), "2026-Q1")
         assert failure.value.code is ErrorCode.VAT_PERIOD_TYPE_MISMATCH
+        # 只断「抛了」不够：还要证明被拒后没有落申报行。
+        # 命令在 resolve_vat_period 处就抛（tax_declaration_commands.py:68-69），
+        # 但这是读代码的结论；换成「先写后校验」时这条断言会红。
+        db.expire_all()
+        assert db.query(models_finance.VATDeclaration).filter(
+            models_finance.VATDeclaration.account_id == _account_id(db),
+            models_finance.VATDeclaration.period == "2026-Q1",
+        ).count() == 0, "期间类型不匹配被拒后不应落申报行"
 
 
 class TestMCPPeriodType:
     def test_period_type_is_derived_from_format(self):
+        """申报类型由期间格式决定（不是读当前账本身份）。
+
+        生产端 docstring 明确写「季度=小规模，月度=一般纳税人；
+        历史期间的纳税人身份由命令层按属期画像校验」——
+        所以这条钉的是格式映射，不是身份一致性（后者在 3611/3614 与
+        resolve_vat_period 侧）。
+        用关键字传参，避免位置参数错位。
+        """
         from mcp_server.tools import _validate_period_by_taxpayer
 
-        assert _validate_period_by_taxpayer("2024-Q1", "declare_vat") == "small_scale"
-        assert _validate_period_by_taxpayer("2024-06", "declare_vat") == "general"
+        assert _validate_period_by_taxpayer(period="2024-Q1",
+                                            tool_name="declare_vat") == "small_scale"
+        assert _validate_period_by_taxpayer(period="2024-06",
+                                            tool_name="declare_vat") == "general"
+        # 月结与纳税人类型无关：YYYY-MM 恒返回空串
+        assert _validate_period_by_taxpayer(period="2026-07",
+                                            tool_name="month_end_close") == ""
+        # 格式不符时显式报错，不静默返回
+        with pytest.raises(BusinessError) as failure:
+            _validate_period_by_taxpayer(period="2026-7",
+                                         tool_name="month_end_close")
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR

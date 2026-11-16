@@ -97,7 +97,8 @@ def test_escape_hatch():
     f = Field(key="ending_cash", label="库存现金",
               source=ESCAPE_HATCH(my_resolver), visible=True)
     assert f.source.formula == Formula.ESCAPE_HATCH
-    assert callable(f.source.resolver)
+    # 只断 callable 是恒真（刚传进去的就是函数）；钉住它真的是同一个解析器
+    assert f.source.resolver is my_resolver
 
 
 def test_check():

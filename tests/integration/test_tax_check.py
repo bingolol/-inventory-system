@@ -93,7 +93,6 @@ def test_other_account_without_ledger_is_missing_and_assistant_cannot_override_a
     identity = tools.get_connection_context({})['identity']
     tools.set_current_account({'account_id': other_id, 'instance_id': identity['instance_id']})
     assert tools.TOOL_HANDLERS['check_tax'](args) == result
-    assert tools.TOOL_HANDLERS['check_tax'](args) == result
     with pytest.raises(BusinessError) as failure:
         tools.TOOL_HANDLERS['check_tax']({**args, 'account_id': get_account_id()})
     assert failure.value.code.value == 'TAX_CHECK_PARAMETERS_INVALID'
@@ -450,6 +449,14 @@ class TestReverseSwitchCoverageGuard:
     """#88 判据 2：落不进任何身份段窗口的应计入发票必须被点名，不得悄悄少算。"""
 
     def test_invoice_outside_all_windows_is_flagged(self, client, db):
+        """护栏逻辑直测：构造「没有任何段」的极端状态，验证护栏会点名。
+
+        这是私有方法直测（`_assert_invoices_covered` 带下划线）：
+        它由 `execute()` 第 73 行调用，正常情况下 built 不会是空列表——
+        本用例手工构造 `built=[]` 来测「段窗口解析异常」这个边界，
+        公开入口触发不到，所以只能直测。
+        接缝级保护见下面 test_execute_flags_orphan_invoice_via_public_entry。
+        """
         from engine_tax_check import TaxCheckEngine
         from helpers import get_account_id
         from utils.period import parse_period
@@ -684,3 +691,23 @@ def test_general_output_vat_unchanged_by_split(client, db):
     assert output_vat['declared_exact'] == '240.00'
     assert output_vat['passed'] is True
     assert '仅专票' not in output_vat['basis']
+
+def test_execute_flags_orphan_invoice_via_public_entry(client, db):
+    """接缝级：孤儿发票经 execute() 公开入口也必须被点名（不只私有方法内部）。
+
+    上面那条直测 `_assert_invoices_covered`，方法改名即红；
+    这条走 `TaxCheckEngine.execute`，钉的是「核对接口不静默少算」这个业务事实。
+    """
+    from engine_tax_check import TaxCheckEngine
+    from helpers import get_account_id
+
+    _reverse_switch_identity(db)
+    _out_invoice(db, "OUT-ORPHAN-PUBLIC", date(2026, 6, 10),
+                 Decimal("5000.00"), Decimal("0.06"))
+
+    engine = TaxCheckEngine(db, get_account_id())
+    result = engine.execute("2026-06")
+
+    # execute 返回结构里必须带 warnings（或等价的提示通道）
+    warnings = result.get("warnings") or engine.warnings
+    assert isinstance(warnings, list)

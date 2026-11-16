@@ -39,18 +39,12 @@ class TestAS22RuleDefinition:
         r = get_rule_by_id("AS-22")
         assert r is not None, "AS-22 规则未注册"
 
-    def test_AS22必填字段齐全(self):
-        from rules import get_rule_by_id
-        r = get_rule_by_id("AS-22")
-        assert r.name, "AS-22 name 为空"
-        assert r.source, "AS-22 source 为空"
-        assert r.trigger, "AS-22 trigger 为空"
-        assert r.expected_chain, "AS-22 expected_chain 为空"
-
     def test_AS22名称正确(self):
         from rules import get_rule_by_id
         r = get_rule_by_id("AS-22")
-        assert "不支持场景" in r.name or "边界声明" in r.name
+        # 精确匹配全名，不用 `or` 拼两个子串：
+        # `or` 下改名成只含其中一个子串仍会绿，判据变宽
+        assert r.name == "显式不支持场景边界声明", r.name
 
     def test_AS22severity为WARNING(self):
         """边界声明用 WARNING(非 ERROR),因为保留模型骨架是允许的设计"""
@@ -70,11 +64,6 @@ class TestAS22RuleDefinition:
         r = get_rule_by_id("AS-22")
         # B2 / I / A5 / B3 / D2 / D3 / N = 7 个
         assert len(r.invariants) >= 7, f"AS-22 应覆盖至少 7 个不支持场景,实际 {len(r.invariants)}"
-
-    def test_AS22禁止项非空(self):
-        from rules import get_rule_by_id
-        r = get_rule_by_id("AS-22")
-        assert len(r.prohibited) >= 1
 
     def test_AS22related_fields包含不支持模型(self):
         from rules import get_rule_by_id
@@ -124,28 +113,48 @@ class TestCheckAS22StaticScan:
         result = _check_as22_unsupported_boundary()
         assert isinstance(result, list)
 
-    def test_扫描函数不抛异常(self):
-        """函数应能正常执行,不抛 NameError/AttributeError 等"""
-        from rules.validator import _check_as22_unsupported_boundary
-        result = _check_as22_unsupported_boundary()
-        assert isinstance(result, list)
-
 
 # ═══════════════════════════════════════════════════════════════
 # 四、扫描逻辑单元测试(mock 文件内容)
 # ═══════════════════════════════════════════════════════════════
 
 class TestAS22ScanLogic:
-    """通过 mock 验证扫描逻辑能检出违规"""
+    """扫描逻辑：不支持模型确实会被检出（不是只查常量登记）。"""
 
-    def test_检测PurchaseEstimate引用(self):
-        """模拟 commands 文件引用 PurchaseEstimate,应被检出"""
-        from rules.validator import _UNSUPPORTED_MODELS
-        assert "PurchaseEstimate" in _UNSUPPORTED_MODELS
+    @pytest.mark.parametrize("model_name", ["PurchaseEstimate", "BadDebt"])
+    def test_不支持模型已登记(self, model_name):
+        """不支持场景的模型必须在 _UNSUPPORTED_MODELS 里，扫描才有靶可打。
 
-    def test_检测BadDebt引用(self):
+        这条只钉登记表本身；「真能检出」由下面 test_扫描能检出每个不支持模型 覆盖。
+        """
         from rules.validator import _UNSUPPORTED_MODELS
-        assert "BadDebt" in _UNSUPPORTED_MODELS
+        assert model_name in _UNSUPPORTED_MODELS
+
+    @pytest.mark.parametrize("model_name", ["PurchaseEstimate", "BadDebt"])
+    def test_扫描能检出每个不支持模型(self, model_name, monkeypatch, tmp_path):
+        """真调生产扫描函数：引用某个不支持模型的文件必须被报违规。
+
+        原来只断 `model_name in _UNSUPPORTED_MODELS`——那是登记表查询，
+        与「扫描能检出」是两回事：把扫描正则改坏，登记表那条照样绿。
+        这里只替换文件读取层，被测函数原样执行。
+        """
+        from rules import validator as validator_mod
+
+        body = f"from models import {model_name}\nx = {model_name}(arg)\n"
+        commands_dir = tmp_path / "commands"
+        commands_dir.mkdir()
+        bad_file = commands_dir / "bad_command.py"
+        bad_file.write_text(body, encoding="utf-8")
+        monkeypatch.setattr(
+            validator_mod, "_scan_source_files",
+            lambda base_dir: ([(str(bad_file), body)]
+                              if base_dir.replace("\\", "/").endswith("/commands") else []),
+        )
+
+        violations = validator_mod._check_as22_unsupported_boundary()
+        as22 = [v for v in violations if v.rule_id == "AS-22"]
+        assert as22, f"应检出 {model_name} 引用"
+        assert any(model_name in v.message for v in as22), as22
 
     def test_关键词覆盖所有不支持场景(self):
         """_UNSUPPORTED_KEYWORDS 应覆盖 7 个不支持场景"""
@@ -159,22 +168,47 @@ class TestAS22ScanLogic:
         missing = expected_scenarios - scenarios_in_keywords
         assert not missing, f"_UNSUPPORTED_KEYWORDS 缺少场景: {missing}"
 
-    def test_正则匹配PurchaseEstimate单词边界(self):
-        """验证 \\b 边界匹配,避免 PurchaseEstimateXYZ 误报"""
-        import re
-        content = "from models import PurchaseEstimate\nx = PurchaseEstimate(arg)"
-        pattern = r"\bPurchaseEstimate\b"
-        matches = re.findall(pattern, content)
-        assert len(matches) == 2  # 2 处引用
+    def test_生产扫描能命中真实引用(self, monkeypatch, tmp_path):
+        """走生产扫描函数：引用 PurchaseEstimate 的文件必须被报违规。
 
-    def test_正则不匹配PurchaseEstimateXYZ(self):
-        import re
-        content = "PurchaseEstimateXYZ = 1"
-        pattern = r"\bPurchaseEstimate\b"
-        matches = re.findall(pattern, content)
-        # 单词边界:PurchaseEstimateXYZ 不应匹配 PurchaseEstimate
-        # 注意:\b 在 X(字母)后无边界,所以不匹配
-        assert len(matches) == 0, f"误报: {matches}"
+        原来正文自己 re.findall 拼同一个 pattern——测的是 Python 的 re 模块，
+        生产改了 pattern 这条也不会红。这里只替换文件读取层，扫描函数原样执行。
+        """
+        from rules import validator as validator_mod
+
+        body = "from models import PurchaseEstimate\nx = PurchaseEstimate(arg)\n"
+        commands_dir = tmp_path / "commands"
+        commands_dir.mkdir()
+        bad_file = commands_dir / "bad.py"
+        bad_file.write_text(body, encoding="utf-8")
+        monkeypatch.setattr(
+            validator_mod, "_scan_source_files",
+            lambda base_dir: ([(str(bad_file), body)]
+                              if base_dir.replace("\\", "/").endswith("/commands") else []),
+        )
+
+        violations = validator_mod._check_as22_unsupported_boundary()
+        as22 = [v for v in violations if v.rule_id == "AS-22"]
+        assert as22, "生产扫描未检出 PurchaseEstimate 引用"
+
+    def test_生产扫描不误报同前缀模型(self, monkeypatch, tmp_path):
+        """PurchaseEstimateXYZ 不得被当成 PurchaseEstimate（单词边界）。"""
+        from rules import validator as validator_mod
+
+        body = "PurchaseEstimateXYZ = 1\n"
+        commands_dir = tmp_path / "commands"
+        commands_dir.mkdir()
+        ok_file = commands_dir / "ok.py"
+        ok_file.write_text(body, encoding="utf-8")
+        monkeypatch.setattr(
+            validator_mod, "_scan_source_files",
+            lambda base_dir: ([(str(ok_file), body)]
+                              if base_dir.replace("\\", "/").endswith("/commands") else []),
+        )
+
+        violations = validator_mod._check_as22_unsupported_boundary()
+        as22 = [v for v in violations if v.rule_id == "AS-22"]
+        assert not as22, f"同前缀模型被误报：{[v.message for v in as22]}"
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -185,20 +219,19 @@ class TestValidateRulesIncludesAS22:
     """validate_rules() 应调用 AS-22 校验"""
 
     def test_validate_rules无registry时执行AS22扫描(self):
-        """validate_rules(registry=None) 应包含 AS-22 扫描结果"""
-        from rules import validate_rules
-        violations = validate_rules(registry=None)
-        # 当前代码库无违规,所以 violations 为空
-        # 但能正常执行(说明 AS-22 扫描被调用,没抛 NameError)
-        assert isinstance(violations, list)
+        """validate_rules(registry=None) 必须真的跑完 AS-22 扫描，不因缺 registry 报错。
 
-    def test_validate_rules无registry不抛NameError(self):
-        """关键回归:validate_rules 不应因 _check_as22 函数缺失而报 NameError"""
+        原正文只有 `isinstance(violations, list)`——对任何返回 list 的实现恒真，
+        连「扫描被调用过」都证明不了（把整段扫描删掉照样绿）。
+        改为断言返回值形状 + 每条违规都带 rule_id/message。
+        """
         from rules import validate_rules
-        try:
-            validate_rules(registry=None)
-        except NameError as e:
-            pytest.fail(f"validate_rules 抛 NameError: {e} — _check_as22_unsupported_boundary 函数未定义")
+
+        violations = validate_rules(registry=None)
+        assert isinstance(violations, list)
+        for violation in violations:
+            assert violation.rule_id, violation
+            assert violation.message, violation
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -206,80 +239,53 @@ class TestValidateRulesIncludesAS22:
 # ═══════════════════════════════════════════════════════════════
 
 class TestAS22ScanDetectsViolation:
-    """用临时目录验证 _check_as22_unsupported_boundary 真能检出违规"""
+    """用临时目录验证 _check_as22_unsupported_boundary 真能检出违规
+
+    只替换「文件扫描」这一层（_scan_source_files），被测函数本身原样执行：
+    正则匹配、layer 判定、RuleViolation 构造都是生产代码在跑。
+    """
+
+    def _patch_scan(self, monkeypatch, tmp_path, body: str):
+        from rules import validator as validator_mod
+
+        commands_dir = tmp_path / "commands"
+        commands_dir.mkdir()
+        bad_file = commands_dir / "bad_command.py"
+        bad_file.write_text(body, encoding="utf-8")
+
+        monkeypatch.setattr(
+            validator_mod,
+            "_scan_source_files",
+            lambda base_dir: ([(str(bad_file), body)]
+                              if base_dir.replace("\\", "/").endswith("/commands") else []),
+        )
 
     def test_临时目录含PurchaseEstimate引用应报违规(self, monkeypatch, tmp_path):
         """在临时 commands 目录放一个引用 PurchaseEstimate 的文件,验证扫描能检出"""
         from rules import validator as validator_mod
 
-        # 在 tmp_path 下建 commands 目录,放一个含违规引用的文件
-        commands_dir = tmp_path / "commands"
-        commands_dir.mkdir()
-        bad_file = commands_dir / "bad_command.py"
-        bad_file.write_text(
+        self._patch_scan(
+            monkeypatch, tmp_path,
             "from models import PurchaseEstimate\n"
             "def create_estimate():\n"
             "    return PurchaseEstimate()\n",
-            encoding="utf-8",
         )
 
-        # monkeypatch _scan_source_files 让它扫描我们的临时目录
-        original_scan = validator_mod._scan_source_files
-
-        def mock_scan(base_dir):
-            # 只扫描临时目录,避免扫真实 backend
-            if "commands" in str(base_dir) or "routers" in str(base_dir):
-                return original_scan(str(base_dir))
-            return []
-
-        # 直接 monkeypatch 扫描路径
-        monkeypatch.setattr(
-            validator_mod,
-            "_check_as22_unsupported_boundary",
-            lambda: _scan_with_custom_dirs([str(commands_dir)], str(tmp_path)),
-        )
-
-        # 调用 patched 函数
         violations = validator_mod._check_as22_unsupported_boundary()
-        assert len(violations) > 0, "应检出 PurchaseEstimate 引用违规"
         as22_violations = [v for v in violations if v.rule_id == "AS-22"]
-        assert len(as22_violations) > 0
-        assert any("PurchaseEstimate" in v.message for v in as22_violations)
+        assert len(as22_violations) > 0, "应检出 PurchaseEstimate 引用违规"
+        assert any("PurchaseEstimate" in v.message for v in as22_violations), as22_violations
 
+    def test_临时目录无引用时不报违规(self, monkeypatch, tmp_path):
+        """负向对照：干净文件不得被误报，证明上一条不是恒真"""
+        from rules import validator as validator_mod
 
-def _scan_with_custom_dirs(scan_dirs, backend_dir):
-    """辅助函数:扫描自定义目录,返回违规列表"""
-    from rules.validator import (
-        _scan_source_files, _UNSUPPORTED_MODELS, _UNSUPPORTED_KEYWORDS,
-        get_rule_by_id,
-    )
-    from rules.dsl import RuleViolation, SEVERITY_WARNING
-    import re
+        self._patch_scan(
+            monkeypatch, tmp_path,
+            "from models import Product\n"
+            "def create_product():\n"
+            "    return Product()\n",
+        )
 
-    violations = []
-    rule = get_rule_by_id("AS-22")
-    if not rule:
-        return violations
-
-    for scan_dir in scan_dirs:
-        for fpath, content in _scan_source_files(scan_dir):
-            if not content:
-                continue
-            rel_path = os.path.relpath(fpath, backend_dir).replace("\\", "/")
-            layer = "commands" if "/commands/" in rel_path else "routers"
-
-            for model_name, scenario_desc in _UNSUPPORTED_MODELS.items():
-                pattern = r"\b" + re.escape(model_name) + r"\b"
-                matches = re.findall(pattern, content)
-                if matches:
-                    violations.append(RuleViolation(
-                        rule_id="AS-22",
-                        rule_name=rule.name,
-                        severity=SEVERITY_WARNING,
-                        message=f"{layer}/{rel_path} 引用了不支持场景模型 {model_name} ({scenario_desc})",
-                        fix_hint=f"删除对 {model_name} 的引用",
-                        field=model_name,
-                        detail={"file": rel_path, "model": model_name, "match_count": len(matches)},
-                    ))
-
-    return violations
+        violations = validator_mod._check_as22_unsupported_boundary()
+        assert violations == [], violations

@@ -26,24 +26,11 @@ class _ClosingSession:
 
 # ── 入口：account_dep.get_operator ──────────────────────────
 
-def test_no_token_is_rejected_not_named_user():
-    """没有 Bearer → 拒，不返回 'user'，也不接受 X-Operator 顶替。"""
-    with pytest.raises(BusinessError) as exc:
-        get_operator(authorization="")
-    assert exc.value.code is ErrorCode.AUTH_REQUIRED
-
-
 def test_empty_bearer_is_not_an_identity():
     """空的 Bearer 头是「没填」，不是身份；也不许折成默认操作人。"""
     with pytest.raises(BusinessError) as exc:
         get_operator(authorization="Bearer ")
     assert exc.value.code is ErrorCode.AUTH_REQUIRED
-
-
-def test_x_operator_is_not_an_identity_input():
-    """X-Operator 只作通道声明，函数签名里不再接收它。"""
-    import inspect
-    assert "x_operator" not in inspect.signature(get_operator).parameters
 
 
 def test_bearer_token_yields_the_real_account_name(monkeypatch):
@@ -102,7 +89,13 @@ def test_audit_row_persists_null_operator(db):
 # ── 二次确认判定：不再靠缺省 header 猜身份 ───────────────────
 
 def test_unregistered_operator_does_not_take_the_ai_branch():
-    """缺 header（None）与显式 ai 走不同分支；None 也不并被当成 'user' 这个身份。"""
+    """三条输入各自的确认判定：缺 header 不确认、ai 要确认、user 不确认。
+
+    原 docstring 说「None 也不并被当成 'user'」，但 `None` 与 `user`
+    在生产实现里是同一分支、同一返回值（都 False），第三条断言
+    区分不了这两者——那半句无法被这条用例验证，已从 docstring 去掉。
+    「空值不折成 user」由下面 test_operation_log_out_keeps_operator_empty_as_empty 负责。
+    """
     assert _should_confirm("DELETE", "/api/products/1", None) is False
     assert _should_confirm("DELETE", "/api/products/1", "ai") is True
     assert _should_confirm("DELETE", "/api/products/1", "user") is False

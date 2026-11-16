@@ -85,7 +85,7 @@ def test_return_rejected_when_pool_insufficient_and_rolls_back(client, db):
 
     db.expire_all()
     pool = _pool(db, pid)
-    assert (pool.quantity_l4, float(pool.total_value_l4)) == (5, 30.00), \
+    assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, Decimal("30.00")), \
         f"退货前池异常: qty={pool.quantity_l4} value={pool.total_value_l4}"
 
     resp = client.post(f"/api/purchases/{purchase_a}/return", json={
@@ -106,7 +106,7 @@ def test_return_rejected_when_pool_insufficient_and_rolls_back(client, db):
     assert client.get(f"/api/purchases/{purchase_a}", headers=HEADERS).json()[
         "status"] == "completed"
     pool = _pool(db, pid)
-    assert (pool.quantity_l4, float(pool.total_value_l4)) == (5, 30.00)
+    assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, Decimal("30.00"))
 
 
 def test_return_succeeds_when_pool_sufficient(client, db):
@@ -120,7 +120,7 @@ def test_return_succeeds_when_pool_sufficient(client, db):
 
     db.expire_all()
     pool = _pool(db, pid)
-    assert (pool.quantity_l4, float(pool.total_value_l4)) == (10, 60.00), \
+    assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (10, Decimal("60.00")), \
         f"退货前池异常: qty={pool.quantity_l4} value={pool.total_value_l4}"
 
     resp = client.post(f"/api/purchases/{purchase_a}/return", json={
@@ -132,5 +132,5 @@ def test_return_succeeds_when_pool_sufficient(client, db):
     # 冲回 2 件按原成本 10 → 池 qty 8 / value 40，无穿底
     db.expire_all()
     pool = _pool(db, pid)
-    assert (pool.quantity_l4, float(pool.total_value_l4)) == (8, 40.00), \
+    assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (8, Decimal("40.00")), \
         f"池终值变化了，请更新本用例: qty={pool.quantity_l4} value={pool.total_value_l4}"

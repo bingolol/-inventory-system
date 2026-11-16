@@ -359,15 +359,19 @@ def test_hardware_entry_rejects_channel_and_partner(db):
     """贷方通道 / 付款对象 / 代扣个税 / 用工性质都不属于这条线，传了就拒绝。"""
     project, advance_result = _seed(db)
 
-    for overrides, label in (
-        ({"channel": "payable"}, "channel"),
-        ({"partner_id": 1, "partner_type": "supplier"}, "partner"),
-        ({"withholding_tax_amount": Decimal("10.00")}, "withholding"),
-        ({"labor_engagement": "一次性劳务"}, "labor"),
+    # 四类非法入参共用一个错误码，只断 code 时任一条守卫缺失、或被别的守卫
+    # 顺带拒绝都仍然绿；这里再钉 field_label 关键词，让每类能独立定位
+    for overrides, label, keyword in (
+        ({"channel": "payable"}, "channel", "channel="),
+        ({"partner_id": 1, "partner_type": "supplier"}, "partner", "partner_id"),
+        ({"withholding_tax_amount": Decimal("10.00")}, "withholding",
+         "withholding_tax_amount"),
+        ({"labor_engagement": "一次性劳务"}, "labor", "labor_engagement"),
     ):
         with pytest.raises(BusinessError) as exc:
             _hardware_entry(db, project, advance_result["entity_id"], **overrides)
         assert exc.value.code == ErrorCode.PROJECT_HARDWARE_ENTRY_INVALID, label
+        assert keyword in str(exc.value.data), f"{label}: {exc.value.data}"
         db.rollback()
 
 

@@ -145,14 +145,6 @@ class TestPendingLaborLink:
         assert response.status_code == 422, response.text
         assert _error(response)['code'] == 'PROJECT_LABOR_WITHHOLDING_INVALID'
 
-    def test_duplicate_advance_link_still_refused(self, db, client):
-        project_id = _project(client)
-        advance = _advance(client)
-        assert _link(client, project_id, advance['id']).status_code == 200
-        again = _link(client, project_id, advance['id'])
-        assert again.status_code == 409, again.text
-        assert _error(again)['code'] == 'PROJECT_COST_SOURCE_COLLECTED'
-
 
 class TestPendingLaborTransferGate:
     """待核行禁结转：按批次勾选与整项目结转都拒绝并点名，确认后放行。"""

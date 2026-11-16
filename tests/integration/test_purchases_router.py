@@ -84,15 +84,41 @@ class TestListPurchases:
         assert purchase_id in item_ids
 
     def test_list_pagination(self, client):
-        resp = client.get("/api/purchases?page=1&page_size=10", headers=HEADERS)
-        assert resp.status_code == 200
-        assert len(resp.json()["items"]) <= 10
+        """分页必须真切：page_size=2 时每页正好 2 条、两页不重叠、total 与全量条数一致。"""
+        sid, sjson = api_create_supplier(client, HEADERS)
+        pid, _ = api_create_product(client, HEADERS)
+        for _ in range(3):
+            _create_purchase_via_invoice(
+                client, HEADERS, _supplier_name(sjson), pid, qty=1, unit_price=10,
+                tax_rate=0.13)
+
+        # 全量口径：分页的 total 必须等于不带分页时拿到的条数
+        all_items = client.get("/api/purchases?page_size=1000", headers=HEADERS).json()
+        total = all_items["total"]
+        assert total == len(all_items["items"]), all_items
+        assert total >= 3, all_items
+
+        first = client.get("/api/purchases?page=1&page_size=2", headers=HEADERS)
+        assert first.status_code == 200
+        body = first.json()
+        assert body["total"] == total, body
+        assert len(body["items"]) == 2, body
+
+        second = client.get("/api/purchases?page=2&page_size=2", headers=HEADERS)
+        assert second.status_code == 200
+        second_ids = {item["id"] for item in second.json()["items"]}
+        first_ids = {item["id"] for item in body["items"]}
+        # 第二页不得与第一页重叠（分页偏移真的生效）
+        assert second_ids.isdisjoint(first_ids), (first_ids, second_ids)
+        # 两页合计必须正好是全量前 4 条（顺序稳定，不重不漏）
+        assert first_ids | second_ids == {item["id"] for item in all_items["items"][:4]}
 
 
 class TestGetPurchase:
     def test_get_not_found(self, client):
         resp = client.get("/api/purchases/99999", headers=HEADERS)
-        assert resp.status_code in (400, 404)
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["error"]["code"] == "ORDER_NOT_FOUND", resp.text
 
     def test_get_created_purchase(self, client):
         sid, sjson = api_create_supplier(client, HEADERS)
@@ -132,13 +158,15 @@ class TestUpdatePurchase:
 
     def test_update_not_found(self, client):
         resp = client.put("/api/purchases/99999", json={"notes": "测试"}, headers=HEADERS)
-        assert resp.status_code in (400, 404)
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["entity"]["error"]["code"] == "ORDER_NOT_FOUND", resp.text
 
 
 class TestCancelPurchase:
     def test_cancel_not_found(self, client):
         resp = client.post("/api/purchases/99999/cancel", headers=HEADERS)
-        assert resp.status_code in (400, 404)
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["entity"]["error"]["code"] == "ORDER_NOT_FOUND", resp.text
 
     def test_cancel_success(self, client):
         sid, sjson = api_create_supplier(client, HEADERS)
@@ -214,7 +242,7 @@ class TestCancelCostPoolGuard:
 
         pool = self._pool(db, pid)
         assert pool.quantity_l4 == 5, pool.quantity_l4
-        assert float(pool.total_value_l4) == 30.00, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("30.00"), pool.total_value_l4
 
         resp = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
         assert resp.status_code == 409, resp.text
@@ -240,7 +268,7 @@ class TestCancelCostPoolGuard:
         ).count() == 0
         db.expire_all()
         pool = self._pool(db, pid)
-        assert float(pool.total_value_l4) == 30.00, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("30.00"), pool.total_value_l4
         assert pool.quantity_l4 == 5, pool.quantity_l4
 
     def test_cancel_succeeds_after_sale_reversed(self, client, db):
@@ -263,7 +291,7 @@ class TestCancelCostPoolGuard:
         assert resp.status_code == 200, resp.text
         pool = self._pool(db, pid)
         assert pool.quantity_l4 == 10, pool.quantity_l4
-        assert float(pool.total_value_l4) == 60.00, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("60.00"), pool.total_value_l4
 
         # 取消采购放行：按原成本冲回后价值仍非负
         resp = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
@@ -272,7 +300,7 @@ class TestCancelCostPoolGuard:
         db.expire_all()
         pool = self._pool(db, pid)
         assert pool.quantity_l4 == 5, pool.quantity_l4
-        assert float(pool.total_value_l4) == 10.00, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("10.00"), pool.total_value_l4
 
     def test_cancel_tolerates_one_cent_rounding(self, client, db):
         """一分容差边界：冲回金额恰好等于当前价值 + 0.01（舍入噪声）仍放行。
@@ -291,13 +319,13 @@ class TestCancelCostPoolGuard:
         _create_sale_via_invoice(client, pid, qty=1, unit_price=12)
         db.expire_all()
         pool = self._pool(db, pid)
-        assert float(pool.total_value_l4) == 9.99, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("9.99"), pool.total_value_l4
 
         resp = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
         assert resp.status_code == 200, resp.text
         db.expire_all()
         pool = self._pool(db, pid)
-        assert float(pool.total_value_l4) == -0.01, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("-0.01"), pool.total_value_l4
         assert pool.quantity_l4 == 0, pool.quantity_l4
 
     def test_put_status_only_cancel_rejected_and_rolls_back(self, client, db):
@@ -332,5 +360,5 @@ class TestCancelCostPoolGuard:
             StockMove.source_id == purchase_a,
         ).count() == 0
         pool = self._pool(db, pid)
-        assert float(pool.total_value_l4) == 30.00, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("30.00"), pool.total_value_l4
         assert pool.quantity_l4 == 5, pool.quantity_l4

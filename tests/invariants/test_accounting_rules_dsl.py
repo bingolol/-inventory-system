@@ -45,20 +45,11 @@ def _low_tier_reads():
 class TestRuleDefinitions:
     """规则定义完整性校验"""
 
-    def test_16条规则全部注册(self):
-        from rules import RULES
-        assert len(RULES) == 16, f"应注册 16 条规则,实际 {len(RULES)}"
-
     def test_规则ID从AS01到AS15加AS22(self):
         from rules import RULES
         ids = sorted(r.id for r in RULES)
         expected = [f"AS-{i:02d}" for i in range(1, 16)] + ["AS-22"]
         assert ids == expected, f"规则ID不匹配:期望 {expected},实际 {ids}"
-
-    def test_规则ID不重复(self):
-        from rules import RULES
-        ids = [r.id for r in RULES]
-        assert len(ids) == len(set(ids)), f"规则ID重复:{ids}"
 
     def test_每条规则必填字段齐全(self):
         from rules import RULES

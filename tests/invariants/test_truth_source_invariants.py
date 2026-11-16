@@ -144,14 +144,24 @@ class Test采购退货借贷同源:
             f"若为 1000 说明测试场景失效，无法检测 bug。"
         )
 
-    def test_采购退货贷方库存等于原发票单价乘数量(self, db, general_account):
-        """不变量：Cr 1405 库存 == 原发票单价 1000 × 退货数量 1 = 1000
+    @pytest.mark.parametrize("code, side, expected, why", [
+        pytest.param("1405", "credit", "1000.00",
+                     "贷方库存必须用原发票单价；若为 833.33 说明误用了移动加权平均成本",
+                     id="cr_1405_inventory"),
+        pytest.param("222102", "credit", "130.00",
+                     "贷方税额转出 = 原发票单价 × 税率", id="cr_222102_input_vat"),
+        pytest.param("2202", "debit", "1130.00",
+                     "借方应付 = 原发票价税合计", id="dr_2202_payable"),
+    ])
+    def test_采购退货三个科目行都取原发票事实(self, db, general_account,
+                                             code, side, expected, why):
+        """不变量：退货凭证的三个科目行都必须取原发票事实，不得用移动加权平均。
 
-        若用 avg_cost 则会变成 833.33，借贷不平衡。
+        三行分别对应库存、进项税转出、应付；任一行取错源都会在这里红。
         """
         p, order_a = _setup_diluted_stock(db)
 
-        ret = dispatch(ReturnOrder(order_type="purchase",
+        dispatch(ReturnOrder(order_type="purchase",
             account_id=1, operator="test",
             order_id=order_a.id,
             return_date="2026-06-20",
@@ -162,47 +172,9 @@ class Test采购退货借贷同源:
         lines = _get_move_lines_by_source(db, "purchase_return")
         assert lines, "退货凭证应生成分录"
 
-        debit_1405, credit_1405 = _line_amount(lines, "1405", db)
-        assert credit_1405 == Decimal("1000.00"), (
-            f"贷方库存必须用原发票单价：期望 1000.00，实际 {credit_1405}。"
-            f"若为 833.33 说明误用了移动加权平均成本（avg_cost）"
-        )
-
-    def test_采购退货贷方税额等于原发票单价乘税率(self, db, general_account):
-        """不变量：Cr 222102 进项税额转出 = 1000 × 0.13 = 130"""
-        p, order_a = _setup_diluted_stock(db)
-
-        dispatch(ReturnOrder(order_type="purchase",
-            account_id=1, operator="test",
-            order_id=order_a.id,
-            return_date="2026-06-20",
-            reason="测试退货",
-            items=[{"product_id": p.id, "quantity": 1}],
-        ), db)
-
-        lines = _get_move_lines_by_source(db, "purchase_return")
-        _, credit_222102 = _line_amount(lines, "222102", db)
-        assert credit_222102 == Decimal("130.00"), (
-            f"贷方税额转出应为原发票单价×税率：期望 130.00，实际 {credit_222102}"
-        )
-
-    def test_采购退货借方应付等于价税合计(self, db, general_account):
-        """不变量：Dr 2202 应付 = 1000 × 1.13 = 1130"""
-        p, order_a = _setup_diluted_stock(db)
-
-        dispatch(ReturnOrder(order_type="purchase",
-            account_id=1, operator="test",
-            order_id=order_a.id,
-            return_date="2026-06-20",
-            reason="测试退货",
-            items=[{"product_id": p.id, "quantity": 1}],
-        ), db)
-
-        lines = _get_move_lines_by_source(db, "purchase_return")
-        debit_2202, _ = _line_amount(lines, "2202", db)
-        assert debit_2202 == Decimal("1130.00"), (
-            f"借方应付应为原发票价税合计：期望 1130.00，实际 {debit_2202}"
-        )
+        debit, credit = _line_amount(lines, code, db)
+        actual = credit if side == "credit" else debit
+        assert actual == Decimal(expected), f"{code} {side}: {why}（实际 {actual}）"
 
     def test_采购退货借贷平衡且三方同源(self, db, general_account):
         """综合不变量：Dr 2202 == Cr 1405 + Cr 222102，且都基于原发票单价"""

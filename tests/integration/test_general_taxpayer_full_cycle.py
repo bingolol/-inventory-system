@@ -206,8 +206,8 @@ class TestGeneralTaxpayerFullCycle:
         assert r.status_code == 200, r.text
         bs = r.json()
         assert Decimal(str(bs["total_assets"])) == Decimal(str(bs["total_liabilities_and_equity"]))
-        assert float(bs["monetary_funds"]) == 100000.0
-        assert float(bs["paid_in_capital"]) == 100000.0
+        assert Decimal(str(bs["monetary_funds"])) == Decimal("100000.0")
+        assert Decimal(str(bs["paid_in_capital"])) == Decimal("100000.0")
 
         # 1d. 创建基础数据
         r = c.post("/api/products", json={

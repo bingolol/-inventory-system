@@ -6,6 +6,8 @@
 """
 from datetime import date
 
+import pytest
+
 from policy.taxpayer_context import vat_declaration_period_of
 
 
@@ -16,29 +18,31 @@ class _FakeAccount:
         self.taxpayer_type_l3 = taxpayer_type_l3
 
 
-def test_small_scale_maps_to_quarter():
-    assert vat_declaration_period_of(_FakeAccount("small_scale"), date(2026, 6, 15)) == "2026-Q2"
-    assert vat_declaration_period_of(_FakeAccount("small_scale"), date(2026, 1, 1)) == "2026-Q1"
+@pytest.mark.parametrize("account, day, expected, note", [
+    pytest.param(_FakeAccount("small_scale"), date(2026, 6, 15), "2026-Q2",
+                 "小规模按季", id="small_scale_quarter_mid"),
+    pytest.param(_FakeAccount("small_scale"), date(2026, 1, 1), "2026-Q1",
+                 "小规模按季（季首）", id="small_scale_quarter_start"),
+    pytest.param(_FakeAccount("small_scale"), date(2026, 3, 31), "2026-Q1",
+                 "季末仍归本季", id="quarter_end_boundary"),
+    pytest.param(_FakeAccount("small_scale"), date(2026, 4, 1), "2026-Q2",
+                 "季初归下一季", id="quarter_start_boundary"),
+    pytest.param(_FakeAccount("general"), date(2026, 6, 15), "2026-06",
+                 "一般纳税人按月", id="general_month"),
+    pytest.param(_FakeAccount("small_micro"), date(2026, 6, 15), "2026-06",
+                 "small_micro 是所得税优惠资格，不改变增值税申报节奏",
+                 id="small_micro_month"),
+    pytest.param(None, date(2026, 6, 15), "2026-06",
+                 "账本缺失走按月兜底（if acc and ... 的第一段短路）",
+                 id="no_account_fallback"),
+    pytest.param(_FakeAccount(None), date(2026, 6, 15), "2026-06",
+                 "类型缺值走按月兜底（同一条件的第二段短路）",
+                 id="missing_type_fallback"),
+])
+def test_vat_declaration_period_of(account, day, expected, note):
+    """增值税申报属期：身份决定按季还是按月，两种缺值都兜底到按月。
 
-
-def test_general_maps_to_month():
-    assert vat_declaration_period_of(_FakeAccount("general"), date(2026, 6, 15)) == "2026-06"
-
-
-def test_small_micro_maps_to_month():
-    # small_micro 是所得税优惠资格，不改变增值税申报节奏（收敛前 == 判定即走月）。
-    assert vat_declaration_period_of(_FakeAccount("small_micro"), date(2026, 6, 15)) == "2026-06"
-
-
-def test_missing_account_keeps_legacy_month_fallback():
-    # 收敛前 `if acc and ...` 在账本缺失时走按月分支，行为必须原样保留。
-    assert vat_declaration_period_of(None, date(2026, 6, 15)) == "2026-06"
-
-
-def test_missing_type_value_keeps_legacy_month_fallback():
-    assert vat_declaration_period_of(_FakeAccount(None), date(2026, 6, 15)) == "2026-06"
-
-
-def test_quarter_boundary_dates():
-    assert vat_declaration_period_of(_FakeAccount("small_scale"), date(2026, 3, 31)) == "2026-Q1"
-    assert vat_declaration_period_of(_FakeAccount("small_scale"), date(2026, 4, 1)) == "2026-Q2"
+    最后两行是 `if acc and acc.taxpayer_type_l3` 的两个短路分支，
+    结果相同但走的是不同分支，所以两行都必须在表内。
+    """
+    assert vat_declaration_period_of(account, day) == expected, note

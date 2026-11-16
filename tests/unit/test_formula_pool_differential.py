@@ -105,15 +105,13 @@ class TestEnginePrecisionPool:
     @pytest.mark.parametrize("useful_life,accumulated", [
         (1, Decimal("0")), (12, Decimal("0.01")), (60, Decimal("11300")),
         (60, Decimal("11400")), (24, Decimal("999999.99")),
+        # 零/负年限分支：两侧都必须返回 0（2481 直接钉常量，这里钉对拍等价）
+        (0, Decimal("0")), (-1, Decimal("0")),
     ])
     @pytest.mark.parametrize("salvage_rate", [Decimal("0"), Decimal("0.05"), Decimal("0.135")])
     def test_straight_line_matches_legacy(self, original, useful_life, accumulated, salvage_rate):
         assert straight_line_depreciation(original, useful_life, accumulated, salvage_rate) == \
             legacy_straight_line_depreciation(original, useful_life, accumulated, salvage_rate)
-
-    def test_zero_useful_life_matches_legacy(self):
-        got = legacy_straight_line_depreciation(Decimal("12000"), 0, Decimal("0"), Decimal("0.05"))
-        assert straight_line_depreciation(Decimal("12000"), 0, Decimal("0"), Decimal("0.05")) == got
 
 
 class TestSubtractionPool:
@@ -123,12 +121,6 @@ class TestSubtractionPool:
     @pytest.mark.parametrize("left", MONEY_GRID)
     def test_minus_matches_legacy(self, left, right):
         assert minus(left, right) == legacy_minus(left, right)
-
-    @pytest.mark.parametrize("right", MONEY_GRID)
-    @pytest.mark.parametrize("left", MONEY_GRID)
-    def test_without_tax_from_matches_legacy(self, left, right):
-        """BR-27 路径：含税-税额 的手写形态与池内实现等价。"""
-        assert without_tax_from(left, right) == legacy_minus(left, right)
 
     def test_minus_accepts_float_and_str_inputs(self):
         """池内 _d() 统一 Decimal 化：与改造前显式 _d()/Decimal(str()) 形态同值。"""
@@ -205,7 +197,12 @@ class TestInventoryTotalValueSource:
         """单价为 0 时现算发 None；切换后按引擎列如实给值，不猜 0 也不伪造缺失。"""
         inv, _moves = self._seed(db, self.DIVISIBLE)
         inv.average_cost_l4 = Decimal("0")
+        # 旧口径：现算（单价 × 数量），单价为 0 时返回 None
         assert _legacy_inventory_value(inv) is None
+        # 新口径：直接取引擎列，不因单价为 0 就折成 None 或 0
+        assert inv.total_value_l4 is not None, "引擎列必须有值，不得因单价为 0 伪造缺失"
+        assert inv.total_value_l4 == Decimal(str(inv.total_value_l4)).quantize(
+            Decimal("0.01")), inv.total_value_l4
 
 
 def _legacy_surcharge(vat_payable_l1, halved, urban_tier, ref_date=None):

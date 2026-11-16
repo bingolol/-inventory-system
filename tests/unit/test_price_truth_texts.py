@@ -8,6 +8,7 @@
 - split_amounts（÷(1+税率)）：系统生成销项票的开票边界推导；
 - without_tax_from（含税−票面税额）：外部进项票票面税额优先（BR-27）。
 """
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -23,11 +24,13 @@ def _read(rel: str) -> str:
 
 
 def test_price_truth_source_exports_expected_apis():
-    # 文本表示点引用的四个入口必须真实存在，防止文案悬空
-    assert callable(split_amounts)
-    assert callable(tax_from_rate)
-    assert callable(with_tax_from)
-    assert callable(without_tax_from)
+    # 文本表示点引用的四个入口必须真实存在，防止文案悬空。
+    # 只断 callable 是恒真（import 成功即成立），这里钉住各自的方向语义。
+    assert split_amounts(Decimal("113.00"), Decimal("0.13")) == (
+        Decimal("100.00"), Decimal("13.00"))
+    assert tax_from_rate(Decimal("100.00"), Decimal("0.13")) == Decimal("13.00")
+    assert with_tax_from(Decimal("100.00"), Decimal("13.00")) == Decimal("113.00")
+    assert without_tax_from(Decimal("113.00"), Decimal("13.00")) == Decimal("100.00")
 
 
 def test_as02_invariant_matches_split_direction():

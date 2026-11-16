@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.usefixtures("bootstrap_db"), pytest.mark.golden]
 
 from tests.helpers import uniq
 from models import Invoice, FixedAsset, Account
-from models_finance import LedgerAccount, LedgerAccountBalance, Ledger
+from models_finance import LedgerAccount, LedgerAccountBalance, Ledger, AccountMove
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 
@@ -158,12 +158,16 @@ class Test创建固定资产发票_总账过账:
         assert Decimal(str(asset.original_value_l1)) == Decimal("11300.00")
 
     def test_bs_固定资产科目包含资产原值(self, client, db):
-        """BS 报表 fixed_assets_original 字段应反映总账 1601 余额"""
-        data = _create_fa_invoice(client, amount_with_tax=5000)
-        bs = _bs(client)
-        # BS 上固定资产原值应至少包含本笔 5000（其他测试可能累积更多）
-        fa_value = Decimal(str(bs.get("fixed_assets_original", 0)))
-        assert fa_value >= Decimal("5000.00"), f"BS fixed_assets_original={fa_value}"
+        """BS 报表 fixed_assets_original 字段应反映总账 1601 余额。
+
+        用 before/after 精确差（同文件下一条的写法），不用 `>=`：
+        `>=` 下报表金额算错但基数够大时仍绿。
+        """
+        before = Decimal(str(_bs(client).get("fixed_assets_original", 0)))
+        _create_fa_invoice(client, amount_with_tax=5000)
+        after = Decimal(str(_bs(client).get("fixed_assets_original", 0)))
+        assert after - before == Decimal("5000.00"), \
+            f"BS fixed_assets_original: {before} → {after}"
 
     def test_bs_应付账款包含该笔(self, client, db):
         """BS 报表 accounts_payable 应反映总账 2202 余额"""
@@ -272,9 +276,12 @@ class Test更新资产原值_同步总账:
         assert Decimal(str(asset.original_value_l1)) == Decimal("22600.00")
 
     def test_多次更新原值_总账始终一致(self, client, db):
-        """反复更新原值：每次都冲红+重过，BS 1601 余额 == 资产卡片原值"""
+        """反复更新原值：每次都冲红+重过，1601 净增 == 卡片原值变化，不重复入账"""
         data = _create_fa_invoice(client, amount_with_tax=5000)
         asset_id = data["fixed_asset"]["id"]
+        before_1601 = _ledger_balance(db, 1, "1601")
+        before_value = Decimal(str(db.query(FixedAsset).filter(
+            FixedAsset.id == asset_id).first().original_value_l1))
 
         # 第一次更新：5000 → 10000
         r1 = client.put(f"/api/fixed-assets/{asset_id}/with-invoice",
@@ -286,9 +293,13 @@ class Test更新资产原值_同步总账:
                         json={"original_value": 15000, "tax_amount": 1725.66}, headers=HEADERS)
         assert r2.status_code == 200, r2.text
 
-        # 最终：资产卡片原值 = 15000，且 BS 1601 增量累计 = 15000 - 5000 = 10000
+        # 最终：资产卡片原值 = 15000，总账 1601 净增 == 原值变化（冲红+重过不得重复累计）
         asset = db.query(FixedAsset).filter(FixedAsset.id == asset_id).first()
-        assert Decimal(str(asset.original_value_l1)) == Decimal("15000.00")
+        final_value = Decimal(str(asset.original_value_l1))
+        assert final_value == Decimal("15000.00")
+        delta = _ledger_balance(db, 1, "1601") - before_1601
+        assert delta == final_value - before_value, \
+            f"1601 净增 {delta} 应等于卡片原值变化 {final_value - before_value}"
 
 
 class Test幂等性:
@@ -302,7 +313,11 @@ class Test幂等性:
 
         # 直接调 post_journal 重复过账，应返回旧凭证不创建新凭证
         before_1601 = _ledger_balance(db, 1, "1601")
-        post_journal(db, 1, "fixed_asset_purchase", {
+        existing = db.query(AccountMove).filter(
+            AccountMove.source_type == "fixed_asset_purchase",
+            AccountMove.source_id == asset_id,
+        ).count()
+        returned = post_journal(db, 1, "fixed_asset_purchase", {
             "original_value": 2000,
             "tax_amount": 0,
             "amount_with_tax": 2000,
@@ -312,8 +327,17 @@ class Test幂等性:
             "date": "2026-06-19",
         })
         after_1601 = _ledger_balance(db, 1, "1601")
-        # 余额不变 → 旧凭证被返回，未创建新凭证
+
+        # 三条一起才证得住幂等：
+        # 1) 余额没变（不能区分「返回旧凭证」与「静默什么都没做」）
         assert after_1601 == before_1601, f"重复过账导致余额变化: {before_1601} → {after_1601}"
+        # 2) 凭证数没增加
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type == "fixed_asset_purchase",
+            AccountMove.source_id == asset_id,
+        ).count() == existing, "重复过账创建了新凭证"
+        # 3) 真的返回了那张旧凭证，不是 None
+        assert returned is not None, "post_journal 未返回旧凭证（静默什么都没做）"
 
 
 class Test一般纳税人专票自动认证:
@@ -343,8 +367,11 @@ class Test一般纳税人专票自动认证:
         db.commit()
         return acct
 
-    def test_一般纳税人专票_自动认证(self, client, db):
-        """一般纳税人 + 专票 → certification_status=certified, certification_date=issue_date"""
+    def test_一般纳税人专票_不自动认证(self, client, db):
+        """一般纳税人 + 专票 → 仍为 n_a，认证要单独调 /certify 并显式给认证日期。
+
+        自动认证已取消：系统不替用户决定「这张专票什么时候认证、算哪个属期抵扣」。
+        """
         acct = self._setup_general_taxpayer(db)
         h = {"X-Account-ID": str(acct.id), "X-Operator": "user"}
         pid = _create_product(client)

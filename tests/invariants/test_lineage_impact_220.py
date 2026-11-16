@@ -161,7 +161,13 @@ class Test无声明字段显式报缺:
         assert impact["declaration"]["conclusion"] == "退出-非真相源"
         assert impact["warning"] == dl.NO_DECLARATION_WARNING
 
-    def test_清单外字段报新缺口并给拼写线索(self, dl, registry):
+    def test_清单外字段报新缺口(self, dl, registry):
+        """注册表里没有的字段 → 报「未声明且无结论」缺口，并标 in_mapping=False。
+
+        原名字还写着「并给拼写线索」，但 compute_impact 的返回结构里
+        没有拼写建议字段（查过 scripts/draw_lineage.py:415-423 的返回键），
+        那半句承诺没有对应实现，已从名字里去掉。
+        """
         impact = dl.compute_impact(registry, "StockMove.no_such_field_l2")
         assert impact["declaration"]["status"] == "未声明且无结论"
         assert impact["declaration"]["in_mapping"] is False

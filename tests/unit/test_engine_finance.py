@@ -332,6 +332,11 @@ class TestReverse:
             AccountMoveLine.move_id == original.id
         ).order_by(AccountMoveLine.id).all()
 
+        # zip 在两侧行数不等时静默截断：冲红凭证少一行（只反向了一半分录）仍能绿，
+        # 所以先钉行数与逐行对应
+        assert len(orig_lines) == 2, f"原凭证应有 2 行，实际 {len(orig_lines)}"
+        assert len(rev_lines) == len(orig_lines), (
+            f"冲红行数 {len(rev_lines)} ≠ 原凭证 {len(orig_lines)}，可能只反向了一半")
         for rl, ol in zip(rev_lines, orig_lines):
             assert rl.debit_l2 == ol.credit_l2
             assert rl.credit_l2 == ol.debit_l2
@@ -368,3 +373,23 @@ class TestReverse:
             AccountMove.is_reversal == True,
         ).all()
         assert len(reversals) == 1
+
+        # 只断条数时，冲红凭证分录为空或金额错仍能绿；补逐行借贷互换（与上一条对称）
+        original = db.query(AccountMove).filter(
+            AccountMove.source_type == "sale_order",
+            AccountMove.source_id == so.id,
+            AccountMove.is_reversal == False,
+        ).first()
+        assert original is not None, "未找到原始销售凭证"
+        rev_lines = db.query(AccountMoveLine).filter(
+            AccountMoveLine.move_id == reversals[0].id
+        ).order_by(AccountMoveLine.id).all()
+        orig_lines = db.query(AccountMoveLine).filter(
+            AccountMoveLine.move_id == original.id
+        ).order_by(AccountMoveLine.id).all()
+        assert rev_lines, "冲红凭证没有任何分录"
+        assert len(rev_lines) == len(orig_lines), (
+            f"冲红行数 {len(rev_lines)} ≠ 原凭证 {len(orig_lines)}")
+        for rl, ol in zip(rev_lines, orig_lines):
+            assert rl.debit_l2 == ol.credit_l2
+            assert rl.credit_l2 == ol.debit_l2

@@ -1,4 +1,5 @@
 """从网页业务入口验证共享事实与实际执行，不操作真实工作区。"""
+from decimal import Decimal
 from helpers import make_headers, get_account_id
 from tests.factories import create_intake, complete_purchase, headers
 from factories import api_create_product, api_create_supplier, api_create_customer
@@ -159,7 +160,7 @@ class TestCompanySale:
         assert ('2026-10-05', '1002', '113.00', '0.00') in entries
         detail = client.get(f'/api/finance/receivable/partner/{customer_id}?partner_type=customer&as_of_date=2026-10-31', headers=headers())
         assert detail.status_code == 200, detail.text
-        assert float(detail.json()['balance']) == 0
+        assert Decimal(str(detail.json()['balance'])) == Decimal("0")
 
 
 class TestConfirmedFixedAsset:
@@ -285,15 +286,18 @@ class TestCompanyPurchase:
         assert result['result']['payment_id'] > 0
         assert 'personal_advance_id' not in result['result']
         lines = [line for v in result['result']['vouchers'] for line in v['lines']]
-        assert sum(float(line['debit']) for line in lines if line['account_code'] == '1405') == 113
+        assert sum(Decimal(str(line['debit'])) for line in lines
+                   if line['account_code'] == '1405') == Decimal('113'), (
+        '库存商品借方合计应为 113')
         bank_data = client.get('/api/bank-accounts', headers=headers()).json()
         bank_rows = bank_data.get('items', []) if isinstance(bank_data, dict) else bank_data
-        assert float(next(row for row in bank_rows if row['id'] == bank_id)['balance']) == 470
+        assert Decimal(str(next(row for row in bank_rows
+                            if row['id'] == bank_id)['balance'])) == Decimal('470')
         purchases = client.get('/api/purchases', headers=headers()).json()['items']
         assert purchases[0]['payment_status'] == 'partial'
         detail = client.get('/api/finance/receivable/partner/2?partner_type=supplier&as_of_date=2026-10-31', headers=headers())
         assert detail.status_code == 200, detail.text
-        assert float(detail.json()['balance']) == -83
+        assert Decimal(str(detail.json()['balance'])) == Decimal("-83")
 
 
 class TestSupplierClearing:
@@ -306,7 +310,7 @@ class TestSupplierClearing:
         assert result['status'] == 'executed', result
         balance = client.get(f"/api/finance/receivable/partner/{facts['partner_id']}?partner_type=supplier&as_of_date=2026-10-31", headers=headers())
         assert balance.status_code == 200, balance.text
-        assert float(balance.json()['balance']) == 0
+        assert Decimal(str(balance.json()['balance'])) == Decimal("0")
         advance = client.get(f"/api/personal-advances/{result['result']['personal_advance_id']}", headers=headers())
         assert advance.status_code == 200, advance.text
         assert advance.json()['settled_entity_type'] == 'purchase_order'
@@ -324,7 +328,10 @@ class TestConcurrentConfirmation:
             responses = list(pool.map(lambda _: client.post(base + '/execute',
                 json={'preview_token': preview['preview_token']}, headers=request_headers), range(2)))
         assert any(response.status_code == 200 and response.json()['status'] == 'executed' for response in responses)
-        assert all(response.status_code in (200, 409) for response in responses), [r.text for r in responses]
+        # 钉住「确实发生过一次 409」：只写 `all(... in (200, 409))` 时，
+        # 两次都 200 也能过——那说明并发保护根本没起作用
+        codes = sorted(response.status_code for response in responses)
+        assert codes == [200, 409], [r.text for r in responses]
         assert len(client.get('/api/invoices', headers=headers()).json()['items']) == 1
         assert len(client.get('/api/purchases', headers=headers()).json()['items']) == 1
 

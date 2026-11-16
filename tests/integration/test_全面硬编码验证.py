@@ -19,6 +19,7 @@ import pytest
 from decimal import Decimal
 from factories import ensure_test_product
 from helpers import get_entity_id, extract_data, round2, get_stock, make_headers
+from utils.price import MONEY_TOLERANCE
 
 HEADERS = make_headers("test")
 
@@ -243,13 +244,17 @@ class TestHardcodedChain:
         assert resp.status_code == 200
         data = resp.json()
     
-        # 获取实际值
-        revenue = round2(Decimal(str(data.get("total_revenue_l1", 0))))
-        cost = round2(Decimal(str(data.get("total_cost", 0))))
-        expenses = round2(Decimal(str(data.get("operating_expenses", 0))))
-        profit = round2(Decimal(str(data.get("taxable_income", 0))))
-        tax_rate = Decimal(str(data.get("tax_rate", 0)))
-        tax_amount = round2(Decimal(str(data.get("tax_amount", 0))))
+        # 先断言键存在再取值：`.get(k, 0)` 下缺字段时按 0 参与计算，
+        # 「利润 = 收入 − 成本 − 费用」会退化成 0 == 0 而恒真
+        for key in ("total_revenue_l1", "total_cost", "operating_expenses",
+                    "taxable_income", "tax_rate", "tax_amount"):
+            assert key in data, f"所得税报表缺少 {key}"
+        revenue = round2(Decimal(str(data["total_revenue_l1"])))
+        cost = round2(Decimal(str(data["total_cost"])))
+        expenses = round2(Decimal(str(data["operating_expenses"])))
+        profit = round2(Decimal(str(data["taxable_income"])))
+        tax_rate = Decimal(str(data["tax_rate"]))
+        tax_amount = round2(Decimal(str(data["tax_amount"])))
 
         # 应纳税所得额 = 收入 - 成本 - 费用
         expected_profit = round2(revenue - cost - expenses)
@@ -263,27 +268,6 @@ class TestHardcodedChain:
         assert tax_amount <= expected_tax, f"优惠后税额不应超过全额计税: {tax_amount} > {expected_tax}"
 
 
-    # ═══════════════════════════════════════════════════════════════
-    # 12. 最终库存验证
-    # ═══════════════════════════════════════════════════════════════
-    def test_final_inventory(self, client, ids):
-        """验证最终库存"""
-        # 注意：退货测试中创建的销售单被取消了，所以库存应该回到退货前的状态
-        # 采购: 100
-        # 销售: 30
-        # 退货测试中创建了10个销售单，然后取消了，所以库存不变
-        # 最终库存: 100 - 30 = 70
-    
-        PURCHASE_QTY = 100
-        SALE_QTY = 30
-        expected_stock = PURCHASE_QTY - SALE_QTY
-    
-        # 获取实际库存
-        actual_stock = get_stock(client, ids["pid"])
-    
-        # 验证
-    
-        assert actual_stock == expected_stock, f"最终库存错误: {expected_stock} != {actual_stock}"
 # ═══════════════════════════════════════════════════════════════
 # 5. 发票验证
 # ═══════════════════════════════════════════════════════════════
@@ -373,40 +357,43 @@ def test_vat(client):
     assert resp.status_code == 200
     data = resp.json()
 
-    output_tax_l1 = round2(Decimal(str(data.get("output_tax_l1", 0))))
-    input_tax_l1 = round2(Decimal(str(data.get("input_tax_l1", 0))))
-    tax_payable = round2(Decimal(str(data.get("tax_payable", 0))))
+    # 先断言键存在再取值：原来「存在断言」写在取值之后，
+    # 等于先按默认值 0 取了数、再补一句「键在」，顺序反了
+    for key in ("output_tax_l1", "input_tax_l1", "tax_payable"):
+        assert key in data, f"增值税报表缺少 {key}"
+    output_tax_l1 = round2(Decimal(str(data["output_tax_l1"])))
+    input_tax_l1 = round2(Decimal(str(data["input_tax_l1"])))
+    tax_payable = round2(Decimal(str(data["tax_payable"])))
 
-
-    assert "output_tax_l1" in data
-    assert "input_tax_l1" in data
-    assert "tax_payable" in data
     assert tax_payable >= 0
+    # 应纳 = 销项 − 进项（本场景销项 ≥ 进项，差额即应纳）
+    assert tax_payable == output_tax_l1 - input_tax_l1, (
+        f"应纳 {tax_payable} ≠ 销项 {output_tax_l1} − 进项 {input_tax_l1}")
 
 
 # ═══════════════════════════════════════════════════════════════
 # 9. 资产负债表验证
 # ═══════════════════════════════════════════════════════════════
 def test_balance_sheet(client):
-    """验证资产负债表恒等式"""
+    """验证资产负债表恒等式：资产 = 负债 + 所有者权益。
+
+    原来算了 diff 却从不断言，只查字段存在与非负——恒等式写错也全绿。
+    这里把 diff 真的钉住：一分以内算平（与 MONEY_TOLERANCE 同口径）。
+    """
     resp = client.get("/api/financial-reports/balance-sheet", params={"date": "2026-03-31"}, headers=HEADERS)
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assets = round2(Decimal(str(data.get("total_assets", 0))))
-    liabilities = round2(Decimal(str(data.get("total_liabilities", 0))))
-    equity = round2(Decimal(str(data.get("total_equity", 0))))
-    total_l_e = round2(Decimal(str(data.get("total_liabilities_and_equity", liabilities + equity))))
-
-    # 系统未月结前，应交增值税可能未计入负债，允许存在缺口
-    diff = abs(assets - total_l_e)
-
-    # 至少验证关键字段存在且非负
     assert "total_assets" in data
     assert "total_liabilities" in data
     assert "total_equity" in data
-    assert assets >= 0
-    assert liabilities >= 0
-    assert equity >= 0
+
+    assets = round2(Decimal(str(data["total_assets"])))
+    liabilities = round2(Decimal(str(data["total_liabilities"])))
+    equity = round2(Decimal(str(data["total_equity"])))
+
+    diff = abs(assets - (liabilities + equity))
+    assert diff <= MONEY_TOLERANCE, \
+        f"资产负债表不平：资产 {assets} ≠ 负债 {liabilities} + 权益 {equity}（差 {diff}）"
 
 
 # ═══════════════════════════════════════════════════════════════

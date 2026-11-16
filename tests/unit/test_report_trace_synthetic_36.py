@@ -144,4 +144,13 @@ def test_real_row_still_uses_normal_trace_when_warning_id_present(db, report):
     )
 
     assert trace['line']['row'] == 36
-    assert trace.get('synthetic_warning') is not True
+    # 键缺失时 .get() 也返回 None，原断言会被「压根没这个键」满足。
+    # 真行下钻必须真的走普通 trace 分支：有报表行身份、有覆盖结论、没有 synthetic 标记。
+    assert 'synthetic_warning' not in trace, trace.get('synthetic_warning')
+    assert trace['line']['code'] == 'BS-36', trace['line']
+    assert trace['coverage_status'] in ('complete', 'partial', 'unknown'), trace
+    assert trace['amount'] is not None, trace
+    # synthetic 分支的 status 恒为 unknown 且没有 unknowns 之外的取数结论；
+    # 真行必须带出自己的 components 结论（哪怕为空也要有 unknowns 说明）
+    assert 'components' in trace and isinstance(trace['components'], list), trace
+    assert trace['unknowns'], "真行无组件时必须给出未解释差额说明，不能静默"

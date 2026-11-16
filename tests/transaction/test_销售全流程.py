@@ -154,23 +154,7 @@ class Test创建销售单:
         }, headers=HEADERS)
         assert resp.status_code == 200, f"创建失败: {resp.text}"
         total = resp.json()["data"]["amount_with_tax"]
-        assert float(total) == 400.0
-
-    @pytest.mark.skip(reason="发票驱动不支持 total_price 差额分配")
-    def test_distribute_to_zero_price_items(self, client, ids):
-        """传 total_price，单价为0 → 差额分配到单价为0的行"""
-
-    @pytest.mark.skip(reason="发票驱动不支持 total_price 差额分配")
-    def test_distribute_to_partial_zero_price_items(self, client, ids):
-        """传 total_price，部分行有单价 → 差额分配到单价为0的行"""
-
-    @pytest.mark.skip(reason="发票驱动不支持 total_price 差额分配")
-    def test_proportional_discount_when_all_have_price(self, client, ids):
-        """传 total_price，所有行有单价 → 按比例打折"""
-
-    @pytest.mark.skip(reason="发票驱动不支持 total_price 差额分配")
-    def test_unit_price_precision_6_digits(self, client, db, ids):
-        """分摊后 unit_price 保留6位小数"""
+        assert Decimal(str(total)) == Decimal("400.00")
 
     def test_duplicate_product_blocked(self, client, ids):
         """销售单重复商品 → 422 ORDER_DUPLICATE_PRODUCT（发票驱动）"""
@@ -227,20 +211,35 @@ class Test创建销售单:
         assert resp.status_code == 200, f"创建失败: {resp.text}"
         assert resp.json()["data"]["related_order_id"] is not None
 
-    def test_t3_purchase_updates_stockmove_and_inventory(self, client, db, ids):
-        """StockMove 与 Inventory 一致（采购入库后）"""
-        amount = 50 * 10  # 不含税合计 = 500
-        resp = client.post("/api/invoices/quick", json={
+    @pytest.mark.parametrize("direction, qty, unit_price, invoice_prefix, label", [
+        pytest.param("in", 50, "10.00", "INV-IN-T3", "采购入库", id="purchase_in"),
+        pytest.param("out", 20, "20.00", "INV-OUT-T3S", "销售出库", id="sale_out"),
+    ])
+    def test_t3_stockmove_matches_inventory(self, client, db, ids, direction, qty,
+                                            unit_price, invoice_prefix, label):
+        """StockMove 合计必须等于 Inventory 缓存数量——入库、出库两个方向都成立。
+
+        两档只有方向、数量、单价不同；断言同为「两者一致」。
+        """
+        amount = qty * int(Decimal(unit_price))
+        is_in = direction == "in"
+        payload = {
 
             "certification_status": 'n_a',
             "is_red_invoice": False,
-            "invoice_no": uniq("INV-IN-T3"), "direction": "in", "invoice_type": "ordinary",
+            "invoice_no": uniq(invoice_prefix), "direction": direction,
+            "invoice_type": "ordinary",
             "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
-            "issue_date": "2026-01-05", "purchase_order_action": "auto_create",
-            "items": [{"product_id": ids["pid"], "quantity": 50, "unit_price": "10.00", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), f"采购失败: {resp.text}"
+            "counterparty_name": "测试供应商" if is_in else "测试客户",
+            "seller_name": "本公司" if not is_in else "测试供应商",
+            "buyer_name": "本公司" if is_in else "测试客户",
+            "issue_date": "2026-01-05" if is_in else "2026-01-15",
+            ("purchase_order_action" if is_in else "sale_order_action"): "auto_create",
+            "items": [{"product_id": ids["pid"], "quantity": qty,
+                       "unit_price": unit_price, "tax_rate": "0"}],
+        }
+        resp = client.post("/api/invoices/quick", json=payload, headers=HEADERS)
+        assert resp.status_code in (200, 201), f"{label}失败: {resp.text}"
 
         sm_sum = db.query(sqlfunc.sum(StockMove.quantity_l1)).filter(
             StockMove.product_id == ids["pid"], StockMove.account_id == 1
@@ -248,33 +247,9 @@ class Test创建销售单:
         inv = db.query(Inventory).filter(
             Inventory.product_id == ids["pid"], Inventory.account_id == 1
         ).first()
-        assert inv is not None, "采购后应有 Inventory 记录"
+        assert inv is not None, f"{label}后应有 Inventory 记录"
         assert sm_sum == Decimal(str(inv.quantity_l4)), \
-            f"StockMove({sm_sum}) ≠ Inventory({inv.quantity_l4})"
-
-    def test_t3_sale_keeps_consistency(self, client, db, ids):
-        """StockMove 与 Inventory 一致（销售出库后）"""
-        amount = 20 * 20  # 不含税合计 = 400
-        resp = client.post("/api/invoices/quick", json={
-
-            "certification_status": 'n_a',
-            "is_red_invoice": False,
-            "invoice_no": uniq("INV-OUT-T3S"), "direction": "out", "invoice_type": "ordinary",
-            "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
-            "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
-            "issue_date": "2026-01-15", "sale_order_action": "auto_create",
-            "items": [{"product_id": ids["pid"], "quantity": 20, "unit_price": "20.00", "tax_rate": "0"}],
-        }, headers=HEADERS)
-        assert resp.status_code == 200, f"销售失败: {resp.text}"
-
-        sm_sum = db.query(sqlfunc.sum(StockMove.quantity_l1)).filter(
-            StockMove.product_id == ids["pid"], StockMove.account_id == 1
-        ).scalar() or 0
-        inv = db.query(Inventory).filter(
-            Inventory.product_id == ids["pid"], Inventory.account_id == 1
-        ).first()
-        assert sm_sum == Decimal(str(inv.quantity_l4)), \
-            f"销售后 StockMove({sm_sum}) ≠ Inventory({inv.quantity_l4})"
+            f"{label}后 StockMove({sm_sum}) ≠ Inventory({inv.quantity_l4})"
 
     def test_t4_valuation_formula(self, client, db, ids):
         """average_cost × quantity = total_value"""

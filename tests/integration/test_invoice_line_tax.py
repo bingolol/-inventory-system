@@ -2,6 +2,8 @@
 import uuid
 from decimal import Decimal
 
+import pytest
+
 from commands.base import dispatch
 from commands.product_commands import AdjustInventory
 from database import SessionLocal, set_maintenance_mode
@@ -92,10 +94,27 @@ def test_line_tax_sum_mismatch_is_rejected_atomically(client):
     assert client.get('/api/invoices', headers=_headers()).json()['total'] == 0
 
 
-def test_single_line_purchase_with_explicit_line_tax_persists(client, db):
+@pytest.mark.parametrize("line_gross", [
+    pytest.param('113.00', id="显式给行含税"),
+    pytest.param(None, id="只给行税额-走归一路径"),
+])
+def test_single_line_purchase_line_tax_persists(client, db, line_gross):
+    """单行进项票：行税额与行含税都要落到发票行和自动生成的采购行上。
+
+    两轮只有「item 里给不给 amount_with_tax」不同：
+    - 显式给：原样落库，不被重算；
+    - 不给：走归一化路径由行税额推出含税。
+    两条路径都必须得到 tax=13.00 / gross=113.00，所以断言取并集。
+    """
     _switch_to_general(client)
     product_id, _ = api_create_product(client, _headers())
     invoice_no = f'LINE-SINGLE-{uuid.uuid4().hex[:10].upper()}'
+    item = {
+        'product_id': product_id, 'quantity': 1, 'unit_price': '100.00',
+        'tax_rate': '0.13', 'tax_amount': '13.00',
+    }
+    if line_gross is not None:
+        item['amount_with_tax'] = line_gross
     payload = {
 
         "certification_status": 'n_a', "is_red_invoice": False,
@@ -111,43 +130,15 @@ def test_single_line_purchase_with_explicit_line_tax_persists(client, db):
         'issue_date': '2026-06-15',
         'purchase_order_action': 'auto_create',
         'payment_method': 'company',
-        'items': [{
-            'product_id': product_id, 'quantity': 1, 'unit_price': '100.00',
-            'tax_rate': '0.13', 'tax_amount': '13.00', 'amount_with_tax': '113.00',
-        }],
+        'items': [item],
     }
     response = _post_quick(client, payload)
     assert response.status_code == 200, response.text
 
     invoice = db.query(Invoice).filter(Invoice.invoice_no == invoice_no).one()
-    item = invoice.items[0]
-    assert item.tax_amount_l1 == Decimal('13.00')
-    assert item.amount_with_tax_l1 == Decimal('113.00')
-    order = db.query(PurchaseOrder).filter(PurchaseOrder.id == invoice.related_order_id).one()
-    assert order.items[0].tax_amount_l1 == Decimal('13.00')
-    assert order.items[0].amount_with_tax_l1 == Decimal('113.00')
-
-
-def test_single_line_purchase_tax_only_copies_normalized_line(client, db):
-    _switch_to_general(client)
-    product_id, _ = api_create_product(client, _headers())
-    response = _post_quick(client, {
-
-        "certification_status": 'n_a', "is_red_invoice": False,
-        'invoice_no': f'LINE-TAX-ONLY-{uuid.uuid4().hex[:10].upper()}',
-        'direction': 'in', 'invoice_type': 'ordinary',
-        'amount_with_tax': '113.00', 'tax_amount': '13.00', 'tax_rate': '0.13',
-        'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
-        'buyer_name': '本账本', 'issue_date': '2026-06-15',
-        'purchase_order_action': 'auto_create', 'payment_method': 'company',
-        'items': [{
-            'product_id': product_id, 'quantity': 1, 'unit_price': '100.00',
-            'tax_rate': '0.13', 'tax_amount': '13.00',
-        }],
-    })
-    assert response.status_code == 200, response.text
-    invoice = db.query(Invoice).filter(
-        Invoice.invoice_no == response.json()['data']['invoice_no']).one()
+    invoice_item = invoice.items[0]
+    assert invoice_item.tax_amount_l1 == Decimal('13.00')
+    assert invoice_item.amount_with_tax_l1 == Decimal('113.00')
     order = db.query(PurchaseOrder).filter(PurchaseOrder.id == invoice.related_order_id).one()
     assert order.items[0].tax_amount_l1 == Decimal('13.00')
     assert order.items[0].amount_with_tax_l1 == Decimal('113.00')

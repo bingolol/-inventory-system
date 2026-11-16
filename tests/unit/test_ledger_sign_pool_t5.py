@@ -7,6 +7,7 @@
 from datetime import date
 from decimal import Decimal
 
+import sqlite3
 import pytest
 from sqlalchemy import text
 
@@ -129,27 +130,35 @@ def test_expense_side_flip_turns_view_parity_red(db, typed_accounts, monkeypatch
     assert actual != expected, "expense side 翻回去后视图对拍仍绿，反证失效"
 
 
-def test_pool_fragment_matches_python_over_the_whole_vocabulary(db):
-    """账套清单里每种科目类型，SQL 片段与 Python 判定都同号。"""
-    diverged = _parity_divergences(
-        db.connection(), SIGNED_AMOUNT_CASE_SQL, sorted(_type_to_code()))
-    assert diverged == [], f"两面口径分叉：{diverged}"
+@pytest.mark.parametrize("types, label", [
+    pytest.param("vocabulary", "账套清单里每种科目类型",
+                 id="vocabulary"),
+    pytest.param("edge", "空类型/NULL/大小写分叉/表外类型",
+                 id="edge_shapes"),
+])
+def test_pool_fragment_matches_python(db, types, label):
+    """SQL 符号池片段与 Python 判定必须同号——真实词汇与边界形状都要对齐。
 
-
-def test_pool_fragment_matches_python_for_shapes_without_a_real_row(db):
-    """空类型、NULL 类型、大小写分叉、不在声明表里的科目类型：表达式层也要同号。
-
-    account_type 列 NOT NULL 且账套用词全小写，这些形状进不了真行，只能在
-    表达式层对齐——`in` 集合判定大小写敏感（SQLite 文本比较 BINARY 排序，
-    列未声明 COLLATE），SQL 侧 IN 白名单与 Python 的 `in frozenset` 才不会
-    一个认 'Asset' 一个不认。
+    边界形状（空类型、NULL、大小写分叉、不在声明表里的类型）进不了真行
+    （account_type 列 NOT NULL 且账套用词全小写），只能在表达式层对齐：
+    `in` 集合判定大小写敏感（SQLite 文本比较 BINARY 排序，列未声明 COLLATE），
+    SQL 侧 IN 白名单与 Python 的 `in frozenset` 才不会一个认 'Asset' 一个不认。
     """
-    diverged = _parity_divergences(db.connection(), SIGNED_AMOUNT_CASE_SQL, EDGE_TYPES)
-    assert diverged == [], f"两面口径分叉：{diverged}"
+    account_types = (sorted(_type_to_code()) if types == "vocabulary"
+                     else EDGE_TYPES)
+    diverged = _parity_divergences(
+        db.connection(), SIGNED_AMOUNT_CASE_SQL, account_types)
+    assert diverged == [], f"{label}两面口径分叉：{diverged}"
 
 
 def test_null_side_keeps_the_existing_aggregate_semantics(db):
-    """借贷一侧为 NULL 时，视图按 0 参与定号，与 coalesce(sum(...), 0) 既有口径一致。"""
+    """借贷一侧为 NULL 时，符号池片段按 0 参与定号（表达式层）。
+
+    原 docstring 说「视图按 0 参与定号，与 coalesce(sum(...),0) 既有口径一致」，
+    但这条只把 CASE 片段拼成 SELECT 求值，**没有查视图、没有 SUM、没有 coalesce**。
+    视图一致性由 test_view_ddl_embeds_sign_pool 覆盖，聚合由
+    test_view_row_and_total_match_python_pool 覆盖。这条钉的只是表达式层。
+    """
     connection = db.connection()
     for account_type, expected in [("liability", 5), ("asset", -5)]:
         value = _case_value(connection, account_type, SIGNED_AMOUNT_CASE_SQL,
@@ -249,7 +258,10 @@ def test_222104_audit_balance_is_fed_by_the_view(db):
     connection = db.connection()
     connection.execute(text("DROP VIEW " + VIEW_NAME))
     try:
-        with pytest.raises(Exception, match="no such table"):
+        # 钉 SQLAlchemy 的 OperationalError，不用裸 Exception：
+        # 否则把无关异常（AttributeError / TypeError）也当成「视图被消费」的证据
+        from sqlalchemy.exc import OperationalError
+        with pytest.raises(OperationalError, match="no such table"):
             audit_222104(db, ledger.id)
     finally:
         # 视图是本票的生产防线对象，测试里摘掉必须在同一用例内装回，不留给后续用例
@@ -318,8 +330,11 @@ def test_create_all_recreates_a_missing_view_on_existing_tables(db, typed_accoun
     ).scalar() == expected
 
 
-def test_checkfirst_recognises_the_current_definition_only(db):
+def test_checkfirst_recognises_the_current_definition_only():
     """checkfirst 的三种现状分别判：无视图 / 旧定义 / 仅换行差异的当前定义。
+
+    不需要 db fixture：三条断言都是纯字符串比较（`_is_current` 只看定义文本），
+    多余的 fixture 会拖慢并制造「依赖 DB」的错觉。
 
     这一支管住的是「非维护模式下 create_all 不执行 DDL」那条真实约束：
     一致时不动 DDL，视图才不会撞引擎的 DDL 红线（阶段3 曾因此 6 条 setup ERROR）。

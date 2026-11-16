@@ -31,6 +31,24 @@ def _logs_since(db, since_id, entity_type, entity_id):
     ).order_by(OperationLog.id.asc()).all()
 
 
+def _assert_exactly_one_create_log(db, since_id, entity_type, entity_id,
+                                   operator, detail_fragments):
+    """建单必须恰好写 1 条 create 日志，操作人与文案片段都对。
+
+    销售单与采购单的建单入参差异大（customer/supplier、deduct_inventory、
+    inventory_account_code），不适合并成参数表；但断言部分完全同形，抽到这里。
+    """
+    logs = _logs_since(db, since_id, entity_type, entity_id)
+    assert len(logs) == 1, (
+        f"创建 {entity_type} 应恰好 1 条日志（Emit-as-Log），"
+        f"实际 {len(logs)} 条: {[l.detail for l in logs]}")
+    assert logs[0].operation == "create"
+    assert logs[0].operator == operator
+    for fragment in detail_fragments:
+        assert fragment in logs[0].detail, (
+            f"日志详情应含 {fragment!r}，实际 {logs[0].detail!r}")
+
+
 @pytest.mark.usefixtures("bootstrap_db")
 class TestEmitAsLogSingleWrite:
     """每个写操作应恰好写 1 条 OperationLog（Emit-as-Log 单一写入点）"""
@@ -50,12 +68,12 @@ class TestEmitAsLogSingleWrite:
             auto_generated_from="INV-FIXTURE",
         has_invoice=True, payment_method='company'), db)
 
-        logs = _logs_since(db, before, "sale_order", order.id)
-        assert len(logs) == 1, f"创建销售单应恰好 1 条日志（Emit-as-Log），实际 {len(logs)} 条: {[l.detail for l in logs]}"
-        assert logs[0].operation == "create"
-        assert logs[0].operator == "ai"
-        assert "自动生成销售单" in logs[0].detail  # 发票驱动建单的现行日志文案
-        assert "价税合计=40.00" in logs[0].detail  # 2×20=40
+        _assert_exactly_one_create_log(
+            db, before, "sale_order", order.id, operator="ai",
+            detail_fragments=["自动生成销售单", "价税合计=40.00"])
+        # 直接断言：订单本身必须落库（helper 只管日志）
+        assert order.id is not None
+        assert db.get(type(order), order.id) is not None
 
     def test_create_purchase_exactly_one_log(self, db):
         """创建采购单 → 恰好 1 条日志"""
@@ -72,11 +90,12 @@ class TestEmitAsLogSingleWrite:
             inventory_account_code="1405",
         deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
 
-        logs = _logs_since(db, before, "purchase_order", order.id)
-        assert len(logs) == 1, f"创建采购单应恰好 1 条日志，实际 {len(logs)} 条: {[l.detail for l in logs]}"
-        assert logs[0].operation == "create"
-        assert logs[0].operator == "user"
-        assert "自动生成采购单" in logs[0].detail  # 发票驱动建单的现行日志文案
+        _assert_exactly_one_create_log(
+            db, before, "purchase_order", order.id, operator="user",
+            detail_fragments=["自动生成采购单"])
+        # 直接断言：订单本身必须落库（helper 只管日志）
+        assert order.id is not None
+        assert db.get(type(order), order.id) is not None
 
     def test_cancel_sale_exactly_one_log(self, db):
         """取消销售单 → 恰好 1 条日志，operation=update"""

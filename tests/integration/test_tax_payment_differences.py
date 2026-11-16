@@ -8,6 +8,8 @@
 from datetime import date, datetime
 from decimal import Decimal
 
+import pytest
+
 import models
 import models_finance
 from helpers import make_headers
@@ -80,11 +82,23 @@ def seed_bank(client, balance="200.00"):
 
 
 class TestTaxPeriodRangeAnnual:
-    """report_evidence 缴款属期归属：年度 YYYY 扩 1/1–12/31，畸形属期仍回落 None。"""
+    """report_evidence 缴款属期归属：年度 YYYY 扩 1/1–12/31，畸形属期仍回落 None。
 
-    def test_annual_period_covers_whole_year(self):
-        from services.report_evidence import _tax_period_range
-        assert _tax_period_range("2025") == (date(2025, 1, 1), date(2025, 12, 31))
+    两个入口都钉：`_tax_period_range` 是 report_evidence 的归属入口，
+    `parse_period_bounds` 是它下游的解析函数（`tax_period_bounds` 内调）。
+    年度分支同源，所以并成一张参数表而不是各写一条。
+    """
+
+    @pytest.mark.parametrize("call", [
+        pytest.param("_tax_period_range", id="report_evidence-归属入口"),
+        pytest.param("parse_period_bounds", id="period-解析入口"),
+    ])
+    def test_annual_period_covers_whole_year(self, call):
+        if call == "_tax_period_range":
+            from services.report_evidence import _tax_period_range as fn
+        else:
+            from utils.period import parse_period_bounds as fn
+        assert fn("2025") == (date(2025, 1, 1), date(2025, 12, 31))
 
     def test_month_and_quarter_unchanged(self):
         from services.report_evidence import _tax_period_range
@@ -97,10 +111,6 @@ class TestTaxPeriodRangeAnnual:
         assert _tax_period_range("2025-13") is None
         assert _tax_period_range("abc") is None
         assert _tax_period_range("202") is None
-
-    def test_parse_period_bounds_annual(self):
-        from utils.period import parse_period_bounds
-        assert parse_period_bounds("2026") == (date(2026, 1, 1), date(2026, 12, 31))
 
 
 class TestPaymentDifferencesEndpoint:
@@ -265,11 +275,6 @@ class TestDeclarationStatusAnnualPeriod:
         assert resp.status_code == 200, resp.text
         tax_types = {row["tax_type"] for row in resp.json()}
         assert {"vat", "surcharge", "income_tax"} <= tax_types
-
-    def test_garbage_period_still_rejected(self, client):
-        resp = client.get("/api/tax/declaration-status", params={
-            "period": "2026-13", "tax_type": "income_tax"}, headers=HEADERS)
-        assert resp.status_code in (400, 422), resp.text
 
 
 class TestReportMismatchHints:

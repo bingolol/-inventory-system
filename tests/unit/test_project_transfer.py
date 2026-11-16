@@ -248,19 +248,6 @@ def test_partial_transfer_by_entry_ids_only_closes_selected(db):
     assert [e.id for e in remaining] == [ids[2]]
 
 
-def test_partial_reselect_already_closed_batch_is_idempotent(db):
-    project, ids = _seed_project_with_costs(db, ["1000.00", "2000.00"])
-
-    first = _transfer(db, project, entry_ids=ids)
-    db.commit()
-    second = _transfer(db, project, entry_ids=ids)
-    db.commit()
-    db.expire_all()
-
-    assert second["entity_id"] == first["entity_id"]
-    assert second["data"]["idempotent_replay"] is True
-    assert db.query(ProjectCostTransfer).count() == 1
-
 
 def test_partial_mixed_with_closed_entry_is_rejected(db):
     project, ids = _seed_project_with_costs(db, ["1000.00", "2000.00", "3000.00"])

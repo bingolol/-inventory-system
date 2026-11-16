@@ -508,6 +508,15 @@ class TestReconciliationRollback:
         first = _plan(db, plan_env)
         second = _plan(db, plan_env)
 
+        # 稳定性：同一账态连算两次，hash 必须一致
         assert first.plan_hash == second.plan_hash
         assert first.to_dict()["plan_hash"] == first.plan_hash
         assert first.to_dict()["total_proposed"] == "101.00"
+
+        # 敏感性：金额变了 hash 必须跟着变（函数名里的 sensitive_to_amount）
+        _add_receipt(db, plan_env, key="hash2", day=date(2026, 6, 21),
+                     amount="50.00", sale_order_id=_sale.id)
+        changed = _plan(db, plan_env)
+        assert changed.plan_hash != first.plan_hash, (
+            "金额变化后 plan_hash 未变，计划对金额不敏感")
+        assert changed.to_dict()["total_proposed"] != first.to_dict()["total_proposed"]

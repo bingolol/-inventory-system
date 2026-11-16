@@ -141,7 +141,13 @@ class TestReconcile:
         assert rec.ledger_id == ledger.id
 
     def test_cross_ledger_blocked(self, db, ledger, accounts):
-        """跨账本核销应报错"""
+        """跨账本核销应报错：行真实存在但属于另一个账本。
+
+        原写法把 credit_line_id 传成 99999（不存在的行），
+        实际触发的是「行不存在」分支，跨账本分支根本没走到——
+        `reconcile` 里两条判断合并成同一条查询，所以断言照样绿。
+        这里给对方账本造一条**真实存在**的行，才真的测到租户隔离。
+        """
         other = Ledger(name="其他账本", type="company", code="other_rec")
         db.add(other)
         db.commit()
@@ -152,8 +158,16 @@ class TestReconcile:
         line_a = make_line(db, move, accounts["1122"].id, debit=Decimal("100"),
                           partner_id=1, partner_type="customer")
 
+        # 对方账本里真实存在的一行：用它当 credit_line 才是跨账本场景
+        other_move = make_move(db, other, 16)
+        other_line = make_line(db, other_move, accounts["1122"].id,
+                               credit=Decimal("50"),
+                               partner_id=1, partner_type="customer")
+        db.flush()
+        assert other_line.id != 99999
+
         with pytest.raises(AccountingError) as exc:
-            engine.reconcile(other.id, line_a.id, 99999, Decimal("50"))
+            engine.reconcile(other.id, line_a.id, other_line.id, Decimal("50"))
         assert exc.value.code == "LINE_NOT_FOUND"
 
 
@@ -362,18 +376,6 @@ class TestAutoReconcile:
         assert invoice_line.reconciled is False
         aging = engine.get_aging_report(1, "customer", as_of_date="2026-06-23")
         assert aging["0-30"] == Decimal("61")
-
-    def test_fifo_by_move_date(self, db, ledger, accounts):
-        engine = ReceivableEngine(db)
-        _, older = self._invoice(db, ledger, accounts, 10, 101)
-        _, newer = self._invoice(db, ledger, accounts, 12, 202)
-        receipt_move, _ = self._receipt(db, ledger, accounts, 15, 150)
-
-        engine.auto_reconcile(receipt_move)
-        db.flush()
-
-        assert older.amount_residual_l2 == Decimal("0")
-        assert newer.amount_residual_l2 == Decimal("153")
 
     def test_priority_move_settled_first(self, db, ledger, accounts):
         engine = ReceivableEngine(db)

@@ -412,30 +412,23 @@ class TestAnnualDeclarationReadsAnnualFacts(_DeclarationPathBase):
 
 
 class TestQuarterDeclarationReadsPrepaymentFacts(_DeclarationPathBase):
-    """季度属期 → prepayment 口径：prepayment/2026 Q1 事实行 → 5% 优惠。"""
+    """季度属期 → prepayment 口径：读本季度预缴事实行，不误读 annual。
 
-    def test_quarter_declaration_reads_prepayment_facts(self, db):
+    Q1 与 Q4 各跑一次：Q4 的预缴期末是 12-31，与年度口径同一天，
+    最容易被误读成 annual；只种 Q4 预缴行时若误读 annual 会因无行转待核
+    （25% 参考值 22500），断言会红。所以 Q4 那一格必须保留。
+    """
+
+    @pytest.mark.parametrize("quarter", [
+        pytest.param(1, id="Q1"),
+        pytest.param(4, id="Q4-不得误读annual"),
+    ])
+    def test_quarter_declaration_reads_prepayment_facts(self, db, quarter):
         ensure_default_account(db, account_id=1)
-        _seed_only(db, 1, caliber="prepayment", year=2026, quarter=1)
-        self._seed_q_income(db, 2026, 1)
+        _seed_only(db, 1, caliber="prepayment", year=2026, quarter=quarter)
+        self._seed_q_income(db, 2026, quarter)
 
-        result = self._result(db, year=2026, quarter=1)
-
-        assert result["income_type"] == "small_micro"
-        assert result["actual_tax_payable"] == Decimal("4500.00")
-        assert result["small_micro_unconfirmed"] is False
-
-
-class TestQ4DeclarationReadsPrepaymentQ4NotAnnual(_DeclarationPathBase):
-    """Q4 预缴期末是 12-31，仍必须读 prepayment/Q4 行而不是 annual 行。"""
-
-    def test_q4_declaration_reads_prepayment_q4_not_annual(self, db):
-        ensure_default_account(db, account_id=1)
-        # 只种 Q4 预缴行：若误读 annual 口径会因无行转待核（25% 参考值 22500）
-        _seed_only(db, 1, caliber="prepayment", year=2026, quarter=4)
-        self._seed_q_income(db, 2026, 4)
-
-        result = self._result(db, year=2026, quarter=4)
+        result = self._result(db, year=2026, quarter=quarter)
 
         assert result["income_type"] == "small_micro"
         assert result["actual_tax_payable"] == Decimal("4500.00")

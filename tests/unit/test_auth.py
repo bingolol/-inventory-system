@@ -26,10 +26,12 @@ def admin_session(db):
 
 class TestLogin:
     def test_wrong_password_returns_401(self, admin_session):
-        with pytest.raises(Exception) as exc:
+        # 钉具体异常类型 + 错误码：裸 Exception 下 AttributeError/TypeError 也算通过，
+        # `or` 并联又让任意一侧含词即过
+        with pytest.raises(BusinessError) as exc:
             login(LoginRequest(username="admin", password="wrong"),
                   request=None, db=admin_session)
-        assert "401" in str(exc.value) or "用户名或密码错误" in str(exc.value)
+        assert exc.value.code is ErrorCode.AUTH_INVALID_CREDENTIALS, exc.value.code
 
     def test_correct_password_returns_token(self, admin_session):
         result = login(LoginRequest(username="admin", password="admin"),
@@ -68,9 +70,12 @@ class TestAutoLoginPasswordIsNotGuessed:
         assert user.password_hash != _hash_password("admin", user.password_salt)
         assert user.password_hash == _hash_password("从环境来的口令", user.password_salt)
         # 猜出来的 admin 进不来，真口令进得来
-        with pytest.raises(Exception):
+        # 钉具体异常类型 + 错误码：进不来的原因必须是「凭据无效」，
+        # 不能是 DB 炸了之类的偶然失败
+        with pytest.raises(BusinessError) as exc2:
             login(LoginRequest(username="admin", password="admin"),
                   request=None, db=db)
+        assert exc2.value.code is ErrorCode.AUTH_INVALID_CREDENTIALS, exc2.value.code
         assert login(LoginRequest(username="admin", password="从环境来的口令"),
                      request=None, db=db).access_token
 
