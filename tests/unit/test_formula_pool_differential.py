@@ -197,7 +197,12 @@ class TestInventoryTotalValueSource:
         """单价为 0 时现算发 None；切换后按引擎列如实给值，不猜 0 也不伪造缺失。"""
         inv, _moves = self._seed(db, self.DIVISIBLE)
         inv.average_cost_l4 = Decimal("0")
+        # 旧口径：现算（单价 × 数量），单价为 0 时返回 None
         assert _legacy_inventory_value(inv) is None
+        # 新口径：直接取引擎列，不因单价为 0 就折成 None 或 0
+        assert inv.total_value_l4 is not None, "引擎列必须有值，不得因单价为 0 伪造缺失"
+        assert inv.total_value_l4 == Decimal(str(inv.total_value_l4)).quantize(
+            Decimal("0.01")), inv.total_value_l4
 
 
 def _legacy_surcharge(vat_payable_l1, halved, urban_tier, ref_date=None):

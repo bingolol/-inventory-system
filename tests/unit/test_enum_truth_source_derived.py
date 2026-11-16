@@ -140,7 +140,13 @@ def test_legacy_asset_category_stays_readable_and_savable():
     """
     from datetime import datetime
 
+    import pytest
+
+    from errors import BusinessError, ErrorCode
     from schemas.finance import FixedAssetOut, FixedAssetUpdate, IntangibleAssetUpdate
+    from services.asset_category import (
+        ensure_fixed_asset_category_change, ensure_intangible_asset_category_change,
+    )
 
     legacy = "老板当年随手写的类别"
     assert FixedAssetUpdate(category=legacy).category == legacy
@@ -152,6 +158,16 @@ def test_legacy_asset_category_stays_readable_and_savable():
         created_at=datetime(2026, 1, 1), updated_at=datetime(2026, 1, 1),
     )
     assert asset.category == legacy
+
+    # 写入口三条判据：原样保存放行、清空放行、改成清单外的值拒绝
+    ensure_fixed_asset_category_change(stored_category=legacy,
+                                       incoming_category=legacy)
+    ensure_intangible_asset_category_change(stored_category=legacy,
+                                            incoming_category=legacy)
+    with pytest.raises(BusinessError) as exc:
+        ensure_fixed_asset_category_change(stored_category=legacy,
+                                           incoming_category="另一个随手写的")
+    assert exc.value.code is ErrorCode.ASSET_CATEGORY_INVALID
 
 
 def test_mcp_fixed_asset_category_is_required_without_default():
