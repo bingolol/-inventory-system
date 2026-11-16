@@ -81,7 +81,7 @@ def test_reverse_with_cache_row_normal_path_unchanged(seeded):
 
     inv = db.query(models.Inventory).filter(models.Inventory.product_id == pid).one()
     assert inv.quantity_l4 == 0
-    assert float(inv.total_value_l4) == 0.0
+    assert Decimal(str(inv.total_value_l4)) == 0.0
     assert db.query(models.StockMove).filter(
         models.StockMove.source_type == "purchase_order_reversal",
         models.StockMove.source_id == 1,

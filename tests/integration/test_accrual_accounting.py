@@ -387,7 +387,7 @@ def test_pay_expense(client, amount, expected_balance, description):
 
     assert payment_resp.status_code == 200, payment_resp.text
     payment_data = payment_resp.json()
-    assert payment_data.get("data", payment_data)["amount"] == float(amount)
+    assert payment_data.get("data", payment_data)["amount"] == Decimal(str(amount))
 
     # 验证：费用状态已更新
     expense_list = client.get("/api/expenses", headers={"X-Account-ID": "1"})

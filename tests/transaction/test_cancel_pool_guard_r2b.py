@@ -72,7 +72,7 @@ class TestCancelShapeReversalGuard:
         ])
         db.flush()
         pool = _pool(db, product.id)
-        assert (pool.quantity_l4, float(pool.total_value_l4)) == (5, 30.00), \
+        assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, 30.00), \
             f"造数后池异常: qty={pool.quantity_l4} value={pool.total_value_l4}"
         # 造数落库：守卫拒绝后的 db.rollback() 只回滚失败的那次写操作
         db.commit()
@@ -102,7 +102,7 @@ class TestCancelShapeReversalGuard:
             StockMove.source_id == purchase_a.id,
         ).count() == 0
         pool = _pool(db, product.id)
-        assert (pool.quantity_l4, float(pool.total_value_l4)) == (5, 30.00)
+        assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, 30.00)
 
     def test_items_with_cancel_status_pool_sufficient_succeeds(self, db):
         """反向用例：池充足时取消形态照常成功（守卫只拦穿底）"""
@@ -113,7 +113,7 @@ class TestCancelShapeReversalGuard:
         ], supplier.id)
         db.flush()
         pool = _pool(db, product.id)
-        assert (pool.quantity_l4, float(pool.total_value_l4)) == (5, 50.00)
+        assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, 50.00)
 
         order = dispatch(UpdateOrderItems(
             order_type="purchase", account_id=1, operator="test",
@@ -125,4 +125,4 @@ class TestCancelShapeReversalGuard:
         db.flush()
         assert order.status == "cancelled"
         pool = _pool(db, product.id)
-        assert (pool.quantity_l4, float(pool.total_value_l4)) == (0, 0.00)
+        assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (0, 0.00)

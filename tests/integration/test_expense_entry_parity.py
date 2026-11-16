@@ -527,7 +527,7 @@ class Test进凭证字段在操作之前就被拦:
         rows = client.get("/api/expenses?page=1&page_size=50",
                           headers=make_headers()).json()["items"]
         row = next(item for item in rows if item["id"] == expense_id)
-        assert float(row["amount"]) == 100.0, row
+        assert Decimal(str(row["amount"])) == Decimal("100.0"), row
         assert row["functional_category"] == "管理费用", row
 
     def test_描述等不进凭证的字段可以改(self, client, db):
@@ -591,7 +591,7 @@ class Test进凭证字段在操作之前就被拦:
         row = next(item for item in rows if item["id"] == expense_id)
         assert row[field] == expected, row
         # 进凭证的金额不得被这次保存顺手改掉
-        assert float(row["amount"]) == 100.0, row
+        assert Decimal(str(row["amount"])) == Decimal("100.0"), row
 
     def test_前端全量载荷改金额仍被拒(self, client, db):
         """同形状载荷里真的改了金额 → 仍要拒绝，文案点名「金额」。"""
@@ -610,7 +610,7 @@ class Test进凭证字段在操作之前就被拦:
         rows = client.get("/api/expenses?page=1&page_size=50",
                           headers=make_headers()).json()["items"]
         row = next(item for item in rows if item["id"] == expense_id)
-        assert float(row["amount"]) == 100.0, row
+        assert Decimal(str(row["amount"])) == Decimal("100.0"), row
 
     def test_前端全量载荷改业务日期仍被拒(self, client, db):
         """改到另一个月 → 仍要 422。

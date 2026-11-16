@@ -310,7 +310,7 @@ class TestSupplierClearing:
         assert result['status'] == 'executed', result
         balance = client.get(f"/api/finance/receivable/partner/{facts['partner_id']}?partner_type=supplier&as_of_date=2026-10-31", headers=headers())
         assert balance.status_code == 200, balance.text
-        assert float(balance.json()['balance']) == 0
+        assert Decimal(str(balance.json()['balance'])) == Decimal("0")
         advance = client.get(f"/api/personal-advances/{result['result']['personal_advance_id']}", headers=headers())
         assert advance.status_code == 200, advance.text
         assert advance.json()['settled_entity_type'] == 'purchase_order'

@@ -612,11 +612,11 @@ class TestIncomeTaxThreeAmounts:
             tax_supplement=Decimal("350.00"),
         special_business_prepaid=Decimal("0")), db)
         summary = TaxCheckEngine(db, 1).execute("2026-09")["income_tax_summary"]
-        assert summary["system_estimated_tax_payable"] == float(system["actual_tax_payable"])
+        assert summary["system_estimated_tax_payable"] == Decimal(str(system["actual_tax_payable"]))
         assert summary["declared_tax_payable"] == 350.0
         assert summary["paid_amount"] == 0.0
-        assert summary["diff_system_vs_declared"] == float(
-            system["actual_tax_payable"] - Decimal("350.00"))
+        assert summary["diff_system_vs_declared"] == Decimal(str(
+            system["actual_tax_payable"] - Decimal("350.00")))
         assert summary["diff_declared_vs_paid"] == 350.0
         assert summary["diff_system_vs_declared"] != 0
         assert summary["diff_declared_vs_paid"] != 0

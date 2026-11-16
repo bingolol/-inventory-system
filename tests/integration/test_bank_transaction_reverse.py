@@ -2,6 +2,7 @@
 
 照现有命令全射程：手录流水无凭证 → 镜像流水冲红；AI 调用走 ConfirmMiddleware 二次确认。
 """
+from decimal import Decimal
 import uuid
 
 import models
@@ -37,7 +38,7 @@ class TestBankTransactionReverse:
         ).first()
         assert mirror is not None, "红冲应生成镜像流水"
         assert mirror.transaction_type == "outflow"
-        assert float(mirror.amount_l1) == 100.0
+        assert Decimal(str(mirror.amount_l1)) == Decimal("100.0")
 
     def test_repeat_reverse_idempotent(self, client, db):
         _, tx_id = self._create_manual_tx(client)

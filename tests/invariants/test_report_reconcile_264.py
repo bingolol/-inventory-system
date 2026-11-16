@@ -688,8 +688,8 @@ class TestReconcileHttpPayload:
 
         # 已过账主科目数据：两侧同值，且与报表正文的读数一致
         capital = by_key["paid_in_capital"]
-        assert capital["engine_value"] == float(CAPITAL)
-        assert capital["sql_value"] == float(CAPITAL)
+        assert capital["engine_value"] == Decimal(str(CAPITAL))
+        assert capital["sql_value"] == Decimal(str(CAPITAL))
         assert capital["diff"] == 0.0 and capital["matched"] is True
         assert capital["label"]
         assert payload["summary"]["matched"] + payload["summary"]["mismatched"] \
@@ -712,8 +712,8 @@ class TestReconcileHttpPayload:
         assert payload["summary"]["status"] == "partial_verified", payload["summary"]
         assert payload["verified_count"] > 0 and payload["skipped_count"] > 0
         by_key = {row["key"]: row for row in payload["fields"]}
-        assert by_key["revenue"]["engine_value"] == float(SALE_INCOME)
-        assert by_key["revenue"]["sql_value"] == float(SALE_INCOME)
+        assert by_key["revenue"]["engine_value"] == Decimal(str(SALE_INCOME))
+        assert by_key["revenue"]["sql_value"] == Decimal(str(SALE_INCOME))
         assert by_key["cost_of_goods_sold"]["matched"] is True
 
     def test_reconcile_values_stay_invoice_caliber_across_source_modes(self, client):
@@ -760,8 +760,8 @@ class TestReconcileHttpPayload:
         assert payload["summary"]["all_matched"] is True
         by_key = {row["key"]: row for row in payload["fields"]}
         row = by_key["short_term_borrowings"]
-        assert row["engine_value"] == float(LOAN), "报表数值不应包含未过账凭证"
-        assert row["sql_value"] == float(LOAN)
+        assert row["engine_value"] == Decimal(str(LOAN)), "报表数值不应包含未过账凭证"
+        assert row["sql_value"] == Decimal(str(LOAN))
         assert row["diff"] == 0.0 and row["matched"] is True
         assert row["skipped"] is False
 
@@ -781,8 +781,8 @@ class TestReconcileHttpPayload:
         assert payload["summary"]["mismatched"] == 0, payload["summary"]
         by_key = {row["key"]: row for row in payload["fields"]}
         row = by_key["short_term_borrowings"]
-        assert row["engine_value"] == float(LOAN + UNPOSTED_AMOUNT)
-        assert row["sql_value"] == float(LOAN + UNPOSTED_AMOUNT)
+        assert row["engine_value"] == Decimal(str(LOAN + UNPOSTED_AMOUNT))
+        assert row["sql_value"] == Decimal(str(LOAN + UNPOSTED_AMOUNT))
         assert row["diff"] == 0.0 and row["matched"] is True
         assert row["skipped"] is False
 

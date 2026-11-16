@@ -276,7 +276,7 @@ class TestSalaryIITAPI:
         # PaymentOut 用 validation_alias,序列化时字段名是 withholding_tax_amount
         # 但因为 populate_by_name=True + validation_alias,输出键可能是 alias 名
         wht = payment_data.get("withholding_tax_amount") or payment_data.get("withholding_tax_amount_l1", 0)
-        assert float(wht) == 5000.0, f"代扣个税应为 5000,实际 {wht}"
+        assert Decimal(str(wht)) == 5000.0, f"代扣个税应为 5000,实际 {wht}"
 
     def test_非工资场景传代扣个税报错(self, client, bootstrap_db):
         """payment_type=expense + withholding_tax_amount>0 → 422 VALIDATION_ERROR"""
@@ -328,7 +328,7 @@ class TestSalaryIITAPI:
             "bank_account_id": 1,
         }, headers=HEADERS)
         assert resp.status_code in (200, 201), f"无代扣发放工资失败: {resp.text}"
-        assert float(resp.json()["data"]["withholding_tax_amount"]) == 0.0
+        assert Decimal(str(resp.json()["data"]["withholding_tax_amount"])) == 0.0
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -445,10 +445,10 @@ class TestSalaryIITJournalEntries:
         # 注意:API 测试可能也在同一 db 创建了 IIT,所以用 >= 而非 ==
         from crud.finance.balance_sheet import generate_balance_sheet
         bs = generate_balance_sheet(db, account_id=1, date="2026-07-02")
-        assert float(bs["personal_income_tax_liability"]) >= 5000.0, \
+        assert Decimal(str(bs["personal_income_tax_liability"])) >= 5000.0, \
             f"BS 222108 余额应 >= 5000(本次代扣),实际 {bs['personal_income_tax_liability']}"
         # tax_payable 应包含 222108
-        assert float(bs["tax_payable"]) >= 5000.0, \
+        assert Decimal(str(bs["tax_payable"])) >= 5000.0, \
             f"tax_payable 应包含 222108 的 5000,实际 {bs['tax_payable']}"
 
 

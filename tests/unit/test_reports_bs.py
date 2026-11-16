@@ -143,7 +143,7 @@ def test_bs_self_balanced(bs_test_db):
     assert new["accounts_receivable"] == 11300
     assert new["paid_in_capital"] == 100000
     assert new["vat_payable_l1"] >= 0
-    assert float(new["tax_payable"]) > 0
+    assert Decimal(str(new["tax_payable"])) > 0
 
 
 def test_bs_work_in_progress_reads_production_cost(bs_test_db):

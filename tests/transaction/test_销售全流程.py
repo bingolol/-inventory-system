@@ -154,7 +154,7 @@ class Test创建销售单:
         }, headers=HEADERS)
         assert resp.status_code == 200, f"创建失败: {resp.text}"
         total = resp.json()["data"]["amount_with_tax"]
-        assert float(total) == 400.0
+        assert Decimal(str(total)) == Decimal("400.00")
 
     def test_duplicate_product_blocked(self, client, ids):
         """销售单重复商品 → 422 ORDER_DUPLICATE_PRODUCT（发票驱动）"""

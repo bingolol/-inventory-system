@@ -242,7 +242,7 @@ class TestCancelCostPoolGuard:
 
         pool = self._pool(db, pid)
         assert pool.quantity_l4 == 5, pool.quantity_l4
-        assert float(pool.total_value_l4) == 30.00, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("30.00"), pool.total_value_l4
 
         resp = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
         assert resp.status_code == 409, resp.text
@@ -268,7 +268,7 @@ class TestCancelCostPoolGuard:
         ).count() == 0
         db.expire_all()
         pool = self._pool(db, pid)
-        assert float(pool.total_value_l4) == 30.00, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("30.00"), pool.total_value_l4
         assert pool.quantity_l4 == 5, pool.quantity_l4
 
     def test_cancel_succeeds_after_sale_reversed(self, client, db):
@@ -291,7 +291,7 @@ class TestCancelCostPoolGuard:
         assert resp.status_code == 200, resp.text
         pool = self._pool(db, pid)
         assert pool.quantity_l4 == 10, pool.quantity_l4
-        assert float(pool.total_value_l4) == 60.00, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("60.00"), pool.total_value_l4
 
         # 取消采购放行：按原成本冲回后价值仍非负
         resp = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
@@ -300,7 +300,7 @@ class TestCancelCostPoolGuard:
         db.expire_all()
         pool = self._pool(db, pid)
         assert pool.quantity_l4 == 5, pool.quantity_l4
-        assert float(pool.total_value_l4) == 10.00, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("10.00"), pool.total_value_l4
 
     def test_cancel_tolerates_one_cent_rounding(self, client, db):
         """一分容差边界：冲回金额恰好等于当前价值 + 0.01（舍入噪声）仍放行。
@@ -319,13 +319,13 @@ class TestCancelCostPoolGuard:
         _create_sale_via_invoice(client, pid, qty=1, unit_price=12)
         db.expire_all()
         pool = self._pool(db, pid)
-        assert float(pool.total_value_l4) == 9.99, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("9.99"), pool.total_value_l4
 
         resp = client.post(f"/api/purchases/{purchase_a}/cancel", headers=HEADERS)
         assert resp.status_code == 200, resp.text
         db.expire_all()
         pool = self._pool(db, pid)
-        assert float(pool.total_value_l4) == -0.01, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("-0.01"), pool.total_value_l4
         assert pool.quantity_l4 == 0, pool.quantity_l4
 
     def test_put_status_only_cancel_rejected_and_rolls_back(self, client, db):
@@ -360,5 +360,5 @@ class TestCancelCostPoolGuard:
             StockMove.source_id == purchase_a,
         ).count() == 0
         pool = self._pool(db, pid)
-        assert float(pool.total_value_l4) == 30.00, pool.total_value_l4
+        assert Decimal(str(pool.total_value_l4)) == Decimal("30.00"), pool.total_value_l4
         assert pool.quantity_l4 == 5, pool.quantity_l4
