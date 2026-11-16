@@ -36,6 +36,10 @@ class PlanCreateRequest(BaseModel):
         None, description="计划金额；unknown 时必须留空，不填 0")
     fact_source: str = Field(..., description="事实来源：谁在何时依据什么确定该计划")
     notes: str = ""
+    request_id: Optional[str] = Field(
+        None, max_length=100,
+        description="客户端生成的幂等请求号；同账本唯一，重试复用原号返回首次结果，"
+                    "换载荷复用原号会被拒绝；留空表示本次不参与重试判定")
 
 
 class PlanPeriodMarkRequest(BaseModel):
@@ -71,6 +75,7 @@ def create_recurring_plan(body: PlanCreateRequest,
         amount=body.amount,
         fact_source=body.fact_source,
         notes=body.notes,
+        request_id=body.request_id,
     )
     db.commit()
     return result

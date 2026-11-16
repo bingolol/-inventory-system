@@ -66,6 +66,7 @@ def load_registry() -> dict[str, ConstraintSpec]:
         uq_move_supplement_purchase,
         uq_partner_tax_id,
         uq_products_sku,
+        uq_recurring_plan_request_id,
     )
 
     return dict(_REGISTRY)

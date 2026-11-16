@@ -17,8 +17,10 @@
 本模块不自动解锁、不覆盖原凭证、不直接改数据库。
 """
 
+import hashlib
+import json
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -103,13 +105,83 @@ def _validate_amount(kind: str, amount: Optional[Decimal]) -> Optional[Decimal]:
     return value
 
 
+def _clean_text(value: Any) -> str:
+    """载荷比对只看业务意图：文本统一去首尾空格，空值视作空串。"""
+    return "" if value is None else str(value).strip()
+
+
+def _amount_text(value: Any) -> Optional[str]:
+    """120 与 120.00 是同一份载荷；转不成金额时原样留痕，不静默吞掉。"""
+    if value is None:
+        return None
+    try:
+        return str(Decimal(str(value)).quantize(Q2, rounding=ROUND_HALF_UP))
+    except (InvalidOperation, ValueError, TypeError):
+        return str(value)
+
+
+def plan_payload_fingerprint(*, category: Any, functional_category: Any,
+                             period_start: Any, period_end: Any,
+                             amount_kind: Any, amount: Any,
+                             fact_source: Any, notes: Any) -> str:
+    """规范化全业务字段的 SHA-256：同一份请求的不同写法必须得到同一个值。
+
+    只用于「同请求号是否同一载荷」的判定，不是去重手段——合法多计划靠不同
+    请求号区分，不按类别或金额合并。
+    """
+    normalized = {
+        "category": _clean_text(category),
+        "functional_category": _clean_text(functional_category),
+        "period_start": _clean_text(period_start),
+        "period_end": _clean_text(period_end) or None,
+        "amount_kind": _clean_text(amount_kind),
+        "amount": _amount_text(amount),
+        "fact_source": _clean_text(fact_source),
+        "notes": _clean_text(notes),
+    }
+    raw = json.dumps(normalized, ensure_ascii=False, sort_keys=True,
+                     separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 @writes(models.RecurringExpensePlan.amount_l1)
 def create_plan(db: Any, account_id: int, operator: str, *, category: str,
                 functional_category: str, period_start: str,
                 period_end: Optional[str], amount_kind: str,
                 amount: Optional[Decimal], fact_source: str,
-                notes: str = "") -> dict:
-    """登记一条周期费用计划（只写计划表，不产生任何费用或凭证）。"""
+                notes: str = "", request_id: Optional[str] = None) -> dict:
+    """登记一条周期费用计划（只写计划表，不产生任何费用或凭证）。
+
+    请求号由客户端生成、重试时复用：同号同载荷返回首次记录并标记幂等重放，
+    同号不同载荷拒绝。不按类别或金额去重，合法多计划各用各的请求号。
+    """
+    normalized_request_id = (request_id or "").strip() or None
+    fingerprint = plan_payload_fingerprint(
+        category=category, functional_category=functional_category,
+        period_start=period_start, period_end=period_end,
+        amount_kind=amount_kind, amount=amount,
+        fact_source=fact_source, notes=notes,
+    )
+
+    # 重放与冲突判定先于入参校验：重试一笔已成功的写入，不该因后来的校验变化
+    # 被拒；同号换载荷也要在这里挡住，不被 422 掩盖成"字段不合法"。
+    if normalized_request_id is not None:
+        existing = db.query(models.RecurringExpensePlan).filter(
+            models.RecurringExpensePlan.account_id == account_id,
+            models.RecurringExpensePlan.request_id == normalized_request_id,
+        ).first()
+        if existing is not None:
+            if existing.payload_fingerprint != fingerprint:
+                raise BusinessError(
+                    code=ErrorCode.EXPENSE_PLAN_REQUEST_ID_CONFLICT,
+                    data={"request_id": normalized_request_id,
+                          "plan_id": existing.id},
+                )
+            replayed = plan_payload(existing)
+            replayed["_idempotent"] = True
+            replayed["idempotent_replay"] = True
+            return replayed
+
     if category not in EXPENSE_CATEGORIES:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
@@ -145,6 +217,9 @@ def create_plan(db: Any, account_id: int, operator: str, *, category: str,
         amount_kind=amount_kind, amount_l1=amount_value,
         fact_source=fact_source.strip(), is_active=True,
         notes=notes or "",
+        request_id=normalized_request_id,
+        created_by=(operator or "").strip() or None,
+        payload_fingerprint=fingerprint,
     )
     db.add(row)
     db.flush()
@@ -165,6 +240,8 @@ def plan_payload(row: models.RecurringExpensePlan) -> dict:
         "fact_source": row.fact_source,
         "is_active": bool(row.is_active),
         "notes": row.notes or "",
+        "request_id": row.request_id,
+        "created_by": row.created_by,
     }
 
 

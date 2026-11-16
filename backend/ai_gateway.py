@@ -233,7 +233,8 @@ AI_CAPABILITIES: list[Capability] = [
                "金额性质 confirmed 已确认 / estimated 估计 / unknown 未知（未知必须不传金额）；"
                "fact_source 必填",
                params_hint="category,functional_category,period_start(YYYY-MM),amount_kind,fact_source; "
-                           "可选 period_end(空=长期),amount(unknown 时不得传),notes",
+                           "可选 period_end(空=长期),amount(unknown 时不得传),notes,"
+                           "request_id(幂等请求号：重试复用原号返回首次结果，换载荷复用原号会被拒)",
                canonical=True, replaces=[]),
     Capability("GET",    "/api/recurring-expense-plans/gaps",
                "某属期的周期费用漏录提示（只读）：只检查用户登记过的计划，没有计划不猜该有什么支出；"

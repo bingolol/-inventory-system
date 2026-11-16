@@ -711,6 +711,13 @@ class RecurringExpensePlan(Base):
     is_active = Column(Boolean, nullable=False,
                        comment="是否适用；False=本计划暂停，不参与缺漏提示")
     notes = Column(Text, nullable=True, comment="备注；空=未填")
+    # 不写列默认值（G-44）：请求号与写入人是调用方带来的显式事实，重放不覆盖
+    request_id = Column(String(100), nullable=True,
+                        comment="客户端生成的幂等请求号；同账本唯一，选填；空=不参与重试判定")
+    created_by = Column(String(100), nullable=True,
+                        comment="首次登记操作人；重放沿用首次值，不覆盖")
+    payload_fingerprint = Column(String(64), nullable=True,
+                                 comment="规范化载荷的 SHA-256；同请求号不同载荷据此拒绝")
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
@@ -724,6 +731,10 @@ class RecurringExpensePlan(Base):
             name="ck_recurring_plan_amount_matches_kind"),
         Index("ix_recurring_expense_plans_account_period",
               "account_id", "period_start"),
+        # 同账本同请求号只能落一条；空值不参与约束，跨账套各算各的
+        Index("uq_recurring_expense_plans_account_request_id",
+              "account_id", "request_id", unique=True,
+              sqlite_where=text("request_id IS NOT NULL AND request_id <> ''")),
     )
 
 

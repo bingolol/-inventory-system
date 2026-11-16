@@ -9,7 +9,9 @@
   6. 用户显式判定"不适用/确认未发生"后不再提示，且不等于金额 0；
   7. 估计金额不变成实付：计划金额不进费用单、不进凭证；
   8. 已月结属期照常提示，补录被 CreateExpense 期间锁拦住；
-  9. 查询失败整体报错，不返回空清单冒充没有缺漏。
+  9. 查询失败整体报错，不返回空清单冒充没有缺漏；
+ 10. 请求号与重试：同号同载荷返回原记录，同号不同载荷拒绝，不同号可建多计划；
+     跨账套隔离，写入人/请求号/时间可追溯。
 """
 from datetime import datetime
 from decimal import Decimal
@@ -263,3 +265,149 @@ class TestPendingIntegration:
         with pytest.raises(BusinessError):
             collect_pending_items(db, 1, PERIOD,
                                   {"state": "no_accounts", "items": []})
+
+
+class TestPlanRequestId:
+    """⑩ 请求号与重试语义（P2/A 级缺陷回归）。
+
+    判据来自真实 HTTP 复现：连续两次相同请求曾落 id=2、3 两条水电计划，
+    10 月清单出现两条相同提醒。这里钉住「同号同载荷重放 / 同号异载荷拒绝 /
+    不同号可建多计划 / 跨账套隔离 / 写入事件可追溯」，且明确不做类别或金额去重。
+    """
+
+    REQ = "plan-water-2026-10-001"
+
+    def _create(self, db, **kwargs):
+        payload = {
+            "category": "水电",
+            "functional_category": "管理费用",
+            "period_start": "2025-12",
+            "period_end": "2026-10",
+            "amount_kind": "estimated",
+            "amount": Decimal("120"),
+            "fact_source": "仅独立副本验收计划，不登记费用或付款",
+            "request_id": self.REQ,
+        }
+        payload.update(kwargs)
+        return create_plan(db, 1, "chen", **payload)
+
+    def test_first_write_then_replay_returns_original(self, db, ledger):
+        """首次写入一条；重试返回原记录，不新增计划、不重复提醒、不动费用与凭证。"""
+        first = self._create(db)
+        db.commit()
+        second = self._create(db)
+        db.commit()
+
+        rows = db.query(models.RecurringExpensePlan).all()
+        assert len(rows) == 1, "重试不得新增计划"
+        assert second["id"] == first["id"], "重试应返回首次创建的原记录"
+        assert second["_idempotent"] is True
+        assert second["idempotent_replay"] is True
+        assert db.query(models.Expense).count() == 0, "计划重试不得产生费用"
+        assert db.query(AccountMove).count() == 0, "计划重试不得产生凭证"
+        assert list_plan_gaps(db, 1, "2026-10")["pending_count"] == 1, "不得出现重复提醒"
+
+    def test_same_request_id_different_amount_rejected(self, db, ledger):
+        """同请求号换金额：拒绝，且不得改写或追加原计划。"""
+        from errors import BusinessError
+
+        self._create(db)
+        db.commit()
+        with pytest.raises(BusinessError) as excinfo:
+            self._create(db, amount=Decimal("999"))
+        assert excinfo.value.code.value == "EXPENSE_PLAN_REQUEST_ID_CONFLICT"
+
+        rows = db.query(models.RecurringExpensePlan).all()
+        assert len(rows) == 1
+        assert rows[0].amount_l1 == Decimal("120.00"), "冲突不得改写原计划金额"
+
+    def test_same_request_id_different_category_rejected(self, db, ledger):
+        from errors import BusinessError
+
+        self._create(db)
+        db.commit()
+        with pytest.raises(BusinessError) as excinfo:
+            self._create(db, category="房租")
+        assert excinfo.value.code.value == "EXPENSE_PLAN_REQUEST_ID_CONFLICT"
+        assert db.query(models.RecurringExpensePlan).count() == 1
+
+    def test_conflict_is_rejected_before_payload_validation(self, db, ledger):
+        """同号异载荷即使新载荷本身不合法，也报冲突，不被 422 掩盖。"""
+        from errors import BusinessError
+
+        self._create(db)
+        db.commit()
+        with pytest.raises(BusinessError) as excinfo:
+            self._create(db, category="水电费")
+        assert excinfo.value.code.value == "EXPENSE_PLAN_REQUEST_ID_CONFLICT"
+
+    def test_different_request_ids_keep_legitimate_multiple_plans(self, db, ledger):
+        """同类别同金额不去重：不同请求号的两次登记是两条可区分的合法计划。"""
+        first = self._create(db)
+        second = self._create(db, request_id="plan-water-2026-10-002")
+        db.commit()
+
+        assert first["id"] != second["id"]
+        assert db.query(models.RecurringExpensePlan).count() == 2
+        assert list_plan_gaps(db, 1, "2026-10")["pending_count"] == 2
+
+    def test_requests_without_id_are_not_deduplicated(self, db, ledger):
+        """请求号选填：不带号的两次提交不算重试，不按类别/金额合并。"""
+        a = self._create(db, request_id=None)
+        b = self._create(db, request_id=None)
+        db.commit()
+        assert a["id"] != b["id"]
+        assert db.query(models.RecurringExpensePlan).count() == 2
+
+    def test_equivalent_amount_and_whitespace_replay(self, db, ledger):
+        """指纹规范化：120 与 120.00、事实来源首尾空格、notes 空值都算同一份载荷。"""
+        first = self._create(db)
+        db.commit()
+        replay = self._create(db, amount=Decimal("120.00"),
+                              fact_source="  仅独立副本验收计划，不登记费用或付款  ",
+                              notes=None)
+        db.commit()
+        assert replay["id"] == first["id"]
+        assert db.query(models.RecurringExpensePlan).count() == 1
+
+    def test_write_event_is_traceable(self, db, ledger):
+        """写入人、请求号、时间与载荷指纹可回查；重放不覆盖首次写入事件。"""
+        first = self._create(db)
+        db.commit()
+        row = db.query(models.RecurringExpensePlan).one()
+        assert row.request_id == self.REQ
+        assert row.created_by == "chen", "写入人来自正式命令的 operator，不留空"
+        assert row.created_at is not None
+        assert row.payload_fingerprint and len(row.payload_fingerprint) == 64
+
+        created_at = row.created_at
+        self._create(db)
+        db.commit()
+        db.expire_all()
+        row = db.query(models.RecurringExpensePlan).one()
+        assert row.id == first["id"]
+        assert row.created_at == created_at, "重放不得覆盖首次写入时间"
+        assert row.created_by == "chen", "重放不得覆盖首次写入人"
+
+    def test_cross_account_isolation(self, db, ledger):
+        """请求号唯一性按账本隔离：别的账套同号同载荷可各建一条，提示也分开算。"""
+        main_account = ensure_default_account(db, account_id=1)
+        other_account = ensure_default_account(db, account_id=2, name="第二账本", code="test2")
+
+        first = self._create(db)
+        db.commit()
+        other = create_plan(
+            db, other_account.id, "chen2",
+            category="水电", functional_category="管理费用",
+            period_start="2025-12", period_end="2026-10",
+            amount_kind="estimated", amount=Decimal("120"),
+            fact_source="仅独立副本验收计划，不登记费用或付款",
+            request_id=self.REQ,
+        )
+        db.commit()
+
+        assert first["id"] != other["id"]
+        assert db.query(models.RecurringExpensePlan).filter_by(account_id=main_account.id).count() == 1
+        assert db.query(models.RecurringExpensePlan).filter_by(account_id=other_account.id).count() == 1
+        assert list_plan_gaps(db, main_account.id, "2026-10")["pending_count"] == 1
+        assert list_plan_gaps(db, other_account.id, "2026-10")["pending_count"] == 1

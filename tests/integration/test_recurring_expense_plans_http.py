@@ -4,7 +4,8 @@
   - HTTP 契约：GET/POST /api/recurring-expense-plans、GET /gaps、POST /periods 可用；
   - 只读性：GET /gaps 前后逐表不变；
   - 已月结属期：缺漏照常提示，补录被既有期间锁拦住（不自动解锁、不覆盖原凭证）；
-  - 未知金额经 HTTP 提交时不落 0。
+  - 未知金额经 HTTP 提交时不落 0；
+  - 请求号与重试：同号同载荷重放不新增记录或提示，同号异载荷 409，跨账套隔离。
 """
 from datetime import datetime
 from decimal import Decimal
@@ -14,6 +15,9 @@ from models_finance import AccountMove
 
 PERIOD = "2026-06"
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
+# AI 规范接口走统一响应信封（ok/entity/idempotent），重放标记由信封读出
+HEADERS_AI = {"X-Account-ID": "1", "X-Operator": "ai"}
+HEADERS_AI_2 = {"X-Account-ID": "2", "X-Operator": "ai"}
 
 
 def _error(response):
@@ -140,3 +144,97 @@ class TestRecurringPlanHttp:
         db.expire_all()
         assert db.query(AccountMove).count() == moves_before, "被拒的补录不得留下凭证"
         assert db.query(models.Expense).count() == 0
+
+
+class TestRecurringPlanRequestIdHttp:
+    """真实 HTTP 层的重试语义回归：连续两次相同请求只落一条计划。"""
+
+    REQ = "http-plan-water-2026-10-001"
+
+    def _clean(self, db):
+        db.query(models.RecurringExpensePlanPeriod).delete()
+        db.query(models.RecurringExpensePlan).delete()
+        db.commit()
+
+    def _payload(self, **overrides):
+        payload = {
+            "category": "水电",
+            "functional_category": "管理费用",
+            "period_start": "2025-12",
+            "period_end": "2026-10",
+            "amount_kind": "estimated",
+            "amount": 120,
+            "fact_source": "仅独立副本验收计划，不登记费用或付款",
+            "request_id": self.REQ,
+        }
+        payload.update(overrides)
+        return payload
+
+    def _post(self, client, payload, headers=None):
+        return client.post('/api/recurring-expense-plans', json=payload,
+                           headers=headers or HEADERS_AI)
+
+    def test_http_retry_does_not_add_plan_or_hint(self, db, client):
+        self._clean(db)
+        expenses_before = db.query(models.Expense).count()
+        moves_before = db.query(AccountMove).count()
+
+        first = self._post(client, self._payload())
+        assert first.status_code == 200, first.text
+        second = self._post(client, self._payload())
+        assert second.status_code == 200, second.text
+
+        assert second.json()["entity"]["id"] == first.json()["entity"]["id"]
+        assert first.json()["idempotent"] is False
+        assert second.json()["idempotent"] is True, "重试必须标记为幂等重放"
+        assert len(client.get('/api/recurring-expense-plans',
+                              headers=HEADERS).json()) == 1
+
+        gaps = client.get('/api/recurring-expense-plans/gaps?period=2026-10',
+                          headers=HEADERS).json()
+        assert gaps["pending_count"] == 1, "10 月清单不得出现两条相同水电提醒"
+
+        db.expire_all()
+        assert db.query(models.Expense).count() == expenses_before
+        assert db.query(AccountMove).count() == moves_before
+
+    def test_http_conflict_payload_returns_409(self, db, client):
+        self._clean(db)
+        created = self._post(client, self._payload())
+        assert created.status_code == 200, created.text
+
+        conflict = self._post(client, self._payload(amount=999))
+        assert conflict.status_code == 409, conflict.text
+        err = _error(conflict)
+        assert err["code"] == "EXPENSE_PLAN_REQUEST_ID_CONFLICT"
+        assert err["data"]["request_id"] == self.REQ
+        assert err["data"]["plan_id"] == created.json()["entity"]["id"]
+        assert len(client.get('/api/recurring-expense-plans',
+                              headers=HEADERS).json()) == 1
+
+    def test_http_cross_account_isolation(self, db, client):
+        self._clean(db)
+        from tests.factories import ensure_default_account
+        ensure_default_account(db, account_id=2, name="第二账本", code="test2")
+
+        first = self._post(client, self._payload())
+        assert first.status_code == 200, first.text
+        other = self._post(client, self._payload(), headers=HEADERS_AI_2)
+        assert other.status_code == 200, other.text
+
+        assert other.json()["entity"]["id"] != first.json()["entity"]["id"]
+        assert len(client.get('/api/recurring-expense-plans',
+                              headers=HEADERS).json()) == 1
+        assert len(client.get('/api/recurring-expense-plans',
+                              headers={"X-Account-ID": "2", "X-Operator": "user"}).json()) == 1
+
+        conflict = self._post(client, self._payload(amount=999), headers=HEADERS_AI_2)
+        assert conflict.status_code == 409, conflict.text
+
+    def test_http_request_without_id_keeps_existing_behavior(self, db, client):
+        """请求号选填：不带号的两次提交仍各自建单，不按类别/金额静默去重。"""
+        self._clean(db)
+        a = self._post(client, self._payload(request_id=None))
+        b = self._post(client, self._payload(request_id=None))
+        assert a.status_code == 200 and b.status_code == 200
+        assert a.json()["entity"]["id"] != b.json()["entity"]["id"]
