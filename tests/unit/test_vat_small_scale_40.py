@@ -41,7 +41,7 @@ def _account_id(db):
 
 def _invoice(db, invoice_type, rate, revenue, tax, issue_date, invoice_no):
     inv = models.Invoice(
-        account_id=1, invoice_no=invoice_no, direction="out", invoice_type=invoice_type,
+        account_id=_account_id(db), invoice_no=invoice_no, direction="out", invoice_type=invoice_type,
         tax_rate_l1=rate, amount_without_tax_l1=revenue, tax_amount_l1=tax,
         amount_with_tax_l1=revenue + tax,
         issue_date_l1=datetime.combine(issue_date, datetime.min.time()),
@@ -151,7 +151,7 @@ class TestQuarterEndMonthClose:
         _invoice(db, "special", Decimal("0.03"), Decimal("10000"), Decimal("300"), date(2026, 3, 10), "OUT-SPC-40-3")
         _sale_journal(db, Decimal("120000"), Decimal("1400"), date(2026, 3, 20), 4001)
 
-        result = TaxAccrualEngine(db).execute(account_id=1, period="2026-03")
+        result = TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2026-03")
         db.flush()
 
         assert result["status"] == "ok"
@@ -176,7 +176,7 @@ class TestQuarterEndMonthClose:
         _invoice(db, "special", Decimal("0.03"), Decimal("50000"), Decimal("1500"), date(2026, 2, 20), "OUT-SPC-40-2")
         _sale_journal(db, Decimal("300000"), Decimal("4000"), date(2026, 3, 20), 4002)
 
-        result = TaxAccrualEngine(db).execute(account_id=1, period="2026-03")
+        result = TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2026-03")
         db.flush()
 
         assert result["status"] == "ok"
@@ -221,7 +221,7 @@ class TestQuarterEndMonthClose:
         """1%/3% 以外的小规模专票税率必须显式报错，不能静默按 1% 计税。"""
         _invoice(db, "special", Decimal("0.05"), Decimal("10000"), Decimal("500"), date(2026, 2, 1), "OUT-SPC-5PCT")
         with pytest.raises(BusinessError) as failure:
-            TaxAccrualEngine(db).execute(account_id=1, period="2026-03")
+            TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2026-03")
         # 钉错误码（同文件 test_engine_validates_historical_small_scale_rates 已这么写）：
         # 只断文案时，改标点即红、换错误码反而可能仍绿
         assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
@@ -237,7 +237,7 @@ class TestQuarterEndMonthClose:
         _invoice(db, "ordinary", Decimal("0.01"), Decimal("300000"), Decimal("3000"), date(2025, 2, 10), "OUT-ORD-2025")
         _sale_journal(db, Decimal("300000"), Decimal("3000"), date(2025, 3, 20), 4003)
 
-        result = TaxAccrualEngine(db).execute(account_id=1, period="2025-03")
+        result = TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2025-03")
         db.flush()
 
         assert result["status"] == "ok"
@@ -256,7 +256,7 @@ class TestOrdinaryRateValidation:
         _invoice(db, "ordinary", Decimal("0.03"), Decimal("10000"), Decimal("300"),
                  date(2026, 2, 1), "OUT-ORD-3PCT-40")
         with pytest.raises(BusinessError) as failure:
-            TaxAccrualEngine(db).execute(account_id=1, period="2026-03")
+            TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2026-03")
         assert "普通发票" in str(failure.value)
         assert "3% 放弃减税请开具专用发票" in str(failure.value)
         assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
@@ -295,7 +295,7 @@ class TestHistoricalProfile:
         self._convert_to_general_now(db)
         _invoice(db, "special", Decimal("0.05"), Decimal("10000"), Decimal("500"), date(2025, 2, 1), "OUT-SPC-5PCT-HIST")
         with pytest.raises(BusinessError) as failure:
-            TaxAccrualEngine(db).execute(account_id=1, period="2025-03")
+            TaxAccrualEngine(db).execute(account_id=_account_id(db), period="2025-03")
         assert "仅 1%/3%" in str(failure.value)
         assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
         # 被拒后不得留下任何计提凭证（读代码知先聚合后计提，但这是用例保证）
@@ -369,7 +369,25 @@ class TestHistoricalProfile:
 
 class TestMCPPeriodType:
     def test_period_type_is_derived_from_format(self):
+        """申报类型由期间格式决定（不是读当前账本身份）。
+
+        生产端 docstring 明确写「季度=小规模，月度=一般纳税人；
+        历史期间的纳税人身份由命令层按属期画像校验」——
+        所以这条钉的是格式映射，不是身份一致性（后者在 3611/3614 与
+        resolve_vat_period 侧）。
+        用关键字传参，避免位置参数错位。
+        """
         from mcp_server.tools import _validate_period_by_taxpayer
 
-        assert _validate_period_by_taxpayer("2024-Q1", "declare_vat") == "small_scale"
-        assert _validate_period_by_taxpayer("2024-06", "declare_vat") == "general"
+        assert _validate_period_by_taxpayer(period="2024-Q1",
+                                            tool_name="declare_vat") == "small_scale"
+        assert _validate_period_by_taxpayer(period="2024-06",
+                                            tool_name="declare_vat") == "general"
+        # 月结与纳税人类型无关：YYYY-MM 恒返回空串
+        assert _validate_period_by_taxpayer(period="2026-07",
+                                            tool_name="month_end_close") == ""
+        # 格式不符时显式报错，不静默返回
+        with pytest.raises(BusinessError) as failure:
+            _validate_period_by_taxpayer(period="2026-7",
+                                         tool_name="month_end_close")
+        assert failure.value.code is ErrorCode.VALIDATION_ERROR
