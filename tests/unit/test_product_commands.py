@@ -4,6 +4,7 @@ import pytest
 from datetime import datetime
 from decimal import Decimal
 
+import models
 from database import SessionLocal, init_db, set_maintenance_mode
 from commands.base import dispatch
 from commands.product_commands import CreateProduct, AdjustInventory
@@ -143,7 +144,8 @@ class TestProductCommands:
         assert "期初库存日期" in str(exc.value)
 
     def test_create_product_initial_stock_rejects_bad_date(self, command_db):
-        """期初库存日期格式非法时拒绝，不落商品"""
+        """期初库存日期格式非法时拒绝，且不落商品行。"""
+        before = command_db.query(models.Product).count()
         with pytest.raises(BusinessError) as exc:
             dispatch(CreateProduct(
                 account_id=ACCOUNT_ID, operator=OPERATOR,
@@ -152,6 +154,9 @@ class TestProductCommands:
                 initial_stock=5, initial_stock_date="2026/01/15",
             track_inventory=True), command_db)
         assert "格式无效" in str(exc.value)
+        # docstring 承诺「不落商品」：拒单后商品表不得新增行
+        assert command_db.query(models.Product).count() == before, \
+            "日期非法被拒后不应落下商品行"
 
     @pytest.mark.parametrize("zero_price", [None, 0])
     def test_create_product_initial_stock_rejects_zero_cost(self, command_db, zero_price):
