@@ -74,5 +74,5 @@ def test_suspended_sale_excluded_then_confirmed_counts_once(client, db, monkeypa
 
     # 重复确认被状态机拒绝，报表不得翻倍
     again = client.post(f"/api/sales/{order.id}/confirm-suspension", headers=_headers())
-    assert again.status_code >= 400
+    assert again.status_code == 409, again.text
     assert _report(client, 2026, 3)["output_tax_l1"] == str(order.tax_amount_l1)

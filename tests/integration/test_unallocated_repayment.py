@@ -251,7 +251,8 @@ def test_inflow_transaction_rejected(client, db):
     assert response.status_code == 200, response.text
     tx_id = get_entity_id(response.json())
     resp = client.post(UNALLOCATED_URL, json={"bank_transaction_id": tx_id}, headers=HU)
-    assert resp.status_code >= 400, resp.text
+    # 钉 409：>= 400 时 500 也算过，分不出业务拒绝与服务器炸了
+    assert resp.status_code == 409, resp.text
     assert "BANK_TRANSACTION_NOT_OUTFLOW" in resp.text, resp.text
     db.expire_all()
     assert db.query(models.PersonalAdvanceRepayment).count() == 0
@@ -263,7 +264,7 @@ def test_reversed_transaction_rejected(client, db):
     reversed_resp = client.post(f"/api/bank-transactions/{tx_id}/reverse", headers=HU)
     assert reversed_resp.status_code == 200, reversed_resp.text
     resp = client.post(UNALLOCATED_URL, json={"bank_transaction_id": tx_id}, headers=HU)
-    assert resp.status_code >= 400, resp.text
+    assert resp.status_code == 409, resp.text
     assert "BANK_TRANSACTION_REVERSED" in resp.text, resp.text
     db.expire_all()
     assert db.query(models.PersonalAdvanceRepayment).count() == 0
@@ -282,7 +283,7 @@ def test_transaction_with_business_source_rejected(client, db):
     ).first()
     assert tx is not None
     resp = client.post(UNALLOCATED_URL, json={"bank_transaction_id": tx.id}, headers=HU)
-    assert resp.status_code >= 400, resp.text
+    assert resp.status_code == 409, resp.text
     assert "BANK_TRANSACTION_ALREADY_LINKED" in resp.text, resp.text
     db.expire_all()
     assert db.query(models.PersonalAdvanceRepayment).filter(
@@ -377,7 +378,8 @@ def test_reverse_is_idempotent(client, db):
     url = f"/api/personal-advances/repayments/{repayment_id}/reverse"
     assert client.post(url, headers=HU).status_code == 200
     second = client.post(url, headers=HU)
-    assert second.status_code >= 400, second.text
+    assert second.status_code == 409, second.text
+    assert "REPAYMENT_ALREADY_REVERSED" in second.text, second.text
     db.expire_all()
     assert db.query(AccountMove).filter(
         AccountMove.source_type == EntityType.PERSONAL_ADVANCE_REPAY.value,

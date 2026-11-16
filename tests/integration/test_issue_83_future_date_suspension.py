@@ -208,7 +208,7 @@ class TestFutureBusinessDateSuspension:
             db.close()
 
         again = client.post(f"/api/sales/{order_id}/confirm-suspension", headers=headers())
-        assert again.status_code >= 400, again.text
+        assert again.status_code == 409, again.text
 
         db = SessionLocal()
         try:
@@ -231,7 +231,7 @@ class TestFutureBusinessDateSuspension:
 
         restore = client.put(f"/api/sales/{order_id}", json={"status": "completed"},
                              headers=headers())
-        assert restore.status_code >= 400, restore.text
+        assert restore.status_code == 422, restore.text
         assert "尚未到期" in restore.text
 
         db = SessionLocal()
@@ -285,7 +285,7 @@ class TestFutureBusinessDateSuspension:
             "items": [{"product_id": pid, "quantity": 10,
                        "unit_price": "100.00", "tax_rate": "0.03"}],
         }, headers=headers())
-        assert put.status_code >= 400, put.text
+        assert put.status_code == 422, put.text
         assert "尚未到期" in put.text
 
         db = SessionLocal()
@@ -328,7 +328,7 @@ class TestFutureBusinessDateSuspension:
 
         restore = client.put(f"/api/purchases/{order_id}", json={"status": "completed"},
                              headers=headers())
-        assert restore.status_code >= 400, restore.text
+        assert restore.status_code == 422, restore.text
         assert "尚未到期" in restore.text
 
         db = SessionLocal()
@@ -414,7 +414,7 @@ class TestFutureBusinessDateSuspension:
             advancer_name="虚构垫付人",
         )
         resp = _post_invoice(client, payload)
-        assert resp.status_code >= 400, resp.text
+        assert resp.status_code == 422, resp.text
         assert "未来日期" in resp.text
 
         db = SessionLocal()
