@@ -19,7 +19,7 @@
 import pytest
 import time
 import uuid
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from database import SessionLocal, set_maintenance_mode
 from models import Account, OpeningBalance, BankAccount, Product, Inventory, StockMove
 from factories import ensure_test_product
@@ -486,12 +486,21 @@ class TestFixedAssetDepreciation:
         salvage_rate = Decimal(str(test_asset.get("salvage_rate", 0.05)))
         useful_life = int(test_asset.get("useful_life", 36))
 
-        # 计算预期折旧
-        salvage_value = original_value * salvage_rate
-        depreciable_value = original_value - salvage_value
-        monthly_depreciation = depreciable_value / useful_life
+        # 年限平均法：月折旧额 = (原值 − 残值) ÷ 使用寿命（月），ROUND_HALF_UP 到分
+        expected_monthly = ((original_value * (Decimal("1") - salvage_rate))
+                            / useful_life).quantize(Decimal("0.01"),
+                                                    rounding=ROUND_HALF_UP)
+        # 10000 × (1−5%) ÷ 36 = 263.89
+        assert expected_monthly == Decimal("263.89"), expected_monthly
 
-        # 验证残值率合理
+        # 真实折旧额必须被断言：资产引擎给出的月折旧额要等于上面的口径
+        from cost_engine import straight_line_depreciation
+        actual_monthly = straight_line_depreciation(
+            original_value, useful_life, Decimal("0"), salvage_rate)
+        assert actual_monthly == expected_monthly, (
+            f"月折旧额不符：引擎 {actual_monthly} ≠ 期望 {expected_monthly}")
+
+        # 残值率合理区间
         assert salvage_rate >= Decimal('0') and salvage_rate <= Decimal('0.10'), \
             f"残值率不合理: {salvage_rate}"
 

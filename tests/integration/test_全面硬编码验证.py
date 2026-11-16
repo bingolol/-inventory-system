@@ -19,6 +19,7 @@ import pytest
 from decimal import Decimal
 from factories import ensure_test_product
 from helpers import get_entity_id, extract_data, round2, get_stock, make_headers
+from utils.price import MONEY_TOLERANCE
 
 HEADERS = make_headers("test")
 
@@ -367,25 +368,25 @@ def test_vat(client):
 # 9. 资产负债表验证
 # ═══════════════════════════════════════════════════════════════
 def test_balance_sheet(client):
-    """验证资产负债表恒等式"""
+    """验证资产负债表恒等式：资产 = 负债 + 所有者权益。
+
+    原来算了 diff 却从不断言，只查字段存在与非负——恒等式写错也全绿。
+    这里把 diff 真的钉住：一分以内算平（与 MONEY_TOLERANCE 同口径）。
+    """
     resp = client.get("/api/financial-reports/balance-sheet", params={"date": "2026-03-31"}, headers=HEADERS)
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assets = round2(Decimal(str(data.get("total_assets", 0))))
-    liabilities = round2(Decimal(str(data.get("total_liabilities", 0))))
-    equity = round2(Decimal(str(data.get("total_equity", 0))))
-    total_l_e = round2(Decimal(str(data.get("total_liabilities_and_equity", liabilities + equity))))
-
-    # 系统未月结前，应交增值税可能未计入负债，允许存在缺口
-    diff = abs(assets - total_l_e)
-
-    # 至少验证关键字段存在且非负
     assert "total_assets" in data
     assert "total_liabilities" in data
     assert "total_equity" in data
-    assert assets >= 0
-    assert liabilities >= 0
-    assert equity >= 0
+
+    assets = round2(Decimal(str(data["total_assets"])))
+    liabilities = round2(Decimal(str(data["total_liabilities"])))
+    equity = round2(Decimal(str(data["total_equity"])))
+
+    diff = abs(assets - (liabilities + equity))
+    assert diff <= MONEY_TOLERANCE, \
+        f"资产负债表不平：资产 {assets} ≠ 负债 {liabilities} + 权益 {equity}（差 {diff}）"
 
 
 # ═══════════════════════════════════════════════════════════════
