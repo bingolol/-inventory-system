@@ -52,7 +52,14 @@ class TestLocalExtraction:
             assert client.get(f"/api/intakes/{data['id']}/file", headers=headers()).content == content
             edited = client.patch(f"/api/intakes/{data['id']}", json={"certification_status": 'n_a', "is_red_invoice": False, 'invoice_no': 'MANUAL-' + str(data['id'])}, headers=headers())
             assert edited.status_code == 200, edited.text
-        assert len(client.get('/api/intakes', headers=headers()).json()['items']) >= 4
+        # 只数本用例造的 3 条（按文件名过滤），不依赖前序用例留下的数据：
+        # 原来 `>= 4` 既钉不住条数、又靠前序数据才成立（单跑会红）
+        items = client.get('/api/intakes', headers=headers()).json()['items']
+        mine = [item for item in items
+                if item.get('original_filename') in {name for name, _ in cases}]
+        assert len(mine) == len(cases), (
+            f"本用例的 {len(cases)} 类坏件应各落一条收件，实际 {len(mine)}："
+            f"{[item.get('original_filename') for item in mine]}")
 
     def test_amount_conflict_is_shown_without_inventing_corrected_values(self, client):
         lines = [line.replace('¥219.00', '¥999.00') for line in SAMPLE_LINES]
@@ -128,7 +135,9 @@ class TestLocalExtraction:
     def test_unusable_numeric_text_does_not_rollback_saved_original(self, client):
         pdf = make_pdf(['价税合计：¥' + '9' * 40 + '.00'])
         data = upload(client, pdf)
-        assert data['extraction']['status'] in ('manual', 'partial')
+        # 数值文本不可用时「部分抽取成功」：status 固定为 partial
+        # （双接受时分不出「部分成功」与「完全转人工」）
+        assert data['extraction']['status'] == 'partial', data['extraction']
         assert data['extraction']['warnings']
         assert client.get(f"/api/intakes/{data['id']}/file", headers=headers()).content == pdf
 
