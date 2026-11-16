@@ -6,6 +6,8 @@
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from policy.entity_profile import EntityProfile
 from policy.policy_engine import calculate_income_tax
 
@@ -40,57 +42,47 @@ def test_general_within_all_three_conditions_gets_small_micro_rate():
     assert "小型微利企业减免" in result.reduction_item
 
 
-def test_employee_count_at_boundary_is_eligible():
-    result = calculate_income_tax(_profile(employee_count=300), PROFIT, ref_date=REF_DATE)
+@pytest.mark.parametrize("kwargs, label", [
+    pytest.param({"employee_count": 300}, "从业人数恰 300 人", id="employee_at_300"),
+    pytest.param({"total_assets": Decimal("50000000")}, "资产总额恰 5000 万",
+                 id="assets_at_50m"),
+])
+def test_condition_at_boundary_is_eligible(kwargs, label):
+    """两个条件各自取到边界值时仍算小微（含本数）。"""
+    result = calculate_income_tax(_profile(**kwargs), PROFIT, ref_date=REF_DATE)
 
-    assert result.applied_income_type == "small_micro"
-    assert result.tax_payable == Decimal("25000.00")
-
-
-def test_employee_count_over_boundary_is_not_small_micro():
-    result = calculate_income_tax(_profile(employee_count=301), PROFIT, ref_date=REF_DATE)
-
-    assert result.applied_income_type == "general"
-    assert result.tax_payable == Decimal("125000.00")
-    assert "从业人数 301 人超过 300 人" in result.reduction_item
+    assert result.applied_income_type == "small_micro", label
+    assert result.tax_payable == Decimal("25000.00"), label
 
 
-def test_total_assets_at_boundary_is_eligible():
-    result = calculate_income_tax(
-        _profile(total_assets=Decimal("50000000")), PROFIT, ref_date=REF_DATE)
-
-    assert result.applied_income_type == "small_micro"
-    assert result.tax_payable == Decimal("25000.00")
-
-
-def test_total_assets_over_boundary_is_not_small_micro():
-    result = calculate_income_tax(
-        _profile(total_assets=Decimal("50000000.01")), PROFIT, ref_date=REF_DATE)
+@pytest.mark.parametrize("kwargs, hint", [
+    pytest.param({"employee_count": 301}, "从业人数 301 人超过 300 人",
+                 id="employee_over_300"),
+    pytest.param({"total_assets": Decimal("50000000.01")}, "资产总额",
+                 id="assets_over_50m"),
+])
+def test_condition_over_boundary_is_not_small_micro(kwargs, hint):
+    """两个条件各自超边界一点就不再算小微，且提示点名超的是哪一项。"""
+    result = calculate_income_tax(_profile(**kwargs), PROFIT, ref_date=REF_DATE)
 
     assert result.applied_income_type == "general"
     assert result.tax_payable == Decimal("125000.00")
-    assert "资产总额" in result.reduction_item
+    assert hint in result.reduction_item, result.reduction_item
 
 
-def test_missing_employee_count_is_not_treated_as_zero():
-    result = calculate_income_tax(_profile(employee_count=None), PROFIT, ref_date=REF_DATE)
-
-    assert result.applied_income_type == "general"
-    assert result.tax_payable == Decimal("125000.00")
-    assert result.small_micro_unconfirmed is True
-    assert result.small_micro_missing == "从业人数"
-    assert "从业人数未采集" in result.reduction_item
-    assert "按 25% 预缴" in result.reduction_item
-
-
-def test_missing_total_assets_is_not_treated_as_zero():
-    result = calculate_income_tax(_profile(total_assets=None), PROFIT, ref_date=REF_DATE)
+@pytest.mark.parametrize("kwargs, field_label", [
+    pytest.param({"employee_count": None}, "从业人数", id="missing_employee"),
+    pytest.param({"total_assets": None}, "资产总额", id="missing_assets"),
+])
+def test_missing_condition_is_not_treated_as_zero(kwargs, field_label):
+    """缺值不折 0：缺哪个条件就标未确认、点名缺项，并按 25% 预缴。"""
+    result = calculate_income_tax(_profile(**kwargs), PROFIT, ref_date=REF_DATE)
 
     assert result.applied_income_type == "general"
     assert result.tax_payable == Decimal("125000.00")
     assert result.small_micro_unconfirmed is True
-    assert result.small_micro_missing == "资产总额"
-    assert "资产总额未采集" in result.reduction_item
+    assert result.small_micro_missing == field_label
+    assert f"{field_label}未采集" in result.reduction_item, result.reduction_item
     assert "按 25% 预缴" in result.reduction_item
 
 
@@ -123,24 +115,20 @@ def test_personal_income_type_is_unaffected():
 PROFIT_2M = Decimal("2000000")
 
 
-def test_small_scale_over_employee_limit_pays_25_percent_not_5_percent():
-    """公司+小规模是建账默认组合：利润 200 万但人数超限，必须 50 万而非 10 万。"""
+@pytest.mark.parametrize("kwargs, hint", [
+    pytest.param({"employee_count": 301}, "从业人数", id="employee_over_300"),
+    pytest.param({"total_assets": Decimal("50000000.01")}, "资产总额",
+                 id="assets_over_50m"),
+])
+def test_small_scale_over_limit_pays_25_percent_not_5_percent(kwargs, hint):
+    """公司+小规模是建账默认组合：利润 200 万但条件超限，必须 50 万而非 10 万。"""
     result = calculate_income_tax(
-        _small_scale(employee_count=301), PROFIT_2M, ref_date=REF_DATE)
+        _small_scale(**kwargs), PROFIT_2M, ref_date=REF_DATE)
 
     assert result.applied_income_type == "general"
     assert result.tax_payable == Decimal("500000.00")
     assert result.small_micro_unconfirmed is False
-    assert "从业人数" in result.reduction_item
-
-
-def test_small_scale_over_total_assets_limit_pays_25_percent():
-    result = calculate_income_tax(
-        _small_scale(total_assets=Decimal("50000000.01")), PROFIT_2M, ref_date=REF_DATE)
-
-    assert result.applied_income_type == "general"
-    assert result.tax_payable == Decimal("500000.00")
-    assert "资产总额" in result.reduction_item
+    assert hint in result.reduction_item, result.reduction_item
 
 
 def test_small_scale_missing_facts_is_unconfirmed_and_pays_25_percent():

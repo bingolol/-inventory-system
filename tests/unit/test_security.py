@@ -62,28 +62,17 @@ class TestRawDML:
         from database import set_maintenance_mode
         set_maintenance_mode(False)
 
-    def test_text_delete_without_token_blocked(self, secure_db):
+    @pytest.mark.parametrize("sql", [
+        pytest.param("DELETE FROM products WHERE 1=0", id="delete"),
+        pytest.param("INSERT INTO products (name) VALUES ('x')", id="insert"),
+        pytest.param("UPDATE products SET name='x' WHERE 1=0", id="update"),
+        pytest.param("REPLACE INTO products (id, name) VALUES (999, 'x')", id="replace"),
+    ])
+    def test_text_dml_without_token_blocked(self, secure_db, sql):
+        """无令牌的裸 DML 一律拦：四个动词走同一个首单词检测。"""
         from errors import BusinessError
         with pytest.raises(BusinessError, match="直接写"):
-            secure_db.execute(text("DELETE FROM products WHERE 1=0"))
-            secure_db.commit()
-
-    def test_text_insert_without_token_blocked(self, secure_db):
-        from errors import BusinessError
-        with pytest.raises(BusinessError, match="直接写"):
-            secure_db.execute(text("INSERT INTO products (name) VALUES ('x')"))
-            secure_db.commit()
-
-    def test_text_update_without_token_blocked(self, secure_db):
-        from errors import BusinessError
-        with pytest.raises(BusinessError, match="直接写"):
-            secure_db.execute(text("UPDATE products SET name='x' WHERE 1=0"))
-            secure_db.commit()
-
-    def test_text_replace_without_token_blocked(self, secure_db):
-        from errors import BusinessError
-        with pytest.raises(BusinessError, match="直接写"):
-            secure_db.execute(text("REPLACE INTO products (id, name) VALUES (999, 'x')"))
+            secure_db.execute(text(sql))
             secure_db.commit()
 
     def test_cte_with_delete_blocked(self, secure_db):
@@ -98,27 +87,28 @@ class TestRawDML:
 class TestDDL:
     """1.7~1.8 DDL 红线 + 表名误杀防护"""
 
-    def test_drop_table_blocked(self, secure_db):
+    @pytest.mark.parametrize("sql", [
+        pytest.param("DROP TABLE IF EXISTS products", id="drop_table"),
+        pytest.param("ALTER TABLE products ADD COLUMN x INTEGER", id="alter_table"),
+    ])
+    def test_ddl_blocked(self, secure_db, sql):
+        """DDL 一律拦：DROP 与 ALTER 都走 _DDL_KEYWORDS。"""
         from errors import BusinessError
         with pytest.raises(BusinessError, match="DDL"):
-            secure_db.execute(text("DROP TABLE IF EXISTS products"))
+            secure_db.execute(text(sql))
             secure_db.commit()
 
-    def test_alter_table_blocked(self, secure_db):
-        from errors import BusinessError
-        with pytest.raises(BusinessError, match="DDL"):
-            secure_db.execute(text("ALTER TABLE products ADD COLUMN x INTEGER"))
-            secure_db.commit()
-
-    def test_select_from_create_table_ok(self, secure_db):
-        rows = secure_db.execute(text("SELECT * FROM sqlite_master WHERE name='no_such_table'")).fetchall()
+    @pytest.mark.parametrize("sql, expected_rows", [
+        pytest.param("SELECT * FROM sqlite_master WHERE name='no_such_table'",
+                     [], id="select_from_create"),
+        pytest.param("SELECT count(*) FROM sqlite_master WHERE name='drop_tmp'",
+                     [(0,)], id="select_from_drop"),
+    ])
+    def test_select_mentioning_keywords_is_allowed(self, secure_db, sql, expected_rows):
+        """SELECT 里出现 create/drop 字样不得误杀：查询放行且结果如预期。"""
+        rows = secure_db.execute(text(sql)).fetchall()
         secure_db.commit()
-        assert rows == []
-
-    def test_select_from_drop_table_ok(self, secure_db):
-        rows = secure_db.execute(text("SELECT count(*) FROM sqlite_master WHERE name='drop_tmp'")).fetchall()
-        secure_db.commit()
-        assert rows == [(0,)]
+        assert rows == expected_rows
 
 
 class TestMaintenanceMode:
