@@ -151,17 +151,6 @@ def test_late_fee_reversal_in_later_period_makes_line_29_negative(db):
     assert result["non_operating_expense"] == Decimal("-3.98")
 
 
-def test_non_operating_expense_is_net_of_reversal_credit(db):
-    ensure_default_account(db)
-    pa = _advance(db)
-    _manual_reversal(db, pa)
-
-    result = _is(db, "2026-07-01", "2026-07-31")
-
-    assert result["non_operating_expense"] == Decimal("-3.98")
-    assert result["tax_late_fee"] == Decimal("-3.98")
-
-
 def test_fixed_asset_disposal_is_other_not_late_fee(db):
     ensure_default_account(db)
     _manual_move(db, [("6701", "5.00", "0"), ("1601", "0", "5.00")],

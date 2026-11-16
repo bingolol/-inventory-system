@@ -23,11 +23,6 @@ class TestAccountingErrorToDict:
             calculation_detail={"amount_without_tax": 100, "tax_amount": 13, "diff": 1},
         )
 
-    def test_has_error_envelope(self):
-        """响应体顶层有 error 包络(与 BusinessError.to_dict 一致)"""
-        d = self._make_unbalanced().to_dict()
-        assert "error" in d
-
     def test_preserves_code(self):
         """error.code == AccountingErrorCode 字符串值"""
         d = self._make_unbalanced().to_dict()

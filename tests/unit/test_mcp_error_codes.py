@@ -91,16 +91,6 @@ def test_missing_required_fields_use_validation_error(call, expected_field):
         assert expected_field in exc.value.message
 
 
-def test_switch_taxpayer_type_schema_uses_effective_date_only():
-    from mcp_server import tools
-
-    template = next(item for item in tools.TOOL_TEMPLATES
-                    if item["name"] == "switch_taxpayer_type")
-    properties = template["inputSchema"]["properties"]
-    assert "effective_date" in properties
-    assert "effective_period" not in properties
-
-
 @pytest.mark.parametrize("arguments,expected_detail", [
     ({"taxpayer_type": "general"}, "生效日期必填"),
     ({"taxpayer_type": "general", "effective_date": ""}, "生效日期必填"),

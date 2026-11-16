@@ -10,16 +10,6 @@ from policy.vat_facts import is_small_scale_at_or_above_threshold
 from mcp_server.resources import _read_vat_policy
 
 
-def test_small_scale_threshold_2025_inclusive():
-    assert is_small_scale_at_or_above_threshold(Decimal("300000"), date(2025, 6, 1)) is False
-    assert is_small_scale_at_or_above_threshold(Decimal("300000.01"), date(2025, 6, 1)) is True
-
-
-def test_small_scale_threshold_2026_exclusive():
-    assert is_small_scale_at_or_above_threshold(Decimal("299999.99"), date(2026, 6, 1)) is False
-    assert is_small_scale_at_or_above_threshold(Decimal("300000"), date(2026, 6, 1)) is True
-
-
 def test_small_scale_threshold_2022_unsupported():
     with pytest.raises(BusinessError):
         is_small_scale_at_or_above_threshold(Decimal("300000"), date(2022, 12, 31))

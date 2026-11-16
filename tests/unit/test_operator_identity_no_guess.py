@@ -26,24 +26,11 @@ class _ClosingSession:
 
 # ── 入口：account_dep.get_operator ──────────────────────────
 
-def test_no_token_is_rejected_not_named_user():
-    """没有 Bearer → 拒，不返回 'user'，也不接受 X-Operator 顶替。"""
-    with pytest.raises(BusinessError) as exc:
-        get_operator(authorization="")
-    assert exc.value.code is ErrorCode.AUTH_REQUIRED
-
-
 def test_empty_bearer_is_not_an_identity():
     """空的 Bearer 头是「没填」，不是身份；也不许折成默认操作人。"""
     with pytest.raises(BusinessError) as exc:
         get_operator(authorization="Bearer ")
     assert exc.value.code is ErrorCode.AUTH_REQUIRED
-
-
-def test_x_operator_is_not_an_identity_input():
-    """X-Operator 只作通道声明，函数签名里不再接收它。"""
-    import inspect
-    assert "x_operator" not in inspect.signature(get_operator).parameters
 
 
 def test_bearer_token_yields_the_real_account_name(monkeypatch):

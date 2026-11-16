@@ -558,11 +558,6 @@ class TestDifferencePolicy:
         assert unknown['level'] == 'must_fix'
         assert '没有明确换算来源' in unknown['reason']
 
-    def test_unknown_amount_stays_pending(self):
-        policy = report_contract.classify_difference(None, scope='external')
-        assert policy['level'] == 'pending'
-        assert policy['difference'] is None
-
 
 def _external_warning(db, fingerprint='a' * 64, category='pending_confirm',
                       status='open', current=Decimal('100.00'), expected=Decimal('99.99'),

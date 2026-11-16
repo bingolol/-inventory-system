@@ -136,8 +136,10 @@ class TestReportContractDifferenceTiers:
         assert (verdict["level"], verdict["category"]) == (level, category)
 
     def test_unknown_difference_stays_pending(self):
+        """差额未知时既不能判平也不能判必须修，必须保持 pending 且不编造差额。"""
         verdict = report_contract.classify_difference(None, scope="external")
         assert verdict["level"] == "pending"
+        assert verdict["difference"] is None
 
 
 class TestJournalBalanceBoundary:
