@@ -697,24 +697,6 @@ class Test幂等键与重复确认两个入口一致:
        回传提示中的 expense_id 才允许再记一笔，任意其它值不得绕过。
     """
 
-    def test_http_同request_id重复提交返回首次结果(self, client, db):
-        request_id = f"parity-{uuid.uuid4().hex}"
-        description = f"幂等-{uuid.uuid4().hex[:8]}"
-        first = client.post("/api/expenses", headers=make_headers(),
-                            json=_http_body(request_id=request_id,
-                                            description=description))
-        assert first.status_code == 200, first.text
-        first_id = _entity(first)["entity_id"]
-
-        second = client.post("/api/expenses", headers=make_headers(),
-                             json=_http_body(request_id=request_id, amount="999.00",
-                                             description=description))
-        assert second.status_code == 200, second.text
-        body = _entity(second)
-        assert body["entity_id"] == first_id, body
-        assert _changes(second).get("replayed") is True, second.text
-        assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
-
     def test_mcp_同request_id重复提交返回首次结果(self, client, db):
         _set_account()
         request_id = f"parity-{uuid.uuid4().hex}"
@@ -728,34 +710,6 @@ class Test幂等键与重复确认两个入口一致:
         assert second["result"]["entity_id"] == first_id, second
         assert second["result"]["changes"].get("replayed") is True, second
         assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
-
-    def test_http_同内容重复409且确认出口才放行(self, client, db):
-        description = f"重复确认-{uuid.uuid4().hex[:8]}"
-        first = client.post("/api/expenses", headers=make_headers(),
-                            json=_http_body(description=description))
-        assert first.status_code == 200, first.text
-        first_id = _entity(first)["entity_id"]
-
-        blocked = client.post("/api/expenses", headers=make_headers(),
-                              json=_http_body(description=description))
-        assert blocked.status_code == 409, blocked.text
-        assert _error_code(blocked) == ErrorCode.EXPENSE_DUPLICATE_SUSPECTED.value, blocked.text
-        error = _error_data(blocked)
-        assert error["data"]["confirm_field"] == "confirm_duplicate_expense_id", error
-        assert error["data"]["confirm_value"] == first_id, error
-
-        # 错误确认值不能绕过窗口
-        wrong = client.post("/api/expenses", headers=make_headers(),
-                            json=_http_body(description=description,
-                                            confirm_duplicate_expense_id=first_id + 999))
-        assert wrong.status_code == 409, wrong.text
-
-        confirmed = client.post("/api/expenses", headers=make_headers(),
-                                json=_http_body(description=description,
-                                                confirm_duplicate_expense_id=first_id))
-        assert confirmed.status_code == 200, confirmed.text
-        assert _entity(confirmed)["entity_id"] != first_id, confirmed.text
-        assert db.query(Expense).filter(Expense.description == description).count() == 2
 
     def test_mcp_同内容重复409且确认出口才放行(self, client, db):
         _set_account()

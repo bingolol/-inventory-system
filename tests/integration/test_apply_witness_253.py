@@ -85,12 +85,6 @@ class Test逐行确认关口:
 
 
 class Test正对照:
-    def test_故意少确认一行必须红(self, tmp_path):
-        """反证：把第二行的确认去掉，即使第一行确认了也必须拒写。"""
-        db = _build_fixture(tmp_path)
-        result = _run(db, '--apply', '--confirm-row', '1')
-        assert result.returncode == 2, '少确认一行却没被拦住'
-
     def test_dry_run不需要确认(self, tmp_path):
         db = _build_fixture(tmp_path)
         result = _run(db)

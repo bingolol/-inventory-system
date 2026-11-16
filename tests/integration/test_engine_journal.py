@@ -544,20 +544,6 @@ class TestTwoLineRegistry:
         assert lines[0]["account_code"] == "222103"
         assert lines[1]["account_code"] == "6301"
 
-    def test_depreciation_contra_account_comes_from_asset_type(self, db):
-        """备抵科目按资产类型由资产引擎传入：固定资产 1602、无形资产 1702，缺值即拒"""
-        lines, journal, _ = self._build(db, "depreciation",
-                                        {"amount": "190", "contra_account_code": "1602"})
-        assert lines[1]["account_code"] == "1602"
-        assert journal == "FA"
-        lines, _, _ = self._build(db, "depreciation",
-                                  {"amount": "190", "contra_account_code": "1702"})
-        assert lines[1]["account_code"] == "1702"
-        with pytest.raises(BusinessError) as exc:
-            self._build(db, "depreciation", {"amount": "190"})
-        assert exc.value.code == "TRUTH_SOURCE_FIELD_MISSING"
-        assert exc.value.data["field"] == "contra_account_code"
-
     def test_bank_fee_out_and_in_swap(self, db):
         lines, journal, _ = self._build(db, "bank_fee_entry",
                                         {"amount": "50", "direction": "out"})

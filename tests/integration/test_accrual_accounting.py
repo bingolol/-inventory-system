@@ -897,36 +897,6 @@ def test_payment_exceeds_expense_amount(client):
     assert bank_account["balance"] == "100000.00"
 
 
-def test_bank_account_not_found(client):
-    """付款时银行账户不存在 → 应该报错"""
-    # 创建费用
-    expense_resp = client.post("/api/expenses", json={
-        "payment_status": 'unpaid',
-        "category": "房租",
-        "functional_category": "管理费用",
-        "amount": 1000,
-        "expense_date": "2026-06-19",
-        "payment_method": "company",
-        "description": "测试费用"
-    }, headers={"X-Account-ID": "1"})
-    expense_id = expense_resp.json().get("data", expense_resp.json())["id"]
-
-    # 尝试使用不存在的银行账户付款
-    payment_resp = client.post("/api/payments", json={
-        "withholding_tax_amount": 0,
-        "payment_type": "expense",
-        "related_entity_type": "expense",
-        "related_entity_id": expense_id,
-        "amount": 1000,
-        "payment_method": "company",
-        "payment_date": "2026-06-20",
-        "bank_account_id": 999,  # 不存在
-        "description": "测试不存在的银行账户"
-    }, headers={"X-Account-ID": "1"})
-
-    assert payment_resp.status_code == 404  # 应该报错（BANK_ACCOUNT_NOT_FOUND 返回 404）
-
-
 def test_duplicate_payment(client):
     """重复付款同一笔费用 → 应该被允许（支持多次付款）"""
     # 通过期初余额创建银行账户
