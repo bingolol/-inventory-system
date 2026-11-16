@@ -71,9 +71,11 @@ class TestQuickBatchCreate:
             assert r.status_code == 200, f"第{i}张创建失败: {r.text}"
             data = r.json()["data"]
             ids.append(data["id"])
-            # 金额一致性:113/(1.13)=100, 税额=13
+            # 金额三件套一致:113/(1.13)=100, 税额=13, 含税=113
+            # docstring 承诺「三件套」，原来只断了两件
             assert Decimal(str(data["amount_without_tax"])) == Decimal("100.00")
             assert Decimal(str(data["tax_amount"])) == Decimal("13.00")
+            assert Decimal(str(data["amount_with_tax"])) == Decimal("113.00")
         assert len(set(ids)) == 50, "发票ID应全部唯一"
 
 

@@ -247,8 +247,9 @@ class TestFix6ReverseNoneOriginal:
     ):
         """有原始 StockMove 时应正常红冲"""
         # 创建采购单（_get_move_date 需要从源单据读取日期）
+        # 不自造主键：由数据库自增分配，避免与其它用例的 id=1 冲突
         po = PurchaseOrder(
-            id=1, account_id=1, order_no="PO-TEST-1",
+            account_id=1, order_no="PO-TEST-1",
             order_type=OrderType.RETAIL, payment_status=PaymentStatus.UNPAID,
             status=OrderStatus.COMPLETED,
             purchase_date_l1=datetime(2026, 6, 15),
