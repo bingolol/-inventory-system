@@ -152,7 +152,9 @@ class TestStockMoveWrites:
             StockMove.source_type == "purchase_order_reversal",
             StockMove.product_id == pid,
         ).all()
-        assert len(moves) >= 1
+        # 按 source_type + product_id 精确过滤，一次红冲只该有 1 条；
+        # `>= 1` 下重复记账也会绿
+        assert len(moves) == 1, [m.id for m in moves]
 
 
 class TestOrderLifecycleWrites:
@@ -195,7 +197,8 @@ class TestOrderLifecycleWrites:
             AccountMove.source_type == "purchase_order",
             AccountMove.source_id == order.id,
         ).all()
-        assert len(am) >= 1
+        # 按 source_type + source_id 精确过滤，一张采购单只该有 1 张凭证
+        assert len(am) == 1, [m.id for m in am]
 
     def test_create_sale_writes_accountmove(self, db):
         aid = _aid(db)
@@ -207,7 +210,8 @@ class TestOrderLifecycleWrites:
             AccountMove.source_type == "sale_order",
             AccountMove.source_id == order.id,
         ).all()
-        assert len(am) >= 1
+        # 按 source_type + source_id 精确过滤，一张销售单只该有 1 张凭证
+        assert len(am) == 1, [m.id for m in am]
 
 
 class TestJournalEngineWrites:

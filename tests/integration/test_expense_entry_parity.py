@@ -243,7 +243,9 @@ class Test正常录入两个入口入账一致:
         moves = (db.query(AccountMove)
                  .filter(AccountMove.source_type == "expense")
                  .order_by(AccountMove.id.asc()).all())
-        assert len(moves) >= 2, [m.id for m in moves]
+        # 下面取 moves[-2] / moves[-1] 做对照，所以必须恰好 2 条；
+        # `>= 2` 下多出一张凭证时会静默取到最后两张、漏掉中间那张
+        assert len(moves) == 2, [m.id for m in moves]
         first, second = moves[-2], moves[-1]
         lines_first = _lines_of(db, first.id)
         lines_second = _lines_of(db, second.id)
