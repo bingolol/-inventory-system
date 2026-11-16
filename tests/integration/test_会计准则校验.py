@@ -29,6 +29,34 @@ ACCOUNT_ID = 1
 HEADERS = make_headers("accounting_test")
 
 
+def _seed_inspection_data(client):
+    """给巡检类造最小数据集：一张销项发票（含销售单）+ 一笔费用。
+
+    巡检用例是 `for x in items[:10]` 形状，列表为空时循环零次执行、
+    一条断言都不跑却仍报绿；这里保证列表非空。
+    """
+    pid = ensure_test_product(ACCOUNT_ID)
+    invoice = client.post("/api/invoices/quick", json={
+        "certification_status": "n_a", "is_red_invoice": False,
+        "invoice_no": f"ACC-CHK-{uuid.uuid4().hex[:8]}",
+        "direction": "out", "invoice_type": "ordinary",
+        "amount_with_tax": "113.00", "tax_rate": "0.13", "tax_amount": "13.00",
+        "counterparty_name": "巡检客户", "seller_name": "本公司",
+        "buyer_name": "巡检客户", "issue_date": "2026-06-20",
+        "sale_order_action": "auto_create",
+        "items": [{"product_id": pid, "quantity": 1,
+                   "unit_price": "100.00", "tax_rate": "0.13"}],
+    }, headers=HEADERS)
+    assert invoice.status_code == 200, invoice.text
+    expense = client.post("/api/expenses", json={
+        "functional_category": "管理费用", "payment_status": "unpaid",
+        "category": "房租", "amount": f"{100 + uuid.uuid4().int % 900}.00",
+        "expense_date": "2026-06-20", "payment_method": "company",
+        "request_id": f"acc-chk-{uuid.uuid4().hex[:8]}",
+    }, headers=HEADERS)
+    assert expense.status_code in (200, 201), expense.text
+
+
 @pytest.fixture(scope="function")
 def seed_opening_balance():
     """函数级播种：清理预存数据 + 创建期初余额 + 库存 + 银行账户。
@@ -650,6 +678,11 @@ class TestAccountBalanceReasonableness:
 class TestBusinessRuleCompliance:
     """业务规则合规性校验"""
 
+    @pytest.fixture(autouse=True)
+    def _seed_for_inspection(self, client):
+        """巡检类需要真实数据：列表为空时循环零次执行，等于零断言。"""
+        _seed_inspection_data(client)
+
     def test_payment_status_consistency(self, client):
         """支付状态一致性校验"""
         # 查询采购单
@@ -700,6 +733,11 @@ class TestBusinessRuleCompliance:
 # ═══════════════════════════════════════════════════════════════
 class TestTaxCompliance:
     """税务合规性校验"""
+
+    @pytest.fixture(autouse=True)
+    def _seed_for_inspection(self, client):
+        """巡检类需要真实数据：列表为空时循环零次执行，等于零断言。"""
+        _seed_inspection_data(client)
 
     def test_vat_tax_rate_valid(self, client):
         """增值税税率有效性校验"""
