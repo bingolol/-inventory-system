@@ -350,8 +350,11 @@ class Test一般纳税人专票自动认证:
         db.commit()
         return acct
 
-    def test_一般纳税人专票_自动认证(self, client, db):
-        """一般纳税人 + 专票 → certification_status=certified, certification_date=issue_date"""
+    def test_一般纳税人专票_不自动认证(self, client, db):
+        """一般纳税人 + 专票 → 仍为 n_a，认证要单独调 /certify 并显式给认证日期。
+
+        自动认证已取消：系统不替用户决定「这张专票什么时候认证、算哪个属期抵扣」。
+        """
         acct = self._setup_general_taxpayer(db)
         h = {"X-Account-ID": str(acct.id), "X-Operator": "user"}
         pid = _create_product(client)

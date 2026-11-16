@@ -106,7 +106,11 @@ class TestResolveVatPeriod:
             resolve_vat_period(db, account.id, "2026-Q1")
         assert failure.value.code is ErrorCode.VAT_PERIOD_TYPE_MISMATCH
 
-    def test_identity_without_record_is_readable(self, db):
+    def test_identity_without_record_is_rejected(self, db):
+        """无身份历史记录 → 拒猜，报 TAXPAYER_IDENTITY_UNCONFIRMED(no_record)。
+
+        原名字叫 is_readable，与实际断言（拒绝）语义相反，已改正。
+        """
         account = models.Account(name="无身份账本", code="no-identity",
                                  type="company", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
         db.add(account)
