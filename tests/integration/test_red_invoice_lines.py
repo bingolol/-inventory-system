@@ -364,7 +364,12 @@ def test_invoice_list_shows_partial_red_and_ignores_pending(client, db):
     assert red_row['original_invoice_no'] == original.invoice_no
 
 
-def test_draft_red_not_counted_in_tax_aggregate(client, db):
+def test_pending_red_not_counted_in_tax_aggregate(client, db):
+    """待核（review_status='pending'）的红票不计入税额汇总。
+
+    系统里没有独立的 draft 状态，红票建出来就是 pending；
+    这条钉的是「待核红票不参与已冲口径」，不是草稿态。
+    """
     _switch_to_general(client)
     original, _ = _sale_invoice(client, db, quantity=3, invoice_date='2031-06-15')
     items = _red_items(original, [(0, 1, '-100.23', '-12.77', '-113.00')])
