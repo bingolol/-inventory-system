@@ -43,13 +43,8 @@ def test_工具层不再自己开数据库会话():
         "请改用 tool_dispatcher.run_readonly / run_write / execute_command")
 
 
-def test_工具层不直接设写权限():
-    """写权限 contextvar 也只能在派发入口里设，工具层不得碰。
-
-    与上一条同源：自开会话 + 自己设写权限是同一套绕过动作的两半，
-    只钉一半会漏掉「用别人给的 db 但自己提权」这种形态。
-    """
-    tree = ast.parse(TOOLS_PATH.read_text(encoding="utf-8"))
+def _write_perm_calls(tree):
+    """扫函数体内的写权限设置调用，返回 [(函数名, 行号)]。"""
     offenders = []
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -58,9 +53,34 @@ def test_工具层不直接设写权限():
             if isinstance(sub, ast.Attribute) and sub.attr in {
                     "_request_write_perm", "set_maintenance_mode"}:
                 offenders.append((node.name, sub.lineno))
+    return offenders
+
+
+def test_工具层不直接设写权限():
+    """写权限 contextvar 也只能在派发入口里设，工具层不得碰。
+
+    与上一条同源：自开会话 + 自己设写权限是同一套绕过动作的两半，
+    只钉一半会漏掉「用别人给的 db 但自己提权」这种形态。
+    """
+    tree = ast.parse(TOOLS_PATH.read_text(encoding="utf-8"))
+    offenders = _write_perm_calls(tree)
     assert offenders == [], (
         f"mcp_server/tools.py 函数体内仍在直接设置写权限: {offenders}；"
         "写权限只由 tool_dispatcher 的 run_write / execute_command 负责")
+
+
+def test_写权限钉子能抓住真实形状():
+    """负样例：把 `db._request_write_perm` 加回函数体，扫描器必须报红。
+
+    原文件只有 `_session_local_calls` 有负样例自证，`_request_write_perm`
+    这条判据若写错（例如节点类型判断失效），永远报绿而无人知道。
+    """
+    sample = ast.parse(
+        "def tool(db, arguments):\n"
+        "    db._request_write_perm(True)\n"
+        "    return db\n"
+    )
+    assert _write_perm_calls(sample) == [("tool", 2)]
 
 
 def test_防回归钉子能抓住真实形状():

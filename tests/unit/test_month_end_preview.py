@@ -355,8 +355,11 @@ class TestP12WarningCopy:
         result = collect_unclosed_project_costs(db, 1, PERIOD)
 
         text = "；".join(result["warnings"])
-        assert result["warnings"][-1].startswith("未结转项目成本合计 200.00 元") or any(
-            w.startswith("未结转项目成本合计 200.00 元") for w in result["warnings"])
+        # 去掉 `warnings[-1].startswith(...) or ...` 那半句：
+        # `[-1]` 命中的元素必然也被 any(...) 命中，前半句是死判据；
+        # 且 warnings 为空时 `[-1]` 会先抛 IndexError 变成 error 而非断言失败
+        assert any(w.startswith("未结转项目成本合计 200.00 元")
+                   for w in result["warnings"]), result["warnings"]
         for phrase in (
             "不会自动结转项目成本",
             "不会改变用工性质",
