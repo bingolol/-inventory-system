@@ -325,7 +325,10 @@ class TestConcurrentConfirmation:
             responses = list(pool.map(lambda _: client.post(base + '/execute',
                 json={'preview_token': preview['preview_token']}, headers=request_headers), range(2)))
         assert any(response.status_code == 200 and response.json()['status'] == 'executed' for response in responses)
-        assert all(response.status_code in (200, 409) for response in responses), [r.text for r in responses]
+        # 钉住「确实发生过一次 409」：只写 `all(... in (200, 409))` 时，
+        # 两次都 200 也能过——那说明并发保护根本没起作用
+        codes = sorted(response.status_code for response in responses)
+        assert codes == [200, 409], [r.text for r in responses]
         assert len(client.get('/api/invoices', headers=headers()).json()['items']) == 1
         assert len(client.get('/api/purchases', headers=headers()).json()['items']) == 1
 
