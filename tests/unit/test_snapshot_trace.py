@@ -137,6 +137,12 @@ def test_trace_bal_matches_bal(seeded_db):
     assert meta[amls[0].id]["source_id"] == 1
     assert meta[amls[0].id]["move_id"] == moves[0].id
 
+    # 同一批 id 里第二张凭证的元数据也要正确（多张凭证不得串号）
+    meta2 = sn.get_move_meta({amls[0].id, amls[2].id})
+    assert len(meta2) == 2
+    assert meta2[amls[2].id]["source_id"] == 2
+    assert meta2[amls[2].id]["move_name"] == "SALE-2025-0002"
+
     crd1 = sn.crd("6001")
     crd2, ids = sn.trace_crd("6001")
     assert crd1 == crd2
@@ -183,17 +189,6 @@ def test_trace_pnl_dc_excludes_period_close(seeded_db):
     assert c1 == c2
     assert aml_close.id not in ids
 
-
-def test_get_move_meta_correct(seeded_db):
-    db, amls, moves, ledger, la_map = seeded_db
-    sn = LedgerSnapshot(db, account_id=1, bs_cutoff=datetime(2025, 12, 31))
-
-    meta = sn.get_move_meta({amls[0].id, amls[2].id})
-    assert len(meta) == 2
-    assert meta[amls[0].id]["source_id"] == 1
-    assert meta[amls[0].id]["move_name"] == "SALE-2025-0001"
-    assert meta[amls[2].id]["source_id"] == 2
-    assert meta[amls[2].id]["move_name"] == "SALE-2025-0002"
 
 
 def test_regression_bs_is_still_generated(seeded_db):

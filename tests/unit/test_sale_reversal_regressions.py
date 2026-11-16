@@ -163,13 +163,24 @@ def _get_line_map(db, move_id):
 class TestFix10RecordSaleTaxRate:
     """验证小规模纳税人销售凭证税率正确（1% 而非 3%）"""
 
+    @pytest.mark.parametrize("unit_price, quantity, expected_1122, wrong_3pct", [
+        pytest.param(Decimal("200"), 10, Decimal("2020.00"), Decimal("2060.00"),
+                     id="200x10"),
+        pytest.param(Decimal("1000"), 1, Decimal("1010.00"), Decimal("1030.00"),
+                     id="1000x1"),
+    ])
     def test_small_scale_uses_item_tax_rate_not_3pct(
-        self, db, small_scale_account, ledger, full_accts, product
+        self, db, small_scale_account, ledger, full_accts, product,
+        unit_price, quantity, expected_1122, wrong_3pct,
     ):
-        """小规模销售：item.tax_rate=1% 时，销项税应为 1% 而非 3%"""
+        """小规模销售：item.tax_rate=1% 时按 1% 计销项，不得按 3%。
+
+        两档只有金额与数量不同，断言语义相同；
+        第二档额外钉住「不等于 3% 口径的应收」，第一档靠 222103 的精确值已覆盖。
+        """
         so = _make_sale_order(
             db, tax_rate=Decimal("0.01"),
-            unit_price=Decimal("200"), quantity=10,
+            unit_price=unit_price, quantity=quantity,
         )
 
         fin = FinanceEngine(db, account_id=1)
@@ -183,37 +194,13 @@ class TestFix10RecordSaleTaxRate:
         assert move is not None
 
         codes = _get_line_map(db, move.id)
+        revenue = (unit_price * quantity).quantize(Decimal("0.01"))
+        tax_1pct = (revenue * Decimal("0.01")).quantize(Decimal("0.01"))
 
-        # 收入 = 200 × 10 = 2000
-        assert codes["6001"]["credit"] == Decimal("2000.00")
-        # 销项税 = 2000 × 1% = 20（修复后），而非 2000 × 3% = 60
-        assert codes["222103"]["credit"] == Decimal("20.00")
-        # 应收 = 2000 + 20 = 2020（修复后），而非 2000 + 60 = 2060
-        assert codes["1122"]["debit"] == Decimal("2020.00")
-
-    def test_small_scale_tax_not_overstated_by_2pct(
-        self, db, small_scale_account, ledger, full_accts, product
-    ):
-        """回归：1122 应收账款不应虚高 2%"""
-        so = _make_sale_order(
-            db, tax_rate=Decimal("0.01"),
-            unit_price=Decimal("1000"), quantity=1,
-        )
-
-        fin = FinanceEngine(db, account_id=1)
-        fin.record_sale(so)
-        db.flush()
-
-        move = db.query(AccountMove).filter(
-            AccountMove.source_type == "sale_order",
-            AccountMove.source_id == so.id,
-        ).first()
-        codes = _get_line_map(db, move.id)
-
-        # 1% 税率：应收 = 1000 + 10 = 1010
-        assert codes["1122"]["debit"] == Decimal("1010.00")
-        # 不是 3% 税率：应收 ≠ 1000 + 30 = 1030
-        assert codes["1122"]["debit"] != Decimal("1030.00")
+        assert codes["6001"]["credit"] == revenue
+        assert codes["222103"]["credit"] == tax_1pct
+        assert codes["1122"]["debit"] == expected_1122
+        assert codes["1122"]["debit"] != wrong_3pct
 
     def test_general_taxpayer_unchanged(
         self, db, general_account, ledger_general, product
