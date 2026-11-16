@@ -144,6 +144,10 @@ class TestBatchAmortize:
         eng = IntangibleAssetEngine(db, account_id=1)
         results = eng.batch_amortize(period="2025-06")
         assert len(results) == 2
+        # 只断条数时「漏算一笔但列表长度不变」测不出来；补两笔金额
+        # 120000/60 = 2000.00、60000/36 = 1666.67
+        amounts = sorted(Decimal(str(item.amount_l2)) for item in results)
+        assert amounts == [Decimal("1666.67"), Decimal("2000.00")], amounts
 
     def test_batch_skips_retired(self, db, account, accts):
         _create_asset(db, asset_code="IA-001")
