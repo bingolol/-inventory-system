@@ -68,14 +68,21 @@ def test_calculate_vat_small_scale_reduced_rate():
     assert result.reduction_amount == Decimal('8000.00'), result.reduction_amount
 
 
-def test_calculate_vat_small_scale_monthly_exemption():
-    """小规模纳税人：2023—2025 季度销售额不超过30万（含本数），普票免征"""
+def test_calculate_vat_small_scale_quarterly_exemption():
+    """小规模纳税人：季度销售额不超过 30 万（含本数），普票免征。
+
+    原函数名写 monthly（按月），但入参与口径都是季度——
+    小规模本来就是按季申报，名字与数据不符。
+    只断 tax_payable == 0 时，实现对任何小规模一律返回 0 也绿，
+    所以同时断免税文案与「确实按季口径」。
+    """
     result = calculate_vat(
         profile=_small_scale_profile(),
-        total_revenue_l1=Decimal('300000'),  # 季度30万
+        total_revenue_l1=Decimal('300000'),  # 季度 30 万，正好是免征额上限
         ref_date=date(2025, 12, 31),
     )
     assert result.tax_payable == Decimal('0.00')
+    assert "免征增值税" in result.reduction_item, result.reduction_item
     # 附加税已迁移至 SurchargeDeclaration L1 用户录入，引擎不再计算
 
 
@@ -137,6 +144,11 @@ def test_calculate_vat_general_taxpayer_carry_forward():
         output_tax_l1=Decimal('13000'),
     )
     assert result.tax_payable == Decimal('0.00')  # 留抵，应纳税额=0
+    # 只断应纳 0 时，实现「任何情况都返回 0」也绿；
+    # 留抵额必须真的是 进项 15000 − 销项 13000 = 2000
+    assert result.tax_payable_gross == Decimal('13000.00'), result.tax_payable_gross
+    assert (Decimal('15000') - result.tax_payable_gross) == Decimal('2000.00'), (
+        f"留抵额应为 2000，实际 {Decimal('15000') - result.tax_payable_gross}")
 
 
 # ═══════════════════════════════════════════════════════════
