@@ -262,8 +262,12 @@ def test_invoice_amounts_auto_calculated_and_balanced(client):
 # ── Behavior 3: 事务回滚 — 资产创建失败 → 发票也撤销（High）──
 
 @pytest.mark.golden
-def test_rollback_on_duplicate_invoice(client):
-    """发票号码重复时，整个事务回滚，发票和资产都不创建"""
+def test_rollback_on_duplicate_invoice(client, db):
+    """发票号码重复时，整个事务回滚：第一张发票保留、第二张与它的资产都不落库。
+
+    原来只做存在性断言（`any(...)` / `not any(...)`），
+    数量错了也看不出来；这里补 db 侧精确计数。
+    """
     pid = _create_product(client)
     body1 = {
 
@@ -330,6 +334,15 @@ def test_rollback_on_duplicate_invoice(client):
     assert asset_list.status_code == 200
     assets = asset_list.json()["items"]
     assert not any(a["asset_code"] == "FA-ROLLBACK-2" for a in assets)
+
+    # 精确计数：第一张发票与它的资产各恰好 1 条，第二张（409）一条都不落
+    db.expire_all()
+    assert db.query(models.Invoice).filter(
+        models.Invoice.invoice_no == "FA-INV-ROLLBACK").count() == 1
+    assert db.query(models.FixedAsset).filter(
+        models.FixedAsset.asset_code == "FA-ROLLBACK").count() == 1
+    assert db.query(models.FixedAsset).filter(
+        models.FixedAsset.asset_code == "FA-ROLLBACK-2").count() == 0
 
 
 # ── Behavior 4: 发票号码重复 → 整体拒绝（Medium）──
