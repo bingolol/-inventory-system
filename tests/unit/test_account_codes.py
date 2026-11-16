@@ -15,7 +15,12 @@ def _module_code_constants():
     }
 
 
-def test_constants_are_digit_codes_with_chinese_annotations():
+def test_constants_are_digit_codes():
+    """科目常量值必须是 4-6 位纯数字串。
+
+    原名字叫 ..._with_chinese_annotations，但正文只校验数字格式，
+    没有任何断言涉及中文注释——名字里的那半句没有对应判据，已去掉。
+    """
     for name, value in _module_code_constants().items():
         assert re.fullmatch(r"[0-9]{4,6}", value), (name, value)
 
