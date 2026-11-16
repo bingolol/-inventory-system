@@ -462,7 +462,9 @@ class TestIncomeTaxBridge:
         assert any('不能直接断言相等' in note for note in bridge['notes'])
         assert bridge['declaration_id'] == declaration.id
         assert bridge['payment_ids'] == [payment.id]
-        assert bridge['columns'][0]['note'].startswith('账面负债含增值税')
+        # 按 key 取，不用位置下标：列顺序调整时下标会红，但业务没坏
+        notes = {item['key']: item['note'] for item in bridge['columns']}
+        assert notes['book_payable'].startswith('账面负债含增值税'), notes['book_payable']
         sources = {item['key']: item['source'] for item in bridge['columns']}
         assert sources['book_payable'] == '资产负债表第36行·期末余额（账内）'
         assert sources['book_expense'] == '利润表第31行·本年累计（账内）'

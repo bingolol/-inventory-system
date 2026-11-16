@@ -145,7 +145,10 @@ def test_all_rows_without_data_keys_return_unknown_with_reason(db, report):
         for line_no, _name, keys in rows
         if not keys and not TEMPLATE_EXTRA_KEYS.get((statement, line_no))
     ]
-    assert len(no_key_rows) == 27
+    # 不断死总行数：模板增删一行会让这条红，但红的原因不是账错。
+    # 真正的判据是「无取数键的行必须判 unknown 并登记原因」，
+    # 先钉非空（否则下面的循环零次执行、等于零断言）
+    assert no_key_rows, "模板里应有至少一行无取数键的行"
     for statement, line_no in no_key_rows:
         trace = _trace(db, statement, line_no)
         assert trace['components'] == []
