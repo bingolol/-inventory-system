@@ -16,6 +16,12 @@ H = make_headers(operator="ai", account_id=1)
 HU = make_headers(operator="user", account_id=1)
 
 
+
+def _err_code(resp):
+    """兼容两种错误包装：裸 {error:...} 与 {entity:{error:...}}。"""
+    body = resp.json()
+    return (body.get("entity") or body)["error"]["code"]
+
 def _seed_bank(client, balance):
     response = client.post("/api/bank-accounts", json={
         "balance": 0,
@@ -106,18 +112,21 @@ def test_private_advance_purchase_requires_explicit_person_and_dates(client):
         payload = _purchase_payload(product, invoice_no=f"FICT-REQ-{field}")
         payload.pop(field)
         response = client.post("/api/invoices/quick", json=payload, headers=H)
-        assert response.status_code >= 400, (field, response.text)
+        assert response.status_code == 422, (field, response.text)
+        assert response.json()["entity"]["error"]["code"] == "VALIDATION_ERROR", (field, response.text)
         assert "不得猜测" in response.text or "明确填写" in response.text, (field, response.text)
     # 垫付早于采购 → 预付场景拒绝
     response = client.post("/api/invoices/quick", json=_purchase_payload(
         product, invoice_no="FICT-REQ-PREPAY", advance_date="2026-09-26"), headers=H)
-    assert response.status_code >= 400, response.text
+    assert response.status_code == 422, response.text
+    assert response.json()["entity"]["error"]["code"] == "VALIDATION_ERROR", response.text
     assert "预付" in response.text, response.text
     # 公司采购携带垫付字段 → 拒绝
     payload = _purchase_payload(product, invoice_no="FICT-REQ-COMPANY",
                                 payment_method="company", business_date=None)
     response = client.post("/api/invoices/quick", json=payload, headers=H)
-    assert response.status_code >= 400, response.text
+    assert response.status_code == 422, response.text
+    assert response.json()["entity"]["error"]["code"] == "VALIDATION_ERROR", response.text
     assert "只用于个人垫付" in response.text, response.text
 
 
@@ -154,7 +163,8 @@ def test_active_repayment_blocks_purchase_cancel_and_redflush(client):
     assert response.status_code == 200, response.text
     # 未冲红偿还时：取消采购单被阻止（防止 2241 双重借记）
     response = client.post(f"/api/purchases/{purchase['id']}/cancel", headers=HU)
-    assert response.status_code >= 400, response.text
+    assert response.status_code == 422, response.text
+    assert _err_code(response) == "VALIDATION_ERROR", response.text
     assert "偿还" in response.text, response.text
 
 
@@ -232,7 +242,8 @@ def test_purchase_advance_backfill_without_duplicate_voucher(client, db):
         "advancer_name": "虚构垫付人", "amount": "101.00", "advance_date": "2026-10-02",
         "purchase_order_id": purchase["id"],
     }, headers=H)
-    assert duplicate.status_code >= 400, duplicate.text
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json()["entity"]["error"]["code"] == "DUPLICATE_ENTRY", duplicate.text
 
 
 def test_backfill_rejects_company_purchase(client):
@@ -256,7 +267,8 @@ def test_backfill_rejects_company_purchase(client):
         "advancer_name": "虚构垫付人", "amount": "101.00", "advance_date": "2026-10-02",
         "purchase_order_id": purchase["id"],
     }, headers=H)
-    assert backfill.status_code >= 400, backfill.text
+    assert backfill.status_code == 422, backfill.text
+    assert backfill.json()["entity"]["error"]["code"] == "VALIDATION_ERROR", backfill.text
     assert "不是个人垫付采购" in backfill.text, backfill.text
 
 
@@ -334,7 +346,8 @@ def test_intake_company_purchase_cancel_blocked_with_active_repayment(client, db
     assert repaid.status_code == 200, repaid.text
 
     blocked = client.post(f"/api/purchases/{order_id}/cancel", headers=HU)
-    assert blocked.status_code >= 400, blocked.text
+    assert blocked.status_code == 422, blocked.text
+    assert _err_code(blocked) == "VALIDATION_ERROR", blocked.text
     assert "偿还" in blocked.text, blocked.text
     row = client.get(f"/api/personal-advances/{advance_id}", headers=H).json()
     assert row["is_reversed"] is False

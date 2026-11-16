@@ -117,7 +117,8 @@ class TestListPurchases:
 class TestGetPurchase:
     def test_get_not_found(self, client):
         resp = client.get("/api/purchases/99999", headers=HEADERS)
-        assert resp.status_code in (400, 404)
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["error"]["code"] == "ORDER_NOT_FOUND", resp.text
 
     def test_get_created_purchase(self, client):
         sid, sjson = api_create_supplier(client, HEADERS)
@@ -157,13 +158,15 @@ class TestUpdatePurchase:
 
     def test_update_not_found(self, client):
         resp = client.put("/api/purchases/99999", json={"notes": "测试"}, headers=HEADERS)
-        assert resp.status_code in (400, 404)
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["entity"]["error"]["code"] == "ORDER_NOT_FOUND", resp.text
 
 
 class TestCancelPurchase:
     def test_cancel_not_found(self, client):
         resp = client.post("/api/purchases/99999/cancel", headers=HEADERS)
-        assert resp.status_code in (400, 404)
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["entity"]["error"]["code"] == "ORDER_NOT_FOUND", resp.text
 
     def test_cancel_success(self, client):
         sid, sjson = api_create_supplier(client, HEADERS)
