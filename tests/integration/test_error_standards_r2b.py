@@ -14,7 +14,7 @@ import uuid
 
 import pytest
 
-from errors import ErrorCode
+from errors import BusinessError, ErrorCode
 from helpers import make_headers
 
 HEADERS = make_headers(operator="user")
@@ -134,8 +134,11 @@ class TestDispatchSafeSemantic:
         from commands.base import dispatch_safe
 
         with caplog.at_level(logging.ERROR, logger="inventory"):
-            with pytest.raises(Exception) as exc:
+            # 钉具体异常类型：裸 Exception 下 AttributeError 也算通过，
+            # 而后面的 .data 断言会以 AttributeError 报错而非给出有用失败
+            with pytest.raises(BusinessError) as exc:
                 dispatch_safe(failing_command(account_id=1, operator="user"), db)
+        assert exc.value.code is ErrorCode.VALIDATION_ERROR, exc.value.code
         details = exc.value.data.get("details")
         assert "SECRET-DISPATCH-DRIFT" not in details, details
         assert details == "操作失败，请检查输入数据", details
@@ -146,6 +149,7 @@ class TestDispatchSafeSemantic:
     def test_explicit_error_msg_still_wins(self, db, failing_command):
         from commands.base import dispatch_safe
 
-        with pytest.raises(Exception) as exc:
+        with pytest.raises(BusinessError) as exc:
             dispatch_safe(failing_command(account_id=1, operator="user"), db, "指定话术原样透出")
+        assert exc.value.code is ErrorCode.VALIDATION_ERROR, exc.value.code
         assert exc.value.data.get("details") == "指定话术原样透出", exc.value.data

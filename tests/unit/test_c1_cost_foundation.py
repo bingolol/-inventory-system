@@ -114,7 +114,10 @@ def test_project_name_unique_per_account(db):
     db.add(Project(account_id=account.id, name="同名项目", status='active'))
     db.flush()
     db.add(Project(account_id=account.id, name="同名项目", status='active'))
-    with pytest.raises(Exception):
+    # 钉 IntegrityError：裸 Exception 下任何异常都算通过，
+    # 分不出「约束生效」与「代码炸了」
+    from sqlalchemy.exc import IntegrityError
+    with pytest.raises(IntegrityError):
         db.flush()
     db.rollback()
 
@@ -124,7 +127,10 @@ def test_project_status_rejects_unknown_value(db):
     db.add(account)
     db.flush()
     db.add(Project(account_id=account.id, name="坏状态项目", status="archived"))
-    with pytest.raises(Exception):
+    # 钉 IntegrityError：裸 Exception 下任何异常都算通过，
+    # 分不出「约束生效」与「代码炸了」
+    from sqlalchemy.exc import IntegrityError
+    with pytest.raises(IntegrityError):
         db.flush()
     db.rollback()
 

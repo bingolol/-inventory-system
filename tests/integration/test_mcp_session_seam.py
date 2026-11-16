@@ -158,12 +158,14 @@ class Test写工具仍以ai身份写审计:
         from mcp_server import tools
 
         before = seam.query(models.OperationLog).count()
-        with pytest.raises(Exception) as caught:
+        # 钉具体异常类型：注释已说明「失败在 schema 校验」，
+        # 裸 Exception 下 TypeError 也算通过
+        from pydantic import ValidationError
+        with pytest.raises(ValidationError) as caught:
             tools.create_fixed_asset({
                 "name": "接缝设备", "cost": 1000, "purchase_date": "2026-06-01",
                 "useful_life": 36, "salvage_rate": 0.05, "category": "电子设备",
             })
-        # 失败在 schema 校验，不是业务规则
         assert "validation error" in str(caught.value).lower(), caught.value
         assert seam.query(models.OperationLog).count() == before, \
             "建卡在 schema 就失败，不应产生任何审计或写入"
