@@ -184,6 +184,29 @@ class TestTrialBalance:
         assert data["rows"], data
         assert Decimal(str(data["total_debit"])) > 0, data
         assert Decimal(str(data["total_debit"])) == Decimal(str(data["total_credit"])), data
+        # balanced 是接口自己算的结论，不是借贷两数的同义反复——它必须跟着一致
+        assert data["balanced"] is True, data
+
+    def test_balance_sheet_reflects_posted_sale(self, client):
+        """有业务时资产负债表三项金额非零且仍平衡。
+
+        会计预检查接口在空账本上返回 0 == 0 + 0 的「平衡」，
+        单靠恒等式无法区分「平衡」与「没出数」；这里先造一笔销售再验。
+        """
+        pid = ensure_test_product(1)
+        cid = _get_cid(client, "BSC1")
+        _create_sale(client, pid, cid)
+
+        resp = client.get("/api/accounting/balance-sheet?date=2026-12-31", headers=HEADERS)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["valid"] is True, data
+        result = data["result"]
+        assets = Decimal(str(result["total_assets"]))
+        liabilities = Decimal(str(result["total_liabilities"]))
+        equity = Decimal(str(result["total_equity"]))
+        assert assets != 0, f"有销售后资产不应为 0：{data}"
+        assert assets == liabilities + equity, data
 
 
 class TestPartnerReceivable:

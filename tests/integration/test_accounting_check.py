@@ -254,14 +254,19 @@ class TestCheckRequiresRefDate:
 
 class TestCheckBalanceSheet:
     def test_balance_sheet_valid(self, client):
+        """空账本：接口可达、结论为平衡、无缺口。
+
+        恒等式在 0 == 0 + 0 时也成立，所以这条**不能**证明「平衡判得对」；
+        有非零金额的判别用例在 test_finance_api.py::test_balance_sheet_reflects_posted_sale。
+        """
         resp = client.get("/api/accounting/balance-sheet?date=2026-06-26", headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
-        # 三态都有 valid 键，只断键存在等于没断；这里钉住「平衡且给出三项金额」
         assert data["valid"] is True, data
         assert data["missing_fields"] == [], data
         result = data["result"]
-        assert result["total_assets"] == result["total_liabilities"] + result["total_equity"]
+        assert Decimal(str(result["total_assets"])) == (
+            Decimal(str(result["total_liabilities"])) + Decimal(str(result["total_equity"]))), data
 
 
 class TestCheckIncomeStatement:
