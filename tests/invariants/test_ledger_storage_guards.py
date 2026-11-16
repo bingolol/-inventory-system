@@ -231,23 +231,25 @@ class TestGuardCompleteness:
         assert len(_immutable_delete_triggers()) > 0
         assert len(_row_constraint_triggers()) > 0
 
-    def test_dropping_one_guard_breaks_the_set(self, db):
-        run_immutable_triggers(db.bind)
-        declared = {name for name, _ in (
-            _immutable_update_triggers() + _immutable_delete_triggers() + _row_constraint_triggers())}
-        db.execute(text("DROP TRIGGER IF EXISTS trg_immutable_stock_moves"))
-        after_drop = self._installed_names(db)
-        assert "trg_immutable_stock_moves" not in after_drop
-        assert declared != after_drop
-        # 摘是为了断言集合会变；装回来才让后面的用例不在这份无防线的库上跑（G-51）
-        run_immutable_triggers(db.bind)
-        assert declared == self._installed_names(db)
+    @pytest.mark.parametrize("dropped", [
+        pytest.param("trg_immutable_stock_moves", id="摘 UPDATE 族成员"),
+        pytest.param("trg_immutable_delete_account_moves", id="摘 DELETE 族成员"),
+    ])
+    def test_dropping_one_guard_breaks_the_set_then_reinstall_restores(self, db, dropped):
+        """摘掉任一条防线 → 集合与声明表不等；重装 → 恢复。
 
-    def test_reinstall_restores_the_declared_set(self, db):
+        两族各摘一条：只摘 UPDATE 族时，DELETE 族的比对逻辑坏了也看不出来。
+        摘是为了断言集合会变；装回来才让后面的用例不在这份无防线的库上跑（G-51）。
+        """
         run_immutable_triggers(db.bind)
         declared = {name for name, _ in (
-            _immutable_update_triggers() + _immutable_delete_triggers() + _row_constraint_triggers())}
-        db.execute(text("DROP TRIGGER IF EXISTS trg_immutable_delete_account_moves"))
-        assert declared != self._installed_names(db)
+            _immutable_update_triggers() + _immutable_delete_triggers()
+            + _row_constraint_triggers())}
+
+        db.execute(text(f"DROP TRIGGER IF EXISTS {dropped}"))
+        after_drop = self._installed_names(db)
+        assert dropped not in after_drop, after_drop
+        assert declared != after_drop, "摘掉防线后集合仍与声明表相等，判据无效"
+
         run_immutable_triggers(db.bind)
-        assert declared == self._installed_names(db)
+        assert declared == self._installed_names(db), "重装后未恢复声明表"
