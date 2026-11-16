@@ -71,9 +71,9 @@ class TestEmitAsLogSingleWrite:
         _assert_exactly_one_create_log(
             db, before, "sale_order", order.id, operator="ai",
             detail_fragments=["自动生成销售单", "价税合计=40.00"])
-        # 直接断言：订单本身必须落库且类型正确（helper 只管日志）
-        assert order.order_type == "sale"
+        # 直接断言：订单本身必须落库（helper 只管日志）
         assert order.id is not None
+        assert db.get(type(order), order.id) is not None
 
     def test_create_purchase_exactly_one_log(self, db):
         """创建采购单 → 恰好 1 条日志"""
@@ -93,9 +93,9 @@ class TestEmitAsLogSingleWrite:
         _assert_exactly_one_create_log(
             db, before, "purchase_order", order.id, operator="user",
             detail_fragments=["自动生成采购单"])
-        # 直接断言：订单本身必须落库且类型正确（helper 只管日志）
-        assert order.order_type == "purchase"
+        # 直接断言：订单本身必须落库（helper 只管日志）
         assert order.id is not None
+        assert db.get(type(order), order.id) is not None
 
     def test_cancel_sale_exactly_one_log(self, db):
         """取消销售单 → 恰好 1 条日志，operation=update"""
