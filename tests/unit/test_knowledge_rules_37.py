@@ -313,5 +313,6 @@ def test_new_report_uses_v2_while_history_and_draft_stay_on_v1(db, catalog):
         db, 1, statement='balance_sheet', line='39', version_id=new_version.id)
     assert {item['id']: item for item in old_line['rules']}['ACC-BS-039']['version'] == 1
     assert {item['id']: item for item in new_line['rules']}['ACC-BS-039']['version'] == 2
-    assert bs_v1.version == 1 and bs_v2.version == 2
-    assert is_v1.version == 1 and is_v2.version == 2
+    # 已删除两条恒真断言：`bs_v1`/`bs_v2`/`is_v1`/`is_v2` 由 `_add_version_two`
+    # 当场构造，断它们自己的 version 字段不测任何生产行为。
+    # 真正的版本区分由上面 old_line/new_line 的 rules version 断言守着。
