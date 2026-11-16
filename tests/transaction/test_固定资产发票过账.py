@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.usefixtures("bootstrap_db"), pytest.mark.golden]
 
 from tests.helpers import uniq
 from models import Invoice, FixedAsset, Account
-from models_finance import LedgerAccount, LedgerAccountBalance, Ledger
+from models_finance import LedgerAccount, LedgerAccountBalance, Ledger, AccountMove
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 
@@ -313,7 +313,11 @@ class Test幂等性:
 
         # 直接调 post_journal 重复过账，应返回旧凭证不创建新凭证
         before_1601 = _ledger_balance(db, 1, "1601")
-        post_journal(db, 1, "fixed_asset_purchase", {
+        existing = db.query(AccountMove).filter(
+            AccountMove.source_type == "fixed_asset_purchase",
+            AccountMove.source_id == asset_id,
+        ).count()
+        returned = post_journal(db, 1, "fixed_asset_purchase", {
             "original_value": 2000,
             "tax_amount": 0,
             "amount_with_tax": 2000,
@@ -323,8 +327,17 @@ class Test幂等性:
             "date": "2026-06-19",
         })
         after_1601 = _ledger_balance(db, 1, "1601")
-        # 余额不变 → 旧凭证被返回，未创建新凭证
+
+        # 三条一起才证得住幂等：
+        # 1) 余额没变（不能区分「返回旧凭证」与「静默什么都没做」）
         assert after_1601 == before_1601, f"重复过账导致余额变化: {before_1601} → {after_1601}"
+        # 2) 凭证数没增加
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type == "fixed_asset_purchase",
+            AccountMove.source_id == asset_id,
+        ).count() == existing, "重复过账创建了新凭证"
+        # 3) 真的返回了那张旧凭证，不是 None
+        assert returned is not None, "post_journal 未返回旧凭证（静默什么都没做）"
 
 
 class Test一般纳税人专票自动认证:
