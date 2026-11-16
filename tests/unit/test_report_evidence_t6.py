@@ -110,25 +110,36 @@ def test_posted_uses_unreversed_tax_moves_and_payment_only_for_tax(db, version):
     assert '记-缴税-01' not in [move['name'] for move in after['posted_moves']]
 
 
-def test_draft_tax_move_is_not_posted(db, version):
-    """草稿凭证没有过账，不能当作已入账证据。"""
-    _vat_due(db)
+def _draft_tax_move(db):
+    """草稿状态的所得税凭证：没过账，不该算已入账。"""
     _move(db, '记-草稿所得税', 'tax_income', 99, state='draft')
-    summary = _summary(db, version)
-    assert summary['posted_status'] == 'pending'
-    assert summary['posted_moves'] == []
 
 
-def test_non_tax_payment_move_does_not_count_as_posted(db, version):
-    _vat_due(db)
+def _non_tax_payment_move(db):
+    """非税付款凭证：付款类来源不是应缴税款，不该算已入账。"""
     expense = Payment(account_id=1, payment_type='expense', settled_entity_type='expense',
         settled_entity_id=0, amount_l1=Decimal('50.00'), payment_date_l1=datetime(2026, 9, 30), payment_method='company', withholding_tax_amount_l1=0)
     db.add(expense)
     db.flush()
     _move(db, '记-费用付款', 'payment', expense.id)
+
+
+@pytest.mark.parametrize("setup, label", [
+    pytest.param(_draft_tax_move, "草稿凭证没过账", id="draft_tax_move"),
+    pytest.param(_non_tax_payment_move, "非税付款不是已入账证据",
+                 id="non_tax_payment"),
+])
+def test_move_that_is_not_evidence_keeps_pending(db, version, setup, label):
+    """两类不该算作已入账的凭证 → 仍 pending 且 posted_moves 为空。
+
+    草稿档排除「未过账状态」，非税付款档排除「付款来源非税款」，
+    两个排除分支各自保留，只有构造数据不同。
+    """
+    _vat_due(db)
+    setup(db)
     summary = _summary(db, version)
-    assert summary['posted_status'] == 'pending'
-    assert summary['posted_moves'] == []
+    assert summary['posted_status'] == 'pending', label
+    assert summary['posted_moves'] == [], label
 
 
 def test_no_tax_due_and_no_move_is_not_applicable(db, version):
