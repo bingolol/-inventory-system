@@ -284,8 +284,16 @@ class TestUpdatePathSupplierGuard:
     错配关系可经 PATCH 建立。
     """
 
-    def test_put_with_same_link_before_rename_passes(self, client, db):
-        """改名前 PUT(related_order_id 同值 + notes)：同值重传不是关联变更，放行。"""
+    @pytest.mark.parametrize("rename_first, note", [
+        pytest.param(False, "改名前对照更新", id="改名前"),
+        pytest.param(True, "改名后更新", id="改名后"),
+    ])
+    def test_put_with_same_link_passes(self, client, db, rename_first, note):
+        """PUT(related_order_id 同值) 放行：同值重传不是关联变更。
+
+        两种场景只差「先不给供应商改名」这一步：改名后发票侧名称未变，
+        也不该重核供应商一致。合并后两种情况都做回读校验。
+        """
         supplier_id, supplier_name = _supplier(client)
         product_id = _product(client)
         order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
@@ -296,38 +304,25 @@ class TestUpdatePathSupplierGuard:
         assert response.status_code == 200, response.text
         invoice_id = _invoice_id(db, invoice_no)
 
-        put = client.put(f"/api/invoices/{invoice_id}", json={
-            "related_order_id": order_id, "related_order_type": "purchase_order",
-            "notes": "改名前对照更新",
-        }, headers=_headers())
-        assert put.status_code == 200, put.text
-
-    def test_put_with_same_link_after_supplier_rename_passes(self, client, db):
-        """改名后 PUT(related_order_id 同值) 放行：发票侧名称未变，不重核供应商一致。"""
-        supplier_id, supplier_name = _supplier(client)
-        product_id = _product(client)
-        order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
-                                        product_id=product_id)
-        invoice_no, response = _link_invoice(
-            client, supplier_name=supplier_name, product_id=product_id,
-            total="1000.00", order_id=order_id)
-        assert response.status_code == 200, response.text
-        invoice_id = _invoice_id(db, invoice_no)
-
+        # 改名步骤由参数驱动：改名场景才执行，未改名场景断言改名未被调用
         rename = client.put(f"/api/suppliers/{supplier_id}",
-                            json={"name": supplier_name + "改名"}, headers=_headers())
-        assert rename.status_code == 200, rename.text
+                            json={"name": supplier_name + "改名"},
+                            headers=_headers()) if rename_first else None
+        assert (rename is None) is (not rename_first)
+        assert rename is None or rename.status_code == 200, (
+            rename.text if rename is not None else "")
 
         put = client.put(f"/api/invoices/{invoice_id}", json={
             "related_order_id": order_id, "related_order_type": "purchase_order",
-            "notes": "改名后更新",
+            "notes": note,
         }, headers=_headers())
         assert put.status_code == 200, put.text
+
         db.expire_all()
         invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
         assert invoice.related_order_id == order_id
         assert invoice.counterparty_name == supplier_name
-        assert invoice.notes == "改名后更新"
+        assert invoice.notes == note
 
     def test_put_counterparty_change_on_linked_invoice_rejected(self, client, db):
         """已 link 发票单独 PUT 改 counterparty_name 被拒：名称变了必须重核，
