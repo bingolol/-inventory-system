@@ -244,13 +244,17 @@ class TestHardcodedChain:
         assert resp.status_code == 200
         data = resp.json()
     
-        # 获取实际值
-        revenue = round2(Decimal(str(data.get("total_revenue_l1", 0))))
-        cost = round2(Decimal(str(data.get("total_cost", 0))))
-        expenses = round2(Decimal(str(data.get("operating_expenses", 0))))
-        profit = round2(Decimal(str(data.get("taxable_income", 0))))
-        tax_rate = Decimal(str(data.get("tax_rate", 0)))
-        tax_amount = round2(Decimal(str(data.get("tax_amount", 0))))
+        # 先断言键存在再取值：`.get(k, 0)` 下缺字段时按 0 参与计算，
+        # 「利润 = 收入 − 成本 − 费用」会退化成 0 == 0 而恒真
+        for key in ("total_revenue_l1", "total_cost", "operating_expenses",
+                    "taxable_income", "tax_rate", "tax_amount"):
+            assert key in data, f"所得税报表缺少 {key}"
+        revenue = round2(Decimal(str(data["total_revenue_l1"])))
+        cost = round2(Decimal(str(data["total_cost"])))
+        expenses = round2(Decimal(str(data["operating_expenses"])))
+        profit = round2(Decimal(str(data["taxable_income"])))
+        tax_rate = Decimal(str(data["tax_rate"]))
+        tax_amount = round2(Decimal(str(data["tax_amount"])))
 
         # 应纳税所得额 = 收入 - 成本 - 费用
         expected_profit = round2(revenue - cost - expenses)
@@ -353,15 +357,18 @@ def test_vat(client):
     assert resp.status_code == 200
     data = resp.json()
 
-    output_tax_l1 = round2(Decimal(str(data.get("output_tax_l1", 0))))
-    input_tax_l1 = round2(Decimal(str(data.get("input_tax_l1", 0))))
-    tax_payable = round2(Decimal(str(data.get("tax_payable", 0))))
+    # 先断言键存在再取值：原来「存在断言」写在取值之后，
+    # 等于先按默认值 0 取了数、再补一句「键在」，顺序反了
+    for key in ("output_tax_l1", "input_tax_l1", "tax_payable"):
+        assert key in data, f"增值税报表缺少 {key}"
+    output_tax_l1 = round2(Decimal(str(data["output_tax_l1"])))
+    input_tax_l1 = round2(Decimal(str(data["input_tax_l1"])))
+    tax_payable = round2(Decimal(str(data["tax_payable"])))
 
-
-    assert "output_tax_l1" in data
-    assert "input_tax_l1" in data
-    assert "tax_payable" in data
     assert tax_payable >= 0
+    # 应纳 = 销项 − 进项（本场景销项 ≥ 进项，差额即应纳）
+    assert tax_payable == output_tax_l1 - input_tax_l1, (
+        f"应纳 {tax_payable} ≠ 销项 {output_tax_l1} − 进项 {input_tax_l1}")
 
 
 # ═══════════════════════════════════════════════════════════════
