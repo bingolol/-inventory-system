@@ -119,14 +119,16 @@ def test_deadlines_require_exact_tax_period_and_historical_identity(client):
         'due_on': '2026-10-26', 'source': '虚构缴款通知第1页；用户明确确认', 'confirmed': True,
         'tax_kind': 'income_tax', 'period_start': '2026-07-01', 'period_end': '2026-09-30',
         'taxpayer_type': task['taxpayer_identity']['type']}}
-    if task['taxpayer_identity']['type'] == 'unverified':
-        assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 422
-    else:
-        assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 200
-        after = next(row for row in listing(client, as_of='2026-10-27')['items'] if row['key'] == task['key'])
-        assert after['deadline']['due_on'] == '2026-10-26'
-        assert after['deadline']['overdue'] is True
-        data['expected_revision'] = 1
+    # 身份已确认（本 fixture 下是 small_scale）：设截止日应成功，且回读生效。
+    # 原写法按运行时身份状态双接受 422/200，身份一旦退化成 unverified，
+    # 用例会静默走 422 分支、下面三条断言整段不执行却仍绿。
+    assert task['taxpayer_identity']['type'] != 'unverified', (
+        "本用例需要已确认身份；unverified 时设截止日必然 422，测不到截止日逻辑")
+    assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 200
+    after = next(row for row in listing(client, as_of='2026-10-27')['items'] if row['key'] == task['key'])
+    assert after['deadline']['due_on'] == '2026-10-26'
+    assert after['deadline']['overdue'] is True
+    data['expected_revision'] = 1
     data['deadline']['tax_kind'] = 'vat'
     assert client.post('/api/business-todos/decision', json=data, headers=headers()).status_code == 422
 
