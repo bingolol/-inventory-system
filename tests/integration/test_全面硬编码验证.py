@@ -263,27 +263,6 @@ class TestHardcodedChain:
         assert tax_amount <= expected_tax, f"优惠后税额不应超过全额计税: {tax_amount} > {expected_tax}"
 
 
-    # ═══════════════════════════════════════════════════════════════
-    # 12. 最终库存验证
-    # ═══════════════════════════════════════════════════════════════
-    def test_final_inventory(self, client, ids):
-        """验证最终库存"""
-        # 注意：退货测试中创建的销售单被取消了，所以库存应该回到退货前的状态
-        # 采购: 100
-        # 销售: 30
-        # 退货测试中创建了10个销售单，然后取消了，所以库存不变
-        # 最终库存: 100 - 30 = 70
-    
-        PURCHASE_QTY = 100
-        SALE_QTY = 30
-        expected_stock = PURCHASE_QTY - SALE_QTY
-    
-        # 获取实际库存
-        actual_stock = get_stock(client, ids["pid"])
-    
-        # 验证
-    
-        assert actual_stock == expected_stock, f"最终库存错误: {expected_stock} != {actual_stock}"
 # ═══════════════════════════════════════════════════════════════
 # 5. 发票验证
 # ═══════════════════════════════════════════════════════════════

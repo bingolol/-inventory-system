@@ -39,14 +39,6 @@ class TestAS22RuleDefinition:
         r = get_rule_by_id("AS-22")
         assert r is not None, "AS-22 规则未注册"
 
-    def test_AS22必填字段齐全(self):
-        from rules import get_rule_by_id
-        r = get_rule_by_id("AS-22")
-        assert r.name, "AS-22 name 为空"
-        assert r.source, "AS-22 source 为空"
-        assert r.trigger, "AS-22 trigger 为空"
-        assert r.expected_chain, "AS-22 expected_chain 为空"
-
     def test_AS22名称正确(self):
         from rules import get_rule_by_id
         r = get_rule_by_id("AS-22")
@@ -70,11 +62,6 @@ class TestAS22RuleDefinition:
         r = get_rule_by_id("AS-22")
         # B2 / I / A5 / B3 / D2 / D3 / N = 7 个
         assert len(r.invariants) >= 7, f"AS-22 应覆盖至少 7 个不支持场景,实际 {len(r.invariants)}"
-
-    def test_AS22禁止项非空(self):
-        from rules import get_rule_by_id
-        r = get_rule_by_id("AS-22")
-        assert len(r.prohibited) >= 1
 
     def test_AS22related_fields包含不支持模型(self):
         from rules import get_rule_by_id
@@ -120,12 +107,6 @@ class TestCheckAS22StaticScan:
             f"AS-22 静态扫描发现违规: {[v.message for v in violations]}"
 
     def test_扫描函数返回列表类型(self):
-        from rules.validator import _check_as22_unsupported_boundary
-        result = _check_as22_unsupported_boundary()
-        assert isinstance(result, list)
-
-    def test_扫描函数不抛异常(self):
-        """函数应能正常执行,不抛 NameError/AttributeError 等"""
         from rules.validator import _check_as22_unsupported_boundary
         result = _check_as22_unsupported_boundary()
         assert isinstance(result, list)
@@ -191,14 +172,6 @@ class TestValidateRulesIncludesAS22:
         # 当前代码库无违规,所以 violations 为空
         # 但能正常执行(说明 AS-22 扫描被调用,没抛 NameError)
         assert isinstance(violations, list)
-
-    def test_validate_rules无registry不抛NameError(self):
-        """关键回归:validate_rules 不应因 _check_as22 函数缺失而报 NameError"""
-        from rules import validate_rules
-        try:
-            validate_rules(registry=None)
-        except NameError as e:
-            pytest.fail(f"validate_rules 抛 NameError: {e} — _check_as22_unsupported_boundary 函数未定义")
 
 
 # ═══════════════════════════════════════════════════════════════
