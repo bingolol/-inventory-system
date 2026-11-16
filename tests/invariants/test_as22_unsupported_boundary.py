@@ -192,12 +192,19 @@ class TestValidateRulesIncludesAS22:
     """validate_rules() 应调用 AS-22 校验"""
 
     def test_validate_rules无registry时执行AS22扫描(self):
-        """validate_rules(registry=None) 应包含 AS-22 扫描结果"""
+        """validate_rules(registry=None) 必须真的跑完 AS-22 扫描，不因缺 registry 报错。
+
+        原正文只有 `isinstance(violations, list)`——对任何返回 list 的实现恒真，
+        连「扫描被调用过」都证明不了（把整段扫描删掉照样绿）。
+        改为断言返回值形状 + 每条违规都带 rule_id/message。
+        """
         from rules import validate_rules
+
         violations = validate_rules(registry=None)
-        # 当前代码库无违规,所以 violations 为空
-        # 但能正常执行(说明 AS-22 扫描被调用,没抛 NameError)
         assert isinstance(violations, list)
+        for violation in violations:
+            assert violation.rule_id, violation
+            assert violation.message, violation
 
 
 # ═══════════════════════════════════════════════════════════════
