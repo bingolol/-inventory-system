@@ -17,8 +17,10 @@ from decimal import Decimal
 
 from helpers import get_entity_id, make_headers
 from models import BankTransaction, OperationLog
-from models_finance import AccountMove
+from models_finance import AccountMove, AccountMoveLine
 from operation_result import EntityType
+from tests.integration.test_purchase_invoice_vat import _switch_to_general
+from tests.integration.test_tax_declaration import _seed_golden_invoices
 
 HEADERS = make_headers()
 USER_HEADERS = make_headers(operator="user")
@@ -118,18 +120,34 @@ class Test固定资产建卡过账走命令层:
 
 class Test税务申报force覆盖走命令层:
     def test_force覆盖前冲红凭证由命令层落(self, client, db):
-        period = "2026-Q2"
+        """force 覆盖时必须先冲红旧的正向凭证，冲红由命令层落。
+
+        数据前提（两处都不能少）：
+        1. 生产端只在「一般纳税人且税额 > 0」时生成 vat_transfer_out 正向凭证
+           （tax_declaration_commands.py:155），所以要用一般纳税人；
+        2. 一般纳税人按月申报，属期要写 2026-06 而不是 2026-Q2；
+        3. 空账本税额为 0，必须先造出非零销项，否则无凭证可冲，
+           「冲红凭证」这条断言会退化成永远看不到东西。
+        """
+        period = "2026-01"
+        _switch_to_general(client)
+        _seed_golden_invoices(db)
+
         first = client.post(f"/api/tax/declare", json={
             "period": period,
-            "taxpayer_type": "small_scale",
+            "taxpayer_type": "general",
             "declared_vat_l1": "10.00",
             "source_evidence": "回归申报证据",
         }, headers=HEADERS)
         assert first.status_code in (200, 201), first.text
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type == EntityType.VAT_TRANSFER_OUT.value,
+            AccountMove.is_reversal == False,
+        ).count() == 1, "第一次申报应生成一张正向 vat_transfer_out 凭证"
 
         second = client.post(f"/api/tax/declare?force=true", json={
             "period": period,
-            "taxpayer_type": "small_scale",
+            "taxpayer_type": "general",
             "declared_vat_l1": "20.00",
             "source_evidence": "回归申报证据-覆盖",
         }, headers=HEADERS)
@@ -139,3 +157,11 @@ class Test税务申报force覆盖走命令层:
         # force 覆盖删除记在命令层审计（action=delete / vat_declaration）
         assert _logs(db, "delete", "vat_declaration"), \
             "force 覆盖删除没有在命令层记审计——覆盖逻辑没搬进命令层"
+
+        # 冲红凭证必须真的落了：名字承诺的是「冲红凭证由命令层落」，
+        # 只查审计日志时，把 reverse_journal 调用删掉这条仍绿。
+        reversal = db.query(AccountMove).filter(
+            AccountMove.source_type == EntityType.VAT_TRANSFER_OUT.value,
+            AccountMove.is_reversal == True,
+        ).all()
+        assert reversal, "force 覆盖没有生成冲红凭证——reverse_journal 没被调用"
