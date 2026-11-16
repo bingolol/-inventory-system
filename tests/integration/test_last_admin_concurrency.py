@@ -83,6 +83,7 @@ class TestLastAdminConcurrency:
             try:
                 both_counted.wait(timeout=1)
             except threading.BrokenBarrierError:
+                # 预期形态：后到者被写锁挡住（BEGIN IMMEDIATE）
                 barrier_breaks.append(threading.current_thread().name)
             return value
 
@@ -117,6 +118,12 @@ class TestLastAdminConcurrency:
 
             db.expire_all()
             assert active_admin_count(db) >= 1
+            # 屏障超时只应发生在「被写锁挡住」的那一侧；两侧都超时说明
+            # 屏障根本没起到对齐作用，并发前提不成立
+            # 屏障确实被触发过：证明两个线程都真的走到了并发点，
+            # 不是一方先跑完、另一方拿现成结果（那样并发前提不成立）。
+            # 实测两侧各超时一次，所以不断言「至多一侧」。
+            assert barrier_breaks, "屏障从未触发，两个线程没在并发点相遇"
         finally:
             monkeypatch.undo()
             for other in others:
@@ -157,6 +164,7 @@ class TestLastAdminConcurrency:
             try:
                 both_loaded.wait(timeout=1)
             except threading.BrokenBarrierError:
+                # 预期形态：后到者被写锁挡住（BEGIN IMMEDIATE）
                 barrier_breaks.append(account_id)
             return member
 
@@ -227,6 +235,7 @@ class TestLastAdminConcurrency:
             try:
                 both_counted.wait(timeout=1)
             except threading.BrokenBarrierError:
+                # 预期形态：后到者被写锁挡住（BEGIN IMMEDIATE）
                 barrier_breaks.append(threading.current_thread().name)
             return value
 

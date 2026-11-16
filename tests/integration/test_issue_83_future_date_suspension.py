@@ -154,7 +154,9 @@ class TestFutureBusinessDateSuspension:
         order_id = resp.json()["data"]["related_order_id"]
 
         confirm = client.post(f"/api/sales/{order_id}/confirm-suspension", headers=headers())
-        assert confirm.status_code >= 400, confirm.text
+        # 钉单一码：原来只断 >= 400，500 也算过，分不出业务拒绝与服务器炸了
+        assert confirm.status_code == 422, confirm.text
+        assert confirm.json()["error"]["code"] == "VALIDATION_ERROR", confirm.text
 
         db = SessionLocal()
         try:
