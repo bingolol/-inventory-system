@@ -187,6 +187,8 @@ class TestRecurringPlanRequestIdHttp:
         assert second.json()["entity"]["id"] == first.json()["entity"]["id"]
         assert first.json()["idempotent"] is False
         assert second.json()["idempotent"] is True, "重试必须标记为幂等重放"
+        assert first.json()["entity"]["request_id"] == self.REQ
+        assert first.json()["entity"]["created_by"], "写入人随成功响应可回查"
         assert len(client.get('/api/recurring-expense-plans',
                               headers=HEADERS).json()) == 1
 
@@ -238,3 +240,4 @@ class TestRecurringPlanRequestIdHttp:
         b = self._post(client, self._payload(request_id=None))
         assert a.status_code == 200 and b.status_code == 200
         assert a.json()["entity"]["id"] != b.json()["entity"]["id"]
+        assert a.json()["entity"]["request_id"] is None, "不带号时响应如实为空"
