@@ -155,58 +155,41 @@ class TestAS06红字冲减:
         assert len(vs) == 2  # 不含税 + 税额 都应为负
         assert all(v.rule_id == "AS-06" for v in vs)
 
-    def test_红字发票金额为负无违规(self, db):
+    @pytest.mark.parametrize("invoice_no, net, tax, gross, label", [
+        pytest.param("H-TEST-AS06-OK", "-100.00", "-13.00", "-113.00",
+                     "红字发票金额为负", id="red_negative"),
+        pytest.param("NORMAL-TEST-AS06", "100.00", "13.00", "113.00",
+                     "普通发票不校验红字", id="normal"),
+    ])
+    def test_as06_zero_violation(self, db, invoice_no, net, tax, gross, label):
+        """AS-06 的两个零违规分支：红字金额为负、普通发票不适用。
+
+        两档只有金额符号不同，断言同为「零违规」。
+        """
         from rules import validate_rules_runtime
         from models import Invoice
 
         inv = Invoice(
             account_id=1,
-            invoice_no="H-TEST-AS06-OK",
+            invoice_no=invoice_no,
             direction="out",
             invoice_type="ordinary",
             tax_rate_l1=Decimal("0.13"),
-            amount_without_tax_l1=Decimal("-100.00"),
-            tax_amount_l1=Decimal("-13.00"),
-            amount_with_tax_l1=Decimal("-113.00"),
+            amount_without_tax_l1=Decimal(net),
+            tax_amount_l1=Decimal(tax),
+            amount_with_tax_l1=Decimal(gross),
             counterparty_name="测试客户",
             issue_date_l1=datetime(2026, 6, 1),
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        is_red_invoice=False,
-        review_status_l1='not_required',
+            certification_status_l3='n_a',
+            change_type_l1='normal',
+            is_red_invoice=False,
+            review_status_l1='not_required',
         )
         db.add(inv)
         db.commit()
 
         vs = validate_rules_runtime(db, "AS-06", {"invoice_id": inv.id})
-        assert len(vs) == 0
-
-    def test_普通发票不校验红字(self, db):
-        """非红字发票不触发 AS-06 校验"""
-        from rules import validate_rules_runtime
-        from models import Invoice
-
-        inv = Invoice(
-            account_id=1,
-            invoice_no="NORMAL-TEST-AS06",
-            direction="out",
-            invoice_type="ordinary",
-            tax_rate_l1=Decimal("0.13"),
-            amount_without_tax_l1=Decimal("100.00"),
-            tax_amount_l1=Decimal("13.00"),
-            amount_with_tax_l1=Decimal("113.00"),
-            counterparty_name="测试客户",
-            issue_date_l1=datetime(2026, 6, 1),
-        certification_status_l3='n_a',
-        change_type_l1='normal',
-        is_red_invoice=False,
-        review_status_l1='not_required',
-        )
-        db.add(inv)
-        db.commit()
-
-        vs = validate_rules_runtime(db, "AS-06", {"invoice_id": inv.id})
-        assert len(vs) == 0  # 普通发票不校验红字规则
+        assert len(vs) == 0, f"{label}: {[v.message for v in vs]}"
 
 
 # ═══════════════════════════════════════════════════════════════
