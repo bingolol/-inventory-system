@@ -164,7 +164,11 @@ class TestQuarterEndMonthClose:
         _, declaration = _declare(db, _account_id(db), "2026-Q1")
         assert _d(declaration.vat_payable_l1) == Decimal("400.00")  # 附加税基数
         assert _d(declaration.output_tax_l1) == Decimal("1400.00")  # 票面税额合计
-        assert db.query(models.TaxpayerTypeHistory).filter_by(is_initial=False).count() == 0
+        # 加 account 过滤：不带作用域的绝对计数，一旦 fixture 播种了历史行就误红
+        assert db.query(models.TaxpayerTypeHistory).filter(
+            models.TaxpayerTypeHistory.account_id == _account_id(db),
+            models.TaxpayerTypeHistory.is_initial == False,
+        ).count() == 0
 
     def test_special_invoice_pushes_quarter_over_threshold(self, db, ledger):
         """普票 25 万 + 3% 专票 5 万 = 正好 30 万 → 全部销售额计税。"""
