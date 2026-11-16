@@ -129,23 +129,25 @@ def test_expense_side_flip_turns_view_parity_red(db, typed_accounts, monkeypatch
     assert actual != expected, "expense side 翻回去后视图对拍仍绿，反证失效"
 
 
-def test_pool_fragment_matches_python_over_the_whole_vocabulary(db):
-    """账套清单里每种科目类型，SQL 片段与 Python 判定都同号。"""
-    diverged = _parity_divergences(
-        db.connection(), SIGNED_AMOUNT_CASE_SQL, sorted(_type_to_code()))
-    assert diverged == [], f"两面口径分叉：{diverged}"
+@pytest.mark.parametrize("types, label", [
+    pytest.param("vocabulary", "账套清单里每种科目类型",
+                 id="vocabulary"),
+    pytest.param("edge", "空类型/NULL/大小写分叉/表外类型",
+                 id="edge_shapes"),
+])
+def test_pool_fragment_matches_python(db, types, label):
+    """SQL 符号池片段与 Python 判定必须同号——真实词汇与边界形状都要对齐。
 
-
-def test_pool_fragment_matches_python_for_shapes_without_a_real_row(db):
-    """空类型、NULL 类型、大小写分叉、不在声明表里的科目类型：表达式层也要同号。
-
-    account_type 列 NOT NULL 且账套用词全小写，这些形状进不了真行，只能在
-    表达式层对齐——`in` 集合判定大小写敏感（SQLite 文本比较 BINARY 排序，
-    列未声明 COLLATE），SQL 侧 IN 白名单与 Python 的 `in frozenset` 才不会
-    一个认 'Asset' 一个不认。
+    边界形状（空类型、NULL、大小写分叉、不在声明表里的类型）进不了真行
+    （account_type 列 NOT NULL 且账套用词全小写），只能在表达式层对齐：
+    `in` 集合判定大小写敏感（SQLite 文本比较 BINARY 排序，列未声明 COLLATE），
+    SQL 侧 IN 白名单与 Python 的 `in frozenset` 才不会一个认 'Asset' 一个不认。
     """
-    diverged = _parity_divergences(db.connection(), SIGNED_AMOUNT_CASE_SQL, EDGE_TYPES)
-    assert diverged == [], f"两面口径分叉：{diverged}"
+    account_types = (sorted(_type_to_code()) if types == "vocabulary"
+                     else EDGE_TYPES)
+    diverged = _parity_divergences(
+        db.connection(), SIGNED_AMOUNT_CASE_SQL, account_types)
+    assert diverged == [], f"{label}两面口径分叉：{diverged}"
 
 
 def test_null_side_keeps_the_existing_aggregate_semantics(db):

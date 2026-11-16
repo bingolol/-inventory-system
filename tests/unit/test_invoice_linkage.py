@@ -73,11 +73,16 @@ class TestHasInvoice:
 
 
 class TestBulkHasInvoice:
-    def test_empty_ids_returns_empty(self, db, seed_data):
-        assert bulk_has_invoice(db, 1, "sale_order", []) == set()
+    @pytest.mark.parametrize("ids", [
+        pytest.param([], id="空列表-走not ids早退"),
+        pytest.param([100], id="有 id 但无发票-走查询路径"),
+    ])
+    def test_empty_result_cases(self, db, seed_data, ids):
+        """批量查发票关联：空列表与「有 id 但没发票」都返回空集合。
 
-    def test_no_invoices_returns_empty(self, db, seed_data):
-        assert bulk_has_invoice(db, 1, "sale_order", [100]) == set()
+        两档走不同分支（`not ids` 早退 vs 真正查库），所以不能只留一档。
+        """
+        assert bulk_has_invoice(db, 1, "sale_order", ids) == set()
 
     def test_returns_correct_ids(self, db, seed_data):
         sale2 = models.SaleOrder(id=101, account_id=1, order_no="SO-002", total_price_l1=Decimal("500"), sale_date_l1=FIXED_DATE, order_type='retail', payment_status='unpaid')
