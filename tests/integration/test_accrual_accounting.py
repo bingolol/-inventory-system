@@ -349,8 +349,12 @@ def test_create_expense_accrual(client):
 # Behavior 4: 费用付款（Critical）
 # ═══════════════════════════════════════════════════════════
 
-def test_pay_expense(client):
-    """费用付款时，创建付款记录、银行流水，更新费用状态"""
+@pytest.mark.parametrize("amount, expected_balance, description", [
+    pytest.param(10000, "90000.00", "6月房租", id="amount-10000"),
+    pytest.param(1000, "99000.00", "测试费用", id="amount-1000"),
+])
+def test_pay_expense(client, amount, expected_balance, description):
+    """费用付款：建付款记录 + 更新费用状态 + 银行余额减少（两档金额同一路径）"""
     # 先通过期初余额创建银行账户（余额=100000）
     _setup_opening_balance(client, 100000)
     bank_list = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"})
@@ -361,10 +365,10 @@ def test_pay_expense(client):
         "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
-        "amount": 10000,
+        "amount": amount,
         "expense_date": "2026-06-19",
         "payment_method": "company",
-        "description": "6月房租"
+        "description": description,
     }, headers={"X-Account-ID": "1"})
     expense_id = expense_resp.json().get("data", expense_resp.json())["id"]
 
@@ -374,16 +378,16 @@ def test_pay_expense(client):
         "payment_type": "expense",
         "related_entity_type": "expense",
         "related_entity_id": expense_id,
-        "amount": 10000,
+        "amount": amount,
         "payment_method": "company",
         "payment_date": "2026-06-20",
         "bank_account_id": bank_account_id,
-        "description": "支付6月房租"
+        "description": f"支付{description}",
     }, headers={"X-Account-ID": "1"})
 
-    assert payment_resp.status_code == 200
+    assert payment_resp.status_code == 200, payment_resp.text
     payment_data = payment_resp.json()
-    assert payment_data.get("data", payment_data)["amount"] == 10000.0
+    assert payment_data.get("data", payment_data)["amount"] == float(amount)
 
     # 验证：费用状态已更新
     expense_list = client.get("/api/expenses", headers={"X-Account-ID": "1"})
@@ -393,7 +397,7 @@ def test_pay_expense(client):
     # 验证：银行账户余额已减少
     bank_list = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"})
     bank_account = bank_list.json()["items"][0]
-    assert bank_account["balance"] == "90000.00"  # 100000 - 10000
+    assert bank_account["balance"] == expected_balance
 
 
 # ═══════════════════════════════════════════════════════════
@@ -826,34 +830,23 @@ def test_cash_flow_statement_from_bank_transactions(client):
 # 边界情况测试
 # ═══════════════════════════════════════════════════════════
 
-def test_expense_amount_zero(client):
-    """费用金额为0 → 应该被拒绝"""
+@pytest.mark.parametrize("amount, label", [
+    pytest.param(0, "测试0金额", id="zero"),
+    pytest.param(-100, "测试负数金额", id="negative"),
+])
+def test_expense_amount_must_be_positive(client, amount, label):
+    """费用金额必须 > 0：0 与负数走同一条 gt=0 约束，都该被拒。"""
     response = client.post("/api/expenses", json={
         "payment_status": 'unpaid',
         "category": "房租",
         "functional_category": "管理费用",
-        "amount": 0,
+        "amount": amount,
         "expense_date": "2026-06-19",
         "payment_method": "company",
-        "description": "测试0金额"
+        "description": label,
     }, headers={"X-Account-ID": "1"})
 
-    assert response.status_code == 422  # Pydantic 验证失败
-
-
-def test_expense_amount_negative(client):
-    """费用金额为负数 → 应该被拒绝"""
-    response = client.post("/api/expenses", json={
-        "payment_status": 'unpaid',
-        "category": "房租",
-        "functional_category": "管理费用",
-        "amount": -100,
-        "expense_date": "2026-06-19",
-        "payment_method": "company",
-        "description": "测试负数金额"
-    }, headers={"X-Account-ID": "1"})
-
-    assert response.status_code == 422  # Pydantic 验证失败
+    assert response.status_code == 422, response.text
 
 
 def test_payment_exceeds_expense_amount(client):
@@ -948,51 +941,6 @@ def test_duplicate_payment(client):
     bank_list = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"})
     bank_account = bank_list.json()["items"][0]
     assert bank_account["balance"] == "99000.00"  # 100000 - 500 - 500
-
-
-def test_payment_with_bank_account(client):
-    """付款时指定银行账户 → 银行余额更新"""
-    # 先通过期初余额创建银行账户
-    _setup_opening_balance(client, 100000)
-    bank_list = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"})
-    ba_id = bank_list.json()["items"][0]["id"]
-
-    # 创建费用
-    expense_resp = client.post("/api/expenses", json={
-        "payment_status": 'unpaid',
-        "category": "房租",
-        "functional_category": "管理费用",
-        "amount": 1000,
-        "expense_date": "2026-06-19",
-        "payment_method": "company",
-        "description": "测试费用"
-    }, headers={"X-Account-ID": "1"})
-    expense_id = expense_resp.json().get("data", expense_resp.json())["id"]
-
-    # 付款时指定银行账户
-    payment_resp = client.post("/api/payments", json={
-        "withholding_tax_amount": 0,
-        "payment_type": "expense",
-        "related_entity_type": "expense",
-        "related_entity_id": expense_id,
-        "amount": 1000,
-        "payment_method": "company",
-        "payment_date": "2026-06-20",
-        "bank_account_id": ba_id,
-        "description": "指定银行账户付款"
-    }, headers={"X-Account-ID": "1"})
-
-    assert payment_resp.status_code == 200
-
-    # 验证：费用状态已更新
-    expense_list = client.get("/api/expenses", headers={"X-Account-ID": "1"})
-    expense = expense_list.json()["items"][0]
-    assert expense["payment_status"] == "paid"
-
-    # 验证：银行余额减少
-    bank_list = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"})
-    bank_account = bank_list.json()["items"][0]
-    assert bank_account["balance"] == "99000.00"  # 100000 - 1000
 
 
 # ═══════════════════════════════════════════════════════════

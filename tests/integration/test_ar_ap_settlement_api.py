@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
+import pytest
 from sqlalchemy import func
 
 from helpers import make_headers
@@ -347,12 +348,21 @@ class TestCustomerAging:
         assert Decimal(str(data["balance"])) == Decimal("-49.00")
         assert _sum_aging(data) == Decimal("-49.00")
 
-    def test_refund_reopens_invoice(self, client):
-        """红冲收款（退款）后发票恢复未结，账龄回到原帐龄区间"""
+    @pytest.mark.parametrize("receipt_amount", [
+        pytest.param("101.00", id="全额收款-101"),
+        pytest.param("40.00", id="部分收款-40"),
+    ])
+    def test_refund_reopens_invoice(self, client, receipt_amount):
+        """红冲收款（退款）后应收全额回到未收状态。
+
+        红冲的是「整笔收款记录」而不是「部分金额」：反向收款金额 = 原收款金额，
+        所以无论原来收了多少，红冲后应收都回到发票全额 101。
+        「只恢复已冲部分」的说法不成立——这条用例钉的正是整笔回滚语义。
+        """
         cid, name = _customer(client, "退款")
         pid = _service(client, "退款")
         sale_id = _sale(client, name, pid, issue_date="2026-06-15")
-        receipt_id = _receipt(client, sale_id, "101.00", "2026-06-15")
+        receipt_id = _receipt(client, sale_id, receipt_amount, "2026-06-15")
 
         resp = client.post(f"/api/receipts/{receipt_id}/reverse", headers=HEADERS)
         assert resp.status_code in (200, 201), resp.text
@@ -361,19 +371,6 @@ class TestCustomerAging:
         assert Decimal(str(data["balance"])) == Decimal("101.00")
         assert _bucket(data, "0-30") == Decimal("101.00")
         assert _sum_aging(data) == Decimal("101.00")
-
-    def test_partial_refund_reopens_only_paid_part(self, client):
-        cid, name = _customer(client, "部分退款")
-        pid = _service(client, "部分退款")
-        sale_id = _sale(client, name, pid)
-        receipt_id = _receipt(client, sale_id, "40.00", "2026-06-15")
-
-        resp = client.post(f"/api/receipts/{receipt_id}/reverse", headers=HEADERS)
-        assert resp.status_code in (200, 201), resp.text
-
-        data = _aging(client, cid)
-        assert Decimal(str(data["balance"])) == Decimal("101.00")
-        assert _bucket(data, "0-30") == Decimal("101.00")
 
     def test_sale_return_offsets_invoice(self, client):
         """销售退货按退货金额冲减应收，不留下重复挂账"""
