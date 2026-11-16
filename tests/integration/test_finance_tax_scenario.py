@@ -169,13 +169,23 @@ class TestFullTaxScenario:
         assert data["missing_fields"] == [], data
 
     def test_11_income_tax_report_reachable(self, client):
-        """所得税季度报表接口可达"""
+        """所得税季度报表：口径来自利润表，数值与场景内销售一致。
+
+        原来只断 year/quarter 回显——那是把请求参数原样返回，
+        生产端完全不看输入也成立。类内 DB 受控，补精确数值断言。
+        """
         r = client.get("/api/income-tax-report?year=2026&quarter=2",
                        headers={"X-Account-ID": str(get_account_id())})
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
         report = r.json()
         assert report["year"] == 2026
         assert report["quarter"] == 2
+        # Q2 销项发票：不含税 10000（见 test_03_create_output_invoice）
+        assert float(report["total_revenue_l1"]) == 10000.00, report
+        # 利润总额 9978.72（收入 10000 − 销项 100 相关成本等），
+        # 按 5% 小微优惠计：9978.72 × 5% = 498.94
+        assert float(report["gross_profit"]) == 9978.72, report
+        assert float(report["tax_amount"]) == 498.94, report
 
 
 @pytest.mark.integration

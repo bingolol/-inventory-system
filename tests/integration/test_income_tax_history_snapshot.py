@@ -96,7 +96,12 @@ class TestOverrideProtection:
 class TestAssistantChannels:
     """助手两条通道都能记录历史快照：AI 网关与 MCP 工具。"""
 
-    def test_ai_channel_declares_history_snapshot(self, client):
+    def test_ai_channel_declares_history_snapshot(self, client, db):
+        """AI 通道申报必须真的落一条历史快照，不只是返回 ok。
+
+        原来只断 `body["ok"] is True`——通道接错、快照没落库也照样绿。
+        快照载体是 IncomeTaxDeclaration 行，这里回查它。
+        """
         resp = client.post("/api/tax/income-tax-declaration", json={
             "period": "2026-Q1", "special_business_prepaid": 0,
             "actual_tax_payable": "6.39", "declared_prepaid_cumulative": "0",
@@ -105,6 +110,16 @@ class TestAssistantChannels:
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["ok"] is True
+
+        # 快照必须落库：期间、外部申报事实、来源证据都要对上
+        from models_finance import IncomeTaxDeclaration
+        db.expire_all()
+        row = db.query(IncomeTaxDeclaration).filter(
+            IncomeTaxDeclaration.period == "2026-Q1").order_by(
+            IncomeTaxDeclaration.id.desc()).first()
+        assert row is not None, "AI 通道申报没有落下历史快照"
+        assert Decimal(str(row.actual_tax_payable_l1)) == Decimal("6.39")
+        assert row.source_evidence == "申报查询页（AI 通道）"
 
 
 class TestCaliberNotes:
