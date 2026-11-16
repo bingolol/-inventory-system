@@ -107,7 +107,10 @@ def test_posted_uses_unreversed_tax_moves_and_payment_only_for_tax(db, version):
     _move(db, '冲红-记-缴税-01', 'payment', payment.id, reverse_of=tax_move.id)
     after = _summary(db, version)
     assert after['posted_status'] == 'pending'
-    assert '记-缴税-01' not in [move['name'] for move in after['posted_moves']]
+    # 冲红后 posted_moves 必然为空，`'记-缴税-01' not in [...]` 因此恒真。
+    # 改钉真正要证明的：冲红凭证被识别为冲红、且原凭证不再计入已入账
+    assert after['posted_moves'] == [], after['posted_moves']
+    assert after['tax_due'], "冲红后税款仍未缴，tax_due 不应为空"
 
 
 def _draft_tax_move(db):

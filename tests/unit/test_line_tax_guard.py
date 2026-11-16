@@ -51,8 +51,20 @@ def test_multi_line_taxed_without_line_tax_is_rejected(rates, header_tax):
 
 
 def test_single_line_taxed_is_allowed():
+    """单行含税采购不需要票面逐行税额（业务判断）。
+
+    只断「返回 None」时，整段 guard 被删也会绿（反正没抛异常）。
+    这里用同一份行数据做对照：单行放行、两行同数据被拒——
+    差异只来自行数，才证明「单行豁免」这条判断真的生效。
+    """
     assert FinanceEngine.require_known_line_tax_allocation(
         _order([_item('0.13')], '13.00')) is None
+
+    # 对照：同样的行数据复制成两行，就必须被拒（差异只在行数）
+    with pytest.raises(BusinessError) as exc:
+        FinanceEngine.require_known_line_tax_allocation(
+            _order([_item('0.13'), _item('0.13')], '13.00'))
+    assert exc.value.code == ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED
 
 
 @pytest.mark.parametrize("rates", [

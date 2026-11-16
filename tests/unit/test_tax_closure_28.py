@@ -208,20 +208,22 @@ class TestIncomeTaxDeclaration:
     def test_line_32_must_follow_a200000_formula(self, db, ledger):
         # 公式核验只用官方字段：官方实际应纳 0、累计已预缴 0 → 应补应为 0，
         # 官方应补录入 999999 自相矛盾 → 拒绝
-        with pytest.raises(BusinessError):
+        with pytest.raises(BusinessError) as exc1:
             dispatch(DeclareIncomeTax(
                 account_id=1, operator="test", period="2026-Q3",
                 declared_prepaid_cumulative=Decimal("0"),
                 actual_tax_payable=Decimal("0"),
                 tax_supplement=Decimal("999999"),
             special_business_prepaid=Decimal("0")), db)
+        assert exc1.value.code is ErrorCode.VALIDATION_ERROR, exc1.value.code
 
     def test_quarter_period_required(self, db, ledger):
-        with pytest.raises(BusinessError):
+        with pytest.raises(BusinessError) as exc2:
             dispatch(DeclareIncomeTax(
                 account_id=1, operator="test", period="2026-09",
                 declared_prepaid_cumulative=Decimal("0"),
             special_business_prepaid=Decimal("0")), db)
+        assert exc2.value.code is ErrorCode.VALIDATION_ERROR, exc2.value.code
 
 
 class TestTaxPaymentAttribution:
