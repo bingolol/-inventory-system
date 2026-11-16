@@ -32,7 +32,11 @@ def _seed_subaccount_goods_move(db, amount='120.75', move_date=datetime(2026, 9,
 
 
 def test_goods_booked_on_subaccount_still_shows_in_report_line(client, db):
-    """140501 有数、父行 1405 直接引用：库存商品行必须取到 120.75，不得显示 0。"""
+    """140501 有数、父行 1405 直接引用：库存商品行必须取到 120.75，不得显示 0。
+
+    同时钉住上层勾稽：存货第 9 行与其中第 30 行同口径前缀聚合，
+    9 = 10+11+12+13 不被子科目打破。
+    """
     _seed_subaccount_goods_move(db)
     response = client.get('/api/financial-reports/cwbb-xqykjzz',
                           params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=H)
@@ -40,15 +44,6 @@ def test_goods_booked_on_subaccount_still_shows_in_report_line(client, db):
     rows = {row['line_no']: row for row in response.json()['balance_sheet']}
     assert rows[12]['end_amount'] == 120.75, rows[12]
     assert rows[12]['end_sources'], '父行前缀聚合后应能列出子科目的凭证来源'
-
-
-def test_inventory_total_aggregates_subaccount_component(client, db):
-    """存货第9行与其中行同口径前缀聚合，勾稽 9 = 10+11+12+13 不被子科目打破。"""
-    _seed_subaccount_goods_move(db)
-    response = client.get('/api/financial-reports/cwbb-xqykjzz',
-                          params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=H)
-    assert response.status_code == 200, response.text
-    rows = {row['line_no']: row for row in response.json()['balance_sheet']}
     assert rows[9]['end_amount'] == 120.75, rows[9]
     assert rows[30]['end_amount'] == 120.75, rows[30]
 

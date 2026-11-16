@@ -119,14 +119,11 @@ class TestCheckAS22StaticScan:
 class TestAS22ScanLogic:
     """通过 mock 验证扫描逻辑能检出违规"""
 
-    def test_检测PurchaseEstimate引用(self):
-        """模拟 commands 文件引用 PurchaseEstimate,应被检出"""
+    @pytest.mark.parametrize("model_name", ["PurchaseEstimate", "BadDebt"])
+    def test_不支持模型已登记(self, model_name):
+        """不支持场景的模型必须在 _UNSUPPORTED_MODELS 里，扫描才有靶可打。"""
         from rules.validator import _UNSUPPORTED_MODELS
-        assert "PurchaseEstimate" in _UNSUPPORTED_MODELS
-
-    def test_检测BadDebt引用(self):
-        from rules.validator import _UNSUPPORTED_MODELS
-        assert "BadDebt" in _UNSUPPORTED_MODELS
+        assert model_name in _UNSUPPORTED_MODELS
 
     def test_关键词覆盖所有不支持场景(self):
         """_UNSUPPORTED_KEYWORDS 应覆盖 7 个不支持场景"""
