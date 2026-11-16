@@ -250,7 +250,12 @@ class TestFix4SmallScaleExemption:
                 lines_map[la.code] = line
         assert "222103" in lines_map, "减免凭证应包含 222103 销项税额转出分录"
         exemption_amt = Decimal(str(lines_map["222103"].debit_l2))
-        # 减免额应 > 0（普票1%部分 = 1500 × 1% = 15）
-        assert exemption_amt > 0
-        # 减免额不应超过 222103 贷方余额（防止科目穿负）= 2000 × 1% = 20
-        assert exemption_amt <= Decimal("20")
+        # 只转出普票 1% 部分（1500 × 1% = 15），专票 5 留缴。
+        # 原来只断 `> 0` 与 `<= 20` 的区间：转出全额 20（专票也一起转）
+        # 同样通过，「专票留缴」这条业务规则没被钉住。
+        assert exemption_amt == Decimal("15.00"), (
+            f"减免转出应为普票部分 15.00（专票 5 留缴），实际 {exemption_amt}")
+        # 这条减免凭证里 222103 只有借方（转出），贷方为 0；
+        # 专票 5 是否留缴由上面的 15.00 精确值证明（全额转出会是 20）。
+        assert Decimal(str(lines_map["222103"].credit_l2)) == Decimal("0"), (
+            lines_map["222103"].credit_l2)
