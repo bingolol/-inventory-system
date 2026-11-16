@@ -117,13 +117,42 @@ class TestCheckAS22StaticScan:
 # ═══════════════════════════════════════════════════════════════
 
 class TestAS22ScanLogic:
-    """通过 mock 验证扫描逻辑能检出违规"""
+    """扫描逻辑：不支持模型确实会被检出（不是只查常量登记）。"""
 
     @pytest.mark.parametrize("model_name", ["PurchaseEstimate", "BadDebt"])
     def test_不支持模型已登记(self, model_name):
-        """不支持场景的模型必须在 _UNSUPPORTED_MODELS 里，扫描才有靶可打。"""
+        """不支持场景的模型必须在 _UNSUPPORTED_MODELS 里，扫描才有靶可打。
+
+        这条只钉登记表本身；「真能检出」由下面 test_扫描能检出每个不支持模型 覆盖。
+        """
         from rules.validator import _UNSUPPORTED_MODELS
         assert model_name in _UNSUPPORTED_MODELS
+
+    @pytest.mark.parametrize("model_name", ["PurchaseEstimate", "BadDebt"])
+    def test_扫描能检出每个不支持模型(self, model_name, monkeypatch, tmp_path):
+        """真调生产扫描函数：引用某个不支持模型的文件必须被报违规。
+
+        原来只断 `model_name in _UNSUPPORTED_MODELS`——那是登记表查询，
+        与「扫描能检出」是两回事：把扫描正则改坏，登记表那条照样绿。
+        这里只替换文件读取层，被测函数原样执行。
+        """
+        from rules import validator as validator_mod
+
+        body = f"from models import {model_name}\nx = {model_name}(arg)\n"
+        commands_dir = tmp_path / "commands"
+        commands_dir.mkdir()
+        bad_file = commands_dir / "bad_command.py"
+        bad_file.write_text(body, encoding="utf-8")
+        monkeypatch.setattr(
+            validator_mod, "_scan_source_files",
+            lambda base_dir: ([(str(bad_file), body)]
+                              if base_dir.replace("\\", "/").endswith("/commands") else []),
+        )
+
+        violations = validator_mod._check_as22_unsupported_boundary()
+        as22 = [v for v in violations if v.rule_id == "AS-22"]
+        assert as22, f"应检出 {model_name} 引用"
+        assert any(model_name in v.message for v in as22), as22
 
     def test_关键词覆盖所有不支持场景(self):
         """_UNSUPPORTED_KEYWORDS 应覆盖 7 个不支持场景"""

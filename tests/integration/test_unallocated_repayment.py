@@ -8,6 +8,8 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
+import pytest
+
 import models
 from helpers import get_entity_id, make_headers
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
@@ -172,6 +174,27 @@ def test_request_cannot_supply_amount(client):
     }, headers=HU)
     assert response.status_code == 422, \
         f"金额只能取流水真相源，请求体不得携带金额: {response.text}"
+
+
+@pytest.mark.parametrize("extra_field, value, label", [
+    pytest.param("amount", "9999", "金额", id="amount"),
+    pytest.param("repayment_date", "2026-01-01", "日期", id="repayment_date"),
+    pytest.param("bank_account_id", 999, "银行账户", id="bank_account_id"),
+])
+def test_request_cannot_supply_truth_source_fields(client, extra_field, value, label):
+    """金额/日期/银行账户一律取流水真相源，请求体携带即 422。
+
+    原来只有金额一档（test_request_cannot_supply_amount），
+    但 1860 的名字承诺的是「金额与日期都取自流水」——日期方向从未构造反例。
+    schema 用 extra="forbid"，三个字段都该被拒。
+    """
+    bank_id = _seed_bank(client, Decimal("50000"))
+    tx_id = _record_outflow(client, bank_id, Decimal("10000"))
+    response = client.post(UNALLOCATED_URL, json={
+        "bank_transaction_id": tx_id, extra_field: value,
+    }, headers=HU)
+    assert response.status_code == 422, \
+        f"{label}只能取流水真相源，请求体不得携带: {response.text}"
 
 
 def test_repeat_submit_is_idempotent(client, db):
