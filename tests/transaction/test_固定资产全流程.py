@@ -44,10 +44,27 @@ class Test创建固定资产:
         assert data["name"] == "测试设备"
 
     def test_list_fixed_assets(self, client):
+        """列表返回 items，且本用例新建的那条必须在里面。
+
+        只查 `"items" in data` 时，列表恒空也绿——判不出「列表真能取到数据」。
+        """
+        asset_code = uniq("FA-LIST")
+        created = client.post("/api/fixed-assets", json={
+            "accumulated_depreciation": 0, "tax_rate": 0, "payment_method": 'company',
+            "asset_code": asset_code, "name": "列表测试设备",
+            "category": "电子设备", "original_value": 1000,
+            "salvage_rate": 0.05, "useful_life": 36,
+            "start_date": "2026-01-01", "depreciation_method": "年限平均法",
+            "status": "在用",
+        }, headers=HEADERS)
+        assert created.status_code == 200, created.text
+
         r = client.get("/api/fixed-assets", headers=HEADERS)
-        assert r.status_code == 200
+        assert r.status_code == 200, r.text
         data = r.json()
-        assert "items" in data
+        assert "items" in data, data
+        assert any(item["asset_code"] == asset_code for item in data["items"]), \
+            f"新建的 {asset_code} 不在列表里：{[i['asset_code'] for i in data['items']]}"
 
     def test_dispose_fixed_asset(self, client):
         asset_code = uniq("FA-UPD")
@@ -78,7 +95,10 @@ class Test创建固定资产:
 
     def test_readonly_middleware_blocks_delete(self, client):
         r = client.delete("/api/fixed-assets/999999", headers=HEADERS)
-        assert r.status_code in (403, 404)
+        # 只读中间件恒拦为 403 + READONLY_DATA（不是路由 404）：
+        # 二选一放行时，中间件失效退回路由 404 也照样绿
+        assert r.status_code == 403, r.text
+        assert r.json()["error"]["code"] == "READONLY_DATA", r.text
 
 
 class Test发票关联固定资产:

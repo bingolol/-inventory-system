@@ -158,12 +158,16 @@ class Test创建固定资产发票_总账过账:
         assert Decimal(str(asset.original_value_l1)) == Decimal("11300.00")
 
     def test_bs_固定资产科目包含资产原值(self, client, db):
-        """BS 报表 fixed_assets_original 字段应反映总账 1601 余额"""
-        data = _create_fa_invoice(client, amount_with_tax=5000)
-        bs = _bs(client)
-        # BS 上固定资产原值应至少包含本笔 5000（其他测试可能累积更多）
-        fa_value = Decimal(str(bs.get("fixed_assets_original", 0)))
-        assert fa_value >= Decimal("5000.00"), f"BS fixed_assets_original={fa_value}"
+        """BS 报表 fixed_assets_original 字段应反映总账 1601 余额。
+
+        用 before/after 精确差（同文件下一条的写法），不用 `>=`：
+        `>=` 下报表金额算错但基数够大时仍绿。
+        """
+        before = Decimal(str(_bs(client).get("fixed_assets_original", 0)))
+        _create_fa_invoice(client, amount_with_tax=5000)
+        after = Decimal(str(_bs(client).get("fixed_assets_original", 0)))
+        assert after - before == Decimal("5000.00"), \
+            f"BS fixed_assets_original: {before} → {after}"
 
     def test_bs_应付账款包含该笔(self, client, db):
         """BS 报表 accounts_payable 应反映总账 2202 余额"""
