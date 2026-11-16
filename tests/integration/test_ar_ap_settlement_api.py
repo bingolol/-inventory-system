@@ -14,7 +14,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import func
 
-from helpers import make_headers
+from helpers import make_headers, PAID_IN_FULL_HINT
 from factories import api_create_customer, api_create_product, api_create_supplier
 from engine_journal import JournalEngine
 from engine_receivable import ReceivableEngine
@@ -759,7 +759,7 @@ class TestSupplierAging:
             "description": "虚构：已结清后重复付款",
         }, headers=HEADERS)
         assert second.status_code == 422, second.text
-        assert "该单据已付清，剩余应付 0 元" in second.text, second.text
+        assert PAID_IN_FULL_HINT in second.text, second.text
 
         data = _aging(client, sid, "supplier")
         assert Decimal(str(data["balance"])) == Decimal("-101.00")

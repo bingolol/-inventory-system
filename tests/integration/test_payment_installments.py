@@ -2,7 +2,7 @@
 from decimal import Decimal
 
 from factories import api_create_product, api_create_supplier
-from helpers import get_entity_id, make_headers
+from helpers import get_entity_id, make_headers, PAID_IN_FULL_HINT
 from tests.integration.test_intake_business import complete_purchase, create_intake
 from tests.integration.test_purchase_personal_advance import _intake_company_purchase_with_personal_settlement
 
@@ -145,7 +145,7 @@ def test_expense_installments_finish_then_extra_payment_is_blocked(client, db):
     extra = _pay(client, expense_id, "0.01", method="private_advance",
                  advancer_name="虚构垫付人甲")
     assert extra.status_code == 422, extra.text
-    assert "该单据已付清，剩余应付 0 元" in extra.text, extra.text
+    assert PAID_IN_FULL_HINT in extra.text, extra.text
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
     assert client.get("/api/personal-advances", headers=H).json()["total"] == advances_before
 
@@ -162,7 +162,7 @@ def test_expense_fully_personal_advanced_blocks_company_payment_and_repays_via_a
 
     blocked = _pay(client, expense_id, "100.00", bank_id=bank_id)
     assert blocked.status_code == 422, blocked.text
-    assert "该单据已付清，剩余应付 0 元" in blocked.text, blocked.text
+    assert PAID_IN_FULL_HINT in blocked.text, blocked.text
     assert "personal-advances" in blocked.text, blocked.text
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
 
@@ -262,7 +262,7 @@ def test_purchase_installments_complete_and_repay_advance_separately(client, db)
     payments_before = client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"]
     extra = _pay_purchase(client, order_id, "0.01", bank_id=bank_id)
     assert extra.status_code == 422, extra.text
-    assert "该单据已付清，剩余应付 0 元" in extra.text, extra.text
+    assert PAID_IN_FULL_HINT in extra.text, extra.text
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
 
     repaid = client.post(f"/api/personal-advances/{advance_id}/repay", json={
@@ -283,7 +283,7 @@ def test_intake_2202_personal_settlement_is_paid_and_blocks_new_payment(client, 
 
     blocked = _pay_purchase(client, order_id, "113.00", bank_id=bank_id)
     assert blocked.status_code == 422, blocked.text
-    assert "该单据已付清，剩余应付 0 元" in blocked.text, blocked.text
+    assert PAID_IN_FULL_HINT in blocked.text, blocked.text
     assert "personal-advances" in blocked.text, blocked.text
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
 
@@ -325,7 +325,7 @@ def test_quick_private_advance_purchase_is_paid_and_blocks_new_payment(client, d
 
     blocked = _pay_purchase(client, order_id, "100.00", bank_id=bank_id)
     assert blocked.status_code == 422, blocked.text
-    assert "该单据已付清，剩余应付 0 元" in blocked.text, blocked.text
+    assert PAID_IN_FULL_HINT in blocked.text, blocked.text
     assert "personal-advances" in blocked.text, blocked.text
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
 

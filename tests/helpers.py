@@ -8,6 +8,10 @@ from models import Account
 
 FIXED_DATE = datetime(2026, 1, 15)
 
+# 用户可见的业务指引文案（payable_status.py:201 的 details 前缀）。
+# 多处断言引用同一常量：文案调整时只改这里，不必满仓找字面量。
+PAID_IN_FULL_HINT = "该单据已付清，剩余应付 0 元"
+
 
 def make_headers(operator="test", account_id="1"):
     """生成标准请求头"""

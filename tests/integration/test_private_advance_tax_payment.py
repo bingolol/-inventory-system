@@ -9,7 +9,7 @@ import pytest
 
 import models
 from enums import FlowBusinessKind
-from helpers import get_entity_id
+from helpers import get_entity_id, PAID_IN_FULL_HINT
 from models_finance import (
     AccountMove, AccountMoveLine, LedgerAccount, SurchargeDeclaration, VATDeclaration,
 )
@@ -913,7 +913,7 @@ class TestPurchaseOrderAdvanceReimbursement:
             "bank_account_id": bank_id,
         })
         assert blocked.status_code == 422, blocked.text
-        assert "该单据已付清，剩余应付 0 元" in blocked.text, blocked.text
+        assert PAID_IN_FULL_HINT in blocked.text, blocked.text
         assert "personal-advances" in blocked.text, blocked.text
         db.expire_all()
         assert db.query(models.Payment).count() == payments_before
