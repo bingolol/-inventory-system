@@ -305,8 +305,9 @@ class Testdry_run不得跳过校验:
     def test_非法分类dry_run仍被拒(self, client, db):
         _set_account()
         error = _mcp_error(_mcp_body(category="随手写的类别", dry_run=True))
-        assert error.code in (ErrorCode.EXPENSE_CATEGORY_INVALID, ErrorCode.VALIDATION_ERROR), \
-            error.code
+        # 实测非法分类由 EXPENSE_CATEGORY_INVALID 拦下（不是兜底的 VALIDATION_ERROR），
+        # 与 test_非法分类走精确断言 那条一致
+        assert error.code is ErrorCode.EXPENSE_CATEGORY_INVALID, error.code
 
 
 class Test工具不得静默改写调用方入参:
@@ -623,7 +624,9 @@ class Test进凭证字段在操作之前就被拦:
 
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
                               json=self._frontend_full_payload(expense_date="2026-10-15"))
-        assert response.status_code in (400, 409, 422), response.text
+        # 实测走「进凭证字段不可原地改」这一道闸：422 + VALIDATION_ERROR
+        assert response.status_code == 422, response.text
+        assert _error_code(response) == ErrorCode.VALIDATION_ERROR.value, response.text
 
         rows = client.get("/api/expenses?page=1&page_size=50",
                           headers=make_headers()).json()["items"]
@@ -639,9 +642,12 @@ class Test进凭证字段在操作之前就被拦:
 
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
                               json={"expense_date": "2026-09-20"})
-        assert response.status_code in (400, 422, 409), response.text
-        assert _error_code(response) in (ErrorCode.PERIOD_CLOSED.value,
-                                        ErrorCode.VALIDATION_ERROR.value), response.text
+        assert response.status_code == 422, response.text
+        # 实测落的是「进凭证字段不可原地改」（VALIDATION_ERROR）：
+        # expense_date 属进凭证字段，适配层保留差异值后 build_expense_update 先抛
+        # VALIDATION_ERROR，PERIOD_CLOSED 分支在这条路径上不可达。
+        # 月结闸本身的覆盖由 test_已月结期间dry_run报PERIOD_CLOSED 承担。
+        assert _error_code(response) == ErrorCode.VALIDATION_ERROR.value, response.text
 
     def test_进凭证字段传null也算改值被拒(self, client, db):
         """传 null 不是「没改」：想清空进凭证字段同样是改值，必须拒绝。

@@ -16,9 +16,16 @@ def _create(client, **extra):
     })
 
 def test_direct_expense_requires_actual_advancer_and_payment_date(client):
-    assert _create(client).status_code >= 400
-    assert _create(client, advancer_name='虚构甲').status_code >= 400
-    assert _create(client, advancer_name='虚构甲', advance_date='2026-09-11').status_code >= 400
+    # 私户垫付必须写实际垫付人与垫付日期：三档都该 422 + VALIDATION_ERROR
+    # （原来只断 >= 400，500 也算过，钉不出「业务拒绝」与「服务器炸了」的区别）
+    for label, resp in (
+        ("缺垫付人与日期", _create(client)),
+        ("只缺日期", _create(client, advancer_name='虚构甲')),
+        ("垫付日期与费用日期不同", _create(client, advancer_name='虚构甲',
+                                            advance_date='2026-09-11')),
+    ):
+        assert resp.status_code == 422, f"{label}: {resp.text}"
+        assert resp.json()['entity']['error']['code'] == 'VALIDATION_ERROR', label
     assert client.get('/api/expenses', headers=H).json()['total'] == 0
 
 def test_direct_expense_has_one_voucher_one_advance_and_reversal_guard(client):
