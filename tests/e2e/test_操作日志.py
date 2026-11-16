@@ -158,25 +158,32 @@ def _query_last_log_for(client, entity_type, entity_id, expected_operator, detai
 # 测试 1: 传 X-Operator: user → 标记为 user
 # ═══════════════════════════════════════════════════════════════
 class TestUserHeaderWritesUser:
-    """显式传 X-Operator: user 时，日志标记为 user（前端场景）"""
+    """显式传 X-Operator: user 时，日志 operator 取令牌账号名（X-Operator 只作通道声明）"""
 
-    def test_create_product_with_user_header(self, client):
-        """POST /api/products 传 X-Operator: user → 日志 operator=user"""
-        sku = f"OP-DEFAULT-{UNIQUE}"
-        headers_user = {**HEADERS_BASE, "X-Operator": "user"}
+    @pytest.mark.parametrize("sku_prefix, name_prefix", [
+        pytest.param("OP-DEFAULT", "默认operator测试", id="带user头建商品"),
+        pytest.param("OP-USER", "显式user测试", id="显式user头建商品"),
+        pytest.param("OP-DEFAULT-HTTP", "HTTP默认operator测试", id="HTTP带令牌建商品"),
+    ])
+    def test_create_product_with_user_header(self, client, sku_prefix, name_prefix):
+        """POST /api/products 带 X-Operator: user → 日志 operator 是账号名且 operation=create。
+
+        三条只是写法差异（SKU 前缀、是否显式构造 headers），断言语义相同；
+        合并后统一保留 0021 独有的 `log.operation == "create"` 断言。
+        """
+        sku = f"{sku_prefix}-{UNIQUE}"
         resp = client.post("/api/products", json={
             "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-            "name": f"默认operator测试-{UNIQUE}",
+            "name": f"{name_prefix}-{UNIQUE}",
             "sku": sku,
             "unit": "个",
             "purchase_price": 10.00,
             "sale_price": 20.00,
             "category": "测试",
-        }, headers=headers_user)
+        }, headers={**HEADERS_BASE, "X-Operator": "user"})
         assert resp.status_code in (200, 201), f"创建商品失败: {resp.text}"
         product_id = _get_entity_id(resp.json())
 
-        # 验证最新操作日志的 operator 字段
         log = _query_last_log_for(client, "product", product_id, TEST_ADMIN_USERNAME,
                                    detail_substring="创建商品")
         assert log.operation == "create"
@@ -268,28 +275,6 @@ class TestAIOperatorHeader:
 # ═══════════════════════════════════════════════════════════════
 # 测试 3: 显式传 X-Operator: user → 标记为 user
 # ═══════════════════════════════════════════════════════════════
-class TestExplicitUserHeader:
-    """显式传 X-Operator: user 也能正确标记为 user"""
-
-    def test_explicit_user_header(self, client):
-        sku = f"OP-USER-{UNIQUE}"
-        headers_user = {**HEADERS_BASE, "X-Operator": "user"}
-        resp = client.post("/api/products", json={
-            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-            "name": f"显式user测试-{UNIQUE}",
-            "sku": sku,
-            "unit": "个",
-            "purchase_price": 10.00,
-            "sale_price": 20.00,
-            "category": "测试",
-        }, headers=headers_user)
-        assert resp.status_code in (200, 201)
-        product_id = _get_entity_id(resp.json())
-
-        _query_last_log_for(client, "product", product_id, TEST_ADMIN_USERNAME,
-                            detail_substring="创建商品")
-
-
 # ═══════════════════════════════════════════════════════════════
 # 测试 4: 端到端验证（销售单完整链路 → EventBus → 日志）
 # ═══════════════════════════════════════════════════════════════
@@ -401,25 +386,6 @@ class TestGetOperatorDependency:
         with pytest.raises(BusinessError) as exc:
             get_operator(authorization="")
         assert exc.value.code is ErrorCode.AUTH_REQUIRED
-
-    def test_explicit_user_via_http(self, client):
-        """带令牌 + X-Operator: user → 操作人取令牌账号名（X-Operator 只作通道声明）"""
-        sku = f"OP-DEFAULT-HTTP-{UNIQUE}"
-        r = client.post("/api/products", json={
-            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-            "name": f"HTTP默认operator测试-{UNIQUE}",
-            "sku": sku,
-            "unit": "个",
-            "purchase_price": 10.00,
-            "sale_price": 20.00,
-            "category": "测试",
-        }, headers=HEADERS_BASE)  # HEADERS_BASE 包含 X-Operator: user
-        assert r.status_code in (200, 201)
-        product_id = _get_entity_id(r.json())
-
-        # 验证日志：operator 应该是 user
-        log = _query_last_log_for(client, "product", product_id, TEST_ADMIN_USERNAME,
-                                   detail_substring="创建商品")
 
 
 # ═══════════════════════════════════════════════════════════════
