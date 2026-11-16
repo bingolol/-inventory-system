@@ -55,14 +55,17 @@ def test_single_line_taxed_is_allowed():
         _order([_item('0.13')], '13.00')) is None
 
 
-def test_zero_tax_multi_line_is_allowed():
-    assert FinanceEngine.require_known_line_tax_allocation(
-        _order([_item('0.00'), _item('0.00')], '0.00')) is None
+@pytest.mark.parametrize("rates", [
+    pytest.param(("0.00", "0.00"), id="同为零税率"),
+    pytest.param(("0.13", "0.01"), id="多档税率但整票税额为0"),
+])
+def test_zero_header_tax_multi_line_is_allowed(rates):
+    """整票税额为 0 的多行票允许不填行税额。
 
-
-def test_multi_rate_zero_tax_is_allowed():
+    第二档是判别输入：税率非零但整票税额为 0 时，不得按税率反推税额再拒绝。
+    """
     assert FinanceEngine.require_known_line_tax_allocation(
-        _order([_item('0.13'), _item('0.01')], '0.00')) is None
+        _order([_item(rates[0]), _item(rates[1])], '0.00')) is None
 
 
 def test_multi_line_with_line_tax_is_allowed():

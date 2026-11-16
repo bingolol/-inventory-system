@@ -113,17 +113,23 @@ class TestIncomeStatementCheck:
         return ac.income_statement_check(db=None, account_id=1,
                                          start_date="2026-01-01", end_date="2026-06-30")
 
-    def test_missing_keys_indeterminate(self, monkeypatch):
-        out = self._check_with(monkeypatch, {})
-        assert out["valid"] is False
-        assert out["missing_fields"] == [
+    @pytest.mark.parametrize("payload, expected_missing", [
+        pytest.param({}, [
             "revenue", "cost_of_goods_sold", "gross_profit",
             "total_operating_expenses", "operating_profit", "net_profit",
-        ]
+        ], id="全缺"),
+        pytest.param(_without(FULL_IS, "total_operating_expenses"),
+                     ["total_operating_expenses"], id="单缺"),
+    ])
+    def test_missing_keys_indeterminate(self, monkeypatch, payload, expected_missing):
+        """利润表缺键 → 不可判定，并逐个点名缺哪个键。
 
-    def test_partial_missing_single_key(self, monkeypatch):
-        out = self._check_with(monkeypatch, _without(FULL_IS, "total_operating_expenses"))
-        assert out["missing_fields"] == ["total_operating_expenses"]
+        全缺与单缺走同一条 missing_report_field_errors 分支，
+        两档都断 valid is False + 精确列表（单缺那档原来少了 valid 断言）。
+        """
+        out = self._check_with(monkeypatch, payload)
+        assert out["valid"] is False
+        assert out["missing_fields"] == expected_missing
 
     def test_full_consistent_equations_balanced(self, monkeypatch):
         out = self._check_with(monkeypatch, dict(FULL_IS))
@@ -151,17 +157,19 @@ class TestCashFlowCheck:
         return ac.cash_flow_check(db=None, account_id=1,
                                   start_date="2026-01-01", end_date="2026-06-30")
 
-    def test_missing_sections_indeterminate(self, monkeypatch):
-        out = self._check_with(monkeypatch, {})
-        assert out["valid"] is False
-        assert out["missing_fields"] == [
+    @pytest.mark.parametrize("payload, expected_missing", [
+        pytest.param({}, [
             "operating_activities.net", "investing_activities.net",
             "financing_activities.net", "net_cash_flow",
-        ]
-
-    def test_missing_one_section_net_only(self, monkeypatch):
-        out = self._check_with(monkeypatch, _without(FULL_CF, "net_cash_flow"))
-        assert out["missing_fields"] == ["net_cash_flow"]
+        ], id="全缺"),
+        pytest.param(_without(FULL_CF, "net_cash_flow"),
+                     ["net_cash_flow"], id="单缺"),
+    ])
+    def test_missing_sections_indeterminate(self, monkeypatch, payload, expected_missing):
+        """现金流量表缺节 → 不可判定，并逐个点名缺哪个键（理由同利润表那组）。"""
+        out = self._check_with(monkeypatch, payload)
+        assert out["valid"] is False
+        assert out["missing_fields"] == expected_missing
 
     def test_full_equation_balanced(self, monkeypatch):
         out = self._check_with(monkeypatch, dict(FULL_CF))

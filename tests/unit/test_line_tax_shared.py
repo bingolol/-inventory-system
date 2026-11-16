@@ -33,20 +33,22 @@ def test_resolve_zero_tax_multi_line_returns_zero():
     ) == Decimal('0.00')
 
 
-def test_resolve_multi_line_missing_tax_raises_with_line_index():
+@pytest.mark.parametrize("header_tax, line_index, label", [
+    pytest.param(Decimal('19.00'), 2, "表头税额已知但仍缺行税", id="known_header"),
+    pytest.param(None, 1, "表头税额未知", id="unknown_header"),
+])
+def test_resolve_multi_line_missing_tax_rejected(header_tax, line_index, label):
+    """多行票缺行税必须拒，并点名是哪一行。
+
+    两个输入走同一条 raise 语句（`header_tax is None or not fallback_allowed`），
+    所以两档共用同一组断言；`data['line']` 两档都断，比原来只断一档更完整。
+    """
     from domain.line_tax import resolve_line_tax
     with pytest.raises(BusinessError) as exc:
         resolve_line_tax(
-            None, line_count=2, header_tax=Decimal('19.00'), line_index=2)
-    assert exc.value.code is ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED
-    assert exc.value.data['line'] == 2
-
-
-def test_resolve_multi_line_unknown_header_tax_is_rejected():
-    from domain.line_tax import resolve_line_tax
-    with pytest.raises(BusinessError) as exc:
-        resolve_line_tax(None, line_count=2, header_tax=None, line_index=1)
-    assert exc.value.code is ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED
+            None, line_count=2, header_tax=header_tax, line_index=line_index)
+    assert exc.value.code is ErrorCode.INVOICE_LINE_TAX_DETAIL_REQUIRED, label
+    assert exc.value.data['line'] == line_index, label
 
 
 def test_resolve_uses_custom_missing_code():
