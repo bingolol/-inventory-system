@@ -353,12 +353,8 @@ class TestXingWangQ1:
         r = c.put("/api/opening-balances/1", json={"cash_balance": 999}, headers=HEADERS)
         assert r.status_code == 403, f"应拦截PUT: {r.status_code} {r.text[:200]}"
 
-        # 6c. 违规：负库存 → 400|422
-        r = c.put(f"/api/inventory/{s['products'].get('BT', 1)}", json={
-            "quantity": -99999,
-            "reason": "other",
-        }, headers=HEADERS)
-        assert r.status_code in (400, 422)
+        # 6c 已删除：与 4b 是同一动作（PUT 库存为负）重复演一遍，
+        # 且 4b 带了 adjust_date（本场景必填字段），判据更完整。
 
         # 6d. DELETE 固定资产 → 403
         r = c.delete("/api/fixed-assets/1", headers=HEADERS)

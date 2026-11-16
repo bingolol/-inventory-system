@@ -323,14 +323,21 @@ class TestIncomeTaxCalculation:
         assert resp.status_code == 200, f"所得税报表接口失败: {resp.text}"
         data = resp.json()
         
-        # 验证小微企业优惠: 利润≤300万，税率5%
-        taxable_income = Decimal(str(data.get("taxable_income", 0)))
-        tax_amount = Decimal(str(data.get("tax_amount", 0)))
-        tax_rate = Decimal(str(data.get("tax_rate", 0.25)))
-        
-        # 验证税率合理性
-        assert tax_rate in [Decimal('0.05'), Decimal('0.15'), Decimal('0.25')], \
+        # 三个字段都必须存在：`.get(k, 默认值)` 会让缺字段直接走默认值而绿
+        for key in ("taxable_income", "tax_amount", "tax_rate"):
+            assert key in data, f"所得税报表缺少 {key}"
+
+        taxable_income = Decimal(str(data["taxable_income"]))
+        tax_amount = Decimal(str(data["tax_amount"]))
+        tax_rate = Decimal(str(data["tax_rate"]))
+
+        # 现行政策只有 5%（小微优惠）与 25%（一般）两档，0.15 无对应
+        assert tax_rate in (Decimal('0.05'), Decimal('0.25')), \
             f"所得税税率异常: {tax_rate}"
+        # 应纳 = 应纳税所得额 × 税率（取到分）
+        assert tax_amount == (taxable_income * tax_rate).quantize(
+            Decimal('0.01'), rounding=ROUND_HALF_UP), \
+            f"应纳 {tax_amount} ≠ {taxable_income} × {tax_rate}"
 
     def test_income_tax_report_structure(self, client):
         """所得税报表接口 200 + 关键字段齐（含原恒等式用例钉住的 total_revenue_l1/tax_amount）"""
