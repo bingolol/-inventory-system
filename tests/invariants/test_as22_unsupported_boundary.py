@@ -42,7 +42,9 @@ class TestAS22RuleDefinition:
     def test_AS22名称正确(self):
         from rules import get_rule_by_id
         r = get_rule_by_id("AS-22")
-        assert "不支持场景" in r.name or "边界声明" in r.name
+        # 精确匹配全名，不用 `or` 拼两个子串：
+        # `or` 下改名成只含其中一个子串仍会绿，判据变宽
+        assert r.name == "显式不支持场景边界声明", r.name
 
     def test_AS22severity为WARNING(self):
         """边界声明用 WARNING(非 ERROR),因为保留模型骨架是允许的设计"""
