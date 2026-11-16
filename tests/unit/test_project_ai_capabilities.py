@@ -49,7 +49,11 @@ def test_hardware_entry_documents_link_only_and_pending_details():
     cap = _project_capabilities()[('POST', '/api/projects/cost-entries')]
     assert 'hardware_no_invoice' in cap.params_hint
     assert '明细待核' in cap.desc
-    assert '暂称' in cap.params_hint and '待核' in cap.params_hint
+    # 必填的三件事都要断：暂称 / 日期暂估 / 明细及票据待核
+    # （原来只断前两组，「日期暂估」没有任何断言）
+    assert '暂称' in cap.params_hint, cap.params_hint
+    assert '日期暂估' in cap.params_hint, cap.params_hint
+    assert '明细及票据待核' in cap.params_hint, cap.params_hint
     # 候选清单入口存在且说明「不要手填金额或单据号」
     candidates = _project_capabilities()[('GET', '/api/projects/collectable-advances')]
     assert '不要手填' in candidates.desc
