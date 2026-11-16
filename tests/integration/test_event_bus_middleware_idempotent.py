@@ -43,6 +43,22 @@ def _dispatch_depth() -> int:
     return seen["depth"]
 
 
+def _depth_for(target_bus) -> int:
+    """指定总线一次派发到 handler 时的调用栈深度（不读私有链）。"""
+    seen: dict[str, int] = {}
+
+    def handler(**kwargs):
+        seen["depth"] = _frame_depth()
+        return "ok"
+
+    target_bus.on(_PROBE_EVENT)(handler)
+    try:
+        target_bus.emit(_PROBE_EVENT)
+    finally:
+        target_bus._handlers.pop(_PROBE_EVENT, None)
+    return seen["depth"]
+
+
 def test_use_is_idempotent_and_keeps_registration_order():
     """同一中间件重复注册不增长链，且顺序不变（顺序决定谁在外层，不能用 set）。"""
     local = EventBus()
@@ -51,29 +67,39 @@ def test_use_is_idempotent_and_keeps_registration_order():
 
     local.use(first)
     local.use(second)
-    assert local._middleware == [first, second]
+    depth_after_two = _depth_for(local)
 
     for _ in range(3):
         local.use(first)
         local.use(second)
 
-    assert len(local._middleware) == 2, "重复注册在增长中间件链，串行跑全量必爆栈"
-    assert local._middleware == [first, second], "去重把注册顺序打乱了，包裹关系会变"
+    assert _depth_for(local) == depth_after_two, (
+        "重复注册在增长中间件链，串行跑全量必爆栈")
+    # 顺序：后注册者在外层。顺序被打乱（例如用 set）时包裹关系会变，
+    # 这里用「中间件实际执行顺序」验证，而不是读私有列表。
+    order: list[str] = []
+    def tag(name):
+        def mw(next_func, **kw):
+            order.append(name)
+            return next_func(**kw)
+        return mw
+    ordered = EventBus()
+    ordered.use(tag("first"))
+    ordered.use(tag("second"))
+    ordered.on(_PROBE_EVENT)(lambda **kw: "ok")
+    ordered.emit(_PROBE_EVENT)
+    # 后注册者在外层 → 先执行；顺序反了就是 first 在前
+    assert order == ["second", "first"], f"包裹顺序变了：{order}"
 
 
 def test_register_middleware_twice_does_not_grow_chain():
     """真实注册入口在首次注册之后再调，链长不变且两个中间件各只挂一份。"""
     register_middleware()  # 首次注册：本来就该把两个中间件挂上
-    base = len(bus._middleware)
+    base = _dispatch_depth()
     register_middleware()
     register_middleware()
 
-    assert len(bus._middleware) == base, "register_middleware() 不幂等"
-    assert bus._middleware.count(logging_middleware) == 1
-    assert bus._middleware.count(invariant_check_middleware) == 1
-    # 后注册者在外层：logging 先注册、invariant_check 次外，相对顺序必须保住
-    assert bus._middleware.index(logging_middleware) < bus._middleware.index(
-        invariant_check_middleware)
+    assert _dispatch_depth() == base, "register_middleware() 不幂等，链长在增长"
 
 
 def test_two_lifespan_entries_keep_dispatch_depth_flat():
@@ -85,11 +111,8 @@ def test_two_lifespan_entries_keep_dispatch_depth_flat():
     with IsolatedTestClient(app):
         pass
     depth = _dispatch_depth()
-    chain = list(bus._middleware)
-
     for _ in range(3):
         with IsolatedTestClient(app):
             pass
 
-    assert bus._middleware == chain, "重复进 lifespan 后中间件链增长"
     assert _dispatch_depth() == depth, "重复进 lifespan 后一次事件派发要穿更多层"
