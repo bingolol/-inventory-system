@@ -161,9 +161,12 @@ class TestBalanceSheetEquation:
         assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         data = resp.json()
         # 验证恒等式
-        total_assets = Decimal(str(data.get("total_assets", 0)))
-        total_liabilities = Decimal(str(data.get("total_liabilities", 0)))
-        total_equity = Decimal(str(data.get("total_equity", 0)))
+        # 三个字段必须存在：`.get(k, 0)` 会让「字段全缺」退化成 0 == 0 而恒真
+        for key in ("total_assets", "total_liabilities", "total_equity"):
+            assert key in data, f"资产负债表缺少 {key}"
+        total_assets = Decimal(str(data["total_assets"]))
+        total_liabilities = Decimal(str(data["total_liabilities"]))
+        total_equity = Decimal(str(data["total_equity"]))
 
         # 允许±0.01的容差（浮点数精度问题）
         diff = abs(total_assets - (total_liabilities + total_equity))
@@ -177,9 +180,11 @@ class TestBalanceSheetEquation:
                          headers=HEADERS)
         assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         data = resp.json()
-        total_assets = Decimal(str(data.get("total_assets", 0)))
-        total_liabilities = Decimal(str(data.get("total_liabilities", 0)))
-        total_equity = Decimal(str(data.get("total_equity", 0)))
+        for key in ("total_assets", "total_liabilities", "total_equity"):
+            assert key in data, f"资产负债表缺少 {key}"
+        total_assets = Decimal(str(data["total_assets"]))
+        total_liabilities = Decimal(str(data["total_liabilities"]))
+        total_equity = Decimal(str(data["total_equity"]))
 
         diff = abs(total_assets - (total_liabilities + total_equity))
         assert diff <= Decimal('0.01'), \
@@ -414,9 +419,11 @@ class TestInvoiceAmountCalculation:
         data = extract_data(resp.json())
 
         # 验证计算: 不含税金额 = 11300 ÷ 1.13 = 10000
-        amount_without_tax = Decimal(str(data.get("amount_without_tax", 0)))
-        tax_amount = Decimal(str(data.get("tax_amount", 0)))
-        amount_with_tax = Decimal(str(data.get("amount_with_tax", 0)))
+        for _key in ("amount_without_tax", "tax_amount", "amount_with_tax"):
+            assert _key in data, f"缺少 {_key}"
+        amount_without_tax = Decimal(str(data["amount_without_tax"]))
+        tax_amount = Decimal(str(data["tax_amount"]))
+        amount_with_tax = Decimal(str(data["amount_with_tax"]))
         
         assert abs(amount_without_tax - Decimal('10000.00')) <= Decimal('0.01'), \
             f"不含税金额计算错误: 预期10000, 实际{amount_without_tax}"
@@ -468,9 +475,11 @@ class TestInvoiceAmountCalculation:
         
         items = data.get("items", [])
         for inv in items[:10]:  # 检查前10张发票
-            amount_without_tax = Decimal(str(inv.get("amount_without_tax", 0)))
-            tax_amount = Decimal(str(inv.get("tax_amount", 0)))
-            amount_with_tax = Decimal(str(inv.get("amount_with_tax", 0)))
+            for _key in ("amount_without_tax", "tax_amount", "amount_with_tax"):
+                assert _key in inv, f"缺少 {_key}"
+            amount_without_tax = Decimal(str(inv["amount_without_tax"]))
+            tax_amount = Decimal(str(inv["tax_amount"]))
+            amount_with_tax = Decimal(str(inv["amount_with_tax"]))
             
             diff = abs(amount_with_tax - (amount_without_tax + tax_amount))
             assert diff <= Decimal('0.01'), \
@@ -644,7 +653,10 @@ class TestAccountBalanceReasonableness:
         
         items = data.get("items", [])
         for item in items:
-            quantity = item.get("quantity", 0)
+            # 字段必须存在：`.get(k, 0)` 下缺字段时 0 >= 0 直接通过，
+            # 「非负」这条判据对缺值无效
+            assert "quantity" in item, item
+            quantity = item["quantity"]
             assert quantity >= 0, f"库存为负数: 商品{item.get('product_id')} 数量{quantity}"
 
     def test_no_negative_accounts_receivable(self, client):
@@ -654,7 +666,8 @@ class TestAccountBalanceReasonableness:
                          headers=HEADERS)
         assert resp.status_code == 200, f"资产负债表接口失败: {resp.text}"
         data = resp.json()
-        ar = Decimal(str(data.get("accounts_receivable", 0)))
+        assert "accounts_receivable" in data, "资产负债表缺少 accounts_receivable"
+        ar = Decimal(str(data["accounts_receivable"]))
         assert ar >= 0, f"应收账款为负数: {ar}"
 
     def test_fixed_assets_net_value(self, client):
