@@ -46,13 +46,17 @@ class TestDeriveFlowCategory:
 
 
 class TestFlowBusinessKindForPayment:
-    def test_fixed_asset_payment_is_investing(self):
-        """固定资产购置付款 → 投资类（#216 AC：investing 证据链第一环）"""
-        assert flow_business_kind_for_payment(EntityType.FIXED_ASSET.value) \
-            == FlowBusinessKind.FIXED_ASSET_INTANGIBLE
+    @pytest.mark.parametrize("source", [
+        pytest.param(EntityType.FIXED_ASSET.value, id="fixed_asset"),
+        pytest.param("intangible_asset", id="intangible_asset"),
+    ])
+    def test_asset_payments_are_investing(self, source):
+        """固定资产与无形资产购置付款都归到投资类（#216 AC：investing 证据链第一环）。
 
-    def test_intangible_asset_payment_is_investing(self):
-        assert flow_business_kind_for_payment("intangible_asset") \
+        两个来源归到同一个 kind，所以合成一张参数表；不并入下面的「其余来源回落经营」，
+        那条的期望值不同。
+        """
+        assert flow_business_kind_for_payment(source) \
             == FlowBusinessKind.FIXED_ASSET_INTANGIBLE
 
     def test_plain_payments_are_operating(self):
