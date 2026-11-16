@@ -49,17 +49,17 @@ class Test分类按对方科目派生:
 
 
 class Test科目族从账套清单派生:
-    def test_筹资族来自账套清单而不是硬列常量(self):
-        from account_codes import CHART_OF_ACCOUNTS, FINANCING_ACCOUNT_CODES
+    @pytest.mark.parametrize("family_name", ["筹资", "投资"])
+    def test_科目族来自账套清单而不是硬列常量(self, family_name):
+        """科目族必须派生自账套清单：族内每个科目都得在 CHART_OF_ACCOUNTS 里。"""
+        from account_codes import (
+            CHART_OF_ACCOUNTS, FINANCING_ACCOUNT_CODES, INVESTING_ACCOUNT_CODES,
+        )
+        family = {"筹资": FINANCING_ACCOUNT_CODES,
+                  "投资": INVESTING_ACCOUNT_CODES}[family_name]
         known = {entry[0] for entry in CHART_OF_ACCOUNTS}
-        assert FINANCING_ACCOUNT_CODES <= known, '筹资族里出现了账套没有的科目'
-        assert FINANCING_ACCOUNT_CODES, '筹资族不能为空'
-
-    def test_投资族来自账套清单而不是硬列常量(self):
-        from account_codes import CHART_OF_ACCOUNTS, INVESTING_ACCOUNT_CODES
-        known = {entry[0] for entry in CHART_OF_ACCOUNTS}
-        assert INVESTING_ACCOUNT_CODES <= known, '投资族里出现了账套没有的科目'
-        assert INVESTING_ACCOUNT_CODES, '投资族不能为空'
+        assert family <= known, f'{family_name}族里出现了账套没有的科目'
+        assert family, f'{family_name}族不能为空'
 
     def test_科目存在性校验(self):
         from account_codes import account_code_exists

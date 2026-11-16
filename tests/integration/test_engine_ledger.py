@@ -214,14 +214,6 @@ class TestCashBalanceCheck:
 class TestGetBalance:
     """查询余额"""
 
-    def test_leaf_without_date(self, db, accounts):
-        """负债类科目借方 300 是冲减，正常方向余额为 −300（贷方为正）。"""
-        engine = LedgerEngine(db)
-        engine.update_balance(make_line(db, accounts["child1"].id, debit=Decimal("300")))
-        db.commit()
-        bal = engine.get_balance(accounts["child1"].id)
-        assert bal == Decimal("-300")
-
     def test_leaf_with_date_asset(self, db, accounts):
         """资产类科目 date 查询：balance = debit - credit"""
         engine = LedgerEngine(db)

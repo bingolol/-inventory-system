@@ -110,12 +110,17 @@ def _payment_payload(purchase_id, amount, bank_id, *, key=None):
 
 
 class TestPaymentIdempotency:
-    def test_same_payload_returns_original_without_new_side_effects(self, client, db):
+    @pytest.mark.parametrize("key", [
+        pytest.param(None, id="自动派生键"),
+        pytest.param("PAY-IDEM-SAME", id="显式键"),
+    ])
+    def test_same_payload_returns_original_without_new_side_effects(self, client, db, key):
+        """同载荷重复付款：幂等返回原单，且不新增流水/凭证（两条键派生分支都跑）。"""
         sid, supplier_name = _supplier(client)
         pid = _service(client)
         bank = _bank_account(client)
         purchase_id = _purchase(client, supplier_name, pid)
-        payload = _payment_payload(purchase_id, "40.00", bank)
+        payload = _payment_payload(purchase_id, "40.00", bank, key=key)
 
         first = client.post("/api/payments", json=payload, headers=HEADERS)
         second = client.post("/api/payments", json=payload, headers=HEADERS)
@@ -139,24 +144,6 @@ class TestPaymentIdempotency:
         assert db.query(AccountMove).filter(
             AccountMove.source_type == "payment",
             AccountMove.source_id == first_id,
-        ).count() == 1
-
-    def test_explicit_key_same_payload_is_idempotent(self, client, db):
-        sid, supplier_name = _supplier(client)
-        pid = _service(client)
-        bank = _bank_account(client)
-        purchase_id = _purchase(client, supplier_name, pid)
-        payload = _payment_payload(purchase_id, "40.00", bank, key="PAY-IDEM-SAME")
-
-        first = client.post("/api/payments", json=payload, headers=HEADERS)
-        second = client.post("/api/payments", json=payload, headers=HEADERS)
-
-        assert first.status_code in (200, 201), first.text
-        assert second.status_code in (200, 201), second.text
-        assert first.json()["entity"]["entity_id"] == second.json()["entity"]["entity_id"]
-        assert second.json()["idempotent"] is True
-        assert db.query(Payment).filter(
-            Payment.settled_entity_id == purchase_id,
         ).count() == 1
 
     def test_explicit_key_with_different_amount_is_rejected(self, client, db):
