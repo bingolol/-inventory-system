@@ -9,7 +9,6 @@
 注:本测试用同步顺序模拟"高并发",验证的是正确性 + 无状态泄漏 + 性能基线,
 而非真实多线程并发(SQLite + TestClient 不适合真并发,会锁竞争)。
 """
-import time
 import uuid
 import pytest
 from ai_gateway import _match, AI_CAPABILITIES
@@ -78,17 +77,28 @@ class TestQuickBatchCreate:
 
 @pytest.mark.unit
 class TestGatewayMatchPerformance:
-    """网关路径匹配性能基线"""
+    """网关路径匹配：批量调用结果稳定（不做耗时断言）。"""
 
-    def test_1000_matches_under_50ms(self):
-        """1000 次路径匹配 < 50ms(无性能退化)"""
-        start = time.perf_counter()
+    def test_repeated_matches_are_stable(self):
+        """同一组路径重复匹配 1000 轮，结果必须始终一致。
+
+        原用例名 `test_1000_matches_under_50ms` 与断言不符：名字说 50ms，
+        断言写 `elapsed < 0.5`（500ms），差一个数量级；
+        而且耗时随机器负载漂移，测试规范明确禁止拿它当回归信号。
+        改为钉「重复调用结果不变」这一确定性判据。
+        """
+        expected = [
+            _match("POST", "/api/invoices/quick"),
+            _match("DELETE", "/api/invoices/123"),
+            _match("POST", "/api/products"),
+        ]
         for _ in range(1000):
-            _match("POST", "/api/invoices/quick")
-            _match("DELETE", "/api/invoices/123")
-            _match("POST", "/api/products")
-        elapsed = time.perf_counter() - start
-        assert elapsed < 0.5, f"1000 次匹配耗时 {elapsed:.3f}s 过长"
+            actual = [
+                _match("POST", "/api/invoices/quick"),
+                _match("DELETE", "/api/invoices/123"),
+                _match("POST", "/api/products"),
+            ]
+            assert actual == expected, f"重复匹配结果漂移：{actual} != {expected}"
 
     def test_capabilities_count_stable(self):
         """白名单条目数稳定(防止误删)"""

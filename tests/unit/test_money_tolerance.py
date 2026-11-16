@@ -96,7 +96,7 @@ class TestNamedPointsAliasTruthSource:
     def test_runtime_checks_tolerance_is_money_tolerance(self):
         assert runtime_checks.TOLERANCE is MONEY_TOLERANCE
 
-    def test_dsl_check_default_tolerance_is_money_tolerance(self):
+    def test_dsl_template_checks_reuse_money_tolerance(self):
         """报表模板里的 Check 必须引用真相源，不得自带 Decimal 字面量副本。
 
         `Check.tolerance` 是无默认值的必填字段，显式传参再断言自身是自证；
