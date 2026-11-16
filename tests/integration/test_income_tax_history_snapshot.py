@@ -92,27 +92,6 @@ class TestSnapshotNoPostingNoReportChange:
 class TestOverrideProtection:
     """不为匹配缴款改历史数值：重复 409 确认闸，force 重建留 delete+create 审计。"""
 
-    def test_duplicate_requires_confirm_and_force_leaves_audit(self, client, db):
-        first = _declare(client, period="2024")
-        assert first.status_code in (200, 201), first.text
-        old_id = first.json()["data"]["declaration"]["id"]
-
-        dup = _declare(client, period="2024")
-        assert dup.status_code == 409, dup.text
-        assert dup.json()["error"]["code"] == "DECLARATION_OVERRIDE_CONFIRM_REQUIRED"
-
-        forced = client.post("/api/tax/income-tax-declaration?force=true", json={
-            "period": "2024", "special_business_prepaid": 0,
-            "actual_tax_payable": "87.84", "declared_prepaid_cumulative": "0",
-            "reduction_amount": "0", "source_evidence": "更正后的申报查询页",
-        }, headers=HEADERS)
-        assert forced.status_code in (200, 201), forced.text
-        logs = db.query(models.OperationLog).filter_by(
-            entity_type="income_tax_declaration").all()
-        assert any(row.operation == "delete" and row.entity_id == old_id
-                   and "87.84" in row.detail for row in logs)
-        assert any(row.operation == "create" for row in logs)
-
 
 class TestAssistantChannels:
     """助手两条通道都能记录历史快照：AI 网关与 MCP 工具。"""

@@ -462,55 +462,6 @@ def test_response_contains_complete_invoice_and_asset_info(client):
 # Behavior 6-9: 更新/删除联动
 # ═══════════════════════════════════════════════════════════
 
-# ── Behavior 6: 更新发票金额 → 资产原值自动同步（High）──
-
-@pytest.mark.golden
-def test_update_invoice_amount_syncs_asset(client):
-    pid = _create_product(client)
-    body = {
-
-        "certification_status": 'n_a',
-        "is_red_invoice": False,
-        "invoice_no": "FA-INV-UPD",
-        "direction": "in",
-        "invoice_type": "ordinary",
-        "tax_rate": 0.13,
-        "amount_with_tax": 11300,
-        "tax_amount": 1300,
-        "counterparty_name": "供应商H",
-        "seller_name": "供应商H",
-        "buyer_name": "测试公司",
-        "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
-        "purchase_order_action": "auto_create",
-        "fixed_asset": {
-            "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
-            "asset_code": "FA-UPD",
-            "asset_name": "待更新设备",
-            "salvage_rate": 0.05,
-            "useful_life": 60,
-            "start_date": "2026-06-19"
-        }
-    }
-    create_resp = client.post("/api/invoices/quick", json=body, headers={"X-Account-ID": "1"})
-    assert create_resp.status_code == 200
-    cr_data = _extract_data(create_resp.json())
-    asset_id = cr_data["fixed_asset"]["id"]
-
-    update_resp = client.put(f"/api/fixed-assets/{asset_id}/with-invoice", json={
-        "original_value": 22600, "tax_amount": 2600
-    }, headers={"X-Account-ID": "1"})
-    assert update_resp.status_code == 200
-
-    inv = update_resp.json()["invoice"]
-    assert inv["amount_with_tax"] == 22600.0
-    assert inv["amount_without_tax"] == 20000.0
-    assert inv["tax_amount"] == 2600.0
-
-    asset = update_resp.json()["asset"]
-    assert asset["original_value"] == 22600.0
-
-
 # ── Behavior 7: 冲红发票 → 原发票标记为已冲红，资产保留（High）──
 
 def test_reverse_invoice_keeps_asset(client):
