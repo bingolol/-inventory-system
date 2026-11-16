@@ -41,7 +41,8 @@ class TestGatewayThroughput:
             r_ai = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": i}, headers=ai_h)
             assert r_ai.status_code == 403, f"第{i}轮 AI 应拦截"
             r_user = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, "x": i}, headers=user_h)
-            assert r_user.status_code != 403, f"第{i}轮 user 不应被网关拦截"
+            # 载荷不完整，放行后由业务层拒；钉 422 才能区分「进入业务层」与「网关 403」
+            assert r_user.status_code == 422, f"第{i}轮 user 应进入业务层: {r_user.text}"
 
 
 @pytest.mark.integration
@@ -126,7 +127,8 @@ class TestMiddlewareStackMixedLoad:
             results["ai_block"] += 1
             # user 写 → 放行(进入业务层)
             r = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, }, headers=user_h)
-            assert r.status_code != 403
+            # 同上：载荷不完整 → 业务层 422，不是网关 403
+            assert r.status_code == 422, r.text
             results["user_pass"] += 1
             # AI 规范写 /quick → 放行(进入业务层)
             r = client.post("/api/invoices/quick", json={
@@ -141,6 +143,7 @@ class TestMiddlewareStackMixedLoad:
                 "sale_order_action": "auto_create",
                 "items": [{"product_id": pid, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.13"}],
             }, headers=ai_h)
-            assert r.status_code != 403
+            # /quick 是白名单端点，载荷完整时正常建单 → 200
+            assert r.status_code == 200, r.text
             results["ai_pass"] += 1
         assert sum(results.values()) == 120

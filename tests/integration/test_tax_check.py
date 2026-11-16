@@ -93,7 +93,6 @@ def test_other_account_without_ledger_is_missing_and_assistant_cannot_override_a
     identity = tools.get_connection_context({})['identity']
     tools.set_current_account({'account_id': other_id, 'instance_id': identity['instance_id']})
     assert tools.TOOL_HANDLERS['check_tax'](args) == result
-    assert tools.TOOL_HANDLERS['check_tax'](args) == result
     with pytest.raises(BusinessError) as failure:
         tools.TOOL_HANDLERS['check_tax']({**args, 'account_id': get_account_id()})
     assert failure.value.code.value == 'TAX_CHECK_PARAMETERS_INVALID'
