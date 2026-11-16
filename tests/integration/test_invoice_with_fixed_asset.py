@@ -630,11 +630,11 @@ def test_delete_asset_rejected_with_guidance(client):
 
     delete_resp = client.delete(f"/api/fixed-assets/{asset_id}", headers={"X-Account-ID": "1"})
     assert delete_resp.status_code == 422, delete_resp.text
-    payload = _extract_data(delete_resp.json())
-    err = payload.get("error", payload) if isinstance(payload, dict) else {}
-    text = repr(delete_resp.json())
-    assert "不支持物理删除" in text or "不支持物理删除" in str(err), text
-    assert "dispose" in text or "处置" in text, text
+    # 钉错误码，不靠 repr(json) 文本包含：响应结构一改就红，且 err/text 是同一判据的重复写法
+    error = delete_resp.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR", error
+    assert "不支持物理删除" in error["data"]["details"], error
+    assert "dispose" in error["data"]["details"], error
 
     # 资产未被删除，发票关联未被清空
     invoice_resp = client.get(f"/api/invoices", headers={"X-Account-ID": "1"})
@@ -844,7 +844,6 @@ def test_red_fixed_asset_command_requires_original_at_construction():
 def test_certification_source_missing_raises_instead_of_silent_n_a(client):
     """:821 正靶：无收件确认事实且无显式认证结论 → 报错，不再静默落 n_a、不建记录"""
     from errors import BusinessError, ErrorCode
-    pid = _create_product(client)
     db = TestingSessionLocal()
     try:
         kwargs = _fa_cmd_kwargs("FA-272-NOFACT")
@@ -860,7 +859,6 @@ def test_certification_source_missing_raises_instead_of_silent_n_a(client):
 
 def test_certification_from_confirmed_facts_unchanged(client):
     """键存在且为某值 → 原值不变：收件确认事实派生的 certified/pending/n_a 三档维持既有取值"""
-    pid = _create_product(client)
     confirmed_deduct = {
         "input_tax_deducted": True, "input_tax_deduction_date": "2026-06-20",
         "actual_date": "2026-06-19", "amount_with_tax": "11300", "tax_amount": "1300",
