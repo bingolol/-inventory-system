@@ -218,7 +218,12 @@ class TestAPI完整性:
         vs = validate_all_runtime(db, {})
         assert isinstance(vs, list)
 
-    def test_7条规则全部注册(self):
+    def test_8条规则全部注册(self):
+        """运行时校验表恰好是 AS-01~07 + AS-15 这 8 条，不多不少。
+
+        原名字写「7 条」，但断言集合一直是 8 个 ID（AS-15 是后来并入的），
+        名字与断言不一致，已按实际改正。
+        """
         from rules import RUNTIME_CHECKS
         expected = {"AS-01", "AS-02", "AS-03", "AS-04", "AS-05", "AS-06", "AS-07", "AS-15"}
         assert set(RUNTIME_CHECKS.keys()) == expected

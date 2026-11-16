@@ -1052,14 +1052,14 @@ def test_blind_spot_registry_matches_actual_frontend_calls():
 
 
 def test_no_ordinal_identity_in_baselines():
-    """序号身份（`#2` 结尾）与 `<module>` 身份不得出现在基线名单里。
+    """序号身份（`#2` 结尾）与 `<module>` 身份都不得出现在基线名单里。
 
     序号与 <module> 都是「位置」的变相表达：序号按源码序给重复调用编号，
     <module> 表示解析器没认出那一层。任何一条进基线，都会让「行身份」随
     位置漂移而失效——这正是 #238 要废掉的东西。
 
-    允许存在（当前 2 处 <module> 在真实前端里），但**必须可枚举**：
-    它们出现在 _UNRESOLVED_MODULE_SCOPES 里，且不得同时带序号。
+    当前基线里两类都是 0 处；若将来不得不接受，需要先在测试里登记豁免名单
+    再放开断言，不能直接放宽成「允许存在」。
     """
     offenders = [
         item for item in KNOWN_MISMATCHES
