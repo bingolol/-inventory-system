@@ -463,16 +463,19 @@ class TestFix12RedInvoiceNoDoubleReverse:
         result = rev_handler.handle(rev_cmd, db)
         db.flush()
 
-        # 5. 验证：不应有 2 条 sale_order 冲红凭证
+        # 5. 验证：不应有整单冲红凭证
         sale_order_reversals = db.query(AccountMove).filter(
             AccountMove.source_type == "sale_order",
             AccountMove.is_reversal == True,
         ).all()
 
-        # 修复后：不应整单冲红（已有部分退货），sale_order 冲红应为 0
-        # 或如果有，也不应超过 1 条
-        assert len(sale_order_reversals) <= 1, \
-            f"期望至多 1 条 sale_order 冲红，实际 {len(sale_order_reversals)} 条"
+        # 已有部分退货时，红字发票冲红必须**只冲剩余部分**，不得整单冲红。
+        # 原断言写 `<= 1`，会放过「1 条整单冲红」——那正是本用例要防的重复冲红形态。
+        # 实测该场景下整单冲红为 0，所以钉死 == 0。
+        assert sale_order_reversals == [], (
+            f"已有部分退货，不应整单冲红 sale_order，实际 {len(sale_order_reversals)} 条："
+            f"{[(m.id, m.name) for m in sale_order_reversals]}"
+        )
 
         # 6. 验证：应有 sale_return 凭证（冲红剩余部分）
         all_return_moves = db.query(AccountMove).filter(
