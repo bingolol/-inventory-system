@@ -176,21 +176,32 @@ class TestAIGatewayBlocks:
         # 光说「不许」不够，必须给出可执行的规范入口
         assert "/api/invoices/quick" in instruction, instruction
 
-    def test_ai_post_with_fixed_asset_variant_blocked(self, gateway_client):
-        """AI POST /api/invoices/with-fixed-asset（已删变体）→ 403（网关先于路由拦截）"""
-        r = gateway_client.post("/api/invoices/with-fixed-asset", json={"x": 1}, headers=AI)
-        assert r.status_code == 403
-        assert r.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
+    @staticmethod
+    def _post_variant(client):
+        return client.post("/api/invoices/with-fixed-asset", json={"x": 1}, headers=AI)
 
-    def test_ai_put_with_fixed_asset_variant_blocked(self, gateway_client):
-        """AI PUT /api/invoices/{id}/with-fixed-asset（已删变体）→ 403"""
-        r = gateway_client.put("/api/invoices/1/with-fixed-asset", json={"x": 1}, headers=AI)
-        assert r.status_code == 403
+    @staticmethod
+    def _put_variant(client):
+        return client.put("/api/invoices/1/with-fixed-asset", json={"x": 1}, headers=AI)
 
-    def test_ai_delete_with_fixed_asset_variant_blocked(self, gateway_client):
-        """AI DELETE /api/invoices/{id}/with-fixed-asset（已删变体）→ 403"""
-        r = gateway_client.delete("/api/invoices/1/with-fixed-asset", headers=AI)
-        assert r.status_code == 403
+    @staticmethod
+    def _delete_variant(client):
+        return client.delete("/api/invoices/1/with-fixed-asset", headers=AI)
+
+    @pytest.mark.parametrize("send", [
+        pytest.param(_post_variant.__func__, id="POST 无 id"),
+        pytest.param(_put_variant.__func__, id="PUT 带 id"),
+        pytest.param(_delete_variant.__func__, id="DELETE 带 id"),
+    ])
+    def test_ai_with_fixed_asset_variant_blocked(self, gateway_client, send):
+        """AI 访问已删变体 /api/invoices[/{id}]/with-fixed-asset → 403。
+
+        三个方法都走同一条白名单判定（网关先于路由），只换 HTTP 动词；
+        合并后三个动词都钉错误码（原来只有 POST 那条钉）。
+        """
+        r = send(gateway_client)
+        assert r.status_code == 403, r.text
+        assert r.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI", r.text
 
     def test_ai_post_upload_not_whitelisted(self, gateway_client):
         """AI POST /api/invoices/upload（移出白名单，AI 应走 /quick）→ 403"""

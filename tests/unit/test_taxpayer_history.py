@@ -88,6 +88,7 @@ class TestInitialHistory:
     """建账初始身份与首次变更回填。"""
 
     def test_create_account_writes_confirmed_initial_history(self, db):
+        """不传 initial_effective_date 时，初始历史的生效日默认取建账当天。"""
         account = create_account(db, "新账本", code="new-account", taxpayer_type="small_scale",
                                  urban_tax_rate_tier="city")
         rows = _history(db, account.id)
@@ -134,11 +135,6 @@ class TestInitialHistory:
         assert resolve_identity_record(db, account, date(2025, 12, 12))["taxpayer_type_l3"] == "small_scale"
         failure = _identity_error(db, account, date(2025, 11, 30))
         assert failure.data["reason"] == "before_baseline"
-
-    def test_create_account_defaults_initial_effective_date_to_creation_day(self, db):
-        account = create_account(db, "默认账本", code="created-today",
-                                 urban_tax_rate_tier="city")
-        assert _history(db, account.id)[0].effective_date == account.created_at.date()
 
     def test_update_account_requires_date_and_basis_for_type_change(self, db):
         account = _account(db)

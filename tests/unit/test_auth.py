@@ -51,8 +51,26 @@ class TestAutoLoginPasswordIsNotGuessed:
 
     ENV = "AUTO_LOGIN_PASSWORD"
 
-    def test_missing_env_refuses_before_writing_anything(self, db, monkeypatch):
-        monkeypatch.delenv(self.ENV, raising=False)
+    @staticmethod
+    def _unset_env(monkeypatch, name):
+        monkeypatch.delenv(name, raising=False)
+
+    @staticmethod
+    def _empty_env(monkeypatch, name):
+        monkeypatch.setenv(name, "")
+
+    @pytest.mark.parametrize("prepare_env", [
+        pytest.param(_unset_env.__func__, id="未配置"),
+        pytest.param(_empty_env.__func__, id="空串"),
+    ])
+    def test_missing_or_empty_env_refuses_before_writing_anything(
+            self, db, monkeypatch, prepare_env):
+        """未配置或空串都不算口令：拒绝建号，且不留半成品初始化。
+
+        两种形态走同一条「口令源缺失」判定，只换环境变量的取值；
+        合并后两种形态都断「没有留下 User/Account」（原来只有未配置那条断）。
+        """
+        prepare_env(monkeypatch, self.ENV)
         with pytest.raises(BusinessError) as exc:
             auto_login(AutoLoginSetupRequest(taxpayer_type='small_scale', urban_tax_rate_tier='city'),
                        request=None, db=db)
@@ -78,11 +96,3 @@ class TestAutoLoginPasswordIsNotGuessed:
         assert exc2.value.code is ErrorCode.AUTH_INVALID_CREDENTIALS, exc2.value.code
         assert login(LoginRequest(username="admin", password="从环境来的口令"),
                      request=None, db=db).access_token
-
-    def test_empty_env_is_not_treated_as_a_password(self, db, monkeypatch):
-        """空串是「没填」，不能当成口令哈希入库，也不能落回任何默认值。"""
-        monkeypatch.setenv(self.ENV, "")
-        with pytest.raises(BusinessError) as exc:
-            auto_login(AutoLoginSetupRequest(taxpayer_type='small_scale', urban_tax_rate_tier='city'),
-                       request=None, db=db)
-        assert exc.value.code is ErrorCode.AUTO_LOGIN_PASSWORD_NOT_CONFIGURED

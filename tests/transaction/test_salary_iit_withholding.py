@@ -37,19 +37,18 @@ HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 class TestIITAccountStructure:
     """验证 222108 科目和 Payment 字段结构"""
 
-    def test_222108科目已注册(self):
-        from finance_integration import CHART_OF_ACCOUNTS
-        codes = [c[0] for c in CHART_OF_ACCOUNTS]
-        assert "222108" in codes, "CHART_OF_ACCOUNTS 缺少 222108 应交个人所得税"
+    def test_222108科目已注册且名称类型正确(self):
+        """222108 应交个人所得税：存在 + 名称含「个人所得税」+ 类型是负债。
 
-    def test_222108科目名称正确(self):
+        三条读同一份 CHART_OF_ACCOUNTS 的同一行，合并后一次遍历全断言。
+        """
         from finance_integration import CHART_OF_ACCOUNTS
-        for code, name, atype in CHART_OF_ACCOUNTS:
-            if code == "222108":
-                assert "个人所得税" in name, f"222108 名称应为应交个人所得税,实际 {name}"
-                assert atype == "liability"
-                return
-        pytest.fail("222108 未找到")
+
+        rows = {code: (name, atype) for code, name, atype in CHART_OF_ACCOUNTS}
+        assert "222108" in rows, "CHART_OF_ACCOUNTS 缺少 222108 应交个人所得税"
+        name, atype = rows["222108"]
+        assert "个人所得税" in name, f"222108 名称应为应交个人所得税,实际 {name}"
+        assert atype == "liability", f"222108 类型应为 liability,实际 {atype}"
 
     def test_Payment模型有withholding字段(self):
         from models import Payment

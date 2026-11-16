@@ -19,25 +19,27 @@ from tests.factories import ensure_default_account, make_product
 class TestWeightedAverage:
     """纯函数：加权平均单位成本"""
 
-    def test_basic(self):
-        assert weighted_average(Decimal("10"), Decimal("100")) == Decimal("10")
+    @pytest.mark.parametrize("qty, total, expected, label", [
+        pytest.param(Decimal("10"), Decimal("100"), Decimal("10"),
+                     "基本：100/10=10", id="basic"),
+        pytest.param(Decimal("15"), Decimal("180"), Decimal("12"),
+                     "混合价：10@10 + 5@16 → 180/15=12", id="mixed_prices"),
+        pytest.param(Decimal("0"), Decimal("100"), Decimal("0"),
+                     "零库存：返回 0 不抛", id="zero_qty"),
+        pytest.param(Decimal("-5"), Decimal("100"), Decimal("0"),
+                     "负库存：返回 0 不抛", id="negative_qty"),
+    ])
+    def test_average_cost(self, qty, total, expected, label):
+        """加权平均单位成本 = 总成本 / 数量；零与负数量都归零不抛。"""
+        assert weighted_average(qty, total) == expected, label
 
-    def test_mixed_prices(self):
-        # 10@10 + 5@16 → (100+80)/15 = 12
-        assert weighted_average(Decimal("15"), Decimal("180")) == Decimal("12")
-
-    def test_zero_qty_returns_zero(self):
-        assert weighted_average(Decimal("0"), Decimal("100")) == Decimal("0")
-
-    def test_negative_qty_returns_zero(self):
-        assert weighted_average(Decimal("-5"), Decimal("100")) == Decimal("0")
-
-    def test_precision_default_6(self):
-        # 100/3 = 33.333333...（6 位精度）
-        assert weighted_average(Decimal("3"), Decimal("100")) == Decimal("33.333333")
-
-    def test_precision_override(self):
-        assert weighted_average(Decimal("3"), Decimal("100"), precision=2) == Decimal("33.33")
+    @pytest.mark.parametrize("kwargs, expected, label", [
+        pytest.param({}, Decimal("33.333333"), "默认 6 位精度", id="default_6"),
+        pytest.param({"precision": 2}, Decimal("33.33"), "覆盖为 2 位", id="override_2"),
+    ])
+    def test_precision(self, kwargs, expected, label):
+        """100/3 的量化位数由 precision 控制，默认 6 位。"""
+        assert weighted_average(Decimal("3"), Decimal("100"), **kwargs) == expected, label
 
 
 class TestStraightLineDepreciation:

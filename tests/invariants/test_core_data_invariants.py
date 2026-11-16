@@ -430,31 +430,39 @@ class Test破坏自检:
             "和 StockMove 求和读的是同一个源，测不出口径分叉"
         )
 
-    def test_改坏发票行税额后三段平衡变红(self, db):
-        _build_book(db)
-        problems, _ = _balance_violations(db)
-        assert problems == [], "改坏前三段平衡必须已经成立"
-
+    @staticmethod
+    def _break_invoice_line(db):
         line = db.query(InvoiceItem).join(
             Invoice, InvoiceItem.invoice_id == Invoice.id).filter(
             Invoice.account_id == ACCOUNT_ID,
             InvoiceItem.tax_amount_l1.isnot(None)).order_by(InvoiceItem.id).first()
         line.tax_amount_l1 = _d(line.tax_amount_l1) + Decimal("0.01")
-        db.flush()
+        return "把某条发票行税额 +0.01 后三段平衡仍成立，说明遍历没覆盖到该行"
 
-        problems, _ = _balance_violations(db)
-        assert problems, "把某条发票行税额 +0.01 后三段平衡仍成立，说明遍历没覆盖到该行"
-
-    def test_改坏采购单行税额后三段平衡变红(self, db):
-        _build_book(db)
-        problems, _ = _balance_violations(db)
-        assert problems == [], "改坏前三段平衡必须已经成立"
-
+    @staticmethod
+    def _break_purchase_line(db):
         line = db.query(PurchaseItem).join(
             PurchaseOrder, PurchaseItem.order_id == PurchaseOrder.id).filter(
             PurchaseOrder.account_id == ACCOUNT_ID).order_by(PurchaseItem.id).first()
         line.amount_with_tax_l1 = _d(line.amount_with_tax_l1) + Decimal("0.01")
+        return "把某条采购单行含税 +0.01 后三段平衡仍成立，说明遍历没覆盖到该行"
+
+    @pytest.mark.parametrize("breaker", [
+        pytest.param(_break_invoice_line.__func__, id="发票行"),
+        pytest.param(_break_purchase_line.__func__, id="采购单行"),
+    ])
+    def test_改坏单据行金额后三段平衡变红(self, db, breaker):
+        """把一行金额改坏 0.01，三段平衡必须变红（证明遍历覆盖到该行）。
+
+        两种单据走同一条不变量，只换被改的模型与字段；
+        「改坏前必须已平衡」这条前置在两边都要断，否则红可能是别的原因。
+        """
+        _build_book(db)
+        problems, _ = _balance_violations(db)
+        assert problems == [], "改坏前三段平衡必须已经成立"
+
+        message = breaker(db)
         db.flush()
 
         problems, _ = _balance_violations(db)
-        assert problems, "把某条采购单行含税 +0.01 后三段平衡仍成立，说明遍历没覆盖到该行"
+        assert problems, message

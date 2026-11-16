@@ -148,17 +148,19 @@ class Test跨模块读取字段查询:
 class Test无声明字段显式报缺:
     """未被声明覆盖的字段要明确输出影响链不完整，不许安静返回空。"""
 
-    def test_候选退役档给结论(self, dl, registry):
-        impact = dl.compute_impact(registry, "BadDebt.original_amount_l1")
-        assert impact["declaration"]["status"] == "候选退役"
-        assert impact["declaration"]["conclusion"] == "退出-候选退役"
+    @pytest.mark.parametrize("field, status, conclusion", [
+        pytest.param("BadDebt.original_amount_l1", "候选退役", "退出-候选退役",
+                     id="候选退役档"),
+        pytest.param("Account.taxpayer_id_l1", "已退出接口", "退出-非真相源",
+                     id="退出接口档"),
+    ])
+    def test_退役档给结论(self, dl, registry, field, status, conclusion):
+        """两个退役档位都给出显式结论与缺口警告，只换字段与期望值。"""
+        impact = dl.compute_impact(registry, field)
+        assert impact["declaration"]["status"] == status, impact["declaration"]
+        assert impact["declaration"]["conclusion"] == conclusion, impact["declaration"]
+        # 缺口清单行必须带理由（两类档位共同要求）
         assert impact["declaration"]["reason"], "缺口清单行必须带理由"
-        assert impact["warning"] == dl.NO_DECLARATION_WARNING
-
-    def test_退出接口档给结论(self, dl, registry):
-        impact = dl.compute_impact(registry, "Account.taxpayer_id_l1")
-        assert impact["declaration"]["status"] == "已退出接口"
-        assert impact["declaration"]["conclusion"] == "退出-非真相源"
         assert impact["warning"] == dl.NO_DECLARATION_WARNING
 
     def test_清单外字段报新缺口(self, dl, registry):

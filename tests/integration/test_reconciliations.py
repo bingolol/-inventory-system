@@ -37,13 +37,15 @@ class TestAllReconciliations:
 
 
 class TestReconciliationDetail:
-    def test_supplier_detail_not_found(self, client):
-        resp = client.get(f"/api/reconciliations/detail?party_type=supplier&partner_id=99999&{DATE_RANGE}", headers=HEADERS)
-        assert resp.status_code in (400, 404, 422)
-
-    def test_customer_detail_not_found(self, client):
-        resp = client.get(f"/api/reconciliations/detail?party_type=customer&partner_id=99999&{DATE_RANGE}", headers=HEADERS)
-        assert resp.status_code in (400, 404, 422)
+    @pytest.mark.parametrize("party_type", ["supplier", "customer"],
+                             ids=["供应商", "客户"])
+    def test_detail_not_found(self, client, party_type):
+        """往来方不存在时拒绝：两类往来方同一道闸，只换 party_type。"""
+        resp = client.get(
+            f"/api/reconciliations/detail?party_type={party_type}"
+            f"&partner_id=99999&{DATE_RANGE}", headers=HEADERS)
+        # 钉 404：三码任选时 400/422 也算过，分不出「找不到」与「参数错」
+        assert resp.status_code == 404, resp.text
 
     def test_supplier_detail_found(self, client):
         sid, _ = api_create_supplier(client, HEADERS)
