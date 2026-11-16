@@ -108,10 +108,14 @@ def test_cf_classified_amounts(cf_test_db):
     engine = ReportEngine()
     result = engine.execute(CASH_FLOW, sn)
 
-    assert Decimal(str(result["CF01"])) > Decimal("0"), "销售收款应收进正数"
-    assert Decimal(str(result["CF06"])) < Decimal("0"), "费用支付应收进负数"
-    assert Decimal(str(result["operating_inflows"])) > Decimal("0")
-    assert Decimal(str(result["operating_outflows"])) < Decimal("0")
+    # 断精确金额，不只断符号：只断 `> 0` / `< 0` 时写成 0.01 也绿
+    # 种子数据：销售收款 11300（CF01）、费用支付 2000（CF06）
+    assert Decimal(str(result["CF01"])) == Decimal("11300.00"), result["CF01"]
+    assert Decimal(str(result["CF06"])) == Decimal("-2000.00"), result["CF06"]
+    assert Decimal(str(result["operating_inflows"])) == Decimal("11300.00"), \
+        result["operating_inflows"]
+    assert Decimal(str(result["operating_outflows"])) == Decimal("-2000.00"), \
+        result["operating_outflows"]
 
 
 def test_cf_trace_returns_txn_contributions(cf_test_db):
