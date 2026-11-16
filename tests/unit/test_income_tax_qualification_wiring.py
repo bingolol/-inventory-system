@@ -232,11 +232,19 @@ class TestLegacyBehaviorPinned:
 
     def test_explicit_caliber_does_not_consume_assessment_for_decision(self):
         """apply_small_micro=False（显式口径诊断端点）不消费 assessment 做判定；
-        结构化字段按传入 assessment 原样回显。"""
+        结构化字段按传入 assessment 原样回显。
+
+        回显要三个字段都验（status / missing_fields / conflict_notes），
+        只验 status 时另两个字段丢值也照样绿。
+        """
+        assessment = _assessment(QUALIFICATION_STATUS_QUALIFIED)
         result = calculate_income_tax(
             profile=_general_profile(), profit=Decimal("100000"),
             apply_small_micro=False,
-            qualification=_assessment(QUALIFICATION_STATUS_QUALIFIED))
+            qualification=assessment)
         assert result.tax_payable == Decimal("25000.00")
         assert result.applied_income_type == "general"
         assert result.qualification_status == "qualified"
+        # 结构化回显：另外两个字段也必须跟着传入的 assessment 走
+        assert result.qualification_missing_fields == assessment.missing_fields
+        assert result.qualification_conflict_notes == assessment.conflict_notes
