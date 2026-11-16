@@ -116,7 +116,10 @@ class TestExportProductsBatch:
         """products-batch 的 id 参数非法时必须拒，不能静默导出空表。"""
         resp = client.get(f"/api/export/products-batch?product_ids={product_ids}",
                           headers=HEADERS)
-        assert resp.status_code in (400, 422), f"{label}: {resp.text}"
+        # 两种非法 id 都走 schema 校验：固定 422 + VALIDATION_ERROR
+        # （原来双码放行，掩盖了校验层与业务层的归属差别）
+        assert resp.status_code == 422, f"{label}: {resp.text}"
+        assert resp.json()['error']['code'] == 'VALIDATION_ERROR', f"{label}: {resp.text}"
 
     @pytest.mark.parametrize("query_suffix, check", [
         pytest.param("", "xlsx", id="default_excel"),
