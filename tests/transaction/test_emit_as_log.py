@@ -53,46 +53,54 @@ def _assert_exactly_one_create_log(db, since_id, entity_type, entity_id,
 class TestEmitAsLogSingleWrite:
     """每个写操作应恰好写 1 条 OperationLog（Emit-as-Log 单一写入点）"""
 
-    def test_create_sale_exactly_one_log(self, db):
-        """创建销售单 → 恰好 1 条日志，operator/detail 正确"""
+    @staticmethod
+    def _create_sale(db):
         p = make_product(db, 1, track_inventory=False)
         c = make_customer(db, 1)
         db.flush()
         before = _max_log_id(db)
-
-        order = dispatch(CreateOrder(order_type="sale", 
+        order = dispatch(CreateOrder(order_type="sale",
             account_id=1, operator="ai",
             customer_id=c.id, deduct_inventory=False,
             payment_status="unpaid", business_date=datetime(2026,6,29,10,0,0),
-            items=[{"product_id": p.id, "quantity_l1": 2, "unit_price_l1": 20, "tax_rate_l1": Decimal("0.01")}],
+            items=[{"product_id": p.id, "quantity_l1": 2,
+                    "unit_price_l1": 20, "tax_rate_l1": Decimal("0.01")}],
             auto_generated_from="INV-FIXTURE",
         has_invoice=True, payment_method='company'), db)
+        return before, order, "sale_order", "ai", ["自动生成销售单", "价税合计=40.00"]
 
-        _assert_exactly_one_create_log(
-            db, before, "sale_order", order.id, operator="ai",
-            detail_fragments=["自动生成销售单", "价税合计=40.00"])
-        # 直接断言：订单本身必须落库（helper 只管日志）
-        assert order.id is not None
-        assert db.get(type(order), order.id) is not None
-
-    def test_create_purchase_exactly_one_log(self, db):
-        """创建采购单 → 恰好 1 条日志"""
+    @staticmethod
+    def _create_purchase(db):
         p = make_product(db, 1, track_inventory=False)
         s = make_supplier(db, 1)
         db.flush()
         before = _max_log_id(db)
-
-        order = dispatch(CreateOrder(order_type="purchase", 
+        order = dispatch(CreateOrder(order_type="purchase",
             account_id=1, operator="user",
             supplier_id=s.id, business_date=datetime(2026,6,29,10,0,0),
-            items=[{"product_id": p.id, "quantity_l1": 3, "unit_price_l1": 10, "tax_rate_l1": 0.13}],
+            items=[{"product_id": p.id, "quantity_l1": 3,
+                    "unit_price_l1": 10, "tax_rate_l1": 0.13}],
             auto_generated_from="INV-FIXTURE",
             inventory_account_code="1405",
-        deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
+        deduct_inventory=True, has_invoice=True, payment_method='company',
+        payment_status='unpaid'), db)
+        return before, order, "purchase_order", "user", ["自动生成采购单"]
+
+    @pytest.mark.parametrize("build", [
+        pytest.param(_create_sale.__func__, id="销售单"),
+        pytest.param(_create_purchase.__func__, id="采购单"),
+    ])
+    def test_create_order_exactly_one_log(self, db, build):
+        """创建单据 → 恰好 1 条日志，operator/detail 正确，订单本身落库。
+
+        销售与采购走同一个 Emit-as-Log 写入点，只换单据类型与往来方；
+        合并后两类都同时断「日志恰好一条」与「订单已落库」。
+        """
+        before, order, source_type, operator, fragments = build(db)
 
         _assert_exactly_one_create_log(
-            db, before, "purchase_order", order.id, operator="user",
-            detail_fragments=["自动生成采购单"])
+            db, before, source_type, order.id, operator=operator,
+            detail_fragments=fragments)
         # 直接断言：订单本身必须落库（helper 只管日志）
         assert order.id is not None
         assert db.get(type(order), order.id) is not None
