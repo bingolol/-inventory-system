@@ -155,7 +155,8 @@ class TestQuarterEndMonthClose:
         db.flush()
 
         assert result["status"] == "ok"
-        assert result["curr_vat"] == 400.0
+        # 用 Decimal 比较，不用 float 等值：出现分位税额时浮点等值会脆
+        assert Decimal(str(result["curr_vat"])) == Decimal("400.00")
         assert _exemption_amount(db, ledger.id) == Decimal("1000.00")
         assert _net_credit(db, ledger.id, "222103") == Decimal("400.00")
         _assert_moves_balanced(db, ledger.id)
@@ -175,7 +176,7 @@ class TestQuarterEndMonthClose:
         db.flush()
 
         assert result["status"] == "ok"
-        assert result["curr_vat"] == 4000.0
+        assert Decimal(str(result["curr_vat"])) == Decimal("4000.00")
         assert _exemption_amount(db, ledger.id) == Decimal("0.00")
         assert _net_credit(db, ledger.id, "222103") == Decimal("4000.00")
         _assert_moves_balanced(db, ledger.id)
@@ -184,8 +185,8 @@ class TestQuarterEndMonthClose:
         assert _d(declaration.vat_payable_l1) == Decimal("4000.00")
         assert _d(declaration.output_tax_l1) == Decimal("4000.00")
 
-    def test_tax_report_uses_unified_boundary_2026(self, db, ledger):
-        """报表路径同样走统一判断：2027 年正好 30 万元应全额计税。"""
+    def test_tax_report_uses_unified_boundary_2027(self, db, ledger):
+        """报表路径同样走统一判断：2027 年（2026—2027 档）正好 30 万元应全额计税。"""
         from routers.tax import _calculate_tax_data
         account_id = _account_id(db)
         _invoice(db, "ordinary", Decimal("0.01"), Decimal("300000"), Decimal("3000"), date(2027, 2, 10), "OUT-REPORT-2027")
@@ -193,8 +194,8 @@ class TestQuarterEndMonthClose:
         assert data["tax_payable"] == Decimal("3000.00")
         assert data["output_tax_l1"] == Decimal("3000.00")
 
-    def test_tax_report_uses_unified_boundary_2025(self, db, ledger):
-        """报表路径同样走统一判断：2024 年正好 30 万元仍免征。"""
+    def test_tax_report_uses_unified_boundary_2024(self, db, ledger):
+        """报表路径同样走统一判断：2024 年（2023—2025 档）正好 30 万元仍免征。"""
         from routers.tax import _calculate_tax_data
         account_id = _account_id(db)
         _invoice(db, "ordinary", Decimal("0.01"), Decimal("300000"), Decimal("3000"), date(2024, 2, 10), "OUT-REPORT-2024")
@@ -207,6 +208,9 @@ class TestQuarterEndMonthClose:
         _invoice(db, "special", Decimal("0.05"), Decimal("10000"), Decimal("500"), date(2026, 2, 1), "OUT-SPC-5PCT")
         with pytest.raises(BusinessError) as failure:
             TaxAccrualEngine(db).execute(account_id=1, period="2026-03")
+        # 钉错误码（同文件 test_engine_validates_historical_small_scale_rates 已这么写）：
+        # 只断文案时，改标点即红、换错误码反而可能仍绿
+        assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
         assert "仅 1%/3%" in str(failure.value)
 
     def test_2025_exactly_300k_still_exempt(self, db, ledger):
@@ -218,7 +222,7 @@ class TestQuarterEndMonthClose:
         db.flush()
 
         assert result["status"] == "ok"
-        assert result["curr_vat"] == 0.0
+        assert Decimal(str(result["curr_vat"])) == Decimal("0.00")
         assert _exemption_amount(db, ledger.id) == Decimal("3000.00")
         assert _net_credit(db, ledger.id, "222103") == Decimal("0.00")
         _assert_moves_balanced(db, ledger.id)
