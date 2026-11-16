@@ -10,6 +10,7 @@
 而非真实多线程并发(SQLite + TestClient 不适合真并发,会锁竞争)。
 """
 import uuid
+from decimal import Decimal
 import pytest
 from ai_gateway import _match, AI_CAPABILITIES
 from factories import ensure_test_product
@@ -71,8 +72,8 @@ class TestQuickBatchCreate:
             data = r.json()["data"]
             ids.append(data["id"])
             # 金额一致性:113/(1.13)=100, 税额=13
-            assert float(data["amount_without_tax"]) == 100.00
-            assert float(data["tax_amount"]) == 13.00
+            assert Decimal(str(data["amount_without_tax"])) == Decimal("100.00")
+            assert Decimal(str(data["tax_amount"])) == Decimal("13.00")
         assert len(set(ids)) == 50, "发票ID应全部唯一"
 
 

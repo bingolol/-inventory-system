@@ -9,6 +9,7 @@
 - 钉子（行为锁，改型前后必须同绿）：银行对账单金额 JSON 数字解析与回读、
   增值税月报的月界（含 12 月跨年）。
 """
+from decimal import Decimal
 import json
 import uuid
 
@@ -366,8 +367,8 @@ class TestBankStatementAmountPrecisionPin:
         stmt_id = _unwrap(resp.json())["id"]
 
         detail = client.get(f"/api/bank/statement/{stmt_id}", headers=HEADERS).json()
-        assert float(detail["opening_balance"]) == 0.1, detail
-        assert float(detail["closing_balance"]) == 123.46, detail
+        assert Decimal(str(detail["opening_balance"])) == Decimal("0.1"), detail
+        assert Decimal(str(detail["closing_balance"])) == Decimal("123.46"), detail
         amounts = [float(line["amount"]) for line in detail["lines"]]
         assert amounts == [0.1, 123.45, 1.0], amounts
 

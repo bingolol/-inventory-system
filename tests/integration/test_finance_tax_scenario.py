@@ -47,8 +47,8 @@ class TestFullTaxScenario:
         }, headers={"X-Account-ID": str(aid), "X-Operator": "user"})
         assert r.status_code == 200, r.text
         data = r.json()["data"]
-        assert float(data["amount_without_tax"]) == 10000.00
-        assert float(data["tax_amount"]) == 1300.00
+        assert Decimal(str(data["amount_without_tax"])) == Decimal("10000.00")
+        assert Decimal(str(data["tax_amount"])) == Decimal("1300.00")
         assert data["certification_status"] == "n_a"
 
     def test_02_certify_input_invoice(self, client):
@@ -98,8 +98,8 @@ class TestFullTaxScenario:
         data = r.json()["data"]
         assert data["related_order_type"] == "sale_order", "销项发票应自动生成销售单"
         assert data["related_order_id"] is not None
-        assert float(data["amount_without_tax"]) == 10000.00
-        assert float(data["tax_amount"]) == 100.00
+        assert Decimal(str(data["amount_without_tax"])) == Decimal("10000.00")
+        assert Decimal(str(data["tax_amount"])) == Decimal("100.00")
 
     def test_04_quarterly_vat_report(self, client):
         """季度增值税申报 → 销项税额正确汇总"""
@@ -111,8 +111,8 @@ class TestFullTaxScenario:
         assert report["year"] == 2026
         assert report["quarter"] == 2
         # 类内 DB 受控，场景外无其他数据源：精确值断言（#122）
-        assert float(report["output_tax_l1"]) == 100.00
-        assert float(report["output_total"]) == 10000.00
+        assert Decimal(str(report["output_tax_l1"])) == Decimal("100.00")
+        assert Decimal(str(report["output_total"])) == Decimal("10000.00")
 
     def test_05_vat_check_endpoint_consistent(self, client):
         """会计预检查:增值税计算与引擎一致"""
@@ -122,7 +122,7 @@ class TestFullTaxScenario:
         data = r.json()
         assert data["valid"] is True
         # 小规模普票季≤30万，普票免征；专票减按1%：0 * 1% = 0
-        assert float(data["result"]["tax_payable"]) == 0.00
+        assert Decimal(str(data["result"]["tax_payable"])) == Decimal("0.00")
 
     def test_06_income_tax_small_micro(self, client):
         """所得税:小微优惠(利润≤300万,实际税负5%)"""
@@ -132,7 +132,7 @@ class TestFullTaxScenario:
         data = r.json()
         assert data["valid"] is True
         # 100000 * 25% * 20% = 5000
-        assert float(data["result"]["tax_payable"]) == 5000.00
+        assert Decimal(str(data["result"]["tax_payable"])) == Decimal("5000.00")
         assert "小型微利" in data["result"]["reduction_item"]
 
     def test_07_income_tax_over_3m_no_reduction(self, client):
@@ -142,7 +142,7 @@ class TestFullTaxScenario:
         assert r.status_code == 200
         data = r.json()
         # 4000000 * 25% = 1000000
-        assert float(data["result"]["tax_payable"]) == 1000000.00
+        assert Decimal(str(data["result"]["tax_payable"])) == Decimal("1000000.00")
         assert "不符合小型微利" in data["result"]["reduction_item"]
 
     def test_08_invoice_amounts_check_closed_loop(self, client):
@@ -152,8 +152,8 @@ class TestFullTaxScenario:
         assert r.status_code == 200
         data = r.json()
         assert data["valid"] is True
-        assert float(data["result"]["amount_without_tax"]) == 100.00
-        assert float(data["result"]["tax_amount"]) == 13.00
+        assert Decimal(str(data["result"]["amount_without_tax"])) == Decimal("100.00")
+        assert Decimal(str(data["result"]["tax_amount"])) == Decimal("13.00")
 
     def test_09_depreciation_straight_line(self, client):
         """会计预检查:年限平均法折旧(原值10000,残值5%,60月)"""
@@ -164,9 +164,9 @@ class TestFullTaxScenario:
         data = r.json()
         assert data["valid"] is True
         # 月折旧 = 10000 * (1-0.05) / 60 = 158.33(quantize 到2位)
-        assert float(data["result"]["monthly_depreciation"]) == 158.33
+        assert Decimal(str(data["result"]["monthly_depreciation"])) == Decimal("158.33")
         # 累计12月 = 158.33 * 12 = 1899.96(每月已 quantize,故非 1900)
-        assert float(data["result"]["accumulated_depreciation"]) == 1899.96
+        assert Decimal(str(data["result"]["accumulated_depreciation"])) == Decimal("1899.96")
 
     def test_10_balance_sheet_check(self, client):
         """会计预检查:资产负债表平衡校验接口可达"""
@@ -191,11 +191,11 @@ class TestFullTaxScenario:
         assert report["year"] == 2026
         assert report["quarter"] == 2
         # Q2 销项发票：不含税 10000（见 test_03_create_output_invoice）
-        assert float(report["total_revenue_l1"]) == 10000.00, report
+        assert Decimal(str(report["total_revenue_l1"])) == Decimal("10000.00"), report
         # 利润总额 9978.72（收入 10000 − 销项 100 相关成本等），
         # 按 5% 小微优惠计：9978.72 × 5% = 498.94
-        assert float(report["gross_profit"]) == 9978.72, report
-        assert float(report["tax_amount"]) == 498.94, report
+        assert Decimal(str(report["gross_profit"])) == Decimal("9978.72"), report
+        assert Decimal(str(report["tax_amount"])) == Decimal("498.94"), report
 
 
 @pytest.mark.integration

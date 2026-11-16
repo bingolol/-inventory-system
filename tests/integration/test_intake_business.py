@@ -1,4 +1,5 @@
 """从网页业务入口验证共享事实与实际执行，不操作真实工作区。"""
+from decimal import Decimal
 from helpers import make_headers, get_account_id
 from tests.factories import create_intake, complete_purchase, headers
 from factories import api_create_product, api_create_supplier, api_create_customer
@@ -159,7 +160,7 @@ class TestCompanySale:
         assert ('2026-10-05', '1002', '113.00', '0.00') in entries
         detail = client.get(f'/api/finance/receivable/partner/{customer_id}?partner_type=customer&as_of_date=2026-10-31', headers=headers())
         assert detail.status_code == 200, detail.text
-        assert float(detail.json()['balance']) == 0
+        assert Decimal(str(detail.json()['balance'])) == Decimal("0")
 
 
 class TestConfirmedFixedAsset:
@@ -293,7 +294,7 @@ class TestCompanyPurchase:
         assert purchases[0]['payment_status'] == 'partial'
         detail = client.get('/api/finance/receivable/partner/2?partner_type=supplier&as_of_date=2026-10-31', headers=headers())
         assert detail.status_code == 200, detail.text
-        assert float(detail.json()['balance']) == -83
+        assert Decimal(str(detail.json()['balance'])) == Decimal("-83")
 
 
 class TestSupplierClearing:

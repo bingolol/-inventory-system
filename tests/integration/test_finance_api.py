@@ -65,7 +65,7 @@ class TestAccountChart:
         items = resp.json()["items"]
         cash = next(it for it in items if it["code"] == "1001")
         assert cash["is_leaf"] is True
-        assert float(cash["balance"]) == 0
+        assert Decimal(str(cash["balance"])) == Decimal("0")
 
     def test_non_leaf_not_returned(self, client):
         """科目表只返回叶子科目：非空 + 全部 is_leaf + 至少有一条已知叶子。
@@ -226,7 +226,7 @@ class TestPartnerReceivable:
         data = resp.json()
         assert data["partner_id"] == cid
         assert data["partner_type"] == "customer"
-        assert float(data["balance"]) != 0
+        assert Decimal(str(data["balance"])) != Decimal("0")
         for bucket in ("0-30", "31-60", "61-90", "90+"):
             assert bucket in data["aging"], data["aging"]
 
@@ -300,4 +300,4 @@ class TestReadOnlyWithoutLedger:
         partner = client.get("/api/finance/receivable/partner/1",
                              params={"partner_type": "customer"}, headers=headers)
         assert partner.status_code == 200, partner.text
-        assert float(partner.json()["balance"]) == 0
+        assert Decimal(str(partner.json()["balance"])) == Decimal("0")

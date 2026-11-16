@@ -108,10 +108,10 @@ def test_cf_classified_amounts(cf_test_db):
     engine = ReportEngine()
     result = engine.execute(CASH_FLOW, sn)
 
-    assert float(result["CF01"]) > 0, "销售收款应收进正数"
-    assert float(result["CF06"]) < 0, "费用支付应收进负数"
-    assert float(result["operating_inflows"]) > 0
-    assert float(result["operating_outflows"]) < 0
+    assert Decimal(str(result["CF01"])) > Decimal("0"), "销售收款应收进正数"
+    assert Decimal(str(result["CF06"])) < Decimal("0"), "费用支付应收进负数"
+    assert Decimal(str(result["operating_inflows"])) > Decimal("0")
+    assert Decimal(str(result["operating_outflows"])) < Decimal("0")
 
 
 def test_cf_trace_returns_txn_contributions(cf_test_db):
