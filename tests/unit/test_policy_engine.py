@@ -47,19 +47,25 @@ def _income_profile(income_type: str) -> EntityProfile:
 # ═══════════════════════════════════════════════════════════
 
 @pytest.mark.golden
-def test_calculate_vat_small_scale_basic():
-    """小规模纳税人：不含税销售额100000，征收率3%，减按1%"""
+def test_calculate_vat_small_scale_reduced_rate():
+    """小规模纳税人：超过季度免征额后按 3% 减按 1% 征收。
+
+    原来这条入参是 10 万（季度 ≤30 万），实际走的是免征分支，
+    docstring 说的「减按 1%」从未执行。改成 40 万：超过免征额，
+    才真正走到减按 1% 的计税路径。
+    """
     # 取档必须带属期：缺值即拒（§2.9），不再回落到「今天」
     result = calculate_vat(
         profile=_small_scale_profile(),
-        total_revenue_l1=Decimal('100000'),
+        total_revenue_l1=Decimal('400000'),
         ref_date=date(2025, 12, 31),
     )
-    # 季度≤30万：普票免税，未传 ordinary/special 默认全部为普票 → tax_payable=0
-    assert result.tax_payable == Decimal('0.00')
-    assert result.tax_rate == Decimal('0.03')
-    assert result.reduction_amount > Decimal('0')
-    assert "免征增值税" in result.reduction_item
+    # 40 万 × 1% = 4000（不是 3% 的 12000）
+    # tax_rate 回显的是名义征收率 3%，减按 1% 体现在 tax_payable 上
+    assert result.tax_rate == Decimal('0.03'), result.tax_rate
+    assert result.tax_payable == Decimal('4000.00'), result.tax_payable
+    # 减征额 = 按 3% 算的 12000 − 实缴 4000 = 8000
+    assert result.reduction_amount == Decimal('8000.00'), result.reduction_amount
 
 
 def test_calculate_vat_small_scale_monthly_exemption():

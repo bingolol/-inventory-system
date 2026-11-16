@@ -239,6 +239,8 @@ class TestAiGatewayWhitelist:
 
 
 class TestReverseAfterApproval:
+    """审批后再冲红：审批凭证与调整凭证都要被冲回。"""
+
     def test_reversing_adjustment_also_reverses_approval(self, db, ledger, full_accts, product):
         _adjust(db, 90)
         db.flush()
@@ -258,6 +260,10 @@ class TestReverseAfterApproval:
         assert d1901 - c1901 == Decimal("0.00"), "冲红后 1901 应结平"
         assert _net(db, ledger, "6601") == (Decimal("1000.00"), Decimal("1000.00"))
         assert _net(db, ledger, "1405") == (Decimal("1000.00"), Decimal("1000.00"))
+
+
+class TestReverseTwiceRejected:
+    """重复冲红守卫：同一调整只能冲一次（与是否审批无关，守卫只看是否已冲红）。"""
 
     def test_reversing_twice_is_rejected_and_does_not_double_reverse(
             self, db, ledger, full_accts, product):
