@@ -145,7 +145,9 @@ class TestSurchargeDeclaration:
         assert data["ok"] is True
         assert data["data"]["period"] == "2026-Q2"
         assert data["data"]["total"] == pytest.approx(15.89 + 6.81 + 4.54, 0.01)
-        assert data["data"]["posted"] in ("new", "no_change"), f"expected new or no_change, got {data['data']['posted']}"
+        # 本用例是首次录入（前面没有同期间附加税申报），
+        # 所以 posted 必须是 new；双接受时「首次过账」与「幂等未变」分不出来
+        assert data["data"]["posted"] == "new", data["data"]
 
     def test_pending_shows_surcharge_declared(self, client):
         """录入附加税后，待办状态验证（本用例自行补齐前置声明，不依赖用例顺序）"""
