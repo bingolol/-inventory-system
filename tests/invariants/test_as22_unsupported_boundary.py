@@ -168,22 +168,47 @@ class TestAS22ScanLogic:
         missing = expected_scenarios - scenarios_in_keywords
         assert not missing, f"_UNSUPPORTED_KEYWORDS 缺少场景: {missing}"
 
-    def test_正则匹配PurchaseEstimate单词边界(self):
-        """验证 \\b 边界匹配,避免 PurchaseEstimateXYZ 误报"""
-        import re
-        content = "from models import PurchaseEstimate\nx = PurchaseEstimate(arg)"
-        pattern = r"\bPurchaseEstimate\b"
-        matches = re.findall(pattern, content)
-        assert len(matches) == 2  # 2 处引用
+    def test_生产扫描能命中真实引用(self, monkeypatch, tmp_path):
+        """走生产扫描函数：引用 PurchaseEstimate 的文件必须被报违规。
 
-    def test_正则不匹配PurchaseEstimateXYZ(self):
-        import re
-        content = "PurchaseEstimateXYZ = 1"
-        pattern = r"\bPurchaseEstimate\b"
-        matches = re.findall(pattern, content)
-        # 单词边界:PurchaseEstimateXYZ 不应匹配 PurchaseEstimate
-        # 注意:\b 在 X(字母)后无边界,所以不匹配
-        assert len(matches) == 0, f"误报: {matches}"
+        原来正文自己 re.findall 拼同一个 pattern——测的是 Python 的 re 模块，
+        生产改了 pattern 这条也不会红。这里只替换文件读取层，扫描函数原样执行。
+        """
+        from rules import validator as validator_mod
+
+        body = "from models import PurchaseEstimate\nx = PurchaseEstimate(arg)\n"
+        commands_dir = tmp_path / "commands"
+        commands_dir.mkdir()
+        bad_file = commands_dir / "bad.py"
+        bad_file.write_text(body, encoding="utf-8")
+        monkeypatch.setattr(
+            validator_mod, "_scan_source_files",
+            lambda base_dir: ([(str(bad_file), body)]
+                              if base_dir.replace("\\", "/").endswith("/commands") else []),
+        )
+
+        violations = validator_mod._check_as22_unsupported_boundary()
+        as22 = [v for v in violations if v.rule_id == "AS-22"]
+        assert as22, "生产扫描未检出 PurchaseEstimate 引用"
+
+    def test_生产扫描不误报同前缀模型(self, monkeypatch, tmp_path):
+        """PurchaseEstimateXYZ 不得被当成 PurchaseEstimate（单词边界）。"""
+        from rules import validator as validator_mod
+
+        body = "PurchaseEstimateXYZ = 1\n"
+        commands_dir = tmp_path / "commands"
+        commands_dir.mkdir()
+        ok_file = commands_dir / "ok.py"
+        ok_file.write_text(body, encoding="utf-8")
+        monkeypatch.setattr(
+            validator_mod, "_scan_source_files",
+            lambda base_dir: ([(str(ok_file), body)]
+                              if base_dir.replace("\\", "/").endswith("/commands") else []),
+        )
+
+        violations = validator_mod._check_as22_unsupported_boundary()
+        as22 = [v for v in violations if v.rule_id == "AS-22"]
+        assert not as22, f"同前缀模型被误报：{[v.message for v in as22]}"
 
 
 # ═══════════════════════════════════════════════════════════════
