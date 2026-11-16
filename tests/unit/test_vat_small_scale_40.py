@@ -211,6 +211,11 @@ class TestQuarterEndMonthClose:
         # 钉错误码（同文件 test_engine_validates_historical_small_scale_rates 已这么写）：
         # 只断文案时，改标点即红、换错误码反而可能仍绿
         assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
+        # 被拒后不得留下任何计提凭证（读代码知先聚合后计提，但这是用例保证）
+        db.expire_all()
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type.in_(("tax_income", "tax_income_reversal")),
+        ).count() == 0, "税率不支持被拒后不应落计提凭证"
         assert "仅 1%/3%" in str(failure.value)
 
     def test_2025_exactly_300k_still_exempt(self, db, ledger):
@@ -241,6 +246,11 @@ class TestOrdinaryRateValidation:
         assert "普通发票" in str(failure.value)
         assert "3% 放弃减税请开具专用发票" in str(failure.value)
         assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
+        # 被拒后不得留下任何计提凭证（读代码知先聚合后计提，但这是用例保证）
+        db.expire_all()
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type.in_(("tax_income", "tax_income_reversal")),
+        ).count() == 0, "税率不支持被拒后不应落计提凭证"
 
 
 class TestHistoricalProfile:
@@ -266,6 +276,11 @@ class TestHistoricalProfile:
             TaxAccrualEngine(db).execute(account_id=1, period="2025-03")
         assert "仅 1%/3%" in str(failure.value)
         assert failure.value.code is ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED
+        # 被拒后不得留下任何计提凭证（读代码知先聚合后计提，但这是用例保证）
+        db.expire_all()
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type.in_(("tax_income", "tax_income_reversal")),
+        ).count() == 0, "税率不支持被拒后不应落计提凭证"
 
     def test_report_and_declaration_use_period_profile(self, db, ledger):
         """现已转一般：2024-Q1 报表与申报仍按小规模含本数免征。"""
@@ -320,6 +335,14 @@ class TestHistoricalProfile:
         with pytest.raises(BusinessError) as failure:
             _declare(db, _account_id(db), "2026-Q1")
         assert failure.value.code is ErrorCode.VAT_PERIOD_TYPE_MISMATCH
+        # 只断「抛了」不够：还要证明被拒后没有落申报行。
+        # 命令在 resolve_vat_period 处就抛（tax_declaration_commands.py:68-69），
+        # 但这是读代码的结论；换成「先写后校验」时这条断言会红。
+        db.expire_all()
+        assert db.query(models_finance.VATDeclaration).filter(
+            models_finance.VATDeclaration.account_id == _account_id(db),
+            models_finance.VATDeclaration.period == "2026-Q1",
+        ).count() == 0, "期间类型不匹配被拒后不应落申报行"
 
 
 class TestMCPPeriodType:
