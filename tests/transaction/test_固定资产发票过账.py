@@ -272,9 +272,12 @@ class Test更新资产原值_同步总账:
         assert Decimal(str(asset.original_value_l1)) == Decimal("22600.00")
 
     def test_多次更新原值_总账始终一致(self, client, db):
-        """反复更新原值：每次都冲红+重过，BS 1601 余额 == 资产卡片原值"""
+        """反复更新原值：每次都冲红+重过，1601 净增 == 卡片原值变化，不重复入账"""
         data = _create_fa_invoice(client, amount_with_tax=5000)
         asset_id = data["fixed_asset"]["id"]
+        before_1601 = _ledger_balance(db, 1, "1601")
+        before_value = Decimal(str(db.query(FixedAsset).filter(
+            FixedAsset.id == asset_id).first().original_value_l1))
 
         # 第一次更新：5000 → 10000
         r1 = client.put(f"/api/fixed-assets/{asset_id}/with-invoice",
@@ -286,9 +289,13 @@ class Test更新资产原值_同步总账:
                         json={"original_value": 15000, "tax_amount": 1725.66}, headers=HEADERS)
         assert r2.status_code == 200, r2.text
 
-        # 最终：资产卡片原值 = 15000，且 BS 1601 增量累计 = 15000 - 5000 = 10000
+        # 最终：资产卡片原值 = 15000，总账 1601 净增 == 原值变化（冲红+重过不得重复累计）
         asset = db.query(FixedAsset).filter(FixedAsset.id == asset_id).first()
-        assert Decimal(str(asset.original_value_l1)) == Decimal("15000.00")
+        final_value = Decimal(str(asset.original_value_l1))
+        assert final_value == Decimal("15000.00")
+        delta = _ledger_balance(db, 1, "1601") - before_1601
+        assert delta == final_value - before_value, \
+            f"1601 净增 {delta} 应等于卡片原值变化 {final_value - before_value}"
 
 
 class Test幂等性:

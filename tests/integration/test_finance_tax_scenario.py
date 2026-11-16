@@ -164,7 +164,9 @@ class TestFullTaxScenario:
                        headers={"X-Account-ID": str(get_account_id())})
         assert r.status_code == 200
         data = r.json()
-        assert "valid" in data
+        # 三态都有 valid 键，只断键存在等于没断；钉住平衡结论与缺口声明
+        assert data["valid"] is True, data
+        assert data["missing_fields"] == [], data
 
     def test_11_income_tax_report_reachable(self, client):
         """所得税季度报表接口可达"""

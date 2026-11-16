@@ -92,20 +92,23 @@ def test_报错前不写入反向流水(db):
 
 
 def test_成本已锁定时不触发守卫(db):
+    """反向判据：成本已锁定（unit_cost=100，total_cost=500）时退货必须正常走完。
+
+    原写法把断言写在 except 里，正常路径一条断言都不执行；这里正向断言退货成功。
+    """
     _seed(db, unit_cost=Decimal("100"), total_cost=Decimal("500"))
-    try:
-        _call_return(db)
-    except BusinessError as exc:
-        # exc 即异常本身；若未来这里被触发，断言的是「不是 D-9 成本锁定守卫」
-        details = str(exc.data.get("details", ""))
-        assert GUARD_KEYWORD not in details, f"成本已锁定不应触发 D-9 守卫：{details}"
+    result = _call_return(db)  # 不抛即通过；抛出会带着真实 details 失败
+    assert result is not None, "退货应返回结果"
+    reversal = db.query(models.StockMove).filter(
+        models.StockMove.source_type == "sale_order_reversal").all()
+    assert reversal, "成本已锁定时应真的写出反向流水"
 
 
 def test_真零成本赠品不触发守卫(db):
-    """unit_cost 与 total_cost 同为 0 是合法场景（赠品），不能当成锁定失败"""
+    """反向判据：unit_cost 与 total_cost 同为 0 是合法场景（赠品），不能当成锁定失败。"""
     _seed(db, unit_cost=Decimal("0"), total_cost=Decimal("0"))
-    try:
-        _call_return(db)
-    except BusinessError as exc:
-        details = str(exc.data.get("details", ""))
-        assert GUARD_KEYWORD not in details, f"真零成本不应触发 D-9 守卫：{details}"
+    result = _call_return(db)  # 不抛即通过
+    assert result is not None, "赠品退货应返回结果"
+    reversal = db.query(models.StockMove).filter(
+        models.StockMove.source_type == "sale_order_reversal").all()
+    assert reversal, "真零成本退货应真的写出反向流水"

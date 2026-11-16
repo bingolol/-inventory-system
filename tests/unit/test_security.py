@@ -163,6 +163,23 @@ class TestORMMutation:
             secure_db.commit()
 
     def test_orm_query_read_only_ok(self, secure_db):
-        from models import Product
-        rows = secure_db.query(Product).all()
-        assert isinstance(rows, list)
+        """读路径无令牌放行：先带令牌落一行，再清掉令牌读回来，证明读到的是真数据"""
+        from database import _request_write_perm
+        from models import Product, Account
+
+        token = _request_write_perm.set(True)
+        try:
+            acc = Account(name="readonly", type="company", code="readonly",
+                          taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
+            secure_db.add(acc)
+            secure_db.flush()
+            secure_db.add(Product(name="可读商品", account_id=acc.id, sku="READONLY-OK",
+                                  purchase_price_l3=10, sale_price_l3=20, unit="个",
+                                  track_inventory_l3=True))
+            secure_db.commit()
+        finally:
+            _request_write_perm.reset(token)
+
+        # 令牌已复位为 False：读必须放行且返回刚落的那一行
+        rows = secure_db.query(Product).filter(Product.sku == "READONLY-OK").all()
+        assert [r.sku for r in rows] == ["READONLY-OK"]

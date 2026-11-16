@@ -156,22 +156,6 @@ class Test创建销售单:
         total = resp.json()["data"]["amount_with_tax"]
         assert float(total) == 400.0
 
-    @pytest.mark.skip(reason="发票驱动不支持 total_price 差额分配")
-    def test_distribute_to_zero_price_items(self, client, ids):
-        """传 total_price，单价为0 → 差额分配到单价为0的行"""
-
-    @pytest.mark.skip(reason="发票驱动不支持 total_price 差额分配")
-    def test_distribute_to_partial_zero_price_items(self, client, ids):
-        """传 total_price，部分行有单价 → 差额分配到单价为0的行"""
-
-    @pytest.mark.skip(reason="发票驱动不支持 total_price 差额分配")
-    def test_proportional_discount_when_all_have_price(self, client, ids):
-        """传 total_price，所有行有单价 → 按比例打折"""
-
-    @pytest.mark.skip(reason="发票驱动不支持 total_price 差额分配")
-    def test_unit_price_precision_6_digits(self, client, db, ids):
-        """分摊后 unit_price 保留6位小数"""
-
     def test_duplicate_product_blocked(self, client, ids):
         """销售单重复商品 → 422 ORDER_DUPLICATE_PRODUCT（发票驱动）"""
         resp = client.post("/api/invoices/quick", json={

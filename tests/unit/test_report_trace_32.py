@@ -103,7 +103,14 @@ def _component_total(trace):
 
 
 def _assert_components_balance(trace):
+    """组件合计 + 未解释差额必须等于行金额。
+
+    amount 为 None 时不静默跳过：金额缺失本身就是必须被看见的结论，
+    要么给出 unknown 覆盖状态并登记原因，要么这条断言失败。
+    """
     if trace['amount'] is None:
+        assert trace['coverage_status'] == 'unknown', trace
+        assert trace['unknowns'], f"金额缺失却没有登记原因: {trace}"
         return
     assert (_component_total(trace) + _d(trace['unexplained_balance'])).quantize(Q2) == _d(trace['amount'])
 

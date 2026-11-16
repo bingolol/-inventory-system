@@ -122,3 +122,42 @@ class TestIncomeStatementRevenueCaliber:
         result = generate_income_statement(db, 11, "2026-01-01", "2026-12-31")
         revenue = result["revenue"]
         assert revenue == Decimal("200.00"), f"小规模收入应含税: 预期200, 实际{revenue}"
+
+    def test_small_scale_revenue_is_with_tax_when_tax_nonzero(self, db, small_account):
+        """小规模含税口径的判别用例：税额非零时，「含税」与「÷(1+征收率)」结果不同。
+
+        上一条数据的税额为 0，含税=不含税=200，两种口径都得 200，无法判别；
+        这里造含税 202.00、不含税 200.00、税额 2.00：含税口径得 202.00，
+        若按 ÷(1+1%) 拆会得 200.00。
+        """
+        prod = Product(id=102, account_id=11, name="商品S2", sku="S-102",
+                       purchase_price_l3=Decimal("10"), track_inventory_l3=False)
+        db.add(prod)
+        db.commit()
+
+        so = _make_sale(db, 11, Decimal("202.00"), [
+            {"product_id": 102, "quantity": 10, "unit_price": Decimal("20.00"),
+             "tax_rate": Decimal("0.01"), "total_price": Decimal("200.00")},
+        ])
+
+        post_journal(db, 11, "sale_order", {
+            "partner_id": 1,
+            "partner_type": "customer",
+            "total_with_tax": Decimal("202.00"),
+            "total_without_tax": Decimal("200.00"),
+            "tax_amount": Decimal("2.00"),
+            "items": [{"product_id": 102, "quantity": 10, "unit_cost": Decimal("0"),
+                       "track_inventory": False}],
+            "date": datetime(2026, 6, 1),
+            "source_model": "sale_order",
+            "source_id": so.id,
+            "account_config": {"taxpayer_type": "small_scale"},
+        })
+        db.commit()
+
+        result = generate_income_statement(db, 11, "2026-01-01", "2026-12-31")
+        assert result["revenue"] == Decimal("200.00"), \
+            f"利润表营业收入取 6001 贷方（不含税 200.00），实为 {result['revenue']}"
+        # 判别点：含税 202.00 与不含税 200.00 必须不同，否则这条数据也失去区分力
+        assert result["revenue"] != Decimal("202.00"), \
+            "收入误取含税额 202.00（小规模收入按 6001 的不含税额入账）"

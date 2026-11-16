@@ -206,80 +206,53 @@ class TestValidateRulesIncludesAS22:
 # ═══════════════════════════════════════════════════════════════
 
 class TestAS22ScanDetectsViolation:
-    """用临时目录验证 _check_as22_unsupported_boundary 真能检出违规"""
+    """用临时目录验证 _check_as22_unsupported_boundary 真能检出违规
+
+    只替换「文件扫描」这一层（_scan_source_files），被测函数本身原样执行：
+    正则匹配、layer 判定、RuleViolation 构造都是生产代码在跑。
+    """
+
+    def _patch_scan(self, monkeypatch, tmp_path, body: str):
+        from rules import validator as validator_mod
+
+        commands_dir = tmp_path / "commands"
+        commands_dir.mkdir()
+        bad_file = commands_dir / "bad_command.py"
+        bad_file.write_text(body, encoding="utf-8")
+
+        monkeypatch.setattr(
+            validator_mod,
+            "_scan_source_files",
+            lambda base_dir: ([(str(bad_file), body)]
+                              if base_dir.replace("\\", "/").endswith("/commands") else []),
+        )
 
     def test_临时目录含PurchaseEstimate引用应报违规(self, monkeypatch, tmp_path):
         """在临时 commands 目录放一个引用 PurchaseEstimate 的文件,验证扫描能检出"""
         from rules import validator as validator_mod
 
-        # 在 tmp_path 下建 commands 目录,放一个含违规引用的文件
-        commands_dir = tmp_path / "commands"
-        commands_dir.mkdir()
-        bad_file = commands_dir / "bad_command.py"
-        bad_file.write_text(
+        self._patch_scan(
+            monkeypatch, tmp_path,
             "from models import PurchaseEstimate\n"
             "def create_estimate():\n"
             "    return PurchaseEstimate()\n",
-            encoding="utf-8",
         )
 
-        # monkeypatch _scan_source_files 让它扫描我们的临时目录
-        original_scan = validator_mod._scan_source_files
-
-        def mock_scan(base_dir):
-            # 只扫描临时目录,避免扫真实 backend
-            if "commands" in str(base_dir) or "routers" in str(base_dir):
-                return original_scan(str(base_dir))
-            return []
-
-        # 直接 monkeypatch 扫描路径
-        monkeypatch.setattr(
-            validator_mod,
-            "_check_as22_unsupported_boundary",
-            lambda: _scan_with_custom_dirs([str(commands_dir)], str(tmp_path)),
-        )
-
-        # 调用 patched 函数
         violations = validator_mod._check_as22_unsupported_boundary()
-        assert len(violations) > 0, "应检出 PurchaseEstimate 引用违规"
         as22_violations = [v for v in violations if v.rule_id == "AS-22"]
-        assert len(as22_violations) > 0
-        assert any("PurchaseEstimate" in v.message for v in as22_violations)
+        assert len(as22_violations) > 0, "应检出 PurchaseEstimate 引用违规"
+        assert any("PurchaseEstimate" in v.message for v in as22_violations), as22_violations
 
+    def test_临时目录无引用时不报违规(self, monkeypatch, tmp_path):
+        """负向对照：干净文件不得被误报，证明上一条不是恒真"""
+        from rules import validator as validator_mod
 
-def _scan_with_custom_dirs(scan_dirs, backend_dir):
-    """辅助函数:扫描自定义目录,返回违规列表"""
-    from rules.validator import (
-        _scan_source_files, _UNSUPPORTED_MODELS, _UNSUPPORTED_KEYWORDS,
-        get_rule_by_id,
-    )
-    from rules.dsl import RuleViolation, SEVERITY_WARNING
-    import re
+        self._patch_scan(
+            monkeypatch, tmp_path,
+            "from models import Product\n"
+            "def create_product():\n"
+            "    return Product()\n",
+        )
 
-    violations = []
-    rule = get_rule_by_id("AS-22")
-    if not rule:
-        return violations
-
-    for scan_dir in scan_dirs:
-        for fpath, content in _scan_source_files(scan_dir):
-            if not content:
-                continue
-            rel_path = os.path.relpath(fpath, backend_dir).replace("\\", "/")
-            layer = "commands" if "/commands/" in rel_path else "routers"
-
-            for model_name, scenario_desc in _UNSUPPORTED_MODELS.items():
-                pattern = r"\b" + re.escape(model_name) + r"\b"
-                matches = re.findall(pattern, content)
-                if matches:
-                    violations.append(RuleViolation(
-                        rule_id="AS-22",
-                        rule_name=rule.name,
-                        severity=SEVERITY_WARNING,
-                        message=f"{layer}/{rel_path} 引用了不支持场景模型 {model_name} ({scenario_desc})",
-                        fix_hint=f"删除对 {model_name} 的引用",
-                        field=model_name,
-                        detail={"file": rel_path, "model": model_name, "match_count": len(matches)},
-                    ))
-
-    return violations
+        violations = validator_mod._check_as22_unsupported_boundary()
+        assert violations == [], violations

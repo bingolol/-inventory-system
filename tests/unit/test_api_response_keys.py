@@ -1004,7 +1004,13 @@ def test_contract_is_derived_from_openapi():
     source = Path(__file__).read_text(encoding="utf-8")
     assert "app.openapi()" in source
     fields, _children, _unresolved, _routes = _backend_contract()
-    assert fields, "openapi/handler 未派生出任何端点字段"
+    # 只断非空等于「至少派生了一个端点」，派生链整体坏掉一半也绿。
+    # 钉住覆盖规模与几个必须可解析的代表端点（含路径参数与无 schema 的 handler 兜底）。
+    assert len(fields) > 100, f"派生端点过少，疑似 openapi/handler 解析退化: {len(fields)}"
+    assert ("GET", "/api/invoices") in fields, "GET /api/invoices 未派生出字段"
+    assert ("POST", "/api/invoices/upload") in fields, "POST /api/invoices/upload 未派生出字段"
+    assert ("GET", "/api/purchases") in fields, "GET /api/purchases 未派生出字段"
+    assert fields[("GET", "/api/invoices")], fields[("GET", "/api/invoices")]
 
 
 def test_frontend_api_modules_are_covered():

@@ -171,11 +171,19 @@ class TestTrialBalance:
             f"试算不平衡: 借={data['total_debit']}, 贷={data['total_credit']}"
 
     def test_total_debit_equals_total_credit(self, client):
+        """借=贷且金额非零：空库时 balanced 与借贷相等都退化成 0 == 0，必须先造一笔销售。"""
+        pid = ensure_test_product(1)
+        cid = _get_cid(client, "TB2")
+        _create_sale(client, pid, cid)
+
         resp = client.get("/api/finance/reports/trial-balance",
                           params={"date": "2026-12-31"},
                           headers=HEADERS)
+        assert resp.status_code == 200
         data = resp.json()
-        assert data["total_debit"] == data["total_credit"]
+        assert data["rows"], data
+        assert Decimal(str(data["total_debit"])) > 0, data
+        assert Decimal(str(data["total_debit"])) == Decimal(str(data["total_credit"])), data
 
 
 class TestPartnerReceivable:

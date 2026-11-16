@@ -516,13 +516,17 @@ class TestTaxCheckAutoLoad:
         result = TaxCheckEngine(db, 1).execute("2026-09")
         assert result["all_passed"] is False
         assert result["declared_source"] == "snapshot"
-        assert all(c["status"] == "no_data" for c in result["checks"])
+        # 空 checks 时 all() 恒真，先钉住核对项真的产出，再钉每项状态
+        assert result["checks"], result
+        assert [c["key"] for c in result["checks"]], result
+        assert all(c["status"] == "no_data" for c in result["checks"]), result["checks"]
 
     def test_declared_and_consistent_passes(self, db, ledger):
         self._declare_zero(db)
         result = TaxCheckEngine(db, 1).execute("2026-09")
         assert result["all_passed"] is True, result["checks"]
-        assert all(c["status"] == "ok" for c in result["checks"])
+        assert result["checks"], result
+        assert all(c["status"] == "ok" for c in result["checks"]), result["checks"]
 
     def test_declared_mismatch_reports_mismatch(self, db, ledger):
         _vat_declaration(db, payable=Decimal("0"))

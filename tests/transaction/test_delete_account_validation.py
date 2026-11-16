@@ -46,19 +46,13 @@ class TestDeleteAccountValidation:
         assert "银行账户" in exc_info.value.data.get("label", "")
 
     def test_account_with_payment_blocked(self, db):
-        """有付款记录的账本 → 删除失败（银行账户先被检查）"""
+        """有付款记录的账本 → 删除失败，且报出的就是「付款记录」这一项。
+
+        不建银行账户：`Payment.bank_account_id` 可空（私户垫付等场景），
+        建了银行账户会让 checks 里的 BankAccount 先命中，「付款记录」分支永远测不到。
+        """
         account = Account(name="测试有付款账本", type="company", code="test_payment", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
         db.add(account)
-        db.flush()
-
-        # 创建银行账户（Payment 需要关联）
-        bank_account = BankAccount(
-            account_id=account.id,
-            bank_name="测试银行",
-            account_number="789012",
-            balance_l4=Decimal("500"),
-        )
-        db.add(bank_account)
         db.flush()
 
         payment = Payment(
@@ -67,20 +61,17 @@ class TestDeleteAccountValidation:
             settled_entity_type="expense",
             settled_entity_id=1,
             amount_l1=Decimal("100"),
-            payment_method="company",
+            payment_method="private_advance",
             payment_date_l1=datetime.now(),
-            bank_account_id=bank_account.id,
-        withholding_tax_amount_l1=0,
+            bank_account_id=None,
+            withholding_tax_amount_l1=0,
         )
         db.add(payment)
         db.flush()
 
-        # 删除失败，因为有关联数据（银行账户或付款记录都会阻止删除）
         with pytest.raises(BusinessError) as exc_info:
             delete_account(db, account.id)
-        # 检查错误信息包含关联表名称（可能是银行账户或付款记录，取决于检查顺序）
-        label = exc_info.value.data.get("label", "")
-        assert label in ("银行账户", "付款记录"), f"Expected 银行账户 or 付款记录, got {label}"
+        assert exc_info.value.data.get("label") == "付款记录", exc_info.value.data
 
     def test_account_with_fixed_asset_blocked(self, db):
         """有固定资产的账本 → 删除失败"""

@@ -257,7 +257,11 @@ class TestCheckBalanceSheet:
         resp = client.get("/api/accounting/balance-sheet?date=2026-06-26", headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
-        assert "valid" in data
+        # 三态都有 valid 键，只断键存在等于没断；这里钉住「平衡且给出三项金额」
+        assert data["valid"] is True, data
+        assert data["missing_fields"] == [], data
+        result = data["result"]
+        assert result["total_assets"] == result["total_liabilities"] + result["total_equity"]
 
 
 class TestCheckIncomeStatement:
@@ -265,7 +269,9 @@ class TestCheckIncomeStatement:
         resp = client.get("/api/accounting/income-statement?start_date=2026-01-01&end_date=2026-06-26", headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
-        assert "valid" in data
+        assert data["valid"] is True, data
+        assert data["missing_fields"] == [], data
+        assert data["result"], data
 
 
 class TestCheckCashFlow:
@@ -273,7 +279,9 @@ class TestCheckCashFlow:
         resp = client.get("/api/accounting/cash-flow?start_date=2026-01-01&end_date=2026-06-26", headers=HEADERS)
         assert resp.status_code == 200
         data = resp.json()
-        assert "valid" in data
+        assert data["valid"] is True, data
+        assert data["missing_fields"] == [], data
+        assert data["result"], data
 
 
 # ═══ #157 税务核对外部对照基准跟随增值税实际申报数 ═══

@@ -460,11 +460,15 @@ class TestNumberTrace:
         assert trace['components'], trace
         assert trace['formula']
         assert trace['status'] == 'complete', trace
+        # all() 在空 components 上恒真，上面已断非空；这里再钉每条来源可回查
         assert all('sources' in item for item in trace['components'])
+        assert all(item['sources'] for item in trace['components']), trace['components']
         assert trace['line']['code'] == line
         assert trace['anchor_key'] == ANCHOR
         assert trace['rules']
-        assert isinstance(trace['unknowns'], list)
+        # unknowns 为 list 只是类型断言，键缺失会退化成空列表也算过；
+        # status=complete 时 unknowns 必须为空，这两条合起来才有意义。
+        assert trace['unknowns'] == [], trace['unknowns']
 
     def test_version_trace_and_unknown_row(self, db, ledger):
         report = _seed_report(db)

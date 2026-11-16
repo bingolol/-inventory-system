@@ -84,9 +84,34 @@ class TestListPurchases:
         assert purchase_id in item_ids
 
     def test_list_pagination(self, client):
-        resp = client.get("/api/purchases?page=1&page_size=10", headers=HEADERS)
-        assert resp.status_code == 200
-        assert len(resp.json()["items"]) <= 10
+        """分页必须真切：page_size=2 时每页正好 2 条、两页不重叠、total 与全量条数一致。"""
+        sid, sjson = api_create_supplier(client, HEADERS)
+        pid, _ = api_create_product(client, HEADERS)
+        for _ in range(3):
+            _create_purchase_via_invoice(
+                client, HEADERS, _supplier_name(sjson), pid, qty=1, unit_price=10,
+                tax_rate=0.13)
+
+        # 全量口径：分页的 total 必须等于不带分页时拿到的条数
+        all_items = client.get("/api/purchases?page_size=1000", headers=HEADERS).json()
+        total = all_items["total"]
+        assert total == len(all_items["items"]), all_items
+        assert total >= 3, all_items
+
+        first = client.get("/api/purchases?page=1&page_size=2", headers=HEADERS)
+        assert first.status_code == 200
+        body = first.json()
+        assert body["total"] == total, body
+        assert len(body["items"]) == 2, body
+
+        second = client.get("/api/purchases?page=2&page_size=2", headers=HEADERS)
+        assert second.status_code == 200
+        second_ids = {item["id"] for item in second.json()["items"]}
+        first_ids = {item["id"] for item in body["items"]}
+        # 第二页不得与第一页重叠（分页偏移真的生效）
+        assert second_ids.isdisjoint(first_ids), (first_ids, second_ids)
+        # 两页合计必须正好是全量前 4 条（顺序稳定，不重不漏）
+        assert first_ids | second_ids == {item["id"] for item in all_items["items"][:4]}
 
 
 class TestGetPurchase:

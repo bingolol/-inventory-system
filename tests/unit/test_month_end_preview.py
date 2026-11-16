@@ -291,7 +291,13 @@ class TestBankReconciliationBlocker:
 
         result = preview_month_close(db, 1, PERIOD)
 
+        # 阻断项为空时 any() 恒假：先钉住该账户真的进了评估清单（items 非空），
+        # 否则「没有阻断项」可能只是根本没扫到银行账户。
+        assert "blockers" in result, result
         assert result["bank_reconciliation"]["all_confirmed"] is True
+        assert [item["bank_name"] for item in result["bank_reconciliation"]["items"]] == ["测试银行"], \
+            result["bank_reconciliation"]
+        assert result["bank_reconciliation"]["items"][0]["status"] is None
         assert not any("银行对账" in b["message"] for b in result["blockers"])
 
     def test_confirmed_reconciliation_does_not_block(self, db, ledger):

@@ -82,55 +82,11 @@ class Test创建固定资产:
 
 
 class Test发票关联固定资产:
-    """发票关联固定资产 — 删除级联与引擎计算（联动同步矩阵在 integration/test_invoice_with_fixed_asset.py）"""
+    """发票关联固定资产 — 引擎计算（联动同步矩阵在 integration/test_invoice_with_fixed_asset.py）
 
-    def test_delete_invoice_cascades_to_asset(self, client):
-        pid = _product_id(client)
-        body = {
-
-            "certification_status": 'n_a',
-            "is_red_invoice": False,
-            "invoice_no": uniq("FA-INV-DEL"),
-            "direction": "in",
-            "invoice_type": "ordinary",
-            "tax_rate": 0.13,
-            "amount_with_tax": 11300,
-            "tax_amount": 1300,
-            "counterparty_name": "供应商I",
-            "seller_name": "供应商I",
-            "buyer_name": "测试公司",
-            "issue_date": "2026-06-19",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
-            "purchase_order_action": "auto_create",
-            "fixed_asset": {
-                "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
-                "asset_code": uniq("FA-DEL"),
-                "asset_name": "待删除设备",
-                "salvage_rate": 0.05,
-                "useful_life": 60,
-                "start_date": "2026-06-19",
-            },
-        }
-        create_resp = client.post("/api/invoices/quick", json=body, headers=HEADERS)
-        assert create_resp.status_code == 200
-        cr_data = create_resp.json()["data"]
-        invoice_id = cr_data["id"]
-        asset_id = cr_data["fixed_asset"]["id"]
-
-        delete_resp = client.delete(f"/api/invoices/{invoice_id}", headers=HEADERS)
-        if delete_resp.status_code == 403:
-            return  # readonly middleware blocks DELETE — acceptable
-        assert delete_resp.status_code == 200
-
-        invoice_list = client.get("/api/invoices", headers=HEADERS)
-        assert invoice_list.status_code == 200
-        invoices = invoice_list.json()["items"]
-        assert not any(inv["id"] == invoice_id for inv in invoices)
-
-        asset_list = client.get("/api/fixed-assets", headers=HEADERS)
-        assert asset_list.status_code == 200
-        assets = asset_list.json()["items"]
-        assert any(a["id"] == asset_id for a in assets)
+    DELETE /api/invoices/{id} 被只读中间件恒拦 403，发票不可删除、只能红冲；
+    「删除发票级联资产」这条业务路径不存在，相关覆盖由红冲用例承担。
+    """
 
     def test_invoice_calculation_uses_accounting_engine(self, client):
         pid = _product_id(client)
