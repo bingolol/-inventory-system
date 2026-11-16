@@ -80,13 +80,22 @@ class TestMonthlyAmortizationCalculation:
 class TestRecordAmortizationDateLogic:
     """核心日期规则：当月增加当月摊；处置当月不再摊"""
 
-    def test_amortize_in_month_added(self, db, account, accts):
-        """2025-06-15 新增，2025-06 应计提"""
-        asset = _create_asset(db, start_date_l1=date(2025, 6, 15))
+    @pytest.mark.parametrize("start_date, label", [
+        pytest.param(date(2025, 6, 15), "当月新增当月摊", id="in_month_added"),
+        pytest.param(date(2025, 1, 10), "早于期间新增，本期照摊", id="after_start"),
+    ])
+    def test_amortize_when_period_not_before_start(self, db, account, accts,
+                                                  start_date, label):
+        """期间不早于起始月 → 计提一个月，金额 2000.00。
+
+        两档只有起始日不同：「当月新增」与「早于期间」是两个业务口径，
+        都该各跑一次；「期间早于起始」的负向由 test_skip_period_before_start 独占。
+        """
+        asset = _create_asset(db, start_date_l1=start_date)
         eng = IntangibleAssetEngine(db, account_id=1)
         amort = eng.record_amortization(asset.id, period="2025-06")
-        assert amort is not None
-        assert amort.amount_l2 == Decimal("2000.00")
+        assert amort is not None, label
+        assert amort.amount_l2 == Decimal("2000.00"), label
 
     def test_skip_period_before_start(self, db, account, accts):
         """2025-06 新增，2025-05 不计提"""
@@ -94,14 +103,6 @@ class TestRecordAmortizationDateLogic:
         eng = IntangibleAssetEngine(db, account_id=1)
         amort = eng.record_amortization(asset.id, period="2025-05")
         assert amort is None
-
-    def test_amortize_after_start(self, db, account, accts):
-        """2025-01 新增，2025-06 计提"""
-        asset = _create_asset(db, start_date_l1=date(2025, 1, 10))
-        eng = IntangibleAssetEngine(db, account_id=1)
-        amort = eng.record_amortization(asset.id, period="2025-06")
-        assert amort is not None
-        assert amort.amount_l2 == Decimal("2000.00")
 
     def test_skip_retired_asset(self, db, account, accts):
         """已报废资产不计提"""

@@ -43,19 +43,19 @@ class TestWeightedAverage:
 class TestStraightLineDepreciation:
     """纯函数：年限平均法月折旧"""
 
-    def test_monthly_amount(self):
-        # 原值 12000，残值率 5%，60 个月 → 11400/60 = 190
-        got = straight_line_depreciation(Decimal("12000"), 60, Decimal("0"), Decimal("0.05"))
-        assert got == Decimal("190")
-
-    def test_fully_depreciated_returns_zero(self):
-        got = straight_line_depreciation(Decimal("12000"), 60, Decimal("11400"), Decimal("0.05"))
-        assert got == Decimal("0")
-
-    def test_last_month_capped_at_remaining(self):
-        # 已提 11300，剩余 100 < 月折旧 190 → 尾差封顶 100
-        got = straight_line_depreciation(Decimal("12000"), 60, Decimal("11300"), Decimal("0.05"))
-        assert got == Decimal("100")
+    @pytest.mark.parametrize("accumulated, expected, label", [
+        pytest.param(Decimal("0"), Decimal("190"), "正常计提：11400/60=190",
+                     id="monthly"),
+        pytest.param(Decimal("11400"), Decimal("0"), "已提满：返回 0",
+                     id="fully_depreciated"),
+        pytest.param(Decimal("11300"), Decimal("100"), "尾差封顶：剩余 100 < 月折旧 190",
+                     id="last_month_capped"),
+    ])
+    def test_monthly_depreciation(self, accumulated, expected, label):
+        """原值 12000、残值率 5%、60 个月，三种累计已提状态各钉一个分支。"""
+        got = straight_line_depreciation(
+            Decimal("12000"), 60, accumulated, Decimal("0.05"))
+        assert got == expected, label
 
     def test_zero_useful_life_returns_zero(self):
         got = straight_line_depreciation(Decimal("12000"), 0, Decimal("0"), Decimal("0.05"))

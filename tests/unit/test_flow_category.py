@@ -138,58 +138,45 @@ class TestBankEngineDerivesCategory:
 
 
 class TestCashFlowStatementClassification:
-    def test_operating_transactions_classified_correctly(self, db, seed_data):
-        """经营活动流水正确分类"""
-        from crud.finance import generate_cash_flow_statement
+    @pytest.mark.parametrize(
+        "tx_type, amount, category, bucket, zero_bucket, label", [
+            pytest.param("inflow", "1000", "operating",
+                         ("operating_activities", "inflows"),
+                         ("operating_activities", "inflows"),
+                         "经营活动流入", id="operating"),
+            pytest.param("outflow", "5000", "investing",
+                         ("investing_activities", "outflows"),
+                         ("operating_activities", "outflows"),
+                         "投资流出不得串进经营", id="investing"),
+            pytest.param("inflow", "50000", "financing",
+                         ("financing_activities", "inflows"),
+                         ("operating_activities", "inflows"),
+                         "筹资流入不得串进经营", id="financing"),
+        ])
+    def test_single_category_classified_correctly(
+            self, db, seed_data, tx_type, amount, category, bucket,
+            zero_bucket, label):
+        """单笔流水按 flow_category 落到对应桶，且不串进经营桶。
 
-        tx1 = models.BankTransaction(is_reversed=False,
-            account_id=1, bank_account_id=1,
-            transaction_type="inflow", amount_l1=Decimal("1000"),
-            balance_after_l4=Decimal("11000"),
-            transaction_date_l1=datetime(2026, 1, 15),
-            flow_category_l2="operating",
-        )
-        db.add(tx1)
-        db.flush()
-
-        result = generate_cash_flow_statement(db, 1, "2026-01-01", "2026-01-31")
-        assert result["operating_activities"]["inflows"] == Decimal("1000.00")
-
-    def test_investing_transactions_classified_correctly(self, db, seed_data):
-        """投资活动流水正确分类"""
+        zero_bucket 是「不串桶」判据：投资/筹资两档必须证明经营桶没被算进去。
+        经营档自身就是经营桶，其 zero_bucket 与 bucket 同指一格（不重复断言异桶）。
+        """
         from crud.finance import generate_cash_flow_statement
 
         tx = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
-            transaction_type="outflow", amount_l1=Decimal("5000"),
-            balance_after_l4=Decimal("5000"),
+            transaction_type=tx_type, amount_l1=Decimal(amount),
+            balance_after_l4=Decimal(amount),
             transaction_date_l1=datetime(2026, 1, 15),
-            flow_category_l2="investing",
+            flow_category_l2=category,
         )
         db.add(tx)
         db.flush()
 
         result = generate_cash_flow_statement(db, 1, "2026-01-01", "2026-01-31")
-        assert result["investing_activities"]["outflows"] == Decimal("5000.00")
-        assert result["operating_activities"]["outflows"] == Decimal("0.00")
-
-    def test_financing_transactions_classified_correctly(self, db, seed_data):
-        """筹资活动流水正确分类"""
-        from crud.finance import generate_cash_flow_statement
-
-        tx = models.BankTransaction(is_reversed=False,
-            account_id=1, bank_account_id=1,
-            transaction_type="inflow", amount_l1=Decimal("50000"),
-            balance_after_l4=Decimal("60000"),
-            transaction_date_l1=datetime(2026, 1, 15),
-            flow_category_l2="financing",
-        )
-        db.add(tx)
-        db.flush()
-
-        result = generate_cash_flow_statement(db, 1, "2026-01-01", "2026-01-31")
-        assert result["financing_activities"]["inflows"] == Decimal("50000.00")
-        assert result["operating_activities"]["inflows"] == Decimal("0.00")
+        assert result[bucket[0]][bucket[1]] == Decimal(amount), label
+        assert result[zero_bucket[0]][zero_bucket[1]] == (
+            Decimal(amount) if zero_bucket == bucket else Decimal("0.00")), label
 
     def test_mixed_categories(self, db, seed_data):
         """混合分类正确"""
