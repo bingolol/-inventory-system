@@ -50,7 +50,7 @@ class TestCWBBXQYKJZZ:
         resp = client.get("/api/financial-reports/cwbb-xqykjzz?report_type=weekly&date=2026-06-30", headers=HEADERS)
         assert resp.status_code == 422
 
-    def test_cash_flow_classification(self, client):
+    def test_cash_flow_classification(self, client, db):
         """验证收付款自动分类到现金流量表项目"""
         import uuid as _uuid
         tag = _uuid.uuid4().hex[:8]
@@ -80,8 +80,31 @@ class TestCWBBXQYKJZZ:
             ids_to_clean["bank_account"] = bank_account_id
 
             # 销售收款 -> CF01
+            # related_entity_id 必须取真实存在的销售单：写死 1 时若该单不存在，
+            # 收款仍返回 2xx，CF01 增量断言就可能在测「无来源收款」而非「关联单据收款」
+            # 走无票销售正式入口建单（POST /api/sales 已停用，发票驱动需要票面）
+            product_resp = client.post("/api/products", json={
+                "min_stock": 0, "track_inventory": False, "initial_stock": 0,
+                "name": f"CF商品-{tag}", "sku": f"CF-SKU-{tag}",
+                "purchase_price": 10, "sale_price": 20, "unit": "个",
+            }, headers=HEADERS)
+            assert product_resp.status_code in (200, 201), product_resp.text
+            product_id = product_resp.json()["entity"]["data"]["id"]
+            ids_to_clean["product"] = product_id
+
+            sale_resp = client.post("/api/sales/no-invoice", json={
+                "business_date": "2026-06-15", "payment_status": "unpaid",
+                "items": [{"product_id": product_id, "quantity": 10,
+                           "gross_unit_price": 100}],
+                "evidence": "CF01 分类用例",
+                "idempotency_key": f"cf-sale-{tag}",
+            }, headers=HEADERS)
+            assert sale_resp.status_code in (200, 201), sale_resp.text
+            sale_order_id = sale_resp.json()["entity"]["entity_id"]
+            ids_to_clean["sale_order"] = sale_order_id
             receipt_resp = client.post("/api/receipts", json={
-                "receipt_type": "sale", "related_entity_type": "sale_order", "related_entity_id": 1,
+                "receipt_type": "sale", "related_entity_type": "sale_order",
+                "related_entity_id": sale_order_id,
                 "amount": 1000, "receipt_method": "company", "receipt_date": "2026-06-15",
                 "bank_account_id": bank_account_id, "description": "销售收款"
             }, headers=HEADERS)
