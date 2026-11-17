@@ -80,5 +80,17 @@ def _log_business_fact(**kwargs):
     """业务事实只记录人工来源与状态，不改账面余额。"""
     _emit_log(None, 'update', 'business_fact', '记录业务事实', **kwargs)
 
+
+@on('recurring_plan.created', priority=100)
+def _log_recurring_plan(**kwargs):
+    """计划登记留痕；幂等重放由命令层拦下，不重复记。"""
+    _emit_log(None, 'create', 'recurring_expense_plan', '登记周期费用计划', **kwargs)
+
+
+@on('recurring_plan_period.decided', priority=100)
+def _log_recurring_plan_period(**kwargs):
+    """逐月判定每次表态（含改判）单独留痕，不用创建者字段代替变更历史。"""
+    _emit_log(None, 'update', 'recurring_expense_plan_period', '逐月判定周期费用计划', **kwargs)
+
 # 注册订单业务事件处理器（库存/财务联动）
 from commands.orders import _event_handlers  # noqa: E402,F401

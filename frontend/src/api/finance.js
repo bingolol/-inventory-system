@@ -13,7 +13,11 @@ export const getCashFlowTransactions = (params) => api.get('/cash-flows/transact
 export const createCashFlowTransaction = (data) => api.post('/cash-flows/transactions', data)
 export const reverseCashFlowTransaction = (id) => api.post(`/cash-flows/transactions/${id}/reverse`)
 // Month Close
-export const monthClose = (period) => api.post('/finance/month-close', { period })
+// require_confirm 由前端显式给出：默认 true，存在未结转项目成本时后端先返回 409
+// MONTH_END_CONFIRM_REQUIRED；只有用户针对该项确认后才传 false。不吃后端默认值
+//（后端默认 false 是给直连调用保留的旧语义）。
+export const monthClose = (period, { requireConfirm = true } = {}) =>
+  api.post('/finance/month-close', { period, require_confirm: requireConfirm })
 // 月结预检（只读）：阻断项/已月结状态/银行对账状态/待核事项，执行前先读它
 export const monthClosePreview = (period) => api.get('/finance/month-close/preview', { params: { period } })
 // Opening Balance

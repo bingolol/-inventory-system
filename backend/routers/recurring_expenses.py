@@ -13,15 +13,16 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from account_dep import get_account_id, get_operator
+from commands.base import dispatch
 from commands.recurring_expense_commands import (
-    create_plan,
     list_plan_gaps,
-    mark_plan_period,
     plan_payload,
     request_body_fingerprint,
 )
+from commands.recurring_plan_commands import CreateRecurringPlan, MarkRecurringPlanPeriod
 from database import get_db
 from models import RecurringExpensePlan
+from uow import unit_of_work
 
 router = APIRouter()
 
@@ -74,20 +75,20 @@ def create_recurring_plan(body: PlanCreateRequest,
                           operator: str = Depends(get_operator),
                           db: Session = Depends(get_db)):
     """登记周期费用计划：只写计划表，不产生费用/凭证/流水。"""
-    result = create_plan(
-        db, account_id, operator,
-        category=body.category,
-        functional_category=body.functional_category,
-        period_start=body.period_start,
-        period_end=body.period_end,
-        amount_kind=body.amount_kind,
-        amount=body.amount,
-        fact_source=body.fact_source,
-        notes=body.notes,
-        request_id=body.request_id,
-        payload_fingerprint=request_body_fingerprint(raw_body),
-    )
-    db.commit()
+    with unit_of_work(db):
+        result = dispatch(CreateRecurringPlan(
+            account_id=account_id, operator=operator,
+            category=body.category,
+            functional_category=body.functional_category,
+            period_start=body.period_start,
+            period_end=body.period_end,
+            amount_kind=body.amount_kind,
+            amount=body.amount,
+            fact_source=body.fact_source,
+            notes=body.notes,
+            request_id=body.request_id,
+            payload_fingerprint=request_body_fingerprint(raw_body),
+        ), db)
     return result
 
 
@@ -105,10 +106,10 @@ def mark_period(body: PlanPeriodMarkRequest,
                 operator: str = Depends(get_operator),
                 db: Session = Depends(get_db)):
     """用户显式判定某属期：不适用 / 确认未发生。这是用户表态，不是程序推断。"""
-    result = mark_plan_period(
-        db, account_id, operator,
-        plan_id=body.plan_id, period=body.period,
-        state=body.state, notes=body.notes,
-    )
-    db.commit()
+    with unit_of_work(db):
+        result = dispatch(MarkRecurringPlanPeriod(
+            account_id=account_id, operator=operator,
+            plan_id=body.plan_id, period=body.period,
+            state=body.state, notes=body.notes,
+        ), db)
     return result

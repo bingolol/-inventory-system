@@ -31,11 +31,11 @@
       </div>
 
       <div v-if="lastResult" class="result-box">
-        <div class="result-title">上次月结结果 (${lastPeriod})</div>
+        <div class="result-title">上次月结结果 ({{ lastPeriod }})</div>
         <div class="result-grid">
-          <div class="result-item"><span class="result-label">折旧笔数</span><span class="result-value">${lastResult.depreciation_count ?? '-'}</span></div>
-          <div class="result-item"><span class="result-label">当前增值税</span><span class="result-value">¥${formatMoney(lastResult.curr_vat)}</span></div>
-          <div class="result-item"><span class="result-label">所得税</span><span class="result-value">¥${formatMoney(lastResult.target_income_tax)}</span></div>
+          <div class="result-item"><span class="result-label">折旧笔数</span><span class="result-value">{{ lastResult.depreciation_count ?? '-' }}</span></div>
+          <div class="result-item"><span class="result-label">当前增值税</span><span class="result-value">¥{{ formatMoney(lastResult.curr_vat) }}</span></div>
+          <div class="result-item"><span class="result-label">所得税</span><span class="result-value">¥{{ formatMoney(lastResult.target_income_tax) }}</span></div>
         </div>
       </div>
 
@@ -43,7 +43,7 @@
         v-if="lastResult?.income_tax_unconfirmed"
         type="warning" :closable="false" show-icon class="income-tax-hint"
       >
-        <template #title>${incomeTaxNote}</template>
+        <template #title>{{ incomeTaxNote }}</template>
         <el-button type="primary" link @click="openAccountSettings">去账本设置补录从业人数 / 资产总额</el-button>
       </el-alert>
     </el-card>
@@ -56,7 +56,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
 import MonthClosePreview from '../components/MonthClosePreview.vue'
-import financeApi from '../api/finance'
+import { runMonthClose, MONTH_CLOSE_CANCELLED } from '../utils/monthClose'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
@@ -104,7 +104,8 @@ async function handleMonthClose() {
   } catch { return }
   monthClosing.value = true
   try {
-    const res = await financeApi.monthClose(period.value)
+    const res = await runMonthClose(period.value)
+    if (res === MONTH_CLOSE_CANCELLED) return
     // 前端带 X-Operator: user，不走 AI 网关信封，响应就是扁平结果 dict
     const data = res ?? {}
     ElMessage.success(`${period.value} 月结完成`)

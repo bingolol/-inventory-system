@@ -37,7 +37,7 @@ import { ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { validGuidePeriod } from '../utils/taxGuideContext'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import financeApi from '../api/finance'
+import { runMonthClose, MONTH_CLOSE_CANCELLED } from '../utils/monthClose'
 import BalanceSheet from '../components/BalanceSheet.vue'
 import IncomeStatement from '../components/IncomeStatement.vue'
 import OpeningBalanceTab from '../components/OpeningBalanceTab.vue'
@@ -64,14 +64,15 @@ const handleMonthClose = async () => {
   if (!monthClosePeriod.value) { ElMessage.warning('请先选择月结期间'); return }
   try {
     await ElMessageBox.confirm(
-      `确认执行 ${monthClosePeriod.value} 月结？\n\n月结会生成折旧/摊销、税金计提与损益结转凭证，该期间凭证随即锁定；\n需要更正时走既有冲红重结流程（force 重跑），不直接修改已过账凭证。\n附加税不在月结自动计提，由税务申报录入时过账。\n\n请先看上方预检的阻断原因与待核事项。`,
+      `确认执行 ${monthClosePeriod.value} 月结？\n\n月结会生成折旧/摊销、税金计提与损益结转凭证，该期间凭证随即锁定；\n需要更正时走既有冲红重结流程（force 重跑），不直接修改已过账凭证。\n附加税不在月结自动计提，由税务申报录入时过账。\n存在未结转项目成本时会另行显示金额与利润影响，需针对该项确认；资格待核等硬阻断不会被确认绕过。\n\n请先看上方预检的阻断原因与待核事项。`,
       '月结确认', { confirmButtonText: '执行月结', cancelButtonText: '取消', type: 'warning' })
   } catch {
     return
   }
   monthClosing.value = true
   try {
-    const res = await financeApi.monthClose(monthClosePeriod.value)
+    const res = await runMonthClose(monthClosePeriod.value)
+    if (res === MONTH_CLOSE_CANCELLED) return
     // 前端带 X-Operator: user，不走 AI 网关信封，响应就是扁平结果 dict
     const data = res ?? {}
     ElMessage.success(`${monthClosePeriod.value} 月结完成`)
