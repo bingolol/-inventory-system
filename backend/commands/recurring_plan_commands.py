@@ -1,0 +1,96 @@
+"""周期费用计划写命令 — 正式 Command/Handler + 事件留痕。
+
+路由只负责取参、计算请求体指纹、开 unit_of_work 并 dispatch；业务判定仍由
+recurring_expense_commands 的普通函数承担，命令层不复制判据。
+"""
+
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Optional
+
+from commands.base import Command, CommandHandler, register
+from commands.recurring_expense_commands import (
+    PERIOD_STATE_LABELS,
+    create_plan,
+    mark_plan_period,
+)
+from events import emit
+
+
+@dataclass(kw_only=True)
+class CreateRecurringPlan(Command):
+    """登记周期费用计划。
+
+    不声明 business_date_field：计划属期是 YYYY-MM 字符串而非业务日期，期间锁
+    行为与接入命令层之前一致；补录费用的期间锁仍由 CreateExpense 自己负责。
+    """
+
+    category: str
+    functional_category: str
+    period_start: str
+    period_end: Optional[str]
+    amount_kind: str
+    amount: Optional[Decimal]
+    fact_source: str
+    notes: str = ""
+    request_id: Optional[str] = None
+    payload_fingerprint: str
+
+
+@register(CreateRecurringPlan)
+class CreateRecurringPlanHandler(CommandHandler):
+    def handle(self, cmd: CreateRecurringPlan, db) -> dict:
+        result = create_plan(
+            db, cmd.account_id, cmd.operator,
+            category=cmd.category,
+            functional_category=cmd.functional_category,
+            period_start=cmd.period_start,
+            period_end=cmd.period_end,
+            amount_kind=cmd.amount_kind,
+            amount=cmd.amount,
+            fact_source=cmd.fact_source,
+            notes=cmd.notes,
+            request_id=cmd.request_id,
+            payload_fingerprint=cmd.payload_fingerprint,
+        )
+        # 幂等重放返回首次结果，不产生新的事件日志：重试契约不因留痕而改变。
+        if result.get("idempotent_replay"):
+            return result
+        import handlers  # noqa: F401  确保独立进程也注册日志事件订阅者
+        emit("recurring_plan.created", db=db, account_id=cmd.account_id,
+             operator=cmd.operator, entity_id=result["id"],
+             log_detail=(f"登记周期费用计划：{cmd.category}／{cmd.functional_category}，"
+                         f"{cmd.period_start} 起，金额性质 {cmd.amount_kind}，"
+                         f"金额 {'-' if cmd.amount is None else cmd.amount}；"
+                         f"依据：{cmd.fact_source}"))
+        return result
+
+
+@dataclass(kw_only=True)
+class MarkRecurringPlanPeriod(Command):
+    """逐月判定某属期：不适用 / 确认未发生。"""
+
+    plan_id: int
+    period: str
+    state: str
+    notes: str = ""
+
+
+@register(MarkRecurringPlanPeriod)
+class MarkRecurringPlanPeriodHandler(CommandHandler):
+    def handle(self, cmd: MarkRecurringPlanPeriod, db) -> dict:
+        result = mark_plan_period(
+            db, cmd.account_id, cmd.operator,
+            plan_id=cmd.plan_id, period=cmd.period,
+            state=cmd.state, notes=cmd.notes,
+        )
+        # 每次表态（含改判）都单独留痕：created_by 只是首次写入人，
+        # 不能代替逐月判定变更的审计轨迹。
+        import handlers  # noqa: F401  确保独立进程也注册日志事件订阅者
+        emit("recurring_plan_period.decided", db=db, account_id=cmd.account_id,
+             operator=cmd.operator, entity_id=cmd.plan_id,
+             log_action="update",
+             log_detail=(f"逐月判定：计划 {cmd.plan_id} 属期 {cmd.period} → "
+                         f"{PERIOD_STATE_LABELS.get(cmd.state, cmd.state)}（{cmd.state}）；"
+                         f"依据：{cmd.notes or '未填'}"))
+        return result
