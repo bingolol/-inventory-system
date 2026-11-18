@@ -396,7 +396,6 @@ describe('财务报表待办定位（?tab=&version=）', () => {
         IncomeStatement: true,
         OpeningBalanceTab: true,
         CWBBXQYKJZZ: true,
-        MonthClosePreview: true,
       },
     })
     await flushPromises()
@@ -413,7 +412,6 @@ describe('财务报表待办定位（?tab=&version=）', () => {
         IncomeStatement: true,
         OpeningBalanceTab: true,
         CWBBXQYKJZZ: true,
-        MonthClosePreview: true,
       },
     })
     await flushPromises()

@@ -17,7 +17,7 @@ test.describe('财务报表', () => {
   // ========== 页面加载 ==========
   test.describe('页面加载', () => {
     test('页面标题正确显示', async ({ page }) => {
-      await expect(page.locator('.page-title:has-text("财务报表")')).toBeVisible();
+      await expect(page.locator('.page-title:has-text("资产负债表/利润表")')).toBeVisible();
     });
 
     test('默认选中利润表标签页', async ({ page }) => {
