@@ -3,8 +3,12 @@ import sqlite3
 import shutil
 import zipfile
 from datetime import datetime
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
+from database import get_db
+from dependencies import get_user_from_token
+from enums import UserRole
 from errors import BusinessError, ErrorCode, ActionType
 from pathlib import Path
 
@@ -18,6 +22,25 @@ DB_PATH = workspace.get_db_path()
 UPLOADS_DIR = workspace.get_uploads_root()
 PDFS_DIR = workspace.get_pdfs_dir()
 MAX_BACKUPS = 12  # 保留最近 12 份（约 3 个月）
+
+
+def require_admin(authorization: str = Header("", alias="Authorization"),
+                  db: Session = Depends(get_db)) -> str:
+    """整库备份含全实例数据库与附件：只允许管理员。
+
+    不依赖 AuthGuard：无令牌 401，非管理员 403 ADMIN_REQUIRED，
+    临时密码未改时拒绝（与写链路同口径）。
+    """
+    user = None
+    if authorization.startswith("Bearer "):
+        user = get_user_from_token(authorization[7:], db)
+    if user is None:
+        raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
+    if user.must_change_password:
+        raise BusinessError(code=ErrorCode.PASSWORD_CHANGE_REQUIRED)
+    if user.role != UserRole.ADMIN:
+        raise BusinessError(code=ErrorCode.ADMIN_REQUIRED)
+    return user.username
 
 
 def _backup_db(db_path: str, backup_path: str):
@@ -38,7 +61,7 @@ def _verify_db(db_path: str) -> bool:
 
 
 @router.post("/hot")
-def hot_backup():
+def hot_backup(operator: str = Depends(require_admin)):
     """执行一次热备份：SQLite backup API + 图片 + PDF → zip"""
     os.makedirs(BACKUP_ROOT, exist_ok=True)
 
@@ -99,7 +122,7 @@ def hot_backup():
 
 
 @router.get("/list")
-def list_backups():
+def list_backups(operator: str = Depends(require_admin)):
     """列出所有已有备份"""
     os.makedirs(BACKUP_ROOT, exist_ok=True)
     zips = sorted(Path(BACKUP_ROOT).glob("*.zip"), reverse=True)
@@ -114,7 +137,7 @@ def list_backups():
 
 
 @router.get("/download/{filename}")
-def download_backup(filename: str):
+def download_backup(filename: str, operator: str = Depends(require_admin)):
     """下载指定备份文件"""
     file_path = os.path.join(BACKUP_ROOT, filename)
     if not os.path.exists(file_path):
