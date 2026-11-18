@@ -25,7 +25,7 @@
           <el-option label="报废" value="报废" />
         </el-select>
       </FilterBar>
-      <el-table :data="list" stripe style="width:100%" v-loading="loading">
+      <el-table :data="list" stripe style="width:100%" v-loading="loading" :row-class-name="assetRowClass">
         <template #empty>
           <el-empty description="暂无固定资产" />
         </template>
@@ -111,7 +111,8 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import fixedAssetsApi from '../api/fixedAssets'
@@ -126,13 +127,20 @@ import { today, currentMonth } from '../utils/date'
 // 类别下拉的合法值来自 /api/enums（真相源 backend/enums.py），界面不抄清单（G-33）
 const enumsStore = useEnumsStore()
 
+// 待办直达：/fixed-assets?asset=<id>&period=<YYYY-MM>。period 预选折旧期间，
+// asset 由前端在列表里定位高亮；定位失败显式警告，不静默。
+const route = useRoute()
+const PERIOD_PATTERN = /^\d{4}-\d{2}$/
+const routePeriod = typeof route.query.period === 'string' && PERIOD_PATTERN.test(route.query.period)
+  ? route.query.period : ''
+
 const list = ref([])
 const loading = ref(false)
 const statusFilter = ref('')
 const dialogVisible = ref(false)
 const isEdit = ref(false)
 const editingId = ref(null)
-const depreciatePeriod = ref(currentMonth())
+const depreciatePeriod = ref(routePeriod || currentMonth())
 const depreciating = ref(false)
 const disposeDialogVisible = ref(false)
 const disposingAsset = ref(null)
@@ -189,6 +197,31 @@ async function loadData() {
 function resetFilters() {
   statusFilter.value = ''
   loadData()
+}
+
+// 已在本页时再点待办，query 变化也要跟随预选折旧期间
+watch(() => route.query.period, (value) => {
+  if (typeof value === 'string' && PERIOD_PATTERN.test(value)) depreciatePeriod.value = value
+})
+
+const highlightAssetId = ref(null)
+let locatedAssetId = null
+// 触发时机：列表每次加载完都尝试；定位按参数值只消费一次——
+// 翻页/重查不重复警告，重新带参进入才重试
+watch([list, () => route.query.asset], () => {
+  const id = Number(route.query.asset)
+  if (!Number.isInteger(id) || id <= 0 || id === locatedAssetId) return
+  locatedAssetId = id
+  const row = list.value.find(item => item.id === id)
+  if (!row) {
+    ElMessage.warning(`待定位的资产 #${id} 不在当前列表，可能已处置、已删除或不在当前页；请核对状态筛选后查找。`)
+    return
+  }
+  highlightAssetId.value = id
+})
+
+function assetRowClass({ row }) {
+  return highlightAssetId.value !== null && row.id === highlightAssetId.value ? 'row-focus' : ''
 }
 
 function showCreate() {
@@ -287,6 +320,7 @@ enumsStore.fetchEnums()
 
 <style scoped>
 .fixed-assets-tab { padding: 0; }
+:deep(tr.row-focus > td.el-table__cell) { background-color: var(--warning-light) !important; }
 .row { display:flex; gap:12px; }
 .c4 { flex:1; }
 .stat-mini { background:var(--bg-card); border:1px solid var(--border-lighter); border-left:4px solid var(--primary); border-radius:12px; padding:14px 16px; }

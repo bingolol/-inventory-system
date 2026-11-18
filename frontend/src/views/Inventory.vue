@@ -25,7 +25,7 @@
         </el-select>
         <el-switch v-model="filters.alert_only" active-text="仅显示预警" @change="loadData" />
       </FilterBar>
-      <el-table :data="list" v-loading="loading" stripe style="width:100%">
+      <el-table :data="list" v-loading="loading" stripe style="width:100%" :row-class-name="productRowClass">
         <el-table-column prop="product_sku" label="编码" min-width="110" />
         <el-table-column prop="product_name" label="商品名称" min-width="140" />
         <el-table-column prop="product_category" label="分类" min-width="100" />
@@ -99,7 +99,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download, Search } from '@element-plus/icons-vue'
 import productsApi from '../api/products'
@@ -113,6 +113,10 @@ import PageHeader from '../components/PageHeader.vue'
 import StatusTag from '../components/StatusTag.vue'
 import FilterBar from '../components/FilterBar.vue'
 import ActionColumn from '../components/ActionColumn.vue'
+
+// 待办直达：/inventory-goods?tab=inventory&product=<id>，focusProductId 由
+// InventoryGoods（唯一宿主）透传；定位失败显式警告，不静默。
+const props = defineProps({ focusProductId: { type: Number, default: null } })
 
 const { list, loading, filters, pagination, loadData, reset } = useList({
   api: productsApi,
@@ -128,6 +132,26 @@ const { list, loading, filters, pagination, loadData, reset } = useList({
 })
 
 const resetFilters = () => reset()
+
+const highlightProductId = ref(null)
+let locatedProductId = null
+// 触发时机：列表每次加载完都尝试（首次进入时参数已在、列表还没回来）；
+// 定位按参数值只消费一次——翻页/重查不重复警告，重新带参进入才重试
+watch([list, () => props.focusProductId], () => {
+  const id = props.focusProductId
+  if (id === null || id === locatedProductId) return
+  locatedProductId = id
+  const row = list.value.find(item => item.product_id === id)
+  if (!row) {
+    ElMessage.warning(`待定位的商品 #${id} 不在当前库存列表，可能不在当前页或没有库存记录；请搜索或翻页查找。`)
+    return
+  }
+  highlightProductId.value = id
+})
+
+function productRowClass({ row }) {
+  return highlightProductId.value !== null && row.product_id === highlightProductId.value ? 'row-focus' : ''
+}
 
 const { categories, loadCategories } = useCategories()
 const adjustVisible = ref(false)
@@ -166,4 +190,6 @@ useAccountAwareData(loadData)
 loadCategories()
 </script>
 
-<style scoped></style>
+<style scoped>
+:deep(tr.row-focus > td.el-table__cell) { background-color: var(--warning-light) !important; }
+</style>

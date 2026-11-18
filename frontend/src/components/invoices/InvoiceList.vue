@@ -1,6 +1,6 @@
 <template>
   <div>
-    <el-table :data="invoices" stripe v-loading="loading" style="width: 100%">
+    <el-table :data="invoices" stripe v-loading="loading" style="width: 100%" :row-class-name="rowClass">
       <template #empty>
         <el-empty description="暂无发票记录" />
       </template>
@@ -92,8 +92,14 @@ const props = defineProps({
   showTotal: { type: Boolean, default: true },
   // 后端按整个筛选集聚合的合计（/api/invoices 响应的 summary 字段，#180）。
   // 前端不得对 invoices（当前页）求和冒充筛选合计。
-  summary: { type: Object, default: null }
+  summary: { type: Object, default: null },
+  // 待办直达定位的行 id（/invoices?invoice_no= 命中后传入），非 null 时该行加 row-focus
+  highlightId: { type: Number, default: null }
 })
+
+function rowClass({ row }) {
+  return props.highlightId !== null && row.id === props.highlightId ? 'row-focus' : ''
+}
 
 const emit = defineEmits([
   'preview-pdf',
@@ -220,6 +226,9 @@ function handleAction(key, row) {
 </script>
 
 <style scoped>
+:deep(tr.row-focus > td.el-table__cell) {
+  background-color: var(--warning-light) !important;
+}
 .inv-total {
   margin-top: 12px;
   padding: 10px 16px;
