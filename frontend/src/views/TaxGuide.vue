@@ -174,11 +174,17 @@ const contextLinks = computed(() => guide.value.links.map(link => {
 // 接口字段映射成文字与颜色。任一段取不到数显示「取数失败/待核实」，空清单不当作已完成。
 const stageData = ref(null)
 const stageFailed = ref([])
+// 装载器提为命名函数：响应键护栏（tests/unit/test_api_response_keys.py）以
+// 文件#命名作用域#被调函数 做调用点身份，匿名箭头落 <module> 不是合法基线身份
+const loadStageTodos = () => getBusinessTodos(today())
+const loadStagePreview = () => monthClosePreview(period.value)
+const loadStageVersions = () => listReportVersions()
+const loadStagePaydiff = () => getPaymentDifferences()
 const STAGE_SOURCES = [
-  ['todos', () => getBusinessTodos(today())],
-  ['preview', () => monthClosePreview(period.value)],
-  ['versions', () => listReportVersions()],
-  ['paydiff', () => getPaymentDifferences()],
+  ['todos', loadStageTodos],
+  ['preview', loadStagePreview],
+  ['versions', loadStageVersions],
+  ['paydiff', loadStagePaydiff],
 ]
 watch([() => accountStore.currentAccountId, canRead, period, refreshKey, () => route.query.tab], async (_, __, onCleanup) => {
   let stale = false
