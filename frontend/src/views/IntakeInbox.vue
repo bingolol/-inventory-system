@@ -5,6 +5,7 @@
         <PageHeader title="资料收件箱">
           <template #actions>
             <el-upload
+              ref="uploadRef"
               :http-request="uploadFile"
               :before-upload="beforeUpload"
               :show-file-list="false"
@@ -200,8 +201,9 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
 import FilterBar from '../components/FilterBar.vue'
 import IntakeExtraction from '../components/IntakeExtraction.vue'
@@ -309,6 +311,43 @@ useAccountAwareData(() => {
   list.value = []
   loadIntakes()
 })
+
+// 待办直达：/intake?intake=<id> 自动打开该资料的业务确认抽屉。
+// 只消费一次——命中或未命中都把参数从地址栏抹掉，避免用户点「返回列表」又被参数拉回；
+// 未命中（已处理/已删除/不在当前筛选）时明确警告，不静默停在列表。
+const route = useRoute()
+const router = useRouter()
+
+async function openFromQuery() {
+  const id = Number(route.query.intake)
+  if (!id) return
+  const row = list.value.find(item => item.id === id)
+  if (!row) {
+    ElMessage.warning('该资料不在当前列表，可能已处理或已删除；请按状态筛选后核对。')
+    router.replace({ query: { ...route.query, intake: undefined } })
+    return
+  }
+  businessRow.value = row
+  router.replace({ query: { ...route.query, intake: undefined } })
+}
+
+// 触发时机：列表每次加载完都尝试（首次进入时参数已在、列表还没回来）；
+// 已在收件箱页时参数变化（组件不重挂载、列表不重载）也要能触发。
+watch([list, () => route.query.intake], () => { openFromQuery() })
+
+// 上传快捷入口：工作台「上传资料」指向 /intake?upload=1，进入页面后直接唤起文件选择。
+// 唤起路线（实测二选一，不并存）：el-upload 的模板 ref 是组件实例，其根 div 内是
+// upload-content 渲染的原生 input[type=file]，程序化点这个 input 即官方唤起机制
+// （el-upload 内部 handleClick 就是 inputRef.click()）；不能 ref 行内 el-button 再
+// .click()——按钮组件实例上没有 click 方法，调用会抛错。
+const uploadRef = ref(null)
+watch(() => route.query.upload, (value) => {
+  if (value !== '1') return
+  // immediate 首次触发发生在挂载前、模板 ref 尚未绑定，必须等挂载完成后再点，否则首次进入静默失效
+  nextTick(() => {
+    uploadRef.value?.$el?.querySelector('input[type=file]')?.click()
+  })
+}, { immediate: true })
 
 function search() {
   pagination.resetPage()
