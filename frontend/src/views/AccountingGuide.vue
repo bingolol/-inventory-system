@@ -73,10 +73,45 @@
 
             <div class="ag-card">
               <div class="ag-card-title">这些数字是怎么来的？</div>
-              <p><b>营业收入</b> = 所有已开票的销售单金额之和（不含增值税）</p>
+              <p><b>营业收入</b> = 已交付给客户的商品或服务的金额（不含增值税），不论是否开票、是否收到钱</p>
+              <p class="ag-tip">开票、收款是两件独立的事：无票销售同样确认收入；收到钱只是把「客户欠我」变成「现金」。</p>
               <p><b>营业成本</b> = 对应卖出去的货，当初进货时花的钱（移动加权平均成本，详见模块 7）</p>
               <p><b>费用</b> = 管理费用（房租/工资/水电）+ 销售费用（广告/运输）+ 财务费用（手续费/利息）</p>
               <p class="ag-tip">收入和成本的数据来源：你每次录入采购/销售单时，系统自动记账并生成凭证。点"财务报表 → 利润表"可以看到完整的利润表。</p>
+            </div>
+          </div>
+
+          <!-- Module 1b: 用真实业务看懂收入与现金（赊销 + 收款两笔示例） -->
+          <div id="module-1b" class="ag-module">
+            <div class="ag-m-title"><span class="ag-m-num ag-m-num-wide">①b</span> 用你的两笔业务看懂"收入"和"现金"</div>
+            <div class="ag-card ag-card-info">
+              <div class="ag-card-title">第一笔：赊销（货已交付，钱还没到）</div>
+              <p v-if="data.example_sale">
+                你在 {{ data.example_sale.date }} 卖给 {{ data.example_sale.partner }}，
+                不含税收入 {{ fmt(data.example_sale.revenue) }}。
+                这笔收入<b>当期就确认了</b>；因为钱还没收到，系统把它记成「客户欠我」
+                （应收账款 {{ fmt(data.example_sale.receivable) }}）。
+              </p>
+              <p v-else class="ag-tip" data-testid="ag-example-sale-empty">当前期间没有可用的赊销样例；请先在「日常记账 → 销售开单」记一笔挂账销售。</p>
+            </div>
+            <div class="ag-card ag-card-info">
+              <div class="ag-card-title">第二笔：收款（钱到了，收入不再增加）</div>
+              <p v-if="data.example_receipt">
+                {{ data.example_receipt.date }} 收到 {{ fmt(data.example_receipt.amount) }}。
+                现金增加了，同时「客户欠我」减少了同样的金额。
+                <b>利润表里的收入不会因此再增加一次</b>——收入在第一笔就已经确认。
+              </p>
+              <p v-else class="ag-tip" data-testid="ag-example-receipt-empty">当前期间没有可用的收款样例。</p>
+            </div>
+            <div class="ag-card ag-card-hl">
+              <div class="ag-card-title">自测</div>
+              <p>这笔销售已确认收入，客户现在付清欠款，收入会再增加一次吗？</p>
+              <el-collapse>
+                <el-collapse-item title="看答案">
+                  <p>不会。收入在销售确认时已经计入；本次收款只是把「应收」换成「现金」，资产一增一减，利润不变。</p>
+                  <p class="ag-tip">回查：{{ data.example_sale?.link || '在「报表与办税 → 资产负债表/利润表」按期间查看' }}</p>
+                </el-collapse-item>
+              </el-collapse>
             </div>
           </div>
 
@@ -459,6 +494,7 @@
 
 <script setup>
 import { ref, watch, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import accountingGuideApi from '../api/accountingGuide'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
@@ -472,9 +508,11 @@ const { years, loadYears, quartersOf, clampQuarter } = useReportYears(0)
 const data = ref(null)
 const loading = ref(false)
 const activeModule = ref('module-1')
+const route = useRoute()
 
 const modules = [
   { id: 'module-1', icon: '①', title: '进销存基础' },
+  { id: 'module-1b', icon: '①b', title: '两笔示例' },
   { id: 'module-2', icon: '②', title: '增值税' },
   { id: 'module-3', icon: '③', title: '企业所得税' },
   { id: 'module-4', icon: '④', title: '附加税' },
@@ -484,6 +522,44 @@ const modules = [
   { id: 'module-8', icon: '⑧', title: '红冲/冲销' },
   { id: 'module-9', icon: '⑨', title: '三大报表' },
 ]
+
+// 交易场景规则（transaction_scenes.yaml）按内容逐条分派；
+// 未列出的规则族落到 module-9（科目与报表行最终都体现在三大报表上）。
+const TS_MODULE_MAP = {
+  'ACC-TS-001': 'module-1',  // 销售：收入确认
+  'ACC-TS-002': 'module-7',  // 采购：存货成本
+  'ACC-TS-003': 'module-8',  // 退货：冲减当期收入
+  'ACC-TS-004': 'module-1',  // 折扣：冲收入/财务费用
+  'ACC-TS-005': 'module-6',  // 工资：按受益对象计费用
+  'ACC-TS-008': 'module-6',  // 费用计入当期损益
+  'ACC-TS-009': 'module-6',  // 个人垫付报销
+  'ACC-TS-010': 'module-7',  // 资产减值核销（存货为主）
+  'ACC-TS-012': 'module-1',  // 视同销售：收入确认
+  'ACC-TS-013': 'module-5',  // 银行对账：月末核对银行流水
+  'ACC-TS-015': 'module-9',  // 报表编制
+}
+
+// rule_id → 学财会模块。前缀按 backend/data/knowledge_rules/*.yaml 的真实
+// rule_id 核实（ACC/TAX 两族，B5-Q 核实清单见批次报告），不是凭印象。
+const ruleToModuleId = (ruleId) => {
+  const id = String(ruleId || '').toUpperCase()
+  if (TS_MODULE_MAP[id]) return TS_MODULE_MAP[id]
+  if (id.startsWith('TAX-VAT') || id.startsWith('ACC-VAT')) return 'module-2'
+  if (id.startsWith('TAX-CIT')) return 'module-3'
+  if (id.startsWith('TAX-SUR') || id.startsWith('ACC-SUR')) return 'module-4'
+  const code = (id.match(/^ACC-GL-(\d+)/) || [])[1]
+  if (code) {
+    if (['1001', '1002', '1122'].includes(code)) return 'module-1b'  // 现金/银行/应收：两笔示例主角
+    if (['6001', '6051'].includes(code)) return 'module-1'           // 收入科目
+    if (['1403', '1405', '6401'].includes(code) || code.startsWith('6403')) return 'module-7'  // 存货与成本
+    if (['6601', '6602', '6603', '6701', '6711'].includes(code)) return 'module-6'  // 费用科目
+    if (['222101', '222102', '222103', '222106', '222107'].includes(code)) return 'module-2'  // 增值税科目
+    if (['222105', '6801'].includes(code)) return 'module-3'         // 所得税
+    if (['222110', '222111', '222112'].includes(code)) return 'module-4'  // 附加税科目
+    return 'module-9'
+  }
+  return 'module-9'
+}
 
 const fmt = (v) => formatMoney(v)
 
@@ -524,7 +600,10 @@ const onScroll = () => {
 onMounted(async () => {
   await loadYears()
   quarter.value = clampQuarter(year.value, quarter.value)
-  query()
+  await query()
+  // 从规则卡跳进来（/accounting-guide?rule=ACC-xx-nnn）：数据渲染完再定位到对应模块
+  const ruleQuery = String(route.query.rule || '')
+  if (ruleQuery) scrollToModule(ruleToModuleId(ruleQuery))
   document.querySelector('.ag-main')?.addEventListener('scroll', onScroll)
 })
 </script>
@@ -547,6 +626,7 @@ onMounted(async () => {
 .ag-module { padding-top: 24px; margin-bottom: 8px; }
 .ag-m-title { font-size: 20px; font-weight: 800; color: var(--text-primary); padding-bottom: 12px; margin-bottom: 16px; border-bottom: 2px solid var(--primary); display: flex; align-items: center; gap: 10px; }
 .ag-m-num { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; background: var(--primary); color: #fff; font-size: 15px; font-weight: 700; flex-shrink: 0; }
+.ag-m-num-wide { width: auto; min-width: 30px; padding: 0 8px; }
 .ag-card { background: var(--bg-card); border: 1px solid var(--border-lighter); border-radius: 12px; padding: 20px 24px; margin-bottom: 14px; line-height: 1.8; }
 .ag-card-title { font-size: 15px; font-weight: 700; color: var(--text-primary); margin-bottom: 10px; }
 .ag-card p { font-size: 14px; color: var(--text-regular); margin: 6px 0; }

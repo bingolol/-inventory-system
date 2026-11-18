@@ -56,6 +56,14 @@
         </template>
         <span v-else>规则未提供来源</span>
       </p>
+      <el-button
+        v-if="props.rule.id && props.rule.id !== 'RULE-PENDING'"
+        link type="primary" size="small" class="learn-more"
+        data-testid="rule-learn-guide-link"
+        @click="$router.push({ path: '/accounting-guide', query: { rule: props.rule.id, from: 'rule' } })"
+      >
+        到「学财会」看这一课的完整讲法 →
+      </el-button>
     </template>
   </div>
 </template>
@@ -136,4 +144,5 @@ function sourceLabel(source) {
 .rule-gap { color: var(--el-color-warning-dark-2); }
 .rule-muted { color: var(--text-placeholder); font-size: 12px; }
 .rule-source { display: block; }
+.learn-more { margin-top: 4px; padding-left: 0; }
 </style>

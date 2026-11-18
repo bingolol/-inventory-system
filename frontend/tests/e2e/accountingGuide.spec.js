@@ -65,4 +65,21 @@ test.describe('会计规则指引', () => {
     await nav.click();
     await expect(nav).toHaveClass(/active/);
   });
+
+  test('两笔示例模块渲染，自测可展开（无样例显示提示不折算）', async ({ page }) => {
+    const module1b = page.locator('#module-1b');
+    await expect(module1b).toBeVisible();
+    await expect(module1b.getByText('第一笔：赊销（货已交付，钱还没到）')).toBeVisible();
+    await expect(module1b.getByText('第二笔：收款（钱到了，收入不再增加）')).toBeVisible();
+    // 有样例显示业务句子，无样例显示「没有可用样例」提示——二者必有其一，不允许 0 折算
+    const saleSentence = await module1b.locator('p:has-text("不含税收入")').count();
+    const saleEmptyTip = await module1b.getByTestId('ag-example-sale-empty').count();
+    expect(saleSentence + saleEmptyTip).toBeGreaterThanOrEqual(1);
+    const receiptSentence = await module1b.locator('p:has-text("现金增加了")').count();
+    const receiptEmptyTip = await module1b.getByTestId('ag-example-receipt-empty').count();
+    expect(receiptSentence + receiptEmptyTip).toBeGreaterThanOrEqual(1);
+    // 自测折叠块可展开并显示答案
+    await module1b.locator('.el-collapse-item__header').click();
+    await expect(module1b.getByText('不会。收入在销售确认时已经计入')).toBeVisible();
+  });
 });
