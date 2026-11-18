@@ -6,7 +6,8 @@ vi.mock('element-plus', () => ({
 }))
 
 import { ElMessage } from 'element-plus'
-import { parseError, handleError } from '../../src/utils/errorHandler'
+import axios from 'axios'
+import { parseError, handleError, isResultUnknown } from '../../src/utils/errorHandler'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -108,5 +109,30 @@ describe('parseError 错误分类', () => {
     const result = handleError(error)
     expect(result.code).toBe('CANCELLED')
     expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+})
+
+describe('isResultUnknown 结果未知判定（T2.7）', () => {
+  it('主动取消不是结果未知：请求没有到达后端，不存在「可能已入账」', () => {
+    expect(isResultUnknown(new axios.CanceledError('canceled'))).toBe(false)
+    expect(isResultUnknown({ __CANCEL__: true, message: 'canceled' })).toBe(false)
+  })
+
+  it('无 response（断网/超时/连接被重置）是结果未知', () => {
+    expect(isResultUnknown({ config: { url: '/api/x' }, message: 'Network Error' })).toBe(true)
+    expect(isResultUnknown({ code: 'ECONNABORTED', message: 'timeout of 30000ms exceeded', config: {} })).toBe(true)
+    expect(isResultUnknown({ message: 'socket hang up' })).toBe(true)
+  })
+
+  it('5xx 是结果未知：请求可能已到后端并生效', () => {
+    expect(isResultUnknown({ response: { status: 500 } })).toBe(true)
+    expect(isResultUnknown({ response: { status: 502 } })).toBe(true)
+    expect(isResultUnknown({ response: { status: 503 } })).toBe(true)
+  })
+
+  it('4xx 有明确业务原因，是已知失败不是结果未知', () => {
+    expect(isResultUnknown({ response: { status: 400, data: {} } })).toBe(false)
+    expect(isResultUnknown({ response: { status: 404, data: {} } })).toBe(false)
+    expect(isResultUnknown({ response: { status: 422, data: {} } })).toBe(false)
   })
 })

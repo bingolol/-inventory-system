@@ -53,6 +53,12 @@
         <p v-for="item in impact.inventory_changes" :key="item.product_id">{{ productName(item.product_id) }}：库存变动 {{ item.quantity }}，金额 {{ item.value }} 元</p>
         <p v-if="record.result">{{ businessNames[record.result.business_type] }} #{{ record.result.business_id }}<span v-if="record.result.invoice_id">；发票 #{{ record.result.invoice_id }}</span><span v-if="record.result.personal_advance_id">；个人垫付单 #{{ record.result.personal_advance_id }}</span></p>
       </section>
+      <el-alert v-if="resultUnknown" type="warning" :closable="false" show-icon role="alert"
+                class="business-result-unknown" data-testid="result-unknown">
+        <template #title>结果待核对：请求没有拿到结论，可能已入账，也可能没有。</template>
+        <p>请先点「重新读取」查看这笔资料当前状态；显示「已入账」时不要再提交，显示「待执行」时可重新执行。</p>
+        <el-button size="small" @click="load">重新读取</el-button>
+      </el-alert>
       <el-button type="primary" :disabled="!canExecute" :loading="busy === 'execute'" @click="execute">确认执行入账</el-button>
     </template>
   </section>
@@ -68,6 +74,7 @@ import bankApi from '../api/bankAccounts'
 import { useAccountStore } from '../stores/account'
 import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../api/index'
+import { isResultUnknown } from '../utils/errorHandler'
 
 const props = defineProps({ intake: { type: Object, required: true } })
 const emit = defineEmits(['changed'])
@@ -75,6 +82,8 @@ const accountStore = useAccountStore()
 const enums = useEnumsStore()
 const record = ref(null), form = reactive({ items: [] })
 const loading = ref(true), busy = ref(''), loadError = ref(''), initial = ref('')
+// 执行入账请求已发出但没拿到业务结论（断网/超时/5xx）：显式「结果待核对」状态
+const resultUnknown = ref(false)
 const products = ref([]), suppliers = ref([]), customers = ref([]), banks = ref([])
 let active = true
 onBeforeUnmount(() => { active = false })
@@ -156,6 +165,8 @@ const accountNames = { '1002': '银行存款', '1122': '应收账款', '1403': '
 function accountName(code) { return `${accountNames[code] || '其他科目'}（${code}）` }
 function productName(id) { return products.value.find(item => item.id === id)?.name || `产品 #${id}` }
 function apply(data) {
+  // 拿到服务器最新记录后业务结论已明确，撤销「结果待核对」警示
+  resultUnknown.value = false
   record.value = data
   for (const key of Object.keys(form)) delete form[key]
   Object.assign(form, structuredClone(data.facts), { items: structuredClone(data.facts.items || []) })
@@ -224,7 +235,7 @@ async function load() {
     handleError(error, { defaultMsg: loadError.value })
   } finally { loading.value = false }
 }
-async function perform(action, request) {
+async function perform(action, request, { onResultUnknown } = {}) {
   busy.value = action
   try {
     const data = await request()
@@ -232,7 +243,12 @@ async function perform(action, request) {
     apply(data)
     emit('changed')
     if (data.status === 'failed') ElMessage.error(data.last_error?.message || '未完成，请核对原因')
-  } catch (error) { handleError(error, { defaultMsg: '操作未完成，请重新读取并核对后再继续' }) }
+  } catch (error) {
+    // 入账不可逆，重复提交会产生第二张凭证：请求没拿到业务结论时不能当失败诱导重试，
+    // 改为显式「结果待核对」状态，把判断权交回用户（先重新读取核对，再决定是否重新执行）
+    if (onResultUnknown && isResultUnknown(error)) onResultUnknown()
+    else handleError(error, { defaultMsg: '操作未完成，请重新读取并核对后再继续' })
+  }
   finally { busy.value = '' }
 }
 function lineTaxError() {
@@ -257,7 +273,11 @@ async function execute() {
     })
   } catch { return }
   if (!active || accountStore.currentAccountId !== accountId || !canExecute.value || record.value.preview_token !== token) return
-  await perform('execute', () => intakeApi.executeBusiness(props.intake.id, token))
+  // 新一轮请求发出前撤销上一轮的「结果待核对」：只有拿到新结论才恢复该状态
+  resultUnknown.value = false
+  await perform('execute', () => intakeApi.executeBusiness(props.intake.id, token), {
+    onResultUnknown: () => { resultUnknown.value = true },
+  })
 }
 onMounted(load)
 </script>
@@ -270,6 +290,7 @@ onMounted(load)
 .business-item { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .business-item .el-form-item { flex: 1 1 110px; }
 .business-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 16px 0; }
+.business-result-unknown { margin: 0 0 16px; }
 .business-actions .el-button + .el-button { margin-left: 0; }
 .business-impact { margin: 24px 0; overflow-x: auto; }
 .business-voucher table { border-collapse: collapse; width: 100%; margin-bottom: 20px; }
