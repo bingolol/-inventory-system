@@ -33,7 +33,7 @@
           <p v-for="entry in item.decision_history" :key="entry.revision">记录 {{ entry.revision }}：{{ actionLabels[entry.action] }} · {{ entry.reason }} · {{ formatDateTime(entry.created_at) }}</p>
         </details>
         <div class="todo-actions">
-          <el-button @click="$router.push(item.route)">去核对</el-button>
+          <el-button @click="$router.push(item.route)">{{ todoActionLabel(item.kind) }}</el-button>
           <el-button :disabled="saving" @click="editDecision(item)">处理决定</el-button>
         </div>
         <form v-if="editing === item.key" @submit.prevent class="todo-form">
@@ -62,6 +62,7 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { formatDateTime } from '../utils/format'
+import { todoActionLabel } from '../utils/todoActions'
 import { today } from '../utils/date'
 const store = useAccountStore()
 const asOf = ref(today()), items = ref([]), activeCount = ref(0), loading = ref(false), saving = ref(false), error = ref('')
