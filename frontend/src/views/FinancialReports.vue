@@ -33,7 +33,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { validGuidePeriod } from '../utils/taxGuideContext'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -46,8 +46,15 @@ import MonthClosePreview from '../components/MonthClosePreview.vue'
 import { handleError } from '../utils/errorHandler'
 import { today, yearStart, currentMonth } from '../utils/date'
 
-const activeTab = ref('income-statement')
 const route = useRoute()
+// 待办直达：/financial-reports?tab=<tab>&version=<id>。tab 只接受这四个合法值
+// （G 票 e2e 同口径），version 由 ReportVersionPanel 消费；非法 tab 不静默改页，回落默认
+const REPORT_TABS = ['balance-sheet', 'income-statement', 'opening-balance', 'cwbb-xqykjzz']
+const activeTab = ref(REPORT_TABS.includes(route.query.tab) ? route.query.tab : 'income-statement')
+// 已在本页时再点待办，query 变化也要跟随切换
+watch(() => route.query.tab, (tab) => {
+  if (REPORT_TABS.includes(tab)) activeTab.value = tab
+})
 const guidePeriod = validGuidePeriod(route.query.guidePeriod) ? route.query.guidePeriod : null
 const reportDate = ref(today())
 const startDate = ref(guidePeriod ? `${guidePeriod.slice(0, 4)}-01-01` : yearStart())

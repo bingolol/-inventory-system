@@ -1,6 +1,14 @@
 <template>
   <div v-loading="loading">
     <div class="page-title-row"><span class="page-title">银行对账</span></div>
+    <el-alert
+      v-if="pendingLineId"
+      :title="`待核对的原始流水 #${pendingLineId} 属于 ${pendingLinePeriod} 对账单`"
+      type="warning"
+      show-icon
+      :closable="false"
+      style="margin-bottom:16px;"
+    />
     <StatCards :items="[
       { label: '对账期间', value: period, color: 'primary' },
       { label: '调节表状态', value: reconciliation?.status || '-', color: statusColor },
@@ -31,7 +39,7 @@
       <div class="bh"><span class="bt">调节项目 ({{ reconciliation.items.length }})</span></div>
       <table class="tbl">
         <tr><th>类型</th><th>金额</th><th>方向</th><th>状态</th><th>备注</th></tr>
-        <tr v-for="item in reconciliation.items" :key="item.id">
+        <tr v-for="item in reconciliation.items" :key="item.id" :class="{ 'row-focus': item.id === highlightItemId }">
           <td>{{ item.item_type }}</td>
           <td style="font-weight:600;">¥{{ formatMoney(item.amount) }}</td>
           <td><span class="bg" :class="item.direction==='in'?'bs':'bd'">{{ item.direction==='in'?'加':'减' }}</span></td>
@@ -77,7 +85,8 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import StatCards from '../components/StatCards.vue'
 import FormGroup from '../components/FormGroup.vue'
@@ -92,8 +101,16 @@ import { currentMonth, today, periodRange } from '../utils/date'
 let lineKey = 0
 function newLineKey() { return ++lineKey }
 
+// 待办直达：/bank-reconcile?period=<YYYY-MM>&line=<id> 或 &item=<id>。
+// period 预选对账期间；line 只用于页顶提示（原始流水明细不在本页展示）；
+// item 由前端在调节项目里定位高亮，定位失败显式警告，不静默。
+const route = useRoute()
+const PERIOD_PATTERN = /^\d{4}-\d{2}$/
+const routePeriod = typeof route.query.period === 'string' && PERIOD_PATTERN.test(route.query.period)
+  ? route.query.period : ''
+
 const loading = ref(false)
-const period = ref(currentMonth())
+const period = ref(routePeriod || currentMonth())
 const reconciliation = ref(null)
 const statementImported = ref(false)
 const importDialogVisible = ref(false)
@@ -117,6 +134,42 @@ const statusColor = computed(() => {
   if (s === 'confirmed') return 'success'
   if (s === 'pending') return 'warning'
   return 'primary'
+})
+
+function queryId(key) {
+  const id = Number(route.query[key])
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+// 待核对的原始流水 #id：本页没有流水明细列表，只给出「属于哪期对账单」的提示；
+// 提示里的期间锁定为待办带来的期间，不随后续手动切换期间漂移
+const pendingLineId = computed(() => queryId('line'))
+const pendingLinePeriod = ref(routePeriod || currentMonth())
+
+// 已在本页时再点待办，query 变化也要跟随预选并加载该期
+watch(() => route.query.period, (value) => {
+  if (typeof value !== 'string' || !PERIOD_PATTERN.test(value)) return
+  period.value = value
+  pendingLinePeriod.value = value
+  loadReconciliation()
+})
+
+const highlightItemId = ref(null)
+let locatedItemId = null
+// 触发时机：对账结果每次变化都尝试（含加载失败/该期无对账单——不能只盯 items，
+// 否则失败态 getter 值不变、定位静默未执行）；定位按参数值只消费一次——
+// 重查/确认不重复警告，重新带参进入才重试
+watch([reconciliation, () => route.query.item], () => {
+  const id = queryId('item')
+  if (id === null || id === locatedItemId) return
+  locatedItemId = id
+  const items = reconciliation.value?.items || []
+  const row = items.find(item => item.id === id)
+  if (!row) {
+    ElMessage.warning(`待核对的调节项目 #${id} 不在当前对账结果中，可能已处理或属于其他期间；请核对期间后查找。`)
+    return
+  }
+  highlightItemId.value = id
 })
 
 const loadReconciliation = async () => {
@@ -220,6 +273,7 @@ useAccountAwareData(loadReconciliation)
 .tbl { width:100%; border-collapse:collapse; }
 .tbl th { text-align:left; padding:8px 10px; font-size:11px; font-weight:600; color:var(--text-secondary); border-bottom:1px solid var(--border-lighter); }
 .tbl td { padding:8px 10px; font-size:13px; color:var(--text-regular); border-bottom:1px solid var(--bg-elevated); }
+.tbl tr.row-focus td { background-color: var(--warning-light); }
 .tbl tr:last-child td { border:none; }
 .bg { display:inline-block; padding:1px 8px; border-radius:4px; font-size:11px; font-weight:500; }
 .bs { background:var(--success-light); color:var(--success); }

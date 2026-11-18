@@ -13,7 +13,7 @@
     <p v-if="error" role="alert" class="report-versions-error">{{ error }}</p>
     <div class="report-versions-controls">
       <label for="report-version-selection">已保存版本</label>
-      <el-select id="report-version-selection" v-model="selectedId" placeholder="请选择要核对的固定版本" :loading="loading" :disabled="saving" @change="readSelected">
+      <el-select id="report-version-selection" v-model="selectedId" placeholder="请选择要核对的固定版本" :loading="loading" :disabled="saving" @change="onSelectChange">
         <el-option v-for="version in versions" :key="version.id" :value="version.id"
           :label="`版本${version.id} · ${version.period_start}至${version.period_end}${version.stale ? ' · 已过期' : ''}`" />
       </el-select>
@@ -40,6 +40,7 @@
 
 <script setup>
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import FormField from './FormField.vue'
 import ReportEvidencePanel from './ReportEvidencePanel.vue'
@@ -49,6 +50,14 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
 
 const props = defineProps({ reportType: { type: String, required: true }, date: { type: String, required: true }, fingerprint: { type: String, required: true } })
+
+// 待办直达：/financial-reports?tab=cwbb-xqykjzz&version=<id>。参数在组件建立时消费一次；
+// 报表查询会改变 fingerprint 并触发版本列表重载，重载会清空选中与详情，所以 pending
+// 版本在用户主动选择/保存之前于每次列表加载后重新应用，重放即自愈。
+const route = useRoute()
+const routeVersionId = Number(Array.isArray(route.query.version) ? route.query.version[0] : route.query.version)
+const pendingVersionId = ref(Number.isInteger(routeVersionId) && routeVersionId > 0 ? routeVersionId : null)
+
 const basisNote = ref('')
 const versions = ref([])
 const detail = ref(null)
@@ -79,6 +88,25 @@ async function load() {
     if (version === epoch) error.value = handleError(e, { defaultMsg: '读取报表版本失败，请重试' }).message
   } finally { if (version === epoch) loading.value = false }
 }
+
+async function applyPendingVersion() {
+  const id = pendingVersionId.value
+  if (id === null) return
+  const found = versions.value.some(item => item.id === id)
+  if (!found) {
+    ElMessage.warning(`待核对的报表版本 #${id} 不在版本列表中，可能已删除或属于其他账本；请从「已保存版本」手动选择。`)
+    pendingVersionId.value = null
+    return
+  }
+  selectedId.value = id
+  await readSelected()
+}
+
+// 列表每次加载完都尝试应用待办版本；loading 守卫挡掉 load() 先置空数组再异步取数
+// 的中间态（否则会误报"版本不存在"并清掉 pending）。不在 load() 内 await，避免
+// readSelected 的竞态计数把 load 自己的 loading 复位守卫判失效
+watch(versions, () => { if (!loading.value) applyPendingVersion() })
+
 async function save() {
   const version = epoch
   if (saving.value || !basisNote.value.trim()) return
@@ -87,6 +115,7 @@ async function save() {
   try {
     const result = await saveReportVersion({ report_type: props.reportType, date: props.date, basis_note: basisNote.value, expected_fingerprint: props.fingerprint })
     if (version !== epoch) return
+    pendingVersionId.value = null
     versions.value = [result, ...versions.value]
     selectedId.value = result.id
     detail.value = result
@@ -105,6 +134,12 @@ async function readSelected() {
   } catch (e) {
     if (version === epoch) error.value = handleError(e, { defaultMsg: '读取固定版本失败' }).message
   }
+}
+
+// 用户手动切换版本：待办版本让位，之后不再重放
+function onSelectChange() {
+  pendingVersionId.value = null
+  readSelected()
 }
 async function refreshDetail() {
   const version = epoch
