@@ -255,6 +255,17 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     # #289：登记页把 GET 响应整体赋给表格（registrations.value = ... || []），
     # 静态解析拿不到读键；行形状由 tests/integration/test_tax_payment_registration.py 钉住。
     'frontend/src/views/TaxPaymentRegister.vue#fetchData#getPaymentRegistrations -> GET /api/tax/payment-registrations',
+    # TaxGuide 四段状态取数（T3.3），2026-11-19 人工核对：四源在 Promise.allSettled
+    # 里装载、整体写入 stageData ref，逐键消费在 stages computed 间接进行，调用行附近
+    # 没有可解析的赋值/解构/链式读取。business-todos 与 month-close/preview 本就是
+    # 动态读数包（见 KNOWN_UNRESOLVED_ENDPOINTS 内注释与 test_month_end_preview.py）；
+    # report-versions 与 payment-differences 的行形状由 backend/services/report_evidence.py
+    # 状态链、backend/schemas/tax_payment_views.py 及既有前端消费点
+    # （ReportVersionPanel/TaxPaymentDifferenceBlock，各自有调用点级核对）钉住。
+    'frontend/src/views/TaxGuide.vue#loadStageTodos#getBusinessTodos -> GET /api/business-todos',
+    'frontend/src/views/TaxGuide.vue#loadStagePreview#monthClosePreview -> GET /api/finance/month-close/preview',
+    'frontend/src/views/TaxGuide.vue#loadStageVersions#listReportVersions -> GET /api/report-versions',
+    'frontend/src/views/TaxGuide.vue#loadStagePaydiff#getPaymentDifferences -> GET /api/tax/payment-differences',
 })
 KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('DELETE', '/api/bank-accounts/{}'),
