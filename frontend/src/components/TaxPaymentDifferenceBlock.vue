@@ -5,6 +5,12 @@
       差额只展示来源，不自动补税、退税或抵减下期。
     </p>
 
+    <div v-if="focusActive" class="paydiff-focus" data-testid="paydiff-focus">
+      <span v-if="focusMatched">已聚焦 {{ focusLabel }}：其余属期已隐藏。</span>
+      <span v-else>没有找到 {{ focusLabel }} 的差异行，以下显示全部属期。</span>
+      <el-button size="small" link @click="emit('clear-focus')">显示全部属期</el-button>
+    </div>
+
     <div v-if="debitBalance && Number(debitBalance.debit_balance) > 0"
          class="paydiff-debit" data-testid="income-tax-debit-balance" role="alert">
       <p class="paydiff-debit-title">
@@ -27,7 +33,7 @@
       </ul>
     </div>
 
-    <el-table :data="rows" stripe v-loading="loading" empty-text="暂无申报或缴款记录">
+    <el-table :data="focusedRows" stripe v-loading="loading" empty-text="暂无申报或缴款记录">
       <el-table-column label="税种" width="100">
         <template #default="{ row }">{{ row.tax_type_label }}</template>
       </el-table-column>
@@ -82,8 +88,15 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { getPaymentDifferences } from '../api/taxDeclaration'
 import { formatMoney } from '../utils/format'
 import {
-  declaredSourceText, displayOrUnknown, paidSourceText, registeredSourceText,
+  declaredSourceText, displayOrUnknown, paidSourceText, registeredSourceText, taxTypeLabel,
 } from '../utils/taxPayment'
+
+// period/tax 来自待办直达（PeriodEndTax 透传 query 参数），用于定位到对应属期；
+// 只改变展示范围，不改任何金额、状态与计数
+const props = defineProps({
+  period: { type: String, default: '' },
+  tax: { type: String, default: '' },
+})
 
 const loading = ref(false)
 const rows = ref([])
@@ -95,7 +108,20 @@ const summary = computed(() => ({
   unmatched: rows.value.filter(row => row.status !== 'matched').length,
 }))
 
-const emit = defineEmits(['loaded'])
+const focusActive = computed(() => Boolean(props.period || props.tax))
+const focusLabel = computed(() =>
+  [props.tax ? taxTypeLabel(props.tax) : '', props.period].filter(Boolean).join(' '))
+const focusMatched = computed(() => rows.value.some(row =>
+  (!props.period || row.period === props.period) && (!props.tax || row.tax_type === props.tax)))
+const focusedRows = computed(() => {
+  if (!focusActive.value) return rows.value
+  const matched = rows.value.filter(row =>
+    (!props.period || row.period === props.period) && (!props.tax || row.tax_type === props.tax))
+  // 聚焦参数没有对应差异行时不装作没有数据：回退显示全部属期
+  return matched.length ? matched : rows.value
+})
+
+const emit = defineEmits(['loaded', 'clear-focus'])
 defineExpose({ summary })
 
 const fetchData = async () => {
@@ -115,6 +141,7 @@ useAccountAwareData(fetchData)
 
 <style scoped>
 .paydiff-note { color: var(--text-regular); font-size: 13px; line-height: 1.6; margin: 0 0 10px; }
+.paydiff-focus { margin: 0 0 10px; padding: 8px 14px; border: 1px solid var(--el-color-primary-light-7, #d9ecff); border-radius: 6px; background: var(--el-color-primary-light-9, #ecf5ff); font-size: 13px; color: var(--text-regular); display: flex; align-items: center; gap: 10px; }
 .paydiff-unknown { color: var(--el-color-warning-dark-2); }
 .paydiff-source { font-size: 12px; line-height: 1.7; color: var(--text-regular); }
 .paydiff-notes { margin: 10px 0 0; padding-left: 20px; color: var(--text-placeholder); font-size: 12px; line-height: 1.8; }

@@ -16,6 +16,7 @@ const stubs = {
   'el-table': elTableStub,
   'el-table-column': elTableColumnStub,
   'el-tag': { template: '<span class="stub-tag"><slot /></span>' },
+  'el-button': { emits: ['click'], template: '<button @click="$emit(\'click\')"><slot /></button>' },
 }
 
 beforeEach(() => {
@@ -182,6 +183,56 @@ describe('差异区块组件', () => {
     })
     await flushPromises()
     expect(wrapper.find('[data-testid="income-tax-debit-balance"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('期间聚焦（T2.4 待办直达透传 period/tax）', () => {
+  const mountBlock = props => mount(TaxPaymentDifferenceBlock, {
+    props,
+    global: { plugins: [createPinia()], directives: { loading: () => {} }, stubs },
+  })
+
+  it('period/tax 聚焦对应属期，其余属期隐藏；计数仍按全部属期回传', async () => {
+    api.get.mockResolvedValue(DIFFERENCES)
+    const wrapper = await mountBlock({ period: '2026-06', tax: 'iit' })
+    await flushPromises()
+    const text = wrapper.find('[data-testid="tax-payment-differences"]').text()
+    expect(text).toContain('已聚焦 个人所得税 2026-06')
+    expect(text).toContain('其余属期已隐藏')
+    expect(text).toContain('未知')                          // 聚焦行缺申报快照仍显示「未知」
+    expect(text).not.toContain('企业所得税')                // 其余属期被隐藏
+    expect(wrapper.emitted('loaded')[0][0]).toEqual({ rows: 2, unmatched: 2 })  // 计数不随聚焦变化
+    wrapper.unmount()
+  })
+
+  it('聚焦参数没有对应差异行时回退显示全部，不装作没有数据', async () => {
+    api.get.mockResolvedValue(DIFFERENCES)
+    const wrapper = await mountBlock({ period: '2099-01', tax: 'vat' })
+    await flushPromises()
+    const text = wrapper.find('[data-testid="tax-payment-differences"]').text()
+    expect(text).toContain('没有找到 增值税 2099-01')
+    expect(text).toContain('以下显示全部属期')
+    expect(text).toContain('企业所得税')                    // 全部属期可见
+    expect(text).toContain('个人所得税')
+    wrapper.unmount()
+  })
+
+  it('无聚焦参数时不显示聚焦提示；带聚焦进入后可点「显示全部属期」撤销', async () => {
+    api.get.mockResolvedValue(DIFFERENCES)
+    const wrapper = await mountBlock({})
+    await flushPromises()
+    expect(wrapper.find('[data-testid="paydiff-focus"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('企业所得税')
+
+    await wrapper.setProps({ period: '2025', tax: 'income_tax' })
+    await flushPromises()
+    const focus = wrapper.find('[data-testid="paydiff-focus"]')
+    expect(focus.exists()).toBe(true)
+    expect(wrapper.text()).toContain('已聚焦 企业所得税 2025')
+
+    await focus.find('button').trigger('click')
+    expect(wrapper.emitted('clear-focus')).toBeTruthy()
     wrapper.unmount()
   })
 })
