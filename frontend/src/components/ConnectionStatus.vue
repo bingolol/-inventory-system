@@ -2,9 +2,9 @@
   <section class="connection-status" aria-label="连接信息">
     <p v-if="error || accountStore.connectionError" role="alert">{{ error || accountStore.connectionError }}</p>
     <template v-else-if="identity">
-      <p :title="identity.instance_id">实例 {{ identity.instance_id.slice(0, 12) }}</p>
-      <p :title="identity.workspace_id">工作区 {{ identity.workspace_id.slice(0, 12) }}</p>
-      <p>{{ accountStore.currentAccount?.name || '尚未选择账本' }}<template v-if="accountStore.currentAccountId"> · 编号 {{ accountStore.currentAccountId }}</template></p>
+      <p :title="identity.instance_id">{{ detailed ? '实例 ' + identity.instance_id : '连接正常' }}</p>
+      <p v-if="detailed" :title="identity.workspace_id">工作区 {{ identity.workspace_id }}</p>
+      <p>{{ accountStore.currentAccount?.name || '尚未选择账本' }}<template v-if="detailed && accountStore.currentAccountId"> · 编号 {{ accountStore.currentAccountId }}</template></p>
     </template>
     <p v-else role="status">正在核对连接…</p>
     <el-button v-if="error || accountStore.connectionError" size="small" :loading="loading" @click="loadIdentity">重新核对</el-button>
@@ -23,6 +23,8 @@ import { useAuthStore } from '../stores/auth'
 
 const accountStore = useAccountStore()
 const authStore = useAuthStore()
+// detailed：管理维护页「连接诊断」tab 用完整实例号/工作区号/账本编号；侧栏级日常界面只看「连接正常」
+const props = defineProps({ detailed: { type: Boolean, default: false } })
 const identity = ref(null)
 const loading = ref(false)
 const error = ref('')
