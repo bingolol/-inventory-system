@@ -12,7 +12,12 @@
       <p v-if="notice" role="status" data-testid="todo-form-closed">{{ notice }}</p>
       <p v-if="!items.length">暂无未完成待办（仅限本地已登记资料）。</p>
       <p v-else>待处理 {{ activeCount }} 项 · 暂缓 {{ items.length - activeCount }} 项</p>
-      <article v-for="item in items" :key="item.key" class="todo-item" :data-task-key="item.key">
+      <p v-if="props.compact && items.length > visibleItems.length" class="todo-more">
+        <el-button link type="primary" @click="expanded = true">
+          查看全部 {{ items.length }} 项（含暂缓 {{ items.length - activeCount }} 项）
+        </el-button>
+      </p>
+      <article v-for="item in visibleItems" :key="item.key" class="todo-item" :data-task-key="item.key">
         <div class="todo-title"><strong>{{ item.title }}</strong><span class="status-badge info">{{ statusLabels[item.status] }}</span></div>
         <p v-if="item.decision_stale" role="alert" class="todo-stale">该决定因内容变化失效，请按当前情况重新核对。</p>
         <p>{{ item.reason }}</p>
@@ -62,6 +67,13 @@ const store = useAccountStore()
 const asOf = ref(today()), items = ref([]), activeCount = ref(0), loading = ref(false), saving = ref(false), error = ref('')
 const editing = ref(null), editingAccount = ref(''), editingTitle = ref(''), notice = ref('')
 const draftFingerprint = ref('')
+const props = defineProps({ compact: { type: Boolean, default: false } })
+const expanded = ref(false)
+const visibleItems = computed(() => {
+  if (!props.compact || expanded.value) return items.value
+  // 首屏只给 5 条：优先未暂缓的（后端已排序，这里只截断，不重排）
+  return items.value.filter(item => item.status !== 'deferred').slice(0, 5)
+})
 const editingItem = computed(() => items.value.find(row => row.key === editing.value) || null)
 const contentChanged = computed(() => !!editingItem.value && editingItem.value.fingerprint !== draftFingerprint.value)
 const reason = ref(''), dueOn = ref(''), deadlineSource = ref(''), deadlineConfirmed = ref(false)

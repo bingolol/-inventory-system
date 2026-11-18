@@ -14,12 +14,12 @@ beforeEach(() => {
   ElMessageBox.confirm.mockReset().mockResolvedValue()
 })
 
-function render() {
+function render(props = {}) {
   const pinia = createPinia()
   const store = useAccountStore(pinia)
   store.setAccounts([{ id: 1, name: '虚构甲' }, { id: 2, name: '虚构乙' }])
   store.setCurrentAccount(1)
-  return { store, wrapper: mount(DashboardTodo, { global: { plugins: [pinia], directives: { loading: () => {} }, stubs: { 'el-button': { template: '<button><slot /></button>' } } } }) }
+  return { store, wrapper: mount(DashboardTodo, { props, global: { plugins: [pinia], directives: { loading: () => {} }, stubs: { 'el-button': { template: '<button><slot /></button>' } } } }) }
 }
 
 it('查询失败明确显示，重试成功才显示无待办', async () => {
@@ -217,5 +217,49 @@ it('内容漂移导致确认期限失效时，界面明确写出决定已失效'
   expect(staleRow.find('[role="alert"]').attributes('class')).toContain('todo-stale')
   // 暂缓被正常认领时不得出现失效提示（#74 的另一种情形）
   expect(wrapper.find('[data-task-key="intake:8"]').text()).not.toContain('该决定因内容变化失效')
+  wrapper.unmount()
+})
+
+const todoItem = (key, status) => ({ key, title: `事项 ${key}`, status,
+  source: {}, taxpayer_identity: { type: 'unverified' }, deadline: { status: 'unverified' } })
+const sevenWithOneDeferred = () => [
+  ...[1, 2, 3, 4, 5, 6].map(n => todoItem(`t${n}`, 'pending_confirmation')),
+  todoItem('d1', 'deferred'),
+]
+
+it('compact 模式首屏最多 5 条未暂缓项，暂缓项不出现', async () => {
+  getBusinessTodos.mockResolvedValue({ items: sevenWithOneDeferred(), active_count: 6 })
+  const { wrapper } = render({ compact: true })
+  await flushPromises()
+  expect(wrapper.findAll('.todo-item').length).toBe(5)
+  // 只截断不重排：接口顺序里的前 5 条未暂缓项可见，第 6 条与暂缓项不可见
+  for (let n = 1; n <= 5; n++) expect(wrapper.find(`[data-task-key="t${n}"]`).exists()).toBe(true)
+  expect(wrapper.find('[data-task-key="t6"]').exists()).toBe(false)
+  expect(wrapper.find('[data-task-key="d1"]').exists()).toBe(false)
+  expect(wrapper.findAll('button').find(b => b.text() === '查看全部 7 项（含暂缓 1 项）')).toBeDefined()
+  wrapper.unmount()
+})
+
+it('compact 模式点查看全部后全部项（含暂缓）出现', async () => {
+  getBusinessTodos.mockResolvedValue({ items: sevenWithOneDeferred(), active_count: 6 })
+  const { wrapper } = render({ compact: true })
+  await flushPromises()
+  expect(wrapper.findAll('.todo-item').length).toBe(5)
+  await wrapper.findAll('button').find(b => b.text().includes('查看全部')).trigger('click')
+  await flushPromises()
+  expect(wrapper.findAll('.todo-item').length).toBe(7)
+  expect(wrapper.find('[data-task-key="t6"]').exists()).toBe(true)
+  expect(wrapper.find('[data-task-key="d1"]').exists()).toBe(true)
+  wrapper.unmount()
+})
+
+it('非 compact（默认）渲染全部项，与旧版一致且不出现查看全部', async () => {
+  getBusinessTodos.mockResolvedValue({ items: sevenWithOneDeferred(), active_count: 6 })
+  const { wrapper } = render()
+  await flushPromises()
+  expect(wrapper.findAll('.todo-item').length).toBe(7)
+  expect(wrapper.find('[data-task-key="t6"]').exists()).toBe(true)
+  expect(wrapper.find('[data-task-key="d1"]').exists()).toBe(true)
+  expect(wrapper.findAll('button').find(b => b.text().includes('查看全部'))).toBeUndefined()
   wrapper.unmount()
 })
