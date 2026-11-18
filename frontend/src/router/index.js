@@ -10,6 +10,15 @@ function viewComponent(view) {
   return load
 }
 
+// 落地页视图注册：import.meta.glob 静态可分析，字符串拼接的动态 import Vite 不生成
+// context 模块，构建产物里没有落地页 chunk，运行时导航 404 退回首页（e2e 门禁实抓）。
+const landingViews = import.meta.glob('../views/landings/*.vue')
+function landingComponent(view) {
+  const load = landingViews[`../views/landings/${view}.vue`]
+  if (!load) throw new Error(`落地页引用了不存在的视图：${view}（请检查 LANDING 映射）`)
+  return load
+}
+
 const toRoute = (entry) => ({
   path: entry.path,
   name: entry.view,
@@ -33,7 +42,7 @@ for (const section of companyMenu) {
   const view = LANDING[section.key]
   if (!view) continue
   menuRoutes.push({ path: section.path, name: view,
-    component: () => import('../views/landings/' + view + '.vue'),
+    component: landingComponent(view),
     meta: { title: section.title, desc: '', section: section.key } })
 }
 for (const entry of flattenMenuEntries(personalMenu)) {

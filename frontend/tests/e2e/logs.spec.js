@@ -11,7 +11,8 @@ test.describe('操作日志', () => {
 
   test.beforeEach(async ({ page }) => {
     const initial = waitLogsRequest(page);
-    await page.goto('/logs');
+    // 操作日志已并入管理维护页的 tab，旧地址 /logs 重定向到 /admin?tab=logs
+    await page.goto('/admin?tab=logs');
     await initial;
     await expect(page.locator('.page-title:has-text("操作日志")')).toBeVisible();
     await waitListLoaded(page);

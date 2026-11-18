@@ -7,7 +7,8 @@ test('浏览器与独立助手共享测试账本，原件上传后可以回读',
   const health = await page.request.get(`${runtime.backend_url}/api/health`)
   assertTestHealth(runtime, await health.json())
   await page.goto('/inventory-goods')
-  await expect(page.getByRole('region', { name: '连接信息' })).toContainText('隔离测试公司')
+  // 侧栏账本名显示 currentAccount.name（Layout.vue .side-nm-sub），证明浏览器在隔离账本上
+  await expect(page.locator('.side-nm-sub')).toContainText('隔离测试公司')
   await expect(page.locator('.el-tab-pane:visible .el-table__row').filter({ hasText: '助手隔离样例' }).first()).toBeVisible()
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
   const headers = { 'X-Instance-ID': runtime.identity.instance_id,

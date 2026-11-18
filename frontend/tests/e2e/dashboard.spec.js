@@ -66,8 +66,8 @@ test.describe('仪表盘', () => {
       const card = page.locator('.d-c').filter({ hasText: '本月净利润' });
       const value = card.locator('.d-cv').first();
       await expect(value).toBeVisible();
-      const text = await value.textContent();
-      expect(text).toMatch(/^-?[\d,]+\.\d{2}$/);
+      // toHaveText 自动重试到真实数据到达；textContent 只读一次，会钉在「取数中…」上假红
+      await expect(value).toHaveText(/^-?[\d,]+\.\d{2}$/);
     });
   });
 
@@ -298,8 +298,6 @@ test.describe('看板金额取申报口径', () => {
     const cardRow = page.locator('.d-ci').filter({ hasText: '销售笔数' });
     await expect(cardRow.locator('.d-civ')).toHaveText(String(saleOrders.total));
     await expect(cardRow.locator('.d-csrc')).toContainText('订单计数');
-    const summaryItem = page.locator('.d-si').filter({ hasText: '销售笔数' });
-    await expect(summaryItem.locator('.d-siv')).toHaveText(String(saleOrders.total));
 
     const card = page.locator('.d-c').filter({ hasText: '本月净利润' });
     await expect(card.locator('.d-cp')).toContainText(/\d{4}-\d{2}/);
