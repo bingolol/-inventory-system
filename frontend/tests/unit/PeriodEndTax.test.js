@@ -6,7 +6,12 @@ import PeriodEndTax from '../../src/views/PeriodEndTax.vue'
 vi.mock('../../src/views/TaxReport.vue', () => ({ default: { template: '<div class="stub-view" />' } }))
 vi.mock('../../src/views/SurchargeDeclaration.vue', () => ({ default: { template: '<div class="stub-view" />' } }))
 vi.mock('../../src/views/MonthClose.vue', () => ({ default: { template: '<div class="stub-view" />' } }))
-vi.mock('../../src/views/TaxGuide.vue', () => ({ default: { template: '<div class="stub-view" />' } }))
+vi.mock('../../src/views/TaxGuide.vue', () => ({
+  default: {
+    props: ['focusPeriod'],
+    template: '<div class="stub-view" data-testid="stub-guide" :data-focus-period="focusPeriod" />',
+  },
+}))
 vi.mock('../../src/views/HistoricalTaxEvidence.vue', () => ({ default: { template: '<div class="stub-view" />' } }))
 
 // 用可断言 props 的替身截获透传，不真的挂载缴款差异区块
@@ -59,6 +64,18 @@ describe('期末税务页读期间参数（T2.4）', () => {
     const diff = wrapper.find('[data-testid="stub-diff"]')
     expect(diff.attributes('data-period')).toBe('2025')
     expect(diff.attributes('data-tax')).toBe('income_tax')
+    wrapper.unmount()
+  })
+
+  it('待办直达 period 透传给办税引导子组件（T2.4 遗留）', async () => {
+    const wrapper = await render('/period-end-tax?tab=guide&period=2026-09')
+    expect(wrapper.find('[data-testid="stub-guide"]').attributes('data-focus-period')).toBe('2026-09')
+    wrapper.unmount()
+  })
+
+  it('无 period 时引导收到空串，回退现有 guidePeriod/fallback 行为', async () => {
+    const wrapper = await render('/period-end-tax?tab=guide')
+    expect(wrapper.find('[data-testid="stub-guide"]').attributes('data-focus-period')).toBe('')
     wrapper.unmount()
   })
 

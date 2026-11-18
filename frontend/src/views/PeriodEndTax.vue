@@ -2,7 +2,7 @@
   <el-card shadow="never">
     <template #header><div class="card-header"><span class="page-title">期末税务</span></div></template>
     <el-tabs v-model="activeTab">
-      <el-tab-pane label="办税引导" name="guide" lazy><TaxGuide /></el-tab-pane>
+      <el-tab-pane label="办税引导" name="guide" lazy><TaxGuide :focus-period="focusPeriod" /></el-tab-pane>
       <el-tab-pane label="税务报表" name="tax" lazy><TaxReport /></el-tab-pane>
       <el-tab-pane label="附加税申报" name="surcharge" lazy><SurchargeDeclaration /></el-tab-pane>
       <el-tab-pane label="缴款差异" name="paydiff" lazy>
