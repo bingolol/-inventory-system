@@ -31,6 +31,17 @@ def _task(key, kind, title, reason, route, source, period_start, period_end, tax
     return data
 
 
+# 待办排序：已超期 → 临近期限 → 执行失败 → 其他；
+# 同组按期限升序，无期限的排同组末尾；再按业务日期、编号稳定排序。
+def _sort_key(task):
+    deadline = task.get('deadline') or {}
+    overdue = deadline.get('overdue')
+    due_on = deadline.get('due_on')
+    group = 0 if overdue is True else (1 if due_on else (2 if task['status'] == 'execution_failed' else 3))
+    has_due = 0 if due_on else 1
+    return (group, has_due, due_on or '', task.get('period_end') or '', task['key'])
+
+
 def _intakes(db, account_id, as_of):
     rows = db.query(models.InvoiceIntake, models.IntakeBusiness).outerjoin(models.IntakeBusiness,
         models.IntakeBusiness.intake_id == models.InvoiceIntake.id).filter(models.InvoiceIntake.account_id == account_id).all()
@@ -366,6 +377,8 @@ def list_business_todos(db, account_id, as_of):
             task['deadline'] = {'status': 'confirmed' if verified else 'unverified', 'due_on': deadline['due_on'] if verified else None,
                 'source': deadline['source'] if deadline else '期限来源待核实',
                 'overdue': as_of > date.fromisoformat(deadline['due_on']) if verified else None}
+        # 排序读富化后的 status/deadline，键尾带 key 保证同一份数据顺序确定。
+        tasks.sort(key=_sort_key)
         return {'as_of': as_of.isoformat(), 'items': tasks, 'active_count': sum(task['status'] != 'deferred' for task in tasks),
             'note': '仅反映本地已登记业务与证据；未登记不代表外部未办理，完成事项自动消除。'}
     except BusinessError:

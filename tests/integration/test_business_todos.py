@@ -400,3 +400,101 @@ def test_certification_period_is_unknown_until_explicit_evidence_confirmed(clien
     after = next(row for row in listing(client)['items'] if row['key'] == task['key'])
     assert after['period_start'] == '2026-11-01'
     assert len(after['decision_history']) == 2
+
+
+def _expected_sort_key(row):
+    """任务书排序语义的测试侧编码：组0超期→组1有期限→组2执行失败→组3其余；
+    组内无期限排末尾，再按 (due_on, period_end, key) 升序。"""
+    deadline = row['deadline']
+    return (0 if deadline['overdue'] is True else (1 if deadline['due_on'] else
+            (2 if row['status'] == 'execution_failed' else 3)),
+            0 if deadline['due_on'] else 1, deadline['due_on'] or '',
+            row['period_end'] or '', row['key'])
+
+
+def _position(items, row):
+    return [index for index, item in enumerate(items) if item['key'] == row['key']][0]
+
+
+def _make_pending_payment_with_deadline(client, filename, due_on='2026-10-26'):
+    """先例同 test_deadlines_require_exact_tax_period_and_historical_identity：
+    报表版本 + 历史原件审核出 pending_payment，再设已确认期限。"""
+    from tests.integration.test_report_versions import create_version
+    from tests.integration.test_report_evidence import upload, review_body
+    version = create_version(client)
+    evidence, _ = upload(client, version)
+    assert client.post('/api/report-versions/evidence/review', headers=headers(), json=review_body(version, evidence,
+        tax_metrics={'accrual_cumulative': '0', 'prepaid_cumulative': '0', 'due_current': '30', 'paid_current': None,
+                     'unit': '元', 'source': '虚构缴款通知应补栏'})).status_code == 200
+    task = next(row for row in listing(client)['items'] if row['kind'] == 'pending_payment')
+    # 身份已确认才设得了期限；unverified 时必 422，测不到期限逻辑。
+    assert task['taxpayer_identity']['type'] != 'unverified', (
+        "本用例需要已确认身份；unverified 时设截止日必然 422，测不到截止日逻辑")
+    saved = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
+        'expected_fingerprint': task['fingerprint'], 'expected_revision': 0, 'action': 'set_deadline',
+        'reason': '核对虚构缴款通知', 'deadline': {'due_on': due_on, 'source': '虚构缴款通知第1页；用户明确确认',
+        'confirmed': True, 'tax_kind': 'income_tax', 'period_start': task['period_start'],
+        'period_end': task['period_end'], 'taxpayer_type': task['taxpayer_identity']['type']}},
+        headers=headers())
+    assert saved.status_code == 200, saved.text
+    return task
+
+
+def test_todo_listing_is_deterministic_across_calls(client):
+    """①同一份数据两次调用 items 完全一致，且整表按排序键非降（键尾带 key 兜底）。
+
+    造数跨组（组0超期 + 组3无期限），让非降断言真正分辨排序行为，
+    不给"拼接顺序恰好等于排序序"的数据盲区留过路。
+    """
+    create_intake(client, '排序稳定性.pdf')
+    complete_purchase(client, '排序垫付待入账.pdf')
+    _make_pending_payment_with_deadline(client, '排序超期缴款.pdf')
+    items = listing(client, as_of='2026-10-27')['items']
+    assert len(items) >= 3
+    assert listing(client, as_of='2026-10-27')['items'] == items
+    keys = [_expected_sort_key(row) for row in items]
+    assert keys == sorted(keys)
+
+
+def test_overdue_todo_lists_first(client):
+    """②已超期任务排最前（组0），无期限对照任务排其后。"""
+    control_id = create_intake(client, '排序超期对照.pdf')
+    task = _make_pending_payment_with_deadline(client, '排序超期缴款.pdf')
+    items = listing(client, as_of='2026-10-27')['items']
+    overdue = next(row for row in items if row['key'] == task['key'])
+    assert overdue['deadline']['due_on'] == '2026-10-26'
+    assert overdue['deadline']['overdue'] is True
+    control = next(row for row in items if row['key'] == f'intake:{control_id}')
+    assert control['deadline']['overdue'] is not True
+    assert items[0]['key'] == task['key']
+    assert _position(items, overdue) < _position(items, control)
+
+
+def test_todo_with_deadline_lists_before_todo_without(client):
+    """③有已确认期限（未超期）的任务排在无期限任务之前（组1 < 组3）。"""
+    plain_id = create_intake(client, '排序无期限.pdf')
+    task = _make_pending_payment_with_deadline(client, '排序有期限缴款.pdf')
+    items = listing(client)['items']
+    due = next(row for row in items if row['key'] == task['key'])
+    assert due['deadline']['due_on'] == '2026-10-26'
+    assert due['deadline']['overdue'] is False
+    plain = next(row for row in items if row['key'] == f'intake:{plain_id}')
+    assert plain['deadline']['due_on'] is None
+    assert _position(items, due) < _position(items, plain)
+
+
+def test_execution_failed_todo_lists_before_plain_todo(client):
+    """④执行失败任务排在普通任务之前（组2 < 组3）。先例：不完整采购事实预演失败。"""
+    plain_id = create_intake(client, '排序普通待办.pdf')
+    failed_id = create_intake(client, '排序执行失败.pdf')
+    assert client.patch(f'/api/intakes/{failed_id}/business/facts', headers=headers(),
+        json={'expected_revision': 0, 'changes': {'business_kind': 'purchase'}}).status_code == 200
+    preview = client.post(f'/api/intakes/{failed_id}/business/preview', headers=headers()).json()
+    assert preview['status'] == 'failed', preview
+    items = listing(client)['items']
+    failed = next(row for row in items if row['key'] == f'intake:{failed_id}')
+    plain = next(row for row in items if row['key'] == f'intake:{plain_id}')
+    assert failed['status'] == 'execution_failed'
+    assert plain['status'] == 'pending_confirmation'
+    assert plain['deadline']['due_on'] is None
+    assert _position(items, failed) < _position(items, plain)
