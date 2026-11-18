@@ -20,22 +20,15 @@
         </div>
       </div>
       <nav class="side-nav">
-        <template v-for="item in menuItems" :key="item.title">
-          <div class="sg" v-if="item.children">
-            <div class="sgt" v-if="!collapsed"><el-icon class="sgt-ic"><component :is="menuIcons[item.icon]" /></el-icon>{{ item.title }}</div>
-            <div class="sg-sep" v-else></div>
-            <a class="si" v-for="ch in item.children" :key="ch.path" :class="{ active: isActive(ch.path) }" :title="collapsedTitle(ch)" @click="handleMenuSelect(ch.path)">
-              <span class="si-ic"><el-icon><component :is="menuIcons[ch.icon]" /></el-icon></span><span class="si-txt">{{ ch.title }}</span>
-              <span class="si-badge" v-if="!collapsed && badgeCount(ch)">{{ badgeCount(ch) }}</span>
-              <span class="si-dot" v-else-if="collapsed && badgeCount(ch)"></span>
-            </a>
-          </div>
-          <a v-else class="si" :class="{ active: isActive(item.path) }" :title="collapsedTitle(item)" @click="handleMenuSelect(item.path)">
-            <span class="si-ic"><el-icon><component :is="menuIcons[item.icon]" /></el-icon></span><span class="si-txt">{{ item.title }}</span>
-            <span class="si-badge" v-if="!collapsed && badgeCount(item)">{{ badgeCount(item) }}</span>
-            <span class="si-dot" v-else-if="collapsed && badgeCount(item)"></span>
-          </a>
-        </template>
+        <a v-for="item in menuItems" :key="item.key" class="si"
+           :class="{ active: activeSectionKey === item.key }"
+           :href="item.path" :title="collapsedTitle(item)"
+           @click.prevent="handleMenuSelect(item.path)">
+          <span class="si-ic"><el-icon><component :is="menuIcons[item.icon]" /></el-icon></span>
+          <span class="si-txt">{{ item.title }}</span>
+          <span class="si-badge" v-if="!collapsed && sectionBadge(item)">{{ sectionBadge(item) }}</span>
+          <span class="si-dot" v-else-if="collapsed && sectionBadge(item)"></span>
+        </a>
       </nav>
       <ConnectionStatus />
       <button class="side-toggle" type="button" :title="collapsed ? '展开菜单' : '折叠菜单'" @click="toggleCollapsed">
@@ -67,6 +60,7 @@
       </el-header>
       <el-main class="app-body">
         <TaxGuideReturn />
+        <SectionNav />
         <router-view v-if="route.path === '/login' || (selectedAccountExists && !accountStore.connectionError)" :key="currentAccountId" />
         <el-alert v-else-if="accountStore.connectionError" :title="accountStore.connectionError" type="error" :closable="false" show-icon />
         <el-empty v-else description="请在左侧明确选择要操作的账本，选择后再开始处理业务。" />
@@ -190,12 +184,12 @@ import productsApi from '../api/products'
 import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
 import { useEnumsStore } from '../stores/enums'
-import { companyMenu, personalMenu, flattenMenuEntries, filterMenuByRole } from '../composables/menuConfig'
+import { companyMenu, personalMenu, filterMenuByRole, sectionOfPath } from '../composables/menuConfig'
 import { useAccountManagement } from '../composables/useAccountManagement'
 import { menuIcons } from '../constants/menuIcons'
-import { matchMenuPath } from '../utils/menuActive'
 import ConfirmDialog from './ConfirmDialog.vue'
 import TaxGuideReturn from './TaxGuideReturn.vue'
+import SectionNav from './SectionNav.vue'
 import ConnectionStatus from './ConnectionStatus.vue'
 import QualificationFacts from './QualificationFacts.vue'
 import { ArrowDown, Fold, Expand } from '@element-plus/icons-vue'
@@ -284,9 +278,8 @@ const toggleCollapsed = () => {
   localStorage.setItem(COLLAPSE_KEY, collapsed.value ? '1' : '0')
 }
 
-// 高亮：全菜单里匹配当前路径的那一个（matchMenuPath 取最长候选，精确优先、互前缀入口不双亮）
-const activeMenuPath = computed(() => matchMenuPath(flattenMenuEntries(menuItems.value).map(e => e.path), route.path))
-const isActive = (path) => activeMenuPath.value === path
+// 高亮：当前路由属于哪个一级入口（sectionOfPath 取最长前缀，二级页也点亮对应一级）
+const activeSectionKey = computed(() => sectionOfPath(route.path, menuItems.value)?.key ?? null)
 
 // ── 徽标：入口的 badge 字段声明数据源，目前只有资料收件箱的待整理（pending）份数 ──
 const intakePending = ref(0)
@@ -303,11 +296,12 @@ const refreshIntakeBadge = async () => {
     intakePending.value = 0
   }
 }
-const badgeCount = (entry) => entry.badge === 'intake-pending' ? intakePending.value : 0
-const collapsedTitle = (entry) => {
+// 徽标：收件箱一级入口显示待整理份数；其余入口不显示
+const sectionBadge = (section) => section.key === 'inbox' ? intakePending.value : 0
+const collapsedTitle = (section) => {
   if (!collapsed.value) return null
-  const pending = badgeCount(entry)
-  return pending > 0 ? `${entry.title}（待整理 ${pending} 份）` : entry.title
+  const pending = sectionBadge(section)
+  return pending > 0 ? `${section.title}（待整理 ${pending} 份）` : section.title
 }
 
 const currentDate = ref('')
