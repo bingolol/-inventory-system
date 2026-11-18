@@ -1,11 +1,20 @@
 <template>
   <div class="d" v-loading="loading">
-    <div class="page-title-row"><span class="page-title">仪表盘</span></div>
+    <div class="page-title-row"><span class="page-title">工作台</span></div>
     <el-alert v-if="errors.profit || errors.inventory || errors.receivable || errors.tax" type="warning" :closable="false" show-icon style="margin-bottom:12px;">
       <template #title>
         部分数据加载失败，<el-button type="primary" link @click="loadAll">点击重试</el-button>
       </template>
     </el-alert>
+    <!-- 待办优先 -->
+    <div style="margin-bottom:16px;"><DashboardTodo compact /></div>
+
+    <!-- 快捷操作 -->
+    <div class="d-quick" data-testid="workbench-quick">
+      <span class="d-btn" @click="router.push('/intake?upload=1')">上传资料</span>
+      <span class="d-btn" @click="router.push('/daily')">记一笔</span>
+    </div>
+
     <!-- Row 1: 4 metrics -->
     <div class="d-row">
       <div class="d-c">
@@ -46,60 +55,11 @@
       </div>
     </div>
 
-    <div style="margin-bottom:16px;"><DashboardTodo /></div>
     <DashboardFacts />
 
     <!-- Row 2 -->
     <div class="d-row" style="flex:1;">
       <div class="d-main">
-        <div class="d-box">
-          <div class="d-bh"><span class="d-bt">业务概要</span></div>
-          <div class="d-summary">
-            <div class="d-si"><span class="d-sil">本月收入</span><span class="d-siv">{{ moneyText(profitLoss.total_revenue) }}</span></div>
-            <div class="d-si"><span class="d-sil">本月成本</span><span class="d-siv">{{ moneyText(profitLoss.total_cost) }}</span></div>
-            <div class="d-si"><span class="d-sil">本月费用</span><span class="d-siv">{{ moneyText(profitLoss.total_expenses) }}</span></div>
-            <div class="d-si"><span class="d-sil">销售笔数<span class="d-csrc">（订单计数）</span></span><span class="d-siv">{{ countText(profitLoss.sale_count) }}</span></div>
-            <div class="d-si"><span class="d-sil">商品种类</span><span class="d-siv">{{ inventory.product_count }}</span></div>
-            <div class="d-si"><span class="d-sil">库存总量</span><span class="d-siv">{{ inventory.total_quantity }}</span></div>
-          </div>
-          <div class="d-bh"><span class="d-bt">业务处理</span></div>
-          <div class="d-flow">
-            <div class="d-fstep" @click="router.push('/supply-chain')"><span class="d-ficon" style="background:var(--success-light);">📦</span><span class="d-fname">采购入库</span></div>
-            <span class="d-farrow">→</span>
-            <div class="d-fstep" @click="router.push('/invoices')"><span class="d-ficon" style="background:var(--warning-light);">🧾</span><span class="d-fname">进项发票</span></div>
-            <span class="d-farrow">→</span>
-            <div class="d-fstep" @click="router.push('/funds/transactions?tab=payment')"><span class="d-ficon" style="background:var(--danger-light);">💳</span><span class="d-fname">采购付款</span></div>
-          </div>
-          <div class="d-flow" style="margin-top:8px;">
-            <div class="d-fstep" @click="router.push('/sales-customers')"><span class="d-ficon" style="background:var(--primary-light);">📋</span><span class="d-fname">销售开单</span></div>
-            <span class="d-farrow">→</span>
-            <div class="d-fstep" @click="router.push('/invoices')"><span class="d-ficon" style="background:var(--warning-light);">🧾</span><span class="d-fname">销项发票</span></div>
-            <span class="d-farrow">→</span>
-            <div class="d-fstep" @click="router.push('/funds/transactions')"><span class="d-ficon" style="background:var(--success-light);">💰</span><span class="d-fname">收款</span></div>
-          </div>
-          <div class="d-flow" style="margin-top:8px;">
-            <div class="d-fstep" @click="router.push('/expense-outlay')"><span class="d-ficon" style="background:var(--danger-light);">💸</span><span class="d-fname">费用</span></div>
-            <span class="d-farrow">→</span>
-            <div class="d-fstep" @click="router.push('/funds/transactions?tab=payment')"><span class="d-ficon" style="background:var(--danger-light);">💳</span><span class="d-fname">付款</span></div>
-            <span class="d-farrow">→</span>
-            <div class="d-fstep" @click="router.push('/bank-reconcile')"><span class="d-ficon" style="background:var(--warning-light);">🏦</span><span class="d-fname">银行对账</span></div>
-            <span class="d-farrow">→</span>
-            <div class="d-fstep" @click="router.push('/period-end-tax?tab=close')"><span class="d-ficon" style="background:var(--primary-light);">🔒</span><span class="d-fname">月结</span></div>
-          </div>
-          <div class="d-bh" style="margin-top:14px;"><span class="d-bt">数据查看</span></div>
-          <div class="d-acts">
-            <span class="d-btn" @click="router.push('/financial-overview')">📊 财务总览</span>
-            <span class="d-btn" @click="router.push('/bank-accounts')">🏦 银行账户</span>
-            <span class="d-btn" @click="router.push('/financial-reports')">📄 财务报表</span>
-            <span class="d-btn" @click="router.push('/period-end-tax')">🏛️ 期末税务</span>
-            <span class="d-btn" @click="router.push('/bank-reconcile')">🏦 银行对账</span>
-            <span class="d-btn" @click="router.push('/funds/transactions')">💰 收款管理</span>
-            <span class="d-btn" @click="router.push('/funds/transactions?tab=payment')">💳 付款管理</span>
-            <span class="d-btn" @click="router.push('/fixed-assets')">🏗️ 固定资产</span>
-            <span class="d-btn" @click="router.push('/period-end-tax?tab=close')">🔒 期末处理</span>
-          </div>
-        </div>
-
         <div class="d-box">
           <div class="d-bh"><span class="d-bt">库存预警</span><span class="d-bl" @click="router.push('/supply-chain')">全部 →</span></div>
           <table class="d-tbl" v-if="alerts.length">
@@ -200,23 +160,10 @@ useAccountAwareData(loadAll)
 .d-bl { font-size: 12px; color: var(--text-secondary); cursor: pointer; }
 .d-bl:hover { color: var(--primary); }
 
-.d-acts { display: flex; gap: 8px; flex-wrap: wrap; }
-
-/* Summary grid */
-.d-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.d-si { background: var(--bg-elevated); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
-.d-sil { font-size: 11px; color: var(--text-secondary); }
-.d-siv { font-size: 18px; font-weight: 700; color: var(--text-primary); font-family: var(--font-mono); }
+/* 快捷操作 */
+.d-quick { display: flex; gap: 8px; margin-bottom: 16px; }
 .d-btn { display: inline-flex; align-items: center; gap: 4px; padding: 6px 12px; border: 1px solid var(--border-lighter); border-radius: 8px; font-size: 12px; color: var(--text-regular); cursor: pointer; background: var(--bg-card); }
 .d-btn:hover { background: var(--bg-hover); border-color: var(--border-light); }
-
-/* Business flow */
-.d-flow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.d-fstep { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border-lighter); border-radius: 8px; cursor: pointer; background: var(--bg-card); }
-.d-fstep:hover { background: var(--bg-hover); }
-.d-ficon { width: 24px; height: 24px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 14px; }
-.d-fname { font-size: 12px; font-weight: 500; color: var(--text-primary); }
-.d-farrow { color: var(--border-light); font-size: 14px; }
 
 .d-tbl { width: 100%; border-collapse: collapse; }
 .d-tbl th { text-align: left; padding: 8px 10px; font-size: 11px; font-weight: 600; color: var(--text-secondary); border-bottom: 1px solid var(--border-lighter); }
