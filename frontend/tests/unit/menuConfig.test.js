@@ -84,9 +84,9 @@ describe('菜单单一配置', () => {
     expect(entry).toMatchObject({
       path: '/users', title: '用户管理', adminOnly: true,
     })
-    // 侧栏入口（一级节点与展平叶子）不得标 adminOnly，按角色收口只发生在管理维护
-    const allCompany = [...companyMenu, ...companyEntries]
-    expect(allCompany.filter(e => e.adminOnly)).toEqual([])
+    // 侧栏入口（一级节点与展平叶子，含个人账本）不得标 adminOnly，按角色收口只发生在管理维护
+    const sidebarEntries = [...companyMenu, ...companyEntries, ...personalEntries]
+    expect(sidebarEntries.filter(e => e.adminOnly)).toEqual([])
   })
 
   it('filterMenuByRole：companyMenu 无 adminOnly，普通用户与管理员同构', () => {
