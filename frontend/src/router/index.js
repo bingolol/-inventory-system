@@ -43,6 +43,11 @@ const routes = [
   { path: '/reconciliations', redirect: '/finance/receivable/aging' },
   { path: '/tax-report', redirect: '/period-end-tax' },
   { path: '/period-close', redirect: '/period-end-tax?tab=close' },
+  // ── 临时桥：一级入口 path 的中间态落点，T1.3 落地页合并时由该票拆除 ──
+  { path: '/daily', redirect: '/supply-chain' },
+  { path: '/funds', redirect: '/funds/transactions' },
+  { path: '/stock', redirect: '/inventory-goods' },
+  { path: '/reports', redirect: '/financial-overview' },
   // ── 404 ──
   { path: '/:pathMatch(.*)*', name: 'NotFound', redirect: '/' },
 ]
