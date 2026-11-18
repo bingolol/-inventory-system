@@ -2,7 +2,8 @@ import { test, expect } from '@playwright/test';
 
 test.describe('数据备份', () => {
   test.beforeEach(async ({ page }) => {
-    await page.goto('/backup');
+    // 备份页已并入管理维护页的 tab，旧地址 /backup 重定向到 /admin?tab=backup
+    await page.goto('/admin?tab=backup');
     await page.waitForSelector('.backup-page', { timeout: 10000 });
   });
 

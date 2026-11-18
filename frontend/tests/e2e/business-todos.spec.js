@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { loadIsolatedRuntime } from '../support/isolated-runtime.js'
+import { todoActionLabel } from '../../src/utils/todoActions'
 const runtime = loadIsolatedRuntime()
 
 test('待办分层认领：暂缓扛住内容漂移，已确认期限漂移后明确失效', async ({ page }) => {
@@ -33,6 +34,8 @@ test('待办分层认领：暂缓扛住内容漂移，已确认期限漂移后�
       expected_revision: current.decision_revision, action: 'defer', reason: '虚构：等资料回话' } })).status()).toBe(200)
   expect((await saveFacts({ description: '虚构：供应商回话后再核' }, 1)).status()).toBe(200)
   await page.reload()
+  // 工作台首屏只列未暂缓项，暂缓行要点「查看全部」展开后才能看到
+  await page.getByTestId('business-todos').getByRole('button', { name: /查看全部/ }).click()
   await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
   await expect(row).not.toContainText('该决定因内容变化失效')
 
@@ -79,8 +82,11 @@ test('待办支持暂缓、刷新、可信来源展示与查询失败重试', as
   await row.getByRole('button', { name: '处理决定', exact: true }).click()
   await row.getByLabel('待办决定原因').fill('虚构资料待补充，不改变余额')
   await row.getByRole('button', { name: '暂缓处理', exact: true }).click()
+  // 工作台首屏只列未暂缓项，暂缓行要点「查看全部」展开后才能看到（刷新后要重新展开）
+  await panel.getByRole('button', { name: /查看全部/ }).click()
   await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
   await page.reload()
+  await panel.getByRole('button', { name: /查看全部/ }).click()
   await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
   await row.getByText('查看来源及处理记录', { exact: true }).click()
   await expect(row).toContainText('虚构资料待补充，不改变余额')
@@ -98,8 +104,10 @@ test('待办支持暂缓、刷新、可信来源展示与查询失败重试', as
   await row.getByLabel('待办决定原因').fill('虚构资料已补充，恢复核对')
   await row.getByRole('button', { name: '恢复处理', exact: true }).click()
   await expect(row.locator('.status-badge')).toHaveText('待确认')
-  await row.getByRole('button', { name: '去核对', exact: true }).click()
-  await expect(page).toHaveURL(/\/intake$/)
+  await row.getByRole('button', { name: todoActionLabel('missing_facts'), exact: true }).click()
+  // 主按钮文案按 kind 映射；收件箱只消费一次 intake 参数（打开抽屉后从地址栏抹掉），
+  // 断言钉住带资料 id 的带参地址
+  await expect(page).toHaveURL(new RegExp(`/intake\\?intake=${intakeId}`))
 })
 
 test('填写期间内容有变化：先问一次，不确认不落库，确认后才落库', async ({ page }) => {
@@ -137,8 +145,11 @@ test('填写期间内容有变化：先问一次，不确认不落库，确认�
   await row.getByRole('button', { name: '暂缓处理', exact: true }).click()
   await expect(gate).toBeVisible()
   await gate.getByRole('button', { name: '仍然适用，提交', exact: true }).click()
+  // 工作台首屏只列未暂缓项，暂缓行要点「查看全部」展开后才能看到（刷新后要重新展开）
+  await panel.getByRole('button', { name: /查看全部/ }).click()
   await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
   await page.reload()
+  await panel.getByRole('button', { name: /查看全部/ }).click()
   await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
   await panel.screenshot({ path: `${runtime.output_dir}/business-todos-confirm.png`, animations: 'disabled' })
 })
