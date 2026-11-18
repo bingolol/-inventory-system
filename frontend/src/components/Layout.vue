@@ -30,7 +30,6 @@
           <span class="si-dot" v-else-if="collapsed && sectionBadge(item)"></span>
         </a>
       </nav>
-      <ConnectionStatus />
       <button class="side-toggle" type="button" :title="collapsed ? '展开菜单' : '折叠菜单'" @click="toggleCollapsed">
         <el-icon><component :is="collapsed ? Expand : Fold" /></el-icon>
       </button>
@@ -42,6 +41,9 @@
           <span class="app-bar-desc" v-if="currentDesc">{{ currentDesc }}</span>
         </div>
         <div class="app-bar-right">
+          <el-button link class="admin-entry" data-testid="admin-entry" @click="router.push('/admin')">
+            <el-icon><Setting /></el-icon> 管理维护
+          </el-button>
           <el-dropdown trigger="click" @command="handleUserCommand">
             <span class="user-dropdown-trigger">
               <span class="user-avatar">{{ username.charAt(0).toUpperCase() }}</span>
@@ -190,9 +192,8 @@ import { menuIcons } from '../constants/menuIcons'
 import ConfirmDialog from './ConfirmDialog.vue'
 import TaxGuideReturn from './TaxGuideReturn.vue'
 import SectionNav from './SectionNav.vue'
-import ConnectionStatus from './ConnectionStatus.vue'
 import QualificationFacts from './QualificationFacts.vue'
-import { ArrowDown, Fold, Expand } from '@element-plus/icons-vue'
+import { ArrowDown, Fold, Expand, Setting } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '../api/index'
 import intakeApi, { INTAKE_CHANGED_EVENT } from '../api/intake'
