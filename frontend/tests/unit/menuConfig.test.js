@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { companyMenu, personalMenu, flattenMenuEntries, filterMenuByRole } from '../../src/composables/menuConfig'
+import { companyMenu, personalMenu, adminMenu, flattenMenuEntries, filterMenuByRole } from '../../src/composables/menuConfig'
 import { menuIcons } from '../../src/constants/menuIcons'
 
 // 菜单配置是侧栏与路由表的唯一来源，这里只测配置这份"外部契约"：
@@ -11,17 +11,26 @@ const companyEntries = flattenMenuEntries(companyMenu)
 const personalEntries = flattenMenuEntries(personalMenu)
 
 describe('菜单单一配置', () => {
-  it('公司账本菜单包含全部 26 个入口', () => {
-    expect(companyEntries).toHaveLength(26)
+  it('公司账本 6 个一级入口共 23 个叶子，个人账本 1 个入口', () => {
+    expect(companyMenu).toHaveLength(6)
+    // 叶子 = 工作台 1 + 收件箱 1 + 日常记账 6 + 资金与对账 4 + 库存与往来 3 + 报表与办税 8
+    expect(companyEntries).toHaveLength(23)
+    expect(personalEntries).toHaveLength(1)
   })
 
-  it('规则库入口挂在报表与税务分组', () => {
-    const group = companyMenu.find(item => item.title === '报表与税务')
-    const entry = group.children.find(item => item.path === '/knowledge-rules')
+  it('一级入口顺序符合定案的信息架构', () => {
+    expect(companyMenu.map(item => item.title))
+      .toEqual(['工作台', '收件箱', '日常记账', '资金与对账', '库存与往来', '报表与办税'])
+    expect(companyMenu.map(item => item.key))
+      .toEqual(['workbench', 'inbox', 'daily', 'funds', 'stock', 'reports'])
+  })
+
+  it('规则库挂在管理维护 adminMenu 且 tab 为 rules', () => {
+    const entry = adminMenu.children.find(item => item.path === '/knowledge-rules')
     expect(entry).toMatchObject({
-      path: '/knowledge-rules', title: '规则库', view: 'KnowledgeRules',
+      path: '/knowledge-rules', title: '规则库', tab: 'rules',
     })
-    expect(group.children.map(item => item.path)).toContain('/report-filling')
+    expect(adminMenu.children.map(item => item.path)).toContain('/logs')
   })
 
   it('各账本内路径唯一且以 / 开头（两套账本可共用页面）', () => {
@@ -49,14 +58,6 @@ describe('菜单单一配置', () => {
     for (const group of groups) expect(group.children.length).toBeGreaterThan(0)
   })
 
-  it('分组顺序与首项符合定案的信息架构', () => {
-    // bigboss 2026-10-25 定案：业务处理 → 报表与税务 → 财务核算 → 基础数据 → 系统管理
-    const groupTitles = companyMenu.filter(item => item.children).map(g => g.title)
-    expect(groupTitles).toEqual(['业务处理', '报表与税务', '财务核算', '基础数据', '系统管理'])
-    const firstGroup = companyMenu.find(item => item.children)
-    expect(firstGroup.children[0]).toMatchObject({ path: '/intake', title: '资料收件箱' })
-  })
-
   it('文案已统一：不存在页内标题覆盖字段', () => {
     for (const entry of [...companyEntries, ...personalEntries]) {
       expect(entry.routeTitle, `${entry.path} 仍保留 routeTitle 覆盖，文案应以菜单名为唯一来源`).toBeUndefined()
@@ -78,29 +79,45 @@ describe('菜单单一配置', () => {
     expect(badged[0]).toMatchObject({ path: '/intake', badge: 'intake-pending' })
   })
 
-  it('用户管理入口挂在系统管理分组且标记 adminOnly', () => {
-    const group = companyMenu.find(item => item.title === '系统管理')
-    expect(group.children.find(item => item.path === '/users')).toMatchObject({
-      path: '/users', title: '用户管理', view: 'UsersManage', adminOnly: true,
+  it('用户管理在 adminMenu.children 且标记 adminOnly', () => {
+    const entry = adminMenu.children.find(item => item.path === '/users')
+    expect(entry).toMatchObject({
+      path: '/users', title: '用户管理', adminOnly: true,
     })
-    // 其余入口不得顺手标 adminOnly（本期只有用户管理按角色收口）
-    const others = [...companyEntries, ...personalEntries].filter(e => e.path !== '/users')
-    expect(others.filter(e => e.adminOnly)).toEqual([])
+    // 侧栏入口（一级节点与展平叶子，含个人账本）不得标 adminOnly，按角色收口只发生在管理维护
+    const sidebarEntries = [...companyMenu, ...companyEntries, ...personalEntries]
+    expect(sidebarEntries.filter(e => e.adminOnly)).toEqual([])
   })
 
-  it('filterMenuByRole：管理员看全量，普通用户滤掉 adminOnly 入口', () => {
-    const asAdmin = filterMenuByRole(companyMenu, 'admin')
-    expect(flattenMenuEntries(asAdmin)).toHaveLength(26)
+  it('filterMenuByRole：companyMenu 无 adminOnly，普通用户与管理员同构', () => {
+    expect(flattenMenuEntries(filterMenuByRole(companyMenu, 'admin'))).toHaveLength(23)
+    expect(flattenMenuEntries(filterMenuByRole(companyMenu, 'user'))).toHaveLength(23)
+  })
 
-    const asUser = filterMenuByRole(companyMenu, 'user')
-    const userPaths = flattenMenuEntries(asUser).map(e => e.path)
-    expect(userPaths).toHaveLength(25)
-    expect(userPaths).not.toContain('/users')
-    expect(userPaths).toContain('/logs')
-    expect(userPaths).toContain('/backup')
-    // 过滤后分组不残留空壳
-    const sysGroup = asUser.find(item => item.title === '系统管理')
-    expect(sysGroup.children.map(c => c.path)).toEqual(['/logs', '/backup'])
+  it('filterMenuByRole：adminMenu 普通用户滤掉 backup/users，管理员看全量', () => {
+    const asUser = filterMenuByRole([adminMenu], 'user')
+    expect(asUser[0].children.map(c => c.tab)).toEqual(['account', 'rules', 'logs'])
+
+    const asAdmin = filterMenuByRole([adminMenu], 'admin')
+    expect(asAdmin[0].children).toHaveLength(5)
+  })
+
+  // 护栏 G-NAV-3：一级入口点了必须能落到真实页面——要么 path 本身是叶子（路由表会注册），
+  // 要么是待落地页的一级入口（T1.3 票为 LANDING_KEYS 里的 key 建落地页）。
+  it('每个一级入口都能落到真实页面（不许指向不存在的路径）', () => {
+    const routerPaths = new Set([...companyEntries, ...personalEntries, ...adminMenu.children].map(e => e.path))
+    const LANDING_KEYS = new Set(['daily', 'funds', 'stock', 'reports'])
+    for (const section of companyMenu) {
+      expect(section.path.startsWith('/')).toBe(true)
+      expect(routerPaths.has(section.path) || LANDING_KEYS.has(section.key),
+        '一级入口 ' + section.key + ' 的 path ' + section.path + ' 既不是叶子也没有落地页').toBe(true)
+    }
+  })
+
+  // 护栏 G-NAV-2：一级 path 不与自己的二级条目重名，否则二级导航自我循环。
+  it('一级 path 不与自己的二级条目重名（否则二级导航自我循环）', () => {
+    for (const section of [...companyMenu, adminMenu].filter(s => s.children)) {
+      expect(section.children.map(c => c.path)).not.toContain(section.path)
+    }
   })
 })
-
