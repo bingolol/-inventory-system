@@ -274,7 +274,11 @@ test.describe('看板金额取申报口径', () => {
     await page.keyboard.press('Enter');
     await page.locator('.is-top input').nth(1).fill(endDate);
     await page.keyboard.press('Enter');
-    const reportLoaded = page.waitForResponse(res => res.url().includes('/api/financial-reports/income-statement'));
+    // 等待器钉到已填参数：首轮挂载的默认参数请求（年初）响应可能迟到，
+    // 不钉参数会被误捕当次点击的响应（2026-11-19 全量跑实测偶发）。
+    const reportLoaded = page.waitForResponse(res => res.url().includes('/api/financial-reports/income-statement')
+      && new URL(res.url()).searchParams.get('start_date') === startDate
+      && new URL(res.url()).searchParams.get('end_date') === endDate);
     await page.locator('.is-top button').click();
     const reportResponse = await reportLoaded;
     const reportQuery = new URL(reportResponse.url()).searchParams;
