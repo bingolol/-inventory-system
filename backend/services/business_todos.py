@@ -24,6 +24,7 @@ from operation_result import EntityType
 
 
 def _task(key, kind, title, reason, route, source, period_start, period_end, tax_kind='none', status='pending_confirmation'):
+    route = _validate_route(route)
     data = dict(key=key, kind=kind, title=title, reason=reason, route=route, source=source,
         period_start=str(period_start) if period_start is not None else None,
         period_end=str(period_end) if period_end is not None else None, tax_kind=tax_kind, base_status=status)
@@ -40,6 +41,52 @@ def _sort_key(task):
     group = 0 if overdue is True else (1 if due_on else (2 if task['status'] == 'execution_failed' else 3))
     has_due = 0 if due_on else 1
     return (group, has_due, due_on or '', task.get('period_end') or '', task['key'])
+
+
+# 待办 route 的 query 参数键白名单：键名是页面定位参数（API 表面，前端按名消费），
+# 不是实体类型散写；值标注每个参数定位什么，新增键必须写明语义。
+ROUTE_QUERY_KEYS = {
+    'intake': '收件箱资料 id',
+    'product': '商品 id',
+    'asset': '固定资产 id',
+    'period': '属期（YYYY-MM 或 YYYY-Qn）',
+    'line': '银行流水行 id',
+    'item': '对账差异行 id',
+    'invoice_no': '发票号码',
+    'direction': '发票方向',
+    'version': '报表版本 id',
+    'tab': '页内标签页',
+    'tax': '税种',
+    'order': '销售/采购单 id',
+}
+
+
+def _validate_route(route: str) -> str:
+    """route 只能是指向已存在页面的路径 + 白名单 query。
+
+    死链会让用户点「去核对」被静默送回首页，所以这里在生成期就拒绝，
+    而不是等前端兜底。
+    """
+    path, _, query = route.partition('?')
+    if path not in ROUTE_PATHS:
+        raise ValueError(f'待办 route 指向不存在的页面：{path}')
+    for pair in filter(None, query.split('&')):
+        key = pair.split('=', 1)[0]
+        if key not in ROUTE_QUERY_KEYS:
+            raise ValueError(f'待办 route 携带未登记的参数：{key}')
+    return route
+
+
+# 与 frontend/src/composables/menuConfig.js 的叶子 path 保持一致；
+# 由 tests/unit/test_todo_routes_exist.py 双向比对，防止两边漂移。
+ROUTE_PATHS = frozenset({
+    '/intake', '/invoices', '/supply-chain', '/sales-customers', '/expense-outlay',
+    '/funds/transactions', '/personal-advances', '/bank-accounts', '/bank-reconcile',
+    '/inventory-goods', '/partners', '/finance/receivable/aging',
+    '/financial-overview', '/financial-reports', '/cash-flows', '/finance/books',
+    '/report-filling', '/period-end-tax', '/tax-payment-register', '/accounting-guide',
+    '/fixed-assets', '/project-cost', '/', '/admin',
+})
 
 
 def _intakes(db, account_id, as_of):
@@ -73,7 +120,7 @@ def _intakes(db, account_id, as_of):
             source = {**source, 'advancer_name': facts.get('advancer_name'),
                       'amount': facts.get('settlement_amount'), 'settlement_date': facts.get('settlement_date')}
         tasks.append(_task(f'intake:{intake.id}', kind, title, reason,
-            '/intake', source, actual, actual, status=status))
+            f'/intake?intake={intake.id}', source, actual, actual, status=status))
     return tasks
 
 
@@ -90,8 +137,14 @@ def _suspicious_inventory(db, account_id, as_of):
             continue
         business_source = source.get('business_source') or {}
         when = business_source.get('date')
+        # 调整日志的 entity_id 即商品 id（product_commands 写入与 precheck 消费两侧同口径）；
+        # 旧日志缺该值时只带 tab 落到库存页，不编造定位参数。
+        product_id = source.get('product_id')
+        route = '/inventory-goods?tab=inventory'
+        if product_id is not None:
+            route += f'&product={product_id}'
         tasks.append(_task(f'inventory-source:{log_id}', 'suspicious_inventory',
-            f'库存来源待核实 · 调整日志 #{log_id}', issue['message'], '/inventory',
+            f'库存来源待核实 · 调整日志 #{log_id}', issue['message'], route,
             {'amount': issue.get('amount'), **source}, when, when))
     return tasks
 
@@ -119,7 +172,8 @@ def _declared_unpaid(db, account_id, as_of):
         tasks.append(_task(f'declaration:{tax_type}:{period.lower()}', 'declared_unpaid', f'{label} {period} · 已申报未缴',
             f"申报快照应缴 {status['declared_amount']} 元，已归属缴款 {status['paid_amount']} 元，尚差 {remaining} 元；"
             '按申报状态提示，不把截图或口头说明当作缴款',
-            '/period-end-tax', {'tax_type': tax_type, 'period': period, 'snapshot_id': status['snapshot_id'],
+            f'/period-end-tax?tab=paydiff&period={period}&tax={tax_type}',
+            {'tax_type': tax_type, 'period': period, 'snapshot_id': status['snapshot_id'],
                 'declared_amount': str(status['declared_amount']), 'paid_amount': str(status['paid_amount']),
                 'remaining_amount': str(remaining), 'declared_at': declared_at.isoformat() if declared_at else None,
                 'basis': '申报快照 + 归属缴款'}, start, end,
@@ -137,7 +191,8 @@ def _depreciation(db, account_id, as_of):
             f"depreciation:{row['asset_id']}", 'missing_depreciation',
             row['asset_name'] + ' · 折旧待核对',
             '缺少折旧流水：' + '、'.join(row['periods']) + '；请在资产页审阅后计提，不自动重复入账',
-            '/fixed-assets', row, start, end, status='pending_execution'))
+            f"/fixed-assets?asset={row['asset_id']}&period={row['periods'][0]}",
+            row, start, end, status='pending_execution'))
     return tasks
 
 
@@ -158,14 +213,18 @@ def _settlements(db, account_id, as_of):
              'amount': str(line.amount_residual_l2)}, move.date_l1, move.date_l1))
     for row, statement in db.query(BankStatementLine, BankStatement).join(BankStatement).filter(BankStatement.account_id == account_id):
         if not row.matched_tx_ids and row.transaction_date_l1 <= as_of:
+            # 流水行没有对账单期间字段，period 用交易日期自身的年月，是事实推导不是猜值。
             tasks.append(_task(f'bank-line:{row.id}', 'unreconciled', f'银行原始流水 #{row.id} · 待核对',
-                '原始对账单尚未匹配账内流水', '/bank-reconcile', {'statement_id': statement.id, 'line_id': row.id,
+                '原始对账单尚未匹配账内流水',
+                f"/bank-reconcile?period={row.transaction_date_l1.strftime('%Y-%m')}&line={row.id}",
+                {'statement_id': statement.id, 'line_id': row.id,
                     'amount': str(row.amount_l1), 'description': row.description}, row.transaction_date_l1, row.transaction_date_l1))
     for row, rec in db.query(ReconciliationItem, BankReconciliation).join(BankReconciliation).filter(
             BankReconciliation.account_id == account_id, ReconciliationItem.resolved == False):
         if rec.period <= as_of.strftime('%Y-%m'):
             tasks.append(_task(f'bank-difference:{row.id}', 'unreconciled', f'银行对账差异 #{row.id}',
-                '对账差异尚未解决，需核对来源与处理依据', '/bank-reconcile', {'amount': str(row.amount_l2),
+                '对账差异尚未解决，需核对来源与处理依据', f'/bank-reconcile?period={rec.period}&item={row.id}',
+                {'amount': str(row.amount_l2),
                     'type': row.item_type, 'notes': row.notes}, rec.period + '-01', rec.period + '-01'))
     return tasks
 
@@ -177,7 +236,8 @@ def _invoices(db, account_id, as_of):
             continue
         day = row.issue_date_l1.date()
         tasks.append(_task(f'certification:{row.id}', 'pending_certification', f'发票 {row.invoice_no} · 勾选待核实',
-            '本地未登记已勾选；不证明税务平台未勾选，也不推定本期可抵扣', '/invoices',
+            '本地未登记已勾选；不证明税务平台未勾选，也不推定本期可抵扣',
+            f'/invoices?invoice_no={row.invoice_no}&direction=in',
             {'invoice_id': row.id, 'tax_amount': str(row.tax_amount_l1), 'local_status': row.certification_status_l3,
              'issue_date': day.isoformat(), 'deduction_period': None}, None, None, 'vat'))
     return tasks
@@ -189,7 +249,7 @@ def _reports(db, account_id, as_of):
         detail = version_detail(db, account_id, version.id)
         def add(suffix, kind, title, reason, source, tax_kind='none', status='pending_confirmation'):
             tasks.append(_task(f'report:{version.id}:{suffix}', kind, f'版本 #{version.id} · {title}', reason,
-                '/financial-reports', source, version.period_start, version.period_end, tax_kind, status))
+                f'/financial-reports?version={version.id}&tab=cwbb-xqykjzz', source, version.period_start, version.period_end, tax_kind, status))
         if detail['stale']:
             add('stale', 'historical_difference', '账本与快照已变化', '保留历史版本，请核对具体差异和新报表口径',
                 {'differences': detail['differences'], 'current_sha256': detail['current_sha256']})
@@ -243,15 +303,17 @@ def _suspended_orders(db, account_id, as_of):
     """
     tasks = []
     sources = (
-        (models.SaleOrder, EntityType.SALE_ORDER.value, "sale_date_l1", "销售单", "/sales"),
-        (models.PurchaseOrder, EntityType.PURCHASE_ORDER.value, "purchase_date_l1", "采购单", "/purchases"),
+        (models.SaleOrder, EntityType.SALE_ORDER.value, "sale_date_l1", "销售单", "/sales-customers"),
+        (models.PurchaseOrder, EntityType.PURCHASE_ORDER.value, "purchase_date_l1", "采购单",
+         "/supply-chain?tab=purchases&order={order_id}"),
     )
-    for model, kind, date_field, label, route in sources:
+    for model, kind, date_field, label, route_template in sources:
         rows = db.query(model).filter(
             model.account_id == account_id,
             model.status == OrderStatus.SUSPENDED,
         ).all()
         for order in rows:
+            route = route_template.format(order_id=order.id)
             raw_date = getattr(order, date_field)
             day = raw_date.date() if isinstance(raw_date, datetime) else raw_date
             due = day <= as_of
@@ -294,7 +356,7 @@ def _discrepancies(db, account_id, as_of):
             f'发票 {row.invoice_total_l1} 元与采购 {row.purchase_total_l1} 元差 '
             f'{row.difference_l1} 元，差额未处理，成本口径待人工决定；'
             '处理走调整凭证或红冲重录，系统不自动调账',
-            '/purchases',
+            f'/supply-chain?tab=purchases&order={row.purchase_order_id}',
             {'discrepancy_id': row.id, 'invoice_id': row.invoice_id,
              'purchase_order_id': row.purchase_order_id,
              'invoice_total': str(row.invoice_total_l1),

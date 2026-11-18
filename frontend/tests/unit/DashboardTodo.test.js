@@ -263,3 +263,26 @@ it('非 compact（默认）渲染全部项，与旧版一致且不出现查看�
   expect(wrapper.findAll('button').find(b => b.text().includes('查看全部'))).toBeUndefined()
   wrapper.unmount()
 })
+
+it('每条待办的主按钮文案来自 kind 映射，不写死「去核对」', async () => {
+  getBusinessTodos.mockResolvedValue({ items: [
+    { key: 'a', kind: 'missing_facts', title: '甲', status: 'pending_confirmation', route: '/intake?intake=1',
+      source: {}, taxpayer_identity: { type: 'unverified' }, deadline: { status: 'unverified' } },
+  ], active_count: 1 })
+  const { wrapper } = render()
+  await flushPromises()
+  expect(wrapper.text()).toContain('补齐资料')
+  expect(wrapper.findAll('button').some(b => b.text() === '去核对')).toBe(false)
+})
+
+it('未知 kind 退回「去核对」且不报错', async () => {
+  getBusinessTodos.mockResolvedValue({ items: [
+    { key: 'b', kind: 'unknown_kind', title: '乙', status: 'pending_confirmation', route: '/intake?intake=2',
+      source: {}, taxpayer_identity: { type: 'unverified' }, deadline: { status: 'unverified' } },
+  ], active_count: 1 })
+  const { wrapper } = render()
+  await flushPromises()
+  expect(wrapper.findAll('button').some(b => b.text() === '去核对')).toBe(true)
+  expect(wrapper.findAll('.todo-error').length).toBe(0)
+  wrapper.unmount()
+})
