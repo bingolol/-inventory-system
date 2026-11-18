@@ -7,7 +7,10 @@
     <el-tabs v-model="activeTab" @tab-change="syncQuery">
       <el-tab-pane label="账本设置" name="account"><AccountSettingsPanel /></el-tab-pane>
       <el-tab-pane label="规则库" name="rules" lazy><KnowledgeRules /></el-tab-pane>
-      <el-tab-pane label="操作日志" name="logs" lazy><Logs /></el-tab-pane>
+      <el-tab-pane label="操作日志" name="logs" lazy>
+        <p class="tab-hint">只显示当前账本的操作记录；换账本后列表随之切换。</p>
+        <Logs />
+      </el-tab-pane>
       <el-tab-pane v-if="isAdmin" label="数据备份" name="backup" lazy><Backup /></el-tab-pane>
       <el-tab-pane v-if="isAdmin" label="用户管理" name="users" lazy><UsersManage /></el-tab-pane>
       <el-tab-pane label="连接诊断" name="diagnosis" lazy><ConnectionStatus detailed /></el-tab-pane>
