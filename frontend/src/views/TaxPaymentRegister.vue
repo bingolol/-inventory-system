@@ -1,5 +1,9 @@
 <template>
   <div>
+    <div v-if="route.query.from === 'guide'" class="from-guide">
+      <el-button link type="primary" @click="$router.back()">← 返回办税引导</el-button>
+      <span>所属期 {{ route.query.guidePeriod || '未带' }}</span>
+    </div>
     <StatCards :items="[
       { label: '登记行', value: registrations.length, color: 'primary' },
       { label: '待核登记', value: pendingCount, color: 'warning' },
@@ -280,6 +284,7 @@ defineExpose({ unmatchedCount })
 </script>
 
 <style scoped>
+.from-guide { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; color: var(--text-regular); font-size: 13px; }
 .register-card { margin-bottom: 14px; }
 .register-hint { color: var(--text-regular); font-size: 13px; line-height: 1.6; margin: 0 0 10px; }
 .register-filter { color: var(--el-color-primary); font-size: 13px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }

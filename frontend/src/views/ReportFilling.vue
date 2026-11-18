@@ -1,5 +1,9 @@
 <template>
   <div class="report-filling-container">
+    <div v-if="route.query.from === 'guide'" class="from-guide">
+      <el-button link type="primary" @click="$router.back()">← 返回办税引导</el-button>
+      <span>所属期 {{ route.query.guidePeriod || '未带' }}</span>
+    </div>
     <el-card shadow="never">
       <template #header>
         <div class="card-header">
@@ -49,6 +53,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import financeApi from '../api/finance'
 import {
   getReportFillList, getReportPrecheck, listReportExplanations, listReportWarnings,
@@ -64,6 +69,7 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { today } from '../utils/date'
 import { handleError } from '../utils/errorHandler'
 
+const route = useRoute()
 const reportType = ref('quarterly')
 const reportDate = ref(today())
 const activeTab = ref('fill')
@@ -206,6 +212,7 @@ onBeforeUnmount(() => { epoch++ })
 
 <style scoped>
 .report-filling-container { padding: 0; }
+.from-guide { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; color: var(--text-regular); font-size: 13px; }
 .filling-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .filling-date { width: 150px; }
 .filling-help { color: var(--text-regular); line-height: 1.6; margin: 0 0 10px; }
