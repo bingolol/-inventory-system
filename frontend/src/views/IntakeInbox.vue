@@ -201,7 +201,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
@@ -212,6 +212,7 @@ import intakeApi from '../api/intake'
 import { handleError } from '../api/index'
 import { formatDate, formatMoney } from '../utils/format'
 import { useEnumsStore } from '../stores/enums'
+import { useAccountStore } from '../stores/account'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { usePagination } from '../composables/usePagination'
 import { TAX_RATE_OPTIONS } from '../constants/taxRates'
@@ -295,6 +296,33 @@ async function loadIntakes() {
 // 分页状态统一走 usePagination：翻页/改页大小后自动重新加载，onSizeChange 会先重置页码
 const pagination = usePagination({ defaultPageSize: 20, onPageChange: loadIntakes })
 
+// 续办：离开页面时把筛选与页码写进 sessionStorage，回来时同一账本内恢复 status/keyword/page/pageSize。
+// sessionStorage 是标签页内的会话级存储：不跨标签页共享、关闭标签页即丢，符合「接着上次办」而不是
+// 「永久记住我的筛选」的语义。跨账本丢弃（只认写入时的账本）；恢复的是筛选与页码，
+// 与 ?intake= 直达参数的消费（openFromQuery 抹参）互不干扰。
+const RESTORE_KEY = 'intake-list-state'
+const accountStore = useAccountStore()
+
+onBeforeUnmount(() => {
+  sessionStorage.setItem(RESTORE_KEY, JSON.stringify({
+    accountId: accountStore.currentAccountId,
+    status: filters.status,
+    keyword: filters.keyword,
+    page: pagination.page.value,
+    pageSize: pagination.pageSize.value,
+  }))
+})
+
+function restoreListState() {
+  let saved = null
+  try { saved = JSON.parse(sessionStorage.getItem(RESTORE_KEY) || 'null') } catch { saved = null }
+  if (!saved || String(saved.accountId) !== String(accountStore.currentAccountId)) return
+  filters.status = saved.status || ''
+  filters.keyword = saved.keyword || ''
+  pagination.page.value = saved.page || 1
+  pagination.pageSize.value = saved.pageSize || 20
+}
+
 useAccountAwareData(() => {
   businessRow.value = null
   draftVisible.value = false
@@ -309,6 +337,7 @@ useAccountAwareData(() => {
   previewUrl.value = ''
   uploadResults.value = []
   list.value = []
+  restoreListState()
   loadIntakes()
 })
 

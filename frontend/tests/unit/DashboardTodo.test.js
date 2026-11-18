@@ -27,10 +27,10 @@ it('查询失败明确显示，重试成功才显示无待办', async () => {
   const { wrapper } = render()
   await flushPromises()
   expect(wrapper.text()).toContain('待办查询失败')
-  expect(wrapper.text()).not.toContain('暂无未完成待办')
+  expect(wrapper.text()).not.toContain('暂无待处理事项')
   await wrapper.findAll('button').find(b => b.text() === '刷新待办').trigger('click')
   await flushPromises()
-  expect(wrapper.text()).toContain('暂无未完成待办')
+  expect(wrapper.text()).toContain('暂无待处理事项')
   wrapper.unmount()
 })
 
@@ -44,7 +44,7 @@ it('切换账本不显示旧账本迟到的待办', async () => {
   finish({ items: [{ key: 'old', title: '旧账本不得出现', status: 'deferred', deadline: {} }], active_count: 0 })
   await flushPromises()
   expect(wrapper.text()).not.toContain('旧账本不得出现')
-  expect(wrapper.text()).toContain('暂无未完成待办')
+  expect(wrapper.text()).toContain('暂无待处理事项')
   wrapper.unmount()
 })
 
@@ -284,5 +284,46 @@ it('未知 kind 退回「去核对」且不报错', async () => {
   await flushPromises()
   expect(wrapper.findAll('button').some(b => b.text() === '去核对')).toBe(true)
   expect(wrapper.findAll('.todo-error').length).toBe(0)
+  wrapper.unmount()
+})
+
+it('空态四分：未选账本只提示选账本，不发查询也不暗示查询失败', async () => {
+  getBusinessTodos.mockResolvedValue({ items: [], active_count: 0 })
+  const { store, wrapper } = render()
+  store.setCurrentAccount('')
+  await flushPromises()
+  expect(wrapper.text()).toContain('请先选择要操作的账本')
+  expect(wrapper.text()).not.toContain('待办查询失败')
+  expect(wrapper.text()).not.toContain('当前账本暂无待处理事项')
+  wrapper.unmount()
+})
+
+it('空态四分：查询中显示「正在检查待办…」，不提前显示无待办', async () => {
+  getBusinessTodos.mockImplementation(() => new Promise(() => {}))
+  const { wrapper } = render()
+  await flushPromises()
+  expect(wrapper.text()).toContain('正在检查待办…')
+  expect(wrapper.text()).not.toContain('当前账本暂无待处理事项')
+  wrapper.unmount()
+})
+
+it('空态四分：查询失败行带完整文案与行内「刷新待办」按钮，不显示无待办', async () => {
+  getBusinessTodos.mockRejectedValueOnce(new Error('失败'))
+  const { wrapper } = render()
+  await flushPromises()
+  const alert = wrapper.get('.todo-error')
+  expect(alert.text()).toContain('待办查询失败；当前无法判断是否还有未完成事项')
+  expect(alert.findAll('button').some(b => b.text() === '刷新待办')).toBe(true)
+  expect(wrapper.text()).not.toContain('当前账本暂无待处理事项')
+  wrapper.unmount()
+})
+
+it('空态四分：确认无待办给出「上传资料」与「记一笔」入口', async () => {
+  getBusinessTodos.mockResolvedValue({ items: [], active_count: 0 })
+  const { wrapper } = render()
+  await flushPromises()
+  expect(wrapper.text()).toContain('当前账本暂无待处理事项')
+  expect(wrapper.findAll('button').some(b => b.text() === '上传资料')).toBe(true)
+  expect(wrapper.findAll('button').some(b => b.text() === '记一笔')).toBe(true)
   wrapper.unmount()
 })

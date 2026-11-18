@@ -163,3 +163,50 @@ describe('收件箱待办直达参数（?intake=）', () => {
     wrapper.unmount()
   })
 })
+
+describe('收件箱续办（sessionStorage 列表状态）', () => {
+  it('同一账本重新进入时恢复筛选与页码，listIntakes 带恢复值', async () => {
+    localStorage.setItem('currentAccountId', '1')
+    sessionStorage.setItem('intake-list-state', JSON.stringify({
+      accountId: '1', status: 'linked', keyword: '虚构票号', page: 2, pageSize: 50,
+    }))
+    const wrapper = await mountPage([intakeRow()])
+    await flushPromises()
+
+    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: 'linked', keyword: '虚构票号', page: 2, page_size: 50 })
+    wrapper.unmount()
+  })
+
+  it('跨账本丢弃：保存的 accountId 与当前账本不同时用默认筛选与页码', async () => {
+    localStorage.setItem('currentAccountId', '1')
+    sessionStorage.setItem('intake-list-state', JSON.stringify({
+      accountId: '2', status: 'linked', keyword: '虚构票号', page: 3, pageSize: 50,
+    }))
+    const wrapper = await mountPage([intakeRow()])
+    await flushPromises()
+
+    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: undefined, keyword: undefined, page: 1, page_size: 20 })
+    wrapper.unmount()
+  })
+
+  it('离开页面时把当前筛选与页码连同账本写入 sessionStorage', async () => {
+    localStorage.setItem('currentAccountId', '1')
+    sessionStorage.removeItem('intake-list-state')
+    const wrapper = await mountPage([intakeRow()])
+    await flushPromises()
+
+    wrapper.unmount()
+    const saved = JSON.parse(sessionStorage.getItem('intake-list-state'))
+    expect(saved).toMatchObject({ accountId: '1', status: '', keyword: '', page: 1, pageSize: 20 })
+  })
+
+  it('保存的状态损坏时不恢复、按默认加载', async () => {
+    localStorage.setItem('currentAccountId', '1')
+    sessionStorage.setItem('intake-list-state', '{not-json')
+    const wrapper = await mountPage([intakeRow()])
+    await flushPromises()
+
+    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: undefined, keyword: undefined, page: 1, page_size: 20 })
+    wrapper.unmount()
+  })
+})
