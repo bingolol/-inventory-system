@@ -13,6 +13,8 @@ from domain.ledger_sign import signed_by_side
 from enums import ReportSourceMode
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
+from services.report_labels import source_type_label
+from source_ref import SourceRef
 from utils.price import RECONCILE_TOLERANCE
 
 
@@ -137,6 +139,9 @@ class ReportEngine:
 
         amount 是该条对字段值的净贡献,与字段 value 同源(同一批快照行、同一套
         方向与符号);取不到的条目落 amount=null 的显式缺口,不折 0。
+
+        biz_* 四字段是业务票面明细（行内下钻直接显示），来源链见 _biz_facts_index；
+        每条贡献项都带这四个键，解析不到票面事实时显式 null，前端落缺口文本。
         """
         if not ids:
             return []
@@ -147,14 +152,23 @@ class ReportEngine:
             if isinstance(item, tuple):
                 known = amounts is not None and item in amounts
                 txn_items.append({"source_type": item[0], "source_id": item[1],
-                                  "amount": float(amounts[item]) if known else None})
+                                  "amount": float(amounts[item]) if known else None,
+                                  "biz_type_label": None, "biz_doc_no": None,
+                                  "biz_counterparty": None, "biz_date": None})
             elif isinstance(item, int):
                 aml_set.add(item)
         if aml_set:
             meta = snapshot.get_move_meta(aml_set)
+            biz_facts = _biz_facts_index(snapshot, meta)
             for aid in sorted(aml_set):
                 m = meta.get(aid, {})
                 known = amounts is not None and aid in amounts
+                source_model = str(m.get("source_model") or "")
+                fact = biz_facts.get((source_model, m.get("source_id")), {})
+                # 类型标签只依赖凭证来源类型（唯一表 enums.SOURCE_REF_TYPE_LABELS，
+                # 表外取值兜底「来源」），与票面三事实是否解析得到无关；
+                # 连来源类型都没有的裸 id 条目（INVOICE_TAX_NET 等）落 null。
+                label = source_type_label(source_model) if source_model else None
                 result.append({
                     "aml_id": aid,
                     "move_id": m.get("move_id"),
@@ -163,6 +177,10 @@ class ReportEngine:
                     "source_model": m.get("source_model", ""),
                     "source_id": m.get("source_id", 0),
                     "amount": float(amounts[aid]) if known else None,
+                    "biz_type_label": label,
+                    "biz_doc_no": fact.get("biz_doc_no"),
+                    "biz_counterparty": fact.get("biz_counterparty"),
+                    "biz_date": fact.get("biz_date"),
                 })
         result.extend(txn_items)
         return result
@@ -519,6 +537,111 @@ class ReportEngine:
                 data={"field": f"SQL_SOURCE:{source.sql_label}", "value": None},
             )
         return Decimal(str(value)), [], {}
+
+
+def _biz_facts_index(snapshot, metas: dict) -> dict:
+    """凭证来源 → 业务票面事实（行内下钻 biz_* 字段的唯一来源链）。
+
+    来源链：trace 条目自带的 AccountMove.source_type + source_id（get_move_meta
+    取回）→ SourceRef.of 校验类型与标识成对（类型须在来源引用词汇表内、标识
+    非空）→ 按 EntityType 分派批量查业务原表。票面三事实的取值口径：
+    - 单号：发票驱动订单优先取 auto_generated_from（写入时登记的关联发票号），
+      否则取单据自身编号（销售/采购单号、银行流水号、垫付单号）；费用单没有
+      编号列（与 source_ref.SOURCE_DISPLAY_FIELDS 同一口径），落 null。
+    - 往来方：销售单取客户名，无客户的散客单照系统语义显示「散客」；采购单
+      取供应商名；个人垫付取垫付人；费用单与银行流水没有往来方列，落 null。
+    - 票面日期：原表业务日期列（销售/采购/支出/交易/垫付日期），与凭证
+      date_l1 不同源时以票面日期为准；取不到落 null。
+    单据类型标签不在这里取：它只依赖凭证来源类型（_format_contributions 经
+    services.report_labels.source_type_label 走唯一表），与票面三事实是否
+    解析得到无关。
+
+    来源不在映射内（期初、结转、折旧、税计提等内部凭证）、原表查无此 id 或
+    票面列为空的，一律显式 null——前端落缺口文本，不猜、不编造票号与往来方。
+    """
+    import models as m
+
+    wanted: dict[str, set] = {}
+    for meta in metas.values():
+        ref = SourceRef.of(meta.get("source_model"), meta.get("source_id"))
+        if ref is None or ref.normalized_id is None:
+            continue
+        wanted.setdefault(ref.source_type, set()).add(ref.normalized_id)
+
+    facts: dict[tuple[str, int], dict] = {}
+    db = snapshot._db
+    account_id = snapshot._account_id
+
+    sale_ids = wanted.get(EntityType.SALE_ORDER.value)
+    if sale_ids:
+        rows = db.query(m.SaleOrder.id, m.SaleOrder.auto_generated_from,
+                        m.SaleOrder.order_no, m.SaleOrder.sale_date_l1,
+                        m.Customer.name).outerjoin(
+            m.Customer, m.SaleOrder.customer_id == m.Customer.id).filter(
+            m.SaleOrder.account_id == account_id, m.SaleOrder.id.in_(sale_ids)).all()
+        for _id, auto_invoice_no, order_no, sale_date, customer_name in rows:
+            facts[(EntityType.SALE_ORDER.value, _id)] = {
+                "biz_doc_no": (auto_invoice_no or "").strip() or order_no or None,
+                # 散客是系统既有语义（customer_id 可空=散客），照用不翻译。
+                "biz_counterparty": (customer_name or "").strip() or "散客",
+                "biz_date": str(sale_date)[:10] if sale_date is not None else None,
+            }
+
+    purchase_ids = wanted.get(EntityType.PURCHASE_ORDER.value)
+    if purchase_ids:
+        rows = db.query(m.PurchaseOrder.id, m.PurchaseOrder.auto_generated_from,
+                        m.PurchaseOrder.order_no, m.PurchaseOrder.purchase_date_l1,
+                        m.Supplier.name).outerjoin(
+            m.Supplier, m.PurchaseOrder.supplier_id == m.Supplier.id).filter(
+            m.PurchaseOrder.account_id == account_id,
+            m.PurchaseOrder.id.in_(purchase_ids)).all()
+        for _id, auto_invoice_no, order_no, purchase_date, supplier_name in rows:
+            facts[(EntityType.PURCHASE_ORDER.value, _id)] = {
+                "biz_doc_no": (auto_invoice_no or "").strip() or order_no or None,
+                # 供应商可空：无供应商落显式缺口，不编造往来方。
+                "biz_counterparty": (supplier_name or "").strip() or None,
+                "biz_date": str(purchase_date)[:10] if purchase_date is not None else None,
+            }
+
+    expense_ids = wanted.get(EntityType.EXPENSE.value)
+    if expense_ids:
+        rows = db.query(m.Expense.id, m.Expense.expense_date_l1).filter(
+            m.Expense.account_id == account_id, m.Expense.id.in_(expense_ids)).all()
+        for _id, expense_date in rows:
+            # 费用单无编号列与往来方列：两个票面字段落显式缺口，不编造。
+            facts[(EntityType.EXPENSE.value, _id)] = {
+                "biz_doc_no": None, "biz_counterparty": None,
+                "biz_date": str(expense_date)[:10] if expense_date is not None else None,
+            }
+
+    bank_ids = wanted.get(EntityType.BANK_ENTRY.value)
+    if bank_ids:
+        rows = db.query(m.BankTransaction.id, m.BankTransaction.reference_no,
+                        m.BankTransaction.transaction_date_l1).filter(
+            m.BankTransaction.account_id == account_id,
+            m.BankTransaction.id.in_(bank_ids)).all()
+        for _id, reference_no, txn_date in rows:
+            facts[(EntityType.BANK_ENTRY.value, _id)] = {
+                "biz_doc_no": (reference_no or "").strip() or None,
+                "biz_counterparty": None,
+                "biz_date": str(txn_date)[:10] if txn_date is not None else None,
+            }
+
+    advance_ids = wanted.get(EntityType.PERSONAL_ADVANCE.value)
+    if advance_ids:
+        rows = db.query(m.PersonalAdvance.id, m.PersonalAdvance.advance_no,
+                        m.PersonalAdvance.advancer_name,
+                        m.PersonalAdvance.advance_date_l1).filter(
+            m.PersonalAdvance.account_id == account_id,
+            m.PersonalAdvance.id.in_(advance_ids)).all()
+        for _id, advance_no, advancer_name, advance_date in rows:
+            facts[(EntityType.PERSONAL_ADVANCE.value, _id)] = {
+                "biz_doc_no": (advance_no or "").strip() or None,
+                "biz_counterparty": (advancer_name or "").strip() or None,
+                "biz_date": str(advance_date)[:10] if advance_date is not None else None,
+            }
+
+    return facts
 
 
 def _d(v) -> Decimal:

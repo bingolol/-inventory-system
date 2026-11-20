@@ -152,3 +152,186 @@ def test_trace_mode_returns_contributions(is_test_db):
     # 期间净额字段(管理费用 6601 借 200)的单条贡献 = 该行借-贷
     assert result["administrative_expenses"]["value"] == 200
     assert result["administrative_expenses"]["contributions"][0]["amount"] == 200.0
+
+
+# ── trace 贡献项业务票面字段（行内下钻 biz_*）三态 ──
+# 组装点：ReportEngine._format_contributions；来源链：AccountMove.source_type/source_id
+# → SourceRef 成对校验 → 按 EntityType 查业务原表。解析不到票面事实显式 null。
+
+def _add_posted_move(db, ledger, la, *, code, debit, credit, source_type, source_id,
+                     name, date):
+    """建一张 posted 凭证 + 单科目分录行，返回凭证。"""
+    move = AccountMove(ledger_id=ledger.id, move_type="entry", date_l1=date,
+                       source_type=source_type, source_id=source_id, name=name,
+                       state="posted")
+    db.add(move)
+    db.flush()
+    db.add(AccountMoveLine(move_id=move.id, ledger_account_id=la[code].id,
+                           debit_l2=debit, credit_l2=credit))
+    db.flush()
+    return move
+
+
+def _trace_contributions(db, snapshot, engine, move):
+    """取一张凭证的全部分录行 id，直接过 _format_contributions 组装口。"""
+    from reports.engine import ReportEngine
+
+    aml_ids = [line.id for line in db.query(AccountMoveLine).filter(
+        AccountMoveLine.move_id == move.id).all()]
+    amounts = {aid: Decimal("100") for aid in aml_ids}
+    return ReportEngine()._format_contributions(aml_ids, amounts, snapshot)
+
+
+def test_trace_contributions_biz_fields_invoice_driven_sale_order(is_test_db):
+    """有票面发票：发票驱动销售单贡献项带发票号/往来方/票面日期。
+
+    散客单取关联发票号与系统语义「散客」；带客户且无关联发票号的旧单
+    回退销售单号与客户主数据名——都是原表写入值，不编造。
+    """
+    from models import SaleOrder
+
+    db, la, ledger = is_test_db
+    scatter_order = SaleOrder(
+        account_id=1, order_no="SO-2025-001", customer_id=None, order_type="retail",
+        total_price_l1=Decimal("100"), tax_amount_l1=Decimal("0"), has_invoice_l1=True,
+        payment_status="paid", auto_generated_from="INV-2025-100",
+        sale_date_l1=datetime(2025, 6, 15))
+    named_order = SaleOrder(
+        account_id=1, order_no="SO-2025-002", customer_id=None, order_type="retail",
+        total_price_l1=Decimal("200"), tax_amount_l1=Decimal("0"), has_invoice_l1=True,
+        payment_status="paid", auto_generated_from=None,
+        sale_date_l1=datetime(2025, 6, 18))
+    db.add_all([scatter_order, named_order])
+    db.flush()
+    from models import Customer
+    customer = Customer(account_id=1, name="客户甲")
+    db.add(customer)
+    db.flush()
+    named_order.customer_id = customer.id
+    db.flush()
+
+    scatter_move = _add_posted_move(
+        db, ledger, la, code="6001", debit=Decimal("0"), credit=Decimal("100"),
+        source_type="sale_order", source_id=scatter_order.id,
+        name="SALE-2025-001", date=datetime(2025, 6, 15).date())
+    named_move = _add_posted_move(
+        db, ledger, la, code="6001", debit=Decimal("0"), credit=Decimal("100"),
+        source_type="sale_order", source_id=named_order.id,
+        name="SALE-2025-002", date=datetime(2025, 6, 18).date())
+    db.commit()
+
+    from reports.engine import ReportEngine
+
+    end_dt = datetime(2025, 6, 30, 23, 59, 59)
+    snapshot = LedgerSnapshot(db, account_id=1, bs_cutoff=end_dt)
+    engine = ReportEngine()
+
+    scatter_items = _trace_contributions(db, snapshot, engine, scatter_move)
+    assert len(scatter_items) == 1
+    item = scatter_items[0]
+    assert item["biz_type_label"] == "销售订单"
+    # 发票驱动订单的票面编号取写入时登记的关联发票号，优先于系统单号
+    assert item["biz_doc_no"] == "INV-2025-100"
+    # 散客是系统既有语义（customer_id 可空=散客）
+    assert item["biz_counterparty"] == "散客"
+    # 票面日期取销售单 sale_date_l1，与凭证 move_date 同日但不同源
+    assert item["biz_date"] == "2025-06-15"
+
+    named_items = _trace_contributions(db, snapshot, engine, named_move)
+    item = named_items[0]
+    assert item["biz_type_label"] == "销售订单"
+    # 无关联发票号回退单据自身编号
+    assert item["biz_doc_no"] == "SO-2025-002"
+    assert item["biz_counterparty"] == "客户甲"
+    assert item["biz_date"] == "2025-06-18"
+
+
+def test_trace_contributions_biz_fields_expense(is_test_db):
+    """有费用单：费用单无编号列与往来方列，两个票面字段落显式 null 不编造。"""
+    from models import Expense
+
+    db, la, ledger = is_test_db
+    expense = Expense(
+        account_id=1, category="房租", functional_category="管理费用",
+        amount_l1=Decimal("100"), expense_date_l1=datetime(2025, 6, 20),
+        payment_method="company", payment_status="paid")
+    db.add(expense)
+    db.flush()
+    move = _add_posted_move(
+        db, ledger, la, code="6601", debit=Decimal("100"), credit=Decimal("0"),
+        source_type="expense", source_id=expense.id,
+        name="EXP-2025-001", date=datetime(2025, 6, 21).date())
+    db.commit()
+
+    from reports.engine import ReportEngine
+
+    end_dt = datetime(2025, 6, 30, 23, 59, 59)
+    snapshot = LedgerSnapshot(db, account_id=1, bs_cutoff=end_dt)
+    engine = ReportEngine()
+
+    items = _trace_contributions(db, snapshot, engine, move)
+    assert len(items) == 1
+    item = items[0]
+    assert item["biz_type_label"] == "费用单"
+    assert item["biz_doc_no"] is None
+    assert item["biz_counterparty"] is None
+    # 票面日期取费用单 expense_date_l1
+    assert item["biz_date"] == "2025-06-20"
+    # 既有字段不变：凭证行信息照旧携带
+    assert item["move_name"] == "EXP-2025-001"
+    assert item["amount"] == 100.0
+
+
+def test_trace_contributions_biz_fields_aggregate_gap(is_test_db):
+    """聚合/内部口径无票面：类型标签照显示，票面三事实全 null。"""
+    db, la, ledger = is_test_db
+
+    # period_close 凭证 source_id=0：类型与标识不成对，票面解析不发生
+    close_move = _add_posted_move(
+        db, ledger, la, code="4103", debit=Decimal("0"), credit=Decimal("100"),
+        source_type="period_close", source_id=0,
+        name="CLOSE-2025-06", date=datetime(2025, 6, 30).date())
+    # opening_balance 有标识但不在票面映射内（期初兜底）
+    opening_move = _add_posted_move(
+        db, ledger, la, code="1001", debit=Decimal("100"), credit=Decimal("0"),
+        source_type="opening_balance", source_id=42,
+        name="OPEN-2025", date=datetime(2025, 1, 1).date())
+    db.commit()
+
+    from reports.engine import ReportEngine
+
+    end_dt = datetime(2025, 6, 30, 23, 59, 59)
+    snapshot = LedgerSnapshot(db, account_id=1, bs_cutoff=end_dt)
+    engine = ReportEngine()
+
+    close_items = _trace_contributions(db, snapshot, engine, close_move)
+    item = close_items[0]
+    assert item["biz_type_label"] == "期末结转"
+    assert item["biz_doc_no"] is None
+    assert item["biz_counterparty"] is None
+    assert item["biz_date"] is None
+
+    opening_items = _trace_contributions(db, snapshot, engine, opening_move)
+    item = opening_items[0]
+    assert item["biz_type_label"] == "期初余额"
+    assert item["biz_doc_no"] is None
+    assert item["biz_counterparty"] is None
+    assert item["biz_date"] is None
+
+
+def test_trace_contributions_biz_fields_tuple_shape(is_test_db):
+    """(source_type, txn_id) 形态的贡献项同样带 biz_* 四键（null），形状统一。"""
+    db, la, ledger = is_test_db
+    from reports.engine import ReportEngine
+
+    end_dt = datetime(2025, 6, 30, 23, 59, 59)
+    snapshot = LedgerSnapshot(db, account_id=1, bs_cutoff=end_dt)
+    engine = ReportEngine()
+    items = engine._format_contributions(
+        [("bank_entry", 7)], {("bank_entry", 7): Decimal("50")}, snapshot)
+    assert len(items) == 1
+    assert items[0]["source_type"] == "bank_entry"
+    assert items[0]["biz_type_label"] is None
+    assert items[0]["biz_doc_no"] is None
+    assert items[0]["biz_counterparty"] is None
+    assert items[0]["biz_date"] is None
