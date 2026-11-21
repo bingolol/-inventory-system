@@ -1,4 +1,5 @@
-"""发票号码录入统一校验（#309）：空串与纯空格一律拒绝，首尾空白先去掉再落库。
+"""发票号码录入统一校验（#309）：空串与纯空格一律拒绝，首尾空白先去掉再落库；
+「无票」是保留哨兵值，归一化后完全相等即显式拒绝，含前缀票号不误伤。
 
 覆盖 quick 进/销两个方向、普通录入与更正入口；拒绝时必须是 422，
 且不留下发票、销售单、采购单、库存流水任何残留。
@@ -9,8 +10,10 @@ import pytest
 
 import models
 from database import SessionLocal
+from errors import BusinessError, ErrorCode
 from factories import ensure_test_product
 from helpers import get_account_id, make_headers
+from schemas.invoice import normalize_invoice_no
 
 
 def _headers():
@@ -211,3 +214,88 @@ class TestManualInvoiceNoBlank:
                               json=body, headers=_headers())
         assert response.status_code == 200, response.text
         assert response.json()["data"]["invoice_no"] == expected
+
+
+_SENTINEL_DETAILS = "发票号码不能为『无票』；无票业务请走正式无票采购入口"
+
+
+class TestNormalizeInvoiceNoSentinel:
+    """normalize_invoice_no 的「无票」哨兵契约（纯函数，不落库）。
+
+    哨兵判断在归一化之后做：NFKC + 去所有空白 + 大写后与「无票」完全相等才拒绝，
+    含前缀的票号（无票-2026-001）不受影响。
+    """
+
+    @pytest.mark.parametrize("value", [
+        pytest.param("无票", id="完全相等"),
+        pytest.param(" 无票 ", id="首尾空格"),
+        pytest.param("无　票", id="全角空格夹心"),
+        pytest.param("无票\t\n", id="制表换行尾随"),
+    ])
+    def test_rejects_sentinel_after_normalization(self, value):
+        with pytest.raises(BusinessError) as exc_info:
+            normalize_invoice_no(value)
+        error = exc_info.value
+        assert error.code == ErrorCode.VALIDATION_ERROR
+        assert error.data["details"] == _SENTINEL_DETAILS
+        assert "发票号码不能为『无票』" in error.message
+
+    def test_accepts_sentinel_prefixed_invoice_no(self):
+        assert normalize_invoice_no("无票-2026-001") == "无票-2026-001"
+
+    def test_none_means_no_change(self):
+        assert normalize_invoice_no(None) is None
+
+
+@pytest.mark.integration
+class TestQuickInvoiceNoSentinel:
+    """POST /api/invoices/quick 与 PUT /api/invoices/{id} 对「无票」哨兵票号的显式拒绝"""
+
+    def test_quick_rejects_sentinel_invoice_no(self, client):
+        product_id = ensure_test_product()
+        before = _residual_counts()
+        for sentinel in ("无票", " 无票 "):
+            response = client.post("/api/invoices/quick",
+                                   json=_quick_in_payload(product_id, sentinel),
+                                   headers=_headers())
+            assert response.status_code == 422, response.text
+            error = response.json()["error"]
+            assert error["code"] == "VALIDATION_ERROR", error
+            assert error["data"]["details"] == _SENTINEL_DETAILS
+            assert "发票号码不能为『无票』" in error["message"], error
+        assert _residual_counts() == before
+
+    def test_quick_accepts_sentinel_prefixed_invoice_no(self, client):
+        """含「无票」前缀的真实票号不被误伤，归一化后照常落库。
+
+        票号带随机尾缀：发票号码在账本内唯一，固定值重复跑会撞唯一索引。
+        """
+        product_id = ensure_test_product()
+        invoice_no = f"无票-{_uniq('WP')}"
+        response = client.post("/api/invoices/quick",
+                               json=_quick_in_payload(product_id, invoice_no),
+                               headers=_headers())
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["invoice_no"] == invoice_no
+
+    def test_manual_update_rejects_sentinel_invoice_no(self, client):
+        """PUT 把票号改成「无票」被拒绝，原票号保持不变。"""
+        invoice_no = _uniq("UPD-SENT")
+        created = client.post("/api/invoices", json=_manual_payload(invoice_no),
+                              headers=_headers())
+        assert created.status_code == 200, created.text
+        invoice_id = created.json()["data"]["id"]
+
+        response = client.put(f"/api/invoices/{invoice_id}",
+                              json={"invoice_no": "无票"}, headers=_headers())
+        assert response.status_code == 422, response.text
+        error = response.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert error["data"]["details"] == _SENTINEL_DETAILS
+
+        db = SessionLocal()
+        try:
+            stored = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).first()
+            assert stored.invoice_no == invoice_no
+        finally:
+            db.close()
