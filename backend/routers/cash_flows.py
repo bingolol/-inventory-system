@@ -5,6 +5,7 @@ from utils import get_or_404
 from database import get_db
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
+from services.report_reads import require_ledger_for_reports
 from schemas import PaginatedResponse
 import schemas, crud
 from uow import unit_of_work
@@ -26,6 +27,9 @@ def get_cash_flow_statement(
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db)
 ):
+    # 账本缺口检查放在 try 之外：BusinessError 若进下面的 except Exception
+    # 会被吞成 INTERNAL_ERROR，显式缺口就不能以 409 语义到达用户（#284）。
+    require_ledger_for_reports(db, account_id)
     try:
         return crud.generate_cash_flow_statement(db, account_id, start_date, end_date)
     except Exception:
