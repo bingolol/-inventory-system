@@ -755,10 +755,27 @@ class RecurringExpensePlanPeriod(Base):
     decided_by = Column(String(100), nullable=True, comment="做出该判定的操作人")
     decided_at = Column(DateTime, default=datetime.now, comment="判定时间")
     notes = Column(Text, nullable=True, comment="判定依据；空=未填")
+    # 以下五列不写列默认值（G-44）：金额、请求号与撤销状态都是调用方带来的显式事实
+    amount_l1 = Column(Numeric(12, 2), nullable=True,
+                       comment="[L1-外部] 用户关联时确认的该属期分摊金额；撤销后保留留痕")
+    request_id = Column(String(100), nullable=True,
+                        comment="关联请求号（批量关联一次请求的多行同号）；撤销后保留留痕")
+    payload_fingerprint = Column(String(64), nullable=True,
+                                 comment="关联请求体原始字节的 SHA-256；同请求号换字节据此拒绝")
+    cancelled_by = Column(String(100), nullable=True, comment="撤销关联的操作人；空=关联未撤销")
+    cancelled_at = Column(DateTime, nullable=True,
+                          comment="撤销关联时间；非空=该行关联已撤销，缺口提示视同无判定")
 
     __table_args__ = (
         CheckConstraint("state IN ('not_applicable','missing','expense_linked')",
                         name="ck_recurring_plan_period_state"),
+        # 关联形状 DB 层兜底：未落实两态不得带关联痕迹；已落实必须带费用单与分摊金额
+        CheckConstraint(
+            "(state IN ('not_applicable','missing') "
+            "AND expense_id IS NULL AND amount_l1 IS NULL AND cancelled_at IS NULL) "
+            "OR (state = 'expense_linked' "
+            "AND expense_id IS NOT NULL AND amount_l1 IS NOT NULL)",
+            name="ck_recurring_plan_period_link_shape"),
         UniqueConstraint("plan_id", "period", name="uix_recurring_plan_period"),
     )
 
