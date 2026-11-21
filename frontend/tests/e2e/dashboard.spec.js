@@ -42,24 +42,21 @@ test.describe('仪表盘', () => {
   test.describe('统计数据展示', () => {
     test('商品种类数值为数字', async ({ page }) => {
       const value = page.locator('.d-civ:has-text("种")').first();
-      await expect(value).toBeVisible();
-      const text = await value.textContent();
-      expect(Number(text?.replace(/[^0-9.-]/g, '').trim())).not.toBeNaN();
+      // 钉「N 种」数值格式，占位/失败文案一律不放行；toHaveText 自动重试到真实数值渲染完成
+      await expect(value).toHaveText(/^\d+ 种$/);
     });
 
     test('库存总量数值为数字', async ({ page }) => {
       const value = page.locator('.d-civ:has-text("件")').first();
-      await expect(value).toBeVisible();
-      const text = await value.textContent();
-      expect(Number(text?.replace(/[^0-9.-]/g, '').trim())).not.toBeNaN();
+      // 钉「N 件」数值格式，占位/失败文案一律不放行；toHaveText 自动重试到真实数值渲染完成
+      await expect(value).toHaveText(/^\d+ 件$/);
     });
 
     test('库存资金金额为有效金额格式', async ({ page }) => {
       const card = page.locator('.d-c').filter({ hasText: '库存资金' });
       const value = card.locator('.d-cv').first();
-      await expect(value).toBeVisible();
-      const text = await value.textContent();
-      expect(text).toMatch(/^-?[\d,]+\.\d{2}$/);
+      // 钉金额格式，占位/失败文案一律不放行；toHaveText 自动重试到真实金额渲染完成
+      await expect(value).toHaveText(/^-?[\d,]+\.\d{2}$/);
     });
 
     test('本月净利润金额为有效金额格式', async ({ page }) => {
@@ -116,10 +113,8 @@ test.describe('仪表盘', () => {
     test('库存资金金额为有效金额格式', async ({ page }) => {
       const card = page.locator('.d-c').filter({ hasText: '库存资金' });
       const value = card.locator('.d-cv').first();
-      if (await value.isVisible().catch(() => false)) {
-        const text = await value.textContent();
-        expect(text).toMatch(/^-?[\d,]+\.\d{2}$/);
-      }
+      // 断言无条件执行：元素缺失或占位文本都让用例红，不许静默通过
+      await expect(value).toHaveText(/^-?[\d,]+\.\d{2}$/);
     });
   });
 });
