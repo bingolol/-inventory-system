@@ -78,9 +78,13 @@ class BankBalanceView:
     basis: Optional[BalanceBasis]
 
     def row_fields(self, transaction_id: int) -> dict:
-        """装配单条流水响应里的余额四字段；未知就是 None，不是 0。"""
+        """装配单条流水响应里的余额四字段；未知就是 None，不是 0。
+
+        COMPUTED 状态下每一条账内流水都在 balances 里（先算全量再分页）；
+        取不到值只发生在未知状态，此时给空而不是折成 0（0 是金额值不是空值）。
+        """
         return {
-            "balance_after": self.balances.get(transaction_id, Decimal("0")),
+            "balance_after": self.balances.get(transaction_id),
             "balance_status": self.status,
             "balance_basis": self.basis.to_dict() if self.basis is not None else None,
             "balance_order_basis": ORDER_BASIS_NOTE,
