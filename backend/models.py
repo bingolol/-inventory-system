@@ -944,6 +944,12 @@ class BankTransaction(Base):
     # 避免 NULL 逃出部分唯一索引的 is_reversed = 0 条件。
     is_reversed = Column(Boolean, nullable=False, comment="是否已冲红；冲红后同流水号可重录")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
+    # 客户端幂等请求号（#306，形态照 Payment.client_request_id_l1）：调用方传键，
+    # 不做内容派生（派生键会误拦真实的同日同额两笔）。流水行不可 UPDATE（immutable
+    # 触发器），同键重放走「查到即返回首次结果」，不改已落行。
+    client_request_id_l1 = Column(String(100), nullable=True,
+        comment="[L1-外部] 客户端生成的幂等请求号；同账本唯一，选填；空=不参与重试判定",
+        info={"source":"external"})
     created_at = Column(DateTime, default=datetime.now)
 
     __table_args__ = (
@@ -953,6 +959,11 @@ class BankTransaction(Base):
               unique=True,
               sqlite_where=text(
                   "is_reversed = 0 AND reference_no IS NOT NULL AND trim(reference_no) <> ''")),
+        # 同账本同幂等请求号只落一条（#306）；空值不参与约束。应用层主查 +
+        # 此索引兜并发窗口（payment_idempotency 同口径）
+        Index("uq_bank_transactions_account_client_request_l1",
+              "account_id", "client_request_id_l1", unique=True,
+              sqlite_where=text("client_request_id_l1 IS NOT NULL")),
     )
 
     account = relationship("Account", backref="bank_transactions")

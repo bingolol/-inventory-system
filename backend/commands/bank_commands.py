@@ -168,6 +168,77 @@ class DeleteBankAccountHandler(CommandHandler):
 class CreateBankTransaction(Command):
     data: Optional[BankTransactionCreate] = None
 
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """同账本内同 client_request_id_l1 已落流水时返回首次结果（幂等重放，#306）。
+
+        派发器在月结闸门之前调用；handler 内保留同一段判定，使直接实例化
+        Handler 的调用路径（不经过 dispatch）行为不变。
+        """
+        return _replay_bank_txn(db, self.account_id, self.data, operator=self.operator)
+
+
+def _already_recorded_bank_txn(db: Any, account_id: int, data: Optional[BankTransactionCreate]):
+    """同账本内同幂等请求号已落流水时返回该行，否则 None。
+
+    幂等判定的唯一实现：Command 的重放钩子与 handler 都调这里，不各写一份查询。
+    键为空=调用方没带请求号，不参与重试判定（兼容旧行为，照 Expense.request_id 口径）。
+    """
+    if data is None:
+        return None
+    request_id = (data.client_request_id_l1 or "").strip() or None
+    if not request_id:
+        return None
+    return db.query(BankTransaction).filter(
+        BankTransaction.account_id == account_id,
+        BankTransaction.client_request_id_l1 == request_id,
+    ).first()
+
+
+def _bank_txn_payload_matches(transaction: BankTransaction, data: BankTransactionCreate) -> bool:
+    """同键重放只放行同一笔流水；键撞到不同内容按重复提交拒绝（照 Payment 口径）。
+
+    日期按日历日比较（照 cash_commands._business_date）；reference_no 引擎侧
+    strip 后落库，比较前同样 strip。
+    """
+    data_date = data.transaction_date.date() if hasattr(data.transaction_date, "date") else data.transaction_date
+    tx_date = (transaction.transaction_date_l1.date()
+               if transaction.transaction_date_l1 and hasattr(transaction.transaction_date_l1, "date")
+               else transaction.transaction_date_l1)
+    return (
+        transaction.bank_account_id == data.bank_account_id
+        and transaction.transaction_type == data.transaction_type
+        and _d(transaction.amount_l1) == _d(data.amount)
+        and tx_date == data_date
+        and (transaction.description or "") == (data.description or "")
+        and (transaction.reference_no or "") == (data.reference_no or "").strip()
+    )
+
+
+def _replay_bank_txn(db: Any, account_id: int, data: Optional[BankTransactionCreate],
+                     operator: str = "") -> Any:
+    """幂等重放唯一入口：同键命中且载荷一致 → 返回首次结果；键撞到不同内容 → 拒绝。
+
+    重放先于入参校验与闸门：重试一笔已成功的写入，不该因为期间后来月结、
+    或同一份入参在业务上已被接受过而被拒（cash_commands.CreateExpense 同口径）。
+    """
+    existing = _already_recorded_bank_txn(db, account_id, data)
+    if existing is None:
+        return None
+    if not _bank_txn_payload_matches(existing, data):
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": f"银行流水幂等请求号已被另一笔流水使用（原流水 #{existing.id}）；"
+                             "如为新流水请生成新的请求号",
+                  "bank_transaction_id": existing.id,
+                  "client_request_id_l1": (data.client_request_id_l1 or "").strip()},
+            ai_instruction="STOP_RETRYING. 幂等请求号只能重放同一笔流水；"
+                           "新流水必须使用新的请求号。",
+        )
+    log_op(db, account_id, "create", "bank_transaction", existing.id,
+           f"银行流水 #{existing.id} 幂等重放：同请求号已落流水，返回首次结果，未重复落库",
+           operator=operator)
+    return BankTransactionOut.model_validate(existing)
+
 
 @register(CreateBankTransaction)
 class CreateBankTransactionHandler(CommandHandler):
@@ -175,6 +246,13 @@ class CreateBankTransactionHandler(CommandHandler):
     # 已在 engine_bank.py 声明 @writes；Handler 仅做编排，不再重复声明。
     def handle(self, cmd: CreateBankTransaction, db: Any) -> Any:
         data = cmd.data
+        # ── 幂等键：同账本内同 client_request_id_l1 只落一条，重试返回首次结果（#306）──
+        # 派发器在闸门前已调过 cmd.replay_if_already_applied；这里再判一次，
+        # 使直接实例化 Handler 的路径（不经过 dispatch）行为不变。
+        replayed = _replay_bank_txn(db, cmd.account_id, data, operator=cmd.operator)
+        if replayed is not None:
+            return replayed
+
         transaction = BankEngine(db, cmd.account_id).record_transaction(
             bank_account_id=data.bank_account_id,
             transaction_type=data.transaction_type,
@@ -185,6 +263,7 @@ class CreateBankTransactionHandler(CommandHandler):
             # 手动银行流水（无关联单据、无对方科目）按经营收付口径派生（#216）；
             # 投资/筹资类现金流应经关联单据路径（固定资产购置、借款）录入
             business_kind=FlowBusinessKind.PAYMENT_RECEIPT,
+            client_request_id_l1=(data.client_request_id_l1 or "").strip() or None,
         )
 
         log_op(db, cmd.account_id, "create", "bank_transaction", transaction.id,
