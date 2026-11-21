@@ -1,5 +1,0 @@
-<<<<<<<< HEAD:frontend/dist/assets/products-BPLS0yGZ.js
-import{e}from"./index-Czg6Paqx.js";const s=t=>e.get("/products",{params:t}),r=t=>e.post("/products",t),c=(t,o)=>e.put(`/products/${t}`,o),n=t=>e.delete(`/products/${t}`),p=()=>e.get("/products/categories/list"),d=t=>e.get("/inventory",{params:t}),u=()=>e.get("/inventory/alerts"),g=(t,o)=>e.put(`/inventory/${t}`,o),i={getProducts:s,createProduct:r,updateProduct:c,deleteProduct:n,getCategories:p,getInventory:d,getAlerts:u,adjustInventory:g};export{i as p};
-========
-import{e}from"./index-Cpc2xihk.js";const s=t=>e.get("/products",{params:t}),r=t=>e.post("/products",t),c=(t,o)=>e.put(`/products/${t}`,o),n=t=>e.delete(`/products/${t}`),p=()=>e.get("/products/categories/list"),d=t=>e.get("/inventory",{params:t}),u=()=>e.get("/inventory/alerts"),g=(t,o)=>e.put(`/inventory/${t}`,o),i={getProducts:s,createProduct:r,updateProduct:c,deleteProduct:n,getCategories:p,getInventory:d,getAlerts:u,adjustInventory:g};export{i as p};
->>>>>>>> fix/bank-balance-history:frontend/dist/assets/products-C5lJWto2.js

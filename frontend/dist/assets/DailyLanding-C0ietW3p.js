@@ -1,5 +1,0 @@
-<<<<<<<< HEAD:frontend/dist/assets/DailyLanding-8wiIsRA7.js
-import{_ as s,g as o,aC as i,k as c,o as r,i as l,C as d,h as _}from"./index-Czg6Paqx.js";const p={class:"landing","element-loading-text":"正在打开日常记账…"},u={__name:"DailyLanding",setup(g){const n=d();return o(()=>{var a,e;const t=(e=(a=i("daily"))==null?void 0:a.children)==null?void 0:e[0];n.replace(t?{path:t.path}:"/")}),(t,a)=>{const e=_("loading");return c((r(),l("div",p,null,512)),[[e,!0]])}}},f=s(u,[["__scopeId","data-v-a1dec4ba"]]);export{f as default};
-========
-import{_ as s,g as o,aC as i,k as c,o as r,i as l,C as d,h as _}from"./index-Cpc2xihk.js";const p={class:"landing","element-loading-text":"正在打开日常记账…"},u={__name:"DailyLanding",setup(g){const n=d();return o(()=>{var a,e;const t=(e=(a=i("daily"))==null?void 0:a.children)==null?void 0:e[0];n.replace(t?{path:t.path}:"/")}),(t,a)=>{const e=_("loading");return c((r(),l("div",p,null,512)),[[e,!0]])}}},f=s(u,[["__scopeId","data-v-a1dec4ba"]]);export{f as default};
->>>>>>>> fix/bank-balance-history:frontend/dist/assets/DailyLanding-C0ietW3p.js
