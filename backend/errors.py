@@ -228,6 +228,11 @@ class ErrorCode(str, Enum):
     PERSONAL_CATEGORY_INVALID = "PERSONAL_CATEGORY_INVALID"
     PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID = "PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID"
     REPAYMENT_ALREADY_REVERSED = "REPAYMENT_ALREADY_REVERSED"
+    # 偿还分配明细（#305）
+    ALLOCATION_EXCEEDS_REPAYMENT = "ALLOCATION_EXCEEDS_REPAYMENT"
+    ALLOCATION_EXCEEDS_ADVANCE_BALANCE = "ALLOCATION_EXCEEDS_ADVANCE_BALANCE"
+    ALLOCATION_DUPLICATE = "ALLOCATION_DUPLICATE"
+    ALLOCATION_ALREADY_REVERSED = "ALLOCATION_ALREADY_REVERSED"
 
     # 项目成本归集 (9.6xxx)
     PROJECT_NOT_FOUND = "PROJECT_NOT_FOUND"
@@ -880,6 +885,31 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.NONE,
         "偿还记录 #{repayment_id} 已冲红，不可重复操作",
         "STOP_RETRYING. 该偿还记录已冲红。"
+    ),
+    ErrorCode.ALLOCATION_EXCEEDS_REPAYMENT: (
+        422, ActionType.NONE,
+        "分配合计 {allocated_total} 超过偿还 #{repayment_id} 的可分配余额 {unallocated}"
+        "（偿还金额 {amount}，已分配 {already_allocated}）",
+        "STOP_RETRYING. 分配合计不得超过偿还金额的剩余可分配额；"
+        "请核对已分配明细后调低各行金额或减少分配行。"
+    ),
+    ErrorCode.ALLOCATION_EXCEEDS_ADVANCE_BALANCE: (
+        422, ActionType.NONE,
+        "分配 {amount} 超过垫付单 {advance_no} 的未还余额 {remaining}"
+        "（垫付总额 {advance_amount}，已还 {paid_amount}）",
+        "STOP_RETRYING. 单张垫付单的累计分配不得超过其未还余额；"
+        "请调低该行金额或改分到其他垫付单。"
+    ),
+    ErrorCode.ALLOCATION_DUPLICATE: (
+        409, ActionType.NONE,
+        "偿还 #{repayment_id} 已有分配到垫付单 {advance_no} 的活跃明细，不可重复分配",
+        "STOP_RETRYING. 同一偿还对同一垫付单只允许一条活跃分配明细；"
+        "如需调整金额请先撤销原分配再重新分配。"
+    ),
+    ErrorCode.ALLOCATION_ALREADY_REVERSED: (
+        409, ActionType.NONE,
+        "分配明细 #{allocation_id} 已回滚，不可重复操作",
+        "STOP_RETRYING. 该分配明细已回滚，归属已撤回。"
     ),
 
     # 项目成本归集（ADR-0007/#165）

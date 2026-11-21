@@ -367,6 +367,12 @@ class PersonalAdvanceStatus:
     PAID = "paid"              # 已还清
 
 
+class RepaymentAllocationStatus:
+    """偿还记录的分配推进状态：待分配额随分配明细递减，归零转 allocated"""
+    PENDING = "pending"        # 尚有未分配余额
+    ALLOCATED = "allocated"    # 偿还金额已全额分配到垫付单
+
+
 class ProjectStatus:
     """项目状态（Project 主档）"""
     ACTIVE = "active"          # 进行中（可挂归集行）
@@ -860,6 +866,10 @@ ENUM_LABELS = {
         PersonalAdvanceStatus.UNPAID: "未偿还",
         PersonalAdvanceStatus.PARTIAL: "部分偿还",
         PersonalAdvanceStatus.PAID: "已还清",
+    },
+    "repayment_allocation_status": {
+        RepaymentAllocationStatus.PENDING: "待分配",
+        RepaymentAllocationStatus.ALLOCATED: "已分配",
     },
     "project_status": {
         ProjectStatus.ACTIVE: "进行中",

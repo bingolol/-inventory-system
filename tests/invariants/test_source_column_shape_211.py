@@ -14,6 +14,7 @@ from database import Base
 UNIFIED_TABLES = (
     'payments', 'receipts', 'bank_transactions', 'cash_flow_transactions',
     'account_moves', 'stock_moves', 'project_cost_entries',
+    'personal_advance_repayment_allocations',
 )
 # 复合键例外：标识要指向原件文件与报表行次锚，保留字符串（#203 第 11 条）
 COMPOSITE_KEY_TABLES = {'report_source_links': 100}

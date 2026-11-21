@@ -13,7 +13,7 @@ import models
 from commands.base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank import BankEngine
-from enums import FlowBusinessKind, PersonalAdvanceStatus, TransactionType
+from enums import FlowBusinessKind, PersonalAdvanceStatus, RepaymentAllocationStatus, TransactionType
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal, reverse_journal
 from lineage import writes
@@ -21,14 +21,20 @@ from operation_result import EntityType, OperationResult, OperationType
 from schemas import (
     PersonalAdvanceCreate,
     PersonalAdvanceRepaymentCreate,
+    RepaymentAllocationCreate,
     UnallocatedRepaymentCreate,
 )
 from services.personal_advance_link import link_existing_payment
 from services.payable_status import recalculate_payment_status
+from source_ref import SourceRef
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
 from account_codes import ACCOUNTS_PAYABLE, TAX_LATE_FEE_EXPENSE
-from models import PersonalAdvance, PersonalAdvanceRepayment
+from models import (
+    PersonalAdvance,
+    PersonalAdvanceRepayment,
+    PersonalAdvanceRepaymentAllocation,
+)
 
 
 def _compute_status(amount: Decimal, paid: Decimal) -> str:
@@ -40,6 +46,92 @@ def _compute_status(amount: Decimal, paid: Decimal) -> str:
     if paid >= amount:
         return PersonalAdvanceStatus.PAID
     return PersonalAdvanceStatus.PARTIAL
+
+
+# ═══════════════════════════════════════════════════════════
+# 0. 分配明细派生 — paid_amount_l4 / repayment_status / allocation_status
+# ═══════════════════════════════════════════════════════════
+
+def _advance_allocated_total(db: Any, account_id: int, advance_id: int) -> Decimal:
+    from crud.personal_advances import active_allocated_for_advance
+    return active_allocated_for_advance(db, account_id, advance_id)
+
+
+def _repayment_unallocated(db: Any, repayment) -> Decimal:
+    from crud.personal_advances import repayment_unallocated_total
+    return repayment_unallocated_total(db, repayment)
+
+
+@writes(PersonalAdvance.paid_amount_l4)
+def derive_advance_ledger(db: Any, advance) -> None:
+    """按分配明细活跃行重算垫付单的 paid_amount_l4 与 repayment_status。
+
+    明细归属的唯一真相源是分配明细表（#305）：已还金额=活跃分配行合计，
+    台账列只是派生镜像；分配、回滚、红冲偿还后都必须走到这里。
+    """
+    paid = _advance_allocated_total(db, advance.account_id, advance.id)
+    advance.paid_amount_l4 = paid
+    advance.repayment_status = _compute_status(advance.amount_l1, paid)
+
+
+@writes(PersonalAdvanceRepaymentAllocation.amount_l1)
+def create_allocation_row(db: Any, account_id: int, repayment, advance, amount: Decimal):
+    """写入一条分配明细（活跃行），来源引用指向该偿还记录。调用方负责先校验。"""
+    amount = _d(amount).quantize(Q2, rounding=ROUND_HALF_UP)
+    ref = SourceRef.document(EntityType.PERSONAL_ADVANCE_REPAYMENT, repayment.id)
+    row = PersonalAdvanceRepaymentAllocation(
+        account_id=account_id,
+        repayment_id=repayment.id,
+        advance_id=advance.id,
+        amount_l1=amount,
+        source_type=ref.source_type,
+        source_id=ref.source_id,
+        is_reversed=False,
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def rollback_repayment_allocations(db: Any, repayment) -> list:
+    """红冲偿还/整体回滚：该偿还的全部活跃分配明细翻 is_reversed，返回受影响垫付单。
+
+    翻位后立即 flush：会话 autoflush 关闭时，紧随其后的派生求和必须读到回滚后的
+    活跃行集合，不得读到回滚前的旧值。
+    """
+    rows = db.query(PersonalAdvanceRepaymentAllocation).filter(
+        PersonalAdvanceRepaymentAllocation.repayment_id == repayment.id,
+        PersonalAdvanceRepaymentAllocation.account_id == repayment.account_id,
+        PersonalAdvanceRepaymentAllocation.is_reversed == False,
+    ).all()
+    for row in rows:
+        row.is_reversed = True
+        row.reversed_at = datetime.now()
+    if rows:
+        db.flush()
+    return rows
+
+
+def sync_allocation_status(db: Any, repayment) -> None:
+    """按剩余待分配额推进 allocation_status：分完转 allocated，有剩余回 pending"""
+    if _repayment_unallocated(db, repayment) <= 0:
+        repayment.allocation_status = RepaymentAllocationStatus.ALLOCATED
+    else:
+        repayment.allocation_status = RepaymentAllocationStatus.PENDING
+
+
+def _derive_advances(db: Any, account_id: int, advance_ids) -> list:
+    """对一批垫付单重算派生台账，去重并刷新后返回 ORM 对象"""
+    advances = []
+    for advance_id in dict.fromkeys(advance_ids):
+        advance = db.query(PersonalAdvance).filter(
+            PersonalAdvance.id == advance_id,
+            PersonalAdvance.account_id == account_id,
+        ).first()
+        if advance is not None:
+            derive_advance_ledger(db, advance)
+            advances.append(advance)
+    return advances
 
 
 # ═══════════════════════════════════════════════════════════
@@ -256,12 +348,13 @@ class RepayPersonalAdvanceHandler(CommandHandler):
             )
 
         repay_amount = _d(data.amount).quantize(Q2, rounding=ROUND_HALF_UP)
-        remaining = _d(advance.amount_l1) - _d(advance.paid_amount_l4)
+        allocated = _advance_allocated_total(db, account_id, advance.id)
+        remaining = _d(advance.amount_l1) - allocated
         if repay_amount > remaining:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"偿还金额 {repay_amount} 超过未还余额 {remaining}。"
-                    f"垫付单 {advance.advance_no} 总额 {advance.amount_l1}，已还 {advance.paid_amount_l4}。"},
+                    f"垫付单 {advance.advance_no} 总额 {advance.amount_l1}，已还 {allocated}。"},
                 ai_instruction=(
                     f"STOP_RETRYING. 垫付单 #{advance_id} 最大可偿还金额为 {remaining}，"
                     f"请减少偿还金额。"
@@ -285,6 +378,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
             bank_account_id=bank_account_id,
             bank_transaction_id=None,
             description=data.description,
+            allocation_status=RepaymentAllocationStatus.PENDING,
             is_reversed=False,
         )
         db.add(repayment)
@@ -314,8 +408,11 @@ class RepayPersonalAdvanceHandler(CommandHandler):
             "source_id": repayment.id,
         })
 
-        advance.paid_amount_l4 = (_d(advance.paid_amount_l4) + repay_amount).quantize(Q2, rounding=ROUND_HALF_UP)
-        advance.repayment_status = _compute_status(advance.amount_l1, advance.paid_amount_l4)
+        # 直接偿还同样落一条分配明细（#305）：归属真相源只有分配明细一处，
+        # 避免与分配命令产生两套真相；台账派生列随之重算
+        create_allocation_row(db, account_id, repayment, advance, repay_amount)
+        derive_advance_ledger(db, advance)
+        sync_allocation_status(db, repayment)
 
         log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE_REPAYMENT.value, repayment.id,
                f"偿还个人垫付 {advance.advance_no}: {repay_amount}", operator=cmd.operator)
@@ -379,9 +476,10 @@ class ReversePersonalAdvanceHandler(CommandHandler):
                 data={"details": f"垫付单 #{advance_id} 已冲红，不可重复操作"},
                 ai_instruction="STOP_RETRYING. 该垫付单已冲红。",
             )
-        active_repayments = db.query(models.PersonalAdvanceRepayment).filter(
-            models.PersonalAdvanceRepayment.advance_id == advance_id,
-            models.PersonalAdvanceRepayment.is_reversed == False,
+        active_repayments = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+            models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+            models.PersonalAdvanceRepaymentAllocation.advance_id == advance_id,
+            models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
         ).count()
         if active_repayments > 0:
             raise BusinessError(
@@ -501,7 +599,6 @@ class ReversePersonalAdvanceRepaymentHandler(CommandHandler):
         repayment = db.query(models.PersonalAdvanceRepayment).filter(
             models.PersonalAdvanceRepayment.id == repayment_id,
             models.PersonalAdvanceRepayment.account_id == account_id,
-            models.PersonalAdvanceRepayment.advance_id == advance_id,
         ).with_for_update().first()
         if not repayment:
             raise BusinessError(
@@ -513,6 +610,20 @@ class ReversePersonalAdvanceRepaymentHandler(CommandHandler):
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"偿还记录 #{repayment_id} 已冲红，不可重复操作"},
                 ai_instruction="STOP_RETRYING. 该偿还记录已冲红。",
+            )
+        # 归属校验收口到分配明细（#305）：该偿还必须当前归属这张垫付单
+        # （活跃分配行），或本身是直接偿还形态（advance_id 直挂的存量兼容）
+        attributed = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+            models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+            models.PersonalAdvanceRepaymentAllocation.repayment_id == repayment_id,
+            models.PersonalAdvanceRepaymentAllocation.advance_id == advance_id,
+            models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
+        ).first() is not None
+        if not attributed and repayment.advance_id != advance_id:
+            raise BusinessError(
+                code=ErrorCode.ORDER_NOT_FOUND,
+                data={"order_type": "个人垫付偿还记录", "order_id": repayment_id,
+                      "details": f"偿还记录 #{repayment_id} 未分配到垫付单 #{advance_id}"},
             )
 
         advance = db.query(models.PersonalAdvance).filter(
@@ -536,11 +647,10 @@ class ReversePersonalAdvanceRepaymentHandler(CommandHandler):
         repayment.is_reversed = True
         repayment.reversed_at = datetime.now()
 
-        new_paid = _d(advance.paid_amount_l4) - repay_amount
-        if new_paid < 0:
-            new_paid = Decimal("0")
-        advance.paid_amount_l4 = new_paid.quantize(Q2, rounding=ROUND_HALF_UP)
-        advance.repayment_status = _compute_status(advance.amount_l1, advance.paid_amount_l4)
+        # 偿还整笔作废 → 其全部分配明细回滚，受影响垫付单的台账按明细重算（#305）
+        rolled = rollback_repayment_allocations(db, repayment)
+        _derive_advances(db, account_id, [advance_id] + [row.advance_id for row in rolled])
+        sync_allocation_status(db, repayment)
 
         log_op(db, account_id, "reverse", EntityType.PERSONAL_ADVANCE_REPAYMENT.value, repayment_id,
                f"红冲偿还记录 #{repayment_id}: {repay_amount}", operator=cmd.operator)
@@ -658,6 +768,7 @@ class CreateUnallocatedRepaymentHandler(CommandHandler):
             bank_account_id=tx.bank_account_id,
             bank_transaction_id=tx.id,
             description=cmd.data.description,
+            allocation_status=RepaymentAllocationStatus.PENDING,
             is_reversed=False,
         )
         db.add(repayment)
@@ -730,9 +841,16 @@ class ReverseUnallocatedRepaymentHandler(CommandHandler):
         repayment.is_reversed = True
         repayment.reversed_at = datetime.now()
 
+        # 偿还作废 → 已落地的分配明细一并回滚，受影响垫付单的台账按明细重算（#305）
+        rolled = rollback_repayment_allocations(db, repayment)
+        _derive_advances(db, account_id, [row.advance_id for row in rolled])
+        sync_allocation_status(db, repayment)
+
         log_op(db, account_id, "reverse", EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
                repayment_id,
-               f"红冲待分配偿还凭证 #{repayment_id}: {repay_amount}", operator=cmd.operator)
+               f"红冲待分配偿还凭证 #{repayment_id}: {repay_amount}"
+               + (f"（回滚分配 {len(rolled)} 条）" if rolled else ""),
+               operator=cmd.operator)
 
         db.refresh(repayment)
         return OperationResult(
@@ -748,3 +866,267 @@ class ReverseUnallocatedRepaymentHandler(CommandHandler):
             changes={"other_payable": {"amount": f"+{repay_amount}"}},
             success=True,
         ).to_dict()
+
+
+# ═══════════════════════════════════════════════════════════
+# 7. AllocateRepayment — 一笔偿还拆多行分配到垫付单（#305）
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class AllocateRepayment(Command):
+    """把一笔偿还的金额拆分分配到多张垫付单，每行可部分金额。
+
+    分配是纯归属动作：不产生凭证、不动 2241 总账、不新建银行流水；
+    只写分配明细并把受影响垫付单的 paid_amount_l4 / repayment_status
+    按明细重算，偿还记录的待分配额随之递减。
+    """
+    repayment_id: int = 0
+    data: Optional[RepaymentAllocationCreate] = None
+
+
+@register(AllocateRepayment)
+class AllocateRepaymentHandler(CommandHandler):
+    @writes(PersonalAdvance.paid_amount_l4)
+    def handle(self, cmd: AllocateRepayment, db: Any) -> Any:
+        from schemas import RepaymentAllocationOut
+
+        account_id = cmd.account_id
+        repayment_id = cmd.repayment_id
+
+        repayment = db.query(models.PersonalAdvanceRepayment).filter(
+            models.PersonalAdvanceRepayment.id == repayment_id,
+            models.PersonalAdvanceRepayment.account_id == account_id,
+        ).with_for_update().first()
+        if not repayment:
+            raise BusinessError(
+                code=ErrorCode.ORDER_NOT_FOUND,
+                data={"order_type": "偿还记录", "order_id": repayment_id},
+            )
+        if repayment.is_reversed:
+            raise BusinessError(
+                code=ErrorCode.REPAYMENT_ALREADY_REVERSED,
+                data={"repayment_id": repayment_id},
+            )
+
+        unallocated = _repayment_unallocated(db, repayment)
+        if unallocated <= 0:
+            raise BusinessError(
+                code=ErrorCode.ALLOCATION_EXCEEDS_REPAYMENT,
+                data={"repayment_id": repayment_id,
+                      "amount": _d(repayment.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+                      "already_allocated": _d(repayment.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+                      "unallocated": Decimal("0"), "allocated_total": Decimal("0")},
+                ai_instruction=(
+                    f"STOP_RETRYING. 偿还 #{repayment_id} 已无可分配余额，"
+                    "该笔金额已全额分配到垫付单；请改用其他偿还记录。"
+                ),
+            )
+
+        items = cmd.data.allocations
+        advance_ids = [item.advance_id for item in items]
+        if len(set(advance_ids)) != len(advance_ids):
+            raise BusinessError(
+                code=ErrorCode.ALLOCATION_DUPLICATE,
+                data={"repayment_id": repayment_id,
+                      "details": "一次分配里出现了重复的垫付单；同一偿还对同一垫付单只允许一条活跃明细"},
+                ai_instruction="STOP_RETRYING. 请把同一垫付单的金额合并为一行后再提交。",
+            )
+
+        requested_total = sum((_d(item.amount) for item in items), Decimal("0"))
+        requested_total = requested_total.quantize(Q2, rounding=ROUND_HALF_UP)
+        already_allocated = _d(repayment.amount_l1) - unallocated
+        if requested_total > unallocated:
+            raise BusinessError(
+                code=ErrorCode.ALLOCATION_EXCEEDS_REPAYMENT,
+                data={"repayment_id": repayment_id,
+                      "amount": _d(repayment.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+                      "already_allocated": already_allocated.quantize(Q2, rounding=ROUND_HALF_UP),
+                      "unallocated": unallocated,
+                      "allocated_total": requested_total},
+                ai_instruction=(
+                    f"STOP_RETRYING. 偿还 #{repayment_id} 剩余可分配 {unallocated}，"
+                    f"本次请求分配 {requested_total}；请调低各行金额或减少分配行。"
+                ),
+            )
+
+        rows = []
+        affected_ids = []
+        for item in items:
+            advance = db.query(models.PersonalAdvance).filter(
+                models.PersonalAdvance.id == item.advance_id,
+                models.PersonalAdvance.account_id == account_id,
+            ).with_for_update().first()
+            if not advance:
+                raise BusinessError(
+                    code=ErrorCode.ORDER_NOT_FOUND,
+                    data={"order_type": "个人垫付单", "order_id": item.advance_id},
+                )
+            if advance.is_reversed:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": f"垫付单 #{item.advance_id}（{advance.advance_no}）已冲红，不可接受分配"},
+                    ai_instruction=f"STOP_RETRYING. 垫付单 #{item.advance_id} 已冲红，请改选未冲红的垫付单。",
+                )
+            duplicate = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+                models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+                models.PersonalAdvanceRepaymentAllocation.repayment_id == repayment_id,
+                models.PersonalAdvanceRepaymentAllocation.advance_id == item.advance_id,
+                models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
+            ).first()
+            if duplicate:
+                raise BusinessError(
+                    code=ErrorCode.ALLOCATION_DUPLICATE,
+                    data={"repayment_id": repayment_id, "advance_id": item.advance_id,
+                          "allocation_id": duplicate.id},
+                )
+            allocated_amount = _advance_allocated_total(db, account_id, item.advance_id)
+            remaining = _d(advance.amount_l1) - allocated_amount
+            item_amount = _d(item.amount).quantize(Q2, rounding=ROUND_HALF_UP)
+            if item_amount > remaining:
+                raise BusinessError(
+                    code=ErrorCode.ALLOCATION_EXCEEDS_ADVANCE_BALANCE,
+                    data={"advance_id": item.advance_id, "advance_no": advance.advance_no,
+                          "amount": item_amount,
+                          "remaining": remaining.quantize(Q2, rounding=ROUND_HALF_UP),
+                          "advance_amount": _d(advance.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+                          "paid_amount": allocated_amount},
+                    ai_instruction=(
+                        f"STOP_RETRYING. 垫付单 {advance.advance_no} 未还余额 {remaining}，"
+                        f"本次请求分配 {item_amount}；请调低该行金额或改分到其他垫付单。"
+                    ),
+                )
+            rows.append(create_allocation_row(db, account_id, repayment, advance, item_amount))
+            affected_ids.append(advance.id)
+
+        advances = _derive_advances(db, account_id, affected_ids)
+        sync_allocation_status(db, repayment)
+
+        log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
+               repayment_id,
+               f"偿还分配: 偿还 #{repayment_id} 拆 {len(rows)} 行 "
+               f"合计 {requested_total} → 垫付单 {','.join(str(aid) for aid in affected_ids)}",
+               operator=cmd.operator)
+
+        db.refresh(repayment)
+        unallocated_after = _repayment_unallocated(db, repayment)
+        return OperationResult(
+            operation=OperationType.CREATE,
+            entity_type=EntityType.PERSONAL_ADVANCE_REPAYMENT,
+            entity_id=repayment_id,
+            summary=(f"偿还 #{repayment_id} 已分配 {requested_total} 到 {len(rows)} 张垫付单，"
+                     f"剩余待分配 {unallocated_after}"),
+            ai_hint=(
+                "分配只改明细归属：未产生凭证、未动 2241 总账、未新建银行流水；"
+                "各垫付单已还金额与状态按分配明细重算。"
+                + ("该笔偿还已全额分配。" if unallocated_after <= 0
+                   else f"该笔偿还尚余待分配 {unallocated_after}。")
+            ),
+            data={
+                "repayment_id": repayment_id,
+                "unallocated_amount": unallocated_after,
+                "allocations": [RepaymentAllocationOut.model_validate(row).model_dump() for row in rows],
+                "advances": [
+                    {"id": advance.id, "advance_no": advance.advance_no,
+                     "paid_amount": _d(advance.paid_amount_l4).quantize(Q2, rounding=ROUND_HALF_UP),
+                     "repayment_status": advance.repayment_status}
+                    for advance in advances
+                ],
+            },
+            changes={
+                "allocation": {"repayment_id": repayment_id, "rows": len(rows),
+                               "total": f"{requested_total}"},
+                "note": "分配不改总账，2241 余额不变",
+            }, success=True).to_dict()
+
+
+# ═══════════════════════════════════════════════════════════
+# 8. ReverseRepaymentAllocation — 撤销一条分配明细（#305）
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class ReverseRepaymentAllocation(Command):
+    """撤销一条分配明细：翻 is_reversed 保留审计轨迹，不物理删行。
+
+    分配从未产生凭证，撤销也不动总账；受影响垫付单的台账按明细重算，
+    偿还记录的待分配额随之回升（回 pending）。
+    """
+    repayment_id: int = 0
+    allocation_id: int = 0
+
+
+@register(ReverseRepaymentAllocation)
+class ReverseRepaymentAllocationHandler(CommandHandler):
+    @writes(PersonalAdvance.paid_amount_l4)
+    def handle(self, cmd: ReverseRepaymentAllocation, db: Any) -> Any:
+        from schemas import RepaymentAllocationOut
+
+        account_id = cmd.account_id
+        repayment_id = cmd.repayment_id
+        allocation_id = cmd.allocation_id
+
+        repayment = db.query(models.PersonalAdvanceRepayment).filter(
+            models.PersonalAdvanceRepayment.id == repayment_id,
+            models.PersonalAdvanceRepayment.account_id == account_id,
+        ).with_for_update().first()
+        if not repayment:
+            raise BusinessError(
+                code=ErrorCode.ORDER_NOT_FOUND,
+                data={"order_type": "偿还记录", "order_id": repayment_id},
+            )
+
+        allocation = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+            models.PersonalAdvanceRepaymentAllocation.id == allocation_id,
+            models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+            models.PersonalAdvanceRepaymentAllocation.repayment_id == repayment_id,
+        ).with_for_update().first()
+        if not allocation:
+            raise BusinessError(
+                code=ErrorCode.ORDER_NOT_FOUND,
+                data={"order_type": "偿还分配明细", "order_id": allocation_id},
+            )
+        if allocation.is_reversed:
+            raise BusinessError(
+                code=ErrorCode.ALLOCATION_ALREADY_REVERSED,
+                data={"allocation_id": allocation_id},
+            )
+
+        allocation.is_reversed = True
+        allocation.reversed_at = datetime.now()
+        db.flush()  # 回滚翻位先落库，派生求和必须读到回滚后的活跃行集合
+
+        advances = _derive_advances(db, account_id, [allocation.advance_id])
+        sync_allocation_status(db, repayment)
+
+        log_op(db, account_id, "reverse", EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
+               repayment_id,
+               f"撤销偿还分配 #{allocation_id}: 偿还 #{repayment_id} 回滚 "
+               f"{_d(allocation.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)}",
+               operator=cmd.operator)
+
+        db.refresh(allocation)
+        db.refresh(repayment)
+        unallocated_after = _repayment_unallocated(db, repayment)
+        advance = advances[0] if advances else None
+        return OperationResult(
+            operation=OperationType.UPDATE,
+            entity_type=EntityType.PERSONAL_ADVANCE_REPAYMENT,
+            entity_id=repayment_id,
+            summary=(f"分配明细 #{allocation_id} 已撤销，偿还 #{repayment_id} 回升待分配 "
+                     f"{unallocated_after}"),
+            ai_hint=(
+                "撤销只回滚明细归属：未产生反向凭证、未动 2241 总账；"
+                "原行保留（is_reversed 标记）供审计追溯。"
+            ),
+            data={
+                "repayment_id": repayment_id,
+                "allocation": RepaymentAllocationOut.model_validate(allocation).model_dump(),
+                "unallocated_amount": unallocated_after,
+                "advance": ({"id": advance.id, "advance_no": advance.advance_no,
+                             "paid_amount": _d(advance.paid_amount_l4).quantize(Q2, rounding=ROUND_HALF_UP),
+                             "repayment_status": advance.repayment_status}
+                            if advance else None),
+            },
+            changes={
+                "allocation": {"allocation_id": allocation_id, "is_reversed": True},
+                "note": "分配回滚不改总账，2241 余额不变",
+            }, success=True).to_dict()

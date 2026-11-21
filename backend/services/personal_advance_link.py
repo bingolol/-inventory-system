@@ -339,9 +339,11 @@ def link_existing_purchase(db, account_id: int, order, *, advancer_name: str,
 
 
 def get_active_purchase_advance_repayments(db, account_id: int, advance_id: int) -> int:
-    return db.query(models.PersonalAdvanceRepayment).filter(
-        models.PersonalAdvanceRepayment.advance_id == advance_id,
-        models.PersonalAdvanceRepayment.is_reversed == False,
+    """该垫付单当前挂着的活跃偿还分配明细数（归属真相源=分配明细，#305）"""
+    return db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+        models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+        models.PersonalAdvanceRepaymentAllocation.advance_id == advance_id,
+        models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
     ).count()
 
 
@@ -474,9 +476,11 @@ def ensure_asset_advance_can_delete(db, account_id: int, asset_id: int) -> None:
     advance = get_linked_asset_advance(db, account_id, asset_id)
     if not advance or advance.is_reversed:
         return
-    active_repayments = db.query(models.PersonalAdvanceRepayment).filter(
-        models.PersonalAdvanceRepayment.advance_id == advance.id,
-        models.PersonalAdvanceRepayment.is_reversed == False,
+    # 归属真相源是分配明细（#305）：有活跃分配行即视为有未冲红偿还
+    active_repayments = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+        models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+        models.PersonalAdvanceRepaymentAllocation.advance_id == advance.id,
+        models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
     ).count()
     if active_repayments > 0:
         raise BusinessError(
