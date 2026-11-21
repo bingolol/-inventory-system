@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from helpers import FIXED_DATE
 
 import models
+from models_finance import Ledger
 from engine_bank import BankEngine
 from errors import BusinessError, ErrorCode
 from enums import FlowBusinessKind, derive_flow_category
@@ -22,9 +23,11 @@ from enums import FlowBusinessKind, derive_flow_category
 
 @pytest.fixture
 def seed_data(db):
-    """创建测试基础数据"""
+    """创建测试基础数据（LedgerSnapshot 要求账本已建，分类测试与账本无关但报表生成依赖它）"""
     account = models.Account(id=1, name="测试账本", type="company", code="test", taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3='city')
     db.add(account)
+
+    db.add(Ledger(code="test", name="测试账本", type="company", taxpayer_type_l3="small_scale"))
 
     bank_account = models.BankAccount(id=1, account_id=1, bank_name="测试银行", account_number="123456", balance_l4=Decimal("10000"))
     db.add(bank_account)
