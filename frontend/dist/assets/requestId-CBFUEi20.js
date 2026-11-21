@@ -1,1 +1,0 @@
-import{e}from"./index-DamKiZ5V.js";const n=t=>e.get("/payments",{params:t}),a=t=>e.post("/payments",t),s=t=>e.post(`/payments/${t}/reverse`),r={getPayments:n,createPayment:a,reversePayment:s};function p(){var t;return(t=globalThis.crypto)!=null&&t.randomUUID?globalThis.crypto.randomUUID():`pay-${Date.now()}-${Math.random().toString(36).slice(2,10)}`}export{p as n,r as p};
