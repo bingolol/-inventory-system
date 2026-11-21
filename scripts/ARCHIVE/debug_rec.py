@@ -40,7 +40,7 @@ tx=models.BankTransaction(bank_account_id=baid,account_id=aid,amount_l1=500,tran
 s.add(tx);s.commit();s.close()
 
 h={'X-Account-ID':str(aid),'X-Operator':'user'}
-r=c.post('/api/bank/statement',headers=h,json={'period_start':'2025-01-01','period_end':'2025-01-31','opening_balance':3000,'closing_balance':3500,'lines':[{'transaction_date':'2025-01-05','amount':500,'description':'收款'}]})
+r=c.post('/api/bank/statement',headers=h,json={'bank_account_id':baid,'period_start':'2025-01-01','period_end':'2025-01-31','opening_balance':3000,'closing_balance':3500,'basis_source_type':'system_query','basis_source_detail':'调试脚本构造的对账单数字','basis_confirmed':True,'lines':[{'transaction_date':'2025-01-05','amount':500,'description':'收款'}]})
 print('stmt:',r.status_code,r.json())
 r=c.post('/api/bank/reconcile',headers=h,params={'period':'2025-01'})
 print('rec:',r.status_code)

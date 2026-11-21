@@ -27,6 +27,7 @@ from schemas.bank import (
     BankAccountOut,
     BankTransactionOut,
 )
+from services.bank_balance import transaction_payload
 from utils import _d
 from utils.price import ROUND_HALF_UP
 
@@ -237,7 +238,11 @@ def _replay_bank_txn(db: Any, account_id: int, data: Optional[BankTransactionCre
     log_op(db, account_id, "create", "bank_transaction", existing.id,
            f"银行流水 #{existing.id} 幂等重放：同请求号已落流水，返回首次结果，未重复落库",
            operator=operator)
-    return BankTransactionOut.model_validate(existing)
+    # 重放响应与首次创建走同一个读侧装配入口（#333）：余额四字段不在 ORM 行上，
+    # 直接 model_validate 行对象会缺 balance_after/balance_status 等必填字段；
+    # 同键重放也必须与首次创建逐字节一致（同幂等键两次响应相同）。
+    return BankTransactionOut.model_validate(
+        transaction_payload(db, account_id, existing))
 
 
 @register(CreateBankTransaction)
@@ -270,7 +275,8 @@ class CreateBankTransactionHandler(CommandHandler):
                f"录入银行流水: {data.transaction_type} {transaction.amount_l1}", operator=cmd.operator)
 
         db.refresh(transaction)
-        return BankTransactionOut.model_validate(transaction)
+        return BankTransactionOut.model_validate(
+            transaction_payload(db, cmd.account_id, transaction))
 
 
 @dataclass

@@ -3,12 +3,13 @@
 只断言外部行为：错误码与结构，不断言消息文本，也不引用值对象的私有符号。
 """
 import re
-from typing import get_args
+from datetime import date
 
 import pytest
 from pydantic import ValidationError
 
-from enums import (ALL_ENUMS, ENUM_LABELS, REPORT_SOURCE_KIND_VALUES, SOURCE_REF_DOCUMENT_VALUES,
+from enums import (ALL_ENUMS, ENUM_LABELS, EVIDENCE_SOURCE_TYPE_PATTERN, EVIDENCE_SOURCE_TYPE_VALUES,
+                   REPORT_SOURCE_KIND_VALUES, SOURCE_REF_DOCUMENT_VALUES,
                    SOURCE_REF_TYPE_LABELS, SOURCE_REF_TYPE_VALUES, ReportSourceKind)
 from errors import BusinessError, ErrorCode
 from knowledge.spec import SOURCE_TYPES as RULE_EVIDENCE_SOURCE_TYPES
@@ -160,11 +161,21 @@ def test_evidence_source_types_stay_out_of_the_source_reference_vocabulary():
 
     BusinessFactRecord.source_type（录入方式）与 KnowledgeRuleSource.source_type
     （官方文件出处）的取值不进来源引用词汇表；同名词 user_statement 分属两个
-    命名空间，不构成合并理由。
+    命名空间，不构成合并理由。录入方式值集唯一入口 enums.EvidenceSourceType，
+    schema 校验 pattern 由它派生（不再用 Literal 抄值集）。
     """
-    evidence_intake = set(get_args(FactRecordInput.model_fields['source_type'].annotation))
+    evidence_intake = set(EVIDENCE_SOURCE_TYPE_VALUES)
     assert {'screenshot', 'system_query', 'file_recognition'} <= evidence_intake
     assert not (evidence_intake - {'user_statement'}) & set(SOURCE_REF_TYPE_VALUES)
     assert not set(RULE_EVIDENCE_SOURCE_TYPES) & set(SOURCE_REF_TYPE_VALUES)
     assert SourceRef.of('screenshot', 1) is None
     assert SourceRef.of('regulation', 1) is None
+    # 字段校验真的接这份词汇：合法值放行，来源引用词汇不混入（改契约同轮升级断言）
+    pattern = re.compile(EVIDENCE_SOURCE_TYPE_PATTERN)
+    assert all(pattern.fullmatch(v) for v in evidence_intake)
+    record = FactRecordInput(as_of=date(2026, 1, 1), subject_type='product', subject_id=1,
+                             fact_kind='usage', source_type='screenshot')
+    assert record.source_type == 'screenshot'
+    with pytest.raises(ValidationError):
+        FactRecordInput(as_of=date(2026, 1, 1), subject_type='product', subject_id=1,
+                        fact_kind='usage', source_type='account_move')

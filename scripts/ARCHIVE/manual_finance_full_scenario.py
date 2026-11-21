@@ -450,8 +450,12 @@ section("13. 银行对账")
 # 银行期末余额: 500000(期初) + 101700(收) - 113000(付1) - 25000(工资) - 3000(偿还垫付) - 50(手续费) + 120(利息) = 460770
 bank_end = 500000 + 101700 - 113000 - 25000 - 3000 - 50 + 120
 stmt = post("/api/bank/statement", {
+    "bank_account_id": BANK_ID,
     "period_start": "2026-06-01", "period_end": "2026-06-30",
     "opening_balance": 500000, "closing_balance": bank_end,
+    "basis_source_type": "system_query",
+    "basis_source_detail": "演示脚本构造的对账单数字（期初500000加本月六笔收支）",
+    "basis_confirmed": True,
     "lines": [
         {"transaction_date": "2026-06-22", "amount": 101700, "description": "收款"},
         {"transaction_date": "2026-06-25", "amount": -113000, "description": "付款采购"},

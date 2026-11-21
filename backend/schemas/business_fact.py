@@ -3,7 +3,7 @@ from datetime import date
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
-from enums import BUSINESS_FACT_SUBJECT_PATTERN, LABOR_ENGAGEMENT_VALUES
+from enums import BUSINESS_FACT_SUBJECT_PATTERN, EVIDENCE_SOURCE_TYPE_PATTERN, LABOR_ENGAGEMENT_VALUES
 
 # 状态值唯一来源：事实类型 → 允许的人工记录值。
 # 用工性质（labor_engagement）取值引用 enums.LABOR_ENGAGEMENT_VALUES（#165），
@@ -30,6 +30,7 @@ class FactRecordInput(FactQuery):
     value: str = Field(default='', max_length=20)
     # 下面的 source_type 是「这条人工记录凭什么录入」（录入方式），
     # 不是「来自哪张单」；与 enums.ReportSourceKind 无关，不进来源引用词汇表（#203 第 12 条）。
-    source_type: Literal['user_statement', 'screenshot', 'system_query', 'file_recognition']
+    # 取值唯一入口 enums.EvidenceSourceType，校验 pattern 由它派生，不在这里抄值集。
+    source_type: str = Field(..., pattern=EVIDENCE_SOURCE_TYPE_PATTERN)
     source_detail: str = Field(default='', max_length=2000)
     confirmed: bool = True

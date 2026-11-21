@@ -285,8 +285,11 @@ def test_historical_identity_is_resolved_by_period_not_current_type(client):
 def test_unmatched_bank_statement_is_specific_unreconciled_todo(client):
     bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'FICTIONAL-TODO-BANK'}, headers=headers())
     assert bank.status_code == 200, bank.text
-    statement = client.post('/api/bank/statement', json={'period_start': '2026-09-01', 'period_end': '2026-09-30',
+    statement = client.post('/api/bank/statement', json={'bank_account_id': bank.json()['id'],
+        'period_start': '2026-09-01', 'period_end': '2026-09-30',
         'opening_balance': 0, 'closing_balance': 4.34,
+        'basis_source_type': 'system_query', 'basis_source_detail': '虚构对账单原文数字',
+        'basis_confirmed': True,
         'lines': [{'transaction_date': '2026-09-21', 'amount': 4.34, 'description': '虚构未核销利息'}]}, headers=headers())
     assert statement.status_code == 200, statement.text
     task = next(row for row in listing(client)['items'] if row['kind'] == 'unreconciled')

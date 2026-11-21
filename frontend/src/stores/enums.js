@@ -177,6 +177,14 @@ export const useEnumsStore = defineStore('enums', {
       const values = state.enums.values.vat_filing_cycle || []
       const labels = state.enums.labels.vat_filing_cycle || {}
       return values.map(v => ({ label: labels[v] || v, value: v }))
+    },
+
+    // 证据录入方式选项（人工事实与银行余额依据共用）：值集唯一出处 enums.EvidenceSourceType
+    evidenceSourceTypeOptions(state) {
+      if (!state.enums) return []
+      const values = state.enums.values.evidence_source_type || []
+      const labels = state.enums.labels.evidence_source_type || {}
+      return values.map(v => ({ label: labels[v] || v, value: v }))
     }
   },
 

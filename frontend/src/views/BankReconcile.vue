@@ -49,13 +49,29 @@
       </table>
     </div>
 
-    <el-dialog v-model="importDialogVisible" title="导入银行对账单" width="520px">
+    <el-dialog v-model="importDialogVisible" title="导入银行对账单" width="560px">
       <el-form :model="stmtForm" label-width="0">
         <FormGroup title="对账单信息" color="primary">
-          <FormField label="开始日期" label-width="80px"><el-date-picker v-model="stmtForm.period_start" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
-          <FormField label="结束日期" label-width="80px"><el-date-picker v-model="stmtForm.period_end" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
-          <FormField label="期初余额" label-width="80px"><el-input-number v-model="stmtForm.opening_balance" :precision="2" style="width:100%;" controls-position="right" /></FormField>
-          <FormField label="期末余额" label-width="80px"><el-input-number v-model="stmtForm.closing_balance" :precision="2" style="width:100%;" controls-position="right" /></FormField>
+          <FormField label="银行账户" label-width="90px">
+            <el-select v-model="stmtForm.bank_account_id" placeholder="选择这份对账单归属的银行账户" style="width:100%;">
+              <el-option v-for="acc in bankAccounts" :key="acc.id" :label="`${acc.bank_name} (${acc.account_number})`" :value="acc.id" />
+            </el-select>
+          </FormField>
+          <FormField label="开始日期" label-width="90px"><el-date-picker v-model="stmtForm.period_start" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
+          <FormField label="结束日期" label-width="90px"><el-date-picker v-model="stmtForm.period_end" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
+          <FormField label="期初余额" label-width="90px"><el-input-number v-model="stmtForm.opening_balance" :precision="2" style="width:100%;" controls-position="right" placeholder="银行没给就留空" /></FormField>
+          <FormField label="期末余额" label-width="90px"><el-input-number v-model="stmtForm.closing_balance" :precision="2" style="width:100%;" controls-position="right" placeholder="银行没给就留空" /></FormField>
+          <div style="font-size:12px;color:var(--text-secondary);line-height:1.7;padding:0 0 4px 90px;">期初与期末至少填银行原文给出的一端；没给的那端留空，留空不是 0。</div>
+        </FormGroup>
+        <FormGroup title="余额依据" color="warning" style="margin-top:12px;">
+          <FormField label="录入方式" label-width="90px">
+            <el-select v-model="stmtForm.basis_source_type" placeholder="这份余额是怎么录进来的" style="width:100%;">
+              <el-option v-for="opt in enumsStore.evidenceSourceTypeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+            </el-select>
+          </FormField>
+          <FormField label="依据正文" label-width="90px"><el-input v-model="stmtForm.basis_source_detail" type="textarea" :rows="3" maxlength="2000" placeholder="原件路径与 SHA256、观察时点、勾稽说明。例如：银行明细_20251218两笔收款.jpg，sha256=5f8590d8…，2025-12-18 日终余额 2000 元" /></FormField>
+          <FormField label="已核对确认" label-width="90px"><el-switch v-model="stmtForm.basis_confirmed" /></FormField>
+          <div style="font-size:12px;color:var(--text-secondary);line-height:1.7;padding:0 0 4px 90px;">只有依据齐全且已核对确认的对账单，才会被用作银行流水逐笔余额的计算起点。</div>
         </FormGroup>
         <FormGroup title="对账单明细" color="success" style="margin-top:12px;">
           <div v-for="(line, idx) in stmtForm.lines" :key="line._key" style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
@@ -93,10 +109,12 @@ import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
 import StatusTag from '../components/StatusTag.vue'
 import bankReconcileApi from '../api/bankReconcile'
+import bankAccountsApi from '../api/bankAccounts'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
 import { currentMonth, today, periodRange } from '../utils/date'
+import { useEnumsStore } from '../stores/enums'
 
 let lineKey = 0
 function newLineKey() { return ++lineKey }
@@ -117,10 +135,24 @@ const importDialogVisible = ref(false)
 const importing = ref(false)
 const bankEntryDialogVisible = ref(false)
 const bankEntering = ref(false)
+const bankAccounts = ref([])
+const enumsStore = useEnumsStore()
+
+const loadBankAccounts = async () => {
+  try {
+    const r = await bankAccountsApi.getBankAccounts()
+    bankAccounts.value = r.items || []
+  } catch (e) {
+    bankAccounts.value = []
+    handleError(e, { defaultMsg: '加载银行账户失败' })
+  }
+}
 
 const stmtForm = ref({
+  bank_account_id: null,
   period_start: '', period_end: '',
-  opening_balance: 0, closing_balance: 0,
+  opening_balance: null, closing_balance: null,
+  basis_source_type: '', basis_source_detail: '', basis_confirmed: false,
   lines: []
 })
 
@@ -193,12 +225,15 @@ const loadReconciliation = async () => {
   } finally { loading.value = false }
 }
 
-const showImportDialog = () => {
+const showImportDialog = async () => {
   const { start, end } = periodRange(period.value)
+  await loadBankAccounts()
   stmtForm.value = {
+    bank_account_id: bankAccounts.value.length === 1 ? bankAccounts.value[0].id : null,
     period_start: start,
     period_end: end,
-    opening_balance: 0, closing_balance: 0,
+    opening_balance: null, closing_balance: null,
+    basis_source_type: '', basis_source_detail: '', basis_confirmed: false,
     lines: []
   }
   importDialogVisible.value = true
@@ -263,6 +298,7 @@ const handleBankEntry = async () => {
   finally { bankEntering.value = false }
 }
 
+enumsStore.fetchEnums()
 useAccountAwareData(loadReconciliation)
 </script>
 

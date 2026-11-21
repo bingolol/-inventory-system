@@ -18,7 +18,7 @@ from commands.bank_reconcile import (
 )
 from errors import BusinessError, ErrorCode, semantic_details_error
 from commands.bank_commands import CreateBankEntry
-from enums import BankEntryKind
+from enums import BankEntryKind, EVIDENCE_SOURCE_TYPE_PATTERN
 from lineage import reads
 from models_bank import BankReconciliation, BankStatement, BankStatementLine, ReconciliationItem
 
@@ -33,10 +33,15 @@ class StmtLine(BaseModel):
 
 
 class ImportStatementBody(BaseModel):
+    bank_account_id: int = Field(..., description="银行账户ID：余额依据只归属该账户，不自动选首个")
     period_start: str
     period_end: str
-    opening_balance: Decimal
-    closing_balance: Decimal
+    opening_balance: Optional[Decimal] = Field(None, description="银行原文期初余额；银行没给就留空，不是 0")
+    closing_balance: Optional[Decimal] = Field(None, description="银行原文期末余额；银行没给就留空，不是 0")
+    basis_source_type: str = Field(..., pattern=EVIDENCE_SOURCE_TYPE_PATTERN,
+                                   description="余额依据的录入方式；取值由 enums.EvidenceSourceType 派生")
+    basis_source_detail: str = Field(..., description="依据正文：原件路径与指纹、观察时点、勾稽说明")
+    basis_confirmed: bool = Field(..., description="该余额依据是否已人工核对确认")
     lines: List[StmtLine] = []
 
 
@@ -53,8 +58,12 @@ def import_bank_statement(
         with unit_of_work(db):
             return dispatch(ImportBankStatement(
                 account_id=account_id, operator=operator,
+                bank_account_id=body.bank_account_id,
                 period_start=body.period_start, period_end=body.period_end,
                 opening_balance=body.opening_balance, closing_balance=body.closing_balance,
+                basis_source_type=body.basis_source_type,
+                basis_source_detail=body.basis_source_detail,
+                basis_confirmed=body.basis_confirmed,
                 lines=[l.model_dump() for l in body.lines],
             ), db)
     except BusinessError:
@@ -81,9 +90,15 @@ def get_bank_statement(
         models_bank.BankStatementLine.statement_id == stmt_id,
     ).all()
     return {
-        "id": stmt.id, "period_start": stmt.period_start.isoformat(),
+        "id": stmt.id, "bank_account_id": stmt.bank_account_id,
+        "period_start": stmt.period_start.isoformat(),
         "period_end": stmt.period_end.isoformat(),
-        "opening_balance": float(stmt.opening_balance_l1), "closing_balance": float(stmt.closing_balance_l1),
+        # 银行没给的那一端就是 None（没依据），不折成 0 冒充银行原文
+        "opening_balance": None if stmt.opening_balance_l1 is None else float(stmt.opening_balance_l1),
+        "closing_balance": None if stmt.closing_balance_l1 is None else float(stmt.closing_balance_l1),
+        "basis_source_type": stmt.basis_source_type,
+        "basis_source_detail": stmt.basis_source_detail,
+        "basis_confirmed": stmt.basis_confirmed,
         "lines": [{"id": l.id, "transaction_date": l.transaction_date_l1.isoformat(),
                     "amount": float(l.amount_l1), "description": l.description,
                     "matched_tx_ids": l.matched_tx_ids} for l in lines],

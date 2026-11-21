@@ -19,14 +19,26 @@
     </div>
     <div class="box">
       <div class="bh"><span class="bt">银行流水</span><span style="font-size:11px;color:var(--text-placeholder);">由业务自动生成<span v-if="txTotal > transactions.length">；列表仅显示最近 {{ transactions.length }} 条（共 {{ txTotal }} 条），上方合计按全部流水计算</span></span></div>
+      <div v-if="loadError" data-testid="bank-tx-load-error" style="display:flex;align-items:center;gap:8px;padding:10px 12px;margin-bottom:10px;background:var(--danger-light);border-radius:6px;font-size:12px;color:var(--danger);">
+        <span style="flex:1;">流水读取失败：{{ loadError }}</span>
+        <el-button size="small" @click="loadTransactions">重新读取</el-button>
+      </div>
+      <div v-if="balanceOrderBasis" style="padding:10px 12px;margin-bottom:10px;background:var(--bg-elevated);border-radius:6px;font-size:12px;color:var(--text-secondary);line-height:1.8;">
+        <div>余额口径：{{ balanceOrderBasis }}</div>
+        <div v-if="balanceBasis" data-testid="bank-balance-basis">银行原文依据：对账单 #{{ balanceBasis.statement_id }} · {{ balanceBasis.boundary_date }} {{ balanceBasis.kind === 'closing' ? '日终' : '日初' }} {{ formatMoney(balanceBasis.amount) }}（{{ balanceBasis.source_label }}）</div>
+        <div v-else data-testid="bank-balance-no-basis">尚未录入带来源的银行余额依据，逐笔余额显示「未核实」，不按录入顺序缓存或 0 顶替。</div>
+      </div>
       <table class="tbl" v-if="transactions.length">
-        <tr><th>日期</th><th>流水号</th><th style="width:60px;">类型</th><th style="width:120px;">金额</th><th style="width:120px;">余额</th><th>描述</th><th style="width:150px;">操作</th></tr>
+        <tr><th>日期</th><th>流水号</th><th style="width:60px;">类型</th><th style="width:120px;">金额</th><th style="width:130px;" title="按交易时间与录入时间累计得出的账内余额，不是银行原文的逐笔余额">账内计算余额</th><th>描述</th><th style="width:150px;">操作</th></tr>
         <tr v-for="t in transactions" :key="t.id">
           <td>{{ formatDate(t.transaction_date) }}</td>
           <td style="color:var(--text-secondary);">{{ t.reference_no }}</td>
           <td><span class="bg" :class="t.transaction_type==='inflow'?'bs':'bd'">{{ t.transaction_type==='inflow'?'收入':'支出' }}</span></td>
           <td :style="{ color:t.transaction_type==='inflow'?'var(--success)':'var(--danger)', fontWeight:600 }">{{ t.transaction_type==='inflow'?'+':'-' }}{{ formatMoney(t.amount) }}</td>
-          <td style="font-family:'Consolas','Monaco',monospace;">{{ formatMoney(t.balance_after) }}</td>
+          <td style="font-family:'Consolas','Monaco',monospace;">
+            <span v-if="t.balance_after === null || t.balance_after === undefined" data-testid="bank-balance-unverified" style="color:var(--text-placeholder);font-family:inherit;" :title="balanceStatusLabel(t.balance_status)">未核实</span>
+            <span v-else data-testid="bank-balance-computed">{{ formatMoney(t.balance_after) }}</span>
+          </td>
           <td style="color:var(--text-secondary);">{{ t.description||'-' }}</td>
           <td><ActionColumn :actions="[
             { key: 'recognize', label: '确认性质', show: !t.related_entity_type && !t.is_reversed },
@@ -125,12 +137,15 @@ import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
 import ActionColumn from '../components/ActionColumn.vue'
 import StatCards from '../components/StatCards.vue'
+import { useEnumsStore } from '../stores/enums'
 
 const loading = ref(false)
 const accounts = ref([])
 const transactions = ref([])
 const currentAccountId = ref(null)
 const showManageAccounts = ref(false)
+const loadError = ref('')
+const enumsStore = useEnumsStore()
 
 const currentAccount = computed(() => accounts.value.find(a => a.id === currentAccountId.value))
 // #180：流入/流出合计读后端对整个账户聚合的 summary，不是已加载流水之和；
@@ -151,6 +166,11 @@ const maskAccount = (num) => {
   const s = String(num ?? '')
   return s.length > 4 ? '****' + s.slice(-4) : s
 }
+
+// 余额口径与来源由后端随每条流水发出（整账户一致），前端只展示，不另算一份
+const balanceBasis = computed(() => transactions.value.find(t => t.balance_basis)?.balance_basis || null)
+const balanceOrderBasis = computed(() => transactions.value[0]?.balance_order_basis || '')
+const balanceStatusLabel = (status) => enumsStore.getLabel('bank_balance_status', status)
 
 const {
   dialogVisible: accountDialogVisible,
@@ -180,7 +200,7 @@ const loadAccounts = async () => {
   catch (e) { handleError(e, { defaultMsg:'加载银行账户失败' }) }
 }
 const loadTransactions = async () => {
-  if (!currentAccountId.value) { transactions.value=[]; txSummary.value = null; txTotal.value = 0; return }
+  if (!currentAccountId.value) { transactions.value=[]; txSummary.value = null; txTotal.value = 0; loadError.value = ''; return }
   loading.value = true
   try {
     // 旧参数名 limit 后端不识别（契约是 page_size），实际一直只加载了默认 20 条（#180 顺带修正）
@@ -188,8 +208,16 @@ const loadTransactions = async () => {
     transactions.value = r.items || []
     txSummary.value = r.summary ?? null
     txTotal.value = r.total || 0
+    loadError.value = ''
   }
-  catch (e) { handleError(e, { defaultMsg:'加载流水失败' }); txSummary.value = null }
+  catch (e) {
+    // 读取失败不留旧数字冒充当前结果：清空列表并显式报错，由用户重新读取
+    handleError(e, { defaultMsg:'加载流水失败' })
+    transactions.value = []
+    txSummary.value = null
+    txTotal.value = 0
+    loadError.value = e?.response?.data?.error?.message || e?.message || '加载流水失败'
+  }
   finally { loading.value = false }
 }
 const onAccountChange = () => { loadTransactions() }
@@ -266,6 +294,7 @@ const submitRecognize = async () => {
   finally { recognizeSubmitting.value = false }
 }
 
+enumsStore.fetchEnums()
 useAccountAwareData(async () => { await loadAccounts(); if (currentAccountId.value) await loadTransactions() })
 </script>
 

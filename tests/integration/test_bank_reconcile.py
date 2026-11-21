@@ -159,11 +159,16 @@ class TestBankAPI:
         from finance_integration import get_or_create_ledger_id; get_or_create_ledger_id(s, aid)
         ba = models.BankAccount(account_id=aid, bank_name="X", account_number="6222", balance_l4=0)
         s.add(ba); s.flush()
+        bank_id = ba.id
         s.commit(); s.close()
         h = {"X-Account-ID": "1", "X-Operator": "user"}
         r = self.client.post("/api/bank/statement", headers=h, json={
+            "bank_account_id": bank_id,
             "period_start": "2025-01-01", "period_end": "2025-01-31",
             "opening_balance": 3000, "closing_balance": 3500,
+            "basis_source_type": "system_query",
+            "basis_source_detail": "用例构造的对账单原文数字",
+            "basis_confirmed": True,
             "lines": [{"transaction_date": "2025-01-05", "amount": 500, "description": "收款"}],
         })
         assert r.status_code == 200, r.text

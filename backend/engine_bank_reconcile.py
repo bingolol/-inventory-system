@@ -115,6 +115,14 @@ class BankReconcileEngine:
         ).first()
         if not stmt:
             return
+        # 调节表起点是银行原文期末余额；只录了期初的对账单没有这个起点，
+        # 显式报缺值，不拿 0 或期初顶替（0 是金额值不是空值）
+        if stmt.closing_balance_l1 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "BankStatement.closing_balance_l1",
+                      "field_label": f"对账单 {stmt.id} 的期末余额（银行调节表起点）"},
+            )
 
         stmt_lines = self.db.query(mb.BankStatementLine).filter(
             mb.BankStatementLine.statement_id == stmt.id,

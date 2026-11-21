@@ -71,6 +71,8 @@ DECLARATION_MODULES: tuple[str, ...] = (
     "crud.finance.intangible_assets",
     "crud.finance.tax_declarations",
     "services.expense_payment_allocations",
+    # 银行逐笔余额的读侧统一计算（#333）：@reads 声明对门禁可见
+    "services.bank_balance",
     # 路由与政策层
     "routers.bank_reconcile",
     "routers.export",

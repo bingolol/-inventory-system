@@ -13,18 +13,15 @@ from sqlalchemy import func
 
 import models
 from models_facts import BusinessFactRecord
+from enums import EVIDENCE_SOURCE_TYPE_LABELS
 from errors import BusinessError, ErrorCode
 from schemas.business_fact import FACT_VALUES
 from utils import Q2, end_of_day
 from utils.price import ROUND_HALF_UP
 from operation_result import EntityType
 
-SOURCE_TYPES = {
-    'user_statement': '用户口述',
-    'screenshot': '网页截图',
-    'system_query': '系统查询',
-    'file_recognition': '文件识别',
-}
+# 录入方式的值与标签唯一入口在 enums.EvidenceSourceType；这里只沿用既有名字，不另抄一份
+SOURCE_TYPES = EVIDENCE_SOURCE_TYPE_LABELS
 FACT_KINDS = {
     'usage': ('领用状态', FACT_VALUES['usage']),
     'reimbursement': ('报销状态', FACT_VALUES['reimbursement']),

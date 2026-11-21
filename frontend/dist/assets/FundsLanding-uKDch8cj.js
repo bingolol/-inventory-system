@@ -1,0 +1,5 @@
+<<<<<<<< HEAD:frontend/dist/assets/FundsLanding-ChT-VkhJ.js
+import{_ as a,g as o,aC as c,k as i,o as r,i as d,C as _,h as l}from"./index-Czg6Paqx.js";const u={class:"landing","element-loading-text":"正在打开资金与对账…"},p={__name:"FundsLanding",setup(f){const s=_();return o(()=>{var n,e;const t=(e=(n=c("funds"))==null?void 0:n.children)==null?void 0:e[0];s.replace(t?{path:t.path}:"/")}),(t,n)=>{const e=l("loading");return i((r(),d("div",u,null,512)),[[e,!0]])}}},h=a(p,[["__scopeId","data-v-3566a630"]]);export{h as default};
+========
+import{_ as a,g as o,aC as c,k as i,o as r,i as d,C as _,h as l}from"./index-Cpc2xihk.js";const u={class:"landing","element-loading-text":"正在打开资金与对账…"},p={__name:"FundsLanding",setup(f){const s=_();return o(()=>{var n,e;const t=(e=(n=c("funds"))==null?void 0:n.children)==null?void 0:e[0];s.replace(t?{path:t.path}:"/")}),(t,n)=>{const e=l("loading");return i((r(),d("div",u,null,512)),[[e,!0]])}}},h=a(p,[["__scopeId","data-v-3566a630"]]);export{h as default};
+>>>>>>>> fix/bank-balance-history:frontend/dist/assets/FundsLanding-uKDch8cj.js

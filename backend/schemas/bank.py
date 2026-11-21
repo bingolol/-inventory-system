@@ -5,7 +5,7 @@ from typing import Optional, List
 from datetime import datetime
 from decimal import Decimal
 
-from enums import TRANSACTION_TYPE_PATTERN
+from enums import BANK_BALANCE_STATUS_PATTERN, TRANSACTION_TYPE_PATTERN
 from .common import PaginatedResponse, validate_cny_currency
 
 
@@ -78,12 +78,33 @@ class BankTransactionCreate(BankTransactionBase):
     pass
 
 
+class BankBalanceBasis(BaseModel):
+    """逐笔余额的来源观察点：statement_id 可回查 GET /api/bank/statement/{id}。"""
+    statement_id: int = Field(..., description="对账单 ID")
+    kind: str = Field(..., description="观察点口径: closing=该日日终 / opening=该日日初")
+    boundary_date: str = Field(..., description="生效边界日期 YYYY-MM-DD")
+    amount: Decimal = Field(..., description="银行原文给出的余额")
+    source_type: str = Field(..., description="依据录入方式，取值见 enums.EvidenceSourceType")
+    source_label: str = Field(..., description="录入方式中文标签")
+    source_detail: str = Field(..., description="依据正文：原件路径与指纹、观察时点")
+
+
 class BankTransactionOut(BankTransactionBase):
     id: int
     account_id: int
     amount: Decimal = Field(validation_alias="amount_l1")
     transaction_date: datetime = Field(validation_alias="transaction_date_l1")
-    balance_after: Decimal = Field(validation_alias="balance_after_l4")
+    # 余额四字段一律由读侧计算入口填（services.bank_balance），必填且无默认：
+    # balance_after_l4 是录入顺序缓存，补录历史流水时与银行该时点余额不符，不再透传。
+    balance_after: Optional[Decimal] = Field(
+        ..., description="账内计算余额；未核实时为空，不是 0")
+    balance_status: str = Field(
+        ..., pattern=BANK_BALANCE_STATUS_PATTERN,
+        description="计算状态，取值见 enums.BankBalanceStatus")
+    balance_basis: Optional[BankBalanceBasis] = Field(
+        ..., description="余额来源观察点；无依据时为空")
+    balance_order_basis: str = Field(
+        ..., description="排序依据口径说明（账内计算顺序，非银行原文序号）")
     # 对外字段名保持 related_entity_*，列已统一为 source_type/source_id（#211）
     related_entity_type: Optional[str] = Field(None, validation_alias="source_type")
     related_entity_id: Optional[int] = Field(None, validation_alias="source_id")
