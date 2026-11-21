@@ -22,6 +22,7 @@ from lineage import writes, derives, reads
 from rules import enforce_rules
 from engine_asset_base import BaseAssetEngine
 from utils.period import period_bounds
+from utils.price import zero_if_absent
 from account_codes import ACCUMULATED_AMORTIZATION, INTANGIBLE_ASSETS
 from operation_result import EntityType
 
@@ -40,7 +41,8 @@ class IntangibleAssetEngine(BaseAssetEngine):
     def calculate_monthly(self, asset: models.IntangibleAsset) -> Decimal:
         original = Decimal(str(asset.original_value_l1))
         useful_life = int(asset.useful_life_l3)
-        accumulated = Decimal(str(asset.accumulated_amortization_l4 or 0))
+        # A 类（§2.9）：从未摊销过的资产 accumulated_amortization_l4 的 NULL 会计上就是 0
+        accumulated = zero_if_absent(asset.accumulated_amortization_l4)
         return straight_line_depreciation(original, useful_life, accumulated, Decimal("0"))
 
     @writes(IntangibleAssetAmortization.amount_l2)
@@ -96,7 +98,8 @@ class IntangibleAssetEngine(BaseAssetEngine):
         self.db.flush()
 
         original = Decimal(str(asset.original_value_l1))
-        accumulated = Decimal(str(asset.accumulated_amortization_l4 or 0))
+        # A 类（§2.9）：从未摊销过的资产 accumulated_amortization_l4 的 NULL 会计上就是 0
+        accumulated = zero_if_absent(asset.accumulated_amortization_l4)
         net_value = original - accumulated
 
         if disposal_date is None:

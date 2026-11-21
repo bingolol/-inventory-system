@@ -199,6 +199,12 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         if original_tx:
             bank_account_id = original_tx.bank_account_id
 
+    # B 类（§2.9）：代扣税额的 NULL 是「不知道」，缺值当 0 会静默改写冲销金额
+    if payment.withholding_tax_amount_l1 is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "withholding_tax_amount_l1", "field_label": "付款代扣税额"},
+        )
     reversal = models.Payment(
         account_id=account_id,
         payment_type=payment.payment_type,
@@ -207,7 +213,7 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         settled_entity_type=payment.settled_entity_type,
         settled_entity_id=payment.settled_entity_id,
         amount_l1=-original_amount,
-        withholding_tax_amount_l1=-_d(payment.withholding_tax_amount_l1 or 0),
+        withholding_tax_amount_l1=-_d(payment.withholding_tax_amount_l1),
         payment_method=payment.payment_method,
         payment_date_l1=date or payment.payment_date_l1,
         tax_type=payment.tax_type,

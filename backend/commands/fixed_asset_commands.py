@@ -16,6 +16,7 @@ from engine_fixed_asset import FixedAssetEngine
 from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
 from operation_result import OperationType, EntityType, OperationResult
+from utils.price import zero_if_absent
 
 
 # ═══════════════════════════════════════════════════════════
@@ -165,7 +166,8 @@ class ReverseDepreciationHandler(CommandHandler):
             return {"message": "无原折旧凭证可冲红（可能已冲红）", "depreciation_id": dep.id}
 
         # 4. 回退累计折旧余额（FixedAsset.accumulated_depreciation_l4 是 L4 派生字段）
-        asset.accumulated_depreciation_l4 = (asset.accumulated_depreciation_l4 or 0) - dep.amount_l2
+        # A 类（§2.9）：从未折旧的资产 accumulated_depreciation_l4 的 NULL 会计上就是 0
+        asset.accumulated_depreciation_l4 = zero_if_absent(asset.accumulated_depreciation_l4) - dep.amount_l2
 
         log_op(db, account_id, "reverse", EntityType.DEPRECIATION.value, dep.id,
                f"冲红折旧: 资产#{cmd.asset_id} 期间{cmd.period} 金额{dep.amount_l2}",

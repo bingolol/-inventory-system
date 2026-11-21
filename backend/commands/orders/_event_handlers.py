@@ -18,6 +18,7 @@ from crud.products import get_product
 from engine_finance import FinanceEngine
 from engine_inventory import InventoryEngine
 from enums import OrderStatus
+from errors import BusinessError, ErrorCode
 from events import on
 from operation_result import EntityType
 from services.purchase_pool_guard import ensure_purchase_cancel_pool_can_absorb
@@ -128,11 +129,17 @@ def handle_sale_order_cancel_inventory(
         return
     eng = InventoryEngine(db)
     for item in order.items:
+        # B 类（§2.9）：商品行单位成本的 NULL 是「不知道」，缺值当 0 会静默改写库存成本
+        if item.unit_cost_l2 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "unit_cost_l2", "field_label": "销售单商品行单位成本"},
+            )
         eng.reverse(
             account_id=account_id,
             product_id=item.product_id,
             quantity=item.quantity_l1,
-            unit_cost=item.unit_cost_l2 or Decimal("0"),
+            unit_cost=item.unit_cost_l2,
             source_type=EntityType.SALE_ORDER.value,
             source_id=order.id,
             operator=operator,

@@ -368,7 +368,13 @@ class AdjustInventoryHandler(CommandHandler):
                 elif inv.average_cost_l4 and inv.average_cost_l4 > 0:
                     unit_cost = inv.average_cost_l4
                 else:
-                    unit_cost = Decimal(str(product.purchase_price_l3 or 0))
+                    # B 类（§2.9）：purchase_price_l3 的 NULL 是「不知道」，缺值当 0 会静默改写盘盈成本
+                    if product.purchase_price_l3 is None:
+                        raise BusinessError(
+                            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "purchase_price_l3", "field_label": "商品采购价"},
+                        )
+                    unit_cost = Decimal(str(product.purchase_price_l3))
 
                 # 实物商品盘盈入库（delta>0）零成本拦截
                 # 服务类商品（track_inventory=False）不走此分支，不受影响
@@ -387,7 +393,13 @@ class AdjustInventoryHandler(CommandHandler):
                     )
             else:
                 # 盘亏出库：只能用账面平均成本（移动加权平均法下的结转成本）
-                unit_cost = inv.average_cost_l4 or Decimal("0")
+                # B 类（§2.9）：average_cost_l4 的 NULL 是「不知道」，缺值当 0 会静默改写结转成本
+                if inv.average_cost_l4 is None:
+                    raise BusinessError(
+                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                        data={"field": "average_cost_l4", "field_label": "商品账面平均成本"},
+                    )
+                unit_cost = inv.average_cost_l4
                 if unit_cost <= Decimal("0"):
                     # average_cost=0 表示库存无有效账面价值（通常因未通过采购建立成本）。
                     # 此处拦截而非兜底 purchase_price，避免明细账/总账背离与 total_value 穿负。
@@ -733,7 +745,13 @@ class ReverseInventoryAdjustmentHandler(CommandHandler):
         # 2. 冲红 StockMove（InventoryEngine.reverse 自动按原流水方向反转）
         engine = InventoryEngine(db)
         reverse_qty = abs(int(orig_move.quantity_l1))
-        unit_cost = orig_move.unit_cost_l2 or Decimal("0")
+        # B 类（§2.9）：原流水单位成本的 NULL 是「不知道」，缺值当 0 会静默改写冲红成本
+        if orig_move.unit_cost_l2 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "unit_cost_l2", "field_label": "库存调整流水单位成本"},
+            )
+        unit_cost = orig_move.unit_cost_l2
         engine.reverse(
             account_id=account_id, product_id=cmd.product_id,
             quantity=reverse_qty, unit_cost=unit_cost,

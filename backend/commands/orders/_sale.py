@@ -245,8 +245,19 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         total_revenue_ret += revenue_ret
 
     total_revenue_ret = total_revenue_ret.quantize(Q2, rounding=ROUND_HALF_UP)
-    order_tax = Decimal(str(order.tax_amount_l1 or 0))
-    order_total = Decimal(str(order.total_price_l1 or 0))
+    # B 类（§2.9）：单头税额/价税合计的 NULL 是「不知道」，缺值当 0 会静默改写退货税额
+    if order.tax_amount_l1 is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "tax_amount_l1", "field_label": "销售单税额"},
+        )
+    if order.total_price_l1 is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "total_price_l1", "field_label": "销售单价税合计"},
+        )
+    order_tax = Decimal(str(order.tax_amount_l1))
+    order_total = Decimal(str(order.total_price_l1))
     order_revenue = order_total - order_tax  # 不含税营收
     if order_tax and order_revenue and order_revenue != Decimal('0'):
         tax_ratio = total_revenue_ret / order_revenue
