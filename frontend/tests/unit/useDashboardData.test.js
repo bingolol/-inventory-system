@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import financeApi from '../../src/api/finance'
 import ordersApi from '../../src/api/orders'
+import productsApi from '../../src/api/products'
 import expensesApi from '../../src/api/expenses'
 import { useDashboardData, DASHBOARD_PROFIT_FIELD_KEYS } from '../../src/composables/useDashboardData'
 import { getMonthRange } from '../../src/utils/date'
@@ -138,6 +139,81 @@ describe('看板取数失败不得显示 0', () => {
 
     expect(errors.value.profit).toBe(false)
     expect(profitLoss.value.net_profit).toBe(155)
+  })
+})
+
+describe('看板库存概览取数失败不得显示 0（#338）', () => {
+  const OVERVIEW = { total_stock_value: 12345.5, total_inventory_quantity: 89, total_products: 12, negative_stock_count: 2 }
+
+  it('成功时逐项等于概览响应值，预警项取预警列表长度', async () => {
+    financeApi.getOverview.mockResolvedValue(OVERVIEW)
+    productsApi.getAlerts.mockResolvedValue([{ product_id: 1 }, { product_id: 2 }])
+
+    const { inventory, alerts, errors, loadInventory } = useDashboardData()
+    await loadInventory()
+
+    expect(inventory.value.total_stock_value).toBe(12345.5)
+    expect(inventory.value.total_quantity).toBe(89)
+    expect(inventory.value.product_count).toBe(12)
+    expect(inventory.value.low_stock_count).toBe(2)
+    expect(inventory.value.negative_stock_count).toBe(2)
+    expect(alerts.value).toHaveLength(2)
+    expect(errors.value.inventory).toBe(false)
+  })
+
+  it('概览请求失败时数值全为 null 并置错误态，不折算成 0', async () => {
+    financeApi.getOverview.mockRejectedValue(new Error('500 Internal Server Error'))
+    productsApi.getAlerts.mockResolvedValue([])
+
+    const { inventory, errors, loadInventory } = useDashboardData()
+    await loadInventory()
+
+    expect(inventory.value.total_stock_value).toBeNull()
+    expect(inventory.value.total_quantity).toBeNull()
+    expect(inventory.value.product_count).toBeNull()
+    expect(inventory.value.negative_stock_count).toBeNull()
+    // 预警列表自身请求成功，预警项仍是真实计数（0 是真实值，不是兜底）
+    expect(inventory.value.low_stock_count).toBe(0)
+    expect(errors.value.inventory).toBe(true)
+  })
+
+  it('概览响应缺键同样置错误态，不静默折算成 0（字段名漂移防线）', async () => {
+    financeApi.getOverview.mockResolvedValue({ total_stock_value: 12345.5, total_inventory_quantity: 89 })
+    productsApi.getAlerts.mockResolvedValue([])
+
+    const { inventory, errors, loadInventory } = useDashboardData()
+    await loadInventory()
+
+    expect(inventory.value.total_stock_value).toBe(12345.5)
+    expect(inventory.value.product_count).toBeNull()
+    expect(errors.value.inventory).toBe(true)
+  })
+
+  it('预警列表请求失败时预警项为 null，不拿空数组长度冒充「无预警」', async () => {
+    financeApi.getOverview.mockResolvedValue(OVERVIEW)
+    productsApi.getAlerts.mockRejectedValue(new Error('500 Internal Server Error'))
+
+    const { inventory, alerts, errors, loadInventory } = useDashboardData()
+    await loadInventory()
+
+    expect(inventory.value.low_stock_count).toBeNull()
+    expect(alerts.value).toEqual([])
+    expect(errors.value.inventory).toBe(true)
+  })
+
+  it('重试成功后错误态清除', async () => {
+    financeApi.getOverview.mockRejectedValueOnce(new Error('500 Internal Server Error'))
+    productsApi.getAlerts.mockResolvedValue([])
+
+    const { inventory, errors, loadInventory } = useDashboardData()
+    await loadInventory()
+    expect(errors.value.inventory).toBe(true)
+
+    financeApi.getOverview.mockResolvedValue(OVERVIEW)
+    await loadInventory()
+
+    expect(errors.value.inventory).toBe(false)
+    expect(inventory.value.product_count).toBe(12)
   })
 })
 

@@ -34,7 +34,9 @@ function readNumber(raw) {
 export function useDashboardData() {
   const loading = ref(false)
   const profitLoss = ref({ total_revenue: null, total_cost: null, gross_profit: null, total_expenses: null, net_profit: null, sale_count: null, period: '' })
-  const inventory = ref({ total_stock_value: 0, total_quantity: 0, product_count: 0, low_stock_count: 0, negative_stock_count: 0 })
+  // 数值空态与金额同型落 null（#338）：null 表示没取到数（请求失败或响应缺键），
+  // 渲染层显示「取数中…/取数失败」，不折算成 0 冒充真实数据。
+  const inventory = ref({ total_stock_value: null, total_quantity: null, product_count: null, low_stock_count: null, negative_stock_count: null })
   const receivable = ref({ total_receivable: null, total_payable: null })
   const tax = ref({ vat_payable: 0, income_tax_payable: 0, total_tax: 0, period_label: '' })
   const trendData = ref([])
@@ -66,17 +68,23 @@ export function useDashboardData() {
   }
 
   async function loadInventory() {
+    errors.value.inventory = false
     const [overview, alertList] = await Promise.all([
       financeApi.getOverview().catch(() => { errors.value.inventory = true; return null }),
-      productsApi.getAlerts().catch(() => { errors.value.inventory = true; return [] })
+      productsApi.getAlerts().catch(() => { errors.value.inventory = true; return null })
     ])
     alerts.value = Array.isArray(alertList) ? alertList : []
+    // 预警项数取自预警列表：列表请求失败落 null，不拿空数组长度冒充「无预警」。
     inventory.value = {
-      total_stock_value: Number(overview?.total_stock_value ?? 0),
-      total_quantity: Number(overview?.total_inventory_quantity ?? 0),
-      product_count: Number(overview?.total_products ?? 0),
-      low_stock_count: alerts.value.length,
-      negative_stock_count: Number(overview?.negative_stock_count ?? 0)
+      total_stock_value: readNumber(overview?.total_stock_value),
+      total_quantity: readNumber(overview?.total_inventory_quantity),
+      product_count: readNumber(overview?.total_products),
+      low_stock_count: Array.isArray(alertList) ? alerts.value.length : null,
+      negative_stock_count: readNumber(overview?.negative_stock_count)
+    }
+    // 键缺失同金额口径（#169 同型防线）：显式置错误态，不静默吞掉响应契约漂移。
+    for (const key of ['total_stock_value', 'total_quantity', 'product_count', 'negative_stock_count']) {
+      if (inventory.value[key] === null) errors.value.inventory = true
     }
   }
 
@@ -153,6 +161,7 @@ export function useDashboardData() {
     errors,
     loadAll,
     loadProfit,
+    loadInventory,
     loadReceivable,
     loadTrend,
     reload

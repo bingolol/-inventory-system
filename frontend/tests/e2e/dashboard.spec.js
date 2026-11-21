@@ -315,3 +315,33 @@ test.describe('看板金额取申报口径', () => {
     await expect(page.locator('.el-alert')).toBeVisible();
   });
 });
+
+// ========== 概览/预警接口失败时数值卡片显式占位（#338） ==========
+// 数值卡片（库存资金/库存总量/商品种类/预警项）此前对接口失败用 ?? 0 兜底，
+// 把「取数中/取数失败」折算成真实 0 展示；与 #169/#174 的金额占位同型钉住。
+test.describe('看板数值卡片失败显式占位', () => {
+  const overviewRoute = url => new URL(url).pathname.endsWith('/api/reports/overview');
+  const alertsRoute = url => new URL(url).pathname.endsWith('/api/inventory/alerts');
+
+  test('概览接口失败时库存数值显示取数失败而不是 0', async ({ page }) => {
+    await page.route(overviewRoute, route => route.abort());
+    await page.goto('/dashboard');
+
+    const card = page.locator('.d-c').filter({ hasText: '库存资金' });
+    await expect(card.locator('.d-cv')).toHaveText('取数失败');
+    await expect(card.locator('.d-ci:has-text("库存总量") .d-civ')).toHaveText('取数失败');
+    await expect(card.locator('.d-ci:has-text("商品种类") .d-civ')).toHaveText('取数失败');
+    // 占位态不许出现任何数字（0 冒充真实数据是本票原始故障形态）
+    await expect(card.locator('.d-cv')).not.toContainText('0');
+    await expect(page.locator('.el-alert')).toBeVisible();
+  });
+
+  test('预警接口失败时预警项显示取数失败而不是 0', async ({ page }) => {
+    await page.route(alertsRoute, route => route.abort());
+    await page.goto('/dashboard');
+
+    const card = page.locator('.d-c').filter({ hasText: '库存资金' });
+    await expect(card.locator('.d-ci:has-text("预警项") .d-civ')).toHaveText('取数失败');
+    await expect(page.locator('.el-alert')).toBeVisible();
+  });
+});
