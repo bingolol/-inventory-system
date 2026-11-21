@@ -29,7 +29,7 @@ from models_finance import (
     AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount,
 )
 from utils import Q2
-from utils.price import ROUND_HALF_UP
+from utils.price import ROUND_HALF_UP, zero_if_absent
 from operation_result import EntityType
 
 
@@ -629,7 +629,8 @@ def _plan_for_move(db: Session, engine: ReceivableEngine, move: AccountMove,
         if customer is not None and customer.account_id == receipt.account_id:
             item.partner_name = customer.name
     receivable_credit = sum(
-        (Decimal(str(line.credit_l2 or 0)) for line in ar_lines), Decimal("0.00"),
+        # A 类（§2.9）：分录行只有借/贷一方，credit_l2 的 NULL 会计上就是 0（该行在借方）
+        (zero_if_absent(line.credit_l2) for line in ar_lines), Decimal("0.00"),
     )
     if _money(receivable_credit) != receipt_amount:
         item.flags.append("收款金额与应收行金额不一致")

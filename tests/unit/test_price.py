@@ -14,6 +14,7 @@ from utils.price import (
     tax_from_rate,
     with_tax_from,
     without_tax_from,
+    zero_if_absent,
 )
 
 
@@ -95,3 +96,26 @@ class TestConsistencyWithSplit:
     def test_without_tax_inverts_with_tax(self):
         gross = with_tax_from("88.50", "11.50")
         assert without_tax_from(gross, "11.50") == Decimal("88.50")
+
+
+class TestZeroIfAbsent:
+    """A 类显式折 0（§2.9）：NULL 在会计上就是 0 的唯一登记通道。
+
+    这里钉行为与 docstring 契约；调用点形状（不得写 `or 0`）由 G-47 判据管。
+    """
+
+    def test_none_folds_to_zero(self):
+        assert zero_if_absent(None) == Decimal("0")
+
+    def test_decimal_passthrough_not_quantized(self):
+        value = Decimal("0.000001")
+        assert zero_if_absent(value) is value  # 直通：同一对象、精度不量化
+
+    def test_string_coerces_via_decimal(self):
+        assert zero_if_absent("113.5") == Decimal("113.5")
+
+    def test_docstring_pins_exclusive_zero_folding(self):
+        # None 折 0 只允许经此函数：契约写在本函数 docstring，摘掉声明即红
+        doc = zero_if_absent.__doc__ or ""
+        assert "A 类" in doc
+        assert "or 0" in doc

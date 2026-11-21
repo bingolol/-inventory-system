@@ -1543,10 +1543,21 @@ def declare_vat(arguments: dict) -> dict:
         from crud.finance import get_vat_declaration
         existing = get_vat_declaration(db, aid, period)
         if existing:
+            # B 类（§2.9）：申报金额的 NULL 是「不知道」，缺值当 0 会静默改写重复申报提示
+            if existing.total_revenue_l1 is None:
+                raise BusinessError(
+                    code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                    data={"field": "total_revenue_l1", "field_label": "增值税申报销售额"},
+                )
+            if existing.vat_payable_l1 is None:
+                raise BusinessError(
+                    code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                    data={"field": "vat_payable_l1", "field_label": "增值税应纳税额"},
+                )
             return {
                 "id": existing.id,
-                "total_revenue_l1": float(existing.total_revenue_l1 or 0),
-                "vat_payable_l1": float(existing.vat_payable_l1 or 0),
+                "total_revenue_l1": float(existing.total_revenue_l1),
+                "vat_payable_l1": float(existing.vat_payable_l1),
             }
         return None
 
@@ -1650,11 +1661,22 @@ def declare_surcharge(arguments: dict) -> dict:
         from crud.finance import get_surcharge_declaration
         existing = get_surcharge_declaration(db, aid, period)
         if existing:
+            # B 类（§2.9）：附加税申报金额的 NULL 是「不知道」，缺值当 0 会静默改写重复申报提示
+            for field, label in (
+                ("urban_construction_tax_l1", "城建税应纳税额"),
+                ("education_surcharge_l1", "教育费附加应纳税额"),
+                ("local_education_surcharge_l1", "地方教育附加应纳税额"),
+            ):
+                if getattr(existing, field) is None:
+                    raise BusinessError(
+                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                        data={"field": field, "field_label": label},
+                    )
             return {
                 "id": existing.id,
-                "urban": float(existing.urban_construction_tax_l1 or 0),
-                "edu": float(existing.education_surcharge_l1 or 0),
-                "local_edu": float(existing.local_education_surcharge_l1 or 0),
+                "urban": float(existing.urban_construction_tax_l1),
+                "edu": float(existing.education_surcharge_l1),
+                "local_edu": float(existing.local_education_surcharge_l1),
             }
         return None
 
@@ -1680,7 +1702,13 @@ def declare_surcharge(arguments: dict) -> dict:
         vat = get_vat_declaration(db, aid, period)
         if not vat:
             return None
-        vat_payable_l1 = Decimal(str(vat.vat_payable_l1 or 0))
+        # B 类（§2.9）：增值税应纳税额的 NULL 是「不知道」，缺值当 0 会静默改写附加税建议值
+        if vat.vat_payable_l1 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "vat_payable_l1", "field_label": "增值税应纳税额"},
+            )
+        vat_payable_l1 = Decimal(str(vat.vat_payable_l1))
         if vat_payable_l1 <= 0:
             return {"urban": 0, "edu": 0, "local_edu": 0, "vat_payable_l1": float(vat_payable_l1),
                     "note": "VAT 应纳为 0 或负数 (留抵), 无附加税可计提。"}
@@ -1697,7 +1725,15 @@ def declare_surcharge(arguments: dict) -> dict:
             VATDeclaration.account_id == aid,
             VATDeclaration.period.in_(q_periods),
         ).all()
-        quarterly_revenue = sum((Decimal(str(v.total_revenue_l1 or 0)) for v in q_vats), Decimal("0"))
+        # B 类（§2.9）：季度申报销售额的 NULL 是「不知道」，缺值当 0 会静默改写教育附加免征判定
+        for v in q_vats:
+            if v.total_revenue_l1 is None:
+                raise BusinessError(
+                    code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                    data={"field": "total_revenue_l1", "field_label": "增值税申报销售额",
+                          "details": f"期间 {v.period} 的申报缺销售额"},
+                )
+        quarterly_revenue = sum((Decimal(str(v.total_revenue_l1)) for v in q_vats), Decimal("0"))
         exempt_threshold = Decimal(str(EDU_SURCHARGE_QUARTERLY_EXEMPTION.value))
         edu_exempt = (taxpayer_type == "small_scale" and is_edu_surcharge_exempt(quarterly_revenue))
         amounts = _surcharge_suggested_amounts(
@@ -1821,7 +1857,13 @@ def declare_income_tax(arguments: dict) -> dict:
         ).first()
         if not row:
             return None
-        return {"id": row.id, "tax_supplement_l1": float(row.tax_supplement_l1 or 0)}
+        # B 类（§2.9）：应补税额的 NULL 是「不知道」，缺值当 0 会静默改写重复申报提示
+        if row.tax_supplement_l1 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "tax_supplement_l1", "field_label": "企业所得税应补税额"},
+            )
+        return {"id": row.id, "tax_supplement_l1": float(row.tax_supplement_l1)}
 
     existing = tool_dispatcher.run_readonly(_read_existing)
     if existing and not force and not dry_run:
@@ -2270,11 +2312,19 @@ def get_sale_order(arguments: dict) -> dict:
             models.Receipt.settled_entity_id == order.id,
             models.Receipt.account_id == aid,
         ).all()
-        rcpt_data = [{
-            "id": r.id, "amount": float(r.amount_l1) if r.amount_l1 else 0,
-            "receipt_date": r.receipt_date_l1.isoformat() if r.receipt_date_l1 else None,
-            "is_reversed": (r.amount_l1 or 0) <= 0,
-        } for r in receipts]
+        rcpt_data = []
+        for r in receipts:
+            # B 类（§2.9）：收款金额的 NULL 是「不知道」，缺值当 0 会误判冲销状态
+            if r.amount_l1 is None:
+                raise BusinessError(
+                    code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                    data={"field": "amount_l1", "field_label": "收款金额"},
+                )
+            rcpt_data.append({
+                "id": r.id, "amount": float(r.amount_l1) if r.amount_l1 else 0,
+                "receipt_date": r.receipt_date_l1.isoformat() if r.receipt_date_l1 else None,
+                "is_reversed": r.amount_l1 <= 0,
+            })
 
         return {
             "order": {
@@ -2448,9 +2498,15 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
                 raise BusinessError(code=ErrorCode.INVOICE_NOT_FOUND, data={'invoice_id': entity_id})
             already_reversed = bool(inv.is_reversed)
             original_date = inv.issue_date_l1
+            # B 类（§2.9）：发票价税合计的 NULL 是「不知道」，缺值当 0 会静默改写红冲预检回显
+            if inv.amount_with_tax_l1 is None:
+                raise BusinessError(
+                    code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                    data={"field": "amount_with_tax_l1", "field_label": "发票价税合计"},
+                )
             original = {
                 "id": inv.id, "direction": inv.direction,
-                "amount_with_tax": float(inv.amount_with_tax_l1 or 0),
+                "amount_with_tax": float(inv.amount_with_tax_l1),
                 "is_reversed": already_reversed,
                 "counterparty_name": inv.counterparty_name,
                 "date": original_date.isoformat() if original_date else None,
@@ -2498,9 +2554,15 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
                 raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={'expense_id': entity_id})
             already_reversed = bool(exp.is_reversed)
             original_date = exp.expense_date_l1 if hasattr(exp, "expense_date_l1") else None
+            # B 类（§2.9）：费用金额的 NULL 是「不知道」，缺值当 0 会静默改写红冲预检回显
+            if exp.amount_l1 is None:
+                raise BusinessError(
+                    code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                    data={"field": "amount_l1", "field_label": "费用金额"},
+                )
             original = {
                 "id": exp.id, "category": exp.category,
-                "amount": float(exp.amount_l1 or 0),
+                "amount": float(exp.amount_l1),
                 "is_reversed": already_reversed,
                 "date": original_date.isoformat() if original_date else None,
             }
@@ -2963,11 +3025,17 @@ def list_recent_operations(arguments: dict) -> dict:
                 models.Invoice.is_reversed == False,
             ).order_by(models.Invoice.id.desc()).limit(limit).all()
             for inv in invs:
+                # B 类（§2.9）：发票价税合计的 NULL 是「不知道」，缺值当 0 会静默改写可撤销列表
+                if inv.amount_with_tax_l1 is None:
+                    raise BusinessError(
+                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                        data={"field": "amount_with_tax_l1", "field_label": "发票价税合计"},
+                    )
                 results.append({
                     "type": EntityType.INVOICE.value,
                     "id": inv.id,
                     "direction": inv.direction,
-                    "amount_with_tax": float(inv.amount_with_tax_l1 or 0),
+                    "amount_with_tax": float(inv.amount_with_tax_l1),
                     "date": inv.issue_date_l1.isoformat() if inv.issue_date_l1 else None,
                     "counterparty": inv.counterparty_name,
                     "can_undo": True,
@@ -2982,10 +3050,17 @@ def list_recent_operations(arguments: dict) -> dict:
                 models.Receipt.amount_l1 > 0,
             ).order_by(models.Receipt.id.desc()).limit(limit).all()
             for r in receipts:
+                # B 类（§2.9）：收款金额的 NULL 是「不知道」，缺值当 0 会静默改写可撤销列表
+                # （查询已按 amount_l1 > 0 过滤，NULL 不会入选；此处检查是显式报缺的最后防线）
+                if r.amount_l1 is None:
+                    raise BusinessError(
+                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                        data={"field": "amount_l1", "field_label": "收款金额"},
+                    )
                 results.append({
                     "type": EntityType.RECEIPT.value,
                     "id": r.id,
-                    "amount": float(r.amount_l1 or 0),
+                    "amount": float(r.amount_l1),
                     "date": r.receipt_date_l1.isoformat() if r.receipt_date_l1 else None,
                     "can_undo": True,
                     "undo_tool": "reverse_receipt",
@@ -3017,7 +3092,13 @@ def list_recent_operations(arguments: dict) -> dict:
                 models.Expense.is_reversed == False,
             ).order_by(models.Expense.id.desc()).limit(limit).all()
             for e in exps:
-                amt = float(e.amount_l1 or 0)
+                # B 类（§2.9）：费用金额的 NULL 是「不知道」，缺值当 0 会静默改写可撤销列表
+                if e.amount_l1 is None:
+                    raise BusinessError(
+                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                        data={"field": "amount_l1", "field_label": "费用金额"},
+                    )
+                amt = float(e.amount_l1)
                 exp_date = getattr(e, "expense_date_l1", None) or getattr(e, "expense_date", None)
                 results.append({
                     "type": EntityType.EXPENSE.value,

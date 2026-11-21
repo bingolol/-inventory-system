@@ -84,6 +84,17 @@ def item_red_summary(db: Session, item) -> dict:
     applied_net = sum((abs(_d(row.total_price_l1)) for row in reds), Decimal("0"))
     applied_tax = sum((abs(_d(row.tax_amount_l1)) for row in reds), Decimal("0"))
     applied_gross = sum((abs(_d(row.amount_with_tax_l1)) for row in reds), Decimal("0"))
+    # B 类（§2.9）：发票行税额/价税合计的 NULL 是「不知道」，缺值当 0 会静默改写剩余额
+    if item.tax_amount_l1 is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "tax_amount_l1", "field_label": "发票行税额"},
+        )
+    if item.amount_with_tax_l1 is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "amount_with_tax_l1", "field_label": "发票行价税合计"},
+        )
     return {
         "red_applied_quantity": applied_qty,
         "red_applied_without_tax": applied_net.quantize(Q2, rounding=ROUND_HALF_UP),
@@ -92,10 +103,11 @@ def item_red_summary(db: Session, item) -> dict:
         "remaining_quantity": max(_d(item.quantity_l1) - applied_qty, Decimal("0")),
         "remaining_without_tax": max(
             abs(_d(item.total_price_l1)) - applied_net, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP),
+        # B 类（§2.9）：发票行税额/价税合计的 NULL 是「不知道」，缺值当 0 会静默改写剩余额
         "remaining_tax": max(
-            abs(_d(item.tax_amount_l1 or 0)) - applied_tax, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP),
+            abs(_d(item.tax_amount_l1)) - applied_tax, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP),
         "remaining_with_tax": max(
-            abs(_d(item.amount_with_tax_l1 or 0)) - applied_gross, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP),
+            abs(_d(item.amount_with_tax_l1)) - applied_gross, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP),
     }
 
 

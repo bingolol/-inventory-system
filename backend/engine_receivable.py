@@ -9,13 +9,15 @@ from models_finance import (
 from accounting_engine import AccountingError, AccountingErrorCode
 from lineage import reads, writes
 from operation_result import EntityType
+from utils.price import zero_if_absent
 
 
 RECONCILABLE_ACCOUNT_TYPES = ("asset_receivable", "liability_payable")
 
 
 def _residual(line: AccountMoveLine) -> Decimal:
-    return Decimal(str(line.amount_residual_l2 or 0))
+    # A 类（§2.9）：分录行只有借/贷一方，amount_residual_l2 的 NULL 会计上就是 0（无残额）
+    return zero_if_absent(line.amount_residual_l2)
 
 
 class ReceivableEngine:
@@ -127,7 +129,8 @@ class ReceivableEngine:
         只做候选查询，不修改任何分录；预演与自动核销共用同一候选查询，
         自动核销另按关联单据资格过滤（见 _candidate_allowed）。
         """
-        is_debit = Decimal(str(line.debit_l2 or 0)) > 0
+        # A 类（§2.9）：分录行只有借/贷一方，debit_l2 的 NULL 会计上就是 0（该行在贷方）
+        is_debit = zero_if_absent(line.debit_l2) > 0
         query = self.db.query(AccountMoveLine, AccountMove.date_l1).join(
             AccountMove, AccountMove.id == AccountMoveLine.move_id,
         ).join(
@@ -255,7 +258,8 @@ class ReceivableEngine:
             if remaining <= 0:
                 continue
 
-            is_debit = Decimal(str(line.debit_l2 or 0)) > 0
+            # A 类（§2.9）：分录行只有借/贷一方，debit_l2 的 NULL 会计上就是 0（该行在贷方）
+            is_debit = zero_if_absent(line.debit_l2) > 0
             rows = self.candidate_lines(move, line, account.account_type)
             link_key_sets = self.linked_key_sets_for_moves(
                 {candidate.move_id for candidate, _ in rows}
@@ -457,8 +461,9 @@ class ReceivableEngine:
         # 应收借方/应付贷方为欠款增加，反向分录冲减所在区间；
         # 剩余额按“原始金额 - 截止日前核销”重建，而不是当前剩余额。
         for row in rows:
-            debit = Decimal(str(row.debit_l2 or 0))
-            credit = Decimal(str(row.credit_l2 or 0))
+            # A 类（§2.9）：分录行只有借/贷一方，另一侧的 NULL 会计上就是 0
+            debit = zero_if_absent(row.debit_l2)
+            credit = zero_if_absent(row.credit_l2)
             initial = debit if debit > 0 else credit
             residual = initial - applied[row.id]
             if residual == 0:

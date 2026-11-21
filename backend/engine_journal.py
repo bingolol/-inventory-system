@@ -903,10 +903,11 @@ class JournalEngine:
 
         lines = []
         for ol in original.line_ids:
+            # A 类（§2.9）：分录行只有借/贷一方，冲红时借取原贷、贷取原借，另一侧的 NULL 会计上就是 0
             lines.append({
                 "account_code": self._get_account_code(ol.ledger_account_id),
-                "debit": ol.credit_l2 or Decimal("0"),
-                "credit": ol.debit_l2 or Decimal("0"),
+                "debit": zero_if_absent(ol.credit_l2),
+                "credit": zero_if_absent(ol.debit_l2),
                 "partner_id": ol.partner_id,
                 "partner_type": ol.partner_type,
             })
