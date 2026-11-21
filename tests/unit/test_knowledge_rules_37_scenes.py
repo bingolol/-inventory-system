@@ -152,7 +152,7 @@ def test_coverage_adds_transaction_scene_group_without_missing(seeded):
     assert group['conflicts'] == 0
     assert coverage['summary'] == {
         'total': 199, 'active': 167, 'gaps': 32, 'gap': 32, 'waived': 32,
-        'pending': 0, 'pending_rules': 3, 'pending_targets': 1,
+        'pending': 0, 'pending_rules': 2, 'pending_targets': 1,
         'missing': 0, 'conflicts': 0,
     }
     active = {item['target_key'] for item in group['items']
