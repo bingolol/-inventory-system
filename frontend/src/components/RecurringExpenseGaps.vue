@@ -24,7 +24,7 @@
           </span>
         </li>
       </ul>
-      <ul v-else-if="linked.length" class="rg-list rg-list-linked">
+      <ul v-if="linked.length" class="rg-list" :class="{ 'rg-list-linked': pending.length }">
         <li v-for="item in linked" :key="item.plan_id" class="rg-item">
           <span class="rg-cat">{{ item.category }}</span>
           <span class="rg-source">{{ item.link_source === 'explicit' ? '已关联费用' : '已有同期费用单' }}</span>
@@ -44,7 +44,7 @@
           <span class="rg-impact">{{ item.impact }}</span>
         </li>
       </ul>
-      <div v-else class="rg-hint">本月已登记的周期费用计划均已落实，或没有需要检查的计划。</div>
+      <div v-if="!pending.length && !linked.length" class="rg-hint">本月已登记的周期费用计划均已落实，或没有需要检查的计划。</div>
       <div class="rg-note">{{ note }}</div>
     </template>
 
