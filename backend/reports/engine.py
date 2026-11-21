@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Set
 
 from .dsl import Field, Source, Formula, Bucket, SqlContext
 from domain.ledger_sign import signed_by_side
-from enums import ReportSourceMode
+from enums import InvoiceDirection, ReportSourceMode
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from services.report_labels import source_type_label
@@ -546,11 +546,11 @@ def _biz_facts_index(snapshot, metas: dict) -> dict:
     取回）→ SourceRef.of 校验类型与标识成对（类型须在来源引用词汇表内、标识
     非空）→ 按 EntityType 分派批量查业务原表。票面三事实的取值口径：
     - 单号：发票驱动订单优先取 auto_generated_from（写入时登记的关联发票号），
-      否则取单据自身编号（销售/采购单号、银行流水号、垫付单号）；费用单没有
-      编号列（与 source_ref.SOURCE_DISPLAY_FIELDS 同一口径），落 null。
+      否则取单据自身编号（销售/采购单号、银行流水号、垫付单号、发票号码）；
+      费用单没有编号列（与 source_ref.SOURCE_DISPLAY_FIELDS 同一口径），落 null。
     - 往来方：销售单取客户名，无客户的散客单照系统语义显示「散客」；采购单
       取供应商名；个人垫付取垫付人；费用单与银行流水没有往来方列，落 null。
-    - 票面日期：原表业务日期列（销售/采购/支出/交易/垫付日期），与凭证
+    - 票面日期：原表业务日期列（销售/采购/支出/交易/垫付/开票日期），与凭证
       date_l1 不同源时以票面日期为准；取不到落 null。
     单据类型标签不在这里取：它只依赖凭证来源类型（_format_contributions 经
     services.report_labels.source_type_label 走唯一表），与票面三事实是否
@@ -639,6 +639,25 @@ def _biz_facts_index(snapshot, metas: dict) -> dict:
                 "biz_doc_no": (advance_no or "").strip() or None,
                 "biz_counterparty": (advancer_name or "").strip() or None,
                 "biz_date": str(advance_date)[:10] if advance_date is not None else None,
+            }
+
+    invoice_ids = wanted.get(EntityType.INVOICE.value)
+    if invoice_ids:
+        rows = db.query(m.Invoice.id, m.Invoice.invoice_no, m.Invoice.direction,
+                        m.Invoice.buyer_name, m.Invoice.seller_name,
+                        m.Invoice.counterparty_name,
+                        m.Invoice.issue_date_l1).filter(
+            m.Invoice.account_id == account_id,
+            m.Invoice.id.in_(invoice_ids)).all()
+        for _id, invoice_no, direction, buyer, seller, counterparty, issue_date in rows:
+            # 往来方按方向取票面对方列：销项票取买方、进项票取销方，
+            # 缺失回退 counterparty_name（红字级联凭证来源是红票本身）。
+            counterparty_raw = (buyer if direction == InvoiceDirection.OUT else seller)
+            counterparty_name = (counterparty_raw or counterparty or "").strip() or None
+            facts[(EntityType.INVOICE.value, _id)] = {
+                "biz_doc_no": (invoice_no or "").strip() or None,
+                "biz_counterparty": counterparty_name,
+                "biz_date": str(issue_date)[:10] if issue_date is not None else None,
             }
 
     return facts
