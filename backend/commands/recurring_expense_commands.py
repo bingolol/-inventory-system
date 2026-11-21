@@ -25,7 +25,8 @@ from typing import Any, Optional
 from sqlalchemy.exc import SQLAlchemyError
 
 import models
-from enums import EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES
+import models_finance
+from enums import EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES, EntityType
 from lineage import reads, writes
 from errors import BusinessError, ErrorCode
 from utils import Q2
@@ -245,6 +246,306 @@ def _expense_exists(db: Any, account_id: int, plan: models.RecurringExpensePlan,
     return None if row is None else row[0]
 
 
+def _quantize_amount(value: Any, label: str) -> Decimal:
+    """金额入参 → Q2 Decimal：非数值或 ≤0 都显式拒绝，不猜。"""
+    try:
+        value = Decimal(str(value))
+    except Exception:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"{label}必须是数值，收到：{value!r}"},
+        )
+    value = value.quantize(Q2, rounding=ROUND_HALF_UP)
+    if value <= 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"{label}必须大于 0，收到：{value}"},
+        )
+    return value
+
+
+def _expense_voucher(db: Any, expense_id: Optional[int]) -> Optional[dict]:
+    """费用单 → 生成它的那张凭证（不猜）：source_type='expense' 且非冲红，
+    按 id 升序取第一条。查不到返回 None，不用别的凭证冒充。"""
+    if expense_id is None:
+        return None
+    move = db.query(models_finance.AccountMove).filter(
+        models_finance.AccountMove.source_type == EntityType.EXPENSE.value,
+        models_finance.AccountMove.source_id == expense_id,
+        models_finance.AccountMove.is_reversal == False,
+    ).order_by(models_finance.AccountMove.id).first()
+    if move is None:
+        return None
+    return {
+        "id": move.id,
+        "name": move.name,
+        "date": move.date_l1.isoformat() if move.date_l1 else None,
+    }
+
+
+def _load_plan(db: Any, account_id: int, plan_id: int) -> models.RecurringExpensePlan:
+    plan = db.query(models.RecurringExpensePlan).filter(
+        models.RecurringExpensePlan.id == plan_id,
+        models.RecurringExpensePlan.account_id == account_id,
+    ).first()
+    if plan is None:
+        raise BusinessError(
+            code=ErrorCode.ORDER_NOT_FOUND,
+            data={"order_type": "周期费用计划", "order_id": plan_id},
+        )
+    return plan
+
+
+def _load_period_row(db: Any, account_id: int, plan_id: int,
+                     period: str) -> Optional[models.RecurringExpensePlanPeriod]:
+    return db.query(models.RecurringExpensePlanPeriod).filter(
+        models.RecurringExpensePlanPeriod.account_id == account_id,
+        models.RecurringExpensePlanPeriod.plan_id == plan_id,
+        models.RecurringExpensePlanPeriod.period == period,
+    ).first()
+
+
+@writes(models.RecurringExpensePlanPeriod.amount_l1)
+def link_plan_expense(db: Any, account_id: int, operator: str, *, plan_id: int,
+                      expense_id: int, items: list, notes: str = "",
+                      request_id: Optional[str] = None,
+                      payload_fingerprint: str) -> dict:
+    """把一张已有费用单按原属期批量关联到周期费用计划（用户显式表态）。
+
+    用途：跨期补记的一张合计费用单（如 2026-11-17 水电 1200 元覆盖 2025-12~
+    2026-09 十个月）在原属期查不到，缺口提示会一直报未处理；用户按原属期逐期
+    声明分摊金额后，缺口按原属期闭环。只写提醒元数据，不写费用/凭证/付款。
+
+    幂等：同账本同请求号查到属期行 → 比对计划、费用单、各期金额集合与载荷
+    指纹，全部一致返回首次结果并标记幂等重放，任一不一致拒绝复用该请求号。
+    重放与冲突判定先于入参校验，不被 422 掩盖。
+    """
+    normalized_request_id = (request_id or "").strip() or None
+
+    if normalized_request_id is not None:
+        rows = db.query(models.RecurringExpensePlanPeriod).filter(
+            models.RecurringExpensePlanPeriod.account_id == account_id,
+            models.RecurringExpensePlanPeriod.request_id == normalized_request_id,
+        ).all()
+        if rows:
+            try:
+                incoming = {str(item["period"]):
+                            Decimal(str(item["amount"])).quantize(Q2, rounding=ROUND_HALF_UP)
+                            for item in items}
+            except Exception:
+                incoming = None
+            same_payload = (
+                incoming is not None
+                and all(row.plan_id == plan_id for row in rows)
+                and all(row.expense_id == expense_id for row in rows)
+                and all(row.payload_fingerprint == payload_fingerprint for row in rows)
+                and {row.period: (None if row.amount_l1 is None
+                                  else Decimal(row.amount_l1).quantize(
+                                      Q2, rounding=ROUND_HALF_UP))
+                     for row in rows} == incoming
+            )
+            if not same_payload:
+                raise BusinessError(
+                    code=ErrorCode.EXPENSE_PLAN_REQUEST_ID_CONFLICT,
+                    data={"request_id": normalized_request_id,
+                          "plan_id": rows[0].plan_id},
+                )
+            ordered = sorted(rows, key=lambda row: row.period)
+            replayed = link_payload(ordered)
+            replayed["_idempotent"] = True
+            replayed["idempotent_replay"] = True
+            return replayed
+
+    if not items:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "items 至少要有一个属期；没有属期就不要发起关联"},
+        )
+    plan = _load_plan(db, account_id, plan_id)
+    if not plan.is_active:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"计划 {plan_id} 已暂停（is_active=False），不能关联费用"},
+        )
+
+    normalized = []
+    seen_periods = set()
+    for item in items:
+        period = _validate_period(item.get("period") if isinstance(item, dict) else None,
+                                  "属期")
+        if period in seen_periods:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"属期 {period} 在 items 里出现多次；一个属期只允许一行"},
+            )
+        seen_periods.add(period)
+        amount = _quantize_amount(item.get("amount") if isinstance(item, dict) else None,
+                                  f"属期 {period} 的分摊金额")
+        if not _plan_covers(plan, period):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"计划 {plan_id} 不覆盖属期 {period}，不能把费用关联到该属期"},
+            )
+        normalized.append((period, amount))
+
+    expense = db.query(models.Expense).filter(
+        models.Expense.id == expense_id,
+        models.Expense.account_id == account_id,
+    ).first()
+    if expense is None:
+        raise BusinessError(
+            code=ErrorCode.EXPENSE_NOT_FOUND,
+            data={"expense_id": expense_id},
+        )
+    if expense.category != plan.category:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"费用单 {expense_id} 类别是 {expense.category!r}，"
+                             f"计划 {plan_id} 类别是 {plan.category!r}，类别不同不能关联"},
+        )
+    if expense.is_reversed:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"费用单 {expense_id} 已冲红，不能再被关联；先把冲红原因查清"},
+        )
+    if expense.amount_l1 is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "amount", "field_label": f"费用单 {expense_id} 的金额"},
+        )
+
+    total = sum((amount for _, amount in normalized), Decimal("0"))
+    expense_total = Decimal(expense.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+    if total != expense_total:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"各属期分摊合计 {total} 必须与费用单 {expense_id} 总额 "
+                             f"{expense_total} 精确相等；把每期金额核对后再提交"},
+        )
+
+    existing_rows = db.query(models.RecurringExpensePlanPeriod).filter(
+        models.RecurringExpensePlanPeriod.account_id == account_id,
+        models.RecurringExpensePlanPeriod.plan_id == plan_id,
+        models.RecurringExpensePlanPeriod.period.in_([p for p, _ in normalized]),
+    ).all()
+    rows_by_period = {row.period: row for row in existing_rows}
+    linked_other = sorted(
+        row.period for row in existing_rows
+        if row.state == STATE_EXPENSE_LINKED and row.cancelled_at is None
+        and row.expense_id != expense_id)
+    if linked_other:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"属期 {('、'.join(linked_other))} 已关联到别的费用单且未撤销；"
+                             "先撤销原关联再关联新费用单"},
+        )
+    linked_same = sorted(
+        row.period for row in existing_rows
+        if row.state == STATE_EXPENSE_LINKED and row.cancelled_at is None
+        and row.expense_id == expense_id)
+    if linked_same:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"属期 {('、'.join(linked_same))} 已关联同一张费用单 {expense_id}；"
+                             "如需改判定请先撤销原关联，重试请复用原请求号"},
+        )
+
+    now = datetime.now()
+    written = {}
+    for period, amount in normalized:
+        row = rows_by_period.get(period)
+        if row is None:
+            row = models.RecurringExpensePlanPeriod(
+                account_id=account_id, plan_id=plan_id, period=period,
+                state=STATE_EXPENSE_LINKED,
+            )
+            db.add(row)
+        # not_applicable / missing 的旧判定被显式关联覆盖：关联是新的表态，直接改写
+        row.state = STATE_EXPENSE_LINKED
+        row.expense_id = expense_id
+        row.amount_l1 = amount
+        row.decided_by = operator
+        row.decided_at = now
+        row.notes = notes or ""
+        row.request_id = normalized_request_id
+        row.payload_fingerprint = payload_fingerprint
+        # 复用已撤销行时清掉撤销标记：这是一次新的显式关联
+        row.cancelled_by = None
+        row.cancelled_at = None
+        written[period] = row
+    db.flush()
+
+    ordered = [written[period] for period, _ in
+               sorted(normalized, key=lambda pair: pair[0])]
+    return link_payload(ordered)
+
+
+def link_payload(rows: list) -> dict:
+    """关联结果单条序列化：items 按属期升序，金额原样转 float，不填 0。"""
+    return {
+        "plan_id": rows[0].plan_id,
+        "expense_id": rows[0].expense_id,
+        "items": [{"period": row.period,
+                   "amount": None if row.amount_l1 is None else float(row.amount_l1)}
+                  for row in rows],
+        "notes": rows[0].notes or "",
+        "request_id": rows[0].request_id,
+        "decided_by": rows[0].decided_by,
+    }
+
+
+def unlink_plan_period(db: Any, account_id: int, operator: str, *, plan_id: int,
+                       period: str, notes: str = "") -> dict:
+    """撤销某属期的费用关联（软撤销留痕）。
+
+    expense_id / amount_l1 / request_id 保留：撤销本身也是一次显式表态，
+    原关联事实要可回查。已撤销的重复请求返回现有状态并标记 already_cancelled，
+    重试不报错。
+    """
+    _validate_period(period, "属期")
+    row = _load_period_row(db, account_id, plan_id, period)
+    if row is None:
+        raise BusinessError(
+            code=ErrorCode.ORDER_NOT_FOUND,
+            data={"order_type": "周期费用计划属期判定",
+                  "order_id": plan_id, "details": f"属期 {period} 没有判定记录"},
+        )
+    if row.state != STATE_EXPENSE_LINKED:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"属期 {period} 当前状态是 {row.state}，不是已关联费用，"
+                             "无可撤销的关联"},
+        )
+    if row.cancelled_at is not None:
+        result = {
+            "plan_id": plan_id,
+            "period": period,
+            "state": row.state,
+            "expense_id": row.expense_id,
+            "amount": None if row.amount_l1 is None else float(row.amount_l1),
+            "cancelled_by": row.cancelled_by,
+            "cancelled_at": row.cancelled_at.isoformat() if row.cancelled_at else None,
+            "already_cancelled": True,
+        }
+        return result
+
+    row.cancelled_by = operator
+    row.cancelled_at = datetime.now()
+    if (notes or "").strip():
+        row.notes = notes
+    db.flush()
+    return {
+        "plan_id": plan_id,
+        "period": period,
+        "state": row.state,
+        "expense_id": row.expense_id,
+        "amount": None if row.amount_l1 is None else float(row.amount_l1),
+        "cancelled_by": row.cancelled_by,
+        "cancelled_at": row.cancelled_at.isoformat() if row.cancelled_at else None,
+        "already_cancelled": False,
+    }
+
+
 @reads(models.RecurringExpensePlan.amount_l1)
 def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
     """某属期的周期费用缺漏提示（只读，不写任何表）。
@@ -280,25 +581,33 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
         if not _plan_covers(plan, period):
             continue
         mark = marks.get(plan.id)
+        link_source = None
         if mark is not None and mark.state == STATE_NOT_APPLICABLE:
             state = STATE_NOT_APPLICABLE
             expense_id = None
         elif mark is not None and mark.state == STATE_MISSING:
             state = STATE_MISSING
             expense_id = None
+        elif (mark is not None and mark.state == STATE_EXPENSE_LINKED
+              and mark.cancelled_at is None):
+            # 未撤销的显式关联是用户表态：按关联的属期与分摊金额回显，不走自动检测
+            state = STATE_EXPENSE_LINKED
+            expense_id = mark.expense_id
+            link_source = "explicit"
         else:
+            # 无 mark 或关联已撤销：视同无判定，落到费用单自动检测
             expense_id = _expense_exists(db, account_id, plan, period)
             if expense_id is not None:
                 state = STATE_EXPENSE_LINKED
-            elif mark is not None and mark.state == STATE_EXPENSE_LINKED:
-                # 记录说已落实但费用单查不到（可能被冲红）：如实报未落实，不沿用旧结论
-                state = "pending"
+                link_source = "auto"
             else:
                 state = "pending"
 
         amount = None if plan.amount_l1 is None else float(plan.amount_l1)
         if state == STATE_EXPENSE_LINKED:
             impact = "本属期已有该类别费用，不缺漏"
+            if link_source == "explicit":
+                amount = None if mark.amount_l1 is None else float(mark.amount_l1)
         elif state == STATE_NOT_APPLICABLE:
             impact = "用户已判定本月不适用，不再提示"
         elif state == STATE_MISSING:
@@ -310,8 +619,11 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
             impact = "计划金额未知：只提示该月应有这笔费用，金额以实际发生为准，不按 0 计"
         else:
             impact = f"计划为已确认金额 {amount} 元：本属期未见该类别费用，可能漏录"
+        if state == "pending":
+            impact += ("如该月费用已随跨期补记（如 2026-11-17 水电合计单）入账，"
+                       "可用『关联已有费用』按原属期关联，不重复补录")
 
-        items.append({
+        entry = {
             "plan_id": plan.id,
             "category": plan.category,
             "functional_category": plan.functional_category,
@@ -323,7 +635,16 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
             "expense_id": expense_id,
             "impact": impact,
             "route": "/expenses",
-        })
+        }
+        if state == STATE_EXPENSE_LINKED:
+            entry["link_source"] = link_source
+            entry["voucher"] = _expense_voucher(db, expense_id)
+            if link_source == "explicit":
+                entry["linked_by"] = mark.decided_by
+                entry["linked_at"] = (mark.decided_at.isoformat()
+                                      if mark.decided_at else None)
+                entry["cancellable"] = True
+        items.append(entry)
 
     pending = [i for i in items if i["state"] == "pending"]
     return {
@@ -384,6 +705,13 @@ def mark_plan_period(db: Any, account_id: int, operator: str, *, plan_id: int,
         row.decided_by = operator
         row.decided_at = datetime.now()
         row.notes = notes or ""
+        # 未落实两态不得残留关联痕迹（ck_recurring_plan_period_link_shape），
+        # 请求号也要清：旧关联号残留会让后续重放的比对集合混入无关行
+        row.amount_l1 = None
+        row.request_id = None
+        row.payload_fingerprint = None
+        row.cancelled_by = None
+        row.cancelled_at = None
     db.flush()
     return {
         "plan_id": plan_id,

@@ -6,13 +6,15 @@ recurring_expense_commands 的普通函数承担，命令层不复制判据。
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Optional
+from typing import List, Optional
 
 from commands.base import Command, CommandHandler, register
 from commands.recurring_expense_commands import (
     PERIOD_STATE_LABELS,
     create_plan,
+    link_plan_expense,
     mark_plan_period,
+    unlink_plan_period,
 )
 from events import emit
 
@@ -93,4 +95,71 @@ class MarkRecurringPlanPeriodHandler(CommandHandler):
              log_detail=(f"逐月判定：计划 {cmd.plan_id} 属期 {cmd.period} → "
                          f"{PERIOD_STATE_LABELS.get(cmd.state, cmd.state)}（{cmd.state}）；"
                          f"依据：{cmd.notes or '未填'}"))
+        return result
+
+
+@dataclass(kw_only=True)
+class LinkRecurringPlanExpense(Command):
+    """把一张已有费用单按原属期批量关联到周期费用计划（跨期补记的表态层）。
+
+    不声明 business_date_field：本命令只写提醒元数据，不写费用/凭证/付款，
+    已月结属期照常可关联。
+    """
+
+    plan_id: int
+    expense_id: int
+    items: List[dict]
+    notes: str = ""
+    request_id: Optional[str] = None
+    payload_fingerprint: str
+
+
+@register(LinkRecurringPlanExpense)
+class LinkRecurringPlanExpenseHandler(CommandHandler):
+    def handle(self, cmd: LinkRecurringPlanExpense, db) -> dict:
+        result = link_plan_expense(
+            db, cmd.account_id, cmd.operator,
+            plan_id=cmd.plan_id, expense_id=cmd.expense_id,
+            items=cmd.items, notes=cmd.notes,
+            request_id=cmd.request_id,
+            payload_fingerprint=cmd.payload_fingerprint,
+        )
+        # 幂等重放返回首次结果，不产生新的事件日志：重试契约不因留痕而改变。
+        if result.get("idempotent_replay"):
+            return result
+        import handlers  # noqa: F401  确保独立进程也注册日志事件订阅者
+        periods = "、".join(str(item.get("period")) for item in cmd.items)
+        emit("recurring_plan_expense.linked", db=db, account_id=cmd.account_id,
+             operator=cmd.operator, entity_id=cmd.plan_id,
+             log_action="update",
+             log_detail=(f"关联已有费用：计划 {cmd.plan_id} ← 费用单 {cmd.expense_id}，"
+                         f"属期 {periods}；依据：{cmd.notes or '未填'}"))
+        return result
+
+
+@dataclass(kw_only=True)
+class UnlinkRecurringPlanPeriod(Command):
+    """撤销某属期的费用关联（软撤销留痕，重试返回 already_cancelled）。"""
+
+    plan_id: int
+    period: str
+    notes: str = ""
+
+
+@register(UnlinkRecurringPlanPeriod)
+class UnlinkRecurringPlanPeriodHandler(CommandHandler):
+    def handle(self, cmd: UnlinkRecurringPlanPeriod, db) -> dict:
+        result = unlink_plan_period(
+            db, cmd.account_id, cmd.operator,
+            plan_id=cmd.plan_id, period=cmd.period, notes=cmd.notes,
+        )
+        # 已撤销的重复请求原样返回，不重复留痕：撤销没有发生第二次。
+        if result.get("already_cancelled"):
+            return result
+        import handlers  # noqa: F401  确保独立进程也注册日志事件订阅者
+        emit("recurring_plan_expense.unlinked", db=db, account_id=cmd.account_id,
+             operator=cmd.operator, entity_id=cmd.plan_id,
+             log_action="update",
+             log_detail=(f"撤销费用关联：计划 {cmd.plan_id} 属期 {cmd.period}"
+                         f"（原费用单 {result.get('expense_id')}）；依据：{cmd.notes or '未填'}"))
         return result

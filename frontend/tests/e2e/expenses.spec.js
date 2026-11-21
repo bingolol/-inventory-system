@@ -319,3 +319,235 @@ test.describe('费用页合计取数', () => {
     await expect(page.locator('.el-table__row')).toHaveCount(payload.items.length);
   });
 });
+
+// ========== 周期费用跨期关联（#341） ==========
+// 跨期补记形态：费用单落上月，当月属期既无同类别费用也无未撤销关联，缺口提示
+// 才会给出「关联已有费用」入口。计划类别用「水电」，避开本文件其他用例预置的
+// 房租/办公用品费用（否则自动检测会把 pending 行吃掉）。
+// 关联凭证由费用创建自动过账生成，可断言凭证号与深链。
+const LINK_CATEGORY = '水电';
+const RENT_CATEGORY = '房租';
+const LINK_EXPENSE_AMOUNT = '240.00';
+const LINK_FACT_SOURCE = 'E2E跨期关联预置';
+const PER_PERIOD_AMOUNT = '120';
+
+let linkFixture = null; // { planId, expenseId, period }
+let linkedMoveId = null; // 正路径关联后从深链 URL 抓到的凭证 id
+
+// 属期与日期统一走 UTC 口径，与费用页 gapPeriod（toISOString）一致，避免
+// 本地时区把计划起点算到别的月份
+function utcPeriod(offsetMonths) {
+  const now = new Date();
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offsetMonths, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function utcDate(offsetMonths) {
+  const now = new Date();
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offsetMonths, 15));
+  return d.toISOString().slice(0, 10);
+}
+
+async function requireOk(response, label) {
+  if (!response.ok()) throw new Error(`${label}失败：${response.status()} ${await response.text()}`);
+  return response.json();
+}
+
+async function seedLinkFixture() {
+  const runtime = loadIsolatedRuntime();
+  const api = await createIsolatedApi(runtime, '跨期关联预置');
+  try {
+    const period = utcPeriod(0);
+    const plans = await requireOk(await api.get('/api/recurring-expense-plans'), '读取计划');
+    let plan = plans.find(p => p.category === LINK_CATEGORY);
+    if (!plan) {
+      plan = await requireOk(await api.post('/api/recurring-expense-plans', {
+        data: {
+          category: LINK_CATEGORY, functional_category: '管理费用',
+          amount_kind: 'unknown',
+          period_start: period, period_end: utcPeriod(1),
+          fact_source: LINK_FACT_SOURCE,
+        },
+      }), '预置周期费用计划');
+    }
+    // 费用单落上月：跨期补记形态。金额 240，关联时拆两期各 120。
+    const expensePage = await requireOk(
+      await api.get('/api/expenses', { params: { category: LINK_CATEGORY, page_size: 50 } }),
+      '读取水电费用');
+    let expense = (expensePage.items ?? []).find(e => !e.is_reversed) ?? null;
+    if (!expense) {
+      const created = await requireOk(await api.post('/api/expenses', {
+        data: {
+          category: LINK_CATEGORY, functional_category: '管理费用',
+          amount: LINK_EXPENSE_AMOUNT, expense_date: utcDate(-1),
+          payment_method: 'company', payment_status: 'unpaid',
+          description: 'E2E跨期关联预置费用单',
+        },
+      }), '预置水电费用单');
+      expense = await requireOk(
+        await api.get('/api/expenses', { params: { category: LINK_CATEGORY, page_size: 50 } }),
+        '回读水电费用单');
+      expense = (expense.items ?? []).find(e => !e.is_reversed);
+    }
+    if (!expense) throw new Error('水电费用单预置后仍找不到，无法继续关联用例');
+    // 幂等：上次运行留下的未撤销关联会让 pending 行消失，先撤销当月属期
+    const gaps = await requireOk(
+      await api.get('/api/recurring-expense-plans/gaps', { params: { period } }),
+      '读取缺口提示');
+    const item = (gaps.items ?? []).find(i => i.plan_id === plan.id);
+    if (item?.state === 'expense_linked' && item.link_source === 'explicit') {
+      await requireOk(await api.post('/api/recurring-expense-plans/links/cancel', {
+        data: { plan_id: plan.id, period, notes: 'E2E 幂等重置' },
+      }), '撤销上次运行留下的关联');
+    }
+    linkFixture = { planId: plan.id, expenseId: expense.id, period };
+    // 第二个计划 + 当月同类别费用单：构造「pending 与已落实并存」的常见中态
+    // （费用管理 describe 的预置房租单就落在当月，通常直接复用）
+    if (!plans.some(p => p.category === RENT_CATEGORY)) {
+      await requireOk(await api.post('/api/recurring-expense-plans', {
+        data: {
+          category: RENT_CATEGORY, functional_category: '管理费用',
+          amount_kind: 'confirmed', amount: '100.00',
+          period_start: period, period_end: null,
+          fact_source: LINK_FACT_SOURCE,
+        },
+      }), '预置房租周期费用计划');
+    }
+    const rentPage = await requireOk(
+      await api.get('/api/expenses', { params: { category: RENT_CATEGORY, page_size: 50 } }),
+      '读取房租费用');
+    const rentThisMonth = (rentPage.items ?? []).find(e => !e.is_reversed
+      && (e.expense_date || '').startsWith(period));
+    if (!rentThisMonth) {
+      await requireOk(await api.post('/api/expenses', {
+        data: {
+          category: RENT_CATEGORY, functional_category: '管理费用',
+          amount: '100.00', expense_date: utcDate(0),
+          payment_method: 'company', payment_status: 'unpaid',
+          description: 'E2E当月房租费用单',
+        },
+      }), '预置当月房租费用单');
+    }
+  } finally {
+    await api.dispose();
+  }
+}
+
+test.describe('周期费用跨期关联', () => {
+  test.beforeAll(async () => {
+    await seedLinkFixture();
+  });
+
+  // 本 describe 有自己的 beforeEach：上面的「费用管理」describe 的 beforeEach
+  // 只作用于它自己，这里必须自己把页面带到费用页
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/expenses');
+    await expect(page.locator('.recurring-gaps')).toBeVisible();
+  });
+
+  const dialog = (page) => page.locator('.el-dialog').filter({ hasText: '关联已有费用' });
+
+  // 打开弹窗并选好费用单：期次表两行（当月 + 次月，计划覆盖范围）
+  async function openLinkDialog(page) {
+    const pendingRow = page.locator('.recurring-gaps .rg-item').filter({ hasText: LINK_CATEGORY }).first();
+    await expect(pendingRow).toBeVisible();
+    await pendingRow.locator('[data-testid="link-expense"]').click();
+    await expect(dialog(page)).toBeVisible();
+    const periodRows = dialog(page).locator('[data-testid="link-period-table"] .el-table__row');
+    await expect(periodRows).toHaveCount(2);
+
+    await dialog(page).locator('[data-testid="link-expense-select"]').click();
+    const dropdown = page.locator('.el-select-dropdown:visible').last();
+    await dropdown.locator('.el-select-dropdown__item')
+      .filter({ hasText: 'E2E跨期关联预置费用单' }).first().click();
+    return periodRows;
+  }
+
+  test('pending 与已落实区块并存时同时渲染，不再互相顶掉', async ({ page }) => {
+    // 水电计划当月无费用 → pending；房租计划当月有预置费用单 → 已落实（auto）。
+    // 回归背景：两区块曾用 v-else-if 连接，并存时已落实区块整个不渲染。
+    const pendingRow = page.locator('.recurring-gaps .rg-item').filter({ hasText: LINK_CATEGORY }).first();
+    await expect(pendingRow).toBeVisible();
+    await expect(pendingRow.locator('[data-testid="link-expense"]')).toBeVisible();
+
+    const linkedRow = page.locator('.recurring-gaps .rg-item')
+      .filter({ hasText: '已有同期费用单' }).first();
+    await expect(linkedRow).toBeVisible();
+    await expect(linkedRow).toContainText(RENT_CATEGORY);
+
+    // 两个区块都有内容时，"均已落实"提示必须让位
+    await expect(page.locator('.recurring-gaps .rg-hint')).toHaveCount(0);
+  });
+
+  test('合计与费用单不一致时就地拦截，不发出关联请求', async ({ page }) => {
+    let linkRequestSent = false;
+    page.on('request', (request) => {
+      if (request.method() === 'POST'
+        && new URL(request.url()).pathname === '/api/recurring-expense-plans/links') {
+        linkRequestSent = true;
+      }
+    });
+
+    const periodRows = await openLinkDialog(page);
+    // 首行填 119（少 1 元），填满后两行各 119，合计 238 ≠ 240
+    await periodRows.first().locator('.el-input input').fill('119');
+    await dialog(page).locator('[data-testid="link-fill"]').click();
+    await expect(periodRows.nth(1).locator('.el-input input')).toHaveValue('119');
+
+    await dialog(page).locator('[data-testid="link-submit"]').click();
+    // 就地提示（同步渲染）出现即证明提交被前端拦下、没有走网络；
+    // 若前端放行，请求会在点击后立刻发出且提示永不出现，上面断言直接红
+    await expect(dialog(page).getByText('与费用单金额')).toBeVisible();
+    expect(linkRequestSent, '合计不一致时必须就地拦截，不允许发出关联请求').toBe(false);
+    // 弹窗保持打开，让用户改金额
+    await expect(dialog(page)).toBeVisible();
+    await dialog(page).locator('.el-dialog__footer button:has-text("取消")').click();
+    await expect(dialog(page)).not.toBeVisible();
+  });
+
+  test('关联已有费用：拆期提交后已落实区块出现凭证号，可撤销', async ({ page }) => {
+    const periodRows = await openLinkDialog(page);
+    await periodRows.first().locator('.el-input input').fill(PER_PERIOD_AMOUNT);
+    await dialog(page).locator('[data-testid="link-fill"]').click();
+    await expect(periodRows.nth(1).locator('.el-input input')).toHaveValue(PER_PERIOD_AMOUNT);
+    await expect(dialog(page).locator('.rg-link-sum')).toContainText('¥240.00');
+
+    await dialog(page).locator('[data-testid="link-submit"]').click();
+    // 成功后弹窗关闭、缺口刷新：已落实区块出现显式关联行与凭证
+    await expect(dialog(page)).not.toBeVisible();
+    const linkedRow = page.locator('.recurring-gaps .rg-item').filter({ hasText: '已关联费用' }).first();
+    await expect(linkedRow).toBeVisible();
+    await expect(linkedRow).toContainText('¥120.00');
+    await expect(linkedRow.locator('.rg-voucher')).toContainText(/GEN-/);
+    await expect(linkedRow.locator('[data-testid="unlink-expense"]')).toBeVisible();
+
+    // 点「查看凭证」→ 深链到账簿页并自动打开详情
+    await linkedRow.locator('[data-testid="voucher-link"]').click();
+    await expect(page).toHaveURL(/\/finance\/books\?tab=journal&move_id=\d+/);
+    const moveId = new URL(page.url()).searchParams.get('move_id');
+    linkedMoveId = moveId;
+    const drawer = page.locator('.el-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toContainText('240.00');
+    // 关闭详情后深链参数被清掉，刷新不再反复弹出
+    await drawer.locator('.el-drawer__close-btn').click();
+    await expect(drawer).not.toBeVisible();
+    await expect(page).not.toHaveURL(/move_id/);
+  });
+
+  test('深链直达与凭证不存在都给出明确反馈', async ({ page }) => {
+    test.skip(!linkedMoveId, '依赖前一条正路径用例抓到的凭证 id');
+    // 直达深链：刷新场景（URL 带 move_id 打开详情）
+    await page.goto(`/finance/books?tab=journal&move_id=${linkedMoveId}`);
+    const drawer = page.locator('.el-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(drawer).toContainText('240.00');
+
+    // 凭证不存在：明确提示，不静默，深链参数被清掉
+    await page.goto('/finance/books?tab=journal&move_id=99999999');
+    await expect(page.getByText('凭证不存在或不属于当前账本')).toBeVisible();
+    await expect(page).not.toHaveURL(/move_id/);
+    // el-drawer 关闭后 DOM 仍保留，断言不显示而不是不渲染
+    await expect(page.locator('.el-drawer')).not.toBeVisible();
+  });
+});

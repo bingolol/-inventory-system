@@ -92,5 +92,17 @@ def _log_recurring_plan_period(**kwargs):
     """逐月判定每次表态（含改判）单独留痕，不用创建者字段代替变更历史。"""
     _emit_log(None, 'update', 'recurring_expense_plan_period', '逐月判定周期费用计划', **kwargs)
 
+
+@on('recurring_plan_expense.linked', priority=100)
+def _log_recurring_plan_expense_linked(**kwargs):
+    """跨期关联留痕：一次批量请求记一条，逐期明细在属期行上可回查。"""
+    _emit_log(None, 'update', 'recurring_expense_plan_period', '周期费用计划关联已有费用', **kwargs)
+
+
+@on('recurring_plan_expense.unlinked', priority=100)
+def _log_recurring_plan_expense_unlinked(**kwargs):
+    """撤销关联留痕：原费用单与分摊金额在属期行保留，可回查撤销前的状态。"""
+    _emit_log(None, 'update', 'recurring_expense_plan_period', '周期费用计划撤销费用关联', **kwargs)
+
 # 注册订单业务事件处理器（库存/财务联动）
 from commands.orders import _event_handlers  # noqa: E402,F401
