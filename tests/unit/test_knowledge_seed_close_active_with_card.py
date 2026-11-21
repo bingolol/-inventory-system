@@ -11,7 +11,7 @@ from knowledge.seed import apply_catalog, check_catalog
 from knowledge.spec import Catalog, CatalogError
 from models_knowledge import KnowledgeRule
 
-RULE_ID = 'ACC-GL-2241'
+RULE_ID = 'ACC-SUR-001'
 CLOSE_DATE = '2026-10-30'
 
 

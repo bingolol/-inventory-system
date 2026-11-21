@@ -99,7 +99,7 @@ def test_apply_over_74be3b76_baseline_closes_cards_without_rewriting_history(db,
     counts = apply_catalog(db, catalog)
     db.commit()
     assert counts == {
-        'inserted': 12, 'updated': 10, 'unchanged': 204,
+        'inserted': 79, 'updated': 73, 'unchanged': 141,
         'gaps_inserted': 0, 'gaps_updated': 1, 'gaps_unchanged': 31,
         'gaps_deleted': 3,
     }
@@ -118,28 +118,40 @@ def test_apply_over_74be3b76_baseline_closes_cards_without_rewriting_history(db,
     assert _source_tuples(v1) == baseline_6711_sources
     assert '资产处置损失' in v1.body
 
+    # 6711 的当前 active 是 v3（#336 来源修正版本）；v2 在 2026-11-21 被关闭摘卡。
     v2 = rows[('ACC-GL-6711', 2)]
-    assert (v2.status, v2.effective_from, v2.supersedes_id) == (
-        'active', '2026-10-31', v1.id)
+    assert (v2.status, v2.effective_from, v2.effective_to, v2.supersedes_id) == (
+        'superseded', '2026-10-31', '2026-11-21', v1.id)
     assert '税收滞纳金' in v2.body
-    assert v2.learning_card
+    assert v2.learning_card is None
+    v3 = rows[('ACC-GL-6711', 3)]
+    assert (v3.status, v3.effective_from, v3.supersedes_id) == (
+        'active', '2026-11-22', v2.id)
+    assert '税收滞纳金' in v3.body
+    assert v3.learning_card
 
     for rule_id in ('ACC-GL-4001', 'ACC-GL-4101'):
         closed = rows[(rule_id, 1)]
         assert (closed.status, closed.effective_to, closed.learning_card) == (
             'superseded', '2026-11-01', None)
 
+    # 4001 的当前 active 是 v3（#336 来源修正版本）；v2 在 2026-11-21 被关闭摘卡。
     v2_4001 = rows[('ACC-GL-4001', 2)]
-    assert (v2_4001.status, v2_4001.effective_from) == ('active', '2026-11-02')
-    assert v2_4001.supersedes_id == rows[('ACC-GL-4001', 1)].id
+    assert (v2_4001.status, v2_4001.effective_from, v2_4001.effective_to) == (
+        'superseded', '2026-11-02', '2026-11-21')
     assert '生产成本' in v2_4001.body
     assert '资本公积' not in v2_4001.title
-    assert v2_4001.learning_card
+    assert v2_4001.learning_card is None
+    v3_4001 = rows[('ACC-GL-4001', 3)]
+    assert (v3_4001.status, v3_4001.effective_from, v3_4001.supersedes_id) == (
+        'active', '2026-11-22', v2_4001.id)
+    assert '生产成本' in v3_4001.body
+    assert v3_4001.learning_card
 
     again = apply_catalog(db, catalog)
     db.commit()
     assert again == {
-        'inserted': 0, 'updated': 0, 'unchanged': 226,
+        'inserted': 0, 'updated': 0, 'unchanged': 293,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
         'gaps_deleted': 0,
     }

@@ -1813,9 +1813,48 @@ rules:
     - INCOME_TAX_STATUTORY_RATE
   effective_from: '2026-10-29'
   supersedes_version: 1
-  status: active
+  status: superseded
   verification_status: pending
   verification_note: 官方来源发布日期/链接待核实，覆盖矩阵按缺口处理
+  examples:
+  - 一般企业应纳税所得额100万元，所得税25万元。
+  common_errors:
+  - 所有企业都按5%
+  sources:
+  - source_type: law
+    title: 《中华人民共和国企业所得税法》
+    document_no: 中华人民共和国主席令第六十三号
+    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n812176/200703/c1194934/content.html
+    publish_date: '2007-03-16'
+    review_date: '2026-10-29'
+    excerpt: 第四条 企业所得税的税率为25%
+    is_primary: true
+  - source_type: project_doc
+    title: 《中华人民共和国企业所得税法》
+    document_no: ''
+    url: ''
+    publish_date: ''
+    review_date: '2026-10-27'
+    excerpt: 第四条
+    is_primary: false
+  links:
+  - target_type: tax_type
+    target_key: cit
+  effective_to: '2026-11-21'
+- rule_id: TAX-CIT-001
+  version: 3
+  domain: tax
+  scope: global
+  title: 企业所得税法定税率25%
+  body: 企业所得税法定税率为25%。不符合小型微利条件的企业按25%计算；符合条件的小型微利企业按优惠税率计算。
+  conditions:
+    policy_fact_keys:
+    - INCOME_TAX_STATUTORY_RATE
+  effective_from: '2026-11-22'
+  supersedes_version: 2
+  status: active
+  verification_status: verified
+  verification_note: 官方来源已联网核实（主席令第六十三号，2007-03-16 通过，2008-01-01 施行）
   examples:
   - 一般企业应纳税所得额100万元，所得税25万元。
   common_errors:
@@ -1830,9 +1869,9 @@ rules:
   - source_type: law
     title: 《中华人民共和国企业所得税法》
     document_no: 中华人民共和国主席令第六十三号
-    url: https://www.chinatax.gov.cn/chinatax/n810341/n810765/n812176/200703/c1194934/content.html
+    url: https://jgxt.mof.gov.cn/webfile/flfg/2019-07-25/40.html
     publish_date: '2007-03-16'
-    review_date: '2026-10-29'
+    review_date: '2026-11-22'
     excerpt: 第四条 企业所得税的税率为25%
     is_primary: true
   - source_type: project_doc
