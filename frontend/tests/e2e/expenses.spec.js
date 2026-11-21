@@ -326,6 +326,7 @@ test.describe('费用页合计取数', () => {
 // 房租/办公用品费用（否则自动检测会把 pending 行吃掉）。
 // 关联凭证由费用创建自动过账生成，可断言凭证号与深链。
 const LINK_CATEGORY = '水电';
+const RENT_CATEGORY = '房租';
 const LINK_EXPENSE_AMOUNT = '240.00';
 const LINK_FACT_SOURCE = 'E2E跨期关联预置';
 const PER_PERIOD_AMOUNT = '120';
@@ -400,6 +401,33 @@ async function seedLinkFixture() {
       }), '撤销上次运行留下的关联');
     }
     linkFixture = { planId: plan.id, expenseId: expense.id, period };
+    // 第二个计划 + 当月同类别费用单：构造「pending 与已落实并存」的常见中态
+    // （费用管理 describe 的预置房租单就落在当月，通常直接复用）
+    if (!plans.some(p => p.category === RENT_CATEGORY)) {
+      await requireOk(await api.post('/api/recurring-expense-plans', {
+        data: {
+          category: RENT_CATEGORY, functional_category: '管理费用',
+          amount_kind: 'confirmed', amount: '100.00',
+          period_start: period, period_end: null,
+          fact_source: LINK_FACT_SOURCE,
+        },
+      }), '预置房租周期费用计划');
+    }
+    const rentPage = await requireOk(
+      await api.get('/api/expenses', { params: { category: RENT_CATEGORY, page_size: 50 } }),
+      '读取房租费用');
+    const rentThisMonth = (rentPage.items ?? []).find(e => !e.is_reversed
+      && (e.expense_date || '').startsWith(period));
+    if (!rentThisMonth) {
+      await requireOk(await api.post('/api/expenses', {
+        data: {
+          category: RENT_CATEGORY, functional_category: '管理费用',
+          amount: '100.00', expense_date: utcDate(0),
+          payment_method: 'company', payment_status: 'unpaid',
+          description: 'E2E当月房租费用单',
+        },
+      }), '预置当月房租费用单');
+    }
   } finally {
     await api.dispose();
   }
@@ -434,6 +462,22 @@ test.describe('周期费用跨期关联', () => {
       .filter({ hasText: 'E2E跨期关联预置费用单' }).first().click();
     return periodRows;
   }
+
+  test('pending 与已落实区块并存时同时渲染，不再互相顶掉', async ({ page }) => {
+    // 水电计划当月无费用 → pending；房租计划当月有预置费用单 → 已落实（auto）。
+    // 回归背景：两区块曾用 v-else-if 连接，并存时已落实区块整个不渲染。
+    const pendingRow = page.locator('.recurring-gaps .rg-item').filter({ hasText: LINK_CATEGORY }).first();
+    await expect(pendingRow).toBeVisible();
+    await expect(pendingRow.locator('[data-testid="link-expense"]')).toBeVisible();
+
+    const linkedRow = page.locator('.recurring-gaps .rg-item')
+      .filter({ hasText: '已有同期费用单' }).first();
+    await expect(linkedRow).toBeVisible();
+    await expect(linkedRow).toContainText(RENT_CATEGORY);
+
+    // 两个区块都有内容时，"均已落实"提示必须让位
+    await expect(page.locator('.recurring-gaps .rg-hint')).toHaveCount(0);
+  });
 
   test('合计与费用单不一致时就地拦截，不发出关联请求', async ({ page }) => {
     let linkRequestSent = false;
