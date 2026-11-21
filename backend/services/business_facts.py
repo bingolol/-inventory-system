@@ -85,21 +85,33 @@ def derived_usage(db, account_id, product_id, as_of):
 
 
 def derived_reimbursement(db, account_id, advance, as_of):
-    """按垫付偿还记录推导报销状态；部分偿还未满额时仍为未报销。"""
+    """按偿还分配明细推导报销状态；部分偿还未满额时仍为未报销。
+
+    归属真相源是分配明细（#305）：活跃分配行（未回滚）且其偿还记录未冲红、
+    偿还日期截至 as_of 才计入已偿还。
+    """
     if advance.is_reversed:
         return None
-    repayments = db.query(models.PersonalAdvanceRepayment).filter(
-        models.PersonalAdvanceRepayment.account_id == account_id,
-        models.PersonalAdvanceRepayment.advance_id == advance.id,
+    rows = db.query(
+        models.PersonalAdvanceRepaymentAllocation,
+        models.PersonalAdvanceRepayment,
+    ).join(
+        models.PersonalAdvanceRepayment,
+        models.PersonalAdvanceRepayment.id == models.PersonalAdvanceRepaymentAllocation.repayment_id,
+    ).filter(
+        models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+        models.PersonalAdvanceRepaymentAllocation.advance_id == advance.id,
+        models.PersonalAdvanceRepaymentAllocation.is_reversed.is_(False),
         models.PersonalAdvanceRepayment.is_reversed.is_(False),
         models.PersonalAdvanceRepayment.repayment_date_l1 <= _cutoff(as_of),
     ).order_by(models.PersonalAdvanceRepayment.id).all()
-    paid = sum((row.amount_l1 for row in repayments), Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP)
+    paid = sum((allocation.amount_l1 for allocation, _ in rows), Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP)
     amount = advance.amount_l1.quantize(Q2, rounding=ROUND_HALF_UP)
-    basis = f'按垫付偿还记录推导：{advance.advance_no} 金额 {amount} 元，已偿还 {paid} 元（{len(repayments)} 笔）'
+    repayment_ids = sorted({repayment.id for _, repayment in rows})
+    basis = f'按垫付偿还记录推导：{advance.advance_no} 金额 {amount} 元，已偿还 {paid} 元（{len(repayment_ids)} 笔）'
     return {'value': '已报销' if paid >= amount else '未报销', 'basis': basis,
             'amount': str(amount), 'paid': str(paid), 'remaining': str((amount - paid).quantize(Q2, rounding=ROUND_HALF_UP)),
-            'repayment_ids': [row.id for row in repayments]}
+            'repayment_ids': repayment_ids}
 
 
 def _derive(db, account_id, subject_type, subject_id, fact_kind, as_of):

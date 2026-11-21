@@ -148,7 +148,8 @@ def init_db():
         auto_migrate, idempotency_alias, idempotency_keys, immutable_triggers,
         invoice_line_tax, invoice_red_backfill, invoice_red_lines,
         knowledge_rules_v2, payment_idempotency, pending_confirms,
-        repayment_unallocated, user_accounts, uq_bank_reference_opening,
+        repayment_allocations, repayment_unallocated, user_accounts,
+        uq_bank_reference_opening,
         uq_document_sequences, uq_expenses_request_id, uq_invoice_blue_product,
         uq_invoices_code_no, uq_move_bank_entry_active, uq_move_supplement_purchase,
         uq_partner_tax_id, uq_products_sku, uq_recurring_plan_request_id,
@@ -172,6 +173,7 @@ def init_db():
         uq_move_bank_entry_active.run(_engine, Base)
         user_accounts.run(_engine, Base)
         repayment_unallocated.run(_engine, Base)
+        repayment_allocations.run(_engine, Base)
         invoice_red_backfill.run(_engine, Base)
         idempotency_keys.run(_engine, Base)
         invoice_line_tax.run(_engine, Base)

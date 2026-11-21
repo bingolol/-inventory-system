@@ -48,7 +48,8 @@ from .personal import (
 from .personal_advance import (
     PersonalAdvanceBase, PersonalAdvanceCreate, PersonalAdvanceOut,
     PersonalAdvanceRepaymentCreate, PersonalAdvanceRepaymentOut,
-    PersonalAdvanceSummary, UnallocatedRepaymentCreate,
+    PersonalAdvanceSummary, RepaymentAllocationCreate, RepaymentAllocationInput,
+    RepaymentAllocationOut, UnallocatedRepaymentCreate,
 )
 
 from .project import ProjectIssueCreate, ProjectCostEntryCreate

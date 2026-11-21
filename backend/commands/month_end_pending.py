@@ -5,8 +5,8 @@
   1. pending_intake   资料收件未处理（invoice_intakes.status = pending）
   2. labor_pending    人工归集行用工性质待核（business_fact_records.labor_engagement
                       = 用工性质待核，且该行尚未被有效结转批次消费）
-  3. unallocated_repayment  待分配偿还（personal_advance_repayments.advance_id 为空、
-                      未冲红）
+  3. unallocated_repayment  待分配偿还（未冲红偿还记录的活跃分配合计 < 偿还金额，
+                      金额按剩余待分配额展示）
   4. bank_reconciliation     银行对账未完成（有调节表且未确认，或本属期未开始）
   5. unclosed_project_cost   未结转项目成本（复用 collect_unclosed_project_costs）
   6. recurring_expense_gap   周期费用计划在该属期未落实（用户登记过计划才有；没有计划不猜）
@@ -120,8 +120,9 @@ def _labor_pending(db: Any, account_id: int) -> list:
 
 
 def _unallocated_repayments(db: Any, account_id: int) -> list:
-    """待分配偿还：金额取自偿还记录本身，不由"台账未还 − 2241 余额"反推。"""
-    from crud.personal_advances import list_unallocated_repayments
+    """待分配偿还：金额取剩余待分配额（偿还金额 − 活跃分配合计，#305），
+    不由"台账未还 − 2241 余额"反推；分配推进后待分配额随之递减。"""
+    from crud.personal_advances import list_unallocated_repayments, repayment_unallocated_total
 
     rows = list_unallocated_repayments(db, account_id)
     return [
@@ -129,11 +130,12 @@ def _unallocated_repayments(db: Any, account_id: int) -> list:
             EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
             f"待分配偿还 #{row.id} · {row.repayment_date_l1}",
             None,
-            row.amount_l1,
-            "已入账的偿还款尚未指定冲哪张垫付单：垫付台账未还合计不变，不得再次付款",
+            repayment_unallocated_total(db, row),
+            "已入账的偿还款尚未分完到垫付单：垫付台账未还合计不变，不得再次付款",
             ROUTE_PERSONAL_ADVANCES,
             {"repayment_id": row.id,
-             "repayment_date": str(row.repayment_date_l1)},
+             "repayment_date": str(row.repayment_date_l1),
+             "repayment_amount": float(row.amount_l1)},
         )
         for row in rows
     ]

@@ -174,9 +174,11 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
 
     linked_advance = get_linked_advance(db, account_id, payment.id)
     if linked_advance:
-        active_repayments = db.query(models.PersonalAdvanceRepayment).filter(
-            models.PersonalAdvanceRepayment.advance_id == linked_advance.id,
-            models.PersonalAdvanceRepayment.is_reversed == False,
+        # 归属真相源是分配明细（#305）：该垫付单有活跃分配行即视为有未冲红偿还
+        active_repayments = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+            models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+            models.PersonalAdvanceRepaymentAllocation.advance_id == linked_advance.id,
+            models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
         ).count()
         if active_repayments > 0:
             raise BusinessError(

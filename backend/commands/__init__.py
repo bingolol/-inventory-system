@@ -64,10 +64,12 @@ from .receivable_reconciliation_commands import (
     RevertReceiptReconciliation,
 )
 from .personal_advance_commands import (
+    AllocateRepayment,
     CreatePersonalAdvance,
     RepayPersonalAdvance,
     ReversePersonalAdvance,
     ReversePersonalAdvanceRepayment,
+    ReverseRepaymentAllocation,
 )
 from .bank_commands import (
     CreateBankAccount,
@@ -145,10 +147,12 @@ __all__ = [
     "CreateReceipt",
     "ReverseReceipt",
     # Personal advance commands
+    "AllocateRepayment",
     "CreatePersonalAdvance",
     "RepayPersonalAdvance",
     "ReversePersonalAdvance",
     "ReversePersonalAdvanceRepayment",
+    "ReverseRepaymentAllocation",
     # Bank commands
     "CreateBankAccount",
     "UpdateBankAccount",

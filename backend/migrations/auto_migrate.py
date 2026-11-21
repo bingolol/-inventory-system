@@ -27,6 +27,9 @@ LEGACY_BACKFILL = {
     # 存量账号没有失败计数/强制改密状态：从零开始，不因升级被锁或被迫改密
     ("users", "failed_login_count"): "0",
     ("users", "must_change_password"): "0",
+    # #305 分配推进状态：先按 pending 落列，repayment_allocations 迁移随后按
+    # 分配明细活跃行逐行重算（存量直接偿还补明细后转为 allocated）
+    ("personal_advance_repayments", "allocation_status"): "'pending'",
     # 注意：accounts.urban_tax_rate_tier_l3 故意不登记——城建税档次是逐账本的
     # 政策事实，不许迁移代填；旧库缺此列时启动报错，由操作者显式定档后登记。
 }
