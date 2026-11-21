@@ -3,7 +3,10 @@ from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
+import models
 from crud.finance.income_statement import generate_income_statement
+from enums import OrderStatus, PaymentStatus
+from operation_result import EntityType
 from utils import _d, Q2
 from utils.price import minus, ROUND_HALF_UP
 from utils.period import quarter_label_of
@@ -40,6 +43,70 @@ def build_module_basics(db: Session, account_id: int, start_date: datetime, end_
         "profit": float(profit),
         "period_label": quarter_label_of(start_date),
     }
+
+
+def build_guide_examples(db: Session, account_id: int, start_date: datetime, end_date: datetime):
+    """module-1b「两笔示例」取数：当期真实赊销与收款核销记录。
+
+    赊销：当期 completed 且纯未收（unpaid）的销售单——赊销凭证是
+    借 1122 价税合计 / 贷 6001 不含税收入 / 贷 2221 销项税（engine_journal），
+    所以 revenue 取不含税、receivable 取价税合计。部分收款（partial）的单
+    既有钱到账又有应收余额，混着两笔事，不进示例。
+    收款：当期核销销售单（settled_entity_type=sale_order）的 company 收款——
+    凭证借 1001/1002、贷 1122，现金与应收一增一减。
+    取不到返回 None，前端显示「没有可用样例」提示：不折算、不用示例数据冒充真实数据。
+    """
+    sale = (
+        db.query(models.SaleOrder)
+        .filter(
+            models.SaleOrder.account_id == account_id,
+            models.SaleOrder.status == OrderStatus.COMPLETED,
+            models.SaleOrder.payment_status == PaymentStatus.UNPAID,
+            models.SaleOrder.sale_date_l1 >= start_date,
+            models.SaleOrder.sale_date_l1 < end_date,
+        )
+        .order_by(models.SaleOrder.sale_date_l1.desc(), models.SaleOrder.id.desc())
+        .first()
+    )
+    example_sale = None
+    if sale is not None:
+        total = _d(sale.total_price_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+        tax = _d(sale.tax_amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+        example_sale = {
+            "date": sale.sale_date_l1.strftime("%Y-%m-%d"),
+            "partner": sale.customer.name if sale.customer else "散客",
+            "revenue": float(minus(total, tax)),
+            "receivable": float(total),
+            "link": f"日常记账 → 销售开单（单号 {sale.order_no}）",
+        }
+
+    receipt = (
+        db.query(models.Receipt)
+        .filter(
+            models.Receipt.account_id == account_id,
+            models.Receipt.receipt_type == "sale",
+            models.Receipt.settled_entity_type == EntityType.SALE_ORDER.value,
+            models.Receipt.receipt_method == "company",
+            models.Receipt.receipt_date_l1 >= start_date,
+            models.Receipt.receipt_date_l1 < end_date,
+        )
+        .order_by(models.Receipt.receipt_date_l1.desc(), models.Receipt.id.desc())
+        .first()
+    )
+    example_receipt = None
+    if receipt is not None:
+        order_no = None
+        if receipt.settled_entity_id is not None:
+            settled = db.get(models.SaleOrder, receipt.settled_entity_id)
+            if settled is not None and settled.account_id == account_id:
+                order_no = settled.order_no
+        example_receipt = {
+            "date": receipt.receipt_date_l1.strftime("%Y-%m-%d"),
+            "amount": float(_d(receipt.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)),
+            "link": f"日常记账 → 销售开单（单号 {order_no}）" if order_no else None,
+        }
+
+    return {"example_sale": example_sale, "example_receipt": example_receipt}
 
 
 def build_module_statements(db: Session, account_id: int, start_date: datetime, end_date: datetime):

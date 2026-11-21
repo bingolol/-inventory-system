@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessage } from 'element-plus'
 import { createPinia } from 'pinia'
+import { createRouter, createMemoryHistory } from 'vue-router'
+import { defineComponent, h } from 'vue'
 import IntakeInbox from '../../src/views/IntakeInbox.vue'
 
 vi.mock('../../src/api/intake', () => ({
@@ -40,14 +42,34 @@ function intakeRow(overrides = {}) {
   }
 }
 
-function mountPage(rows) {
+// 抽屉内容 IntakeBusiness 的替身：把 :intake 暴露成 data 属性，便于断言打开的是哪一行
+const IntakeBusinessStub = defineComponent({
+  props: { intake: { type: Object, default: null } },
+  setup(props) {
+    return () => h('div', { 'data-testid': 'intake-business-stub', 'data-intake-id': String(props.intake?.id ?? '') })
+  },
+})
+
+async function mountIntake(rows, { query = {}, businessStub = false } = {}) {
   intakeApi.listIntakes.mockResolvedValue({ items: rows, total: rows.length })
-  return mount(IntakeInbox, {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/intake', component: IntakeInbox }],
+  })
+  router.push({ path: '/intake', query })
+  await router.isReady()
+  const wrapper = mount(IntakeInbox, {
     global: {
-      plugins: [createPinia(), ElementPlus],
-      stubs: { IntakeBusiness: true, IntakeExtraction: true },
+      plugins: [createPinia(), ElementPlus, router],
+      stubs: { IntakeBusiness: businessStub ? IntakeBusinessStub : true, IntakeExtraction: true },
     },
   })
+  return { wrapper, router }
+}
+
+async function mountPage(rows, options) {
+  const { wrapper } = await mountIntake(rows, options)
+  return wrapper
 }
 
 function findButton(wrapper, text) {
@@ -67,7 +89,7 @@ afterEach(() => {
 
 describe('资料收件更正备注', () => {
   it('已关联收件提交备注和原因后调用更正接口并刷新列表', async () => {
-    const wrapper = mountPage([intakeRow()])
+    const wrapper = await mountPage([intakeRow()])
     await flushPromises()
 
     const entry = wrapper.get('[data-testid="intake-note-btn"]')
@@ -93,7 +115,7 @@ describe('资料收件更正备注', () => {
 
   it('更正原因为空白时不提交并提示补充原因', async () => {
     const warning = vi.spyOn(ElMessage, 'warning').mockImplementation(() => {})
-    const wrapper = mountPage([intakeRow()])
+    const wrapper = await mountPage([intakeRow()])
     await flushPromises()
 
     await wrapper.get('[data-testid="intake-note-btn"]').trigger('click')
@@ -108,11 +130,83 @@ describe('资料收件更正备注', () => {
   })
 
   it('已入账收件不提供可用的更正入口', async () => {
-    const wrapper = mountPage([intakeRow({ status: 'posted', invoice_id: 9 })])
+    const wrapper = await mountPage([intakeRow({ status: 'posted', invoice_id: 9 })])
     await flushPromises()
 
     const entry = wrapper.get('[data-testid="intake-note-btn"]')
     expect(entry.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+})
+
+describe('收件箱待办直达参数（?intake=）', () => {
+  it('route.query.intake 命中时 businessRow 置为对应行、参数被抹掉', async () => {
+    const warning = vi.spyOn(ElMessage, 'warning').mockImplementation(() => {})
+    const rows = [intakeRow(), intakeRow({ id: 9, invoice_no: 'NOTE-LINK-0002', counterparty_name: '第二份资料' })]
+    const { wrapper, router } = await mountIntake(rows, { query: { intake: '9' }, businessStub: true })
+    await flushPromises()
+
+    // 列表里有 id=7 和 id=9，命中的必须是 id=9 那行
+    expect(wrapper.find('[data-testid="intake-business-stub"]').attributes('data-intake-id')).toBe('9')
+    expect(router.currentRoute.value.query.intake).toBeUndefined()
+    expect(warning).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('query 指向不存在 id 时出 warning 且参数抹掉', async () => {
+    const warning = vi.spyOn(ElMessage, 'warning').mockImplementation(() => {})
+    const { wrapper, router } = await mountIntake([intakeRow()], { query: { intake: '999' } })
+    await flushPromises()
+
+    expect(warning).toHaveBeenCalledWith('该资料不在当前列表，可能已处理或已删除；请按状态筛选后核对。')
+    expect(router.currentRoute.value.query.intake).toBeUndefined()
+    wrapper.unmount()
+  })
+})
+
+describe('收件箱续办（sessionStorage 列表状态）', () => {
+  it('同一账本重新进入时恢复筛选与页码，listIntakes 带恢复值', async () => {
+    localStorage.setItem('currentAccountId', '1')
+    sessionStorage.setItem('intake-list-state', JSON.stringify({
+      accountId: '1', status: 'linked', keyword: '虚构票号', page: 2, pageSize: 50,
+    }))
+    const wrapper = await mountPage([intakeRow()])
+    await flushPromises()
+
+    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: 'linked', keyword: '虚构票号', page: 2, page_size: 50 })
+    wrapper.unmount()
+  })
+
+  it('跨账本丢弃：保存的 accountId 与当前账本不同时用默认筛选与页码', async () => {
+    localStorage.setItem('currentAccountId', '1')
+    sessionStorage.setItem('intake-list-state', JSON.stringify({
+      accountId: '2', status: 'linked', keyword: '虚构票号', page: 3, pageSize: 50,
+    }))
+    const wrapper = await mountPage([intakeRow()])
+    await flushPromises()
+
+    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: undefined, keyword: undefined, page: 1, page_size: 20 })
+    wrapper.unmount()
+  })
+
+  it('离开页面时把当前筛选与页码连同账本写入 sessionStorage', async () => {
+    localStorage.setItem('currentAccountId', '1')
+    sessionStorage.removeItem('intake-list-state')
+    const wrapper = await mountPage([intakeRow()])
+    await flushPromises()
+
+    wrapper.unmount()
+    const saved = JSON.parse(sessionStorage.getItem('intake-list-state'))
+    expect(saved).toMatchObject({ accountId: '1', status: '', keyword: '', page: 1, pageSize: 20 })
+  })
+
+  it('保存的状态损坏时不恢复、按默认加载', async () => {
+    localStorage.setItem('currentAccountId', '1')
+    sessionStorage.setItem('intake-list-state', '{not-json')
+    const wrapper = await mountPage([intakeRow()])
+    await flushPromises()
+
+    expect(intakeApi.listIntakes).toHaveBeenCalledWith({ status: undefined, keyword: undefined, page: 1, page_size: 20 })
     wrapper.unmount()
   })
 })

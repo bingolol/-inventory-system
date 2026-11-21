@@ -13,7 +13,28 @@
 """
 from typing import Any
 
+from sqlalchemy.orm import Session
+
+import models
 from errors import BusinessError, ErrorCode
+from models_finance import Ledger
+
+
+def require_ledger_for_reports(db: Session, account_id: int) -> None:
+    """报表族 HTTP 入口的账本缺口检查：账套存在但总账未初始化时显式报错（#284）。
+
+    只挂在 BS / 利润表 / 现金流 / 汇总四个报表族端点；cwbb、precheck、税务核对、
+    记账助手等消费者各有自己的显式缺口形态（ledger_missing issue / no_data），
+    不走这里，LedgerSnapshot 构造器也不拦（写链懒建是既定设计）。
+    """
+    acct = db.query(models.Account).filter(models.Account.id == account_id).first()
+    if acct is None:
+        return  # 账套不存在由 LedgerSnapshot 构造器按 ACCOUNT_NOT_FOUND 处理
+    if db.query(Ledger).filter(Ledger.code == acct.code).first() is None:
+        raise BusinessError(
+            code=ErrorCode.LEDGER_NOT_INITIALIZED,
+            data={"account_id": account_id, "account_code": acct.code, "account_name": acct.name},
+        )
 
 
 def report_field_missing_error(key: str, label: str) -> BusinessError:

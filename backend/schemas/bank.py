@@ -61,6 +61,17 @@ class BankTransactionBase(BaseModel):
     transaction_date: datetime = Field(..., description="交易日期")
     description: str = Field(default="", max_length=500, description="描述")
     reference_no: str = Field(default="", max_length=100, description="银行流水号（为空时系统自动分配）")
+    # 调用方传键（#306，形态照 Payment.client_request_id_l1）：可选；同账本同请求号
+    # 只落一笔流水，重复提交返回首次结果；不传时不做重试判定（兼容旧行为）
+    client_request_id_l1: Optional[str] = Field(
+        None, max_length=100,
+        description="客户端生成的幂等请求号；同一账本内相同请求号只落一笔流水，"
+                    "重复提交返回首次结果；不传时不做重试判定")
+
+    @field_validator("client_request_id_l1")
+    @classmethod
+    def _strip_client_request_id(cls, value):
+        return (value or "").strip() or None
 
 
 class BankTransactionCreate(BankTransactionBase):

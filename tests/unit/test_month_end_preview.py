@@ -557,7 +557,7 @@ class TestPendingItemsAggregation:
         db.flush()
         repayment = models.PersonalAdvanceRepayment(
             account_id=1, advance_id=None, amount_l1=Decimal("10000.00"),
-            repayment_date_l1=datetime(2026, 6, 20))
+            repayment_date_l1=datetime(2026, 6, 20), allocation_status="pending")
         db.add(repayment)
         db.commit()
         moves_before = db.query(AccountMove).count()

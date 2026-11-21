@@ -23,6 +23,7 @@ class BankEngine:
     @writes(BankTransaction.flow_category_l2)
     @writes(BankTransaction.cash_flow_item_code_l2)
     @writes(BankTransaction.transaction_date_l1)
+    @writes(BankTransaction.client_request_id_l1)
     @derives(BankTransaction.balance_after_l4, from_fields=[BankTransaction.amount_l1])
     @derives(BankAccount.balance_l4, from_fields=[BankTransaction.amount_l1])
     def record_transaction(
@@ -39,6 +40,7 @@ class BankEngine:
         source_type: Optional[str] = None,
         source_id: Optional[int] = None,
         allow_overdraft: bool = False,
+        client_request_id_l1: Optional[str] = None,
     ) -> BankTransaction:
         """银行流水唯一创建入口（含余额同步与透支校验）
 
@@ -63,6 +65,7 @@ class BankEngine:
                         fixed_asset_disposal / reversal / bank_entry（对外字段名仍为 related_entity_type）
             source_id: 来源单据 ID
             allow_overdraft: 红冲场景允许透支（跨期资金回滚可能短期负值）
+            client_request_id_l1: 调用方传的幂等请求号（#306）；空=不参与重试判定
 
         返回: BankTransaction（已 flush，可读 .id）
         """
@@ -131,6 +134,7 @@ class BankEngine:
             source_type=source_type,
             source_id=source_id,
             is_reversed=False,
+            client_request_id_l1=(client_request_id_l1 or "").strip() or None,
         )
         self.db.add(tx)
         self.db.flush()

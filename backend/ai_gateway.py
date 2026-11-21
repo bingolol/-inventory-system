@@ -129,7 +129,17 @@ AI_CAPABILITIES: list[Capability] = [
                params_hint="bank_transaction_id(已登记的支出流水ID); 可选 description。不接受 amount/repayment_date，金额日期只能来自流水",
                canonical=True, replaces=[]),
     Capability("POST",   "/api/personal-advances/repayments/{repayment_id}/reverse",
-               "红冲待分配偿还凭证：只冲凭证，银行流水原样保留、不新建镜像支出（钱确实付出去了，撤销的只是偿还认定）",
+               "红冲待分配偿还凭证：只冲凭证，银行流水原样保留、不新建镜像支出（钱确实付出去了，撤销的只是偿还认定）；已分配的偿还红冲时同步回滚全部分配明细",
+               canonical=True, replaces=[]),
+    Capability("POST",   "/api/personal-advances/repayments/{repayment_id}/allocations",
+               "偿还分配明细（#305）：把一笔偿还拆多行分配到多张垫付单，每行可部分金额；"
+               "分配合计不得超过偿还的剩余可分配额，单张不得超过该垫付单未还余额；"
+               "分配只改明细归属，不产生凭证、不动 2241 总账、不新建银行流水",
+               params_hint="allocations[{advance_id,amount}]（每行=一张垫付单及分配金额，同一垫付单只允许一行）",
+               canonical=True, replaces=[]),
+    Capability("POST",   "/api/personal-advances/repayments/{repayment_id}/allocations/{allocation_id}/reverse",
+               "撤销一条偿还分配明细：翻 is_reversed 保留审计轨迹，不产生反向凭证、不动总账；"
+               "受影响垫付单的已还金额按明细重算，偿还的待分配额回升",
                canonical=True, replaces=[]),
     # ── 项目成本归集（#165/#166/#183/#167）──
     # 五端点对 AI 开放：与前端同一批正式业务接口（校验、幂等、审计一致），能力发现接口同列。

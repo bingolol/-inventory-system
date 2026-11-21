@@ -5,6 +5,7 @@
         <PageHeader title="资料收件箱">
           <template #actions>
             <el-upload
+              ref="uploadRef"
               :http-request="uploadFile"
               :before-upload="beforeUpload"
               :show-file-list="false"
@@ -200,8 +201,9 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
 import FilterBar from '../components/FilterBar.vue'
 import IntakeExtraction from '../components/IntakeExtraction.vue'
@@ -210,6 +212,7 @@ import intakeApi from '../api/intake'
 import { handleError } from '../api/index'
 import { formatDate, formatMoney } from '../utils/format'
 import { useEnumsStore } from '../stores/enums'
+import { useAccountStore } from '../stores/account'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { usePagination } from '../composables/usePagination'
 import { TAX_RATE_OPTIONS } from '../constants/taxRates'
@@ -293,6 +296,33 @@ async function loadIntakes() {
 // 分页状态统一走 usePagination：翻页/改页大小后自动重新加载，onSizeChange 会先重置页码
 const pagination = usePagination({ defaultPageSize: 20, onPageChange: loadIntakes })
 
+// 续办：离开页面时把筛选与页码写进 sessionStorage，回来时同一账本内恢复 status/keyword/page/pageSize。
+// sessionStorage 是标签页内的会话级存储：不跨标签页共享、关闭标签页即丢，符合「接着上次办」而不是
+// 「永久记住我的筛选」的语义。跨账本丢弃（只认写入时的账本）；恢复的是筛选与页码，
+// 与 ?intake= 直达参数的消费（openFromQuery 抹参）互不干扰。
+const RESTORE_KEY = 'intake-list-state'
+const accountStore = useAccountStore()
+
+onBeforeUnmount(() => {
+  sessionStorage.setItem(RESTORE_KEY, JSON.stringify({
+    accountId: accountStore.currentAccountId,
+    status: filters.status,
+    keyword: filters.keyword,
+    page: pagination.page.value,
+    pageSize: pagination.pageSize.value,
+  }))
+})
+
+function restoreListState() {
+  let saved = null
+  try { saved = JSON.parse(sessionStorage.getItem(RESTORE_KEY) || 'null') } catch { saved = null }
+  if (!saved || String(saved.accountId) !== String(accountStore.currentAccountId)) return
+  filters.status = saved.status || ''
+  filters.keyword = saved.keyword || ''
+  pagination.page.value = saved.page || 1
+  pagination.pageSize.value = saved.pageSize || 20
+}
+
 useAccountAwareData(() => {
   businessRow.value = null
   draftVisible.value = false
@@ -307,8 +337,46 @@ useAccountAwareData(() => {
   previewUrl.value = ''
   uploadResults.value = []
   list.value = []
+  restoreListState()
   loadIntakes()
 })
+
+// 待办直达：/intake?intake=<id> 自动打开该资料的业务确认抽屉。
+// 只消费一次——命中或未命中都把参数从地址栏抹掉，避免用户点「返回列表」又被参数拉回；
+// 未命中（已处理/已删除/不在当前筛选）时明确警告，不静默停在列表。
+const route = useRoute()
+const router = useRouter()
+
+async function openFromQuery() {
+  const id = Number(route.query.intake)
+  if (!id) return
+  const row = list.value.find(item => item.id === id)
+  if (!row) {
+    ElMessage.warning('该资料不在当前列表，可能已处理或已删除；请按状态筛选后核对。')
+    router.replace({ query: { ...route.query, intake: undefined } })
+    return
+  }
+  businessRow.value = row
+  router.replace({ query: { ...route.query, intake: undefined } })
+}
+
+// 触发时机：列表每次加载完都尝试（首次进入时参数已在、列表还没回来）；
+// 已在收件箱页时参数变化（组件不重挂载、列表不重载）也要能触发。
+watch([list, () => route.query.intake], () => { openFromQuery() })
+
+// 上传快捷入口：工作台「上传资料」指向 /intake?upload=1，进入页面后直接唤起文件选择。
+// 唤起路线（实测二选一，不并存）：el-upload 的模板 ref 是组件实例，其根 div 内是
+// upload-content 渲染的原生 input[type=file]，程序化点这个 input 即官方唤起机制
+// （el-upload 内部 handleClick 就是 inputRef.click()）；不能 ref 行内 el-button 再
+// .click()——按钮组件实例上没有 click 方法，调用会抛错。
+const uploadRef = ref(null)
+watch(() => route.query.upload, (value) => {
+  if (value !== '1') return
+  // immediate 首次触发发生在挂载前、模板 ref 尚未绑定，必须等挂载完成后再点，否则首次进入静默失效
+  nextTick(() => {
+    uploadRef.value?.$el?.querySelector('input[type=file]')?.click()
+  })
+}, { immediate: true })
 
 function search() {
   pagination.resetPage()

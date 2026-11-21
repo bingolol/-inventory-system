@@ -176,6 +176,9 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                 total_with_tax_ret = _required_red_amount(red_invoice, "amount_with_tax_l1")
                 total_without_tax_ret = _required_red_amount(red_invoice, "amount_without_tax_l1")
                 tax_ret = _required_red_amount(red_invoice, "tax_amount_l1")
+                # 凭证事实来源是红票本身：source_model=invoice、source_id=红票 id，
+                # 按红票查得回 invoices 表（trace 票号反查口径）；move_type 仍是
+                # sale_return，走销售退货冲红科目模板，两者是两个字段。
                 _pj(db, account_id, EntityType.SALE_RETURN.value, {
                     "partner_id": sale_order.customer_id or 0,
                     "total_with_tax": total_with_tax_ret,
@@ -183,8 +186,8 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                     "tax_amount": tax_ret,
                     "cost_return": cost_ret.quantize(Q2, rounding=ROUND_HALF_UP),
                     "taxpayer_type": taxpayer_type,
-                    "source_model": EntityType.SALE_RETURN.value,
-                    "source_id": red_return_id,
+                    "source_model": EntityType.INVOICE.value,
+                    "source_id": red_invoice.id,
                     "date": red_invoice.booked_date_l1,
                 })
                 lines.append(f"冲红剩余销售部分({len(remaining_items)}项，已扣减部分退货)")

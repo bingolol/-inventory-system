@@ -367,6 +367,12 @@ class PersonalAdvanceStatus:
     PAID = "paid"              # 已还清
 
 
+class RepaymentAllocationStatus:
+    """偿还记录的分配推进状态：待分配额随分配明细递减，归零转 allocated"""
+    PENDING = "pending"        # 尚有未分配余额
+    ALLOCATED = "allocated"    # 偿还金额已全额分配到垫付单
+
+
 class ProjectStatus:
     """项目状态（Project 主档）"""
     ACTIVE = "active"          # 进行中（可挂归集行）
@@ -582,9 +588,10 @@ SOURCE_REF_TYPE_VALUES = SOURCE_REF_DOCUMENT_VALUES + REPORT_SOURCE_KIND_VALUES
 # 来源类型的用户可见标签：两族都在这里命名一次，界面与生成文本都经 /api/enums 取，
 # 不再各自维护映射表（#212）。覆盖范围按取值的实际发出方定：报表族全量 7 个；
 # 单据族覆盖过账路径会写进凭证 source_model 的全部取值（下钻组成项逐条显示来源），
-# 与 tests/unit/test_source_ref_210.py 的标签完备性判据互钉。发票/商品不写凭证
-# source_model，保留标签只为照填清单的来源显示。表外取值显示
-# 中性的「来源」，不把内部编码露给界面。
+# 与 tests/unit/test_source_ref_210.py 的标签完备性判据互钉。发票来源分两路（#337）：
+# 日常销售/采购凭证的来源是订单，不写发票 source_model；红字级联凭证的事实来源是
+# 红票本身，写 INVOICE。商品与照填清单类来源（发票/商品期初）不写凭证 source_model，
+# 标签只服务来源显示。表外取值显示中性的「来源」，不把内部编码露给界面。
 SOURCE_REF_TYPE_LABELS = {
     ReportSourceKind.ACCOUNT_MOVE: '凭证',
     ReportSourceKind.REPORT_VERSION: '报表版本',
@@ -901,6 +908,10 @@ ENUM_LABELS = {
         PersonalAdvanceStatus.UNPAID: "未偿还",
         PersonalAdvanceStatus.PARTIAL: "部分偿还",
         PersonalAdvanceStatus.PAID: "已还清",
+    },
+    "repayment_allocation_status": {
+        RepaymentAllocationStatus.PENDING: "待分配",
+        RepaymentAllocationStatus.ALLOCATED: "已分配",
     },
     "project_status": {
         ProjectStatus.ACTIVE: "进行中",

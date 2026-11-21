@@ -91,3 +91,63 @@ export async function ensureCashFlowTransaction() {
     await api.dispose()
   }
 }
+
+/** 银行流水冲红界面 e2e 的目标流水描述（预置与界面定位共用） */
+export const BANK_REVERSE_TARGET_DESCRIPTION = 'E2E红冲待冲流水'
+export const BANK_REVERSE_CANCEL_DESCRIPTION = 'E2E红冲取消用例流水'
+const BANK_REVERSE_ACCOUNT_NAME = 'E2E红冲测试银行'
+
+async function ensureBankReverseTargetTx(api, bankAccountId, description) {
+  const payload = await requireOk(await api.get('/api/bank-transactions', {
+    params: { bank_account_id: bankAccountId, page_size: 100 },
+  }), '读取银行流水')
+  const existing = (payload.items || []).find(t => t.description === description && !t.is_reversed)
+  if (existing) return existing
+
+  // reference_no 留空：不参与银行流水号唯一性，测试也不需要流水号
+  return await requireOk(await api.post('/api/bank-transactions', {
+    data: {
+      bank_account_id: bankAccountId,
+      transaction_type: 'inflow',
+      amount: '100.00',
+      transaction_date: `${localToday()}T09:00:00`,
+      description,
+    },
+  }), `创建预置银行流水：${description}`)
+}
+
+/**
+ * 银行流水冲红界面 e2e（bank-transactions.spec）的预置数据：
+ * 专属银行账户 + 一条用于确认冲红的目标流水 + 一条用于取消路径的目标流水。
+ * 预置走正式业务接口，重复调用时先查列表，已有未冲红目标就复用（重跑安全）。
+ * @returns {Promise<{account: object, target: object, cancelTarget: object, balanceBefore: number}>}
+ *   balanceBefore 为预置完成后的账户余额（冲红断言基线：镜像行余额 = 余额 - 100）
+ */
+export async function ensureBankReverseTargets() {
+  const runtime = loadIsolatedRuntime()
+  const api = await createIsolatedApi(runtime, '银行流水冲红预置')
+  try {
+    const accountsPayload = await requireOk(await api.get('/api/bank-accounts'), '读取银行账户')
+    let account = (accountsPayload.items || []).find(a => a.bank_name === BANK_REVERSE_ACCOUNT_NAME)
+    if (!account) {
+      account = await requireOk(await api.post('/api/bank-accounts', {
+        data: {
+          bank_name: BANK_REVERSE_ACCOUNT_NAME,
+          account_number: 'E2E-REV-0001',
+          // 开户必须 0 余额：期初余额要走期初余额功能过账总账，开户直录会被后端拒绝
+          balance: '0.00',
+          description: '银行流水冲红界面 e2e 预置账户',
+        },
+      }), '创建预置银行账户')
+    }
+
+    const target = await ensureBankReverseTargetTx(api, account.id, BANK_REVERSE_TARGET_DESCRIPTION)
+    const cancelTarget = await ensureBankReverseTargetTx(api, account.id, BANK_REVERSE_CANCEL_DESCRIPTION)
+
+    const fresh = await requireOk(await api.get('/api/bank-accounts'), '读取银行账户余额')
+    const withBalance = (fresh.items || []).find(a => a.id === account.id) || account
+    return { account: withBalance, target, cancelTarget, balanceBefore: Number(withBalance.balance) }
+  } finally {
+    await api.dispose()
+  }
+}

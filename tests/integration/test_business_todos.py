@@ -1,4 +1,10 @@
 """公开接口验证待办随业务变化，测试全局引导先建立隔离工作区。"""
+import uuid
+from datetime import date, timedelta
+
+import pytest
+
+from factories import api_create_product, api_create_supplier, ensure_test_product
 from helpers import get_account_id
 from tests.helpers import headers
 from tests.integration.test_intake_business import create_intake, complete_purchase
@@ -288,7 +294,7 @@ def test_unmatched_bank_statement_is_specific_unreconciled_todo(client):
     assert statement.status_code == 200, statement.text
     task = next(row for row in listing(client)['items'] if row['kind'] == 'unreconciled')
     assert task['source']['amount'] == '4.34'
-    assert task['route'] == '/bank-reconcile'
+    assert task['route'] == f"/bank-reconcile?period=2026-09&line={task['source']['line_id']}"
 
 
 def test_two_decisions_cannot_silently_overwrite_each_other(client):
@@ -403,3 +409,176 @@ def test_certification_period_is_unknown_until_explicit_evidence_confirmed(clien
     after = next(row for row in listing(client)['items'] if row['key'] == task['key'])
     assert after['period_start'] == '2026-11-01'
     assert len(after['decision_history']) == 2
+
+
+def _expected_sort_key(row):
+    """任务书排序语义的测试侧编码：组0超期→组1有期限→组2执行失败→组3其余；
+    组内无期限排末尾，再按 (due_on, period_end, key) 升序。"""
+    deadline = row['deadline']
+    return (0 if deadline['overdue'] is True else (1 if deadline['due_on'] else
+            (2 if row['status'] == 'execution_failed' else 3)),
+            0 if deadline['due_on'] else 1, deadline['due_on'] or '',
+            row['period_end'] or '', row['key'])
+
+
+def _position(items, row):
+    return [index for index, item in enumerate(items) if item['key'] == row['key']][0]
+
+
+def _make_pending_payment_with_deadline(client, filename, due_on='2026-10-26'):
+    """先例同 test_deadlines_require_exact_tax_period_and_historical_identity：
+    报表版本 + 历史原件审核出 pending_payment，再设已确认期限。"""
+    from tests.integration.test_report_versions import create_version
+    from tests.integration.test_report_evidence import upload, review_body
+    version = create_version(client)
+    evidence, _ = upload(client, version)
+    assert client.post('/api/report-versions/evidence/review', headers=headers(), json=review_body(version, evidence,
+        tax_metrics={'accrual_cumulative': '0', 'prepaid_cumulative': '0', 'due_current': '30', 'paid_current': None,
+                     'unit': '元', 'source': '虚构缴款通知应补栏'})).status_code == 200
+    task = next(row for row in listing(client)['items'] if row['kind'] == 'pending_payment')
+    # 身份已确认才设得了期限；unverified 时必 422，测不到期限逻辑。
+    assert task['taxpayer_identity']['type'] != 'unverified', (
+        "本用例需要已确认身份；unverified 时设截止日必然 422，测不到截止日逻辑")
+    saved = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
+        'expected_fingerprint': task['fingerprint'], 'expected_revision': 0, 'action': 'set_deadline',
+        'reason': '核对虚构缴款通知', 'deadline': {'due_on': due_on, 'source': '虚构缴款通知第1页；用户明确确认',
+        'confirmed': True, 'tax_kind': 'income_tax', 'period_start': task['period_start'],
+        'period_end': task['period_end'], 'taxpayer_type': task['taxpayer_identity']['type']}},
+        headers=headers())
+    assert saved.status_code == 200, saved.text
+    return task
+
+
+def test_todo_listing_is_deterministic_across_calls(client):
+    """①同一份数据两次调用 items 完全一致，且整表按排序键非降（键尾带 key 兜底）。
+
+    造数跨组（组0超期 + 组3无期限），让非降断言真正分辨排序行为，
+    不给"拼接顺序恰好等于排序序"的数据盲区留过路。
+    """
+    create_intake(client, '排序稳定性.pdf')
+    complete_purchase(client, '排序垫付待入账.pdf')
+    _make_pending_payment_with_deadline(client, '排序超期缴款.pdf')
+    items = listing(client, as_of='2026-10-27')['items']
+    assert len(items) >= 3
+    assert listing(client, as_of='2026-10-27')['items'] == items
+    keys = [_expected_sort_key(row) for row in items]
+    assert keys == sorted(keys)
+
+
+def test_overdue_todo_lists_first(client):
+    """②已超期任务排最前（组0），无期限对照任务排其后。"""
+    control_id = create_intake(client, '排序超期对照.pdf')
+    task = _make_pending_payment_with_deadline(client, '排序超期缴款.pdf')
+    items = listing(client, as_of='2026-10-27')['items']
+    overdue = next(row for row in items if row['key'] == task['key'])
+    assert overdue['deadline']['due_on'] == '2026-10-26'
+    assert overdue['deadline']['overdue'] is True
+    control = next(row for row in items if row['key'] == f'intake:{control_id}')
+    assert control['deadline']['overdue'] is not True
+    assert items[0]['key'] == task['key']
+    assert _position(items, overdue) < _position(items, control)
+
+
+def test_todo_with_deadline_lists_before_todo_without(client):
+    """③有已确认期限（未超期）的任务排在无期限任务之前（组1 < 组3）。"""
+    plain_id = create_intake(client, '排序无期限.pdf')
+    task = _make_pending_payment_with_deadline(client, '排序有期限缴款.pdf')
+    items = listing(client)['items']
+    due = next(row for row in items if row['key'] == task['key'])
+    assert due['deadline']['due_on'] == '2026-10-26'
+    assert due['deadline']['overdue'] is False
+    plain = next(row for row in items if row['key'] == f'intake:{plain_id}')
+    assert plain['deadline']['due_on'] is None
+    assert _position(items, due) < _position(items, plain)
+
+
+def test_execution_failed_todo_lists_before_plain_todo(client):
+    """④执行失败任务排在普通任务之前（组2 < 组3）。先例：不完整采购事实预演失败。"""
+    plain_id = create_intake(client, '排序普通待办.pdf')
+    failed_id = create_intake(client, '排序执行失败.pdf')
+    assert client.patch(f'/api/intakes/{failed_id}/business/facts', headers=headers(),
+        json={'expected_revision': 0, 'changes': {'business_kind': 'purchase'}}).status_code == 200
+    preview = client.post(f'/api/intakes/{failed_id}/business/preview', headers=headers()).json()
+    assert preview['status'] == 'failed', preview
+    items = listing(client)['items']
+    failed = next(row for row in items if row['key'] == f'intake:{failed_id}')
+    plain = next(row for row in items if row['key'] == f'intake:{plain_id}')
+    assert failed['status'] == 'execution_failed'
+    assert plain['status'] == 'pending_confirmation'
+    assert plain['deadline']['due_on'] is None
+    assert _position(items, failed) < _position(items, plain)
+
+
+def test_validate_route_rejects_dead_path_and_unregistered_param():
+    """生成期护栏直测：死链路径与未登记参数键都抛 ValueError（正例成对验证放行）。"""
+    from services.business_todos import _validate_route
+    with pytest.raises(ValueError):
+        _validate_route('/sales')
+    with pytest.raises(ValueError):
+        _validate_route('/purchases')
+    with pytest.raises(ValueError):
+        _validate_route('/intake?secret=1')
+    assert _validate_route('/intake?intake=3') == '/intake?intake=3'
+    assert _validate_route('/') == '/'
+
+
+def test_invoice_discrepancy_todo_routes_to_real_purchase_page(client):
+    """后补发票差额待办的 route 落到真实采购记录页并带采购单定位（原 /purchases 是死链）。"""
+    hs = headers()
+    supplier_id, supplier = api_create_supplier(client, hs)
+    product_id, _ = api_create_product(client, hs)
+    supplier_name = supplier['data']['name'] if 'data' in supplier else supplier['name']
+    purchase = client.post('/api/purchases/no-invoice', json={
+        'supplier_id': supplier_id, 'business_date': '2026-06-01', 'payment_method': 'company',
+        'payment_status': 'unpaid', 'purpose': 'resale',
+        'items': [{'product_id': product_id, 'quantity': 10, 'unit_price': '100.00'}],
+        'idempotency_key': f'no-invoice-{uuid.uuid4().hex[:12]}'}, headers=hs)
+    assert purchase.status_code == 200, purchase.text
+    order_id = purchase.json()['data']['purchase_id']
+    invoice = client.post('/api/invoices/quick', json={
+        'certification_status': 'n_a', 'is_red_invoice': False,
+        'invoice_no': f'INV-DISC-{uuid.uuid4().hex[:8]}', 'direction': 'in', 'invoice_type': 'ordinary',
+        'amount_with_tax': '1212.00', 'tax_amount': '0.00', 'tax_rate': '0.00',
+        'counterparty_name': supplier_name, 'seller_name': supplier_name, 'buyer_name': '本账本',
+        'issue_date': '2026-06-01', 'purchase_order_action': 'link_existing', 'related_order_id': order_id,
+        'items': [{'product_id': product_id, 'quantity': 10, 'unit_price': '121.20', 'tax_rate': '0.00'}]},
+        headers=hs)
+    assert invoice.status_code == 200, invoice.text
+    task = next(row for row in listing(client, as_of=date.today().isoformat())['items']
+                if row['key'].startswith('invoice_discrepancy:')
+                and row['source']['purchase_order_id'] == order_id)
+    assert task['route'].startswith('/supply-chain?tab=purchases&order=')
+    assert task['route'] == f'/supply-chain?tab=purchases&order={order_id}'
+
+
+def test_suspended_order_todos_route_to_real_pages(client):
+    """挂起销售单/采购单的 route 落到真实页面路径（原 /sales、/purchases 是死链，
+    白名单上线后会把整份待办查询炸成 TODO_QUERY_FAILED）。"""
+    pid = ensure_test_product(get_account_id())
+    future = (date.today() + timedelta(days=40)).isoformat()
+    sale = client.post('/api/invoices/quick', json={
+        'certification_status': 'n_a', 'is_red_invoice': False,
+        'invoice_no': f'INV-RT-S-{uuid.uuid4().hex[:8]}', 'direction': 'out', 'invoice_type': 'ordinary',
+        'amount_with_tax': '1030.00', 'tax_rate': '0.03', 'tax_amount': '30.00',
+        'counterparty_name': '虚构买方公司', 'seller_name': '本公司', 'buyer_name': '虚构买方公司',
+        'issue_date': future, 'sale_order_action': 'auto_create',
+        'items': [{'product_id': pid, 'quantity': 10, 'unit_price': '100.00', 'tax_rate': '0.03'}]},
+        headers=headers())
+    assert sale.status_code == 200, sale.text
+    sale_order_id = sale.json()['data']['related_order_id']
+    purchase = client.post('/api/invoices/quick', json={
+        'certification_status': 'n_a', 'is_red_invoice': False,
+        'invoice_no': f'INV-RT-P-{uuid.uuid4().hex[:8]}', 'direction': 'in', 'invoice_type': 'ordinary',
+        'amount_with_tax': '226.00', 'tax_rate': '0.13', 'tax_amount': '26.00',
+        'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商', 'buyer_name': '本公司',
+        'issue_date': future, 'purchase_order_action': 'auto_create',
+        'items': [{'product_id': pid, 'quantity': 2, 'unit_price': '100.00', 'tax_rate': '0.13'}]},
+        headers=headers())
+    assert purchase.status_code == 200, purchase.text
+    purchase_order_id = purchase.json()['data']['related_order_id']
+    items = listing(client)['items']
+    sale_task = next(row for row in items if row['key'] == f'suspended:sale_order:{sale_order_id}')
+    assert sale_task['route'] == '/sales-customers'
+    purchase_task = next(row for row in items
+                         if row['key'] == f'suspended:purchase_order:{purchase_order_id}')
+    assert purchase_task['route'] == f'/supply-chain?tab=purchases&order={purchase_order_id}'

@@ -43,7 +43,7 @@
           <td><ActionColumn :actions="[
             { key: 'recognize', label: '确认性质', show: !t.related_entity_type && !t.is_reversed },
             { key: 'repayment', label: '生成偿还凭证', show: t.transaction_type==='outflow' && !t.related_entity_type },
-            { key: 'reverse', label: '冲红', type: 'danger', confirm: '确定冲红？' }
+            { key: 'reverse', label: '冲红', type: 'danger', confirm: `红冲 银行流水 #${t.id}？` }
           ]" @click="(key) => { if (key === 'reverse') handleReverseTx(t); else if (key === 'repayment') openRepaymentDialog(t); else if (key === 'recognize') openRecognizeDialog(t) }" /></td>
         </tr>
       </table>

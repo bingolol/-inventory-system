@@ -55,6 +55,7 @@
         :invoices="list"
         :loading="loading"
         :summary="summary"
+        :highlight-id="highlightInvoiceId"
         @preview-pdf="previewPdf"
         @preview-image="previewImage"
         @edit="openEditDialog"
@@ -141,7 +142,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, watch, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { validGuidePeriod } from '../utils/taxGuideContext'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -164,8 +165,16 @@ const enumsStore = useEnumsStore()
 const route = useRoute()
 const fromGuide = validGuidePeriod(route.query.guidePeriod)
 
+// 待办直达：/invoices?invoice_no=<no>&direction=in。后端 GET /api/invoices 没有
+// invoice_no 精确参数（routers/invoices.py get_invoices 只收 direction/invoice_type/
+// year/quarter/certification_status 与分页），所以 direction 进筛选、发票号由前端在
+// 首屏列表里定位高亮；定位失败显式警告，不静默。
+const queryDirection = route.query.direction
+const focusInvoiceNo = typeof route.query.invoice_no === 'string' && route.query.invoice_no.trim()
+  ? route.query.invoice_no.trim() : ''
+
 const defaultFilters = {
-  direction: fromGuide && route.query.direction === 'in' ? 'in' : '',
+  direction: (fromGuide || focusInvoiceNo) && (queryDirection === 'in' || queryDirection === 'out') ? queryDirection : '',
   invoice_type: '',
   year: fromGuide ? Number(route.query.guidePeriod.slice(0, 4)) : '',
   quarter: fromGuide ? String(Math.ceil(Number(route.query.guidePeriod.slice(5)) / 3)) : '',
@@ -189,6 +198,22 @@ const { list, loading, filters, pagination, summary, loadData } = useList({
 })
 
 const years = generateYears(-2, 2)
+
+const highlightInvoiceId = ref(null)
+let locatedInvoiceNo = null
+// 触发时机：列表每次加载完都尝试（首次进入时参数已在、列表还没回来）；
+// 定位按参数值只消费一次——翻页/重查不重复警告，重新带参进入才重试
+watch([list, () => route.query.invoice_no], () => {
+  const no = typeof route.query.invoice_no === 'string' ? route.query.invoice_no.trim() : ''
+  if (!no || no === locatedInvoiceNo) return
+  locatedInvoiceNo = no
+  const row = list.value.find(item => String(item.invoice_no) === no)
+  if (!row) {
+    ElMessage.warning(`待定位的发票 ${no} 不在当前列表，可能不在当前页或已删除；请核对方向、期间筛选后翻页查找。`)
+    return
+  }
+  highlightInvoiceId.value = row.id
+})
 
 const taxStats = ref({
   outputTax: 0,

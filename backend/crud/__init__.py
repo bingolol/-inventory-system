@@ -35,6 +35,8 @@ from .personal_advances import (
     list_repayments_by_advance, get_repayment,
     get_personal_advance_summary, get_personal_advance_totals,
     list_unallocated_repayments, get_pending_repayment_total,
+    active_allocated_for_advance, repayment_allocated_total,
+    repayment_unallocated_total, list_allocations_by_repayment,
     get_linked_advance, linked_advances_by_payment_ids,
 )
 from .finance import (

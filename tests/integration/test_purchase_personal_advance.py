@@ -352,10 +352,11 @@ def test_intake_company_purchase_cancel_blocked_with_active_repayment(client, db
     row = client.get(f"/api/personal-advances/{advance_id}", headers=H).json()
     assert row["is_reversed"] is False
 
-    repayment = db.query(models.PersonalAdvanceRepayment).filter(
-        models.PersonalAdvanceRepayment.advance_id == advance_id,
-        models.PersonalAdvanceRepayment.is_reversed == False,
-    ).first()
+    repayment = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+        models.PersonalAdvanceRepaymentAllocation.account_id == 1,
+        models.PersonalAdvanceRepaymentAllocation.advance_id == advance_id,
+        models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
+    ).first().repayment
     reversed_repayment = client.post(
         f"/api/personal-advances/{advance_id}/repayments/{repayment.id}/reverse", headers=HU)
     assert reversed_repayment.status_code == 200, reversed_repayment.text

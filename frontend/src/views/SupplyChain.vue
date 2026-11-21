@@ -9,6 +9,7 @@
             title="采购记录"
             order-type="purchase"
             :api="purchaseApi"
+            :focus-order-id="focusOrderId"
             add-label="新建采购"
             confirm-text="确认采购"
             empty-label="采购记录"
@@ -44,7 +45,8 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, computed, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import ordersApi from '../api/orders'
 import OrderListView from '../components/OrderListView.vue'
 import InventorySection from '../components/InventorySection.vue'
@@ -53,7 +55,21 @@ import ProductsPage from './Products.vue'
 import partnersApi from '../api/partners'
 import { today } from '../utils/date'
 
-const activeTab = ref('purchases')
+// 待办直达：/supply-chain?tab=purchases&order=<id>。tab 白名单切换，order 透传给
+// 采购列表做定位高亮；定位失败在列表里显式警告，不静默。
+const route = useRoute()
+const SUPPLY_TABS = ['purchases', 'inventory', 'suppliers', 'products']
+const activeTab = ref(SUPPLY_TABS.includes(route.query.tab) ? route.query.tab : 'purchases')
+// 已在本页时再点待办，query 变化也要跟随切换
+watch(() => route.query.tab, (tab) => {
+  if (SUPPLY_TABS.includes(tab)) activeTab.value = tab
+})
+
+function queryOrderId() {
+  const id = Number(route.query.order)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+const focusOrderId = computed(queryOrderId)
 const purchaseApi = { create: ordersApi.createPurchase, update: ordersApi.updatePurchase, delete: ordersApi.deletePurchase, getList: ordersApi.getPurchases, confirmSuspension: ordersApi.confirmSuspendedPurchase }
 const PURCHASE_DEFAULTS = { supplier_id: null, tax_rate: 0.03, has_invoice: false, payment_method: 'company', payment_status: 'unpaid', notes: '', total_price: null, business_date: today() }
 

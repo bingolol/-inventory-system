@@ -112,6 +112,7 @@ Routers → (Commands / 直接调用) → FinanceEngines → ORM
 |------|------|
 | **纳税人类型** | `Account.taxpayer_type_l3`（general / small_scale；仅表示账本当前值，历史业务日期一律走身份解析器） |
 | **纳税人身份历史** | `TaxpayerTypeHistory`（`effective_date` + `basis` + `confirmation_status` + `superseded_by_id`）：建账写已确认初始记录，初始生效日默认 2025-12-01（身份历史定稿基线，L3 政策配置）；改类型必须带生效日期和依据，追加新记录，不原地改；解析器按业务日期取最近一条未更正且已确认的记录，缺生效日、未确认、早于基线或无记录时阻断过账与申报；旧库不迁移、不补录 |
+| **个体工商户建账配置** | `Account.income_tax_method_l3`（经营所得征收方式：deemed / audit / unset）、`Account.vat_filing_cycle_l3`（增值税申报周期：monthly / quarterly）：仅个体工商户账本有值，其他账本保持 NULL；个体户建账申报周期必填，征收方式不填落 unset（显式「未定」，不按缺值推断核定或查账）；是政策配置文本，不参与金额推导，读写边界见 [功能模块说明「账本管理」](docs/业务/功能模块说明.md) |
 | **商品属性** | `Product.track_inventory_l3`（是否追踪库存）, `Product.purchase_price_l3`, `Product.sale_price_l3`, `Product.min_stock_l3` |
 | **固定资产参数** | `FixedAsset.depreciation_method_l3`, `FixedAsset.useful_life_l3`, `FixedAsset.salvage_rate_l3` |
 | **发票认证** | `Invoice.certification_status_l3` |
@@ -310,16 +311,16 @@ L1 发票 (Invoice/PurchaseOrder)
 
 `calculate_income_tax()` 亏损时返回 `tax_payable=0` + `reduction_item="亏损，不计提所得税"`，不再抛 `INCOME_TAX_PROFIT_NEGATIVE` 异常。与 `engine_tax.py` 月结 `max(cumulative_profit * rate, 0)` 逻辑一致。
 
-### BR-16: 个体工商户不缴企业所得税
+### BR-16: 账本类型与所得税口径（公司 / 个人流水 / 个体工商户）
 
-`Account.type` 区分企业类型：
-- `company` → 正常计算企业所得税（5%/25%）
-- `personal` → `calculate_income_tax()` 返回 0（个体户缴个人所得税，系统不处理个税）
+`Account.type` 三类账本（值集经 `/api/enums` 的 `account_kind` 下发）。类型只决定账本口径（是否有公司主体），不决定税务口径：
+- `company` 公司账本 → 正常计算企业所得税（小微 5% / 一般 25%）
+- `personal` 个人流水账 → 不缴企业所得税，`calculate_income_tax()` 返回 0，个人所得税不在系统内处理
+- `individual_business` 个体工商户 → 与个人流水账共用 personal 所得税口径，企业所得税返回 0；经营所得个人所得税不在系统内计算，申报由经营者自行处理
 
-三个环节均已覆盖个体户判断：
-- 所得税报表 `routers/income_tax.py` → `calculate_income_tax(entity_type)` 返回 0 ✓
-- 所得税预缴表 `crud/finance.py` → 同上 ✓
-- **月结计提 `engine_tax.py`** → `account.type == "personal"` 时跳过所得税计提 ✓
+企业所得税各计算入口统一先经 `policy/entity_profile.py` 归类 income_type（personal 与 individual_business 同归 `personal` 口径），月结计提（`engine_tax.py` 调 `engine_income_tax.py`）、所得税报表与预缴申报表共用同一真相源；报表下钻本例判断（`knowledge/case_judgement.py`）对两类账本的所得税行返回「需人工判断」。
+
+个体工商户建账配置（`income_tax_method_l3` / `vat_filing_cycle_l3`）的口径与读写边界见 [功能模块说明「账本管理」](docs/业务/功能模块说明.md)。
 
 ### BR-17: 禁止脚本操作，必须通过 API
 

@@ -40,12 +40,12 @@ def knowledge_client(seeded):
 
 
 def test_catalog_counts_and_metadata(catalog):
-    assert len(catalog.rules) == 226
+    assert len(catalog.rules) == 293
     assert len(catalog.gaps) == 32
-    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 174
-    assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 52
+    assert sum(1 for rule in catalog.rules if rule.domain == 'accounting') == 240
+    assert sum(1 for rule in catalog.rules if rule.domain == 'tax') == 53
     assert sum(1 for rule in catalog.rules if rule.status == 'active') == 188
-    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 37
+    assert sum(1 for rule in catalog.rules if rule.status == 'superseded') == 104
     assert sum(1 for rule in catalog.rules if rule.status == 'retired') == 1
     assert {rule.rule_id for rule in catalog.rules
             if rule.verification_status == 'pending'} == {
@@ -64,38 +64,43 @@ def test_catalog_counts_and_metadata(catalog):
 
 
 @pytest.mark.parametrize(
-    "rule_id, old_title, old_to, new_from, must_in, must_not_in", [
+    "rule_id, old_title, old_to, mid_from, mid_to, new_from, must_in, must_not_in", [
         pytest.param(
             'ACC-GL-6711', '科目6711 资产处置损失', '2026-10-30', '2026-10-31',
+            '2026-11-21', '2026-11-22',
             '税收滞纳金', '资产处置损失',
             id='6711-资产处置损失改税收滞纳金'),
         pytest.param(
             'ACC-GL-4001', '科目4001 资本公积', '2026-11-01', '2026-11-02',
+            '2026-11-21', '2026-11-22',
             '生产成本', '资本公积',
             id='4001-资本公积让号给生产成本'),
     ])
 def test_rule_is_a_versioned_chain(catalog, rule_id, old_title, old_to,
-                                   new_from, must_in, must_not_in):
-    """同号不同义必须走版本链：v1 转 superseded、v2 生效，不覆盖 v1 正文。
+                                   mid_from, mid_to, new_from,
+                                   must_in, must_not_in):
+    """同号不同义必须走版本链：v1 转 superseded、后继版本生效，不覆盖历史正文。
 
-    两条规则都保留：删任一条就丢一条规则的历史形态。
+    所有版本都保留：删任一条就丢一条规则的历史形态。
     「不覆盖 v1 正文」要真断言 old.body 非空且与新版本正文不同，
     只断 title/日期/learning_card 时正文被悄悄改写也照样绿。
     """
     rules = sorted((rule for rule in catalog.rules if rule.rule_id == rule_id),
                    key=lambda item: item.version)
     assert [(rule.version, rule.status) for rule in rules] == [
-        (1, 'superseded'), (2, 'active')], rule_id
-    old, current = rules
+        (1, 'superseded'), (2, 'superseded'), (3, 'active')], rule_id
+    old, mid, current = rules
     assert (old.title, old.effective_from, old.effective_to) == (
         old_title, '2013-01-01', old_to), rule_id
     assert old.learning_card is None, rule_id
     # v1 正文必须保留且与新版本不同——这才是「不覆盖」的判据
     assert old.body, f"{rule_id} v1 正文丢失"
-    assert old.body != current.body, f"{rule_id} v2 直接覆盖了 v1 正文"
+    assert old.body != current.body, f"{rule_id} 新版本直接覆盖了 v1 正文"
+    assert (mid.supersedes_version, mid.effective_from, mid.effective_to) == (
+        1, mid_from, mid_to), rule_id
     assert must_in in current.title, rule_id
     assert must_not_in not in current.title, rule_id
-    assert (current.supersedes_version, current.effective_from) == (1, new_from), rule_id
+    assert (current.supersedes_version, current.effective_from) == (2, new_from), rule_id
     assert current.learning_card, rule_id
 
 
@@ -108,12 +113,12 @@ def test_catalog_rule_keys_are_unique(catalog):
 def test_seed_is_idempotent_and_check_passes(db, catalog):
     first = apply_catalog(db, catalog)
     db.commit()
-    assert first['inserted'] == 226
+    assert first['inserted'] == 293
     assert first['gaps_inserted'] == 32
     second = apply_catalog(db, catalog)
     db.commit()
     assert second == {
-        'inserted': 0, 'updated': 0, 'unchanged': 226,
+        'inserted': 0, 'updated': 0, 'unchanged': 293,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
         'gaps_deleted': 0,
     }
@@ -124,7 +129,7 @@ def test_seed_import_is_order_independent(db, catalog):
     reversed_catalog = Catalog(rules=list(reversed(catalog.rules)), gaps=catalog.gaps)
     counts = apply_catalog(db, reversed_catalog)
     db.commit()
-    assert counts['inserted'] == 226
+    assert counts['inserted'] == 293
     assert check_catalog(db, catalog) == []
     spec = next(rule for rule in catalog.rules if rule.supersedes_version is not None)
     current = db.query(KnowledgeRule).filter_by(
@@ -177,36 +182,40 @@ def test_threshold_rule_versions_and_retired_003(seeded):
 
 
 TAX_SOURCE_VERSION_SPLITS = [
-    ('TAX-CIT-001', 1),
-    ('TAX-CIT-002', 1),
-    ('TAX-CIT-004', 1),
-    ('TAX-CIT-005', 1),
-    ('TAX-CIT-006', 1),
-    ('TAX-CIT-007', 1),
-    ('TAX-SUR-001', 1),
-    ('TAX-SUR-003', 1),
-    ('TAX-SUR-007', 1),
-    ('TAX-VAT-001', 2),
-    ('TAX-VAT-002', 2),
-    ('TAX-VAT-005', 2),
-    ('TAX-VAT-006', 2),
-    ('TAX-VAT-007', 1),
-    ('TAX-VAT-008', 1),
-    ('TAX-VAT-009', 2),
-    ('TAX-VAT-011', 2),
-    ('TAX-VAT-014', 2),
+    # (rule_id, 旧版本, 拆分前日期, 拆分日)：as_of 前日期解析旧版本（superseded）、
+    # as_of 拆分日解析新版本（active）。TAX-CIT-001 走 v1→v2→v3 双段拆分链。
+    ('TAX-CIT-001', 2, '2026-11-21', '2026-11-22'),
+    ('TAX-CIT-002', 1, '2026-10-28', '2026-10-29'),
+    ('TAX-CIT-004', 1, '2026-10-28', '2026-10-29'),
+    ('TAX-CIT-005', 1, '2026-10-28', '2026-10-29'),
+    ('TAX-CIT-006', 1, '2026-10-28', '2026-10-29'),
+    ('TAX-CIT-007', 1, '2026-10-28', '2026-10-29'),
+    ('TAX-SUR-001', 1, '2026-10-28', '2026-10-29'),
+    ('TAX-SUR-003', 1, '2026-10-28', '2026-10-29'),
+    ('TAX-SUR-007', 1, '2026-10-28', '2026-10-29'),
+    ('TAX-VAT-001', 2, '2026-10-28', '2026-10-29'),
+    ('TAX-VAT-002', 2, '2026-10-28', '2026-10-29'),
+    ('TAX-VAT-005', 2, '2026-10-28', '2026-10-29'),
+    ('TAX-VAT-006', 2, '2026-10-28', '2026-10-29'),
+    ('TAX-VAT-007', 1, '2026-10-28', '2026-10-29'),
+    ('TAX-VAT-008', 1, '2026-10-28', '2026-10-29'),
+    ('TAX-VAT-009', 2, '2026-10-28', '2026-10-29'),
+    ('TAX-VAT-011', 2, '2026-10-28', '2026-10-29'),
+    ('TAX-VAT-014', 2, '2026-10-28', '2026-10-29'),
 ]
 
 
-@pytest.mark.parametrize('rule_id,old_version', TAX_SOURCE_VERSION_SPLITS)
-def test_tax_source_split_resolves_by_effective_date(seeded, rule_id, old_version):
-    """来源修订拆版本：2026-10-28 及之前解析旧版本，2026-10-29 起解析新版本。"""
-    before = knowledge_service.get_rule(seeded, rule_id, as_of='2026-10-28')
+@pytest.mark.parametrize('rule_id,old_version,before_date,after_date',
+                         TAX_SOURCE_VERSION_SPLITS)
+def test_tax_source_split_resolves_by_effective_date(seeded, rule_id, old_version,
+                                                     before_date, after_date):
+    """来源修订拆版本：拆分日之前解析旧版本，拆分日起解析新版本。"""
+    before = knowledge_service.get_rule(seeded, rule_id, as_of=before_date)
     assert (before['version'], before['status']) == (old_version, 'superseded')
-    assert before['effective_to'] == '2026-10-28'
-    after = knowledge_service.get_rule(seeded, rule_id, as_of='2026-10-29')
+    assert before['effective_to'] == before_date
+    after = knowledge_service.get_rule(seeded, rule_id, as_of=after_date)
     assert (after['version'], after['status']) == (old_version + 1, 'active')
-    assert after['effective_from'] == '2026-10-29'
+    assert after['effective_from'] == after_date
 
 
 def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
@@ -272,7 +281,7 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
 
     counts = apply_catalog(db, catalog)
     db.commit()
-    assert counts['inserted'] == 31
+    assert counts['inserted'] == 98
     assert counts['updated'] == 164
     assert counts['unchanged'] == 31
     assert counts['gaps_inserted'] == 0
@@ -290,29 +299,34 @@ def test_apply_over_7be53352_baseline_versions_tax_sources(db, catalog):
         if learning_card is None and row.learning_card is not None:
             backfilled += 1
     assert rewritten == []
-    assert backfilled == 137
+    assert backfilled == 75
 
     again = apply_catalog(db, catalog)
     db.commit()
     assert again == {
-        'inserted': 0, 'updated': 0, 'unchanged': 226,
+        'inserted': 0, 'updated': 0, 'unchanged': 293,
         'gaps_inserted': 0, 'gaps_updated': 0, 'gaps_unchanged': 32,
         'gaps_deleted': 0,
     }
 
     source_rows = {}
     for row in db.query(KnowledgeRule).filter(
-            KnowledgeRule.rule_id.in_([rule_id for rule_id, _ in TAX_SOURCE_VERSION_SPLITS])
+            KnowledgeRule.rule_id.in_(
+                [item[0] for item in TAX_SOURCE_VERSION_SPLITS])
     ).all():
         source_rows[(row.rule_id, row.version)] = (
             row.status, row.effective_to, row.learning_card, source_tuples(row),
         )
-    for rule_id, old_version in TAX_SOURCE_VERSION_SPLITS:
-        old_spec = next(item for item in baseline.rules
-                        if item.rule_id == rule_id and item.version == old_version)
+    for rule_id, old_version, before_date, _after_date in TAX_SOURCE_VERSION_SPLITS:
+        old_spec = next((item for item in baseline.rules
+                         if item.rule_id == rule_id and item.version == old_version), None)
+        if old_spec is None:
+            # 7be53352 基线尚无该版本（如 TAX-CIT-001 v2）：升级里它是新增，
+            # 「旧版本不改写」由 rewritten 断言覆盖，这里跳过来源对比。
+            continue
         status, effective_to, learning_card, sources = source_rows[(rule_id, old_version)]
         assert status == 'superseded'
-        assert effective_to == '2026-10-28'
+        assert effective_to == before_date
         assert learning_card is None
         assert sources == sorted(
             (source.source_type, source.title, source.document_no, source.url,

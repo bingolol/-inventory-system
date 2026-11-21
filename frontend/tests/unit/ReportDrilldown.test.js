@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import BalanceSheet from '../../src/components/BalanceSheet.vue'
 import IncomeStatement from '../../src/components/IncomeStatement.vue'
 import ReportFieldDrill from '../../src/components/ReportFieldDrill.vue'
+import { elTableStub, elTableColumnStub } from '../support/elTableStub'
 import financeApi from '../../src/api/finance'
 import commonApi from '../../src/api/common'
 import { useAccountStore } from '../../src/stores/account'
@@ -210,47 +211,134 @@ describe('报表行下钻（#266）', () => {
   })
 })
 
-describe('ReportFieldDrill 组件（#266）', () => {
+describe('ReportFieldDrill 组件（#266，B6-R 业务明细直显）', () => {
+  // 行为桩：模拟 el-collapse-item 的展开切换，让「默认收起」在 happy-dom 里真实可断言。
+  const collapseStubs = {
+    'el-collapse': { props: ['modelValue'], template: '<div class="stub-collapse"><slot /></div>' },
+    'el-collapse-item': {
+      props: ['name'],
+      data() { return { open: false } },
+      template: `<div class="stub-collapse-item">
+        <button type="button" class="stub-collapse-title" @click="open = !open"><slot name="title" /></button>
+        <div v-show="open" class="stub-collapse-content"><slot /></div>
+      </div>`,
+    },
+  }
+
   function mountDrill(contributions) {
     return mount(ReportFieldDrill, {
       props: { fieldLabel: '货币资金', contributions },
-      global: { plugins: [createPinia()] },
+      global: {
+        plugins: [createPinia()],
+        stubs: {
+          'el-table': elTableStub,
+          'el-table-column': elTableColumnStub,
+          ...collapseStubs,
+        },
+      },
     })
   }
 
-  it('无 contributions 时渲染明确空态，不渲染列表', async () => {
+  it('无 contributions 时渲染明确空态，不渲染表格；凭证折叠区仍存在', async () => {
     commonApi.getEnums.mockResolvedValue({ values: {}, labels: { source_ref_types: {} } })
     const wrapper = mountDrill([])
     await flushPromises()
     const panel = wrapper.find('[data-testid="report-field-drill"]')
     expect(panel.text()).toContain('没有逐笔组成项')
-    expect(wrapper.find('.rfd-list').exists()).toBe(false)
+    expect(wrapper.find('.stub-table').exists()).toBe(false)
+    expect(wrapper.find('.stub-collapse-title').exists()).toBe(true)
     wrapper.unmount()
   })
 
-  it('只有 source_type 的交易型组成项：类型走枚举标签，单号/日期/金额落显式缺口不猜', async () => {
+  it('标题写「组成项 N 条（业务明细）」，明细表格按 单据类型/单据号/往来方/日期/净贡献金额 列出票面事实', async () => {
+    commonApi.getEnums.mockResolvedValue({
+      values: {}, labels: { source_ref_types: { sale_order: '销售订单' } },
+    })
+    const wrapper = mountDrill([
+      { aml_id: 1, move_name: 'GEN-2026-0001', move_date: '2026-08-05',
+        source_model: 'sale_order', source_id: 11, amount: 3000,
+        biz_type_label: '销售订单', biz_doc_no: 'INV-2026-100',
+        biz_counterparty: '散客', biz_date: '2026-08-05' },
+    ])
+    await flushPromises()
+    const panel = wrapper.find('[data-testid="report-field-drill"]')
+    expect(panel.text()).toContain('组成项 1 条（业务明细）')
+    const table = wrapper.find('.stub-table')
+    expect(table.exists()).toBe(true)
+    // 列结构：五个列桩的 label 依次是 明细表格列头（stub 不渲染表头文本，从组件 props 断言）
+    const labels = wrapper.findAllComponents(elTableColumnStub).map(c => c.props('label'))
+    expect(labels).toEqual(['单据类型', '单据号', '往来方', '日期', '净贡献金额'])
+    // 金额列右对齐（align 属性透传到单元格元素）
+    const amountCell = wrapper.findAll('.stub-cell').at(-1)
+    expect(amountCell.attributes('align')).toBe('right')
+    expect(table.text()).toContain('销售订单')
+    expect(table.text()).toContain('INV-2026-100')
+    expect(table.text()).toContain('散客')
+    expect(table.text()).toContain('2026-08-05')
+    expect(table.text()).toContain('3,000.00')
+    wrapper.unmount()
+  })
+
+  it('后端解析不到票面事实（biz_* 为 null）：表格列落缺口文本，类型回退枚举标签不猜', async () => {
+    commonApi.getEnums.mockResolvedValue({
+      values: {}, labels: { source_ref_types: { expense: '费用单' } },
+    })
+    const wrapper = mountDrill([
+      { aml_id: 9, move_name: 'GEN-2026-0009', move_date: '2026-08-09',
+        source_model: 'expense', source_id: 2, amount: null,
+        biz_type_label: '费用单', biz_doc_no: null, biz_counterparty: null, biz_date: null },
+    ])
+    await flushPromises()
+    const table = wrapper.find('.stub-table')
+    expect(table.text()).toContain('费用单')
+    expect(table.text()).toContain('无可读单号（需回查原表）')
+    expect(table.text()).toContain('往来方待回查')
+    expect(table.text()).toContain('日期待补')
+    expect(table.text()).toContain('金额待回查')
+    wrapper.unmount()
+  })
+
+  it('凭证行（审计轨迹）折叠区默认收起，展开后文本列表按凭证行原样列出；两区数据同源', async () => {
+    commonApi.getEnums.mockResolvedValue({
+      values: {}, labels: { source_ref_types: { expense: '费用单' } },
+    })
+    const items = [
+      { aml_id: 9, move_name: 'GEN-2026-0009', move_date: '2026-08-09',
+        source_model: 'expense', source_id: 2, amount: null },
+      { aml_id: 10, move_name: 'GEN-2026-0010', move_date: '2026-08-10',
+        source_model: 'expense', source_id: 3, amount: -120.5 },
+    ]
+    const wrapper = mountDrill(items)
+    await flushPromises()
+    const content = wrapper.find('.stub-collapse-content')
+    expect(content.exists()).toBe(true)
+    // 默认收起：v-show 生效，内容 display:none（isVisible 在 happy-dom 下不可靠）
+    expect(content.element.style.display).toBe('none')
+    // 展开后凭证行文本列表原样保留（审计轨迹只折叠不删除）
+    await wrapper.find('.stub-collapse-title').trigger('click')
+    expect(wrapper.find('.stub-collapse-content').element.style.display).toBe('')
+    const list = wrapper.find('ul.rfd-list')
+    expect(list.exists()).toBe(true)
+    expect(list.text()).toContain('费用单 · GEN-2026-0009 · 2026-08-09 · 金额待回查')
+    expect(list.text()).toContain('费用单 · GEN-2026-0010 · 2026-08-10 · -120.50')
+    // 两区数据同源：明细表格与凭证行都是同一条贡献项
+    expect(wrapper.findAll('.stub-row').length).toBe(items.length)
+    expect(wrapper.findAll('ul.rfd-list li').length).toBe(items.length)
+    wrapper.unmount()
+  })
+
+  it('只有 source_type 的交易型组成项（无 biz_* 字段）：类型走枚举标签，票面列全缺口', async () => {
     commonApi.getEnums.mockResolvedValue({
       values: {}, labels: { source_ref_types: { bank_entry: '银行流水' } },
     })
     const wrapper = mountDrill([{ source_type: 'bank_entry', source_id: 7 }])
     await flushPromises()
-    expect(wrapper.find('ul.rfd-list').text())
-      .toContain('银行流水 · 无可读单号（需回查原表） · 日期待补 · 金额待回查')
-    wrapper.unmount()
-  })
-
-  it('amount=null 的组成项金额落显式缺口，有金额的照常显示', async () => {
-    commonApi.getEnums.mockResolvedValue({
-      values: {}, labels: { source_ref_types: { expense: '费用单' } },
-    })
-    const wrapper = mountDrill([
-      { aml_id: 9, move_name: 'GEN-2026-0009', move_date: '2026-08-09', source_model: 'expense', source_id: 2, amount: null },
-      { aml_id: 10, move_name: 'GEN-2026-0010', move_date: '2026-08-10', source_model: 'expense', source_id: 3, amount: -120.5 },
-    ])
-    await flushPromises()
-    const list = wrapper.find('ul.rfd-list').text()
-    expect(list).toContain('费用单 · GEN-2026-0009 · 2026-08-09 · 金额待回查')
-    expect(list).toContain('费用单 · GEN-2026-0010 · 2026-08-10 · -120.50')
+    const table = wrapper.find('.stub-table')
+    expect(table.text()).toContain('银行流水')
+    expect(table.text()).toContain('无可读单号（需回查原表）')
+    expect(table.text()).toContain('往来方待回查')
+    expect(table.text()).toContain('日期待补')
+    expect(table.text()).toContain('金额待回查')
     wrapper.unmount()
   })
 })

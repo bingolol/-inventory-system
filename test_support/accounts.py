@@ -11,6 +11,7 @@ from datetime import date, datetime
 
 import database
 from models import Account, TaxpayerTypeHistory
+from models_finance import Ledger
 from crud.base import create_account
 
 
@@ -24,6 +25,15 @@ def ensure_account_identity() -> None:
                            initial_effective_date=date(2025, 12, 1),
                            urban_tax_rate_tier="city")
             account = db.query(Account).first()
+        # 账套基线带空账本：报表族读侧缺口检查（#284）按「账套存在但无 ledger」
+        # 显式报 409，而看板等 HTTP 消费者读 BS 的契约是 200 键齐全——无 ledger
+        # 与空 ledger 在 BS 响应形状上一致（全 0 键齐），写链发现 ledger 已存在
+        # 会按科目表自动补齐 LedgerAccount，业务用例不受影响。
+        if db.query(Ledger).filter(Ledger.code == account.code).first() is None:
+            db.add(Ledger(code=account.code, name=account.name,
+                          type=account.type or "company",
+                          taxpayer_type_l3=account.taxpayer_type_l3 or "small_scale"))
+            db.flush()
         baseline = db.query(TaxpayerTypeHistory).filter(
             TaxpayerTypeHistory.account_id == account.id,
             TaxpayerTypeHistory.effective_date <= date(2025, 12, 1),

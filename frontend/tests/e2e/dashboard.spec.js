@@ -42,32 +42,29 @@ test.describe('仪表盘', () => {
   test.describe('统计数据展示', () => {
     test('商品种类数值为数字', async ({ page }) => {
       const value = page.locator('.d-civ:has-text("种")').first();
-      await expect(value).toBeVisible();
-      const text = await value.textContent();
-      expect(Number(text?.replace(/[^0-9.-]/g, '').trim())).not.toBeNaN();
+      // 钉「N 种」数值格式，占位/失败文案一律不放行；toHaveText 自动重试到真实数值渲染完成
+      await expect(value).toHaveText(/^\d+ 种$/);
     });
 
     test('库存总量数值为数字', async ({ page }) => {
       const value = page.locator('.d-civ:has-text("件")').first();
-      await expect(value).toBeVisible();
-      const text = await value.textContent();
-      expect(Number(text?.replace(/[^0-9.-]/g, '').trim())).not.toBeNaN();
+      // 钉「N 件」数值格式，占位/失败文案一律不放行；toHaveText 自动重试到真实数值渲染完成
+      await expect(value).toHaveText(/^\d+ 件$/);
     });
 
     test('库存资金金额为有效金额格式', async ({ page }) => {
       const card = page.locator('.d-c').filter({ hasText: '库存资金' });
       const value = card.locator('.d-cv').first();
-      await expect(value).toBeVisible();
-      const text = await value.textContent();
-      expect(text).toMatch(/^-?[\d,]+\.\d{2}$/);
+      // 钉金额格式，占位/失败文案一律不放行；toHaveText 自动重试到真实金额渲染完成
+      await expect(value).toHaveText(/^-?[\d,]+\.\d{2}$/);
     });
 
     test('本月净利润金额为有效金额格式', async ({ page }) => {
       const card = page.locator('.d-c').filter({ hasText: '本月净利润' });
       const value = card.locator('.d-cv').first();
       await expect(value).toBeVisible();
-      const text = await value.textContent();
-      expect(text).toMatch(/^-?[\d,]+\.\d{2}$/);
+      // toHaveText 自动重试到真实数据到达；textContent 只读一次，会钉在「取数中…」上假红
+      await expect(value).toHaveText(/^-?[\d,]+\.\d{2}$/);
     });
   });
 
@@ -116,10 +113,8 @@ test.describe('仪表盘', () => {
     test('库存资金金额为有效金额格式', async ({ page }) => {
       const card = page.locator('.d-c').filter({ hasText: '库存资金' });
       const value = card.locator('.d-cv').first();
-      if (await value.isVisible().catch(() => false)) {
-        const text = await value.textContent();
-        expect(text).toMatch(/^-?[\d,]+\.\d{2}$/);
-      }
+      // 断言无条件执行：元素缺失或占位文本都让用例红，不许静默通过
+      await expect(value).toHaveText(/^-?[\d,]+\.\d{2}$/);
     });
   });
 });
@@ -274,7 +269,11 @@ test.describe('看板金额取申报口径', () => {
     await page.keyboard.press('Enter');
     await page.locator('.is-top input').nth(1).fill(endDate);
     await page.keyboard.press('Enter');
-    const reportLoaded = page.waitForResponse(res => res.url().includes('/api/financial-reports/income-statement'));
+    // 等待器钉到已填参数：首轮挂载的默认参数请求（年初）响应可能迟到，
+    // 不钉参数会被误捕当次点击的响应（2026-11-19 全量跑实测偶发）。
+    const reportLoaded = page.waitForResponse(res => res.url().includes('/api/financial-reports/income-statement')
+      && new URL(res.url()).searchParams.get('start_date') === startDate
+      && new URL(res.url()).searchParams.get('end_date') === endDate);
     await page.locator('.is-top button').click();
     const reportResponse = await reportLoaded;
     const reportQuery = new URL(reportResponse.url()).searchParams;
@@ -298,8 +297,6 @@ test.describe('看板金额取申报口径', () => {
     const cardRow = page.locator('.d-ci').filter({ hasText: '销售笔数' });
     await expect(cardRow.locator('.d-civ')).toHaveText(String(saleOrders.total));
     await expect(cardRow.locator('.d-csrc')).toContainText('订单计数');
-    const summaryItem = page.locator('.d-si').filter({ hasText: '销售笔数' });
-    await expect(summaryItem.locator('.d-siv')).toHaveText(String(saleOrders.total));
 
     const card = page.locator('.d-c').filter({ hasText: '本月净利润' });
     await expect(card.locator('.d-cp')).toContainText(/\d{4}-\d{2}/);

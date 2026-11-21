@@ -9,7 +9,9 @@ const RowScopeProvider = defineComponent({
   name: 'StubRowScope',
   props: { row: { type: Object, required: true } },
   setup(props, { slots }) {
-    provide(ROW_SCOPE, props.row)
+    // provide 响应式 props 对象本身：列桩在渲染函数里读 .row 才能跟随
+    // :data 重建的行对象（computed 整表重算时旧 inject 值不会自动刷新）。
+    provide(ROW_SCOPE, props)
     return () => slots.default?.() ?? []
   },
 })
@@ -31,9 +33,10 @@ export const elTableColumnStub = defineComponent({
   name: 'ElTableColumnStub',
   props: { prop: { type: String, default: '' }, label: { type: String, default: '' } },
   setup(props, { slots }) {
-    const row = inject(ROW_SCOPE, null)
+    const rowScope = inject(ROW_SCOPE, null)
     return () => {
-      if (row === null) return h('span', { class: 'stub-cell' })
+      if (rowScope === null) return h('span', { class: 'stub-cell' })
+      const row = rowScope.row
       if (slots.default) return h('span', { class: 'stub-cell' }, slots.default({ row, $index: -1 }))
       return h('span', { class: 'stub-cell' }, String(row[props.prop] ?? ''))
     }

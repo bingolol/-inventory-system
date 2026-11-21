@@ -6,7 +6,8 @@
         <div class="side-nm-sub" v-if="!collapsed && currentAccount?.name">{{ currentAccount.name }}</div>
         <div class="side-sub" v-else-if="!collapsed">v2.0</div>
         <div class="side-type" v-if="!collapsed && currentAccount?.taxpayer_type === 'general'">一般纳税人</div>
-        <div class="side-type" v-else-if="!collapsed && currentAccount?.type !== 'personal'">小规模纳税人</div>
+        <div class="side-type" v-else-if="!collapsed && currentAccount?.taxpayer_type === 'small_scale' && currentAccount?.type !== 'personal'">小规模纳税人</div>
+        <div class="side-type" v-else-if="!collapsed && currentAccount?.type !== 'personal'">身份待核实</div>
       </div>
       <div class="side-acct" v-if="!collapsed">
         <el-select v-model="currentAccountId" size="small" class="acct-sl" placeholder="请选择账本" @change="onAccountChange">
@@ -20,24 +21,16 @@
         </div>
       </div>
       <nav class="side-nav">
-        <template v-for="item in menuItems" :key="item.title">
-          <div class="sg" v-if="item.children">
-            <div class="sgt" v-if="!collapsed"><el-icon class="sgt-ic"><component :is="menuIcons[item.icon]" /></el-icon>{{ item.title }}</div>
-            <div class="sg-sep" v-else></div>
-            <a class="si" v-for="ch in item.children" :key="ch.path" :class="{ active: isActive(ch.path) }" :title="collapsedTitle(ch)" @click="handleMenuSelect(ch.path)">
-              <span class="si-ic"><el-icon><component :is="menuIcons[ch.icon]" /></el-icon></span><span class="si-txt">{{ ch.title }}</span>
-              <span class="si-badge" v-if="!collapsed && badgeCount(ch)">{{ badgeCount(ch) }}</span>
-              <span class="si-dot" v-else-if="collapsed && badgeCount(ch)"></span>
-            </a>
-          </div>
-          <a v-else class="si" :class="{ active: isActive(item.path) }" :title="collapsedTitle(item)" @click="handleMenuSelect(item.path)">
-            <span class="si-ic"><el-icon><component :is="menuIcons[item.icon]" /></el-icon></span><span class="si-txt">{{ item.title }}</span>
-            <span class="si-badge" v-if="!collapsed && badgeCount(item)">{{ badgeCount(item) }}</span>
-            <span class="si-dot" v-else-if="collapsed && badgeCount(item)"></span>
-          </a>
-        </template>
+        <a v-for="item in menuItems" :key="item.key" class="si"
+           :class="{ active: activeSectionKey === item.key }"
+           :href="item.path" :title="collapsedTitle(item)"
+           @click.prevent="handleMenuSelect(item.path)">
+          <span class="si-ic"><el-icon><component :is="menuIcons[item.icon]" /></el-icon></span>
+          <span class="si-txt">{{ item.title }}</span>
+          <span class="si-badge" v-if="!collapsed && sectionBadge(item)">{{ sectionBadge(item) }}</span>
+          <span class="si-dot" v-else-if="collapsed && sectionBadge(item)"></span>
+        </a>
       </nav>
-      <ConnectionStatus />
       <button class="side-toggle" type="button" :title="collapsed ? '展开菜单' : '折叠菜单'" @click="toggleCollapsed">
         <el-icon><component :is="collapsed ? Expand : Fold" /></el-icon>
       </button>
@@ -49,6 +42,9 @@
           <span class="app-bar-desc" v-if="currentDesc">{{ currentDesc }}</span>
         </div>
         <div class="app-bar-right">
+          <el-button link class="admin-entry" data-testid="admin-entry" @click="router.push('/admin')">
+            <el-icon><Setting /></el-icon> 管理维护
+          </el-button>
           <el-dropdown trigger="click" @command="handleUserCommand">
             <span class="user-dropdown-trigger">
               <span class="user-avatar">{{ username.charAt(0).toUpperCase() }}</span>
@@ -67,6 +63,7 @@
       </el-header>
       <el-main class="app-body">
         <TaxGuideReturn />
+        <SectionNav />
         <router-view v-if="route.path === '/login' || (selectedAccountExists && !accountStore.connectionError)" :key="currentAccountId" />
         <el-alert v-else-if="accountStore.connectionError" :title="accountStore.connectionError" type="error" :closable="false" show-icon />
         <el-empty v-else description="请在左侧明确选择要操作的账本，选择后再开始处理业务。" />
@@ -190,15 +187,14 @@ import productsApi from '../api/products'
 import { useAccountStore } from '../stores/account'
 import { useAuthStore } from '../stores/auth'
 import { useEnumsStore } from '../stores/enums'
-import { companyMenu, personalMenu, flattenMenuEntries, filterMenuByRole } from '../composables/menuConfig'
+import { companyMenu, personalMenu, filterMenuByRole, sectionOfPath } from '../composables/menuConfig'
 import { useAccountManagement } from '../composables/useAccountManagement'
 import { menuIcons } from '../constants/menuIcons'
-import { matchMenuPath } from '../utils/menuActive'
 import ConfirmDialog from './ConfirmDialog.vue'
 import TaxGuideReturn from './TaxGuideReturn.vue'
-import ConnectionStatus from './ConnectionStatus.vue'
+import SectionNav from './SectionNav.vue'
 import QualificationFacts from './QualificationFacts.vue'
-import { ArrowDown, Fold, Expand } from '@element-plus/icons-vue'
+import { ArrowDown, Fold, Expand, Setting } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import api from '../api/index'
 import intakeApi, { INTAKE_CHANGED_EVENT } from '../api/intake'
@@ -284,9 +280,8 @@ const toggleCollapsed = () => {
   localStorage.setItem(COLLAPSE_KEY, collapsed.value ? '1' : '0')
 }
 
-// 高亮：全菜单里匹配当前路径的那一个（matchMenuPath 取最长候选，精确优先、互前缀入口不双亮）
-const activeMenuPath = computed(() => matchMenuPath(flattenMenuEntries(menuItems.value).map(e => e.path), route.path))
-const isActive = (path) => activeMenuPath.value === path
+// 高亮：当前路由属于哪个一级入口（sectionOfPath 取最长前缀，二级页也点亮对应一级）
+const activeSectionKey = computed(() => sectionOfPath(route.path, menuItems.value)?.key ?? null)
 
 // ── 徽标：入口的 badge 字段声明数据源，目前只有资料收件箱的待整理（pending）份数 ──
 const intakePending = ref(0)
@@ -303,11 +298,12 @@ const refreshIntakeBadge = async () => {
     intakePending.value = 0
   }
 }
-const badgeCount = (entry) => entry.badge === 'intake-pending' ? intakePending.value : 0
-const collapsedTitle = (entry) => {
+// 徽标：收件箱一级入口显示待整理份数；其余入口不显示
+const sectionBadge = (section) => section.key === 'inbox' ? intakePending.value : 0
+const collapsedTitle = (section) => {
   if (!collapsed.value) return null
-  const pending = badgeCount(entry)
-  return pending > 0 ? `${entry.title}（待整理 ${pending} 份）` : entry.title
+  const pending = sectionBadge(section)
+  return pending > 0 ? `${section.title}（待整理 ${pending} 份）` : section.title
 }
 
 const currentDate = ref('')

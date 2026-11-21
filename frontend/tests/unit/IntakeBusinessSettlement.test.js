@@ -16,11 +16,16 @@ vi.mock('../../src/api/partners', () => ({ default: { getSuppliers: vi.fn(), get
 vi.mock('../../src/api/products', () => ({ default: { getProducts: vi.fn() } }))
 vi.mock('../../src/api/bankAccounts', () => ({ default: { getBankAccounts: vi.fn() } }))
 vi.mock('../../src/api/common', () => ({ default: { getEnums: vi.fn() } }))
+vi.mock('element-plus', () => ({
+  ElMessage: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
+  ElMessageBox: { confirm: vi.fn() },
+}))
 
 import intakeApi from '../../src/api/intake'
 import partnersApi from '../../src/api/partners'
 import productsApi from '../../src/api/products'
 import bankAccountsApi from '../../src/api/bankAccounts'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 // /api/enums 的真实形状（值由 backend/enums.py 派生，这里只按接口契约给）
 const ENUMS = {
@@ -54,6 +59,7 @@ const STUBS = {
   'el-option': { props: ['label', 'value'], template: '<option :value="value">{{ label }}</option>' },
   'el-input': { props: ['modelValue', 'placeholder', 'type'], template: '<input :value="modelValue" />' },
   'el-button': { props: ['disabled', 'loading'], emits: ['click'], template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
+  'el-alert': { template: '<div class="stub-alert" role="alert"><slot name="title" /><slot /></div>' },
 }
 
 function businessRecord(facts) {
@@ -64,8 +70,8 @@ function businessRecord(facts) {
   }
 }
 
-async function mountWith(facts) {
-  intakeApi.getBusiness.mockResolvedValue(businessRecord(facts))
+async function mountWith(facts, recordOverrides) {
+  intakeApi.getBusiness.mockResolvedValue({ ...businessRecord(facts), ...recordOverrides })
   productsApi.getProducts.mockResolvedValue({ items: [], total: 0 })
   partnersApi.getSuppliers.mockResolvedValue({ items: [], total: 0 })
   partnersApi.getCustomers.mockResolvedValue({ items: [], total: 0 })
@@ -120,5 +126,72 @@ describe('资料收件收付款方式按业务类型过滤（#184）', () => {
 
     expect(wrapper.vm.form.settlement).toBe('')
     expect(wrapper.text()).not.toContain('垫付人姓名')
+  })
+})
+
+describe('确认执行入账的结果未知状态机（T2.7）', () => {
+  const PREVIEW_FACTS = { business_kind: 'sale', purpose: 'service', settlement: 'company', amount_with_tax: 113, tax_amount: 13 }
+
+  async function mountPreviewed() {
+    return mountWith(PREVIEW_FACTS, {
+      status: 'previewed',
+      preview_token: 'token-1',
+      preview: { business_date: '2026-01-05', invoice_date: null, vouchers: [], inventory_changes: [] },
+    })
+  }
+
+  async function clickExecute(wrapper) {
+    const button = wrapper.findAll('button').find(button => button.text().includes('确认执行入账'))
+    await button.trigger('click')
+    await flushPromises()
+  }
+
+  it('网络失败：出现「结果待核对」警示，不弹失败提示、不自动重试、不改状态', async () => {
+    ElMessageBox.confirm.mockResolvedValue()
+    intakeApi.executeBusiness.mockRejectedValue({ message: 'Network Error', config: { url: '/api/intakes/7/business/execute' } })
+    const wrapper = await mountPreviewed()
+
+    await clickExecute(wrapper)
+
+    expect(ElMessageBox.confirm).toHaveBeenCalled()
+    expect(intakeApi.executeBusiness).toHaveBeenCalledTimes(1)   // 入账不可逆，绝不自动重试
+    expect(wrapper.find('[data-testid="result-unknown"]').exists()).toBe(true)
+    const text = wrapper.text()
+    expect(text).toContain('结果待核对')
+    expect(text).toContain('可能已入账，也可能没有')
+    expect(text).toContain('预演已就绪，尚未入账')               // 记录状态未被改动
+    expect(ElMessage.error).not.toHaveBeenCalled()               // 不当作失败诱导重试
+    wrapper.unmount()
+  })
+
+  it('结果待核对时点「重新读取」刷新真实状态，警示随之撤销', async () => {
+    ElMessageBox.confirm.mockResolvedValue()
+    intakeApi.executeBusiness.mockRejectedValue({ message: 'Network Error', config: {} })
+    const wrapper = await mountPreviewed()
+    await clickExecute(wrapper)
+    expect(wrapper.find('[data-testid="result-unknown"]').exists()).toBe(true)
+
+    const rereadButton = wrapper.find('[data-testid="result-unknown"] button')
+    await rereadButton.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="result-unknown"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('预演已就绪，尚未入账')      // 重新读取拿到的真实状态
+    wrapper.unmount()
+  })
+
+  it('4xx 有明确业务原因：照旧走 handleError，不进入结果待核对', async () => {
+    ElMessageBox.confirm.mockResolvedValue()
+    intakeApi.executeBusiness.mockRejectedValue({
+      response: { status: 422, data: { error: { code: 'PREVIEW_TOKEN_INVALID', message: '预演令牌已失效，请重新预演', action: 'none', action_data: {}, data: {}, ai_instruction: '' } } },
+    })
+    const wrapper = await mountPreviewed()
+
+    await clickExecute(wrapper)
+
+    expect(intakeApi.executeBusiness).toHaveBeenCalledTimes(1)
+    expect(ElMessage.error).toHaveBeenCalledWith('预演令牌已失效，请重新预演')
+    expect(wrapper.find('[data-testid="result-unknown"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

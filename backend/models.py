@@ -4,7 +4,7 @@ from decimal import Decimal
 from utils.price import ROUND_HALF_UP
 from datetime import datetime
 from database import Base
-from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, OrderType, ProjectStatus, ProjectCostTransferStatus
+from enums import OrderStatus, PaymentStatus, PaymentMethod, CertificationStatus, InvoiceStatus, OrderType, ProjectStatus, ProjectCostTransferStatus, RepaymentAllocationStatus
 from account_codes import ADMINISTRATIVE_EXPENSES  # 科目代码真相源
 from policy.defaults import DEFAULT_SALVAGE_RATE, DEFAULT_SURCHARGE_HALVED_L3
 from models_reporting import ReportVersion, ReportEvidence, ReportEvidenceReview, ReportReceiptClaim  # 注册独立报表记录
@@ -944,6 +944,12 @@ class BankTransaction(Base):
     # 避免 NULL 逃出部分唯一索引的 is_reversed = 0 条件。
     is_reversed = Column(Boolean, nullable=False, comment="是否已冲红；冲红后同流水号可重录")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
+    # 客户端幂等请求号（#306，形态照 Payment.client_request_id_l1）：调用方传键，
+    # 不做内容派生（派生键会误拦真实的同日同额两笔）。流水行不可 UPDATE（immutable
+    # 触发器），同键重放走「查到即返回首次结果」，不改已落行。
+    client_request_id_l1 = Column(String(100), nullable=True,
+        comment="[L1-外部] 客户端生成的幂等请求号；同账本唯一，选填；空=不参与重试判定",
+        info={"source":"external"})
     created_at = Column(DateTime, default=datetime.now)
 
     __table_args__ = (
@@ -953,6 +959,11 @@ class BankTransaction(Base):
               unique=True,
               sqlite_where=text(
                   "is_reversed = 0 AND reference_no IS NOT NULL AND trim(reference_no) <> ''")),
+        # 同账本同幂等请求号只落一条（#306）；空值不参与约束。应用层主查 +
+        # 此索引兜并发窗口（payment_idempotency 同口径）
+        Index("uq_bank_transactions_account_client_request_l1",
+              "account_id", "client_request_id_l1", unique=True,
+              sqlite_where=text("client_request_id_l1 IS NOT NULL")),
     )
 
     account = relationship("Account", backref="bank_transactions")
@@ -1083,9 +1094,14 @@ class PersonalAdvance(Base):
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
     account = relationship("Account", backref="personal_advances")
-    repayments = relationship("PersonalAdvanceRepayment", back_populates="advance",
-                               cascade="all, delete-orphan",
-                               foreign_keys="PersonalAdvanceRepayment.advance_id")
+    # 偿还归属的唯一真相源是分配明细（#305）：repayments 改经分配明细聚合，
+    # 个人垫付单从不物理删除（冲红只翻 is_reversed），故纯只读视图即可
+    repayments = relationship("PersonalAdvanceRepayment",
+                               secondary="personal_advance_repayment_allocations",
+                               viewonly=True,
+                               order_by="PersonalAdvanceRepayment.repayment_date_l1")
+    allocations = relationship("PersonalAdvanceRepaymentAllocation", back_populates="advance",
+                               cascade="all, delete-orphan")
 
     @property
     def remaining_amount(self):
@@ -1108,20 +1124,55 @@ class PersonalAdvanceRepayment(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
-    advance_id = Column(Integer, ForeignKey("personal_advances.id"), nullable=True, index=True, comment="关联垫付单；待分配偿还为空=尚未指定冲哪张单，不是 0 也不是默认单")
+    advance_id = Column(Integer, ForeignKey("personal_advances.id"), nullable=True, index=True, comment="关联垫付单；待分配偿还为空=尚未指定冲哪张单，不是 0 也不是默认单；明细归属真相在分配明细表，本列只是直接偿还形态的原始落点，读侧不得再按它判归属")
     amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 偿还金额", info={"source":"external"})
     repayment_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 偿还日期", info={"source":"external"})
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=True, comment="银行账户")
     bank_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), nullable=True, comment="银行流水；待分配偿还必填（关联已有流水，不新建支出）")
     description = Column(String(500), default="", comment="描述")
+    # 分配推进状态：待分配额随分配明细递减，归零转 allocated（真相源是分配明细，本列是派生标记）
+    allocation_status = Column(String(20), nullable=False,
+                               comment="分配推进状态: pending 未分完 / allocated 已全额分配（真相源 enums.RepaymentAllocationStatus，由分配明细派生）")
     is_reversed = Column(Boolean, default=False, comment="是否已冲红")
     reversed_at = Column(DateTime, nullable=True, comment="冲红时间")
     created_at = Column(DateTime, default=datetime.now)
 
-    advance = relationship("PersonalAdvance", back_populates="repayments",
-                           foreign_keys=[advance_id])
+    allocations = relationship("PersonalAdvanceRepaymentAllocation", back_populates="repayment",
+                               cascade="all, delete-orphan")
     bank_account = relationship("BankAccount", foreign_keys=[bank_account_id])
     bank_transaction = relationship("BankTransaction", foreign_keys=[bank_transaction_id])
+
+
+class PersonalAdvanceRepaymentAllocation(Base):
+    """偿还分配明细（#305）——偿还记录 ↔ 垫付单 ↔ 分配金额
+
+    明细归属的唯一真相源：一笔偿还可拆多行分给多张垫付单，每行可部分金额；
+    advance.paid_amount_l4 / repayment_status 与 repayment.allocation_status 都由本表
+    活跃行（未回滚）派生。分配不产生凭证、不动 2241 总账，只改归属。
+    回滚（撤销分配、红冲偿还）翻 is_reversed 保留审计轨迹，不物理删行。
+    """
+    __tablename__ = "personal_advance_repayment_allocations"
+    __table_args__ = (
+        Index("uq_repayment_allocations_repayment_advance", "repayment_id", "advance_id",
+              unique=True, sqlite_where=text("is_reversed = 0")),
+        Index("ix_repayment_allocations_account_advance", "account_id", "advance_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
+    repayment_id = Column(Integer, ForeignKey("personal_advance_repayments.id"), nullable=False, index=True, comment="偿还记录ID")
+    advance_id = Column(Integer, ForeignKey("personal_advances.id"), nullable=False, index=True, comment="分配目标垫付单ID")
+    amount_l1 = Column(Numeric(12, 2), nullable=False,
+                       comment="[L1-外部] 分配到该垫付单的金额（明细归属真相）", info={"source":"external"})
+    # 来源引用（§2.11/#211 指针形状）：本行归属来自哪张偿还记录，类型取 EntityType 成员值
+    source_type = Column(String(30), nullable=False, comment="来源单据类型（EntityType 成员值: personal_advance_repayment）")
+    source_id = Column(Integer, nullable=False, comment="来源单据ID（personal_advance_repayments.id，与 source_type 成对）")
+    is_reversed = Column(Boolean, comment="是否已回滚（撤销分配/红冲偿还时翻位保留审计）；写入端显式落 False/True，不走声明层默认值")
+    reversed_at = Column(DateTime, nullable=True, comment="回滚时间")
+    created_at = Column(DateTime, default=datetime.now)
+
+    repayment = relationship("PersonalAdvanceRepayment", back_populates="allocations")
+    advance = relationship("PersonalAdvance", back_populates="allocations")
 
 
 # ═══════════════════════════════════════════════════════════

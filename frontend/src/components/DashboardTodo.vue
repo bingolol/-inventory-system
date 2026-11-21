@@ -6,13 +6,26 @@
       <el-button :disabled="loading || saving" @click="load">刷新待办</el-button>
     </div>
     <p>按本地业务与证据更新；未登记不代表外部未办理。完成事项自动消除，暂缓不改账面金额。</p>
-    <p v-if="error" role="alert" class="todo-error">{{ error }}；当前无法判断是否还有未完成事项。</p>
-    <p v-else-if="loading" role="status">正在查询业务状态…</p>
+    <p v-if="noAccount" role="alert" class="todo-error">请先选择要操作的账本</p>
+    <p v-else-if="error" role="alert" class="todo-error">
+      待办查询失败；当前无法判断是否还有未完成事项。
+      <el-button link type="primary" @click="load">刷新待办</el-button>
+    </p>
+    <p v-else-if="loading" role="status">正在检查待办…</p>
     <template v-else>
       <p v-if="notice" role="status" data-testid="todo-form-closed">{{ notice }}</p>
-      <p v-if="!items.length">暂无未完成待办（仅限本地已登记资料）。</p>
+      <p v-if="!items.length" class="todo-empty">
+        当前账本暂无待处理事项。
+        <el-button link type="primary" @click="$router.push('/intake?upload=1')">上传资料</el-button>
+        <el-button link type="primary" @click="$router.push('/daily')">记一笔</el-button>
+      </p>
       <p v-else>待处理 {{ activeCount }} 项 · 暂缓 {{ items.length - activeCount }} 项</p>
-      <article v-for="item in items" :key="item.key" class="todo-item" :data-task-key="item.key">
+      <p v-if="props.compact && items.length > visibleItems.length" class="todo-more">
+        <el-button link type="primary" @click="expanded = true">
+          查看全部 {{ items.length }} 项（含暂缓 {{ items.length - activeCount }} 项）
+        </el-button>
+      </p>
+      <article v-for="item in visibleItems" :key="item.key" class="todo-item" :data-task-key="item.key">
         <div class="todo-title"><strong>{{ item.title }}</strong><span class="status-badge info">{{ statusLabels[item.status] }}</span></div>
         <p v-if="item.decision_stale" role="alert" class="todo-stale">该决定因内容变化失效，请按当前情况重新核对。</p>
         <p>{{ item.reason }}</p>
@@ -28,7 +41,7 @@
           <p v-for="entry in item.decision_history" :key="entry.revision">记录 {{ entry.revision }}：{{ actionLabels[entry.action] }} · {{ entry.reason }} · {{ formatDateTime(entry.created_at) }}</p>
         </details>
         <div class="todo-actions">
-          <el-button @click="$router.push(item.route)">去核对</el-button>
+          <el-button @click="$router.push(item.route)">{{ todoActionLabel(item.kind) }}</el-button>
           <el-button :disabled="saving" @click="editDecision(item)">处理决定</el-button>
         </div>
         <form v-if="editing === item.key" @submit.prevent class="todo-form">
@@ -57,11 +70,19 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { formatDateTime } from '../utils/format'
+import { todoActionLabel } from '../utils/todoActions'
 import { today } from '../utils/date'
 const store = useAccountStore()
-const asOf = ref(today()), items = ref([]), activeCount = ref(0), loading = ref(false), saving = ref(false), error = ref('')
+const asOf = ref(today()), items = ref([]), activeCount = ref(0), loading = ref(false), saving = ref(false), error = ref(''), noAccount = ref(false)
 const editing = ref(null), editingAccount = ref(''), editingTitle = ref(''), notice = ref('')
 const draftFingerprint = ref('')
+const props = defineProps({ compact: { type: Boolean, default: false } })
+const expanded = ref(false)
+const visibleItems = computed(() => {
+  if (!props.compact || expanded.value) return items.value
+  // 首屏只给 5 条：优先未暂缓的（后端已排序，这里只截断，不重排）
+  return items.value.filter(item => item.status !== 'deferred').slice(0, 5)
+})
 const editingItem = computed(() => items.value.find(row => row.key === editing.value) || null)
 const contentChanged = computed(() => !!editingItem.value && editingItem.value.fingerprint !== draftFingerprint.value)
 const reason = ref(''), dueOn = ref(''), deadlineSource = ref(''), deadlineConfirmed = ref(false)
@@ -95,9 +116,10 @@ function editDecision(item) {
 async function load() {
   const current = ++sequence
   const account = store.currentAccountId
-  items.value = []; activeCount.value = 0; error.value = ''; notice.value = ''
+  items.value = []; activeCount.value = 0; error.value = ''; noAccount.value = false; notice.value = ''
   if (editing.value && editingAccount.value !== account) closeForm()
-  if (!account) { loading.value = false; error.value = '请先选择账本'; return }
+  // 未选账本与查询失败是两种空态：前者只提示选账本（侧栏选择器去选），后者才暗示「无法判断」并给刷新
+  if (!account) { loading.value = false; noAccount.value = true; return }
   loading.value = true
   try {
     const result = await getBusinessTodos(asOf.value)

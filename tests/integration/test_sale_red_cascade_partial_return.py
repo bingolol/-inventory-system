@@ -22,6 +22,7 @@
 价税合计 = 不含税 + 税额。
 """
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import func
@@ -179,9 +180,10 @@ def _max_move_id(db):
     return db.query(func.max(AccountMove.id)).scalar() or 0
 
 
-def _sale_return_moves_after(db, move_id):
+def _red_cascade_moves_after(db, move_id):
+    """红票级联凭证走发票族：source_model=invoice、source_id=红票 id（#337）。"""
     return db.query(AccountMove).filter(
-        AccountMove.source_type == 'sale_return',
+        AccountMove.source_type == 'invoice',
         AccountMove.id > move_id,
     ).all()
 
@@ -196,7 +198,7 @@ def _move_amounts(db, move):
 
 
 def _only_move(db, before):
-    moves = _sale_return_moves_after(db, before)
+    moves = _red_cascade_moves_after(db, before)
     assert len(moves) == 1, [(m.id, m.source_type, m.source_id) for m in moves]
     return moves[0]
 
@@ -232,6 +234,11 @@ def test_multi_line_red_with_lines_writes_off_red_gross(client, db):
     move = _only_move(db, before)
     amounts = _move_amounts(db, move)
 
+    # 红票级联凭证的来源是红票本身：发票族类型 + 红票 id，查得回红票（#337）
+    assert move.source_type == 'invoice', (move.source_type, move.source_id)
+    assert move.source_id == red.id, (move.source_type, move.source_id)
+    assert move.move_type == 'sale_return'
+
     assert amounts['1122'] == (Decimal('0'), Decimal('252.30')), amounts['1122']
     assert amounts['6001'] == (Decimal('230.00'), Decimal('0')), amounts['6001']
     assert amounts['222101'] == (Decimal('22.30'), Decimal('0')), amounts['222101']
@@ -260,6 +267,11 @@ def test_no_line_red_single_line_after_partial_return_writes_off_red_gross(clien
 
     move = _only_move(db, before)
     amounts = _move_amounts(db, move)
+
+    # 无行红票 + 部分退货分支（_cascade._cascade_sale）同样写红票来源（#337）
+    assert move.source_type == 'invoice', (move.source_type, move.source_id)
+    assert move.source_id == red.id, (move.source_type, move.source_id)
+    assert move.move_type == 'sale_return'
 
     assert amounts['1122'] == (Decimal('0'), Decimal('226.00')), amounts['1122']
     assert amounts['6001'] == (Decimal('200.00'), Decimal('0')), amounts['6001']
@@ -291,3 +303,48 @@ def test_no_line_red_multi_line_original_is_blocked_by_review_gate(client, db):
     response = _reverse(client, blue.id, red.id)
     assert response.status_code in (400, 409, 422), response.text
     assert response.json()['error']['code'] == 'RED_INVOICE_REVIEW_REQUIRED', response.text
+
+
+def test_revenue_invoice_facts_cover_red_voucher_lines(client, db):
+    """红票凭证行按发票族键覆盖到红票（#337）：revenue_invoice_facts 反查键回归。
+
+    红票冲销后红票级联凭证 source=(invoice, 红票 id)；带销售单关联的红票进
+    facts 查询后，凭证行覆盖定位必须用发票族反查——键换回 sale_return 会
+    查空（红票级联凭证的写入口径已退役）。
+    """
+    _switch_to_general(client)
+    product_a, _ = api_create_product(client, _headers())
+    _seed_stock(product_a)
+
+    blue, order_id = _quick_sale_multi_line(client, db, [
+        (product_a, 3, '100.00', '0.13'),
+    ])
+    red = _multi_line_red_with_lines(client, db, blue, [
+        (0, 3, '-300.00', '-39.00', '-339.00'),
+    ])
+    assert red.review_status_l1 == 'confirmed', red.review_status_l1
+    response = _reverse(client, blue.id, red.id)
+    assert response.status_code == 200, response.text
+    db.expire_all()
+
+    # 生产红票创建不带订单关联（related_order_* 为空，不进 facts 查询集合）；
+    # 本用例钉覆盖定位的反查键，补上关联模拟带关联的红票。
+    red.related_order_type = 'sale_order'
+    red.related_order_id = order_id
+    db.commit()
+    db.expire_all()
+
+    from crud.finance._snapshot import LedgerSnapshot
+    from services.report_trace import SnapshotTraceSource
+
+    account_id = get_account_id()
+    end_dt = datetime(2026, 6, 30, 23, 59, 59)
+    sn = LedgerSnapshot(db, account_id, bs_cutoff=end_dt,
+                        period_start=datetime(2026, 6, 1),
+                        period_end=end_dt)
+    source = SnapshotTraceSource(db, sn, account_id)
+    facts = source.revenue_invoice_facts(
+        datetime(2026, 6, 1), datetime(2026, 6, 30, 23, 59, 59))
+    by_id = {fact.invoice_id: fact for fact in facts}
+    assert by_id[red.id].covered_aml_ids, '红票级联凭证行应按发票族键覆盖到红票'
+    assert by_id[blue.id].covered_aml_ids, '蓝票销售凭证行应照常覆盖'

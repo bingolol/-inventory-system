@@ -101,12 +101,42 @@ class PersonalAdvanceRepaymentOut(BaseModel):
     id: int
     account_id: int
     advance_id: Optional[int] = Field(
-        default=None, description="关联垫付单；待分配偿还为空，表示尚未指定冲哪张单")
+        default=None, description="关联垫付单；待分配偿还为空，表示尚未指定冲哪张单；明细归属真相见分配明细")
     amount: Decimal = Field(validation_alias="amount_l1")
     repayment_date: datetime = Field(validation_alias="repayment_date_l1")
     bank_account_id: Optional[int] = None
     bank_transaction_id: Optional[int] = None
     description: str
+    allocation_status: str = Field(
+        default="pending", description="分配推进状态: pending 未分完 / allocated 已全额分配")
+    is_reversed: bool = False
+    reversed_at: Optional[datetime] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+
+class RepaymentAllocationInput(BaseModel):
+    """分配到一张垫付单的明细行"""
+    advance_id: int = Field(..., description="分配目标垫付单ID")
+    amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2,
+                            description="分配金额；分配合计不得超过偿还的可分配余额，单张不得超过该垫付单未还余额")
+
+
+class RepaymentAllocationCreate(BaseModel):
+    """一笔偿还拆多行分配到多张垫付单（每行可部分金额）。分配不改总账，只改明细归属。"""
+    allocations: list[RepaymentAllocationInput] = Field(
+        ..., min_length=1, description="分配明细行；同一偿还对同一垫付单只允许一条活跃明细")
+
+
+class RepaymentAllocationOut(BaseModel):
+    id: int
+    account_id: int
+    repayment_id: int
+    advance_id: int
+    amount: Decimal = Field(validation_alias="amount_l1")
+    source_type: str
+    source_id: int
     is_reversed: bool = False
     reversed_at: Optional[datetime] = None
     created_at: datetime

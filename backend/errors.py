@@ -178,6 +178,8 @@ class ErrorCode(str, Enum):
     ACCOUNT_SELECTION_REQUIRED = 'ACCOUNT_SELECTION_REQUIRED'
     ACCOUNT_MISMATCH = 'ACCOUNT_MISMATCH'
     INSTANCE_MISMATCH = 'INSTANCE_MISMATCH'
+    # 账套存在但总账未初始化（写链懒建）：读侧显式缺口，不折 0、不 500
+    LEDGER_NOT_INITIALIZED = "LEDGER_NOT_INITIALIZED"
 
     # 小微资格期间事实（所属期资格资料，entity_qualification_facts）
     QUALIFICATION_FACT_NOT_FOUND = 'QUALIFICATION_FACT_NOT_FOUND'
@@ -226,6 +228,11 @@ class ErrorCode(str, Enum):
     PERSONAL_CATEGORY_INVALID = "PERSONAL_CATEGORY_INVALID"
     PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID = "PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID"
     REPAYMENT_ALREADY_REVERSED = "REPAYMENT_ALREADY_REVERSED"
+    # 偿还分配明细（#305）
+    ALLOCATION_EXCEEDS_REPAYMENT = "ALLOCATION_EXCEEDS_REPAYMENT"
+    ALLOCATION_EXCEEDS_ADVANCE_BALANCE = "ALLOCATION_EXCEEDS_ADVANCE_BALANCE"
+    ALLOCATION_DUPLICATE = "ALLOCATION_DUPLICATE"
+    ALLOCATION_ALREADY_REVERSED = "ALLOCATION_ALREADY_REVERSED"
 
     # 项目成本归集 (9.6xxx)
     PROJECT_NOT_FOUND = "PROJECT_NOT_FOUND"
@@ -703,6 +710,12 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "账本存在 {count} 条{label}，无法删除",
         "STOP_RETRYING. 账本有关联业务数据，无法删除。请先清理关联数据或向用户确认是否停用账本。"
     ),
+    ErrorCode.LEDGER_NOT_INITIALIZED: (
+        409, ActionType.USER_INPUT,
+        "账套「{account_name}」(ID={account_id}) 还没有建立账本，无法生成财务报表；请先初始化账本再试",
+        "STOP_RETRYING. 该账套尚未初始化总账，读不出报表数值；先引导用户初始化账本或选择已有账套，"
+        "不要返回全 0 报表，也不要代为补建账本。"
+    ),
 
     # 小微资格期间事实
     ErrorCode.QUALIFICATION_FACT_NOT_FOUND: (
@@ -872,6 +885,31 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.NONE,
         "偿还记录 #{repayment_id} 已冲红，不可重复操作",
         "STOP_RETRYING. 该偿还记录已冲红。"
+    ),
+    ErrorCode.ALLOCATION_EXCEEDS_REPAYMENT: (
+        422, ActionType.NONE,
+        "分配合计 {allocated_total} 超过偿还 #{repayment_id} 的可分配余额 {unallocated}"
+        "（偿还金额 {amount}，已分配 {already_allocated}）",
+        "STOP_RETRYING. 分配合计不得超过偿还金额的剩余可分配额；"
+        "请核对已分配明细后调低各行金额或减少分配行。"
+    ),
+    ErrorCode.ALLOCATION_EXCEEDS_ADVANCE_BALANCE: (
+        422, ActionType.NONE,
+        "分配 {amount} 超过垫付单 {advance_no} 的未还余额 {remaining}"
+        "（垫付总额 {advance_amount}，已还 {paid_amount}）",
+        "STOP_RETRYING. 单张垫付单的累计分配不得超过其未还余额；"
+        "请调低该行金额或改分到其他垫付单。"
+    ),
+    ErrorCode.ALLOCATION_DUPLICATE: (
+        409, ActionType.NONE,
+        "偿还 #{repayment_id} 已有分配到垫付单 {advance_no} 的活跃明细，不可重复分配",
+        "STOP_RETRYING. 同一偿还对同一垫付单只允许一条活跃分配明细；"
+        "如需调整金额请先撤销原分配再重新分配。"
+    ),
+    ErrorCode.ALLOCATION_ALREADY_REVERSED: (
+        409, ActionType.NONE,
+        "分配明细 #{allocation_id} 已回滚，不可重复操作",
+        "STOP_RETRYING. 该分配明细已回滚，归属已撤回。"
     ),
 
     # 项目成本归集（ADR-0007/#165）

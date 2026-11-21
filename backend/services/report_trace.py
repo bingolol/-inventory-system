@@ -559,8 +559,9 @@ class SnapshotTraceSource:
         """收入行的发票原料：销项票经关联销售单覆盖收入凭证行。
 
         蓝票的凭证行来自其关联销售单的凭证（凭证来源 sale_order）；红字票的
-        冲销凭证来源 sale_return、标识是红票本身。两边都只做「票 ↔ 凭证行」
-        的覆盖定位，不在此处定号，金额对账由装配层与行金额完成。
+        冲销凭证来源 invoice、标识是红票本身（凭证 source_model 写发票族，
+        按红票 id 查得回）。两边都只做「票 ↔ 凭证行」的覆盖定位，不在此处
+        定号，金额对账由装配层与行金额完成。
         """
         key_amounts = _pnl_key_amounts(self._db, self._sn, 'revenue', start, end)
         if not key_amounts:
@@ -586,7 +587,7 @@ class SnapshotTraceSource:
             if invoice.id in set(blue_ids):
                 covered_by_id[invoice.id] = blue_orders.get(invoice.related_order_id, [])
         for red_id, aml_ids in self._move_line_ids(
-                self._db, EntityType.SALE_RETURN.value, red_ids).items():
+                self._db, EntityType.INVOICE.value, red_ids).items():
             covered_by_id[red_id] = aml_ids
         orders = self._db.query(models.SaleOrder).filter(
             models.SaleOrder.id.in_({inv.related_order_id for inv in invoices}),

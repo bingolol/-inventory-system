@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { createRouter, createMemoryHistory } from 'vue-router'
 import { nextTick } from 'vue'
 
 vi.mock('../../src/api/taxDeclaration', () => ({
@@ -88,9 +89,17 @@ const REGISTRATIONS = [
   },
 ]
 
-async function mountView() {
+let currentRouter
+
+async function mountView(path = '/tax-payment-register') {
+  currentRouter = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+  })
+  await currentRouter.push(path)
+  await currentRouter.isReady()
   const wrapper = mount(TaxPaymentRegister, {
-    global: { plugins: [createPinia()], stubs, directives: { loading: {} } },
+    global: { plugins: [createPinia(), currentRouter], stubs, directives: { loading: {} } },
   })
   await flushPromises()
   return wrapper
@@ -98,7 +107,11 @@ async function mountView() {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getPaymentRegistrations.mockResolvedValue(REGISTRATIONS)
+  // 模拟后端 /tax/payment-registrations 的 tax_period 属期过滤（GET 参数语义）
+  getPaymentRegistrations.mockImplementation(params => Promise.resolve(
+    params?.tax_period
+      ? REGISTRATIONS.filter(row => row.tax_period === params.tax_period)
+      : REGISTRATIONS))
 })
 
 describe('缴款登记文案工具', () => {
@@ -212,6 +225,46 @@ describe('税务缴款登记页', () => {
     expect(changes.date_relation_note).toBe('已核对银行流水与税务回执，两个日期各自真实')
     expect(Object.values(changes).every(value => value !== null)).toBe(true)
     expect(Object.keys(changes)).not.toContain('declared_source_evidence')
+    wrapper.unmount()
+  })
+})
+
+describe('缴款登记页期间筛选（T2.4 链接参数）', () => {
+  it('?period= 进入期间筛选，按属期调后端过滤，只显示该属期登记行', async () => {
+    const wrapper = await mountView('/tax-payment-register?period=2025')
+    expect(getPaymentRegistrations).toHaveBeenCalledWith({ tax_period: '2025' })
+    const text = wrapper.text()
+    expect(text).toContain('已按税款所属期「2025」过滤')
+    expect(text).toContain('87.76')        // id 7，属期 2025
+    expect(text).not.toContain('375.42')   // 2026-Q3 行被过滤
+    wrapper.unmount()
+  })
+
+  it('无 period 参数时不过滤，全部属期可见且不显示过滤提示', async () => {
+    const wrapper = await mountView()
+    expect(getPaymentRegistrations).toHaveBeenCalledWith({})
+    const text = wrapper.text()
+    expect(text).toContain('375.42')
+    expect(text).not.toContain('已按税款所属期')
+    wrapper.unmount()
+  })
+
+  it('路由 query.period 变化跟随重新过滤；点「清除过滤」恢复全部', async () => {
+    const wrapper = await mountView('/tax-payment-register?period=2025')
+    expect(getPaymentRegistrations).toHaveBeenCalledWith({ tax_period: '2025' })
+
+    await currentRouter.push('/tax-payment-register?period=2026-Q3')
+    await flushPromises()
+    expect(getPaymentRegistrations).toHaveBeenLastCalledWith({ tax_period: '2026-Q3' })
+    expect(wrapper.text()).toContain('375.42')     // id 5 属期 2026-Q3
+    expect(wrapper.text()).not.toContain('87.76')  // 2025 行被过滤
+
+    const clearButton = wrapper.findAll('button').find(button => button.text().includes('清除过滤'))
+    await clearButton.trigger('click')
+    await flushPromises()
+    expect(getPaymentRegistrations).toHaveBeenLastCalledWith({})
+    expect(wrapper.text()).toContain('87.76')
+    expect(wrapper.find('[data-testid="register-period-filter"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

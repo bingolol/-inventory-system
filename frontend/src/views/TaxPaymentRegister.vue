@@ -1,5 +1,9 @@
 <template>
   <div>
+    <div v-if="route.query.from === 'guide'" class="from-guide">
+      <el-button link type="primary" @click="$router.back()">← 返回办税引导</el-button>
+      <span>所属期 {{ route.query.guidePeriod || '未带' }}</span>
+    </div>
     <StatCards :items="[
       { label: '登记行', value: registrations.length, color: 'primary' },
       { label: '待核登记', value: pendingCount, color: 'warning' },
@@ -19,6 +23,10 @@
         登记的是外部缴款事实（登记≠过账）：不生成凭证、不写付款；金额、税款所属期、
         税务查询日期、个人付款日期各自保留，未核实的字段标「待核」；双日期不同且未确认时
         即使字段齐全也标「日期关系待核」，确认后才允许转正式缴款。
+      </p>
+      <p v-if="periodFilter" class="register-filter" data-testid="register-period-filter">
+        已按税款所属期「{{ periodFilter }}」过滤
+        <el-button size="small" link @click="clearPeriodFilter">清除过滤</el-button>
       </p>
       <el-table :data="registrations" stripe v-loading="loading" empty-text="暂无缴款登记">
         <el-table-column prop="id" label="#" width="60" />
@@ -139,7 +147,8 @@
 
 <script setup>
 // 税务缴款登记页（#289）：事实层 CRUD + 三口径差异展示。只展示不调平。
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
@@ -174,6 +183,19 @@ const form = ref({ ...EMPTY_FORM })
 
 const onDiffLoaded = summary => { unmatchedCount.value = summary?.unmatched ?? 0 }
 
+// 链接参数 ?period= 进入期间筛选（后端 /tax/payment-registrations 支持 tax_period 过滤）；
+// 路由参数变化（含清除过滤）时跟随并重新拉取
+const route = useRoute()
+const router = useRouter()
+const periodFilter = ref(route.query.period ? String(route.query.period) : '')
+watch(() => route.query.period, value => {
+  periodFilter.value = value ? String(value) : ''
+  fetchData()
+})
+const clearPeriodFilter = () => {
+  router.replace({ query: { ...route.query, period: undefined } })
+}
+
 // 日期关系待核独立于字段级待核：字段填齐但双日期未确认的行也计入待核登记
 const pendingCount = computed(() => registrations.value.filter(
   row => row.verification_status === 'pending' || row.date_relation_status === 'pending').length)
@@ -181,7 +203,8 @@ const pendingCount = computed(() => registrations.value.filter(
 const fetchData = async () => {
   loading.value = true
   try {
-    registrations.value = (await getPaymentRegistrations()) || []
+    registrations.value = (await getPaymentRegistrations(
+      periodFilter.value ? { tax_period: periodFilter.value } : {})) || []
   } catch (e) { handleError(e, { defaultMsg: '加载缴款登记失败' }) }
   finally { loading.value = false }
 }
@@ -261,8 +284,10 @@ defineExpose({ unmatchedCount })
 </script>
 
 <style scoped>
+.from-guide { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; color: var(--text-regular); font-size: 13px; }
 .register-card { margin-bottom: 14px; }
 .register-hint { color: var(--text-regular); font-size: 13px; line-height: 1.6; margin: 0 0 10px; }
+.register-filter { color: var(--el-color-primary); font-size: 13px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
 .register-pending { color: var(--el-color-warning-dark-2); }
 .register-tag { margin-right: 4px; }
 </style>

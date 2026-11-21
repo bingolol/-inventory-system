@@ -144,6 +144,18 @@ export function parseError(error) {
 }
 
 /**
+ * 结果未知判定：请求已发出但没有拿到业务结论时，不能当作失败让用户重试。
+ * 判据：无 response（网络中断/超时/连接被重置）或 5xx；4xx 有明确业务原因，属于「已知失败」。
+ * 主动取消也不是结果未知：请求没有到达后端，不存在「可能已入账」。
+ */
+export function isResultUnknown(error) {
+  if (axios.isCancel(error)) return false
+  const status = error?.response?.status
+  if (!status) return true   // 超时、断网、连接被重置
+  return status >= 500        // 4xx 有明确业务原因，属于「已知失败」
+}
+
+/**
  * 统一错误处理器（增强版）
  *
  * @param {Error} error - Axios 错误对象

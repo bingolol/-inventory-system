@@ -57,11 +57,58 @@ def get_personal_advance(db: Session, account_id: int, advance_id: int):
 
 
 def list_repayments_by_advance(db: Session, account_id: int, advance_id: int):
-    """列出某笔垫付单的全部偿还记录（按时间正序）"""
-    return db.query(models.PersonalAdvanceRepayment).filter(
+    """列出某张垫付单获得分配的全部偿还记录（按时间正序）。
+
+    归属真相源是分配明细（#305）：只取有活跃分配行（未回滚）的偿还记录，
+    不再按 PersonalAdvanceRepayment.advance_id 判归属。
+    """
+    return db.query(models.PersonalAdvanceRepayment).join(
+        models.PersonalAdvanceRepaymentAllocation,
+        models.PersonalAdvanceRepaymentAllocation.repayment_id == models.PersonalAdvanceRepayment.id,
+    ).filter(
         models.PersonalAdvanceRepayment.account_id == account_id,
-        models.PersonalAdvanceRepayment.advance_id == advance_id,
+        models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+        models.PersonalAdvanceRepaymentAllocation.advance_id == advance_id,
+        models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
     ).order_by(models.PersonalAdvanceRepayment.repayment_date_l1.asc()).all()
+
+
+def active_allocated_for_advance(db: Session, account_id: int, advance_id: int) -> Decimal:
+    """该垫付单从分配明细累计到的活跃已分配金额（paid_amount_l4 的派生真相源）"""
+    value = db.query(
+        sqlfunc.coalesce(sqlfunc.sum(models.PersonalAdvanceRepaymentAllocation.amount_l1), 0)
+    ).filter(
+        models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+        models.PersonalAdvanceRepaymentAllocation.advance_id == advance_id,
+        models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
+    ).scalar()
+    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def repayment_allocated_total(db: Session, account_id: int, repayment_id: int) -> Decimal:
+    """该偿还记录已分配到各垫付单的活跃金额合计"""
+    value = db.query(
+        sqlfunc.coalesce(sqlfunc.sum(models.PersonalAdvanceRepaymentAllocation.amount_l1), 0)
+    ).filter(
+        models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+        models.PersonalAdvanceRepaymentAllocation.repayment_id == repayment_id,
+        models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
+    ).scalar()
+    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def repayment_unallocated_total(db: Session, repayment) -> Decimal:
+    """单笔偿还的剩余待分配额 = 偿还金额 − 活跃分配合计（差额只显式存在，不调平）"""
+    allocated = repayment_allocated_total(db, repayment.account_id, repayment.id)
+    return (_d(repayment.amount_l1) - allocated).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def list_allocations_by_repayment(db: Session, account_id: int, repayment_id: int):
+    """列出某笔偿还的分配明细（含已回滚行，供审计追溯），按创建顺序"""
+    return db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+        models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+        models.PersonalAdvanceRepaymentAllocation.repayment_id == repayment_id,
+    ).order_by(models.PersonalAdvanceRepaymentAllocation.id.asc()).all()
 
 
 def get_repayment(db: Session, account_id: int, repayment_id: int):
@@ -101,28 +148,33 @@ def get_personal_advance_summary(db: Session, account_id: int):
 
 
 def list_unallocated_repayments(db: Session, account_id: int):
-    """列出待分配偿还记录（未指定垫付单、未冲红），按偿还日期正序"""
-    return db.query(models.PersonalAdvanceRepayment).filter(
+    """列出有剩余待分配额的偿还记录（未冲红），按偿还日期正序。
+
+    待分配的判据是「活跃分配合计 < 偿还金额」（#305 分配明细为归属真相源）：
+    部分分配的偿还记录仍在此列，随分配推进递减，分完即出列。
+    """
+    repayments = db.query(models.PersonalAdvanceRepayment).filter(
         models.PersonalAdvanceRepayment.account_id == account_id,
-        models.PersonalAdvanceRepayment.advance_id.is_(None),
         models.PersonalAdvanceRepayment.is_reversed == False,
     ).order_by(models.PersonalAdvanceRepayment.repayment_date_l1.asc()).all()
+    return [row for row in repayments if repayment_unallocated_total(db, row) > 0]
 
 
 def get_pending_repayment_total(db: Session, account_id: int) -> Decimal:
-    """待分配偿还款合计：已关联流水并过账、但尚未指定冲哪张垫付单的金额。
+    """待分配偿还款合计：各未冲红偿还记录的剩余待分配额之和。
 
-    直接取偿还记录求和，不由「台账未还 − 2241 总账余额」的差额反推——
-    差额可能还含其他成因，反推会把它们一并算成待分配偿还。
+    逐笔取「偿还金额 − 活跃分配合计」，不由「台账未还 − 2241 总账余额」的差额
+    反推——差额可能还含其他成因，反推会把它们一并算成待分配偿还。
     """
-    value = db.query(
-        sqlfunc.coalesce(sqlfunc.sum(models.PersonalAdvanceRepayment.amount_l1), 0)
-    ).filter(
+    repayments = db.query(models.PersonalAdvanceRepayment).filter(
         models.PersonalAdvanceRepayment.account_id == account_id,
-        models.PersonalAdvanceRepayment.advance_id.is_(None),
         models.PersonalAdvanceRepayment.is_reversed == False,
-    ).scalar()
-    return _d(value).quantize(Q2, rounding=ROUND_HALF_UP)
+    ).all()
+    total = sum(
+        (repayment_unallocated_total(db, row) for row in repayments),
+        Decimal("0"),
+    )
+    return total.quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def get_personal_advance_totals(db: Session, account_id: int):

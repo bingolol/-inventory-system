@@ -30,7 +30,7 @@
           <el-option v-for="opt in enumsStore.orderStatusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
       </FilterBar>
-      <el-table :data="list" stripe style="width:100%" v-loading="loading" show-summary :summary-method="getSummaries">
+      <el-table :data="list" stripe style="width:100%" v-loading="loading" show-summary :summary-method="getSummaries" :row-class-name="orderRowClass">
         <template #empty>
           <el-empty :description="'暂无' + emptyLabel" />
         </template>
@@ -195,7 +195,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import partnersApi from '../api/partners'
 import invoicesApi from '../api/invoices'
@@ -234,7 +234,9 @@ const props = defineProps({
   onCancel: { type: Function, default: null },
   onReturn: { type: Function, default: null },
   onCustomAction: { type: Function, default: null },
-  rowActions: { type: Array, default: () => [] }
+  rowActions: { type: Array, default: () => [] },
+  // 待办直达定位的单据 id（/supply-chain?order=<id> 由宿主透传），非 null 时定位高亮
+  focusOrderId: { type: Number, default: null }
 })
 
 const isDeleteBlocked = (row) => {
@@ -275,6 +277,26 @@ const {
   // 未显式传 prop 时回落到 terminology 配置（sale/purchase 均默认带价）
   autoFillPrice: props.autoFillPrice ?? term.value.autoFillPrice
 })
+
+const highlightOrderId = ref(null)
+let locatedOrderId = null
+// 触发时机：列表每次加载完都尝试（待办进入时列表还没回来）；定位按参数值只
+// 消费一次——翻页/重查不重复警告，重新带参进入才重试。定位失败显式警告，不静默。
+watch([list, () => props.focusOrderId], () => {
+  const id = props.focusOrderId
+  if (id === null || id === locatedOrderId) return
+  locatedOrderId = id
+  const row = list.value.find(item => item.id === id)
+  if (!row) {
+    ElMessage.warning(`待定位的单据 #${id} 不在当前列表，可能已删除或不在当前页；请核对筛选条件后查找。`)
+    return
+  }
+  highlightOrderId.value = id
+})
+
+function orderRowClass({ row }) {
+  return highlightOrderId.value !== null && row.id === highlightOrderId.value ? 'row-focus' : ''
+}
 
 async function loadPartnerOptions() {
   const fn = props.orderType === 'sale'
@@ -470,6 +492,7 @@ async function handleEditSave() {
 </script>
 
 <style scoped>
+:deep(tr.row-focus > td.el-table__cell) { background-color: var(--warning-light) !important; }
 .evidence-line {
   margin-bottom: 8px;
   font-size: 12px;
