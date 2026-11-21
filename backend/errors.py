@@ -178,6 +178,8 @@ class ErrorCode(str, Enum):
     ACCOUNT_SELECTION_REQUIRED = 'ACCOUNT_SELECTION_REQUIRED'
     ACCOUNT_MISMATCH = 'ACCOUNT_MISMATCH'
     INSTANCE_MISMATCH = 'INSTANCE_MISMATCH'
+    # 账套存在但总账未初始化（写链懒建）：读侧显式缺口，不折 0、不 500
+    LEDGER_NOT_INITIALIZED = "LEDGER_NOT_INITIALIZED"
 
     # 小微资格期间事实（所属期资格资料，entity_qualification_facts）
     QUALIFICATION_FACT_NOT_FOUND = 'QUALIFICATION_FACT_NOT_FOUND'
@@ -702,6 +704,12 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.USER_CONFIRM,
         "账本存在 {count} 条{label}，无法删除",
         "STOP_RETRYING. 账本有关联业务数据，无法删除。请先清理关联数据或向用户确认是否停用账本。"
+    ),
+    ErrorCode.LEDGER_NOT_INITIALIZED: (
+        409, ActionType.USER_INPUT,
+        "账套「{account_name}」(ID={account_id}) 还没有建立账本，无法生成财务报表；请先初始化账本再试",
+        "STOP_RETRYING. 该账套尚未初始化总账，读不出报表数值；先引导用户初始化账本或选择已有账套，"
+        "不要返回全 0 报表，也不要代为补建账本。"
     ),
 
     # 小微资格期间事实
