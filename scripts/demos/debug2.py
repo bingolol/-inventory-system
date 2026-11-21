@@ -37,8 +37,10 @@ s.commit();s.close()
 
 h={'X-Account-ID':'1','X-Operator':'user'}
 r=c.post('/api/bank/statement',headers=h,json={
+    'bank_account_id':baid,
     'period_start':'2025-01-01','period_end':'2025-01-31',
     'opening_balance':3000,'closing_balance':3500,
+    'basis_source_type':'system_query','basis_source_detail':'调试脚本构造的对账单数字','basis_confirmed':True,
     'lines':[{'transaction_date':'2025-01-05','amount':500,'description':'收款'}]
 })
 print('stmt:',r.status_code)

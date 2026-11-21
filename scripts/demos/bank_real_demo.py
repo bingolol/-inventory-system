@@ -83,8 +83,10 @@ s.close()
 
 # ========= 5. 导入对账单 =========
 r=c.post("/api/bank/statement",headers=H,json={
+    "bank_account_id":ba_id,
     "period_start":"2025-01-01","period_end":"2025-01-31",
     "opening_balance":10000,"closing_balance":10285,
+    "basis_source_type":"system_query","basis_source_detail":"演示脚本构造的对账单数字","basis_confirmed":True,
     "lines":[
         {"transaction_date":"2025-01-06","amount":500,"description":"货款到账"},
         {"transaction_date":"2025-01-11","amount":-200,"description":"办公用品扣款"},

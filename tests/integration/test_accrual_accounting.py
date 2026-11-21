@@ -150,7 +150,10 @@ def test_second_bank_account_does_not_duplicate_opening_balance(client):
         "reference_no": "BANK-SECOND-IN",
     }, headers={"X-Account-ID": "1"})
     assert inflow.status_code == 200, inflow.text
-    assert inflow.json()["balance_after"] == "5000.00", "流入不得叠加已归属首账户的期初"
+    # 该账户没有带来源的余额依据 → 逐笔余额显式未知，不拿账户缓存或 0 顶替。
+    # 「期初不重复同步到第二账户」由上面 second["balance"] 与下面账户子账合计钉住。
+    assert inflow.json()["balance_after"] is None
+    assert inflow.json()["balance_status"] == "no_basis"
 
     accounts = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"}).json()["items"]
     assert sum(Decimal(item["balance"]) for item in accounts) == Decimal("105000.00"), \
@@ -277,7 +280,11 @@ def test_create_bank_transaction(client):
     data = response.json()
     assert data["transaction_type"] == "inflow"
     assert data["amount"] == "50000.00"
-    assert data["balance_after"] == "50000.00"  # 0 + 50000
+    # 无余额依据时逐笔余额显式未知；写入侧仍按 0 + 50000 累计账户余额
+    assert data["balance_after"] is None
+    assert data["balance_status"] == "no_basis"
+    accounts = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"}).json()["items"]
+    assert next(a for a in accounts if a["id"] == bank_account_id)["balance"] == "50000.00"
 
 
 def test_create_bank_transaction_outflow(client):
@@ -314,7 +321,11 @@ def test_create_bank_transaction_outflow(client):
     data = response.json()
     assert data["transaction_type"] == "outflow"
     assert data["amount"] == "30000.00"
-    assert data["balance_after"] == "70000.00"  # 100000 - 30000
+    # 无余额依据时逐笔余额显式未知；写入侧仍按 100000 - 30000 累计账户余额
+    assert data["balance_after"] is None
+    assert data["balance_status"] == "no_basis"
+    accounts = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"}).json()["items"]
+    assert next(a for a in accounts if a["id"] == bank_account_id)["balance"] == "70000.00"
 
 
 # ═══════════════════════════════════════════════════════════

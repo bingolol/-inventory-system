@@ -99,11 +99,15 @@ class TestRawExceptionPassthrough:
         assert err["data"]["details"] == "生成现金流量表失败"
 
     def test_bank_statement_import_failure_hides_raw_exception(self, client):
-        _bank_account(client)
+        bank_id = _bank_account(client)
         resp = client.post("/api/bank/statement", json={
             # 坏日期格式 → 命令层 datetime.strptime 抛 ValueError（非 BusinessError）
+            "bank_account_id": bank_id,
             "period_start": "2026/01/01", "period_end": "2026-01-31",
             "opening_balance": 0, "closing_balance": 100,
+            "basis_source_type": "system_query",
+            "basis_source_detail": "用例构造的对账单原文数字",
+            "basis_confirmed": True,
             "lines": [],
         }, headers=HEADERS)
         assert resp.status_code == 422, resp.text
@@ -267,14 +271,19 @@ class TestImportBadShape422:
         from commands.base import dispatch
         from commands.bank_reconcile import ImportBankStatement
 
-        db.add(models.BankAccount(account_id=1, bank_name="命令层校验银行",
-                                  account_number=f"CMD-ERRFIX-{_tag()}", balance_l4=0))
+        bank = models.BankAccount(account_id=1, bank_name="命令层校验银行",
+                                  account_number=f"CMD-ERRFIX-{_tag()}", balance_l4=0)
+        db.add(bank)
         db.commit()
         with pytest.raises(BusinessError) as caught:
             dispatch(ImportBankStatement(
                 account_id=1, operator="user",
+                bank_account_id=bank.id,
                 period_start="2026-06-01", period_end="2026-06-30",
                 opening_balance=0, closing_balance=100,
+                basis_source_type="system_query",
+                basis_source_detail="用例构造的对账单原文数字",
+                basis_confirmed=True,
                 lines=[line]), db)
         err = caught.value
         assert err.code == ErrorCode.VALIDATION_ERROR, err.code
@@ -353,10 +362,14 @@ class TestBankStatementAmountPrecisionPin:
     """
 
     def test_import_accepts_json_number_amounts_and_roundtrips(self, client):
-        _bank_account(client)
+        bank_id = _bank_account(client)
         resp = client.post("/api/bank/statement", json={
+            "bank_account_id": bank_id,
             "period_start": "2026-06-01", "period_end": "2026-06-30",
             "opening_balance": 0.1, "closing_balance": 123.46,
+            "basis_source_type": "system_query",
+            "basis_source_detail": "用例构造的对账单原文数字",
+            "basis_confirmed": True,
             "lines": [
                 {"transaction_date": "2026-06-05", "amount": 0.1, "description": "一位小数"},
                 {"transaction_date": "2026-06-06", "amount": 123.45, "description": "两位小数"},

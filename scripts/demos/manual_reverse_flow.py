@@ -469,8 +469,12 @@ section("7. 银行对账 + 第一次月结")
 #   对账单 closing_balance = 305000，并在 lines 里录入资产处置款5000以便匹配
 #   （收款16950已红冲 → 系统中inflow和outflow相互抵消，无需录入对账单）
 post("/api/bank/statement", {
+    "bank_account_id": BANK_ID,
     "period_start": "2026-06-01", "period_end": "2026-06-30",
     "opening_balance": 300000, "closing_balance": 305000,
+    "basis_source_type": "system_query",
+    "basis_source_detail": "演示脚本构造的对账单数字（期初300000+资产处置5000）",
+    "basis_confirmed": True,
     "lines": [
         {"transaction_date": "2026-06-21", "amount": 5000, "description": "资产处置款"},
     ],

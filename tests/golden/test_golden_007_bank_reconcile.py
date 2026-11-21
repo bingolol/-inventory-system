@@ -70,9 +70,13 @@ class TestGolden007:
 
         # Step 1: 导入银行对账单
         r = c.post("/api/bank/statement", json={
+            "bank_account_id": s["bank_id"],
             "period_start": "2026-01-01", "period_end": "2026-01-31",
             "opening_balance": float(BANK_OPEN),
             "closing_balance": float(BANK_OPEN - BANK_FEE),
+            "basis_source_type": "system_query",
+            "basis_source_detail": "Golden 007 夹具构造的对账单原文数字",
+            "basis_confirmed": True,
             "lines": [{
                 "transaction_date": "2026-01-10",
                 "amount": float(-BANK_FEE),

@@ -8,23 +8,33 @@ sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操�
 from _client import post, get, extract_id
 
 
-def create_bank_statement(period_start, period_end, opening_balance,
-                          closing_balance, lines):
+def create_bank_statement(bank_account_id, period_start, period_end,
+                          basis_source_type, basis_source_detail, basis_confirmed,
+                          opening_balance=None, closing_balance=None, lines=None):
     """创建银行对账单。走 POST /api/bank/statement。
 
     参数：
+        bank_account_id: 银行账户 ID，余额依据只归属这个账户
         period_start, period_end: 对账单期间 "YYYY-MM-DD"
-        opening_balance: 期初余额
-        closing_balance: 期末余额（账面应余额）
+        basis_source_type: 依据录入方式，取值见 /api/enums 的 evidence_source_type
+        basis_source_detail: 依据正文（原件路径与 SHA256、观察时点、勾稽说明）
+        basis_confirmed: 该余额依据是否已人工核对确认
+        opening_balance: 银行原文期初余额；银行没给就留 None，不是 0
+        closing_balance: 银行原文期末余额；银行没给就留 None，不是 0
+                         期初与期末至少给一端，两端都空会被拒
         lines: 对账明细 [{"transaction_date": "2026-06-15", "amount": 101700, "description": "收款"}, ...]
                amount 正数=收款，负数=付款
     """
     return post("/api/bank/statement", {
+        "bank_account_id": bank_account_id,
         "period_start": period_start,
         "period_end": period_end,
         "opening_balance": opening_balance,
         "closing_balance": closing_balance,
-        "lines": lines,
+        "basis_source_type": basis_source_type,
+        "basis_source_detail": basis_source_detail,
+        "basis_confirmed": basis_confirmed,
+        "lines": lines or [],
     })
 
 
@@ -59,12 +69,19 @@ if __name__ == "__main__":
     set_account(1)
 
     print("1. 创建 6 月银行对账单")
+    accounts = get("/api/bank-accounts")
+    items = accounts.get("items", accounts) if isinstance(accounts, dict) else accounts
+    bank_account_id = items[0]["id"]
     bank_end = 500000 + 101700 - 113000 - 25000 - 3000 - 50 + 120
     stmt = create_bank_statement(
+        bank_account_id=bank_account_id,
         period_start="2026-06-01",
         period_end="2026-06-30",
         opening_balance=500000,
         closing_balance=bank_end,
+        basis_source_type="system_query",
+        basis_source_detail="示例：按银行对账单原文录入，原件路径与指纹在此写明",
+        basis_confirmed=True,
         lines=[
             {"transaction_date": "2026-06-22", "amount": 101700, "description": "收款"},
             {"transaction_date": "2026-06-25", "amount": -113000, "description": "付款采购"},

@@ -466,6 +466,44 @@ class ReportSourceMode:
     BOTH = "both"
 
 
+class EvidenceSourceType:
+    """证据的录入方式：这条事实/余额是怎么录进来的，不是「来自哪张单」。
+
+    与来源引用（source_ref）是两套词汇，不得并入 EntityType / ReportSourceKind。
+    人工记录的业务事实与银行对账单的余额依据共用这一份取值。
+    """
+    USER_STATEMENT = "user_statement"        # 用户口述
+    SCREENSHOT = "screenshot"                # 网页/手机截图
+    SYSTEM_QUERY = "system_query"            # 系统查询
+    FILE_RECOGNITION = "file_recognition"    # 文件识别
+
+
+class BankBalanceStatus:
+    """银行流水逐笔余额的读侧计算状态：算得出就给数，算不出就显式说清为什么。
+
+    未知一律不回退录入顺序缓存、不折成 0；界面按状态显示「未核实」而不是金额。
+    """
+    COMPUTED = "computed"                        # 有带来源的余额依据，按账内顺序算出
+    NO_BASIS = "no_basis"                        # 该账户没有带来源且已确认的余额依据
+    BASIS_INCONSISTENT = "basis_inconsistent"    # 依据自身不平：期初+逐行发生额≠期末
+    BASIS_CONFLICT = "basis_conflict"            # 多个依据算出不同余额，待核对
+
+
+EVIDENCE_SOURCE_TYPE_LABELS = {
+    EvidenceSourceType.USER_STATEMENT: "用户口述",
+    EvidenceSourceType.SCREENSHOT: "网页截图",
+    EvidenceSourceType.SYSTEM_QUERY: "系统查询",
+    EvidenceSourceType.FILE_RECOGNITION: "文件识别",
+}
+
+BANK_BALANCE_STATUS_LABELS = {
+    BankBalanceStatus.COMPUTED: "账内计算余额",
+    BankBalanceStatus.NO_BASIS: "未核实（无余额依据）",
+    BankBalanceStatus.BASIS_INCONSISTENT: "未核实（余额依据自身不平）",
+    BankBalanceStatus.BASIS_CONFLICT: "待核对（多个依据算出不同余额）",
+}
+
+
 # ── 派生：枚举值序列与校验正则 ──
 # schema pattern、MCP inputSchema、命令层校验、前端下拉都引用这里；
 # 在别处抄写值集合会被护栏 G-33 拦截（#139）。
@@ -486,6 +524,10 @@ PAYMENT_STATUS_VALUES = _enum_values(PaymentStatus)
 PAYMENT_METHOD_VALUES = _enum_values(PaymentMethod)
 PURCHASE_PURPOSE_VALUES = _enum_values(PurchasePurpose)
 BANK_ENTRY_KIND_VALUES = _enum_values(BankEntryKind)
+EVIDENCE_SOURCE_TYPE_VALUES = _enum_values(EvidenceSourceType)
+BANK_BALANCE_STATUS_VALUES = _enum_values(BankBalanceStatus)
+EVIDENCE_SOURCE_TYPE_PATTERN = _enum_pattern(EVIDENCE_SOURCE_TYPE_VALUES)
+BANK_BALANCE_STATUS_PATTERN = _enum_pattern(BANK_BALANCE_STATUS_VALUES)
 
 
 class IntakeBusinessPurpose:
@@ -901,6 +943,8 @@ ENUM_LABELS = {
     "bank_reconciliation_state": BANK_RECONCILIATION_STATE_LABELS,
     "recurring_amount_kind": RECURRING_AMOUNT_KIND_LABELS,
     "recurring_period_state": RECURRING_PERIOD_STATE_LABELS,
+    "evidence_source_type": EVIDENCE_SOURCE_TYPE_LABELS,
+    "bank_balance_status": BANK_BALANCE_STATUS_LABELS,
 }
 
 # ── 枚举导出映射（供 /api/enums 使用）──
@@ -972,4 +1016,8 @@ ALL_ENUMS = {
     # 周期费用计划：金额性质与逐月判定状态（前端下拉与状态词只从这里取）
     "recurring_amount_kind": RECURRING_AMOUNT_KIND_VALUES,
     "recurring_period_state": RECURRING_PERIOD_STATE_VALUES,
+    # 证据录入方式：人工事实与银行余额依据共用，前端下拉从这里取
+    "evidence_source_type": EVIDENCE_SOURCE_TYPE_VALUES,
+    # 银行逐笔余额的读侧计算状态：界面按状态显示「未核实」，不把未知折成 0
+    "bank_balance_status": BANK_BALANCE_STATUS_VALUES,
 }

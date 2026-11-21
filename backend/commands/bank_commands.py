@@ -27,6 +27,7 @@ from schemas.bank import (
     BankAccountOut,
     BankTransactionOut,
 )
+from services.bank_balance import transaction_payload
 from utils import _d
 from utils.price import ROUND_HALF_UP
 
@@ -191,7 +192,8 @@ class CreateBankTransactionHandler(CommandHandler):
                f"录入银行流水: {data.transaction_type} {transaction.amount_l1}", operator=cmd.operator)
 
         db.refresh(transaction)
-        return BankTransactionOut.model_validate(transaction)
+        return BankTransactionOut.model_validate(
+            transaction_payload(db, cmd.account_id, transaction))
 
 
 @dataclass

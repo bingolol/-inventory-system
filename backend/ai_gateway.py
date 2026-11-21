@@ -280,7 +280,7 @@ AI_CAPABILITIES: list[Capability] = [
                "核实转正：已核实即生成正式缴款（Payment+个人垫付+凭证）；所得税按登记实缴金额入账，少缴多缴都放行，申报与实缴差异保留展示不冲平（#298）；增值税/附加税仍须与快照剩余等额；双日期不同须先经订正填写日期关系确认说明，否则拒绝；无入参（传任何字段都拒，金额日期不可被外部指定），重复转正返回原缴款",
                canonical=True, replaces=[]),
     # ── 银行对账 ──
-    Capability("POST",   "/api/bank/statement",      "导入银行对账单", params_hint="period_start,period_end,opening_balance,closing_balance; 可选 lines[{transaction_date,amount,description}]", canonical=True, replaces=[]),
+    Capability("POST",   "/api/bank/statement",      "导入银行对账单", params_hint="bank_account_id,period_start,period_end,basis_source_type(user_statement/screenshot/system_query/file_recognition),basis_source_detail(原件路径与SHA256、观察时点),basis_confirmed; opening_balance/closing_balance 至少给银行原文的一端，没给的那端留空不是0; 可选 lines[{transaction_date,amount,description}]", canonical=True, replaces=[]),
     Capability("POST",   "/api/bank/reconcile",      "执行银行对账", params_hint="period:YYYY-MM", canonical=True, replaces=[]),
     Capability("POST",   "/api/bank/reconciliation/{id}/match", "强制匹配未达项", canonical=True, replaces=[]),
     Capability("POST",   "/api/bank/reconciliation/{id}/generate-entry", "生成手续费/利息凭证", canonical=True, replaces=[]),

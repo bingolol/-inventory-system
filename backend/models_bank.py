@@ -6,16 +6,29 @@ from database import Base
 
 
 class BankStatement(Base):
+    """银行对账单：银行原文给出的期初/期末余额与逐行发生额。
+
+    期初/期末各自可空——银行只给了一个观察点时，另一个就是没依据，空着而不是 0。
+    依据四列（来源类型/依据正文/已确认/操作人）在列上可空，只为容纳没有登记依据的
+    存量行；导入命令层必填。读侧余额计算只认依据齐全且已确认的行作锚点，
+    存量无依据行不当锚点，也不编造回填值。
+    """
     __tablename__ = "bank_statements"
     id = Column(Integer, primary_key=True, index=True)
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=False)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False)
     period_start = Column(Date, nullable=False)
     period_end = Column(Date, nullable=False)
-    opening_balance_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
-                                comment="[L1-外部] 对账单期初余额：导入对账单时按银行给出的期初数录入")
-    closing_balance_l1 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"external"},
-                                comment="[L1-外部] 对账单期末余额：导入对账单时按银行给出的期末数录入")
+    opening_balance_l1 = Column(Numeric(14, 2), info={"source":"external"},
+                                comment="[L1-外部] 对账单期初余额：银行给出的 period_start 日初数；没给就空着")
+    closing_balance_l1 = Column(Numeric(14, 2), info={"source":"external"},
+                                comment="[L1-外部] 对账单期末余额：银行给出的 period_end 日终数；没给就空着")
+    # 依据来源类型说的是「这条余额是怎么录进来的」（录入方式），与 source_ref 的
+    # 「来自哪张单」是两套词汇；取值唯一入口 enums.EvidenceSourceType
+    basis_source_type = Column(String(30), comment="录入方式（非来源引用），取值见 enums.EvidenceSourceType")
+    basis_source_detail = Column(Text, comment="依据正文：原件路径与指纹、观察时点、勾稽说明")
+    basis_confirmed = Column(Boolean, comment="该余额依据是否已人工核对确认")
+    operator = Column(String(50), comment="录入依据的操作者；由调用方带入")
     status = Column(String(20), default="draft")
     created_at = Column(DateTime, default=datetime.now)
 

@@ -20,6 +20,7 @@ from commands.base import dispatch
 from commands.bank_commands import CreateBankTransaction, RecognizeBankTransaction
 from commands.finance_commands import ReverseBankTransaction
 from operation_result import OperationResult, EntityType, OperationType
+from services.bank_balance import compute_bank_balances, transaction_payload
 
 router = APIRouter()
 
@@ -31,14 +32,19 @@ def list_bank_transactions(
     db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id)
 ):
-    """查询银行流水；流入/流出合计由查询侧对整个账户聚合，不受分页影响（#180）"""
+    """查询银行流水；流入/流出合计由查询侧对整个账户聚合，不受分页影响（#180）
+
+    逐笔余额先按该账户全部流水算完再分页，所以同一笔的计算余额不随页码或页大小变化。
+    显示顺序是累计顺序的倒序（交易时间→录入时间→账内编号），余额列才逐行递减得下去。
+    """
     base_filter = [
         BankTransaction.bank_account_id == bank_account_id,
         BankTransaction.account_id == account_id,
     ]
     query = db.query(BankTransaction).filter(
         *base_filter
-    ).order_by(BankTransaction.transaction_date_l1.desc(), BankTransaction.id.desc())
+    ).order_by(BankTransaction.transaction_date_l1.desc(),
+               BankTransaction.created_at.desc(), BankTransaction.id.desc())
     total = query.count()
     items = query.offset(pag.skip).limit(pag.limit).all()
 
@@ -47,13 +53,16 @@ def list_bank_transactions(
             *base_filter, BankTransaction.transaction_type == transaction_type
         ).scalar()).quantize(Q2, rounding=ROUND_HALF_UP)
 
-    summary = BankTransactionListSummary(
-        inflow_total=_type_total(TransactionType.INFLOW),
-        outflow_total=_type_total(TransactionType.OUTFLOW),
-    )
     try:
+        view = compute_bank_balances(db, account_id, bank_account_id)
+        summary = BankTransactionListSummary(
+            inflow_total=_type_total(TransactionType.INFLOW),
+            outflow_total=_type_total(TransactionType.OUTFLOW),
+        )
         return BankTransactionListResponse(
-            total=total, items=[BankTransactionOut.model_validate(t) for t in items],
+            total=total,
+            items=[BankTransactionOut.model_validate(
+                transaction_payload(db, account_id, t, view)) for t in items],
             summary=summary,
         )
     except Exception:

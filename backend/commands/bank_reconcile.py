@@ -7,24 +7,29 @@ from typing import Any, List, Optional
 from .base import Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank_reconcile import BankReconcileEngine
-from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG
+from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG, legal_values_text
+from enums import EVIDENCE_SOURCE_TYPE_LABELS
 from lineage import reads, writes
 from models_bank import BankReconciliation, BankStatement, BankStatementLine
 
 
 @dataclass
 class ImportBankStatement(Command):
+    bank_account_id: int = 0    # 必填：余额依据只归属显式指定的那个银行账户
     period_start: str = ""      # YYYY-MM-DD
     period_end: str = ""        # YYYY-MM-DD
-    opening_balance: float = 0
-    closing_balance: float = 0
+    opening_balance: Optional[Decimal] = None   # 银行给的期初数；没给就空着，不是 0
+    closing_balance: Optional[Decimal] = None   # 银行给的期末数；没给就空着，不是 0
+    basis_source_type: str = ""     # 录入方式，取值见 enums.EvidenceSourceType
+    basis_source_detail: str = ""   # 依据正文：原件路径与指纹、观察时点、勾稽说明
+    basis_confirmed: Optional[bool] = None   # 必须显式声明是否已核对，不给默认
     lines: List[dict] = None    # [{transaction_date, amount, description}]
 
 
 @register(ImportBankStatement)
 class ImportBankStatementHandler(CommandHandler):
     # 对账单期初/期末余额与逐行发生额、交易日期在此录入：银行对账单原文数字，
-    # 是调节表起点与勾对计算的输入真相源。
+    # 是调节表起点与勾对计算的输入真相源，也是读侧逐笔余额计算的锚点。
     @writes(BankStatement.opening_balance_l1)
     @writes(BankStatement.closing_balance_l1)
     @writes(BankStatementLine.amount_l1)
@@ -34,17 +39,55 @@ class ImportBankStatementHandler(CommandHandler):
         from datetime import datetime
 
         ba = db.query(models.BankAccount).filter(
+            models.BankAccount.id == cmd.bank_account_id,
             models.BankAccount.account_id == cmd.account_id,
         ).first()
         if not ba:
             raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                                message=NO_BANK_ACCOUNT_MSG)
+                                data={"bank_account_id": cmd.bank_account_id})
+
+        period_start = datetime.strptime(cmd.period_start, "%Y-%m-%d").date()
+        period_end = datetime.strptime(cmd.period_end, "%Y-%m-%d").date()
+        if period_start > period_end:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"对账单期间起点 {period_start} 晚于终点 {period_end}，"
+                                 "期初/期末余额的生效边界无法确定"},
+            )
+
+        # 两端都空就是没有任何银行余额依据：这条记录不能当锚点，也不许拿 0 顶替
+        if cmd.opening_balance is None and cmd.closing_balance is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "opening_balance/closing_balance",
+                      "field_label": "对账单期初余额或期末余额（至少给出银行原文的一端）"},
+            )
+        if cmd.basis_source_type not in EVIDENCE_SOURCE_TYPE_LABELS:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"余额依据的录入方式不合法：{cmd.basis_source_type!r}，"
+                                 f"合法值：{legal_values_text(EVIDENCE_SOURCE_TYPE_LABELS.values())}"},
+            )
+        basis_detail = (cmd.basis_source_detail or "").strip()
+        if not basis_detail:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "basis_source_detail",
+                      "field_label": "余额依据正文（原件路径与指纹、观察时点）"},
+            )
+        if cmd.basis_confirmed is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "basis_confirmed",
+                      "field_label": "余额依据是否已人工核对确认"},
+            )
 
         stmt = models_bank.BankStatement(
             bank_account_id=ba.id, account_id=cmd.account_id,
-            period_start=datetime.strptime(cmd.period_start, "%Y-%m-%d").date(),
-            period_end=datetime.strptime(cmd.period_end, "%Y-%m-%d").date(),
+            period_start=period_start, period_end=period_end,
             opening_balance_l1=cmd.opening_balance, closing_balance_l1=cmd.closing_balance,
+            basis_source_type=cmd.basis_source_type, basis_source_detail=basis_detail,
+            basis_confirmed=cmd.basis_confirmed, operator=cmd.operator,
         )
         db.add(stmt); db.flush()
 
@@ -89,9 +132,14 @@ class ImportBankStatementHandler(CommandHandler):
             ))
 
         log_op(db, cmd.account_id, "import", "bank_statement", stmt.id,
-             f"导入对账单 {cmd.period_start}~{cmd.period_end}", operator=cmd.operator)
+             f"导入对账单 {cmd.period_start}~{cmd.period_end}（银行账户 {ba.bank_name} {ba.account_number}）"
+             f"；期初 {cmd.opening_balance if cmd.opening_balance is not None else '未给'}"
+             f"／期末 {cmd.closing_balance if cmd.closing_balance is not None else '未给'}"
+             f"；依据[{EVIDENCE_SOURCE_TYPE_LABELS[cmd.basis_source_type]}] {basis_detail}"
+             f"；已核对确认 {'是' if cmd.basis_confirmed else '否'}",
+             operator=cmd.operator)
         db.flush()
-        return {"id": stmt.id, "status": "imported"}
+        return {"id": stmt.id, "bank_account_id": ba.id, "status": "imported"}
 
 
 @dataclass
