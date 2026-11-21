@@ -9,8 +9,12 @@ export const getRecurringPlans = () => api.get('/recurring-expense-plans')
 export const createRecurringPlan = (data) => api.post('/recurring-expense-plans', data)
 export const getRecurringGaps = (period) => api.get('/recurring-expense-plans/gaps', { params: { period } })
 export const markRecurringPeriod = (data) => api.post('/recurring-expense-plans/periods', data)
+// 跨期补记关联：把一张已有费用单按原属期批量关联到计划；撤销为软撤销留痕
+export const linkPlanExpense = (data) => api.post('/recurring-expense-plans/links', data)
+export const unlinkPlanPeriod = (data) => api.post('/recurring-expense-plans/links/cancel', data)
 export default {
   getExpenses, createExpense, updateExpense,
   reverseExpense,
   getRecurringPlans, createRecurringPlan, getRecurringGaps, markRecurringPeriod,
+  linkPlanExpense, unlinkPlanPeriod,
 }

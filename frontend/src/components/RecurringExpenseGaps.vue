@@ -17,22 +17,111 @@
           <span class="rg-impact">{{ item.impact }}</span>
           <span class="rg-actions">
             <el-button link type="primary" size="small" @click="goExpense">去登记费用</el-button>
+            <el-button link type="primary" size="small" data-testid="link-expense"
+                       @click="openLinkDialog(item)">关联已有费用</el-button>
             <el-button link size="small" @click="mark(item, 'not_applicable')">本月不适用</el-button>
             <el-button link size="small" @click="mark(item, 'missing')">本月确认未发生</el-button>
           </span>
         </li>
       </ul>
+      <ul v-else-if="linked.length" class="rg-list rg-list-linked">
+        <li v-for="item in linked" :key="item.plan_id" class="rg-item">
+          <span class="rg-cat">{{ item.category }}</span>
+          <span class="rg-source">{{ item.link_source === 'explicit' ? '已关联费用' : '已有同期费用单' }}</span>
+          <span class="rg-amount">{{ formatAmount(item.amount) }}</span>
+          <span v-if="item.voucher" class="rg-voucher">
+            凭证 {{ item.voucher.name }}
+            <el-button link type="primary" size="small" data-testid="voucher-link"
+                       @click="goVoucher(item.voucher.id)">查看凭证</el-button>
+          </span>
+          <span v-if="item.link_source === 'explicit' && item.linked_at" class="rg-linked-meta">
+            {{ item.linked_by }} 于 {{ item.linked_at.slice(0, 10) }} 关联
+          </span>
+          <span v-if="item.cancellable" class="rg-actions">
+            <el-button link type="warning" size="small" data-testid="unlink-expense"
+                       @click="cancelLink(item)">撤销关联</el-button>
+          </span>
+          <span class="rg-impact">{{ item.impact }}</span>
+        </li>
+      </ul>
       <div v-else class="rg-hint">本月已登记的周期费用计划均已落实，或没有需要检查的计划。</div>
       <div class="rg-note">{{ note }}</div>
-    </template>  </div>
+    </template>
+
+    <el-dialog v-model="linkDialog.visible" title="关联已有费用" width="720px">
+      <template v-if="linkDialog.plan">
+        <div class="rg-link-plan">
+          计划「{{ linkDialog.plan.category }}」覆盖属期：{{ linkDialog.plan.period_start }} 至
+          {{ linkDialog.plan.period_end || `长期（这里到当前属期 ${period} 为止）` }}。
+          金额按原属期分摊，各期合计必须等于费用单总额。
+        </div>
+        <el-alert v-if="linkDialog.loadError" type="error" :closable="false" show-icon>
+          <template #title>{{ linkDialog.loadError }}</template>
+        </el-alert>
+        <template v-else>
+          <div class="rg-link-field">
+            <span class="rg-link-label">费用单（同类别、未冲红）</span>
+            <el-select v-model="linkDialog.expenseId" filterable placeholder="选择费用单"
+                       style="width:100%" data-testid="link-expense-select">
+              <el-option v-for="exp in linkDialog.expenses" :key="exp.id" :value="exp.id"
+                         :label="expenseOptionLabel(exp)">
+                <span class="rg-opt-date">{{ (exp.expense_date || '').slice(0, 10) }}</span>
+                <span class="rg-opt-amount">¥{{ Number(exp.amount).toFixed(2) }}</span>
+                <span class="rg-opt-desc">{{ expenseDesc(exp) }}</span>
+              </el-option>
+            </el-select>
+            <div v-if="linkDialog.expenseTotalTruncated" class="rg-link-truncated">
+              同类别费用单共 {{ linkDialog.expenseTotal }} 条，这里只显示前 {{ linkDialog.expenses.length }} 条；找不到目标单时先缩小登记日期再查。
+            </div>
+          </div>
+          <div class="rg-link-field">
+            <span class="rg-link-label">各属期分摊金额</span>
+            <el-table :data="linkDialog.rows" size="small" max-height="260"
+                      data-testid="link-period-table">
+              <el-table-column label="纳入" width="60" align="center">
+                <template #default="{ row }"><el-checkbox v-model="row.checked" /></template>
+              </el-table-column>
+              <el-table-column prop="period" label="属期" width="110" />
+              <el-table-column label="分摊金额（元）">
+                <template #default="{ row }">
+                  <el-input v-model="row.amount" size="small" placeholder="留空表示未填"
+                            :disabled="!row.checked" />
+                </template>
+              </el-table-column>
+            </el-table>
+            <div class="rg-link-tools">
+              <el-button size="small" data-testid="link-fill" @click="fillFromFirst">按首行已填金额填满其余勾选行</el-button>
+              <span class="rg-link-sum">勾选 {{ checkedCount }} 期，合计 {{ checkedSumLabel }}</span>
+            </div>
+            <div class="rg-link-hint">金额留空不会被自动补上；不确定的分摊先核实再填，不猜。</div>
+          </div>
+          <el-alert v-if="linkDialog.localError" type="warning" :closable="false" show-icon>
+            <template #title>{{ linkDialog.localError }}</template>
+          </el-alert>
+          <el-alert v-if="linkDialog.errorDetail" type="error" :closable="false" show-icon>
+            <template #title>后端拒绝本次关联（未生效），可取消勾选冲突属期或改金额后重新提交</template>
+            {{ linkDialog.errorDetail }}
+          </el-alert>
+        </template>
+      </template>
+      <template #footer>
+        <el-button @click="closeLinkDialog">取消</el-button>
+        <el-button v-if="linkDialog.lastBody" data-testid="link-retry"
+                   :loading="linkDialog.submitting" @click="retryLink">原样重试</el-button>
+        <el-button type="primary" data-testid="link-submit" :loading="linkDialog.submitting"
+                   @click="submitLink">提交关联</el-button>
+      </template>
+    </el-dialog>
+  </div>
 </template>
 
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import expensesApi from '../api/expenses'
-import { handleError } from '../utils/errorHandler'
+import { handleError, parseError } from '../utils/errorHandler'
+import { newRequestId } from '../utils/requestId'
 
 const props = defineProps({
   period: { type: String, default: '' },
@@ -46,6 +135,7 @@ const error = ref('')
 let requestSeq = 0
 
 const pending = computed(() => (data.value?.items || []).filter(i => i.state === 'pending'))
+const linked = computed(() => (data.value?.items || []).filter(i => i.state === 'expense_linked'))
 const note = computed(() => data.value?.coverage_note || '')
 const visible = computed(() => !!props.period)
 
@@ -57,6 +147,11 @@ function formatAmount(amount) {
 
 function goExpense() {
   router.push('/expenses')
+}
+
+// 凭证深链：账簿页凭证查询 tab 内按 move_id 打开详情
+function goVoucher(voucherId) {
+  router.push({ path: '/finance/books', query: { tab: 'journal', move_id: voucherId } })
 }
 
 async function mark(item, state) {
@@ -91,6 +186,197 @@ async function load() {
 
 watch(() => props.period, load, { immediate: true })
 
+// ── 关联已有费用弹窗 ──
+const LINK_DIALOG_INITIAL = {
+  visible: false, loading: false, loadError: '',
+  plan: null, expenses: [], expenseTotal: 0, expenseTotalTruncated: false,
+  expenseId: null, rows: [],
+  localError: '', errorDetail: '',
+  submitting: false, lastBody: null,
+}
+const linkDialog = ref({ ...LINK_DIALOG_INITIAL })
+
+const checkedRows = computed(() => linkDialog.value.rows.filter(r => r.checked))
+const checkedCount = computed(() => checkedRows.value.length)
+const checkedSumCents = computed(() => checkedRows.value.reduce(
+  (sum, row) => sum + (toCents(row.amount) ?? 0), 0))
+const checkedSumLabel = computed(() => `¥${(checkedSumCents.value / 100).toFixed(2)}`)
+const selectedExpense = computed(() => linkDialog.value.expenses.find(
+  exp => exp.id === linkDialog.value.expenseId) || null)
+
+// 金额按"分"做整数比较：浮点直接相加会出现 0.30000000000000004 这类噪声
+function toCents(value) {
+  if (value === '' || value === null || value === undefined) return null
+  const n = Number(value)
+  if (!Number.isFinite(n)) return null
+  return Math.round(n * 100)
+}
+
+function expenseDesc(exp) {
+  const text = String(exp.description || '')
+  return text.length > 40 ? `${text.slice(0, 40)}…` : text
+}
+
+function expenseOptionLabel(exp) {
+  return `${(exp.expense_date || '').slice(0, 10)} ¥${Number(exp.amount).toFixed(2)} ${expenseDesc(exp)}`
+}
+
+// 计划覆盖属期：period_start → period_end；period_end 为空表示长期，只列到当前属期
+function coveragePeriods(plan, currentPeriod) {
+  if (!plan?.period_start || !currentPeriod) return []
+  const end = plan.period_end || currentPeriod
+  const periods = []
+  const [startYear, startMonth] = plan.period_start.split('-').map(Number)
+  if (!startYear || !startMonth) return []
+  let year = startYear
+  let month = startMonth
+  // 防御上限 1200 期（100 年）：异常数据不进死循环
+  for (let guard = 0; guard < 1200; guard += 1) {
+    const period = `${year}-${String(month).padStart(2, '0')}`
+    if (period > end) break
+    periods.push(period)
+    month += 1
+    if (month > 12) { month = 1; year += 1 }
+  }
+  return periods
+}
+
+async function openLinkDialog(item) {
+  linkDialog.value = { ...LINK_DIALOG_INITIAL, visible: true, loading: true }
+  try {
+    const plans = (await expensesApi.getRecurringPlans()) ?? []
+    const plan = plans.find(p => p.id === item.plan_id)
+    if (!plan) {
+      linkDialog.value.loading = false
+      linkDialog.value.loadError = `找不到计划 #${item.plan_id}，可能已删除或已暂停；请重新读取缺口提示后再试。`
+      return
+    }
+    // getExpenses(params) 直接收 axios 的 params 对象：{ category, page_size }；
+    // 包一层 { params: ... } 会把参数嵌套丢掉，列表退回默认分页漏掉目标费用单
+    const page = await expensesApi.getExpenses({ category: plan.category, page_size: 200 })
+    const items = page?.items ?? []
+    linkDialog.value.plan = plan
+    linkDialog.value.expenses = items.filter(exp => !exp.is_reversed)
+    linkDialog.value.expenseTotal = page?.total ?? items.length
+    // 只按后端 total 与本页条数判定截断，不用前端过滤后的数量冒充分页事实
+    linkDialog.value.expenseTotalTruncated = (page?.total ?? 0) > items.length
+    linkDialog.value.rows = coveragePeriods(plan, props.period)
+      .map(period => ({ period, checked: true, amount: '' }))
+    linkDialog.value.loading = false
+  } catch (e) {
+    linkDialog.value.loading = false
+    linkDialog.value.loadError = parseError(e).message || '弹窗初始化失败'
+    handleError(e, { defaultMsg: '关联弹窗初始化失败' })
+  }
+}
+
+function closeLinkDialog() {
+  linkDialog.value = { ...LINK_DIALOG_INITIAL }
+}
+
+// 用户显式动作：不自动预填任何金额
+function fillFromFirst() {
+  const rows = linkDialog.value.rows
+  const source = rows.find(row => row.checked
+    && row.amount !== '' && row.amount !== null && row.amount !== undefined
+    && (toCents(row.amount) ?? 0) > 0)
+  if (!source) {
+    linkDialog.value.localError = '请先在第一行填好分摊金额，再点填满。'
+    return
+  }
+  for (const row of rows) {
+    if (row.checked && row !== source) row.amount = source.amount
+  }
+  linkDialog.value.localError = ''
+}
+
+function validateLocal() {
+  if (!linkDialog.value.plan) return '计划信息还没读出来，先等弹窗加载完成。'
+  if (!linkDialog.value.expenseId) return '请先选择要关联的费用单。'
+  if (!checkedRows.value.length) return '请至少勾选一个属期。'
+  const bad = checkedRows.value.find(row => (toCents(row.amount) ?? 0) <= 0)
+  if (bad) return `属期 ${bad.period} 的分摊金额必须是大于 0 的数字；不确定就先核实，不要猜。`
+  const expense = selectedExpense.value
+  if (!expense) return '所选费用单已不在列表里，请重新选择。'
+  const expenseCents = toCents(expense.amount)
+  if (checkedSumCents.value !== expenseCents) {
+    return `勾选属期的分摊合计 ¥${(checkedSumCents.value / 100).toFixed(2)}`
+      + ` 与费用单金额 ¥${((expenseCents ?? 0) / 100).toFixed(2)} 不一致，请调整后再提交。`
+  }
+  return ''
+}
+
+async function submitLink() {
+  const localError = validateLocal()
+  if (localError) {
+    linkDialog.value.localError = localError
+    return
+  }
+  linkDialog.value.localError = ''
+  linkDialog.value.errorDetail = ''
+  // 每次提交生成新请求号；「原样重试」复用 lastBody（含同号），成功关闭后重开必是新号
+  const body = {
+    plan_id: linkDialog.value.plan.id,
+    expense_id: linkDialog.value.expenseId,
+    items: checkedRows.value.map(row => ({ period: row.period, amount: row.amount })),
+    notes: '',
+    request_id: newRequestId(),
+  }
+  await sendLink(body)
+}
+
+function retryLink() {
+  // 逐字节复用上次请求体（含同请求号）：lastBody 保持同一对象引用，
+  // JSON.stringify 对同一对象序列化字节一致，后端指纹比对才能命中幂等重放
+  if (linkDialog.value.lastBody) sendLink(linkDialog.value.lastBody)
+}
+
+async function sendLink(body) {
+  linkDialog.value.submitting = true
+  try {
+    const result = await expensesApi.linkPlanExpense(body)
+    const replayed = result?.idempotent_replay ? '（幂等重放，未产生新关联）' : ''
+    ElMessage.success(`已关联 ${body.items.length} 个属期的费用${replayed}`)
+    closeLinkDialog()
+    await load()
+  } catch (e) {
+    // 弹窗不关：422 的具体说明就地完整展示，用户取消勾选或改金额后重新提交
+    const info = parseError(e)
+    const details = info.data?.details
+    linkDialog.value.errorDetail = details
+      ? `${info.message}：${typeof details === 'string' ? details : JSON.stringify(details)}`
+      : info.message
+    linkDialog.value.lastBody = body
+  } finally {
+    if (linkDialog.value.visible) linkDialog.value.submitting = false
+  }
+}
+
+async function cancelLink(item) {
+  try {
+    await ElMessageBox.confirm(
+      `撤销属期 ${props.period} 的费用关联？撤销后该属期回到未处理。`
+      + '注意：如需恢复对本费用单的关联，需先撤销同批次其余属期再整批重新关联；'
+      + '或改用另一张费用单单独关联本属期。',
+      '撤销关联',
+      { confirmButtonText: '撤销关联', cancelButtonText: '不撤销', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    const result = await expensesApi.unlinkPlanPeriod({
+      plan_id: item.plan_id, period: props.period, notes: '',
+    })
+    ElMessage.success(result?.already_cancelled
+      ? `属期 ${props.period} 的关联此前已撤销，无需重复操作`
+      : `已撤销属期 ${props.period} 的费用关联`)
+    await load()
+  } catch (e) {
+    handleError(e, { defaultMsg: '撤销关联失败' })
+  }
+}
+
 defineExpose({ refresh: load })
 </script>
 
@@ -99,12 +385,26 @@ defineExpose({ refresh: load })
 .rg-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
 .rg-title { font-size:13px; font-weight:600; color:var(--text-primary); }
 .rg-list { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:8px; }
+.rg-list-linked { margin-top:8px; padding-top:8px; border-top:1px dashed var(--border-lighter); }
 .rg-item { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px; color:var(--text-regular); }
 .rg-cat { font-weight:600; color:var(--text-primary); }
 .rg-kind { color:var(--text-secondary); }
 .rg-amount { font-family:var(--font-mono); }
+.rg-source { color:var(--color-success, #67c23a); }
+.rg-voucher { font-family:var(--font-mono); color:var(--text-primary); }
+.rg-linked-meta { color:var(--text-placeholder); font-size:11px; }
 .rg-impact { flex-basis:100%; color:var(--text-secondary); font-size:11px; }
 .rg-actions { display:flex; gap:6px; }
 .rg-hint { font-size:12px; color:var(--text-secondary); }
 .rg-note { margin-top:8px; font-size:11px; color:var(--text-placeholder); line-height:1.6; }
+.rg-link-plan { font-size:12px; color:var(--text-secondary); margin-bottom:12px; line-height:1.6; }
+.rg-link-field { margin-bottom:14px; }
+.rg-link-label { display:block; font-size:12px; color:var(--text-secondary); margin-bottom:6px; }
+.rg-opt-date { width:88px; display:inline-block; }
+.rg-opt-amount { width:90px; display:inline-block; font-family:var(--font-mono); }
+.rg-opt-desc { color:var(--text-secondary); }
+.rg-link-truncated { margin-top:4px; font-size:11px; color:var(--text-placeholder); }
+.rg-link-tools { display:flex; align-items:center; gap:10px; margin-top:8px; }
+.rg-link-sum { font-size:12px; color:var(--text-regular); font-family:var(--font-mono); }
+.rg-link-hint { margin-top:6px; font-size:11px; color:var(--text-placeholder); }
 </style>

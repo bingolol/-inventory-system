@@ -70,7 +70,9 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { getJournalMoves, getJournalMove } from '../api/finance'
 import { formatMoney, formatDate, formatDateTime } from '../utils/format'
 import { handleError } from '../api/index'
@@ -94,6 +96,52 @@ const { list, loading, filters, pagination, loadData, search, reset } = useList(
 
 const drawerVisible = ref(false)
 const detail = ref(null)
+
+// 凭证深链：/finance/books?tab=journal&move_id=N 直接打开详情。
+// 同一路由下的子组件可直接读 route.query；详情关闭时清掉 move_id，
+// 避免刷新后反复弹出。深链目标不存在时明确提示，不静默。
+const route = useRoute()
+const router = useRouter()
+
+async function openById(id) {
+  const moveId = Number(id)
+  // 深链目标不存在：明确提示并清参数，不留一个刷新后反复报错的 URL
+  if (!Number.isInteger(moveId) || moveId <= 0) {
+    ElMessage.error('凭证不存在或不属于当前账本')
+    router.replace({ query: { ...route.query, move_id: undefined } })
+    return
+  }
+  drawerVisible.value = true
+  detail.value = null
+  try {
+    detail.value = await getJournalMove(moveId)
+  } catch (e) {
+    drawerVisible.value = false
+    if (e?.response?.status === 404) {
+      ElMessage.error('凭证不存在或不属于当前账本')
+      router.replace({ query: { ...route.query, move_id: undefined } })
+    } else {
+      handleError(e, { defaultMsg: '加载凭证详情失败，请检查凭证是否存在' })
+    }
+  }
+}
+
+onMounted(() => {
+  if (route.query.move_id) openById(route.query.move_id)
+})
+
+// 组件已挂载后再次深链（同路由复用实例，如费用页再点一次「查看凭证」）：
+// query 变化时打开对应凭证；关闭详情清参数引起的 undefined 变化不处理
+watch(() => route.query.move_id, (moveId) => {
+  if (moveId) openById(moveId)
+})
+
+watch(drawerVisible, (open) => {
+  // 行点击等普通打开也清一次：不残留旧深链参数
+  if (!open && route.query.move_id) {
+    router.replace({ query: { ...route.query, move_id: undefined } })
+  }
+})
 
 const typeOptions = [
   { value: '', label: '全部' },
