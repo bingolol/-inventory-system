@@ -40,7 +40,7 @@ E2E_MODULES = [
     ('税务', ['tax-report.spec', 'tax-check.spec', 'tax-payment.spec', 'tax-evidence.spec']),
     ('系统巡检', ['dashboard.spec', 'business-todos.spec', 'navigation.spec', 'personal.spec',
                   'backup.spec', 'admin-permission.spec', 'isolation.spec', 'accountingGuide.spec',
-                  'consoleErrors.spec']),
+                  'consoleErrors.spec', 'account-identity.spec']),
     ('巧游回放', ['qiaoyou-full-replay.spec']),
 ]
 

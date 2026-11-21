@@ -2,7 +2,7 @@
   <div class="acct-panel">
     <p>当前账本：<b>{{ account?.name || '尚未选择' }}</b></p>
     <el-descriptions :column="2" border size="small">
-      <el-descriptions-item label="纳税人身份">{{ account?.taxpayer_type === 'general' ? '一般纳税人' : '小规模纳税人' }}</el-descriptions-item>
+      <el-descriptions-item label="纳税人身份">{{ taxpayerIdentityLabel(account?.taxpayer_type) }}</el-descriptions-item>
       <el-descriptions-item label="账本编号">{{ account?.id }}</el-descriptions-item>
       <el-descriptions-item label="从业人数">{{ account?.employee_count ?? '未采集' }}</el-descriptions-item>
       <el-descriptions-item label="资产总额">{{ account?.total_assets ?? '未采集' }}</el-descriptions-item>
@@ -19,6 +19,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useAccountStore } from '../stores/account'
+import { taxpayerIdentityLabel } from '../utils/taxpayerIdentity'
 const accountStore = useAccountStore()
 const account = computed(() => accountStore.currentAccount)
 </script>
