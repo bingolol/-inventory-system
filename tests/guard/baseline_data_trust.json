@@ -7,7 +7,7 @@
  },
  "counts": {
   "G-44": {
-   "count": 107,
+   "count": 105,
    "note": "ORM 列非空默认值：backend/models*.py 里 Column(default=...) 且默认值不属空值形态（None/now/空串）。计数口径按字段来源分两类：nullable=False 列的默认值属「声明层猜值」，可空列的默认值属冻结范围；has_invoice_l1 的默认值单列挂起。下调计数只随存量真实减少发生。"
   }
  },

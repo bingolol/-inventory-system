@@ -200,6 +200,10 @@ KNOWN_MISMATCHES: frozenset[tuple[str, str, str]] = frozenset({
     ('frontend/src/components/invoices/RedInvoiceDialog.vue#loadOriginal#getInvoice', ('GET', '/api/invoices/{}'), 'data'),
     ('frontend/src/views/Backup.vue#doBackup#hotBackup', ('POST', '/api/backup/hot'), 'detail'),
     ('frontend/src/views/BankAccounts.vue#loadAccounts#getBankAccounts', ('GET', '/api/bank-accounts'), 'summary'),
+    # 成因：作用域解析未识别 const 声明的箭头函数，loadReconciliation 体内读 `exists`
+    # （GET /bank/reconciliation 三态返回含 exists，后端已核）被误绑到上一作用域的
+    # getBankAccounts；真实端点响应含该键，此条目登记的是判据归因局限而非真漂移。
+    ('frontend/src/views/BankReconcile.vue#loadBankAccounts#getBankAccounts', ('GET', '/api/bank-accounts'), 'exists'),
     ('frontend/src/views/CashFlow.vue#load#getCashFlowTransactions', ('GET', '/api/cash-flows/transactions'), 'beginning_cash_balance'),
     ('frontend/src/views/CashFlow.vue#load#getCashFlowTransactions', ('GET', '/api/cash-flows/transactions'), 'ending_cash_balance'),
     ('frontend/src/views/CashFlow.vue#load#getCashFlowTransactions', ('GET', '/api/cash-flows/transactions'), 'net_cash_flow'),

@@ -177,7 +177,7 @@ def test_all_errorcode_refs_resolve():
 MESSAGE_OVERRIDE_BASELINE = {
     "ai_gateway.py": 1,
     "commands/bank_commands.py": 1,
-    "commands/bank_reconcile.py": 2,
+    "commands/bank_reconcile.py": 1,
     "crud/base.py": 1,
     "crud/invoice_linkage.py": 1,
     "engine_inventory.py": 1,
