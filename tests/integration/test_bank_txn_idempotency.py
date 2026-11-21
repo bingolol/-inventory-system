@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from helpers import make_headers
 from models import BankAccount, BankTransaction
@@ -137,7 +138,15 @@ class TestBankTransactionIdempotency:
         assert rows[0].id == first_id
 
     def test_unique_index_blocks_duplicate_row(self, db):
-        """DB 层兜底：同账本同请求号第二行落库被部分唯一索引拦下。"""
+        """DB 层兜底：同账本同请求号第二行落库被部分唯一索引拦下。
+
+        外键依赖先建齐（银行账户行 flush 成功），让第二行的 flush 唯一可能
+        异常就是唯一索引违规；断言收窄到 IntegrityError 且消息含 UNIQUE，
+        不用裸 Exception——否则索引被摘掉时外键违规照样把用例喂绿（伪钉）。
+        """
+        db.add(BankAccount(id=990001, account_id=1, bank_name="索引兜底银行",
+                           account_number="UQ-IDX-990001", balance_l4=Decimal("0.00")))
+        db.flush()
         base = dict(
             account_id=1,
             bank_account_id=990001,
@@ -146,10 +155,13 @@ class TestBankTransactionIdempotency:
             balance_after_l4=Decimal("100.00"),
             transaction_date_l1=datetime(2026, 6, 15),
             description="唯一索引兜底",
+            flow_category_l2="operating",
             is_reversed=False,
         )
         db.add(BankTransaction(client_request_id_l1="idx-txn-001", **base))
+        db.flush()
         db.add(BankTransaction(client_request_id_l1="idx-txn-001", **base))
-        with pytest.raises(Exception):
+        with pytest.raises(IntegrityError) as exc_info:
             db.flush()
+        assert "UNIQUE" in str(exc_info.value), str(exc_info.value)
         db.rollback()
