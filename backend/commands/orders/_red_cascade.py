@@ -308,6 +308,9 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice):
             f"销售退货 商品{red_item.product_id} 数量{quantity} 成本{cost} 收入{red_net}")
 
     if total_gross > 0:
+        # 凭证事实来源是红票本身：source_model=invoice、source_id=红票 id，
+        # 按红票查得回 invoices 表（trace 票号反查口径）；move_type 仍是
+        # sale_return，走销售退货冲红科目模板，两者是两个字段。
         post_journal(db, account_id, EntityType.SALE_RETURN.value, {
             "partner_id": order.customer_id or 0,
             "total_with_tax": total_gross.quantize(Q2, rounding=ROUND_HALF_UP),
@@ -315,7 +318,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice):
             "tax_amount": total_tax.quantize(Q2, rounding=ROUND_HALF_UP),
             "cost_return": total_cost.quantize(Q2, rounding=ROUND_HALF_UP),
             "taxpayer_type": taxpayer_type,
-            "source_model": EntityType.SALE_RETURN.value,
+            "source_model": EntityType.INVOICE.value,
             "source_id": red_invoice.id,
             "date": posting_dt,
         })

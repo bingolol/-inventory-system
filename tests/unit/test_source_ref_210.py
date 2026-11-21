@@ -63,8 +63,9 @@ def test_document_types_emitted_by_drilldown_are_all_labelled():
     """下钻实际会发出的单据族取值都有中文标签，界面不会露出内部编码。
 
     组成项逐条来自凭证行，source_model 取过账路径会写入的全部值（#266，
-    值域经测试子集实测与过账写点静态枚举核对）；发票/商品是照填清单来源，
-    不写凭证 source_model，标签只服务来源显示。
+    值域经测试子集实测与过账写点静态枚举核对）；日常销售/采购凭证来源是
+    订单，红字级联凭证来源是红票本身（INVOICE，#337）；商品/商品期初是
+    照填清单来源，不写凭证 source_model，标签只服务来源显示。
     """
     emitted = frozenset(member.value for member in (
         EntityType.BANK_ENTRY, EntityType.BANK_FEE_ENTRY, EntityType.CASH_FLOW,
@@ -79,7 +80,7 @@ def test_document_types_emitted_by_drilldown_are_all_labelled():
         EntityType.INVENTORY_ADJUSTMENT_APPROVAL, EntityType.PROJECT_COST_ENTRY,
         EntityType.PROJECT_ISSUE, EntityType.PROJECT_TRANSFER,
         # 商品期初入库：StockMove.source_type 的照填清单来源显示（R2b/P-2），
-        # 不写凭证 source_model，与发票/商品同类的显示型标签
+        # 不写凭证 source_model，与商品同类的显示型标签
         EntityType.PRODUCT_OPENING,
         EntityType.VAT_TRANSFER_OUT, EntityType.VAT_EXEMPTION,
         EntityType.TAX_SURCHARGE, EntityType.TAX_INCOME, EntityType.TAX_INCOME_REVERSAL,

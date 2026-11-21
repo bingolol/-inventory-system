@@ -464,12 +464,17 @@ class TestFix12RedInvoiceNoDoubleReverse:
             f"{[(m.id, m.name) for m in sale_order_reversals]}"
         )
 
-        # 6. 验证：应有 sale_return 凭证（冲红剩余部分）
-        all_return_moves = db.query(AccountMove).filter(
+        # 6. 验证：部分退货凭证保持 sale_return（退货操作合成键）；红字发票
+        # 冲红凭证走发票族，source_id=红票 id（#337）
+        return_moves = db.query(AccountMove).filter(
             AccountMove.source_type == "sale_return",
         ).all()
-        # 至少有部分退货的 1 条 + 红字发票冲红的 1 条
-        assert len(all_return_moves) >= 1
+        assert len(return_moves) == 1
+        red_voucher_moves = db.query(AccountMove).filter(
+            AccountMove.source_type == "invoice",
+            AccountMove.source_id == red_invoice.id,
+        ).all()
+        assert len(red_voucher_moves) == 1
 
     def test_red_invoice_without_partial_return_full_reverse(
         self, db, small_scale_account, ledger, full_accts, product
@@ -659,10 +664,17 @@ class TestReverseInvoiceIdentity:
         ReverseInvoiceHandler().handle(rev_cmd, db)
         db.flush()
 
-        cascade_moves = db.query(AccountMove).filter(
+        # 部分退货凭证保持 sale_return（退货操作合成键）；红票级联凭证走发票族，
+        # source_id=红票 id（#337）
+        return_moves = db.query(AccountMove).filter(
             AccountMove.source_type == "sale_return",
+        ).all()
+        assert len(return_moves) == 1
+        cascade_moves = db.query(AccountMove).filter(
+            AccountMove.source_type == "invoice",
+            AccountMove.source_id == red_invoice.id,
         ).order_by(AccountMove.id.asc()).all()
-        assert len(cascade_moves) == 2
+        assert len(cascade_moves) == 1
         codes = _get_line_map(db, cascade_moves[-1].id)
         assert codes["222103"]["debit"] > 0
         assert "222101" not in codes

@@ -319,6 +319,77 @@ def test_trace_contributions_biz_fields_aggregate_gap(is_test_db):
     assert item["biz_date"] is None
 
 
+def test_trace_contributions_biz_fields_red_invoice(is_test_db):
+    """红票级联凭证（source=invoice + 红票 id）贡献项带票号/往来方/开票日期（#337）。
+
+    往来方按方向取：销项票取买方名称；票面日期取开票日期，与凭证记账日不同源。
+    """
+    from models import Invoice
+
+    db, la, ledger = is_test_db
+    red = Invoice(
+        account_id=1, invoice_no="RED-2025-0717", direction="out",
+        invoice_type="special", amount_without_tax_l1=Decimal("-100"),
+        tax_amount_l1=Decimal("-13"), amount_with_tax_l1=Decimal("-113"),
+        counterparty_name="本账本", seller_name="本账本", buyer_name="客户甲",
+        issue_date_l1=datetime(2025, 6, 20), is_red_invoice=True,
+        change_type_l1="return", review_status_l1="not_required",
+        certification_status_l3="n_a",
+    )
+    db.add(red)
+    db.flush()
+    move = _add_posted_move(
+        db, ledger, la, code="6001", debit=Decimal("100"), credit=Decimal("0"),
+        source_type="invoice", source_id=red.id,
+        name="RED-2025-0717", date=datetime(2025, 6, 21).date())
+    db.commit()
+
+    from reports.engine import ReportEngine
+
+    end_dt = datetime(2025, 6, 30, 23, 59, 59)
+    snapshot = LedgerSnapshot(db, account_id=1, bs_cutoff=end_dt)
+    engine = ReportEngine()
+
+    items = _trace_contributions(db, snapshot, engine, move)
+    assert len(items) == 1
+    item = items[0]
+    assert item["biz_type_label"] == "发票"
+    assert item["biz_doc_no"] == "RED-2025-0717"
+    # 销项票往来方取买方
+    assert item["biz_counterparty"] == "客户甲"
+    # 票面日期取开票日期，与凭证记账日不同源
+    assert item["biz_date"] == "2025-06-20"
+
+
+def test_trace_contributions_biz_fields_sale_return_synthetic_key_gap(is_test_db):
+    """退货流程凭证（sale_return + 合成时间戳键）票面三事实显式 null（#337）。
+
+    合成时间戳不指向任何单据表（退货操作键，与反向 StockMove 共用），按
+    「类型+标识」反查构不出票面事实——落显式缺口，不抛错、不猜、不编造票号。
+    """
+    db, la, ledger = is_test_db
+    synthetic_key = 1750000000000  # 退货操作的毫秒时间戳键
+    move = _add_posted_move(
+        db, ledger, la, code="6001", debit=Decimal("100"), credit=Decimal("0"),
+        source_type="sale_return", source_id=synthetic_key,
+        name="RET-2025-001", date=datetime(2025, 6, 20).date())
+    db.commit()
+
+    from reports.engine import ReportEngine
+
+    end_dt = datetime(2025, 6, 30, 23, 59, 59)
+    snapshot = LedgerSnapshot(db, account_id=1, bs_cutoff=end_dt)
+    engine = ReportEngine()
+
+    items = _trace_contributions(db, snapshot, engine, move)
+    assert len(items) == 1
+    item = items[0]
+    assert item["biz_type_label"] == "销售退货"
+    assert item["biz_doc_no"] is None
+    assert item["biz_counterparty"] is None
+    assert item["biz_date"] is None
+
+
 def test_trace_contributions_biz_fields_tuple_shape(is_test_db):
     """(source_type, txn_id) 形态的贡献项同样带 biz_* 四键（null），形状统一。"""
     db, la, ledger = is_test_db

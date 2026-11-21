@@ -538,7 +538,7 @@ def test_sale_allowance_does_not_touch_inventory(client, db):
     assert db.query(StockMove).filter(
         StockMove.product_id == product).count() == stock_before
     move = db.query(AccountMove).filter(
-        AccountMove.source_type == 'sale_return',
+        AccountMove.source_type == 'invoice',
         AccountMove.source_id == red_id,
     ).one()
     assert move.amount_total_l2 == Decimal('33.90')
