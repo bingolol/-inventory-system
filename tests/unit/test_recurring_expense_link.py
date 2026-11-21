@@ -657,7 +657,7 @@ class TestDBCheckConstraint:
 
     def test_not_applicable_with_cancelled_at_rejected(self, db, ledger):
         with pytest.raises(IntegrityError):
-            self._insert(db, cancelled_at=datetime.now())
+            self._insert(db, cancelled_at=datetime(2026, 11, 21, 10, 0, 0))
         db.rollback()
 
     def test_expense_linked_without_expense_rejected(self, db, ledger):
@@ -675,4 +675,8 @@ class TestDBCheckConstraint:
         self._insert(db, period="2026-07", state="missing")
         self._insert(db, period="2026-08", state="expense_linked",
                      expense_id=1, amount_l1=Decimal("120.00"))
+        states = {row.period: row.state
+                  for row in db.query(models.RecurringExpensePlanPeriod).all()}
+        assert states == {"2026-06": "not_applicable", "2026-07": "missing",
+                          "2026-08": "expense_linked"}
         db.rollback()

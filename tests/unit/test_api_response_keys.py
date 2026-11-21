@@ -213,8 +213,10 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     # 周期费用计划：整包赋值给组件状态后按 item 逐条渲染（金额未知为 null 不填 0），
     # 静态解析穿不进模板；契约由 tests/unit/test_recurring_expense_plans.py 与
     # tests/integration/test_recurring_expense_plans_http.py 钉住。
-    'frontend/src/components/RecurringExpenseGaps.vue#load#getRecurringGaps -> GET /api/recurring-expense-plans/gaps',
     'frontend/src/views/Expenses.vue#loadPlans#getRecurringPlans -> GET /api/recurring-expense-plans',
+    # #341 关联弹窗：计划区间整包读入弹窗状态后渲染期次勾选表，静态解析穿不进；
+    # 契约同上，gaps 读数已可静态解析不在本清单
+    'frontend/src/components/RecurringExpenseGaps.vue#openLinkDialog#getRecurringPlans -> GET /api/recurring-expense-plans',
     # 期间资格事实行列表整表赋值给表格（rows.value = await ...），无逐键读取可静态
     # 核对；行键形状由 schemas.qualification.QualificationFactOut 与
     # tests/integration/test_qualification_facts.py 的 CRUD/形状断言钉住。
@@ -292,6 +294,11 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/recurring-expense-plans'),
     ('GET', '/api/recurring-expense-plans/gaps'),
     ('POST', '/api/recurring-expense-plans/periods'),
+    # #341 跨期关联：关联/撤销直接返回 dict（撤销含 already_cancelled 幂等标记），
+    # 契约由 tests/integration/test_recurring_expense_link_http.py 与
+    # tests/integration/test_recurring_expense_link_audit.py 钉住。
+    ('POST', '/api/recurring-expense-plans/links'),
+    ('POST', '/api/recurring-expense-plans/links/cancel'),
     ('GET', '/api/finance/receivable/partner/{}'),
     ('GET', '/api/finance/reports/trial-balance'),
     ('GET', '/api/financial-reports/balance-sheet'),
