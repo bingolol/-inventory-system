@@ -12,7 +12,7 @@ from reports.engine import ReportEngine
 from reports.reconcile import ReportReconciliation, values_for_reconcile
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.definitions.income_statement import INCOME_STATEMENT
-from services.report_reads import require_report_field
+from services.report_reads import require_report_field, require_ledger_for_reports
 from enums import ReportSourceMode, REPORT_SOURCE_MODE_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
 
@@ -35,6 +35,7 @@ def get_balance_sheet(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "取数口径只能是：" + legal_values_text(REPORT_SOURCE_MODE_VALUES)},
         )
+    require_ledger_for_reports(db, account_id)
     qd = end_of_day(datetime.strptime(date, "%Y-%m-%d"))
     sn = LedgerSnapshot(db, account_id, bs_cutoff=qd)
     engine = ReportEngine()
@@ -72,6 +73,7 @@ def get_income_statement(
     db: Session = Depends(get_db)
 ):
     """生成利润表"""
+    require_ledger_for_reports(db, account_id)
     sd = datetime.strptime(start_date, "%Y-%m-%d")
     ed = end_of_day(datetime.strptime(end_date, "%Y-%m-%d"))
     sn = LedgerSnapshot(db, account_id, bs_cutoff=ed, period_start=sd, period_end=ed)
@@ -91,6 +93,7 @@ def get_financial_summary(
     db: Session = Depends(get_db)
 ):
     """获取财务汇总信息"""
+    require_ledger_for_reports(db, account_id)
     qd = end_of_day(datetime.strptime(date, "%Y-%m-%d"))
     sn = LedgerSnapshot(db, account_id, bs_cutoff=qd)
     engine = ReportEngine()

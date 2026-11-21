@@ -87,18 +87,18 @@ def test_confirmed_inventory_classes_and_bank_interest_are_not_fixed_zero(client
     assert income[19]['period_move_ids']
 
 
-def test_report_without_accounting_ledger_raises_explicit_gap(client):
-    """账套已建未建账读报表：显式业务缺口（#284），不 500 也不静默全 0。"""
+def test_report_without_accounting_ledger_has_missing_values_not_zero(client):
     account = client.post('/api/accounts', json={"type": 'company', "taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构待初始化公司', 'code': 'REPORT-NO-LEDGER'}, headers=headers())
     assert account.status_code == 200, account.text
     response = client.get('/api/financial-reports/cwbb-xqykjzz',
         params={'report_type': 'quarterly', 'date': '2026-09-30'},
         headers=make_headers(operator='user', account_id=account.json()['id']))
-    assert response.status_code == 409, response.text
-    err = response.json()['error']
-    assert err['code'] == 'LEDGER_NOT_INITIALIZED'
-    assert '还没有建立账本' in err['message']
-    assert err['data']['account_code'] == 'REPORT-NO-LEDGER'
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data['precheck']['ready'] is False
+    assert any(issue['code'] == 'ledger_missing' for issue in data['precheck']['issues'])
+    assert data['balance_sheet'][0]['end_amount'] is None
+    assert data['income_statement'][0]['period_amount'] is None
 
 
 def test_opening_inventory_without_breakdown_is_pending_instead_of_guessed_goods(client):

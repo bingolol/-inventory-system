@@ -108,13 +108,6 @@ class LedgerSnapshot:
             raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
         ledger = db.query(Ledger).filter(Ledger.code == acct.code).first()
-        if ledger is None:
-            # 账套存在但总账未初始化（写链按需懒建）：读侧显式报缺口，
-            # 不折 0（空不是 0）也不落 None 让下游 500。
-            raise BusinessError(
-                code=ErrorCode.LEDGER_NOT_INITIALIZED,
-                data={"account_id": account_id, "account_code": acct.code, "account_name": acct.name},
-            )
         self._ledger = ledger
 
         # ── 确定最大日期以加载全部会计数据 ──

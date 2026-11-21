@@ -12,7 +12,7 @@ from models import Payment
 from models_finance import AccountMove, AccountMoveLine, IncomeTaxDeclaration, Ledger, LedgerAccount
 from models_reporting import ReportExplanationDraft, ReportVersion, ReportWarning
 from models_todos import TodoDecision
-from errors import BusinessError, ErrorCode
+from errors import BusinessError
 from schemas.report_contract import ReportWarningDecisionInput
 from services import report_contract
 from services.report_identity import report_fingerprint
@@ -119,7 +119,7 @@ class TestMissingPriorPeriod:
         # 只读计算不落库。
         assert db.query(ReportWarning).count() == 0
 
-    def test_prior_source_priority_saved_version_then_ledger_then_no_ledger_raises(self, db, ledger):
+    def test_prior_source_priority_saved_version_then_ledger_then_none(self, db, ledger):
         _seed_three_quarters(db)
         _save_prior_version(db)
         saved = build_precheck(db, 1, anchor=ANCHOR)
@@ -140,11 +140,16 @@ class TestMissingPriorPeriod:
         db.add(models.Account(id=2, name='无账簿公司', code='no-ledger',
                               type='company', taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city'))
         db.flush()
-        # 无账本账套连本期报表都生成不了：precheck 整体显式报缺口（#284），
-        # 不再把无账本降级成 prior_source=None 的 pending 结果。
-        with pytest.raises(BusinessError) as exc_info:
-            build_precheck(db, 2, anchor=ANCHOR)
-        assert exc_info.value.code == ErrorCode.LEDGER_NOT_INITIALIZED
+        no_source = build_precheck(db, 2, anchor=ANCHOR)
+        assert no_source['prior_source'] is None
+        assert no_source['prior_source_label'] is None
+        cumulative = [item for item in no_source['checks']
+                      if item['check_code'] == 'cumulative_bridge']
+        assert cumulative
+        assert all(item['level'] == 'pending' for item in cumulative)
+        assert all(item['current_value'] is None for item in cumulative)
+        assert all(item['expected_value'] is None for item in cumulative)
+        assert no_source['counts']['passed'] == 0
 
 
 class TestRefreshWarnings:
