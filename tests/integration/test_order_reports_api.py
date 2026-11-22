@@ -1,24 +1,19 @@
 """经营报表 API 的数量与金额契约（#201 补强）。
 
-职责：`/api/reports/purchase` 与 `/api/reports/sale` 的 **API 层权威测试**。
-这两个端点由 `backend/routers/reports.py:20,44` 提供，前端只调
-`/api/reports/overview` 与 `/reports/trend`（frontend/src/api/finance.js），
-此前全仓对这两个端点的唯一访问是半年业务模拟里的
-`assert resp.status_code == 200`——接口可达但数字从不核对。
+职责：`/api/reports/overview` 与 `/api/reports/trend` 的 **API 层权威测试**。
+前端只调这两个读接口（frontend/src/api/finance.js）；订单明细的对外出口
+是 `/api/export/purchases|sales`（空对手方形态钉在 test_export.py）与
+orders 列表接口——`/api/reports/purchase|sale` 两个零调用方透传端点已删（#354）。
 
-这里钉住 router 与 crud（backend/crud/reports.py:76,89）的真实契约：
-1. `total_amount` 恒等于 `items` 各单 `total_price` 之和，`count == len(items)`
-   （router 里 total 与 result 是两次独立遍历，最容易各算一套）；
-2. 只统计 `status == COMPLETED` 的单据（crud 的过滤条件）；
-3. `start_date/end_date` 作用在 `purchase_date_l1`/`sale_date_l1` 上，
-   且过滤后的合计跟着变（不是先算全量再截列表）；
-4. 无数据时返回空集合 + 金额 0，而不是 404 或字段缺失；
-5. 单据的对手方名称来自「开票时 counterparty_name 命中已存在的
-   Supplier/Customer」的名称匹配（commands/orders/_invoice.py），
-   匹配不上则报表该列为 None —— 本文件因此显式播种对手方，
+这里钉住的真实契约：
+1. overview 的当日采购/销售笔数与金额按 COMPLETED + date.today() 精确聚合；
+   商品总数与库存净额口径同验；
+2. trend 返回长度 == days 的数组，每格 {date, purchase_amount, sale_amount}，
+   末格是今天，今日金额只落末格；
+3. 种子金额口径唯一：0 税率单据使「不含税金额 == 价税合计」，避免净额/含税歧义；
+4. 单据对手方来自「开票时 counterparty_name 命中已存在的 Supplier/Customer」
+   的名称匹配（commands/orders/_invoice.py）——本文件显式播种对手方，
    不用 factories.api_create_sale（它把 counterparty_name 写死成"测试客户"）。
-
-金额锚点用 0 税率单据，使「不含税金额 == 价税合计」，避免净额/含税口径歧义。
 """
 from decimal import Decimal
 
@@ -84,106 +79,6 @@ def _create_sale(client, *, qty=4, unit_price="250.00", issue_date="2026-06-20")
         client, direction="out", counterparty=CUSTOMER_NAME, qty=qty,
         unit_price=unit_price, issue_date=issue_date, product_id=product_id,
         action_key="sale_order_action")
-
-
-class TestPurchaseReport:
-    """/api/reports/purchase"""
-
-    @pytest.fixture(scope="class")
-    def seed(self, client):
-        """本类种子：6 月一张 1000.00、2 月一张 300.00。
-
-        用 fixture 返回值传数据，不用 self.x——pytest 对每条用例新建测试实例，
-        class 级 fixture 里写的 self 属性不会出现在用例的 self 上。
-        """
-        api_create_supplier(client, HEADERS, name=SUPPLIER_NAME)
-        june_id, june_amount = _create_purchase(
-            client, qty=10, unit_price="100.00", issue_date="2026-06-15")
-        feb_id, feb_amount = _create_purchase(
-            client, qty=3, unit_price="100.00", issue_date="2026-02-10")
-        return {"june_id": june_id, "june_amount": june_amount,
-                "feb_id": feb_id, "feb_amount": feb_amount}
-
-    def test_totals_match_item_sum(self, client, seed):
-        """total_amount == Σ items[].total_price，且 count == len(items)。"""
-        body = client.get("/api/reports/purchase", headers=HEADERS).json()
-
-        assert body["count"] == 2
-        assert Decimal(str(body["total_amount"])) == Decimal("1300.00")
-        item_sum = sum(Decimal(str(o["total_price"])) for o in body["items"])
-        assert item_sum == Decimal(str(body["total_amount"])), "合计与列表不同源"
-
-    def test_date_range_filters_both_list_and_total(self, client, seed):
-        """区间过滤同时收窄列表与合计（不是先算全量再截列表）。"""
-        body = client.get("/api/reports/purchase",
-                          params={"start_date": "2026-06-01", "end_date": "2026-06-30"},
-                          headers=HEADERS).json()
-
-        assert body["count"] == 1
-        assert Decimal(str(body["total_amount"])) == seed["june_amount"]
-        assert {o["id"] for o in body["items"]} == {seed["june_id"]}
-
-    def test_items_expose_supplier_and_line(self, client, seed):
-        """对手方与行级字段：报表下钻依赖 items[].items 的数量与单价。"""
-        body = client.get("/api/reports/purchase", headers=HEADERS).json()
-        june = next(o for o in body["items"] if o["id"] == seed["june_id"])
-
-        assert june["supplier_name"] == SUPPLIER_NAME
-        assert len(june["items"]) == 1
-        line = june["items"][0]
-        assert Decimal(str(line["quantity"])) == Decimal("10")
-        assert Decimal(str(line["unit_price"])) == Decimal("100.00")
-        assert Decimal(str(line["total_price"])) == Decimal("1000.00")
-
-    def test_empty_range_returns_zero_not_error(self, client, seed):
-        """无数据区间：200 + 空列表 + 金额 0。"""
-        body = client.get("/api/reports/purchase",
-                          params={"start_date": "2020-01-01", "end_date": "2020-12-31"},
-                          headers=HEADERS).json()
-
-        assert body["count"] == 0
-        assert body["items"] == []
-        assert Decimal(str(body["total_amount"])) == Decimal("0.00")
-
-
-class TestSaleReport:
-    """/api/reports/sale"""
-
-    @pytest.fixture(scope="class")
-    def seed(self, client):
-        """本类种子：一张 1000.00 销售单（0 税率，金额口径唯一）。"""
-        api_create_customer(client, HEADERS, name=CUSTOMER_NAME)
-        order_id, amount = _create_sale(
-            client, qty=4, unit_price="250.00", issue_date="2026-06-20")
-        return {"order_id": order_id, "amount": amount}
-
-    def test_totals_match_item_sum(self, client, seed):
-        body = client.get("/api/reports/sale", headers=HEADERS).json()
-
-        assert body["count"] == 1
-        assert Decimal(str(body["total_amount"])) == seed["amount"]
-        item_sum = sum(Decimal(str(o["total_price"])) for o in body["items"])
-        assert item_sum == Decimal(str(body["total_amount"]))
-
-    def test_date_range_excludes_sale_outside_window(self, client, seed):
-        body = client.get("/api/reports/sale",
-                          params={"start_date": "2026-01-01", "end_date": "2026-03-31"},
-                          headers=HEADERS).json()
-
-        assert body["count"] == 0
-        assert Decimal(str(body["total_amount"])) == Decimal("0.00")
-
-    def test_items_expose_customer_and_line(self, client, seed):
-        body = client.get("/api/reports/sale", headers=HEADERS).json()
-        order = next(o for o in body["items"] if o["id"] == seed["order_id"])
-
-        assert order["customer_name"] == CUSTOMER_NAME
-        # sale_date_l1 是 DateTime 列，router 用 .isoformat() 输出带时间部分
-        # （'2026-06-20T00:00:00'）。这里只钉"日期正确传递"，不耦合时间填充。
-        assert str(order["sale_date"]).startswith("2026-06-20")
-        line = order["items"][0]
-        assert Decimal(str(line["quantity"])) == Decimal("4")
-        assert Decimal(str(line["total_price"])) == Decimal("1000.00")
 
 
 class TestReportOverview:
