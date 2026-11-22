@@ -3,7 +3,7 @@ from datetime import datetime
 
 import models
 from dataclasses import dataclass
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from schemas.business_todo import TodoDecisionInput
 from services.business_todos import list_business_todos, taxpayer_identity
 from services.todo_decisions import append_decision
@@ -17,6 +17,7 @@ _DISCREPANCY_KEY_PREFIX = 'invoice_discrepancy:'
 
 @dataclass
 class SaveTodoDecision(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: TodoDecisionInput = None
 
 

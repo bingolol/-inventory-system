@@ -219,6 +219,14 @@ def red_covers_original(db: Session, original_invoice) -> bool:
     return True
 
 
+def _original_period_pending_reason(db, account_id, original_date, change_type):
+    """原业务期间已月结且按原票日期冲红的待核理由；三处评审共用同一判据，
+    期间查询只在这一处调 is_period_closed。"""
+    if is_period_closed(db, account_id, original_date) and change_type == "correction":
+        return f"原业务期间 {period_label(original_date)} 已月结且变更类型不明确"
+    return None
+
+
 def _has_declared_vat(db: Session, account_id: int, value) -> bool:
     from models_finance import VATDeclaration
     if value is None:
@@ -329,9 +337,9 @@ def prepare_red_invoice(
             pending_reasons.append("原进项发票已认证/抵扣，红冲前需核对税务状态")
         if _has_declared_vat(db, account_id, original_invoice.issue_date_l1):
             pending_reasons.append("原发票所属期间已有增值税申报，红冲前需核对申报状态")
-        if is_period_closed(db, account_id, original_date) and change_type == "correction":
-            pending_reasons.append(
-                f"原业务期间 {period_label(original_date)} 已月结且变更类型不明确")
+        reason = _original_period_pending_reason(db, account_id, original_date, change_type)
+        if reason:
+            pending_reasons.append(reason)
         return {
             "change_type": change_type,
             "original_business_date": original_date,
@@ -355,9 +363,9 @@ def prepare_red_invoice(
             pending_reasons.append("原进项发票已认证/抵扣，红冲前需核对税务状态")
         if _has_declared_vat(db, account_id, original_invoice.issue_date_l1):
             pending_reasons.append("原发票所属期间已有增值税申报，红冲前需核对申报状态")
-        if is_period_closed(db, account_id, original_date) and change_type == "correction":
-            pending_reasons.append(
-                f"原业务期间 {period_label(original_date)} 已月结且变更类型不明确")
+        reason = _original_period_pending_reason(db, account_id, original_date, change_type)
+        if reason:
+            pending_reasons.append(reason)
         return {
             "change_type": change_type,
             "original_business_date": original_date,
@@ -481,9 +489,9 @@ def prepare_red_invoice(
         pending_reasons.append("原进项发票已认证/抵扣，红冲前需核对税务状态")
     if _has_declared_vat(db, account_id, original_invoice.issue_date_l1):
         pending_reasons.append("原发票所属期间已有增值税申报，红冲前需核对申报状态")
-    if is_period_closed(db, account_id, original_date) and change_type == "correction":
-        pending_reasons.append(
-            f"原业务期间 {period_label(original_date)} 已月结且变更类型不明确")
+    reason = _original_period_pending_reason(db, account_id, original_date, change_type)
+    if reason:
+        pending_reasons.append(reason)
     if change_type in CHANGE_TYPES_NEEDING_CHANGE_DATE and is_period_closed(
             db, account_id, change_date):
         pending_reasons.append(

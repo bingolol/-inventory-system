@@ -26,7 +26,7 @@ from services.purchase_invoice_supplement import post_supplement_adjustment
 from services.payable_status import recalculate_payment_status
 from services.asset_category import ensure_fixed_asset_category_change
 
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from image_utils import delete_old_image
 from accounting_engine import AccountingEngine
@@ -192,6 +192,7 @@ def _validate_small_scale_out_invoice_rate(db, account_id: int, *, direction,
 
 @dataclass(kw_only=True)
 class CreateInvoice(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     invoice_no: str = ""
     invoice_code: str = ""
     direction: str = ""
@@ -531,6 +532,7 @@ class CreateInvoiceHandler(CommandHandler):
 
 @dataclass
 class UpdateInvoice(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     invoice_id: int = 0
     invoice_no: Optional[str] = None
     invoice_code: Optional[str] = None
@@ -859,6 +861,7 @@ class UpdateInvoiceHandler(CommandHandler):
 
 @dataclass
 class CertifyInvoice(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     invoice_id: int = 0
     certification_date: Any = None
 
@@ -921,6 +924,7 @@ class CertifyInvoiceHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class CreateInvoiceWithFixedAsset(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     invoice_no: str = ""
     invoice_code: str = ""
     direction: str
@@ -1200,11 +1204,36 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
 # 5. ReverseInvoice — 红字发票冲红
 # ═══════════════════════════════════════════════════════════
 
+def _reverse_invoice_gate_date(cmd, db):
+    """红冲入账的闸门日期：correction 按原票业务日（缺省沿用原发票开票日），
+    实物退货/销售折让按变更日期。实体缺失返回 None，由命令自己的
+    NOT_FOUND 校验报；变更日期缺失也返回 None，由命令报 VALIDATION_ERROR。"""
+    invoice = db.query(models.Invoice).filter(
+        models.Invoice.id == cmd.original_invoice_id,
+        models.Invoice.account_id == cmd.account_id,
+    ).first()
+    red_invoice = db.query(models.Invoice).filter(
+        models.Invoice.id == cmd.red_invoice_id,
+        models.Invoice.account_id == cmd.account_id,
+    ).first()
+    if not invoice or not red_invoice:
+        return None
+    change_type = red_invoice.change_type_l1
+    if change_type in (None, "normal"):
+        change_type = "correction"
+    if change_type == "correction":
+        return red_invoice.original_business_date_l1 or invoice.issue_date_l1
+    return red_invoice.change_date_l1
+
+
 @dataclass
 class ReverseInvoice(Command):
     original_invoice_id: int = 0
     red_invoice_id: int = 0
     reason: str = ""
+
+    # 红冲凭证是真实写入，业务日期按上取；期间已月结由派发闸门统一拦
+    business_date_field = _reverse_invoice_gate_date
 
 
 @register(ReverseInvoice)
@@ -1280,29 +1309,15 @@ class ReverseInvoiceHandler(CommandHandler):
         if change_type in (None, "normal"):
             change_type = "correction"
         original_date = red_invoice.original_business_date_l1 or invoice.issue_date_l1
+        # 两个日期的已月结拦截由派发闸门按声明拦（business_date_field 的 callable
+        # 按变更类型取日期），这里只决定入账日期。
         if change_type == "correction":
-            if is_period_closed(db, cmd.account_id, original_date):
-                raise BusinessError(
-                    code=ErrorCode.PERIOD_CLOSED,
-                    data={
-                        "period": period_label(original_date),
-                        "action": "按原凭证日期冲红",
-                    },
-                )
             posting_date = original_date
         else:
             if red_invoice.change_date_l1 is None:
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
                     data={"details": "实物退货/销售折让红票缺少实际发生日期"},
-                )
-            if is_period_closed(db, cmd.account_id, red_invoice.change_date_l1):
-                raise BusinessError(
-                    code=ErrorCode.PERIOD_CLOSED,
-                    data={
-                        "period": period_label(red_invoice.change_date_l1),
-                        "action": "在已月结期间退货/折让",
-                    },
                 )
             posting_date = red_invoice.change_date_l1
 
@@ -1341,6 +1356,7 @@ class ReverseInvoiceHandler(CommandHandler):
 
 @dataclass
 class UpdateAssetWithInvoice(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     asset_id: int = 0
     original_value: Any = None
     tax_amount: Any = None

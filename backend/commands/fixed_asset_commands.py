@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any, Optional
 
 import models
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from engine_fixed_asset import FixedAssetEngine
 from errors import BusinessError, ErrorCode
@@ -25,6 +25,7 @@ from utils.price import zero_if_absent
 
 @dataclass
 class DepreciateFixedAsset(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     asset_id: int = 0
     period: str = ""           # YYYY-MM
 
@@ -51,6 +52,7 @@ class DepreciateFixedAssetHandler(CommandHandler):
 
 @dataclass
 class BatchDepreciateFixedAssets(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     period: str = ""           # YYYY-MM
 
 
@@ -76,6 +78,7 @@ class BatchDepreciateFixedAssetsHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class DisposeFixedAsset(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     asset_id: int = 0
     disposal_price: Decimal
     disposal_date: str = ""            # YYYY-MM-DD
@@ -112,6 +115,7 @@ class DisposeFixedAssetHandler(CommandHandler):
 
 @dataclass
 class ReverseDepreciation(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """冲红指定资产指定期间的折旧计提
 
     安全约束：
@@ -188,6 +192,7 @@ class ReverseDepreciationHandler(CommandHandler):
 
 @dataclass
 class ReverseAssetDisposal(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """冲红固定资产处置（恢复资产卡片为在用状态）
 
     安全约束：
@@ -251,6 +256,7 @@ class ReverseAssetDisposalHandler(CommandHandler):
 
 @dataclass
 class CreateFixedAssetWithJournal(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """固定资产建卡并过账：建卡、价税分离、凭证参数拼装与 post_journal 都在命令层。
 
     展示层（routers/fixed_assets）只 dispatch，不得直调过账原语——

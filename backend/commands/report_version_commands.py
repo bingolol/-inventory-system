@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from events import emit
 from errors import BusinessError, ErrorCode
 from models_reporting import ReportVersion
@@ -15,6 +15,7 @@ from services.report_versions import current_report, report_fingerprint, version
 
 @dataclass
 class SaveReportVersion(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ReportVersionCreate = None
 
 

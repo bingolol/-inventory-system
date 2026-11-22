@@ -6,7 +6,7 @@ import hashlib
 import json
 from sqlalchemy.orm import Session
 
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from models_reporting import ReportEvidence, ReportEvidenceReview, ReportReceiptClaim
 from services.report_versions import load_version
 from services.report_evidence import evidence_detail, load_evidence
@@ -28,6 +28,7 @@ def flush_evidence(db: Session) -> None:
 
 @dataclass(kw_only=True)
 class AttachReportEvidence(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     version_id: int = 0
     kind: str = ''
     filename: str = ''
@@ -60,6 +61,7 @@ class AttachReportEvidenceHandler(CommandHandler):
 
 @dataclass
 class ReviewReportEvidenceCommand(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ReviewReportEvidence = None
 
 
@@ -135,6 +137,7 @@ class ReviewReportEvidenceHandler(CommandHandler):
 
 @dataclass
 class DeclareReportSubmissionCommand(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: DeclareReportSubmission = None
 
 
@@ -164,6 +167,7 @@ class DeclareReportSubmissionHandler(CommandHandler):
 
 @dataclass
 class RecordReportArchive(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     version_id: int = 0
     storage_location: str = ''
     archived_on: date | None = None
@@ -203,6 +207,7 @@ class RecordReportArchiveHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class ExportSavedReport(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     version_id: int = 0
     template_content: bytes
     template_filename: str = ''

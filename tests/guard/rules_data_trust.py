@@ -365,6 +365,10 @@ def _detect_g46_dataclass(rel: str, tree: ast.Module):
                 continue
             if not isinstance(stmt.target, ast.Name):
                 continue
+            # ClassVar 标注的赋值不是 dataclass 字段（dataclass 明确排除），不构成
+            # 「构造缺值静默顶替」——business_date_field 这类声明标记就长这样。
+            if "ClassVar" in ast.unparse(stmt.annotation):
+                continue
             rendered = ast.unparse(stmt.value)
             if rendered in _DATACLASS_EMPTY_DEFAULTS:
                 continue

@@ -3,7 +3,7 @@ from typing import Any
 
 import models
 
-from .base import Command, CommandHandler, register
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from enums import URBAN_TAX_RATE_TIER_VALUES
 from errors import BusinessError, ErrorCode
 from finance_integration import get_or_create_ledger_id
@@ -14,6 +14,7 @@ from models import Account
 
 @dataclass(kw_only=True)
 class CreateAccount(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     name: str = ""
     type: str
     code: str = ""

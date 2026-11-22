@@ -14,7 +14,7 @@ import models
 from sqlalchemy import func, or_
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 
-from .base import Command, CommandHandler, register
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op, get_or_create_inventory
 from errors import BusinessError, ErrorCode, legal_values_text
 from utils import Q2, normalize_business_key
@@ -93,6 +93,7 @@ def _name_duplicate_warning(db: Any, account_id: int, name: str,
 
 @dataclass(kw_only=True)
 class CreateProduct(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     name: str = ""
     sku: str = ""
     category: str = ""
@@ -196,6 +197,7 @@ class CreateProductHandler(CommandHandler):
 
 @dataclass
 class UpdateProduct(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     product_id: int = 0
     name: Optional[str] = None
     sku: Optional[str] = None
@@ -261,6 +263,7 @@ class UpdateProductHandler(CommandHandler):
 
 @dataclass
 class DeleteProduct(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     product_id: int = 0
 
 
@@ -307,6 +310,7 @@ class DeleteProductHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class AdjustInventory(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     product_id: int = 0
     quantity: float = 0.0
     adjust_date: str = ""  # 必填，YYYY-MM-DD
@@ -608,6 +612,7 @@ def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
 
 @dataclass(kw_only=True)
 class ApproveInventoryAdjustment(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     product_id: int = 0
     adj_id: int = 0
     disposition: str = ""       # loss: management/compensation/abnormal；gain: gain
@@ -699,6 +704,7 @@ class ApproveInventoryAdjustmentHandler(CommandHandler):
 
 @dataclass
 class ReverseInventoryAdjustment(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """冲红库存盘点调整（盘盈/盘亏）
 
     安全约束：

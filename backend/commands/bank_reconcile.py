@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, List, Optional
 
-from .base import Command, CommandHandler, register
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank_reconcile import BankReconcileEngine
 from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG, legal_values_text
@@ -15,6 +15,7 @@ from models_bank import BankReconciliation, BankStatement, BankStatementLine
 
 @dataclass
 class ImportBankStatement(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     bank_account_id: int = 0    # 必填：余额依据只归属显式指定的那个银行账户
     period_start: str = ""      # YYYY-MM-DD
     period_end: str = ""        # YYYY-MM-DD
@@ -144,6 +145,7 @@ class ImportBankStatementHandler(CommandHandler):
 
 @dataclass
 class ReconcileBank(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     period: str = ""            # YYYY-MM
     seed: List[dict] = None     # 期初未达种子
 
@@ -188,6 +190,7 @@ class ReconcileBankHandler(CommandHandler):
 
 @dataclass
 class ForceMatchBankReconciliation(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     reconciliation_id: int = 0
     stmt_line_ids: List[int] = None
     bank_tx_ids: List[int] = None
@@ -217,6 +220,7 @@ class ForceMatchBankReconciliationHandler(CommandHandler):
 
 @dataclass
 class ConfirmBankReconciliation(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     reconciliation_id: int = 0
 
 
@@ -243,6 +247,7 @@ class ConfirmBankReconciliationHandler(CommandHandler):
 
 @dataclass
 class GenerateReconciliationEntry(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     reconciliation_id: int = 0
 
 

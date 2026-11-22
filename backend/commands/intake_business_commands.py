@@ -5,7 +5,7 @@ import uuid
 import logging
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from crud.intake_business import get_business, require_intake
 from errors import BusinessError, ErrorCode
@@ -17,6 +17,7 @@ from commands.intake_business_execution import run_business
 
 @dataclass(kw_only=True)
 class SaveIntakeBusinessFacts(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     intake_id: int = 0
     expected_revision: int = 0
     changes: dict
@@ -61,6 +62,7 @@ class SaveIntakeBusinessFactsHandler(CommandHandler):
 
 @dataclass
 class PreviewIntakeBusiness(Command):
+    business_date_field = NO_BUSINESS_DATE  # 只读预检命令，无写入
     intake_id: int = 0
 
 
@@ -98,6 +100,7 @@ class PreviewIntakeBusinessHandler(CommandHandler):
 
 @dataclass
 class ExecuteIntakeBusiness(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     intake_id: int = 0
     preview_token: str = ''
 

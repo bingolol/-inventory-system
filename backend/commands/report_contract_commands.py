@@ -1,7 +1,7 @@
 """#38 报表契约写命令：警告、基准、说明草稿、锚点绑定。"""
 from dataclasses import dataclass
 
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from events import emit
 from schemas.report_contract import (
     ReportAnchorBind, ReportBaselineCreate, ReportExplanationArchive,
@@ -23,6 +23,7 @@ class _ContractHandler(CommandHandler):
 
 @dataclass
 class ImportReportWarnings(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ReportWarningImport = None
 
 
@@ -38,6 +39,7 @@ class ImportReportWarningsHandler(_ContractHandler):
 
 @dataclass
 class DecideReportWarning(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ReportWarningDecisionInput = None
 
 
@@ -52,6 +54,7 @@ class DecideReportWarningHandler(_ContractHandler):
 
 @dataclass
 class CreateReportBaseline(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ReportBaselineCreate = None
 
 
@@ -66,6 +69,7 @@ class CreateReportBaselineHandler(_ContractHandler):
 
 @dataclass
 class CreateReportExplanation(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ReportExplanationCreate = None
 
 
@@ -79,6 +83,7 @@ class CreateReportExplanationHandler(_ContractHandler):
 
 @dataclass
 class UpdateReportExplanation(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ReportExplanationUpdateRequest = None
 
 
@@ -93,6 +98,7 @@ class UpdateReportExplanationHandler(_ContractHandler):
 
 @dataclass
 class ConfirmReportExplanation(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ReportExplanationConfirm = None
 
 
@@ -107,6 +113,7 @@ class ConfirmReportExplanationHandler(_ContractHandler):
 
 @dataclass
 class ArchiveReportExplanation(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ReportExplanationArchive = None
 
 
@@ -121,6 +128,7 @@ class ArchiveReportExplanationHandler(_ContractHandler):
 
 @dataclass
 class BindReportAnchor(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ReportAnchorBind = None
 
 
@@ -135,6 +143,7 @@ class BindReportAnchorHandler(_ContractHandler):
 
 @dataclass
 class RefreshReportPrecheck(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ReportPrecheckQuery = None
 
 

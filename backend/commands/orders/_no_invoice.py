@@ -16,7 +16,7 @@ from decimal import Decimal
 from typing import Any, List, Optional
 
 import models
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from crud.products import get_product
 from domain.purchase_purpose import resolve_inventory_account_code
@@ -120,6 +120,7 @@ def _order_payload(order: models.PurchaseOrder, *, replay: bool) -> dict:
 
 @dataclass(kw_only=True)
 class CreateNoInvoicePurchase(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     data: NoInvoicePurchaseCreate = None
 
 

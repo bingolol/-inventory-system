@@ -5,7 +5,7 @@ from decimal import Decimal
 from utils.price import ROUND_HALF_UP
 from typing import Any, Optional
 
-from .base import Command, CommandHandler, register
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from engine_period_close import PeriodCloseEngine
 from engine_tax import TaxAccrualEngine
@@ -242,6 +242,7 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
 
 @dataclass(kw_only=True)
 class MonthEndClose(Command):
+    business_date_field = NO_BUSINESS_DATE  # 月结状态操作自身，闸门判据就是它维护的状态
     """月结命令。
 
     所得税正规更正路径（fixture 已核实的机制，见

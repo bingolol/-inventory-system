@@ -9,7 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, List, Optional
 
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.orders import get_purchase_order, get_sale_order
 from enums import OrderStatus, PaymentStatus, ORDER_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
@@ -70,6 +70,7 @@ def _guard_manual_status_write(order, amount_status):
 
 @dataclass(kw_only=True)
 class CreateOrder(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     order_type: str  # "sale" | "purchase"
     # sale fields
     customer_id: Optional[int] = None
@@ -144,6 +145,7 @@ class CreateOrderHandler(CommandHandler):
 
 @dataclass
 class CancelOrder(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     order_type: str
     order_id: int = 0
 
@@ -180,6 +182,10 @@ class ReturnOrder(Command):
     items: List[dict]
     red_invoice_id: Optional[int] = None
 
+    # 退货日期是字符串（YYYY-MM-DD），期间判据 _as_date 统一解析；
+    # 空串解析失败闸门跳过，由退货流程自己的必填校验报 VALIDATION_ERROR
+    business_date_field = "return_date"
+
 
 @register(ReturnOrder)
 class ReturnOrderHandler(CommandHandler):
@@ -210,6 +216,7 @@ class ReturnOrderHandler(CommandHandler):
 
 @dataclass
 class DeleteOrder(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     order_type: str
     order_id: int = 0
 
@@ -255,6 +262,7 @@ class DeleteOrderHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class UpdateOrderItems(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     order_type: str
     order_id: int = 0
     items: List[dict]
@@ -307,6 +315,7 @@ class UpdateOrderItemsHandler(CommandHandler):
 
 @dataclass
 class UpdateOrderFields(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     order_type: str
     order_id: int = 0
     # sale fields
@@ -356,6 +365,7 @@ class UpdateOrderFieldsHandler(CommandHandler):
 
 @dataclass
 class RestoreOrder(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     order_type: str
     order_id: int = 0
 
@@ -394,6 +404,7 @@ class RestoreOrderHandler(CommandHandler):
 
 @dataclass
 class ConfirmSuspendedOrder(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     order_type: str
     order_id: int = 0
 

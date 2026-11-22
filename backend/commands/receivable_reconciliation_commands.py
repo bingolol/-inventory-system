@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any, Optional
 import json
 
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from engine_receivable import ReceivableEngine
 from errors import BusinessError, ErrorCode
@@ -164,6 +164,7 @@ def _apply_result(created_ids: list[int], existing_ids: list[int],
 
 @dataclass(kw_only=True)
 class ApplyReceiptReconciliation(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     as_of: Optional[date] = None
     expected_plan_hash: str = ""
     confirmations: list[dict]
@@ -328,6 +329,7 @@ def _revert_result(reverted_ids: list[int], requested_ids: list[int],
 
 @dataclass
 class RevertReceiptReconciliation(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     record_ids: list[int]
     reason: str = ""
     plan_hash: str = ""

@@ -52,11 +52,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "退货日期不能为空，请提供业务发生日期"},
                             ai_instruction="STOP_RETRYING. return_date 字段必填。")
-    if is_period_closed(db, account_id, return_date):
-        raise BusinessError(
-            code=ErrorCode.PERIOD_CLOSED,
-            data={"period": period_label(return_date), "action": "在已月结期间退货"},
-        )
+    # 退货日期的已月结拦截由派发闸门按声明拦（ReturnOrder.business_date_field）
     if not items:
         raise BusinessError(code=ErrorCode.ORDER_EMPTY_ITEMS,
                             data={"order_type": "采购退货单"})

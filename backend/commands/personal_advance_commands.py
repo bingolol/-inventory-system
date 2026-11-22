@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any, Optional
 
 import models
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank import BankEngine
 from enums import FlowBusinessKind, PersonalAdvanceStatus, RepaymentAllocationStatus, TransactionType
@@ -140,6 +140,7 @@ def _derive_advances(db: Any, account_id: int, advance_ids) -> list:
 
 @dataclass
 class CreatePersonalAdvance(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     data: Optional[PersonalAdvanceCreate] = None
     settled_entity_type: Optional[str] = None
     settled_entity_id: Optional[int] = None
@@ -315,6 +316,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
 
 @dataclass
 class RepayPersonalAdvance(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     advance_id: int = 0
     data: Optional[PersonalAdvanceRepaymentCreate] = None
 
@@ -450,6 +452,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
 
 @dataclass
 class ReversePersonalAdvance(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     advance_id: int = 0
 
 
@@ -582,6 +585,7 @@ class ReversePersonalAdvanceHandler(CommandHandler):
 
 @dataclass
 class ReversePersonalAdvanceRepayment(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     advance_id: int = 0
     repayment_id: int = 0
 
@@ -698,6 +702,7 @@ def _unallocated_result(repayment, summary: str, ai_hint: str) -> dict:
 
 @dataclass
 class CreateUnallocatedRepayment(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """关联一条已登记的支出流水生成待分配偿还凭证（借 2241 / 贷 1002）。
 
     流水是已发生的银行事实：只补总账侧凭证，不新建 BankTransaction，也不回填流水的
@@ -805,6 +810,7 @@ class CreateUnallocatedRepaymentHandler(CommandHandler):
 
 @dataclass
 class ReverseUnallocatedRepayment(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """红冲待分配偿还凭证：只冲凭证，不镜像银行流水。
 
     银行钱确实出去了，撤销的只是「这笔支出是偿还垫付」这个账务认定；流水原样保留，
@@ -874,6 +880,7 @@ class ReverseUnallocatedRepaymentHandler(CommandHandler):
 
 @dataclass
 class AllocateRepayment(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """把一笔偿还的金额拆分分配到多张垫付单，每行可部分金额。
 
     分配是纯归属动作：不产生凭证、不动 2241 总账、不新建银行流水；
@@ -1045,6 +1052,7 @@ class AllocateRepaymentHandler(CommandHandler):
 
 @dataclass
 class ReverseRepaymentAllocation(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """撤销一条分配明细：翻 is_reversed 保留审计轨迹，不物理删行。
 
     分配从未产生凭证，撤销也不动总账；受影响垫付单的台账按明细重算，

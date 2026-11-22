@@ -10,7 +10,7 @@ import json
 from typing import Any, List, Optional
 
 import models
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from enums import INVOICE_DIRECTION_VALUES, INVOICE_TYPE_VALUES, IntakeSource, IntakeStatus
 from errors import BusinessError, ErrorCode, invoice_input_error
@@ -213,6 +213,7 @@ def _apply_changes(intake: models.InvoiceIntake, changes: dict) -> None:
 
 @dataclass
 class ExtractInvoiceIntake(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     intake_id: int = 0
 
 
@@ -240,6 +241,7 @@ class ExtractInvoiceIntakeHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class CreateInvoiceIntake(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     source: str
     file_path: Optional[str] = None
     original_filename: Optional[str] = None
@@ -296,6 +298,7 @@ class CreateInvoiceIntakeHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class UpdateInvoiceIntake(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     intake_id: int = 0
     changes: dict
 
@@ -330,6 +333,7 @@ class UpdateInvoiceIntakeHandler(CommandHandler):
 
 @dataclass
 class UpdateIntakeNotes(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     intake_id: int = 0
     notes: str = ""
     reason: str = ""
@@ -376,6 +380,7 @@ class UpdateIntakeNotesHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class PostInvoiceIntake(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     intake_id: int = 0
     items: List[dict]
     sale_order_action: Optional[str] = None
@@ -478,6 +483,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
 
 @dataclass
 class DeleteInvoiceIntake(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     intake_id: int = 0
 
 
