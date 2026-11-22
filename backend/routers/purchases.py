@@ -7,8 +7,8 @@ from dependencies import Pagination, DateRange
 from utils import Q2
 from utils.price import ROUND_HALF_UP
 import schemas, crud
-from uow import unit_of_work
 from commands.base import dispatch
+from routers._commands import write_transaction
 from commands.orders import (
     CancelOrder,
     UpdateOrderItems,
@@ -114,12 +114,11 @@ def create_no_invoice_purchase(
     幂等键在命令层校验，重复提交返回原采购单。
     """
     try:
-        with unit_of_work(db):
-            return dispatch(CreateNoInvoicePurchase(
-                account_id=account_id,
-                operator=operator,
-                data=data,
-            ), db)
+        return dispatch(CreateNoInvoicePurchase(
+            account_id=account_id,
+            operator=operator,
+            data=data,
+        ), db)
     except BusinessError as error:
         # 业务事务已回滚，拒绝记录单独提交：拦下的尝试同样是审计事实。
         audit_rejected_no_invoice(db, account_id, operator, data, error)
@@ -136,7 +135,7 @@ def get_purchase(purchase_id: int, account_id: int = Depends(get_account_id), db
 
 @router.put("/{purchase_id}")
 def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    with unit_of_work(db):
+    with write_transaction(db):
         try:
             order = None
             has_items = data.items is not None
@@ -224,16 +223,15 @@ def cancel_purchase(
     取代 DELETE /api/purchases/{id}，避免直接删除已完成订单导致总账/库存不一致。
     内部调用 CancelPurchaseOrder 命令。
     """
-    with unit_of_work(db):
-        try:
-            order = dispatch(CancelOrder(
-                order_type="purchase",
-                account_id=account_id,
-                operator=operator,
-                order_id=purchase_id,
-            ), db)
-        except ValueError as e:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "取消采购单失败，请检查状态"})
+    try:
+        order = dispatch(CancelOrder(
+            order_type="purchase",
+            account_id=account_id,
+            operator=operator,
+            order_id=purchase_id,
+        ), db)
+    except ValueError as e:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "取消采购单失败，请检查状态"})
 
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
@@ -262,13 +260,12 @@ def confirm_suspended_purchase(
     只有业务日期已到的挂起单据能确认；确认后转已完成并补记入库与凭证。
     重复确认会因状态不是 suspended 被拒绝，不会二次入账。
     """
-    with unit_of_work(db):
-        order = dispatch(ConfirmSuspendedOrder(
-            order_type="purchase",
-            account_id=account_id,
-            operator=operator,
-            order_id=purchase_id,
-        ), db)
+    order = dispatch(ConfirmSuspendedOrder(
+        order_type="purchase",
+        account_id=account_id,
+        operator=operator,
+        order_id=purchase_id,
+    ), db)
 
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
@@ -302,16 +299,15 @@ def return_purchase(
     - 付款：不自动冲销（如需退款，调用 /api/payments/{id}/reverse）
     """
     items = [{"product_id": it.product_id, "quantity": it.quantity} for it in data.items]
-    with unit_of_work(db):
-        order = dispatch(ReturnOrder(
-            order_type="purchase",
-            account_id=account_id,
-            operator=operator,
-            order_id=purchase_id,
-            return_date=data.return_date,
-            reason=data.reason,
-            items=items,
-        ), db)
+    order = dispatch(ReturnOrder(
+        order_type="purchase",
+        account_id=account_id,
+        operator=operator,
+        order_id=purchase_id,
+        return_date=data.return_date,
+        reason=data.reason,
+        items=items,
+    ), db)
 
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})

@@ -11,7 +11,6 @@ from schemas.receipt import ReceiptCreate, ReceiptOut, ReceiptListResponse, Rece
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from errors import BusinessError, ErrorCode
-from uow import unit_of_work
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 from utils.period import month_start, next_month_start
@@ -65,8 +64,7 @@ def create_receipt(
     operator: str = Depends(get_operator)
 ):
     """创建收款记录"""
-    with unit_of_work(db):
-        result = dispatch(CreateReceipt(account_id=account_id, operator=operator, data=data), db)
+    result = dispatch(CreateReceipt(account_id=account_id, operator=operator, data=data), db)
     return result
 
 
@@ -78,6 +76,5 @@ def reverse_receipt(
     operator: str = Depends(get_operator)
 ):
     """红冲收款"""
-    with unit_of_work(db):
-        result = dispatch(ReverseReceipt(account_id=account_id, operator=operator, receipt_id=receipt_id), db)
+    result = dispatch(ReverseReceipt(account_id=account_id, operator=operator, receipt_id=receipt_id), db)
     return result

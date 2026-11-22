@@ -11,7 +11,6 @@ from commands.report_evidence_commands import (AttachReportEvidence, ReviewRepor
 from schemas.report_evidence import ReviewReportEvidence, DeclareReportSubmission, ArchiveRecordInput
 from services.report_evidence_reader import MAX_EVIDENCE_BYTES
 from services.report_evidence import load_evidence
-from uow import unit_of_work
 from database import get_db
 from commands.report_version_commands import SaveReportVersion
 from schemas.report_version import ReportVersionCreate
@@ -60,10 +59,9 @@ def get_version_status(version_id: int, account_id: int = Depends(get_account_id
 def record_archive(version_id: int, body: ArchiveRecordInput, account_id: int = Depends(get_account_id),
                    operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
     """登记归档证据（存储位置、日期、核对结果），不改变申报或缴款状态。"""
-    with unit_of_work(db):
-        return dispatch(RecordReportArchive(account_id=account_id, operator=operator, version_id=version_id,
-            storage_location=body.storage_location, archived_on=body.archived_on,
-            verification_result=body.verification_result, note=body.note), db)
+    return dispatch(RecordReportArchive(account_id=account_id, operator=operator, version_id=version_id,
+        storage_location=body.storage_location, archived_on=body.archived_on,
+        verification_result=body.verification_result, note=body.note), db)
 
 
 @router.post('/{version_id}/evidence')
@@ -72,9 +70,8 @@ async def upload_evidence(version_id: int, kind: str = Form(...), file: UploadFi
                           db: Session = Depends(get_db)) -> dict:
     """有界读取原件字节后交命令登记，原件不进入发票入账流程。"""
     content = await file.read(MAX_EVIDENCE_BYTES + 1)
-    with unit_of_work(db):
-        return dispatch(AttachReportEvidence(account_id=account_id, operator=operator, version_id=version_id,
-            kind=kind, filename=file.filename or '', content=content), db)
+    return dispatch(AttachReportEvidence(account_id=account_id, operator=operator, version_id=version_id,
+        kind=kind, filename=file.filename or '', content=content), db)
 
 
 @router.get('/{version_id}/evidence/{evidence_id}/file')
@@ -102,9 +99,8 @@ async def export_version(version_id: int, template: UploadFile = File(...), expe
                          db: Session = Depends(get_db)) -> Response:
     """回读成功后交付导出文件，同时保存明确版本关联。"""
     content = await template.read(5 * 1024 * 1024 + 1)
-    with unit_of_work(db):
-        result = dispatch(ExportSavedReport(account_id=account_id, operator=operator, version_id=version_id,
-            template_content=content, template_filename=template.filename or '', expected_fingerprint=expected_fingerprint), db)
+    result = dispatch(ExportSavedReport(account_id=account_id, operator=operator, version_id=version_id,
+        template_content=content, template_filename=template.filename or '', expected_fingerprint=expected_fingerprint), db)
     return Response(result['content'], media_type='application/vnd.ms-excel', headers={
         'Content-Disposition': f"attachment; filename*=UTF-8''{quote(result['filename'], safe='')}",
         'X-Report-Version-ID': str(version_id), 'X-Report-Export-ID': str(result['evidence_id'])})

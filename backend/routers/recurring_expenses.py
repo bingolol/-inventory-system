@@ -27,7 +27,6 @@ from commands.recurring_plan_commands import (
 )
 from database import get_db
 from models import RecurringExpensePlan
-from uow import unit_of_work
 
 router = APIRouter()
 
@@ -106,20 +105,19 @@ def create_recurring_plan(body: PlanCreateRequest,
                           operator: str = Depends(get_operator),
                           db: Session = Depends(get_db)):
     """登记周期费用计划：只写计划表，不产生费用/凭证/流水。"""
-    with unit_of_work(db):
-        result = dispatch(CreateRecurringPlan(
-            account_id=account_id, operator=operator,
-            category=body.category,
-            functional_category=body.functional_category,
-            period_start=body.period_start,
-            period_end=body.period_end,
-            amount_kind=body.amount_kind,
-            amount=body.amount,
-            fact_source=body.fact_source,
-            notes=body.notes,
-            request_id=body.request_id,
-            payload_fingerprint=request_body_fingerprint(raw_body),
-        ), db)
+    result = dispatch(CreateRecurringPlan(
+        account_id=account_id, operator=operator,
+        category=body.category,
+        functional_category=body.functional_category,
+        period_start=body.period_start,
+        period_end=body.period_end,
+        amount_kind=body.amount_kind,
+        amount=body.amount,
+        fact_source=body.fact_source,
+        notes=body.notes,
+        request_id=body.request_id,
+        payload_fingerprint=request_body_fingerprint(raw_body),
+    ), db)
     return result
 
 
@@ -137,12 +135,11 @@ def mark_period(body: PlanPeriodMarkRequest,
                 operator: str = Depends(get_operator),
                 db: Session = Depends(get_db)):
     """用户显式判定某属期：不适用 / 确认未发生。这是用户表态，不是程序推断。"""
-    with unit_of_work(db):
-        result = dispatch(MarkRecurringPlanPeriod(
-            account_id=account_id, operator=operator,
-            plan_id=body.plan_id, period=body.period,
-            state=body.state, notes=body.notes,
-        ), db)
+    result = dispatch(MarkRecurringPlanPeriod(
+        account_id=account_id, operator=operator,
+        plan_id=body.plan_id, period=body.period,
+        state=body.state, notes=body.notes,
+    ), db)
     return result
 
 
@@ -154,16 +151,15 @@ def link_plan_expense(body: LinkPlanExpenseRequest,
                       db: Session = Depends(get_db)):
     """把一张已有费用单按原属期批量关联到计划：只写提醒元数据，
     不产生费用/凭证/流水；已月结属期照常可关联。"""
-    with unit_of_work(db):
-        result = dispatch(LinkRecurringPlanExpense(
-            account_id=account_id, operator=operator,
-            plan_id=body.plan_id, expense_id=body.expense_id,
-            items=[{"period": item.period, "amount": item.amount}
-                   for item in body.items],
-            notes=body.notes,
-            request_id=body.request_id,
-            payload_fingerprint=request_body_fingerprint(raw_body),
-        ), db)
+    result = dispatch(LinkRecurringPlanExpense(
+        account_id=account_id, operator=operator,
+        plan_id=body.plan_id, expense_id=body.expense_id,
+        items=[{"period": item.period, "amount": item.amount}
+               for item in body.items],
+        notes=body.notes,
+        request_id=body.request_id,
+        payload_fingerprint=request_body_fingerprint(raw_body),
+    ), db)
     return result
 
 
@@ -173,10 +169,9 @@ def unlink_plan_period(body: UnlinkPlanPeriodRequest,
                        operator: str = Depends(get_operator),
                        db: Session = Depends(get_db)):
     """撤销某属期的费用关联（软撤销留痕）：原费用单与分摊金额保留可回查。"""
-    with unit_of_work(db):
-        result = dispatch(UnlinkRecurringPlanPeriod(
-            account_id=account_id, operator=operator,
-            plan_id=body.plan_id, period=body.period,
-            notes=body.notes,
-        ), db)
+    result = dispatch(UnlinkRecurringPlanPeriod(
+        account_id=account_id, operator=operator,
+        plan_id=body.plan_id, period=body.period,
+        notes=body.notes,
+    ), db)
     return result

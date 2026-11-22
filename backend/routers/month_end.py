@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from account_dep import get_account_id, get_operator
-from uow import unit_of_work
 from commands.base import dispatch
 from commands.month_end import MonthEndClose
 from commands.month_end_preview import preview_month_close
@@ -40,14 +39,13 @@ def month_end_close(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    with unit_of_work(db):
-        result = dispatch(MonthEndClose(
-            account_id=account_id,
-            operator=operator,
-            period=body.period,
-            force=body.force,
-            require_confirm=body.require_confirm,
-        ), db)
+    result = dispatch(MonthEndClose(
+        account_id=account_id,
+        operator=operator,
+        period=body.period,
+        force=body.force,
+        require_confirm=body.require_confirm,
+    ), db)
     return result
 
 
@@ -71,7 +69,7 @@ def month_end_close_preview(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    """月结预检（只读，P0-3）：不进 unit_of_work、不 dispatch 写命令、无写副作用。
+    """月结预检（只读，P0-3）：不开写事务、不 dispatch 写命令、无写副作用。
 
     返回阻断项/资格待核/预计计提/预计损益结转/未结转项目/银行调节表，
     全部由 commands.month_end_preview.preview_month_close 纯读函数产出；

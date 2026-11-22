@@ -35,7 +35,6 @@ from schemas import (
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
 from errors import BusinessError, ErrorCode
-from uow import unit_of_work
 import crud
 from commands.base import dispatch
 from commands.personal_advance_commands import (
@@ -116,12 +115,11 @@ def create_unallocated_repayment(
     db: Session = Depends(get_db),
 ):
     """关联已有支出流水生成待分配偿还凭证（借 2241 / 贷 1002），不新建银行支出"""
-    with unit_of_work(db):
-        return dispatch(CreateUnallocatedRepayment(
-            account_id=account_id,
-            operator=operator,
-            data=data,
-        ), db)
+    return dispatch(CreateUnallocatedRepayment(
+        account_id=account_id,
+        operator=operator,
+        data=data,
+    ), db)
 
 
 @router.post("/repayments/{repayment_id}/reverse")
@@ -132,12 +130,11 @@ def reverse_unallocated_repayment(
     db: Session = Depends(get_db),
 ):
     """红冲待分配偿还凭证：只冲凭证，银行流水原样保留"""
-    with unit_of_work(db):
-        return dispatch(ReverseUnallocatedRepayment(
-            account_id=account_id,
-            operator=operator,
-            repayment_id=repayment_id,
-        ), db)
+    return dispatch(ReverseUnallocatedRepayment(
+        account_id=account_id,
+        operator=operator,
+        repayment_id=repayment_id,
+    ), db)
 
 
 # ── 偿还分配明细（#305）：一笔偿还拆多行分配到垫付单，每行可部分 ──
@@ -165,13 +162,12 @@ def allocate_repayment(
     db: Session = Depends(get_db),
 ):
     """把偿还金额拆分分配到多张垫付单（每行可部分金额）；不改总账，只改明细归属"""
-    with unit_of_work(db):
-        return dispatch(AllocateRepayment(
-            account_id=account_id,
-            operator=operator,
-            repayment_id=repayment_id,
-            data=data,
-        ), db)
+    return dispatch(AllocateRepayment(
+        account_id=account_id,
+        operator=operator,
+        repayment_id=repayment_id,
+        data=data,
+    ), db)
 
 
 @router.post("/repayments/{repayment_id}/allocations/{allocation_id}/reverse")
@@ -183,13 +179,12 @@ def reverse_repayment_allocation(
     db: Session = Depends(get_db),
 ):
     """撤销一条分配明细：保留审计轨迹，受影响垫付单台账按明细重算"""
-    with unit_of_work(db):
-        return dispatch(ReverseRepaymentAllocation(
-            account_id=account_id,
-            operator=operator,
-            repayment_id=repayment_id,
-            allocation_id=allocation_id,
-        ), db)
+    return dispatch(ReverseRepaymentAllocation(
+        account_id=account_id,
+        operator=operator,
+        repayment_id=repayment_id,
+        allocation_id=allocation_id,
+    ), db)
 
 
 @router.get("/{advance_id}", response_model=PersonalAdvanceOut)
@@ -225,12 +220,11 @@ def create_personal_advance(
     operator: str = Depends(get_operator),
 ):
     """创建垫付单"""
-    with unit_of_work(db):
-        return dispatch(CreatePersonalAdvance(
-            account_id=account_id,
-            operator=operator,
-            data=data,
-        ), db)
+    return dispatch(CreatePersonalAdvance(
+        account_id=account_id,
+        operator=operator,
+        data=data,
+    ), db)
 
 
 # ── 偿还垫付 ──
@@ -244,13 +238,12 @@ def repay_personal_advance(
     operator: str = Depends(get_operator),
 ):
     """偿还垫付单（支持部分偿还）"""
-    with unit_of_work(db):
-        return dispatch(RepayPersonalAdvance(
-            account_id=account_id,
-            operator=operator,
-            advance_id=advance_id,
-            data=data,
-        ), db)
+    return dispatch(RepayPersonalAdvance(
+        account_id=account_id,
+        operator=operator,
+        advance_id=advance_id,
+        data=data,
+    ), db)
 
 
 # ── 红冲垫付单 ──
@@ -263,12 +256,11 @@ def reverse_personal_advance(
     operator: str = Depends(get_operator),
 ):
     """红冲垫付单"""
-    with unit_of_work(db):
-        return dispatch(ReversePersonalAdvance(
-            account_id=account_id,
-            operator=operator,
-            advance_id=advance_id,
-        ), db)
+    return dispatch(ReversePersonalAdvance(
+        account_id=account_id,
+        operator=operator,
+        advance_id=advance_id,
+    ), db)
 
 
 # ── 红冲单笔偿还 ──
@@ -282,10 +274,9 @@ def reverse_repayment(
     operator: str = Depends(get_operator),
 ):
     """红冲单笔偿还记录"""
-    with unit_of_work(db):
-        return dispatch(ReversePersonalAdvanceRepayment(
-            account_id=account_id,
-            operator=operator,
-            advance_id=advance_id,
-            repayment_id=repayment_id,
-        ), db)
+    return dispatch(ReversePersonalAdvanceRepayment(
+        account_id=account_id,
+        operator=operator,
+        advance_id=advance_id,
+        repayment_id=repayment_id,
+    ), db)

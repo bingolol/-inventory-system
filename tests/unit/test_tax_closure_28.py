@@ -288,6 +288,9 @@ class TestTaxPaymentAttribution:
         account.taxpayer_type_l3 = "small_scale"
         ledger.taxpayer_type_l3 = "small_scale"
         db.flush()
+        # dispatch 自带事务：下面这个预期失败的 dispatch 会回滚整个事务，
+        # 底数（申报 + 税种切换）必须先提交，否则后续成功派发读不到申报。
+        db.commit()
 
         status = derive_tax_status(db, 1, "vat", "2026-09")
         assert [line["account_code"] for line in status["debit_lines"]] == ["222107"]

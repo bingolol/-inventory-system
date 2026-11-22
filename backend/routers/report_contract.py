@@ -24,7 +24,6 @@ from services import (
     report_warning_translate,
 )
 from services.report_trace import ReportTraceService
-from uow import unit_of_work
 
 router = APIRouter()
 
@@ -102,18 +101,16 @@ def create_warning(data: ReportWarningSingleCreate, account_id: int = Depends(ge
         source_url=data.source_url, source_date=data.source_date,
         version_id=data.version_id, anchor_key=data.anchor_key, items=[data.item],
     )
-    with unit_of_work(db):
-        result = dispatch(ImportReportWarnings(account_id=account_id, operator=operator,
-                                               data=payload), db)
+    result = dispatch(ImportReportWarnings(account_id=account_id, operator=operator,
+                                           data=payload), db)
     return result
 
 
 @router.post('/report-warnings/import')
 def import_warnings(data: ReportWarningImport, account_id: int = Depends(get_account_id),
                     operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
-    with unit_of_work(db):
-        return dispatch(ImportReportWarnings(account_id=account_id, operator=operator,
-                                             data=data), db)
+    return dispatch(ImportReportWarnings(account_id=account_id, operator=operator,
+                                         data=data), db)
 
 
 @router.post('/report-warnings/{warning_id}/decision')
@@ -121,9 +118,8 @@ def decide_warning(warning_id: int, data: ReportWarningDecisionInput,
                    account_id: int = Depends(get_account_id),
                    operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
     _require_same_id(warning_id, data.warning_id, '警告')
-    with unit_of_work(db):
-        return dispatch(DecideReportWarning(account_id=account_id, operator=operator,
-                                            data=data), db)
+    return dispatch(DecideReportWarning(account_id=account_id, operator=operator,
+                                        data=data), db)
 
 
 @router.get('/report-baselines')
@@ -135,9 +131,8 @@ def list_baselines(period: str | None = Query(None), scope: str | None = Query(N
 @router.post('/report-baselines')
 def create_baseline(data: ReportBaselineCreate, account_id: int = Depends(get_account_id),
                     operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
-    with unit_of_work(db):
-        return dispatch(CreateReportBaseline(account_id=account_id, operator=operator,
-                                             data=data), db)
+    return dispatch(CreateReportBaseline(account_id=account_id, operator=operator,
+                                         data=data), db)
 
 
 @router.get('/report-explanations')
@@ -153,9 +148,8 @@ def list_explanations(version_id: int | None = Query(None), anchor_key: str | No
 @router.post('/report-explanations')
 def create_explanation(data: ReportExplanationCreate, account_id: int = Depends(get_account_id),
                        operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
-    with unit_of_work(db):
-        return dispatch(CreateReportExplanation(account_id=account_id, operator=operator,
-                                                data=data), db)
+    return dispatch(CreateReportExplanation(account_id=account_id, operator=operator,
+                                            data=data), db)
 
 
 @router.patch('/report-explanations/{explanation_id}')
@@ -164,9 +158,8 @@ def update_explanation(explanation_id: int, data: ReportExplanationUpdateRequest
                        operator: str = Depends(get_operator),
                        db: Session = Depends(get_db)) -> dict:
     _require_same_id(explanation_id, data.explanation_id, '草稿')
-    with unit_of_work(db):
-        return dispatch(UpdateReportExplanation(account_id=account_id, operator=operator,
-                                                data=data), db)
+    return dispatch(UpdateReportExplanation(account_id=account_id, operator=operator,
+                                            data=data), db)
 
 
 @router.post('/report-explanations/{explanation_id}/confirm')
@@ -174,9 +167,8 @@ def confirm_explanation(explanation_id: int, data: ReportExplanationConfirm,
                         account_id: int = Depends(get_account_id),
                         operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
     _require_same_id(explanation_id, data.explanation_id, '草稿')
-    with unit_of_work(db):
-        return dispatch(ConfirmReportExplanation(account_id=account_id, operator=operator,
-                                                 data=data), db)
+    return dispatch(ConfirmReportExplanation(account_id=account_id, operator=operator,
+                                             data=data), db)
 
 
 @router.post('/report-explanations/{explanation_id}/archive')
@@ -184,17 +176,15 @@ def archive_explanation(explanation_id: int, data: ReportExplanationArchive,
                         account_id: int = Depends(get_account_id),
                         operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
     _require_same_id(explanation_id, data.explanation_id, '草稿')
-    with unit_of_work(db):
-        return dispatch(ArchiveReportExplanation(account_id=account_id, operator=operator,
-                                                 data=data), db)
+    return dispatch(ArchiveReportExplanation(account_id=account_id, operator=operator,
+                                             data=data), db)
 
 
 @router.post('/report-versions/{version_id}/bind-anchor')
 def bind_anchor(version_id: int, account_id: int = Depends(get_account_id),
                 operator: str = Depends(get_operator), db: Session = Depends(get_db)) -> dict:
-    with unit_of_work(db):
-        return dispatch(BindReportAnchor(account_id=account_id, operator=operator,
-                                         data=ReportAnchorBind(version_id=version_id)), db)
+    return dispatch(BindReportAnchor(account_id=account_id, operator=operator,
+                                     data=ReportAnchorBind(version_id=version_id)), db)
 
 
 @router.get('/report-source-links')

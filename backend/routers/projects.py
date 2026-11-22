@@ -49,7 +49,6 @@ from schemas.project import (
     ProjectCreate, ProjectIssueCreate, ProjectLaborConfirm,
 )
 from source_ref import SourceRef
-from uow import unit_of_work
 from utils import Q2, _d
 from utils.price import minus, ROUND_HALF_UP
 
@@ -83,9 +82,8 @@ def confirm_project_labor(
     只收正式性质（一次性劳务/长期雇佣）且判定依据必填；同值重复确认返回原结果，
     已确认性质的改判走业务事实更正入口。
     """
-    with unit_of_work(db):
-        return dispatch(ConfirmProjectLaborEngagement(
-            account_id=account_id, operator=operator, entry_id=entry_id, data=data), db)
+    return dispatch(ConfirmProjectLaborEngagement(
+        account_id=account_id, operator=operator, entry_id=entry_id, data=data), db)
 
 # 归集行来源单据的中文称谓（台账展示用；类型与标识仍由 SourceRef 成对给出）
 _SOURCE_LABELS = {

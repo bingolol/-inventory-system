@@ -22,6 +22,7 @@ from crud.base import log_op
 from crud.products import get_product
 from enums import OrderSourceKind, TaxpayerType
 from errors import BusinessError, ErrorCode
+from uow import commit_audit_side_record
 from lineage import reads
 from operation_result import EntityType, OperationResult, OperationType
 from policy.taxpayer_context import context_for_date
@@ -214,7 +215,7 @@ def audit_rejected_no_invoice_sale(db: Any, account_id: int, operator: str,
             f"幂等键 {data.idempotency_key}，客户 #{data.customer_id}，{len(data.items)} 行",
             operator=operator,
         )
-        db.commit()
+        commit_audit_side_record(db)
     except Exception:  # noqa: BLE001 - 审计失败不得掩盖业务错误
         db.rollback()
         logger.exception("无票销售拒绝审计写入失败")

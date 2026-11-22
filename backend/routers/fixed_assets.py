@@ -23,8 +23,8 @@ from utils import Q2, _d
 from utils.price import tax_from_rate, with_tax_from, ROUND_HALF_UP
 import crud
 from lineage import reads
-from uow import unit_of_work
 from commands.base import dispatch, dispatch_safe
+from routers._commands import write_transaction
 from commands.fixed_asset_commands import (
     DepreciateFixedAsset,
     BatchDepreciateFixedAssets,
@@ -99,13 +99,12 @@ def create_fixed_asset(
     db: Session = Depends(get_db),
 ):
     """创建固定资产：只 dispatch，建卡与过账由命令层落（post_journal 不在路由层直调）"""
-    with unit_of_work(db):
-        asset = dispatch(CreateFixedAssetWithJournal(
-            account_id=account_id,
-            operator=operator,
-            data=data,
-            advancer_name=data.advancer_name or "",
-        ), db)
+    asset = dispatch(CreateFixedAssetWithJournal(
+        account_id=account_id,
+        operator=operator,
+        data=data,
+        advancer_name=data.advancer_name or "",
+    ), db)
     db.refresh(asset)
     return _to_out(asset)
 
@@ -119,7 +118,7 @@ def update_fixed_asset(
     db: Session = Depends(get_db),
 ):
     """更新固定资产"""
-    with unit_of_work(db):
+    with write_transaction(db):
         asset = crud.update_fixed_asset(db, account_id, asset_id, data, operator=operator)
         if not asset:
             raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND, data={"asset_id": asset_id})
@@ -156,13 +155,12 @@ def depreciate_fixed_asset(
     db: Session = Depends(get_db),
 ):
     """计提单个固定资产月折旧"""
-    with unit_of_work(db):
-        return dispatch(DepreciateFixedAsset(
-            account_id=account_id,
-            operator=operator,
-            asset_id=asset_id,
-            period=period,
-        ), db)
+    return dispatch(DepreciateFixedAsset(
+        account_id=account_id,
+        operator=operator,
+        asset_id=asset_id,
+        period=period,
+    ), db)
 
 
 @router.post("/batch-depreciate")
@@ -173,12 +171,11 @@ def batch_depreciate_fixed_assets(
     db: Session = Depends(get_db),
 ):
     """批量计提所有在用固定资产折旧"""
-    with unit_of_work(db):
-        return dispatch(BatchDepreciateFixedAssets(
-            account_id=account_id,
-            operator=operator,
-            period=period,
-        ), db)
+    return dispatch(BatchDepreciateFixedAssets(
+        account_id=account_id,
+        operator=operator,
+        period=period,
+    ), db)
 
 
 @router.post("/{asset_id}/dispose")
@@ -192,15 +189,14 @@ def dispose_fixed_asset(
     db: Session = Depends(get_db),
 ):
     """处置（报废/出售）固定资产"""
-    with unit_of_work(db):
-        return dispatch(DisposeFixedAsset(
-            account_id=account_id,
-            operator=operator,
-            asset_id=asset_id,
-            disposal_price=disposal_price,
-            disposal_date=disposal_date,
-            bank_account_id=bank_account_id,
-        ), db)
+    return dispatch(DisposeFixedAsset(
+        account_id=account_id,
+        operator=operator,
+        asset_id=asset_id,
+        disposal_price=disposal_price,
+        disposal_date=disposal_date,
+        bank_account_id=bank_account_id,
+    ), db)
 
 
 @router.put("/{asset_id}/with-invoice")
@@ -214,22 +210,21 @@ def update_asset_with_invoice(
     """更新固定资产（联动发票）"""
     from commands.orders import UpdateAssetWithInvoice
 
-    with unit_of_work(db):
-        cmd = UpdateAssetWithInvoice(
-            account_id=account_id,
-            operator=operator,
-            asset_id=asset_id,
-            original_value=data.original_value,
-            tax_amount=data.tax_amount,
-            name=data.name,
-            category=data.category,
-            salvage_rate=data.salvage_rate,
-            useful_life=data.useful_life,
-            depreciation_method=data.depreciation_method,
-            start_date=data.start_date,
-            status=data.status,
-        )
-        result = dispatch_safe(cmd, db, "更新固定资产失败，请检查输入数据")
+    cmd = UpdateAssetWithInvoice(
+        account_id=account_id,
+        operator=operator,
+        asset_id=asset_id,
+        original_value=data.original_value,
+        tax_amount=data.tax_amount,
+        name=data.name,
+        category=data.category,
+        salvage_rate=data.salvage_rate,
+        useful_life=data.useful_life,
+        depreciation_method=data.depreciation_method,
+        start_date=data.start_date,
+        status=data.status,
+    )
+    result = dispatch_safe(cmd, db, "更新固定资产失败，请检查输入数据")
 
     asset = result["asset"]
     invoice = result[EntityType.INVOICE.value]

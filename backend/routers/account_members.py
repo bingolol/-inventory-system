@@ -11,7 +11,7 @@ from database import get_db
 from dependencies import get_user_from_token
 from schemas.user import AddAccountMemberRequest, AccountMemberItem
 from services import account_members as service
-from uow import unit_of_work
+from routers._commands import write_transaction
 
 router = APIRouter(tags=["账本成员"])
 
@@ -35,7 +35,7 @@ def list_account_members(account_id: int, db: Session = Depends(get_db),
 def grant_account_member(account_id: int, body: AddAccountMemberRequest,
                          request: Request, db: Session = Depends(get_db),
                          actor: models.User | None = Depends(_actor)):
-    with unit_of_work(db):
+    with write_transaction(db):
         return service.grant_member(db, account_id, body.user_id, actor, request)
 
 
@@ -43,5 +43,5 @@ def grant_account_member(account_id: int, body: AddAccountMemberRequest,
 def revoke_account_member(account_id: int, user_id: int, request: Request,
                           db: Session = Depends(get_db),
                           actor: models.User | None = Depends(_actor)):
-    with unit_of_work(db):
+    with write_transaction(db):
         return service.revoke_member(db, account_id, user_id, actor, request)

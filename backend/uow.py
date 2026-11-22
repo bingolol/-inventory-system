@@ -1,15 +1,23 @@
 """Unit of Work — 统一事务边界上下文管理器
 
-所有业务写操作必须在 unit_of_work(db) 内执行，保证单一 commit 点。
-CRUD 函数只做 db.flush()，不调 commit()/rollback()。
+写操作的事务边界默认由 dispatch() 开启：一次 dispatch 一个事务，成功提交、
+失败回滚。直接调本上下文的调用方（脚本、main、测试、路由的复合写入作用域）
+自行负责提交。CRUD 函数只做 db.flush()，不调 commit()/rollback()。
 """
 
 from contextlib import contextmanager
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+import contextvars
 import logging
 
 logger = logging.getLogger("inventory")
+
+# unit_of_work 的重入标记：dispatch 自带事务后，复合写入会在外层作用域内
+# 多次 dispatch，内层必须沿用最外层的提交点，不能中途 commit。
+# 用 ContextVar 而不是模块布尔量：sync 路由跑在线程池 worker 里，worker 线程
+# 会被复用，token 级 reset 保证不跨请求泄漏。
+_in_uow = contextvars.ContextVar("in_unit_of_work", default=False)
 
 
 def begin_immediate(db: Session) -> None:
@@ -35,17 +43,36 @@ def unit_of_work(db: Session):
     """写操作上下文：with 块内所有操作原子生效，全部成功或全部回滚
 
     规则：
-    1. CRUD 函数只做 db.flush()，不调 commit()/rollback()
+    1. CRUD 函数只做 db.flush()，不调 commit()/rollback()；命令层唯一特许
+       出口是 commit_audit_side_record()（拒绝留痕）
     2. log_op() 也只做 flush()，日志与业务数据在同一事务中
-    3. HTTPException 在 uow 内抛出也会触发 rollback
-    4. db.refresh() 需要在 uow 块外执行（commit 后才能 refresh）
+    3. HTTPException/BusinessError 在 uow 内抛出也会触发 rollback
+    4. handler 内的 db.refresh() 合法：refresh 重读本事务 flush 后的状态；
+       路由层在 dispatch 返回后再读 ORM 对象，拿到的是已提交状态
+    5. 可重入：嵌套调用（复合写入在外层作用域内多次 dispatch）沿用最外层
+       提交点，内层不 commit 也不 rollback
     """
+    if _in_uow.get():
+        yield db
+        return
+    token = _in_uow.set(True)
     try:
         yield db
         db.commit()
     except Exception:
         db.rollback()
         raise
+    finally:
+        _in_uow.reset(token)
+
+
+def commit_audit_side_record(db: Session) -> None:
+    """拒绝留痕的唯一特许出口：业务事务回滚后单独提交审计记录。
+
+    命令层不得自行 db.commit()；拒绝路径在 dispatch 的事务已回滚之后调用这里，
+    把「拦下的尝试」作为审计事实落库，写不进去不顶替原始业务错误。
+    """
+    db.commit()
 
 
 @contextmanager

@@ -6,7 +6,6 @@ from dependencies import Pagination
 from schemas import PaginatedResponse
 import schemas, crud
 from commands import dispatch, CreatePartner, UpdatePartner, DeletePartner
-from uow import unit_of_work
 from errors import BusinessError, ErrorCode
 from operation_result import OperationResult, EntityType, OperationType
 
@@ -21,19 +20,18 @@ def list_suppliers(pag: Pagination = Depends(), search: str = None, account_id: 
 
 @router.post("")
 def create_supplier(data: schemas.SupplierCreate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    with unit_of_work(db):
-        s = dispatch(CreatePartner(
-            account_id=account_id,
-            operator=operator,
-            partner_type="supplier",
-            name=data.name,
-            tax_id=data.tax_id,
-            contact=data.contact,
-            phone=data.phone,
-            address=data.address,
-            notes=data.notes,
-            confirm_duplicate_name=data.confirm_duplicate_name,
-        ), db)
+    s = dispatch(CreatePartner(
+        account_id=account_id,
+        operator=operator,
+        partner_type="supplier",
+        name=data.name,
+        tax_id=data.tax_id,
+        contact=data.contact,
+        phone=data.phone,
+        address=data.address,
+        notes=data.notes,
+        confirm_duplicate_name=data.confirm_duplicate_name,
+    ), db)
     db.refresh(s)
     
     # 返回 OperationResult 格式
@@ -59,19 +57,18 @@ def get_supplier(supplier_id: int, account_id: int = Depends(get_account_id), db
 
 @router.put("/{supplier_id}")
 def update_supplier(supplier_id: int, data: schemas.SupplierUpdate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    with unit_of_work(db):
-        s = dispatch(UpdatePartner(
-            account_id=account_id,
-            operator=operator,
-            partner_type="supplier",
-            partner_id=supplier_id,
-            name=data.name,
-            tax_id=data.tax_id,
-            contact=data.contact,
-            phone=data.phone,
-            address=data.address,
-            notes=data.notes,
-        ), db)
+    s = dispatch(UpdatePartner(
+        account_id=account_id,
+        operator=operator,
+        partner_type="supplier",
+        partner_id=supplier_id,
+        name=data.name,
+        tax_id=data.tax_id,
+        contact=data.contact,
+        phone=data.phone,
+        address=data.address,
+        notes=data.notes,
+    ), db)
     if not s:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "供应商", "order_id": supplier_id})
     db.refresh(s)
@@ -94,14 +91,13 @@ def delete_supplier(supplier_id: int, account_id: int = Depends(get_account_id),
     if not supplier:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "供应商", "order_id": supplier_id})
     
-    with unit_of_work(db):
-        if not dispatch(DeletePartner(
-            account_id=account_id,
-            operator=operator,
-            partner_type="supplier",
-            partner_id=supplier_id,
-        ), db):
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "供应商", "order_id": supplier_id})
+    if not dispatch(DeletePartner(
+        account_id=account_id,
+        operator=operator,
+        partner_type="supplier",
+        partner_id=supplier_id,
+    ), db):
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "供应商", "order_id": supplier_id})
     
     result = OperationResult(
         operation=OperationType.DELETE,

@@ -129,7 +129,12 @@ def _assert_period_open(cmd: Command, db: Any) -> None:
 
 
 def dispatch(cmd: Command, db: Any) -> Any:
-    """查找已注册的 Handler 并执行 handle()"""
+    """查找已注册的 Handler 并执行 handle()
+
+    事务边界在这里：一次 dispatch 一个事务，成功提交、失败回滚，调用方不再
+    自开 unit_of_work。复合写入在外层 unit_of_work 作用域内多次 dispatch 时，
+    共用最外层提交点（uow 可重入）。
+    """
     cmd_type = type(cmd)
     handler_cls = _registry.get(cmd_type)
     if handler_cls is None:
@@ -139,14 +144,16 @@ def dispatch(cmd: Command, db: Any) -> Any:
     # 设置审计上下文（供 SQLAlchemy 事件监听器使用）
     from utils.audit import set_audit_context
     set_audit_context(db, account_id=cmd.account_id, operator=cmd.operator)
-    # 幂等重放优先于月结闸门：重试一笔已成功的写入不该因为期间后来月结而报错。
-    # 先短路再判闸门，闸门位置仍只在 dispatch 这一处，不后移到各 Handler。
-    replayed = cmd.replay_if_already_applied(db)
-    if replayed is not None:
-        return replayed
-    # 月结防线收在派发这一个 seam 上：HTTP、MCP、脚本都从这里过
-    _assert_period_open(cmd, db)
-    return handler_cls().handle(cmd, db)
+    from uow import unit_of_work
+    with unit_of_work(db):
+        # 幂等重放优先于月结闸门：重试一笔已成功的写入不该因为期间后来月结而报错。
+        # 先短路再判闸门，闸门位置仍只在 dispatch 这一处，不后移到各 Handler。
+        replayed = cmd.replay_if_already_applied(db)
+        if replayed is not None:
+            return replayed
+        # 月结防线收在派发这一个 seam 上：HTTP、MCP、脚本都从这里过
+        _assert_period_open(cmd, db)
+        return handler_cls().handle(cmd, db)
 
 
 def get_registered_commands() -> Dict[Type[Command], Type[CommandHandler]]:

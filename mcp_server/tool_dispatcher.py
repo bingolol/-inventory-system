@@ -66,12 +66,9 @@ def execute_command(cmd_cls, **kwargs) -> Any:
     db.expire_on_commit = False
     token = _request_write_perm.set(True)
     try:
-        result = dispatch(cmd, db)
-        db.commit()
-        return result
-    except Exception:
-        db.rollback()
-        raise
+        # 事务由 dispatch 自带（一次 dispatch 一个事务，成功提交失败回滚），
+        # 这里不再自管 commit/rollback。
+        return dispatch(cmd, db)
     finally:
         _request_write_perm.reset(token)
         db.close()
@@ -97,12 +94,9 @@ def run_write(fn, *args, expire_on_commit: bool = True, account_id=_ACCOUNT_UNSE
     db.expire_on_commit = expire_on_commit
     token = _request_write_perm.set(True)
     try:
-        result = fn(db, account_id, *args, **kwargs)
-        db.commit()
-        return result
-    except Exception:
-        db.rollback()
-        raise
+        from uow import unit_of_work
+        with unit_of_work(db):
+            return fn(db, account_id, *args, **kwargs)
     finally:
         _request_write_perm.reset(token)
         db.close()
