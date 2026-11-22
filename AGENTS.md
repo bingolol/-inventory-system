@@ -2,7 +2,7 @@
 
 > 本文件是项目地图：只放稳定规则和入口，不放流水账、报告细节或会变的状态。
 > 细节在 `docs/` 和 Mnemon。
-> 地图版本：v1.19
+> 地图版本：v1.20
 
 ## 0. 身份与偏好
 
@@ -43,6 +43,7 @@
 - **改契约必须同轮升级钉旧契约的断言**：返回结构从单条变成多条时，旧用例里 `next(...)` 取第一条会随排序漂（今天绿、换 worker 分布就红）；计数 pin 要全仓扫旧数字而不是只改已知位置，漏钉的那处往往只在合并门禁现形，因为 `quick` 不覆盖 integration。
 - **残留清理**：`git worktree list` 里状态为 prunable 的目录，确认无未提交改动后移除。
 - **移除 worktree 先摘 node_modules 链接**：worktree 里的 `frontend/node_modules` 常是指向主目录同名目录的 Windows junction，`git worktree remove` 会穿进链接递归删，把主目录依赖一起删掉（`.bin`、`@babel`、`@ctrl`、`@element-plus`）。顺序必须是：找齐 reparse point → 逐个 `cmd /c rmdir` 只摘链接 → 再 `git worktree remove`；摘完立刻验 `frontend/node_modules/.bin` 还在。补救：`cd frontend && npm install --prefer-offline`（约 6 秒）。
+- **新 worktree 要跑 full/前端门禁先建 node_modules 链接**：`git worktree add` 不会带 node_modules，worktree 里跑 full 会在 vitest 段报缺（脚本会打印补救提示），launcher 隔离类测试则因 `@playwright/test` 解析失败抢在预期拒绝文案之前而假红。建法：`powershell -NoProfile -Command "New-Item -ItemType Junction -Path '<worktree>\frontend\node_modules' -Target '<主目录>\frontend\node_modules'"`（Git Bash 的 `mklink /J` 引号会被搅坏）；移除前按上条先摘。
 
 ## 2. 记忆与事件规则
 
