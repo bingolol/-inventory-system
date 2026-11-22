@@ -6,7 +6,6 @@ from dependencies import Pagination
 from schemas import PaginatedResponse
 import schemas, crud
 from commands import dispatch, AdjustInventory, ApproveInventoryAdjustment
-from uow import unit_of_work
 from errors import BusinessError, ErrorCode
 from lineage import reads
 from models import Inventory, Product
@@ -91,19 +90,18 @@ def get_alerts(account_id: int = Depends(get_account_id), db: Session = Depends(
 @reads(Inventory.average_cost_l4)
 @reads(Inventory.total_value_l4)
 def adjust_inventory(product_id: int, data: schemas.InventoryAdjust, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    with unit_of_work(db):
-        inv = dispatch(AdjustInventory(
-            account_id=account_id,
-            operator=operator,
-            product_id=product_id,
-            quantity=data.quantity,
-            adjust_date=data.adjust_date,
-            reason=data.reason,
-            unit_cost=data.unit_cost,
-            approved=data.approved,
-            disposition=data.disposition,
-            gain_account_code=data.gain_account_code,
-        ), db)
+    inv = dispatch(AdjustInventory(
+        account_id=account_id,
+        operator=operator,
+        product_id=product_id,
+        quantity=data.quantity,
+        adjust_date=data.adjust_date,
+        reason=data.reason,
+        unit_cost=data.unit_cost,
+        approved=data.approved,
+        disposition=data.disposition,
+        gain_account_code=data.gain_account_code,
+    ), db)
     if not inv:
         raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
     db.refresh(inv)
@@ -134,13 +132,12 @@ def approve_inventory_adjustment(product_id: int, data: schemas.InventoryApprove
                                  operator: str = Depends(get_operator),
                                  db: Session = Depends(get_db)):
     """审批盘点调整：将 1901 待处理财产损溢转销至损益/应收科目（#72）。"""
-    with unit_of_work(db):
-        return dispatch(ApproveInventoryAdjustment(
-            account_id=account_id,
-            operator=operator,
-            product_id=product_id,
-            adj_id=data.adj_id,
-            disposition=data.disposition,
-            approve_date=data.approve_date,
-            gain_account_code=data.gain_account_code,
-        ), db)
+    return dispatch(ApproveInventoryAdjustment(
+        account_id=account_id,
+        operator=operator,
+        product_id=product_id,
+        adj_id=data.adj_id,
+        disposition=data.disposition,
+        approve_date=data.approve_date,
+        gain_account_code=data.gain_account_code,
+    ), db)

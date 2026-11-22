@@ -15,7 +15,6 @@ from dependencies import Pagination
 from enums import TransactionType
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
-from uow import unit_of_work
 from commands.base import dispatch
 from commands.bank_commands import CreateBankTransaction, RecognizeBankTransaction
 from commands.finance_commands import ReverseBankTransaction
@@ -79,12 +78,11 @@ def create_bank_transaction(
     operator: str = Depends(get_operator)
 ):
     """录入银行流水"""
-    with unit_of_work(db):
-        return dispatch(CreateBankTransaction(
-            account_id=account_id,
-            operator=operator,
-            data=data,
-        ), db)
+    return dispatch(CreateBankTransaction(
+        account_id=account_id,
+        operator=operator,
+        data=data,
+    ), db)
 
 
 @router.post("/{bank_transaction_id}/recognize")
@@ -99,13 +97,12 @@ def recognize_bank_transaction(
 
     不新建流水、不改银行余额；金额/日期/账户/方向取流水真相源，请求不可传入）
     """
-    with unit_of_work(db):
-        return dispatch(RecognizeBankTransaction(
-            account_id=account_id,
-            operator=operator,
-            bank_transaction_id=bank_transaction_id,
-            data=data,
-        ), db)
+    return dispatch(RecognizeBankTransaction(
+        account_id=account_id,
+        operator=operator,
+        bank_transaction_id=bank_transaction_id,
+        data=data,
+    ), db)
 
 
 @router.post("/{bank_transaction_id}/reverse")
@@ -116,12 +113,11 @@ def reverse_bank_transaction(
     db: Session = Depends(get_db),
 ):
     """红冲银行流水：只 dispatch，凭证冲红与审计由命令层落（reverse_journal 不在路由层直调）"""
-    with unit_of_work(db):
-        dispatch(ReverseBankTransaction(
-            account_id=account_id,
-            operator=operator,
-            bank_transaction_id=bank_transaction_id,
-        ), db)
+    dispatch(ReverseBankTransaction(
+        account_id=account_id,
+        operator=operator,
+        bank_transaction_id=bank_transaction_id,
+    ), db)
 
     op = OperationResult(
         operation=OperationType.UPDATE,

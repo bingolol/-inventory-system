@@ -11,7 +11,6 @@ from image_utils import delete_old_image
 from enums import ENUM_LABELS, PERSONAL_EXPENSE_CATEGORIES, PERSONAL_INCOME_CATEGORIES
 import schemas, crud
 from commands import dispatch, CreatePersonalTransaction, UpdatePersonalTransaction, DeletePersonalTransaction
-from uow import unit_of_work
 
 router = APIRouter()
 
@@ -77,17 +76,16 @@ def list_transactions(
 @router.post("", response_model=schemas.PersonalTransactionOut)
 def create_transaction(data: schemas.PersonalTransactionCreate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
     _validate_personal_category(data.type, data.category)
-    with unit_of_work(db):
-        tx = dispatch(CreatePersonalTransaction(
-            account_id=account_id,
-            operator=operator,
-            type=data.type,
-            amount=data.amount,
-            category=data.category,
-            description=data.description,
-            image_url=data.image_url or "",
-            date=data.date,
-        ), db)
+    tx = dispatch(CreatePersonalTransaction(
+        account_id=account_id,
+        operator=operator,
+        type=data.type,
+        amount=data.amount,
+        category=data.category,
+        description=data.description,
+        image_url=data.image_url or "",
+        date=data.date,
+    ), db)
     db.refresh(tx)
     return tx
 
@@ -103,18 +101,17 @@ def update_transaction(tx_id: int, data: schemas.PersonalTransactionUpdate, acco
     if data.category is not None:
         _validate_personal_category(final_type, data.category)
 
-    with unit_of_work(db):
-        tx = dispatch(UpdatePersonalTransaction(
-            account_id=account_id,
-            operator=operator,
-            tx_id=tx_id,
-            type=data.type,
-            amount=data.amount,
-            category=data.category,
-            description=data.description,
-            image_url=data.image_url,
-            date=data.date,
-        ), db)
+    tx = dispatch(UpdatePersonalTransaction(
+        account_id=account_id,
+        operator=operator,
+        tx_id=tx_id,
+        type=data.type,
+        amount=data.amount,
+        category=data.category,
+        description=data.description,
+        image_url=data.image_url,
+        date=data.date,
+    ), db)
     if not tx:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "个人流水记录", "order_id": tx_id})
     db.refresh(tx)
@@ -128,11 +125,10 @@ def delete_transaction(tx_id: int, account_id: int = Depends(get_account_id), op
     # 删除关联图片文件
     if tx.image_url:
         delete_old_image(tx.image_url)
-    with unit_of_work(db):
-        if not dispatch(DeletePersonalTransaction(
-            account_id=account_id,
-            operator=operator,
-            tx_id=tx_id,
-        ), db):
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "个人流水记录", "order_id": tx_id})
+    if not dispatch(DeletePersonalTransaction(
+        account_id=account_id,
+        operator=operator,
+        tx_id=tx_id,
+    ), db):
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "个人流水记录", "order_id": tx_id})
     return {"message": "已删除"}

@@ -301,35 +301,34 @@ async def create_invoice(
 ):
     """创建发票，校验发票号码唯一性"""
     try:
-        with unit_of_work(db):
-            cmd = CreateInvoice(
-                account_id=account_id,
-                operator=operator,
-                invoice_no=invoice.invoice_no,
-                invoice_code=invoice.invoice_code or "",
-                direction=invoice.direction,
-                invoice_type=invoice.invoice_type,
-                tax_rate=invoice.tax_rate,
-                amount_without_tax=invoice.amount_without_tax,
-                tax_amount=invoice.tax_amount,
-                amount_with_tax=invoice.amount_with_tax,
-                counterparty_name=invoice.counterparty_name,
-                issue_date=invoice.issue_date,
-                pdf_path=invoice.pdf_path,
-                certification_status=invoice.certification_status,
-                certification_date=invoice.certification_date if invoice.certification_date else None,
-                related_order_id=invoice.related_order_id,
-                related_order_type=invoice.related_order_type,
-                related_original_invoice_id=invoice.related_original_invoice_id,
-                is_red_invoice=invoice.is_red_invoice,
-                change_type=invoice.change_type,
-                original_business_date=invoice.original_business_date,
-                change_date=invoice.change_date,
-                review_status=invoice.review_status,
-                review_reason=invoice.review_reason,
-                notes=invoice.notes,
-            items=[], payment_method='company')
-            db_invoice = dispatch(cmd, db)
+        cmd = CreateInvoice(
+            account_id=account_id,
+            operator=operator,
+            invoice_no=invoice.invoice_no,
+            invoice_code=invoice.invoice_code or "",
+            direction=invoice.direction,
+            invoice_type=invoice.invoice_type,
+            tax_rate=invoice.tax_rate,
+            amount_without_tax=invoice.amount_without_tax,
+            tax_amount=invoice.tax_amount,
+            amount_with_tax=invoice.amount_with_tax,
+            counterparty_name=invoice.counterparty_name,
+            issue_date=invoice.issue_date,
+            pdf_path=invoice.pdf_path,
+            certification_status=invoice.certification_status,
+            certification_date=invoice.certification_date if invoice.certification_date else None,
+            related_order_id=invoice.related_order_id,
+            related_order_type=invoice.related_order_type,
+            related_original_invoice_id=invoice.related_original_invoice_id,
+            is_red_invoice=invoice.is_red_invoice,
+            change_type=invoice.change_type,
+            original_business_date=invoice.original_business_date,
+            change_date=invoice.change_date,
+            review_status=invoice.review_status,
+            review_reason=invoice.review_reason,
+            notes=invoice.notes,
+        items=[], payment_method='company')
+        db_invoice = dispatch(cmd, db)
     except ValueError as e:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "创建发票失败，请检查输入数据"})
     except IntegrityError as ie:
@@ -521,30 +520,29 @@ async def upload_pdf(
 
     # 日期解析与唯一性校验由 CreateInvoice Command 负责，路由层不再重复
     try:
-        with unit_of_work(db):
-            cmd = CreateInvoice(
-                account_id=account_id,
-                operator=operator,
-                invoice_no=invoice_no,
-                invoice_code=invoice_code,
-                direction=direction,
-                invoice_type=invoice_type,
-                tax_rate=tax_rate,
-                amount_without_tax=amount_without_tax,
-                tax_amount=tax_amount,
-                amount_with_tax=amount_with_tax,
-                counterparty_name=counterparty_name,
-                issue_date=issue_date,
-                pdf_path=file_path,
-                notes=notes,
-            # GT-D03：进项专票上传后是「待认证」，不是「无需认证」；
-            # 普通票与销项票才是不适用认证。
-            certification_status=(
-                CertificationStatus.PENDING
-                if direction == "in" and invoice_type == "special"
-                else CertificationStatus.N_A),
-            items=[], payment_method='company')
-            db_invoice = dispatch(cmd, db)
+        cmd = CreateInvoice(
+            account_id=account_id,
+            operator=operator,
+            invoice_no=invoice_no,
+            invoice_code=invoice_code,
+            direction=direction,
+            invoice_type=invoice_type,
+            tax_rate=tax_rate,
+            amount_without_tax=amount_without_tax,
+            tax_amount=tax_amount,
+            amount_with_tax=amount_with_tax,
+            counterparty_name=counterparty_name,
+            issue_date=issue_date,
+            pdf_path=file_path,
+            notes=notes,
+        # GT-D03：进项专票上传后是「待认证」，不是「无需认证」；
+        # 普通票与销项票才是不适用认证。
+        certification_status=(
+            CertificationStatus.PENDING
+            if direction == "in" and invoice_type == "special"
+            else CertificationStatus.N_A),
+        items=[], payment_method='company')
+        db_invoice = dispatch(cmd, db)
     except IntegrityError as ie:
         err_msg = str(ie.orig) if ie.orig else str(ie)
         # 与 create/quick/update 同款映射：非票号约束冲突不报 409 票号重复
@@ -604,13 +602,12 @@ async def certify_invoice_endpoint(
     - certification_date 必填，格式 YYYY-MM-DD，必须由用户录入。
     """
     certification_date = (body or {}).get("certification_date")
-    with unit_of_work(db):
-        dispatch(CertifyInvoice(
-            account_id=account_id,
-            operator=operator,
-            invoice_id=invoice_id,
-            certification_date=certification_date,
-        ), db)
+    dispatch(CertifyInvoice(
+        account_id=account_id,
+        operator=operator,
+        invoice_id=invoice_id,
+        certification_date=certification_date,
+    ), db)
     
     # 返回 OperationResult 格式
     result = OperationResult(
@@ -652,14 +649,13 @@ async def reverse_invoice(
             data={"details": "red_invoice_id 必填"},
             ai_instruction="STOP_RETRYING. 红字发票必须用户独立录入，然后通过 red_invoice_id 指定。"
         )
-    with unit_of_work(db):
-        result = dispatch(ReverseInvoice(
-            account_id=account_id,
-            operator=operator,
-            original_invoice_id=invoice_id,
-            red_invoice_id=red_invoice_id,
-            reason=reason,
-        ), db)
+    result = dispatch(ReverseInvoice(
+        account_id=account_id,
+        operator=operator,
+        original_invoice_id=invoice_id,
+        red_invoice_id=red_invoice_id,
+        reason=reason,
+    ), db)
 
     original = result["original_invoice"]
     red = result["red_invoice"]
@@ -693,31 +689,30 @@ async def update_invoice(
 ):
     """更新发票"""
     try:
-        with unit_of_work(db):
-            update_kwargs = {}
-            for k in ('invoice_no', 'direction', 'invoice_type',
-                      'amount_without_tax', 'tax_amount', 'amount_with_tax',
-                      'counterparty_name', 'issue_date', 'pdf_path',
-                      'certification_status', 'certification_date',
-                      'related_order_id', 'related_order_type',
-                      'change_type', 'original_business_date', 'change_date',
-                      'review_status', 'review_reason',
-                      'notes', 'image_url'):
-                v = getattr(invoice_update, k, None)
-                if v is not None:
-                    update_kwargs[k] = v
-            if 'tax_rate' in invoice_update.model_fields_set:
-                update_kwargs['tax_rate'] = invoice_update.tax_rate
-                update_kwargs['tax_rate_provided'] = True
-            if 'items' in invoice_update.model_fields_set and invoice_update.items is not None:
-                update_kwargs['items'] = [it.model_dump() for it in invoice_update.items]
-            cmd = UpdateInvoice(
-                account_id=account_id,
-                operator=operator,
-                invoice_id=invoice_id,
-                **update_kwargs
-            )
-            invoice = dispatch(cmd, db)
+        update_kwargs = {}
+        for k in ('invoice_no', 'direction', 'invoice_type',
+                  'amount_without_tax', 'tax_amount', 'amount_with_tax',
+                  'counterparty_name', 'issue_date', 'pdf_path',
+                  'certification_status', 'certification_date',
+                  'related_order_id', 'related_order_type',
+                  'change_type', 'original_business_date', 'change_date',
+                  'review_status', 'review_reason',
+                  'notes', 'image_url'):
+            v = getattr(invoice_update, k, None)
+            if v is not None:
+                update_kwargs[k] = v
+        if 'tax_rate' in invoice_update.model_fields_set:
+            update_kwargs['tax_rate'] = invoice_update.tax_rate
+            update_kwargs['tax_rate_provided'] = True
+        if 'items' in invoice_update.model_fields_set and invoice_update.items is not None:
+            update_kwargs['items'] = [it.model_dump() for it in invoice_update.items]
+        cmd = UpdateInvoice(
+            account_id=account_id,
+            operator=operator,
+            invoice_id=invoice_id,
+            **update_kwargs
+        )
+        invoice = dispatch(cmd, db)
     except IntegrityError as ie:
         err_msg = str(ie.orig) if ie.orig else str(ie)
         # 兜底与 create/quick 同款 422 通用话术：其余约束冲突（如红字行重复关联

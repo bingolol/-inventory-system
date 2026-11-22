@@ -8,7 +8,6 @@ from database import get_db
 from account_dep import get_account_id, get_operator
 from enums import TaxpayerType
 from errors import BusinessError, ErrorCode
-from uow import unit_of_work
 from commands.base import dispatch
 from commands.tax_declaration_commands import DeclareVAT, DeclareSurcharge, DeclareIncomeTax
 from commands.tax_payment_registration_commands import (
@@ -55,17 +54,16 @@ def declare_vat(
     不传=缺证（declared_vat_l1 留空标待核），缴款基准回落计算建议值。传 force 覆盖重建。
     """
     # 覆盖删除与凭证冲红都在命令层：路由只 dispatch，不直调冲红原语
-    with unit_of_work(db):
-        result = dispatch(DeclareVAT(
-            account_id=account_id,
-            operator=operator,
-            period=body.period,
-            taxpayer_type=body.taxpayer_type,
-            declared_vat_l1=body.declared_vat_l1,
-            declared_at=body.declared_at,
-            source_evidence=body.source_evidence,
-            force=force,
-        ), db)
+    result = dispatch(DeclareVAT(
+        account_id=account_id,
+        operator=operator,
+        period=body.period,
+        taxpayer_type=body.taxpayer_type,
+        declared_vat_l1=body.declared_vat_l1,
+        declared_at=body.declared_at,
+        source_evidence=body.source_evidence,
+        force=force,
+    ), db)
     return {"ok": True, "data": result}
 
 
@@ -80,18 +78,17 @@ def declare_surcharge(
 
     declared_at 可选：实际申报日期；不传=缺证，declared_at 留空并标待核。
     """
-    with unit_of_work(db):
-        result = dispatch(DeclareSurcharge(
-            account_id=account_id,
-            operator=operator,
-            period=body.period,
-            urban_construction_tax_l1=body.urban_construction_tax_l1,
-            education_surcharge_l1=body.education_surcharge_l1,
-            local_education_surcharge_l1=body.local_education_surcharge_l1,
-            notes=body.notes,
-            declared_at=body.declared_at,
-            source_evidence=body.source_evidence,
-        ), db)
+    result = dispatch(DeclareSurcharge(
+        account_id=account_id,
+        operator=operator,
+        period=body.period,
+        urban_construction_tax_l1=body.urban_construction_tax_l1,
+        education_surcharge_l1=body.education_surcharge_l1,
+        local_education_surcharge_l1=body.local_education_surcharge_l1,
+        notes=body.notes,
+        declared_at=body.declared_at,
+        source_evidence=body.source_evidence,
+    ), db)
     return {"ok": True, "data": result}
 
 
@@ -123,22 +120,21 @@ def declare_income_tax(
     已存在同属期快照返回 409，覆盖须用户明确确认后传 force=true（删旧留审计）；
     不为匹配缴款修改历史数值。
     """
-    with unit_of_work(db):
-        result = dispatch(DeclareIncomeTax(
-            account_id=account_id,
-            operator=operator,
-            period=body.period,
-            force=force,
-            declared_prepaid_cumulative=body.declared_prepaid_cumulative,
-            tax_supplement=body.tax_supplement,
-            actual_tax_payable=body.actual_tax_payable,
-            reduction_amount=body.reduction_amount,
-            special_business_prepaid=body.special_business_prepaid,
-            form_version=body.form_version,
-            source_evidence=body.source_evidence,
-            notes=body.notes,
-            declared_at=body.declared_at,
-        ), db)
+    result = dispatch(DeclareIncomeTax(
+        account_id=account_id,
+        operator=operator,
+        period=body.period,
+        force=force,
+        declared_prepaid_cumulative=body.declared_prepaid_cumulative,
+        tax_supplement=body.tax_supplement,
+        actual_tax_payable=body.actual_tax_payable,
+        reduction_amount=body.reduction_amount,
+        special_business_prepaid=body.special_business_prepaid,
+        form_version=body.form_version,
+        source_evidence=body.source_evidence,
+        notes=body.notes,
+        declared_at=body.declared_at,
+    ), db)
     return {"ok": True, "data": result}
 
 
@@ -376,22 +372,21 @@ def create_payment_registration(
     未核实字段留空并记入 unverified_fields（字段级待核）；幂等键同账本唯一，
     重复提交返回原登记。不生成凭证、不写 Payment，转付款由 T2 命令承接。
     """
-    with unit_of_work(db):
-        result = dispatch(RegisterTaxPayment(
-            account_id=account_id,
-            operator=operator,
-            tax_type=body.tax_type,
-            tax_period=body.tax_period,
-            amount_l1=body.amount_l1,
-            declared_amount_l1=body.declared_amount_l1,
-            tax_office_query_date_l1=body.tax_office_query_date_l1,
-            personal_payment_date_l1=body.personal_payment_date_l1,
-            payer_name_l1=body.payer_name_l1,
-            source_evidence=body.source_evidence,
-            declared_source_evidence=body.declared_source_evidence,
-            declared_date=body.declared_date,
-            idempotency_key=body.idempotency_key,
-        ), db)
+    result = dispatch(RegisterTaxPayment(
+        account_id=account_id,
+        operator=operator,
+        tax_type=body.tax_type,
+        tax_period=body.tax_period,
+        amount_l1=body.amount_l1,
+        declared_amount_l1=body.declared_amount_l1,
+        tax_office_query_date_l1=body.tax_office_query_date_l1,
+        personal_payment_date_l1=body.personal_payment_date_l1,
+        payer_name_l1=body.payer_name_l1,
+        source_evidence=body.source_evidence,
+        declared_source_evidence=body.declared_source_evidence,
+        declared_date=body.declared_date,
+        idempotency_key=body.idempotency_key,
+    ), db)
     return {"ok": True, "data": result}
 
 
@@ -426,13 +421,12 @@ def correct_payment_registration(
     db: Session = Depends(get_db),
 ):
     """核实订正：填值并移出 unverified_fields；不支持清空与删除（事实层只增改）"""
-    with unit_of_work(db):
-        result = dispatch(CorrectTaxPaymentRegistration(
-            account_id=account_id,
-            operator=operator,
-            registration_id=registration_id,
-            changes=body.model_dump(exclude_unset=True),
-        ), db)
+    result = dispatch(CorrectTaxPaymentRegistration(
+        account_id=account_id,
+        operator=operator,
+        registration_id=registration_id,
+        changes=body.model_dump(exclude_unset=True),
+    ), db)
     return {"ok": True, "data": result}
 
 
@@ -450,10 +444,9 @@ def convert_payment_registration(
     等额；等额不平拒绝转正并提示走差异流程。已转正的登记行重复转正返回原缴款，
     同一登记行只生成一张凭证。
     """
-    with unit_of_work(db):
-        result = dispatch(ConvertTaxPaymentRegistration(
-            account_id=account_id,
-            operator=operator,
-            registration_id=registration_id,
-        ), db)
+    result = dispatch(ConvertTaxPaymentRegistration(
+        account_id=account_id,
+        operator=operator,
+        registration_id=registration_id,
+    ), db)
     return {"ok": True, "data": result}

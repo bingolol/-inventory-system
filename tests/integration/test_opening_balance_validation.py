@@ -10,6 +10,13 @@ from errors import BusinessError
 from models import Account
 
 
+@pytest.fixture(autouse=True)
+def _fresh_tables_per_test(fresh_tables):
+    """本文件五个用例各自独立建期初；dispatch 自带事务后写入跨用例存活，
+    累积的期初会让后建用例先撞上遮蔽确认而测不到目标校验。"""
+    yield
+
+
 @pytest.fixture
 def account(db):
     return db.query(Account).first()

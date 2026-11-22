@@ -16,7 +16,6 @@ from schemas.receivable_reconciliation import (
     ReceivableReconciliationApply, ReceivableReconciliationRevert,
 )
 from services.receivable_reconciliation_plan import build_receipt_reconciliation_plan
-from uow import unit_of_work
 
 router = APIRouter()
 
@@ -46,14 +45,13 @@ def apply_reconciliation(
 ):
     """执行已逐笔确认的核销方案；重复执行不重复核销。"""
     confirmations = [item.model_dump(mode="json") for item in data.confirmations]
-    with unit_of_work(db):
-        return dispatch(ApplyReceiptReconciliation(
-            account_id=account_id,
-            operator=operator,
-            as_of=data.as_of,
-            expected_plan_hash=data.plan_hash,
-            confirmations=confirmations,
-        ), db)
+    return dispatch(ApplyReceiptReconciliation(
+        account_id=account_id,
+        operator=operator,
+        as_of=data.as_of,
+        expected_plan_hash=data.plan_hash,
+        confirmations=confirmations,
+    ), db)
 
 
 @router.post("/revert")
@@ -64,11 +62,10 @@ def revert_reconciliation(
     operator: str = Depends(get_operator),
 ):
     """按核销记录 ID 定向回退；只删核销记录并恢复剩余额。"""
-    with unit_of_work(db):
-        return dispatch(RevertReceiptReconciliation(
-            account_id=account_id,
-            operator=operator,
-            record_ids=data.record_ids,
-            reason=data.reason,
-            plan_hash=data.plan_hash or "",
-        ), db)
+    return dispatch(RevertReceiptReconciliation(
+        account_id=account_id,
+        operator=operator,
+        record_ids=data.record_ids,
+        reason=data.reason,
+        plan_hash=data.plan_hash or "",
+    ), db)

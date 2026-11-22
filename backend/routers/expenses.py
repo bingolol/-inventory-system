@@ -16,7 +16,6 @@ from enums import EXPENSE_CATEGORIES
 import crud
 from crud.invoice_linkage import bulk_has_invoice
 from services.expense_entry import build_expense, build_expense_update
-from uow import unit_of_work
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
 from commands.base import dispatch
@@ -96,8 +95,7 @@ async def create_expense(
     合法值与月结校验只在命令层执行一次，路由层不重复判。
     """
     expense = build_expense(body)
-    with unit_of_work(db):
-        result = dispatch(CreateExpense(account_id=account_id, operator=operator, expense=expense), db)
+    result = dispatch(CreateExpense(account_id=account_id, operator=operator, expense=expense), db)
     return result
 
 
@@ -122,8 +120,7 @@ async def update_expense(
     body = _drop_unchanged_accounting_fields(db, account_id, expense_id, body)
     expense_update = build_expense_update(body)
 
-    with unit_of_work(db):
-        result = dispatch(UpdateExpense(account_id=account_id, operator=operator, expense_id=expense_id, expense_update=expense_update), db)
+    result = dispatch(UpdateExpense(account_id=account_id, operator=operator, expense_id=expense_id, expense_update=expense_update), db)
     return result
 
 
@@ -206,8 +203,7 @@ async def reverse_expense(
     operator: str = Depends(get_operator)
 ):
     """红冲费用：冲红总账凭证 + 标记费用为已冲红（不物理删除，保留审计轨迹）"""
-    with unit_of_work(db):
-        result = dispatch(ReverseExpense(account_id=account_id, operator=operator, expense_id=expense_id), db)
+    result = dispatch(ReverseExpense(account_id=account_id, operator=operator, expense_id=expense_id), db)
     return result
 
 
@@ -219,6 +215,5 @@ async def delete_expense(
     operator: str = Depends(get_operator)
 ):
     """删除费用"""
-    with unit_of_work(db):
-        result = dispatch(DeleteExpense(account_id=account_id, operator=operator, expense_id=expense_id), db)
+    result = dispatch(DeleteExpense(account_id=account_id, operator=operator, expense_id=expense_id), db)
     return result

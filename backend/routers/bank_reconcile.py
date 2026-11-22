@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 from database import get_db
 from utils import get_or_404
 from account_dep import get_account_id, get_operator
-from uow import unit_of_work
 from commands.base import dispatch
 from commands.bank_reconcile import (
     ImportBankStatement, ReconcileBank, ForceMatchBankReconciliation,
@@ -55,17 +54,16 @@ def import_bank_statement(
     import traceback, logging
     logger = logging.getLogger("inventory")
     try:
-        with unit_of_work(db):
-            return dispatch(ImportBankStatement(
-                account_id=account_id, operator=operator,
-                bank_account_id=body.bank_account_id,
-                period_start=body.period_start, period_end=body.period_end,
-                opening_balance=body.opening_balance, closing_balance=body.closing_balance,
-                basis_source_type=body.basis_source_type,
-                basis_source_detail=body.basis_source_detail,
-                basis_confirmed=body.basis_confirmed,
-                lines=[l.model_dump() for l in body.lines],
-            ), db)
+        return dispatch(ImportBankStatement(
+            account_id=account_id, operator=operator,
+            bank_account_id=body.bank_account_id,
+            period_start=body.period_start, period_end=body.period_end,
+            opening_balance=body.opening_balance, closing_balance=body.closing_balance,
+            basis_source_type=body.basis_source_type,
+            basis_source_detail=body.basis_source_detail,
+            basis_confirmed=body.basis_confirmed,
+            lines=[l.model_dump() for l in body.lines],
+        ), db)
     except BusinessError:
         raise
     except Exception as e:
@@ -134,11 +132,10 @@ def reconcile_bank(
                 f"对账单 JSON 解析失败：{exc}。seed 须为 JSON 数组字符串（期初未达账项种子）",
             )
     try:
-        with unit_of_work(db):
-            return dispatch(ReconcileBank(
-                account_id=account_id, operator=operator,
-                period=period, seed=seeds,
-            ), db)
+        return dispatch(ReconcileBank(
+            account_id=account_id, operator=operator,
+            period=period, seed=seeds,
+        ), db)
     except BusinessError:
         raise
     except Exception as e:
@@ -207,14 +204,13 @@ def force_match(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    with unit_of_work(db):
-        return dispatch(ForceMatchBankReconciliation(
-            account_id=account_id, operator=operator,
-            reconciliation_id=rec_id,
-            stmt_line_ids=body.stmt_line_ids,
-            bank_tx_ids=body.bank_tx_ids,
-            reason=body.reason,
-        ), db)
+    return dispatch(ForceMatchBankReconciliation(
+        account_id=account_id, operator=operator,
+        reconciliation_id=rec_id,
+        stmt_line_ids=body.stmt_line_ids,
+        bank_tx_ids=body.bank_tx_ids,
+        reason=body.reason,
+    ), db)
 
 
 @router.post("/bank/reconciliation/{rec_id}/confirm")
@@ -224,11 +220,10 @@ def confirm_reconciliation(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    with unit_of_work(db):
-        return dispatch(ConfirmBankReconciliation(
-            account_id=account_id, operator=operator,
-            reconciliation_id=rec_id,
-        ), db)
+    return dispatch(ConfirmBankReconciliation(
+        account_id=account_id, operator=operator,
+        reconciliation_id=rec_id,
+    ), db)
 
 
 @router.post("/bank/reconciliation/{rec_id}/generate-entry")
@@ -238,11 +233,10 @@ def generate_reconciliation_entry(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    with unit_of_work(db):
-        return dispatch(GenerateReconciliationEntry(
-            account_id=account_id, operator=operator,
-            reconciliation_id=rec_id,
-        ), db)
+    return dispatch(GenerateReconciliationEntry(
+        account_id=account_id, operator=operator,
+        reconciliation_id=rec_id,
+    ), db)
 
 
 class BankEntryBody(BaseModel):
@@ -261,13 +255,12 @@ def create_bank_entry(
     db: Session = Depends(get_db),
 ):
     """直接录入银行利息收入/手续费（无需走完整对账流程）"""
-    with unit_of_work(db):
-        return dispatch(CreateBankEntry(
-            account_id=account_id,
-            operator=operator,
-            entry_type=body.entry_type,
-            amount=body.amount,
-            transaction_date=body.transaction_date,
-            description=body.description,
-            bank_account_id=body.bank_account_id,
-        ), db)
+    return dispatch(CreateBankEntry(
+        account_id=account_id,
+        operator=operator,
+        entry_type=body.entry_type,
+        amount=body.amount,
+        transaction_date=body.transaction_date,
+        description=body.description,
+        bank_account_id=body.bank_account_id,
+    ), db)

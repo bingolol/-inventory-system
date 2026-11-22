@@ -7,7 +7,6 @@ from dependencies import Pagination
 from schemas import PaginatedResponse
 import schemas, crud
 from commands import dispatch, CreatePartner, UpdatePartner, DeletePartner
-from uow import unit_of_work
 from operation_result import OperationResult, EntityType, OperationType
 
 router = APIRouter()
@@ -21,19 +20,18 @@ def list_customers(pag: Pagination = Depends(), search: str = None, account_id: 
 
 @router.post("")
 def create_customer(data: schemas.CustomerCreate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    with unit_of_work(db):
-        c = dispatch(CreatePartner(
-            account_id=account_id,
-            operator=operator,
-            partner_type="customer",
-            name=data.name,
-            tax_id=data.tax_id,
-            contact=data.contact,
-            phone=data.phone,
-            address=data.address,
-            notes=data.notes,
-            confirm_duplicate_name=data.confirm_duplicate_name,
-        ), db)
+    c = dispatch(CreatePartner(
+        account_id=account_id,
+        operator=operator,
+        partner_type="customer",
+        name=data.name,
+        tax_id=data.tax_id,
+        contact=data.contact,
+        phone=data.phone,
+        address=data.address,
+        notes=data.notes,
+        confirm_duplicate_name=data.confirm_duplicate_name,
+    ), db)
     db.refresh(c)
     
     result = OperationResult(
@@ -54,19 +52,18 @@ def get_customer(customer_id: int, account_id: int = Depends(get_account_id), db
 
 @router.put("/{customer_id}")
 def update_customer(customer_id: int, data: schemas.CustomerUpdate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    with unit_of_work(db):
-        c = dispatch(UpdatePartner(
-            account_id=account_id,
-            operator=operator,
-            partner_type="customer",
-            partner_id=customer_id,
-            name=data.name,
-            tax_id=data.tax_id,
-            contact=data.contact,
-            phone=data.phone,
-            address=data.address,
-            notes=data.notes,
-        ), db)
+    c = dispatch(UpdatePartner(
+        account_id=account_id,
+        operator=operator,
+        partner_type="customer",
+        partner_id=customer_id,
+        name=data.name,
+        tax_id=data.tax_id,
+        contact=data.contact,
+        phone=data.phone,
+        address=data.address,
+        notes=data.notes,
+    ), db)
     if not c:
         raise BusinessError(code=ErrorCode.CUSTOMER_NOT_FOUND, data={"customer_id": customer_id})
     db.refresh(c)
@@ -89,14 +86,13 @@ def delete_customer(customer_id: int, account_id: int = Depends(get_account_id),
     if not customer:
         raise BusinessError(code=ErrorCode.CUSTOMER_NOT_FOUND, data={"customer_id": customer_id})
     
-    with unit_of_work(db):
-        if not dispatch(DeletePartner(
-            account_id=account_id,
-            operator=operator,
-            partner_type="customer",
-            partner_id=customer_id,
-        ), db):
-            raise BusinessError(code=ErrorCode.CUSTOMER_NOT_FOUND, data={"customer_id": customer_id})
+    if not dispatch(DeletePartner(
+        account_id=account_id,
+        operator=operator,
+        partner_type="customer",
+        partner_id=customer_id,
+    ), db):
+        raise BusinessError(code=ErrorCode.CUSTOMER_NOT_FOUND, data={"customer_id": customer_id})
     
     result = OperationResult(
         operation=OperationType.DELETE,

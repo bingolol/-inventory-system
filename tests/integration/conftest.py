@@ -92,6 +92,25 @@ def db():
         session.close()
 
 
+@pytest.fixture
+def fresh_tables():
+    """函数级整表重建：给类内各用例互不共享数据的模块用。
+
+    dispatch 自带事务后，测试内直接调 dispatch 的写入会真实提交并在类内
+    存活（类级 _reset_db 只在类前清一次）；需要「每个用例从干净账本开始」
+    的模块显式请求本夹具，在本文件里以 autouse 转发即可全模块生效。
+    """
+    Base.metadata.drop_all(bind=_temp_engine)
+    Base.metadata.create_all(bind=_temp_engine)
+    init_db()
+    db = database.SessionLocal()
+    try:
+        ensure_default_account(db)
+    finally:
+        db.close()
+    yield
+
+
 @pytest.fixture(scope="module")
 def client():
     with IsolatedTestClient(app, token_provider=test_auth_headers) as c:

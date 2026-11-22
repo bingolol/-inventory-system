@@ -6,7 +6,6 @@ from dependencies import Pagination
 from schemas import PaginatedResponse, ProductOut
 import schemas, crud
 from commands import dispatch, CreateProduct, UpdateProduct, DeleteProduct, AdjustInventory
-from uow import unit_of_work
 from errors import BusinessError, ErrorCode
 from lineage import reads
 from operation_result import OperationResult, EntityType, OperationType
@@ -38,22 +37,21 @@ def list_products(pag: Pagination = Depends(), search: str = None, sku: str = No
 # 创建后的现存量是展示回显（current_stock），出口层声明（§2.12）
 @reads(Inventory.quantity_l4)
 def create_product(data: schemas.ProductCreate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    with unit_of_work(db):
-        product = dispatch(CreateProduct(
-            account_id=account_id,
-            operator=operator,
-            name=data.name,
-            sku=data.sku,
-            category=data.category,
-            unit=data.unit,
-            purchase_price=data.purchase_price,
-            sale_price=data.sale_price,
-            min_stock=data.min_stock,
-            track_inventory=data.track_inventory,
-            description=data.description,
-            initial_stock=data.initial_stock,
-            initial_stock_date=data.initial_stock_date or "",
-        ), db)
+    product = dispatch(CreateProduct(
+        account_id=account_id,
+        operator=operator,
+        name=data.name,
+        sku=data.sku,
+        category=data.category,
+        unit=data.unit,
+        purchase_price=data.purchase_price,
+        sale_price=data.sale_price,
+        min_stock=data.min_stock,
+        track_inventory=data.track_inventory,
+        description=data.description,
+        initial_stock=data.initial_stock,
+        initial_stock_date=data.initial_stock_date or "",
+    ), db)
     db.refresh(product)
     inv = product.inventory
     warning = getattr(product, "duplicate_name_warning", None)
@@ -106,21 +104,20 @@ def get_product(product_id: int, account_id: int = Depends(get_account_id), db: 
 
 @router.put("/{product_id}")
 def update_product(product_id: int, data: schemas.ProductUpdate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    with unit_of_work(db):
-        p = dispatch(UpdateProduct(
-            account_id=account_id,
-            operator=operator,
-            product_id=product_id,
-            name=data.name,
-            sku=data.sku,
-            category=data.category,
-            unit=data.unit,
-            purchase_price=data.purchase_price,
-            sale_price=data.sale_price,
-            min_stock=data.min_stock,
-            track_inventory=data.track_inventory,
-            description=data.description,
-        ), db)
+    p = dispatch(UpdateProduct(
+        account_id=account_id,
+        operator=operator,
+        product_id=product_id,
+        name=data.name,
+        sku=data.sku,
+        category=data.category,
+        unit=data.unit,
+        purchase_price=data.purchase_price,
+        sale_price=data.sale_price,
+        min_stock=data.min_stock,
+        track_inventory=data.track_inventory,
+        description=data.description,
+    ), db)
     if not p:
         raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
     db.refresh(p)
@@ -146,13 +143,12 @@ def delete_product(product_id: int, account_id: int = Depends(get_account_id), o
     if not product:
         raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
     
-    with unit_of_work(db):
-        if not dispatch(DeleteProduct(
-            account_id=account_id,
-            operator=operator,
-            product_id=product_id,
-        ), db):
-            raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
+    if not dispatch(DeleteProduct(
+        account_id=account_id,
+        operator=operator,
+        product_id=product_id,
+    ), db):
+        raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
     
     result = OperationResult(
         operation=OperationType.DELETE,

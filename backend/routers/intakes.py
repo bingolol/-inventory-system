@@ -142,16 +142,15 @@ def update_intake(
 ):
     """补全或修正票面草稿，仅待补全状态可修改"""
     changes = data.model_dump(exclude_unset=True)
-    with unit_of_work(db):
-        intake = dispatch(
-            UpdateInvoiceIntake(
-                account_id=account_id,
-                operator=operator,
-                intake_id=intake_id,
-                changes=changes,
-            ),
-            db,
-        )
+    intake = dispatch(
+        UpdateInvoiceIntake(
+            account_id=account_id,
+            operator=operator,
+            intake_id=intake_id,
+            changes=changes,
+        ),
+        db,
+    )
     db.refresh(intake)
     return _intake_out(intake)
 
@@ -165,17 +164,16 @@ def update_intake_notes(
     operator: str = Depends(get_operator),
 ):
     """只更正备注并记录原因；已关联收件可改，已入账收件仍锁定"""
-    with unit_of_work(db):
-        intake = dispatch(
-            UpdateIntakeNotes(
-                account_id=account_id,
-                operator=operator,
-                intake_id=intake_id,
-                notes=data.notes,
-                reason=data.reason,
-            ),
-            db,
-        )
+    intake = dispatch(
+        UpdateIntakeNotes(
+            account_id=account_id,
+            operator=operator,
+            intake_id=intake_id,
+            notes=data.notes,
+            reason=data.reason,
+        ),
+        db,
+    )
     db.refresh(intake)
     return _intake_out(intake)
 
@@ -188,15 +186,14 @@ def post_intake(
     operator: str = Depends(get_operator),
 ):
     """校验必填项后正式入账；重复调用幂等返回，不生成第二张发票"""
-    with unit_of_work(db):
-        result = dispatch(
-            PostInvoiceIntake(
-                account_id=account_id,
-                operator=operator,
-                intake_id=intake_id,
-            items=[], payment_method='company'),
-            db,
-        )
+    result = dispatch(
+        PostInvoiceIntake(
+            account_id=account_id,
+            operator=operator,
+            intake_id=intake_id,
+        items=[], payment_method='company'),
+        db,
+    )
     intake = result["intake"]
     db.refresh(intake)
     return _intake_out(intake)
@@ -208,8 +205,7 @@ def extract_intake(
     account_id: int = Depends(get_account_id), operator: str = Depends(get_operator),
 ):
     """重新提取仅更新候选，不覆盖用户已保存的草稿。"""
-    with unit_of_work(db):
-        intake = dispatch(ExtractInvoiceIntake(account_id=account_id, operator=operator, intake_id=intake_id), db)
+    intake = dispatch(ExtractInvoiceIntake(account_id=account_id, operator=operator, intake_id=intake_id), db)
     return _intake_out(intake)
 
 
@@ -219,11 +215,10 @@ def delete_intake(
     account_id: int = Depends(get_account_id), operator: str = Depends(get_operator),
 ):
     """删除未入账的资料收件草稿；原件文件仅在确认位于本账本收件目录内时移除。"""
-    with unit_of_work(db):
-        result = dispatch(
-            DeleteInvoiceIntake(account_id=account_id, operator=operator, intake_id=intake_id),
-            db,
-        )
+    result = dispatch(
+        DeleteInvoiceIntake(account_id=account_id, operator=operator, intake_id=intake_id),
+        db,
+    )
     file_path = result.pop('file_path', None)
     file_removed = False
     if file_path:
@@ -258,25 +253,22 @@ def get_intake_business(intake_id: int, db: Session = Depends(get_db), account_i
 @router.patch('/{intake_id}/business/facts', response_model=BusinessOut)
 def save_intake_business_facts(intake_id: int, data: SaveFactsInput, db: Session = Depends(get_db),
                                account_id: int = Depends(get_account_id), operator: str = Depends(get_operator)):
-    with unit_of_work(db):
-        row = dispatch(SaveIntakeBusinessFacts(account_id=account_id, operator=operator,
-            intake_id=intake_id, expected_revision=data.expected_revision,
-            changes=data.changes.model_dump(mode='json', exclude_unset=True)), db)
+    row = dispatch(SaveIntakeBusinessFacts(account_id=account_id, operator=operator,
+        intake_id=intake_id, expected_revision=data.expected_revision,
+        changes=data.changes.model_dump(mode='json', exclude_unset=True)), db)
     return BusinessOut.model_validate(row)
 
 
 @router.post('/{intake_id}/business/preview', response_model=BusinessOut)
 def preview_intake_business(intake_id: int, db: Session = Depends(get_db),
                             account_id: int = Depends(get_account_id), operator: str = Depends(get_operator)):
-    with unit_of_work(db):
-        row = dispatch(PreviewIntakeBusiness(account_id=account_id, operator=operator, intake_id=intake_id), db)
+    row = dispatch(PreviewIntakeBusiness(account_id=account_id, operator=operator, intake_id=intake_id), db)
     return BusinessOut.model_validate(row)
 
 
 @router.post('/{intake_id}/business/execute', response_model=BusinessOut)
 def execute_intake_business(intake_id: int, data: ExecuteBusinessInput, db: Session = Depends(get_db),
                             account_id: int = Depends(get_account_id), operator: str = Depends(get_operator)):
-    with unit_of_work(db):
-        row = dispatch(ExecuteIntakeBusiness(account_id=account_id, operator=operator,
-            intake_id=intake_id, preview_token=data.preview_token), db)
+    row = dispatch(ExecuteIntakeBusiness(account_id=account_id, operator=operator,
+        intake_id=intake_id, preview_token=data.preview_token), db)
     return BusinessOut.model_validate(row)

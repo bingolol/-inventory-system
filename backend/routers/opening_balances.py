@@ -4,7 +4,6 @@ from sqlalchemy.orm import Session
 from database import get_db
 from account_dep import get_account_id, get_operator
 import schemas, crud
-from uow import unit_of_work
 from commands.base import dispatch_safe
 from commands.finance_commands import CreateOpeningBalance
 from errors import BusinessError, ErrorCode
@@ -54,27 +53,26 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
             data={"details": "期初余额全部为 0，请确认是否遗漏了数据。若确实为 0，请至少填写一项非零记录。"},
             ai_instruction="STOP_RETRYING. 全零期初通常意味着漏传数据，请与用户逐项核对余额后再提交。",
         )
-    with unit_of_work(db):
-        cmd = CreateOpeningBalance(
-            account_id=account_id,
-            operator=operator,
-            date=data.date,
-            cash_balance=data.cash_balance,
-            bank_balance=data.bank_balance,
-            accounts_receivable=data.accounts_receivable,
-            inventory_value=data.inventory_value,
-            fixed_assets_original=data.fixed_assets_original,
-            accumulated_depreciation=data.accumulated_depreciation,
-            intangible_assets_original=data.intangible_assets_original,
-            accumulated_amortization=data.accumulated_amortization,
-            accounts_payable=data.accounts_payable,
-            tax_payable=data.tax_payable,
-            long_term_borrowings=data.long_term_borrowings,
-            paid_in_capital=data.paid_in_capital,
-            retained_earnings=data.retained_earnings,
-            force=data.force,
-        )
-        opening_balance = dispatch_safe(cmd, db, "创建期初余额失败，请检查输入数据")
+    cmd = CreateOpeningBalance(
+        account_id=account_id,
+        operator=operator,
+        date=data.date,
+        cash_balance=data.cash_balance,
+        bank_balance=data.bank_balance,
+        accounts_receivable=data.accounts_receivable,
+        inventory_value=data.inventory_value,
+        fixed_assets_original=data.fixed_assets_original,
+        accumulated_depreciation=data.accumulated_depreciation,
+        intangible_assets_original=data.intangible_assets_original,
+        accumulated_amortization=data.accumulated_amortization,
+        accounts_payable=data.accounts_payable,
+        tax_payable=data.tax_payable,
+        long_term_borrowings=data.long_term_borrowings,
+        paid_in_capital=data.paid_in_capital,
+        retained_earnings=data.retained_earnings,
+        force=data.force,
+    )
+    opening_balance = dispatch_safe(cmd, db, "创建期初余额失败，请检查输入数据")
     db.refresh(opening_balance)
     
     # 返回 OperationResult 格式

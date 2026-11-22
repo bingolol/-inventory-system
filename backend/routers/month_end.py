@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from account_dep import get_account_id, get_operator
-from uow import unit_of_work
 from commands.base import dispatch
 from commands.month_end import MonthEndClose
 from commands.month_end_preview import preview_month_close
@@ -40,14 +39,13 @@ def month_end_close(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    with unit_of_work(db):
-        result = dispatch(MonthEndClose(
-            account_id=account_id,
-            operator=operator,
-            period=body.period,
-            force=body.force,
-            require_confirm=body.require_confirm,
-        ), db)
+    result = dispatch(MonthEndClose(
+        account_id=account_id,
+        operator=operator,
+        period=body.period,
+        force=body.force,
+        require_confirm=body.require_confirm,
+    ), db)
     return result
 
 

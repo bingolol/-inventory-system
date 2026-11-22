@@ -8,7 +8,6 @@ from dependencies import Pagination, DateRange
 from services.report_reads import require_ledger_for_reports
 from schemas import PaginatedResponse
 import schemas, crud
-from uow import unit_of_work
 from commands.base import dispatch, dispatch_safe
 from commands.finance_commands import (
     CreateCashFlowTransaction, UpdateCashFlowTransaction, DeleteCashFlowTransaction,
@@ -45,19 +44,18 @@ def create_cash_transaction(
     db: Session = Depends(get_db)
 ):
     try:
-        with unit_of_work(db):
-            cmd = CreateCashFlowTransaction(
-                account_id=account_id,
-                operator=operator,
-                type=data.type,
-                amount=data.amount,
-                description=data.description,
-                transaction_date=data.transaction_date,
-                counter_account_code=data.counter_account_code,
-                related_entity_type=getattr(data, 'related_entity_type', None),
-                related_entity_id=getattr(data, 'related_entity_id', None),
-            )
-            tx = dispatch_safe(cmd, db, "创建现金流水失败，请检查输入数据")
+        cmd = CreateCashFlowTransaction(
+            account_id=account_id,
+            operator=operator,
+            type=data.type,
+            amount=data.amount,
+            description=data.description,
+            transaction_date=data.transaction_date,
+            counter_account_code=data.counter_account_code,
+            related_entity_type=getattr(data, 'related_entity_type', None),
+            related_entity_id=getattr(data, 'related_entity_id', None),
+        )
+        tx = dispatch_safe(cmd, db, "创建现金流水失败，请检查输入数据")
     except BusinessError:
         # 业务错误必须原样上抛：对方科目缺值/不存在是用户可纠正的输入问题，
         # 吞成 INTERNAL_ERROR 会让人以为是系统故障
@@ -89,21 +87,20 @@ def update_cash_transaction(
     db: Session = Depends(get_db)
 ):
     try:
-        with unit_of_work(db):
-            update_kwargs = {}
-            # flow_category 不在更新口径（#216）：分类由引擎按业务事实派生，不收调用方字面量
-            for k in ('type', 'amount', 'description',
-                      'transaction_date', 'related_entity_type', 'related_entity_id'):
-                v = getattr(data, k, None)
-                if v is not None:
-                    update_kwargs[k] = v
-            cmd = UpdateCashFlowTransaction(
-                account_id=account_id,
-                operator=operator,
-                transaction_id=transaction_id,
-                **update_kwargs
-            )
-            transaction = dispatch(cmd, db)
+        update_kwargs = {}
+        # flow_category 不在更新口径（#216）：分类由引擎按业务事实派生，不收调用方字面量
+        for k in ('type', 'amount', 'description',
+                  'transaction_date', 'related_entity_type', 'related_entity_id'):
+            v = getattr(data, k, None)
+            if v is not None:
+                update_kwargs[k] = v
+        cmd = UpdateCashFlowTransaction(
+            account_id=account_id,
+            operator=operator,
+            transaction_id=transaction_id,
+            **update_kwargs
+        )
+        transaction = dispatch(cmd, db)
     except ValueError as e:
         if "不存在" in str(e):
             raise BusinessError(code=ErrorCode.CASH_FLOW_NOT_FOUND, data={"transaction_id": transaction_id})
@@ -119,13 +116,11 @@ def reverse_cash_transaction(
     db: Session = Depends(get_db)
 ):
     """红冲现金流水：只 dispatch，凭证冲红与审计由命令层落（reverse_journal 不在路由层直调）"""
-    with unit_of_work(db):
-
-        dispatch(ReverseCashFlowTransaction(
-            account_id=account_id,
-            operator=operator,
-            transaction_id=transaction_id,
-        ), db)
+    dispatch(ReverseCashFlowTransaction(
+        account_id=account_id,
+        operator=operator,
+        transaction_id=transaction_id,
+    ), db)
 
     op = OperationResult(
         operation=OperationType.UPDATE,
@@ -145,12 +140,11 @@ def delete_cash_transaction(
     db: Session = Depends(get_db)
 ):
     try:
-        with unit_of_work(db):
-            dispatch(DeleteCashFlowTransaction(
-                account_id=account_id,
-                operator=operator,
-                transaction_id=transaction_id,
-            ), db)
+        dispatch(DeleteCashFlowTransaction(
+            account_id=account_id,
+            operator=operator,
+            transaction_id=transaction_id,
+        ), db)
     except ValueError as e:
         if "不存在" in str(e):
             raise BusinessError(code=ErrorCode.CASH_FLOW_NOT_FOUND, data={"transaction_id": transaction_id})

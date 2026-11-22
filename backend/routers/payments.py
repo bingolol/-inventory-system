@@ -11,7 +11,6 @@ from schemas.payment import ExpenseAllocationOut, PaymentCreate, PaymentOut, Pay
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
 from errors import BusinessError, ErrorCode
-from uow import unit_of_work
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 from utils.period import month_start, next_month_start
@@ -101,8 +100,7 @@ def create_payment(
             data={"details": f"withholding_tax_amount 仅 payment_type=salary 可用,当前 payment_type={data.payment_type}"},
             ai_instruction="STOP_RETRYING. 代扣个税只在发工资时使用,其他付款类型不应传 withholding_tax_amount。")
 
-    with unit_of_work(db):
-        result = dispatch(CreatePayment(account_id=account_id, operator=operator, data=data), db)
+    result = dispatch(CreatePayment(account_id=account_id, operator=operator, data=data), db)
     return result
 
 
@@ -114,6 +112,5 @@ def reverse_payment(
     operator: str = Depends(get_operator)
 ):
     """红冲付款"""
-    with unit_of_work(db):
-        result = dispatch(ReversePayment(account_id=account_id, operator=operator, payment_id=payment_id), db)
+    result = dispatch(ReversePayment(account_id=account_id, operator=operator, payment_id=payment_id), db)
     return result

@@ -7,7 +7,6 @@ from database import get_db
 from models import BankAccount
 from schemas.bank import BankAccountCreate, BankAccountUpdate, BankAccountOut, BankAccountList
 from account_dep import get_account_id, get_operator
-from uow import unit_of_work
 from commands.base import dispatch
 from commands.bank_commands import CreateBankAccount, UpdateBankAccount, DeleteBankAccount
 
@@ -37,12 +36,11 @@ def create_bank_account(
     operator: str = Depends(get_operator)
 ):
     """创建银行账户"""
-    with unit_of_work(db):
-        return dispatch(CreateBankAccount(
-            account_id=account_id,
-            operator=operator,
-            data=data,
-        ), db)
+    return dispatch(CreateBankAccount(
+        account_id=account_id,
+        operator=operator,
+        data=data,
+    ), db)
 
 
 @router.put("/{bank_account_id}", response_model=BankAccountOut)
@@ -54,13 +52,12 @@ def update_bank_account(
     operator: str = Depends(get_operator)
 ):
     """更新银行账户"""
-    with unit_of_work(db):
-        return dispatch(UpdateBankAccount(
-            account_id=account_id,
-            operator=operator,
-            bank_account_id=bank_account_id,
-            data=data,
-        ), db)
+    return dispatch(UpdateBankAccount(
+        account_id=account_id,
+        operator=operator,
+        bank_account_id=bank_account_id,
+        data=data,
+    ), db)
 
 
 @router.delete("/{bank_account_id}")
@@ -71,9 +68,8 @@ def delete_bank_account(
     operator: str = Depends(get_operator)
 ):
     """删除银行账户"""
-    with unit_of_work(db):
-        return dispatch(DeleteBankAccount(
-            account_id=account_id,
-            operator=operator,
-            bank_account_id=bank_account_id,
-        ), db)
+    return dispatch(DeleteBankAccount(
+        account_id=account_id,
+        operator=operator,
+        bank_account_id=bank_account_id,
+    ), db)
