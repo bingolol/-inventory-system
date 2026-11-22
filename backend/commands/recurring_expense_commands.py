@@ -116,6 +116,30 @@ def request_body_fingerprint(raw_body: bytes | str) -> str:
     return hashlib.sha256(raw_body).hexdigest()
 
 
+def _plan_replay(db: Any, account_id: int, request_id: Optional[str],
+                 payload_fingerprint: str) -> Optional[dict]:
+    """周期计划幂等命中装配：同号同载荷返回首次记录并标记重放，同号换载荷拒绝；
+    CreateRecurringPlan 的重放钩子与 create_plan 回退共用同一份实现。"""
+    if request_id is None:
+        return None
+    existing = db.query(models.RecurringExpensePlan).filter(
+        models.RecurringExpensePlan.account_id == account_id,
+        models.RecurringExpensePlan.request_id == request_id,
+    ).first()
+    if existing is None:
+        return None
+    if existing.payload_fingerprint != payload_fingerprint:
+        raise BusinessError(
+            code=ErrorCode.EXPENSE_PLAN_REQUEST_ID_CONFLICT,
+            data={"request_id": request_id,
+                  "plan_id": existing.id},
+        )
+    replayed = plan_payload(existing)
+    replayed["_idempotent"] = True
+    replayed["idempotent_replay"] = True
+    return replayed
+
+
 @writes(models.RecurringExpensePlan.amount_l1)
 def create_plan(db: Any, account_id: int, operator: str, *, category: str,
                 functional_category: str, period_start: str,
@@ -133,22 +157,9 @@ def create_plan(db: Any, account_id: int, operator: str, *, category: str,
 
     # 重放与冲突判定先于入参校验：重试一笔已成功的写入，不该因后来的校验变化
     # 被拒；同号换载荷也要在这里挡住，不被 422 掩盖成"字段不合法"。
-    if normalized_request_id is not None:
-        existing = db.query(models.RecurringExpensePlan).filter(
-            models.RecurringExpensePlan.account_id == account_id,
-            models.RecurringExpensePlan.request_id == normalized_request_id,
-        ).first()
-        if existing is not None:
-            if existing.payload_fingerprint != payload_fingerprint:
-                raise BusinessError(
-                    code=ErrorCode.EXPENSE_PLAN_REQUEST_ID_CONFLICT,
-                    data={"request_id": normalized_request_id,
-                          "plan_id": existing.id},
-                )
-            replayed = plan_payload(existing)
-            replayed["_idempotent"] = True
-            replayed["idempotent_replay"] = True
-            return replayed
+    replay = _plan_replay(db, account_id, normalized_request_id, payload_fingerprint)
+    if replay is not None:
+        return replay
 
     if category not in EXPENSE_CATEGORIES:
         raise BusinessError(
