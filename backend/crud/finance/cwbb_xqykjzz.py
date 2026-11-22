@@ -205,8 +205,9 @@ def generate_cwbb_xqykjzz(
         if bs_line.exclude_opening:
             field = next(f for f in BALANCE_SHEET if f.key == bs_line.dsl_keys[0])
             opening_excluded_codes[bs_line.dsl_keys[0]] = field.source.codes[0]
+    inventory_line = next(line for line in CWBB_BALANCE_SHEET_LINES if line.dsl_keys == ('inventory',))
     inventory_gaps = {}
-    for label, snapshot, values in [('期末', sn_end, bs_end), ('年初', sn_start, bs_start)]:
+    for label, column, snapshot, values in [('期末', 'end', sn_end, bs_end), ('年初', 'start', sn_start, bs_start)]:
         classified = Decimal('0')
         for key, code in opening_excluded_codes.items():
             # 前缀聚合（#248 D2）：与引擎的存货其中行取数同口径，分录记在
@@ -220,6 +221,7 @@ def generate_cwbb_xqykjzz(
         inventory_gaps[label] = gap
         if gap:
             issues.append({'code': 'inventory_classification_missing', 'item': label + '存货分类',
+                'statement': 'balance_sheet', 'line_no': inventory_line.line_no, 'column': column + '_amount',
                 'amount': str(gap), 'message': f'{label}存货有{gap}元尚缺材料/商品分类依据，请核对期初或原业务，不按名称猜分拆'})
 
     # D4 警告通道：库存流水里净数量≤0 且成本≠0 的商品不进估值，必须显式报警。
@@ -338,21 +340,21 @@ def generate_cwbb_xqykjzz(
     # 勾稽口径（bigboss 2026-11-06 拍板）：不适用空档在合计恒等式里按 0 参与求和，
     # 数值恒等式语义不变；但合计行的来源说明必须列明哪几行因不适用按 0 处理。
     # 存货其中行 = 映射表声明 exclude_opening 的行（10-13），合计行为第 9 行存货。
-    inventory_line = next((line for line in CWBB_BALANCE_SHEET_LINES if line.dsl_keys == ('inventory',)), None)
-    if inventory_line is not None:
-        exempt_components = [line for line in CWBB_BALANCE_SHEET_LINES
-                             if line.exclude_opening and not bs_applicability[line.line_no][0]]
-        if exempt_components:
-            inventory_item = next(item for item in balance_sheet if item['line_no'] == inventory_line.line_no)
-            listing = "、".join(f"第{line.line_no}行{line.name}" for line in exempt_components)
-            inventory_item['source'] += f"；{listing}本账套未配置对应科目，不适用，按0计入本行合计"
+    exempt_components = [line for line in CWBB_BALANCE_SHEET_LINES
+                         if line.exclude_opening and not bs_applicability[line.line_no][0]]
+    if exempt_components:
+        inventory_item = next(item for item in balance_sheet if item['line_no'] == inventory_line.line_no)
+        listing = "、".join(f"第{line.line_no}行{line.name}" for line in exempt_components)
+        inventory_item['source'] += f"；{listing}本账套未配置对应科目，不适用，按0计入本行合计"
     for column, label, source in [('period', '本期', is_period), ('cumulative', '本年累计', is_cumulative), ('prior', '上年', is_prior)]:
         if (report_type == 'annual' and column == 'period') or (report_type != 'annual' and column == 'prior'):
             continue
         for code, lines, title in [(ADMINISTRATIVE_EXPENSES, (15, 16, 17), '管理费用'), (SELLING_EXPENSES, (12, 13), '销售费用')]:
             unknown = source['expense_details']['unknown'][code]
             if unknown:
+                # 定位挂首个待确认其中行（销售 12-13、管理 15-17），与下方 pending 循环同口径
                 issues.append({'code': 'expense_detail_classification_missing', 'item': label + title + '明细',
+                    'statement': 'income_statement', 'line_no': lines[0], 'column': column + '_amount',
                     'amount': None, 'sources': unknown, 'message': f'{label}{title}有未细分的凭证来源，相关其中项待确认'})
                 for row in income_statement:
                     if row['line_no'] in lines:
@@ -360,36 +362,43 @@ def generate_cwbb_xqykjzz(
                         if row[column + '_amount'] == 0:
                             row[column + '_amount'] = None
         if source.get('financial_unclassified'):
-            issues.append({'code': 'financial_classification_missing', 'item': label + '财务费用明细',
-                'amount': str(source['financial_unclassified']), 'message': f'{label}财务费用还有未分类来源，不能全部当作利息'})
+            # 定位挂其中：利息费用（19）而不是父行财务费用（18）：未分类来源不能当作利息，
+            # 待确认的是其中项本身，与下方 pending 行一致。
             interest = next(row for row in income_statement if row['line_no'] == 19)
+            issues.append({'code': 'financial_classification_missing', 'item': label + '财务费用明细',
+                'statement': 'income_statement', 'line_no': interest['line_no'], 'column': column + '_amount',
+                'amount': str(source['financial_unclassified']), 'message': f'{label}财务费用还有未分类来源，不能全部当作利息'})
             interest[column + '_status'] = 'pending'
             if interest[column + '_amount'] == 0:
                 interest[column + '_amount'] = None
-        # 营业外收入明细（23）：只有汇总来源时待确认。
+        # 营业外收入明细：只有汇总来源时待确认；其中项是政府补助（23），定位挂其中项行。
         if source.get('non_operating_income'):
+            subsidy = next(row for row in income_statement if row['line_no'] == 23)
             issues.append({'code': 'income_detail_classification_missing', 'item': label + '营业外收入明细',
+                'statement': 'income_statement', 'line_no': subsidy['line_no'], 'column': column + '_amount',
                 'amount': str(source['non_operating_income']), 'message': f'{label}营业外收入只有汇总来源，明细待确认，不能填0或根据摘要猜分类'})
-            for row in income_statement:
-                if row['line_no'] == 23:
-                    row[column + '_amount'] = None
-                    row[column + '_status'] = 'pending'
+            subsidy[column + '_amount'] = None
+            subsidy[column + '_status'] = 'pending'
 
-        # 营业外支出明细（25-28）：6701 的细分仍未确认；第29行走独立分类，不跟着一起清零。
+        # 营业外支出其中项（25-28）：6701 的细分仍未确认；第29行走独立分类，不跟着一起清零。
         unclassified = source.get('non_operating_expense_unclassified') or []
         other = _d(source.get('non_operating_expense_other', 0))
+        other_detail_lines = (25, 26, 27, 28)
         if other or unclassified:
+            # 定位挂首个待确认其中行（坏账损失 25），与下方 pending 循环同口径
             issues.append({'code': 'income_detail_classification_missing', 'item': label + '营业外支出明细',
+                'statement': 'income_statement', 'line_no': other_detail_lines[0], 'column': column + '_amount',
                 'amount': str(source.get('non_operating_expense_other', 0)),
                 'sources': unclassified,
                 'message': f'{label}营业外支出其他项目无法细分到坏账/自然灾害等其中项，明细待确认；税收滞纳金单独按 6711 来源判断'})
             for row in income_statement:
-                if row['line_no'] in (25, 26, 27, 28):
+                if row['line_no'] in other_detail_lines:
                     row[column + '_amount'] = None
                     row[column + '_status'] = 'pending'
         late_fee_row = next(row for row in income_statement if row['line_no'] == 29)
         if unclassified:
             issues.append({'code': 'income_detail_classification_missing', 'item': label + '税收滞纳金',
+                'statement': 'income_statement', 'line_no': late_fee_row['line_no'], 'column': column + '_amount',
                 'amount': None, 'sources': unclassified,
                 'message': f'{label}营业外支出含未分类来源，不能把 6711 全部余额当滞纳金；请核对凭证来源、个人垫付业务性质和历史分类，来源不清显示待确认'})
             late_fee_row[column + '_amount'] = None
@@ -400,10 +409,15 @@ def generate_cwbb_xqykjzz(
         if (report_type == 'annual' and column == 'period') or (report_type != 'annual' and column == 'prior'):
             continue
         if source['cash_balance_diff']:
+            # 定位挂现金净增加额行（20）：期末与独立账面不平是全表性差异，表内汇总行表达
             issues.append({'code': 'cash_flow_unbalanced', 'item': label + '现金流量表',
+                'statement': 'cash_flow_statement', 'line_no': 20, 'column': column + '_amount',
                 'amount': str(source['cash_balance_diff']), 'message': f'{label}现金流期末与独立账面货币资金不一致，请核对现金流水来源'})
         if source['classification_issues']:
-            issues.append({'code': 'cash_flow_classification_missing', 'item': label + '现金流分类', 'amount': None,
+            # 无具体行：待确认覆盖除 20-22 外全部现金流行，定位挂虚拟第 0 行
+            issues.append({'code': 'cash_flow_classification_missing', 'item': label + '现金流分类',
+                'statement': 'cash_flow_statement', 'line_no': 0, 'column': column + '_amount',
+                'amount': None,
                 'sources': source['classification_issues'], 'message': f'{label}存在缺少正式细分的现金流水，请核对来源，不能按摘要或活动大类猜行次'})
             for row in cash_flow_statement:
                 if row['line_no'] not in (20, 21, 22):
@@ -414,15 +428,22 @@ def generate_cwbb_xqykjzz(
             # （CF 码↔行次对应只活在映射表与分类器 CF_LINE_MAP，不散写第三份）。
             code = line.legacy_key if isinstance(line.legacy_key, str) and line.legacy_key.startswith("CF") else None
             row[column + '_sources'] = source['detail_sources'].get(code, []) if code else []
-    for label, values in [('期末', bs_end), ('年初', bs_start)]:
+    for label, column, values in [('期末', 'end', bs_end), ('年初', 'start', bs_start)]:
         # @verifies: 总资产 对 总负债和所有者权益（AS-01 借贷平衡在报表侧的读数）。
         # 差值非零即出 balance_sheet_unbalanced 提示；这是校验不是派生，不许下沉引擎。
         diff = (_d(values['total_assets']) - _d(values['total_liabilities_and_equity'])).quantize(Q2, rounding=ROUND_HALF_UP)
         if diff:
-            issues.append({'code': 'balance_sheet_unbalanced', 'item': label + '资产负债表', 'amount': str(diff),
+            # 定位挂负债和所有者权益总计行（53）：平衡差在总计恒等式上读出
+            issues.append({'code': 'balance_sheet_unbalanced', 'item': label + '资产负债表',
+                'statement': 'balance_sheet', 'line_no': 53, 'column': column + '_amount',
+                'amount': str(diff),
                 'message': f'{label}资产与负债权益相差{diff}元，请按正式业务核实，不改费用凑平'})
     if sn_end.ledger is None:
-        issues.append({'code': 'ledger_missing', 'item': '会计账簿', 'amount': None,
+        # 无具体行/列：缺账簿影响全表，定位挂虚拟第 0 行；列固定期末，
+        # 与预检对无列前缀 item 的旧兜底解析结果一致，警告键不变。
+        issues.append({'code': 'ledger_missing', 'item': '会计账簿',
+            'statement': 'balance_sheet', 'line_no': 0, 'column': 'end_amount',
+            'amount': None,
             'message': '尚未建立会计账簿，账面金额未知，不能当作0或导出为已核对报表'})
         for item in balance_sheet:
             for column in ('end', 'start'):
