@@ -22,6 +22,7 @@ from crud.products import get_product
 from domain.purchase_purpose import resolve_inventory_account_code
 from enums import OrderSourceKind
 from errors import BusinessError, ErrorCode
+from uow import commit_audit_side_record
 from lineage import reads
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.order import NoInvoicePurchaseCreate
@@ -194,7 +195,7 @@ def audit_rejected_no_invoice(db: Any, account_id: int, operator: str,
             f"幂等键 {data.idempotency_key}，供应商 #{data.supplier_id}，{len(data.items)} 行",
             operator=operator,
         )
-        db.commit()
+        commit_audit_side_record(db)
     except Exception:  # noqa: BLE001 - 审计失败不得掩盖业务错误
         db.rollback()
         logger.exception("无票采购拒绝审计写入失败")
