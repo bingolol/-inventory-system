@@ -252,7 +252,7 @@ class CreateProjectIssue(Command):
         data = self.data
         if data is None:
             return None
-        key = _normalize_idempotency_key(data.idempotency_key)
+        key = _normalize_idempotency_key(getattr(data, 'idempotency_key', None))
         if not key:
             return None
         project = db.query(models.Project).filter(
@@ -516,7 +516,7 @@ class CreateProjectCostEntry(Command):
         data = self.data
         if data is None:
             return None
-        key = _normalize_idempotency_key(data.idempotency_key)
+        key = _normalize_idempotency_key(getattr(data, 'idempotency_key', None))
         if not key:
             return None
         project = db.query(models.Project).filter(
