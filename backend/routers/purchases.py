@@ -7,8 +7,8 @@ from dependencies import Pagination, DateRange
 from utils import Q2
 from utils.price import ROUND_HALF_UP
 import schemas, crud
-from uow import unit_of_work
 from commands.base import dispatch
+from routers._commands import write_transaction
 from commands.orders import (
     CancelOrder,
     UpdateOrderItems,
@@ -135,7 +135,7 @@ def get_purchase(purchase_id: int, account_id: int = Depends(get_account_id), db
 
 @router.put("/{purchase_id}")
 def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    with unit_of_work(db):
+    with write_transaction(db):
         try:
             order = None
             has_items = data.items is not None

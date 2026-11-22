@@ -22,8 +22,8 @@ from schemas import (
 from account_dep import get_account_id, get_operator
 from enums import CertificationStatus, InvoiceDirection, InvoiceType
 from image_utils import delete_old_image
-from uow import unit_of_work
 from commands.base import dispatch
+from routers._commands import write_transaction
 from commands.orders import (
     CreateInvoice, UpdateInvoice, CertifyInvoice,
     CreateInvoiceWithFixedAsset, ReverseInvoice,
@@ -366,7 +366,7 @@ async def quick_create_invoice(
     amount_without_tax = without_tax_from(invoice.amount_with_tax, tax_amount)
 
     try:
-        with unit_of_work(db):
+        with write_transaction(db):
             if invoice.fixed_asset is not None:
                 fa = invoice.fixed_asset
                 cmd = CreateInvoiceWithFixedAsset(

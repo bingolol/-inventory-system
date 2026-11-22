@@ -31,7 +31,7 @@ from schemas.qualification import (
     QualificationFactOut,
     QualificationFactUpdate,
 )
-from uow import unit_of_work
+from routers._commands import write_transaction
 
 router = APIRouter()
 
@@ -54,7 +54,7 @@ def post_qualification_fact(account_id: int, body: QualificationFactCreate,
     原表表述；缺失字段保持空，不用 0 顶替。
     """
     get_account(db, account_id)
-    with unit_of_work(db):
+    with write_transaction(db):
         row = create_qualification_fact(db, account_id, body)
         log_op(db, account_id, "create", "entity_qualification_fact", row.id,
                f"新增资格事实行: {row.caliber} {row.year} Q{row.quarter if row.quarter else '-'}",
@@ -69,7 +69,7 @@ def put_qualification_fact(account_id: int, fact_id: int, body: QualificationFac
                            db: Session = Depends(get_db)):
     """整行更新资格事实行（口径/年度/季度变更时重查唯一键，撞键 409）"""
     get_account(db, account_id)
-    with unit_of_work(db):
+    with write_transaction(db):
         row = update_qualification_fact(db, account_id, fact_id, body)
         log_op(db, account_id, "update", "entity_qualification_fact", row.id,
                f"更新资格事实行: {row.caliber} {row.year} Q{row.quarter if row.quarter else '-'}",
@@ -85,7 +85,7 @@ def remove_qualification_fact(account_id: int, fact_id: int,
     """删除一条资格事实行（误录入的清理入口；判定结论以行级核实状态表达，不靠删行改史）"""
     get_account(db, account_id)
     get_qualification_fact(db, account_id, fact_id)
-    with unit_of_work(db):
+    with write_transaction(db):
         delete_qualification_fact(db, account_id, fact_id)
         log_op(db, account_id, "delete", "entity_qualification_fact", fact_id,
                f"删除资格事实行: ID={fact_id}", operator=operator)

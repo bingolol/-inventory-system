@@ -1,5 +1,4 @@
 """仅需模型解析和命令分发的写入路由共用适配器。"""
-from contextlib import contextmanager
 from typing import Callable
 from pydantic import BaseModel
 from fastapi import Depends
@@ -23,12 +22,11 @@ def dispatch_endpoint(command_cls: type[Command], schema_cls: type[BaseModel]) -
     return endpoint
 
 
-@contextmanager
 def write_transaction(db: Session):
     """复合写入端点的显式事务作用域：一次事务内多次派发，或尚未命令化的写入。
 
     单命令写端点不需要它——dispatch 自带事务。这里只包住「多个写动作必须
     同生共死」的编排，可重入（作用域内 dispatch 不会另开提交点）。
+    实现即 unit_of_work：路由侧不再直接引用 uow，统一从本模块取这个名字。
     """
-    with unit_of_work(db):
-        yield db
+    return unit_of_work(db)

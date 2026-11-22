@@ -23,8 +23,8 @@ from utils import Q2, _d
 from utils.price import tax_from_rate, with_tax_from, ROUND_HALF_UP
 import crud
 from lineage import reads
-from uow import unit_of_work
 from commands.base import dispatch, dispatch_safe
+from routers._commands import write_transaction
 from commands.fixed_asset_commands import (
     DepreciateFixedAsset,
     BatchDepreciateFixedAssets,
@@ -118,7 +118,7 @@ def update_fixed_asset(
     db: Session = Depends(get_db),
 ):
     """更新固定资产"""
-    with unit_of_work(db):
+    with write_transaction(db):
         asset = crud.update_fixed_asset(db, account_id, asset_id, data, operator=operator)
         if not asset:
             raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND, data={"asset_id": asset_id})

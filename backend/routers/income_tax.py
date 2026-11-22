@@ -1,5 +1,5 @@
 # ⚠️ 注意：本路由当前仅包含只读操作（GET），不需要 uow 包裹。
-# 如未来新增写操作（POST/PUT/DELETE），务必使用 `with unit_of_work(db):` 包裹。
+# 如未来新增写操作（POST/PUT/DELETE）：单命令走 dispatch（自带事务），复合写入用 write_transaction 包裹。
 #
 # 企业所得税报表 — 会计准则口径（总账说话）
 # 收入/成本/费用/利润全部取自《小企业会计准则》利润表，确保与财务报表一致。

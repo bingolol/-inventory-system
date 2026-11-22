@@ -69,7 +69,7 @@ def month_end_close_preview(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    """月结预检（只读，P0-3）：不进 unit_of_work、不 dispatch 写命令、无写副作用。
+    """月结预检（只读，P0-3）：不开写事务、不 dispatch 写命令、无写副作用。
 
     返回阻断项/资格待核/预计计提/预计损益结转/未结转项目/银行调节表，
     全部由 commands.month_end_preview.preview_month_close 纯读函数产出；

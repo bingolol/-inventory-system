@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from account_dep import get_account_id, get_operator
 from commands.base import dispatch
+from routers._commands import write_transaction
 from commands.intake_commands import (
     CreateInvoiceIntake,
     DeleteInvoiceIntake,
@@ -30,7 +31,6 @@ from enums import IntakeSource
 from errors import BusinessError, ErrorCode
 from models import InvoiceIntake
 from schemas.intake import IntakeDraftUpdate, IntakeList, IntakeNotesUpdate, IntakeOut
-from uow import unit_of_work
 from workspace import get_pdfs_dir
 from commands.intake_business_commands import SaveIntakeBusinessFacts, PreviewIntakeBusiness, ExecuteIntakeBusiness
 from crud.intake_business import read_business
@@ -75,7 +75,7 @@ async def upload_intake(
         buffer.write(content)
 
     try:
-        with unit_of_work(db):
+        with write_transaction(db):
             intake = dispatch(
                 CreateInvoiceIntake(
                     account_id=account_id,
