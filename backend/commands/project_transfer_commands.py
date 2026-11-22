@@ -187,6 +187,33 @@ def _transfer_result(batch, project, *, operation: OperationType = OperationType
 class TransferProjectCost(Command):
     data: ProjectCostTransferCreate = None
 
+    # 结转凭证的业务日期；期间已月结由派发闸门统一拦
+    business_date_field = "data.transfer_date"
+
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """幂等重放早于月结闸门：重复结转命中既有批次时返回原批次，不被月结拦。"""
+        data = self.data
+        if data is None:
+            return None
+        project = db.query(models.Project).filter(
+            models.Project.id == data.project_id,
+            models.Project.account_id == self.account_id,
+        ).first()
+        if project is None:
+            return None
+        if data.entry_ids is None:
+            # 与 handler 同判据：还有未结转行就不算重复结转，交给闸门与 handler 正常流转
+            entries = get_unclosed_project_entries(db, self.account_id, project.id)
+            if not entries:
+                replay = _latest_posted_batch(db, self.account_id, project.id)
+                if replay is not None:
+                    return _transfer_result(replay, project, already=True)
+            return None
+        exact = _find_batch_for_entry_ids(db, self.account_id, project.id, data.entry_ids)
+        if exact is not None:
+            return _transfer_result(exact, project, already=True)
+        return None
+
 
 @register(TransferProjectCost)
 class TransferProjectCostHandler(CommandHandler):
@@ -250,15 +277,6 @@ class TransferProjectCostHandler(CommandHandler):
                 code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_PENDING,
                 data={"project_name": project.name,
                       "entry_ids": "、".join(f"#{entry_id}" for entry_id in pending_ids)},
-            )
-
-        # ── 月结门禁：期间关闭后禁止再往该期间过账结转凭证 ──
-        # 整项目重发/按批次重发的幂等命中已在上面只读返回，走到这里就是真实新写入。
-        if is_period_closed(db, cmd.account_id, data.transfer_date):
-            raise BusinessError(
-                code=ErrorCode.PERIOD_CLOSED,
-                data={"period": period_label(data.transfer_date),
-                      "action": "在已月结期间结转"},
             )
 
         # ── 台账勾稽（写库前逐分核对，不事后对账）──
@@ -327,9 +345,42 @@ class TransferProjectCostHandler(CommandHandler):
 # 2. ReverseProjectCostTransfer — 红冲一次结转（冲红对称）
 # ═══════════════════════════════════════════════════════════
 
+def _reversal_gate_date(cmd, db):
+    """结转红冲的闸门日期：显式 reversal_date 优先，缺省沿用原结转批次日期
+    （与 reverse_journal 的取日口径一致）。批次不存在返回 None，
+    由命令自己的 NOT_FOUND 校验报。"""
+    data = cmd.data
+    if data is None:
+        return None
+    if data.reversal_date:
+        return data.reversal_date
+    batch = db.query(models.ProjectCostTransfer).filter(
+        models.ProjectCostTransfer.id == data.transfer_id,
+        models.ProjectCostTransfer.account_id == cmd.account_id,
+    ).first()
+    return batch.transfer_date if batch else None
+
+
 @dataclass
 class ReverseProjectCostTransfer(Command):
     data: ProjectCostTransferReverse = None
+
+    # 红冲凭证是真实写入，业务日期按上取；期间已月结由派发闸门统一拦
+    business_date_field = _reversal_gate_date
+
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """幂等重放早于月结闸门：已红冲的结转重试返回 already 结果，不被月结拦。"""
+        data = self.data
+        if data is None:
+            return None
+        batch = db.query(models.ProjectCostTransfer).filter(
+            models.ProjectCostTransfer.id == data.transfer_id,
+            models.ProjectCostTransfer.account_id == self.account_id,
+        ).first()
+        if batch is not None and batch.status == ProjectCostTransferStatus.REVERSED:
+            return _transfer_result(batch, batch.project,
+                                    operation=OperationType.UPDATE, already=True)
+        return None
 
 
 @register(ReverseProjectCostTransfer)
@@ -350,15 +401,9 @@ class ReverseProjectCostTransferHandler(CommandHandler):
             # 幂等：已红冲不再产生第二张红冲凭证
             return _transfer_result(batch, project, operation=OperationType.UPDATE, already=True)
 
-        # 月结门禁：红冲凭证是真实写入，业务日期取 reversal_date，缺省沿用原结转日期
-        # （与 reverse_journal 的取日口径一致），落在已月结期间一律拒绝。
+        # 已月结拦截由派发闸门按声明拦（business_date_field 的 callable
+        # 取 reversal_date，缺省沿用原结转日期）；这里只算本函数要用的日期。
         reversal_date = data.reversal_date or batch.transfer_date
-        if is_period_closed(db, cmd.account_id, reversal_date):
-            raise BusinessError(
-                code=ErrorCode.PERIOD_CLOSED,
-                data={"period": period_label(reversal_date),
-                      "action": "在已月结期间红冲结转"},
-            )
 
         reverse_journal(
             db, cmd.account_id, EntityType.PROJECT_TRANSFER.value, batch.id,

@@ -9,7 +9,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional
 
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from engine_bank import BankEngine
 from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG, legal_values_text
@@ -38,6 +38,7 @@ from utils.price import ROUND_HALF_UP
 
 @dataclass
 class CreateBankAccount(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: Optional[BankAccountCreate] = None
 
 
@@ -88,6 +89,7 @@ class CreateBankAccountHandler(CommandHandler):
 
 @dataclass
 class UpdateBankAccount(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     bank_account_id: int = 0
     data: Optional[BankAccountUpdate] = None
 
@@ -121,6 +123,7 @@ class UpdateBankAccountHandler(CommandHandler):
 
 @dataclass
 class DeleteBankAccount(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     bank_account_id: int = 0
 
 
@@ -167,6 +170,7 @@ class DeleteBankAccountHandler(CommandHandler):
 
 @dataclass
 class CreateBankTransaction(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     data: Optional[BankTransactionCreate] = None
 
     def replay_if_already_applied(self, db: Any) -> Any:
@@ -281,6 +285,7 @@ class CreateBankTransactionHandler(CommandHandler):
 
 @dataclass
 class RecognizeBankTransaction(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """确认已有银行流水的业务性质并生成利息/手续费凭证。
 
     流水是已发生的银行事实：只补总账侧凭证（post_bank_fee_journal），不新建流水、
@@ -436,6 +441,7 @@ class RecognizeBankTransactionHandler(CommandHandler):
 
 @dataclass
 class CreateBankEntry(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     entry_type: str = ""           # "interest_income" | "bank_fee"
     amount: float = 0.0
     transaction_date: str = ""     # YYYY-MM-DD

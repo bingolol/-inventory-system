@@ -12,7 +12,7 @@ import models
 from errors import BusinessError, ErrorCode
 from lineage import writes
 
-from .base import Command, CommandHandler, register
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
 
 
 # ═══════════════════════════════════════════════════════════
@@ -21,6 +21,7 @@ from .base import Command, CommandHandler, register
 
 @dataclass
 class CreatePersonalTransaction(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     type: str = ""                # "income" or "expense"
     amount: float = 0.0
     category: str = ""
@@ -64,6 +65,7 @@ class CreatePersonalTransactionHandler(CommandHandler):
 
 @dataclass
 class UpdatePersonalTransaction(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     tx_id: int = 0
     type: Optional[str] = None
     amount: Optional[float] = None
@@ -120,6 +122,7 @@ class UpdatePersonalTransactionHandler(CommandHandler):
 
 @dataclass
 class DeletePersonalTransaction(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     tx_id: int = 0
 
 

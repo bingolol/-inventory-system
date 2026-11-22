@@ -19,7 +19,7 @@ from typing import Any
 
 import models
 from account_codes import INVENTORY_ACCOUNT_CODES, OTHER_PAYABLES, PRODUCTION_COST
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from domain.project_cost import (
     PENDING_DETAILS_CAVEAT, missing_pending_details, needs_pending_details,
@@ -183,6 +183,7 @@ def _replay_idempotent_result(db: Any, entry, project) -> dict:
 
 @dataclass
 class CreateProject(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ProjectCreate = None
 
 
@@ -243,6 +244,28 @@ class CreateProjectHandler(CommandHandler):
 class CreateProjectIssue(Command):
     data: ProjectIssueCreate = None
 
+    # 领用入账的业务日期；期间已月结由派发闸门统一拦（PERIOD_CLOSED/直接补录）
+    business_date_field = "data.issue_date"
+
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """幂等重放早于月结闸门：重试已成功的领用返回首次结果，不被后来的月结拦成 PERIOD_CLOSED。"""
+        data = self.data
+        if data is None:
+            return None
+        key = _normalize_idempotency_key(data.idempotency_key)
+        if not key:
+            return None
+        project = db.query(models.Project).filter(
+            models.Project.id == data.project_id,
+            models.Project.account_id == self.account_id,
+        ).first()
+        if project is None:
+            return None
+        existing = _find_idempotent_entry(db, self.account_id, key)
+        if existing is not None:
+            return _replay_idempotent_result(db, existing, project)
+        return None
+
 
 @register(CreateProjectIssue)
 class CreateProjectIssueHandler(CommandHandler):
@@ -257,13 +280,6 @@ class CreateProjectIssueHandler(CommandHandler):
         existing = _find_idempotent_entry(db, cmd.account_id, idempotency_key)
         if existing is not None:
             return _replay_idempotent_result(db, existing, project)
-
-        # 月结门禁：期间关闭后禁止再往该期间出库/过账（重放命中已在上面只读返回）
-        if is_period_closed(db, cmd.account_id, data.issue_date):
-            raise BusinessError(
-                code=ErrorCode.PERIOD_CLOSED,
-                data={"period": period_label(data.issue_date), "action": "在已月结期间领用"},
-            )
 
         product = db.query(models.Product).filter(
             models.Product.id == data.product_id,
@@ -492,6 +508,28 @@ def _assert_hardware_entry_shape(data) -> None:
 class CreateProjectCostEntry(Command):
     data: ProjectCostEntryCreate = None
 
+    # 归集/挂账的业务日期；期间已月结由派发闸门统一拦
+    business_date_field = "data.entry_date"
+
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """幂等重放早于月结闸门：重试已成功的归集返回首次结果。"""
+        data = self.data
+        if data is None:
+            return None
+        key = _normalize_idempotency_key(data.idempotency_key)
+        if not key:
+            return None
+        project = db.query(models.Project).filter(
+            models.Project.id == data.project_id,
+            models.Project.account_id == self.account_id,
+        ).first()
+        if project is None:
+            return None
+        existing = _find_idempotent_entry(db, self.account_id, key)
+        if existing is not None:
+            return _replay_idempotent_result(db, existing, project)
+        return None
+
 
 @register(CreateProjectCostEntry)
 class CreateProjectCostEntryHandler(CommandHandler):
@@ -518,13 +556,6 @@ class CreateProjectCostEntryHandler(CommandHandler):
         existing = _find_idempotent_entry(db, cmd.account_id, idempotency_key)
         if existing is not None:
             return _replay_idempotent_result(db, existing, project)
-
-        # 月结门禁：期间关闭后禁止再往该期间挂归集行/记银行流水/过账（重放命中已在上面只读返回）
-        if is_period_closed(db, cmd.account_id, data.entry_date):
-            raise BusinessError(
-                code=ErrorCode.PERIOD_CLOSED,
-                data={"period": period_label(data.entry_date), "action": "在已月结期间归集"},
-            )
 
         advance = None
         credit_code = None
@@ -748,6 +779,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class ConfirmProjectLaborEngagement(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """确认待核人工行的最终用工性质：只写业务事实与解锁结转，不改任何凭证。
 
     重分类或税务处理不在本命令范围，另走正式通道；已确认性质的改判走业务事实更正入口。

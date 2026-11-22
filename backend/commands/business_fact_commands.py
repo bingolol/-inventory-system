@@ -1,7 +1,7 @@
 """业务事实的人工记录命令；只写事实记录与操作日志，不改会计余额。"""
 from dataclasses import dataclass
 
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from events import emit
 from schemas.business_fact import FactRecordInput
 from services.business_facts import FACT_KINDS, SOURCE_TYPES, record_fact, fact_item
@@ -9,6 +9,7 @@ from services.business_facts import FACT_KINDS, SOURCE_TYPES, record_fact, fact_
 
 @dataclass
 class RecordBusinessFact(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: FactRecordInput = None
 
 

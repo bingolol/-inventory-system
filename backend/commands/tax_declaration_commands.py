@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
-from .base import Command, CommandHandler, register
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from models_finance import (
     IncomeTaxDeclaration, OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL,
@@ -37,6 +37,7 @@ from operation_result import EntityType
 
 @dataclass
 class DeclareVAT(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     period: str = ""
     taxpayer_type: str = ""
     # 申报事实（双轨）：实际申报数是缴款基准开关；计算值一律保留为建议值不覆盖
@@ -288,6 +289,7 @@ def _parse_quarter_period(period: str):
 
 @dataclass(kw_only=True)
 class DeclareIncomeTax(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     period: str = ""
     force: bool = False
     declared_prepaid_cumulative: Optional[Decimal] = None
@@ -524,6 +526,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class DeclareSurcharge(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     period: str = ""
     urban_construction_tax_l1: Decimal
     education_surcharge_l1: Decimal

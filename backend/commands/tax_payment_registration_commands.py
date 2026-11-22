@@ -15,7 +15,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional
 
-from .base import Command, CommandHandler, dispatch, register
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, dispatch, register
 from .cash_commands import CreatePayment
 from crud.base import log_op
 from finance_integration import get_or_create_ledger_id
@@ -116,6 +116,7 @@ def _registration_payload_matches(registration: TaxPaymentRegistration,
 
 @dataclass(kw_only=True)
 class RegisterTaxPayment(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     tax_type: str
     tax_period: str
     amount_l1: Decimal
@@ -190,6 +191,7 @@ class RegisterTaxPaymentHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class CorrectTaxPaymentRegistration(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """核实订正：changes 是路由层 model_dump(exclude_unset=True) 的「字段→新值」。"""
     registration_id: int
     changes: dict
@@ -280,6 +282,7 @@ def _convert_result(db: Any, account_id: int, registration: TaxPaymentRegistrati
 
 @dataclass(kw_only=True)
 class ConvertTaxPaymentRegistration(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """核实转正：把已核实的登记行生成为正式缴款（Payment + 垫付 + 凭证）。
 
     只读参数是 registration_id：转正条件全部由登记行事实派生

@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 import hashlib
 
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
@@ -336,6 +336,7 @@ def _reject_accounting_field_update(update_data: dict) -> None:
 
 @dataclass
 class ReverseExpense(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     expense_id: Optional[int] = None
 
 
@@ -403,6 +404,7 @@ class ReverseExpenseHandler(CommandHandler):
 
 @dataclass
 class DeleteExpense(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     expense_id: Optional[int] = None
 
 
@@ -1219,6 +1221,7 @@ class CreatePaymentHandler(CommandHandler):
 
 @dataclass
 class ReversePayment(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     payment_id: Optional[int] = None
 
 
@@ -1387,6 +1390,7 @@ class CreateReceiptHandler(CommandHandler):
 
 @dataclass
 class ReverseReceipt(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     receipt_id: Optional[int] = None
 
 

@@ -122,6 +122,15 @@ class TestAccountPeriodClosedGate:
         assert error["code"] == "PERIOD_CLOSED", error
         assert error["data"]["period"] == CLOSED_MONTH, error
         assert "已月结" in error["message"], error["message"]
+        # 单拒（#343）：同一笔费用只允许一条 PERIOD_CLOSED，文案唯一来自闸门；
+        # 服务层校验不再判月结——合法费用直调不抛任何错（月结只归闸门管）。
+        assert error["data"]["action"] == "直接补录", error
+        from services.expense_entry import validate_expense_entry
+        from schemas.expense import ExpenseCreate
+        validate_expense_entry(db, 1, ExpenseCreate(
+            functional_category="管理费用", category="房租", amount="100.00",
+            expense_date="2026-07-15", payment_method="company",
+            payment_status="unpaid"))
         db.expire_all()
         assert db.query(Expense).count() == 0, "已月结期间被拒后不得留下费用行"
 
@@ -176,22 +185,36 @@ class TestReversedCloseVoucher:
         assert db.query(Expense).count() == 1
 
 
-class TestUndeclaredCommand:
-    """未声明 business_date_field 的命令不受闸门影响（防误拦）。"""
+class TestBusinessDateDeclarationMandatory:
+    """业务日期必答（#343）：不声明 = 派发即报错；显式 NO_BUSINESS_DATE 才放行。"""
 
-    def test_command_without_declaration_still_writes(self, db):
-        from commands.base import dispatch
+    def test_undeclared_command_is_rejected_by_gate(self, db):
+        """未作答的命令在闸门处报编程错误，不再静默不受管。"""
+        from dataclasses import dataclass
+        from commands.base import Command, _assert_period_open
+
+        @dataclass
+        class _UndeclaredProbe(Command):
+            payload: str = ""
+
+        with pytest.raises(RuntimeError, match="未声明 business_date_field"):
+            _assert_period_open(
+                _UndeclaredProbe(account_id=1, operator="test"), db)
+
+    def test_explicit_no_business_date_writes_through_closed_period(self, db):
+        """显式 NO_BUSINESS_DATE 的命令（主数据维护）在已月结期间照常写入。"""
+        from commands.base import NO_BUSINESS_DATE, dispatch
         from commands.partner_commands import CreatePartner
 
         _close_via_period_table(db)
         assert is_period_closed(db, 1, date(2026, 7, 15)) is True
 
-        assert getattr(CreatePartner, "business_date_field", None) is None
+        assert getattr(CreatePartner, "business_date_field", None) is NO_BUSINESS_DATE
         partner = dispatch(CreatePartner(
             account_id=1, operator="test", partner_type="supplier",
-            name="虚构供应商-未声明日期"), db)
+            name="虚构供应商-显式无业务日期"), db)
 
-        assert partner.id is not None, "未声明业务日期的命令不应被月结闸门拦截"
+        assert partner.id is not None, "显式不受管的命令不应被月结闸门拦截"
 
 
 class TestMissingDeclaredDate:

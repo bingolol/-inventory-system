@@ -1177,17 +1177,21 @@ def create_expense(arguments: dict) -> dict:
 
     会计影响: 借:6601 管理费用 (或 6602 销售/6603 财务) 贷:2202 应付账款/2241 其他应付款。
     """
+    from commands.base import _assert_period_open
     from commands.cash_commands import CreateExpense
-    from services.expense_entry import build_expense, validate_expense_entry
+    from services.expense_entry import build_expense
 
     dry_run = bool(arguments.get("dry_run", False))
     account_id = account_context.require_account_id()
 
     expense = build_expense(_expense_payload(arguments))
 
-    # 预演也要跑完整校验：预演通过不承诺正式执行一定成功，正式执行再走一遍。
-    # 校验要读库（月结状态等）但不写库，走只读入口；正式执行由 execute_command 另开写会话。
-    tool_dispatcher.run_readonly(validate_expense_entry, expense, account_id=account_id)
+    # 预演也要过月结闸门：dry-run 不经 dispatch，但月结校验必须与正式执行同源
+    # （同一个 _assert_period_open），否则预演会放行正式执行必然失败的操作。
+    # 其余校验（合法值/必填）仍走 services.expense_entry；闸门要读库但不写库，走只读入口。
+    command = CreateExpense(account_id=account_id, operator="ai", expense=expense)
+    tool_dispatcher.run_readonly(
+        lambda db, _account_id: _assert_period_open(command, db), account_id=account_id)
 
     if dry_run:
         from services.expense_entry import resolve_payment_status

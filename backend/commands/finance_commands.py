@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 import models
 
-from .base import Command, CommandHandler, register
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 import errors
 from errors import BusinessError, ErrorCode
@@ -31,6 +31,7 @@ from models import BankAccount, CashFlowTransaction, OpeningBalance
 
 @dataclass
 class CreateOpeningBalance(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     date: str = ""                          # YYYY-MM-DD
     cash_balance: Any = None                # Decimal
     bank_balance: Any = None                # Decimal
@@ -187,6 +188,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class CreateCashFlowTransaction(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     type: str = ""                          # inflow / outflow
     amount: Any = None                      # Decimal
     description: str = ""
@@ -258,6 +260,7 @@ class CreateCashFlowTransactionHandler(CommandHandler):
 
 @dataclass
 class UpdateCashFlowTransaction(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     transaction_id: int = 0
     type: Optional[str] = None
     amount: Any = None                      # Optional[Decimal]
@@ -345,6 +348,7 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
 
 @dataclass
 class DeleteCashFlowTransaction(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     transaction_id: int = 0
 
 
@@ -385,6 +389,7 @@ class DeleteCashFlowTransactionHandler(CommandHandler):
 
 @dataclass
 class ReverseJournal(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """通用凭证冲红命令
 
     包装 finance_integration.reverse_journal 为统一 Command 入口。
@@ -444,6 +449,7 @@ class ReverseJournalHandler(CommandHandler):
 
 @dataclass
 class ReverseBankTransaction(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """银行流水冲红命令
 
     包装 reversal_ops.reverse_bank_transaction 为统一 Command 入口。
@@ -500,6 +506,7 @@ class ReverseBankTransactionHandler(CommandHandler):
 
 @dataclass
 class ReverseCashFlowTransaction(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """红冲现金流水：冲红总账凭证 + 标记已冲红（不物理删除，保留审计轨迹）。
 
     展示层（routers/cash_flows）只 dispatch，凭证冲红原语不得在路由层直调——

@@ -1,7 +1,7 @@
 """历史税务证据命令：仅保存事实及审计日志。"""
 from dataclasses import dataclass
 from sqlalchemy.exc import IntegrityError
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from errors import BusinessError, ErrorCode
 from models_tax_evidence import HistoricalTaxEvidence
@@ -10,6 +10,7 @@ from schemas.tax_evidence import HistoricalTaxEvidenceInput, HistoricalTaxEviden
 
 @dataclass
 class RecordHistoricalTaxEvidence(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: HistoricalTaxEvidenceInput = None
 
 

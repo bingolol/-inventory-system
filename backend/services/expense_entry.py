@@ -256,13 +256,8 @@ def validate_expense_entry(db: Any, account_id: int,
     if expense.expense_date is None:
         raise missing_field("expense_date")
 
-    if is_period_closed(db, account_id, expense.expense_date):
-        raise BusinessError(
-            code=ErrorCode.PERIOD_CLOSED,
-            data={"period": period_label(expense.expense_date),
-                  "action": "补录费用"},
-        )
-
+    # 已月结拦截由派发闸门统一执行（CreateExpense/UpdateExpense 的 business_date_field
+    # 声明），这里不再重复判——同一笔费用只保留一条 PERIOD_CLOSED 文案。
     private_advance = expense.payment_method == "private_advance"
     if private_advance and (not (expense.advancer_name or "").strip()
                             or expense.advance_date is None):

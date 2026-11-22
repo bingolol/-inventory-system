@@ -16,6 +16,15 @@ _logger = logging.getLogger("inventory")
 # 全局注册表：Command 类型 → Handler 类型
 _registry: Dict[Type["Command"], Type["CommandHandler"]] = {}
 
+# business_date_field 的显式「不受月结闸门管」声明。两类合法场景：
+# 1. 本命令不产生业务日期（主数据/配置维护、周期状态操作自身、证据草稿流转）；
+# 2. 命令带业务日期但闸门覆盖决策待专项评估——既有防线只收编、不静默扩面，
+#    每个这样的命令都要在声明行写清理由，扩面时逐个改回真实日期声明。
+# 未声明（保持 _UNDECLARED）的命令在派发时直接报错——业务日期是命令的必答项，
+# 不答不放行，不存在「忘写就静默不受管」的第三态。
+NO_BUSINESS_DATE = "__no_business_date__"
+_UNDECLARED = "__undeclared__"
+
 
 @dataclass
 class Command(ABC):
@@ -28,12 +37,16 @@ class Command(ABC):
     account_id: int
     operator: str
 
-    # 该命令写入的业务日期字段名（如 "expense_date"）；None 表示不声明，
-    # 派发前不做月结拦截。声明了就必须是 dataclass 字段，且值为 date/datetime。
+    # 业务日期必答项，三种合法取值：
+    # 1. 点号路径字符串（如 "expense.expense_date"）：日期藏在子对象里时不必为
+    #    闸门改动 dataclass 结构；值须是 date/datetime，字符串日期（如退货的
+    #    return_date）由期间判据 _as_date 统一解析。
+    # 2. callable(cmd, db) -> date | datetime | str | None：日期要从已加载实体取
+    #    （红冲按原票/变更日期分叉）或按命令内分支取时用；返回 None 即跳过闸门。
+    # 3. NO_BUSINESS_DATE：显式声明本命令不受月结闸门管（见常量处的两类说明），
+    #    声明行必须带理由注释。
     # 用 ClassVar 声明，dataclass 不会把它当字段，也不受字段默认值顺序约束。
-    # 支持点号路径（如 "expense.expense_date"）：日期藏在子对象里时不必为
-    # 闸门改动 dataclass 结构。
-    business_date_field: ClassVar[Optional[str]] = None
+    business_date_field: ClassVar[Any] = _UNDECLARED
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """若该命令此前已成功执行过（幂等键命中），返回首次结果；否则返回 None。
@@ -77,14 +90,18 @@ def register(cmd_type: Type[Command]):
     return decorator
 
 
-def _declared_business_date(cmd: Command):
-    """按 business_date_field 取值；点号分段逐层取，任一层缺失返回 None。
+def _declared_business_date(cmd: Command, db: Any):
+    """按声明取业务日期：点号路径逐层取，或调用 callable(cmd, db)。
 
-    只取声明的那一条路径，不反射推断、不猜同义字段（G-40 口径）。
+    只取声明的那一条来源，不反射推断、不猜同义字段（G-40 口径）。
+    任一层缺失或 callable 返回 None 都返回 None（闸门跳过，缺值由命令
+    自己的必填校验报）。
     """
-    field = getattr(type(cmd), "business_date_field", None)
-    if not field:
+    field = type(cmd).business_date_field
+    if field is NO_BUSINESS_DATE:
         return None
+    if callable(field):
+        return field(cmd, db)
     value: Any = cmd
     for part in field.split("."):
         value = getattr(value, part, None)
@@ -94,16 +111,22 @@ def _declared_business_date(cmd: Command):
 
 
 def _assert_period_open(cmd: Command, db: Any) -> None:
-    """派发前的月结闸门：只拦「已显式声明业务日期」的写命令。
+    """派发前的月结闸门：业务日期必答，答了才放行。
 
     判据只取 services.accounting_periods.is_period_closed（唯一真相源），
-    这里不重复实现任何月结判断。未声明 business_date_field 的命令不拦；
+    这里不重复实现任何月结判断。NO_BUSINESS_DATE 的命令显式不受管；
     声明了但取值为 None 也不拦——缺值由各命令自己的必填校验报
     TRUTH_SOURCE_FIELD_MISSING，闸门不代替入参校验。
     """
-    if not getattr(type(cmd), "business_date_field", None):
+    declared = getattr(type(cmd), "business_date_field", _UNDECLARED)
+    if declared is _UNDECLARED:
+        raise RuntimeError(
+            f"{type(cmd).__name__} 未声明 business_date_field：业务日期是命令的必答项——"
+            "写日期的字段路径、从实体取日期的 callable，或 NO_BUSINESS_DATE（显式不受月结管）"
+        )
+    if declared is NO_BUSINESS_DATE:
         return
-    value = _declared_business_date(cmd)
+    value = _declared_business_date(cmd, db)
     if value is None:
         return
 

@@ -9,7 +9,7 @@ from typing import Any, Optional
 import models
 from sqlalchemy import func
 
-from .base import Command, CommandHandler, register
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from errors import BusinessError, ErrorCode
 from utils import normalize_business_key
@@ -78,6 +78,7 @@ PARTNER_CONFIG = {
 
 @dataclass
 class CreatePartner(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     partner_type: str = ""
     name: str = ""
     tax_id: str = ""
@@ -137,6 +138,7 @@ class CreatePartnerHandler(CommandHandler):
 
 @dataclass
 class UpdatePartner(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     partner_type: str = ""
     partner_id: int = 0
     name: Optional[str] = None
@@ -194,6 +196,7 @@ class UpdatePartnerHandler(CommandHandler):
 
 @dataclass
 class DeletePartner(Command):
+    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     partner_type: str = ""
     partner_id: int = 0
 

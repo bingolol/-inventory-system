@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import List, Optional
 
-from commands.base import Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.recurring_expense_commands import (
     PERIOD_STATE_LABELS,
     create_plan,
@@ -21,6 +21,7 @@ from events import emit
 
 @dataclass(kw_only=True)
 class CreateRecurringPlan(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """登记周期费用计划。
 
     不声明 business_date_field：计划属期是 YYYY-MM 字符串而非业务日期，期间锁
@@ -70,6 +71,7 @@ class CreateRecurringPlanHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class MarkRecurringPlanPeriod(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """逐月判定某属期：不适用 / 确认未发生。"""
 
     plan_id: int
@@ -100,6 +102,7 @@ class MarkRecurringPlanPeriodHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class LinkRecurringPlanExpense(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """把一张已有费用单按原属期批量关联到周期费用计划（跨期补记的表态层）。
 
     不声明 business_date_field：本命令只写提醒元数据，不写费用/凭证/付款，
@@ -139,6 +142,7 @@ class LinkRecurringPlanExpenseHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class UnlinkRecurringPlanPeriod(Command):
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     """撤销某属期的费用关联（软撤销留痕，重试返回 already_cancelled）。"""
 
     plan_id: int
