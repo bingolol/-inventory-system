@@ -72,14 +72,9 @@ CATEGORY_LEVEL = {
     'must_fix': 'must_fix',
     'explainable': 'explainable',
 }
-# 既有报表 precheck issue 与报表行/列的固定映射；不按名称模糊匹配。
+# 底稿（cwbb_xqykjzz）生产的 issue 自带 statement/line_no/column 定位，不经这张表；
+# 它只兜不由底稿生产的历史来源（business_readiness、负库存警告），不按名称模糊匹配。
 ISSUE_TARGETS = {
-    'inventory_classification_missing': ('balance_sheet', 9),
-    'financial_classification_missing': ('income_statement', 18),
-    'balance_sheet_unbalanced': ('balance_sheet', 53),
-    'cash_flow_unbalanced': ('cash_flow_statement', 20),
-    'cash_flow_classification_missing': ('cash_flow_statement', 0),
-    'ledger_missing': ('balance_sheet', 0),
     'missing_depreciation': ('income_statement', 0),
     'suspicious_source': ('balance_sheet', 9),
 }
@@ -522,32 +517,28 @@ def _opening_balance_checks(db: Session, account_id: int, report: dict,
         scope='ledger')]
 
 
-def _issue_column(item: str) -> str:
-    for prefix, column in (('期末', 'end_amount'), ('年初', 'start_amount'),
-                           ('本期', 'period_amount'), ('本年累计', 'cumulative_amount'),
-                           ('上年', 'prior_amount')):
-        if item.startswith(prefix):
-            return column
-    return 'end_amount'
-
-
 def _issue_target(issue: dict) -> tuple[str, int]:
-    code = issue.get('code')
-    item = issue.get('item') or ''
-    if code == 'expense_detail_classification_missing':
-        return 'income_statement', 12 if '销售费用' in item else 15
-    if code == 'income_detail_classification_missing':
-        return 'income_statement', 22 if '营业外收入' in item else 24
-    return ISSUE_TARGETS.get(code, ('balance_sheet', 0))
+    """定位三字段（statement/line_no）优先；无字段的历史来源走 ISSUE_TARGETS，
+    未知 code 落资产负债表虚拟第 0 行。"""
+    statement = issue.get('statement')
+    line_no = issue.get('line_no')
+    if statement is not None and line_no is not None:
+        return statement, line_no
+    return ISSUE_TARGETS.get(issue.get('code') or '', ('balance_sheet', 0))
 
 
 def _issue_checks(report: dict, warnings: dict) -> list[dict]:
-    """把既有分类/平衡 issue 转成 internal_check 检查，复用同一套警告与决定。"""
+    """把既有分类/平衡 issue 转成 internal_check 检查，复用同一套警告与决定。
+
+    行列定位读 issue 自带的 statement/line_no/column 字段，不从文案反推。
+    """
     checks = []
     for issue in (report.get('precheck') or {}).get('issues') or []:
         code = issue.get('code') or 'report_precheck_issue'
         statement, line_no = _issue_target(issue)
-        column = _issue_column(issue.get('item') or '')
+        # 无字段来源（business_readiness、负库存警告）的 item 不带列前缀，
+        # 旧的前缀解析对它们的实际结果恒为期末列，这里保持同值。
+        column = issue.get('column') or 'end_amount'
         line_code = _line_code(statement, line_no)
         warning = warnings.get((code, line_code, column))
         amount = issue.get('amount')
