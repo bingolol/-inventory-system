@@ -33,7 +33,12 @@ from crud.finance._snapshot import LedgerSnapshot
 FRONTEND_ROOT = Path(__file__).resolve().parents[2] / "frontend"
 DASHBOARD_SOURCE = FRONTEND_ROOT / "src" / "composables" / "useDashboardData.js"
 DASHBOARD_VIEW = FRONTEND_ROOT / "src" / "views" / "Dashboard.vue"
-DASHBOARD_CHAIN_FILES = (DASHBOARD_SOURCE, DASHBOARD_VIEW)
+# 两个看板共用同一个取数模块（#355）：财务总览也在链上，形态封锁对两页同时生效。
+DASHBOARD_CHAIN_FILES = (
+    DASHBOARD_SOURCE,
+    DASHBOARD_VIEW,
+    FRONTEND_ROOT / "src" / "views" / "FinancialOverview.vue",
+)
 
 # 票面归一表：看板往来字段 → 资产负债表响应键（1122 借方 / 2202 贷方）
 EXPECTED_LEDGER_FIELD_KEYS = {

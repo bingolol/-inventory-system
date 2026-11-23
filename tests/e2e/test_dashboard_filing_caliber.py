@@ -14,9 +14,11 @@ from pathlib import Path
 
 FRONTEND_ROOT = Path(__file__).resolve().parents[2] / "frontend"
 DASHBOARD_SOURCE = FRONTEND_ROOT / "src" / "composables" / "useDashboardData.js"
+# 两个看板共用同一个取数模块（#355）：财务总览也在链上，形态封锁对两页同时生效。
 DASHBOARD_CHAIN_FILES = (
     DASHBOARD_SOURCE,
     FRONTEND_ROOT / "src" / "views" / "Dashboard.vue",
+    FRONTEND_ROOT / "src" / "views" / "FinancialOverview.vue",
 )
 
 # 票面归一表：看板字段 → 申报口径利润表响应键

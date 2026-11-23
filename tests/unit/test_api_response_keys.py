@@ -231,20 +231,26 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     'frontend/src/components/OrderListView.vue#loadPartnerOptions#getSuppliers -> GET /api/suppliers',
     'frontend/src/components/ReportTraceDrawer.vue#ensureRuleDetails#getKnowledgeRule -> GET /api/knowledge/rules/{}',
     'frontend/src/composables/useCategories.js#loadCategories#getCategories -> GET /api/products/categories/list',
+    # #355：两个看板的取数都收进 useDashboardData.js，静态解析在 composable 内按
+    # 「端点 → 字段」映射表逐键读取，可解析；未解析项只剩整包转发与列表整包赋值。
     'frontend/src/composables/useDashboardData.js#loadInventory#getAlerts -> GET /api/inventory/alerts',
-    'frontend/src/composables/useDashboardData.js#loadProfit#getIncomeStatement -> GET /api/financial-reports/income-statement',
+    'frontend/src/composables/useDashboardData.js#loadInventory#getOverview -> GET /api/reports/overview',
+    'frontend/src/composables/useDashboardData.js#loadTax#getIncomeTaxReport -> GET /api/income-tax-report',
+    'frontend/src/composables/useDashboardData.js#loadTax#getTaxReportMonthly -> GET /api/tax-report/monthly',
     'frontend/src/composables/useDashboardData.js#loadReceivable#getBalanceSheet -> GET /api/financial-reports/balance-sheet',
     'frontend/src/composables/useDashboardData.js#loadTrend#getTrend -> GET /api/reports/trend',
+    # 利润表金额在取数口内按映射表逐键读取，但读键发生在 createBoardMetrics 的
+    # 闭包里、金额落到 ref 后再由页面消费，静态解析穿不进两层；键集由
+    # tests/e2e/test_dashboard_filing_caliber.py 与 vitest 一致性用例钉住。
+    'frontend/src/composables/useDashboardData.js#createBoardMetrics#getIncomeStatement -> GET /api/financial-reports/income-statement',
+    # 财务总览的资产负债摘要与现金流整块交给页面渲染（行名口径由后端报表决定），
+    # 取数口只判断「到了没有」，静态解析看不到响应键；形状由 financial_reports 路由与 vitest 覆盖。
+    'frontend/src/composables/useDashboardData.js#loadSummary#getFinancialSummary -> GET /api/financial-reports/financial-summary',
+    'frontend/src/composables/useDashboardData.js#loadCashFlow#getCashFlowStatement -> GET /api/cash-flows/statement',
     # SS-D06：取基线只读 effective_date/superseded_by_id，调用点直接接 filter/map 链，
     # 静态解析拿不到响应键；身份段行形状由 taxpayer-identities 端点与 HH 用例钉住。
     'frontend/src/composables/useReportYears.js#fetchBaseline#getTaxpayerIdentities -> GET /api/accounts/{}/taxpayer-identities',
     'frontend/src/views/Backup.vue#loadBackups#listBackups -> GET /api/backup/list',
-    'frontend/src/views/FinancialOverview.vue#loadAll#getAlerts -> GET /api/inventory/alerts',
-    'frontend/src/views/FinancialOverview.vue#loadAll#getCashFlowStatement -> GET /api/cash-flows/statement',
-    'frontend/src/views/FinancialOverview.vue#loadAll#getFinancialSummary -> GET /api/financial-reports/financial-summary',
-    'frontend/src/views/FinancialOverview.vue#loadAll#getIncomeStatement -> GET /api/financial-reports/income-statement',
-    'frontend/src/views/FinancialOverview.vue#loadAll#getIncomeTaxReport -> GET /api/income-tax-report',
-    'frontend/src/views/FinancialOverview.vue#loadAll#getTaxReportMonthly -> GET /api/tax-report/monthly',
     'frontend/src/views/FundTransactions.vue#loadDeclarationStatus#getDeclarationStatus -> GET /api/tax/declaration-status',
     'frontend/src/views/KnowledgeRules.vue#loadCoverage#getKnowledgeCoverage -> GET /api/knowledge/coverage',
     'frontend/src/views/KnowledgeRules.vue#loadGaps#getKnowledgeGaps -> GET /api/knowledge/gaps',
