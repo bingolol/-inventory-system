@@ -84,6 +84,11 @@ class ReconciliationResult:
     """整张报表的对账结果"""
     report_type: str
     fields: List[FieldReconciliation]
+    # 这一列的「第二意见」是否与底稿同源（自证）。
+    # True 表示两侧用同一套算法算同一件事，比对通过不能证明口径正确，
+    # 只能抓到展示层映射错与精度差；消费方不得把这种列算作「已验证」。
+    self_evident: bool = False
+    self_evident_reason: str = ""
 
     @property
     def total_count(self) -> int:
@@ -138,6 +143,11 @@ class ReconciliationResult:
             # 只读 verified_count 与 summary.status，不从计数字段自行推导（#273）。
             "verified_count": self.verified_count,
             "skipped_count": self.skipped_count,
+            # 自证列的一等事实（#351）：这一列的「第二意见」与底稿同源，
+            # 比对通过只说明展示层映射与精度没错，不说明口径正确。
+            # 消费方据此不得把本列计入「独立验证」。
+            "self_evident": self.self_evident,
+            "self_evident_reason": self.self_evident_reason,
             "summary": {
                 "total": self.total_count,
                 "verified": self.verified_count,
@@ -146,6 +156,7 @@ class ReconciliationResult:
                 "skipped": self.skipped_count,
                 "all_matched": self.all_matched,
                 "status": self.status,
+                "self_evident": self.self_evident,
             },
             "fields": [
                 {
@@ -693,7 +704,9 @@ def _draft_line_key(line) -> str:
 
 def reconcile_draft_lines(*, report_type: str, column: str, lines,
                           draft_rows: List[dict],
-                          dsl_values: Dict[str, Any]) -> ReconciliationResult:
+                          dsl_values: Dict[str, Any],
+                          self_evident: bool = False,
+                          self_evident_reason: str = "") -> ReconciliationResult:
     """一列底稿行 vs DSL 字段逐行比对（#265 第三条 side）。
 
     engine_value = DSL 字段值（主路径），sql_value = 底稿行金额（第二意见）。
@@ -784,7 +797,9 @@ def reconcile_draft_lines(*, report_type: str, column: str, lines,
             key=key, label=line.name, engine_value=dsl_val, sql_value=draft_val,
             diff=diff, matched=matched, note=note))
 
-    return ReconciliationResult(report_type=f"{report_type}@{column}", fields=fields)
+    return ReconciliationResult(
+        report_type=f"{report_type}@{column}", fields=fields,
+        self_evident=self_evident, self_evident_reason=self_evident_reason)
 
 
 def reconcile_cwbb_draft(db, account_id: int, report: dict, report_type: str) -> dict:
@@ -821,6 +836,10 @@ def reconcile_cwbb_draft(db, account_id: int, report: dict, report_type: str) ->
     columns = _CWBB_VISIBLE_COLUMNS[report_type]
 
     # ── 资产负债表：期末/年初两列，窗口与底稿拼装同参数 ──
+    # 底稿的 BS 行与这里的两列都用 ReportEngine().execute(BALANCE_SHEET, ...)：
+    # 两侧同源，比对只能抓展示层映射错与精度差，抓不到口径错。
+    # 这是本列的一等事实（#351），不隐藏、不假装验证过——消费方据此不得把它
+    # 算作独立验证（self_evident=True）。
     bs_payload = {}
     bs_snapshots = {
         "end": LedgerSnapshot(db, account_id, bs_cutoff=end_of_day(period_end)),
@@ -831,7 +850,12 @@ def reconcile_cwbb_draft(db, account_id: int, report: dict, report_type: str) ->
         bs_payload[column] = reconcile_draft_lines(
             report_type="cwbb_xqykjzz.balance_sheet", column=column,
             lines=CWBB_BALANCE_SHEET_LINES, draft_rows=report["balance_sheet"],
-            dsl_values=values).to_dict()
+            dsl_values=values,
+            self_evident=True,
+            self_evident_reason=(
+                "底稿资产负债表行与比对列都由 ReportEngine 执行 BALANCE_SHEET 得出，"
+                "两侧同源：本列比对只能发现展示层映射错与精度差，不能发现口径错"),
+        ).to_dict()
 
     # ── 利润表/现金流量表：按官方可见列执行，窗口与底稿 legacy 直算同参数 ──
     is_windows = {

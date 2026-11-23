@@ -66,9 +66,9 @@ CF_TX_AMOUNT = Decimal("88")     # 手动现金流水（确认 CF06 vs 推断 CF
 BANK_6603_AMOUNT = Decimal("66")  # 6603 银行流水（特判 CF06 vs 推断 CF05）
 EXTRA_EXP = Decimal("800")       # 追加损益凭证金额（draft 不可见 / posted 两侧可见）
 
-# #273 线上 summary 键集
+# #273 线上 summary 键集（#351 增 self_evident：这一列的第二意见是否与底稿同源）
 _SUMMARY_KEYS = {"total", "verified", "matched", "mismatched",
-                 "skipped", "all_matched", "status"}
+                 "skipped", "all_matched", "status", "self_evident"}
 
 
 def _day(day):
@@ -246,6 +246,11 @@ class TestDraftReconcilePositive:
         assert bs_end["summary"]["skipped"] == 21
         assert bs_end["summary"]["verified"] == 32
         assert bs_end["summary"]["status"] == "partial_verified"
+        # #351：BS 两列的第二意见与底稿同源，比对通过不证明口径正确。
+        # 这是一等事实，必须显式出现在载荷里（顶层与 summary 都有）。
+        assert bs_end["self_evident"] is True
+        assert bs_end["summary"]["self_evident"] is True
+        assert "同源" in bs_end["self_evident_reason"]
         assert {f["skip_reason"] for f in bs_end["fields"] if f["skipped"]} == \
             {"no_dsl_field", "not_applicable"}
         turnover = _row(bs_end, "turnover_materials")
@@ -267,6 +272,16 @@ class TestDraftReconcilePositive:
             assert cf["summary"]["skipped"] == 0
             assert cf["summary"]["verified"] == 22
             assert cf["summary"]["status"] == "all_verified_matched", _mismatches(cf)
+
+        # #351 另一半：IS/CF 的第二意见来自 legacy 直算，与底稿是两条独立路径，
+        # 所以它们不是自证——比对通过在这里确实有证明力。三张表必须区分清楚。
+        for statement in ("income_statement", "cash_flow_statement"):
+            for column in ("period", "cumulative"):
+                leaf = _col(payload, statement, column)
+                assert leaf["self_evident"] is False, (
+                    f"{statement}@{column} 被标成自证，但它的第二意见来自 legacy 直算，"
+                    "与底稿是两条独立路径")
+                assert leaf["summary"]["self_evident"] is False
 
         # 具体行：两侧同值
         cap = _row(bs_end, "paid_in_capital")
