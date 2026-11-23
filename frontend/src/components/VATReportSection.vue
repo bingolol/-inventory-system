@@ -11,26 +11,26 @@
     </div>
 
     <FilterBar v-if="reportType === 'quarterly'" @search="getTaxReport" @reset="resetFilters">
-      <el-select v-model="queryForm.year" placeholder="年份" style="width:120px">
+      <el-select v-model="quarterYear" placeholder="年份" style="width:120px">
         <el-option v-for="year in years" :key="year" :label="year" :value="year" />
       </el-select>
-      <el-select v-model="queryForm.quarter" placeholder="季度" style="width:120px">
+      <el-select v-model="quarterText" placeholder="季度" style="width:120px">
         <el-option v-for="q in vatQuarters" :key="q" :label="quarterLabel(q)" :value="String(q)" />
       </el-select>
     </FilterBar>
     <FilterBar v-else @search="getMonthlyTaxReport" @reset="resetFilters">
-      <el-select v-model="monthlyForm.year" placeholder="年份" style="width:120px">
+      <el-select v-model="monthYear" placeholder="年份" style="width:120px">
         <el-option v-for="year in years" :key="year" :label="year" :value="year" />
       </el-select>
-      <el-select v-model="monthlyForm.month" placeholder="月份" style="width:120px">
-        <el-option v-for="m in monthsOf(monthlyForm.year)" :key="m" :label="m + '月'" :value="m" />
+      <el-select v-model="month" placeholder="月份" style="width:120px">
+        <el-option v-for="m in months" :key="m" :label="m + '月'" :value="m" />
       </el-select>
     </FilterBar>
 
     <div v-if="taxReport" class="vat-report">
       <div class="vat-report-title">
-        <span v-if="reportType === 'quarterly'">{{ queryForm.year }}年第{{ queryForm.quarter }}季度增值税报表</span>
-        <span v-else>{{ monthlyForm.year }}年{{ monthlyForm.month }}月增值税报表</span>
+        <span v-if="reportType === 'quarterly'">{{ quarterYear }}年第{{ quarter }}季度增值税报表</span>
+        <span v-else>{{ monthYear }}年{{ month }}月增值税报表</span>
         <span class="vat-period">{{ taxReport.period_start }} ~ {{ taxReport.period_end }}</span>
       </div>
 
@@ -90,7 +90,7 @@ import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useReportYears } from '../composables/useReportYears'
 import { handleError } from '../utils/errorHandler'
-import { currentYear, currentQuarter, currentMonth } from '../utils/date'
+import { currentYear, currentMonth } from '../utils/date'
 import FilterBar from './FilterBar.vue'
 
 const router = useRouter()
@@ -98,14 +98,23 @@ const route = useRoute()
 const guidePeriod = validGuidePeriod(route.query.guidePeriod) ? route.query.guidePeriod : null
 
 const reportType = ref(guidePeriod ? 'monthly' : 'quarterly')
-const queryForm = ref({ year: currentYear(), quarter: currentQuarter() })
-const monthlyForm = ref({ year: guidePeriod ? Number(guidePeriod.slice(0, 4)) : currentYear(), month: Number((guidePeriod || currentMonth()).split('-')[1]) })
-// D-06/SS-D06：年份与月份/季度共用账本身份基线，年份切换时同步收紧可选项
+// D-06/SS-D06：年份与月份/季度共用账本身份基线，越界值在读取时即被收紧，
+// 页面不再需要自己判断「什么时候该收紧」。
 const {
-  years, loadYears, monthsOf, quartersOf, clampMonth, clampQuarter,
+  years, year: quarterYear, quarter, quarters: vatQuarters, ready: quarterReady, reset: resetQuarter,
 } = useReportYears(2)
-const vatQuarters = computed(() => quartersOf(queryForm.value.year))
+const {
+  year: monthYear, month, months, ready: monthReady, reset: resetMonth,
+} = useReportYears(2, {
+  year: guidePeriod ? Number(guidePeriod.slice(0, 4)) : currentYear(),
+  month: Number((guidePeriod || currentMonth()).split('-')[1]),
+})
 const quarterLabel = (q) => `第${{ 1: '一', 2: '二', 3: '三', 4: '四' }[q]}季度`
+// 季度下拉的选项值是字符串（沿用既有契约），写回时由属期选择器收紧
+const quarterText = computed({
+  get: () => String(quarter.value),
+  set: (value) => { quarter.value = Number(value) },
+})
 const taxReport = ref(null)
 const loading = ref(false)
 
@@ -156,28 +165,18 @@ function countText(value) {
 const goToInvoices = () => router.push('/invoices')
 
 const getTaxReport = async () => {
-  queryForm.value.quarter = String(clampQuarter(queryForm.value.year, queryForm.value.quarter))
   loading.value = true
-  try { taxReport.value = await invoicesApi.getTaxReport(queryForm.value.year, queryForm.value.quarter) }
+  try { taxReport.value = await invoicesApi.getTaxReport(quarterYear.value, quarter.value) }
   catch (e) { handleError(e, { defaultMsg: '获取税务报表失败，请检查所选季度是否有发票数据' }) }
   finally { loading.value = false }
 }
 
 const getMonthlyTaxReport = async () => {
-  monthlyForm.value.month = clampMonth(monthlyForm.value.year, monthlyForm.value.month)
   loading.value = true
-  try { taxReport.value = await invoicesApi.getTaxReportMonthly(monthlyForm.value.year, monthlyForm.value.month) }
+  try { taxReport.value = await invoicesApi.getTaxReportMonthly(monthYear.value, month.value) }
   catch (e) { handleError(e, { defaultMsg: '获取月度税务报表失败，请检查所选月份是否有发票数据' }) }
   finally { loading.value = false }
 }
-
-// 换年后立刻把月份/季度收进该年的可选范围，不等用户点查询才发现越界
-watch(() => queryForm.value.year, year => {
-  queryForm.value.quarter = String(clampQuarter(year, queryForm.value.quarter))
-})
-watch(() => monthlyForm.value.year, year => {
-  monthlyForm.value.month = clampMonth(year, monthlyForm.value.month)
-})
 
 const onReportTypeChange = () => {
   taxReport.value = null
@@ -189,25 +188,20 @@ const fetchData = () => {
 }
 
 const resetFilters = () => {
-  queryForm.value = { year: currentYear(), quarter: String(clampQuarter(currentYear(), currentQuarter())) }
-  monthlyForm.value = {
-    year: currentYear(),
-    month: clampMonth(currentYear(), Number(currentMonth().split('-')[1])),
-  }
+  resetQuarter()
+  resetMonth()
   fetchData()
 }
 
 watch(() => route.query.guidePeriod, value => {
   if (!validGuidePeriod(value)) return
-  monthlyForm.value = { year: Number(value.slice(0, 4)), month: Number(value.slice(5)) }
-  monthlyForm.value.month = clampMonth(monthlyForm.value.year, monthlyForm.value.month)
+  monthYear.value = Number(value.slice(0, 4))
+  month.value = Number(value.slice(5))
   reportType.value = 'monthly'
   fetchData()
 })
 useAccountAwareData(async () => {
-  await loadYears()
-  queryForm.value.quarter = String(clampQuarter(queryForm.value.year, queryForm.value.quarter))
-  monthlyForm.value.month = clampMonth(monthlyForm.value.year, monthlyForm.value.month)
+  await Promise.all([quarterReady(), monthReady()])
   fetchData()
 })
 </script>
