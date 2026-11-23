@@ -1,11 +1,11 @@
 <template>
   <div v-loading="loading">
     <FilterBar @search="getReport" @reset="resetFilters">
-      <el-select v-model="queryForm.year" placeholder="年份" style="width:120px">
-        <el-option v-for="year in years" :key="year" :label="year" :value="year" />
+      <el-select v-model="year" placeholder="年份" style="width:120px">
+        <el-option v-for="y in years" :key="y" :label="y" :value="y" />
       </el-select>
-      <el-select v-model="queryForm.quarter" placeholder="季度" style="width:120px">
-        <el-option v-for="q in quartersOf(queryForm.year)" :key="q"
+      <el-select v-model="quarter" placeholder="季度" style="width:120px">
+        <el-option v-for="q in quarters" :key="q"
           :label="['第一季度','第二季度','第三季度','第四季度'][q - 1]" :value="q" />
       </el-select>
     </FilterBar>
@@ -14,7 +14,7 @@
       <div class="it-hero">
         <div class="it-hero-top">
           <div class="it-hero-title">企业所得税</div>
-          <span class="it-period">{{ queryForm.year }}年第{{ queryForm.quarter }}季度</span>
+          <span class="it-period">{{ year }}年第{{ quarter }}季度</span>
         </div>
         <div class="it-hero-main">
           <div class="it-hero-number">
@@ -107,42 +107,34 @@ const openAccountSettings = () => accountStore.requestAccountSettings()
 
 const route = useRoute()
 const guidePeriod = validGuidePeriod(route.query.guidePeriod) ? route.query.guidePeriod : null
-const queryForm = ref({ year: guidePeriod ? Number(guidePeriod.slice(0, 4)) : currentYear(), quarter: guidePeriod ? Math.ceil(Number(guidePeriod.slice(5)) / 3) : currentQuarter() })
-// D-06/SS-D06：年份与季度共用账本身份基线，年份切换时同步收紧季度可选范围
-const { years, loadYears, quartersOf, clampQuarter } = useReportYears(0)
+// D-06/SS-D06：年份与季度共用账本身份基线，越界值在读取时即被收紧
+const { years, year, quarter, quarters, ready, reset } = useReportYears(0, {
+  year: guidePeriod ? Number(guidePeriod.slice(0, 4)) : currentYear(),
+  quarter: guidePeriod ? Math.ceil(Number(guidePeriod.slice(5)) / 3) : currentQuarter(),
+})
 const r = ref(null)
 const loading = ref(false)
 
 const resetFilters = () => {
-  queryForm.value = {
-    year: currentYear(),
-    quarter: clampQuarter(currentYear(), currentQuarter()),
-  }
+  reset()
   getReport()
 }
 
 const getReport = async () => {
-  // 属期起点早于基线的季度后端会 409；查询前按年收紧，不把越界值发出去
-  queryForm.value.quarter = clampQuarter(queryForm.value.year, queryForm.value.quarter)
   loading.value = true
-  try { r.value = await invoicesApi.getIncomeTaxReport(queryForm.value.year, queryForm.value.quarter) }
+  try { r.value = await invoicesApi.getIncomeTaxReport(year.value, quarter.value) }
   catch (e) { handleError(e, { defaultMsg: '获取所得税报表失败，请检查所选季度是否有收入数据' }) }
   finally { loading.value = false }
 }
 
-watch(() => queryForm.value.year, year => {
-  queryForm.value.quarter = clampQuarter(year, queryForm.value.quarter)
-})
-
 watch(() => route.query.guidePeriod, value => {
   if (!validGuidePeriod(value)) return
-  queryForm.value = { year: Number(value.slice(0, 4)), quarter: Math.ceil(Number(value.slice(5)) / 3) }
-  queryForm.value.quarter = clampQuarter(queryForm.value.year, queryForm.value.quarter)
+  year.value = Number(value.slice(0, 4))
+  quarter.value = Math.ceil(Number(value.slice(5)) / 3)
   getReport()
 })
 useAccountAwareData(async () => {
-  await loadYears()
-  queryForm.value.quarter = clampQuarter(queryForm.value.year, queryForm.value.quarter)
+  await ready()
   getReport()
 })
 </script>

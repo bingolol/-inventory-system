@@ -22,7 +22,7 @@
             <el-option v-for="y in years" :key="y" :label="String(y)" :value="y" />
           </el-select>
           <el-select v-model="quarter" size="small" style="width:90px" @change="query">
-            <el-option v-for="q in quartersOf(year)" :key="q" :label="'第'+q+'季度'" :value="q" />
+            <el-option v-for="q in quarters" :key="q" :label="'第'+q+'季度'" :value="q" />
           </el-select>
         </div>
       </div>
@@ -493,18 +493,15 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import accountingGuideApi from '../api/accountingGuide'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
 import { useReportYears } from '../composables/useReportYears'
-import { currentYear, currentQuarter } from '../utils/date'
 
-const year = ref(currentYear())
-const quarter = ref(currentQuarter())
-// D-06/SS-D06：年份与季度共用账本身份基线，换年时同步收紧季度可选范围
-const { years, loadYears, quartersOf, clampQuarter } = useReportYears(0)
+// D-06/SS-D06：年份与季度共用账本身份基线，越界值在读取时即被收紧
+const { years, year, quarter, quarters, ready } = useReportYears(0)
 const data = ref(null)
 const loading = ref(false)
 const activeModule = ref('module-1')
@@ -564,8 +561,6 @@ const ruleToModuleId = (ruleId) => {
 const fmt = (v) => formatMoney(v)
 
 const query = async () => {
-  // 属期起点早于基线的季度后端会 409；查询前按年收紧，不把越界值发出去
-  quarter.value = clampQuarter(year.value, quarter.value)
   loading.value = true
   try {
     data.value = await accountingGuideApi.getAccountingGuide(year.value, quarter.value)
@@ -576,10 +571,6 @@ const query = async () => {
     loading.value = false
   }
 }
-
-watch(year, value => {
-  quarter.value = clampQuarter(value, quarter.value)
-})
 
 const scrollToModule = (id) => {
   activeModule.value = id
@@ -598,8 +589,7 @@ const onScroll = () => {
 }
 
 onMounted(async () => {
-  await loadYears()
-  quarter.value = clampQuarter(year.value, quarter.value)
+  await ready()
   await query()
   // 从规则卡跳进来（/accounting-guide?rule=ACC-xx-nnn）：数据渲染完再定位到对应模块
   const ruleQuery = String(route.query.rule || '')
