@@ -106,9 +106,8 @@ class ReportEngine:
         """{aml_id: TraceItem}——trace_*_dc 求和用的同批快照行,借/贷即每行分录事实。"""
         if self._aml_rows is None:
             index = {}
-            for items in snapshot._trace_rows_by_code.values():
-                for item in items:
-                    index[item.aml_id] = item
+            for item in snapshot.iter_trace_rows():
+                index[item.aml_id] = item
             self._aml_rows = index
         return self._aml_rows
 
@@ -234,8 +233,8 @@ class ReportEngine:
     # ── 字段 resolve ──
 
     def _resolve(self, source: Source, snapshot, ctx: dict) -> tuple:
-        start = snapshot._period_start
-        end = snapshot._period_end
+        start = snapshot.window_start
+        end = snapshot.window_end
 
         if source.formula == Formula.DUAL_SOURCE:
             if self._source_mode == ReportSourceMode.LEDGER and source.secondary:
@@ -284,8 +283,8 @@ class ReportEngine:
     def _resolve_cum(self, source: Source, snapshot, mode: str) -> tuple:
         """按 Bucket 选择 trace_biz_dc / trace_pnl_dc （期间模式） 或 trace_bal / trace_crd"""
         bucket = source.bucket
-        start = snapshot._period_start
-        end = snapshot._period_end
+        start = snapshot.window_start
+        end = snapshot.window_end
 
         d_total = Decimal("0")
         c_total = Decimal("0")
@@ -434,8 +433,8 @@ class ReportEngine:
                 sub_ids = []
                 sub_amounts = {}
                 index = self._aml_row_index(snapshot)
-                start = snapshot._period_start
-                end = snapshot._period_end
+                start = snapshot.window_start
+                end = snapshot.window_end
                 for sub_code in transform.subaccount_codes:
                     d, c, ids = snapshot.trace_pnl_dc(sub_code, start, end)
                     sub_value += d - c
@@ -523,12 +522,12 @@ class ReportEngine:
         自身用 coalesce 写明，缺值顶 0 会让对账两侧同时「看起来平衡」。
         """
         ctx = SqlContext(
-            session=snapshot._db,
-            account_id=snapshot._account_id,
-            period_start=snapshot._period_start,
-            period_end=snapshot._period_end,
-            bs_cutoff=snapshot._bs_cutoff,
-            opening_at=snapshot._opening_at,
+            session=snapshot.session,
+            account_id=snapshot.account_id,
+            period_start=snapshot.window_start,
+            period_end=snapshot.window_end,
+            bs_cutoff=snapshot.cutoff,
+            opening_at=snapshot.opening_at,
         )
         value = source.resolver(ctx)
         if value is None:
@@ -569,8 +568,8 @@ def _biz_facts_index(snapshot, metas: dict) -> dict:
         wanted.setdefault(ref.source_type, set()).add(ref.normalized_id)
 
     facts: dict[tuple[str, int], dict] = {}
-    db = snapshot._db
-    account_id = snapshot._account_id
+    db = snapshot.session
+    account_id = snapshot.account_id
 
     sale_ids = wanted.get(EntityType.SALE_ORDER.value)
     if sale_ids:

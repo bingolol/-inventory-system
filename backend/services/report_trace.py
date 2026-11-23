@@ -248,7 +248,7 @@ def _expense_detail_amounts(db: Session, sn: LedgerSnapshot, codes, categories,
         if not source_ids:
             continue
         expenses = db.query(models.Expense).filter(
-            models.Expense.account_id == sn._account_id,
+            models.Expense.account_id == sn.account_id,
             models.Expense.id.in_(source_ids),
         ).all()
         by_id = {expense.id: expense.category for expense in expenses}
@@ -365,7 +365,7 @@ class SnapshotTraceSource:
 
     def non_operating_lines(self, start, end) -> list[NonOperatingEntry]:
         classification = classify_non_operating_expense(
-            self._db, self._sn.ledger, self._sn._account_id, start, end)
+            self._db, self._sn.ledger, self._sn.account_id, start, end)
         status_map = {
             CLASSIFIED_LATE_FEE: NonOperatingEntry.CLASSIFIED,
             UNCLASSIFIED: NonOperatingEntry.UNCLASSIFIED,
@@ -647,7 +647,7 @@ class SnapshotTraceSource:
 def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: str,
                     row: dict, column: str, start, end, row_amount=None, *,
                     account_id: int | None = None):
-    source = SnapshotTraceSource(db, sn, account_id or sn._account_id)
+    source = SnapshotTraceSource(db, sn, account_id or sn.account_id)
     return assemble_trace_components(source, report, statement, row, column,
                                      start, end, row_amount)
 

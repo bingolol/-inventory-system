@@ -77,7 +77,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     cash_from_ledger = sn.bal(CASH_ON_HAND)
     bank_from_ledger = sn.bal(BANK_DEPOSITS)
 
-    if sn._ledger and (cash_from_ledger != 0 or bank_from_ledger != 0):
+    if sn.ledger and (cash_from_ledger != 0 or bank_from_ledger != 0):
         ending_cash = cash_from_ledger
         ending_bank = bank_from_ledger
     else:

@@ -371,14 +371,31 @@ class ReportReconciliation:
     """报表对账引擎：从 DSL Source 派生独立 SQL，与 ReportEngine 对比"""
 
     def __init__(self, db, snapshot, report_type: str = "unknown"):
+        # 窗口口径直接问 snapshot，不把它的字段抄进本实例——
+        # 抄一份等于把「窗口怎么算」写进第二个模块，改了这边那边不知道。
         self.db = db
         self.snapshot = snapshot
         self.report_type = report_type
-        self._ledger = snapshot._ledger
-        self._account_id = snapshot._account_id
-        self._bs_cutoff = snapshot._bs_cutoff
-        self._period_start = snapshot._period_start
-        self._period_end = snapshot._period_end
+
+    @property
+    def _ledger(self):
+        return self.snapshot.ledger
+
+    @property
+    def _account_id(self):
+        return self.snapshot.account_id
+
+    @property
+    def _bs_cutoff(self):
+        return self.snapshot.cutoff
+
+    @property
+    def _period_start(self):
+        return self.snapshot.window_start
+
+    @property
+    def _period_end(self):
+        return self.snapshot.window_end
 
     def reconcile(self, fields: List[Field], engine_values: Dict[str, Decimal],
                   source_mode: str = ReportSourceMode.INVOICE) -> ReconciliationResult:
@@ -454,7 +471,7 @@ class ReportReconciliation:
         显式登记，不猜、不顶替（空不是 0）。
         """
         snap = self.snapshot
-        return snap._ledger is not None and any(snap._trace_rows_by_code.values())
+        return snap.has_ledger and bool(snap.trace_row_count)
 
     def _reconcile_escape_hatch(self, f: Field) -> Tuple[Optional[Decimal], str, bool, str]:
         """ESCAPE_HATCH 字段的独立第二路径。
@@ -489,9 +506,9 @@ class ReportReconciliation:
             on_component_codes = any(
                 full_code.startswith(code)
                 for code in INVENTORY_COMPONENT_CODES
-                for full_code in snap._trace_rows_by_code
+                for full_code in snap.trace_account_codes()
             )
-            if snap._ledger is not None and on_component_codes:
+            if snap.ledger is not None and on_component_codes:
                 # 前缀口径与引擎 inventory_value 同开关（#248 D2）：组成科目建了
                 # 子科目时两条路径都必须覆盖子科目，否则比出假差异
                 d, c = _sql_ledger_query(self.db, self._ledger, list(INVENTORY_COMPONENT_CODES), Bucket.PNL_EXCLUDED,

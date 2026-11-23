@@ -86,7 +86,7 @@ def _fmt(v) -> float:
 
 def _ledger_account_codes(db: Session, snapshot: LedgerSnapshot) -> set:
     """本账套实际建账的科目编码集合；尚未建账时为空集（ledger_missing 分支另行兜住）。"""
-    ledger = snapshot._ledger
+    ledger = snapshot.ledger
     if ledger is None:
         return set()
     return {code for (code,) in db.query(LedgerAccount.code).filter(

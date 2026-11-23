@@ -22,11 +22,11 @@ def _resolve_ending_cash(snapshot):
     import models as m
 
     cash_bal, ids = snapshot.trace_bal(CASH_ON_HAND)
-    if cash_bal != 0 or (snapshot._ledger and any(snapshot._trace_rows_by_code.values())):
+    if cash_bal != 0 or (snapshot.has_ledger and snapshot.trace_row_count):
         return cash_bal, ids
 
-    db = snapshot._db
-    aid = snapshot._account_id
+    db = snapshot.session
+    aid = snapshot.account_id
     has_bank = db.query(m.BankAccount).filter(m.BankAccount.account_id == aid).first() is not None
     if has_bank:
         return Decimal("0"), []
@@ -53,11 +53,11 @@ def _resolve_ending_bank(snapshot):
     import models as m
 
     bank_bal, ids = snapshot.trace_bal(BANK_DEPOSITS)
-    if bank_bal != 0 or (snapshot._ledger and any(snapshot._trace_rows_by_code.values())):
+    if bank_bal != 0 or (snapshot.has_ledger and snapshot.trace_row_count):
         return bank_bal, ids
 
-    db = snapshot._db
-    aid = snapshot._account_id
+    db = snapshot.session
+    aid = snapshot.account_id
     has_bank = db.query(m.BankAccount).filter(m.BankAccount.account_id == aid).first()
     if has_bank:
         from sqlalchemy import func as sqlfunc, case as sqlcase

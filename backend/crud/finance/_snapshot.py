@@ -76,6 +76,62 @@ class LedgerSnapshot:
         """本快照的资产负债截止日期。"""
         return self._bs_cutoff
 
+    # ── 口径（外部模块唯一该读的东西）──
+    # 这五个属性是「这条报表数字在什么窗口里算出来的」的全部答案。
+    # 外部不该再读 _bs_cutoff / _period_start / _period_end / _opening_at / _ledger：
+    # 那些是实现细节，读它们等于把窗口算法复制到调用方（reconcile 曾整包复制五个字段）。
+
+    @property
+    def window_start(self) -> datetime | None:
+        """期间口径起点；只有资产负债表口径时为 None。"""
+        return self._period_start
+
+    @property
+    def window_end(self) -> datetime | None:
+        """期间口径终点；只有资产负债表口径时为 None。"""
+        return self._period_end
+
+    @property
+    def opening_at(self) -> datetime | None:
+        """年初口径：该时点及之后的日常业务不计入（期初余额只认当日正式期初凭证）。"""
+        return self._opening_at
+
+    @property
+    def account_id(self) -> int:
+        """本快照所属账套。"""
+        return self._account_id
+
+    @property
+    def session(self) -> Session:
+        """本快照加载所用的会话；供定义文件里少数必须直查的场景复用同一连接。"""
+        return self._db
+
+    @property
+    def trace_row_count(self) -> int:
+        """快照内凭证行总数（按科目桶计）；0 表示没有任何已过账凭证。"""
+        return sum(len(rows) for rows in self._trace_rows_by_code.values())
+
+    def trace_account_codes(self) -> set[str]:
+        """快照内出现过凭证行的科目编码集合（只读副本）。"""
+        return set(self._trace_rows_by_code)
+
+    def iter_trace_rows(self):
+        """遍历快照内全部 TraceItem（逐行，不分科目桶）。
+
+        报表引擎建 aml_id 索引时用；调用方只读，不应持有返回的列表。
+        """
+        for items in self._trace_rows_by_code.values():
+            yield from items
+
+    @property
+    def has_ledger(self) -> bool:
+        """账套是否已建总账；False 时取数恒为 0，调用方需要区分「没有账本」与「有账本无凭证」。"""
+        return self._ledger is not None
+
+    def daily_rows_exist(self) -> bool:
+        """快照内是否有任何凭证行（含期初）。用于区分「有账本但空」与「没有账本」。"""
+        return bool(self._trace_rows_by_code)
+
     def as_of_filters(self, column) -> list:
         """为旧业务来源生成相同的截止条件，年初排除当天日常业务。"""
         if self._opening_at is not None:

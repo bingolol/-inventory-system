@@ -180,7 +180,7 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     selling_expenses = (_sell_d - _sell_c).quantize(Q2, rounding=ROUND_HALF_UP)
     fin_d, fin_c = sn.pnl_dc(FINANCIAL_EXPENSES, start_dt, end_dt)
     financial_expenses = (fin_d - fin_c).quantize(Q2, rounding=ROUND_HALF_UP)
-    financial_details = _bank_financial_details(db, account_id, sn._ledger, start_dt, end_dt)
+    financial_details = _bank_financial_details(db, account_id, sn.ledger, start_dt, end_dt)
     expense_details = _confirmed_expense_details(db, account_id, sn.ledger, start_dt, end_dt)
     depr_d, depr_c = sn.pnl_dc(ACCUMULATED_DEPRECIATION, start_dt, end_dt)
     depreciation_expense = depr_c.quantize(Q2, rounding=ROUND_HALF_UP)
@@ -245,8 +245,8 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
     # ── 真校验：报表利润总额 vs 独立总账直查 ──
     # 两条独立取数路径：snapshot 内存聚合 vs SQL 直查聚合，都只统计已过账凭证。
     # 两侧不一致时差异本身就是对账证据，校验保留，不得删改或凑平。
-    if sn._ledger is not None:
-        independent_profit = _ledger_independent_profit(db, sn._ledger, start_dt, end_dt)
+    if sn.ledger is not None:
+        independent_profit = _ledger_independent_profit(db, sn.ledger, start_dt, end_dt)
         if abs(gross_profit_total - independent_profit) > MONEY_TOLERANCE:
             raise BusinessError(
                 code=ErrorCode.INCOME_STATEMENT_INVALID,

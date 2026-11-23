@@ -73,7 +73,7 @@ def negative_stock_warnings(snapshot):
     if not excluded:
         return []
     from models import Product
-    names = {row.id: row.name for row in snapshot._db.query(Product).filter(
+    names = {row.id: row.name for row in snapshot.session.query(Product).filter(
         Product.id.in_(excluded)).all()}
     warnings = []
     for product_id, (quantity, value) in sorted(excluded.items()):

@@ -20,8 +20,8 @@ from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASS
 def _resolve_cumulative_profit(snapshot):
     """利润总额：与月结所得税基数保持一致"""
     from crud.finance._profit import compute_cumulative_profit
-    start = snapshot._period_start
-    end = snapshot._period_end
+    start = snapshot.window_start
+    end = snapshot.window_end
     return compute_cumulative_profit(snapshot, start, end), []
 
 
