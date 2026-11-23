@@ -164,12 +164,24 @@ def cancel_pending(token):
 
 
 def ping():
-    """检查后端是否运行。"""
+    """检查后端健康响应及实例标识。"""
     try:
-        r = _req.get(_BASE + "/api/bootstrap/init", timeout=5)
-        return "ok" if r.status_code < 500 else f"unreachable ({r.status_code})"
+        r = _req.get(_BASE + "/api/health", timeout=5)
     except _req.RequestException:
         return "unreachable"
+    if r.status_code != 200:
+        return f"unreachable ({r.status_code})"
+    try:
+        health = r.json()
+    except ValueError:
+        return "unreachable (invalid health response)"
+    if not isinstance(health, dict):
+        return "unreachable (invalid health response)"
+    identity = health.get("identity")
+    if (health.get("status") != "ok" or not isinstance(identity, dict)
+            or not isinstance(identity.get("instance_id"), str) or not identity["instance_id"].strip()):
+        return "unreachable (invalid health response)"
+    return "ok"
 
 
 # === 响应解析工具 ===
