@@ -44,6 +44,11 @@ ALLOWED_LOCAL_FIXTURES = {
         "fresh_db": "快照追溯需要函数级隔离数据库",
         "seeded_db": "快照追溯需要预置账本、科目与分录",
     },
+    # #350：取数适配器的用例要自己布置账本事实（凭证行、红蓝票、费用单、银行流水），
+    # 每个用例的科目范围与来源都不同，共享 db 的固定种子表达不了。
+    "test_snapshot_trace_source_350.py": {
+        "ledger_db": "取数适配器需要独立账本：直写凭证行、红蓝票与银行流水后逐方法断言",
+    },
 }
 
 ALLOWED_TIME_CALLS = {
@@ -66,6 +71,10 @@ ALLOWED_ENGINE_FILES = {
     "test_security.py",
     # 存量库表结构升级要自建 :memory: 引擎：共享 db fixture 按现役模型建表，模拟不出旧库
     "test_c1_cost_foundation.py",
+    # #350：SnapshotTraceSource 的取数要「真实账本事实」——直写凭证行、按科目取数，
+    # 共享 db 的种子形状（默认账本 + 固定科目集）表达不了多套科目范围与红蓝票覆盖，
+    # 且这些用例要断言「取出来的原料与账本事实一致」，必须自己布置账本。
+    "test_snapshot_trace_source_350.py",
 }
 
 ALLOWED_FRONTEND_FILES = {}

@@ -49,7 +49,8 @@ def test_reject_duplicate_products_raises_with_ids():
 
 
 def test_reject_duplicate_products_passes_unique_lines():
-    reject_duplicate_products([{'product_id': 1}, {'product_id': 2}])
+    """唯一商品不报错——返回 None，调用方靠「没抛」判定通过。"""
+    assert reject_duplicate_products([{'product_id': 1}, {'product_id': 2}]) is None
 
 
 def test_duplicate_original_line_ids_find_repeats():

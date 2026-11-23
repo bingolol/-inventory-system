@@ -65,9 +65,10 @@ SUB_INCOME_CODE = "600101"
 _PAYLOAD_KEYS = {"key", "label", "engine_value", "sql_value", "diff",
                  "matched", "skipped", "skip_reason", "note"}
 
-# summary 的键集：#273 在既有计数上加了 status；all_matched 布尔保留向后兼容
+# summary 的键集：#273 在既有计数上加了 status；all_matched 布尔保留向后兼容；
+# #351 加 self_evident（这一列的第二意见是否与底稿同源）
 _SUMMARY_KEYS = {"total", "verified", "matched", "mismatched",
-                 "skipped", "all_matched", "status"}
+                 "skipped", "all_matched", "status", "self_evident"}
 
 # 无 skip 最小报表（#273 全验证场景）：两个字段都是 CUM 公式，对账侧全部可独立验证。
 # 银行存款累计 = 实收资本 + 借款 - 结转成本 - 管理费用（book 基线账）。
