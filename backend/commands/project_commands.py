@@ -19,6 +19,7 @@ from typing import Any
 
 import models
 from account_codes import INVENTORY_ACCOUNT_CODES, OTHER_PAYABLES, PRODUCTION_COST
+from commands import idempotency
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from domain.project_cost import (
@@ -117,9 +118,7 @@ def _production_cost_changes(amount: Decimal, credit_code: str, voucher_id: int)
 
 
 def _normalize_idempotency_key(raw: Any) -> str | None:
-    """空串/空白一律视为未提供幂等键（不落库、不参与唯一约束）。"""
-    key = (raw or "").strip()
-    return key or None
+    return idempotency.normalize_key(raw)
 
 
 def find_advance_collections(db: Any, account_id: int, advance_id: int) -> list:

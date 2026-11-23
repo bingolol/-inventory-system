@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Optional
 
-import hashlib
+from commands import idempotency
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
@@ -458,6 +458,15 @@ class CreatePayment(Command):
 
     business_date_field = "data.payment_date"
 
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """幂等重放早于月结闸门：同键重试返回首次付款（键家族/冲红判定由模块统一）。"""
+        if self.data is None:
+            return None
+        existing_payment, _ = _resolve_payment_idempotency(db, self.account_id, self.data)
+        if existing_payment is not None:
+            return _duplicate_payment_result(db, self.account_id, existing_payment, self.data)
+        return None
+
 
 TAX_TYPE_LABELS = {
     "vat": "增值税",
@@ -476,19 +485,11 @@ def _business_date(value: Any):
 
 
 def _fingerprint(prefix: str, fields) -> str:
-    raw = "|".join(str(field) for field in fields)
-    return f"auto:{prefix}:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return idempotency.fingerprint(prefix, fields)
 
 
 def _explicit_idempotency_key(data: Any) -> Optional[str]:
-    """显式键统一口径：client_request_id_l1 映射为 client:<值>，idempotency_key 映射为 key:<值>。"""
-    legacy = (getattr(data, "client_request_id_l1", None) or "").strip()
-    if legacy:
-        return f"client:{legacy}"
-    explicit = (data.idempotency_key or "").strip()
-    if explicit:
-        return f"key:{explicit}"
-    return None
+    return idempotency.explicit_key(data)
 
 
 def _allocation_key(data: PaymentCreate) -> list:
@@ -592,52 +593,17 @@ def _receipt_is_reversed(db: Any, receipt: Receipt) -> bool:
     ).first() is not None
 
 
-def _key_family(rows, base_key: str):
-    return [
-        row for row in rows
-        if row.idempotency_key == base_key
-        or row.idempotency_key.startswith(base_key + "#")
-    ]
-
-
-def _next_key(base_key: str, family) -> str:
-    if not family:
-        return base_key
-    generations = []
-    for row in family:
-        key = row.idempotency_key
-        if key == base_key:
-            continue
-        suffix = key[len(base_key) + 1:]
-        if suffix.isdigit():
-            generations.append(int(suffix))
-    return f"{base_key}#{max(generations, default=0) + 1}"
-
-
 def _resolve_payment_idempotency(db: Any, account_id: int, data: PaymentCreate):
-    base_key = _payment_idempotency_key(data)
-    rows = db.query(Payment).filter(
-        Payment.account_id == account_id,
-        Payment.idempotency_key.isnot(None),
-    ).order_by(Payment.id.asc()).all()
-    family = _key_family(rows, base_key)
-    active = [row for row in family if not _payment_is_reversed(db, row)]
-    if active:
-        return active[-1], active[-1].idempotency_key
-    return None, _next_key(base_key, family)
+    """键家族/加代/冲红感知解析在 idempotency 模块；这里只声明付款的键与冲红谓词。"""
+    return idempotency.resolve_key_family(
+        db, Payment, account_id, _payment_idempotency_key(data),
+        is_reversed=lambda row: _payment_is_reversed(db, row))
 
 
 def _resolve_receipt_idempotency(db: Any, account_id: int, data: ReceiptCreate):
-    base_key = _receipt_idempotency_key(data)
-    rows = db.query(Receipt).filter(
-        Receipt.account_id == account_id,
-        Receipt.idempotency_key.isnot(None),
-    ).order_by(Receipt.id.asc()).all()
-    family = _key_family(rows, base_key)
-    active = [row for row in family if not _receipt_is_reversed(db, row)]
-    if active:
-        return active[-1], active[-1].idempotency_key
-    return None, _next_key(base_key, family)
+    return idempotency.resolve_key_family(
+        db, Receipt, account_id, _receipt_idempotency_key(data),
+        is_reversed=lambda row: _receipt_is_reversed(db, row))
 
 
 def _duplicate_payment_result(db: Any, account_id: int, payment: Payment, data: PaymentCreate):
@@ -1248,6 +1214,15 @@ class CreateReceipt(Command):
     data: Optional[ReceiptCreate] = None
 
     business_date_field = "data.receipt_date"
+
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """幂等重放早于月结闸门：同键重试返回首次收款。"""
+        if self.data is None:
+            return None
+        existing_receipt, _ = _resolve_receipt_idempotency(db, self.account_id, self.data)
+        if existing_receipt is not None:
+            return _duplicate_receipt_result(existing_receipt, self.data)
+        return None
 
 
 @register(CreateReceipt)

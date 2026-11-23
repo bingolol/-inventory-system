@@ -129,6 +129,33 @@ class RegisterTaxPayment(Command):
     declared_date: Optional[date] = None
     idempotency_key: Optional[str] = None
 
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """幂等重放早于月结闸门：同键重试返回原登记（装配与 handler 共用）。"""
+        return _registration_replay(db, self)
+
+
+def _registration_replay(db: Any, cmd: RegisterTaxPayment):
+    """幂等命中装配：同键重放返回原登记，键被另一内容占用则拒绝；
+    钩子与 handler 回退共用同一份实现。"""
+    if not cmd.idempotency_key:
+        return None
+    existing = db.query(TaxPaymentRegistration).filter(
+        TaxPaymentRegistration.account_id == cmd.account_id,
+        TaxPaymentRegistration.idempotency_key == cmd.idempotency_key,
+    ).first()
+    if existing is None:
+        return None
+    if not _registration_payload_matches(existing, cmd):
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": (
+                f"幂等键已用于另一笔缴款登记 #{existing.id}，请使用新的幂等键"),
+                "registration_id": existing.id},
+        )
+    result = _registration_data(existing)
+    result["idempotent_replay"] = True
+    return result
+
 
 @register(RegisterTaxPayment)
 class RegisterTaxPaymentHandler(CommandHandler):
@@ -140,23 +167,10 @@ class RegisterTaxPaymentHandler(CommandHandler):
     @writes(TaxPaymentRegistration.personal_payment_date_l1)
     @writes(TaxPaymentRegistration.payer_name_l1)
     def handle(self, cmd: RegisterTaxPayment, db: Any) -> Any:
-        # 幂等：同账本同键重放返回原登记；键已被另一内容占用则拒绝（先例 payments）
-        if cmd.idempotency_key:
-            existing = db.query(TaxPaymentRegistration).filter(
-                TaxPaymentRegistration.account_id == cmd.account_id,
-                TaxPaymentRegistration.idempotency_key == cmd.idempotency_key,
-            ).first()
-            if existing is not None:
-                if not _registration_payload_matches(existing, cmd):
-                    raise BusinessError(
-                        code=ErrorCode.DUPLICATE_ENTRY,
-                        data={"details": (
-                            f"幂等键已用于另一笔缴款登记 #{existing.id}，请使用新的幂等键"),
-                            "registration_id": existing.id},
-                    )
-                result = _registration_data(existing)
-                result["idempotent_replay"] = True
-                return result
+        # 幂等：同账本同键重放返回原登记；重放装配与钩子共用 _registration_replay
+        replay = _registration_replay(db, cmd)
+        if replay is not None:
+            return replay
 
         registration = TaxPaymentRegistration(
             account_id=cmd.account_id,

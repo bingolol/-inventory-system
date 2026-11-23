@@ -6,7 +6,7 @@ recurring_expense_commands 的普通函数承担，命令层不复制判据。
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.recurring_expense_commands import (
@@ -21,12 +21,19 @@ from events import emit
 
 @dataclass(kw_only=True)
 class CreateRecurringPlan(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = NO_BUSINESS_DATE  # 计划属期是 YYYY-MM 字符串而非业务日期，期间锁行为与接入命令层之前一致
     """登记周期费用计划。
 
-    不声明 business_date_field：计划属期是 YYYY-MM 字符串而非业务日期，期间锁
-    行为与接入命令层之前一致；补录费用的期间锁仍由 CreateExpense 自己负责。
+    计划属期是 YYYY-MM 字符串而非业务日期，期间锁行为与接入命令层之前一致；
+    补录费用的期间锁仍由 CreateExpense 自己负责。
     """
+
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """幂等重放早于月结闸门：同号同载荷返回首次计划，同号换载荷拒绝
+        （装配与 create_plan 共用 _plan_replay）。"""
+        from commands.recurring_expense_commands import _plan_replay
+
+        return _plan_replay(db, self.account_id, self.request_id, self.payload_fingerprint)
 
     category: str
     functional_category: str

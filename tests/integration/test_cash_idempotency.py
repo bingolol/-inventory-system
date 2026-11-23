@@ -1,6 +1,6 @@
 """收付款重复提交幂等回归：同一业务键只落一条记录，不重复生成凭证/流水。"""
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
@@ -10,6 +10,7 @@ from helpers import make_headers
 from factories import api_create_customer, api_create_product, api_create_supplier
 from models import BankTransaction, Payment, PersonalAdvance, Receipt
 from models_finance import AccountMove
+from services.accounting_periods import is_period_closed
 
 HEADERS = make_headers()
 USER_HEADERS = make_headers(operator="user")
@@ -355,3 +356,76 @@ class TestIdempotencyUnification:
         ).all()
         assert len(advances) == 1
         assert advances[0].advancer_name == "虚构垫付人甲"
+
+
+class TestIdempotentReplayBeatsClosedPeriodGate:
+    """已月结期间的同键重试：重放早于闸门，返回首次结果而不是 PERIOD_CLOSED（#344）。
+
+    付款/收款的幂等判定已从 handler 收进重放钩子；在钩子之前，这两族在
+    已月结期间的重试会被月结闸门抢答成 PERIOD_CLOSED。
+    """
+
+    @staticmethod
+    def _close_period(db, month="2026-06"):
+        from models_finance import AccountPeriod, Ledger
+
+        ledger = db.query(Ledger).filter(Ledger.code == "test").one()
+        if db.query(AccountPeriod).filter(
+                AccountPeriod.ledger_id == ledger.id,
+                AccountPeriod.name == month).first():
+            return
+        year, mon = (int(part) for part in month.split("-"))
+        end = date(year + (mon == 12), 1 if mon == 12 else mon + 1, 1)
+        db.add(AccountPeriod(ledger_id=ledger.id, name=month,
+                             date_start=date(year, mon, 1), date_end=end,
+                             state="closed"))
+        db.commit()
+
+    def test_payment_retry_after_close_replays_first_result(self, client, db):
+        sid, supplier_name = _supplier(client)
+        pid = _service(client)
+        bank = _bank_account(client)
+        purchase_id = _purchase(client, supplier_name, pid)
+        payload = _payment_payload(purchase_id, "40.00", bank, key="PAY-AFTER-CLOSE")
+
+        first = client.post("/api/payments", json=payload, headers=HEADERS)
+        assert first.status_code in (200, 201), first.text
+        self._close_period(db)
+        assert is_period_closed(db, 1, date(2026, 6, 15)) is True
+
+        second = client.post("/api/payments", json=payload, headers=HEADERS)
+
+        assert second.status_code in (200, 201), second.text
+        assert second.json()["entity"]["entity_id"] == first.json()["entity"]["entity_id"]
+        assert second.json()["idempotent"] is True
+        assert db.query(Payment).filter(
+            Payment.idempotency_key == "key:PAY-AFTER-CLOSE").count() == 1,             "重试不得新增付款行（显式键落库带 key: 前缀）"
+
+    def test_receipt_retry_after_close_replays_first_result(self, client, db):
+        cid, customer_name = _customer(client)
+        pid = _service(client, "幂等收款服务")
+        bank = _bank_account(client)
+        sale_id = _sale(client, customer_name, pid)
+        payload = {
+            "sale_order_id": sale_id,
+            "amount": "101.00",
+            "receipt_date": "2026-07-20T00:00:00",
+            "receipt_method": "company",
+            "bank_account_id": bank,
+            "description": "虚构幂等收款",
+        }
+
+        first = client.post("/api/receipts", json=payload, headers=HEADERS)
+        assert first.status_code in (200, 201), first.text
+        self._close_period(db, month="2026-07")
+        assert is_period_closed(db, 1, date(2026, 7, 20)) is True
+
+        second = client.post("/api/receipts", json=payload, headers=HEADERS)
+
+        assert second.status_code in (200, 201), second.text
+        assert second.json()["entity"]["entity_id"] == first.json()["entity"]["entity_id"]
+        assert second.json()["idempotent"] is True
+        assert db.query(Receipt).filter(
+            Receipt.settled_entity_id == sale_id,
+            Receipt.settled_entity_type == "sale_order",
+        ).count() == 1, "重试不得新增收款行"

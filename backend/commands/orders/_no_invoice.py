@@ -16,6 +16,7 @@ from decimal import Decimal
 from typing import Any, List, Optional
 
 import models
+from commands import idempotency
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from crud.products import get_product
@@ -40,7 +41,8 @@ NO_INVOICE_TAX_AMOUNT = Decimal("0")
 
 
 def _normalize_idempotency_key(raw: Optional[str]) -> str:
-    key = (raw or "").strip()
+    """必填校验留在本域（文案按无票采购写）；空串归一化走幂等模块。"""
+    key = idempotency.normalize_key(raw)
     if not key:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
@@ -52,10 +54,7 @@ def _normalize_idempotency_key(raw: Optional[str]) -> str:
 
 def _find_existing(db: Any, account_id: int, idempotency_key: str):
     """按 (账本, 幂等键) 查已落库的无票采购单；未命中返回 None。"""
-    return db.query(models.PurchaseOrder).filter(
-        models.PurchaseOrder.account_id == account_id,
-        models.PurchaseOrder.idempotency_key == idempotency_key,
-    ).first()
+    return idempotency.find_by_key(db, models.PurchaseOrder, account_id, idempotency_key)
 
 
 def _require_supplier(db: Any, account_id: int, supplier_id: int):
@@ -123,6 +122,37 @@ class CreateNoInvoicePurchase(Command):
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     data: NoInvoicePurchaseCreate = None
 
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """幂等重放早于月结闸门：同键重试返回首次采购单（装配与 handler 共用）。"""
+        if self.data is None:
+            return None
+        key = idempotency.normalize_key(self.data.idempotency_key)
+        if not key:
+            return None
+        return _idempotent_replay(db, self, key)
+
+
+def _idempotent_replay(db: Any, cmd, idempotency_key: str):
+    """幂等命中装配：钩子与 handler 回退共用同一份实现，不新增任何记录。"""
+    existing = _find_existing(db, cmd.account_id, idempotency_key)
+    if existing is None:
+        return None
+    log_op(
+        db, cmd.account_id, "create", EntityType.PURCHASE_ORDER.value, existing.id,
+        f"无票采购幂等命中（键 {idempotency_key}）：返回原采购单 {existing.order_no}，"
+        "未新增订单/库存/凭证",
+        operator=cmd.operator,
+    )
+    return OperationResult(
+        operation=OperationType.CREATE,
+        entity_type=EntityType.PURCHASE_ORDER,
+        entity_id=existing.id,
+        summary=f"无票采购单 {existing.order_no} 已存在（幂等键命中），沿用首次结果",
+        ai_hint=("检测到相同 idempotency_key 的无票采购单；本次为重复提交，"
+                 "系统返回原单，未新增订单、库存或凭证。"),
+        data=_order_payload(existing, replay=True),
+        changes={"idempotent_replay": True}, success=True).to_dict()
+
 
 @register(CreateNoInvoicePurchase)
 class CreateNoInvoicePurchaseHandler(CommandHandler):
@@ -131,24 +161,10 @@ class CreateNoInvoicePurchaseHandler(CommandHandler):
         data = cmd.data
         idempotency_key = _normalize_idempotency_key(data.idempotency_key)
 
-        # 幂等检查放在命令层（路由层不做），命中即原样返回首次结果，不新增任何记录。
-        existing = _find_existing(db, cmd.account_id, idempotency_key)
-        if existing is not None:
-            log_op(
-                db, cmd.account_id, "create", EntityType.PURCHASE_ORDER.value, existing.id,
-                f"无票采购幂等命中（键 {idempotency_key}）：返回原采购单 {existing.order_no}，"
-                "未新增订单/库存/凭证",
-                operator=cmd.operator,
-            )
-            return OperationResult(
-                operation=OperationType.CREATE,
-                entity_type=EntityType.PURCHASE_ORDER,
-                entity_id=existing.id,
-                summary=f"无票采购单 {existing.order_no} 已存在（幂等键命中），沿用首次结果",
-                ai_hint=("检测到相同 idempotency_key 的无票采购单；本次为重复提交，"
-                         "系统返回原单，未新增订单、库存或凭证。"),
-                data=_order_payload(existing, replay=True),
-                changes={"idempotent_replay": True}, success=True).to_dict()
+        # 幂等检查放在命令层（路由层不做）；重放装配与钩子共用 _idempotent_replay。
+        replay = _idempotent_replay(db, cmd, idempotency_key)
+        if replay is not None:
+            return replay
 
         _require_supplier(db, cmd.account_id, data.supplier_id)
         # 用途是用户确认的业务事实：materials→1403 原材料，resale→1405 库存商品；
