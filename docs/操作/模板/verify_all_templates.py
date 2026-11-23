@@ -120,13 +120,13 @@ check("02 list_products by category",
 
 
 print("\n=== 03 供应商 ===")
-sup = t03.create_supplier(name="供应商甲", contact_person="张三", phone="13800000000")
+sup = t03.create_supplier(name="供应商甲", contact_person="张三", phone="13800000000", confirm_duplicate_name=False)
 SUP_ID = extract_id(sup)
 check("03 create_supplier", SUP_ID > 0)
 
 
 print("\n=== 04 客户 ===")
-cus = t04.create_customer(name="客户乙", contact_person="李四", phone="13900000000")
+cus = t04.create_customer(name="客户乙", contact_person="李四", phone="13900000000", confirm_duplicate_name=False)
 CUS_ID = extract_id(cus)
 check("04 create_customer", CUS_ID > 0)
 
