@@ -1,7 +1,6 @@
 """销售单领域规则/校验 — 被 _order.py 的参数化命令调用"""
 
 import time
-from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, List, Optional
@@ -11,6 +10,7 @@ from enums import ENUM_LABELS, OrderStatus
 from events import emit
 from domain.sale_order import SaleOrderDomain
 from commands.base import Command, CommandHandler
+from commands.orders._invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle
 from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
@@ -32,10 +32,7 @@ from operation_result import EntityType
 
 def validate_sale_items(db, account_id, items):
     """校验销售单商品 — 提取自 CreateSaleOrderHandler / UpdateSaleOrderItemsHandler"""
-    product_ids = [it['product_id'] for it in items]
-    dup_pids = [pid for pid, cnt in Counter(product_ids).items() if cnt > 1]
-    if dup_pids:
-        raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT, data={"product_ids": dup_pids})
+    reject_duplicate_products(items)
     for it in items:
         product = get_product(db, account_id, it['product_id'])
         if not product:
@@ -370,10 +367,7 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": order_id})
 
     if items:
-        product_ids = [it['product_id'] for it in items]
-        dup_pids = [pid for pid, cnt in Counter(product_ids).items() if cnt > 1]
-        if dup_pids:
-            raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT, data={"product_ids": dup_pids})
+        reject_duplicate_products(items)
 
     if len(items) == 0:
         # 整单作废形态：已发生业务的单据禁止硬删除（唯一性约束口径 4），

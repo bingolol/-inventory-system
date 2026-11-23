@@ -7,12 +7,12 @@ create_purchase_order 之间大量代码重复。
 
 from abc import ABC, abstractmethod
 from calendar import monthrange
-from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 import models
+from commands.orders._invoice_lines import reject_duplicate_products
 from crud.base import gen_order_no
 from crud.products import get_product
 from domain.line_tax import LineTax, require_balanced
@@ -420,11 +420,7 @@ class OrderIntake:
             raise BusinessError(code=ErrorCode.ORDER_EMPTY_ITEMS,
                                 data={"order_type": self.adapter.order_type_label})
 
-        product_ids = [it["product_id"] for it in items]
-        dup_pids = [pid for pid, cnt in Counter(product_ids).items() if cnt > 1]
-        if dup_pids:
-            raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT,
-                                data={"product_ids": dup_pids})
+        reject_duplicate_products(items)
 
         for it in items:
             for key in ("quantity_l1", "unit_price_l1", "tax_rate_l1"):
