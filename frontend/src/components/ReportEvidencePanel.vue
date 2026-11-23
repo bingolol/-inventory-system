@@ -5,7 +5,7 @@
       <div v-for="item in statusChain" :key="item.key" class="report-status-item" :data-testid="`status-${item.key}`">
         <span class="report-status-name">{{ item.label }}</span>
         <span class="status-badge" :class="chainTone(item)">{{ chainItemText(item) }}</span>
-        <span v-if="chainItemDetail(item)" class="report-status-detail">{{ chainItemDetail(item) }}</span>
+        <span v-if="chainItemDetail(item, enumsStore.enums)" class="report-status-detail">{{ chainItemDetail(item, enumsStore.enums) }}</span>
       </div>
     </div>
     <p data-testid="external-status-text" class="report-status-summary">{{ version.external_status_text }}</p>
@@ -75,6 +75,8 @@ import { attachReportEvidence, reviewReportEvidence, declareReportSubmission, re
 import { downloadBlob } from '../api/export'
 import { handleError } from '../utils/errorHandler'
 import { chainItemDetail, chainItemText, chainTone } from '../utils/reportStatus'
+import { useEnumsStore } from '../stores/enums'
+const enumsStore = useEnumsStore()
 const props = defineProps({ version: { type: Object, required: true } })
 const emit = defineEmits(['changed'])
 const busy = ref(false), error = ref(''), kind = ref('historical_report'), file = ref(null), selectedId = ref(null)

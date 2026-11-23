@@ -1,9 +1,12 @@
 """知识规则可关联的目标：报表行、科目、税种、业务场景、交易场景。"""
 from account_codes import APPENDIX_UNSEEDED_LABELS, RETIRED_ACCOUNT_CODES
+from enums import KNOWLEDGE_TAX_TYPE_VALUES
 from knowledge.report_rows import TEMPLATE_REPORT_ROWS
 from operation_result import EntityType
 
-TAX_TYPES = ('vat', 'surcharge', 'cit', 'iit')
+# 税种目标值集唯一出处 backend/enums.py 的 KnowledgeTaxType，经 /api/enums 下发
+# knowledge_tax_type；与缴款域 PaymentTaxType 是两个维度，不合并。
+TAX_TYPES = KNOWLEDGE_TAX_TYPE_VALUES
 BUSINESS_SCENES = ('small_scale', 'general', 'wage', 'export_or_exempt')
 # 交易场景与 business_scene（纳税人类）是不同维度，不合并、不重命名。
 TRANSACTION_SCENES = (

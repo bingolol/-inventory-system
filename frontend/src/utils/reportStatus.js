@@ -1,5 +1,5 @@
 /** 报表版本六态文案：后端只给状态键，页面统一翻译，避免把用户声明说成已受理。 */
-import { TAX_TYPE_LABELS } from './reportFill'
+import { paymentTaxTypeLabel } from './reportFill'
 
 const TEXTS = {
   exported: { exported: '已导出', not_exported: '未导出' },
@@ -39,7 +39,7 @@ export function chainTone(item = {}) {
   return TONES[item.key]?.[item.state] || 'info'
 }
 
-export function chainItemDetail(item = {}) {
+export function chainItemDetail(item = {}, enums = null) {
   const detail = item.detail || {}
   if (item.key === 'exported') {
     return detail.count ? `${detail.count} 个文件：${(detail.files || []).map(file => file.filename).join('、')}` : ''
@@ -60,7 +60,7 @@ export function chainItemDetail(item = {}) {
     const numbers = detail.voucher_numbers || []
     if (numbers.length) return `凭证号：${numbers.join('、')}`
     return (detail.due || []).map(
-      row => `应缴 ${row.amount} 元（${TAX_TYPE_LABELS[row.tax_type] || '其他税种'}）`).join('；')
+      row => `应缴 ${row.amount} 元（${paymentTaxTypeLabel(row.tax_type, enums)}）`).join('；')
   }
   if (item.key === 'archived') {
     const latest = detail.latest

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import ReportRuleDetail from '../../src/components/ReportRuleDetail.vue'
 
 const rule = {
@@ -25,7 +26,7 @@ const detail = {
 
 describe('规则详情', () => {
   it('显示定义、为什么放这里、常见错误、生效期、来源链接和填错影响', () => {
-    const wrapper = mount(ReportRuleDetail, { props: { rule, detail } })
+    const wrapper = mount(ReportRuleDetail, { props: { rule, detail }, global: { plugins: [createPinia()] } })
     expect(wrapper.text()).toContain('其他应付款列示个人垫付形成的负债')
     expect(wrapper.get('[data-testid="rule-why"]').text()).toContain('列示个人垫付')
     expect(wrapper.text()).toContain('把个人垫付记成公司银行付款')
@@ -40,6 +41,7 @@ describe('规则详情', () => {
 
   it('规则正文没有“为什么放这里”时显示规则未说明，不自由发挥', () => {
     const wrapper = mount(ReportRuleDetail, {
+  global: { plugins: [createPinia()] },
       props: {
         rule,
         detail: {
@@ -56,6 +58,7 @@ describe('规则详情', () => {
 
   it('规则缺失显示规则待补充和 gap_reason', () => {
     const wrapper = mount(ReportRuleDetail, {
+  global: { plugins: [createPinia()] },
       props: {
         rule: { id: 'RULE-PENDING', title: '规则待补充', status: 'missing',
           gap_reason: '个人垫付规则待补充' },
@@ -69,6 +72,7 @@ describe('规则详情', () => {
 
   it('待核实规则显示 gap_reason，不显示为已核实', () => {
     const wrapper = mount(ReportRuleDetail, {
+  global: { plugins: [createPinia()] },
       props: {
         rule,
         detail: {
@@ -84,6 +88,7 @@ describe('规则详情', () => {
 
   it('规则有学习卡时显示定义、判断要点、常见错误和填错影响', () => {
     const wrapper = mount(ReportRuleDetail, {
+  global: { plugins: [createPinia()] },
       props: {
         rule,
         detail: {
@@ -111,6 +116,7 @@ describe('规则详情', () => {
 
   it('学习卡缺字段显示待补充，填错影响仍按关联目标推导', () => {
     const wrapper = mount(ReportRuleDetail, {
+  global: { plugins: [createPinia()] },
       props: {
         rule,
         detail: { ...detail, learning_card: { definition: '只有定义。' } },
@@ -125,7 +131,7 @@ describe('规则详情', () => {
   })
 
   it('没有学习卡时前两项显示待补充，填错影响按关联目标推导', () => {
-    const wrapper = mount(ReportRuleDetail, { props: { rule, detail } })
+    const wrapper = mount(ReportRuleDetail, { props: { rule, detail }, global: { plugins: [createPinia()] } })
     expect(wrapper.get('[data-testid="rule-learning-card"]').text()).toContain('待补充')
     for (const field of ['definition', 'judge-points', 'common-errors']) {
       expect(wrapper.get(`[data-testid="rule-card-${field}"]`).text()).toContain('待补充')
@@ -138,6 +144,7 @@ describe('规则详情', () => {
 describe('本例判断', () => {
   it('可计算时显示依据和事实', () => {
     const wrapper = mount(ReportRuleDetail, {
+  global: { plugins: [createPinia()] },
       props: {
         rule,
         detail,
@@ -163,6 +170,7 @@ describe('本例判断', () => {
 
   it('缺事实时显示需人工判断和原因，不列事实', () => {
     const wrapper = mount(ReportRuleDetail, {
+  global: { plugins: [createPinia()] },
       props: {
         rule,
         detail,
@@ -182,6 +190,7 @@ describe('本例判断', () => {
 
   it('未接入本例判断时显示需人工判断和原因', () => {
     const wrapper = mount(ReportRuleDetail, {
+  global: { plugins: [createPinia()] },
       props: {
         rule,
         detail,
@@ -198,7 +207,7 @@ describe('本例判断', () => {
   })
 
   it('没有本例判断时不显示区块', () => {
-    const wrapper = mount(ReportRuleDetail, { props: { rule, detail } })
+    const wrapper = mount(ReportRuleDetail, { props: { rule, detail }, global: { plugins: [createPinia()] } })
     expect(wrapper.find('[data-testid="rule-case-judgement"]').exists()).toBe(false)
     wrapper.unmount()
   })

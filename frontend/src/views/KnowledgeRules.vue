@@ -168,6 +168,9 @@ import {
 } from '../api/knowledge'
 import { handleError } from '../utils/errorHandler'
 import ReportRuleDetail from '../components/ReportRuleDetail.vue'
+import { useEnumsStore } from '../stores/enums'
+
+const enumsStore = useEnumsStore()
 
 const TARGET_TYPE_LABELS = {
   report_line: '报表行', account: '科目', tax_type: '税种', business_scene: '业务场景',
@@ -177,9 +180,9 @@ const TARGET_TYPES = ['report_line', 'account', 'tax_type', 'business_scene', 't
 const STATEMENT_LABELS = {
   balance_sheet: '资产负债表', income_statement: '利润表', cash_flow_statement: '现金流量表',
 }
-const TAX_TYPE_LABELS = {
-  vat: '增值税', surcharge: '附加税', cit: '企业所得税', iit: '工资个税',
-}
+// 税种标签唯一出处 /api/enums 的 knowledge_tax_type（backend/enums.KnowledgeTaxType）。
+// 知识规则目标域与缴款域取值不同（cit vs income_tax），这里只认知识域。
+const taxTypeLabel = (key) => enumsStore.getLabel('knowledge_tax_type', key) || key
 const SCENE_LABELS = {
   small_scale: '小规模纳税人', general: '一般纳税人',
   wage: '工资个税', export_or_exempt: '出口/免税',
@@ -222,7 +225,7 @@ function targetLabel(item) {
     const name = raw.replace(`${statement} 第${line}行`, '').trim()
     return `${statementLabel(statement)}第${line}行${name ? ` ${name}` : ''}`
   }
-  if (type === 'tax_type') return `税种 ${TAX_TYPE_LABELS[key] || key}`
+  if (type === 'tax_type') return `税种 ${taxTypeLabel(key)}`
   if (type === 'business_scene') return `业务场景 ${SCENE_LABELS[key] || key}`
   if (type === 'transaction_scene') return `交易场景 ${TRANSACTION_SCENE_LABELS[key] || key}`
   if (type === 'account') return `科目 ${item?.label || key}`
@@ -237,7 +240,7 @@ function linkLabel(link) {
     return `${statementLabel(statement)}第${line}行`
   }
   if (type === 'account') return `科目 ${key}`
-  if (type === 'tax_type') return `税种 ${TAX_TYPE_LABELS[key] || key}`
+  if (type === 'tax_type') return `税种 ${taxTypeLabel(key)}`
   if (type === 'business_scene') return `业务场景 ${SCENE_LABELS[key] || key}`
   if (type === 'transaction_scene') return `交易场景 ${TRANSACTION_SCENE_LABELS[key] || key}`
   return `${type} ${key}`

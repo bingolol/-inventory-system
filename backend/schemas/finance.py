@@ -8,7 +8,7 @@ from .common import AssetCategoryInput, PaginatedResponse
 from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN,
                    FLOW_CATEGORY_PATTERN, INTANGIBLE_ASSET_CATEGORY_PATTERN,
                    INTANGIBLE_ASSET_STATUS_PATTERN, PAYMENT_METHOD_PATTERN,
-                   TRANSACTION_TYPE_PATTERN)
+                   PAYMENT_TAX_TYPE_PATTERN, TRANSACTION_TYPE_PATTERN)
 from policy.vat_facts import VAT_SMALL_SCALE_SYNDICATED_RATE
 from policy.income_tax_facts import INCOME_TAX_STATUTORY_RATE
 from account_codes import ACCOUNTS_PAYABLE
@@ -740,7 +740,7 @@ TAX_PAYMENT_REGISTRATION_PERIOD_PATTERN = "^(?:\\d{4}|\\d{4}-(?:0[1-9]|1[0-2]|Q[
 
 class TaxPaymentRegistrationCreate(BaseModel):
     """创建缴款登记：未核实字段留空并记入 unverified_fields（缺证=空，不写中性值）。"""
-    tax_type: str = Field(..., pattern="^(vat|surcharge|income_tax|iit)$",
+    tax_type: str = Field(..., pattern=PAYMENT_TAX_TYPE_PATTERN,
                           description="缴款税种: vat/surcharge/income_tax/iit")
     tax_period: str = Field(..., pattern=TAX_PAYMENT_REGISTRATION_PERIOD_PATTERN,
                             description="缴款属期: YYYY-MM / YYYY-Qn / YYYY(所得税年度)")

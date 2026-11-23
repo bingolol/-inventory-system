@@ -146,11 +146,14 @@ describe('数字解释与说明草稿工具', () => {
   })
 
   it('“填错影响”只按规则 links 的目标推导，不编造', () => {
+    // 知识规则税种标签来自 /api/enums 的 knowledge_tax_type；最小 fixture，
+    // 不复制生产标签表——只证明取值器接到 enums，不证明文案本身。
+    const enums = { labels: { knowledge_tax_type: { vat: '增值税' } } }
     const text = ruleImpactText([
       { target_type: 'report_line', target_key: 'balance_sheet:39' },
       { target_type: 'account', target_key: '2241' },
       { target_type: 'tax_type', target_key: 'vat' },
-    ])
+    ], enums)
     expect(text).toContain('资产负债表第39行')
     expect(text).toContain('科目 2241')
     expect(text).toContain('税种 增值税')

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import ReportEvidencePanel from '../../src/components/ReportEvidencePanel.vue'
 
 vi.mock('../../src/api/reportVersions', () => ({
@@ -7,7 +8,9 @@ vi.mock('../../src/api/reportVersions', () => ({
   recordReportArchive: vi.fn(), downloadReportEvidence: vi.fn(), previewVersionExport: vi.fn(),
   exportVersion: vi.fn(),
 }))
-vi.mock('../../src/api/export', () => ({ downloadBlob: vi.fn() }))
+// 组件经 enums store 间接引到 api/common.js，后者用 ...exportApi 展开默认导出；
+// 只给具名导出会让 default 变 undefined 并抛错，所以默认导出也要给（空对象即可）。
+vi.mock('../../src/api/export', () => ({ downloadBlob: vi.fn(), default: {} }))
 vi.mock('../../src/utils/errorHandler', () => ({ handleError: () => ({ message: '资料处理失败' }) }))
 
 const version = {
@@ -30,7 +33,7 @@ const version = {
 
 describe('报表证据面板六态', () => {
   it('六态独立显示，用户声明不说已受理，并显示 A14 待确认文案', () => {
-    const wrapper = mount(ReportEvidencePanel, { props: { version }, global: { stubs: {
+    const wrapper = mount(ReportEvidencePanel, { props: { version }, global: { plugins: [createPinia()], stubs: {
       'el-button': { template: '<button><slot /></button>' }, 'el-input': true, 'el-table': true,
       'el-table-column': true, ReportEvidenceComparisons: true, ReportEvidenceReview: true,
     } } })

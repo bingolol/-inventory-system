@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { chainItemDetail, chainItemText, chainTone, reconcileStatementStatus, reconcileText, reconcileTone, summarizeStatusChain } from '../../src/utils/reportStatus'
 
 const item = (key, state, detail = {}) => ({ key, label: key, state, detail })
+// 税种标签来自 /api/enums 的 payment_tax_type；这里给一份最小 fixture，
+// 不复制生产标签表——只证明取值器接到了 enums，不证明标签文案本身。
+const enums = { labels: { payment_tax_type: { vat: '增值税', surcharge: '附加税', income_tax: '企业所得税', iit: '个人所得税' } } }
 const labeled = (key, label, state, detail = {}) => ({ key, label, state, detail })
 
 describe('报表版本六态文案', () => {
@@ -21,7 +24,7 @@ describe('报表版本六态文案', () => {
   it('已入账显示凭证号，待入账显示应缴金额', () => {
     expect(chainItemDetail(item('posted', 'posted', { voucher_numbers: ['记-01', '记-02'] })))
       .toBe('凭证号：记-01、记-02')
-    expect(chainItemDetail(item('posted', 'pending', { due: [{ amount: '100.00', tax_type: 'vat' }] })))
+    expect(chainItemDetail(item('posted', 'pending', { due: [{ amount: '100.00', tax_type: 'vat' }] }), enums))
       .toBe('应缴 100.00 元（增值税）')
   })
 

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
+import { createPinia } from 'pinia'
 import KnowledgeRules from '../../src/views/KnowledgeRules.vue'
 import {
   getKnowledgeCoverage, getKnowledgeGaps, listKnowledgeRules,
@@ -138,7 +139,7 @@ const rule = {
 }
 
 function render() {
-  return mount(KnowledgeRules, { global: { plugins: [ElementPlus] } })
+  return mount(KnowledgeRules, { global: { plugins: [ElementPlus, createPinia()] } })
 }
 
 beforeEach(() => {

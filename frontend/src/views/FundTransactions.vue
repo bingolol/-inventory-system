@@ -30,7 +30,7 @@
         </el-table-column>
         <el-table-column v-if="mode==='payment'" label="税种/属期" min-width="140">
           <template #default="{ row }">
-            <span v-if="row.tax_type">{{ taxTypeLabels[row.tax_type] || row.tax_type }} {{ row.tax_period || '' }}</span>
+            <span v-if="row.tax_type">{{ taxTypeLabel(row.tax_type) }} {{ row.tax_period || '' }}</span>
             <el-tag v-else-if="row.payment_type==='tax'" size="small" type="warning">未归属</el-tag>
             <span v-else class="text-muted">—</span>
           </template>
@@ -225,7 +225,9 @@ const entityTypeOptions = computed(() => {
   ]
 })
 
-const taxTypeLabels = { vat: '增值税', surcharge: '附加税', income_tax: '企业所得税', iit: '个人所得税' }
+// 缴款税种标签唯一出处 /api/enums 的 payment_tax_type（backend/enums.PaymentTaxType）。
+// 与知识规则目标域取值不同（income_tax vs cit），这里只认缴款域。
+const taxTypeLabel = (key) => enumsStore.getLabel('payment_tax_type', key) || key
 
 const declarationStatuses = ref([])
 const selectedStatusKey = ref('')

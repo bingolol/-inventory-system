@@ -233,8 +233,16 @@ export function suggestionLabel(warning) {
   return `建议${DECISION_LABELS[warning.suggested_category] || warning.suggested_category}`
 }
 
-export const TAX_TYPE_LABELS = {
-  vat: '增值税', surcharge: '附加税', cit: '企业所得税', iit: '个人所得税',
+// 税种标签唯一出处 /api/enums，两个域分开取：
+// - knowledge_tax_type：知识规则目标（target_key 为 cit）
+// - payment_tax_type：缴款/申报应缴（tax_type 为 income_tax）
+// 两域取值不同，不能共用一张表——共用会让其中一边静默落到「其他」。
+export function knowledgeTaxTypeLabel(taxType, enums) {
+  return enums?.labels?.knowledge_tax_type?.[taxType] || taxType
+}
+
+export function paymentTaxTypeLabel(taxType, enums) {
+  return enums?.labels?.payment_tax_type?.[taxType] || taxType
 }
 const RULE_WHY_MARKERS = ['为什么', '列示', '填列', '计入', '归入']
 
@@ -429,7 +437,7 @@ export function extractRuleWhy(body) {
   return matched.length ? `${matched.join('；')}。` : ''
 }
 
-export function ruleImpactText(links) {
+export function ruleImpactText(links, enums) {
   if (!Array.isArray(links) || !links.length) return '规则未关联目标，无法推导填错影响'
   const parts = []
   for (const link of links) {
@@ -440,7 +448,7 @@ export function ruleImpactText(links) {
     } else if (link?.target_type === 'account') {
       parts.push(`科目 ${key}`)
     } else if (link?.target_type === 'tax_type') {
-      parts.push(`税种 ${TAX_TYPE_LABELS[key] || key}`)
+      parts.push(`税种 ${knowledgeTaxTypeLabel(key, enums)}`)
     } else if (link?.target_type === 'business_scene') {
       parts.push(`业务场景 ${key}`)
     } else if (link?.target_type) {

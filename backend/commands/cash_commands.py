@@ -17,7 +17,7 @@ from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
 from enums import (
-    ENUM_LABELS,
+    ENUM_LABELS, PAYMENT_TAX_TYPE_LABELS,
     FlowBusinessKind, OrderStatus, PaymentStatus, flow_business_kind_for_payment,
 )
 from errors import BusinessError, ErrorCode
@@ -468,12 +468,8 @@ class CreatePayment(Command):
         return None
 
 
-TAX_TYPE_LABELS = {
-    "vat": "增值税",
-    "surcharge": "附加税",
-    "income_tax": "企业所得税",
-    "iit": "个人所得税",
-}
+# 缴款税种标签唯一出处 enums.PAYMENT_TAX_TYPE_LABELS（经 /api/enums 下发 payment_tax_type）
+TAX_TYPE_LABELS = PAYMENT_TAX_TYPE_LABELS
 
 
 def _money(value: Any) -> Decimal:

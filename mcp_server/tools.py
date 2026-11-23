@@ -29,7 +29,8 @@ from errors import BusinessError, ErrorCode, invoice_input_error
 from lineage import reads
 from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
                    INVOICE_DIRECTION_VALUES,
-                   INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
+                   INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PAYMENT_TAX_TYPE_VALUES,
+                   PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES)
 from domain.purchase_purpose import resolve_inventory_account_code
 from finance_integration import (
@@ -3672,7 +3673,7 @@ TOOL_TEMPLATES = [
                 },
                 "tax_type": {
                     "type": "string",
-                    "enum": ["vat", "surcharge", "income_tax", "iit"],
+                    "enum": list(PAYMENT_TAX_TYPE_VALUES),
                     "description": "缴款税种 (仅 payment_type=tax 必填); iit 本阶段未实现",
                 },
                 "tax_period": {

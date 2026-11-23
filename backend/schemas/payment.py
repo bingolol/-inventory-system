@@ -5,7 +5,7 @@ from typing import Optional
 from datetime import datetime
 from decimal import Decimal
 
-from enums import PAYMENT_METHOD_PATTERN
+from enums import PAYMENT_METHOD_PATTERN, PAYMENT_TAX_TYPE_PATTERN
 
 
 class ExpenseAllocationIn(BaseModel):
@@ -39,7 +39,7 @@ class PaymentBase(BaseModel):
         description="实际垫付人姓名；payment_method=private_advance 时必填，不得使用系统默认姓名")
     payment_date: datetime = Field(..., description="付款日期")
     tax_type: Optional[str] = Field(
-        None, pattern="^(vat|surcharge|income_tax|iit)$",
+        None, pattern=PAYMENT_TAX_TYPE_PATTERN,
         description="缴款税种: vat/surcharge/income_tax/iit；payment_type=tax 时必填")
     tax_period: Optional[str] = Field(
         None, pattern="^(?:\\d{4}|\\d{4}-(?:0[1-9]|1[0-2]|Q[1-4]))$",

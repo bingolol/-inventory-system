@@ -71,6 +71,9 @@
 <script setup>
 import { computed } from 'vue'
 import { extractRuleWhy, ruleGapText, ruleImpactText } from '../utils/reportFill'
+import { useEnumsStore } from '../stores/enums'
+
+const enumsStore = useEnumsStore()
 
 const props = defineProps({
   rule: { type: Object, required: true },
@@ -92,7 +95,7 @@ const effectivePeriod = computed(() =>
   props.detail?.effective_period || props.rule.effective_period || '')
 const sources = computed(() => props.detail?.sources || [])
 const impact = computed(() =>
-  ruleImpactText(props.detail?.links || props.rule.targets || []))
+  ruleImpactText(props.detail?.links || props.rule.targets || [], enumsStore.enums))
 const learningCard = computed(() => {
   const card = props.detail?.learning_card
   return card && typeof card === 'object' ? card : null

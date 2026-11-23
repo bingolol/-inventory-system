@@ -6,7 +6,10 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from account_dep import get_account_id, get_operator
-from enums import TaxpayerType
+from enums import (
+    DECLARATION_TAX_TYPE_PATTERN, DECLARATION_TAX_TYPE_VALUES,
+    PAYMENT_TAX_TYPE_PATTERN, TaxpayerType,
+)
 from errors import BusinessError, ErrorCode
 from commands.base import dispatch
 from commands.tax_declaration_commands import DeclareVAT, DeclareSurcharge, DeclareIncomeTax
@@ -187,13 +190,13 @@ def _status_row(db: Session, account_id: int, tax_type: str, declaration: dict):
 @router.get("/declaration-status", response_model=list[TaxDeclarationStatusOut])
 def get_declaration_status(
     period: str = Query(..., description="YYYY-MM 或 YYYY-Qn"),
-    tax_type: str | None = Query(None, pattern="^(vat|surcharge|income_tax)$"),
+    tax_type: str | None = Query(None, pattern=DECLARATION_TAX_TYPE_PATTERN),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
     """申报状态派生：按查询窗口内的已确认身份段返回每个适用申报属期。"""
     start, end_exclusive = _status_window(period)
-    tax_types = [tax_type] if tax_type else ["vat", "surcharge", "income_tax"]
+    tax_types = [tax_type] if tax_type else list(DECLARATION_TAX_TYPE_VALUES)
     results = []
     for item in tax_types:
         if item == "income_tax":
@@ -392,7 +395,7 @@ def create_payment_registration(
 
 @router.get("/payment-registrations", response_model=list[TaxPaymentRegistrationOut])
 def list_payment_registrations(
-    tax_type: str | None = Query(None, pattern="^(vat|surcharge|income_tax|iit)$"),
+    tax_type: str | None = Query(None, pattern=PAYMENT_TAX_TYPE_PATTERN),
     tax_period: str | None = Query(None, description="属期过滤: YYYY-MM / YYYY-Qn / YYYY"),
     status: str | None = Query(None, pattern="^(registered|converted)$"),
     account_id: int = Depends(get_account_id),

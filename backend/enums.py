@@ -536,6 +536,54 @@ EVIDENCE_SOURCE_TYPE_PATTERN = _enum_pattern(EVIDENCE_SOURCE_TYPE_VALUES)
 BANK_BALANCE_STATUS_PATTERN = _enum_pattern(BANK_BALANCE_STATUS_VALUES)
 
 
+class PaymentTaxType:
+    """缴款/申报税种域（Payment.tax_type、report_evidence 的 tax_type 列）。
+
+    与知识规则目标域（KnowledgeTaxType）是两个维度：这里回答「这笔缴款属于哪种税」，
+    那里回答「这条知识规则讲哪个税种」。企业所得税在两域取值不同（income_tax / cit），
+    不做同义合并——合并会让知识规则库 14 条 target_key 全部失去归属。
+    """
+    VAT = "vat"
+    SURCHARGE = "surcharge"
+    INCOME_TAX = "income_tax"
+    IIT = "iit"
+
+
+PAYMENT_TAX_TYPE_VALUES = _enum_values(PaymentTaxType)
+PAYMENT_TAX_TYPE_PATTERN = _enum_pattern(PAYMENT_TAX_TYPE_VALUES)
+# 申报状态派生的适用税种子集：只有这三种有申报属期，iit 走代扣不走申报
+DECLARATION_TAX_TYPE_VALUES = (
+    PaymentTaxType.VAT, PaymentTaxType.SURCHARGE, PaymentTaxType.INCOME_TAX,
+)
+DECLARATION_TAX_TYPE_PATTERN = _enum_pattern(DECLARATION_TAX_TYPE_VALUES)
+PAYMENT_TAX_TYPE_LABELS = {
+    PaymentTaxType.VAT: "增值税",
+    PaymentTaxType.SURCHARGE: "附加税",
+    PaymentTaxType.INCOME_TAX: "企业所得税",
+    PaymentTaxType.IIT: "个人所得税",
+}
+
+
+class KnowledgeTaxType:
+    """知识规则税种目标域（knowledge/targets.py 的 TAX_TYPES，taxes.yaml 的 target_key）。
+
+    取值见 ACCOUNT_TAX_TYPES / LINE_TAX_TYPES：应交所得税科目与利润表第 31 行挂 cit。
+    """
+    VAT = "vat"
+    SURCHARGE = "surcharge"
+    CIT = "cit"
+    IIT = "iit"
+
+
+KNOWLEDGE_TAX_TYPE_VALUES = _enum_values(KnowledgeTaxType)
+KNOWLEDGE_TAX_TYPE_LABELS = {
+    KnowledgeTaxType.VAT: "增值税",
+    KnowledgeTaxType.SURCHARGE: "附加税",
+    KnowledgeTaxType.CIT: "企业所得税",
+    KnowledgeTaxType.IIT: "个人所得税",
+}
+
+
 class IntakeBusinessPurpose:
     """收件业务事实 purpose 的全域（schemas.intake_business.BusinessFacts.purpose 校验用）。
 
@@ -956,6 +1004,8 @@ ENUM_LABELS = {
     "recurring_period_state": RECURRING_PERIOD_STATE_LABELS,
     "evidence_source_type": EVIDENCE_SOURCE_TYPE_LABELS,
     "bank_balance_status": BANK_BALANCE_STATUS_LABELS,
+    "payment_tax_type": PAYMENT_TAX_TYPE_LABELS,
+    "knowledge_tax_type": KNOWLEDGE_TAX_TYPE_LABELS,
 }
 
 # ── 枚举导出映射（供 /api/enums 使用）──
@@ -1031,4 +1081,10 @@ ALL_ENUMS = {
     "evidence_source_type": EVIDENCE_SOURCE_TYPE_VALUES,
     # 银行逐笔余额的读侧计算状态：界面按状态显示「未核实」，不把未知折成 0
     "bank_balance_status": BANK_BALANCE_STATUS_VALUES,
+    # 缴款/申报税种（Payment.tax_type、报表证据的 tax_type）：界面标签与下拉都从这里取
+    "payment_tax_type": PAYMENT_TAX_TYPE_VALUES,
+    # 申报状态派生的适用税种子集（iit 走代扣不走申报，不在内）
+    "declaration_tax_type": DECLARATION_TAX_TYPE_VALUES,
+    # 知识规则税种目标（taxes.yaml 的 target_key）：与缴款税种是两个维度，不合并
+    "knowledge_tax_type": KNOWLEDGE_TAX_TYPE_VALUES,
 }
