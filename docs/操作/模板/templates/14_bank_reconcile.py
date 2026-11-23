@@ -1,7 +1,7 @@
 """模板 14：银行对账
 
 业务流程：录入对账单 → 生成调节表 → 确认调节表
-月结前必须确认所有银行账户的调节表。
+月结前读取预检，已有但未确认的调节表会阻断月结。
 """
 import sys
 sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
@@ -58,7 +58,7 @@ def get_bank_reconciliation(period):
 def confirm_bank_reconciliation(reconciliation_id):
     """确认银行余额调节表（status=confirmed）。走 POST /api/bank/reconciliation/{id}/confirm
 
-    月结前必须确认所有银行账户的调节表。
+    月结前读取预检，已有但未确认的调节表会阻断月结。
     """
     return post(f"/api/bank/reconciliation/{reconciliation_id}/confirm", {})
 

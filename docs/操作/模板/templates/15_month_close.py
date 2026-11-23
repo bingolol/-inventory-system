@@ -1,7 +1,7 @@
 """模板 15：月结
 
-业务流程：银行对账确认后 → 执行月结（折旧→增值税→附加税→所得税→结转）
-前置条件：当月所有银行账户的余额调节表必须已确认。
+业务流程：读取月结预检 → 处理阻断项 → 确认后执行月结。
+已有但未确认的银行调节表会阻断月结，未开始对账应如实告知。
 """
 import sys
 sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
@@ -18,8 +18,7 @@ def run_month_close(period):
 
     走 POST /api/finance/month-close
 
-    前置条件：当月所有银行账户的余额调节表必须已确认（在 14_bank_reconcile 中执行）。
-    如未确认，月结会失败并返回错误信息。
+    先读取月结预检。已有但未确认的银行调节表会阻断月结。
 
     参数：
         period: 结账期间 "YYYY-MM"（如 "2026-06"）

@@ -100,6 +100,17 @@ def test_skill_has_no_conflicting_date_instructions():
         assert "date.today" not in text, path.name
 
 
+def test_month_close_guidance_uses_preview_for_bank_reconciliation():
+    """未开始对账与未确认调节表的月结行为不同，指引不能一概要求确认。"""
+    period_tax = _read(REFERENCES / "period-tax.md")
+    settlement = _read(REFERENCES / "settlement.md")
+    assert "读取月结预检" in period_tax
+    assert "有调节表未确认会阻断月结" in period_tax
+    assert "未开始对账不等于已对账" in period_tax
+    assert "本月银行调节表必须已确认" not in period_tax
+    assert "月结要求此状态" not in settlement
+
+
 def test_skill_does_not_hand_write_accounting_formulas():
     """核算公式与科目判断指向后端，skill 不写一套可执行的公式。"""
     text = _read(SKILL_FILE)

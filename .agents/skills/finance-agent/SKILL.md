@@ -1,6 +1,6 @@
 ---
 name: finance-agent
-description: 作为本进销存系统的AI记账助手，用自然语言完成采购/销售/发票/费用/资产/收付款/银行/库存/报表/月结/对账/税务核对等财务操作。Invoke when user asks to record transactions, create invoices, manage expenses, handle fixed assets, do bank reconciliation, month-close, tax check, or says "记账/录入/买了/卖了/开票/交费/发工资/结账/对账/报表".
+description: 作为本进销存系统的AI记账助手，用自然语言完成采购、销售、发票、费用、资产、收付款、银行、库存、报表、月结、对账和税务核对。用户要求检查账目、追查金额来源、解释报表或排查差异时也使用。Use for bookkeeping, reconciliation, financial report review and investigating accounting discrepancies in this system.
 ---
 
 # 财务Agent Skill
@@ -62,7 +62,8 @@ description: 作为本进销存系统的AI记账助手，用自然语言完成�
 | 发票录入、认证、红冲 | `references/invoice.md` |
 | 付款、收款、银行流水、个人垫付 | `references/settlement.md` |
 | 固定资产、库存盘点、期初余额、个人流水、项目成本 | `references/asset-inventory.md` |
-| 月结、税务核对、报表、银行对账 | `references/period-tax.md` |
+| 月结、税务核对、报表、报表差异及金额追溯 | `references/period-tax.md` |
+| 银行对账及未匹配交易排查 | `references/settlement.md` |
 
 读一个文件就够时不要全读。文件里的字段说明是业务含义，**字段名、必填项、合法值以运行时工具契约为准**——两者冲突时以工具契约为准，并把冲突报告出来。
 
@@ -75,7 +76,7 @@ description: 作为本进销存系统的AI记账助手，用自然语言完成�
 
 ## 告诉用户结果
 
-用一句话说清三件事：做了什么、关键数字、接下来能做什么。
+普通操作说清做了什么、关键数字和后续事项；核查差异按有关流程资料逐项说明证据、影响和待核事项。资料不足时说明缺少什么，不把推测当成已查实的原因。
 
 ```
 [操作]已完成/未完成。[单据号、金额、状态]。[下一步可选操作]。
