@@ -1,7 +1,7 @@
 <template>
   <div class="d" v-loading="loading">
     <div class="page-title-row"><span class="page-title">工作台</span></div>
-    <el-alert v-if="errors.profit || errors.inventory || errors.receivable || errors.tax" type="warning" :closable="false" show-icon style="margin-bottom:12px;">
+    <el-alert v-if="loadErrors" type="warning" :closable="false" show-icon style="margin-bottom:12px;">
       <template #title>
         部分数据加载失败，<el-button type="primary" link @click="loadAll">点击重试</el-button>
       </template>
@@ -95,29 +95,21 @@ import { GridComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import { useDashboardData } from '../composables/useDashboardData'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
-import { formatMoney } from '../utils/format'
+import { moneyText as moneyOf, unitText as unitOf, metricText } from '../utils/metricText'
 import DashboardTodo from '../components/DashboardTodo.vue'
 import DashboardFacts from '../components/DashboardFacts.vue'
 
 use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
 const router = useRouter()
-const { loading, profitLoss, inventory, receivable, alerts, trendData, errors, loadAll } = useDashboardData()
+const { loading, profitLoss, inventory, receivable, alerts, trendData, errors, loadErrors, loadAll } = useDashboardData()
 
 // null 表示这个字段没取到数（请求失败或响应缺键），不能折叠成 0/0.00 冒充真实数据。
 // 加载中与失败要分开：还没回来时显示「取数中…」，否则页面会在数据到达前先宣称取数失败。
-const moneyText = (value) => {
-  if (value === null) return loading.value ? '取数中…' : '取数失败'
-  return formatMoney(value)
-}
-const countText = (value) => {
-  if (value === null) return loading.value ? '取数中…' : '取数失败'
-  return value
-}
+// 三种状态与文案统一由 utils/metricText 定义，两个看板共用同一份（#355）。
+const moneyText = (value) => moneyOf(value, loading.value)
+const countText = (value) => metricText(value, loading.value)
 // 数值字段的占位与金额同型（#338）；单位（件/种）只在有真实数值时跟着显示
-const unitText = (value, unit) => {
-  if (value === null) return loading.value ? '取数中…' : '取数失败'
-  return `${value} ${unit}`
-}
+const unitText = (value, unit) => unitOf(value, unit, loading.value)
 
 const trendOption = computed(() => {
   const d = trendData.value
