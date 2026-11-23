@@ -11,10 +11,10 @@
 from reports.dsl import (
     Field, Part, Bucket,
     LEDGER_COMPOSITE, LEDGER_PERIOD, SUM_FIELDS, ESCAPE_HATCH,
-    SubaccountFallback,
+    SubaccountFallback, ExpenseCategory, BankFinancial,
 )
 from crud.finance._profit import SURCHARGE_SUB_CODES
-from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION
+from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL
 
 
 def _resolve_cumulative_profit(snapshot):
@@ -46,8 +46,35 @@ INCOME_STATEMENT = [
         source=LEDGER_PERIOD([ADMINISTRATIVE_EXPENSES], bucket=Bucket.PNL_EXCLUDED),
     visible=True),
 
+    # ── 销售费用 / 管理费用的法定其中项（会小企02表 11~16 行）──
+    # 这五行都记在 6601/6602 下，靠费用单上用户明确选的类别区分，不靠科目编码。
+    # 类别同义词在这里列全（如「广告费」与「广告费和业务宣传费」），
+    # 与 legacy `_confirmed_expense_details` 的 categories 表同一份口径。
+    Field("goods_repair", "商品维修费",
+        source=ExpenseCategory([SELLING_EXPENSES], ['商品维修费']),
+    visible=True),
+    Field("advertising", "广告费和业务宣传费",
+        source=ExpenseCategory([SELLING_EXPENSES], ['广告费', '业务宣传费', '广告费和业务宣传费']),
+    visible=True),
+    Field("startup", "开办费",
+        source=ExpenseCategory([ADMINISTRATIVE_EXPENSES], ['开办费']),
+    visible=True),
+    Field("entertainment", "业务招待费",
+        source=ExpenseCategory([ADMINISTRATIVE_EXPENSES], ['业务招待费']),
+    visible=True),
+    Field("research", "研究费用",
+        source=ExpenseCategory([ADMINISTRATIVE_EXPENSES], ['研究费用', '研发费']),
+    visible=True),
+
     Field("financial_expenses", "财务费用",
         source=LEDGER_PERIOD([FINANCIAL_EXPENSES], bucket=Bucket.PNL_EXCLUDED),
+    visible=True),
+
+    # 会小企02表第19行「其中：利息费用（收入以"-"号填列）」。
+    # 只认已由银行流水确认的利息；未分类的财务费用是待确认缺口，
+    # 由底稿按 legacy 的 financial_unclassified 标 pending，不混进本行金额。
+    Field("interest_net_expense", "利息费用",
+        source=BankFinancial([FINANCIAL_EXPENSES]),
     visible=True),
 
     # 6403 主科目余额为 0 时回退到子科目（与 _profit.py SURCHARGE_SUB_CODES 同源，11 个子科目）
@@ -69,6 +96,31 @@ INCOME_STATEMENT = [
     Field("local_education_surcharge_l1", "地方教育附加",
         source=LEDGER_PERIOD([TAX_SURCHARGE_LOCAL_EDUCATION], bucket=Bucket.PNL_EXCLUDED),
     visible=True),
+
+    # ── 税金及附加的其余法定明细（会小企02表 6/7/8/9 行）──
+    # 每一项都是 6403 下的一个专用子科目，按科目精确取数即可，与 legacy
+    # generate_income_statement 的 surcharge_detail_codes 同一份口径。
+    # 第 8 行「城镇土地使用税、房产税、车船税、印花税」是四税合一，
+    # 四个字段分开声明、由行次映射表求和，避免在取数层提前合并而丢掉单项。
+    Field("resource_tax", "资源税",
+        source=LEDGER_PERIOD([TAX_SURCHARGE_RESOURCE], bucket=Bucket.PNL_EXCLUDED),
+    visible=True),
+    Field("land_appreciation_tax", "土地增值税",
+        source=LEDGER_PERIOD([TAX_SURCHARGE_LAND_VALUE_ADDED], bucket=Bucket.PNL_EXCLUDED),
+    visible=True),
+    Field("property_tax", "房产税",
+        source=LEDGER_PERIOD([TAX_SURCHARGE_PROPERTY], bucket=Bucket.PNL_EXCLUDED),
+    visible=True),
+    Field("land_use_tax", "城镇土地使用税",
+        source=LEDGER_PERIOD([TAX_SURCHARGE_URBAN_LAND_USE], bucket=Bucket.PNL_EXCLUDED),
+    visible=True),
+    Field("vehicle_vessel_tax", "车船税",
+        source=LEDGER_PERIOD([TAX_SURCHARGE_VEHICLE_AND_VESSEL], bucket=Bucket.PNL_EXCLUDED),
+    visible=True),
+    Field("stamp_tax", "印花税",
+        source=LEDGER_PERIOD([TAX_SURCHARGE_STAMP_DUTY], bucket=Bucket.PNL_EXCLUDED),
+    visible=True),
+
     Field("depreciation_expense", "折旧费用",
         source=LEDGER_PERIOD([ACCUMULATED_DEPRECIATION], bucket=Bucket.PNL_EXCLUDED),
     visible=True),

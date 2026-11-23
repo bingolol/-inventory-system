@@ -152,30 +152,25 @@ def test_trace_surcharge_sub_codes_match_profit():
 
 
 def test_expense_detail_keys_are_registered_gaps():
-    """费用明细取数键（goods_repair 等）在 DSL 里没有同名字段——这是已登记缺口。
+    """费用明细取数键在 DSL 里必须有同名字段（#361 已全部补齐）。
 
-    本用例把缺口显式钉住：缺口数量变化、或某个键在 DSL 里补上了，这里都会提醒
-    同步收口（补上后应从本清单移除并改用 test_trace_simple_sources 那套断言）。
+    改动前这五个键是已登记缺口；#361 给 DSL 补了 `ExpenseCategory` 公式与五个
+    字段后缺口清零。本用例从「钉缺口」改成「钉已补齐」——将来若有人删掉其中
+    一个字段，这里立刻红，而不是让下钻与 DSL 又悄悄分叉。
     """
-    known_gaps = {'goods_repair', 'advertising', 'startup', 'entertainment', 'research'}
-    actual = set(IS_EXPENSE_DETAILS) - DSL_KEYS
-    assert actual == known_gaps, (
-        f'费用明细取数键与 DSL 字段的缺口变化: 新增 {sorted(actual - known_gaps)}, '
-        f'已补齐 {sorted(known_gaps - actual)}')
+    assert set(IS_EXPENSE_DETAILS) <= DSL_KEYS, (
+        f'费用明细取数键在 DSL 里缺字段: {sorted(set(IS_EXPENSE_DETAILS) - DSL_KEYS)}')
 
 
 def test_trace_tax_detail_keys_are_registered_gaps():
-    """附加税以外的税种明细取数键在 DSL 里没有对应字段——已登记缺口。
+    """税种明细取数键在 DSL 里必须有同名字段（#361 已补齐 6 个，只剩 1 个缺口）。
 
-    这些键（resource_tax / land_appreciation_tax / property_tax / land_use_tax /
-    vehicle_vessel_tax / stamp_tax / environmental_tax）只在报表底稿的映射表与下钻里
-    使用，DSL 利润表定义未给它们建字段。本用例钉住缺口集合：数量变化或某个键被
-    补进 DSL 时提醒同步收口。
+    #361 补了 resource_tax / land_appreciation_tax / property_tax / land_use_tax /
+    vehicle_vessel_tax / stamp_tax 六个字段；`environmental_tax` 仍是缺口——它是
+    环境保护税，底稿第 10 行把它与教育费附加合并展示，DSL 侧尚未建字段。
+    这个缺口已登记，补上时本用例会红，提醒同步收口。
     """
-    known_gaps = {
-        'resource_tax', 'land_appreciation_tax', 'property_tax',
-        'land_use_tax', 'vehicle_vessel_tax', 'stamp_tax', 'environmental_tax',
-    }
+    known_gaps = {'environmental_tax'}
     actual = set(IS_SIMPLE_SOURCES) - DSL_KEYS
     assert actual == known_gaps, (
         f'下钻取数键与 DSL 字段的缺口变化: 新增 {sorted(actual - known_gaps)}, '

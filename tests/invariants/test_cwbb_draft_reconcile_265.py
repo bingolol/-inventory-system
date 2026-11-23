@@ -258,13 +258,24 @@ class TestDraftReconcilePositive:
         assert turnover["skip_reason"] == "not_applicable"
         assert turnover["sql_value"] is None
 
-        # IS：16 行无 DSL 对应 + 1 行缺口登记（第10行 environmental_tax）→ 15 行验证
+        # IS：#361 补齐 12 个字段后，无 DSL 对应的行从 16 降到 6（都是官方固有无取数行），
+        # 另加 1 行 environmental_tax 缺口登记 + 3 行 draft_row_pending（基线账没有
+        # 开办费/业务招待费/研究费用的费用单，底稿按待确认呈现，不填 0）→ 验证行数 15 → 21
         is_period = _col(payload, "income_statement", "period")
-        assert is_period["summary"]["skipped"] == 17
-        assert is_period["summary"]["verified"] == 15
+        assert is_period["summary"]["skipped"] == 11, _mismatches(is_period)
+        assert is_period["summary"]["verified"] == 21
         assert is_period["summary"]["status"] == "partial_verified"
+        skip_reasons = {f["key"]: f["skip_reason"] for f in is_period["fields"] if f["skipped"]}
+        # 官方固有无取数行：6 行（营业税 + 投资收益 + 政府补助 + 坏账 + 两项无法收回/灾害）
+        assert [key for key, reason in skip_reasons.items() if reason == "no_dsl_field"] == [
+            "line_05", "line_20", "line_23", "line_25", "line_26", "line_27", "line_28"]
         assert _row(is_period, "education_surcharge_l1+local_education_surcharge_l1")["skip_reason"] == "partial_dsl_coverage"
         assert "environmental_tax" in _row(is_period, "education_surcharge_l1+local_education_surcharge_l1")["note"]
+        # #361 交付面：12 个新字段不再因「DSL 无字段」被跳过
+        for key in ("resource_tax", "land_appreciation_tax", "property_tax", "land_use_tax",
+                    "vehicle_vessel_tax", "stamp_tax", "goods_repair", "advertising",
+                    "interest_net_expense"):
+            assert key not in skip_reasons, f'{key} 仍被跳过：{skip_reasons.get(key)}'
 
         # CF：22 行全部有 DSL 对应且全部验证 → 唯一全验证态
         for column in ("period", "cumulative"):
@@ -305,7 +316,9 @@ class TestDraftReconcilePositive:
             for column, res in payload[statement].items():
                 assert res["summary"]["mismatched"] == 0, (statement, column, _mismatches(res))
         prior = _col(payload, "income_statement", "prior")
-        assert prior["summary"]["verified"] == 15
+        # 年报「上年」列比月报多验 3 行：上年期间没有费用单，底稿不会把开办费/
+        # 业务招待费/研究费用标成 draft_row_pending，这三行按 DSL 值正常比对。
+        assert prior["summary"]["verified"] == 24
         profit = _row(prior, "net_profit")
         assert profit["engine_value"] == 0.0 and profit["sql_value"] == 0.0
         cumulative = _col(payload, "income_statement", "cumulative")

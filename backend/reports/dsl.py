@@ -27,6 +27,8 @@ class Formula(Enum):
     BANK_TXNS           = auto()   # 银行流水
     CASH_TXNS           = auto()   # 现金流水
     CLASSIFIED_SUM      = auto()   # 现金流分类聚合：从 classified_cache 按 cf_code 取数
+    EXPENSE_CATEGORY    = auto()   # 按费用单类别取数：科目 + Expense.category 归类
+    BANK_FINANCIAL      = auto()   # 财务费用里已由银行流水确认的部分（利息）
     OPENING             = auto()   # 期初余额字段
     ESCAPE_HATCH        = auto()   # 逃生口：自定义 resolver
     POSITIVE_PART       = auto()   # max(value, 0)
@@ -82,6 +84,7 @@ class Source:
     signs: Dict[str, int]  # SUM_FIELDS 带符号
     sql_label: str = ""  # SQL_SOURCE 用：这条独立直查的具名标识，进对账报告
     prefix_match: bool = False  # True=科目编码前缀聚合（含子科目）；总账类公式默认开（#248 D2）
+    expense_categories: List[str] = field(default_factory=list)  # EXPENSE_CATEGORY 用：费用单类别精确匹配集
 
 
 @dataclass(frozen=True)
@@ -238,6 +241,36 @@ def SUM_CLASSIFIED(codes: List[str]) -> Source:
 def DualSource(primary: Source, secondary: Source) -> Source:
     """双口径：primary 默认，secondary 对账用"""
     return Source(formula=Formula.DUAL_SOURCE, primary=primary, secondary=secondary, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
+
+
+def BankFinancial(codes: List[str]) -> Source:
+    """财务费用里已由银行流水确认的利息部分（会小企02表第19行「其中：利息费用」）。
+
+    口径与 legacy `_bank_financial_details` 一致：只统计来源是银行流水、
+    且流水方向为 inflow 的财务费用凭证行——不从摘要或商品名称猜分类。
+    「未分类的财务费用」不在本字段里表达：那是 `financial_unclassified` 这个
+    待确认缺口，由底稿按 legacy 输出单独标 pending，不混进利息金额。
+    """
+    return Source(formula=Formula.BANK_FINANCIAL, codes=list(codes),
+                  bucket=Bucket.PNL_EXCLUDED, deps=[], parts=[], ref=[],
+                  signs={}, source_models=[], subaccount_codes=[])
+
+
+def ExpenseCategory(codes: List[str], categories: List[str]) -> Source:
+    """按费用单类别取数：只统计来源费用单 category 命中给定类别的凭证行。
+
+    「广告费 / 业务招待费 / 研究费用 / 开办费 / 商品维修费」这五个利润表明细行
+    不是按科目区分的（都记在 6601 或 6602 下），而是按费用单上用户明确选的
+    类别区分。legacy 侧用 `_confirmed_expense_details` 做这件事；本公式让 DSL
+    也能声明同一份口径，从而让这些行进入双路径对账，而不是留在 legacy 独有。
+
+    categories 是费用单类别的**精确匹配集**（同义词在调用处列全，如「广告费」
+    与「广告费和业务宣传费」），不在本函数里做模糊匹配——按名称猜分类会让
+    报表数字依赖用户随手输入的措辞。
+    """
+    return Source(formula=Formula.EXPENSE_CATEGORY, codes=list(codes),
+                  expense_categories=list(categories), bucket=Bucket.PNL_EXCLUDED,
+                  deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 # ═══════════════════════════════════════════════════════════════

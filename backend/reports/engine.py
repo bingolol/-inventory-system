@@ -8,6 +8,9 @@ from collections import deque
 from decimal import Decimal
 from typing import Any, Dict, List, Set
 
+from sqlalchemy import case, or_
+from sqlalchemy.orm import aliased
+
 from .dsl import Field, Source, Formula, Bucket, SqlContext
 from domain.ledger_sign import signed_by_side
 from enums import InvoiceDirection, ReportSourceMode
@@ -271,6 +274,10 @@ class ReportEngine:
             return self._normalize_resolved(snapshot, self._resolve_cash_txns(snapshot))
         elif source.formula == Formula.CLASSIFIED_SUM:
             return self._resolve_classified_sum(source)
+        elif source.formula == Formula.EXPENSE_CATEGORY:
+            return self._resolve_expense_category(source, snapshot)
+        elif source.formula == Formula.BANK_FINANCIAL:
+            return self._resolve_bank_financial(source, snapshot)
         elif source.formula == Formula.SQL_SOURCE:
             return self._resolve_sql_source(source, snapshot)
         else:
@@ -514,6 +521,122 @@ class ReportEngine:
                 value += amount
                 ids.extend(code_ids)
         return value, ids, None
+
+    def _resolve_expense_category(self, source: Source, snapshot) -> tuple:
+        """按费用单类别取数：科目范围 × 来源费用单的 category 精确匹配集。
+
+        「广告费 / 业务招待费 / 研究费用 / 开办费 / 商品维修费」五个利润表明细行
+        都记在 6601 或 6602 下，靠费用单上用户明确选的类别区分，不靠科目编码。
+        与 legacy `_confirmed_expense_details` 同一份口径：只统计 posted、
+        非内部结转、来源是费用单且类别命中给定集合的凭证行。
+
+        逐行贡献按凭证行 id 返回，进对账的 contributions 与下钻的来源回查。
+        """
+        from models import Expense
+        from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+
+        start = snapshot.window_start
+        end = snapshot.window_end
+        categories = set(source.expense_categories or ())
+        if not categories or not source.codes or start is None or end is None:
+            return Decimal("0"), [], {}
+        db = snapshot.session
+        ledger = snapshot.ledger
+        if ledger is None:
+            return Decimal("0"), [], {}
+
+        close_models = (EntityType.PERIOD_CLOSE.value, EntityType.YEAR_CLOSE.value)
+        rows = db.query(
+            AccountMoveLine.id, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
+            AccountMove.id,
+        ).join(
+            AccountMove, AccountMoveLine.move_id == AccountMove.id,
+        ).join(
+            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).join(
+            Expense,
+            (AccountMove.source_type == EntityType.EXPENSE.value)
+            & (Expense.id == AccountMove.source_id),
+        ).filter(
+            AccountMove.ledger_id == ledger.id,
+            LedgerAccount.ledger_id == ledger.id,
+            Expense.account_id == snapshot.account_id,
+            LedgerAccount.code.in_(list(source.codes)),
+            AccountMove.date_l1 >= start.date(),
+            AccountMove.date_l1 <= end.date(),
+            AccountMove.state == "posted",
+            Expense.category.in_(list(categories)),
+            or_(AccountMove.source_type.is_(None), ~AccountMove.source_type.in_(close_models)),
+        ).all()
+
+        value = Decimal("0")
+        ids: List[int] = []
+        amounts: Dict[int, Decimal] = {}
+        for aml_id, debit, credit, _move_id in rows:
+            amount = signed_by_side(debit, credit, "debit")
+            if not amount:
+                continue
+            value += amount
+            ids.append(aml_id)
+            amounts[aml_id] = amount
+        return value, ids, amounts
+
+    def _resolve_bank_financial(self, source: Source, snapshot) -> tuple:
+        """财务费用里已由银行流水确认的利息：来源是银行流水且方向为 inflow。
+
+        与 legacy `_bank_financial_details` 同一份口径：不从摘要或商品名称猜分类。
+        红冲凭证要按原凭证的来源认（`is_reversal` 时取 `reversed_entry_id`），
+        否则红冲会认不出它冲的是哪条银行流水，利息被重复计一次。
+        """
+        from models import BankTransaction
+        from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+
+        start = snapshot.window_start
+        end = snapshot.window_end
+        if not source.codes or start is None or end is None:
+            return Decimal("0"), [], {}
+        db = snapshot.session
+        ledger = snapshot.ledger
+        if ledger is None:
+            return Decimal("0"), [], {}
+
+        origin = aliased(AccountMove)
+        rows = db.query(
+            AccountMoveLine.id, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
+        ).join(
+            AccountMove, AccountMoveLine.move_id == AccountMove.id,
+        ).join(
+            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+        ).join(
+            origin,
+            origin.id == case((AccountMove.is_reversal == True, AccountMove.reversed_entry_id),
+                              else_=AccountMove.id),
+        ).join(
+            BankTransaction, BankTransaction.id == origin.source_id,
+        ).filter(
+            AccountMove.ledger_id == ledger.id,
+            origin.ledger_id == ledger.id,
+            LedgerAccount.ledger_id == ledger.id,
+            LedgerAccount.code.in_(list(source.codes)),
+            origin.source_type == EntityType.BANK_ENTRY.value,
+            BankTransaction.account_id == snapshot.account_id,
+            BankTransaction.transaction_type == 'inflow',
+            AccountMove.date_l1 >= start.date(),
+            AccountMove.date_l1 <= end.date(),
+            AccountMove.state == "posted",
+        ).all()
+
+        value = Decimal("0")
+        ids: List[int] = []
+        amounts: Dict[int, Decimal] = {}
+        for aml_id, debit, credit in rows:
+            amount = signed_by_side(debit, credit, "debit")
+            if not amount:
+                continue
+            value += amount
+            ids.append(aml_id)
+            amounts[aml_id] = amount
+        return value, ids, amounts
 
     def _resolve_sql_source(self, source: Source, snapshot) -> tuple:
         """执行第二条独立取数路径：调声明里的具名查询函数，不在引擎侧解析语句文本。
