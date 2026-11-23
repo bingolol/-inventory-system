@@ -77,3 +77,39 @@ describe('报表对账四态（#273/#248）', () => {
     ])).toBe('unverified')
   })
 })
+
+describe('自证列不得显示「对账通过」（#351）', () => {
+  const col = (status, verified, selfEvident) => ({
+    summary: { status, verified, self_evident: selfEvident },
+  })
+
+  it('自证列有独立文案与告警色调，不落成通过', () => {
+    expect(reconcileText('self_evident')).toBe('自证（两侧同源，未独立验证口径）')
+    expect(reconcileTone('self_evident')).toBe('warning')
+  })
+
+  it('全列自证：即使全匹配也不得显示通过', () => {
+    expect(reconcileStatementStatus([
+      col('all_verified_matched', 32, true),
+      col('all_verified_matched', 32, true),
+    ])).toBe('self_evident')
+  })
+
+  it('自证 + 真验证混列：降为部分验证，不冒充全通过', () => {
+    expect(reconcileStatementStatus([
+      col('all_verified_matched', 32, true),
+      col('all_verified_matched', 22, false),
+    ])).toBe('partial_verified')
+  })
+
+  it('自证列发现差异时仍报差异（比对本身没错）', () => {
+    expect(reconcileStatementStatus([
+      col('mismatch_found', 30, true),
+      col('all_verified_matched', 22, false),
+    ])).toBe('mismatch_found')
+  })
+
+  it('自证列零验证仍优先报未验证', () => {
+    expect(reconcileStatementStatus([col('all_verified_matched', 0, true)])).toBe('unverified')
+  })
+})

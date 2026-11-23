@@ -79,6 +79,9 @@ const RECONCILE_TEXTS = {
   partial_verified: '部分验证通过（其余无法独立验证）',
   mismatch_found: '对账发现差异，需核对',
   unverified: '未验证，不能当作通过',
+  // #351：这一列的第二意见与底稿同源（都走同一套报表引擎），比对通过只说明
+  // 展示层映射与精度没错，不说明口径正确。不得显示「对账通过」。
+  self_evident: '自证（两侧同源，未独立验证口径）',
 }
 
 const RECONCILE_TONES = {
@@ -86,6 +89,7 @@ const RECONCILE_TONES = {
   partial_verified: 'info',
   mismatch_found: 'danger',
   unverified: 'warning',
+  self_evident: 'warning',
 }
 
 export function reconcileText(status) {
@@ -101,11 +105,18 @@ export function reconcileStatementStatus(results = []) {
   const statuses = results.map(result => {
     const summary = result?.summary || {}
     if ((summary.verified ?? 0) === 0) return 'unverified'
+    // 差异优先于一切：自证列抓到的差异同样是真的（展示层映射错或精度差）
+    if (summary.status === 'mismatch_found') return 'mismatch_found'
+    // 自证优先于「通过」：同源列即使全匹配也不能算作独立验证
+    if (summary.self_evident) return 'self_evident'
     return summary.status || 'unverified'
   })
   if (!statuses.length) return 'unverified'
   if (statuses.includes('mismatch_found')) return 'mismatch_found'
   if (statuses.includes('unverified')) return 'unverified'
+  // 全列自证时报自证；混有非自证列时降为部分验证（至少有一列真验过）
+  if (statuses.every(status => status === 'self_evident')) return 'self_evident'
+  if (statuses.includes('self_evident')) return 'partial_verified'
   if (statuses.includes('partial_verified')) return 'partial_verified'
   return 'all_verified_matched'
 }
