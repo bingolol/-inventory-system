@@ -27,6 +27,9 @@ from services.payable_status import recalculate_payment_status
 from services.asset_category import ensure_fixed_asset_category_change
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.orders._invoice_lines import (
+    reject_duplicate_original_lines, reject_duplicate_products,
+)
 from crud.base import log_op
 from image_utils import delete_old_image
 from accounting_engine import AccountingEngine
@@ -273,23 +276,14 @@ class CreateInvoiceHandler(CommandHandler):
                 data={"details": "蓝字发票不得携带 related_original_invoice_id；红字发票请设置 is_red_invoice=true"},
             )
         if not is_red:
-            dup_pids = [pid for pid, cnt in Counter(it['product_id'] for it in cmd.items).items() if cnt > 1]
-            if dup_pids:
-                raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT, data={"product_ids": dup_pids})
+            reject_duplicate_products(cmd.items)
             if any(it['quantity'] <= 0 for it in cmd.items):
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,
                     data={"details": "普通发票行数量必须大于 0"},
                 )
         else:
-            linked_ids = [it.get('original_invoice_item_id') for it in cmd.items]
-            duplicated = [oid for oid, cnt in Counter(
-                oid for oid in linked_ids if oid is not None).items() if cnt > 1]
-            if duplicated:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"红字发票重复关联同一原票行: {duplicated}"},
-                )
+            reject_duplicate_original_lines(cmd.items)
         validate_link_target(db, cmd.account_id, cmd.related_order_type, cmd.related_order_id)
         _engine.validate_invoice_amounts(
             amount_without_tax=cmd.amount_without_tax,
@@ -663,15 +657,7 @@ class UpdateInvoiceHandler(CommandHandler):
                             if cmd.amount_with_tax is not None
                             else invoice.amount_with_tax_l1)
             if not _invoice_is_red(invoice):
-                dup_pids = [
-                    pid for pid, cnt in Counter(it['product_id'] for it in cmd.items).items()
-                    if cnt > 1
-                ]
-                if dup_pids:
-                    raise BusinessError(
-                        code=ErrorCode.ORDER_DUPLICATE_PRODUCT,
-                        data={"product_ids": dup_pids},
-                    )
+                reject_duplicate_products(cmd.items)
                 normalized_lines = _engine.validate_invoice_line_amounts(
                     cmd.items,
                     amount_without_tax=header_net,
@@ -1005,13 +991,7 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             )
         # BR-37：同一蓝票同商品多行在应用层先拒，顺序在票号唯一之后、金额/税率身份之前
         if not cmd.is_red_invoice:
-            dup_pids = [pid for pid, cnt in Counter(it['product_id'] for it in cmd.items).items()
-                        if cnt > 1]
-            if dup_pids:
-                raise BusinessError(
-                    code=ErrorCode.ORDER_DUPLICATE_PRODUCT,
-                    data={"product_ids": dup_pids},
-                )
+            reject_duplicate_products(cmd.items)
         # BR-27: tax_amount 为外部输入（发票上的实际税额），系统不推导
         amount_with_tax = to_decimal(cmd.amount_with_tax)
         tax_amount = to_decimal(cmd.tax_amount)

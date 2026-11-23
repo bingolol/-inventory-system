@@ -43,18 +43,22 @@ from workspace import get_pdfs_dir as _get_pdfs_dir
 from errors import BusinessError, ErrorCode
 from operation_result import OperationResult, EntityType, OperationType
 from services.red_invoice import invoice_red_summary, item_red_summary
+from commands.orders._invoice_lines import duplicate_product_ids
 
 router = APIRouter()
 logger = logging.getLogger("inventory")
 
 
 def _raise_duplicate_product_if_hit(err_msg: str, items) -> None:
-    """把部分唯一索引冲突还原成 422 同商品重复，不让它落成 500/通用校验错误。"""
+    """把部分唯一索引冲突还原成 422 同商品重复，不让它落成 500/通用校验错误。
+
+    应用层预判在 commands/orders/_invoice_lines（唯一实现）；本处是数据库唯一
+    索引真的被撞上之后的兜底——两侧共用同一份判定与错误形状，只有 data 里的
+    商品清单可能是空的（并发下 ORM 对象没带行明细）。
+    """
     if "invoice_items.invoice_id" not in err_msg or "invoice_items.product_id" not in err_msg:
         return
-    from collections import Counter
-    counts = Counter(getattr(item, "product_id", None) for item in (items or []))
-    product_ids = [pid for pid, cnt in counts.items() if cnt > 1]
+    product_ids = duplicate_product_ids(items)
     raise BusinessError(
         code=ErrorCode.ORDER_DUPLICATE_PRODUCT,
         data={"product_ids": product_ids or ["未定位（数据库唯一约束）"]},

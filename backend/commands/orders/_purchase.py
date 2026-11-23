@@ -1,7 +1,6 @@
 """采购单领域规则/校验 — 被 _order.py 的参数化命令调用"""
 
 import time
-from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, List, Optional
@@ -11,6 +10,7 @@ from domain.line_tax import resolve_line_tax
 from enums import OrderStatus, InvoiceDirection, OrderSourceKind
 from events import emit
 from commands.base import Command, CommandHandler
+from commands.orders._invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle
 from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
@@ -216,10 +216,7 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
 
     if items:
-        product_ids = [it['product_id'] for it in items]
-        dup_pids = [pid for pid, cnt in Counter(product_ids).items() if cnt > 1]
-        if dup_pids:
-            raise BusinessError(code=ErrorCode.ORDER_DUPLICATE_PRODUCT, data={"product_ids": dup_pids})
+        reject_duplicate_products(items)
 
     if any(item.tax_amount_l1 is not None or item.amount_with_tax_l1 is not None for item in order.items):
         if order.source_type == OrderSourceKind.NO_INVOICE:
