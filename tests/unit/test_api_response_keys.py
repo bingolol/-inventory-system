@@ -237,7 +237,7 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     'frontend/src/composables/useDashboardData.js#loadTrend#getTrend -> GET /api/reports/trend',
     # SS-D06：取基线只读 effective_date/superseded_by_id，调用点直接接 filter/map 链，
     # 静态解析拿不到响应键；身份段行形状由 taxpayer-identities 端点与 HH 用例钉住。
-    'frontend/src/composables/useReportYears.js#loadYears#getTaxpayerIdentities -> GET /api/accounts/{}/taxpayer-identities',
+    'frontend/src/composables/useReportYears.js#fetchBaseline#getTaxpayerIdentities -> GET /api/accounts/{}/taxpayer-identities',
     'frontend/src/views/Backup.vue#loadBackups#listBackups -> GET /api/backup/list',
     'frontend/src/views/FinancialOverview.vue#loadAll#getAlerts -> GET /api/inventory/alerts',
     'frontend/src/views/FinancialOverview.vue#loadAll#getCashFlowStatement -> GET /api/cash-flows/statement',
