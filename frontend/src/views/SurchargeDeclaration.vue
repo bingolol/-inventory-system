@@ -101,7 +101,7 @@
         <FormGroup title="申报事实（可选录入，缺证留空）" color="primary">
           <FormField label="所属期间" label-width="100px"><el-input :model-value="vatForm.period" disabled /></FormField>
           <FormField label="实际申报应缴数" label-width="100px">
-            <el-input-number v-model="vatForm.declared_vat_l1" :precision="2" :min="0" :step="0.01"
+            <el-input-number v-model="vatForm.vat_declared" :precision="2" :min="0" :step="0.01"
                              style="width:100%;" controls-position="right" placeholder="留空＝缺证" />
           </FormField>
           <FormField label="实际申报日期" label-width="100px">
@@ -164,7 +164,7 @@ const tableData = computed(() => {
     else { status_label = '待申报增值税'; status_tag = 'danger' }
     // 增值税双轨：vat_payable_l1=系统建议，declared_vat_l1=实际申报数（差 0.01 类差异只展示）
     const vat_suggested = d ? +(d.vat_payable_l1 ?? 0) : 0
-    const vat_declared = d && d.declared_vat_l1 != null ? +d.declared_vat_l1 : null
+    const vat_declared = d && d.declared_vat_l1 != null ? +d.declared_vat_l1 : null  // 读侧保持后端字段名，写侧由 api 层翻译
     return {
       period: p.period,
       period_range: `${(p.period_start || '').slice(0, 10)} ~ ${(p.period_end || '').slice(0, 10)}`,
@@ -172,9 +172,7 @@ const tableData = computed(() => {
       vat_suggested,
       vat_declared,
       vat_diff: vat_declared != null ? (vat_suggested - vat_declared).toFixed(2) : null,
-      urban_construction_tax: d ? (+(d.urban_construction_tax_l1 ?? d.urban_construction_tax ?? d.surcharge_urban_construction_tax ?? 0)) : 0,
-      education_surcharge: d ? (+(d.education_surcharge_l1 ?? d.education_surcharge ?? d.surcharge_education_surcharge ?? 0)) : 0,
-      local_education_surcharge: d ? (+(d.local_education_surcharge_l1 ?? d.local_education_surcharge ?? d.surcharge_local_education_surcharge ?? 0)) : 0,
+      ...(fromSurchargeDetail(d) || { urban_construction_tax: 0, education_surcharge: 0, local_education_surcharge: 0 }),
       total: d ? (+(d.total || d.surcharge_total || 0)) : 0,
       declared_at: d ? (d.surcharge_declared_at || null) : null,
       verification_status: d ? (d.surcharge_verification_status || null) : null,
@@ -209,12 +207,12 @@ const openEdit = (row) => {
 // ── 增值税申报/订正（#133 双轨）──
 const vatDialogVisible = ref(false)
 const savingVat = ref(false)
-const vatForm = ref({ period: '', declared_vat_l1: null, declared_at: null, source_evidence: '', force: false })
+const vatForm = ref({ period: '', vat_declared: null, declared_at: null, source_evidence: '', force: false })
 
 const openVatDeclare = (row) => {
   vatForm.value = {
     period: row.period,
-    declared_vat_l1: row.vat_declared != null ? row.vat_declared : null,
+    vat_declared: row.vat_declared != null ? row.vat_declared : null,
     // 订正预填已核实证据；待核行留空，避免把缺证时的占位日期重新存成实际申报日
     declared_at: row.vat_verification_status === 'verified' ? row.vat_declared_at : null,
     source_evidence: row.vat_verification_status === 'verified' ? row.vat_source_evidence : '',
@@ -228,12 +226,12 @@ const handleVatSave = async () => {
   savingVat.value = true
   try {
     await declareVAT(f.period, {
-      declared_vat_l1: f.declared_vat_l1,
+      vat_declared: f.vat_declared,
       declared_at: f.declared_at,
       source_evidence: f.source_evidence,
     }, f.force)
-    ElMessage.success(f.declared_vat_l1 != null
-      ? `增值税申报成功（实际申报 ${f.declared_vat_l1.toFixed(2)} 元，已核实）`
+    ElMessage.success(f.vat_declared != null
+      ? `增值税申报成功（实际申报 ${f.vat_declared.toFixed(2)} 元，已核实）`
       : '增值税申报成功（未录入实际申报数，已标待核；缴款按系统建议值）')
     vatDialogVisible.value = false
     await refresh()
@@ -250,11 +248,10 @@ const handleSave = async () => {
   saving.value = true
   try {
     await declareSurcharge(f.period, {
-      // 后端 schema 字段带 _l1 后缀（schemas/finance.py SurchargeDeclarationCreate），
-      // 历史上曾用无后缀键名导致金额被静默丢弃存 0（E2E 重演发现）
-      urban_construction_tax_l1: f.urban_construction_tax,
-      education_surcharge_l1: f.education_surcharge,
-      local_education_surcharge_l1: f.local_education_surcharge,
+      // 业务字段名；后端 _l1 后缀由 api/taxDeclaration.js 的 toSurchargePayload 一处翻译
+      urban_construction_tax: f.urban_construction_tax,
+      education_surcharge: f.education_surcharge,
+      local_education_surcharge: f.local_education_surcharge,
       notes: f.notes,
       declared_at: f.declared_at,
       source_evidence: f.source_evidence,

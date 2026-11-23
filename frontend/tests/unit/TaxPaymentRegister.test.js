@@ -4,13 +4,19 @@ import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { nextTick } from 'vue'
 
-vi.mock('../../src/api/taxDeclaration', () => ({
-  default: {},
-  getPaymentRegistrations: vi.fn(),
-  getPaymentDifferences: vi.fn(async () => ({ rows: [], counts: {}, notes: [] })),
-  createPaymentRegistration: vi.fn(),
-  correctPaymentRegistration: vi.fn(),
-}))
+// 只 mock 网络函数；字段名转换器走真实实现——它正是本票要验的东西
+// （页面说业务名、_l1 由 api 层翻译），mock 掉就等于不测。
+vi.mock('../../src/api/taxDeclaration', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    default: {},
+    getPaymentRegistrations: vi.fn(),
+    getPaymentDifferences: vi.fn(async () => ({ rows: [], counts: {}, notes: [] })),
+    createPaymentRegistration: vi.fn(),
+    correctPaymentRegistration: vi.fn(),
+  }
+})
 
 import TaxPaymentRegister from '../../src/views/TaxPaymentRegister.vue'
 import { registrationFieldLabel, registrationStatusLabel, taxTypeLabel } from '../../src/utils/taxPayment'
@@ -162,10 +168,12 @@ describe('税务缴款登记页', () => {
 
     expect(createPaymentRegistration).toHaveBeenCalledTimes(1)
     const payload = createPaymentRegistration.mock.calls[0][0]
+    // 页面交业务名；_l1 后缀由 api/taxDeclaration.js 的 toRegistrationPayload 翻译
     expect(payload.tax_period).toBe('2025')
-    expect(payload.amount_l1).toBe(87.76)
-    expect(payload.declared_amount_l1).toBe(87.84)
+    expect(payload.amount).toBe(87.76)
+    expect(payload.declared_amount).toBe(87.84)
     expect(payload.tax_type).toBe('income_tax')
+    expect(Object.keys(payload).some(key => key.endsWith('_l1'))).toBe(false)
     wrapper.unmount()
   })
 
@@ -186,10 +194,12 @@ describe('税务缴款登记页', () => {
     expect(correctPaymentRegistration).toHaveBeenCalledTimes(1)
     const [id, changes] = correctPaymentRegistration.mock.calls[0]
     expect(id).toBe(7)
-    expect(changes.declared_amount_l1).toBe(87.84)
-    expect(Object.keys(changes)).not.toContain('amount_l1')
+    // 页面交业务名；空字段过滤与 _l1 改名在 api 层
+    expect(changes.declared_amount).toBe(87.84)
+    expect(Object.keys(changes)).not.toContain('amount')
     expect(Object.keys(changes)).not.toContain('tax_period')
     expect(Object.keys(changes)).not.toContain('tax_type')
+    expect(Object.keys(changes).some(key => key.endsWith('_l1'))).toBe(false)
     wrapper.unmount()
   })
 
@@ -223,9 +233,40 @@ describe('税务缴款登记页', () => {
     const [id, changes] = correctPaymentRegistration.mock.calls[0]
     expect(id).toBe(5)
     expect(changes.date_relation_note).toBe('已核对银行流水与税务回执，两个日期各自真实')
-    expect(Object.values(changes).every(value => value !== null)).toBe(true)
-    expect(Object.keys(changes)).not.toContain('declared_source_evidence')
+    // 「空字段不发 null」由 api 层 toRegistrationChanges 负责（本用例 mock 了 api 函数，
+    // 所以这里只验页面把说明交上去了；过滤行为由下面的转换器单测覆盖）。
+    expect(changes.declared_source_evidence ?? null).toBeNull()
     wrapper.unmount()
+  })
+})
+
+describe('缴款登记字段名转换（api 层）', () => {
+  it('toRegistrationPayload 把业务名翻成 _l1 字段', async () => {
+    const { toRegistrationPayload } = await import('../../src/api/taxDeclaration')
+    const payload = toRegistrationPayload({
+      tax_type: 'vat', tax_period: '2026-06', amount: 30,
+      declared_amount: 30, tax_office_query_date: '2026-07-01',
+      personal_payment_date: null, payer_name: null,
+      source_evidence: '', declared_source_evidence: '', declared_date: null,
+    })
+    expect(payload.amount_l1).toBe(30)
+    expect(payload.declared_amount_l1).toBe(30)
+    expect(payload.tax_office_query_date_l1).toBe('2026-07-01')
+    expect(payload.tax_period).toBe('2026-06')
+  })
+
+  it('toRegistrationChanges 丢空字段，不留显式 null（后端拒绝清空）', async () => {
+    const { toRegistrationChanges } = await import('../../src/api/taxDeclaration')
+    const changes = toRegistrationChanges({
+      declared_amount: null, tax_office_query_date: null,
+      personal_payment_date: null, payer_name: '',
+      source_evidence: '', declared_source_evidence: '',
+      declared_date: null, date_relation_note: '已核对',
+    })
+    expect(changes.date_relation_note).toBe('已核对')
+    expect(Object.values(changes).every(value => value !== null && value !== '')).toBe(true)
+    // 业务名不应漏进载荷：转换后只认 _l1 与无后缀的证据字段
+    expect(Object.keys(changes).some(key => ['declared_amount', 'payer_name'].includes(key))).toBe(false)
   })
 })
 

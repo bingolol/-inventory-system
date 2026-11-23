@@ -101,23 +101,23 @@
                       placeholder="YYYY-MM / YYYY-Qn / YYYY（年度汇算清缴）" />
           </FormField>
           <FormField label="实缴金额" label-width="110px">
-            <el-input-number v-model="form.amount_l1" :precision="2" :min="0" :step="0.01"
+            <el-input-number v-model="form.amount" :precision="2" :min="0" :step="0.01"
                              :disabled="!!editingId" style="width:100%;" controls-position="right" />
           </FormField>
           <FormField label="申报口径金额" label-width="110px">
-            <el-input-number v-model="form.declared_amount_l1" :precision="2" :min="0" :step="0.01"
+            <el-input-number v-model="form.declared_amount" :precision="2" :min="0" :step="0.01"
                              style="width:100%;" controls-position="right" placeholder="缺证留空＝待核" />
           </FormField>
           <FormField label="税务查询日期" label-width="110px">
-            <el-date-picker v-model="form.tax_office_query_date_l1" type="date" value-format="YYYY-MM-DD"
+            <el-date-picker v-model="form.tax_office_query_date" type="date" value-format="YYYY-MM-DD"
                             placeholder="电子税务局查得的缴款日，可留空" clearable style="width:100%;" />
           </FormField>
           <FormField label="个人付款日期" label-width="110px">
-            <el-date-picker v-model="form.personal_payment_date_l1" type="date" value-format="YYYY-MM-DD"
+            <el-date-picker v-model="form.personal_payment_date" type="date" value-format="YYYY-MM-DD"
                             placeholder="与税务查询日并存，不覆盖任何一方" clearable style="width:100%;" />
           </FormField>
           <FormField label="实际付款人" label-width="110px">
-            <el-input v-model="form.payer_name_l1" placeholder="自由填写，可留空" />
+            <el-input v-model="form.payer_name" placeholder="自由填写，可留空" />
           </FormField>
           <FormField label="实缴来源证据" label-width="110px">
             <el-input v-model="form.source_evidence" placeholder="如：电子税务局缴款回执" clearable />
@@ -165,10 +165,11 @@ import FormField from '../components/FormField.vue'
 import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
 
+// 业务字段名；后端 _l1 后缀由 api/taxDeclaration.js 的 toRegistration* 一处翻译
 const EMPTY_FORM = {
-  tax_type: 'income_tax', tax_period: '', amount_l1: null,
-  declared_amount_l1: null, tax_office_query_date_l1: null,
-  personal_payment_date_l1: null, payer_name_l1: '',
+  tax_type: 'income_tax', tax_period: '', amount: null,
+  declared_amount: null, tax_office_query_date: null,
+  personal_payment_date: null, payer_name: '',
   source_evidence: '', declared_source_evidence: '', declared_date: null,
   date_relation_note: '',
 }
@@ -223,12 +224,12 @@ const openCorrect = row => {
   form.value = {
     tax_type: row.tax_type,
     tax_period: row.tax_period,
-    amount_l1: Number(row.amount_l1),
+    amount: Number(row.amount_l1),
     // 只预填已核实的证据字段：待核字段留空，避免把旧占位值当作已核实事实回存
-    declared_amount_l1: row.declared_amount_l1 == null ? null : Number(row.declared_amount_l1),
-    tax_office_query_date_l1: row.tax_office_query_date_l1,
-    personal_payment_date_l1: row.personal_payment_date_l1,
-    payer_name_l1: row.payer_name_l1 || '',
+    declared_amount: row.declared_amount_l1 == null ? null : Number(row.declared_amount_l1),
+    tax_office_query_date: row.tax_office_query_date_l1,
+    personal_payment_date: row.personal_payment_date_l1,
+    payer_name: row.payer_name_l1 || '',
     source_evidence: row.source_evidence || '',
     declared_source_evidence: row.declared_source_evidence || '',
     declared_date: row.declared_date,
@@ -240,34 +241,32 @@ const openCorrect = row => {
 const handleSave = async () => {
   const f = form.value
   if (!f.tax_period?.trim()) { ElMessage.warning('请填写税款所属期'); return }
-  if (f.amount_l1 == null && !editingId.value) { ElMessage.warning('请填写实缴金额'); return }
+  if (f.amount == null && !editingId.value) { ElMessage.warning('请填写实缴金额'); return }
   saving.value = true
   try {
     if (editingId.value) {
-      // 核实订正只传有值字段：后端拒绝显式 null（不支持清空），空字段不发；
-      // amount/税种/属期是既成事实，不在订正范围
-      const changes = Object.fromEntries(Object.entries({
-        declared_amount_l1: f.declared_amount_l1,
-        tax_office_query_date_l1: f.tax_office_query_date_l1,
-        personal_payment_date_l1: f.personal_payment_date_l1,
-        payer_name_l1: f.payer_name_l1?.trim() || null,
+      // 核实订正只传待核范围字段：amount/税种/属期是既成事实，不在订正范围。
+      // 空字段过滤与 _l1 改名统一在 api/taxDeclaration.js 的 correctPaymentRegistration 内做。
+      await correctPaymentRegistration(editingId.value, {
+        declared_amount: f.declared_amount,
+        tax_office_query_date: f.tax_office_query_date,
+        personal_payment_date: f.personal_payment_date,
+        payer_name: f.payer_name?.trim() || null,
         source_evidence: f.source_evidence?.trim() || null,
         declared_source_evidence: f.declared_source_evidence?.trim() || null,
         declared_date: f.declared_date,
         date_relation_note: f.date_relation_note?.trim() || null,
-      }).filter(([, value]) => value !== null && value !== undefined && value !== ''))
-      if (!Object.keys(changes).length) { ElMessage.warning('没有需要订正的字段'); return }
-      await correctPaymentRegistration(editingId.value, changes)
+      })
       ElMessage.success('已核实订正')
     } else {
       await createPaymentRegistration({
         tax_type: f.tax_type,
         tax_period: f.tax_period.trim(),
-        amount_l1: f.amount_l1,
-        declared_amount_l1: f.declared_amount_l1,
-        tax_office_query_date_l1: f.tax_office_query_date_l1,
-        personal_payment_date_l1: f.personal_payment_date_l1,
-        payer_name_l1: f.payer_name_l1 || null,
+        amount: f.amount,
+        declared_amount: f.declared_amount,
+        tax_office_query_date: f.tax_office_query_date,
+        personal_payment_date: f.personal_payment_date,
+        payer_name: f.payer_name || null,
         source_evidence: f.source_evidence || '',
         declared_source_evidence: f.declared_source_evidence || '',
         declared_date: f.declared_date,

@@ -511,6 +511,9 @@ class VATDeclarationOut(BaseModel):
 
 
 class SurchargeDeclarationCreate(BaseModel):
+    """附加税申报：未知字段 422，理由同 TaxPaymentRegistrationCreate（防 _l1 写错静默存 0）。"""
+    model_config = ConfigDict(extra="forbid")
+
     period: str
     urban_construction_tax_l1: Decimal
     education_surcharge_l1: Decimal
@@ -739,7 +742,12 @@ TAX_PAYMENT_REGISTRATION_PERIOD_PATTERN = "^(?:\\d{4}|\\d{4}-(?:0[1-9]|1[0-2]|Q[
 
 
 class TaxPaymentRegistrationCreate(BaseModel):
-    """创建缴款登记：未核实字段留空并记入 unverified_fields（缺证=空，不写中性值）。"""
+    """创建缴款登记：未核实字段留空并记入 unverified_fields（缺证=空，不写中性值）。
+
+    未知字段一律 422：pydantic 默认忽略未知键，前端写错字段名（如漏 _l1 后缀）
+    会被静默丢弃并存 0，金额就没了。这里把静默失败改成显式拒绝。
+    """
+    model_config = ConfigDict(extra="forbid")
     tax_type: str = Field(..., pattern=PAYMENT_TAX_TYPE_PATTERN,
                           description="缴款税种: vat/surcharge/income_tax/iit")
     tax_period: str = Field(..., pattern=TAX_PAYMENT_REGISTRATION_PERIOD_PATTERN,
