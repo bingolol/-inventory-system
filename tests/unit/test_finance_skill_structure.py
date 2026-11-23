@@ -91,6 +91,14 @@ def test_skill_states_tool_contract_wins_on_conflict():
     assert "无冲突" not in text and "不冲突" not in text, "skill 出现否定式冲突表述"
 
 
+def test_skill_points_to_http_fallback_when_mcp_tool_is_unavailable():
+    """没有业务工具时，助手仍能找到项目的正式接口操作入口。"""
+    text = _read(SKILL_FILE)
+    assert "没有所需工具时" in text
+    assert "../../../docs/操作/模板/README.md" in text
+    assert "正式 HTTP 接口" in text
+
+
 def test_skill_has_no_conflicting_date_instructions():
     """缺日期只能「问」，不能同时存在「用今天」的兜底。"""
     for path in _all_files():
