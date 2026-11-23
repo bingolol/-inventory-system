@@ -4,7 +4,8 @@
 流程：发起 → 把系统提示转告用户 → 用户确认 → confirm / 用户取消 → cancel_pending
 """
 import sys
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _client import post_pending, confirm, cancel_pending
 
 

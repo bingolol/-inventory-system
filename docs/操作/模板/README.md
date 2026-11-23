@@ -147,10 +147,11 @@ doc-type: reference
 ## 使用步骤
 
 ### 1. 加载客户端
-每次录账会话开始时，先在 Python 里加载公共客户端：
+在项目根目录运行 Python，加载公共客户端：
 ```python
 import sys
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / "docs" / "操作" / "模板"))
 from _client import (post, get, put, extract_id, set_account, ping,
                      post_pending, put_pending, confirm, cancel_pending)
 ```
@@ -221,11 +222,18 @@ print(f"系统提示：{r.get('message')}")
 
 ## 开始之前
 
-确认后端在运行：
+确认接口地址对应当前实例，再读取并核对实例身份。`INVENTORY_API_BASE` 未设置时客户端使用 `http://localhost:8000`，如当前实例使用其他地址，须在加载客户端前设置：
 
 ```python
-from _client import ping
-ping()  # 返回 "ok" 说明后端正常
+import os
+import requests
+
+base = os.environ.get("INVENTORY_API_BASE", "http://localhost:8000")
+response = requests.get(f"{base}/api/health", timeout=5)
+response.raise_for_status()
+instance_id = response.json()["identity"]["instance_id"]
+print(instance_id)  # 与当前实例核对
+os.environ["INVENTORY_INSTANCE_ID"] = instance_id
 ```
 
 第一次使用系统要先跑 [01_init.py](templates/01_init.py) 初始化数据库和创建账本。
@@ -236,7 +244,7 @@ ping()  # 返回 "ok" 说明后端正常
 2. 所有记账走本系统 API，禁止用文本/表格/笔记替代
 3. 所有请求必须带 `X-Account-ID`
 4. 先查后写；发票录入优先用 `POST /api/invoices/quick`（见下文「发票录入统一走 /api/invoices/quick」）
-5. 不重试失败的调用，不自动确认危险操作（见上文「你不做的事」）
+5. 失败后按上文「操作边界」核实结果和重试条件；不自动确认危险操作
 
 ### 每个请求必带的头
 
@@ -244,6 +252,7 @@ ping()  # 返回 "ok" 说明后端正常
 |--------|------|
 | `Authorization: Bearer <token>` | 登录令牌；模板用 `INVENTORY_AI_USERNAME`（默认 `ai`）/ `INVENTORY_AI_PASSWORD` 自动换取并续期，缺失时接口返回 401 |
 | `X-Account-ID` | 账本 ID（区分多套账，缺失返回 401；认证启用后必须与账号绑定的账本一致） |
+| `X-Instance-ID` | 当前实例标识；写操作必带。模板从 `INVENTORY_INSTANCE_ID` 读取，先按上文健康检查核对并设置 |
 | `X-Operator: ai` | AI 请求标识（写入操作日志） |
 | `Content-Type: application/json` | 写操作必需 |
 

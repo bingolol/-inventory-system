@@ -11,7 +11,8 @@
 - 所有红冲端点都不接受 reverse_date（红冲日期取当前日期）。
 """
 import sys
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _client import post_pending, confirm, cancel_pending
 
 

@@ -5,7 +5,8 @@
 ⚠️ 用户说"老板垫的"、"员工先垫的"、"个人垫付" → 走本模板，不要走 08 费用。
 """
 import sys
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _client import post, get, extract_id
 
 

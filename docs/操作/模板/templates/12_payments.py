@@ -6,7 +6,8 @@
    本模板用于付采购款和独立付款场景。
 """
 import sys
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _client import post, get, extract_id
 
 

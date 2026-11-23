@@ -3,7 +3,8 @@
 业务流程：查询资产负债表、利润表、试算平衡表，验证账目平衡
 """
 import sys
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _client import get
 
 

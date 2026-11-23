@@ -3,7 +3,8 @@
 业务流程：查询季度/月度增值税报表，执行税务核对验证一致性
 """
 import sys
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _client import get
 
 

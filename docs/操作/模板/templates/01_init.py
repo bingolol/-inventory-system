@@ -3,7 +3,8 @@
 第一次使用系统时跑这个模板。
 """
 import sys
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _client import post, get, extract_id, set_account
 
 

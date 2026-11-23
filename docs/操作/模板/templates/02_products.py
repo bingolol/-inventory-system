@@ -8,7 +8,8 @@
 ⚠️ 维修服务/咨询服务/技术服务/租赁费/运费等"无实物商品"必须设 track_inventory=False。
 """
 import sys
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _client import post, get, put, extract_id
 
 

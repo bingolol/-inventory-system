@@ -4,7 +4,8 @@
 月结前读取预检，已有但未确认的调节表会阻断月结。
 """
 import sys
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _client import post, get, extract_id
 
 

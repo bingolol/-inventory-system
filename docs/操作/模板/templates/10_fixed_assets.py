@@ -7,8 +7,9 @@
 - 处置：危险操作，需用户确认
 """
 import sys
+from pathlib import Path
 from decimal import Decimal, ROUND_HALF_UP
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _client import (post, get, extract_id,
                      post_pending, confirm, cancel_pending)
 

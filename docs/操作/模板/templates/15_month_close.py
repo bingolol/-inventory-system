@@ -4,7 +4,8 @@
 已有但未确认的银行调节表会阻断月结，未开始对账应如实告知。
 """
 import sys
-sys.path.insert(0, r"C:\Users\Administrator\Desktop\-inventory-system\docs\操作模板")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _client import post
 
 
