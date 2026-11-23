@@ -433,58 +433,68 @@ class SnapshotTraceSource:
         return CashFlowFacts(opening_balance=_d(generated.get('beginning_cash_balance')),
                              flow_entries=tuple(entries))
 
-    def other_payable_lines(self) -> list[AmlLine]:
-        _value, ids = self._sn.trace_crd(OTHER_PAYABLES)
+    def cumulative_lines(self, codes, *, prefix: bool = False) -> list[AmlLine]:
+        """按科目范围取年初至今的凭证行；prefix=True 时连带子科目。"""
+        ids = []
+        for code in codes:
+            if prefix:
+                _dbt, _crd, line_ids = self._sn.trace_cum_dc_prefix(code)
+            else:
+                _dbt, _crd, line_ids = self._sn.trace_cum_dc(code)
+            ids.extend(line_ids)
         return self._lines(ids)
+
+    def period_lines(self, codes, start, end, *, prefix: bool = False) -> list[AmlLine]:
+        """按科目范围取指定属期的凭证行；prefix=True 时连带子科目。"""
+        ids = []
+        for code in codes:
+            if prefix:
+                _dbt, _crd, line_ids = self._sn.trace_pnl_dc_prefix(code, start, end)
+            else:
+                _dbt, _crd, line_ids = self._sn.trace_pnl_dc(code, start, end)
+            ids.extend(line_ids)
+        return self._lines(ids)
+
+    def other_payable_lines(self) -> list[AmlLine]:
+        return self.cumulative_lines([OTHER_PAYABLES])
 
     def inventory_lines(self) -> list[AmlLine]:
         # 存货组件科目收集 v1/v2 两代口径的并集：v1 正文在产品取 1402（旧账套语义），
         # v2（2026-11-02 生效）在产品改按 4001 生产成本；两个口径都收，按哪套核对
         # 由 case_judgement 按规则版本判断，跨口径残留会以“不一致”落进人工判断。
-        ids = []
-        for code in INVENTORY_ALL_CALIBER_CODES:
-            _dbt, _crd, line_ids = self._sn.trace_cum_dc(code)
-            ids.extend(line_ids)
-        return self._lines(ids)
+        return self.cumulative_lines(INVENTORY_ALL_CALIBER_CODES)
 
     def tax_payable_facts(self) -> TaxPayableFacts:
-        vat_credit, vat_debit, surcharge, income_tax = [], [], [], []
-        for code in (VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID):
-            _dbt, _crd, ids = self._sn.trace_cum_dc(code)
-            vat_credit.extend(self._lines(ids))
-        for code in (VAT_INPUT, VAT_UNPAID_TRANSFER):
-            _dbt, _crd, ids = self._sn.trace_cum_dc(code)
-            vat_debit.extend(self._lines(ids))
-        for code in (CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, CONSUMPTION_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE,
-                     PROPERTY_TAX_PAYABLE, URBAN_LAND_USE_TAX_PAYABLE, VEHICLE_AND_VESSEL_TAX_PAYABLE, STAMP_DUTY_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE):
-            _dbt, _crd, ids = self._sn.trace_cum_dc(code)
-            surcharge.extend(self._lines(ids))
-        for code in (INCOME_TAX_PAYABLE, IIT_PAYABLE):
-            _dbt, _crd, ids = self._sn.trace_cum_dc(code)
-            income_tax.extend(self._lines(ids))
-        return TaxPayableFacts(tuple(vat_credit), tuple(vat_debit),
-                               tuple(surcharge), tuple(income_tax))
+        return TaxPayableFacts(
+            tuple(self.cumulative_lines([VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID])),
+            tuple(self.cumulative_lines([VAT_INPUT, VAT_UNPAID_TRANSFER])),
+            tuple(self.cumulative_lines([
+                CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE,
+                LOCAL_EDUCATION_SURCHARGE_PAYABLE, CONSUMPTION_TAX_PAYABLE,
+                RESOURCE_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE,
+                PROPERTY_TAX_PAYABLE, URBAN_LAND_USE_TAX_PAYABLE,
+                VEHICLE_AND_VESSEL_TAX_PAYABLE, STAMP_DUTY_PAYABLE,
+                ENVIRONMENTAL_PROTECTION_TAX_PAYABLE,
+            ])),
+            tuple(self.cumulative_lines([INCOME_TAX_PAYABLE, IIT_PAYABLE])),
+        )
 
     def retained_year_lines(self) -> list[AmlLine]:
-        ids = []
-        for code in (PROFIT_FOR_YEAR, PROFIT_DISTRIBUTION, RETAINED_EARNINGS):
-            _dbt, _crd, line_ids = self._sn.trace_cum_dc(code)
-            ids.extend(line_ids)
-        return self._lines(ids)
+        return self.cumulative_lines(
+            [PROFIT_FOR_YEAR, PROFIT_DISTRIBUTION, RETAINED_EARNINGS])
 
     def pl_fallback_lines(self) -> PlFallbackLines:
-        revenue_ids = []
-        for code in (MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME, NON_OPERATING_INCOME, ASSET_DISPOSAL_GAINS):
-            _dbt, _crd, ids = self._sn.trace_cum_dc(code)
-            revenue_ids.extend(ids)
-        expense_ids = []
-        for code in (MAIN_BUSINESS_COST, TAXES_AND_SURCHARGES_EXPENSE, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, NON_OPERATING_EXPENSES, TAX_LATE_FEE_EXPENSE):
-            if code == TAXES_AND_SURCHARGES_EXPENSE:
-                _dbt, _crd, ids = self._sn.trace_cum_dc_prefix(code)
-            else:
-                _dbt, _crd, ids = self._sn.trace_cum_dc(code)
-            expense_ids.extend(ids)
-        return PlFallbackLines(tuple(self._lines(revenue_ids)), tuple(self._lines(expense_ids)))
+        revenue = self.cumulative_lines([
+            MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME, NON_OPERATING_INCOME,
+            ASSET_DISPOSAL_GAINS,
+        ])
+        # 税金及附加按主科目 + 子科目一并取：明细科目 6403xx 不在主科目精确匹配里
+        expenses = self.cumulative_lines([
+            MAIN_BUSINESS_COST, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES,
+            FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, NON_OPERATING_EXPENSES,
+            TAX_LATE_FEE_EXPENSE,
+        ]) + self.cumulative_lines([TAXES_AND_SURCHARGES_EXPENSE], prefix=True)
+        return PlFallbackLines(tuple(revenue), tuple(expenses))
 
     # ═══ 下钻到发票与费用分类（#223）的取数 ═══
 

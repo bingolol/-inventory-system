@@ -10,7 +10,12 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Protocol
 
-from account_codes import INVENTORY_GOODS, TAX_LATE_FEE_EXPENSE
+from account_codes import (
+    ASSET_DISPOSAL_GAINS, INCOME_TAX_EXPENSE, INVENTORY_GOODS, MAIN_BUSINESS_COST,
+    MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME,
+    OTHER_BUSINESS_INCOME, OTHER_PAYABLES, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR,
+    RETAINED_EARNINGS, TAX_LATE_FEE_EXPENSE, TAXES_AND_SURCHARGES_EXPENSE,
+)
 from domain.ledger_sign import signed_aml_amount, signed_by_side
 from enums import ReportSourceKind
 from knowledge import report_rows
@@ -475,6 +480,14 @@ class TraceDataSource(Protocol):
         """未月结当期净利润的损益凭证行。"""
         ...
 
+    def cumulative_lines(self, codes, *, prefix: bool = False) -> list:
+        """按科目范围取年初至今的凭证行（累计口径，含期初结转）。"""
+        ...
+
+    def period_lines(self, codes, start, end, *, prefix: bool = False) -> list:
+        """按科目范围取指定属期的凭证行（损益口径，不含期初结转）。"""
+        ...
+
     def revenue_invoice_facts(self, start, end) -> list:
         """收入行下钻到发票的原料：销项票票面与其覆盖的凭证行。"""
         ...
@@ -750,7 +763,6 @@ def assemble_balance_sheet(source: TraceDataSource, statement: str, line_no,
 def assemble_other_payable(source: TraceDataSource, start, end) -> list[dict]:
     """其他应付款：贷方余额按科目+来源分组。"""
     return group_components(source.other_payable_lines(), 'credit', group_by_source=True)
-
 
 def assemble_inventory(source: TraceDataSource, start, end) -> list[dict]:
     """存货：正式科目凭证优先，没有凭证行时回退库存流水，仍为空挂期初存货。"""

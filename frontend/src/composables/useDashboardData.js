@@ -232,29 +232,31 @@ export function useFinancialOverview() {
     summary.value ? Boolean(summary.value.opening_balance_exists) : null
   ))
 
+  // 资产负债摘要与现金流整块交给页面渲染（行名与口径由后端报表决定），
+  // 取数口只回答「这一块到了没有」，不逐键翻译响应。
   async function loadSummary() {
     sectionErrors.value.summary = false
-    const value = await financeApi.getFinancialSummary(reportDate.value).catch(() => null)
-    if (!value) sectionErrors.value.summary = true
-    summary.value = value
+    const summaryPayload = await financeApi.getFinancialSummary(reportDate.value).catch(() => null)
+    if (!summaryPayload) sectionErrors.value.summary = true
+    summary.value = summaryPayload
   }
 
   async function loadCashFlow(range) {
     sectionErrors.value.cashFlow = false
-    const value = await financeApi.getCashFlowStatement(range.start, range.end).catch(() => null)
-    if (!value) sectionErrors.value.cashFlow = true
-    cashFlow.value = value
+    const cashFlowPayload = await financeApi.getCashFlowStatement(range.start, range.end).catch(() => null)
+    if (!cashFlowPayload) sectionErrors.value.cashFlow = true
+    cashFlow.value = cashFlowPayload
   }
 
   async function loadExpenses(range) {
     sectionErrors.value.expenses = false
-    const value = await expensesApi.getExpenses({ year: range.year, limit: 100 }).catch(() => null)
-    if (!value) {
+    const expensesPayload = await expensesApi.getExpenses({ year: range.year, limit: 100 }).catch(() => null)
+    if (!expensesPayload) {
       sectionErrors.value.expenses = true
       expenses.value = []
       return
     }
-    expenses.value = Array.isArray(value.items) ? value.items : []
+    expenses.value = Array.isArray(expensesPayload.items) ? expensesPayload.items : []
   }
 
   async function loadAll() {
