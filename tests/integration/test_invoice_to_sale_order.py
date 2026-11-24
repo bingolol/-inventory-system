@@ -43,6 +43,7 @@ def _base_out_invoice_payload():
         "seller_name": "本公司",
         "buyer_name": "测试买方公司",
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "items": [
             {
                 "product_id": pid,
@@ -152,6 +153,7 @@ class TestInvoiceAutoGenerateSaleOrder:
         payload["seller_name"] = "测试供应商"
         payload["buyer_name"] = "本公司"
         payload["purchase_order_action"] = "auto_create"
+        payload["payment_method"] = "company"
         del payload["sale_order_action"]
         r = client.post("/api/invoices/quick", json=payload,
                         headers={"X-Account-ID": str(aid), "X-Operator": "user"})

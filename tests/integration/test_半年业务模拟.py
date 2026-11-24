@@ -264,7 +264,9 @@ class TestMonthlyBusinessCycle:
                 "tax_rate": "0", "tax_amount": "0.00",
                 "counterparty_name": "模拟供应商", "seller_name": "模拟供应商",
                 "buyer_name": "本公司", "issue_date": plan["purchase_date"],
+                "business_date": plan["purchase_date"],
                 "purchase_order_action": "auto_create", "items": lines,
+                "payment_method": "company",
             }, label=f"{month}月采购")
             _assert_link_order(data, "purchase_order", f"{month}月采购")
             after = get_stock(client, pid)
@@ -283,6 +285,7 @@ class TestMonthlyBusinessCycle:
                 "tax_rate": "0", "tax_amount": "0.00",
                 "counterparty_name": "模拟客户", "seller_name": "本公司",
                 "buyer_name": "模拟客户", "issue_date": plan["sale_date"],
+                "business_date": plan["sale_date"],
                 "sale_order_action": "auto_create",
                 "items": [{"product_id": pid, "quantity": plan["sale_qty"],
                            "unit_price": "20.00", "tax_rate": "0"}],
@@ -325,7 +328,9 @@ class TestMonthlyBusinessCycle:
                         "seller_name": counterparty if direction == "in" else "本公司",
                         "buyer_name": "本公司" if direction == "in" else counterparty,
                         "issue_date": spec["issue_date"],
+                        "business_date": spec["issue_date"],
                         action: "auto_create",
+                        **({"payment_method": "company"} if direction == "in" else {}),
                         "items": [{"product_id": pid, "quantity": 1,
                                    "unit_price": spec["amount"],
                                    "tax_rate": "0"}],
@@ -375,7 +380,9 @@ class TestConcurrency:
             "amount_with_tax": "60.00", "tax_rate": "0", "tax_amount": "0.00",
             "counterparty_name": "模拟供应商", "seller_name": "模拟供应商",
             "buyer_name": "本公司", "issue_date": "2026-06-30",
+            "business_date": "2026-06-30",
             "purchase_order_action": "auto_create",
+            "payment_method": "company",
             "items": [{"product_id": pid, "quantity": 6,
                        "unit_price": "10.00", "tax_rate": "0"}],
         }, headers=HEADERS)
@@ -392,6 +399,7 @@ class TestConcurrency:
                 "amount_with_tax": "40.00", "tax_rate": "0", "tax_amount": "0.00",
                 "counterparty_name": "模拟客户", "seller_name": "本公司",
                 "buyer_name": "模拟客户", "issue_date": "2026-06-30",
+                "business_date": "2026-06-30",
                 "sale_order_action": "auto_create",
                 "items": [{"product_id": pid, "quantity": 2,
                            "unit_price": "20.00", "tax_rate": "0"}],

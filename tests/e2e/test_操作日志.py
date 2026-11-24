@@ -328,6 +328,7 @@ class TestE2EWithOperatorPropagation:
             "counterparty_name": cust_name,
             "seller_name": "本公司", "buyer_name": cust_name,
             "issue_date": "2026-05-19",
+            "business_date": "2026-05-19",
             "sale_order_action": "auto_create",
             "items": [{"product_id": product_id, "quantity": 1, "unit_price": "20.00", "tax_rate": "0"}],
         }, headers=headers_ai)
@@ -425,6 +426,7 @@ class TestE2EAISaleLifecycle:
             "counterparty_name": cust_name,
             "seller_name": "本公司", "buyer_name": cust_name,
             "issue_date": "2026-05-19",
+            "business_date": "2026-05-19",
             "sale_order_action": "auto_create",
             "items": [{"product_id": product_id, "quantity": 1, "unit_price": "20.00", "tax_rate": "0"}],
         }, headers=headers_ai)
@@ -500,6 +502,7 @@ class TestE2EAISaleLifecycle:
             "counterparty_name": f"AI取消测试客户-{UNIQUE}",
             "seller_name": "本公司", "buyer_name": f"AI取消测试客户-{UNIQUE}",
             "issue_date": "2026-05-19",
+            "business_date": "2026-05-19",
             "sale_order_action": "auto_create",
             "items": [{"product_id": product_id, "quantity": 1, "unit_price": "20.00", "tax_rate": "0"}],
         }, headers=HEADERS_BASE)
@@ -547,6 +550,7 @@ class TestE2EAISaleLifecycle:
             "counterparty_name": f"User取消测试客户-{UNIQUE}",
             "seller_name": "本公司", "buyer_name": f"User取消测试客户-{UNIQUE}",
             "issue_date": "2026-05-19",
+            "business_date": "2026-05-19",
             "sale_order_action": "auto_create",
             "items": [{"product_id": product_id, "quantity": 1, "unit_price": "20.00", "tax_rate": "0"}],
         }, headers=HEADERS_BASE)

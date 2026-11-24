@@ -443,6 +443,8 @@ def test_create_purchase_accrual(client):
         "amount_with_tax": "10000.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "供应商A", "seller_name": "供应商A", "buyer_name": "本公司",
         "issue_date": "2026-06-19", "purchase_order_action": "auto_create",
+        "business_date": "2026-06-19",
+        "payment_method": "company",
         "items": [{"product_id": 1, "quantity": 100, "unit_price": "100.00", "tax_rate": "0"}],
     }, headers={"X-Account-ID": "1"})
 
@@ -493,6 +495,8 @@ def test_pay_purchase(client):
         "amount_with_tax": "10000.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "供应商C", "seller_name": "供应商C", "buyer_name": "本公司",
         "issue_date": "2026-06-19", "purchase_order_action": "auto_create",
+        "business_date": "2026-06-19",
+        "payment_method": "company",
         "items": [{"product_id": product_id, "quantity": 200, "unit_price": "50.00", "tax_rate": "0"}],
     }, headers={"X-Account-ID": "1"})
 
@@ -558,6 +562,8 @@ def test_create_sale_accrual(client):
         "amount_with_tax": "10000.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "供应商X", "seller_name": "供应商X", "buyer_name": "本公司",
         "issue_date": "2026-06-18", "purchase_order_action": "auto_create",
+        "business_date": "2026-06-18",
+        "payment_method": "company",
         "items": [{"product_id": 1, "quantity": 100, "unit_price": "100.00", "tax_rate": "0"}],
     }, headers={"X-Account-ID": "1"})
 
@@ -572,6 +578,7 @@ def test_create_sale_accrual(client):
         "amount_with_tax": "7500.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "客户A", "seller_name": "本公司", "buyer_name": "客户A",
         "issue_date": "2026-06-19", "sale_order_action": "auto_create",
+        "business_date": "2026-06-19",
         "items": [{"product_id": 1, "quantity": 50, "unit_price": "150.00", "tax_rate": "0"}],
     }, headers={"X-Account-ID": "1"})
 
@@ -627,6 +634,8 @@ def test_receive_sale(client):
         "amount_with_tax": "16000.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "供应商Y", "seller_name": "供应商Y", "buyer_name": "本公司",
         "issue_date": "2026-06-18", "purchase_order_action": "auto_create",
+        "business_date": "2026-06-18",
+        "payment_method": "company",
         "items": [{"product_id": 1, "quantity": 200, "unit_price": "80.00", "tax_rate": "0"}],
     }, headers={"X-Account-ID": "1"})
 
@@ -641,6 +650,7 @@ def test_receive_sale(client):
         "amount_with_tax": "12000.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "客户B", "seller_name": "本公司", "buyer_name": "客户B",
         "issue_date": "2026-06-19", "sale_order_action": "auto_create",
+        "business_date": "2026-06-19",
         "items": [{"product_id": 1, "quantity": 100, "unit_price": "120.00", "tax_rate": "0"}],
     }, headers={"X-Account-ID": "1"})
 
@@ -688,6 +698,8 @@ def test_receive_sale_without_bank_uses_default_and_reverses_bank(client):
         "amount_with_tax": "16000.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "默认银行供应商", "seller_name": "默认银行供应商", "buyer_name": "本公司",
         "issue_date": "2026-06-18", "purchase_order_action": "auto_create",
+        "business_date": "2026-06-18",
+        "payment_method": "company",
         "items": [{"product_id": product_id, "quantity": 200, "unit_price": "80.00", "tax_rate": "0"}],
     }, headers={"X-Account-ID": "1"})
     assert purchase.status_code == 200
@@ -700,6 +712,7 @@ def test_receive_sale_without_bank_uses_default_and_reverses_bank(client):
         "amount_with_tax": "100.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "默认银行客户", "seller_name": "本公司", "buyer_name": "默认银行客户",
         "issue_date": "2026-06-19", "sale_order_action": "auto_create",
+        "business_date": "2026-06-19",
         "items": [{"product_id": product_id, "quantity": 1, "unit_price": "100.00", "tax_rate": "0"}],
     }, headers={"X-Account-ID": "1"})
     assert sale.status_code == 200
@@ -1064,6 +1077,8 @@ def test_full_business_flow(client):
         "amount_with_tax": "10000.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "供应商A", "seller_name": "供应商A", "buyer_name": "本公司",
         "issue_date": "2026-06-10", "purchase_order_action": "auto_create",
+        "business_date": "2026-06-10",
+        "payment_method": "company",
         "items": [{"product_id": product_id, "quantity": 100, "unit_price": "100.00", "tax_rate": "0"}],
     }, headers={"X-Account-ID": "1"})
     assert purchase_resp.status_code == 200
@@ -1097,6 +1112,7 @@ def test_full_business_flow(client):
         "amount_with_tax": "7500.00", "tax_rate": "0", "tax_amount": "0.00",
         "counterparty_name": "客户A", "seller_name": "本公司", "buyer_name": "客户A",
         "issue_date": "2026-06-20", "sale_order_action": "auto_create",
+        "business_date": "2026-06-20",
         "items": [{"product_id": product_id, "quantity": 50, "unit_price": "150.00", "tax_rate": "0"}],
     }, headers={"X-Account-ID": "1"})
     assert sale_resp.status_code == 200

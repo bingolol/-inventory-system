@@ -55,7 +55,9 @@ def _purchase(client, supplier_name, product_id):
         "counterparty_name": supplier_name,
         "seller_name": supplier_name, "buyer_name": "本公司",
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "purchase_order_action": "auto_create",
+        "payment_method": "company",
         "items": [{"product_id": product_id, "quantity": 1,
                    "unit_price": "100.00", "tax_rate": "0.01"}],
     }, headers=HEADERS)
@@ -73,6 +75,7 @@ def _sale(client, customer_name, product_id):
         "counterparty_name": customer_name,
         "seller_name": "本公司", "buyer_name": customer_name,
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "sale_order_action": "auto_create",
         "items": [{"product_id": product_id, "quantity": 1,
                    "unit_price": "100.00", "tax_rate": "0.01"}],

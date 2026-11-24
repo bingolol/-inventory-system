@@ -29,6 +29,7 @@ def _quick_out(invoice_no, rate, invoice_type="special", product_id=None):
         "seller_name": "测试账本",
         "buyer_name": "虚构客户",
         "issue_date": "2026-09-05",
+        "business_date": "2026-09-05",
         "sale_order_action": "auto_create",
         "items": [{"product_id": product_id, "quantity": 1,
                    "unit_price": "100.00", "tax_rate": rate}],

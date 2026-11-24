@@ -43,6 +43,7 @@ from workspace import get_pdfs_dir as _get_pdfs_dir
 from errors import BusinessError, ErrorCode
 from operation_result import OperationResult, EntityType, OperationType
 from services.red_invoice import invoice_red_summary, item_red_summary
+from services.invoice_entry import validate_invoice_order_entry
 from commands.orders._invoice_lines import duplicate_product_ids
 
 router = APIRouter()
@@ -366,6 +367,13 @@ async def quick_create_invoice(
     - amount_without_tax = amount_with_tax - tax_amount。
     - 携带可选 `fixed_asset` 嵌套对象时，同事务内原子创建发票 + 固定资产并关联。
     """
+    if (invoice.fixed_asset is None
+            and (invoice.sale_order_action == "auto_create"
+                 or invoice.purchase_order_action == "auto_create")):
+        validate_invoice_order_entry(
+            invoice.business_date, invoice.payment_method,
+            require_payment_method=invoice.direction == InvoiceDirection.IN,
+        )
     tax_amount = _d(invoice.tax_amount)
     amount_without_tax = without_tax_from(invoice.amount_with_tax, tax_amount)
 

@@ -69,8 +69,10 @@ def test_blue_duplicate_product_rejected_by_api(client):
         "seller_name": "蓝票唯一性供应商",
         "buyer_name": "本公司",
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "is_red_invoice": False,
         "purchase_order_action": "auto_create",
+        "payment_method": "company",
         "items": [
             {"product_id": product_id, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.13"},
             {"product_id": product_id, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.13"},
@@ -99,8 +101,10 @@ def test_invoice_number_duplicate_wins_over_duplicate_product(client, db):
         "seller_name": "蓝票唯一性供应商",
         "buyer_name": "本公司",
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "is_red_invoice": False,
         "purchase_order_action": "auto_create",
+        "payment_method": "company",
         "items": [
             {"product_id": product_id, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.13"},
             {"product_id": product_id, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.13"},

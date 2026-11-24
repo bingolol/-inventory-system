@@ -257,6 +257,7 @@ def test_backfill_rejects_company_purchase(client):
         "tax_rate": "0.01", "amount_with_tax": "101.00", "tax_amount": "1.00",
         "counterparty_name": "虚构供应商", "seller_name": "虚构供应商", "buyer_name": "虚构公司",
         "issue_date": "2026-09-28", "purchase_order_action": "auto_create",
+        "business_date": "2026-09-28",
         "payment_method": "company",
         "items": [{"product_id": product, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.01"}],
     }, headers=H)

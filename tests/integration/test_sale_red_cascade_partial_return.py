@@ -78,6 +78,7 @@ def _quick_sale_multi_line(client, db, lines, *, invoice_date='2026-06-15',
         'tax_rate': None, 'tax_amount': str(total_tax),
         'counterparty_name': '虚构客户', 'seller_name': '本账本',
         'buyer_name': '虚构客户', 'issue_date': invoice_date,
+        "business_date": invoice_date,
         'sale_order_action': 'auto_create',
         'items': items,
     })

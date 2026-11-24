@@ -57,6 +57,7 @@ class TestOrderNoPaddedDate:
             "amount_with_tax": "101.00", "tax_rate": "0.01", "tax_amount": "1.00",
             "counterparty_name": "虚构单号供应商", "seller_name": "虚构单号供应商",
             "buyer_name": "虚构单号公司", "issue_date": "2026-11-01",
+            "business_date": "2026-11-01",
             "purchase_order_action": "auto_create", "payment_method": "company",
             "purpose": "resale",
             "items": [{"product_id": product_id, "quantity": 1,

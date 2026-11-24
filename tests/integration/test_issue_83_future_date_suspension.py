@@ -53,6 +53,7 @@ def _sale_payload(product_id: int, issue_date: date) -> dict:
         "seller_name": "本公司",
         "buyer_name": "测试买方公司",
         "issue_date": issue_date.isoformat(),
+        "business_date": issue_date.isoformat(),
         "sale_order_action": "auto_create",
         "items": [{"product_id": product_id, "quantity": 10,
                    "unit_price": "100.00", "tax_rate": "0.03"}],
@@ -73,7 +74,9 @@ def _purchase_payload(product_id: int, issue_date: date, **overrides) -> dict:
         "seller_name": "测试供应商",
         "buyer_name": "本公司",
         "issue_date": issue_date.isoformat(),
+        "business_date": issue_date.isoformat(),
         "purchase_order_action": "auto_create",
+        "payment_method": "company",
         "items": [{"product_id": product_id, "quantity": 2,
                    "unit_price": "100.00", "tax_rate": "0.13"}],
     }

@@ -105,7 +105,9 @@ class TestGolden001v2:
             "amount_with_tax": float(purchase_total), "tax_rate": float(VAT_RATE),
             "tax_amount": float(purchase_tax),
             "counterparty_name": "准则供应商", "issue_date": "2026-01-05",
+            "business_date": "2026-01-05",
             "purchase_order_action": "auto_create",
+            "payment_method": "company",
             "items": [{"product_id": s["pid"], "quantity": QTY_BUY,
                        "unit_price": float(UNIT_COST), "tax_rate": float(VAT_RATE)}],
         }, headers=H)
@@ -138,6 +140,7 @@ class TestGolden001v2:
             "amount_with_tax": float(sale_total), "tax_rate": float(VAT_RATE),
             "tax_amount": float(sale_tax),
             "counterparty_name": "准则客户", "issue_date": "2026-01-10",
+            "business_date": "2026-01-10",
             "sale_order_action": "auto_create",
             "items": [{"product_id": s["pid"], "quantity": QTY_SELL,
                        "unit_price": float(UNIT_PRICE), "tax_rate": float(VAT_RATE)}],

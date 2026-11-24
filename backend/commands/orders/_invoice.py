@@ -104,6 +104,14 @@ def _as_date(value) -> Optional[date]:
             data={"details": f"日期格式无效: {value}，应为 YYYY-MM-DD"})
 
 
+def _create_invoice_gate_date(cmd: "CreateInvoice", db):
+    """建票月结闸门按生效业务日期取；红票按原业务日/变更日，普通票回落开票日。"""
+    if cmd.is_red_invoice:
+        return (_as_date(cmd.original_business_date) or _as_date(cmd.change_date)
+                or _as_date(cmd.issue_date))
+    return _as_date(cmd.business_date) or _as_date(cmd.issue_date)
+
+
 # 金额对齐到分的唯一出处是 utils.price.quantize（AP-7.2/§2.5）；本地只留调用别名。
 _q2 = quantize
 
@@ -195,7 +203,7 @@ def _validate_small_scale_out_invoice_rate(db, account_id: int, *, direction,
 
 @dataclass(kw_only=True)
 class CreateInvoice(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _create_invoice_gate_date
     invoice_no: str = ""
     invoice_code: str = ""
     direction: str = ""

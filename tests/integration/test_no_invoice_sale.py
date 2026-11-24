@@ -383,6 +383,7 @@ class TestInvoiceDrivenDefencesStayClosed:
             "seller_name": "本账本",
             "buyer_name": "虚构客户",
             "issue_date": "2026-06-10",
+            "business_date": "2026-06-10",
             "sale_order_action": "auto_create",
             "items": [{"product_id": product_id, "quantity": 1,
                        "unit_price": "200.00", "tax_rate": "0.01"}],

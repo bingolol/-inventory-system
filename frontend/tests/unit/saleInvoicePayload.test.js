@@ -55,6 +55,7 @@ describe('buildSaleInvoicePayload（不含税口径，计算权上收后端）',
 
     expect(payload.direction).toBe('out')
     expect(payload.sale_order_action).toBe('auto_create')
+    expect(payload.business_date).toBe('2026-08-01')
     expect(payload.counterparty_name).toBe('四川南山射钉紧固器材有限公司')
     expect(payload.buyer_name).toBe('四川南山射钉紧固器材有限公司')
     expect(payload.seller_name).toBe(accountName)
@@ -126,6 +127,7 @@ describe('buildPurchaseInvoicePayload（与销售同构）', () => {
     })
     expect(payload.direction).toBe('in')
     expect(payload.purchase_order_action).toBe('auto_create')
+    expect(payload.business_date).toBe('2026-08-01')
     expect(payload.counterparty_name).toBe('供应商甲')
     expect(payload.payment_method).toBe('company')
     expect(payload.amount_with_tax).toBe(113)

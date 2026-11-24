@@ -47,9 +47,11 @@ def _create_purchase_via_invoice(client, headers, supplier_name, product_id,
         "seller_name": supplier_name,
         "buyer_name": "本公司",
         "issue_date": business_date,
+        "business_date": business_date,
         "items": [{"product_id": product_id, "quantity": qty,
                    "unit_price": str(unit_price_d), "tax_rate": str(tax_rate_d)}],
         "purchase_order_action": "auto_create",
+        "payment_method": "company",
     }, headers=headers)
     assert resp.status_code in (200, 201), f"通过发票创建采购单失败: {resp.text}"
     data = extract_data(resp.json())

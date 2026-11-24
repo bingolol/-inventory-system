@@ -69,6 +69,7 @@ def _purchase_payload(product_id: int, business_date: str) -> dict:
         "seller_name": "虚构供应商",
         "buyer_name": "本公司",
         "issue_date": business_date,
+        "business_date": business_date,
         "is_red_invoice": False,
         "purchase_order_action": "auto_create",
         "payment_method": "company",

@@ -44,6 +44,7 @@ def _sale_order(client, db, *, quantity=3, unit_price='100.00', tax_rate='0.13')
         'tax_amount': str(tax), 'counterparty_name': '虚构客户',
         'seller_name': '本账本', 'buyer_name': '虚构客户',
         'issue_date': '2026-06-15', 'sale_order_action': 'auto_create',
+        "business_date": '2026-06-15',
         'items': [{'product_id': product, 'quantity': quantity,
                    'unit_price': unit_price, 'tax_rate': tax_rate,
                    'tax_amount': str(tax), 'amount_with_tax': str(net + tax)}],
@@ -144,6 +145,7 @@ def test_sale_edit_mixed_rates_gross_total_identity(client, db):
         'tax_amount': str(tax1 + tax2), 'counterparty_name': '虚构客户',
         'seller_name': '本账本', 'buyer_name': '虚构客户',
         'issue_date': '2026-06-15', 'sale_order_action': 'auto_create',
+        "business_date": '2026-06-15',
         'items': [
             {'product_id': p1, 'quantity': 2, 'unit_price': '150.00', 'tax_rate': '0.13',
              'tax_amount': str(tax1), 'amount_with_tax': str(net1 + tax1)},

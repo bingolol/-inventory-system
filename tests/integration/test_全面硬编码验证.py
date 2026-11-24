@@ -93,7 +93,9 @@ class TestHardcodedChain:
             "amount_with_tax": str(TOTAL_WITH_TAX), "tax_rate": str(TAX_RATE), "tax_amount": str(TAX),
             "counterparty_name": sup_name, "seller_name": sup_name, "buyer_name": "本公司",
             "issue_date": "2026-01-05",
+            "business_date": "2026-01-05",
             "purchase_order_action": "auto_create",
+            "payment_method": "company",
             "items": [{"product_id": ids["pid"], "quantity": QTY, "unit_price": str(PRICE), "tax_rate": str(TAX_RATE)}],
         }, headers=HEADERS)
         assert resp.status_code in (200, 201), f"创建采购失败: {resp.text}"
@@ -142,6 +144,7 @@ class TestHardcodedChain:
             "amount_with_tax": str(TOTAL_WITH_TAX), "tax_rate": str(TAX_RATE), "tax_amount": str(TAX),
             "counterparty_name": cust_name, "seller_name": "本公司", "buyer_name": cust_name,
             "issue_date": "2026-01-15",
+            "business_date": "2026-01-15",
             "sale_order_action": "auto_create",
             "items": [{"product_id": ids["pid"], "quantity": QTY, "unit_price": str(PRICE), "tax_rate": str(TAX_RATE)}],
         }, headers=HEADERS)
@@ -206,6 +209,7 @@ class TestHardcodedChain:
             "amount_with_tax": "1500.00", "tax_rate": "0", "tax_amount": "0.00",
             "counterparty_name": cust_name, "seller_name": "本公司", "buyer_name": cust_name,
             "issue_date": "2026-02-01",
+            "business_date": "2026-02-01",
             "sale_order_action": "auto_create",
             "items": [{"product_id": ids["pid"], "quantity": RETURN_QTY, "unit_price": "150.00", "tax_rate": "0"}],
         }, headers=HEADERS)
@@ -301,6 +305,7 @@ def test_invoice(client):
         "seller_name": "本公司",
         "buyer_name": "测试",
         "issue_date": "2026-03-15",
+        "business_date": "2026-03-15",
         "sale_order_action": "auto_create",
         "items": [{"product_id": pid, "quantity": 1, "unit_price": "10000.00", "tax_rate": str(TAX_RATE)}],
     }, headers=HEADERS)

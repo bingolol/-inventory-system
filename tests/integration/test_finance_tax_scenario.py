@@ -42,7 +42,9 @@ class TestFullTaxScenario:
             "amount_with_tax": "11300.00", "tax_rate": "0.13", "tax_amount": "1300.00",
             "counterparty_name": "供应商甲", "seller_name": "供应商甲", "buyer_name": "本公司",
             "issue_date": "2026-04-15",
+            "business_date": "2026-04-15",
             "purchase_order_action": "auto_create",
+            "payment_method": "company",
             "items": [{"product_id": pid, "quantity": 1, "unit_price": "10000.00", "tax_rate": "0.13"}],
         }, headers={"X-Account-ID": str(aid), "X-Operator": "user"})
         assert r.status_code == 200, r.text
@@ -91,6 +93,7 @@ class TestFullTaxScenario:
             "amount_with_tax": "10100.00", "tax_rate": "0.01", "tax_amount": "100.00",
             "counterparty_name": "客户乙", "seller_name": "本公司", "buyer_name": "客户乙",
             "issue_date": "2026-05-20",
+            "business_date": "2026-05-20",
             "sale_order_action": "auto_create",
             "items": [{"product_id": pid, "quantity": 1, "unit_price": "10000.00", "tax_rate": "0.01"}],
         }, headers={"X-Account-ID": str(aid), "X-Operator": "user"})

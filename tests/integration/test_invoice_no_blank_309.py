@@ -36,6 +36,7 @@ def _quick_out_payload(product_id, invoice_no):
         "seller_name": "本公司",
         "buyer_name": "测试买方公司",
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "is_red_invoice": False,
         "sale_order_action": "auto_create",
         "items": [
@@ -56,6 +57,7 @@ def _quick_in_payload(product_id, invoice_no):
         "seller_name": "测试供应商",
         "buyer_name": "本公司",
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "is_red_invoice": False,
         "purchase_order_action": "auto_create",
         "payment_method": "company",

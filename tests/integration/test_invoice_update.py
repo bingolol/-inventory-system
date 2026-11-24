@@ -49,6 +49,7 @@ def _posted_purchase_invoice(client):
         'amount_with_tax': '219.00', 'tax_amount': '19.00', 'tax_rate': None,
         'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
         'buyer_name': '本账本', 'issue_date': '2026-06-15',
+        "business_date": '2026-06-15',
         'purchase_order_action': 'auto_create', 'payment_method': 'company',
         'items': _line_items(product_a, product_b),
     }

@@ -130,6 +130,7 @@ def ar_ap_activity(client, account_id):
         "counterparty_name": f"看板往来客户{tag}", "seller_name": "本公司",
         "buyer_name": f"看板往来客户{tag}",
         "issue_date": date.today().isoformat(), "sale_order_action": "auto_create",
+        "business_date": date.today().isoformat(),
         "items": [{"product_id": product_id, "quantity": 1,
                    "unit_price": str(SALE_AMOUNT), "tax_rate": "0"}],
     })

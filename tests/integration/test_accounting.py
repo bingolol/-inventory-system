@@ -105,7 +105,9 @@ class TestAccountingEquation:
             "seller_name": "测试供应商",
             "buyer_name": "本公司",
             "issue_date": TODAY,
+            "business_date": TODAY,
             "purchase_order_action": "auto_create",
+            "payment_method": "company",
             "items": [{"product_id": pid, "quantity": 10, "unit_price": "10.00", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code == 200, resp.text
@@ -143,7 +145,9 @@ class TestAccountingEquation:
             "seller_name": "测试供应商",
             "buyer_name": "本公司",
             "issue_date": TODAY,
+            "business_date": TODAY,
             "purchase_order_action": "auto_create",
+            "payment_method": "company",
             "items": [{"product_id": pid, "quantity": 20, "unit_price": "10.00", "tax_rate": "0"}],
         }, headers=HEADERS)
 
@@ -163,6 +167,7 @@ class TestAccountingEquation:
             "seller_name": "本公司",
             "buyer_name": "测试客户",
             "issue_date": "2026-06-24",
+            "business_date": "2026-06-24",
             "sale_order_action": "auto_create",
             "items": [{"product_id": pid, "quantity": 5, "unit_price": "20.00", "tax_rate": "0"}],
         }, headers=HEADERS)
@@ -219,6 +224,8 @@ class TestAccountingEquation:
             "amount_with_tax": "100.00", "tax_rate": "0", "tax_amount": "0.00",
             "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
             "issue_date": TODAY, "purchase_order_action": "auto_create",
+            "business_date": TODAY,
+            "payment_method": "company",
             "items": [{"product_id": pid1, "quantity": 10, "unit_price": "10.00", "tax_rate": "0"}],
         }, headers=HEADERS)
         # 采购2: 5 * 50 = 250
@@ -231,6 +238,8 @@ class TestAccountingEquation:
             "amount_with_tax": "250.00", "tax_rate": "0", "tax_amount": "0.00",
             "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
             "issue_date": TODAY, "purchase_order_action": "auto_create",
+            "business_date": TODAY,
+            "payment_method": "company",
             "items": [{"product_id": pid2, "quantity": 5, "unit_price": "50.00", "tax_rate": "0"}],
         }, headers=HEADERS)
 
@@ -245,6 +254,7 @@ class TestAccountingEquation:
             "amount_with_tax": "60.00", "tax_rate": "0", "tax_amount": "0.00",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
             "issue_date": "2026-06-24", "sale_order_action": "auto_create",
+            "business_date": "2026-06-24",
             "items": [{"product_id": pid1, "quantity": 3, "unit_price": "20.00", "tax_rate": "0"}],
         }, headers=HEADERS)
 

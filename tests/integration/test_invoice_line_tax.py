@@ -51,6 +51,7 @@ def _sale_invoice_payload(product_a, product_b, *, line_tax_b='6.00', header_tax
         'seller_name': '本账本',
         'buyer_name': '虚构客户',
         'issue_date': '2026-06-15',
+        "business_date": '2026-06-15',
         'sale_order_action': 'auto_create',
         'items': [
             {'product_id': product_a, 'quantity': 1, 'unit_price': '100.00',
@@ -128,6 +129,7 @@ def test_single_line_purchase_line_tax_persists(client, db, line_gross):
         'seller_name': '虚构供应商',
         'buyer_name': '本账本',
         'issue_date': '2026-06-15',
+        "business_date": '2026-06-15',
         'purchase_order_action': 'auto_create',
         'payment_method': 'company',
         'items': [item],
@@ -155,6 +157,7 @@ def test_line_tax_missing_does_not_rewrite_explicit_gross(client):
         'amount_with_tax': '114.00', 'tax_amount': '13.00', 'tax_rate': '0.13',
         'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
         'buyer_name': '本账本', 'issue_date': '2026-06-15',
+        "business_date": '2026-06-15',
         'purchase_order_action': 'auto_create', 'payment_method': 'company',
         'items': [{
             'product_id': product_id, 'quantity': 1, 'unit_price': '100.00',
@@ -183,6 +186,7 @@ def _multi_line_purchase_payload(product_a, product_b, *, invoice_type='special'
         'seller_name': '虚构供应商',
         'buyer_name': '本账本',
         'issue_date': '2026-06-15',
+        "business_date": '2026-06-15',
         'purchase_order_action': 'auto_create',
         'payment_method': 'company',
         'items': [
@@ -297,6 +301,7 @@ def test_three_line_mixed_rate_purchase_reconciles(client, db):
         'amount_with_tax': '327.00', 'tax_amount': '27.00', 'tax_rate': None,
         'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
         'buyer_name': '本账本', 'issue_date': '2026-06-15',
+        "business_date": '2026-06-15',
         'purchase_order_action': 'auto_create', 'payment_method': 'company',
         'items': [
             {'product_id': products[0], 'quantity': 1, 'unit_price': '100.00',
@@ -337,6 +342,7 @@ def test_multi_line_sale_missing_line_tax_is_rejected(client):
         'amount_with_tax': '226.00', 'tax_amount': '26.00', 'tax_rate': '0.13',
         'counterparty_name': '虚构客户', 'seller_name': '本账本', 'buyer_name': '虚构客户',
         'issue_date': '2026-06-15', 'sale_order_action': 'auto_create',
+        "business_date": '2026-06-15',
         'items': [
             {'product_id': product_a, 'quantity': 1, 'unit_price': '100.00', 'tax_rate': '0.13'},
             {'product_id': product_b, 'quantity': 1, 'unit_price': '100.00', 'tax_rate': '0.13'},
@@ -392,6 +398,7 @@ def test_single_line_line_tax_mismatch_is_rejected(client):
         'seller_name': '虚构供应商',
         'buyer_name': '本账本',
         'issue_date': '2026-06-15',
+        "business_date": '2026-06-15',
         'purchase_order_action': 'auto_create',
         'payment_method': 'company',
         'items': [{

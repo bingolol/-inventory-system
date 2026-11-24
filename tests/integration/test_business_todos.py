@@ -562,6 +562,7 @@ def test_suspended_order_todos_route_to_real_pages(client):
         'amount_with_tax': '1030.00', 'tax_rate': '0.03', 'tax_amount': '30.00',
         'counterparty_name': '虚构买方公司', 'seller_name': '本公司', 'buyer_name': '虚构买方公司',
         'issue_date': future, 'sale_order_action': 'auto_create',
+        "business_date": future,
         'items': [{'product_id': pid, 'quantity': 10, 'unit_price': '100.00', 'tax_rate': '0.03'}]},
         headers=headers())
     assert sale.status_code == 200, sale.text
@@ -572,6 +573,8 @@ def test_suspended_order_todos_route_to_real_pages(client):
         'amount_with_tax': '226.00', 'tax_rate': '0.13', 'tax_amount': '26.00',
         'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商', 'buyer_name': '本公司',
         'issue_date': future, 'purchase_order_action': 'auto_create',
+        "business_date": future,
+        "payment_method": "company",
         'items': [{'product_id': pid, 'quantity': 2, 'unit_price': '100.00', 'tax_rate': '0.13'}]},
         headers=headers())
     assert purchase.status_code == 200, purchase.text

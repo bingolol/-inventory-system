@@ -39,6 +39,7 @@ def _create_sale(client, pid: int, cid: int) -> dict:
         "counterparty_name": cust_name,
         "seller_name": "本公司", "buyer_name": cust_name,
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "sale_order_action": "auto_create",
         "items": [{"product_id": pid, "quantity": 2, "unit_price": "100.00", "tax_rate": "0"}],
     }, headers=HEADERS)
@@ -258,7 +259,9 @@ class TestPartnerReceivable:
             "counterparty_name": sup_name,
             "seller_name": sup_name, "buyer_name": "本公司",
             "issue_date": "2026-06-10",
+            "business_date": "2026-06-10",
             "purchase_order_action": "auto_create",
+            "payment_method": "company",
             "items": [{"product_id": pid, "quantity": 5, "unit_price": "50.00", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code in (200, 201), f"创建采购失败: {resp.text}"

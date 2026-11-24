@@ -253,7 +253,9 @@ class TestGeneralTaxpayerFullCycle:
                 "counterparty_name": f"供应商A-{UNIQUE}",
                 "seller_name": f"供应商A-{UNIQUE}", "buyer_name": "本公司",
                 "issue_date": f"2026-01-{day:02d}",
+                "business_date": f"2026-01-{day:02d}",
                 "purchase_order_action": "auto_create",
+                "payment_method": "company",
                 "items": [{"product_id": s["pid"], "quantity": qty, "unit_price": str(price), "tax_rate": "0.13"}],
             }, headers=HEADERS)
             assert r.status_code in (200, 201), r.text
@@ -371,6 +373,7 @@ class TestGeneralTaxpayerFullCycle:
                 "counterparty_name": f"客户B-{UNIQUE}",
                 "seller_name": "本公司", "buyer_name": f"客户B-{UNIQUE}",
                 "issue_date": f"2026-01-{day:02d}",
+                "business_date": f"2026-01-{day:02d}",
                 "sale_order_action": "auto_create",
                 "items": [{"product_id": s["pid"], "quantity": qty, "unit_price": str(price), "tax_rate": "0.13"}],
             }, headers=HEADERS)

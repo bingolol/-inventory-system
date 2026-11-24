@@ -97,6 +97,8 @@ def _purchase_stock(client, ids=None, qty=50, unit_price=10.00, pid=None):
         "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
         "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
         "issue_date": "2025-12-01", "purchase_order_action": "auto_create",
+        "business_date": "2025-12-01",
+        "payment_method": "company",
         "items": [{"product_id": product_id, "quantity": qty, "unit_price": str(unit_price), "tax_rate": "0"}],
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), f"采购失败: {resp.text}"
@@ -115,6 +117,7 @@ class Test创建销售单:
             "amount_with_tax": "100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
             "issue_date": "2026-03-15", "sale_order_action": "auto_create",
+            "business_date": "2026-03-15",
             "items": [{"product_id": ids["pid"], "quantity": 1, "unit_price": "100", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code == 200, f"创建失败: {resp.text}"
@@ -147,6 +150,7 @@ class Test创建销售单:
             "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
             "issue_date": "2026-01-15", "sale_order_action": "auto_create",
+            "business_date": "2026-01-15",
             "items": [
                 {"product_id": ids["pid"], "quantity": 2, "unit_price": "100", "tax_rate": "0"},
                 {"product_id": ids["pid2"], "quantity": 1, "unit_price": "200", "tax_rate": "0"},
@@ -166,6 +170,7 @@ class Test创建销售单:
             "amount_with_tax": "1100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
             "issue_date": "2026-06-01", "sale_order_action": "auto_create",
+            "business_date": "2026-06-01",
             "items": [
                 {"product_id": ids["pid"], "quantity": 5, "unit_price": "100", "tax_rate": "0"},
                 {"product_id": ids["pid"], "quantity": 3, "unit_price": "200", "tax_rate": "0"},
@@ -184,6 +189,8 @@ class Test创建销售单:
             "amount_with_tax": "1100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试供应商", "seller_name": "测试供应商", "buyer_name": "本公司",
             "issue_date": "2026-06-01", "purchase_order_action": "auto_create",
+            "business_date": "2026-06-01",
+            "payment_method": "company",
             "items": [
                 {"product_id": ids["pid"], "quantity": 5, "unit_price": "100", "tax_rate": "0"},
                 {"product_id": ids["pid"], "quantity": 3, "unit_price": "200", "tax_rate": "0"},
@@ -203,6 +210,7 @@ class Test创建销售单:
             "amount_with_tax": str(amount), "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
             "issue_date": "2026-01-15", "sale_order_action": "auto_create",
+            "business_date": "2026-01-15",
             "items": [
                 {"product_id": ids["pid"], "quantity": 5, "unit_price": "100", "tax_rate": "0"},
                 {"product_id": ids["pid2"], "quantity": 3, "unit_price": "200", "tax_rate": "0"},
@@ -234,10 +242,13 @@ class Test创建销售单:
             "seller_name": "本公司" if not is_in else "测试供应商",
             "buyer_name": "本公司" if is_in else "测试客户",
             "issue_date": "2026-01-05" if is_in else "2026-01-15",
+            "business_date": "2026-01-05" if is_in else "2026-01-15",
             ("purchase_order_action" if is_in else "sale_order_action"): "auto_create",
             "items": [{"product_id": ids["pid"], "quantity": qty,
                        "unit_price": unit_price, "tax_rate": "0"}],
         }
+        if is_in:
+            payload["payment_method"] = "company"
         resp = client.post("/api/invoices/quick", json=payload, headers=HEADERS)
         assert resp.status_code in (200, 201), f"{label}失败: {resp.text}"
 
@@ -290,6 +301,7 @@ class Test创建销售单:
             "amount_with_tax": "300", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
             "issue_date": "2026-02-15", "sale_order_action": "auto_create",
+            "business_date": "2026-02-15",
             "items": [{"product_id": ids["pid"], "quantity": 15, "unit_price": "20.00", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code == 200, f"销售失败: {resp.text}"
@@ -420,6 +432,7 @@ class Test取消恢复销售单:
             "amount_with_tax": "100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
             "issue_date": "2026-01-15", "sale_order_action": "auto_create",
+            "business_date": "2026-01-15",
             "items": [{"product_id": ids["pid"], "quantity": 5, "unit_price": "20", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code == 200, f"销售创建失败: {resp.text}"
@@ -452,6 +465,7 @@ class Test取消恢复销售单:
             "amount_with_tax": "60", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
             "issue_date": "2026-01-15", "sale_order_action": "auto_create",
+            "business_date": "2026-01-15",
             "items": [{"product_id": ids["pid"], "quantity": 3, "unit_price": "20", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code == 200
@@ -487,6 +501,7 @@ class Test取消恢复销售单:
             "amount_with_tax": "100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
             "issue_date": "2026-01-15", "sale_order_action": "auto_create",
+            "business_date": "2026-01-15",
             "items": [{"product_id": ids["pid"], "quantity": 5, "unit_price": "20", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code == 200
@@ -534,6 +549,7 @@ class Test取消恢复销售单:
             "amount_with_tax": "200", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
             "issue_date": "2026-02-01", "sale_order_action": "auto_create",
+            "business_date": "2026-02-01",
             "items": [{"product_id": ids["pid"], "quantity": 10, "unit_price": "20.00", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code == 200, f"销售失败: {resp.text}"

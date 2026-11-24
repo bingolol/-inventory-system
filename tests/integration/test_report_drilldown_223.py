@@ -51,6 +51,7 @@ def _create_sales_invoice(client, *, invoice_no, amount_with_tax, tax_amount,
         'counterparty_name': '南山公司', 'seller_name': '虚构我方公司',
         'buyer_name': '南山有限公司',
         'issue_date': issue_date,
+        "business_date": issue_date,
         'sale_order_action': 'auto_create',
         'items': items,
     }

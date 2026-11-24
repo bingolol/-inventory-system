@@ -39,6 +39,7 @@ def test_multi_line_ordinary_without_line_tax_is_rejected_atomically(
         'tax_amount': tax_amount, 'counterparty_name': '虚构供应商',
         'seller_name': '虚构供应商',
         'buyer_name': '虚构本账本', 'issue_date': '2026-06-15',
+        "business_date": '2026-06-15',
         'purchase_order_action': 'auto_create', 'payment_method': 'company',
         'items': [{'product_id': pid, 'quantity': 1, 'unit_price': price, 'tax_rate': rate}
                   for pid, price, rate in zip(products, prices, rates)],
@@ -62,6 +63,7 @@ def test_same_rate_special_multi_line_purchase_is_rejected_atomically(client):
         'invoice_type': 'special', 'amount_with_tax': '226.00', 'tax_rate': '0.13',
         'tax_amount': '26.00', 'counterparty_name': '虚构供应商', 'seller_name': '虚构供应商',
         'buyer_name': '虚构本账本', 'issue_date': '2026-06-15',
+        "business_date": '2026-06-15',
         'purchase_order_action': 'auto_create', 'payment_method': 'company',
         'items': [{'product_id': pid, 'quantity': 1, 'unit_price': '100.00', 'tax_rate': '0.13'}
                   for pid in (a, b)],

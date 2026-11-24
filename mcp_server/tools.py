@@ -730,11 +730,12 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
     sale_date_str = arguments.get("sale_date")
     if not customer_name:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "customer_name 必填"})
-    if not sale_date_str:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "sale_date 必填（YYYY-MM-DD）"})
 
-    face = _invoice_face_data(arguments)
+    from services.invoice_entry import validate_invoice_order_entry
+    validate_invoice_order_entry(sale_date_str, arguments.get("payment_method"),
+                                 require_payment_method=False)
     sale_date = _parse_date(sale_date_str)
+    face = _invoice_face_data(arguments)
     dry_run = bool(arguments.get("dry_run", False))
 
     # 跨期 / 已月结校验（按业务日期，不按开票日期）
@@ -789,7 +790,7 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
         intake_id=intake.id,
         items=face["invoice_items"],
         sale_order_action="auto_create",
-        payment_method=_require_argument(arguments, "payment_method", "付款方式"),
+        payment_method=arguments["payment_method"],
     )
     invoice = posted["invoice"]
     return {
@@ -847,11 +848,11 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
         supplier_name = tool_dispatcher.run_readonly(_lookup)
         if not supplier_name:
             raise BusinessError(code=ErrorCode.SUPPLIER_NOT_FOUND, data={"supplier_id": supplier_id})
-    if not purchase_date_str:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "purchase_date 必填（YYYY-MM-DD）"})
-
-    face = _invoice_face_data(arguments)
+    from services.invoice_entry import validate_invoice_order_entry
+    validate_invoice_order_entry(purchase_date_str, arguments.get("payment_method"),
+                                 require_payment_method=True)
     purchase_date = _parse_date(purchase_date_str)
+    face = _invoice_face_data(arguments)
     dry_run = bool(arguments.get("dry_run", False))
     purpose = arguments.get("purpose") or "resale"
     inventory_account_code = resolve_inventory_account_code(purpose)
@@ -910,7 +911,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
         intake_id=intake.id,
         items=face["invoice_items"],
         purchase_order_action="auto_create",
-        payment_method=_require_argument(arguments, "payment_method", "付款方式"),
+        payment_method=arguments["payment_method"],
         purpose=purpose,
     )
     invoice = posted["invoice"]

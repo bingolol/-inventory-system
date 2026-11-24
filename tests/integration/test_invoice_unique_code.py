@@ -27,8 +27,10 @@ def _payload(product_id, invoice_no, invoice_code=""):
         "seller_name": "发票唯一性供应商",
         "buyer_name": "本公司",
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "is_red_invoice": False,
         "purchase_order_action": "auto_create",
+        "payment_method": "company",
         "items": [
             {"product_id": product_id, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.13"}
         ],

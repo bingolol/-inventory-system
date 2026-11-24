@@ -70,8 +70,10 @@ def _base_invoice_payload(account_id=None):
         "seller_name": "测试供应商",
         "buyer_name": "本公司",
         "issue_date": "2026-06-01",
+        "business_date": "2026-06-01",
         "notes": "quick 合并测试",
         "purchase_order_action": "auto_create",
+        "payment_method": "company",
         "items": [
             {"product_id": pid, "quantity": 1, "unit_price": "10000.00", "tax_rate": "0.13",
              "tax_amount": "1300.00", "amount_with_tax": "11300.00"}

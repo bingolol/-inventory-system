@@ -43,6 +43,7 @@ def _seed_inspection_data(client):
         "amount_with_tax": "113.00", "tax_rate": "0.13", "tax_amount": "13.00",
         "counterparty_name": "巡检客户", "seller_name": "本公司",
         "buyer_name": "巡检客户", "issue_date": "2026-06-20",
+        "business_date": "2026-06-20",
         "sale_order_action": "auto_create",
         "items": [{"product_id": pid, "quantity": 1,
                    "unit_price": "100.00", "tax_rate": "0.13"}],
@@ -412,7 +413,9 @@ class TestInvoiceAmountCalculation:
             "seller_name": "测试供应商",
             "buyer_name": "本公司",
             "issue_date": "2026-06-20",
+            "business_date": "2026-06-20",
             "purchase_order_action": "auto_create",
+            "payment_method": "company",
             "items": [{"product_id": pid, "quantity": 1, "unit_price": "10000.00", "tax_rate": "0.13"}],
         }, headers=HEADERS)
         assert resp.status_code in (200, 201), f"创建发票失败: {resp.text}"
@@ -451,6 +454,7 @@ class TestInvoiceAmountCalculation:
             "seller_name": "本公司",
             "buyer_name": "测试客户",
             "issue_date": "2026-06-20",
+            "business_date": "2026-06-20",
             "sale_order_action": "auto_create",
             "items": [{"product_id": pid, "quantity": 1, "unit_price": "10000.00", "tax_rate": "0.01"}],
         }, headers=HEADERS)

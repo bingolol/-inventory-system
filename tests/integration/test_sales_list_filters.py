@@ -31,8 +31,10 @@ def _create_purchase_for_stock(client, product_id, qty=10, unit_price="10", tax_
         "counterparty_name": f"备货供应商-{uuid.uuid4().hex[:6]}",
         "seller_name": "备货供应商", "buyer_name": "本公司",
         "issue_date": "2026-07-01",
+        "business_date": "2026-07-01",
         "items": [{"product_id": product_id, "quantity": qty, "unit_price": unit_price, "tax_rate": tax_rate}],
         "purchase_order_action": "auto_create",
+        "payment_method": "company",
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), f"备货采购失败: {resp.text}"
 

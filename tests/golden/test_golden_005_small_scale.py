@@ -111,7 +111,9 @@ class TestSmallScaleTrade:
             "seller_name": "供应商A", "buyer_name": "本公司",
             "amount_with_tax": float(QTY * UC), "tax_rate": 0, "tax_amount": 0,
             "counterparty_name": "供应商A", "issue_date": "2026-01-05",
+            "business_date": "2026-01-05",
             "purchase_order_action": "auto_create",
+            "payment_method": "company",
             "items": [{"product_id": s["product_id"], "quantity": int(QTY),
                        "unit_price": float(UC), "tax_rate": 0}],
         }, headers=HEADERS)
@@ -136,6 +138,7 @@ class TestSmallScaleTrade:
             "seller_name": "本公司", "buyer_name": "客户A",
             "amount_with_tax": float(SQTY * UP), "tax_rate": 0, "tax_amount": 0,
             "counterparty_name": "客户A", "issue_date": "2026-01-10",
+            "business_date": "2026-01-10",
             "sale_order_action": "auto_create",
             "items": [{"product_id": s["product_id"], "quantity": int(SQTY),
                        "unit_price": float(UP), "tax_rate": 0}],

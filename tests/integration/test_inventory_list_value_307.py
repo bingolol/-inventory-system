@@ -35,6 +35,7 @@ class TestInventoryListValueAndPurchaseInvoice:
             "seller_name": "列表价值供应商",
             "buyer_name": "本账本",
             "issue_date": "2026-06-01",
+            "business_date": "2026-06-01",
             "purchase_order_action": "auto_create",
             "payment_method": "company",
             "items": [{
@@ -75,6 +76,7 @@ class TestInventoryListValueAndPurchaseInvoice:
             "seller_name": "本账本",
             "buyer_name": "列表价值客户",
             "issue_date": "2026-06-02",
+            "business_date": "2026-06-02",
             "sale_order_action": "auto_create",
             "items": [{
                 "product_id": product_id,

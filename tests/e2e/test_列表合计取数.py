@@ -111,6 +111,7 @@ def _quick_invoice(client, *, tag, index, direction, unit, product_id, counterpa
         "seller_name": "本公司" if direction == "out" else counterparty,
         "buyer_name": counterparty if direction == "out" else "本公司",
         "issue_date": date.today().isoformat(),
+        "business_date": date.today().isoformat(),
         "items": [{"product_id": product_id, "quantity": 1,
                    "unit_price": str(unit), "tax_rate": "0"}],
     }
@@ -118,6 +119,7 @@ def _quick_invoice(client, *, tag, index, direction, unit, product_id, counterpa
         payload["sale_order_action"] = "auto_create"
     else:
         payload["purchase_order_action"] = "auto_create"
+        payload["payment_method"] = "company"
     response = client.post("/api/invoices/quick", json=payload)
     assert response.status_code in (200, 201), response.text[:600]
     body = response.json()

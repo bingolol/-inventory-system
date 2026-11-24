@@ -89,6 +89,8 @@ class TestGolden002:
             "amount_with_tax":float(TOT),"tax_rate":float(VAT_RATE),"tax_amount":float(TAXAMT),
             "counterparty_name":"S",
             "issue_date":"2026-01-05","purchase_order_action":"auto_create",
+            "business_date": "2026-01-05",
+            "payment_method": "company",
             "items":[{"product_id":s["p"],"quantity":int(QTY),"unit_price":100,"tax_rate":float(VAT_RATE)}],
         }, headers=H)
         assert r.status_code in (200,201), f"Invoice fail: {r.text}"
@@ -132,6 +134,7 @@ class TestGolden002:
             "amount_with_tax":float(AR),"tax_rate":float(VAT_RATE),"tax_amount":float(OTAX),
             "counterparty_name":"C",
             "issue_date":"2026-01-10","sale_order_action":"auto_create",
+            "business_date": "2026-01-10",
             "items":[{"product_id":s["p"],"quantity":int(SQTY),"unit_price":200,"tax_rate":float(VAT_RATE)}],
         }, headers=H)
         assert r.status_code in (200,201), f"Sale invoice fail: {r.text}"

@@ -53,7 +53,7 @@ def _post_order_invoice(client, *, direction, counterparty, qty, unit_price, iss
         "counterparty_name": counterparty,
         "seller_name": counterparty if is_purchase else "本账本",
         "buyer_name": "本账本" if is_purchase else counterparty,
-        "issue_date": issue_date, action_key: "auto_create",
+        "issue_date": issue_date, "business_date": issue_date, action_key: "auto_create",
         "items": [{"product_id": product_id, "quantity": qty,
                    "unit_price": str(unit_price), "tax_rate": "0"}],
     }

@@ -49,7 +49,9 @@ def _purchase(client, supplier_name, product_id, *, gross="101.00", tax="1.00"):
         "counterparty_name": supplier_name,
         "seller_name": supplier_name, "buyer_name": "本公司",
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "purchase_order_action": "auto_create",
+        "payment_method": "company",
         "items": [{"product_id": product_id, "quantity": 1,
                    "unit_price": "100.00", "tax_rate": "0.01"}],
     }, headers=HEADERS)
@@ -68,6 +70,7 @@ def _sale(client, customer_name, product_id):
         "counterparty_name": customer_name,
         "seller_name": "本公司", "buyer_name": customer_name,
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "sale_order_action": "auto_create",
         "items": [{"product_id": product_id, "quantity": 1,
                    "unit_price": "100.00", "tax_rate": "0.01"}],
@@ -364,6 +367,15 @@ class TestIdempotentReplayBeatsClosedPeriodGate:
     付款/收款的幂等判定已从 handler 收进重放钩子；在钩子之前，这两族在
     已月结期间的重试会被月结闸门抢答成 PERIOD_CLOSED。
     """
+
+    @pytest.fixture(autouse=True)
+    def _reopen_test_periods(self, db):
+        from models_finance import AccountPeriod
+        yield
+        periods = db.query(AccountPeriod).filter(AccountPeriod.name.in_(("2026-06", "2026-07"))).all()
+        for period in periods:
+            period.state = "open"
+        db.commit()
 
     @staticmethod
     def _close_period(db, month="2026-06"):

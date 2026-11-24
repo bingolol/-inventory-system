@@ -53,6 +53,7 @@ def _quick_purchase(client, product_id, *, invoice_type, tax_rate,
         "seller_name": "虚构供应商",
         "buyer_name": "本账本",
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "purchase_order_action": "auto_create",
         "payment_method": payment_method,
         "items": items or [{

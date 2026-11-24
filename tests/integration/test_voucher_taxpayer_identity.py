@@ -55,6 +55,7 @@ def _sale_payload(product_id, issue_date):
         "seller_name": "本账本",
         "buyer_name": "虚构身份测试买方",
         "issue_date": issue_date,
+        "business_date": issue_date,
         "items": [{"product_id": product_id, "quantity": 10,
                    "unit_price": "100.00", "tax_rate": "0.03"}],
         "sale_order_action": "auto_create",
@@ -75,9 +76,11 @@ def _purchase_payload(product_id, issue_date):
         "seller_name": "虚构身份测试卖方",
         "buyer_name": "本账本",
         "issue_date": issue_date,
+        "business_date": issue_date,
         "items": [{"product_id": product_id, "quantity": 10,
                    "unit_price": "100.00", "tax_rate": "0.13"}],
         "purchase_order_action": "auto_create",
+        "payment_method": "company",
     }
 
 

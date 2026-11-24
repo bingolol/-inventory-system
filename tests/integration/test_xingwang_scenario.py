@@ -184,6 +184,8 @@ class TestXingWangQ1:
             "amount_with_tax": "31000.00", "tax_rate": "0", "tax_amount": "0.00",
             "counterparty_name": "深圳华强电子", "seller_name": "深圳华强电子", "buyer_name": "兴旺电子贸易公司",
             "issue_date": "2026-01-05", "purchase_order_action": "auto_create",
+            "business_date": "2026-01-05",
+            "payment_method": "company",
             "items": [
                 {"product_id": s["products"]["BT"], "quantity": 100, "unit_price": "100.00", "tax_rate": "0"},
                 {"product_id": s["products"]["PB"], "quantity": 200, "unit_price": "80.00", "tax_rate": "0"},
@@ -216,6 +218,7 @@ class TestXingWangQ1:
             "amount_with_tax": "18600.00", "tax_rate": "0", "tax_amount": "0.00",
             "counterparty_name": "北京中关村科技", "seller_name": "兴旺电子贸易公司", "buyer_name": "北京中关村科技",
             "issue_date": "2026-01-15", "sale_order_action": "auto_create",
+            "business_date": "2026-01-15",
             "items": [
                 {"product_id": s["products"]["BT"], "quantity": 50, "unit_price": "180.00", "tax_rate": "0"},
                 {"product_id": s["products"]["PB"], "quantity": 80, "unit_price": "120.00", "tax_rate": "0"},
@@ -240,6 +243,7 @@ class TestXingWangQ1:
             "amount_with_tax": "2500.00", "tax_rate": "0", "tax_amount": "0.00",
             "counterparty_name": "零售客户", "seller_name": "兴旺电子贸易公司", "buyer_name": "零售客户",
             "issue_date": "2026-01-15", "sale_order_action": "auto_create",
+            "business_date": "2026-01-15",
             "items": [
                 {"product_id": s["products"]["CB"], "quantity": 100, "unit_price": "25.00", "tax_rate": "0"},
             ],

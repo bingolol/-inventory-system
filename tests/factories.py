@@ -405,6 +405,7 @@ def api_create_sale(client, headers, product_id, customer_id, qty=1, unit_price=
         "tax_rate": str(tax_rate), "tax_amount": str(tax_amt.quantize(_D("0.01"))),
         "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
         "issue_date": now_str, "sale_order_action": "auto_create",
+        "business_date": now_str,
         "items": [{"product_id": product_id, "quantity": qty, "unit_price": str(unit_price), "tax_rate": str(tax_rate)}],
     }
     payload.update(extra)

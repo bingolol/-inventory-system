@@ -33,6 +33,7 @@ def _payload(product_id, *, purpose="resale", payment_method="company", **overri
         "seller_name": "虚构用途供应商",
         "buyer_name": "虚构用途公司",
         "issue_date": "2026-06-15",
+        "business_date": "2026-06-15",
         "purchase_order_action": "auto_create",
         "payment_method": payment_method,
         "items": [{"product_id": product_id, "quantity": 1,

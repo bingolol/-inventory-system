@@ -121,7 +121,9 @@ class TestFullCycle:
             "amount_with_tax": float(purchase_total), "tax_rate": float(VAT_RATE),
             "tax_amount": float(purchase_tax),
             "counterparty_name": "供应商A", "issue_date": "2026-01-05",
+            "business_date": "2026-01-05",
             "purchase_order_action": "auto_create",
+            "payment_method": "company",
             "items": [{"product_id": s["product_id"], "quantity": int(QTY),
                        "unit_price": float(UC), "tax_rate": float(VAT_RATE)}],
         }, headers=HEADERS)
@@ -145,6 +147,7 @@ class TestFullCycle:
             "amount_with_tax": float(sale_total), "tax_rate": float(VAT_RATE),
             "tax_amount": float(sale_tax),
             "counterparty_name": "客户A", "issue_date": "2026-01-10",
+            "business_date": "2026-01-10",
             "sale_order_action": "auto_create",
             "items": [{"product_id": s["product_id"], "quantity": int(SQTY),
                        "unit_price": float(UP), "tax_rate": float(VAT_RATE)}],
