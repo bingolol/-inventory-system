@@ -12,7 +12,7 @@
       <template v-if="props.workbench">
         <div v-for="item in pendingFacts" :key="`${item.subject_type}:${item.subject_id}:${item.fact_kind}`" class="business-task" :data-fact-task="`${item.subject_type}:${item.subject_id}:${item.fact_kind}`">
           <div><span class="business-label">{{ factTaskCopy(item).label }}</span><h3>{{ factTaskCopy(item).title }}</h3><p>{{ factTaskCopy(item).description }}</p></div>
-          <el-button @click="beginConfirmation(item)">去确认</el-button>
+          <el-button :disabled="saving" @click="beginConfirmation(item)">去确认</el-button>
         </div>
 
       </template>
@@ -53,11 +53,11 @@
     </template>
     <details v-if="!props.workbench" class="section-help"><summary>这些状态从哪里来？</summary><p>能从付款、还款或库存流水推导的状态优先按系统结果展示；人工记录必须写明来源和依据。冲突显示「待核对」，不自动合并，也不改账面金额。</p></details>
     <details class="workbench-more" :open="!props.workbench || editingFact ? '' : null"><summary v-if="props.workbench">{{ editingFact ? '确认这条业务记录' : '查看已确认记录及其他操作' }}</summary>
-        <details v-if="props.workbench && confirmed.length" class="confirmed-records"><summary>已确认的业务记录 · {{ confirmed.length }} 项</summary><article v-for="item in confirmed" :key="`${item.subject_type}:${item.subject_id}:${item.fact_kind}`"><strong>{{ item.subject_name }}</strong> · {{ item.fact_label }}：{{ item.value }}<details><summary>查看依据</summary><p>{{ item.source_label }} · {{ item.source_detail }}</p><p v-if="item.basis">{{ item.basis }}</p></details></article></details>
+        <details v-if="props.workbench && confirmed.length" class="confirmed-records"><summary>已确认的业务记录 · {{ confirmed.length }} 项</summary><article v-for="item in confirmed" :key="`${item.subject_type}:${item.subject_id}:${item.fact_kind}`"><strong>{{ item.subject_name }}</strong> · {{ item.fact_label }}：{{ item.value }}<details><summary>查看依据</summary><p>{{ item.source_label }} · {{ item.source_detail }}</p><p v-if="item.updated_at">更新时间：{{ formatDateTime(item.updated_at) }}</p><p v-if="item.basis">{{ item.basis }}</p></details></article></details>
     <details class="fact-form-box" :open="editingFact ? '' : null">
       <summary>{{ editingFact ? '确认这条业务记录' : '登记领用或报销状态' }}</summary>
       <form class="fact-form" @submit.prevent>
-        <template v-if="editingFact"><p>{{ editingFact.subject_name }}</p><p>当前记录：{{ editingFact.fact_label }} · {{ editingFact.value }}</p><details><summary>查看原始记录与依据</summary><p>{{ editingFact.source_label }} · {{ editingFact.source_detail }}</p><p v-if="editingFact.basis">{{ editingFact.basis }}</p><template v-if="editingFact.conflict"><p>人工记录：{{ editingFact.recorded.value }}；{{ editingFact.recorded.source_detail }}</p><p>系统记录：{{ editingFact.derived.value }}；{{ editingFact.derived.basis }}</p></template></details></template>
+        <template v-if="editingFact"><p>{{ editingFact.subject_name }}</p><p>当前记录：{{ editingFact.fact_label }} · {{ editingFact.value }}</p><details><summary>查看原始记录与依据</summary><p>{{ editingFact.source_label }} · {{ editingFact.source_detail }}</p><p v-if="editingFact.updated_at">更新时间：{{ formatDateTime(editingFact.updated_at) }}</p><p v-if="editingFact.basis">{{ editingFact.basis }}</p><template v-if="editingFact.conflict"><p>人工记录：{{ editingFact.recorded.value }}；{{ editingFact.recorded.source_detail }}<span v-if="editingFact.recorded.updated_at">；更新时间 {{ formatDateTime(editingFact.recorded.updated_at) }}</span></p><p>系统记录：{{ editingFact.derived.value }}；{{ editingFact.derived.basis }}</p></template></details></template>
         <template v-else>
         <label>对象类型<select v-model="form.subjectType" aria-label="事实对象类型">
           <option value="product">商品/材料</option><option value="personal_advance">个人垫付</option>
@@ -117,6 +117,7 @@ const laborChoices = computed(() => {
 const valueOptions = computed(() => form.factKind === 'labor_engagement' ? laborChoices.value.options.map(option => option.value) : form.factKind === 'usage' ? ['在库', '已领用', '备用'] : ['未报销', '已报销'])
 const pendingFacts = computed(() => [...conflicts.value, ...unconfirmed.value])
 function beginConfirmation(item) {
+  if (saving.value) return
   editingFact.value = item; editingAccount.value = store.currentAccountId
   Object.assign(form, { subjectType: item.subject_type, subjectId: item.subject_id, factKind: item.fact_kind, value: '', sourceType: 'user_statement', sourceDetail: '', confirmed: false })
   if (item.fact_kind === 'labor_engagement') enumsStore.fetchEnums(laborChoices.value.error)

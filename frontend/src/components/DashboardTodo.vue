@@ -72,7 +72,6 @@
           </details>
         </form>
       </article>
-      <slot />
       <p v-if="!props.workbench && props.compact && items.length > visibleItems.length && !expanded" class="todo-more">
         <el-button link type="primary" @click="expanded = true; selectedFilter = 'all'">
           查看全部 {{ items.length }} 项（含暂缓 {{ items.length - activeCount }} 项）
@@ -85,6 +84,7 @@
       </div>
       </details>
     </template>
+    <slot />
     <details v-if="props.workbench" class="workbench-more"><summary>查看暂缓事项与更新设置</summary>
         <details v-if="deferredItems.length" class="workbench-deferred"><summary>已暂缓的事项 · {{ deferredItems.length }} 项</summary><el-button link @click="openedKind = 'deferred'; selectedFilter = 'deferred'; expanded = true">查看事项</el-button></details>
     <details v-if="props.workbench" class="workbench-settings"><summary>查看截至日期与更新设置</summary><label>核对截至日期<input type="date" v-model="asOf" aria-label="待办核对截至日期" @change="load" /></label><el-button :disabled="loading || saving" @click="load">刷新待办</el-button><p>这里只反映系统内已登记的业务，未登记不代表外部未办理。</p></details>

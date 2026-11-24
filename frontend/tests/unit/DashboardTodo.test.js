@@ -14,12 +14,12 @@ beforeEach(() => {
   ElMessageBox.confirm.mockReset().mockResolvedValue()
 })
 
-function render(props = {}) {
+function render(props = {}, slots = {}) {
   const pinia = createPinia()
   const store = useAccountStore(pinia)
   store.setAccounts([{ id: 1, name: '虚构甲' }, { id: 2, name: '虚构乙' }])
   store.setCurrentAccount(1)
-  return { store, wrapper: mount(DashboardTodo, { props, global: { plugins: [pinia], directives: { loading: () => {} }, stubs: { 'el-button': { template: '<button><slot /></button>' } } } }) }
+  return { store, wrapper: mount(DashboardTodo, { props, slots, global: { plugins: [pinia], directives: { loading: () => {} }, stubs: { 'el-button': { template: '<button><slot /></button>' } } } }) }
 }
 
 it('查询失败明确显示，重试成功才显示无待办', async () => {
@@ -382,5 +382,23 @@ it('工作台按业务汇总全部待办，展开后仍可逐项处理并查原�
   expect(wrapper.get('.todo-evidence').text()).toContain('很长的原始文件名.pdf')
   expect(wrapper.get('.workbench-deferred').text()).toContain('1 项')
   expect(wrapper.emitted('state').at(-1)[0]).toMatchObject({ count: 3, loading: false, error: false })
+  wrapper.unmount()
+})
+
+it('独立业务状态不随待办加载或失败卸载，确认草稿保留', async () => {
+  let fail
+  getBusinessTodos.mockImplementationOnce(() => new Promise((resolve, reject) => { fail = reject }))
+  const { wrapper } = render({ workbench: true }, { default: '<input aria-label="独立业务状态草稿" />' })
+  const input = wrapper.get('[aria-label="独立业务状态草稿"]')
+  await input.setValue('正在填写的依据')
+  fail(new Error('待办读取失败'))
+  await flushPromises()
+  expect(wrapper.text()).toContain('待办查询失败')
+  expect(wrapper.get('[aria-label="独立业务状态草稿"]').element).toBe(input.element)
+  expect(input.element.value).toBe('正在填写的依据')
+  getBusinessTodos.mockResolvedValue({ items: [], active_count: 0 })
+  await wrapper.findAll('button').find(b => b.text() === '刷新待办').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[aria-label="独立业务状态草稿"]').element).toBe(input.element)
   wrapper.unmount()
 })

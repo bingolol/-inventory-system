@@ -170,3 +170,14 @@ it('切换账本关闭已打开的确认草稿，不能带到另一账本保存'
   expect(confirmProjectLabor).not.toHaveBeenCalled()
   wrapper.unmount()
 })
+
+it('工作台原始依据保留已确认记录及待确认记录的更新时间', async () => {
+  const updated_at = '2026-10-26T10:00:00'
+  getBusinessFacts.mockResolvedValue({ total: 2, confirmed: [{ ...pendingLabor, updated_at }], unconfirmed: [{ ...pendingLabor, subject_id: 4, fact_kind: 'usage', subject_type: 'product', updated_at }], conflicts: [] })
+  const { wrapper } = render({ workbench: true })
+  await flushPromises()
+  expect(wrapper.get('.confirmed-records').text()).toContain('2026-10-26-10:00')
+  await wrapper.get('.business-task button').trigger('click')
+  expect(wrapper.get('.fact-form').text()).toContain('2026-10-26-10:00')
+  wrapper.unmount()
+})
