@@ -160,20 +160,32 @@ doc-type: reference
 
 入口：`commands/base.py`
 
+写命令的门卫顺序固定在 `dispatch` 一处：**查声明 → 开事务 → 重试判定 → 月结闸门 →
+跑校验 → 执行业务 → 写审计 → 提交**。命令通过 `ClassVar contract` 交声明单
+（`commands/contract.py` 的 `CommandContract`）：有序校验步骤、幂等键与重放钩子、
+审计回调。注册期双向校验（声明键必须有钩子、有钩子必须声明键、键路径必须是命令字段、
+新命令不得靠豁免理由跳过声明）；未迁移的存量命令登记在
+`commands/contract_baseline.py`，三张清单只减不增。
+
 | 子模块 | 核心 Handler |
 |--------|--------------|
-| `base.py` | `Command`/`CommandHandler` 基类、`dispatch`/`dispatch_safe`/`register` |
+| `base.py` | `Command`/`CommandHandler` 基类、`dispatch`/`dispatch_safe`/`register`（含门卫顺序） |
+| `contract.py` | `CommandContract`/`ValidationCheck`/`IdempotencyDecl`/`AuditRecord`、注册期与派发期校验、唯一 `log_op` 审计 sink |
+| `contract_baseline.py` | 存量命令的迁移台账（未声明 / 校验在 handler / 审计在 handler），只能减 |
+| `idempotency.py` | 幂等机械件：键归一化、显式键前缀、内容指纹、键家族加代、冲红感知解析 |
 | `orders/_order.py` | `CreateOrder`/`CancelOrder`/`ReturnOrder`/`DeleteOrder`/`UpdateOrderItems`/`UpdateOrderFields`/`RestoreOrder` |
 | `orders/_invoice.py` | `CreateInvoice`/`UpdateInvoice`/`CertifyInvoice`/`CreateInvoiceWithFixedAsset`/`ReverseInvoice`/`UpdateAssetWithInvoice` |
+| `orders/_invoice_lines.py` | 发票行合法性唯一实现：`reject_duplicate_products`/`reject_duplicate_original_lines`/`reject_invalid_invoice_lines` |
 | `orders/_lifecycle.py` | `OrderLifecycle` 静态方法集（订单创建/取消/删除编排） |
 | `orders/_cascade.py` | `resolve_reversal` 策略注册表（sale_order/purchase_order/fixed_asset/expense） |
 | `orders/_intake.py` | `OrderIntake` + `SaleIntakeAdapter`/`PurchaseIntakeAdapter`（共享订单创建流程） |
 | `orders/_event_handlers.py` | 库存/财务/收付款 EventBus 处理器（priority 10/20/30） |
 | `cash_commands.py` | `CreateExpenseHandler`/`ReverseExpenseHandler`/`CreatePaymentHandler`/`ReversePaymentHandler`/`CreateReceiptHandler`/`ReverseReceiptHandler` |
+| `personal_commands.py` | `CreatePersonalTransaction`/`UpdatePersonalTransaction`/`DeletePersonalTransaction`（审计走声明单回调，Handler 不直写 `log_op`） |
 | `tax_declaration_commands.py` | `DeclareVATHandler`/`DeclareSurchargeHandler` |
 | `month_end.py` | `MonthEndCloseHandler` |
 | `reversal_ops.py` | 工具函数（无 Handler）：`reverse_single_receipt`/`reverse_single_payment`/`reverse_receipts`/`reverse_payments`/`reverse_bank_transaction` |
-| 其他 | `account_commands`/`bank_commands`/`bank_reconcile`/`finance_commands`/`fixed_asset_commands`/`partner_commands`/`personal_advance_commands`/`personal_commands`/`product_commands` |
+| 其他 | `account_commands`/`bank_commands`/`bank_reconcile`/`finance_commands`/`fixed_asset_commands`/`partner_commands`/`personal_advance_commands`/`product_commands` |
 
 #### `crud/` — 数据访问层（仅查询 + 报表）
 
@@ -337,14 +349,32 @@ ORM 表分布：
 class Command(ABC):
     account_id: int
     operator: str = "user"
+    business_date_field: ClassVar[Any]   # 点号路径 / callable / NO_BUSINESS_DATE（必答项）
+    contract: ClassVar[CommandContract]  # 写命令声明单：校验步骤 / 幂等键 / 审计回调
 
 class CommandHandler(ABC):
     @abstractmethod
     def handle(self, cmd: Command, db: Any) -> Any: ...
 
-def register(cmd_type: Type[Command]) -> decorator  # 注册 Handler 到全局 _registry
-def dispatch(cmd: Command, db: Any) -> Any          # 查表执行 + 注入审计上下文
+def register(cmd_type: Type[Command]) -> decorator  # 注册 + 注册期契约校验
+def dispatch(cmd: Command, db: Any) -> Any          # 门卫顺序执行（见下）
 def dispatch_safe(cmd, db, error_msg="") -> Any     # ValueError → BusinessError 转换
+```
+
+`dispatch` 的固定顺序：**查声明 → 开事务 → 重试判定 → 月结闸门 → 跑校验 →
+执行业务 → 写审计 → 提交**。重放早于闸门与校验（重试一笔已成功的写入不该因后来月结
+或入参校验变化被拒）；审计在业务 flush 之后、commit 之前同事务落库，审计写失败整体回滚。
+
+```python
+# backend/commands/contract.py
+@dataclass(frozen=True)
+class ValidationCheck:   # name（失败环节定位名）+ run(cmd, db)
+@dataclass(frozen=True)
+class IdempotencyDecl:   # key（点号路径或 (cmd, db) 回调）+ source（键从哪来）
+@dataclass(frozen=True)
+class AuditRecord:       # operation / entity_type / entity_id / detail / business_source
+@dataclass(frozen=True)
+class CommandContract:   # validation + idempotency + audit（不适用时写 waiver 并说明理由）
 ```
 
 ### 5.2 库存引擎
