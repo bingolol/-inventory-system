@@ -59,14 +59,34 @@ def purchase_stock(client, name, purpose, amount):
     assert result.json()['status'] == 'executed', result.text
 
 
-def test_confirmed_inventory_classes_and_bank_interest_are_not_fixed_zero(client):
+def _create_confirmed_bank_entry(db, bank_id, kind, amount, day, item_code):
+    from engine_bank import BankEngine
+    from enums import FlowBusinessKind
+    from finance_integration import post_bank_fee_journal
+
+    direction = 'inflow' if kind == 'interest_income' else 'outflow'
+    tx = BankEngine(db, 1).record_transaction(
+        bank_account_id=bank_id,
+        transaction_type=direction,
+        amount=Decimal(amount),
+        transaction_date=datetime.strptime(day, '%Y-%m-%d'),
+        description=kind,
+        business_kind=FlowBusinessKind.BANK_FEE_INTEREST,
+        cash_flow_item_code=item_code,
+    )
+    post_bank_fee_journal(db, 1, Decimal(amount), 'in' if direction == 'inflow' else 'out',
+                          day, EntityType.BANK_ENTRY.value, tx.id)
+    db.commit()
+
+
+def test_confirmed_inventory_classes_and_bank_interest_are_not_fixed_zero(client, db):
     purchase_stock(client, '虚构维修材料', 'materials', '50.25')
     purchase_stock(client, '虚构转售设备', 'resale', '120.75')
     bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'REPORT-DETAIL'}, headers=headers())
     assert bank.status_code == 200, bank.text
     for day, kind, amount in [('2026-04-21', 'interest_income', '1.00'), ('2026-09-21', 'interest_income', '4.34'), ('2026-09-21', 'bank_fee', '2.11')]:
-        entry = client.post('/api/bank/entry', json={'entry_type': kind, 'amount': amount, 'transaction_date': day}, headers=headers())
-        assert entry.status_code == 200, entry.text
+        _create_confirmed_bank_entry(db, bank.json()['id'], kind, amount, day,
+                                     'CF06' if kind == 'bank_fee' else 'CF02')
     response = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers())
     assert response.status_code == 200, response.text
     data = response.json()
@@ -207,14 +227,14 @@ def test_invalid_or_unrepresentable_report_period_is_a_structured_input_error(cl
     assert response.json()['error']['code'] == 'REPORT_SELECTION_INVALID'
 
 
-def test_cash_flow_period_opening_rolls_forward_pre_period_activity(client):
+def test_cash_flow_period_opening_rolls_forward_pre_period_activity(client, db):
     bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'CF-OPENING'}, headers=headers())
     assert bank.status_code == 200, bank.text
     assert client.post('/api/opening-balances', json={
         "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,'date': '2026-01-01', 'bank_balance': '100.00',
         'paid_in_capital': '100.00'}, headers=headers()).status_code == 200
-    assert client.post('/api/bank/entry', json={'entry_type': 'interest_income', 'amount': '50.00',
-        'transaction_date': '2026-06-21'}, headers=headers()).status_code == 200
+    _create_confirmed_bank_entry(db, bank.json()['id'], 'interest_income', '50.00',
+                                 '2026-06-21', 'CF02')
     report = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
         'date': '2026-09-30'}, headers=headers()).json()
     cash = {row['line_no']: row for row in report['cash_flow_statement']}
@@ -373,17 +393,14 @@ def test_trace_params_from_fill_list_match_direct_trace(client):
                                        'period_amount')['rules']}
 
 
-def test_cash_flow_trace_uses_bank_and_cash_transaction_sources(client):
+def test_cash_flow_trace_uses_bank_and_cash_transaction_sources(client, db):
     bank = client.post('/api/bank-accounts', json={
         "balance": 0,
         'bank_name': '虚构银行', 'account_number': 'TRACE-32-CF',
     }, headers=headers())
     assert bank.status_code == 200, bank.text
-    bank_entry = client.post('/api/bank/entry', json={
-        'entry_type': 'interest_income', 'amount': '50.00',
-        'transaction_date': '2026-09-12',
-    }, headers=headers())
-    assert bank_entry.status_code == 200, bank_entry.text
+    _create_confirmed_bank_entry(db, bank.json()['id'], 'interest_income', '50.00',
+                                 '2026-09-12', 'CF02')
     cash = client.post('/api/cash-flows/transactions', json={
         'type': 'inflow', 'amount': '100.00', 'flow_category': 'operating',
         'transaction_date': '2026-09-13', 'counter_account_code': '6001',

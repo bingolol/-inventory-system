@@ -19,7 +19,7 @@ from decimal import Decimal
 
 import pytest
 
-from account_codes import BANK_DEPOSITS, CASH_ON_HAND
+from account_codes import BANK_DEPOSITS, CASH_ON_HAND, FINANCIAL_EXPENSES
 
 PERIOD_START = datetime(2026, 6, 1)
 PERIOD_END = datetime(2026, 6, 30, 23, 59, 59)
@@ -148,6 +148,38 @@ def test_confirmed_flows_have_no_issues_and_full_sources(db, ledger_id):
     assert new['cash_balance_diff'] == legacy['cash_balance_diff'], '现金不平的差应与 legacy 相等'
 
 
+@pytest.mark.parametrize('direction,code,signed_amount', [
+    ('inflow', 'CF02', Decimal('12.50')),
+    ('outflow', 'CF06', Decimal('-8.25')),
+])
+def test_recognized_bank_entry_uses_posted_counterpart(
+    db, ledger_id, direction, code, signed_amount
+):
+    """正式识别的利息/手续费按已过账对方科目确认分类，不依赖摘要或项目码。"""
+    txn = _add_bank_txn(
+        db, amount=str(abs(signed_amount)), direction=direction,
+        item_code=None, description='银行识别流水')
+    lines = [(FINANCIAL_EXPENSES, Decimal('0'), abs(signed_amount)),
+             (BANK_DEPOSITS, abs(signed_amount), Decimal('0'))]
+    if direction == 'outflow':
+        lines = [(code_name, credit, debit) for code_name, debit, credit in lines]
+    _add_move(db, ledger_id, date(2026, 6, 15), lines,
+              source_type='bank_entry', source_id=txn.id, name='BANK-ENTRY')
+    db.commit()
+
+    legacy = _legacy(db)
+    new = _new(db)
+    from reports.definitions.cash_flow import CASH_FLOW
+    from reports.engine import ReportEngine
+    dsl = ReportEngine().execute(CASH_FLOW, _snapshot(db))
+
+    assert legacy['classification_issues'] == new['classification_issues'] == []
+    assert Decimal(str(dsl[code])) == signed_amount
+    assert Decimal(str(legacy['cf_details'][code])) == signed_amount
+    assert _refs_key(new['detail_sources'][code]) == {('bank_entry', txn.id)}
+    assert _refs_key(legacy['detail_sources'][code]) == {('bank_entry', txn.id)}
+
+
 # ═══ 场景 2：有未确认分类的流水 ═══
 
 def test_unconfirmed_flow_reported_and_excluded_from_sources(db, ledger_id):
@@ -257,15 +289,8 @@ def test_all_three_structures_match_legacy_when_all_confirmed(db, ledger_id):
             legacy['detail_sources'].get(code, [])), f'{code} 来源应与 legacy 一致'
 
 
-def test_unconfirmed_flow_makes_new_path_stricter_not_wrong(db, ledger_id):
-    """有未确认流水时：新路径金额**小于** legacy，差额恰好等于未确认流水的金额。
-
-    这是有意的口径差异（bigboss 拍板「推断不入金额」），不是 bug。判据不是
-    「两边相等」，而是「差额可解释」：
-    - legacy 把推断结果算进某行（金额大一块）；
-    - 新路径不算，但把同一笔流水放进 classification_issues（告警覆盖更全）。
-    两条加起来的钱必须对得上，否则就是有一笔记漏了或记重了。
-    """
+def test_unconfirmed_flow_is_excluded_from_amounts_on_both_paths(db, ledger_id):
+    """未确认流水既不进金额也不进来源，legacy 与 DSL 的净流量仍相等。"""
     from account_codes import MAIN_BUSINESS_INCOME
     _add_bank_txn(db, amount='600.00', direction='inflow', item_code='CF01')
     odd = _add_bank_txn(db, amount='45.00', direction='outflow', item_code=None,
@@ -288,17 +313,18 @@ def test_unconfirmed_flow_makes_new_path_stricter_not_wrong(db, ledger_id):
     for refs in new['detail_sources'].values():
         assert ('bank_entry', odd.id) not in _refs_key(refs)
 
-    # 差额可解释：legacy 把这一笔推断进了某个项目（它的既有行为），新路径没算
-    legacy_all = set()
-    for refs in legacy['detail_sources'].values():
-        legacy_all |= _refs_key(refs)
-    assert ('bank_entry', odd.id) in legacy_all, (
-        'legacy 应把未确认的银行流水推断进某个 CF 项目（这是它的既有行为）')
-    new_all = set()
-    for refs in new['detail_sources'].values():
-        new_all |= _refs_key(refs)
-    assert ('bank_entry', odd.id) not in new_all, (
-        '新路径不把推断结果算进来源——口径更严，差额即这笔流水')
+    from reports.definitions.cash_flow import CASH_FLOW
+    from reports.engine import ReportEngine
+    dsl = ReportEngine().execute(CASH_FLOW, _snapshot(db))
+    assert Decimal(str(dsl['net_cash_flow'])) == Decimal('600.00')
+    assert legacy['net_cash_flow'] == dsl['net_cash_flow']
+    assert Decimal(str(dsl['CF06'])) == Decimal('0.00')
+    assert Decimal(str(dsl['CF05'])) == Decimal('0.00')
+    for result in (legacy, new):
+        all_refs = set()
+        for refs in result['detail_sources'].values():
+            all_refs |= _refs_key(refs)
+        assert ('bank_entry', odd.id) not in all_refs
 
 
 # ═══ 形态判据：不依赖 legacy 的取数函数 ═══

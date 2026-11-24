@@ -48,6 +48,15 @@ beforeEach(() => {
 })
 
 describe('报表页金额下钻入口', () => {
+  it('底稿只走单路径取数，不再请求或渲染第二对账路径', async () => {
+    const wrapper = render()
+    await flushPromises()
+
+    expect(financeApi.getCWBBXQYKJZZ).toHaveBeenCalledWith('monthly', expect.any(String))
+    expect(wrapper.find('.cwbb-reconcile').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('表格视图金额是按钮，零金额行也可打开抽屉并带行次/列/锚点', async () => {
     const wrapper = render()
     await flushPromises()

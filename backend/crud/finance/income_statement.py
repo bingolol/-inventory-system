@@ -286,3 +286,22 @@ def generate_income_statement(db: Session, account_id: int, start_date: str, end
         "income_tax_expense": income_tax_expense.quantize(Q2, rounding=ROUND_HALF_UP),
         "net_profit": net_profit.quantize(Q2, rounding=ROUND_HALF_UP)
     }
+
+
+def income_statement_credibility(snapshot: LedgerSnapshot, values: dict) -> dict:
+    """利润表金额之外的分类缺口与已确认来源，不重新计算报表金额。"""
+    start, end = snapshot.window_start, snapshot.window_end
+    financial = _bank_financial_details(
+        snapshot.session, snapshot.account_id, snapshot.ledger, start, end)
+    expense = _confirmed_expense_details(
+        snapshot.session, snapshot.account_id, snapshot.ledger, start, end)
+    non_operating = classify_non_operating_expense(
+        snapshot.session, snapshot.ledger, snapshot.account_id, start, end)
+    return {
+        'financial_detail_move_ids': financial['source_move_ids'],
+        'financial_unclassified': (_d(values['financial_expenses'])
+                                   - financial['classified_financial_net']).quantize(Q2, rounding=ROUND_HALF_UP),
+        'expense_unknown': expense['unknown'],
+        'non_operating_expense_unclassified': serialize_lines(non_operating.unclassified),
+        'tax_late_fee_unclassified': serialize_lines(non_operating.tax_late_fee_unclassified),
+    }

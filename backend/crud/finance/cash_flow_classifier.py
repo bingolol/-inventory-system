@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 import models
 from enums import FlowCategory
-from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, OTHER_BUSINESS_INCOME, PAID_IN_CAPITAL, PAYROLL_PAYABLE, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, SURPLUS_RESERVE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, FINANCIAL_EXPENSES, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, OTHER_BUSINESS_INCOME, PAID_IN_CAPITAL, PAYROLL_PAYABLE, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, SURPLUS_RESERVE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE
 from lineage import reads
 from operation_result import EntityType
 
@@ -45,7 +45,9 @@ def _is_reversal_tx(tx):
 
 # 分类入口先取流水上的手工指定码：编码列是分类的优先输入，缺值才走规则推断
 @reads(models.BankTransaction.cash_flow_item_code_l2)
-def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) -> str | None:
+def classify_bank_transaction(
+    db: Session, tx, *, confirmed_only: bool = False, snapshot=None
+) -> str | None:
     """根据 BankTransaction 的关联实体和描述返回 CF 项目代码"""
     # 若已手工指定，直接复用
     if tx.cash_flow_item_code_l2:
@@ -110,6 +112,11 @@ def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) 
     if related_type == EntityType.PERSONAL_ADVANCE.value:
         # 个人垫付属于经营活动其他
         return "CF02" if is_inflow else "CF06"
+
+    if snapshot is not None:
+        codes = snapshot.source_account_codes(EntityType.BANK_ENTRY.value, tx.id)
+        if codes == {BANK_DEPOSITS, FINANCIAL_EXPENSES}:
+            return 'CF02' if is_inflow else 'CF06'
 
     if confirmed_only:
         return None

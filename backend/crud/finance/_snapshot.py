@@ -33,6 +33,7 @@
 """
 
 from collections import defaultdict
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -114,6 +115,13 @@ class LedgerSnapshot:
     def trace_account_codes(self) -> set[str]:
         """快照内出现过凭证行的科目编码集合（只读副本）。"""
         return set(self._trace_rows_by_code)
+
+    def balance_sheet_view(self):
+        """复用已加载数据，按累计口径计算资产负债表，不重新查询。"""
+        view = copy(self)
+        view._period_start = None
+        view._period_end = None
+        return view
 
     def iter_trace_rows(self):
         """遍历快照内全部 TraceItem（逐行，不分科目桶）。
@@ -602,9 +610,10 @@ class LedgerSnapshot:
 
         result = {code: (Decimal("0"), []) for code in CF_LINE_MAP}
         for txn in self.bank_transactions():
-            code = classify_bank_transaction(self._db, txn)
-            if code not in result:
-                result[code] = (Decimal("0"), [])
+            code = classify_bank_transaction(
+                self._db, txn, confirmed_only=True, snapshot=self)
+            if code is None:
+                continue
             sign = Decimal("1") if txn.transaction_type == "inflow" else Decimal("-1")
             amount, ids = result[code]
             result[code] = (amount + sign * _d(txn.amount_l1),
@@ -613,13 +622,13 @@ class LedgerSnapshot:
 
     def trace_cash_txns_classified(self) -> dict:
         """现金流水按 CF 项目分类聚合 → {cf_code: (net_amount, [(EntityType.CASH_FLOW.value, id), ...])}"""
-        from .cash_flow_classifier import classify_cash_flow_transaction, CF_LINE_MAP
+        from .cash_flow_classifier import classify_confirmed_cash_flow, CF_LINE_MAP
 
         result = {code: (Decimal("0"), []) for code in CF_LINE_MAP}
         for txn in self.cash_flow_transactions():
-            code = classify_cash_flow_transaction(txn)
-            if code not in result:
-                result[code] = (Decimal("0"), [])
+            code = classify_confirmed_cash_flow(self, txn)
+            if code is None:
+                continue
             sign = Decimal("1") if txn.type == "inflow" else Decimal("-1")
             amount, ids = result[code]
             result[code] = (amount + sign * _d(txn.amount_l1),

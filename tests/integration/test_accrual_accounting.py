@@ -798,7 +798,7 @@ def test_income_statement_includes_unpaid_expenses(client):
 # ═══════════════════════════════════════════════════════════
 
 def test_cash_flow_statement_from_bank_transactions(client):
-    """现金流量表应从银行流水自动生成"""
+    """无正式来源或项目码的手工银行流水只报缺口，不按摘要猜入金额。"""
     # 创建银行账户（balance=0）
     resp = client.post("/api/bank-accounts", json={
         "balance": 0,
@@ -832,9 +832,13 @@ def test_cash_flow_statement_from_bank_transactions(client):
     assert response.status_code == 200
     data = response.json()
 
-    # 验证：经营活动现金流入/流出（#122 种子精确值）
-    assert data["operating_activities"]["inflows"] == 50000.0
-    assert data["operating_activities"]["outflows"] == 30000.0
+    # 摘要“销售收款/采购付款”不是已确认分类，两笔都不得进入金额或来源。
+    assert data["operating_activities"]["inflows"] == 0.0
+    assert data["operating_activities"]["outflows"] == 0.0
+    assert data["net_cash_flow"] == 0.0
+    assert len(data["classification_issues"]) == 2
+    assert {issue["source_type"] for issue in data["classification_issues"]} == {"bank_entry"}
+    assert not any(data["detail_sources"].values())
 
 
 # ═══════════════════════════════════════════════════════════
