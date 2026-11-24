@@ -5,7 +5,7 @@
       <label>核对截至日期 <input type="date" v-model="asOf" aria-label="事实核对截至日期" @change="load" /></label>
       <el-button :disabled="loading || saving" @click="load">刷新事实</el-button>
     </div>
-    <p>能从付款、还款或库存流水推导的状态优先按系统结果展示；人工记录必须写明来源和依据。冲突显示「待核对」，不自动合并，也不改账面金额。</p>
+    <p class="section-description">能从付款、还款或库存流水推导的状态优先按系统结果展示；人工记录必须写明来源和依据。冲突显示「待核对」，不自动合并，也不改账面金额。</p>
     <p v-if="error" role="alert" class="fact-error">{{ error }}；当前无法判断已确认与未确认事实。</p>
     <p v-else-if="loading" role="status">正在查询业务事实…</p>
     <template v-else>
@@ -120,14 +120,25 @@ useAccountAwareData(load)
 </script>
 
 <style scoped>
-.d-fact-box { background: var(--bg-card); border: 1px solid var(--border-lighter); border-radius: 12px; padding: 18px; color: var(--text-primary); margin-bottom: 16px; }
+.d-fact-box { background: var(--bg-card); border: 1px solid var(--border-lighter); border-radius: 12px; padding: 24px; color: var(--text-primary); margin-bottom: 16px; }
 .card-header, .fact-title { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 h2 { font-size: 16px; margin: 0; }
 h3 { font-size: 14px; margin: 14px 0 6px; }
-p { font-size: 13px; line-height: 1.6; margin: 8px 0; }
+p { font-size: 14px; line-height: 1.8; margin: 8px 0; }
 .fact-error { color: var(--danger); }
 .fact-item { border-top: 1px solid var(--border-lighter); padding: 12px 0; overflow-wrap: anywhere; }
-label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; margin: 8px 0; }
+label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 14px; margin: 8px 0; }
 input, select { font: inherit; color: inherit; border: 1px solid var(--border-lighter); border-radius: 4px; padding: 6px; max-width: 100%; box-sizing: border-box; }
 summary { cursor: pointer; padding: 8px 0; }
+.card-header h2 { margin-right: auto; font-size: 18px; }
+.section-description { color: var(--text-secondary); max-width: 75ch; margin: 14px 0 20px; }
+.fact-group { margin-top: 24px; }
+.fact-group h3 { font-size: 16px; }
+.fact-group > p { color: var(--text-secondary); }
+.fact-title strong { font-size: 15px; }
+.fact-item p { max-width: 75ch; }
+input, select { background: var(--bg-card); }
+.fact-form-box { border-top: 1px solid var(--border-light); margin-top: 20px; padding-top: 8px; }
+.fact-form { padding: 16px; border-radius: 8px; background: var(--bg-hover); }
+@media (max-width: 600px) { .d-fact-box { padding: 18px 14px; } .card-header h2 { width: 100%; } }
 </style>

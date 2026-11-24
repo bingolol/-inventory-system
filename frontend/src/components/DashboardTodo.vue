@@ -5,7 +5,7 @@
       <label>核对截至日期 <input type="date" v-model="asOf" aria-label="待办核对截至日期" @change="load" /></label>
       <el-button :disabled="loading || saving" @click="load">刷新待办</el-button>
     </div>
-    <p>按本地业务与证据更新；未登记不代表外部未办理。完成事项自动消除，暂缓不改账面金额。</p>
+    <p class="section-description">按本地业务与证据更新；未登记不代表外部未办理。完成事项自动消除，暂缓不改账面金额。</p>
     <p v-if="noAccount" role="alert" class="todo-error">请先选择要操作的账本</p>
     <p v-else-if="error" role="alert" class="todo-error">
       待办查询失败；当前无法判断是否还有未完成事项。
@@ -28,12 +28,14 @@
       <article v-for="item in visibleItems" :key="item.key" class="todo-item" :data-task-key="item.key">
         <div class="todo-title"><strong>{{ item.title }}</strong><span class="status-badge info">{{ statusLabels[item.status] }}</span></div>
         <p v-if="item.decision_stale" role="alert" class="todo-stale">该决定因内容变化失效，请按当前情况重新核对。</p>
-        <p>{{ item.reason }}</p>
+        <p class="todo-reason">{{ item.reason }}</p>
         <p v-if="item.source?.last_error">执行失败：{{ item.source.last_error.message }}</p>
+        <div class="todo-meta">
         <p>所属期：{{ item.period_start || '待核实' }} 至 {{ item.period_end || '待核实' }} · {{ taxLabels[item.tax_kind] }}</p>
-        <p>历史身份：{{ identityLabels[item.taxpayer_identity?.type] }}；{{ item.taxpayer_identity?.source }}</p>
-        <p>期限：{{ item.deadline.status === 'confirmed' ? item.deadline.due_on : '待核实' }}<span v-if="item.deadline.overdue">（已超过已确认期限，请核对办理情况）</span>；{{ item.deadline.source }}</p>
-        <details><summary>查看来源及处理记录</summary><p>{{ sourceSummary(item.source) }}</p>
+
+        <p>期限：{{ item.deadline.status === 'confirmed' ? item.deadline.due_on : '待核实' }}<span v-if="item.deadline.overdue">（已超过已确认期限，请核对办理情况）</span></p>
+        </div>
+        <details class="todo-evidence"><summary>查看来源及处理记录</summary><p>历史身份：{{ identityLabels[item.taxpayer_identity?.type] }}；{{ item.taxpayer_identity?.source }}</p><p>期限依据：{{ item.deadline.source }}</p><p>{{ sourceSummary(item.source) }}</p>
           <p v-for="(row, index) in item.source.rows || item.source.differences || []" :key="index">{{ row.name }} · 行次 {{ row.line_no }}：原值 {{ row.external_amount ?? row.saved_amount ?? '未知' }}；当前 {{ row.current_amount ?? '未知' }}；差额 {{ row.current_difference ?? row.difference ?? '待核实' }}</p>
           <p v-for="row in item.source.assets || []" :key="`${row.quarter}-${row.column}`">第{{ row.quarter }}季度资产：外部 {{ row.external_amount }} 元，账内 {{ row.saved_amount ?? '未知' }} 元；差额 {{ row.difference ?? '待核实' }} 元；{{ row.source }}</p>
           <p v-for="row in item.source.taxes || []" :key="row.key">{{ row.label }}：外部 {{ row.external_amount ?? '未知' }} 元；差额 {{ row.difference ?? '待核实' }} 元；{{ row.basis }}</p>
@@ -41,7 +43,7 @@
           <p v-for="entry in item.decision_history" :key="entry.revision">记录 {{ entry.revision }}：{{ actionLabels[entry.action] }} · {{ entry.reason }} · {{ formatDateTime(entry.created_at) }}</p>
         </details>
         <div class="todo-actions">
-          <el-button @click="$router.push(item.route)">{{ todoActionLabel(item.kind) }}</el-button>
+          <el-button type="primary" plain @click="$router.push(item.route)">{{ todoActionLabel(item.kind) }}</el-button>
           <el-button :disabled="saving" @click="editDecision(item)">处理决定</el-button>
         </div>
         <form v-if="editing === item.key" @submit.prevent class="todo-form">
@@ -165,16 +167,30 @@ useAccountAwareData(load)
 </script>
 
 <style scoped>
-.d-todo-box { background: var(--bg-card); border: 1px solid var(--border-lighter); border-radius: 12px; padding: 18px; color: var(--text-primary); }
+.d-todo-box { background: var(--bg-card); border: 1px solid var(--border-lighter); border-radius: 12px; padding: 24px; color: var(--text-primary); }
 .card-header, .todo-title, .todo-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 h2 { font-size: 16px; margin: 0; }
-p { font-size: 13px; line-height: 1.6; margin: 8px 0; }
+p { font-size: 15px; line-height: 1.7; margin: 8px 0; }
 .todo-error { color: var(--danger); }
-.todo-item { border-top: 1px solid var(--border-lighter); padding: 16px 0; overflow-wrap: anywhere; }
-label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; margin: 8px 0; }
+.todo-item { border-top: 1px solid var(--border-lighter); padding: 18px 0; overflow-wrap: anywhere; }
+label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 14px; margin: 8px 0; }
 input { font: inherit; color: inherit; border: 1px solid var(--border-lighter); border-radius: 4px; padding: 6px; max-width: 100%; box-sizing: border-box; }
 .todo-form { padding: 8px 0; }
-pre { white-space: pre-wrap; font-size: 12px; line-height: 1.6; }
+pre { white-space: pre-wrap; font-size: 12px; line-height: 1.8; }
 summary { cursor: pointer; padding: 8px 0; }
 .todo-actions { margin-top: 8px; }
+.card-header h2 { margin-right: auto; font-size: 18px; }
+.section-description { color: var(--text-secondary); max-width: 75ch; margin: 14px 0 20px; }
+.todo-title strong { font-size: 16px; line-height: 1.6; }
+.todo-reason { max-width: 75ch; }
+.todo-evidence { color: var(--text-secondary); }
+.todo-evidence[open] { margin: 12px 0; padding: 0 16px 12px; background: var(--bg-hover); border-radius: 8px; }
+.todo-actions { margin-top: 14px; }
+input, select { background: var(--bg-card); }
+select { font: inherit; color: inherit; padding: 6px; border: 1px solid var(--border-light); border-radius: 4px; }
+.todo-form { margin-top: 16px; padding: 16px; background: var(--bg-hover); border-radius: 8px; }
+@media (max-width: 600px) { .d-todo-box { padding: 18px 14px; } .card-header h2 { width: 100%; } .todo-form { padding: 12px; } }
+.todo-meta { display: flex; flex-wrap: wrap; column-gap: 24px; color: var(--text-secondary); }
+.todo-meta p { margin: 4px 0; font-size: 14px; }
+@media (min-width: 1000px) { .todo-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 24px; } .todo-item > :not(.todo-actions) { grid-column: 1; } .todo-item > .todo-actions { grid-column: 2; grid-row: 1 / 4; align-self: start; margin-top: 0; } .todo-item > .todo-form { grid-column: 1 / -1; } }
 </style>

@@ -37,7 +37,7 @@ vi.mock('../../src/api/businessFacts', () => ({
 }))
 vi.mock('echarts/core', () => ({ use: vi.fn() }))
 vi.mock('echarts/charts', () => ({ LineChart: {} }))
-vi.mock('echarts/components', () => ({ GridComponent: {}, TooltipComponent: {} }))
+vi.mock('echarts/components', () => ({ GridComponent: {}, TooltipComponent: {}, LegendComponent: {} }))
 vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }))
 vi.mock('vue-echarts', () => ({ default: { template: '<div class="chart-stub" />' } }))
 
