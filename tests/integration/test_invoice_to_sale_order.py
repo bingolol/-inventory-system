@@ -138,6 +138,9 @@ class TestInvoiceAutoGenerateSaleOrder:
         r = client.post("/api/invoices/quick", json=payload,
                         headers={"X-Account-ID": str(aid), "X-Operator": "user"})
         assert r.status_code == 422, f"缺{missing_field}应返回422, 实际{r.status_code}: {r.text}"
+        error = r.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert missing_field in str(error["data"]), error
 
     def test_in_invoice_no_sale_order(self, client):
         """Behavior 6: 进项发票创建 → 自动生成采购单（不生成销售单）"""
@@ -192,3 +195,6 @@ class TestInvoiceAutoGenerateSaleOrder:
         r = client.post("/api/invoices/quick", json=payload,
                         headers={"X-Account-ID": str(aid), "X-Operator": "user"})
         assert r.status_code == 422, f"link_existing缺related_order_id应返回422, 实际{r.status_code}: {r.text}"
+        error = r.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert "related_order_id" in error["data"]["details"], error

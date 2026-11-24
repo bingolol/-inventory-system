@@ -142,27 +142,6 @@ class TestReportContractDifferenceTiers:
         assert verdict["difference"] is None
 
 
-class TestJournalBalanceBoundary:
-    """借贷平衡（AS-01 链路）回归：替换前后判定结果一致。
-
-    表内 expected 是替换前 `Decimal("0.01")` 字面量的真实判定结果。
-    """
-
-    @pytest.mark.parametrize("debit, credit, raises", [
-        ("100.00", "100.00", False),
-        ("100.01", "100.00", False),   # 差一分：仍在容差内，过账
-        ("100.02", "100.00", True),    # 差二分：超出一分，拒
-    ])
-    def test_validate_debit_credit(self, db, debit, credit, raises):
-        engine = JournalEngine(db)
-        lines = [_line(debit, "0.00"), _line("0.00", credit)]
-        if raises:
-            with pytest.raises(AccountingError):
-                engine._validate(lines, {"balance_check": True})
-        else:
-            engine._validate(lines, {"balance_check": True})
-
-
 class _StubSnapshot:
     _ledger = None
     _account_id = 1

@@ -155,3 +155,11 @@ def test_small_scale_inbound_special_6pct_accepted(client, db):
     }, headers=headers())
 
     assert response.status_code == 200, response.text
+    db.expire_all()
+    saved = db.query(models.Invoice).filter(
+        models.Invoice.invoice_no == invoice_no).one()
+    assert saved.direction == "in"
+    assert Decimal(str(saved.tax_rate_l1)) == Decimal("0.06")
+    assert Decimal(str(saved.amount_without_tax_l1)) == Decimal("1000.00")
+    assert Decimal(str(saved.tax_amount_l1)) == Decimal("60.00")
+    assert Decimal(str(saved.amount_with_tax_l1)) == Decimal("1060.00")

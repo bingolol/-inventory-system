@@ -692,22 +692,32 @@ def test_general_output_vat_unchanged_by_split(client, db):
     assert output_vat['passed'] is True
     assert '仅专票' not in output_vat['basis']
 
-def test_execute_flags_orphan_invoice_via_public_entry(client, db):
-    """接缝级：孤儿发票经 execute() 公开入口也必须被点名（不只私有方法内部）。
+def test_execute_flags_orphan_invoice_via_public_entry(client, db, monkeypatch):
+    """接缝级：身份段解析异常时，execute() 公开入口必须点名未覆盖发票。
 
     上面那条直测 `_assert_invoices_covered`，方法改名即红；
-    这条走 `TaxCheckEngine.execute`，钉的是「核对接口不静默少算」这个业务事实。
+    这条走 `TaxCheckEngine.execute`，注入“没有任何身份段”的异常状态，
+    钉的是「核对接口不静默少算」这个业务事实。
     """
+    import engine_tax_check
     from engine_tax_check import TaxCheckEngine
     from helpers import get_account_id
 
     _reverse_switch_identity(db)
     _out_invoice(db, "OUT-ORPHAN-PUBLIC", date(2026, 6, 10),
                  Decimal("5000.00"), Decimal("0.06"))
+    monkeypatch.setattr(engine_tax_check, "declaration_periods_for_window",
+                        lambda *args, **kwargs: [])
 
     engine = TaxCheckEngine(db, get_account_id())
     result = engine.execute("2026-06")
 
-    # execute 返回结构里必须带 warnings（或等价的提示通道）
-    warnings = result.get("warnings") or engine.warnings
-    assert isinstance(warnings, list)
+    # 公开入口必须点名具体孤儿发票与日期，且不能把它伪装成已覆盖明细。
+    warnings = result["warnings"]
+    assert any(
+        "OUT-ORPHAN-PUBLIC" in warning and "2026-06-10" in warning
+        and "未纳入核对" in warning
+        for warning in warnings
+    ), warnings
+    assert all(line["invoice_no"] != "OUT-ORPHAN-PUBLIC"
+               for line in result["invoice_lines"])

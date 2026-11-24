@@ -212,6 +212,12 @@ class TestPaymentRegistrationPatch:
         created = _register(client, payer_name_l1="张三").json()["data"]
         resp = _patch(client, created["id"], {"payer_name_l1": None})
         assert resp.status_code == 422, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert "payer_name_l1" in error["data"]["details"], error
+        listed = client.get("/api/tax/payment-registrations", headers=HEADERS).json()
+        saved = next(row for row in listed if row["id"] == created["id"])
+        assert saved["payer_name_l1"] == "张三"
 
     def test_patch_rejects_fields_outside_verifiable_scope(self, client):
         """amount_l1/status/payment_id 不在待核范围，extra=forbid 直接拒。"""
@@ -220,11 +226,17 @@ class TestPaymentRegistrationPatch:
                      {"payment_id": 1}, {"nonsense": 1}):
             resp = _patch(client, created["id"], body)
             assert resp.status_code == 422, f"{body}: {resp.text}"
+            error = resp.json()["error"]
+            assert error["code"] == "VALIDATION_ERROR", error
+            assert next(iter(body)) in error["data"]["fields"], error
 
     def test_patch_empty_changes_rejected(self, client):
         created = _register(client).json()["data"]
         resp = _patch(client, created["id"], {})
         assert resp.status_code == 422, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert "没有提供任何订正字段" in error["data"]["details"], error
 
     def test_no_delete_route(self, client):
         """事实层只增改：不提供删除，登记订正后仍在。"""

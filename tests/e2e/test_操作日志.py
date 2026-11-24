@@ -371,23 +371,6 @@ class TestGetOperatorDependency:
             get_operator(authorization="")
         assert exc.value.code is ErrorCode.AUTH_REQUIRED
 
-    def test_get_operator_tokenless_ai_is_rejected(self):
-        """无令牌时声明 ai 也不能当身份：兜底通道已删除。"""
-        from account_dep import get_operator
-        from errors import BusinessError, ErrorCode
-        with pytest.raises(BusinessError) as exc:
-            get_operator(authorization="")
-        assert exc.value.code is ErrorCode.AUTH_REQUIRED
-
-    def test_get_operator_tokenless_user_is_rejected(self):
-        """无令牌时声明 user 同样拒绝。"""
-        from account_dep import get_operator
-        from errors import BusinessError, ErrorCode
-        with pytest.raises(BusinessError) as exc:
-            get_operator(authorization="")
-        assert exc.value.code is ErrorCode.AUTH_REQUIRED
-
-
 # ═══════════════════════════════════════════════════════════════
 # 测试 6: 端到端 - AI 完整生命周期（创建销售单 + User 删除）
 # 验证：operator 区分 + created_at 是本地时间

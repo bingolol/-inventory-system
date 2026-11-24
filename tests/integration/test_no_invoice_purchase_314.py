@@ -197,28 +197,44 @@ class TestNoInvoicePurchaseIdempotency:
 
 class TestNoInvoicePurchaseValidation:
     @pytest.mark.parametrize("quantity", [0, -3])
-    def test_non_positive_quantity_rejected(self, client, quantity):
+    def test_non_positive_quantity_rejected(self, client, db, quantity):
         """数量必须为正：0 与负数都拒（与销售侧同一口径）。"""
         supplier_id = _supplier_id(client)
         product_id, _ = api_create_product(client, _headers())
+        orders_before = db.query(PurchaseOrder).count()
+        moves_before = db.query(StockMove).count()
         resp = _post_no_invoice(
             client, supplier_id=supplier_id,
             items=[{"product_id": product_id, "quantity": quantity,
                     "unit_price": "100.00"}],
         )
         assert resp.status_code == 422, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert "quantity" in error["data"]["fields"], error
+        db.expire_all()
+        assert db.query(PurchaseOrder).count() == orders_before
+        assert db.query(StockMove).count() == moves_before
 
     @pytest.mark.parametrize("unit_price", ["0", "-1.00"])
-    def test_non_positive_unit_price_rejected(self, client, unit_price):
+    def test_non_positive_unit_price_rejected(self, client, db, unit_price):
         """单价必须为正：0 与负数都拒。"""
         supplier_id = _supplier_id(client)
         product_id, _ = api_create_product(client, _headers())
+        orders_before = db.query(PurchaseOrder).count()
+        moves_before = db.query(StockMove).count()
         resp = _post_no_invoice(
             client, supplier_id=supplier_id,
             items=[{"product_id": product_id, "quantity": 1,
                     "unit_price": unit_price}],
         )
         assert resp.status_code == 422, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert "unit_price" in error["data"]["fields"], error
+        db.expire_all()
+        assert db.query(PurchaseOrder).count() == orders_before
+        assert db.query(StockMove).count() == moves_before
 
     def test_unknown_purpose_rejected_and_audited(self, client, db):
         supplier_id = _supplier_id(client)

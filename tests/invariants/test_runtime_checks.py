@@ -206,17 +206,17 @@ class TestAPI完整性:
         assert "无运行时校验函数" in vs[0].message
 
     def test_无context字段时不报错(self, db):
-        """空 context 应返回空违规,不抛异常"""
+        """空 context 不猜事实：逐条规则都必须返回精确空违规列表。"""
         from rules import validate_rules_runtime
         for rule_id in ["AS-01", "AS-02", "AS-03", "AS-04", "AS-05", "AS-06", "AS-07"]:
             vs = validate_rules_runtime(db, rule_id, {})
-            assert isinstance(vs, list), f"{rule_id} 应返回列表"
+            assert vs == [], f"{rule_id} 空 context 应无违规，实际 {[v.message for v in vs]}"
 
     def test_validate_all_runtime不抛异常(self, db):
-        """validate_all_runtime 对空 context 应不抛异常"""
+        """validate_all_runtime 对空 context 应返回精确空结果。"""
         from rules import validate_all_runtime
         vs = validate_all_runtime(db, {})
-        assert isinstance(vs, list)
+        assert vs == [], [v.message for v in vs]
 
     def test_8条规则全部注册(self):
         """运行时校验表恰好是 AS-01~07 + AS-15 这 8 条，不多不少。

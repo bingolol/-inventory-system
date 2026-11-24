@@ -88,12 +88,20 @@ class TestVATDeclaration:
         assert data["data"]["vat_payable_l1"] == 0.0
 
     def test_declare_duplicate_period_fails(self, client):
-        """同一期间重复提交 VAT 申报 → 409"""
+        """同一期间重复提交 VAT 申报 → 409；前置快照由本用例自建。"""
+        created = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q2",
+            "taxpayer_type": "small_scale",
+        }, headers=HEADERS)
+        assert created.status_code in (200, 201), created.text
         resp = client.post("/api/tax/declare", json={
             "period": "2026-Q2",
             "taxpayer_type": "small_scale",
         }, headers=HEADERS)
-        assert resp.status_code == 409
+        assert resp.status_code == 409, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "DUPLICATE_DECLARATION", error
+        assert "2026-Q2" in error["message"], error
 
     def test_pending_declarations_returns_list(self, client):
         """查询待申报期间 → 返回列表"""
@@ -104,7 +112,12 @@ class TestVATDeclaration:
         assert len(items) >= 1, "待申报列表不应为空"
 
     def test_list_declarations_contains_q2(self, client):
-        """查询已申报列表 → 包含 Q2"""
+        """查询已申报列表 → 包含本用例自建的 Q2 快照。"""
+        created = client.post("/api/tax/declare?force=true", json={
+            "period": "2026-Q2",
+            "taxpayer_type": "small_scale",
+        }, headers=HEADERS)
+        assert created.status_code in (200, 201), created.text
         resp = client.get("/api/tax/declarations", headers=HEADERS)
         assert resp.status_code == 200
         decls = resp.json()
@@ -205,6 +218,10 @@ class TestIncomeTaxDeclaration:
             "declared_prepaid_cumulative": 0,
         }, headers=HEADERS)
         assert resp.status_code == 409, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "DECLARATION_OVERRIDE_CONFIRM_REQUIRED", error
+        assert error["action"] == "user_confirm", error
+        assert "2026-Q3" in error["message"], error
 
     def test_list_income_tax_declarations(self, client):
         resp = client.get("/api/tax/income-tax-declarations", headers=HEADERS)

@@ -188,6 +188,40 @@ class TestPendingLaborTransferGate:
             'entry_ids': [entry_id],
         }, headers=HEADERS)
         assert transfer.status_code == 200, transfer.text
+        body = transfer.json()
+        transfer_id = body['entity_id']
+        assert body['data']['transfer_id'] == transfer_id
+        assert body['data']['project_id'] == project_id
+        assert _exact(body['data']['amount']) == Decimal('200.00')
+        assert body['data']['entry_count'] == 1
+        assert body['data']['status'] == 'posted'
+        assert body['data']['voucher_ref'] is not None
+
+        db.expire_all()
+        batch = db.query(models.ProjectCostTransfer).filter_by(id=transfer_id).one()
+        assert _exact(batch.amount_l1) == Decimal('200.00')
+        assert batch.entry_count == 1
+        items = db.query(models.ProjectCostTransferItem).filter_by(transfer_id=transfer_id).all()
+        assert len(items) == 1
+        assert items[0].project_cost_entry_id == entry_id
+        assert _exact(items[0].amount_l1) == Decimal('200.00')
+
+        move = db.query(AccountMove).filter_by(
+            source_type=EntityType.PROJECT_TRANSFER.value,
+            source_id=transfer_id,
+            is_reversal=False,
+        ).one()
+        lines = db.query(AccountMoveLine).filter_by(move_id=move.id).all()
+        assert sum((_d(line.debit_l2) for line in lines), Decimal('0')) == Decimal('200.00')
+        assert sum((_d(line.credit_l2) for line in lines), Decimal('0')) == Decimal('200.00')
+        amounts_by_code = {}
+        for line in lines:
+            code = db.query(LedgerAccount.code).filter_by(id=line.ledger_account_id).one()[0]
+            amounts_by_code[code] = (_d(line.debit_l2), _d(line.credit_l2))
+        assert amounts_by_code == {
+            MAIN_BUSINESS_COST: (Decimal('200.00'), Decimal('0')),
+            PRODUCTION_COST: (Decimal('0'), Decimal('200.00')),
+        }
 
 
 class TestLaborConfirm:

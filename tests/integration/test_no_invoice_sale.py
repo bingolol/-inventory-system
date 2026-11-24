@@ -259,24 +259,40 @@ class TestNoInvoiceSaleValidation:
         assert "idempotency_key" in error["data"]["fields"], error
 
     @pytest.mark.parametrize("quantity", [0, -2])
-    def test_non_positive_quantity_rejected(self, client, quantity):
+    def test_non_positive_quantity_rejected(self, client, db, quantity):
         product_id = _seed_stock(client)
+        orders_before = db.query(SaleOrder).count()
+        moves_before = db.query(StockMove).count()
         resp = _post_no_invoice_sale(
             client,
             items=[{"product_id": product_id, "quantity": quantity,
                     "gross_unit_price": "10.00"}],
         )
         assert resp.status_code == 422, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert "quantity" in error["data"]["fields"], error
+        db.expire_all()
+        assert db.query(SaleOrder).count() == orders_before
+        assert db.query(StockMove).count() == moves_before
 
     @pytest.mark.parametrize("price", ["0", "-1.00"])
-    def test_non_positive_price_rejected(self, client, price):
+    def test_non_positive_price_rejected(self, client, db, price):
         product_id = _seed_stock(client)
+        orders_before = db.query(SaleOrder).count()
+        moves_before = db.query(StockMove).count()
         resp = _post_no_invoice_sale(
             client,
             items=[{"product_id": product_id, "quantity": 1,
                     "gross_unit_price": price}],
         )
         assert resp.status_code == 422, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR", error
+        assert "gross_unit_price" in error["data"]["fields"], error
+        db.expire_all()
+        assert db.query(SaleOrder).count() == orders_before
+        assert db.query(StockMove).count() == moves_before
 
     def test_insufficient_stock_rejected_and_audited(self, client, db):
         product_id = _seed_stock(client, quantity=2)
