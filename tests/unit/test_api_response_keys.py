@@ -189,12 +189,10 @@ def _site_label(rel: str, scope: str, func: str, ordinal: int) -> str:
 # 首轮分类表完成后回填；空集合表示还没有已登记的既存漂移/未解析项。
 # 被 _NON_RESPONSE_KEYS 跳过的 (端点, root) 条数。新增跳过点必须同轮改这个数字，
 # 逼人确认那是前端语言操作而不是漏判的响应键（配 test_skipped_non_response_keys_are_counted）。
-KNOWN_SKIPPED_ROOTS_COUNT = 3  # 实测：GET /api/accounts 读 some、GET /api/intakes 读 append、
+KNOWN_SKIPPED_ROOTS_COUNT = 2  # 实测：GET /api/accounts 读 some、
 # GET /api/personal-advances/repayments/unallocated 读 length（列表 ref 的数组长度，无键读取）
 
 KNOWN_MISMATCHES: frozenset[tuple[str, str, str]] = frozenset({
-    ('frontend/src/components/FixedAssetsTab.vue#loadData#getFixedAssets', ('GET', '/api/fixed-assets'), 'count'),
-    ('frontend/src/components/FixedAssetsTab.vue#loadData#getFixedAssets', ('GET', '/api/fixed-assets'), 'message'),
     ('frontend/src/components/ReportVersionPanel.vue#load#listReportVersions', ('GET', '/api/report-versions'), 'id'),
     ('frontend/src/components/invoices/RedInvoiceDialog.vue#loadOptions#getInvoices', ('GET', '/api/invoices'), 'data'),
     ('frontend/src/components/invoices/RedInvoiceDialog.vue#loadOriginal#getInvoice', ('GET', '/api/invoices/{}'), 'data'),
@@ -202,11 +200,6 @@ KNOWN_MISMATCHES: frozenset[tuple[str, str, str]] = frozenset({
     # 成因：作用域解析未识别 const 声明的箭头函数，loadReconciliation 体内读 `exists`
     # （GET /bank/reconciliation 三态返回含 exists，后端已核）被误绑到上一作用域的
     # getBankAccounts；真实端点响应含该键，此条目登记的是判据归因局限而非真漂移。
-    ('frontend/src/views/BankReconcile.vue#loadBankAccounts#getBankAccounts', ('GET', '/api/bank-accounts'), 'exists'),
-    ('frontend/src/views/CashFlow.vue#load#getCashFlowTransactions', ('GET', '/api/cash-flows/transactions'), 'beginning_cash_balance'),
-    ('frontend/src/views/CashFlow.vue#load#getCashFlowTransactions', ('GET', '/api/cash-flows/transactions'), 'ending_cash_balance'),
-    ('frontend/src/views/CashFlow.vue#load#getCashFlowTransactions', ('GET', '/api/cash-flows/transactions'), 'net_cash_flow'),
-    ('frontend/src/views/FundTransactions.vue#loadCustomers#getCustomers', ('GET', '/api/customers'), 'summary'),
 })
 KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     # 周期费用计划：整包赋值给组件状态后按 item 逐条渲染（金额未知为 null 不填 0），
@@ -219,12 +212,9 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     # 期间资格事实行列表整表赋值给表格（rows.value = await ...），无逐键读取可静态
     # 核对；行键形状由 schemas.qualification.QualificationFactOut 与
     # tests/integration/test_qualification_facts.py 的 CRUD/形状断言钉住。
-    'frontend/src/components/QualificationFacts.vue#loadAll#listQualificationFacts -> GET /api/accounts/{}/qualification-facts',
     # #266：两处响应经 normalizeTraceReadings 统一抽 values/contributions 后再进组件，
     # 静态解析穿不进该函数，键读取由它一处看管（读 value/contributions，与后端
     # trace 模式响应键一致，组件级 vitest 覆盖）。
-    'frontend/src/components/BalanceSheet.vue#loadBalanceSheet#getBalanceSheet -> GET /api/financial-reports/balance-sheet',
-    'frontend/src/components/IncomeStatement.vue#load#getIncomeStatement -> GET /api/financial-reports/income-statement',
     'frontend/src/components/IntakeBusiness.vue#load#getBusiness -> GET /api/intakes/{}/business',
     'frontend/src/components/OrderListView.vue#loadPartnerOptions#getCustomers -> GET /api/customers',
     'frontend/src/components/OrderListView.vue#loadPartnerOptions#getSuppliers -> GET /api/suppliers',
@@ -256,7 +246,6 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     # #367：银行流水改走 readResource，请求闭包只发请求；行形状由 decodePage（items 必须
     # 是数组、total 必须是数）与 BankBalanceDisplay.test.js 的三态用例钉住。
     'frontend/src/views/BankAccounts.vue#request#getBankTransactions -> GET /api/bank-transactions',
-    'frontend/src/views/Backup.vue#loadBackups#listBackups -> GET /api/backup/list',
     'frontend/src/views/FundTransactions.vue#loadDeclarationStatus#getDeclarationStatus -> GET /api/tax/declaration-status',
     'frontend/src/views/KnowledgeRules.vue#loadCoverage#getKnowledgeCoverage -> GET /api/knowledge/coverage',
     'frontend/src/views/KnowledgeRules.vue#loadGaps#getKnowledgeGaps -> GET /api/knowledge/gaps',
@@ -288,9 +277,29 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     # 页面与组件只写 `fromTaxReport(await api.getXxx(...))`——读键发生在另一个文件里，
     # 本文件静态解析看不到；键集由 fromTaxReport 的白名单（output_tax_l1/input_tax_l1/
     # vat_payable_l1、total_revenue_l1）与 taxDeclarationAdapters.test.js 钉住。
-    'frontend/src/components/VATReportSection.vue#getTaxReport#getTaxReport -> GET /api/tax-report',
-    'frontend/src/components/VATReportSection.vue#getMonthlyTaxReport#getTaxReportMonthly -> GET /api/tax-report/monthly',
     'frontend/src/views/Invoices.vue#fetchTaxStats#getTaxReport -> GET /api/tax-report',
+    # ── #368 全站收敛：以下调用点把请求闭包交给 readResource，读键发生在 decode 里 ──
+    # 静态解析穿不进「闭包 → 资源 → 解码器」这条链，逐个登记并写明覆盖它的测试；
+    # 契约由 frontend/tests/unit/readResource.test.js（缺键/非数组/迟到响应）与
+    # readResourceAdoption.test.js（各页失败态落 error、不渲染空态）钉住。
+    'frontend/src/components/BalanceSheet.vue#request#getBalanceSheet -> GET /api/financial-reports/balance-sheet',
+    'frontend/src/components/FinancialSummary.vue#request#getFinancialSummary -> GET /api/financial-reports/financial-summary',
+    'frontend/src/components/FixedAssetsTab.vue#request#getFixedAssets -> GET /api/fixed-assets',
+    'frontend/src/components/IncomeStatement.vue#request#getIncomeStatement -> GET /api/financial-reports/income-statement',
+    'frontend/src/components/InventorySection.vue#request#getInventory -> GET /api/inventory',
+    'frontend/src/components/OpeningBalanceTab.vue#request#getOpeningBalances -> GET /api/opening-balances',
+    'frontend/src/components/QualificationFacts.vue#request#listQualificationFacts -> GET /api/accounts/{}/qualification-facts',
+    'frontend/src/components/VATReportSection.vue#request#getTaxReport -> GET /api/tax-report',
+    'frontend/src/components/VATReportSection.vue#request#getTaxReportMonthly -> GET /api/tax-report/monthly',
+    'frontend/src/views/AccountingGuide.vue#request#getAccountingGuide -> GET /api/accounting-guide',
+    'frontend/src/views/Backup.vue#request#listBackups -> GET /api/backup/list',
+    'frontend/src/views/BankReconcile.vue#request#getReconciliation -> GET /api/bank/reconciliation',
+    'frontend/src/views/CashFlow.vue#request#getCashFlowTransactions -> GET /api/cash-flows/transactions',
+    'frontend/src/views/Expenses.vue#request#getExpenses -> GET /api/expenses',
+    'frontend/src/views/IntakeInbox.vue#request#listIntakes -> GET /api/intakes',
+    'frontend/src/views/Personal.vue#request#getPersonalTransactions -> GET /api/personal',
+    'frontend/src/views/PersonalAdvances.vue#request#getPersonalAdvances -> GET /api/personal-advances',
+    'frontend/src/views/ProjectCost.vue#request#getProjects -> GET /api/projects',
 })
 KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('DELETE', '/api/bank-accounts/{}'),
@@ -350,6 +359,10 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     # 静态解析不到键；键形状由 tests/integration/test_bank_txn_recognize.py 钉住。
     ('POST', '/api/bank-transactions/{}/recognize'),
     ('POST', '/api/bank-transactions/{}/reverse'),
+    # classify：认领现金流分类（POST 认领 / DELETE 撤销），同样 dispatch 透传信封；
+    # 键形状由 tests/integration/test_bank_flow_classification_379.py 钉住。
+    ('POST', '/api/bank-transactions/{}/classify'),
+    ('DELETE', '/api/bank-transactions/{}/classify'),
     ('POST', '/api/business-facts'),
     ('POST', '/api/business-todos/decision'),
     ('POST', '/api/cash-flows/transactions/{}/reverse'),

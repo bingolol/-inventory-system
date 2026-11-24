@@ -1,25 +1,30 @@
 """利润表行口径一致性锁（#347）。
 
-「利润表某一行 = 哪些科目按什么方向合成」在仓里有多处声明。本文件把它们钉在一起：
-任何一处改了科目组成而其它处没跟，这里就红。
+「利润表某一行 = 哪些科目按什么方向合成」只应该在一处声明：DSL
+（`reports/definitions/income_statement.py`）。本文件钉住「别处不再另写一份」：
+
+- `_profit` 常量 ↔ income_statement 模块别名（同一对象，不许拆）；
+- DSL 声明 ↔ `_profit` 常量（科目组成与方向一致）；
+- **下钻取数计划从 DSL 编译**（`reports/pnl_plans.py`）：每个可下钻的取数键
+  都有计划，且计划的科目/方向等于 DSL 声明——这是「删掉平行表」之后的替代锁，
+  原来钉 `IS_SIMPLE_SOURCES` 的那几条在这里改成钉「计划由 DSL 派生」。
 
 钉的是**科目集合与方向**，不是取数实现——DSL 引擎走 LedgerSnapshot 内存聚合、
 _ledger_independent_profit 走 SQL 直查，两条路径必须保持独立（差异即对账证据）。
-
-覆盖：
-- _profit 常量 ↔ income_statement 模块别名（本票已合并为同一对象，锁住不许再拆）
-- DSL 声明（reports/definitions/income_statement.py）↔ _profit 常量
-- report_trace.IS_SIMPLE_SOURCES ↔ DSL 声明
 """
 from crud.finance import _profit
 from crud.finance import income_statement as is_mod
 from reports.definitions.income_statement import INCOME_STATEMENT
 from reports.dsl import Formula
-from services.report_trace import (
-    IS_EXPENSE_DETAILS, IS_SIMPLE_SOURCES, IS_SURCHARGE_SUB_CODES,
-)
+from reports.pnl_plans import all_planned_keys, plan_for
 
 DSL_KEYS = {f.key for f in INCOME_STATEMENT}
+
+# 汇总行由 SUM_FIELDS 派生，不按科目取凭证行，因此没有取数计划。
+SUMMARY_KEYS = {
+    f.key for f in INCOME_STATEMENT
+    if f.source.formula == Formula.SUM_FIELDS
+}
 
 
 def _field(key):
@@ -103,75 +108,103 @@ def test_non_operating_codes_match_dsl():
             f'non_operating_expense 第{index}段不一致: {sorted(part_codes)}')
 
 
-def test_trace_simple_sources_declare_no_unknown_accounts():
-    """下钻取数键声明的科目必须都在 DSL 里出现。
+# ═══ 取数计划从 DSL 编译（原「平行表 ↔ DSL」锁的替代） ═══
 
-    IS_SIMPLE_SOURCES 按取数键（与 DSL 字段同名）声明科目；这里验每个取数键的科目
-    都能在 DSL 的对应字段里找到，且方向一致——防止下钻口径与报表口径各走各的。
+# 不按科目取凭证行的字段：汇总行由子字段求和，ESCAPE_HATCH 走自定义 resolver。
+# 这两类没有取数计划，装配层按各自的专门策略处理。
+NON_ROW_FORMULAS = {
+    Formula.SUM_FIELDS,
+    Formula.ESCAPE_HATCH,
+}
+
+
+def test_every_row_key_has_a_plan_except_summary_lines():
+    """每个按科目取行的字段都必须有取数计划；汇总行与逃生口没有计划。"""
+    planned = set(all_planned_keys())
+    row_keys = {f.key for f in INCOME_STATEMENT
+                if f.source.formula not in NON_ROW_FORMULAS}
+    missing = row_keys - planned
+    assert not missing, f'这些行有科目声明但没有取数计划: {sorted(missing)}'
+
+
+def test_plan_parts_equal_dsl_declaration():
+    """计划的科目与方向必须等于 DSL 声明——计划里多一个或少一个科目都红。
+
+    这是「删掉 IS_SIMPLE_SOURCES 之后」的替代判据：以前比的是两张表，
+    现在比的是「DSL 声明」与「从它编译出来的计划」。
     """
     problems = []
-    for key, parts in IS_SIMPLE_SOURCES.items():
-        if key not in DSL_KEYS:
-            continue  # 缺口由 test_trace_tax_detail_keys_are_registered_gaps 显式钉住
+    for key in all_planned_keys():
+        plan = plan_for(key)
+        declared = {(code, part.side) for part in plan.parts for code in part.codes}
+        expected = set()
+        source = _field(key).source
+        if source.formula == Formula.COMPOSITE:
+            for part in source.parts:
+                for code in part.codes:
+                    expected.add((code, part.side))
+        else:
+            for code in source.codes or ():
+                expected.add((code, 'net' if source.formula == Formula.PERIOD_NET
+                              else 'debit'))
+        if declared != expected:
+            problems.append(
+                f'{key}: 计划 {sorted(declared)} vs DSL {sorted(expected)}')
+    assert not problems, problems
 
-        dsl_codes = set(_dsl_codes(key))
-        if not dsl_codes:
+
+def test_plan_prefix_matches_dsl_prefix_switch():
+    """计划的前缀开关必须等于 DSL 声明：子科目展开口径只由 DSL 决定。"""
+    problems = []
+    for key in all_planned_keys():
+        plan = plan_for(key)
+        source = _field(key).source
+        if source.formula == Formula.COMPOSITE:
+            continue  # 组合式的前缀是逐 Part 声明，已在 test_plan_parts_equal_dsl 里覆盖
+        expected = source.prefix_match
+        actual = plan.parts[0].prefix if plan.parts else False
+        if actual != expected:
+            problems.append(f'{key}: 计划 prefix={actual} vs DSL {expected}')
+    assert not problems, problems
+
+
+def test_plan_expense_categories_match_dsl():
+    """费用明细键的类别集合必须等于 DSL 的 ExpenseCategory 声明。"""
+    problems = []
+    for key in all_planned_keys():
+        plan = plan_for(key)
+        field = _field(key)
+        if field.source.formula != Formula.EXPENSE_CATEGORY:
+            assert plan.kind != 'expense_category', f'{key} 不是费用类别行却编成了类别计划'
             continue
-        declared = {code for code, _side in parts}
-        if not declared <= dsl_codes:
-            problems.append(f'{key}: 下钻多声明了 {sorted(declared - dsl_codes)}')
-        # 反向也要钉：DSL 少算一个科目时，下钻声明会变成「多出来的」对不上，
-        # 但只有当该行是纯叶子行（DSL 全部科目都该被下钻覆盖）时才成立。
-        # 汇总行由 SUM_FIELDS 派生，不在此列。
+        if set(plan.categories) != set(field.source.expense_categories):
+            problems.append(
+                f'{key}: 计划类别 {sorted(plan.categories)} vs '
+                f'DSL {sorted(field.source.expense_categories)}')
     assert not problems, problems
 
 
-def test_dsl_leaf_lines_cover_their_trace_keys():
-    """叶子行：DSL 声明的科目必须被下钻取数键完整覆盖（反向包含）。
+def test_plan_surcharge_fallback_matches_profit_constants():
+    """税金及附加计划的子科目回退清单 == _profit.SURCHARGE_SUB_CODES。"""
+    plan = plan_for('tax_surcharges')
+    assert set(plan.fallback_codes) == set(_profit.SURCHARGE_SUB_CODES)
 
-    只验单向（下钻 ⊆ DSL）会漏掉「DSL 少算一个科目」——那种情况下下钻仍然
-    是子集，测试照绿。这里补反向，两个方向都钉住。
-    汇总行（gross_profit / operating_profit 等）由 SUM_FIELDS 派生，不参与。
+
+def test_interest_plan_is_bank_financial_only():
+    """利息费用行的计划必须是 bank_financial：把手续费全额算进来会虚构金额。"""
+    plan = plan_for('interest_net_expense')
+    assert plan is not None
+    assert plan.kind == 'bank_financial'
+
+
+def test_no_parallel_simple_sources_table_in_trace():
+    """下钻模块不许再持有「取数键 → 科目」的平行表。
+
+    #347 时这份表叫 IS_SIMPLE_SOURCES / IS_EXPENSE_DETAILS；删掉之后科目与方向
+    只从 DSL 编译。这里直接扫模块属性，任何人重新引入同名或同形声明都会红。
     """
-    leaf_keys = [key for key, _parts in IS_SIMPLE_SOURCES.items() if key in DSL_KEYS]
-    problems = []
-    for key in leaf_keys:
-        declared = {code for code, _side in IS_SIMPLE_SOURCES[key]}
-        for index, part_codes in enumerate(_dsl_parts(key)):
-            if not part_codes:
-                continue
-            if not part_codes <= declared:
-                problems.append(
-                    f'{key} 第{index}段: DSL 声明了 {sorted(part_codes - declared)} 但下钻未覆盖')
-    assert not problems, problems
+    from services import report_trace
 
-
-def test_trace_surcharge_sub_codes_match_profit():
-    """下钻的附加税子科目清单 == _profit.SURCHARGE_SUB_CODES。"""
-    assert set(IS_SURCHARGE_SUB_CODES) == set(_profit.SURCHARGE_SUB_CODES)
-
-
-def test_expense_detail_keys_are_registered_gaps():
-    """费用明细取数键在 DSL 里必须有同名字段（#361 已全部补齐）。
-
-    改动前这五个键是已登记缺口；#361 给 DSL 补了 `ExpenseCategory` 公式与五个
-    字段后缺口清零。本用例从「钉缺口」改成「钉已补齐」——将来若有人删掉其中
-    一个字段，这里立刻红，而不是让下钻与 DSL 又悄悄分叉。
-    """
-    assert set(IS_EXPENSE_DETAILS) <= DSL_KEYS, (
-        f'费用明细取数键在 DSL 里缺字段: {sorted(set(IS_EXPENSE_DETAILS) - DSL_KEYS)}')
-
-
-def test_trace_tax_detail_keys_are_registered_gaps():
-    """税种明细取数键在 DSL 里必须有同名字段（#361 已补齐 6 个，只剩 1 个缺口）。
-
-    #361 补了 resource_tax / land_appreciation_tax / property_tax / land_use_tax /
-    vehicle_vessel_tax / stamp_tax 六个字段；`environmental_tax` 仍是缺口——它是
-    环境保护税，底稿第 10 行把它与教育费附加合并展示，DSL 侧尚未建字段。
-    这个缺口已登记，补上时本用例会红，提醒同步收口。
-    """
-    known_gaps = {'environmental_tax'}
-    actual = set(IS_SIMPLE_SOURCES) - DSL_KEYS
-    assert actual == known_gaps, (
-        f'下钻取数键与 DSL 字段的缺口变化: 新增 {sorted(actual - known_gaps)}, '
-        f'已补齐 {sorted(known_gaps - actual)}')
+    for name in ('IS_SIMPLE_SOURCES', 'IS_EXPENSE_DETAILS', 'IS_SURCHARGE_SUB_CODES'):
+        assert not hasattr(report_trace, name), (
+            f'services.report_trace 又出现了平行声明 {name}；科目与方向只能从 DSL 编译')

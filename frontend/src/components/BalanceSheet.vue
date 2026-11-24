@@ -53,16 +53,24 @@
       </div>
       <el-alert :title="d.balanced ? '✓ 资产负债表平衡' : '⚠ 资产负债表不平衡'" :type="d.balanced ? 'success' : 'error'" show-icon :closable="false" style="margin-top:16px;" />
     </div>
+    <el-alert v-else-if="sheetResource.status.value === 'error'" data-testid="balance-sheet-error"
+              type="error" show-icon :closable="false" style="margin-top:16px;">
+      <template #title>资产负债表读取失败：{{ sheetResource.errorMessage.value }}</template>
+      <el-button size="small" @click="loadBalanceSheet">重新读取</el-button>
+    </el-alert>
+    <div v-else-if="sheetResource.status.value === 'loading'" style="padding:40px 0;text-align:center;color:var(--text-placeholder);">取数中…</div>
     <div v-else style="padding:40px 0;"><el-empty description="暂无数据，请先设置期初余额并录入业务数据" /></div>
   </div>
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import financeApi from '../api/finance'
 import { formatMoney, formatDate } from '../utils/format'
 import { normalizeTraceReadings } from '../utils/reportTrace'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { httpReadResource } from '../composables/readAdapters'
+import { DecodeError } from '../composables/readResource'
 import { handleError } from '../utils/errorHandler'
 import { today } from '../utils/date'
 import ReportFieldDrill from './ReportFieldDrill.vue'
@@ -105,25 +113,43 @@ const RIGHT_ROWS = [
 ]
 
 const props = defineProps({ date: { type: String, default: () => today() } })
-const loading = ref(false)
 const d = ref(null)
 const contribs = ref({})
 const openRow = ref('')
 const reportDate = ref(props.date)
 
+// 资产负债表：读取走取数资源。原先失败时 d=null、模板落到「暂无数据，请先设置期初余额」
+// ——把读取失败说成了「没有数据」，正是本票要根治的形态。
+const sheetResource = httpReadResource({
+  request: () => financeApi.getBalanceSheet(reportDate.value, { trace: true }),
+  // trace 模式的响应是「行键 → 标量 或 { value, contributions }」的扁平对象，
+  // 不是包一层 values/contributions。这里只校验「是非空对象」，
+  // 逐键归一再交给 normalizeTraceReadings（它认得两种形态）。
+  decode: (raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Object.keys(raw).length) {
+      throw new DecodeError('资产负债表响应不是非空对象')
+    }
+    return raw
+  },
+  key: () => reportDate.value,
+  label: '资产负债表',
+})
+const loading = computed(() => sheetResource.status.value === 'loading')
+
 watch(() => props.date, (v) => { reportDate.value = v; loadBalanceSheet() })
 
 const loadBalanceSheet = async () => {
-  loading.value = true
   openRow.value = ''
-  try {
-    const { values, contributions } = normalizeTraceReadings(
-      await financeApi.getBalanceSheet(reportDate.value, { trace: true }))
-    d.value = values
-    contribs.value = contributions
+  await sheetResource.reload()
+  if (sheetResource.status.value === 'error') {
+    handleError(sheetResource.error.value, { defaultMsg: '加载资产负债表失败，请检查期初余额是否已设置' })
+    d.value = null
+    contribs.value = {}
+    return
   }
-  catch (e) { handleError(e, { defaultMsg: '加载资产负债表失败，请检查期初余额是否已设置' }); d.value = null }
-  finally { loading.value = false }
+  const { values, contributions } = normalizeTraceReadings(sheetResource.data.value)
+  d.value = values
+  contribs.value = contributions
 }
 
 const hasDrill = key => (contribs.value[key] || []).length > 0

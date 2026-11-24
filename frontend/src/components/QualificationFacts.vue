@@ -33,7 +33,15 @@
     </div>
 
     <el-table v-loading="loading" :data="rows" stripe size="small" aria-label="所属期资格事实行">
-      <template #empty><el-empty description="还没有期间资格资料。可按年度表/季度预缴表逐期登记。" :image-size="60" /></template>
+      <template #empty>
+        <!-- 读取失败不得显示「还没有期间资格资料」 -->
+        <el-empty v-if="factsResource.status.value === 'error'" data-testid="qualification-error"
+                  description="期间资格资料读取失败，不能当作没有登记" :image-size="60">
+          <el-button size="small" @click="loadAll">重新加载</el-button>
+        </el-empty>
+        <el-empty v-else-if="factsResource.status.value === 'loading'" description="取数中…" :image-size="60" />
+        <el-empty v-else description="还没有期间资格资料。可按年度表/季度预缴表逐期登记。" :image-size="60" />
+      </template>
       <el-table-column label="所属期" min-width="96"><template #default="{ row }">{{ periodText(row) }}</template></el-table-column>
       <el-table-column label="口径" min-width="92"><template #default="{ row }">{{ caliberLabel(row.caliber) }}</template></el-table-column>
       <el-table-column label="人数" min-width="64" align="right"><template #default="{ row }">{{ row.employee_count ?? '待核' }}</template></el-table-column>
@@ -131,17 +139,28 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import qualificationApi from '../api/qualification'
 import { useAccountStore } from '../stores/account'
 import { useEnumsStore } from '../stores/enums'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodeList } from '../composables/readResource'
 import { handleError } from '../utils/errorHandler'
 
 const accountStore = useAccountStore()
 const enumsStore = useEnumsStore()
 
 const visible = ref(false)
-const loading = ref(false)
 const saving = ref(false)
 const statusLoading = ref(false)
-const rows = ref([])
 const assessment = ref(null)
+
+// 期间资格事实行：读取走取数资源，失败与空严格分开
+const factsResource = httpReadResource({
+  request: () => qualificationApi.listQualificationFacts(Number(accountStore.currentAccountId)),
+  decode: (raw) => decodeList(raw, { label: '期间资格资料' }),
+  isEmpty: (list) => list.length === 0,
+  key: () => accountStore.currentAccountId,
+  label: '期间资格资料',
+})
+const rows = computed(() => (factsResource.status.value === 'success' ? factsResource.data.value : []))
+const loading = computed(() => factsResource.status.value === 'loading')
 
 // 口径/核实状态/单位取 /api/enums（唯一出处 backend/enums.py），不在页面抄值集
 const caliberOptions = computed(() => (enumsStore.enums?.values?.qualification_caliber || [])
@@ -187,16 +206,16 @@ function onOpen() {
 async function loadAll() {
   const accountId = Number(accountStore.currentAccountId)
   if (!accountId) return
-  loading.value = true
   statusLoading.value = true
+  await factsResource.reload()
+  if (factsResource.status.value === 'error') {
+    handleError(factsResource.error.value, { defaultMsg: '期间资格资料加载失败' })
+  }
   try {
-    // 两个 await 直接赋值（不包 Promise.all）：静态键对照解析器认得这种形状
-    rows.value = await qualificationApi.listQualificationFacts(accountId)
     assessment.value = await qualificationApi.resolveQualification(accountId, new Date().toISOString().slice(0, 10))
   } catch (e) {
     handleError(e, { defaultMsg: '期间资格资料加载失败' })
   } finally {
-    loading.value = false
     statusLoading.value = false
   }
 }

@@ -1373,3 +1373,44 @@ from models_finance import (  # noqa: E402
     VATDeclaration,
     VoucherSequence,
 )
+
+
+class BankTransactionClassification(Base):
+    """银行流水的现金流量表分类认领（人工判断，不是账务事实）。
+
+    为什么要单独一张表：`bank_transactions` 是账务事实真相源，有不可变触发器
+    保护（金额、日期、账户、方向任何字段都不许改，错了走红冲）。但「这笔钱归
+    现金流量表哪一行」是**判断**而不是事实——同一笔流水在不同业务理解下可以
+    归到不同行，用户需要能改、也需要留下「谁在何时基于什么依据认的」。
+
+    把判断放在独立表里，两个好处：
+    1. 流水表的完全不可变不被破坏；
+    2. 认领有完整审计轨迹（依据、认领人、时间），而改一个列会把这些信息丢掉。
+
+    与流水的关系是「至多一条有效认领」：`is_active=True` 的行参与分类，
+    改判或撤销时旧行置 `is_active=False` 并记撤销时间，不删（留痕）。
+    """
+    __tablename__ = "bank_transaction_classifications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True,
+                        comment="所属账本")
+    bank_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"),
+                                 nullable=False, index=True, comment="被认领的银行流水")
+    cash_flow_item_code_l1 = Column(
+        String(10), nullable=False,
+        comment="[L1-外部] 现金流量表项目码 CF01~CF18（取 CF_LINE_MAP 的键），用户认领")
+    basis_l1 = Column(String(500), nullable=False,
+                      comment="[L1-外部] 认领依据（银行回单/合同/业务说明）")
+    # 审计字段不带 _lN 后缀：它记「谁做的」，不是「这个业务事实是什么」。
+    # 层级后缀是「数值真相源」的标记，把审计文本标成 L1 会让 G-40 把它当业务键。
+    operator = Column(String(50), nullable=False, comment="认领人（审计字段）")
+    # 不带列默认值：认领的「有效/失效」由命令层显式写入，不在 ORM 层给一个
+    # 「看起来中性」的默认值（G-44 计数层棘轮：声明层默认值只许减少）。
+    is_active = Column(Boolean, nullable=False, index=True,
+                       comment="当前有效认领；改判或撤销时置 False 留痕")
+    revoked_at = Column(DateTime, nullable=True, comment="撤销时间")
+    revoked_reason = Column(String(500), nullable=True, comment="撤销原因")
+    created_at = Column(DateTime, default=datetime.now, comment="认领时间")
+
+    bank_transaction = relationship("BankTransaction", backref="flow_classifications")

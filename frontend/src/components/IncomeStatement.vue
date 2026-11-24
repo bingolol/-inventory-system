@@ -105,16 +105,24 @@
         </div>
       </div>
     </div>
+    <el-alert v-else-if="sheetResource.status.value === 'error'" data-testid="income-statement-error"
+              type="error" show-icon :closable="false" style="margin-top:16px;">
+      <template #title>利润表读取失败：{{ sheetResource.errorMessage.value }}</template>
+      <el-button size="small" @click="load">重新读取</el-button>
+    </el-alert>
+    <div v-else-if="sheetResource.status.value === 'loading'" style="padding:40px 0;text-align:center;color:var(--text-placeholder);">取数中…</div>
     <div v-else style="padding:40px 0;"><el-empty description="暂无数据，请先录入业务数据" /></div>
   </div>
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import financeApi from '../api/finance'
 import { formatMoney, formatDate } from '../utils/format'
 import { normalizeTraceReadings } from '../utils/reportTrace'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { httpReadResource } from '../composables/readAdapters'
+import { DecodeError } from '../composables/readResource'
 import { handleError } from '../utils/errorHandler'
 import { yearStart, today } from '../utils/date'
 import ReportFieldDrill from './ReportFieldDrill.vue'
@@ -129,7 +137,6 @@ const props = defineProps({
   startDate: { type: String, default: () => yearStart() },
   endDate: { type: String, default: () => today() }
 })
-const loading = ref(false)
 const d = ref(null)
 const contribs = ref({})
 const openRow = ref('')
@@ -137,17 +144,34 @@ const s = ref(props.startDate)
 const e = ref(props.endDate)
 
 watch(() => [props.startDate, props.endDate], ([ns, ne]) => { s.value = ns; e.value = ne; load() })
+// 利润表：读取走取数资源。原先失败时 d=null、模板落到「暂无数据，请先录入业务数据」
+// ——把读取失败说成了「没有数据」，正是本票要根治的形态。
+const sheetResource = httpReadResource({
+  request: () => financeApi.getIncomeStatement(s.value, e.value, { trace: true }),
+  // trace 响应是「行键 → 标量 或 { value, contributions }」的扁平对象
+  decode: (raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Object.keys(raw).length) {
+      throw new DecodeError('利润表响应不是非空对象')
+    }
+    return raw
+  },
+  key: () => `${s.value}~${e.value}`,
+  label: '利润表',
+})
+const loading = computed(() => sheetResource.status.value === 'loading')
+
 const load = async () => {
-  loading.value = true
   openRow.value = ''
-  try {
-    const { values, contributions } = normalizeTraceReadings(
-      await financeApi.getIncomeStatement(s.value, e.value, { trace: true }))
-    d.value = values
-    contribs.value = contributions
+  await sheetResource.reload()
+  if (sheetResource.status.value === 'error') {
+    handleError(sheetResource.error.value, { defaultMsg: '加载利润表失败，请检查所选起止日期与总账数据' })
+    d.value = null
+    contribs.value = {}
+    return
   }
-  catch (err) { handleError(err, { defaultMsg: '加载利润表失败，请检查所选起止日期与总账数据' }); d.value = null }
-  finally { loading.value = false }
+  const { values, contributions } = normalizeTraceReadings(sheetResource.data.value)
+  d.value = values
+  contribs.value = contributions
 }
 const hasDrill = key => (contribs.value[key] || []).length > 0
 const toggleRow = key => { openRow.value = openRow.value === key ? '' : key }

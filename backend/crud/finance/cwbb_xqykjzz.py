@@ -1,7 +1,6 @@
 """小企业会计准则财务报表（会小企01/02/03表）模板对接
 
-将现有 generate_balance_sheet / generate_income_statement / generate_cash_flow_statement
-的输出映射到税务申报模板行次，供前端展示和 .xls 导出使用。
+将报表 DSL 的字段映射到税务申报模板行次，供前端展示和 .xls 导出使用。
 """
 
 from datetime import datetime, timedelta
@@ -15,7 +14,7 @@ from utils.period import quarter_end_date, quarter_of_date, quarter_start_date
 from reports.engine import ReportEngine
 from reports.dsl import Formula
 from reports.definitions.balance_sheet import BALANCE_SHEET
-from reports.cash_flow_credibility import cash_flow_credibility, cash_flow_values
+from reports.cash_flow_credibility import cash_flow_credibility
 from reports.cwbb_lines import (
     BS_SOURCE_DEFAULT,
     CWBB_BALANCE_SHEET_LINES,
@@ -25,7 +24,7 @@ from reports.cwbb_lines import (
 )
 from reports.inventory import negative_stock_warnings
 from ._snapshot import LedgerSnapshot
-from .income_statement import generate_income_statement
+from .income_statement import income_statement_credibility
 from schemas.financial_report import parse_report_selection
 from services.report_identity import report_fingerprint
 from account_codes import ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, ACCOUNT_NAME_BY_CODE, APPENDIX_UNSEEDED_LABELS
@@ -91,21 +90,6 @@ def _ledger_account_codes(db: Session, snapshot: LedgerSnapshot) -> set:
         return set()
     return {code for (code,) in db.query(LedgerAccount.code).filter(
         LedgerAccount.ledger_id == ledger.id).all()}
-
-
-def _cash_flow_period(db: Session, account_id: int, start_date: str, end_date: str) -> dict:
-    """现金流量表期间取数：DSL 金额 + 独立可信度结构，未确认分类不入金额。"""
-    start_dt = datetime.strptime(start_date, "%Y-%m-%d")
-    end_dt = end_of_day(datetime.strptime(end_date, "%Y-%m-%d"))
-    snapshot = LedgerSnapshot(
-        db, account_id, bs_cutoff=start_dt,
-        period_start=start_dt, period_end=end_dt,
-    )
-    values = cash_flow_values(snapshot)
-    return {
-        "values": values,
-        **cash_flow_credibility(snapshot, values["net_cash_flow"]),
-    }
 
 
 def _source_account_codes(source, field_map: dict, seen: set):
@@ -192,6 +176,9 @@ def generate_cwbb_xqykjzz(
         date: 报表日期（资产负债表期末日期，同时也是利润表/现金流量表期间终点）
         account: Account ORM 对象，用于读取纳税人信息
     """
+    from reports.definitions.income_statement import INCOME_STATEMENT
+    from reports.definitions.cash_flow import CASH_FLOW
+
     selection = parse_report_selection({'report_type': report_type, 'date': date})
     periods = _derive_periods(selection.report_type, selection.date.isoformat())
     end_date = periods["period_end"]
@@ -202,11 +189,18 @@ def generate_cwbb_xqykjzz(
 
     # 期末资产负债表（DSL 报表引擎）
     end_dt = end_of_day(datetime.strptime(end_date, "%Y-%m-%d"))
-    engine = ReportEngine()
-    sn_end = LedgerSnapshot(db, account_id, bs_cutoff=end_dt)
     opening_dt = datetime.strptime(year_start, '%Y-%m-%d')
+    period_start_dt = datetime.strptime(start_date, '%Y-%m-%d')
+    prior_start_dt = datetime.strptime(prior_start, '%Y-%m-%d')
+    prior_end_dt = end_of_day(datetime.strptime(prior_end, '%Y-%m-%d'))
+    engine = ReportEngine()
+    # 现金流量表只认「确认分类」：推断出来的分类不入金额，未确认流水由
+    # classification_issues 显式暴露。与可信度模块、底稿行取数同一口径。
+    cf_engine = ReportEngine(confirmed_classification_only=True)
+    sn_end = LedgerSnapshot(db, account_id, bs_cutoff=end_dt,
+                            period_start=opening_dt, period_end=end_dt)
     sn_start = LedgerSnapshot(db, account_id, bs_cutoff=opening_dt, opening_at=opening_dt)
-    bs_end_trace = engine.execute(BALANCE_SHEET, sn_end, trace=True)
+    bs_end_trace = engine.execute(BALANCE_SHEET, sn_end.balance_sheet_view(), trace=True)
     bs_start_trace = engine.execute(BALANCE_SHEET, sn_start, trace=True)
     bs_end = {key: entry['value'] for key, entry in bs_end_trace.items()}
     bs_start = {key: entry['value'] for key, entry in bs_start_trace.items()}
@@ -243,15 +237,53 @@ def generate_cwbb_xqykjzz(
     # 与 stock_value 共用聚合与排除判据；没有警告输出的同路径视为未修。
     issues.extend(negative_stock_warnings(sn_end))
 
-    # 利润表
-    is_period = generate_income_statement(db, account_id, start_date, end_date)
-    is_cumulative = generate_income_statement(db, account_id, year_start, end_date)
-    is_prior = generate_income_statement(db, account_id, prior_start, prior_end)
+    is_cumulative = engine.execute(INCOME_STATEMENT, sn_end)
+    is_cumulative_credibility = income_statement_credibility(sn_end, is_cumulative)
+    cf_cumulative = cf_engine.execute(CASH_FLOW, sn_end)
+    # 期初现金以独立资产负债表为准；CASH_FLOW 的 OPENING 键未接上当前模型列名。
+    cf_cumulative['beginning_cash'] = bs_start['monetary_funds']
+    cf_cumulative['ending_cash'] = (
+        bs_start['monetary_funds'] + cf_cumulative['net_cash_flow']
+    )
+    cf_cumulative_credibility = cash_flow_credibility(
+        sn_end, cf_cumulative['net_cash_flow'],
+        beginning_cash=bs_start['monetary_funds'], ending_cash=bs_end['monetary_funds'])
 
-    # 现金流量表：金额走 DSL，可信度结构走独立模块；未确认分类不进入金额。
-    cf_period = _cash_flow_period(db, account_id, start_date, end_date)
-    cf_cumulative = _cash_flow_period(db, account_id, year_start, end_date)
-    cf_prior = _cash_flow_period(db, account_id, prior_start, prior_end)
+    if report_type == 'annual':
+        is_period = is_cumulative
+        is_period_credibility = is_cumulative_credibility
+        cf_period = cf_cumulative
+        cf_period_credibility = cf_cumulative_credibility
+    else:
+        sn_period = LedgerSnapshot(db, account_id, bs_cutoff=end_dt,
+                                   period_start=period_start_dt, period_end=end_dt)
+        sn_period_start = LedgerSnapshot(db, account_id, bs_cutoff=period_start_dt,
+                                         opening_at=period_start_dt)
+        period_beginning = engine.execute(BALANCE_SHEET, sn_period_start)['monetary_funds']
+        is_period = engine.execute(INCOME_STATEMENT, sn_period)
+        is_period_credibility = income_statement_credibility(sn_period, is_period)
+        cf_period = cf_engine.execute(CASH_FLOW, sn_period)
+        cf_period['beginning_cash'] = period_beginning
+        cf_period['ending_cash'] = period_beginning + cf_period['net_cash_flow']
+        cf_period_credibility = cash_flow_credibility(
+            sn_period, cf_period['net_cash_flow'],
+            beginning_cash=period_beginning, ending_cash=bs_end['monetary_funds'])
+
+    sn_prior = LedgerSnapshot(db, account_id, bs_cutoff=prior_end_dt,
+                              period_start=prior_start_dt, period_end=prior_end_dt)
+    sn_prior_start = LedgerSnapshot(db, account_id, bs_cutoff=prior_start_dt,
+                                    opening_at=prior_start_dt)
+    prior_beginning = engine.execute(BALANCE_SHEET, sn_prior_start)['monetary_funds']
+    prior_ending = engine.execute(
+        BALANCE_SHEET, sn_prior.balance_sheet_view())['monetary_funds']
+    is_prior = engine.execute(INCOME_STATEMENT, sn_prior)
+    is_prior_credibility = income_statement_credibility(sn_prior, is_prior)
+    cf_prior = cf_engine.execute(CASH_FLOW, sn_prior)
+    cf_prior['beginning_cash'] = prior_beginning
+    cf_prior['ending_cash'] = prior_beginning + cf_prior['net_cash_flow']
+    cf_prior_credibility = cash_flow_credibility(
+        sn_prior, cf_prior['net_cash_flow'],
+        beginning_cash=prior_beginning, ending_cash=prior_ending)
 
     def _bs_amount(data, line):
         """底稿资产负债表行取数：多键求和；display_abs 是官方表样展示口径（第19行）。"""
@@ -280,27 +312,20 @@ def generate_cwbb_xqykjzz(
     bs_applicability = {line.line_no: _bs_line_applicability(line, bs_fields_by_key, ledger_codes)
                         for line in CWBB_BALANCE_SHEET_LINES}
 
-    def _is_amount(data, keys):
-        """legacy_keys 可为单 key 或 key 列表（多列求和）；单 key 命中费用明细时取明细额"""
-        if not keys:
-            return Decimal('0')
-        if len(keys) > 1:
-            return sum(_d(data.get(k, 0)) for k in keys)
-        key = keys[0]
-        if key in data.get('expense_details', {}).get('amounts', {}):
-            return data['expense_details']['amounts'][key]
-        return _d(data.get(key, 0))
+    def _dsl_amount(data, line):
+        value = sum((_d(data.get(key, 0)) for key in line.dsl_keys), Decimal('0'))
+        return -value if getattr(line, 'display_negate', False) else value
 
-    # 利润表（会小企02表）——行次↔legacy 输出键/DSL 字段对应来自映射表
+    # 利润表（会小企02表）——行次↔DSL 字段对应来自映射表
     income_statement = [{
         "line_no": line.line_no,
         "name": line.name,
-        "period_amount": _fmt(_is_amount(is_period, line.legacy_keys)),
-        "cumulative_amount": _fmt(_is_amount(is_cumulative, line.legacy_keys)),
-        "prior_amount": _fmt(_is_amount(is_prior, line.legacy_keys)),
+        "period_amount": _fmt(_dsl_amount(is_period, line)),
+        "cumulative_amount": _fmt(_dsl_amount(is_cumulative, line)),
+        "prior_amount": _fmt(_dsl_amount(is_prior, line)),
     } for line in CWBB_INCOME_STATEMENT_LINES]
     for line, row in zip(CWBB_INCOME_STATEMENT_LINES, income_statement):
-        if not line.legacy_keys:
+        if not line.dsl_keys:
             # 官方表样固有无取数行：没有这个事实，呈现为不适用而不是 0.00
             row['source'] = OFFICIAL_FIXED_ROW_SOURCE
             for column in ('period', 'cumulative', 'prior'):
@@ -309,20 +334,16 @@ def generate_cwbb_xqykjzz(
             continue
         row['source'] = line.source_note or IS_SOURCE_DEFAULT
         if line.financial_detail_moves:
-            for column, source in [('period', is_period), ('cumulative', is_cumulative), ('prior', is_prior)]:
+            for column, source in [('period', is_period_credibility), ('cumulative', is_cumulative_credibility), ('prior', is_prior_credibility)]:
                 row[column + '_move_ids'] = source['financial_detail_move_ids']
 
-    def _cf_amount(data, keys, negate):
-        value = sum((_d(data.get(key, 0)) for key in keys), Decimal("0"))
-        return -value if negate else value
-
-    # 现金流量表（会小企03表）——行次↔DSL 字段对应来自映射表
+    # 现金流量表（会小企03表）——按 CF01~CF19 明细项目取数，其余为计算项
     cash_flow_statement = [{
         "line_no": line.line_no,
         "name": line.name,
-        "period_amount": _fmt(_cf_amount(cf_period["values"], line.dsl_keys, line.display_negate)),
-        "cumulative_amount": _fmt(_cf_amount(cf_cumulative["values"], line.dsl_keys, line.display_negate)),
-        "prior_amount": _fmt(_cf_amount(cf_prior["values"], line.dsl_keys, line.display_negate)),
+        "period_amount": _fmt(_dsl_amount(cf_period, line)),
+        "cumulative_amount": _fmt(_dsl_amount(cf_cumulative, line)),
+        "prior_amount": _fmt(_dsl_amount(cf_prior, line)),
     } for line in CWBB_CASH_FLOW_LINES]
 
     for bs_line, item in zip(CWBB_BALANCE_SHEET_LINES, balance_sheet):
@@ -353,11 +374,13 @@ def generate_cwbb_xqykjzz(
         inventory_item = next(item for item in balance_sheet if item['line_no'] == inventory_line.line_no)
         listing = "、".join(f"第{line.line_no}行{line.name}" for line in exempt_components)
         inventory_item['source'] += f"；{listing}本账套未配置对应科目，不适用，按0计入本行合计"
-    for column, label, source in [('period', '本期', is_period), ('cumulative', '本年累计', is_cumulative), ('prior', '上年', is_prior)]:
+    is_values = {'period': is_period, 'cumulative': is_cumulative, 'prior': is_prior}
+    for column, label, source in [('period', '本期', is_period_credibility), ('cumulative', '本年累计', is_cumulative_credibility), ('prior', '上年', is_prior_credibility)]:
+        values = is_values[column]
         if (report_type == 'annual' and column == 'period') or (report_type != 'annual' and column == 'prior'):
             continue
         for code, lines, title in [(ADMINISTRATIVE_EXPENSES, (15, 16, 17), '管理费用'), (SELLING_EXPENSES, (12, 13), '销售费用')]:
-            unknown = source['expense_details']['unknown'][code]
+            unknown = source['expense_unknown'][code]
             if unknown:
                 # 定位挂首个待确认其中行（销售 12-13、管理 15-17），与下方 pending 循环同口径
                 issues.append({'code': 'expense_detail_classification_missing', 'item': label + title + '明细',
@@ -379,23 +402,24 @@ def generate_cwbb_xqykjzz(
             if interest[column + '_amount'] == 0:
                 interest[column + '_amount'] = None
         # 营业外收入明细：只有汇总来源时待确认；其中项是政府补助（23），定位挂其中项行。
-        if source.get('non_operating_income'):
+        non_operating_income = _d(values['non_operating_income'])
+        if non_operating_income:
             subsidy = next(row for row in income_statement if row['line_no'] == 23)
             issues.append({'code': 'income_detail_classification_missing', 'item': label + '营业外收入明细',
                 'statement': 'income_statement', 'line_no': subsidy['line_no'], 'column': column + '_amount',
-                'amount': str(source['non_operating_income']), 'message': f'{label}营业外收入只有汇总来源，明细待确认，不能填0或根据摘要猜分类'})
+                'amount': str(non_operating_income), 'message': f'{label}营业外收入只有汇总来源，明细待确认，不能填0或根据摘要猜分类'})
             subsidy[column + '_amount'] = None
             subsidy[column + '_status'] = 'pending'
 
         # 营业外支出其中项（25-28）：6701 的细分仍未确认；第29行走独立分类，不跟着一起清零。
         unclassified = source.get('non_operating_expense_unclassified') or []
-        other = _d(source.get('non_operating_expense_other', 0))
+        other = _d(values['non_operating_expense']) - _d(values['tax_late_fee'])
         other_detail_lines = (25, 26, 27, 28)
         if other or unclassified:
             # 定位挂首个待确认其中行（坏账损失 25），与下方 pending 循环同口径
             issues.append({'code': 'income_detail_classification_missing', 'item': label + '营业外支出明细',
                 'statement': 'income_statement', 'line_no': other_detail_lines[0], 'column': column + '_amount',
-                'amount': str(source.get('non_operating_expense_other', 0)),
+                'amount': str(other),
                 'sources': unclassified,
                 'message': f'{label}营业外支出其他项目无法细分到坏账/自然灾害等其中项，明细待确认；税收滞纳金单独按 6711 来源判断'})
             for row in income_statement:
@@ -412,7 +436,7 @@ def generate_cwbb_xqykjzz(
             late_fee_row[column + '_status'] = 'pending'
         else:
             late_fee_row[column + '_status'] = 'known'
-    for column, label, source in [('period', '本期', cf_period), ('cumulative', '本年累计', cf_cumulative), ('prior', '上年', cf_prior)]:
+    for column, label, source in [('period', '本期', cf_period_credibility), ('cumulative', '本年累计', cf_cumulative_credibility), ('prior', '上年', cf_prior_credibility)]:
         if (report_type == 'annual' and column == 'period') or (report_type != 'annual' and column == 'prior'):
             continue
         if source['cash_balance_diff']:
@@ -431,10 +455,8 @@ def generate_cwbb_xqykjzz(
                     row[column + '_status'] = 'pending'
                     row[column + '_amount'] = None
         for line, row in zip(CWBB_CASH_FLOW_LINES, cash_flow_statement):
-            # 明细行的来源查表用映射表显式声明的 CF 码，不从行号反推
-            # （CF 码↔行次对应只活在映射表与分类器 CF_LINE_MAP，不散写第三份）。
-            code = line.legacy_key if isinstance(line.legacy_key, str) and line.legacy_key.startswith("CF") else None
-            row[column + '_sources'] = source['detail_sources'].get(code, []) if code else []
+            # 明细行的来源查表用映射表声明的项目码，不从行号反推。
+            row[column + '_sources'] = source['detail_sources'].get(line.code, [])
     for label, column, values in [('期末', 'end', bs_end), ('年初', 'start', bs_start)]:
         # @verifies: 总资产 对 总负债和所有者权益（AS-01 借贷平衡在报表侧的读数）。
         # 差值非零即出 balance_sheet_unbalanced 提示；这是校验不是派生，不许下沉引擎。

@@ -27,7 +27,13 @@
       </FilterBar>
       <el-table :data="list" stripe style="width:100%" v-loading="loading" :row-class-name="assetRowClass">
         <template #empty>
-          <el-empty description="暂无固定资产" />
+          <!-- 读取失败不得显示「暂无固定资产」 -->
+          <el-empty v-if="listResource.status.value === 'error'" data-testid="fixed-assets-error"
+                    description="固定资产列表读取失败，不能当作没有资产">
+            <el-button size="small" @click="loadData">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="listResource.status.value === 'loading'" description="取数中…" />
+          <el-empty v-else description="暂无固定资产" />
         </template>
         <el-table-column prop="asset_code" label="资产编码" min-width="130" />
         <el-table-column prop="name" label="资产名称" min-width="120" />
@@ -120,12 +126,16 @@ import { formatMoney } from '../utils/format'
 import AccountingTip from './AccountingTip.vue'
 import FilterBar from './FilterBar.vue'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodePage } from '../composables/readResource'
 import { useEnumsStore } from '../stores/enums'
+import { useAccountStore } from '../stores/account'
 import { handleError } from '../api/index'
 import { today, currentMonth } from '../utils/date'
 
 // 类别下拉的合法值来自 /api/enums（真相源 backend/enums.py），界面不抄清单（G-33）
 const enumsStore = useEnumsStore()
+const accountStore = useAccountStore()
 
 // 待办直达：/fixed-assets?asset=<id>&period=<YYYY-MM>。period 预选折旧期间，
 // asset 由前端在列表里定位高亮；定位失败显式警告，不静默。
@@ -134,8 +144,6 @@ const PERIOD_PATTERN = /^\d{4}-\d{2}$/
 const routePeriod = typeof route.query.period === 'string' && PERIOD_PATTERN.test(route.query.period)
   ? route.query.period : ''
 
-const list = ref([])
-const loading = ref(false)
 const statusFilter = ref('')
 const dialogVisible = ref(false)
 const isEdit = ref(false)
@@ -145,6 +153,19 @@ const depreciating = ref(false)
 const disposeDialogVisible = ref(false)
 const disposingAsset = ref(null)
 const disposeForm = ref({ disposal_price: 0, disposal_date: today() })
+
+// 固定资产列表：读取走取数资源，失败与空严格分开
+const listParams = () => (statusFilter.value ? { status: statusFilter.value } : {})
+const listResource = httpReadResource({
+  request: () => fixedAssetsApi.getFixedAssets(listParams()),
+  decode: (raw) => decodePage(raw, { label: '固定资产列表' }),
+  isEmpty: (pageData) => pageData.items.length === 0,
+  key: () => `${accountStore.currentAccountId}|${JSON.stringify(listParams())}`,
+  label: '固定资产列表',
+})
+const list = computed(() => (listResource.status.value === 'success' ? listResource.data.value.items : []))
+const loading = computed(() => listResource.status.value === 'loading')
+const summary = computed(() => (listResource.status.value === 'success' ? listResource.data.value.raw.summary ?? null : null))
 
 const defaultForm = () => ({
   asset_code: '', name: '', category: '', original_value: 0,
@@ -159,7 +180,6 @@ const form = ref(defaultForm())
 
 // #180：原值/累计折旧合计读后端 /api/fixed-assets 的 summary（整个筛选集聚合），
 // 前端不得对 list（当前页，默认 20 条）reduce
-const summary = ref(null)
 const totalOriginal = computed(() => {
   const raw = summary.value && summary.value.original_value_total
   return raw === null || raw === undefined ? null : Number(raw)
@@ -179,18 +199,9 @@ function moneyText(value) {
 }
 
 async function loadData() {
-  loading.value = true
-  try {
-    const params = {}
-    if (statusFilter.value) params.status = statusFilter.value
-    const res = await fixedAssetsApi.getFixedAssets(params)
-    list.value = res.items || res
-    summary.value = res.summary ?? null
-  } catch (e) {
-    summary.value = null
-    handleError(e, { defaultMsg: '加载固定资产列表失败，请检查网络连接' })
-  } finally {
-    loading.value = false
+  await listResource.reload()
+  if (listResource.status.value === 'error') {
+    handleError(listResource.error.value, { defaultMsg: '加载固定资产列表失败，请检查网络连接' })
   }
 }
 
