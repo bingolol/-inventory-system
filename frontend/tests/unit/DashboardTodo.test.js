@@ -362,3 +362,25 @@ it('默认先显示后排的异常待办，只保留一个主要操作，全部�
   expect(wrapper.findAll('.todo-item')).toHaveLength(8)
   wrapper.unmount()
 })
+
+it('工作台按业务汇总全部待办，展开后仍可逐项处理并查原文', async () => {
+  getBusinessTodos.mockResolvedValue({ active_count: 3, items: [
+    { ...todoItem('a', 'pending_confirmation'), kind: 'missing_facts', title: '资料 #16 · 很长的原始文件名.pdf' },
+    { ...todoItem('b', 'pending_confirmation'), kind: 'missing_facts', title: '资料 #17 · 另一个原始文件名.pdf' },
+    { ...todoItem('c', 'pending_execution'), kind: 'unposted', title: '尚未入账原件' },
+    { ...todoItem('d', 'deferred'), kind: 'missing_facts' }
+  ] })
+  const { wrapper } = render({ compact: true, workbench: true })
+  await flushPromises()
+  expect(wrapper.findAll('.business-task')).toHaveLength(2)
+  const summary = wrapper.get('[data-todo-group="missing_facts"]')
+  expect(summary.text()).toContain('有 2 份资料还没填完整')
+  expect(summary.text()).not.toContain('.pdf')
+  expect(wrapper.findAll('.todo-item')).toHaveLength(0)
+  await summary.find('button').trigger('click')
+  expect(wrapper.findAll('.todo-item')).toHaveLength(2)
+  expect(wrapper.get('.todo-evidence').text()).toContain('很长的原始文件名.pdf')
+  expect(wrapper.get('.workbench-deferred').text()).toContain('1 项')
+  expect(wrapper.emitted('state').at(-1)[0]).toMatchObject({ count: 3, loading: false, error: false })
+  wrapper.unmount()
+})

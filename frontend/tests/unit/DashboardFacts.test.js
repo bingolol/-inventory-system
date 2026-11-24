@@ -3,23 +3,28 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import DashboardFacts from '../../src/components/DashboardFacts.vue'
 import { useAccountStore } from '../../src/stores/account'
+import { confirmProjectLabor } from '../../src/api/projects'
+import { useEnumsStore } from '../../src/stores/enums'
 import { getBusinessFacts, recordBusinessFact } from '../../src/api/businessFacts'
 
+vi.mock('../../src/api/projects', () => ({ confirmProjectLabor: vi.fn() }))
 vi.mock('../../src/api/businessFacts', () => ({ getBusinessFacts: vi.fn(), recordBusinessFact: vi.fn() }))
 vi.mock('../../src/utils/errorHandler', () => ({ handleError: () => ({ message: '查询失败' }) }))
 beforeEach(() => {
   getBusinessFacts.mockReset()
   recordBusinessFact.mockReset()
+  confirmProjectLabor.mockReset()
 })
 
-function render() {
+function render(props = {}) {
   const pinia = createPinia()
   const store = useAccountStore(pinia)
   store.setAccounts([{ id: 1, name: '虚构甲' }])
   store.setCurrentAccount(1)
   return {
-    store,
+    store, pinia,
     wrapper: mount(DashboardFacts, {
+      props,
       global: {
         plugins: [pinia],
         directives: { loading: () => {} },
@@ -120,5 +125,48 @@ it('事实筛选不显示空分组，切换后可找回已确认对象', async (
   expect(wrapper.text()).toContain('此状态下没有业务事实')
   await wrapper.findAll('button').find(b => b.text().startsWith('已确认')).trigger('click')
   expect(wrapper.get('.fact-title').text()).toContain('备用材料')
+  wrapper.unmount()
+})
+
+const pendingLabor = { subject_type: 'project_cost_entry', subject_id: 3, subject_name: '归集行 #3（很长的内部备注）',
+  fact_kind: 'labor_engagement', fact_label: '用工性质', value: '用工性质待核', source_label: '用户口述', source_detail: '原始依据' }
+
+it('人工费确认不要求用户输入内部编号，不猜答案，走正式确认接口', async () => {
+  getBusinessFacts.mockResolvedValue({ ...empty, total: 1, unconfirmed: [pendingLabor] })
+  confirmProjectLabor.mockResolvedValue({ success: true })
+  const { wrapper, pinia } = render({ workbench: true })
+  const enums = useEnumsStore(pinia)
+  enums.$patch({ status: 'success', loadedAccountId: '1', enums: { values: { labor_engagement_confirmed: ['一次性劳务', '长期雇佣'] }, labels: {} } })
+  await flushPromises()
+  expect(wrapper.get('.business-task').text()).toContain('有一笔人工费需要你确认')
+  expect(wrapper.get('.business-task').text()).not.toContain('归集行')
+  await wrapper.get('.business-task button').trigger('click')
+  expect(wrapper.find('[aria-label="事实对象编号"]').exists()).toBe(false)
+  expect(wrapper.get('[aria-label="事实状态值"]').element.value).toBe('')
+  const save = () => wrapper.findAll('button').find(b => b.text() === '确认并保存')
+  expect(save().attributes('disabled')).toBeDefined()
+  await wrapper.get('[aria-label="事实状态值"]').setValue('一次性劳务')
+  await wrapper.get('[aria-label="事实来源与依据"]').setValue('核对合同及付款记录后确认')
+  expect(save().attributes('disabled')).toBeDefined()
+  await wrapper.get('input[type="checkbox"]').setValue(true)
+  await save().trigger('click')
+  await flushPromises()
+  expect(confirmProjectLabor).toHaveBeenCalledWith(3, { labor_engagement: '一次性劳务', labor_evidence_source: 'user_statement', labor_evidence_detail: '核对合同及付款记录后确认' })
+  expect(recordBusinessFact).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it('切换账本关闭已打开的确认草稿，不能带到另一账本保存', async () => {
+  getBusinessFacts.mockResolvedValue({ ...empty, total: 1, unconfirmed: [{ ...pendingLabor, fact_kind: 'usage', subject_type: 'product' }] })
+  const { wrapper, store } = render({ workbench: true })
+  await flushPromises()
+  await wrapper.get('.business-task button').trigger('click')
+  await wrapper.get('[aria-label="事实来源与依据"]').setValue('旧账本草稿')
+  store.setCurrentAccount(2)
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('确认这条业务记录')
+  expect(wrapper.get('[aria-label="事实来源与依据"]').element.value).toBe('')
+  expect(recordBusinessFact).not.toHaveBeenCalled()
+  expect(confirmProjectLabor).not.toHaveBeenCalled()
   wrapper.unmount()
 })

@@ -1,6 +1,6 @@
 <template>
-  <section class="d-fact-box" data-testid="business-facts" aria-label="业务事实与状态" v-loading="loading">
-    <div class="card-header">
+  <section :class="['d-fact-box', { 'workbench-facts': props.workbench }]" data-testid="business-facts" aria-label="业务事实与状态" v-loading="loading">
+    <div v-if="!props.workbench" class="card-header">
       <h2>业务状态</h2>
       <label>核对截至日期 <input type="date" v-model="asOf" aria-label="事实核对截至日期" @change="load" /></label>
       <el-button :disabled="loading || saving" @click="load">刷新事实</el-button>
@@ -9,6 +9,14 @@
     <p v-if="error" role="alert" class="fact-error">{{ error }}；当前无法判断已确认与未确认事实。</p>
     <p v-else-if="loading" role="status">正在查询业务事实…</p>
     <template v-else>
+      <template v-if="props.workbench">
+        <div v-for="item in pendingFacts" :key="`${item.subject_type}:${item.subject_id}:${item.fact_kind}`" class="business-task" :data-fact-task="`${item.subject_type}:${item.subject_id}:${item.fact_kind}`">
+          <div><span class="business-label">{{ factTaskCopy(item).label }}</span><h3>{{ factTaskCopy(item).title }}</h3><p>{{ factTaskCopy(item).description }}</p></div>
+          <el-button @click="beginConfirmation(item)">去确认</el-button>
+        </div>
+
+      </template>
+      <template v-else>
       <p v-if="!total">暂无已登记的业务事实（仅限本地已登记记录）。</p>
       <p v-if="total && !conflicts.length && !unconfirmed.length" class="fact-conclusion">已登记的状态均已确认</p>
       <p v-if="total && !visibleGroups.length" class="fact-empty">此状态下没有业务事实，请切换其他状态查看。</p>
@@ -41,11 +49,16 @@
         <button v-for="group in groups" :key="group.key" type="button" :aria-pressed="selectedGroup === group.key" @click="selectedGroup = group.key">{{ group.title }}（{{ group.items.length }}）</button>
       </div>
       </details>
+      </template>
     </template>
-    <details class="section-help"><summary>这些状态从哪里来？</summary><p>能从付款、还款或库存流水推导的状态优先按系统结果展示；人工记录必须写明来源和依据。冲突显示「待核对」，不自动合并，也不改账面金额。</p></details>
-    <details class="fact-form-box">
-      <summary>登记人工领用或报销状态</summary>
+    <details v-if="!props.workbench" class="section-help"><summary>这些状态从哪里来？</summary><p>能从付款、还款或库存流水推导的状态优先按系统结果展示；人工记录必须写明来源和依据。冲突显示「待核对」，不自动合并，也不改账面金额。</p></details>
+    <details class="workbench-more" :open="!props.workbench || editingFact ? '' : null"><summary v-if="props.workbench">{{ editingFact ? '确认这条业务记录' : '查看已确认记录及其他操作' }}</summary>
+        <details v-if="props.workbench && confirmed.length" class="confirmed-records"><summary>已确认的业务记录 · {{ confirmed.length }} 项</summary><article v-for="item in confirmed" :key="`${item.subject_type}:${item.subject_id}:${item.fact_kind}`"><strong>{{ item.subject_name }}</strong> · {{ item.fact_label }}：{{ item.value }}<details><summary>查看依据</summary><p>{{ item.source_label }} · {{ item.source_detail }}</p><p v-if="item.basis">{{ item.basis }}</p></details></article></details>
+    <details class="fact-form-box" :open="editingFact ? '' : null">
+      <summary>{{ editingFact ? '确认这条业务记录' : '登记领用或报销状态' }}</summary>
       <form class="fact-form" @submit.prevent>
+        <template v-if="editingFact"><p>{{ editingFact.subject_name }}</p><p>当前记录：{{ editingFact.fact_label }} · {{ editingFact.value }}</p><details><summary>查看原始记录与依据</summary><p>{{ editingFact.source_label }} · {{ editingFact.source_detail }}</p><p v-if="editingFact.basis">{{ editingFact.basis }}</p><template v-if="editingFact.conflict"><p>人工记录：{{ editingFact.recorded.value }}；{{ editingFact.recorded.source_detail }}</p><p>系统记录：{{ editingFact.derived.value }}；{{ editingFact.derived.basis }}</p></template></details></template>
+        <template v-else>
         <label>对象类型<select v-model="form.subjectType" aria-label="事实对象类型">
           <option value="product">商品/材料</option><option value="personal_advance">个人垫付</option>
         </select></label>
@@ -53,31 +66,42 @@
         <label>事实类型<select v-model="form.factKind" aria-label="事实类型">
           <option value="usage">领用状态</option><option value="reimbursement">报销状态</option>
         </select></label>
-        <label>状态<select v-model="form.value" aria-label="事实状态值">
-          <option v-for="option in valueOptions" :key="option" :value="option">{{ option }}</option>
+        </template>
+        <p v-if="form.factKind === 'labor_engagement' && (enumsStore.isError || laborChoices.error)" role="alert">用工方式选项未能加载，请重新读取。<el-button @click="enumsStore.fetchEnums(true)">重新读取</el-button></p>
+        <label>{{ form.factKind === 'labor_engagement' ? '这笔费用对应哪种用工方式？' : '请确认实际状态' }}<select v-model="form.value" aria-label="事实状态值">
+          <option value="" disabled>请选择实际情况</option><option v-for="option in valueOptions" :key="option" :value="option">{{ form.factKind === 'labor_engagement' ? enumsStore.getLabel('labor_engagement', option) : option }}</option>
         </select></label>
         <label>来源<select v-model="form.sourceType" aria-label="事实来源">
           <option value="user_statement">用户口述</option><option value="screenshot">网页截图</option>
           <option value="system_query">系统查询</option><option value="file_recognition">文件识别</option>
         </select></label>
-        <label>来源与依据<input v-model="form.sourceDetail" aria-label="事实来源与依据" maxlength="2000"
+        <label>你根据什么确认？<input v-model="form.sourceDetail" aria-label="事实来源与依据" maxlength="2000"
           placeholder="例如：2026-10-26 用户口述材料仍在公司留作维修" /></label>
         <label><input type="checkbox" v-model="form.confirmed" />已核对确认（未勾选则列为未确认）</label>
-        <el-button :loading="saving" :disabled="!canSave" @click="save">保存人工记录</el-button>
+        <el-button :loading="saving" :disabled="!canSave" @click="save">{{ editingFact ? '确认并保存' : '保存人工记录' }}</el-button><el-button v-if="editingFact" :disabled="saving" @click="closeConfirmation">先不确认</el-button>
       </form>
+    </details>
+    <details v-if="props.workbench" class="workbench-settings"><summary>查看记录截至日期与来源说明</summary><label>核对截至日期<input type="date" v-model="asOf" aria-label="事实核对截至日期" @change="load" /></label><el-button :disabled="loading || saving" @click="load">刷新事实</el-button><p>只展示系统内已登记的状态；有冲突时保留两边依据，需核对后确认。</p></details>
     </details>
   </section>
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watchEffect } from 'vue'
 import { getBusinessFacts, recordBusinessFact } from '../api/businessFacts'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { formatDateTime } from '../utils/format'
+import { confirmProjectLabor } from '../api/projects'
+import { factTaskCopy } from '../utils/workbenchPresentation'
+import { useEnumsStore } from '../stores/enums'
 import { today } from '../utils/date'
 
+const emit = defineEmits(['state'])
+const props = defineProps({ workbench: { type: Boolean, default: false } })
+const enumsStore = useEnumsStore()
+const editingFact = ref(null), editingAccount = ref('')
 const store = useAccountStore()
 const asOf = ref(today())
 const selectedGroup = ref('all')
@@ -85,18 +109,34 @@ const confirmed = ref([]), unconfirmed = ref([]), conflicts = ref([]), total = r
 const loading = ref(false), saving = ref(false), error = ref('')
 const form = reactive({ subjectType: 'product', subjectId: null, factKind: 'usage', value: '在库',
   sourceType: 'user_statement', sourceDetail: '', confirmed: true })
-const valueOptions = computed(() => form.factKind === 'usage' ? ['在库', '已领用', '备用'] : ['未报销', '已报销'])
+const laborChoices = computed(() => {
+  if (!enumsStore.loaded) return { options: [], error: false }
+  try { return { options: enumsStore.domainOptions('labor_engagement_confirmed'), error: false } }
+  catch { return { options: [], error: true } }
+})
+const valueOptions = computed(() => form.factKind === 'labor_engagement' ? laborChoices.value.options.map(option => option.value) : form.factKind === 'usage' ? ['在库', '已领用', '备用'] : ['未报销', '已报销'])
+const pendingFacts = computed(() => [...conflicts.value, ...unconfirmed.value])
+function beginConfirmation(item) {
+  editingFact.value = item; editingAccount.value = store.currentAccountId
+  Object.assign(form, { subjectType: item.subject_type, subjectId: item.subject_id, factKind: item.fact_kind, value: '', sourceType: 'user_statement', sourceDetail: '', confirmed: false })
+  if (item.fact_kind === 'labor_engagement') enumsStore.fetchEnums(laborChoices.value.error)
+}
+function closeConfirmation() {
+  editingFact.value = null; editingAccount.value = ''
+  Object.assign(form, { subjectType: 'product', subjectId: null, factKind: 'usage', value: '在库', sourceType: 'user_statement', sourceDetail: '', confirmed: true })
+}
 const groups = computed(() => [
   { key: 'conflict', title: '待核对', hint: '人工记录与系统推导不一致；请核对原件后决定，不自动合并。', items: conflicts.value },
   { key: 'unconfirmed', title: '未确认', hint: '来源为口述或识别但尚未核对，不能当作已确认事实。', items: unconfirmed.value },
   { key: 'confirmed', title: '已确认', hint: '', items: confirmed.value },
 ])
 const visibleGroups = computed(() => groups.value.filter(group => group.items.length && (selectedGroup.value === 'all' || selectedGroup.value === group.key)))
-const canSave = computed(() => form.subjectId > 0 && form.sourceDetail.trim().length > 0 && valueOptions.value.includes(form.value))
+const canSave = computed(() => form.subjectId > 0 && form.sourceDetail.trim().length > 0 && valueOptions.value.includes(form.value) && (!editingFact.value || form.confirmed))
 let sequence = 0
 
 async function load() {
   const current = ++sequence
+  if (editingFact.value && editingAccount.value !== store.currentAccountId) closeConfirmation()
   confirmed.value = []; unconfirmed.value = []; conflicts.value = []; total.value = 0; error.value = ''
   if (!store.currentAccountId) { loading.value = false; error.value = '请先选择账本'; return }
   loading.value = true
@@ -116,14 +156,18 @@ async function load() {
 }
 
 async function save() {
+  if (editingFact.value && editingAccount.value !== store.currentAccountId) { closeConfirmation(); return }
   const account = store.currentAccountId, current = sequence
   saving.value = true
   try {
-    await recordBusinessFact({ as_of: asOf.value, subject_type: form.subjectType, subject_id: form.subjectId,
+    if (editingFact.value && form.factKind === 'labor_engagement') {
+      await confirmProjectLabor(form.subjectId, { labor_engagement: form.value, labor_evidence_source: form.sourceType, labor_evidence_detail: form.sourceDetail })
+    } else await recordBusinessFact({ as_of: asOf.value, subject_type: form.subjectType, subject_id: form.subjectId,
       fact_kind: form.factKind, value: form.value, source_type: form.sourceType,
       source_detail: form.sourceDetail, confirmed: form.confirmed })
     if (account === store.currentAccountId && current === sequence) {
-      form.sourceDetail = ''
+      if (editingFact.value) closeConfirmation()
+      else form.sourceDetail = ''
       await load()
     }
   } catch (e) {
@@ -131,6 +175,7 @@ async function save() {
   } finally { saving.value = false }
 }
 useAccountAwareData(load)
+watchEffect(() => emit('state', { loading: loading.value, error: !!error.value, count: pendingFacts.value.length }))
 </script>
 
 <style scoped>
@@ -179,4 +224,15 @@ input, select { background: var(--bg-card); }
 .fact-group[open]:has(.fact-error) > summary { color: var(--text-primary); font-weight: 600; }
 .fact-title .fact-value { font-weight: 500; }
 .section-help { margin-top: 4px; }
+.workbench-facts { border: 0; border-radius: 0; padding: 0; margin: 0; background: transparent; }
+.business-task { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--border-light); }
+.business-label { font-size: 13px; color: var(--text-secondary); }
+.business-task h3 { margin: 4px 0; font-size: 16px; font-weight: 600; }
+.business-task p { margin: 4px 0 0; font-size: 14px; color: var(--text-secondary); }
+.confirmed-records, .workbench-settings { color: var(--text-secondary); font-size: 13px; margin-top: 10px; }
+.confirmed-records article { padding: 12px 0; border-bottom: 1px solid var(--border-light); overflow-wrap: anywhere; }
+.workbench-facts .fact-form-box { font-size: 13px; color: var(--text-secondary); margin-top: 10px; padding: 0; border: 0; }
+@media(max-width:600px) { .workbench-facts { padding: 0; } .business-task { align-items: flex-start; flex-direction: column; gap: 12px; } }
+.workbench-more { color: var(--text-secondary); font-size: 13px; margin-top: 10px; }
+.workbench-more > summary { padding: 6px 0; }
 </style>

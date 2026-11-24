@@ -1,6 +1,6 @@
 <template>
-  <section class="d-todo-box" data-testid="business-todos" aria-label="真实业务待办" v-loading="loading">
-    <div class="card-header">
+  <section :class="['d-todo-box', { 'workbench-todos': props.workbench }]" data-testid="business-todos" aria-label="真实业务待办" v-loading="loading">
+    <div v-if="!props.workbench" class="card-header">
       <h2>接下来要做的事</h2>
       <label>核对截至日期 <input type="date" v-model="asOf" aria-label="待办核对截至日期" @change="load" /></label>
       <el-button :disabled="loading || saving" @click="load">刷新待办</el-button>
@@ -14,24 +14,33 @@
     <p v-else-if="loading" role="status">正在检查待办…</p>
     <template v-else>
       <p v-if="notice" role="status" data-testid="todo-form-closed">{{ notice }}</p>
-      <p v-if="!items.length" class="todo-empty">
+      <p v-if="!items.length && !props.workbench" class="todo-empty">
         当前账本暂无待处理事项。
         <el-button link type="primary" @click="$router.push('/intake?upload=1')">上传资料</el-button>
         <el-button link type="primary" @click="$router.push('/daily')">记一笔</el-button>
       </p>
-      <div v-if="items.length" class="focus-summary">
+      <div v-if="items.length && !props.workbench" class="focus-summary">
         <h3>{{ urgentItems.length ? `${urgentItems.length} 项待办需要优先处理` : activeCount ? `还有 ${activeCount} 项待办` : '当前待办均已暂缓' }}</h3>
         <p v-if="!urgentItems.length">{{ urgentItems.length ? '先看下面的事项，其余待办可稍后查看。' : activeCount ? '没有执行失败、已确认逾期或决定失效的事项。按清单逐项办理即可。' : '需要继续办理时，可从全部待办中恢复。' }}</p>
       </div>
       <p v-if="items.length && !filteredItems.length && selectedFilter !== 'focus'" class="todo-empty">此状态下没有待办，请切换其他状态查看。</p>
+      <template v-if="props.workbench">
+        <div v-for="(group, groupIndex) in workbenchGroups" :key="group.key" class="business-task" :data-todo-group="group.key">
+          <div><span class="business-label">{{ group.label }}</span><h3>{{ group.title }}</h3><p>{{ group.description }}</p>
+            <p v-if="group.overdue || group.failed || group.changed" class="todo-error"><span v-if="group.overdue">其中 {{ group.overdue }} 项已超过已确认期限。 </span><span v-if="group.failed">其中 {{ group.failed }} 项未办成，请核对原因。 </span><span v-if="group.changed">内容有变化，请重新核对。</span></p>
+          </div>
+          <el-button :type="openedKind === group.key || groupIndex > 0 ? 'default' : 'primary'" @click="openWorkbenchGroup(group)">{{ openedKind === group.key ? '收起' : group.action }}</el-button>
+        </div>
+
+      </template>
       <article v-for="(item, index) in visibleItems" :key="item.key" :class="['todo-item', { 'primary-task': index === 0 && selectedFilter === 'focus' }]" :data-task-key="item.key">
         <div class="todo-overview">
-          <div class="todo-title"><strong>{{ item.title }}</strong><span class="todo-status" :class="{ 'todo-error': item.status === 'execution_failed' }">{{ statusLabels[item.status] }}</span><span v-if="item.decision_stale" class="todo-status">决定需重核</span></div>
-          <p v-if="index === 0 && selectedFilter === 'focus' && item.reason" class="primary-reason">{{ item.reason }}</p>
+          <div class="todo-title"><strong>{{ props.workbench ? `第 ${index + 1} 项${openedKind === 'deferred' ? '暂缓事项' : '待处理资料或业务'}` : item.title }}</strong><span class="todo-status" :class="{ 'todo-error': item.status === 'execution_failed' }">{{ statusLabels[item.status] }}</span><span v-if="item.decision_stale" class="todo-status">决定需重核</span></div>
+          <p v-if="!props.workbench && index === 0 && selectedFilter === 'focus' && item.reason" class="primary-reason">{{ item.reason }}</p>
           <div v-if="item.deadline.status === 'confirmed'" class="todo-deadline" :class="{ 'todo-error': item.deadline.status === 'confirmed' && item.deadline.overdue }">{{ item.deadline.status === 'confirmed' ? `截止 ${item.deadline.due_on}` : '期限待核实' }}<strong v-if="item.deadline.status === 'confirmed' && item.deadline.overdue"> · 已逾期</strong></div>
         </div>
-        <details class="todo-evidence"><summary>查看详情</summary><p v-if="item.deadline.status !== 'confirmed'">期限尚未核实。</p>        <p v-if="item.decision_stale" role="alert" class="todo-stale">该决定因内容变化失效，请按当前情况重新核对。</p>
-        <p v-if="index !== 0 || selectedFilter !== 'focus'" class="todo-reason">{{ item.reason }}</p>
+        <details class="todo-evidence"><summary>查看原始记录和处理历史</summary><p v-if="props.workbench">{{ item.title }}</p><p v-if="item.deadline.status !== 'confirmed'">期限尚未核实。</p>        <p v-if="item.decision_stale" role="alert" class="todo-stale">该决定因内容变化失效，请按当前情况重新核对。</p>
+        <p v-if="props.workbench || index !== 0 || selectedFilter !== 'focus'" class="todo-reason">{{ item.reason }}</p>
         <p v-if="item.source?.last_error">执行失败：{{ item.source.last_error.message }}</p>
         <div class="todo-meta">
         <p>所属期：{{ item.period_start || '待核实' }} 至 {{ item.period_end || '待核实' }} · {{ taxLabels[item.tax_kind] }}</p>
@@ -46,7 +55,7 @@
           <p v-for="entry in item.decision_history" :key="entry.revision">记录 {{ entry.revision }}：{{ actionLabels[entry.action] }} · {{ entry.reason }} · {{ formatDateTime(entry.created_at) }}</p>
         </details>
         <div class="todo-actions">
-          <el-button :type="index === 0 && selectedFilter === 'focus' ? 'primary' : 'default'" :link="index !== 0 || selectedFilter !== 'focus'" @click="$router.push(item.route)">{{ todoActionLabel(item.kind) }}</el-button>
+          <el-button :type="index === 0 && selectedFilter === 'focus' ? 'primary' : 'default'" :link="props.workbench || index !== 0 || selectedFilter !== 'focus'" @click="$router.push(item.route)">{{ props.workbench && item.kind === 'missing_facts' ? '继续填写' : todoActionLabel(item.kind) }}</el-button>
           <el-button link :disabled="saving" @click="editDecision(item)">处理决定</el-button>
         </div>
         <form v-if="editing === item.key" @submit.prevent class="todo-form">
@@ -63,23 +72,28 @@
           </details>
         </form>
       </article>
-      <p v-if="props.compact && items.length > visibleItems.length && !expanded" class="todo-more">
+      <slot />
+      <p v-if="!props.workbench && props.compact && items.length > visibleItems.length && !expanded" class="todo-more">
         <el-button link type="primary" @click="expanded = true; selectedFilter = 'all'">
           查看全部 {{ items.length }} 项（含暂缓 {{ items.length - activeCount }} 项）
         </el-button>
       </p>
-      <el-button v-if="props.compact && selectedFilter !== 'focus'" link @click="selectedFilter = 'focus'; expanded = false">返回重点</el-button>
-      <details v-if="items.length" class="list-options"><summary>查找其他待办 / 查看说明</summary><p>按本地业务与证据更新；未登记不代表外部未办理。完成事项自动消除，暂缓不改账面金额。</p>
+      <el-button v-if="!props.workbench && props.compact && selectedFilter !== 'focus'" link @click="selectedFilter = 'focus'; expanded = false">返回重点</el-button>
+      <details v-if="!props.workbench && items.length" class="list-options"><summary>查找其他待办 / 查看说明</summary><p>按本地业务与证据更新；未登记不代表外部未办理。完成事项自动消除，暂缓不改账面金额。</p>
       <div class="status-filters" role="group" aria-label="筛选待办状态">
         <button v-for="filter in todoFilters" :key="filter.key" type="button" :aria-pressed="selectedFilter === filter.key" @click="selectedFilter = filter.key; expanded = true">{{ filter.label }}（{{ filter.count }}）</button>
       </div>
       </details>
     </template>
+    <details v-if="props.workbench" class="workbench-more"><summary>查看暂缓事项与更新设置</summary>
+        <details v-if="deferredItems.length" class="workbench-deferred"><summary>已暂缓的事项 · {{ deferredItems.length }} 项</summary><el-button link @click="openedKind = 'deferred'; selectedFilter = 'deferred'; expanded = true">查看事项</el-button></details>
+    <details v-if="props.workbench" class="workbench-settings"><summary>查看截至日期与更新设置</summary><label>核对截至日期<input type="date" v-model="asOf" aria-label="待办核对截至日期" @change="load" /></label><el-button :disabled="loading || saving" @click="load">刷新待办</el-button><p>这里只反映系统内已登记的业务，未登记不代表外部未办理。</p></details>
+    </details>
   </section>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { getBusinessTodos, saveTodoDecision } from '../api/businessTodos'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
@@ -87,13 +101,22 @@ import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { formatDateTime } from '../utils/format'
 import { todoActionLabel } from '../utils/todoActions'
+import { groupWorkbenchTodos } from '../utils/workbenchPresentation'
 import { today } from '../utils/date'
 const store = useAccountStore()
 const asOf = ref(today()), items = ref([]), activeCount = ref(0), loading = ref(false), saving = ref(false), error = ref(''), noAccount = ref(false)
 const editing = ref(null), editingAccount = ref(''), editingTitle = ref(''), notice = ref('')
 const draftFingerprint = ref('')
-const props = defineProps({ compact: { type: Boolean, default: false } })
+const emit = defineEmits(['state'])
+const props = defineProps({ compact: { type: Boolean, default: false }, workbench: { type: Boolean, default: false } })
 const expanded = ref(false)
+const openedKind = ref(null)
+const workbenchGroups = computed(() => groupWorkbenchTodos(items.value))
+const deferredItems = computed(() => items.value.filter(item => item.status === 'deferred'))
+function openWorkbenchGroup(group) {
+  openedKind.value = openedKind.value === group.key ? null : group.key
+  expanded.value = true
+}
 const selectedFilter = ref(props.compact ? 'focus' : 'all')
 const needsAttention = item => item.status === 'execution_failed' || item.decision_stale || (item.deadline.status === 'confirmed' && item.deadline.overdue)
 const urgentItems = computed(() => items.value.filter(item => item.status !== 'deferred' && needsAttention(item)))
@@ -109,7 +132,9 @@ const filteredItems = computed(() => selectedFilter.value === 'focus'
   || (selectedFilter.value === 'active' && item.status !== 'deferred')
   || (selectedFilter.value === 'deferred' && item.status === 'deferred')
   || (selectedFilter.value === 'attention' && needsAttention(item))))
-const visibleItems = computed(() => props.compact && !expanded.value ? filteredItems.value.slice(0, 3) : filteredItems.value)
+const visibleItems = computed(() => props.workbench
+  ? openedKind.value === 'deferred' ? deferredItems.value : items.value.filter(item => openedKind.value !== null && item.kind === openedKind.value && item.status !== 'deferred')
+  : props.compact && !expanded.value ? filteredItems.value.slice(0, 3) : filteredItems.value)
 const editingItem = computed(() => items.value.find(row => row.key === editing.value) || null)
 const contentChanged = computed(() => !!editingItem.value && editingItem.value.fingerprint !== draftFingerprint.value)
 const reason = ref(''), dueOn = ref(''), deadlineSource = ref(''), deadlineConfirmed = ref(false)
@@ -189,6 +214,7 @@ async function decide(action) {
   } finally { saving.value = false }
 }
 useAccountAwareData(load)
+watchEffect(() => emit('state', { loading: loading.value, error: !!error.value || noAccount.value, count: items.value.filter(item => item.status !== 'deferred').length }))
 </script>
 
 <style scoped>
@@ -244,4 +270,14 @@ select { font: inherit; color: inherit; padding: 6px; border: 1px solid var(--bo
 
 .todo-item:not(.primary-task) .todo-actions { font-size: 13px; }
 .primary-reason { font-size: 14px; color: var(--text-secondary); max-width: 65ch; margin: 6px 0; }
+.workbench-todos { border: 0; border-radius: 0; padding: 0; background: transparent; }
+.business-task { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 18px 0; border-bottom: 1px solid var(--border-light); }
+.business-label { font-size: 13px; color: var(--text-secondary); }
+.business-task h3 { margin: 4px 0; font-size: 16px; font-weight: 600; }
+.business-task p { margin: 4px 0 0; font-size: 14px; color: var(--text-secondary); }
+.business-task p.todo-error { color: var(--danger); }
+.workbench-deferred, .workbench-settings { color: var(--text-secondary); font-size: 13px; margin-top: 10px; }
+.workbench-todos .todo-item { padding: 16px; margin-top: 12px; background: var(--bg-hover); border: 0; border-radius: 8px; }
+@media(max-width:600px) { .workbench-todos { padding: 0; } .business-task { align-items: flex-start; flex-direction: column; gap: 12px; } }
+.workbench-more { color: var(--text-secondary); font-size: 13px; margin-top: 10px; }
 </style>
