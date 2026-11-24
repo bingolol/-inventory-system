@@ -227,13 +227,13 @@ const sevenWithOneDeferred = () => [
   todoItem('d1', 'deferred'),
 ]
 
-it('compact 模式首屏最多 5 条未暂缓项，暂缓项不出现', async () => {
+it('compact 模式首屏最多 3 条未暂缓项，暂缓项不出现', async () => {
   getBusinessTodos.mockResolvedValue({ items: sevenWithOneDeferred(), active_count: 6 })
   const { wrapper } = render({ compact: true })
   await flushPromises()
-  expect(wrapper.findAll('.todo-item').length).toBe(5)
-  // 只截断不重排：接口顺序里的前 5 条未暂缓项可见，第 6 条与暂缓项不可见
-  for (let n = 1; n <= 5; n++) expect(wrapper.find(`[data-task-key="t${n}"]`).exists()).toBe(true)
+  expect(wrapper.findAll('.todo-item').length).toBe(3)
+  // 只截断不重排：接口顺序里的前 3 条未暂缓项可见，第 6 条与暂缓项不可见
+  for (let n = 1; n <= 3; n++) expect(wrapper.find(`[data-task-key="t${n}"]`).exists()).toBe(true)
   expect(wrapper.find('[data-task-key="t6"]').exists()).toBe(false)
   expect(wrapper.find('[data-task-key="d1"]').exists()).toBe(false)
   expect(wrapper.findAll('button').find(b => b.text() === '查看全部 7 项（含暂缓 1 项）')).toBeDefined()
@@ -244,7 +244,7 @@ it('compact 模式点查看全部后全部项（含暂缓）出现', async () =>
   getBusinessTodos.mockResolvedValue({ items: sevenWithOneDeferred(), active_count: 6 })
   const { wrapper } = render({ compact: true })
   await flushPromises()
-  expect(wrapper.findAll('.todo-item').length).toBe(5)
+  expect(wrapper.findAll('.todo-item').length).toBe(3)
   await wrapper.findAll('button').find(b => b.text().includes('查看全部')).trigger('click')
   await flushPromises()
   expect(wrapper.findAll('.todo-item').length).toBe(7)
@@ -336,7 +336,8 @@ it('状态筛选保留暂缓事项，重点关注只把已确认逾期列入', a
   ] })
   const { wrapper } = render({ compact: true })
   await flushPromises()
-  expect(wrapper.findAll('.todo-item')).toHaveLength(2)
+  expect(wrapper.findAll('.todo-item')).toHaveLength(1)
+  expect(wrapper.get('.todo-item').attributes('data-task-key')).toBe('late')
   await wrapper.findAll('button').find(b => b.text().startsWith('重点关注')).trigger('click')
   expect(wrapper.findAll('.todo-item')).toHaveLength(1)
   expect(wrapper.get('.todo-item').attributes('data-task-key')).toBe('late')
@@ -344,5 +345,20 @@ it('状态筛选保留暂缓事项，重点关注只把已确认逾期列入', a
   expect(wrapper.get('.todo-item').attributes('data-task-key')).toBe('paused')
   await wrapper.findAll('button').find(b => b.text().startsWith('全部')).trigger('click')
   expect(wrapper.findAll('.todo-item')).toHaveLength(3)
+  wrapper.unmount()
+})
+
+it('默认先显示后排的异常待办，只保留一个主要操作，全部入口不漏普通与暂缓事项', async () => {
+  const rows = sevenWithOneDeferred()
+  rows.splice(6, 0, { ...todoItem('failed', 'execution_failed'), reason: '执行未完成，请核对失败原因' })
+  getBusinessTodos.mockResolvedValue({ items: rows, active_count: 7 })
+  const { wrapper } = render({ compact: true })
+  await flushPromises()
+  expect(wrapper.findAll('.todo-item')).toHaveLength(1)
+  expect(wrapper.get('.primary-task').attributes('data-task-key')).toBe('failed')
+  expect(wrapper.get('.primary-reason').text()).toContain('执行未完成')
+  expect(wrapper.get('.list-options').attributes('open')).toBeUndefined()
+  await wrapper.findAll('button').find(b => b.text().includes('查看全部')).trigger('click')
+  expect(wrapper.findAll('.todo-item')).toHaveLength(8)
   wrapper.unmount()
 })
