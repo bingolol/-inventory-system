@@ -7,7 +7,13 @@ import invoicesApi from '../../src/api/invoices'
 import VATReportSection from '../../src/components/VATReportSection.vue'
 import IncomeTaxReportSection from '../../src/components/IncomeTaxReportSection.vue'
 
-vi.mock('../../src/api/invoices', () => ({ default: { getTaxReportMonthly: vi.fn(), getTaxReport: vi.fn(), getIncomeTaxReport: vi.fn() } }))
+vi.mock('../../src/api/invoices', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    default: { getTaxReportMonthly: vi.fn(), getTaxReport: vi.fn(), getIncomeTaxReport: vi.fn() },
+  }
+})
 
 describe('引导进入税务报表', () => {
   it('带入月份，并显示报表接口实际返回的进销项税额', async () => {

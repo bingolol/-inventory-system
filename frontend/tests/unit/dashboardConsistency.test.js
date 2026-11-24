@@ -146,6 +146,53 @@ describe('#355 两个看板对同一指标给出一致的显示', () => {
   })
 })
 
+describe('#368 预警读取失败不得宣称库存状况良好', () => {
+  it('工作台：预警请求失败时给错误条与重试，不显示「暂无预警，库存状况良好」', async () => {
+    productsApi.getAlerts.mockRejectedValue(new Error('500 Internal Server Error'))
+    const dashboard = await mountView(Dashboard, '/')
+
+    expect(dashboard.find('[data-testid="alerts-error"]').exists()).toBe(true)
+    expect(dashboard.find('[data-testid="alerts-empty"]').exists()).toBe(false)
+    expect(dashboard.text()).not.toContain('暂无预警，库存状况良好')
+    dashboard.unmount()
+  })
+
+  it('工作台：预警确实为空时才显示「暂无预警，库存状况良好」，且不显示错误条', async () => {
+    productsApi.getAlerts.mockResolvedValue([])
+    const dashboard = await mountView(Dashboard, '/')
+
+    expect(dashboard.find('[data-testid="alerts-empty"]').exists()).toBe(true)
+    expect(dashboard.text()).toContain('暂无预警，库存状况良好')
+    expect(dashboard.find('[data-testid="alerts-error"]').exists()).toBe(false)
+    dashboard.unmount()
+  })
+
+  it('工作台：预警失败后重试成功，错误条消失并换成列表', async () => {
+    productsApi.getAlerts
+      .mockRejectedValueOnce(new Error('500 Internal Server Error'))
+      .mockResolvedValueOnce([{ product_id: 1, product_name: '虚构商品', product_sku: 'SKU-1', quantity: -2 }])
+    const dashboard = await mountView(Dashboard, '/')
+    const errorBox = dashboard.find('[data-testid="alerts-error"]')
+    expect(errorBox.exists()).toBe(true)
+
+    await errorBox.find('button').trigger('click')
+    await flushPromises()
+
+    expect(dashboard.find('[data-testid="alerts-error"]').exists()).toBe(false)
+    expect(dashboard.text()).toContain('虚构商品')
+    dashboard.unmount()
+  })
+
+  it('财务总览：预警失败时显示「预警数取数失败」，不显示「0 项预警」', async () => {
+    productsApi.getAlerts.mockRejectedValue(new Error('500 Internal Server Error'))
+    const overview = await mountView(FinancialOverview, '/financial-overview')
+
+    expect(overview.text()).toContain('预警数取数失败')
+    expect(overview.text()).not.toContain('0 项预警')
+    overview.unmount()
+  })
+})
+
 describe('#355 财务总览不再持有端点列表', () => {
   it('页面源码里没有 api 模块调用，取数只在 composable 里', () => {
     const source = fs.readFileSync(

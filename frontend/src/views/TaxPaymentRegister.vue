@@ -35,22 +35,22 @@
         </el-table-column>
         <el-table-column prop="tax_period" label="税款所属期" width="100" />
         <el-table-column label="实缴金额" width="110" align="right">
-          <template #default="{ row }">{{ formatMoney(row.amount_l1) }}</template>
+          <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
         </el-table-column>
         <el-table-column label="申报口径金额" width="120" align="right">
           <template #default="{ row }">
-            <span v-if="row.declared_amount_l1 == null" class="register-pending">待核</span>
-            <span v-else>{{ formatMoney(row.declared_amount_l1) }}</span>
+            <span v-if="row.declared_amount == null" class="register-pending">待核</span>
+            <span v-else>{{ formatMoney(row.declared_amount) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="税务查询日" width="110">
-          <template #default="{ row }">{{ row.tax_office_query_date_l1 || '—' }}</template>
+          <template #default="{ row }">{{ row.tax_office_query_date || '—' }}</template>
         </el-table-column>
         <el-table-column label="个人付款日" width="110">
-          <template #default="{ row }">{{ row.personal_payment_date_l1 || '—' }}</template>
+          <template #default="{ row }">{{ row.personal_payment_date || '—' }}</template>
         </el-table-column>
-        <el-table-column prop="payer_name_l1" label="实际付款人" width="110">
-          <template #default="{ row }">{{ row.payer_name_l1 || '—' }}</template>
+        <el-table-column label="实际付款人" width="110">
+          <template #default="{ row }">{{ row.payer_name || '—' }}</template>
         </el-table-column>
         <el-table-column label="待核字段" min-width="160">
           <template #default="{ row }">
@@ -93,7 +93,7 @@
         <FormGroup title="缴款事实" color="primary">
           <FormField label="税种" label-width="110px">
             <el-select v-model="form.tax_type" :disabled="!!editingId" style="width:100%;">
-              <el-option v-for="item in TAX_TYPE_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
+              <el-option v-for="item in paymentTaxTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
             </el-select>
           </FormField>
           <FormField label="税款所属期" label-width="110px">
@@ -157,15 +157,22 @@ import {
   getPaymentRegistrations, createPaymentRegistration, correctPaymentRegistration,
 } from '../api/taxDeclaration'
 import {
-  TAX_TYPE_OPTIONS, dateRelationStatusLabel, registrationFieldLabel, registrationStatusLabel, taxTypeLabel,
+  dateRelationStatusLabel, registrationFieldLabel, registrationStatusLabel,
 } from '../utils/taxPayment'
+import { useEnumsStore } from '../stores/enums'
 import TaxPaymentDifferenceBlock from '../components/TaxPaymentDifferenceBlock.vue'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
 import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
 
-// 业务字段名；后端 _l1 后缀由 api/taxDeclaration.js 的 toRegistration* 一处翻译
+// 缴款税种值集与标签唯一出处 /api/enums 的 payment_tax_type 域（#374）：
+// 前端不维护本地税种表，知识域 knowledge_tax_type 是另一个命名空间，不合并。
+const enumsStore = useEnumsStore()
+const paymentTaxTypeOptions = computed(() => enumsStore.paymentTaxTypeOptions)
+const taxTypeLabel = value => enumsStore.getLabel('payment_tax_type', value)
+
+// 业务字段名；后端分层字段后缀由 api/taxDeclaration.js 的 toRegistration* 一处翻译
 const EMPTY_FORM = {
   tax_type: 'income_tax', tax_period: '', amount: null,
   declared_amount: null, tax_office_query_date: null,
@@ -224,12 +231,12 @@ const openCorrect = row => {
   form.value = {
     tax_type: row.tax_type,
     tax_period: row.tax_period,
-    amount: Number(row.amount_l1),
+    amount: row.amount,
     // 只预填已核实的证据字段：待核字段留空，避免把旧占位值当作已核实事实回存
-    declared_amount: row.declared_amount_l1 == null ? null : Number(row.declared_amount_l1),
-    tax_office_query_date: row.tax_office_query_date_l1,
-    personal_payment_date: row.personal_payment_date_l1,
-    payer_name: row.payer_name_l1 || '',
+    declared_amount: row.declared_amount,
+    tax_office_query_date: row.tax_office_query_date,
+    personal_payment_date: row.personal_payment_date,
+    payer_name: row.payer_name || '',
     source_evidence: row.source_evidence || '',
     declared_source_evidence: row.declared_source_evidence || '',
     declared_date: row.declared_date,
@@ -246,7 +253,7 @@ const handleSave = async () => {
   try {
     if (editingId.value) {
       // 核实订正只传待核范围字段：amount/税种/属期是既成事实，不在订正范围。
-      // 空字段过滤与 _l1 改名统一在 api/taxDeclaration.js 的 correctPaymentRegistration 内做。
+      // 空字段过滤与分层字段改名统一在 api/taxDeclaration.js 的 correctPaymentRegistration 内做。
       await correctPaymentRegistration(editingId.value, {
         declared_amount: f.declared_amount,
         tax_office_query_date: f.tax_office_query_date,

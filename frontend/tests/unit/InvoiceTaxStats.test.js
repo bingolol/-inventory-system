@@ -19,8 +19,17 @@ describe('InvoiceTaxStats', () => {
     expect(wrapper.text()).toContain('1,234.50')
   })
 
-  it('缺省值为 0 时不报错', () => {
+  it('缺值显示「—」，不折成 0.00（0 是真实税额，缺证不是 0）', () => {
     const wrapper = mount(InvoiceTaxStats)
+    expect(wrapper.text()).not.toContain('0.00')
+    expect(wrapper.text()).toContain('—')
+  })
+
+  it('真实 0 照常显示 0.00，与缺值区分', () => {
+    const wrapper = mount(InvoiceTaxStats, {
+      props: { outputTax: 0, inputTax: 0, taxPayable: 0 }
+    })
     expect(wrapper.text()).toContain('0.00')
+    expect(wrapper.text()).not.toContain('—')
   })
 })

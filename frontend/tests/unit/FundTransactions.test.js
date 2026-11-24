@@ -382,7 +382,7 @@ describe('收款参考的待收集合（#179 续收）', () => {
     const pinia = createPinia()
     const enumsStore = useEnumsStore(pinia)
     enumsStore.enums = ENUM_PAYLOAD
-    enumsStore.loaded = true
+    enumsStore.status = 'success'
     enumsStore.loadedAccountId = ''
     const router = createRouter({
       history: createMemoryHistory(),

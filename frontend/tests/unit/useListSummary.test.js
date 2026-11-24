@@ -4,11 +4,16 @@
  * 数据刻意构造成"超过一页"：后端 total=21、items 只有第 1 页 3 行，
  * 页面合计若等于本页之和（30/600）即为回归；必须等于后端全量合计。
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import { useList } from '../../src/composables/useList'
 import InvoiceList from '../../src/components/invoices/InvoiceList.vue'
+
+beforeEach(() => {
+  // 列表取数按「账本 + 筛选 + 分页」作废旧一代请求，构造资源需要 active pinia
+  setActivePinia(createPinia())
+})
 
 const PAGE_ROWS = [
   { total_price: 10, amount_without_tax: 100, tax_amount: 13, amount_with_tax: 113 },

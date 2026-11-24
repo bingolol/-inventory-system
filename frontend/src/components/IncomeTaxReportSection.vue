@@ -42,7 +42,7 @@
           <div class="it-step-line"></div>
           <div class="it-step-body">
             <span class="it-step-label">营业收入</span>
-            <span class="it-step-value">+ {{ formatMoney(r.total_revenue_l1) }}</span>
+            <span class="it-step-value">+ {{ formatMoney(r.total_revenue) }}</span>
           </div>
         </div>
         <div class="it-step it-step-negative">
@@ -93,7 +93,7 @@
 import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { validGuidePeriod } from '../utils/taxGuideContext'
-import invoicesApi from '../api/invoices'
+import invoicesApi, { fromIncomeTaxReport } from '../api/invoices'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useReportYears } from '../composables/useReportYears'
@@ -122,7 +122,7 @@ const resetFilters = () => {
 
 const getReport = async () => {
   loading.value = true
-  try { r.value = await invoicesApi.getIncomeTaxReport(year.value, quarter.value) }
+  try { r.value = fromIncomeTaxReport(await invoicesApi.getIncomeTaxReport(year.value, quarter.value)) }
   catch (e) { handleError(e, { defaultMsg: '获取所得税报表失败，请检查所选季度是否有收入数据' }) }
   finally { loading.value = false }
 }

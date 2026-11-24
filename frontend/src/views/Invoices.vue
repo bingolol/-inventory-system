@@ -148,6 +148,7 @@ import { validGuidePeriod } from '../utils/taxGuideContext'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import invoicesApi from '../api/invoices'
+import { fromTaxReport } from '../api/invoices'
 import { resolveImageUrl, handleError, baseURL } from '../api/index'
 import { formatMoney, formatDate } from '../utils/format'
 import { currentYear, currentQuarter, generateYears, today } from '../utils/date'
@@ -215,21 +216,23 @@ watch([list, () => route.query.invoice_no], () => {
   highlightInvoiceId.value = row.id
 })
 
+// 加载前与缺证都保持 null：0 是真实值（确实没有税额），不能拿它当占位
 const taxStats = ref({
-  outputTax: 0,
-  inputTax: 0,
-  taxPayable: 0
+  outputTax: null,
+  inputTax: null,
+  taxPayable: null
 })
 
 async function fetchTaxStats() {
   try {
     const year = filters.value.year || currentYear()
     const quarter = filters.value.quarter || currentQuarter()
-    const res = await invoicesApi.getTaxReport(year, quarter)
+    const res = fromTaxReport(await invoicesApi.getTaxReport(year, quarter))
+    // 缺证一律 null：`|| 0` 会把「没取到」显示成真实 0
     taxStats.value = {
-      outputTax: Number(res.output_tax_l1) || 0,
-      inputTax: Number(res.input_tax_l1) || 0,
-      taxPayable: Number(res.tax_payable) || 0
+      outputTax: res.output_tax,
+      inputTax: res.input_tax,
+      taxPayable: res.tax_payable == null ? null : Number(res.tax_payable)
     }
   } catch (e) {
     handleError(e, { defaultMsg: '获取税务统计失败，请检查本期是否有发票数据', feedback: 'silent' })

@@ -32,7 +32,12 @@
       </FilterBar>
       <el-table :data="list" stripe style="width:100%" v-loading="loading" show-summary :summary-method="getSummaries" :row-class-name="orderRowClass">
         <template #empty>
-          <el-empty :description="'暂无' + emptyLabel" />
+          <!-- 读取失败不得显示「暂无记录」 -->
+          <el-empty v-if="status === 'error'" data-testid="list-error" :description="'列表读取失败，不能当作没有' + emptyLabel">
+            <el-button size="small" @click="loadData">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="status === 'loading'" description="取数中…" />
+          <el-empty v-else :description="'暂无' + emptyLabel" />
         </template>
         <el-table-column type="expand" width="40">
           <template #default="{ row }">
@@ -267,7 +272,7 @@ async function handleConfirmSuspension(row) {
 }
 
 const {
-  list, loading, keyword, dateRange, statusFilter, pagination,
+  list, loading, status, keyword, dateRange, statusFilter, pagination,
   loadData, search, resetFilters, exportData, getSummaries,
   orderForm, enumsStore, products, partners, loadOptions
 } = useOrderPage({
