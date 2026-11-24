@@ -2,22 +2,25 @@
 
 每行声明两件事，消费方各取所需：
 - 底稿拼装（crud/finance/cwbb_xqykjzz.py）：行次、行名、取数键、官方表样展示口径；
-- 第三条对账 side（reports/reconcile.py 的 reconcile_cwbb_draft）：底稿行对应
-  哪些 DSL 字段、哪些展示变换要在比对前归一、哪些行没有 DSL 对应（登记为跳过）。
+- 数字下钻与行次分派（services/report_assembly.py、knowledge/report_rows.py）：
+  行次 ↔ 取数键的反查。
 
 设计约束：
-- 行次 ↔ DSL 字段的对应只活在这一张表里，拼装循环与比对器都从这里读，
+- 行次 ↔ DSL 字段的对应只活在这一张表里，拼装循环与分派都从这里读，
   两处各抄一份就会漂移（#265 票面缺陷）。
+- 现金流量表三张表（资产负债表、利润表）的行次与行名在这里声明；
+  现金流量表的行次、官方名称、项目码另有唯一真相源 `reports/cash_flow_lines.py`，
+  本文件的 CWBB_CASH_FLOW_LINES 只是它的底稿视角投影。
 - display_abs / display_negate 是官方表样的展示口径（正数列示），不是真值派生：
-  比对侧把它们当成声明的展示变换归一后比对；底稿数值本身不变。
-  累计折旧的 abs 会掩盖异常借方余额的方向分叉——这个风险登记在
-  ABS_DIRECTION_RISK，不靠比对侧补偿。
+  底稿按它展示；累计折旧的 abs 会掩盖异常借方余额的方向分叉——这个风险登记在
+  ABS_DIRECTION_RISK，不靠展示层补偿。
 - exclude_opening 是口径分歧不是展示变换：底稿存货其中行排除未分类历史期初，
-  DSL 侧不排除；比对侧原样暴露该差异，不归一（口径分歧本身就是要暴露的）。
+  DSL 侧不排除；这个差异必须原样暴露，不归一。
 """
 
 from dataclasses import dataclass
 
+from reports.cash_flow_lines import CASH_FLOW_ITEMS
 from reports.definitions.balance_sheet import TAX_PAYABLE_FIELD
 
 
@@ -47,11 +50,14 @@ class IncomeStatementLine:
 
 @dataclass(frozen=True)
 class CashFlowLine:
-    """会小企03表（现金流量表）一行。legacy_key 沿用底稿取数小语言：
-    "CFxx" 取 cf_details；元组取嵌套键；其余取顶层键；None = 无取数。"""
+    """会小企03表（现金流量表）一行。
+
+    行次、官方名称、项目码与展示口径全部来自 `reports/cash_flow_lines.py`；
+    本类只是底稿视角的投影，不持有第二份命名。
+    """
     line_no: int
     name: str
-    legacy_key: object
+    code: str                        # 项目码（明细行 CFxx；计算行是 DSL 字段键）
     dsl_keys: tuple                  # CASH_FLOW 字段键
     display_negate: bool = False     # 官方表样支出项以正数列示（流出明细行）
 
@@ -173,27 +179,8 @@ CWBB_INCOME_STATEMENT_LINES = (
     IncomeStatementLine(32, "四、净利润（净亏损以“-”号填列）", ("net_profit",), ("net_profit",)),
 )
 
-CWBB_CASH_FLOW_LINES = (
-    CashFlowLine(1, "销售产成品、商品、提供劳务收到的现金", "CF01", ("CF01",)),
-    CashFlowLine(2, "收到其他与经营活动有关的现金", "CF02", ("CF02",)),
-    CashFlowLine(3, "购买原材料、商品、接受劳务支付的现金", "CF03", ("CF03",), display_negate=True),
-    CashFlowLine(4, "支付的职工薪酬", "CF04", ("CF04",), display_negate=True),
-    CashFlowLine(5, "支付的税费", "CF05", ("CF05",), display_negate=True),
-    CashFlowLine(6, "支付其他与经营活动有关的现金", "CF06", ("CF06",), display_negate=True),
-    CashFlowLine(7, "经营活动产生的现金流量净额", ("operating_activities", "net"), ("net_operating",)),
-    CashFlowLine(8, "收回短期投资、长期债券投资和长期股权投资收到的现金", "CF08", ("CF08",)),
-    CashFlowLine(9, "取得投资收益收到的现金", "CF09", ("CF09",)),
-    CashFlowLine(10, "处置固定资产、无形资产和其他非流动资产收回的现金净额", "CF10", ("CF10",)),
-    CashFlowLine(11, "短期投资、长期债券投资和长期股权投资支付的现金", "CF11", ("CF11",), display_negate=True),
-    CashFlowLine(12, "购建固定资产、无形资产和其他非流动资产支付的现金", "CF12", ("CF12",), display_negate=True),
-    CashFlowLine(13, "投资活动产生的现金流量净额", ("investing_activities", "net"), ("net_investing",)),
-    CashFlowLine(14, "取得借款收到的现金", "CF14", ("CF14",)),
-    CashFlowLine(15, "吸收投资者投资收到的现金", "CF15", ("CF15",)),
-    CashFlowLine(16, "偿还借款本金支付的现金", "CF16", ("CF16",), display_negate=True),
-    CashFlowLine(17, "偿还借款利息支付的现金", "CF17", ("CF17",), display_negate=True),
-    CashFlowLine(18, "分配利润支付的现金", "CF18", ("CF18",), display_negate=True),
-    CashFlowLine(19, "筹资活动产生的现金流量净额", ("financing_activities", "net"), ("net_financing",)),
-    CashFlowLine(20, "四、现金净增加额", "net_cash_flow", ("net_cash_flow",)),
-    CashFlowLine(21, "加：期初现金余额", "beginning_cash_balance", ("beginning_cash",)),
-    CashFlowLine(22, "五、期末现金余额", "ending_cash_balance", ("ending_cash",)),
+CWBB_CASH_FLOW_LINES = tuple(
+    CashFlowLine(item.line_no, item.official_name, item.code, (item.code,),
+                 display_negate=item.display_negate)
+    for item in CASH_FLOW_ITEMS
 )

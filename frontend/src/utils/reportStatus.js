@@ -73,23 +73,30 @@ export function summarizeStatusChain(chain = []) {
   return chain.map(item => `${item.label}：${chainItemText(item)}`).join(' · ')
 }
 
-/** 报表对账四态（#273/#248）：「对账通过」当且仅当 all_verified_matched，零验证不得显示通过。 */
+/** 报表对账状态：三种验证身份各自有话说，计数与状态由后端按身份派生。
+ *
+ * 身份（后端 reports/reconcile.py 的 EvidenceIdentity）：
+ * - independent：两条真不同的路算出来一样，比对结果有证明力；
+ * - self_evident：两侧用同一套算法，只能抓展示错，不能证明口径对；
+ * - skipped：这一项没验证，必须写明原因。
+ *
+ * 「对账通过」当且仅当全部字段独立验证且全部匹配（all_verified_matched）；
+ * 只有自证不是验证，零验证也不是通过。
+ */
 const RECONCILE_TEXTS = {
-  all_verified_matched: '对账通过',
-  partial_verified: '部分验证通过（其余无法独立验证）',
+  all_verified_matched: '对账通过（全部独立验证）',
+  partial_verified: '部分验证通过（其余未独立验证）',
   mismatch_found: '对账发现差异，需核对',
+  self_evident_only: '自证（两侧同源，未独立验证口径）',
   unverified: '未验证，不能当作通过',
-  // #351：这一列的第二意见与底稿同源（都走同一套报表引擎），比对通过只说明
-  // 展示层映射与精度没错，不说明口径正确。不得显示「对账通过」。
-  self_evident: '自证（两侧同源，未独立验证口径）',
 }
 
 const RECONCILE_TONES = {
   all_verified_matched: 'success',
   partial_verified: 'info',
   mismatch_found: 'danger',
+  self_evident_only: 'warning',
   unverified: 'warning',
-  self_evident: 'warning',
 }
 
 export function reconcileText(status) {
@@ -100,23 +107,19 @@ export function reconcileTone(status) {
   return RECONCILE_TONES[status] || 'warning'
 }
 
-/** 同一报表多列对账结果聚合成一个状态：有差异报差异，零验证不得显示通过。 */
+/** 同一报表多列对账结果聚合成一个状态：差异优先，独立验证优先于自证。
+ *
+ * 输入是后端每列的载荷（含 summary.status 与三个身份计数），这里只做聚合，
+ * 不自己重算「验证了几项」——三个计数由后端按字段身份派生。
+ */
 export function reconcileStatementStatus(results = []) {
-  const statuses = results.map(result => {
-    const summary = result?.summary || {}
-    if ((summary.verified ?? 0) === 0) return 'unverified'
-    // 差异优先于一切：自证列抓到的差异同样是真的（展示层映射错或精度差）
-    if (summary.status === 'mismatch_found') return 'mismatch_found'
-    // 自证优先于「通过」：同源列即使全匹配也不能算作独立验证
-    if (summary.self_evident) return 'self_evident'
-    return summary.status || 'unverified'
-  })
+  const statuses = results.map(result => result?.summary?.status || 'unverified')
   if (!statuses.length) return 'unverified'
   if (statuses.includes('mismatch_found')) return 'mismatch_found'
-  if (statuses.includes('unverified')) return 'unverified'
-  // 全列自证时报自证；混有非自证列时降为部分验证（至少有一列真验过）
-  if (statuses.every(status => status === 'self_evident')) return 'self_evident'
-  if (statuses.includes('self_evident')) return 'partial_verified'
+  if (statuses.every(status => status === 'all_verified_matched')) return 'all_verified_matched'
+  if (statuses.includes('all_verified_matched')) return 'partial_verified'
+  if (statuses.every(status => status === 'self_evident_only')) return 'self_evident_only'
+  if (statuses.includes('self_evident_only')) return 'partial_verified'
   if (statuses.includes('partial_verified')) return 'partial_verified'
-  return 'all_verified_matched'
+  return 'unverified'
 }
