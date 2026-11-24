@@ -26,6 +26,14 @@
         <el-switch v-model="filters.alert_only" active-text="仅显示预警" @change="loadData" />
       </FilterBar>
       <el-table :data="list" v-loading="loading" stripe style="width:100%" :row-class-name="productRowClass">
+        <template #empty>
+          <!-- 读取失败不得显示「暂无库存数据」：失败与确实没有数据是两件事 -->
+          <el-empty v-if="status === 'error'" data-testid="list-error" description="库存数据读取失败，不能当作没有库存">
+            <el-button size="small" @click="loadData">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="status === 'loading'" description="取数中…" />
+          <el-empty v-else description="暂无库存数据" />
+        </template>
         <el-table-column prop="product_sku" label="编码" min-width="110" />
         <el-table-column prop="product_name" label="商品名称" min-width="140" />
         <el-table-column prop="product_category" label="分类" min-width="100" />
@@ -118,7 +126,7 @@ import ActionColumn from '../components/ActionColumn.vue'
 // InventoryGoods（唯一宿主）透传；定位失败显式警告，不静默。
 const props = defineProps({ focusProductId: { type: Number, default: null } })
 
-const { list, loading, filters, pagination, loadData, reset } = useList({
+const { list, loading, status, filters, pagination, loadData, reset } = useList({
   api: productsApi,
   method: 'getInventory',
   defaultFilters: { search: '', category: '', alert_only: false },

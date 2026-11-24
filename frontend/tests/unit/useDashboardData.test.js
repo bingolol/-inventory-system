@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import financeApi from '../../src/api/finance'
 import ordersApi from '../../src/api/orders'
 import productsApi from '../../src/api/products'
 import expensesApi from '../../src/api/expenses'
 import { useDashboardData, DASHBOARD_PROFIT_FIELD_KEYS } from '../../src/composables/useDashboardData'
 import { getMonthRange } from '../../src/utils/date'
+import { useAccountStore } from '../../src/stores/account'
 
 vi.mock('../../src/api/finance', () => ({
   default: {
@@ -20,6 +22,9 @@ vi.mock('../../src/api/invoices', () => ({
 }))
 
 beforeEach(() => {
+  // 取数资源按账本作废旧一代请求，构造它需要 active pinia
+  setActivePinia(createPinia())
+  useAccountStore().setCurrentAccount('1')
   vi.clearAllMocks()
 })
 
@@ -157,7 +162,9 @@ describe('看板库存概览取数失败不得显示 0（#338）', () => {
     expect(inventory.value.product_count).toBe(12)
     expect(inventory.value.low_stock_count).toBe(2)
     expect(inventory.value.negative_stock_count).toBe(2)
-    expect(alerts.value).toHaveLength(2)
+    expect(alerts.status.value).toBe('success')
+    expect(alerts.data.value).toHaveLength(2)
+    expect(alerts.empty.value).toBe(false)
     expect(errors.value.inventory).toBe(false)
   })
 
@@ -189,16 +196,21 @@ describe('看板库存概览取数失败不得显示 0（#338）', () => {
     expect(errors.value.inventory).toBe(true)
   })
 
-  it('预警列表请求失败时预警项为 null，不拿空数组长度冒充「无预警」', async () => {
+  it('预警列表请求失败时预警项为 null，且资源落 error（不拿空数组长度冒充「无预警」）', async () => {
     financeApi.getOverview.mockResolvedValue(OVERVIEW)
     productsApi.getAlerts.mockRejectedValue(new Error('500 Internal Server Error'))
 
-    const { inventory, alerts, errors, loadInventory } = useDashboardData()
+    const { inventory, alerts, errors, loadErrors, loadInventory } = useDashboardData()
     await loadInventory()
 
     expect(inventory.value.low_stock_count).toBeNull()
-    expect(alerts.value).toEqual([])
-    expect(errors.value.inventory).toBe(true)
+    // 失败不是空：data 不发布、empty 不成立，页面据此显示错误条而不是「状况良好」
+    expect(alerts.status.value).toBe('error')
+    expect(alerts.data.value).toBeNull()
+    expect(alerts.empty.value).toBe(false)
+    // 概览本身成功，所以库存金额错误位为 false；预警失败由资源状态与总错误位表达
+    expect(errors.value.inventory).toBe(false)
+    expect(loadErrors.value).toBe(true)
   })
 
   it('重试成功后错误态清除', async () => {

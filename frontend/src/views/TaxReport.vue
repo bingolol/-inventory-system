@@ -105,6 +105,9 @@ const activeTab = ref(route.query.report === 'income-tax' ? 'income-tax' : 'vat'
 watch(() => route.query.report, value => { activeTab.value = value === 'income-tax' ? 'income-tax' : 'vat' })
 const taxCheckDialogVisible = ref(false)
 const taxChecking = ref(false)
+// 字段名就是 /api/tax/check 的查询参数名（后端 TaxCheckInput 的 extra='forbid'，
+// 改一个名字后端直接 422）。这里不是读侧翻译：页面填什么就原样发什么，
+// 与「后端响应里的 _l1 字段由 api 层翻成业务名」是两回事。
 const amountFields = [
   { key: 'sales', label: '销售额' }, { key: 'output_vat', label: '销项税额' },
   { key: 'input_vat', label: '进项税额' }, { key: 'unpaid_vat', label: '未交增值税余额' },

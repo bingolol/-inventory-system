@@ -127,7 +127,7 @@ import { ElMessage } from 'element-plus'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
-import { getPendingDeclarations, getDeclarations, declareSurcharge, declareVAT, fromSurchargeDetail } from '../api/taxDeclaration'
+import { getPendingDeclarations, getDeclarations, declareSurcharge, declareVAT } from '../api/taxDeclaration'
 import AccountingTip from '../components/AccountingTip.vue'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
@@ -169,20 +169,24 @@ const tableData = computed(() => {
     if (p.status === 'vat_declared') { status_label = '待录入附加税'; status_tag = 'warning' }
     else if (p.status === 'surcharge_declared') { status_label = '已申报'; status_tag = 'success' }
     else { status_label = '待申报增值税'; status_tag = 'danger' }
-    // 增值税双轨：vat_payable_l1=系统建议，declared_vat_l1=实际申报数（差 0.01 类差异只展示）
-    const vat_suggested = d ? +(d.vat_payable_l1 ?? 0) : 0
-    const vat_declared = d && d.declared_vat_l1 != null ? +d.declared_vat_l1 : null  // 读侧保持后端字段名，写侧由 api 层翻译
-    const surchargeDetail = fromSurchargeDetail(d) || EMPTY_SURCHARGE_DETAIL
-    const surchargeTotal = d ? (d.total ?? d.surcharge_total ?? null) : null
+    // 增值税双轨：vat_suggested=系统建议，vat_declared=实际申报数。
+    // 后端分层字段名由 api/taxDeclaration.js 的 fromVatDeclarationRow 翻译，页面只说业务名。
+    // 缺证一律 null：`0` 表示「申报了 0 元」，与「没录」不是一件事。
+    const vat_suggested = d ? d.vat_suggested : null
+    const vat_declared = d ? d.vat_declared : null
+    const surchargeDetail = (d && d.surcharge_detail) || EMPTY_SURCHARGE_DETAIL
+    const surchargeTotal = d ? d.surcharge_total : null
     return {
       period: p.period,
       period_range: `${(p.period_start || '').slice(0, 10)} ~ ${(p.period_end || '').slice(0, 10)}`,
       status: p.status, status_label, status_tag,
       vat_suggested,
       vat_declared,
-      vat_diff: vat_declared != null ? (vat_suggested - vat_declared).toFixed(2) : null,
+      // 只有两个数都取到才给差额：缺一项算差额等于用 0 顶替未知
+      vat_diff: vat_suggested != null && vat_declared != null
+        ? (vat_suggested - vat_declared).toFixed(2) : null,
       ...surchargeDetail,
-      total: surchargeTotal == null ? null : +surchargeTotal,
+      total: surchargeTotal,
       declared_at: d ? (d.surcharge_declared_at || null) : null,
       verification_status: d ? (d.surcharge_verification_status || null) : null,
       source_evidence: d ? (d.surcharge_source_evidence || '') : '',
@@ -262,7 +266,7 @@ const handleSave = async () => {
   saving.value = true
   try {
     await declareSurcharge(f.period, {
-      // 业务字段名；后端 _l1 后缀由 api/taxDeclaration.js 的 toSurchargePayload 一处翻译
+      // 业务字段名；后端分层字段后缀由 api/taxDeclaration.js 的 toSurchargePayload 一处翻译
       urban_construction_tax: f.urban_construction_tax,
       education_surcharge: f.education_surcharge,
       local_education_surcharge: f.local_education_surcharge,

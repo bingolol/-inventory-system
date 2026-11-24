@@ -19,9 +19,13 @@ vi.mock('../../src/api/bankTransactions', () => ({
 vi.mock('../../src/api/fixedAssets', () => ({
   default: { getFixedAssets: vi.fn(), createFixedAsset: vi.fn(), updateFixedAsset: vi.fn(), disposeFixedAsset: vi.fn(), depreciateFixedAsset: vi.fn(), batchDepreciateFixedAsset: vi.fn() }
 }))
-vi.mock('../../src/api/invoices', () => ({
-  default: { getTaxReport: vi.fn(), getTaxReportMonthly: vi.fn() }
-}))
+vi.mock('../../src/api/invoices', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    default: { getTaxReport: vi.fn(), getTaxReportMonthly: vi.fn() },
+  }
+})
 
 import bankAccountsApi from '../../src/api/bankAccounts'
 import bankTxApi from '../../src/api/bankTransactions'

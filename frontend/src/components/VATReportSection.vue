@@ -86,6 +86,7 @@ import { ref, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { validGuidePeriod } from '../utils/taxGuideContext'
 import invoicesApi from '../api/invoices'
+import { fromTaxReport } from '../api/invoices'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useReportYears } from '../composables/useReportYears'
@@ -126,14 +127,14 @@ const tableData = computed(() => {
       { item: '一、计税依据', value: '', isHeader: true },
       { item: '应征增值税不含税销售额', value: r.output_total, indent: true },
       { item: '二、税款计算', value: '', isHeader: true },
-      { item: '销项税额', value: r.output_tax_l1, indent: true },
-      { item: '进项税额', value: r.input_tax_l1, indent: true },
+      { item: '销项税额', value: r.output_tax, indent: true },
+      { item: '进项税额', value: r.input_tax, indent: true },
       { item: '应纳税额合计', value: r.tax_payable, isTotal: true },
     ]
   }
   return [
-    { item: '销项税额', value: r.output_tax_l1 },
-    { item: '进项税额', value: r.input_tax_l1 },
+    { item: '销项税额', value: r.output_tax },
+    { item: '进项税额', value: r.input_tax },
     { item: '应纳税额合计', value: r.tax_payable, isTotal: true },
   ]
 })
@@ -166,14 +167,14 @@ const goToInvoices = () => router.push('/invoices')
 
 const getTaxReport = async () => {
   loading.value = true
-  try { taxReport.value = await invoicesApi.getTaxReport(quarterYear.value, quarter.value) }
+  try { taxReport.value = fromTaxReport(await invoicesApi.getTaxReport(quarterYear.value, quarter.value)) }
   catch (e) { handleError(e, { defaultMsg: '获取税务报表失败，请检查所选季度是否有发票数据' }) }
   finally { loading.value = false }
 }
 
 const getMonthlyTaxReport = async () => {
   loading.value = true
-  try { taxReport.value = await invoicesApi.getTaxReportMonthly(monthYear.value, month.value) }
+  try { taxReport.value = fromTaxReport(await invoicesApi.getTaxReportMonthly(monthYear.value, month.value)) }
   catch (e) { handleError(e, { defaultMsg: '获取月度税务报表失败，请检查所选月份是否有发票数据' }) }
   finally { loading.value = false }
 }

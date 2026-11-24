@@ -1,12 +1,13 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import TaxPaymentDifferenceBlock from '../../src/components/TaxPaymentDifferenceBlock.vue'
 import {
   declaredSourceText, displayOrUnknown, registeredSourceText,
 } from '../../src/utils/taxPayment'
 import { elTableStub, elTableColumnStub } from '../support/elTableStub'
 import api from '../../src/api'
+import { useEnumsStore } from '../../src/stores/enums'
 
 vi.mock('../../src/api', () => ({ default: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } }))
 
@@ -24,6 +25,29 @@ beforeEach(() => {
   api.post.mockReset()
   api.patch.mockReset()
 })
+
+// 税种标签唯一出处 /api/enums 的 payment_tax_type 域（#374）：测试注入同一份值集与标签，
+// 与后端 enums.PaymentTaxType 一致（income_tax 是缴款域取值，cit 属知识域，不混用）
+const TAX_TYPE_LABELS = {
+  vat: '增值税', surcharge: '附加税', income_tax: '企业所得税', iit: '个人所得税',
+}
+
+function mountWithEnums(component, options = {}) {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useEnumsStore(pinia).$patch({
+    enums: {
+      values: { payment_tax_type: Object.keys(TAX_TYPE_LABELS) },
+      labels: { payment_tax_type: TAX_TYPE_LABELS },
+    },
+    status: 'success',
+    error: null,
+  })
+  return mount(component, {
+    ...options,
+    global: { plugins: [pinia], directives: { loading: () => {} }, stubs, ...(options.global || {}) },
+  })
+}
 
 const DIFFERENCES = {
   rows: [
@@ -92,9 +116,7 @@ describe('差异文案工具', () => {
 describe('差异区块组件', () => {
   it('三口径并列展示，87.84 vs 87.76 差 0.08 可见，双日期与待核可见', async () => {
     api.get.mockResolvedValue(DIFFERENCES)
-    const wrapper = mount(TaxPaymentDifferenceBlock, {
-      global: { plugins: [createPinia()], directives: { loading: () => {} }, stubs },
-    })
+    const wrapper = mountWithEnums(TaxPaymentDifferenceBlock)
     await flushPromises()
     const text = wrapper.text()
     expect(text).toContain('企业所得税')
@@ -114,9 +136,7 @@ describe('差异区块组件', () => {
 
   it('缺申报快照时申报与差额显示「未知」，不当作 0', async () => {
     api.get.mockResolvedValue(DIFFERENCES)
-    const wrapper = mount(TaxPaymentDifferenceBlock, {
-      global: { plugins: [createPinia()], directives: { loading: () => {} }, stubs },
-    })
+    const wrapper = mountWithEnums(TaxPaymentDifferenceBlock)
     await flushPromises()
     const text = wrapper.text()
     expect(text).toContain('未知')
@@ -126,9 +146,7 @@ describe('差异区块组件', () => {
 
   it('加载失败时不渲染差异行，不当作没有差异', async () => {
     api.get.mockRejectedValue(new Error('连接失败'))
-    const wrapper = mount(TaxPaymentDifferenceBlock, {
-      global: { plugins: [createPinia()], directives: { loading: () => {} }, stubs },
-    })
+    const wrapper = mountWithEnums(TaxPaymentDifferenceBlock)
     await flushPromises()
     expect(wrapper.text()).not.toContain('企业所得税')
     expect(wrapper.text()).not.toContain('87.84')
@@ -137,9 +155,7 @@ describe('差异区块组件', () => {
 
   it('读取成功后向父级回传未匹配计数', async () => {
     api.get.mockResolvedValue(DIFFERENCES)
-    const wrapper = mount(TaxPaymentDifferenceBlock, {
-      global: { plugins: [createPinia()], directives: { loading: () => {} }, stubs },
-    })
+    const wrapper = mountWithEnums(TaxPaymentDifferenceBlock)
     await flushPromises()
     expect(wrapper.emitted('loaded')[0][0]).toEqual({ rows: 2, unmatched: 2 })
     wrapper.unmount()
@@ -159,9 +175,7 @@ describe('差异区块组件', () => {
         note: '借方余额=缴款已入账而计提未核实（或计提不足）形成的差额；性质是本期预缴、多缴还是错记待核，确认前不当作可退税。',
       },
     })
-    const wrapper = mount(TaxPaymentDifferenceBlock, {
-      global: { plugins: [createPinia()], directives: { loading: () => {} }, stubs },
-    })
+    const wrapper = mountWithEnums(TaxPaymentDifferenceBlock)
     await flushPromises()
     const text = wrapper.text()
     expect(text).toContain('222105 应交所得税')
@@ -178,9 +192,7 @@ describe('差异区块组件', () => {
 
   it('无借方余额（balanced 或未返回）时不渲染警示区（#296）', async () => {
     api.get.mockResolvedValue(DIFFERENCES)
-    const wrapper = mount(TaxPaymentDifferenceBlock, {
-      global: { plugins: [createPinia()], directives: { loading: () => {} }, stubs },
-    })
+    const wrapper = mountWithEnums(TaxPaymentDifferenceBlock)
     await flushPromises()
     expect(wrapper.find('[data-testid="income-tax-debit-balance"]').exists()).toBe(false)
     wrapper.unmount()
@@ -188,10 +200,7 @@ describe('差异区块组件', () => {
 })
 
 describe('期间聚焦（T2.4 待办直达透传 period/tax）', () => {
-  const mountBlock = props => mount(TaxPaymentDifferenceBlock, {
-    props,
-    global: { plugins: [createPinia()], directives: { loading: () => {} }, stubs },
-  })
+  const mountBlock = props => mountWithEnums(TaxPaymentDifferenceBlock, { props })
 
   it('period/tax 聚焦对应属期，其余属期隐藏；计数仍按全部属期回传', async () => {
     api.get.mockResolvedValue(DIFFERENCES)

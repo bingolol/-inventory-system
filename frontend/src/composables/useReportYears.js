@@ -2,6 +2,7 @@ import { computed, ref, watch, getCurrentScope, onScopeDispose } from 'vue'
 import accountsApi from '../api/accounts'
 import { useAccountStore } from '../stores/account'
 import { currentYear, currentQuarter, currentMonth, generateYears } from '../utils/date'
+import { clampMonth, clampQuarter } from '../utils/periodBounds'
 
 /**
  * 报表属期选择器（缺陷 SS-D06）
@@ -103,12 +104,14 @@ export function useReportYears(endOffset = 0, initial = {}) {
     set: (value) => { rawYear.value = Number(value) || currentYear() },
   })
   const quarter = computed({
-    get: () => Math.max(Number(rawQuarter.value) || 1, firstQuarterOf(year.value)),
-    set: (value) => { rawQuarter.value = Number(value) || 1 },
+    // 上界与下界都归 utils/periodBounds 拥有：季度只能是 1–4，且不早于基线当季。
+    // 少了上界时路由带来的 quarter=99 会一路进请求，后端按属期解析身份直接 409。
+    get: () => clampQuarter(rawQuarter.value, firstQuarterOf(year.value)),
+    set: (value) => { rawQuarter.value = clampQuarter(value, firstQuarterOf(year.value)) },
   })
   const month = computed({
-    get: () => Math.min(12, Math.max(Number(rawMonth.value) || 1, firstMonthOf(year.value))),
-    set: (value) => { rawMonth.value = Number(value) || 1 },
+    get: () => clampMonth(rawMonth.value, firstMonthOf(year.value)),
+    set: (value) => { rawMonth.value = clampMonth(value, firstMonthOf(year.value)) },
   })
 
   const quarters = computed(() => {

@@ -199,7 +199,6 @@ KNOWN_MISMATCHES: frozenset[tuple[str, str, str]] = frozenset({
     ('frontend/src/components/invoices/RedInvoiceDialog.vue#loadOptions#getInvoices', ('GET', '/api/invoices'), 'data'),
     ('frontend/src/components/invoices/RedInvoiceDialog.vue#loadOriginal#getInvoice', ('GET', '/api/invoices/{}'), 'data'),
     ('frontend/src/views/Backup.vue#doBackup#hotBackup', ('POST', '/api/backup/hot'), 'detail'),
-    ('frontend/src/views/BankAccounts.vue#loadAccounts#getBankAccounts', ('GET', '/api/bank-accounts'), 'summary'),
     # 成因：作用域解析未识别 const 声明的箭头函数，loadReconciliation 体内读 `exists`
     # （GET /bank/reconciliation 三态返回含 exists，后端已核）被误绑到上一作用域的
     # getBankAccounts；真实端点响应含该键，此条目登记的是判据归因局限而非真漂移。
@@ -233,7 +232,11 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     'frontend/src/composables/useCategories.js#loadCategories#getCategories -> GET /api/products/categories/list',
     # #355：两个看板的取数都收进 useDashboardData.js，静态解析在 composable 内按
     # 「端点 → 字段」映射表逐键读取，可解析；未解析项只剩整包转发与列表整包赋值。
-    'frontend/src/composables/useDashboardData.js#loadInventory#getAlerts -> GET /api/inventory/alerts',
+    # #368：库存预警与近期费用改走 readResource —— 请求闭包只发请求，读键发生在
+    # decode 里（decodeList/decodePage 校验形状、页面按 status 消费），静态解析穿不进；
+    # 契约由 readResource.test.js 的缺键/非数组/迟到响应用例与 vitest 页面用例钉住。
+    'frontend/src/composables/useDashboardData.js#request#getAlerts -> GET /api/inventory/alerts',
+    'frontend/src/composables/useDashboardData.js#request#getExpenses -> GET /api/expenses',
     'frontend/src/composables/useDashboardData.js#loadInventory#getOverview -> GET /api/reports/overview',
     'frontend/src/composables/useDashboardData.js#loadTax#getIncomeTaxReport -> GET /api/income-tax-report',
     'frontend/src/composables/useDashboardData.js#loadTax#getTaxReportMonthly -> GET /api/tax-report/monthly',
@@ -250,6 +253,9 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     # SS-D06：取基线只读 effective_date/superseded_by_id，调用点直接接 filter/map 链，
     # 静态解析拿不到响应键；身份段行形状由 taxpayer-identities 端点与 HH 用例钉住。
     'frontend/src/composables/useReportYears.js#fetchBaseline#getTaxpayerIdentities -> GET /api/accounts/{}/taxpayer-identities',
+    # #367：银行流水改走 readResource，请求闭包只发请求；行形状由 decodePage（items 必须
+    # 是数组、total 必须是数）与 BankBalanceDisplay.test.js 的三态用例钉住。
+    'frontend/src/views/BankAccounts.vue#request#getBankTransactions -> GET /api/bank-transactions',
     'frontend/src/views/Backup.vue#loadBackups#listBackups -> GET /api/backup/list',
     'frontend/src/views/FundTransactions.vue#loadDeclarationStatus#getDeclarationStatus -> GET /api/tax/declaration-status',
     'frontend/src/views/KnowledgeRules.vue#loadCoverage#getKnowledgeCoverage -> GET /api/knowledge/coverage',
@@ -278,6 +284,13 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     'frontend/src/views/TaxGuide.vue#loadStagePreview#monthClosePreview -> GET /api/finance/month-close/preview',
     'frontend/src/views/TaxGuide.vue#loadStageVersions#listReportVersions -> GET /api/report-versions',
     'frontend/src/views/TaxGuide.vue#loadStagePaydiff#getPaymentDifferences -> GET /api/tax/payment-differences',
+    # #375：税务报表的 `*_l1` 翻译收进 api/invoices.js 的 fromTaxReport / fromIncomeTaxReport，
+    # 页面与组件只写 `fromTaxReport(await api.getXxx(...))`——读键发生在另一个文件里，
+    # 本文件静态解析看不到；键集由 fromTaxReport 的白名单（output_tax_l1/input_tax_l1/
+    # vat_payable_l1、total_revenue_l1）与 taxDeclarationAdapters.test.js 钉住。
+    'frontend/src/components/VATReportSection.vue#getTaxReport#getTaxReport -> GET /api/tax-report',
+    'frontend/src/components/VATReportSection.vue#getMonthlyTaxReport#getTaxReportMonthly -> GET /api/tax-report/monthly',
+    'frontend/src/views/Invoices.vue#fetchTaxStats#getTaxReport -> GET /api/tax-report',
 })
 KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('DELETE', '/api/bank-accounts/{}'),

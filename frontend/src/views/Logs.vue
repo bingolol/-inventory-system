@@ -23,7 +23,12 @@
       </FilterBar>
       <el-table :data="list" stripe style="width:100%" v-loading="loading">
         <template #empty>
-          <el-empty description="暂无操作日志" />
+          <!-- 读取失败不得显示「暂无操作日志」 -->
+          <el-empty v-if="status === 'error'" data-testid="list-error" description="操作日志读取失败，不能当作没有日志">
+            <el-button size="small" @click="loadData">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="status === 'loading'" description="取数中…" />
+          <el-empty v-else description="暂无操作日志" />
         </template>
         <el-table-column prop="created_at" label="时间" min-width="180">
           <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
@@ -61,7 +66,7 @@ import { formatDateTime } from '../utils/format'
 import { handleError } from '../api/index'
 import FilterBar from '../components/FilterBar.vue'
 
-const { list, loading, filters, pagination, loadData, search, reset } = useList({
+const { list, loading, status, filters, pagination, loadData, search, reset } = useList({
   api: commonApi,
   method: 'getLogs',
   defaultFilters: { entity_type: '', operation: '', date_range: null },

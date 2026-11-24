@@ -201,3 +201,61 @@ describe('useReportYears 属期选择器（D-06 / SS-D06）', () => {
     expect(months.value[0]).toBe(1)
   })
 })
+
+describe('#369 季度读取必须有 1–4 上界', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    useAccountStore().setCurrentAccount('1')
+    vi.clearAllMocks()
+    accountsApi.getTaxpayerIdentities.mockResolvedValue(baselineIn(`${currentYear()}-01-01`))
+  })
+
+  it('初始 quarter=99 被收进 1–4，不会一路带到请求里', async () => {
+    const { quarter, ready } = useReportYears(0, { quarter: 99 })
+    await ready()
+    expect(quarter.value).toBe(4)
+    expect(quarter.value).toBeLessThanOrEqual(4)
+  })
+
+  it('写入越界季度（99 / 0 / 负数）读回都在 1–4 内', async () => {
+    const { quarter, ready } = useReportYears(0)
+    await ready()
+    for (const value of [99, 0, -3]) {
+      quarter.value = value
+      expect(quarter.value).toBeGreaterThanOrEqual(1)
+      expect(quarter.value).toBeLessThanOrEqual(4)
+    }
+  })
+
+  it('非数字季度回落到基线当季，不产生 NaN', async () => {
+    const { quarter, ready } = useReportYears(0, { quarter: 'abc' })
+    await ready()
+    expect(quarter.value).toBe(1)
+  })
+
+  it('基线年在第 4 季度：下界与上界同时生效（只能选第 4 季度）', async () => {
+    accountsApi.getTaxpayerIdentities.mockResolvedValue(baselineIn(`${currentYear()}-11-01`))
+    const { year, quarter, quarters, ready } = useReportYears(0)
+    await ready()
+    year.value = currentYear()
+    expect(quarters.value).toEqual([4])
+    quarter.value = 1
+    expect(quarter.value).toBe(4)
+    quarter.value = 99
+    expect(quarter.value).toBe(4)
+  })
+
+  it('月份既有行为不变：上界 12、下界基线月', async () => {
+    const { month, ready } = useReportYears(0, { month: 99 })
+    await ready()
+    expect(month.value).toBe(12)
+    month.value = 0
+    expect(month.value).toBe(1)
+  })
+
+  it('年份本身仍不收紧（历史属期由后端裁决）', async () => {
+    const { year, ready } = useReportYears(0, { year: currentYear() - 5 })
+    await ready()
+    expect(year.value).toBe(currentYear() - 5)
+  })
+})

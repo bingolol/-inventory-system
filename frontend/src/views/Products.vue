@@ -30,7 +30,12 @@
       </FilterBar>
       <el-table :data="list" stripe style="width:100%" v-loading="loading" @selection-change="handleSelectionChange">
         <template #empty>
-          <el-empty description="暂无商品数据" />
+          <!-- 读取失败不得显示「暂无商品数据」：失败与确实没有数据是两件事 -->
+          <el-empty v-if="status === 'error'" data-testid="list-error" description="商品列表读取失败，不能当作没有商品">
+            <el-button size="small" @click="loadData">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="status === 'loading'" description="取数中…" />
+          <el-empty v-else description="暂无商品数据" />
         </template>
         <el-table-column type="selection" width="55" />
         <el-table-column prop="sku" label="编码" min-width="120" />
@@ -113,7 +118,7 @@ import PageHeader from '../components/PageHeader.vue'
 import FilterBar from '../components/FilterBar.vue'
 import ActionColumn from '../components/ActionColumn.vue'
 
-const { list, loading, filters, pagination, loadData, reset } = useList({
+const { list, loading, status, filters, pagination, loadData, reset } = useList({
   api: productsApi,
   method: 'getProducts',
   defaultFilters: { search: '', sku: '', category: '' },
