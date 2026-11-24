@@ -97,8 +97,12 @@ describe('周期费用漏录提示', () => {
     const wrapper = render()
     await flushPromises()
 
-    expect(wrapper.findAll('.rg-item')).toHaveLength(0)
-    expect(wrapper.text()).toContain('均已落实')
+    const lists = wrapper.findAll('.rg-list')
+    expect(lists).toHaveLength(1)
+    expect(lists[0].findAll('.rg-item')).toHaveLength(1)
+    expect(lists[0].text()).toContain('已有同期费用单')
+    expect(lists[0].find('[data-testid="link-expense"]').exists()).toBe(false)
+    expect(wrapper.find('.rg-hint').exists()).toBe(false)
     wrapper.unmount()
   })
 
