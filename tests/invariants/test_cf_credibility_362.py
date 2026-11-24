@@ -75,12 +75,10 @@ def _new(db):
     净流量从 DSL 的 CASH_FLOW 定义算（`net_cash_flow` 字段），这样整条链
     都不依赖 `generate_cash_flow_statement`。
     """
-    from reports.cash_flow_credibility import cash_flow_credibility
-    from reports.definitions.cash_flow import CASH_FLOW
-    from reports.engine import ReportEngine
+    from reports.cash_flow_credibility import cash_flow_credibility, cash_flow_values
 
     snapshot = _snapshot(db)
-    dsl = ReportEngine().execute(CASH_FLOW, snapshot)
+    dsl = cash_flow_values(snapshot)
     return cash_flow_credibility(snapshot, dsl['net_cash_flow'])
 
 
@@ -194,6 +192,25 @@ def test_unconfirmed_flow_reported_for_cash_transactions(db, ledger_id):
 
 # ═══ 场景 3：现金流期末与账面不平 ═══
 
+def test_bank_counter_account_confirms_classification_without_source_link(db, ledger_id):
+    """银行流水未带 source_* 时，已入账凭证对方科目仍可确认分类，不误报未确认。"""
+    from account_codes import FINANCIAL_EXPENSES
+    txn = _add_bank_txn(db, amount='45.00', direction='outflow', item_code=None,
+                        description='银行手续费')
+    txn.cash_flow_item_code_l2 = None
+    _add_move(db, ledger_id, date(2026, 6, 15), [
+        (FINANCIAL_EXPENSES, Decimal('45.00'), Decimal('0')),
+        (BANK_DEPOSITS, Decimal('0'), Decimal('45.00')),
+    ], source_type='bank_entry', source_id=txn.id, name='BANK-FEE')
+    db.commit()
+
+    new = _new(db)
+    assert new['classification_issues'] == []
+    assert ('bank_entry', txn.id) in _refs_key(new['detail_sources']['CF06'])
+    from reports.cash_flow_credibility import cash_flow_values
+    assert cash_flow_values(_snapshot(db))['CF06'] == -45.0
+
+
 def test_imbalance_between_flow_and_ledger_is_reported(db, ledger_id):
     """账面上有货币资金、但没有任何现金流水 → 差额非零。
 
@@ -279,6 +296,10 @@ def test_unconfirmed_flow_makes_new_path_stricter_not_wrong(db, ledger_id):
 
     legacy = _legacy(db)
     new = _new(db)
+    from reports.cash_flow_credibility import cash_flow_values
+    dsl = cash_flow_values(_snapshot(db))
+    assert dsl['CF05'] == 0 and dsl['CF06'] == 0
+    assert dsl['net_cash_flow'] == 600.0
 
     # 新路径必须把这一笔报出来，legacy 同样报（两边都要能看见「有笔没归好类」）
     assert new['classification_issues'], '新路径必须报未确认流水'
@@ -302,6 +323,40 @@ def test_unconfirmed_flow_makes_new_path_stricter_not_wrong(db, ledger_id):
 
 
 # ═══ 形态判据：不依赖 legacy 的取数函数 ═══
+
+def test_cwbb_cash_flow_does_not_call_legacy_generator(db, ledger_id, monkeypatch):
+    """生产底稿必须走 DSL + 可信度模块；legacy 生成器被调即红。"""
+    import crud.finance.cwbb_xqykjzz as cwbb
+    from models import Account
+
+    def fail(*args, **kwargs):
+        raise AssertionError('底稿现金流量表不得再调用 legacy 生成器')
+
+    monkeypatch.setattr(cwbb, 'generate_cash_flow_statement', fail, raising=False)
+    account = db.query(Account).filter(Account.id == 1).one()
+    report = cwbb.generate_cwbb_xqykjzz(db, 1, 'monthly', '2026-06-30', account)
+    assert len(report['cash_flow_statement']) == 22
+
+
+def test_cwbb_unconfirmed_flow_marks_detail_rows_pending(db, ledger_id):
+    """生产底稿：未确认流水不进金额，明细行 pending，告警带来源。"""
+    import crud.finance.cwbb_xqykjzz as cwbb
+    from models import Account
+    txn = _add_bank_txn(db, amount='45.00', direction='outflow', item_code=None,
+                        description='用途不明')
+    txn.cash_flow_item_code_l2 = None
+    db.commit()
+
+    account = db.query(Account).filter(Account.id == 1).one()
+    report = cwbb.generate_cwbb_xqykjzz(db, 1, 'monthly', '2026-06-30', account)
+    issue = next(item for item in report['precheck']['issues']
+                 if item['code'] == 'cash_flow_classification_missing')
+    assert ('bank_entry', txn.id) in _refs_key(issue['sources'])
+    for line_no in (1, 2, 3, 4, 5, 6):
+        row = next(item for item in report['cash_flow_statement'] if item['line_no'] == line_no)
+        assert row['period_amount'] is None
+        assert row['period_status'] == 'pending'
+
 
 def test_new_path_does_not_call_legacy_generator():
     """C1-1：新路径的**代码**里不得调用 legacy 生成器（文档字符串里的提及不算）。

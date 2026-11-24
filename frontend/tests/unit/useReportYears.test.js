@@ -10,6 +10,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { nextTick } from 'vue'
 import { useAccountStore } from '../../src/stores/account'
 import { useReportYears } from '../../src/composables/useReportYears'
 import { currentYear, currentQuarter, currentMonth } from '../../src/utils/date'
@@ -171,9 +172,32 @@ describe('useReportYears 属期选择器（D-06 / SS-D06）', () => {
     expect(years.value[0]).toBe(baselineYear)
 
     useAccountStore().setCurrentAccount('2')
+    await nextTick()
     await ready()
     expect(accountsApi.getTaxpayerIdentities).toHaveBeenCalledTimes(2)
     expect(years.value[0]).toBe(baselineYear)
     expect(year.value).toBe(currentYear())
+  })
+
+  it('旧账本迟到的基线不得覆盖新账本', async () => {
+    let resolveOld
+    const oldRequest = new Promise(resolve => { resolveOld = resolve })
+    accountsApi.getTaxpayerIdentities.mockImplementation(accountId => (
+      accountId === '1'
+        ? oldRequest
+        : Promise.resolve(baselineIn(`${currentYear() - 2}-06-01`))
+    ))
+    const { months, ready } = useReportYears(0)
+    const firstReady = ready()
+    await Promise.resolve()
+
+    useAccountStore().setCurrentAccount('2')
+    await nextTick()
+    await ready()
+    expect(months.value[0]).toBe(1)
+
+    resolveOld(baselineIn(`${currentYear()}-03-01`))
+    await firstReady
+    expect(months.value[0]).toBe(1)
   })
 })

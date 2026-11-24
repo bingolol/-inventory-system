@@ -15,6 +15,7 @@ from utils.period import quarter_end_date, quarter_of_date, quarter_start_date
 from reports.engine import ReportEngine
 from reports.dsl import Formula
 from reports.definitions.balance_sheet import BALANCE_SHEET
+from reports.cash_flow_credibility import cash_flow_credibility, cash_flow_values
 from reports.cwbb_lines import (
     BS_SOURCE_DEFAULT,
     CWBB_BALANCE_SHEET_LINES,
@@ -25,7 +26,6 @@ from reports.cwbb_lines import (
 from reports.inventory import negative_stock_warnings
 from ._snapshot import LedgerSnapshot
 from .income_statement import generate_income_statement
-from .cash_flow import generate_cash_flow_statement
 from schemas.financial_report import parse_report_selection
 from services.report_identity import report_fingerprint
 from account_codes import ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, ACCOUNT_NAME_BY_CODE, APPENDIX_UNSEEDED_LABELS
@@ -91,6 +91,21 @@ def _ledger_account_codes(db: Session, snapshot: LedgerSnapshot) -> set:
         return set()
     return {code for (code,) in db.query(LedgerAccount.code).filter(
         LedgerAccount.ledger_id == ledger.id).all()}
+
+
+def _cash_flow_period(db: Session, account_id: int, start_date: str, end_date: str) -> dict:
+    """现金流量表期间取数：DSL 金额 + 独立可信度结构，未确认分类不入金额。"""
+    start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+    end_dt = end_of_day(datetime.strptime(end_date, "%Y-%m-%d"))
+    snapshot = LedgerSnapshot(
+        db, account_id, bs_cutoff=start_dt,
+        period_start=start_dt, period_end=end_dt,
+    )
+    values = cash_flow_values(snapshot)
+    return {
+        "values": values,
+        **cash_flow_credibility(snapshot, values["net_cash_flow"]),
+    }
 
 
 def _source_account_codes(source, field_map: dict, seen: set):
@@ -233,10 +248,10 @@ def generate_cwbb_xqykjzz(
     is_cumulative = generate_income_statement(db, account_id, year_start, end_date)
     is_prior = generate_income_statement(db, account_id, prior_start, prior_end)
 
-    # 现金流量表
-    cf_period = generate_cash_flow_statement(db, account_id, start_date, end_date)
-    cf_cumulative = generate_cash_flow_statement(db, account_id, year_start, end_date)
-    cf_prior = generate_cash_flow_statement(db, account_id, prior_start, prior_end)
+    # 现金流量表：金额走 DSL，可信度结构走独立模块；未确认分类不进入金额。
+    cf_period = _cash_flow_period(db, account_id, start_date, end_date)
+    cf_cumulative = _cash_flow_period(db, account_id, year_start, end_date)
+    cf_prior = _cash_flow_period(db, account_id, prior_start, prior_end)
 
     def _bs_amount(data, line):
         """底稿资产负债表行取数：多键求和；display_abs 是官方表样展示口径（第19行）。"""
@@ -297,25 +312,17 @@ def generate_cwbb_xqykjzz(
             for column, source in [('period', is_period), ('cumulative', is_cumulative), ('prior', is_prior)]:
                 row[column + '_move_ids'] = source['financial_detail_move_ids']
 
-    def _cf_amount(data, key, negate):
-        """legacy_key 小语言：元组=嵌套访问如 ("operating_activities", "net")；
-        'CF' 开头=从 cf_details 取数（display_negate 的流出明细行按官方表样以正数列示）；
-        其余=顶层键（带符号）。"""
-        if isinstance(key, tuple):
-            first, rest = key[0], key[1:]
-            return _cf_amount(data.get(first, {}), rest[0] if len(rest) == 1 else rest, negate)
-        if isinstance(key, str) and key.startswith("CF"):
-            amount = _d(data.get("cf_details", {}).get(key, 0))
-            return -amount if negate else amount
-        return _d(data.get(key, 0))
+    def _cf_amount(data, keys, negate):
+        value = sum((_d(data.get(key, 0)) for key in keys), Decimal("0"))
+        return -value if negate else value
 
-    # 现金流量表（会小企03表）——按 CF01~CF19 明细项目取数，其余为计算项
+    # 现金流量表（会小企03表）——行次↔DSL 字段对应来自映射表
     cash_flow_statement = [{
         "line_no": line.line_no,
         "name": line.name,
-        "period_amount": _fmt(_cf_amount(cf_period, line.legacy_key, line.display_negate)),
-        "cumulative_amount": _fmt(_cf_amount(cf_cumulative, line.legacy_key, line.display_negate)),
-        "prior_amount": _fmt(_cf_amount(cf_prior, line.legacy_key, line.display_negate)),
+        "period_amount": _fmt(_cf_amount(cf_period["values"], line.dsl_keys, line.display_negate)),
+        "cumulative_amount": _fmt(_cf_amount(cf_cumulative["values"], line.dsl_keys, line.display_negate)),
+        "prior_amount": _fmt(_cf_amount(cf_prior["values"], line.dsl_keys, line.display_negate)),
     } for line in CWBB_CASH_FLOW_LINES]
 
     for bs_line, item in zip(CWBB_BALANCE_SHEET_LINES, balance_sheet):

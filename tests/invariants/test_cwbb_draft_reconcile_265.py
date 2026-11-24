@@ -1,25 +1,23 @@
 """#265 报送底稿混源：第三条对账 side（底稿行 vs DSL 字段）现役用例
 
-底稿的利润表/现金流量表行走 legacy 直算（generate_income_statement /
-generate_cash_flow_statement），资产负债表行走 DSL；第三条 side 给同一张
-官方底稿加与 DSL 的逐字段比对，差异只报不改真值——底稿数值、DSL 真值、
-导出文件一律不变，比对是只读的第二意见（reports/reconcile.py 的
+底稿的资产负债表/现金流量表走 DSL，利润表走 legacy 直算；第三条 side 给同一张
+官方底稿加与 DSL 的逐字段比对，差异只报不改真值。资产负债表与现金流量表两侧
+同源，载荷必须标记 self_evident，不能冒充独立验证（reports/reconcile.py 的
 reconcile_cwbb_draft，行次映射唯一真相源在 reports/cwbb_lines.py）。
 
 本文件钉六件事：
 1. 映射表防漂移：三张行次表行次连续、DSL 键必须存在于对应报表定义、
    缺口登记字段不得与定义冲突；
 2. 正证——基线账（全部过账、主科目、无期初存货）底稿与 DSL 逐行一致，
-   三表各官方可见列 mismatched_count == 0；现金流 22 行全部可验证
-   （all_verified_matched），BS/IS 带 DSL 覆盖缺口 → partial_verified；
+   三表各官方可见列 mismatched_count == 0；现金流 22 行全部匹配但属于自证列，
+   BS/IS 带 DSL 覆盖缺口 → partial_verified；
 3. HTTP 侧——?reconcile=true 只追加 _reconciliation 键，底稿既有响应键
    逐键不变（只读第二意见的硬约束）；载荷用 #273 的 status/顶层计数；
 4. 反证 A——BS 存货其中行的期初排除口径分歧（exclude_opening）：开一张
    opening_balance 凭证挂 1403，底稿行排除它、DSL 含它，比对必报该行差异，
    撤掉后绿；
-5. 反证 B/C——现金流两条真实分歧源：确认分类（对方科目 6601→CF06）与
-   DSL 摘要推断（含"税费"→CF05）指向不同行次；6603 银行特判分支
-   （底稿归 CF06，DSL 按摘要归 CF05）。差异只报，撤掉后绿；
+5. 反证 B/C——现金流确认分类与未确认分类：对方科目 6601 的现金流水两侧同归
+   CF06；无确认依据的银行流水不进金额、相关行转 pending，并带分类缺口告警；
 6. draft 凭证口径一致——draft 费用凭证对快照、legacy 直查、DSL、对账 SQL
    一致不可见，底稿照常出数且行与 DSL 零差异；同凭证过账后两侧都含它。
    独立直查校验保留：两路真分歧时报错 data 带两侧利润总额与差异，
@@ -284,15 +282,15 @@ class TestDraftReconcilePositive:
             assert cf["summary"]["verified"] == 22
             assert cf["summary"]["status"] == "all_verified_matched", _mismatches(cf)
 
-        # #351 另一半：IS/CF 的第二意见来自 legacy 直算，与底稿是两条独立路径，
-        # 所以它们不是自证——比对通过在这里确实有证明力。三张表必须区分清楚。
-        for statement in ("income_statement", "cash_flow_statement"):
-            for column in ("period", "cumulative"):
-                leaf = _col(payload, statement, column)
-                assert leaf["self_evident"] is False, (
-                    f"{statement}@{column} 被标成自证，但它的第二意见来自 legacy 直算，"
-                    "与底稿是两条独立路径")
-                assert leaf["summary"]["self_evident"] is False
+        # IS 仍走 legacy 直算，是独立第二意见；CF 已与底稿同走确认分类 DSL，必须标自证。
+        for column in ("period", "cumulative"):
+            is_leaf = _col(payload, "income_statement", column)
+            assert is_leaf["self_evident"] is False
+            assert is_leaf["summary"]["self_evident"] is False
+            cf_leaf = _col(payload, "cash_flow_statement", column)
+            assert cf_leaf["self_evident"] is True
+            assert cf_leaf["summary"]["self_evident"] is True
+            assert "同源" in cf_leaf["self_evident_reason"]
 
         # 具体行：两侧同值
         cap = _row(bs_end, "paid_in_capital")
@@ -545,14 +543,8 @@ class TestDraftReconcileCounterEvidence:
         assert _col(back, "balance_sheet", "end")["summary"]["mismatched"] == 0
         assert _col(back, "balance_sheet", "end")["summary"]["status"] == "partial_verified"
 
-    def test_cf_confirmed_classification_vs_dsl_guess_diverges(self, db, book, ledger_id):
-        """反证 B：确认分类与 DSL 摘要推断指向不同行次，两条实现路径各归各行。
-
-        手动现金流水对方科目记 6601（底稿按确认分类归 CF06），摘要含"税费"
-        （DSL 快照分类聚合按描述推断归 CF05）——聚合与回退两条实现路径的分歧
-        由第三条 side 暴露：第 5/6 两行各报差异；净流量与期末两侧同源同值不受
-        行次错位影响。撤掉后绿。
-        """
+    def test_cf_confirmed_classification_is_shared_path(self, db, book, ledger_id):
+        """确认分类的现金流水：底稿与 DSL 同归 CF06，比对零差异且标记自证。"""
         _, base = _cwbb(db)
         assert _col(base, "cash_flow_statement", "period")["summary"]["mismatched"] == 0
 
@@ -568,30 +560,55 @@ class TestDraftReconcileCounterEvidence:
             (CASH_ON_HAND, Decimal("0"), CF_TX_AMOUNT),
         ], source_type="cash_flow", source_id=tx.id, name="CF-TX")
         db.flush()
+        from crud.finance._snapshot import LedgerSnapshot
+        from crud.finance.cash_flow_classifier import classify_confirmed_cash_flow
+        check_sn = LedgerSnapshot(db, 1, bs_cutoff=datetime(2026, 6, 1),
+                                 period_start=datetime(2026, 6, 1),
+                                 period_end=datetime(2026, 6, 30, 23, 59, 59))
+        from models_finance import AccountMove
+        check_move = db.query(AccountMove).filter_by(name='CF-TX').one()
+        assert check_move.source_type == 'cash_flow' and check_move.source_id == tx.id
+        assert check_sn.has_ledger
+        assert check_sn.ledger.id == ledger_id, (check_sn.ledger.id, ledger_id)
+        assert check_sn.cutoff == datetime(2026, 6, 1)
+        assert check_sn.window_end == datetime(2026, 6, 30, 23, 59, 59)
+        from models_finance import AccountMoveLine, LedgerAccount
+        matched_rows = db.query(AccountMove.id).join(
+            AccountMoveLine, AccountMoveLine.move_id == AccountMove.id
+        ).join(
+            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id
+        ).filter(
+            LedgerAccount.ledger_id == ledger_id,
+            AccountMove.state == 'posted',
+            AccountMove.date_l1 <= datetime(2026, 6, 30, 23, 59, 59),
+        ).count()
+        assert matched_rows > 0, (ledger_id, check_move.ledger_id, check_move.date_l1, check_move.state)
+        assert check_sn.source_account_codes('cash_flow', tx.id) == {ADMINISTRATIVE_EXPENSES, CASH_ON_HAND}, (
+            check_sn.trace_row_count,
+            [(row.source_type, row.source_id, row.code) for row in check_sn.iter_trace_rows()],
+        )
+        assert classify_confirmed_cash_flow(check_sn, tx) == 'CF06'
 
         _, payload = _cwbb(db)
         for column in ("period", "cumulative"):
             res = _col(payload, "cash_flow_statement", column)
-            assert res["summary"]["status"] == "mismatch_found", (column, _mismatches(res))
-            row5 = _row(res, "CF05")
+            assert res["summary"]["mismatched"] == 0, (column, _mismatches(res))
+            assert res["self_evident"] is True
+            assert _row(res, "CF05")["matched"] is True
             row6 = _row(res, "CF06")
-            assert row5["matched"] is False and row6["matched"] is False
-            assert row5["engine_value"] == Decimal(str(CF_TX_AMOUNT)) and row5["sql_value"] == 0.0, \
-                "DSL 侧按摘要推断应归 CF05"
-            assert row6["engine_value"] == 0.0 and row6["sql_value"] == Decimal(str(CF_TX_AMOUNT)), \
-                "底稿按确认分类应归 CF06"
-            # 净流量两侧同源同值：错分只在行间挪动，不改变合计
+            assert row6["matched"] is True
+            assert row6["engine_value"] == Decimal(str(CF_TX_AMOUNT)), row6
+            assert row6["sql_value"] == Decimal(str(CF_TX_AMOUNT)), row6
             assert _row(res, "net_cash_flow")["matched"] is True
             assert _row(res, "ending_cash")["matched"] is True
 
         savepoint.rollback()
         _, back = _cwbb(db)
         assert _col(back, "cash_flow_statement", "period")["summary"]["mismatched"] == 0
-        assert _col(back, "cash_flow_statement", "period")["summary"]["status"] == "all_verified_matched"
+        assert _col(back, "cash_flow_statement", "period")["self_evident"] is True
 
-    def test_cf_6603_bank_branch_diverges_from_description_guess(self, db, book, ledger_id):
-        """反证 C：6603 银行特判分支（cash_flow.py 的 {1002,6603} 归 CF02/CF06）
-        与 DSL 摘要推断分歧，比对必报差异，撤掉后绿。"""
+    def test_cf_unconfirmed_bank_flow_is_excluded_and_reported(self, db, book):
+        """无确认依据的银行流水：不进金额，相关行 pending，分类缺口带来源。"""
         _, base = _cwbb(db)
         assert _col(base, "cash_flow_statement", "period")["summary"]["mismatched"] == 0
 
@@ -601,32 +618,38 @@ class TestDraftReconcileCounterEvidence:
                            account_number="RECON-6603", balance_l4=Decimal("0"))
         db.add(bank)
         db.flush()
-        tx = BankTransaction(is_reversed=False, account_id=1, bank_account_id=bank.id, transaction_type="outflow",
-                             amount_l1=BANK_6603_AMOUNT, balance_after_l4=Decimal("0"),
+        tx = BankTransaction(is_reversed=False, account_id=1, bank_account_id=bank.id,
+                             transaction_type="outflow", amount_l1=BANK_6603_AMOUNT,
+                             balance_after_l4=Decimal("0"),
                              transaction_date_l1=datetime(2026, 6, 21, 9, 0, 0),
                              description="缴纳税费手续费", flow_category_l2="operating")
         db.add(tx)
         db.flush()
-        _add_move(db, ledger_id, _day(21), [
-            (FINANCIAL_EXPENSES, BANK_6603_AMOUNT, Decimal("0")),
-            (BANK_DEPOSITS, Decimal("0"), BANK_6603_AMOUNT),
-        ], source_type="bank_entry", source_id=tx.id, name="BANK-6603")
-        db.flush()
 
-        _, payload = _cwbb(db)
+        report, payload = _cwbb(db)
         res = _col(payload, "cash_flow_statement", "period")
-        assert res["summary"]["status"] == "mismatch_found", _mismatches(res)
-        row5 = _row(res, "CF05")
-        row6 = _row(res, "CF06")
-        assert row5["matched"] is False and row6["matched"] is False
-        assert row5["engine_value"] == Decimal(str(BANK_6603_AMOUNT)) and row5["sql_value"] == 0.0, \
-            "DSL 侧按摘要推断应归 CF05"
-        assert row6["engine_value"] == 0.0 and row6["sql_value"] == Decimal(str(BANK_6603_AMOUNT)), \
-            "底稿按 6603 特判应归 CF06"
+        assert res["summary"]["mismatched"] == 0, _mismatches(res)
+        assert res["self_evident"] is True
+        for key in ("CF05", "CF06"):
+            row = _row(res, key)
+            assert row["skipped"] is True
+            assert row["skip_reason"] == "draft_row_pending"
+        issue = next(item for item in report["precheck"]["issues"]
+                     if item["code"] == "cash_flow_classification_missing")
+        assert any(str(source.get("entity_id", "")) == str(tx.id)
+                   or str(source.get("id", "")) == str(tx.id)
+                   or str(source.get("source_id", "")) == str(tx.id)
+                   for source in issue["sources"]), (tx.id, issue["sources"])
+        for line_no in (5, 6):
+            row = next(item for item in report["cash_flow_statement"] if item["line_no"] == line_no)
+            assert row["period_amount"] is None
+            assert row["period_status"] == "pending"
 
         savepoint.rollback()
-        _, back = _cwbb(db)
-        assert _col(back, "cash_flow_statement", "period")["summary"]["mismatched"] == 0
+        back_report, back_payload = _cwbb(db)
+        assert _col(back_payload, "cash_flow_statement", "period")["summary"]["mismatched"] == 0
+        assert not any(item["code"] == "cash_flow_classification_missing"
+                       for item in back_report["precheck"]["issues"])
 
 
 class TestIncomeStatementInvalidEvidence:

@@ -40,16 +40,16 @@
           </template>
         </el-table-column>
         <el-table-column label="城建税" width="120" align="right">
-          <template #default="{ row }">{{ formatMoney(row.urban_construction_tax) }}</template>
+          <template #default="{ row }">{{ surchargeMoney(row.urban_construction_tax) }}</template>
         </el-table-column>
         <el-table-column label="教育费附加" width="120" align="right">
-          <template #default="{ row }">{{ formatMoney(row.education_surcharge) }}</template>
+          <template #default="{ row }">{{ surchargeMoney(row.education_surcharge) }}</template>
         </el-table-column>
         <el-table-column label="地方教育附加" width="120" align="right">
-          <template #default="{ row }">{{ formatMoney(row.local_education_surcharge) }}</template>
+          <template #default="{ row }">{{ surchargeMoney(row.local_education_surcharge) }}</template>
         </el-table-column>
         <el-table-column label="合计" width="120" align="right">
-          <template #default="{ row }"><span style="font-weight:700;">{{ formatMoney(row.total) }}</span></template>
+          <template #default="{ row }"><span style="font-weight:700;">{{ surchargeMoney(row.total) }}</span></template>
         </el-table-column>
         <el-table-column label="申报日期" width="130">
           <template #default="{ row }">
@@ -127,7 +127,7 @@ import { ElMessage } from 'element-plus'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
-import { getPendingDeclarations, getDeclarations, declareSurcharge, declareVAT } from '../api/taxDeclaration'
+import { getPendingDeclarations, getDeclarations, declareSurcharge, declareVAT, fromSurchargeDetail } from '../api/taxDeclaration'
 import AccountingTip from '../components/AccountingTip.vue'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
@@ -139,15 +139,22 @@ const pending = ref([])
 const declared = ref([])
 const dialogVisible = ref(false)
 const saving = ref(false)
+const EMPTY_SURCHARGE_DETAIL = {
+  urban_construction_tax: null,
+  education_surcharge: null,
+  local_education_surcharge: null,
+}
 const editForm = ref({
   period: '',
-  urban_construction_tax: 0,
-  education_surcharge: 0,
-  local_education_surcharge: 0,
+  ...EMPTY_SURCHARGE_DETAIL,
   notes: '',
   declared_at: null,
   source_evidence: '',
 })
+
+function surchargeMoney(value) {
+  return value == null ? '—' : formatMoney(value)
+}
 
 const pendingCount = computed(() => pending.value.filter(p => !p.surcharge_declared).length)
 const declaredCount = computed(() => pending.value.filter(p => p.surcharge_declared).length)
@@ -165,6 +172,8 @@ const tableData = computed(() => {
     // 增值税双轨：vat_payable_l1=系统建议，declared_vat_l1=实际申报数（差 0.01 类差异只展示）
     const vat_suggested = d ? +(d.vat_payable_l1 ?? 0) : 0
     const vat_declared = d && d.declared_vat_l1 != null ? +d.declared_vat_l1 : null  // 读侧保持后端字段名，写侧由 api 层翻译
+    const surchargeDetail = fromSurchargeDetail(d) || EMPTY_SURCHARGE_DETAIL
+    const surchargeTotal = d ? (d.total ?? d.surcharge_total ?? null) : null
     return {
       period: p.period,
       period_range: `${(p.period_start || '').slice(0, 10)} ~ ${(p.period_end || '').slice(0, 10)}`,
@@ -172,8 +181,8 @@ const tableData = computed(() => {
       vat_suggested,
       vat_declared,
       vat_diff: vat_declared != null ? (vat_suggested - vat_declared).toFixed(2) : null,
-      ...(fromSurchargeDetail(d) || { urban_construction_tax: 0, education_surcharge: 0, local_education_surcharge: 0 }),
-      total: d ? (+(d.total || d.surcharge_total || 0)) : 0,
+      ...surchargeDetail,
+      total: surchargeTotal == null ? null : +surchargeTotal,
       declared_at: d ? (d.surcharge_declared_at || null) : null,
       verification_status: d ? (d.surcharge_verification_status || null) : null,
       source_evidence: d ? (d.surcharge_source_evidence || '') : '',
@@ -241,7 +250,12 @@ const handleVatSave = async () => {
 
 const handleSave = async () => {
   const f = editForm.value
-  if (f.urban_construction_tax <= 0 && f.education_surcharge <= 0 && f.local_education_surcharge <= 0) {
+  const amounts = [f.urban_construction_tax, f.education_surcharge, f.local_education_surcharge]
+  if (amounts.some(value => value == null || !Number.isFinite(value))) {
+    ElMessage.warning('请明确填写三项金额；确认没有该项时显式填 0')
+    return
+  }
+  if (amounts.every(value => value <= 0)) {
     ElMessage.warning('至少有一项附加税金额大于 0')
     return
   }

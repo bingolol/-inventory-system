@@ -809,11 +809,10 @@ def reconcile_cwbb_draft(db, account_id: int, report: dict, report_type: str) ->
     处置（阻断或转待确认），比对侧不调平任何一侧、不做恒等凑平。
     三个报表各自按官方可见列与 DSL 同窗执行引擎；每列一个 ReconciliationResult，
     复用 #273 的 summary.status + 顶层计数控件，不造新形状。
-    现金流 16 行明细的底稿链（确认分类优先→6603 特判→显式缺口后回退推断）与
-    DSL 链（快照分类聚合）是两条不同实现路径：聚合与回退的差异由本比对暴露；
-    分类决策函数两侧共享，错分不由比对自证（独立重算=抄第二份）。
+    现金流量表底稿与比对列同走 DSL 的确认分类取数，两侧属于同一路径；比对只能
+    发现展示层映射错与精度差，不能发现口径错，因此标记为自证。
     """
-    from datetime import datetime, timedelta
+    from datetime import datetime
 
     from crud.finance._snapshot import LedgerSnapshot
     from reports.cwbb_lines import (
@@ -822,7 +821,7 @@ def reconcile_cwbb_draft(db, account_id: int, report: dict, report_type: str) ->
         CWBB_INCOME_STATEMENT_LINES,
     )
     from reports.definitions.balance_sheet import BALANCE_SHEET
-    from reports.definitions.cash_flow import CASH_FLOW
+    from reports.cash_flow_credibility import cash_flow_values
     from reports.definitions.income_statement import INCOME_STATEMENT
     from reports.engine import ReportEngine
     from utils import end_of_day
@@ -874,19 +873,22 @@ def reconcile_cwbb_draft(db, account_id: int, report: dict, report_type: str) ->
             lines=CWBB_INCOME_STATEMENT_LINES, draft_rows=report["income_statement"],
             dsl_values=values).to_dict()
 
-    # 现金流窗口与 generate_cash_flow_statement 逐值一致：终点含当天末日，
-    # bs_cutoff 取期间起点（期初现金读 OpeningBalance 记录的选取窗口）
+    # 现金流窗口与底稿拼装同参数；确认分类-only 的 DSL 金额与底稿同源。
     cf_payload = {}
     for column in columns:
         start, end = is_windows[column]
         sn = LedgerSnapshot(db, account_id, bs_cutoff=start,
-                            period_start=start,
-                            period_end=end + timedelta(days=1) - timedelta(seconds=1))
-        values = ReportEngine().execute(CASH_FLOW, sn)
+                            period_start=start, period_end=end_of_day(end))
+        values = cash_flow_values(sn)
         cf_payload[column] = reconcile_draft_lines(
             report_type="cwbb_xqykjzz.cash_flow_statement", column=column,
             lines=CWBB_CASH_FLOW_LINES, draft_rows=report["cash_flow_statement"],
-            dsl_values=values).to_dict()
+            dsl_values=values,
+            self_evident=True,
+            self_evident_reason=(
+                "底稿现金流量表行与比对列都由 ReportEngine 按确认分类执行 CASH_FLOW 得出，"
+                "两侧同源：本列比对只能发现展示层映射错与精度差，不能发现口径错"),
+        ).to_dict()
 
     return {
         "balance_sheet": bs_payload,

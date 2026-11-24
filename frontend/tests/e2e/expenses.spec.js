@@ -332,7 +332,6 @@ const LINK_FACT_SOURCE = 'E2E跨期关联预置';
 const PER_PERIOD_AMOUNT = '120';
 
 let linkFixture = null; // { planId, expenseId, period }
-let linkedMoveId = null; // 正路径关联后从深链 URL 抓到的凭证 id
 
 // 属期与日期统一走 UTC 口径，与费用页 gapPeriod（toISOString）一致，避免
 // 本地时区把计划起点算到别的月份
@@ -525,7 +524,7 @@ test.describe('周期费用跨期关联', () => {
     await linkedRow.locator('[data-testid="voucher-link"]').click();
     await expect(page).toHaveURL(/\/finance\/books\?tab=journal&move_id=\d+/);
     const moveId = new URL(page.url()).searchParams.get('move_id');
-    linkedMoveId = moveId;
+    expect(moveId).toMatch(/^\d+$/)
     const drawer = page.locator('.el-drawer');
     await expect(drawer).toBeVisible();
     await expect(drawer).toContainText('240.00');
@@ -536,18 +535,66 @@ test.describe('周期费用跨期关联', () => {
   });
 
   test('深链直达与凭证不存在都给出明确反馈', async ({ page }) => {
-    test.skip(!linkedMoveId, '依赖前一条正路径用例抓到的凭证 id');
-    // 直达深链：刷新场景（URL 带 move_id 打开详情）
-    await page.goto(`/finance/books?tab=journal&move_id=${linkedMoveId}`);
-    const drawer = page.locator('.el-drawer');
-    await expect(drawer).toBeVisible();
-    await expect(drawer).toContainText('240.00');
+    const runtime = loadIsolatedRuntime()
+    const api = await createIsolatedApi(runtime, '深链直达预置')
+    const period = utcPeriod(0)
+    const nextPeriod = utcPeriod(1)
+    const marker = `E2E深链直达-${Date.now()}`
+    let moveId = null
+    try {
+      const plan = await requireOk(await api.post('/api/recurring-expense-plans', {
+        data: {
+          category: LINK_CATEGORY, functional_category: '管理费用',
+          amount_kind: 'unknown', period_start: period, period_end: nextPeriod,
+          fact_source: marker,
+        },
+      }), '预置深链周期费用计划')
+      await requireOk(await api.post('/api/expenses', {
+        data: {
+          category: LINK_CATEGORY, functional_category: '管理费用',
+          amount: '247.13', expense_date: utcDate(-1),
+          payment_method: 'company', payment_status: 'unpaid',
+          description: marker, request_id: `deep-expense-${Date.now()}`,
+        },
+      }), '预置深链费用单')
+      const expensePage = await requireOk(
+        await api.get('/api/expenses', { params: { category: LINK_CATEGORY, page_size: 200 } }),
+        '回读深链费用单')
+      const expense = (expensePage.items ?? []).find(item => item.description === marker && !item.is_reversed)
+      expect(expense, '深链费用单必须能回读').toBeTruthy()
+      const linked = await requireOk(await api.post('/api/recurring-expense-plans/links', {
+        data: {
+          plan_id: plan.id, expense_id: expense.id,
+          items: [
+            { period, amount: '123.56' },
+            { period: nextPeriod, amount: '123.57' },
+          ],
+          notes: '', request_id: `deep-link-${Date.now()}`,
+        },
+      }), '预置深链费用关联')
+      expect(linked.items).toHaveLength(2)
+      const gaps = await requireOk(
+        await api.get('/api/recurring-expense-plans/gaps', { params: { period } }),
+        '读取深链关联缺口')
+      const item = (gaps.items ?? []).find(row => row.plan_id === plan.id)
+      expect(item?.state).toBe('expense_linked')
+      expect(item?.voucher?.id, '关联费用必须带出真实凭证').toBeTruthy()
+      moveId = item.voucher.id
+    } finally {
+      await api.dispose()
+    }
+
+    expect(String(moveId)).toMatch(/^\d+$/)
+    await page.goto(`/finance/books?tab=journal&move_id=${moveId}`)
+    const drawer = page.locator('.el-drawer')
+    await expect(drawer).toBeVisible()
+    await expect(drawer).toContainText('247.13')
 
     // 凭证不存在：明确提示，不静默，深链参数被清掉
-    await page.goto('/finance/books?tab=journal&move_id=99999999');
-    await expect(page.getByText('凭证不存在或不属于当前账本')).toBeVisible();
-    await expect(page).not.toHaveURL(/move_id/);
+    await page.goto('/finance/books?tab=journal&move_id=99999999')
+    await expect(page.getByText('凭证不存在或不属于当前账本')).toBeVisible()
+    await expect(page).not.toHaveURL(/move_id/)
     // el-drawer 关闭后 DOM 仍保留，断言不显示而不是不渲染
-    await expect(page.locator('.el-drawer')).not.toBeVisible();
-  });
+    await expect(page.locator('.el-drawer')).not.toBeVisible()
+  })
 });

@@ -29,10 +29,28 @@ from utils import _d
 from utils.price import ROUND_HALF_UP
 
 
-def _confirmed_code_for_bank(db, txn):
+def cash_flow_values(snapshot) -> dict:
+    """确认分类-only 的 22 行金额；期初现金取期间起点的独立账面读数。"""
+    from crud.finance._snapshot import LedgerSnapshot
+    from reports.definitions.balance_sheet import BALANCE_SHEET
+    from reports.definitions.cash_flow import CASH_FLOW
+    from reports.engine import ReportEngine
+
+    values = ReportEngine(confirmed_classification_only=True).execute(CASH_FLOW, snapshot)
+    beginning = LedgerSnapshot(
+        snapshot.session, snapshot.account_id,
+        bs_cutoff=snapshot.window_start, opening_at=snapshot.window_start,
+    )
+    beginning_cash = ReportEngine().execute(BALANCE_SHEET, beginning)['monetary_funds']
+    values['beginning_cash'] = beginning_cash
+    values['ending_cash'] = beginning_cash + values['net_cash_flow']
+    return values
+
+
+def _confirmed_code_for_bank(snapshot, txn):
     """银行流水的确认分类；没有确认分类时返回 None（不拿推断结果冒充）。"""
-    from crud.finance.cash_flow_classifier import classify_bank_transaction
-    return classify_bank_transaction(db, txn, confirmed_only=True)
+    from crud.finance.cash_flow_classifier import classify_confirmed_bank_transaction
+    return classify_confirmed_bank_transaction(snapshot, txn)
 
 
 def _confirmed_code_for_cash(snapshot, txn):
@@ -57,7 +75,7 @@ def collect_flow_sources(snapshot) -> tuple:
     unconfirmed = []
     for txn in snapshot.bank_transactions():
         ref = SourceRef.document(EntityType.BANK_ENTRY, txn.id)
-        code = _confirmed_code_for_bank(db, txn)
+        code = _confirmed_code_for_bank(snapshot, txn)
         if code is None:
             unconfirmed.append(ref.to_dict(amount=str(txn.amount_l1)))
             continue
@@ -93,7 +111,12 @@ def cash_balance_diff(snapshot, net_cash_flow) -> Decimal:
         snapshot.session, snapshot.account_id,
         bs_cutoff=start, opening_at=start)
     beginning_cash = _d(engine.execute(BALANCE_SHEET, beginning)['monetary_funds'])
-    independent_ending = _d(engine.execute(BALANCE_SHEET, snapshot)['monetary_funds'])
+    ending = LedgerSnapshot(
+        snapshot.session, snapshot.account_id,
+        bs_cutoff=snapshot.window_end,
+        period_start=snapshot.window_start, period_end=snapshot.window_end,
+    )
+    independent_ending = _d(engine.execute(BALANCE_SHEET, ending)['monetary_funds'])
     flow_ending = _d(beginning_cash) + _d(net_cash_flow)
     return (flow_ending - independent_ending).quantize(
         Decimal('0.01'), rounding=ROUND_HALF_UP)

@@ -148,6 +148,24 @@ class TestRecurringExpenseLinkHttp:
         assert again.status_code == 200, again.text
         assert again.json()["already_cancelled"] is True, "重复撤销重试不报错"
 
+    def test_reversed_linked_expense_reopens_gap(self, db, client):
+        """关联后费用被冲红：已落实失效，缺口回到 pending，不带原费用/凭证。"""
+        self._clean(db)
+        plan = _create_plan(client)
+        expense = _insert_expense(db)
+        linked = _link(client, plan_id=plan["id"], expense_id=expense.id)
+        assert linked.status_code == 200, linked.text
+
+        expense.is_reversed = True
+        db.commit()
+
+        item = _gap_item(client, plan["id"])
+        assert item["state"] == "pending"
+        assert item["expense_id"] is None
+        assert "voucher" not in item
+        assert "link_source" not in item
+        assert "原关联费用已冲红或不存在" in item["impact"]
+
     def test_link_http_idempotent_replay(self, db, client):
         self._clean(db)
         plan = _create_plan(client)

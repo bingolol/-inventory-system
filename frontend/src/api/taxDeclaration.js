@@ -67,7 +67,7 @@ export function fromSurchargeDetail(detail) {
   const out = {}
   for (const [businessKey, backendKey] of Object.entries(SURCHARGE_FIELDS)) {
     const value = detail[backendKey] ?? detail[businessKey] ?? detail['surcharge_' + businessKey]
-    out[businessKey] = value == null ? 0 : +value
+    out[businessKey] = value == null ? null : +value
   }
   return out
 }

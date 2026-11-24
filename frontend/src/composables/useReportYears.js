@@ -48,10 +48,11 @@ function sharedBaseline(accountId) {
   }
   baselineCache.accountId = key
   baselineCache.pending = true
-  baselineCache.promise = fetchBaseline(accountId).finally(() => {
-    baselineCache.pending = false
+  const request = fetchBaseline(accountId).finally(() => {
+    if (baselineCache.promise === request) baselineCache.pending = false
   })
-  return baselineCache.promise
+  baselineCache.promise = request
+  return request
 }
 
 const currentMonthNumber = () => Number(currentMonth().split('-')[1])
@@ -71,8 +72,16 @@ export function useReportYears(endOffset = 0, initial = {}) {
   const rawMonth = ref(initial.month ?? currentMonthNumber())
 
   let pending = Promise.resolve()
+  let loadVersion = 0
   const load = () => {
-    pending = sharedBaseline(accountStore.currentAccountId).then(value => { baseline.value = value })
+    const accountId = accountStore.currentAccountId
+    const version = ++loadVersion
+    baseline.value = null
+    pending = sharedBaseline(accountId).then(value => {
+      if (version === loadVersion && accountStore.currentAccountId === accountId) {
+        baseline.value = value
+      }
+    })
     return pending
   }
   const stop = watch(() => accountStore.currentAccountId, load, { immediate: true })

@@ -600,6 +600,19 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
                 models.RecurringExpensePlanPeriod.period == period,
             ).all()
         }
+        linked_expense_ids = {
+            row.expense_id for row in marks.values()
+            if row.state == STATE_EXPENSE_LINKED
+            and row.cancelled_at is None
+            and row.expense_id is not None
+        }
+        active_expense_ids = {
+            row[0] for row in db.query(models.Expense.id).filter(
+                models.Expense.account_id == account_id,
+                models.Expense.id.in_(linked_expense_ids),
+                models.Expense.is_reversed == False,
+            ).all()
+        } if linked_expense_ids else set()
     except SQLAlchemyError as error:
         raise BusinessError(
             code=ErrorCode.TODO_QUERY_FAILED,
@@ -612,6 +625,7 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
             continue
         mark = marks.get(plan.id)
         link_source = None
+        invalid_explicit_link = False
         if mark is not None and mark.state == STATE_NOT_APPLICABLE:
             state = STATE_NOT_APPLICABLE
             expense_id = None
@@ -620,10 +634,20 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
             expense_id = None
         elif (mark is not None and mark.state == STATE_EXPENSE_LINKED
               and mark.cancelled_at is None):
-            # 未撤销的显式关联是用户表态：按关联的属期与分摊金额回显，不走自动检测
-            state = STATE_EXPENSE_LINKED
-            expense_id = mark.expense_id
-            link_source = "explicit"
+            if mark.expense_id in active_expense_ids:
+                # 未撤销且费用仍有效的显式关联：按属期与分摊金额回显，不走自动检测
+                state = STATE_EXPENSE_LINKED
+                expense_id = mark.expense_id
+                link_source = "explicit"
+            else:
+                # 费用冲红或删除后，原关联不再构成“已落实”；保留行供审计，读取时重新判断
+                invalid_explicit_link = True
+                expense_id = _expense_exists(db, account_id, plan, period)
+                if expense_id is not None:
+                    state = STATE_EXPENSE_LINKED
+                    link_source = "auto"
+                else:
+                    state = "pending"
         else:
             # 无 mark 或关联已撤销：视同无判定，落到费用单自动检测
             expense_id = _expense_exists(db, account_id, plan, period)
@@ -650,8 +674,12 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
         else:
             impact = f"计划为已确认金额 {amount} 元：本属期未见该类别费用，可能漏录"
         if state == "pending":
-            impact += ("如该月费用已随跨期补记（如 2026-11-17 水电合计单）入账，"
-                       "可用『关联已有费用』按原属期关联，不重复补录")
+            if invalid_explicit_link:
+                impact = ("原关联费用已冲红或不存在，不能继续算作已落实；"
+                          "请核对费用事实后重新关联，避免重复补录")
+            else:
+                impact += ("如该月费用已随跨期补记（如 2026-11-17 水电合计单）入账，"
+                           "可用『关联已有费用』按原属期关联，不重复补录")
 
         entry = {
             "plan_id": plan.id,
