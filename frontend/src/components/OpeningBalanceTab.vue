@@ -58,7 +58,15 @@
       <div class="ob-history">
         <div class="ob-history-title">历史记录</div>
         <el-table :data="historyList" stripe style="width:100%" v-loading="historyLoading">
-          <template #empty><el-empty description="暂无历史记录" /></template>
+          <template #empty>
+          <!-- 读取失败不得显示「暂无历史记录」 -->
+          <el-empty v-if="historyResource.status.value === 'error'" data-testid="opening-balance-error"
+                    description="期初余额历史读取失败，不能当作没有历史记录">
+            <el-button size="small" @click="loadData">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="historyResource.status.value === 'loading'" description="取数中…" />
+          <el-empty v-else description="暂无历史记录" />
+        </template>
           <el-table-column prop="date" label="期初日期" min-width="120" />
           <el-table-column label="资产" min-width="120" align="right">
             <template #default="{ row }"><span class="money">¥{{ formatMoney(calculateTotalAssets(row)) }}</span></template>
@@ -89,14 +97,28 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import financeApi from '../api/finance'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodeList } from '../composables/readResource'
+import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { today } from '../utils/date'
 
 const formRef = ref(null)
 const saving = ref(false)
 const isEdit = ref(false)
-const historyList = ref([])
-const historyLoading = ref(false)
+const accountStore = useAccountStore()
+
+// 期初余额历史：后端 GET /api/opening-balances 直接返回数组（不是分页信封）。
+// 读取走取数资源：失败与空严格分开，失败不再渲染成「暂无历史记录」。
+const historyResource = httpReadResource({
+  request: () => financeApi.getOpeningBalances(),
+  decode: (raw) => decodeList(raw, { label: '期初余额历史' }),
+  isEmpty: (rows) => rows.length === 0,
+  key: () => accountStore.currentAccountId,
+  label: '期初余额历史',
+})
+const historyList = computed(() => (historyResource.status.value === 'success' ? historyResource.data.value : []))
+const historyLoading = computed(() => historyResource.status.value === 'loading')
 
 const defaultForm = () => ({
   date: today(),
@@ -164,10 +186,11 @@ function calculateTotalEquity(r) {
 }
 
 async function loadData() {
-  historyLoading.value = true
-  try { const res = await financeApi.getOpeningBalances(); historyList.value = res.items || res }
-  catch (e) { form.value = {}; ElMessage.warning('期初余额加载失败') }
-  finally { historyLoading.value = false }
+  await historyResource.reload()
+  if (historyResource.status.value === 'error') {
+    form.value = {}
+    ElMessage.warning(`期初余额加载失败：${historyResource.errorMessage.value}`)
+  }
 }
 
 // force 自 T4 起必填（无声明层默认）：false = 不遮蔽原期初。

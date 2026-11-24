@@ -55,6 +55,15 @@
         <el-button @click="loadData">查询</el-button>
       </div>
       <el-table :data="list" stripe style="width:100%">
+        <template #empty>
+          <!-- 读取失败不得显示「暂无流水」：失败与确实没有数据是两件事 -->
+          <el-empty v-if="listResource.status.value === 'error'" data-testid="personal-list-error"
+                    description="个人流水读取失败，不能当作没有流水记录">
+            <el-button size="small" @click="loadData">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="listResource.status.value === 'loading'" description="取数中…" />
+          <el-empty v-else description="暂无个人流水记录" />
+        </template>
         <el-table-column prop="date" label="日期" min-width="120">
           <template #default="{ row }">{{ formatDate(row.date) }}</template>
         </el-table-column>
@@ -149,21 +158,50 @@ import ImageUpload from '../components/ImageUpload.vue'
 import FormField from '../components/FormField.vue'
 import StatCards from '../components/StatCards.vue'
 import { useEnumsStore } from '../stores/enums'
+import { useAccountStore } from '../stores/account'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { usePagination } from '../composables/usePagination'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodePage } from '../composables/readResource'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { today } from '../utils/date'
 
 use([BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 
 const enumsStore = useEnumsStore()
+const accountStore = useAccountStore()
 
-const list = ref([])
 const summary = ref({})
 const typeFilter = ref('')
 const categoryFilter = ref('')
-const filterSummary = ref({ sum_income: 0, sum_expense: 0, sum_balance: 0 })
 const dateRange = ref(null)
+
+// 个人流水列表：读取走取数资源，失败与空严格分开。
+// 合计（sum_income/sum_expense/sum_balance）由后端按筛选集聚合，前端不自行求和。
+const listParams = () => {
+  const params = { page: pagination.page.value, page_size: pagination.pageSize.value }
+  if (typeFilter.value) params.type = typeFilter.value
+  if (categoryFilter.value) params.category = categoryFilter.value
+  if (dateRange.value) { params.start_date = dateRange.value[0]; params.end_date = dateRange.value[1] }
+  return params
+}
+const listResource = httpReadResource({
+  request: () => personalApi.getPersonalTransactions(listParams()),
+  decode: (raw) => decodePage(raw, { label: '个人流水' }),
+  isEmpty: (pageData) => pageData.items.length === 0,
+  key: () => `${accountStore.currentAccountId}|${JSON.stringify(listParams())}`,
+  label: '个人流水',
+})
+const list = computed(() => (listResource.status.value === 'success' ? listResource.data.value.items : []))
+const filterSummary = computed(() => {
+  const raw = listResource.status.value === 'success' ? listResource.data.value.raw : null
+  if (!raw) return { sum_income: null, sum_expense: null, sum_balance: null }
+  return {
+    sum_income: raw.sum_income ?? null,
+    sum_expense: raw.sum_expense ?? null,
+    sum_balance: raw.sum_balance ?? null,
+  }
+})
 
 // 分页（onSizeChange 已内置重置页码为 1）
 const pagination = usePagination({ defaultPageSize: 20, onPageChange: () => loadData() })
@@ -223,16 +261,13 @@ const onTypeChange = () => {
 }
 
 const loadData = async () => {
-  try {
-    const params = { page: pagination.page.value, page_size: pagination.pageSize.value }
-    if (typeFilter.value) params.type = typeFilter.value
-    if (categoryFilter.value) params.category = categoryFilter.value
-    if (dateRange.value) { params.start_date = dateRange.value[0]; params.end_date = dateRange.value[1] }
-    const res = await personalApi.getPersonalTransactions(params)
-    pagination.total.value = res.total
-    list.value = res.items
-    filterSummary.value = { sum_income: res.sum_income || 0, sum_expense: res.sum_expense || 0, sum_balance: res.sum_balance || 0 }
-  } catch (e) { handleError(e, { defaultMsg: '加载个人流水失败，请检查网络连接' }) }
+  await listResource.reload()
+  if (listResource.status.value === 'error') {
+    handleError(listResource.error.value, { defaultMsg: '加载个人流水失败，请检查网络连接' })
+    pagination.total.value = 0
+    return
+  }
+  pagination.total.value = listResource.data.value.total ?? 0
 }
 
 const loadSummary = async () => {

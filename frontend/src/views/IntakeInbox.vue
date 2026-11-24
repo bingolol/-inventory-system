@@ -37,7 +37,16 @@
         <summary>本次上传结果（逐份处理）</summary>
         <ul><li v-for="item in uploadResults" :key="item.uid">{{ item.name }}：{{ item.message }}</li></ul>
       </details>
-      <el-table data-testid="intake-table" :data="list" v-loading="loading" empty-text="还没有收件资料，可多选上传PDF或图片原件">
+      <el-table data-testid="intake-table" :data="list" v-loading="loading">
+        <template #empty>
+          <!-- 读取失败不得显示「还没有收件资料」 -->
+          <el-empty v-if="listResource.status.value === 'error'" data-testid="intake-list-error"
+                    description="收件列表读取失败，不能当作没有收件资料">
+            <el-button size="small" @click="loadIntakes">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="listResource.status.value === 'loading'" description="取数中…" />
+          <el-empty v-else description="还没有收件资料，可多选上传PDF或图片原件" />
+        </template>
         <el-table-column label="原件" min-width="150">
           <template #default="{ row }">{{ row.original_filename || '—' }}</template>
         </el-table-column>
@@ -215,13 +224,13 @@ import { useEnumsStore } from '../stores/enums'
 import { useAccountStore } from '../stores/account'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { usePagination } from '../composables/usePagination'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodePage } from '../composables/readResource'
 import { TAX_RATE_OPTIONS } from '../constants/taxRates'
 
 const enumsStore = useEnumsStore()
 enumsStore.fetchEnums()
 
-const list = ref([])
-const loading = ref(false)
 const uploadingCount = ref(0)
 const uploading = computed(() => uploadingCount.value > 0)
 const uploadResults = ref([])
@@ -270,27 +279,32 @@ function directionText(value) {
   return option ? option.label : (value === 'in' ? '进项' : value === 'out' ? '销项' : '—')
 }
 
-// 并发上传/快速筛选时响应可能乱序返回，用序号丢弃过期响应，避免旧结果覆盖新结果
-let listEpoch = 0
+// 收件列表：读取走取数资源，失败与空严格分开。
+// 资源自己按「账本 + 筛选 + 分页」作废旧一代请求，页面不再手写竞态序号。
+const listParams = () => ({
+  status: filters.status || undefined,
+  keyword: filters.keyword || undefined,
+  page: pagination.page.value,
+  page_size: pagination.pageSize.value,
+})
+const listResource = httpReadResource({
+  request: () => intakeApi.listIntakes(listParams()),
+  decode: (raw) => decodePage(raw, { label: '收件列表' }),
+  isEmpty: (pageData) => pageData.items.length === 0,
+  key: () => `${accountStore.currentAccountId}|${JSON.stringify(listParams())}`,
+  label: '收件列表',
+})
+const list = computed(() => (listResource.status.value === 'success' ? listResource.data.value.items : []))
+const loading = computed(() => listResource.status.value === 'loading')
 
 async function loadIntakes() {
-  const current = ++listEpoch
-  loading.value = true
-  try {
-    const data = await intakeApi.listIntakes({
-      status: filters.status || undefined,
-      keyword: filters.keyword || undefined,
-      page: pagination.page.value,
-      page_size: pagination.pageSize.value,
-    })
-    if (current !== listEpoch) return
-    list.value = data.items || []
-    pagination.setTotal(data.total || 0)
-  } catch (error) {
-    if (current === listEpoch) handleError(error, { defaultMsg: '加载资料收件失败' })
-  } finally {
-    if (current === listEpoch) loading.value = false
+  await listResource.reload()
+  if (listResource.status.value === 'error') {
+    handleError(listResource.error.value, { defaultMsg: '加载资料收件失败' })
+    pagination.setTotal(0)
+    return
   }
+  pagination.setTotal(listResource.data.value.total ?? 0)
 }
 
 // 分页状态统一走 usePagination：翻页/改页大小后自动重新加载，onSizeChange 会先重置页码

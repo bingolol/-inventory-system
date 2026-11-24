@@ -15,6 +15,21 @@
       { label: '是否平衡', value: reconciliation?.balanced === true ? '平衡 ✅' : reconciliation?.balanced === false ? '不平衡 ❌' : '-', color: reconciliation?.balanced === true ? 'success' : reconciliation?.balanced === false ? 'danger' : 'text-placeholder' }
     ]" />
 
+    <!-- 对账结果读取失败：不得显示成「尚未导入对账单」——失败与确实没有数据是两件事 -->
+    <el-alert
+      v-if="reconciliationResource.status.value === 'error'"
+      data-testid="reconcile-load-error"
+      :title="`对账结果读取失败：${reconciliationResource.errorMessage.value}`"
+      type="error"
+      show-icon
+      :closable="false"
+      style="margin-bottom:16px;"
+    >
+      <template #default>
+        <el-button size="small" @click="loadReconciliation">重新读取</el-button>
+      </template>
+    </el-alert>
+
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
       <el-date-picker v-model="period" type="month" value-format="YYYY-MM" style="width:160px;" placeholder="选择月份" @change="loadReconciliation" />
       <el-button type="primary" @click="showImportDialog">导入对账单</el-button>
@@ -112,9 +127,12 @@ import bankReconcileApi from '../api/bankReconcile'
 import bankAccountsApi from '../api/bankAccounts'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodeFields } from '../composables/readResource'
 import { handleError } from '../utils/errorHandler'
 import { currentMonth, today, periodRange } from '../utils/date'
 import { useEnumsStore } from '../stores/enums'
+import { useAccountStore } from '../stores/account'
 
 let lineKey = 0
 function newLineKey() { return ++lineKey }
@@ -127,9 +145,7 @@ const PERIOD_PATTERN = /^\d{4}-\d{2}$/
 const routePeriod = typeof route.query.period === 'string' && PERIOD_PATTERN.test(route.query.period)
   ? route.query.period : ''
 
-const loading = ref(false)
 const period = ref(routePeriod || currentMonth())
-const reconciliation = ref(null)
 const statementImported = ref(false)
 const importDialogVisible = ref(false)
 const importing = ref(false)
@@ -137,6 +153,30 @@ const bankEntryDialogVisible = ref(false)
 const bankEntering = ref(false)
 const bankAccounts = ref([])
 const enumsStore = useEnumsStore()
+const accountStore = useAccountStore()
+
+// 对账结果：读取走取数资源。失败时状态是 error，页面显示错误条与重试，
+// 不再把「读不到」渲染成「尚未导入对账单」。
+const reconciliationResource = httpReadResource({
+  request: () => bankReconcileApi.getReconciliation(period.value),
+  // exists 是后端三态返回的一部分（false = 该期间还没有调节表，不是失败）。
+  // 校验 exists 的类型后原样保留整包：调节项目、余额与状态都由页面消费，
+  // 只声明 exists 会把 items 一起丢掉。
+  decode: (raw) => {
+    decodeFields(raw, { exists: 'boolean' }, { label: '对账结果' })
+    return raw
+  },
+  isEmpty: (data) => data.exists === false,
+  key: () => `${accountStore.currentAccountId}|${period.value}`,
+  label: '对账结果',
+})
+const reconciliation = computed(() => {
+  if (reconciliationResource.status.value !== 'success') return null
+  return reconciliationResource.data.value.exists === false ? null : reconciliationResource.data.value
+})
+const loading = computed(() => reconciliationResource.status.value === 'loading')
+// 执行对账是写操作，与读取状态分开：读取状态由资源拥有，写操作只用本页开关
+const reconciling = ref(false)
 
 const loadBankAccounts = async () => {
   try {
@@ -206,23 +246,16 @@ watch([reconciliation, () => route.query.item], () => {
 
 const loadReconciliation = async () => {
   if (!period.value) return
-  loading.value = true
-  try {
-    const r = await bankReconcileApi.getReconciliation(period.value)
-    if (r.exists === false) {
-      reconciliation.value = { status: null, balanced: null }
-      statementImported.value = false
-    } else {
-      reconciliation.value = r
-      statementImported.value = true
-    }
-  } catch (e) {
-    reconciliation.value = { status: null, balanced: null }
+  await reconciliationResource.reload()
+  if (reconciliationResource.status.value === 'error') {
     statementImported.value = false
-    if (e?.response?.data?.error?.code !== 'BANK_ACCOUNT_NOT_FOUND') {
-      handleError(e, { defaultMsg: '获取对账结果失败' })
+    // 该账本还没有银行账户不是读取失败，不弹错误提示
+    if (reconciliationResource.error.value?.code !== 'BANK_ACCOUNT_NOT_FOUND') {
+      handleError(reconciliationResource.error.value, { defaultMsg: '获取对账结果失败' })
     }
-  } finally { loading.value = false }
+    return
+  }
+  statementImported.value = reconciliationResource.data.value.exists !== false
 }
 
 const showImportDialog = async () => {
@@ -251,13 +284,13 @@ const handleImport = async () => {
 }
 
 const handleReconcile = async () => {
-  loading.value = true
+  reconciling.value = true
   try {
     await bankReconcileApi.reconcileBank(period.value)
     ElMessage.success('对账完成')
     await loadReconciliation()
   } catch (e) { handleError(e, { defaultMsg: '执行对账失败' }) }
-  finally { loading.value = false }
+  finally { reconciling.value = false }
 }
 
 const handleGenerateEntry = async () => {

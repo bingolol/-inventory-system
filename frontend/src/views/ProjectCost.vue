@@ -26,7 +26,13 @@
 
       <el-table :data="projects" stripe style="width:100%" v-loading="loading">
         <template #empty>
-          <el-empty description="还没有项目，点右上角「新建项目」先建一个项目主档" />
+          <!-- 读取失败不得显示「还没有项目」：失败与确实没有数据是两件事 -->
+          <el-empty v-if="listResource.status.value === 'error'" data-testid="projects-error"
+                    description="项目列表读取失败，不能当作没有项目">
+            <el-button size="small" @click="loadList">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="listResource.status.value === 'loading'" description="取数中…" />
+          <el-empty v-else description="还没有项目，点右上角「新建项目」先建一个项目主档" />
         </template>
         <el-table-column prop="name" label="项目名称" min-width="180" />
         <el-table-column label="状态" min-width="90" align="center">
@@ -300,27 +306,37 @@ import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
 import { today } from '../utils/date'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodePage } from '../composables/readResource'
+import { useAccountStore } from '../stores/account'
 import { useEnumsStore } from '../stores/enums'
 
 const enumsStore = useEnumsStore()
+const accountStore = useAccountStore()
 
-const projects = ref([])
-const loading = ref(false)
 const filterStatus = ref('')
 const totals = ref({ collected_total: 0, transferred_total: 0, unclosed_total: 0 })
 
-// ── 项目列表（合计取后端字段，本页不做金额加总）──
+// ── 项目列表：读取走取数资源，失败与空严格分开；合计取后端字段，本页不做金额加总 ──
+const listParams = () => (filterStatus.value ? { status: filterStatus.value } : {})
+const listResource = httpReadResource({
+  request: () => projectsApi.getProjects(listParams()),
+  decode: (raw) => decodePage(raw, { label: '项目列表' }),
+  isEmpty: (pageData) => pageData.items.length === 0,
+  key: () => `${accountStore.currentAccountId}|${JSON.stringify(listParams())}`,
+  label: '项目列表',
+})
+const projects = computed(() => (listResource.status.value === 'success' ? listResource.data.value.items : []))
+const loading = computed(() => listResource.status.value === 'loading')
+
 const loadList = async () => {
-  loading.value = true
-  try {
-    const params = filterStatus.value ? { status: filterStatus.value } : {}
-    const data = await projectsApi.getProjects(params)
-    projects.value = data?.items || []
-    totals.value = data?.totals || { collected_total: 0, transferred_total: 0, unclosed_total: 0 }
-  } catch (e) {
-    handleError(e, { defaultMsg: '获取项目列表失败' })
-    projects.value = []
-  } finally { loading.value = false }
+  await listResource.reload()
+  if (listResource.status.value === 'error') {
+    handleError(listResource.error.value, { defaultMsg: '获取项目列表失败' })
+    totals.value = { collected_total: 0, transferred_total: 0, unclosed_total: 0 }
+    return
+  }
+  totals.value = listResource.data.value.raw.totals || { collected_total: 0, transferred_total: 0, unclosed_total: 0 }
 }
 
 const resetFilter = () => { filterStatus.value = ''; loadList() }

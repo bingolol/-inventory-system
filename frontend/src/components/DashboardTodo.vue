@@ -1,11 +1,11 @@
 <template>
   <section class="d-todo-box" data-testid="business-todos" aria-label="真实业务待办" v-loading="loading">
     <div class="card-header">
-      <h2>接下来要做的事</h2>
+      <h2>真实业务待办</h2>
       <label>核对截至日期 <input type="date" v-model="asOf" aria-label="待办核对截至日期" @change="load" /></label>
       <el-button :disabled="loading || saving" @click="load">刷新待办</el-button>
     </div>
-
+    <details class="section-help"><summary>待办如何更新？</summary><p>按本地业务与证据更新；未登记不代表外部未办理。完成事项自动消除，暂缓不改账面金额。</p></details>
     <p v-if="noAccount" role="alert" class="todo-error">请先选择要操作的账本</p>
     <p v-else-if="error" role="alert" class="todo-error">
       待办查询失败；当前无法判断是否还有未完成事项。
@@ -19,24 +19,28 @@
         <el-button link type="primary" @click="$router.push('/intake?upload=1')">上传资料</el-button>
         <el-button link type="primary" @click="$router.push('/daily')">记一笔</el-button>
       </p>
-      <div v-if="items.length" class="focus-summary">
-        <h3>{{ urgentItems.length ? `${urgentItems.length} 项待办需要优先处理` : activeCount ? `还有 ${activeCount} 项待办` : '当前待办均已暂缓' }}</h3>
-        <p v-if="!urgentItems.length">{{ urgentItems.length ? '先看下面的事项，其余待办可稍后查看。' : activeCount ? '没有执行失败、已确认逾期或决定失效的事项。按清单逐项办理即可。' : '需要继续办理时，可从全部待办中恢复。' }}</p>
+      <div v-if="items.length" class="status-filters" role="group" aria-label="筛选待办状态">
+        <button v-for="filter in todoFilters" :key="filter.key" type="button" :aria-pressed="selectedFilter === filter.key" @click="selectedFilter = filter.key; expanded = true">{{ filter.label }}（{{ filter.count }}）</button>
       </div>
-      <p v-if="items.length && !filteredItems.length && selectedFilter !== 'focus'" class="todo-empty">此状态下没有待办，请切换其他状态查看。</p>
-      <article v-for="(item, index) in visibleItems" :key="item.key" :class="['todo-item', { 'primary-task': index === 0 && selectedFilter === 'focus' }]" :data-task-key="item.key">
+      <p v-if="items.length && !filteredItems.length" class="todo-empty">此状态下没有待办，请切换其他状态查看。</p>
+      <p class="list-count" v-if="items.length">待处理 {{ activeCount }} 项 · 暂缓 {{ items.length - activeCount }} 项</p>
+      <p v-if="props.compact && filteredItems.length > visibleItems.length" class="todo-more">
+        <el-button link type="primary" @click="expanded = true; selectedFilter = 'all'">
+          查看全部 {{ items.length }} 项（含暂缓 {{ items.length - activeCount }} 项）
+        </el-button>
+      </p>
+      <article v-for="item in visibleItems" :key="item.key" :class="['todo-item', { 'needs-attention': needsAttention(item) }]" :data-task-key="item.key">
         <div class="todo-overview">
-          <div class="todo-title"><strong>{{ item.title }}</strong><span class="todo-status" :class="{ 'todo-error': item.status === 'execution_failed' }">{{ statusLabels[item.status] }}</span><span v-if="item.decision_stale" class="todo-status">决定需重核</span></div>
-          <p v-if="index === 0 && selectedFilter === 'focus' && item.reason" class="primary-reason">{{ item.reason }}</p>
-          <div v-if="item.deadline.status === 'confirmed'" class="todo-deadline" :class="{ 'todo-error': item.deadline.status === 'confirmed' && item.deadline.overdue }">{{ item.deadline.status === 'confirmed' ? `截止 ${item.deadline.due_on}` : '期限待核实' }}<strong v-if="item.deadline.status === 'confirmed' && item.deadline.overdue"> · 已逾期</strong></div>
+          <div class="todo-title"><strong>{{ item.title }}</strong><span class="status-badge" :class="item.status === 'execution_failed' ? 'danger' : 'info'">{{ statusLabels[item.status] }}</span><span v-if="item.decision_stale" class="status-badge warning">决定需重核</span></div>
+          <div class="todo-deadline" :class="{ 'todo-error': item.deadline.status === 'confirmed' && item.deadline.overdue }">{{ item.deadline.status === 'confirmed' ? `截止 ${item.deadline.due_on}` : '期限待核实' }}<strong v-if="item.deadline.status === 'confirmed' && item.deadline.overdue"> · 已逾期</strong></div>
         </div>
-        <details class="todo-evidence"><summary>查看详情</summary><p v-if="item.deadline.status !== 'confirmed'">期限尚未核实。</p>        <p v-if="item.decision_stale" role="alert" class="todo-stale">该决定因内容变化失效，请按当前情况重新核对。</p>
-        <p v-if="index !== 0 || selectedFilter !== 'focus'" class="todo-reason">{{ item.reason }}</p>
+        <details class="todo-evidence"><summary>查看原因、来源及处理记录</summary>        <p v-if="item.decision_stale" role="alert" class="todo-stale">该决定因内容变化失效，请按当前情况重新核对。</p>
+        <p class="todo-reason">{{ item.reason }}</p>
         <p v-if="item.source?.last_error">执行失败：{{ item.source.last_error.message }}</p>
         <div class="todo-meta">
         <p>所属期：{{ item.period_start || '待核实' }} 至 {{ item.period_end || '待核实' }} · {{ taxLabels[item.tax_kind] }}</p>
 
-
+        <p>期限：{{ item.deadline.status === 'confirmed' ? item.deadline.due_on : '待核实' }}<span v-if="item.deadline.overdue">（已超过已确认期限，请核对办理情况）</span></p>
         </div>
 <p>历史身份：{{ identityLabels[item.taxpayer_identity?.type] }}；{{ item.taxpayer_identity?.source }}</p><p>期限依据：{{ item.deadline.source }}</p><p>{{ sourceSummary(item.source) }}</p>
           <p v-for="(row, index) in item.source.rows || item.source.differences || []" :key="index">{{ row.name }} · 行次 {{ row.line_no }}：原值 {{ row.external_amount ?? row.saved_amount ?? '未知' }}；当前 {{ row.current_amount ?? '未知' }}；差额 {{ row.current_difference ?? row.difference ?? '待核实' }}</p>
@@ -46,8 +50,8 @@
           <p v-for="entry in item.decision_history" :key="entry.revision">记录 {{ entry.revision }}：{{ actionLabels[entry.action] }} · {{ entry.reason }} · {{ formatDateTime(entry.created_at) }}</p>
         </details>
         <div class="todo-actions">
-          <el-button :type="index === 0 && selectedFilter === 'focus' ? 'primary' : 'default'" :link="index !== 0 || selectedFilter !== 'focus'" @click="$router.push(item.route)">{{ todoActionLabel(item.kind) }}</el-button>
-          <el-button link :disabled="saving" @click="editDecision(item)">处理决定</el-button>
+          <el-button type="primary" plain @click="$router.push(item.route)">{{ todoActionLabel(item.kind) }}</el-button>
+          <el-button :disabled="saving" @click="editDecision(item)">处理决定</el-button>
         </div>
         <form v-if="editing === item.key" @submit.prevent class="todo-form">
           <label>决定原因<input v-model="reason" aria-label="待办决定原因" required maxlength="2000" /></label>
@@ -63,17 +67,6 @@
           </details>
         </form>
       </article>
-      <p v-if="props.compact && items.length > visibleItems.length && !expanded" class="todo-more">
-        <el-button link type="primary" @click="expanded = true; selectedFilter = 'all'">
-          查看全部 {{ items.length }} 项（含暂缓 {{ items.length - activeCount }} 项）
-        </el-button>
-      </p>
-      <el-button v-if="props.compact && selectedFilter !== 'focus'" link @click="selectedFilter = 'focus'; expanded = false">返回重点</el-button>
-      <details v-if="items.length" class="list-options"><summary>查找其他待办 / 查看说明</summary><p>按本地业务与证据更新；未登记不代表外部未办理。完成事项自动消除，暂缓不改账面金额。</p>
-      <div class="status-filters" role="group" aria-label="筛选待办状态">
-        <button v-for="filter in todoFilters" :key="filter.key" type="button" :aria-pressed="selectedFilter === filter.key" @click="selectedFilter = filter.key; expanded = true">{{ filter.label }}（{{ filter.count }}）</button>
-      </div>
-      </details>
     </template>
   </section>
 </template>
@@ -94,22 +87,19 @@ const editing = ref(null), editingAccount = ref(''), editingTitle = ref(''), not
 const draftFingerprint = ref('')
 const props = defineProps({ compact: { type: Boolean, default: false } })
 const expanded = ref(false)
-const selectedFilter = ref(props.compact ? 'focus' : 'all')
+const selectedFilter = ref(props.compact ? 'active' : 'all')
 const needsAttention = item => item.status === 'execution_failed' || item.decision_stale || (item.deadline.status === 'confirmed' && item.deadline.overdue)
-const urgentItems = computed(() => items.value.filter(item => item.status !== 'deferred' && needsAttention(item)))
 const todoFilters = computed(() => [
   { key: 'active', label: '待处理', count: activeCount.value },
   { key: 'attention', label: '重点关注', count: items.value.filter(needsAttention).length },
   { key: 'deferred', label: '已暂缓', count: items.value.filter(item => item.status === 'deferred').length },
   { key: 'all', label: '全部', count: items.value.length }
 ])
-const filteredItems = computed(() => selectedFilter.value === 'focus'
-  ? (urgentItems.value.length ? urgentItems.value : items.value.filter(item => item.status !== 'deferred'))
-  : items.value.filter(item => selectedFilter.value === 'all'
+const filteredItems = computed(() => items.value.filter(item => selectedFilter.value === 'all'
   || (selectedFilter.value === 'active' && item.status !== 'deferred')
   || (selectedFilter.value === 'deferred' && item.status === 'deferred')
   || (selectedFilter.value === 'attention' && needsAttention(item))))
-const visibleItems = computed(() => props.compact && !expanded.value ? filteredItems.value.slice(0, 3) : filteredItems.value)
+const visibleItems = computed(() => props.compact && !expanded.value ? filteredItems.value.slice(0, 5) : filteredItems.value)
 const editingItem = computed(() => items.value.find(row => row.key === editing.value) || null)
 const contentChanged = computed(() => !!editingItem.value && editingItem.value.fingerprint !== draftFingerprint.value)
 const reason = ref(''), dueOn = ref(''), deadlineSource = ref(''), deadlineConfirmed = ref(false)
@@ -224,7 +214,7 @@ select { font: inherit; color: inherit; padding: 6px; border: 1px solid var(--bo
 .todo-actions { margin: 0; grid-column: 2; grid-row: 1; }
 .todo-evidence, .todo-form { grid-column: 1 / -1; }
 .todo-evidence summary { width: fit-content; font-size: 14px; padding: 4px 0; }
-
+.needs-attention .todo-title strong { color: var(--danger); }
 .todo-deadline.todo-error { color: var(--danger); }
 .status-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 12px; }
 .status-filters button { font: inherit; font-size: 14px; color: var(--text-regular); background: var(--bg-card); border: 1px solid var(--border-light); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
@@ -233,15 +223,4 @@ select { font: inherit; color: inherit; padding: 6px; border: 1px solid var(--bo
 .section-help { color: var(--text-secondary); font-size: 13px; margin-top: 8px; }
 .list-count { font-size: 13px; color: var(--text-secondary); }
 @media (max-width: 700px) { .todo-item { grid-template-columns: minmax(0, 1fr); } .todo-actions { grid-column: 1; grid-row: auto; } }
-.focus-summary { margin: 20px 0 16px; }
-.focus-summary h3 { margin: 0 0 6px; font-size: 15px; font-weight: 400; color: var(--text-secondary); }
-.focus-summary p { color: var(--text-secondary); font-size: 14px; margin: 0; }
-.todo-title strong { font-weight: 500; }
-.primary-task .todo-title strong { font-size: 18px; font-weight: 650; }
-.todo-status { font-size: 13px; color: var(--text-secondary); font-weight: 400; }
-.list-options, .todo-more { font-size: 13px; color: var(--text-secondary); }
-.list-options summary { width: fit-content; padding: 4px 0; }
-
-.todo-item:not(.primary-task) .todo-actions { font-size: 13px; }
-.primary-reason { font-size: 14px; color: var(--text-secondary); max-width: 65ch; margin: 6px 0; }
 </style>

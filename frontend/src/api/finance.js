@@ -6,7 +6,7 @@ export const getTrend = (params) => api.get('/reports/trend', { params })
 export const getBalanceSheet = (date, { trace } = {}) => api.get('/financial-reports/balance-sheet', { params: { date, ...(trace ? { trace: true } : {}) } })
 export const getIncomeStatement = (startDate, endDate, { trace } = {}) => api.get('/financial-reports/income-statement', { params: { start_date: startDate, end_date: endDate, ...(trace ? { trace: true } : {}) } })
 export const getFinancialSummary = (date) => api.get('/financial-reports/financial-summary', { params: { date } })
-export const getCWBBXQYKJZZ = (reportType, date) => api.get('/financial-reports/cwbb-xqykjzz', { params: { report_type: reportType, date } })
+export const getCWBBXQYKJZZ = (reportType, date, { reconcile } = {}) => api.get('/financial-reports/cwbb-xqykjzz', { params: { report_type: reportType, date, ...(reconcile ? { reconcile: true } : {}) } })
 // Cash Flows
 export const getCashFlowStatement = (startDate, endDate) => api.get('/cash-flows/statement', { params: { start_date: startDate, end_date: endDate } })
 export const getCashFlowTransactions = (params) => api.get('/cash-flows/transactions', { params })
