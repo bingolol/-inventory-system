@@ -60,6 +60,7 @@ it('分开展示已确认、未确认和待核对，并标明来源', async () =
   })
   const { wrapper } = render()
   await flushPromises()
+  expect(wrapper.findAll('.fact-group').map(g => g.attributes('open'))).toEqual(['', '', undefined])
   expect(wrapper.text()).toContain('待核对（1）')
   expect(wrapper.text()).toContain('未确认（1）')
   expect(wrapper.text()).toContain('已确认（1）')

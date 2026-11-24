@@ -1,22 +1,19 @@
 <template>
   <section class="d-fact-box" data-testid="business-facts" aria-label="业务事实与状态" v-loading="loading">
     <div class="card-header">
-      <h2>业务事实与状态</h2>
+      <h2>业务状态</h2>
       <label>核对截至日期 <input type="date" v-model="asOf" aria-label="事实核对截至日期" @change="load" /></label>
       <el-button :disabled="loading || saving" @click="load">刷新事实</el-button>
     </div>
-    <details class="section-help"><summary>这些状态从哪里来？</summary><p>能从付款、还款或库存流水推导的状态优先按系统结果展示；人工记录必须写明来源和依据。冲突显示「待核对」，不自动合并，也不改账面金额。</p></details>
+
     <p v-if="error" role="alert" class="fact-error">{{ error }}；当前无法判断已确认与未确认事实。</p>
     <p v-else-if="loading" role="status">正在查询业务事实…</p>
     <template v-else>
       <p v-if="!total">暂无已登记的业务事实（仅限本地已登记记录）。</p>
-      <div v-if="total" class="status-filters" role="group" aria-label="筛选业务事实状态">
-        <button type="button" :aria-pressed="selectedGroup === 'all'" @click="selectedGroup = 'all'">全部（{{ total }}）</button>
-        <button v-for="group in groups" :key="group.key" type="button" :aria-pressed="selectedGroup === group.key" @click="selectedGroup = group.key">{{ group.title }}（{{ group.items.length }}）</button>
-      </div>
+      <p v-if="total && !conflicts.length && !unconfirmed.length" class="fact-conclusion">已登记的状态均已确认</p>
       <p v-if="total && !visibleGroups.length" class="fact-empty">此状态下没有业务事实，请切换其他状态查看。</p>
-      <div v-for="group in visibleGroups" :key="group.key" class="fact-group">
-        <h3>{{ group.title }}（{{ group.items.length }}）</h3>
+      <details v-for="group in visibleGroups" :key="group.key" class="fact-group" :open="group.key !== 'confirmed' || selectedGroup === 'confirmed' ? '' : null">
+        <summary>{{ group.key === 'conflict' ? '说法不一致，请先核对' : group.key === 'unconfirmed' ? '尚未核实' : '已确认记录' }}（{{ group.items.length }}）</summary>
 
         <article v-for="item in group.items" :key="`${item.subject_type}-${item.subject_id}-${item.fact_kind}`"
           class="fact-item" :data-fact-key="`${item.subject_type}:${item.subject_id}:${item.fact_kind}`">
@@ -37,8 +34,15 @@
           </div>
           </details>
         </article>
+      </details>
+      <details v-if="total" class="fact-options"><summary>查找记录</summary>
+      <div class="status-filters" role="group" aria-label="筛选业务事实状态">
+        <button type="button" :aria-pressed="selectedGroup === 'all'" @click="selectedGroup = 'all'">全部（{{ total }}）</button>
+        <button v-for="group in groups" :key="group.key" type="button" :aria-pressed="selectedGroup === group.key" @click="selectedGroup = group.key">{{ group.title }}（{{ group.items.length }}）</button>
       </div>
+      </details>
     </template>
+    <details class="section-help"><summary>这些状态从哪里来？</summary><p>能从付款、还款或库存流水推导的状态优先按系统结果展示；人工记录必须写明来源和依据。冲突显示「待核对」，不自动合并，也不改账面金额。</p></details>
     <details class="fact-form-box">
       <summary>登记人工领用或报销状态</summary>
       <form class="fact-form" @submit.prevent>
@@ -145,7 +149,7 @@ summary { cursor: pointer; padding: 8px 0; }
 .fact-group { margin-top: 24px; }
 .fact-group h3 { font-size: 16px; }
 .fact-group > p { color: var(--text-secondary); }
-.fact-title strong { font-size: 15px; }
+.fact-title strong { font-size: 15px; font-weight: 500; }
 .fact-item p { max-width: 75ch; }
 input, select { background: var(--bg-card); }
 .fact-form-box { border-top: 1px solid var(--border-light); margin-top: 20px; padding-top: 8px; }
@@ -157,7 +161,7 @@ input, select { background: var(--bg-card); }
 .status-filters button[aria-pressed="true"] { background: var(--primary-light); color: var(--primary-dark); border-color: var(--primary); font-weight: 600; }
 .status-filters button:hover { border-color: var(--primary); }
 .fact-title { display: grid; grid-template-columns: minmax(0, 1fr) 110px minmax(90px, 160px); gap: 16px; }
-.fact-title strong { font-size: 15px; }
+.fact-title strong { font-size: 15px; font-weight: 500; }
 .fact-kind { font-size: 14px; color: var(--text-secondary); }
 .fact-title .fact-value { text-align: right; }
 .fact-item { padding: 14px 0; }
@@ -167,4 +171,12 @@ input, select { background: var(--bg-card); }
 .fact-group { margin-top: 18px; }
 .fact-group h3 { font-size: 14px; color: var(--text-secondary); margin-bottom: 8px; }
 @media (max-width: 600px) { .fact-title { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; } .fact-kind { grid-column: 1; grid-row: 2; } .fact-value { grid-column: 2; grid-row: 1 / 3; } }
+.fact-conclusion { font-size: 18px; margin: 18px 0 8px; }
+.fact-conclusion span { font-size: 13px; color: var(--text-secondary); }
+.fact-options { font-size: 13px; color: var(--text-secondary); }
+.fact-options summary { width: fit-content; padding: 4px 0; }
+.fact-group > summary { font-size: 14px; font-weight: 500; color: var(--text-secondary); padding: 10px 0; }
+.fact-group[open]:has(.fact-error) > summary { color: var(--text-primary); font-weight: 600; }
+.fact-title .fact-value { font-weight: 500; }
+.section-help { margin-top: 4px; }
 </style>
