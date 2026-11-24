@@ -52,6 +52,12 @@
         </div>
       </div>
     </div>
+    <el-alert v-else-if="summaryResource.status.value === 'error'" data-testid="financial-summary-error"
+              type="error" show-icon :closable="false" style="margin-top:16px;">
+      <template #title>财务汇总读取失败：{{ summaryResource.errorMessage.value }}</template>
+      <el-button size="small" @click="loadFinancialSummary">重新读取</el-button>
+    </el-alert>
+    <div v-else-if="summaryResource.status.value === 'loading'" style="padding:40px 0;text-align:center;color:var(--text-placeholder);">取数中…</div>
     <div v-else style="padding:40px 0;"><el-empty description="暂无数据，请先设置期初余额" /></div>
   </div>
 </template>
@@ -61,21 +67,40 @@ import { ref, computed, watch } from 'vue'
 import financeApi from '../api/finance'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { httpReadResource } from '../composables/readAdapters'
+import { DecodeError } from '../composables/readResource'
 import { handleError } from '../api/index'
 import { today } from '../utils/date'
 
 const props = defineProps({ date: { type: String, default: () => today() } })
-const loading = ref(false)
-const financialSummary = ref(null)
 const reportDate = ref(props.date)
+
+// 财务汇总：读取走取数资源。原先失败时 summary=null、模板落到
+// 「暂无数据，请先设置期初余额」——把读取失败说成了「没有数据」。
+const summaryResource = httpReadResource({
+  request: () => financeApi.getFinancialSummary(reportDate.value),
+  // balance_sheet 是页面所有比率的取数前提；缺它就是契约漂移
+  decode: (raw) => {
+    if (!raw || typeof raw !== 'object' || !raw.balance_sheet) {
+      throw new DecodeError('财务汇总响应缺少 balance_sheet')
+    }
+    return raw
+  },
+  key: () => reportDate.value,
+  label: '财务汇总',
+})
+const financialSummary = computed(() => (
+  summaryResource.status.value === 'success' ? summaryResource.data.value : null
+))
+const loading = computed(() => summaryResource.status.value === 'loading')
 
 watch(() => props.date, (d) => { reportDate.value = d; loadFinancialSummary() })
 
 const loadFinancialSummary = async () => {
-  loading.value = true
-  try { financialSummary.value = await financeApi.getFinancialSummary(reportDate.value) }
-  catch (e) { handleError(e, { defaultMsg: '加载财务汇总失败，请检查账套设置是否正确' }); financialSummary.value = null }
-  finally { loading.value = false }
+  await summaryResource.reload()
+  if (summaryResource.status.value === 'error') {
+    handleError(summaryResource.error.value, { defaultMsg: '加载财务汇总失败，请检查账套设置是否正确' })
+  }
 }
 
 const debtRatio = computed(() => {

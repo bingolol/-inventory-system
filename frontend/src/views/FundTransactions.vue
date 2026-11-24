@@ -21,7 +21,15 @@
         </PageHeader>
       </template>
       <el-table :data="items" stripe style="width:100%" v-loading="loading">
-        <template #empty><el-empty :description="`暂无${mode==='receipt'?'收款':'付款'}记录`" /></template>
+        <template #empty>
+          <!-- 读取失败不得显示「暂无记录」：失败与确实没有数据是两件事 -->
+          <el-empty v-if="listResource.status.value === 'error'" data-testid="fund-list-error"
+                    :description="`${mode==='receipt'?'收款':'付款'}列表读取失败，不能当作没有记录`">
+            <el-button size="small" @click="loadItems">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="listResource.status.value === 'loading'" description="取数中…" />
+          <el-empty v-else :description="`暂无${mode==='receipt'?'收款':'付款'}记录`" />
+        </template>
         <el-table-column :prop="mode==='receipt'?'receipt_date':'payment_date'" label="日期" min-width="110">
           <template #default="{ row }">{{ formatDate(mode==='receipt'?row.receipt_date:row.payment_date) }}</template>
         </el-table-column>
@@ -177,6 +185,8 @@ import { newRequestId } from '../utils/requestId'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { usePagination } from '../composables/usePagination'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodePage } from '../composables/readResource'
 import { useBankAccounts } from '../composables/useBankAccounts'
 import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../utils/errorHandler'
@@ -186,16 +196,12 @@ const route = useRoute()
 const enumsStore = useEnumsStore()
 const mode = ref(route.query.tab === 'payment' ? 'payment' : 'receipt')
 const paymentRequestId = ref('')
-const items = ref([])
-// 后端聚合的列表合计（#180）：amount_total 全量净额、month_total 本自然月净额
-const summary = ref(null)
 const saleReferences = ref([])
 const purchaseReferences = ref([])
 const expenseReferences = ref([])
 const { bankAccounts, loadBankAccounts } = useBankAccounts()
 const customers = ref([])
 const customerFilter = ref(null)
-const loading = ref(false)
 
 function createEmptyForm() {
   return {
@@ -392,16 +398,32 @@ function moneyText(value) {
   return Number.isNaN(numeric) ? '—' : formatMoney(numeric)
 }
 
+// 收款/付款列表：读取走取数资源，失败与空严格分开。
+// 合计只读后端按整个账套聚合的 summary，前端不对当前页 items 求和（#180）。
+const listRequest = () => {
+  const apiFn = mode.value === 'receipt' ? receiptsApi.getReceipts : paymentsApi.getPayments
+  return apiFn({ page: page.value, page_size: pageSize.value })
+}
+const listResource = httpReadResource({
+  request: () => listRequest(),
+  decode: (raw) => decodePage(raw, { label: mode.value === 'receipt' ? '收款列表' : '付款列表' }),
+  isEmpty: (pageData) => pageData.items.length === 0,
+  key: () => `${mode.value}|${page.value}|${pageSize.value}`,
+  label: '收付款列表',
+})
+const items = computed(() => (listResource.status.value === 'success' ? listResource.data.value.items : []))
+// 后端聚合的列表合计（#180）：amount_total 全量净额、month_total 本自然月净额
+const summary = computed(() => (listResource.status.value === 'success' ? listResource.data.value.raw.summary ?? null : null))
+const loading = computed(() => listResource.status.value === 'loading')
+
 const loadItems = async () => {
-  loading.value = true
-  try {
-    const apiFn = mode.value === 'receipt' ? receiptsApi.getReceipts : paymentsApi.getPayments
-    const r = await apiFn({ page: page.value, page_size: pageSize.value })
-    items.value = r?.items || []
-    summary.value = r?.summary ?? null
-    setTotal(r?.total || 0)
-  } catch (e) { handleError(e, { defaultMsg: `获取${mode.value==='receipt'?'收款':'付款'}列表失败` }); items.value = []; summary.value = null; setTotal(0) }
-  finally { loading.value = false }
+  await listResource.reload()
+  if (listResource.status.value === 'error') {
+    handleError(listResource.error.value, { defaultMsg: `获取${mode.value==='receipt'?'收款':'付款'}列表失败` })
+    setTotal(0)
+    return
+  }
+  setTotal(listResource.data.value.total ?? 0)
 }
 
 // 分页状态统一走 usePagination：翻页/改页大小后自动重新加载，onSizeChange 会先重置页码

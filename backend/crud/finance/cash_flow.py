@@ -15,11 +15,10 @@ from reports.engine import ReportEngine
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from .cash_flow_classifier import (
     classify_bank_transaction,
-    classify_cash_flow_transaction,
+    classify_confirmed_bank_transaction,
     classify_confirmed_cash_flow,
     CF_LINE_MAP,
 )
-from account_codes import BANK_DEPOSITS, FINANCIAL_EXPENSES
 from operation_result import EntityType
 from source_ref import SourceRef
 from models import BankTransaction, CashFlowTransaction, OpeningBalance
@@ -71,20 +70,21 @@ def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, 
         cash_ref = SourceRef.document(EntityType.CASH_FLOW, tx.id)
         if code is None:
             classification_issues.append(cash_ref.to_dict(amount=str(tx.amount_l1)))
-            code = classify_cash_flow_transaction(tx)
+            continue
         sign = Decimal("1") if tx.type == "inflow" else Decimal("-1")
         cf_items[code] += sign * _d(tx.amount_l1)
         sources[code].append(cash_ref.to_dict())
 
     # 从银行流水表读取数据
     for tx in sn.bank_transactions():
-        code = classify_bank_transaction(db, tx, confirmed_only=True)
+        # 走 classify_confirmed_bank_transaction：它先看人工认领，再看显式来源与
+        # 对方科目。直接调 classify_bank_transaction(confirmed_only=True) 会绕过
+        # 认领，用户填了分类却不生效。
+        code = classify_confirmed_bank_transaction(sn, tx)
         bank_ref = SourceRef.document(EntityType.BANK_ENTRY, tx.id)
-        if code is None and sn.source_account_codes(EntityType.BANK_ENTRY.value, tx.id) == {BANK_DEPOSITS, FINANCIAL_EXPENSES}:
-            code = 'CF02' if tx.transaction_type == 'inflow' else 'CF06'
         if code is None:
             classification_issues.append(bank_ref.to_dict(amount=str(tx.amount_l1)))
-            code = classify_bank_transaction(db, tx)
+            continue
         sign = Decimal("1") if tx.transaction_type == "inflow" else Decimal("-1")
         cf_items[code] += sign * _d(tx.amount_l1)
         sources[code].append(bank_ref.to_dict())

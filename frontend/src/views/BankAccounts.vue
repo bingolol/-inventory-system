@@ -41,10 +41,11 @@
           </td>
           <td style="color:var(--text-secondary);">{{ t.description||'-' }}</td>
           <td><ActionColumn :actions="[
+            { key: 'classify', label: '认领现金流分类', show: !t.is_reversed },
             { key: 'recognize', label: '确认性质', show: !t.related_entity_type && !t.is_reversed },
             { key: 'repayment', label: '生成偿还凭证', show: t.transaction_type==='outflow' && !t.related_entity_type },
             { key: 'reverse', label: '冲红', type: 'danger', confirm: `红冲 银行流水 #${t.id}？` }
-          ]" @click="(key) => { if (key === 'reverse') handleReverseTx(t); else if (key === 'repayment') openRepaymentDialog(t); else if (key === 'recognize') openRecognizeDialog(t) }" /></td>
+          ]" @click="(key) => { if (key === 'reverse') handleReverseTx(t); else if (key === 'repayment') openRepaymentDialog(t); else if (key === 'recognize') openRecognizeDialog(t); else if (key === 'classify') openClassifyDialog(t) }" /></td>
         </tr>
       </table>
       <!-- 只有「成功且确实为空」才说暂无流水；读取失败时只留错误条与重试入口 -->
@@ -122,6 +123,35 @@
         <FormField label="说明" label-width="50px"><el-input v-model="recognizeNote" maxlength="500" placeholder="选填" /></FormField>
       </div>
       <template #footer><el-button @click="recognizeDialogVisible=false">取消</el-button><el-button type="primary" :loading="recognizeSubmitting" data-testid="submit-recognize-voucher" @click="submitRecognize">生成凭证</el-button></template>
+    </el-dialog>
+
+    <el-dialog v-model="classifyDialogVisible" title="认领现金流量表分类" width="560px">
+      <div v-if="classifyTx" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="padding:10px 12px;background:var(--bg-elevated);border-radius:6px;font-size:13px;line-height:1.9;">
+          <div>流水日期：<strong>{{ formatDate(classifyTx.transaction_date) }}</strong></div>
+          <div>金额：<strong :style="{ color: classifyTx.transaction_type==='inflow'?'var(--success)':'var(--danger)' }">{{ classifyTx.transaction_type==='inflow'?'+':'-' }}{{ formatMoney(classifyTx.amount) }}</strong>（{{ classifyTx.transaction_type==='inflow'?'流入':'流出' }}）</div>
+          <div>摘要：{{ classifyTx.description || '—' }}</div>
+        </div>
+        <div style="font-size:12px;color:var(--text-secondary);line-height:1.8;">
+          系统不猜归属：没有关联单据、对方科目或人工认领的流水<strong>不会进现金流量表的任何一行</strong>，
+          只会出现在待确认清单里。这里是你明确告诉系统「这笔钱是什么」的地方。<br>
+          认领记在独立表（含依据与认领人），流水本身不可改写；改判会保留旧记录。
+        </div>
+        <FormField label="现金流量表项目" label-width="110px">
+          <el-select v-model="classifyCode" placeholder="选择这笔钱属于哪一行" style="width:100%;" data-testid="classify-code">
+            <el-option v-for="opt in classifyOptions" :key="opt.code" :label="opt.label" :value="opt.code" />
+          </el-select>
+        </FormField>
+        <FormField label="认领依据" label-width="110px">
+          <el-input v-model="classifyBasis" type="textarea" :rows="2" maxlength="500"
+                    placeholder="选填，例如银行回单注明货款、合同编号、对账单第几笔" />
+        </FormField>
+      </div>
+      <template #footer>
+        <el-button @click="classifyDialogVisible=false">取消</el-button>
+        <el-button v-if="classifyHasClaim" :loading="classifySubmitting" data-testid="revoke-classification" @click="submitRevokeClassify">撤销认领</el-button>
+        <el-button type="primary" :loading="classifySubmitting" :disabled="!classifyCode" data-testid="submit-classification" @click="submitClassify">确认认领</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -273,6 +303,72 @@ const recognizeTx = ref(null)
 const recognizeKind = ref('bank_fee')
 const recognizeBasis = ref('')
 const recognizeNote = ref('')
+
+// ── 认领现金流量表分类 ──
+// 系统不猜归属：没有明确依据的流水不进任何一行，只进待确认。用户在这里明确指定。
+// 选项与后端 CF_LINE_MAP 同源（现金流量表项目码 → 申报表行次）。
+const classifyDialogVisible = ref(false)
+const classifySubmitting = ref(false)
+const classifyTx = ref(null)
+const classifyCode = ref('')
+const classifyBasis = ref('')
+const classifyHasClaim = ref(false)
+
+const classifyOptions = computed(() => [
+  { code: 'CF01', label: '销售产成品、商品、提供劳务收到的现金' },
+  { code: 'CF02', label: '收到其他与经营活动有关的现金' },
+  { code: 'CF03', label: '购买原材料、商品、接受劳务支付的现金' },
+  { code: 'CF04', label: '支付的职工薪酬' },
+  { code: 'CF05', label: '支付的税费' },
+  { code: 'CF06', label: '支付其他与经营活动有关的现金' },
+  { code: 'CF08', label: '收回短期投资、长期债券投资和长期股权投资收到的现金' },
+  { code: 'CF09', label: '取得投资收益收到的现金' },
+  { code: 'CF10', label: '处置固定资产、无形资产和其他非流动资产收回的现金净额' },
+  { code: 'CF11', label: '短期投资、长期债券投资和长期股权投资支付的现金' },
+  { code: 'CF12', label: '购建固定资产、无形资产和其他非流动资产支付的现金' },
+  { code: 'CF14', label: '取得借款收到的现金' },
+  { code: 'CF15', label: '吸收投资者投资收到的现金' },
+  { code: 'CF16', label: '偿还借款本金支付的现金' },
+  { code: 'CF17', label: '偿还借款利息支付的现金' },
+  { code: 'CF18', label: '分配利润支付的现金' },
+].map(opt => ({ ...opt, label: `${opt.label}（${opt.code}）` })))
+
+const openClassifyDialog = (row) => {
+  classifyTx.value = row
+  classifyCode.value = row.cash_flow_item_code || ''
+  classifyBasis.value = ''
+  classifyHasClaim.value = Boolean(row.cash_flow_item_code)
+  classifyDialogVisible.value = true
+}
+
+const submitClassify = async () => {
+  if (!classifyTx.value || !classifyCode.value) return
+  classifySubmitting.value = true
+  try {
+    await bankTxApi.classifyBankTransaction(classifyTx.value.id, {
+      cash_flow_item_code: classifyCode.value,
+      basis: classifyBasis.value,
+    })
+    ElMessage.success('已认领：该流水从此有明确依据，不再出现在待确认清单')
+    classifyDialogVisible.value = false
+    loadTransactions()
+  } catch (e) {
+    handleError(e, { defaultMsg: '认领现金流分类失败' })
+  } finally { classifySubmitting.value = false }
+}
+
+const submitRevokeClassify = async () => {
+  if (!classifyTx.value) return
+  classifySubmitting.value = true
+  try {
+    await bankTxApi.revokeBankTransactionClassification(classifyTx.value.id, '用户在界面上撤销')
+    ElMessage.success('已撤销认领：该流水重新回到待确认')
+    classifyDialogVisible.value = false
+    loadTransactions()
+  } catch (e) {
+    handleError(e, { defaultMsg: '撤销分类认领失败' })
+  } finally { classifySubmitting.value = false }
+}
 
 const openRecognizeDialog = (row) => {
   recognizeTx.value = row

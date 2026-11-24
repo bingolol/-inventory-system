@@ -487,23 +487,28 @@
         </div>
       </template>
 
-      <el-empty v-if="!data && !loading" description="暂无数据，请选择账本和期间" :image-size="160" />
+      <el-alert v-else-if="guideResource.status.value === 'error'" data-testid="accounting-guide-error"
+              type="error" show-icon :closable="false" style="margin:16px 0;">
+      <template #title>会计规则指引读取失败：{{ guideResource.errorMessage.value }}</template>
+      <el-button size="small" @click="query">重新读取</el-button>
+    </el-alert>
+    <el-empty v-else-if="!data && !loading" description="暂无数据，请选择账本和期间" :image-size="160" />
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import accountingGuideApi from '../api/accountingGuide'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
 import { useReportYears } from '../composables/useReportYears'
+import { httpReadResource } from '../composables/readAdapters'
+import { DecodeError } from '../composables/readResource'
 
 // D-06/SS-D06：年份与季度共用账本身份基线，越界值在读取时即被收紧
 const { years, year, quarter, quarters, ready } = useReportYears(0)
-const data = ref(null)
-const loading = ref(false)
 const activeModule = ref('module-1')
 const route = useRoute()
 
@@ -560,15 +565,26 @@ const ruleToModuleId = (ruleId) => {
 
 const fmt = (v) => formatMoney(v)
 
+// 会计规则指引：读取走取数资源。原先失败时 data=null、模板落到
+// 「暂无数据，请选择账本和期间」——把读取失败说成了「还没选期间」。
+const guideResource = httpReadResource({
+  request: () => accountingGuideApi.getAccountingGuide(year.value, quarter.value),
+  decode: (raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new DecodeError('会计规则指引响应不是对象')
+    }
+    return raw
+  },
+  key: () => `${year.value}-${quarter.value}`,
+  label: '会计规则指引',
+})
+const data = computed(() => (guideResource.status.value === 'success' ? guideResource.data.value : null))
+const loading = computed(() => guideResource.status.value === 'loading')
+
 const query = async () => {
-  loading.value = true
-  try {
-    data.value = await accountingGuideApi.getAccountingGuide(year.value, quarter.value)
-  } catch (e) {
-    handleError(e, { defaultMsg: '获取会计规则指引失败' })
-    data.value = null
-  } finally {
-    loading.value = false
+  await guideResource.reload()
+  if (guideResource.status.value === 'error') {
+    handleError(guideResource.error.value, { defaultMsg: '获取会计规则指引失败' })
   }
 }
 

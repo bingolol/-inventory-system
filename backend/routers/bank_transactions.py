@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import BankTransaction
 from schemas.bank import (
-    BankTransactionCreate, BankTransactionRecognize, BankTransactionOut,
+    BankTransactionClassify, BankTransactionCreate, BankTransactionRecognize,
+    BankTransactionOut,
     BankTransactionListResponse, BankTransactionListSummary,
 )
 from account_dep import get_account_id, get_operator
@@ -16,7 +17,10 @@ from enums import TransactionType
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 from commands.base import dispatch
-from commands.bank_commands import CreateBankTransaction, RecognizeBankTransaction
+from commands.bank_commands import (
+    ClassifyBankTransaction, CreateBankTransaction, RecognizeBankTransaction,
+    RevokeBankTransactionClassification,
+)
 from commands.finance_commands import ReverseBankTransaction
 from operation_result import OperationResult, EntityType, OperationType
 from services.bank_balance import compute_bank_balances, transaction_payload
@@ -128,3 +132,42 @@ def reverse_bank_transaction(
         data={"bank_transaction_id": bank_transaction_id, "is_reversed": True},
         changes={}, success=True)
     return op.to_dict()
+
+
+@router.post("/{bank_transaction_id}/classify")
+def classify_bank_transaction(
+    bank_transaction_id: int,
+    data: BankTransactionClassify,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """认领这笔流水属于现金流量表的哪一行。
+
+    系统不猜归属：没有关联单据、对方科目或人工认领的流水不进任何行，只进
+    待确认清单。本接口是认领动作，认领后该流水从此有明确依据。
+    认领记在独立表（含依据、认领人、时间），流水表保持完全不可变。
+    """
+    return dispatch(ClassifyBankTransaction(
+        account_id=account_id,
+        operator=operator,
+        bank_transaction_id=bank_transaction_id,
+        data=data,
+    ), db)
+
+
+@router.delete("/{bank_transaction_id}/classify")
+def revoke_bank_transaction_classification(
+    bank_transaction_id: int,
+    reason: str = Query("", description="撤销原因"),
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """撤销分类认领：该流水重新回到待确认。"""
+    return dispatch(RevokeBankTransactionClassification(
+        account_id=account_id,
+        operator=operator,
+        bank_transaction_id=bank_transaction_id,
+        reason=reason,
+    ), db)
