@@ -77,6 +77,11 @@
       </div>
     </div>
 
+    <el-alert v-else-if="reportResource.status.value === 'error'" data-testid="vat-report-error"
+              type="error" :closable="false" show-icon style="margin-top:16px;">
+      <template #title>增值税报表读取失败：{{ reportResource.errorMessage.value }}</template>
+      <el-button size="small" @click="fetchData">重新读取</el-button>
+    </el-alert>
     <el-empty v-else-if="!loading" description="请选择年份和季度后点击查询" />
   </div>
 </template>
@@ -86,9 +91,12 @@ import { ref, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { validGuidePeriod } from '../utils/taxGuideContext'
 import invoicesApi from '../api/invoices'
+import { fromTaxReport } from '../api/invoices'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useReportYears } from '../composables/useReportYears'
+import { httpReadResource } from '../composables/readAdapters'
+import { DecodeError } from '../composables/readResource'
 import { handleError } from '../utils/errorHandler'
 import { currentYear, currentMonth } from '../utils/date'
 import FilterBar from './FilterBar.vue'
@@ -115,9 +123,6 @@ const quarterText = computed({
   get: () => String(quarter.value),
   set: (value) => { quarter.value = Number(value) },
 })
-const taxReport = ref(null)
-const loading = ref(false)
-
 const tableData = computed(() => {
   if (!taxReport.value) return []
   const r = taxReport.value
@@ -126,14 +131,14 @@ const tableData = computed(() => {
       { item: '一、计税依据', value: '', isHeader: true },
       { item: '应征增值税不含税销售额', value: r.output_total, indent: true },
       { item: '二、税款计算', value: '', isHeader: true },
-      { item: '销项税额', value: r.output_tax_l1, indent: true },
-      { item: '进项税额', value: r.input_tax_l1, indent: true },
+      { item: '销项税额', value: r.output_tax, indent: true },
+      { item: '进项税额', value: r.input_tax, indent: true },
       { item: '应纳税额合计', value: r.tax_payable, isTotal: true },
     ]
   }
   return [
-    { item: '销项税额', value: r.output_tax_l1 },
-    { item: '进项税额', value: r.input_tax_l1 },
+    { item: '销项税额', value: r.output_tax },
+    { item: '进项税额', value: r.input_tax },
     { item: '应纳税额合计', value: r.tax_payable, isTotal: true },
   ]
 })
@@ -164,22 +169,47 @@ function countText(value) {
 
 const goToInvoices = () => router.push('/invoices')
 
+// 增值税报表（季度/月度）：读取走取数资源，失败与「还没查询」严格分开。
+// 请求键含报表类型与属期：切换季度/月度或换年份季度时，旧请求的迟到返回不覆盖新状态。
+const reportResource = httpReadResource({
+  request: () => (
+    reportType.value === 'quarterly'
+      ? invoicesApi.getTaxReport(quarterYear.value, quarter.value)
+      : invoicesApi.getTaxReportMonthly(monthYear.value, month.value)
+  ).then(fromTaxReport),
+  decode: (raw) => {
+    // 税种身份与应纳税额是页面渲染的前提；缺键说明响应契约漂移，显式失败
+    if (!('taxpayer_type' in raw)) {
+      throw new DecodeError('增值税报表响应缺少字段 taxpayer_type')
+    }
+    return raw
+  },
+  key: () => (
+    reportType.value === 'quarterly'
+      ? `q|${quarterYear.value}-${quarter.value}`
+      : `m|${monthYear.value}-${month.value}`
+  ),
+  label: '增值税报表',
+})
+const taxReport = computed(() => (reportResource.status.value === 'success' ? reportResource.data.value : null))
+const loading = computed(() => reportResource.status.value === 'loading')
+
 const getTaxReport = async () => {
-  loading.value = true
-  try { taxReport.value = await invoicesApi.getTaxReport(quarterYear.value, quarter.value) }
-  catch (e) { handleError(e, { defaultMsg: '获取税务报表失败，请检查所选季度是否有发票数据' }) }
-  finally { loading.value = false }
+  await reportResource.reload()
+  if (reportResource.status.value === 'error') {
+    handleError(reportResource.error.value, { defaultMsg: '获取税务报表失败，请检查所选季度是否有发票数据' })
+  }
 }
 
 const getMonthlyTaxReport = async () => {
-  loading.value = true
-  try { taxReport.value = await invoicesApi.getTaxReportMonthly(monthYear.value, month.value) }
-  catch (e) { handleError(e, { defaultMsg: '获取月度税务报表失败，请检查所选月份是否有发票数据' }) }
-  finally { loading.value = false }
+  await reportResource.reload()
+  if (reportResource.status.value === 'error') {
+    handleError(reportResource.error.value, { defaultMsg: '获取月度税务报表失败，请检查所选月份是否有发票数据' })
+  }
 }
 
 const onReportTypeChange = () => {
-  taxReport.value = null
+  reportResource.invalidate()
   if (reportType.value === 'quarterly') getTaxReport(); else getMonthlyTaxReport()
 }
 

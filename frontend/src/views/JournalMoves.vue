@@ -17,7 +17,14 @@
       </FilterBar>
 
       <el-table :data="list" stripe v-loading="loading" @row-click="openDetail" class="jm-table">
-        <template #empty><el-empty description="暂无凭证数据" /></template>
+        <template #empty>
+          <!-- 读取失败不得显示「暂无凭证数据」 -->
+          <el-empty v-if="status === 'error'" data-testid="list-error" description="凭证列表读取失败，不能当作没有凭证">
+            <el-button size="small" @click="loadData">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="status === 'loading'" description="取数中…" />
+          <el-empty v-else description="暂无凭证数据" />
+        </template>
         <el-table-column prop="id" label="凭证号" min-width="90" />
         <el-table-column label="凭证类型" min-width="110">
           <template #default="{ row }">{{ typeLabel(row.move_type) }}</template>
@@ -80,7 +87,7 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useList } from '../composables/useList.js'
 import FilterBar from '../components/FilterBar.vue'
 
-const { list, loading, filters, pagination, loadData, search, reset } = useList({
+const { list, loading, status, filters, pagination, loadData, search, reset } = useList({
   api: { getList: getJournalMoves },
   defaultFilters: { date_from: '', date_to: '', move_type: '' },
   buildParams: (f) => {
@@ -90,7 +97,6 @@ const { list, loading, filters, pagination, loadData, search, reset } = useList(
     if (f.date_to) params.date_to = f.date_to
     return params
   },
-  transform: (res) => ({ items: res.items || [], total: res.total || 0 }),
   onError: (e) => handleError(e, { defaultMsg: '加载凭证列表失败，请检查所选时间范围是否有凭证数据' })
 })
 

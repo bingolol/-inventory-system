@@ -316,6 +316,53 @@ def _load_period_row(db: Any, account_id: int, plan_id: int,
     ).first()
 
 
+def link_replay(db: Any, account_id: int, *, plan_id: int, expense_id: int,
+                items: list, request_id: Optional[str],
+                payload_fingerprint: str) -> Optional[dict]:
+    """关联的幂等判定与命中装配——只读，不写任何行。
+
+    派发器的重放钩子与 link_plan_expense 共用这一份实现：钩子必须早于月结闸门与
+    入参校验跑，所以它只能读；写路径在这里拿到结果后直接返回，不再往下走。
+    同号换载荷抛请求号冲突（重放判定先于入参校验，不被 422 掩盖）。
+    """
+    normalized_request_id = (request_id or "").strip() or None
+    if normalized_request_id is None:
+        return None
+    rows = db.query(models.RecurringExpensePlanPeriod).filter(
+        models.RecurringExpensePlanPeriod.account_id == account_id,
+        models.RecurringExpensePlanPeriod.request_id == normalized_request_id,
+    ).all()
+    if not rows:
+        return None
+    try:
+        incoming = {str(item["period"]):
+                    Decimal(str(item["amount"])).quantize(Q2, rounding=ROUND_HALF_UP)
+                    for item in items}
+    except Exception:
+        incoming = None
+    same_payload = (
+        incoming is not None
+        and all(row.plan_id == plan_id for row in rows)
+        and all(row.expense_id == expense_id for row in rows)
+        and all(row.payload_fingerprint == payload_fingerprint for row in rows)
+        and {row.period: (None if row.amount_l1 is None
+                          else Decimal(row.amount_l1).quantize(
+                              Q2, rounding=ROUND_HALF_UP))
+             for row in rows} == incoming
+    )
+    if not same_payload:
+        raise BusinessError(
+            code=ErrorCode.EXPENSE_PLAN_REQUEST_ID_CONFLICT,
+            data={"request_id": normalized_request_id,
+                  "plan_id": rows[0].plan_id},
+        )
+    ordered = sorted(rows, key=lambda row: row.period)
+    replayed = link_payload(ordered)
+    replayed["_idempotent"] = True
+    replayed["idempotent_replay"] = True
+    return replayed
+
+
 @writes(models.RecurringExpensePlanPeriod.amount_l1)
 def link_plan_expense(db: Any, account_id: int, operator: str, *, plan_id: int,
                       expense_id: int, items: list, notes: str = "",
@@ -327,45 +374,18 @@ def link_plan_expense(db: Any, account_id: int, operator: str, *, plan_id: int,
     2026-09 十个月）在原属期查不到，缺口提示会一直报未处理；用户按原属期逐期
     声明分摊金额后，缺口按原属期闭环。只写提醒元数据，不写费用/凭证/付款。
 
-    幂等：同账本同请求号查到属期行 → 比对计划、费用单、各期金额集合与载荷
-    指纹，全部一致返回首次结果并标记幂等重放，任一不一致拒绝复用该请求号。
+    幂等：判定与命中装配在 link_replay（派发器钩子与这里共用），
     重放与冲突判定先于入参校验，不被 422 掩盖。
+    整张费用单跨计划、跨属期的有效分摊加本次金额必须等于费用单总额；
+    已撤销关联不占额度，重关联只补回尚未落实的金额。
     """
-    normalized_request_id = (request_id or "").strip() or None
+    replay = link_replay(db, account_id, plan_id=plan_id, expense_id=expense_id,
+                         items=items, request_id=request_id,
+                         payload_fingerprint=payload_fingerprint)
+    if replay is not None:
+        return replay
 
-    if normalized_request_id is not None:
-        rows = db.query(models.RecurringExpensePlanPeriod).filter(
-            models.RecurringExpensePlanPeriod.account_id == account_id,
-            models.RecurringExpensePlanPeriod.request_id == normalized_request_id,
-        ).all()
-        if rows:
-            try:
-                incoming = {str(item["period"]):
-                            Decimal(str(item["amount"])).quantize(Q2, rounding=ROUND_HALF_UP)
-                            for item in items}
-            except Exception:
-                incoming = None
-            same_payload = (
-                incoming is not None
-                and all(row.plan_id == plan_id for row in rows)
-                and all(row.expense_id == expense_id for row in rows)
-                and all(row.payload_fingerprint == payload_fingerprint for row in rows)
-                and {row.period: (None if row.amount_l1 is None
-                                  else Decimal(row.amount_l1).quantize(
-                                      Q2, rounding=ROUND_HALF_UP))
-                     for row in rows} == incoming
-            )
-            if not same_payload:
-                raise BusinessError(
-                    code=ErrorCode.EXPENSE_PLAN_REQUEST_ID_CONFLICT,
-                    data={"request_id": normalized_request_id,
-                          "plan_id": rows[0].plan_id},
-                )
-            ordered = sorted(rows, key=lambda row: row.period)
-            replayed = link_payload(ordered)
-            replayed["_idempotent"] = True
-            replayed["idempotent_replay"] = True
-            return replayed
+    normalized_request_id = (request_id or "").strip() or None
 
     if not items:
         raise BusinessError(
@@ -427,13 +447,6 @@ def link_plan_expense(db: Any, account_id: int, operator: str, *, plan_id: int,
 
     total = sum((amount for _, amount in normalized), Decimal("0"))
     expense_total = Decimal(expense.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
-    if total != expense_total:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"各属期分摊合计 {total} 必须与费用单 {expense_id} 总额 "
-                             f"{expense_total} 精确相等；把每期金额核对后再提交"},
-        )
-
     existing_rows = db.query(models.RecurringExpensePlanPeriod).filter(
         models.RecurringExpensePlanPeriod.account_id == account_id,
         models.RecurringExpensePlanPeriod.plan_id == plan_id,
@@ -459,6 +472,30 @@ def link_plan_expense(db: Any, account_id: int, operator: str, *, plan_id: int,
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"属期 {('、'.join(linked_same))} 已关联同一张费用单 {expense_id}；"
                              "如需改判定请先撤销原关联，重试请复用原请求号"},
+        )
+
+    # 分摊额度属于整张费用单，跨属期、跨计划共享；撤销行保留审计但不占额度。
+    active_rows = db.query(models.RecurringExpensePlanPeriod).filter(
+        models.RecurringExpensePlanPeriod.account_id == account_id,
+        models.RecurringExpensePlanPeriod.expense_id == expense_id,
+        models.RecurringExpensePlanPeriod.state == STATE_EXPENSE_LINKED,
+        models.RecurringExpensePlanPeriod.cancelled_at.is_(None),
+    ).all()
+    active_total = Decimal("0")
+    for row in active_rows:
+        if row.amount_l1 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "amount", "field_label": f"属期 {row.period} 的分摊金额"},
+            )
+        active_total += Decimal(row.amount_l1)
+    combined_total = active_total + total
+    if combined_total != expense_total:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"有效分摊 {active_total} 加本次分摊 {total} 合计 {combined_total} "
+                             f"必须与费用单 {expense_id} 总额 {expense_total} 精确相等；"
+                             "请核对整单有效关联，调整时先撤销原关联，重试请复用原请求号"},
         )
 
     now = datetime.now()
@@ -581,6 +618,19 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
                 models.RecurringExpensePlanPeriod.period == period,
             ).all()
         }
+        linked_expense_ids = {
+            row.expense_id for row in marks.values()
+            if row.state == STATE_EXPENSE_LINKED
+            and row.cancelled_at is None
+            and row.expense_id is not None
+        }
+        active_expense_ids = {
+            row[0] for row in db.query(models.Expense.id).filter(
+                models.Expense.account_id == account_id,
+                models.Expense.id.in_(linked_expense_ids),
+                models.Expense.is_reversed == False,
+            ).all()
+        } if linked_expense_ids else set()
     except SQLAlchemyError as error:
         raise BusinessError(
             code=ErrorCode.TODO_QUERY_FAILED,
@@ -593,6 +643,7 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
             continue
         mark = marks.get(plan.id)
         link_source = None
+        invalid_explicit_link = False
         if mark is not None and mark.state == STATE_NOT_APPLICABLE:
             state = STATE_NOT_APPLICABLE
             expense_id = None
@@ -601,10 +652,20 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
             expense_id = None
         elif (mark is not None and mark.state == STATE_EXPENSE_LINKED
               and mark.cancelled_at is None):
-            # 未撤销的显式关联是用户表态：按关联的属期与分摊金额回显，不走自动检测
-            state = STATE_EXPENSE_LINKED
-            expense_id = mark.expense_id
-            link_source = "explicit"
+            if mark.expense_id in active_expense_ids:
+                # 未撤销且费用仍有效的显式关联：按属期与分摊金额回显，不走自动检测
+                state = STATE_EXPENSE_LINKED
+                expense_id = mark.expense_id
+                link_source = "explicit"
+            else:
+                # 费用冲红或删除后，原关联不再构成“已落实”；保留行供审计，读取时重新判断
+                invalid_explicit_link = True
+                expense_id = _expense_exists(db, account_id, plan, period)
+                if expense_id is not None:
+                    state = STATE_EXPENSE_LINKED
+                    link_source = "auto"
+                else:
+                    state = "pending"
         else:
             # 无 mark 或关联已撤销：视同无判定，落到费用单自动检测
             expense_id = _expense_exists(db, account_id, plan, period)
@@ -631,8 +692,12 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
         else:
             impact = f"计划为已确认金额 {amount} 元：本属期未见该类别费用，可能漏录"
         if state == "pending":
-            impact += ("如该月费用已随跨期补记（如 2026-11-17 水电合计单）入账，"
-                       "可用『关联已有费用』按原属期关联，不重复补录")
+            if invalid_explicit_link:
+                impact = ("原关联费用已冲红或不存在，不能继续算作已落实；"
+                          "请核对费用事实后重新关联，避免重复补录")
+            else:
+                impact += ("如该月费用已随跨期补记（如 2026-11-17 水电合计单）入账，"
+                           "可用『关联已有费用』按原属期关联，不重复补录")
 
         entry = {
             "plan_id": plan.id,

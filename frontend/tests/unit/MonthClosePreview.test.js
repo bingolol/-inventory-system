@@ -15,8 +15,8 @@ const enumsState = {
     values: { bank_reconciliation_state: Object.keys(BANK_STATE_LABELS) },
     labels: { bank_reconciliation_state: BANK_STATE_LABELS },
   },
-  loaded: true,
-  error: false,
+  status: 'success',
+  error: null,
   loadedAccountId: '1',
 }
 

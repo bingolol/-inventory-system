@@ -22,6 +22,7 @@ from typing import Any, Optional
 import models
 from account_codes import MAIN_BUSINESS_COST, PRODUCTION_COST
 from commands.base import Command, CommandHandler, register
+from commands.contract import CommandContract, IdempotencyDecl
 from crud.base import log_op
 from domain.project_cost import needs_pending_details, with_pending_details_caveat
 from enums import LaborEngagement, ProjectCostEntryType, ProjectCostTransferStatus
@@ -97,6 +98,20 @@ def _entry_amount(entry, project_name: str) -> Decimal:
                   "field_label": f"项目「{project_name}」归集行 ID={entry.id} 的归集金额"},
         )
     return _d(entry.amount_l1)
+
+
+def _transfer_replay_key(data) -> Optional[str]:
+    """结转的重复判定键：有 entry_ids 时按项目 + 选中行集合，否则按整项目。
+
+    这个键只在声明单里说明「什么时候算重复结转」；判定本身仍由
+    replay_if_already_applied 的查询承担（批次是过账后的真相源）。
+    """
+    if data is None:
+        return None
+    if data.entry_ids is None:
+        return f"project:{data.project_id}:all-unclosed"
+    return f"project:{data.project_id}:entries:" + ",".join(
+        str(entry_id) for entry_id in sorted(set(data.entry_ids)))
 
 
 def _latest_posted_batch(db: Any, account_id: int, project_id: int):
@@ -189,6 +204,19 @@ class TransferProjectCost(Command):
 
     # 结转凭证的业务日期；期间已月结由派发闸门统一拦
     business_date_field = "data.transfer_date"
+
+    contract = CommandContract(
+        validation_waiver=(
+            "结转校验（项目在办、还有未结转行、选中批次归属本账本项目、批次金额与明细"
+            "逐分勾稽）依赖 handler 已加载的归集行与批次，且在写库前一次完成。"),
+        idempotency=IdempotencyDecl(
+            key=lambda cmd, db: _transfer_replay_key(cmd.data),
+            source="给了 entry_ids 就按「项目 + 选中归集行集合」判定重复结转；"
+                   "没给 entry_ids 时按「项目已无未结转行且已有过账批次」判定"),
+        audit_waiver=(
+            "本批只立契约与幂等；结转的 log_op 仍在 handler 内，"
+            "文案迁移随审计一族另批进行。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """幂等重放早于月结闸门：重复结转命中既有批次时返回原批次，不被月结拦。"""
@@ -367,6 +395,18 @@ class ReverseProjectCostTransfer(Command):
 
     # 红冲凭证是真实写入，业务日期按上取；期间已月结由派发闸门统一拦
     business_date_field = _reversal_gate_date
+
+    contract = CommandContract(
+        validation_waiver=(
+            "红冲校验（批次存在、未红冲过、凭证可定位）依赖 handler 已加载的批次行，"
+            "且在写库前一次完成。"),
+        idempotency=IdempotencyDecl(
+            key="data.transfer_id",
+            source="结转批次 ID：同一批次已红冲时重试返回 already 结果，不二次红冲"),
+        audit_waiver=(
+            "本批只立契约与幂等；红冲的 log_op 仍在 handler 内，"
+            "文案迁移随审计一族另批进行。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """幂等重放早于月结闸门：已红冲的结转重试返回 already 结果，不被月结拦。"""

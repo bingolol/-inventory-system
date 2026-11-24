@@ -336,16 +336,19 @@ def test_revenue_invoice_facts_cover_red_voucher_lines(client, db):
     db.expire_all()
 
     from crud.finance._snapshot import LedgerSnapshot
-    from services.report_trace import SnapshotTraceSource
+    from services.report_facts import FactRequest
+    from services.report_trace import SnapshotFactSource
 
     account_id = get_account_id()
     end_dt = datetime(2026, 6, 30, 23, 59, 59)
     sn = LedgerSnapshot(db, account_id, bs_cutoff=end_dt,
                         period_start=datetime(2026, 6, 1),
                         period_end=end_dt)
-    source = SnapshotTraceSource(db, sn, account_id)
-    facts = source.revenue_invoice_facts(
-        datetime(2026, 6, 1), datetime(2026, 6, 30, 23, 59, 59))
+    source = SnapshotFactSource(db, sn, account_id)
+    bundle = source.load(FactRequest(
+        statement='income_statement', line_no=1, column='cumulative_amount',
+        start=datetime(2026, 6, 1), end=end_dt, want_revenue_invoices=True))
+    facts = bundle.revenue_invoices
     by_id = {fact.invoice_id: fact for fact in facts}
     assert by_id[red.id].covered_aml_ids, '红票级联凭证行应按发票族键覆盖到红票'
     assert by_id[blue.id].covered_aml_ids, '蓝票销售凭证行应照常覆盖'

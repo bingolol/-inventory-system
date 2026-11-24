@@ -1,7 +1,8 @@
 """现金流量表项目自动分类器
 
-将 BankTransaction / CashFlowTransaction 按税务申报模板（会小企03表）的
-22 个项目分类为 CF01~CF19（CF20~CF22 为计算项，无需取数）。
+把 BankTransaction / CashFlowTransaction 按税务申报模板（会小企03表）归到项目码。
+项目码、行次、官方名称的唯一真相源是 `reports/cash_flow_lines.py`：本模块只
+决定「这笔流水归哪个码」，不维护第二份行次表。
 """
 
 from decimal import Decimal
@@ -9,32 +10,13 @@ from sqlalchemy.orm import Session
 
 import models
 from enums import FlowCategory
-from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, OTHER_BUSINESS_INCOME, PAID_IN_CAPITAL, PAYROLL_PAYABLE, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, SURPLUS_RESERVE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, FINANCIAL_EXPENSES, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, OTHER_BUSINESS_INCOME, PAID_IN_CAPITAL, PAYROLL_PAYABLE, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, SURPLUS_RESERVE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE
 from lineage import reads
 from operation_result import EntityType
+from reports.cash_flow_lines import CF_CLASSIFIABLE_CODES, CF_LINE_MAP  # noqa: F401 再导出
 
-# 现金流量表项目代码 -> 申报模板行次
-CF_LINE_MAP = {
-    "CF01": 1,   # 销售产成品、商品、提供劳务收到的现金
-    "CF02": 2,   # 收到其他与经营活动有关的现金
-    "CF03": 3,   # 购买原材料、商品、接受劳务支付的现金
-    "CF04": 4,   # 支付的职工薪酬
-    "CF05": 5,   # 支付的税费
-    "CF06": 6,   # 支付其他与经营活动有关的现金
-    # CF07 经营活动产生的现金流量净额（计算）
-    "CF08": 8,   # 收回短期投资、长期债券投资和长期股权投资收到的现金
-    "CF09": 9,   # 取得投资收益收到的现金
-    "CF10": 10,  # 处置固定资产、无形资产和其他非流动资产收回的现金净额
-    "CF11": 11,  # 短期投资、长期债券投资和长期股权投资支付的现金
-    "CF12": 12,  # 购建固定资产、无形资产和其他非流动资产支付的现金
-    # CF13 投资活动产生的现金流量净额（计算）
-    "CF14": 14,  # 取得借款收到的现金
-    "CF15": 15,  # 吸收投资者投资收到的现金
-    "CF16": 16,  # 偿还借款本金支付的现金
-    "CF17": 17,  # 偿还借款利息支付的现金
-    "CF18": 18,  # 分配利润支付的现金
-    # CF19 筹资活动产生的现金流量净额（计算）
-}
+# 分类器的合法返回值：可分类项目码（计算行不在其中）。
+CF_CODES = CF_CLASSIFIABLE_CODES
 
 
 def _is_reversal_tx(tx):
@@ -45,7 +27,9 @@ def _is_reversal_tx(tx):
 
 # 分类入口先取流水上的手工指定码：编码列是分类的优先输入，缺值才走规则推断
 @reads(models.BankTransaction.cash_flow_item_code_l2)
-def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) -> str | None:
+def classify_bank_transaction(
+    db: Session, tx, *, confirmed_only: bool = False, snapshot=None
+) -> str | None:
     """根据 BankTransaction 的关联实体和描述返回 CF 项目代码"""
     # 若已手工指定，直接复用
     if tx.cash_flow_item_code_l2:
@@ -111,6 +95,11 @@ def classify_bank_transaction(db: Session, tx, *, confirmed_only: bool = False) 
         # 个人垫付属于经营活动其他
         return "CF02" if is_inflow else "CF06"
 
+    if snapshot is not None:
+        codes = snapshot.source_account_codes(EntityType.BANK_ENTRY.value, tx.id)
+        if codes == {BANK_DEPOSITS, FINANCIAL_EXPENSES}:
+            return 'CF02' if is_inflow else 'CF06'
+
     if confirmed_only:
         return None
 
@@ -169,22 +158,62 @@ def classify_cash_flow_transaction(tx) -> str:
         return "CF06"
 
 
-@reads(models.CashFlowTransaction.cash_flow_item_code_l2)
-def classify_confirmed_cash_flow(snapshot, tx) -> str | None:
-    """按手工现金流水已入账的对方科目分类，缺细分时不按摘要猜测。"""
-    if tx.cash_flow_item_code_l2:
-        return tx.cash_flow_item_code_l2
-    codes = snapshot.source_account_codes(EntityType.CASH_FLOW.value, tx.id) - {CASH_ON_HAND, BANK_DEPOSITS}
+def _confirmed_code_from_accounts(snapshot, source_type: str, source_id: int,
+                                  direction: str) -> str | None:
+    """按已入账凭证的对方科目确认 CF 项目；多义或缺失时返回 None。"""
+    codes = snapshot.source_account_codes(source_type, source_id) - {CASH_ON_HAND, BANK_DEPOSITS}
     mapping = {
         'inflow': {MAIN_BUSINESS_INCOME: 'CF01', OTHER_BUSINESS_INCOME: 'CF01', ACCOUNTS_RECEIVABLE: 'CF01', ADVANCES_FROM_CUSTOMERS: 'CF01',
                    SHORT_TERM_LOANS: 'CF14', LONG_TERM_LOANS: 'CF14', PAID_IN_CAPITAL: 'CF15', CAPITAL_RESERVE: 'CF15', SURPLUS_RESERVE: 'CF15',
-                   FIXED_ASSETS: 'CF10', INTANGIBLE_ASSETS: 'CF10', RAW_MATERIALS: 'CF03', INVENTORY_GOODS: 'CF03', ACCOUNTS_PAYABLE: 'CF03'},
+                   FIXED_ASSETS: 'CF10', INTANGIBLE_ASSETS: 'CF10', RAW_MATERIALS: 'CF03', INVENTORY_GOODS: 'CF03', ACCOUNTS_PAYABLE: 'CF03',
+                   FINANCIAL_EXPENSES: 'CF02'},
         'outflow': {RAW_MATERIALS: 'CF03', INVENTORY_GOODS: 'CF03', ACCOUNTS_PAYABLE: 'CF03', PAYROLL_PAYABLE: 'CF04',
                     ADMINISTRATIVE_EXPENSES: 'CF06', SELLING_EXPENSES: 'CF06', NON_OPERATING_EXPENSES: 'CF06', TAX_LATE_FEE_EXPENSE: 'CF06',
-                    FIXED_ASSETS: 'CF12', INTANGIBLE_ASSETS: 'CF12', SHORT_TERM_LOANS: 'CF16', LONG_TERM_LOANS: 'CF16',
+                    FINANCIAL_EXPENSES: 'CF06', FIXED_ASSETS: 'CF12', INTANGIBLE_ASSETS: 'CF12', SHORT_TERM_LOANS: 'CF16', LONG_TERM_LOANS: 'CF16',
                     MAIN_BUSINESS_INCOME: 'CF01', OTHER_BUSINESS_INCOME: 'CF01', ACCOUNTS_RECEIVABLE: 'CF01', ADVANCES_FROM_CUSTOMERS: 'CF01'},
-    }[tx.type]
+    }[direction]
     matches = {mapping[code] for code in codes if code in mapping}
-    if tx.type == 'outflow' and any(code.startswith(TAXES_PAYABLE) for code in codes):
+    if direction == 'outflow' and any(code.startswith(TAXES_PAYABLE) for code in codes):
         matches.add('CF05')
     return matches.pop() if len(matches) == 1 else None
+
+
+@reads(models.CashFlowTransaction.cash_flow_item_code_l2)
+def classify_confirmed_cash_flow(snapshot, tx) -> str | None:
+    """按手工现金流水已入账的对方科目分类，缺细分时不按摘要猜测。"""
+    claimed = active_claim_code(snapshot.session, tx.id)
+    if claimed:
+        return claimed
+    if tx.cash_flow_item_code_l2:
+        return tx.cash_flow_item_code_l2
+    return _confirmed_code_from_accounts(snapshot, EntityType.CASH_FLOW.value, tx.id, tx.type)
+
+
+@reads(models.BankTransaction.cash_flow_item_code_l2)
+def classify_confirmed_bank_transaction(snapshot, tx) -> str | None:
+    """银行流水优先用显式来源，其次用已入账凭证对方科目；不按摘要猜测。"""
+    claimed = active_claim_code(snapshot.session, tx.id)
+    if claimed:
+        return claimed
+    if tx.cash_flow_item_code_l2:
+        return tx.cash_flow_item_code_l2
+    code = classify_bank_transaction(snapshot.session, tx, confirmed_only=True, snapshot=snapshot)
+    if code is not None:
+        return code
+    return _confirmed_code_from_accounts(
+        snapshot, EntityType.BANK_ENTRY.value, tx.id, tx.transaction_type)
+
+
+def active_claim_code(db: Session, bank_transaction_id: int) -> str | None:
+    """这笔流水当前有效的人工认领项目码；没有认领返回 None。
+
+    认领存在独立表 `bank_transaction_classifications`：流水表是账务事实真相源，
+    有不可变触发器保护；「归现金流量表哪一行」是判断不是事实，需要能改判并
+    留下审计轨迹（依据、认领人、时间）。认领优先级最高——它是用户明确的判断，
+    高于任何系统按单据或科目推导出的结果。
+    """
+    claim = db.query(models.BankTransactionClassification).filter(
+        models.BankTransactionClassification.bank_transaction_id == bank_transaction_id,
+        models.BankTransactionClassification.is_active == True,  # noqa: E712  SQL 布尔列
+    ).first()
+    return claim.cash_flow_item_code_l1 if claim else None

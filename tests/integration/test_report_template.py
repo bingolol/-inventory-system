@@ -93,6 +93,7 @@ def test_annual_columns_use_current_and_prior_year_values(client):
     form = {'report_type': 'annual', 'date': '2026-12-31'}
     preview = client.post('/api/export/cwbb-xqykjzz/preview', data=form, files={'template': ('年报.xls', template)}, headers=headers())
     assert preview.status_code == 200, preview.text
+    assert preview.json()['ready'] is True, preview.json()['report']['precheck']
     response = client.post('/api/export/cwbb-xqykjzz', data={**form, 'expected_fingerprint': preview.json()['fingerprint']},
         files={'template': ('年报.xls', template)}, headers=headers())
     assert response.status_code == 200, response.text[:100]

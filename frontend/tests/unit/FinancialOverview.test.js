@@ -33,7 +33,7 @@ const stubs = {
     template: '<div class="kpi-card">{{ value }}<slot /><slot name="default" /></div>'
   },
   'el-alert': { template: '<div><slot name="title" /></div>' },
-  'el-empty': { props: ['description'], template: '<div class="el-empty-stub">{{ description }}</div>' },
+  'el-empty': { props: ['description'], template: '<div class="el-empty-stub">{{ description }}<slot /></div>' },
   'el-button': { template: '<button><slot /></button>' }
 }
 
@@ -75,13 +75,19 @@ beforeEach(() => {
     },
     opening_balance_exists: true
   })
-  financeApi.getIncomeStatement.mockResolvedValue({ revenue: 500, net_profit: 100 })
+  financeApi.getIncomeStatement.mockResolvedValue({
+    revenue: 500, cost_of_goods_sold: 300, gross_profit: 200,
+    total_operating_expenses: 100, net_profit: 100,
+  })
   financeApi.getCashFlowStatement.mockResolvedValue({ net_cash_flow: 50 })
-  financeApi.getOverview.mockResolvedValue({ total_stock_value: 300, total_inventory_quantity: 5 })
+  financeApi.getOverview.mockResolvedValue({
+    total_stock_value: 300, total_inventory_quantity: 5,
+    total_products: 1, negative_stock_count: 0,
+  })
   productsApi.getAlerts.mockResolvedValue([])
   invoicesApi.getTaxReportMonthly.mockResolvedValue({ tax_payable: 0 })
   invoicesApi.getIncomeTaxReport.mockResolvedValue({ tax_amount: 0 })
-  expensesApi.getExpenses.mockResolvedValue({ items: [] })
+  expensesApi.getExpenses.mockResolvedValue({ items: [], total: 0 })
 })
 
 describe('财务总览取数失败', () => {
@@ -140,6 +146,7 @@ describe('财务总览近期费用', () => {
 
   it('有费用时保留原表格与金额格式，不显示空状态', async () => {
     expensesApi.getExpenses.mockResolvedValue({
+      total: 1,
       items: [{ id: 1, expense_date: '2026-10-02', category: '房租', amount: '1234.5', description: '办公室租金' }]
     })
     const wrapper = await mountOverview()
@@ -165,6 +172,25 @@ describe('财务总览近期费用', () => {
     expect(wrapper.find('[data-testid="recent-expenses-empty"]').exists()).toBe(false)
     expect(wrapper.find('.fo-tbl').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('暂无费用记录')
+    wrapper.unmount()
+  })
+
+  it('局部重试成功后总错误提示也消失', async () => {
+    expensesApi.getExpenses
+      .mockRejectedValueOnce(new Error('费用接口不可用'))
+      .mockResolvedValueOnce({
+        total: 1,
+        items: [{ id: 1, expense_date: '2026-10-02', category: '房租', amount: '1234.5', description: '办公室租金' }],
+      })
+    const wrapper = await mountOverview()
+    expect(wrapper.text()).toContain('部分数据加载失败')
+
+    await wrapper.find('[data-testid="recent-expenses-error"] button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="recent-expenses-error"]').exists()).toBe(false)
+    expect(wrapper.find('.fo-tbl').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('部分数据加载失败')
     wrapper.unmount()
   })
 })

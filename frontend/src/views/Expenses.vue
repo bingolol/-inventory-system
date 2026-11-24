@@ -29,7 +29,13 @@
       </FilterBar>
       <el-table :data="expenses" stripe style="width:100%" v-loading="loading">
         <template #empty>
-          <el-empty description="暂无费用记录" />
+          <!-- 读取失败不得显示「暂无费用记录」 -->
+          <el-empty v-if="listResource.status.value === 'error'" data-testid="expenses-error"
+                    description="费用列表读取失败，不能当作没有费用">
+            <el-button size="small" @click="getExpenses">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="listResource.status.value === 'loading'" description="取数中…" />
+          <el-empty v-else description="暂无费用记录" />
         </template>
         <el-table-column prop="expense_date" label="日期" min-width="110">
           <template #default="{ row }">{{ formatDate(row.expense_date) }}</template>
@@ -197,7 +203,10 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { useBankAccounts } from '../composables/useBankAccounts'
 import { usePagination } from '../composables/usePagination'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodePage } from '../composables/readResource'
 import { useEnumsStore } from '../stores/enums'
+import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { generateYears, getMonthRange, nowLocal } from '../utils/date'
 import { newRequestId } from '../utils/requestId'
@@ -211,10 +220,9 @@ import ActionColumn from '../components/ActionColumn.vue'
 import RecurringExpenseGaps from '../components/RecurringExpenseGaps.vue'
 
 const enumsStore = useEnumsStore()
+const accountStore = useAccountStore()
 // 枚举未就绪时不渲染原始 payment_status（unpaid 等英文），避免列表先返回时闪一下
 const enumsReady = computed(() => enumsStore.loaded && !!enumsStore.enums)
-const expenses = ref([])
-const loading = ref(false)
 const years = ref([])
 const filterForm = ref({ year: '' })
 // 漏录提示按"本月"看：与费用列表的年份筛选无关，避免筛了别的年份就把提示藏掉
@@ -341,18 +349,33 @@ async function loadMonthExpense() {
   } finally { totalsLoading.value = false }
 }
 
+// 费用列表：读取走取数资源，失败与空严格分开；合计读后端按筛选集聚合的 amount_total
+const listParams = () => {
+  const params = { page: pagination.page.value, page_size: pagination.pageSize.value }
+  if (filterForm.value.year) params.year = filterForm.value.year
+  return params
+}
+const listResource = httpReadResource({
+  request: () => expensesApi.getExpenses(listParams()),
+  decode: (raw) => decodePage(raw, { label: '费用列表' }),
+  isEmpty: (pageData) => pageData.items.length === 0,
+  key: () => `${accountStore.currentAccountId}|${JSON.stringify(listParams())}`,
+  label: '费用列表',
+})
+const expenses = computed(() => (listResource.status.value === 'success' ? listResource.data.value.items : []))
+const loading = computed(() => listResource.status.value === 'loading')
+
 const getExpenses = async () => {
-  loading.value = true
-  try {
-    const params = { page: pagination.page.value, page_size: pagination.pageSize.value }
-    if (filterForm.value.year) params.year = filterForm.value.year
-    const r = await expensesApi.getExpenses(params)
-    expenses.value = r?.items || []
-    pagination.setTotal(Number(r?.total) || 0)
-    const total = Number(r?.amount_total)
-    filteredTotal.value = Number.isFinite(total) ? total : null
-  } catch (e) { handleError(e, { defaultMsg:'获取费用列表失败' }); expenses.value = []; filteredTotal.value = null }
-  finally { loading.value = false }
+  await listResource.reload()
+  if (listResource.status.value === 'error') {
+    handleError(listResource.error.value, { defaultMsg: '获取费用列表失败' })
+    pagination.setTotal(0)
+    filteredTotal.value = null
+    return
+  }
+  pagination.setTotal(listResource.data.value.total ?? 0)
+  const total = Number(listResource.data.value.raw.amount_total)
+  filteredTotal.value = Number.isFinite(total) ? total : null
 }
 
 const searchExpenses = () => { pagination.resetPage(); getExpenses() }

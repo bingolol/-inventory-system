@@ -3,7 +3,7 @@
 判据（对应规格 §六）：
   1. 批量关联 happy path（多期）：每期一行 state=expense_linked，分摊金额、
      请求号、载荷指纹、操作人可回查，缺口按原属期闭环；
-  2. 各期合计必须与费用单总额精确相等：小于（1199）和大于（1201）两个方向都拒，
+  2. 整单有效分摊加本次金额必须与费用单总额精确相等：小于（1199）和大于（1201）两个方向都拒，
      报错列出两侧合计；
   3. 类别不符、跨账本、冲红费用、不覆盖属期、期内重复、空 items、暂停计划都显式拒绝；
   4. 已关联他单拒（列期号）；同单重复关联拒（提示重放或先撤销）；
@@ -174,7 +174,7 @@ class TestLinkHappyPath:
     def test_relink_after_unlink_clears_cancelled(self, db, ledger):
         """⑥撤销后重关联：清掉 cancelled_*，重新按显式关联回显。
 
-        Σ 按请求核对：单期费用单（120）撤单重联，金额与费用单总额一致。
+        整单核对：单期费用单（120）撤单重联，金额与费用单总额一致。
         """
         plan = _plan(db)
         expense = _expense(db, amount=Decimal("120.00"))
@@ -680,3 +680,36 @@ class TestDBCheckConstraint:
         assert states == {"2026-06": "not_applicable", "2026-07": "missing",
                           "2026-08": "expense_linked"}
         db.rollback()
+
+
+@pytest.mark.parametrize("other_plan", [False, True])
+def test_whole_expense_allocation_limit(db, ledger, other_plan):
+    plan = _plan(db, period_end="2026-10")
+    expense = _expense(db)
+    october = _expense(db, amount=Decimal("120"), expense_date=datetime(2026, 10, 1))
+    _link(db, expense.id, plan["id"])
+    db.commit()
+    assert _link(db, expense.id, plan["id"])["idempotent_replay"]
+    target = _plan(db, period_end="2026-10") if other_plan else plan
+    with pytest.raises(BusinessError):
+        _link(db, expense.id, target["id"], items=_items(["2026-10"], Decimal("1200")),
+              request_id="new-request")
+    assert _gap_item(db, plan["id"], "2026-10")["expense_id"] == october.id
+    assert len(_rows(db, plan["id"])) == 10
+
+
+def test_partial_cancel_relink_counts_remaining_allocations(db, ledger):
+    plan = _plan(db, period_end="2026-10")
+    expense = _expense(db)
+    _link(db, expense.id, plan["id"])
+    unlink_plan_period(db, 1, "user", plan_id=plan["id"], period="2026-09")
+    db.commit()
+    with pytest.raises(BusinessError):
+        _link(db, expense.id, plan["id"], items=_items(["2026-09"], Decimal("1200")),
+              request_id="overallocated")
+    _link(db, expense.id, plan["id"], items=_items(["2026-09"]), request_id="remaining")
+    db.commit()
+    rows = _rows(db, plan["id"])
+    assert sum(row.amount_l1 for row in rows if row.cancelled_at is None) == Decimal("1200")
+    assert _gap_item(db, plan["id"], "2026-08")["expense_id"] == expense.id
+    assert _gap_item(db, plan["id"], "2026-09")["expense_id"] == expense.id

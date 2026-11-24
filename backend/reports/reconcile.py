@@ -5,11 +5,6 @@
 
 第二条 side 不在此文件（source_mode=both 的 DualSource verification 在引擎内）。
 
-第三条 side（底稿 vs DSL，#265）：报送底稿（cwbb_xqykjzz 的 legacy 拼装路径）
-与 DSL 字段逐行比对——底稿的利润表/现金流量表行走 legacy 直算、资产负债表
-行走 DSL，同一张官方底稿两份数字必须零比对；差异只报不改真值，比对是只读的
-第二意见。
-
 设计原则：
 - 独立 SQL 路径不复用 snapshot.trace_* 方法（避免继承同一 bug）
 - 直接用 SQLAlchemy ORM 查 AccountMoveLine/Invoice/StockMove 等表
@@ -19,9 +14,16 @@
   资产字段（ending_cash/ending_bank/inventory）走等价 SQL 第二路径（#265 验收），
   其余 ESCAPE_HATCH 跳过
 
-输出：ReconciliationResult，包含每个字段的 engine_value / sql_value / diff / matched，
-以及汇总层的验证状态 status（ReconciliationStatus 四态）——「零验证」与「全通过」
-靠它区分，不靠 all_matched 布尔（#273）。
+输出：ReconciliationResult，每个字段带一个**验证身份**（`FieldEvidence`），
+汇总层的计数与 status 全部从身份派生——调用方不再自己减、自己补：
+
+- 独立验证（`independent`）：两条真不同的路算出同一件事，比对结果有证明力；
+- 自证（`self_evident`）：两侧用同一套算法，只能抓展示层映射错与精度差，
+  不计入独立验证；
+- 跳过（`skipped`）：这一项没验证，必带 reason，不产生数值差异。
+
+三条身份互斥且穷尽：一个字段要么独立验证过（匹配或不匹配）、要么自证过
+（匹配或不匹配）、要么跳过。不存在「既自证又独立」或「跳过了但算通过」。
 """
 from dataclasses import dataclass, field as dc_field
 from decimal import Decimal
@@ -36,21 +38,81 @@ from utils.price import RECONCILE_TOLERANCE
 
 
 # ═══════════════════════════════════════════════════════════════
-# 结果数据结构
+# 验证身份
 # ═══════════════════════════════════════════════════════════════
 
-class ReconciliationStatus:
-    """对账验证状态（#273）：让「零验证」与「全通过」一眼可辨，不靠计数字段推导。
+class EvidenceIdentity:
+    """一个字段的验证身份：三选一，互斥且穷尽。
 
-    四态判据，判定顺序即 if 链顺序（差异优先于覆盖面）：
-    - UNVERIFIED "unverified"：verified_count == 0，没有任何字段完成独立验证，
-      「通过」结论不存在。all_matched 恒为 False，界面不得显示「对账通过」。
-    - MISMATCH_FOUND "mismatch_found"：verified_count > 0 且 mismatched_count > 0，
-      独立验证已发现真实差异；无论覆盖面如何都是告警态，界面必须显示差异。
-    - PARTIAL_VERIFIED "partial_verified"：0 < verified_count < total_count 且
-      mismatched_count == 0，已验证部分全部匹配；覆盖不全，不得显示「对账通过」。
-    - ALL_VERIFIED_MATCHED "all_verified_matched"：verified_count == total_count
-      且 mismatched_count == 0（total_count > 0），全部字段完成独立验证且全部匹配；
+    - INDEPENDENT "independent"：两条独立取数路径都算出了这个字段，比对有意义。
+    - SELF_EVIDENT "self_evident"：两侧用同一套算法算同一件事；比对通过只说明
+      展示层映射与精度没错，不说明口径正确，不得计入独立验证。
+    - SKIPPED "skipped"：这一项没验证（如期初、分类聚合、自定义 resolver），
+      必须写明原因；不产生数值差异，也不得被当成「通过」。
+
+    身份决定一个字段能不能进哪个计数：`independent_*` 只数 INDEPENDENT，
+    `self_evident_*` 只数 SELF_EVIDENT，`skipped_*` 只数 SKIPPED。
+    """
+    INDEPENDENT = "independent"
+    SELF_EVIDENT = "self_evident"
+    SKIPPED = "skipped"
+
+    VALUES = frozenset({INDEPENDENT, SELF_EVIDENT, SKIPPED})
+
+
+# 哪些公式的第二意见与主路径同源（自证），以及为什么。
+# 判据是「两侧是否调用同一份算法或同一份数据」：取数查询独立、但聚合函数是
+# 同一份、或第二意见直接读主路径已经在用的那个对象时，比对抓不到口径错——
+# 这种只能自证。
+# 没登记在这里的公式，其第二路径是另一套写法（独立）。
+# 只登记真的会走到比对的公式：CLASSIFIED_SUM 在 _reconcile_source 里直接跳过，
+# 不在本表里登记（登记了也是不可达的配置）。
+SELF_EVIDENT_FORMULAS = {
+    # SQL 侧与引擎侧都调 reports.inventory.stock_components（同一份按商品聚合）
+    Formula.STOCK_MOVES: (
+        "两侧共用同一份库存聚合函数 stock_components，取数查询独立、聚合算法同源"),
+}
+
+
+def self_evident_reason_for(field: Field, *, fallback_used: bool = False) -> Optional[str]:
+    """这个字段为什么只能自证；独立验证返回 None。
+
+    判据看**这次比对实际走的路径**，不看声明的潜力：
+    - 主路径的公式本身同源 → 自证；
+    - 兜底变换只有真的兜底了才同源：值非 0 时两侧都走各自的取数（独立），
+      值 = 0 时第二意见直接读快照的期初对象，与主路径同一份数据 → 自证。
+
+    `fallback_used` 由比对现场传入（引擎值是否为 0），不靠调用方猜。
+    """
+    reason = SELF_EVIDENT_FORMULAS.get(field.source.formula)
+    if reason:
+        return reason
+    if (fallback_used and field.transform is not None
+            and field.transform.formula == Formula.OPENING_FALLBACK):
+        return ("第二意见走期初兜底，直接读快照的期初余额对象，与主路径同一份数据")
+    return None
+
+
+def _identity_note(reason: Optional[str], note: str) -> str:
+    """把「为什么同源」并进字段说明；独立验证的字段原样返回说明。"""
+    if not reason:
+        return note
+    return f"{note}；自证：{reason}" if note else f"自证：{reason}"
+
+
+class ReconciliationStatus:
+    """对账验证状态：让「零验证」「只有自证」「全通过」三件事一眼可辨。
+
+    判定顺序即 if 链顺序（差异优先于覆盖面，独立验证优先于自证）：
+    - UNVERIFIED "unverified"：没有任何字段完成独立验证，且没有自证差异。
+      「通过」结论不存在；只有自证列时也落这里——自证不是验证。
+    - MISMATCH_FOUND "mismatch_found"：任一条路径（独立或自证）发现真实差异。
+      自证抓到的是展示层映射错与精度差，同样是真差异，必须告警。
+    - SELF_EVIDENT_ONLY "self_evident_only"：全部字段都是自证且都匹配。
+      能说「展示层没错」，不能说「口径对」。
+    - PARTIAL_VERIFIED "partial_verified"：独立验证覆盖不全（有跳过或自证），
+      已验证部分全部匹配；不得显示「对账通过」。
+    - ALL_VERIFIED_MATCHED "all_verified_matched"：全部字段独立验证且全部匹配；
       唯一允许显示「对账通过」的状态。
 
     不属于 backend/enums.py 的业务分类枚举（G-33 射程）：它是报表对账机制的
@@ -59,114 +121,156 @@ class ReconciliationStatus:
     """
     UNVERIFIED = "unverified"
     MISMATCH_FOUND = "mismatch_found"
+    SELF_EVIDENT_ONLY = "self_evident_only"
     PARTIAL_VERIFIED = "partial_verified"
     ALL_VERIFIED_MATCHED = "all_verified_matched"
 
-    VALUES = frozenset({UNVERIFIED, MISMATCH_FOUND, PARTIAL_VERIFIED, ALL_VERIFIED_MATCHED})
+    VALUES = frozenset({UNVERIFIED, MISMATCH_FOUND, SELF_EVIDENT_ONLY,
+                        PARTIAL_VERIFIED, ALL_VERIFIED_MATCHED})
 
 
 @dataclass
 class FieldReconciliation:
-    """单个字段的对账结果"""
+    """单个字段的对账结果。
+
+    `identity` 是这个字段的验证身份（见 EvidenceIdentity），`matched` 只对
+    独立验证与自证两种身份有意义；跳过的字段 matched 恒为 False，
+    engine_value / sql_value 里不参与比对的一侧为 None。
+    """
     key: str
     label: str
-    engine_value: Decimal
-    sql_value: Optional[Decimal]   # None 表示跳过（ESCAPE_HATCH/OPENING 等）
-    diff: Decimal
+    engine_value: Optional[Decimal]
+    sql_value: Optional[Decimal]
+    diff: Optional[Decimal]
     matched: bool
-    skipped: bool = False           # True 表示该字段无法独立验证
+    identity: str
     skip_reason: str = ""
     note: str = ""                  # 附加说明（如 DualSource 切换口径）
+
+    @property
+    def skipped(self) -> bool:
+        return self.identity == EvidenceIdentity.SKIPPED
+
+    @property
+    def independent(self) -> bool:
+        return self.identity == EvidenceIdentity.INDEPENDENT
+
+    @property
+    def self_evident(self) -> bool:
+        return self.identity == EvidenceIdentity.SELF_EVIDENT
 
 
 @dataclass
 class ReconciliationResult:
-    """整张报表的对账结果"""
+    """整张报表的对账结果。
+
+    每个字段自带身份；本类的全部计数与状态都由字段身份派生，不接受外部
+    传入的计数或布尔——「验证了几项、是否通过」不是调用方减出来的。
+    """
     report_type: str
     fields: List[FieldReconciliation]
-    # 这一列的「第二意见」是否与底稿同源（自证）。
-    # True 表示两侧用同一套算法算同一件事，比对通过不能证明口径正确，
-    # 只能抓到展示层映射错与精度差；消费方不得把这种列算作「已验证」。
-    self_evident: bool = False
-    self_evident_reason: str = ""
+
+    def _count(self, identity: str, *, matched: Optional[bool] = None) -> int:
+        return sum(1 for f in self.fields
+                   if f.identity == identity
+                   and (matched is None or f.matched is matched))
 
     @property
     def total_count(self) -> int:
         return len(self.fields)
 
     @property
+    def independent_count(self) -> int:
+        return self._count(EvidenceIdentity.INDEPENDENT)
+
+    @property
+    def independent_matched_count(self) -> int:
+        return self._count(EvidenceIdentity.INDEPENDENT, matched=True)
+
+    @property
+    def independent_mismatched_count(self) -> int:
+        return self.independent_count - self.independent_matched_count
+
+    @property
+    def self_evident_count(self) -> int:
+        return self._count(EvidenceIdentity.SELF_EVIDENT)
+
+    @property
+    def self_evident_matched_count(self) -> int:
+        return self._count(EvidenceIdentity.SELF_EVIDENT, matched=True)
+
+    @property
+    def self_evident_mismatched_count(self) -> int:
+        return self.self_evident_count - self.self_evident_matched_count
+
+    @property
     def skipped_count(self) -> int:
-        return sum(1 for f in self.fields if f.skipped)
-
-    @property
-    def verified_count(self) -> int:
-        return self.total_count - self.skipped_count
-
-    @property
-    def matched_count(self) -> int:
-        return sum(1 for f in self.fields if f.matched and not f.skipped)
+        return self._count(EvidenceIdentity.SKIPPED)
 
     @property
     def mismatched_count(self) -> int:
-        return self.verified_count - self.matched_count
+        """全部真实差异：独立与自证都算，跳过的字段不算差异。"""
+        return self.independent_mismatched_count + self.self_evident_mismatched_count
 
     @property
     def all_matched(self) -> bool:
-        """向后兼容布尔：确实验证过且已验证的全部匹配。
+        """全部独立验证过且全部匹配。
 
-        判据是 verified_count > 0 且 mismatched_count == 0，不是单纯的
-        mismatched_count == 0：空集上「全匹配」是空洞真，零验证时保持 True
-        会让「28 行全部跳过」与「全部验证通过」在消费方眼里同形（#273 票面
-        缺陷）。未验证 ≠ 通过，与 status 的 UNVERIFIED 态同口径；想知道
-        纯差异计数读 mismatched_count。
+        判据是 independent_count > 0 且 independent_count == total_count 且
+        无差异：空集上「全匹配」是空洞真；只有自证的列也不是「全匹配」。
         """
-        return self.verified_count > 0 and self.mismatched_count == 0
+        return (self.independent_count > 0
+                and self.independent_count == self.total_count
+                and self.mismatched_count == 0)
 
     @property
     def status(self) -> str:
         """验证状态，取值见 ReconciliationStatus；消费方以本字段为唯一判据。"""
-        if self.verified_count == 0:
-            return ReconciliationStatus.UNVERIFIED
         if self.mismatched_count > 0:
             return ReconciliationStatus.MISMATCH_FOUND
-        if self.skipped_count > 0:
+        if self.independent_count == 0:
+            if self.self_evident_count == 0:
+                return ReconciliationStatus.UNVERIFIED
+            return ReconciliationStatus.SELF_EVIDENT_ONLY
+        if self.independent_count < self.total_count:
             return ReconciliationStatus.PARTIAL_VERIFIED
         return ReconciliationStatus.ALL_VERIFIED_MATCHED
 
     def mismatches(self) -> List[FieldReconciliation]:
-        return [f for f in self.fields if not f.matched and not f.skipped]
+        """真实差异字段：独立与自证的差异都算，跳过的字段不在其中。"""
+        return [f for f in self.fields if not f.skipped and not f.matched]
 
     def to_dict(self) -> dict:
         return {
             "report_type": self.report_type,
-            # 顶层并列验证计数与状态：消费方（界面/助手）判「能不能显示对账通过」
-            # 只读 verified_count 与 summary.status，不从计数字段自行推导（#273）。
-            "verified_count": self.verified_count,
+            # 三个身份各自的计数并列给出：消费方判「能不能显示对账通过」只读
+            # independent_verified 与 summary.status，不自己从总数里减。
+            "independent_verified": self.independent_count,
+            "self_evident_verified": self.self_evident_count,
             "skipped_count": self.skipped_count,
-            # 自证列的一等事实（#351）：这一列的「第二意见」与底稿同源，
-            # 比对通过只说明展示层映射与精度没错，不说明口径正确。
-            # 消费方据此不得把本列计入「独立验证」。
-            "self_evident": self.self_evident,
-            "self_evident_reason": self.self_evident_reason,
             "summary": {
                 "total": self.total_count,
-                "verified": self.verified_count,
-                "matched": self.matched_count,
-                "mismatched": self.mismatched_count,
+                "independent_verified": self.independent_count,
+                "independent_matched": self.independent_matched_count,
+                "independent_mismatched": self.independent_mismatched_count,
+                "self_evident_verified": self.self_evident_count,
+                "self_evident_matched": self.self_evident_matched_count,
+                "self_evident_mismatched": self.self_evident_mismatched_count,
                 "skipped": self.skipped_count,
+                "mismatched": self.mismatched_count,
                 "all_matched": self.all_matched,
                 "status": self.status,
-                "self_evident": self.self_evident,
             },
             "fields": [
                 {
                     "key": f.key,
                     "label": f.label,
-                    "engine_value": float(f.engine_value),
+                    "identity": f.identity,
+                    "engine_value": (float(f.engine_value)
+                                     if f.engine_value is not None else None),
                     "sql_value": float(f.sql_value) if f.sql_value is not None else None,
-                    "diff": float(f.diff),
+                    "diff": float(f.diff) if f.diff is not None else None,
                     "matched": f.matched,
-                    "skipped": f.skipped,
                     "skip_reason": f.skip_reason,
                     "note": f.note,
                 }
@@ -430,21 +534,30 @@ class ReportReconciliation:
             sql_val, note, skipped, skip_reason = self._reconcile_field(f, source_mode)
 
             if skipped:
+                # 跳过：不产生数值差异，engine_value 保留（它确实算出来了），
+                # 但没有第二意见；matched 恒为 False——「没验证」不是「匹配」。
                 result.fields.append(FieldReconciliation(
                     key=f.key, label=f.label,
-                    engine_value=eng_val, sql_value=None,
-                    diff=Decimal("0"), matched=True,
-                    skipped=True, skip_reason=skip_reason, note=note,
+                    engine_value=eng_val, sql_value=None, diff=None,
+                    matched=False, identity=EvidenceIdentity.SKIPPED,
+                    skip_reason=skip_reason, note=note,
                 ))
-            else:
-                diff = eng_val - sql_val
-                # 两条独立取数路径各有舍入，容忍带见 RECONCILE_TOLERANCE
-                matched = abs(diff) < RECONCILE_TOLERANCE
-                result.fields.append(FieldReconciliation(
-                    key=f.key, label=f.label,
-                    engine_value=eng_val, sql_value=sql_val,
-                    diff=diff, matched=matched, note=note,
-                ))
+                continue
+
+            diff = eng_val - sql_val
+            # 两条独立取数路径各有舍入，容忍带见 RECONCILE_TOLERANCE
+            matched = abs(diff) < RECONCILE_TOLERANCE
+            # 兜底是否真的生效由引擎值判定：值为 0 才会兜底到期初对象
+            fallback_used = eng_val == Decimal("0")
+            reason = self_evident_reason_for(f, fallback_used=fallback_used)
+            result.fields.append(FieldReconciliation(
+                key=f.key, label=f.label,
+                engine_value=eng_val, sql_value=sql_val,
+                diff=diff, matched=matched,
+                identity=(EvidenceIdentity.SELF_EVIDENT if reason
+                          else EvidenceIdentity.INDEPENDENT),
+                note=_identity_note(reason, note),
+            ))
 
         return result
 
@@ -671,225 +784,3 @@ class ReportReconciliation:
             else:
                 value += signed_by_side(d, c, 'net') * part.sign
         return value
-
-
-# ═══════════════════════════════════════════════════════════════
-# 第三条 side：报送底稿（legacy 拼装）vs DSL 字段逐行比对（#265）
-# ═══════════════════════════════════════════════════════════════
-
-# 官方报送口径的可见列：年报不报本期列，月季报不报上年列，
-# 与 cwbb_xqykjzz.py 的列展示跳过逻辑同口径；隐藏列不比（不在报送面里）。
-_CWBB_VISIBLE_COLUMNS = {
-    "monthly": ("period", "cumulative"),
-    "quarterly": ("period", "cumulative"),
-    "annual": ("cumulative", "prior"),
-}
-
-# 比对列 → 底稿行金额键
-_CWBB_COLUMN_AMOUNT_KEY = {
-    "end": "end_amount", "start": "start_amount",
-    "period": "period_amount", "cumulative": "cumulative_amount",
-    "prior": "prior_amount",
-}
-
-
-def _draft_line_key(line) -> str:
-    """行在对账载荷里的键：单一 DSL 字段用字段键，多字段求和用 + 连接，
-    无 DSL 对应的行用行次键，保证消费方能按行认领。"""
-    keys = getattr(line, "dsl_keys", ())
-    if keys:
-        return "+".join(keys)
-    return f"line_{line.line_no:02d}"
-
-
-def reconcile_draft_lines(*, report_type: str, column: str, lines,
-                          draft_rows: List[dict],
-                          dsl_values: Dict[str, Any],
-                          self_evident: bool = False,
-                          self_evident_reason: str = "") -> ReconciliationResult:
-    """一列底稿行 vs DSL 字段逐行比对（#265 第三条 side）。
-
-    engine_value = DSL 字段值（主路径），sql_value = 底稿行金额（第二意见）。
-    容差沿用 RECONCILE_TOLERANCE（两分）：两路径各有展示层舍入，容差内视为一致；
-    超容差记 mismatched，summary.status 落 mismatch_found——底稿属对外报送，
-    差异只能显式暴露，不静默放过。
-    展示口径（display_abs/display_negate）在比对前按映射表声明归一；口径分歧
-    （exclude_opening 期初排除）不归一，原样报差异——口径分歧本身就是要暴露的。
-    底稿数值与 DSL 真值一律不改：本函数只读，不派生、不调平任何一侧。
-    """
-    fields: List[FieldReconciliation] = []
-    rows_by_line = {row.get("line_no"): row for row in draft_rows}
-    amount_key = _CWBB_COLUMN_AMOUNT_KEY[column]
-    for line in lines:
-        key = _draft_line_key(line)
-        row = rows_by_line.get(line.line_no)
-        if row is None:
-            fields.append(FieldReconciliation(
-                key=key, label=line.name, engine_value=Decimal("0"), sql_value=None,
-                diff=Decimal("0"), matched=True, skipped=True,
-                skip_reason="draft_row_missing", note="底稿行缺行，无法比对"))
-            continue
-
-        dsl_keys = line.dsl_keys
-        if not dsl_keys:
-            legacy_keys = getattr(line, "legacy_keys", None)
-            if legacy_keys is not None:
-                note = ("官方表样固有无取数行" if not legacy_keys
-                        else "DSL 报表定义无对应字段，第二意见覆盖不了该行")
-            else:
-                note = "官方表样固有无取数行"
-            fields.append(FieldReconciliation(
-                key=key, label=line.name, engine_value=Decimal("0"), sql_value=None,
-                diff=Decimal("0"), matched=True, skipped=True,
-                skip_reason="no_dsl_field", note=note))
-            continue
-
-        # 第四态（#248 D1）：有取数键但科目不在本账套的底稿行「本账套不适用」，
-        # 不参与数值差异——一边空白一边 0.00 不是差异，硬比会报假差异。
-        if row.get(amount_key.replace('_amount', '_status')) == 'not_applicable':
-            fields.append(FieldReconciliation(
-                key=key, label=line.name, engine_value=Decimal("0"), sql_value=None,
-                diff=Decimal("0"), matched=True, skipped=True,
-                skip_reason="not_applicable", note="底稿行不适用（本账套无对应科目），不参与数值差异"))
-            continue
-
-        missing_dsl = getattr(line, "missing_dsl", ())
-        if missing_dsl:
-            fields.append(FieldReconciliation(
-                key=key, label=line.name, engine_value=Decimal("0"), sql_value=None,
-                diff=Decimal("0"), matched=True, skipped=True,
-                skip_reason="partial_dsl_coverage",
-                note="底稿行含 DSL 定义没有的字段: " + "、".join(missing_dsl)))
-            continue
-
-        dsl_absent = [k for k in dsl_keys if k not in dsl_values]
-        if dsl_absent:
-            fields.append(FieldReconciliation(
-                key=key, label=line.name, engine_value=Decimal("0"), sql_value=None,
-                diff=Decimal("0"), matched=True, skipped=True,
-                skip_reason="dsl_field_missing",
-                note="DSL 执行结果缺字段: " + "、".join(dsl_absent)))
-            continue
-        dsl_val = sum((Decimal(str(dsl_values[k])) for k in dsl_keys), Decimal("0"))
-
-        draft_raw = row.get(amount_key)
-        if draft_raw is None:
-            fields.append(FieldReconciliation(
-                key=key, label=line.name, engine_value=dsl_val, sql_value=None,
-                diff=Decimal("0"), matched=True, skipped=True,
-                skip_reason="draft_row_pending", note="底稿行待确认（无数值），不与真值硬比"))
-            continue
-
-        note = ""
-        if getattr(line, "display_abs", False):
-            dsl_val = abs(dsl_val)
-            note = "display:abs（官方表样正数列示）"
-        if getattr(line, "display_negate", False):
-            dsl_val = -dsl_val
-            note = "display:negate（官方表样支出项正数列示）"
-        if getattr(line, "exclude_opening", False):
-            note = "底稿存货其中行排除未分类历史期初、DSL 含期初：口径分歧原样暴露，不归一"
-
-        draft_val = Decimal(str(draft_raw))
-        diff = dsl_val - draft_val
-        matched = abs(diff) < RECONCILE_TOLERANCE
-        fields.append(FieldReconciliation(
-            key=key, label=line.name, engine_value=dsl_val, sql_value=draft_val,
-            diff=diff, matched=matched, note=note))
-
-    return ReconciliationResult(
-        report_type=f"{report_type}@{column}", fields=fields,
-        self_evident=self_evident, self_evident_reason=self_evident_reason)
-
-
-def reconcile_cwbb_draft(db, account_id: int, report: dict, report_type: str) -> dict:
-    """报送底稿 vs DSL 逐行比对编排（#265 第三条 side）。
-
-    只读第二意见：底稿数值、DSL 真值、导出文件一律不改；差异进载荷由消费方
-    处置（阻断或转待确认），比对侧不调平任何一侧、不做恒等凑平。
-    三个报表各自按官方可见列与 DSL 同窗执行引擎；每列一个 ReconciliationResult，
-    复用 #273 的 summary.status + 顶层计数控件，不造新形状。
-    现金流 16 行明细的底稿链（确认分类优先→6603 特判→显式缺口后回退推断）与
-    DSL 链（快照分类聚合）是两条不同实现路径：聚合与回退的差异由本比对暴露；
-    分类决策函数两侧共享，错分不由比对自证（独立重算=抄第二份）。
-    """
-    from datetime import datetime, timedelta
-
-    from crud.finance._snapshot import LedgerSnapshot
-    from reports.cwbb_lines import (
-        CWBB_BALANCE_SHEET_LINES,
-        CWBB_CASH_FLOW_LINES,
-        CWBB_INCOME_STATEMENT_LINES,
-    )
-    from reports.definitions.balance_sheet import BALANCE_SHEET
-    from reports.definitions.cash_flow import CASH_FLOW
-    from reports.definitions.income_statement import INCOME_STATEMENT
-    from reports.engine import ReportEngine
-    from utils import end_of_day
-
-    periods = report["periods"]
-    period_start = datetime.strptime(periods["period_start"], "%Y-%m-%d")
-    period_end = datetime.strptime(periods["period_end"], "%Y-%m-%d")
-    year_start = datetime.strptime(periods["year_start"], "%Y-%m-%d")
-    prior_start = datetime.strptime(periods["prior_year_start"], "%Y-%m-%d")
-    prior_end = datetime.strptime(periods["prior_year_end"], "%Y-%m-%d")
-    columns = _CWBB_VISIBLE_COLUMNS[report_type]
-
-    # ── 资产负债表：期末/年初两列，窗口与底稿拼装同参数 ──
-    # 底稿的 BS 行与这里的两列都用 ReportEngine().execute(BALANCE_SHEET, ...)：
-    # 两侧同源，比对只能抓展示层映射错与精度差，抓不到口径错。
-    # 这是本列的一等事实（#351），不隐藏、不假装验证过——消费方据此不得把它
-    # 算作独立验证（self_evident=True）。
-    bs_payload = {}
-    bs_snapshots = {
-        "end": LedgerSnapshot(db, account_id, bs_cutoff=end_of_day(period_end)),
-        "start": LedgerSnapshot(db, account_id, bs_cutoff=year_start, opening_at=year_start),
-    }
-    for column, snapshot in bs_snapshots.items():
-        values = ReportEngine().execute(BALANCE_SHEET, snapshot)
-        bs_payload[column] = reconcile_draft_lines(
-            report_type="cwbb_xqykjzz.balance_sheet", column=column,
-            lines=CWBB_BALANCE_SHEET_LINES, draft_rows=report["balance_sheet"],
-            dsl_values=values,
-            self_evident=True,
-            self_evident_reason=(
-                "底稿资产负债表行与比对列都由 ReportEngine 执行 BALANCE_SHEET 得出，"
-                "两侧同源：本列比对只能发现展示层映射错与精度差，不能发现口径错"),
-        ).to_dict()
-
-    # ── 利润表/现金流量表：按官方可见列执行，窗口与底稿 legacy 直算同参数 ──
-    is_windows = {
-        "period": (period_start, period_end),
-        "cumulative": (year_start, period_end),
-        "prior": (prior_start, prior_end),
-    }
-    is_payload = {}
-    for column in columns:
-        start, end = is_windows[column]
-        sn = LedgerSnapshot(db, account_id, bs_cutoff=end_of_day(end),
-                            period_start=start, period_end=end_of_day(end))
-        values = ReportEngine().execute(INCOME_STATEMENT, sn)
-        is_payload[column] = reconcile_draft_lines(
-            report_type="cwbb_xqykjzz.income_statement", column=column,
-            lines=CWBB_INCOME_STATEMENT_LINES, draft_rows=report["income_statement"],
-            dsl_values=values).to_dict()
-
-    # 现金流窗口与 generate_cash_flow_statement 逐值一致：终点含当天末日，
-    # bs_cutoff 取期间起点（期初现金读 OpeningBalance 记录的选取窗口）
-    cf_payload = {}
-    for column in columns:
-        start, end = is_windows[column]
-        sn = LedgerSnapshot(db, account_id, bs_cutoff=start,
-                            period_start=start,
-                            period_end=end + timedelta(days=1) - timedelta(seconds=1))
-        values = ReportEngine().execute(CASH_FLOW, sn)
-        cf_payload[column] = reconcile_draft_lines(
-            report_type="cwbb_xqykjzz.cash_flow_statement", column=column,
-            lines=CWBB_CASH_FLOW_LINES, draft_rows=report["cash_flow_statement"],
-            dsl_values=values).to_dict()
-
-    return {
-        "balance_sheet": bs_payload,
-        "income_statement": is_payload,
-        "cash_flow_statement": cf_payload,
-    }

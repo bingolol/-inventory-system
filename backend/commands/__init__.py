@@ -4,6 +4,7 @@ from .base import Command, CommandHandler, register, dispatch, dispatch_safe, ge
 
 # 导入各命令模块以触发 @register 装饰器注册
 from . import orders  # noqa: F401
+from . import account_commands  # noqa: F401  建账命令（lineage 与测试直接引用，同属注册表）
 from . import finance_commands  # noqa: F401
 from . import product_commands  # noqa: F401
 from . import partner_commands  # noqa: F401

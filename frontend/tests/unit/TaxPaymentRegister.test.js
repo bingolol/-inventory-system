@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
+import { createPinia, setActivePinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { nextTick } from 'vue'
 
@@ -19,7 +19,8 @@ vi.mock('../../src/api/taxDeclaration', async (importOriginal) => {
 })
 
 import TaxPaymentRegister from '../../src/views/TaxPaymentRegister.vue'
-import { registrationFieldLabel, registrationStatusLabel, taxTypeLabel } from '../../src/utils/taxPayment'
+import { registrationFieldLabel, registrationStatusLabel } from '../../src/utils/taxPayment'
+import { useEnumsStore } from '../../src/stores/enums'
 import {
   getPaymentRegistrations, createPaymentRegistration, correctPaymentRegistration,
 } from '../../src/api/taxDeclaration'
@@ -32,6 +33,7 @@ const stubs = {
   FormField: { props: ['label'], template: '<div><span>{{ label }}</span><slot /></div>' },
   TaxPaymentDifferenceBlock: { emits: ['loaded'], template: '<div class="stub-diff" />' },
   'el-card': { template: '<div><slot /><slot name="header" /></div>' },
+  'el-alert': { props: ['title'], template: '<div>{{ title }}</div>' },
   'el-dialog': { template: '<div class="stub-dialog"><slot /><slot name="footer" /></div>' },
   'el-form': { template: '<form><slot /></form>' },
   'el-select': {
@@ -55,6 +57,12 @@ const stubs = {
   'el-table': elTableStub,
   'el-table-column': elTableColumnStub,
   'el-tag': { template: '<span class="stub-tag"><slot /></span>' },
+}
+
+// 缴款税种域（/api/enums 的 payment_tax_type）与后端 enums.PaymentTaxType 一致；
+// 知识域 cit 是另一个命名空间，不并入缴款域
+const PAYMENT_TAX_TYPE_LABELS = {
+  vat: '增值税', surcharge: '附加税', income_tax: '企业所得税', iit: '个人所得税',
 }
 
 const REGISTRATIONS = [
@@ -97,15 +105,25 @@ const REGISTRATIONS = [
 
 let currentRouter
 
-async function mountView(path = '/tax-payment-register') {
+async function mountView(path = '/tax-payment-register', enumEnvelope = null) {
   currentRouter = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
   })
   await currentRouter.push(path)
   await currentRouter.isReady()
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  useEnumsStore(pinia).$patch({
+    enums: enumEnvelope ?? {
+      values: { payment_tax_type: Object.keys(PAYMENT_TAX_TYPE_LABELS) },
+      labels: { payment_tax_type: PAYMENT_TAX_TYPE_LABELS },
+    },
+    status: 'success',
+    error: null,
+  })
   const wrapper = mount(TaxPaymentRegister, {
-    global: { plugins: [createPinia(), currentRouter], stubs, directives: { loading: {} } },
+    global: { plugins: [pinia, currentRouter], stubs, directives: { loading: {} } },
   })
   await flushPromises()
   return wrapper
@@ -121,10 +139,20 @@ beforeEach(() => {
 })
 
 describe('缴款登记文案工具', () => {
-  it('税种、待核字段与状态映射', () => {
-    expect(taxTypeLabel('income_tax')).toBe('企业所得税')
-    expect(taxTypeLabel('unknown_x')).toBe('unknown_x')
-    expect(registrationFieldLabel('declared_amount_l1')).toBe('申报口径金额')
+  it('税种标签来自 /api/enums 的缴款域，未登记的取值回落原值', () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useEnumsStore(pinia)
+    store.$patch({
+      enums: {
+        values: { payment_tax_type: Object.keys(PAYMENT_TAX_TYPE_LABELS) },
+        labels: { payment_tax_type: PAYMENT_TAX_TYPE_LABELS },
+      },
+      status: 'success',
+    })
+    expect(store.getLabel('payment_tax_type', 'income_tax')).toBe('企业所得税')
+    expect(store.getLabel('payment_tax_type', 'unknown_x')).toBe('unknown_x')
+    expect(registrationFieldLabel('declared_amount')).toBe('申报口径金额')
     expect(registrationStatusLabel('converted')).toBe('已转付款')
     expect(registrationStatusLabel('registered')).toBe('已登记')
   })
@@ -142,6 +170,16 @@ describe('税务缴款登记页', () => {
     expect(text).toContain('申报口径金额')  // 待核字段映射成中文
     expect(text).toContain('已转付款')
     expect(text).toContain('已登记')
+    wrapper.unmount()
+  })
+
+  it('缴款税种域缺失时显示契约错误，不静默空下拉或露内部值', async () => {
+    const wrapper = await mountView('/tax-payment-register', {
+      values: { knowledge_tax_type: ['cit'] }, labels: {},
+    })
+    expect(wrapper.text()).toContain('枚举域 payment_tax_type 未下发')
+    expect(wrapper.text()).not.toContain('income_tax')
+    expect(wrapper.text()).toContain('税种待核实')
     wrapper.unmount()
   })
 
@@ -174,6 +212,42 @@ describe('税务缴款登记页', () => {
     expect(payload.declared_amount).toBe(87.84)
     expect(payload.tax_type).toBe('income_tax')
     expect(Object.keys(payload).some(key => key.endsWith('_l1'))).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('税种下拉的选项与文案完全来自 /api/enums：后端加值或改标签，页面跟着变', async () => {
+    // 故意用与本地抄本不同的值集与标签：页面若仍用前端硬编码表，这条必红
+    currentRouter = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+    })
+    await currentRouter.push('/tax-payment-register')
+    await currentRouter.isReady()
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useEnumsStore(pinia).$patch({
+      enums: {
+        values: { payment_tax_type: ['vat', 'surcharge', 'income_tax', 'iit', 'stamp_duty'] },
+        labels: {
+          payment_tax_type: {
+            vat: '增值税', surcharge: '附加税', income_tax: '企业所得税',
+            iit: '个人所得税', stamp_duty: '印花税（后端新增）',
+          },
+        },
+      },
+      status: 'success',
+    })
+    const wrapper = mount(TaxPaymentRegister, {
+      global: { plugins: [pinia, currentRouter], stubs, directives: { loading: {} } },
+    })
+    await flushPromises()
+
+    const createButton = wrapper.findAll('button').find(button => button.text().includes('登记缴款'))
+    await createButton.trigger('click')
+    await nextTick()
+
+    const options = wrapper.findAll('option').map(option => option.text())
+    expect(options).toEqual(['增值税', '附加税', '企业所得税', '个人所得税', '印花税（后端新增）'])
     wrapper.unmount()
   })
 

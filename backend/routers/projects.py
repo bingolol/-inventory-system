@@ -42,7 +42,7 @@ from services.period_close_reads import list_subaccount_balances
 from enums import PROJECT_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
 from models_finance import AccountMove, Ledger
-from operation_result import EntityType
+from operation_result import EntityType, OperationResult
 from routers._commands import dispatch_endpoint
 from schemas.project import (
     ProjectCostEntryCreate, ProjectCostTransferCreate, ProjectCostTransferReverse,
@@ -69,7 +69,7 @@ router.add_api_route(
     methods=['POST'])
 
 
-@router.post('/cost-entries/{entry_id}/confirm-labor')
+@router.post('/cost-entries/{entry_id}/confirm-labor', response_model=OperationResult)
 def confirm_project_labor(
     entry_id: int,
     data: ProjectLaborConfirm,

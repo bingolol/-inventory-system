@@ -219,6 +219,7 @@ describe('固定资产待办定位（?asset=&period=）', () => {
         assetRow({ id: 1, name: '办公电脑' }),
         assetRow({ id: 5, asset_code: 'FA-005', name: '目标货架' }),
       ],
+      total: 2,
       summary: { original_value_total: '10000.00', accumulated_depreciation_total: '200.00' },
     })
 

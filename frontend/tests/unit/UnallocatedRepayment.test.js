@@ -17,7 +17,7 @@ vi.mock('../../src/api/bankTransactions', () => ({
 }))
 vi.mock('../../src/api/personalAdvances', () => ({
   default: {
-    getPersonalAdvances: vi.fn(async () => ({ items: [] })),
+    getPersonalAdvances: vi.fn(async () => ({ items: [], total: 0 })),
     getPersonalAdvanceTotals: vi.fn(async () => ({
       total_amount: 0, paid_amount: 0, remaining_amount: 0,
       pending_repayment_amount: 0, remaining_after_pending: 0,

@@ -19,7 +19,7 @@ from decimal import Decimal
 
 import pytest
 
-from account_codes import BANK_DEPOSITS, CASH_ON_HAND
+from account_codes import BANK_DEPOSITS, CASH_ON_HAND, FINANCIAL_EXPENSES
 
 PERIOD_START = datetime(2026, 6, 1)
 PERIOD_END = datetime(2026, 6, 30, 23, 59, 59)
@@ -75,12 +75,10 @@ def _new(db):
     净流量从 DSL 的 CASH_FLOW 定义算（`net_cash_flow` 字段），这样整条链
     都不依赖 `generate_cash_flow_statement`。
     """
-    from reports.cash_flow_credibility import cash_flow_credibility
-    from reports.definitions.cash_flow import CASH_FLOW
-    from reports.engine import ReportEngine
+    from reports.cash_flow_credibility import cash_flow_credibility, cash_flow_values
 
     snapshot = _snapshot(db)
-    dsl = ReportEngine().execute(CASH_FLOW, snapshot)
+    dsl = cash_flow_values(snapshot)
     return cash_flow_credibility(snapshot, dsl['net_cash_flow'])
 
 
@@ -148,6 +146,38 @@ def test_confirmed_flows_have_no_issues_and_full_sources(db, ledger_id):
     assert new['cash_balance_diff'] == legacy['cash_balance_diff'], '现金不平的差应与 legacy 相等'
 
 
+@pytest.mark.parametrize('direction,code,signed_amount', [
+    ('inflow', 'CF02', Decimal('12.50')),
+    ('outflow', 'CF06', Decimal('-8.25')),
+])
+def test_recognized_bank_entry_uses_posted_counterpart(
+    db, ledger_id, direction, code, signed_amount
+):
+    """正式识别的利息/手续费按已过账对方科目确认分类，不依赖摘要或项目码。"""
+    txn = _add_bank_txn(
+        db, amount=str(abs(signed_amount)), direction=direction,
+        item_code=None, description='银行识别流水')
+    lines = [(FINANCIAL_EXPENSES, Decimal('0'), abs(signed_amount)),
+             (BANK_DEPOSITS, abs(signed_amount), Decimal('0'))]
+    if direction == 'outflow':
+        lines = [(code_name, credit, debit) for code_name, debit, credit in lines]
+    _add_move(db, ledger_id, date(2026, 6, 15), lines,
+              source_type='bank_entry', source_id=txn.id, name='BANK-ENTRY')
+    db.commit()
+
+    legacy = _legacy(db)
+    new = _new(db)
+    from reports.definitions.cash_flow import CASH_FLOW
+    from reports.engine import ReportEngine
+    dsl = ReportEngine(confirmed_classification_only=True).execute(CASH_FLOW, _snapshot(db))
+
+    assert legacy['classification_issues'] == new['classification_issues'] == []
+    assert Decimal(str(dsl[code])) == signed_amount
+    assert Decimal(str(legacy['cf_details'][code])) == signed_amount
+    assert _refs_key(new['detail_sources'][code]) == {('bank_entry', txn.id)}
+    assert _refs_key(legacy['detail_sources'][code]) == {('bank_entry', txn.id)}
+
+
 # ═══ 场景 2：有未确认分类的流水 ═══
 
 def test_unconfirmed_flow_reported_and_excluded_from_sources(db, ledger_id):
@@ -193,6 +223,25 @@ def test_unconfirmed_flow_reported_for_cash_transactions(db, ledger_id):
 
 
 # ═══ 场景 3：现金流期末与账面不平 ═══
+
+def test_bank_counter_account_confirms_classification_without_source_link(db, ledger_id):
+    """银行流水未带 source_* 时，已入账凭证对方科目仍可确认分类，不误报未确认。"""
+    from account_codes import FINANCIAL_EXPENSES
+    txn = _add_bank_txn(db, amount='45.00', direction='outflow', item_code=None,
+                        description='银行手续费')
+    txn.cash_flow_item_code_l2 = None
+    _add_move(db, ledger_id, date(2026, 6, 15), [
+        (FINANCIAL_EXPENSES, Decimal('45.00'), Decimal('0')),
+        (BANK_DEPOSITS, Decimal('0'), Decimal('45.00')),
+    ], source_type='bank_entry', source_id=txn.id, name='BANK-FEE')
+    db.commit()
+
+    new = _new(db)
+    assert new['classification_issues'] == []
+    assert ('bank_entry', txn.id) in _refs_key(new['detail_sources']['CF06'])
+    from reports.cash_flow_credibility import cash_flow_values
+    assert cash_flow_values(_snapshot(db))['CF06'] == -45.0
+
 
 def test_imbalance_between_flow_and_ledger_is_reported(db, ledger_id):
     """账面上有货币资金、但没有任何现金流水 → 差额非零。
@@ -257,15 +306,8 @@ def test_all_three_structures_match_legacy_when_all_confirmed(db, ledger_id):
             legacy['detail_sources'].get(code, [])), f'{code} 来源应与 legacy 一致'
 
 
-def test_unconfirmed_flow_makes_new_path_stricter_not_wrong(db, ledger_id):
-    """有未确认流水时：新路径金额**小于** legacy，差额恰好等于未确认流水的金额。
-
-    这是有意的口径差异（bigboss 拍板「推断不入金额」），不是 bug。判据不是
-    「两边相等」，而是「差额可解释」：
-    - legacy 把推断结果算进某行（金额大一块）；
-    - 新路径不算，但把同一笔流水放进 classification_issues（告警覆盖更全）。
-    两条加起来的钱必须对得上，否则就是有一笔记漏了或记重了。
-    """
+def test_unconfirmed_flow_is_excluded_from_amounts_on_both_paths(db, ledger_id):
+    """未确认流水既不进金额也不进来源，legacy 与 DSL 的净流量仍相等。"""
     from account_codes import MAIN_BUSINESS_INCOME
     _add_bank_txn(db, amount='600.00', direction='inflow', item_code='CF01')
     odd = _add_bank_txn(db, amount='45.00', direction='outflow', item_code=None,
@@ -279,6 +321,10 @@ def test_unconfirmed_flow_makes_new_path_stricter_not_wrong(db, ledger_id):
 
     legacy = _legacy(db)
     new = _new(db)
+    from reports.cash_flow_credibility import cash_flow_values
+    dsl = cash_flow_values(_snapshot(db))
+    assert dsl['CF05'] == 0 and dsl['CF06'] == 0
+    assert dsl['net_cash_flow'] == 600.0
 
     # 新路径必须把这一笔报出来，legacy 同样报（两边都要能看见「有笔没归好类」）
     assert new['classification_issues'], '新路径必须报未确认流水'
@@ -288,20 +334,57 @@ def test_unconfirmed_flow_makes_new_path_stricter_not_wrong(db, ledger_id):
     for refs in new['detail_sources'].values():
         assert ('bank_entry', odd.id) not in _refs_key(refs)
 
-    # 差额可解释：legacy 把这一笔推断进了某个项目（它的既有行为），新路径没算
-    legacy_all = set()
-    for refs in legacy['detail_sources'].values():
-        legacy_all |= _refs_key(refs)
-    assert ('bank_entry', odd.id) in legacy_all, (
-        'legacy 应把未确认的银行流水推断进某个 CF 项目（这是它的既有行为）')
-    new_all = set()
-    for refs in new['detail_sources'].values():
-        new_all |= _refs_key(refs)
-    assert ('bank_entry', odd.id) not in new_all, (
-        '新路径不把推断结果算进来源——口径更严，差额即这笔流水')
+    from reports.definitions.cash_flow import CASH_FLOW
+    from reports.engine import ReportEngine
+    # 与生产同口径：底稿与可信度模块都按「确认分类」执行 CASH_FLOW，
+    # 引擎默认走推断，所以这里必须显式声明，否则比的是另一条路径。
+    dsl = ReportEngine(confirmed_classification_only=True).execute(CASH_FLOW, _snapshot(db))
+    assert Decimal(str(dsl['net_cash_flow'])) == Decimal('600.00')
+    assert legacy['net_cash_flow'] == dsl['net_cash_flow']
+    assert Decimal(str(dsl['CF06'])) == Decimal('0.00')
+    assert Decimal(str(dsl['CF05'])) == Decimal('0.00')
+    for result in (legacy, new):
+        all_refs = set()
+        for refs in result['detail_sources'].values():
+            all_refs |= _refs_key(refs)
+        assert ('bank_entry', odd.id) not in all_refs
 
 
 # ═══ 形态判据：不依赖 legacy 的取数函数 ═══
+
+def test_cwbb_cash_flow_does_not_call_legacy_generator(db, ledger_id, monkeypatch):
+    """生产底稿必须走 DSL + 可信度模块；legacy 生成器被调即红。"""
+    import crud.finance.cwbb_xqykjzz as cwbb
+    from models import Account
+
+    def fail(*args, **kwargs):
+        raise AssertionError('底稿现金流量表不得再调用 legacy 生成器')
+
+    monkeypatch.setattr(cwbb, 'generate_cash_flow_statement', fail, raising=False)
+    account = db.query(Account).filter(Account.id == 1).one()
+    report = cwbb.generate_cwbb_xqykjzz(db, 1, 'monthly', '2026-06-30', account)
+    assert len(report['cash_flow_statement']) == 22
+
+
+def test_cwbb_unconfirmed_flow_marks_detail_rows_pending(db, ledger_id):
+    """生产底稿：未确认流水不进金额，明细行 pending，告警带来源。"""
+    import crud.finance.cwbb_xqykjzz as cwbb
+    from models import Account
+    txn = _add_bank_txn(db, amount='45.00', direction='outflow', item_code=None,
+                        description='用途不明')
+    txn.cash_flow_item_code_l2 = None
+    db.commit()
+
+    account = db.query(Account).filter(Account.id == 1).one()
+    report = cwbb.generate_cwbb_xqykjzz(db, 1, 'monthly', '2026-06-30', account)
+    issue = next(item for item in report['precheck']['issues']
+                 if item['code'] == 'cash_flow_classification_missing')
+    assert ('bank_entry', txn.id) in _refs_key(issue['sources'])
+    for line_no in (1, 2, 3, 4, 5, 6):
+        row = next(item for item in report['cash_flow_statement'] if item['line_no'] == line_no)
+        assert row['period_amount'] is None
+        assert row['period_status'] == 'pending'
+
 
 def test_new_path_does_not_call_legacy_generator():
     """C1-1：新路径的**代码**里不得调用 legacy 生成器（文档字符串里的提及不算）。

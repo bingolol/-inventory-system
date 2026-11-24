@@ -148,6 +148,24 @@ class TestRecurringExpenseLinkHttp:
         assert again.status_code == 200, again.text
         assert again.json()["already_cancelled"] is True, "重复撤销重试不报错"
 
+    def test_reversed_linked_expense_reopens_gap(self, db, client):
+        """关联后费用被冲红：已落实失效，缺口回到 pending，不带原费用/凭证。"""
+        self._clean(db)
+        plan = _create_plan(client)
+        expense = _insert_expense(db)
+        linked = _link(client, plan_id=plan["id"], expense_id=expense.id)
+        assert linked.status_code == 200, linked.text
+
+        expense.is_reversed = True
+        db.commit()
+
+        item = _gap_item(client, plan["id"])
+        assert item["state"] == "pending"
+        assert item["expense_id"] is None
+        assert "voucher" not in item
+        assert "link_source" not in item
+        assert "原关联费用已冲红或不存在" in item["impact"]
+
     def test_link_http_idempotent_replay(self, db, client):
         self._clean(db)
         plan = _create_plan(client)
@@ -329,3 +347,26 @@ class TestRecurringExpenseLinkHttp:
         item = _gap_item(client, plan_id)
         assert item["state"] == "expense_linked"
         assert item["link_source"] == "explicit"
+
+
+    def test_new_request_cannot_reallocate_whole_expense(self, db, client):
+        self._clean(db)
+        plan = _create_plan(client, period_end="2026-10")
+        expense = _insert_expense(db)
+        october = _insert_expense(db, amount=Decimal("120"),
+                                  expense_date=datetime(2026, 10, 1))
+        assert _link(client, plan_id=plan["id"], expense_id=expense.id).status_code == 200
+        before = _gap_item(client, plan["id"], "2026-10")
+        assert before["expense_id"] == october.id
+        rejected = _link(client, plan_id=plan["id"], expense_id=expense.id,
+                         request_id="different-request",
+                         items=[{"period": "2026-10", "amount": "1200"}])
+        assert rejected.status_code == 422, rejected.text
+        assert _gap_item(client, plan["id"], "2026-10") == before
+        assert _link(client, plan_id=plan["id"], expense_id=expense.id).json()["idempotent_replay"]
+        assert _cancel(client, plan["id"], "2026-09").status_code == 200
+        remaining = _link(client, plan_id=plan["id"], expense_id=expense.id,
+                          request_id="restore-september",
+                          items=[{"period": "2026-09", "amount": "120"}])
+        assert remaining.status_code == 200, remaining.text
+        assert _gap_item(client, plan["id"], "2026-08")["expense_id"] == expense.id

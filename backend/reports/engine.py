@@ -23,9 +23,10 @@ from utils.price import RECONCILE_TOLERANCE
 
 class ReportEngine:
 
-    def __init__(self):
+    def __init__(self, *, confirmed_classification_only: bool = False):
         self._classified_cache = None
         self._aml_rows = None
+        self._confirmed_classification_only = confirmed_classification_only
 
     def execute(self, fields: List[Field], snapshot, trace: bool = False,
                 source_mode: str = ReportSourceMode.INVOICE) -> Dict[str, Any]:
@@ -42,8 +43,10 @@ class ReportEngine:
             for f in fields
         )
         if has_classified:
-            bank = snapshot.trace_bank_txns_classified()
-            cash = snapshot.trace_cash_txns_classified()
+            bank = snapshot.trace_bank_txns_classified(
+                confirmed_only=self._confirmed_classification_only)
+            cash = snapshot.trace_cash_txns_classified(
+                confirmed_only=self._confirmed_classification_only)
             self._classified_cache = self._merge_classified(bank, cash)
         else:
             self._classified_cache = {}

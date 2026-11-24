@@ -94,7 +94,7 @@ const expense = payment_status => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
-  expensesApi.getExpenses.mockResolvedValue({ items: [] })
+  expensesApi.getExpenses.mockResolvedValue({ items: [], total: 0 })
   commonApi.getEnums.mockResolvedValue({
     values: { payment_status: ['paid', 'unpaid'] },
     labels: { payment_status: { paid: '已支付', unpaid: '未支付' } }
@@ -104,6 +104,7 @@ beforeEach(() => {
 describe('费用页冲红状态', () => {
   it('已冲红费用行显示已冲红标记，与筛选合计口径一致', async () => {
     expensesApi.getExpenses.mockResolvedValue({
+      total: 1,
       items: [{ ...expense('unpaid'), is_reversed: true }]
     })
     const wrapper = await mountExpenses()
@@ -118,7 +119,7 @@ describe('费用页冲红状态', () => {
 
 describe('费用页付款状态', () => {
   it('直接打开页面就加载枚举并把未支付显示为中文', async () => {
-    expensesApi.getExpenses.mockResolvedValue({ items: [expense('unpaid')] })
+    expensesApi.getExpenses.mockResolvedValue({ total: 1, items: [expense('unpaid')] })
     const wrapper = await mountExpenses()
     await flushPromises()
 
@@ -129,7 +130,7 @@ describe('费用页付款状态', () => {
   })
 
   it('直接打开页面把已支付显示为中文', async () => {
-    expensesApi.getExpenses.mockResolvedValue({ items: [expense('paid')] })
+    expensesApi.getExpenses.mockResolvedValue({ total: 1, items: [expense('paid')] })
     const wrapper = await mountExpenses()
     await flushPromises()
 
@@ -143,7 +144,7 @@ describe('费用页付款状态', () => {
       values: { payment_status: ['paid', 'partial', 'unpaid'] },
       labels: { payment_status: { paid: '已支付', partial: '部分支付', unpaid: '未支付' } }
     })
-    expensesApi.getExpenses.mockResolvedValue({ items: [expense('partial')] })
+    expensesApi.getExpenses.mockResolvedValue({ total: 1, items: [expense('partial')] })
     const wrapper = await mountExpenses()
     await flushPromises()
 
@@ -153,7 +154,7 @@ describe('费用页付款状态', () => {
   })
 
   it('枚举未返回时不显示 unpaid，返回后再显示中文', async () => {
-    expensesApi.getExpenses.mockResolvedValue({ items: [expense('unpaid')] })
+    expensesApi.getExpenses.mockResolvedValue({ total: 1, items: [expense('unpaid')] })
     const pendingEnums = {}
     commonApi.getEnums.mockReturnValue(new Promise(resolve => { pendingEnums.resolve = resolve }))
     const wrapper = await mountExpenses()

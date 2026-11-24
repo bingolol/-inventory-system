@@ -16,6 +16,7 @@ from decimal import Decimal
 from typing import Any, Optional
 
 from .base import NO_BUSINESS_DATE, Command, CommandHandler, dispatch, register
+from .contract import CommandContract, IdempotencyDecl
 from .cash_commands import CreatePayment
 from crud.base import log_op
 from finance_integration import get_or_create_ledger_id
@@ -128,6 +129,20 @@ class RegisterTaxPayment(Command):
     declared_source_evidence: str = ""
     declared_date: Optional[date] = None
     idempotency_key: Optional[str] = None
+
+    contract = CommandContract(
+        validation_waiver=(
+            "缴款登记校验（税种与属期合法、金额为正、缺证字段进待核清单）在 "
+            "tax_payment_registration_commands 的登记函数里一次完成，且排在重放判定"
+            "之后；提到声明单上会重复同一批判定。"),
+        idempotency=IdempotencyDecl(
+            key="idempotency_key",
+            source="调用方生成的幂等键：同账本同键且登记内容逐字段一致返回原登记，"
+                   "键被另一内容占用按重复登记拒绝"),
+        audit_waiver=(
+            "本批只立契约与幂等；登记的 log_op 仍在 handler 内，"
+            "文案迁移随审计一族另批进行。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """幂等重放早于月结闸门：同键重试返回原登记（装配与 handler 共用）。"""

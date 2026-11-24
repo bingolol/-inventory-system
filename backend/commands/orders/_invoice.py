@@ -27,6 +27,7 @@ from services.payable_status import recalculate_payment_status
 from services.asset_category import ensure_fixed_asset_category_change
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.contract import CommandContract
 from commands.orders._invoice_lines import (
     reject_duplicate_original_lines, reject_duplicate_products,
 )
@@ -242,6 +243,17 @@ class CreateInvoice(Command):
     # 进项发票自动生成采购单的用途：materials（材料，借 1403）或 resale（商品，借 1405）
     purpose: Optional[str] = None
     confirmed_business: Optional[dict] = None
+
+    contract = CommandContract(
+        validation_waiver=(
+            "校验顺序是承重的：票号唯一 → 行合法性 → 关联门 → 金额等式 → 红票复核。"
+            "票号唯一要先于行合法性（同一请求既撞票号又撞重复商品时，先报 409），"
+            "所以这几步只能留在 handler 里按同一顺序执行；行合法性本身已收进 "
+            "commands/orders/_invoice_lines.reject_invalid_invoice_lines 一处。"),
+        audit_waiver=(
+            "本批只立契约；发票日志仍在 handler 内，"
+            "文案迁移随审计一族另批进行。"),
+    )
 
     def __post_init__(self):
         # 红字发票的原票引用在构造时即为必填：is_red_invoice=True 而 related_original_invoice_id
@@ -954,6 +966,16 @@ class CreateInvoiceWithFixedAsset(Command):
     # 进项认证结论：无收件确认事实时由调用方显式声明（API 入口必填），本命令不代答
     certification_status: Optional[str] = None
     certification_date: Any = None
+
+    contract = CommandContract(
+        validation_waiver=(
+            "固资票的校验顺序同样是承重的：票号唯一 → 蓝票行规则 → 金额等式 → "
+            "红票复核 → 认证结论必答。认证结论的两种真话形态（收件确认事实 / "
+            "调用方显式声明）在 handler 内按同一分支判定，提到声明单上会重复加载原票。"),
+        audit_waiver=(
+            "本批只立契约；发票与资产日志仍在 handler 内，"
+            "文案迁移随审计一族另批进行。"),
+    )
 
     def __post_init__(self):
         # 红字发票的原票引用在构造时即为必填：与 CreateInvoice 同一契约
