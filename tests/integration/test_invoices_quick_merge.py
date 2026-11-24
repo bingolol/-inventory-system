@@ -73,7 +73,8 @@ def _base_invoice_payload(account_id=None):
         "notes": "quick 合并测试",
         "purchase_order_action": "auto_create",
         "items": [
-            {"product_id": pid, "quantity": 1, "unit_price": "10000.00", "tax_rate": "0.13"}
+            {"product_id": pid, "quantity": 1, "unit_price": "10000.00", "tax_rate": "0.13",
+             "tax_amount": "1300.00", "amount_with_tax": "11300.00"}
         ]
     }
 

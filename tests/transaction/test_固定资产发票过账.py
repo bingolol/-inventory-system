@@ -114,7 +114,8 @@ def _create_fa_invoice(client, **overrides):
         "seller_name": "供应商X",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": tax_rate}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": tax_rate,
+                   "tax_amount": tax_amount, "amount_with_tax": amount_with_tax}],
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": uniq("FA-"),
@@ -385,7 +386,8 @@ class Test一般纳税人专票自动认证:
             "amount_with_tax": 6780, "tax_amount": 780, "tax_rate": 0.13,
             "counterparty_name": "供应商Y", "seller_name": "供应商Y",
             "buyer_name": "一般纳税人测试", "issue_date": "2026-06-05",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": 6000, "tax_rate": 0.13}],
+            "items": [{"product_id": pid, "quantity": 1, "unit_price": 6000, "tax_rate": 0.13,
+                       "tax_amount": 780, "amount_with_tax": 6780}],
             "fixed_asset": {
                 "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
                 "asset_code": uniq("FA-"), "asset_name": "打印机",
@@ -421,7 +423,8 @@ class Test一般纳税人专票自动认证:
             "amount_with_tax": 6780, "tax_amount": 780, "tax_rate": 0.13,
             "counterparty_name": "供应商Y", "seller_name": "供应商Y",
             "buyer_name": "一般纳税人测试", "issue_date": "2026-06-05",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": 6000, "tax_rate": 0.13}],
+            "items": [{"product_id": pid, "quantity": 1, "unit_price": 6000, "tax_rate": 0.13,
+                       "tax_amount": 780, "amount_with_tax": 6780}],
             "fixed_asset": {
                 "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
                 "asset_code": uniq("FA-"), "asset_name": "打印机",
@@ -465,7 +468,8 @@ class Test一般纳税人专票自动认证:
             "amount_with_tax": 6780, "tax_amount": 780, "tax_rate": 0.13,
             "counterparty_name": "供应商Y", "seller_name": "供应商Y",
             "buyer_name": "一般纳税人测试", "issue_date": "2026-06-05",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": 6000, "tax_rate": 0.13}],
+            "items": [{"product_id": pid, "quantity": 1, "unit_price": 6000, "tax_rate": 0.13,
+                       "tax_amount": 780, "amount_with_tax": 6780}],
             "fixed_asset": {
                 "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
                 "asset_code": uniq("FA-"), "asset_name": "打印机",

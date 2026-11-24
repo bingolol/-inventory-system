@@ -124,7 +124,8 @@ class Test发票关联固定资产:
             "seller_name": "供应商L",
             "buyer_name": "测试公司",
             "issue_date": "2026-06-19",
-            "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+            "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                       "tax_amount": 1300, "amount_with_tax": 11300}],
             "purchase_order_action": "auto_create",
             "fixed_asset": {
                 "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',

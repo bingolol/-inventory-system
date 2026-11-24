@@ -154,7 +154,8 @@ def test_invoice_amount_equals_asset_original_value(client):
         "seller_name": "供应商A",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                   "tax_amount": 1300, "amount_with_tax": 11300}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
@@ -171,9 +172,12 @@ def test_invoice_amount_equals_asset_original_value(client):
 
     invoice_amount = Decimal(data["amount_with_tax"])
     asset_value = Decimal(data["fixed_asset"]["original_value"])
+    line = data["items"][0]
 
     assert invoice_amount == asset_value == Decimal("11300.00"), \
         f"发票金额 {invoice_amount} != 资产原值 {asset_value}"
+    assert Decimal(str(line["tax_amount"])) == Decimal("1300.00")
+    assert Decimal(str(line["amount_with_tax"])) == Decimal("11300.00")
 
 
 def test_fixed_asset_invoice_skips_line_total_validation(client):
@@ -240,7 +244,8 @@ def test_rollback_on_duplicate_invoice(client, db):
         "seller_name": "供应商C",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                   "tax_amount": 1300, "amount_with_tax": 11300}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
@@ -268,7 +273,8 @@ def test_rollback_on_duplicate_invoice(client, db):
         "seller_name": "供应商D",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                   "tax_amount": 650, "amount_with_tax": 5650}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
@@ -322,7 +328,8 @@ def test_duplicate_invoice_number_returns_structured_error(client):
         "seller_name": "供应商E",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                   "tax_amount": 1300, "amount_with_tax": 11300}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
@@ -348,7 +355,8 @@ def test_duplicate_invoice_number_returns_structured_error(client):
         "seller_name": "供应商F",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                   "tax_amount": 650, "amount_with_tax": 5650}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
@@ -388,7 +396,8 @@ def test_response_contains_complete_invoice_and_asset_info(client):
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
         "notes": "测试完整信息",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.09}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.09,
+                   "tax_amount": 900, "amount_with_tax": 10900}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
@@ -451,7 +460,8 @@ def test_reverse_invoice_keeps_asset(client):
         "seller_name": "供应商I",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                   "tax_amount": 1300, "amount_with_tax": 11300}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
@@ -527,7 +537,8 @@ def test_update_asset_syncs_invoice_amount(client):
         "seller_name": "供应商J",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                   "tax_amount": 1300, "amount_with_tax": 11300}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
@@ -581,7 +592,8 @@ def test_delete_asset_rejected_with_guidance(client):
         "seller_name": "供应商K",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                   "tax_amount": 1300, "amount_with_tax": 11300}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
@@ -640,7 +652,8 @@ def test_dispose_asset_clears_invoice_association(client):
         "seller_name": "供应商R2C",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                   "tax_amount": 1300, "amount_with_tax": 11300}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
@@ -707,7 +720,8 @@ def test_invoice_amounts_match_external_input(
         "seller_name": "供应商L",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                   "tax_amount": tax_amount, "amount_with_tax": amount_with_tax}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0,
@@ -770,7 +784,8 @@ def _blue_original_via_quick(client):
         "amount_with_tax": 11300, "tax_amount": 1300, "tax_rate": 0.13,
         "counterparty_name": "供应商272", "seller_name": "供应商272",
         "buyer_name": "测试公司", "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 10000, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 10000, "tax_rate": 0.13,
+                   "tax_amount": 1300, "amount_with_tax": 11300}],
         "fixed_asset": {
             "asset_code": "FA-272-BLUE", "asset_name": "蓝票设备",
             "salvage_rate": 0.05, "useful_life": 60,

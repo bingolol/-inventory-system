@@ -121,7 +121,8 @@ def _create_asset_invoice(client, pid, invoice_no="FA-INV-REV-001"):
         "seller_name": "供应商R",
         "buyer_name": "测试公司",
         "issue_date": "2026-06-19",
-        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13}],
+        "items": [{"product_id": pid, "quantity": 1, "unit_price": 100, "tax_rate": 0.13,
+                   "tax_amount": 1300, "amount_with_tax": 11300}],
         "purchase_order_action": "auto_create",
         "fixed_asset": {
             "depreciation_method": "年限平均法", "accumulated_depreciation": 0,
