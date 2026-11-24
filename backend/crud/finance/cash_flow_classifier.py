@@ -1,7 +1,8 @@
 """现金流量表项目自动分类器
 
-将 BankTransaction / CashFlowTransaction 按税务申报模板（会小企03表）的
-22 个项目分类为 CF01~CF19（CF20~CF22 为计算项，无需取数）。
+把 BankTransaction / CashFlowTransaction 按税务申报模板（会小企03表）归到项目码。
+项目码、行次、官方名称的唯一真相源是 `reports/cash_flow_lines.py`：本模块只
+决定「这笔流水归哪个码」，不维护第二份行次表。
 """
 
 from decimal import Decimal
@@ -12,29 +13,10 @@ from enums import FlowCategory
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, FINANCIAL_EXPENSES, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, OTHER_BUSINESS_INCOME, PAID_IN_CAPITAL, PAYROLL_PAYABLE, RAW_MATERIALS, SELLING_EXPENSES, SHORT_TERM_LOANS, SURPLUS_RESERVE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE
 from lineage import reads
 from operation_result import EntityType
+from reports.cash_flow_lines import CF_CLASSIFIABLE_CODES, CF_LINE_MAP  # noqa: F401 再导出
 
-# 现金流量表项目代码 -> 申报模板行次
-CF_LINE_MAP = {
-    "CF01": 1,   # 销售产成品、商品、提供劳务收到的现金
-    "CF02": 2,   # 收到其他与经营活动有关的现金
-    "CF03": 3,   # 购买原材料、商品、接受劳务支付的现金
-    "CF04": 4,   # 支付的职工薪酬
-    "CF05": 5,   # 支付的税费
-    "CF06": 6,   # 支付其他与经营活动有关的现金
-    # CF07 经营活动产生的现金流量净额（计算）
-    "CF08": 8,   # 收回短期投资、长期债券投资和长期股权投资收到的现金
-    "CF09": 9,   # 取得投资收益收到的现金
-    "CF10": 10,  # 处置固定资产、无形资产和其他非流动资产收回的现金净额
-    "CF11": 11,  # 短期投资、长期债券投资和长期股权投资支付的现金
-    "CF12": 12,  # 购建固定资产、无形资产和其他非流动资产支付的现金
-    # CF13 投资活动产生的现金流量净额（计算）
-    "CF14": 14,  # 取得借款收到的现金
-    "CF15": 15,  # 吸收投资者投资收到的现金
-    "CF16": 16,  # 偿还借款本金支付的现金
-    "CF17": 17,  # 偿还借款利息支付的现金
-    "CF18": 18,  # 分配利润支付的现金
-    # CF19 筹资活动产生的现金流量净额（计算）
-}
+# 分类器的合法返回值：可分类项目码（计算行不在其中）。
+CF_CODES = CF_CLASSIFIABLE_CODES
 
 
 def _is_reversal_tx(tx):

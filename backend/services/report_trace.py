@@ -29,6 +29,7 @@ from models_reporting import (
 )
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.engine import ReportEngine
+from reports.pnl_plans import plan_for
 from services.report_contract import (
     DEFAULT_COLUMN, STATEMENT_LABELS, STATEMENT_PREFIX, STATEMENTS,
     format_amount, load_warning, resolve_report_target, serialize_explanation,
@@ -42,6 +43,7 @@ from services.report_assembly import (
     component_change_rows, group_amounts, group_components, merge_amounts,
     trace_balance, trace_source_summary,
 )
+from services.report_facts import FactBundle, FactRequest, plan_request
 # 测试与既有调用方从本模块导入 coverage 判定；实现在装配口。
 from services.report_assembly import resolve_coverage_status  # noqa: F401 再导出
 
@@ -145,6 +147,15 @@ def _aml_lines(db: Session, ids) -> list[AmlLine]:
     return [_aml_line(line, move, account) for line, move, account in _aml_rows(db, list(ids))]
 
 
+def _date_text(value) -> str:
+    """取数窗口的日期文本：datetime/date/字符串统一成 'YYYY-MM-DD'。"""
+    if value is None:
+        return ''
+    if isinstance(value, str):
+        return value[:10]
+    return str(value)[:10]
+
+
 def _group_components(db: Session, ids: list[int], side: str, group_by_source: bool = False):
     """按科目（或科目+来源）汇总凭证行：取数后交纯装配分组。"""
     return group_components(_aml_lines(db, ids), side, group_by_source=group_by_source)
@@ -189,56 +200,82 @@ def _group_amounts(db: Session, amounts: dict) -> list[dict]:
     return group_amounts(amounts, _aml_row_map(db, amounts))
 
 
-# 利润表取数键 → 科目和正常方向；与 income_statement.py 的取数口径一致。
-IS_SIMPLE_SOURCES = {
-    'revenue': ((MAIN_BUSINESS_INCOME, 'credit'), (OTHER_BUSINESS_INCOME, 'credit')),
-    'cost_of_goods_sold': ((MAIN_BUSINESS_COST, 'debit'),),
-    'tax_surcharges': ((TAXES_AND_SURCHARGES_EXPENSE, 'debit'),),
-    'consumption_tax': ((TAX_SURCHARGE_CONSUMPTION, 'debit'),),
-    'urban_construction_tax_l1': ((TAX_SURCHARGE_CITY_CONSTRUCTION, 'debit'),),
-    'education_surcharge_l1': ((TAX_SURCHARGE_EDUCATION, 'debit'),),
-    'local_education_surcharge_l1': ((TAX_SURCHARGE_LOCAL_EDUCATION, 'debit'),),
-    'resource_tax': ((TAX_SURCHARGE_RESOURCE, 'debit'),),
-    'land_appreciation_tax': ((TAX_SURCHARGE_LAND_VALUE_ADDED, 'debit'),),
-    'property_tax': ((TAX_SURCHARGE_PROPERTY, 'debit'),),
-    'land_use_tax': ((TAX_SURCHARGE_URBAN_LAND_USE, 'debit'),),
-    'vehicle_vessel_tax': ((TAX_SURCHARGE_VEHICLE_AND_VESSEL, 'debit'),),
-    'stamp_tax': ((TAX_SURCHARGE_STAMP_DUTY, 'debit'),),
-    'environmental_tax': ((TAX_SURCHARGE_ENVIRONMENTAL, 'debit'),),
-    'selling_expenses': ((SELLING_EXPENSES, 'debit'),),
-    'administrative_expenses': ((ADMINISTRATIVE_EXPENSES, 'debit'),),
-    'financial_expenses': ((FINANCIAL_EXPENSES, 'debit'),),
-    'non_operating_income': ((NON_OPERATING_INCOME, 'credit_net'), (ASSET_DISPOSAL_GAINS, 'credit_net')),
-    'non_operating_expense': ((NON_OPERATING_EXPENSES, 'net'), (TAX_LATE_FEE_EXPENSE, 'net')),
-    'tax_late_fee': ((TAX_LATE_FEE_EXPENSE, 'net'),),
-    'income_tax_expense': ((INCOME_TAX_EXPENSE, 'debit'),),
-}
-IS_SURCHARGE_SUB_CODES = (
-    TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_LAND_VALUE_ADDED,
-    TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_ENVIRONMENTAL,
-)
-IS_EXPENSE_DETAILS = {
-    # 只认“商品维修费”，与生成器 _confirmed_expense_details 的类别映射一致；
-    # “维修”类费用生成器不计入第 12 行，这里多算会触发缩放虚构金额。
-    'goods_repair': ((SELLING_EXPENSES,), {'商品维修费'}),
-    'advertising': ((SELLING_EXPENSES,), {'广告费', '业务宣传费', '广告费和业务宣传费'}),
-    'startup': ((ADMINISTRATIVE_EXPENSES,), {'开办费'}),
-    'entertainment': ((ADMINISTRATIVE_EXPENSES,), {'业务招待费'}),
-    'research': ((ADMINISTRATIVE_EXPENSES,), {'研究费用', '研发费'}),
-}
-def _pnl_code_amounts(db: Session, sn: LedgerSnapshot, code: str, side: str,
-                      start, end) -> dict:
-    _debit, _credit, ids = sn.trace_pnl_dc(code, start, end)
-    amounts = {}
-    for line, _move, _account in _aml_rows(db, ids):
-        amount = signed_by_side(_d(line.debit_l2), _d(line.credit_l2), side)
-        if amount:
-            amounts[line.id] = amount
-    return amounts
+# ═══════════════════════════════════════════════════════════════
+# 利润表取数键 → 凭证行金额：科目与方向只从 DSL 编译（reports/pnl_plans.py），
+# 这里不再维护第二份「键 → 科目」的平行表。
+# ═══════════════════════════════════════════════════════════════
+
+def _parts_amounts(db: Session, sn: LedgerSnapshot, parts, start, end) -> dict:
+    """按计划里的 part 取凭证行金额：与引擎 `_resolve_composite` 同一套定号。
+
+    part.side 的语义是「取这个方向的原始金额」再乘 sign，不是「取净额」：
+    - debit  → 取借方金额；
+    - credit → 取贷方金额；
+    - 其它（net / credit_net）→ 取 signed_by_side(..., 'debit') 的净额。
+    同一行出现在多个 part 里时按各自的方向与符号累加（这是 DSL 的真实声明，
+    如营业收入用 credit+1 与 debit-1 两个 part 表达「贷方减借方」）。
+    """
+    merged = defaultdict(Decimal)
+    for part in parts:
+        for code in part.codes:
+            if part.prefix:
+                _debit, _credit, ids = sn.trace_pnl_dc_prefix(code, start, end)
+            else:
+                _debit, _credit, ids = sn.trace_pnl_dc(code, start, end)
+            for line, _move, _account in _aml_rows(db, ids):
+                if part.side == 'debit':
+                    take = _d(line.debit_l2)
+                elif part.side == 'credit':
+                    take = _d(line.credit_l2)
+                else:
+                    take = signed_by_side(_d(line.debit_l2), _d(line.credit_l2), 'debit')
+                if take:
+                    merged[line.id] += take * part.sign
+    return dict(merged)
+
+
+def _pnl_key_amounts(db: Session, sn: LedgerSnapshot, key: str, start, end) -> dict:
+    """一个利润表取数键的凭证行定号金额；科目/方向/类别全部来自 DSL 计划。"""
+    if key in IS_COMPOSITE_KEYS:
+        merged = defaultdict(Decimal)
+        for child in IS_COMPOSITE_KEYS[key]:
+            merge_amounts(merged, _pnl_key_amounts(db, sn, child, start, end))
+        return dict(merged)
+
+    plan = plan_for(key)
+    if plan is None:
+        return {}
+
+    if plan.kind == 'expense_category':
+        parts = plan.parts
+        codes = parts[0].codes if parts else ()
+        return _expense_detail_amounts(db, sn, codes, plan.categories, start, end)
+
+    if plan.kind == 'bank_financial':
+        return _interest_net_amounts(db, sn, start, end)
+
+    merged = _parts_amounts(db, sn, plan.parts, start, end)
+    if plan.fallback_codes and sum(merged.values(), Decimal('0')) == 0:
+        # 与利润表口径一致：主科目净额为 0 时回退到 DSL 声明的明细子科目。
+        sub = defaultdict(Decimal)
+        for code in plan.fallback_codes:
+            _debit, _credit, ids = sn.trace_pnl_dc(code, start, end)
+            for line, _move, _account in _aml_rows(db, ids):
+                amount = signed_by_side(_d(line.debit_l2), _d(line.credit_l2), 'debit')
+                if amount:
+                    sub[line.id] += amount
+        if sum(sub.values(), Decimal('0')) != 0:
+            return dict(sub)
+    return merged
 
 
 def _expense_detail_amounts(db: Session, sn: LedgerSnapshot, codes, categories,
                             start, end) -> dict:
+    """费用明细取数：科目内只留费用单类别命中给定集合的凭证行。
+
+    类别集合来自 DSL 的 ExpenseCategory 声明（同义词在 DSL 里列全），
+    本函数只做「按已声明的类别过滤」，不按名称猜分类。
+    """
     amounts = {}
     for code in codes:
         _debit, _credit, ids = sn.trace_pnl_dc(code, start, end)
@@ -253,7 +290,8 @@ def _expense_detail_amounts(db: Session, sn: LedgerSnapshot, codes, categories,
         ).all()
         by_id = {expense.id: expense.category for expense in expenses}
         for line, move, _account in rows:
-            if move.source_type != EntityType.EXPENSE.value or by_id.get(move.source_id) not in categories:
+            if move.source_type != EntityType.EXPENSE.value \
+                    or by_id.get(move.source_id) not in categories:
                 continue
             amount = signed_by_side(_d(line.debit_l2), _d(line.credit_l2), 'debit')
             if amount:
@@ -298,37 +336,14 @@ def _interest_net_amounts(db: Session, sn: LedgerSnapshot, start, end) -> dict:
     return amounts
 
 
-def _pnl_key_amounts(db: Session, sn: LedgerSnapshot, key: str, start, end) -> dict:
-    if key in IS_COMPOSITE_KEYS:
-        merged = defaultdict(Decimal)
-        for child in IS_COMPOSITE_KEYS[key]:
-            merge_amounts(merged, _pnl_key_amounts(db, sn, child, start, end))
-        return dict(merged)
-    if key in IS_EXPENSE_DETAILS:
-        codes, categories = IS_EXPENSE_DETAILS[key]
-        return _expense_detail_amounts(db, sn, codes, categories, start, end)
-    if key == 'interest_net_expense':
-        return _interest_net_amounts(db, sn, start, end)
-    sources = IS_SIMPLE_SOURCES.get(key)
-    if not sources:
-        return {}
-    merged = defaultdict(Decimal)
-    for code, side in sources:
-        merge_amounts(merged, _pnl_code_amounts(db, sn, code, side, start, end))
-    if key == 'tax_surcharges' and sum(merged.values(), Decimal('0')) == 0:
-        # 与利润表口径一致：6403 主科目净额为 0 时回退到明细子科目。
-        sub = defaultdict(Decimal)
-        for code in IS_SURCHARGE_SUB_CODES:
-            merge_amounts(sub, _pnl_code_amounts(db, sn, code, 'debit', start, end))
-        if sum(sub.values(), Decimal('0')) != 0:
-            return dict(sub)
-    return dict(merged)
 
 
-class SnapshotTraceSource:
-    """生产适配器：把 Session/LedgerSnapshot 的取数结果喂给纯装配口。
+class SnapshotFactSource:
+    """生产适配器：按请求把真快照的取数结果装成一个事实包。
 
-    装配（services.report_assembly）只认取数口；本类是它在真实账本上的实现。
+    装配（services.report_assembly）只认事实包；本类是它在真实账本上的实现。
+    唯一入口 `load(FactRequest) -> FactBundle`：请求里没声明的事实族一律留
+    `None`（没要），声明了但查不到才是空集合（要了但是没有）。
     """
 
     def __init__(self, db: Session, sn: LedgerSnapshot, account_id: int):
@@ -336,41 +351,121 @@ class SnapshotTraceSource:
         self._sn = sn
         self._account_id = account_id
 
+    def load(self, request: FactRequest) -> FactBundle:
+        return FactBundle(
+            ledger_lines=self._ledger_lines(request),
+            balance_sheet_trace=(self._bs_engine_trace()
+                                 if request.want_balance_sheet_trace else None),
+            stock_facts=(self._stock_facts() if request.want_stock_facts else None),
+            opening_facts=(self._opening_facts(request.opening_keys)
+                           if request.opening_keys else None),
+            pnl_amounts=(self._pnl_amounts(request)
+                         if request.statement == 'income_statement'
+                         or request.pnl_keys else None),
+            non_operating_lines=(self._non_operating_lines(request)
+                                 if request.want_non_operating else None),
+            income_tax_expense_lines=(self._income_tax_expense_lines(request)
+                                      if request.want_income_tax_expense else None),
+            cash_flow_facts=(self._cf_statement(request) if request.cf_codes
+                             or request.cf_include_opening else None),
+            other_payable_lines=(self._cumulative_lines([OTHER_PAYABLES])
+                                 if request.want_other_payable else None),
+            inventory_lines=(self._cumulative_lines(INVENTORY_ALL_CALIBER_CODES)
+                             if request.want_inventory else None),
+            tax_payable_facts=(self._tax_payable_facts()
+                               if request.want_tax_payable else None),
+            retained_year_lines=(self._cumulative_lines(
+                [PROFIT_FOR_YEAR, PROFIT_DISTRIBUTION, RETAINED_EARNINGS])
+                if request.want_retained_year else None),
+            pl_fallback_lines=(self._pl_fallback_lines()
+                               if request.want_pl_fallback else None),
+            revenue_invoices=(self._revenue_invoice_facts(request)
+                              if request.want_revenue_invoices else None),
+            expense_lines=(self._expense_line_facts(request)
+                           if request.expense_keys else None),
+        )
+
+    # ── 事实族实现 ──
+
     def _lines(self, ids) -> list[AmlLine]:
         return _aml_lines(self._db, ids)
 
-    def ledger_lines(self, aml_ids) -> dict:
-        return _aml_row_map(self._db, aml_ids)
+    def _ledger_lines(self, request: FactRequest) -> dict:
+        """本次请求引用到的凭证行一次取全：引擎追溯 + 各取数键 + 各凭证行桶。
 
-    def bs_engine_trace(self) -> dict:
+        一次取全，装配层按需挑——这样装配不需要为了拿行再回调取数口。
+        """
+        ids = set()
+        if request.want_balance_sheet_trace:
+            for entry in self._bs_engine_trace().values():
+                for item in entry.get('contributions') or []:
+                    if item.get('aml_id') is not None:
+                        ids.add(item['aml_id'])
+        if request.pnl_keys:
+            for amounts in self._pnl_amounts(request).values():
+                ids.update(amounts)
+        # 凭证行桶：装配只拿 AmlLine，所以要在这里一并取全
+        if request.want_other_payable:
+            ids.update(line.id for line in self._cumulative_lines([OTHER_PAYABLES]))
+        if request.want_inventory:
+            ids.update(line.id for line in
+                       self._cumulative_lines(INVENTORY_ALL_CALIBER_CODES))
+        if request.want_retained_year:
+            ids.update(line.id for line in self._cumulative_lines(
+                [PROFIT_FOR_YEAR, PROFIT_DISTRIBUTION, RETAINED_EARNINGS]))
+        if request.want_tax_payable:
+            tax_facts = self._tax_payable_facts()
+            for lines in (tax_facts.vat_credit_lines, tax_facts.vat_debit_lines,
+                          tax_facts.surcharge_lines, tax_facts.income_tax_lines):
+                ids.update(line.id for line in lines)
+        if request.want_pl_fallback:
+            fallback = self._pl_fallback_lines()
+            ids.update(line.id for line in fallback.revenue_lines)
+            ids.update(line.id for line in fallback.expense_lines)
+        if request.want_income_tax_expense:
+            ids.update(line.id for line in self._income_tax_expense_lines(request))
+        if request.want_revenue_invoices:
+            for fact in self._revenue_invoice_facts(request):
+                ids.update(fact.covered_aml_ids)
+        if request.expense_keys:
+            for expense_facts in self._expense_line_facts(request).values():
+                ids.update(fact.aml.id for fact in expense_facts)
+        return _aml_row_map(self._db, sorted(ids))
+
+    def _bs_engine_trace(self) -> dict:
         return ReportEngine().execute(BALANCE_SHEET, self._sn, trace=True)
 
-    def stock_facts(self) -> list[StockFact]:
+    def _stock_facts(self) -> tuple[StockFact, ...]:
         from reports.inventory import stock_components
         aggregates, _move_ids = stock_components(self._sn.stock_moves())
-        return [StockFact(product_id=product_id, quantity=quantity, value=value)
-                for product_id, (quantity, value) in aggregates.items()]
+        return tuple(StockFact(product_id=product_id, quantity=quantity, value=value)
+                     for product_id, (quantity, value) in aggregates.items())
 
-    def opening_facts(self, key: str) -> OpeningFacts | None:
+    def _opening_facts(self, keys) -> dict:
         opening = self._sn.opening_balance
         if not opening:
-            return None
-        amount = _d(getattr(opening, key, 0))
-        if amount == 0:
-            return None
-        return OpeningFacts(amount=amount, date=str(opening.date_l1), ref_id=opening.id)
+            return {}
+        facts = {}
+        for key in keys:
+            amount = _d(getattr(opening, key, 0))
+            if amount == 0:
+                continue
+            facts[key] = OpeningFacts(amount=amount, date=str(opening.date_l1),
+                                      ref_id=opening.id)
+        return facts
 
-    def pnl_key_amounts(self, key: str, start, end) -> dict:
-        return _pnl_key_amounts(self._db, self._sn, key, start, end)
+    def _pnl_amounts(self, request: FactRequest) -> dict:
+        return {key: _pnl_key_amounts(self._db, self._sn, key, request.start, request.end)
+                for key in request.pnl_keys}
 
-    def non_operating_lines(self, start, end) -> list[NonOperatingEntry]:
+    def _non_operating_lines(self, request: FactRequest) -> tuple:
         classification = classify_non_operating_expense(
-            self._db, self._sn.ledger, self._sn.account_id, start, end)
+            self._db, self._sn.ledger, self._sn.account_id, request.start, request.end)
         status_map = {
             CLASSIFIED_LATE_FEE: NonOperatingEntry.CLASSIFIED,
             UNCLASSIFIED: NonOperatingEntry.UNCLASSIFIED,
         }
-        return [NonOperatingEntry(
+        return tuple(NonOperatingEntry(
             code=line.code, amount=line.amount, move_id=line.move_id,
             move_name=line.move_name, move_date=line.move_date,
             source_type=line.source_type, source_id=line.source_id,
@@ -378,15 +473,19 @@ class SnapshotTraceSource:
             reason=line.reason, advance_id=line.advance_id,
             advance_no=line.advance_no, advancer_name=line.advancer_name,
             advance_description=line.advance_description,
-        ) for line in classification.lines]
+        ) for line in classification.lines)
 
-    def income_tax_expense_lines(self, start, end) -> list[AmlLine]:
-        _dbt, _crd, ids = self._sn.trace_pnl_dc(INCOME_TAX_EXPENSE, start, end)
-        return self._lines(ids)
+    def _income_tax_expense_lines(self, request: FactRequest) -> tuple:
+        _dbt, _crd, ids = self._sn.trace_pnl_dc(
+            INCOME_TAX_EXPENSE, request.start, request.end)
+        return tuple(self._lines(ids))
 
-    def cf_statement(self, codes, start, end) -> CashFlowFacts:
+    def _cf_statement(self, request: FactRequest) -> CashFlowFacts:
         from crud.finance.cash_flow import generate_cash_flow_statement
-        generated = generate_cash_flow_statement(self._db, self._account_id, start, end)
+        # legacy 生成器按 'YYYY-MM-DD' 字符串取窗口；请求里是 datetime，这里转换一次。
+        generated = generate_cash_flow_statement(
+            self._db, self._account_id,
+            _date_text(request.start), _date_text(request.end))
         sources = generated.get('detail_sources') or {}
         bank_ids, cash_ids = set(), set()
         for payloads in sources.values():
@@ -406,9 +505,10 @@ class SnapshotTraceSource:
             self._db.query(models.CashFlowTransaction).filter(
                 models.CashFlowTransaction.account_id == self._account_id,
                 models.CashFlowTransaction.id.in_(cash_ids)).all() if cash_ids else [])}
+        wanted = set(request.cf_codes)
         entries = []
         for code, payloads in sources.items():
-            if code not in set(codes):
+            if code not in wanted:
                 continue
             for payload in payloads:
                 ref = SourceRef.from_mapping(payload)
@@ -433,7 +533,7 @@ class SnapshotTraceSource:
         return CashFlowFacts(opening_balance=_d(generated.get('beginning_cash_balance')),
                              flow_entries=tuple(entries))
 
-    def cumulative_lines(self, codes, *, prefix: bool = False) -> list[AmlLine]:
+    def _cumulative_lines(self, codes, *, prefix: bool = False) -> tuple:
         """按科目范围取年初至今的凭证行；prefix=True 时连带子科目。"""
         ids = []
         for code in codes:
@@ -442,59 +542,42 @@ class SnapshotTraceSource:
             else:
                 _dbt, _crd, line_ids = self._sn.trace_cum_dc(code)
             ids.extend(line_ids)
-        return self._lines(ids)
+        return tuple(self._lines(ids))
 
-    def period_lines(self, codes, start, end, *, prefix: bool = False) -> list[AmlLine]:
-        """按科目范围取指定属期的凭证行；prefix=True 时连带子科目。"""
-        ids = []
-        for code in codes:
-            if prefix:
-                _dbt, _crd, line_ids = self._sn.trace_pnl_dc_prefix(code, start, end)
-            else:
-                _dbt, _crd, line_ids = self._sn.trace_pnl_dc(code, start, end)
-            ids.extend(line_ids)
-        return self._lines(ids)
-
-    def other_payable_lines(self) -> list[AmlLine]:
-        return self.cumulative_lines([OTHER_PAYABLES])
-
-    def inventory_lines(self) -> list[AmlLine]:
-        # 存货组件科目收集 v1/v2 两代口径的并集：v1 正文在产品取 1402（旧账套语义），
-        # v2（2026-11-02 生效）在产品改按 4001 生产成本；两个口径都收，按哪套核对
-        # 由 case_judgement 按规则版本判断，跨口径残留会以“不一致”落进人工判断。
-        return self.cumulative_lines(INVENTORY_ALL_CALIBER_CODES)
-
-    def tax_payable_facts(self) -> TaxPayableFacts:
+    def _tax_payable_facts(self) -> TaxPayableFacts:
         return TaxPayableFacts(
-            tuple(self.cumulative_lines([VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID])),
-            tuple(self.cumulative_lines([VAT_INPUT, VAT_UNPAID_TRANSFER])),
-            tuple(self.cumulative_lines([
+            self._cumulative_lines([VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID]),
+            self._cumulative_lines([VAT_INPUT, VAT_UNPAID_TRANSFER]),
+            self._cumulative_lines([
                 CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE,
                 LOCAL_EDUCATION_SURCHARGE_PAYABLE, CONSUMPTION_TAX_PAYABLE,
                 RESOURCE_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE,
                 PROPERTY_TAX_PAYABLE, URBAN_LAND_USE_TAX_PAYABLE,
                 VEHICLE_AND_VESSEL_TAX_PAYABLE, STAMP_DUTY_PAYABLE,
                 ENVIRONMENTAL_PROTECTION_TAX_PAYABLE,
-            ])),
-            tuple(self.cumulative_lines([INCOME_TAX_PAYABLE, IIT_PAYABLE])),
+            ]),
+            self._cumulative_lines([INCOME_TAX_PAYABLE, IIT_PAYABLE]),
         )
 
-    def retained_year_lines(self) -> list[AmlLine]:
-        return self.cumulative_lines(
-            [PROFIT_FOR_YEAR, PROFIT_DISTRIBUTION, RETAINED_EARNINGS])
-
-    def pl_fallback_lines(self) -> PlFallbackLines:
-        revenue = self.cumulative_lines([
+    def _pl_fallback_lines(self) -> PlFallbackLines:
+        revenue = self._cumulative_lines([
             MAIN_BUSINESS_INCOME, OTHER_BUSINESS_INCOME, NON_OPERATING_INCOME,
             ASSET_DISPOSAL_GAINS,
         ])
         # 税金及附加按主科目 + 子科目一并取：明细科目 6403xx 不在主科目精确匹配里
-        expenses = self.cumulative_lines([
+        expenses = self._cumulative_lines([
             MAIN_BUSINESS_COST, ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES,
             FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, NON_OPERATING_EXPENSES,
             TAX_LATE_FEE_EXPENSE,
-        ]) + self.cumulative_lines([TAXES_AND_SURCHARGES_EXPENSE], prefix=True)
+        ]) + self._cumulative_lines([TAXES_AND_SURCHARGES_EXPENSE], prefix=True)
         return PlFallbackLines(tuple(revenue), tuple(expenses))
+
+    def _revenue_invoice_facts(self, request: FactRequest) -> tuple:
+        return tuple(self._revenue_invoice_facts_for(request.start, request.end))
+
+    def _expense_line_facts(self, request: FactRequest) -> dict:
+        return {key: tuple(self._expense_line_facts_for(key, request.start, request.end))
+                for key in request.expense_keys}
 
     # ═══ 下钻到发票与费用分类（#223）的取数 ═══
 
@@ -565,7 +648,7 @@ class SnapshotTraceSource:
             ))
         return facts
 
-    def revenue_invoice_facts(self, start, end) -> list[InvoiceFact]:
+    def _revenue_invoice_facts_for(self, start, end) -> list[InvoiceFact]:
         """收入行的发票原料：销项票经关联销售单覆盖收入凭证行。
 
         蓝票的凭证行来自其关联销售单的凭证（凭证来源 sale_order）；红字票的
@@ -606,7 +689,7 @@ class SnapshotTraceSource:
                                    covered_by_id=covered_by_id,
                                    orders={order.id: order for order in orders})
 
-    def expense_line_facts(self, key: str, start, end) -> list[ExpenseLineFact]:
+    def _expense_line_facts_for(self, key: str, start, end) -> list[ExpenseLineFact]:
         """费用行的原料：已定号凭证行带上费用单分类与费用单关联的进项票。"""
         amounts = _pnl_key_amounts(self._db, self._sn, key, start, end)
         if not amounts:
@@ -657,8 +740,13 @@ class SnapshotTraceSource:
 def _components_for(db: Session, report: dict, sn: LedgerSnapshot, statement: str,
                     row: dict, column: str, start, end, row_amount=None, *,
                     account_id: int | None = None):
-    source = SnapshotTraceSource(db, sn, account_id or sn.account_id)
-    return assemble_trace_components(source, report, statement, row, column,
+    """这一行的组成项：先按计划取数（一个请求），再交纯装配。
+
+    外面只给「表、行、列、窗口」；取什么、查几次都在适配器里。
+    """
+    request = plan_request(report, statement, row, column, start, end)
+    facts = SnapshotFactSource(db, sn, account_id or sn.account_id).load(request)
+    return assemble_trace_components(facts, report, statement, row, column,
                                      start, end, row_amount)
 
 

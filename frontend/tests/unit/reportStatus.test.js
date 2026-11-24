@@ -45,71 +45,69 @@ describe('报表版本六态文案', () => {
   })
 })
 
-describe('报表对账四态（#273/#248）', () => {
-  const col = (status, verified) => ({ summary: { status, verified } })
+describe('报表对账状态（#376：三种验证身份）', () => {
+  // 后端每列的载荷：summary.status 由字段身份派生，前端只做聚合，不重算计数。
+  const col = (status) => ({ summary: { status } })
 
-  it('四态文案各一条，通过只认 all_verified_matched', () => {
-    expect(reconcileText('all_verified_matched')).toBe('对账通过')
-    expect(reconcileText('partial_verified')).toBe('部分验证通过（其余无法独立验证）')
+  it('五态文案各一条，通过只认 all_verified_matched', () => {
+    expect(reconcileText('all_verified_matched')).toBe('对账通过（全部独立验证）')
+    expect(reconcileText('partial_verified')).toBe('部分验证通过（其余未独立验证）')
     expect(reconcileText('mismatch_found')).toBe('对账发现差异，需核对')
+    expect(reconcileText('self_evident_only')).toBe('自证（两侧同源，未独立验证口径）')
     expect(reconcileText('unverified')).toBe('未验证，不能当作通过')
     expect(reconcileText('unknown_value')).toBe('未验证，不能当作通过')
     expect(reconcileTone('all_verified_matched')).toBe('success')
     expect(reconcileTone('mismatch_found')).toBe('danger')
+    expect(reconcileTone('self_evident_only')).toBe('warning')
   })
 
-  it('零验证不得显示通过：verified 为 0 时即使状态声称通过也落未验证', () => {
-    expect(reconcileStatementStatus([col('all_verified_matched', 0)])).toBe('unverified')
-    expect(reconcileStatementStatus([col('unverified', 0)])).toBe('unverified')
+  it('没有列时落未验证', () => {
     expect(reconcileStatementStatus([])).toBe('unverified')
-    expect(reconcileStatementStatus([col('all_verified_matched', 28)])).toBe('all_verified_matched')
+    expect(reconcileStatementStatus([col('unverified')])).toBe('unverified')
   })
 
-  it('同一报表多列聚合：有差异报差异，部分验证让位于零验证', () => {
+  it('差异优先于一切：任一列有差异就是差异', () => {
     expect(reconcileStatementStatus([
-      col('all_verified_matched', 33), col('mismatch_found', 30),
+      col('all_verified_matched'), col('mismatch_found'),
     ])).toBe('mismatch_found')
     expect(reconcileStatementStatus([
-      col('partial_verified', 30), col('all_verified_matched', 22),
-    ])).toBe('partial_verified')
-    expect(reconcileStatementStatus([
-      col('partial_verified', 30), col('unverified', 0),
-    ])).toBe('unverified')
-  })
-})
-
-describe('自证列不得显示「对账通过」（#351）', () => {
-  const col = (status, verified, selfEvident) => ({
-    summary: { status, verified, self_evident: selfEvident },
-  })
-
-  it('自证列有独立文案与告警色调，不落成通过', () => {
-    expect(reconcileText('self_evident')).toBe('自证（两侧同源，未独立验证口径）')
-    expect(reconcileTone('self_evident')).toBe('warning')
-  })
-
-  it('全列自证：即使全匹配也不得显示通过', () => {
-    expect(reconcileStatementStatus([
-      col('all_verified_matched', 32, true),
-      col('all_verified_matched', 32, true),
-    ])).toBe('self_evident')
-  })
-
-  it('自证 + 真验证混列：降为部分验证，不冒充全通过', () => {
-    expect(reconcileStatementStatus([
-      col('all_verified_matched', 32, true),
-      col('all_verified_matched', 22, false),
-    ])).toBe('partial_verified')
-  })
-
-  it('自证列发现差异时仍报差异（比对本身没错）', () => {
-    expect(reconcileStatementStatus([
-      col('mismatch_found', 30, true),
-      col('all_verified_matched', 22, false),
+      col('self_evident_only'), col('mismatch_found'),
     ])).toBe('mismatch_found')
   })
 
-  it('自证列零验证仍优先报未验证', () => {
-    expect(reconcileStatementStatus([col('all_verified_matched', 0, true)])).toBe('unverified')
+  it('全列独立验证全通过才是「对账通过」', () => {
+    expect(reconcileStatementStatus([
+      col('all_verified_matched'), col('all_verified_matched'),
+    ])).toBe('all_verified_matched')
+  })
+
+  it('独立验证与自证混列：降为部分验证，不冒充全通过', () => {
+    expect(reconcileStatementStatus([
+      col('all_verified_matched'), col('self_evident_only'),
+    ])).toBe('partial_verified')
+  })
+
+  it('全列自证：报自证，不报通过', () => {
+    expect(reconcileStatementStatus([
+      col('self_evident_only'), col('self_evident_only'),
+    ])).toBe('self_evident_only')
+  })
+
+  it('有列部分验证时整表也是部分验证', () => {
+    expect(reconcileStatementStatus([
+      col('partial_verified'), col('all_verified_matched'),
+    ])).toBe('partial_verified')
+  })
+
+  it('自证与部分验证混列：部分验证（至少有一列真验过一部分）', () => {
+    expect(reconcileStatementStatus([
+      col('self_evident_only'), col('partial_verified'),
+    ])).toBe('partial_verified')
+  })
+
+  it('前端不读计数字段：载荷里没有计数也能聚合', () => {
+    // 只有 status 的载荷（无 independent_verified / skipped 等）也必须能判
+    expect(reconcileStatementStatus([{ summary: { status: 'all_verified_matched' } }]))
+      .toBe('all_verified_matched')
   })
 })

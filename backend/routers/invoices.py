@@ -25,8 +25,7 @@ from image_utils import delete_old_image
 from commands.base import dispatch
 from routers._commands import write_transaction
 from commands.orders import (
-    CreateInvoice, UpdateInvoice, CertifyInvoice,
-    CreateInvoiceWithFixedAsset, ReverseInvoice,
+    UpdateInvoice, CertifyInvoice, CreateInvoiceWithFixedAsset, ReverseInvoice,
 )
 # BR-27: tax_amount 为外部输入，发票税额不再内部推导
 
@@ -43,6 +42,7 @@ from workspace import get_pdfs_dir as _get_pdfs_dir
 from errors import BusinessError, ErrorCode
 from operation_result import OperationResult, EntityType, OperationType
 from services.red_invoice import invoice_red_summary, item_red_summary
+from services.invoice_entry import build_invoice_command, build_quick_invoice_command
 from commands.orders._invoice_lines import duplicate_product_ids
 
 router = APIRouter()
@@ -305,33 +305,7 @@ async def create_invoice(
 ):
     """创建发票，校验发票号码唯一性"""
     try:
-        cmd = CreateInvoice(
-            account_id=account_id,
-            operator=operator,
-            invoice_no=invoice.invoice_no,
-            invoice_code=invoice.invoice_code or "",
-            direction=invoice.direction,
-            invoice_type=invoice.invoice_type,
-            tax_rate=invoice.tax_rate,
-            amount_without_tax=invoice.amount_without_tax,
-            tax_amount=invoice.tax_amount,
-            amount_with_tax=invoice.amount_with_tax,
-            counterparty_name=invoice.counterparty_name,
-            issue_date=invoice.issue_date,
-            pdf_path=invoice.pdf_path,
-            certification_status=invoice.certification_status,
-            certification_date=invoice.certification_date if invoice.certification_date else None,
-            related_order_id=invoice.related_order_id,
-            related_order_type=invoice.related_order_type,
-            related_original_invoice_id=invoice.related_original_invoice_id,
-            is_red_invoice=invoice.is_red_invoice,
-            change_type=invoice.change_type,
-            original_business_date=invoice.original_business_date,
-            change_date=invoice.change_date,
-            review_status=invoice.review_status,
-            review_reason=invoice.review_reason,
-            notes=invoice.notes,
-        items=[], payment_method='company')
+        cmd = build_invoice_command(invoice, account_id=account_id, operator=operator)
         db_invoice = dispatch(cmd, db)
     except ValueError as e:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "创建发票失败，请检查输入数据"})
@@ -365,99 +339,18 @@ async def quick_create_invoice(
     - tax_amount 为外部输入（发票上的实际税额），系统不再内部推导（BR-27）。
     - amount_without_tax = amount_with_tax - tax_amount。
     - 携带可选 `fixed_asset` 嵌套对象时，同事务内原子创建发票 + 固定资产并关联。
+    - 命令组装走 services.invoice_entry，与普通建票、上传、收件执行同一接缝。
     """
-    tax_amount = _d(invoice.tax_amount)
-    amount_without_tax = without_tax_from(invoice.amount_with_tax, tax_amount)
-
     try:
         with write_transaction(db):
-            if invoice.fixed_asset is not None:
-                fa = invoice.fixed_asset
-                cmd = CreateInvoiceWithFixedAsset(
-                    account_id=account_id,
-                    operator=operator,
-                    invoice_no=invoice.invoice_no,
-                    invoice_code=invoice.invoice_code or "",
-                    direction=invoice.direction,
-                    invoice_type=invoice.invoice_type,
-                    tax_rate=invoice.tax_rate,
-                    amount_with_tax=invoice.amount_with_tax,
-                    tax_amount=tax_amount,
-                    counterparty_name=invoice.counterparty_name,
-                    seller_name=invoice.seller_name,
-                    buyer_name=invoice.buyer_name,
-                    issue_date=invoice.issue_date,
-                    notes=invoice.notes,
-                    items=[it.model_dump() for it in invoice.items],
-                    purchase_order_action=invoice.purchase_order_action,
-                    related_original_invoice_id=invoice.related_original_invoice_id,
-                    is_red_invoice=invoice.is_red_invoice,
-                    change_type=invoice.change_type,
-                    original_business_date=invoice.original_business_date,
-                    change_date=invoice.change_date,
-                    review_status=invoice.review_status,
-                    review_reason=invoice.review_reason,
-                    asset_code=fa.asset_code,
-                    asset_name=fa.asset_name,
-                    category=fa.category,
-                    salvage_rate=fa.salvage_rate,
-                    useful_life=fa.useful_life,
-                    depreciation_method=fa.depreciation_method,
-                    start_date=fa.start_date,
-                    accumulated_depreciation=fa.accumulated_depreciation,
-                    asset_status=fa.asset_status,
-                    # 认证事实随录入携带（GT-D06）；未提供按不适用处理
-                    certification_status=(
-                        invoice.certification_status
-                        or (CertificationStatus.PENDING
-                            if invoice.direction == "in" and invoice.invoice_type == "special"
-                            else CertificationStatus.N_A)),
-                    certification_date=invoice.certification_date)
-                result = dispatch(cmd, db)
+            cmd = build_quick_invoice_command(
+                invoice, account_id=account_id, operator=operator)
+            result = dispatch(cmd, db)
+            if isinstance(cmd, CreateInvoiceWithFixedAsset):
                 db_invoice = result[EntityType.INVOICE.value]
                 db_asset = result["asset"]
             else:
-                cmd = CreateInvoice(
-                    account_id=account_id,
-                    operator=operator,
-                    invoice_no=invoice.invoice_no,
-                    invoice_code=invoice.invoice_code or "",
-                    direction=invoice.direction,
-                    invoice_type=invoice.invoice_type,
-                    tax_rate=invoice.tax_rate,
-                    amount_without_tax=amount_without_tax,
-                    tax_amount=tax_amount,
-                    amount_with_tax=invoice.amount_with_tax,
-                    counterparty_name=invoice.counterparty_name,
-                    seller_name=invoice.seller_name,
-                    buyer_name=invoice.buyer_name,
-                    issue_date=invoice.issue_date,
-                    image_url=invoice.image_url,
-                    notes=invoice.notes,
-                    items=[it.model_dump() for it in invoice.items],
-                    sale_order_action=invoice.sale_order_action,
-                    purchase_order_action=invoice.purchase_order_action,
-                    payment_method=invoice.payment_method or "company",
-                    business_date=invoice.business_date,
-                    advancer_name=invoice.advancer_name,
-                    advance_date=invoice.advance_date,
-                    purpose=invoice.purpose,
-                    related_order_id=invoice.related_order_id,
-                    related_order_type=invoice.related_order_type,
-                    related_original_invoice_id=invoice.related_original_invoice_id,
-                    is_red_invoice=invoice.is_red_invoice,
-                    change_type=invoice.change_type,
-                    original_business_date=invoice.original_business_date,
-                    change_date=invoice.change_date,
-                    review_status=invoice.review_status,
-                    review_reason=invoice.review_reason,
-                    certification_status=(
-                        invoice.certification_status
-                        or (CertificationStatus.PENDING
-                            if invoice.direction == "in" and invoice.invoice_type == "special"
-                            else CertificationStatus.N_A)),
-                    certification_date=invoice.certification_date)
-                db_invoice = dispatch(cmd, db)
+                db_invoice = result
                 db_asset = None
     except ValueError as e:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "创建发票失败，请检查输入数据"})
@@ -522,30 +415,32 @@ async def upload_pdf(
     # BR-27: tax_amount 为外部输入，不推导
     amount_without_tax = without_tax_from(amount_with_tax, tax_amount)
 
-    # 日期解析与唯一性校验由 CreateInvoice Command 负责，路由层不再重复
+    # 日期解析、唯一性与行合法性由 CreateInvoice 的声明单负责，路由不再重复；
+    # 命令组装与 /invoices 共用 services.invoice_entry 一个接缝
     try:
-        cmd = CreateInvoice(
-            account_id=account_id,
-            operator=operator,
-            invoice_no=invoice_no,
-            invoice_code=invoice_code,
-            direction=direction,
-            invoice_type=invoice_type,
-            tax_rate=tax_rate,
-            amount_without_tax=amount_without_tax,
-            tax_amount=tax_amount,
-            amount_with_tax=amount_with_tax,
-            counterparty_name=counterparty_name,
-            issue_date=issue_date,
-            pdf_path=file_path,
-            notes=notes,
-        # GT-D03：进项专票上传后是「待认证」，不是「无需认证」；
-        # 普通票与销项票才是不适用认证。
-        certification_status=(
-            CertificationStatus.PENDING
-            if direction == "in" and invoice_type == "special"
-            else CertificationStatus.N_A),
-        items=[], payment_method='company')
+        cmd = build_invoice_command(
+            InvoiceCreate(
+                invoice_no=invoice_no,
+                invoice_code=invoice_code,
+                direction=direction,
+                invoice_type=invoice_type,
+                tax_rate=tax_rate,
+                amount_without_tax=amount_without_tax,
+                tax_amount=tax_amount,
+                amount_with_tax=amount_with_tax,
+                counterparty_name=counterparty_name,
+                issue_date=issue_date,
+                # GT-D03：进项专票上传后是「待认证」，不是「无需认证」；
+                # 普通票与销项票才是不适用认证。
+                certification_status=(
+                    CertificationStatus.PENDING
+                    if direction == "in" and invoice_type == "special"
+                    else CertificationStatus.N_A),
+                is_red_invoice=False,
+                notes=notes or "",
+            ),
+            account_id=account_id, operator=operator, pdf_path=file_path,
+        )
         db_invoice = dispatch(cmd, db)
     except IntegrityError as ie:
         err_msg = str(ie.orig) if ie.orig else str(ie)

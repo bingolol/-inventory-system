@@ -10,6 +10,9 @@ from decimal import Decimal
 from typing import Any, Optional
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.contract import (
+    AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck,
+)
 from crud.base import log_op
 from engine_bank import BankEngine
 from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG, legal_values_text
@@ -171,8 +174,22 @@ class DeleteBankAccountHandler(CommandHandler):
 
 @dataclass
 class CreateBankTransaction(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不动拦截面
     data: Optional[BankTransactionCreate] = None
+
+    contract = CommandContract(
+        validation_waiver=(
+            "流水入参的合法性（账户归属、日期、金额）由 BankEngine.record_transaction "
+            "在写入时统一判定，重复一次会多查一遍账户；迁移方向是把引擎里的账户归属"
+            "校验提成具名步骤。"),
+        idempotency=IdempotencyDecl(
+            key="data.client_request_id_l1",
+            source="银行流水输入契约的 client_request_id_l1：同账本同号只落一笔，"
+                   "同号换内容按重复提交拒绝"),
+        audit_waiver=(
+            "本批只立契约与幂等；流水的 log_op 仍在 handler 与重放装配里，"
+            "文案迁移随审计一族另批进行。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """同账本内同 client_request_id_l1 已落流水时返回首次结果（幂等重放，#306）。
@@ -510,6 +527,47 @@ class CreateBankEntryHandler(CommandHandler):
 # 现金流量表分类认领
 # ═══════════════════════════════════════════════════════════
 
+def _classify_item_code(cmd) -> str:
+    """认领项目码归一化：去空格转大写。归一化只在这里做，校验与写入共用。"""
+    return (cmd.data.cash_flow_item_code or "").strip().upper() if cmd.data else ""
+
+
+def _require_legal_cash_flow_item(cmd, db) -> None:
+    """项目码必须在现金流量表法定清单内：报表行不是自由文本。"""
+    from crud.finance.cash_flow_classifier import CF_LINE_MAP
+
+    valid_codes = tuple(CF_LINE_MAP)
+    if _classify_item_code(cmd) not in valid_codes:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"现金流量表项目码不合法，只能是：{legal_values_text(valid_codes)}"},
+        )
+
+
+def _load_transaction_for_classification(db: Any, account_id: int, tx_id: int):
+    """取待认领的流水行并加锁；派发器的校验步骤与 handler 共用这一份查询。"""
+    return db.query(BankTransaction).filter(
+        BankTransaction.id == tx_id,
+        BankTransaction.account_id == account_id,
+    ).with_for_update().first()
+
+
+def _require_classifiable_transaction(cmd, db) -> None:
+    """流水必须存在且未冲红：已冲红的流水不再接受分类认领。"""
+    tx = _load_transaction_for_classification(
+        db, cmd.account_id, cmd.bank_transaction_id)
+    if not tx:
+        raise BusinessError(
+            code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
+            data={"bank_transaction_id": cmd.bank_transaction_id},
+        )
+    if tx.is_reversed:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "已冲红的流水不再接受分类认领"},
+        )
+
+
 @dataclass
 class ClassifyBankTransaction(Command):
     """用户明确认领：这笔流水属于现金流量表的哪一行。
@@ -526,35 +584,35 @@ class ClassifyBankTransaction(Command):
     bank_transaction_id: int = 0
     data: Optional[BankTransactionClassify] = None
 
+    contract = CommandContract(
+        validation=(
+            ValidationCheck("cash_flow_item_code_legal", _require_legal_cash_flow_item),
+            ValidationCheck("target_exists_and_not_reversed",
+                            _require_classifiable_transaction),
+        ),
+        audit=lambda cmd, db, result: (
+            AuditRecord(
+                operation="update",
+                entity_type=EntityType.BANK_ENTRY.value,
+                entity_id=cmd.bank_transaction_id,
+                detail=(f"现金流分类认领: {_classify_item_code(cmd)}"
+                        + (f"；依据：{cmd.data.basis.strip()}"
+                           if cmd.data and (cmd.data.basis or "").strip() else "")),
+                business_source={"model": EntityType.BANK_ENTRY.value},
+            ),
+        ),
+    )
+
 
 @register(ClassifyBankTransaction)
 class ClassifyBankTransactionHandler(CommandHandler):
     @writes(BankTransactionClassification.cash_flow_item_code_l1)
     def handle(self, cmd: ClassifyBankTransaction, db: Any) -> Any:
-        from crud.finance.cash_flow_classifier import CF_LINE_MAP
-
-        code = (cmd.data.cash_flow_item_code or "").strip().upper() if cmd.data else ""
-        valid_codes = tuple(CF_LINE_MAP)
-        if code not in valid_codes:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"现金流量表项目码不合法，只能是：{legal_values_text(valid_codes)}"},
-            )
-
-        tx = db.query(BankTransaction).filter(
-            BankTransaction.id == cmd.bank_transaction_id,
-            BankTransaction.account_id == cmd.account_id,
-        ).with_for_update().first()
-        if not tx:
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
-                data={"bank_transaction_id": cmd.bank_transaction_id},
-            )
-        if tx.is_reversed:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "已冲红的流水不再接受分类认领"},
-            )
+        # 项目码合法性与「流水存在且未冲红」由声明单的两个具名步骤把关；
+        # 这里只取归一化后的项目码与已加锁的流水行
+        code = _classify_item_code(cmd)
+        tx = _load_transaction_for_classification(
+            db, cmd.account_id, cmd.bank_transaction_id)
 
         # 改判：旧认领置失效留痕，不删
         previous = db.query(BankTransactionClassification).filter(
@@ -586,9 +644,6 @@ class ClassifyBankTransactionHandler(CommandHandler):
         db.add(claim)
         db.flush()
 
-        log_op(db, cmd.account_id, "update", EntityType.BANK_ENTRY.value, tx.id,
-               f"现金流分类认领: {code}", operator=cmd.operator)
-
         return OperationResult(
             operation=OperationType.UPDATE,
             entity_type=EntityType.BANK_ENTRY,
@@ -597,6 +652,24 @@ class ClassifyBankTransactionHandler(CommandHandler):
             ai_hint="分类已生效，该流水从此有明确依据，不再出现在待确认清单。",
             changes={"cash_flow_item_code": code},
             data={"cash_flow_item_code": code}, success=True).to_dict()
+
+
+def _load_active_classification(db: Any, account_id: int, tx_id: int):
+    """取该流水当前生效的认领行并加锁；派发器校验步骤与 handler 共用这一份查询。"""
+    return db.query(BankTransactionClassification).filter(
+        BankTransactionClassification.bank_transaction_id == tx_id,
+        BankTransactionClassification.account_id == account_id,
+        BankTransactionClassification.is_active == True,  # noqa: E712  SQL 布尔列
+    ).with_for_update().first()
+
+
+def _require_active_classification(cmd, db) -> None:
+    """没有生效认领就无需撤销：明确拒绝，不静默成功。"""
+    if _load_active_classification(db, cmd.account_id, cmd.bank_transaction_id) is None:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "该流水当前没有生效的分类认领，无需撤销"},
+        )
 
 
 @dataclass
@@ -610,27 +683,33 @@ class RevokeBankTransactionClassification(Command):
     bank_transaction_id: int = 0
     reason: str = ""
 
+    contract = CommandContract(
+        validation=(
+            ValidationCheck("active_claim_exists", _require_active_classification),
+        ),
+        audit=lambda cmd, db, result: (
+            AuditRecord(
+                operation="update",
+                entity_type=EntityType.BANK_ENTRY.value,
+                entity_id=cmd.bank_transaction_id,
+                detail=(f"撤销现金流分类认领：{(cmd.reason or '用户撤销').strip()}"
+                        "（认领行保留，仅置失效）"),
+                business_source={"model": EntityType.BANK_ENTRY.value},
+            ),
+        ),
+    )
+
 
 @register(RevokeBankTransactionClassification)
 class RevokeBankTransactionClassificationHandler(CommandHandler):
     def handle(self, cmd: RevokeBankTransactionClassification, db: Any) -> Any:
-        claim = db.query(BankTransactionClassification).filter(
-            BankTransactionClassification.bank_transaction_id == cmd.bank_transaction_id,
-            BankTransactionClassification.account_id == cmd.account_id,
-            BankTransactionClassification.is_active == True,  # noqa: E712  SQL 布尔列
-        ).with_for_update().first()
-        if not claim:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "该流水当前没有生效的分类认领，无需撤销"},
-            )
+        # 「当前有没有生效认领」由声明单的 active_claim_exists 步骤把关
+        claim = _load_active_classification(
+            db, cmd.account_id, cmd.bank_transaction_id)
 
         claim.is_active = False
         claim.revoked_at = datetime.now()
         claim.revoked_reason = (cmd.reason or "用户撤销").strip()
-
-        log_op(db, cmd.account_id, "update", EntityType.BANK_ENTRY.value,
-               cmd.bank_transaction_id, "撤销现金流分类认领", operator=cmd.operator)
 
         return OperationResult(
             operation=OperationType.UPDATE,

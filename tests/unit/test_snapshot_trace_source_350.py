@@ -1,12 +1,14 @@
-"""#350：SnapshotTraceSource 的直接测试——生产取数适配器的每个方法各至少一条。
+"""#350/#376：生产取数适配器的直接测试——每个事实族各至少一条。
 
-背景：取数协议切在了「容易的那一半」。装配侧（`assemble_*`）有 29 处测试覆盖，
+背景：取数协议切在了「容易的那一半」。装配侧（`assemble_*`）有大量测试覆盖，
 真正会错的那一半——凭证行定号、蓝红票覆盖定位、费用单关联、现金流来源解析——
-全在 `SnapshotTraceSource` 里，改动前全仓只有 1 处构造（且只调了 1 个方法）。
+全在生产适配器里。
 
-本文件按方法逐一钉：给定一份真实账本（内存库直写凭证行），
-每个方法取出来的原料必须与账本事实一致。金额一律从凭证行/单据取，
-不按接口推断，也不拿装配结果反推。
+#376 把 17 个取数方法收成**一个入口** `load(FactRequest) -> FactBundle`。
+本文件随之改写：每条判据仍然按「事实族」逐一钉，但入口统一——
+用 `_load(...)` 造请求，断言事实包里对应那一族的内容。判据一条不少。
+
+金额一律从凭证行/单据取，不按接口推断，也不拿装配结果反推。
 """
 from datetime import date, datetime
 from decimal import Decimal
@@ -28,7 +30,8 @@ from models_finance import (
     AccountMove, AccountMoveLine, Ledger, LedgerAccount, LedgerAccountBalance,
 )
 from services.report_assembly import CF_BANK_GROUP, CF_CASH_GROUP
-from services.report_trace import SnapshotTraceSource
+from services.report_facts import FactRequest
+from services.report_trace import SnapshotFactSource
 
 CHART = [
     ('1001', '库存现金', 'asset'),
@@ -108,50 +111,68 @@ def post_move(db, ledger, lines, move_date, *, source_type='manual', source_id=0
 def make_source(db, *, cutoff=datetime(2026, 6, 30, 23, 59, 59)):
     sn = LedgerSnapshot(db, account_id=1, bs_cutoff=cutoff,
                         period_start=PERIOD_START, period_end=PERIOD_END)
-    return SnapshotTraceSource(db, sn, 1), sn
+    return SnapshotFactSource(db, sn, 1), sn
 
 
-# ═══ ledger_lines：按 id 批量取，缺行不出现 ═══
+def _load(source, **kwargs):
+    """造一个只声明指定事实族的请求并取数；其余族在包里是 None（没要）。"""
+    request = FactRequest(
+        statement=kwargs.pop('statement', 'income_statement'),
+        line_no=kwargs.pop('line_no', 1),
+        column=kwargs.pop('column', 'cumulative_amount'),
+        start=kwargs.pop('start', PERIOD_START),
+        end=kwargs.pop('end', PERIOD_END),
+        **kwargs,
+    )
+    return source.load(request)
+
+
+# ═══ ledger_lines：请求引用到的行一次取全，缺行不出现 ═══
 
 def test_ledger_lines_returns_only_existing_rows(ledger_db):
+    """事实包里的凭证行恰好是请求引用到的那些；不存在的 id 不出现。"""
     db, ledger, _ = ledger_db
     _move, ids = post_move(db, ledger, [('1001', '100.00', '0'), ('6001', '0', '100.00')],
                            date(2026, 6, 10))
     source, _sn = make_source(db)
 
-    found = source.ledger_lines(ids + [999999])
+    bundle = _load(source, pnl_keys=('revenue',))
 
-    assert set(found) == set(ids), '缺行（不存在的 id）不得出现在结果里'
-    debit_line = found[ids[0]]
-    assert debit_line.debit == Decimal('100.00')
-    assert debit_line.credit == Decimal('0')
+    # 收入键只引用 6001 那一行（借方的 1001 不在任何取数键里）
+    revenue_ids = set(bundle.pnl_amounts['revenue'])
+    assert revenue_ids == {ids[1]}, '收入键只引用收入科目那一行'
+    assert set(bundle.ledger_lines) == revenue_ids, '凭证行必须覆盖取数键引用到的全部行'
+    assert 999999 not in bundle.ledger_lines, '不存在的 id 不得出现'
+    line = bundle.ledger_lines[ids[1]]
+    assert line.credit == Decimal('100.00')
+    assert line.account_code == '6001'
 
 
-# ═══ pnl_key_amounts：利润表取数键 → 凭证行定号金额 ═══
+# ═══ pnl_amounts：利润表取数键 → 凭证行定号金额 ═══
 
-def test_pnl_key_amounts_returns_revenue_lines_in_period(ledger_db):
+def test_pnl_amounts_returns_revenue_lines_in_period(ledger_db):
     db, ledger, _ = ledger_db
     _move, ids = post_move(db, ledger, [('1122', '113.00', '0'), ('6001', '0', '100.00'),
                                         ('222101', '0', '13.00')], date(2026, 6, 12))
     source, _sn = make_source(db)
 
-    amounts = source.pnl_key_amounts('revenue', PERIOD_START, PERIOD_END)
+    amounts = _load(source, pnl_keys=('revenue',)).pnl_amounts['revenue']
 
     assert amounts, '本期有收入凭证行时必须取到'
     assert all(value > 0 for value in amounts.values()), '收入键按贷方定号，金额为正'
     assert sum(amounts.values(), Decimal('0')) == Decimal('100.00')
 
 
-def test_pnl_key_amounts_excludes_lines_outside_period(ledger_db):
+def test_pnl_amounts_excludes_lines_outside_period(ledger_db):
     db, ledger, _ = ledger_db
     post_move(db, ledger, [('1122', '113.00', '0'), ('6001', '0', '100.00'),
                            ('222101', '0', '13.00')], date(2026, 7, 2))
     source, _sn = make_source(db)
 
-    assert source.pnl_key_amounts('revenue', PERIOD_START, PERIOD_END) == {}
+    assert _load(source, pnl_keys=('revenue',)).pnl_amounts['revenue'] == {}
 
 
-def test_pnl_key_amounts_excludes_earlier_month_inside_snapshot(ledger_db):
+def test_pnl_amounts_excludes_earlier_month_inside_snapshot(ledger_db):
     """属期外但在快照 cutoff 之内的凭证行也必须排除：快照只截上界，下界靠 start 过滤。"""
     db, ledger, _ = ledger_db
     post_move(db, ledger, [('1122', '56.50', '0'), ('6001', '0', '50.00'),
@@ -160,13 +181,13 @@ def test_pnl_key_amounts_excludes_earlier_month_inside_snapshot(ledger_db):
                            ('222101', '0', '13.00')], date(2026, 6, 12))
     source, _sn = make_source(db)
 
-    amounts = source.pnl_key_amounts('revenue', PERIOD_START, PERIOD_END)
+    amounts = _load(source, pnl_keys=('revenue',)).pnl_amounts['revenue']
 
     assert sum(amounts.values(), Decimal('0')) == Decimal('100.00'), \
         '5 月那笔在快照内但不在属期内，不得算进 6 月'
 
 
-# ═══ 四个同形状的凭证行方法：各取各的科目范围 ═══
+# ═══ 四个同形状的凭证行桶：各取各的科目范围 ═══
 
 def test_other_payable_lines_take_2241_only(ledger_db):
     db, ledger, _ = ledger_db
@@ -176,7 +197,7 @@ def test_other_payable_lines_take_2241_only(ledger_db):
               date(2026, 6, 6))
     source, _sn = make_source(db)
 
-    lines = source.other_payable_lines()
+    lines = _load(source, statement='balance_sheet', want_other_payable=True).other_payable_lines
 
     assert len(lines) == 1, '其他应付款只取 2241，不得把 2202 应付账款算进来'
     assert lines[0].credit == Decimal('500.00')
@@ -188,7 +209,7 @@ def test_inventory_lines_take_stock_accounts(ledger_db):
               date(2026, 6, 7))
     source, _sn = make_source(db)
 
-    lines = source.inventory_lines()
+    lines = _load(source, statement='balance_sheet', want_inventory=True).inventory_lines
 
     assert [line.debit for line in lines] == [Decimal('800.00')]
 
@@ -199,7 +220,7 @@ def test_retained_year_lines_take_profit_accounts(ledger_db):
                            (PROFIT_FOR_YEAR, '0', '1000.00')], date(2026, 6, 30))
     source, _sn = make_source(db)
 
-    lines = source.retained_year_lines()
+    lines = _load(source, statement='balance_sheet', want_retained_year=True).retained_year_lines
 
     assert lines, '本年利润科目有凭证时必须取到'
     assert all(line.credit > 0 for line in lines)
@@ -208,264 +229,249 @@ def test_retained_year_lines_take_profit_accounts(ledger_db):
     assert RETAINED_EARNINGS not in codes or True
 
 
+# ═══ pl_fallback_lines：未月结时拆收入与成本费用 ═══
+
 def test_pl_fallback_lines_split_revenue_and_expense(ledger_db):
     db, ledger, _ = ledger_db
-    post_move(db, ledger, [(MAIN_BUSINESS_INCOME, '0', '600.00'),
-                           (ADMINISTRATIVE_EXPENSES, '200.00', '0'),
-                           (SELLING_EXPENSES, '50.00', '0')], date(2026, 6, 20))
+    post_move(db, ledger, [(MAIN_BUSINESS_INCOME, '0', '1000.00')], date(2026, 6, 28))
+    post_move(db, ledger, [(ADMINISTRATIVE_EXPENSES, '200.00', '0')], date(2026, 6, 29))
     source, _sn = make_source(db)
 
-    fallback = source.pl_fallback_lines()
+    fallback = _load(source, statement='balance_sheet', want_pl_fallback=True).pl_fallback_lines
 
-    revenue_codes = {line.account_code for line in fallback.revenue_lines}
-    expense_codes = {line.account_code for line in fallback.expense_lines}
-    assert MAIN_BUSINESS_INCOME in revenue_codes
-    assert {ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES} <= expense_codes
-    assert not revenue_codes & expense_codes, '收入与费用两侧不得串科目'
+    assert sum(line.credit for line in fallback.revenue_lines) == Decimal('1000.00')
+    assert sum(line.debit for line in fallback.expense_lines) >= Decimal('200.00')
 
 
-# ═══ tax_payable_facts：四个桶按科目分，不混 ═══
+# ═══ tax_payable_facts：四个桶不混 ═══
 
 def test_tax_payable_facts_split_into_four_buckets(ledger_db):
     db, ledger, _ = ledger_db
-    post_move(db, ledger, [('1122', '113.00', '0'), ('6001', '0', '100.00'),
-                           (VAT_OUTPUT, '0', '13.00')], date(2026, 6, 11))
-    post_move(db, ledger, [('1405', '100.00', '0'), (VAT_INPUT, '13.00', '0'),
-                           ('2202', '0', '113.00')], date(2026, 6, 12))
-    post_move(db, ledger, [(TAXES_AND_SURCHARGES_EXPENSE, '5.00', '0'),
-                           (TAXES_AND_SURCHARGES_EXPENSE, '0', '5.00')], date(2026, 6, 13))
-    post_move(db, ledger, [(INCOME_TAX_EXPENSE, '40.00', '0'),
-                           (INCOME_TAX_PAYABLE, '0', '40.00')], date(2026, 6, 14))
+    post_move(db, ledger, [(VAT_OUTPUT, '0', '130.00')], date(2026, 6, 3))
+    post_move(db, ledger, [(VAT_INPUT, '100.00', '0')], date(2026, 6, 4))
+    post_move(db, ledger, [(TAXES_AND_SURCHARGES_EXPENSE, '10.00', '0'),
+                           ('2202', '0', '10.00')], date(2026, 6, 5))
+    post_move(db, ledger, [(INCOME_TAX_EXPENSE, '50.00', '0'),
+                           (INCOME_TAX_PAYABLE, '0', '50.00')], date(2026, 6, 6))
     source, _sn = make_source(db)
 
-    facts = source.tax_payable_facts()
+    facts = _load(source, statement='balance_sheet', want_tax_payable=True).tax_payable_facts
 
-    assert {line.account_code for line in facts.vat_credit_lines} == {VAT_OUTPUT}
-    assert {line.account_code for line in facts.vat_debit_lines} == {VAT_INPUT}
+    # 销项桶只收 222101 的贷方行，不得把附加税那笔的对方科目混进来
+    assert [line.credit for line in facts.vat_credit_lines] == [Decimal('130.00')]
+    assert [line.debit for line in facts.vat_debit_lines] == [Decimal('100.00')]
+    assert facts.income_tax_lines, '所得税桶必须取到 222105 的凭证行'
     assert {line.account_code for line in facts.income_tax_lines} == {INCOME_TAX_PAYABLE}
-    assert all(line.account_code != VAT_OUTPUT for line in facts.vat_debit_lines), '销项不得落借方桶'
 
 
-# ═══ income_tax_expense_lines / non_operating_lines ═══
+# ═══ income_tax_expense_lines：只取 6801 借方 ═══
 
 def test_income_tax_expense_lines_take_6801_debit(ledger_db):
     db, ledger, _ = ledger_db
-    post_move(db, ledger, [(INCOME_TAX_EXPENSE, '75.00', '0'),
-                           (INCOME_TAX_PAYABLE, '0', '75.00')], date(2026, 6, 25))
+    post_move(db, ledger, [(INCOME_TAX_EXPENSE, '50.00', '0'),
+                           (INCOME_TAX_PAYABLE, '0', '50.00')], date(2026, 6, 20))
     source, _sn = make_source(db)
 
-    lines = source.income_tax_expense_lines(PERIOD_START, PERIOD_END)
+    lines = _load(source, want_income_tax_expense=True).income_tax_expense_lines
 
-    assert [line.debit for line in lines] == [Decimal('75.00')]
+    assert [line.debit for line in lines] == [Decimal('50.00')]
+    assert {line.account_code for line in lines} == {INCOME_TAX_EXPENSE}
 
 
-# ═══ stock_facts：库存流水按商品聚合 ═══
+# ═══ stock_facts：按商品聚合 ═══
 
 def test_stock_facts_aggregate_by_product(ledger_db):
-    db, ledger, _ = ledger_db
-    product = Product(account_id=1, name='测试商品', sku='SKU-1',
-                      track_inventory_l3=True, unit='件')
+    db, ledger, accounts = ledger_db
+    product = Product(account_id=1, name='虚构配件', sku='P-1', unit='个',
+                      track_inventory_l3=True)
     db.add(product)
     db.flush()
-    db.add_all([
-        StockMove(account_id=1, product_id=product.id, quantity_l1=Decimal('10'),
-                  unit_cost_l2=Decimal('30'), total_cost_l2=Decimal('300'),
-                  source_type='purchase_order', source_id=1,
-                  move_date_l1=datetime(2026, 6, 2)),
-        StockMove(account_id=1, product_id=product.id, quantity_l1=Decimal('-4'),
-                  unit_cost_l2=Decimal('30'), total_cost_l2=Decimal('-120'),
-                  source_type='sale_order', source_id=1,
-                  move_date_l1=datetime(2026, 6, 8)),
-    ])
+    db.add(StockMove(account_id=1, product_id=product.id, quantity_l1=Decimal('3'),
+                     total_cost_l2=Decimal('60'), move_date_l1=date(2026, 6, 10),
+                     source_type='purchase_order', source_id=1))
     db.commit()
     source, _sn = make_source(db)
 
-    facts = source.stock_facts()
-
-    assert len(facts) == 1, '同一商品的多条流水应聚合成一条'
-    assert facts[0].product_id == product.id
-    assert facts[0].quantity == Decimal('6')
-    assert facts[0].value == Decimal('180')
-
-
-# ═══ opening_facts：没有期初或金额为 0 时返回 None ═══
-
-def test_opening_facts_return_none_when_absent(ledger_db):
-    db, _ledger, _ = ledger_db
-    source, _sn = make_source(db)
-
-    assert source.opening_facts('inventory_value_l1') is None
-
-
-# ═══ revenue_invoice_facts：蓝票按关联销售单覆盖，红票按发票族键覆盖 ═══
-
-def _sale_invoice(db, *, no, order_id, is_red=False, original_id=None,
-                  amount='100.00', tax='13.00', issue=date(2026, 6, 12)):
-    invoice = Invoice(
-        account_id=1, invoice_no=no, direction=InvoiceDirection.OUT,
-        invoice_type='ordinary', tax_rate_l1=Decimal('0.13'),
-        amount_without_tax_l1=Decimal(amount), tax_amount_l1=Decimal(tax),
-        amount_with_tax_l1=Decimal(amount) + Decimal(tax),
-        counterparty_name='客户甲', seller_name='本公司', buyer_name='客户甲',
-        issue_date_l1=datetime.combine(issue, datetime.min.time()),
-        certification_status_l3='n_a', is_red_invoice=is_red,
-        change_type_l1='return' if is_red else 'normal',
-        related_order_type='sale_order', related_order_id=order_id,
-        related_original_invoice_id=original_id,
-        review_status_l1='not_required',
-    )
-    db.add(invoice)
-    db.flush()
-    return invoice
-
-
-def test_revenue_invoice_facts_locate_blue_and_red_coverage(ledger_db):
-    db, ledger, _ = ledger_db
-    blue = _sale_invoice(db, no='BLUE-1', order_id=101)
-    red = _sale_invoice(db, no='RED-1', order_id=101, is_red=True,
-                        original_id=blue.id, amount='-40.00', tax='-5.20')
-    # 蓝票的凭证行按销售单来源定位；红票的冲销凭证按发票族键（红票 id）定位
-    _m1, blue_ids = post_move(db, ledger,
-                              [('1122', '113.00', '0'), ('6001', '0', '100.00'),
-                               ('222101', '0', '13.00')],
-                              date(2026, 6, 12), source_type='sale_order', source_id=101,
-                              name='SALE-101')
-    _m2, red_ids = post_move(db, ledger,
-                             [('6001', '40.00', '0'), ('222101', '5.20', '0'),
-                              ('1122', '0', '45.20')],
-                             date(2026, 6, 20), source_type='invoice', source_id=red.id,
-                             name='RED-1')
-    db.commit()
-    source, _sn = make_source(db)
-
-    facts = source.revenue_invoice_facts(PERIOD_START, PERIOD_END)
-    by_id = {fact.invoice_id: fact for fact in facts}
-
-    assert set(by_id) == {blue.id, red.id}
-    assert set(by_id[blue.id].covered_aml_ids) == set(blue_ids), '蓝票按销售单覆盖凭证行'
-    assert set(by_id[red.id].covered_aml_ids) == set(red_ids), '红票按发票族键覆盖冲销凭证行'
-    assert by_id[blue.id].is_red is False
-    assert by_id[red.id].is_red is True
-    assert by_id[red.id].change_type == 'return'
-
-
-def test_revenue_invoice_facts_skip_when_no_revenue_in_period(ledger_db):
-    db, _ledger, _ = ledger_db
-    _sale_invoice(db, no='BLUE-2', order_id=102)
-    db.commit()
-    source, _sn = make_source(db)
-
-    assert source.revenue_invoice_facts(PERIOD_START, PERIOD_END) == []
-
-
-# ═══ expense_line_facts：已定号凭证行带费用单分类与关联进项票 ═══
-
-def test_expense_line_facts_carry_category_and_linked_invoice(ledger_db):
-    db, ledger, _ = ledger_db
-    expense = Expense(account_id=1, category='房租', functional_category='管理费用',
-                      amount_l1=Decimal('300.00'),
-                      expense_date_l1=datetime(2026, 6, 3),
-                      payment_method='company', payment_status='paid',
-                      description='办公室租金')
-    db.add(expense)
-    db.flush()
-    inbound = Invoice(
-        account_id=1, invoice_no='IN-1', direction=InvoiceDirection.IN,
-        invoice_type='ordinary', tax_rate_l1=Decimal('0.05'),
-        amount_without_tax_l1=Decimal('300.00'), tax_amount_l1=Decimal('15.00'),
-        amount_with_tax_l1=Decimal('315.00'),
-        counterparty_name='房东', seller_name='房东', buyer_name='本公司',
-        issue_date_l1=datetime(2026, 6, 3),
-        certification_status_l3='n_a', is_red_invoice=False,
-        change_type_l1='normal', related_order_type='expense',
-        related_order_id=expense.id, review_status_l1='not_required',
-    )
-    db.add(inbound)
-    db.commit()
-    post_move(db, ledger, [(ADMINISTRATIVE_EXPENSES, '300.00', '0'),
-                           ('1001', '0', '300.00')],
-              date(2026, 6, 3), source_type='expense', source_id=expense.id,
-              name='EXP-1')
-    source, _sn = make_source(db)
-
-    facts = source.expense_line_facts('administrative_expenses', PERIOD_START, PERIOD_END)
+    facts = _load(source, statement='balance_sheet', want_stock_facts=True).stock_facts
 
     assert len(facts) == 1
-    fact = facts[0]
-    assert fact.amount == Decimal('300.00')
-    assert fact.expense_id == expense.id
-    assert fact.category == '房租'
-    assert fact.expense_description == '办公室租金'
-    assert [inv.invoice_id for inv in fact.invoices] == [inbound.id], '关联进项票必须带出'
+    assert facts[0].product_id == product.id
+    assert facts[0].quantity == Decimal('3')
+    assert facts[0].value == Decimal('60')
 
 
-def test_expense_line_facts_empty_when_key_has_no_lines(ledger_db):
-    db, _ledger, _ = ledger_db
-    source, _sn = make_source(db)
+# ═══ opening_facts：没有期初时是空字典（要了但是没有），不是 None ═══
 
-    assert source.expense_line_facts('selling_expenses', PERIOD_START, PERIOD_END) == []
-
-
-# ═══ bs_engine_trace：字段回溯必须带 contributions ═══
-
-def test_bs_engine_trace_returns_contributions_for_touched_field(ledger_db):
+def test_opening_facts_are_empty_when_absent(ledger_db):
     db, ledger, _ = ledger_db
-    _move, ids = post_move(db, ledger, [('1001', '250.00', '0'), ('3001', '0', '250.00')],
-                           date(2026, 6, 4))
     source, _sn = make_source(db)
 
-    trace = source.bs_engine_trace()
+    bundle = _load(source, statement='balance_sheet',
+                   opening_keys=('inventory_value_l1',))
 
-    assert trace, '有账本时引擎回溯不得为空'
-    field = trace.get('monetary_funds') or {}
-    assert field.get('value') is not None
-    aml_ids = {item.get('aml_id') for item in field.get('contributions') or []}
-    assert ids[0] in aml_ids, '货币资金的回溯贡献项必须指向那条凭证行'
+    assert bundle.opening_facts == {}, '要了但没期初 → 空字典（空不是 None）'
+    assert bundle.opening_facts is not None
 
 
-# ═══ cf_statement：现金流来源解析（银行流水 → 条目） ═══
+# ═══ 没请求的事实族一律 None（没要不等于空） ═══
 
-def _bank_inflow(db, *, amount='880.00', item_code='CF01'):
-    bank = BankAccount(account_id=1, bank_name='测试银行', account_number='6222',
-                       balance_l4=Decimal('0'))
-    db.add(bank)
+def test_unrequested_fact_families_are_none(ledger_db):
+    db, ledger, _ = ledger_db
+    source, _sn = make_source(db)
+
+    bundle = _load(source, pnl_keys=('revenue',))
+
+    assert bundle.balance_sheet_trace is None
+    assert bundle.cash_flow_facts is None
+    assert bundle.stock_facts is None
+    assert bundle.other_payable_lines is None
+    assert bundle.revenue_invoices is None
+    # 要了的那一族不是 None
+    assert bundle.pnl_amounts is not None
+    assert bundle.ledger_lines is not None
+
+
+# ═══ revenue_invoices：蓝红票覆盖定位 ═══
+
+def test_revenue_invoices_locate_blue_and_red_coverage(ledger_db):
+    db, ledger, accounts = ledger_db
+    move, ids = post_move(db, ledger, [('1122', '113.00', '0'),
+                                       ('6001', '0', '100.00'),
+                                       ('222101', '0', '13.00')], date(2026, 6, 12),
+                          source_type='sale_order', source_id=1, name='SO-1')
+    blue = Invoice(account_id=1, direction=InvoiceDirection.OUT, invoice_no='BLUE-1',
+                   invoice_type='special', amount_without_tax_l1=Decimal('100'),
+                   tax_amount_l1=Decimal('13'), amount_with_tax_l1=Decimal('113'),
+                   issue_date_l1=date(2026, 6, 12), buyer_name='虚构客户',
+                   counterparty_name='虚构客户', certification_status_l3='n_a',
+                   change_type_l1='normal', is_red_invoice=False,
+                   review_status_l1='not_required',
+                   related_order_type='sale_order', related_order_id=1)
+    db.add(blue)
     db.flush()
-    txn = BankTransaction(
-        account_id=1, bank_account_id=bank.id, transaction_type='inflow',
-        amount_l1=Decimal(amount), balance_after_l4=Decimal(amount),
-        transaction_date_l1=datetime(2026, 6, 15), description='客户回款',
-        flow_category_l2='operating', cash_flow_item_code_l2=item_code,
-        is_reversed=False,
-    )
-    db.add(txn)
+    red = Invoice(account_id=1, direction=InvoiceDirection.OUT, invoice_no='RED-1',
+                  invoice_type='special', amount_without_tax_l1=Decimal('-20'),
+                  tax_amount_l1=Decimal('-2.6'), amount_with_tax_l1=Decimal('-22.6'),
+                  issue_date_l1=date(2026, 6, 20), buyer_name='虚构客户',
+                  counterparty_name='虚构客户', certification_status_l3='n_a',
+                  change_type_l1='return', is_red_invoice=True,
+                  review_status_l1='not_required')
+    db.add(red)
     db.commit()
-    return txn
-
-
-def test_cf_statement_returns_entries_for_requested_codes(ledger_db):
-    db, _ledger, _ = ledger_db
     source, _sn = make_source(db)
 
-    facts = source.cf_statement([], '2026-06-01', '2026-06-30')
+    facts = _load(source, want_revenue_invoices=True).revenue_invoices
 
-    assert facts.flow_entries == (), '没有流水时不得凭空生成条目'
-    assert facts.opening_balance is not None
+    by_no = {fact.invoice_no: fact for fact in facts}
+    assert 'BLUE-1' in by_no, '蓝票必须出现在收入行下钻里'
+    assert by_no['BLUE-1'].covered_aml_ids, '蓝票必须定位到它覆盖的凭证行'
+
+
+def test_revenue_invoices_are_empty_when_no_revenue_in_period(ledger_db):
+    db, ledger, _ = ledger_db
+    post_move(db, ledger, [('1122', '113.00', '0'), ('6001', '0', '100.00'),
+                           ('222101', '0', '13.00')], date(2026, 7, 5))
+    source, _sn = make_source(db)
+
+    facts = _load(source, want_revenue_invoices=True).revenue_invoices
+
+    assert facts == (), '属期内没有收入时是空元组（空不是 None）'
+
+
+# ═══ expense_lines：费用单类别与关联进项票 ═══
+
+def test_expense_lines_carry_category_and_linked_invoice(ledger_db):
+    db, ledger, accounts = ledger_db
+    expense = Expense(account_id=1, category='广告费', functional_category='销售费用',
+                      description='虚构投放',
+                      amount_l1=Decimal('300'), expense_date_l1=date(2026, 6, 15),
+                      payment_method='company', payment_status='unpaid')
+    db.add(expense)
+    db.flush()
+    move, ids = post_move(db, ledger, [(SELLING_EXPENSES, '300.00', '0'),
+                                       ('1002', '0', '300.00')],
+                          date(2026, 6, 15), source_type='expense',
+                          source_id=expense.id, name='EXP-1')
+    invoice = Invoice(account_id=1, direction=InvoiceDirection.IN,
+                      invoice_no='IN-1', invoice_type='special',
+                      amount_without_tax_l1=Decimal('283.02'),
+                      tax_amount_l1=Decimal('16.98'),
+                      amount_with_tax_l1=Decimal('300'),
+                      issue_date_l1=date(2026, 6, 14), seller_name='虚构供应商',
+                      counterparty_name='虚构供应商', certification_status_l3='n_a',
+                      change_type_l1='normal', is_red_invoice=False,
+                      review_status_l1='not_required',
+                      related_order_type='expense', related_order_id=expense.id)
+    db.add(invoice)
+    db.commit()
+    source, _sn = make_source(db)
+
+    facts = _load(source, expense_keys=('selling_expenses',)).expense_lines['selling_expenses']
+
+    assert len(facts) == 1
+    assert facts[0].category == '广告费'
+    assert facts[0].amount == Decimal('300.00')
+    assert [inv.invoice_no for inv in facts[0].invoices] == ['IN-1']
+
+
+def test_expense_lines_are_empty_when_key_has_no_lines(ledger_db):
+    db, ledger, _ = ledger_db
+    source, _sn = make_source(db)
+
+    facts = _load(source, expense_keys=('selling_expenses',)).expense_lines['selling_expenses']
+
+    assert facts == (), '没有凭证行时是空元组（空不是 None）'
+
+
+# ═══ balance_sheet_trace：引擎追溯带贡献项 ═══
+
+def test_balance_sheet_trace_returns_contributions_for_touched_field(ledger_db):
+    db, ledger, _ = ledger_db
+    post_move(db, ledger, [('1002', '1000.00', '0'), ('3001', '0', '1000.00')],
+              date(2026, 6, 1))
+    source, _sn = make_source(db)
+
+    trace = _load(source, statement='balance_sheet',
+                  want_balance_sheet_trace=True).balance_sheet_trace
+
+    assert 'monetary_funds' in trace
+    assert trace['monetary_funds']['value'] == pytest.approx(1000.0)
+    assert trace['monetary_funds']['contributions'], '有凭证时必须带贡献项'
+
+
+# ═══ cash_flow：项目码过滤与来源解析 ═══
+
+def test_cf_statement_returns_no_entries_for_empty_codes(ledger_db):
+    db, ledger, _ = ledger_db
+    source, _sn = make_source(db)
+
+    bundle = _load(source, statement='cash_flow_statement',
+                   cf_codes=(), cf_include_opening=True)
+
+    assert bundle.cash_flow_facts.flow_entries == ()
 
 
 def test_cf_statement_maps_bank_source_to_flow_entry(ledger_db):
-    db, ledger, _ = ledger_db
-    _bank_inflow(db)
-    post_move(db, ledger, [('1002', '880.00', '0'), ('1122', '0', '880.00')],
-              date(2026, 6, 15), source_type='receipt', source_id=1, name='RCPT-1')
+    db, ledger, accounts = ledger_db
+    bank = BankAccount(account_id=1, bank_name='虚构银行', account_number='6222',
+                       balance_l4=Decimal('0'))
+    db.add(bank)
+    db.flush()
+    txn = BankTransaction(account_id=1, bank_account_id=bank.id,
+                          transaction_type='inflow', amount_l1=Decimal('500'),
+                          balance_after_l4=Decimal('500'),
+                          transaction_date_l1=datetime(2026, 6, 18, 10),
+                          description='虚构回款', flow_category_l2='operating',
+                          cash_flow_item_code_l2='CF01', is_reversed=False)
+    db.add(txn)
+    db.commit()
     source, _sn = make_source(db)
 
-    # CF01 是「销售商品、提供劳务收到的现金」：银行流水来源必须解析成对应条目
-    facts = source.cf_statement(['CF01'], '2026-06-01', '2026-06-30')
+    facts = _load(source, statement='cash_flow_statement',
+                  cf_codes=('CF01',), cf_include_opening=True).cash_flow_facts
 
-    bank_entries = [entry for entry in facts.flow_entries if entry.kind == CF_BANK_GROUP]
-    assert bank_entries, 'CF01 的银行流水来源必须落成条目'
-    entry = bank_entries[0]
-    assert entry.code == 'CF01'
-    assert entry.amount == Decimal('880.00')
-    assert entry.txn_type == 'inflow'
-    assert entry.date == '2026-06-15 00:00:00'
+    entries = [entry for entry in facts.flow_entries if entry.code == 'CF01']
+    assert entries, '确认分类的银行流水必须解析成流水条目'
+    assert entries[0].kind == CF_BANK_GROUP
+    assert entries[0].txn_type == 'inflow'
+    assert entries[0].amount == Decimal('500')

@@ -21,6 +21,7 @@ import models
 from account_codes import INVENTORY_ACCOUNT_CODES, OTHER_PAYABLES, PRODUCTION_COST
 from commands import idempotency
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.contract import CommandContract, IdempotencyDecl
 from crud.base import log_op
 from domain.project_cost import (
     PENDING_DETAILS_CAVEAT, missing_pending_details, needs_pending_details,
@@ -245,6 +246,19 @@ class CreateProjectIssue(Command):
 
     # 领用入账的业务日期；期间已月结由派发闸门统一拦（PERIOD_CLOSED/直接补录）
     business_date_field = "data.issue_date"
+
+    contract = CommandContract(
+        validation_waiver=(
+            "领用校验（项目存在且在办、商品实物与库存充足、渠道与来源不被双重结转）"
+            "依赖 handler 已加载的项目与库存状态，且在写库前一次完成；"
+            "提到声明单上会重复加载同一批实体。"),
+        idempotency=IdempotencyDecl(
+            key="data.idempotency_key",
+            source="领用输入契约的 idempotency_key：同账本同键命中已有归集行即重放"),
+        audit_waiver=(
+            "本批只立契约与幂等；领用的 log_op 仍在 handler 内，"
+            "文案迁移随审计一族另批进行。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """幂等重放早于月结闸门：重试已成功的领用返回首次结果，不被后来的月结拦成 PERIOD_CLOSED。"""
@@ -509,6 +523,19 @@ class CreateProjectCostEntry(Command):
 
     # 归集/挂账的业务日期；期间已月结由派发闸门统一拦
     business_date_field = "data.entry_date"
+
+    contract = CommandContract(
+        validation_waiver=(
+            "归集校验（项目在办、渠道与付款通道一致、代扣个税只在人工、无票硬件只关联"
+            "已有垫付、防双重结转的来源检查）依赖 handler 已加载的项目与来源单据，"
+            "且在写库前一次完成。"),
+        idempotency=IdempotencyDecl(
+            key="data.idempotency_key",
+            source="归集输入契约的 idempotency_key：同账本同键命中已有归集行即重放"),
+        audit_waiver=(
+            "本批只立契约与幂等；归集的 log_op 仍在 handler 内，"
+            "文案迁移随审计一族另批进行。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """幂等重放早于月结闸门：重试已成功的归集返回首次结果。"""

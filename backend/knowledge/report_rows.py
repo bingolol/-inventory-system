@@ -3,7 +3,10 @@
 field_keys 是 DSL Field；template_keys 是模板直接读取、但不在 DSL 定义里的
 利润表明细键（如 resource_tax、interest_net_expense）。
 两者都为空 = 模板行当前没有取数来源，建显式 gap。
+
+现金流量表的行次、官方名称与项目码来自唯一真相源 reports/cash_flow_lines.py。
 """
+from reports.cash_flow_lines import CASH_FLOW_ITEMS
 from reports.definitions.balance_sheet import TAX_PAYABLE_FIELD
 
 TEMPLATE_EXTRA_KEYS = {
@@ -112,28 +115,10 @@ TEMPLATE_REPORT_ROWS = {
         (32, '四、净利润（净亏损以“-”号填列）', ('net_profit',)),
     ],
     'cash_flow_statement': [
-        (1, '销售产成品、商品、提供劳务收到的现金', ('CF01',)),
-        (2, '收到其他与经营活动有关的现金', ('CF02',)),
-        (3, '购买原材料、商品、接受劳务支付的现金', ('CF03',)),
-        (4, '支付的职工薪酬', ('CF04',)),
-        (5, '支付的税费', ('CF05',)),
-        (6, '支付其他与经营活动有关的现金', ('CF06',)),
-        (7, '经营活动产生的现金流量净额', ('net_operating',)),
-        (8, '收回短期投资、长期债券投资和长期股权投资收到的现金', ('CF08',)),
-        (9, '取得投资收益收到的现金', ('CF09',)),
-        (10, '处置固定资产、无形资产和其他非流动资产收回的现金净额', ('CF10',)),
-        (11, '短期投资、长期债券投资和长期股权投资支付的现金', ('CF11',)),
-        (12, '购建固定资产、无形资产和其他非流动资产支付的现金', ('CF12',)),
-        (13, '投资活动产生的现金流量净额', ('net_investing',)),
-        (14, '取得借款收到的现金', ('CF14',)),
-        (15, '吸收投资者投资收到的现金', ('CF15',)),
-        (16, '偿还借款本金支付的现金', ('CF16',)),
-        (17, '偿还借款利息支付的现金', ('CF17',)),
-        (18, '分配利润支付的现金', ('CF18',)),
-        (19, '筹资活动产生的现金流量净额', ('net_financing',)),
-        (20, '四、现金净增加额', ('net_cash_flow',)),
-        (21, '加：期初现金余额', ('beginning_cash',)),
-        (22, '五、期末现金余额', ('ending_cash',)),
+        # 行次、官方名称、项目码的唯一真相源在 reports/cash_flow_lines.py；
+        # 这里只投影成「行次 → 取数键」，不再各写一份行名与行次。
+        (item.line_no, item.official_name, (item.code,))
+        for item in CASH_FLOW_ITEMS
     ],
 }
 
