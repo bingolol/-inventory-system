@@ -78,6 +78,10 @@ def _borrowed_ref(column: str, reason: str) -> GapRow:
 
 GAP_ROWS: tuple[GapRow, ...] = (
     # ═══ 第二档：非数值真相源，永久退出血缘 ═══
+    _exit_not_truth("BankTransactionClassification.basis_l1",
+                    "认领依据是人工判断的说明文本（如「6 月对账单第 3 笔」），"
+                    "不参与任何金额推导，只在认领记录里原样留痕供复核"
+                    "（backend/models.py 的 BankTransactionClassification）"),
     _exit_not_truth("Account.taxpayer_id_l1",
                     "税号是主数据文本，不参与任何金额推导；只在报表取数时原样透出"
                     "（backend/crud/finance/cwbb_xqykjzz.py:412）"),

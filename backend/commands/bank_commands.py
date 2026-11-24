@@ -16,12 +16,13 @@ from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG, legal_values_t
 from enums import BANK_ENTRY_KIND_VALUES, BankEntryKind, FlowBusinessKind, TransactionType
 from finance_integration import post_bank_fee_journal
 from lineage import writes
-from models import BankAccount, BankTransaction
+from models import BankAccount, BankTransaction, BankTransactionClassification
 from models_finance import AccountMove
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.bank import (
     BankAccountCreate,
     BankAccountUpdate,
+    BankTransactionClassify,
     BankTransactionCreate,
     BankTransactionRecognize,
     BankAccountOut,
@@ -503,3 +504,138 @@ class CreateBankEntryHandler(CommandHandler):
             summary=f"{entry_label}录入成功，金额 {cmd.amount}",
             ai_hint=f"{entry_label}已录入，银行存款余额已更新。",
             changes=changes,data={}, success=True).to_dict()
+
+
+# ═══════════════════════════════════════════════════════════
+# 现金流量表分类认领
+# ═══════════════════════════════════════════════════════════
+
+@dataclass
+class ClassifyBankTransaction(Command):
+    """用户明确认领：这笔流水属于现金流量表的哪一行。
+
+    现金流量表每一行都要求「这笔钱是什么」，而系统只认可回查的依据。没有依据
+    的流水不会被猜进任何一行（见 `crud/finance/cash_flow_classifier`），而是留在
+    待确认清单里——本命令就是认领动作。
+
+    认领存在独立表 `bank_transaction_classifications`：流水表是账务事实真相源，
+    有不可变触发器保护；「归哪一行」是判断不是事实，需要能改判并留审计轨迹。
+    同一笔流水同时只有一条有效认领，改判时旧行置失效（不删，留痕）。
+    """
+    business_date_field = NO_BUSINESS_DATE
+    bank_transaction_id: int = 0
+    data: Optional[BankTransactionClassify] = None
+
+
+@register(ClassifyBankTransaction)
+class ClassifyBankTransactionHandler(CommandHandler):
+    @writes(BankTransactionClassification.cash_flow_item_code_l1)
+    def handle(self, cmd: ClassifyBankTransaction, db: Any) -> Any:
+        from crud.finance.cash_flow_classifier import CF_LINE_MAP
+
+        code = (cmd.data.cash_flow_item_code or "").strip().upper() if cmd.data else ""
+        valid_codes = tuple(CF_LINE_MAP)
+        if code not in valid_codes:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"现金流量表项目码不合法，只能是：{legal_values_text(valid_codes)}"},
+            )
+
+        tx = db.query(BankTransaction).filter(
+            BankTransaction.id == cmd.bank_transaction_id,
+            BankTransaction.account_id == cmd.account_id,
+        ).with_for_update().first()
+        if not tx:
+            raise BusinessError(
+                code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
+                data={"bank_transaction_id": cmd.bank_transaction_id},
+            )
+        if tx.is_reversed:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "已冲红的流水不再接受分类认领"},
+            )
+
+        # 改判：旧认领置失效留痕，不删
+        previous = db.query(BankTransactionClassification).filter(
+            BankTransactionClassification.bank_transaction_id == tx.id,
+            BankTransactionClassification.is_active == True,  # noqa: E712  SQL 布尔列
+        ).all()
+        for old in previous:
+            if old.cash_flow_item_code_l1 == code:
+                # 重复认领同一行：幂等返回，不产生第二条记录
+                return OperationResult(
+                    operation=OperationType.UPDATE,
+                    entity_type=EntityType.BANK_ENTRY,
+                    entity_id=tx.id,
+                    summary=f"该流水已认领为 {code}，无需重复认领",
+                    ai_hint="分类未变化。",
+                    changes={}, data={"cash_flow_item_code": code}, success=True).to_dict()
+            old.is_active = False
+            old.revoked_at = datetime.now()
+            old.revoked_reason = f"改判为 {code}"
+
+        claim = BankTransactionClassification(
+            account_id=cmd.account_id,
+            bank_transaction_id=tx.id,
+            cash_flow_item_code_l1=code,
+            basis_l1=(cmd.data.basis or "").strip() if cmd.data else "",
+            operator=cmd.operator,
+            is_active=True,
+        )
+        db.add(claim)
+        db.flush()
+
+        log_op(db, cmd.account_id, "update", EntityType.BANK_ENTRY.value, tx.id,
+               f"现金流分类认领: {code}", operator=cmd.operator)
+
+        return OperationResult(
+            operation=OperationType.UPDATE,
+            entity_type=EntityType.BANK_ENTRY,
+            entity_id=tx.id,
+            summary=f"已认领为现金流量表 {code}",
+            ai_hint="分类已生效，该流水从此有明确依据，不再出现在待确认清单。",
+            changes={"cash_flow_item_code": code},
+            data={"cash_flow_item_code": code}, success=True).to_dict()
+
+
+@dataclass
+class RevokeBankTransactionClassification(Command):
+    """撤销认领：这笔流水重新回到待确认。
+
+    撤销不删记录（留痕），只是把有效标记置假并记原因。撤销后该流水若没有
+    其他明确依据，会重新出现在待确认清单里。
+    """
+    business_date_field = NO_BUSINESS_DATE
+    bank_transaction_id: int = 0
+    reason: str = ""
+
+
+@register(RevokeBankTransactionClassification)
+class RevokeBankTransactionClassificationHandler(CommandHandler):
+    def handle(self, cmd: RevokeBankTransactionClassification, db: Any) -> Any:
+        claim = db.query(BankTransactionClassification).filter(
+            BankTransactionClassification.bank_transaction_id == cmd.bank_transaction_id,
+            BankTransactionClassification.account_id == cmd.account_id,
+            BankTransactionClassification.is_active == True,  # noqa: E712  SQL 布尔列
+        ).with_for_update().first()
+        if not claim:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "该流水当前没有生效的分类认领，无需撤销"},
+            )
+
+        claim.is_active = False
+        claim.revoked_at = datetime.now()
+        claim.revoked_reason = (cmd.reason or "用户撤销").strip()
+
+        log_op(db, cmd.account_id, "update", EntityType.BANK_ENTRY.value,
+               cmd.bank_transaction_id, "撤销现金流分类认领", operator=cmd.operator)
+
+        return OperationResult(
+            operation=OperationType.UPDATE,
+            entity_type=EntityType.BANK_ENTRY,
+            entity_id=cmd.bank_transaction_id,
+            summary="已撤销分类认领",
+            ai_hint="该流水重新回到待确认，需要重新认领才会进报表。",
+            changes={}, data={}, success=True).to_dict()

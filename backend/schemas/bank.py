@@ -129,6 +129,25 @@ class BankTransactionRecognize(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class BankTransactionClassify(BaseModel):
+    """指定这笔流水属于现金流量表的哪一行（用户明确认领）。
+
+    现金流量表的每一行都要求「这笔钱是什么」，而系统只认可回查的依据
+    （关联单据、对方科目、手工指定）。没有依据的流水不会被猜进任何一行，
+    而是留在待确认清单里等用户认领——本接口就是认领动作。
+
+    项目码取 `crud.finance.cash_flow_classifier.CF_LINE_MAP` 的键
+    （CF01~CF06、CF08~CF12、CF14~CF18），不接受任意字符串。
+    """
+    cash_flow_item_code: str = Field(
+        ..., description="现金流量表项目码，如 CF01（销售收到的现金）、CF05（支付的税费）")
+    basis: str = Field(
+        default="", max_length=500,
+        description="认领依据（如银行回单、合同、业务说明）；认领是人工判断，记下依据便于日后复核")
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class BankTransactionListSummary(BaseModel):
     """银行流水合计（#180）：该账户全部流水的后端聚合，不受分页影响。
 
