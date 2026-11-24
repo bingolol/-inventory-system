@@ -2,6 +2,10 @@
 
 所有业务命令继承 Command，对应 Handler 继承 CommandHandler，
 通过 @register 装饰器注册，dispatch 查表执行。
+
+写命令的门卫顺序固定在 dispatch 一处：
+查声明 → 开事务 → 重试判定 → 月结闸门 → 跑校验 → 执行业务 → 写审计 → 提交。
+声明单的形状与校验见 commands/contract.py。
 """
 
 import logging
@@ -10,6 +14,8 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Dict, Optional, Type
 
 from errors import BusinessError, ErrorCode
+
+from .contract import assert_declared, write_audit
 
 _logger = logging.getLogger("inventory")
 
@@ -48,13 +54,19 @@ class Command(ABC):
     # 用 ClassVar 声明，dataclass 不会把它当字段，也不受字段默认值顺序约束。
     business_date_field: ClassVar[Any] = _UNDECLARED
 
+    # 写命令声明单（commands/contract.py 的 CommandContract）：校验步骤、幂等键、
+    # 审计回调。未声明的命令只能在 contract_baseline.LEGACY_COMMANDS 里；新命令
+    # 缺声明在注册期就失败。用 ClassVar 声明，不进 dataclass 字段。
+    contract: ClassVar[Any] = None
+
     def replay_if_already_applied(self, db: Any) -> Any:
         """若该命令此前已成功执行过（幂等键命中），返回首次结果；否则返回 None。
 
         由各命令按自己的真相源实现。派发器在月结闸门之前调用它，使
         「重试一笔已成功的写入」不会因为期间后来月结而被拦成 PERIOD_CLOSED
         ——幂等键承诺的是重试返回首次结果，不是重试报错。默认不实现（None），
-        即不声明幂等键的命令在闸门前后行为完全不变。
+        即不声明幂等键的命令在闸门前后行为完全不变。声明了幂等键的命令必须
+        实现本钩子，两者在注册期双向校验（commands/contract.py）。
         """
         return None
 
@@ -71,6 +83,9 @@ class CommandHandler(ABC):
 def register(cmd_type: Type[Command]):
     """类装饰器：将 Handler 注册到全局注册表
 
+    注册即校验声明单：未声明契约、幂等键与重放钩子不成对、键路径写错字段，
+    都在这里失败——编程错误不留给运行时。
+
     用法::
 
         @register(MyCommand)
@@ -84,6 +99,7 @@ def register(cmd_type: Type[Command]):
                 code=ErrorCode.DUPLICATE_ENTRY,
                 data={"details": f"Command {cmd_type.__name__} already registered to {_registry[cmd_type].__name__}"}
             )
+        assert_declared(cmd_type)
         _registry[cmd_type] = handler_cls
         return handler_cls
 
@@ -151,12 +167,28 @@ def _assert_period_open(cmd: Command, db: Any) -> None:
     )
 
 
+def _run_validation(cmd: Command, db: Any, contract) -> None:
+    """按声明单的顺序跑校验；没有契约（存量命令）时跳过。
+
+    校验在月结闸门之后、业务写入之前：期间已关比入参不合法更根本，先报闸门
+    不会让用户改完入参再撞一次；校验全部通过才开始写库。
+    """
+    if contract is None:
+        return
+    for check in contract.validation:
+        check.run(cmd, db)
+
+
 def dispatch(cmd: Command, db: Any) -> Any:
     """查找已注册的 Handler 并执行 handle()
 
     事务边界在这里：一次 dispatch 一个事务，成功提交、失败回滚，调用方不再
     自开 unit_of_work。复合写入在外层 unit_of_work 作用域内多次 dispatch 时，
     共用最外层提交点（uow 可重入）。
+
+    门卫顺序：查声明 → 开事务 → 重试判定 → 月结闸门 → 跑校验 → 执行业务 →
+    写审计 → 提交。重放早于闸门与校验（重试一笔已成功的写入不该因后来月结或
+    入参校验变化被拒），审计在业务 flush 之后、commit 之前同事务落库。
     """
     cmd_type = type(cmd)
     handler_cls = _registry.get(cmd_type)
@@ -164,6 +196,7 @@ def dispatch(cmd: Command, db: Any) -> Any:
         raise KeyError(
             f"No handler registered for command type: {cmd_type.__name__}"
         )
+    contract = assert_declared(cmd_type)
     # 设置审计上下文（供 SQLAlchemy 事件监听器使用）
     from utils.audit import set_audit_context
     set_audit_context(db, account_id=cmd.account_id, operator=cmd.operator)
@@ -176,7 +209,10 @@ def dispatch(cmd: Command, db: Any) -> Any:
             return replayed
         # 月结防线收在派发这一个 seam 上：HTTP、MCP、脚本都从这里过
         _assert_period_open(cmd, db)
-        return handler_cls().handle(cmd, db)
+        _run_validation(cmd, db, contract)
+        result = handler_cls().handle(cmd, db)
+        write_audit(cmd, db, contract, result)
+        return result
 
 
 def get_registered_commands() -> Dict[Type[Command], Type[CommandHandler]]:

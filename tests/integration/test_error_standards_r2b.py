@@ -117,12 +117,24 @@ class TestDispatchSafeSemantic:
     @pytest.fixture
     def failing_command(self):
         from commands.base import Command, CommandHandler, NO_BUSINESS_DATE, register
+        from commands.contract import (
+            AuditRecord, CommandContract, ValidationCheck,
+        )
+
+        def _noop(cmd, db):
+            return None
 
         class _R2bBoomCommand(Command):
             account_id: int = 1
             operator: str = "user"
             # 本探针只验证 dispatch_safe 的 ValueError 包装，不写入任何业务日期
             business_date_field = NO_BUSINESS_DATE
+            contract = CommandContract(
+                validation=(ValidationCheck("shape", _noop),),
+                audit=lambda cmd, db, result: (
+                    AuditRecord(operation="create", entity_type="probe",
+                                entity_id=1, detail="探针审计"),),
+            )
 
         @register(_R2bBoomCommand)
         class _R2bBoomHandler(CommandHandler):

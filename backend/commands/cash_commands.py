@@ -12,6 +12,9 @@ from typing import Any, Optional
 from commands import idempotency
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.contract import (
+    AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck,
+)
 from crud.base import log_op
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
@@ -117,6 +120,19 @@ class CreateExpense(Command):
 
     # 业务日期在子对象上，不为此改 dataclass 结构；点号路径由派发闸门解析
     business_date_field = "expense.expense_date"
+
+    contract = CommandContract(
+        validation_waiver=(
+            "费用入参校验的唯一实现在 services.expense_entry.validate_expense_entry"
+            "（HTTP 与 MCP 共用），handler 内调用一次；同一份判定再挂到声明单上会"
+            "重复查库。迁移方向：把 validate_expense_entry 提成具名步骤。"),
+        idempotency=IdempotencyDecl(
+            key="expense.request_id",
+            source="费用输入契约的 request_id：同账本同号只建一单，重试返回首次结果"),
+        audit_waiver=(
+            "本批只立契约与幂等，不改 95 处日志文案；handler 内的 log_op 保留原样，"
+            "审计迁移随个人流水一族先行落地。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """同账本内同 request_id 已建单时返回首次结果（幂等重放）。
@@ -457,6 +473,21 @@ class CreatePayment(Command):
     data: Optional[PaymentCreate] = None
 
     business_date_field = "data.payment_date"
+
+    contract = CommandContract(
+        validation_waiver=(
+            "付款校验（代扣税只限工资、缴税必须带税种属期且与申报快照一致、"
+            "个人垫付必须显式垫付人）全部依赖 handler 内已加载的费用/采购单/固定资产"
+            "与申报快照，一次读就够；挂到声明单上会把同一批查询跑两遍。"),
+        idempotency=IdempotencyDecl(
+            key=lambda cmd, db: _payment_idempotency_key(cmd.data),
+            source="显式 idempotency_key（或别名 client_request_id_l1）优先；未给时按"
+                   "付款类型、核销对象、业务日期、金额、代扣税、付款方式、垫付人、"
+                   "银行账户、税种属期与费用分摊派生内容指纹"),
+        audit_waiver=(
+            "本批只立契约与幂等；付款的 log_op 与垫付明细日志仍在 handler 内，"
+            "文案迁移随审计一族另批进行。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """幂等重放早于月结闸门：同键重试返回首次付款（键家族/冲红判定由模块统一）。"""
@@ -1210,6 +1241,19 @@ class CreateReceipt(Command):
     data: Optional[ReceiptCreate] = None
 
     business_date_field = "data.receipt_date"
+
+    contract = CommandContract(
+        validation_waiver=(
+            "收款校验只有「已取消的销售单不能收款」一条，依赖 handler 内已加载的"
+            "销售单对象；重复查询同一条单没有收益。"),
+        idempotency=IdempotencyDecl(
+            key=lambda cmd, db: _receipt_idempotency_key(cmd.data),
+            source="显式 idempotency_key 优先；未给时按收款类型、核销对象、收款日期、"
+                   "金额、收款方式与银行账户派生内容指纹"),
+        audit_waiver=(
+            "本批只立契约与幂等；收款的 log_op 仍在 handler 内，"
+            "文案迁移随审计一族另批进行。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """幂等重放早于月结闸门：同键重试返回首次收款。"""

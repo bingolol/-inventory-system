@@ -316,6 +316,53 @@ def _load_period_row(db: Any, account_id: int, plan_id: int,
     ).first()
 
 
+def link_replay(db: Any, account_id: int, *, plan_id: int, expense_id: int,
+                items: list, request_id: Optional[str],
+                payload_fingerprint: str) -> Optional[dict]:
+    """关联的幂等判定与命中装配——只读，不写任何行。
+
+    派发器的重放钩子与 link_plan_expense 共用这一份实现：钩子必须早于月结闸门与
+    入参校验跑，所以它只能读；写路径在这里拿到结果后直接返回，不再往下走。
+    同号换载荷抛请求号冲突（重放判定先于入参校验，不被 422 掩盖）。
+    """
+    normalized_request_id = (request_id or "").strip() or None
+    if normalized_request_id is None:
+        return None
+    rows = db.query(models.RecurringExpensePlanPeriod).filter(
+        models.RecurringExpensePlanPeriod.account_id == account_id,
+        models.RecurringExpensePlanPeriod.request_id == normalized_request_id,
+    ).all()
+    if not rows:
+        return None
+    try:
+        incoming = {str(item["period"]):
+                    Decimal(str(item["amount"])).quantize(Q2, rounding=ROUND_HALF_UP)
+                    for item in items}
+    except Exception:
+        incoming = None
+    same_payload = (
+        incoming is not None
+        and all(row.plan_id == plan_id for row in rows)
+        and all(row.expense_id == expense_id for row in rows)
+        and all(row.payload_fingerprint == payload_fingerprint for row in rows)
+        and {row.period: (None if row.amount_l1 is None
+                          else Decimal(row.amount_l1).quantize(
+                              Q2, rounding=ROUND_HALF_UP))
+             for row in rows} == incoming
+    )
+    if not same_payload:
+        raise BusinessError(
+            code=ErrorCode.EXPENSE_PLAN_REQUEST_ID_CONFLICT,
+            data={"request_id": normalized_request_id,
+                  "plan_id": rows[0].plan_id},
+        )
+    ordered = sorted(rows, key=lambda row: row.period)
+    replayed = link_payload(ordered)
+    replayed["_idempotent"] = True
+    replayed["idempotent_replay"] = True
+    return replayed
+
+
 @writes(models.RecurringExpensePlanPeriod.amount_l1)
 def link_plan_expense(db: Any, account_id: int, operator: str, *, plan_id: int,
                       expense_id: int, items: list, notes: str = "",
@@ -327,47 +374,18 @@ def link_plan_expense(db: Any, account_id: int, operator: str, *, plan_id: int,
     2026-09 十个月）在原属期查不到，缺口提示会一直报未处理；用户按原属期逐期
     声明分摊金额后，缺口按原属期闭环。只写提醒元数据，不写费用/凭证/付款。
 
-    幂等：同账本同请求号查到属期行 → 比对计划、费用单、各期金额集合与载荷
-    指纹，全部一致返回首次结果并标记幂等重放，任一不一致拒绝复用该请求号。
+    幂等：判定与命中装配在 link_replay（派发器钩子与这里共用），
     重放与冲突判定先于入参校验，不被 422 掩盖。
     整张费用单跨计划、跨属期的有效分摊加本次金额必须等于费用单总额；
     已撤销关联不占额度，重关联只补回尚未落实的金额。
     """
-    normalized_request_id = (request_id or "").strip() or None
+    replay = link_replay(db, account_id, plan_id=plan_id, expense_id=expense_id,
+                         items=items, request_id=request_id,
+                         payload_fingerprint=payload_fingerprint)
+    if replay is not None:
+        return replay
 
-    if normalized_request_id is not None:
-        rows = db.query(models.RecurringExpensePlanPeriod).filter(
-            models.RecurringExpensePlanPeriod.account_id == account_id,
-            models.RecurringExpensePlanPeriod.request_id == normalized_request_id,
-        ).all()
-        if rows:
-            try:
-                incoming = {str(item["period"]):
-                            Decimal(str(item["amount"])).quantize(Q2, rounding=ROUND_HALF_UP)
-                            for item in items}
-            except Exception:
-                incoming = None
-            same_payload = (
-                incoming is not None
-                and all(row.plan_id == plan_id for row in rows)
-                and all(row.expense_id == expense_id for row in rows)
-                and all(row.payload_fingerprint == payload_fingerprint for row in rows)
-                and {row.period: (None if row.amount_l1 is None
-                                  else Decimal(row.amount_l1).quantize(
-                                      Q2, rounding=ROUND_HALF_UP))
-                     for row in rows} == incoming
-            )
-            if not same_payload:
-                raise BusinessError(
-                    code=ErrorCode.EXPENSE_PLAN_REQUEST_ID_CONFLICT,
-                    data={"request_id": normalized_request_id,
-                          "plan_id": rows[0].plan_id},
-                )
-            ordered = sorted(rows, key=lambda row: row.period)
-            replayed = link_payload(ordered)
-            replayed["_idempotent"] = True
-            replayed["idempotent_replay"] = True
-            return replayed
+    normalized_request_id = (request_id or "").strip() or None
 
     if not items:
         raise BusinessError(

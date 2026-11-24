@@ -18,6 +18,7 @@ from typing import Any, List, Optional
 import models
 from commands import idempotency
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.contract import CommandContract, IdempotencyDecl
 from crud.base import log_op
 from crud.products import get_product
 from domain.purchase_purpose import resolve_inventory_account_code
@@ -121,6 +122,18 @@ def _order_payload(order: models.PurchaseOrder, *, replay: bool) -> dict:
 class CreateNoInvoicePurchase(Command):
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     data: NoInvoicePurchaseCreate = None
+
+    contract = CommandContract(
+        validation_waiver=(
+            "无票采购校验（供应商存在、商品实物且在册、数量为正、用途与付款方式合法）"
+            "在 handler 里依赖已加载的供应商与商品，且在写库前一次完成。"),
+        idempotency=IdempotencyDecl(
+            key="data.idempotency_key",
+            source="无票采购输入契约的 idempotency_key（必填）：同账本同键命中已有"
+                   "采购单即重放，不重复入库与过账"),
+        audit_waiver=(
+            "本批只立契约与幂等；采购单日志与幂等命中的留痕仍在 handler 与重放装配里。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """幂等重放早于月结闸门：同键重试返回首次采购单（装配与 handler 共用）。"""

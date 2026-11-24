@@ -6,6 +6,9 @@
   PERIOD_CLOSED——一条探针证明 dispatch 的「重放 → 闸门」顺序对全部命令生效；
 - 机械件（键归一化/显式键前缀/内容指纹/键家族加代/冲红感知解析）归
   commands/idempotency.py 单一实现，各域只声明键与命中形状。
+
+命令集合从真实注册表派生（`contract.idempotency` 非空的命令），不手维护命令名
+清单：新命令声明幂等就自动进集合，改名的命令也不会留下过期名字。
 """
 from dataclasses import dataclass
 from datetime import date
@@ -14,36 +17,32 @@ from decimal import Decimal
 import pytest
 
 from commands.base import Command, NO_BUSINESS_DATE, dispatch, get_registered_commands
+from commands.contract import (
+    AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck, declared_contract,
+)
 from commands.idempotency import (
     explicit_key, find_by_key, fingerprint, key_family, next_key, normalize_key,
 )
 
-# 声明了幂等键的命令全集：键派生在域内、重放判定在钩子里。
-KEY_DECLARING_COMMANDS = [
-    "CreateExpense",
-    "CreatePayment",
-    "CreateReceipt",
-    "CreateBankTransaction",
-    "CreateProjectIssue",
-    "CreateProjectCostEntry",
-    "TransferProjectCost",
-    "ReverseProjectCostTransfer",
-    "CreateNoInvoicePurchase",
-    "CreateNoInvoiceSale",
-    "RegisterTaxPayment",
-    "CreateRecurringPlan",
-]
+
+def _declared_idempotent_commands():
+    """声明了幂等键的命令全集：从注册表派生，不手维护名单。"""
+    import main  # noqa: F401  完整应用导入触发全部命令模块注册
+
+    return {
+        cls.__name__: cls for cls in get_registered_commands()
+        if declared_contract(cls) is not None
+        and declared_contract(cls).idempotency is not None
+    }
 
 
 def test_every_key_declaring_command_replays_via_hook():
-    import main  # noqa: F401  完整应用导入触发全部命令模块注册
+    declared = _declared_idempotent_commands()
+    assert declared, "注册表里没有任何命令声明幂等键——真相源被破坏"
 
-    cmds = get_registered_commands()
-    by_name = {cls.__name__: cls for cls in cmds}
     missing = [
-        name for name in KEY_DECLARING_COMMANDS
-        if name not in by_name
-        or by_name[name].replay_if_already_applied is Command.replay_if_already_applied
+        name for name, cls in declared.items()
+        if "replay_if_already_applied" not in cls.__dict__
     ]
     assert not missing, f"声明了幂等键但没有重放钩子的命令: {missing}"
 
@@ -54,10 +53,20 @@ def test_dispatch_runs_replay_before_closed_period_gate(db):
 
     from commands.base import CommandHandler, _registry, register
 
+    def _noop(cmd, inner_db):
+        return None
+
     @dataclass
     class _ReplayProbe(Command):
         business_date_field = "data.business_date"
         data: object = None
+        contract = CommandContract(
+            validation=(ValidationCheck("shape", _noop),),
+            idempotency=IdempotencyDecl(key="data.business_date", source="探针"),
+            audit=lambda cmd, inner_db, result: (
+                AuditRecord(operation="create", entity_type="probe",
+                            entity_id=1, detail="探针审计"),),
+        )
 
         def replay_if_already_applied(self, inner_db):
             return {"replayed": True}

@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any, List, Optional
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.contract import CommandContract, IdempotencyDecl
 from commands.recurring_expense_commands import (
     PERIOD_STATE_LABELS,
     create_plan,
@@ -27,6 +28,19 @@ class CreateRecurringPlan(Command):
     计划属期是 YYYY-MM 字符串而非业务日期，期间锁行为与接入命令层之前一致；
     补录费用的期间锁仍由 CreateExpense 自己负责。
     """
+
+    contract = CommandContract(
+        validation_waiver=(
+            "计划登记校验（类别与功能分类合法值、属期格式与先后、金额性质）在 "
+            "recurring_expense_commands.create_plan 里一次做完，且顺序排在重放判定"
+            "之后；提到声明单上会让同一批判定在 dispatch 里先跑一遍。"),
+        idempotency=IdempotencyDecl(
+            key="request_id",
+            source="客户端生成的请求号：同号同载荷返回首次计划，同号换载荷拒绝"),
+        audit_waiver=(
+            "本批只立契约与幂等；计划留痕走事件监听者（handlers.py 的 "
+            "recurring_plan.created），不在 handler 内直写 log_op。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """幂等重放早于月结闸门：同号同载荷返回首次计划，同号换载荷拒绝
@@ -116,12 +130,41 @@ class LinkRecurringPlanExpense(Command):
     已月结属期照常可关联。
     """
 
+    contract = CommandContract(
+        validation_waiver=(
+            "关联校验（计划存在且未暂停、属期合法且不重复、整张费用单跨计划跨属期的"
+            "有效分摊加本次金额等于费用单总额）在 link_plan_expense 里一次做完，且排在"
+            "重放判定之后；提到声明单上会把同一批查询与 Σ 校验跑两遍。"),
+        idempotency=IdempotencyDecl(
+            key="request_id",
+            source="客户端生成的请求号：同号且计划、费用单、各期金额集合与载荷指纹"
+                   "全部一致才重放，任一不一致按请求号冲突拒绝"),
+        audit_waiver=(
+            "本批只立契约与幂等；关联留痕走事件监听者"
+            "（recurring_plan_expense.linked），不在 handler 内直写 log_op。"),
+    )
+
     plan_id: int
     expense_id: int
     items: List[dict]
     notes: str = ""
     request_id: Optional[str] = None
     payload_fingerprint: str
+
+    def replay_if_already_applied(self, db: Any) -> Any:
+        """幂等重放早于月结闸门与入参校验：同号同载荷返回首次关联结果。
+
+        判定与装配在 link_replay（只读），与写路径共用同一份实现；
+        写路径拿到 None 才继续校验与落库。
+        """
+        from commands.recurring_expense_commands import link_replay
+
+        return link_replay(
+            db, self.account_id,
+            plan_id=self.plan_id, expense_id=self.expense_id,
+            items=self.items, request_id=self.request_id,
+            payload_fingerprint=self.payload_fingerprint,
+        )
 
 
 @register(LinkRecurringPlanExpense)

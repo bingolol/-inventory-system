@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Any, Optional
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.contract import CommandContract, IdempotencyDecl
 from crud.base import log_op
 from engine_bank import BankEngine
 from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG, legal_values_text
@@ -170,8 +171,22 @@ class DeleteBankAccountHandler(CommandHandler):
 
 @dataclass
 class CreateBankTransaction(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不动拦截面
     data: Optional[BankTransactionCreate] = None
+
+    contract = CommandContract(
+        validation_waiver=(
+            "流水入参的合法性（账户归属、日期、金额）由 BankEngine.record_transaction "
+            "在写入时统一判定，重复一次会多查一遍账户；迁移方向是把引擎里的账户归属"
+            "校验提成具名步骤。"),
+        idempotency=IdempotencyDecl(
+            key="data.client_request_id_l1",
+            source="银行流水输入契约的 client_request_id_l1：同账本同号只落一笔，"
+                   "同号换内容按重复提交拒绝"),
+        audit_waiver=(
+            "本批只立契约与幂等；流水的 log_op 仍在 handler 与重放装配里，"
+            "文案迁移随审计一族另批进行。"),
+    )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """同账本内同 client_request_id_l1 已落流水时返回首次结果（幂等重放，#306）。
