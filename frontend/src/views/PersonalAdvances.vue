@@ -61,7 +61,13 @@
       </FilterBar>
       <el-table :data="advances" stripe style="width:100%" v-loading="loading">
         <template #empty>
-          <el-empty description="暂无垫付记录" />
+          <!-- 读取失败不得显示「暂无垫付记录」：失败与确实没有数据是两件事 -->
+          <el-empty v-if="listResource.status.value === 'error'" data-testid="advances-error"
+                    description="垫付列表读取失败，不能当作没有垫付记录">
+            <el-button size="small" @click="loadList">重新加载</el-button>
+          </el-empty>
+          <el-empty v-else-if="listResource.status.value === 'loading'" description="取数中…" />
+          <el-empty v-else description="暂无垫付记录" />
         </template>
         <el-table-column prop="advance_no" label="单号" min-width="140">
           <template #default="{ row }">
@@ -186,7 +192,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import StatCards from '../components/StatCards.vue'
@@ -200,15 +206,38 @@ import { formatMoney, formatDate } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useBankAccounts } from '../composables/useBankAccounts'
 import { useCrudDialog } from '../composables/useCrudDialog'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodePage } from '../composables/readResource'
+import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { today } from '../utils/date'
 
-const advances = ref([])
-const loading = ref(false)
+const accountStore = useAccountStore()
 const totals = ref({ total_amount: 0, paid_amount: 0, remaining_amount: 0, pending_repayment_amount: 0, remaining_after_pending: 0 })
 const unallocated = ref([])
 const unallocatedLoading = ref(false)
 const filterForm = ref({ advancer_name: '', status: '', start_date: '', end_date: '' })
+
+// 垫付列表：读取走取数资源，失败与空严格分开（页面按 status 显示空态）
+const listParams = () => {
+  const params = {}
+  if (filterForm.value.advancer_name) params.advancer_name = filterForm.value.advancer_name
+  if (filterForm.value.status) params.status = filterForm.value.status
+  if (filterForm.value.start_date) params.start_date = filterForm.value.start_date
+  if (filterForm.value.end_date) params.end_date = filterForm.value.end_date
+  return params
+}
+const listResource = httpReadResource({
+  request: () => advancesApi.getPersonalAdvances(listParams()),
+  decode: (raw) => decodePage(raw, { label: '垫付列表' }),
+  isEmpty: (page) => page.items.length === 0,
+  key: () => `${accountStore.currentAccountId}|${JSON.stringify(listParams())}`,
+  label: '垫付列表',
+})
+const advances = computed(() => (
+  listResource.status.value === 'success' ? listResource.data.value.items : []
+))
+const loading = computed(() => listResource.status.value === 'loading')
 
 // 借方科目选项（与后端 PERSONAL_ADVANCE_DEBIT_ACCOUNTS 一致）
 const debitAccountOptions = [
@@ -305,19 +334,13 @@ const repayments = ref([])
 const repaymentsLoading = ref(false)
 
 const loadList = async () => {
-  loading.value = true
-  try {
-    const params = {}
-    if (filterForm.value.advancer_name) params.advancer_name = filterForm.value.advancer_name
-    if (filterForm.value.status) params.status = filterForm.value.status
-    if (filterForm.value.start_date) params.start_date = filterForm.value.start_date
-    if (filterForm.value.end_date) params.end_date = filterForm.value.end_date
-    const r = await advancesApi.getPersonalAdvances(params)
-    advances.value = r?.items || []
-    await loadTotals()
-    await loadUnallocated()
-  } catch (e) { handleError(e, { defaultMsg: '获取垫付列表失败' }); advances.value = [] }
-  finally { loading.value = false }
+  await listResource.reload()
+  if (listResource.status.value === 'error') {
+    handleError(listResource.error.value, { defaultMsg: '获取垫付列表失败' })
+    return
+  }
+  await loadTotals()
+  await loadUnallocated()
 }
 
 const loadTotals = async () => {

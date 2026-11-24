@@ -47,7 +47,14 @@
           </td>
         </tr>
       </table>
-      <div v-else style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">暂无流水记录</div>
+      <!-- 读取失败不得显示「暂无流水记录」：失败与确实没有数据是两件事 -->
+      <div v-else-if="txResource.status.value === 'error'" data-testid="cash-flow-tx-error"
+           style="padding:24px 0;text-align:center;color:var(--danger);font-size:13px;">
+        流水读取失败：{{ txResource.errorMessage.value }}
+        <el-button type="primary" link @click="load">重新读取</el-button>
+      </div>
+      <div v-else-if="txResource.status.value === 'loading'" style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">取数中…</div>
+      <div v-else data-testid="cash-flow-tx-empty" style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">暂无流水记录</div>
     </div>
 
     <el-dialog v-model="dialogVisible" title="新增现金流水" width="500px">
@@ -73,19 +80,34 @@ import financeApi from '../api/finance'
 import { formatMoney, formatDate } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodePage } from '../composables/readResource'
 import { handleError } from '../utils/errorHandler'
 import { useEnumsStore } from '../stores/enums'
+import { useAccountStore } from '../stores/account'
 import { yearStart, today } from '../utils/date'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
 import FilterBar from '../components/FilterBar.vue'
 
 const enumsStore = useEnumsStore()
+const accountStore = useAccountStore()
 
 const q = reactive({ startDate: yearStart(), endDate: today() })
 const d = ref(null)
-const tx = ref([])
 const loading = ref(false)
+
+// 现金流水列表：读取走取数资源。原先这里是 `catch (_) { tx.value = [] }`——
+// 请求失败被静默吞掉，页面显示「暂无流水记录」，正是本票要根治的形态。
+const txParams = () => ({ start_date: q.startDate, end_date: q.endDate, limit: 100 })
+const txResource = httpReadResource({
+  request: () => financeApi.getCashFlowTransactions(txParams()),
+  decode: (raw) => decodePage(raw, { label: '现金流水' }),
+  isEmpty: (pageData) => pageData.items.length === 0,
+  key: () => `${accountStore.currentAccountId}|${JSON.stringify(txParams())}`,
+  label: '现金流水',
+})
+const tx = computed(() => (txResource.status.value === 'success' ? txResource.data.value.items : []))
 
 const sections = computed(() => {
   const s = d.value
@@ -124,14 +146,13 @@ const load = async () => {
   loading.value = true
   try {
     d.value = await financeApi.getCashFlowStatement(q.startDate, q.endDate)
-    try {
-      const r = await financeApi.getCashFlowTransactions({ start_date:q.startDate, end_date:q.endDate, limit:100 })
-      tx.value = r.items || []
-    } catch (_) {
-      tx.value = []
-    }
   } catch (e) { handleError(e, { defaultMsg:'获取现金流量表失败' }) }
   finally { loading.value = false }
+  // 流水列表与报表分开取数：报表失败不掩盖流水失败，反之亦然
+  await txResource.reload()
+  if (txResource.status.value === 'error') {
+    handleError(txResource.error.value, { defaultMsg: '获取现金流水失败' })
+  }
 }
 
 const resetDates = () => {

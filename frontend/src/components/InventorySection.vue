@@ -10,6 +10,15 @@
       <el-switch v-model="alertOnly" active-text="仅显示预警" @change="onSearch" />
     </FilterBar>
     <el-table :data="list" stripe style="width:100%" v-loading="loading">
+      <template #empty>
+        <!-- 读取失败不得显示「暂无库存数据」：失败与确实没有数据是两件事 -->
+        <el-empty v-if="listResource.status.value === 'error'" data-testid="inventory-section-error"
+                  description="库存数据读取失败，不能当作没有库存">
+          <el-button size="small" @click="loadData">重新加载</el-button>
+        </el-empty>
+        <el-empty v-else-if="listResource.status.value === 'loading'" description="取数中…" />
+        <el-empty v-else description="暂无库存数据" />
+      </template>
       <el-table-column prop="product_sku" label="编码" min-width="110" />
       <el-table-column prop="product_name" label="商品名称" min-width="140" />
       <el-table-column prop="product_category" label="分类" min-width="100" />
@@ -77,7 +86,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import productsApi from '../api/products'
 import { formatMoney } from '../utils/format'
@@ -85,10 +94,12 @@ import { handleError } from '../api/index'
 import { useCategories } from '../composables/useCategories'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { usePagination } from '../composables/usePagination'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodePage } from '../composables/readResource'
+import { useAccountStore } from '../stores/account'
 import FilterBar from './FilterBar.vue'
 
-const list = ref([])
-const loading = ref(false)
+const accountStore = useAccountStore()
 const alertOnly = ref(false)
 const searchKeyword = ref('')
 const categoryFilter = ref('')
@@ -97,16 +108,31 @@ const { categories, loadCategories } = useCategories()
 const adjustVisible = ref(false)
 const adjustForm = ref({ product_id: null, product_name: '', current_quantity: 0, quantity: 0, reason: '' })
 
+// 库存列表：读取走取数资源。原先失败只弹 toast、表格留空，用户看到的是空表。
+const listParams = () => {
+  const params = { page: pagination.page.value, page_size: pagination.pageSize.value, alert_only: alertOnly.value }
+  if (searchKeyword.value) params.search = searchKeyword.value
+  if (categoryFilter.value) params.category = categoryFilter.value
+  return params
+}
+const listResource = httpReadResource({
+  request: () => productsApi.getInventory(listParams()),
+  decode: (raw) => decodePage(raw, { label: '库存列表' }),
+  isEmpty: (pageData) => pageData.items.length === 0,
+  key: () => `${accountStore.currentAccountId}|${JSON.stringify(listParams())}`,
+  label: '库存列表',
+})
+const list = computed(() => (listResource.status.value === 'success' ? listResource.data.value.items : []))
+const loading = computed(() => listResource.status.value === 'loading')
+
 async function loadData() {
-  loading.value = true
-  try {
-    const params = { page: pagination.page.value, page_size: pagination.pageSize.value, alert_only: alertOnly.value }
-    if (searchKeyword.value) params.search = searchKeyword.value
-    if (categoryFilter.value) params.category = categoryFilter.value
-    const res = await productsApi.getInventory(params)
-    pagination.total.value = res.total; list.value = res.items
-  } catch (e) { handleError(e, { defaultMsg: '加载库存数据失败，请检查网络连接' }) }
-  finally { loading.value = false }
+  await listResource.reload()
+  if (listResource.status.value === 'error') {
+    handleError(listResource.error.value, { defaultMsg: '加载库存数据失败，请检查网络连接' })
+    pagination.total.value = 0
+    return
+  }
+  pagination.total.value = listResource.data.value.total ?? 0
 }
 
 function onSearch() {
