@@ -62,8 +62,7 @@ def test_double_entry_on_parent_and_subaccount_is_reported_separately(client, db
 
 
 def test_reconciliation_paths_stay_aligned_with_subaccounts(client, db):
-    """前缀聚合（#248 D2）后，两条对账路径与引擎同口径：子科目场景不比出假差异，
-    第四态底稿行不参与数值差异。"""
+    """普通资产负债表保留独立 SQL 对账；底稿只走单路径，不再返回第二对账侧。"""
     _seed_subaccount_goods_move(db)
     bs = client.get('/api/financial-reports/balance-sheet',
                     params={'date': '2026-09-30', 'reconcile': 'true'}, headers=H).json()
@@ -76,12 +75,11 @@ def test_reconciliation_paths_stay_aligned_with_subaccounts(client, db):
                           params={'report_type': 'quarterly', 'date': '2026-09-30',
                                   'reconcile': 'true'}, headers=H)
     assert response.status_code == 200, response.text
-    recon = response.json()['_reconciliation']
-    for column in ('end', 'start'):
-        payload = recon['balance_sheet'][column]
-        assert payload['summary']['mismatched'] == 0, payload['fields']
-        turnover = next(f for f in payload['fields'] if f['key'] == 'turnover_materials')
-        assert turnover['skipped'] is True and turnover['skip_reason'] == 'not_applicable', turnover
+    payload = response.json()
+    assert '_reconciliation' not in payload
+    rows = {row['line_no']: row for row in payload['balance_sheet']}
+    assert rows[12]['end_amount'] == 120.75, rows[12]
+    assert rows[13]['end_status'] == 'not_applicable', rows[13]
 
 
 def test_negative_net_quantity_stock_is_excluded_with_explicit_warning(client, db):

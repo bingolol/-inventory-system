@@ -33,6 +33,7 @@
 """
 
 from collections import defaultdict
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -114,6 +115,13 @@ class LedgerSnapshot:
     def trace_account_codes(self) -> set[str]:
         """快照内出现过凭证行的科目编码集合（只读副本）。"""
         return set(self._trace_rows_by_code)
+
+    def balance_sheet_view(self):
+        """复用已加载数据，按累计口径计算资产负债表，不重新查询。"""
+        view = copy(self)
+        view._period_start = None
+        view._period_end = None
+        return view
 
     def iter_trace_rows(self):
         """遍历快照内全部 TraceItem（逐行，不分科目桶）。

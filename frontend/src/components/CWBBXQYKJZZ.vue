@@ -46,12 +46,6 @@
       <ul><li v-for="issue in data.precheck.issues" :key="issue.code + issue.item">{{ issue.message }}</li></ul>
     </div>
     <p v-if="data && !data.taxpayer_id" class="cwbb-help">纳税人识别号尚未填写，报送前需补充并核对表头；当前导出不会猜填。</p>
-    <div v-if="reconcileSummary" data-testid="reconcile-summary" class="cwbb-precheck cwbb-reconcile" role="status">
-      <strong>对账：</strong>
-      <span v-for="entry in reconcileSummary" :key="entry.key" class="cwbb-reconcile-item" :class="`cwbb-reconcile-${entry.tone}`">
-        {{ entry.label }} {{ entry.text }}
-      </span>
-    </div>
     <ReportVersionPanel :report-type="reportType" :date="reportDate || ''" :fingerprint="data?.prepared_fingerprint || ''" />
 
     <div v-if="data" class="cwbb-body">
@@ -164,7 +158,6 @@ import TaxTemplatePreview from './TaxTemplatePreview.vue'
 import ReportVersionPanel from './ReportVersionPanel.vue'
 import ReportTraceDrawer from './ReportTraceDrawer.vue'
 import { buildTraceParams, COLUMN_LABELS } from '../utils/reportFill'
-import { reconcileStatementStatus, reconcileText, reconcileTone } from '../utils/reportStatus'
 import { today } from '../utils/date'
 
 const props = defineProps({ date: { type: String, default: () => today() } })
@@ -195,20 +188,6 @@ const reportAmount = (value, status) => {
   return value == null ? '待确认' : formatMoney(value)
 }
 
-const RECONCILE_STATEMENTS = [
-  ['balance_sheet', '资产负债表'],
-  ['income_statement', '利润表'],
-  ['cash_flow_statement', '现金流量表'],
-]
-
-const reconcileSummary = computed(() => {
-  const recon = data.value?._reconciliation
-  if (!recon) return null
-  return RECONCILE_STATEMENTS.map(([key, label]) => {
-    const status = reconcileStatementStatus(Object.values(recon[key] || {}))
-    return { key, label, status, text: reconcileText(status), tone: reconcileTone(status) }
-  })
-})
 const traceAnchor = computed(() => data.value
   ? `${data.value.report_type}:${data.value.period_start}:${data.value.period_end}` : '')
 let requestVersion = 0
@@ -248,7 +227,7 @@ const loadData = async () => {
   }
   loading.value = true
   try {
-    const result = await financeApi.getCWBBXQYKJZZ(reportType.value, reportDate.value, { reconcile: true })
+    const result = await financeApi.getCWBBXQYKJZZ(reportType.value, reportDate.value)
     if (version === requestVersion) data.value = result
   } catch (e) {
     if (version !== requestVersion) return
@@ -315,11 +294,6 @@ useAccountAwareData(() => {
 .cwbb-template-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .cwbb-help { color: var(--text-regular); line-height: 1.6; }
 .cwbb-precheck { border: 1px solid var(--border-color); padding: 12px; margin: 12px 0; border-radius: 8px; line-height: 1.6; }
-.cwbb-reconcile { display: flex; flex-wrap: wrap; gap: 16px; align-items: baseline; }
-.cwbb-reconcile-success { color: var(--el-color-success); }
-.cwbb-reconcile-info { color: var(--text-regular); }
-.cwbb-reconcile-warning { color: var(--el-color-warning); }
-.cwbb-reconcile-danger { color: var(--el-color-danger); }
 .cwbb-gate-blockers { border-color: var(--danger); }
 .cwbb-gate-blockers ul { margin: 6px 0 0; padding-left: 20px; }
 .cwbb-error { color: var(--danger); }

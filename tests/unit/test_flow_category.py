@@ -142,22 +142,22 @@ class TestBankEngineDerivesCategory:
 
 class TestCashFlowStatementClassification:
     @pytest.mark.parametrize(
-        "tx_type, amount, category, bucket, zero_bucket, label", [
-            pytest.param("inflow", "1000", "operating",
+        "tx_type, amount, category, item_code, bucket, zero_bucket, label", [
+            pytest.param("inflow", "1000", "operating", "CF01",
                          ("operating_activities", "inflows"),
                          ("operating_activities", "inflows"),
                          "经营活动流入", id="operating"),
-            pytest.param("outflow", "5000", "investing",
+            pytest.param("outflow", "5000", "investing", "CF12",
                          ("investing_activities", "outflows"),
                          ("operating_activities", "outflows"),
                          "投资流出不得串进经营", id="investing"),
-            pytest.param("inflow", "50000", "financing",
+            pytest.param("inflow", "50000", "financing", "CF14",
                          ("financing_activities", "inflows"),
                          ("operating_activities", "inflows"),
                          "筹资流入不得串进经营", id="financing"),
         ])
     def test_single_category_classified_correctly(
-            self, db, seed_data, tx_type, amount, category, bucket,
+            self, db, seed_data, tx_type, amount, category, item_code, bucket,
             zero_bucket, label):
         """单笔流水按 flow_category 落到对应桶，且不串进经营桶。
 
@@ -172,6 +172,7 @@ class TestCashFlowStatementClassification:
             balance_after_l4=Decimal(amount),
             transaction_date_l1=datetime(2026, 1, 15),
             flow_category_l2=category,
+            cash_flow_item_code_l2=item_code,
         )
         db.add(tx)
         db.flush()
@@ -191,6 +192,7 @@ class TestCashFlowStatementClassification:
             balance_after_l4=Decimal("11000"),
             transaction_date_l1=datetime(2026, 1, 15),
             flow_category_l2="operating",
+            cash_flow_item_code_l2="CF01",
         )
         tx2 = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
@@ -198,6 +200,7 @@ class TestCashFlowStatementClassification:
             balance_after_l4=Decimal("6000"),
             transaction_date_l1=datetime(2026, 1, 20),
             flow_category_l2="investing",
+            cash_flow_item_code_l2="CF12",
         )
         tx3 = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
@@ -205,6 +208,7 @@ class TestCashFlowStatementClassification:
             balance_after_l4=Decimal("56000"),
             transaction_date_l1=datetime(2026, 1, 25),
             flow_category_l2="financing",
+            cash_flow_item_code_l2="CF14",
         )
         db.add_all([tx1, tx2, tx3])
         db.flush()
