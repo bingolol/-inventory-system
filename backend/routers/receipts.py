@@ -1,16 +1,16 @@
 """收款路由"""
 
 from datetime import datetime
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
 
 from database import get_db
 from models import Receipt
-from schemas.receipt import ReceiptCreate, ReceiptOut, ReceiptListResponse, ReceiptListSummary
+from schemas.receipt import ReceiptOut, ReceiptListResponse, ReceiptListSummary
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
-from errors import BusinessError, ErrorCode
+from services.cash_entry import build_receipt
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 from utils.period import month_start, next_month_start
@@ -58,12 +58,13 @@ def get_receipt_by_id(
 
 @router.post("")
 def create_receipt(
-    data: ReceiptCreate,
+    body: dict = Body(...),
     db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator)
 ):
-    """创建收款记录"""
+    """创建收款记录；输入契约与 MCP 共用 services.cash_entry。"""
+    data = build_receipt(body)
     result = dispatch(CreateReceipt(account_id=account_id, operator=operator, data=data), db)
     return result
 

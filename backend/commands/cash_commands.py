@@ -477,8 +477,8 @@ class CreatePayment(Command):
     contract = CommandContract(
         validation_waiver=(
             "付款校验（代扣税只限工资、缴税必须带税种属期且与申报快照一致、"
-            "个人垫付必须显式垫付人）全部依赖 handler 内已加载的费用/采购单/固定资产"
-            "与申报快照，一次读就够；挂到声明单上会把同一批查询跑两遍。"),
+            "个人垫付必须显式垫付人）全部集中在 prepare_payment；它同时供 handler 与"
+            "MCP dry_run 使用，避免同一批查询跑两遍。"),
         idempotency=IdempotencyDecl(
             key=lambda cmd, db: _payment_idempotency_key(cmd.data),
             source="显式 idempotency_key（或别名 client_request_id_l1）优先；未给时按"
@@ -855,6 +855,188 @@ def _expense_allocation_plan(db: Any, account_id: int, data: PaymentCreate):
     return plan
 
 
+def prepare_payment(db: Any, account_id: int, data: PaymentCreate) -> dict:
+    """付款写入前的唯一准备与校验入口，正式执行与 MCP 预演共用。"""
+    if data.withholding_tax_amount > 0 and data.payment_type != "salary":
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"withholding_tax_amount 仅 payment_type=salary 可用,当前 payment_type={data.payment_type}"},
+            ai_instruction="STOP_RETRYING. 代扣个税只在发工资时使用,其他付款类型不应传 withholding_tax_amount。",
+        )
+    if data.payment_type != "tax" and (data.tax_type or data.tax_period):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "tax_type/tax_period 只在 payment_type=tax 时填写"},
+        )
+    if data.payment_type == "tax":
+        if not data.tax_type or not data.tax_period:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "缴税必须填写 tax_type 和 tax_period，并与申报快照一致"},
+                ai_instruction="STOP_RETRYING. 先申报，再按快照税种和属期缴款。",
+            )
+        if data.related_entity_type != EntityType.TAX_PAYABLE.value:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"缴税的 related_entity_type 必须是 "
+                                  f"{EntityType.TAX_PAYABLE.value}，收到 {data.related_entity_type}"},
+            )
+        debit_lines = _resolve_tax_payment(db, account_id, data)
+    else:
+        debit_lines = None
+
+    if data.payment_type == EntityType.EXPENSE.value and data.related_entity_type != EntityType.EXPENSE.value:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"expense 付款必须关联费用单，收到 {data.related_entity_type}"},
+            ai_instruction="STOP_RETRYING. 费用付款的 related_entity_type 必须是 expense。",
+        )
+    if data.payment_type == "purchase" and data.related_entity_type not in (EntityType.PURCHASE_ORDER.value, EntityType.FIXED_ASSET.value):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"purchase 付款必须关联采购单或固定资产，收到 {data.related_entity_type}"},
+            ai_instruction="STOP_RETRYING. 采购付款的 related_entity_type 只能是 purchase_order 或 fixed_asset。",
+        )
+
+    private_advance = data.payment_method == "private_advance"
+    advancer_name = (data.advancer_name or "").strip()
+    if private_advance and not advancer_name:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "个人垫付付款必须明确填写 advancer_name（实际垫付人），不得使用系统默认姓名"},
+            ai_instruction="STOP_RETRYING. 请先向用户确认实际垫付人姓名，再提交付款；不得猜测或使用默认姓名。",
+        )
+    if not private_advance and advancer_name:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "advancer_name 只在 payment_method=private_advance 时填写"},
+        )
+    if private_advance and data.bank_account_id is not None:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "个人垫付付款由个人资金支付，不能指定公司银行账户；请清空 bank_account_id 或改选公司付款"},
+            ai_instruction="STOP_RETRYING. payment_method=private_advance 时不得传 bank_account_id。",
+        )
+
+    expense = purchase_order = fixed_asset = None
+    if data.related_entity_type == EntityType.EXPENSE.value:
+        expense = db.query(Expense).filter(
+            Expense.id == data.related_entity_id,
+            Expense.account_id == account_id,
+        ).first()
+    elif data.related_entity_type == EntityType.PURCHASE_ORDER.value:
+        purchase_order = db.query(PurchaseOrder).filter(
+            PurchaseOrder.id == data.related_entity_id,
+            PurchaseOrder.account_id == account_id,
+        ).first()
+        if purchase_order and purchase_order.status == OrderStatus.CANCELLED:
+            raise BusinessError(
+                code=ErrorCode.ORDER_INVALID_STATE,
+                data={"status": "已取消", "action": "付款"},
+                ai_instruction="STOP_RETRYING. 已取消的采购单不能付款；请确认对应的有效采购单。",
+            )
+    elif data.related_entity_type == EntityType.FIXED_ASSET.value:
+        if data.payment_type != "purchase":
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "固定资产付款必须使用 payment_type=purchase"},
+                ai_instruction="STOP_RETRYING. 固定资产付款只能按采购付款登记。",
+            )
+        fixed_asset = db.query(FixedAsset).filter(
+            FixedAsset.id == data.related_entity_id,
+            FixedAsset.account_id == account_id,
+        ).first()
+        if not fixed_asset:
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                data={"order_type": "固定资产", "order_id": data.related_entity_id})
+        existing_payment = db.query(Payment.id).filter(
+            Payment.account_id == account_id,
+            Payment.payment_type == "purchase",
+            Payment.settled_entity_type == EntityType.FIXED_ASSET.value,
+            Payment.settled_entity_id == fixed_asset.id,
+        ).first()
+        if existing_payment:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "固定资产付款暂不支持分期或重复付款；请核对原付款或冲红后重录",
+                      "fixed_asset_id": fixed_asset.id, "payment_id": existing_payment[0]},
+                ai_instruction="STOP_RETRYING. 固定资产只支持单次付款，不要重复登记。",
+            )
+        asset_invoice = db.query(Invoice).filter(
+            Invoice.account_id == account_id,
+            Invoice.direction == "in",
+            Invoice.related_order_type == EntityType.FIXED_ASSET.value,
+            Invoice.related_order_id == fixed_asset.id,
+            Invoice.is_red_invoice == False,
+        ).order_by(Invoice.id.desc()).first()
+        if (asset_invoice and to_decimal(asset_invoice.amount_with_tax_l1) > 0
+                and to_decimal(data.amount) > to_decimal(asset_invoice.amount_with_tax_l1)):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"付款金额 {to_decimal(data.amount)} 超过固定资产发票价税合计 {to_decimal(asset_invoice.amount_with_tax_l1)}；请核实其他单据、预付款或重复付款",
+                      "fixed_asset_id": fixed_asset.id, "invoice_id": asset_invoice.id},
+                ai_instruction="STOP_RETRYING. 先核实固定资产发票金额和付款归属。",
+            )
+        from crud.business_settlement import fixed_asset_purchase_payable
+        company_payable, private_payable = fixed_asset_purchase_payable(db, account_id, fixed_asset.id)
+        if private_payable > 0 and company_payable <= 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"固定资产 #{fixed_asset.id} 按个人垫付入账（贷 2241 {private_payable}），不能再用付款接口结算；请通过垫付明细偿还",
+                      "fixed_asset_id": fixed_asset.id, "private_payable": str(private_payable)},
+                ai_instruction="STOP_RETRYING. 查询该资产的垫付明细，走 POST /api/personal-advances/{垫付明细ID}/repay 偿还。",
+            )
+        if to_decimal(data.amount) > company_payable:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"付款金额 {to_decimal(data.amount)} 超过固定资产已入账应付 {company_payable}；请核实其他单据、预付款或重复付款",
+                      "fixed_asset_id": fixed_asset.id, "payable": str(company_payable),
+                      "amount": str(to_decimal(data.amount))},
+                ai_instruction="STOP_RETRYING. 不得把其他单据、预付款或重复付款直接挂到本资产；先与用户核实归属。",
+            )
+
+    allocation_plan = _expense_allocation_plan(db, account_id, data)
+    if data.payment_type == EntityType.EXPENSE.value:
+        if not expense:
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                data={"order_type": "费用", "order_id": data.related_entity_id})
+        if allocation_plan:
+            for allocation_expense, allocation_amount in allocation_plan:
+                ensure_payment_within_remaining(
+                    db, account_id, EntityType.EXPENSE.value, allocation_expense.id,
+                    allocation_amount, entity=allocation_expense)
+        else:
+            ensure_payment_within_remaining(
+                db, account_id, EntityType.EXPENSE.value, expense.id, data.amount, entity=expense)
+    elif data.payment_type == "purchase" and data.related_entity_type == EntityType.PURCHASE_ORDER.value:
+        if not purchase_order:
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                data={"order_type": "采购单", "order_id": data.related_entity_id})
+        ensure_payment_within_remaining(
+            db, account_id, EntityType.PURCHASE_ORDER.value, purchase_order.id, data.amount,
+            entity=purchase_order)
+
+    bank_account_id = None
+    if not private_advance:
+        bank_account_id = data.bank_account_id
+        if not bank_account_id:
+            default_bank = db.query(BankAccount).filter(
+                BankAccount.account_id == account_id,
+            ).first()
+            if default_bank:
+                bank_account_id = default_bank.id
+
+    return {
+        "expense": expense,
+        "purchase_order": purchase_order,
+        "allocation_plan": allocation_plan,
+        "debit_lines": debit_lines,
+        "private_advance": private_advance,
+        "advancer_name": advancer_name,
+        "bank_account_id": bank_account_id,
+    }
+
+
 @register(CreatePayment)
 class CreatePaymentHandler(CommandHandler):
     @writes(Payment.amount_l1)
@@ -871,180 +1053,15 @@ class CreatePaymentHandler(CommandHandler):
         if existing_payment is not None:
             return _duplicate_payment_result(db, account_id, existing_payment, data)
 
-        if data.withholding_tax_amount > 0 and data.payment_type != "salary":
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"withholding_tax_amount 仅 payment_type=salary 可用,当前 payment_type={data.payment_type}"},
-                ai_instruction="STOP_RETRYING. 代扣个税只在发工资时使用,其他付款类型不应传 withholding_tax_amount。",
-            )
+        prepared = prepare_payment(db, account_id, data)
+        expense = prepared["expense"]
+        purchase_order = prepared["purchase_order"]
+        allocation_plan = prepared["allocation_plan"]
+        debit_lines = prepared["debit_lines"]
+        private_advance = prepared["private_advance"]
+        advancer_name = prepared["advancer_name"]
+        bank_account_id = prepared["bank_account_id"]
 
-        if data.payment_type != "tax" and (data.tax_type or data.tax_period):
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "tax_type/tax_period 只在 payment_type=tax 时填写"},
-            )
-        if data.payment_type == "tax":
-            if not data.tax_type or not data.tax_period:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "缴税必须填写 tax_type 和 tax_period，并与申报快照一致"},
-                    ai_instruction="STOP_RETRYING. 先申报，再按快照税种和属期缴款。",
-                )
-            if data.related_entity_type != EntityType.TAX_PAYABLE.value:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"缴税的 related_entity_type 必须是 "
-                                      f"{EntityType.TAX_PAYABLE.value}，收到 {data.related_entity_type}"},
-                )
-            debit_lines = _resolve_tax_payment(db, account_id, data)
-        else:
-            debit_lines = None
-
-        if data.payment_type == EntityType.EXPENSE.value and data.related_entity_type != EntityType.EXPENSE.value:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"expense 付款必须关联费用单，收到 {data.related_entity_type}"},
-                ai_instruction="STOP_RETRYING. 费用付款的 related_entity_type 必须是 expense。",
-            )
-        if data.payment_type == "purchase" and data.related_entity_type not in (EntityType.PURCHASE_ORDER.value, EntityType.FIXED_ASSET.value):
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"purchase 付款必须关联采购单或固定资产，收到 {data.related_entity_type}"},
-                ai_instruction="STOP_RETRYING. 采购付款的 related_entity_type 只能是 purchase_order 或 fixed_asset。",
-            )
-
-        private_advance = data.payment_method == "private_advance"
-        advancer_name = (data.advancer_name or "").strip()
-        if private_advance and not advancer_name:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "个人垫付付款必须明确填写 advancer_name（实际垫付人），不得使用系统默认姓名"},
-                ai_instruction="STOP_RETRYING. 请先向用户确认实际垫付人姓名，再提交付款；不得猜测或使用默认姓名。",
-            )
-        if not private_advance and advancer_name:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "advancer_name 只在 payment_method=private_advance 时填写"},
-            )
-        if private_advance and data.bank_account_id is not None:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "个人垫付付款由个人资金支付，不能指定公司银行账户；请清空 bank_account_id 或改选公司付款"},
-                ai_instruction="STOP_RETRYING. payment_method=private_advance 时不得传 bank_account_id。",
-            )
-
-        expense = purchase_order = fixed_asset = None
-        if data.related_entity_type == EntityType.EXPENSE.value:
-            expense = db.query(Expense).filter(
-                Expense.id == data.related_entity_id,
-                Expense.account_id == account_id,
-            ).first()
-        elif data.related_entity_type == EntityType.PURCHASE_ORDER.value:
-            purchase_order = db.query(PurchaseOrder).filter(
-                PurchaseOrder.id == data.related_entity_id,
-                PurchaseOrder.account_id == account_id,
-            ).first()
-            if purchase_order and purchase_order.status == OrderStatus.CANCELLED:
-                raise BusinessError(
-                    code=ErrorCode.ORDER_INVALID_STATE,
-                    data={"status": "已取消", "action": "付款"},
-                    ai_instruction="STOP_RETRYING. 已取消的采购单不能付款；请确认对应的有效采购单。",
-                )
-        elif data.related_entity_type == EntityType.FIXED_ASSET.value:
-            if data.payment_type != "purchase":
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "固定资产付款必须使用 payment_type=purchase"},
-                    ai_instruction="STOP_RETRYING. 固定资产付款只能按采购付款登记。",
-                )
-            fixed_asset = db.query(FixedAsset).filter(
-                FixedAsset.id == data.related_entity_id,
-                FixedAsset.account_id == account_id,
-            ).first()
-            if not fixed_asset:
-                raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
-                    data={"order_type": "固定资产", "order_id": data.related_entity_id})
-            existing_payment = db.query(Payment.id).filter(
-                Payment.account_id == account_id,
-                Payment.payment_type == "purchase",
-                Payment.settled_entity_type == EntityType.FIXED_ASSET.value,
-                Payment.settled_entity_id == fixed_asset.id,
-            ).first()
-            if existing_payment:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "固定资产付款暂不支持分期或重复付款；请核对原付款或冲红后重录",
-                          "fixed_asset_id": fixed_asset.id, "payment_id": existing_payment[0]},
-                    ai_instruction="STOP_RETRYING. 固定资产只支持单次付款，不要重复登记。",
-                )
-            asset_invoice = db.query(Invoice).filter(
-                Invoice.account_id == account_id,
-                Invoice.direction == "in",
-                Invoice.related_order_type == EntityType.FIXED_ASSET.value,
-                Invoice.related_order_id == fixed_asset.id,
-                Invoice.is_red_invoice == False,
-            ).order_by(Invoice.id.desc()).first()
-            if (asset_invoice and to_decimal(asset_invoice.amount_with_tax_l1) > 0
-                    and to_decimal(data.amount) > to_decimal(asset_invoice.amount_with_tax_l1)):
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"付款金额 {to_decimal(data.amount)} 超过固定资产发票价税合计 {to_decimal(asset_invoice.amount_with_tax_l1)}；请核实其他单据、预付款或重复付款",
-                          "fixed_asset_id": fixed_asset.id, "invoice_id": asset_invoice.id},
-                    ai_instruction="STOP_RETRYING. 先核实固定资产发票金额和付款归属。",
-                )
-            # 应付入账护栏按凭证口径（兼容两种来源）：个人垫付口径的 2241 由垫付明细偿还，
-            # 公司应付口径的付款不得超过已入账 2202，防止无票资产虚增付款。
-            from crud.business_settlement import fixed_asset_purchase_payable
-            company_payable, private_payable = fixed_asset_purchase_payable(db, account_id, fixed_asset.id)
-            if private_payable > 0 and company_payable <= 0:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"固定资产 #{fixed_asset.id} 按个人垫付入账（贷 2241 {private_payable}），不能再用付款接口结算；请通过垫付明细偿还",
-                          "fixed_asset_id": fixed_asset.id, "private_payable": str(private_payable)},
-                    ai_instruction="STOP_RETRYING. 查询该资产的垫付明细，走 POST /api/personal-advances/{垫付明细ID}/repay 偿还。",
-                )
-            if to_decimal(data.amount) > company_payable:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"付款金额 {to_decimal(data.amount)} 超过固定资产已入账应付 {company_payable}；请核实其他单据、预付款或重复付款",
-                          "fixed_asset_id": fixed_asset.id, "payable": str(company_payable),
-                          "amount": str(to_decimal(data.amount))},
-                    ai_instruction="STOP_RETRYING. 不得把其他单据、预付款或重复付款直接挂到本资产；先与用户核实归属。",
-                )
-
-        allocation_plan = _expense_allocation_plan(db, account_id, data)
-
-        if data.payment_type == EntityType.EXPENSE.value:
-            if not expense:
-                raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
-                    data={"order_type": "费用", "order_id": data.related_entity_id})
-            if allocation_plan:
-                # 一张付款覆盖多张费用时按分摊逐张核对剩余应付，
-                # 不用付款总额去撞单张费用的剩余额。
-                for allocation_expense, allocation_amount in allocation_plan:
-                    ensure_payment_within_remaining(
-                        db, account_id, EntityType.EXPENSE.value, allocation_expense.id,
-                        allocation_amount, entity=allocation_expense)
-            else:
-                ensure_payment_within_remaining(
-                    db, account_id, EntityType.EXPENSE.value, expense.id, data.amount, entity=expense)
-        elif data.payment_type == "purchase" and data.related_entity_type == EntityType.PURCHASE_ORDER.value:
-            if not purchase_order:
-                raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
-                    data={"order_type": "采购单", "order_id": data.related_entity_id})
-            ensure_payment_within_remaining(
-                db, account_id, EntityType.PURCHASE_ORDER.value, purchase_order.id, data.amount,
-                entity=purchase_order)
-
-        bank_account_id = None
-        if not private_advance:
-            bank_account_id = data.bank_account_id
-            if not bank_account_id:
-                default_bank = db.query(BankAccount).filter(
-                    BankAccount.account_id == account_id,
-                ).first()
-                if default_bank:
-                    bank_account_id = default_bank.id
 
         payment = Payment(
             account_id=account_id,
@@ -1244,8 +1261,8 @@ class CreateReceipt(Command):
 
     contract = CommandContract(
         validation_waiver=(
-            "收款校验只有「已取消的销售单不能收款」一条，依赖 handler 内已加载的"
-            "销售单对象；重复查询同一条单没有收益。"),
+            "收款校验集中在 prepare_receipt，正式执行与 MCP dry_run 共用；"
+            "已取消销售单的拒绝依赖同一份已加载对象。"),
         idempotency=IdempotencyDecl(
             key=lambda cmd, db: _receipt_idempotency_key(cmd.data),
             source="显式 idempotency_key 优先；未给时按收款类型、核销对象、收款日期、"
@@ -1265,6 +1282,23 @@ class CreateReceipt(Command):
         return None
 
 
+def prepare_receipt(db: Any, account_id: int, data: ReceiptCreate):
+    """收款写入前的唯一准备入口，正式执行与 MCP 预演共用。"""
+    sale_order = None
+    if data.related_entity_type == EntityType.SALE_ORDER.value:
+        sale_order = db.query(SaleOrder).filter(
+            SaleOrder.id == data.related_entity_id,
+            SaleOrder.account_id == account_id,
+        ).first()
+        if sale_order and sale_order.status == OrderStatus.CANCELLED:
+            raise BusinessError(
+                code=ErrorCode.ORDER_INVALID_STATE,
+                data={"status": "已取消", "action": "收款"},
+                ai_instruction="STOP_RETRYING. 已取消的销售单不能收款；请确认对应的有效销售单或作为预收处理。",
+            )
+    return sale_order
+
+
 @register(CreateReceipt)
 class CreateReceiptHandler(CommandHandler):
     @writes(Receipt.amount_l1)
@@ -1279,19 +1313,8 @@ class CreateReceiptHandler(CommandHandler):
         if existing_receipt is not None:
             return _duplicate_receipt_result(existing_receipt, data)
 
-        sale_order = None
+        sale_order = prepare_receipt(db, account_id, data)
         receipt_snapshot = None
-        if data.related_entity_type == EntityType.SALE_ORDER.value:
-            sale_order = db.query(SaleOrder).filter(
-                SaleOrder.id == data.related_entity_id,
-                SaleOrder.account_id == account_id,
-            ).first()
-            if sale_order and sale_order.status == OrderStatus.CANCELLED:
-                raise BusinessError(
-                    code=ErrorCode.ORDER_INVALID_STATE,
-                    data={"status": "已取消", "action": "收款"},
-                    ai_instruction="STOP_RETRYING. 已取消的销售单不能收款；请确认对应的有效销售单或作为预收处理。",
-                )
 
         receipt = Receipt(
             account_id=account_id,

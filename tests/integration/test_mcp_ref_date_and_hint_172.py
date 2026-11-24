@@ -55,6 +55,7 @@ def test_salary_payment_hint_amounts_are_cent_exact(client, db):
         "related_entity_id": 1,
         "amount": 0.1,
         "withholding_tax_amount": 0.2,
+        "payment_method": "company",
         "payment_date": "2026-06-30",
         "dry_run": True,
     })

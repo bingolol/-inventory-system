@@ -357,9 +357,10 @@ def test_invoice_link_order_types_match_enums():
 
 
 
-def test_mcp_payment_hint_uses_other_payables_for_private_advance(client, db):
-    """个人垫付采购的付款提示必须清 2241，不能只看 payment_type 说 2202。"""
+def test_private_advance_purchase_uses_2241_and_cannot_be_paid_again(client, db):
+    """个人垫付采购的借方解析仍是 2241，但预演必须拒绝重复付款并引导偿还。"""
     import models
+    from finance_integration import resolve_payment_debit_account
     from mcp_server import tools
 
     account_id = get_account_id()
@@ -367,25 +368,41 @@ def test_mcp_payment_hint_uses_other_payables_for_private_advance(client, db):
         account_id=account_id, order_no="CG2026—11-01-10:00-77",
         purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
         payment_method="private_advance",
-    order_type='retail',
-    payment_status='unpaid',
+        order_type='retail',
+        payment_status='unpaid',
     )
     db.add(order)
+    db.flush()
+    db.add(models.PersonalAdvance(
+        account_id=account_id,
+        advance_no=f"PA-2026-{order.id:04d}",
+        advancer_name="测试垫付人",
+        amount_l1=Decimal("100.00"),
+        advance_date_l1=datetime(2026, 11, 1),
+        debit_account_code="1405",
+        settled_entity_type="purchase_order",
+        settled_entity_id=order.id,
+        description="个人垫付采购明细",
+        repayment_status="unpaid",
+        paid_amount_l4=Decimal("0"),
+        is_reversed=False,
+    ))
     db.commit()
 
+    assert resolve_payment_debit_account("purchase", purchase_order=order) == "2241"
     identity = tools.get_connection_context({})["identity"]
     tools.set_current_account({
         "account_id": account_id, "instance_id": identity["instance_id"],
     })
-    result = tools.create_payment({
-
-        "payment_method": 'company', "withholding_tax_amount": 0,
-        "payment_type": "purchase",
-        "related_entity_type": "purchase_order",
-        "related_entity_id": order.id,
-        "amount": 10,
-        "payment_date": "2026-11-01",
-        "dry_run": True,
-    })
-
-    assert "借:2241" in result["accounting_hint"], result["accounting_hint"]
+    with pytest.raises(BusinessError) as caught:
+        tools.create_payment({
+            "payment_method": "company", "withholding_tax_amount": 0,
+            "payment_type": "purchase",
+            "related_entity_type": "purchase_order",
+            "related_entity_id": order.id,
+            "amount": 10,
+            "payment_date": "2026-11-01",
+            "dry_run": True,
+        })
+    assert caught.value.code is ErrorCode.VALIDATION_ERROR
+    assert "垫付明细偿还" in caught.value.ai_instruction

@@ -940,73 +940,45 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
 # 9. 收款: create_receipt (客户收款, 银行流入)
 # ══════════════════════════════════════════════════════════════
 def create_receipt(arguments: dict) -> dict:
-    """客户收款 (银行流入)。
+    """客户收款；输入契约与 HTTP 共用，预演与正式执行共用命令层校验。"""
+    from commands.base import _assert_period_open
+    from commands.cash_commands import CreateReceipt, prepare_receipt
+    from services.cash_entry import build_receipt
 
-    对应 sim helpers.create_customer_payment。
-    调用路径: dispatch(CreateReceipt(data=ReceiptCreate(receipt_type='sale', ...)))
-    会计影响: 借:1002 银行存款 贷:1122 应收账款。
-
-    参数:
-        sale_order_id: int  关联销售单 ID
-        amount: float  收款金额
-        payment_date: str  收款日期 (YYYY-MM-DD)
-        bank_account_id: int  银行账户 ID (可选, 默认取首个)
-        description: str  描述
-    """
-    from commands.cash_commands import CreateReceipt
-    from schemas.receipt import ReceiptCreate
-
-    sale_order_id = arguments.get("sale_order_id")
-    amount = arguments.get("amount")
-    payment_date_str = arguments.get("payment_date")
-
-    if not sale_order_id:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'sale_order_id 必填'})
-    if amount is None or amount <= 0:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'amount 必填且必须 > 0'})
-    if not payment_date_str:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'payment_date 必填 (YYYY-MM-DD)'})
-
-    payment_date = _to_datetime(payment_date_str)
     dry_run = bool(arguments.get("dry_run", False))
-    amt = Decimal(str(amount))
-
-    # 跨期 / 已月结校验
-    is_closed, date_warnings = _check_business_date(payment_date_str, "create_receipt")
-    if is_closed:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': payment_date_str[:7], 'action': '直接补录'})
+    data = build_receipt({key: value for key, value in arguments.items() if key != "dry_run"})
+    account_id = account_context.require_account_id()
+    command = CreateReceipt(account_id=account_id, operator="ai", data=data)
 
     if dry_run:
+        def _preview(db, aid):
+            _assert_period_open(command, db)
+            prepare_receipt(db, aid, data)
+
+        tool_dispatcher.run_readonly(_preview, account_id=account_id)
         return _make_dry_run_result(
             operation="create_receipt",
-            amount_with_tax=amt,
+            amount_with_tax=data.amount,
             extra={
-                "sale_order_id": sale_order_id,
-                "payment_date": payment_date_str,
-                "bank_account_id": arguments.get("bank_account_id"),
-                "warnings": date_warnings,
+                "sale_order_id": data.sale_order_id,
+                "receipt_type": data.receipt_type,
+                "related_entity_type": data.related_entity_type,
+                "related_entity_id": data.related_entity_id,
+                "receipt_date": data.receipt_date.isoformat(),
+                "receipt_method": data.receipt_method,
+                "bank_account_id": data.bank_account_id,
+                "warnings": _period_warnings(data.receipt_date),
             },
             accounting_hint="客户收款: 借:1002 银行存款 贷:1122 应收账款。",
         )
-
-    data = ReceiptCreate(
-        receipt_type="sale",
-        related_entity_type=EntityType.SALE_ORDER.value,
-        related_entity_id=sale_order_id,
-        amount=amt,
-        receipt_method="company",
-        receipt_date=payment_date,
-        bank_account_id=arguments.get("bank_account_id"),
-        description=arguments.get("description", ""),
-    )
 
     result = tool_dispatcher.execute_command(CreateReceipt, data=data)
     return {
         "ok": True,
         "operation": "create_receipt",
         "result": _safe_serialize(result),
-        "amount": float(amt),
-        "warnings": date_warnings,
+        "amount": float(data.amount),
+        "warnings": _period_warnings(data.receipt_date),
         "accounting_hint": "客户收款: 借:1002 银行存款 贷:1122 应收账款。",
     }
 
@@ -1015,156 +987,66 @@ def create_receipt(arguments: dict) -> dict:
 # 9b. 付款: create_payment (付给供应商/发工资/缴税)
 # ══════════════════════════════════════════════════════════════
 def create_payment(arguments: dict) -> dict:
-    """付款给供应商 / 发工资 / 缴税 (银行流出)。
+    """付款给供应商 / 发工资 / 缴税；输入契约与 HTTP 共用。"""
+    from commands.base import _assert_period_open
+    from commands.cash_commands import CreatePayment, prepare_payment
+    from services.cash_entry import build_payment
 
-    对应 commands.cash_commands.CreatePayment。
-    会计影响: 借:2202 应付账款(公司采购/费用) / 2241 其他应付款(个人垫付)
-              / 2211 应付职工薪酬(工资) / 应交税费明细(缴税)；贷:1002 银行存款。
-    缴税必须传 tax_type + tax_period, 借方科目和金额由申报快照派生。
-    发工资时 withholding_tax_amount 为代扣个税, 实发=amount, 应发=amount+withholding_tax_amount。
-
-    参数:
-        payment_type: str  付款类型 (expense/purchase/salary/tax)
-        related_entity_type: str  关联实体类型 (expense/purchase_order/tax_payable)
-        related_entity_id: int  关联实体 ID
-        amount: float  付款金额 (实发, >0)
-        payment_date: str  付款日期 (YYYY-MM-DD)
-        tax_type: str  缴款税种 vat/surcharge/income_tax (仅 tax)
-        tax_period: str  缴款属期, 必须与申报快照一致 (仅 tax)
-        bank_account_id: int  银行账户 ID (可选, 默认取首个)
-        withholding_tax_amount: float  代扣个税 (仅 salary, 默认 0)
-        description: str  描述
-        idempotency_key: str  付款业务幂等键；同一标识重试只落一笔
-        client_request_id_l1: str  幂等键别名输入（等同 client:<值>），新调用请用 idempotency_key
-        dry_run: bool  仅预演, 不写库
-    """
-    from commands.cash_commands import CreatePayment
-    from schemas.payment import PaymentCreate
-
-    payment_type = arguments.get("payment_type")
-    related_entity_type = arguments.get("related_entity_type")
-    related_entity_id = arguments.get("related_entity_id")
-    amount = arguments.get("amount")
-    payment_date_str = arguments.get("payment_date")
-    tax_type = arguments.get("tax_type")
-    tax_period = arguments.get("tax_period")
-
-    if not payment_type or payment_type not in PAYMENT_TYPE_VALUES:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'payment_type 必填且必须是 expense/purchase/salary/tax'})
-    if payment_type == PAYMENT_TYPE_TAX:
-        # 缴税由税种+属期定位申报快照，不依赖具体应付单据
-        related_entity_type = related_entity_type or EntityType.TAX_PAYABLE.value
-        related_entity_id = related_entity_id or 0
-    else:
-        if not related_entity_type:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'related_entity_type 必填 (expense/purchase_order/tax_payable)'})
-        if not related_entity_id:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'related_entity_id 必填'})
-    if amount is None or amount <= 0:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'amount 必填且必须 > 0'})
-    if not payment_date_str:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'payment_date 必填 (YYYY-MM-DD)'})
-    if payment_type == PAYMENT_TYPE_TAX and (not tax_type or not tax_period):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': '缴税必须传 tax_type (vat/surcharge/income_tax) 和 tax_period (与申报快照一致)。'})
-    if payment_type != PAYMENT_TYPE_TAX and (tax_type or tax_period):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'tax_type/tax_period 只在 payment_type=tax 时填写'})
-
-    payment_date = _to_datetime(payment_date_str)
     dry_run = bool(arguments.get("dry_run", False))
-    amt = Decimal(str(amount))
-    withholding = Decimal(str(arguments.get("withholding_tax_amount", 0) or 0))
-    idempotency_key = (arguments.get("idempotency_key") or "").strip() or None
-    client_request_id_l1 = (arguments.get("client_request_id_l1") or "").strip() or None
-
-    # salary 才能用 withholding_tax_amount
-    if withholding > 0 and payment_type != PAYMENT_TYPE_SALARY:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'withholding_tax_amount 仅 payment_type=salary 可用, 当前 payment_type={payment_type}'})
-
-    # 跨期 / 已月结校验
-    is_closed, date_warnings = _check_business_date(payment_date_str, "create_payment")
-    if is_closed:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': payment_date_str[:7], 'action': '直接补录'})
-
-    # 借方科目由过账引擎同一判定给出；缴税由申报快照派生应交税费明细，不用父科目 2221。
-    # 个人垫付的费用/采购付款实际清 2241，提示必须带关联单据口径，不能只看 payment_type。
-    related_expense = related_purchase = None
-    account_id = account_context.get_current_account_id()
-    if account_id and payment_type in (EntityType.EXPENSE.value, PAYMENT_TYPE_PURCHASE):
-        import models
-
-        def _lookup_related(db, aid):
-            expense = purchase = None
-            if payment_type == EntityType.EXPENSE.value and related_entity_type == EntityType.EXPENSE.value:
-                expense = db.query(models.Expense).filter(
-                    models.Expense.id == related_entity_id,
-                    models.Expense.account_id == aid,
-                ).first()
-            elif payment_type == PAYMENT_TYPE_PURCHASE and related_entity_type == EntityType.PURCHASE_ORDER.value:
-                purchase = db.query(models.PurchaseOrder).filter(
-                    models.PurchaseOrder.id == related_entity_id,
-                    models.PurchaseOrder.account_id == aid,
-                ).first()
-            return expense, purchase
-
-        related_expense, related_purchase = tool_dispatcher.run_readonly(
-            _lookup_related, account_id=account_id)
-    debit_code = resolve_payment_debit_account(
-        payment_type, expense=related_expense, purchase_order=related_purchase)
-    if payment_type == PAYMENT_TYPE_TAX:
-        hint = f"缴税: 借:按 {tax_period} {tax_type} 申报快照派生应交税费明细 贷:1002 银行存款。"
-    else:
-        hint = f"付款: 借:{debit_code} 贷:1002 银行存款。"
-        if related_entity_type == EntityType.FIXED_ASSET.value:
-            hint += "（固定资产：公司采购清 2202；个人垫付资产请走偿还，不在此处付款）"
-    if payment_type == PAYMENT_TYPE_SALARY and withholding > 0:
-        net_pay = amt.quantize(Q2, rounding=ROUND_HALF_UP)
-        withheld = withholding.quantize(Q2, rounding=ROUND_HALF_UP)
-        hint += f" 代扣个税 {withheld} (应发={net_pay + withheld}, 实发={net_pay})。"
+    data = build_payment({key: value for key, value in arguments.items() if key != "dry_run"})
+    account_id = account_context.require_account_id()
+    command = CreatePayment(account_id=account_id, operator="ai", data=data)
 
     if dry_run:
+        def _preview(db, aid):
+            _assert_period_open(command, db)
+            prepared = prepare_payment(db, aid, data)
+            return resolve_payment_debit_account(
+                data.payment_type,
+                has_allocations=bool(prepared["allocation_plan"]),
+                expense=prepared["expense"],
+                purchase_order=prepared["purchase_order"],
+            )
+
+        debit_code = tool_dispatcher.run_readonly(_preview, account_id=account_id)
+        if data.payment_type == PAYMENT_TYPE_TAX:
+            hint = f"缴税: 借:按 {data.tax_period} {data.tax_type} 申报快照派生应交税费明细 贷:1002 银行存款。"
+        else:
+            hint = f"付款: 借:{debit_code} 贷:1002 银行存款。"
+            if data.related_entity_type == EntityType.FIXED_ASSET.value:
+                hint += "（固定资产：公司采购清 2202；个人垫付资产请走偿还，不在此处付款）"
+        if data.payment_type == PAYMENT_TYPE_SALARY and data.withholding_tax_amount > 0:
+            net_pay = data.amount.quantize(Q2, rounding=ROUND_HALF_UP)
+            withheld = data.withholding_tax_amount.quantize(Q2, rounding=ROUND_HALF_UP)
+            hint += f" 代扣个税 {withheld} (应发={net_pay + withheld}, 实发={net_pay})。"
         return _make_dry_run_result(
             operation="create_payment",
-            amount_with_tax=amt,
+            amount_with_tax=data.amount,
             extra={
-                "payment_type": payment_type,
-                "related_entity_type": related_entity_type,
-                "related_entity_id": related_entity_id,
-                "payment_date": payment_date_str,
-                "tax_type": tax_type,
-                "tax_period": tax_period,
-                "bank_account_id": arguments.get("bank_account_id"),
-                "withholding_tax_amount": float(withholding),
-                "idempotency_key": idempotency_key,
-                "client_request_id_l1": client_request_id_l1,
-                "warnings": date_warnings,
+                "payment_type": data.payment_type,
+                "related_entity_type": data.related_entity_type,
+                "related_entity_id": data.related_entity_id,
+                "payment_date": data.payment_date.isoformat(),
+                "payment_method": data.payment_method,
+                "tax_type": data.tax_type,
+                "tax_period": data.tax_period,
+                "bank_account_id": data.bank_account_id,
+                "withholding_tax_amount": float(data.withholding_tax_amount),
+                "idempotency_key": data.idempotency_key,
+                "client_request_id_l1": data.client_request_id_l1,
+                "warnings": _period_warnings(data.payment_date),
             },
             accounting_hint=hint,
         )
-
-    data = PaymentCreate(
-        payment_type=payment_type,
-        related_entity_type=related_entity_type,
-        related_entity_id=related_entity_id,
-        amount=amt,
-        withholding_tax_amount=withholding,
-        payment_method="company",
-        payment_date=payment_date,
-        tax_type=tax_type,
-        tax_period=tax_period,
-        bank_account_id=arguments.get("bank_account_id"),
-        description=arguments.get("description", ""),
-        idempotency_key=idempotency_key,
-        client_request_id_l1=client_request_id_l1,
-    )
 
     result = tool_dispatcher.execute_command(CreatePayment, data=data)
     return {
         "ok": True,
         "operation": "create_payment",
         "result": _safe_serialize(result),
-        "amount": float(amt),
-        "warnings": date_warnings,
-        "accounting_hint": hint,
+        "amount": float(data.amount),
+        "warnings": _period_warnings(data.payment_date),
+        "accounting_hint": "付款已完成，具体借贷与结算结果以 result 为准。",
     }
 
 
@@ -3463,6 +3345,80 @@ def _expense_input_schema() -> dict:
     }
 
 
+def _cash_input_schema(model, *, enum_sources: dict, notes: dict,
+                       relation_any_of: list | None = None) -> dict:
+    schema = model.model_json_schema()
+    properties = schema.get("properties", {})
+    for name, values in enum_sources.items():
+        if name in properties:
+            properties[name] = {**properties[name], "enum": list(values)}
+    for name, note in notes.items():
+        if name in properties:
+            properties[name] = {**properties[name], "description": note}
+    properties["dry_run"] = {
+        "type": "boolean",
+        "default": False,
+        "description": "True 仅预演，不写库；预演仍执行与正式录入相同的业务校验。",
+    }
+    result = {
+        "type": "object",
+        "properties": properties,
+        "required": schema.get("required", []),
+        "additionalProperties": False,
+        "description": "参数定义来自后端收付款输入模型；缺必填字段会明确拒绝，不补默认值。",
+    }
+    if relation_any_of:
+        result["anyOf"] = relation_any_of
+    return result
+
+
+def _payment_input_schema() -> dict:
+    from schemas.payment import PaymentCreate
+
+    return _cash_input_schema(
+        PaymentCreate,
+        enum_sources={
+            "payment_type": PAYMENT_TYPE_VALUES,
+            "payment_method": PAYMENT_METHOD_VALUES,
+            "tax_type": PAYMENT_TAX_TYPE_VALUES,
+        },
+        notes={
+            "payment_type": "expense=费用付款 / purchase=采购或固定资产付款 / salary=发工资 / tax=缴税",
+            "related_entity_type": "费用填 expense；采购填 purchase_order 或 fixed_asset；工资填 expense；缴税填 tax_payable",
+            "related_entity_id": "关联单据ID；缴税填 0",
+            "amount": "实际付款金额，必须大于 0；用户没给金额时先问",
+            "withholding_tax_amount": "仅发工资时代扣个税；无代扣必须显式传 0，系统不补默认值",
+            "payment_method": "company=公司付款 / private_advance=个人垫付；必须按实际结算方式显式传",
+            "advancer_name": "payment_method=private_advance 时必填，实际垫付人姓名",
+            "payment_date": "实际付款日期 YYYY-MM-DD；用户没给日期时先问，不用今天",
+            "tax_type": "缴款税种；payment_type=tax 时必填",
+            "tax_period": "缴款属期；payment_type=tax 时必填，须与申报快照一致",
+            "expense_allocations": "一笔付款分摊多张费用时显式传；合计必须等于付款金额",
+            "idempotency_key": "付款业务唯一标识；同一标识重试只落一笔",
+        },
+    )
+
+
+def _receipt_input_schema() -> dict:
+    from schemas.receipt import ReceiptCreate
+
+    return _cash_input_schema(
+        ReceiptCreate,
+        enum_sources={"receipt_method": PAYMENT_METHOD_VALUES},
+        notes={
+            "sale_order_id": "销售单ID捷径；与 receipt_type + related_entity_type + related_entity_id 二选一",
+            "amount": "实际收款金额，必须大于 0；用户没给金额时先问",
+            "receipt_method": "company=公司收款 / private_advance=个人垫付；必须按实际结算方式显式传",
+            "receipt_date": "实际收款日期 YYYY-MM-DD；用户没给日期时先问，不用今天",
+            "idempotency_key": "收款业务唯一标识；同一标识重试只落一笔",
+        },
+        relation_any_of=[
+            {"required": ["sale_order_id"]},
+            {"required": ["receipt_type", "related_entity_type", "related_entity_id"]},
+        ],
+    )
+
+
 TOOL_TEMPLATES = [
     {
         'name': 'get_invoice_intake',
@@ -3622,21 +3578,10 @@ TOOL_TEMPLATES = [
             "用户说「客户付款了」「收到了款」「录入收款」时用本 tool。"
             "银行流入: 借:银行存款 贷:应收账款。"
             "必填参数 sale_order_id: 之前 create_sale_order_with_invoice 返回的, 或从 get_sale_order 查。"
-            "必填参数 bank_account_id: 从 list_bank_accounts 查, 不传默认取首个。"
-            "支持 dry_run 预演。"
+            "bank_account_id 可选，不传时按既有规则取首个公司银行账户。"
+            "receipt_date、receipt_method、amount 必填；支持 dry_run 预演。"
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "sale_order_id": {"type": "integer", "description": "关联销售单 ID"},
-                "amount": {"type": "number", "description": "收款金额"},
-                "payment_date": {"type": "string", "description": "YYYY-MM-DD"},
-                "bank_account_id": {"type": "integer", "description": "银行账户 ID (从 list_bank_accounts 查)"},
-                "description": {"type": "string"},
-                "dry_run": {"type": "boolean", "default": False},
-            },
-            "required": ["sale_order_id", "amount", "payment_date"],
-        },
+        "inputSchema": _receipt_input_schema(),
     },
     {
         "name": "create_payment",
@@ -3646,54 +3591,12 @@ TOOL_TEMPLATES = [
             "payment_type=expense 付费用 (related_entity_type=expense); "
             "payment_type=purchase 付采购款 (related_entity_type=purchase_order); "
             "payment_type=salary 发工资 (related_entity_type=expense, 可带 withholding_tax_amount 代扣个税); "
-            "payment_type=tax 缴税 (related_entity_type=tax_payable)。"
-            "必填参数 bank_account_id: 从 list_bank_accounts 查, 不传默认取首个。"
+            "payment_type=tax 缴税 (related_entity_type=tax_payable, related_entity_id=0)。"
+            "payment_method、withholding_tax_amount、payment_date 必填；无代扣个税时显式传 0。"
+            "bank_account_id 可选，不传时按既有规则取首个公司银行账户。"
             "支持 dry_run 预演。"
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "payment_type": {
-                    "type": "string",
-                    "enum": list(PAYMENT_TYPE_VALUES),
-                    "description": "expense 付费用 / purchase 付采购 / salary 发工资 / tax 缴税",
-                },
-                "related_entity_type": {
-                    "type": "string",
-                    "description": "关联实体类型: expense / purchase_order / fixed_asset / tax_payable；"
-                                   "个人垫付资产请走偿还，不在此处付款",
-                },
-                "related_entity_id": {"type": "integer", "description": "关联实体 ID；缴税可填 0"},
-                "amount": {"type": "number", "description": "付款金额 (实发, >0)"},
-                "payment_date": {"type": "string", "description": "YYYY-MM-DD"},
-                "bank_account_id": {"type": "integer", "description": "银行账户 ID (从 list_bank_accounts 查)"},
-                "withholding_tax_amount": {
-                    "type": "number",
-                    "default": 0,
-                    "description": "代扣个税 (仅 payment_type=salary 可用, 实发=amount, 应发=amount+withholding_tax_amount)",
-                },
-                "tax_type": {
-                    "type": "string",
-                    "enum": list(PAYMENT_TAX_TYPE_VALUES),
-                    "description": "缴款税种 (仅 payment_type=tax 必填); iit 本阶段未实现",
-                },
-                "tax_period": {
-                    "type": "string",
-                    "description": "缴款属期 (仅 payment_type=tax 必填), 必须与申报快照 period 完全一致",
-                },
-                "description": {"type": "string"},
-                "idempotency_key": {
-                    "type": "string",
-                    "description": "付款业务幂等键；同一标识重试只落一笔，不同标识的同额分期正常放行",
-                },
-                "client_request_id_l1": {
-                    "type": "string",
-                    "description": "幂等键别名输入（等同 idempotency_key=client:<值>）；新调用请用 idempotency_key",
-                },
-                "dry_run": {"type": "boolean", "default": False},
-            },
-            "required": ["payment_type", "related_entity_type", "related_entity_id", "amount", "payment_date"],
-        },
+        "inputSchema": _payment_input_schema(),
     },
     # ── 4. 采购 ──
     {

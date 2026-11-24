@@ -73,7 +73,7 @@ def test_invalid_date_string_is_structured_validation_error():
 
 @pytest.mark.parametrize("call,expected_field", [
     ("create_payment", "payment_type"),
-    ("create_receipt", "sale_order_id"),
+    ("create_receipt", "amount"),
     ("switch_taxpayer_type", "taxpayer_type"),
     ("certify_invoice", "invoice_id"),
 ])
@@ -82,12 +82,16 @@ def test_missing_required_fields_use_validation_error(call, expected_field):
 
     with pytest.raises(BusinessError) as exc:
         getattr(tools, call)({})
-    assert exc.value.code is ErrorCode.VALIDATION_ERROR
-    if call == "switch_taxpayer_type":
+    if call in ("create_payment", "create_receipt"):
+        assert exc.value.code is ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+        assert exc.value.data["field"] == expected_field
+    elif call == "switch_taxpayer_type":
+        assert exc.value.code is ErrorCode.VALIDATION_ERROR
         # 用户可见消息只留中文，英文字段名放 data。
         assert "纳税人类型必填" in exc.value.message
         assert exc.value.data["field"] == expected_field
     else:
+        assert exc.value.code is ErrorCode.VALIDATION_ERROR
         assert expected_field in exc.value.message
 
 

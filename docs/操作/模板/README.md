@@ -485,7 +485,7 @@ print(f"   发票 ID={invoice_id}, 销售单 ID={sale_order_id}")
 print(f"   不含税 {amount_without_tax}, 税额 {tax_amount}")
 
 # 后续：用 sale_order_id 收款
-# create_receipt(receipt_type="sale",
-#                related_entity_type="sale_order",
-#                related_entity_id=sale_order_id, ...)
+# create_receipt(sale_order_id=sale_order_id,
+#                amount=1130.00, receipt_method="company",
+#                receipt_date="2026-11-25", ...)
 ```
