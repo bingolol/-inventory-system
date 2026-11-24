@@ -12,7 +12,7 @@ export function useOrderPage(config) {
   const enumsStore = useEnumsStore()
 
   const {
-    list, loading, filters, pagination,
+    list, loading, status, empty, filters, pagination,
     loadData, search, reset, exportData, getSummaries
   } = useList({
     api: { getList: api.getList },
@@ -67,7 +67,7 @@ export function useOrderPage(config) {
   enumsStore.fetchEnums()
 
   return {
-    list, loading, keyword, dateRange, statusFilter, filters, pagination,
+    list, loading, status, empty, keyword, dateRange, statusFilter, filters, pagination,
     loadData, search, resetFilters: reset, exportData, getSummaries,
     orderForm, enumsStore, products, partners, loadOptions
   }

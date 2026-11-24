@@ -19,8 +19,8 @@
     </div>
     <div class="box">
       <div class="bh"><span class="bt">银行流水</span><span style="font-size:11px;color:var(--text-placeholder);">由业务自动生成<span v-if="txTotal > transactions.length">；列表仅显示最近 {{ transactions.length }} 条（共 {{ txTotal }} 条），上方合计按全部流水计算</span></span></div>
-      <div v-if="loadError" data-testid="bank-tx-load-error" style="display:flex;align-items:center;gap:8px;padding:10px 12px;margin-bottom:10px;background:var(--danger-light);border-radius:6px;font-size:12px;color:var(--danger);">
-        <span style="flex:1;">流水读取失败：{{ loadError }}</span>
+      <div v-if="tx.status.value === 'error'" data-testid="bank-tx-load-error" style="display:flex;align-items:center;gap:8px;padding:10px 12px;margin-bottom:10px;background:var(--danger-light);border-radius:6px;font-size:12px;color:var(--danger);">
+        <span style="flex:1;">流水读取失败：{{ tx.errorMessage.value }}</span>
         <el-button size="small" @click="loadTransactions">重新读取</el-button>
       </div>
       <div v-if="balanceOrderBasis" style="padding:10px 12px;margin-bottom:10px;background:var(--bg-elevated);border-radius:6px;font-size:12px;color:var(--text-secondary);line-height:1.8;">
@@ -47,7 +47,10 @@
           ]" @click="(key) => { if (key === 'reverse') handleReverseTx(t); else if (key === 'repayment') openRepaymentDialog(t); else if (key === 'recognize') openRecognizeDialog(t) }" /></td>
         </tr>
       </table>
-      <div v-else style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">暂无流水记录</div>
+      <!-- 只有「成功且确实为空」才说暂无流水；读取失败时只留错误条与重试入口 -->
+      <div v-else-if="tx.status.value === 'error'" data-testid="bank-tx-error-placeholder" style="padding:24px 0;text-align:center;color:var(--danger);font-size:13px;">流水读取失败，数据未取到，不代表没有流水</div>
+      <div v-else-if="tx.status.value === 'loading'" style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">取数中…</div>
+      <div v-else data-testid="bank-tx-empty" style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">暂无流水记录</div>
     </div>
 
     <el-dialog v-model="showManageAccounts" title="管理银行账户" width="600px">
@@ -132,6 +135,8 @@ import personalAdvancesApi from '../api/personalAdvances'
 import { formatMoney, formatDate } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodePage } from '../composables/readResource'
 import { handleError } from '../utils/errorHandler'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
@@ -141,17 +146,15 @@ import { useEnumsStore } from '../stores/enums'
 
 const loading = ref(false)
 const accounts = ref([])
-const transactions = ref([])
 const currentAccountId = ref(null)
 const showManageAccounts = ref(false)
-const loadError = ref('')
 const enumsStore = useEnumsStore()
 
 const currentAccount = computed(() => accounts.value.find(a => a.id === currentAccountId.value))
 // #180：流入/流出合计读后端对整个账户聚合的 summary，不是已加载流水之和；
 // 前端不得 filter+reduce 当前页流水冒充"期间合计"
-const txSummary = ref(null)
-const txTotal = ref(0)
+const txSummary = computed(() => tx.data.value?.raw?.summary ?? null)
+const txTotal = computed(() => tx.data.value?.total ?? 0)
 function moneyText(value) {
   if (value === null || value === undefined || value === '') return '—'
   const numeric = Number(value)
@@ -166,6 +169,21 @@ const maskAccount = (num) => {
   const s = String(num ?? '')
   return s.length > 4 ? '****' + s.slice(-4) : s
 }
+
+// 流水读取走取数资源：失败与空严格分开，失败时不发布数据（不留旧数字冒充当前结果）
+const tx = httpReadResource({
+  request: () => (
+    currentAccountId.value
+      // 旧参数名 limit 后端不识别（契约是 page_size），实际一直只加载了默认 20 条（#180 顺带修正）
+      ? bankTxApi.getBankTransactions(currentAccountId.value, { page_size: 100 })
+      : Promise.resolve({ items: [], total: 0 })
+  ),
+  decode: (raw) => decodePage(raw, { label: '银行流水' }),
+  isEmpty: (page) => page.items.length === 0,
+  key: () => currentAccountId.value,
+  label: '银行流水',
+})
+const transactions = computed(() => (tx.status.value === 'success' ? tx.data.value.items : []))
 
 // 余额口径与来源由后端随每条流水发出（整账户一致），前端只展示，不另算一份
 const balanceBasis = computed(() => transactions.value.find(t => t.balance_basis)?.balance_basis || null)
@@ -200,27 +218,16 @@ const loadAccounts = async () => {
   catch (e) { handleError(e, { defaultMsg:'加载银行账户失败' }) }
 }
 const loadTransactions = async () => {
-  if (!currentAccountId.value) { transactions.value=[]; txSummary.value = null; txTotal.value = 0; loadError.value = ''; return }
   loading.value = true
   try {
-    // 旧参数名 limit 后端不识别（契约是 page_size），实际一直只加载了默认 20 条（#180 顺带修正）
-    const r = await bankTxApi.getBankTransactions(currentAccountId.value, { page_size: 100 })
-    transactions.value = r.items || []
-    txSummary.value = r.summary ?? null
-    txTotal.value = r.total || 0
-    loadError.value = ''
-  }
-  catch (e) {
-    // 读取失败不留旧数字冒充当前结果：清空列表并显式报错，由用户重新读取
-    handleError(e, { defaultMsg:'加载流水失败' })
-    transactions.value = []
-    txSummary.value = null
-    txTotal.value = 0
-    loadError.value = e?.response?.data?.error?.message || e?.message || '加载流水失败'
-  }
-  finally { loading.value = false }
+    await tx.reload()
+    // 读取失败要让用户看到统一错误提示；数据不发布由资源保证
+    if (tx.status.value === 'error') {
+      handleError({ response: { data: { error: { ...tx.error.value } } } }, { defaultMsg: '加载流水失败' })
+    }
+  } finally { loading.value = false }
 }
-const onAccountChange = () => { loadTransactions() }
+const onAccountChange = () => { tx.invalidate(); loadTransactions() }
 
 const deleteAccount = async (id) => {
   try { await bankAccountsApi.deleteBankAccount(id); ElMessage.success('已删除'); loadAccounts() }

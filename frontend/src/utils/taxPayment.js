@@ -1,21 +1,14 @@
 // 税款缴款登记与差异展示的文案/格式化（#289）。
 // 缺证一律显示「未知」，不当作 0；登记行双日期并存，各自保留。
+// 税种值集与中文标签不在本文件维护：唯一出处是 /api/enums 的 payment_tax_type 域
+// （真相源 backend/enums.py 的 PaymentTaxType），页面与组件都从 enums store 取。
 import { formatMoney } from './format'
 
-export const TAX_TYPE_OPTIONS = [
-  { value: 'vat', label: '增值税' },
-  { value: 'surcharge', label: '附加税' },
-  { value: 'income_tax', label: '企业所得税' },
-  { value: 'iit', label: '个人所得税' },
-]
-
-export const taxTypeLabel = value => TAX_TYPE_OPTIONS.find(item => item.value === value)?.label || value
-
 export const REGISTRATION_FIELD_LABELS = {
-  declared_amount_l1: '申报口径金额',
-  tax_office_query_date_l1: '税务查询日期',
-  personal_payment_date_l1: '个人付款日期',
-  payer_name_l1: '实际付款人',
+  declared_amount: '申报口径金额',
+  tax_office_query_date: '税务查询日期',
+  personal_payment_date: '个人付款日期',
+  payer_name: '实际付款人',
   source_evidence: '实缴来源证据',
   declared_source_evidence: '申报来源证据',
   declared_date: '申报日期',

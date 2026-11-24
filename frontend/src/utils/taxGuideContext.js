@@ -1,4 +1,5 @@
 import api from '../api/index'
+import { fromTaxReport } from '../api/invoices'
 import { formatDate, formatMoney } from './format'
 
 export const validGuidePeriod = value => typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value) && Number(value.slice(0, 4)) >= 1900
@@ -75,7 +76,7 @@ export async function loadTaxGuideContext(topic, period) {
       recordLabel: '工资付款记录（最多显示5笔，含冲红）',
     }
   }
-  const report = await api.get('/tax-report/monthly', { params: { year, month } })
+  const report = fromTaxReport(await api.get('/tax-report/monthly', { params: { year, month } }))
   if (!Array.isArray(report.invoice_list)) throw new Error('发票明细未返回，无法检查')
   const incoming = report.invoice_list.filter(row => row.direction === 'in')
   const pending = incoming.filter(row => row.certification_status === 'pending')
@@ -83,8 +84,8 @@ export async function loadTaxGuideContext(topic, period) {
     scope: `${period}，按开票月份读取系统税务报表`,
     metrics: [
       { label: '销项发票不含税金额', value: amount(report.output_total) },
-      { label: '销项发票税额', value: amount(report.output_tax_l1) },
-      { label: '系统报表进项税额', value: amount(report.input_tax_l1) },
+      { label: '销项发票税额', value: amount(report.output_tax) },
+      { label: '系统报表进项税额', value: amount(report.input_tax) },
       { label: '本月开票待登记认证', value: `${pending.length} 张` },
     ],
     next: pending.length ? `先核对 ${pending.length} 张尚未登记认证的当月进项发票，再与平台用途确认结果比对。` : '当月发票中未发现待登记认证记录；下一步核对平台所属期、跨期发票和实际用途。',

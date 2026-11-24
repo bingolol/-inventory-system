@@ -14,7 +14,7 @@
       <KpiCard label="本月净利润" :value="displayMoney(profitLoss.net_profit)" data-field="net_profit" color="var(--success)" border-color="var(--success)" hint="利润总额 − 所得税费用 · 查看利润表 →" clickable @click="router.push('/financial-reports')" />
       <KpiCard label="库存资金" :value="displayMoney(inventory.total_stock_value)" data-field="inventory_value" color="var(--warning)" border-color="var(--warning)" clickable @click="router.push('/inventory-goods')">
         <template #default>
-          <div class="fo-ms">{{ unitText(inventory.total_quantity, '件') }} · {{ alerts.length }} 项预警 · 查看库存 →</div>
+          <div class="fo-ms">{{ unitText(inventory.total_quantity, '件') }} · {{ alertText }} · 查看库存 →</div>
         </template>
       </KpiCard>
     </div>
@@ -65,21 +65,21 @@
 
     <!-- Row 5: Recent expenses -->
     <div class="fo-bh" style="margin-top:16px;"><span class="fo-bt">近期费用</span><span class="fo-bl" @click="router.push('/expense-outlay')">全部 →</span></div>
-    <div class="fo-tbl-wrap" v-if="expenses.length">
+    <div class="fo-tbl-wrap" v-if="expenseItems.length">
       <table class="fo-tbl">
         <tr><th style="width:16%;">日期</th><th style="width:14%;">类别</th><th style="width:18%;">金额</th><th>描述</th></tr>
-        <tr v-for="e in expenses.slice(0,5)" :key="e.id">
+        <tr v-for="e in expenseItems.slice(0,5)" :key="e.id">
           <td>{{ formatDate(e.expense_date) }}</td><td><span class="fo-badge fo-bi">{{ e.category }}</span></td>
           <td style="color:var(--danger);font-weight:600;">-{{ formatMoney(e.amount) }}</td><td style="color:var(--text-secondary);">{{ e.description || '-' }}</td>
         </tr>
       </table>
     </div>
-    <div class="fo-tbl-wrap fo-tbl-empty" v-else-if="expensesError" data-testid="recent-expenses-error">
+    <div class="fo-tbl-wrap fo-tbl-empty" v-else-if="expenses.status.value === 'error'" data-testid="recent-expenses-error">
       <el-empty description="费用数据读取失败，不能当作没有费用" :image-size="60">
-        <el-button size="small" @click="loadAll">重新加载</el-button>
+        <el-button size="small" @click="expenses.reload()">重新加载</el-button>
       </el-empty>
     </div>
-    <div class="fo-tbl-wrap fo-tbl-empty" v-else-if="!loading" data-testid="recent-expenses-empty">
+    <div class="fo-tbl-wrap fo-tbl-empty" v-else-if="expenses.status.value === 'success'" data-testid="recent-expenses-empty">
       <el-empty description="暂无费用记录" :image-size="60" />
     </div>
   </div>
@@ -98,12 +98,18 @@ const router = useRouter()
 // 端点组合、键名翻译、null 三态与错误归并都在 composable 里；本页只负责摆放（#355）。
 // 四个指标与工作台共用同一套取数与同一份键名映射，改名不会再出现「改一处漏一处」。
 const {
-  loading, loadErrors, balanceSheet, openingBalanceExists, cashFlow, expenses,
+  loading, loadErrors, balanceSheet, openingBalanceExists, cashFlow, expenses, expenseItems,
   inventory, tax, profitLoss, alerts, errors, loadAll
 } = useFinancialOverview()
 
 const bs = computed(() => balanceSheet.value)
-const expensesError = computed(() => errors.value.expenses)
+// 预警数：成功才是真实计数（0 也是真实值），失败与加载中都不许说成「0 项预警」
+const alertText = computed(() => {
+  const status = alerts.status.value
+  if (status === 'loading') return '预警数取数中…'
+  if (status === 'error') return '预警数取数失败'
+  return `${alerts.data.value.length} 项预警`
+})
 const displayMoney = (value) => metricText(value, loading.value, formatMoney)
 const unitText = (value, unit) => unitOf(value, unit, loading.value)
 

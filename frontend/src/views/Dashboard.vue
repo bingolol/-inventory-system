@@ -63,16 +63,22 @@
       <div class="d-main">
         <div class="d-box">
           <div class="d-bh"><span class="d-bt">库存预警</span><el-button link type="primary" @click="router.push('/supply-chain')">查看全部</el-button></div>
-          <table class="d-tbl" v-if="alerts.length">
+          <table class="d-tbl" v-if="alertList.length">
             <tr><th>商品</th><th>编码</th><th style="width:60px;">库存</th><th style="width:110px;">状态</th></tr>
-            <tr v-for="a in alerts.slice(0,5)" :key="a.product_id">
+            <tr v-for="a in alertList.slice(0,5)" :key="a.product_id">
               <td style="font-weight:500;">{{ a.product_name }}</td>
               <td style="color:var(--text-placeholder);">{{ a.product_sku }}</td>
               <td :style="{ color: a.quantity < 0 ? 'var(--danger)' : 'var(--warning)', fontWeight:600 }">{{ a.quantity }}</td>
               <td><span class="d-bg" :class="a.quantity < 0 ? 'd-bd' : 'd-bw'">{{ a.quantity < 0 ? '负库存' : '低于预警线' }}</span></td>
             </tr>
           </table>
-          <div v-else style="padding:16px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">暂无预警，库存状况良好</div>
+          <!-- 读取失败与「确实没有预警」是两件事：失败时给重试入口，不得宣称库存状况良好 -->
+          <div v-else-if="alerts.status.value === 'error'" data-testid="alerts-error" style="padding:16px 0;text-align:center;color:var(--danger);font-size:13px;">
+            库存预警读取失败：{{ alerts.errorMessage.value }}
+            <el-button type="primary" link @click="alerts.reload()">重新读取</el-button>
+          </div>
+          <div v-else-if="alerts.status.value === 'loading'" style="padding:16px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">取数中…</div>
+          <div v-else data-testid="alerts-empty" style="padding:16px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">暂无预警，库存状况良好</div>
         </div>
       </div>
 
@@ -106,6 +112,9 @@ import DashboardFacts from '../components/DashboardFacts.vue'
 use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 const router = useRouter()
 const { loading, profitLoss, inventory, receivable, alerts, trendData, trendDays, errors, loadErrors, loadAll } = useDashboardData()
+
+// 预警列表的成功值：status=success 时 data 才是合法数组；其余状态一律空（模板按状态分支）
+const alertList = computed(() => (alerts.status.value === 'success' ? alerts.data.value : []))
 
 // null 表示这个字段没取到数（请求失败或响应缺键），不能折叠成 0/0.00 冒充真实数据。
 // 加载中与失败要分开：还没回来时显示「取数中…」，否则页面会在数据到达前先宣称取数失败。

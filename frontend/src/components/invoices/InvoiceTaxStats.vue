@@ -2,15 +2,15 @@
   <div class="inv-stats">
     <div class="inv-stat-item">
       <span class="inv-stat-label">销项税额</span>
-      <span class="inv-stat-value c-primary">{{ formatMoney(outputTax) }}</span>
+      <span class="inv-stat-value c-primary">{{ moneyText(outputTax) }}</span>
     </div>
     <div class="inv-stat-item">
       <span class="inv-stat-label">进项税额</span>
-      <span class="inv-stat-value c-success">{{ formatMoney(inputTax) }}</span>
+      <span class="inv-stat-value c-success">{{ moneyText(inputTax) }}</span>
     </div>
     <div class="inv-stat-item">
       <span class="inv-stat-label">应纳税额</span>
-      <span class="inv-stat-value c-danger">{{ formatMoney(taxPayable) }}</span>
+      <span class="inv-stat-value c-danger">{{ moneyText(taxPayable) }}</span>
     </div>
   </div>
 </template>
@@ -19,10 +19,17 @@
 import { formatMoney } from '../../utils/format'
 
 defineProps({
-  outputTax: { type: Number, default: 0 },
-  inputTax: { type: Number, default: 0 },
-  taxPayable: { type: Number, default: 0 }
+  // null = 还没取到或缺证：显示「—」，不折成 0.00 冒充真实税额
+  outputTax: { type: [Number, String], default: null },
+  inputTax: { type: [Number, String], default: null },
+  taxPayable: { type: [Number, String], default: null }
 })
+
+const moneyText = (value) => {
+  if (value === null || value === undefined || value === '') return '—'
+  const numeric = Number(value)
+  return Number.isFinite(numeric) ? formatMoney(numeric) : '—'
+}
 </script>
 
 <style scoped>

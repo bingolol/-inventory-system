@@ -176,7 +176,9 @@ describe('银行流水页：账内计算余额列', () => {
     expect(errBar.text()).toContain('银行流水数据格式异常')
     expect(errBar.text()).toContain('重新读取')
     expect(wrapper.find('table.tbl').exists()).toBe(false)
-    expect(wrapper.text()).toContain('暂无流水记录')
+    // #367：读取失败不得同时宣称「暂无流水记录」——那是另一件事
+    expect(wrapper.text()).not.toContain('暂无流水记录')
+    expect(wrapper.find('[data-testid="bank-tx-empty"]').exists()).toBe(false)
 
     bankTxApi.getBankTransactions.mockResolvedValue({
       total: 1, items: [row(10, '2000.01', 'computed', BASIS)],
@@ -186,5 +188,32 @@ describe('银行流水页：账内计算余额列', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="bank-tx-load-error"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="bank-balance-computed"]').text()).toBe('2,000.01')
+  })
+
+  it('请求成功且确实没有流水时才显示「暂无流水记录」', async () => {
+    bankTxApi.getBankTransactions.mockResolvedValue({
+      total: 0, items: [], summary: { inflow_total: '0.00', outflow_total: '0.00' },
+    })
+    const wrapper = mountWith(BankAccounts)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bank-tx-empty"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('暂无流水记录')
+    expect(wrapper.find('[data-testid="bank-tx-load-error"]').exists()).toBe(false)
+  })
+
+  it('失败后重试成功：错误条消失、空态出现（列表与合计按新响应恢复）', async () => {
+    bankTxApi.getBankTransactions
+      .mockRejectedValueOnce(Object.assign(new Error('boom'), {
+        response: { data: { error: { message: '银行流水数据格式异常' } } },
+      }))
+      .mockResolvedValueOnce({ total: 0, items: [], summary: { inflow_total: '0.00', outflow_total: '0.00' } })
+    const wrapper = mountWith(BankAccounts)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bank-tx-load-error"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="bank-tx-load-error"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bank-tx-load-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="bank-tx-empty"]').exists()).toBe(true)
   })
 })

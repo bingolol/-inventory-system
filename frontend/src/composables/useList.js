@@ -1,13 +1,18 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { usePagination } from './usePagination'
 import { handleError } from '../utils/errorHandler'
 import { formatMoney } from '../utils/format'
+import { createReadResource, decodePage, readStateText } from './readResource'
+import { useAccountStore } from '../stores/account'
 
 /**
  * 通用列表数据加载 composable（全站列表页统一入口）
  *
- * 统一封装 list / loading / pagination / filters / search / reset / error 处理，
+ * 统一封装 list / loading / status / empty / pagination / filters / search / reset，
  * 可选封装导出与合计行。原 useOrderList 的能力已并入本模块。
+ *
+ * 取数走 readResource（#368）：结构解码失败（缺 items、items 非数组）落 error，
+ * 请求失败与「确实没有数据」严格分开——页面按 status 显示，不再把失败渲染成空表。
  *
  * 合计口径（#180）：合计行只展示后端在列表响应 `summary` 中按**整个筛选集**
  * 聚合好的数字（键名 = summaryColumn 列名）；严禁在前端对当前页 items 求和
@@ -25,6 +30,7 @@ import { formatMoney } from '../utils/format'
  * @param {string} [config.exportType] - 导出类型（如 'sales'），传入后提供 exportData(format)
  * @param {string} [config.summaryColumn] - 合计列字段名；合计取 res.summary[summaryColumn]
  * @param {string} [config.summaryLabel='合计'] - 合计行首列文案（后端全量口径）
+ * @param {string} [config.emptyText='暂无数据'] - 成功且确实为空时的空态文案
  */
 export function useList(config) {
   const {
@@ -34,49 +40,69 @@ export function useList(config) {
     defaultFilters = {},
     defaultPageSize = 20,
     buildParams = (filters) => filters,
-    transform = (res) => ({ items: res.items || [], total: res.total || 0, summary: res.summary ?? null }),
+    transform,
     onError,
     exportType,
     summaryColumn,
-    summaryLabel = '合计'
+    summaryLabel = '合计',
+    emptyText = '暂无数据'
   } = config
 
-  const list = ref([])
-  const loading = ref(false)
+  const accountStore = useAccountStore()
   const filters = ref({ ...defaultFilters })
-  // 后端按整个筛选集聚合的合计对象（如 { total_price: '123.45' }）；缺值显示占位符
-  const summary = ref(null)
 
   const pagination = usePagination({
     defaultPageSize,
-    onPageChange: loadData
+    onPageChange: () => loadData()
   })
 
   function buildBodyParams() {
     return { ...staticParams, ...buildParams(filters.value) }
   }
 
+  function requestParams() {
+    return {
+      page: pagination.page.value,
+      page_size: pagination.pageSize.value,
+      ...buildBodyParams()
+    }
+  }
+
+  // 列表是取数资源：解码交给 decodePage（items 必须是数组），
+  // 调用方的 transform 只做字段归一，不再自己兜 `|| []` / `|| 0`。
+  const resource = createReadResource({
+    key: () => `${accountStore.currentAccountId}|${JSON.stringify(requestParams())}`,
+    load: () => api[method](requestParams()),
+    decode: (raw) => {
+      const page = decodePage(raw, { label: '列表' })
+      const normalized = transform ? transform(raw) : {}
+      return {
+        items: Array.isArray(normalized.items) ? normalized.items : page.items,
+        total: normalized.total ?? page.total,
+        summary: normalized.summary ?? page.raw.summary ?? null,
+      }
+    },
+    isEmpty: (data) => data.items.length === 0,
+    label: '列表',
+  })
+
+  const list = computed(() => (resource.status.value === 'success' ? resource.data.value.items : []))
+  const loading = computed(() => resource.status.value === 'loading')
+  // 后端按整个筛选集聚合的合计对象（如 { total_price: '123.45' }）；缺值显示占位符
+  const summary = computed(() => (resource.status.value === 'success' ? resource.data.value.summary : null))
+
+  // 分页总数跟随成功结果；失败时保留上一次的页码与总数，避免翻页状态被错误清空
+  const syncPagination = () => {
+    if (resource.status.value !== 'success') return
+    if (resource.data.value.total !== null) pagination.total.value = resource.data.value.total
+  }
+
   async function loadData() {
-    loading.value = true
-    try {
-      const requestParams = {
-        page: pagination.page.value,
-        page_size: pagination.pageSize.value,
-        ...buildBodyParams()
-      }
-      const res = await api[method](requestParams)
-      const data = transform(res)
-      list.value = data.items
-      pagination.total.value = data.total
-      summary.value = data.summary ?? res?.summary ?? null
-    } catch (e) {
-      if (onError) {
-        onError(e)
-      } else {
-        handleError(e, { defaultMsg: '加载失败' })
-      }
-    } finally {
-      loading.value = false
+    await resource.reload()
+    syncPagination()
+    if (resource.status.value === 'error') {
+      if (onError) onError(resource.error.value)
+      else handleError(resource.error.value, { defaultMsg: '加载失败' })
     }
   }
 
@@ -120,13 +146,23 @@ export function useList(config) {
     loadData()
   }
 
+  // 表格空态文案：取数中 / 取数失败 / 确实没有数据，三种情形不同话术
+  const emptyText_ = computed(() => readStateText(
+    resource.status.value, resource.empty.value, emptyText))
+
   return {
     list,
     loading,
+    status: resource.status,
+    error: resource.error,
+    errorMessage: resource.errorMessage,
+    empty: resource.empty,
+    emptyText: emptyText_,
     filters,
     pagination,
     summary,
     loadData,
+    reload: loadData,
     search,
     reset,
     ...(exportType ? { exportData } : {}),

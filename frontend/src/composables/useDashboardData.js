@@ -4,14 +4,18 @@ import ordersApi from '../api/orders'
 import productsApi from '../api/products'
 import invoicesApi from '../api/invoices'
 import expensesApi from '../api/expenses'
+import { useAccountStore } from '../stores/account'
+import { httpReadResource } from './readAdapters'
+import { decodeList, decodeNumbers, decodePage } from './readResource'
 import { getMonthRange, currentQuarter, monthStart, today } from '../utils/date'
 
 /**
- * 看板取数（#169 / #174 / #338 / #355）
+ * 看板取数（#169 / #174 / #338 / #355 / #368）
  *
  * 两个看板（工作台、财务总览）只说「我要本月的利润 / 库存 / 往来 / 税 / 现金流」，
  * 端点组合、响应键翻译、null 语义与错误归并都在这里，页面只负责摆放。
- * 键名漂移在模块里被翻译成「没取到」并置错误态，不静默折算成 0。
+ * 列表型读取（库存预警、近期费用）走 ReadResource：页面消费 status/empty，
+ * 失败不再被渲染成「暂无预警」或「暂无费用」。
  */
 
 // 看板金额字段 → 申报口径利润表响应键。金额唯一取数入口是
@@ -48,6 +52,14 @@ export const DASHBOARD_TAX_FIELD_KEYS = {
   income_tax_payable: 'tax_amount'
 }
 
+/**
+ * 单值字段解码：缺键报错（字段名漂移必须显形），null 保留为「缺证」。
+ * 0 是真实值，与 null 严格分开——看板宁可显示「取数失败」也不显示假的 0.00。
+ */
+export function decodeMetricNumbers(raw, keys, label) {
+  return decodeNumbers(raw, keys, { label })
+}
+
 export function readNumber(raw) {
   if (raw === null || raw === undefined || raw === '') return null
   const value = Number(raw)
@@ -68,15 +80,25 @@ const EMPTY_TAX = { vat_payable: null, income_tax_payable: null, total_tax: null
 /**
  * 两个看板共用的四项指标：利润、库存、往来、税。
  * 每个 load* 只置自己的错误位，取不到一律落 null（不折 0）。
+ * 库存预警列表是独立资源：它失败只影响「预警项」，不牵连库存金额。
  */
 function createBoardMetrics() {
+  const accountStore = useAccountStore()
   const loading = ref(false)
   const profitLoss = ref({ ...EMPTY_PROFIT_LOSS })
   const inventory = ref({ ...EMPTY_INVENTORY })
   const receivable = ref({ ...EMPTY_RECEIVABLE })
   const tax = ref({ ...EMPTY_TAX })
-  const alerts = ref([])
   const errors = ref({ profit: false, inventory: false, receivable: false, tax: false })
+
+  // 库存预警：成功且确实为空才是「无预警」；请求失败落 error，页面不得说「状况良好」
+  const alerts = httpReadResource({
+    request: () => productsApi.getAlerts(),
+    decode: (raw) => decodeList(raw, { label: '库存预警' }),
+    isEmpty: (list) => list.length === 0,
+    key: () => accountStore.currentAccountId,
+    label: '库存预警',
+  })
 
   async function loadProfit(range = getMonthRange(), { withSaleCount = true } = {}) {
     errors.value.profit = false
@@ -105,17 +127,17 @@ function createBoardMetrics() {
 
   async function loadInventory() {
     errors.value.inventory = false
-    const [overview, alertList] = await Promise.all([
-      financeApi.getOverview().catch(() => { errors.value.inventory = true; return null }),
-      productsApi.getAlerts().catch(() => { errors.value.inventory = true; return null })
+    // 预警列表与概览并行；预警自己的成败由资源状态表达，不写进 inventory 错误位
+    const [overview] = await Promise.all([
+      financeApi.getOverview().catch(() => null),
+      alerts.reload()
     ])
-    alerts.value = Array.isArray(alertList) ? alertList : []
-    // 预警项数取自预警列表：列表请求失败落 null，不拿空数组长度冒充「无预警」。
+    // 预警项数取自预警列表：列表读取失败落 null，不拿空数组长度冒充「无预警」。
     const next = {}
     for (const [field, responseKey] of Object.entries(DASHBOARD_INVENTORY_FIELD_KEYS)) {
       next[field] = readNumber(overview ? overview[responseKey] : null)
     }
-    next.low_stock_count = Array.isArray(alertList) ? alerts.value.length : null
+    next.low_stock_count = alerts.status.value === 'success' ? alerts.data.value.length : null
     inventory.value = next
     // 键缺失同金额口径（#169 同型防线）：显式置错误态，不静默吞掉响应契约漂移。
     for (const key of Object.keys(DASHBOARD_INVENTORY_FIELD_KEYS)) {
@@ -167,13 +189,16 @@ function createBoardMetrics() {
 
 /** 工作台：四项指标 + 库存预警 + 收入趋势 */
 export function useDashboardData() {
+  const accountStore = useAccountStore()
   const metrics = createBoardMetrics()
   const trendData = ref([])
   const trendDays = ref(7)
   const trendError = ref(false)
   const errors = computed(() => ({ ...metrics.errors.value, trend: trendError.value }))
   // 页面只问「有没有任何一块取不到」，不必逐项列举错误位
-  const loadErrors = computed(() => Object.values(errors.value).some(Boolean))
+  const loadErrors = computed(() => (
+    Object.values(errors.value).some(Boolean) || metrics.alerts.status.value === 'error'
+  ))
 
   async function loadTrend(days) {
     const d = days ?? trendDays.value
@@ -202,6 +227,12 @@ export function useDashboardData() {
     }
   }
 
+  // 账本切换时作废在途的预警请求：旧账本的响应不得覆盖新账本
+  function invalidateInFlight() {
+    metrics.alerts.invalidate()
+    accountStore // 账本键由资源自己读 store，这里只显式声明依赖
+  }
+
   return {
     ...metrics,
     errors,
@@ -210,20 +241,36 @@ export function useDashboardData() {
     trendDays,
     loadTrend,
     loadAll,
+    invalidateInFlight,
     reload: loadAll
   }
 }
 
 /** 财务总览：四项指标 + 资产负债摘要 + 现金流 + 近期费用 */
 export function useFinancialOverview() {
+  const accountStore = useAccountStore()
   const metrics = createBoardMetrics()
   const summary = ref(null)
   const cashFlow = ref(null)
-  const expenses = ref([])
   const sectionErrors = ref({ summary: false, cashFlow: false, expenses: false })
   const errors = computed(() => ({ ...metrics.errors.value, ...sectionErrors.value }))
-  const loadErrors = computed(() => Object.values(errors.value).some(Boolean))
+  const loadErrors = computed(() => (
+    Object.values(errors.value).some(Boolean) || metrics.alerts.status.value === 'error'
+  ))
   const reportDate = ref(today())
+
+  // 近期费用：失败与空必须分开——「费用数据读取失败」不能被渲染成「暂无费用记录」
+  const expenses = httpReadResource({
+    request: () => expensesApi.getExpenses({
+      year: Number(reportDate.value.slice(0, 4)),
+      limit: 100,
+    }),
+    decode: (raw) => decodePage(raw, { label: '近期费用' }),
+    isEmpty: (page) => page.items.length === 0,
+    key: () => `${accountStore.currentAccountId}|${reportDate.value.slice(0, 4)}`,
+    label: '近期费用',
+  })
+  const expenseItems = computed(() => (expenses.status.value === 'success' ? expenses.data.value.items : []))
 
   // 资产负债表整块交给页面渲染（行名与口径由后端报表决定，前端不做二次翻译）；
   // 页面只问「这一块到了没有」，不关心它来自哪个端点的哪个子对象。
@@ -248,15 +295,10 @@ export function useFinancialOverview() {
     cashFlow.value = cashFlowPayload
   }
 
-  async function loadExpenses(range) {
+  async function loadExpenses() {
     sectionErrors.value.expenses = false
-    const expensesPayload = await expensesApi.getExpenses({ year: range.year, limit: 100 }).catch(() => null)
-    if (!expensesPayload) {
-      sectionErrors.value.expenses = true
-      expenses.value = []
-      return
-    }
-    expenses.value = Array.isArray(expensesPayload.items) ? expensesPayload.items : []
+    await expenses.reload()
+    if (expenses.status.value === 'error') sectionErrors.value.expenses = true
   }
 
   async function loadAll() {
@@ -275,7 +317,7 @@ export function useFinancialOverview() {
         loadCashFlow(range),
         metrics.loadInventory(),
         metrics.loadTax(),
-        loadExpenses(range)
+        loadExpenses()
       ])
     } finally {
       metrics.loading.value = false
@@ -291,6 +333,7 @@ export function useFinancialOverview() {
     openingBalanceExists,
     cashFlow,
     expenses,
+    expenseItems,
     reportDate,
     loadSummary,
     loadCashFlow,

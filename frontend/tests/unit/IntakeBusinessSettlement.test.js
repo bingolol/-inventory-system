@@ -96,7 +96,7 @@ beforeEach(() => {
   setActivePinia(pinia)
   const store = useEnumsStore(pinia)
   store.enums = ENUMS
-  store.loaded = true
+  store.status = 'success'
   store.loadedAccountId = '1'
 })
 
