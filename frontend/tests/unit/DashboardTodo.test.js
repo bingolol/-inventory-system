@@ -14,12 +14,12 @@ beforeEach(() => {
   ElMessageBox.confirm.mockReset().mockResolvedValue()
 })
 
-function render(props = {}) {
+function render(props = {}, slots = {}) {
   const pinia = createPinia()
   const store = useAccountStore(pinia)
   store.setAccounts([{ id: 1, name: '虚构甲' }, { id: 2, name: '虚构乙' }])
   store.setCurrentAccount(1)
-  return { store, wrapper: mount(DashboardTodo, { props, global: { plugins: [pinia], directives: { loading: () => {} }, stubs: { 'el-button': { template: '<button><slot /></button>' } } } }) }
+  return { store, wrapper: mount(DashboardTodo, { props, slots, global: { plugins: [pinia], directives: { loading: () => {} }, stubs: { 'el-button': { template: '<button><slot /></button>' } } } }) }
 }
 
 it('查询失败明确显示，重试成功才显示无待办', async () => {
@@ -227,13 +227,13 @@ const sevenWithOneDeferred = () => [
   todoItem('d1', 'deferred'),
 ]
 
-it('compact 模式首屏最多 5 条未暂缓项，暂缓项不出现', async () => {
+it('compact 模式首屏最多 3 条未暂缓项，暂缓项不出现', async () => {
   getBusinessTodos.mockResolvedValue({ items: sevenWithOneDeferred(), active_count: 6 })
   const { wrapper } = render({ compact: true })
   await flushPromises()
-  expect(wrapper.findAll('.todo-item').length).toBe(5)
-  // 只截断不重排：接口顺序里的前 5 条未暂缓项可见，第 6 条与暂缓项不可见
-  for (let n = 1; n <= 5; n++) expect(wrapper.find(`[data-task-key="t${n}"]`).exists()).toBe(true)
+  expect(wrapper.findAll('.todo-item').length).toBe(3)
+  // 只截断不重排：接口顺序里的前 3 条未暂缓项可见，第 6 条与暂缓项不可见
+  for (let n = 1; n <= 3; n++) expect(wrapper.find(`[data-task-key="t${n}"]`).exists()).toBe(true)
   expect(wrapper.find('[data-task-key="t6"]').exists()).toBe(false)
   expect(wrapper.find('[data-task-key="d1"]').exists()).toBe(false)
   expect(wrapper.findAll('button').find(b => b.text() === '查看全部 7 项（含暂缓 1 项）')).toBeDefined()
@@ -244,7 +244,7 @@ it('compact 模式点查看全部后全部项（含暂缓）出现', async () =>
   getBusinessTodos.mockResolvedValue({ items: sevenWithOneDeferred(), active_count: 6 })
   const { wrapper } = render({ compact: true })
   await flushPromises()
-  expect(wrapper.findAll('.todo-item').length).toBe(5)
+  expect(wrapper.findAll('.todo-item').length).toBe(3)
   await wrapper.findAll('button').find(b => b.text().includes('查看全部')).trigger('click')
   await flushPromises()
   expect(wrapper.findAll('.todo-item').length).toBe(7)
@@ -336,7 +336,8 @@ it('状态筛选保留暂缓事项，重点关注只把已确认逾期列入', a
   ] })
   const { wrapper } = render({ compact: true })
   await flushPromises()
-  expect(wrapper.findAll('.todo-item')).toHaveLength(2)
+  expect(wrapper.findAll('.todo-item')).toHaveLength(1)
+  expect(wrapper.get('.todo-item').attributes('data-task-key')).toBe('late')
   await wrapper.findAll('button').find(b => b.text().startsWith('重点关注')).trigger('click')
   expect(wrapper.findAll('.todo-item')).toHaveLength(1)
   expect(wrapper.get('.todo-item').attributes('data-task-key')).toBe('late')
@@ -344,5 +345,60 @@ it('状态筛选保留暂缓事项，重点关注只把已确认逾期列入', a
   expect(wrapper.get('.todo-item').attributes('data-task-key')).toBe('paused')
   await wrapper.findAll('button').find(b => b.text().startsWith('全部')).trigger('click')
   expect(wrapper.findAll('.todo-item')).toHaveLength(3)
+  wrapper.unmount()
+})
+
+it('默认先显示后排的异常待办，只保留一个主要操作，全部入口不漏普通与暂缓事项', async () => {
+  const rows = sevenWithOneDeferred()
+  rows.splice(6, 0, { ...todoItem('failed', 'execution_failed'), reason: '执行未完成，请核对失败原因' })
+  getBusinessTodos.mockResolvedValue({ items: rows, active_count: 7 })
+  const { wrapper } = render({ compact: true })
+  await flushPromises()
+  expect(wrapper.findAll('.todo-item')).toHaveLength(1)
+  expect(wrapper.get('.primary-task').attributes('data-task-key')).toBe('failed')
+  expect(wrapper.get('.primary-reason').text()).toContain('执行未完成')
+  expect(wrapper.get('.list-options').attributes('open')).toBeUndefined()
+  await wrapper.findAll('button').find(b => b.text().includes('查看全部')).trigger('click')
+  expect(wrapper.findAll('.todo-item')).toHaveLength(8)
+  wrapper.unmount()
+})
+
+it('工作台按业务汇总全部待办，展开后仍可逐项处理并查原文', async () => {
+  getBusinessTodos.mockResolvedValue({ active_count: 3, items: [
+    { ...todoItem('a', 'pending_confirmation'), kind: 'missing_facts', title: '资料 #16 · 很长的原始文件名.pdf' },
+    { ...todoItem('b', 'pending_confirmation'), kind: 'missing_facts', title: '资料 #17 · 另一个原始文件名.pdf' },
+    { ...todoItem('c', 'pending_execution'), kind: 'unposted', title: '尚未入账原件' },
+    { ...todoItem('d', 'deferred'), kind: 'missing_facts' }
+  ] })
+  const { wrapper } = render({ compact: true, workbench: true })
+  await flushPromises()
+  expect(wrapper.findAll('.business-task')).toHaveLength(2)
+  const summary = wrapper.get('[data-todo-group="missing_facts"]')
+  expect(summary.text()).toContain('有 2 份资料还没填完整')
+  expect(summary.text()).not.toContain('.pdf')
+  expect(wrapper.findAll('.todo-item')).toHaveLength(0)
+  await summary.find('button').trigger('click')
+  expect(wrapper.findAll('.todo-item')).toHaveLength(2)
+  expect(wrapper.get('.todo-evidence').text()).toContain('很长的原始文件名.pdf')
+  expect(wrapper.get('.workbench-deferred').text()).toContain('1 项')
+  expect(wrapper.emitted('state').at(-1)[0]).toMatchObject({ count: 3, loading: false, error: false })
+  wrapper.unmount()
+})
+
+it('独立业务状态不随待办加载或失败卸载，确认草稿保留', async () => {
+  let fail
+  getBusinessTodos.mockImplementationOnce(() => new Promise((resolve, reject) => { fail = reject }))
+  const { wrapper } = render({ workbench: true }, { default: '<input aria-label="独立业务状态草稿" />' })
+  const input = wrapper.get('[aria-label="独立业务状态草稿"]')
+  await input.setValue('正在填写的依据')
+  fail(new Error('待办读取失败'))
+  await flushPromises()
+  expect(wrapper.text()).toContain('待办查询失败')
+  expect(wrapper.get('[aria-label="独立业务状态草稿"]').element).toBe(input.element)
+  expect(input.element.value).toBe('正在填写的依据')
+  getBusinessTodos.mockResolvedValue({ items: [], active_count: 0 })
+  await wrapper.findAll('button').find(b => b.text() === '刷新待办').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[aria-label="独立业务状态草稿"]').element).toBe(input.element)
   wrapper.unmount()
 })

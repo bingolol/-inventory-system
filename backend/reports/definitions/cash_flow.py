@@ -1,109 +1,69 @@
-"""现金流量表定义 — 会小企03表"""
+"""现金流量表定义 — 会小企03表
+
+项目码、行次与官方名称的唯一真相源是 `reports/cash_flow_lines.py`；本文件只声明
+「每个项目码怎么取数」：明细行按项目码逐个声明 SUM_CLASSIFIED，各活动段的
+流入/流出/净额与期初/期末行用 SUM_FIELDS 引用明细行。
+
+流入/流出的分界来自命名表里的 `display_negate`（官方表样支出项正数列示），
+不在这里另写一份「哪些是流出」的清单——那份清单错一处，现金流净额就会静默错。
+"""
+from reports.cash_flow_lines import CASH_FLOW_ITEMS, CF_ACTIVITY_CODES
 from reports.dsl import (
     Field, Bucket,
     SUM_FIELDS, SUM_CLASSIFIED, OPENING,
 )
 
+ACTIVITY_LABELS = (
+    ("operating", "经营活动"),
+    ("investing", "投资活动"),
+    ("financing", "筹资活动"),
+)
 
-CASH_FLOW = [
-    # ── 经营活动 ──
-    Field("CF01", "销售产成品、商品、提供劳务收到的现金",
-        source=SUM_CLASSIFIED(["CF01"]),
-    visible=True),
-    Field("CF02", "收到其他与经营活动有关的现金",
-        source=SUM_CLASSIFIED(["CF02"]),
-    visible=True),
-    Field("CF03", "购买原材料、商品、接受劳务支付的现金",
-        source=SUM_CLASSIFIED(["CF03"]),
-    visible=True),
-    Field("CF04", "支付的职工薪酬",
-        source=SUM_CLASSIFIED(["CF04"]),
-    visible=True),
-    Field("CF05", "支付的税费",
-        source=SUM_CLASSIFIED(["CF05"]),
-    visible=True),
-    Field("CF06", "支付其他与经营活动有关的现金",
-        source=SUM_CLASSIFIED(["CF06"]),
-    visible=True),
 
-    Field("operating_inflows", "经营活动现金流入",
-        source=SUM_FIELDS(["CF01", "CF02"]),
-    visible=True),
-    Field("operating_outflows", "经营活动现金流出",
-        source=SUM_FIELDS(["CF03", "CF04", "CF05", "CF06"]),
-    visible=True),
-    Field("net_operating", "经营活动现金流量净额",
-        source=SUM_FIELDS(["operating_inflows", "operating_outflows"]),
-    visible=True),
+def _activity_inflow_codes(activity: str) -> list[str]:
+    """一个活动段的流入项目码：官方表样未标 display_negate 的明细行。"""
+    outflow = {item.code for item in CASH_FLOW_ITEMS if item.display_negate}
+    return [code for code in CF_ACTIVITY_CODES[activity] if code not in outflow]
 
-    # ── 投资活动 ──
-    Field("CF08", "收回投资收到的现金",
-        source=SUM_CLASSIFIED(["CF08"]),
-    visible=True),
-    Field("CF09", "取得投资收益收到的现金",
-        source=SUM_CLASSIFIED(["CF09"]),
-    visible=True),
-    Field("CF10", "处置固定资产、无形资产收回的现金净额",
-        source=SUM_CLASSIFIED(["CF10"]),
-    visible=True),
-    Field("CF11", "投资支付的现金",
-        source=SUM_CLASSIFIED(["CF11"]),
-    visible=True),
-    Field("CF12", "购建固定资产、无形资产支付的现金",
-        source=SUM_CLASSIFIED(["CF12"]),
-    visible=True),
 
-    Field("investing_inflows", "投资活动现金流入",
-        source=SUM_FIELDS(["CF08", "CF09", "CF10"]),
-    visible=True),
-    Field("investing_outflows", "投资活动现金流出",
-        source=SUM_FIELDS(["CF11", "CF12"]),
-    visible=True),
-    Field("net_investing", "投资活动现金流量净额",
-        source=SUM_FIELDS(["investing_inflows", "investing_outflows"]),
-    visible=True),
+def _activity_outflow_codes(activity: str) -> list[str]:
+    """一个活动段的流出项目码：官方表样标了 display_negate 的明细行。"""
+    outflow = {item.code for item in CASH_FLOW_ITEMS if item.display_negate}
+    return [code for code in CF_ACTIVITY_CODES[activity] if code in outflow]
 
-    # ── 筹资活动 ──
-    Field("CF14", "取得借款收到的现金",
-        source=SUM_CLASSIFIED(["CF14"]),
-    visible=True),
-    Field("CF15", "吸收投资者投资收到的现金",
-        source=SUM_CLASSIFIED(["CF15"]),
-    visible=True),
-    Field("CF16", "偿还借款本金支付的现金",
-        source=SUM_CLASSIFIED(["CF16"]),
-    visible=True),
-    Field("CF17", "偿还借款利息支付的现金",
-        source=SUM_CLASSIFIED(["CF17"]),
-    visible=True),
-    Field("CF18", "分配利润支付的现金",
-        source=SUM_CLASSIFIED(["CF18"]),
-    visible=True),
 
-    Field("financing_inflows", "筹资活动现金流入",
-        source=SUM_FIELDS(["CF14", "CF15"]),
-    visible=True),
-    Field("financing_outflows", "筹资活动现金流出",
-        source=SUM_FIELDS(["CF16", "CF17", "CF18"]),
-    visible=True),
-    Field("net_financing", "筹资活动现金流量净额",
-        source=SUM_FIELDS(["financing_inflows", "financing_outflows"]),
-    visible=True),
+def _build_fields() -> list[Field]:
+    fields: list[Field] = []
+    for activity, label in ACTIVITY_LABELS:
+        fields.extend(
+            Field(item.code, item.display_name,
+                  source=SUM_CLASSIFIED([item.code]), visible=True)
+            for item in CASH_FLOW_ITEMS
+            if item.classifiable and item.activity == activity
+        )
+        fields.append(Field(f"{activity}_inflows", f"{label}现金流入",
+                            source=SUM_FIELDS(_activity_inflow_codes(activity)),
+                            visible=True))
+        fields.append(Field(f"{activity}_outflows", f"{label}现金流出",
+                            source=SUM_FIELDS(_activity_outflow_codes(activity)),
+                            visible=True))
+        fields.append(Field(f"net_{activity}", f"{label}现金流量净额",
+                            source=SUM_FIELDS([f"{activity}_inflows",
+                                               f"{activity}_outflows"]),
+                            visible=True))
 
-    # ── 汇总 ──
-    Field("net_cash_flow", "现金净增加额",
-        source=SUM_FIELDS(["net_operating", "net_investing", "net_financing"]),
-    visible=True),
-    Field("_beg_cash", None,
-        source=OPENING("cash_balance"),
-    visible=True),
-    Field("_beg_bank", None,
-        source=OPENING("bank_balance"),
-    visible=True),
-    Field("beginning_cash", "期初现金及现金等价物余额",
-        source=SUM_FIELDS(["_beg_cash", "_beg_bank"]),
-    visible=True),
-    Field("ending_cash", "期末现金及现金等价物余额",
-        source=SUM_FIELDS(["beginning_cash", "net_cash_flow"]),
-    visible=True),
-]
+    fields.append(Field("net_cash_flow", "现金净增加额",
+                        source=SUM_FIELDS(["net_operating", "net_investing",
+                                           "net_financing"]),
+                        visible=True))
+    fields.append(Field("_beg_cash", None, source=OPENING("cash_balance"), visible=True))
+    fields.append(Field("_beg_bank", None, source=OPENING("bank_balance"), visible=True))
+    fields.append(Field("beginning_cash", "期初现金及现金等价物余额",
+                        source=SUM_FIELDS(["_beg_cash", "_beg_bank"]), visible=True))
+    fields.append(Field("ending_cash", "期末现金及现金等价物余额",
+                        source=SUM_FIELDS(["beginning_cash", "net_cash_flow"]),
+                        visible=True))
+    return fields
+
+
+CASH_FLOW = _build_fields()

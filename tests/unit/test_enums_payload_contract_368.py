@@ -67,3 +67,9 @@ def test_payment_and_knowledge_tax_domains_stay_separate():
     knowledge = set(payload["values"]["knowledge_tax_type"])
     assert "income_tax" in payment and "income_tax" not in knowledge
     assert "cit" in knowledge and "cit" not in payment
+
+
+def test_labor_confirmation_choices_use_confirmed_domain_without_pending():
+    from enums import LABOR_ENGAGEMENT_CONFIRMED_VALUES, LaborEngagement
+    assert _payload()["values"]["labor_engagement_confirmed"] == LABOR_ENGAGEMENT_CONFIRMED_VALUES
+    assert LaborEngagement.PENDING not in _payload()["values"]["labor_engagement_confirmed"]

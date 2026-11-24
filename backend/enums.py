@@ -1062,6 +1062,7 @@ ALL_ENUMS = {
     "project_cost_channel": PROJECT_COST_CHANNEL_VALUES,
     "project_cost_transfer_status": PROJECT_COST_TRANSFER_STATUS_VALUES,
     "labor_engagement": LABOR_ENGAGEMENT_VALUES,
+    "labor_engagement_confirmed": LABOR_ENGAGEMENT_CONFIRMED_VALUES,
     "qualification_caliber": QUALIFICATION_CALIBER_VALUES,
     "qualification_status": QUALIFICATION_STATUS_VALUES,
     "asset_input_units": ASSET_INPUT_UNIT_VALUES,
