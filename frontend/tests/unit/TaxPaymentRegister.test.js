@@ -33,6 +33,7 @@ const stubs = {
   FormField: { props: ['label'], template: '<div><span>{{ label }}</span><slot /></div>' },
   TaxPaymentDifferenceBlock: { emits: ['loaded'], template: '<div class="stub-diff" />' },
   'el-card': { template: '<div><slot /><slot name="header" /></div>' },
+  'el-alert': { props: ['title'], template: '<div>{{ title }}</div>' },
   'el-dialog': { template: '<div class="stub-dialog"><slot /><slot name="footer" /></div>' },
   'el-form': { template: '<form><slot /></form>' },
   'el-select': {
@@ -66,26 +67,26 @@ const PAYMENT_TAX_TYPE_LABELS = {
 
 const REGISTRATIONS = [
   {
-    id: 7, tax_type: 'income_tax', tax_period: '2025', amount: '87.76',
-    declared_amount: null, tax_office_query_date: '2026-05-20',
-    personal_payment_date: '2026-05-19', payer_name: '陈洪亮',
-    unverified_fields: ['declared_amount'], verification_status: 'pending',
+    id: 7, tax_type: 'income_tax', tax_period: '2025', amount_l1: '87.76',
+    declared_amount_l1: null, tax_office_query_date_l1: '2026-05-20',
+    personal_payment_date_l1: '2026-05-19', payer_name_l1: '陈洪亮',
+    unverified_fields: ['declared_amount_l1'], verification_status: 'pending',
     date_relation_status: 'pending', date_relation_note: null,
     status: 'registered', payment_id: null,
   },
   {
-    id: 6, tax_type: 'vat', tax_period: '2026-06', amount: '30.00',
-    declared_amount: '30.00', tax_office_query_date: null,
-    personal_payment_date: null, payer_name: null,
+    id: 6, tax_type: 'vat', tax_period: '2026-06', amount_l1: '30.00',
+    declared_amount_l1: '30.00', tax_office_query_date_l1: null,
+    personal_payment_date_l1: null, payer_name_l1: null,
     unverified_fields: [], verification_status: 'verified',
     date_relation_status: 'incomplete', date_relation_note: null,
     status: 'converted', payment_id: 12,
   },
   {
     // #292 真实样例形状：字段齐全（已核实）但双日期不同未确认，仍标日期关系待核
-    id: 5, tax_type: 'income_tax', tax_period: '2026-Q3', amount: '375.42',
-    declared_amount: '375.42', tax_office_query_date: '2026-10-23',
-    personal_payment_date: '2026-10-26', payer_name: '陈洪亮',
+    id: 5, tax_type: 'income_tax', tax_period: '2026-Q3', amount_l1: '375.42',
+    declared_amount_l1: '375.42', tax_office_query_date_l1: '2026-10-23',
+    personal_payment_date_l1: '2026-10-26', payer_name_l1: '陈洪亮',
     source_evidence: '电子税务局缴款回执', declared_source_evidence: '',
     declared_date: '2026-10-20',
     unverified_fields: [], verification_status: 'verified',
@@ -93,9 +94,9 @@ const REGISTRATIONS = [
     status: 'registered', payment_id: null,
   },
   {
-    id: 4, tax_type: 'income_tax', tax_period: '2026-Q2', amount: '100.00',
-    declared_amount: '100.00', tax_office_query_date: '2026-07-15',
-    personal_payment_date: '2026-07-14', payer_name: '陈洪亮',
+    id: 4, tax_type: 'income_tax', tax_period: '2026-Q2', amount_l1: '100.00',
+    declared_amount_l1: '100.00', tax_office_query_date_l1: '2026-07-15',
+    personal_payment_date_l1: '2026-07-14', payer_name_l1: '陈洪亮',
     unverified_fields: [], verification_status: 'verified',
     date_relation_status: 'confirmed', date_relation_note: '两个日期各自真实',
     status: 'registered', payment_id: null,
@@ -104,7 +105,7 @@ const REGISTRATIONS = [
 
 let currentRouter
 
-async function mountView(path = '/tax-payment-register') {
+async function mountView(path = '/tax-payment-register', enumEnvelope = null) {
   currentRouter = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
@@ -114,7 +115,7 @@ async function mountView(path = '/tax-payment-register') {
   const pinia = createPinia()
   setActivePinia(pinia)
   useEnumsStore(pinia).$patch({
-    enums: {
+    enums: enumEnvelope ?? {
       values: { payment_tax_type: Object.keys(PAYMENT_TAX_TYPE_LABELS) },
       labels: { payment_tax_type: PAYMENT_TAX_TYPE_LABELS },
     },
@@ -169,6 +170,16 @@ describe('税务缴款登记页', () => {
     expect(text).toContain('申报口径金额')  // 待核字段映射成中文
     expect(text).toContain('已转付款')
     expect(text).toContain('已登记')
+    wrapper.unmount()
+  })
+
+  it('缴款税种域缺失时显示契约错误，不静默空下拉或露内部值', async () => {
+    const wrapper = await mountView('/tax-payment-register', {
+      values: { knowledge_tax_type: ['cit'] }, labels: {},
+    })
+    expect(wrapper.text()).toContain('枚举域 payment_tax_type 未下发')
+    expect(wrapper.text()).not.toContain('income_tax')
+    expect(wrapper.text()).toContain('税种待核实')
     wrapper.unmount()
   })
 

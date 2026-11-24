@@ -54,6 +54,7 @@
       <InvoiceList
         :invoices="list"
         :loading="loading"
+        :status="status"
         :summary="summary"
         :highlight-id="highlightInvoiceId"
         @preview-pdf="previewPdf"
@@ -63,6 +64,7 @@
         @view-original="openOriginal"
         @certify="handleCertify"
         @uncertify="handleUncertify"
+        @retry="loadInvoices"
       />
 
       <div class="pagination-bar">
@@ -182,7 +184,7 @@ const defaultFilters = {
   certification_status: ''
 }
 
-const { list, loading, filters, pagination, summary, loadData } = useList({
+const { list, loading, status, filters, pagination, summary, loadData } = useList({
   api: invoicesApi,
   method: 'getInvoices',
   defaultFilters,

@@ -35,9 +35,3 @@ export function clampMonth(value, minMonth = MONTH_MIN) {
   if (!Number.isFinite(numeric)) return floor
   return Math.min(MONTH_MAX, Math.max(numeric, floor))
 }
-
-/** 季度 → 该季度起始月（1→1、2→4、3→7、4→10） */
-export const quarterStartMonth = (quarter) => (clampQuarter(quarter) - 1) * 3 + 1
-
-/** 月份 → 所属季度 */
-export const monthQuarter = (month) => Math.ceil(clampMonth(month) / 3)

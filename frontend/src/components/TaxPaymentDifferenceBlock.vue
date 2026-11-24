@@ -92,9 +92,18 @@ import {
 } from '../utils/taxPayment'
 import { useEnumsStore } from '../stores/enums'
 
-// 税种标签唯一出处 /api/enums 的 payment_tax_type 域（#374）；缺标签回落原值，不显示空白
+// 税种标签唯一出处 /api/enums 的 payment_tax_type 域（#374）；域失败显示待核实，未知值不露内部标识
 const enumsStore = useEnumsStore()
-const taxTypeLabel = value => enumsStore.getLabel('payment_tax_type', value)
+const taxTypeLabel = value => {
+  if (enumsStore.status === 'loading') return '税种加载中'
+  if (enumsStore.status === 'error') return '税种待核实'
+  try {
+    return enumsStore.domainOptions('payment_tax_type')
+      .find(option => option.value === value)?.label ?? '未知税种'
+  } catch {
+    return '税种待核实'
+  }
+}
 
 // period/tax 来自待办直达（PeriodEndTax 透传 query 参数），用于定位到对应属期；
 // 只改变展示范围，不改任何金额、状态与计数

@@ -126,13 +126,16 @@ export function decodePage(raw, { label = '', itemsKey = 'items', totalKey = 'to
   if (!Array.isArray(source[itemsKey])) {
     throw new DecodeError(`${label}的 ${itemsKey} 不是数组`)
   }
-  let total = null
-  if (totalKey in source && source[totalKey] !== null && source[totalKey] !== undefined) {
-    const numeric = Number(source[totalKey])
-    if (!Number.isFinite(numeric)) {
-      throw new DecodeError(`${label}的 ${totalKey} 不是数字`)
-    }
-    total = numeric
+  if (!(totalKey in source)) {
+    throw new DecodeError(`${label}响应缺少字段 ${totalKey}`)
+  }
+  const rawTotal = source[totalKey]
+  if (rawTotal === null || rawTotal === undefined || rawTotal === '') {
+    throw new DecodeError(`${label}的 ${totalKey} 不是数字`)
+  }
+  const total = Number(rawTotal)
+  if (!Number.isFinite(total)) {
+    throw new DecodeError(`${label}的 ${totalKey} 不是数字`)
   }
   return { items: source[itemsKey], total, raw: source }
 }

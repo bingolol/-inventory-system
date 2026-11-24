@@ -1,5 +1,6 @@
 import api from './index'
 import { businessNameOf, readL1Fields, writeL1Fields } from '../utils/l1Fields'
+import { decodeList } from '../composables/readResource'
 
 // ── 后端 L1 分层字段名 ↔ 前端业务字段名 ──
 // 改名规则只活在本文件（经 utils/l1Fields.js 的白名单原语）：页面不写 _l1，
@@ -93,7 +94,7 @@ export function fromRegistrationRow(row) {
   }
 }
 
-export const fromRegistrationRows = rows => (rows || []).map(fromRegistrationRow)
+export const fromRegistrationRows = rows => decodeList(rows, { label: '缴款登记' }).map(fromRegistrationRow)
 
 /** 附加税明细/汇总行归一（缺值为 null，不折 0） */
 export function fromSurchargeDetail(detail) {
@@ -121,7 +122,7 @@ export function fromVatDeclarationRow(row) {
   }
 }
 
-export const fromVatDeclarationRows = rows => (rows || []).map(fromVatDeclarationRow)
+export const fromVatDeclarationRows = rows => decodeList(rows, { label: '增值税申报' }).map(fromVatDeclarationRow)
 
 export function fromTaxReport(report) {
   if (!report) return null

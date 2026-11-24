@@ -19,7 +19,7 @@ function createWrapper(props = {}) {
       plugins: [ElementPlus],
       stubs: {
         'el-table-column': true,
-        'el-empty': true,
+        'el-empty': { props: ['description'], template: '<div class="el-empty-stub">{{ description }}<slot /></div>' },
         ActionColumn: { template: '<div class="action-column"><slot /></div>' }
       }
     }
@@ -29,7 +29,16 @@ function createWrapper(props = {}) {
 describe('InvoiceList', () => {
   it('空数据时渲染空状态插槽', () => {
     const wrapper = createWrapper()
-    expect(wrapper.find('el-empty-stub').exists()).toBe(true)
+    expect(wrapper.text()).toContain('暂无发票记录')
+  })
+
+  it('读取失败时显示错误与重试，不显示暂无发票记录', async () => {
+    const wrapper = createWrapper({ status: 'error' })
+    expect(wrapper.text()).toContain('发票列表读取失败')
+    expect(wrapper.text()).not.toContain('暂无发票记录')
+
+    await wrapper.find('[data-testid="invoice-list-retry"]').trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
   })
 
   it('筛选合计显示后端 summary 的全量数字，不再对当前页求和（#180）', () => {

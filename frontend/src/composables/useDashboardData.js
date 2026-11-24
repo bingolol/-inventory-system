@@ -90,6 +90,9 @@ function createBoardMetrics() {
   const receivable = ref({ ...EMPTY_RECEIVABLE })
   const tax = ref({ ...EMPTY_TAX })
   const errors = ref({ profit: false, inventory: false, receivable: false, tax: false })
+  let requestGeneration = 0
+  const beginRequest = () => ++requestGeneration
+  const isCurrent = (request) => request === null || request === requestGeneration
 
   // 库存预警：成功且确实为空才是「无预警」；请求失败落 error，页面不得说「状况良好」
   const alerts = httpReadResource({
@@ -100,7 +103,8 @@ function createBoardMetrics() {
     label: '库存预警',
   })
 
-  async function loadProfit(range = getMonthRange(), { withSaleCount = true } = {}) {
+  async function loadProfit(range = getMonthRange(), { withSaleCount = true, request = null } = {}) {
+    const accountId = accountStore.currentAccountId
     errors.value.profit = false
     // 金额一律取申报口径利润表；销售笔数取销售订单计数（总账没有笔数，属业务统计而非金额口径），
     // 两条链分开取数、合并成一个错误态，避免后来人以为金额也来自订单。
@@ -111,6 +115,7 @@ function createBoardMetrics() {
         ? ordersApi.getSales({ start_date: range.start, end_date: range.end, status: 'completed', page: 1, page_size: 1 }).catch(() => null)
         : Promise.resolve(null)
     ])
+    if (!isCurrent(request) || accountStore.currentAccountId !== accountId) return
     const amounts = {}
     for (const [field, responseKey] of Object.entries(DASHBOARD_PROFIT_FIELD_KEYS)) {
       amounts[field] = readNumber(statement ? statement[responseKey] : null)
@@ -125,13 +130,15 @@ function createBoardMetrics() {
     }
   }
 
-  async function loadInventory() {
+  async function loadInventory(request = null) {
+    const accountId = accountStore.currentAccountId
     errors.value.inventory = false
     // 预警列表与概览并行；预警自己的成败由资源状态表达，不写进 inventory 错误位
     const [overview] = await Promise.all([
       financeApi.getOverview().catch(() => null),
       alerts.reload()
     ])
+    if (!isCurrent(request) || accountStore.currentAccountId !== accountId) return
     // 预警项数取自预警列表：列表读取失败落 null，不拿空数组长度冒充「无预警」。
     const next = {}
     for (const [field, responseKey] of Object.entries(DASHBOARD_INVENTORY_FIELD_KEYS)) {
@@ -145,13 +152,15 @@ function createBoardMetrics() {
     }
   }
 
-  async function loadReceivable() {
+  async function loadReceivable(request = null) {
+    const accountId = accountStore.currentAccountId
     errors.value.receivable = false
     // 应收/应付只读总账余额，走资产负债表端点：1122 借方（未开票销售同样挂 1122，
     // 见 engine_journal._build_sale_order）与 2202 贷方。
     // 不再拉销售单/采购单列表在前端筛未结单求和 —— 订单含税合计不是总账口径，
     // 而且列表分页会静默截断（#174）。
     const balance = await financeApi.getBalanceSheet(today()).catch(() => null)
+    if (!isCurrent(request) || accountStore.currentAccountId !== accountId) return
     const amounts = {}
     for (const [field, responseKey] of Object.entries(DASHBOARD_LEDGER_FIELD_KEYS)) {
       amounts[field] = readNumber(balance ? balance[responseKey] : null)
@@ -160,7 +169,8 @@ function createBoardMetrics() {
     receivable.value = amounts
   }
 
-  async function loadTax() {
+  async function loadTax(request = null) {
+    const accountId = accountStore.currentAccountId
     errors.value.tax = false
     const range = getMonthRange()
     const quarter = currentQuarter()
@@ -168,6 +178,7 @@ function createBoardMetrics() {
       invoicesApi.getTaxReportMonthly(range.year, range.month).catch(() => null),
       invoicesApi.getIncomeTaxReport(range.year, quarter).catch(() => null)
     ])
+    if (!isCurrent(request) || accountStore.currentAccountId !== accountId) return
     const vat = readNumber(vatRes ? vatRes[DASHBOARD_TAX_FIELD_KEYS.vat_payable] : null)
     const incomeTax = readNumber(incomeRes ? incomeRes[DASHBOARD_TAX_FIELD_KEYS.income_tax_payable] : null)
     if (vat === null || incomeTax === null) errors.value.tax = true
@@ -183,7 +194,7 @@ function createBoardMetrics() {
 
   return {
     loading, profitLoss, inventory, receivable, tax, alerts, errors,
-    loadProfit, loadInventory, loadReceivable, loadTax
+    loadProfit, loadInventory, loadReceivable, loadTax, beginRequest, isCurrent
   }
 }
 
@@ -200,37 +211,38 @@ export function useDashboardData() {
     Object.values(errors.value).some(Boolean) || metrics.alerts.status.value === 'error'
   ))
 
-  async function loadTrend(days) {
+  async function loadTrend(days, request = null) {
+    const accountId = accountStore.currentAccountId
     const d = days ?? trendDays.value
     trendError.value = false
     try {
-      trendData.value = await financeApi.getTrend({ days: d })
+      const data = await financeApi.getTrend({ days: d })
+      if (!metrics.isCurrent(request) || accountStore.currentAccountId !== accountId) return
+      trendData.value = data
     } catch (e) {
+      if (!metrics.isCurrent(request) || accountStore.currentAccountId !== accountId) return
       trendError.value = true
       trendData.value = []
     }
   }
 
   async function loadAll() {
-    if (metrics.loading.value) return
+    const accountId = accountStore.currentAccountId
+    const request = metrics.beginRequest()
     metrics.loading.value = true
     try {
       await Promise.all([
-        metrics.loadProfit(),
-        metrics.loadInventory(),
-        metrics.loadReceivable(),
-        metrics.loadTax(),
-        loadTrend()
+        metrics.loadProfit(undefined, { request }),
+        metrics.loadInventory(request),
+        metrics.loadReceivable(request),
+        metrics.loadTax(request),
+        loadTrend(undefined, request)
       ])
     } finally {
-      metrics.loading.value = false
+      if (metrics.isCurrent(request) && accountStore.currentAccountId === accountId) {
+        metrics.loading.value = false
+      }
     }
-  }
-
-  // 账本切换时作废在途的预警请求：旧账本的响应不得覆盖新账本
-  function invalidateInFlight() {
-    metrics.alerts.invalidate()
-    accountStore // 账本键由资源自己读 store，这里只显式声明依赖
   }
 
   return {
@@ -241,7 +253,6 @@ export function useDashboardData() {
     trendDays,
     loadTrend,
     loadAll,
-    invalidateInFlight,
     reload: loadAll
   }
 }
@@ -281,28 +292,35 @@ export function useFinancialOverview() {
 
   // 资产负债摘要与现金流整块交给页面渲染（行名与口径由后端报表决定），
   // 取数口只回答「这一块到了没有」，不逐键翻译响应。
-  async function loadSummary() {
+  async function loadSummary(request = null) {
+    const accountId = accountStore.currentAccountId
     sectionErrors.value.summary = false
     const summaryPayload = await financeApi.getFinancialSummary(reportDate.value).catch(() => null)
+    if (!metrics.isCurrent(request) || accountStore.currentAccountId !== accountId) return
     if (!summaryPayload) sectionErrors.value.summary = true
     summary.value = summaryPayload
   }
 
-  async function loadCashFlow(range) {
+  async function loadCashFlow(range, request = null) {
+    const accountId = accountStore.currentAccountId
     sectionErrors.value.cashFlow = false
     const cashFlowPayload = await financeApi.getCashFlowStatement(range.start, range.end).catch(() => null)
+    if (!metrics.isCurrent(request) || accountStore.currentAccountId !== accountId) return
     if (!cashFlowPayload) sectionErrors.value.cashFlow = true
     cashFlow.value = cashFlowPayload
   }
 
-  async function loadExpenses() {
+  async function loadExpenses(request = null) {
+    const accountId = accountStore.currentAccountId
     sectionErrors.value.expenses = false
     await expenses.reload()
+    if (!metrics.isCurrent(request) || accountStore.currentAccountId !== accountId) return
     if (expenses.status.value === 'error') sectionErrors.value.expenses = true
   }
 
   async function loadAll() {
-    if (metrics.loading.value) return
+    const accountId = accountStore.currentAccountId
+    const request = metrics.beginRequest()
     const range = {
       start: monthStart(),
       end: reportDate.value,
@@ -312,15 +330,17 @@ export function useFinancialOverview() {
     metrics.loading.value = true
     try {
       await Promise.all([
-        loadSummary(),
-        metrics.loadProfit(range, { withSaleCount: false }),
-        loadCashFlow(range),
-        metrics.loadInventory(),
-        metrics.loadTax(),
-        loadExpenses()
+        loadSummary(request),
+        metrics.loadProfit(range, { withSaleCount: false, request }),
+        loadCashFlow(range, request),
+        metrics.loadInventory(request),
+        metrics.loadTax(request),
+        loadExpenses(request)
       ])
     } finally {
-      metrics.loading.value = false
+      if (metrics.isCurrent(request) && accountStore.currentAccountId === accountId) {
+        metrics.loading.value = false
+      }
     }
   }
 

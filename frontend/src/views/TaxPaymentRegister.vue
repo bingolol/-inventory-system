@@ -24,6 +24,7 @@
         税务查询日期、个人付款日期各自保留，未核实的字段标「待核」；双日期不同且未确认时
         即使字段齐全也标「日期关系待核」，确认后才允许转正式缴款。
       </p>
+      <el-alert v-if="paymentTaxTypeError" type="error" :closable="false" show-icon :title="paymentTaxTypeError" />
       <p v-if="periodFilter" class="register-filter" data-testid="register-period-filter">
         已按税款所属期「{{ periodFilter }}」过滤
         <el-button size="small" link @click="clearPeriodFilter">清除过滤</el-button>
@@ -92,7 +93,7 @@
       <el-form :model="form" label-width="110px">
         <FormGroup title="缴款事实" color="primary">
           <FormField label="税种" label-width="110px">
-            <el-select v-model="form.tax_type" :disabled="!!editingId" style="width:100%;">
+            <el-select v-model="form.tax_type" :disabled="!!editingId || !!paymentTaxTypeError" style="width:100%;">
               <el-option v-for="item in paymentTaxTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
             </el-select>
           </FormField>
@@ -154,7 +155,7 @@ import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import {
-  getPaymentRegistrations, createPaymentRegistration, correctPaymentRegistration,
+  getPaymentRegistrations, createPaymentRegistration, correctPaymentRegistration, fromRegistrationRows,
 } from '../api/taxDeclaration'
 import {
   dateRelationStatusLabel, registrationFieldLabel, registrationStatusLabel,
@@ -169,8 +170,20 @@ import PageHeader from '../components/PageHeader.vue'
 // 缴款税种值集与标签唯一出处 /api/enums 的 payment_tax_type 域（#374）：
 // 前端不维护本地税种表，知识域 knowledge_tax_type 是另一个命名空间，不合并。
 const enumsStore = useEnumsStore()
-const paymentTaxTypeOptions = computed(() => enumsStore.paymentTaxTypeOptions)
-const taxTypeLabel = value => enumsStore.getLabel('payment_tax_type', value)
+const paymentTaxTypeOptions = computed(() => {
+  if (enumsStore.status !== 'success') return []
+  try { return enumsStore.domainOptions('payment_tax_type') } catch { return [] }
+})
+const paymentTaxTypeError = computed(() => {
+  if (enumsStore.status === 'loading') return ''
+  if (enumsStore.status === 'error') return enumsStore.errorMessage || '系统选项加载失败'
+  try { enumsStore.domainOptions('payment_tax_type'); return '' } catch (error) { return error.message }
+})
+const taxTypeLabel = value => {
+  if (enumsStore.status === 'loading') return '税种加载中'
+  if (paymentTaxTypeError.value) return '税种待核实'
+  return paymentTaxTypeOptions.value.find(option => option.value === value)?.label ?? '未知税种'
+}
 
 // 业务字段名；后端分层字段后缀由 api/taxDeclaration.js 的 toRegistration* 一处翻译
 const EMPTY_FORM = {
@@ -211,8 +224,9 @@ const pendingCount = computed(() => registrations.value.filter(
 const fetchData = async () => {
   loading.value = true
   try {
-    registrations.value = (await getPaymentRegistrations(
-      periodFilter.value ? { tax_period: periodFilter.value } : {})) || []
+    const rows = await getPaymentRegistrations(
+      periodFilter.value ? { tax_period: periodFilter.value } : {})
+    registrations.value = fromRegistrationRows(rows)
   } catch (e) { handleError(e, { defaultMsg: '加载缴款登记失败' }) }
   finally { loading.value = false }
 }

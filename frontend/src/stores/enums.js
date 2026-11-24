@@ -8,8 +8,8 @@ import { decodeEnumsEnvelope, decodeEnumDomain, toReadError } from '../composabl
  * 系统选项（枚举）唯一入口
  *
  * 值集与标签都来自 /api/enums（真相源 backend/enums.py），前端不抄第二份清单。
- * 结构解码交给 readResource.decodeEnumsEnvelope：域缺失、域值集为空、标签键落在
- * 值集之外（键集漂移）都显式报错，不静默返回空数组冒充「没有选项」。
+ * 信封形状与标签键集漂移交给 readResource.decodeEnumsEnvelope；具体域缺失、
+ * 值集为空由 decodeEnumDomain 显式报错，不静默返回空数组冒充「没有选项」。
  *
  * status 与取数资源同一套语义：loading / error / success。
  * 页面只按状态决定显示，不再自己 `enums?.values?.x || []` 造选项。
@@ -39,7 +39,8 @@ export const useEnumsStore = defineStore('enums', {
     enums: null,  // { values: {...}, labels: {...} }；未加载或解码失败时为 null
     status: ENUMS_LOADING,
     error: null,
-    loadedAccountId: ''  // 记录当前枚举对应的账本ID
+    loadedAccountId: '',  // 记录当前枚举对应的账本ID
+    fetchGeneration: 0
   }),
 
   getters: {
@@ -128,8 +129,12 @@ export const useEnumsStore = defineStore('enums', {
     evidenceSourceTypeOptions(state) { return optionsOf(state, 'evidence_source_type') },
 
     // 缴款/申报税种选项（#374）：值集与标签唯一出处 enums.PaymentTaxType；
-    // 与知识规则税种域（knowledge_tax_type）是两个维度，不合并
-    paymentTaxTypeOptions(state) { return optionsOf(state, 'payment_tax_type') }
+    // 与知识规则税种域（knowledge_tax_type）是两个维度，不合并。
+    // 加载中/失败由页面显示状态；成功信封缺域或空域必须显式报错。
+    paymentTaxTypeOptions(state) {
+      if (state.status !== ENUMS_SUCCESS) return []
+      return decodeEnumDomain(state.enums, 'payment_tax_type').options
+    }
   },
 
   actions: {
@@ -145,17 +150,18 @@ export const useEnumsStore = defineStore('enums', {
       const accountStore = useAccountStore()
       const currentId = accountStore.currentAccountId
       if (!force && this.status === ENUMS_SUCCESS && this.loadedAccountId === currentId) return
+      const requestGeneration = ++this.fetchGeneration
       this.status = ENUMS_LOADING
       this.error = null
       try {
         const data = await commonApi.getEnums()
-        // 防止竞态：请求返回时账本已切换，则忽略此响应
-        if (accountStore.currentAccountId !== currentId) return
+        if (requestGeneration !== this.fetchGeneration || accountStore.currentAccountId !== currentId) return
         // 结构解码：缺 values、域不是数组/字典、标签键集漂移都落错误
         this.enums = decodeEnumsEnvelope(data)
         this.status = ENUMS_SUCCESS
         this.loadedAccountId = currentId
       } catch (e) {
+        if (requestGeneration !== this.fetchGeneration || accountStore.currentAccountId !== currentId) return
         this.enums = null
         this.error = toReadError(e, '系统选项')
         this.status = ENUMS_ERROR

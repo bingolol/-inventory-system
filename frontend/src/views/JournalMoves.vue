@@ -97,7 +97,6 @@ const { list, loading, status, filters, pagination, loadData, search, reset } = 
     if (f.date_to) params.date_to = f.date_to
     return params
   },
-  transform: (res) => ({ items: res.items || [], total: res.total || 0 }),
   onError: (e) => handleError(e, { defaultMsg: '加载凭证列表失败，请检查所选时间范围是否有凭证数据' })
 })
 

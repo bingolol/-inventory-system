@@ -2,7 +2,11 @@
   <div>
     <el-table :data="invoices" stripe v-loading="loading" style="width: 100%" :row-class-name="rowClass">
       <template #empty>
-        <el-empty description="暂无发票记录" />
+        <el-empty v-if="status === 'error'" data-testid="invoice-list-error" description="发票列表读取失败，不能当作没有发票">
+          <el-button size="small" data-testid="invoice-list-retry" @click="emit('retry')">重新加载</el-button>
+        </el-empty>
+        <el-empty v-else-if="status === 'loading'" description="取数中…" />
+        <el-empty v-else description="暂无发票记录" />
       </template>
       <el-table-column label="发票号码" min-width="170">
         <template #default="{ row }">
@@ -89,6 +93,7 @@ import ActionColumn from '../ActionColumn.vue'
 const props = defineProps({
   invoices: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
+  status: { type: String, default: 'success' },
   showTotal: { type: Boolean, default: true },
   // 后端按整个筛选集聚合的合计（/api/invoices 响应的 summary 字段，#180）。
   // 前端不得对 invoices（当前页）求和冒充筛选合计。
@@ -109,7 +114,8 @@ const emit = defineEmits([
   'certify',
   'uncertify',
   'create-red',
-  'view-original'
+  'view-original',
+  'retry'
 ])
 
 const enumsStore = useEnumsStore()

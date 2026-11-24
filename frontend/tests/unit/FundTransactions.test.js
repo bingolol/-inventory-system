@@ -114,10 +114,10 @@ beforeEach(() => {
   vi.clearAllMocks()
   paymentsApi.getPayments.mockResolvedValue({ items: [], total: 0 })
   paymentsApi.createPayment.mockResolvedValue({})
-  ordersApi.getPurchases.mockResolvedValue({ items: [] })
-  ordersApi.getSales.mockResolvedValue({ items: [] })
-  expensesApi.getExpenses.mockResolvedValue({ items: [] })
-  bankAccountsApi.getBankAccounts.mockResolvedValue({ items: [] })
+  ordersApi.getPurchases.mockResolvedValue({ items: [], total: 0 })
+  ordersApi.getSales.mockResolvedValue({ items: [], total: 0 })
+  expensesApi.getExpenses.mockResolvedValue({ items: [], total: 0 })
+  bankAccountsApi.getBankAccounts.mockResolvedValue({ items: [], total: 0 })
 })
 
 describe('资金流水缴税表单', () => {

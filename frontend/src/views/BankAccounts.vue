@@ -18,7 +18,7 @@
       <el-button size="small" @click="$router.push('/bank-reconcile')">银行对账</el-button>
     </div>
     <div class="box">
-      <div class="bh"><span class="bt">银行流水</span><span style="font-size:11px;color:var(--text-placeholder);">由业务自动生成<span v-if="txTotal > transactions.length">；列表仅显示最近 {{ transactions.length }} 条（共 {{ txTotal }} 条），上方合计按全部流水计算</span></span></div>
+      <div class="bh"><span class="bt">银行流水</span><span style="font-size:11px;color:var(--text-placeholder);">由业务自动生成<span v-if="txTotal != null && txTotal > transactions.length">；列表仅显示最近 {{ transactions.length }} 条（共 {{ txTotal }} 条），上方合计按全部流水计算</span></span></div>
       <div v-if="tx.status.value === 'error'" data-testid="bank-tx-load-error" style="display:flex;align-items:center;gap:8px;padding:10px 12px;margin-bottom:10px;background:var(--danger-light);border-radius:6px;font-size:12px;color:var(--danger);">
         <span style="flex:1;">流水读取失败：{{ tx.errorMessage.value }}</span>
         <el-button size="small" @click="loadTransactions">重新读取</el-button>
@@ -184,7 +184,7 @@ const currentAccount = computed(() => accounts.value.find(a => a.id === currentA
 // #180：流入/流出合计读后端对整个账户聚合的 summary，不是已加载流水之和；
 // 前端不得 filter+reduce 当前页流水冒充"期间合计"
 const txSummary = computed(() => tx.data.value?.raw?.summary ?? null)
-const txTotal = computed(() => tx.data.value?.total ?? 0)
+const txTotal = computed(() => tx.data.value?.total ?? null)
 function moneyText(value) {
   if (value === null || value === undefined || value === '') return '—'
   const numeric = Number(value)

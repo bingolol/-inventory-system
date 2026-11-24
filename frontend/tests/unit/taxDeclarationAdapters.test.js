@@ -6,7 +6,9 @@ vi.mock('../../src/api/index', () => ({
 
 import {
   fromSurchargeDetail, toSurchargePayload, fromVatDeclarationRow, fromRegistrationRow,
+  fromRegistrationRows, fromVatDeclarationRows,
 } from '../../src/api/taxDeclaration'
+import { DecodeError } from '../../src/composables/readResource'
 
 describe('附加税字段适配器', () => {
   it('缺证字段保持 null，不冒充真实 0', () => {
@@ -97,6 +99,13 @@ describe('VAT 申报行适配器', () => {
       local_education_surcharge: 0,
     })
     expect(row.surcharge_total).toBe(2)
+  })
+})
+
+describe('税务列表适配器', () => {
+  it('非数组响应显式报错，不折成空列表', () => {
+    expect(() => fromRegistrationRows(null)).toThrow(DecodeError)
+    expect(() => fromVatDeclarationRows({ rows: [] })).toThrow(DecodeError)
   })
 })
 

@@ -190,6 +190,18 @@ describe('银行流水页：账内计算余额列', () => {
     expect(wrapper.find('[data-testid="bank-balance-computed"]').text()).toBe('2,000.01')
   })
 
+  it('响应缺 total 时显示读取失败，不冒充成功空流水', async () => {
+    bankTxApi.getBankTransactions.mockResolvedValue({
+      items: [], summary: { inflow_total: '0.00', outflow_total: '0.00' },
+    })
+    const wrapper = mountWith(BankAccounts)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="bank-tx-load-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="bank-tx-empty"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('暂无流水记录')
+  })
+
   it('请求成功且确实没有流水时才显示「暂无流水记录」', async () => {
     bankTxApi.getBankTransactions.mockResolvedValue({
       total: 0, items: [], summary: { inflow_total: '0.00', outflow_total: '0.00' },

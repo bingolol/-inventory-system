@@ -106,7 +106,7 @@ beforeEach(() => {
   productsApi.getAlerts.mockResolvedValue([])
   invoicesApi.getTaxReportMonthly.mockResolvedValue({ tax_payable: 30 })
   invoicesApi.getIncomeTaxReport.mockResolvedValue({ tax_amount: 20 })
-  expensesApi.getExpenses.mockResolvedValue({ items: [] })
+  expensesApi.getExpenses.mockResolvedValue({ items: [], total: 0 })
   getBusinessFacts.mockResolvedValue({ confirmed: [], unconfirmed: [], conflicts: [], total: 0 })
 })
 

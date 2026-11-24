@@ -4,14 +4,18 @@ import financeApi from '../../src/api/finance'
 import ordersApi from '../../src/api/orders'
 import productsApi from '../../src/api/products'
 import expensesApi from '../../src/api/expenses'
-import { useDashboardData, DASHBOARD_PROFIT_FIELD_KEYS } from '../../src/composables/useDashboardData'
+import invoicesApi from '../../src/api/invoices'
+import {
+  useDashboardData, useFinancialOverview, DASHBOARD_PROFIT_FIELD_KEYS,
+} from '../../src/composables/useDashboardData'
 import { getMonthRange } from '../../src/utils/date'
 import { useAccountStore } from '../../src/stores/account'
 
 vi.mock('../../src/api/finance', () => ({
   default: {
     getBalanceSheet: vi.fn(), getIncomeStatement: vi.fn(), getProfitReport: vi.fn(),
-    getOverview: vi.fn(), getTrend: vi.fn()
+    getOverview: vi.fn(), getTrend: vi.fn(),
+    getFinancialSummary: vi.fn(), getCashFlowStatement: vi.fn()
   }
 }))
 vi.mock('../../src/api/orders', () => ({ default: { getSales: vi.fn(), getPurchases: vi.fn() } }))
@@ -226,6 +230,72 @@ describe('看板库存概览取数失败不得显示 0（#338）', () => {
 
     expect(errors.value.inventory).toBe(false)
     expect(inventory.value.product_count).toBe(12)
+  })
+})
+
+describe('看板账本切换 latest-wins', () => {
+  it('旧账本请求在途时切新账本，新账本仍立即取数且旧响应不覆盖', async () => {
+    const accountStore = useAccountStore()
+    let releaseOld
+    const oldStatement = new Promise(resolve => { releaseOld = resolve })
+    financeApi.getIncomeStatement.mockImplementation(() => (
+      accountStore.currentAccountId === '1'
+        ? oldStatement
+        : Promise.resolve({ ...STATEMENT, net_profit: 999 })
+    ))
+    ordersApi.getSales.mockResolvedValue({ total: 0, items: [] })
+    financeApi.getOverview.mockResolvedValue({
+      total_stock_value: 1, total_inventory_quantity: 1, total_products: 1, negative_stock_count: 0,
+    })
+    productsApi.getAlerts.mockResolvedValue([])
+    financeApi.getBalanceSheet.mockResolvedValue({ accounts_receivable: 0, accounts_payable: 0 })
+    invoicesApi.getTaxReportMonthly.mockResolvedValue({ tax_payable: 0 })
+    invoicesApi.getIncomeTaxReport.mockResolvedValue({ tax_amount: 0 })
+    financeApi.getTrend.mockResolvedValue([])
+
+    const board = useDashboardData()
+    const firstLoad = board.loadAll()
+    accountStore.setCurrentAccount('2')
+    await board.loadAll()
+
+    expect(financeApi.getIncomeStatement).toHaveBeenCalledTimes(2)
+    expect(board.profitLoss.value.net_profit).toBe(999)
+
+    releaseOld(STATEMENT)
+    await firstLoad
+    expect(board.profitLoss.value.net_profit).toBe(999)
+  })
+
+  it('财务总览切账本时新请求不被旧 loading 守卫跳过', async () => {
+    const accountStore = useAccountStore()
+    let releaseOld
+    const oldSummary = new Promise(resolve => { releaseOld = resolve })
+    financeApi.getFinancialSummary.mockImplementation(() => (
+      accountStore.currentAccountId === '1'
+        ? oldSummary
+        : Promise.resolve({ balance_sheet: { accounts_receivable: 999 }, opening_balance_exists: true })
+    ))
+    financeApi.getIncomeStatement.mockResolvedValue(STATEMENT)
+    financeApi.getCashFlowStatement.mockResolvedValue({ net_cash_flow: 0 })
+    financeApi.getOverview.mockResolvedValue({
+      total_stock_value: 1, total_inventory_quantity: 1, total_products: 1, negative_stock_count: 0,
+    })
+    productsApi.getAlerts.mockResolvedValue([])
+    invoicesApi.getTaxReportMonthly.mockResolvedValue({ tax_payable: 0 })
+    invoicesApi.getIncomeTaxReport.mockResolvedValue({ tax_amount: 0 })
+    expensesApi.getExpenses.mockResolvedValue({ items: [], total: 0 })
+
+    const board = useFinancialOverview()
+    const firstLoad = board.loadAll()
+    accountStore.setCurrentAccount('2')
+    await board.loadAll()
+
+    expect(financeApi.getFinancialSummary).toHaveBeenCalledTimes(2)
+    expect(board.balanceSheet.value.accounts_receivable).toBe(999)
+
+    releaseOld({ balance_sheet: { accounts_receivable: 111 }, opening_balance_exists: true })
+    await firstLoad
+    expect(board.balanceSheet.value.accounts_receivable).toBe(999)
   })
 })
 

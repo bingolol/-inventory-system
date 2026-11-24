@@ -76,7 +76,7 @@
     </div>
     <div class="fo-tbl-wrap fo-tbl-empty" v-else-if="expenses.status.value === 'error'" data-testid="recent-expenses-error">
       <el-empty description="费用数据读取失败，不能当作没有费用" :image-size="60">
-        <el-button size="small" @click="expenses.reload()">重新加载</el-button>
+        <el-button size="small" @click="loadExpenses">重新加载</el-button>
       </el-empty>
     </div>
     <div class="fo-tbl-wrap fo-tbl-empty" v-else-if="expenses.status.value === 'success'" data-testid="recent-expenses-empty">
@@ -99,7 +99,7 @@ const router = useRouter()
 // 四个指标与工作台共用同一套取数与同一份键名映射，改名不会再出现「改一处漏一处」。
 const {
   loading, loadErrors, balanceSheet, openingBalanceExists, cashFlow, expenses, expenseItems,
-  inventory, tax, profitLoss, alerts, errors, loadAll
+  inventory, tax, profitLoss, alerts, errors, loadAll, loadExpenses
 } = useFinancialOverview()
 
 const bs = computed(() => balanceSheet.value)

@@ -127,7 +127,10 @@ import { ElMessage } from 'element-plus'
 import { formatMoney } from '../utils/format'
 import { handleError } from '../utils/errorHandler'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
-import { getPendingDeclarations, getDeclarations, declareSurcharge, declareVAT } from '../api/taxDeclaration'
+import {
+  getPendingDeclarations, getDeclarations, declareSurcharge, declareVAT, fromVatDeclarationRows,
+} from '../api/taxDeclaration'
+import { decodeList } from '../composables/readResource'
 import AccountingTip from '../components/AccountingTip.vue'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
@@ -285,8 +288,8 @@ const fetchData = async () => {
   loading.value = true
   try {
     const [p, d] = await Promise.all([getPendingDeclarations(), getDeclarations()])
-    pending.value = p || []
-    declared.value = d || []
+    pending.value = decodeList(p, { label: '待申报期间' })
+    declared.value = fromVatDeclarationRows(d)
   } catch (e) { handleError(e, { defaultMsg: '加载附加税数据失败' }) }
   finally { loading.value = false }
 }

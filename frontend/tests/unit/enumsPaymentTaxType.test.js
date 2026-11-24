@@ -18,6 +18,7 @@ vi.mock('../../src/api/common', () => {
 })
 
 import { useEnumsStore } from '../../src/stores/enums'
+import { useAccountStore } from '../../src/stores/account'
 import commonApi from '../../src/api/common'
 import { decodeEnumDomain, DecodeError } from '../../src/composables/readResource'
 
@@ -91,6 +92,41 @@ describe('缴款税种下拉（#374）', () => {
     expect(() => decodeEnumDomain(
       { values: { payment_tax_type: [] }, labels: {} }, 'payment_tax_type'
     )).toThrow(/值集为空/)
+  })
+
+  it.each([
+    ['缺失', { values: { knowledge_tax_type: KNOWLEDGE_VALUES }, labels: {} }],
+    ['空集', { values: { payment_tax_type: [] }, labels: {} }],
+  ])('成功信封但缴款域%s时，页面选项 getter 必须显式报错', async (_case, payload) => {
+    commonApi.getEnums.mockResolvedValue(payload)
+    const store = useEnumsStore()
+    await store.fetchEnums()
+
+    expect(store.status).toBe('success')
+    expect(() => store.paymentTaxTypeOptions).toThrow(DecodeError)
+  })
+
+  it('旧账本迟到失败不得清掉新账本已成功的枚举', async () => {
+    let rejectOld
+    const oldRequest = new Promise((_, reject) => { rejectOld = reject })
+    commonApi.getEnums
+      .mockReturnValueOnce(oldRequest)
+      .mockResolvedValueOnce(ENVELOPE)
+    const accountStore = useAccountStore()
+    accountStore.setCurrentAccount('1')
+    const store = useEnumsStore()
+
+    const oldFetch = store.fetchEnums()
+    accountStore.setCurrentAccount('2')
+    await store.fetchEnums()
+    expect(store.status).toBe('success')
+
+    rejectOld(new Error('old account failed'))
+    await oldFetch
+
+    expect(store.status).toBe('success')
+    expect(store.enums).not.toBeNull()
+    expect(store.loadedAccountId).toBe('2')
   })
 
   it('键集漂移（标签落在值集之外）让整包枚举落 error，不静默丢标签', async () => {

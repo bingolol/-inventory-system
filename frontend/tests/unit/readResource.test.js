@@ -90,6 +90,23 @@ describe('ReadResource：失败不等于空', () => {
     expect(resource.error.value.message).toContain('不是数组')
   })
 
+  it.each([
+    ['缺失', { items: [] }],
+    ['null', { items: [], total: null }],
+    ['非数字', { items: [], total: 'many' }],
+  ])('total %s 时落 error，不发布成功空页', async (_case, payload) => {
+    const resource = createFakeReadResource({
+      script: [payload],
+      decode: (raw) => decodePage(raw, { label: '流水' }),
+      isEmpty: (data) => data.items.length === 0,
+    })
+    await resource.reload()
+    expect(resource.status.value).toBe(RESOURCE_ERROR)
+    expect(resource.data.value).toBeNull()
+    expect(resource.empty.value).toBe(false)
+    expect(resource.error.value.message).toContain('total')
+  })
+
   it('字段类型错误落 error（金额是对象/字符串乱码都算）', async () => {
     const bad = createFakeReadResource({
       script: [{ amount: { value: 1 } }],
