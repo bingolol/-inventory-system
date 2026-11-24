@@ -84,7 +84,8 @@ class TestSmallScaleFullCycle:
         r = c.post("/api/products", json={
             "name": f"商品S-{UNIQUE}", "sku": f"S-{UNIQUE}",
             "purchase_price": 100, "sale_price": 200,
-            "unit": "个", "track_inventory": True, "category": "测试",
+            "unit": "个", "min_stock": 0, "initial_stock": 0,
+            "track_inventory": True, "category": "测试",
         }, headers=HEADERS)
         assert r.status_code == 200, r.text
         s["pid"] = r.json()["entity_id"]

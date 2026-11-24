@@ -64,7 +64,8 @@ class TestBoundaryScenarios:
         r = c.post("/api/products", json={
             "name": f"PA-{UNIQUE}-A", "sku": f"A{UNIQUE}",
             "purchase_price": 100, "sale_price": 200,
-            "unit": "个", "track_inventory": True, "category": "测试",
+            "unit": "个", "min_stock": 0, "initial_stock": 0,
+            "track_inventory": True, "category": "测试",
         }, headers=HEADERS)
         assert r.status_code == 200, r.text
         s["pid"] = r.json()["entity_id"]
@@ -72,7 +73,8 @@ class TestBoundaryScenarios:
         r = c.post("/api/products", json={
             "name": f"PA-{UNIQUE}-B", "sku": f"B{UNIQUE}",
             "purchase_price": 50, "sale_price": 100,
-            "unit": "个", "track_inventory": True, "category": "测试",
+            "unit": "个", "min_stock": 0, "initial_stock": 0,
+            "track_inventory": True, "category": "测试",
         }, headers=HEADERS)
         assert r.status_code == 200, r.text
         s["pid_b"] = r.json()["entity_id"]
@@ -80,7 +82,8 @@ class TestBoundaryScenarios:
         r = c.post("/api/products", json={
             "name": f"PA-{UNIQUE}-NONINV", "sku": f"NON{UNIQUE}",
             "purchase_price": 30, "sale_price": 60,
-            "unit": "个", "track_inventory": False, "category": "服务",
+            "unit": "个", "min_stock": 0, "initial_stock": 0,
+            "track_inventory": False, "category": "服务",
         }, headers=HEADERS)
         assert r.status_code == 200, r.text
         s["pid_noninv"] = r.json()["entity_id"]

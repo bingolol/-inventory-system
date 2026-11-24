@@ -69,7 +69,8 @@ class TestCancelScenarios:
         r = c.post("/api/products", json={
             "name": f"PA-SS-{UNIQUE}", "sku": f"PASS{UNIQUE}",
             "purchase_price": 100, "sale_price": 200,
-            "unit": "个", "track_inventory": True, "category": "测试",
+            "unit": "个", "min_stock": 0, "initial_stock": 0,
+            "track_inventory": True, "category": "测试",
         }, headers=self.HDR_SS)
         assert r.status_code == 200, r.text
         s["pid_ss"] = r.json()["entity_id"]
@@ -88,7 +89,8 @@ class TestCancelScenarios:
         r = c.post("/api/products", json={
             "name": f"PA-GN-{UNIQUE}", "sku": f"PAGN{UNIQUE}",
             "purchase_price": 100, "sale_price": 200,
-            "unit": "个", "track_inventory": True, "category": "测试",
+            "unit": "个", "min_stock": 0, "initial_stock": 0,
+            "track_inventory": True, "category": "测试",
         }, headers=self.HDR_GN)
         assert r.status_code == 200, r.text
         s["pid_gn"] = r.json()["entity_id"]
