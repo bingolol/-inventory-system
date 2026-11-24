@@ -5,7 +5,7 @@
       <label>核对截至日期 <input type="date" v-model="asOf" aria-label="待办核对截至日期" @change="load" /></label>
       <el-button :disabled="loading || saving" @click="load">刷新待办</el-button>
     </div>
-    <p class="section-description">按本地业务与证据更新；未登记不代表外部未办理。完成事项自动消除，暂缓不改账面金额。</p>
+    <details class="section-help"><summary>待办如何更新？</summary><p>按本地业务与证据更新；未登记不代表外部未办理。完成事项自动消除，暂缓不改账面金额。</p></details>
     <p v-if="noAccount" role="alert" class="todo-error">请先选择要操作的账本</p>
     <p v-else-if="error" role="alert" class="todo-error">
       待办查询失败；当前无法判断是否还有未完成事项。
@@ -19,15 +19,22 @@
         <el-button link type="primary" @click="$router.push('/intake?upload=1')">上传资料</el-button>
         <el-button link type="primary" @click="$router.push('/daily')">记一笔</el-button>
       </p>
-      <p v-else>待处理 {{ activeCount }} 项 · 暂缓 {{ items.length - activeCount }} 项</p>
-      <p v-if="props.compact && items.length > visibleItems.length" class="todo-more">
-        <el-button link type="primary" @click="expanded = true">
+      <div v-if="items.length" class="status-filters" role="group" aria-label="筛选待办状态">
+        <button v-for="filter in todoFilters" :key="filter.key" type="button" :aria-pressed="selectedFilter === filter.key" @click="selectedFilter = filter.key; expanded = true">{{ filter.label }}（{{ filter.count }}）</button>
+      </div>
+      <p v-if="items.length && !filteredItems.length" class="todo-empty">此状态下没有待办，请切换其他状态查看。</p>
+      <p class="list-count" v-if="items.length">待处理 {{ activeCount }} 项 · 暂缓 {{ items.length - activeCount }} 项</p>
+      <p v-if="props.compact && filteredItems.length > visibleItems.length" class="todo-more">
+        <el-button link type="primary" @click="expanded = true; selectedFilter = 'all'">
           查看全部 {{ items.length }} 项（含暂缓 {{ items.length - activeCount }} 项）
         </el-button>
       </p>
-      <article v-for="item in visibleItems" :key="item.key" class="todo-item" :data-task-key="item.key">
-        <div class="todo-title"><strong>{{ item.title }}</strong><span class="status-badge info">{{ statusLabels[item.status] }}</span></div>
-        <p v-if="item.decision_stale" role="alert" class="todo-stale">该决定因内容变化失效，请按当前情况重新核对。</p>
+      <article v-for="item in visibleItems" :key="item.key" :class="['todo-item', { 'needs-attention': needsAttention(item) }]" :data-task-key="item.key">
+        <div class="todo-overview">
+          <div class="todo-title"><strong>{{ item.title }}</strong><span class="status-badge" :class="item.status === 'execution_failed' ? 'danger' : 'info'">{{ statusLabels[item.status] }}</span><span v-if="item.decision_stale" class="status-badge warning">决定需重核</span></div>
+          <div class="todo-deadline" :class="{ 'todo-error': item.deadline.status === 'confirmed' && item.deadline.overdue }">{{ item.deadline.status === 'confirmed' ? `截止 ${item.deadline.due_on}` : '期限待核实' }}<strong v-if="item.deadline.status === 'confirmed' && item.deadline.overdue"> · 已逾期</strong></div>
+        </div>
+        <details class="todo-evidence"><summary>查看原因、来源及处理记录</summary>        <p v-if="item.decision_stale" role="alert" class="todo-stale">该决定因内容变化失效，请按当前情况重新核对。</p>
         <p class="todo-reason">{{ item.reason }}</p>
         <p v-if="item.source?.last_error">执行失败：{{ item.source.last_error.message }}</p>
         <div class="todo-meta">
@@ -35,7 +42,7 @@
 
         <p>期限：{{ item.deadline.status === 'confirmed' ? item.deadline.due_on : '待核实' }}<span v-if="item.deadline.overdue">（已超过已确认期限，请核对办理情况）</span></p>
         </div>
-        <details class="todo-evidence"><summary>查看来源及处理记录</summary><p>历史身份：{{ identityLabels[item.taxpayer_identity?.type] }}；{{ item.taxpayer_identity?.source }}</p><p>期限依据：{{ item.deadline.source }}</p><p>{{ sourceSummary(item.source) }}</p>
+<p>历史身份：{{ identityLabels[item.taxpayer_identity?.type] }}；{{ item.taxpayer_identity?.source }}</p><p>期限依据：{{ item.deadline.source }}</p><p>{{ sourceSummary(item.source) }}</p>
           <p v-for="(row, index) in item.source.rows || item.source.differences || []" :key="index">{{ row.name }} · 行次 {{ row.line_no }}：原值 {{ row.external_amount ?? row.saved_amount ?? '未知' }}；当前 {{ row.current_amount ?? '未知' }}；差额 {{ row.current_difference ?? row.difference ?? '待核实' }}</p>
           <p v-for="row in item.source.assets || []" :key="`${row.quarter}-${row.column}`">第{{ row.quarter }}季度资产：外部 {{ row.external_amount }} 元，账内 {{ row.saved_amount ?? '未知' }} 元；差额 {{ row.difference ?? '待核实' }} 元；{{ row.source }}</p>
           <p v-for="row in item.source.taxes || []" :key="row.key">{{ row.label }}：外部 {{ row.external_amount ?? '未知' }} 元；差额 {{ row.difference ?? '待核实' }} 元；{{ row.basis }}</p>
@@ -80,11 +87,19 @@ const editing = ref(null), editingAccount = ref(''), editingTitle = ref(''), not
 const draftFingerprint = ref('')
 const props = defineProps({ compact: { type: Boolean, default: false } })
 const expanded = ref(false)
-const visibleItems = computed(() => {
-  if (!props.compact || expanded.value) return items.value
-  // 首屏只给 5 条：优先未暂缓的（后端已排序，这里只截断，不重排）
-  return items.value.filter(item => item.status !== 'deferred').slice(0, 5)
-})
+const selectedFilter = ref(props.compact ? 'active' : 'all')
+const needsAttention = item => item.status === 'execution_failed' || item.decision_stale || (item.deadline.status === 'confirmed' && item.deadline.overdue)
+const todoFilters = computed(() => [
+  { key: 'active', label: '待处理', count: activeCount.value },
+  { key: 'attention', label: '重点关注', count: items.value.filter(needsAttention).length },
+  { key: 'deferred', label: '已暂缓', count: items.value.filter(item => item.status === 'deferred').length },
+  { key: 'all', label: '全部', count: items.value.length }
+])
+const filteredItems = computed(() => items.value.filter(item => selectedFilter.value === 'all'
+  || (selectedFilter.value === 'active' && item.status !== 'deferred')
+  || (selectedFilter.value === 'deferred' && item.status === 'deferred')
+  || (selectedFilter.value === 'attention' && needsAttention(item))))
+const visibleItems = computed(() => props.compact && !expanded.value ? filteredItems.value.slice(0, 5) : filteredItems.value)
 const editingItem = computed(() => items.value.find(row => row.key === editing.value) || null)
 const contentChanged = computed(() => !!editingItem.value && editingItem.value.fingerprint !== draftFingerprint.value)
 const reason = ref(''), dueOn = ref(''), deadlineSource = ref(''), deadlineConfirmed = ref(false)
@@ -192,5 +207,20 @@ select { font: inherit; color: inherit; padding: 6px; border: 1px solid var(--bo
 @media (max-width: 600px) { .d-todo-box { padding: 18px 14px; } .card-header h2 { width: 100%; } .todo-form { padding: 12px; } }
 .todo-meta { display: flex; flex-wrap: wrap; column-gap: 24px; color: var(--text-secondary); }
 .todo-meta p { margin: 4px 0; font-size: 14px; }
-@media (min-width: 1000px) { .todo-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 24px; } .todo-item > :not(.todo-actions) { grid-column: 1; } .todo-item > .todo-actions { grid-column: 2; grid-row: 1 / 4; align-self: start; margin-top: 0; } .todo-item > .todo-form { grid-column: 1 / -1; } }
+/* 每条待办先展示事项、状态、期限和操作，依据在详情中保留。 */
+.todo-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 24px; align-items: center; padding: 16px 0; }
+.todo-overview { min-width: 0; }
+.todo-deadline { margin-top: 6px; font-size: 14px; color: var(--text-secondary); }
+.todo-actions { margin: 0; grid-column: 2; grid-row: 1; }
+.todo-evidence, .todo-form { grid-column: 1 / -1; }
+.todo-evidence summary { width: fit-content; font-size: 14px; padding: 4px 0; }
+.needs-attention .todo-title strong { color: var(--danger); }
+.todo-deadline.todo-error { color: var(--danger); }
+.status-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 12px; }
+.status-filters button { font: inherit; font-size: 14px; color: var(--text-regular); background: var(--bg-card); border: 1px solid var(--border-light); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+.status-filters button[aria-pressed="true"] { background: var(--primary-light); color: var(--primary-dark); border-color: var(--primary); font-weight: 600; }
+.status-filters button:hover { border-color: var(--primary); }
+.section-help { color: var(--text-secondary); font-size: 13px; margin-top: 8px; }
+.list-count { font-size: 13px; color: var(--text-secondary); }
+@media (max-width: 700px) { .todo-item { grid-template-columns: minmax(0, 1fr); } .todo-actions { grid-column: 1; grid-row: auto; } }
 </style>

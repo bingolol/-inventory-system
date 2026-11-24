@@ -105,3 +105,19 @@ it('切换账本不显示旧账本迟到的数据', async () => {
   expect(wrapper.text()).not.toContain('旧账本事实')
   wrapper.unmount()
 })
+
+it('事实筛选不显示空分组，切换后可找回已确认对象', async () => {
+  getBusinessFacts.mockResolvedValue({ ...empty, total: 1, confirmed: [{ subject_type: 'product', subject_id: 1,
+    subject_name: '备用材料', fact_kind: 'usage', fact_label: '领用状态', value: '备用', source: 'recorded',
+    source_label: '用户口述', source_detail: '原始依据' }] })
+  const { wrapper } = render()
+  await flushPromises()
+  expect(wrapper.findAll('.fact-group')).toHaveLength(1)
+  expect(wrapper.get('.fact-evidence').attributes('open')).toBeUndefined()
+  await wrapper.findAll('button').find(b => b.text().startsWith('待核对')).trigger('click')
+  expect(wrapper.findAll('.fact-item')).toHaveLength(0)
+  expect(wrapper.text()).toContain('此状态下没有业务事实')
+  await wrapper.findAll('button').find(b => b.text().startsWith('已确认')).trigger('click')
+  expect(wrapper.get('.fact-title').text()).toContain('备用材料')
+  wrapper.unmount()
+})

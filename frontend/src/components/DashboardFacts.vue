@@ -5,28 +5,36 @@
       <label>核对截至日期 <input type="date" v-model="asOf" aria-label="事实核对截至日期" @change="load" /></label>
       <el-button :disabled="loading || saving" @click="load">刷新事实</el-button>
     </div>
-    <p class="section-description">能从付款、还款或库存流水推导的状态优先按系统结果展示；人工记录必须写明来源和依据。冲突显示「待核对」，不自动合并，也不改账面金额。</p>
+    <details class="section-help"><summary>这些状态从哪里来？</summary><p>能从付款、还款或库存流水推导的状态优先按系统结果展示；人工记录必须写明来源和依据。冲突显示「待核对」，不自动合并，也不改账面金额。</p></details>
     <p v-if="error" role="alert" class="fact-error">{{ error }}；当前无法判断已确认与未确认事实。</p>
     <p v-else-if="loading" role="status">正在查询业务事实…</p>
     <template v-else>
       <p v-if="!total">暂无已登记的业务事实（仅限本地已登记记录）。</p>
-      <div v-for="group in groups" :key="group.key" class="fact-group">
+      <div v-if="total" class="status-filters" role="group" aria-label="筛选业务事实状态">
+        <button type="button" :aria-pressed="selectedGroup === 'all'" @click="selectedGroup = 'all'">全部（{{ total }}）</button>
+        <button v-for="group in groups" :key="group.key" type="button" :aria-pressed="selectedGroup === group.key" @click="selectedGroup = group.key">{{ group.title }}（{{ group.items.length }}）</button>
+      </div>
+      <p v-if="total && !visibleGroups.length" class="fact-empty">此状态下没有业务事实，请切换其他状态查看。</p>
+      <div v-for="group in visibleGroups" :key="group.key" class="fact-group">
         <h3>{{ group.title }}（{{ group.items.length }}）</h3>
-        <p v-if="group.hint">{{ group.hint }}</p>
+
         <article v-for="item in group.items" :key="`${item.subject_type}-${item.subject_id}-${item.fact_kind}`"
           class="fact-item" :data-fact-key="`${item.subject_type}:${item.subject_id}:${item.fact_kind}`">
           <div class="fact-title">
             <strong>{{ item.subject_name }}</strong>
-            <span class="status-badge info">{{ item.fact_label }}</span>
-            <span class="status-badge" :class="item.conflict ? 'danger' : 'info'">{{ item.value }}</span>
+            <span class="fact-kind">{{ item.fact_label }}</span>
+            <strong class="fact-value" :class="{ 'fact-error': item.conflict }">{{ item.value }}</strong>
           </div>
+          <details class="fact-evidence"><summary>{{ item.conflict ? '查看冲突双方依据' : '查看来源与依据' }}</summary>
+          <p v-if="group.hint">{{ group.hint }}</p>
           <p>来源：{{ item.source_label }}<template v-if="item.updated_at"> · 更新时间 {{ formatDateTime(item.updated_at) }}</template></p>
           <p>{{ item.source_detail }}</p>
           <p v-if="item.basis && item.source !== 'derived'">推导依据：{{ item.basis }}</p>
-          <details v-if="item.conflict"><summary>查看冲突双方依据</summary>
+          <div v-if="item.conflict">
             <p>人工记录：{{ item.recorded.value }}（{{ item.recorded.source_label }} · {{ formatDateTime(item.recorded.updated_at) }}）；{{ item.recorded.source_detail }}</p>
             <p>系统推导：{{ item.derived.value }}；{{ item.derived.basis }}</p>
             <p>请核对原件或重新登记人工状态；系统不会自动选用其中一方。</p>
+          </div>
           </details>
         </article>
       </div>
@@ -68,6 +76,7 @@ import { today } from '../utils/date'
 
 const store = useAccountStore()
 const asOf = ref(today())
+const selectedGroup = ref('all')
 const confirmed = ref([]), unconfirmed = ref([]), conflicts = ref([]), total = ref(0)
 const loading = ref(false), saving = ref(false), error = ref('')
 const form = reactive({ subjectType: 'product', subjectId: null, factKind: 'usage', value: '在库',
@@ -78,6 +87,7 @@ const groups = computed(() => [
   { key: 'unconfirmed', title: '未确认', hint: '来源为口述或识别但尚未核对，不能当作已确认事实。', items: unconfirmed.value },
   { key: 'confirmed', title: '已确认', hint: '', items: confirmed.value },
 ])
+const visibleGroups = computed(() => groups.value.filter(group => group.items.length && (selectedGroup.value === 'all' || selectedGroup.value === group.key)))
 const canSave = computed(() => form.subjectId > 0 && form.sourceDetail.trim().length > 0 && valueOptions.value.includes(form.value))
 let sequence = 0
 
@@ -141,4 +151,20 @@ input, select { background: var(--bg-card); }
 .fact-form-box { border-top: 1px solid var(--border-light); margin-top: 20px; padding-top: 8px; }
 .fact-form { padding: 16px; border-radius: 8px; background: var(--bg-hover); }
 @media (max-width: 600px) { .d-fact-box { padding: 18px 14px; } .card-header h2 { width: 100%; } }
+.section-help { color: var(--text-secondary); font-size: 13px; margin-top: 8px; }
+.status-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.status-filters button { font: inherit; font-size: 14px; color: var(--text-regular); background: var(--bg-card); border: 1px solid var(--border-light); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+.status-filters button[aria-pressed="true"] { background: var(--primary-light); color: var(--primary-dark); border-color: var(--primary); font-weight: 600; }
+.status-filters button:hover { border-color: var(--primary); }
+.fact-title { display: grid; grid-template-columns: minmax(0, 1fr) 110px minmax(90px, 160px); gap: 16px; }
+.fact-title strong { font-size: 15px; }
+.fact-kind { font-size: 14px; color: var(--text-secondary); }
+.fact-title .fact-value { text-align: right; }
+.fact-item { padding: 14px 0; }
+.fact-evidence { font-size: 14px; color: var(--text-secondary); }
+.fact-evidence summary { width: fit-content; padding: 6px 0 0; }
+.fact-evidence[open] { margin-top: 10px; padding: 8px 16px; background: var(--bg-hover); border-radius: 8px; }
+.fact-group { margin-top: 18px; }
+.fact-group h3 { font-size: 14px; color: var(--text-secondary); margin-bottom: 8px; }
+@media (max-width: 600px) { .fact-title { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; } .fact-kind { grid-column: 1; grid-row: 2; } .fact-value { grid-column: 2; grid-row: 1 / 3; } }
 </style>

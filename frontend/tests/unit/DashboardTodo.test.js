@@ -327,3 +327,22 @@ it('空态四分：确认无待办给出「上传资料」与「记一笔」入�
   expect(wrapper.findAll('button').some(b => b.text() === '记一笔')).toBe(true)
   wrapper.unmount()
 })
+
+it('状态筛选保留暂缓事项，重点关注只把已确认逾期列入', async () => {
+  getBusinessTodos.mockResolvedValue({ active_count: 2, items: [
+    { ...editableItem('pending'), deadline: { status: 'unverified', overdue: true } },
+    { ...editableItem('late'), deadline: { status: 'confirmed', due_on: '2026-01-01', overdue: true } },
+    { ...editableItem('paused'), status: 'deferred' }
+  ] })
+  const { wrapper } = render({ compact: true })
+  await flushPromises()
+  expect(wrapper.findAll('.todo-item')).toHaveLength(2)
+  await wrapper.findAll('button').find(b => b.text().startsWith('重点关注')).trigger('click')
+  expect(wrapper.findAll('.todo-item')).toHaveLength(1)
+  expect(wrapper.get('.todo-item').attributes('data-task-key')).toBe('late')
+  await wrapper.findAll('button').find(b => b.text().startsWith('已暂缓')).trigger('click')
+  expect(wrapper.get('.todo-item').attributes('data-task-key')).toBe('paused')
+  await wrapper.findAll('button').find(b => b.text().startsWith('全部')).trigger('click')
+  expect(wrapper.findAll('.todo-item')).toHaveLength(3)
+  wrapper.unmount()
+})
