@@ -359,6 +359,10 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     # 静态解析不到键；键形状由 tests/integration/test_bank_txn_recognize.py 钉住。
     ('POST', '/api/bank-transactions/{}/recognize'),
     ('POST', '/api/bank-transactions/{}/reverse'),
+    # classify：认领现金流分类（POST 认领 / DELETE 撤销），同样 dispatch 透传信封；
+    # 键形状由 tests/integration/test_bank_flow_classification_379.py 钉住。
+    ('POST', '/api/bank-transactions/{}/classify'),
+    ('DELETE', '/api/bank-transactions/{}/classify'),
     ('POST', '/api/business-facts'),
     ('POST', '/api/business-todos/decision'),
     ('POST', '/api/cash-flows/transactions/{}/reverse'),

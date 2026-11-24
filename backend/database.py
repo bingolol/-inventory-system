@@ -145,7 +145,8 @@ def init_db():
     import models_bank
     import models_knowledge
     from migrations import (
-        auto_migrate, idempotency_alias, idempotency_keys, immutable_triggers,
+        auto_migrate, bank_flow_classification, idempotency_alias, idempotency_keys,
+        immutable_triggers,
         invoice_line_tax, invoice_red_backfill, invoice_red_lines,
         knowledge_rules_v2, payment_idempotency, pending_confirms,
         repayment_allocations, repayment_unallocated, user_accounts,
@@ -183,6 +184,7 @@ def init_db():
         idempotency_alias.run(_engine, Base)
         immutable_triggers.run(_engine)
         pending_confirms.run(_engine)
+        bank_flow_classification.run(_engine)
     finally:
         set_maintenance_mode(False)
 

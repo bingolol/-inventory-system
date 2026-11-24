@@ -15,6 +15,7 @@ from reports.engine import ReportEngine
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from .cash_flow_classifier import (
     classify_bank_transaction,
+    classify_confirmed_bank_transaction,
     classify_confirmed_cash_flow,
     CF_LINE_MAP,
 )
@@ -76,7 +77,10 @@ def generate_cash_flow_statement(db: Session, account_id: int, start_date: str, 
 
     # 从银行流水表读取数据
     for tx in sn.bank_transactions():
-        code = classify_bank_transaction(db, tx, confirmed_only=True, snapshot=sn)
+        # 走 classify_confirmed_bank_transaction：它先看人工认领，再看显式来源与
+        # 对方科目。直接调 classify_bank_transaction(confirmed_only=True) 会绕过
+        # 认领，用户填了分类却不生效。
+        code = classify_confirmed_bank_transaction(sn, tx)
         bank_ref = SourceRef.document(EntityType.BANK_ENTRY, tx.id)
         if code is None:
             classification_issues.append(bank_ref.to_dict(amount=str(tx.amount_l1)))

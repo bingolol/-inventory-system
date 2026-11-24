@@ -199,6 +199,9 @@ def _confirmed_code_from_accounts(snapshot, source_type: str, source_id: int,
 @reads(models.CashFlowTransaction.cash_flow_item_code_l2)
 def classify_confirmed_cash_flow(snapshot, tx) -> str | None:
     """按手工现金流水已入账的对方科目分类，缺细分时不按摘要猜测。"""
+    claimed = active_claim_code(snapshot.session, tx.id)
+    if claimed:
+        return claimed
     if tx.cash_flow_item_code_l2:
         return tx.cash_flow_item_code_l2
     return _confirmed_code_from_accounts(snapshot, EntityType.CASH_FLOW.value, tx.id, tx.type)
@@ -207,10 +210,28 @@ def classify_confirmed_cash_flow(snapshot, tx) -> str | None:
 @reads(models.BankTransaction.cash_flow_item_code_l2)
 def classify_confirmed_bank_transaction(snapshot, tx) -> str | None:
     """银行流水优先用显式来源，其次用已入账凭证对方科目；不按摘要猜测。"""
+    claimed = active_claim_code(snapshot.session, tx.id)
+    if claimed:
+        return claimed
     if tx.cash_flow_item_code_l2:
         return tx.cash_flow_item_code_l2
-    code = classify_bank_transaction(snapshot.session, tx, confirmed_only=True)
+    code = classify_bank_transaction(snapshot.session, tx, confirmed_only=True, snapshot=snapshot)
     if code is not None:
         return code
     return _confirmed_code_from_accounts(
         snapshot, EntityType.BANK_ENTRY.value, tx.id, tx.transaction_type)
+
+
+def active_claim_code(db: Session, bank_transaction_id: int) -> str | None:
+    """这笔流水当前有效的人工认领项目码；没有认领返回 None。
+
+    认领存在独立表 `bank_transaction_classifications`：流水表是账务事实真相源，
+    有不可变触发器保护；「归现金流量表哪一行」是判断不是事实，需要能改判并
+    留下审计轨迹（依据、认领人、时间）。认领优先级最高——它是用户明确的判断，
+    高于任何系统按单据或科目推导出的结果。
+    """
+    claim = db.query(models.BankTransactionClassification).filter(
+        models.BankTransactionClassification.bank_transaction_id == bank_transaction_id,
+        models.BankTransactionClassification.is_active == True,  # noqa: E712  SQL 布尔列
+    ).first()
+    return claim.cash_flow_item_code_l1 if claim else None
