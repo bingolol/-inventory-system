@@ -1,9 +1,9 @@
 """下钻组成项装配：纯计算层，不连数据库。
 
 「取数」（需要 Session/LedgerSnapshot）与「装配」（行次、金额、归因、
-coverage、来源引用）分家：本模块只吃已取好的数据，不 import ORM 模型。
-生产由 SnapshotTraceSource 喂真快照原料，测试用 DictTraceSource 直接喂字典，
-两个适配器实现同一个取数口（TraceDataSource）。
+coverage、来源引用）分家：本模块只吃已取好的事实包，不 import ORM 模型。
+生产适配器按 `FactRequest` 一次取回 `FactBundle`，测试适配器直接喂字典构造
+的同一个事实包——两者实现同一个入口 `load(FactRequest) -> FactBundle`。
 """
 from collections import defaultdict
 from dataclasses import dataclass
@@ -21,9 +21,11 @@ from enums import ReportSourceKind
 from knowledge import report_rows
 from knowledge.report_rows import row_data_keys
 from operation_result import EntityType
+from reports.cash_flow_lines import CF_NET_CODES, CF_OUTFLOW_CODES
 from reports.dsl import Formula
 from reports.definitions.balance_sheet import BALANCE_SHEET, TAX_PAYABLE_FIELD
 from services.report_contract import format_amount
+from services.report_facts import FactBundle, FactRequest, require_fact
 from services.report_labels import source_type_label
 from source_ref import SourceRef, source_gap
 from utils import _d, Q2
@@ -421,80 +423,26 @@ class NonOperatingEntry:
     advance_description: str = ''
 
 
-class TraceDataSource(Protocol):
+class FactSource(Protocol):
     """取数口：装配只从这里拿原料，不接触 Session/LedgerSnapshot。
 
-    生产实现是 report_trace.SnapshotTraceSource（真快照），测试实现是
-    DictTraceSource（字典）。方法返回的都是本模块的原料数据类。
+    只有**一个**方法。生产实现是 report_trace.SnapshotFactSource（真快照），
+    测试实现是 DictFactSource（字典）。两者方法集完全相等：没有「可选方法」、
+    没有「测试实现少两个」，也没有 `hasattr` 分支——缺事实就显式失败。
     """
 
-    def ledger_lines(self, aml_ids) -> dict:
-        """按凭证行 id 批量取原料；缺行不出现。"""
+    def load(self, request: FactRequest) -> FactBundle:
+        """按请求一次取回全部原料。
+
+        `None` 表示「这次请求没要」，空集合表示「要了但是没有」；两者必须分开。
+        """
         ...
 
-    def bs_engine_trace(self) -> dict:
-        """报表引擎按字段回溯的结果：字段键 → {value, contributions}。"""
-        ...
 
-    def stock_facts(self) -> list[StockFact]:
-        """库存流水按商品聚合。"""
-        ...
-
-    def opening_facts(self, key: str) -> OpeningFacts | None:
-        """期初余额字段；没有期初或金额为 0 时返回 None。"""
-        ...
-
-    def pnl_key_amounts(self, key: str, start, end) -> dict:
-        """利润表取数键的凭证行定号金额（含口径回退）；{aml_id: Decimal}。"""
-        ...
-
-    def non_operating_lines(self, start, end) -> list:
-        """营业外分类行原料。"""
-        ...
-
-    def income_tax_expense_lines(self, start, end) -> list:
-        """所得税费用科目的凭证行。"""
-        ...
-
-    def cf_statement(self, codes, start, end) -> "CashFlowFacts":
-        """现金流量表生成结果：期初余额与 wanted 项目代码内的流水条目。"""
-        ...
-
-    def other_payable_lines(self) -> list:
-        """其他应付款科目的凭证行。"""
-        ...
-
-    def inventory_lines(self) -> list:
-        """存货口径科目的凭证行；没有任何行时返回空。"""
-        ...
-
-    def tax_payable_facts(self) -> TaxPayableFacts:
-        """应交税费明细科目分组的凭证行。"""
-        ...
-
-    def retained_year_lines(self) -> list:
-        """本年利润/利润分配/留存收益科目的凭证行。"""
-        ...
-
-    def pl_fallback_lines(self) -> PlFallbackLines:
-        """未月结当期净利润的损益凭证行。"""
-        ...
-
-    def cumulative_lines(self, codes, *, prefix: bool = False) -> list:
-        """按科目范围取年初至今的凭证行（累计口径，含期初结转）。"""
-        ...
-
-    def period_lines(self, codes, start, end, *, prefix: bool = False) -> list:
-        """按科目范围取指定属期的凭证行（损益口径，不含期初结转）。"""
-        ...
-
-    def revenue_invoice_facts(self, start, end) -> list:
-        """收入行下钻到发票的原料：销项票票面与其覆盖的凭证行。"""
-        ...
-
-    def expense_line_facts(self, key: str, start, end) -> list:
-        """费用行按分类分组的原料：已定号凭证行、费用单分类与费用票。"""
-        ...
+def ledger_lines_for(bundle: FactBundle, aml_ids) -> dict:
+    """从事实包里挑出指定凭证行；缺行不出现（与装配的「缺行跳过」同口径）。"""
+    available = require_fact(bundle, 'ledger_lines')
+    return {aml_id: available[aml_id] for aml_id in aml_ids if aml_id in available}
 
 
 def _as_line(item) -> AmlLine:
@@ -539,11 +487,12 @@ def _as_expense_line_fact(item) -> ExpenseLineFact:
     return ExpenseLineFact(**data)
 
 
-class DictTraceSource:
-    """测试适配器：用字典/数据类直接喂装配原料，不建数据库。
+class DictFactSource:
+    """测试适配器：用字典/数据类直接构造事实包，不建数据库。
 
-    与生产适配器实现同一个取数口；未提供的原料一律为空，
-    装配按“没有可列示组成项”处理。
+    与生产适配器实现同一个入口 `load(FactRequest) -> FactBundle`，方法集完全
+    相等。未提供的原料在事实包里是空集合（要了但是没有），不是 None
+    （没要）——测试想把「没要」也表达出来时，显式传 `missing=(...)`。
     """
 
     def __init__(self, *, lines_by_id=None, bs_engine_trace=None, stock_facts=(),
@@ -551,7 +500,7 @@ class DictTraceSource:
                  income_tax_expense_lines=(), other_payable_lines=(),
                  inventory_lines=(), tax_payable_facts=None, retained_year_lines=(),
                  pl_fallback_lines=None, cf_facts=None, revenue_invoice_facts=(),
-                 expense_line_facts=None):
+                 expense_line_facts=None, missing=()):
         self._lines_by_id = {int(k): _as_line(v) for k, v in (lines_by_id or {}).items()}
         self._bs_engine_trace = bs_engine_trace or {}
         self._stock_facts = tuple(stock_facts)
@@ -577,63 +526,51 @@ class DictTraceSource:
             key: [_as_expense_line_fact(item) for item in items]
             for key, items in (expense_line_facts or {}).items()
         }
+        # 显式声明「这些事实族没提供」：用来测「没取不等于空」
+        self._missing = frozenset(missing)
 
-    def ledger_lines(self, aml_ids) -> dict:
-        return {aml_id: self._lines_by_id[aml_id] for aml_id in aml_ids
-                if aml_id in self._lines_by_id}
+    def _bundle(self) -> FactBundle:
+        def value(name, provided):
+            return None if name in self._missing else provided
 
-    def bs_engine_trace(self) -> dict:
-        return self._bs_engine_trace
-
-    def stock_facts(self) -> list[StockFact]:
-        return list(self._stock_facts)
-
-    def opening_facts(self, key: str) -> OpeningFacts | None:
-        item = self._opening_facts.get(key)
-        if item is None:
-            return None
-        return item if isinstance(item, OpeningFacts) else _as_entry(item, OpeningFacts)
-
-    def pnl_key_amounts(self, key: str, start, end) -> dict:
-        return dict(self._pnl_amounts.get(key, {}))
-
-    def non_operating_lines(self, start, end) -> list:
-        return list(self._non_operating_entries)
-
-    def income_tax_expense_lines(self, start, end) -> list:
-        return list(self._income_tax_expense_lines)
-
-    def cf_statement(self, codes, start, end) -> CashFlowFacts:
-        facts = self._cf_facts
-        if facts is None:
-            return CashFlowFacts(opening_balance=Decimal('0'), flow_entries=())
-        if not isinstance(facts, CashFlowFacts):
-            facts = CashFlowFacts(
-                opening_balance=_d(facts['opening_balance']),
+        cf_facts = self._cf_facts
+        if cf_facts is not None and not isinstance(cf_facts, CashFlowFacts):
+            cf_facts = CashFlowFacts(
+                opening_balance=_d(cf_facts['opening_balance']),
                 flow_entries=tuple(
-                    _as_entry(item, FlowEntry) for item in facts['flow_entries']))
-        return facts
+                    _as_entry(item, FlowEntry) for item in cf_facts['flow_entries']))
+        opening = {
+            key: (item if isinstance(item, OpeningFacts) else _as_entry(item, OpeningFacts))
+            for key, item in self._opening_facts.items()
+        }
+        return FactBundle(
+            ledger_lines=value('ledger_lines', dict(self._lines_by_id)),
+            balance_sheet_trace=value('balance_sheet_trace', dict(self._bs_engine_trace)),
+            stock_facts=value('stock_facts', self._stock_facts),
+            opening_facts=value('opening_facts', opening),
+            pnl_amounts=value('pnl_amounts',
+                              {key: dict(amounts) for key, amounts in self._pnl_amounts.items()}),
+            non_operating_lines=value('non_operating_lines', self._non_operating_entries),
+            income_tax_expense_lines=value('income_tax_expense_lines',
+                                           self._income_tax_expense_lines),
+            cash_flow_facts=value('cash_flow_facts', cf_facts),
+            other_payable_lines=value('other_payable_lines', self._other_payable_lines),
+            inventory_lines=value('inventory_lines', self._inventory_lines),
+            tax_payable_facts=value('tax_payable_facts', self._tax_payable_facts),
+            retained_year_lines=value('retained_year_lines', self._retained_year_lines),
+            pl_fallback_lines=value('pl_fallback_lines', self._pl_fallback_lines),
+            revenue_invoices=value('revenue_invoices', self._revenue_invoice_facts),
+            expense_lines=value('expense_lines', {
+                key: tuple(items) for key, items in self._expense_line_facts.items()}),
+        )
 
-    def other_payable_lines(self) -> list:
-        return list(self._other_payable_lines)
+    def load(self, request: FactRequest) -> FactBundle:
+        """测试适配器不看请求：原料在构造时就给全了，请求只用于自述。"""
+        return self._bundle()
 
-    def inventory_lines(self) -> list:
-        return list(self._inventory_lines)
 
-    def tax_payable_facts(self) -> TaxPayableFacts:
-        return self._tax_payable_facts
-
-    def retained_year_lines(self) -> list:
-        return list(self._retained_year_lines)
-
-    def pl_fallback_lines(self) -> PlFallbackLines:
-        return self._pl_fallback_lines
-
-    def revenue_invoice_facts(self, start, end) -> list:
-        return list(self._revenue_invoice_facts)
-
-    def expense_line_facts(self, key: str, start, end) -> list:
-        return list(self._expense_line_facts.get(key, ()))
+# 旧名字保留为别名，避免测试一次性全改；语义已统一到 DictFactSource。
+DictTraceSource = DictFactSource
 
 
 # ═══════════════════════════════════════════════════════════
@@ -696,10 +633,10 @@ def opening_component(opening: OpeningFacts, label: str) -> dict:
     }
 
 
-def assemble_balance_sheet(source: TraceDataSource, statement: str, line_no,
+def assemble_balance_sheet(facts: FactBundle, statement: str, line_no,
                            column: str) -> list[dict]:
     """资产负债表通用组成项：引擎 values + contributions → 凭证行按科目分组。"""
-    engine_trace = source.bs_engine_trace()
+    engine_trace = require_fact(facts, 'balance_sheet_trace')
     row_keys = row_data_keys(statement, line_no)
     leaves = []
     for key in row_keys:
@@ -722,8 +659,8 @@ def assemble_balance_sheet(source: TraceDataSource, statement: str, line_no,
                    if item.get('aml_id') is not None]
         per_leaf.append((leaf, value, aml_ids))
 
-    lines_by_id = source.ledger_lines(
-        [aml_id for _leaf, _value, ids in per_leaf for aml_id in ids])
+    lines_by_id = ledger_lines_for(
+        facts, [aml_id for _leaf, _value, ids in per_leaf for aml_id in ids])
     amounts = defaultdict(Decimal)
     adjustments = []
     for leaf, value, aml_ids in per_leaf:
@@ -738,7 +675,7 @@ def assemble_balance_sheet(source: TraceDataSource, statement: str, line_no,
             raw += amount
         if not field_amounts or raw == 0:
             if leaf == 'inventory':
-                stock = stock_components(source.stock_facts())
+                stock = stock_components(require_fact(facts, 'stock_facts'))
                 if stock:
                     adjustments.extend(stock)
                     continue
@@ -760,52 +697,53 @@ def assemble_balance_sheet(source: TraceDataSource, statement: str, line_no,
     return group_amounts(amounts, lines_by_id) + adjustments
 
 
-def assemble_other_payable(source: TraceDataSource, start, end) -> list[dict]:
+def assemble_other_payable(facts: FactBundle, start, end) -> list[dict]:
     """其他应付款：贷方余额按科目+来源分组。"""
-    return group_components(source.other_payable_lines(), 'credit', group_by_source=True)
+    return group_components(require_fact(facts, 'other_payable_lines'), 'credit',
+                            group_by_source=True)
 
-def assemble_inventory(source: TraceDataSource, start, end) -> list[dict]:
+def assemble_inventory(facts: FactBundle, start, end) -> list[dict]:
     """存货：正式科目凭证优先，没有凭证行时回退库存流水，仍为空挂期初存货。"""
-    lines = source.inventory_lines()
+    lines = require_fact(facts, 'inventory_lines')
     if lines:
         components = group_components(lines, 'debit')
     else:
-        components = stock_components(source.stock_facts())
+        components = stock_components(require_fact(facts, 'stock_facts'))
     if not components:
-        opening = source.opening_facts('inventory_value_l1')
+        opening = require_fact(facts, 'opening_facts').get('inventory_value_l1')
         if opening is not None:
             components.append(opening_component(opening, '期初存货'))
     return components
 
 
-def assemble_tax_payable(source: TraceDataSource, start, end) -> list[dict]:
+def assemble_tax_payable(facts: FactBundle, start, end) -> list[dict]:
     """应交税费：增值税净额非 0 才列增值税组，附加税与所得税按科目分组。"""
-    facts = source.tax_payable_facts()
+    tax_facts = require_fact(facts, 'tax_payable_facts')
     vat_credit = sum((signed_by_side(line.debit, line.credit, 'credit')
-                      for line in facts.vat_credit_lines), Decimal('0'))
+                      for line in tax_facts.vat_credit_lines), Decimal('0'))
     vat_debit = sum((signed_by_side(line.debit, line.credit, 'debit')
-                     for line in facts.vat_debit_lines), Decimal('0'))
+                     for line in tax_facts.vat_debit_lines), Decimal('0'))
     components = []
     if vat_credit - vat_debit != 0:
         components.extend(group_components(
-            list(facts.vat_credit_lines) + list(facts.vat_debit_lines), 'credit'))
-    components.extend(group_components(facts.surcharge_lines, 'credit'))
-    components.extend(group_components(facts.income_tax_lines, 'credit'))
+            list(tax_facts.vat_credit_lines) + list(tax_facts.vat_debit_lines), 'credit'))
+    components.extend(group_components(tax_facts.surcharge_lines, 'credit'))
+    components.extend(group_components(tax_facts.income_tax_lines, 'credit'))
     return components
 
 
-def assemble_retained(source: TraceDataSource, start, end) -> list[dict]:
+def assemble_retained(facts: FactBundle, start, end) -> list[dict]:
     """未分配利润：期初留存 + 本年结转凭证；本年利润为 0 时拆当期损益。"""
     components = []
-    opening = source.opening_facts('retained_earnings_l1')
+    opening = require_fact(facts, 'opening_facts').get('retained_earnings_l1')
     if opening is not None:
         components.append(opening_component(opening, '期初留存收益'))
-    year_lines = source.retained_year_lines()
+    year_lines = require_fact(facts, 'retained_year_lines')
     current_year_profit = sum((signed_by_side(line.debit, line.credit, 'credit')
                                for line in year_lines), Decimal('0'))
     components.extend(group_components(year_lines, 'credit'))
     if current_year_profit == 0:
-        fallback = source.pl_fallback_lines()
+        fallback = require_fact(facts, 'pl_fallback_lines')
         components.extend(pl_fallback_components(fallback.revenue_lines, fallback.expense_lines))
     return components
 
@@ -833,7 +771,7 @@ IS_PROFIT_SIGNS = {
 }
 
 
-def assemble_income_statement(source: TraceDataSource, statement: str, line_no,
+def assemble_income_statement(facts: FactBundle, statement: str, line_no,
                               row_amount, start, end) -> list[dict]:
     """利润表通用组成项：取数键定号合并后按科目分组，单行只兜分位尾差。"""
     keys = row_data_keys(statement, line_no)
@@ -844,10 +782,11 @@ def assemble_income_statement(source: TraceDataSource, statement: str, line_no,
             if child not in simple:
                 simple.append(child)
 
+    pnl_amounts = require_fact(facts, 'pnl_amounts')
     amounts = defaultdict(Decimal)
     composite = len(simple) > 1
     for key in simple:
-        key_amounts = source.pnl_key_amounts(key, start, end)
+        key_amounts = pnl_amounts.get(key, {})
         if not key_amounts:
             continue
         if composite:
@@ -862,7 +801,7 @@ def assemble_income_statement(source: TraceDataSource, statement: str, line_no,
                 if abs(gap) <= MONEY_TOLERANCE:
                     key_amounts = scale_amounts(key_amounts, row_amount / raw, row_amount)
         merge_amounts(amounts, key_amounts)
-    return group_amounts(amounts, source.ledger_lines(sorted(amounts)))
+    return group_amounts(amounts, ledger_lines_for(facts, sorted(amounts)))
 
 
 # ═══════════════════════════════════════════════════════════
@@ -928,20 +867,20 @@ def invoice_component(fact: InvoiceFact) -> dict:
     }
 
 
-def assemble_revenue_invoices(source: TraceDataSource, start, end) -> list[dict]:
+def assemble_revenue_invoices(facts: FactBundle, start, end) -> list[dict]:
     """营业收入行：每张形成收入的销项发票一条组成项，条目数与发票台账一致。
 
     发票金额用票面不含税额；覆盖不到发票的凭证行（现金收款、无票收入）
     按凭证单列，金额如实进对账，不把票面金额凑到行金额上。
     """
-    facts = source.revenue_invoice_facts(start, end)
-    key_amounts = source.pnl_key_amounts('revenue', start, end)
-    covered = {aml_id for fact in facts for aml_id in fact.covered_aml_ids}
+    invoice_facts = require_fact(facts, 'revenue_invoices')
+    key_amounts = require_fact(facts, 'pnl_amounts').get('revenue', {})
+    covered = {aml_id for fact in invoice_facts for aml_id in fact.covered_aml_ids}
     rest = {aml_id: amount for aml_id, amount in key_amounts.items()
             if aml_id not in covered}
-    components = [invoice_component(fact) for fact in facts]
+    components = [invoice_component(fact) for fact in invoice_facts]
     if rest:
-        for item in group_amounts(rest, source.ledger_lines(sorted(rest))):
+        for item in group_amounts(rest, ledger_lines_for(facts, sorted(rest))):
             item['note'] = '未关联到发票的凭证行'
             components.append(item)
     return components
@@ -954,10 +893,10 @@ def _expense_category_assembly(key: str):
     费用单关联的进项票以票面明细挂在组来源上。
     """
 
-    def assembly(source: TraceDataSource, start, end) -> list[dict]:
-        facts = source.expense_line_facts(key, start, end)
+    def assembly(facts: FactBundle, start, end) -> list[dict]:
+        expense_facts = require_fact(facts, 'expense_lines').get(key, ())
         groups = {}
-        for fact in facts:
+        for fact in expense_facts:
             if fact.category:
                 group_key, label = ('category', fact.category), fact.category
             else:
@@ -1001,25 +940,25 @@ COST_VOUCHER_NOTE = ('凭证行/结转来源；销售出库结转的成本没有
                      '（构成缺口已登记 #224）')
 
 
-def assemble_cost_vouchers(source: TraceDataSource, start, end) -> list[dict]:
+def assemble_cost_vouchers(facts: FactBundle, start, end) -> list[dict]:
     """营业成本行：凭证行/结转来源呈现，明确标注无材料与人工维度，防止误读为已拆构成。"""
-    amounts = source.pnl_key_amounts('cost_of_goods_sold', start, end)
-    components = group_amounts(amounts, source.ledger_lines(sorted(amounts)))
+    amounts = require_fact(facts, 'pnl_amounts').get('cost_of_goods_sold', {})
+    components = group_amounts(amounts, ledger_lines_for(facts, sorted(amounts)))
     for item in components:
         item['note'] = COST_VOUCHER_NOTE
     return components
 
 
-def assemble_income_tax_expense(source: TraceDataSource, start, end) -> list[dict]:
+def assemble_income_tax_expense(facts: FactBundle, start, end) -> list[dict]:
     """所得税费用：借方发生额按科目+来源分组。"""
-    return group_components(source.income_tax_expense_lines(start, end), 'debit',
+    return group_components(require_fact(facts, 'income_tax_expense_lines'), 'debit',
                             group_by_source=True)
 
 
-def assemble_non_operating(source: TraceDataSource, start, end) -> list[dict]:
+def assemble_non_operating(facts: FactBundle, start, end) -> list[dict]:
     """营业外支出：6701/6711 按科目分组，冲红行以负数保留在组成项里。"""
     groups = {}
-    for line in source.non_operating_lines(start, end):
+    for line in require_fact(facts, 'non_operating_lines'):
         label = '营业外支出—税收滞纳金' if line.code == TAX_LATE_FEE_EXPENSE else '营业外支出—其他'
         group = groups.setdefault(line.code, {
             'label': label, 'account_code': line.code, 'amount': Decimal('0'),
@@ -1043,13 +982,13 @@ def assemble_non_operating(source: TraceDataSource, start, end) -> list[dict]:
     return components
 
 
-def assemble_tax_late_fee(source: TraceDataSource, start, end) -> list[dict]:
+def assemble_tax_late_fee(facts: FactBundle, start, end) -> list[dict]:
     """税收滞纳金：按个人垫付单/来源分组，保留凭证和业务单据双层来源。
 
     净额为零的冲红对也会保留组成项，避免“金额为零就看不到来源”。
     """
     groups = {}
-    for line in source.non_operating_lines(start, end):
+    for line in require_fact(facts, 'non_operating_lines'):
         if line.code != TAX_LATE_FEE_EXPENSE:
             continue
         if line.advance_id:
@@ -1099,18 +1038,6 @@ def assemble_tax_late_fee(source: TraceDataSource, start, end) -> list[dict]:
 # （来源类型一律取 EntityType / ReportSourceKind 成员，见 backend/source_ref.py）。
 CF_BANK_GROUP = 'bank_txn'
 CF_CASH_GROUP = 'cash_txn'
-
-CF_OUTFLOW_CODES = {
-    'CF03', 'CF04', 'CF05', 'CF06', 'CF11', 'CF12', 'CF16', 'CF17', 'CF18',
-}
-CF_NET_CODES = {
-    'net_operating': ('CF01', 'CF02', 'CF03', 'CF04', 'CF05', 'CF06'),
-    'net_investing': ('CF08', 'CF09', 'CF10', 'CF11', 'CF12'),
-    'net_financing': ('CF14', 'CF15', 'CF16', 'CF17', 'CF18'),
-    'net_cash_flow': ('CF01', 'CF02', 'CF03', 'CF04', 'CF05', 'CF06',
-                      'CF08', 'CF09', 'CF10', 'CF11', 'CF12',
-                      'CF14', 'CF15', 'CF16', 'CF17', 'CF18'),
-}
 
 
 def cf_period(report: dict, column: str):
@@ -1182,7 +1109,7 @@ def cf_flow_components(entries, codes: list[str]) -> list[dict]:
     return components
 
 
-def assemble_cash_flow(source: TraceDataSource, report: dict, row: dict,
+def assemble_cash_flow(facts: FactBundle, report: dict, row: dict,
                        column: str) -> list[dict]:
     """现金流量表：期初余额单列落缺口，流水按业务来源分组。"""
     codes, include_opening = cf_codes_for_row(
@@ -1190,18 +1117,18 @@ def assemble_cash_flow(source: TraceDataSource, report: dict, row: dict,
     start, end = cf_period(report, column)
     if not start or not end:
         return []
-    facts = source.cf_statement(codes, start, end)
+    cf_facts = require_fact(facts, 'cash_flow_facts')
     components = []
-    if include_opening and facts.opening_balance != 0:
+    if include_opening and cf_facts.opening_balance != 0:
         components.append({
-            'label': '期初现金余额', 'amount': format_amount(facts.opening_balance),
+            'label': '期初现金余额', 'amount': format_amount(cf_facts.opening_balance),
             'period': start, 'account_code': '', 'rule_ids': [],
             'sources': [],
             'source_gap': source_gap('期初余额不是本期流水，没有可回查的流水标识'),
             'note': '期初余额不是本期流水',
         })
     if codes:
-        components.extend(cf_flow_components(facts.flow_entries, codes))
+        components.extend(cf_flow_components(cf_facts.flow_entries, codes))
     return components
 
 
@@ -1250,18 +1177,18 @@ def special_assembly_conflicts() -> list[str]:
     return problems
 
 
-def assemble_trace_components(source: TraceDataSource, report: dict, statement: str,
+def assemble_trace_components(facts: FactBundle, report: dict, statement: str,
                               row: dict, column: str, start, end,
                               row_amount=None) -> list[dict]:
-    """三张报表共用的装配口：按行次表分派策略，只吃 source 已取好的数据。"""
+    """三张报表共用的装配口：按行次表分派策略，只吃事实包里已取好的原料。"""
     line_no = row.get('line_no')
     special = resolve_special_assembly(statement, line_no)
     if special is not None:
-        return special(source, start, end)
+        return special(facts, start, end)
     if statement == 'balance_sheet':
-        return assemble_balance_sheet(source, statement, line_no, column)
+        return assemble_balance_sheet(facts, statement, line_no, column)
     if statement == 'income_statement':
-        return assemble_income_statement(source, statement, line_no, row_amount, start, end)
+        return assemble_income_statement(facts, statement, line_no, row_amount, start, end)
     if statement == 'cash_flow_statement':
-        return assemble_cash_flow(source, report, row, column)
+        return assemble_cash_flow(facts, report, row, column)
     return []

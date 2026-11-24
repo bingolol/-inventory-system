@@ -455,10 +455,8 @@ def generate_cwbb_xqykjzz(
                     row[column + '_status'] = 'pending'
                     row[column + '_amount'] = None
         for line, row in zip(CWBB_CASH_FLOW_LINES, cash_flow_statement):
-            # 明细行的来源查表用映射表显式声明的 CF 码，不从行号反推
-            # （CF 码↔行次对应只活在映射表与分类器 CF_LINE_MAP，不散写第三份）。
-            code = line.dsl_keys[0] if len(line.dsl_keys) == 1 else None
-            row[column + '_sources'] = source['detail_sources'].get(code, []) if code else []
+            # 明细行的来源查表用映射表声明的项目码，不从行号反推。
+            row[column + '_sources'] = source['detail_sources'].get(line.code, [])
     for label, column, values in [('期末', 'end', bs_end), ('年初', 'start', bs_start)]:
         # @verifies: 总资产 对 总负债和所有者权益（AS-01 借贷平衡在报表侧的读数）。
         # 差值非零即出 balance_sheet_unbalanced 提示；这是校验不是派生，不许下沉引擎。

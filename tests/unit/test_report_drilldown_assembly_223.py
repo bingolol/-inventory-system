@@ -7,9 +7,10 @@
 from decimal import Decimal
 
 from services.report_assembly import (
-    AmlLine, COMPONENT_FIELDS, COMPONENT_OPTIONAL_FIELDS, DictTraceSource,
+    AmlLine, COMPONENT_FIELDS, COMPONENT_OPTIONAL_FIELDS, DictFactSource,
     InvoiceFact, ExpenseLineFact, assemble_trace_components, trace_balance,
 )
+from services.report_facts import plan_request
 from helpers import assert_trace_equation, assert_component_field_set
 from utils import Q2, _d
 
@@ -51,8 +52,11 @@ def _invoice_fact(invoice_id, invoice_no, *, amount_without_tax='100', tax='1',
 
 def _assemble(statement, line_no, source, row_amount=None, column=None):
     row = {'line_no': line_no}
+    column = column or 'end_amount'
+    request = plan_request(REPORT, statement, row, column, None, None)
+    facts = source.load(request)
     return assemble_trace_components(
-        source, REPORT, statement, row, column or 'end_amount', None, None, row_amount)
+        facts, REPORT, statement, row, column, None, None, row_amount)
 
 
 _assert_equation = assert_trace_equation
@@ -65,7 +69,7 @@ _assert_field_set = assert_component_field_set
 
 def test_revenue_row_lists_one_component_per_invoice():
     """两张票 + 一条未关联凭证行：2 条发票条目 + 1 条凭证条目，等式成立。"""
-    source = DictTraceSource(
+    source = DictFactSource(
         lines_by_id={
             1: _line(1, '6001', account_name='主营业务收入', credit='100'),
             2: _line(2, '6001', account_name='主营业务收入', credit='200'),
@@ -96,7 +100,7 @@ def test_revenue_row_lists_one_component_per_invoice():
 
 def test_invoice_component_fields_are_independently_named():
     """票面字段逐项独立命名，不拼成一句中文文案。"""
-    source = DictTraceSource(
+    source = DictFactSource(
         lines_by_id={1: _line(1, '6001', credit='100')},
         pnl_amounts={'revenue': {1: Decimal('100.00')}},
         revenue_invoice_facts=[
@@ -125,7 +129,7 @@ def test_invoice_component_fields_are_independently_named():
 
 def test_red_invoice_keeps_negative_amount_and_marked_label():
     """红字票金额保持票面负号，标题标注红冲并带红字三字段。"""
-    source = DictTraceSource(
+    source = DictFactSource(
         lines_by_id={1: _line(1, '6001', credit='100')},
         pnl_amounts={'revenue': {1: Decimal('100.00')}},
         revenue_invoice_facts=[
@@ -144,7 +148,7 @@ def test_red_invoice_keeps_negative_amount_and_marked_label():
 
 def test_revenue_row_without_invoice_facts_falls_back_to_vouchers():
     """没有发票原料时退回凭证行分组，与通用装配等价。"""
-    source = DictTraceSource(
+    source = DictFactSource(
         lines_by_id={1: _line(1, '6001', account_name='主营业务收入', credit='10000')},
         pnl_amounts={'revenue': {1: Decimal('10000.00')}},
     )
@@ -175,7 +179,7 @@ def test_expense_row_groups_by_category_without_double_counting():
     purchase_invoice = _invoice_fact(
         301, 'INV-IN', amount_without_tax='80', tax='0.8', role='seller',
         counterparty='供电局', invoice_type='ordinary')
-    source = DictTraceSource(
+    source = DictFactSource(
         lines_by_id={1: _line(1, '6602', debit='100', source_type='expense', source_id=11),
                      2: _line(2, '6602', debit='80', source_type='expense', source_id=12),
                      3: _line(3, '6602', debit='20', source_type='bank_entry', source_id=9)},
@@ -208,7 +212,7 @@ def test_expense_row_groups_by_category_without_double_counting():
 
 def test_expense_row_flags_voucher_line_without_expense_identity():
     """费用来源凭证行缺费用单标识：落显式缺口，不发假链接。"""
-    source = DictTraceSource(
+    source = DictFactSource(
         lines_by_id={1: _line(1, '6602', debit='30', source_type='expense', source_id=None)},
         pnl_amounts={'administrative_expenses': {1: Decimal('30.00')}},
         expense_line_facts={'administrative_expenses': [
@@ -226,7 +230,7 @@ def test_expense_row_flags_voucher_line_without_expense_identity():
 # ═══════════════════════════════════════════════════════════
 
 def test_cost_row_states_voucher_carried_forward_source():
-    source = DictTraceSource(
+    source = DictFactSource(
         lines_by_id={1: _line(1, '6401', account_name='主营业务成本', debit='3000')},
         pnl_amounts={'cost_of_goods_sold': {1: Decimal('3000.00')}},
     )

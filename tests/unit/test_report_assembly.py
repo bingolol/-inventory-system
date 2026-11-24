@@ -1,8 +1,8 @@
 """#222 装配口脱库单测：字典喂料断言组成项与等式、coverage/unexplained 语义、
 组成项字段集合锁、行次分派与行次表同源（含破坏自检）。
 
-本文件不建数据库：装配口只吃 DictTraceSource 的字典/数据类原料，
-与生产 SnapshotTraceSource 走同一个取数口协议。
+本文件不建数据库：装配口只吃 DictFactSource 造的事实包，
+与生产 SnapshotFactSource 走同一个入口 load(FactRequest) -> FactBundle。
 """
 from decimal import Decimal
 
@@ -12,10 +12,11 @@ from knowledge import report_rows
 from services import report_assembly
 from services.report_assembly import (
     AmlLine, COMPONENT_FIELDS, COMPONENT_OPTIONAL_FIELDS, CashFlowFacts,
-    DictTraceSource, FlowEntry, NonOperatingEntry, OpeningFacts, TaxPayableFacts,
+    DictFactSource, FlowEntry, NonOperatingEntry, OpeningFacts, TaxPayableFacts,
     assemble_trace_components, resolve_coverage_status, resolve_special_assembly,
     special_assembly_conflicts, trace_balance,
 )
+from services.report_facts import FactRequest, plan_request
 from helpers import assert_trace_equation, assert_component_field_set
 from utils import Q2, _d
 
@@ -32,10 +33,13 @@ def _line(aml_id, account_code, *, account_name='测试科目', debit='0', credi
 
 
 def _assemble(statement, line_no, source, row_amount=None, column=None):
-    """从字典原料跑三表共用的装配口。"""
+    """从字典原料跑三表共用的装配口：适配器按计划取数，装配只吃事实包。"""
     row = {'line_no': line_no}
+    column = column or 'end_amount'
+    request = plan_request(REPORT, statement, row, column, None, None)
+    facts = source.load(request)
     return assemble_trace_components(
-        source, REPORT, statement, row, column or 'end_amount', None, None, row_amount)
+        facts, REPORT, statement, row, column, None, None, row_amount)
 
 
 _assert_equation = assert_trace_equation
@@ -47,7 +51,7 @@ _assert_field_set = assert_component_field_set
 # ═══════════════════════════════════════════════════════════
 
 def test_income_statement_revenue_assembles_from_dicts():
-    source = DictTraceSource(
+    source = DictFactSource(
         lines_by_id={1: _line(1, '6001', account_name='主营业务收入', credit='10000')},
         pnl_amounts={'revenue': {1: Decimal('10000.00')}},
     )
@@ -63,7 +67,7 @@ def test_income_statement_revenue_assembles_from_dicts():
 
 def test_income_statement_short_components_expose_unexplained_balance():
     """组成项短缺时差额单列，覆盖率 partial，不自动凑平。"""
-    source = DictTraceSource(
+    source = DictFactSource(
         lines_by_id={1: _line(1, '6001', account_name='主营业务收入', credit='60')},
         pnl_amounts={'revenue': {1: Decimal('60.00')}},
     )
@@ -75,7 +79,7 @@ def test_income_statement_short_components_expose_unexplained_balance():
 
 def test_income_statement_composite_line_applies_profit_signs():
     """净利润行的成本费用按利润口径转负，收入保持正号。"""
-    source = DictTraceSource(
+    source = DictFactSource(
         lines_by_id={1: _line(1, '6001', account_name='主营业务收入', credit='10000'),
                      2: _line(2, '6401', account_name='主营业务成本', debit='3000')},
         pnl_amounts={'revenue': {1: Decimal('10000.00')},
@@ -89,7 +93,7 @@ def test_income_statement_composite_line_applies_profit_signs():
 
 
 def test_balance_sheet_other_payable_groups_by_source():
-    source = DictTraceSource(
+    source = DictFactSource(
         other_payable_lines=[
             _line(1, '2241', credit='150', move_name='房租凭证', source_type='expense'),
             _line(2, '2241', credit='50', move_name='水电凭证', source_type='expense'),
@@ -104,7 +108,7 @@ def test_balance_sheet_other_payable_groups_by_source():
 
 
 def test_balance_sheet_retained_keeps_opening_and_year_moves():
-    source = DictTraceSource(
+    source = DictFactSource(
         opening_facts={'retained_earnings_l1': OpeningFacts(
             amount=Decimal('113.00'), date='2026-01-01', ref_id=7)},
         retained_year_lines=[_line(3, '4103', credit='6650')],
@@ -119,7 +123,7 @@ def test_balance_sheet_retained_keeps_opening_and_year_moves():
 
 def test_balance_sheet_inventory_falls_back_to_stock_then_opening():
     """无凭证行时回退库存流水；仍为空挂期初存货，不虚构逐笔来源。"""
-    stock_source = DictTraceSource(
+    stock_source = DictFactSource(
         stock_facts=[report_assembly.StockFact(product_id=7, quantity=Decimal('2'),
                                                value=Decimal('50'))],
         opening_facts={'inventory_value_l1': OpeningFacts(
@@ -129,7 +133,7 @@ def test_balance_sheet_inventory_falls_back_to_stock_then_opening():
     assert [item['label'] for item in components] == ['库存商品 #7']
     assert components[0]['sources'][0]['source_type'] == 'product'
 
-    opening_only = DictTraceSource(
+    opening_only = DictFactSource(
         opening_facts={'inventory_value_l1': OpeningFacts(
             amount=Decimal('113.00'), date='2026-01-01', ref_id=7)},
     )
@@ -143,7 +147,7 @@ def test_balance_sheet_inventory_falls_back_to_stock_then_opening():
 
 def test_balance_sheet_tax_payable_drops_zero_vat_net():
     """增值税销项与进项净额抵消为 0 时不列增值税组，附加税照常分组。"""
-    source = DictTraceSource(
+    source = DictFactSource(
         tax_payable_facts=TaxPayableFacts(
             vat_credit_lines=(_line(1, '222107', credit='100'),),
             vat_debit_lines=(_line(2, '222104', debit='100'),),
@@ -157,7 +161,7 @@ def test_balance_sheet_tax_payable_drops_zero_vat_net():
 
 
 def test_income_statement_non_operating_groups_by_account():
-    source = DictTraceSource(
+    source = DictFactSource(
         non_operating_entries=[
             {'code': '6711', 'amount': '80', 'move_id': 21, 'move_name': '滞纳金凭证',
              'move_date': '2026-09-05', 'status': NonOperatingEntry.CLASSIFIED},
@@ -173,7 +177,7 @@ def test_income_statement_non_operating_groups_by_account():
 
 
 def test_income_statement_tax_late_fee_groups_advance_and_unclassified():
-    source = DictTraceSource(
+    source = DictFactSource(
         non_operating_entries=[
             {'code': '6711', 'amount': '80', 'move_id': 21, 'move_name': '滞纳金凭证',
              'move_date': '2026-09-05', 'advance_id': 3, 'advance_no': 'ADV-3',
@@ -196,7 +200,7 @@ def test_income_statement_tax_late_fee_groups_advance_and_unclassified():
 
 
 def test_cash_flow_line_assembles_from_flow_entries():
-    source = DictTraceSource(cf_facts=CashFlowFacts(
+    source = DictFactSource(cf_facts=CashFlowFacts(
         opening_balance=Decimal('0'),
         flow_entries=(FlowEntry(
             code='CF01', kind='bank_txn',
@@ -215,7 +219,7 @@ def test_cash_flow_line_assembles_from_flow_entries():
 
 def test_cash_flow_outflow_keeps_negative_amount_and_opening_gap():
     """流出项目按负数列示；期初现金余额单列并落来源缺口。"""
-    source = DictTraceSource(cf_facts=CashFlowFacts(
+    source = DictFactSource(cf_facts=CashFlowFacts(
         opening_balance=Decimal('1000'),
         flow_entries=(FlowEntry(
             code='CF03', kind='cash_txn',
@@ -236,7 +240,7 @@ def test_cash_flow_outflow_keeps_negative_amount_and_opening_gap():
 
 def test_assembly_without_any_material_reports_empty_components():
     """字典什么都没喂：组成项为空，等式按整行未解释处理，不虚构金额。"""
-    components = _assemble('income_statement', 1, DictTraceSource(),
+    components = _assemble('income_statement', 1, DictFactSource(),
                            Decimal('100.00'), 'cumulative_amount')
     assert components == []
     difference, coverage = _assert_equation(Decimal('100.00'), components)
@@ -282,12 +286,12 @@ def test_unexplained_balance_components_and_equation_hold_for_every_dict_case():
     """喂字典的全部装配用例共用一条等式：合计 + 未解释差额 = 行金额。"""
     cases = [
         ('income_statement', 1, Decimal('10000.00'), 'cumulative_amount',
-         DictTraceSource(lines_by_id={1: _line(1, '6001', credit='10000')},
+         DictFactSource(lines_by_id={1: _line(1, '6001', credit='10000')},
                          pnl_amounts={'revenue': {1: Decimal('10000.00')}})),
         ('balance_sheet', 39, Decimal('200.00'), 'end_amount',
-         DictTraceSource(other_payable_lines=[_line(1, '2241', credit='200')])),
+         DictFactSource(other_payable_lines=[_line(1, '2241', credit='200')])),
         ('cash_flow_statement', 1, Decimal('300.00'), 'period_amount',
-         DictTraceSource(cf_facts=CashFlowFacts(
+         DictFactSource(cf_facts=CashFlowFacts(
              opening_balance=Decimal('0'),
              flow_entries=(FlowEntry(code='CF01', kind='bank_txn',
                                      ref_payload={'source_type': 'bank_entry', 'source_id': '5'},
