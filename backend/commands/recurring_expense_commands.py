@@ -330,6 +330,8 @@ def link_plan_expense(db: Any, account_id: int, operator: str, *, plan_id: int,
     幂等：同账本同请求号查到属期行 → 比对计划、费用单、各期金额集合与载荷
     指纹，全部一致返回首次结果并标记幂等重放，任一不一致拒绝复用该请求号。
     重放与冲突判定先于入参校验，不被 422 掩盖。
+    整张费用单跨计划、跨属期的有效分摊加本次金额必须等于费用单总额；
+    已撤销关联不占额度，重关联只补回尚未落实的金额。
     """
     normalized_request_id = (request_id or "").strip() or None
 
@@ -427,13 +429,6 @@ def link_plan_expense(db: Any, account_id: int, operator: str, *, plan_id: int,
 
     total = sum((amount for _, amount in normalized), Decimal("0"))
     expense_total = Decimal(expense.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
-    if total != expense_total:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"各属期分摊合计 {total} 必须与费用单 {expense_id} 总额 "
-                             f"{expense_total} 精确相等；把每期金额核对后再提交"},
-        )
-
     existing_rows = db.query(models.RecurringExpensePlanPeriod).filter(
         models.RecurringExpensePlanPeriod.account_id == account_id,
         models.RecurringExpensePlanPeriod.plan_id == plan_id,
@@ -459,6 +454,30 @@ def link_plan_expense(db: Any, account_id: int, operator: str, *, plan_id: int,
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"属期 {('、'.join(linked_same))} 已关联同一张费用单 {expense_id}；"
                              "如需改判定请先撤销原关联，重试请复用原请求号"},
+        )
+
+    # 分摊额度属于整张费用单，跨属期、跨计划共享；撤销行保留审计但不占额度。
+    active_rows = db.query(models.RecurringExpensePlanPeriod).filter(
+        models.RecurringExpensePlanPeriod.account_id == account_id,
+        models.RecurringExpensePlanPeriod.expense_id == expense_id,
+        models.RecurringExpensePlanPeriod.state == STATE_EXPENSE_LINKED,
+        models.RecurringExpensePlanPeriod.cancelled_at.is_(None),
+    ).all()
+    active_total = Decimal("0")
+    for row in active_rows:
+        if row.amount_l1 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "amount", "field_label": f"属期 {row.period} 的分摊金额"},
+            )
+        active_total += Decimal(row.amount_l1)
+    combined_total = active_total + total
+    if combined_total != expense_total:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"有效分摊 {active_total} 加本次分摊 {total} 合计 {combined_total} "
+                             f"必须与费用单 {expense_id} 总额 {expense_total} 精确相等；"
+                             "请核对整单有效关联，调整时先撤销原关联，重试请复用原请求号"},
         )
 
     now = datetime.now()
