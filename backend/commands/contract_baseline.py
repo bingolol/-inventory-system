@@ -39,7 +39,6 @@ LEGACY_COMMANDS: frozenset[str] = frozenset({
     "CreateOrder",
     "CreatePartner",
     "CreatePersonalAdvance",
-    "CreatePersonalTransaction",
     "CreateProduct",
     "CreateProject",
     "CreateReportBaseline",
@@ -56,7 +55,6 @@ LEGACY_COMMANDS: frozenset[str] = frozenset({
     "DeleteInvoiceIntake",
     "DeleteOrder",
     "DeletePartner",
-    "DeletePersonalTransaction",
     "DeleteProduct",
     "DepreciateFixedAsset",
     "DisposeFixedAsset",
@@ -110,7 +108,6 @@ LEGACY_COMMANDS: frozenset[str] = frozenset({
     "UpdateOrderFields",
     "UpdateOrderItems",
     "UpdatePartner",
-    "UpdatePersonalTransaction",
     "UpdateProduct",
     "UpdateReportExplanation",
 })

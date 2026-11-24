@@ -5,31 +5,16 @@ from database import get_db
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
 from models import PersonalTransaction
-from errors import BusinessError, ErrorCode, legal_values_text
+from errors import BusinessError, ErrorCode
 from utils import get_or_404
 from image_utils import delete_old_image
-from enums import ENUM_LABELS, PERSONAL_EXPENSE_CATEGORIES, PERSONAL_INCOME_CATEGORIES
 import schemas, crud
 from commands import dispatch, CreatePersonalTransaction, UpdatePersonalTransaction, DeletePersonalTransaction
 
 router = APIRouter()
 
-
-def _validate_personal_category(type: str, category: str):
-    """校验个人流水分类是否在对应枚举中"""
-    if not category:
-        return
-    allowed = PERSONAL_INCOME_CATEGORIES if type == "income" else PERSONAL_EXPENSE_CATEGORIES
-    if category not in allowed:
-        raise BusinessError(
-            code=ErrorCode.PERSONAL_CATEGORY_INVALID,
-            action_data={"options": list(allowed)},
-            data={
-                "category": category,
-                "type_label": ENUM_LABELS["personal_transaction_type"].get(type, type),
-                "valid_values_text": legal_values_text(allowed),
-            },
-        )
+# 分类合法性由命令契约的 category_in_direction 步骤判定（唯一实现），
+# 路由只做 payload → Command 的构造与响应装配。
 
 
 @router.get("/category_summary")
@@ -75,7 +60,6 @@ def list_transactions(
 
 @router.post("", response_model=schemas.PersonalTransactionOut)
 def create_transaction(data: schemas.PersonalTransactionCreate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    _validate_personal_category(data.type, data.category)
     tx = dispatch(CreatePersonalTransaction(
         account_id=account_id,
         operator=operator,
@@ -92,15 +76,8 @@ def create_transaction(data: schemas.PersonalTransactionCreate, account_id: int 
 
 @router.put("/{tx_id}", response_model=schemas.PersonalTransactionOut)
 def update_transaction(tx_id: int, data: schemas.PersonalTransactionUpdate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    # 先查原记录，用于校验和确定 type
-    tx = get_or_404(db, PersonalTransaction, tx_id, account_id)
-
-    # 确定最终 type（若传了新 type 则用新的，否则保持原 type）
-    final_type = data.type if data.type is not None else tx.type
-    # 若传了 category，则用最终 type 校验其合法性
-    if data.category is not None:
-        _validate_personal_category(final_type, data.category)
-
+    # 分类合法性（含「未传 type 时按原行方向判定」）由命令契约的
+    # category_in_direction 步骤判定，路由不再先查一次原记录再校验一遍
     tx = dispatch(UpdatePersonalTransaction(
         account_id=account_id,
         operator=operator,
