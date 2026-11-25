@@ -414,16 +414,32 @@ class TestMcpOwnJudgmentsConsolidated:
         assert caught.value.code is ErrorCode.PERIOD_CLOSED, caught.value.message
         assert caught.value.data["period"] == "2026-05", caught.value.data
 
-    def test_month_end_close_rejected_when_period_table_says_closed(self, db):
-        """漏判反例：期间表已关，重复月结必须被拒（未带 force）。"""
+    def test_month_end_close_repeat_is_idempotent_when_period_table_says_closed(self, db):
+        """期间表已关时，MCP 跟随命令层幂等重跑，不新增结转凭证。"""
         tools = _bind_mcp_account()
-        _close_via_period_table(db, month="2026-05")
+        post_manual_move(db, _ledger(db).id,
+                         [(SELLING_EXPENSES, Decimal("1.00"), Decimal("0"))],
+                         datetime(2026, 8, 20))
+        db.commit()
+        _close_via_period_table(db, month="2026-08")
 
-        with pytest.raises(BusinessError) as caught:
-            tools.month_end_close({"period": "2026-05", "require_confirm": False})
-
-        assert caught.value.code is ErrorCode.PERIOD_CLOSED, caught.value.message
-        assert caught.value.data["period"] == "2026-05", caught.value.data
+        first = tools.month_end_close({"period": "2026-08", "require_confirm": False})
+        assert first["ok"] is True, first
+        close_moves = db.query(AccountMove).filter(
+            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
+            AccountMove.is_reversal == False,
+            AccountMove.date_l1 >= date(2026, 8, 1),
+            AccountMove.date_l1 < date(2026, 9, 1),
+        ).count()
+        second = tools.month_end_close({"period": "2026-08", "require_confirm": False})
+        assert second["ok"] is True, second
+        assert db.query(AccountMove).filter(
+            AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
+            AccountMove.is_reversal == False,
+            AccountMove.date_l1 >= date(2026, 8, 1),
+            AccountMove.date_l1 < date(2026, 9, 1),
+        ).count() == close_moves
+        assert close_moves >= 1, "必须存在真实损益结转，幂等断言才有分母"
 
     def test_batch_depreciate_allowed_when_close_voucher_is_reversed(self, db):
         """误判反例：月结凭证已红冲，折旧不得再被判成「已月结」。"""

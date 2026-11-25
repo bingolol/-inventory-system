@@ -17,6 +17,25 @@ from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
 from operation_result import OperationType, EntityType, OperationResult
 from utils.price import zero_if_absent
+from utils.period import period_end_date, validate_period
+
+
+def _depreciation_business_date(cmd, _db):
+    try:
+        return period_end_date(cmd.period)
+    except (TypeError, ValueError):
+        return None
+
+
+def _validate_depreciation_period(period: str) -> None:
+    try:
+        validate_period(period)
+    except (TypeError, ValueError):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"计提期间格式错误: {period}，应为 YYYY-MM"},
+        ) from None
+
 
 
 # ═══════════════════════════════════════════════════════════
@@ -25,7 +44,7 @@ from utils.price import zero_if_absent
 
 @dataclass
 class DepreciateFixedAsset(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _depreciation_business_date
     asset_id: int = 0
     period: str = ""           # YYYY-MM
 
@@ -35,6 +54,7 @@ class DepreciateFixedAssetHandler(CommandHandler):
     # FixedAssetDepreciation / FixedAsset 字段由 FixedAssetEngine 写入，
     # 已在 engine_fixed_asset.py 声明；Handler 仅做编排，不再重复声明。
     def handle(self, cmd: DepreciateFixedAsset, db: Any) -> Any:
+        _validate_depreciation_period(cmd.period)
         eng = FixedAssetEngine(db, cmd.account_id)
         dep = eng.record_depreciation(cmd.asset_id, cmd.period)
         if dep is None:
@@ -52,7 +72,8 @@ class DepreciateFixedAssetHandler(CommandHandler):
 
 @dataclass
 class BatchDepreciateFixedAssets(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _depreciation_business_date
+    period_closed_action = "重复折旧"
     period: str = ""           # YYYY-MM
 
 
@@ -60,6 +81,7 @@ class BatchDepreciateFixedAssets(Command):
 class BatchDepreciateFixedAssetsHandler(CommandHandler):
     # 批量折旧统一走 FinanceOrchestrator，由 orchestrator 分发到 FixedAssetEngine。
     def handle(self, cmd: BatchDepreciateFixedAssets, db: Any) -> Any:
+        _validate_depreciation_period(cmd.period)
         from finance_orchestrator import FinanceOrchestrator
         results = FinanceOrchestrator(db, cmd.account_id).batch_depreciate(cmd.period)
         return {

@@ -89,7 +89,13 @@ def test_assistant_surcharge_preview_can_read_existing_vat_declaration(client):
     from mcp_server import tools
     identity = tools.get_connection_context({})['identity']
     tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
-    result = tools.declare_surcharge({'period': '2026-Q3', 'dry_run': True})
+    result = tools.declare_surcharge({
+        'period': '2026-Q3',
+        'urban_construction_tax_l1': 0.07,
+        'education_surcharge_l1': 0,
+        'local_education_surcharge_l1': 0,
+        'dry_run': True,
+    })
     assert result['suggested_amounts'] is not None, result
     # 种子精确值（#122）：专票税额 1.00，城建税 7%（未减半）= 0.07；小规模教育附加豁免为 0
     assert result['suggested_amounts']['urban'] == 0.07

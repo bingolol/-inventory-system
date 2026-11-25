@@ -53,6 +53,7 @@ class Command(ABC):
     #    声明行必须带理由注释。
     # 用 ClassVar 声明，dataclass 不会把它当字段，也不受字段默认值顺序约束。
     business_date_field: ClassVar[Any] = _UNDECLARED
+    period_closed_action: ClassVar[str] = "直接补录"
 
     # 写命令声明单（commands/contract.py 的 CommandContract）：校验步骤、幂等键、
     # 审计回调。未声明的命令只能在 contract_baseline.LEGACY_COMMANDS 里；新命令
@@ -160,7 +161,7 @@ def _assert_period_open(cmd: Command, db: Any) -> None:
         code=ErrorCode.PERIOD_CLOSED,
         data={
             "period": label,
-            "action": "直接补录",
+            "action": getattr(type(cmd), "period_closed_action", "直接补录"),
             "business_date": label,
             "command": type(cmd).__name__,
         },

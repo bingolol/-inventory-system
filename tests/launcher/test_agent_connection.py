@@ -185,7 +185,7 @@ tools.set_current_account({'account_id': 1, 'instance_id': identity['instance_id
 result = asyncio.run(call_tool('declare_surcharge', {'period': '2026-Q3'}))
 assert result.isError
 error = json.loads(result.content[0].text)['error']
-assert error['code'] == 'VALIDATION_ERROR', error
+assert error['code'] == 'TRUTH_SOURCE_FIELD_MISSING', error
 assert set(error) == {'code', 'message', 'action', 'action_data', 'data', 'ai_instruction'}, error
 payload = {'codes': codes, 'key_sets': key_sets, 'surcharge_code': error['code'], 'surcharge_keys': sorted(error)}
 sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
@@ -193,7 +193,7 @@ sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
         expected_keys = ["action", "action_data", "ai_instruction", "code", "data", "message"]
         self.assertEqual(result["codes"], ["ACCOUNT_SELECTION_REQUIRED", "INSTANCE_MISMATCH"])
         self.assertEqual(result["key_sets"], [expected_keys, expected_keys])
-        self.assertEqual(result["surcharge_code"], "VALIDATION_ERROR")
+        self.assertEqual(result["surcharge_code"], "TRUTH_SOURCE_FIELD_MISSING")
         self.assertEqual(result["surcharge_keys"], expected_keys)
 
 

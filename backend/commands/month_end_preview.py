@@ -313,7 +313,8 @@ def _projected_pnl_carry(db: Any, account_id: int, period: str):
     }, []
 
 
-def preview_month_close(db: Any, account_id: int, period: str) -> dict:
+def preview_month_close(db: Any, account_id: int, period: str,
+                        *, require_confirm: bool = True) -> dict:
     """月结预检入口：纯读函数，一个调用返回整包预检结果。
 
     返回 dict 键：period / account_id / readonly / can_close / blockers /
@@ -325,7 +326,7 @@ def preview_month_close(db: Any, account_id: int, period: str) -> dict:
     让预检在异常账态下仍可读。
     """
     try:
-        return _build_preview(db, account_id, period)
+        return _build_preview(db, account_id, period, require_confirm)
     except OperationalError as error:
         message = f"数据库无法读取（异常账态，预检降级为阻断包）：{error}"
         return {
@@ -371,7 +372,8 @@ def preview_month_close(db: Any, account_id: int, period: str) -> dict:
         }
 
 
-def _build_preview(db: Any, account_id: int, period: str) -> dict:
+def _build_preview(db: Any, account_id: int, period: str,
+                   require_confirm: bool) -> dict:
     bank_info, bank_blockers = _bank_reconciliation_status(db, account_id, period)
     qualification, projected_tax, tax_blockers = _projected_income_tax(
         db, account_id, period)
@@ -379,7 +381,7 @@ def _build_preview(db: Any, account_id: int, period: str) -> dict:
 
     unclosed = collect_unclosed_project_costs(db, account_id, period)
     unclosed_blockers = []
-    if unclosed:
+    if unclosed and require_confirm:
         unclosed_blockers.append({
             "code": _BLOCKER_UNCLOSED_PROJECTS.value,
             "message": "存在未结转项目成本（#168）：require_confirm=True 时月结阻断在 "

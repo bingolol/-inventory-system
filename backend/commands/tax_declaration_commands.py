@@ -49,6 +49,30 @@ class DeclareVAT(Command):
     force: bool = False
 
 
+def prepare_vat_declaration(db: Any, account_id: int, period: str,
+                            taxpayer_type: str, force: bool,
+                            allow_existing: bool = False):
+    """VAT 申报的属期解析与重复快照预检，dry_run 与正式执行共用。"""
+    from services.vat_periods import resolve_vat_period
+
+    resolved = resolve_vat_period(
+        db, account_id, period, taxpayer_type=taxpayer_type or None)
+    existing = db.query(VATDeclaration).filter(
+        VATDeclaration.account_id == account_id,
+        VATDeclaration.period == period,
+    ).first()
+    if existing and not force and not allow_existing:
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_DECLARATION,
+            data={
+                "period": period,
+                "tax_type_label": "增值税",
+                "declaration_id": existing.id,
+            },
+        )
+    return resolved, existing
+
+
 @register(DeclareVAT)
 class DeclareVATHandler(CommandHandler):
     # 申报快照六列在此固化：销项/进项来自发票汇总，建议应纳与留抵来自政策计算，
@@ -63,30 +87,14 @@ class DeclareVATHandler(CommandHandler):
         from crud.finance import aggregate_vat_invoices
         from crud.finance.tax_declarations import compute_carry_forward
         from policy.policy_engine import calculate_vat as policy_vat
-        from services.vat_periods import resolve_vat_period
 
-        # 类型与区间由身份历史决定；季度/月度格式只表达申报节奏。
-        resolved = resolve_vat_period(
-            db, cmd.account_id, cmd.period, taxpayer_type=cmd.taxpayer_type or None)
+        resolved, existing = prepare_vat_declaration(
+            db, cmd.account_id, cmd.period, cmd.taxpayer_type, cmd.force)
         taxpayer_type = resolved["taxpayer_type"]
         period_start = resolved["start_at"]
         period_end_exclusive = resolved["end_at"]
         period_end = resolved["period_end"]
 
-        # 查是否已存在
-        existing = db.query(VATDeclaration).filter(
-            VATDeclaration.account_id == cmd.account_id,
-            VATDeclaration.period == cmd.period,
-        ).first()
-        if existing and not cmd.force:
-            raise BusinessError(
-                code=ErrorCode.DUPLICATE_DECLARATION,
-                data={
-                    "period": cmd.period,
-                    "tax_type_label": "增值税",
-                    "declaration_id": existing.id,
-                },
-            )
         if existing:
             # BR-REV: 删除前冲红 vat_transfer_out 凭证，避免 dangling AccountMove 导致 BS 不平
             from finance_integration import reverse_journal
@@ -287,6 +295,59 @@ def _parse_quarter_period(period: str):
     return year, quarter, start.date(), (end_exclusive - timedelta(days=1)).date()
 
 
+def validate_income_tax_fact_formula(quarter, actual_tax_payable,
+                                     declared_prepaid_cumulative, tax_supplement,
+                                     special_business_prepaid):
+    """按官方申报字段核验应补（退）公式，dry_run 与正式执行共用。"""
+    due_row = "A100000 第38行" if quarter is None else "A200000 第32行"
+    formula_missing = [name for name, value in (
+        ("actual_tax_payable", actual_tax_payable),
+        ("declared_prepaid_cumulative", declared_prepaid_cumulative),
+        ("tax_supplement", tax_supplement),
+    ) if value is None]
+    if formula_missing:
+        return False, due_row, formula_missing
+    if quarter is None:
+        expected_supplement = (
+            actual_tax_payable - declared_prepaid_cumulative).quantize(Q2, rounding=ROUND_HALF_UP)
+    else:
+        expected_supplement = (
+            actual_tax_payable - declared_prepaid_cumulative
+            - special_business_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
+    if tax_supplement != expected_supplement:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": (
+                f"{due_row}与官方申报字段不一致：官方本年累计实际应纳 {actual_tax_payable} "
+                f"- 官方本年累计已预缴 {declared_prepaid_cumulative} - 特定业务预缴 {special_business_prepaid} "
+                f"= {expected_supplement}，但官方应补（退）录入 {tax_supplement}"
+            )},
+            ai_instruction=(
+                f"STOP_RETRYING. 官方申报字段自相矛盾，请按 {due_row} 口径核对原表，"
+                "不修改官方金额凑平。"),
+        )
+    return True, due_row, formula_missing
+
+
+def prepare_income_tax_declaration(db: Any, account_id: int, period: str, force: bool,
+                                   allow_existing: bool = False):
+    parsed = _parse_quarter_period(period)
+    existing = db.query(IncomeTaxDeclaration).filter(
+        IncomeTaxDeclaration.account_id == account_id,
+        IncomeTaxDeclaration.period == period,
+    ).first()
+    if existing and not force and not allow_existing:
+        raise BusinessError(
+            code=ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED,
+            data={
+                "period": period,
+                "tax_type_label": "企业所得税",
+                "declaration_id": existing.id,
+            },
+        )
+    return parsed, existing
+
+
 @dataclass(kw_only=True)
 class DeclareIncomeTax(Command):
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
@@ -326,25 +387,12 @@ class DeclareIncomeTaxHandler(CommandHandler):
         from crud.finance.tax_declarations import generate_income_tax_prepayment
         from policy.entity_profile import load_profile
 
-        year, quarter, period_start, period_end = _parse_quarter_period(cmd.period)
-
+        (year, quarter, period_start, period_end), existing = prepare_income_tax_declaration(
+            db, cmd.account_id, cmd.period, cmd.force)
         account = db.query(models.Account).filter(models.Account.id == cmd.account_id).first()
         if not account:
             raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
-        existing = db.query(IncomeTaxDeclaration).filter(
-            IncomeTaxDeclaration.account_id == cmd.account_id,
-            IncomeTaxDeclaration.period == cmd.period,
-        ).first()
-        if existing and not cmd.force:
-            raise BusinessError(
-                code=ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED,
-                data={
-                    "period": cmd.period,
-                    "tax_type_label": "企业所得税",
-                    "declaration_id": existing.id,
-                },
-            )
         if existing:
             log_op(
                 db, cmd.account_id, "delete", "income_tax_declaration", existing.id,
@@ -375,37 +423,8 @@ class DeclareIncomeTaxHandler(CommandHandler):
         tax_supplement = _fact_or_none(cmd.tax_supplement)
         special_prepaid = _d(cmd.special_business_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
 
-        # 公式核验只用同一份官方申报的对应字段，系统测算不得参与（方案§2）：
-        # 季度 A200000 第32行＝(第27−28行实际应纳)−第30行累计已预缴−第31行特定业务预缴；
-        # 年度 A100000 第38行＝第36行实际应纳−第37行累计预缴（分摊前口径，无特定业务行）。
-        due_row = "A100000 第38行" if quarter is None else "A200000 第32行"
-        formula_missing = [name for name, value in (
-            ("actual_tax_payable", actual_tax_payable),
-            ("declared_prepaid_cumulative", declared_prepaid),
-            ("tax_supplement", tax_supplement),
-        ) if value is None]
-        formula_verified = False
-        if not formula_missing:
-            if quarter is None:
-                expected_supplement = (
-                    actual_tax_payable - declared_prepaid).quantize(Q2, rounding=ROUND_HALF_UP)
-            else:
-                expected_supplement = (
-                    actual_tax_payable - declared_prepaid - special_prepaid).quantize(
-                    Q2, rounding=ROUND_HALF_UP)
-            if tax_supplement != expected_supplement:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": (
-                        f"{due_row}与官方申报字段不一致：官方本年累计实际应纳 {actual_tax_payable} "
-                        f"- 官方本年累计已预缴 {declared_prepaid} - 特定业务预缴 {special_prepaid} "
-                        f"= {expected_supplement}，但官方应补（退）录入 {tax_supplement}"
-                    )},
-                    ai_instruction=(
-                        f"STOP_RETRYING. 官方申报字段自相矛盾，请按 {due_row} 口径核对原表，"
-                        "不修改官方金额凑平。"),
-                )
-            formula_verified = True
+        formula_verified, due_row, formula_missing = validate_income_tax_fact_formula(
+            quarter, actual_tax_payable, declared_prepaid, tax_supplement, special_prepaid)
 
         # 缺项标注：缺哪个官方字段、哪项核验因此不能完成（不抛错、不补值）。
         missing_official_fields = [name for name, value in (
@@ -524,6 +543,23 @@ class DeclareIncomeTaxHandler(CommandHandler):
 
 # ── 附加税声明 ──
 
+def prepare_surcharge_declaration(db: Any, account_id: int, period: str):
+    vat_decl = db.query(VATDeclaration).filter(
+        VATDeclaration.account_id == account_id,
+        VATDeclaration.period == period,
+    ).first()
+    if not vat_decl:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"期间 {period} 的 VAT 尚未申报，请先提交 VAT 申报"},
+        )
+    existing = db.query(SurchargeDeclaration).filter(
+        SurchargeDeclaration.account_id == account_id,
+        SurchargeDeclaration.period == period,
+    ).first()
+    return vat_decl, existing
+
+
 @dataclass(kw_only=True)
 class DeclareSurcharge(Command):
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
@@ -553,16 +589,8 @@ class DeclareSurchargeHandler(CommandHandler):
         from models_finance import AccountMove
         from utils.period import parse_period
 
-        # 验证 VATDeclaration 存在
-        vat_decl = db.query(VATDeclaration).filter(
-            VATDeclaration.account_id == cmd.account_id,
-            VATDeclaration.period == cmd.period,
-        ).first()
-        if not vat_decl:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"期间 {cmd.period} 的 VAT 尚未申报，请先提交 VAT 申报"}
-            )
+        vat_decl, existing = prepare_surcharge_declaration(
+            db, cmd.account_id, cmd.period)
 
         # 计税依据双轨：有实际申报数快照实际数，缺证回落建议值（快照列是
         # Numeric(14,2)，两侧入库前均已 quantize 到分）。

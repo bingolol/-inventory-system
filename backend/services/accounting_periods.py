@@ -14,7 +14,10 @@ def _as_date(value):
         return value.date()
     if isinstance(value, date):
         return value
-    return datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
+    text = str(value)
+    if len(text) == 7:
+        text = f"{text}-01"
+    return datetime.strptime(text[:10], "%Y-%m-%d").date()
 
 
 def period_label(value) -> str:

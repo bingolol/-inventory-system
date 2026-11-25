@@ -1,7 +1,7 @@
 """税务申报声明 API — VAT + 附加税申报入口"""
 
 from datetime import date, timedelta
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -31,12 +31,17 @@ from utils.period import (
 )
 from models_finance import IncomeTaxDeclaration, SurchargeDeclaration, TaxPaymentRegistration
 from schemas.finance import (
-    VATDeclarationCreate, VATDeclarationOut,
-    SurchargeDeclarationCreate, SurchargeDeclarationOut,
-    IncomeTaxDeclarationCreate, IncomeTaxDeclarationOut, TaxDeclarationStatusOut,
+    VATDeclarationOut,
+    SurchargeDeclarationOut,
+    IncomeTaxDeclarationOut, TaxDeclarationStatusOut,
     DeclaredPeriodOut,
     TaxPaymentRegistrationCreate, TaxPaymentRegistrationOut, TaxPaymentRegistrationUpdate,
     TaxPaymentRegistrationConvertIn,
+)
+from services.finance_entry import (
+    build_income_tax_declaration,
+    build_surcharge_declaration,
+    build_vat_declaration,
 )
 from operation_result import EntityType
 
@@ -45,7 +50,7 @@ router = APIRouter()
 
 @router.post("/declare", response_model=dict)
 def declare_vat(
-    body: VATDeclarationCreate,
+    body: dict = Body(...),
     force: bool = Query(False, description="覆盖已存在的 VAT 声明"),
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator),
@@ -56,15 +61,16 @@ def declare_vat(
     declared_vat_l1/declared_at/source_evidence 可选：实际申报数 + 证据来源 + 实际申报日期；
     不传=缺证（declared_vat_l1 留空标待核），缴款基准回落计算建议值。传 force 覆盖重建。
     """
+    request = build_vat_declaration(body)
     # 覆盖删除与凭证冲红都在命令层：路由只 dispatch，不直调冲红原语
     result = dispatch(DeclareVAT(
         account_id=account_id,
         operator=operator,
-        period=body.period,
-        taxpayer_type=body.taxpayer_type,
-        declared_vat_l1=body.declared_vat_l1,
-        declared_at=body.declared_at,
-        source_evidence=body.source_evidence,
+        period=request.period,
+        taxpayer_type=request.taxpayer_type,
+        declared_vat_l1=request.declared_vat_l1,
+        declared_at=request.declared_at,
+        source_evidence=request.source_evidence,
         force=force,
     ), db)
     return {"ok": True, "data": result}
@@ -72,7 +78,7 @@ def declare_vat(
 
 @router.post("/surcharge-declaration", response_model=dict)
 def declare_surcharge(
-    body: SurchargeDeclarationCreate,
+    body: dict = Body(...),
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
@@ -81,16 +87,17 @@ def declare_surcharge(
 
     declared_at 可选：实际申报日期；不传=缺证，declared_at 留空并标待核。
     """
+    request = build_surcharge_declaration(body)
     result = dispatch(DeclareSurcharge(
         account_id=account_id,
         operator=operator,
-        period=body.period,
-        urban_construction_tax_l1=body.urban_construction_tax_l1,
-        education_surcharge_l1=body.education_surcharge_l1,
-        local_education_surcharge_l1=body.local_education_surcharge_l1,
-        notes=body.notes,
-        declared_at=body.declared_at,
-        source_evidence=body.source_evidence,
+        period=request.period,
+        urban_construction_tax_l1=request.urban_construction_tax_l1,
+        education_surcharge_l1=request.education_surcharge_l1,
+        local_education_surcharge_l1=request.local_education_surcharge_l1,
+        notes=request.notes,
+        declared_at=request.declared_at,
+        source_evidence=request.source_evidence,
     ), db)
     return {"ok": True, "data": result}
 
@@ -109,7 +116,7 @@ def list_surcharge_declarations(
 
 @router.post("/income-tax-declaration", response_model=dict)
 def declare_income_tax(
-    body: IncomeTaxDeclarationCreate,
+    body: dict = Body(...),
     force: bool = Query(False, description="覆盖已存在的所得税申报快照"),
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator),
@@ -123,20 +130,21 @@ def declare_income_tax(
     已存在同属期快照返回 409，覆盖须用户明确确认后传 force=true（删旧留审计）；
     不为匹配缴款修改历史数值。
     """
+    request = build_income_tax_declaration(body)
     result = dispatch(DeclareIncomeTax(
         account_id=account_id,
         operator=operator,
-        period=body.period,
+        period=request.period,
         force=force,
-        declared_prepaid_cumulative=body.declared_prepaid_cumulative,
-        tax_supplement=body.tax_supplement,
-        actual_tax_payable=body.actual_tax_payable,
-        reduction_amount=body.reduction_amount,
-        special_business_prepaid=body.special_business_prepaid,
-        form_version=body.form_version,
-        source_evidence=body.source_evidence,
-        notes=body.notes,
-        declared_at=body.declared_at,
+        declared_prepaid_cumulative=request.declared_prepaid_cumulative,
+        tax_supplement=request.tax_supplement,
+        actual_tax_payable=request.actual_tax_payable,
+        reduction_amount=request.reduction_amount,
+        special_business_prepaid=request.special_business_prepaid,
+        form_version=request.form_version,
+        source_evidence=request.source_evidence,
+        notes=request.notes,
+        declared_at=request.declared_at,
     ), db)
     return {"ok": True, "data": result}
 

@@ -130,16 +130,16 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 ## 选工具速查表（先对号入座，再填参数）
 - 录销售 → create_sale_order_with_invoice(customer_name, sale_date, issue_date, invoice_no, amount_with_tax, tax_amount, items, payment_method)
 - 录采购 → create_purchase_order_with_invoice(supplier_name, purchase_date, issue_date, invoice_no, amount_with_tax, tax_amount, items, payment_method)
-- 录收款 → create_receipt(receipt_type, amount, receipt_date, related_entity_type, related_entity_id, [bank_account_id])
-- 录付款 → create_payment(payment_type, amount, payment_date, related_entity_type, related_entity_id, [bank_account_id, withholding_tax_amount, tax_type, tax_period])
+- 录收款 → create_receipt(sale_order_id 或完整关联字段, amount, receipt_date, receipt_method, [bank_account_id])
+- 录付款 → create_payment(payment_type, amount, payment_date, payment_method, withholding_tax_amount, related_entity_type, related_entity_id, [bank_account_id, tax_type, tax_period])
 - 录费用 → create_expense(category, amount, expense_date, functional_category, payment_method, [description])
 - 录银行手续费/利息 → create_bank_entry(entry_type, amount, transaction_date, [description, bank_account_id])
 - 录固定资产 → create_fixed_asset(name, cost, purchase_date, useful_life, salvage_rate, [category])
 - 折旧计提 → batch_depreciate(period)
-- 月结 → month_end_close(period, [taxpayer_type, require_confirm])
-- 增值税申报 → declare_vat(period, [taxpayer_type])
-- 附加税申报 → declare_surcharge(period, urban_construction_tax_l1, education_surcharge_l1, local_education_surcharge_l1)
-- 企业所得税申报 → declare_income_tax(period, [declared_prepaid_cumulative, tax_supplement, actual_tax_payable, force])
+- 月结 → month_end_close(period, [force, require_confirm])；重复执行按命令层幂等规则不叠加，force=True 冲红重做
+- 增值税申报 → declare_vat(period, [taxpayer_type, declared_vat_l1, declared_at, source_evidence, force])
+- 附加税申报 → declare_surcharge(period, urban_construction_tax_l1, education_surcharge_l1, local_education_surcharge_l1, [declared_at, source_evidence])
+- 企业所得税申报 → declare_income_tax(period, special_business_prepaid, [declared_prepaid_cumulative, tax_supplement, actual_tax_payable, reduction_amount, force])
 - 缴税 → create_payment(payment_type=tax, tax_type, tax_period, amount=申报快照应缴额)
 - 红冲发票 → reverse_invoice(invoice_id, red_invoice_id, reason)
 - 红冲单据 → reverse_expense/reverse_receipt/reverse_payment(receipt_id/expense_id/payment_id)
@@ -206,7 +206,7 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 1. **写操作前用 dry_run**: 用户不确定时, 传 dry_run=True 先看金额计算和会计影响, 不写库
 2. **月结后不能补录**: 已月结月份禁止直接补录业务凭证, 走调整凭证
 3. **附加税是 L1 用户输入**: declare_surcharge 金额必须由用户从税务局申报表抄录, server 会返回 suggested_amounts 供参考但最终以用户输入为准
-4. **重复申报被拒绝**: 同一 period 不能重复 declare_vat / declare_surcharge
+4. **重复申报按命令层规则处理**: VAT/所得税重复申报拒绝，用户明确确认后 force=True 覆盖；附加税重复申报冲红重建。
 5. **红冲前先检查**: reverse_* 会检查原单状态, 已红冲的会拒绝, dry_run 可预查
 6. **发票红冲不级联收款**: reverse_invoice 不会自动 reverse_receipt, 需手动先红冲收款
 
@@ -467,7 +467,7 @@ def _guide_surcharge_declaration(ctx: dict, arguments: dict) -> dict:
 ## 申报流程
 
 1. **确认 VAT 已申报**: 附加税基于 VAT 应纳税额计算, 必须先 declare_vat
-2. **建议先 dry_run**: 调用 declare_surcharge(period=..., dry_run=True)
+2. **先拿官方金额，再 dry_run**: 三个金额都是必填外部事实；调用 declare_surcharge(period=..., urban_construction_tax_l1=..., education_surcharge_l1=..., local_education_surcharge_l1=..., dry_run=True)
    - server 会返回 suggested_amounts (公式计算值) 供参考
    - suggested_amounts 包含: 城建税/教育费附加/地方教育附加 + 计算依据
 3. **用户确认金额**: 把 suggested_amounts 给用户看, 问"税务局申报表上是这个数吗?"

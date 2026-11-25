@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, ConfigDict, computed_field
+from pydantic import BaseModel, Field, ConfigDict, computed_field, field_validator
 from typing import Optional, List
 from datetime import date, datetime
 from decimal import Decimal
@@ -473,6 +473,23 @@ class CashFlowStatement(BaseModel):
 
 
 # ── VAT / 附加税申报声明（L1 外部输入）──
+
+class MonthEndCloseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    period: str = Field(description="目标月份 YYYY-MM")
+    force: bool = Field(False, description="强制重跑：冲红旧结转凭证后按当前事实重做")
+    require_confirm: bool = Field(
+        False, description="存在未结转项目时先阻断在确认步；确认后传 False 继续")
+
+    @field_validator("period")
+    @classmethod
+    def validate_period(cls, value: str) -> str:
+        import re
+        if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", value):
+            raise ValueError("period 格式必须为 YYYY-MM")
+        return value
+
 
 class VATDeclarationCreate(BaseModel):
     period: str                    # "2026-Q2" | "2026-07"

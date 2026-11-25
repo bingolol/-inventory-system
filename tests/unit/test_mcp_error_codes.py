@@ -34,6 +34,56 @@ def test_mcp_tools_never_construct_error_without_code():
     assert offenders == [], f"BusinessError 缺少明确错误码: {offenders}"
 
 
+def test_mcp_has_no_manual_period_label_or_closed_message():
+    source = TOOLS_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    period_formats = [
+        node.lineno for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "strftime"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value == "%Y-%m"
+    ]
+    assert period_formats == [], f"不得手写属期 strftime: {period_formats}"
+    def _period_expression(node):
+        if isinstance(node, ast.Name):
+            return "period" in node.id.lower() or "date" in node.id.lower()
+        if isinstance(node, ast.Attribute):
+            return "period" in node.attr.lower() or "date" in node.attr.lower()
+        if isinstance(node, ast.Subscript):
+            return _period_expression(node.value)
+        return False
+
+    period_slices = [
+        node.lineno for node in ast.walk(tree)
+        if isinstance(node, ast.Subscript)
+        and isinstance(node.slice, ast.Constant) and node.slice.value == 7
+        and _period_expression(node.value)
+    ]
+    assert period_slices == [], f"不得手写属期 [:7] 切片: {period_slices}"
+    helper = next(node for node in tree.body
+                  if isinstance(node, ast.FunctionDef) and node.name == "_period_closed")
+    assert not any(isinstance(node, ast.Constant) and node.value == "user_message"
+                   for node in ast.walk(helper)), "PERIOD_CLOSED helper 不得手写 user_message"
+    offenders = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "BusinessError"):
+            continue
+        code = next((kw.value for kw in node.keywords if kw.arg == "code"), None)
+        if not (isinstance(code, ast.Attribute) and code.attr == "PERIOD_CLOSED"):
+            continue
+        data = next((kw.value for kw in node.keywords if kw.arg == "data"), None)
+        if isinstance(data, ast.Dict) and any(
+                isinstance(key, ast.Constant) and key.value == "user_message"
+                for key in data.keys):
+            offenders.append(node.lineno)
+    assert offenders == [], f"PERIOD_CLOSED 不得手写 user_message: {offenders}"
+
+
 def test_every_error_code_has_registry_entry():
     missing = [code.value for code in ErrorCode if code not in ERROR_REGISTRY]
     assert missing == []

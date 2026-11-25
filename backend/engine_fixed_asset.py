@@ -53,6 +53,34 @@ class FixedAssetEngine(BaseAssetEngine):
                          ) -> List[models.FixedAssetDepreciation]:
         return self._batch_depreciate(period)
 
+    def preview_batch_depreciate(self, period: str) -> list[dict]:
+        """按正式写入同一资格、日期、幂等与金额规则预览，不写任何事实。"""
+        assets = self.db.query(models.FixedAsset).filter(
+            models.FixedAsset.account_id == self.account_id,
+        ).all()
+        preview = []
+        for asset in assets:
+            if not self._is_eligible(asset, period) or not self._date_rule_ok(asset, period):
+                continue
+            existing = self.db.query(models.FixedAssetDepreciation).filter(
+                models.FixedAssetDepreciation.asset_id == asset.id,
+                models.FixedAssetDepreciation.period == period,
+            ).first()
+            if existing:
+                amount = existing.amount_l2
+                replayed = True
+            else:
+                amount = self.calculate_monthly(asset)
+                replayed = False
+            preview.append({
+                "asset_id": asset.id,
+                "name": asset.name,
+                "original_value": asset.original_value_l1,
+                "amount": amount,
+                "replayed": replayed,
+            })
+        return preview
+
     def _raise_asset_not_found(self, asset_id: int):
         raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND,
                             data={"asset_id": asset_id})

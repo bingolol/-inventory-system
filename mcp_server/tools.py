@@ -64,7 +64,10 @@ def _parse_date(d):
         try:
             return datetime.strptime(d, "%Y-%m-%d").date()
         except ValueError:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'无法解析日期: {d}'}) from None
+            try:
+                return datetime.fromisoformat(d).date()
+            except ValueError:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'无法解析日期: {d}'}) from None
     raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'无法解析日期: {d}'})
 
 
@@ -105,6 +108,15 @@ def _to_datetime(d, end_of_day=False):
     if end_of_day:
         return datetime.combine(d_obj, datetime.max.time())
     return datetime.combine(d_obj, datetime.min.time())
+
+
+def _period_closed(value, action: str, warnings=None):
+    from services.accounting_periods import period_label
+
+    data = {"period": period_label(value), "action": action}
+    if warnings:
+        data["warnings"] = warnings
+    return BusinessError(code=ErrorCode.PERIOD_CLOSED, data=data)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -157,8 +169,9 @@ def _check_business_date(biz_date, tool_name: str) -> tuple[bool, list]:
         warnings.append("无法确认该月份是否已月结, 请用户手动核实。")
 
     if is_closed:
+        from services.accounting_periods import period_label
         warnings.append(
-            f"{biz_date.strftime('%Y-%m')} 已月结 (损益已结转), "
+            f"{period_label(biz_date)} 已月结 (损益已结转), "
             f"补录会让该月报表失真。如确需补录, 请走调整凭证或反月结流程。"
         )
 
@@ -741,7 +754,7 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
     # 跨期 / 已月结校验（按业务日期，不按开票日期）
     is_closed, date_warnings = _check_business_date(sale_date, "create_sale_order_with_invoice")
     if is_closed:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录, 需要走调整凭证。', 'period': sale_date.strftime('%Y-%m'), 'action': '直接补录'})
+        raise _period_closed(sale_date, "直接补录", date_warnings)
 
     if dry_run:
         return _make_dry_run_result(
@@ -861,7 +874,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
     # 跨期 / 已月结校验（按业务日期，不按开票日期）
     is_closed, date_warnings = _check_business_date(purchase_date, "create_purchase_order_with_invoice")
     if is_closed:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录, 需要走调整凭证。', 'period': purchase_date.strftime('%Y-%m'), 'action': '直接补录'})
+        raise _period_closed(purchase_date, "直接补录", date_warnings)
 
     if dry_run:
         return _make_dry_run_result(
@@ -1161,6 +1174,7 @@ def create_bank_entry(arguments: dict) -> dict:
         description: str  描述
         bank_account_id: int  银行账户 ID (可选)
     """
+    from commands.base import _assert_period_open
     from commands.bank_commands import CreateBankEntry
 
     entry_type = arguments.get("entry_type")
@@ -1176,11 +1190,17 @@ def create_bank_entry(arguments: dict) -> dict:
 
     dry_run = bool(arguments.get("dry_run", False))
     amt = Decimal(str(amount))
-
-    # 跨期 / 已月结校验
-    is_closed, date_warnings = _check_business_date(transaction_date_str, "create_bank_entry")
-    if is_closed:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': transaction_date_str[:7], 'action': '直接补录'})
+    account_id = account_context.require_account_id()
+    command = CreateBankEntry(
+        account_id=account_id,
+        operator="ai",
+        entry_type=entry_type,
+        amount=float(amount),
+        transaction_date=transaction_date_str,
+        description=arguments.get("description", ""),
+        bank_account_id=arguments.get("bank_account_id"),
+    )
+    date_warnings = _period_warnings(_parse_date(transaction_date_str))
 
     hint = (
         "银行扣款: 借:6603 财务费用 贷:1002 银行存款。"
@@ -1189,6 +1209,10 @@ def create_bank_entry(arguments: dict) -> dict:
     )
 
     if dry_run:
+        tool_dispatcher.run_readonly(
+            lambda db, _aid: _assert_period_open(command, db),
+            account_id=account_id,
+        )
         return _make_dry_run_result(
             operation="create_bank_entry",
             amount_with_tax=amt,
@@ -1285,7 +1309,7 @@ def create_fixed_asset(arguments: dict) -> dict:
         )
 
     if is_closed:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录固定资产, 需要走调整流程。', 'period': purchase_date_str[:7], 'action': '直接补录'})
+        raise _period_closed(purchase_date_str, "直接补录", date_warnings)
 
     data = FixedAssetCreate(
         asset_code=asset_code,
@@ -1323,69 +1347,59 @@ def create_fixed_asset(arguments: dict) -> dict:
 
 
 def batch_depreciate(arguments: dict) -> dict:
-    """批量计提折旧。
-
-    对应 sim reset_and_run_all.run_month_close 第 1 步。
-    调用路径: dispatch(BatchDepreciateFixedAssets(period=...))
-    会计影响: 借:6601/6602 管理费用/销售费用 贷:1602 累计折旧。
-
-    参数:
-        period: str  目标月份 (YYYY-MM)
-        dry_run: bool  仅预演 (返回哪些资产会折旧+每月折旧金额), 不写库
-    """
+    """批量计提折旧；预演复用正式引擎的资格、幂等与金额规则。"""
+    from commands.base import _assert_period_open
     from commands.fixed_asset_commands import BatchDepreciateFixedAssets
+    from engine_fixed_asset import FixedAssetEngine
+    from services.accounting_periods import is_period_closed
+    from utils.period import validate_period
 
     period = arguments.get("period")
     if not period:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'period 必填 (YYYY-MM)'})
-    # 校验 period 格式 (YYYY-MM)
-    _validate_period_by_taxpayer(period, tool_name="month_end_close")
-    dry_run = bool(arguments.get("dry_run", False))
-
-    # 检查目标月份是否已月结：判据只取 services.accounting_periods.is_period_closed
-    already_closed = False
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "period 必填 (YYYY-MM)"})
     try:
-        from services.accounting_periods import is_period_closed as _is_period_closed
-        # period 是 YYYY-MM，取该月 1 号作为查询日期；判据内部按整月匹配
-        probe_date = _parse_date(f"{period}-01")
-        already_closed = tool_dispatcher.run_readonly(
-            lambda db, aid: _is_period_closed(db, aid, probe_date))
-    except Exception:
-        pass
+        validate_period(period)
+    except (TypeError, ValueError):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": f"period 格式必须为 YYYY-MM，收到：{period}"}) from None
+    dry_run = bool(arguments.get("dry_run", False))
+    account_id = account_context.require_account_id()
+    command = BatchDepreciateFixedAssets(account_id=account_id, operator="ai", period=period)
 
-    if already_closed and not dry_run:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'user_message': f'{period} 已经月结过了, 不能重复折旧。', 'period': period, 'action': '重复折旧'})
+    def _check_period(db, aid):
+        probe = _parse_date(f"{period}-01")
+        closed = is_period_closed(db, aid, probe)
+        _assert_period_open(command, db)
+        return closed
 
-    # dry_run: 预览哪些资产会折旧 + 每月折旧金额
+    already_closed = tool_dispatcher.run_readonly(_check_period, account_id=account_id)
+
     if dry_run:
         def _preview(db, aid):
-            import models
-            from decimal import Decimal, ROUND_HALF_UP
-            assets = db.query(models.FixedAsset).filter(
-                models.FixedAsset.account_id == aid,
-                models.FixedAsset.status == "在用",
-            ).all()
-            preview = []
-            total = Decimal("0")
-            for a in assets:
-                monthly = (Decimal(str(a.original_value_l1)) * (Decimal("1") - Decimal(str(a.salvage_rate_l3)))
-                           / Decimal(str(a.useful_life_l3))).quantize(Q2, rounding=ROUND_HALF_UP)
-                preview.append({
-                    "id": a.id, "name": a.name,
-                    "original_value": float(a.original_value_l1),
-                    "monthly_depreciation": float(monthly),
-                })
-                total += monthly
-            return {"assets": preview, "total": float(total), "count": len(preview)}
+            rows = FixedAssetEngine(db, aid).preview_batch_depreciate(period)
+            return {
+                "assets": [
+                    {
+                        "id": row["asset_id"],
+                        "name": row["name"],
+                        "original_value": float(row["original_value"]),
+                        "monthly_depreciation": float(row["amount"]),
+                        "replayed": row["replayed"],
+                    }
+                    for row in rows
+                ],
+                "total": float(sum((row["amount"] for row in rows), Decimal("0"))),
+                "count": sum(1 for row in rows if row["amount"] > 0),
+            }
 
-        preview_data = tool_dispatcher.run_readonly(_preview)
+        preview_data = tool_dispatcher.run_readonly(_preview, account_id=account_id)
         return _make_dry_run_result(
             operation="batch_depreciate",
             extra={
                 "period": period,
                 "already_closed": already_closed,
                 "preview": preview_data,
-                "warnings": ([f"{period} 已月结, 实际折旧会被拒绝。"] if already_closed else []),
+                "warnings": [],
             },
             accounting_hint=f"月度折旧计提: {preview_data['count']} 个资产, 合计 {preview_data['total']:.2f}。",
         )
@@ -1404,85 +1418,59 @@ def batch_depreciate(arguments: dict) -> dict:
 # 14-15. 税务申报: declare_vat / declare_surcharge
 # ══════════════════════════════════════════════════════════════
 def declare_vat(arguments: dict) -> dict:
-    """提交增值税申报。
+    """提交增值税申报；输入、属期解析和重复快照规则与 HTTP 共用。"""
+    from commands.tax_declaration_commands import DeclareVAT, prepare_vat_declaration
+    from services.finance_entry import build_vat_declaration
 
-    对应 sim run_declarations_and_validate.submit_declarations 的 VAT 部分。
-    调用路径: dispatch(DeclareVAT(period=..., taxpayer_type=...))
-
-    期间格式:
-    - 小规模纳税人: YYYY-QQ (如 2026-Q2), 按季度申报
-    - 一般纳税人: YYYY-MM (如 2026-06), 按月申报
-
-    参数:
-        period: str  申报期间 (格式随纳税人类型变化)
-        taxpayer_type: str  纳税人类型 (小规模纳税人/一般纳税人, 空则按属期节奏校验身份历史)
-    """
-    from commands.tax_declaration_commands import DeclareVAT
-
-    period = arguments.get("period")
-    # 校验 period 格式与纳税人类型匹配 (小规模 YYYY-QQ / 一般纳税人 YYYY-MM)
-    taxpayer_type = _validate_period_by_taxpayer(period, tool_name="declare_vat")
-    if arguments.get("taxpayer_type"):
-        taxpayer_type = arguments["taxpayer_type"]
     dry_run = bool(arguments.get("dry_run", False))
-
-    # 重复申报校验: 同一 period 不能重复申报 VAT
-    def _check_existing_vat(db, aid):
-        from crud.finance import get_vat_declaration
-        existing = get_vat_declaration(db, aid, period)
-        if existing:
-            # B 类（§2.9）：申报金额的 NULL 是「不知道」，缺值当 0 会静默改写重复申报提示
-            if existing.total_revenue_l1 is None:
-                raise BusinessError(
-                    code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                    data={"field": "total_revenue_l1", "field_label": "增值税申报销售额"},
-                )
-            if existing.vat_payable_l1 is None:
-                raise BusinessError(
-                    code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                    data={"field": "vat_payable_l1", "field_label": "增值税应纳税额"},
-                )
-            return {
-                "id": existing.id,
-                "total_revenue_l1": float(existing.total_revenue_l1),
-                "vat_payable_l1": float(existing.vat_payable_l1),
-            }
-        return None
-
-    existing_vat = tool_dispatcher.run_readonly(_check_existing_vat)
-    if existing_vat and not dry_run:
-        raise BusinessError(code=ErrorCode.DUPLICATE_DECLARATION, data={'existing_declaration': existing_vat, 'user_message': f'{period} 已经申报过增值税了, 不能重复申报。要先撤销旧申报才能重新申报。', 'period': period, 'tax_type_label': '增值税', 'declaration_id': existing_vat['id']})
+    request = build_vat_declaration({
+        key: value for key, value in arguments.items()
+        if key not in ("dry_run", "force")
+    })
+    force = bool(arguments.get("force", False))
+    account_id = account_context.require_account_id()
 
     if dry_run:
+        def _preview(db, aid):
+            resolved, existing = prepare_vat_declaration(
+                db, aid, request.period, request.taxpayer_type, force,
+                allow_existing=True)
+            return {
+                "period": request.period,
+                "taxpayer_type": resolved["taxpayer_type"],
+                "existing_declaration": (
+                    {"id": existing.id, "period": existing.period}
+                    if existing else None
+                ),
+            }
+
+        preview = tool_dispatcher.run_readonly(_preview, account_id=account_id)
         return _make_dry_run_result(
             operation="declare_vat",
-            extra={
-                "period": period,
-                "taxpayer_type": taxpayer_type,
-                "existing_declaration": existing_vat,
-                "warnings": ([f"{period} 已存在 VAT 申报 (id={existing_vat['id']}), 实际申报会被拒绝。"]
-                             if existing_vat else []),
-            },
-            accounting_hint="VAT 申报会生成应交税费凭证, 不可重复申报。",
+            extra=preview,
+            accounting_hint="VAT 申报会生成应交税费凭证；force=True 才覆盖已有快照。",
         )
 
     result = tool_dispatcher.execute_command(
         DeclareVAT,
-        period=period,
-        taxpayer_type=taxpayer_type,
+        period=request.period,
+        taxpayer_type=request.taxpayer_type,
+        declared_vat_l1=request.declared_vat_l1,
+        declared_at=request.declared_at,
+        source_evidence=request.source_evidence,
+        force=force,
     )
     return {
         "ok": True,
         "operation": "declare_vat",
-        "period": period,
-        "taxpayer_type": taxpayer_type,
+        "period": request.period,
         "result": _safe_serialize(result),
         "accounting_hint": (
             "VAT 申报: 发票是销项税真相源 (BR-1, BR-27), 申报金额由系统按政策计算, 不是 agent 自己算。"
             "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
             "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
             "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
-            "增值税申报删除前必须调用 reverse_journal('vat_transfer_out', declaration_id, force=True)。"
+            "增值税申报覆盖前必须走 force=True，由命令层冲红旧转账凭证并保留审计。"
         ),
     }
 
@@ -1511,86 +1499,28 @@ def _surcharge_suggested_amounts(vat_payable_l1: Decimal, ref_date: date,
 
 
 def declare_surcharge(arguments: dict) -> dict:
-    """提交附加税申报 (城建税/教育费附加/地方教育附加)。
+    """提交附加税申报；三个金额是外部事实，重复申报按命令层规则重建。"""
+    from commands.tax_declaration_commands import DeclareSurcharge, prepare_surcharge_declaration
+    from services.finance_entry import build_surcharge_declaration
 
-    对应 sim run_declarations_and_validate.submit_declarations 的 Surcharge 部分。
-    调用路径: dispatch(DeclareSurcharge(period=..., urban_construction_tax_l1=..., ...))
-
-    附加税申报是 L1 外部输入 (用户实际要交多少税), 不是系统派生值。
-    三个税额 (urban_construction_tax_l1/education_surcharge_l1/local_education_surcharge_l1)
-    必须由用户根据增值税报表实际申报得出后录入, 系统不做自动计算、不派生、不从 VAT 反推。
-    系统职责: 将用户输入过账为凭证 (借 640302/640303/640304, 贷 222110/222111/222112),
-    级联重算所得税与期间损益结转, 并在 IS/BS 报表中动态反映。
-
-    附加税随增值税申报周期: 小规模按季度, 一般纳税人按月。
-    城建税享受六税两费减半, 教育费附加/地方教育附加季度销售额 ≤30 万免征 (财税〔2016〕12号)。
-    这些免征/减半规则由用户在申报时自行判断并填入相应金额, 系统不会自动应用。
-
-    参数:
-        period: str  申报期间 (与 VAT 期间一致)
-        urban_construction_tax_l1: float  城建税金额 (用户从税务局申报表抄录)
-        education_surcharge_l1: float  教育费附加金额
-        local_education_surcharge_l1: float  地方教育附加金额
-        notes: str  备注
-    """
-    from commands.tax_declaration_commands import DeclareSurcharge
-
-    period = arguments.get("period")
-    # 校验 period 格式与纳税人类型匹配 (小规模 YYYY-QQ / 一般纳税人 YYYY-MM)
-    _validate_period_by_taxpayer(period, tool_name="declare_surcharge")
-
-    urban = arguments.get("urban_construction_tax_l1")
-    edu = arguments.get("education_surcharge_l1")
-    local_edu = arguments.get("local_education_surcharge_l1")
     dry_run = bool(arguments.get("dry_run", False))
+    request = build_surcharge_declaration({
+        key: value for key, value in arguments.items() if key != "dry_run"
+    })
+    account_id = account_context.require_account_id()
 
-    # 重复申报校验: 同一 period 不能重复申报附加税
-    def _check_existing_surcharge(db, aid):
-        from crud.finance import get_surcharge_declaration
-        existing = get_surcharge_declaration(db, aid, period)
-        if existing:
-            # B 类（§2.9）：附加税申报金额的 NULL 是「不知道」，缺值当 0 会静默改写重复申报提示
-            for field, label in (
-                ("urban_construction_tax_l1", "城建税应纳税额"),
-                ("education_surcharge_l1", "教育费附加应纳税额"),
-                ("local_education_surcharge_l1", "地方教育附加应纳税额"),
-            ):
-                if getattr(existing, field) is None:
-                    raise BusinessError(
-                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                        data={"field": field, "field_label": label},
-                    )
-            return {
-                "id": existing.id,
-                "urban": float(existing.urban_construction_tax_l1),
-                "edu": float(existing.education_surcharge_l1),
-                "local_edu": float(existing.local_education_surcharge_l1),
-            }
-        return None
-
-    existing_sg = tool_dispatcher.run_readonly(_check_existing_surcharge)
-    if existing_sg and not dry_run:
-        raise BusinessError(code=ErrorCode.DUPLICATE_DECLARATION, data={'existing_declaration': existing_sg, 'user_message': f'{period} 已经申报过附加税了, 不能重复申报。要先撤销旧申报才能重新申报。', 'period': period, 'tax_type_label': '附加税', 'declaration_id': existing_sg['id']})
-
-    # 算 suggested_amounts 供用户参考 (不强制使用, 最终以用户输入为准)
     def _calc_suggested(db, aid):
         from models_finance import VATDeclaration
         from policy.entity_profile import load_profile
-        # 建议值按所属期画像取身份，主体类型变更后回溯历史期间不失真。
-        if "Q" in period:
-            year, q_num = parse_quarter(period)
+        if "Q" in request.period:
+            year, q_num = parse_quarter(request.period)
             ref_date = quarter_start_date(year, q_num)
         else:
-            year, month = validate_period(period)
+            year, month = validate_period(request.period)
             ref_date = date(year, month, 1)
         profile = load_profile(db, aid, ref_date=ref_date)
-        surcharge_halved_l3 = bool(profile.surcharge_halved_l3)
-        # 查当期 VAT 申报的 vat_payable_l1
         from crud.finance import get_vat_declaration
-        vat = get_vat_declaration(db, aid, period)
-        if not vat:
-            return None
-        # B 类（§2.9）：增值税应纳税额的 NULL 是「不知道」，缺值当 0 会静默改写附加税建议值
+        vat = get_vat_declaration(db, aid, request.period)
         if vat.vat_payable_l1 is None:
             raise BusinessError(
                 code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
@@ -1598,35 +1528,31 @@ def declare_surcharge(arguments: dict) -> dict:
             )
         vat_payable_l1 = Decimal(str(vat.vat_payable_l1))
         if vat_payable_l1 <= 0:
-            return {"urban": 0, "edu": 0, "local_edu": 0, "vat_payable_l1": float(vat_payable_l1),
+            return {"urban": 0, "edu": 0, "local_edu": 0,
+                    "vat_payable_l1": float(vat_payable_l1),
                     "note": "VAT 应纳为 0 或负数 (留抵), 无附加税可计提。"}
-        # 教育附加/地方教育附加: 财税〔2016〕12号，季度销售额不超过 30 万元(含本数)免征；
-        # 这是附加税免征规则，不能改用增值税起征点函数（2026 年正好 30 万增值税要全额计税，但教育附加仍免征）。
         taxpayer_type = profile.vat_type
-        # 查季度合计销售额判断是否免征
-        if "Q" in period:
-            q_periods = [period]
-        else:
-            q_periods = ([month_period_to_quarter(period)]
-                         if taxpayer_type == "small_scale" else [period])
+        q_periods = ([request.period] if "Q" in request.period else
+                     ([month_period_to_quarter(request.period)]
+                      if taxpayer_type == "small_scale" else [request.period]))
         q_vats = db.query(VATDeclaration).filter(
             VATDeclaration.account_id == aid,
             VATDeclaration.period.in_(q_periods),
         ).all()
-        # B 类（§2.9）：季度申报销售额的 NULL 是「不知道」，缺值当 0 会静默改写教育附加免征判定
-        for v in q_vats:
-            if v.total_revenue_l1 is None:
+        for row in q_vats:
+            if row.total_revenue_l1 is None:
                 raise BusinessError(
                     code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
                     data={"field": "total_revenue_l1", "field_label": "增值税申报销售额",
-                          "details": f"期间 {v.period} 的申报缺销售额"},
+                          "details": f"期间 {row.period} 的申报缺销售额"},
                 )
-        quarterly_revenue = sum((Decimal(str(v.total_revenue_l1)) for v in q_vats), Decimal("0"))
-        exempt_threshold = Decimal(str(EDU_SURCHARGE_QUARTERLY_EXEMPTION.value))
-        edu_exempt = (taxpayer_type == "small_scale" and is_edu_surcharge_exempt(quarterly_revenue))
+        quarterly_revenue = sum(
+            (Decimal(str(row.total_revenue_l1)) for row in q_vats), Decimal("0"))
+        edu_exempt = (taxpayer_type == "small_scale"
+                      and is_edu_surcharge_exempt(quarterly_revenue))
         amounts = _surcharge_suggested_amounts(
-            vat_payable_l1, ref_date, surcharge_halved_l3, edu_exempt,
-            profile.urban_tax_rate_tier)
+            vat_payable_l1, ref_date, bool(profile.surcharge_halved_l3),
+            edu_exempt, profile.urban_tax_rate_tier)
         return {
             "urban": float(amounts["urban"]),
             "edu": float(amounts["edu"]),
@@ -1634,51 +1560,53 @@ def declare_surcharge(arguments: dict) -> dict:
             "vat_payable_l1": float(vat_payable_l1),
             "quarterly_revenue": float(quarterly_revenue),
             "edu_exempt": edu_exempt,
-            "edu_exempt_threshold": float(exempt_threshold),
-            "surcharge_halved_l3": surcharge_halved_l3,
-            "note": "公式参考值, 实际金额以税务局申报表为准。"
+            "edu_exempt_threshold": float(EDU_SURCHARGE_QUARTERLY_EXEMPTION.value),
+            "surcharge_halved_l3": bool(profile.surcharge_halved_l3),
+            "note": "公式参考值, 实际金额以税务局申报表为准。",
         }
 
-    try:
-        suggested = tool_dispatcher.run_readonly(_calc_suggested)
-    except Exception:
-        suggested = None
-
-    # 金额校验 (实际申报时三个金额必须齐全)
-    if not dry_run and (urban is None or edu is None or local_edu is None):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'suggested_amounts': suggested, 'details': f'附加税是 L1 用户输入: urban_construction_tax_l1 / education_surcharge_l1 / local_education_surcharge_l1 三个金额必须由用户提供 (从税务局申报表抄录)。参考值 (公式计算, 非强制): {suggested}'})
+    def _preview(db, aid):
+        _vat, existing = prepare_surcharge_declaration(db, aid, request.period)
+        return {
+            "period": request.period,
+            "user_input": {
+                "urban": float(request.urban_construction_tax_l1),
+                "edu": float(request.education_surcharge_l1),
+                "local_edu": float(request.local_education_surcharge_l1),
+            },
+            "suggested_amounts": _calc_suggested(db, aid),
+            "existing_declaration": (
+                {"id": existing.id, "period": existing.period}
+                if existing else None
+            ),
+        }
 
     if dry_run:
+        preview = tool_dispatcher.run_readonly(_preview, account_id=account_id)
         return _make_dry_run_result(
             operation="declare_surcharge",
-            extra={
-                "period": period,
-                "user_input": {"urban": urban, "edu": edu, "local_edu": local_edu},
-                "suggested_amounts": suggested,
-                "existing_declaration": existing_sg,
-                "warnings": ([f"{period} 已存在附加税申报 (id={existing_sg['id']}), 实际申报会被拒绝。"]
-                             if existing_sg else []),
-            },
+            extra=preview,
             accounting_hint=(
-                "附加税申报 (L1 用户输入): 借:6403 税金及附加 贷:222101/222102/222110。"
+                "附加税申报 (L1 用户输入): 借:6403 税金及附加 贷:222110/222111/222112 应交税费。"
                 "建议把 suggested_amounts 给用户参考, 最终金额以用户从税务局申报表抄录的为准。"
             ),
         )
 
     result = tool_dispatcher.execute_command(
         DeclareSurcharge,
-        period=period,
-        urban_construction_tax_l1=Decimal(str(urban)),
-        education_surcharge_l1=Decimal(str(edu)),
-        local_education_surcharge_l1=Decimal(str(local_edu)),
-        notes=arguments.get("notes", ""),
+        period=request.period,
+        urban_construction_tax_l1=request.urban_construction_tax_l1,
+        education_surcharge_l1=request.education_surcharge_l1,
+        local_education_surcharge_l1=request.local_education_surcharge_l1,
+        notes=request.notes,
+        declared_at=request.declared_at,
+        source_evidence=request.source_evidence,
     )
     return {
         "ok": True,
         "operation": "declare_surcharge",
-        "period": period,
+        "period": request.period,
         "result": _safe_serialize(result),
-        "suggested_amounts": suggested,
         "accounting_hint": (
             "附加税申报 (L1 用户输入): 借:640302/640303/640304 税金及附加 贷:222110/222111/222112 应交税费。"
             "金额来自用户根据增值税报表实际申报得出后录入, 不是系统派生, 系统不做自动计算。"
@@ -1691,81 +1619,62 @@ def declare_surcharge(arguments: dict) -> dict:
 # 15b. 企业所得税预缴申报: declare_income_tax
 # ══════════════════════════════════════════════════════════════
 def declare_income_tax(arguments: dict) -> dict:
-    """提交企业所得税预缴申报（A200000 外部申报事实）。
+    """提交企业所得税预缴申报；官方事实字段与 HTTP 共用，不补默认值。"""
+    from commands.tax_declaration_commands import (
+        DeclareIncomeTax,
+        prepare_income_tax_declaration,
+        validate_income_tax_fact_formula,
+    )
+    from services.finance_entry import build_income_tax_declaration
 
-    只记录外部申报事实，不生成凭证；所得税计提仍由月结 tax_income 完成。
-    A200000 第30行 = 本年累计已预缴所得税额；第32行 = 本期应补（退）所得税额。
-    """
-    from commands.tax_declaration_commands import DeclareIncomeTax
-
-    period = arguments.get("period") or ""
-    # 与 API 同一属期口径：YYYY-Qn 季度预缴或 YYYY 年度汇算清缴
-    if not (len(period) == 4 and period.isdigit()):
-        if "-Q" not in period:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'period 必填且必须为 YYYY-Qn（如 2026-Q3）或 YYYY（年度汇算清缴）'})
-        year_s, quarter_s = period.split("-Q", 1)
-        if len(year_s) != 4 or not year_s.isdigit() or quarter_s not in ("1", "2", "3", "4"):
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'period 必须为 YYYY-Qn 且季度取 1-4（如 2026-Q3），或 YYYY 年度'})
     dry_run = bool(arguments.get("dry_run", False))
+    request = build_income_tax_declaration({
+        key: value for key, value in arguments.items()
+        if key not in ("dry_run", "force")
+    })
     force = bool(arguments.get("force", False))
-
-    declared_prepaid = arguments.get("declared_prepaid_cumulative")
-    tax_supplement = arguments.get("tax_supplement")
-    actual_tax_payable = arguments.get("actual_tax_payable")
-    reduction_amount = arguments.get("reduction_amount")
-    special_prepaid = arguments.get("special_business_prepaid", 0)
+    account_id = account_context.require_account_id()
 
     def _read_estimate(db, aid):
         from crud.finance import generate_income_tax_prepayment
-        year = int(period[:4])
-        q = int(period.split("-Q")[1]) if "-Q" in period else None
-        est = generate_income_tax_prepayment(db, aid, year, q)
-        # 这里的键是所得税预缴申报结果字段（generate_income_tax_prepayment 的返回形状），
-        # 其中 tax_payable 是本期应纳税额，与资产负债表行字段键、缴款实体取值分属三个命名空间。
-        # 这些键有按名消费方（如 declare 命令读 system["actual_tax_payable"]），属响应形状，
-        # 既不是 OperationResult.changes 那种无按名消费方的展示型描述，也不该改引实体枚举或报表行键。
+        parsed, _existing = prepare_income_tax_declaration(
+            db, aid, request.period, force, allow_existing=dry_run)
+        year, quarter = parsed[0], parsed[1]
+        validate_income_tax_fact_formula(
+            quarter,
+            request.actual_tax_payable,
+            request.declared_prepaid_cumulative,
+            request.tax_supplement,
+            request.special_business_prepaid,
+        )
+        estimate = generate_income_tax_prepayment(db, aid, year, quarter)
         return {
-            "operating_revenue": float(est["operating_revenue"]),
-            "operating_cost": float(est["operating_cost"]),
-            "actual_profit": float(est["actual_profit"]),
-            "tax_rate": float(est["tax_rate"]),
-            "tax_payable": float(est["tax_payable"]),
-            "actual_tax_payable": float(est["actual_tax_payable"]),
-            "prepaid_tax": float(est["prepaid_tax"]),
-            "tax_supplement": float(est["tax_supplement"]),
+            "operating_revenue": float(estimate["operating_revenue"]),
+            "operating_cost": float(estimate["operating_cost"]),
+            "actual_profit": float(estimate["actual_profit"]),
+            "tax_rate": float(estimate["tax_rate"]),
+            "tax_payable": float(estimate["tax_payable"]),
+            "actual_tax_payable": float(estimate["actual_tax_payable"]),
+            "prepaid_tax": float(estimate["prepaid_tax"]),
+            "tax_supplement": float(estimate["tax_supplement"]),
         }
 
-    estimate = tool_dispatcher.run_readonly(_read_estimate)
+    estimate = tool_dispatcher.run_readonly(_read_estimate, account_id=account_id)
 
     def _read_existing(db, aid):
-        from models_finance import IncomeTaxDeclaration
-        row = db.query(IncomeTaxDeclaration).filter(
-            IncomeTaxDeclaration.account_id == aid,
-            IncomeTaxDeclaration.period == period,
-        ).first()
-        if not row:
-            return None
-        # B 类（§2.9）：应补税额的 NULL 是「不知道」，缺值当 0 会静默改写重复申报提示
-        if row.tax_supplement_l1 is None:
-            raise BusinessError(
-                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                data={"field": "tax_supplement_l1", "field_label": "企业所得税应补税额"},
-            )
-        return {"id": row.id, "tax_supplement_l1": float(row.tax_supplement_l1)}
-
-    existing = tool_dispatcher.run_readonly(_read_existing)
-    if existing and not force and not dry_run:
-        raise BusinessError(code=ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED, data={'existing_declaration': existing, 'period': period, 'tax_type_label': '企业所得税', 'declaration_id': existing['id']})
+        _parsed, existing = prepare_income_tax_declaration(
+            db, aid, request.period, force, allow_existing=True)
+        return ({"id": existing.id, "period": existing.period}
+                if existing else None)
 
     if dry_run:
+        existing = tool_dispatcher.run_readonly(_read_existing, account_id=account_id)
         return _make_dry_run_result(
             operation="declare_income_tax",
             extra={
-                "period": period,
+                "period": request.period,
                 "system_estimate": estimate,
                 "existing_declaration": existing,
-                "warnings": ([f"{period} 已存在所得税申报，正式提交需 force=True。"]
-                             if existing else []),
             },
             accounting_hint=(
                 "企业所得税申报只记录外部申报事实（第30行已预缴、第32行应补退），"
@@ -1773,27 +1682,24 @@ def declare_income_tax(arguments: dict) -> dict:
             ),
         )
 
-    declared_at = arguments.get("declared_at")
-    if declared_at is not None and not isinstance(declared_at, datetime):
-        declared_at = datetime.fromisoformat(str(declared_at))
     result = tool_dispatcher.execute_command(
         DeclareIncomeTax,
-        period=period,
+        period=request.period,
         force=force,
-        declared_prepaid_cumulative=(None if declared_prepaid is None else Decimal(str(declared_prepaid))),
-        tax_supplement=(None if tax_supplement is None else Decimal(str(tax_supplement))),
-        actual_tax_payable=(None if actual_tax_payable is None else Decimal(str(actual_tax_payable))),
-        reduction_amount=(None if reduction_amount is None else Decimal(str(reduction_amount))),
-        special_business_prepaid=Decimal(str(special_prepaid or 0)),
-        form_version=arguments.get("form_version", ""),
-        source_evidence=arguments.get("source_evidence", ""),
-        notes=arguments.get("notes", ""),
-        declared_at=declared_at,
+        declared_prepaid_cumulative=request.declared_prepaid_cumulative,
+        tax_supplement=request.tax_supplement,
+        actual_tax_payable=request.actual_tax_payable,
+        reduction_amount=request.reduction_amount,
+        special_business_prepaid=request.special_business_prepaid,
+        form_version=request.form_version,
+        source_evidence=request.source_evidence,
+        notes=request.notes,
+        declared_at=request.declared_at,
     )
     return {
         "ok": True,
         "operation": "declare_income_tax",
-        "period": period,
+        "period": request.period,
         "result": _safe_serialize(result),
         "system_estimate": estimate,
         "accounting_hint": "所得税申报只记录外部事实；计提凭证由月结生成，缴款时按 tax_type=income_tax 关联本快照。",
@@ -1804,70 +1710,29 @@ def declare_income_tax(arguments: dict) -> dict:
 # 16. 月结: month_end_close
 # ══════════════════════════════════════════════════════════════
 def month_end_close(arguments: dict) -> dict:
-    """月结 (折旧→算税→结转损益→年结→税务核对, 5 步自动执行)。
-
-    对应 sim reset_and_run_all.run_month_close。
-    调用路径: dispatch(MonthEndClose(period=...))
-    12 月会额外执行年结 (4103 → 4104 未分配利润)。
-    纳税人身份由引擎按属期身份段自动解析，不接受 taxpayer_type 入参（#88 死参数清理）。
-
-    参数:
-        period: str  目标月份 (YYYY-MM)
-    """
+    """月结；输入契约与 HTTP 共用，预演返回完整只读预检。"""
     from commands.month_end import MonthEndClose
+    from commands.month_end_preview import preview_month_close
+    from services.finance_entry import build_month_end
 
-    period = arguments.get("period")
-    # 校验 period 格式 (月结总是 YYYY-MM)
-    _validate_period_by_taxpayer(period, tool_name="month_end_close")
-    # #88 死参数清理：月结纳税人身份由引擎按属期身份段自动解析，
-    # 旧 taxpayer_type 入参不再被消费；显式拒绝而非无声忽略。
-    if arguments.get("taxpayer_type"):
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "月结不再接受 taxpayer_type 入参；"
-                             "纳税人身份由系统按属期身份历史自动解析，请删除该参数后重试"},
-        )
     dry_run = bool(arguments.get("dry_run", False))
-    # require_confirm: 月结是不可逆写操作, 默认要求用户确认 (传 require_confirm=False 可跳过)
-    require_confirm = arguments.get("require_confirm", True)
-    force = bool(arguments.get("force", False))
-
-    # 检查目标月份是否已月结：判据只取 services.accounting_periods.is_period_closed
-    already_closed = False
-    try:
-        from services.accounting_periods import is_period_closed as _is_period_closed
-        # period 是 YYYY-MM，取该月 1 号作为查询日期；判据内部按整月匹配
-        probe_date = _parse_date(f"{period}-01")
-        already_closed = tool_dispatcher.run_readonly(
-            lambda db, aid: _is_period_closed(db, aid, probe_date))
-    except Exception:
-        pass
-
-    # #168 月结前置「未结转项目」提示：判据在 commands.month_end 唯一实现，
-    # 这里只把它挂进现有 require_confirm 确认通道与 dry_run warnings 形态。
-    unclosed = None
-    def _check_unclosed(db, aid):
-        from commands.month_end import collect_unclosed_project_costs
-        return collect_unclosed_project_costs(db, aid, period)
-    try:
-        unclosed = tool_dispatcher.run_readonly(_check_unclosed)
-    except Exception:
-        logger.warning("月结前置未结转项目检查失败（不改变月结主流程）", exc_info=True)
-
-    if already_closed and not dry_run and not force:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'user_message': f'{period} 已经月结过了, 不能重复月结。', 'period': period, 'action': '重复月结'})
+    request = build_month_end({
+        key: value for key, value in arguments.items() if key != "dry_run"
+    })
+    account_id = account_context.require_account_id()
 
     if dry_run:
-        warnings = ([f"{period} 已月结, 实际月结会被拒绝。"] if already_closed
-                    else ["月结会执行 5 步, 生成凭证不可逆。执行前请确认用户已授权。"])
-        if unclosed:
-            warnings += unclosed["warnings"]
+        preview = tool_dispatcher.run_readonly(
+            lambda db, aid: preview_month_close(
+                db, aid, request.period, require_confirm=request.require_confirm),
+            account_id=account_id,
+        )
         return _make_dry_run_result(
             operation="month_end_close",
             extra={
-                "period": period,
-                "already_closed": already_closed,
-                "warnings": warnings,
+                "period": request.period,
+                "already_closed": preview["closed_state"]["closed"],
+                "preview": preview,
             },
             accounting_hint=(
                 "月结 5 步: (1) 折旧/摊销 (2) 增值税+附加税+所得税计提 "
@@ -1875,27 +1740,16 @@ def month_end_close(arguments: dict) -> dict:
             ),
         )
 
-    if require_confirm:
-        user_message = f'月结 {period} 不可撤销, 确认要执行吗? 用户确认后请重传 require_confirm=False。'
-        if unclosed:
-            user_message = ('月结前置提示——' + '；'.join(unclosed["warnings"])
-                            + '；月结不会自动结转项目成本。' + user_message)
-        raise BusinessError(code=ErrorCode.MONTH_END_CONFIRM_REQUIRED,
-                            data={'user_message': user_message, 'require_confirm': True,
-                                  'period': period, 'unclosed_projects': unclosed})
-
     result = tool_dispatcher.execute_command(
         MonthEndClose,
-        period=period,
-        force=force,
-        # 走到这里说明用户已在上面的 require_confirm 通道确认过；
-        # 命令层同款确认闸门必须以 require_confirm=False 放行，避免二次拦截。
-        require_confirm=False,
+        period=request.period,
+        force=request.force,
+        require_confirm=request.require_confirm,
     )
     return {
         "ok": True,
         "operation": "month_end_close",
-        "period": period,
+        "period": request.period,
         "result": _safe_serialize(result),
         "accounting_hint": (
             "月结 5 步: (1) 折旧/摊销计提 (2) 增值税+附加税+所得税计提 "
@@ -2480,10 +2334,10 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
         # 原单月份已月结检查 (warning, 不阻塞)；判据只取唯一入口
         if original_date and not already_reversed:
             try:
-                from services.accounting_periods import is_period_closed as _is_period_closed
+                from services.accounting_periods import is_period_closed as _is_period_closed, period_label
                 if _is_period_closed(db, aid, original_date):
                     warnings.append(
-                        f"原单日期 {original_date.strftime('%Y-%m')} 所在月份已月结, "
+                        f"原单日期 {period_label(original_date)} 所在月份已月结, "
                         f"红冲会让该月报表失真。如确需纠正, 建议走调整凭证。"
                     )
             except Exception:
@@ -3089,7 +2943,7 @@ def create_personal_advance(arguments: dict) -> dict:
 
     is_closed, date_warnings = _check_business_date(advance_date_str, "create_personal_advance")
     if is_closed:
-        raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={'warnings': date_warnings, 'user_message': '这个月份已经月结了, 不能直接补录。', 'period': advance_date_str[:7], 'action': '直接补录'})
+        raise _period_closed(advance_date_str, "直接补录", date_warnings)
 
     if dry_run:
         return _make_dry_run_result(
@@ -3419,6 +3273,102 @@ def _receipt_input_schema() -> dict:
     )
 
 
+def _finance_input_schema(model, *, notes: dict, enum_sources: dict | None = None,
+                         extra_properties: dict | None = None) -> dict:
+    schema = model.model_json_schema()
+    properties = schema.get("properties", {})
+    for name, values in (enum_sources or {}).items():
+        if name in properties:
+            properties[name] = {**properties[name], "enum": list(values)}
+    for name, note in notes.items():
+        if name in properties:
+            properties[name] = {**properties[name], "description": note}
+    properties.update(extra_properties or {})
+    properties["dry_run"] = {
+        "type": "boolean",
+        "default": False,
+        "description": "True 只做同一套输入与业务预检，不写库；通过也不承诺正式执行一定成功。",
+    }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": schema.get("required", []),
+        "additionalProperties": False,
+        "description": "参数定义来自后端共享输入模型；缺必填字段明确拒绝，不补默认值。",
+    }
+
+
+def _month_end_input_schema() -> dict:
+    from schemas.finance import MonthEndCloseRequest
+
+    return _finance_input_schema(
+        MonthEndCloseRequest,
+        notes={
+            "period": "目标月份 YYYY-MM，月份必须为 01-12",
+            "force": "强制重跑：冲红旧结转凭证后按当前事实重做",
+            "require_confirm": "存在未结转项目时先阻断在确认步；确认后传 False 继续",
+        },
+    )
+
+
+def _vat_input_schema() -> dict:
+    from schemas.finance import VATDeclarationCreate
+
+    return _finance_input_schema(
+        VATDeclarationCreate,
+        enum_sources={"taxpayer_type": VAT_FILING_TAXPAYER_TYPES},
+        notes={
+            "period": "小规模 YYYY-Qn / 一般纳税人 YYYY-MM，按身份历史解析",
+            "taxpayer_type": "可空；提供时用于校验与身份历史解析结果一致",
+            "declared_vat_l1": "实际申报应缴数；不传保持为空，不用测算值顶替",
+            "declared_at": "实际申报日期；不传保持为空",
+            "source_evidence": "申报查询页或回执等来源证据",
+        },
+        extra_properties={
+            "force": {"type": "boolean", "default": False,
+                      "description": "覆盖已存在的 VAT 申报快照"},
+        },
+    )
+
+
+def _surcharge_input_schema() -> dict:
+    from schemas.finance import SurchargeDeclarationCreate
+
+    return _finance_input_schema(
+        SurchargeDeclarationCreate,
+        notes={
+            "period": "与 VAT 申报属期一致",
+            "urban_construction_tax_l1": "用户从税务局申报表抄录的城建税金额",
+            "education_surcharge_l1": "用户从税务局申报表抄录的教育费附加金额",
+            "local_education_surcharge_l1": "用户从税务局申报表抄录的地方教育附加金额",
+            "declared_at": "实际申报日期；不传保持为空",
+            "source_evidence": "申报查询页或回执等来源证据",
+        },
+    )
+
+
+def _income_tax_input_schema() -> dict:
+    from schemas.finance import IncomeTaxDeclarationCreate
+
+    return _finance_input_schema(
+        IncomeTaxDeclarationCreate,
+        notes={
+            "period": "YYYY-Qn 季度预缴或 YYYY 年度汇算清缴",
+            "special_business_prepaid": "特定业务预缴所得税额；必须显式传，年度无此行填 0",
+            "declared_prepaid_cumulative": "官方累计已预缴所得税额；不传保持为空",
+            "tax_supplement": "官方应补（退）所得税额；不传保持为空",
+            "actual_tax_payable": "官方实际应纳所得税额；不传保持为空",
+            "reduction_amount": "官方减免所得税额；不传保持为空",
+            "declared_at": "实际申报日期；不传保持为空",
+            "source_evidence": "申报表或回执等来源证据",
+        },
+        extra_properties={
+            "force": {"type": "boolean", "default": False,
+                      "description": "覆盖已存在的所得税申报快照"},
+        },
+    )
+
+
 TOOL_TEMPLATES = [
     {
         'name': 'get_invoice_intake',
@@ -3728,21 +3678,13 @@ TOOL_TEMPLATES = [
             "用户说「申报增值税」「报税」「交 VAT」时用本 tool。"
             "申报金额由系统按政策计算 (发票是销项税真相源), 不是 agent 自己算。"
             "期间格式: 小规模 YYYY-QQ (按季, 如 2026-Q2) / 一般纳税人 YYYY-MM (按月, 如 2026-06)。"
-            "重复申报会被拒绝 (同 period 只能申报一次)。"
-            "支持 dry_run 预演 (会返回 existing_declaration 检查是否已申报)。"
+            "重复申报会被拒绝；force=True 可在用户明确确认后覆盖重建。"
+            "支持 dry_run 预演（会返回 existing_declaration 检查是否已申报）。"
             "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
             "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
             "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "period": {"type": "string", "description": "小规模 YYYY-QQ / 一般纳税人 YYYY-MM"},
-                "taxpayer_type": {"type": "string", "enum": list(VAT_FILING_TAXPAYER_TYPES), "description": "空则按期间格式解析（季度=小规模，月度=一般纳税人）"},
-                "dry_run": {"type": "boolean", "default": False},
-            },
-            "required": ["period"],
-        },
+        "inputSchema": _vat_input_schema(),
     },
     {
         "name": "declare_surcharge",
@@ -3750,20 +3692,9 @@ TOOL_TEMPLATES = [
             "用户说「申报附加税」「城建税怎么交」「教育费附加」时用本 tool。"
             "重要: 附加税是 L1 用户输入, 三个金额必须由用户从税务局申报表抄录, 不是系统派生!"
             "建议先 dry_run=True 拿 suggested_amounts (公式参考值) 给用户看, 用户确认后再正式申报。"
-            "重复申报会被拒绝。"
+            "重复申报按正式命令层规则冲红重建，不另设 MCP 拒绝。"
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "period": {"type": "string", "description": "小规模 YYYY-QQ / 一般纳税人 YYYY-MM"},
-                "urban_construction_tax_l1": {"type": "number", "description": "城建税金额 (用户从税务局申报表抄录)"},
-                "education_surcharge_l1": {"type": "number", "description": "教育费附加金额"},
-                "local_education_surcharge_l1": {"type": "number", "description": "地方教育附加金额"},
-                "notes": {"type": "string"},
-                "dry_run": {"type": "boolean", "default": False, "description": "True 返回 suggested_amounts 供用户参考"},
-            },
-            "required": ["period"],
-        },
+        "inputSchema": _surcharge_input_schema(),
     },
     {
         "name": "declare_income_tax",
@@ -3772,26 +3703,10 @@ TOOL_TEMPLATES = [
             "只记录外部申报事实, 不生成计提凭证; 计提仍由月结完成。"
             "第30行 declared_prepaid_cumulative = 本年累计已预缴所得税额; "
             "第32行 tax_supplement = 本期应补（退）所得税额。"
-            "两项不填时系统按利润表与政策测算; 填了则校验 A200000 公式。"
+            "两项不填时保持为空并标缺项待核，不用系统测算值顶替；填了则校验官方字段公式。"
             "重复申报拒绝, force=True 覆盖。支持 dry_run 返回系统测算参考。"
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "period": {"type": "string", "description": "YYYY-Qn（如 2026-Q3）"},
-                "declared_prepaid_cumulative": {"type": "number", "description": "A200000（2021年版）第30行：本年累计已预缴所得税额"},
-                "tax_supplement": {"type": "number", "description": "A200000（2021年版）第32行：本期应补（退）所得税额（累计实际应纳−累计已预缴−特定业务预缴）"},
-                "actual_tax_payable": {"type": "number", "description": "实际应纳所得税额（A200000（2021年版）第27−28行）; 不填用系统测算值"},
-                "reduction_amount": {"type": "number", "description": "减免所得税额（A200000（2021年版）第28行）; 不填用系统测算值"},
-                "special_business_prepaid": {"type": "number", "default": 0, "description": "特定业务预缴（征）所得税额（A200000（2021年版）第31行）"},
-                "form_version": {"type": "string", "description": "申报表版本/表单编号"},
-                "source_evidence": {"type": "string", "description": "申报表/回执等来源证据"},
-                "notes": {"type": "string"},
-                "force": {"type": "boolean", "default": False, "description": "覆盖已存在的申报快照"},
-                "dry_run": {"type": "boolean", "default": False},
-            },
-            "required": ["period"],
-        },
+        "inputSchema": _income_tax_input_schema(),
     },
     # ── 9. 月结 ──
     {
@@ -3800,22 +3715,12 @@ TOOL_TEMPLATES = [
             "用户说「月结」「结账」「月末处理」时用本 tool。"
             "5 步自动执行: 折旧→算税→结转损益→年结(仅12月)→税务核对。"
             "危险等级: 高 (会生成大量凭证, 不可逆)。"
-            "默认 require_confirm=True 会先抛 BusinessError 让 agent 问用户确认, "
-            "用户确认后重传 require_confirm=False 执行。"
-            "重复月结会被拒绝 (同月份只能月结一次)。"
-            "存在尚未结转到 6401 的项目归集成本时, 确认错误的 user_message 会附带"
-            "「未结转项目」提示 (项目名 + 未结转金额); 月结不自动结转, 确认后照常完成。"
-            "支持 dry_run 预演 (检查是否已月结)。"
+            "require_confirm 只控制未结转项目确认闸；通用操作确认由 skill 在执行前完成。"
+            "重复月结按命令层幂等规则执行，不叠加税务调整；force=True 可冲红重做。"
+            "存在尚未结转到 6401 的项目归集成本时, require_confirm=True 会返回确认错误。"
+            "支持 dry_run 预演 (返回完整月结预检)。"
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "period": {"type": "string", "description": "YYYY-MM"},
-                "dry_run": {"type": "boolean", "default": False},
-                "require_confirm": {"type": "boolean", "default": True, "description": "默认 True 先确认, False 直接执行"},
-            },
-            "required": ["period"],
-        },
+        "inputSchema": _month_end_input_schema(),
     },
     # ── 10. 报表 ──
     {

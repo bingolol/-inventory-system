@@ -459,7 +459,7 @@ class RecognizeBankTransactionHandler(CommandHandler):
 
 @dataclass
 class CreateBankEntry(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = "transaction_date"
     entry_type: str = ""           # "interest_income" | "bank_fee"
     amount: float = 0.0
     transaction_date: str = ""     # YYYY-MM-DD
@@ -494,17 +494,21 @@ class CreateBankEntryHandler(CommandHandler):
         else:
             bank_account_id = cmd.bank_account_id
 
+        try:
+            transaction_date = datetime.strptime(cmd.transaction_date, "%Y-%m-%d")
+        except ValueError:
+            transaction_date = datetime.fromisoformat(cmd.transaction_date)
         tx = BankEngine(db, cmd.account_id).record_transaction(
             bank_account_id=bank_account_id,
             transaction_type="inflow" if direction == "in" else "outflow",
             amount=amt,
-            transaction_date=datetime.strptime(cmd.transaction_date, "%Y-%m-%d"),
+            transaction_date=transaction_date,
             description=cmd.description or cmd.entry_type,
             business_kind=FlowBusinessKind.BANK_FEE_INTEREST,
         )
 
         post_bank_fee_journal(
-            db, cmd.account_id, amt, direction, cmd.transaction_date,
+            db, cmd.account_id, amt, direction, transaction_date.date(),
             EntityType.BANK_ENTRY.value, tx.id,
         )
 
