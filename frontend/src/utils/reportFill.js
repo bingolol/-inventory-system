@@ -5,7 +5,7 @@ export const STATEMENT_LABELS = {
   income_statement: '利润表（会小企02表）',
   cash_flow_statement: '现金流量表（会小企03表）',
 }
-const SHORT_STATEMENT_LABELS = {
+export const SHORT_STATEMENT_LABELS = {
   balance_sheet: '资产负债表', income_statement: '利润表', cash_flow_statement: '现金流量表',
 }
 export const PREFIX = { balance_sheet: 'BS', income_statement: 'IS', cash_flow_statement: 'CF' }

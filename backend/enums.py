@@ -584,6 +584,25 @@ KNOWLEDGE_TAX_TYPE_LABELS = {
 }
 
 
+class KnowledgeTargetType:
+    """知识规则目标类型；值集与标签经 /api/enums 下发。"""
+    REPORT_LINE = "report_line"
+    ACCOUNT = "account"
+    TAX_TYPE = "tax_type"
+    BUSINESS_SCENE = "business_scene"
+    TRANSACTION_SCENE = "transaction_scene"
+
+
+KNOWLEDGE_TARGET_TYPE_VALUES = _enum_values(KnowledgeTargetType)
+KNOWLEDGE_TARGET_TYPE_LABELS = {
+    KnowledgeTargetType.REPORT_LINE: "报表行",
+    KnowledgeTargetType.ACCOUNT: "科目",
+    KnowledgeTargetType.TAX_TYPE: "税种",
+    KnowledgeTargetType.BUSINESS_SCENE: "业务场景",
+    KnowledgeTargetType.TRANSACTION_SCENE: "交易场景",
+}
+
+
 class IntakeBusinessPurpose:
     """收件业务事实 purpose 的全域（schemas.intake_business.BusinessFacts.purpose 校验用）。
 
@@ -1006,6 +1025,7 @@ ENUM_LABELS = {
     "bank_balance_status": BANK_BALANCE_STATUS_LABELS,
     "payment_tax_type": PAYMENT_TAX_TYPE_LABELS,
     "knowledge_tax_type": KNOWLEDGE_TAX_TYPE_LABELS,
+    "knowledge_target_type": KNOWLEDGE_TARGET_TYPE_LABELS,
 }
 
 # ── 枚举导出映射（供 /api/enums 使用）──
@@ -1088,4 +1108,6 @@ ALL_ENUMS = {
     "declaration_tax_type": DECLARATION_TAX_TYPE_VALUES,
     # 知识规则税种目标（taxes.yaml 的 target_key）：与缴款税种是两个维度，不合并
     "knowledge_tax_type": KNOWLEDGE_TAX_TYPE_VALUES,
+    # 知识规则目标类型：页面分组与标签只从这里取
+    "knowledge_target_type": KNOWLEDGE_TARGET_TYPE_VALUES,
 }

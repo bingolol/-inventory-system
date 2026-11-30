@@ -36,7 +36,7 @@
         </thead>
         <tbody>
           <tr v-for="item in searchGaps" :key="`${item.target_type}:${item.target_key}`">
-            <td>{{ TARGET_TYPE_LABELS[item.target_type] || item.target_type }}</td>
+            <td>{{ targetTypeLabel(item.target_type) }}</td>
             <td>{{ targetLabel(item) }}</td>
             <td><span class="kr-badge" :class="`is-${item.status}`">{{ statusLabel(item.status) }}</span></td>
             <td>{{ item.gap_reason || '规则待补充' }}</td>
@@ -132,7 +132,7 @@
         </thead>
         <tbody>
           <tr v-for="item in gapItems" :key="`${item.target_type}:${item.target_key}`">
-            <td>{{ TARGET_TYPE_LABELS[item.target_type] || item.target_type }}</td>
+            <td>{{ targetTypeLabel(item.target_type) }}</td>
             <td>{{ targetLabel(item) }}</td>
             <td><span class="kr-badge" :class="`is-${item.status}`">{{ statusLabel(item.status) }}</span></td>
             <td>{{ item.rule_id ? `${item.rule_id} v${item.version ?? '-'}` : '规则待补充' }}</td>
@@ -167,19 +167,12 @@ import {
   getKnowledgeCoverage, getKnowledgeGaps, listKnowledgeRules,
 } from '../api/knowledge'
 import { handleError } from '../utils/errorHandler'
+import { SHORT_STATEMENT_LABELS } from '../utils/reportFill'
 import ReportRuleDetail from '../components/ReportRuleDetail.vue'
 import { useEnumsStore } from '../stores/enums'
 
 const enumsStore = useEnumsStore()
 
-const TARGET_TYPE_LABELS = {
-  report_line: '报表行', account: '科目', tax_type: '税种', business_scene: '业务场景',
-  transaction_scene: '交易场景',
-}
-const TARGET_TYPES = ['report_line', 'account', 'tax_type', 'business_scene', 'transaction_scene']
-const STATEMENT_LABELS = {
-  balance_sheet: '资产负债表', income_statement: '利润表', cash_flow_statement: '现金流量表',
-}
 // 税种标签唯一出处 /api/enums 的 knowledge_tax_type（backend/enums.KnowledgeTaxType）。
 // 知识规则目标域与缴款域取值不同（cit vs income_tax），这里只认知识域。
 const taxTypeLabel = (key) => enumsStore.getLabel('knowledge_tax_type', key) || key
@@ -213,7 +206,11 @@ const coverageError = ref('')
 const expandedKey = ref('')
 
 function statementLabel(statement) {
-  return STATEMENT_LABELS[statement] || statement
+  return SHORT_STATEMENT_LABELS[statement] || statement
+}
+
+function targetTypeLabel(type) {
+  return enumsStore.getLabel('knowledge_target_type', type) || type
 }
 
 function targetLabel(item) {
@@ -304,10 +301,10 @@ const coverageTargets = computed(() => {
   return items
 })
 
-const targetGroups = computed(() => TARGET_TYPES.map(type => ({
-  type,
-  label: TARGET_TYPE_LABELS[type],
-  options: coverageTargets.value.filter(item => item.target_type === type),
+const targetGroups = computed(() => enumsStore.knowledgeTargetTypeOptions.map(option => ({
+  type: option.value,
+  label: option.label,
+  options: coverageTargets.value.filter(item => item.target_type === option.value),
 })))
 
 const summaryCards = computed(() => {
@@ -332,9 +329,9 @@ const coverageGroups = computed(() => {
   const value = coverage.value
   if (!value) return []
   return [
-    { label: '资产负债表', group: value.reports?.balance_sheet },
-    { label: '利润表', group: value.reports?.income_statement },
-    { label: '现金流量表', group: value.reports?.cash_flow_statement },
+    { label: statementLabel('balance_sheet'), group: value.reports?.balance_sheet },
+    { label: statementLabel('income_statement'), group: value.reports?.income_statement },
+    { label: statementLabel('cash_flow_statement'), group: value.reports?.cash_flow_statement },
     { label: '科目', group: value.accounts },
     { label: '税种', group: value.taxes },
     { label: '业务场景', group: value.business_scenes },

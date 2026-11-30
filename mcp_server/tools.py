@@ -29,7 +29,8 @@ from errors import BusinessError, ErrorCode, invoice_input_error
 from lineage import reads
 from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
                    INVOICE_DIRECTION_VALUES,
-                   INVOICE_TYPE_VALUES, PAYMENT_METHOD_VALUES, PAYMENT_TAX_TYPE_VALUES,
+                   INVOICE_TYPE_VALUES, KNOWLEDGE_TARGET_TYPE_VALUES,
+                   PAYMENT_METHOD_VALUES, PAYMENT_TAX_TYPE_VALUES,
                    PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES)
 from domain.purchase_purpose import resolve_inventory_account_code
@@ -4139,7 +4140,7 @@ TOOL_TEMPLATES += [
                 'domain': {'type': 'string', 'enum': ['accounting', 'tax']},
                 'scope': {'type': 'string', 'enum': ['global', 'ledger']},
                 'status': {'type': 'string', 'enum': ['draft', 'active', 'superseded', 'retired']},
-                'target_type': {'type': 'string', 'enum': ['report_line', 'account', 'tax_type', 'business_scene', 'transaction_scene']},
+                'target_type': {'type': 'string', 'enum': list(KNOWLEDGE_TARGET_TYPE_VALUES)},
                 'target_key': {'type': 'string'},
                 'q': {'type': 'string'},
                 'as_of': {'type': 'string', 'description': '目标期末 YYYY-MM-DD'},

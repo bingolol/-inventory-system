@@ -69,6 +69,14 @@ def test_payment_and_knowledge_tax_domains_stay_separate():
     assert "cit" in knowledge and "cit" not in payment
 
 
+def test_knowledge_target_type_domain_matches_spec():
+    from knowledge.spec import TARGET_TYPES
+    payload = _payload()
+    assert tuple(payload["values"]["knowledge_target_type"]) == tuple(TARGET_TYPES)
+    assert payload["labels"]["knowledge_target_type"] == enums.KNOWLEDGE_TARGET_TYPE_LABELS
+    assert set(payload["labels"]["knowledge_target_type"]) == set(TARGET_TYPES)
+
+
 def test_labor_confirmation_choices_use_confirmed_domain_without_pending():
     from enums import LABOR_ENGAGEMENT_CONFIRMED_VALUES, LaborEngagement
     assert _payload()["values"]["labor_engagement_confirmed"] == LABOR_ENGAGEMENT_CONFIRMED_VALUES

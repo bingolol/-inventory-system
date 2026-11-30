@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildRowOptions, buildTraceDraftPayload, decisionPayload, displayAmount, fillRowsToTsv,
-  fillSourceText, filterFillRows, oldToNew, plainToMarkdown, reportTraceTitle, suggestionLabel,
-  warningImportPayload,
+  fillSourceText, filterFillRows, oldToNew, plainToMarkdown, reportTraceTitle,
+  SHORT_STATEMENT_LABELS, STATUS_LABELS, suggestionLabel, warningImportPayload,
 } from '../../src/utils/reportFill'
 
 const report = {
@@ -65,6 +65,11 @@ describe('照填清单工具', () => {
     expect(options.map(option => option.value)).toEqual(['BS-4', 'IS-1', 'CF-1'])
     expect(options[1].label).toContain('第1行')
     expect(options[1].name).toBe('一、营业收入')
+  })
+
+  it('共享报表简称与警告域的 waived 标签保持各自命名空间', () => {
+    expect(SHORT_STATEMENT_LABELS.balance_sheet).toBe('资产负债表')
+    expect(STATUS_LABELS.waived).toBe('已豁免')
   })
 
   it('导入载荷强制待确认、空值保持未知', () => {

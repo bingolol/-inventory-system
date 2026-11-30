@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { createPinia } from 'pinia'
 import KnowledgeRules from '../../src/views/KnowledgeRules.vue'
+import { useEnumsStore } from '../../src/stores/enums'
 import {
   getKnowledgeCoverage, getKnowledgeGaps, listKnowledgeRules,
 } from '../../src/api/knowledge'
@@ -138,8 +139,26 @@ const rule = {
   gap_reason: '',
 }
 
+const targetTypeLabels = {
+  report_line: '报表行', account: '科目', tax_type: '税种',
+  business_scene: '业务场景', transaction_scene: '交易场景',
+}
+
 function render() {
-  return mount(KnowledgeRules, { global: { plugins: [ElementPlus, createPinia()] } })
+  const pinia = createPinia()
+  const enumsStore = useEnumsStore(pinia)
+  enumsStore.enums = {
+    values: {
+      knowledge_target_type: Object.keys(targetTypeLabels),
+      knowledge_tax_type: ['cit'],
+    },
+    labels: {
+      knowledge_target_type: targetTypeLabels,
+      knowledge_tax_type: { cit: '企业所得税' },
+    },
+  }
+  enumsStore.status = 'success'
+  return mount(KnowledgeRules, { global: { plugins: [ElementPlus, pinia] } })
 }
 
 beforeEach(() => {
@@ -241,6 +260,8 @@ describe('规则库页面', () => {
     await flushPromises()
 
     expect(wrapper.vm.targetGroups.map(group => group.type)).toContain('transaction_scene')
+    expect(wrapper.vm.targetGroups.find(group => group.type === 'transaction_scene').label)
+      .toBe('交易场景')
     const target = wrapper.vm.coverageTargets
       .find(item => item.value === 'transaction_scene:personal_advance')
     expect(target.display).toBe('交易场景 个人垫付')

@@ -6,6 +6,7 @@ from typing import Mapping, Sequence
 
 import yaml
 
+from enums import KNOWLEDGE_TARGET_TYPE_VALUES
 from knowledge.registry import POLICY_FACT_KEYS
 from knowledge.targets import expected_target_map, validate_target
 
@@ -18,8 +19,7 @@ SOURCE_TYPES = (
 OFFICIAL_SOURCE_TYPES = ('law', 'regulation', 'official_guidance')
 VERIFICATION_STATUSES = ('verified', 'pending')
 GAP_STATUSES = ('pending', 'waived')
-TARGET_TYPES = ('report_line', 'account', 'tax_type', 'business_scene',
-                'transaction_scene')
+TARGET_TYPES = KNOWLEDGE_TARGET_TYPE_VALUES
 LEARNING_CARD_FIELDS = ('definition', 'judge_points', 'common_errors', 'impact')
 OFFICIAL_HOSTS = (
     'chinatax.gov.cn', 'mof.gov.cn', 'npc.gov.cn', 'gov.cn',

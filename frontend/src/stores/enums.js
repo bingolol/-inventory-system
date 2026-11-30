@@ -134,7 +134,10 @@ export const useEnumsStore = defineStore('enums', {
     paymentTaxTypeOptions(state) {
       if (state.status !== ENUMS_SUCCESS) return []
       return decodeEnumDomain(state.enums, 'payment_tax_type').options
-    }
+    },
+
+    // 知识规则目标类型分组（#383）：值与标签均随 /api/enums 下发
+    knowledgeTargetTypeOptions(state) { return optionsOf(state, 'knowledge_target_type') }
   },
 
   actions: {
