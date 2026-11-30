@@ -106,21 +106,21 @@ class TestKwOnlyWithBaseDataclass:
             note: str = "n/a"
 
         # 1. 全关键字传参
-        c1 = SubCmd(account_id=1, operator="boss", kind="sale")
-        assert (c1.account_id, c1.operator, c1.name, c1.kind, c1.note) == (1, "boss", "", "sale", "n/a")
+        c1 = SubCmd(account_id=7, operator="boss", kind="sale")
+        assert (c1.account_id, c1.operator, c1.name, c1.kind, c1.note) == (7, "boss", "", "sale", "n/a")
 
         # 2. 基类字段位置传参 + 子类字段关键字传参（与 Python 3.10+ 原生一致）
-        c2 = SubCmd(1, "boss", kind="sale", name="order-1")
+        c2 = SubCmd(7, "boss", kind="sale", name="order-1")
         assert c2.name == "order-1"
-        assert c2.account_id == 1
+        assert c2.account_id == 7
 
         # 3. 试图把子类字段当第 3 个位置实参传入 → 必须拒绝（即使必填关键字已齐）
         with pytest.raises(TypeError, match=r"takes 3 positional arguments"):
-            SubCmd(1, "boss", "order-1", kind="sale")
+            SubCmd(7, "boss", "order-1", kind="sale")
 
         # 4. 重复给同一基类字段传位置 + 关键字 → 必须拒绝
         with pytest.raises(TypeError, match="multiple values"):
-            SubCmd(1, "boss", account_id=2, kind="sale")
+            SubCmd(7, "boss", account_id=2, kind="sale")
 
         # 5. 签名参数类别校验：基类 POSITIONAL_OR_KEYWORD，子类 KEYWORD_ONLY
         sig = inspect.signature(SubCmd.__init__)
