@@ -498,13 +498,82 @@ def _record_startup_failure(title: str, detail: str) -> None:
         logger.error("启动失败原因写盘失败，原始原因见上一条日志: %s", write_error)
 
 
+# 启动不变量门禁钉死的测试文件：源码布局缺一即拒启；打包布局（无 tests/ 目录）整体跳过
+INVARIANT_TEST_FILES = (
+    "tests/invariants/test_truth_source_invariants.py",
+    # 错误通道护栏（幽灵码存在性 / HTTPException 白名单 / ValueError 限校验器）
+    "tests/invariants/test_error_channels.py",
+)
+
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+
+def _run_invariant_test_gate(project_root):
+    """启动硬约束第 2 段：不变量测试门禁。
+
+    源码布局（tests/ 目录存在）钉文件缺失 = 门禁被拆，拒绝启动；
+    打包布局只带 backend/ 没有 tests/，显式跳过本段，静态扫描与 ruff 照常。
+    """
+    if not os.path.isdir(os.path.join(project_root, "tests")):
+        logger.info("未发现 tests/ 目录（打包部署布局），跳过启动不变量测试；"
+                    "静态扫描与 ruff 检查照常执行")
+        return
+    test_files = [os.path.join(project_root, rel) for rel in INVARIANT_TEST_FILES]
+    missing = [t for t in test_files if not os.path.exists(t)]
+    if missing:
+        _record_startup_failure(
+            "启动不变量门禁钉文件缺失，拒绝启动："
+            + "、".join(os.path.relpath(t, project_root) for t in missing),
+            "钉文件被挪走或删除会让门禁静默失效；修法：恢复 tests/invariants/ 下被点名的文件，"
+            "或同步更新 main.py 的 INVARIANT_TEST_FILES。")
+        sys.exit(1)
+        return
+
+    import subprocess
+    import re as _re
+
+    logger.info("⏳ 跑不变量测试套件（约 2-3 秒）...")
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", *test_files,
+             "-q", "--tb=line", "--no-header", "--color=no"],
+            cwd=project_root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        _record_startup_failure(
+            "不变量测试超时（>60s），拒绝启动",
+            "手动跑一次看卡在哪：python -m pytest tests/invariants/test_truth_source_invariants.py -q")
+        sys.exit(1)
+        return
+    except FileNotFoundError:
+        _record_startup_failure(
+            "找不到 pytest，无法跑不变量测试，拒绝启动", "修法：pip install pytest")
+        sys.exit(1)
+        return
+
+    if result.returncode != 0:
+        _record_startup_failure(
+            "不变量测试失败，拒绝启动",
+            (result.stdout or "") + ("\n" + result.stderr if result.stderr else ""))
+        sys.exit(1)
+
+    m = _re.search(r"(\d+) passed", result.stdout)
+    n = m.group(1) if m else "?"
+    logger.info(f"✅ 不变量测试通过（{n} 个）")
+
+
 def _run_truth_source_hard_constraints():
     """启动硬约束检查：
     1. 静态扫描 backend/ 源码（毫秒级）
        - ERROR 级别违规 → sys.exit(1) 拒绝启动
        - WARNING 级别违规 → 打日志警告
-    2. 不变量测试 tests/invariants/test_truth_source_invariants.py（约 2-3 秒）
-    - 任意测试失败 → sys.exit(1) 拒绝启动
+    1b. Ruff F821/F401 静态检查
+    2. 不变量测试（钉文件清单见 INVARIANT_TEST_FILES，约 2-3 秒；
+       打包部署布局无 tests/ 目录时整体跳过本段）
+    - 任意 ERROR/测试失败 → sys.exit(1) 拒绝启动
     """
     if os.environ.get("SKIP_HARD_CONSTRAINTS") == "1":
         return
@@ -593,52 +662,7 @@ def _run_truth_source_hard_constraints():
             logger.warning("⚠️  Ruff F401 检查超时，跳过")
 
     # ── 2. 不变量测试 ──
-    import subprocess
-    import re as _re
-    project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    test_files = [
-        os.path.join(project_root, "tests", "invariants", "test_truth_source_invariants.py"),
-        # 错误通道护栏（幽灵码存在性 / HTTPException 白名单 / ValueError 限校验器），2026-10-24 起
-        os.path.join(project_root, "tests", "invariants", "test_error_channels.py"),
-    ]
-    missing = [t for t in test_files if not os.path.exists(t)]
-    for t in missing:
-        logger.warning(f"不变量测试文件不存在: {t}，跳过该文件")
-    test_files = [t for t in test_files if os.path.exists(t)]
-    if not test_files:
-        return
-
-    logger.info("⏳ 跑不变量测试套件（约 2-3 秒）...")
-    try:
-        result = subprocess.run(
-            [sys.executable, "-m", "pytest", *test_files,
-             "-q", "--tb=line", "--no-header", "--color=no"],
-            cwd=project_root,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    except subprocess.TimeoutExpired:
-        _record_startup_failure(
-            "不变量测试超时（>60s），拒绝启动",
-            "手动跑一次看卡在哪：python -m pytest tests/invariants/test_truth_source_invariants.py -q")
-        sys.exit(1)
-        return
-    except FileNotFoundError:
-        _record_startup_failure(
-            "找不到 pytest，无法跑不变量测试，拒绝启动", "修法：pip install pytest")
-        sys.exit(1)
-        return
-
-    if result.returncode != 0:
-        _record_startup_failure(
-            "不变量测试失败，拒绝启动",
-            (result.stdout or "") + ("\n" + result.stderr if result.stderr else ""))
-        sys.exit(1)
-
-    m = _re.search(r"(\d+) passed", result.stdout)
-    n = m.group(1) if m else "?"
-    logger.info(f"✅ 不变量测试通过（{n} 个）")
+    _run_invariant_test_gate(PROJECT_ROOT)
 
 
 # ── 图片上传API ──

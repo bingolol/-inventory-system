@@ -253,12 +253,16 @@ class Test反向StockMove同源:
 
         inv = db.query(Inventory).filter(Inventory.product_id == p.id).first()
         moves = db.query(StockMove).filter(StockMove.product_id == p.id).all()
-        # 求和时考虑方向：quantity>0 入库加，quantity<0 出库/退货减
-        sum_total_cost = sum(
-            (Decimal(str(m.total_cost_l2 or 0)) if Decimal(str(m.quantity_l1)) > 0
-             else -Decimal(str(m.total_cost_l2 or 0)))
-            for m in moves
-        )
+
+        def _signed_total_cost(move):
+            # NULL 成本不许默认抹平成 0：缺值直接红，否则「成本丢失」会被这条求和吞掉
+            assert move.total_cost_l2 is not None, (
+                f"StockMove id={move.id} total_cost_l2 为空，库存求和拒绝默认抹平")
+            cost = Decimal(str(move.total_cost_l2))
+            # 求和时考虑方向：quantity>0 入库加，quantity<0 出库/退货减
+            return cost if Decimal(str(move.quantity_l1)) > 0 else -cost
+
+        sum_total_cost = sum((_signed_total_cost(m) for m in moves), Decimal("0"))
 
         assert inv.total_value_l4 == sum_total_cost, (
             f"库存账面价值 {inv.total_value_l4} ≠ StockMove 求和 {sum_total_cost}。"

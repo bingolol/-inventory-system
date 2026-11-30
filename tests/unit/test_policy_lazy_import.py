@@ -9,7 +9,7 @@ entity_profile 的顶层 `from models import Account` 就取不到 Account——
 改回急切导入也不会有测试红，所以补了这组用例。这里钉住三件事——`import models`
 不再拖起 entity_profile、它的列引用声明在模型图之外当场注册、包级入口照常可用。
 
-运行：pytest tests/invariants/test_policy_lazy_import.py -v
+运行：pytest tests/unit/test_policy_lazy_import.py -v
 """
 import os
 import subprocess

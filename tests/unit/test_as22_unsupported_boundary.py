@@ -6,7 +6,7 @@
 3. _check_rule_definitions 包含 AS-22 in expected_ids
 4. 实际代码库扫描:commands/routers 无 PurchaseEstimate/BadDebt 引用
 
-运行:python -m pytest tests/invariants/test_as22_unsupported_boundary.py -v
+运行:python -m pytest tests/unit/test_as22_unsupported_boundary.py -v
 """
 import os
 import sys

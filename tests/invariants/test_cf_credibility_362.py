@@ -13,6 +13,12 @@
 
 等价性的比对口径：金额逐分相等、来源条数相等、来源引用的（类型, id）集合相等。
 只比条数不够——同样的条数可能是不同的流水。
+
+过渡声明（准入规则见测试规范「不变量测试 (invariants)」）：涉及 `match_legacy` /
+「两条路径」的等价判据属过渡性等价锁——legacy 的 `generate_cash_flow_statement`
+退役时必须同步处置（改钉独立期望值或删除），不许静默对拍一条已不存在的路径；
+三场景的形状判据（确认→空、未确认→报出且不入来源、不平→非零差）是本层自身行为，
+不是过渡判据，保留。
 """
 from datetime import date, datetime
 from decimal import Decimal
