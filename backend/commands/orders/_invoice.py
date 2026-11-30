@@ -5,7 +5,8 @@
 """
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import field
+from utils.dataclass_compat import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional, List

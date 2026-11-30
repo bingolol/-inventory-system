@@ -1,4 +1,10 @@
-from typing import TypeVar, Generic, Optional, Annotated
+from __future__ import annotations
+
+from typing import TypeVar, Generic, Optional
+try:
+    from typing import Annotated
+except ImportError:  # Python 3.8
+    from typing_extensions import Annotated
 from pydantic import BaseModel, BeforeValidator
 from decimal import Decimal
 

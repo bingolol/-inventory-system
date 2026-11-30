@@ -11,6 +11,8 @@
 键名合法集与报表 DSL 的 Field.key 登记同源（backend/reports/definitions/*.py）；
 护栏 G-40 读侧分支（dict_default_report_key_zero）也从该集合派生，不另抄清单。
 """
+from __future__ import annotations
+
 from typing import Any
 
 from sqlalchemy.orm import Session

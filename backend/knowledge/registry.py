@@ -1,4 +1,6 @@
 """#40 政策事实键注册表；知识规则只能引用这里存在的键。"""
+from __future__ import annotations
+
 from policy.income_tax_facts import (
     INCOME_TAX_SMALL_MICRO_DEDUCTION_RATE,
     INCOME_TAX_SMALL_MICRO_EFFECTIVE_RATE,

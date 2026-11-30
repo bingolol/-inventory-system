@@ -1,7 +1,7 @@
 """原件登记与人工核对命令，均不写会计分录。"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from utils.dataclass_compat import dataclass
 from datetime import date
 from pathlib import Path
 import hashlib

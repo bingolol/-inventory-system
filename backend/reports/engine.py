@@ -4,6 +4,8 @@
 返回结果字典。trace 模式下附带 contributions。
 """
 
+from __future__ import annotations
+
 from collections import deque
 from decimal import Decimal
 from typing import Any, Dict, List, Set

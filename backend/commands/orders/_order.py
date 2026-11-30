@@ -4,7 +4,8 @@ order_type='sale' | 'purchase' 区分销售/采购类型。
 类型专有逻辑委托给 _sale.py / _purchase.py。
 """
 
-from dataclasses import dataclass, field
+from dataclasses import field
+from utils.dataclass_compat import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, List, Optional

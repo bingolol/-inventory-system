@@ -1,4 +1,6 @@
 """已确认业务事实与预演/执行的外部输入。未知字段保持缺失。"""
+from __future__ import annotations
+
 from datetime import date
 from decimal import Decimal
 from typing import Literal, Optional

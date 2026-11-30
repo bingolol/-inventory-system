@@ -23,7 +23,7 @@ router 只负责 HTTP 解析 + dispatch。
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from typing import Optional
+from typing import List, Optional
 
 from database import get_db
 from schemas import (
@@ -83,7 +83,7 @@ def get_totals(
     return crud.get_personal_advance_totals(db, account_id)
 
 
-@router.get("/summary", response_model=list[PersonalAdvanceSummary])
+@router.get("/summary", response_model=List[PersonalAdvanceSummary])
 def get_summary(
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
@@ -95,7 +95,7 @@ def get_summary(
 # ── 待分配偿还（关联已有银行流水，不新建支出）──
 # 字面量路径必须先于 /{advance_id} 注册，否则会被当成垫付单ID解析
 
-@router.get("/repayments/unallocated", response_model=list[PersonalAdvanceRepaymentOut])
+@router.get("/repayments/unallocated", response_model=List[PersonalAdvanceRepaymentOut])
 def list_unallocated_repayments(
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
@@ -139,7 +139,7 @@ def reverse_unallocated_repayment(
 
 # ── 偿还分配明细（#305）：一笔偿还拆多行分配到垫付单，每行可部分 ──
 
-@router.get("/repayments/{repayment_id}/allocations", response_model=list[RepaymentAllocationOut])
+@router.get("/repayments/{repayment_id}/allocations", response_model=List[RepaymentAllocationOut])
 def list_repayment_allocations(
     repayment_id: int,
     account_id: int = Depends(get_account_id),
@@ -198,7 +198,7 @@ def get_personal_advance(
     return PersonalAdvanceOut.model_validate(advance)
 
 
-@router.get("/{advance_id}/repayments", response_model=list[PersonalAdvanceRepaymentOut])
+@router.get("/{advance_id}/repayments", response_model=List[PersonalAdvanceRepaymentOut])
 def list_repayments(
     advance_id: int,
     account_id: int = Depends(get_account_id),

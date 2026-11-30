@@ -1,5 +1,7 @@
 """报表快照及逐行差异查询，不更新会计数据或历史快照。"""
 
+from __future__ import annotations
+
 from sqlalchemy.orm import Session
 import models
 from errors import BusinessError, ErrorCode

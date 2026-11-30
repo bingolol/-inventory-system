@@ -11,7 +11,7 @@ OrderIntake 的「必须由发票驱动」防线不动：本命令显式传 allo
 """
 
 import logging
-from dataclasses import dataclass
+from utils.dataclass_compat import dataclass
 from decimal import Decimal
 from typing import Any, List, Optional
 

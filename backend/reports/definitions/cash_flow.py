@@ -7,6 +7,8 @@
 流入/流出的分界来自命名表里的 `display_negate`（官方表样支出项正数列示），
 不在这里另写一份「哪些是流出」的清单——那份清单错一处，现金流净额就会静默错。
 """
+from __future__ import annotations
+
 from reports.cash_flow_lines import CASH_FLOW_ITEMS, CF_ACTIVITY_CODES
 from reports.dsl import (
     Field, Bucket,

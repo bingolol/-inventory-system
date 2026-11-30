@@ -1,4 +1,6 @@
 """#29 外部警告翻译：把粘贴文字解析成 #38 警告项预览，不写库、不猜分类。"""
+from __future__ import annotations
+
 import re
 from decimal import Decimal
 from utils.price import ROUND_HALF_UP

@@ -1,6 +1,9 @@
 """月结 API — POST /api/finance/month-close（执行）+ GET /api/finance/month-close/preview（只读预检）"""
 
-from typing import Annotated
+try:
+    from typing import Annotated
+except ImportError:  # Python 3.8
+    from typing_extensions import Annotated
 
 from fastapi import APIRouter, Body, Depends, Query
 from pydantic import BaseModel, field_validator

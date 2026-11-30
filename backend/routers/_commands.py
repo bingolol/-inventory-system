@@ -1,5 +1,5 @@
 """仅需模型解析和命令分发的写入路由共用适配器。"""
-from typing import Callable
+from typing import Callable, Type
 from pydantic import BaseModel
 from fastapi import Depends
 from sqlalchemy.orm import Session
@@ -10,7 +10,7 @@ from database import get_db
 from uow import unit_of_work
 
 
-def dispatch_endpoint(command_cls: type[Command], schema_cls: type[BaseModel]) -> Callable:
+def dispatch_endpoint(command_cls: Type[Command], schema_cls: Type[BaseModel]) -> Callable:
     """将明确输入模型放入命令data字段，统一管理账本、操作者。
 
     事务由 dispatch 自带（一次 dispatch 一个事务），这里不再开事务。"""

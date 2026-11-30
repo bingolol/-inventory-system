@@ -1,5 +1,7 @@
 """利润表 (会小企02表)"""
 
+from __future__ import annotations
+
 from datetime import datetime
 from decimal import Decimal
 from sqlalchemy.orm import Session, aliased

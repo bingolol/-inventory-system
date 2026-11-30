@@ -1,4 +1,6 @@
 """报表版本保存的明确期间与口径。"""
+from __future__ import annotations
+
 from pydantic import Field, BaseModel, ConfigDict, ValidationError
 from schemas.financial_report import FinancialReportSelection
 from errors import BusinessError, ErrorCode

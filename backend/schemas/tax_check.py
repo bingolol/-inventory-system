@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Literal
+try:
+    from typing import Annotated
+except ImportError:  # Python 3.8
+    from typing_extensions import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 

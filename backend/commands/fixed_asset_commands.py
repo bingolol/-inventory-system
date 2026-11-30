@@ -4,7 +4,7 @@
 router 只负责 HTTP 解析 + dispatch。
 """
 
-from dataclasses import dataclass
+from utils.dataclass_compat import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional

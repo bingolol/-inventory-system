@@ -15,6 +15,8 @@
   4. 用户点取消 → DELETE /api/confirm/{token} → 丢弃请求 → 返回 200
 """
 
+from __future__ import annotations
+
 import json
 import time
 import uuid

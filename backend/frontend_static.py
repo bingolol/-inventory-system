@@ -3,6 +3,8 @@
 API and upload paths keep their JSON/static 404 behavior; unknown client routes
 return index.html so a refresh on /report-filling or /expense-outlay works.
 """
+from __future__ import annotations
+
 from pathlib import Path
 
 from fastapi import FastAPI

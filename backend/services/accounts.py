@@ -1,4 +1,6 @@
 """账本设置：名称与纳税人身份变更的业务编排。"""
+from __future__ import annotations
+
 import logging
 from datetime import date
 from typing import Optional

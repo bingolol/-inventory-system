@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from typing import List
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from database import get_db
@@ -54,7 +58,7 @@ def list_inventory(pag: Pagination = Depends(), alert_only: bool = False, search
     return PaginatedResponse(total=total, items=result)
 
 
-@router.get("/alerts", response_model=list[schemas.InventoryOut])
+@router.get("/alerts", response_model=List[schemas.InventoryOut])
 # 同 list_inventory：商品 L3 列 + Inventory L4 展示值都要在出口层声明（§2.12）
 @reads(Inventory.average_cost_l4)
 @reads(Inventory.total_value_l4)

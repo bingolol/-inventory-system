@@ -1,4 +1,6 @@
 """纳税人身份历史：日级解析、变更、更正与区间切分。"""
+from __future__ import annotations
+
 from datetime import date, datetime, timedelta
 from typing import NamedTuple, Optional
 

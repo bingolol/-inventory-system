@@ -17,6 +17,8 @@
 本模块不自动解锁、不覆盖原凭证、不直接改数据库。
 """
 
+from __future__ import annotations
+
 import hashlib
 from datetime import datetime
 from decimal import Decimal

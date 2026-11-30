@@ -4,7 +4,7 @@
 recurring_expense_commands 的普通函数承担，命令层不复制判据。
 """
 
-from dataclasses import dataclass
+from utils.dataclass_compat import dataclass
 from decimal import Decimal
 from typing import Any, List, Optional
 

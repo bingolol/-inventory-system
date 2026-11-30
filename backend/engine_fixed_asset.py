@@ -3,6 +3,8 @@
 FixedAssetDepreciation 是折旧事实的真相源，
 FixedAsset.accumulated_depreciation 仅为缓存。
 """
+from __future__ import annotations
+
 from datetime import date
 from decimal import Decimal
 from typing import Optional, List

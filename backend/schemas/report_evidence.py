@@ -4,7 +4,11 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 from utils.price import ROUND_HALF_UP
-from typing import Literal, Annotated
+from typing import Literal
+try:
+    from typing import Annotated
+except ImportError:  # Python 3.8
+    from typing_extensions import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, ValidationError, field_validator
 from errors import BusinessError, ErrorCode

@@ -1,4 +1,6 @@
 """助手只读取调用方明确指定的本机资料，不使用默认目录。"""
+from __future__ import annotations
+
 from pathlib import Path
 from errors import BusinessError, ErrorCode
 from services.report_evidence_reader import MAX_EVIDENCE_BYTES

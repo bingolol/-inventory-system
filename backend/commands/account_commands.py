@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from utils.dataclass_compat import dataclass
 from typing import Any
 
 import models

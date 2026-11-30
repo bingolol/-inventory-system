@@ -5,7 +5,8 @@
 """
 
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import replace
+from utils.dataclass_compat import dataclass
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
