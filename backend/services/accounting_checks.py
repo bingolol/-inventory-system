@@ -1,4 +1,6 @@
 """会计准则约束检查：计算与校验逻辑，路由层只做 HTTP 装配（GET /api/accounting-check/*）。"""
+from __future__ import annotations
+
 from datetime import date
 from decimal import Decimal
 from typing import Optional

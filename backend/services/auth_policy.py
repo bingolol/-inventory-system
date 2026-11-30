@@ -3,6 +3,8 @@
 登录、建号、改密、管理员重置、本地运维命令都从这里取规则，
 不在各处手抄长度或字符要求（单一真相源）。
 """
+from __future__ import annotations
+
 import re
 
 PASSWORD_MIN_LENGTH = 8

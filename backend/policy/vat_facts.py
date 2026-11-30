@@ -4,6 +4,8 @@
 业务代码不得硬编码 Decimal("0.01") / Decimal("0.13") / Decimal("300000") 等字面量。
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal

@@ -10,7 +10,7 @@ PaymentCreate 走 CreatePayment 现成校验链（申报快照闸/重复缴款�
 垫付按登记行 payer_name 走 private_advance + create_linked_advance 现成模式；
 登记行 status 与付款幂等键、post_journal source 幂等构成双层防重。
 """
-from dataclasses import dataclass
+from utils.dataclass_compat import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional

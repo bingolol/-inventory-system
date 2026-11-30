@@ -1,4 +1,6 @@
 """财务管理查询 API — 只读，跨账本隔离"""
+from __future__ import annotations
+
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional

@@ -1,4 +1,6 @@
 """凭证模板引擎 - 所有余额变更的唯一入口"""
+from __future__ import annotations
+
 from datetime import datetime, date
 from decimal import Decimal
 from sqlalchemy.orm import Session

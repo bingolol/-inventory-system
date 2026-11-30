@@ -4,7 +4,8 @@
 正式开票仍由既有 CreateInvoice 完成，本模块不复制开票/凭证逻辑。
 """
 
-from dataclasses import dataclass, field
+from dataclasses import field
+from utils.dataclass_compat import dataclass
 from datetime import date, datetime
 import json
 from typing import Any, List, Optional

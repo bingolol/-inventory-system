@@ -32,6 +32,8 @@
   get_move_meta(aml_ids) -> {aml_id: {move_id, move_name, move_date, source_type, source_id}}
 """
 
+from __future__ import annotations
+
 from collections import defaultdict
 from copy import copy
 from dataclasses import dataclass

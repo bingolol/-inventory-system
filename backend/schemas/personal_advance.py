@@ -1,5 +1,7 @@
 """其他应付款/个人垫付 — Pydantic 模式"""
 
+from __future__ import annotations
+
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import Optional
 from datetime import datetime, date

@@ -1,6 +1,9 @@
 """税务申报声明 API — VAT + 附加税申报入口"""
 
+from __future__ import annotations
+
 from datetime import date, timedelta
+from typing import List
 from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy.orm import Session
 
@@ -102,7 +105,7 @@ def declare_surcharge(
     return {"ok": True, "data": result}
 
 
-@router.get("/surcharge-declarations", response_model=list[SurchargeDeclarationOut])
+@router.get("/surcharge-declarations", response_model=List[SurchargeDeclarationOut])
 def list_surcharge_declarations(
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
@@ -149,7 +152,7 @@ def declare_income_tax(
     return {"ok": True, "data": result}
 
 
-@router.get("/income-tax-declarations", response_model=list[IncomeTaxDeclarationOut])
+@router.get("/income-tax-declarations", response_model=List[IncomeTaxDeclarationOut])
 def list_income_tax_declarations(
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
@@ -195,7 +198,7 @@ def _status_row(db: Session, account_id: int, tax_type: str, declaration: dict):
     return row
 
 
-@router.get("/declaration-status", response_model=list[TaxDeclarationStatusOut])
+@router.get("/declaration-status", response_model=List[TaxDeclarationStatusOut])
 def get_declaration_status(
     period: str = Query(..., description="YYYY-MM 或 YYYY-Qn"),
     tax_type: str | None = Query(None, pattern=DECLARATION_TAX_TYPE_PATTERN),
@@ -401,7 +404,7 @@ def create_payment_registration(
     return {"ok": True, "data": result}
 
 
-@router.get("/payment-registrations", response_model=list[TaxPaymentRegistrationOut])
+@router.get("/payment-registrations", response_model=List[TaxPaymentRegistrationOut])
 def list_payment_registrations(
     tax_type: str | None = Query(None, pattern=PAYMENT_TAX_TYPE_PATTERN),
     tax_period: str | None = Query(None, description="属期过滤: YYYY-MM / YYYY-Qn / YYYY"),

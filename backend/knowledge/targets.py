@@ -1,4 +1,6 @@
 """知识规则可关联的目标：报表行、科目、税种、业务场景、交易场景。"""
+from __future__ import annotations
+
 from account_codes import APPENDIX_UNSEEDED_LABELS, RETIRED_ACCOUNT_CODES
 from enums import KNOWLEDGE_TAX_TYPE_VALUES
 from knowledge.report_rows import TEMPLATE_REPORT_ROWS

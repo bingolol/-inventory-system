@@ -14,6 +14,8 @@ policy_engine / declaration_mapper 在这里一起跑，entity_profile 顶层就
 血缘声明只能退回字符串写法。子模块直接导入（`from policy.vat_facts import ...`）不受
 影响；`from policy import 子模块名`（如 business_date）走标准的子模块回退。
 """
+from __future__ import annotations
+
 import importlib
 from typing import Any
 

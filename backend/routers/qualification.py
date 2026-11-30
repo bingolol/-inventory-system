@@ -10,6 +10,7 @@ policy/qualification.resolve_qualification，本路由不做第二份判定。
 
 from dataclasses import asdict
 from datetime import date
+from typing import List
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
@@ -36,7 +37,7 @@ from routers._commands import write_transaction
 router = APIRouter()
 
 
-@router.get("/{account_id}/qualification-facts", response_model=list[QualificationFactOut])
+@router.get("/{account_id}/qualification-facts", response_model=List[QualificationFactOut])
 def get_qualification_facts(account_id: int, db: Session = Depends(get_db)):
     """列出账本全部所属期资格事实行（按年度/口径/季度排序，管理列表用）"""
     get_account(db, account_id)

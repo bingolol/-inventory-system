@@ -13,6 +13,8 @@
 声明单，没有豁免可写。
 """
 
+from __future__ import annotations
+
 LEGACY_COMMANDS: frozenset[str] = frozenset({
     "AdjustInventory",
     "AllocateRepayment",

@@ -2,6 +2,8 @@
 
 调用方只决定错误类型与文案，规则本身不再各自复制。
 """
+from __future__ import annotations
+
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Callable, Optional, Sequence

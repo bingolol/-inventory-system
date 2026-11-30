@@ -3,6 +3,8 @@
 分摊关系是费用“累计已付”的真相源：与付款凭证逐条 2202 借方行一一对应；
 冲红付款时镜像负数行，保留审计并让累计已付可以直接求和。
 """
+from __future__ import annotations
+
 from decimal import Decimal
 
 from sqlalchemy import func, select

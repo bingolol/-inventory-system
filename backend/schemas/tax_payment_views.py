@@ -3,6 +3,8 @@
 每行并列三个口径：申报（declared_amount_for 口径）、正式缴款（tax_paid_amount
 口径）、缴款登记（登记行合计）；缺申报快照时申报侧为 None，不当作 0。
 """
+from __future__ import annotations
+
 from datetime import date
 from decimal import Decimal
 from typing import Optional

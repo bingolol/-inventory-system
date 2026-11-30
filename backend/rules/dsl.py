@@ -3,7 +3,8 @@
 Rule dataclass: 会计准则规则的声明式描述
 RuleViolation: 校验违规结果
 """
-from dataclasses import dataclass, field as dc_field
+from dataclasses import field as dc_field
+from utils.dataclass_compat import dataclass
 from typing import List, Optional, Callable, Any
 
 # 严重程度

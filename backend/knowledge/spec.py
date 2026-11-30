@@ -1,4 +1,6 @@
 """规则规格、来源/关联/缺口校验与 YAML 目录加载。"""
+from __future__ import annotations
+
 import re
 from dataclasses import dataclass, field
 from pathlib import Path

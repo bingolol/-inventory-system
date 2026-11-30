@@ -3,6 +3,10 @@
 权限判定与自锁保护在 services/account_members.py；本模块只解析身份、
 包事务边界、返回统一结构。
 """
+from __future__ import annotations
+
+from typing import List
+
 from fastapi import APIRouter, Depends, Header, Request
 from sqlalchemy.orm import Session
 
@@ -24,7 +28,7 @@ def _actor(db: Session = Depends(get_db),
 
 
 @router.get("/api/accounts/{account_id}/members",
-            response_model=list[AccountMemberItem])
+            response_model=List[AccountMemberItem])
 def list_account_members(account_id: int, db: Session = Depends(get_db),
                          actor: models.User | None = Depends(_actor)):
     return service.list_members(db, account_id, actor)

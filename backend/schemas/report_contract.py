@@ -1,4 +1,6 @@
 """报表解释与警告共享契约的公开输入模型；网页与 MCP 共用。"""
+from __future__ import annotations
+
 from datetime import datetime
 from typing import Any, Literal
 

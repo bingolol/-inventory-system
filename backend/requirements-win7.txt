@@ -1,0 +1,15 @@
+# Win7 发布包运行时依赖（Python 3.8.10 x64；相对 requirements.txt 去 mcp / ruff / import-linter，uvicorn 去 [standard]）
+fastapi==0.110.3
+uvicorn==0.29.0
+sqlalchemy==2.0.36
+pydantic==2.10.6
+eval_type_backport>=0.2.2; python_version < "3.10"
+python-multipart
+httpx
+openpyxl
+xlrd
+xlwt
+xlutils
+pypdf==5.9.0
+PyYAML>=6
+pywebview>=6,<7

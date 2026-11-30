@@ -7,6 +7,8 @@
 detail 里不允许出现明文口令、临时密码、令牌或盐；按敏感键名递归丢弃，
 字符串截 200，整体存 JSON 文本（Text），不按总长度硬截，避免截成半截 JSON。
 """
+from __future__ import annotations
+
 import json
 
 import models

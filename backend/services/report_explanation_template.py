@@ -1,4 +1,6 @@
 """#29 说明草稿模板：本地确定性拼接，不调外部服务、不写库。"""
+from __future__ import annotations
+
 from sqlalchemy.orm import Session
 
 from errors import BusinessError, ErrorCode

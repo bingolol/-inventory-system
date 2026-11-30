@@ -1,5 +1,7 @@
 """付款/收款 Schema"""
 
+from __future__ import annotations
+
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import Optional
 from datetime import datetime

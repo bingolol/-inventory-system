@@ -1,4 +1,8 @@
 """#36 知识规则只读 API：/api/knowledge/rules、/coverage、/gaps。"""
+from __future__ import annotations
+
+from typing import Union
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
@@ -23,7 +27,7 @@ def get_gaps(as_of: str | None = Query(None), account_id: int | None = Query(Non
     return knowledge_rules.gaps(db, as_of=as_of, account_id=account_id)
 
 
-@router.get('/rules/{rule_id}', response_model=RuleOut | RuleGapOut)
+@router.get('/rules/{rule_id}', response_model=Union[RuleOut, RuleGapOut])
 def get_rule(rule_id: str, as_of: str | None = Query(None),
              account_id: int | None = Query(None),
              version: int | None = Query(None, ge=1),

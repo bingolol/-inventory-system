@@ -1,6 +1,8 @@
 # 统一错误处理：BusinessError + ErrorCode + ActionType
 # 所有业务逻辑错误应抛出 BusinessError，而非 ValueError/HTTPException
 
+from __future__ import annotations
+
 from enum import Enum
 from typing import Any
 from decimal import Decimal

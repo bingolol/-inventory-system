@@ -12,7 +12,9 @@
 - 防双重结转护栏二：sale_order/费用来源禁止被归集引用；同一来源重复归集返回原记录错误。
 """
 
-from dataclasses import dataclass
+from __future__ import annotations
+
+from utils.dataclass_compat import dataclass
 from datetime import datetime, time
 from decimal import Decimal
 from typing import Any

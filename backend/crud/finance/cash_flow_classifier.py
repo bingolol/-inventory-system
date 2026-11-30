@@ -5,6 +5,8 @@
 决定「这笔流水归哪个码」，不维护第二份行次表。
 """
 
+from __future__ import annotations
+
 from decimal import Decimal
 from sqlalchemy.orm import Session
 

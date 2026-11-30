@@ -12,6 +12,8 @@
 KnowledgeRuleSource.source_type（规则出自哪份官方文件）说的是「证据出自哪份原件」，
 不是「来自哪张单」，不受本模块的形状约束，也不得与本词汇表合并。
 """
+from __future__ import annotations
+
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any

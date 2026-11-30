@@ -7,6 +7,8 @@ asset_input_text 原样保留原表表述（未传时按 值+单位 组装）。
 uq_qualification_fact_annual 拦）。
 """
 
+from __future__ import annotations
+
 from decimal import Decimal
 
 from sqlalchemy.exc import IntegrityError

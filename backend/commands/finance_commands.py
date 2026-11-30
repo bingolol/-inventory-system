@@ -4,7 +4,7 @@
 每个 Handler 包含：数据校验 → ORM 操作 → 日志记录。
 """
 
-from dataclasses import dataclass
+from utils.dataclass_compat import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional

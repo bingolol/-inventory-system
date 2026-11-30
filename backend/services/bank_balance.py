@@ -14,6 +14,8 @@
 累计范围：先取该账户全部流水算完逐笔余额，调用方才做筛选与分页，
 所以同一笔的计算余额不随页码、页大小或筛选条件变化。
 """
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal

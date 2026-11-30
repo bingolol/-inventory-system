@@ -17,6 +17,8 @@ SQLite；本命令不提高也不降低这层信任，只是把“改库”变�
     python backend/scripts/auth_admin.py enable admin
     python backend/scripts/auth_admin.py disable someone
 """
+from __future__ import annotations
+
 import argparse
 import getpass
 import os

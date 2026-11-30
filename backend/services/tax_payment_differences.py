@@ -9,6 +9,8 @@
 difference = declared_amount −（paid_amount + registered_amount）；缺申报快照时
 difference 保持 None，不当作 0。本模块只读：不生成凭证、不退税、不抵减下期。
 """
+from __future__ import annotations
+
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional

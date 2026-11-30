@@ -6,6 +6,8 @@
 - 撤销先过“最后一个账本”“最后一个可用管理员”两道门，再写 ACCOUNT_REVOKED；
 - 撤销默认账本时改到剩余成员行 id 最小者，并吊销该用户全部令牌。
 """
+from __future__ import annotations
+
 import models
 from enums import UserRole
 from errors import BusinessError, ErrorCode

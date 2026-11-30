@@ -5,6 +5,8 @@ coverage、来源引用）分家：本模块只吃已取好的事实包，不 im
 生产适配器按 `FactRequest` 一次取回 `FactBundle`，测试适配器直接喂字典构造
 的同一个事实包——两者实现同一个入口 `load(FactRequest) -> FactBundle`。
 """
+from __future__ import annotations
+
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP

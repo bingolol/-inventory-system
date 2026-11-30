@@ -8,6 +8,8 @@
 - 直接路由个人垫付建卡的固定资产同样生成明细，挂接到资产；
   资产删除时同步关账。
 """
+from __future__ import annotations
+
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional

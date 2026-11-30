@@ -19,6 +19,8 @@ SMALL_MICRO_MAX_TOTAL_ASSETS（GT-D10），不抄第二份。
 不把「未填」当「不符合」。
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal

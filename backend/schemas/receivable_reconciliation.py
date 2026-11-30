@@ -1,4 +1,6 @@
 """应收核销执行与回退 Schema。"""
+from __future__ import annotations
+
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal, Optional

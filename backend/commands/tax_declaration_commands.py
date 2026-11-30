@@ -5,7 +5,7 @@ SurchargeDeclaration: 用户录入实际附加税（L1 外部输入），录入�
 """
 import logging
 import re
-from dataclasses import dataclass
+from utils.dataclass_compat import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Optional

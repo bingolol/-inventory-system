@@ -1,5 +1,7 @@
 """公共函数：订单号生成、操作日志、库存查询"""
 
+from __future__ import annotations
+
 from datetime import date
 from sqlalchemy.orm import Session
 import models

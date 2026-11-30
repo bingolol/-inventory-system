@@ -9,6 +9,8 @@
 测试见 tests/unit/test_policy_engine.py。
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP

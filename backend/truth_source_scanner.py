@@ -43,6 +43,8 @@ tests/invariants/ 时，打包版加载它必然失败，而失败发生在 laun
           「0 违规」不等于「报表层没绕过引擎」，剩余落差清单见
           tests/invariants/test_truth_source_gate.py 模块文档串。
 """
+from __future__ import annotations
+
 import argparse
 import ast
 import logging

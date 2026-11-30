@@ -3,7 +3,10 @@
 只新增 AccountPartialReconcile 核销记录并写 operation_logs 审计；不改已过账
 凭证的借贷金额，不新建收入、收款、付款或银行流水。
 """
-from dataclasses import dataclass, field
+from __future__ import annotations
+
+from dataclasses import field
+from utils.dataclass_compat import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Any, Optional

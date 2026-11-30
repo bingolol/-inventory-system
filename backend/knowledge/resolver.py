@@ -1,4 +1,6 @@
 """规则版本解析：scope 优先级、生效期与历史版本选择。"""
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import date
 from typing import Iterable

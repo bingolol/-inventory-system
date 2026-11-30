@@ -1,5 +1,7 @@
 """进程生命周期管理：防止孤儿进程"""
 
+from __future__ import annotations
+
 import atexit
 import os
 import signal

@@ -1,4 +1,6 @@
 """历史税务事实输入：日期及金额可待核，不推断缺失值。"""
+from __future__ import annotations
+
 from datetime import date, datetime
 import hashlib
 import json

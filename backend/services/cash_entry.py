@@ -1,4 +1,6 @@
 """收付款输入契约：HTTP 与 MCP 共用同一组必填、合法值和模型转换判据。"""
+from __future__ import annotations
+
 from enums import PAYMENT_METHOD_VALUES, PAYMENT_TAX_TYPE_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
 from schemas.payment import PaymentCreate

@@ -16,6 +16,8 @@
 = 归集合计 − 未结转，不在别处另写第二套定义（单一真相源红线）。
 """
 
+from __future__ import annotations
+
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional

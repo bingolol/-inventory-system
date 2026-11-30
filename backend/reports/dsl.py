@@ -5,7 +5,8 @@ Field = 数据，不是代码。
 ReportEngine 统一执行。
 """
 
-from dataclasses import dataclass, field
+from dataclasses import field
+from utils.dataclass_compat import dataclass
 from decimal import Decimal
 from enum import Enum, auto
 from typing import Any, Callable, Dict, List, Optional

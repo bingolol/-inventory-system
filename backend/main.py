@@ -3,6 +3,7 @@ import os
 import json
 import logging
 from contextlib import asynccontextmanager
+from typing import List
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -715,7 +716,7 @@ async def delete_image(image_url: str = ""):
     return {"message": "图片已删除"}
 
 
-@app.get("/api/accounts", response_model=list[schemas.AccountOut])
+@app.get("/api/accounts", response_model=List[schemas.AccountOut])
 def list_accounts(db: Session = Depends(get_db),
                   authorization: str = Header("", alias="Authorization")):
     """账本列表：管理员看全部；普通用户只看 user_accounts 里被授予的账本。

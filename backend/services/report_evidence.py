@@ -1,4 +1,6 @@
 """版本资料的读取与状态；上传原件不等于成功回执或缴款。"""
+from __future__ import annotations
+
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 

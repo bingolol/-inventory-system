@@ -1,6 +1,9 @@
 """月结 Command — 封装税务计提逻辑，处理事务和幂等；结账后自动对账"""
 
-from dataclasses import dataclass, field
+from __future__ import annotations
+
+from dataclasses import field
+from utils.dataclass_compat import dataclass
 from decimal import Decimal
 from utils.price import ROUND_HALF_UP
 from typing import Any, Optional

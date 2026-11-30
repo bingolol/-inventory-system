@@ -1,5 +1,7 @@
 """项目领用与成本归集 — Pydantic 模式（#165 / ADR-0007）"""
 
+from __future__ import annotations
+
 from datetime import date
 from decimal import Decimal
 from typing import Optional

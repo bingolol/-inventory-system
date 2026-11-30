@@ -13,6 +13,8 @@ CreateInvoice）。两者只做字段搬运与两处派生：
 - 未声明认证结论时按方向/票种派生（进项专票待认证，其余不适用），这是
   GT-D06 的既有口径，不是缺值兜底。
 """
+from __future__ import annotations
+
 from decimal import Decimal
 from typing import Any, Optional
 
