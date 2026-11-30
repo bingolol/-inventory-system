@@ -1,4 +1,6 @@
 """#38 报表解释与警告共享契约 API。"""
+from __future__ import annotations
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 

@@ -1,4 +1,6 @@
 """知识规则只读响应模型。"""
+from __future__ import annotations
+
 from pydantic import BaseModel, ConfigDict, computed_field
 
 

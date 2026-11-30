@@ -1,4 +1,6 @@
 """按当前账本查询产品采购分类和库存数量，不作业务准入判断。"""
+from __future__ import annotations
+
 from decimal import Decimal
 from sqlalchemy import func
 from sqlalchemy.orm import Session

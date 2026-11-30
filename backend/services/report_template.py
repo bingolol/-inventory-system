@@ -1,4 +1,6 @@
 """税务.xls模板定位、填充及回读核对；只处理调用方提供的字节。"""
+from __future__ import annotations
+
 import hashlib
 import io
 import json

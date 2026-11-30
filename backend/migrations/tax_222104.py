@@ -3,6 +3,8 @@
 不删除历史凭证：余额为 0 时只停用科目；非 0 时必须由账务人员拆成
 222110/222111/222112 三部分后生成一笔重分类调整凭证；无法拆分时保持原状并标记待核实。
 """
+from __future__ import annotations
+
 from datetime import date
 from decimal import Decimal
 

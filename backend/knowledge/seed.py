@@ -1,4 +1,6 @@
 """YAML 规则目录的校验、幂等 upsert 与数据库对比。"""
+from __future__ import annotations
+
 from datetime import datetime
 
 from knowledge.coverage import build_coverage, validate_coverage

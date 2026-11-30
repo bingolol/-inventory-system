@@ -1,5 +1,7 @@
 """期间工具：解析 period 字符串 和 生成幂等哈希"""
 
+from __future__ import annotations
+
 import re
 from calendar import monthrange
 from datetime import date, datetime, timedelta

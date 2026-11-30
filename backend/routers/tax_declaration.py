@@ -1,5 +1,7 @@
 """税务申报声明 API — VAT + 附加税申报入口"""
 
+from __future__ import annotations
+
 from datetime import date, timedelta
 from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy.orm import Session

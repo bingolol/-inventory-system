@@ -1,4 +1,6 @@
 """缴款借方行派生：缴款校验与申报状态展示共用同一套口径。"""
+from __future__ import annotations
+
 from decimal import Decimal
 
 from utils import Q2, _d

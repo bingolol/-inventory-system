@@ -12,6 +12,8 @@
     python backend/scripts/auth_schema_rollback.py
     python backend/scripts/auth_schema_rollback.py --apply
 """
+from __future__ import annotations
+
 import argparse
 import os
 import shutil

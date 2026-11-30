@@ -1,4 +1,6 @@
 """待办查询与决定的公开输入，同用于网页和助手。"""
+from __future__ import annotations
+
 from datetime import date
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator, ValidationError

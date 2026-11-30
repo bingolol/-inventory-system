@@ -1,4 +1,6 @@
 """增值税属期：按确认的身份边界解析申报类型与区间。"""
+from __future__ import annotations
+
 from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session

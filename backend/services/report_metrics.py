@@ -1,4 +1,6 @@
 """固定报表版本的季度资产及四类所得税金额对照，不推定纳税资格。"""
+from __future__ import annotations
+
 from datetime import date, datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy.orm import Session

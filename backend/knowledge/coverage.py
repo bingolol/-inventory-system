@@ -1,4 +1,6 @@
 """覆盖矩阵：报表行 × 科目 × 税种 × 业务场景 × 交易场景，按目标期末解析规则版本。"""
+from __future__ import annotations
+
 from knowledge.resolver import RuleVersionConflict, resolve_target
 from knowledge.targets import expected_targets
 

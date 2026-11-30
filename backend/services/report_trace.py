@@ -3,6 +3,8 @@
 取数（本文件，需要 Session/LedgerSnapshot）与装配（report_assembly，纯计算）
 分家：本文件把快照与账簿查询取成原料，装配口只吃已取好的数据。
 """
+from __future__ import annotations
+
 import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta

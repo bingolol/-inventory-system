@@ -4,6 +4,8 @@
 不把缺失顶成 0）；服务层按单位换算成元落库，并原样保留原表表述。
 """
 
+from __future__ import annotations
+
 from datetime import datetime
 from decimal import Decimal
 

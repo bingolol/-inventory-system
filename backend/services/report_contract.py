@@ -6,6 +6,8 @@
 - 基准和说明草稿只追加修订；
 - 当前未保存报表用 anchor_key，保存版本用 version_id。
 """
+from __future__ import annotations
+
 import hashlib
 import json
 import re

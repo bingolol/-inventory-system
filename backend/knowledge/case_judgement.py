@@ -4,6 +4,8 @@
 返回 manual 并说明缺什么；未接入的规则返回 unknown，由前端显示“需人工判断”。
 本模块只读，不写数据库，不改变报表金额、警告或导出。
 """
+from __future__ import annotations
+
 import logging
 from dataclasses import dataclass
 from datetime import datetime

@@ -1,4 +1,6 @@
 """软件与助手共用税务核对参数和结果；未填写与明确0分别保留。"""
+from __future__ import annotations
+
 from decimal import Decimal
 from typing import Annotated, Literal
 

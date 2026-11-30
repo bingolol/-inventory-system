@@ -9,6 +9,8 @@
 属期不自动回填，留给人工核对。回填窗口以申报快照的 period_start/period_end
 为准；身份切换截断属期不能扩成整月/整季，否则会把后续身份的发票重复计入。
 """
+from __future__ import annotations
+
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 

@@ -20,6 +20,8 @@
 （按科目类型词汇表逐一对比 Python 判定与视图实际产出的符号）共同守住。
 """
 
+from __future__ import annotations
+
 from decimal import Decimal
 
 # 科目类型 → 正常余额方向的唯一声明表。词汇表之外的类型（含 NULL/空串）一律

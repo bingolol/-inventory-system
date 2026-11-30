@@ -3,6 +3,8 @@
 权限判定与自锁保护在 services/account_members.py；本模块只解析身份、
 包事务边界、返回统一结构。
 """
+from __future__ import annotations
+
 from fastapi import APIRouter, Depends, Header, Request
 from sqlalchemy.orm import Session
 

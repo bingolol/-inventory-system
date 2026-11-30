@@ -3,6 +3,8 @@
 GET 与刷新共用同一份 checks 结构，刷新额外返回 warning_ids 与新建/更新计数。
 T2 追加跨表来源 ``sources``、0.01 策略字段和所得税四列桥。
 """
+from __future__ import annotations
+
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator

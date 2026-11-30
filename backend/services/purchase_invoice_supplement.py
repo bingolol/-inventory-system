@@ -15,6 +15,8 @@
 同一采购单维度只允许一次补账，其他发票再关联/再认证显式 422 拒绝（#316/F2）。
 已月结属期按发票业务日期拦截（PERIOD_CLOSED），不让补账改动已关期间。
 """
+from __future__ import annotations
+
 import logging
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP

@@ -9,6 +9,8 @@
 判据与文案只在本模块定义一次，命令、台账与结转三处都引用这里。
 """
 
+from __future__ import annotations
+
 from enums import ProjectCostEntryType
 
 # 关联与结转都要带上的固定说明：写清哪些事实待核、暂称不代表已核实数量。

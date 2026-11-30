@@ -3,6 +3,8 @@
 金额只取报表快照；旧值取同属期已保存版本；来源缺失显示说明，不伪造。
 申报与缴款未匹配提示随清单并列返回（只展示不调平，不改任何报表数字）。
 """
+from __future__ import annotations
+
 from datetime import date, datetime
 
 from sqlalchemy.orm import Session

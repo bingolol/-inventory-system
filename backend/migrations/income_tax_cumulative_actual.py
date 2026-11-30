@@ -8,6 +8,8 @@ tax_supplement 是「本季实际应纳 − 累计已预缴」，正数行反推
 本模块只提供 plan/apply 两个纯函数，由 scripts/backfill_income_tax_cumulative_actual.py
 按 AP-29 的逐行确认关口调用；**不接入 init_db，不在启动时静默改金额列**。
 """
+from __future__ import annotations
+
 from decimal import Decimal
 
 from sqlalchemy import inspect

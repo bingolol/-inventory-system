@@ -1,5 +1,7 @@
 """税务申报：增值税/企业所得税/资产折旧明细"""
 
+from __future__ import annotations
+
 from datetime import datetime, timedelta
 from decimal import Decimal
 from sqlalchemy.orm import Session

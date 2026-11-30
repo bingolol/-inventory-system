@@ -1,4 +1,6 @@
 """原件核对的明确输入；候选不直接变成已确认结果。"""
+from __future__ import annotations
+
 from datetime import date
 from decimal import Decimal
 from utils.price import ROUND_HALF_UP

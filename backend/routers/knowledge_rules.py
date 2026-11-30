@@ -1,4 +1,6 @@
 """#36 知识规则只读 API：/api/knowledge/rules、/coverage、/gaps。"""
+from __future__ import annotations
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 

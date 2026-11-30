@@ -1,4 +1,6 @@
 """知识规则只读服务：版本解析、目标查询、覆盖矩阵与消费方元数据。"""
+from __future__ import annotations
+
 from datetime import date
 
 from sqlalchemy.orm import Session

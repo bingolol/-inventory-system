@@ -21,6 +21,8 @@
 - 现金流量表第 21/22 行期初/期末现金余额是时点余额（滚动行），
   不参与“本期 + 上期累计 = 本年累计”，避免把年初银行余额重复计入每期。
 """
+from __future__ import annotations
+
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
