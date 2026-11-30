@@ -1,6 +1,4 @@
-from __future__ import annotations
-
-from typing import List
+from typing import Dict, List
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -17,7 +15,7 @@ from models import Inventory, Product
 router = APIRouter()
 
 
-def _inventory_caches(db: Session, account_id: int, product_ids: list[int]) -> dict[int, Inventory]:
+def _inventory_caches(db: Session, account_id: int, product_ids: List[int]) -> Dict[int, Inventory]:
     if not product_ids:
         return {}
     rows = db.query(Inventory).filter(

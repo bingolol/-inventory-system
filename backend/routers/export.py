@@ -1,11 +1,9 @@
-from __future__ import annotations
-
 import io
 import csv
 from datetime import date
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, Query, UploadFile, File, Form
-from typing import Literal
+from typing import List, Literal
 from fastapi.responses import StreamingResponse
 from errors import BusinessError, ErrorCode, ActionType
 from sqlalchemy.orm import Session
@@ -33,7 +31,7 @@ def _stream_excel(wb: Workbook, filename: str):
     )
 
 
-def _stream_csv(rows: list[list], headers: list[str], filename: str):
+def _stream_csv(rows: List[list], headers: List[str], filename: str):
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(headers)

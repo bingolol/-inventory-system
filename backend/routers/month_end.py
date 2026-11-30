@@ -1,12 +1,8 @@
 """月结 API — POST /api/finance/month-close（执行）+ GET /api/finance/month-close/preview（只读预检）"""
 
-try:
-    from typing import Annotated
-except ImportError:  # Python 3.8
-    from typing_extensions import Annotated
-
 from fastapi import APIRouter, Body, Depends, Query
-from pydantic import BaseModel, field_validator
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, ValidationError, field_validator
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -50,9 +46,17 @@ class MonthEndPreviewQuery(BaseModel):
         return v
 
 
+def _preview_query(period: str = Query(...)) -> MonthEndPreviewQuery:
+    """标量 Query 包装：兼容 FastAPI 0.110（无 BaseModel Query 参数特性）与新版，保留 422 语义。"""
+    try:
+        return MonthEndPreviewQuery(period=period)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+
+
 @router.get("/month-close/preview")
 def month_end_close_preview(
-    query: Annotated[MonthEndPreviewQuery, Query()],
+    query: MonthEndPreviewQuery = Depends(_preview_query),
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
