@@ -14,11 +14,6 @@ import tempfile
 import pytest
 from pathlib import Path
 
-# 把 backend 加入 sys.path
-BACKEND_DIR = Path(__file__).resolve().parents[2] / "backend"
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
-
 
 @pytest.fixture(scope="module", autouse=True)
 def _load_rules():
