@@ -79,7 +79,6 @@
 <script setup>
 import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import { getJournalMoves, getJournalMove } from '../api/finance'
 import { formatMoney, formatDate, formatDateTime } from '../utils/format'
 import { handleError } from '../api/index'
@@ -113,7 +112,7 @@ async function openById(id) {
   const moveId = Number(id)
   // 深链目标不存在：明确提示并清参数，不留一个刷新后反复报错的 URL
   if (!Number.isInteger(moveId) || moveId <= 0) {
-    ElMessage.error('凭证不存在或不属于当前账本')
+    handleError({ response: { status: 404 } }, { defaultMsg: '凭证不存在或不属于当前账本' })
     router.replace({ query: { ...route.query, move_id: undefined } })
     return
   }
@@ -124,7 +123,7 @@ async function openById(id) {
   } catch (e) {
     drawerVisible.value = false
     if (e?.response?.status === 404) {
-      ElMessage.error('凭证不存在或不属于当前账本')
+      handleError({ response: { status: 404 } }, { defaultMsg: '凭证不存在或不属于当前账本' })
       router.replace({ query: { ...route.query, move_id: undefined } })
     } else {
       handleError(e, { defaultMsg: '加载凭证详情失败，请检查凭证是否存在' })
