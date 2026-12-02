@@ -357,6 +357,8 @@ def list_declarations(
             "vat_declared_at": d.declared_at.isoformat() if d.declared_at else None,
             "vat_verification_status": d.verification_status,
             "vat_source_evidence": d.source_evidence,
+            # NULL = 本列上线前的存量快照，版本未记录（不是「旧表」的断言）
+            "form_version": d.form_version,
             "total_revenue_l1": float(d.total_revenue_l1),
             "snapshot_at": d.snapshot_at.isoformat() if d.snapshot_at else None,
             "surcharge_declared": sur is not None,
