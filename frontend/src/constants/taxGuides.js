@@ -6,6 +6,7 @@ export const taxGuideSources = {
   income: { title: '优化企业所得税预缴纳税申报有关事项的公告', publisher: '国家税务总局', region: '全国', published: '2025-07-07', url: 'https://fgk.chinatax.gov.cn/zcfgk/c100012/c5241820/content.html', limit: '含查账征收预缴申报表及填表说明；实际使用版本以平台当期表单为准。' },
   salary: { title: '给员工发工资，在哪里代扣代缴个人所得税', publisher: '国家税务总局天津市税务局', region: '天津', published: '2025-08-18', url: 'https://tianjin.chinatax.gov.cn/11200000000/0300/030005/20250818142506811.shtml', limit: '自然人电子税务局通用渠道参考；四川当前页面及客户端版本待核实。' },
   calendar: { title: '2026年度申报纳税期限通知', publisher: '国家税务总局办公厅', region: '全国', published: '2025-12-10', url: 'https://fgk.chinatax.gov.cn/zcfgk/c102424/c5245729/content.html', limit: '仅对应2026年度通知；还需核对主管税务机关的特殊延期安排。' },
+  vatForm2027: { title: '国家税务总局关于发布《增值税及附加税费申报表》及有关征管事项的公告', publisher: '国家税务总局', region: '全国', published: '2026-12-01', url: 'https://fgk.chinatax.gov.cn/zcfgk/c100012/c5254020/content.html', limit: '公告 2026 年第 24 号，自 2027-01-01 起施行。税款所属期在 2027-01-01 之后的申报适用新表；2026 年及以前所属期（含更正、逾期补报）仍用旧表。含表样与填写说明附件。' },
 }
 
 export const taxGuides = [

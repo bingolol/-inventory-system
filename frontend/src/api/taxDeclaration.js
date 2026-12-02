@@ -124,6 +124,83 @@ export function fromVatDeclarationRow(row) {
 
 export const fromVatDeclarationRows = rows => decodeList(rows, { label: '增值税申报' }).map(fromVatDeclarationRow)
 
+/**
+ * 申报表版本的可读标注（公告 2026 年第 24 号）。
+ *
+ * 三态，不要折成两态：
+ *   '2027' → 新表
+ *   '2026' → 旧表
+ *   null   → 本列上线前的存量快照，**版本未记录**（不是「旧表」的断言）
+ */
+export function formVersionLabel(version) {
+  if (version === '2027') return '新表（2027 版）'
+  if (version === '2026') return '旧表（2026 版）'
+  return '版本未记录'
+}
+
+/**
+ * 新表结构归一：把后端 `form_2027` 转成按行渲染的数组。
+ *
+ * 关键：缺口行次**不显示 0**，显示「不适用」并给出原因。0 会被读成
+ * 「申报了 0 元」，与「本系统无此业务」是两件事。
+ */
+export function fromVatForm2027(form) {
+  if (!form) return null
+  const general = form.general || { values: {}, gaps: [] }
+  const immediate = form.immediate_refund || { values: {}, gaps: [] }
+
+  const gapMap = new Map()
+  for (const gap of [...(general.gaps || []), ...(immediate.gaps || [])]) {
+    gapMap.set(`${gap.row}:${gap.column}`, gap.reason)
+  }
+
+  const rows = []
+  for (const [rowCode, amount] of Object.entries(general.values || {})) {
+    rows.push({
+      row: rowCode,
+      column: 'general',
+      amount: Number(amount),
+      gapReason: null,
+      display: null,
+    })
+  }
+  for (const [rowCode, reason] of gapMap) {
+    const [row, column] = rowCode.split(':')
+    if (column !== 'general') continue
+    // 已有数值的行次不该同时是缺口（后端保证不重叠，这里防御性跳过）
+    if (rows.some(r => r.row === row)) continue
+    rows.push({
+      row,
+      column: 'general',
+      amount: null,
+      gapReason: reason,
+      display: '不适用',
+    })
+  }
+  rows.sort((a, b) => a.row.localeCompare(b.row))
+
+  return {
+    formVersion: form.form_version,
+    rows,
+    immediateRefundGaps: immediate.gaps || [],
+    hasGaps: gapMap.size > 0,
+  }
+}
+
+/**
+ * 按税款所属期起始日判断适用哪版表，与后端 policy.vat_form_2027.resolve_form_version 同口径。
+ *
+ * 前端这份只用于**展示提示**（提前告知用户该属期会用哪版表），不参与任何计算；
+ * 真实选表以后端返回的 form_version 为准。两处口径不一致时以后端为准。
+ */
+export const NEW_VAT_FORM_EFFECTIVE_DATE = '2027-01-01'
+
+export function formVersionForPeriodStart(periodStart) {
+  if (!periodStart) return null
+  return periodStart >= NEW_VAT_FORM_EFFECTIVE_DATE ? '2027' : '2026'
+}
+
+
 export function fromTaxReport(report) {
   if (!report) return null
   return { ...report, ...readL1Fields(report, TAX_REPORT_FIELDS) }
