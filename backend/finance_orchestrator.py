@@ -10,6 +10,7 @@ from typing import List
 from sqlalchemy.orm import Session
 
 import models
+from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
 from engine_fixed_asset import FixedAssetEngine
@@ -58,11 +59,20 @@ class FinanceOrchestrator:
         for item in order.items:
             product = self._product(item.product_id)
             if product and product.track_inventory_l3:
+                # 冲销必须用原出库时的成本快照（unit_cost_l2），不能用 0 兜底：
+                # 缺值当 0 会让冲销按零成本回库，库存金额与出库时对不上，
+                # 这正是 #162/#197 一直在堵的「静默 0 成本」（G-54）。
+                if item.unit_cost_l2 is None:
+                    raise BusinessError(
+                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                        data={"field_label": (
+                            f"销售单 {order.id} 行 {item.id} 的出库成本快照 unit_cost_l2")},
+                    )
                 self.inventory.reverse(
                     account_id=self.account_id,
                     product_id=item.product_id,
                     quantity=item.quantity_l1,
-                    unit_cost=Decimal(str(item.unit_cost_l2 or 0)),
+                    unit_cost=Decimal(str(item.unit_cost_l2)),
                     source_type=EntityType.SALE_ORDER.value,
                     source_id=order.id,
                     operator=operator,

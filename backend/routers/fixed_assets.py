@@ -181,7 +181,8 @@ def batch_depreciate_fixed_assets(
 @router.post("/{asset_id}/dispose")
 def dispose_fixed_asset(
     asset_id: int,
-    disposal_price: Decimal = Query(Decimal("0"), description="处置价格"),
+    disposal_price: Decimal = Query(..., description="处置价格（必填）。无偿处置/报废请显式传 0；"
+                                                   "省略不等于 0——缺值会让整笔资产按全损记账"),
     disposal_date: str = Query(..., description="处置业务日期 YYYY-MM-DD（必填）"),
     bank_account_id: Optional[int] = Query(None, description="收款银行账户ID（处置价格>0时推荐提供，同步银行流水和余额）"),
     account_id: int = Depends(get_account_id),

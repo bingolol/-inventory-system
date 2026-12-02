@@ -109,7 +109,7 @@ class FixedAssetEngine(BaseAssetEngine):
         ))
 
     @derives(FixedAsset.accumulated_depreciation_l4, from_fields=[FixedAssetDepreciation.amount_l2])
-    def record_disposal(self, asset_id: int, disposal_price: Decimal = Decimal("0"),
+    def record_disposal(self, asset_id: int, disposal_price: Optional[Decimal] = None,
                         disposal_date: Optional[date] = None,
                         bank_account_id: Optional[int] = None) -> None:
         """处置（报废/出售）固定资产
@@ -128,7 +128,15 @@ class FixedAssetEngine(BaseAssetEngine):
 
         D-8 / BR-21: disposal_date 必填，不允许 date.today() 兜底（见下方校验），
         避免 BS 按 cutoff 过滤时资产处置凭证被排除（与 reverse_journal 同类问题）。
+
+        disposal_price 必填：省略不等于 0。无偿处置/报废请显式传 Decimal("0")。
+        缺值当 0 会让 diff = 0 - net_value，整笔资产按全损记账（G-54）。
         """
+        if disposal_price is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field_label": "固定资产处置价格（无偿处置请显式传 0）"},
+            )
         asset = self.db.query(models.FixedAsset).filter(
             models.FixedAsset.id == asset_id,
             models.FixedAsset.account_id == self.account_id,

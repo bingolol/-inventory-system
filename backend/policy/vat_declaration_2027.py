@@ -150,8 +150,15 @@ def _build_general_column(result: VATResult, facts: DeclarationFacts) -> MainFor
             reason="本账套无进项税额转出业务事实（无转出凭证来源）",
         ))
 
-    # 0B05/0B06/0B07/0B08 由公式算，输入都已有事实
-    transfer_out = facts.input_tax_transfer_out or Decimal("0")
+    # 0B05/0B06/0B07/0B08 由公式算。
+    #
+    # 进项转出未提供时是**缺口**（上面已登记），但公式仍要算：本账套没有转出业务，
+    # 公式按 0 参与是正确的——这不是「缺值猜 0」，而是「本账套确实没有这笔转出」。
+    # 显式写出来（不用 `or 0`），让读代码的人看见这个判断，而不是被隐式兜底盖住。
+    if facts.input_tax_transfer_out is not None:
+        transfer_out = facts.input_tax_transfer_out
+    else:
+        transfer_out = Decimal("0")
     deductible_total = compute_deductible_total(
         facts.input_tax, facts.prior_carry_forward, transfer_out)
     actual_deduction = compute_actual_deduction(deductible_total, facts.output_tax)
