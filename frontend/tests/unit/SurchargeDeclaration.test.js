@@ -91,10 +91,11 @@ describe('附加税未申报空态', () => {
     await flushPromises()
 
     const cells = wrapper.findAll('.stub-row .stub-cell')
-    expect(cells[4].text()).toBe('—')
+    // 列序：所属期间 / 申报表版本 / 日期范围 / 状态 / 增值税 / 城建税 / 教育费附加 / 地方教育附加 / 合计 / 申报日期 / 操作
     expect(cells[5].text()).toBe('—')
     expect(cells[6].text()).toBe('—')
     expect(cells[7].text()).toBe('—')
+    expect(cells[8].text()).toBe('—')
 
     const entryButton = wrapper.findAll('button').find(button => button.text() === '录入附加税')
     expect(entryButton).toBeTruthy()

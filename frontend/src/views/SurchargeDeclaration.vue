@@ -18,6 +18,15 @@
       <el-table :data="tableData" stripe style="width:100%" v-loading="loading">
         <template #empty><el-empty description="暂无附加税申报数据" /></template>
         <el-table-column prop="period" label="所属期间" width="110" />
+        <el-table-column label="申报表版本" width="130">
+          <template #default="{ row }">
+            <!-- 三态：新表 / 旧表 / 版本未记录（存量快照没记录过版本，不臆断） -->
+            <el-tag
+              :type="row.form_version === '2027' ? 'success' : (row.form_version === '2026' ? 'info' : 'warning')"
+              size="small"
+            >{{ row.form_version_label }}</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="日期范围" min-width="180">
           <template #default="{ row }">{{ row.period_range }}</template>
         </el-table-column>
@@ -112,6 +121,37 @@
             <el-input v-model="vatForm.source_evidence" placeholder="如：申报及缴款查询页（电子税务局）" clearable />
           </FormField>
         </FormGroup>
+
+        <!-- 2027 版新表结构：仅在属期 >= 2027-01-01 时展示（公告 2026 年第 24 号） -->
+        <FormGroup v-if="vatForm.form_2027" title="新表结构（2027 版，公告 2026 年第 24 号）" color="info">
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            title="本属期适用新表。缺口栏次显示「不适用」并给出原因，不显示 0——0 会被读成「申报了 0 元」。"
+            style="margin-bottom:8px;"
+          />
+          <el-table :data="vatForm.form_2027.rows" size="small" style="width:100%">
+            <el-table-column prop="row" label="行次" width="90" />
+            <el-table-column label="金额 / 状态" min-width="180" align="right">
+              <template #default="{ row }">
+                <!-- 缺口显示原因，绝不渲染成 0 -->
+                <el-tag v-if="row.amount === null" type="warning" size="small">
+                  {{ row.display }}
+                </el-tag>
+                <span v-else>{{ formatMoney(row.amount) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="说明" min-width="240">
+              <template #default="{ row }">
+                <span class="vat-gap-reason">{{ row.gapReason || '—' }}</span>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div v-if="vatForm.form_2027.immediateRefundGaps.length" class="vat-gap-note">
+            即征即退项目本期数：{{ vatForm.form_2027.immediateRefundGaps.length }} 个栏次不适用（本账套无即征即退业务）
+          </div>
+        </FormGroup>
       </el-form>
       <template #footer>
         <el-button @click="vatDialogVisible = false">取消</el-button>
@@ -129,6 +169,7 @@ import { handleError } from '../utils/errorHandler'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import {
   getPendingDeclarations, getDeclarations, declareSurcharge, declareVAT, fromVatDeclarationRows,
+  formVersionLabel, fromVatForm2027,
 } from '../api/taxDeclaration'
 import { decodeList } from '../composables/readResource'
 import AccountingTip from '../components/AccountingTip.vue'
@@ -197,6 +238,9 @@ const tableData = computed(() => {
       vat_declared_at: d ? (d.vat_declared_at || null) : null,
       vat_source_evidence: d ? (d.vat_source_evidence || '') : '',
       vat_verification_status: d ? (d.vat_verification_status || null) : null,
+      // 申报表版本：'2027' 新表 / '2026' 旧表 / null 版本未记录（存量快照）
+      form_version: d ? (d.form_version || null) : null,
+      form_version_label: formVersionLabel(d ? d.form_version : null),
     }
   })
 })
@@ -223,7 +267,7 @@ const openEdit = (row) => {
 // ── 增值税申报/订正（#133 双轨）──
 const vatDialogVisible = ref(false)
 const savingVat = ref(false)
-const vatForm = ref({ period: '', vat_declared: null, declared_at: null, source_evidence: '', force: false })
+const vatForm = ref({ period: '', vat_declared: null, declared_at: null, source_evidence: '', force: false, form_2027: null })
 
 const openVatDeclare = (row) => {
   vatForm.value = {
@@ -233,6 +277,8 @@ const openVatDeclare = (row) => {
     declared_at: row.vat_verification_status === 'verified' ? row.vat_declared_at : null,
     source_evidence: row.vat_verification_status === 'verified' ? row.vat_source_evidence : '',
     force: row.status !== 'pending',
+    // 新表结构随申报返回；属期 < 2027-01-01 时为 null，不渲染
+    form_2027: row.form_2027 ? fromVatForm2027(row.form_2027) : null,
   }
   vatDialogVisible.value = true
 }
@@ -305,5 +351,15 @@ useAccountAwareData(fetchData)
   line-height: 1.6;
   margin: 0 0 12px;
   font-size: 13px;
+}
+.vat-gap-reason {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.vat-gap-note {
+  margin-top: 8px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
 }
 </style>
