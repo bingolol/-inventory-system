@@ -411,6 +411,71 @@ class VATDeclaration(Base):
     )
 
 
+class VatBusinessInfo(Base):
+    """增值税申报表业务信息表（公告 2026 年第 24 号，2027-01-01 起）
+
+    采集纳税人对自身业务的**自述标签**（101～107 七组），驱动税局端的简化定制服务。
+    本系统不做动态表单生成，标签用于两件事：
+    (a) 判断某栏次是否适用——如 107 勾了「加计抵减」而本系统无该事实，缺口原因要据此改写；
+    (b) 给缺口标注更准确的原因，而不是笼统说「本账套无此业务」。
+
+    **红线：所有标签列都可空且无默认值。** 未采集就是 NULL，不默认「非汇总纳税」
+    「内销业务」——默认值会让缺口看起来像已确认的事实（单一真相源原则 §2.9、G-40）。
+
+    唯一例外：`taxpayer_qualification` 可从 TaxpayerTypeHistory 按属期推导，
+    推导时 `taxpayer_qualification_source` 记来源（`derived:taxpayer_type_history`），
+    人工确认后改为 `manual`。不得出现「推导值冒充人工确认」。
+    """
+    __tablename__ = "vat_business_info"
+
+    id                      = Column(Integer, primary_key=True)
+    account_id              = Column(Integer, nullable=False, index=True)
+    period                  = Column(String(10), nullable=False, comment="税款所属期，如 2027-Q1")
+
+    # 101 办理事项
+    filing_item             = Column(String(30), nullable=True,
+                                     comment="办理事项：vat_declaration / prepay；NULL=未采集")
+    filing_frequency        = Column(String(20), nullable=True,
+                                     comment="按期/按次纳税；NULL=未采集")
+
+    # 102 申报类型
+    declaration_type        = Column(String(30), nullable=True,
+                                     comment="申报类型：normal / correction_full / ...；NULL=未采集")
+
+    # 103 汇总纳税情况
+    consolidation           = Column(String(40), nullable=True,
+                                     comment="增值税汇总纳税情况；NULL=未采集（不默认「非汇总纳税」）")
+
+    # 104 纳税人资格（可从身份历史推导，推导时记来源）
+    taxpayer_qualification  = Column(String(20), nullable=True,
+                                     comment="一般纳税人 / 小规模纳税人；NULL=未采集")
+    taxpayer_qualification_effective_from = Column(Date, nullable=True,
+                                                   comment="一般纳税人有效期起")
+    taxpayer_qualification_source = Column(String(40), nullable=True,
+                                           comment="来源：manual=人工确认 / "
+                                                   "derived:taxpayer_type_history=按属期从身份历史推导")
+
+    # 105 业务类型（可多选，JSON 数组）
+    business_types          = Column(JSON, nullable=True,
+                                     comment="业务类型多选，存值列表；NULL=未采集（不默认「内销业务」）")
+
+    # 106 特殊纳税人类型（可多选）
+    special_taxpayer_types  = Column(JSON, nullable=True,
+                                     comment="特殊纳税人类型多选；NULL=未采集")
+
+    # 107 适用政策类型（可多选）
+    policy_types            = Column(JSON, nullable=True,
+                                     comment="适用政策类型多选；NULL=未采集")
+
+    notes                   = Column(Text, default="")
+    created_at              = Column(DateTime, default=datetime.now)
+    updated_at              = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "period", name="uq_vat_business_info_period"),
+    )
+
+
 class SurchargeDeclaration(Base):
     """附加税申报声明（L1）— 用户录入的实际值，录入即过账"""
     __tablename__ = "surcharge_declarations"

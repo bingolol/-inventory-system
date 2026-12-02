@@ -842,3 +842,49 @@ class TaxPaymentRegistrationOut(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+# ── 增值税业务信息表（公告 2026 年第 24 号，2027-01-01 起）──
+
+class VatBusinessInfoIn(BaseModel):
+    """业务信息表录入。**所有字段可空且无默认值**——未采集就是未采集。
+
+    不设默认值是刻意的：默认「非汇总纳税」「内销业务」会让缺口看起来像已确认的
+    事实（单一真相源原则 §2.9、G-40）。
+    """
+    filing_item: Optional[str] = Field(
+        None, description="101 办理事项：vat_declaration / prepay")
+    filing_frequency: Optional[str] = Field(
+        None, description="按期纳税 / 按次纳税")
+    declaration_type: Optional[str] = Field(
+        None, description="102 申报类型：normal / correction_full / ...")
+    consolidation: Optional[str] = Field(
+        None, description="103 增值税汇总纳税情况")
+    taxpayer_qualification: Optional[str] = Field(
+        None, description="104 纳税人资格：small_scale / general")
+    taxpayer_qualification_effective_from: Optional[date] = Field(
+        None, description="一般纳税人有效期起")
+    business_types: Optional[List[str]] = Field(
+        None, description="105 业务类型（多选）")
+    special_taxpayer_types: Optional[List[str]] = Field(
+        None, description="106 特殊纳税人类型（多选）")
+    policy_types: Optional[List[str]] = Field(
+        None, description="107 适用政策类型（多选）")
+    notes: str = Field(default="", description="备注")
+
+
+class VatBusinessInfoOut(BaseModel):
+    account_id: int
+    period: str
+    filing_item: Optional[str] = None
+    filing_frequency: Optional[str] = None
+    declaration_type: Optional[str] = None
+    consolidation: Optional[str] = None
+    taxpayer_qualification: Optional[str] = None
+    taxpayer_qualification_effective_from: Optional[date] = None
+    taxpayer_qualification_source: Optional[str] = None
+    business_types: Optional[List[str]] = None
+    special_taxpayer_types: Optional[List[str]] = None
+    policy_types: Optional[List[str]] = None
+    notes: str = ""
+    # 未采集字段清单：读侧据此标「未采集」，而不是把 None 当默认值
+    missing_fields: List[str] = []

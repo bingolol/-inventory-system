@@ -43,7 +43,7 @@ class TestFormVersionByPeriod:
 
     def test_2026属期落旧表版本(self, client, db):
         """2026-Q4（起始 2026-10-01）→ form_version = 2026。"""
-        suffix = uuid.uuid4().hex[:8]
+        suffix = uuid.uuid4().hex[:8].upper()
         _out_invoice(db, f"VAT26-{suffix}", date(2026, 11, 15),
                      Decimal("10000.00"), Decimal("0.01"))
 
@@ -57,7 +57,7 @@ class TestFormVersionByPeriod:
 
     def test_2027属期落新表版本(self, client, db):
         """2027-Q1（起始 2027-01-01）→ form_version = 2027。"""
-        suffix = uuid.uuid4().hex[:8]
+        suffix = uuid.uuid4().hex[:8].upper()
         _out_invoice(db, f"VAT27-{suffix}", date(2027, 2, 15),
                      Decimal("10000.00"), Decimal("0.01"))
 
@@ -71,7 +71,7 @@ class TestFormVersionByPeriod:
 
     def test_版本落库并能从列表接口读回(self, client, db):
         """落库的 form_version 与接口返回值一致，不是只在响应里算一遍。"""
-        suffix = uuid.uuid4().hex[:8]
+        suffix = uuid.uuid4().hex[:8].upper()
         _out_invoice(db, f"VATLK-{suffix}", date(2027, 8, 10),
                      Decimal("8000.00"), Decimal("0.01"))
 
@@ -93,7 +93,7 @@ class TestFormVersionByPeriod:
 
     def test_存量快照版本为NULL不是旧表断言(self, client, db):
         """本列上线前的存量快照没有记录过版本，必须保持 NULL，不能填成 2026。"""
-        suffix = uuid.uuid4().hex[:8]
+        suffix = uuid.uuid4().hex[:8].upper()
         legacy = models.VATDeclaration(
             account_id=1, period="2026-Q1", taxpayer_type="small_scale",
             total_revenue_l1=Decimal("1000.00"),

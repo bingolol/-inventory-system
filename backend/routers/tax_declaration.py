@@ -13,7 +13,7 @@ from enums import (
     DECLARATION_TAX_TYPE_PATTERN, DECLARATION_TAX_TYPE_VALUES,
     PAYMENT_TAX_TYPE_PATTERN, TaxpayerType,
 )
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from commands.base import dispatch
 from commands.tax_declaration_commands import DeclareVAT, DeclareSurcharge, DeclareIncomeTax
 from commands.tax_payment_registration_commands import (
@@ -466,3 +466,142 @@ def convert_payment_registration(
         registration_id=registration_id,
     ), db)
     return {"ok": True, "data": result}
+
+
+# ── 业务信息表（公告 2026 年第 24 号，2027-01-01 起）──
+
+_VAT_INFO_FIELDS = (
+    "filing_item", "filing_frequency", "declaration_type", "consolidation",
+    "taxpayer_qualification", "business_types", "special_taxpayer_types",
+    "policy_types", "notes",
+)
+
+
+def _business_info_payload(record) -> dict:
+    """把 ORM 行转成响应体，并标出未采集字段。"""
+    missing = [name for name in _VAT_INFO_FIELDS if getattr(record, name, None) is None]
+    return {
+        "account_id": record.account_id,
+        "period": record.period,
+        "filing_item": record.filing_item,
+        "filing_frequency": record.filing_frequency,
+        "declaration_type": record.declaration_type,
+        "consolidation": record.consolidation,
+        "taxpayer_qualification": record.taxpayer_qualification,
+        "taxpayer_qualification_effective_from": (
+            record.taxpayer_qualification_effective_from.isoformat()
+            if record.taxpayer_qualification_effective_from else None),
+        "taxpayer_qualification_source": record.taxpayer_qualification_source,
+        "business_types": record.business_types,
+        "special_taxpayer_types": record.special_taxpayer_types,
+        "policy_types": record.policy_types,
+        "notes": record.notes or "",
+        "missing_fields": missing,
+    }
+
+
+@router.get("/business-info", response_model=dict)
+def get_business_info(
+    period: str = Query(..., description="税款所属期，如 2027-Q1"),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """读业务信息表。未采集返回 data=None 与未采集字段清单——不返回默认值。"""
+    from crud.vat_business_info import get_business_info as _get
+    record = _get(db, account_id, period)
+    if record is None:
+        return {
+            "ok": True,
+            "data": None,
+            "missing_fields": list(_VAT_INFO_FIELDS),
+            "note": "该属期尚未采集业务信息表；未采集不等于「非汇总纳税」「内销业务」",
+        }
+    return {"ok": True, "data": _business_info_payload(record)}
+
+
+@router.put("/business-info", response_model=dict)
+def upsert_business_info(
+    body: dict = Body(...),
+    period: str = Query(..., description="税款所属期，如 2027-Q1"),
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """录入/更新业务信息表。只写传入字段，未传的保持原值（不覆盖成默认）。"""
+    from crud.vat_business_info import upsert_business_info as _upsert
+    from enums import (
+        VAT_INFO_BUSINESS_TYPE_VALUES, VAT_INFO_CONSOLIDATION_VALUES,
+        VAT_INFO_DECLARATION_TYPE_VALUES, VAT_INFO_FILING_FREQUENCY_VALUES,
+        VAT_INFO_FILING_ITEM_VALUES, VAT_INFO_POLICY_TYPE_VALUES,
+        VAT_INFO_SPECIAL_TAXPAYER_VALUES,
+    )
+
+    # 枚举校验：取值必须来自 enums.py（G-33/G-34：不散写、不手拼清单）
+    scalar_rules = {
+        "filing_item": VAT_INFO_FILING_ITEM_VALUES,
+        "filing_frequency": VAT_INFO_FILING_FREQUENCY_VALUES,
+        "declaration_type": VAT_INFO_DECLARATION_TYPE_VALUES,
+        "consolidation": VAT_INFO_CONSOLIDATION_VALUES,
+    }
+    for field, allowed in scalar_rules.items():
+        value = body.get(field)
+        if value is not None and value not in allowed:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+                "details": f"{field} 取值非法：{value!r}；"
+                           f"合法值：{legal_values_text(allowed)}"})
+
+    list_rules = {
+        "business_types": VAT_INFO_BUSINESS_TYPE_VALUES,
+        "special_taxpayer_types": VAT_INFO_SPECIAL_TAXPAYER_VALUES,
+        "policy_types": VAT_INFO_POLICY_TYPE_VALUES,
+    }
+    for field, allowed in list_rules.items():
+        value = body.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, list):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+                "details": f"{field} 必须是数组"})
+        illegal = [v for v in value if v not in allowed]
+        if illegal:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+                "details": f"{field} 含非法取值：{illegal}；"
+                           f"合法值：{legal_values_text(allowed)}"})
+
+    payload = {k: v for k, v in body.items() if k in _VAT_INFO_FIELDS}
+    if "taxpayer_qualification" in body:
+        payload["taxpayer_qualification"] = body["taxpayer_qualification"]
+        payload["taxpayer_qualification_source"] = "manual"
+    if "taxpayer_qualification_effective_from" in body:
+        raw = body["taxpayer_qualification_effective_from"]
+        payload["taxpayer_qualification_effective_from"] = (
+            date.fromisoformat(raw) if raw else None)
+
+    record = _upsert(db, account_id, period, payload)
+    log_op(db, account_id, "upsert", "vat_business_info", record.id,
+           f"业务信息表录入: 属期={period}", operator=operator)
+    db.commit()
+    return {"ok": True, "data": _business_info_payload(record)}
+
+
+@router.get("/business-info/derive-qualification", response_model=dict)
+def derive_qualification(
+    period: str = Query(..., description="税款所属期，如 2027-Q1"),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """从身份历史按属期推导纳税人资格，标明来源。
+
+    查不到就返回 None——不拿当前快照顶替（§2.9 禁止跨来源兜底）。
+    """
+    from crud.vat_business_info import derive_taxpayer_qualification
+    from utils.period import parse_period_bounds
+    start, _ = parse_period_bounds(period)
+    derived = derive_taxpayer_qualification(db, account_id, start)
+    if derived is None:
+        return {
+            "ok": True,
+            "data": None,
+            "note": "身份历史里查不到该属期的纳税人资格，不猜测；请人工确认",
+        }
+    return {"ok": True, "data": derived}
