@@ -124,7 +124,11 @@ class FinanceEngine:
         if len(items) <= 1:
             return
         header_tax_value = order.tax_amount_l1
-        header_tax = Decimal(str(header_tax_value or 0)).quantize(Q2, rounding=ROUND_HALF_UP)
+        # header_tax_value 为 None 时不能当 0 用：那会让下面的「行合计与整票一致」校验
+        # 拿 0 去比行税额，把「整票税额没录」误判成「行合计不平」，也可能反向掩盖真实差异。
+        # 缺值统一走 resolve_line_tax 的缺值报错路径（下方 else 分支）。
+        header_tax = (Decimal(str(header_tax_value)).quantize(Q2, rounding=ROUND_HALF_UP)
+                      if header_tax_value is not None else None)
         has_evidence = all(
             item.tax_amount_l1 is not None and item.amount_with_tax_l1 is not None
             for item in items
@@ -143,6 +147,17 @@ class FinanceEngine:
                 )
                 values.append(value)
             line_tax, line_gross = summarize_lines(values)[1:]
+            # 整票税额缺失（header_tax is None）时不能宣称「行合计与整票一致」——
+            # 没有可比对象。交给 resolve_line_tax 走缺值报错，不静默通过。
+            if header_tax is None:
+                resolve_line_tax(
+                    None,
+                    line_count=len(items),
+                    header_tax=None,
+                    missing_code=ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED,
+                    missing_data={},
+                )
+                return
             if line_tax != header_tax or line_gross != Decimal(str(order.total_price_l1)).quantize(Q2, rounding=ROUND_HALF_UP):
                 raise BusinessError(
                     code=ErrorCode.VALIDATION_ERROR,

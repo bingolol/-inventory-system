@@ -2325,7 +2325,8 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             already_reversed = bool(obj.is_reversed)
             original_date = getattr(obj, date_field, None)
             original = {
-                "id": obj.id, "amount": float(obj.amount or 0),
+                # 金额缺值是 None 不是 0：0 会被读成「这笔钱是 0」，与「没记录金额」是两件事
+                "id": obj.id, "amount": float(obj.amount) if obj.amount is not None else None,
                 "is_reversed": already_reversed,
                 "date": original_date.isoformat() if original_date else None,
             }
@@ -3029,8 +3030,12 @@ def certify_invoice(arguments: dict) -> dict:
     }
     # 只有真正认证成功才给会计提示；重复认证保持原样（改造前该分支就没有提示）
     if result["status"] == "certified":
+        # 税额缺值不能显示 0：0 会让用户以为「这张票没有进项税」，
+        # 与「系统没取到税额」是两件事（G-54）。
+        _tax = result.get("tax_amount")
+        _tax_text = _tax if _tax is not None else "（税额未取到，请核对发票）"
         out["accounting_hint"] = (
-            f"发票 {result['invoice_no']} 认证完成，进项税 {result.get('tax_amount', 0)} 可于下期抵扣。")
+            f"发票 {result['invoice_no']} 认证完成，进项税 {_tax_text} 可于下期抵扣。")
     return out
 
 

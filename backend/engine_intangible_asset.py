@@ -110,6 +110,10 @@ class IntangibleAssetEngine(BaseAssetEngine):
             "original_value": original,
             "accumulated_depreciation": accumulated,
             "net_value": net_value,
+            # 无形资产处置只有报废一种形态（本引擎没有处置收入概念），处置价显式传 0：
+            # 这是「确实无偿」的事实，不是「没填所以当 0」。凭证构造器 _check_required
+            # 要求该键必填，缺值会抛 FIELD_REQUIRED。
+            "disposal_price": Decimal("0"),
             "diff": -net_value,
             "source_model": EntityType.INTANGIBLE_ASSET_DISPOSAL.value,
             "source_id": asset_id,

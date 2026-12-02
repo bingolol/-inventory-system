@@ -336,7 +336,14 @@ class JournalEngine:
 
         total_cost = Decimal("0")
         for item in source["items"]:
-            quantity = Decimal(str(item.get("quantity", 0)))
+            # quantity 必填：缺值当 0 会让该行成本算成 0，销售成本被低估（G-54）。
+            # 赠品等确实数量为 0 的行走不到这里（它们不产生库存变动）。
+            if item.get("quantity") is None:
+                raise AccountingError(
+                    AccountingErrorCode.FIELD_REQUIRED,
+                    f"销售订单行缺 quantity（product_id={item.get('product_id')}）："
+                    "数量必须显式给出，缺值当 0 会把成本算成 0")
+            quantity = Decimal(str(item["quantity"]))
             unit_cost = item.get("unit_cost")
             # 单一真相源：unit_cost 为空时从 StockMove 获取实际出库成本，
             # 禁止用 Product.purchase_price 兜底（主数据静态字段，不反映实际采购成本）
@@ -661,11 +668,14 @@ class JournalEngine:
         原值科目与备抵科目由资产类型派生（固定资产 1601/1602、无形资产 1701/1702），
         调用方按被处置资产类型显式传入，缺值即拒——不默认落成固定资产科目。
         """
-        self._check_required(source, ["original_value", "accumulated_depreciation", "net_value"])
+        self._check_required(source, ["original_value", "accumulated_depreciation",
+                                      "net_value", "disposal_price"])
         original = Decimal(str(source["original_value"]))
         accumulated = Decimal(str(source["accumulated_depreciation"]))
         net_value = Decimal(str(source["net_value"]))
-        disposal_price = Decimal(str(source.get("disposal_price", 0)))
+        # disposal_price 走 _check_required 强制必填：缺值当 0 会让 diff = 0 - net_value，
+        # 整笔资产按全损记账。无偿处置/报废由调用方显式传 0（G-54）。
+        disposal_price = Decimal(str(source["disposal_price"]))
         diff = Decimal(str(source.get("diff", disposal_price - net_value)))
         asset_account_code = _require_truth(
             source, "asset_account_code", "被处置资产原值科目")
@@ -704,7 +714,14 @@ class JournalEngine:
         """
         self._check_required(source, ["original_value", "asset_id"])
         original = Decimal(str(source["original_value"]))
-        tax_amount = Decimal(str(source.get("tax_amount", 0)))
+        # tax_amount 未列进 _check_required：资产采购可能确实无税（小规模全额入成本），
+        # 但「无税」必须由调用方显式表达。缺键时下面 total_with_tax 会用 with_tax_from
+        # 按税额 0 合成含税总额——那会把「没说税额」和「税额是 0」混为一谈。
+        if "tax_amount" not in source:
+            raise AccountingError(
+                AccountingErrorCode.FIELD_REQUIRED,
+                "tax_amount 为必填：无税采购请显式传 0，不要省略（G-54）")
+        tax_amount = Decimal(str(source["tax_amount"]))
         # 缺含税额时按恒等式经 utils.price.with_tax_from 合成（§2.5 唯一实现），不在引擎里手写加法
         total_with_tax = (Decimal(str(source["amount_with_tax"]))
                           if source.get("amount_with_tax") is not None
@@ -860,13 +877,17 @@ class JournalEngine:
         """
         self._check_required(source, ["partner_id", "total_with_tax",
                                        "inventory_cost_return",
-                                       "enable_vat_deduction"])
+                                       "enable_vat_deduction",
+                                       "tax_return"])
 
         total_with_tax = Decimal(str(source["total_with_tax"]))
         inventory_cost_return = Decimal(str(source["inventory_cost_return"]))
         # 已在 _check_required 里强制必填；这里取同一份值，不再给 True 兜底
         enable_vat_deduction = source["enable_vat_deduction"]
-        tax_return = Decimal(str(source.get("tax_return", "0")))
+        # tax_return 与 inventory_cost_return 同为退货金额成分，口径必须一致：
+        # 缺值当 0 会让一般纳税人退货的进项转出漏记，且与同函数 inventory_cost_return
+        # 必填的做法自相矛盾（G-54）。
+        tax_return = Decimal(str(source["tax_return"]))
 
         lines = [
             # 冲减应付：借 2202

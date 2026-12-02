@@ -328,8 +328,11 @@ class CreateFixedAssetWithJournalHandler(CommandHandler):
         # 进项税是否抵扣是真相源：有税额才可能抵扣，无税额时同样显式给判定，
         # 不让凭证层按缺省值猜「可抵扣」
         journal_source["account_config"] = {"enable_vat_deduction": tax_amount > 0}
+        # tax_amount 无条件写入：无税资产（tax_rate=0）也必须显式传 0，
+        # 让「确实无税」与「忘了传」区分开。凭证层 _build_asset_purchase 对该键必填，
+        # 缺键会抛 FIELD_REQUIRED（G-54）。
+        journal_source["tax_amount"] = tax_amount
         if tax_amount > 0:
-            journal_source["tax_amount"] = tax_amount
             journal_source.setdefault("amount_with_tax", with_tax_from(data.original_value, tax_amount))
         post_journal(db, cmd.account_id, EntityType.FIXED_ASSET_PURCHASE.value, journal_source)
         if data.payment_method == "private_advance":
