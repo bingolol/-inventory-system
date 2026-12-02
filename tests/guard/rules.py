@@ -1153,8 +1153,12 @@ class SanctionEntry:
     expires: str  # 到期日 YYYY-MM-DD；到期后必须复核：延长或删除
 
     def __post_init__(self):
-        if self.shape not in _G40_SANCTION_SHAPES:
-            raise ValueError(f"G-40 豁免登记形状非法：{self.shape!r}（需属 {sorted(_G40_SANCTION_SHAPES)}）")
+        # 形状集合按规则族并集：G-40 用五种业务默认值形状，G-54 用五种金额零落点。
+        # 两族共用本结构是为了复用「理由+来源+票号+到期日」这套自证纪律。
+        if self.shape not in _G40_SANCTION_SHAPES | _G54_SANCTION_SHAPES:
+            raise ValueError(
+                f"豁免登记形状非法：{self.shape!r}"
+                f"（需属 {sorted(_G40_SANCTION_SHAPES | _G54_SANCTION_SHAPES)}）")
         if "\\" in self.path or self.path.startswith("/"):
             raise ValueError(f"G-40 豁免登记 path 必须是相对仓库根的 POSIX 路径：{self.path!r}")
         if not _G40_SANCTION_TICKET.match(self.ticket):
@@ -1173,6 +1177,11 @@ _G40_SANCTION_SHAPES = frozenset({
     "dict_default", "default_parameter", "keyword_argument", "bool_branch", "key_set_divergence",
 })
 _G40_SANCTION_TICKET = re.compile(r"^#\d+$")
+
+_G54_SANCTION_SHAPES = frozenset({
+    "money_ternary_else_zero", "money_default_parameter",
+    "money_field_or_zero", "money_key_zero_default", "column_default_zero",
+})
 _G40_SANCTION_EXPIRES = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # 条目数上限：棘轮。存量真实减少时同轮下调；新增豁免必须先把上限抬高——那一步会被
 # 评审看见（"先扩再挂"在本仓被票面禁止）。当前 1 条：建账初始纳税人身份
@@ -3615,9 +3624,51 @@ _G54_MONEY_KEYS = _G40_MONEY_STEM
 _G54_ZERO = re.compile(r'^(?:Decimal\(\s*["\']0(?:\.0+)?["\']\s*\)|0|0\.0|"0"|\'0\')$')
 _G54_BOOL_ROOTS = frozenset({"track_inventory", "has_invoice", "enable_vat_deduction"})
 
+# 政策判定型三元的条件名：`x if enable_vat else 0` 里的 False 是「明确不可抵扣」的
+# 结论（来自 input_vat_deductible 等政策函数），不是缺值。这类 0 是政策事实，不判。
+_G54_POLICY_CONDITIONS = re.compile(
+    r"(enable_vat|vat_deduction|is_general|taxpayer_type|exempt|deductible)", re.I)
+
+# 「默认值随后被显式拒绝兜住」：赋值后紧邻的几行里有 raise / return 拒绝。
+# 例：`unit_price = Decimal(str(cmd.purchase_price or "0"))` 下一行
+# `if unit_price <= 0: raise BusinessError(...)` —— 0 走不到记账路径。
+_G54_REJECTION = re.compile(r"\b(raise|return)\b")
+_G54_REJECTION_LOOKAHEAD = 3
+
 
 def _g54_is_zero(node: ast.AST) -> bool:
     return bool(_G54_ZERO.match(ast.unparse(node)))
+
+
+def _g54_is_policy_ternary(node: ast.IfExp) -> bool:
+    """`x if <政策条件> else 0` —— 条件本身是政策判定的结论，0 是明确语义。"""
+    return bool(_G54_POLICY_CONDITIONS.search(ast.unparse(node.test)))
+
+
+def _g54_guarded_by_rejection(tree: ast.Module, lineno: int) -> bool:
+    """赋值行之后（同函数内）紧邻若干行里有显式 raise/return，即 0 到不了记账路径。
+
+    只做保守判定：靠 AST 找同一父节点下、行号紧随其后的语句，不跨函数。
+    """
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        for idx, stmt in enumerate(body):
+            if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                continue
+            if getattr(stmt, "lineno", None) != lineno:
+                continue
+            following = body[idx + 1: idx + 1 + _G54_REJECTION_LOOKAHEAD]
+            for nxt in following:
+                if isinstance(nxt, ast.If):
+                    # if 条件里带比较（x <= 0 / not x）且 body 里有 raise/return
+                    if any(_G54_REJECTION.search(ast.unparse(n))
+                           for n in ast.walk(nxt)):
+                        return True
+                if isinstance(nxt, ast.Raise):
+                    return True
+    return False
 
 
 def _g54_money_field_name(node: ast.AST) -> str | None:
@@ -3635,8 +3686,21 @@ def _g54_money_field_name(node: ast.AST) -> str | None:
     return name
 
 
-def _detect_g54(rel: str, tree: ast.Module):
-    """金额缺省取 0 的五种落点：0 是金额值不是空值，缺值应显式要求或抛 TRUTH_SOURCE_FIELD_MISSING。"""
+def _detect_g54(rel: str, tree: ast.Module, source: str = ""):
+    """金额缺省取 0 的五种落点：0 是金额值不是空值，缺值应显式要求或抛 TRUTH_SOURCE_FIELD_MISSING。
+
+    source 用于豁免匹配（按行文本判断该行是否命中已登记的豁免字段）。
+    """
+    src_lines = source.splitlines() if source else []
+
+    def sanctioned(lineno: int, window_lines: int = 0) -> bool:
+        if not src_lines or lineno - 1 >= len(src_lines):
+            return False
+        window = ""
+        if window_lines:
+            window = "\n".join(src_lines[lineno - 1: lineno - 1 + window_lines])
+        return _g54_is_sanctioned(rel, src_lines[lineno - 1], window=window)
+
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "get" and len(node.args) == 2
@@ -3644,6 +3708,11 @@ def _detect_g54(rel: str, tree: ast.Module):
                 and isinstance(node.args[0].value, str)
                 and _G54_MONEY_KEYS.search(node.args[0].value)
                 and _g54_is_zero(node.args[1])):
+            # 赋值后紧跟显式拒绝（if x <= 0: raise）时，0 走不到记账路径
+            if _g54_guarded_by_rejection(tree, node.lineno):
+                continue
+            if sanctioned(node.lineno):
+                continue
             yield Violation(
                 "G-54", rel, node.lineno,
                 f"金额键 {node.args[0].value!r} 缺值时取 {ast.unparse(node.args[1])}：0 是金额值不是空值，"
@@ -3653,6 +3722,11 @@ def _detect_g54(rel: str, tree: ast.Module):
         elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             for left, right in zip(node.values, node.values[1:]):
                 if _g54_money_field_name(left) and _g54_is_zero(right):
+                    # 赋值后紧跟显式拒绝（if x <= 0: raise）时，0 走不到记账路径
+                    if _g54_guarded_by_rejection(tree, node.lineno):
+                        continue
+                    if sanctioned(node.lineno):
+                        continue
                     yield Violation(
                         "G-54", rel, node.lineno,
                         f"金额字段 {ast.unparse(left)} 缺值时取 {ast.unparse(right)}：0 是金额值不是空值，"
@@ -3662,6 +3736,11 @@ def _detect_g54(rel: str, tree: ast.Module):
         elif isinstance(node, ast.IfExp):
             body_name = _g54_money_field_name(node.body)
             if body_name and _g54_is_zero(node.orelse):
+                # 政策判定型三元（x if enable_vat else 0）：0 是「明确不适用」的政策结论
+                if _g54_is_policy_ternary(node):
+                    continue
+                if sanctioned(node.lineno):
+                    continue
                 yield Violation(
                     "G-54", rel, node.lineno,
                     f"金额字段 {body_name} 的三元 else 落 0：0 是金额值不是空值，"
@@ -3670,9 +3749,14 @@ def _detect_g54(rel: str, tree: ast.Module):
                 )
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             defaults = node.args.defaults
+            # 默认参数违规报的是 def 那一行，字段名在签名后续行里：
+            # 豁免匹配要放宽到整个签名块（def 行起 8 行足够覆盖多行签名）。
+            sig_window = 8
             if defaults:
                 for arg, default in zip(node.args.args[-len(defaults):], defaults):
                     if _G54_MONEY_KEYS.search(arg.arg) and _g54_is_zero(default):
+                        if sanctioned(node.lineno, sig_window):
+                            continue
                         yield Violation(
                             "G-54", rel, node.lineno,
                             f"函数默认参数 {arg.arg}={ast.unparse(default)}：调用方省略即静默落 0，"
@@ -3683,6 +3767,8 @@ def _detect_g54(rel: str, tree: ast.Module):
                 if kwdefault is None or kwarg.arg is None:
                     continue
                 if _G54_MONEY_KEYS.search(kwarg.arg) and _g54_is_zero(kwdefault):
+                    if sanctioned(node.lineno):
+                        continue
                     yield Violation(
                         "G-54", rel, node.lineno,
                         f"函数默认参数 {kwarg.arg}={ast.unparse(kwdefault)}：调用方省略即静默落 0，"
@@ -3692,12 +3778,88 @@ def _detect_g54(rel: str, tree: ast.Module):
         elif (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Column"
               and (keywords := {kw.arg: kw.value for kw in node.keywords if kw.arg}).get("default") is not None
               and _g54_is_zero(keywords["default"])):
+            if sanctioned(node.lineno):
+                continue
             yield Violation(
                 "G-54", rel, node.lineno,
                 f"ORM 列默认值 {ast.unparse(keywords['default'])}：列默认在数据库层替调用方猜事实，"
                 "缺值请显式传或抛 BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING)",
                 reason="column_default_zero",
             )
+
+
+# ---------- G-54 豁免登记（#394）----------
+#
+# 判据能自动识别两类合法形态（政策判定三元、被后续显式拒绝兜住），剩下的
+# 「刻意如此但判据认不出」的形态走这里登记。登记必须自证：理由 + 判据来源 +
+# 票号 + 到期日，四样缺一即红——与 G-40 的 SanctionEntry 同一套纪律。
+#
+# 棘轮：条目数不得超过 _G54_SANCTION_RATCHET_MAX，只降不升。新增一条要同时
+# 把另一条烧掉，防止「豁免表变成第二份基线」。
+_G54_SANCTION_RATCHET_MAX = 2
+
+_G54_SANCTIONS: tuple[SanctionEntry, ...] = (
+    SanctionEntry(
+        "backend/engine_ledger.py", "balance_l4", "money_ternary_else_zero", "#394",
+        "叶子科目没有余额行时返回 0：这是刻意设计（原注释写明「报表查询不应中断」）。"
+        "余额行未初始化属另一类问题（建账/迁移该预建），不在这条判据的射程内；"
+        "改成报错会让报表在余额表未补齐时整体不可用。",
+        "docs/架构/G-54存量分档清单.md「B 档为什么保留」第 2 类",
+        "2027-06-30"),
+    SanctionEntry(
+        "backend/policy/policy_engine.py", "input_tax_l1", "money_default_parameter", "#394",
+        "政策引擎公开契约：小规模纳税人本来就没有进项，input_tax_l1/carry_forward_l1 的"
+        "默认 0 是合法语义而非缺值。真实调用方 DeclareVATHandler 显式传全部参数；"
+        "改成必填会破坏 calculate_vat 的纯函数契约与全部参考计算调用点。",
+        "docs/架构/G-54存量分档清单.md「B 档为什么保留」第 3 类",
+        "2027-06-30"),
+)
+
+
+def g54_sanction_problems(repo_root: Path) -> list[str]:
+    """G-54 豁免登记的不变量：条目数不超棘轮、字段齐全、到期未过、指向的代码还在。"""
+    problems: list[str] = []
+    if len(_G54_SANCTIONS) > _G54_SANCTION_RATCHET_MAX:
+        problems.append(
+            f"[G-54] 豁免登记涨到 {len(_G54_SANCTIONS)} 条，超过棘轮上限 "
+            f"{_G54_SANCTION_RATCHET_MAX}（只降不升）")
+    today = date.today().isoformat()
+    for entry in _G54_SANCTIONS:
+        label = f"{entry.path}:{entry.key}"
+        if entry.shape not in _G54_SANCTION_SHAPES:
+            problems.append(f"[G-54] 豁免登记 {label} 形状非法：{entry.shape!r}")
+        if not entry.reason.strip() or not entry.doc_ref.strip():
+            problems.append(f"[G-54] 豁免登记 {label} 的 reason/doc_ref 必须齐全")
+        if entry.expires < today:
+            problems.append(f"[G-54] 豁免登记 {label} 已于 {entry.expires} 到期："
+                            "复核后延长 expires 或删除条目")
+        target = repo_root / entry.path
+        if not target.is_file():
+            problems.append(f"[G-54] 豁免登记 {label} 指向不存在的文件")
+        elif entry.key not in target.read_text(encoding="utf-8"):
+            problems.append(f"[G-54] 豁免登记 {label} 在源文件里已查不到「{entry.key}」："
+                            "违规已消失，请删除条目")
+    return problems
+
+
+def g54_sanctioned_pairs() -> frozenset[tuple[str, str]]:
+    """豁免登记的 (path, 关键字段名) 集合，供扫描侧过滤。"""
+    return frozenset((entry.path, entry.key) for entry in _G54_SANCTIONS)
+
+
+def _g54_is_sanctioned(rel: str, line_text: str, *, window: str = "") -> bool:
+    """该行的违规是否已被豁免登记覆盖（按 path + 字段名匹配）。
+
+    `window`：函数默认参数类违规报的是 `def` 那一行，字段名在签名后续行里，
+    所以匹配范围要放宽到整个签名块；其他形状只匹配当行。
+    """
+    haystack = line_text + "\n" + window
+    for path, key in g54_sanctioned_pairs():
+        if path != rel:
+            continue
+        if key and key in haystack:
+            return True
+    return False
 
 # ---------- quantize 必须显式指定 rounding（G-58，#259 阶段2）----------
 # 金额池 backend/utils/price.py 的口径是 ROUND_HALF_UP；`.quantize(Q2)` 不写 rounding 吃
@@ -4176,16 +4338,29 @@ SCOPES = {
         includes=(("backend", "**/*.py"),),
         excludes=("backend/migrations/", "backend/scripts/", "backend/ARCHIVE/"),
     ),
-    # G-54 金额缺省取 0：射程与 G-40 写路径档同（backend 生产 + mcp_server，排除
-    # migrations/scripts/ARCHIVE/utils.price）。**暂不接入 SCOPED_RULES**：存量 171 处按
-    # A/B/C 分档后 A 档（单笔业务事实被猜成 0）需逐条改造，未烧完前接入会让真实目录扫描
-    # 红一片（等于用基线吞红）。分档清单与 A 档改造见 #245 交付报告。
+    # G-54 金额缺省取 0（#394 接入）：射程 = **写路径**（进凭证/进申报的代码）。
+    #
+    # 为什么只扫写路径而不是 backend/**：判据的实质风险是「0 进账本/进申报表」。
+    # 读路径（models 列默认、rules 校验函数、routers 展示、accounting_guide 知识库）
+    # 取 0 的后果是「漏报/展示偏差」，不产生错账，且存量 117 处属 #250 口径，
+    # 一次接入会让门禁红一片（等于用基线吞红）。分两步走：先守住写路径，
+    # 读路径按 #250 逐步烧完后另行接入。
+    #
+    # 写路径判据能自动识别两类合法形态（政策判定三元、被后续显式拒绝兜住），
+    # 其余刻意写法走 _G54_SANCTIONS 登记（棘轮 2 条，只降不升）。
     "python_money_zero_default": FileScope(
-        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
-        excludes=(
-            "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
-            "backend/utils/price.py",
+        includes=(
+            ("backend", "engine_journal.py"),
+            ("backend", "engine_finance.py"),
+            ("backend", "engine_fixed_asset.py"),
+            ("backend", "engine_intangible_asset.py"),
+            ("backend", "engine_ledger.py"),
+            ("backend", "finance_orchestrator.py"),
+            ("backend/commands", "**/*.py"),
+            ("backend/policy", "**/*.py"),
+            ("mcp_server", "tools.py"),
         ),
+        excludes=(),
     ),
     # G-52 测试导入期写库：射程 = 测试目录 + 测试工装包（conftest 与 test_support 都要判——
     # conftest 里的导入期建库同样是顺序耦合的来源，整文件跳过等于给自己开一张免检牌；
@@ -4416,6 +4591,10 @@ SCOPED_RULES = {
     "python_enum_copies": ("G-33",),
     "python_user_messages": ("G-34",),
     "python_no_fallback": ("G-40",),
+    # G-54 金额零默认（#394 接入）：判据自动识别「政策判定三元」与「被后续显式拒绝
+    # 兜住」两类合法形态；其余刻意写法走 _G54_SANCTIONS 登记（棘轮 2 条，只降不升）。
+    # A 档（写路径单笔事实被猜 0）已在 #394 全部改造清零。
+    "python_money_zero_default": ("G-54",),
     "python_tolerance_literals": ("G-35",),
     "python_identity_reads": ("G-36",),
     "python_policy_literals": ("G-37",),

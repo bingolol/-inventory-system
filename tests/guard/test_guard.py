@@ -1376,6 +1376,19 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
             # 布尔真相源由 G-40 布尔档管，本档只看金额/数量字段
             ("backend/services/demo.py",
              "def post(item):\n    return item.get('track_inventory', 0)\n"),
+            # 政策判定型三元：enable_vat 来自 input_vat_deductible()，
+            # False 是「明确不可抵扣」的结论而非缺值（#394）
+            ("backend/commands/orders/_purchase.py",
+             "def ret(allocation, enable_vat_deduction):\n"
+             "    tax = allocation.current_tax if enable_vat_deduction else Decimal('0')\n"
+             "    return tax\n"),
+            # 被后续显式拒绝兜住：赋值后紧邻 if <= 0: raise，0 走不到记账路径（#394）
+            ("backend/commands/product_commands.py",
+             "def price(cmd):\n"
+             "    unit_price = Decimal(str(cmd.purchase_price or '0'))\n"
+             "    if unit_price <= 0:\n"
+             "        raise ValueError('期初库存必须有成本')\n"
+             "    return unit_price\n"),
         ],
     ),
 }
@@ -1741,6 +1754,119 @@ def test_good_samples_are_clean():
         for rel, source in good_samples:
             problems = [v for v in _scan_rule(rule_id, rel, source) if v.rule == rule_id]
             assert not problems, f"{rule_id} 好样例误报：{[v.render() for v in problems]}"
+
+
+def test_g54_is_wired_into_scoped_rules():
+    """G-54 必须真的在扫描范围里（#394）——写了不跑的判据等于没有执法。
+
+    这条钉住「接入状态」本身：把 `python_money_zero_default` 从 SCOPED_RULES
+    摘掉，本用例立刻红。同时钉住射程是写路径，不是全 backend（读路径 117 处
+    属 #250，接入会让门禁红一片）。
+    """
+    assert "python_money_zero_default" in rules.SCOPED_RULES, (
+        "G-54 的作用域没接进 SCOPED_RULES：检测器存在但从不执行")
+    assert "G-54" in rules.SCOPED_RULES["python_money_zero_default"]
+
+    scope = rules.SCOPES["python_money_zero_default"]
+    dirs = {inc[0] for inc in scope.includes}
+    # 写路径必须在射程内
+    assert "backend/commands" in dirs
+    assert "backend/policy" in dirs
+    assert "backend" in dirs  # 单文件（engine_*/finance_orchestrator）
+    # 读路径不该在射程内（models 列默认属 #250）
+    assert "backend/rules" not in dirs
+    assert "backend/routers" not in dirs
+
+
+def test_g54_sanction_registry_is_resolvable_and_self_expiring():
+    """G-54 豁免登记必须查得回源文件、理由齐全、条目只减不增（#394）。"""
+    problems = rules.g54_sanction_problems(REPO_ROOT)
+    assert not problems, "G-54 豁免登记不变量红灯：\n" + "\n".join(problems)
+
+    # 棘轮：条目数不得超过上限
+    assert len(rules._G54_SANCTIONS) <= rules._G54_SANCTION_RATCHET_MAX
+
+    # 每条都要能查回源文件里的字段名
+    for entry in rules._G54_SANCTIONS:
+        source = (REPO_ROOT / entry.path).read_text(encoding="utf-8")
+        assert entry.key in source, (
+            f"豁免登记 {entry.path}:{entry.key} 在源文件里查不到，违规已消失，请删除条目")
+
+
+def test_g54_real_directory_scan_is_clean():
+    """G-54 接入后真实目录扫描必须 0 违规（不允许靠基线吞红）。"""
+    found = rules.scan_repo(REPO_ROOT)
+    g54 = [v for v in found if v.rule == "G-54"]
+    assert not g54, "G-54 真实目录扫描有未豁免违规：\n" + "\n".join(
+        v.render() for v in g54[:10])
+
+
+def test_g54_policy_ternary_and_guarded_rejection_not_flagged():
+    """两类合法形态必须不报（#394）：政策判定三元、被后续显式拒绝兜住。
+
+    与 SAMPLES 里的好样例互为印证：这里直接调检测器，确保新增的豁免分支生效。
+    """
+    cases = [
+        # 政策判定三元
+        ("backend/commands/orders/_purchase.py",
+         "def f(allocation, enable_vat_deduction):\n"
+         "    tax = allocation.current_tax if enable_vat_deduction else Decimal('0')\n"
+         "    return tax\n"),
+        # 被后续显式拒绝兜住
+        ("backend/commands/product_commands.py",
+         "def f(cmd):\n"
+         "    unit_price = Decimal(str(cmd.purchase_price or '0'))\n"
+         "    if unit_price <= 0:\n"
+         "        raise ValueError('必须有成本')\n"
+         "    return unit_price\n"),
+    ]
+    for rel, source in cases:
+        hits = [v for v in _scan_rule("G-54", rel, source) if v.rule == "G-54"]
+        assert not hits, f"合法形态被误报：{rel} -> {[v.render() for v in hits]}"
+
+
+def test_g54_guarded_rejection_requires_actual_rejection():
+    """「被兜住」不能空口认领：赋值后面没有 raise 时仍要报（破坏自检）。"""
+    source = (
+        "def f(cmd):\n"
+        "    unit_price = Decimal(str(cmd.purchase_price or '0'))\n"
+        "    return unit_price\n"   # 没有拒绝
+    )
+    hits = [v for v in _scan_rule("G-54", "backend/commands/product_commands.py", source)
+            if v.rule == "G-54"]
+    assert hits, "赋值后没有显式拒绝却未报红：豁免条件被放宽了"
+
+
+def test_g54_guarded_rejection_requires_raise_not_just_if():
+    """有 if 但没有 raise/return 不算兜住（#394 破坏自检发现的缺口）。
+
+    变异「去掉 raise 检查、只判断有没有 if」曾让整套用例保持绿——因为原用例只覆盖了
+    「完全没 if」的情形。这条补上「有 if 但只是分支赋值」的形态：0 仍会走到记账路径。
+    """
+    source = (
+        "def f(cmd):\n"
+        "    unit_price = Decimal(str(cmd.purchase_price or '0'))\n"
+        "    if unit_price > 100:\n"
+        "        unit_price = unit_price.quantize(Decimal('0.01'))\n"   # 有 if，但没有拒绝
+        "    return unit_price\n"
+    )
+    hits = [v for v in _scan_rule("G-54", "backend/commands/product_commands.py", source)
+            if v.rule == "G-54"]
+    assert hits, "赋值后只有普通 if 分支、没有 raise/return 拒绝，却未报红：豁免条件被放宽了"
+
+
+def test_g54_guarded_rejection_accepts_return_rejection():
+    """return 形式的拒绝也算兜住（如 `if x is None: return None`）。"""
+    source = (
+        "def f(cmd):\n"
+        "    amount = Decimal(str(cmd.amount or '0'))\n"
+        "    if amount <= 0:\n"
+        "        return None\n"
+        "    return amount\n"
+    )
+    hits = [v for v in _scan_rule("G-54", "backend/commands/product_commands.py", source)
+            if v.rule == "G-54"]
+    assert not hits, f"return 形式的拒绝未被认作兜住：{[v.render() for v in hits]}"
 
 
 def test_g40_sanction_registry_is_resolvable_and_self_expiring(monkeypatch):
