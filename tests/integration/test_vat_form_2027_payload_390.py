@@ -34,7 +34,7 @@ def _out_invoice(db, invoice_no, issue_date, revenue, rate):
 
 class TestNewFormPayload:
     def test_2027属期返回新表结构(self, client, db):
-        suffix = uuid.uuid4().hex[:8]
+        suffix = uuid.uuid4().hex[:8].upper()
         _out_invoice(db, f"F27-{suffix}", date(2027, 2, 10),
                      Decimal("50000.00"), Decimal("0.01"))
 
@@ -55,7 +55,7 @@ class TestNewFormPayload:
 
     def test_2026属期不返回新表结构(self, client, db):
         """旧表路径完全不受影响：form_2027 为 None。"""
-        suffix = uuid.uuid4().hex[:8]
+        suffix = uuid.uuid4().hex[:8].upper()
         _out_invoice(db, f"F26-{suffix}", date(2026, 11, 10),
                      Decimal("50000.00"), Decimal("0.01"))
 
@@ -69,7 +69,7 @@ class TestNewFormPayload:
 
     def test_新表缺口不出现0(self, client, db):
         """加计抵减、简易计税等无业务栏次必须是缺口，不能在 values 里出现 0。"""
-        suffix = uuid.uuid4().hex[:8]
+        suffix = uuid.uuid4().hex[:8].upper()
         _out_invoice(db, f"FGP-{suffix}", date(2027, 8, 10),
                      Decimal("30000.00"), Decimal("0.01"))
 
@@ -88,7 +88,7 @@ class TestNewFormPayload:
         assert {"0B09", "0B10", "0A00a"}.issubset(gap_rows)
 
     def test_即征即退列全缺口(self, client, db):
-        suffix = uuid.uuid4().hex[:8]
+        suffix = uuid.uuid4().hex[:8].upper()
         _out_invoice(db, f"FIZ-{suffix}", date(2027, 5, 10),
                      Decimal("20000.00"), Decimal("0.01"))
 
