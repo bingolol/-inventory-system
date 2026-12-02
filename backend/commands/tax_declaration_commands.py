@@ -138,6 +138,22 @@ class DeclareVATHandler(CommandHandler):
             ref_date=period_start.date(),
         )
 
+        # 2027 版新表：属期 ≥ 2027-01-01 时额外产出新表结构（含缺口清单）。
+        # 旧表路径完全不变——新表结构是**附加**返回，不改动既有六列的语义。
+        form_2027 = None
+        if form_version == "2027":
+            from policy.vat_declaration_2027 import DeclarationFacts, build_main_form
+            form_2027 = build_main_form(
+                vat_result,
+                DeclarationFacts(
+                    total_revenue=vat_result.total_revenue_l1,
+                    output_tax=agg["output_tax_l1"],
+                    input_tax=agg["input_tax_l1"],
+                    prior_carry_forward=carry_forward_l1,
+                ),
+                period_start=period_start.date(),
+            )
+
         declaration = VATDeclaration(
             account_id=cmd.account_id,
             period=cmd.period,
@@ -226,6 +242,8 @@ class DeclareVATHandler(CommandHandler):
             "declared_at": declaration.declared_at.isoformat() if declaration.declared_at else None,
             "source_evidence": declaration.source_evidence,
             "form_version": form_version,
+            # 2027 版新表结构（含缺口清单）；2026 及以前属期为 None，前端不渲染新表
+            "form_2027": form_2027,
             "verification_status": declaration.verification_status,
             "snapshot_at": declaration.snapshot_at.isoformat(),
             "uncertified_invoices": uncertified,
