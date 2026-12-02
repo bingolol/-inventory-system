@@ -13,6 +13,7 @@ from enums import (ACCOUNT_KIND_INDIVIDUAL_BUSINESS, INDIVIDUAL_CONFIG_FIELD_LAB
                    INCOME_TAX_METHOD_VALUES, URBAN_TAX_RATE_TIER_VALUES,
                    VAT_FILING_CYCLE_VALUES)
 from errors import BusinessError, ErrorCode
+from lineage import writes
 from services.taxpayer_history import record_type_change
 
 logger = logging.getLogger("inventory")
@@ -36,6 +37,9 @@ def _missing_change_fields(effective_date, basis) -> list[str]:
     return missing
 
 
+@writes(models.Account.urban_tax_rate_tier_l3)
+@writes(models.Account.employee_count_l3)
+@writes(models.Account.total_assets_l3)
 def update_account_profile(db: Session, account_id: int, name: str,
                            taxpayer_type: Optional[str] = None,
                            effective_date: Optional[date] = None,

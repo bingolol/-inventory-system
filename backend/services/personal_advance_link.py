@@ -17,6 +17,7 @@ from typing import Optional
 import models
 from enums import PERSONAL_ADVANCE_DEBIT_ACCOUNTS, OrderStatus, PaymentMethod
 from errors import BusinessError, ErrorCode
+from lineage import reads, writes
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 from services.payable_status import recalculate_payment_status
@@ -39,6 +40,11 @@ def get_linked_expense_advance(db, account_id: int, expense_id: int):
     ).first()
 
 
+@reads(models.Expense.amount_l1)
+@reads(models.Expense.expense_date_l1)
+@writes(models.PersonalAdvance.amount_l1)
+@writes(models.PersonalAdvance.advance_date_l1)
+@writes(models.PersonalAdvance.paid_amount_l4)
 def create_linked_expense_advance(db, account_id: int, expense, advancer_name: str, debit_account_code: str):
     if get_linked_expense_advance(db, account_id, expense.id):
         raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY,
@@ -76,6 +82,11 @@ def linked_advances_by_payment_ids(db, account_id: int, payment_ids: list[int]) 
     return {row.settled_entity_id: row for row in rows}
 
 
+@reads(models.Payment.amount_l1)
+@reads(models.Payment.payment_date_l1)
+@writes(models.PersonalAdvance.amount_l1)
+@writes(models.PersonalAdvance.advance_date_l1)
+@writes(models.PersonalAdvance.paid_amount_l4)
 def create_linked_advance(db, account_id: int, payment, *, advancer_name: str,
                           debit_account_code: str, description: str = ""):
     existing = get_linked_advance(db, account_id, payment.id)
@@ -234,6 +245,11 @@ def get_linked_purchase_advance(db, account_id: int, purchase_order_id: int):
     ).first()
 
 
+@reads(models.PurchaseOrder.total_price_l1)
+@reads(models.PurchaseOrder.purchase_date_l1)
+@writes(models.PersonalAdvance.amount_l1)
+@writes(models.PersonalAdvance.advance_date_l1)
+@writes(models.PersonalAdvance.paid_amount_l4)
 def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name: str,
                                    advance_date, description: str = ""):
     """为个人垫付采购单生成垫付明细。
@@ -407,6 +423,9 @@ def _asset_journal_rows(db, account_id: int, asset_id: int):
     return None
 
 
+@writes(models.PersonalAdvance.amount_l1)
+@writes(models.PersonalAdvance.advance_date_l1)
+@writes(models.PersonalAdvance.paid_amount_l4)
 def create_linked_asset_advance(db, account_id: int, asset, *, advancer_name: str,
                                 description: str = ""):
     """为个人垫付建卡的固定资产生成垫付明细。

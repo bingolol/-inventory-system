@@ -75,10 +75,11 @@ def prepare_vat_declaration(db: Any, account_id: int, period: str,
 
 @register(DeclareVAT)
 class DeclareVATHandler(CommandHandler):
-    # 申报快照六列在此固化：销项/进项来自发票汇总，建议应纳与留抵来自政策计算，
+    # 申报快照七列在此固化：销项（含专票销项）/进项来自发票汇总，建议应纳与留抵来自政策计算，
     # declared_vat_l1 是实际申报数（缺证留空，缴款基准回落建议值）。
     @writes(VATDeclaration.total_revenue_l1)
     @writes(VATDeclaration.output_tax_l1)
+    @writes(VATDeclaration.output_tax_special_l1)
     @writes(VATDeclaration.input_tax_l1)
     @writes(VATDeclaration.vat_payable_l1)
     @writes(VATDeclaration.declared_vat_l1)

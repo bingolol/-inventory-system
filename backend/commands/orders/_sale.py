@@ -360,6 +360,12 @@ def restore_sale_order(db, account_id, operator, order_id):
     return order
 
 
+@writes(models.SaleItem.quantity_l1)
+@writes(models.SaleItem.unit_price_l1)
+@writes(models.SaleItem.tax_rate_l1)
+@writes(models.SaleItem.total_price_l1)
+@writes(models.SaleOrder.total_price_l1)
+@writes(models.SaleOrder.tax_amount_l1)
 def update_sale_items(db, account_id, operator, order_id, items, total_price=None):
     """更新销售单明细 — 提取自 UpdateSaleOrderItemsHandler"""
     order = get_sale_order(db, account_id, order_id)

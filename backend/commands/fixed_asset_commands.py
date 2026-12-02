@@ -15,6 +15,7 @@ from crud.base import log_op
 from engine_fixed_asset import FixedAssetEngine
 from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
+from lineage import derives, reads
 from operation_result import OperationType, EntityType, OperationResult
 from utils.price import zero_if_absent
 from utils.period import period_end_date, validate_period
@@ -152,6 +153,9 @@ class ReverseDepreciation(Command):
 
 @register(ReverseDepreciation)
 class ReverseDepreciationHandler(CommandHandler):
+    @reads(models.FixedAssetDepreciation.amount_l2)
+    @derives(models.FixedAsset.accumulated_depreciation_l4,
+             from_fields=[models.FixedAssetDepreciation.amount_l2])
     def handle(self, cmd: ReverseDepreciation, db: Any) -> Any:
         account_id = cmd.account_id
 

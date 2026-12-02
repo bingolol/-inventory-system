@@ -27,6 +27,7 @@ from engine_bank import BankEngine
 from enums import PaymentStatus, TransactionType
 from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
+from lineage import reads, writes
 from operation_result import EntityType
 from services.expense_payment_allocations import (
     allocated_expense_ids, mirror_reversal_allocations,
@@ -63,6 +64,10 @@ def _inherited_flow_category(db, account_id: int, original_tx_id):
     return tx.flow_category_l2
 
 
+@reads(models.Receipt.amount_l1)
+@reads(models.Receipt.receipt_date_l1)
+@writes(models.Receipt.amount_l1)
+@writes(models.Receipt.receipt_date_l1)
 def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_journal: bool = True, date: Optional[datetime] = None):
     """红冲单笔收款：生成反向收款 + 反向银行流水 + 回滚余额 + 可选冲红凭证。
 
@@ -144,6 +149,12 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
     return reversal
 
 
+@reads(models.Payment.amount_l1)
+@reads(models.Payment.payment_date_l1)
+@reads(models.Payment.withholding_tax_amount_l1)
+@writes(models.Payment.amount_l1)
+@writes(models.Payment.payment_date_l1)
+@writes(models.Payment.withholding_tax_amount_l1)
 def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_journal: bool = True, date: Optional[datetime] = None):
     """红冲单笔付款：生成反向付款 + 反向银行流水 + 回滚余额 + 可选冲红凭证。
 

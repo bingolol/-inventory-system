@@ -209,6 +209,11 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     return order
 
 
+@writes(models.PurchaseItem.quantity_l1)
+@writes(models.PurchaseItem.unit_price_l1)
+@writes(models.PurchaseItem.tax_rate_l1)
+@writes(models.PurchaseItem.total_price_l1)
+@writes(models.PurchaseOrder.total_price_l1)
 def update_purchase_items(db, account_id, operator, order_id, items, supplier_id=None, payment_method=None, notes=None, status=None):
     """更新采购单明细 — 提取自 UpdatePurchaseOrderItemsHandler"""
     order = get_purchase_order(db, account_id, order_id)
@@ -312,6 +317,7 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
     return order
 
 
+@writes(models.PurchaseOrder.inventory_account_code_l3)
 def update_purchase_fields(db, account_id, operator, order_id, **fields):
     """更新采购单字段 — 提取自 UpdatePurchaseOrderFieldsHandler"""
     order = get_purchase_order(db, account_id, order_id)
