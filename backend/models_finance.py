@@ -398,6 +398,9 @@ class VATDeclaration(Base):
     declared_at         = Column(DateTime, nullable=True,
                                  comment="实际申报日期；缺证时为 NULL，录入时间由 created_at/snapshot_at 承担")
     source_evidence     = Column(Text, default="", comment="申报查询页/回执等来源证据")
+    form_version        = Column(String(10), nullable=True,
+                                 comment="申报表版本：2026=旧表（税款所属期 < 2027-01-01）；"
+                                         "2027=公告 2026 年第 24 号新表；NULL=本列上线前的存量快照，版本未记录")
     verification_status = Column(String(20), nullable=False,
                                  comment="证据核实状态：verified=已核实 / pending=待核（按 declared_vat_l1 有无判定）")
     snapshot_at         = Column(DateTime, default=datetime.now)

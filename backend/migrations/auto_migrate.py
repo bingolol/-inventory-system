@@ -32,6 +32,9 @@ LEGACY_BACKFILL = {
     ("personal_advance_repayments", "allocation_status"): "'pending'",
     # 注意：accounts.urban_tax_rate_tier_l3 故意不登记——城建税档次是逐账本的
     # 政策事实，不许迁移代填；旧库缺此列时启动报错，由操作者显式定档后登记。
+    # 注意：vat_declarations.form_version 故意不登记——本列上线前的存量快照没有
+    # 记录过表版本，填 '2026' 等于替历史断言「当时用的是旧表」。列可空，存量保持
+    # NULL 并在读侧标「版本未记录」，这才是事实。
 }
 
 

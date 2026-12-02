@@ -87,6 +87,7 @@ class DeclareVATHandler(CommandHandler):
         from crud.finance import aggregate_vat_invoices
         from crud.finance.tax_declarations import compute_carry_forward
         from policy.policy_engine import calculate_vat as policy_vat
+        from policy.vat_form_2027 import resolve_form_version
 
         resolved, existing = prepare_vat_declaration(
             db, cmd.account_id, cmd.period, cmd.taxpayer_type, cmd.force)
@@ -94,6 +95,8 @@ class DeclareVATHandler(CommandHandler):
         period_start = resolved["start_at"]
         period_end_exclusive = resolved["end_at"]
         period_end = resolved["period_end"]
+        # 选表按税款所属期起始日，不看申报日期：更正历史属期自然落回旧表（公告第六节）
+        form_version = resolve_form_version(period_start.date())
 
         if existing:
             # BR-REV: 删除前冲红 vat_transfer_out 凭证，避免 dangling AccountMove 导致 BS 不平
@@ -154,6 +157,7 @@ class DeclareVATHandler(CommandHandler):
             period_end=resolved["period_end"],
             declared_at=cmd.declared_at,
             source_evidence=cmd.source_evidence,
+            form_version=form_version,
             verification_status="verified" if cmd.declared_vat_l1 is not None else "pending",
             snapshot_at=datetime.now(),
         )
@@ -221,6 +225,7 @@ class DeclareVATHandler(CommandHandler):
             "declared_vat_l1": float(declaration.declared_vat_l1) if declaration.declared_vat_l1 is not None else None,
             "declared_at": declaration.declared_at.isoformat() if declaration.declared_at else None,
             "source_evidence": declaration.source_evidence,
+            "form_version": form_version,
             "verification_status": declaration.verification_status,
             "snapshot_at": declaration.snapshot_at.isoformat(),
             "uncertified_invoices": uncertified,
