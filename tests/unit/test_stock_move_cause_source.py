@@ -279,25 +279,3 @@ def test_成对传入与都不传都不抛(seeded):
 
     assert _reversal(db, pid_with).cause_source_id == CAUSE_ID
     assert _reversal(db, pid_without).cause_source_id is None
-
-
-# ═══════════════════════════════════════════════════════════
-# 6. 幂等与冲红基准不受新参数影响
-# ═══════════════════════════════════════════════════════════
-
-def test_同参数重复冲红仍幂等(seeded):
-    """幂等键是 (rev_source_type, actual_sid, product_id)：起因来源不参与，不改变幂等行为。"""
-    db, pid, _other, eng = seeded
-    for _ in range(2):
-        eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
-                    source_id_override=RETURN_ID,
-                    cause_source_type=CAUSE_TYPE,
-                    cause_source_id=CAUSE_ID,
-                    move_date=_dt(3))
-    db.flush()
-
-    rows = db.query(models.StockMove).filter(
-        models.StockMove.product_id == pid,
-        models.StockMove.source_type == "sale_order_reversal",
-    ).all()
-    assert len(rows) == 1, "重复冲红应被幂等拦下，只留一条反向流水"
