@@ -1,19 +1,16 @@
 """全链路血缘追溯表生成脚本与落盘产物回归测试"""
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
-import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS_DIR = REPO_ROOT / "scripts"
-BACKEND_DIR = REPO_ROOT / "backend"
-for p in (str(SCRIPTS_DIR), str(BACKEND_DIR), str(REPO_ROOT)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
-
-import generate_lineage_table as gen  # noqa: E402
+_SCRIPT = REPO_ROOT / "scripts" / "generate_lineage_table.py"
+_spec = importlib.util.spec_from_file_location("generate_lineage_table", _SCRIPT)
+gen = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gen)
 
 
 def test_collect_all_structure_and_completeness():
