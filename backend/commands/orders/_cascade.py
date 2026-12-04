@@ -4,7 +4,6 @@
 resolve_reversal 通过策略注册表分发，新增级联类型无需修改 dispatcher。
 """
 
-import time as _time
 from decimal import Decimal
 from typing import Any, Callable, Dict, List
 
@@ -148,7 +147,6 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                     db, account, red_invoice.booked_date_l1)["taxpayer_type_l3"]
                 cost_ret = Decimal("0")
                 eng_inv = InventoryEngine(db)
-                red_return_id = int(_time.time() * 1000)
                 for item, rem_qty in remaining_items:
                     product = db.query(models.Product).filter(
                         models.Product.id == item.product_id,
@@ -167,7 +165,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                             account_id=account_id, product_id=item.product_id,
                             quantity=rem_qty, unit_cost=uc,
                             source_type=EntityType.SALE_ORDER.value, source_id=sale_order.id,
-                            operator=operator, source_id_override=red_return_id,
+                            operator=operator, source_id_override=red_invoice.id,
                             cause_source_type=EntityType.INVOICE.value,
                             cause_source_id=red_invoice.id,
                         )
