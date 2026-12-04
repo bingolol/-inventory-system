@@ -1,17 +1,22 @@
-"""#340 片 A：销售退货必须落真实 SaleReturn 单据，三处来源标识都能回查原表。
+"""#340 片 A：销售退货必须落真实 SaleReturn 单据，来源标识都能回查原表。
 
 原先 `return_sale_order` 用 `int(time.time() * 1000)` 当退货来源标识，那个号在库里
 查不回任何表（`sale_returns` 全仓没有创建入口），写进三处落库值：
 `return_allocations.return_id`、`stock_moves.source_id`、`account_moves.source_id`。
 
-本文件钉住：三处都指向 `sale_returns.id`，且退货单含税合计与过账用的
+本文件钉住本片射程内的两处：`return_allocations.return_id` 与
+`account_moves.source_id` 都指向 `sale_returns.id`，且退货单含税合计与过账用的
 `total_with_tax` 同源（凭证 1122 贷方就是过账的 `total_with_tax`）。
+
+反向 StockMove 的来源标识不在本片射程：它由 `InventoryEngine.reverse` 的
+`source_id_override` 决定，而该参数改不了写入的 `source_type`（写入的是
+`sale_order_reversal`），类型与标识成对与否取决于引擎契约，方案另定。
 """
 import uuid
 from decimal import Decimal
 
 from factories import api_create_product
-from models import ReturnAllocation, StockMove
+from models import ReturnAllocation
 from models_finance import (
     AccountMove, AccountMoveLine, LedgerAccount, SaleReturn, SaleReturnItem,
 )
@@ -90,20 +95,7 @@ def test_退货三处来源标识都查得回退货单(client, db):
             f"return_allocations.return_id={row.return_id} 查不回 sale_returns")
         assert row.return_id == sale_return.id
 
-    # ② stock_moves.source_id（反向流水）
-    reversals = db.query(StockMove).filter(
-        StockMove.source_type == 'sale_order_reversal',
-        StockMove.ref_source_id == order_id,
-        StockMove.product_id == product,
-    ).all()
-    assert reversals, "退货应写反向库存流水"
-    for move in reversals:
-        assert db.query(SaleReturn).filter(
-            SaleReturn.id == move.source_id).first() is not None, (
-            f"stock_moves.source_id={move.source_id} 查不回 sale_returns")
-        assert move.source_id == sale_return.id
-
-    # ③ account_moves.source_id（退货凭证）
+    # ② account_moves.source_id（退货凭证）
     return_moves = db.query(AccountMove).filter(
         AccountMove.source_type == 'sale_return').all()
     assert len(return_moves) == 1, f"应有一张退货凭证，实际 {len(return_moves)} 张"
@@ -153,12 +145,3 @@ def test_两次退货各落一张退货单且来源不串(client, db):
     assert len(return_moves) == 2
     assert {move.source_id for move in return_moves} == return_ids, (
         "两张退货凭证应各指自己的退货单")
-
-    reversals = db.query(StockMove).filter(
-        StockMove.source_type == 'sale_order_reversal',
-        StockMove.ref_source_id == order_id,
-        StockMove.product_id == product,
-    ).all()
-    assert len(reversals) == 2
-    assert {move.source_id for move in reversals} == return_ids, (
-        "两条反向流水应各指自己的退货单")
