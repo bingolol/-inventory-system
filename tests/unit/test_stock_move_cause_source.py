@@ -67,6 +67,20 @@ def _reversal(db, pid: int) -> models.StockMove:
     return rows[0]
 
 
+def _assert_cause_pair(move: models.StockMove) -> None:
+    """红线：来源引用的类型与标识必须成对——同在或同不在。
+
+    「有类型、无标识」与「有标识、无类型」都是缺陷：本片存在的理由就是让冲红起因
+    可回查，单边写入等于给出一条查不回原表的假引用。
+    """
+    has_type = move.cause_source_type is not None
+    has_id = move.cause_source_id is not None
+    assert has_type == has_id, (
+        f"冲红流水 {move.id} 的起因来源不成对："
+        f"cause_source_type={move.cause_source_type!r}，"
+        f"cause_source_id={move.cause_source_id!r}；类型与标识必须同在或同不在")
+
+
 def _seed_sale_outbound(eng, pid: int) -> None:
     """建一条采购入库 + 一条销售出库，给 reverse() 备好冲红基准与库存缓存行。"""
     eng.inbound(ACCOUNT_ID, pid, 10, Decimal("100"), "purchase_order", 9001,
@@ -104,6 +118,7 @@ def test_传起因来源时两列等于传入值(seeded):
     rev = _reversal(db, pid)
     assert rev.cause_source_type == CAUSE_TYPE == "sale_return"
     assert rev.cause_source_id == CAUSE_ID
+    _assert_cause_pair(rev)
     # 现有三列不受影响
     assert _source_triple(rev) == OVERRIDE_SHAPE
 
@@ -137,6 +152,7 @@ def test_不传起因来源时两列为空_部分退货形状(seeded):
     rev = _reversal(db, pid)
     assert rev.cause_source_type is None, "未传起因来源时不得编一个值"
     assert rev.cause_source_id is None
+    _assert_cause_pair(rev)
     assert _source_triple(rev) == OVERRIDE_SHAPE
 
 
@@ -150,6 +166,7 @@ def test_不传起因来源时两列为空_整单取消形状(seeded):
     rev = _reversal(db, pid)
     assert rev.cause_source_type is None
     assert rev.cause_source_id is None
+    _assert_cause_pair(rev)
     assert _source_triple(rev) == CANCEL_SHAPE
 
 
@@ -180,7 +197,38 @@ def test_传与不传时现有字段逐字段一致(seeded):
 
 
 # ═══════════════════════════════════════════════════════════
-# 4. 幂等与冲红基准不受新参数影响
+# 4. 成对不变量：起因来源的类型与标识同在或同不在
+# ═══════════════════════════════════════════════════════════
+
+def test_起因来源两列必须同在或同不在(seeded):
+    """本片存在的理由：起因来源的类型与标识必须成对，任一侧单独存在都是假引用。
+
+    断言落在写出的每一行上，所以写入处漏掉任一列（只写 type 或只写 id）都会让这条
+    用例变红。覆盖两种合法调用形状（都传 / 都不传）。
+
+    口径边界：本用例钉的是「写出的一行里两列成对」，不是「reverse() 拒绝单边传入」——
+    调用方只传一个参数时引擎目前照写不误，是否加校验属另一项决定。
+    """
+    db, pid_with, pid_without, eng = seeded
+    eng.reverse(ACCOUNT_ID, pid_with, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
+                source_id_override=RETURN_ID,
+                cause_source_type=CAUSE_TYPE,
+                cause_source_id=CAUSE_ID,
+                move_date=_dt(3))
+    eng.reverse(ACCOUNT_ID, pid_without, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
+                source_id_override=RETURN_ID,
+                move_date=_dt(3))
+    db.flush()
+
+    rows = db.query(models.StockMove).filter(
+        models.StockMove.source_type == "sale_order_reversal").all()
+    assert len(rows) == 2, f"应写出两条冲红流水，实际 {len(rows)} 条"
+    for row in rows:
+        _assert_cause_pair(row)
+
+
+# ═══════════════════════════════════════════════════════════
+# 5. 幂等与冲红基准不受新参数影响
 # ═══════════════════════════════════════════════════════════
 
 def test_同参数重复冲红仍幂等(seeded):
