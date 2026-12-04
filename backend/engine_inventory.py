@@ -168,6 +168,12 @@ class InventoryEngine:
                 "total_amount": total_amount}
 
     @reads(Product.track_inventory_l3)
+    @writes(StockMove.quantity_l1)
+    @writes(StockMove.unit_cost_l2)
+    @writes(StockMove.total_cost_l2)
+    @writes(StockMove.move_date_l1)
+    @derives(Inventory.average_cost_l4, from_fields=[StockMove.unit_cost_l2, StockMove.total_cost_l2])
+    @derives(Inventory.total_value_l4, from_fields=[StockMove.total_cost_l2])
     def adjust_value(self, account_id: int, product_id: int, delta_value: Decimal,
                      source_type: str, source_id: int,
                      operator: str = "user",

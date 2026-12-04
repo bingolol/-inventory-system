@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import date
 from sqlalchemy.orm import Session
 import models
+from models import Account
 from errors import BusinessError, ErrorCode
+from lineage import writes
 from services.taxpayer_history import record_initial_history
 from utils.sequencer import next_order_no as gen_order_no
 from utils.sequencer import next_advance_no, next_invoice_no
@@ -69,6 +71,10 @@ def update_account(db: Session, account, name: str):
     return account
 
 
+@writes(Account.taxpayer_type_l3)
+@writes(Account.urban_tax_rate_tier_l3)
+@writes(Account.employee_count_l3)
+@writes(Account.total_assets_l3)
 def create_account(db: Session, name: str, type: str = "company", code: str = "", taxpayer_type: str = "small_scale",
                    initial_effective_date: date | None = None, *, urban_tax_rate_tier: str,
                    income_tax_method: str | None = None, vat_filing_cycle: str | None = None,

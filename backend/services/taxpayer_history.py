@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 import models
 from enums import TaxpayerType, URBAN_TAX_RATE_TIER_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
+from lineage import reads, writes
 from utils.period import validate_period
 
 _IDENTITY_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
@@ -159,6 +160,7 @@ def ensure_effective_date_not_future(effective: date, *, field_label: str,
         )
 
 
+@reads(models.TaxpayerTypeHistory.taxpayer_type_l3)
 def resolve_identity_record(db: Session, account, ref_date) -> dict:
     """按业务日期解析身份；记录缺生效日、未确认、早于基线或缺失时拒绝猜测。"""
     ref = _as_date(ref_date)
@@ -234,6 +236,7 @@ def validate_initial_tax_fields(taxpayer_type: str, urban_tax_rate_tier: str) ->
         )
 
 
+@writes(models.TaxpayerTypeHistory.taxpayer_type_l3)
 def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = None,
                            effective_period: Optional[str] = None,
                            *, effective_date=None, basis: str = "账本创建"):
@@ -262,6 +265,8 @@ def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = 
     return row
 
 
+@writes(models.TaxpayerTypeHistory.taxpayer_type_l3)
+@writes(models.Account.taxpayer_type_l3)
 def record_type_change(db: Session, account, new_type: str, *,
                        effective_date=None, basis: Optional[str] = None):
     """记录身份变更：必须带生效日和依据，不合并同月，不原地改已确认记录。"""
@@ -307,6 +312,8 @@ def record_type_change(db: Session, account, new_type: str, *,
     return row
 
 
+@writes(models.TaxpayerTypeHistory.taxpayer_type_l3)
+@writes(models.Account.taxpayer_type_l3)
 def correct_identity_record(db: Session, record_id: int, *,
                             account_id: Optional[int] = None,
                             effective_date=None, taxpayer_type: Optional[str] = None,
@@ -373,6 +380,7 @@ def list_identity_records(db: Session, account_id: int) -> list[dict]:
     } for row in rows]
 
 
+@writes(models.Account.taxpayer_type_l3)
 def confirm_identity_record(db: Session, record_id: int, *, account_id: int):
     """确认未确认的身份记录；确认后按今天重算账本当前类型。
 
