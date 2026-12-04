@@ -392,6 +392,16 @@ class InventoryEngine:
         - 明细更新冲红：传 force=True 跳过幂等检查，并取最近一次正向流水作为冲红基准
           （同一 source_id 经过"冲红+重建"后会有多条正向流水，需冲红最近一条而非最早一条）。
         """
+        if (cause_source_type is None) != (cause_source_id is None):
+            provided = "cause_source_type" if cause_source_type is not None else "cause_source_id"
+            missing = "cause_source_id" if cause_source_type is not None else "cause_source_type"
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"provided": provided, "missing": missing,
+                      "details": f"冲红起因来源必须成对：只传了 {provided}，没传 {missing}；"
+                                 "类型与标识要么都传，要么都不传"},
+            )
+
         product = self._get_product(account_id, product_id)
         if not product.track_inventory_l3:
             return

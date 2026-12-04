@@ -20,6 +20,7 @@ import pytest
 
 import models
 from engine_inventory import InventoryEngine
+from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from tests.factories import ensure_default_account, make_product
 
@@ -228,7 +229,60 @@ def test_起因来源两列必须同在或同不在(seeded):
 
 
 # ═══════════════════════════════════════════════════════════
-# 5. 幂等与冲红基准不受新参数影响
+# 5. 单边传入被运行时校验拒绝
+# ═══════════════════════════════════════════════════════════
+
+@pytest.mark.parametrize("half_kwargs,provided,missing", [
+    ({"cause_source_type": CAUSE_TYPE}, "cause_source_type", "cause_source_id"),
+    ({"cause_source_id": CAUSE_ID}, "cause_source_id", "cause_source_type"),
+])
+def test_单边传入起因来源被拒绝(seeded, half_kwargs, provided, missing):
+    """只传类型或只传标识都抛 VALIDATION_ERROR，且点名是哪一侧单边。"""
+    db, pid, _other, eng = seeded
+    with pytest.raises(BusinessError) as exc:
+        eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
+                    source_id_override=RETURN_ID, move_date=_dt(3), **half_kwargs)
+
+    assert exc.value.code == ErrorCode.VALIDATION_ERROR, exc.value.data
+    assert exc.value.data["provided"] == provided
+    assert exc.value.data["missing"] == missing
+    assert provided in exc.value.data["details"] and missing in exc.value.data["details"]
+
+
+def test_单边传入时不留半成品(seeded):
+    """校验早于任何查库与写入：拒绝后不得留下冲红流水，库存缓存也不得变动。"""
+    db, pid, _other, eng = seeded
+    inv = db.query(models.Inventory).filter(models.Inventory.product_id == pid).one()
+    qty_before, value_before = inv.quantity_l4, inv.total_value_l4
+    moves_before = db.query(models.StockMove).count()
+
+    for half_kwargs in ({"cause_source_type": CAUSE_TYPE}, {"cause_source_id": CAUSE_ID}):
+        with pytest.raises(BusinessError):
+            eng.reverse(ACCOUNT_ID, pid, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
+                        source_id_override=RETURN_ID, move_date=_dt(3), **half_kwargs)
+    db.flush()
+
+    assert db.query(models.StockMove).count() == moves_before, "被拒绝的调用留下了冲红流水"
+    assert (inv.quantity_l4, inv.total_value_l4) == (qty_before, value_before)
+
+
+def test_成对传入与都不传都不抛(seeded):
+    """校验只拦单边：两种合法形状必须照常写入。"""
+    db, pid_with, pid_without, eng = seeded
+    eng.reverse(ACCOUNT_ID, pid_with, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
+                source_id_override=RETURN_ID,
+                cause_source_type=CAUSE_TYPE, cause_source_id=CAUSE_ID,
+                move_date=_dt(3))
+    eng.reverse(ACCOUNT_ID, pid_without, 2, Decimal("100"), "sale_order", SALE_ORDER_ID,
+                source_id_override=RETURN_ID, move_date=_dt(3))
+    db.flush()
+
+    assert _reversal(db, pid_with).cause_source_id == CAUSE_ID
+    assert _reversal(db, pid_without).cause_source_id is None
+
+
+# ═══════════════════════════════════════════════════════════
+# 6. 幂等与冲红基准不受新参数影响
 # ═══════════════════════════════════════════════════════════
 
 def test_同参数重复冲红仍幂等(seeded):
