@@ -337,6 +337,8 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
             source_id_override=return_id,
             move_date=return_dt,
             total_cost_override=allocation.current_cost,
+            cause_source_type=EntityType.SALE_RETURN.value,
+            cause_source_id=sale_return.id,
         )
         cost_return += allocation.current_cost
 
