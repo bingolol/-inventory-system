@@ -378,7 +378,9 @@ class InventoryEngine:
                 source_id_override: Optional[int] = None,
                 force: bool = False,
                 move_date: Optional[datetime] = None,
-                total_cost_override: Optional[Decimal] = None) -> None:
+                total_cost_override: Optional[Decimal] = None,
+                cause_source_type: Optional[str] = None,
+                cause_source_id: Optional[int] = None) -> None:
         """红冲库存移动（用于取消订单 / 部分退货 / 明细更新冲红）
 
         写一条方向相反的 StockMove，更新缓存。
@@ -390,6 +392,16 @@ class InventoryEngine:
         - 明细更新冲红：传 force=True 跳过幂等检查，并取最近一次正向流水作为冲红基准
           （同一 source_id 经过"冲红+重建"后会有多条正向流水，需冲红最近一条而非最早一条）。
         """
+        if (cause_source_type is None) != (cause_source_id is None):
+            provided = "cause_source_type" if cause_source_type is not None else "cause_source_id"
+            missing = "cause_source_id" if cause_source_type is not None else "cause_source_type"
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"provided": provided, "missing": missing,
+                      "details": f"冲红起因来源必须成对：只传了 {provided}，没传 {missing}；"
+                                 "类型与标识要么都传，要么都不传"},
+            )
+
         product = self._get_product(account_id, product_id)
         if not product.track_inventory_l3:
             return
@@ -457,6 +469,8 @@ class InventoryEngine:
             source_type=rev_source_type,
             source_id=actual_sid,
             ref_source_id=source_id if source_id_override is not None else None,
+            cause_source_type=cause_source_type,
+            cause_source_id=cause_source_id,
             move_date_l1=move_date or self._get_move_date(source_type, source_id),
         )
         self.db.add(move)
