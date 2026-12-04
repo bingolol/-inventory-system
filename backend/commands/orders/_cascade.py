@@ -168,6 +168,8 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                             quantity=rem_qty, unit_cost=uc,
                             source_type=EntityType.SALE_ORDER.value, source_id=sale_order.id,
                             operator=operator, source_id_override=red_return_id,
+                            cause_source_type=EntityType.INVOICE.value,
+                            cause_source_id=red_invoice.id,
                         )
                         cost_ret += line_amount_from(rem_qty, uc)
                 # 冲减金额唯一真相源：无行红票票面三金额。
