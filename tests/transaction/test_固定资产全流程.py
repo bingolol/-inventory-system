@@ -90,7 +90,7 @@ class Test创建固定资产:
         assert target["status"] == "报废"
 
     def test_dispose_nonexistent_returns_404(self, client):
-        r = client.post("/api/fixed-assets/999999/dispose?disposal_date=2026-12-31", headers=HEADERS)
+        r = client.post("/api/fixed-assets/999999/dispose?disposal_date=2026-12-31&disposal_price=0", headers=HEADERS)
         assert r.status_code == 404
 
     def test_readonly_middleware_blocks_delete(self, client):
