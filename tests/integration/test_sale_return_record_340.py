@@ -4,19 +4,21 @@
 查不回任何表（`sale_returns` 全仓没有创建入口），写进三处落库值：
 `return_allocations.return_id`、`stock_moves.source_id`、`account_moves.source_id`。
 
-本文件钉住本片射程内的两处：`return_allocations.return_id` 与
-`account_moves.source_id` 都指向 `sale_returns.id`，且退货单含税合计与过账用的
-`total_with_tax` 同源（凭证 1122 贷方就是过账的 `total_with_tax`）。
+本文件钉住：
+- `return_allocations.return_id` 与 `account_moves.source_id` 都指向 `sale_returns.id`；
+- 退货单含税合计与过账用的 `total_with_tax` 同源（凭证 1122 贷方就是过账口径）；
+- 反向 StockMove 的 `cause_source_type` / `cause_source_id` 成对且指向退货单。
 
-反向 StockMove 的来源标识不在本片射程：它由 `InventoryEngine.reverse` 的
-`source_id_override` 决定，而该参数改不了写入的 `source_type`（写入的是
-`sale_order_reversal`），类型与标识成对与否取决于引擎契约，方案另定。
+反向流水的 `source_type` / `source_id` 是冲红族 + 幂等键，真实来源引用走
+`cause_source_*` 两列。幂等键当前仍是合成时间戳：改传 `sale_returns.id` 会与
+整单取消写出的反向流水撞键（两者共用 `sale_order_reversal` 族，取值域分别是
+`sale_orders.id` 与 `sale_returns.id`），导致退货静默不回补库存，故未改。
 """
 import uuid
 from decimal import Decimal
 
 from factories import api_create_product
-from models import ReturnAllocation
+from models import ReturnAllocation, StockMove
 from models_finance import (
     AccountMove, AccountMoveLine, LedgerAccount, SaleReturn, SaleReturnItem,
 )
@@ -145,3 +147,28 @@ def test_两次退货各落一张退货单且来源不串(client, db):
     assert len(return_moves) == 2
     assert {move.source_id for move in return_moves} == return_ids, (
         "两张退货凭证应各指自己的退货单")
+
+
+def test_反向流水的冲红起因来源成对且指向退货单(client, db):
+    """cause_source_type / cause_source_id 成对，且标识查得回 sale_returns。"""
+    _switch_to_general(client)
+    product, order_id = _make_sale_order(client)
+    _return(client, order_id, product, 1, '起因来源退货')
+
+    db.expire_all()
+    sale_return = db.query(SaleReturn).filter(
+        SaleReturn.original_order_id == order_id).one()
+    reversals = db.query(StockMove).filter(
+        StockMove.source_type == 'sale_order_reversal',
+        StockMove.ref_source_id == order_id,
+        StockMove.product_id == product,
+    ).all()
+    assert reversals, "退货应写反向库存流水"
+    for move in reversals:
+        assert move.cause_source_type == 'sale_return', (
+            f"起因类型应为 sale_return，实际 {move.cause_source_type!r}")
+        assert move.cause_source_id is not None, "起因标识不能为空"
+        assert db.query(SaleReturn).filter(
+            SaleReturn.id == move.cause_source_id).first() is not None, (
+            f"cause_source_id={move.cause_source_id} 查不回 sale_returns")
+        assert move.cause_source_id == sale_return.id
