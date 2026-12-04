@@ -391,6 +391,9 @@ class InventoryEngine:
           但 _get_move_date 仍用原 source_id 取业务日期，确保 StockMove.move_date 与原单日期一致。
         - 明细更新冲红：传 force=True 跳过幂等检查，并取最近一次正向流水作为冲红基准
           （同一 source_id 经过"冲红+重建"后会有多条正向流水，需冲红最近一条而非最早一条）。
+
+        幂等键 = (source_type_reversal, actual_sid, product_id, cause_source_type, cause_source_id)：
+        起因来源不同即为两次独立冲红，互不拦（不同单据表主键取值域重叠，仅靠前三项会撞键）。
         """
         if (cause_source_type is None) != (cause_source_id is None):
             provided = "cause_source_type" if cause_source_type is not None else "cause_source_id"
@@ -412,6 +415,8 @@ class InventoryEngine:
             models.StockMove.source_type == rev_source_type,
             models.StockMove.source_id == actual_sid,
             models.StockMove.product_id == product_id,
+            models.StockMove.cause_source_type == cause_source_type,
+            models.StockMove.cause_source_id == cause_source_id,
         ).first()
         if existing and not force:
             return
