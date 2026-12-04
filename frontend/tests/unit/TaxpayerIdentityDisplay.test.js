@@ -7,6 +7,7 @@ import { setActivePinia, createPinia } from 'pinia'
 
 import { taxpayerIdentityLabel } from '../../src/utils/taxpayerIdentity'
 import { useAccountStore } from '../../src/stores/account'
+import Layout from '../../src/components/Layout.vue'
 
 const { route, getAccountsMock } = vi.hoisted(() => ({
   route: { path: '/dashboard', meta: { title: '', desc: '' } },
@@ -137,7 +138,6 @@ describe('Layout 侧栏身份三态', () => {
     getAccountsMock.mockResolvedValue([account])
     store.setAccounts([account])
     store.setCurrentAccount(1)
-    const Layout = (await import('../../src/components/Layout.vue')).default
     const wrapper = mount(Layout, { shallow: true, global: { stubs: elStubs } })
     await flushPromises()
     return wrapper
