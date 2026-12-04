@@ -6,6 +6,7 @@
   映射规则与盲区见 affected_selection.py 与测试规范「受影响选靶」节；
   `--from-git <基点>` 模式按分支 diff 自动取改动文件，是合并门禁（纪律 6）；
 - full 合并层：删除/重构/护栏票合并前跑（纪律 6 三类例外）；
+- e2e 界面层：手动运行自隔离 Playwright，不挂进 full；
 - last 修 bug 循环：只重跑上次失败的用例。
 
 quick/full 走 pytest-xdist 多进程并行（last 用例少不并行）：quick 用默认 load
@@ -90,7 +91,19 @@ def run_frontend_unit_tests() -> int:
     return result.returncode
 
 
-LAYERS = ("quick", "affected", "last", "full")
+def run_e2e_tests(arguments: list[str]) -> int:
+    started = time.monotonic()
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "run_isolated_browser_tests.py"), *arguments],
+        cwd=ROOT,
+    )
+    elapsed = time.monotonic() - started
+    verdict = "通过" if result.returncode == 0 else "有失败"
+    print(f"\n[test_layers] 界面层 e2e 耗时 {int(elapsed // 60)}分{int(elapsed % 60):02d}秒：{verdict}", flush=True)
+    return result.returncode
+
+
+LAYERS = ("quick", "affected", "last", "full", "e2e")
 
 
 def resolve_changed_from_git(base: str) -> tuple[list[str], list[str], list[str], list[str]]:
@@ -201,7 +214,9 @@ def run_affected(changed_args: list[str]) -> int:
 
 
 def parse_layer_args(argv: list[str]) -> tuple[str, list[str]]:
-    """首参必须是层名，其余按原顺序透传给 pytest。
+    """首参必须是层名，其余按原顺序透传给 pytest；e2e 层透传给自隔离浏览器入口。
+
+    e2e 参数示例：`e2e base` 或 `e2e products.spec.js`，不是 pytest 参数。
 
     不用 argparse：pytest 的 -k / --tb 不是本脚本定义的参数，parse_args 会把文档里的
     `quick -k tax` 判成 unrecognized arguments；parse_known_args 虽放行，却把 -k 归为
@@ -231,6 +246,8 @@ def main() -> int:
         pytest_rc = run_pytest("合并层 full", ["-n", "auto", "--dist", "loadscope", *pytest_args])
         frontend_rc = run_frontend_unit_tests()
         return pytest_rc or frontend_rc
+    if layer == "e2e":
+        return run_e2e_tests(pytest_args)
     # last：--lf 只认上次失败的用例；没有记录时直说，避免意外跑成全量
     if not has_last_failed():
         print("没有上次失败的记录（.pytest_cache 无 lastfailed）——没有可重跑的用例。", flush=True)

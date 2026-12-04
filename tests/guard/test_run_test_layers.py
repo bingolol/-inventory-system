@@ -48,8 +48,13 @@ def test_unknown_layer_is_rejected_before_running_anything(layers):
     assert "未知分层" in str(refused.value)
 
 
-def test_layer_names_cover_the_documented_four_layers(layers):
-    assert list(layers.LAYERS) == ["quick", "affected", "last", "full"]
+def test_layer_names_cover_the_documented_five_layers(layers):
+    assert list(layers.LAYERS) == ["quick", "affected", "last", "full", "e2e"]
+
+
+def test_e2e_layer_preserves_runner_arguments(layers):
+    assert layers.parse_layer_args(["e2e", "base", "--fail-fast"]) == (
+        "e2e", ["base", "--fail-fast"])
 
 
 def test_affected_dispatches_with_changed_files(layers, monkeypatch, tmp_path):
@@ -227,6 +232,44 @@ def test_quick_layer_stays_pytest_only(layers, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["run_test_layers.py", "quick"])
     assert layers.main() == 0
     assert calls == []
+
+
+def test_e2e_layer_dispatches_isolated_browser_runner(layers, monkeypatch):
+    seen = {}
+
+    class Result:
+        returncode = 0
+
+    def fake_run(command, **kwargs):
+        seen["command"] = command
+        seen["kwargs"] = kwargs
+        return Result()
+
+    monkeypatch.setattr(layers.subprocess, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", ["run_test_layers.py", "e2e", "base", "--fail-fast"])
+    assert layers.main() == 0
+    assert seen["command"][1].endswith("run_isolated_browser_tests.py")
+    assert seen["command"][2:] == ["base", "--fail-fast"]
+    assert seen["kwargs"]["cwd"] == layers.ROOT
+
+
+def test_e2e_layer_propagates_browser_failure(layers, monkeypatch):
+    class Result:
+        returncode = 1
+
+    monkeypatch.setattr(layers.subprocess, "run", lambda *args, **kwargs: Result())
+    monkeypatch.setattr(sys, "argv", ["run_test_layers.py", "e2e", "products.spec.js"])
+    assert layers.main() == 1
+
+
+def test_full_layer_stays_without_e2e(layers, monkeypatch):
+    calls = []
+    monkeypatch.setattr(layers, "run_pytest", lambda label, args: calls.append("pytest") or 0)
+    monkeypatch.setattr(layers, "run_frontend_unit_tests", lambda: calls.append("vitest") or 0)
+    monkeypatch.setattr(layers, "run_e2e_tests", lambda args: calls.append("e2e") or 0)
+    monkeypatch.setattr(sys, "argv", ["run_test_layers.py", "full"])
+    assert layers.main() == 0
+    assert calls == ["pytest", "vitest"]
 
 
 def test_frontend_gate_fails_loudly_without_node_modules(layers, monkeypatch, tmp_path, capsys):
