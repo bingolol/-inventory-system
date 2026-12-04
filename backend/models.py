@@ -490,6 +490,8 @@ class StockMove(Base):
     source_type = Column(String(30), nullable=False, comment="来源单据类型（EntityType 成员值）: purchase_order/sale_order/inventory_adjustment/reversal/project_issue")
     source_id = Column(Integer, nullable=False, comment="来源单据ID（与 source_type 成对）")
     ref_source_id = Column(Integer, nullable=True, index=True, comment="原始单据ID（部分退货时记录原销售/采购单ID，用于关联）")
+    cause_source_type = Column(String(30), nullable=True, comment="冲红起因单据类型（EntityType 成员值），与 cause_source_id 成对；整单取消等无独立起因单据时为空")
+    cause_source_id = Column(Integer, nullable=True, index=True, comment="冲红起因单据ID（与 cause_source_type 成对，必须查得回原表）")
     move_date_l1 = Column(DateTime, nullable=True, comment="[L1-外部] 业务日期（取自源单据）", info={"source":"external"})
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
 

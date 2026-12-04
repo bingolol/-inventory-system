@@ -378,7 +378,9 @@ class InventoryEngine:
                 source_id_override: Optional[int] = None,
                 force: bool = False,
                 move_date: Optional[datetime] = None,
-                total_cost_override: Optional[Decimal] = None) -> None:
+                total_cost_override: Optional[Decimal] = None,
+                cause_source_type: Optional[str] = None,
+                cause_source_id: Optional[int] = None) -> None:
         """红冲库存移动（用于取消订单 / 部分退货 / 明细更新冲红）
 
         写一条方向相反的 StockMove，更新缓存。
@@ -457,6 +459,8 @@ class InventoryEngine:
             source_type=rev_source_type,
             source_id=actual_sid,
             ref_source_id=source_id if source_id_override is not None else None,
+            cause_source_type=cause_source_type,
+            cause_source_id=cause_source_id,
             move_date_l1=move_date or self._get_move_date(source_type, source_id),
         )
         self.db.add(move)
