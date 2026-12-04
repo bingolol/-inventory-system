@@ -21,7 +21,7 @@ import pytest
 import models
 from factories import api_create_customer, api_create_product
 from helpers import make_headers
-from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount, SaleReturn
 
 pytestmark = pytest.mark.integration
 
@@ -333,10 +333,15 @@ class TestPartialSaleReturn:
         assert Decimal(str(reversals[0].unit_cost_l2)) == UNIT_COST
         assert Decimal(str(reversals[0].total_cost_l2)) == Decimal("10.00")
         assert _stock(db, product_id) == Decimal("7")
-        # COGS 冲回：唯一一张销售退货凭证，借 1405 / 贷 6401 各 10，应收减 100
+        # COGS 冲回：唯一一张销售退货凭证，借 1405 / 贷 6401 各 10，应收减 100。
+        # 凭证来源按退货单关联：反向流水的 source_id 是冲红族幂等键，与退货凭证
+        # 来源合法不同号，不能当查凭证的键。
+        sale_returns = db.query(SaleReturn).filter(
+            SaleReturn.original_order_id == order_id).all()
+        assert len(sale_returns) == 1, sale_returns
         return_moves = db.query(AccountMove).filter(
             AccountMove.source_type == "sale_return",
-            AccountMove.source_id == reversals[0].source_id,
+            AccountMove.source_id == sale_returns[0].id,
         ).all()
         assert len(return_moves) == 1, return_moves
         amounts = _lines(db, return_moves[0])

@@ -17,6 +17,7 @@ from crud.products import get_product
 from crud.orders import get_sale_order, apply_gross_total
 from utils import _d, Q2
 from utils.price import without_tax_from, line_amount_from, tax_from_rate, ROUND_HALF_UP
+from utils.sequencer import next_order_no
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
 from services.accounting_periods import is_period_closed, period_label
@@ -78,7 +79,7 @@ def locked_reverse_cost(move, source_type: str, source_id: int, product_id: int)
 def return_sale_order(db, account_id, operator, order_id, return_date, reason, items,
                       red_invoice_id=None):
     """销售退货 — 提取自 ReturnSaleOrderHandler"""
-    from finance_integration import post_journal
+    from finance_integration import post_journal, get_or_create_ledger_id
     StockMove = models.StockMove
 
     order = get_sale_order(db, account_id, order_id)
@@ -171,6 +172,11 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         return_dt = datetime.combine(return_dt, datetime.min.time())
     total_revenue_ret = Decimal("0")
     allocations = []
+    # 退货单要等金额齐备才能建（total_with_tax_l1 不许占位），所以循环拆两遍：
+    # 第一遍只做校验与金额归集，把需要冲库存的行记进 reverse_plan；
+    # 第二遍在 SaleReturn 落库拿到真实 id 之后再写分摊与反向流水。
+    return_lines = []
+    reverse_plan = []
 
     for ret in items:
         pid = ret['product_id']
@@ -196,37 +202,14 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
             ).first()
             unit_cost = locked_reverse_cost(move, EntityType.SALE_ORDER.value, order.id, pid)
             original_cost = _d(move.total_cost_l2).copy_abs()
-            allocation = allocate_return(
-                db,
-                account_id=account_id,
-                order_type=EntityType.SALE_ORDER.value,
-                order_id=order.id,
-                product_id=pid,
-                return_id=return_id,
-                return_date=return_dt.date(),
-                quantity=qty_ret,
-                original_quantity=orig_item.quantity_l1,
-                original_cost=original_cost,
-                original_tax=Decimal("0"),
-                basis={"source": "return_sale_order",
-                       "original_move_id": move.id if move else None,
-                       "cost_source": "locked_sale_cost"},
-            )
-            allocations.append(allocation)
-            current_cost = allocation.current_cost
-            eng.reverse(
-                account_id=account_id,
-                product_id=pid,
-                quantity=int(qty_ret),
-                unit_cost=unit_cost,
-                source_type=EntityType.SALE_ORDER.value,
-                source_id=order.id,
-                operator=operator,
-                source_id_override=return_id,
-                move_date=return_dt,
-                total_cost_override=current_cost,
-            )
-            cost_return += current_cost
+            reverse_plan.append({
+                "product_id": pid,
+                "quantity": qty_ret,
+                "unit_cost": unit_cost,
+                "original_cost": original_cost,
+                "original_quantity": orig_item.quantity_l1,
+                "original_move_id": move.id if move else None,
+            })
 
         line_total = _d(orig_item.total_price_l1)
         denom = _d(orig_item.quantity_l1)
@@ -236,6 +219,13 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         ratio = qty_ret / denom
         revenue_ret = line_total * ratio
         total_revenue_ret += revenue_ret
+        return_lines.append({
+            "product_id": pid,
+            "quantity_l1": int(qty_ret),
+            "unit_price_l1": orig_item.unit_price_l1,
+            "tax_rate_l1": orig_item.tax_rate_l1,
+            "total_price_l1": revenue_ret.quantize(Q2, rounding=ROUND_HALF_UP),
+        })
 
     total_revenue_ret = total_revenue_ret.quantize(Q2, rounding=ROUND_HALF_UP)
     # B 类（§2.9）：单头税额/价税合计的 NULL 是「不知道」，缺值当 0 会静默改写退货税额
@@ -297,15 +287,65 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         "tax_difference": str(tax_difference) if tax_difference is not None else None,
         "red_invoice_pending": red_invoice is None,
     }
+    if red_invoice is None:
+        total_with_tax_ret = total_revenue_ret + tax_amount_ret
+    total_without_tax_ret = total_revenue_ret
+
+    # 退货单金额齐备后一次落库：total_with_tax_l1 与过账用的 total_with_tax 是同一个值，
+    # 分摊与反向流水的来源标识都指向 sale_returns.id（可回查原表）。
+    sale_return = models.SaleReturn(
+        ledger_id=get_or_create_ledger_id(db, account_id),
+        return_no=next_order_no(db, account_id, "XT", return_dt),
+        original_order_id=order.id,
+        customer_id=order.customer_id,
+        total_with_tax_l1=total_with_tax_ret,
+        return_date_l1=return_dt,
+        reason=reason,
+    )
+    db.add(sale_return)
+    db.flush()
+    for line in return_lines:
+        db.add(models.SaleReturnItem(return_id=sale_return.id, **line))
+    db.flush()
+
+    for plan in reverse_plan:
+        allocation = allocate_return(
+            db,
+            account_id=account_id,
+            order_type=EntityType.SALE_ORDER.value,
+            order_id=order.id,
+            product_id=plan["product_id"],
+            return_id=sale_return.id,
+            return_date=return_dt.date(),
+            quantity=plan["quantity"],
+            original_quantity=plan["original_quantity"],
+            original_cost=plan["original_cost"],
+            original_tax=Decimal("0"),
+            basis={"source": "return_sale_order",
+                   "original_move_id": plan["original_move_id"],
+                   "cost_source": "locked_sale_cost"},
+        )
+        allocations.append(allocation)
+        eng.reverse(
+            account_id=account_id,
+            product_id=plan["product_id"],
+            quantity=int(plan["quantity"]),
+            unit_cost=plan["unit_cost"],
+            source_type=EntityType.SALE_ORDER.value,
+            source_id=order.id,
+            operator=operator,
+            source_id_override=return_id,
+            move_date=return_dt,
+            total_cost_override=allocation.current_cost,
+        )
+        cost_return += allocation.current_cost
+
     for allocation in allocations:
         allocation.basis_json = {
             **(allocation.basis_json or {}),
             **tax_info,
         }
     order.return_tax_info = tax_info
-    if red_invoice is None:
-        total_with_tax_ret = total_revenue_ret + tax_amount_ret
-    total_without_tax_ret = total_revenue_ret
     cost_return = cost_return.quantize(Q2, rounding=ROUND_HALF_UP)
 
     post_journal(db, account_id, EntityType.SALE_RETURN.value, {
@@ -316,7 +356,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         "cost_return": cost_return,
         "taxpayer_type": taxpayer_type,
         "source_model": EntityType.SALE_RETURN.value,
-        "source_id": return_id,
+        "source_id": sale_return.id,
         "date": return_date,
     })
 
