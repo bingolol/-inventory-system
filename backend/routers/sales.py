@@ -283,8 +283,8 @@ def return_sale(
 ):
     """销售退货（部分冲红，保留原单状态）
 
-    支持多次部分退货：每次退货生成独立的冲红凭证 + 反向 StockMove，
-    使用纳秒时间戳作 source_id 避免幂等冲突。
+    支持多次部分退货：每次退货生成独立的 SaleReturn 单据，
+    分摊记录、反向 StockMove 与退货凭证的来源标识都指向该退货单 id。
 
     - 库存：InventoryEngine.reverse 回补指定数量（自动取原销售 unit_cost）
     - 凭证：按退货比例计算收入/税额/成本冲红（move_type=sale_return）

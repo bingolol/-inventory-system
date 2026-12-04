@@ -1,0 +1,164 @@
+"""#340 片 A：销售退货必须落真实 SaleReturn 单据，三处来源标识都能回查原表。
+
+原先 `return_sale_order` 用 `int(time.time() * 1000)` 当退货来源标识，那个号在库里
+查不回任何表（`sale_returns` 全仓没有创建入口），写进三处落库值：
+`return_allocations.return_id`、`stock_moves.source_id`、`account_moves.source_id`。
+
+本文件钉住：三处都指向 `sale_returns.id`，且退货单含税合计与过账用的
+`total_with_tax` 同源（凭证 1122 贷方就是过账的 `total_with_tax`）。
+"""
+import uuid
+from decimal import Decimal
+
+from factories import api_create_product
+from models import ReturnAllocation, StockMove
+from models_finance import (
+    AccountMove, AccountMoveLine, LedgerAccount, SaleReturn, SaleReturnItem,
+)
+from tests.integration.test_invoice_line_tax import _seed_stock
+from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
+
+
+def _post_quick(client, payload):
+    return client.post('/api/invoices/quick', json=payload, headers=_headers())
+
+
+def _make_sale_order(client):
+    """已完成的销售单：3 件 × 33.333333，价税合计 113.00。"""
+    product = api_create_product(client, _headers())[0]
+    _seed_stock(product, quantity=100, unit_cost='50.00')
+    created = _post_quick(client, {
+        "certification_status": 'n_a', "is_red_invoice": False,
+        'invoice_no': f'RET340-{uuid.uuid4().hex[:10]}', 'direction': 'out',
+        'invoice_type': 'ordinary', 'amount_with_tax': '113.00',
+        'tax_rate': '0.13', 'tax_amount': '13.00',
+        'counterparty_name': '虚构客户', 'seller_name': '本账本',
+        'buyer_name': '虚构客户', 'issue_date': '2026-06-15',
+        "business_date": '2026-06-15',
+        'sale_order_action': 'auto_create',
+        'items': [{'product_id': product, 'quantity': 3,
+                   'unit_price': '33.333333', 'tax_rate': '0.13',
+                   'tax_amount': '13.00', 'amount_with_tax': '113.00'}],
+    })
+    assert created.status_code == 200, created.text
+    return product, created.json()['data']['related_order_id']
+
+
+def _return(client, order_id, product, quantity, reason):
+    response = client.post(
+        f'/api/sales/{order_id}/return', headers=_headers(),
+        json={'return_date': '2026-06-20', 'reason': reason,
+              'items': [{'product_id': product, 'quantity': quantity}]})
+    assert response.status_code == 200, response.text
+    return response
+
+
+def _receivable_credit(db, move_id):
+    """退货凭证 1122 应收账款贷方 = 过账用的 total_with_tax。"""
+    line = db.query(AccountMoveLine).join(
+        LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+    ).filter(AccountMoveLine.move_id == move_id,
+             LedgerAccount.code == '1122').first()
+    assert line is not None, "退货凭证缺 1122 应收账款行"
+    return Decimal(str(line.credit_l2))
+
+
+def test_退货三处来源标识都查得回退货单(client, db):
+    _switch_to_general(client)
+    product, order_id = _make_sale_order(client)
+    _return(client, order_id, product, 1, '质量退货')
+
+    db.expire_all()
+    sale_returns = db.query(SaleReturn).filter(
+        SaleReturn.original_order_id == order_id).all()
+    assert len(sale_returns) == 1, f"一次退货应落一张退货单，实际 {len(sale_returns)} 张"
+    sale_return = sale_returns[0]
+    assert sale_return.return_no.startswith('XT'), (
+        f"退货单号应走 XT 前缀，实际 {sale_return.return_no}")
+    assert sale_return.return_date_l1 is not None
+    assert sale_return.reason == '质量退货'
+
+    # ① return_allocations.return_id
+    allocations = db.query(ReturnAllocation).filter(
+        ReturnAllocation.order_type == 'sale_order',
+        ReturnAllocation.order_id == order_id,
+    ).all()
+    assert allocations, "退货应写分摊记录"
+    for row in allocations:
+        assert db.query(SaleReturn).filter(
+            SaleReturn.id == row.return_id).first() is not None, (
+            f"return_allocations.return_id={row.return_id} 查不回 sale_returns")
+        assert row.return_id == sale_return.id
+
+    # ② stock_moves.source_id（反向流水）
+    reversals = db.query(StockMove).filter(
+        StockMove.source_type == 'sale_order_reversal',
+        StockMove.ref_source_id == order_id,
+        StockMove.product_id == product,
+    ).all()
+    assert reversals, "退货应写反向库存流水"
+    for move in reversals:
+        assert db.query(SaleReturn).filter(
+            SaleReturn.id == move.source_id).first() is not None, (
+            f"stock_moves.source_id={move.source_id} 查不回 sale_returns")
+        assert move.source_id == sale_return.id
+
+    # ③ account_moves.source_id（退货凭证）
+    return_moves = db.query(AccountMove).filter(
+        AccountMove.source_type == 'sale_return').all()
+    assert len(return_moves) == 1, f"应有一张退货凭证，实际 {len(return_moves)} 张"
+    assert db.query(SaleReturn).filter(
+        SaleReturn.id == return_moves[0].source_id).first() is not None, (
+        f"account_moves.source_id={return_moves[0].source_id} 查不回 sale_returns")
+    assert return_moves[0].source_id == sale_return.id
+
+    # 退货单含税合计与过账口径同源：凭证 1122 贷方就是 post_journal 的 total_with_tax
+    assert Decimal(str(sale_return.total_with_tax_l1)) == _receivable_credit(
+        db, return_moves[0].id), (
+        f"退货单含税合计 {sale_return.total_with_tax_l1} 与过账口径 "
+        f"{_receivable_credit(db, return_moves[0].id)} 不一致")
+
+    # 退货明细跟着退货单走
+    items = db.query(SaleReturnItem).filter(
+        SaleReturnItem.return_id == sale_return.id).all()
+    assert len(items) == 1
+    assert items[0].product_id == product
+    assert items[0].quantity_l1 == 1
+
+
+def test_两次退货各落一张退货单且来源不串(client, db):
+    """多次部分退货：每张退货单独立，分摊与凭证来源各自对得上。"""
+    _switch_to_general(client)
+    product, order_id = _make_sale_order(client)
+    _return(client, order_id, product, 1, '第一次退货')
+    _return(client, order_id, product, 1, '第二次退货')
+
+    db.expire_all()
+    sale_returns = db.query(SaleReturn).filter(
+        SaleReturn.original_order_id == order_id).order_by(SaleReturn.id).all()
+    assert len(sale_returns) == 2, f"两次退货应落两张退货单，实际 {len(sale_returns)} 张"
+    return_ids = {row.id for row in sale_returns}
+    assert len(return_ids) == 2, "两张退货单 id 必须不同"
+
+    allocations = db.query(ReturnAllocation).filter(
+        ReturnAllocation.order_type == 'sale_order',
+        ReturnAllocation.order_id == order_id,
+    ).all()
+    assert len(allocations) == 2
+    assert {row.return_id for row in allocations} == return_ids, (
+        "两次退货的分摊记录应各指自己的退货单")
+
+    return_moves = db.query(AccountMove).filter(
+        AccountMove.source_type == 'sale_return').all()
+    assert len(return_moves) == 2
+    assert {move.source_id for move in return_moves} == return_ids, (
+        "两张退货凭证应各指自己的退货单")
+
+    reversals = db.query(StockMove).filter(
+        StockMove.source_type == 'sale_order_reversal',
+        StockMove.ref_source_id == order_id,
+        StockMove.product_id == product,
+    ).all()
+    assert len(reversals) == 2
+    assert {move.source_id for move in reversals} == return_ids, (
+        "两条反向流水应各指自己的退货单")
