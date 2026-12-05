@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 import workspace
 from frontend_static import mount_frontend
 from instance_identity import get_runtime_identity
-from database import get_db, init_db
+from database import get_db, init_db, SchemaMismatchError
 from account_dep import get_operator
 from dependencies import get_user_from_token
 from uow import unit_of_work
@@ -53,7 +53,14 @@ def _startup():
     from database import set_maintenance_mode
     workspace.ensure_workspace()
     set_maintenance_mode(True)
-    init_db()
+    try:
+        init_db()
+    except SchemaMismatchError as error:
+        # 上线版本不带迁移，结构对不上时 launcher 只能看到「启动超时」，
+        # 真因必须写进 startup_error.txt 才看得到。
+        set_maintenance_mode(False)
+        _record_startup_failure("库结构与代码不一致，拒绝启动", str(error))
+        sys.exit(1)
     set_maintenance_mode(False)
     # ── 硬约束：Truth Source Bypass 静态扫描 + 不变量测试 ──
     # 启动时强制跑，ERROR/测试失败 → sys.exit(1) 拒绝启动

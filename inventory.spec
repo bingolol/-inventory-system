@@ -50,6 +50,15 @@ for mod in collect_submodules('sqlalchemy'):
     if 'sqlite' in mod or 'dialects' in mod:
         hidden_imports.append(mod)
 
+# 上线产物剥离迁移：结构变更能力只留在开发环境（#395）。
+# 名单按目录内容派生，新增迁移模块不会漏出排除名单。
+MIGRATIONS_DIR = os.path.join(BACKEND, 'migrations')
+migration_modules = ['migrations'] + [
+    f'migrations.{name[:-3]}'
+    for name in sorted(os.listdir(MIGRATIONS_DIR))
+    if name.endswith('.py')
+]
+
 a = Analysis(
     [os.path.join(ROOT, 'launcher.py')],
     pathex=[BACKEND],
@@ -72,6 +81,7 @@ a = Analysis(
     excludes=[
         'tkinter', 'matplotlib', 'numpy', 'pandas', 'scipy',
         'PIL', 'pytest', 'IPython', 'jupyter',
+        *migration_modules,
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
