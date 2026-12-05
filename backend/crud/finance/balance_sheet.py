@@ -13,7 +13,7 @@ from lineage import reads
 
 from .opening_balances import get_latest_opening_balance
 from ._snapshot import LedgerSnapshot
-from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, SHORT_TERM_LOANS, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 from models import BankTransaction, OpeningBalance, Payment, Receipt, StockMove
 
 
@@ -128,7 +128,11 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     if inventory_value == 0 and opening_inventory_value > 0:
         inventory_value = opening_inventory_value
 
-    prepayments = sn.bal(PREPAYMENTS).quantize(Q2, rounding=ROUND_HALF_UP)
+    # 应付账款(2202)借方余额重分类到预付账款——与 DSL 同一口径（#397 要求两路径一致）
+    ap_credit_raw = sn.crd(ACCOUNTS_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
+    ap_debit_reclassified = max(-ap_credit_raw, Decimal('0'))
+
+    prepayments = (sn.bal(PREPAYMENTS) + ap_debit_reclassified).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # 其他应收款 = 总账 1221
     other_receivable = sn.bal(OTHER_RECEIVABLES).quantize(Q2, rounding=ROUND_HALF_UP)
@@ -145,13 +149,28 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     total_non_current_assets = fixed_assets_net + intangible_assets_net
 
     # ── 流动负债 ──
-    accounts_payable = sn.crd(ACCOUNTS_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
+    # 负债科目借方余额按 #296 先例：负债行只列正常方向，借方部分落到同名具名隐藏
+    # 字段并入流动资产合计（#397）。与 DSL 定义逐字段同名同口径。
+    accounts_payable = max(ap_credit_raw, Decimal('0'))
     opening_accounts_payable = _d(opening_balance.accounts_payable_l1) if opening_balance else Decimal('0')
     if accounts_payable == 0 and opening_accounts_payable > 0:
         accounts_payable = opening_accounts_payable
 
-    salaries_payable = sn.crd(PAYROLL_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
-    other_payable = sn.crd(OTHER_PAYABLES).quantize(Q2, rounding=ROUND_HALF_UP)
+    short_term_borrowings_raw = sn.crd(SHORT_TERM_LOANS).quantize(Q2, rounding=ROUND_HALF_UP)
+    short_term_borrowings = max(short_term_borrowings_raw, Decimal('0'))
+    short_term_loans_debit = max(-short_term_borrowings_raw, Decimal('0'))
+
+    advance_receipts_raw = sn.crd(ADVANCES_FROM_CUSTOMERS).quantize(Q2, rounding=ROUND_HALF_UP)
+    advance_receipts = max(advance_receipts_raw, Decimal('0'))
+    advances_from_customers_debit = max(-advance_receipts_raw, Decimal('0'))
+
+    salaries_payable_raw = sn.crd(PAYROLL_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
+    salaries_payable = max(salaries_payable_raw, Decimal('0'))
+    payroll_payable_debit = max(-salaries_payable_raw, Decimal('0'))
+
+    other_payable_raw = sn.crd(OTHER_PAYABLES).quantize(Q2, rounding=ROUND_HALF_UP)
+    other_payable = max(other_payable_raw, Decimal('0'))
+    other_payables_debit = max(-other_payable_raw, Decimal('0'))
 
     # ── 应交税费 ──
     vat_credit = (sn.crd(VAT_OUTPUT) + sn.crd(VAT_UNPAID) + sn.crd(VAT_SMALL_SCALE)).quantize(Q2, rounding=ROUND_HALF_UP)
@@ -164,16 +183,31 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         vat_payable_l1 = Decimal("0")
         prepaid_tax = (-vat_net).quantize(Q2, rounding=ROUND_HALF_UP)
 
-    surcharge_liability = (sn.crd(CITY_CONSTRUCTION_TAX_PAYABLE) + sn.crd(EDUCATION_SURCHARGE_PAYABLE)
+    surcharge_liability_raw = (sn.crd(CITY_CONSTRUCTION_TAX_PAYABLE) + sn.crd(EDUCATION_SURCHARGE_PAYABLE)
                            + sn.crd(LOCAL_EDUCATION_SURCHARGE_PAYABLE) + sn.crd(CONSUMPTION_TAX_PAYABLE) + sn.crd(RESOURCE_TAX_PAYABLE)
                            + sn.crd(LAND_VALUE_ADDED_TAX_PAYABLE) + sn.crd(PROPERTY_TAX_PAYABLE) + sn.crd(URBAN_LAND_USE_TAX_PAYABLE)
                            + sn.crd(VEHICLE_AND_VESSEL_TAX_PAYABLE) + sn.crd(STAMP_DUTY_PAYABLE) + sn.crd(ENVIRONMENTAL_PROTECTION_TAX_PAYABLE)).quantize(Q2, rounding=ROUND_HALF_UP)
-    income_tax_liability = sn.crd(INCOME_TAX_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
-    personal_income_tax_liability = sn.crd(IIT_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
+    surcharge_liability = max(surcharge_liability_raw, Decimal('0'))
+    surcharge_debit = max(-surcharge_liability_raw, Decimal('0'))
+
+    income_tax_liability_raw = sn.crd(INCOME_TAX_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
+    income_tax_liability = max(income_tax_liability_raw, Decimal('0'))
+    income_tax_overpaid = max(-income_tax_liability_raw, Decimal('0'))
+
+    personal_income_tax_liability_raw = sn.crd(IIT_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
+    personal_income_tax_liability = max(personal_income_tax_liability_raw, Decimal('0'))
+    iit_payable_debit = max(-personal_income_tax_liability_raw, Decimal('0'))
+
+    # 2221 应交税费父科目（account_codes 声明「不直接入账」，引擎不拦）：sn.crd 精确匹配，
+    # 不会把 222101/222105/222108/222110… 子科目重复算进来。
+    taxes_payable_debit = max(-sn.crd(TAXES_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP), Decimal('0'))
+
     tax_payable = (vat_payable_l1 + surcharge_liability + income_tax_liability + personal_income_tax_liability).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 非流动负债 ──
-    long_term_borrowings = sn.crd(LONG_TERM_LOANS).quantize(Q2, rounding=ROUND_HALF_UP)
+    long_term_borrowings_raw = sn.crd(LONG_TERM_LOANS).quantize(Q2, rounding=ROUND_HALF_UP)
+    long_term_borrowings = max(long_term_borrowings_raw, Decimal('0'))
+    long_term_loans_debit = max(-long_term_borrowings_raw, Decimal('0'))
 
     # ── 利润构成 ──
     # 复用 _profit.compute_cumulative_profit 统一损益计算（单一真相源），
@@ -240,10 +274,16 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     total_current_assets = (ending_cash + ending_bank + accounts_receivable
                             + prepayments + inventory_value + prepaid_tax
                             + other_receivable
+                            + income_tax_overpaid + taxes_payable_debit
+                            + short_term_loans_debit + advances_from_customers_debit
+                            + payroll_payable_debit + other_payables_debit
+                            + surcharge_debit + iit_payable_debit
+                            + long_term_loans_debit
                             + sn.bal(PENDING_PROPERTY_GAINS_LOSSES).quantize(Q2, rounding=ROUND_HALF_UP))
     total_assets = total_current_assets + total_non_current_assets
     total_non_current_liabilities = long_term_borrowings
-    total_current_liabilities = accounts_payable + salaries_payable + tax_payable + other_payable
+    total_current_liabilities = (accounts_payable + salaries_payable + tax_payable
+                                + other_payable + short_term_borrowings + advance_receipts)
     total_liabilities = total_current_liabilities + total_non_current_liabilities
 
     diff = total_assets - (total_liabilities + total_equity)
@@ -271,11 +311,24 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         # 负债和所有者权益
         "accounts_payable": accounts_payable.quantize(Q2, rounding=ROUND_HALF_UP),
         "other_payable": other_payable.quantize(Q2, rounding=ROUND_HALF_UP),
+        "short_term_borrowings": short_term_borrowings.quantize(Q2, rounding=ROUND_HALF_UP),
+        "advance_receipts": advance_receipts.quantize(Q2, rounding=ROUND_HALF_UP),
         "tax_payable": tax_payable.quantize(Q2, rounding=ROUND_HALF_UP),
         "vat_payable_l1": vat_payable_l1.quantize(Q2, rounding=ROUND_HALF_UP),
         "surcharge_liability": surcharge_liability.quantize(Q2, rounding=ROUND_HALF_UP),
         "income_tax_liability": income_tax_liability.quantize(Q2, rounding=ROUND_HALF_UP),
         "personal_income_tax_liability": personal_income_tax_liability.quantize(Q2, rounding=ROUND_HALF_UP),
+        # 负债科目借方余额的具名去处（#296 先例，#397）；键名与 DSL 定义一致
+        "_ap_debit_reclassified": ap_debit_reclassified.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_income_tax_overpaid": income_tax_overpaid.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_taxes_payable_debit": taxes_payable_debit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_short_term_loans_debit": short_term_loans_debit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_advances_from_customers_debit": advances_from_customers_debit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_payroll_payable_debit": payroll_payable_debit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_other_payables_debit": other_payables_debit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_surcharge_debit": surcharge_debit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_iit_payable_debit": iit_payable_debit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_long_term_loans_debit": long_term_loans_debit.quantize(Q2, rounding=ROUND_HALF_UP),
         "total_current_liabilities": total_current_liabilities.quantize(Q2, rounding=ROUND_HALF_UP),
         "salaries_payable": salaries_payable.quantize(Q2, rounding=ROUND_HALF_UP),
         "long_term_borrowings": long_term_borrowings.quantize(Q2, rounding=ROUND_HALF_UP),

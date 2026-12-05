@@ -8,7 +8,7 @@ from reports.dsl import (
 )
 from reports.inventory import inventory_value
 from utils.price import MONEY_TOLERANCE
-from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, APPENDIX_UNSEEDED_CODES, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PRODUCTION_COST, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, SHORT_TERM_LOANS, STAMP_DUTY_PAYABLE, SURPLUS_RESERVE, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, APPENDIX_UNSEEDED_CODES, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PRODUCTION_COST, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, SHORT_TERM_LOANS, STAMP_DUTY_PAYABLE, SURPLUS_RESERVE, TAXES_AND_SURCHARGES_EXPENSE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 
 
 # 应交税费合计行的字段键：本行由 Field 定义，键名以这里为准。
@@ -150,6 +150,11 @@ BALANCE_SHEET = [
         source=SUM_FIELDS(["monetary_funds", "accounts_receivable",
                            "prepayments", "inventory", "prepaid_tax",
                            "other_receivable", "_income_tax_overpaid",
+                           "_taxes_payable_debit",
+                           "_short_term_loans_debit", "_advances_from_customers_debit",
+                           "_payroll_payable_debit", "_other_payables_debit",
+                           "_surcharge_debit", "_iit_payable_debit",
+                           "_long_term_loans_debit",
                            "deferred_assets"]),
     visible=True),
 
@@ -185,8 +190,28 @@ BALANCE_SHEET = [
     visible=True),
 
     # ── 流动负债 ──
-    Field("short_term_borrowings", "短期借款", source=LEDGER_CREDIT([SHORT_TERM_LOANS]), visible=True),
-    Field("advance_receipts", "预收账款", source=LEDGER_CREDIT([ADVANCES_FROM_CUSTOMERS]), visible=True),
+    # 负债科目出现借方余额属异常（负债不该为负），按 #296 先例处理：负债行只列正常
+    # 方向（PositivePart），借方部分不隐藏、不折 0 冒充，落到同名具名隐藏字段并入
+    # 流动资产合计，字段名标「性质待核」。全量扫科目表的判据在
+    # tests/invariants/test_liability_debit_destination.py。
+    Field("short_term_borrowings", "短期借款",
+        source=LEDGER_CREDIT([SHORT_TERM_LOANS]),
+        transform=PositivePart(),
+    visible=True),
+    Field("_short_term_loans_debit", "2001借方余额（性质待核，已并入流动资产合计）",
+        source=LEDGER_CREDIT([SHORT_TERM_LOANS]),
+        transform=NegativePart(abs=True),
+    visible=False),
+
+    Field("advance_receipts", "预收账款",
+        source=LEDGER_CREDIT([ADVANCES_FROM_CUSTOMERS]),
+        transform=PositivePart(),
+    visible=True),
+    Field("_advances_from_customers_debit", "2203借方余额（性质待核，已并入流动资产合计）",
+        source=LEDGER_CREDIT([ADVANCES_FROM_CUSTOMERS]),
+        transform=NegativePart(abs=True),
+    visible=False),
+
     # 内部字段：2202 贷方余额（正常应付），借方余额已重分类到 prepayments
     Field("_ap_credit_part", "应付账款贷方部分",
         source=LEDGER_CREDIT([ACCOUNTS_PAYABLE]),
@@ -201,11 +226,21 @@ BALANCE_SHEET = [
 
     Field("salaries_payable", "应付职工薪酬",
         source=LEDGER_CREDIT([PAYROLL_PAYABLE]),
+        transform=PositivePart(),
     visible=True),
+    Field("_payroll_payable_debit", "2211借方余额（性质待核，已并入流动资产合计）",
+        source=LEDGER_CREDIT([PAYROLL_PAYABLE]),
+        transform=NegativePart(abs=True),
+    visible=False),
 
     Field("other_payable", "其他应付款",
         source=LEDGER_CREDIT([OTHER_PAYABLES]),
+        transform=PositivePart(),
     visible=True),
+    Field("_other_payables_debit", "2241借方余额（性质待核，已并入流动资产合计）",
+        source=LEDGER_CREDIT([OTHER_PAYABLES]),
+        transform=NegativePart(abs=True),
+    visible=False),
 
     # ── 应交税费 ──
     # 应交增值税以总账为真相源：销项/进项/转出/未交等科目净额。
@@ -230,14 +265,35 @@ BALANCE_SHEET = [
         source=LEDGER_CREDIT([CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE,
                               CONSUMPTION_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE, PROPERTY_TAX_PAYABLE,
                               URBAN_LAND_USE_TAX_PAYABLE, VEHICLE_AND_VESSEL_TAX_PAYABLE, STAMP_DUTY_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE]),
+        transform=PositivePart(),
     visible=True),
+    Field("_surcharge_debit", "附加税借方余额（性质待核，已并入流动资产合计）",
+        source=LEDGER_CREDIT([CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE,
+                              CONSUMPTION_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, LAND_VALUE_ADDED_TAX_PAYABLE, PROPERTY_TAX_PAYABLE,
+                              URBAN_LAND_USE_TAX_PAYABLE, VEHICLE_AND_VESSEL_TAX_PAYABLE, STAMP_DUTY_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE]),
+        transform=NegativePart(abs=True),
+    visible=False),
+
     Field("income_tax_liability", "应交所得税",
         source=LEDGER_CREDIT([INCOME_TAX_PAYABLE]),
         transform=PositivePart(),    # 借方余额不显示为负债，已并入 _income_tax_overpaid（性质待核）
     visible=True),
     Field("personal_income_tax_liability", "应交个人所得税",
         source=LEDGER_CREDIT([IIT_PAYABLE]),
+        transform=PositivePart(),
     visible=True),
+    Field("_iit_payable_debit", "222108借方余额（性质待核，已并入流动资产合计）",
+        source=LEDGER_CREDIT([IIT_PAYABLE]),
+        transform=NegativePart(abs=True),
+    visible=False),
+
+    # 2221 应交税费父科目：account_codes 声明「不直接入账」，但引擎不拦；一旦被过账
+    # 余额会从两条报表路径同时消失。精确匹配（prefix_match=False），否则会与
+    # 222101/222103/222105/222108/222110… 子科目行重复计算同一笔分录。
+    Field("_taxes_payable_debit", "2221借方余额（性质待核，已并入流动资产合计）",
+        source=LEDGER_CREDIT([TAXES_PAYABLE], prefix_match=False),
+        transform=NegativePart(abs=True),
+    visible=False),
 
     Field(TAX_PAYABLE_FIELD, "应交税费合计",
         source=SUM_FIELDS(["vat_payable_l1", "surcharge_liability",
@@ -252,7 +308,12 @@ BALANCE_SHEET = [
     # ── 非流动负债 ──
     Field("long_term_borrowings", "长期借款",
         source=LEDGER_CREDIT([LONG_TERM_LOANS]),
+        transform=PositivePart(),
     visible=True),
+    Field("_long_term_loans_debit", "2501借方余额（性质待核，已并入流动资产合计）",
+        source=LEDGER_CREDIT([LONG_TERM_LOANS]),
+        transform=NegativePart(abs=True),
+    visible=False),
 
     Field("total_non_current_liabilities", "非流动负债合计",
         source=SUM_FIELDS(["long_term_borrowings"]),
