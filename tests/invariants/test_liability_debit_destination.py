@@ -181,14 +181,19 @@ def destination_violations(db, code, amount=DEBIT_AMOUNT):
     if tier != TIER_NAMED:
         violations.append(f"{code}：借方余额 {amount} 去处为「{tier}」")
 
+    # 账套只有这一笔借方余额：负债侧与权益侧合计都该是 0，出现非 0 就是靠负数凑平
     if _q2(result["total_liabilities"]) != ZERO:
         violations.append(
             f"{code}：负债合计 {result['total_liabilities']} 非 0——借方余额靠负数负债凑平")
+    if _q2(result["total_equity"]) != ZERO:
+        violations.append(
+            f"{code}：权益合计 {result['total_equity']} 非 0——借方余额靠负数权益凑平")
 
     assets = _q2(result["total_assets"])
     rhs = _q2(result["total_liabilities"]) + _q2(result["total_equity"])
     if assets != rhs:
-        violations.append(f"{code}：资产 {assets} ≠ 负债+权益 {rhs}，借方余额被折 0 吞掉")
+        violations.append(
+            f"{code}：资产 {assets} ≠ 负债+权益 {rhs}——借方余额没有恰好落在一处")
 
     return violations
 
