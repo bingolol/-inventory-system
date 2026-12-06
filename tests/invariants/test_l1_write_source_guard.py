@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -584,7 +585,8 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "实现改成就地更新后，这条不再命中，删掉本条"),
     DeclaredException(
         "PersonalTransaction", "date_l1", "handle", 1, "PATCH 沿用",
-        "docs/架构/单一真相源原则.md:165（同上）",
+        "docs/架构/单一真相源原则.md:165「更新沿用：`cmd.change_date or invoice.change_date_l1`"
+        "｜允许｜PATCH 语义：调用方没改就保留原值，不是取另一来源」",
         "同上：未提供日期时沿用旧行 date_l1",
         "实现改成就地更新后，这条不再命中，删掉本条"),
     DeclaredException(
@@ -613,17 +615,22 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "口径变了或改成显式录入后，删掉本条"),
     DeclaredException(
         "Payment", "amount_l1", "reverse_single_payment", 1, "红冲镜像",
-        "docs/业务/会计实务.md:85-87（同上，收款/付款都在列举里）",
+        "docs/业务/会计实务.md:85-87「收款/付款/发票/费用等录错时，不能用 DELETE 删除，"
+        "用红字冲销：生成反向分录（方向相反、金额为负）；原记录保留，审计痕迹完整」"
+        "（收款/付款都在这句的列举里）",
         "红冲付款行金额 = 原付款金额取负",
         "口径变了或改成显式录入后，删掉本条"),
     DeclaredException(
         "Payment", "payment_date_l1", "reverse_single_payment", 1, "冲红日期同期继承",
-        "docs/架构/单一真相源原则.md:167（同上）",
+        "docs/架构/单一真相源原则.md:167「日期同期继承：冲红/冲回业务日期取被冲单据日期"
+        "｜允许｜会计同期规则（D-8/BR-21）」",
         "红冲付款行日期未显式给定时取原付款日期",
         "口径变了或改成显式录入后，删掉本条"),
     DeclaredException(
         "Payment", "withholding_tax_amount_l1", "reverse_single_payment", 1, "红冲镜像",
-        "docs/业务/会计实务.md:85-87（同上；代扣税额是付款单的组成字段）",
+        "docs/业务/会计实务.md:85-87「收款/付款/发票/费用等录错时，不能用 DELETE 删除，"
+        "用红字冲销：生成反向分录（方向相反、金额为负）；原记录保留，审计痕迹完整」"
+        "（代扣税额是付款单的组成字段）",
         "红冲付款行代扣税额 = 原付款代扣税额取负",
         "口径变了或改成显式录入后，删掉本条"),
     DeclaredException(
@@ -735,6 +742,165 @@ class Test全仓L1写入来源:
                     declared.update(_declared_l1_writes(func))
         for entry in DECLARED_EXCEPTIONS:
             assert (entry.model, entry.field) in declared, f"放行指向不存在的声明: {entry.key}"
+
+
+# ═══════════════════════════════════════════════════════════════
+# 声明出处核验：放行条目的出处必须真实可核
+# ═══════════════════════════════════════════════════════════════
+#: 引用形状 `路径:行号[-行号]`，路径可省略（沿用上一处引用的文件）。
+_CITATION_RE = re.compile(
+    r"(?P<path>[0-9A-Za-z_一-鿿./\-]+\.(?:md|py))?\s*[:：]\s*"
+    r"(?P<start>\d+)(?:-(?P<end>\d+))?")
+_ANCHOR_RE = re.compile(r"「(?P<quote>[^」]*)」")
+#: 锚点按省略号与句读切片段：文档里常把多行要点用「；」并在引文里，逐行原文对不上整句。
+_ANCHOR_SPLIT_RE = re.compile(r"[…；。]")
+#: 片段太短等于没锚（例如单独一个「允许」），判为无法核验。
+_MIN_FRAGMENT = 4
+#: 「该行附近」的窗口：列定义常写成 `字段 = Column(` 换行后才写 comment=，锚点在下一行。
+_WINDOW = 2
+_LIST_MARKER_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+\.\s+)?")
+
+
+def _normalize(text: str) -> str:
+    """去空白、全角竖线归一：表格行的 `｜` 与 markdown 的 `|` 是同一个分隔符。"""
+    return re.sub(r"\s+", "", text).replace("｜", "|")
+
+
+@dataclass(frozen=True)
+class Citation:
+    path: str
+    start: int
+    end: int
+    anchor: str | None
+    anchor_from_previous: bool
+
+
+def _parse_citations(declaration: str) -> list[Citation]:
+    """把 declaration 拆成引用序列；锚点取该引用之后、下一个引用之前的「…」或「同句」。"""
+    matches = list(_CITATION_RE.finditer(declaration))
+    citations: list[Citation] = []
+    current_path: str | None = None
+    previous_anchor: str | None = None
+    for index, match in enumerate(matches):
+        tail_end = matches[index + 1].start() if index + 1 < len(matches) else len(declaration)
+        segment = declaration[match.end():tail_end]
+        if match.group("path"):
+            current_path = match.group("path")
+        anchor_match = _ANCHOR_RE.search(segment)
+        anchor = anchor_match.group("quote") if anchor_match else None
+        inherits = anchor is None and "同句" in segment
+        if anchor is not None:
+            previous_anchor = anchor
+        citations.append(Citation(
+            path=current_path or "",
+            start=int(match.group("start")),
+            end=int(match.group("end") or match.group("start")),
+            anchor=anchor,
+            anchor_from_previous=inherits,
+        ))
+    return citations
+
+
+def _verify_declaration(declaration: str, repo: Path = REPO_ROOT) -> list[str]:
+    """核验一条 declaration 的出处；返回问题清单，空列表 = 真实可核。
+
+    口径：① 能解析出至少一处 `文件:行`；② 文件存在且在仓库内；③ 行号在文件范围内；
+    ④ 每处引用都要有原句锚点（「…」；`同句` 沿用上一处锚点），锚点按 `…；。` 切片段，
+    去空白、去掉行首列表符号后必须按顺序出现在所引行前后各 2 行内，任一片段短于 4 字
+    判为没锚；⑤ 不许写「同上」。
+    """
+    problems: list[str] = []
+    if "同上" in declaration:
+        problems.append("不允许「同上」简写：每条放行要写全 文件:行 + 原句")
+    citations = _parse_citations(declaration)
+    if not citations:
+        problems.append("没解析出任何 `文件:行` 引用")
+        return problems
+
+    previous_anchor: str | None = None
+    for citation in citations:
+        where = f"{citation.path}:{citation.start}-{citation.end}"
+        if not citation.path:
+            problems.append(f"{where} 前面没有可沿用的文件路径")
+            continue
+        target = (repo / citation.path).resolve()
+        if repo.resolve() not in target.parents or not target.is_file():
+            problems.append(f"{where} 文件不存在或不在仓库内")
+            continue
+        lines = target.read_text(encoding="utf-8").splitlines()
+        if citation.start < 1 or citation.end > len(lines) or citation.start > citation.end:
+            problems.append(f"{where} 行号越界（文件共 {len(lines)} 行）")
+            continue
+        anchor = citation.anchor or (previous_anchor if citation.anchor_from_previous else None)
+        if anchor is None:
+            problems.append(f"{where} 没有原句锚点（既没写「…」也没写「同句」）")
+            continue
+        previous_anchor = anchor
+        fragments = [frag for frag in _ANCHOR_SPLIT_RE.split(_normalize(anchor)) if frag]
+        if not fragments:
+            problems.append(f"{where} 锚点是空的")
+            continue
+        too_short = [frag for frag in fragments if len(frag) < _MIN_FRAGMENT]
+        if too_short:
+            problems.append(f"{where} 锚点片段过短、等于没锚: {too_short}")
+            continue
+        haystack = _normalize("\n".join(
+            _LIST_MARKER_RE.sub("", line)
+            for line in lines[max(0, citation.start - 1 - _WINDOW):
+                            citation.end + _WINDOW]))
+        position = 0
+        for fragment in fragments:
+            found = haystack.find(fragment, position)
+            if found < 0:
+                problems.append(f"{where} 锚点片段不在所引行范围内: {fragment!r}")
+                break
+            position = found + len(fragment)
+    return problems
+
+
+class Test放行出处可核:
+    def test_每条放行条目的声明出处真实可核(self):
+        """放行条目的出处必须能核到文件、行号与原句——否则严格模式会退化成变相豁免。"""
+        problems: list[str] = []
+        for entry in DECLARED_EXCEPTIONS:
+            for problem in _verify_declaration(entry.declaration):
+                problems.append(f"{entry.key}: {problem}")
+        assert not problems, "放行条目的声明出处核不上:\n" + "\n".join(
+            f"  {problem}" for problem in problems)
+
+    def test_真实出处可核(self):
+        """正对照：一条真实出处必须过得去，否则上面那条红可能只是核验器坏了。"""
+        real = DECLARED_EXCEPTIONS[0].declaration
+        assert _verify_declaration(real) == [], _verify_declaration(real)
+
+    def test_伪造文件必红(self):
+        problems = _verify_declaration("docs/架构/根本不存在.md:1「本句纯属伪造」")
+        assert problems and "文件不存在" in problems[0], problems
+
+    def test_越界行号必红(self):
+        problems = _verify_declaration("docs/架构/单一真相源原则.md:9999「本句纯属伪造」")
+        assert problems and "行号越界" in problems[0], problems
+
+    def test_原句不在该行必红(self):
+        problems = _verify_declaration(
+            "docs/架构/单一真相源原则.md:165「本句纯属伪造，文件里根本没有这一行」")
+        assert problems and "锚点片段不在所引行范围内" in problems[0], problems
+
+    def test_没写原句锚点必红(self):
+        problems = _verify_declaration("docs/架构/单一真相源原则.md:165")
+        assert problems and "没有原句锚点" in problems[0], problems
+
+    def test_同上简写必红(self):
+        problems = _verify_declaration("docs/架构/单一真相源原则.md:165（同上）")
+        assert problems and "不允许「同上」简写" in problems[0], problems
+
+    def test_片段过短必红(self):
+        problems = _verify_declaration("docs/架构/单一真相源原则.md:165「允许」")
+        assert problems and "锚点片段过短" in problems[0], problems
+
+    def test_没解析出引用必红(self):
+        problems = _verify_declaration("见文档某处，口头约定")
+        assert problems and "没解析出任何" in problems[0], problems
 
 
 # ═══════════════════════════════════════════════════════════════
