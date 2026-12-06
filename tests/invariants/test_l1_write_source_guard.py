@@ -669,13 +669,14 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
     DeclaredException(
         "BankReconciliation", "statement_balance_l1", "run_matching", 1, "列注释已声明取数来源",
         "backend/models_bank.py:58 列注释「[L1-外部] 对账单余额：建调节表时取对账单期末余额 "
-        "closing_balance_l1」；docs/架构/血缘追溯表.md:76 同句",
-        "调节表起点取对账单期末余额，列注释与血缘表都写明了这个来源",
+        "closing_balance_l1」",
+        "调节表起点取对账单期末余额，列注释写明了这个来源",
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
         "ExpensePaymentAllocation", "amount_l1", "mirror_reversal_allocations", 1, "红冲镜像",
         "backend/models.py:896 列注释「[L1-外部] 分摊到该费用的付款金额；冲红付款镜像为负数」；"
-        "docs/架构/血缘追溯表.md:95 同句；docs/架构/字段状态矩阵.md:310 R74 同句",
+        "docs/架构/血缘追溯表.md:95 同句；"
+        "docs/架构/字段状态矩阵.md:310 R74「冲红付款镜像为负数」",
         "冲红付款时按原分摊行镜像负数行，列注释逐字写明",
         "口径变了或改成显式录入后，删掉本条"),
     DeclaredException(
