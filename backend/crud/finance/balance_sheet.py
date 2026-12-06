@@ -13,7 +13,7 @@ from lineage import reads
 
 from .opening_balances import get_latest_opening_balance
 from ._snapshot import LedgerSnapshot
-from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, SHORT_TERM_LOANS, STAMP_DUTY_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, SHORT_TERM_LOANS, STAMP_DUTY_PAYABLE, SURPLUS_RESERVE, TAXES_AND_SURCHARGES_EXPENSE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 from models import BankTransaction, OpeningBalance, Payment, Receipt, StockMove
 
 
@@ -261,14 +261,36 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
             sur_sub_total += sd - sc_v
         surcharge_expense = sur_sub_total.quantize(Q2, rounding=ROUND_HALF_UP)
 
-    paid_in_capital = sn.crd(PAID_IN_CAPITAL).quantize(Q2, rounding=ROUND_HALF_UP)
-    current_year_profit = sn.crd(PROFIT_FOR_YEAR).quantize(Q2, rounding=ROUND_HALF_UP)
+    # ── 所有者权益 ──
+    # 与负债类同一形态（#397 拍板：权益类不登记例外）：权益行只列正常方向，借方余额
+    # 落到同名具名隐藏字段并入流动资产合计。crud 此前没有 capital_reserve /
+    # surplus_reserve 两行，双路径对拍要求同名键齐全，故一并补上。
+    paid_in_capital_raw = sn.crd(PAID_IN_CAPITAL).quantize(Q2, rounding=ROUND_HALF_UP)
+    paid_in_capital = max(paid_in_capital_raw, Decimal('0'))
+    paid_in_capital_debit = max(-paid_in_capital_raw, Decimal('0'))
+
+    capital_reserve_raw = sn.crd(CAPITAL_RESERVE).quantize(Q2, rounding=ROUND_HALF_UP)
+    capital_reserve = max(capital_reserve_raw, Decimal('0'))
+    capital_reserve_debit = max(-capital_reserve_raw, Decimal('0'))
+
+    surplus_reserve_raw = sn.crd(SURPLUS_RESERVE).quantize(Q2, rounding=ROUND_HALF_UP)
+    surplus_reserve = max(surplus_reserve_raw, Decimal('0'))
+    surplus_reserve_debit = max(-surplus_reserve_raw, Decimal('0'))
+
+    current_year_profit_raw = sn.crd(PROFIT_FOR_YEAR).quantize(Q2, rounding=ROUND_HALF_UP)
+    current_year_profit = max(current_year_profit_raw, Decimal('0'))
+    current_year_profit_debit = max(-current_year_profit_raw, Decimal('0'))
+
     # 4104 为年结转入的利润分配；3004 为以前年度损益调整结转的未分配利润（#71）
-    retained_earnings_prev = (sn.crd(PROFIT_DISTRIBUTION) + sn.crd(RETAINED_EARNINGS)).quantize(Q2, rounding=ROUND_HALF_UP)
+    retained_earnings_prev_raw = (sn.crd(PROFIT_DISTRIBUTION) + sn.crd(RETAINED_EARNINGS)).quantize(Q2, rounding=ROUND_HALF_UP)
+    retained_earnings_prev = max(retained_earnings_prev_raw, Decimal('0'))
+    retained_earnings_prev_debit = max(-retained_earnings_prev_raw, Decimal('0'))
+
     retained_earnings = (opening_retained_earnings
                          + current_year_profit
                          + retained_earnings_prev).quantize(Q2, rounding=ROUND_HALF_UP)
-    total_equity = (paid_in_capital + retained_earnings + period_profit).quantize(Q2, rounding=ROUND_HALF_UP)
+    total_equity = (paid_in_capital + capital_reserve + surplus_reserve
+                    + retained_earnings + period_profit).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 汇总 ──
     total_current_assets = (ending_cash + ending_bank + accounts_receivable
@@ -279,6 +301,9 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
                             + payroll_payable_debit + other_payables_debit
                             + surcharge_debit + iit_payable_debit
                             + long_term_loans_debit
+                            + paid_in_capital_debit + capital_reserve_debit
+                            + surplus_reserve_debit + current_year_profit_debit
+                            + retained_earnings_prev_debit
                             + sn.bal(PENDING_PROPERTY_GAINS_LOSSES).quantize(Q2, rounding=ROUND_HALF_UP))
     total_assets = total_current_assets + total_non_current_assets
     total_non_current_liabilities = long_term_borrowings
@@ -335,6 +360,16 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         "total_non_current_liabilities": total_non_current_liabilities.quantize(Q2, rounding=ROUND_HALF_UP),
         "total_liabilities": total_liabilities.quantize(Q2, rounding=ROUND_HALF_UP),
         "paid_in_capital": paid_in_capital.quantize(Q2, rounding=ROUND_HALF_UP),
+        "capital_reserve": capital_reserve.quantize(Q2, rounding=ROUND_HALF_UP),
+        "surplus_reserve": surplus_reserve.quantize(Q2, rounding=ROUND_HALF_UP),
+        "current_year_profit": current_year_profit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "retained_earnings_prev": retained_earnings_prev.quantize(Q2, rounding=ROUND_HALF_UP),
+        # 权益科目借方余额的具名去处（#397 拍板：与负债类同一形态，不登记例外）
+        "_paid_in_capital_debit": paid_in_capital_debit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_capital_reserve_debit": capital_reserve_debit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_surplus_reserve_debit": surplus_reserve_debit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_current_year_profit_debit": current_year_profit_debit.quantize(Q2, rounding=ROUND_HALF_UP),
+        "_retained_earnings_prev_debit": retained_earnings_prev_debit.quantize(Q2, rounding=ROUND_HALF_UP),
         "retained_earnings": retained_earnings.quantize(Q2, rounding=ROUND_HALF_UP),
         "total_equity": total_equity.quantize(Q2, rounding=ROUND_HALF_UP),
         "total_liabilities_and_equity": (total_liabilities + total_equity).quantize(Q2, rounding=ROUND_HALF_UP),

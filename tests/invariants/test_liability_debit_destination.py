@@ -1,18 +1,19 @@
-"""#397 负债类科目借方余额必须有具名报表去处，且 DSL 与 crud 两条路径处理一致。
+"""#397 负债类与权益类科目借方余额必须有具名报表去处，且 DSL 与 crud 两条路径处理一致。
 
-判据按 `account_codes.CHART_OF_ACCOUNTS` 全量扫负债类科目，不写死 2001：往科目表
-加一个负债科目而报表没给它借方去处，这里就红。
+判据按 `account_codes.CHART_OF_ACCOUNTS` 全量扫负债类 + 权益类科目，不写死 2001：
+往科目表加一个负债或权益科目而报表没给它借方去处，这里就红。
 
 「正常余额方向」从 #258 的唯一声明表 `domain.ledger_sign.CREDIT_NORMAL_TYPES` 派生，
-本文件不另存方向表；负债族归属（liability / liability_payable / liability_advance）
+本文件不另存方向表。负债族归属（liability / liability_payable / liability_advance）
 与 `rules.runtime_checks.check_accounting_equation` 的负债侧分组同名同口径。
 
-去处形态按 #296 先例：负债行只列正常方向（PositivePart），借方余额落到具名隐藏
-字段并入流动资产合计，字段名标「性质待核」；不隐藏、不折 0 冒充。
+去处形态按 #296 先例：负债行与权益行只列正常方向（PositivePart），借方余额落到具名
+隐藏字段并入流动资产合计，字段名标「性质待核」；不隐藏、不折 0 冒充。权益类按
+bigboss 2026-12-06 拍板与负债类完全同一形态，**不登记任何例外**（含亏损类科目）。
 
-权益类不在本判据的要求射程内：4103/4104/3004 的借方余额是亏损与未弥补亏损，负数
-列示是准则要求的表达，按 #296 形态处理会让亏损不再冲减权益、资产同步虚增（见本票
-报告）；3001/3002/3101 的借方余额去处待 bigboss 拍板。权益类只落清点快照。
+收入（income）与资产备抵（asset_contra）虽同属贷方为正，但不在资产负债表负债/权益
+侧的科目余额行上（损益类经 period_profit 合成、备抵经 Negate 并入资产），不在本判据
+射程内。
 """
 import sys
 from datetime import date, datetime
@@ -29,8 +30,8 @@ REPORT_DATE = "2026-06-30"
 DEBIT_AMOUNT = Decimal("800.00")
 ZERO = Decimal("0.00")
 
-# 贷方为正的科目里不属于负债族的三个族（权益 / 收入 / 资产备抵）。
-NON_LIABILITY_CREDIT_NORMAL = frozenset({"equity", "income", "asset_contra"})
+# 贷方为正的科目里不在资产负债表负债/权益侧的两个族：损益类收入、资产备抵。
+NON_BS_CREDIT_NORMAL = frozenset({"income", "asset_contra"})
 
 TIER_NAMED = "有具名去处"
 TIER_NEGATIVE = "无去处（本科目行以负数显示）"
@@ -40,26 +41,21 @@ TIER_UNREFERENCED = "无去处（报表未引用该科目）"
 
 # ── 科目表派生 ──
 
-def _liability_types():
+def _scanned_types():
     from domain.ledger_sign import CREDIT_NORMAL_TYPES
-    return CREDIT_NORMAL_TYPES - NON_LIABILITY_CREDIT_NORMAL
+    return CREDIT_NORMAL_TYPES - NON_BS_CREDIT_NORMAL
 
 
-def liability_chart_entries():
+def scanned_chart_entries():
+    """判据射程：负债类 + 权益类（全部贷方为正且落在 BS 负债/权益侧）。"""
     from account_codes import CHART_OF_ACCOUNTS
-    types = _liability_types()
+    types = _scanned_types()
     return [(code, name, atype) for code, name, atype in CHART_OF_ACCOUNTS
             if atype in types]
 
 
-def equity_chart_entries():
-    from account_codes import CHART_OF_ACCOUNTS
-    return [(code, name, atype) for code, name, atype in CHART_OF_ACCOUNTS
-            if atype == "equity"]
-
-
-def _liability_codes():
-    return [code for code, _name, _atype in liability_chart_entries()]
+def _scanned_codes():
+    return [code for code, _name, _atype in scanned_chart_entries()]
 
 
 # ── 报表声明读取 ──
@@ -202,45 +198,50 @@ def destination_violations(db, code, amount=DEBIT_AMOUNT):
 # ═══════════════════════════════════════════════════════════════
 
 class TestDirectionDerivedFromLedgerSign:
-    def test_负债族全部贷方为正(self):
-        """负债类科目的正常余额方向由 domain.ledger_sign 唯一表给，不在本文件另存。"""
+    def test_射程内科目全部贷方为正(self):
+        """射程内科目（负债 + 权益）的正常余额方向由 domain.ledger_sign 唯一表给。"""
         from domain.ledger_sign import account_is_debit
 
-        entries = liability_chart_entries()
-        assert entries, "负债类科目表为空，判据失去分母"
+        entries = scanned_chart_entries()
+        assert entries, "射程内科目表为空，判据失去分母"
         wrong = [(code, atype) for code, _name, atype in entries
                  if account_is_debit(atype)]
-        assert not wrong, f"负债类科目被判为借方为正：{wrong}"
+        assert not wrong, f"射程内科目被判为借方为正：{wrong}"
 
     def test_方向判据正反成对(self):
-        """正对照：资产类借方为正；反对照：负债类贷方为正。"""
+        """正对照：资产类借方为正；反对照：负债类与权益类贷方为正。"""
         from domain.ledger_sign import account_is_debit
 
         assert account_is_debit("asset") is True
         assert account_is_debit("liability") is False
+        assert account_is_debit("equity") is False
 
-    def test_负债族是贷方为正集合的子集(self):
+    def test_射程类型是贷方为正集合的子集(self):
         from domain.ledger_sign import CREDIT_NORMAL_TYPES
 
-        assert _liability_types() <= CREDIT_NORMAL_TYPES
+        assert _scanned_types() <= CREDIT_NORMAL_TYPES
 
 
 # ═══════════════════════════════════════════════════════════════
-# 二、负债类科目逐个必须有具名去处（全量扫，不写死 2001）
+# 二、负债类 + 权益类科目逐个必须有具名去处（全量扫，不写死 2001）
 # ═══════════════════════════════════════════════════════════════
 
-class TestLiabilityDebitDestination:
-    @pytest.mark.parametrize("code", _liability_codes())
-    def test_负债科目借方余额有具名去处(self, db, bootstrap_db, code):
+class TestDebitDestination:
+    @pytest.mark.parametrize("code", _scanned_codes())
+    def test_科目借方余额有具名去处(self, db, bootstrap_db, code):
         violations = destination_violations(db, code)
         assert not violations, "\n".join(violations)
 
-    def test_判据抓得住新增负债科目(self, db, bootstrap_db, monkeypatch):
-        """往科目表加一个负债科目而报表没给它去处 → 红（证明判据不是写死 2001）。"""
+    @pytest.mark.parametrize("new_code,new_type", [
+        ("2999", "liability"),
+        ("3999", "equity"),
+    ])
+    def test_判据抓得住新增科目(self, db, bootstrap_db, monkeypatch, new_code, new_type):
+        """往科目表加一个负债/权益科目而报表没给它去处 → 红（证明判据不是写死 2001）。"""
         import account_codes
         from models_finance import Ledger, LedgerAccount, LedgerAccountBalance
 
-        new_code, new_name, new_type = "2999", "判据新增负债科目", "liability"
+        new_name = f"判据新增{new_type}科目"
         monkeypatch.setattr(
             account_codes, "CHART_OF_ACCOUNTS",
             list(account_codes.CHART_OF_ACCOUNTS) + [(new_code, new_name, new_type)])
@@ -254,9 +255,9 @@ class TestLiabilityDebitDestination:
                                     debit_total_l4=0, credit_total_l4=0))
         db.commit()
 
-        assert new_code in _liability_codes(), "新增科目没进判据扫描范围"
+        assert new_code in _scanned_codes(), "新增科目没进判据扫描范围"
         violations = destination_violations(db, new_code)
-        assert violations, "新增负债科目无去处却没报红，判据射程有洞"
+        assert violations, f"新增 {new_type} 科目无去处却没报红，判据射程有洞"
         assert any("报表未引用该科目" in v for v in violations), violations
 
 
@@ -265,16 +266,12 @@ class TestLiabilityDebitDestination:
 # ═══════════════════════════════════════════════════════════════
 
 class TestDualPathConsistency:
-    def test_负债借方余额两路径逐键一致(self, db, bootstrap_db):
-        """同一账套同一日期：实收资本投入 + 每个负债科目一笔借方余额，两路径逐键对拍。
-
-        权益侧只投实收资本：crud 路径结构性缺 3002 资本公积 / 3101 盈余公积 两行，
-        属批次二报表路径统一，不在本票射程（见本票报告）。
-        """
+    def test_借方余额两路径逐键一致(self, db, bootstrap_db):
+        """同一账套同一日期：实收资本投入 + 射程内每个科目一笔借方余额，两路径逐键对拍。"""
         from reports.definitions.balance_sheet import BALANCE_SHEET
 
         _post_cash(db, "inflow", "3001", "10000.00", 9100)
-        for index, code in enumerate(_liability_codes(), start=1):
+        for index, code in enumerate(_scanned_codes(), start=1):
             _post_cash(db, "outflow", code, f"{100 + index}.00", 9100 + index)
 
         dsl = _dsl_balance_sheet(db)
@@ -298,13 +295,15 @@ class TestDualPathConsistency:
         missing = parking_keys - set(crud)
         assert not missing, f"crud 路径缺具名去处字段：{sorted(missing)}"
 
-    def test_两路径都不得靠负数负债凑平(self, db, bootstrap_db):
+    def test_两路径都不得靠负数凑平(self, db, bootstrap_db):
         _post_cash(db, "inflow", "3001", "10000.00", 9200)
-        for index, code in enumerate(_liability_codes(), start=1):
+        for index, code in enumerate(_scanned_codes(), start=1):
             _post_cash(db, "outflow", code, f"{200 + index}.00", 9200 + index)
 
-        assert _q2(_dsl_balance_sheet(db)["total_liabilities"]) == ZERO
-        assert _q2(_crud_balance_sheet(db)["total_liabilities"]) == ZERO
+        for path, result in (("DSL", _dsl_balance_sheet(db)),
+                             ("crud", _crud_balance_sheet(db))):
+            assert _q2(result["total_liabilities"]) == ZERO, f"{path} 负债合计为负"
+            assert _q2(result["total_equity"]) >= ZERO, f"{path} 权益合计为负"
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -334,26 +333,19 @@ class TestParkingFieldNaming:
 # 五、逐科目清点表（负债 + 权益，可重跑）
 # ═══════════════════════════════════════════════════════════════
 
-# 权益类清点快照：去处待 bigboss 拍板（见本票报告），改动前先拍板再更新本表。
-EXPECTED_EQUITY_TIERS = {
-    "3001": TIER_NEGATIVE,   # 实收资本
-    "3002": TIER_NEGATIVE,   # 资本公积
-    "3004": TIER_NEGATIVE,   # 利润分配—未分配利润：借方余额=未弥补亏损
-    "3101": TIER_NEGATIVE,   # 盈余公积
-    "4103": TIER_NEGATIVE,   # 本年利润：借方余额=亏损，负数列示是准则要求
-    "4104": TIER_NEGATIVE,   # 利润分配
-}
-
-
 class TestDestinationInventory:
-    """逐科目清点表：负债类必须「有具名去处」；权益类钉当前状态（去处待拍板）。"""
+    """逐科目清点表入口：声明层覆盖 + 覆盖两族；逐科目去处档位由
+    `TestDebitDestination::test_科目借方余额有具名去处` 实跑断言（每个科目一个参数）。"""
 
-    def test_权益清点表覆盖科目表全部权益科目(self):
-        assert set(EXPECTED_EQUITY_TIERS) == {code for code, _n, _t in equity_chart_entries()}
+    def test_每个科目都被报表引用(self):
+        uncovered = [(code, name) for code, name, _atype in scanned_chart_entries()
+                     if not _fields_covering(code)]
+        assert not uncovered, f"报表未引用这些科目，借方余额无处可去：{uncovered}"
 
-    @pytest.mark.parametrize("code,expected_tier", sorted(EXPECTED_EQUITY_TIERS.items()))
-    def test_权益科目借方余额清点(self, db, bootstrap_db, code, expected_tier):
-        _seed_liability_debit(db, code, DEBIT_AMOUNT, source_id=9500)
-        tier = destination_tier(_dsl_balance_sheet(db), DEBIT_AMOUNT)
-        assert tier == expected_tier, (
-            f"权益科目 {code} 清点档位变了（去处变更需先拍板并更新本快照）：实得 {tier}")
+    def test_清点表覆盖负债与权益两族(self):
+        types = {atype for _code, _name, atype in scanned_chart_entries()}
+        assert {"liability", "liability_payable", "liability_advance",
+                "equity"} <= types, f"清点表漏了科目族：{sorted(types)}"
+
+    def test_清点表分母非零(self):
+        assert scanned_chart_entries(), "清点表为空，判据恒真"
