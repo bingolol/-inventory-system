@@ -10,17 +10,21 @@
    读到别的列（而不是命令入参 / 请求体 / 外部录入）即报出。
 2. 识别四种推导形状：直接赋值其他列、`or` 兜底取另一列、条件分支取不同列、
    调用参数来自其他列。每种形状各有一条反证（推导→报出）与一条正对照（入参→不报）。
-3. 放行集合为空：命中一律报出，不做整文件/整目录豁免。当前已知的命中逐条登记在
-   KNOWN_L1_DERIVATIONS（带分类、理由、跟进），测试断言「实际命中集合 == 登记集合」：
-   少报（判据瞎了）与多报（新推导或登记过期）都会红。
+3. 严格模式（bigboss 2026-12-06 拍板）：任何没在 DECLARED_EXCEPTIONS 里具名登记的
+   L1 推导即红。放行集合只装**有文档声明的例外**（列注释 / 血缘表字段说明 / docs 写明
+   取数来源与理由），逐条具名 + 分类 + 声明出处 + 跟进；放行条目若源码里不再命中
+   （已修或口径变了）同样红——棘轮只降。
 
-三条收窄（每条都配了「摘掉收窄必红」的反证）：
+两条收窄（每条都配了「摘掉收窄必红」的反证）：
 - 类级别列引用（`db.query(models.Invoice).filter(models.Invoice.id == x)`）是查询谓词，
   不是读某个实例的字段值，不算推导。
 - 写入目标对象自己的同名字段（`invoice.change_date_l1 = ... invoice.change_date_l1 ...`）
   是 PATCH 沿用，不是「从其他字段推导」。
-- 基对象类别判不出来（无注解参数等）时，只有落在带层级后缀列名上的读取才算列读；
-  命令入参对象不带 `_l1~_l4` 后缀，不会被误伤。
+
+基对象类别靠三处信息定：参数注解、函数体内的绑定（查询结果 / 模型构造 / 仓内函数返回值）、
+以及**调用点**——无注解参数看调用方在这个位置传的是入参容器还是模型实例。调用点分析
+取代了原先「未知对象只认带层级后缀列名」的收窄：实测它把 `item.amount` 这类入参容器
+误报挡住，同时让「账本行经推导式解包传进 L1 字段」的推导重新可见。
 
 运行：pytest tests/invariants/test_l1_write_source_guard.py -v
 """
@@ -35,7 +39,6 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-TIER_SUFFIXES = ("_l1", "_l2", "_l3", "_l4")
 #: 真正写了血缘装饰器的只有这两个目录（scripts/ 与 tests/ 里出现的是文档字符串与源码样例）
 SCAN_ROOTS = ("backend", "mcp_server")
 SCAN_SKIP = frozenset({"__pycache__", "node_modules", ".venv", "dist", "build",
@@ -51,7 +54,6 @@ MODEL, INPUT, UNKNOWN = "model", "input", "unknown"
 class LineageMetadata:
     models: frozenset[str]
     columns: frozenset[str]
-    tier_columns: frozenset[str]
     relationships: frozenset[str]
     repo_functions: frozenset[str]
 
@@ -76,8 +78,46 @@ def _iter_sources(repo: Path):
             yield path.relative_to(repo).as_posix(), path.read_text(encoding="utf-8")
 
 
+class _SourceIndex:
+    """源码索引：函数定义与调用点各建一份，扫描与调用点分析共用同一次解析。
+
+    调用点分析要回答「某个无注解参数在调用方传的是什么」：调用方传 `cmd.data.allocations`
+    就是入参容器，传 `db.query(Model).first()` 就是模型实例。调用点按被调函数名归并，
+    同名函数跨模块时按最保守一档合并（见 _CallSiteResolver.param_kind）。
+    """
+
+    def __init__(self, sources):
+        self.sources = list(sources)
+        self.function_names: set[str] = set()
+        #: 函数名 → [(相对路径, 函数节点, 是否方法)]
+        self.defs: dict[str, list[tuple[str, ast.AST, bool]]] = {}
+        #: 函数名 → [(相对路径, 调用方函数节点或 None, 调用节点)]
+        self.calls: dict[str, list[tuple[str, ast.AST | None, ast.Call]]] = {}
+        for rel, text in self.sources:
+            self._walk(ast.parse(text, filename=rel), rel, None)
+
+    def _walk(self, node: ast.AST, rel: str, current: ast.AST | None):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                is_method = isinstance(node, ast.ClassDef)
+                self.function_names.add(child.name)
+                self.defs.setdefault(child.name, []).append((rel, child, is_method))
+                self._walk(child, rel, child)
+                continue
+            if isinstance(child, ast.Call):
+                callee = _leaf(_dotted(child.func))
+                if callee:
+                    self.calls.setdefault(callee, []).append((rel, current, child))
+            self._walk(child, rel, current)
+
+
 @pytest.fixture(scope="module")
-def metadata() -> LineageMetadata:
+def source_index() -> _SourceIndex:
+    return _SourceIndex(_iter_sources(REPO_ROOT))
+
+
+@pytest.fixture(scope="module")
+def metadata(source_index: _SourceIndex) -> LineageMetadata:
     import sqlalchemy
     from database import Base
     from lineage import mapped_columns
@@ -96,9 +136,8 @@ def metadata() -> LineageMetadata:
     return LineageMetadata(
         models=frozenset(models),
         columns=frozenset(columns),
-        tier_columns=frozenset(c for c in columns if c.endswith(TIER_SUFFIXES)),
         relationships=frozenset(relationships),
-        repo_functions=_repo_function_names(REPO_ROOT),
+        repo_functions=frozenset(source_index.function_names),
     )
 
 
@@ -185,9 +224,12 @@ class _FunctionAnalyzer:
     也能在写入点把「目标对象自己的同名字段」摘掉（PATCH 沿用不算推导）。
     """
 
-    def __init__(self, func: ast.AST, meta: LineageMetadata):
+    def __init__(self, func: ast.AST, meta: LineageMetadata, *, rel: str | None = None,
+                 resolver: "_CallSiteResolver | None" = None):
         self.func = func
         self.meta = meta
+        self.rel = rel
+        self.resolver = resolver
         self.kinds: dict[str, str] = {}
         self.bindings: dict[str, list[ast.expr]] = {}
         self.taint: dict[str, set[tuple[str, str]]] = {}
@@ -201,11 +243,13 @@ class _FunctionAnalyzer:
     def _classify_params(self):
         args = self.func.args
         for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs]:
-            if arg.annotation is None:
+            if arg.annotation is not None:
+                names = _annotation_names(arg.annotation)
+                self.kinds[arg.arg] = MODEL if names & self.meta.models else INPUT
+            elif self.resolver is not None and self.rel is not None:
+                self.kinds[arg.arg] = self.resolver.param_kind(self.rel, self.func, arg.arg)
+            else:
                 self.kinds[arg.arg] = UNKNOWN
-                continue
-            names = _annotation_names(arg.annotation)
-            self.kinds[arg.arg] = MODEL if names & self.meta.models else INPUT
 
     def _collect_bindings(self):
         for node in ast.walk(self.func):
@@ -215,6 +259,8 @@ class _FunctionAnalyzer:
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
                 self._bind(node.target, node.value)
             elif isinstance(node, ast.For):
+                self._bind(node.target, node.iter)
+            elif isinstance(node, ast.comprehension):
                 self._bind(node.target, node.iter)
             elif isinstance(node, ast.With):
                 for item in node.items:
@@ -305,21 +351,13 @@ class _FunctionAnalyzer:
                 kind = self.expr_kind(sub.value)
                 if kind == INPUT:
                     continue
-                if not self._counts_as_column_read(kind, sub.attr):
+                if sub.attr not in self.meta.columns:
                     continue
                 signatures.add((ast.unparse(sub.value), sub.attr))
             elif isinstance(sub, ast.Name) and sub.id in self.taint \
                     and id(sub) not in resolved_containers:
                 signatures |= self.taint[sub.id]
         return signatures
-
-    def _counts_as_column_read(self, kind: str, attr: str) -> bool:
-        """判不出类别的对象只认带层级后缀的列名：命令入参对象不用 _l1~_l4 命名。"""
-        if attr not in self.meta.columns:
-            return False
-        if kind == UNKNOWN:
-            return attr in self.meta.tier_columns
-        return True
 
     def _propagate_taint(self):
         changed = True
@@ -346,6 +384,71 @@ class _FunctionAnalyzer:
                         if not key_signatures <= bucket:
                             bucket |= key_signatures
                             changed = True
+
+
+class _CallSiteResolver:
+    """给无注解参数定类别：看调用方在这个位置传的是什么。
+
+    调用方传 `cmd.data.allocations`（入参容器）→ INPUT；传 `db.query(Model).first()`
+    （模型实例）→ MODEL；没有调用点、调用点传的东西判不出来、或多个调用点说法不一
+    → UNKNOWN（按最保守一档：不证明是入参）。
+    """
+
+    def __init__(self, index: _SourceIndex, meta: LineageMetadata):
+        self.index = index
+        self.meta = meta
+        self._cache: dict[tuple[str, int], _FunctionAnalyzer] = {}
+        self._stack: set[tuple[str, int]] = set()
+
+    def _analyzer(self, rel: str, func: ast.AST) -> _FunctionAnalyzer:
+        key = (rel, id(func))
+        if key in self._cache:
+            return self._cache[key]
+        if key in self._stack:                      # 递归调用：本次按 UNKNOWN 处理
+            return _FunctionAnalyzer(func, self.meta)
+        self._stack.add(key)
+        try:
+            analyzer = _FunctionAnalyzer(func, self.meta, rel=rel, resolver=self)
+        finally:
+            self._stack.discard(key)
+        self._cache[key] = analyzer
+        return analyzer
+
+    def _positional_params(self, func: ast.AST, call: ast.Call) -> list[str]:
+        args = func.args
+        names = [arg.arg for arg in [*args.posonlyargs, *args.args]]
+        if names and names[0] in ("self", "cls") and isinstance(call.func, ast.Attribute):
+            names = names[1:]                       # obj.method(...) 不传 self
+        return names
+
+    def _argument(self, func: ast.AST, call: ast.Call, param: str) -> ast.expr | None:
+        positional = self._positional_params(func, call)
+        if any(isinstance(arg, ast.Starred) for arg in call.args):
+            return None
+        if param in positional:
+            index = positional.index(param)
+            if index < len(call.args):
+                return call.args[index]
+        for keyword in call.keywords:
+            if keyword.arg == param:
+                return keyword.value
+        return None
+
+    def param_kind(self, rel: str, func: ast.AST, param: str) -> str:
+        kinds: list[str] = []
+        for site_rel, caller, call in self.index.calls.get(func.name, []):
+            argument = self._argument(func, call, param)
+            if argument is None or caller is None:
+                kinds.append(UNKNOWN)
+                continue
+            kinds.append(self._analyzer(site_rel, caller).expr_kind(argument))
+        if not kinds:
+            return UNKNOWN
+        if MODEL in kinds:
+            return MODEL
+        if all(kind == INPUT for kind in kinds):
+            return INPUT
+        return UNKNOWN
 
 
 def _write_sites(func: ast.AST, field: str, model: str) -> list[tuple[str, int, ast.expr, str]]:
@@ -409,8 +512,13 @@ def _is_self_read(signature: tuple[str, str], target: str, field: str) -> bool:
     return signature == (target, field)
 
 
-def scan_sources(sources, meta: LineageMetadata) -> list[WriteSite]:
+def scan_sources(sources, meta: LineageMetadata, *, index: _SourceIndex | None = None,
+                 use_call_sites: bool = True) -> list[WriteSite]:
     """扫给定源码（(相对路径, 源码) 序列），返回「L1 字段值来自其他列」的写入点。"""
+    sources = list(sources)
+    if index is None:
+        index = _SourceIndex(sources)
+    resolver = _CallSiteResolver(index, meta) if use_call_sites else None
     hits: list[WriteSite] = []
     for rel, text in sources:
         if "@writes" not in text:
@@ -422,7 +530,7 @@ def scan_sources(sources, meta: LineageMetadata) -> list[WriteSite]:
             declared = _declared_l1_writes(func)
             if not declared:
                 continue
-            analyzer = _FunctionAnalyzer(func, meta)
+            analyzer = _FunctionAnalyzer(func, meta, rel=rel, resolver=resolver)
             for model, field in declared:
                 for kind, lineno, value, target in _write_sites(func, field, model):
                     signatures = {
@@ -440,20 +548,23 @@ def scan_sources(sources, meta: LineageMetadata) -> list[WriteSite]:
     return hits
 
 
-def scan_repo(meta: LineageMetadata, repo: Path = REPO_ROOT) -> list[WriteSite]:
-    return scan_sources(_iter_sources(repo), meta)
+def scan_repo(meta: LineageMetadata, repo: Path = REPO_ROOT, *, index: _SourceIndex | None = None,
+              use_call_sites: bool = True) -> list[WriteSite]:
+    sources = list(_iter_sources(repo))
+    return scan_sources(sources, meta, index=index, use_call_sites=use_call_sites)
 
 
 # ═══════════════════════════════════════════════════════════════
-# 已知命中登记（逐条具名 + 分类 + 理由 + 跟进）
+# 放行集合：已声明的设计例外（逐条具名 + 分类 + 声明出处 + 跟进）
 # ═══════════════════════════════════════════════════════════════
 @dataclass(frozen=True)
-class KnownDerivation:
+class DeclaredException:
     model: str
     field: str
     writer: str
     sites: int
     category: str
+    declaration: str
     reason: str
     follow_up: str
 
@@ -462,172 +573,168 @@ class KnownDerivation:
         return (self.model, self.field, self.writer)
 
 
-#: 分类只有两档：
-#: - 真问题-待修：声明是 L1 外部输入，值却是算出来的/从别的记录推出来的，要改实现或改层级；
-#: - 设计如此-待拍板：推导是业务设计（红冲镜像、关联单据复制源单据事实），是否登记成
-#:   设计例外由 bigboss 拍板，拍板前一律报出、不豁免。
-KNOWN_L1_DERIVATIONS: tuple[KnownDerivation, ...] = (
-    KnownDerivation(
-        "Invoice", "booked_date_l1", "handle", 1, "真问题-待修",
-        "红冲记账日取原票开票日/红票自身变更日（_invoice.py 的 posting_date），"
-        "与列注释「记账时点由录入确定，不是引擎算出来的」冲突",
-        "#396 修实现后删除本条"),
-    KnownDerivation(
-        "FixedAsset", "original_value_l1", "handle", 1, "真问题-待修",
-        "资产原值在含税/不含税之间取值，分支取决于 invoice.invoice_type 与已确认业务事实，"
-        "不是录入值本身",
-        "待 bigboss 定口径：要求显式录入原值，或把该列改成引擎计算层级"),
-    KnownDerivation(
-        "PersonalAdvanceRepayment", "amount_l1", "handle", 1, "设计如此-待拍板",
-        "无关联偿还金额取银行流水金额（同一事实在关联记录上的复制）",
-        "待 bigboss 拍板：登记为设计例外，或改成显式录入"),
-    KnownDerivation(
-        "PersonalAdvanceRepayment", "repayment_date_l1", "handle", 1, "设计如此-待拍板",
-        "偿还日期取银行流水交易日期（异名字段的跨记录复制）",
-        "待 bigboss 拍板：登记为设计例外，或改成显式录入"),
-    KnownDerivation(
-        "PersonalTransaction", "amount_l1", "handle", 1, "设计如此-待拍板",
-        "更新流水用「冲红旧行 + 新建新行」实现，未提供的字段沿用旧行同名字段（跨记录 PATCH 沿用）",
-        "待 bigboss 拍板：登记为设计例外，或改成就地更新"),
-    KnownDerivation(
-        "PersonalTransaction", "date_l1", "handle", 1, "设计如此-待拍板",
+#: 只装「有文档声明的例外」：列注释 / 血缘表字段说明 / docs 写明取数来源与理由。
+#: 没有声明的一律不进这里，严格模式下照红（bigboss 2026-12-06 拍板）。
+DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
+    DeclaredException(
+        "PersonalTransaction", "amount_l1", "handle", 1, "PATCH 沿用",
+        "docs/架构/单一真相源原则.md:165「更新沿用：`cmd.change_date or invoice.change_date_l1`"
+        "｜允许｜PATCH 语义：调用方没改就保留原值，不是取另一来源」",
+        "更新流水用「冲红旧行 + 新建新行」实现，未提供的字段沿用旧行同名字段",
+        "实现改成就地更新后，这条不再命中，删掉本条"),
+    DeclaredException(
+        "PersonalTransaction", "date_l1", "handle", 1, "PATCH 沿用",
+        "docs/架构/单一真相源原则.md:165（同上）",
         "同上：未提供日期时沿用旧行 date_l1",
-        "待 bigboss 拍板：登记为设计例外，或改成就地更新"),
-    KnownDerivation(
-        "ProjectCostTransfer", "amount_l1", "handle", 1, "真问题-待修",
-        "结转金额 = 本批次归集行金额之和（账本计算），列注释已写明是逐分勾稽后的和",
-        "待 bigboss 定口径：列注释已声明来源 engine，考虑改层级或显式登记为设计例外"),
-    KnownDerivation(
-        "ProjectCostTransferItem", "amount_l1", "handle", 1, "真问题-待修",
-        "结转明细金额 = 归集行金额快照，由 _entry_amount 从账本行算出",
-        "待 bigboss 定口径：与 ProjectCostTransfer.amount_l1 同批处理"),
-    KnownDerivation(
-        "Receipt", "amount_l1", "reverse_single_receipt", 1, "设计如此-待拍板",
-        "红冲收款行金额 = 原收款金额取负，镜像行必须复制原单事实",
-        "待 bigboss 拍板：登记为设计例外（红冲镜像）"),
-    KnownDerivation(
-        "Receipt", "receipt_date_l1", "reverse_single_receipt", 1, "设计如此-待拍板",
-        "红冲收款行日期未显式给定时取原收款日期（BR-21 禁止用 now() 回退）",
-        "待 bigboss 拍板：登记为设计例外（红冲镜像）"),
-    KnownDerivation(
-        "Payment", "amount_l1", "reverse_single_payment", 1, "设计如此-待拍板",
-        "红冲付款行金额 = 原付款金额取负，镜像行必须复制原单事实",
-        "待 bigboss 拍板：登记为设计例外（红冲镜像）"),
-    KnownDerivation(
-        "Payment", "payment_date_l1", "reverse_single_payment", 1, "设计如此-待拍板",
+        "实现改成就地更新后，这条不再命中，删掉本条"),
+    DeclaredException(
+        "ProjectCostTransfer", "amount_l1", "handle", 1, "列注释已声明取数来源",
+        "backend/models.py:1272 列注释「[L1-外部] 结转金额（=本批次关联归集行金额之和，"
+        "写库前逐分勾稽）」；docs/架构/血缘追溯表.md:184 同句",
+        "结转金额是本批次归集行金额之和，列注释与血缘表都写明了这个来源",
+        "口径改成显式录入后，这条不再命中，删掉本条"),
+    DeclaredException(
+        "ProjectCostTransferItem", "amount_l1", "handle", 1, "列注释已声明取数来源",
+        "backend/models.py:1313 列注释「[L1-外部] 结转时的归集行金额快照」；"
+        "docs/架构/血缘追溯表.md:185 同句",
+        "结转明细金额是归集行金额快照，列注释与血缘表都写明了这个来源",
+        "口径改成显式录入后，这条不再命中，删掉本条"),
+    DeclaredException(
+        "Receipt", "amount_l1", "reverse_single_receipt", 1, "红冲镜像",
+        "docs/业务/会计实务.md:85-87「收款/付款/发票/费用等录错时，不能用 DELETE 删除，"
+        "用红字冲销：生成反向分录（方向相反、金额为负）；原记录保留，审计痕迹完整」",
+        "红冲收款行金额 = 原收款金额取负，是会计实务写明的红字冲销口径",
+        "口径变了或改成显式录入后，删掉本条"),
+    DeclaredException(
+        "Receipt", "receipt_date_l1", "reverse_single_receipt", 1, "冲红日期同期继承",
+        "docs/架构/单一真相源原则.md:167「日期同期继承：冲红/冲回业务日期取被冲单据日期"
+        "｜允许｜会计同期规则（D-8/BR-21）」",
+        "红冲收款行日期未显式给定时取原收款日期",
+        "口径变了或改成显式录入后，删掉本条"),
+    DeclaredException(
+        "Payment", "amount_l1", "reverse_single_payment", 1, "红冲镜像",
+        "docs/业务/会计实务.md:85-87（同上，收款/付款都在列举里）",
+        "红冲付款行金额 = 原付款金额取负",
+        "口径变了或改成显式录入后，删掉本条"),
+    DeclaredException(
+        "Payment", "payment_date_l1", "reverse_single_payment", 1, "冲红日期同期继承",
+        "docs/架构/单一真相源原则.md:167（同上）",
         "红冲付款行日期未显式给定时取原付款日期",
-        "待 bigboss 拍板：登记为设计例外（红冲镜像）"),
-    KnownDerivation(
-        "Payment", "withholding_tax_amount_l1", "reverse_single_payment", 1, "设计如此-待拍板",
+        "口径变了或改成显式录入后，删掉本条"),
+    DeclaredException(
+        "Payment", "withholding_tax_amount_l1", "reverse_single_payment", 1, "红冲镜像",
+        "docs/业务/会计实务.md:85-87（同上；代扣税额是付款单的组成字段）",
         "红冲付款行代扣税额 = 原付款代扣税额取负",
-        "待 bigboss 拍板：登记为设计例外（红冲镜像）"),
-    KnownDerivation(
-        "VATDeclaration", "total_revenue_l1", "handle", 1, "真问题-待修",
-        "申报表销售额取引擎计算结果 vat_result.total_revenue_l1，不是申报录入值",
-        "待 bigboss 定口径：申报口径固化属引擎计算，考虑改层级或显式登记为设计例外"),
-    KnownDerivation(
-        "SurchargeDeclaration", "vat_payable_l1", "handle", 2, "设计如此-待拍板",
-        "附加税计税依据取增值税申报的应纳/实缴税额，列注释已写明该来源",
-        "待 bigboss 拍板：登记为设计例外（列注释已声明）"),
-    KnownDerivation(
+        "口径变了或改成显式录入后，删掉本条"),
+    DeclaredException(
+        "VATDeclaration", "total_revenue_l1", "handle", 1, "列注释已声明取数来源",
+        "backend/models_finance.py:380 列注释「[L1-外部] 本期销售额：DeclareVAT 申报时"
+        "按政策计算结果固化的申报表口径」；docs/架构/血缘追溯表.md:247 同句",
+        "申报表销售额按政策计算结果固化，列注释与血缘表都写明了这个来源",
+        "口径改成显式录入后，删掉本条"),
+    DeclaredException(
+        "SurchargeDeclaration", "vat_payable_l1", "handle", 2, "列注释已声明取数来源",
+        "backend/models_finance.py:487 列注释「[L1-外部] 计税依据：附加税申报时取增值税申报的"
+        "应纳/实缴增值税额」；docs/架构/血缘追溯表.md:235 同句",
+        "附加税计税依据取增值税申报税额，列注释与血缘表都写明了这个来源",
+        "口径改成显式录入后，删掉本条"),
+    DeclaredException(
         "PurchaseInvoiceDiscrepancy", "invoice_total_l1",
-        "_register_purchase_invoice_discrepancy", 1, "真问题-待修",
-        "登记时固化发票价税合计快照，值来自发票列",
-        "待 bigboss 定口径：快照列是否应改层级"),
-    KnownDerivation(
+        "_register_purchase_invoice_discrepancy", 1, "列注释已声明取数来源",
+        "backend/models.py:672 列注释「[L1-外部] 登记时的发票价税合计快照」；"
+        "docs/架构/血缘追溯表.md:192 同句",
+        "登记时固化发票价税合计快照，列注释写明是快照",
+        "口径改成显式录入后，删掉本条"),
+    DeclaredException(
         "PurchaseInvoiceDiscrepancy", "purchase_total_l1",
-        "_register_purchase_invoice_discrepancy", 1, "真问题-待修",
-        "登记时固化采购单价税合计快照，值来自采购单列",
-        "待 bigboss 定口径：快照列是否应改层级"),
-    KnownDerivation(
+        "_register_purchase_invoice_discrepancy", 1, "列注释已声明取数来源",
+        "backend/models.py:674 列注释「[L1-外部] 登记时的采购单价税合计快照」；"
+        "docs/架构/血缘追溯表.md:193 同句",
+        "登记时固化采购单价税合计快照，列注释写明是快照",
+        "口径改成显式录入后，删掉本条"),
+    DeclaredException(
         "PurchaseInvoiceDiscrepancy", "difference_l1",
-        "_register_purchase_invoice_discrepancy", 1, "真问题-待修",
-        "差额 = 发票合计 − 采购合计，是计算值；列元数据 info['source'] 已写 engine",
-        "待 bigboss 定口径：与前两条同批处理"),
-    KnownDerivation(
-        "BankReconciliation", "statement_balance_l1", "run_matching", 1, "设计如此-待拍板",
-        "调节表起点取对账单期末余额 closing_balance_l1，列注释已写明该来源",
-        "待 bigboss 拍板：登记为设计例外（列注释已声明）"),
-    KnownDerivation(
-        "StockMove", "quantity_l1", "reverse", 1, "设计如此-待拍板",
-        "冲销流水数量 = 入参数量 × 原流水方向符号，符号取自原流水 quantity_l1",
-        "待 bigboss 拍板：登记为设计例外（红冲镜像）"),
-    KnownDerivation(
-        "ExpensePaymentAllocation", "amount_l1", "mirror_reversal_allocations", 1,
-        "设计如此-待拍板",
-        "冲红付款时按原分摊行镜像负数行，费用累计已付随之回落",
-        "待 bigboss 拍板：登记为设计例外（红冲镜像）"),
-    KnownDerivation(
-        "PersonalAdvance", "amount_l1", "create_linked_expense_advance", 1, "设计如此-待拍板",
-        "关联垫付明细金额取费用金额（同一事实在关联记录上的复制）",
-        "待 bigboss 拍板：登记为设计例外，或改成显式录入"),
-    KnownDerivation(
+        "_register_purchase_invoice_discrepancy", 1, "列注释已声明取数来源",
+        "backend/models.py:676 列注释「[L1-外部] 发票减采购的差额，登记时由前两项相减填充，"
+        "不随后续变化重算」；docs/架构/血缘追溯表.md:191 同句",
+        "差额由前两列相减填充，列注释写明了算法",
+        "口径改成显式录入后，删掉本条"),
+    DeclaredException(
+        "BankReconciliation", "statement_balance_l1", "run_matching", 1, "列注释已声明取数来源",
+        "backend/models_bank.py:58 列注释「[L1-外部] 对账单余额：建调节表时取对账单期末余额 "
+        "closing_balance_l1」；docs/架构/血缘追溯表.md:76 同句",
+        "调节表起点取对账单期末余额，列注释与血缘表都写明了这个来源",
+        "口径改成显式录入后，删掉本条"),
+    DeclaredException(
+        "ExpensePaymentAllocation", "amount_l1", "mirror_reversal_allocations", 1, "红冲镜像",
+        "backend/models.py:896 列注释「[L1-外部] 分摊到该费用的付款金额；冲红付款镜像为负数」；"
+        "docs/架构/血缘追溯表.md:95 同句；docs/架构/字段状态矩阵.md:310 R74 同句",
+        "冲红付款时按原分摊行镜像负数行，列注释逐字写明",
+        "口径变了或改成显式录入后，删掉本条"),
+    DeclaredException(
+        "FixedAsset", "original_value_l1", "handle", 1, "docs 已声明取数来源",
+        "docs/架构/数据因果链.md:84「`fixed_asset` 分支…普票或小规模时原值取价税合计」"
+        "与 :79「可抵扣条件：一般纳税人 + 专用发票 + `input_tax_deducted_l1` 不为假」；"
+        "docs/业务/业务因果链.md:306「一般纳税人专票:按不含税额计入固定资产原值,进项税抵扣」、"
+        ":311「固定资产原值确认(因:发票不含税额或价税合计)」",
+        "资产原值按可否抵扣在不含税额/价税合计之间取值，docs 写明了来源与条件",
+        "口径改成显式录入后，删掉本条"),
+    DeclaredException(
         "PersonalAdvance", "advance_date_l1", "create_linked_expense_advance", 1,
-        "设计如此-待拍板",
-        "关联垫付明细日期取费用发生日期",
-        "待 bigboss 拍板：登记为设计例外，或改成显式录入"),
-    KnownDerivation(
-        "PersonalAdvance", "amount_l1", "create_linked_advance", 1, "设计如此-待拍板",
-        "关联垫付明细金额取付款单金额",
-        "待 bigboss 拍板：登记为设计例外，或改成显式录入"),
-    KnownDerivation(
-        "PersonalAdvance", "advance_date_l1", "create_linked_advance", 1, "设计如此-待拍板",
-        "关联垫付明细日期取付款日期",
-        "待 bigboss 拍板：登记为设计例外，或改成显式录入"),
-    KnownDerivation(
-        "PersonalAdvance", "amount_l1", "create_linked_purchase_advance", 1, "设计如此-待拍板",
-        "关联垫付明细金额取采购单价税合计",
-        "待 bigboss 拍板：登记为设计例外，或改成显式录入"),
-    KnownDerivation(
-        "PersonalAdvance", "advance_date_l1", "create_linked_asset_advance", 1,
-        "设计如此-待拍板",
-        "关联垫付明细日期取固定资产开始使用日期",
-        "待 bigboss 拍板：登记为设计例外，或改成显式录入"),
+        "docs 已声明取数来源",
+        "docs/架构/数据因果链.md:167「当直接由个人垫付时，确认垫付人与同一天的垫付日期，"
+        "生成与费用关联的垫付明细，不另过账」",
+        "关联垫付明细的日期与费用同日，docs 写明了这个口径",
+        "口径改成显式录入后，删掉本条"),
 )
 
 
 # ═══════════════════════════════════════════════════════════════
-# 全仓扫描
+# 全仓扫描（严格模式）
 # ═══════════════════════════════════════════════════════════════
 class Test全仓L1写入来源:
-    def test_命中集合与登记逐条一致(self, metadata):
-        """实际命中必须正好是登记的那几条：少报=判据瞎了，多报=新推导或登记过期。"""
-        hits = scan_repo(metadata)
-        actual = {}
-        for site in hits:
-            actual[site.key] = actual.get(site.key, 0) + 1
-        registered = {entry.key: entry.sites for entry in KNOWN_L1_DERIVATIONS}
-
-        missing = sorted(set(registered) - set(actual))
-        extra = sorted(set(actual) - set(registered))
-        assert not missing, f"登记了却没扫到（判据看不见了）: {missing}"
-        assert not extra, "扫到未登记的 L1 推导:\n" + "\n".join(
+    def test_未登记的L1推导一律报红(self, metadata, source_index):
+        """严格模式：任何没在放行集合里具名登记的 L1 推导即红（bigboss 2026-12-06 拍板）。"""
+        hits = scan_repo(metadata, index=source_index)
+        allowed = {entry.key for entry in DECLARED_EXCEPTIONS}
+        offenders = [site for site in hits if site.key not in allowed]
+        assert not offenders, "未登记的 L1 推导（真问题另立票修，修完再合）:\n" + "\n".join(
             f"  {site.path}:{site.lineno} {site.model}.{site.field} <- {site.writer}() "
             f"[{site.kind}] {site.rhs} 读 {site.reads}"
-            for site in hits if site.key in set(extra))
-        drifted = {key: (actual[key], registered[key]) for key in actual
-                   if key in registered and actual[key] != registered[key]}
-        assert not drifted, f"同一字段的写入点数变了（实际, 登记）: {drifted}"
+            for site in offenders)
 
-    def test_登记条目逐条写了分类理由与跟进(self):
-        """登记不是整文件豁免：每条都要点名模型.字段 + 写入函数，并写清为什么留着。"""
-        for entry in KNOWN_L1_DERIVATIONS:
+    def test_放行集合的条目在源码里仍命中(self, metadata, source_index):
+        """棘轮只降：放行条目若源码里不再命中（已修或口径变了），必须红。"""
+        hits = scan_repo(metadata, index=source_index)
+        actual: dict[tuple[str, str, str], int] = {}
+        for site in hits:
+            actual[site.key] = actual.get(site.key, 0) + 1
+        for entry in DECLARED_EXCEPTIONS:
+            assert actual.get(entry.key) == entry.sites, (
+                f"放行条目 {entry.key} 在源码里的命中数变了："
+                f"实际 {actual.get(entry.key, 0)}，登记 {entry.sites}；"
+                f"已修或口径变了就删掉这条放行")
+
+    def test_放行条目逐条写了分类出处理由与跟进(self):
+        """放行集合不是整文件豁免：每条都要点名模型.字段 + 写入函数，并给出声明出处。"""
+        for entry in DECLARED_EXCEPTIONS:
             assert entry.model and entry.field.endswith("_l1") and entry.writer, entry
             assert entry.category, f"{entry.key} 没写分类"
+            assert entry.declaration, f"{entry.key} 没写声明出处（哪个文件哪一句）"
             assert len(entry.reason) >= 10, f"{entry.key} 的理由太短，读者无从判断"
-            assert entry.follow_up, f"{entry.key} 没写跟进（修还是登记为设计例外）"
+            assert entry.follow_up, f"{entry.key} 没写跟进（修完怎么摘）"
 
-    def test_登记条目在源码里真实存在(self, metadata):
-        """登记不能指向已删除的字段或函数：键必须在扫描结果或源码里查得到。"""
+    def test_放行条目在源码里真实存在(self, source_index):
+        """放行不能指向已删除的字段：键必须在源码的 @writes 声明里查得到。"""
         declared = set()
-        for _rel, text in _iter_sources(REPO_ROOT):
+        for _rel, text in source_index.sources:
             if "@writes" not in text:
                 continue
             for func in ast.walk(ast.parse(text)):
                 if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     declared.update(_declared_l1_writes(func))
-        for entry in KNOWN_L1_DERIVATIONS:
-            assert (entry.model, entry.field) in declared, f"登记指向不存在的声明: {entry.key}"
+        for entry in DECLARED_EXCEPTIONS:
+            assert (entry.model, entry.field) in declared, f"放行指向不存在的声明: {entry.key}"
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -783,21 +890,23 @@ class Test收窄反证:
         "@writes(ExpensePaymentAllocation.amount_l1)\n"
         "def create_payment_allocations(db, account_id: int, payment, allocations):\n"
         "    rows = [ExpensePaymentAllocation(amount_l1=item.amount) for item in allocations]\n"
+        "\n"
+        "def caller(cmd: CreatePayment, db: Any):\n"
+        "    create_payment_allocations(db, cmd.account_id, payment, cmd.allocations)\n"
     )
 
-    def test_未知对象的非层级列名不算列读(self, metadata):
-        """判不出类别的对象（无注解参数）只认带层级后缀的列名，命令入参不带后缀。"""
+    def test_调用方传入参容器时不报(self, metadata):
+        """无注解参数靠调用点定类别：调用方传 `cmd.allocations` 就是入参容器，不算列读。"""
         assert not scan_sources([("probe.py", self._UNKNOWN_BASE_SOURCE)], metadata)
 
-    def test_摘掉未知对象收窄后同形状必须报出(self, metadata, monkeypatch):
-        """反证：让未知对象也认全部列名，上面那条必须转红。"""
-        monkeypatch.setattr(_FunctionAnalyzer, "_counts_as_column_read",
-                            lambda self, kind, attr: attr in self.meta.columns)
-        hits = scan_sources([("probe.py", self._UNKNOWN_BASE_SOURCE)], metadata)
-        assert hits, "关掉收窄后仍然不报，这条收窄是空转"
+    def test_摘掉调用点解析后同一形状必须报出(self, metadata):
+        """反证：不做调用点解析，`item` 判不出类别，`item.amount` 就会被误报。"""
+        hits = scan_sources([("probe.py", self._UNKNOWN_BASE_SOURCE)], metadata,
+                            use_call_sites=False)
+        assert hits, "关掉调用点解析后仍然不报，调用点分析是空转"
 
-    def test_未知对象读带层级后缀的列名仍然报出(self, metadata):
-        """层级后缀列名在未知对象上照报，否则关联单据复制金额会漏。"""
+    def test_调用方传模型实例时必报(self, metadata):
+        """调用方传查询结果就是模型实例，读它的列必须报出。"""
         source = (
             "from lineage import writes\n"
             "from models import Expense, PersonalAdvance\n"
@@ -805,6 +914,30 @@ class Test收窄反证:
             "@writes(PersonalAdvance.amount_l1)\n"
             "def create_linked_expense_advance(db, account_id: int, expense):\n"
             "    advance = PersonalAdvance(amount_l1=expense.amount_l1)\n"
+            "\n"
+            "def caller(cmd: CreateExpenseAdvance, db: Any):\n"
+            "    db_expense = db.query(Expense).first()\n"
+            "    create_linked_expense_advance(db, cmd.account_id, db_expense)\n"
         )
         hits = scan_sources([("probe.py", source)], metadata)
         assert len(hits) == 1 and hits[0].reads == (("expense", "amount_l1"),), hits
+
+    def test_经容器与元组解包传来的推导也报出(self, metadata):
+        """判据原先的盲区：金额经「仓内函数返回值 → 推导式解包」传进 L1 字段。"""
+        source = (
+            "from lineage import writes\n"
+            "from models import FixedAsset, PersonalAdvance\n"
+            "\n"
+            "@writes(PersonalAdvance.amount_l1)\n"
+            "def create_linked_asset_advance(db, account_id: int, asset):\n"
+            "    rows = _asset_journal_rows(db, account_id, asset.id)\n"
+            "    credit_2241 = sum((credit for code, _, credit in rows), Decimal('0'))\n"
+            "    advance = PersonalAdvance(amount_l1=credit_2241)\n"
+            "\n"
+            "def caller(cmd: CreateAssetAdvance, db: Any):\n"
+            "    asset = db.query(FixedAsset).first()\n"
+            "    create_linked_asset_advance(db, cmd.account_id, asset)\n"
+        )
+        hits = scan_sources([("probe.py", source)], metadata)
+        assert len(hits) == 1, f"账本行推导没被报出: {hits}"
+        assert ("asset", "id") in hits[0].reads, hits
