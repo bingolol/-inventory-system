@@ -157,6 +157,10 @@ RETIRED_ACCOUNT_CODES = {
               "本编号不再借给其他科目）",
 }
 
+# 权益类中累计损益类科目：借方余额表示亏损，不是对任何人的债权，按会计口径以负数
+# 列示于权益侧。重分类到资产侧会把亏损变成资产，资产与权益同时虚增。
+LOSS_CARRYING_EQUITY_CODES = frozenset({PROFIT_FOR_YEAR, PROFIT_DISTRIBUTION, RETAINED_EARNINGS})
+
 # 损益类
 MAIN_BUSINESS_INCOME = "6001"  # 主营业务收入
 OTHER_BUSINESS_INCOME = "6051"  # 其他业务收入

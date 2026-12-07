@@ -152,8 +152,8 @@ def test_no_line_red_after_partial_purchase_return_posts_contract_journal(client
     assert amounts['1405'] == (Decimal('0.00'), Decimal('200.00'))
     assert amounts['222102'] == (Decimal('0.00'), Decimal('26.00'))
     assert move.amount_total_l2 == Decimal('226.00')
-    # 凭证日期跟 booked_date_l1（记账日=原票日期 6-15），不跟红票开票日 6-20（M6 口径）
-    assert move.date_l1 == date(2026, 6, 15)
+    # 凭证日期跟 booked_date_l1（记账日=红票自身开票日 6-20），不跟原票开票日 6-15
+    assert move.date_l1 == date(2026, 6, 20)
 
     reversal = db.query(StockMove).filter(
         StockMove.source_type == 'purchase_order_reversal',
@@ -162,13 +162,13 @@ def test_no_line_red_after_partial_purchase_return_posts_contract_journal(client
     assert Decimal(str(reversal.quantity_l1)) == Decimal('-2')
     assert Decimal(str(reversal.total_cost_l2)) == Decimal('200.00')
     db.expire_all()
-    assert db.get(Invoice, red.id).booked_date_l1 == date(2026, 6, 15)
+    assert db.get(Invoice, red.id).booked_date_l1 == date(2026, 6, 20)
     assert db.get(Invoice, blue.id).is_reversed is False
 
 
 def test_no_line_red_voucher_date_follows_booked_period_across_months(client, db):
-    """M6 回归：开票日与记账日跨月时，采购无行红票部分退货分支的凭证
-    按记账期间（booked_date_l1）落账，不落开票期间——与销售分支（#181）
+    """跨月回归：红票开票日与原票开票日不同月时，采购无行红票部分退货分支的凭证
+    按记账期间（booked_date_l1=红票开票日）落账，不落原票期间——与销售分支
     及 _red_cascade 有行采购分支同一口径。"""
     _switch_to_general(client)
     product_id, _ = api_create_product(client, _headers())
@@ -183,10 +183,10 @@ def test_no_line_red_voucher_date_follows_booked_period_across_months(client, db
     assert response.status_code == 200, response.text
     db.expire_all()
 
-    assert db.get(Invoice, red.id).booked_date_l1 == date(2026, 6, 15)
+    assert db.get(Invoice, red.id).booked_date_l1 == date(2026, 7, 2)
     move = _red_purchase_return_move(db, red.id)
-    assert move.date_l1 == date(2026, 6, 15), (
-        f"凭证必须落记账期间 2026-06-15，而不是开票日 {move.date_l1}")
+    assert move.date_l1 == date(2026, 7, 2), (
+        f"凭证必须落记账期间 2026-07-02，而不是原票开票日 {move.date_l1}")
 
 
 def test_identity_switch_general_to_small_red_transfer_follows_purchase_segment(client, db):

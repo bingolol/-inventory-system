@@ -67,6 +67,8 @@ class ErrorCode(str, Enum):
     INVOICE_LINE_TAX_DETAIL_REQUIRED = 'INVOICE_LINE_TAX_DETAIL_REQUIRED'
     INVOICE_LINE_EDIT_LOCKED = 'INVOICE_LINE_EDIT_LOCKED'
     INVOICE_LINK_ORDER_TYPE_INVALID = 'INVOICE_LINK_ORDER_TYPE_INVALID'
+    # 蓝字发票必须显式给出建单动作（#396 片②）：系统不猜、不给默认值
+    INVOICE_ORDER_ACTION_REQUIRED = 'INVOICE_ORDER_ACTION_REQUIRED'
     # link_existing 关联采购单时供应商必须一致（#316 票面：校验同账本、供应商）
     INVOICE_LINK_SUPPLIER_MISMATCH = 'INVOICE_LINK_SUPPLIER_MISMATCH'
     # 同一无票采购只允许一次补票价税分离入账（#316/F2，采购单维度幂等）
@@ -1058,6 +1060,13 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_SELECT,
         "发票关联单据类型“{order_type_label}”不合法，合法值：{valid_values_text}",
         "STOP_RETRYING. 发票只能关联销售订单、采购订单、费用记录或固定资产；不确定类型时先查原单据，不要盲试。"
+    ),
+    ErrorCode.INVOICE_ORDER_ACTION_REQUIRED: (
+        422, ActionType.USER_SELECT,
+        "{field_label}必填，合法值：{valid_values_text}；蓝字发票必须有订单，"
+        "系统不猜也不给默认值，请明确选择关联已有订单还是由发票自动建单。",
+        "STOP_RETRYING. 不要省略或猜测建单动作，也不要为通过校验擅自补默认值；"
+        "先向用户确认这张蓝票是关联已有订单还是由发票自动建单，再重新提交。"
     ),
     ErrorCode.INVOICE_LINK_SUPPLIER_MISMATCH: (
         422, ActionType.USER_INPUT,
