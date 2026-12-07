@@ -351,6 +351,14 @@ class CreateInvoiceHandler(CommandHandler):
                 exclude_invoice_id=None,
             )
             normalized_lines = red_prepared['normalized_lines']
+        # 红票记账日取自身开票日期（#396 片①），缺值即不可入账：不回退原票日期，
+        # 由列的非空约束之外先给出业务错误，而不是让写库阶段抛完整性异常
+        if is_red and cmd.issue_date is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "CreateInvoice.issue_date",
+                      "field_label": "红字发票开票日期"},
+            )
         issue_date = cmd.issue_date
         if isinstance(issue_date, str):
             try:
