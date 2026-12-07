@@ -374,7 +374,6 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/fixed-assets/{}/depreciate'),
     ('POST', '/api/fixed-assets/{}/dispose'),
     ('POST', '/api/historical-tax-evidence'),
-    ('POST', '/api/invoices'),
     ('POST', '/api/invoices/quick'),
     ('POST', '/api/invoices/{}/certify'),
     ('POST', '/api/invoices/{}/reverse'),
