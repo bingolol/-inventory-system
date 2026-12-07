@@ -262,9 +262,11 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         surcharge_expense = sur_sub_total.quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 所有者权益 ──
-    # 权益类分两族，去处由 account_codes.LOSS_CARRYING_EQUITY_CODES 唯一声明：资本类
-    # （实收资本/资本公积/盈余公积）借方余额是股东对公司的欠款，与负债类同一形态重分类
-    # 到资产侧；累计损益类（本年利润/利润分配）借方余额是亏损，以负数列示于权益侧。
+    # 权益类分两族，本函数逐字段实现：资本类（实收资本/资本公积/盈余公积）借方余额是
+    # 股东对公司的欠款，与负债类同一形态重分类到资产侧；累计损益类（本年利润/利润分配）
+    # 借方余额是亏损，以负数列示于权益侧。分类声明在
+    # account_codes.LOSS_CARRYING_EQUITY_CODES，本函数不读它；两者是否一致由
+    # tests/invariants/test_liability_debit_destination.py 双向钉住。
     paid_in_capital_raw = sn.crd(PAID_IN_CAPITAL).quantize(Q2, rounding=ROUND_HALF_UP)
     paid_in_capital = max(paid_in_capital_raw, Decimal('0'))
     paid_in_capital_debit = max(-paid_in_capital_raw, Decimal('0'))

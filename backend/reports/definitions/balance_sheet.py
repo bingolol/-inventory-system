@@ -326,10 +326,11 @@ BALANCE_SHEET = [
     visible=True),
 
     # ── 所有者权益 ──
-    # 权益类分两族，去处由 account_codes.LOSS_CARRYING_EQUITY_CODES 唯一声明：
-    # 资本类（实收资本/资本公积/盈余公积）借方余额是股东对公司的欠款，与负债类同一
-    # 形态重分类到资产侧，字段名标「性质待核」；累计损益类（本年利润/利润分配）借方
-    # 余额是亏损，以负数列示于权益侧，不重分类。
+    # 权益类分两族，本定义逐字段实现：资本类（实收资本/资本公积/盈余公积）借方余额是
+    # 股东对公司的欠款，与负债类同一形态重分类到资产侧，字段名标「性质待核」；累计损益
+    # 类（本年利润/利润分配）借方余额是亏损，以负数列示于权益侧，不重分类。分类声明在
+    # account_codes.LOSS_CARRYING_EQUITY_CODES，本定义不读它；两者是否一致由
+    # tests/invariants/test_liability_debit_destination.py 双向钉住。
     Field("capital_reserve", "资本公积",
         source=LEDGER_CREDIT([CAPITAL_RESERVE]),
         transform=PositivePart(),

@@ -41,8 +41,6 @@ NON_BS_CREDIT_NORMAL = frozenset({"income", "asset_contra"})
 TIER_NAMED = "有具名去处"
 TIER_NEGATIVE = "无去处（本科目行以负数显示）"
 TIER_FOLDED = "折 0 隐藏（金额无处承载）"
-TIER_UNREFERENCED = "无去处（报表未引用该科目）"
-TIER_LOSS_EQUITY = "以负数列示于权益侧（累计损益类会计口径）"
 
 
 def _loss_carrying_equity_codes():
