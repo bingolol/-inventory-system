@@ -7,9 +7,14 @@
 本文件不另存方向表。负债族归属（liability / liability_payable / liability_advance）
 与 `rules.runtime_checks.check_accounting_equation` 的负债侧分组同名同口径。
 
-去处形态按 #296 先例：负债行与权益行只列正常方向（PositivePart），借方余额落到具名
-隐藏字段并入流动资产合计，字段名标「性质待核」；不隐藏、不折 0 冒充。权益类按
-bigboss 2026-12-06 拍板与负债类完全同一形态，**不登记任何例外**（含亏损类科目）。
+去处分两族，分类只从 `account_codes.LOSS_CARRYING_EQUITY_CODES` 取，不在本文件另写：
+
+- 负债类 + 资本类权益科目（实收资本 / 资本公积 / 盈余公积）：借方余额是对他人的债权，
+  按 #296 先例重分类到资产侧——负债/权益行只列正常方向（PositivePart），借方部分落到
+  具名隐藏字段并入流动资产合计，字段名标「性质待核」；不隐藏、不折 0 冒充。
+- 累计损益类权益科目（本年利润 / 利润分配 / 利润分配—未分配利润）：借方余额是亏损，
+  不是对任何人的债权，以负数列示于权益侧。重分类到资产侧会把亏损变成资产，资产与
+  权益同时虚增一个亏损额。
 
 收入（income）与资产备抵（asset_contra）虽同属贷方为正，但不在资产负债表负债/权益
 侧的科目余额行上（损益类经 period_profit 合成、备抵经 Negate 并入资产），不在本判据
@@ -37,6 +42,12 @@ TIER_NAMED = "有具名去处"
 TIER_NEGATIVE = "无去处（本科目行以负数显示）"
 TIER_FOLDED = "折 0 隐藏（金额无处承载）"
 TIER_UNREFERENCED = "无去处（报表未引用该科目）"
+TIER_LOSS_EQUITY = "以负数列示于权益侧（累计损益类会计口径）"
+
+
+def _loss_carrying_equity_codes():
+    from account_codes import LOSS_CARRYING_EQUITY_CODES
+    return LOSS_CARRYING_EQUITY_CODES
 
 
 # ── 科目表派生 ──
@@ -96,23 +107,35 @@ def _total_liabilities_deps():
     return seen
 
 
-def _fields_covering(code):
-    """按声明的编码与前缀口径，返回覆盖该科目的 BALANCE_SHEET 字段键。"""
-    from reports.definitions.balance_sheet import BALANCE_SHEET
+def _source_covers(source, code):
     from reports.dsl import Formula
 
     def _hit(codes, prefix_match):
         return any(c == code or (prefix_match and code.startswith(c)) for c in codes)
 
-    def _source_hit(source):
-        if source.formula == Formula.COMPOSITE:
-            return any(_hit(part.codes, part.prefix_match) for part in source.parts)
-        if source.formula in (Formula.CUM_BALANCE, Formula.CUM_CREDIT,
-                              Formula.PERIOD_NET):
-            return _hit(source.codes, source.prefix_match)
-        return False
+    if source.formula == Formula.COMPOSITE:
+        return any(_hit(part.codes, part.prefix_match) for part in source.parts)
+    if source.formula in (Formula.CUM_BALANCE, Formula.CUM_CREDIT, Formula.PERIOD_NET):
+        return _hit(source.codes, source.prefix_match)
+    return False
 
-    return [f.key for f in BALANCE_SHEET if _source_hit(f.source)]
+
+def _fields_covering(code):
+    """按声明的编码与前缀口径，返回覆盖该科目的 BALANCE_SHEET 字段键。"""
+    from reports.definitions.balance_sheet import BALANCE_SHEET
+
+    return [f.key for f in BALANCE_SHEET if _source_covers(f.source, code)]
+
+
+def _account_level_fields(code):
+    """覆盖该科目且直接按科目余额取数的字段（不含 SUM_FIELDS 汇总行，避免重复计数）。"""
+    from reports.definitions.balance_sheet import BALANCE_SHEET
+    from reports.dsl import Formula
+
+    return [f.key for f in BALANCE_SHEET
+            if f.source.formula in (Formula.CUM_BALANCE, Formula.CUM_CREDIT,
+                                    Formula.PERIOD_NET, Formula.COMPOSITE)
+            and _source_covers(f.source, code)]
 
 
 # ── 造数与跑报表 ──
@@ -167,16 +190,39 @@ def destination_tier(result, amount=DEBIT_AMOUNT):
     return TIER_FOLDED
 
 
+def _loss_family_violations(code, result, amount):
+    """累计损益类：借方余额是亏损，必须以负数留在权益侧，不得进资产侧。"""
+    violations = []
+    assets_deps = _total_assets_deps()
+    parked = [k for k in assets_deps if k in result and _q2(result[k]) == amount]
+    if parked:
+        violations.append(
+            f"{code}：亏损被重分类到资产侧（{', '.join(sorted(parked))} = {amount}），"
+            f"资产与权益同时虚增一个亏损额")
+    if _q2(result["total_equity"]) != -amount:
+        violations.append(
+            f"{code}：权益合计 {result['total_equity']} ≠ -{amount}——亏损没有以负数留在权益侧")
+    if _q2(result["total_liabilities"]) != ZERO:
+        violations.append(f"{code}：负债合计 {result['total_liabilities']} 非 0")
+    assets = _q2(result["total_assets"])
+    rhs = _q2(result["total_liabilities"]) + _q2(result["total_equity"])
+    if assets != rhs:
+        violations.append(f"{code}：资产 {assets} ≠ 负债+权益 {rhs}")
+    return violations
+
+
 def destination_violations(db, code, amount=DEBIT_AMOUNT):
     """跑一次报表，返回该科目借方余额去处判据的违规列表（空 = 合规）。"""
     _seed_liability_debit(db, code, amount)
     result = _dsl_balance_sheet(db)
-    violations = []
 
     if not _fields_covering(code):
-        violations.append(f"{code}：报表未引用该科目，借方余额无处可去")
-        return violations
+        return [f"{code}：报表未引用该科目，借方余额无处可去"]
 
+    if code in _loss_carrying_equity_codes():
+        return _loss_family_violations(code, result, amount)
+
+    violations = []
     tier = destination_tier(result, amount)
     if tier != TIER_NAMED:
         violations.append(f"{code}：借方余额 {amount} 去处为「{tier}」")
@@ -301,14 +347,39 @@ class TestDualPathConsistency:
         assert not missing, f"crud 路径缺具名去处字段：{sorted(missing)}"
 
     def test_两路径都不得靠负数凑平(self, db, bootstrap_db):
+        """负债合计不得为负；权益侧的负数部分必须恰好等于构造时亏损类科目的借方余额之和。
+
+        非亏损类科目若靠负数权益凑平，权益侧负数就会超过亏损类之和。
+        """
+        loss_codes = _loss_carrying_equity_codes()
+        equity_codes = [c for c, _n, atype in scanned_chart_entries()
+                        if atype == "equity"]
         _post_cash(db, "inflow", "3001", "10000.00", 9200)
+        loss_total = ZERO
         for index, code in enumerate(_scanned_codes(), start=1):
-            _post_cash(db, "outflow", code, f"{200 + index}.00", 9200 + index)
+            amount = Decimal(f"{200 + index}.00")
+            _post_cash(db, "outflow", code, amount, 9200 + index)
+            if code in loss_codes:
+                loss_total += amount
 
         for path, result in (("DSL", _dsl_balance_sheet(db)),
                              ("crud", _crud_balance_sheet(db))):
-            assert _q2(result["total_liabilities"]) == ZERO, f"{path} 负债合计为负"
-            assert _q2(result["total_equity"]) >= ZERO, f"{path} 权益合计为负"
+            assert _q2(result["total_liabilities"]) == ZERO, f"{path} 负债合计非 0"
+
+            for code in equity_codes:
+                if code in loss_codes:
+                    continue
+                for key in _account_level_fields(code):
+                    value = _q2(result[key])
+                    assert value >= ZERO, (
+                        f"{path} 非亏损类权益科目 {code} 的行 {key}={value} 为负——"
+                        f"靠负数权益凑平")
+
+            loss_fields = {k for c in loss_codes for k in _account_level_fields(c)}
+            negative = sum((-_q2(result[k]) for k in loss_fields
+                            if _q2(result[k]) < ZERO), ZERO)
+            assert _q2(negative) == _q2(loss_total), (
+                f"{path} 权益侧负数 {negative} ≠ 亏损类借方余额之和 {loss_total}")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -354,3 +425,80 @@ class TestDestinationInventory:
 
     def test_清点表分母非零(self):
         assert scanned_chart_entries(), "清点表为空，判据恒真"
+
+
+# ═══════════════════════════════════════════════════════════════
+# 六、累计损益类：负数权益列示，不得重分类（正反成对）
+# ═══════════════════════════════════════════════════════════════
+
+class TestLossCarryingEquity:
+    """亏损类正反成对：现行负数列示 → 绿；被重分类到资产侧 → 红。
+
+    红的一侧靠 monkeypatch 把定义换成「PositivePart + 具名隐藏字段并入流动资产合计」，
+    证明判据不是靠「不报错」自证。
+    """
+
+    def test_亏损类以负数列示为绿(self, db, bootstrap_db):
+        for code in sorted(_loss_carrying_equity_codes()):
+            assert not destination_violations(db, code), code
+
+    def test_亏损类被重分类到资产侧必红(self, db, bootstrap_db, monkeypatch):
+        import reports.definitions.balance_sheet as bs_def
+        from reports.dsl import (Field, LEDGER_CREDIT, PositivePart,
+                                 NegativePart, SUM_FIELDS)
+
+        code = "4103"
+        target = next(f for f in bs_def.BALANCE_SHEET if f.key == "current_year_profit")
+        parked = Field("_mutated_loss_parking", "变异 parking",
+                       source=LEDGER_CREDIT(target.source.codes),
+                       transform=NegativePart(abs=True), visible=False)
+        mutated = []
+        for f in bs_def.BALANCE_SHEET:
+            if f.key == "current_year_profit":
+                mutated.append(Field(f.key, f.label, source=f.source,
+                                     transform=PositivePart(), visible=f.visible))
+            elif f.key == "total_current_assets":
+                mutated.append(Field(
+                    f.key, f.label,
+                    source=SUM_FIELDS(list(f.source.deps) + [parked.key]),
+                    visible=f.visible))
+                mutated.append(parked)
+            else:
+                mutated.append(f)
+        monkeypatch.setattr(bs_def, "BALANCE_SHEET", mutated)
+
+        violations = destination_violations(db, code)
+        assert violations, "亏损被重分类到资产侧却没报红，判据射程有洞"
+        assert any("亏损被重分类到资产侧" in v for v in violations), violations
+
+    def test_资本类权益科目重分类为绿(self, db, bootstrap_db):
+        assert not destination_violations(db, "3001")
+
+
+class TestLossCarryingEquityDeclaration:
+    """分类声明本身：成员都是权益类科目，且 BS 上没有给它们做重分类。"""
+
+    def test_声明成员都在账套里且是权益类(self):
+        from account_codes import CHART_OF_ACCOUNTS
+
+        types = {code: atype for code, _name, atype in CHART_OF_ACCOUNTS}
+        missing = [c for c in _loss_carrying_equity_codes() if c not in types]
+        assert not missing, f"LOSS_CARRYING_EQUITY_CODES 里有账套不存在的科目：{missing}"
+        wrong = {c: types[c] for c in _loss_carrying_equity_codes()
+                 if types[c] != "equity"}
+        assert not wrong, f"LOSS_CARRYING_EQUITY_CODES 里有非权益类科目：{wrong}"
+
+    def test_亏损类科目行没有重分类(self):
+        from reports.definitions.balance_sheet import BALANCE_SHEET
+        from reports.dsl import Formula
+
+        by_key = {f.key: f for f in BALANCE_SHEET}
+        offenders = []
+        for code in sorted(_loss_carrying_equity_codes()):
+            for key in _fields_covering(code):
+                f = by_key[key]
+                if f.transform is not None and f.transform.formula == Formula.POSITIVE_PART:
+                    offenders.append(f"{code} → {key} 带 PositivePart")
+                if "借方余额" in (f.label or ""):
+                    offenders.append(f"{code} → {key} 标签含「借方余额」")
+        assert not offenders, f"累计损益类科目被重分类：{offenders}"
