@@ -5,9 +5,6 @@
         <PageHeader title="发票管理">
           <template #actions>
             <el-button @click="openRedDialog()">红字发票</el-button>
-            <el-button type="primary" @click="openCreateDialog">
-              <el-icon><Plus /></el-icon> 新增发票
-            </el-button>
           </template>
         </PageHeader>
       </template>
@@ -260,11 +257,6 @@ function resetFilters() {
 const dialogVisible = ref(false)
 const editingInvoice = ref(null)
 
-function openCreateDialog() {
-  editingInvoice.value = null
-  dialogVisible.value = true
-}
-
 function openEditDialog(row) {
   editingInvoice.value = row
   dialogVisible.value = true
@@ -272,13 +264,8 @@ function openEditDialog(row) {
 
 async function handleSubmit({ id, payload }) {
   try {
-    if (id) {
-      await invoicesApi.updateInvoice(id, payload)
-      ElMessage.success('发票已更新')
-    } else {
-      await invoicesApi.createInvoice(payload)
-      ElMessage.success('发票已创建')
-    }
+    await invoicesApi.updateInvoice(id, payload)
+    ElMessage.success('发票已更新')
     dialogVisible.value = false
     loadInvoices()
   } catch (error) {

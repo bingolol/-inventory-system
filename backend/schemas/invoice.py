@@ -6,9 +6,10 @@ from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_ME
                    INVOICE_CHANGE_TYPE_PATTERN,
                    INVOICE_DIRECTION_PATTERN, INVOICE_LINK_ORDER_TYPE_PATTERN,
                    INVOICE_REVIEW_STATUS_PATTERN, INVOICE_TYPE_PATTERN,
+                   ORDER_ACTION_PATTERN, ORDER_ACTION_VALUES,
                    PAYMENT_METHOD_PATTERN, CHANGE_TYPES_NEEDING_CHANGE_DATE, InvoiceChangeType,
                    RED_INVOICE_CHANGE_TYPES)
-from errors import BusinessError, ErrorCode
+from errors import BusinessError, ErrorCode, legal_values_text
 from utils import normalize_business_key
 from .common import AssetCategoryInput, PaginatedResponse
 
@@ -94,6 +95,10 @@ class InvoiceBase(BaseModel):
     certification_date: Optional[datetime] = None
     related_order_id: Optional[int] = None
     related_order_type: Optional[str] = Field(None, pattern=INVOICE_LINK_ORDER_TYPE_PATTERN)
+    sale_order_action: Optional[str] = Field(None, pattern=ORDER_ACTION_PATTERN,
+        description="销项蓝票必填：link_existing=关联已有销售单, auto_create=自动生成销售单")
+    purchase_order_action: Optional[str] = Field(None, pattern=ORDER_ACTION_PATTERN,
+        description="进项蓝票必填：link_existing=关联已有采购单, auto_create=自动生成采购单")
     related_original_invoice_id: Optional[int] = None
     is_red_invoice: bool = Field(description="真=红字发票（负数金额冲销票）；专票/普票看 invoice_type")
     change_type: Optional[str] = Field(None, pattern=INVOICE_CHANGE_TYPE_PATTERN,
@@ -287,9 +292,9 @@ class InvoiceQuickCreate(BaseModel):
     buyer_name: str = Field(..., max_length=200, description="买方名称")
     issue_date: str  # YYYY-MM-DD
     items: List[InvoiceItemCreate] = Field(..., min_length=1, description="商品明细（至少1行）")
-    sale_order_action: Optional[str] = Field(None, pattern="^(link_existing|auto_create)$",
+    sale_order_action: Optional[str] = Field(None, pattern=ORDER_ACTION_PATTERN,
         description="销项发票必填：link_existing=关联已有销售单, auto_create=自动生成销售单")
-    purchase_order_action: Optional[str] = Field(None, pattern="^(link_existing|auto_create)$",
+    purchase_order_action: Optional[str] = Field(None, pattern=ORDER_ACTION_PATTERN,
         description="进项发票必填：link_existing=关联已有采购单, auto_create=自动生成采购单")
     payment_method: Optional[str] = Field(None, pattern=PAYMENT_METHOD_PATTERN,
         description="进项发票自动生成采购单的付款方式：company=公司采购(贷2202), private_advance=个人垫付(贷2241)。默认 company")
@@ -354,7 +359,11 @@ class InvoiceQuickCreate(BaseModel):
                     raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "红冲发票必须填写 related_original_invoice_id"})
                 return self
             if not self.sale_order_action:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "销项发票必填 sale_order_action（link_existing 或 auto_create）"})
+                raise BusinessError(
+                    code=ErrorCode.INVOICE_ORDER_ACTION_REQUIRED,
+                    data={"field_label": "销项发票建单动作（sale_order_action）",
+                          "valid_values_text": legal_values_text(ORDER_ACTION_VALUES)},
+                )
             if self.sale_order_action == "link_existing" and not self.related_order_id:
                 raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "sale_order_action=link_existing 时必填 related_order_id"})
         elif self.direction == "in":
@@ -366,8 +375,11 @@ class InvoiceQuickCreate(BaseModel):
             # 固定资产场景跳过 purchase_order_action 强制校验（红字票已在上方提前返回）
             if self.fixed_asset is None:
                 if not self.purchase_order_action:
-                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "进项发票必填 purchase_order_action（link_existing 或 auto_create），"
-                                     "或携带 fixed_asset 块走固定资产过账分支，或设置 is_red_invoice=true 作为红冲发票"})
+                    raise BusinessError(
+                        code=ErrorCode.INVOICE_ORDER_ACTION_REQUIRED,
+                        data={"field_label": "进项发票建单动作（purchase_order_action）",
+                              "valid_values_text": legal_values_text(ORDER_ACTION_VALUES)},
+                    )
                 if self.purchase_order_action == "link_existing" and not self.related_order_id:
                     raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "purchase_order_action=link_existing 时必填 related_order_id"})
         return self
