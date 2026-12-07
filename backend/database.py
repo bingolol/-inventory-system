@@ -4,7 +4,8 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker, Session, DeclarativeBase
 from sqlalchemy.sql.dml import Update, Delete, Insert
 from errors import BusinessError, ErrorCode
-from migrations import signed_ledger_view
+import signed_ledger_view
+import workspace
 
 from workspace import get_db_path as _get_db_path
 
@@ -138,12 +139,27 @@ def get_db():
         db.close()
 
 
-def init_db():
-    _enable_wal(_engine)
+class SchemaMismatchError(RuntimeError):
+    """上线版本的库结构与代码对不上。
+
+    上线产物不带迁移，不能补结构，所以结构漂移必须在这里显式失败。
+    """
+
+
+def _import_model_modules():
+    """导入全部模型模块，让 Base.metadata 收齐表定义（建表与结构比对都靠它）。"""
     import models
     import models_finance
     import models_bank
     import models_knowledge
+
+
+def run_schema_migrations(engine):
+    """建表、迁移与防线触发器整段执行——只在开发环境调用。
+
+    顺序不可重排：knowledge_rules_v2 在 create_all 之前跑，immutable_triggers 在
+    全部数据迁移之后才装。
+    """
     from migrations import (
         auto_migrate, bank_flow_classification, idempotency_alias, idempotency_keys,
         immutable_triggers,
@@ -159,32 +175,70 @@ def init_db():
 
     set_maintenance_mode(True)
     try:
-        knowledge_rules_v2.run(_engine, Base)
-        Base.metadata.create_all(bind=_engine)
-        invoice_red_lines.run(_engine, Base)
-        uq_invoice_blue_product.run(_engine, Base)
-        auto_migrate.run(_engine, Base)
-        uq_products_sku.run(_engine, Base)
-        uq_partner_tax_id.run(_engine, Base)
-        uq_invoices_code_no.run(_engine, Base)
-        uq_document_sequences.run(_engine, Base)
-        uq_expenses_request_id.run(_engine, Base)
-        uq_recurring_plan_request_id.run(_engine, Base)
-        uq_bank_reference_opening.run(_engine, Base)
-        uq_move_supplement_purchase.run(_engine, Base)
-        uq_move_bank_entry_active.run(_engine, Base)
-        uq_bank_txn_client_request.run(_engine, Base)
-        user_accounts.run(_engine, Base)
-        repayment_unallocated.run(_engine, Base)
-        repayment_allocations.run(_engine, Base)
-        invoice_red_backfill.run(_engine, Base)
-        idempotency_keys.run(_engine, Base)
-        invoice_line_tax.run(_engine, Base)
-        payment_idempotency.run(_engine, Base)
-        idempotency_alias.run(_engine, Base)
-        immutable_triggers.run(_engine)
-        pending_confirms.run(_engine)
-        bank_flow_classification.run(_engine)
+        knowledge_rules_v2.run(engine, Base)
+        Base.metadata.create_all(bind=engine)
+        invoice_red_lines.run(engine, Base)
+        uq_invoice_blue_product.run(engine, Base)
+        auto_migrate.run(engine, Base)
+        uq_products_sku.run(engine, Base)
+        uq_partner_tax_id.run(engine, Base)
+        uq_invoices_code_no.run(engine, Base)
+        uq_document_sequences.run(engine, Base)
+        uq_expenses_request_id.run(engine, Base)
+        uq_recurring_plan_request_id.run(engine, Base)
+        uq_bank_reference_opening.run(engine, Base)
+        uq_move_supplement_purchase.run(engine, Base)
+        uq_move_bank_entry_active.run(engine, Base)
+        uq_bank_txn_client_request.run(engine, Base)
+        user_accounts.run(engine, Base)
+        repayment_unallocated.run(engine, Base)
+        repayment_allocations.run(engine, Base)
+        invoice_red_backfill.run(engine, Base)
+        idempotency_keys.run(engine, Base)
+        invoice_line_tax.run(engine, Base)
+        payment_idempotency.run(engine, Base)
+        idempotency_alias.run(engine, Base)
+        immutable_triggers.run(engine)
+        pending_confirms.run(engine)
+        bank_flow_classification.run(engine)
     finally:
         set_maintenance_mode(False)
+
+
+def verify_schema_matches_models(engine):
+    """上线版本：只读比对库结构与模型，缺表缺列缺视图就报错，不改结构。
+
+    结构对不上必须在这里点名是哪张表哪一列；否则错误会推迟到某张报表查询时才以
+    「no such column」的面目出现。
+    """
+    from sqlalchemy import inspect
+
+    inspector = inspect(engine)
+    problems = []
+    for table_name, table in sorted(Base.metadata.tables.items()):
+        if not inspector.has_table(table_name):
+            problems.append(f"缺表 {table_name}")
+            continue
+        installed = {col["name"] for col in inspector.get_columns(table_name)}
+        for column in table.columns:
+            if column.name not in installed:
+                problems.append(f"缺列 {table_name}.{column.name}")
+    if signed_ledger_view.VIEW_NAME not in inspector.get_view_names():
+        problems.append(f"缺视图 {signed_ledger_view.VIEW_NAME}")
+
+    if problems:
+        raise SchemaMismatchError(
+            "库结构与代码不一致，上线版本不带迁移，不会自动补齐结构：\n"
+            + "\n".join(f"  - {problem}" for problem in problems)
+            + f"\n库文件：{engine.url}"
+        )
+
+
+def init_db():
+    _enable_wal(_engine)
+    _import_model_modules()
+    if workspace.is_frozen():
+        verify_schema_matches_models(_engine)
+    else:
+        run_schema_migrations(_engine)
 

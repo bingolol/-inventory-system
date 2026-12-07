@@ -17,8 +17,8 @@ from domain.ledger_sign import (
     CREDIT_NORMAL_TYPES, DEBIT_NORMAL_TYPES, SIGNED_AMOUNT_CASE_SQL,
     account_is_debit, signed_amount_case_sql, signed_aml_amount,
 )
-from migrations import signed_ledger_view
-from migrations.signed_ledger_view import VIEW_NAME, SIGNED_BALANCE_SQL, ensure_view
+import signed_ledger_view
+from signed_ledger_view import VIEW_NAME, SIGNED_BALANCE_SQL, ensure_view
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from tests.factories import ensure_default_account
 

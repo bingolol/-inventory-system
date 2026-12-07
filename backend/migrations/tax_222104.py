@@ -13,7 +13,7 @@ from sqlalchemy import func, text
 from errors import BusinessError, ErrorCode
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from engine_ledger import LedgerEngine
-from migrations.signed_ledger_view import SIGNED_BALANCE_SQL
+from signed_ledger_view import SIGNED_BALANCE_SQL
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
 from utils.period import period_hash

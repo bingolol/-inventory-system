@@ -14,7 +14,7 @@
 - `SIGNED_AMOUNT_CASE_SQL`：同一条规则的 SQL 面，由 `signed_amount_case_sql` 从
   唯一表生成。SQLite 生成列不能引用其它表的列，跨表（分录行 × 科目类型）定号
   只能落在视图上；视图 `v_account_move_lines_signed` 的 `signed_amount` 列由这段
-  SQL 建成，定义在 `migrations/signed_ledger_view.py`。
+  SQL 建成，定义在 `signed_ledger_view.py`。
 
 两面同逻辑由 `tests/guard` 的符号池判据（定号算式不得在别处出现）与视图对拍用例
 （按科目类型词汇表逐一对比 Python 判定与视图实际产出的符号）共同守住。
