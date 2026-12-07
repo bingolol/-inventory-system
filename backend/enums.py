@@ -194,6 +194,16 @@ class InvoiceReviewStatus:
     CONFIRMED = "confirmed"
 
 
+class OrderAction:
+    """蓝字发票的建单动作（销项 sale_order_action / 进项 purchase_order_action）。
+
+    有发票必须有订单：蓝票必须显式给出其中之一，系统不猜、不给默认值；
+    红字发票与固定资产块不建单，豁免。
+    """
+    LINK_EXISTING = "link_existing"   # 关联已有销售单/采购单
+    AUTO_CREATE = "auto_create"       # 由发票自动生成销售单/采购单
+
+
 class InvoiceStatus:
     INVOICED = "已开"
     NOT_INVOICED = "未开"
@@ -625,6 +635,8 @@ INVOICE_TYPE_VALUES = _enum_values(InvoiceType)
 CERTIFICATION_STATUS_VALUES = _enum_values(CertificationStatus)
 INVOICE_CHANGE_TYPE_VALUES = _enum_values(InvoiceChangeType)
 INVOICE_REVIEW_STATUS_VALUES = _enum_values(InvoiceReviewStatus)
+ORDER_ACTION_VALUES = _enum_values(OrderAction)
+ORDER_ACTION_PATTERN = _enum_pattern(ORDER_ACTION_VALUES)
 INVOICE_STATUS_VALUES = _enum_values(InvoiceStatus)
 FLOW_CATEGORY_VALUES = _enum_values(FlowCategory)
 TRANSACTION_TYPE_VALUES = _enum_values(TransactionType)
@@ -1271,6 +1283,7 @@ ALL_ENUMS = {
     "personal_advance_status": PERSONAL_ADVANCE_STATUS_VALUES,
     "personal_advance_debit_accounts": PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
     "invoice_link_order_types": INVOICE_LINK_ORDER_TYPE_VALUES,
+    "order_action": ORDER_ACTION_VALUES,
     "gain_account_codes": GAIN_ACCOUNT_CODES,
     "inventory_account_codes": INVENTORY_ACCOUNT_CODES,
     # 现金流水的对方科目：全账套科目（分类按它派生，前端下拉同源）
