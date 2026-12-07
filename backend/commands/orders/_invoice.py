@@ -351,6 +351,14 @@ class CreateInvoiceHandler(CommandHandler):
                 exclude_invoice_id=None,
             )
             normalized_lines = red_prepared['normalized_lines']
+        # 红票记账日取自身开票日期（#396 片①），缺值即不可入账：不回退原票日期，
+        # 由列的非空约束之外先给出业务错误，而不是让写库阶段抛完整性异常
+        if is_red and cmd.issue_date is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "CreateInvoice.issue_date",
+                      "field_label": "红字发票开票日期"},
+            )
         issue_date = cmd.issue_date
         if isinstance(issue_date, str):
             try:
@@ -1216,25 +1224,18 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
 # ═══════════════════════════════════════════════════════════
 
 def _reverse_invoice_gate_date(cmd, db):
-    """红冲入账的闸门日期：correction 按原票业务日（缺省沿用原发票开票日），
-    实物退货/销售折让按变更日期。实体缺失返回 None，由命令自己的
-    NOT_FOUND 校验报；变更日期缺失也返回 None，由命令报 VALIDATION_ERROR。"""
-    invoice = db.query(models.Invoice).filter(
-        models.Invoice.id == cmd.original_invoice_id,
-        models.Invoice.account_id == cmd.account_id,
-    ).first()
+    """红冲入账的闸门日期：取红字发票自身的开票日期。
+
+    闸门日期必须与入账日期同源（都是红票 issue_date_l1）：红冲凭证与库存流水
+    一律落 booked_date_l1，只拦原票日期会让凭证落进已月结月份而不被拦。
+    实体缺失返回 None，由命令自己的 NOT_FOUND 校验报。"""
     red_invoice = db.query(models.Invoice).filter(
         models.Invoice.id == cmd.red_invoice_id,
         models.Invoice.account_id == cmd.account_id,
     ).first()
-    if not invoice or not red_invoice:
+    if not red_invoice:
         return None
-    change_type = red_invoice.change_type_l1
-    if change_type in (None, "normal"):
-        change_type = "correction"
-    if change_type == "correction":
-        return red_invoice.original_business_date_l1 or invoice.issue_date_l1
-    return red_invoice.change_date_l1
+    return _as_date(red_invoice.issue_date_l1)
 
 
 @dataclass
@@ -1251,8 +1252,8 @@ class ReverseInvoice(Command):
 class ReverseInvoiceHandler(CommandHandler):
     @reads(TaxpayerTypeHistory.taxpayer_type_l3)
     @reads(Product.track_inventory_l3)
-    # 入账日期在冲红过账时固化，跨期更正的凭证属期由原单业务日期/变更日期决定
-    @reads(Invoice.original_business_date_l1)
+    # 入账日期取红票自身开票日期；原业务日与实际退货/折让日仍留在各自字段
+    @reads(Invoice.issue_date_l1)
     @reads(Invoice.change_date_l1)
     @writes(Invoice.booked_date_l1)
     def handle(self, cmd: ReverseInvoice, db: Any) -> Any:
@@ -1319,18 +1320,13 @@ class ReverseInvoiceHandler(CommandHandler):
         change_type = red_invoice.change_type_l1
         if change_type in (None, "normal"):
             change_type = "correction"
-        original_date = red_invoice.original_business_date_l1 or invoice.issue_date_l1
-        # 两个日期的已月结拦截由派发闸门按声明拦（business_date_field 的 callable
-        # 按变更类型取日期），这里只决定入账日期。
-        if change_type == "correction":
-            posting_date = original_date
-        else:
-            if red_invoice.change_date_l1 is None:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "实物退货/销售折让红票缺少实际发生日期"},
-                )
-            posting_date = red_invoice.change_date_l1
+        # 记账日取红票自身的开票日期；原业务日与变更日不改写、不复用 booked_date_l1
+        posting_date = _as_date(red_invoice.issue_date_l1)
+        if change_type != "correction" and red_invoice.change_date_l1 is None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "实物退货/销售折让红票缺少实际发生日期"},
+            )
 
         red_invoice.booked_date_l1 = posting_date
         enforce_rules(db, ["AS-06"], {"invoice_id": red_invoice.id})

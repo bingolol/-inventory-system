@@ -68,6 +68,8 @@ def build_invoice_command(payload: InvoiceCreate, *, account_id: int, operator: 
         certification_date=payload.certification_date,
         related_order_id=payload.related_order_id,
         related_order_type=payload.related_order_type,
+        sale_order_action=payload.sale_order_action,
+        purchase_order_action=payload.purchase_order_action,
         related_original_invoice_id=payload.related_original_invoice_id,
         is_red_invoice=payload.is_red_invoice,
         change_type=payload.change_type,
