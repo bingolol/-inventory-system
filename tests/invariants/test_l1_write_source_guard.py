@@ -47,6 +47,14 @@ SCAN_SKIP = frozenset({"__pycache__", "node_modules", ".venv", "dist", "build",
 
 MODEL, INPUT, UNKNOWN = "model", "input", "unknown"
 
+TIER_SUFFIXES = ("_l1", "_l2", "_l3", "_l4")
+#: 落点形状：右值全是带 `_lN` 后缀的字段读取、且没有 `or` 换源（§2.9 允许，逐处仍要登记）。
+SHAPE_TRUTH_SOURCE_READ = "truth_source_read"
+#: 其它形状：读到非层级列、账本聚合、或带 `or` 换源（§2.9 禁止或另有条款管）。
+SHAPE_OTHER = "other"
+#: 放行集合里「直接取真相源字段」这一档的分类名。
+CATEGORY_TRUTH_SOURCE_READ = "直接取真相源字段"
+
 
 # ═══════════════════════════════════════════════════════════════
 # 元数据：哪些名字是模型类、列、关系、仓内函数
@@ -502,6 +510,7 @@ class WriteSite:
     target: str
     rhs: str
     reads: tuple[tuple[str, str], ...]
+    shape: str = SHAPE_OTHER
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -511,6 +520,54 @@ class WriteSite:
 def _is_self_read(signature: tuple[str, str], target: str, field: str) -> bool:
     """写入目标对象自己的同名字段（PATCH 沿用 / 兜底取自身旧值）不算从其他字段推导。"""
     return signature == (target, field)
+
+
+def _tier_roots(signatures) -> set[str]:
+    """读到的层级字段去掉 `_l1~_l4` 后缀的词根集合。"""
+    return {attr.rsplit("_l", 1)[0] for _base, attr in signatures
+            if attr.endswith(TIER_SUFFIXES)}
+
+
+def _has_cross_source_or(analyzer: _FunctionAnalyzer, expr: ast.AST,
+                         seen: set[int] | None = None) -> bool:
+    """表达式（含它引用的局部变量的绑定）里有没有「两侧都是 `_lN` 且词根不同」的 `or` 换源。
+
+    §2.9 把这一形状列为禁止：缺值时拿另一个字段顶替。`cmd.x or tx.y_l1`（入参 or 真相源）
+    不算——只有 `or` 两侧都读到层级字段且词根不同才是换源。
+    """
+    seen = seen or set()
+    if id(expr) in seen:
+        return False
+    seen.add(id(expr))
+    for node in ast.walk(expr):
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            roots = [_tier_roots(analyzer.read_signatures(operand))
+                     for operand in node.values]
+            for i, left in enumerate(roots):
+                for right in roots[i + 1:]:
+                    if left and right and left != right:
+                        return True
+        if isinstance(node, ast.Name):
+            for binding in analyzer.bindings.get(node.id, []):
+                if _has_cross_source_or(analyzer, binding, seen):
+                    return True
+    return False
+
+
+def _classify_shape(analyzer: _FunctionAnalyzer, value: ast.expr,
+                    signatures: set[tuple[str, str]]) -> str:
+    """落点形状：右值全是带 `_lN` 后缀的字段读取、且没有 `or` 换源 → 直接取真相源字段。
+
+    读到非层级列（账本聚合、行 id/name 等）或带 `or` 换源 → 其它形状，进不了
+    「直接取真相源字段」这一档放行。
+    """
+    if not signatures:
+        return SHAPE_OTHER
+    if any(not attr.endswith(TIER_SUFFIXES) for _base, attr in signatures):
+        return SHAPE_OTHER
+    if _has_cross_source_or(analyzer, value):
+        return SHAPE_OTHER
+    return SHAPE_TRUTH_SOURCE_READ
 
 
 def scan_sources(sources, meta: LineageMetadata, *, index: _SourceIndex | None = None,
@@ -545,6 +602,7 @@ def scan_sources(sources, meta: LineageMetadata, *, index: _SourceIndex | None =
                         writer=func.name, kind=kind, target=target,
                         rhs=ast.unparse(value),
                         reads=tuple(sorted(signatures)),
+                        shape=_classify_shape(analyzer, value, signatures),
                     ))
     return hits
 
@@ -609,7 +667,7 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "口径变了或改成显式录入后，删掉本条"),
     DeclaredException(
         "Receipt", "receipt_date_l1", "reverse_single_receipt", 1, "冲红日期同期继承",
-        "docs/架构/单一真相源原则.md:167「日期同期继承：冲红/冲回业务日期取被冲单据日期"
+        "docs/架构/单一真相源原则.md:168「日期同期继承：冲红/冲回业务日期取被冲单据日期"
         "｜允许｜会计同期规则（D-8/BR-21）」",
         "红冲收款行日期未显式给定时取原收款日期",
         "口径变了或改成显式录入后，删掉本条"),
@@ -622,7 +680,7 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "口径变了或改成显式录入后，删掉本条"),
     DeclaredException(
         "Payment", "payment_date_l1", "reverse_single_payment", 1, "冲红日期同期继承",
-        "docs/架构/单一真相源原则.md:167「日期同期继承：冲红/冲回业务日期取被冲单据日期"
+        "docs/架构/单一真相源原则.md:168「日期同期继承：冲红/冲回业务日期取被冲单据日期"
         "｜允许｜会计同期规则（D-8/BR-21）」",
         "红冲付款行日期未显式给定时取原付款日期",
         "口径变了或改成显式录入后，删掉本条"),
@@ -694,6 +752,60 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "生成与费用关联的垫付明细，不另过账」",
         "关联垫付明细的日期与费用同日，docs 写明了这个口径",
         "口径改成显式录入后，删掉本条"),
+    # ── 直接取真相源字段（无入参）：§2.9 新增行允许，逐处登记 ──
+    DeclaredException(
+        "PersonalAdvance", "amount_l1", "create_linked_expense_advance", 1,
+        CATEGORY_TRUTH_SOURCE_READ,
+        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
+        "逐处仍需登记可核验声明」",
+        "关联垫付明细金额直接取费用 expense.amount_l1，没有调用方入参可缺省",
+        "口径改成显式录入后，这条不再命中，删掉本条"),
+    DeclaredException(
+        "PersonalAdvance", "amount_l1", "create_linked_advance", 1,
+        CATEGORY_TRUTH_SOURCE_READ,
+        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
+        "逐处仍需登记可核验声明」",
+        "关联垫付明细金额直接取付款单 payment.amount_l1，没有调用方入参可缺省",
+        "口径改成显式录入后，这条不再命中，删掉本条"),
+    DeclaredException(
+        "PersonalAdvance", "advance_date_l1", "create_linked_advance", 1,
+        CATEGORY_TRUTH_SOURCE_READ,
+        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
+        "逐处仍需登记可核验声明」",
+        "关联垫付明细日期直接取付款单 payment.payment_date_l1，没有调用方入参可缺省",
+        "口径改成显式录入后，这条不再命中，删掉本条"),
+    DeclaredException(
+        "PersonalAdvance", "amount_l1", "create_linked_purchase_advance", 1,
+        CATEGORY_TRUTH_SOURCE_READ,
+        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
+        "逐处仍需登记可核验声明」",
+        "关联垫付明细金额直接取采购单 order.total_price_l1，没有调用方入参可缺省",
+        "口径改成显式录入后，这条不再命中，删掉本条"),
+    DeclaredException(
+        "PersonalAdvance", "advance_date_l1", "create_linked_asset_advance", 1,
+        CATEGORY_TRUTH_SOURCE_READ,
+        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
+        "逐处仍需登记可核验声明」",
+        "关联垫付明细日期直接取资产 asset.start_date_l1，没有调用方入参可缺省",
+        "口径改成显式录入后，这条不再命中，删掉本条"),
+    DeclaredException(
+        "PersonalAdvanceRepayment", "amount_l1", "handle", 1, CATEGORY_TRUTH_SOURCE_READ,
+        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
+        "逐处仍需登记可核验声明」",
+        "待分配偿还金额直接取银行流水 tx.amount_l1，没有调用方入参可缺省",
+        "口径改成显式录入后，这条不再命中，删掉本条"),
+    DeclaredException(
+        "PersonalAdvanceRepayment", "repayment_date_l1", "handle", 1, CATEGORY_TRUTH_SOURCE_READ,
+        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
+        "逐处仍需登记可核验声明」",
+        "待分配偿还日期直接取银行流水 tx.transaction_date_l1，没有调用方入参可缺省",
+        "口径改成显式录入后，这条不再命中，删掉本条"),
+    DeclaredException(
+        "StockMove", "quantity_l1", "reverse", 1, CATEGORY_TRUTH_SOURCE_READ,
+        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
+        "逐处仍需登记可核验声明」",
+        "冲销流水数量 = 入参数量 × 原流水方向符号，符号直接取原流水 original.quantity_l1",
+        "口径改成显式录入后，这条不再命中，删掉本条"),
 )
 
 
@@ -743,6 +855,123 @@ class Test全仓L1写入来源:
                     declared.update(_declared_l1_writes(func))
         for entry in DECLARED_EXCEPTIONS:
             assert (entry.model, entry.field) in declared, f"放行指向不存在的声明: {entry.key}"
+
+    def test_直接取真相源字段这一档的落点形状必须相符(self, metadata, source_index):
+        """这一档只装「右值全是 `_lN` 字段读取、且没有 `or` 换源」的落点。
+
+        防的是有人把换源、账本聚合、常量落值伪装成「直接取真相源字段」混进放行集合。
+        """
+        hits = scan_repo(metadata, index=source_index)
+        by_key: dict[tuple[str, str, str], list[WriteSite]] = {}
+        for site in hits:
+            by_key.setdefault(site.key, []).append(site)
+        mismatched = [
+            f"{entry.key} 登记为「{CATEGORY_TRUTH_SOURCE_READ}」，实际形状 "
+            f"{[site.shape for site in by_key.get(entry.key, [])]}"
+            for entry in DECLARED_EXCEPTIONS
+            if entry.category == CATEGORY_TRUTH_SOURCE_READ
+            and any(site.shape != SHAPE_TRUTH_SOURCE_READ
+                    for site in by_key.get(entry.key, []))
+        ]
+        assert not mismatched, "放行条目的形状与分类不符:\n" + "\n".join(
+            f"  {line}" for line in mismatched)
+
+
+# ═══════════════════════════════════════════════════════════════
+# 直接取真相源字段：正反成对（形状放宽不等于无条件放行）
+# ═══════════════════════════════════════════════════════════════
+_TRUTH_SOURCE_HEADER = (
+    "from lineage import writes\n"
+    "from models import BankTransaction, Invoice, Payment\n"
+    "\n"
+    "@writes(Payment.amount_l1)\n"
+    "def handle(cmd: CreatePayment, db: Any):\n"
+    "    tx = db.query(BankTransaction).first()\n"
+    "    payment = db.query(Payment).first()\n"
+)
+
+
+def _registered_for(sources, meta: LineageMetadata) -> list[DeclaredException]:
+    """给合成源码配一份只含「直接取真相源字段」的放行登记。"""
+    hits = scan_sources(sources, meta)
+    return [DeclaredException(
+        model=site.model, field=site.field, writer=site.writer, sites=1,
+        category=CATEGORY_TRUTH_SOURCE_READ,
+        declaration="docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）」",
+        reason="合成用例：直接取真相源字段", follow_up="合成用例，不入库")
+        for site in hits]
+
+
+class Test直接取真相源字段形状:
+    def test_正_直接取真相源字段且已登记则不报(self, metadata):
+        """正：右值是 `_lN` 字段读取 + 已在放行集合登记 → 落点形状相符，不算未登记推导。"""
+        source = _TRUTH_SOURCE_HEADER + "    payment.amount_l1 = tx.amount_l1\n"
+        hits = scan_sources([("probe.py", source)], metadata)
+        assert len(hits) == 1 and hits[0].shape == SHAPE_TRUTH_SOURCE_READ, hits
+        entries = _registered_for([("probe.py", source)], metadata)
+        assert entries and all(entry.category == CATEGORY_TRUTH_SOURCE_READ for entry in entries)
+        offenders = [site for site in hits
+                     if site.key not in {entry.key for entry in entries}]
+        assert not offenders, f"已登记却仍算未登记推导: {offenders}"
+
+    def test_反_缺值换源两侧都是层级字段仍红(self, metadata):
+        """反：`A_l1 or B_l1`（词根不同）是 §2.9 禁止的换源，形状不许算直接取真相源。"""
+        source = _TRUTH_SOURCE_HEADER + (
+            "    payment.amount_l1 = tx.amount_l1 or payment.total_price_l1\n")
+        hits = scan_sources([("probe.py", source)], metadata)
+        assert len(hits) == 1, hits
+        assert hits[0].shape == SHAPE_OTHER, (
+            f"换源形状被误判成直接取真相源: {hits[0].shape}")
+
+    def test_反_入参or真相源不算换源(self, metadata):
+        """正对照：`cmd.x or tx.y_l1`（入参 or 真相源）不是换源，形状仍算直接取真相源。"""
+        source = _TRUTH_SOURCE_HEADER + (
+            "    payment.amount_l1 = cmd.amount_l1 or tx.amount_l1\n")
+        hits = scan_sources([("probe.py", source)], metadata)
+        assert len(hits) == 1 and hits[0].shape == SHAPE_TRUTH_SOURCE_READ, hits
+
+    def test_反_直接取常量不算直接取真相源(self, metadata):
+        """反：直接取常量/字面量没有列读，进不了这一档（也登记不进放行集合）。"""
+        source = _TRUTH_SOURCE_HEADER + "    payment.amount_l1 = Decimal('0')\n"
+        hits = scan_sources([("probe.py", source)], metadata)
+        assert not hits, f"常量落值被报成推导: {hits}"
+        assert _registered_for([("probe.py", source)], metadata) == []
+
+    def test_反_读到非层级列不算直接取真相源(self, metadata):
+        """反：账本聚合/行 id 这类非层级列读，形状是 other。"""
+        source = (
+            "from lineage import writes\n"
+            "from models import FixedAsset, PersonalAdvance\n"
+            "\n"
+            "@writes(PersonalAdvance.amount_l1)\n"
+            "def create_linked_asset_advance(db, account_id: int, asset):\n"
+            "    rows = _asset_journal_rows(db, account_id, asset.id)\n"
+            "    credit = sum((amount for _code, _kind, amount in rows), Decimal('0'))\n"
+            "    advance = PersonalAdvance(amount_l1=credit)\n"
+            "\n"
+            "def caller(cmd: CreateAssetAdvance, db: Any):\n"
+            "    asset = db.query(FixedAsset).first()\n"
+            "    create_linked_asset_advance(db, cmd.account_id, asset)\n"
+        )
+        hits = scan_sources([("probe.py", source)], metadata)
+        assert len(hits) == 1 and hits[0].shape == SHAPE_OTHER, hits
+
+    def test_反_未登记的直接取真相源字段仍红(self, metadata):
+        """反：形状对了但没登记 → 严格模式照样报红。"""
+        source = _TRUTH_SOURCE_HEADER + "    payment.amount_l1 = tx.amount_l1\n"
+        hits = scan_sources([("probe.py", source)], metadata)
+        offenders = [site for site in hits if site.key not in set()]
+        assert offenders, "未登记的直接取真相源字段没有被报红"
+
+    def test_反_摘掉登记后对应落点转红(self, metadata, source_index):
+        """反：把某一条登记摘掉，对应落点必须回到未登记推导（棘轮真在转）。"""
+        hits = scan_repo(metadata, index=source_index)
+        victim = next(entry for entry in DECLARED_EXCEPTIONS
+                      if entry.key == ("PersonalAdvanceRepayment", "amount_l1", "handle"))
+        remaining = {entry.key for entry in DECLARED_EXCEPTIONS if entry.key != victim.key}
+        offenders = [site for site in hits if site.key not in remaining]
+        assert any(site.key == victim.key for site in offenders), (
+            f"摘掉 {victim.key} 后它没有回到未登记推导")
 
 
 # ═══════════════════════════════════════════════════════════════
