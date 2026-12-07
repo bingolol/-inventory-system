@@ -59,11 +59,7 @@ def test_prior_year_accrual_keeps_reports_balanced(db, ledger_id):
     assert bs["balanced"] is True, bs
     assert Decimal(str(bs["diff"])) == Decimal("0.00")
     assert Decimal(str(bs["income_tax_liability"])) == Decimal("500.00")
-    # 3004 借方余额 500 按 #397 落到具名去处并入流动资产合计，不再冲减权益
-    assert Decimal(str(bs["retained_earnings"])) == Decimal("0.00")
-    assert Decimal(str(bs["_retained_earnings_prev_debit"])) == Decimal("500.00")
-    assert Decimal(str(bs["total_assets"])) == Decimal("10500.00")
-    assert Decimal(str(bs["total_equity"])) == Decimal("10000.00")
+    assert Decimal(str(bs["retained_earnings"])) == Decimal("-500.00")
     # 以前年度所得税不进当期利润表
     assert Decimal(str(is_report["income_tax_expense"])) == Decimal("0.00")
     assert Decimal(str(is_report["net_profit"])) == Decimal("10000.00")

@@ -156,8 +156,7 @@ BALANCE_SHEET = [
                            "_surcharge_debit", "_iit_payable_debit",
                            "_long_term_loans_debit",
                            "_capital_reserve_debit", "_surplus_reserve_debit",
-                           "_paid_in_capital_debit", "_current_year_profit_debit",
-                           "_retained_earnings_prev_debit",
+                           "_paid_in_capital_debit",
                            "deferred_assets"]),
     visible=True),
 
@@ -327,8 +326,10 @@ BALANCE_SHEET = [
     visible=True),
 
     # ── 所有者权益 ──
-    # 权益科目借方余额与负债类同一形态（#397 拍板：不登记例外）：权益行只列正常方向
-    # （PositivePart），借方部分落到具名隐藏字段并入流动资产合计，字段名标「性质待核」。
+    # 权益类分两族，去处由 account_codes.LOSS_CARRYING_EQUITY_CODES 唯一声明：
+    # 资本类（实收资本/资本公积/盈余公积）借方余额是股东对公司的欠款，与负债类同一
+    # 形态重分类到资产侧，字段名标「性质待核」；累计损益类（本年利润/利润分配）借方
+    # 余额是亏损，以负数列示于权益侧，不重分类。
     Field("capital_reserve", "资本公积",
         source=LEDGER_CREDIT([CAPITAL_RESERVE]),
         transform=PositivePart(),
@@ -358,21 +359,11 @@ BALANCE_SHEET = [
 
     Field("current_year_profit", "本年利润",
         source=LEDGER_CREDIT([PROFIT_FOR_YEAR]),
-        transform=PositivePart(),
     visible=True),
-    Field("_current_year_profit_debit", "4103借方余额（性质待核，已并入流动资产合计）",
-        source=LEDGER_CREDIT([PROFIT_FOR_YEAR]),
-        transform=NegativePart(abs=True),
-    visible=False),
 
     Field("retained_earnings_prev", "利润分配",
         source=LEDGER_CREDIT([PROFIT_DISTRIBUTION, RETAINED_EARNINGS]),
-        transform=PositivePart(),
     visible=True),
-    Field("_retained_earnings_prev_debit", "4104/3004借方余额（性质待核，已并入流动资产合计）",
-        source=LEDGER_CREDIT([PROFIT_DISTRIBUTION, RETAINED_EARNINGS]),
-        transform=NegativePart(abs=True),
-    visible=False),
 
     # 当期净利润（状态机设计，避免与 retained_earnings 双重计算）
     #

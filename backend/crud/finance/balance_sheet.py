@@ -262,9 +262,9 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         surcharge_expense = sur_sub_total.quantize(Q2, rounding=ROUND_HALF_UP)
 
     # ── 所有者权益 ──
-    # 与负债类同一形态（#397 拍板：权益类不登记例外）：权益行只列正常方向，借方余额
-    # 落到同名具名隐藏字段并入流动资产合计。crud 此前没有 capital_reserve /
-    # surplus_reserve 两行，双路径对拍要求同名键齐全，故一并补上。
+    # 权益类分两族，去处由 account_codes.LOSS_CARRYING_EQUITY_CODES 唯一声明：资本类
+    # （实收资本/资本公积/盈余公积）借方余额是股东对公司的欠款，与负债类同一形态重分类
+    # 到资产侧；累计损益类（本年利润/利润分配）借方余额是亏损，以负数列示于权益侧。
     paid_in_capital_raw = sn.crd(PAID_IN_CAPITAL).quantize(Q2, rounding=ROUND_HALF_UP)
     paid_in_capital = max(paid_in_capital_raw, Decimal('0'))
     paid_in_capital_debit = max(-paid_in_capital_raw, Decimal('0'))
@@ -277,14 +277,10 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     surplus_reserve = max(surplus_reserve_raw, Decimal('0'))
     surplus_reserve_debit = max(-surplus_reserve_raw, Decimal('0'))
 
-    current_year_profit_raw = sn.crd(PROFIT_FOR_YEAR).quantize(Q2, rounding=ROUND_HALF_UP)
-    current_year_profit = max(current_year_profit_raw, Decimal('0'))
-    current_year_profit_debit = max(-current_year_profit_raw, Decimal('0'))
+    current_year_profit = sn.crd(PROFIT_FOR_YEAR).quantize(Q2, rounding=ROUND_HALF_UP)
 
     # 4104 为年结转入的利润分配；3004 为以前年度损益调整结转的未分配利润（#71）
-    retained_earnings_prev_raw = (sn.crd(PROFIT_DISTRIBUTION) + sn.crd(RETAINED_EARNINGS)).quantize(Q2, rounding=ROUND_HALF_UP)
-    retained_earnings_prev = max(retained_earnings_prev_raw, Decimal('0'))
-    retained_earnings_prev_debit = max(-retained_earnings_prev_raw, Decimal('0'))
+    retained_earnings_prev = (sn.crd(PROFIT_DISTRIBUTION) + sn.crd(RETAINED_EARNINGS)).quantize(Q2, rounding=ROUND_HALF_UP)
 
     retained_earnings = (opening_retained_earnings
                          + current_year_profit
@@ -302,8 +298,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
                             + surcharge_debit + iit_payable_debit
                             + long_term_loans_debit
                             + paid_in_capital_debit + capital_reserve_debit
-                            + surplus_reserve_debit + current_year_profit_debit
-                            + retained_earnings_prev_debit
+                            + surplus_reserve_debit
                             + sn.bal(PENDING_PROPERTY_GAINS_LOSSES).quantize(Q2, rounding=ROUND_HALF_UP))
     total_assets = total_current_assets + total_non_current_assets
     total_non_current_liabilities = long_term_borrowings
@@ -364,12 +359,10 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         "surplus_reserve": surplus_reserve.quantize(Q2, rounding=ROUND_HALF_UP),
         "current_year_profit": current_year_profit.quantize(Q2, rounding=ROUND_HALF_UP),
         "retained_earnings_prev": retained_earnings_prev.quantize(Q2, rounding=ROUND_HALF_UP),
-        # 权益科目借方余额的具名去处（#397 拍板：与负债类同一形态，不登记例外）
+        # 资本类权益科目借方余额的具名去处（#397）；累计损益类不重分类，无此键
         "_paid_in_capital_debit": paid_in_capital_debit.quantize(Q2, rounding=ROUND_HALF_UP),
         "_capital_reserve_debit": capital_reserve_debit.quantize(Q2, rounding=ROUND_HALF_UP),
         "_surplus_reserve_debit": surplus_reserve_debit.quantize(Q2, rounding=ROUND_HALF_UP),
-        "_current_year_profit_debit": current_year_profit_debit.quantize(Q2, rounding=ROUND_HALF_UP),
-        "_retained_earnings_prev_debit": retained_earnings_prev_debit.quantize(Q2, rounding=ROUND_HALF_UP),
         "retained_earnings": retained_earnings.quantize(Q2, rounding=ROUND_HALF_UP),
         "total_equity": total_equity.quantize(Q2, rounding=ROUND_HALF_UP),
         "total_liabilities_and_equity": (total_liabilities + total_equity).quantize(Q2, rounding=ROUND_HALF_UP),
