@@ -21,7 +21,9 @@ from enums import (CertificationStatus, InvoiceChangeType, InvoiceDirection, Inv
 from utils import to_decimal, Q2
 from utils.price import quantize, without_tax_from, line_amount_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
-from schemas.invoice import normalize_invoice_code, normalize_invoice_no, validate_private_advance_purchase
+from schemas.invoice import (normalize_invoice_code, normalize_invoice_no,
+                             require_blue_invoice_order_action,
+                             validate_private_advance_purchase)
 from services.personal_advance_link import create_linked_purchase_advance
 from services.purchase_invoice_supplement import post_supplement_adjustment
 from services.payable_status import recalculate_payment_status
@@ -265,6 +267,16 @@ class CreateInvoice(Command):
                 data={"field": "CreateInvoice.related_original_invoice_id",
                       "field_label": "红字发票原票ID"},
             )
+        # #396 片②：蓝字发票必须有订单去向。schema 已拦 API 入口，这里再拦一次
+        # 内部 dispatch（资料收件、脚本、以后的批量导入），避免绕过 schema 造出无订单蓝票。
+        # 与 schema 共用同一个实现，不另写一套口径。
+        require_blue_invoice_order_action(
+            direction=self.direction, is_red_invoice=self.is_red_invoice,
+            sale_order_action=self.sale_order_action,
+            purchase_order_action=self.purchase_order_action,
+            related_order_id=self.related_order_id,
+            related_order_type=self.related_order_type,
+        )
 
 
 @register(CreateInvoice)

@@ -1,6 +1,6 @@
 """从网页业务入口验证共享事实与实际执行，不操作真实工作区。"""
 from decimal import Decimal
-from helpers import make_headers, get_account_id
+from helpers import add_order_action, make_headers, get_account_id, get_entity_id
 from tests.factories import create_intake, complete_purchase, headers
 from factories import api_create_product, api_create_supplier, api_create_customer
 
@@ -93,13 +93,24 @@ class TestFailedBusiness:
     def test_execution_failure_is_retained_and_no_partial_order_or_duplicate_invoice(self, client):
         intake_id, _ = complete_purchase(client, '失败保留.pdf')
         base = f'/api/intakes/{intake_id}/business'
+        # 先用一张费用单据作为「另一张票」的落点，并在拍预演快照前建好：
+        # 费用入账会出一张凭证，放进快照里，后面占票号的发票就不再动凭证与库存。
+        expense = client.post('/api/expenses', json={
+            'category': '办公用品', 'functional_category': '管理费用',
+            'amount': '100.00', 'expense_date': '2026-10-02T00:00:00',
+            'payment_method': 'company', 'description': '虚构占票号费用',
+        }, headers=headers())
+        assert expense.status_code == 200, expense.text
         preview = client.post(base + '/preview', headers=headers()).json()
+        assert preview['status'] == 'previewed', preview.get('last_error')
         other = client.post('/api/invoices', json={
             "certification_status": 'n_a', "is_red_invoice": False,
             'invoice_no': '失败保留.pdf', 'direction': 'in', 'invoice_type': 'special',
             'counterparty_name': '虚构维修材料供应商', 'issue_date': '2026-10-02',
             'tax_rate': '0.13', 'amount_with_tax': '113.00', 'tax_amount': '13.00',
             'amount_without_tax': '100.00',
+            'related_order_type': 'expense',
+            'related_order_id': get_entity_id(expense.json()),
         }, headers=headers())
         assert other.status_code == 200, other.text
         response = client.post(base + '/execute', json={'preview_token': preview['preview_token']}, headers=headers())

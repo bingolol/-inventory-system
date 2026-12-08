@@ -35,6 +35,7 @@ class TestTaxRateThreeDecimals:
             counterparty_name="虚构征收率测试方",
             issue_date="2026-10-01T00:00:00",
             certification_status="n_a", is_red_invoice=False,
+            purchase_order_action="auto_create",
         )
         assert payload.tax_rate == Decimal("0.015")
 

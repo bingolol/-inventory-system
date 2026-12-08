@@ -30,6 +30,56 @@ def extract_data(resp_json):
     return resp_json
 
 
+def add_order_action(payload, *, product_id=None, account_id=None):
+    """#396 片②：给手工建票 payload 补上建单动作与单行明细。
+
+    蓝票没有明细行时，auto_create 会以 ORDER_EMPTY_ITEMS 拒绝；所以按票面金额
+    造一行（数量 1、不含税单价＝票面不含税）。红票不改。
+    """
+    if payload.get("is_red_invoice"):
+        return payload
+    direction = payload.get("direction")
+    if direction not in ("in", "out"):
+        return payload
+    gross = Decimal(str(payload["amount_with_tax"]))
+    tax = Decimal(str(payload["tax_amount"]))
+    net = payload.get("amount_without_tax")
+    net = Decimal(str(net)) if net is not None else gross - tax
+    rate = payload.get("tax_rate")
+    if rate is None:
+        rate = (tax / net) if net else Decimal("0")
+    if product_id is None:
+        from factories import ensure_test_product  # 避免 helpers ↔ factories 循环导入
+        product_id = ensure_test_product(account_id or get_account_id())
+    payload.setdefault("items", [{
+        "product_id": product_id,
+        "quantity": 1,
+        "unit_price": str(net),
+        "tax_rate": str(rate),
+        "tax_amount": str(tax),
+        "amount_with_tax": str(gross),
+    }])
+    key = "sale_order_action" if direction == "out" else "purchase_order_action"
+    payload.setdefault(key, "auto_create")
+    return payload
+
+
+def order_lines(*, amount_with_tax, tax_amount, tax_rate=None, direction="in",
+                product_id=None):
+    """#396 片②：按票面金额造一行明细 + 对应方向的建单动作（收件确认入账用）。
+
+    收件草稿不存订单关系，入账时必须显式告诉系统这张蓝票怎么落到订单上。
+    """
+    payload = add_order_action({
+        "direction": direction,
+        "amount_with_tax": amount_with_tax,
+        "tax_amount": tax_amount,
+        "tax_rate": tax_rate,
+    }, product_id=product_id)
+    key = "sale_order_action" if direction == "out" else "purchase_order_action"
+    return {"items": payload["items"], key: payload[key]}
+
+
 def get_stock(client, product_id, headers=None, page_size=500):
     """获取指定商品当前库存量"""
     h = headers or make_headers()

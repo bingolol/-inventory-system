@@ -2,7 +2,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from helpers import make_headers, get_account_id
+from helpers import add_order_action, make_headers, get_account_id
 from tests.helpers import headers
 import pytest
 
@@ -242,12 +242,12 @@ def test_invoice_lines_list_output_and_certified_input_only(client):
     for no, direction, itype, day in (('OUT-1', 'out', 'special', '2026-09-05'),
                                       ('OUT-2', 'out', 'ordinary', '2026-09-15'),
                                       ('IN-1', 'in', 'special', '2026-09-20')):
-        response = client.post('/api/invoices', json={
+        response = client.post('/api/invoices', json=add_order_action({
             "certification_status": 'n_a', "is_red_invoice": False,
             'invoice_no': no, 'direction': direction, 'invoice_type': itype,
             'tax_rate': '0.01', 'amount_without_tax': '100.00', 'tax_amount': '1.00',
             'amount_with_tax': '101.00', 'counterparty_name': '虚构核对对方',
-            'issue_date': f'{day}T00:00:00'}, headers=headers())
+            'issue_date': f'{day}T00:00:00'}), headers=headers())
         assert response.status_code == 200, response.text
     response = client.get('/api/tax/check', params={'period': '2026-09'}, headers=headers())
     assert response.status_code == 200, response.text
@@ -490,13 +490,13 @@ def test_month_end_close_rejects_removed_taxpayer_type_argument():
 
 def _post_invoice(client, invoice_no, invoice_type, amount, tax, rate='0.01',
                   issue_date='2026-09-05'):
-    response = client.post('/api/invoices', json={
+    response = client.post('/api/invoices', json=add_order_action({
         "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': invoice_no, 'direction': 'out', 'invoice_type': invoice_type,
         'tax_rate': rate, 'amount_without_tax': amount, 'tax_amount': tax,
         'amount_with_tax': str(Decimal(amount) + Decimal(tax)),
         'counterparty_name': '虚构核对对方',
-        'issue_date': f'{issue_date}T00:00:00'}, headers=headers())
+        'issue_date': f'{issue_date}T00:00:00'}), headers=headers())
     assert response.status_code == 200, response.text
 
 

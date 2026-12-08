@@ -6,7 +6,7 @@ from typing import List, Optional
 
 from pydantic import AliasPath, BaseModel, Field, computed_field
 
-from enums import INVOICE_DIRECTION_PATTERN, INVOICE_TYPE_PATTERN
+from enums import INVOICE_DIRECTION_PATTERN, INVOICE_TYPE_PATTERN, ORDER_ACTION_PATTERN
 
 # 正式入账前必须齐备的票面字段（与任务03方案一致）
 REQUIRED_POSTING_FIELDS = ("invoice_no",
@@ -40,6 +40,24 @@ class IntakeDraftUpdate(BaseModel):
     amount_with_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2)
     tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2)
     notes: Optional[str] = None
+
+
+class IntakePostRequest(BaseModel):
+    """确认入账时的订单去向（#396 片②）：蓝字发票必须显式给建单动作。
+
+    收件草稿不存订单关系，所以动作与明细行由入账调用方显式给出：
+    已经下过单的收件用 link_existing + related_order_id，其余用 auto_create
+    并给出商品明细。缺省不补齐，由 CreateInvoice 的同一个守卫拒绝。
+    """
+
+    items: List[dict] = Field(default_factory=list, description="商品明细行")
+    sale_order_action: Optional[str] = Field(None, pattern=ORDER_ACTION_PATTERN,
+        description="销项必填：link_existing=关联已有销售单, auto_create=自动生成销售单")
+    purchase_order_action: Optional[str] = Field(None, pattern=ORDER_ACTION_PATTERN,
+        description="进项必填：link_existing=关联已有采购单, auto_create=自动生成采购单")
+    related_order_id: Optional[int] = Field(None, description="动作=link_existing 时必填")
+    payment_method: str = Field("company", description="进项自动建单的付款方式：company / private_advance")
+    purpose: Optional[str] = Field(None, description="进项自动建单的用途：materials / resale")
 
 
 class IntakeNotesUpdate(BaseModel):

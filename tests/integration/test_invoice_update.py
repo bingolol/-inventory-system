@@ -1,30 +1,48 @@
 """发票更新：整票税率摘要可清空（#103）、行明细更正（#102）。"""
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
 
+from database import SessionLocal
 from factories import api_create_product
+from helpers import get_account_id
 from models import Invoice, OperationLog
 from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
 
 
 def _create_manual_invoice(client, *, tax_rate='0.13', net='100.00',
                            tax='13.00', gross='113.00'):
-    response = client.post('/api/invoices', headers=_headers(), json={
-        "certification_status": 'n_a', "is_red_invoice": False,
-        'invoice_no': f'UPD-{uuid.uuid4().hex[:10]}',
-        'direction': 'in',
-        'invoice_type': 'ordinary',
-        'tax_rate': tax_rate,
-        'amount_without_tax': net,
-        'tax_amount': tax,
-        'amount_with_tax': gross,
-        'counterparty_name': '虚构供应商',
-        'issue_date': '2026-06-15',
-    })
-    assert response.status_code == 200, response.text
-    return response.json()['data']['id']
+    """造一张存量无订单蓝票供更新用例使用。
+
+    #396 片②之后 API 不再接受无订单的蓝字发票，而这几条用例验证的是存量数据的
+    修入口：「整票税率摘要」与「行明细更正」（#103/#102）。已入账/已冲红发票的
+    行更正本身也被锁（INVOICE_LINE_EDIT_LOCKED），所以直接落库造这张没订单、
+    未入账的存量票，不经过建票 API。
+    """
+    db = SessionLocal()
+    try:
+        invoice = Invoice(
+            account_id=get_account_id(),
+            invoice_no=f'UPD-{uuid.uuid4().hex[:10]}',
+            direction='in', invoice_type='ordinary',
+            tax_rate_l1=Decimal(tax_rate) if tax_rate else None,
+            amount_without_tax_l1=Decimal(net),
+            tax_amount_l1=Decimal(tax),
+            amount_with_tax_l1=Decimal(gross),
+            counterparty_name='虚构供应商', seller_name='虚构供应商', buyer_name='本账本',
+            issue_date_l1=datetime(2026, 6, 15),
+            certification_status_l3='n_a',
+            change_type_l1='normal', is_red_invoice=False,
+            review_status_l1='not_required',
+        )
+        db.add(invoice)
+        db.commit()
+        db.refresh(invoice)
+        return invoice.id
+    finally:
+        db.close()
 
 
 def _line_items(product_a, product_b, *, tax_b='6.00', gross_b='106.00'):

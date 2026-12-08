@@ -30,7 +30,8 @@ from database import get_db
 from enums import IntakeSource
 from errors import BusinessError, ErrorCode
 from models import InvoiceIntake
-from schemas.intake import IntakeDraftUpdate, IntakeList, IntakeNotesUpdate, IntakeOut
+from schemas.intake import (IntakeDraftUpdate, IntakeList, IntakeNotesUpdate, IntakeOut,
+                            IntakePostRequest)
 from workspace import get_pdfs_dir
 from commands.intake_business_commands import SaveIntakeBusinessFacts, PreviewIntakeBusiness, ExecuteIntakeBusiness
 from crud.intake_business import read_business
@@ -181,17 +182,29 @@ def update_intake_notes(
 @router.post("/{intake_id}/post", response_model=IntakeOut)
 def post_intake(
     intake_id: int,
+    data: Optional[IntakePostRequest] = None,
     db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator),
 ):
-    """校验必填项后正式入账；重复调用幂等返回，不生成第二张发票"""
+    """校验必填项后正式入账；重复调用幂等返回，不生成第二张发票。
+
+    #396 片②：入账就是建票，蓝票必须给出订单去向（data 里的建单动作与明细行），
+    缺省不补默认值，由 CreateInvoice 的同一个守卫拒绝。
+    """
+    order = data or IntakePostRequest()
     result = dispatch(
         PostInvoiceIntake(
             account_id=account_id,
             operator=operator,
             intake_id=intake_id,
-        items=[], payment_method='company'),
+            items=list(order.items),
+            sale_order_action=order.sale_order_action,
+            purchase_order_action=order.purchase_order_action,
+            related_order_id=order.related_order_id,
+            payment_method=order.payment_method,
+            purpose=order.purpose,
+        ),
         db,
     )
     intake = result["intake"]

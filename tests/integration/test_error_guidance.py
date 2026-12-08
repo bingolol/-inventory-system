@@ -11,6 +11,7 @@ import pytest
 from decimal import Decimal
 
 from test_support.http_client import IsolatedTestClient as TestClient
+from helpers import add_order_action
 
 from main import app
 from database import get_db, Base
@@ -51,6 +52,24 @@ def setup_db(monkeypatch):
     app.dependency_overrides.clear()
 
 
+def _invoice_payload(invoice_no, **overrides):
+    """普通建票 payload：#396 片②后蓝票必须带建单动作与明细行。"""
+    body = {
+        "certification_status": 'n_a', "is_red_invoice": False,
+        "invoice_no": invoice_no,
+        "direction": "in",
+        "invoice_type": "ordinary",
+        "tax_rate": 0.13,
+        "amount_without_tax": 10000,
+        "tax_amount": 1300,
+        "amount_with_tax": 11300,
+        "counterparty_name": "供应商A",
+        "issue_date": "2026-06-19",
+    }
+    body.update(overrides)
+    return add_order_action(body)
+
+
 @pytest.fixture
 def client():
     with TestClient(app) as c:
@@ -65,32 +84,15 @@ def client():
 def test_invoice_duplicate_returns_ai_instruction(client):
     """发票号码重复时，返回结构化错误包含 ai_instruction"""
     # 第一次创建
-    client.post("/api/invoices", json={
-        "certification_status": 'n_a', "is_red_invoice": False,
-        "invoice_no": "INV-DUP-001",
-        "direction": "in",
-        "invoice_type": "ordinary",
-        "tax_rate": 0.13,
-        "amount_without_tax": 10000,
-        "tax_amount": 1300,
-        "amount_with_tax": 11300,
-        "counterparty_name": "供应商A",
-        "issue_date": "2026-06-19"
-    }, headers={"X-Account-ID": "1"})
+    client.post("/api/invoices", json=_invoice_payload("INV-DUP-001"),
+                headers={"X-Account-ID": "1"})
 
     # 第二次创建（重复发票号）
-    response = client.post("/api/invoices", json={
-        "certification_status": 'n_a', "is_red_invoice": False,
-        "invoice_no": "INV-DUP-001",  # 重复
-        "direction": "in",
-        "invoice_type": "ordinary",
-        "tax_rate": 0.13,
-        "amount_without_tax": 5000,
-        "tax_amount": 650,
-        "amount_with_tax": 5650,
-        "counterparty_name": "供应商B",
-        "issue_date": "2026-06-20"
-    }, headers={"X-Account-ID": "1"})
+    response = client.post("/api/invoices", json=_invoice_payload(
+        "INV-DUP-001",  # 重复
+        amount_without_tax=5000, tax_amount=650, amount_with_tax=5650,
+        counterparty_name="供应商B", issue_date="2026-06-20",
+    ), headers={"X-Account-ID": "1"})
 
     assert response.status_code == 409
     data = response.json()
@@ -106,18 +108,8 @@ def test_invoice_duplicate_returns_ai_instruction(client):
 
 def test_invoice_create_returns_operation_result(client):
     """发票创建成功时，返回 OperationResult 格式"""
-    response = client.post("/api/invoices", json={
-        "certification_status": 'n_a', "is_red_invoice": False,
-        "invoice_no": "INV-OR-001",
-        "direction": "in",
-        "invoice_type": "ordinary",
-        "tax_rate": 0.13,
-        "amount_without_tax": 10000,
-        "tax_amount": 1300,
-        "amount_with_tax": 11300,
-        "counterparty_name": "供应商A",
-        "issue_date": "2026-06-19"
-    }, headers={"X-Account-ID": "1"})
+    response = client.post("/api/invoices", json=_invoice_payload("INV-OR-001"),
+                          headers={"X-Account-ID": "1"})
 
     assert response.status_code == 200
     data = response.json()
@@ -134,18 +126,8 @@ def test_invoice_create_returns_operation_result(client):
 def test_invoice_update_returns_operation_result(client):
     """发票更新时，返回 OperationResult 格式"""
     # 先创建
-    create_resp = client.post("/api/invoices", json={
-        "certification_status": 'n_a', "is_red_invoice": False,
-        "invoice_no": "INV-UPD-001",
-        "direction": "in",
-        "invoice_type": "ordinary",
-        "tax_rate": 0.13,
-        "amount_without_tax": 10000,
-        "tax_amount": 1300,
-        "amount_with_tax": 11300,
-        "counterparty_name": "供应商A",
-        "issue_date": "2026-06-19"
-    }, headers={"X-Account-ID": "1"})
+    create_resp = client.post("/api/invoices", json=_invoice_payload("INV-UPD-001"),
+                              headers={"X-Account-ID": "1"})
     invoice_id = create_resp.json()["data"]["id"]
 
     # 更新
@@ -167,18 +149,8 @@ def test_invoice_update_returns_operation_result(client):
 def test_invoice_delete_blocked_by_readonly_middleware(client):
     """发票DELETE被只读中间件拦截，返回403和ai_instruction引导使用红冲"""
     # 先创建
-    create_resp = client.post("/api/invoices", json={
-        "certification_status": 'n_a', "is_red_invoice": False,
-        "invoice_no": "INV-DEL-001",
-        "direction": "in",
-        "invoice_type": "ordinary",
-        "tax_rate": 0.13,
-        "amount_without_tax": 10000,
-        "tax_amount": 1300,
-        "amount_with_tax": 11300,
-        "counterparty_name": "供应商A",
-        "issue_date": "2026-06-19"
-    }, headers={"X-Account-ID": "1"})
+    create_resp = client.post("/api/invoices", json=_invoice_payload("INV-DEL-001"),
+                              headers={"X-Account-ID": "1"})
     invoice_id = create_resp.json()["data"]["id"]
 
     # 删除（被只读中间件拦截）

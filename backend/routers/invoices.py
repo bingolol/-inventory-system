@@ -309,7 +309,10 @@ async def create_invoice(
 ):
     """创建发票，校验发票号码唯一性"""
     try:
-        cmd = build_invoice_command(invoice, account_id=account_id, operator=operator)
+        cmd = build_invoice_command(
+            invoice, account_id=account_id, operator=operator,
+            items=[item.model_dump() for item in invoice.items],
+        )
         db_invoice = dispatch(cmd, db)
     except ValueError as e:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "创建发票失败，请检查输入数据"})
@@ -398,24 +401,15 @@ async def quick_create_invoice(
     return out
 
 
-@router.post("/upload", response_model=InvoiceOut)
+@router.post("/upload")
 async def upload_pdf(
     file: UploadFile = File(...),
-    invoice_no: str = Form(...),
-    invoice_code: str = Form(""),
-    direction: str = Form(...),
-    invoice_type: str = Form(...),
-    amount_with_tax: Decimal = Form(...),
-    tax_amount: Decimal = Form(...),
-    tax_rate: Optional[Decimal] = Form(None),
-    counterparty_name: str = Form(...),
-    issue_date: str = Form(...),
-    notes: str = Form(None),
-    db: Session = Depends(get_db),
-    account_id: int = Depends(get_account_id),
-    operator: str = Depends(get_operator)
+    account_id: int = Depends(get_account_id)
 ):
-    """上传发票PDF并创建发票记录（前端 el-upload 使用，AI 应走 /quick）"""
+    """上传发票 PDF，只落文件并返回路径；建票统一走 /quick（#396 片②）。
+
+    这条入口没有明细行，蓝票无法驱动建单；保留「上传即建票」会留下无订单蓝票。
+    """
     # 保存PDF文件（.pdf 扩展名校验）
     if not file.filename.endswith('.pdf'):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "只支持PDF文件"})
@@ -423,44 +417,7 @@ async def upload_pdf(
     file_path = os.path.join(PDF_DIR, f"{account_id}_{safe_filename}")
     with open(file_path, "wb") as buffer:
         buffer.write(await file.read())
-
-    # BR-27: tax_amount 为外部输入，不推导
-    amount_without_tax = without_tax_from(amount_with_tax, tax_amount)
-
-    # 日期解析、唯一性与行合法性由 CreateInvoice 的声明单负责，路由不再重复；
-    # 命令组装与 /invoices 共用 services.invoice_entry 一个接缝
-    try:
-        cmd = build_invoice_command(
-            InvoiceCreate(
-                invoice_no=invoice_no,
-                invoice_code=invoice_code,
-                direction=direction,
-                invoice_type=invoice_type,
-                tax_rate=tax_rate,
-                amount_without_tax=amount_without_tax,
-                tax_amount=tax_amount,
-                amount_with_tax=amount_with_tax,
-                counterparty_name=counterparty_name,
-                issue_date=issue_date,
-                # GT-D03：进项专票上传后是「待认证」，不是「无需认证」；
-                # 普通票与销项票才是不适用认证。
-                certification_status=(
-                    CertificationStatus.PENDING
-                    if direction == "in" and invoice_type == "special"
-                    else CertificationStatus.N_A),
-                is_red_invoice=False,
-                notes=notes or "",
-            ),
-            account_id=account_id, operator=operator, pdf_path=file_path,
-        )
-        db_invoice = dispatch(cmd, db)
-    except IntegrityError as ie:
-        err_msg = str(ie.orig) if ie.orig else str(ie)
-        # 与 create/quick/update 同款映射：非票号约束冲突不报 409 票号重复
-        _map_invoice_integrity_error(db, account_id, err_msg, None,
-                                     invoice_no, invoice_code, "上传")
-    db.refresh(db_invoice)
-    return _invoice_to_out(db_invoice, db)
+    return {"pdf_path": file_path}
 
 
 @router.get("/{invoice_id}", response_model=InvoiceOut)

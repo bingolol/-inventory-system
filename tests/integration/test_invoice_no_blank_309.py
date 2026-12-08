@@ -12,7 +12,7 @@ import models
 from database import SessionLocal
 from errors import BusinessError, ErrorCode
 from factories import ensure_test_product
-from helpers import get_account_id, make_headers
+from helpers import add_order_action, get_account_id, make_headers
 from schemas.invoice import normalize_invoice_no
 
 
@@ -68,7 +68,7 @@ def _quick_in_payload(product_id, invoice_no):
 
 
 def _manual_payload(invoice_no):
-    return {
+    return add_order_action({
         "invoice_no": invoice_no,
         "direction": "in",
         "invoice_type": "ordinary",
@@ -79,7 +79,7 @@ def _manual_payload(invoice_no):
         "amount_with_tax": "113.00",
         "counterparty_name": "虚构供应商",
         "issue_date": "2026-06-15T00:00:00",
-    }
+    })
 
 
 def _residual_counts():
@@ -162,6 +162,9 @@ class TestManualInvoiceNoBlank:
     """POST /api/invoices 与 PUT /api/invoices/{id} 的空号码拦截"""
 
     def test_manual_create_rejects_blank_invoice_no(self, client):
+        # 建单动作要带明细行，先把测试商品与库存基线铺好，再拍「无残留」快照：
+        # 否者快照会被夹具的库存初始化（商品/流水/凭证）污染。
+        ensure_test_product()
         before = _residual_counts()
         for blank in ("", "  "):
             response = client.post("/api/invoices", json=_manual_payload(blank),

@@ -3,7 +3,7 @@ from typing import Optional, List, Literal
 from datetime import date, datetime
 from decimal import Decimal
 from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN,
-                   INVOICE_CHANGE_TYPE_PATTERN,
+                   INVOICE_CHANGE_TYPE_PATTERN, INVOICE_DOCUMENT_LINKED_ORDER_TYPE_VALUES,
                    INVOICE_DIRECTION_PATTERN, INVOICE_LINK_ORDER_TYPE_PATTERN,
                    INVOICE_REVIEW_STATUS_PATTERN, INVOICE_TYPE_PATTERN,
                    ORDER_ACTION_PATTERN, ORDER_ACTION_VALUES,
@@ -77,6 +77,48 @@ def validate_private_advance_purchase(*, payment_method, direction, purchase_ord
 
 # ── Invoice ──
 
+
+
+
+def require_blue_invoice_order_action(*, direction: str, is_red_invoice: bool,
+                                      sale_order_action: Optional[str],
+                                      purchase_order_action: Optional[str],
+                                      related_order_id: Optional[int],
+                                      related_order_type: Optional[str] = None,
+                                      exempt: bool = False) -> None:
+    """蓝字发票必须显式给建单动作（#396 片②）：销项要 sale_order_action，
+    进项要 purchase_order_action，缺省即拒绝。
+
+    不接受订单类单据的替代：只给 related_order_id 不算——否则「动作」这一栏又
+    变成可省略的兜底，录入侧无法区分「忘了填」和「确实关联好了」；订单类关联
+    必须写 link_existing。没有货物的费用票、固资票按类型豁免（不建订单）。
+    红票豁免（先独立录入红票、再走 /reverse 关联）；进项固定资产合并入账走
+    专用 schema，用 exempt 显式跳过。单一实现：普通建票、PDF 上传、快捷录入、
+    以及命令层 CreateInvoice 共用，避免「一处拦一处漏」。
+    """
+    if is_red_invoice or exempt:
+        return
+    if direction == "out":
+        action, field_name, label = (sale_order_action, "sale_order_action",
+                                     "销项发票建单动作（sale_order_action）")
+    elif direction == "in":
+        action, field_name, label = (purchase_order_action, "purchase_order_action",
+                                     "进项发票建单动作（purchase_order_action）")
+    else:
+        return
+    if not action:
+        if related_order_id and related_order_type in INVOICE_DOCUMENT_LINKED_ORDER_TYPE_VALUES:
+            return
+        raise BusinessError(
+            code=ErrorCode.INVOICE_ORDER_ACTION_REQUIRED,
+            data={"field_label": label,
+                  "valid_values_text": legal_values_text(ORDER_ACTION_VALUES)},
+        )
+    if action == "link_existing" and not related_order_id:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"{field_name}=link_existing 时必填 related_order_id"})
+
+
 class InvoiceBase(BaseModel):
     invoice_no: str = Field(..., max_length=50)
     invoice_code: str = Field(default="", max_length=50)
@@ -118,11 +160,31 @@ class InvoiceBase(BaseModel):
         return self
 
 
+class InvoiceItemCreate(BaseModel):
+    """发票商品明细行"""
+    product_id: int
+    quantity: int = Field(..., ge=0, description="普通发票必须 >0；销售折让红字行可为 0")
+    # 0 单价行显式拒绝：本系统不支持赠品/无偿赠送业务，也不接视同销售引擎（#255）
+    unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6,
+        description="不含税单价，必须大于 0。0 单价行（赠品/无偿赠送）本系统不支持")
+    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3,
+        description="行项税率，必填。一般纳税人 13%/9%/6%，小规模 1%，出口 0%")
+    amount_without_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
+        description="红字行票面不含税金额（负数）；折让/无数量行必填")
+    tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
+        description="票面行税额；多行含税票必填，单行票可留空用整票税额兜底；红字为零也要显式 0.00")
+    amount_with_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
+        description="票面行含税金额；须等于行不含税+行税额")
+    original_invoice_item_id: Optional[int] = Field(None, description="红字行对应的原蓝票行ID")
+
+
 class InvoiceCreate(InvoiceBase):
     # 创建发票时金额可正可负；红字发票由用户独立录入，也走此 schema
     amount_without_tax: Decimal = Field(..., max_digits=12, decimal_places=2)
     tax_amount: Decimal = Field(..., max_digits=12, decimal_places=2)
     amount_with_tax: Decimal = Field(..., max_digits=12, decimal_places=2)
+    # 蓝票要有明细行才能驱动建单（auto_create）；没有明细的上传入口已不再建票
+    items: List[InvoiceItemCreate] = Field(default_factory=list, description="商品明细行")
 
     @field_validator("invoice_no")
     @classmethod
@@ -134,23 +196,21 @@ class InvoiceCreate(InvoiceBase):
     def _invoice_code_normalized(cls, value):
         return normalize_invoice_code(value) or ""
 
+    @model_validator(mode="after")
+    def validate_blue_invoice_has_order(self):
+        """蓝字发票必须有订单去向；红票豁免（#396 片②）。
 
-class InvoiceItemCreate(BaseModel):
-    """发票商品明细行"""
-    product_id: int
-    quantity: int = Field(..., ge=0, description="普通发票必须 >0；销售折让红字行可为 0")
-    # 0 单价行显式拒绝：本系统不支持赠品/无偿赠送业务，也不接视同销售引擎（#255）
-    unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6,
-        description="不含税单价，必须大于 0。0 单价行（赠品/无偿赠送）本系统不支持")
-    tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3,
-        description="行项税率，必填。一般纳税人13%/9%/6%，小规模1%，出口0%")
-    amount_without_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
-        description="红字行票面不含税金额（负数）；折让/无数量行必填")
-    tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
-        description="票面行税额；多行含税票必填，单行票可留空用整票税额兜底；红字为零也要显式 0.00")
-    amount_with_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2,
-        description="票面行含税金额；须等于行不含税+行税额")
-    original_invoice_item_id: Optional[int] = Field(None, description="红字行对应的原蓝票行ID")
+        放在 InvoiceCreate 而不是 InvoiceBase：InvoiceOut 也继承 InvoiceBase，
+        回显存量无订单发票不能抛错。
+        """
+        require_blue_invoice_order_action(
+            direction=self.direction, is_red_invoice=self.is_red_invoice,
+            sale_order_action=self.sale_order_action,
+            purchase_order_action=self.purchase_order_action,
+            related_order_id=self.related_order_id,
+            related_order_type=self.related_order_type,
+        )
+        return self
 
 
 class InvoiceUpdate(BaseModel):
@@ -319,6 +379,8 @@ class InvoiceQuickCreate(BaseModel):
     certification_status: Optional[str] = Field(
         None, description="认证状态：certified=已认证 / pending=待认证 / n_a=不适用；缺省 n_a")
     certification_date: Optional[date] = None
+    # 上传入口只存文件并返回路径（#396 片②）；建票时把路径带回，原件仍挂在这张票上
+    pdf_path: Optional[str] = None
     image_url: Optional[str] = None
     notes: str = ""
     # 可选：发票同时入账固定资产（合并自原 POST /with-fixed-asset）
@@ -358,14 +420,13 @@ class InvoiceQuickCreate(BaseModel):
                 if self.related_original_invoice_id is None:
                     raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "红冲发票必须填写 related_original_invoice_id"})
                 return self
-            if not self.sale_order_action:
-                raise BusinessError(
-                    code=ErrorCode.INVOICE_ORDER_ACTION_REQUIRED,
-                    data={"field_label": "销项发票建单动作（sale_order_action）",
-                          "valid_values_text": legal_values_text(ORDER_ACTION_VALUES)},
-                )
-            if self.sale_order_action == "link_existing" and not self.related_order_id:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "sale_order_action=link_existing 时必填 related_order_id"})
+            require_blue_invoice_order_action(
+                direction=self.direction, is_red_invoice=self.is_red_invoice,
+                sale_order_action=self.sale_order_action,
+                purchase_order_action=self.purchase_order_action,
+                related_order_id=self.related_order_id,
+                related_order_type=self.related_order_type,
+            )
         elif self.direction == "in":
             # 红冲发票：必须关联原发票，且不参与订单/固定资产 action 校验
             if self.is_red_invoice:
@@ -373,15 +434,14 @@ class InvoiceQuickCreate(BaseModel):
                     raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "红冲发票必须填写 related_original_invoice_id"})
                 return self
             # 固定资产场景跳过 purchase_order_action 强制校验（红字票已在上方提前返回）
-            if self.fixed_asset is None:
-                if not self.purchase_order_action:
-                    raise BusinessError(
-                        code=ErrorCode.INVOICE_ORDER_ACTION_REQUIRED,
-                        data={"field_label": "进项发票建单动作（purchase_order_action）",
-                              "valid_values_text": legal_values_text(ORDER_ACTION_VALUES)},
-                    )
-                if self.purchase_order_action == "link_existing" and not self.related_order_id:
-                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "purchase_order_action=link_existing 时必填 related_order_id"})
+            require_blue_invoice_order_action(
+                direction=self.direction, is_red_invoice=self.is_red_invoice,
+                sale_order_action=self.sale_order_action,
+                purchase_order_action=self.purchase_order_action,
+                related_order_id=self.related_order_id,
+                related_order_type=self.related_order_type,
+                exempt=self.fixed_asset is not None,
+            )
         return self
 
     @model_validator(mode="after")

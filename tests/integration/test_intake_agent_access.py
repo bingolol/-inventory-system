@@ -2,7 +2,7 @@
 
 import hashlib
 
-from helpers import get_account_id, get_entity_id, make_headers
+from helpers import add_order_action, get_account_id, get_entity_id, make_headers
 
 
 PDF = b"%PDF-1.4\nfictitious agent evidence\n%%EOF"
@@ -32,12 +32,12 @@ def test_agent_can_upload_original_without_posting(client):
 def test_agent_links_original_to_existing_invoice_without_duplicate(client):
     human = _headers(client, "user")
     ai = _headers(client)
-    created = client.post("/api/invoices", headers=human, json={
+    created = client.post("/api/invoices", headers=human, json=add_order_action({
         "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": "FICTIONAL-INVOICE-01", "direction": "out", "invoice_type": "special",
         "tax_rate": "0.01", "amount_without_tax": "100.00", "tax_amount": "1.00",
         "amount_with_tax": "101.00", "counterparty_name": "虚构客户", "issue_date": "2026-08-25",
-    })
+    }))
     assert created.status_code == 200, created.text
     invoice_id = get_entity_id(created.json())
     invoices_before = client.get("/api/invoices", headers=ai).json()

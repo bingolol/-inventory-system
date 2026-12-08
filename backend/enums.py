@@ -776,6 +776,11 @@ INVOICE_LINK_ORDER_TYPE_VALUES = (
     EntityType.EXPENSE.value, EntityType.FIXED_ASSET.value,
 )
 INVOICE_LINK_ORDER_TYPE_PATTERN = _enum_pattern(INVOICE_LINK_ORDER_TYPE_VALUES)
+# 没有货物、因而不建订单、只挂单据的发票适用类型：费用票挂费用单，固资票挂固资卡。
+# 蓝票建单动作校验按这个具名子集豁免，与订单类类型（销/购单）区分开。
+INVOICE_DOCUMENT_LINKED_ORDER_TYPE_VALUES = (
+    EntityType.EXPENSE.value, EntityType.FIXED_ASSET.value,
+)
 # 按小型微利企业口径计企业所得税的身份；VAT 口径 small_scale 默认同时也是小型微利
 # （单一真相源原则 §五 映射规则），所得税检查端点用它在两种口径间归一。
 SMALL_MICRO_INCOME_TAX_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.SMALL_MICRO)

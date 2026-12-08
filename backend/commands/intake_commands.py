@@ -386,6 +386,7 @@ class PostInvoiceIntake(Command):
     items: List[dict]
     sale_order_action: Optional[str] = None
     purchase_order_action: Optional[str] = None
+    related_order_id: Optional[int] = None
     payment_method: str
     purpose: Optional[str] = None
 
@@ -459,6 +460,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
                 items=cmd.items,
                 sale_order_action=cmd.sale_order_action,
                 purchase_order_action=cmd.purchase_order_action,
+                related_order_id=cmd.related_order_id,
                 payment_method=cmd.payment_method,
                 purpose=cmd.purpose,
                 # 认证状态由票面种类推导：专票待认证、普票不适用（与资料收件执行路径同判据）

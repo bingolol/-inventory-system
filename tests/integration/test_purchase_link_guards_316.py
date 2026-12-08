@@ -9,7 +9,7 @@
   主数据改名不误拒合法 PUT，只改名称的 PATCH 撞门；并集判据的 partner_id 通道补用例。
 """
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
@@ -28,6 +28,34 @@ NO_INVOICE_SUPPLEMENT = "purchase_invoice_supplement"
 
 def _headers():
     return make_headers(operator="user", account_id=get_account_id())
+
+
+def _insert_bare_in_invoice(invoice_no, supplier_name):
+    """造一张存量裸进项票（round3/round4 蓝本里的「裸票 + ORM 直设关联」状态）。
+
+    #396 片②后建票 API 不再接受无订单的蓝字发票，而这两组用例要复现的是
+    「存量发票 + 库内已有错误关联」的更新路径，所以直接落库造票，不经建票入口。
+    """
+    from database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        db.add(models.Invoice(
+            account_id=get_account_id(), invoice_no=invoice_no,
+            direction='in', invoice_type='special',
+            tax_rate_l1=Decimal('0.01'),
+            amount_without_tax_l1=Decimal('100.00'),
+            tax_amount_l1=Decimal('1.00'),
+            amount_with_tax_l1=Decimal('101.00'),
+            counterparty_name=supplier_name, seller_name=supplier_name,
+            buyer_name='本账本', issue_date_l1=datetime(2026, 9, 20),
+            certification_status_l3='n_a',
+            change_type_l1='normal', is_red_invoice=False,
+            review_status_l1='not_required',
+        ))
+        db.commit()
+    finally:
+        db.close()
 
 
 def _supplier(client):
@@ -364,16 +392,7 @@ class TestUpdatePathTypeFlipGuard:
     def _bare_in_invoice(self, client, supplier_name):
         """不带关联的裸进项发票（round3 复现脚本同形态）。"""
         invoice_no = f"R3TF-{uuid.uuid4().hex[:10].upper()}"
-        response = client.post("/api/invoices", json={
-            "certification_status": "n_a", "is_red_invoice": False,
-            "invoice_no": invoice_no,
-            "direction": "in", "invoice_type": "special",
-            "tax_rate": "0.01", "amount_without_tax": "100.00",
-            "tax_amount": "1.00", "amount_with_tax": "101.00",
-            "counterparty_name": supplier_name,
-            "issue_date": "2026-09-20",
-        }, headers=_headers())
-        assert response.status_code == 200, response.text
+        _insert_bare_in_invoice(invoice_no, supplier_name)
         return invoice_no
 
     def _link_as_sale_order(self, db, invoice_id, order_id):
@@ -489,16 +508,7 @@ class TestUpdatePathTypeFlipSupplementGate:
         """不带关联的裸进项发票，ORM 直设 sale_order 关联到与采购单撞号的 id
         （round3 复现脚本同形态：两表各自自增，type-only PUT 合成对恰好指向真实采购单）。"""
         invoice_no = f"R4SG-{uuid.uuid4().hex[:10].upper()}"
-        response = client.post("/api/invoices", json={
-            "certification_status": "n_a", "is_red_invoice": False,
-            "invoice_no": invoice_no,
-            "direction": "in", "invoice_type": "special",
-            "tax_rate": "0.01", "amount_without_tax": "100.00",
-            "tax_amount": "1.00", "amount_with_tax": "101.00",
-            "counterparty_name": supplier_name,
-            "issue_date": "2026-09-20",
-        }, headers=_headers())
-        assert response.status_code == 200, response.text
+        _insert_bare_in_invoice(invoice_no, supplier_name)
         invoice_id = _invoice_id(db, invoice_no)
         db.expire_all()
         invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()

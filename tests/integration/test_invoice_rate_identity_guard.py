@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import models
 from factories import ensure_test_product
-from helpers import uniq
+from helpers import add_order_action, uniq
 from services.taxpayer_history import record_type_change
 from tests.helpers import headers
 
@@ -56,7 +56,7 @@ def test_small_scale_special_6pct_rejected_before_any_posting(client, db):
 def test_small_scale_special_1pct_still_accepted(client, db):
     """回归：小规模专票 1% 是合法主体路径，不得误伤。"""
     invoice_no = uniq("OUT-SP-1PCT")
-    response = client.post("/api/invoices", json={
+    response = client.post("/api/invoices", json=add_order_action({
         "certification_status": "n_a",
         "is_red_invoice": False,
         "invoice_no": invoice_no,
@@ -68,7 +68,7 @@ def test_small_scale_special_1pct_still_accepted(client, db):
         "amount_with_tax": "101.00",
         "counterparty_name": "虚构客户",
         "issue_date": "2026-09-05T00:00:00",
-    }, headers=headers())
+    }), headers=headers())
 
     assert response.status_code == 200, response.text
     assert db.query(models.Invoice).filter(
@@ -86,7 +86,7 @@ def test_general_identity_special_6pct_accepted(client, db):
     db.commit()
 
     invoice_no = uniq("OUT-SP-GEN6")
-    response = client.post("/api/invoices", json={
+    response = client.post("/api/invoices", json=add_order_action({
         "certification_status": "n_a",
         "is_red_invoice": False,
         "invoice_no": invoice_no,
@@ -98,7 +98,7 @@ def test_general_identity_special_6pct_accepted(client, db):
         "amount_with_tax": "1060.00",
         "counterparty_name": "虚构客户",
         "issue_date": "2026-09-05T00:00:00",
-    }, headers=headers())
+    }), headers=headers())
 
     assert response.status_code == 200, response.text
     db.expire_all()
@@ -111,7 +111,7 @@ def test_general_identity_special_6pct_accepted(client, db):
 def test_update_small_scale_special_to_6pct_rejected(client, db):
     """审查整改：更新路径（PUT /api/invoices/{id}）同样不得把小规模专票改成 6%。"""
     invoice_no = uniq("OUT-SP-UPD6")
-    created = client.post("/api/invoices", json={
+    created = client.post("/api/invoices", json=add_order_action({
         "certification_status": "n_a",
         "is_red_invoice": False,
         "invoice_no": invoice_no,
@@ -123,7 +123,7 @@ def test_update_small_scale_special_to_6pct_rejected(client, db):
         "amount_with_tax": "101.00",
         "counterparty_name": "虚构客户",
         "issue_date": "2026-09-05T00:00:00",
-    }, headers=headers())
+    }), headers=headers())
     assert created.status_code == 200, created.text
     invoice = db.query(models.Invoice).filter(
         models.Invoice.invoice_no == invoice_no).one()
@@ -140,7 +140,7 @@ def test_update_small_scale_special_to_6pct_rejected(client, db):
 def test_small_scale_inbound_special_6pct_accepted(client, db):
     """方向维度：进项专票 6% 与销项规则无关，小规模采购不得被误拦。"""
     invoice_no = uniq("IN-SP-6PCT")
-    response = client.post("/api/invoices", json={
+    response = client.post("/api/invoices", json=add_order_action({
         "certification_status": "n_a",
         "is_red_invoice": False,
         "invoice_no": invoice_no,
@@ -153,7 +153,7 @@ def test_small_scale_inbound_special_6pct_accepted(client, db):
         "counterparty_name": "虚构供应商",
         "seller_name": "虚构供应商",
         "issue_date": "2026-09-05T00:00:00",
-    }, headers=headers())
+    }), headers=headers())
 
     assert response.status_code == 200, response.text
     db.expire_all()

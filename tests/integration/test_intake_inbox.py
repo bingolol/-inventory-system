@@ -20,7 +20,7 @@ from models import (
     StockMove,
 )
 from models_finance import AccountMove
-from helpers import get_account_id, get_entity_id, make_headers
+from helpers import add_order_action, get_account_id, get_entity_id, make_headers, order_lines
 
 PDF_A = b"%PDF-1.4\nintake sample A\n%%EOF"
 PDF_B = b"%PDF-1.4\nintake sample B\n%%EOF"
@@ -45,8 +45,13 @@ def _patch(client, intake_id, payload):
     return client.patch(f"/api/intakes/{intake_id}", json=payload, headers=_headers())
 
 
-def _post(client, intake_id):
-    return client.post(f"/api/intakes/{intake_id}/post", headers=_headers())
+def _post(client, intake_id, order=None):
+    return client.post(f"/api/intakes/{intake_id}/post", json=order, headers=_headers())
+
+
+def _order():
+    """_full_draft 票面的订单去向：#396 片②要求蓝票入账时给出建单动作。"""
+    return order_lines(amount_with_tax="11050.00", tax_amount="109.41", tax_rate="0.01")
 
 
 def _notes(client, intake_id, payload):
@@ -54,7 +59,7 @@ def _notes(client, intake_id, payload):
 
 
 def _create_invoice(client, invoice_no):
-    response = client.post("/api/invoices", json={
+    response = client.post("/api/invoices", json=add_order_action({
         "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": invoice_no,
         "direction": "in",
@@ -65,7 +70,7 @@ def _create_invoice(client, invoice_no):
         "amount_with_tax": "101.00",
         "counterparty_name": "虚构供应商",
         "issue_date": "2026-09-20",
-    }, headers=_headers())
+    }), headers=_headers())
     assert response.status_code == 200, response.text
     return get_entity_id(response.json())
 
@@ -202,7 +207,7 @@ class TestIntakeDuplicateInvoice:
     def test_invoice_no_matching_existing_invoice_links(self, client):
         """补全的票号命中正式发票时关联已有发票，不新建"""
         headers = _headers()
-        created = client.post("/api/invoices", json={
+        created = client.post("/api/invoices", json=add_order_action({
             "certification_status": 'n_a', "is_red_invoice": False,
             "invoice_no": "LINK-0001",
             "direction": "in",
@@ -213,7 +218,7 @@ class TestIntakeDuplicateInvoice:
             "amount_with_tax": "101.00",
             "counterparty_name": "虚构供应商",
             "issue_date": "2026-09-20",
-        }, headers=headers)
+        }), headers=headers)
         assert created.status_code == 200, created.text
         invoice_id = get_entity_id(created.json())
 
@@ -238,7 +243,7 @@ class TestIntakeDuplicateInvoice:
         归一化比对——原文「f6 ab 123」要 LINKED 到发票「F6AB123」，而不是漏判成
         新票、重录时才撞 409 票号重复。"""
         headers = _headers()
-        created = client.post("/api/invoices", json={
+        created = client.post("/api/invoices", json=add_order_action({
             "certification_status": 'n_a', "is_red_invoice": False,
             "invoice_no": "F6AB123",
             "direction": "in",
@@ -249,7 +254,7 @@ class TestIntakeDuplicateInvoice:
             "amount_with_tax": "101.00",
             "counterparty_name": "虚构供应商",
             "issue_date": "2026-09-20",
-        }, headers=headers)
+        }), headers=headers)
         assert created.status_code == 200, created.text
         invoice_id = get_entity_id(created.json())
 
@@ -321,7 +326,7 @@ class TestIntakePosting:
         intake_id = _upload(client).json()["id"]
         _patch(client, intake_id, _full_draft("POST-0001"))
 
-        first = _post(client, intake_id)
+        first = _post(client, intake_id, _order())
         assert first.status_code == 200, first.text
         data = first.json()
         assert data["status"] == "posted"
@@ -338,7 +343,7 @@ class TestIntakePosting:
         finally:
             db.close()
 
-        second = _post(client, intake_id)
+        second = _post(client, intake_id, _order())
         assert second.status_code == 200, second.text
         assert second.json()["status"] == "posted"
         assert second.json()["invoice_id"] == data["invoice_id"]
@@ -353,7 +358,7 @@ class TestIntakePosting:
         """已入账的收件不可再改票面草稿"""
         intake_id = _upload(client).json()["id"]
         _patch(client, intake_id, _full_draft("POST-0002"))
-        assert _post(client, intake_id).status_code == 200
+        assert _post(client, intake_id, _order()).status_code == 200
 
         response = _patch(client, intake_id, {"counterparty_name": "另一个名称"})
         assert response.status_code == 422
@@ -392,7 +397,7 @@ class TestDeleteIntake:
         """已入账资料不能删除，走正式冲销更正流程"""
         intake_id = _upload(client).json()["id"]
         _patch(client, intake_id, _full_draft("DELETE-0001"))
-        assert _post(client, intake_id).status_code == 200
+        assert _post(client, intake_id, _order()).status_code == 200
 
         response = client.delete(f"/api/intakes/{intake_id}", headers=_headers())
         assert response.status_code == 422, response.text
@@ -514,7 +519,7 @@ class TestIntakeNoteCorrection:
     def test_posted_intake_note_correction_is_refused(self, client):
         intake_id = _upload(client).json()["id"]
         _patch(client, intake_id, _full_draft("NOTE-POST-0001"))
-        assert _post(client, intake_id).status_code == 200
+        assert _post(client, intake_id, _order()).status_code == 200
 
         response = _notes(client, intake_id, {"notes": "入账后改备注", "reason": "尝试更正"})
         assert response.status_code == 422, response.text

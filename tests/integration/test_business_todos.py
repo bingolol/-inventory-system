@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import pytest
 
 from factories import api_create_product, api_create_supplier, ensure_test_product
-from helpers import get_account_id
+from helpers import add_order_action, get_account_id
 from tests.helpers import headers
 from tests.integration.test_intake_business import create_intake, complete_purchase
 
@@ -381,11 +381,11 @@ def test_certification_period_is_unknown_until_explicit_evidence_confirmed(clien
     tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
     tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_date': '2026-01-01'})
     tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_date': '2026-10-01'})
-    invoice = client.post('/api/invoices', json={
+    invoice = client.post('/api/invoices', json=add_order_action({
         "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': 'FICTIONAL-JULY-OCT', 'direction': 'in',
         'invoice_type': 'special', 'counterparty_name': '虚构供应商', 'issue_date': '2026-07-10',
-        'tax_rate': '0.13', 'amount_with_tax': '113', 'amount_without_tax': '100', 'tax_amount': '13'}, headers=headers())
+        'tax_rate': '0.13', 'amount_with_tax': '113', 'amount_without_tax': '100', 'tax_amount': '13'}), headers=headers())
     assert invoice.status_code == 200, invoice.text
     task = next(row for row in listing(client)['items'] if row['kind'] == 'pending_certification')
     assert task['period_start'] is None
