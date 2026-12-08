@@ -354,7 +354,8 @@ def test_multi_line_sale_missing_line_tax_is_rejected(client):
     assert client.get('/api/invoices', headers=_headers()).json()['total'] == before
 
 
-def test_purchase_item_update_cannot_drop_line_tax(client, db):
+def test_purchase_item_update_follows_invoice(client, db):
+    """发票生成的采购单行明细与票面成对登记，改行被拒且不留副作用。"""
     _switch_to_general(client)
     product_a, _ = api_create_product(client, _headers())
     product_b, _ = api_create_product(client, _headers())
@@ -372,8 +373,8 @@ def test_purchase_item_update_cannot_drop_line_tax(client, db):
             {'product_id': product_b, 'quantity': 2, 'unit_price': '50.00', 'tax_rate': '0.06'},
         ],
     })
-    assert updated.status_code == 422, updated.text
-    assert '行税额' in updated.text
+    assert updated.status_code == 409, updated.text
+    assert updated.json()['error']['code'] == 'ORDER_ITEMS_FOLLOW_INVOICE'
     assert before == {
         path: client.get(path, headers=_headers()).json()
         for path in ('/api/invoices', '/api/purchases', '/api/inventory', '/api/finance/journal/moves')

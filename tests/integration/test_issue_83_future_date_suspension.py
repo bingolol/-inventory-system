@@ -264,8 +264,12 @@ class TestFutureBusinessDateSuspension:
         finally:
             db.close()
 
-    def test_cancelled_future_sale_field_update_with_items_cannot_mark_completed(self, client):
-        """取消的未来日期销售单：PUT 带 items+status=completed 不得绕过到期门禁。"""
+    def test_cancelled_future_sale_cannot_mark_completed(self, client):
+        """取消的未来日期销售单：status=completed 不得绕过到期门禁。
+
+        发票驱动销售单的 items 通道已关闭（ORDER_ITEMS_FOLLOW_INVOICE），
+        旧用例里那条「items+status」绕行路径已不存在，这里把两者都钉上。
+        """
         aid = get_account_id()
         future = _future_date(80)
         pid = ensure_test_product(aid)
@@ -283,11 +287,16 @@ class TestFutureBusinessDateSuspension:
         finally:
             db.close()
 
-        put = client.put(f"/api/sales/{order_id}", json={
+        items_put = client.put(f"/api/sales/{order_id}", json={
             "status": "completed",
             "items": [{"product_id": pid, "quantity": 10,
                        "unit_price": "100.00", "tax_rate": "0.03"}],
         }, headers=headers())
+        assert items_put.status_code == 409, items_put.text
+        assert items_put.json()["error"]["code"] == "ORDER_ITEMS_FOLLOW_INVOICE"
+
+        put = client.put(f"/api/sales/{order_id}", json={"status": "completed"},
+                         headers=headers())
         assert put.status_code == 422, put.text
         assert "尚未到期" in put.text
 
@@ -300,8 +309,8 @@ class TestFutureBusinessDateSuspension:
         finally:
             db.close()
 
-    def test_past_date_sale_field_update_with_items_not_blocked(self, client):
-        """对照：过去日期销售单带 items+status=completed 正常更新，不触发到期门禁。"""
+    def test_past_date_sale_field_update_not_blocked(self, client):
+        """对照：过去日期销售单改 status=completed 正常更新，不触发到期门禁。"""
         aid = get_account_id()
         past = _future_date(-5)
         pid = ensure_test_product(aid)
@@ -309,11 +318,8 @@ class TestFutureBusinessDateSuspension:
         assert resp.status_code == 200, resp.text
         order_id = resp.json()["data"]["related_order_id"]
 
-        put = client.put(f"/api/sales/{order_id}", json={
-            "status": "completed",
-            "items": [{"product_id": pid, "quantity": 10,
-                       "unit_price": "100.00", "tax_rate": "0.03"}],
-        }, headers=headers())
+        put = client.put(f"/api/sales/{order_id}", json={"status": "completed"},
+                         headers=headers())
         assert put.status_code == 200, put.text
         assert "尚未到期" not in put.text
 
