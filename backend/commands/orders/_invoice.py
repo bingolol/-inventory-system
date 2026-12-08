@@ -600,7 +600,6 @@ def _invoice_is_red(invoice) -> bool:
 
 
 def _require_invoice_line_edit_allowed(invoice):
-    """行明细更正的前置门：已入账/已冲红、已生成订单三种锁因各给具名去处。"""
     if invoice.is_reversed or invoice.booked_date_l1 is not None:
         raise BusinessError(
             code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
@@ -613,14 +612,7 @@ def _require_invoice_line_edit_allowed(invoice):
             code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
             data={"invoice_no": invoice.invoice_no},
         )
-    # 票与单是同一笔业务的两种凭证：行明细成对登记，改票不改单就是让两者对不上，
-    # 所以已生成订单的蓝票行也不能单独更正（不是「不能改」，而是只能成对地红冲重录）。
-    if invoice.related_order_id is not None:
-        raise BusinessError(
-            code=ErrorCode.INVOICE_LINE_EDIT_LINKED_ORDER,
-            data={"invoice_no": invoice.invoice_no},
-        )
-    if invoice.related_original_invoice_id is not None:
+    if invoice.related_order_id is not None or invoice.related_original_invoice_id is not None:
         raise BusinessError(
             code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
             data={"invoice_no": invoice.invoice_no},

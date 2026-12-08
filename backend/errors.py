@@ -48,8 +48,6 @@ class ErrorCode(str, Enum):
     # 已发生业务的单据禁止硬删除，必须作废/红冲
     ORDER_HAS_BUSINESS_RECORDS = "ORDER_HAS_BUSINESS_RECORDS"
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
-    # 发票生成的订单是票面的复印件：行明细与发票成对锁定，改行就是让票单分家
-    ORDER_ITEMS_FOLLOW_INVOICE = "ORDER_ITEMS_FOLLOW_INVOICE"
     UNIT_PRICE_ZERO_UNSUPPORTED = "UNIT_PRICE_ZERO_UNSUPPORTED"
     PURCHASE_LINE_TAX_DETAIL_REQUIRED = "PURCHASE_LINE_TAX_DETAIL_REQUIRED"
     PURCHASE_ORDER_DUPLICATE_NO_INVOICE_MATCH = "PURCHASE_ORDER_DUPLICATE_NO_INVOICE_MATCH"
@@ -68,8 +66,6 @@ class ErrorCode(str, Enum):
     INVOICE_TAX_REQUIRED = 'INVOICE_TAX_REQUIRED'
     INVOICE_LINE_TAX_DETAIL_REQUIRED = 'INVOICE_LINE_TAX_DETAIL_REQUIRED'
     INVOICE_LINE_EDIT_LOCKED = 'INVOICE_LINE_EDIT_LOCKED'
-    # 发票已生成订单：行明细与订单成对锁定，唯一出路是红冲重录
-    INVOICE_LINE_EDIT_LINKED_ORDER = 'INVOICE_LINE_EDIT_LINKED_ORDER'
     INVOICE_LINK_ORDER_TYPE_INVALID = 'INVOICE_LINK_ORDER_TYPE_INVALID'
     # 蓝字发票必须显式给出建单动作（#396 片②）：系统不猜、不给默认值
     INVOICE_ORDER_ACTION_REQUIRED = 'INVOICE_ORDER_ACTION_REQUIRED'
@@ -424,13 +420,6 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "{order_type}至少包含1个商品",
         "STOP_RETRYING. 订单为空，请向用户确认要添加哪些商品。"
     ),
-    ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE: (
-        409, ActionType.USER_INPUT,
-        "{order_type} {order_no} 的行明细由票面确定，与发票成对登记，不能单独修改；"
-        "如需变更请红冲原发票后重新生成{order_type}。",
-        "STOP_RETRYING. 发票生成的订单行是票面的复印件，改行会让票与单对不上；"
-        "变更走红冲原发票重新生成，不要改订单明细。",
-    ),
     ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED: (
         422, ActionType.USER_INPUT,
         "采购单多行缺少票面行税额，无法准确计算成本或退货；请按票面逐行补录税额，或从带行税额的发票重新生成采购单（整票税额为 0 的多行可不填）。",
@@ -499,13 +488,6 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.USER_INPUT,
         "发票 {invoice_no} 已入账或已冲红，行明细不可直接更正；请先冲红原发票后重新录入。",
         "STOP_RETRYING. 不允许改写已过账或已冲红发票的行金额；保留审计轨迹，先冲红再重录。"
-    ),
-    ErrorCode.INVOICE_LINE_EDIT_LINKED_ORDER: (
-        409, ActionType.USER_INPUT,
-        "发票 {invoice_no} 已生成订单，行明细与订单成对登记，不能单独更正；"
-        "如需变更请红冲原发票后重新录入。",
-        "STOP_RETRYING. 票与单是同一笔业务的两种凭证，改票会让两者对不上；"
-        "变更走红冲重录，不要改行明细。",
     ),
     ErrorCode.RED_INVOICE_LINE_LINK_REQUIRED: (
         422, ActionType.USER_INPUT,

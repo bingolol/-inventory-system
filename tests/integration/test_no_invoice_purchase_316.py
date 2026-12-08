@@ -241,10 +241,10 @@ class TestAutoCreateCancelledPurchase:
 
 
 class TestNoInvoiceItemsEditMessage:
-    """明细编辑被拒时的文案分流：两路线都不放开编辑，但去处不同。
+    """无票采购单明细编辑的文案分流：无票单没有发票，不引导「更正发票」。
 
-    无票单没有发票可红冲 → 取消重录；发票驱动 → 行明细与发票成对，
-    走红冲原票重新生成，不能让用户去「更正发票」（发票那边同样锁着）。
+    拦截行为不变（过账单据改明细有审计风险，两路线都不放开编辑）；
+    只按单据来源分流文案：无票单 → 取消重录；发票驱动 → 维持原文案。
     """
 
     def _items_payload(self, product_id):
@@ -274,7 +274,7 @@ class TestNoInvoiceItemsEditMessage:
         # 无票单没有发票可更正，不得把用户引向发票更正
         assert "更正发票" not in details, details
 
-    def test_invoiced_edit_points_to_red_flush_not_invoice_correction(self, client):
+    def test_invoiced_edit_keeps_the_invoice_guidance(self, client):
         supplier_id, supplier_name = _supplier(client)
         product_id = _product(client)
         resp = _post_invoice(client, counterparty_name=supplier_name,
@@ -285,11 +285,8 @@ class TestNoInvoiceItemsEditMessage:
         resp2 = client.put(f"/api/purchases/{order_id}",
                            json={"items": self._items_payload(product_id)},
                            headers=_headers())
-        assert resp2.status_code == 409, resp2.text
+        assert resp2.status_code == 422, resp2.text
         payload = resp2.json()
         error = payload["error"] if "error" in payload else payload["entity"]["error"]
-        assert error["code"] == ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE.value, error
-        message = error["message"]
-        assert "红冲原发票" in message, message
-        # 发票侧同样锁着行明细，不能再把用户引去「更正发票」
-        assert "更正发票" not in message, message
+        details = error["data"]["details"]
+        assert "更正发票或红冲重录" in details, details

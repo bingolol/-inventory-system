@@ -260,8 +260,7 @@ def test_line_edit_rejects_duplicate_product_lines(client):
     assert response.json()['error']['code'] == 'ORDER_DUPLICATE_PRODUCT'
 
 
-def test_line_edit_rejects_invoice_with_order(client, db):
-    """已生成订单的票：行明细与订单成对锁定，改行被拒且票面不变。"""
+def test_line_edit_rejects_posted_invoice(client, db):
     invoice_id, product_a, _ = _posted_purchase_invoice(client)
     before = [(item.tax_amount_l1, item.amount_with_tax_l1)
               for item in sorted(db.get(Invoice, invoice_id).items, key=lambda it: it.id)]
@@ -276,7 +275,7 @@ def test_line_edit_rejects_invoice_with_order(client, db):
     )
 
     assert response.status_code == 409, response.text
-    assert response.json()['error']['code'] == 'INVOICE_LINE_EDIT_LINKED_ORDER'
+    assert response.json()['error']['code'] == 'INVOICE_LINE_EDIT_LOCKED'
     db.expire_all()
     after = [(item.tax_amount_l1, item.amount_with_tax_l1)
              for item in sorted(db.get(Invoice, invoice_id).items, key=lambda it: it.id)]

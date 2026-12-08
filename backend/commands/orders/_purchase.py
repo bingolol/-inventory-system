@@ -223,19 +223,18 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
     if items:
         reject_duplicate_products(items)
 
-    if order.auto_generated_from or any(
-            item.tax_amount_l1 is not None or item.amount_with_tax_l1 is not None
-            for item in order.items):
-        if order.source_type == OrderSourceKind.NO_INVOICE and not order.auto_generated_from:
-            # 无票单没有发票可红冲：行税额 0 是无票事实的登记值，文案不引导去改发票。
+    if any(item.tax_amount_l1 is not None or item.amount_with_tax_l1 is not None for item in order.items):
+        if order.source_type == OrderSourceKind.NO_INVOICE:
+            # 无票单没有发票可更正：行税额 0 是无票事实的登记值，文案不引导去改发票。
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "无票采购单不支持明细编辑；无票单没有发票可更正，请取消这张采购单后按实际成交金额重新录入。"},
                 ai_instruction="STOP_RETRYING. 无票采购行税额 0 是无票事实的登记值，明细编辑被拒绝时走取消重录，不要去更正发票。",
             )
         raise BusinessError(
-            code=ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE,
-            data={"order_type": "采购单", "order_no": order.order_no},
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "采购单已有票面行税额，不能直接修改明细；行税额以发票行为真相源，请更正发票或红冲重录后重新生成采购单。"},
+            ai_instruction="STOP_RETRYING. 发票驱动的采购行税额是真相源，不能通过采购明细编辑清空或重写。",
         )
     if any(
         it.get('tax_amount_l1') is not None or it.get('amount_with_tax_l1') is not None

@@ -31,14 +31,7 @@ def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
         set_maintenance_mode(False)
 
 
-def _sale_order(client, db, *, quantity=3, unit_price='100.00', tax_rate='0.13',
-                legacy=True):
-    """造一张可编辑的销售单。
-
-    invoice 驱动的销售单行明细与发票成对锁定（ORDER_ITEMS_FOLLOW_INVOICE），
-    编辑路径只服务没有发票驱动标记的存量单，所以默认把 auto_generated_from 清空，
-    模拟规则生效前录入的历史单；legacy=False 保留发票驱动标记，用于锁定用例。
-    """
+def _sale_order(client, db, *, quantity=3, unit_price='100.00', tax_rate='0.13'):
     product = ensure_test_product()
     _seed_stock(product)
     net = (Decimal(unit_price) * quantity).quantize(Decimal('0.01'))
@@ -58,33 +51,7 @@ def _sale_order(client, db, *, quantity=3, unit_price='100.00', tax_rate='0.13',
     }, headers=_headers())
     assert response.status_code == 200, response.text
     invoice = db.query(Invoice).filter(Invoice.invoice_no == invoice_no).one()
-    if legacy:
-        order = db.get(SaleOrder, invoice.related_order_id)
-        order.auto_generated_from = None
-        db.commit()
     return invoice.related_order_id, product
-
-
-def test_invoice_driven_sale_order_items_locked(client, db):
-    """发票生成的销售单是票面的复印件：改行被拒，行与总额不变。"""
-    order_id, product = _sale_order(client, db, legacy=False)
-    before = [
-        (item.product_id, item.quantity_l1, item.total_price_l1)
-        for item in db.query(SaleItem).filter(SaleItem.order_id == order_id).all()
-    ]
-
-    response = client.put(f'/api/sales/{order_id}', json={
-        'items': [{'product_id': product, 'quantity': 2, 'unit_price': '100.00'}],
-    }, headers=_headers())
-
-    assert response.status_code == 409, response.text
-    assert response.json()['error']['code'] == 'ORDER_ITEMS_FOLLOW_INVOICE'
-    db.expire_all()
-    after = [
-        (item.product_id, item.quantity_l1, item.total_price_l1)
-        for item in db.query(SaleItem).filter(SaleItem.order_id == order_id).all()
-    ]
-    assert after == before
 
 
 def test_sale_edit_without_tax_rate_keeps_original_rate(client, db):
@@ -188,10 +155,6 @@ def test_sale_edit_mixed_rates_gross_total_identity(client, db):
     }, headers=_headers())
     assert response.status_code == 200, response.text
     order_id = db.query(Invoice).filter(Invoice.invoice_no == invoice_no).one().related_order_id
-    # 存量单（无发票驱动标记）：发票驱动的销售单行明细与票面成对锁定，编辑路径只服务历史单
-    order = db.get(SaleOrder, order_id)
-    order.auto_generated_from = None
-    db.commit()
 
     locked = client.put(f'/api/sales/{order_id}', json={
         'items': [

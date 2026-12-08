@@ -426,14 +426,6 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         )
         return None
 
-    if order.auto_generated_from:
-        # 发票生成的销售单是票面的复印件：行明细与发票成对登记，改行就是让票与单对不上；
-        # 变更走红冲原票重新生成。整单作废（items=[]）不在此锁内，那是不改行的通道。
-        raise BusinessError(
-            code=ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE,
-            data={"order_type": "销售单", "order_no": order.order_no},
-        )
-
     from finance_orchestrator import FinanceOrchestrator
     orch = FinanceOrchestrator(db, account_id)
 
