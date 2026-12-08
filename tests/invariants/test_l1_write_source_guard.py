@@ -812,12 +812,6 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "逐处仍需登记可核验声明」",
         "红票记账日直接取红票自身开票日期（#396 片①），没有缺值换源也没有猜值",
         "记账日改成显式录入或另设字段承载后，这条不再命中，删掉本条"),
-    DeclaredException(
-        "PersonalAdvance", "amount_l1", "create_linked_asset_advance", 1, "凭证金额合计",
-        "backend/services/personal_advance_link.py:433「明细不单独过账」…"
-        "「2241 负债由资产采购凭证（贷 2241 价税合计）承载」",
-        "个人垫付建卡的垫付金额取资产采购凭证 2241 贷方合计，生成前逐分勾稽已贷记 2241",
-        "凭证金额改由显式入参传入后，这条不再命中，删掉本条"),
 )
 
 
