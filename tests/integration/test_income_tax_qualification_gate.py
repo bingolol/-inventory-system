@@ -214,7 +214,7 @@ class TestMonthEndGateBeforeDepreciation:
         monkeypatch.setattr(FinanceOrchestrator, "batch_depreciate", spy)
 
         with pytest.raises(BusinessError) as exc:
-            dispatch(MonthEndClose(account_id=1, operator="test", period=PERIOD,
+            dispatch(MonthEndClose(account_id=1, operator="user", period=PERIOD,
                                    force=False, require_confirm=False), db)
 
         assert exc.value.code == GATE_CODE

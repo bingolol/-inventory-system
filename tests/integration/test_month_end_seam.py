@@ -199,7 +199,7 @@ class TestBusinessDateDeclarationMandatory:
 
         with pytest.raises(RuntimeError, match="未声明 business_date_field"):
             _assert_period_open(
-                _UndeclaredProbe(account_id=1, operator="test"), db)
+                _UndeclaredProbe(account_id=1, operator="user"), db)
 
     def test_explicit_no_business_date_writes_through_closed_period(self, db):
         """显式 NO_BUSINESS_DATE 的命令（主数据维护）在已月结期间照常写入。"""
@@ -211,7 +211,7 @@ class TestBusinessDateDeclarationMandatory:
 
         assert getattr(CreatePartner, "business_date_field", None) is NO_BUSINESS_DATE
         partner = dispatch(CreatePartner(
-            account_id=1, operator="test", partner_type="supplier",
+            account_id=1, operator="user", partner_type="supplier",
             name="虚构供应商-显式无业务日期"), db)
 
         assert partner.id is not None, "显式不受管的命令不应被月结闸门拦截"
@@ -382,12 +382,12 @@ class TestIdempotentReplayBeatsGate:
             "2026-04-10", request_id=request_id, amount="450.00",
             description="虚构直接调用 Handler 的幂等重放"))
         first = CreateExpenseHandler().handle(
-            CreateExpense(account_id=1, operator="test", expense=payload), db)
+            CreateExpense(account_id=1, operator="user", expense=payload), db)
         db.commit()
         _close_via_period_table(db, month="2026-04")
 
         again = CreateExpenseHandler().handle(
-            CreateExpense(account_id=1, operator="test", expense=payload), db)
+            CreateExpense(account_id=1, operator="user", expense=payload), db)
 
         assert again['entity_id'] == first['entity_id'], again
         assert again['changes']['replayed'] is True, again

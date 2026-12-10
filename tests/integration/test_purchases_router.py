@@ -2,7 +2,7 @@
 import uuid
 import pytest
 from decimal import Decimal
-from helpers import get_account_id, get_entity_id, extract_data
+from helpers import get_account_id, get_entity_id, extract_data, field
 from factories import api_create_product, api_create_supplier
 
 from helpers import make_headers
@@ -161,14 +161,14 @@ class TestUpdatePurchase:
     def test_update_not_found(self, client):
         resp = client.put("/api/purchases/99999", json={"notes": "测试"}, headers=HEADERS)
         assert resp.status_code == 404, resp.text
-        assert resp.json()["entity"]["error"]["code"] == "ORDER_NOT_FOUND", resp.text
+        assert field(resp.json(), "error", "code") == "ORDER_NOT_FOUND", resp.text
 
 
 class TestCancelPurchase:
     def test_cancel_not_found(self, client):
         resp = client.post("/api/purchases/99999/cancel", headers=HEADERS)
         assert resp.status_code == 404, resp.text
-        assert resp.json()["entity"]["error"]["code"] == "ORDER_NOT_FOUND", resp.text
+        assert field(resp.json(), "error", "code") == "ORDER_NOT_FOUND", resp.text
 
     def test_cancel_success(self, client):
         sid, sjson = api_create_supplier(client, HEADERS)

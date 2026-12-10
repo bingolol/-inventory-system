@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 import models
 import models_finance
-from helpers import make_headers
+from helpers import make_headers, field
 from models_finance import AccountMove, IncomeTaxDeclaration
 
 HEADERS = make_headers("user")
@@ -527,14 +527,14 @@ class TestAIOperatorChannel:
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["ok"] is True and body["operation"] == "created", body
-        data = body["entity"]["data"]
+        data = field(body, "data")
         assert data["tax_type"] == "income_tax"
         assert data["idempotency_key"] == key
 
         replay = client.post("/api/tax/payment-registrations",
                              json=payload, headers=self.AI_HEADERS)
         assert replay.status_code == 200, replay.text
-        assert replay.json()["entity"]["data"]["id"] == data["id"]
+        assert field(replay.json(), "data", "id") == data["id"]
 
     def test_ai_patch_and_convert_guardrails_match_user_channel(self, client):
         created = client.post("/api/tax/payment-registrations", json={
@@ -547,13 +547,13 @@ class TestAIOperatorChannel:
             f"/api/tax/payment-registrations/{registration_id}",
             json={"payer_name_l1": "bigboss"}, headers=self.AI_HEADERS)
         assert patched.status_code == 200, patched.text
-        assert patched.json()["entity"]["data"]["payer_name_l1"] == "bigboss"
+        assert field(patched.json(), "data", "payer_name_l1") == "bigboss"
 
         converted = client.post(
             f"/api/tax/payment-registrations/{registration_id}/convert",
             headers=self.AI_HEADERS)
         assert converted.status_code == 422, converted.text
-        error = converted.json()["entity"]["error"]
+        error = field(converted.json(), "error")
         assert error["code"] == "TAX_PAYMENT_REGISTRATION_NOT_VERIFIED", error
 
     def test_ai_convert_blocked_by_date_relation_pending(self, client):
@@ -569,7 +569,7 @@ class TestAIOperatorChannel:
             f"/api/tax/payment-registrations/{created['id']}/convert",
             headers=self.AI_HEADERS)
         assert converted.status_code == 422, converted.text
-        error = converted.json()["entity"]["error"]
+        error = field(converted.json(), "error")
         assert error["code"] == "TAX_PAYMENT_REGISTRATION_DATE_RELATION_PENDING", error
 
 

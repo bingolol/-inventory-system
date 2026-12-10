@@ -17,6 +17,7 @@ from crud.finance import income_statement as is_mod
 from reports.definitions.income_statement import INCOME_STATEMENT
 from reports.dsl import Formula
 from reports.pnl_plans import all_planned_keys, plan_for
+from helpers import field
 
 DSL_KEYS = {f.key for f in INCOME_STATEMENT}
 

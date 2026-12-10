@@ -18,7 +18,7 @@ R3 实测：收款挂「发票」（related_entity_type=invoice，后端接受�
 import uuid
 from decimal import Decimal
 
-from helpers import make_headers
+from helpers import make_headers, field
 from factories import api_create_customer, api_create_product, api_create_sale
 from models import Invoice
 
@@ -94,7 +94,7 @@ def _order(client, order_id):
 
 
 def get_receipt_id(payload):
-    return payload["entity_id"] if "entity_id" in payload else payload["entity"]["entity_id"]
+    return payload["entity_id"] if "entity_id" in payload else field(payload, "entity_id")
 
 
 def test_order_linked_receipt_behaves_as_before(client, db):

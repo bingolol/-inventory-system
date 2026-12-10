@@ -11,7 +11,7 @@ from decimal import Decimal
 import pytest
 
 import models
-from helpers import get_entity_id, make_headers
+from helpers import get_entity_id, make_headers, field
 from models_finance import AccountMove
 from operation_result import EntityType
 
@@ -525,7 +525,7 @@ def test_payment_reverse_guard_reads_allocations(client, db):
         "description": "虚构垫付守卫费用",
     }, headers=H)
     assert expense.status_code == 200, expense.text
-    expense_id = expense.json()["entity"]["entity_id"]
+    expense_id = field(expense.json(), "entity_id")
     payment = client.post("/api/payments", json={
         "withholding_tax_amount": 0, "payment_type": "expense",
         "related_entity_type": "expense", "related_entity_id": expense_id,
@@ -534,8 +534,8 @@ def test_payment_reverse_guard_reads_allocations(client, db):
         "description": "虚构垫付付款",
     }, headers=H)
     assert payment.status_code == 200, payment.text
-    payment_id = payment.json()["entity"]["entity_id"]
-    advance_id = payment.json()["entity"]["data"]["personal_advance_id"]
+    payment_id = field(payment.json(), "entity_id")
+    advance_id = field(payment.json(), "data", "personal_advance_id")
     assert advance_id, payment.text
 
     repaid = client.post(f"/api/personal-advances/{advance_id}/repay", json={

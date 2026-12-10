@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from enums import PENDING_RECEIPT_PAYMENT_STATUSES
 from factories import api_create_customer, api_create_product, api_create_sale
-from helpers import make_headers
+from helpers import make_headers, field
 
 H = make_headers(operator="user", account_id=1)
 
@@ -40,7 +40,7 @@ def _sale(client, gross, *, business_date="2026-07-10"):
 
 def get_receipt_id(payload):
     """从 OperationResult / AI 网关两种响应形态里取收款记录ID。"""
-    return payload["entity_id"] if "entity_id" in payload else payload["entity"]["entity_id"]
+    return payload["entity_id"] if "entity_id" in payload else field(payload, "entity_id")
 
 
 def _receipt(client, order_id, amount, *, receipt_date="2026-07-20", **extra):

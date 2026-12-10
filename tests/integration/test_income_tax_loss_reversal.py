@@ -107,7 +107,7 @@ def _line_net(db, code, start=None, end=None, exclude_source_types=()):
 
 
 def _close(db, period, force=False):
-    result = dispatch(MonthEndClose(account_id=1, operator="test", period=period,
+    result = dispatch(MonthEndClose(account_id=1, operator="user", period=period,
                                     force=force, require_confirm=False), db)
     db.commit()
     db.expire_all()
@@ -306,7 +306,7 @@ class TestPendingQualificationStillBlocks:
         assert Decimal(str(preview_before["projected_income_tax"]["delta"])) < 0
 
         with pytest.raises(BusinessError) as exc:
-            dispatch(MonthEndClose(account_id=1, operator="test", period="2026-03",
+            dispatch(MonthEndClose(account_id=1, operator="user", period="2026-03",
                                    force=False, require_confirm=False), db)
         db.rollback()
 

@@ -52,7 +52,7 @@ def test_pending_shape_gate_rejects_bypassing_pydantic(db, overrides):
     project = _project(db)
     data = _data(project_id=project.id, **overrides)
     with pytest.raises(BusinessError) as exc:
-        dispatch(CreateProjectCostEntry(account_id=1, operator="test", data=data), db)
+        dispatch(CreateProjectCostEntry(account_id=1, operator="user", data=data), db)
     assert exc.value.code == ErrorCode.PROJECT_LABOR_PENDING_REQUIRES_ADVANCE
     db.rollback()
     assert db.query(ProjectCostEntry).count() == 0

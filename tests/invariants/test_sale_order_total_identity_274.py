@@ -110,7 +110,7 @@ def test_create_with_custom_gross_total_identity(db, bootstrap_db, monkeypatch):
     set_maintenance_mode(True)
     try:
         order = OrderLifecycle.create_sale_order(
-            db=db, account_id=1, operator='test',
+            db=db, account_id=1, operator='user',
             items=[SaleItemCreate(
                 product_id=product, quantity=12, unit_price=Decimal('100.00'),
                 tax_rate=Decimal('0.13')).to_orm_kwargs()],

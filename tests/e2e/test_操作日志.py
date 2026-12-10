@@ -33,6 +33,7 @@ from test_support.accounts import ensure_account_identity
 
 from main import app
 from models import OperationLog
+from helpers import field
 
 
 @pytest.fixture(scope="module")
@@ -512,7 +513,7 @@ class TestE2EAISaleLifecycle:
         headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
         r = client.post(f"/api/sales/{sale_id}/cancel", headers=headers_ai)
         assert r.status_code == 202, f"AI 取消销售单应进入待确认: {r.text}"
-        token = r.json()["entity"]["confirm_token"]
+        token = field(r.json(), "confirm_token")
 
         # 用户确认执行
         r = client.post(f"/api/confirm/{token}", headers=HEADERS_BASE)

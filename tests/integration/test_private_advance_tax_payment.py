@@ -9,7 +9,7 @@ import pytest
 
 import models
 from enums import FlowBusinessKind
-from helpers import get_entity_id, PAID_IN_FULL_HINT
+from helpers import get_entity_id, PAID_IN_FULL_HINT, field
 from models_finance import (
     AccountMove, AccountMoveLine, LedgerAccount, SurchargeDeclaration, VATDeclaration,
 )
@@ -136,7 +136,7 @@ def _reverse_repayment(client, advance_id, repayment_id):
 
 def _confirm_if_needed(client, response):
     if response.status_code == 202:
-        token = response.json()["entity"]["confirm_token"]
+        token = field(response.json(), "confirm_token")
         return client.post(f"/api/confirm/{token}", headers=USER_HEADERS)
     return response
 
@@ -150,7 +150,7 @@ def _repay(client, advance_id, amount, repayment_date, bank_account_id=None):
 
 
 def _response_data(response):
-    return response.json()["entity"]["data"]
+    return field(response.json(), "data")
 
 
 def _advance(db, advance_id):

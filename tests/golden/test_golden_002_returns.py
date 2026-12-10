@@ -12,6 +12,7 @@ from database import get_db, Base, init_db
 import database, models
 from golden_helpers import make_engine, _get_id
 from independent_accounting_engine import calculate, Facts, Purchase, Sale, Return, FixedAsset, Expense, CashFlow
+from helpers import field
 
 _engine, _SessionLocal = make_engine()
 ACCT_ID, H = 1, {"X-Account-ID": "1", "X-Operator": "golden_test"}
@@ -94,7 +95,7 @@ class TestGolden002:
             "items":[{"product_id":s["p"],"quantity":int(QTY),"unit_price":100,"tax_rate":float(VAT_RATE)}],
         }, headers=H)
         assert r.status_code in (200,201), f"Invoice fail: {r.text}"
-        inv_in = r.json()["entity"]["data"]
+        inv_in = field(r.json(), "data")
         s["inv_in"] = inv_in["id"]; s["po"] = inv_in["related_order_id"]
 
         # 2. 认证进项发票（一般纳税人抵扣进项税）
@@ -138,7 +139,7 @@ class TestGolden002:
             "items":[{"product_id":s["p"],"quantity":int(SQTY),"unit_price":200,"tax_rate":float(VAT_RATE)}],
         }, headers=H)
         assert r.status_code in (200,201), f"Sale invoice fail: {r.text}"
-        s["so"] = r.json()["entity"]["data"]["related_order_id"]
+        s["so"] = field(r.json(), "data", "related_order_id")
 
         # 6. 收款
         r = c.post("/api/receipts", json={

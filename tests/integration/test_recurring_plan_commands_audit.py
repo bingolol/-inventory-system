@@ -14,6 +14,7 @@ from commands.recurring_expense_commands import request_body_fingerprint
 from commands.recurring_plan_commands import CreateRecurringPlan, MarkRecurringPlanPeriod
 from errors import BusinessError, ErrorCode
 from uow import unit_of_work
+from helpers import field
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 HEADERS_AI = {"X-Account-ID": "1", "X-Operator": "ai"}
@@ -116,14 +117,14 @@ class TestRecurringPlanCommandAudit:
         payload = _payload(request_id='req-audit-replay')
         first = client.post('/api/recurring-expense-plans', json=payload, headers=HEADERS_AI)
         assert first.status_code == 200, first.text
-        plan_id = first.json()["entity"]["id"]
+        plan_id = field(first.json(), "id")
         db.expire_all()
         assert len(_logs(db, 'recurring_expense_plan', plan_id)) == 1
 
         second = client.post('/api/recurring-expense-plans', json=payload, headers=HEADERS_AI)
         assert second.status_code == 200, second.text
         assert second.json()["idempotent"] is True, "重试契约不能因留痕而变"
-        assert second.json()["entity"]["id"] == plan_id
+        assert field(second.json(), "id") == plan_id
         db.expire_all()
         assert len(_logs(db, 'recurring_expense_plan', plan_id)) == 1
 

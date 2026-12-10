@@ -15,7 +15,7 @@ import uuid
 
 import pytest
 
-from helpers import make_headers
+from helpers import make_headers, field
 from factories import api_create_customer, api_create_product, api_create_supplier
 from models import BankTransaction, Payment, Receipt
 from schemas.payment import PaymentOut
@@ -62,7 +62,7 @@ def _purchase(client, supplier_name, product_id):
                    "unit_price": "100.00", "tax_rate": "0.01"}],
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), resp.text
-    return resp.json()["entity"]["data"]["related_order_id"]
+    return field(resp.json(), "data", "related_order_id")
 
 
 def _sale(client, customer_name, product_id):
@@ -81,7 +81,7 @@ def _sale(client, customer_name, product_id):
                    "unit_price": "100.00", "tax_rate": "0.01"}],
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), resp.text
-    return resp.json()["entity"]["sale_order_id"]
+    return field(resp.json(), "sale_order_id")
 
 
 def _bank_account(client):
@@ -112,7 +112,7 @@ def _create_receipt(client, sale_id, bank_id):
         "bank_account_id": bank_id,
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), resp.text
-    return resp.json()["entity"]["entity_id"]
+    return field(resp.json(), "entity_id")
 
 
 class Test来源与核销对象分列:
@@ -152,7 +152,7 @@ class Test来源与核销对象分列:
             "bank_account_id": bank_id,
         }, headers=HEADERS)
         assert resp.status_code in (200, 201), resp.text
-        payment_id = resp.json()["entity"]["entity_id"]
+        payment_id = field(resp.json(), "entity_id")
 
         row = db.query(Payment).filter(Payment.id == payment_id).first()
         assert row is not None
@@ -215,7 +215,7 @@ class Test无银行流水时来源落显式缺口:
             "bank_account_id": None,
         }, headers=HEADERS)
         assert resp.status_code in (200, 201), resp.text
-        receipt_id = resp.json()["entity"]["entity_id"]
+        receipt_id = field(resp.json(), "entity_id")
 
         row = db.query(Receipt).filter(Receipt.id == receipt_id).first()
         assert row.bank_transaction_id is None

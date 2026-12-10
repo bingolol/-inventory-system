@@ -51,7 +51,7 @@ def test_create_purchase_order_requires_inventory_account(db):
     """采购建单缺库存科目时显式拒绝，不再由凭证层猜 1405。"""
     with pytest.raises(BusinessError) as caught:
         dispatch(CreateOrder(
-            order_type="purchase", account_id=get_account_id(), operator="test",
+            order_type="purchase", account_id=get_account_id(), operator="user",
             items=[], business_date=datetime(2026, 11, 1),
             auto_generated_from="INV-FIXTURE",
         deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
@@ -61,7 +61,7 @@ def test_create_purchase_order_requires_inventory_account(db):
 
     with pytest.raises(BusinessError) as invalid:
         dispatch(CreateOrder(
-            order_type="purchase", account_id=get_account_id(), operator="test",
+            order_type="purchase", account_id=get_account_id(), operator="user",
             items=[], business_date=datetime(2026, 11, 1),
             auto_generated_from="INV-FIXTURE", inventory_account_code="9999",
         deduct_inventory=True, has_invoice=True, payment_method='company', payment_status='unpaid'), db)
@@ -100,7 +100,7 @@ def test_surcharge_correction_saves_notes_without_amount_change(db):
 
     from commands.tax_declaration_commands import DeclareSurcharge
     dispatch(DeclareSurcharge(
-        account_id=account_id, operator="test", period="2026-Q2",
+        account_id=account_id, operator="user", period="2026-Q2",
         urban_construction_tax_l1=Decimal("7.00"), education_surcharge_l1=Decimal("3.00"),
         local_education_surcharge_l1=Decimal("2.00"),
         declared_at=datetime(2026, 7, 8, 9, 0), notes="补录申报回执",
@@ -140,7 +140,7 @@ def test_purchase_inventory_account_can_be_filled_before_completion(db):
     db.commit()
 
     dispatch(UpdateOrderFields(
-        order_type="purchase", account_id=account_id, operator="test",
+        order_type="purchase", account_id=account_id, operator="user",
         order_id=pending.id, inventory_account_code="1403",
     ), db)
     db.commit()
@@ -149,7 +149,7 @@ def test_purchase_inventory_account_can_be_filled_before_completion(db):
 
     with pytest.raises(BusinessError) as caught:
         dispatch(UpdateOrderFields(
-            order_type="purchase", account_id=account_id, operator="test",
+            order_type="purchase", account_id=account_id, operator="user",
             order_id=completed.id, inventory_account_code="1403",
         ), db)
     assert "已完成入账" in caught.value.message
@@ -157,7 +157,7 @@ def test_purchase_inventory_account_can_be_filled_before_completion(db):
     from commands.orders import RestoreOrder
     with pytest.raises(BusinessError) as restore:
         dispatch(RestoreOrder(
-            order_type="purchase", account_id=account_id, operator="test",
+            order_type="purchase", account_id=account_id, operator="user",
             order_id=pending.id,
         ), db)
     assert "只有已取消" in restore.value.message
@@ -191,7 +191,7 @@ def test_pending_purchase_completed_posts_journal_with_filled_account(db):
     db.commit()
 
     dispatch(UpdateOrderFields(
-        order_type="purchase", account_id=account_id, operator="test",
+        order_type="purchase", account_id=account_id, operator="user",
         order_id=order.id, inventory_account_code="1403", status=OrderStatus.COMPLETED,
     ), db)
     db.commit()
@@ -217,7 +217,7 @@ def test_cancelled_purchase_restore_generates_new_positive_entry(db):
     product = make_product(db, account_id, purchase_price=Decimal("100"))
     supplier = make_supplier(db, account_id)
     order = dispatch(CreateOrder(
-        order_type="purchase", account_id=account_id, operator="test",
+        order_type="purchase", account_id=account_id, operator="user",
         supplier_id=supplier.id, business_date=datetime(2026, 11, 1),
         items=[{"product_id": product.id, "quantity_l1": 1,
                 "unit_price_l1": Decimal("100.00"), "tax_rate_l1": Decimal("0")}],
@@ -233,13 +233,13 @@ def test_cancelled_purchase_restore_generates_new_positive_entry(db):
     assert len([m for m in moves() if not m.is_reversal]) == 1
 
     dispatch(CancelOrder(
-        order_type="purchase", account_id=account_id, operator="test", order_id=order.id,
+        order_type="purchase", account_id=account_id, operator="user", order_id=order.id,
     ), db)
     db.commit()
     assert any(m.is_reversal for m in moves())
 
     dispatch(RestoreOrder(
-        order_type="purchase", account_id=account_id, operator="test", order_id=order.id,
+        order_type="purchase", account_id=account_id, operator="user", order_id=order.id,
     ), db)
     db.commit()
 
@@ -277,7 +277,7 @@ def test_restore_purchase_order_rebuilds_completed_entry(db):
     db.commit()
 
     dispatch(RestoreOrder(
-        order_type="purchase", account_id=account_id, operator="test", order_id=order.id,
+        order_type="purchase", account_id=account_id, operator="user", order_id=order.id,
     ), db)
     db.commit()
     db.refresh(order)
@@ -311,7 +311,7 @@ def test_invoice_update_rejects_half_related_link(db):
     for half_link in ({"related_order_id": 123}, {"related_order_type": "purchase_order"}):
         with pytest.raises(BusinessError) as caught:
             dispatch(UpdateInvoice(
-                account_id=account_id, operator="test", invoice_id=invoice.id,
+                account_id=account_id, operator="user", invoice_id=invoice.id,
                 **half_link,
             ), db)
         assert caught.value.code == ErrorCode.VALIDATION_ERROR
@@ -341,7 +341,7 @@ def test_invoice_update_rejects_nonexistent_related_order(db):
 
     with pytest.raises(BusinessError) as caught:
         dispatch(UpdateInvoice(
-            account_id=account_id, operator="test", invoice_id=invoice.id,
+            account_id=account_id, operator="user", invoice_id=invoice.id,
             related_order_type="purchase_order", related_order_id=999999,
         ), db)
 

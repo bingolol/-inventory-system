@@ -2,7 +2,7 @@
 
 import hashlib
 
-from helpers import add_order_action, get_account_id, get_entity_id, make_headers
+from helpers import add_order_action, get_account_id, get_entity_id, make_headers, field
 
 
 PDF = b"%PDF-1.4\nfictitious agent evidence\n%%EOF"
@@ -49,13 +49,13 @@ def test_agent_links_original_to_existing_invoice_without_duplicate(client):
     linked = client.patch(f"/api/intakes/{intake['id']}", headers=ai,
                           json={"certification_status": 'n_a', "is_red_invoice": False, "invoice_no": "FICTIONAL-INVOICE-01"})
     assert linked.status_code == 200, linked.text
-    assert linked.json()["entity"]["status"] == "linked"
-    assert linked.json()["entity"]["invoice_id"] == invoice_id
+    assert field(linked.json(), "status") == "linked"
+    assert field(linked.json(), "invoice_id") == invoice_id
     duplicate = client.post("/api/intakes/upload", headers=ai,
                             files={"file": ("copy.pdf", PDF, "application/pdf")})
     assert duplicate.status_code == 200, duplicate.text
-    assert duplicate.json()["entity"]["id"] == intake["id"]
-    assert duplicate.json()["entity"]["duplicate"] is True
+    assert field(duplicate.json(), "id") == intake["id"]
+    assert field(duplicate.json(), "duplicate") is True
     downloaded = client.get(f"/api/intakes/{intake['id']}/file", headers=ai)
     assert downloaded.status_code == 200
     assert hashlib.sha256(downloaded.content).digest() == hashlib.sha256(PDF).digest()
@@ -68,7 +68,7 @@ def test_agent_access_is_isolated_by_account_and_instance(client):
     upload = client.post("/api/intakes/upload", headers=ai,
                          files={"file": ("first.pdf", PDF, "application/pdf")})
     assert upload.status_code == 200, upload.text
-    intake_id = upload.json()["entity"]["id"]
+    intake_id = field(upload.json(), "id")
     other = client.post("/api/accounts", headers=_headers(client, "user"),
                         json={"taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', "name": "虚构另一账本", "code": "agent-intake-other", "type": "company"})
     assert other.status_code == 200, other.text
@@ -80,8 +80,8 @@ def test_agent_access_is_isolated_by_account_and_instance(client):
     same_in_other = client.post("/api/intakes/upload", headers=other_ai,
                                 files={"file": ("second.pdf", PDF, "application/pdf")})
     assert same_in_other.status_code == 200, same_in_other.text
-    assert same_in_other.json()["entity"]["id"] != intake_id
-    assert same_in_other.json()["entity"]["duplicate"] is False
+    assert field(same_in_other.json(), "id") != intake_id
+    assert field(same_in_other.json(), "duplicate") is False
     wrong_instance = {**ai, "X-Instance-ID": "fictional-wrong-instance"}
     response = client.post("/api/intakes/upload", headers=wrong_instance,
                            files={"file": ("wrong.pdf", b"%PDF-wrong-instance", "application/pdf")})
@@ -93,7 +93,7 @@ def test_agent_cannot_post_or_delete_intake_through_unapproved_routes(client):
     ai = _headers(client)
     upload = client.post("/api/intakes/upload", headers=ai,
                          files={"file": ("pending.pdf", PDF, "application/pdf")})
-    intake_id = upload.json()["entity"]["id"]
+    intake_id = field(upload.json(), "id")
     for method, path in (("POST", f"/api/intakes/{intake_id}/post"),
                          ("DELETE", f"/api/intakes/{intake_id}"),
                          ("POST", f"/api/intakes/{intake_id}/business/execute")):

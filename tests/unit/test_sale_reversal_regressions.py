@@ -386,7 +386,7 @@ class TestFix12RedInvoiceNoDoubleReverse:
             return_date="2026-06-20",
             reason="部分退货测试",
             items=[{"product_id": 1, "quantity": 3}],
-            operator="test",
+            operator="user",
         )
         db.flush()
 
@@ -442,7 +442,7 @@ class TestFix12RedInvoiceNoDoubleReverse:
             account_id=1, original_invoice_id=invoice.id,
             red_invoice_id=red_invoice.id,
             reason="红字发票测试",
-        operator="test")
+        operator="user")
         rev_cmd.account_id = 1
         rev_cmd.operator = "test"
         from commands.orders._invoice import ReverseInvoiceHandler
@@ -545,7 +545,7 @@ class TestFix12RedInvoiceNoDoubleReverse:
             account_id=1, original_invoice_id=invoice.id,
             red_invoice_id=red_invoice.id,
             reason="整单红冲测试",
-        operator="test")
+        operator="user")
         rev_cmd.account_id = 1
         rev_cmd.operator = "test"
         from commands.orders._invoice import ReverseInvoiceHandler
@@ -604,7 +604,7 @@ class TestReverseInvoiceIdentity:
         return_sale_order(
             db=db, account_id=1, order_id=so.id, return_date="2026-06-18",
             reason="部分退货测试", items=[{"product_id": 1, "quantity": 3}],
-            operator="test",
+            operator="user",
         )
         db.flush()
 
@@ -657,7 +657,7 @@ class TestReverseInvoiceIdentity:
         # 5. 红字发票冲红剩余 7 件
         rev_cmd = ReverseInvoice(
             account_id=1, original_invoice_id=invoice.id,
-            red_invoice_id=red_invoice.id, reason="红字发票身份测试", operator="test")
+            red_invoice_id=red_invoice.id, reason="红字发票身份测试", operator="user")
         rev_cmd.account_id = 1
         rev_cmd.operator = "test"
         from commands.orders._invoice import ReverseInvoiceHandler

@@ -176,7 +176,7 @@ class TestFix8InventoryAdjustmentAccount:
             account_id=1, product_id=1, quantity=90,
             reason="盘亏测试", unit_cost=100,
             adjust_date="2026-06-15",
-            gain_account_code='6601', operator="test")
+            gain_account_code='6601', operator="user")
         from commands.product_commands import AdjustInventoryHandler
         handler = AdjustInventoryHandler()
         handler.handle(cmd, db)
@@ -203,7 +203,7 @@ class TestFix8InventoryAdjustmentAccount:
             account_id=1, product_id=1, quantity=110,
             reason="盘盈测试", unit_cost=100,
             adjust_date="2026-06-15",
-            gain_account_code='6601', operator="test")
+            gain_account_code='6601', operator="user")
         from commands.product_commands import AdjustInventoryHandler
         handler = AdjustInventoryHandler()
         handler.handle(cmd, db)

@@ -5,7 +5,7 @@ import pytest
 import xlrd
 from io import BytesIO
 
-from helpers import make_headers
+from helpers import make_headers, field
 
 HEADERS = make_headers()
 
@@ -94,7 +94,7 @@ class TestCWBBXQYKJZZ:
                 "bank_name": "测试银行", "account_number": bank_no, "description": ""
             }, headers=HEADERS)
             assert bank_resp.status_code in (200, 201)
-            bank_account_id = bank_resp.json()["entity"]["id"]
+            bank_account_id = field(bank_resp.json(), "id")
             ids_to_clean["bank_account"] = bank_account_id
 
             # 销售收款 -> CF01
@@ -107,7 +107,7 @@ class TestCWBBXQYKJZZ:
                 "purchase_price": 10, "sale_price": 20, "unit": "个",
             }, headers=HEADERS)
             assert product_resp.status_code in (200, 201), product_resp.text
-            product_id = product_resp.json()["entity"]["data"]["id"]
+            product_id = field(product_resp.json(), "data", "id")
             ids_to_clean["product"] = product_id
 
             sale_resp = client.post("/api/sales/no-invoice", json={
@@ -118,7 +118,7 @@ class TestCWBBXQYKJZZ:
                 "idempotency_key": f"cf-sale-{tag}",
             }, headers=HEADERS)
             assert sale_resp.status_code in (200, 201), sale_resp.text
-            sale_order_id = sale_resp.json()["entity"]["entity_id"]
+            sale_order_id = field(sale_resp.json(), "entity_id")
             ids_to_clean["sale_order"] = sale_order_id
             receipt_resp = client.post("/api/receipts", json={
                 "receipt_type": "sale", "related_entity_type": "sale_order",
@@ -127,7 +127,7 @@ class TestCWBBXQYKJZZ:
                 "bank_account_id": bank_account_id, "description": "销售收款"
             }, headers=HEADERS)
             assert receipt_resp.status_code in (200, 201)
-            ids_to_clean["receipt"] = receipt_resp.json()["entity"]["entity_id"]
+            ids_to_clean["receipt"] = field(receipt_resp.json(), "entity_id")
 
             # 费用付款 -> CF06（先建费用，付款才能解析应付对方）
             expense_resp = client.post("/api/expenses", json={
@@ -137,7 +137,7 @@ class TestCWBBXQYKJZZ:
                 "description": "办公费",
             }, headers=HEADERS)
             assert expense_resp.status_code in (200, 201), expense_resp.text
-            expense_id = expense_resp.json()["entity"]["entity_id"]
+            expense_id = field(expense_resp.json(), "entity_id")
             payment_resp = client.post("/api/payments", json={
                 "withholding_tax_amount": 0,
                 "payment_type": "expense", "related_entity_type": "expense", "related_entity_id": expense_id,
@@ -145,7 +145,7 @@ class TestCWBBXQYKJZZ:
                 "bank_account_id": bank_account_id, "description": "办公费"
             }, headers=HEADERS)
             assert payment_resp.status_code in (200, 201), payment_resp.text
-            ids_to_clean["payment_expense"] = payment_resp.json()["entity"]["entity_id"]
+            ids_to_clean["payment_expense"] = field(payment_resp.json(), "entity_id")
 
             # 工资付款 -> CF04
             salary_resp = client.post("/api/payments", json={
@@ -154,7 +154,7 @@ class TestCWBBXQYKJZZ:
                 "bank_account_id": bank_account_id, "description": "工资", "withholding_tax_amount": 0
             }, headers=HEADERS)
             assert salary_resp.status_code in (200, 201)
-            ids_to_clean["payment_salary"] = salary_resp.json()["entity"]["entity_id"]
+            ids_to_clean["payment_salary"] = field(salary_resp.json(), "entity_id")
 
             resp = client.get("/api/financial-reports/cwbb-xqykjzz?report_type=monthly&date=2026-06-30", headers=HEADERS)
             assert resp.status_code == 200

@@ -312,7 +312,7 @@ class TestBankReconciliationBlocker:
         # handle 侧对照：同一份数据下月结命令也必须以同一错误码拒绝
         with pytest.raises(BusinessError) as failure:
             MonthEndCloseHandler().handle(
-                MonthEndClose(account_id=1, operator="test", period=PERIOD,
+                MonthEndClose(account_id=1, operator="user", period=PERIOD,
                               require_confirm=False), db)
         assert failure.value.code is ErrorCode.VALIDATION_ERROR
         assert "银行对账未完成" in failure.value.data["details"]
@@ -353,7 +353,7 @@ class TestBankReconciliationBlocker:
         savepoint = db.begin_nested()
         try:
             MonthEndCloseHandler().handle(
-                MonthEndClose(account_id=1, operator="test", period=PERIOD,
+                MonthEndClose(account_id=1, operator="user", period=PERIOD,
                               require_confirm=False), db)
         except BusinessError as failure:
             raised = failure

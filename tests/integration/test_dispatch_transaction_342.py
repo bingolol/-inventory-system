@@ -17,7 +17,7 @@ from schemas.expense import ExpenseCreate
 
 
 def _expense(db, amount='12.34', category='房租'):
-    return dispatch(CreateExpense(account_id=1, operator='test', expense=ExpenseCreate(
+    return dispatch(CreateExpense(account_id=1, operator='user', expense=ExpenseCreate(
         functional_category='管理费用', category=category, amount=amount,
         expense_date='2026-07-10', payment_method='company', payment_status='unpaid',
     )), db)

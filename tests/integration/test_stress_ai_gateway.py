@@ -115,28 +115,25 @@ class TestMiddlewareStackMixedLoad:
     """中间件栈混合负载 — 真实分流验证"""
 
     def test_30_mixed_requests_correct_routing(self, client):
-        """30 次混合请求(GET/AI写/user写/规范写)全部正确分流"""
+        """30 次混合请求(GET/无头写/AI 写/user 写)全部正确分流。
+
+        边界口径：只允许前端（X-Operator: user）与 MCP 两种操作入口，
+        AI 侧 HTTP 写通道已关闭——曾是白名单的 /quick 现在同样 403。
+        """
         ai_h = {"X-Account-ID": "1", "X-Operator": "ai"}
         user_h = {"X-Account-ID": "1", "X-Operator": "user"}
         pid = ensure_test_product(1)
-        results = {"get": 0, "ai_block": 0, "user_pass": 0, "ai_pass": 0}
+        results = {"get": 0, "ai_block": 0, "user_pass": 0}
         for i in range(30):
             # GET 全放行
             r = client.get("/api/invoices?limit=1", headers=ai_h)
             assert r.status_code == 200
             results["get"] += 1
-            # AI 非规范写 → 403
+            # AI 写（含曾是白名单的 /quick）→ 一律 403
             r = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, }, headers=ai_h)
             assert r.status_code == 403
             results["ai_block"] += 1
-            # user 写 → 放行(进入业务层)
-            r = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, }, headers=user_h)
-            # 同上：载荷不完整 → 业务层 422，不是网关 403
-            assert r.status_code == 422, r.text
-            results["user_pass"] += 1
-            # AI 规范写 /quick → 放行(进入业务层)
             r = client.post("/api/invoices/quick", json={
-
                 "certification_status": 'n_a',
                 "is_red_invoice": False,
                 "invoice_no": _uniq("MX-INV", i), "direction": "out",
@@ -148,7 +145,10 @@ class TestMiddlewareStackMixedLoad:
                 "sale_order_action": "auto_create",
                 "items": [{"product_id": pid, "quantity": 1, "unit_price": "100.00", "tax_rate": "0.13"}],
             }, headers=ai_h)
-            # /quick 是白名单端点，载荷完整时正常建单 → 200
-            assert r.status_code == 200, r.text
-            results["ai_pass"] += 1
+            assert r.status_code == 403, r.text
+            results["ai_block"] += 1
+            # user 写 → 放行(进入业务层)：载荷不完整 → 业务层 422，不是网关 403
+            r = client.post("/api/invoices", json={"certification_status": 'n_a', "is_red_invoice": False, }, headers=user_h)
+            assert r.status_code == 422, r.text
+            results["user_pass"] += 1
         assert sum(results.values()) == 120

@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from tests.helpers import headers
 from schemas.finance import FixedAssetOut
 from schemas.invoice import FixedAssetBlock
+from helpers import field
 
 
 

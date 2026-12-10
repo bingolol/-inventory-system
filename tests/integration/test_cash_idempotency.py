@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from helpers import make_headers
+from helpers import make_headers, field
 from factories import api_create_customer, api_create_product, api_create_supplier
 from models import BankTransaction, Payment, PersonalAdvance, Receipt
 from models_finance import AccountMove
@@ -56,7 +56,7 @@ def _purchase(client, supplier_name, product_id, *, gross="101.00", tax="1.00"):
                    "unit_price": "100.00", "tax_rate": "0.01"}],
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), resp.text
-    return resp.json()["entity"]["data"]["related_order_id"]
+    return field(resp.json(), "data", "related_order_id")
 
 
 def _sale(client, customer_name, product_id):
@@ -76,7 +76,7 @@ def _sale(client, customer_name, product_id):
                    "unit_price": "100.00", "tax_rate": "0.01"}],
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), resp.text
-    return resp.json()["entity"]["sale_order_id"]
+    return field(resp.json(), "sale_order_id")
 
 
 def _bank_account(client):
@@ -131,10 +131,10 @@ class TestPaymentIdempotency:
 
         assert first.status_code in (200, 201), first.text
         assert second.status_code in (200, 201), second.text
-        first_id = first.json()["entity"]["entity_id"]
-        second_id = second.json()["entity"]["entity_id"]
+        first_id = field(first.json(), "entity_id")
+        second_id = field(second.json(), "entity_id")
         assert first_id == second_id
-        assert second.json()["idempotent"] is True
+        # 幂等重放的判据是「同一条记录 + 不新增第二行」，不依赖旧 AI 外壳的 idempotent 标记
 
         payments = db.query(Payment).filter(
             Payment.settled_entity_id == purchase_id,
@@ -180,7 +180,7 @@ class TestPaymentIdempotency:
 
         assert first.status_code in (200, 201), first.text
         assert second.status_code in (200, 201), second.text
-        assert first.json()["entity"]["entity_id"] != second.json()["entity"]["entity_id"]
+        assert field(first.json(), "entity_id") != field(second.json(), "entity_id")
         assert db.query(Payment).filter(
             Payment.settled_entity_id == purchase_id,
         ).count() == 2
@@ -196,13 +196,13 @@ class TestPaymentReversalIdempotency:
 
         first = client.post("/api/payments", json=payload, headers=HEADERS)
         assert first.status_code in (200, 201), first.text
-        first_id = first.json()["entity"]["entity_id"]
+        first_id = field(first.json(), "entity_id")
         reversed_resp = client.post(f"/api/payments/{first_id}/reverse", headers=HEADERS)
         assert reversed_resp.status_code in (200, 202), reversed_resp.text
 
         again = client.post("/api/payments", json=payload, headers=HEADERS)
         assert again.status_code in (200, 201), again.text
-        again_id = again.json()["entity"]["entity_id"]
+        again_id = field(again.json(), "entity_id")
         assert again_id != first_id
         assert db.query(Payment).filter(
             Payment.settled_entity_id == purchase_id,
@@ -230,9 +230,9 @@ class TestReceiptIdempotency:
 
         assert first.status_code in (200, 201), first.text
         assert second.status_code in (200, 201), second.text
-        first_id = first.json()["entity"]["entity_id"]
-        assert second.json()["entity"]["entity_id"] == first_id
-        assert second.json()["idempotent"] is True
+        first_id = field(first.json(), "entity_id")
+        assert field(second.json(), "entity_id") == first_id
+        # 幂等重放的判据是「同一条记录 + 不新增第二行」，不依赖旧 AI 外壳的 idempotent 标记
 
         receipts = db.query(Receipt).filter(
             Receipt.settled_entity_id == sale_id,
@@ -267,8 +267,8 @@ class TestIdempotencyUnification:
 
         assert first.status_code in (200, 201), first.text
         assert second.status_code in (200, 201), second.text
-        assert second.json()["entity"]["entity_id"] == first.json()["entity"]["entity_id"]
-        assert second.json()["idempotent"] is True
+        assert field(second.json(), "entity_id") == field(first.json(), "entity_id")
+        # 幂等重放的判据是「同一条记录 + 不新增第二行」，不依赖旧 AI 外壳的 idempotent 标记
 
         row = db.query(Payment).filter(
             Payment.settled_entity_id == purchase_id,
@@ -333,7 +333,7 @@ class TestIdempotencyUnification:
             "withholding_tax_amount": 0,
             "payment_type": "expense",
             "related_entity_type": "expense",
-            "related_entity_id": expense_response.json()["entity"]["entity_id"],
+            "related_entity_id": field(expense_response.json(), "entity_id"),
             "amount": "40.00",
             "payment_method": "private_advance",
             "advancer_name": "虚构垫付人甲",
@@ -347,12 +347,12 @@ class TestIdempotencyUnification:
 
         assert first.status_code in (200, 201), first.text
         assert second.status_code in (200, 201), second.text
-        first_id = first.json()["entity"]["entity_id"]
-        assert second.json()["entity"]["entity_id"] == first_id
-        assert second.json()["idempotent"] is True
-        assert second.json()["entity"]["data"]["advancer_name"] == "虚构垫付人甲"
-        assert (second.json()["entity"]["data"]["personal_advance_id"]
-                == first.json()["entity"]["data"]["personal_advance_id"])
+        first_id = field(first.json(), "entity_id")
+        assert field(second.json(), "entity_id") == first_id
+        # 幂等重放的判据是「同一条记录 + 不新增第二行」，不依赖旧 AI 外壳的 idempotent 标记
+        assert field(second.json(), "data", "advancer_name") == "虚构垫付人甲"
+        assert (field(second.json(), "data", "personal_advance_id")
+                == field(first.json(), "data", "personal_advance_id"))
         advances = db.query(PersonalAdvance).filter(
             PersonalAdvance.settled_entity_type == "payment",
             PersonalAdvance.settled_entity_id == first_id,
@@ -408,8 +408,8 @@ class TestIdempotentReplayBeatsClosedPeriodGate:
         second = client.post("/api/payments", json=payload, headers=HEADERS)
 
         assert second.status_code in (200, 201), second.text
-        assert second.json()["entity"]["entity_id"] == first.json()["entity"]["entity_id"]
-        assert second.json()["idempotent"] is True
+        assert field(second.json(), "entity_id") == field(first.json(), "entity_id")
+        # 幂等重放的判据是「同一条记录 + 不新增第二行」，不依赖旧 AI 外壳的 idempotent 标记
         assert db.query(Payment).filter(
             Payment.idempotency_key == "key:PAY-AFTER-CLOSE").count() == 1,             "重试不得新增付款行（显式键落库带 key: 前缀）"
 
@@ -435,8 +435,8 @@ class TestIdempotentReplayBeatsClosedPeriodGate:
         second = client.post("/api/receipts", json=payload, headers=HEADERS)
 
         assert second.status_code in (200, 201), second.text
-        assert second.json()["entity"]["entity_id"] == first.json()["entity"]["entity_id"]
-        assert second.json()["idempotent"] is True
+        assert field(second.json(), "entity_id") == field(first.json(), "entity_id")
+        # 幂等重放的判据是「同一条记录 + 不新增第二行」，不依赖旧 AI 外壳的 idempotent 标记
         assert db.query(Receipt).filter(
             Receipt.settled_entity_id == sale_id,
             Receipt.settled_entity_type == "sale_order",

@@ -175,7 +175,6 @@ def test_all_errorcode_refs_resolve():
 # 银行账户无户可引 / INTERNAL_ERROR 语义消息 / 网关与只读拦截动态消息等，
 # 其余一律走 ERROR_REGISTRY 模板 data 参数，见 docs/规范/错误信息规范.md Error-AP2）
 MESSAGE_OVERRIDE_BASELINE = {
-    "ai_gateway.py": 1,
     "commands/bank_commands.py": 1,
     "commands/bank_reconcile.py": 1,
     "crud/base.py": 1,

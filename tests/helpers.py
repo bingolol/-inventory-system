@@ -13,9 +13,37 @@ FIXED_DATE = datetime(2026, 1, 15)
 PAID_IN_FULL_HINT = "该单据已付清，剩余应付 0 元"
 
 
-def make_headers(operator="test", account_id="1"):
-    """生成标准请求头"""
+def make_headers(operator="user", account_id="1"):
+    """生成标准请求头。
+
+    系统只接受两种操作入口：前端（X-Operator: user）与 MCP（不走 HTTP）。
+    测试默认用 user：业务层身份来自 Bearer 令牌，X-Operator 只声明通道。
+    """
     return {"X-Account-ID": str(account_id), "X-Operator": operator}
+
+
+def unwrap(resp_json):
+    """取响应正文，兼容「前端原样」与「旧 AI 包装外壳」两种形状。
+
+    旧测试用 "test" 身份时会被网关当成 AI，响应套上 {"ok","entity",...} 外壳。
+    测试不该依赖某一种形状：有 entity 就剥壳，没有就原样返回。
+    """
+    if isinstance(resp_json, dict) and isinstance(resp_json.get("entity"), dict):
+        return resp_json["entity"]
+    return resp_json
+
+
+def field(resp_json, *path, default=None):
+    """按路径取字段，自动剥掉可能存在的 AI 包装外壳。
+
+    用法：field(r.json(), "entity_id") / field(r.json(), "data", "id")
+    """
+    node = unwrap(resp_json)
+    for key in path:
+        if not isinstance(node, dict) or key not in node:
+            return default
+        node = node[key]
+    return node
 
 
 def extract_data(resp_json):

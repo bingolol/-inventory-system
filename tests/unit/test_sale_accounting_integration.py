@@ -78,7 +78,7 @@ class TestSaleCreateTriggersAccounting:
     def test_creates_revenue_and_cogs_journal(self, db, account, accts, product):
         invoice = dispatch(CreateInvoice(
             account_id=1,
-            operator="test",
+            operator="user",
             invoice_no="TEST-INV-SALE-001",
             direction="out",
             invoice_type="ordinary",

@@ -82,7 +82,7 @@ def _create_purchase_invoice(db, pid, qty, unit_price, tax_rate):
     tax_amount = (amount_without_tax * tax_rate).quantize(Q2)
     amount_with_tax = (amount_without_tax + tax_amount).quantize(Q2)
     return dispatch(CreateInvoice(
-        account_id=1, operator="test",
+        account_id=1, operator="user",
         invoice_no=f"INV-TS-{uuid.uuid4().hex[:8]}",
         direction="in", invoice_type="special",
         tax_rate=tax_rate,
@@ -162,7 +162,7 @@ class Test采购退货借贷同源:
         p, order_a = _setup_diluted_stock(db)
 
         dispatch(ReturnOrder(order_type="purchase",
-            account_id=1, operator="test",
+            account_id=1, operator="user",
             order_id=order_a.id,
             return_date="2026-06-20",
             reason="测试退货",
@@ -181,7 +181,7 @@ class Test采购退货借贷同源:
         p, order_a = _setup_diluted_stock(db)
 
         dispatch(ReturnOrder(order_type="purchase",
-            account_id=1, operator="test",
+            account_id=1, operator="user",
             order_id=order_a.id,
             return_date="2026-06-20",
             reason="测试退货",
@@ -216,7 +216,7 @@ class Test反向StockMove同源:
         p, order_a = _setup_diluted_stock(db)
 
         dispatch(ReturnOrder(order_type="purchase",
-            account_id=1, operator="test",
+            account_id=1, operator="user",
             order_id=order_a.id,
             return_date="2026-06-20",
             reason="测试退货",
@@ -244,7 +244,7 @@ class Test反向StockMove同源:
         p, order_a = _setup_diluted_stock(db)
 
         dispatch(ReturnOrder(order_type="purchase",
-            account_id=1, operator="test",
+            account_id=1, operator="user",
             order_id=order_a.id,
             return_date="2026-06-20",
             reason="测试退货",

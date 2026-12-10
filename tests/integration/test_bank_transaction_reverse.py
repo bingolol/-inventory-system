@@ -1,6 +1,6 @@
 """银行流水 HTTP 红冲端点行为（#302）。
 
-照现有命令全射程：手录流水无凭证 → 镜像流水冲红；AI 调用走 ConfirmMiddleware 二次确认。
+照现有命令全射程：手录流水无凭证 → 镜像流水冲红；AI 侧 HTTP 写通道已关闭（403）。
 """
 from decimal import Decimal
 import uuid
@@ -50,12 +50,18 @@ class TestBankTransactionReverse:
         ).all()
         assert len(mirrors) == 1, "重复红冲只落一笔镜像流水"
 
-    def test_ai_reverse_requires_confirm(self, client):
+    def test_ai_reverse_over_http_is_blocked(self, client):
+        """AI 侧 HTTP 写通道已关闭：红冲这类危险写对 ai 直接 403，不走确认闸。
+
+        系统只接受前端（X-Operator: user）与 MCP 两个入口；AI 要红冲流水
+        请走 MCP 的 reverse_bank_transaction 工具，不再经 HTTP 确认闸。
+        """
         _, tx_id = self._create_manual_tx(client)
         resp = client.post(f"/api/bank-transactions/{tx_id}/reverse",
                            headers={"X-Operator": "ai"})
-        assert resp.status_code == 202, resp.text
-        assert resp.json().get("confirm_token")
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
+        assert "MCP" in resp.json()["error"]["ai_instruction"]
 
     def test_interest_entry_reverse_creates_mirror_flow(self, client, db):
         client.headers["X-Account-ID"] = "1"

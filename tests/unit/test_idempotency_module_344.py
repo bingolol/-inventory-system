@@ -93,7 +93,7 @@ def test_dispatch_runs_replay_before_closed_period_gate(db):
 
     try:
         result = dispatch(_ReplayProbe(
-            account_id=1, operator="test",
+            account_id=1, operator="user",
             data={"business_date": probe_period.isoformat()}), db)
     finally:
         _registry.pop(_ReplayProbe, None)

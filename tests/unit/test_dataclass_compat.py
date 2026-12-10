@@ -9,6 +9,7 @@ import pytest
 
 from utils import dataclass_compat
 from utils.dataclass_compat import _apply_kw_only_compat, dataclass
+from helpers import field
 
 
 def _decorate_as_py38(monkeypatch, **kwargs):

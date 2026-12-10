@@ -13,6 +13,7 @@ from decimal import Decimal
 
 import models
 from models_finance import AccountMove
+from helpers import field
 
 PERIOD = "2026-06"
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
@@ -185,11 +186,11 @@ class TestRecurringPlanRequestIdHttp:
         second = self._post(client, self._payload())
         assert second.status_code == 200, second.text
 
-        assert second.json()["entity"]["id"] == first.json()["entity"]["id"]
+        assert field(second.json(), "id") == field(first.json(), "id")
         assert first.json()["idempotent"] is False
         assert second.json()["idempotent"] is True, "重试必须标记为幂等重放"
-        assert first.json()["entity"]["request_id"] == self.REQ
-        assert first.json()["entity"]["created_by"], "写入人随成功响应可回查"
+        assert field(first.json(), "request_id") == self.REQ
+        assert field(first.json(), "created_by"), "写入人随成功响应可回查"
         assert len(client.get('/api/recurring-expense-plans',
                               headers=HEADERS).json()) == 1
 
@@ -211,7 +212,7 @@ class TestRecurringPlanRequestIdHttp:
         err = _error(conflict)
         assert err["code"] == "EXPENSE_PLAN_REQUEST_ID_CONFLICT"
         assert err["data"]["request_id"] == self.REQ
-        assert err["data"]["plan_id"] == created.json()["entity"]["id"]
+        assert err["data"]["plan_id"] == field(created.json(), "id")
         assert len(client.get('/api/recurring-expense-plans',
                               headers=HEADERS).json()) == 1
 
@@ -225,7 +226,7 @@ class TestRecurringPlanRequestIdHttp:
         other = self._post(client, self._payload(), headers=HEADERS_AI_2)
         assert other.status_code == 200, other.text
 
-        assert other.json()["entity"]["id"] != first.json()["entity"]["id"]
+        assert field(other.json(), "id") != field(first.json(), "id")
         assert len(client.get('/api/recurring-expense-plans',
                               headers=HEADERS).json()) == 1
         assert len(client.get('/api/recurring-expense-plans',
@@ -279,5 +280,5 @@ class TestRecurringPlanRequestIdHttp:
         a = self._post(client, self._payload(request_id=None))
         b = self._post(client, self._payload(request_id=None))
         assert a.status_code == 200 and b.status_code == 200
-        assert a.json()["entity"]["id"] != b.json()["entity"]["id"]
-        assert a.json()["entity"]["request_id"] is None, "不带号时响应如实为空"
+        assert field(a.json(), "id") != field(b.json(), "id")
+        assert field(a.json(), "request_id") is None, "不带号时响应如实为空"

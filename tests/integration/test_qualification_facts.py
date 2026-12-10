@@ -14,7 +14,7 @@ from decimal import Decimal
 
 import models_finance
 import pytest
-from helpers import make_headers
+from helpers import make_headers, field
 
 from enums import QualificationStatus
 from policy.qualification import (
