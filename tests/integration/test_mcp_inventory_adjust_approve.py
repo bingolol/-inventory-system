@@ -11,7 +11,7 @@ import pytest
 
 import models
 from errors import BusinessError, ErrorCode
-from helpers import get_account_id
+from helpers import assert_tools_registered, get_account_id
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 
@@ -93,10 +93,8 @@ class Test工具契约登记:
     def test_两个工具同时登记在模板与处理器里(self, mcp):
         """缺任一处就不会被 tools/list 暴露。"""
         tools, _ = mcp
-        names = [template["name"] for template in tools.TOOL_TEMPLATES]
-        for name in ("adjust_inventory", "approve_inventory_adjustment"):
-            assert name in names
-            assert name in tools.TOOL_HANDLERS
+        missing = assert_tools_registered(tools, ("adjust_inventory", "approve_inventory_adjustment"))
+        assert not missing['missing_templates'] and not missing['missing_handlers'], missing
 
     def test_契约从后端模型派生且合法值取命令层真相源(self, mcp):
         """合法值不许在工具里另抄一份；product_id 是 HTTP 路径参数，必须单列进契约。"""

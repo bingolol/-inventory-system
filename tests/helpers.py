@@ -168,3 +168,16 @@ def assert_component_field_set(components):
     for item in components:
         assert COMPONENT_FIELDS <= set(item), item
         assert set(item) <= COMPONENT_FIELDS | COMPONENT_OPTIONAL_FIELDS, item
+
+
+def assert_tools_registered(tools, names):
+    """MCP 工具必须同时登记在 TOOL_TEMPLATES（契约）与 TOOL_HANDLERS（实现）。
+
+    缺任一处就不会被 tools/list 暴露。返回缺失项清单（空 = 全部登记），
+    由调用方显式断言——测试正文必须自带判据，不能只靠辅助函数里的隐式断言。
+    断言正文只此一份（护栏 G-27 拦跨文件重复用例）。
+    """
+    templates = {template["name"] for template in tools.TOOL_TEMPLATES}
+    missing_templates = [name for name in names if name not in templates]
+    missing_handlers = [name for name in names if name not in tools.TOOL_HANDLERS]
+    return {"missing_templates": missing_templates, "missing_handlers": missing_handlers}

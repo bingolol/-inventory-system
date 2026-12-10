@@ -10,7 +10,7 @@ import pytest
 
 import models
 from errors import BusinessError, ErrorCode
-from helpers import get_account_id
+from helpers import assert_tools_registered, get_account_id
 
 
 @pytest.fixture
@@ -48,11 +48,9 @@ class Test工具契约登记:
     def test_三个工具同时登记在模板与处理器里(self, mcp):
         """缺任一处就不会被 tools/list 暴露。"""
         tools, _ = mcp
-        names = [template["name"] for template in tools.TOOL_TEMPLATES]
-        for name in ("upload_invoice_intake", "create_no_invoice_purchase",
-                     "create_no_invoice_sale"):
-            assert name in names
-            assert name in tools.TOOL_HANDLERS
+        missing = assert_tools_registered(tools, ("upload_invoice_intake", "create_no_invoice_purchase",
+                                        "create_no_invoice_sale"))
+        assert not missing['missing_templates'] and not missing['missing_handlers'], missing
 
     def test_无票契约从后端模型派生且合法值取真相源(self, mcp):
         """合法值不许在工具里另抄一份；嵌套 $defs 不带出会让 items 的 $ref 悬空。"""

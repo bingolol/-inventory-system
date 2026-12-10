@@ -12,7 +12,7 @@ import pytest
 
 import models
 from errors import BusinessError, ErrorCode
-from helpers import get_account_id, get_entity_id, make_headers
+from helpers import assert_tools_registered, get_account_id, get_entity_id, make_headers
 from models_finance import AccountMove
 from operation_result import EntityType
 
@@ -90,12 +90,15 @@ def _record_outflow(client, bank_id, amount, date="2026-11-06"):
 
 class Test工具契约登记:
     def test_八个工具同时登记在模板与处理器里(self, mcp):
-        """缺任一处就不会被 tools/list 暴露。"""
+        """缺任一处就不会被 tools/list 暴露；红冲类还必须写明不可逆后果。"""
         tools, _ = mcp
-        names = [template["name"] for template in tools.TOOL_TEMPLATES]
-        for name in NEW_TOOLS:
-            assert name in names
-            assert name in tools.TOOL_HANDLERS
+        missing = assert_tools_registered(tools, NEW_TOOLS)
+        assert not missing['missing_templates'] and not missing['missing_handlers'], missing
+
+        descriptions = {t["name"]: t["description"] for t in tools.TOOL_TEMPLATES}
+        for name in ("reverse_personal_advance", "reverse_personal_advance_repayment",
+                     "reverse_unallocated_repayment", "reverse_repayment_allocation"):
+            assert "不可逆" in descriptions[name], f"{name} 未写明红冲不可逆"
 
     def test_偿还与分配参数从后端模型派生(self, mcp):
         tools, _ = mcp
