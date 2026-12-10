@@ -45,7 +45,13 @@ hot_backup/
 # Build artifacts
 build/
 build2/
+build3/
+build4/
 dist2/
+dist3/
+dist4/
+# 打包产物（PyInstaller COLLECT 输出），与 build.py 的 DIST 同名
+/dist/
 *.spec.bak
 
 # Temporary scripts (only at root level, not in subdirectories)

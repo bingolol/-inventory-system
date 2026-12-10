@@ -164,18 +164,24 @@ def _record_login_failure(db: Session, user: models.User,
     return locked
 
 
-@router.get("/api/auth/has-users")
-def has_users(db: Session = Depends(get_db)):
-    count = db.query(models.User).count()
-    return {"hasUsers": count > 0}
+def _admin_exists(db: Session) -> bool:
+    """初始化入口的唯一判据：库里是否已存在管理员账号。
+
+    只看管理员而不是看用户总数：普通成员账号的存在不构成「已初始化」，
+    但只要有管理员，首启建号这条通道就必须永久关闭——它是给空库用的，
+    不是给「忘记密码/账号停用」用的恢复通道（恢复走本机 scripts/auth_admin.py）。
+    判据只此一处，状态接口与建号接口共用，不允许两边各写一套。
+    """
+    return db.query(models.User).filter(
+        models.User.role == UserRole.ADMIN,
+    ).first() is not None
 
 
 @router.get("/api/auth/bootstrap-status", response_model=BootstrapStatusResponse)
 def bootstrap_status(db: Session = Depends(get_db)):
-    """空库引导状态。只有完全没有任何用户时才允许网页创建首个管理员。
+    """空库引导状态：只有库里没有任何管理员时才允许网页创建首个管理员。
 
-    库里已有用户但全部停用/忘记密码时，网页不再给出建号入口——
-    那条恢复通道是本机受控命令 scripts/auth_admin.py，不与公网 UI 混用。
+    一旦存在管理员，can_bootstrap 永久为假，网页不再给出任何建号入口。
     """
     total = db.query(models.User).count()
     active_admins = db.query(models.User).filter(
@@ -185,18 +191,19 @@ def bootstrap_status(db: Session = Depends(get_db)):
     return BootstrapStatusResponse(
         has_users=total > 0,
         has_active_admin=active_admins > 0,
-        can_bootstrap=total == 0,
+        can_bootstrap=not _admin_exists(db),
     )
 
 
 @router.post("/api/auth/register", response_model=LoginResponse)
 def register(body: InitialSetupRequest, request: Request,
              db: Session = Depends(get_db)):
-    """首次初始化：仅当库里没有任何用户时创建首个管理员。
+    """首次初始化：仅当库里没有任何管理员时创建首个管理员。
 
-    已有用户时一律拒绝；新增账号只能由管理员在“用户管理”中创建。
+    一旦存在管理员就永久拒绝，不因账号停用、忘记密码或数据异常而重新开放。
+    新增账号只能由管理员在「用户管理」中创建；恢复走本机 scripts/auth_admin.py。
     """
-    if db.query(models.User).count() > 0:
+    if _admin_exists(db):
         raise BusinessError(code=ErrorCode.AUTH_REGISTRATION_CLOSED)
 
     validate_initial_tax_fields(body.taxpayer_type, body.urban_tax_rate_tier)
@@ -267,11 +274,12 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
 @router.post("/api/auth/auto-login", response_model=LoginResponse)
 def auto_login(body: AutoLoginSetupRequest, request: Request,
                db: Session = Depends(get_db)):
-    """首次初始化：仅当数据库无用户时可用。
+    """首次初始化：仅当库里没有任何管理员时可用。
     自动创建默认账本 + admin 账号，口令取 AUTO_LOGIN_PASSWORD 环境变量；
     没配该变量即拒绝建号——猜一个口令写进哈希，等于给任何知道这条路径的人留门。
-    纳税人类型与城建税档次由请求显式携带，不落默认值。"""
-    if db.query(models.User).count() > 0:
+    纳税人类型与城建税档次由请求显式携带，不落默认值。
+    已存在管理员时与 register 走同一判据，永久拒绝。"""
+    if _admin_exists(db):
         raise BusinessError(code=ErrorCode.AUTH_REGISTRATION_CLOSED)
 
     pwd = os.environ.get("AUTO_LOGIN_PASSWORD")

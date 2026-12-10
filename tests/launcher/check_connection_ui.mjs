@@ -39,7 +39,7 @@ try {
     let data = { items: [], total: 0 }
     if (path === '/api/health') data = { status: 'ok', identity: { protocol_version: 1, instance_id: instanceId, workspace_id: 'b'.repeat(64) } }
     else if (path === '/api/accounts') data = [{ id: 11, name: '样例甲', type: 'company' }, { id: 22, name: '样例乙', type: 'company' }]
-    else if (path === '/api/auth/has-users') data = { hasUsers: true }
+    else if (path === '/api/auth/bootstrap-status') data = { has_users: true, has_active_admin: true, can_bootstrap: false }
     else if (path === '/api/auth/login') data = { access_token: 'test-only-token', refresh_token: 'test-only-refresh', account_id: 11, username: '样例用户', expires_in: 7200 }
     else if (path === '/api/auth/me') data = { username: '样例用户', account_id: 11 }
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })

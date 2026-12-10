@@ -71,7 +71,7 @@
                 style="width: 100%"
               >
                 <el-option
-                  v-for="value in enumsStore.getValues('taxpayer_type')"
+                  v-for="value in enumsStore.getValues('account_setup_taxpayer_type')"
                   :key="value"
                   :label="enumsStore.getLabel('taxpayer_type', value)"
                   :value="value"
@@ -162,12 +162,6 @@
             <el-alert :title="error" type="error" :closable="false" show-icon />
           </div>
         </transition>
-
-        <div v-if="isFirstTime" class="login-switch">
-          <el-link type="primary" :underline="false" @click="isFirstTime = false">
-            已经初始化过？直接登录
-          </el-link>
-        </div>
       </el-card>
     </div>
   </div>
@@ -257,17 +251,13 @@ onMounted(async () => {
   enumsStore.fetchEnums()
 
   // 检查系统是否已初始化，决定显示“初始化系统”还是登录。
-  // 只有完全没有任何用户时才允许网页建首个管理员；已有用户时恢复走本机命令。
+  // 判据只有 can_bootstrap：存在管理员时后端永久返回 false，界面不再给任何建号入口。
+  // 取不到状态就按登录页处理——宁可让用户看到登录框，也不给一条可能被绕过的建号路。
   try {
     const res = await api.get('/auth/bootstrap-status')
     isFirstTime.value = !!res.can_bootstrap
   } catch {
-    try {
-      const res = await api.get('/auth/has-users')
-      isFirstTime.value = !res.hasUsers
-    } catch {
-      // 出错时默认显示登录页
-    }
+    // 保持登录页
   }
   isReady.value = true
 })
@@ -326,13 +316,20 @@ async function handleLogin() {
 .login-page {
   display: flex;
   justify-content: center;
-  align-items: center;
-  min-height: 100vh;
+  /* 建号表单比登录表单高得多（约 840px），桌面默认窗口 1280x800 装不下。
+     本组件挂在 el-main 里，滚动发生在 el-main 上而不是文档上，所以：
+     - 高度用 100% 而不是 100vh（vh 会按视口算，把卡片顶出可用区域）；
+     - 纵向不居中，靠 .login-container 的 margin:auto：放得下时居中，
+       放不下时从上沿排布，el-main 负责滚动，按钮始终可达。 */
+  min-height: 100%;
+  padding: 24px 0;
+  box-sizing: border-box;
   background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
 }
 
 .login-container {
   width: 420px;
+  margin: auto;
   padding: 20px;
 }
 
@@ -442,11 +439,6 @@ async function handleLogin() {
   background: #162030;
   padding: 1px 4px;
   border-radius: 4px;
-}
-
-.login-switch {
-  text-align: center;
-  margin-top: 8px;
 }
 
 .loading-state {

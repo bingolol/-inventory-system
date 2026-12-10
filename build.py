@@ -14,6 +14,7 @@ import os
 import sys
 import subprocess
 import shutil
+import tempfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 FRONTEND = os.path.join(ROOT, 'frontend')
@@ -53,33 +54,92 @@ def build_frontend():
 
 
 def create_db_template():
-    """创建空数据库模板（首次安装时使用）"""
+    """创建空数据库模板（首次安装时使用）
+
+    模板必须是**空库**：打包版首启把它复制成工作区库，再由网页建首个管理员。
+    从开发库 backend/inventory.db 复制会把开发环境的账号与账本一起发出去，
+    用户首启即被判成「已初始化」，注册入口直接关闭（#403）。
+    所以模板一律在临时工作区里跑 init_db() 现造，不读、不改开发库。
+    """
     print("\n" + "=" * 50)
     print("步骤 2/4: 创建数据库模板...")
     print("=" * 50)
 
     template_path = os.path.join(BACKEND, 'inventory.db.template')
-    # 用 Python 初始化一个空数据库
-    script = (
-        "import sys; sys.path.insert(0, r'%s'); "
-        "from database import init_db; init_db(); "
-        "print('数据库模板创建成功')"
-    ) % BACKEND
+    workdir = tempfile.mkdtemp(prefix='inventory-template-')
+    try:
+        script = os.path.join(workdir, 'make_template.py')
+        with open(script, 'w', encoding='utf-8') as f:
+            f.write(
+                "import os, sys\n"
+                f"os.environ['INVENTORY_WORKSPACE'] = {workdir!r}\n"
+                f"sys.path.insert(0, {BACKEND!r})\n"
+                f"os.chdir({BACKEND!r})\n"
+                "import database\n"
+                "database.init_db()\n"
+                "print('数据库模板创建成功')\n"
+            )
 
-    # 如果已有 inventory.db，直接复制为模板；否则创建新的
-    existing_db = os.path.join(BACKEND, 'inventory.db')
-    if os.path.exists(existing_db):
-        shutil.copy2(existing_db, template_path)
-        print(f"[OK] 从现有数据库复制模板: {template_path}")
-    else:
         try:
-            run(f'python -c "{script}"', cwd=BACKEND)
-            if os.path.exists(existing_db):
-                shutil.copy2(existing_db, template_path)
-                print(f"[OK] 数据库模板已创建: {template_path}")
-        except Exception as e:
-            print(f"[警告] 创建数据库模板失败（不影响打包）: {e}")
-            print("  首次运行时将通过 init_db() 自动创建")
+            run(f'"{sys.executable}" "{script}"', cwd=BACKEND)
+        except subprocess.CalledProcessError as error:
+            print(f"[错误] 创建数据库模板失败: {error}")
+            print("  模板库是打包版首启建库的唯一来源，缺了它注册界面不会出现。")
+            sys.exit(1)
+
+        generated = os.path.join(workdir, 'inventory.db')
+        if not os.path.exists(generated):
+            print(f"[错误] 模板库未生成: {generated}")
+            sys.exit(1)
+
+        verify_db_template(generated)
+        shutil.copy2(generated, template_path)
+        print(f"[OK] 空数据库模板已创建: {template_path}")
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def verify_db_template(db_path):
+    """模板库上线前自检：必须空账号、空账本，且结构能过上线版只读比对。"""
+    import sqlite3
+
+    con = sqlite3.connect(db_path)
+    try:
+        tables = {r[0] for r in con.execute(
+            "select name from sqlite_master where type='table'")}
+        missing = {'users', 'accounts', 'account_moves'} - tables
+        if missing:
+            raise SystemExit(f"[错误] 模板库缺表: {sorted(missing)}")
+        users = con.execute("select count(*) from users").fetchone()[0]
+        accounts = con.execute("select count(*) from accounts").fetchone()[0]
+        if users or accounts:
+            raise SystemExit(
+                f"[错误] 模板库不是空库（users={users}, accounts={accounts}）；"
+                "打包版首启会判成「已初始化」，注册入口不会出现")
+    finally:
+        con.close()
+
+    verify_script = (
+        "import os, sys\n"
+        f"sys.path.insert(0, {BACKEND!r})\n"
+        "import database\n"
+        "database._import_model_modules()\n"
+        "database.verify_schema_matches_models(database._engine)\n"
+        "print('模板结构比对通过')\n"
+    )
+    verify_path = os.path.join(os.path.dirname(db_path), 'verify_template.py')
+    with open(verify_path, 'w', encoding='utf-8') as f:
+        f.write(verify_script)
+    env = dict(os.environ, INVENTORY_WORKSPACE=os.path.dirname(db_path))
+    env.pop('INVENTORY_TEST_MODE', None)
+    env.pop('INVENTORY_TEST_RUN_ID', None)
+    result = subprocess.run([sys.executable, verify_path], capture_output=True,
+                            text=True, env=env, cwd=BACKEND)
+    if result.returncode != 0:
+        print("[错误] 模板库过不了上线版结构比对，打包版首启会拒绝启动：")
+        print((result.stdout or '') + (result.stderr or ''))
+        sys.exit(1)
+    print("[OK] 模板结构比对通过")
 
 
 def run_pyinstaller():

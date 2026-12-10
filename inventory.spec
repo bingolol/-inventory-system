@@ -59,18 +59,27 @@ migration_modules = ['migrations'] + [
     if name.endswith('.py')
 ]
 
+# backend 包目录整棵收进产物：手工列举子目录会漏（middleware / services / utils /
+# policy / lineage / knowledge 都曾被漏掉，打包版 import 直接 ModuleNotFoundError）。
+# 按目录内容派生，新增子包不会漏出；迁移目录按 #395 明确剔除，脚本与缓存不收。
+_BACKEND_EXCLUDED_DIRS = {'migrations', '__pycache__', 'scripts', 'data'}
+backend_data = [
+    (os.path.join(BACKEND, '*.py'), 'backend'),
+    (os.path.join(BACKEND, 'inventory.db.template'), 'backend'),
+]
+for _name in sorted(os.listdir(BACKEND)):
+    _path = os.path.join(BACKEND, _name)
+    if not os.path.isdir(_path) or _name in _BACKEND_EXCLUDED_DIRS:
+        continue
+    backend_data.append((_path, f'backend/{_name}'))
+
 a = Analysis(
     [os.path.join(ROOT, 'launcher.py')],
     pathex=[BACKEND],
     binaries=[],
     datas=[
         # 后端 Python 代码（作为数据文件收集，运行时从 _MEIPASS 加载）
-        (os.path.join(BACKEND, '*.py'), 'backend'),
-        (os.path.join(BACKEND, 'routers'), 'backend/routers'),
-        (os.path.join(BACKEND, 'schemas'), 'backend/schemas'),
-        (os.path.join(BACKEND, 'crud'), 'backend/crud'),
-        (os.path.join(BACKEND, 'domain'), 'backend/domain'),
-        (os.path.join(BACKEND, 'commands'), 'backend/commands'),
+        *backend_data,
         # 前端构建产物
         (FRONTEND_DIST, 'frontend/dist'),
     ],
