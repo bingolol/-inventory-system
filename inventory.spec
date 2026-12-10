@@ -100,6 +100,26 @@ a = Analysis(
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
+# exe 文件属性里的版本号：不打开程序、右键「详细信息」也能看到是哪个构建。
+# 数值取自构建时写入的 backend/build_version.py，与界面和 /api/health 同源。
+_version_ns = {}
+exec(open(os.path.join(BACKEND, 'build_version.py'), encoding='utf-8').read(), _version_ns)
+_ver = _version_ns['BUILD_INFO']
+_version_tuple = (
+    int(_ver['major']), int(_ver['build']),
+    int(_ver['date'][:4]), 0,
+)
+version_info = {
+    'CompanyName': '进销存管理系统',
+    'FileDescription': '进销存管理系统',
+    'FileVersion': f"{_ver['major']}.{_ver['build']}.{_ver['date']}.0",
+    'InternalName': '进销存管理系统',
+    'OriginalFilename': '进销存管理系统.exe',
+    'ProductName': '进销存管理系统',
+    'ProductVersion': f"{_ver['major']}.{_ver['build']}.0+{_ver['date']}.{_ver['commit']}",
+    'Comments': f"提交 {_ver['commit']} · 构建于 {_ver['built_at']}",
+}
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -112,6 +132,7 @@ exe = EXE(
     upx=True,
     console=False,
     icon=os.path.join(ROOT, 'app_icon.ico'),
+    version=version_info,
 )
 
 coll = COLLECT(

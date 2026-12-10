@@ -1,11 +1,22 @@
 const STORAGE_KEY = 'inventory_connection_identity'
 
+// 最近一次核对到的服务版本：侧栏底部展示，供用户确认跑的是哪个构建。
+// 与实例身份分开保存：版本变了不等于「换了实例」，不该拦请求。
+let _lastVersion = null
+
+export function lastKnownVersion() {
+  return _lastVersion
+}
+
 export function verifyConnection(payload) {
   const identity = payload?.identity
   if (payload?.status !== 'ok' || identity?.protocol_version !== 1
     || !/^[a-f0-9]{64}$/.test(identity.instance_id)
     || !/^[a-f0-9]{64}$/.test(identity.workspace_id)) {
     throw new Error('服务没有提供有效实例身份，请检查启动的项目。')
+  }
+  if (payload?.version && typeof payload.version.version === 'string') {
+    _lastVersion = payload.version
   }
   const requested = new URLSearchParams(window.location.search).get('instance_id')
   if (requested && requested !== identity.instance_id) {

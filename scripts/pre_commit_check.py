@@ -34,6 +34,15 @@ import sys
 from datetime import date
 from pathlib import Path
 
+# 钩子跑在 Windows 的 GBK 控制台下，lint-imports 的横幅与判定符号（▶ 等）编码不进去，
+# 会让检查脚本自己在 print(detail) 处崩溃——判据没跑完就退出，看起来像「检查失败」。
+# 输出统一按 UTF-8 且不因个别字符失败：宁可显示成问号，也不能吞掉判定结果。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))

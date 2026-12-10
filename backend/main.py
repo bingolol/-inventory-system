@@ -99,7 +99,9 @@ async def lifespan(app: FastAPI):
     _shutdown()
 
 
-app = FastAPI(title="进销存管理系统", version="1.0.0", lifespan=lifespan)
+from build_version import version_payload, version_string
+
+app = FastAPI(title="进销存管理系统", version=version_string(), lifespan=lifespan)
 app.state.instance_identity = get_runtime_identity()
 
 # CORS：开发环境允许 localhost，生产环境限制来源
@@ -884,6 +886,7 @@ def delete_account(account_id: int, db: Session = Depends(get_db),
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "identity": app.state.instance_identity,
+            "version": version_payload(),
             "test_run_id": workspace.get_test_run_id()}
 
 

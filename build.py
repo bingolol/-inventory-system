@@ -15,6 +15,7 @@ import sys
 import subprocess
 import shutil
 import tempfile
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 FRONTEND = os.path.join(ROOT, 'frontend')
@@ -30,6 +31,28 @@ def run(cmd, cwd=None, check=True):
         stdout=sys.stdout, stderr=sys.stderr
     )
     return result
+
+
+def normalize_dist_line_endings():
+    """把前端产物的换行统一成 LF
+
+    Vite 在 Windows 上生成的 index.html 是 CRLF。仓库开着 core.autocrlf=true，
+    `git diff --check` 会把 CRLF 的每一行当成「行尾空白」，导致每次重建前端后
+    提交都被 pre-commit 拦下。产物要入库（桌面端打包需要），所以构建时就把
+    换行规范成 LF，而不是每次提交前手工修。
+    """
+    dist_dir = os.path.join(FRONTEND, 'dist')
+    changed = 0
+    for path in Path(dist_dir).rglob('*'):
+        if not path.is_file() or path.suffix.lower() not in ('.html', '.css', '.js', '.json', '.svg'):
+            continue
+        raw = path.read_bytes()
+        if b'\r\n' not in raw:
+            continue
+        path.write_bytes(raw.replace(b'\r\n', b'\n'))
+        changed += 1
+    if changed:
+        print(f"[OK] 已把 {changed} 个前端产物的换行规范为 LF")
 
 
 def build_frontend():
@@ -50,6 +73,7 @@ def build_frontend():
     if not os.path.exists(dist_dir):
         print(f"[错误] 前端构建失败，{dist_dir} 不存在")
         sys.exit(1)
+    normalize_dist_line_endings()
     print("[OK] 前端构建完成")
 
 
@@ -313,10 +337,30 @@ def build_installer_exe():
         sys.exit(1)
 
 
-def main():
+def write_build_version(build_number=None):
+    """把版本信息写进 backend/build_version.py（界面与 /api/health 的唯一来源）
+
+    必须在打包之前跑：版本号是构建产物的一部分，事后补写不会进已打好的 exe。
+    构建号默认取当前 HEAD 的提交数，保证每次构建的版本号唯一。
+    """
+    print("\n" + "=" * 50)
+    print("步骤 0/5: 写入构建版本号...")
+    print("=" * 50)
+
+    script = os.path.join(ROOT, 'scripts', 'write_build_version.py')
+    cmd = f'"{sys.executable}" "{script}"'
+    if build_number:
+        cmd += f' --build {build_number}'
+    run(cmd, cwd=ROOT)
+
+
+def main(build_number=None):
     print("=" * 50)
     print("  进销存管理系统 - 一键构建")
     print("=" * 50)
+
+    # 版本号先写：它要进前端 dist 与后端产物
+    write_build_version(build_number)
 
     # 检查前端 dist 是否已存在
     frontend_dist = os.path.join(FRONTEND, 'dist')
@@ -339,4 +383,10 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="构建进销存管理系统发布物")
+    parser.add_argument('--build', default=None,
+                        help='构建号，通常填发布票号（如 403）；缺省用提交数')
+    options = parser.parse_args()
+    main(options.build)
