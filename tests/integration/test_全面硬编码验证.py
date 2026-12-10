@@ -21,7 +21,7 @@ from factories import ensure_test_product
 from helpers import get_entity_id, extract_data, round2, get_stock, make_headers
 from utils.price import MONEY_TOLERANCE
 
-HEADERS = make_headers("test")
+HEADERS = make_headers("user")
 
 _inv_counter = 0
 

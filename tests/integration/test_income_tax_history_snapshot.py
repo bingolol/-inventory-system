@@ -94,22 +94,30 @@ class TestOverrideProtection:
 
 
 class TestAssistantChannels:
-    """助手两条通道都能记录历史快照：AI 网关与 MCP 工具。"""
+    """两条入口都能记录历史快照：前端界面与 MCP 工具（AI 侧 HTTP 写已关闭）。"""
 
-    def test_ai_channel_declares_history_snapshot(self, client, db):
-        """AI 通道申报必须真的落一条历史快照，不只是返回 ok。
-
-        原来只断 `body["ok"] is True`——通道接错、快照没落库也照样绿。
-        快照载体是 IncomeTaxDeclaration 行，这里回查它。
-        """
+    def test_ai_http_channel_is_closed(self, client):
+        """AI 走 HTTP 申报一律 403：AI 要记录快照请走 MCP 工具。"""
         resp = client.post("/api/tax/income-tax-declaration", json={
             "period": "2026-Q1", "special_business_prepaid": 0,
             "actual_tax_payable": "6.39", "declared_prepaid_cumulative": "0",
             "reduction_amount": "0", "source_evidence": "申报查询页（AI 通道）",
         }, headers=make_headers("ai"))
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
+
+    def test_frontend_channel_declares_history_snapshot(self, client, db):
+        """前端申报必须真的落一条历史快照，不只是返回成功。
+
+        快照载体是 IncomeTaxDeclaration 行，这里回查它；
+        只断「返回 200」会让通道接错、快照没落库也照样绿。
+        """
+        resp = client.post("/api/tax/income-tax-declaration", json={
+            "period": "2026-Q1", "special_business_prepaid": 0,
+            "actual_tax_payable": "6.39", "declared_prepaid_cumulative": "0",
+            "reduction_amount": "0", "source_evidence": "申报查询页（前端）",
+        }, headers=make_headers("user"))
         assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["ok"] is True
 
         # 快照必须落库：期间、外部申报事实、来源证据都要对上
         from models_finance import IncomeTaxDeclaration
@@ -117,9 +125,9 @@ class TestAssistantChannels:
         row = db.query(IncomeTaxDeclaration).filter(
             IncomeTaxDeclaration.period == "2026-Q1").order_by(
             IncomeTaxDeclaration.id.desc()).first()
-        assert row is not None, "AI 通道申报没有落下历史快照"
+        assert row is not None, "申报没有落下历史快照"
         assert Decimal(str(row.actual_tax_payable_l1)) == Decimal("6.39")
-        assert row.source_evidence == "申报查询页（AI 通道）"
+        assert row.source_evidence == "申报查询页（前端）"
 
 
 class TestCaliberNotes:

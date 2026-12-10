@@ -26,7 +26,7 @@ from account_codes import INCOME_TAX_PAYABLE
 from commands.base import dispatch
 from commands.month_end import MonthEndClose
 from errors import BusinessError, ErrorCode
-from helpers import make_headers
+from helpers import make_headers, field
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
 from tests.factories import (
@@ -241,7 +241,7 @@ class TestMonthEndHttpGateError:
         assert response.status_code == 409, response.text
         body = response.json()
         assert body['ok'] is False
-        error = body['entity']['error']
+        error = field(body, "error")
         assert error['code'] == GATE_CODE.value
         assert error['action'] == 'user_input'
         assert error['data']['period'] == PERIOD

@@ -13,7 +13,7 @@ import pytest
 import models
 from account_codes import PRODUCTION_COST
 from enums import ProjectCostEntryType, ProjectStatus
-from helpers import make_headers
+from helpers import make_headers, field
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from tests.factories import ensure_default_account
 from tests.unit.test_engine_period_close import post_manual_move
@@ -67,7 +67,7 @@ def test_month_end_http_blocks_until_confirmed_when_projects_unclosed(client, un
     body = response.json()
     assert body['ok'] is False
     # 结构化错误在 dispatch 的 entity 包装里：前端与助手都从这里取 code 与提示
-    error = body['entity']['error']
+    error = field(body, "error")
     assert error['code'] == 'MONTH_END_CONFIRM_REQUIRED'
     assert error['action'] == 'user_confirm'
     assert error['data']['require_confirm'] is True

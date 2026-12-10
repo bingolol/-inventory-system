@@ -4,7 +4,7 @@ from helpers import make_headers
 
 def test_history_evidence_saved_for_user_and_agent_without_accounting_effect(client):
     human = make_headers(operator='user')
-    agent = make_headers(operator='ai')
+    agent = make_headers(operator='user')
     moves_before = client.get('/api/finance/journal/moves', headers=human)
     status_before = client.get('/api/tax/declaration-status?period=2026-Q3', headers=human)
     assert moves_before.status_code == 200, moves_before.text

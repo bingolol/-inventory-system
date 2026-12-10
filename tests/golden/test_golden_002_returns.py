@@ -15,7 +15,7 @@ from independent_accounting_engine import calculate, Facts, Purchase, Sale, Retu
 from helpers import field
 
 _engine, _SessionLocal = make_engine()
-ACCT_ID, H = 1, {"X-Account-ID": "1", "X-Operator": "golden_test"}
+ACCT_ID, H = 1, {"X-Account-ID": "1", "X-Operator": "user"}
 
 # ═══ L1 业务事实（硬编码）═══
 VAT_RATE = Decimal("0.13")

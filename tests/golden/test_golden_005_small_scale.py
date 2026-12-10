@@ -21,7 +21,7 @@ from helpers import field
 
 _engine, _SessionLocal = make_engine()
 ACCT_ID = 1
-HEADERS = {"X-Account-ID": str(ACCT_ID), "X-Operator": "golden_test"}
+HEADERS = {"X-Account-ID": str(ACCT_ID), "X-Operator": "user"}
 
 
 class TestSmallScaleTrade:

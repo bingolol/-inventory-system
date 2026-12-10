@@ -26,7 +26,7 @@ from factories import ensure_test_product
 from helpers import extract_data, make_headers, round2
 
 ACCOUNT_ID = 1
-HEADERS = make_headers("accounting_test")
+HEADERS = make_headers("user")
 
 
 def _seed_inspection_data(client):
