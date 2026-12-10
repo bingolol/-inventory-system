@@ -50,7 +50,7 @@ def _post(client, intake_id, order=None):
 
 
 def _order():
-    """_full_draft 票面的订单去向：#396 片②要求蓝票入账时给出建单动作。"""
+    """_full_draft 票面的订单去向：蓝票入账时必须给出建单动作。"""
     return order_lines(amount_with_tax="11050.00", tax_amount="109.41", tax_rate="0.01")
 
 

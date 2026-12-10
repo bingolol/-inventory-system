@@ -9,7 +9,7 @@ from decimal import Decimal
 
 
 def legal_values_text(values) -> str:
-    """合法值的用户可读形态：顿号连接，不把 Python 集合字面量吐给界面和助手（#144）。"""
+    """合法值的用户可读形态：顿号连接，不把 Python 集合字面量吐给界面和助手。"""
     return "、".join(values)
 
 
@@ -67,11 +67,11 @@ class ErrorCode(str, Enum):
     INVOICE_LINE_TAX_DETAIL_REQUIRED = 'INVOICE_LINE_TAX_DETAIL_REQUIRED'
     INVOICE_LINE_EDIT_LOCKED = 'INVOICE_LINE_EDIT_LOCKED'
     INVOICE_LINK_ORDER_TYPE_INVALID = 'INVOICE_LINK_ORDER_TYPE_INVALID'
-    # 蓝字发票必须显式给出建单动作（#396 片②）：系统不猜、不给默认值
+    # 蓝字发票必须显式给出建单动作：系统不猜、不给默认值
     INVOICE_ORDER_ACTION_REQUIRED = 'INVOICE_ORDER_ACTION_REQUIRED'
-    # link_existing 关联采购单时供应商必须一致（#316 票面：校验同账本、供应商）
+    # link_existing 关联采购单时供应商必须一致（校验同账本、供应商）
     INVOICE_LINK_SUPPLIER_MISMATCH = 'INVOICE_LINK_SUPPLIER_MISMATCH'
-    # 同一无票采购只允许一次补票价税分离入账（#316/F2，采购单维度幂等）
+    # 同一无票采购只允许一次补票价税分离入账（采购单维度幂等）
     PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED = 'PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED'
     RED_INVOICE_LINE_LINK_REQUIRED = 'RED_INVOICE_LINE_LINK_REQUIRED'
     RED_INVOICE_EXCEEDS_ORIGINAL = 'RED_INVOICE_EXCEEDS_ORIGINAL'
@@ -232,7 +232,7 @@ class ErrorCode(str, Enum):
     PERSONAL_CATEGORY_INVALID = "PERSONAL_CATEGORY_INVALID"
     PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID = "PERSONAL_ADVANCE_DEBIT_ACCOUNT_INVALID"
     REPAYMENT_ALREADY_REVERSED = "REPAYMENT_ALREADY_REVERSED"
-    # 偿还分配明细（#305）
+    # 偿还分配明细
     ALLOCATION_EXCEEDS_REPAYMENT = "ALLOCATION_EXCEEDS_REPAYMENT"
     ALLOCATION_EXCEEDS_ADVANCE_BALANCE = "ALLOCATION_EXCEEDS_ADVANCE_BALANCE"
     ALLOCATION_DUPLICATE = "ALLOCATION_DUPLICATE"
@@ -251,18 +251,18 @@ class ErrorCode(str, Enum):
     PROJECT_LABOR_CONFIRM_INVALID = "PROJECT_LABOR_CONFIRM_INVALID"
     PROJECT_COST_ENTRY_NOT_FOUND = "PROJECT_COST_ENTRY_NOT_FOUND"
     PROJECT_ISSUE_PRODUCT_INVALID = "PROJECT_ISSUE_PRODUCT_INVALID"
-    # 通用通道引用「已自过账」的来源单据（#252，防同一笔支出再过一遍 4001）
+    # 通用通道引用「已自过账」的来源单据（防同一笔支出再过一遍 4001）
     PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY = "PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY"
-    # 无票硬件这条线的入口口径（#290）：必须引用已有垫付单、必须带待核说明
+    # 无票硬件这条线的入口口径：必须引用已有垫付单、必须带待核说明
     PROJECT_HARDWARE_ENTRY_INVALID = "PROJECT_HARDWARE_ENTRY_INVALID"
     PROJECT_HARDWARE_NOTE_REQUIRED = "PROJECT_HARDWARE_NOTE_REQUIRED"
-    # 个人垫付归集线（借 4001/贷 2241 的垫付单被归集行引用，#167）
+    # 个人垫付归集线（借 4001/贷 2241 的垫付单被归集行引用）
     PROJECT_ADVANCE_NOT_COLLECTABLE = "PROJECT_ADVANCE_NOT_COLLECTABLE"
     PROJECT_ADVANCE_AMOUNT_MISMATCH = "PROJECT_ADVANCE_AMOUNT_MISMATCH"
     PROJECT_ADVANCE_COLLECTED_CANNOT_REVERSE = "PROJECT_ADVANCE_COLLECTED_CANNOT_REVERSE"
-    # 项目主数据（#183）
+    # 项目主数据
     PROJECT_NAME_DUPLICATE = "PROJECT_NAME_DUPLICATE"
-    # 项目完工结转 (9.6xxx，#166)
+    # 项目完工结转 (9.6xxx)
     PROJECT_TRANSFER_NOT_FOUND = "PROJECT_TRANSFER_NOT_FOUND"
     PROJECT_TRANSFER_NOTHING_TO_TRANSFER = "PROJECT_TRANSFER_NOTHING_TO_TRANSFER"
     PROJECT_TRANSFER_ENTRY_ALREADY_CLOSED = "PROJECT_TRANSFER_ENTRY_ALREADY_CLOSED"
@@ -272,7 +272,7 @@ class ErrorCode(str, Enum):
     # 会计准则违规 (10xxx)
     RULE_VIOLATION = "RULE_VIOLATION"
 
-    # 凭证来源引用：来源单据类型缺失/为空拒绝过账，不写 source_type 为 NULL 的凭证（#277）
+    # 凭证来源引用：来源单据类型缺失/为空拒绝过账，不写 source_type 为 NULL 的凭证
     JOURNAL_SOURCE_MODEL_REQUIRED = "JOURNAL_SOURCE_MODEL_REQUIRED"
 
     # 通用 (9xxx)
@@ -287,13 +287,13 @@ class ErrorCode(str, Enum):
     SECURITY_VIOLATION = "SECURITY_VIOLATION"
     # 旧格式口令（单轮 SHA256 + 固定密钥）兼容分支已删除，实测真实账本 0 个旧格式用户
     LEGACY_PASSWORD_FORMAT_UNSUPPORTED = "LEGACY_PASSWORD_FORMAT_UNSUPPORTED"
-    # 写入链路的操作人只认调用方带来的身份；缺身份不再兜底成 'user'（#243）
+    # 写入链路的操作人只认调用方带来的身份；缺身份不兜底成 'user'
     OPERATOR_NOT_IDENTIFIED = "OPERATOR_NOT_IDENTIFIED"
-    # 首次初始化不以猜出来的口令建号（#243）
+    # 首次初始化不以猜出来的口令建号
     AUTO_LOGIN_PASSWORD_NOT_CONFIGURED = "AUTO_LOGIN_PASSWORD_NOT_CONFIGURED"
-    # 建号/用户管理仅限管理员（#300）
+    # 建号/用户管理仅限管理员
     AUTH_USER_MANAGE_FORBIDDEN = "AUTH_USER_MANAGE_FORBIDDEN"
-    # 建号用户名与现有用户冲突（#300）
+    # 建号用户名与现有用户冲突
     AUTH_USERNAME_TAKEN = "AUTH_USERNAME_TAKEN"
     # ── 全局认证边界（B2）──
     # 受保护接口缺少登录令牌
@@ -916,7 +916,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "STOP_RETRYING. 该分配明细已回滚，归属已撤回。"
     ),
 
-    # 项目成本归集（ADR-0007/#165）
+    # 项目成本归集（ADR-0007）
     ErrorCode.PROJECT_NOT_FOUND: (
         404, ActionType.NONE,
         "项目不存在: project_id={project_id}",

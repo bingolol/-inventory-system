@@ -1,4 +1,4 @@
-"""无票采购补票关联的两道门（#316 票面：校验同账本、供应商；round1 双轴审查 F1/F2/H1 回归）。
+"""无票采购补票关联的两道门：校验同账本、供应商。
 
 - F1：link_existing 补票的供应商必须与采购单供应商一致，错配 422 拒绝
   （修复前 A 供应商发票可 link 到 B 供应商的无票采购，HTTP 200）；
@@ -33,7 +33,7 @@ def _headers():
 def _insert_bare_in_invoice(invoice_no, supplier_name):
     """造一张存量裸进项票（round3/round4 蓝本里的「裸票 + ORM 直设关联」状态）。
 
-    #396 片②后建票 API 不再接受无订单的蓝字发票，而这两组用例要复现的是
+    # 建票 API 不再接受无订单的蓝字发票，而这两组用例要复现的是
     「存量发票 + 库内已有错误关联」的更新路径，所以直接落库造票，不经建票入口。
     """
     from database import SessionLocal
@@ -380,7 +380,7 @@ class TestUpdatePathSupplierGuard:
 
 
 class TestUpdatePathTypeFlipGuard:
-    """round3 R3-1 / #331 条目4：update 重核判据补 related_order_type。
+    """update 重核判据补 related_order_type。
 
     修复前 type-only PUT（不传 related_order_id）绕开供应商一致门：sale_order 翻成
     purchase_order、id 沿用旧值撞号，错配采购关联零门建立（round3 A 档复现，
@@ -631,7 +631,7 @@ def _invoice_id(db, invoice_no: str) -> int:
 
 
 class TestSupplementPurchaseRefDBGuard:
-    """#331 条目3：补账凭证落采购单引用列，一单一补账由 DB 部分唯一索引兜底。
+    """补账凭证落采购单引用列，一单一补账由 DB 部分唯一索引兜底。
 
     应用层判据（supplement_voucher_invoice 的 query-then-insert）在并发交错时可能
     两边同时查空；purchase_order_ref + (source_type, purchase_order_ref) 部分唯一

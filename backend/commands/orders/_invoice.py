@@ -121,7 +121,7 @@ _q2 = quantize
 
 
 def _reject_duplicate_no_invoice_purchase(db, cmd: "CreateInvoice", db_invoice: Invoice) -> None:
-    """进项发票 auto_create 前的重复入库硬拦截（#316）。
+    """进项发票 auto_create 前的重复入库硬拦截。
 
     无票采购已按含税实付全额入存货成本；事后补开发票若仍选 auto_create，会另建一张
     同金额采购单，同一笔采购库存翻倍。四条全中才判定疑似同一笔：同账本、同供应商、
@@ -267,7 +267,7 @@ class CreateInvoice(Command):
                 data={"field": "CreateInvoice.related_original_invoice_id",
                       "field_label": "红字发票原票ID"},
             )
-        # #396 片②：蓝字发票必须有订单去向。schema 已拦 API 入口，这里再拦一次
+        # 蓝字发票必须有订单去向。schema 已拦 API 入口，这里再拦一次
         # 内部 dispatch（资料收件、脚本、以后的批量导入），避免绕过 schema 造出无订单蓝票。
         # 与 schema 共用同一个实现，不另写一套口径。
         require_blue_invoice_order_action(
@@ -289,7 +289,7 @@ class CreateInvoiceHandler(CommandHandler):
     @writes(Invoice.amount_with_tax_l1)
     @writes(Invoice.issue_date_l1)
     # 票面行明细：数量/单价/税率/金额是发票原文数字，行税额与行含税是
-    # 行税额口径（#104 累计尾差）的真相源
+    # 行税额口径（累计尾差）的真相源
     @writes(InvoiceItem.quantity_l1)
     @writes(InvoiceItem.unit_price_l1)
     @writes(InvoiceItem.tax_rate_l1)
@@ -363,7 +363,7 @@ class CreateInvoiceHandler(CommandHandler):
                 exclude_invoice_id=None,
             )
             normalized_lines = red_prepared['normalized_lines']
-        # 红票记账日取自身开票日期（#396 片①），缺值即不可入账：不回退原票日期，
+        # 红票记账日取自身开票日期，缺值即不可入账：不回退原票日期，
         # 由列的非空约束之外先给出业务错误，而不是让写库阶段抛完整性异常
         if is_red and cmd.issue_date is None:
             raise BusinessError(
@@ -496,8 +496,8 @@ class CreateInvoiceHandler(CommandHandler):
                         code=ErrorCode.VALIDATION_ERROR,
                         data={"details": "purchase_order_action=link_existing 时必填 related_order_id"}
                     )
-                # 关联前先过供应商一致与单次补账两道门（#316；round1 审查 F1/F2）：
-                # 三道门经 crud.invoice_linkage.validate_link_target 单一入口编排（#331），
+                # 关联前先过供应商一致与单次补账两道门：
+                # 三道门经 crud.invoice_linkage.validate_link_target 单一入口编排，
                 # 与更新路径共用同一份触发条件与执行顺序，校验失败不落关联，
                 # 差额登记与补账只建立在通过校验的关系上
                 validate_link_target(
@@ -524,7 +524,7 @@ class CreateInvoiceHandler(CommandHandler):
                 db_invoice.related_order_id = purchase_order.id
                 if cmd.payment_method == PaymentMethod.PRIVATE_ADVANCE:
                     if purchase_order.status == OrderStatus.SUSPENDED:
-                        # #83：挂起单据没有采购凭证，垫付明细无法基于凭证生成；
+                        # 挂起单据没有采购凭证，垫付明细无法基于凭证生成；
                         # 明确拒绝而不是静默跳过或改日期，避免留下无凭证的垫付记录。
                         raise BusinessError(
                             code=ErrorCode.VALIDATION_ERROR,
@@ -791,9 +791,9 @@ class UpdateInvoiceHandler(CommandHandler):
         for k, v in field_map.items():
             if v is not None:
                 setattr(invoice, k, v)
-        # 关联变更落到采购单时核对金额：与采购单不一致的差额显式登记（#316），相等不登记。
+        # 关联变更落到采购单时核对金额：与采购单不一致的差额显式登记，相等不登记。
         # 与创建路径同一组门（供应商一致、单次补账），都经 crud.invoice_linkage 的
-        # validate_link_target 单一入口编排（#331），更新路径不能成为绕过入口（F1/F2）。
+        # validate_link_target 单一入口编排，更新路径不能成为绕过入口。
         # 供应商一致只在名称或关联目标相对库内现值变化时重核：关联目标是
         # related_order_type + related_order_id 成对，任一相对库内现值变化都算变化——
         # type 翻转（如 sale_order 翻成 purchase_order、id 沿用旧值撞号）同样必须重核，

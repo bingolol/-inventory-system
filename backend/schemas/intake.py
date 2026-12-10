@@ -44,7 +44,7 @@ class IntakeDraftUpdate(BaseModel):
 
 
 class IntakePostRequest(BaseModel):
-    """确认入账时的订单去向（#396 片②）：蓝字发票必须显式给建单动作。
+    """确认入账时的订单去向：蓝字发票必须显式给建单动作。
 
     收件草稿不存订单关系，所以动作与明细行由入账调用方显式给出：
     已经下过单的收件用 link_existing + related_order_id，其余用 auto_create

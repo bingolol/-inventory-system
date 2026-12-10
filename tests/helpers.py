@@ -31,7 +31,7 @@ def extract_data(resp_json):
 
 
 def add_order_action(payload, *, product_id=None, account_id=None):
-    """#396 片②：给手工建票 payload 补上建单动作与单行明细。
+    """给手工建票 payload 补上建单动作与单行明细。
 
     蓝票没有明细行时，auto_create 会以 ORDER_EMPTY_ITEMS 拒绝；所以按票面金额
     造一行（数量 1、不含税单价＝票面不含税）。红票不改。
@@ -66,7 +66,7 @@ def add_order_action(payload, *, product_id=None, account_id=None):
 
 def order_lines(*, amount_with_tax, tax_amount, tax_rate=None, direction="in",
                 product_id=None):
-    """#396 片②：按票面金额造一行明细 + 对应方向的建单动作（收件确认入账用）。
+    """按票面金额造一行明细 + 对应方向的建单动作（收件确认入账用）。
 
     收件草稿不存订单关系，入账时必须显式告诉系统这张蓝票怎么落到订单上。
     """
@@ -133,7 +133,7 @@ def get_account_id():
         db.close()
 
 
-# ── 收件箱/报表版本域共享助手（#120 B2：原散在 3 个测试文件中被跨文件 import）──
+# ── 收件箱/报表版本域共享助手（跨测试文件共用）──
 
 def headers(account_id=None):
     """user 操作者请求头；account_id 缺省取第一个账本"""

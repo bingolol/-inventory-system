@@ -1,4 +1,4 @@
-"""血缘判据：声明为 L1 外部输入的字段，其值不得由引擎从其他字段推导（#398）
+"""血缘判据：声明为 L1 外部输入的字段，其值不得由引擎从其他字段推导
 
 背景：血缘追溯表把 `Invoice.booked_date_l1` 声明为 L1 外部输入（注释写「记账时点由录入
 确定，不是引擎算出来的」），实现却从原票日期推导（`backend/commands/orders/_invoice.py`
@@ -10,7 +10,7 @@
    读到别的列（而不是命令入参 / 请求体 / 外部录入）即报出。
 2. 识别四种推导形状：直接赋值其他列、`or` 兜底取另一列、条件分支取不同列、
    调用参数来自其他列。每种形状各有一条反证（推导→报出）与一条正对照（入参→不报）。
-3. 严格模式（bigboss 2026-12-06 拍板）：任何没在 DECLARED_EXCEPTIONS 里具名登记的
+3. 严格模式：任何没在 DECLARED_EXCEPTIONS 里具名登记的
    L1 推导即红。放行集合只装**有文档声明的例外**（列注释 / 血缘表字段说明 / docs 写明
    取数来源与理由），逐条具名 + 分类 + 声明出处 + 跟进；放行条目若源码里不再命中
    （已修或口径变了）同样红——棘轮只降。
@@ -633,7 +633,7 @@ class DeclaredException:
 
 
 #: 只装「有文档声明的例外」：列注释 / 血缘表字段说明 / docs 写明取数来源与理由。
-#: 没有声明的一律不进这里，严格模式下照红（bigboss 2026-12-06 拍板）。
+#: 没有声明的一律不进这里，严格模式下照红。
 DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
     DeclaredException(
         "PersonalTransaction", "amount_l1", "handle", 1, "PATCH 沿用",
@@ -810,7 +810,7 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "Invoice", "booked_date_l1", "handle", 1, CATEGORY_TRUTH_SOURCE_READ,
         "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
         "逐处仍需登记可核验声明」",
-        "红票记账日直接取红票自身开票日期（#396 片①），没有缺值换源也没有猜值",
+        "红票记账日直接取红票自身开票日期，没有缺值换源也没有猜值",
         "记账日改成显式录入或另设字段承载后，这条不再命中，删掉本条"),
 )
 
@@ -820,7 +820,7 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
 # ═══════════════════════════════════════════════════════════════
 class Test全仓L1写入来源:
     def test_未登记的L1推导一律报红(self, metadata, source_index):
-        """严格模式：任何没在放行集合里具名登记的 L1 推导即红（bigboss 2026-12-06 拍板）。"""
+        """严格模式：任何没在放行集合里具名登记的 L1 推导即红。"""
         hits = scan_repo(metadata, index=source_index)
         allowed = {entry.key for entry in DECLARED_EXCEPTIONS}
         offenders = [site for site in hits if site.key not in allowed]

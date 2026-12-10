@@ -1,4 +1,4 @@
-"""发票更新：整票税率摘要可清空（#103）、行明细更正（#102）。"""
+"""发票更新：整票税率摘要可清空、行明细更正。"""
 import uuid
 from datetime import datetime
 from decimal import Decimal
@@ -16,8 +16,8 @@ def _create_manual_invoice(client, *, tax_rate='0.13', net='100.00',
                            tax='13.00', gross='113.00'):
     """造一张存量无订单蓝票供更新用例使用。
 
-    #396 片②之后 API 不再接受无订单的蓝字发票，而这几条用例验证的是存量数据的
-    修入口：「整票税率摘要」与「行明细更正」（#103/#102）。已入账/已冲红发票的
+    # 建票 API 不再接受无订单的蓝字发票，而这几条用例验证的是存量数据的
+    修入口：「整票税率摘要」与「行明细更正」。已入账/已冲红发票的
     行更正本身也被锁（INVOICE_LINE_EDIT_LOCKED），所以直接落库造这张没订单、
     未入账的存量票，不经过建票 API。
     """
@@ -76,7 +76,7 @@ def _posted_purchase_invoice(client):
     return response.json()['data']['id'], product_a, product_b
 
 
-# ── #103 整票税率摘要 ──────────────────────────────────────
+# ── 整票税率摘要 ──────────────────────────────────────
 
 @pytest.mark.parametrize("initial_rate, put_rate, expected_rate", [
     pytest.param("0.13", None, None, id="可清空为null"),
@@ -99,7 +99,7 @@ def test_tax_rate_summary_round_trip(client, db, initial_rate, put_rate, expecte
     assert db.get(Invoice, invoice_id).tax_rate_l1 == expected_rate
 
 
-# ── #102 行明细更正 ────────────────────────────────────────
+# ── 行明细更正 ────────────────────────────────────────
 
 def test_line_edit_replaces_lines_keeps_header_and_writes_audit(client, db):
     invoice_id = _create_manual_invoice(

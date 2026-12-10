@@ -128,7 +128,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     if inventory_value == 0 and opening_inventory_value > 0:
         inventory_value = opening_inventory_value
 
-    # 应付账款(2202)借方余额重分类到预付账款——与 DSL 同一口径（#397 要求两路径一致）
+    # 应付账款(2202)借方余额重分类到预付账款——与 DSL 同一口径（两路径须一致）
     ap_credit_raw = sn.crd(ACCOUNTS_PAYABLE).quantize(Q2, rounding=ROUND_HALF_UP)
     ap_debit_reclassified = max(-ap_credit_raw, Decimal('0'))
 
@@ -149,8 +149,8 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
     total_non_current_assets = fixed_assets_net + intangible_assets_net
 
     # ── 流动负债 ──
-    # 负债科目借方余额按 #296 先例：负债行只列正常方向，借方部分落到同名具名隐藏
-    # 字段并入流动资产合计（#397）。与 DSL 定义逐字段同名同口径。
+    # 负债科目借方余额按既有先例：负债行只列正常方向，借方部分落到同名具名隐藏
+    # 字段并入流动资产合计。与 DSL 定义逐字段同名同口径。
     accounts_payable = max(ap_credit_raw, Decimal('0'))
     opening_accounts_payable = _d(opening_balance.accounts_payable_l1) if opening_balance else Decimal('0')
     if accounts_payable == 0 and opening_accounts_payable > 0:
@@ -281,7 +281,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
 
     current_year_profit = sn.crd(PROFIT_FOR_YEAR).quantize(Q2, rounding=ROUND_HALF_UP)
 
-    # 4104 为年结转入的利润分配；3004 为以前年度损益调整结转的未分配利润（#71）
+    # 4104 为年结转入的利润分配；3004 为以前年度损益调整结转的未分配利润
     retained_earnings_prev = (sn.crd(PROFIT_DISTRIBUTION) + sn.crd(RETAINED_EARNINGS)).quantize(Q2, rounding=ROUND_HALF_UP)
 
     retained_earnings = (opening_retained_earnings
@@ -340,7 +340,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         "surcharge_liability": surcharge_liability.quantize(Q2, rounding=ROUND_HALF_UP),
         "income_tax_liability": income_tax_liability.quantize(Q2, rounding=ROUND_HALF_UP),
         "personal_income_tax_liability": personal_income_tax_liability.quantize(Q2, rounding=ROUND_HALF_UP),
-        # 负债科目借方余额的具名去处（#296 先例，#397）；键名与 DSL 定义一致
+        # 负债科目借方余额的具名去处；键名与 DSL 定义一致
         "_ap_debit_reclassified": ap_debit_reclassified.quantize(Q2, rounding=ROUND_HALF_UP),
         "_income_tax_overpaid": income_tax_overpaid.quantize(Q2, rounding=ROUND_HALF_UP),
         "_taxes_payable_debit": taxes_payable_debit.quantize(Q2, rounding=ROUND_HALF_UP),
@@ -361,7 +361,7 @@ def generate_balance_sheet(db: Session, account_id: int, date: str):
         "surplus_reserve": surplus_reserve.quantize(Q2, rounding=ROUND_HALF_UP),
         "current_year_profit": current_year_profit.quantize(Q2, rounding=ROUND_HALF_UP),
         "retained_earnings_prev": retained_earnings_prev.quantize(Q2, rounding=ROUND_HALF_UP),
-        # 资本类权益科目借方余额的具名去处（#397）；累计损益类不重分类，无此键
+        # 资本类权益科目借方余额的具名去处；累计损益类不重分类，无此键
         "_paid_in_capital_debit": paid_in_capital_debit.quantize(Q2, rounding=ROUND_HALF_UP),
         "_capital_reserve_debit": capital_reserve_debit.quantize(Q2, rounding=ROUND_HALF_UP),
         "_surplus_reserve_debit": surplus_reserve_debit.quantize(Q2, rounding=ROUND_HALF_UP),

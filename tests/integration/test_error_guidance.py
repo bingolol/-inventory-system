@@ -53,7 +53,7 @@ def setup_db(monkeypatch):
 
 
 def _invoice_payload(invoice_no, **overrides):
-    """普通建票 payload：#396 片②后蓝票必须带建单动作与明细行。"""
+    """普通建票 payload：蓝票必须带建单动作与明细行。"""
     body = {
         "certification_status": 'n_a', "is_red_invoice": False,
         "invoice_no": invoice_no,

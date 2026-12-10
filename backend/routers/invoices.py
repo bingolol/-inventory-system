@@ -251,7 +251,7 @@ async def get_invoices(
     db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id)
 ):
-    """获取发票列表，支持筛选；「筛选合计」按整个筛选集聚合返回（#180）"""
+    """获取发票列表，支持筛选；「筛选合计」按整个筛选集聚合返回"""
     query = db.query(Invoice).filter(Invoice.account_id == account_id)
     
     if direction:
@@ -275,7 +275,7 @@ async def get_invoices(
     skip = (page - 1) * page_size
     invoices = query.offset(skip).limit(page_size).all()
 
-    # 合计由查询侧对全筛选集聚合（#180）：口径与 crud.finance.tax_declarations
+    # 合计由查询侧对全筛选集聚合：口径与 crud.finance.tax_declarations
     # ._aggregate_identity 的 effective_invoice 一致——正常蓝票 + 已入账红票，
     # 未入账红字草稿不计入；红票金额为负、天然净额。两处必须同步（回归用例
     # test_invoice_list_summary_matches_tax_report_output_caliber 锁相等）。
@@ -406,7 +406,7 @@ async def upload_pdf(
     file: UploadFile = File(...),
     account_id: int = Depends(get_account_id)
 ):
-    """上传发票 PDF，只落文件并返回路径；建票统一走 /quick（#396 片②）。
+    """上传发票 PDF，只落文件并返回路径；建票统一走 /quick。
 
     这条入口没有明细行，蓝票无法驱动建单；保留「上传即建票」会留下无订单蓝票。
     """
@@ -616,7 +616,7 @@ async def delete_invoice(
     )
 
 
-# ── 金额推导预填（T2/#114）：本端点不做任何算术，计算只经 utils/price.py ──
+# ── 金额推导预填：本端点不做任何算术，计算只经 utils/price.py ──
 
 def _derive_line(line: DeriveAmountsLineInput) -> DeriveAmountsLineResult:
     """单行推导。三种模式对应真相源的三个入口，缺参/越界走统一校验错误。"""

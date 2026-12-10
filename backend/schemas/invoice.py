@@ -21,7 +21,7 @@ def normalize_invoice_no(value: Optional[str]) -> Optional[str]:
     """发票号码归一化：NFKC（全角转半角）+ 去所有空白 + 大写。
 
     空串或纯空格明确拒绝，不允许落空号码；None 用于更新时表示「本次不改号码」。
-    「无票」是保留哨兵值（#309）：归一化后完全相等即显式拒绝，含前缀的票号
+    「无票」是保留哨兵值：归一化后完全相等即显式拒绝，含前缀的票号
     （如「无票-2026-001」）不受影响；无票业务走正式无票采购入口。
     只在录入 schema 与命令层调用；InvoiceOut 回显路径不调用。
     """
@@ -86,7 +86,7 @@ def require_blue_invoice_order_action(*, direction: str, is_red_invoice: bool,
                                       related_order_id: Optional[int],
                                       related_order_type: Optional[str] = None,
                                       exempt: bool = False) -> None:
-    """蓝字发票必须显式给建单动作（#396 片②）：销项要 sale_order_action，
+    """蓝字发票必须显式给建单动作：销项要 sale_order_action，
     进项要 purchase_order_action，缺省即拒绝。
 
     不接受订单类单据的替代：只给 related_order_id 不算——否则「动作」这一栏又
@@ -164,7 +164,7 @@ class InvoiceItemCreate(BaseModel):
     """发票商品明细行"""
     product_id: int
     quantity: int = Field(..., ge=0, description="普通发票必须 >0；销售折让红字行可为 0")
-    # 0 单价行显式拒绝：本系统不支持赠品/无偿赠送业务，也不接视同销售引擎（#255）
+    # 0 单价行显式拒绝：本系统不支持赠品/无偿赠送业务，也不接视同销售引擎
     unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6,
         description="不含税单价，必须大于 0。0 单价行（赠品/无偿赠送）本系统不支持")
     tax_rate: Decimal = Field(..., ge=0, le=1, max_digits=12, decimal_places=3,
@@ -198,7 +198,7 @@ class InvoiceCreate(InvoiceBase):
 
     @model_validator(mode="after")
     def validate_blue_invoice_has_order(self):
-        """蓝字发票必须有订单去向；红票豁免（#396 片②）。
+        """蓝字发票必须有订单去向；红票豁免。
 
         放在 InvoiceCreate 而不是 InvoiceBase：InvoiceOut 也继承 InvoiceBase，
         回显存量无订单发票不能抛错。
@@ -379,7 +379,7 @@ class InvoiceQuickCreate(BaseModel):
     certification_status: Optional[str] = Field(
         None, description="认证状态：certified=已认证 / pending=待认证 / n_a=不适用；缺省 n_a")
     certification_date: Optional[date] = None
-    # 上传入口只存文件并返回路径（#396 片②）；建票时把路径带回，原件仍挂在这张票上
+    # 上传入口只存文件并返回路径；建票时把路径带回，原件仍挂在这张票上
     pdf_path: Optional[str] = None
     image_url: Optional[str] = None
     notes: str = ""
@@ -507,7 +507,7 @@ class InvoiceWithFixedAssetCreate(BaseModel):
     asset_status: str = Field(pattern=ASSET_STATUS_PATTERN)
 
 
-# ── 发票列表合计（#180：合计由后端聚合，前端只显示）──
+# ── 发票列表合计（合计由后端聚合，前端只显示）──
 
 class InvoiceListSummary(BaseModel):
     """发票列表「筛选合计」：整个筛选集的三项票面金额合计。

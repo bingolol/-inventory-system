@@ -141,7 +141,7 @@ class TestInvoiceAutoGenerateSaleOrder:
         assert r.status_code == 422, f"缺{missing_field}应返回422, 实际{r.status_code}: {r.text}"
         error = r.json()["error"]
         if missing_field == "sale_order_action":
-            # #396 片②：缺建单动作走登记码，消息带合法值与选择指引
+            # 缺建单动作走登记码，消息带合法值与选择指引
             assert error["code"] == "INVOICE_ORDER_ACTION_REQUIRED", error
             assert "link_existing" in error["message"], error
         else:

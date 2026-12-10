@@ -1,16 +1,16 @@
-"""#397 负债类与权益类科目借方余额必须有具名报表去处，且 DSL 与 crud 两条路径处理一致。
+"""负债类与权益类科目借方余额必须有具名报表去处，且 DSL 与 crud 两条路径处理一致。
 
 判据按 `account_codes.CHART_OF_ACCOUNTS` 全量扫负债类 + 权益类科目，不写死 2001：
 往科目表加一个负债或权益科目而报表没给它借方去处，这里就红。
 
-「正常余额方向」从 #258 的唯一声明表 `domain.ledger_sign.CREDIT_NORMAL_TYPES` 派生，
+「正常余额方向」从唯一声明表 `domain.ledger_sign.CREDIT_NORMAL_TYPES` 派生，
 本文件不另存方向表。负债族归属（liability / liability_payable / liability_advance）
 与 `rules.runtime_checks.check_accounting_equation` 的负债侧分组同名同口径。
 
 去处分两族，分类只从 `account_codes.LOSS_CARRYING_EQUITY_CODES` 取，不在本文件另写：
 
 - 负债类 + 资本类权益科目（实收资本 / 资本公积 / 盈余公积）：借方余额是对他人的债权，
-  按 #296 先例重分类到资产侧——负债/权益行只列正常方向（PositivePart），借方部分落到
+  按既有先例重分类到资产侧——负债/权益行只列正常方向（PositivePart），借方部分落到
   具名隐藏字段并入流动资产合计，字段名标「性质待核」；不隐藏、不折 0 冒充。
 - 累计损益类权益科目（本年利润 / 利润分配 / 利润分配—未分配利润）：借方余额是亏损，
   不是对任何人的债权，以负数列示于权益侧。重分类到资产侧会把亏损变成资产，资产与
@@ -243,7 +243,7 @@ def destination_violations(db, code, amount=DEBIT_AMOUNT):
 
 
 # ═══════════════════════════════════════════════════════════════
-# 一、方向派生来自 #258 唯一表
+# 一、方向派生来自唯一表
 # ═══════════════════════════════════════════════════════════════
 
 class TestDirectionDerivedFromLedgerSign:
@@ -381,7 +381,7 @@ class TestDualPathConsistency:
 
 
 # ═══════════════════════════════════════════════════════════════
-# 四、#296 形态命名与归位
+# 四、形态命名与归位
 # ═══════════════════════════════════════════════════════════════
 
 class TestParkingFieldNaming:
