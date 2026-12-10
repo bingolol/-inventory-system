@@ -2585,7 +2585,7 @@ def list_journal_entries(arguments: dict) -> dict:
 
     def _query(db, aid):
         import models
-        from models_finance import AccountMove, AccountMoveLine, Ledger
+        from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
         import models as _m
         acc = db.query(_m.Account).filter(_m.Account.id == aid).first()
         if not acc:
@@ -2606,10 +2606,23 @@ def list_journal_entries(arguments: dict) -> dict:
         moves = q.order_by(AccountMove.date_l1.desc()).limit(limit).all()
 
         out = []
+        lines_by_move = {}
+        account_ids = set()
         for m in moves:
             lines = db.query(AccountMoveLine).filter(
                 AccountMoveLine.move_id == m.id
             ).all()
+            lines_by_move[m.id] = lines
+            account_ids.update(line.ledger_account_id for line in lines if line.ledger_account_id)
+
+        # 分录行只存 ledger_account_id，科目编码与名称要从 LedgerAccount 取
+        acct_map = {}
+        if account_ids:
+            for acct in db.query(LedgerAccount).filter(LedgerAccount.id.in_(account_ids)).all():
+                acct_map[acct.id] = acct
+
+        for m in moves:
+            lines = lines_by_move[m.id]
             out.append({
                 "id": m.id,
                 "date": m.date_l1.isoformat() if m.date_l1 else None,
@@ -2619,8 +2632,8 @@ def list_journal_entries(arguments: dict) -> dict:
                 "state": m.state,
                 "is_reversal": getattr(m, "is_reversal", False),
                 "lines": [{
-                    "account_code": line.account_code,
-                    "account_name": line.account_name,
+                    "account_code": acct_map[line.ledger_account_id].code if line.ledger_account_id in acct_map else "",
+                    "account_name": acct_map[line.ledger_account_id].name if line.ledger_account_id in acct_map else "",
                     "debit": float(line.debit_l2) if line.debit_l2 else 0,
                     "credit": float(line.credit_l2) if line.credit_l2 else 0,
                 } for line in lines],
