@@ -14,6 +14,8 @@ import os
 import sys
 import subprocess
 import shutil
+import tempfile
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 FRONTEND = os.path.join(ROOT, 'frontend')
@@ -29,6 +31,28 @@ def run(cmd, cwd=None, check=True):
         stdout=sys.stdout, stderr=sys.stderr
     )
     return result
+
+
+def normalize_dist_line_endings():
+    """把前端产物的换行统一成 LF
+
+    Vite 在 Windows 上生成的 index.html 是 CRLF。仓库开着 core.autocrlf=true，
+    `git diff --check` 会把 CRLF 的每一行当成「行尾空白」，导致每次重建前端后
+    提交都被 pre-commit 拦下。产物要入库（桌面端打包需要），所以构建时就把
+    换行规范成 LF，而不是每次提交前手工修。
+    """
+    dist_dir = os.path.join(FRONTEND, 'dist')
+    changed = 0
+    for path in Path(dist_dir).rglob('*'):
+        if not path.is_file() or path.suffix.lower() not in ('.html', '.css', '.js', '.json', '.svg'):
+            continue
+        raw = path.read_bytes()
+        if b'\r\n' not in raw:
+            continue
+        path.write_bytes(raw.replace(b'\r\n', b'\n'))
+        changed += 1
+    if changed:
+        print(f"[OK] 已把 {changed} 个前端产物的换行规范为 LF")
 
 
 def build_frontend():
@@ -49,37 +73,97 @@ def build_frontend():
     if not os.path.exists(dist_dir):
         print(f"[错误] 前端构建失败，{dist_dir} 不存在")
         sys.exit(1)
+    normalize_dist_line_endings()
     print("[OK] 前端构建完成")
 
 
 def create_db_template():
-    """创建空数据库模板（首次安装时使用）"""
+    """创建空数据库模板（首次安装时使用）
+
+    模板必须是**空库**：打包版首启把它复制成工作区库，再由网页建首个管理员。
+    从开发库 backend/inventory.db 复制会把开发环境的账号与账本一起发出去，
+    用户首启即被判成「已初始化」，注册入口直接关闭（#403）。
+    所以模板一律在临时工作区里跑 init_db() 现造，不读、不改开发库。
+    """
     print("\n" + "=" * 50)
     print("步骤 2/4: 创建数据库模板...")
     print("=" * 50)
 
     template_path = os.path.join(BACKEND, 'inventory.db.template')
-    # 用 Python 初始化一个空数据库
-    script = (
-        "import sys; sys.path.insert(0, r'%s'); "
-        "from database import init_db; init_db(); "
-        "print('数据库模板创建成功')"
-    ) % BACKEND
+    workdir = tempfile.mkdtemp(prefix='inventory-template-')
+    try:
+        script = os.path.join(workdir, 'make_template.py')
+        with open(script, 'w', encoding='utf-8') as f:
+            f.write(
+                "import os, sys\n"
+                f"os.environ['INVENTORY_WORKSPACE'] = {workdir!r}\n"
+                f"sys.path.insert(0, {BACKEND!r})\n"
+                f"os.chdir({BACKEND!r})\n"
+                "import database\n"
+                "database.init_db()\n"
+                "print('数据库模板创建成功')\n"
+            )
 
-    # 如果已有 inventory.db，直接复制为模板；否则创建新的
-    existing_db = os.path.join(BACKEND, 'inventory.db')
-    if os.path.exists(existing_db):
-        shutil.copy2(existing_db, template_path)
-        print(f"[OK] 从现有数据库复制模板: {template_path}")
-    else:
         try:
-            run(f'python -c "{script}"', cwd=BACKEND)
-            if os.path.exists(existing_db):
-                shutil.copy2(existing_db, template_path)
-                print(f"[OK] 数据库模板已创建: {template_path}")
-        except Exception as e:
-            print(f"[警告] 创建数据库模板失败（不影响打包）: {e}")
-            print("  首次运行时将通过 init_db() 自动创建")
+            run(f'"{sys.executable}" "{script}"', cwd=BACKEND)
+        except subprocess.CalledProcessError as error:
+            print(f"[错误] 创建数据库模板失败: {error}")
+            print("  模板库是打包版首启建库的唯一来源，缺了它注册界面不会出现。")
+            sys.exit(1)
+
+        generated = os.path.join(workdir, 'inventory.db')
+        if not os.path.exists(generated):
+            print(f"[错误] 模板库未生成: {generated}")
+            sys.exit(1)
+
+        verify_db_template(generated)
+        shutil.copy2(generated, template_path)
+        print(f"[OK] 空数据库模板已创建: {template_path}")
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def verify_db_template(db_path):
+    """模板库上线前自检：必须空账号、空账本，且结构能过上线版只读比对。"""
+    import sqlite3
+
+    con = sqlite3.connect(db_path)
+    try:
+        tables = {r[0] for r in con.execute(
+            "select name from sqlite_master where type='table'")}
+        missing = {'users', 'accounts', 'account_moves'} - tables
+        if missing:
+            raise SystemExit(f"[错误] 模板库缺表: {sorted(missing)}")
+        users = con.execute("select count(*) from users").fetchone()[0]
+        accounts = con.execute("select count(*) from accounts").fetchone()[0]
+        if users or accounts:
+            raise SystemExit(
+                f"[错误] 模板库不是空库（users={users}, accounts={accounts}）；"
+                "打包版首启会判成「已初始化」，注册入口不会出现")
+    finally:
+        con.close()
+
+    verify_script = (
+        "import os, sys\n"
+        f"sys.path.insert(0, {BACKEND!r})\n"
+        "import database\n"
+        "database._import_model_modules()\n"
+        "database.verify_schema_matches_models(database._engine)\n"
+        "print('模板结构比对通过')\n"
+    )
+    verify_path = os.path.join(os.path.dirname(db_path), 'verify_template.py')
+    with open(verify_path, 'w', encoding='utf-8') as f:
+        f.write(verify_script)
+    env = dict(os.environ, INVENTORY_WORKSPACE=os.path.dirname(db_path))
+    env.pop('INVENTORY_TEST_MODE', None)
+    env.pop('INVENTORY_TEST_RUN_ID', None)
+    result = subprocess.run([sys.executable, verify_path], capture_output=True,
+                            text=True, env=env, cwd=BACKEND)
+    if result.returncode != 0:
+        print("[错误] 模板库过不了上线版结构比对，打包版首启会拒绝启动：")
+        print((result.stdout or '') + (result.stderr or ''))
+        sys.exit(1)
+    print("[OK] 模板结构比对通过")
 
 
 def run_pyinstaller():
@@ -253,10 +337,30 @@ def build_installer_exe():
         sys.exit(1)
 
 
-def main():
+def write_build_version(build_number=None):
+    """把版本信息写进 backend/build_version.py（界面与 /api/health 的唯一来源）
+
+    必须在打包之前跑：版本号是构建产物的一部分，事后补写不会进已打好的 exe。
+    构建号默认取当前 HEAD 的提交数，保证每次构建的版本号唯一。
+    """
+    print("\n" + "=" * 50)
+    print("步骤 0/5: 写入构建版本号...")
+    print("=" * 50)
+
+    script = os.path.join(ROOT, 'scripts', 'write_build_version.py')
+    cmd = f'"{sys.executable}" "{script}"'
+    if build_number:
+        cmd += f' --build {build_number}'
+    run(cmd, cwd=ROOT)
+
+
+def main(build_number=None):
     print("=" * 50)
     print("  进销存管理系统 - 一键构建")
     print("=" * 50)
+
+    # 版本号先写：它要进前端 dist 与后端产物
+    write_build_version(build_number)
 
     # 检查前端 dist 是否已存在
     frontend_dist = os.path.join(FRONTEND, 'dist')
@@ -279,4 +383,10 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="构建进销存管理系统发布物")
+    parser.add_argument('--build', default=None,
+                        help='构建号，通常填发布票号（如 403）；缺省用提交数')
+    options = parser.parse_args()
+    main(options.build)

@@ -4,7 +4,7 @@
       <div class="side-hd">
         <div class="side-nm">{{ collapsed ? '进' : '进销存' }}</div>
         <div class="side-nm-sub" v-if="!collapsed && currentAccount?.name">{{ currentAccount.name }}</div>
-        <div class="side-sub" v-else-if="!collapsed">v2.0</div>
+        <div class="side-sub" v-else-if="!collapsed" :title="versionTitle">{{ versionLabel }}</div>
         <div class="side-type" v-if="!collapsed && currentAccount?.taxpayer_type === 'general'">一般纳税人</div>
         <div class="side-type" v-else-if="!collapsed && currentAccount?.taxpayer_type === 'small_scale' && currentAccount?.type !== 'personal'">小规模纳税人</div>
         <div class="side-type" v-else-if="!collapsed && currentAccount?.type !== 'personal'">身份待核实</div>
@@ -200,6 +200,7 @@ import api from '../api/index'
 import intakeApi, { INTAKE_CHANGED_EVENT } from '../api/intake'
 import { handleError } from '../utils/errorHandler'
 import { isLoginPath, shouldLoadLayoutData } from '../utils/authPath'
+import { lastKnownVersion } from '../api/instanceConnection'
 
 const accountStore = useAccountStore()
 const authStore = useAuthStore()
@@ -207,6 +208,17 @@ const enumsStore = useEnumsStore()
 const confirmDialogRef = ref(null)
 const route = useRoute()
 const router = useRouter()
+
+// 版本号来自后端构建时写入的 build_version（含提交号与日期），
+// 不在前端另写一份：界面上显示的版本必须与实际运行的代码一致。
+const serviceVersion = ref(lastKnownVersion())
+const versionLabel = computed(() => serviceVersion.value?.version || '版本未知')
+const versionTitle = computed(() => {
+  const info = serviceVersion.value
+  if (!info) return '尚未读取到服务版本'
+  const dirty = info.dirty ? '（工作区有未提交改动）' : ''
+  return `提交 ${info.commit}\n构建于 ${info.built_at || info.build_date}${dirty}`
+})
 
 const username = computed(() => authStore.username || '用户')
 
@@ -369,12 +381,33 @@ const openQualificationFacts = () => qualificationFactsRef.value?.open()
 watch(() => accountStore.settingsRequested, () => { openRenameDialog() })
 
 let dateTimer
+let versionTimer
 onMounted(() => {
   updateDate(); ensureLayoutData(); dateTimer = setInterval(updateDate, 60000)
   refreshIntakeBadge()
   window.addEventListener(INTAKE_CHANGED_EVENT, refreshIntakeBadge)
   // 临时密码（管理员建号/重置）必须先改密才能继续使用
   if (authStore.mustChangePassword) openPasswordDialog(true)
+  // 版本在首次健康核对后才有值；挂载时可能还没回来，短暂轮询直到拿到
+  const syncVersion = () => {
+    const info = lastKnownVersion()
+    if (info) serviceVersion.value = info
+  }
+  syncVersion()
+  versionTimer = setInterval(() => {
+    syncVersion()
+    if (serviceVersion.value) clearInterval(versionTimer)
+  }, 1000)
+})
+// App.vue 始终挂载 Layout：在 /login 时 Layout 已 mount，登录后 router.push('/')
+// 不会再触发 onMounted，所以必须监听标记翻转来补开弹窗，否则临时密码可绕过强制改密。
+watch(() => authStore.mustChangePassword, (val) => {
+  if (val && !pwdDialogVisible.value) openPasswordDialog(true)
+})
+onUnmounted(() => {
+  clearInterval(dateTimer)
+  clearInterval(versionTimer)
+  window.removeEventListener(INTAKE_CHANGED_EVENT, refreshIntakeBadge)
 })
 // App.vue 始终挂载 Layout：在 /login 时 Layout 已 mount，登录后 router.push('/')
 // 不会再触发 onMounted，所以必须监听标记翻转来补开弹窗，否则临时密码可绕过强制改密。

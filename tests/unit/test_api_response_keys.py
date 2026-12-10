@@ -526,7 +526,8 @@ BLIND_SPOTS: dict[tuple[str, str], tuple[str, bool, str]] = {
         ("ref", False, "无读键需求：SalesCustomers 把 ordersApi.confirmSuspendedSale 作为 "
                        "api.confirmSuspension 传给 OrderListView；handleConfirmSuspension 只 await 后刷新列表，不读返回值"),
     ('GET', '/api/auth/bootstrap-status'):
-        ("direct", True, "Login.vue 直接 api.get，运行时拼 /api 前缀；读 can_bootstrap，失败回退 /auth/has-users 读 hasUsers"),
+        ("direct", True, "Login.vue 直接 api.get，运行时拼 /api 前缀；只读 can_bootstrap，"
+                         "取不到就按登录页处理，不再回退任何备用端点"),
     ('POST', '/api/auth/users/{}/reset-password'):
         ("direct", True, "UsersManage.vue 直接 api.post；读 username 与 temporary_password 弹窗展示一次性口令"),
     ('POST', '/api/auth/users/{}/status'):
@@ -552,8 +553,6 @@ BLIND_SPOTS: dict[tuple[str, str], tuple[str, bool, str]] = {
     # —— 直调 axios（绕过 api 模块）——
     ('DELETE', '/api/confirm/{}'):
         ("direct", True, "无读键需求：ConfirmDialog 取消确认只弹成功提示"),
-    ('GET', '/api/auth/has-users'):
-        ("direct", True, "有读键：Login 读 hasUsers 决定是否首次初始化"),
     ('GET', '/api/auth/me'):
         ("direct", True, "有读键：auth store 读 username/account_id/role"),
     ('GET', '/api/auth/users'):

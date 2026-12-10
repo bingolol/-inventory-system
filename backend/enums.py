@@ -768,6 +768,10 @@ RED_INVOICE_CHANGE_TYPES = tuple(
 CHANGE_TYPES_NEEDING_CHANGE_DATE = (InvoiceChangeType.RETURN, InvoiceChangeType.ALLOWANCE)
 # 可申报增值税的身份；small_micro 是所得税优惠资格，不是增值税申报身份
 VAT_FILING_TAXPAYER_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
+# 建账身份子集：建账要落初始身份记录并决定 1%/13% 计税，而 small_micro 是
+# 按利润与三项法定条件判定的所得税优惠资格，不是可选的建账身份。
+# 建账入口校验、注册页下拉与 422 合法值提示共用这一份（#403）。
+ACCOUNT_SETUP_TAXPAYER_TYPES = VAT_FILING_TAXPAYER_TYPES
 # 需要过小型微利三项法定条件的所得税口径：一般企业与小规模都要判定（GT-D10）
 INCOME_TAX_SMALL_MICRO_CANDIDATE_TYPES = (TaxpayerType.GENERAL, TaxpayerType.SMALL_MICRO)
 # 发票可关联的单据类型：关联校验、schema pattern 与 422 合法值提示共用
@@ -1280,6 +1284,8 @@ ALL_ENUMS = {
     "transaction_type": TRANSACTION_TYPE_VALUES,
     "personal_transaction_type": PERSONAL_TRANSACTION_TYPES,
     "taxpayer_type": TAXPAYER_TYPE_VALUES,
+    # 建账身份子集：注册页下拉只给这两个（small_micro 是优惠资格，不是建账身份）
+    "account_setup_taxpayer_type": ACCOUNT_SETUP_TAXPAYER_TYPES,
     "urban_tax_rate_tier": URBAN_TAX_RATE_TIER_VALUES,
     "account_kind": ACCOUNT_KIND_VALUES,
     "income_tax_method": INCOME_TAX_METHOD_VALUES,

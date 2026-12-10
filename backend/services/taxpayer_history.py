@@ -7,12 +7,14 @@ from typing import NamedTuple, Optional
 from sqlalchemy.orm import Session
 
 import models
-from enums import TaxpayerType, URBAN_TAX_RATE_TIER_VALUES
+from enums import ACCOUNT_SETUP_TAXPAYER_TYPES, URBAN_TAX_RATE_TIER_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
 from lineage import reads, writes
 from utils.period import validate_period
 
-_IDENTITY_TYPES = (TaxpayerType.SMALL_SCALE, TaxpayerType.GENERAL)
+# 建账身份子集只有一份定义（enums.ACCOUNT_SETUP_TAXPAYER_TYPES），
+# 注册页下拉、建账校验与合法值提示都取它，不在各处另抄一份清单。
+_IDENTITY_TYPES = ACCOUNT_SETUP_TAXPAYER_TYPES
 
 # 建账身份基线：早于此日的业务没有身份依据，整本账都会落进 before_baseline。
 # 建账入口（bootstrap /init 与 AccountCreate 默认值）共用这一个常量，不各写一份日期。

@@ -140,6 +140,16 @@ def get_frontend_dist_dir() -> str:
     return os.path.join(get_internal_dir(), 'frontend', 'dist')
 
 
+def get_db_template_path() -> str:
+    """空库模板路径（打包版首启建库的唯一来源）
+
+    模板与 backend 包一起收集，位置是 <内部资源>/backend/inventory.db.template；
+    开发模式下即 backend/inventory.db.template。路径只在这里定义一份，
+    构建脚本与运行时都从这里取，避免两处各写一条路径。
+    """
+    return os.path.join(get_internal_dir(), 'backend', 'inventory.db.template')
+
+
 def ensure_workspace():
     """首次运行时自动创建工作区目录结构"""
     dirs = [
@@ -156,12 +166,18 @@ def ensure_workspace():
     # 如果工作区中没有数据库，从内置模板复制（首次安装）
     db_path = get_db_path()
     if is_frozen() and not os.path.exists(db_path):
-        # 打包模式下，内置一个空数据库模板（在构建时创建）
-        template_db = os.path.join(get_internal_dir(), 'inventory.db.template')
+        # 打包模式下，内置一个空数据库模板（构建时由 build.create_db_template 生成）。
+        # 模板随 backend 包一起收集，所以位置在 <内部资源>/backend/ 下；
+        # 与 spec 的 datas 声明同源，两处对不上时首启就没有库可建（#403）。
+        template_db = get_db_template_path()
         if os.path.exists(template_db):
             import shutil
             shutil.copy2(template_db, db_path)
             logger.info(f"数据库已从模板创建: {db_path}")
+        else:
+            # 没有模板不能静默跳过：后面的结构比对会在空库上报缺表，
+            # 用户只看到「启动超时」。这里直接点名缺哪个文件。
+            raise RuntimeError(f"首启缺少空库模板，无法建库：{template_db}")
 
 
 # 启动时打印工作区信息（便于排障）

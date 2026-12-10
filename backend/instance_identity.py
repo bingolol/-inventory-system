@@ -25,24 +25,31 @@ def get_runtime_identity():
 
 
 def build_identity(project_root, workspace_root):
-    """将项目与工作区位置转换为非凭据标识，不公开本机路径。"""
-    project = os.path.normcase(str(Path(project_root).resolve()))
+    """把「数据在哪」转换成非凭据标识，不公开本机路径。
+
+    身份只由工作区（数据目录）决定，**不含程序安装路径**：
+    判据要回答的是「这是不是同一份账本」，而不是「程序装在哪」。
+    把安装路径混进来会让换装、换目录、升级重装都变成「换了实例」，
+    明明同一个数据库却把用户所有请求拦掉——那不是保护，是误伤。
+
+    project_root 保留在签名里供调用方兼容，但不参与身份计算。
+    """
     workspace = os.path.normcase(str(Path(workspace_root).resolve()))
+    workspace_id = hashlib.sha256(workspace.encode("utf-8")).hexdigest()
     return {
         "protocol_version": 1,
-        "instance_id": hashlib.sha256(
-            f"inventory-system\0{project}\0{workspace}".encode("utf-8")
-        ).hexdigest(),
-        "workspace_id": hashlib.sha256(workspace.encode("utf-8")).hexdigest(),
+        # 实例号与工作区号同源：同一份数据 = 同一个实例，换程序位置不改变身份
+        "instance_id": workspace_id,
+        "workspace_id": workspace_id,
     }
 
 
 def require_matching_identity(expected, response):
-    """仅允许复用已证明属于同一项目和工作区的健康服务。"""
+    """仅允许复用已证明指向同一份数据的健康服务。"""
     if (not isinstance(response, dict) or response.get("status") != "ok"
             or response.get("identity") != expected):
         raise InstanceMismatchError(
-            "服务身份与所选项目或工作区不一致，请关闭错误实例或选择正确的数据位置。"
+            "服务指向的数据位置与所选不一致，请关闭错误实例或选择正确的数据位置。"
         )
 
 

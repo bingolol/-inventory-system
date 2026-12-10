@@ -26,6 +26,8 @@ import commonApi, { getEnums } from '../../src/api/common'
 
 const ENUMS_PAYLOAD = {
   values: {
+    // 建账身份只给两个：small_micro 是所得税优惠资格，不是建账身份（#403）
+    account_setup_taxpayer_type: ['small_scale', 'general'],
     taxpayer_type: ['small_scale', 'general', 'small_micro'],
     urban_tax_rate_tier: ['city', 'county', 'other'],
   },
@@ -101,11 +103,45 @@ describe('首次建账表单（D1）', () => {
     const text = wrapper.text()
     expect(text).toContain('小规模纳税人')
     expect(text).toContain('一般纳税人')
-    expect(text).toContain('小型微利企业')
+    // 小型微利是所得税优惠资格，不是建账身份：注册页不给这个选项
+    expect(text).not.toContain('小型微利企业')
     expect(text).toContain('市区（7%）')
     expect(text).toContain('其他地区（1%）')
     // 初始化按钮仍在
     expect(text).toContain('初始化系统')
+  }, 15000)
+
+  it('首启界面不给「已经初始化过？直接登录」这类退路', async () => {
+    const wrapper = await mountLoginAsFirstTime()
+
+    // 建号是空库唯一入口：给一条回登录框的链接，等于允许跳过初始化。
+    expect(wrapper.text()).not.toContain('已经初始化过')
+    expect(wrapper.text()).not.toContain('直接登录')
+  }, 15000)
+
+  it('取不到引导状态时按登录页处理，不显示建号表单', async () => {
+    getEnums.mockResolvedValue(ENUMS_PAYLOAD)
+    api.get.mockRejectedValue(new Error('network down'))
+    const Login = (await import('../../src/views/Login.vue')).default
+    const wrapper = mount(Login, {
+      global: {
+        stubs: {
+          'el-card': { template: '<div><slot /></div>' },
+          'el-form': { template: '<form><slot /></form>' },
+          'el-form-item': { template: '<div :data-prop="prop"><slot /></div>', props: ['prop'] },
+          'el-input': { template: '<input />', props: ['modelValue'] },
+          'el-select': { template: '<select><slot /></select>', props: ['modelValue'] },
+          'el-button': { template: '<button><slot /></button>' },
+          'el-checkbox': true,
+          'el-icon': true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const propsList = wrapper.findAll('[data-prop]').map(node => node.attributes('data-prop'))
+    expect(propsList).not.toContain('taxpayer_type')
+    expect(wrapper.text()).toContain('登 录')
   }, 15000)
 
   it('提交注册时携带两个字段的取值', async () => {

@@ -194,6 +194,22 @@ def _write_crash_log(error_msg: str):
         pass
 
 
+def _pause_if_console() -> None:
+    """只在有真实控制台时等回车。
+
+    打包版 console=False，sys.stdin 可能是 None 或不可读：这时 input() 会永久阻塞，
+    进程卡死不退出（任务管理器里也杀不掉），用户只看到一个打不开的程序。
+    有控制台时保留等回车，方便命令行运行的人看到报错。
+    """
+    try:
+        if sys.stdin is None or not sys.stdin.isatty():
+            return
+        input("\n按回车键退出...")
+    except (EOFError, OSError, ValueError, AttributeError):
+        # 读不到输入不是故障：报错已经写进日志与桌面崩溃报告
+        return
+
+
 def _read_startup_failure() -> str:
     """读取后端写下的启动失败原因（backend/main.py _record_startup_failure）
 
@@ -268,7 +284,7 @@ def main():
             f"看日志 {os.path.join(os.environ.get('APPDATA', ''), '进销存管理系统', 'app.log')}")
         logger.error(message)
         _write_crash_log(message)
-        input("\n按回车键退出...")
+        _pause_if_console()
         sys.exit(1)
 
     # ── 4. 创建 pywebview 原生窗口 ──
@@ -296,7 +312,7 @@ def main():
         error_detail = f"窗口创建失败: {e}\n\n{traceback.format_exc()}"
         logger.error(error_detail)
         _write_crash_log(error_detail)
-        input("\n按回车键退出...")
+        _pause_if_console()
         sys.exit(1)
 
 
