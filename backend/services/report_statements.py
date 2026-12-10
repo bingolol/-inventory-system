@@ -16,13 +16,16 @@ from typing import TYPE_CHECKING, Any, List
 
 from enums import REPORT_SOURCE_MODE_VALUES, ReportSourceMode
 from errors import BusinessError, ErrorCode, legal_values_text
+from lineage import reads
+from models import BankTransaction, CashFlowTransaction, Invoice, OpeningBalance
+from models_finance import AccountMoveLine
 from operation_result import EntityType
 from reports.dsl import Field
 from reports.engine import ReportEngine
 from reports.reconcile import ReportReconciliation, values_for_reconcile
 from services.report_reads import require_ledger_for_reports, require_report_field
-from utils import end_of_day, to_decimal
-from utils.price import MONEY_TOLERANCE
+from utils import Q2, end_of_day, to_decimal
+from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 
 if TYPE_CHECKING:
     from crud.finance._snapshot import LedgerSnapshot
@@ -205,6 +208,11 @@ def read_definition(
     return result
 
 
+@reads(AccountMoveLine.debit_l2)
+@reads(AccountMoveLine.credit_l2)
+@reads(Invoice.tax_amount_l1)
+@reads(Invoice.amount_with_tax_l1)
+@reads(Invoice.certification_status_l3)
 def read_balance_sheet(
     db: Any,
     account_id: int,
@@ -232,10 +240,9 @@ def read_balance_sheet(
     nested_readings = trace or source_mode == ReportSourceMode.BOTH
     total_assets = ta_raw["value"] if nested_readings else ta_raw
     total_liabilities_and_equity = tle_raw["value"] if nested_readings else tle_raw
-    result["balanced"] = (
-        abs(to_decimal(total_assets) - to_decimal(total_liabilities_and_equity))
-        < MONEY_TOLERANCE
-    )
+    diff = (to_decimal(total_assets) - to_decimal(total_liabilities_and_equity)).quantize(
+        Q2, rounding=ROUND_HALF_UP)
+    result["balanced"] = abs(diff) < MONEY_TOLERANCE
 
     gaps = _collect_statement_gaps(snapshot)
     if gaps:
@@ -247,6 +254,9 @@ def read_balance_sheet(
     return result
 
 
+@reads(AccountMoveLine.debit_l2)
+@reads(AccountMoveLine.credit_l2)
+@reads(BankTransaction.amount_l1)
 def read_income_statement(
     db: Any,
     account_id: int,
@@ -273,6 +283,10 @@ def read_income_statement(
     return result
 
 
+@reads(BankTransaction.amount_l1)
+@reads(CashFlowTransaction.amount_l1)
+@reads(OpeningBalance.cash_balance_l1)
+@reads(OpeningBalance.bank_balance_l1)
 def read_cash_flow(
     db: Any,
     account_id: int,

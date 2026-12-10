@@ -193,18 +193,18 @@ def _one_sided_asset_line(db, la, ledger, amount, name):
 
 
 def test_bs_balanced_gate_one_cent_balanced_two_cents_not(bs_test_db):
-    """BS 平衡判据边界（#145）：资产-负债-权益 差一分仍判平，差二分即不平。
+    """BS 平衡判据边界（#145）：报表严格小于容差，会计检查 `>` 容差。
 
-    期望值取替换前 `Decimal('0.01')` 字面量的判定结果：crud 侧是 `<=`，
-    accounting_check 侧是 `>`，两侧各锁一次，防止换常量翻判。
+    期望值取替换前 `Decimal('0.01')` 字面量的判定结果：报表侧差一分即不平，
+    accounting_check 侧差一分仍判平；两侧各锁一次，防止换常量翻判。
     """
-    from crud.finance.balance_sheet import generate_balance_sheet
+    from services.report_statements import read_balance_sheet
     from routers.accounting_check import check_balance_sheet
 
     db, la, ledger = bs_test_db
 
     def verdicts():
-        bs = generate_balance_sheet(db, 1, "2025-06-30")
+        bs = read_balance_sheet(db, 1, "2025-06-30")
         check = check_balance_sheet(date="2025-06-30", account_id=1, db=db)
         return bs["balanced"], check["valid"], check.get("violations") or []
 
@@ -212,7 +212,8 @@ def test_bs_balanced_gate_one_cent_balanced_two_cents_not(bs_test_db):
 
     _one_sided_asset_line(db, la, ledger, "0.01", "IMB-ONE-CENT")
     balanced, valid, _ = verdicts()
-    assert balanced is True
+    # 报表 balanced 严格小于容差：差一分即不平；会计检查 `>` 容差才不平：一分仍判平。
+    assert balanced is False
     assert valid is True
 
     _one_sided_asset_line(db, la, ledger, "0.01", "IMB-TWO-CENTS")

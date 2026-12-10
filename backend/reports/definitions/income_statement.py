@@ -89,7 +89,7 @@ INCOME_STATEMENT = [
 
     # ── 税金及附加的其余法定明细（会小企02表 6/7/8/9 行）──
     # 每一项都是 6403 下的一个专用子科目，按科目精确取数即可，与 legacy
-    # generate_income_statement 的 surcharge_detail_codes 同一份口径。
+    # 6403 明细科目与 _profit.SURCHARGE_SUB_CODES 同一份口径。
     # 第 8 行「城镇土地使用税、房产税、车船税、印花税」是四税合一，
     # 四个字段分开声明、由行次映射表求和，避免在取数层提前合并而丢掉单项。
     Field("resource_tax", "资源税",

@@ -112,7 +112,7 @@ def _trace_periods(report: dict, statement: str, column: str):
         start = datetime.strptime(report['periods']['year_start'], '%Y-%m-%d')
         return start, end_of_day(datetime.strptime(report['period_end'], '%Y-%m-%d')), None
     if statement != 'balance_sheet' and column == 'prior_amount':
-        # 上年列与生成器同窗：generate_income_statement(prior_start, prior_end)。
+        # 上年列与利润表同窗：read_income_statement(prior_start, prior_end)。
         prior_start = periods.get('prior_year_start')
         prior_end = periods.get('prior_year_end')
         if not prior_start or not prior_end:

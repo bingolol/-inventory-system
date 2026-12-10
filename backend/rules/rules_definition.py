@@ -33,7 +33,7 @@ Rule(
     id="AS-01",
     name="借贷平衡与资产负债恒等式",
     source="《小企业会计准则》资产负债表恒等式;《会计基础工作规范》第五十一条;业务因果链 O1",
-    trigger="凭证过账(JournalEngine.post)及报表生成(generate_balance_sheet)",
+    trigger="凭证过账(JournalEngine.post)及报表生成(read_balance_sheet)",
     expected_chain="L2(AccountMoveLine.debit_l2/credit_l2) → L4(LedgerAccountBalance.balance_l4 → BS total_assets/total_liabilities/total_equity)",
     invariants=[
         "每张凭证: Σ(debit_l2) == Σ(credit_l2)",

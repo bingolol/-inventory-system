@@ -196,13 +196,13 @@ def test_regression_bs_is_still_generated(seeded_db):
     db, amls, moves, ledger, la_map = seeded_db
     db.commit()
 
-    from crud.finance.balance_sheet import generate_balance_sheet
-    bs = generate_balance_sheet(db, account_id=1, date="2025-06-30")
+    from services.report_statements import read_balance_sheet
+    bs = read_balance_sheet(db, account_id=1, as_of="2025-06-30")
     assert "balanced" in bs
     assert "total_assets" in bs
 
-    from crud.finance.income_statement import generate_income_statement
-    is_data = generate_income_statement(db, account_id=1,
-                                        start_date="2025-01-01", end_date="2025-06-30")
+    from services.report_statements import read_income_statement
+    is_data = read_income_statement(db, account_id=1,
+                                    start_date="2025-01-01", end_date="2025-06-30")
     assert "revenue" in is_data
     assert "net_profit" in is_data

@@ -6,7 +6,7 @@ from itertools import count
 
 from models import Account, SaleOrder, SaleItem, Product
 from enums import OrderStatus, PaymentStatus
-from crud.finance import generate_income_statement
+from services.report_statements import read_income_statement
 from finance_integration import post_journal
 
 _ORDER_SEQ = count(1)
@@ -112,7 +112,7 @@ class TestIncomeStatementRevenueCaliber:
         })
         db.commit()
 
-        result = generate_income_statement(db, account_id, "2026-01-01", "2026-12-31")
+        result = read_income_statement(db, account_id, "2026-01-01", "2026-12-31")
         assert result["revenue"] == Decimal(expected), f"{label}：实际 {result['revenue']}"
 
     def test_small_scale_with_tax_uses_net_but_not_gross(self, db, small_account):
@@ -146,7 +146,7 @@ class TestIncomeStatementRevenueCaliber:
         })
         db.commit()
 
-        result = generate_income_statement(db, 11, "2026-01-01", "2026-12-31")
+        result = read_income_statement(db, 11, "2026-01-01", "2026-12-31")
         assert result["revenue"] == Decimal("200.00"), \
             f"利润表营业收入取 6001 贷方（不含税 200.00），实为 {result['revenue']}"
         assert result["revenue"] != Decimal("202.00"), \

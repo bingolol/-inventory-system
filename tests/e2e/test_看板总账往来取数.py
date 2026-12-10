@@ -78,7 +78,7 @@ def _receivable_account_codes():
 def _ledger_balances(db, account_id, query_date):
     """独立复算总账余额：应收 = 全部应收科目借方之和，应付 = 应付科目贷方余额。
 
-    截止口径与 generate_balance_sheet 一致（当日 end_of_day）。
+    截止口径与 read_balance_sheet 一致（当日 end_of_day）。
     """
     cutoff = end_of_day(datetime.combine(query_date, datetime.min.time()))
     sn = LedgerSnapshot(db, account_id, bs_cutoff=cutoff)

@@ -17,7 +17,8 @@ import models_finance
 from commands.base import dispatch
 from commands.cash_commands import CreateExpense, CreatePayment
 from commands.tax_declaration_commands import DeclareIncomeTax, DeclareSurcharge, DeclareVAT
-from crud.finance import generate_balance_sheet, generate_income_tax_prepayment
+from crud.finance import generate_income_tax_prepayment
+from services.report_statements import read_balance_sheet
 from crud.finance.tax_declarations import derive_tax_status
 from engine_tax_check import TaxCheckEngine
 from errors import BusinessError, ErrorCode
@@ -657,7 +658,7 @@ class TestRemove222104AndExpenseMap:
         ])
         db.flush()
 
-        bs = generate_balance_sheet(db, 1, "2026-09-30")
+        bs = read_balance_sheet(db, 1, "2026-09-30")
         assert bs["surcharge_liability"] == 0.00
 
     def test_expense_map_has_tax_accounts(self, ledger):

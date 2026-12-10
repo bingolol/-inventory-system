@@ -445,8 +445,8 @@ class TestNoInvoiceSaleCancelAndReturn:
 
         db.expire_all()
         assert _stock(client, product_id)["quantity"] == 8, "退货 2 件后库存应为 8"
-        from crud.finance.income_statement import generate_income_statement
-        statement = generate_income_statement(
+        from services.report_statements import read_income_statement
+        statement = read_income_statement(
             db, get_account_id(), "2026-06-01", "2026-06-30")
         # 含税 4 × 113 = 452.00，按 1% 分离：不含税 447.52、销项 4.48；
         # 退回 2 件（一半）→ 收入 223.76，销项按比例冲回 2.24。

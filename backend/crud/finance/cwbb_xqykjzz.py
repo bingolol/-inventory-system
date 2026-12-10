@@ -23,7 +23,7 @@ from reports.cwbb_lines import (
 )
 from reports.inventory import negative_stock_warnings
 from ._snapshot import LedgerSnapshot
-from .income_statement import income_statement_credibility
+from .income_statement_credibility import income_statement_credibility
 from schemas.financial_report import parse_report_selection
 from services.report_identity import report_fingerprint
 from services.report_statements import StatementWindow, read_definition

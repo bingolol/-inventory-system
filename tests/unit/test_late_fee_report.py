@@ -5,7 +5,7 @@ from itertools import count
 
 from factories import ensure_default_account
 from finance_integration import post_journal, reverse_journal
-from crud.finance.income_statement import generate_income_statement
+from services.report_statements import read_income_statement
 import models
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 
@@ -90,7 +90,21 @@ def _manual_reversal(db, pa, amount="3.98", move_date=date(2026, 7, 10), code="6
 
 
 def _is(db, start, end):
-    return generate_income_statement(db, 1, start, end)
+    from crud.finance._snapshot import LedgerSnapshot
+    from crud.finance.income_statement_credibility import income_statement_credibility
+    from utils import end_of_day
+
+    result = read_income_statement(db, 1, start, end)
+    start_dt = datetime.strptime(start, "%Y-%m-%d")
+    end_dt = end_of_day(datetime.strptime(end, "%Y-%m-%d"))
+    snapshot = LedgerSnapshot(db, 1, bs_cutoff=end_dt,
+                              period_start=start_dt, period_end=end_dt)
+    result.update(income_statement_credibility(snapshot, result))
+    result["non_operating_expense_other"] = (
+        result["non_operating_expense"] - result["tax_late_fee"])
+    for key in ("tax_late_fee", "non_operating_expense", "non_operating_expense_other"):
+        result[key] = Decimal(str(result[key]))
+    return result
 
 
 def test_classified_tax_late_fee_feeds_income_statement(db):

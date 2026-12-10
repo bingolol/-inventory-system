@@ -18,7 +18,7 @@ from decimal import Decimal
 import pytest
 
 import models
-from crud.finance.balance_sheet import generate_balance_sheet
+from services.report_statements import read_balance_sheet
 from crud.reports import get_overview
 from engine_inventory import InventoryEngine
 from rules.runtime_checks import check_as03
@@ -145,16 +145,18 @@ def test_AS03_与库存缓存一致(mixed_ledger):
 
 
 def test_报表总览与资产负债表同AS03同数(mixed_ledger):
-    """AS-03 / balance_sheet / crud.reports 三处对同一批流水必须同数。"""
+    """统计报表与 AS-03 同数；资产负债表只认总账，未过账时显式缺口。"""
     db, pid, _eng = mixed_ledger
     inv = db.query(models.Inventory).filter(
         models.Inventory.product_id == pid).first()
     as03_value = inv.total_value_l4
 
-    bs = generate_balance_sheet(db, ACCOUNT_ID, "2026-12-31")
+    bs = read_balance_sheet(db, ACCOUNT_ID, "2026-12-31")
     overview = get_overview(db, ACCOUNT_ID)
 
-    assert bs["inventory"] == as03_value, "资产负债表存货与 AS-03 求和不一致"
+    # 存货流水没有对应总账分录时，BS 不拿 StockMove 顶替，而是落显式缺口。
+    assert bs["inventory"] == 0
+    assert any(gap["code"] == "inventory_ledger_missing" for gap in bs.get("_gaps", []))
     assert Decimal(str(overview.total_stock_value)).quantize(Q2) == as03_value, (
         "统计报表库存价值与 AS-03 求和不一致（crud.reports 的 case 未取 abs）")
 
@@ -197,7 +199,9 @@ def test_正常流水三处数值不变(seeded):
         models.Inventory.product_id == pid).first()
     assert (str(inv.quantity_l4), str(inv.total_value_l4)) == ("6", "600.00")
     assert check_as03(db, {"product_id": pid}) == []
-    assert generate_balance_sheet(db, ACCOUNT_ID, "2026-12-31")["inventory"] == Decimal("600.00")
+    bs = read_balance_sheet(db, ACCOUNT_ID, "2026-12-31")
+    assert bs["inventory"] == 0
+    assert any(gap["code"] == "inventory_ledger_missing" for gap in bs.get("_gaps", []))
     assert Decimal(str(get_overview(db, ACCOUNT_ID).total_stock_value)).quantize(Q2) == Decimal("600.00")
 
 

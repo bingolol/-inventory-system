@@ -442,8 +442,8 @@ class TestSalaryIITJournalEntries:
 
         # 4. 验证 222108 有贷方余额(代扣负债),且被纳入 tax_payable
         # 注意:API 测试可能也在同一 db 创建了 IIT,所以用 >= 而非 ==
-        from crud.finance.balance_sheet import generate_balance_sheet
-        bs = generate_balance_sheet(db, account_id=1, date="2026-07-02")
+        from services.report_statements import read_balance_sheet
+        bs = read_balance_sheet(db, account_id=1, date="2026-07-02")
         assert Decimal(str(bs["personal_income_tax_liability"])) >= 5000.0, \
             f"BS 222108 余额应 >= 5000(本次代扣),实际 {bs['personal_income_tax_liability']}"
         # tax_payable 应包含 222108

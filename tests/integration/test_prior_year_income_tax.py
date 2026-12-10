@@ -4,8 +4,8 @@ from decimal import Decimal
 
 import pytest
 
-from crud.finance.balance_sheet import generate_balance_sheet
-from crud.finance.income_statement import generate_income_statement
+from services.report_statements import read_balance_sheet
+from services.report_statements import read_income_statement
 from engine_tax import TaxAccrualEngine
 from factories import ensure_default_account
 from finance_integration import get_or_create_ledger_id, post_journal
@@ -53,11 +53,12 @@ def test_prior_year_accrual_keeps_reports_balanced(db, ledger_id):
     assert _code_net(db, ledger_id, "6901") == (Decimal("500.00"), Decimal("500.00"))
     assert _code_net(db, ledger_id, "3004") == (Decimal("500.00"), Decimal("0.00"))
 
-    bs = generate_balance_sheet(db, 1, "2026-12-31")
-    is_report = generate_income_statement(db, 1, "2026-01-01", "2026-12-31")
+    bs = read_balance_sheet(db, 1, "2026-12-31")
+    is_report = read_income_statement(db, 1, "2026-01-01", "2026-12-31")
 
     assert bs["balanced"] is True, bs
-    assert Decimal(str(bs["diff"])) == Decimal("0.00")
+    assert Decimal(str(bs["total_assets"])) - Decimal(str(bs["total_liabilities_and_equity"])) == Decimal("0.00")
+    assert bs["balanced"] is True
     assert Decimal(str(bs["income_tax_liability"])) == Decimal("500.00")
     assert Decimal(str(bs["retained_earnings"])) == Decimal("-500.00")
     # 以前年度所得税不进当期利润表
@@ -76,8 +77,8 @@ def test_current_year_accrual_keeps_6801_and_reports_balanced(db, ledger_id):
     assert _code_net(db, ledger_id, "3004") == (Decimal("0"), Decimal("0"))
     assert _code_net(db, ledger_id, "6801") == (Decimal("500.00"), Decimal("0.00"))
 
-    bs = generate_balance_sheet(db, 1, "2026-12-31")
-    is_report = generate_income_statement(db, 1, "2026-01-01", "2026-12-31")
+    bs = read_balance_sheet(db, 1, "2026-12-31")
+    is_report = read_income_statement(db, 1, "2026-01-01", "2026-12-31")
 
     assert bs["balanced"] is True, bs
     assert Decimal(str(bs["income_tax_liability"])) == Decimal("500.00")

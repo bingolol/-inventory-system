@@ -9,11 +9,10 @@
   都有计划，且计划的科目/方向等于 DSL 声明——这是「删掉平行表」之后的替代锁，
   原来钉 `IS_SIMPLE_SOURCES` 的那几条在这里改成钉「计划由 DSL 派生」。
 
-钉的是**科目集合与方向**，不是取数实现——DSL 引擎走 LedgerSnapshot 内存聚合、
-_ledger_independent_profit 走 SQL 直查，两条路径必须保持独立（差异即对账证据）。
+钉的是**科目集合与方向**，不是取数实现——DSL 引擎走 LedgerSnapshot 内存聚合，
+独立对账走 SQL 直查，两条路径必须保持独立（差异即对账证据）。
 """
 from crud.finance import _profit
-from crud.finance import income_statement as is_mod
 from reports.definitions.income_statement import INCOME_STATEMENT
 from reports.dsl import Formula
 from reports.pnl_plans import all_planned_keys, plan_for
@@ -52,16 +51,6 @@ def _dsl_parts(key):
     if source.formula == Formula.COMPOSITE:
         return [set(part.codes) for part in source.parts]
     return [set(source.codes or ())]
-
-
-def test_profit_constants_are_single_source():
-    """income_statement 的常量必须是 _profit 的同一对象，不是逐字副本。"""
-    assert is_mod._REVENUE_CODES is _profit.REVENUE_CODES
-    assert is_mod._COST_CODES is _profit.COST_CODES
-    assert is_mod._EXPENSE_CODES is _profit.EXPENSE_CODES
-    assert is_mod._SURCHARGE_SUB_CODES is _profit.SURCHARGE_SUB_CODES
-    assert is_mod._NON_OP_INCOME_CODES is _profit.NON_OP_INCOME_CODES
-    assert is_mod._NON_OP_EXPENSE_CODES is _profit.NON_OP_EXPENSE_CODES
 
 
 def test_revenue_codes_match_dsl():

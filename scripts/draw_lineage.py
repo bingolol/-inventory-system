@@ -253,7 +253,7 @@ def trace_downstream(registry, field_path: str) -> dict:
 # ═══════════════════════════════════════════════════════════════
 #: 报表定义所在模块前缀（代码布局事实，标识「改字段会打到哪些报表」的取数函数；
 #: 字段与报表的关系仍然只来自注册表声明，这里只按模块归组）
-REPORT_MODULE_PREFIXES = ("crud.finance", "crud.reports")
+REPORT_MODULE_PREFIXES = ("crud.finance", "crud.reports", "services.report_statements")
 
 #: 无声明字段统一提示（票面口径：明确报告，不安静返回空）
 NO_DECLARATION_WARNING = "该字段无声明，影响链不完整，见缺口清单"
