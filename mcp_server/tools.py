@@ -50,7 +50,7 @@ from utils.price import MONEY_TOLERANCE, without_tax_from, line_amount_from
 
 from . import tool_dispatcher
 from . import account_context
-from models import Product
+from models import Inventory, Product
 
 logger = logging.getLogger("mcp_server.tools")
 
@@ -584,6 +584,134 @@ def return_sale_order(arguments: dict) -> dict:
             "库存回补、收入与成本冲红；"
             "没传 red_invoice_id 时税额是预计数、红票待取得，不能当成已开红票；"
             "收款不自动冲销，需要退款时另走 reverse_receipt。"
+        ),
+    }
+
+
+# ══════════════════════════════════════════════════════════════
+# 1e. 库存调整 / 盘盈盘亏审批转销（HTTP 侧是 PUT /api/inventory/{id}
+#     与 POST /api/inventory/{id}/approve）
+# ══════════════════════════════════════════════════════════════
+def _product_id_argument(arguments: dict) -> int:
+    """取商品 ID：缺值明确拒绝，非正整数同样拒绝，不猜 ID。"""
+    value = _require_argument(arguments, "product_id", "商品 ID")
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={'details': 'product_id 必须是正整数（商品 ID）', 'product_id': value},
+        )
+    return value
+
+
+def _inventory_input(model, arguments: dict, label: str):
+    """库存入参：与 HTTP 共用同一个输入模型，非法值落同一套校验。
+
+    product_id 在 HTTP 侧是路径参数、不在模型里，校验前先摘掉。
+    只回字段路径与校验类型，不把 pydantic 的候选值清单拼进消息
+    （合法值一律由真相源派生，见 G-34）。
+    """
+    from pydantic import ValidationError
+
+    payload = {name: value for name, value in arguments.items() if name != "product_id"}
+    try:
+        return model.model_validate(payload)
+    except ValidationError as error:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={
+                'details': f'{label}参数不完整或格式有误，请按工具说明补齐必填字段',
+                'fields': [{'field': '.'.join(str(part) for part in item['loc']),
+                            'type': item['type']} for item in error.errors()],
+            },
+        ) from None
+
+
+@reads(Inventory.quantity_l4)
+@reads(Inventory.average_cost_l4)
+@reads(Inventory.total_value_l4)
+def _inventory_after_adjust(product_id: int):
+    """写后回读库存（只读）：只装配成本引擎维护的 L4 展示值，不在工具里另算金额。"""
+    import models
+
+    def _read(db, account_id):
+        inv = db.query(models.Inventory).filter(
+            models.Inventory.account_id == account_id,
+            models.Inventory.product_id == product_id,
+        ).first()
+        if inv is None:
+            return None
+        product = inv.product
+        return {
+            "product_id": inv.product_id,
+            "product_name": product.name if product else None,
+            "product_sku": product.sku if product else None,
+            "quantity": inv.quantity_l4,
+            "average_cost": inv.average_cost_l4,
+            "total_value": inv.total_value_l4,
+            "last_updated": inv.last_updated,
+        }
+
+    return _safe_serialize(tool_dispatcher.run_readonly(_read))
+
+
+def adjust_inventory(arguments: dict) -> dict:
+    """库存盘点调整：与 HTTP 同一个 AdjustInventory 命令入口。"""
+    from commands.product_commands import AdjustInventory
+    from schemas.order import InventoryAdjust
+
+    product_id = _product_id_argument(arguments)
+    data = _inventory_input(InventoryAdjust, arguments, "库存调整")
+    inv = tool_dispatcher.execute_command(
+        AdjustInventory,
+        product_id=product_id,
+        quantity=data.quantity,
+        adjust_date=data.adjust_date,
+        reason=data.reason,
+        unit_cost=data.unit_cost,
+        approved=data.approved,
+        disposition=data.disposition,
+        gain_account_code=data.gain_account_code,
+    )
+    if not inv:
+        raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
+    return {
+        "ok": True,
+        "operation": "adjust_inventory",
+        "product_id": product_id,
+        # 调整单号是审批转销的唯一凭据（HTTP 侧同一份回执字段 adjustment_id）
+        "adjustment_id": getattr(inv, "adjustment_id", None),
+        "inventory": _inventory_after_adjust(product_id),
+        "accounting_hint": (
+            "库存已调整：盘盈/盘亏金额先挂 1901 待处理财产损溢过渡，不直接进损益；"
+            "approved=true 时已在同一事务内完成 1901 → 损益/应收转销（不可逆）；"
+            "approved=false 时要转销必须另调 approve_inventory_adjustment，并带上本次返回的 adjustment_id。"
+        ),
+    }
+
+
+def approve_inventory_adjustment(arguments: dict) -> dict:
+    """盘盈盘亏审批转销：与 HTTP 同一个 ApproveInventoryAdjustment 命令入口。"""
+    from commands.product_commands import ApproveInventoryAdjustment
+    from schemas.order import InventoryApprove
+
+    product_id = _product_id_argument(arguments)
+    data = _inventory_input(InventoryApprove, arguments, "库存审批转销")
+    result = tool_dispatcher.execute_command(
+        ApproveInventoryAdjustment,
+        product_id=product_id,
+        adj_id=data.adj_id,
+        disposition=data.disposition,
+        approve_date=data.approve_date,
+        gain_account_code=data.gain_account_code,
+    )
+    return {
+        "ok": True,
+        "operation": "approve_inventory_adjustment",
+        "product_id": product_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "审批转销已完成：1901 待处理财产损溢上的过渡金额已转到损益/应收科目；"
+            "转销不可逆，也没有对应的撤销工具；本次操作不改库存数量。"
         ),
     }
 
@@ -3804,6 +3932,92 @@ def _sale_return_input_schema() -> dict:
     )
 
 
+def _inventory_disposition_values() -> list:
+    """disposition 合法值：从命令层校验用的常量派生，工具里不另抄一份清单。
+
+    权威来源是 ApproveInventoryAdjustmentHandler 的入参校验
+    （`cmd.disposition not in (*LOSS_DISPOSITION_ACCOUNTS, GAIN_DISPOSITION)`），
+    与 schemas.order 两个输入模型的 pattern 同一值域。
+    """
+    from commands.product_commands import GAIN_DISPOSITION, LOSS_DISPOSITION_ACCOUNTS
+
+    return [*LOSS_DISPOSITION_ACCOUNTS, GAIN_DISPOSITION]
+
+
+def _with_enum(prop: dict, values) -> dict:
+    """给字符串分支补 enum；Optional 字段的 anyOf 只改字符串那一支。"""
+    if "anyOf" in prop:
+        branches = [{**branch, "enum": list(values)} if branch.get("type") == "string" else branch
+                    for branch in prop["anyOf"]]
+        return {**prop, "anyOf": branches}
+    return {**prop, "enum": list(values)}
+
+
+def _inventory_input_schema(model, *, enum_sources: dict, notes: dict) -> dict:
+    """库存工具参数：从后端输入模型派生，product_id 是 HTTP 路径参数单列。"""
+    schema = model.model_json_schema()
+    properties = schema.get("properties", {})
+    for name, values in enum_sources.items():
+        if name in properties:
+            properties[name] = _with_enum(properties[name], values)
+    for name, note in notes.items():
+        if name in properties:
+            properties[name] = {**properties[name], "description": note}
+    properties["product_id"] = {
+        "type": "integer",
+        "minimum": 1,
+        "description": "商品 ID，必须是当前账本里真实存在的商品；用 list_products 查到的真实 ID，不要编造",
+    }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": ["product_id", *schema.get("required", [])],
+        "additionalProperties": False,
+        "description": "参数定义来自后端库存输入模型；缺必填字段明确拒绝，不补默认值。",
+    }
+
+
+def _inventory_adjust_input_schema() -> dict:
+    from account_codes import GAIN_ACCOUNT_CODES
+    from schemas.order import InventoryAdjust
+
+    return _inventory_input_schema(
+        InventoryAdjust,
+        enum_sources={
+            "disposition": _inventory_disposition_values(),
+            "gain_account_code": GAIN_ACCOUNT_CODES,
+        },
+        notes={
+            "quantity": "调整后的库存目标数量（不是增减量，实际增减＝目标－当前）；不能为负。必须按盘点结果传，不要猜",
+            "adjust_date": "调整日期 YYYY-MM-DD；有数量变化时必填（命令层拒绝空日期）；先问用户，不要用今天顶替",
+            "reason": "调整原因；有数量变化时必填，写实际原因（盘盈/盘亏/损坏/过期/丢失/纠错等），不要编造",
+            "unit_cost": "盘盈入库的估值单价；商品既无账面平均成本又无采购价时必须显式提供，否则零成本入库会被拒绝",
+            "approved": "False=只挂 1901 待处理财产损溢，等审批后再转销；True=同一事务内完成 1901 → 损益/应收转销（不可逆，调用前必须与用户核对）",
+            "disposition": "处置方式；盘亏取 management/compensation/abnormal，盘盈取 gain；省略时盘亏按 management、盘盈按 gain",
+            "gain_account_code": "盘盈转销贷方科目；仅 approved=true 且本次是盘盈时生效",
+        },
+    )
+
+
+def _inventory_approve_input_schema() -> dict:
+    from account_codes import GAIN_ACCOUNT_CODES
+    from schemas.order import InventoryApprove
+
+    return _inventory_input_schema(
+        InventoryApprove,
+        enum_sources={
+            "disposition": _inventory_disposition_values(),
+            "gain_account_code": GAIN_ACCOUNT_CODES,
+        },
+        notes={
+            "adj_id": "盘点调整单号，取自 adjust_inventory 返回的 adjustment_id；不要编造，也不要换单号重试",
+            "disposition": "盘亏取 management（管理责任）/compensation（赔偿）/abnormal（非常损失），盘盈取 gain；必须与调整方向一致，方向不符会被拒绝",
+            "approve_date": "审批日期 YYYY-MM-DD；先问用户，不要用今天顶替",
+            "gain_account_code": "盘盈转销贷方科目；仅盘盈生效",
+        },
+    )
+
+
 TOOL_TEMPLATES = [
     {
         'name': 'get_invoice_intake',
@@ -4714,6 +4928,38 @@ TOOL_TEMPLATES += [
     },
 ]
 
+# 库存调整与盘盈盘亏审批转销：与 HTTP 侧同一组命令（AdjustInventory /
+# ApproveInventoryAdjustment），业务逻辑不另写一份。
+TOOL_TEMPLATES += [
+    {
+        'name': 'adjust_inventory',
+        'description': (
+            "库存盘点调整：把商品库存改成指定数量（quantity 是调整后的目标数量，不是增减量）。"
+            "与网页 PUT /api/inventory/{product_id} 是同一个命令入口。"
+            "盘盈盘亏金额先挂 1901 待处理财产损溢过渡，默认不直接进损益；"
+            "approved=true 时在同一事务内完成 1901 → 损益/应收转销。"
+            "转销不可逆，本工具没有确认闸：调用前必须先把商品、目标数量、日期与原因与用户核对并取得明确同意。"
+            "返回的 adjustment_id 是后续审批转销（approve_inventory_adjustment）的唯一凭据，必须原样保留。"
+            "命令层按既有规则拒绝时（数量为负、缺原因、缺日期、盘盈无成本、盘亏无账面平均成本），"
+            "不要改小数量或换商品硬试，把拒绝原因原样告诉用户。"
+        ),
+        'inputSchema': _inventory_adjust_input_schema(),
+    },
+    {
+        'name': 'approve_inventory_adjustment',
+        'description': (
+            "库存盘盈盘亏审批转销：把先前挂在 1901 待处理财产损溢的盘点调整转到损益/应收科目。"
+            "与网页 POST /api/inventory/{product_id}/approve 是同一个命令入口。"
+            "审批转销不可逆，也没有对应的撤销工具，本工具没有确认闸："
+            "调用前必须先把 adj_id、处置方式与审批日期与用户核对并取得明确同意。"
+            "adj_id 必须取自 adjust_inventory 返回的 adjustment_id，同一 adj_id 只能审批一次，重复审批会被拒绝；"
+            "已冲红的调整不能审批；处置方式必须与调整方向一致（盘亏 management/compensation/abnormal，盘盈 gain），"
+            "方向不符会被拒绝。审批只转销 1901 过渡金额，不改库存数量。"
+        ),
+        'inputSchema': _inventory_approve_input_schema(),
+    },
+]
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
     'upload_invoice_intake': upload_invoice_intake,
@@ -4723,6 +4969,8 @@ TOOL_HANDLERS = {
     'return_purchase_order': return_purchase_order,
     'cancel_sale_order': cancel_sale_order,
     'return_sale_order': return_sale_order,
+    'adjust_inventory': adjust_inventory,
+    'approve_inventory_adjustment': approve_inventory_adjustment,
     'attach_report_evidence': attach_report_evidence,
     'review_report_evidence': review_report_evidence,
     'declare_report_submission': declare_report_submission,
