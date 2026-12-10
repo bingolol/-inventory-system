@@ -50,7 +50,7 @@ from utils.price import MONEY_TOLERANCE, without_tax_from, line_amount_from
 
 from . import tool_dispatcher
 from . import account_context
-from models import Inventory, Product
+from models import Inventory, Product, ProjectCostEntry
 
 logger = logging.getLogger("mcp_server.tools")
 
@@ -3620,6 +3620,204 @@ def reverse_repayment_allocation(arguments: dict) -> dict:
     }
 
 
+# ══════════════════════════════════════════════════════════════
+# 项目成本归集：项目主档 / 领用出库 / 成本归集行 / 确认用工性质 / 完工结转 / 结转红冲
+# 与 HTTP 侧 routers/projects.py 同一批命令入口，本段只做入参转换与结果整形。
+# ══════════════════════════════════════════════════════════════
+
+def _project_payload(model, arguments: dict, path_params: tuple, label: str):
+    """项目入参交给后端输入模型校验：与 HTTP 同一个 pydantic 模型，非法值落同一套校验。"""
+    from pydantic import ValidationError
+
+    payload = {name: value for name, value in arguments.items() if name not in path_params}
+    try:
+        return model.model_validate(payload)
+    except ValidationError as error:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={'details': f'{label}参数不完整或格式有误，请按工具说明补齐必填字段',
+                  'fields': [{'field': '.'.join(str(part) for part in item['loc']),
+                              'type': item['type']} for item in error.errors()]},
+        ) from None
+
+
+def create_project(arguments: dict) -> dict:
+    """创建项目主档（与网页 POST /api/projects 同一个命令入口）。"""
+    from commands.project_commands import CreateProject
+    from schemas.project import ProjectCreate
+
+    data = _project_payload(ProjectCreate, arguments, (), "创建项目")
+    result = tool_dispatcher.execute_command(CreateProject, data=data)
+    return {
+        "ok": True,
+        "operation": "create_project",
+        "result": _safe_serialize(result),
+        "accounting_hint": "创建项目主档不产生凭证、不动库存与总账；成本归集与结转是另外的动作。",
+    }
+
+
+def create_project_issue(arguments: dict) -> dict:
+    """项目领用出库（与网页 POST /api/projects/issues 同一个命令入口）。"""
+    from commands.project_commands import CreateProjectIssue
+    from schemas.project import ProjectIssueCreate
+
+    data = _project_payload(ProjectIssueCreate, arguments, (), "项目领用出库")
+    result = tool_dispatcher.execute_command(CreateProjectIssue, data=data)
+    return {
+        "ok": True,
+        "operation": "create_project_issue",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "借:4001 生产成本 贷:1405 库存商品（金额取移动加权实际成本，不是售价）；"
+            "同一 idempotency_key 重复提交返回首次结果，不产生第二笔出库。"
+        ),
+    }
+
+
+def create_project_cost_entry(arguments: dict) -> dict:
+    """项目成本归集行（与网页 POST /api/projects/cost-entries 同一个命令入口）。"""
+    from commands.project_commands import CreateProjectCostEntry
+    from schemas.project import ProjectCostEntryCreate
+
+    data = _project_payload(ProjectCostEntryCreate, arguments, (), "项目成本归集")
+    result = tool_dispatcher.execute_command(CreateProjectCostEntry, data=data)
+    return {
+        "ok": True,
+        "operation": "create_project_cost_entry",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "本行新建凭证时：借:4001 生产成本 贷:按 channel 走应付/现金/银行/工资；"
+            "引用 personal_advance_id 时沿用该垫付单已过的凭证，不重复过账；"
+            "无票硬件（hardware_no_invoice）只建立关联，不生成付款/应付款/第二张生产成本凭证。"
+        ),
+    }
+
+
+def confirm_project_labor(arguments: dict) -> dict:
+    """确认待核人工行的最终用工性质（与网页 POST .../confirm-labor 同一个命令入口）。"""
+    from commands.project_commands import ConfirmProjectLaborEngagement
+    from schemas.project import ProjectLaborConfirm
+
+    entry_id = _advance_id_argument(arguments, "entry_id", "项目归集行")
+    data = _project_payload(ProjectLaborConfirm, arguments, ("entry_id",), "确认用工性质")
+    result = tool_dispatcher.execute_command(
+        ConfirmProjectLaborEngagement,
+        entry_id=entry_id,
+        data=data,
+    )
+    return {
+        "ok": True,
+        "operation": "confirm_project_labor",
+        "entry_id": entry_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": "确认只写业务事实并解锁结转，不改任何凭证；同值重复确认返回原结果。",
+    }
+
+
+def transfer_project_cost(arguments: dict) -> dict:
+    """项目完工结转（与网页 POST /api/projects/transfers 同一个命令入口）。"""
+    from commands.project_transfer_commands import TransferProjectCost
+    from schemas.project import ProjectCostTransferCreate
+
+    data = _project_payload(ProjectCostTransferCreate, arguments, (), "项目完工结转")
+    result = tool_dispatcher.execute_command(TransferProjectCost, data=data)
+    return {
+        "ok": True,
+        "operation": "transfer_project_cost",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "借:6401 主营业务成本 贷:4001 生产成本。不传 entry_ids 结转全部未结转行；"
+            "传空列表会被拒绝（部分结转至少选一行）。用工性质待核的人工行拒绝结转并点名。"
+        ),
+    }
+
+
+def reverse_project_transfer(arguments: dict) -> dict:
+    """红冲一次完工结转批次（与网页 POST /api/projects/transfers/reverse 同一个命令入口）。"""
+    from commands.project_transfer_commands import ReverseProjectCostTransfer
+    from schemas.project import ProjectCostTransferReverse
+
+    data = _project_payload(ProjectCostTransferReverse, arguments, (), "结转红冲")
+    result = tool_dispatcher.execute_command(ReverseProjectCostTransfer, data=data)
+    return {
+        "ok": True,
+        "operation": "reverse_project_transfer",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "红冲结转批次：归集行重新变为未结转，原凭证与明细保留审计轨迹（不物理删除），不可逆。"
+        ),
+    }
+
+
+@reads(ProjectCostEntry.amount_l1)
+def _project_collectable_advances(db, account_id):
+    """可关联到项目的硬件垫付单候选（只读）：与网页 GET /api/projects/collectable-advances 同口径。"""
+    import models
+    from account_codes import PRODUCTION_COST
+    from models_finance import AccountMove
+    from operation_result import EntityType
+    from services.finance_reads import ensure_ledger_id
+    from utils import Q2, _d
+    from utils.price import ROUND_HALF_UP
+
+    ledger_id = ensure_ledger_id(db, account_id)
+    collected = {
+        row.source_id: row.id for row in db.query(
+            models.ProjectCostEntry.source_id, models.ProjectCostEntry.id).filter(
+            models.ProjectCostEntry.account_id == account_id,
+            models.ProjectCostEntry.source_type == EntityType.PERSONAL_ADVANCE.value,
+        ).all()
+    }
+    advances = db.query(models.PersonalAdvance).filter(
+        models.PersonalAdvance.account_id == account_id,
+        models.PersonalAdvance.debit_account_code == PRODUCTION_COST,
+        models.PersonalAdvance.is_reversed == False,  # noqa: E712 - 冲红的垫付单凭证不再生效
+    ).order_by(models.PersonalAdvance.id).all()
+    vouchers = {
+        row.source_id: row.id for row in db.query(AccountMove).filter(
+            AccountMove.ledger_id == ledger_id,
+            AccountMove.source_type == EntityType.PERSONAL_ADVANCE.value,
+            AccountMove.is_reversal == False,  # noqa: E712 - 只认正向垫付凭证
+        ).all()
+    }
+
+    items = []
+    for advance in advances:
+        if advance.amount_l1 is None:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "personal_advance.amount_l1",
+                      "field_label": f"个人垫付单 {advance.advance_no} 的垫付金额"},
+            )
+        items.append({
+            "id": advance.id,
+            "advance_no": advance.advance_no,
+            "advancer_name": advance.advancer_name,
+            "amount": float(_d(advance.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)),
+            "advance_date": (advance.advance_date_l1.isoformat()
+                             if advance.advance_date_l1 else None),
+            "description": advance.description or "",
+            "voucher_ref": vouchers.get(advance.id),
+            "collected_entry_id": collected.get(advance.id),
+            "collectable": advance.id not in collected and advance.id in vouchers,
+        })
+    return {
+        "total": len(items),
+        "items": items,
+        "note": (f"只列借方为 {PRODUCTION_COST} 生产成本、未冲红、有已过账凭证的垫付单；"
+                 "已关联过的不再可选（一张垫付单按原额只归集一次）"),
+    }
+
+
+def list_collectable_advances(arguments: dict) -> dict:
+    """可关联到项目的硬件垫付单候选（只读，与网页同一读入口）。"""
+    return {
+        "ok": True,
+        "operation": "list_collectable_advances",
+        "result": _safe_serialize(tool_dispatcher.run_readonly(_project_collectable_advances)),
+    }
+
+
 def certify_invoice(arguments: dict) -> dict:
     """认证进项发票（将认证状态改为 certified，使进项税可抵扣）。
 
@@ -4275,6 +4473,23 @@ def _advance_id_only_schema(*params) -> dict:
         "additionalProperties": False,
         "description": "只有单据 ID；缺值明确拒绝，不猜单号。",
     }
+
+
+def _project_model(name: str):
+    """按名字取项目输入模型：schema 与工具实现共用同一份定义，不另抄字段清单。"""
+    from schemas import project as project_schemas
+
+    return getattr(project_schemas, name)
+
+
+def _project_input_schema(model, *, notes: dict, description: str, path_params: dict | None = None) -> dict:
+    """项目工具参数：从后端输入模型派生，路径参数单列；嵌套模型的 $defs 一并带出。"""
+    return _advance_model_input_schema(
+        model,
+        path_params=path_params or {},
+        notes=notes,
+        description=description,
+    )
 
 
 def _repay_personal_advance_input_schema() -> dict:
@@ -5365,6 +5580,134 @@ TOOL_TEMPLATES += [
     },
 ]
 
+# 项目成本归集：与网页 routers/projects.py 同一批命令入口，业务逻辑不另写一份。
+TOOL_TEMPLATES += [
+    {
+        'name': 'create_project',
+        'description': (
+            "创建项目主档（项目成本归集的前提）。与网页 POST /api/projects 是同一个命令入口。"
+            "同账套内项目名称唯一，重名明确拒绝、不自动改名；status 取 active 进行中 / closed 已关闭。"
+            "创建主档不产生凭证、不动库存与总账。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model("ProjectCreate"),
+            notes={"name": "项目名称（同账套唯一），用用户给的真实名称，不要自己编",
+                   "status": "项目状态：active 进行中 / closed 已关闭"},
+            description="参数定义来自后端项目主档输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'create_project_issue',
+        'description': (
+            "项目领用出库：把存货发到项目上（借 4001 生产成本，贷 1403 原材料或 1405 库存商品）。"
+            "与网页 POST /api/projects/issues 是同一个命令入口。"
+            "金额取移动加权实际成本，不接受手写单价；quantity 是领用数量（整数，库存数量账口径）。"
+            "同一 idempotency_key 重复提交返回首次结果，不产生第二笔出库。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model("ProjectIssueCreate"),
+            notes={"project_id": "项目 ID，用 list_projects 或用户确认过的真实 ID",
+                   "product_id": "领用商品 ID，必须是当前账本里真实存在的商品",
+                   "quantity": "领用数量（整数，>0）",
+                   "issue_date": "领用日期 YYYY-MM-DD；日期不明时先问用户，不要用今天顶替",
+                   "idempotency_key": "业务幂等键；同一账本内重发同一 key 返回首次结果，不产生第二笔出库"},
+            description="参数定义来自后端领用出库输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'create_project_cost_entry',
+        'description': (
+            "项目成本归集行（借 4001 生产成本）。与网页 POST /api/projects/cost-entries 是同一个命令入口。"
+            "两种付款形态，不能同时指定：①channel 自己过账，amount 必填；"
+            "②personal_advance_id 引用已存在的个人垫付单（那条线已过 借 4001/贷 2241），归集行只沿用其凭证、"
+            "不重复过账，amount 可省略（取该垫付单金额）。"
+            "无票硬件 entry_type=hardware_no_invoice 只允许第二种形态，只建立关联，"
+            "不生成付款/应付款/第二张生产成本凭证，notes 必须写明「暂称/日期暂估/明细及票据待核」。"
+            "labor 行必填 labor_engagement + labor_evidence_source + labor_evidence_detail；"
+            "用工性质待核只许关联已有垫付单（不新开付款、代扣必须 0），确认前禁结转。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model("ProjectCostEntryCreate"),
+            notes={"project_id": "项目 ID，用真实存在的项目 ID",
+                   "entry_type": "归集行类型：outsource_services 外包服务 / labor 人工 / hardware_no_invoice 无票硬件（明细待核）",
+                   "amount": "归集金额（>0）；只有引用 personal_advance_id 时才可省略，由系统取该垫付单金额",
+                   "entry_date": "业务日期 YYYY-MM-DD；日期不明时先问用户",
+                   "channel": "贷方付款通道：payable 应付 / cash 现金 / bank 银行 / payroll 工资；引用垫付单时不填",
+                   "personal_advance_id": "引用已存在的个人垫付单（借方须为 4001 生产成本）；归集行沿用其凭证，不重复过账",
+                   "withholding_tax_amount": "代扣个人所得税（用户按主管税务机关口径给出，系统不判定起征点）；引用垫付单时必须为 0",
+                   "bank_account_id": "bank 通道必填：银行账户 ID",
+                   "partner_id": "对手方 ID（挂账/付款对象）",
+                   "partner_type": "对手方类型：supplier 供应商 / advancer 垫付人 等",
+                   "labor_engagement": "用工性质（labor 行必填）：一次性劳务 / 长期雇佣 / 用工性质待核",
+                   "labor_evidence_source": "用工性质判定依据来源：user_statement/screenshot/system_query/file_recognition",
+                   "labor_evidence_detail": "判定依据（labor 行必填，写明谁、何时、如何确认）",
+                   "idempotency_key": "业务幂等键；同一账本内重发同一 key 返回首次结果，不产生第二张归集行与第二次过账"},
+            description="参数定义来自后端成本归集输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'confirm_project_labor',
+        'description': (
+            "确认待核人工行的最终用工性质。与网页 POST /api/projects/cost-entries/{entry_id}/confirm-labor 是同一个命令入口。"
+            "只收正式性质（一次性劳务/长期雇佣），用工性质待核是被确认对象、不能作为目标；判定依据必填。"
+            "确认只写业务事实并解锁结转，不改任何凭证；同值重复确认返回原结果，"
+            "已确认性质的改判走业务事实更正入口。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model("ProjectLaborConfirm"),
+            path_params={"entry_id": _advance_path_id_schema("项目归集行")},
+            notes={"labor_engagement": "最终用工性质：一次性劳务 / 长期雇佣（不能传「用工性质待核」）",
+                   "labor_evidence_source": "判定依据来源：user_statement/screenshot/system_query/file_recognition",
+                   "labor_evidence_detail": "判定依据（必填，写明谁、何时、如何确认），不要编造"},
+            description="参数定义来自后端确认用工性质输入模型；entry_id 是 HTTP 路径参数。",
+        ),
+    },
+    {
+        'name': 'transfer_project_cost',
+        'description': (
+            "项目完工结转（借 6401 主营业务成本，贷 4001 生产成本）。与网页 POST /api/projects/transfers 是同一个命令入口。"
+            "不传 entry_ids 表示结转该项目全部未结转归集行；传 entry_ids 表示按勾选部分结转，"
+            "传空列表会被拒绝（空列表没有「结转全部」的含义）。"
+            "expected_amount 可选：提供时命令层在写库前逐分勾稽，不一致直接拒绝。"
+            "用工性质待核的人工行会拒绝结转并点名，必须先用 confirm_project_labor 确认。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model("ProjectCostTransferCreate"),
+            notes={"project_id": "要结转的项目 ID",
+                   "transfer_date": "结转业务日期 YYYY-MM-DD（凭证日）；日期不明时先问用户",
+                   "entry_ids": "勾选结转的归集行 ID 列表；缺省=整项目全部未结转行，传空列表会被拒绝",
+                   "expected_amount": "调用方主张的结转金额；提供时写库前逐分勾稽，不一致拒绝",
+                   "notes": "备注；没有就留空，不要编造"},
+            description="参数定义来自后端结转输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'reverse_project_transfer',
+        'description': (
+            "红冲一次完工结转批次。与网页 POST /api/projects/transfers/reverse 是同一个命令入口。"
+            "后果：归集行重新变为未结转，原凭证与明细保留审计轨迹（不物理删除），不可逆。"
+            "本工具没有确认闸：调用前必须与用户核对 transfer_id 并取得明确同意。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model("ProjectCostTransferReverse"),
+            notes={"transfer_id": "要红冲的结转批次 ID，用真实存在的批次 ID",
+                   "reversal_date": "红冲凭证业务日期 YYYY-MM-DD；缺省沿用原结转日期",
+                   "notes": "备注；没有就留空，不要编造"},
+            description="参数定义来自后端结转红冲输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'list_collectable_advances',
+        'description': (
+            "只读列出可关联到项目成本的硬件垫付单候选。与网页 GET /api/projects/collectable-advances 是同一个读入口，无入参。"
+            "只列借方为 4001 生产成本、未冲红、有已过账凭证、尚未被任何归集行引用的垫付单；"
+            "每笔带 id/advance_no/amount/advance_date/voucher_ref/collectable。"
+            "关联前先读它，不要手填金额或单据号；已关联过的不再可选（一张垫付单按原额只归集一次）。"
+        ),
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
+]
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
     'upload_invoice_intake': upload_invoice_intake,
@@ -5453,6 +5796,14 @@ TOOL_HANDLERS = {
     "reverse_unallocated_repayment": reverse_unallocated_repayment,
     "allocate_repayment": allocate_repayment,
     "reverse_repayment_allocation": reverse_repayment_allocation,
+    # 项目成本归集（项目主档 / 领用出库 / 成本归集行 / 确认用工性质 / 完工结转 / 结转红冲）
+    "create_project": create_project,
+    "create_project_issue": create_project_issue,
+    "create_project_cost_entry": create_project_cost_entry,
+    "confirm_project_labor": confirm_project_labor,
+    "transfer_project_cost": transfer_project_cost,
+    "reverse_project_transfer": reverse_project_transfer,
+    "list_collectable_advances": list_collectable_advances,
     "certify_invoice": certify_invoice,
     "switch_taxpayer_type": switch_taxpayer_type,
     "list_sale_orders": list_sale_orders,
