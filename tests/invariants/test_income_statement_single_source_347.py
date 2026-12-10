@@ -90,12 +90,12 @@ def test_expense_codes_cover_dsl_expense_lines():
     assert dsl == set(_profit.EXPENSE_CODES)
 
 
-def test_surcharge_sub_codes_match_dsl_fallback():
-    """税金及附加的子科目回退清单 == DSL SubaccountFallback 的声明。"""
+def test_surcharge_uses_prefix_aggregation():
+    """税金及附加按 6403 前缀聚合父科目与子科目，不再回退。"""
     field = _field('tax_surcharges')
-    assert field.transform is not None, '税金及附加行必须有 SubaccountFallback'
-    # DSL 把回退子科目放在 subaccount_codes（transform 是 Source，不是独立类）
-    assert tuple(field.transform.subaccount_codes) == tuple(_profit.SURCHARGE_SUB_CODES)
+    assert field.transform is None
+    assert field.source.prefix_match is True
+    assert field.source.codes == [_profit.TAXES_AND_SURCHARGES_EXPENSE]
 
 
 def test_non_operating_codes_match_dsl():
@@ -110,16 +110,16 @@ def test_non_operating_codes_match_dsl():
 
 # ═══ 取数计划从 DSL 编译（原「平行表 ↔ DSL」锁的替代） ═══
 
-# 不按科目取凭证行的字段：汇总行由子字段求和，ESCAPE_HATCH 走自定义 resolver。
+# 不按科目取凭证行的字段：汇总行由子字段求和，税基利润走统一函数。
 # 这两类没有取数计划，装配层按各自的专门策略处理。
 NON_ROW_FORMULAS = {
     Formula.SUM_FIELDS,
-    Formula.ESCAPE_HATCH,
+    Formula.TAX_BASE_PROFIT,
 }
 
 
 def test_every_row_key_has_a_plan_except_summary_lines():
-    """每个按科目取行的字段都必须有取数计划；汇总行与逃生口没有计划。"""
+    """每个按科目取行的字段都必须有取数计划；汇总行与税基利润没有计划。"""
     planned = set(all_planned_keys())
     row_keys = {f.key for f in INCOME_STATEMENT
                 if f.source.formula not in NON_ROW_FORMULAS}
@@ -184,10 +184,12 @@ def test_plan_expense_categories_match_dsl():
     assert not problems, problems
 
 
-def test_plan_surcharge_fallback_matches_profit_constants():
-    """税金及附加计划的子科目回退清单 == _profit.SURCHARGE_SUB_CODES。"""
+def test_plan_surcharge_is_prefix_period():
+    """税金及附加计划按 6403 前缀聚合，不再携带子科目回退清单。"""
     plan = plan_for('tax_surcharges')
-    assert set(plan.fallback_codes) == set(_profit.SURCHARGE_SUB_CODES)
+    assert plan is not None
+    assert plan.kind == 'parts'
+    assert plan.parts[0].prefix is True
 
 
 def test_interest_plan_is_bank_financial_only():

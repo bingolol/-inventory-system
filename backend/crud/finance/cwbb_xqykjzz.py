@@ -96,7 +96,7 @@ def _source_account_codes(source, field_map: dict, seen: set):
     """从字段取数声明读出引用的总账科目编码；结构上解析不出科目时返回 None。
 
     只走「科目编码」类公式（CUM_*/PERIOD_NET/COMPOSITE/DUAL_SOURCE/SUM_FIELDS）；
-    ESCAPE_HATCH/OPENING/CLASSIFIED_SUM 等没有科目声明，返回 None 表示不能据此
+    TAX_BASE_PROFIT/OPENING/CLASSIFIED_SUM 等没有科目声明，返回 None 表示不能据此
     断言「本账套没有这个事实」。键↔科目对应只活在 BALANCE_SHEET 定义里，这里
     不重抄第二份。
     """

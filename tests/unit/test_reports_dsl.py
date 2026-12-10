@@ -6,7 +6,7 @@ from reports.dsl import (
     Field, Source, Part, Check,
     Formula, Bucket,
     LEDGER_BALANCE, LEDGER_CREDIT, LEDGER_PERIOD, LEDGER_COMPOSITE,
-    SUM_FIELDS, DualSource, STOCK_MOVES, OPENING, ESCAPE_HATCH,
+    SUM_FIELDS, DualSource, OPENING, TAX_BASE_PROFIT,
     PositivePart, NegativePart,
     INVOICE_TAX_NET,
 )
@@ -74,15 +74,10 @@ def test_transform_negative_part_abs():
     assert f.transform.abs is True
 
 
-def test_escape_hatch():
-    def my_resolver(snapshot):
-        return Decimal("0"), []
-
-    f = Field(key="ending_cash", label="库存现金",
-              source=ESCAPE_HATCH(my_resolver), visible=True)
-    assert f.source.formula == Formula.ESCAPE_HATCH
-    # 只断 callable 是恒真（刚传进去的就是函数）；钉住它真的是同一个解析器
-    assert f.source.resolver is my_resolver
+def test_tax_base_profit_source():
+    f = Field(key="gross_profit_total", label="利润总额",
+              source=TAX_BASE_PROFIT(), visible=True)
+    assert f.source.formula == Formula.TAX_BASE_PROFIT
 
 
 def test_check():

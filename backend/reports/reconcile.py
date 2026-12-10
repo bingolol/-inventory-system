@@ -10,9 +10,7 @@
 - 直接用 SQLAlchemy ORM 查 AccountMoveLine/Invoice/StockMove 等表
 - 应用相同的 bucket 过滤（PNL_EXCLUDED/BUSINESS_ONLY/INTERNAL_ONLY）
 - 应用相同的 cutoff（period_start/period_end 或 bs_cutoff）
-- OPENING / CLASSIFIED_SUM 跳过（无法独立验证）；ESCAPE_HATCH 中三条已登记
-  资产字段（ending_cash/ending_bank/inventory）走等价 SQL 第二路径（#265 验收），
-  其余 ESCAPE_HATCH 跳过
+- OPENING / CLASSIFIED_SUM / TAX_BASE_PROFIT 跳过（无法独立验证）；
 
 输出：ReconciliationResult，每个字段带一个**验证身份**（`FieldEvidence`），
 汇总层的计数与 status 全部从身份派生——调用方不再自己减、自己补：
@@ -557,14 +555,9 @@ class ReportReconciliation:
 
         返回 (sql_value, note, skipped, skip_reason)
         """
-        if f.source.formula == Formula.ESCAPE_HATCH:
-            sql_val, note, skipped, skip_reason = self._reconcile_escape_hatch(f)
-            if skipped:
-                return sql_val, note, skipped, skip_reason
-        else:
-            sql_val, note, skipped, skip_reason = self._reconcile_source(f.source, source_mode)
-            if skipped or sql_val is None:
-                return sql_val, note, skipped, skip_reason
+        sql_val, note, skipped, skip_reason = self._reconcile_source(f.source, source_mode)
+        if skipped or sql_val is None:
+            return sql_val, note, skipped, skip_reason
 
         # 应用 transform（与 ReportEngine._apply_transform 一致）
         if f.transform:
@@ -574,65 +567,6 @@ class ReportReconciliation:
                 note = (note + " + transform:" + f.transform.formula.name).strip()
 
         return sql_val, note, False, ""
-
-    # ── ESCAPE_HATCH 三条已登记资产的等价 SQL 第二路径（#265 验收项）──
-
-    def _ledger_branch_active(self) -> bool:
-        """resolver 总账主分支是否生效：有账本且有已加载的凭证行。
-
-        这是分支状态判断（该走哪条独立路径），不是取值复算：总账主分支下
-        resolver 输出 = trace_bal（内存折叠），SQL 直查聚合同一批行即第二路径。
-        回退分支（无账本/无行时按期初与收付款推导）与总账 SQL 不同源，落 skip
-        显式登记，不猜、不顶替（空不是 0）。
-        """
-        snap = self.snapshot
-        return snap.has_ledger and bool(snap.trace_row_count)
-
-    def _reconcile_escape_hatch(self, f: Field) -> Tuple[Optional[Decimal], str, bool, str]:
-        """ESCAPE_HATCH 字段的独立第二路径。
-
-        只登记三条资产字段（#265 验收）：
-        - ending_cash → 1001 累计借-贷直查
-        - ending_bank → 1002 累计借-贷直查
-        - inventory   → 存货组成科目累计借-贷直查；无总账行时库存流水聚合直查
-        其余 ESCAPE_HATCH（如 gross_profit_total 与 DSL 侧共用同一 resolver，
-        比对是自证）与三个字段的回退分支显式 skip。
-        """
-        from account_codes import BANK_DEPOSITS, CASH_ON_HAND, INVENTORY_COMPONENT_CODES
-
-        if f.key == "ending_cash":
-            if not self._ledger_branch_active():
-                return None, "ESCAPE_HATCH 回退分支（期初+收付款推导），总账 SQL 路径不适用", True, "escape_hatch_fallback"
-            d, c = _sql_ledger_query(self.db, self._ledger, [CASH_ON_HAND], Bucket.PNL_EXCLUDED,
-                                     bs_cutoff=self._bs_cutoff, source_mode="all")
-            return d - c, "escape_hatch独立路径: 1001累计借-贷直查", False, ""
-
-        if f.key == "ending_bank":
-            if not self._ledger_branch_active():
-                return None, "ESCAPE_HATCH 回退分支（期初+流水推导），总账 SQL 路径不适用", True, "escape_hatch_fallback"
-            d, c = _sql_ledger_query(self.db, self._ledger, [BANK_DEPOSITS], Bucket.PNL_EXCLUDED,
-                                     bs_cutoff=self._bs_cutoff, source_mode="all")
-            return d - c, "escape_hatch独立路径: 1002累计借-贷直查", False, ""
-
-        if f.key == "inventory":
-            snap = self.snapshot
-            # 分支判据也按前缀认行（#248 D2）：分录记在组成科目的子科目上时，
-            # 精确键查不到会误入库存流水聚合分支，与引擎的账本分支比出假差异
-            on_component_codes = any(
-                full_code.startswith(code)
-                for code in INVENTORY_COMPONENT_CODES
-                for full_code in snap.trace_account_codes()
-            )
-            if snap.ledger is not None and on_component_codes:
-                # 前缀口径与引擎 inventory_value 同开关（#248 D2）：组成科目建了
-                # 子科目时两条路径都必须覆盖子科目，否则比出假差异
-                d, c = _sql_ledger_query(self.db, self._ledger, list(INVENTORY_COMPONENT_CODES), Bucket.PNL_EXCLUDED,
-                                         bs_cutoff=self._bs_cutoff, source_mode="all", prefix=True)
-                return d - c, "escape_hatch独立路径: 存货组成科目累计借-贷直查", False, ""
-            value = _sql_stock_moves_value(self.db, self._account_id, self._bs_cutoff)
-            return value, "escape_hatch独立路径: 库存流水聚合直查", False, ""
-
-        return None, "ESCAPE_HATCH 自定义 resolver，无法独立验证", True, "escape_hatch"
 
     def _apply_transform_sql(self, transform: Source, value: Decimal) -> Optional[Decimal]:
         """独立 SQL 路径应用 transform（与 ReportEngine._apply_transform 一致）"""
@@ -703,8 +637,8 @@ class ReportReconciliation:
         if formula == Formula.SUM_FIELDS:
             return None, "SUM_FIELDS 依赖子字段，对账在子字段层验证", True, "aggregation"
 
-        if formula == Formula.ESCAPE_HATCH:
-            return None, "ESCAPE_HATCH 自定义 resolver，无法独立验证", True, "escape_hatch"
+        if formula == Formula.TAX_BASE_PROFIT:
+            return None, "税基利润复用 compute_cumulative_profit，无法独立重算", True, "tax_base_profit"
 
         if formula == Formula.OPENING:
             return None, "OPENING 期初数据，不在 SQL 对账范围", True, "opening"

@@ -12,7 +12,7 @@
 - `COMPOSITE`：多科目多方向，逐 part 取数后按 side 定号、按 sign 加减；
 - `EXPENSE_CATEGORY`：科目 + 费用单类别精确匹配（类别同义词在 DSL 里列全）；
 - `BANK_FINANCIAL`：财务费用里已由银行流水确认的部分（只认 inflow）；
-- `SUM_FIELDS` / `ESCAPE_HATCH` / `OPENING`：不是「按科目取凭证行」的形态，
+- `SUM_FIELDS` / `TAX_BASE_PROFIT` / `OPENING`：不是「按科目取凭证行」的形态，
   本模块返回 None，装配层按各自的专门策略处理。
 
 无法编译的公式一律返回 None 并带原因，不猜一个近似口径顶上——猜出来的
@@ -54,7 +54,7 @@ class PnlKeyPlan:
 
 # 这些公式不是「按科目取凭证行」的形态，由装配层的专门策略处理。
 _NON_ROW_FORMULAS = frozenset({
-    Formula.SUM_FIELDS, Formula.ESCAPE_HATCH, Formula.OPENING,
+    Formula.SUM_FIELDS, Formula.TAX_BASE_PROFIT, Formula.OPENING,
     Formula.CLASSIFIED_SUM, Formula.SQL_SOURCE, Formula.DUAL_SOURCE,
     Formula.INVOICE_TAX_NET, Formula.STOCK_MOVES, Formula.BANK_TXNS,
     Formula.CASH_TXNS,
