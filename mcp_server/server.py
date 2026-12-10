@@ -11,6 +11,7 @@
 3. 跑 MCP stdio main loop
 """
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -55,9 +56,14 @@ logger = logging.getLogger("mcp_server")
 
 # 初始化数据库 (WAL 模式 + 自动迁移 + 触发器, 幂等)
 def _init_database():
-    """确保数据库 schema 最新、WAL 模式已开启、写保护触发器已就绪。"""
+    """确保数据库 schema 最新、WAL 模式已开启、写保护触发器已就绪。
+
+    迁移模块用 print 输出进度，而 stdio 通道的 stdout 是 JSON-RPC 协议通道，
+    初始化期间把 stdout 指向 stderr，避免迁移提示混进协议流。
+    """
     try:
-        init_db()
+        with contextlib.redirect_stdout(sys.stderr):
+            init_db()
         logger.info("MCP server 数据库初始化完成 (WAL + 迁移 + 触发器)")
     except Exception as e:
         logger.warning(f"数据库初始化失败: {e}")
