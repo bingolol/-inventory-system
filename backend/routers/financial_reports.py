@@ -5,16 +5,14 @@ from account_dep import get_account_id
 import crud, models
 
 from datetime import datetime
-from utils import end_of_day, to_decimal
-from utils.price import MONEY_TOLERANCE
-from crud.finance._snapshot import LedgerSnapshot
-from reports.engine import ReportEngine
-from reports.reconcile import ReportReconciliation, values_for_reconcile
+from utils import end_of_day
 from reports.definitions.balance_sheet import BALANCE_SHEET
-from reports.definitions.income_statement import INCOME_STATEMENT
-from services.report_reads import require_report_field, require_ledger_for_reports
+from services.report_reads import require_ledger_for_reports
+from services.report_statements import (
+    StatementWindow, read_balance_sheet, read_definition, read_income_statement,
+)
 from enums import ReportSourceMode, REPORT_SOURCE_MODE_VALUES
-from errors import BusinessError, ErrorCode, legal_values_text
+from errors import legal_values_text
 
 router = APIRouter()
 
@@ -30,37 +28,8 @@ def get_balance_sheet(
     db: Session = Depends(get_db)
 ):
     """生成资产负债表"""
-    if source_mode not in REPORT_SOURCE_MODE_VALUES:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "取数口径只能是：" + legal_values_text(REPORT_SOURCE_MODE_VALUES)},
-        )
-    require_ledger_for_reports(db, account_id)
-    qd = end_of_day(datetime.strptime(date, "%Y-%m-%d"))
-    sn = LedgerSnapshot(db, account_id, bs_cutoff=qd)
-    engine = ReportEngine()
-    result = engine.execute(BALANCE_SHEET, sn, trace=trace, source_mode=source_mode)
-    # 平衡读数的两个金额键缺键即抛 TRUTH_SOURCE_FIELD_MISSING，不折 0——
-    # 折 0 会让界面拿到 balanced=True 的假结论。
-    ta_raw = require_report_field(result, "total_assets", "资产负债表资产总计")
-    tle_raw = require_report_field(result, "total_liabilities_and_equity", "资产负债表负债与权益合计")
-    # trace 与 BOTH 口径下引擎返回 {"value": ...} 嵌套读数，其余口径返回标量。
-    nested_readings = trace or source_mode == ReportSourceMode.BOTH
-    ta = ta_raw["value"] if nested_readings else ta_raw
-    tle = tle_raw["value"] if nested_readings else tle_raw
-    # @verifies: 资产 对 负债+权益的平衡读数（balanced 标志的来源）。差值只用于判
-    # 是否平衡，不派生新金额；该校验留在读侧，不下沉引擎（引擎自证输入）。
-    result["balanced"] = abs(to_decimal(ta) - to_decimal(tle)) < MONEY_TOLERANCE
-    if reconcile:
-        # 对账恒按 invoice 口径取值，不让请求口径漂进对账载荷。
-        recon_values = values_for_reconcile(result, BALANCE_SHEET)
-        if source_mode != ReportSourceMode.INVOICE:
-            recon_values = values_for_reconcile(
-                engine.execute(BALANCE_SHEET, sn, source_mode=ReportSourceMode.INVOICE), BALANCE_SHEET)
-        recon = ReportReconciliation(db, sn, report_type="balance_sheet")
-        result["_reconciliation"] = recon.reconcile(
-            BALANCE_SHEET, recon_values, source_mode=ReportSourceMode.INVOICE).to_dict()
-    return result
+    return read_balance_sheet(
+        db, account_id, date, trace=trace, reconcile=reconcile, source_mode=source_mode)
 
 
 @router.get("/income-statement")
@@ -73,17 +42,8 @@ def get_income_statement(
     db: Session = Depends(get_db)
 ):
     """生成利润表"""
-    require_ledger_for_reports(db, account_id)
-    sd = datetime.strptime(start_date, "%Y-%m-%d")
-    ed = end_of_day(datetime.strptime(end_date, "%Y-%m-%d"))
-    sn = LedgerSnapshot(db, account_id, bs_cutoff=ed, period_start=sd, period_end=ed)
-    engine = ReportEngine()
-    result = engine.execute(INCOME_STATEMENT, sn, trace=trace)
-    if reconcile:
-        recon_values = values_for_reconcile(result, INCOME_STATEMENT)
-        recon = ReportReconciliation(db, sn, report_type="income_statement")
-        result["_reconciliation"] = recon.reconcile(INCOME_STATEMENT, recon_values).to_dict()
-    return result
+    return read_income_statement(
+        db, account_id, start_date, end_date, trace=trace, reconcile=reconcile)
 
 
 @router.get("/financial-summary")
@@ -95,9 +55,8 @@ def get_financial_summary(
     """获取财务汇总信息"""
     require_ledger_for_reports(db, account_id)
     qd = end_of_day(datetime.strptime(date, "%Y-%m-%d"))
-    sn = LedgerSnapshot(db, account_id, bs_cutoff=qd)
-    engine = ReportEngine()
-    balance_sheet = engine.execute(BALANCE_SHEET, sn)
+    balance_sheet = read_definition(
+        db, account_id, BALANCE_SHEET, StatementWindow(bs_cutoff=qd))
     opening_balance = crud.get_latest_opening_balance(db, account_id, date)
     return {
         "balance_sheet": balance_sheet,
