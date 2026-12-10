@@ -3818,6 +3818,198 @@ def list_collectable_advances(arguments: dict) -> dict:
     }
 
 
+# ══════════════════════════════════════════════════════════════
+# 期初余额 / 历史税务证据 / 现金流水 / 个人流水
+# 与 HTTP 侧 routers/opening_balances.py、tax_evidence.py、cash_flows.py、personal.py
+# 同一批命令入口，本段只做入参转换与结果整形。
+# ══════════════════════════════════════════════════════════════
+
+def _ledger_payload(model, arguments: dict, path_params: tuple, label: str):
+    """入参交给后端输入模型校验：与 HTTP 同一个 pydantic 模型，非法值落同一套校验。"""
+    from pydantic import ValidationError
+
+    payload = {name: value for name, value in arguments.items() if name not in path_params}
+    try:
+        return model.model_validate(payload)
+    except ValidationError as error:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={'details': f'{label}参数不完整或格式有误，请按工具说明补齐必填字段',
+                  'fields': [{'field': '.'.join(str(part) for part in item['loc']),
+                              'type': item['type']} for item in error.errors()]},
+        ) from None
+
+
+def create_opening_balance(arguments: dict) -> dict:
+    """创建期初余额（与网页 POST /api/opening-balances 同一个命令入口）。"""
+    from commands.finance_commands import CreateOpeningBalance
+    from schemas.finance import OpeningBalanceCreate
+
+    data = _ledger_payload(OpeningBalanceCreate, arguments, (), "创建期初余额")
+
+    # 全零期初通常是漏传数据，与 HTTP 路由同一道闸：明确拒绝，不静默落一条空期初
+    from decimal import Decimal as _Decimal
+    numeric = [
+        data.cash_balance, data.bank_balance, data.accounts_receivable,
+        data.inventory_value, data.fixed_assets_original, data.accumulated_depreciation,
+        data.intangible_assets_original, data.accumulated_amortization,
+        data.accounts_payable, data.tax_payable, data.long_term_borrowings,
+        data.paid_in_capital, data.retained_earnings,
+    ]
+    if all(value == _Decimal("0") for value in numeric):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "期初余额全部为 0，请确认是否遗漏了数据。若确实为 0，请至少填写一项非零记录。"},
+            ai_instruction="STOP_RETRYING. 全零期初通常意味着漏传数据，请与用户逐项核对余额后再提交。",
+        )
+
+    result = tool_dispatcher.execute_command(
+        CreateOpeningBalance,
+        date=data.date,
+        cash_balance=data.cash_balance,
+        bank_balance=data.bank_balance,
+        accounts_receivable=data.accounts_receivable,
+        inventory_value=data.inventory_value,
+        fixed_assets_original=data.fixed_assets_original,
+        accumulated_depreciation=data.accumulated_depreciation,
+        intangible_assets_original=data.intangible_assets_original,
+        accumulated_amortization=data.accumulated_amortization,
+        accounts_payable=data.accounts_payable,
+        tax_payable=data.tax_payable,
+        long_term_borrowings=data.long_term_borrowings,
+        paid_in_capital=data.paid_in_capital,
+        retained_earnings=data.retained_earnings,
+        force=data.force,
+    )
+    return {
+        "ok": True,
+        "operation": "create_opening_balance",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "期初余额是账套起点的事实，不是当期业务；只落期初与科目余额，不产生业务凭证。"
+            "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
+        ),
+    }
+
+
+def record_historical_tax_evidence(arguments: dict) -> dict:
+    """登记历史税务证据（与网页 POST /api/historical-tax-evidence 同一个命令入口）。"""
+    from commands.tax_evidence_commands import RecordHistoricalTaxEvidence
+    from schemas.tax_evidence import HistoricalTaxEvidenceInput
+
+    data = _ledger_payload(HistoricalTaxEvidenceInput, arguments, (), "历史税务证据")
+    result = tool_dispatcher.execute_command(RecordHistoricalTaxEvidence, data=data)
+    return {
+        "ok": True,
+        "operation": "record_historical_tax_evidence",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "只存事实，不申报、不过账、不生成凭证；缺失的日期与金额保持为空标待核，不要用 0 顶替。"
+        ),
+    }
+
+
+def create_cash_flow(arguments: dict) -> dict:
+    """创建现金流水（与网页 POST /api/cash-flows/transactions 同一个命令入口）。"""
+    from commands.finance_commands import CreateCashFlowTransaction
+    from schemas.finance import CashFlowTransactionCreate
+
+    data = _ledger_payload(CashFlowTransactionCreate, arguments, (), "创建现金流水")
+    result = tool_dispatcher.execute_command(
+        CreateCashFlowTransaction,
+        type=data.type,
+        amount=data.amount,
+        description=data.description,
+        transaction_date=data.transaction_date,
+        counter_account_code=data.counter_account_code,
+        related_entity_type=data.related_entity_type,
+        related_entity_id=data.related_entity_id,
+    )
+    return {
+        "ok": True,
+        "operation": "create_cash_flow",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "现金流水按账本引擎口径过账：inflow 借 1002 银行存款 / 贷对方科目，"
+            "outflow 借对方科目 / 贷 1002 银行存款。"
+            "对方科目 counter_account_code 必填——分类由它派生，不传不会被默认归到经营。"
+        ),
+    }
+
+
+def reverse_cash_flow(arguments: dict) -> dict:
+    """红冲现金流水（与网页 POST /api/cash-flows/transactions/{id}/reverse 同一个命令入口）。"""
+    from commands.finance_commands import ReverseCashFlowTransaction
+
+    transaction_id = _advance_id_argument(arguments, "transaction_id", "现金流水")
+    tool_dispatcher.execute_command(ReverseCashFlowTransaction, transaction_id=transaction_id)
+    return {
+        "ok": True,
+        "operation": "reverse_cash_flow",
+        "transaction_id": transaction_id,
+        "accounting_hint": (
+            "现金流水凭证已冲红，原记录保留（审计可追溯），不可逆。"
+            "本工具没有确认闸：调用前必须与用户核对并取得明确同意。"
+        ),
+    }
+
+
+def create_personal_txn(arguments: dict) -> dict:
+    """创建个人流水记录（与网页 POST /api/personal 同一个命令入口）。"""
+    from commands.personal_commands import CreatePersonalTransaction
+    from schemas.personal import PersonalTransactionCreate
+
+    data = _ledger_payload(PersonalTransactionCreate, arguments, (), "创建个人流水")
+    result = tool_dispatcher.execute_command(
+        CreatePersonalTransaction,
+        type=data.type,
+        amount=float(data.amount),
+        category=data.category,
+        description=data.description,
+        image_url=data.image_url or "",
+        date=data.date,
+    )
+    return {
+        "ok": True,
+        "operation": "create_personal_txn",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "个人流水是老板个人往来台账，不进公司总账、不生成凭证；日期必填，不要用今天顶替。"
+        ),
+    }
+
+
+def update_personal_txn(arguments: dict) -> dict:
+    """更新个人流水记录（与网页 PUT /api/personal/{tx_id} 同一个命令入口）。"""
+    from commands.personal_commands import UpdatePersonalTransaction
+    from schemas.personal import PersonalTransactionUpdate
+
+    tx_id = _advance_id_argument(arguments, "tx_id", "个人流水记录")
+    data = _ledger_payload(PersonalTransactionUpdate, arguments, ("tx_id",), "更新个人流水")
+    result = tool_dispatcher.execute_command(
+        UpdatePersonalTransaction,
+        tx_id=tx_id,
+        type=data.type,
+        amount=None if data.amount is None else float(data.amount),
+        category=data.category,
+        description=data.description,
+        image_url=data.image_url,
+        date=data.date,
+    )
+    if not result:
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                            data={"order_type": "个人流水记录", "order_id": tx_id})
+    return {
+        "ok": True,
+        "operation": "update_personal_txn",
+        "tx_id": tx_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "更新按「旧流水作废 + 新流水重建」实现，未传的字段沿用原值；不改公司总账。"
+        ),
+    }
+
+
 def certify_invoice(arguments: dict) -> dict:
     """认证进项发票（将认证状态改为 certified，使进项税可抵扣）。
 
@@ -4480,6 +4672,13 @@ def _project_model(name: str):
     from schemas import project as project_schemas
 
     return getattr(project_schemas, name)
+
+
+def _project_model_from(module_name: str, class_name: str):
+    """按「模块 + 类名」取后端输入模型：契约与实现共用同一份定义，不另抄字段清单。"""
+    import importlib
+
+    return getattr(importlib.import_module(module_name), class_name)
 
 
 def _project_input_schema(model, *, notes: dict, description: str, path_params: dict | None = None) -> dict:
@@ -5708,6 +5907,150 @@ TOOL_TEMPLATES += [
     },
 ]
 
+# 期初余额 / 历史税务证据 / 现金流水 / 个人流水。
+# 与网页 routers/opening_balances.py、tax_evidence.py、cash_flows.py、personal.py
+# 同一批命令入口，业务逻辑不另写一份。
+TOOL_TEMPLATES += [
+    {
+        'name': 'create_opening_balance',
+        'description': (
+            "创建期初余额（账套起点的事实）。与网页 POST /api/opening-balances 是同一个命令入口。"
+            "十三个余额字段全部必填且金额 >= 0；retained_earnings 允许为负。"
+            "全零会被拒绝：那通常意味着漏传数据，确实为 0 时也要至少填一项非零记录。"
+            "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
+            "期初只落起点余额，不产生业务凭证。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.finance", "OpeningBalanceCreate"),
+            notes={
+                "date": "期初日期 YYYY-MM-DD（账套起点）；先问用户，不要用今天顶替",
+                "cash_balance": "库存现金余额（>=0）",
+                "bank_balance": "银行存款余额（>=0）",
+                "accounts_receivable": "应收账款余额（>=0）",
+                "inventory_value": "存货价值（>=0）",
+                "fixed_assets_original": "固定资产原值（>=0）",
+                "accumulated_depreciation": "累计折旧（>=0）",
+                "intangible_assets_original": "无形资产原值（>=0）",
+                "accumulated_amortization": "累计摊销（>=0）",
+                "accounts_payable": "应付账款余额（>=0）",
+                "tax_payable": "应交税费余额（>=0）",
+                "long_term_borrowings": "长期借款余额（>=0）",
+                "paid_in_capital": "实收资本（>=0）",
+                "retained_earnings": "未分配利润（允许为负，反映累计亏损）",
+                "force": "账套已有业务凭证时新建期初会遮蔽原期初；必须由用户明确同意后才传 true",
+            },
+            description="参数定义来自后端期初余额输入模型；缺必填字段明确拒绝，不补默认值、不用 0 顶替。",
+        ),
+    },
+    {
+        'name': 'record_historical_tax_evidence',
+        'description': (
+            "登记历史税务证据（仅存事实，不申报、不过账、不生成凭证）。"
+            "与网页 POST /api/historical-tax-evidence 是同一个命令入口。"
+            "record_type=declaration 申报事实 / payment 缴款事实；"
+            "source_reference 必填；不传 source_key 时必须填 source_position（资料中的位置），"
+            "系统据此派生来源标识。更正历史证据必须传 supersedes_id 并写 notes 说明更正原因。"
+            "税款所属期起止须成对填写，未知时均留空，不要猜。"
+            "填 payer_name 时必须同时给 payer_basis 说明依据。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.tax_evidence", "HistoricalTaxEvidenceInput"),
+            notes={
+                "record_type": "declaration 申报事实 / payment 缴款事实",
+                "tax_name": "税种名称，用资料原文，不要归纳改写",
+                "payment_nature": "缴款性质：tax 税款 / late_fee 滞纳金 / other 其他 / unknown 未明",
+                "period_start": "税款所属期起 YYYY-MM-DD；与 period_end 必须成对，未知时都留空",
+                "period_end": "税款所属期止 YYYY-MM-DD；与 period_start 必须成对",
+                "amount": "金额；未知时留空标待核，不要用 0 顶替",
+                "reported_date": "申报日期 YYYY-MM-DD；未知时留空",
+                "payer_date": "缴款日期 YYYY-MM-DD；未知时留空",
+                "payer_name": "垫付人姓名；填了必须同时给 payer_basis",
+                "payer_basis": "垫付依据（谁、何时、如何确认）；填了 payer_name 就必填",
+                "source_key": "来源标识；不传时由 source_reference + source_position + supersedes_id 派生",
+                "source_reference": "资料来源引用（必填），如申报表名/缴款书号",
+                "source_position": "资料中的位置（不传 source_key 时必填），如第几页/第几行",
+                "verification_status": "pending 待核 / verified 已核实",
+                "notes": "备注；更正历史证据（传 supersedes_id）时必须写更正原因",
+                "supersedes_id": "要更正的历史证据 ID；更正必须写 notes 说明原因",
+            },
+            description="参数定义来自后端历史税务证据输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'create_cash_flow',
+        'description': (
+            "创建现金流水（库存现金收支）。与网页 POST /api/cash-flows/transactions 是同一个命令入口。"
+            "type=inflow 收 / outflow 支；counter_account_code 对方科目必填——"
+            "现金流分类由它派生，不传不会被默认归到经营类。"
+            "投资/筹资类业务应走关联单据路径，不要用本工具硬记。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.finance", "CashFlowTransactionCreate"),
+            notes={
+                "type": "inflow 现金收入 / outflow 现金支出",
+                "amount": "金额（>0）",
+                "description": "摘要；写实际业务内容，不要编造",
+                "transaction_date": "业务日期 YYYY-MM-DD；先问用户，不要用今天顶替",
+                "counter_account_code": "对方科目编码（必填）；现金流分类按它派生，不传会被拒绝而不是默认归经营",
+                "related_entity_type": "关联实体类型（与 related_entity_id 成对）",
+                "related_entity_id": "关联实体 ID（与 related_entity_type 成对）",
+            },
+            description="参数定义来自后端现金流水输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'reverse_cash_flow',
+        'description': (
+            "红冲现金流水。与网页 POST /api/cash-flows/transactions/{transaction_id}/reverse 是同一个命令入口。"
+            "后果：生成红字凭证冲回原流水，原记录保留审计轨迹（不物理删除），不可逆。"
+            "本工具没有确认闸：调用前必须与用户核对 transaction_id 并取得明确同意。"
+        ),
+        'inputSchema': _advance_id_only_schema(("transaction_id", "现金流水")),
+    },
+    {
+        'name': 'create_personal_txn',
+        'description': (
+            "创建个人流水记录（老板个人往来台账）。与网页 POST /api/personal 是同一个命令入口。"
+            "个人流水不进公司总账、不生成凭证；type=income 收 / expense 支。"
+            "date 必填（YYYY-MM-DD），先问用户，不要用今天顶替；category 须与收支方向一致。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.personal", "PersonalTransactionCreate"),
+            notes={
+                "type": "income 收入 / expense 支出",
+                "amount": "金额（>0）",
+                "category": "分类，须与收支方向一致；缺省时命令层会拒绝而不是猜一个",
+                "description": "摘要；没有就留空，不要编造",
+                "image_url": "凭证图片地址；没有就留空",
+                "date": "交易日期 YYYY-MM-DD（必填）；先问用户，不要用今天顶替",
+            },
+            description="参数定义来自后端个人流水输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'update_personal_txn',
+        'description': (
+            "更新个人流水记录。与网页 PUT /api/personal/{tx_id} 是同一个命令入口。"
+            "按「旧流水作废 + 新流水重建」实现：未传的字段沿用原值，不是改成空。"
+            "改 type 时 category 必须与新方向一致，否则会被拒绝。"
+            "个人流水不进公司总账、不生成凭证。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.personal", "PersonalTransactionUpdate"),
+            path_params={"tx_id": _advance_path_id_schema("个人流水记录")},
+            notes={
+                "type": "income 收入 / expense 支出；改了方向必须同时给一致的 category",
+                "amount": "金额（>0）；不传沿用原值",
+                "category": "分类，须与收支方向一致",
+                "description": "摘要；不传沿用原值",
+                "image_url": "凭证图片地址；不传沿用原值",
+                "date": "交易日期 YYYY-MM-DD；不传沿用原值",
+            },
+            description="参数定义来自后端个人流水更新模型；tx_id 是 HTTP 路径参数。",
+        ),
+    },
+]
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
     'upload_invoice_intake': upload_invoice_intake,
@@ -5804,6 +6147,13 @@ TOOL_HANDLERS = {
     "transfer_project_cost": transfer_project_cost,
     "reverse_project_transfer": reverse_project_transfer,
     "list_collectable_advances": list_collectable_advances,
+    # 期初余额 / 历史税务证据 / 现金流水 / 个人流水
+    "create_opening_balance": create_opening_balance,
+    "record_historical_tax_evidence": record_historical_tax_evidence,
+    "create_cash_flow": create_cash_flow,
+    "reverse_cash_flow": reverse_cash_flow,
+    "create_personal_txn": create_personal_txn,
+    "update_personal_txn": update_personal_txn,
     "certify_invoice": certify_invoice,
     "switch_taxpayer_type": switch_taxpayer_type,
     "list_sale_orders": list_sale_orders,

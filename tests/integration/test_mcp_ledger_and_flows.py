@@ -1,0 +1,304 @@
+"""MCP 侧补齐期初余额、历史税务证据、现金流水与个人流水（此前只能走 HTTP）。
+
+判据落在「与 HTTP 同一个业务入口」：六个工具只做入参转换与结果整形，业务写入一律走
+commands.finance_commands / commands.tax_evidence_commands / commands.personal_commands
+（与 routers/opening_balances.py、tax_evidence.py、cash_flows.py、personal.py 同一批命令），
+会话、事务与写权限由 tool_dispatcher 提供，工具自己不写真相源表。
+全部使用虚构数据与测试独立库，不触真实账本。
+
+返回形状按 OperationResult 实测：标识在 result.entity_id。
+"""
+import uuid
+from decimal import Decimal
+
+import pytest
+
+import models
+from errors import BusinessError, ErrorCode
+from helpers import assert_tools_registered, get_account_id
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+
+NEW_TOOLS = (
+    "create_opening_balance",
+    "record_historical_tax_evidence",
+    "create_cash_flow",
+    "reverse_cash_flow",
+    "create_personal_txn",
+    "update_personal_txn",
+)
+
+# 期初余额十三个字段：模型全部必填，缺一项即拒（不补 0）
+OPENING_FIELDS = {
+    "date": "2026-01-01",
+    "cash_balance": "0", "bank_balance": "0", "accounts_receivable": "0",
+    "inventory_value": "0", "fixed_assets_original": "0",
+    "accumulated_depreciation": "0", "intangible_assets_original": "0",
+    "accumulated_amortization": "0", "accounts_payable": "0", "tax_payable": "0",
+    "long_term_borrowings": "0", "paid_in_capital": "0", "retained_earnings": "0",
+    "force": False,
+}
+
+
+@pytest.fixture
+def mcp(client, fresh_tables, db):
+    """选中默认账本，返回 (tools 模块, 集成层 db 会话)。"""
+    from mcp_server import account_context, tools
+
+    identity = tools.get_connection_context({})["identity"]
+    tools.set_current_account({"account_id": get_account_id(),
+                               "instance_id": identity["instance_id"]})
+    try:
+        yield tools, db
+    finally:
+        account_context._current_account_id = 0
+
+
+def _opening(tools, **overrides):
+    """期初余额：资产 = 负债 + 权益是硬约束（命令层 BALANCE_SHEET_UNBALANCED）。
+
+    默认 实收资本 10000 = 库存现金 1500 + 银行存款 8500，两边相等。
+    """
+    payload = {**OPENING_FIELDS, "paid_in_capital": "10000.00",
+               "cash_balance": "1500.00", "bank_balance": "8500.00", **overrides}
+    return tools.create_opening_balance(payload)
+
+
+def _net(db, code):
+    """当前账本某科目的（借方合计, 贷方合计）。"""
+    from finance_integration import get_or_create_ledger_id
+
+    ledger_id = get_or_create_ledger_id(db, get_account_id())
+    rows = db.query(AccountMoveLine.debit_l2, AccountMoveLine.credit_l2).join(
+        LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
+    ).filter(
+        LedgerAccount.ledger_id == ledger_id,
+        LedgerAccount.code == code,
+    ).all()
+    debit = sum((Decimal(str(row[0] or 0)) for row in rows), Decimal("0"))
+    credit = sum((Decimal(str(row[1] or 0)) for row in rows), Decimal("0"))
+    return debit, credit
+
+
+class Test工具契约登记:
+    def test_六个工具同时登记在模板与处理器里(self, mcp):
+        """缺任一处就不会被 tools/list 暴露；税务证据还必须写明不申报不过账。"""
+        tools, _ = mcp
+        missing = assert_tools_registered(tools, NEW_TOOLS)
+        assert not missing['missing_templates'] and not missing['missing_handlers'], missing
+
+        descriptions = {t["name"]: t["description"] for t in tools.TOOL_TEMPLATES}
+        assert "不申报" in descriptions["record_historical_tax_evidence"]
+        assert "counter_account_code" in descriptions["create_cash_flow"]
+
+    def test_参数从后端模型派生(self, mcp):
+        """参数面来自后端输入模型；路径参数单列；禁自造字段。"""
+        tools, _ = mcp
+        templates = {t["name"]: t for t in tools.TOOL_TEMPLATES}
+
+        opening = templates["create_opening_balance"]["inputSchema"]
+        assert opening["additionalProperties"] is False
+        # 十三个余额字段 + date + force 全部必填
+        assert len(opening["required"]) == 15
+
+        cash = templates["create_cash_flow"]["inputSchema"]
+        assert set(cash["required"]) == {"type", "amount", "transaction_date",
+                                         "counter_account_code"}
+
+        reverse = templates["reverse_cash_flow"]["inputSchema"]
+        assert reverse["required"] == ["transaction_id"]
+
+        personal = templates["create_personal_txn"]["inputSchema"]
+        assert set(personal["required"]) == {"type", "amount", "date"}
+
+        update = templates["update_personal_txn"]["inputSchema"]
+        assert update["required"] == ["tx_id"]
+        assert "tx_id" in update["properties"]
+
+
+class Test期初余额:
+    def test_全零期初明确拒绝不静默落空(self, mcp):
+        """全零通常意味着漏传数据：与 HTTP 同一道闸，明确拒绝。"""
+        tools, _ = mcp
+        with pytest.raises(BusinessError) as zero:
+            tools.create_opening_balance({**OPENING_FIELDS})
+        assert zero.value.code == ErrorCode.VALIDATION_ERROR
+        assert "全部为 0" in str(zero.value.data.get("details", ""))
+
+    def test_正常期初落库且可读回(self, mcp):
+        tools, db = mcp
+        created = _opening(tools)
+        assert created["ok"] is True, created
+        opening_id = created["result"]["id"]
+
+        db.expire_all()
+        row = db.query(models.OpeningBalance).filter(
+            models.OpeningBalance.id == opening_id).first()
+        assert row is not None
+        assert Decimal(str(row.cash_balance_l1)) == Decimal("1500.00")
+        assert Decimal(str(row.paid_in_capital_l1)) == Decimal("10000.00")
+
+    def test_不平衡的期初明确拒绝(self, mcp):
+        """资产 ≠ 负债 + 权益时拒绝，不静默落一条不平的期初。"""
+        tools, _ = mcp
+        with pytest.raises(BusinessError) as unbalanced:
+            _opening(tools, paid_in_capital="10000.00",
+                     cash_balance="0", bank_balance="0")
+        assert unbalanced.value.code == ErrorCode.BALANCE_SHEET_UNBALANCED
+
+    def test_缺字段明确拒绝不补默认值(self, mcp):
+        """少一个余额字段就拒绝：期初是事实，缺值不能当 0。"""
+        tools, _ = mcp
+        payload = {**OPENING_FIELDS, "paid_in_capital": "10000.00"}
+        payload.pop("bank_balance")
+        with pytest.raises(BusinessError) as missing:
+            tools.create_opening_balance(payload)
+        assert missing.value.code == ErrorCode.VALIDATION_ERROR
+
+
+class Test历史税务证据:
+    def test_只存事实不产生凭证(self, mcp):
+        """登记历史税务证据不动总账、不生成凭证。"""
+        tools, db = mcp
+        db.expire_all()
+        moves_before = db.query(AccountMove).count()
+
+        created = tools.record_historical_tax_evidence({
+            "record_type": "declaration",
+            "tax_name": "虚构增值税",
+            "source_reference": "虚构申报表",
+            "source_position": "第 1 页第 2 行",
+            "period_start": "2026-01-01",
+            "period_end": "2026-03-31",
+            "amount": "1234.56",
+            "verification_status": "pending",
+        })
+        assert created["ok"] is True, created
+
+        db.expire_all()
+        assert db.query(AccountMove).count() == moves_before, "只存事实，不得生成凭证"
+
+    def test_缺来源位置与来源标识明确拒绝(self, mcp):
+        """不传 source_key 又不填 source_position 会被拒，不自动编一个来源。"""
+        tools, _ = mcp
+        with pytest.raises(BusinessError) as no_source:
+            tools.record_historical_tax_evidence({
+                "record_type": "payment",
+                "tax_name": "虚构附加税",
+                "source_reference": "虚构缴款书",
+                "amount": "100.00",
+            })
+        assert no_source.value.code == ErrorCode.VALIDATION_ERROR
+
+    def test_所属期起止必须成对(self, mcp):
+        tools, _ = mcp
+        with pytest.raises(BusinessError) as half:
+            tools.record_historical_tax_evidence({
+                "record_type": "declaration",
+                "tax_name": "虚构所得税",
+                "source_reference": "虚构申报表",
+                "source_position": "第 2 页",
+                "period_start": "2026-01-01",
+            })
+        assert half.value.code == ErrorCode.VALIDATION_ERROR
+
+
+class Test现金流水:
+    def test_对方科目派生分类并落1001凭证(self, mcp):
+        """counter_account_code 是分类的唯一派生输入；缺值即拒，不默认归经营。"""
+        tools, db = mcp
+        created = tools.create_cash_flow({
+            "type": "outflow", "amount": "300.00",
+            "description": "虚构：现金支付办公费",
+            "transaction_date": "2026-06-10",
+            "counter_account_code": "6601",
+        })
+        assert created["ok"] is True, created
+        tx_id = created["result"]["id"]
+
+        db.expire_all()
+        tx = db.query(models.CashFlowTransaction).filter(
+            models.CashFlowTransaction.id == tx_id).first()
+        assert tx is not None
+        assert tx.flow_category_l2, "分类必须由对方科目派生出来，不能为空"
+
+        _, credit_1002 = _net(db, "1002")
+        assert credit_1002 == Decimal("300.00"), "现金支出贷 1002 银行存款（账本引擎口径）"
+
+    def test_缺对方科目明确拒绝(self, mcp):
+        """不传对方科目会被拒，不会静默默认成 2202 归经营。"""
+        tools, _ = mcp
+        with pytest.raises(BusinessError) as missing:
+            tools.create_cash_flow({
+                "type": "inflow", "amount": "100.00",
+                "description": "虚构：现金收入",
+                "transaction_date": "2026-06-10",
+            })
+        assert missing.value.code == ErrorCode.VALIDATION_ERROR
+
+    def test_红冲落红字凭证且原记录保留(self, mcp):
+        tools, db = mcp
+        created = tools.create_cash_flow({
+            "type": "inflow", "amount": "500.00",
+            "description": "虚构：现金收到货款",
+            "transaction_date": "2026-06-11",
+            "counter_account_code": "6001",
+        })
+        tx_id = created["result"]["id"]
+
+        reversed_tx = tools.reverse_cash_flow({"transaction_id": tx_id})
+        assert reversed_tx["ok"] is True, reversed_tx
+
+        db.expire_all()
+        row = db.query(models.CashFlowTransaction).filter(
+            models.CashFlowTransaction.id == tx_id).first()
+        assert row is not None, "红冲保留原记录，不物理删除"
+
+        from operation_result import EntityType
+        moves = db.query(AccountMove).filter(
+            AccountMove.source_type == EntityType.CASH_FLOW.value,
+            AccountMove.source_id == tx_id,
+        ).all()
+        assert len(moves) == 2, "一笔蓝字 + 一笔红字"
+        assert any(move.is_reversal for move in moves)
+
+
+class Test个人流水:
+    def test_创建与更新不改公司总账(self, mcp):
+        """个人流水是老板个人台账，不进公司总账、不生成凭证。"""
+        tools, db = mcp
+        db.expire_all()
+        moves_before = db.query(AccountMove).count()
+
+        created = tools.create_personal_txn({
+            "type": "expense", "amount": "88.00",
+            "category": "餐饮", "description": "虚构：个人午餐",
+            "date": "2026-06-12",
+        })
+        assert created["ok"] is True, created
+        tx_id = created["result"]["id"]
+
+        updated = tools.update_personal_txn({
+            "tx_id": tx_id, "amount": "99.00", "description": "虚构：个人午餐（更正）",
+        })
+        assert updated["ok"] is True, updated
+
+        db.expire_all()
+        assert db.query(AccountMove).count() == moves_before, "个人流水不得生成凭证"
+        rows = db.query(models.PersonalTransaction).filter(
+            models.PersonalTransaction.id == tx_id).all()
+        assert rows, "更新后记录仍在"
+
+    def test_日期必填不猜今天(self, mcp):
+        """date 必填（BR-21）：缺值拒绝，不回退 datetime.now()。"""
+        tools, _ = mcp
+        with pytest.raises(BusinessError) as missing:
+            tools.create_personal_txn({
+                "type": "expense", "amount": "10.00", "category": "虚构",
+            })
+        assert missing.value.code == ErrorCode.VALIDATION_ERROR
+
+    def test_更新不存在的记录明确拒绝(self, mcp):
+        tools, _ = mcp
+        with pytest.raises(BusinessError) as not_found:
+            tools.update_personal_txn({"tx_id": 999999, "amount": "1.00"})
+        assert not_found.value.code == ErrorCode.ORDER_NOT_FOUND
