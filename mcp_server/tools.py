@@ -439,6 +439,155 @@ def create_no_invoice_sale(arguments: dict) -> dict:
             "result": _safe_serialize(result)}
 
 
+# ══════════════════════════════════════════════════════════════
+# 1d. 采购/销售取消与退货（HTTP 侧是 POST /api/purchases|sales/{id}/cancel|return）
+# ══════════════════════════════════════════════════════════════
+def _order_id_argument(arguments: dict, label: str) -> int:
+    """取单据 ID：缺值明确拒绝，非正整数同样拒绝，不猜单号。"""
+    value = _require_argument(arguments, "order_id", f"{label} ID")
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={'details': f'order_id 必须是正整数（{label} ID）', 'order_id': value},
+        )
+    return value
+
+
+def _return_input(model, arguments: dict):
+    """退货入参：与 HTTP 共用同一个输入模型，非法值落同一套校验。
+
+    order_id 在 HTTP 侧是路径参数、不在模型里，校验前先摘掉。
+    只回字段路径与校验类型，不把 pydantic 的候选值清单拼进消息（合法值提示
+    一律由 enums 真相源派生，见 G-34）。
+    """
+    from pydantic import ValidationError
+
+    payload = {name: value for name, value in arguments.items() if name != "order_id"}
+    try:
+        return model.model_validate(payload)
+    except ValidationError as error:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={
+                'details': '退货参数不完整或格式有误，请按工具说明补齐必填字段',
+                'fields': [{'field': '.'.join(str(part) for part in item['loc']),
+                            'type': item['type']} for item in error.errors()],
+            },
+        ) from None
+
+
+def _order_after_write(order_type: str, order_id: int):
+    """写后回读单据当前状态（只读）：确认原单保留而不是被物理删除。"""
+    import models
+
+    def _read(db, account_id):
+        model = models.PurchaseOrder if order_type == "purchase" else models.SaleOrder
+        order = db.query(model).filter(model.account_id == account_id,
+                                       model.id == order_id).first()
+        if order is None:
+            return None
+        return {"id": order.id, "order_no": order.order_no, "status": order.status}
+
+    return tool_dispatcher.run_readonly(_read)
+
+
+def cancel_purchase_order(arguments: dict) -> dict:
+    """取消采购单：与 HTTP 同一个 CancelOrder 命令入口。"""
+    from commands.orders import CancelOrder
+
+    order_id = _order_id_argument(arguments, "采购单")
+    result = tool_dispatcher.execute_command(
+        CancelOrder, order_type="purchase", order_id=order_id)
+    return {
+        "ok": True,
+        "operation": "cancel_purchase_order",
+        "order_id": order_id,
+        "order": _order_after_write("purchase", order_id),
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "采购单已取消：原单保留为 cancelled（不物理删除，审计轨迹留着）；"
+            "已入账的采购凭证被冲红、库存按原入库数量退回；"
+            "关联付款记录一并红冲，这是账务冲销，不等于钱已经退给对方。"
+        ),
+    }
+
+
+def cancel_sale_order(arguments: dict) -> dict:
+    """取消销售单：与 HTTP 同一个 CancelOrder 命令入口。"""
+    from commands.orders import CancelOrder
+
+    order_id = _order_id_argument(arguments, "销售单")
+    result = tool_dispatcher.execute_command(
+        CancelOrder, order_type="sale", order_id=order_id)
+    return {
+        "ok": True,
+        "operation": "cancel_sale_order",
+        "order_id": order_id,
+        "order": _order_after_write("sale", order_id),
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "销售单已取消：原单保留为 cancelled（不物理删除，审计轨迹留着）；"
+            "已入账的销售凭证被冲红、库存按原出库数量回补；"
+            "关联收款记录一并红冲，这是账务冲销，不等于钱已经退给客户。"
+        ),
+    }
+
+
+def return_purchase_order(arguments: dict) -> dict:
+    """采购退货：与 HTTP 同一个 ReturnOrder 命令入口。"""
+    from commands.orders import ReturnOrder
+    from schemas.order import PurchaseReturnCreate
+
+    order_id = _order_id_argument(arguments, "采购单")
+    data = _return_input(PurchaseReturnCreate, arguments)
+    items = [{"product_id": it.product_id, "quantity": it.quantity} for it in data.items]
+    result = tool_dispatcher.execute_command(
+        ReturnOrder, order_type="purchase", order_id=order_id,
+        return_date=data.return_date, reason=data.reason, items=items)
+    return {
+        "ok": True,
+        "operation": "return_purchase_order",
+        "order_id": order_id,
+        "returned_items": items,
+        "order": _order_after_write("purchase", order_id),
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "采购退货已记账：原单状态保留（不改成 cancelled），本次只冲红对应部分——"
+            "库存按原采购成本退回、应付冲减、进项税额转出；"
+            "付款不自动冲销，需要退款时另走 reverse_payment。"
+        ),
+    }
+
+
+def return_sale_order(arguments: dict) -> dict:
+    """销售退货：与 HTTP 同一个 ReturnOrder 命令入口。"""
+    from commands.orders import ReturnOrder
+    from schemas.order import SaleReturnCreate
+
+    order_id = _order_id_argument(arguments, "销售单")
+    data = _return_input(SaleReturnCreate, arguments)
+    items = [{"product_id": it.product_id, "quantity": it.quantity} for it in data.items]
+    result = tool_dispatcher.execute_command(
+        ReturnOrder, order_type="sale", order_id=order_id,
+        return_date=data.return_date, reason=data.reason, items=items,
+        red_invoice_id=data.red_invoice_id)
+    return {
+        "ok": True,
+        "operation": "return_sale_order",
+        "order_id": order_id,
+        "returned_items": items,
+        "order": _order_after_write("sale", order_id),
+        "return_tax_info": _safe_serialize(getattr(result, "return_tax_info", {})),
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "销售退货已记账：原单状态保留（不改成 cancelled），本次只冲红对应部分——"
+            "库存回补、收入与成本冲红；"
+            "没传 red_invoice_id 时税额是预计数、红票待取得，不能当成已开红票；"
+            "收款不自动冲销，需要退款时另走 reverse_receipt。"
+        ),
+    }
+
+
 def save_report_version(arguments: dict) -> dict:
     """保存用户明确口径的本地报表快照，不表示已报送。"""
     from commands.report_version_commands import SaveReportVersion
@@ -3584,6 +3733,77 @@ def _no_invoice_sale_input_schema() -> dict:
     )
 
 
+def _order_cancel_input_schema(label: str) -> dict:
+    """取消工具参数：只有单据 ID，业务后果写在工具描述里。"""
+    return {
+        "type": "object",
+        "properties": {
+            "order_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": f"{label} ID，必须是当前账本里真实存在的单号；用 get_purchase_order / get_sale_order 查到的真实 ID，不要编造",
+            },
+        },
+        "required": ["order_id"],
+        "additionalProperties": False,
+        "description": "只有单据 ID 一个参数；缺值明确拒绝，不猜单号。",
+    }
+
+
+def _order_return_input_schema(model, *, notes: dict) -> dict:
+    """退货工具参数：从后端退货输入模型派生，order_id 是 HTTP 路径参数单列。
+
+    模型的 items 是嵌套模型，$defs 必须一并带出，否则 items 里的 $ref 悬空。
+    """
+    schema = model.model_json_schema()
+    properties = schema.get("properties", {})
+    for name, note in notes.items():
+        if name in properties:
+            properties[name] = {**properties[name], "description": note}
+    properties["order_id"] = {
+        "type": "integer",
+        "minimum": 1,
+        "description": "原单据 ID，必须是当前账本里真实存在的单号；用 get_purchase_order / get_sale_order 查到的真实 ID，不要编造",
+    }
+    result = {
+        "type": "object",
+        "properties": properties,
+        "required": ["order_id", *schema.get("required", [])],
+        "additionalProperties": False,
+        "description": "参数定义来自后端退货输入模型；缺必填字段明确拒绝，不补默认值。",
+    }
+    if schema.get("$defs"):
+        result["$defs"] = schema["$defs"]
+    return result
+
+
+def _purchase_return_input_schema() -> dict:
+    from schemas.order import PurchaseReturnCreate
+
+    return _order_return_input_schema(
+        PurchaseReturnCreate,
+        notes={
+            "return_date": "退货业务日期 YYYY-MM-DD；日期不明时先问用户，不要用今天。已月结期间会被闸门拦下",
+            "reason": "退货原因；没有就留空，不要编造",
+            "items": "本次退货明细：product_id 必须是原采购单里的商品，quantity 是本次退的数量（必须大于 0，且不能超过原采购数量）。支持多次部分退货：每次只传本次退的数量，累计超过原单数量会被拒绝",
+        },
+    )
+
+
+def _sale_return_input_schema() -> dict:
+    from schemas.order import SaleReturnCreate
+
+    return _order_return_input_schema(
+        SaleReturnCreate,
+        notes={
+            "return_date": "退货业务日期 YYYY-MM-DD；日期不明时先问用户，不要用今天。已月结期间会被闸门拦下",
+            "reason": "退货原因；没有就留空，不要编造",
+            "items": "本次退货明细：product_id 必须是原销售单里的商品，quantity 是本次退的数量（必须大于 0，且不能超过原销售数量）。支持多次部分退货：每次只传本次退的数量，累计超过原单数量会被拒绝",
+            "red_invoice_id": "已取得的红字发票 ID；提供时税额以红票行税额为准，且红票行数量必须与本次退货数量一致。没传就是预计税额、红票待取得，不能报告成已开红票",
+        },
+    )
+
+
 TOOL_TEMPLATES = [
     {
         'name': 'get_invoice_intake',
@@ -4439,11 +4659,70 @@ TOOL_TEMPLATES += [
     },
 ]
 
+# 采购/销售取消与退货：与 HTTP 侧同一组命令（CancelOrder / ReturnOrder），业务逻辑不另写一份。
+TOOL_TEMPLATES += [
+    {
+        'name': 'cancel_purchase_order',
+        'description': (
+            "取消采购单：冲红该单已入账的采购凭证并按原入库数量回退库存，单据本身保留"
+            "（状态置 cancelled，不物理删除），留审计轨迹。"
+            "与网页 POST /api/purchases/{id}/cancel 是同一个命令入口。"
+            "取消不可逆，本工具没有确认闸，也没有对应的恢复工具：调用前必须先把单号、金额与用户核对并取得明确同意。"
+            "关联的付款记录会一并红冲，那是账务冲销，不等于钱已经退给对方。"
+            "命令层按既有规则拒绝时（例如库存价值池不够吸收、垫付明细有未冲红偿还、已取消的单重复取消），"
+            "不要重试或换单号重试，把拒绝原因原样告诉用户。"
+        ),
+        'inputSchema': _order_cancel_input_schema("采购单"),
+    },
+    {
+        'name': 'return_purchase_order',
+        'description': (
+            "采购退货：对已完成的采购单做部分冲红，库存按原采购成本退回、应付冲减、进项税额转出；"
+            "原单保留原状态（不会变成 cancelled），支持多次部分退货，每次调用只冲本次退的数量。"
+            "与网页 POST /api/purchases/{id}/return 是同一个命令入口。"
+            "退货不可逆，本工具没有确认闸：调用前必须先与用户核对退货商品、数量与退货日期。"
+            "付款不自动冲销，需要退款时另走 reverse_payment，不能因为退货成功就报告已退款。"
+            "累计退货数量超过原采购数量会被拒绝，这时要核对已退货记录，不要改小数量硬试。"
+        ),
+        'inputSchema': _purchase_return_input_schema(),
+    },
+    {
+        'name': 'cancel_sale_order',
+        'description': (
+            "取消销售单：冲红该单已入账的销售凭证并按原出库数量回补库存，单据本身保留"
+            "（状态置 cancelled，不物理删除），留审计轨迹。"
+            "与网页 POST /api/sales/{id}/cancel 是同一个命令入口。"
+            "取消不可逆，本工具没有确认闸，也没有对应的恢复工具：调用前必须先把单号、金额与用户核对并取得明确同意。"
+            "关联的收款记录会一并红冲，那是账务冲销，不等于钱已经退给客户。"
+            "命令层按既有规则拒绝时（例如库存回补不足、已取消的单重复取消），不要重试或换单号重试，把拒绝原因原样告诉用户。"
+        ),
+        'inputSchema': _order_cancel_input_schema("销售单"),
+    },
+    {
+        'name': 'return_sale_order',
+        'description': (
+            "销售退货：对已完成的销售单做部分冲红，库存回补、收入与成本冲红；"
+            "原单保留原状态（不会变成 cancelled），支持多次部分退货，每次调用只冲本次退的数量。"
+            "与网页 POST /api/sales/{id}/return 是同一个命令入口。"
+            "退货不可逆，本工具没有确认闸：调用前必须先与用户核对退货商品、数量与退货日期。"
+            "没传 red_invoice_id 时本次税额是预计数、红票待取得，不能报告成已开红票；"
+            "传了则以红票行税额为准，且红票行数量必须与本次退货数量一致。"
+            "收款不自动冲销，需要退款时另走 reverse_receipt，不能因为退货成功就报告已退款。"
+            "累计退货数量超过原销售数量会被拒绝，这时要核对已退货记录，不要改小数量硬试。"
+        ),
+        'inputSchema': _sale_return_input_schema(),
+    },
+]
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
     'upload_invoice_intake': upload_invoice_intake,
     'create_no_invoice_purchase': create_no_invoice_purchase,
     'create_no_invoice_sale': create_no_invoice_sale,
+    'cancel_purchase_order': cancel_purchase_order,
+    'return_purchase_order': return_purchase_order,
+    'cancel_sale_order': cancel_sale_order,
+    'return_sale_order': return_sale_order,
     'attach_report_evidence': attach_report_evidence,
     'review_report_evidence': review_report_evidence,
     'declare_report_submission': declare_report_submission,
