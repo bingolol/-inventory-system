@@ -173,24 +173,7 @@ def _check_business_date(biz_date, tool_name: str) -> tuple[bool, list]:
 # ──────────────────────────────────────────────────────────────
 # 辅助: 安全序列化
 # ──────────────────────────────────────────────────────────────
-def _safe_serialize(obj: Any, _depth: int = 0) -> Any:
-    """递归序列化, 处理 Decimal/datetime/ORM 模型。"""
-    if _depth > 10:
-        return "<truncated>"
-    if obj is None or isinstance(obj, (str, int, bool)):
-        return obj
-    if isinstance(obj, Decimal):
-        return float(obj)
-    if isinstance(obj, (datetime, date)):
-        return obj.isoformat()
-    if isinstance(obj, list):
-        return [_safe_serialize(x, _depth + 1) for x in obj]
-    if isinstance(obj, dict):
-        return {k: _safe_serialize(v, _depth + 1) for k, v in obj.items()}
-    if hasattr(obj, "__dict__"):
-        d = {k: v for k, v in obj.__dict__.items() if not k.startswith("_")}
-        return {k: _safe_serialize(v, _depth + 1) for k, v in d.items()}
-    return str(obj)
+_safe_serialize = tool_spec.serialize  # 结果序列化收在 tool_spec, 默认整形共用
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1017,24 +1000,14 @@ def _receipt_execute(payload: dict):
     return tool_dispatcher.execute_command(CreateReceipt, data=payload["data"])
 
 
-def _receipt_shape(result, payload: dict) -> dict:
-    data = payload["data"]
-    return {
-        "ok": True,
-        "operation": "create_receipt",
-        "result": _safe_serialize(result),
-        "amount": float(data.amount),
-        "warnings": _period_warnings(data.receipt_date),
-        "accounting_hint": _RECEIPT_HINT,
-    }
-
-
 CREATE_RECEIPT = tool_spec.WriteTool(
     operation="create_receipt",
     prepare=_receipt_prepare,
     preview=_receipt_preview,
     execute=_receipt_execute,
-    shape=_receipt_shape,
+    amount=lambda payload: payload["data"].amount,
+    warnings=lambda result, payload: _period_warnings(payload["data"].receipt_date),
+    hint=_RECEIPT_HINT,
 )
 
 
@@ -1112,24 +1085,14 @@ def _payment_execute(payload: dict):
     return tool_dispatcher.execute_command(CreatePayment, data=payload["data"])
 
 
-def _payment_shape(result, payload: dict) -> dict:
-    data = payload["data"]
-    return {
-        "ok": True,
-        "operation": "create_payment",
-        "result": _safe_serialize(result),
-        "amount": float(data.amount),
-        "warnings": _period_warnings(data.payment_date),
-        "accounting_hint": _PAYMENT_HINT_AFTER_EXECUTE,
-    }
-
-
 CREATE_PAYMENT = tool_spec.WriteTool(
     operation="create_payment",
     prepare=_payment_prepare,
     preview=_payment_preview,
     execute=_payment_execute,
-    shape=_payment_shape,
+    amount=lambda payload: payload["data"].amount,
+    warnings=lambda result, payload: _period_warnings(payload["data"].payment_date),
+    hint=_PAYMENT_HINT_AFTER_EXECUTE,
 )
 
 
@@ -1192,24 +1155,14 @@ def _expense_execute(payload: dict):
     return tool_dispatcher.execute_command(CreateExpense, expense=payload["expense"])
 
 
-def _expense_shape(result, payload: dict) -> dict:
-    expense = payload["expense"]
-    return {
-        "ok": True,
-        "operation": "create_expense",
-        "result": _safe_serialize(result),
-        "amount": float(expense.amount),
-        "warnings": _period_warnings(expense.expense_date),
-        "accounting_hint": _EXPENSE_HINT_AFTER_EXECUTE,
-    }
-
-
 CREATE_EXPENSE = tool_spec.WriteTool(
     operation="create_expense",
     prepare=_expense_prepare,
     preview=_expense_preview,
     execute=_expense_execute,
-    shape=_expense_shape,
+    amount=lambda payload: payload["expense"].amount,
+    warnings=lambda result, payload: _period_warnings(payload["expense"].expense_date),
+    hint=_EXPENSE_HINT_AFTER_EXECUTE,
 )
 
 
@@ -1328,23 +1281,14 @@ def _bank_entry_execute(payload: dict):
     )
 
 
-def _bank_entry_shape(result, payload: dict) -> dict:
-    return {
-        "ok": True,
-        "operation": "create_bank_entry",
-        "result": _safe_serialize(result),
-        "amount": float(payload["amt"]),
-        "warnings": payload["warnings"],
-        "accounting_hint": _BANK_ENTRY_HINTS[payload["entry_type"]],
-    }
-
-
 CREATE_BANK_ENTRY = tool_spec.WriteTool(
     operation="create_bank_entry",
     prepare=_bank_entry_prepare,
     preview=_bank_entry_preview,
     execute=_bank_entry_execute,
-    shape=_bank_entry_shape,
+    amount=lambda payload: payload["amt"],
+    warnings=lambda result, payload: payload["warnings"],
+    hint=lambda result, payload: _BANK_ENTRY_HINTS[payload["entry_type"]],
 )
 
 
@@ -1445,25 +1389,15 @@ def _fixed_asset_execute(payload: dict):
         lambda db, aid: _create_fa(db, aid, data, operator="ai"))
 
 
-def _fixed_asset_shape(asset, payload: dict) -> dict:
-    monthly = float(payload["monthly_depreciation"])
-    return {
-        "ok": True,
-        "operation": "create_fixed_asset",
-        "result": _safe_serialize(asset),
-        "amount": float(payload["cost_dec"]),
-        "monthly_depreciation": monthly,
-        "warnings": payload["warnings"],
-        "accounting_hint": _fixed_asset_hint(monthly, long_form=True),
-    }
-
-
 CREATE_FIXED_ASSET = tool_spec.WriteTool(
     operation="create_fixed_asset",
     prepare=_fixed_asset_prepare,
     preview=_fixed_asset_preview,
     execute=_fixed_asset_execute,
-    shape=_fixed_asset_shape,
+    amount=lambda payload: payload["cost_dec"],
+    after_result=lambda result, payload: {"monthly_depreciation": float(payload["monthly_depreciation"])},
+    warnings=lambda result, payload: payload["warnings"],
+    hint=lambda result, payload: _fixed_asset_hint(float(payload["monthly_depreciation"]), long_form=True),
 )
 
 
@@ -1550,22 +1484,13 @@ def _depreciate_execute(payload: dict):
     return tool_dispatcher.execute_command(BatchDepreciateFixedAssets, period=payload["period"])
 
 
-def _depreciate_shape(result, payload: dict) -> dict:
-    return {
-        "ok": True,
-        "operation": "batch_depreciate",
-        "period": payload["period"],
-        "result": _safe_serialize(result),
-        "accounting_hint": "月度折旧计提: 借:6601/6602 管理费用/销售费用 贷:1602 累计折旧。",
-    }
-
-
 BATCH_DEPRECIATE = tool_spec.WriteTool(
     operation="batch_depreciate",
     prepare=_depreciate_prepare,
     preview=_depreciate_preview,
     execute=_depreciate_execute,
-    shape=_depreciate_shape,
+    extra=lambda result, payload: {"period": payload["period"]},
+    hint="月度折旧计提: 借:6601/6602 管理费用/销售费用 贷:1602 累计折旧。",
 )
 
 
@@ -1627,28 +1552,19 @@ def _vat_execute(payload: dict):
     )
 
 
-def _vat_shape(result, payload: dict) -> dict:
-    return {
-        "ok": True,
-        "operation": "declare_vat",
-        "period": payload["request"].period,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "VAT 申报: 发票是销项税真相源 (BR-1, BR-27), 申报金额由系统按政策计算, 不是 agent 自己算。"
-            "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
-            "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
-            "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
-            "增值税申报覆盖前必须走 force=True，由命令层冲红旧转账凭证并保留审计。"
-        ),
-    }
-
-
 DECLARE_VAT = tool_spec.WriteTool(
     operation="declare_vat",
     prepare=_vat_prepare,
     preview=_vat_preview,
     execute=_vat_execute,
-    shape=_vat_shape,
+    extra=lambda result, payload: {"period": payload["request"].period},
+    hint=(
+        "VAT 申报: 发票是销项税真相源 (BR-1, BR-27), 申报金额由系统按政策计算, 不是 agent 自己算。"
+        "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
+        "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
+        "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
+        "增值税申报覆盖前必须走 force=True，由命令层冲红旧转账凭证并保留审计。"
+    ),
 )
 
 
@@ -1797,26 +1713,17 @@ def _surcharge_execute(payload: dict):
     )
 
 
-def _surcharge_shape(result, payload: dict) -> dict:
-    return {
-        "ok": True,
-        "operation": "declare_surcharge",
-        "period": payload["request"].period,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "附加税申报 (L1 用户输入): 借:640302/640303/640304 税金及附加 贷:222110/222111/222112 应交税费。"
-            "金额来自用户根据增值税报表实际申报得出后录入, 不是系统派生, 系统不做自动计算。"
-            "系统职责: 过账凭证 + 级联重算所得税与期间损益结转 + 报表动态反映。"
-        ),
-    }
-
-
 DECLARE_SURCHARGE = tool_spec.WriteTool(
     operation="declare_surcharge",
     prepare=_surcharge_prepare,
     preview=_surcharge_preview,
     execute=_surcharge_execute,
-    shape=_surcharge_shape,
+    extra=lambda result, payload: {"period": payload["request"].period},
+    hint=(
+        "附加税申报 (L1 用户输入): 借:640302/640303/640304 税金及附加 贷:222110/222111/222112 应交税费。"
+        "金额来自用户根据增值税报表实际申报得出后录入, 不是系统派生, 系统不做自动计算。"
+        "系统职责: 过账凭证 + 级联重算所得税与期间损益结转 + 报表动态反映。"
+    ),
 )
 
 
@@ -1916,23 +1823,14 @@ def _income_tax_execute(payload: dict):
     )
 
 
-def _income_tax_shape(result, payload: dict) -> dict:
-    return {
-        "ok": True,
-        "operation": "declare_income_tax",
-        "period": payload["request"].period,
-        "result": _safe_serialize(result),
-        "system_estimate": payload["system_estimate"],
-        "accounting_hint": "所得税申报只记录外部事实；计提凭证由月结生成，缴款时按 tax_type=income_tax 关联本快照。",
-    }
-
-
 DECLARE_INCOME_TAX = tool_spec.WriteTool(
     operation="declare_income_tax",
     prepare=_income_tax_prepare,
     preview=_income_tax_preview,
     execute=_income_tax_execute,
-    shape=_income_tax_shape,
+    extra=lambda result, payload: {"period": payload["request"].period},
+    after_result=lambda result, payload: {"system_estimate": payload["system_estimate"]},
+    hint="所得税申报只记录外部事实；计提凭证由月结生成，缴款时按 tax_type=income_tax 关联本快照。",
 )
 
 
@@ -1983,27 +1881,18 @@ def _month_end_execute(payload: dict):
     )
 
 
-def _month_end_shape(result, payload: dict) -> dict:
-    return {
-        "ok": True,
-        "operation": "month_end_close",
-        "period": payload["request"].period,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "月结 5 步: (1) 折旧/摊销计提 (2) 增值税+附加税+所得税计提 "
-            "(3) 损益结转到 4103 本年利润 (4) 12月年结 4103→4104 未分配利润 "
-            "(5) 税务核对 8 项。"
-            "铁律: 已过账凭证禁止删除, 错误必须走红冲流程。"
-        ),
-    }
-
-
 MONTH_END_CLOSE = tool_spec.WriteTool(
     operation="month_end_close",
     prepare=_month_end_prepare,
     preview=_month_end_preview,
     execute=_month_end_execute,
-    shape=_month_end_shape,
+    extra=lambda result, payload: {"period": payload["request"].period},
+    hint=(
+        "月结 5 步: (1) 折旧/摊销计提 (2) 增值税+附加税+所得税计提 "
+        "(3) 损益结转到 4103 本年利润 (4) 12月年结 4103→4104 未分配利润 "
+        "(5) 税务核对 8 项。"
+        "铁律: 已过账凭证禁止删除, 错误必须走红冲流程。"
+    ),
 )
 
 
@@ -2645,24 +2534,14 @@ def _reverse_invoice_execute(payload: dict):
     )
 
 
-def _reverse_invoice_shape(result, payload: dict) -> dict:
-    return {
-        "ok": True,
-        "operation": "reverse_invoice",
-        "invoice_id": payload["invoice_id"],
-        "red_invoice_id": payload["red_invoice_id"],
-        "result": _safe_serialize(result),
-        "warnings": payload["status"]["warnings"],
-        "accounting_hint": _REVERSE_INVOICE_HINT,
-    }
-
-
 REVERSE_INVOICE = tool_spec.WriteTool(
     operation="reverse_invoice",
     prepare=_reverse_invoice_prepare,
     preview=_reverse_invoice_preview,
     execute=_reverse_invoice_execute,
-    shape=_reverse_invoice_shape,
+    extra=lambda result, payload: {"invoice_id": payload["invoice_id"], "red_invoice_id": payload["red_invoice_id"]},
+    warnings=lambda result, payload: payload["status"]["warnings"],
+    hint=_REVERSE_INVOICE_HINT,
 )
 
 
@@ -2708,24 +2587,14 @@ def _reverse_expense_execute(payload: dict):
     return tool_dispatcher.execute_command(ReverseExpense, expense_id=payload["expense_id"])
 
 
-def _reverse_expense_shape(result, payload: dict) -> dict:
-    return {
-        "ok": True,
-        "operation": "reverse_expense",
-        "expense_id": payload["expense_id"],
-        "reason": payload["arguments"].get("reason", ""),
-        "result": _safe_serialize(result),
-        "warnings": payload["status"]["warnings"],
-        "accounting_hint": "费用冲红: expense.is_reversed=True, 生成反向凭证冲红原 6601/2202 分录。",
-    }
-
-
 REVERSE_EXPENSE = tool_spec.WriteTool(
     operation="reverse_expense",
     prepare=_reverse_expense_prepare,
     preview=_reverse_expense_preview,
     execute=_reverse_expense_execute,
-    shape=_reverse_expense_shape,
+    extra=lambda result, payload: {"expense_id": payload["expense_id"], "reason": payload["arguments"].get("reason", "")},
+    warnings=lambda result, payload: payload["status"]["warnings"],
+    hint="费用冲红: expense.is_reversed=True, 生成反向凭证冲红原 6601/2202 分录。",
 )
 
 
@@ -2770,27 +2639,17 @@ def _reverse_receipt_execute(payload: dict):
     return tool_dispatcher.execute_command(ReverseReceipt, receipt_id=payload["receipt_id"])
 
 
-def _reverse_receipt_shape(result, payload: dict) -> dict:
-    return {
-        "ok": True,
-        "operation": "reverse_receipt",
-        "receipt_id": payload["receipt_id"],
-        "reason": payload["arguments"].get("reason", ""),
-        "result": _safe_serialize(result),
-        "warnings": payload["status"]["warnings"],
-        "accounting_hint": (
-            "收款冲红: 生成负数 Receipt + 反向银行流水 + 红冲 1002/1122 凭证, "
-            "关联销售单 payment_status 按累计收款重新派生（收满后再撤一笔会回到 partial）。"
-        ),
-    }
-
-
 REVERSE_RECEIPT = tool_spec.WriteTool(
     operation="reverse_receipt",
     prepare=_reverse_receipt_prepare,
     preview=_reverse_receipt_preview,
     execute=_reverse_receipt_execute,
-    shape=_reverse_receipt_shape,
+    extra=lambda result, payload: {"receipt_id": payload["receipt_id"], "reason": payload["arguments"].get("reason", "")},
+    warnings=lambda result, payload: payload["status"]["warnings"],
+    hint=(
+        "收款冲红: 生成负数 Receipt + 反向银行流水 + 红冲 1002/1122 凭证, "
+        "关联销售单 payment_status 按累计收款重新派生（收满后再撤一笔会回到 partial）。"
+    ),
 )
 
 
@@ -2834,27 +2693,17 @@ def _reverse_payment_execute(payload: dict):
     return tool_dispatcher.execute_command(ReversePayment, payment_id=payload["payment_id"])
 
 
-def _reverse_payment_shape(result, payload: dict) -> dict:
-    return {
-        "ok": True,
-        "operation": "reverse_payment",
-        "payment_id": payload["payment_id"],
-        "reason": payload["arguments"].get("reason", ""),
-        "result": _safe_serialize(result),
-        "warnings": payload["status"]["warnings"],
-        "accounting_hint": (
-            "付款冲红: 生成负数 Payment + 反向银行流水 + 红冲凭证, "
-            "关联采购单 payment_status 重置。"
-        ),
-    }
-
-
 REVERSE_PAYMENT = tool_spec.WriteTool(
     operation="reverse_payment",
     prepare=_reverse_payment_prepare,
     preview=_reverse_payment_preview,
     execute=_reverse_payment_execute,
-    shape=_reverse_payment_shape,
+    extra=lambda result, payload: {"payment_id": payload["payment_id"], "reason": payload["arguments"].get("reason", "")},
+    warnings=lambda result, payload: payload["status"]["warnings"],
+    hint=(
+        "付款冲红: 生成负数 Payment + 反向银行流水 + 红冲凭证, "
+        "关联采购单 payment_status 重置。"
+    ),
 )
 
 
@@ -2937,7 +2786,6 @@ def _product_before_add(db, account_id: int, payload: dict):
                 "product_id": same_name.id,
             })
     return warnings
-
 
 
 def _partner_before_add(db, account_id: int, payload: dict, arguments: dict,
@@ -3303,23 +3151,14 @@ def _personal_advance_execute(payload: dict):
     return tool_dispatcher.execute_command(CreatePersonalAdvance, data=data)
 
 
-def _personal_advance_shape(result, payload: dict) -> dict:
-    return {
-        "ok": True,
-        "operation": "create_personal_advance",
-        "result": _safe_serialize(result),
-        "amount": float(payload["amount"]),
-        "warnings": payload["warnings"],
-        "accounting_hint": f"借:{payload['debit_code']} 贷:2241 其他应付款（{payload['advancer_name']}垫付）。",
-    }
-
-
 CREATE_PERSONAL_ADVANCE = tool_spec.WriteTool(
     operation="create_personal_advance",
     prepare=_personal_advance_prepare,
     preview=_personal_advance_preview,
     execute=_personal_advance_execute,
-    shape=_personal_advance_shape,
+    amount=lambda payload: payload["amount"],
+    warnings=lambda result, payload: payload["warnings"],
+    hint=lambda result, payload: f"借:{payload['debit_code']} 贷:2241 其他应付款（{payload['advancer_name']}垫付）。",
 )
 
 
@@ -3489,23 +3328,15 @@ def _switch_execute(payload: dict) -> dict:
     return tool_dispatcher.run_write(_switch)
 
 
-def _switch_shape(result, payload: dict) -> dict:
-    taxpayer_type, effective = payload["taxpayer_type"], payload["effective"]
-    return {
-        "ok": True, "operation": "switch_taxpayer_type",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            f"纳税人类型：{_TAXPAYER_TYPE_LABELS.get(result['old_type'], result['old_type'])} → "
-            f"{_TAXPAYER_TYPE_LABELS[taxpayer_type]}，自 {effective.isoformat()} 起生效。"),
-    }
-
-
 SWITCH_TAXPAYER_TYPE = tool_spec.WriteTool(
     operation="switch_taxpayer_type",
     prepare=_switch_prepare,
     preview=_switch_preview,
     execute=_switch_execute,
-    shape=_switch_shape,
+    hint=lambda result, payload: (
+        f"纳税人类型：{_TAXPAYER_TYPE_LABELS.get(result['old_type'], result['old_type'])} → "
+        f"{_TAXPAYER_TYPE_LABELS[payload['taxpayer_type']]}，自 {payload['effective'].isoformat()} 起生效。"
+    ),
 )
 
 
