@@ -84,9 +84,9 @@ def check_as01(db: Session, context: dict) -> List[RuleViolation]:
             ))
 
     if report_date and account_id:
-        from crud.finance.balance_sheet import generate_balance_sheet
+        from services.report_statements import read_balance_sheet
         try:
-            bs = generate_balance_sheet(db, account_id, report_date)
+            bs = read_balance_sheet(db, account_id, report_date)
             total_assets = Decimal(str(bs.get("total_assets", 0)))
             total_liabilities = Decimal(str(bs.get("total_liabilities", 0)))
             total_equity = Decimal(str(bs.get("total_equity", 0)))
@@ -102,7 +102,7 @@ def check_as01(db: Session, context: dict) -> List[RuleViolation]:
             violations.append(_make_violation(
                 "AS-01",
                 f"BS 生成失败,无法校验恒等式: {e}",
-                fix_hint="检查 generate_balance_sheet 函数",
+                fix_hint="检查 read_balance_sheet / ReportEngine 路径",
             ))
 
     return violations
@@ -644,7 +644,7 @@ def check_global_balance(db: Session, context: dict = None) -> List[RuleViolatio
 def check_accounting_equation(db: Session, context: dict) -> List[RuleViolation]:
     """会计方程式校验（纯 SQL）：资产 == 负债 + 权益 + 当期损益净额
 
-    独立工具函数，不调用 generate_balance_sheet，纯 SQL 直查 AccountMoveLine。
+    独立工具函数，不调用 read_balance_sheet，纯 SQL 直查 AccountMoveLine。
     与 BS 报表函数走两条独立路径，互为对账验证。
 
     科目类型分组（系统支持 10 种 account_type，按方向归入会计方程式）：

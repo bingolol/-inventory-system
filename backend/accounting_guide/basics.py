@@ -4,7 +4,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 import models
-from crud.finance.income_statement import generate_income_statement
+from services.report_statements import read_income_statement
 from enums import OrderStatus, PaymentStatus
 from operation_result import EntityType
 from utils import _d, Q2
@@ -13,7 +13,7 @@ from utils.period import quarter_label_of
 
 
 def build_module_basics(db: Session, account_id: int, start_date: datetime, end_date: datetime):
-    is_data = generate_income_statement(
+    is_data = read_income_statement(
         db, account_id,
         start_date.strftime("%Y-%m-%d"),
         (end_date - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -110,7 +110,7 @@ def build_guide_examples(db: Session, account_id: int, start_date: datetime, end
 
 
 def build_module_statements(db: Session, account_id: int, start_date: datetime, end_date: datetime):
-    is_data = generate_income_statement(
+    is_data = read_income_statement(
         db, account_id,
         start_date.strftime("%Y-%m-%d"),
         (end_date - timedelta(days=1)).strftime("%Y-%m-%d")

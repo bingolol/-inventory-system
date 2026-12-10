@@ -14,6 +14,7 @@ from errors import BusinessError, ErrorCode, legal_values_text
 from policy.entity_profile import EntityProfile, build_profile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
 from services.report_reads import missing_report_field_errors, report_field_missing_error
+from services.report_statements import read_balance_sheet, read_income_statement
 from utils.price import MONEY_TOLERANCE
 
 _engine = AccountingEngine()
@@ -223,7 +224,7 @@ def balance_sheet_check(db, account_id: int, report_date: str) -> dict:
     报表缺键 → valid=False 且 missing_fields 点名缺口，绝不折 0 报「平衡」。
     """
     try:
-        balance_sheet = crud.generate_balance_sheet(db, account_id, report_date)
+        balance_sheet = read_balance_sheet(db, account_id, report_date)
         missing = missing_report_field_errors(balance_sheet, _BALANCE_SHEET_MONEY_FIELDS)
         if missing:
             return _indeterminate_check_result(
@@ -424,7 +425,7 @@ def income_tax_check(profit: Decimal, income_type: Optional[str], ref_date: date
 def income_statement_check(db, account_id: int, start_date: str, end_date: str) -> dict:
     """检查利润表等式是否正确（三态同 balance_sheet_check，缺键不折 0）。"""
     try:
-        income_statement = crud.generate_income_statement(db, account_id, start_date, end_date)
+        income_statement = read_income_statement(db, account_id, start_date, end_date)
 
         missing = missing_report_field_errors(income_statement, _INCOME_STATEMENT_MONEY_FIELDS)
         if missing:
