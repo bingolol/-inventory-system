@@ -4010,6 +4010,306 @@ def update_personal_txn(arguments: dict) -> dict:
     }
 
 
+# ══════════════════════════════════════════════════════════════
+# 银行流水 / 定期费用计划 / 小微资格事实 / 应收核销
+# 与 HTTP 侧 routers/bank_transactions.py、recurring_expenses.py、
+# qualification.py、receivable_reconciliation.py 同一批入口。
+# ══════════════════════════════════════════════════════════════
+
+def create_bank_transaction(arguments: dict) -> dict:
+    """录入银行流水（与网页 POST /api/bank-transactions 同一个命令入口）。"""
+    from commands.bank_commands import CreateBankTransaction
+    from schemas.bank import BankTransactionCreate
+
+    data = _ledger_payload(BankTransactionCreate, arguments, (), "录入银行流水")
+    result = tool_dispatcher.execute_command(CreateBankTransaction, data=data)
+    return {
+        "ok": True,
+        "operation": "create_bank_transaction",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "录入银行流水只记银行事实，不自动生成业务凭证；"
+            "利息/手续费要生成凭证用 recognize_bank_transaction。"
+            "同一 client_request_id_l1 重复提交返回首次结果，不落第二笔。"
+        ),
+    }
+
+
+def recognize_bank_transaction(arguments: dict) -> dict:
+    """确认已有银行流水的业务性质并生成利息/手续费凭证。"""
+    from commands.bank_commands import RecognizeBankTransaction
+    from schemas.bank import BankTransactionRecognize
+
+    bank_transaction_id = _advance_id_argument(arguments, "bank_transaction_id", "银行流水")
+    data = _ledger_payload(BankTransactionRecognize, arguments,
+                           ("bank_transaction_id",), "确认银行流水性质")
+    result = tool_dispatcher.execute_command(
+        RecognizeBankTransaction,
+        bank_transaction_id=bank_transaction_id,
+        data=data,
+    )
+    return {
+        "ok": True,
+        "operation": "recognize_bank_transaction",
+        "bank_transaction_id": bank_transaction_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "只补总账侧凭证：不新建流水、不改银行余额；"
+            "金额/日期/账户/方向一律取流水真相源，请求不可携带。"
+            "同一流水已有凭证时幂等返回原凭证。"
+        ),
+    }
+
+
+def reverse_bank_transaction(arguments: dict) -> dict:
+    """红冲银行流水（与网页 POST /api/bank-transactions/{id}/reverse 同一个命令入口）。"""
+    from commands.finance_commands import ReverseBankTransaction
+
+    bank_transaction_id = _advance_id_argument(arguments, "bank_transaction_id", "银行流水")
+    tool_dispatcher.execute_command(ReverseBankTransaction,
+                                    bank_transaction_id=bank_transaction_id)
+    return {
+        "ok": True,
+        "operation": "reverse_bank_transaction",
+        "bank_transaction_id": bank_transaction_id,
+        "accounting_hint": (
+            "手录流水生成镜像流水冲红；利息/手续费凭证与流水双冲。原记录保留审计轨迹，不可逆。"
+            "本工具没有确认闸：调用前必须与用户核对并取得明确同意。"
+        ),
+    }
+
+
+def _recurring_plan_module():
+    """定期费用计划的请求模型定义在路由模块里：直接取那一份，不另抄字段清单。"""
+    import importlib
+
+    return importlib.import_module("routers.recurring_expenses")
+
+
+def list_recurring_expense_plans(arguments: dict) -> dict:
+    """周期费用计划清单（只读）。金额未知原样为空，不填 0。"""
+    import models
+
+    def _read(db, account_id):
+        rows = db.query(models.RecurringExpensePlan).filter(
+            models.RecurringExpensePlan.account_id == account_id,
+        ).order_by(models.RecurringExpensePlan.id).all()
+        from commands.recurring_expense_commands import plan_payload
+        return [plan_payload(row) for row in rows]
+
+    return {
+        "ok": True,
+        "operation": "list_recurring_expense_plans",
+        "plans": _safe_serialize(tool_dispatcher.run_readonly(_read)),
+    }
+
+
+def list_recurring_expense_gaps(arguments: dict) -> dict:
+    """某属期的周期费用缺漏提示（只读）：没有计划就不猜该有什么支出。"""
+    from commands.recurring_expense_commands import list_plan_gaps
+
+    period = _require_argument(arguments, "period", "属期（YYYY-MM）")
+
+    def _read(db, account_id):
+        return list_plan_gaps(db, account_id, period)
+
+    return {
+        "ok": True,
+        "operation": "list_recurring_expense_gaps",
+        "period": period,
+        "result": _safe_serialize(tool_dispatcher.run_readonly(_read)),
+    }
+
+
+def create_recurring_expense_plan(arguments: dict) -> dict:
+    """登记周期费用计划（只写计划，不生成费用/凭证/流水）。"""
+    from commands.recurring_plan_commands import CreateRecurringPlan
+
+    module = _recurring_plan_module()
+    data = _ledger_payload(module.PlanCreateRequest, arguments, (), "登记周期费用计划")
+    result = tool_dispatcher.execute_command(
+        CreateRecurringPlan,
+        category=data.category,
+        functional_category=data.functional_category,
+        period_start=data.period_start,
+        period_end=data.period_end,
+        amount_kind=data.amount_kind,
+        amount=data.amount,
+        fact_source=data.fact_source,
+        notes=data.notes,
+        request_id=data.request_id,
+        payload_fingerprint="",
+    )
+    return {
+        "ok": True,
+        "operation": "create_recurring_expense_plan",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "只写计划表，不生成费用、不生成凭证、不产生流水。"
+            "amount_kind=unknown 时金额必须留空，不要填 0（0 是金额值，不是「不知道」）。"
+        ),
+    }
+
+
+def decide_recurring_expense_period(arguments: dict) -> dict:
+    """用户显式判定某属期：不适用 / 确认未发生（不是把金额记成 0）。"""
+    from commands.recurring_plan_commands import MarkRecurringPlanPeriod
+
+    module = _recurring_plan_module()
+    data = _ledger_payload(module.PlanPeriodMarkRequest, arguments, (), "判定周期费用属期")
+    result = tool_dispatcher.execute_command(
+        MarkRecurringPlanPeriod,
+        plan_id=data.plan_id,
+        period=data.period,
+        state=data.state,
+        notes=data.notes,
+    )
+    return {
+        "ok": True,
+        "operation": "decide_recurring_expense_period",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "这是用户表态，不是程序推断：not_applicable 本月不适用 / missing 本月确认未发生。"
+            "已落实的费用仍由费用单自己入账，本判定不生成凭证。"
+        ),
+    }
+
+
+def _qualification_crud():
+    import importlib
+
+    return importlib.import_module("crud.finance.qualification")
+
+
+def add_qualification_fact(arguments: dict) -> dict:
+    """新增所属期小微资格事实行（与网页 POST /api/accounts/{id}/qualification-facts 同一入口）。"""
+    from schemas.qualification import QualificationFactCreate
+
+    data = _ledger_payload(QualificationFactCreate, arguments, (), "新增资格事实行")
+    crud = _qualification_crud()
+
+    def _write(db, account_id):
+        from crud.base import log_op
+        row = crud.create_qualification_fact(db, account_id, data)
+        log_op(db, account_id, "create", "entity_qualification_fact", row.id,
+               f"新增资格事实行: {row.caliber} {row.year} Q{row.quarter if row.quarter else '-'}",
+               operator="ai")
+        return row
+
+    # expire_on_commit=False：commit 后还要序列化这一行，否则属性过期、AI 拿不到新建行 ID
+    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
+    return {
+        "ok": True,
+        "operation": "add_qualification_fact",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "只写所属期资格事实，不判优惠、不改账；资产金额值 + 单位（元/万元）必须成对传入，"
+            "缺失字段保持为空，不用 0 顶替。"
+        ),
+    }
+
+
+def update_qualification_fact(arguments: dict) -> dict:
+    """整行更新资格事实行（与网页 PUT /api/accounts/{id}/qualification-facts/{fact_id} 同一入口）。"""
+    from schemas.qualification import QualificationFactUpdate
+
+    fact_id = _advance_id_argument(arguments, "fact_id", "资格事实行")
+    data = _ledger_payload(QualificationFactUpdate, arguments, ("fact_id",), "更新资格事实行")
+    crud = _qualification_crud()
+
+    def _write(db, account_id):
+        from crud.base import log_op
+        row = crud.update_qualification_fact(db, account_id, fact_id, data)
+        log_op(db, account_id, "update", "entity_qualification_fact", row.id,
+               f"更新资格事实行: {row.caliber} {row.year} Q{row.quarter if row.quarter else '-'}",
+               operator="ai")
+        return row
+
+    # expire_on_commit=False：commit 后还要序列化这一行，否则属性过期、AI 拿不到新建行 ID
+    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
+    return {
+        "ok": True,
+        "operation": "update_qualification_fact",
+        "fact_id": fact_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": "整行更新（编辑表单提交全量字段）；口径/年度/季度变更时重查唯一键，撞键拒绝。",
+    }
+
+
+def delete_qualification_fact(arguments: dict) -> dict:
+    """删除一条资格事实行（误录入清理入口）。"""
+    fact_id = _advance_id_argument(arguments, "fact_id", "资格事实行")
+    crud = _qualification_crud()
+
+    def _write(db, account_id):
+        from crud.base import log_op
+        crud.get_qualification_fact(db, account_id, fact_id)
+        crud.delete_qualification_fact(db, account_id, fact_id)
+        log_op(db, account_id, "delete", "entity_qualification_fact", fact_id,
+               f"删除资格事实行: ID={fact_id}", operator="ai")
+        return {"deleted_fact_id": fact_id}
+
+    # expire_on_commit=False：commit 后还要序列化这一行，否则属性过期、AI 拿不到新建行 ID
+    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
+    return {
+        "ok": True,
+        "operation": "delete_qualification_fact",
+        "fact_id": fact_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "只清理误录入的行；判定结论用 verify_status 表达，不要靠删行改史。"
+            "本工具没有确认闸：调用前必须与用户核对并取得明确同意。"
+        ),
+    }
+
+
+def apply_receivable_reconciliation(arguments: dict) -> dict:
+    """执行已逐笔确认的应收核销（与网页 POST /api/finance/receivable-reconciliation/apply 同一入口）。"""
+    from commands.receivable_reconciliation_commands import ApplyReceiptReconciliation
+    from schemas.receivable_reconciliation import ReceivableReconciliationApply
+
+    data = _ledger_payload(ReceivableReconciliationApply, arguments, (), "应收核销")
+    result = tool_dispatcher.execute_command(
+        ApplyReceiptReconciliation,
+        as_of=data.as_of,
+        expected_plan_hash=data.plan_hash,
+        confirmations=[item.model_dump(mode="json") for item in data.confirmations],
+    )
+    return {
+        "ok": True,
+        "operation": "apply_receivable_reconciliation",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "每笔核销都必须带 confirmed_by、confirmed_at 与 evidence（可回查依据）；"
+            "重复执行不重复核销。核销方案由 GET /api/finance/receivable-reconciliation/plan 生成，"
+            "plan_hash 必须与方案一致。"
+        ),
+    }
+
+
+def revert_receivable_reconciliation(arguments: dict) -> dict:
+    """按核销记录 ID 定向回退应收核销（与网页 POST .../revert 同一入口）。"""
+    from commands.receivable_reconciliation_commands import RevertReceiptReconciliation
+    from schemas.receivable_reconciliation import ReceivableReconciliationRevert
+
+    data = _ledger_payload(ReceivableReconciliationRevert, arguments, (), "回退应收核销")
+    result = tool_dispatcher.execute_command(
+        RevertReceiptReconciliation,
+        record_ids=data.record_ids,
+        reason=data.reason,
+        plan_hash=data.plan_hash or "",
+    )
+    return {
+        "ok": True,
+        "operation": "revert_receivable_reconciliation",
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "只删核销记录并恢复剩余额；reason 必填（写明为什么回退）。"
+            "本工具没有确认闸：调用前必须与用户核对 record_ids 并取得明确同意。"
+        ),
+    }
+
+
 def certify_invoice(arguments: dict) -> dict:
     """认证进项发票（将认证状态改为 certified，使进项税可抵扣）。
 
@@ -6051,6 +6351,233 @@ TOOL_TEMPLATES += [
     },
 ]
 
+# 银行流水 / 定期费用计划 / 小微资格事实 / 应收核销。
+# 与网页同一批入口，业务逻辑不另写一份。
+TOOL_TEMPLATES += [
+    {
+        'name': 'create_bank_transaction',
+        'description': (
+            "录入银行流水。与网页 POST /api/bank-transactions 是同一个命令入口。"
+            "流水是已发生的银行事实：只记事实，不自动生成业务凭证。"
+            "transaction_type=inflow 流入 / outflow 流出；同一 client_request_id_l1 重复提交返回首次结果，不落第二笔。"
+            "利息/手续费要生成凭证用 recognize_bank_transaction，不要用本工具重复记账。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.bank", "BankTransactionCreate"),
+            notes={
+                "bank_account_id": "银行账户 ID，必须是当前账本真实存在的账户（用 list_bank_accounts 查）",
+                "transaction_type": "inflow 流入 / outflow 流出",
+                "amount": "金额（>0）",
+                "transaction_date": "交易日期 YYYY-MM-DD；取银行回单原文，不要用今天顶替",
+                "description": "摘要；写银行摘要原文，不要编造",
+                "reference_no": "银行流水号；留空时系统自动分配",
+                "client_request_id_l1": "客户端幂等请求号；同一账本内相同请求号只落一笔，重复提交返回首次结果",
+            },
+            description="参数定义来自后端银行流水输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'recognize_bank_transaction',
+        'description': (
+            "确认已有银行流水的业务性质并生成利息/手续费凭证。"
+            "与网页 POST /api/bank-transactions/{id}/recognize 是同一个命令入口。"
+            "只补总账侧凭证：不新建流水、不改银行余额；金额/日期/账户/方向一律取流水真相源，请求不可携带。"
+            "entry_type=interest_income 利息收入（流入）/ bank_fee 手续费（流出）。"
+            "同一流水已有凭证时幂等返回原凭证，不重复记账。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.bank", "BankTransactionRecognize"),
+            path_params={"bank_transaction_id": _advance_path_id_schema("银行流水")},
+            notes={
+                "entry_type": "业务性质：interest_income 利息收入（流入）/ bank_fee 手续费（流出）",
+                "basis": "确认依据（银行回单、扣费短信、对账单说明）；没有就留空，不要编造",
+                "note": "必要说明；没有就留空",
+            },
+            description="参数定义来自后端确认流水性质输入模型；bank_transaction_id 是 HTTP 路径参数。",
+        ),
+    },
+    {
+        'name': 'reverse_bank_transaction',
+        'description': (
+            "红冲银行流水。与网页 POST /api/bank-transactions/{id}/reverse 是同一个命令入口。"
+            "手录流水生成镜像流水冲红；利息/手续费凭证与流水双冲。原记录保留审计轨迹，不可逆。"
+            "本工具没有确认闸：调用前必须与用户核对 bank_transaction_id 并取得明确同意。"
+        ),
+        'inputSchema': _advance_id_only_schema(("bank_transaction_id", "银行流水")),
+    },
+    {
+        'name': 'list_recurring_expense_plans',
+        'description': (
+            "只读列出周期费用计划（房租/水电等每月应发生的费用）。"
+            "与网页 GET /api/recurring-expense-plans 是同一个读入口，无入参。"
+            "金额未知的行原样返回空，不填 0——0 是金额值，不是「不知道」。"
+        ),
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
+    {
+        'name': 'list_recurring_expense_gaps',
+        'description': (
+            "只读查某属期的周期费用漏录提示。与网页 GET /api/recurring-expense-plans/gaps 是同一个读入口。"
+            "只检查用户登记过的计划：没有登记过计划就不猜该有什么支出。估计金额不是实付。"
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'period': {'type': 'string', 'description': '属期 YYYY-MM（必填）'},
+            },
+            'required': ['period'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'create_recurring_expense_plan',
+        'description': (
+            "登记周期费用计划。与网页 POST /api/recurring-expense-plans 是同一个命令入口。"
+            "只写计划表：不生成费用、不生成凭证、不产生流水。"
+            "amount_kind=confirmed 已确认 / estimated 估计 / unknown 未知；"
+            "unknown 时 amount 必须留空，不要填 0。"
+            "period_end 留空表示长期有效，不猜结束月。"
+            "同一 request_id 重试须逐字节复用原请求体，否则会被拒绝。"
+        ),
+        'inputSchema': _project_input_schema(
+            _recurring_plan_module().PlanCreateRequest,
+            notes={
+                "category": "费用类别（合法值取自 enums 真相源）",
+                "functional_category": "功能分类（管理费用/销售费用/财务费用）",
+                "period_start": "计划生效属期 YYYY-MM（含）",
+                "period_end": "计划结束属期 YYYY-MM（含）；留空=长期有效，不猜结束月",
+                "amount_kind": "金额性质：confirmed 已确认 / estimated 估计 / unknown 未知",
+                "amount": "计划金额；amount_kind=unknown 时必须留空，不填 0",
+                "fact_source": "事实来源：谁在何时依据什么确定该计划（必填，不要编造）",
+                "notes": "备注；没有就留空",
+                "request_id": "客户端幂等请求号；重试须复用原号并逐字节复用原请求体",
+            },
+            description="参数定义来自后端周期费用计划输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'decide_recurring_expense_period',
+        'description': (
+            "用户显式判定某属期：不适用 / 确认未发生。"
+            "与网页 POST /api/recurring-expense-plans/periods 是同一个命令入口。"
+            "这是用户表态，不是程序推断，也不是把金额记成 0："
+            "state=not_applicable 本月不适用 / missing 本月确认未发生。"
+            "已落实的费用仍由费用单自己入账，本判定不生成凭证。"
+        ),
+        'inputSchema': _project_input_schema(
+            _recurring_plan_module().PlanPeriodMarkRequest,
+            notes={
+                "plan_id": "周期费用计划 ID，用 list_recurring_expense_plans 查到的真实 ID",
+                "period": "属期 YYYY-MM",
+                "state": "not_applicable 本月不适用 / missing 本月确认未发生",
+                "notes": "判定依据；建议写清谁在何时确认，不要编造",
+            },
+            description="参数定义来自后端属期判定输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'add_qualification_fact',
+        'description': (
+            "新增所属期小微资格事实行。"
+            "与网页 POST /api/accounts/{account_id}/qualification-facts 是同一个入口。"
+            "只写资格事实，不判优惠、不改账。同口径同所属期唯一，重复录入会被拒绝。"
+            "资产金额值 + 单位（元/万元）必须成对传入，系统按单位换算成元落库并保留原表表述；"
+            "缺失字段保持为空标待核，不用 0 顶替。"
+            "caliber=prepayment 季度预缴（必须带 quarter=1..4）/ annual 年度汇算（不带 quarter）。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.qualification", "QualificationFactCreate"),
+            notes={
+                "caliber": "prepayment 季度预缴（必带 quarter）/ annual 年度汇算（不带 quarter）",
+                "year": "年度（1900-2999）",
+                "quarter": "季度 1-4；仅 prepayment 口径填写，annual 留空",
+                "employee_count": "从业人数；未知时留空，不要填 0",
+                "asset_input_value": "资产总额（原表口径数值）；与 asset_input_unit 必须成对",
+                "asset_input_unit": "资产单位：元 / 万元；与 asset_input_value 必须成对",
+                "asset_input_text": "原表资产原样表述（如「0.18万元」）；不传时按值与单位组装",
+                "industry_restricted": "是否属于限制或禁止行业；未知时留空",
+                "industry_source": "行业判定依据；填了 industry_restricted 就应说明来源",
+                "small_micro_declared": "是否自行申报为小型微利企业；未知时留空",
+                "source_file": "资料来源文件名；没有就留空",
+                "source_location": "资料中的位置；没有就留空",
+                "verify_status": "核实状态（合法值取自 enums 真相源）",
+                "verify_note": "核实说明；没有就留空",
+            },
+            description="参数定义来自后端资格事实输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'update_qualification_fact',
+        'description': (
+            "整行更新资格事实行。"
+            "与网页 PUT /api/accounts/{account_id}/qualification-facts/{fact_id} 是同一个入口。"
+            "整行更新（编辑表单提交全量字段），不是部分更新：未传的字段会变成空，不是沿用原值。"
+            "口径/年度/季度变更时重查唯一键，撞键会被拒绝。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.qualification", "QualificationFactUpdate"),
+            path_params={"fact_id": _advance_path_id_schema("资格事实行")},
+            notes={
+                "caliber": "prepayment 季度预缴（必带 quarter）/ annual 年度汇算（不带 quarter）",
+                "year": "年度（1900-2999）",
+                "quarter": "季度 1-4；仅 prepayment 口径填写",
+                "asset_input_value": "资产总额（原表口径数值）；与 asset_input_unit 必须成对",
+                "asset_input_unit": "资产单位：元 / 万元；与 asset_input_value 必须成对",
+                "verify_status": "核实状态（合法值取自 enums 真相源）",
+            },
+            description="参数定义来自后端资格事实更新模型；fact_id 是 HTTP 路径参数。整行覆盖。",
+        ),
+    },
+    {
+        'name': 'delete_qualification_fact',
+        'description': (
+            "删除一条资格事实行（误录入清理入口）。"
+            "与网页 DELETE /api/accounts/{account_id}/qualification-facts/{fact_id} 是同一个入口。"
+            "只用于清理误录入：判定结论用 verify_status 表达，不要靠删行改史。"
+            "本工具没有确认闸：调用前必须与用户核对 fact_id 并取得明确同意。"
+        ),
+        'inputSchema': _advance_id_only_schema(("fact_id", "资格事实行")),
+    },
+    {
+        'name': 'apply_receivable_reconciliation',
+        'description': (
+            "执行已逐笔确认的应收核销。"
+            "与网页 POST /api/finance/receivable-reconciliation/apply 是同一个命令入口。"
+            "每笔核销都必须带 confirmed_by、confirmed_at 与 evidence（可回查依据），系统不替用户确认。"
+            "as_of 与 plan_hash 必须与 GET /api/finance/receivable-reconciliation/plan 生成的方案一致。"
+            "重复执行不重复核销。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.receivable_reconciliation", "ReceivableReconciliationApply"),
+            notes={
+                "as_of": "核销基准日 YYYY-MM-DD",
+                "plan_hash": "核销方案指纹（64 位十六进制），必须与方案一致",
+                "confirmations": "逐笔确认明细：receipt_id + amount + confirmed_by + confirmed_at + evidence，"
+                                 "sale_order_id 或 candidate_move_id 至少填一个",
+            },
+            description="参数定义来自后端应收核销输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+    {
+        'name': 'revert_receivable_reconciliation',
+        'description': (
+            "按核销记录 ID 定向回退应收核销。"
+            "与网页 POST /api/finance/receivable-reconciliation/revert 是同一个命令入口。"
+            "只删核销记录并恢复剩余额；reason 必填，写明为什么回退。"
+            "本工具没有确认闸：调用前必须与用户核对 record_ids 并取得明确同意。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.receivable_reconciliation", "ReceivableReconciliationRevert"),
+            notes={
+                "record_ids": "要回退的核销记录 ID 列表（至少一个）",
+                "reason": "回退原因（必填，写明为什么回退）",
+                "plan_hash": "核销方案指纹（可选）；提供时须与方案一致",
+            },
+            description="参数定义来自后端核销回退输入模型；缺必填字段明确拒绝，不补默认值。",
+        ),
+    },
+]
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
     'upload_invoice_intake': upload_invoice_intake,
@@ -6154,6 +6681,19 @@ TOOL_HANDLERS = {
     "reverse_cash_flow": reverse_cash_flow,
     "create_personal_txn": create_personal_txn,
     "update_personal_txn": update_personal_txn,
+    # 银行流水 / 定期费用计划 / 小微资格事实 / 应收核销
+    "create_bank_transaction": create_bank_transaction,
+    "recognize_bank_transaction": recognize_bank_transaction,
+    "reverse_bank_transaction": reverse_bank_transaction,
+    "list_recurring_expense_plans": list_recurring_expense_plans,
+    "list_recurring_expense_gaps": list_recurring_expense_gaps,
+    "create_recurring_expense_plan": create_recurring_expense_plan,
+    "decide_recurring_expense_period": decide_recurring_expense_period,
+    "add_qualification_fact": add_qualification_fact,
+    "update_qualification_fact": update_qualification_fact,
+    "delete_qualification_fact": delete_qualification_fact,
+    "apply_receivable_reconciliation": apply_receivable_reconciliation,
+    "revert_receivable_reconciliation": revert_receivable_reconciliation,
     "certify_invoice": certify_invoice,
     "switch_taxpayer_type": switch_taxpayer_type,
     "list_sale_orders": list_sale_orders,
