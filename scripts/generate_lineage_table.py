@@ -59,7 +59,6 @@ FORMULA_LABELS = {
     "EXPENSE_CATEGORY": "费用单按类别汇总",
     "BANK_FINANCIAL": "银行确认利息分录",
     "OPENING": "期初余额直取",
-    "ESCAPE_HATCH": "专用解析函数",
     "DUAL_SOURCE": "双口径对账",
     "SQL_SOURCE": "独立 SQL 直查",
 }
@@ -521,14 +520,6 @@ def collect_financial_reports() -> dict[str, Any]:
             formula_text = f"{formula_cn}（OpeningBalance.{src.key}）"
             tables_fields.append(f"OpeningBalance.{src.key}_l1")
             origins.append("期初余额录入（POST /api/opening-balances）")
-        elif fname == "ESCAPE_HATCH":
-            rname = getattr(src.resolver, "__name__", str(src.resolver))
-            rmod = getattr(src.resolver, "__module__", "")
-            formula_text = f"{formula_cn}（{rmod}.{rname}）"
-            tf, orig, extra_codes = _explain_escape_hatch(rname)
-            codes.extend(extra_codes)
-            tables_fields.extend(tf)
-            origins.extend(orig)
         elif fname == "INVOICE_TAX_NET":
             formula_text = formula_cn
             tables_fields.append("Invoice.tax_amount_l1 + Invoice.certification_status_l3")
@@ -676,34 +667,6 @@ def _describe_source_brief(src: Any, coa_map: dict[str, str]) -> str:
     return FORMULA_LABELS.get(fname, fname)
 
 
-def _explain_escape_hatch(resolver_name: str) -> tuple[list[str], list[str], list[str]]:
-    if resolver_name == "_resolve_ending_cash":
-        return (
-            ["AccountMoveLine(1001)", "OpeningBalance.cash_balance_l1", "Receipt.amount_l1", "Payment.amount_l1"],
-            ["优先 1001 科目分录余额；无凭证无银行账户时回退 期初现金+收款-付款"],
-            ["1001"],
-        )
-    if resolver_name == "_resolve_ending_bank":
-        return (
-            ["AccountMoveLine(1002)", "OpeningBalance.bank_balance_l1", "BankTransaction.amount_l1"],
-            ["优先 1002 科目分录余额；无凭证时回退 期初银行+银行流水净额"],
-            ["1002"],
-        )
-    if resolver_name == "inventory_value":
-        return (
-            ["AccountMoveLine(1403/1405/4001)", "StockMove.total_cost_l2", "OpeningBalance.inventory_value_l1"],
-            ["总账存货科目余额（1403/1405/4001）与 StockMove 流水核对"],
-            ["1403", "1405"],
-        )
-    if resolver_name == "_resolve_cumulative_profit":
-        return (
-            ["AccountMoveLine(损益全科目)"],
-            ["crud/finance/_profit.py::compute_cumulative_profit，与月结所得税税基同源"],
-            ["6001", "6051", "6401", "6403", "6601", "6602", "6603", "6301", "6711"],
-        )
-    return ([f"resolver:{resolver_name}"], [f"自定义解析函数 {resolver_name}"], [])
-
-
 def _origin_for_subject(code: str) -> tuple[str, str]:
     for prefix, tf, orig in SUBJECT_ORIGIN_MAP:
         if code == prefix or code.startswith(prefix):
@@ -793,10 +756,10 @@ def collect_tax_declarations() -> dict[str, Any]:
 
     # 3.4 企业所得税预缴申报表 A200000
     income_tax_rows = [
-        ("row_1", "营业收入", "联动利润表", "generate_income_statement.revenue（会计准则口径）", "AccountMoveLine(6001/6051)", "销项发票/销售单 → 利润表第1行", "必传，缺值报 TRUTH_SOURCE_FIELD_MISSING"),
-        ("row_2", "营业成本", "联动利润表", "generate_income_statement.cost_of_goods_sold", "AccountMoveLine(6401) + SaleItem.unit_cost_l2", "销售出库 COGS → 利润表第2行", "必传"),
+        ("row_1", "营业收入", "联动利润表", "read_income_statement.revenue（会计准则口径）", "AccountMoveLine(6001/6051)", "销项发票/销售单 → 利润表第1行", "必传，缺值报 TRUTH_SOURCE_FIELD_MISSING"),
+        ("row_2", "营业成本", "联动利润表", "read_income_statement.cost_of_goods_sold", "AccountMoveLine(6401) + SaleItem.unit_cost_l2", "销售出库 COGS → 利润表第2行", "必传"),
         ("row_3", "期间费用（不含税金及附加）", "联动利润表", "total_operating_expenses - tax_surcharges", "AccountMoveLine(6601/6602/6603)", "费用单/折旧/银行手续费 → 利润表第11/14/18行", "必传"),
-        ("row_4 / row_9", "利润总额 / 实际利润额", "联动利润表", "generate_income_statement.gross_profit_total", "AccountMoveLine(损益全科目)", "利润表第30行（与月结所得税同源）", "简化口径，不自动做纳税调增/调减"),
+        ("row_4 / row_9", "利润总额 / 实际利润额", "联动利润表", "read_income_statement.gross_profit_total", "AccountMoveLine(损益全科目)", "利润表第30行（与月结所得税同源）", "简化口径，不自动做纳税调增/调减"),
         ("row_10", "税率", "政策判定", "policy_income_tax（小微 5% / 标准 25%，需核验小微三项资格）", "EntityQualificationFact.total_assets_yuan + Account.employee_count_l3 + Account.total_assets_l3", "资格事实采集 + 利润额判定（未确认时返回 small_micro_unconfirmed）", "缺资格时不猜小微优惠"),
         ("row_11", "应纳所得税额", "公式派生行", "实际利润额 × 法定税率", "policy_engine.calculate_income_tax", "IncomeTaxResult.tax_payable", "—"),
         ("row_12", "减免所得税额", "政策计算", "小微企业应纳税所得额减按 25% 计入、20% 税率差额", "EntityQualificationFact + policy_income_tax", "IncomeTaxResult.reduction_amount", "—"),

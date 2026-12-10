@@ -58,8 +58,8 @@
          更新沿用 cmd.x or record.x_l1、业务日期从原单据确定性继承、同一凭证内的
          恒等式正算、同值自默认均豁免。缺值猜科目
          （`order.inventory_account_code_l3 or INVENTORY_GOODS`）按兜底拦截。
-         特许三处见 docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价、
-         报表 DSL 期初回退）。
+         特许两处见 docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价）。
+         报表生产路径不得有回退分支。
 
     G-49 借贷定号散写（Python 与 SQL 两面，含金额转换 helper 包裹的借贷字段；
          符号池 domain/ledger_sign 唯一实现）
@@ -4460,7 +4460,7 @@ SCOPES = {
         ),
     ),
     # G-40 拦兜底分支；utils/price.py 是口径11 行税额兜底的唯一实现本体（特许位置，
-    # 其余两处特许——盘盈估价与报表 DSL 期初回退——现有判据碰不到，见 _detect_g40 注释）。
+    # 另一处特许盘盈估价现有判据碰不到，见 _detect_g40 注释）。
     "python_no_fallback": FileScope(
         includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
         excludes=(
