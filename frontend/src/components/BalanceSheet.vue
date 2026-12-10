@@ -4,6 +4,10 @@
       <el-date-picker v-model="reportDate" type="date" placeholder="选择日期" format="YYYY-MM-DD" value-format="YYYY-MM-DD" @change="loadBalanceSheet" style="width:160px" />
       <el-button type="primary" @click="loadBalanceSheet" :loading="loading">查询</el-button>
     </div>
+    <el-alert v-if="gaps.length" data-testid="balance-sheet-gaps" type="warning" show-icon :closable="false" style="margin-bottom:16px;">
+      <template #title>报表存在未入账业务，以下金额待确认</template>
+      <div v-for="gap in gaps" :key="gap.code" class="bs-gap-line">{{ gap.message }}；{{ gap.next_action }}</div>
+    </el-alert>
     <div v-if="d" class="bs-body">
       <div class="bs-title">
         <span class="bs-title-text">资产负债表</span>
@@ -22,9 +26,9 @@
                   :aria-expanded="openRow === row.key ? 'true' : 'false'"
                   :aria-label="`展开 ${row.label} 的组成项`"
                   @click="toggleRow(row.key)">
-                  <span>{{ row.label }}</span><span class="bs-val">{{ formatMoney(d[row.key]) }}</span>
+                  <span>{{ row.label }}</span><span class="bs-val">{{ valueText(row.key) }}</span>
                 </button>
-                <div v-else class="bs-row"><span>{{ row.label }}</span><span class="bs-val">{{ formatMoney(d[row.key]) }}</span></div>
+                <div v-else class="bs-row"><span>{{ row.label }}</span><span class="bs-val">{{ valueText(row.key) }}</span></div>
                 <ReportFieldDrill v-if="openRow === row.key" :field-label="row.label" :contributions="contribs[row.key] || []" />
               </template>
             </template>
@@ -42,9 +46,9 @@
                   :aria-expanded="openRow === row.key ? 'true' : 'false'"
                   :aria-label="`展开 ${row.label} 的组成项`"
                   @click="toggleRow(row.key)">
-                  <span>{{ row.label }}</span><span class="bs-val">{{ formatMoney(d[row.key]) }}</span>
+                  <span>{{ row.label }}</span><span class="bs-val">{{ valueText(row.key) }}</span>
                 </button>
-                <div v-else class="bs-row"><span>{{ row.label }}</span><span class="bs-val">{{ formatMoney(d[row.key]) }}</span></div>
+                <div v-else class="bs-row"><span>{{ row.label }}</span><span class="bs-val">{{ valueText(row.key) }}</span></div>
                 <ReportFieldDrill v-if="openRow === row.key" :field-label="row.label" :contributions="contribs[row.key] || []" />
               </template>
             </template>
@@ -80,6 +84,7 @@ import ReportFieldDrill from './ReportFieldDrill.vue'
 const LEFT_ROWS = [
   { kind: 'header', label: '流动资产：' },
   { key: 'monetary_funds', label: '货币资金' },
+  { key: 'ending_bank', label: '其中：银行存款' },
   { key: 'accounts_receivable', label: '应收账款' },
   { key: 'prepayments', label: '预付账款' },
   { key: 'inventory', label: '存货' },
@@ -135,6 +140,11 @@ const sheetResource = httpReadResource({
   label: '资产负债表',
 })
 const loading = computed(() => sheetResource.status.value === 'loading')
+const gaps = computed(() =>
+  Array.isArray(sheetResource.data.value?._gaps) ? sheetResource.data.value._gaps : [])
+const gapFields = computed(() =>
+  new Set(gaps.value.flatMap(gap => gap.fields || [])))
+const valueText = key => gapFields.value.has(key) ? '待确认' : formatMoney(d.value[key])
 
 watch(() => props.date, (v) => { reportDate.value = v; loadBalanceSheet() })
 
@@ -180,4 +190,5 @@ useAccountAwareData(loadBalanceSheet)
 .bs-row-btn .bs-val { text-decoration: underline dotted; text-underline-offset: 3px; }
 .bs-row-btn:hover .bs-val, .bs-row-btn:focus-visible .bs-val { text-decoration: underline; }
 .bs-row-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.bs-gap-line { font-size: 13px; line-height: 1.8; }
 </style>

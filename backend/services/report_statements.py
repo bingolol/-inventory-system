@@ -118,6 +118,37 @@ def _execute(
     return result, snapshot
 
 
+def _collect_statement_gaps(snapshot) -> list[dict]:
+    """报表读侧的显式缺口：有业务流水、总账却没有对应分录。
+
+    只认「流水存在 + 总账无分录」这一种形状；总账有分录时金额真假交给
+    正常取数与对账，不在这里猜。返回的 fields 供界面把对应行标成待确认。
+    """
+    from account_codes import BANK_DEPOSITS, INVENTORY_COMPONENT_CODES
+
+    def has_ledger(code: str) -> bool:
+        _debit, _credit, ids = snapshot.trace_cum_dc_prefix(code)
+        return bool(ids)
+
+    gaps = []
+    if snapshot.bank_transactions() and not has_ledger(BANK_DEPOSITS):
+        gaps.append({
+            "code": "bank_ledger_missing",
+            "fields": ["ending_bank", "monetary_funds"],
+            "message": "存在银行流水，但总账没有银行存款（1002）分录",
+            "next_action": "先初始化总账或补记银行存款凭证，再出报表",
+        })
+    if snapshot.stock_moves() and not any(
+            has_ledger(code) for code in INVENTORY_COMPONENT_CODES):
+        gaps.append({
+            "code": "inventory_ledger_missing",
+            "fields": ["inventory"],
+            "message": "存在库存流水，但总账没有存货类科目分录",
+            "next_action": "先补记采购入库或销售出库凭证，再出报表",
+        })
+    return gaps
+
+
 def _attach_reconciliation(
     result: dict,
     db: Any,
@@ -205,6 +236,10 @@ def read_balance_sheet(
         abs(to_decimal(total_assets) - to_decimal(total_liabilities_and_equity))
         < MONEY_TOLERANCE
     )
+
+    gaps = _collect_statement_gaps(snapshot)
+    if gaps:
+        result["_gaps"] = gaps
 
     if reconcile:
         _attach_reconciliation(

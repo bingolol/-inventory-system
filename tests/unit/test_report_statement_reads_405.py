@@ -332,6 +332,43 @@ def test_invalid_source_mode_is_rejected(statement_reads_test_db):
     assert exc.value.code == ErrorCode.VALIDATION_ERROR
 
 
+def test_gap_check_flags_bank_and_inventory_without_ledger_rows():
+    from services.report_statements import _collect_statement_gaps
+
+    class Snap:
+        def bank_transactions(self):
+            return [object()]
+
+        def stock_moves(self):
+            return [object()]
+
+        def trace_cum_dc_prefix(self, code):
+            return Decimal("0"), Decimal("0"), []
+
+    gaps = _collect_statement_gaps(Snap())
+
+    assert {gap["code"] for gap in gaps} == {
+        "bank_ledger_missing", "inventory_ledger_missing"}
+    assert all(gap["next_action"] for gap in gaps)
+    assert all(gap["fields"] for gap in gaps)
+
+
+def test_gap_check_silent_when_ledger_has_rows():
+    from services.report_statements import _collect_statement_gaps
+
+    class Snap:
+        def bank_transactions(self):
+            return [object()]
+
+        def stock_moves(self):
+            return [object()]
+
+        def trace_cum_dc_prefix(self, code):
+            return Decimal("0"), Decimal("0"), [1]
+
+    assert _collect_statement_gaps(Snap()) == []
+
+
 def test_missing_ledger_raises_ledger_not_initialized(statement_reads_test_db):
     db, _accounts = statement_reads_test_db
     from services.report_statements import read_balance_sheet
