@@ -3414,6 +3414,212 @@ def create_personal_advance(arguments: dict) -> dict:
     }
 
 
+# ══════════════════════════════════════════════════════════════
+# 个人垫付后续动作：偿还 / 红冲 / 待分配偿还 / 分配明细
+# 与 HTTP 侧同一批命令入口（routers/personal_advances.py），本段只做入参转换与结果整形。
+# ══════════════════════════════════════════════════════════════
+
+def _advance_id_argument(arguments: dict, name: str, label: str) -> int:
+    """取单据 ID：缺值明确拒绝，非正整数同样拒绝，不猜单号。"""
+    value = _require_argument(arguments, name, f"{label} ID")
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={'details': f'{name} 必须是正整数（{label} ID）', name: value},
+        )
+    return value
+
+
+def _advance_payload(model, arguments: dict, path_params: tuple):
+    """把工具入参交给后端输入模型校验：与 HTTP 同一个 pydantic 模型，非法值落同一套校验。
+
+    路径参数（advance_id / repayment_id / allocation_id）在 HTTP 侧不在模型里，校验前先摘掉。
+    只回字段路径与校验类型，不把候选值清单拼进消息（合法值提示一律由 enums 真相源派生）。
+    """
+    from pydantic import ValidationError
+
+    payload = {name: value for name, value in arguments.items() if name not in path_params}
+    try:
+        return model.model_validate(payload)
+    except ValidationError as error:
+        fields = [{'field': '.'.join(str(part) for part in item['loc']),
+                   'type': item['type']} for item in error.errors()]
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={'details': '个人垫付参数不完整或格式有误，请按工具说明补齐必填字段',
+              'fields': fields},
+    ) from None
+
+
+def repay_personal_advance(arguments: dict) -> dict:
+    """偿还个人垫付（与网页 POST /api/personal-advances/{id}/repay 同一个命令入口）。
+
+    参数:
+        advance_id: int  垫付单 ID
+        amount / repayment_date / bank_account_id? / description  见 PersonalAdvanceRepaymentCreate
+    """
+    from commands.personal_advance_commands import RepayPersonalAdvance
+    from schemas.personal_advance import PersonalAdvanceRepaymentCreate
+
+    advance_id = _advance_id_argument(arguments, "advance_id", "个人垫付单")
+    data = _advance_payload(PersonalAdvanceRepaymentCreate, arguments, ("advance_id",))
+
+    result = tool_dispatcher.execute_command(
+        RepayPersonalAdvance,
+        advance_id=advance_id,
+        data=data,
+    )
+    return {
+        "ok": True,
+        "operation": "repay_personal_advance",
+        "advance_id": advance_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "借:2241 其他应付款 贷:1002 银行存款（传了 bank_account_id）/ 1001 库存现金（未传）。"
+        ),
+    }
+
+
+def reverse_personal_advance(arguments: dict) -> dict:
+    """红冲垫付单（与网页 POST /api/personal-advances/{id}/reverse 同一个命令入口）。"""
+    from commands.personal_advance_commands import ReversePersonalAdvance
+
+    advance_id = _advance_id_argument(arguments, "advance_id", "个人垫付单")
+    result = tool_dispatcher.execute_command(
+        ReversePersonalAdvance,
+        advance_id=advance_id,
+    )
+    return {
+        "ok": True,
+        "operation": "reverse_personal_advance",
+        "advance_id": advance_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": "红冲垫付凭证：反向冲掉原「借 debit_account_code / 贷 2241」分录，原单保留。",
+    }
+
+
+def reverse_personal_advance_repayment(arguments: dict) -> dict:
+    """红冲单笔偿还记录（与网页 POST /api/personal-advances/{id}/repayments/{rid}/reverse 同一入口）。"""
+    from commands.personal_advance_commands import ReversePersonalAdvanceRepayment
+
+    advance_id = _advance_id_argument(arguments, "advance_id", "个人垫付单")
+    repayment_id = _advance_id_argument(arguments, "repayment_id", "偿还记录")
+    result = tool_dispatcher.execute_command(
+        ReversePersonalAdvanceRepayment,
+        advance_id=advance_id,
+        repayment_id=repayment_id,
+    )
+    return {
+        "ok": True,
+        "operation": "reverse_personal_advance_repayment",
+        "advance_id": advance_id,
+        "repayment_id": repayment_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "红冲偿还凭证：冲回 2241；该偿还关联的银行流水生成镜像流水冲回银行，"
+            "全部分配明细一并回滚，垫付单已还金额按明细重算。"
+        ),
+    }
+
+
+def list_unallocated_repayments(arguments: dict) -> dict:
+    """待分配偿还清单（与网页 GET /api/personal-advances/repayments/unallocated 同一个读入口）。"""
+    from crud.personal_advances import (list_unallocated_repayments as _list_unallocated,
+                                        repayment_unallocated_total)
+    from schemas.personal_advance import PersonalAdvanceRepaymentOut
+
+    def _read(db, account_id):
+        rows = []
+        for row in _list_unallocated(db, account_id):
+            item = PersonalAdvanceRepaymentOut.model_validate(row).model_dump()
+            item["unallocated_amount"] = repayment_unallocated_total(db, row)
+            rows.append(item)
+        return rows
+
+    return {
+        "ok": True,
+        "operation": "list_unallocated_repayments",
+        "repayments": _safe_serialize(tool_dispatcher.run_readonly(_read)),
+    }
+
+
+def create_unallocated_repayment(arguments: dict) -> dict:
+    """关联已登记的支出流水生成待分配偿还凭证（与网页 POST .../repayments/unallocated 同一入口）。"""
+    from commands.personal_advance_commands import CreateUnallocatedRepayment
+    from schemas.personal_advance import UnallocatedRepaymentCreate
+
+    data = _advance_payload(UnallocatedRepaymentCreate, arguments, ())
+    result = tool_dispatcher.execute_command(CreateUnallocatedRepayment, data=data)
+    return {
+        "ok": True,
+        "operation": "create_unallocated_repayment",
+        "result": _safe_serialize(result),
+        "accounting_hint": "借:2241 其他应付款 贷:1002 银行存款；不新建银行支出、不改银行余额。",
+    }
+
+
+def reverse_unallocated_repayment(arguments: dict) -> dict:
+    """红冲待分配偿还凭证（与网页 POST /api/personal-advances/repayments/{rid}/reverse 同一入口）。"""
+    from commands.personal_advance_commands import ReverseUnallocatedRepayment
+
+    repayment_id = _advance_id_argument(arguments, "repayment_id", "待分配偿还记录")
+    result = tool_dispatcher.execute_command(
+        ReverseUnallocatedRepayment,
+        repayment_id=repayment_id,
+    )
+    return {
+        "ok": True,
+        "operation": "reverse_unallocated_repayment",
+        "repayment_id": repayment_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "只冲总账凭证：银行流水原样保留、不新建镜像支出；已落地的分配明细一并回滚。"
+        ),
+    }
+
+
+def allocate_repayment(arguments: dict) -> dict:
+    """偿还分配明细（与网页 POST /api/personal-advances/repayments/{rid}/allocations 同一入口）。"""
+    from commands.personal_advance_commands import AllocateRepayment
+    from schemas.personal_advance import RepaymentAllocationCreate
+
+    repayment_id = _advance_id_argument(arguments, "repayment_id", "偿还记录")
+    data = _advance_payload(RepaymentAllocationCreate, arguments, ("repayment_id",))
+    result = tool_dispatcher.execute_command(
+        AllocateRepayment,
+        repayment_id=repayment_id,
+        data=data,
+    )
+    return {
+        "ok": True,
+        "operation": "allocate_repayment",
+        "repayment_id": repayment_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": "分配只改明细归属：不产生凭证、不动 2241 总账、不新建银行流水。",
+    }
+
+
+def reverse_repayment_allocation(arguments: dict) -> dict:
+    """撤销一条偿还分配明细（与网页 POST .../allocations/{aid}/reverse 同一入口）。"""
+    from commands.personal_advance_commands import ReverseRepaymentAllocation
+
+    repayment_id = _advance_id_argument(arguments, "repayment_id", "偿还记录")
+    allocation_id = _advance_id_argument(arguments, "allocation_id", "偿还分配明细")
+    result = tool_dispatcher.execute_command(
+        ReverseRepaymentAllocation,
+        repayment_id=repayment_id,
+        allocation_id=allocation_id,
+    )
+    return {
+        "ok": True,
+        "operation": "reverse_repayment_allocation",
+        "repayment_id": repayment_id,
+        "allocation_id": allocation_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": "撤销只回滚明细归属：不产生反向凭证、不动 2241 总账；原行保留供审计。",
+    }
+
+
 def certify_invoice(arguments: dict) -> dict:
     """认证进项发票（将认证状态改为 certified，使进项税可抵扣）。
 
@@ -4028,6 +4234,92 @@ def _inventory_approve_input_schema() -> dict:
             "approve_date": "审批日期 YYYY-MM-DD；先问用户，不要用今天顶替",
             "gain_account_code": "盘盈转销贷方科目；仅盘盈生效",
         },
+    )
+
+
+def _advance_path_id_schema(label: str) -> dict:
+    """路径参数（HTTP 侧不在输入模型里）单列成一个整数属性。"""
+    return {
+        "type": "integer",
+        "minimum": 1,
+        "description": f"{label} ID，必须是当前账本里真实存在的记录；用工具返回的真实 ID，不要编造",
+    }
+
+
+def _advance_model_input_schema(model, *, path_params: dict, notes: dict, description: str) -> dict:
+    """个人垫付工具参数：从后端输入模型派生，路径参数单列；嵌套模型的 $defs 一并带出。"""
+    schema = model.model_json_schema()
+    properties = schema.get("properties", {})
+    for name, note in notes.items():
+        if name in properties:
+            properties[name] = {**properties[name], "description": note}
+    properties.update(path_params)
+    result = {
+        "type": "object",
+        "properties": properties,
+        "required": [*path_params, *schema.get("required", [])],
+        "additionalProperties": False,
+        "description": description,
+    }
+    if schema.get("$defs"):
+        result["$defs"] = schema["$defs"]
+    return result
+
+
+def _advance_id_only_schema(*params) -> dict:
+    """只有单据 ID 的工具参数（红冲类）；业务后果写在工具描述里。"""
+    return {
+        "type": "object",
+        "properties": {name: _advance_path_id_schema(label) for name, label in params},
+        "required": [name for name, _ in params],
+        "additionalProperties": False,
+        "description": "只有单据 ID；缺值明确拒绝，不猜单号。",
+    }
+
+
+def _repay_personal_advance_input_schema() -> dict:
+    from schemas.personal_advance import PersonalAdvanceRepaymentCreate
+
+    return _advance_model_input_schema(
+        PersonalAdvanceRepaymentCreate,
+        path_params={"advance_id": _advance_path_id_schema("个人垫付单")},
+        notes={
+            "amount": "本次偿还金额（>0）。可以小于未还余额（允许分期偿还至剩余应付），"
+                      "但不得超过该垫付单的未还余额；已付清或超额会被拒绝，不要改小金额硬试",
+            "repayment_date": "偿还日期 YYYY-MM-DD；日期不明时先问用户，不要用今天",
+            "bank_account_id": "银行账户 ID；传了则自动生成一笔支出流水扣该账户，不传走库存现金 1001",
+            "description": "备注；没有就留空，不要编造",
+        },
+        description="参数定义来自后端偿还输入模型；advance_id 是 HTTP 路径参数。缺必填字段明确拒绝，不补默认值。",
+    )
+
+
+def _unallocated_repayment_input_schema() -> dict:
+    from schemas.personal_advance import UnallocatedRepaymentCreate
+
+    return _advance_model_input_schema(
+        UnallocatedRepaymentCreate,
+        path_params={},
+        notes={
+            "bank_transaction_id": "已登记的支出银行流水 ID（唯一标识；同一流水重复提交返回原记录）",
+            "description": "备注；没有就留空，不要编造",
+        },
+        description="金额、日期、银行账户一律取流水真相源，模型禁止携带这些字段；只补总账侧凭证。",
+    )
+
+
+def _allocate_repayment_input_schema() -> dict:
+    from schemas.personal_advance import RepaymentAllocationCreate
+
+    return _advance_model_input_schema(
+        RepaymentAllocationCreate,
+        path_params={"repayment_id": _advance_path_id_schema("偿还记录")},
+        notes={
+            "allocations": "分配明细行：每行 advance_id（目标垫付单）+ amount（分配金额，可部分金额）。"
+                           "各行合计不得超过该笔偿还的剩余可分配额，单行不得超过该垫付单未还余额；"
+                           "同一次提交里同一垫付单只允许一行",
+        },
+        description="参数定义来自后端分配输入模型；repayment_id 是 HTTP 路径参数。分配不改总账。",
     )
 
 
@@ -4973,6 +5265,106 @@ TOOL_TEMPLATES += [
     },
 ]
 
+# 个人垫付后续动作：偿还 / 红冲 / 待分配偿还 / 分配明细。
+# 与网页 routers/personal_advances.py 同一批命令入口，业务逻辑不另写一份。
+TOOL_TEMPLATES += [
+    {
+        'name': 'repay_personal_advance',
+        'description': (
+            "偿还个人垫付：把公司欠老板/员工的钱还回去（借 2241 其他应付款，贷银行存款或库存现金）。"
+            "与网页 POST /api/personal-advances/{id}/repay 是同一个命令入口。"
+            "允许分期偿还至剩余应付：本次金额可以小于未还余额，累计还到剩余应付为止；"
+            "已付清或本次金额超过未还余额会被拒绝，不要改小金额硬试，把拒绝原因原样告诉用户。"
+            "偿还≠采购新付款：这是还垫付款，不要用 create_payment 另记一笔采购付款。"
+            "传了 bank_account_id 会自动生成一笔支出流水扣该银行账户，不传走库存现金 1001。"
+            "垫付单已冲红不可偿还。本工具没有幂等键：重复调用会各落一笔偿还记录，"
+            "调用前必须把金额、日期、账户与用户核对并取得明确同意。"
+        ),
+        'inputSchema': _repay_personal_advance_input_schema(),
+    },
+    {
+        'name': 'reverse_personal_advance',
+        'description': (
+            "红冲个人垫付单。与网页 POST /api/personal-advances/{id}/reverse 是同一个命令入口。"
+            "后果：生成红字凭证冲掉原垫付凭证（借 debit_account_code / 贷 2241），"
+            "垫付单翻 is_reversed 标记、原单保留审计轨迹（不物理删除），不可逆。"
+            "本工具没有确认闸：调用前必须把垫付单与用户核对并取得明确同意。"
+            "该垫付单名下还有未冲红的偿还记录时会被拒绝：必须先用 reverse_personal_advance_repayment "
+            "把它的偿还记录全部红冲掉，再红冲垫付单。"
+            "由付款单/个人垫付采购单/固定资产/费用自动生成的垫付明细不能直接红冲，要去冲红来源单据。"
+        ),
+        'inputSchema': _advance_id_only_schema(("advance_id", "个人垫付单")),
+    },
+    {
+        'name': 'reverse_personal_advance_repayment',
+        'description': (
+            "红冲单笔偿还记录。与网页 POST /api/personal-advances/{id}/repayments/{repayment_id}/reverse 是同一个命令入口。"
+            "后果：生成红字凭证冲回 2241；该偿还若关联了银行流水会同步生成镜像流水冲回银行；"
+            "该偿还的全部分配明细一并回滚，垫付单已还金额按明细重算。偿还记录翻 is_reversed 保留审计轨迹，不可逆。"
+            "本工具没有确认闸：调用前必须与用户核对 repayment_id 确实属于这张垫付单并取得明确同意。"
+            "已冲红的偿还记录不能重复红冲。"
+        ),
+        'inputSchema': _advance_id_only_schema(("advance_id", "个人垫付单"), ("repayment_id", "偿还记录")),
+    },
+    {
+        'name': 'list_unallocated_repayments',
+        'description': (
+            "只读列出待分配偿还：已过账、未冲红、且仍有剩余可分配额的偿还记录。"
+            "与网页 GET /api/personal-advances/repayments/unallocated 是同一个读入口，无入参。"
+            "每笔返回 id/advance_id/amount/repayment_date/bank_account_id/bank_transaction_id/"
+            "allocation_status/is_reversed 以及 unallocated_amount（该笔剩余可分配额，"
+            "分配时各行合计不得超过它）。部分分配过的记录仍在列，分完即出列。"
+        ),
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
+    {
+        'name': 'create_unallocated_repayment',
+        'description': (
+            "把一笔已登记的支出银行流水补建成待分配偿还凭证（借 2241 其他应付款 / 贷 1002 银行存款）。"
+            "与网页 POST /api/personal-advances/repayments/unallocated 是同一个命令入口。"
+            "金额、日期、银行账户一律取流水真相源：参数只有 bank_transaction_id 和可选 description，"
+            "传 amount / repayment_date / bank_account_id 会被拒绝。绝不新建银行支出、不改银行余额。"
+            "bank_transaction_id 是唯一标识：同一流水重复提交返回原记录，不重复记账。"
+            "垫付台账不推进，差额以待分配偿还款显式展示；分配到具体垫付单用 allocate_repayment。"
+            "流水必须是支出、未被其他业务占用、未被冲红，否则会被拒绝。"
+        ),
+        'inputSchema': _unallocated_repayment_input_schema(),
+    },
+    {
+        'name': 'reverse_unallocated_repayment',
+        'description': (
+            "红冲待分配偿还凭证。与网页 POST /api/personal-advances/repayments/{repayment_id}/reverse 是同一个命令入口。"
+            "后果：只冲总账凭证，银行流水原样保留、不新建镜像支出（钱确实付出去了，撤销的只是偿还认定）；"
+            "该偿还已落地的分配明细一并回滚。凭证红冲后 2241 回到未偿还状态，与流水模块的差额重新显式存在，不可逆。"
+            "本工具没有确认闸：调用前必须与用户核对并取得明确同意。已冲红的会被拒绝。"
+        ),
+        'inputSchema': _advance_id_only_schema(("repayment_id", "待分配偿还记录")),
+    },
+    {
+        'name': 'allocate_repayment',
+        'description': (
+            "偿还分配明细：把一笔偿还拆多行分配到多张垫付单，每行可部分金额。"
+            "与网页 POST /api/personal-advances/repayments/{repayment_id}/allocations 是同一个命令入口。"
+            "约束：各行合计不得超过该笔偿还的剩余可分配额（用 list_unallocated_repayments 读到的 unallocated_amount），"
+            "单行不得超过该垫付单的未还余额；同一次提交里同一垫付单只允许一行，"
+            "且该偿还对同一垫付单已有活跃明细时会被拒绝。已冲红的垫付单不能接受分配。"
+            "分配只改明细归属：不产生凭证、不动 2241 总账、不新建银行流水。"
+        ),
+        'inputSchema': _allocate_repayment_input_schema(),
+    },
+    {
+        'name': 'reverse_repayment_allocation',
+        'description': (
+            "撤销一条偿还分配明细。与网页 POST /api/personal-advances/repayments/{repayment_id}/allocations/{allocation_id}/reverse "
+            "是同一个命令入口。后果：分配明细翻 is_reversed 保留审计轨迹，不产生反向凭证、不动 2241 总账；"
+            "受影响垫付单的已还金额按明细重算，该笔偿还的待分配额回升，不可逆。"
+            "本工具没有确认闸：调用前必须与用户核对 allocation_id 属于该笔偿还并取得明确同意。"
+            "已撤销的明细不能重复撤销。"
+        ),
+        'inputSchema': _advance_id_only_schema(("repayment_id", "偿还记录"), ("allocation_id", "偿还分配明细")),
+    },
+]
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
     'upload_invoice_intake': upload_invoice_intake,
@@ -5052,6 +5444,15 @@ TOOL_HANDLERS = {
     "undo_last_operation": undo_last_operation,
     # P5 补全
     "create_personal_advance": create_personal_advance,
+    # 个人垫付后续动作（偿还 / 红冲 / 待分配偿还 / 分配明细）
+    "repay_personal_advance": repay_personal_advance,
+    "reverse_personal_advance": reverse_personal_advance,
+    "reverse_personal_advance_repayment": reverse_personal_advance_repayment,
+    "list_unallocated_repayments": list_unallocated_repayments,
+    "create_unallocated_repayment": create_unallocated_repayment,
+    "reverse_unallocated_repayment": reverse_unallocated_repayment,
+    "allocate_repayment": allocate_repayment,
+    "reverse_repayment_allocation": reverse_repayment_allocation,
     "certify_invoice": certify_invoice,
     "switch_taxpayer_type": switch_taxpayer_type,
     "list_sale_orders": list_sale_orders,
