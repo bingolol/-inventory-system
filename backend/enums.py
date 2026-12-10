@@ -563,6 +563,13 @@ class PaymentTaxType:
 
 PAYMENT_TAX_TYPE_VALUES = _enum_values(PaymentTaxType)
 PAYMENT_TAX_TYPE_PATTERN = _enum_pattern(PAYMENT_TAX_TYPE_VALUES)
+# 付款关联实体类型：cash_commands 按 payment_type 分支校验的合法值集
+PAYMENT_RELATED_ENTITY_TYPES = (
+    EntityType.EXPENSE.value,         # 费用付款、发工资
+    EntityType.PURCHASE_ORDER.value,  # 采购付款
+    EntityType.FIXED_ASSET.value,     # 采购固定资产
+    EntityType.TAX_PAYABLE.value,     # 缴税
+)
 # 申报状态派生的适用税种子集：只有这三种有申报属期，iit 走代扣不走申报
 DECLARATION_TAX_TYPE_VALUES = (
     PaymentTaxType.VAT, PaymentTaxType.SURCHARGE, PaymentTaxType.INCOME_TAX,

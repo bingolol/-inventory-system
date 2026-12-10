@@ -30,7 +30,7 @@ from lineage import reads
 from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
                    INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, KNOWLEDGE_TARGET_TYPE_VALUES,
-                   PAYMENT_METHOD_VALUES, PAYMENT_TAX_TYPE_VALUES,
+                   PAYMENT_METHOD_VALUES, PAYMENT_RELATED_ENTITY_TYPES, PAYMENT_TAX_TYPE_VALUES,
                    PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES)
 from domain.purchase_purpose import resolve_inventory_account_code
@@ -3240,6 +3240,7 @@ def _payment_input_schema() -> dict:
         enum_sources={
             "payment_type": PAYMENT_TYPE_VALUES,
             "payment_method": PAYMENT_METHOD_VALUES,
+            "related_entity_type": PAYMENT_RELATED_ENTITY_TYPES,
             "tax_type": PAYMENT_TAX_TYPE_VALUES,
         },
         notes={
@@ -3425,7 +3426,7 @@ TOOL_TEMPLATES = [
                         "properties": {
                             "name": {"type": "string"},
                             "sku": {"type": "string", "description": "商品编码（必填，同账本唯一）"},
-                            "category": {"type": "string", "description": "商品/服务"},
+                            "category": {"type": "string", "description": "商品类别，自由文本，系统不校验取值（不是「商品/服务」二选一）"},
                             "unit": {"type": "string"},
                             "track_inventory": {"type": "boolean", "description": "是否跟踪库存"},
                         },
@@ -3818,8 +3819,8 @@ TOOL_TEMPLATES = [
             "properties": {
                 "date_from": {"type": "string", "description": "YYYY-MM-DD"},
                 "date_to": {"type": "string", "description": "YYYY-MM-DD"},
-                "move_type": {"type": "string", "description": "sale_order/purchase_order/receipt/payment/expense/..."},
-                "source_model": {"type": "string", "description": "sale_order/purchase_order/expense/fixed_asset/..."},
+                "move_type": {"type": "string", "description": "凭证类型，取 EntityType 成员值（如 sale_order/purchase_order/receipt/payment/expense）；历史数据里另有 manual"},
+                "source_model": {"type": "string", "enum": [e.value for e in EntityType], "description": "来源单据类型，取 EntityType 成员值"},
                 "limit": {"type": "integer", "default": 100, "maximum": 500},
             },
         },
@@ -3909,7 +3910,7 @@ TOOL_TEMPLATES = [
                 "name": {"type": "string"},
                 "sku": {"type": "string", "description": "商品编码（必填，同账本唯一）"},
                 # 不设 default：助手必须向用户追问，不能拿「商品」「个」「追踪库存」当默认值
-                "category": {"type": "string", "description": "商品类别（必填，须向用户确认）"},
+                "category": {"type": "string", "description": "商品类别（必填，须向用户确认）；自由文本，系统不校验取值"},
                 "unit": {"type": "string", "description": "计量单位（必填，须向用户确认）"},
                 "track_inventory": {"type": "boolean",
                                     "description": "是否追踪库存（必填，True→1405 库存, False→6601 费用；须向用户确认）"},
@@ -4016,6 +4017,7 @@ TOOL_TEMPLATES = [
                 },
                 "business_nature": {
                     "type": "string",
+                    "enum": ["tax_late_fee"],
                     "description": "6711 必填 tax_late_fee（税收滞纳金）；其他科目不要填",
                 },
                 "description": {"type": "string", "description": "描述；6711 必须写属期/缴款书号/事由"},
