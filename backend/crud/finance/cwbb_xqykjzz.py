@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 from utils import _d, Q2, end_of_day
 from utils.price import ROUND_HALF_UP
 from utils.period import quarter_end_date, quarter_of_date, quarter_start_date
-from reports.engine import ReportEngine
 from reports.dsl import Formula
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.cash_flow_credibility import cash_flow_credibility
@@ -27,6 +26,7 @@ from ._snapshot import LedgerSnapshot
 from .income_statement import income_statement_credibility
 from schemas.financial_report import parse_report_selection
 from services.report_identity import report_fingerprint
+from services.report_statements import StatementWindow, read_definition
 from account_codes import ADMINISTRATIVE_EXPENSES, SELLING_EXPENSES, ACCOUNT_NAME_BY_CODE, APPENDIX_UNSEEDED_LABELS
 from models_finance import LedgerAccount
 from operation_result import EntityType
@@ -193,15 +193,18 @@ def generate_cwbb_xqykjzz(
     period_start_dt = datetime.strptime(start_date, '%Y-%m-%d')
     prior_start_dt = datetime.strptime(prior_start, '%Y-%m-%d')
     prior_end_dt = end_of_day(datetime.strptime(prior_end, '%Y-%m-%d'))
-    engine = ReportEngine()
-    # 现金流量表只认「确认分类」：推断出来的分类不入金额，未确认流水由
-    # classification_issues 显式暴露。与可信度模块、底稿行取数同一口径。
-    cf_engine = ReportEngine(confirmed_classification_only=True)
+    def _read(fields, snapshot, *, trace=False, confirmed_only=False):
+        """已持有快照时复用同一份凭证行；窗口从快照反推。"""
+        return read_definition(
+            db, account_id, fields, StatementWindow.from_snapshot(snapshot),
+            trace=trace, confirmed_classification_only=confirmed_only,
+            snapshot=snapshot)
+
     sn_end = LedgerSnapshot(db, account_id, bs_cutoff=end_dt,
                             period_start=opening_dt, period_end=end_dt)
     sn_start = LedgerSnapshot(db, account_id, bs_cutoff=opening_dt, opening_at=opening_dt)
-    bs_end_trace = engine.execute(BALANCE_SHEET, sn_end.balance_sheet_view(), trace=True)
-    bs_start_trace = engine.execute(BALANCE_SHEET, sn_start, trace=True)
+    bs_end_trace = _read(BALANCE_SHEET, sn_end.balance_sheet_view(), trace=True)
+    bs_start_trace = _read(BALANCE_SHEET, sn_start, trace=True)
     bs_end = {key: entry['value'] for key, entry in bs_end_trace.items()}
     bs_start = {key: entry['value'] for key, entry in bs_start_trace.items()}
     issues = []
@@ -237,9 +240,11 @@ def generate_cwbb_xqykjzz(
     # 与 stock_value 共用聚合与排除判据；没有警告输出的同路径视为未修。
     issues.extend(negative_stock_warnings(sn_end))
 
-    is_cumulative = engine.execute(INCOME_STATEMENT, sn_end)
+    is_cumulative = _read(INCOME_STATEMENT, sn_end)
     is_cumulative_credibility = income_statement_credibility(sn_end, is_cumulative)
-    cf_cumulative = cf_engine.execute(CASH_FLOW, sn_end)
+    # 现金流量表只认「确认分类」：推断出来的分类不入金额，未确认流水由
+    # classification_issues 显式暴露。与可信度模块、底稿行取数同一口径。
+    cf_cumulative = _read(CASH_FLOW, sn_end, confirmed_only=True)
     # 期初现金以独立资产负债表为准；CASH_FLOW 的 OPENING 键未接上当前模型列名。
     cf_cumulative['beginning_cash'] = bs_start['monetary_funds']
     cf_cumulative['ending_cash'] = (
@@ -259,10 +264,10 @@ def generate_cwbb_xqykjzz(
                                    period_start=period_start_dt, period_end=end_dt)
         sn_period_start = LedgerSnapshot(db, account_id, bs_cutoff=period_start_dt,
                                          opening_at=period_start_dt)
-        period_beginning = engine.execute(BALANCE_SHEET, sn_period_start)['monetary_funds']
-        is_period = engine.execute(INCOME_STATEMENT, sn_period)
+        period_beginning = _read(BALANCE_SHEET, sn_period_start)['monetary_funds']
+        is_period = _read(INCOME_STATEMENT, sn_period)
         is_period_credibility = income_statement_credibility(sn_period, is_period)
-        cf_period = cf_engine.execute(CASH_FLOW, sn_period)
+        cf_period = _read(CASH_FLOW, sn_period, confirmed_only=True)
         cf_period['beginning_cash'] = period_beginning
         cf_period['ending_cash'] = period_beginning + cf_period['net_cash_flow']
         cf_period_credibility = cash_flow_credibility(
@@ -273,12 +278,12 @@ def generate_cwbb_xqykjzz(
                               period_start=prior_start_dt, period_end=prior_end_dt)
     sn_prior_start = LedgerSnapshot(db, account_id, bs_cutoff=prior_start_dt,
                                     opening_at=prior_start_dt)
-    prior_beginning = engine.execute(BALANCE_SHEET, sn_prior_start)['monetary_funds']
-    prior_ending = engine.execute(
+    prior_beginning = _read(BALANCE_SHEET, sn_prior_start)['monetary_funds']
+    prior_ending = _read(
         BALANCE_SHEET, sn_prior.balance_sheet_view())['monetary_funds']
-    is_prior = engine.execute(INCOME_STATEMENT, sn_prior)
+    is_prior = _read(INCOME_STATEMENT, sn_prior)
     is_prior_credibility = income_statement_credibility(sn_prior, is_prior)
-    cf_prior = cf_engine.execute(CASH_FLOW, sn_prior)
+    cf_prior = _read(CASH_FLOW, sn_prior, confirmed_only=True)
     cf_prior['beginning_cash'] = prior_beginning
     cf_prior['ending_cash'] = prior_beginning + cf_prior['net_cash_flow']
     cf_prior_credibility = cash_flow_credibility(

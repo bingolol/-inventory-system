@@ -12,21 +12,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, List
+from typing import TYPE_CHECKING, Any, List
 
-from crud.finance._snapshot import LedgerSnapshot
 from enums import REPORT_SOURCE_MODE_VALUES, ReportSourceMode
 from errors import BusinessError, ErrorCode, legal_values_text
 from operation_result import EntityType
 from reports.dsl import Field
-from reports.definitions.balance_sheet import BALANCE_SHEET
-from reports.definitions.cash_flow import CASH_FLOW
-from reports.definitions.income_statement import INCOME_STATEMENT
 from reports.engine import ReportEngine
 from reports.reconcile import ReportReconciliation, values_for_reconcile
 from services.report_reads import require_ledger_for_reports, require_report_field
 from utils import end_of_day, to_decimal
 from utils.price import MONEY_TOLERANCE
+
+if TYPE_CHECKING:
+    from crud.finance._snapshot import LedgerSnapshot
 
 
 @dataclass(frozen=True)
@@ -43,6 +42,16 @@ class StatementWindow:
     period_start: datetime | None = None
     period_end: datetime | None = None
     opening_at: datetime | None = None
+
+    @classmethod
+    def from_snapshot(cls, snapshot: LedgerSnapshot) -> "StatementWindow":
+        """从已构造的快照反推窗口；供已持有快照的内部报表生成器复用。"""
+        return cls(
+            bs_cutoff=snapshot.cutoff,
+            period_start=snapshot.window_start,
+            period_end=snapshot.window_end,
+            opening_at=snapshot.opening_at,
+        )
 
 
 def _as_datetime(value: Any, *, day_end: bool) -> datetime:
@@ -84,21 +93,26 @@ def _execute(
     trace: bool,
     source_mode: str,
     confirmed_classification_only: bool = False,
+    snapshot: LedgerSnapshot | None = None,
 ):
     """构造快照并执行定义；返回 (结果, 快照)。
 
     快照要留给对账：对账必须和引擎看同一批凭证行、同一套窗口，
     不能在适配器里再构造第二个不同窗口的快照。
+    内部报表生成器已持有同一窗口快照时可通过 `snapshot` 复用，避免二次加载。
     """
+    from crud.finance._snapshot import LedgerSnapshot
+
     _validate_source_mode(source_mode)
-    snapshot = LedgerSnapshot(
-        db,
-        account_id,
-        bs_cutoff=window.bs_cutoff,
-        period_start=window.period_start,
-        period_end=window.period_end,
-        opening_at=window.opening_at,
-    )
+    if snapshot is None:
+        snapshot = LedgerSnapshot(
+            db,
+            account_id,
+            bs_cutoff=window.bs_cutoff,
+            period_start=window.period_start,
+            period_end=window.period_end,
+            opening_at=window.opening_at,
+        )
     engine = ReportEngine(confirmed_classification_only=confirmed_classification_only)
     result = engine.execute(fields, snapshot, trace=trace, source_mode=source_mode)
     return result, snapshot
@@ -142,15 +156,21 @@ def read_definition(
     *,
     trace: bool = False,
     source_mode: str = ReportSourceMode.INVOICE,
+    confirmed_classification_only: bool = False,
+    snapshot: LedgerSnapshot | None = None,
 ) -> dict:
     """低层入口：按给定定义与窗口执行，调用方自带账本缺口策略。
 
     会小企模板需要多窗口（期末 / 年初 / 本期 / 上年）时用这个入口；
     本模块不替它固化窗口，也不在这里做 `require_ledger_for_reports`——
     cwbb、预检、税务核对各有自己的显式缺口形态。
+
+    `snapshot` 只给已持有同一窗口快照的内部生成器复用；普通调用方不传，
+    由入口按 `window` 构造。
     """
     result, _snapshot = _execute(
-        db, account_id, fields, window, trace=trace, source_mode=source_mode)
+        db, account_id, fields, window, trace=trace, source_mode=source_mode,
+        confirmed_classification_only=confirmed_classification_only, snapshot=snapshot)
     return result
 
 
@@ -164,6 +184,8 @@ def read_balance_sheet(
     source_mode: str = ReportSourceMode.INVOICE,
 ) -> dict:
     """资产负债表：截止日 `as_of` 的时点报表。"""
+    from reports.definitions.balance_sheet import BALANCE_SHEET
+
     _validate_source_mode(source_mode)
     require_ledger_for_reports(db, account_id)
     window = StatementWindow(bs_cutoff=_as_datetime(as_of, day_end=True))
@@ -201,6 +223,8 @@ def read_income_statement(
     source_mode: str = ReportSourceMode.INVOICE,
 ) -> dict:
     """利润表：`start_date` 至 `end_date` 的期间报表。"""
+    from reports.definitions.income_statement import INCOME_STATEMENT
+
     _validate_source_mode(source_mode)
     require_ledger_for_reports(db, account_id)
     start = _as_datetime(start_date, day_end=False)
@@ -226,6 +250,8 @@ def read_cash_flow(
     confirmed_classification_only: bool = False,
 ) -> dict:
     """现金流量表：期间报表；分类只认已确认时传 `confirmed_classification_only=True`。"""
+    from reports.definitions.cash_flow import CASH_FLOW
+
     _validate_source_mode(source_mode)
     require_ledger_for_reports(db, account_id)
     start = _as_datetime(start_date, day_end=False)
