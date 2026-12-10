@@ -18,9 +18,18 @@ import sys
 from pathlib import Path
 
 # 把 backend 目录加入 sys.path, 让 mcp_server 能 import commands/policy/reports
-_BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
-if str(_BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(_BACKEND_DIR))
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    # 打包态：backend 与仓库根都解在 _MEIPASS 下（mcp_server.spec 的 pathex/datas 决定）
+    _MEIPASS = Path(sys._MEIPASS)
+    _BACKEND_DIR = _MEIPASS / "backend"
+    _REPO_ROOT = _MEIPASS
+else:
+    _BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
+    _REPO_ROOT = Path(__file__).resolve().parent.parent
+
+for _path in (str(_BACKEND_DIR), str(_REPO_ROOT)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 from mcp.server import Server
 from mcp.server.models import InitializationOptions

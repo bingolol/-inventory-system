@@ -18,6 +18,7 @@ a = Analysis(
     datas=[
         # 将应用文件嵌入安装器
         (os.path.join(APP_FILES_DIR, EXE_NAME := '进销存管理系统.exe'), 'app_files'),
+        (os.path.join(APP_FILES_DIR, 'inventory-mcp.exe'), 'app_files'),
         (os.path.join(APP_FILES_DIR, 'app_icon.ico'), 'app_files'),
         (os.path.join(APP_FILES_DIR, '_internal'), 'app_files/_internal'),
     ],

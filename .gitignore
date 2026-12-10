@@ -45,6 +45,7 @@ hot_backup/
 # Build artifacts
 build/
 build2/
+/dist/
 dist2/
 *.spec.bak
 
