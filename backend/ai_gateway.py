@@ -497,51 +497,21 @@ class AIGatewayMiddleware:
             logger.info("[AIGateway] 拦截无头写请求: %s %s", method, path)
             await _send_json(send, 403, BusinessError(
                 code=ErrorCode.ENDPOINT_NOT_ALLOWED_FOR_AI,
-                message=f"写操作需要 X-Operator 头：user（前端）或 ai（白名单）：{method} {path}",
-                ai_instruction="STOP_RETRYING. 写操作必须带 X-Operator 头。前端页面自动带 user，AI Agent 应设 ai。",
+                ai_instruction=("STOP_RETRYING. 系统只接受两种操作入口：前端界面与 MCP。"
+                                "写操作必须带 X-Operator: user；AI 请走 MCP 工具，不要再走 HTTP。"),
                 data={"method": method, "path": path},
             ).to_dict())
             return
 
-        # ai / 其他 → 白名单校验
-        cap = _match(method, path)
-        if cap is not None and cap.canonical:
-            _gateway_authorized.set(True)
-            captured = {"status": None, "headers": [], "body": bytearray()}
-
-            async def wrapped_send(event):
-                if event["type"] == "http.response.start":
-                    captured["status"] = event["status"]
-                    captured["headers"] = event.get("headers", [])
-                elif event["type"] == "http.response.body":
-                    captured["body"].extend(event.get("body", b""))
-                    if not event.get("more_body", False):
-                        wrapped = self._wrap_ai_response(method, captured)
-                        await send({
-                            "type": "http.response.start",
-                            "status": captured["status"],
-                            "headers": [[b"content-type", b"application/json; charset=utf-8"]],
-                        })
-                        await send({"type": "http.response.body", "body": wrapped})
-                else:
-                    await send(event)
-
-            await self.app(scope, receive, wrapped_send)
-            return
-
-        # 非白名单写接口 → 403
-        suggestion = _suggest(method, path)
-        ai_instruction = (
-            f"STOP_RETRYING. AI 不允许调用 {method} {path}。"
-            + (suggestion + "。" if suggestion else "请调用 GET /api/_ai/capabilities 查看可用规范接口。")
-        )
-        logger.info("[AIGateway] 拦截 AI 非规范写接口: %s %s", method, path)
-        payload = BusinessError(
+        # 除 user 之外一律 403：AI 侧的 HTTP 写通道已关闭，AI 只能走 MCP。
+        # 保留这条分支而不是只删白名单，是为了让误用方拿到明确指路而不是 404。
+        logger.info("[AIGateway] 拒绝非前端写请求: %s %s (operator=%s)", method, path, operator)
+        await _send_json(send, 403, BusinessError(
             code=ErrorCode.ENDPOINT_NOT_ALLOWED_FOR_AI,
-            ai_instruction=ai_instruction,
-            data={"method": method, "path": path, "suggested_endpoint": suggestion},
-        ).to_dict()
-        await _send_json(send, 403, payload)
+            ai_instruction=("STOP_RETRYING. AI 一律走 MCP 工具（tools/list 可查），"
+                            "不要再用 X-Operator: ai 调用 HTTP 接口。"),
+            data={"method": method, "path": path, "operator": operator},
+        ).to_dict())
 
     @staticmethod
     def _wrap_ai_response(method: str, captured: dict) -> bytes:
