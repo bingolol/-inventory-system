@@ -102,23 +102,40 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 # exe 文件属性里的版本号：不打开程序、右键「详细信息」也能看到是哪个构建。
 # 数值取自构建时写入的 backend/build_version.py，与界面和 /api/health 同源。
+# PyInstaller 6.x 的 version 参数只接受版本资源文件路径，不接受 dict，
+# 所以这里按它的格式写一个临时 .txt 再传进去。
 _version_ns = {}
 exec(open(os.path.join(BACKEND, 'build_version.py'), encoding='utf-8').read(), _version_ns)
 _ver = _version_ns['BUILD_INFO']
-_version_tuple = (
-    int(_ver['major']), int(_ver['build']),
-    int(_ver['date'][:4]), 0,
+
+# 数值四段必须是整数：主版本、构建号、年份、0
+_num = (int(_ver['major']), int(_ver['build']), int(_ver['date'][:4]), 0)
+_version_tuple = "(" + ", ".join(str(n) for n in _num) + ")"
+_version_text = f"{_ver['major']}.{_ver['build']}.0+{_ver['date']}.{_ver['commit']}"
+_version_resource = os.path.join(ROOT, 'build', 'version_info.txt')
+os.makedirs(os.path.dirname(_version_resource), exist_ok=True)
+with open(_version_resource, 'w', encoding='utf-8') as _f:
+    _f.write(f"""VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers={_version_tuple},
+    prodvers={_version_tuple},
+    mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([StringTable('080404B0', [
+      StringStruct('CompanyName', '进销存管理系统'),
+      StringStruct('FileDescription', '进销存管理系统'),
+      StringStruct('FileVersion', '{_version_text}'),
+      StringStruct('InternalName', '进销存管理系统'),
+      StringStruct('OriginalFilename', '进销存管理系统.exe'),
+      StringStruct('ProductName', '进销存管理系统'),
+      StringStruct('ProductVersion', '{_version_text}'),
+      StringStruct('Comments', '提交 {_ver['commit']} · 构建于 {_ver['built_at']}'),
+    ])]),
+    VarFileInfo([VarStruct('Translation', [2052, 1200])])
+  ]
 )
-version_info = {
-    'CompanyName': '进销存管理系统',
-    'FileDescription': '进销存管理系统',
-    'FileVersion': f"{_ver['major']}.{_ver['build']}.{_ver['date']}.0",
-    'InternalName': '进销存管理系统',
-    'OriginalFilename': '进销存管理系统.exe',
-    'ProductName': '进销存管理系统',
-    'ProductVersion': f"{_ver['major']}.{_ver['build']}.0+{_ver['date']}.{_ver['commit']}",
-    'Comments': f"提交 {_ver['commit']} · 构建于 {_ver['built_at']}",
-}
+""")
 
 exe = EXE(
     pyz,
@@ -132,7 +149,7 @@ exe = EXE(
     upx=True,
     console=False,
     icon=os.path.join(ROOT, 'app_icon.ico'),
-    version=version_info,
+    version=_version_resource,
 )
 
 coll = COLLECT(

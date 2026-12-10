@@ -135,12 +135,35 @@ describe('软件连接与账本选择', () => {
     axios.defaults.adapter = transport
     api.defaults.adapter = transport
 
-    // 缓存窗口内的旧身份写入被后端 409 拒绝（不会写成功）
+    // 缓存窗口内的旧身份写入被后端 409 拒绝（不会写成功）——这是真正的防护
     await expect(api.post('/products', { name: '测试商品' })).rejects.toMatchObject({ response: { data: { error: { code: 'INSTANCE_MISMATCH' } } } })
-    // 409 触发缓存失效：下一请求重新强校验，verifyConnection 发现实例已切换，直接取消请求
-    await expect(api.post('/products', { name: '测试商品' })).rejects.toThrow('实例不同')
-    // 全程没有任何写入成功送达新实例
+    // 409 触发缓存失效：下一请求重新核对身份后自动接上新服务，
+    // 不再把「换了实例」当成不可恢复的错误把用户挡在外面（#403）
+    await expect(api.get('/accounts')).resolves.toBeTruthy()
+    // 只有第一次写入尝试出网，且被后端拒绝
     expect(writes).toHaveLength(1)
+  })
+
+  it('浏览器里存着旧实例身份时自动更新，不拦请求', async () => {
+    localStorage.setItem('inventory_connection_identity', JSON.stringify({
+      protocol_version: 1, instance_id: 'deadbeef'.repeat(8), workspace_id: 'deadbeef'.repeat(8),
+    }))
+    // 换装/换目录后旧记录过期，但数据没变：应自动接上，不该让用户重连
+    await expect(api.get('/accounts')).resolves.toBeTruthy()
+    const stored = JSON.parse(localStorage.getItem('inventory_connection_identity'))
+    expect(stored.instance_id).toBe(identity.instance_id)
+  })
+
+  it('启动器在地址栏点名的实例对不上时仍然拒绝', async () => {
+    // 地址栏 ?instance_id= 是启动器的明确指定：服务不是它，说明连错服务，必须停
+    const original = window.location.search
+    delete window.location
+    window.location = { search: `?instance_id=${'f'.repeat(64)}`, pathname: '/' }
+    try {
+      await expect(api.get('/accounts')).rejects.toThrow('启动器指定的实例不同')
+    } finally {
+      window.location = { search: original, pathname: '/' }
+    }
   })
 
   it('尚未选择账本时仍可完成登录前的认证请求', async () => {
