@@ -430,33 +430,6 @@ class ReportEngine:
                 return max(-value, Decimal("0")), aml_ids, None
             negated = None if amounts is None else {k: -v for k, v in amounts.items()}
             return max(-value, Decimal("0")), aml_ids, negated
-        elif transform.formula == Formula.OPENING_FALLBACK:
-            if value == Decimal("0") and snapshot.opening_balance:
-                ob = snapshot.opening_balance
-                fallback = _d(getattr(ob, transform.opening_key, Decimal("0")))
-                if fallback != Decimal("0"):
-                    # 值来自期初余额而非这些分录行,逐条贡献落缺口
-                    return fallback, aml_ids, None
-                return value, aml_ids, amounts
-            return value, aml_ids, amounts
-        elif transform.formula == Formula.SUBACCOUNT_FALLBACK:
-            if value == Decimal("0") and transform.subaccount_codes:
-                sub_value = Decimal("0")
-                sub_ids = []
-                sub_amounts = {}
-                index = self._aml_row_index(snapshot)
-                start = snapshot.window_start
-                end = snapshot.window_end
-                for sub_code in transform.subaccount_codes:
-                    d, c, ids = snapshot.trace_pnl_dc(sub_code, start, end)
-                    sub_value += d - c
-                    sub_ids.extend(ids)
-                for aid in sub_ids:
-                    row = index.get(aid)
-                    if row is not None:
-                        sub_amounts[aid] = sub_amounts.get(aid, Decimal("0")) + signed_by_side(row.debit_l2, row.credit_l2, 'debit')
-                return sub_value, sub_ids, sub_amounts
-            return value, aml_ids, amounts
         elif transform.formula == Formula.NEGATE:
             negated = None if amounts is None else {k: -v for k, v in amounts.items()}
             return -value, aml_ids, negated

@@ -257,17 +257,6 @@ def _pnl_key_amounts(db: Session, sn: LedgerSnapshot, key: str, start, end) -> d
         return _interest_net_amounts(db, sn, start, end)
 
     merged = _parts_amounts(db, sn, plan.parts, start, end)
-    if plan.fallback_codes and sum(merged.values(), Decimal('0')) == 0:
-        # 与利润表口径一致：主科目净额为 0 时回退到 DSL 声明的明细子科目。
-        sub = defaultdict(Decimal)
-        for code in plan.fallback_codes:
-            _debit, _credit, ids = sn.trace_pnl_dc(code, start, end)
-            for line, _move, _account in _aml_rows(db, ids):
-                amount = signed_by_side(_d(line.debit_l2), _d(line.credit_l2), 'debit')
-                if amount:
-                    sub[line.id] += amount
-        if sum(sub.values(), Decimal('0')) != 0:
-            return dict(sub)
     return merged
 
 

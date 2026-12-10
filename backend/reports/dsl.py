@@ -34,9 +34,7 @@ class Formula(Enum):
     ESCAPE_HATCH        = auto()   # 逃生口：自定义 resolver
     POSITIVE_PART       = auto()   # max(value, 0)
     NEGATIVE_PART       = auto()   # max(-value, 0)
-    OPENING_FALLBACK    = auto()   # 值=0 时兜底到期初
-    SUBACCOUNT_FALLBACK = auto()   # 主科目=0 时回退子科目
-    NEGATE              = auto()   # 取反：-value
+    NEGATE              = auto()   # 取反
     DUAL_SOURCE         = auto()   # 双口径 (internal wrapper)
     SQL_SOURCE          = auto()   # 第二条独立取数路径：具名查询函数引用（对账用）
 
@@ -286,16 +284,6 @@ def PositivePart() -> Source:
 def NegativePart(*, abs: bool = False) -> Source:
     """max(-value, 0)，abs=True 返回绝对值"""
     return Source(formula=Formula.NEGATIVE_PART, abs=abs, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
-
-
-def OpeningFallback(opening_key: str) -> Source:
-    """值=0 时兜底到期初"""
-    return Source(formula=Formula.OPENING_FALLBACK, opening_key=opening_key, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
-
-
-def SubaccountFallback(sub_codes: List[str]) -> Source:
-    """主科目=0 时回退子科目合计"""
-    return Source(formula=Formula.SUBACCOUNT_FALLBACK, subaccount_codes=list(sub_codes), bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[])
 
 
 def Negate() -> Source:

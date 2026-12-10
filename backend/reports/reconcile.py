@@ -74,22 +74,14 @@ SELF_EVIDENT_FORMULAS = {
 }
 
 
-def self_evident_reason_for(field: Field, *, fallback_used: bool = False) -> Optional[str]:
+def self_evident_reason_for(field: Field) -> Optional[str]:
     """这个字段为什么只能自证；独立验证返回 None。
 
-    判据看**这次比对实际走的路径**，不看声明的潜力：
-    - 主路径的公式本身同源 → 自证；
-    - 兜底变换只有真的兜底了才同源：值非 0 时两侧都走各自的取数（独立），
-      值 = 0 时第二意见直接读快照的期初对象，与主路径同一份数据 → 自证。
-
-    `fallback_used` 由比对现场传入（引擎值是否为 0），不靠调用方猜。
+    判据看**这次比对实际走的路径**：主路径的公式本身与第二意见同源 → 自证。
     """
     reason = SELF_EVIDENT_FORMULAS.get(field.source.formula)
     if reason:
         return reason
-    if (fallback_used and field.transform is not None
-            and field.transform.formula == Formula.OPENING_FALLBACK):
-        return ("第二意见走期初兜底，直接读快照的期初余额对象，与主路径同一份数据")
     return None
 
 
@@ -548,8 +540,7 @@ class ReportReconciliation:
             # 两条独立取数路径各有舍入，容忍带见 RECONCILE_TOLERANCE
             matched = abs(diff) < RECONCILE_TOLERANCE
             # 兜底是否真的生效由引擎值判定：值为 0 才会兜底到期初对象
-            fallback_used = eng_val == Decimal("0")
-            reason = self_evident_reason_for(f, fallback_used=fallback_used)
+            reason = self_evident_reason_for(f)
             result.fields.append(FieldReconciliation(
                 key=f.key, label=f.label,
                 engine_value=eng_val, sql_value=sql_val,
@@ -657,21 +648,8 @@ class ReportReconciliation:
         if formula == Formula.NEGATE:
             return -value
 
-        if formula == Formula.OPENING_FALLBACK:
-            # 值=0 时兜底到期初（与 engine 一致）
-            if value == Decimal("0") and self.snapshot.opening_balance:
-                return Decimal(str(getattr(self.snapshot.opening_balance, transform.opening_key, 0) or 0))
-            return value
-
-        if formula == Formula.SUBACCOUNT_FALLBACK:
-            # 主科目=0 时回退到子科目（与 engine 一致）
-            if value == Decimal("0") and transform.subaccount_codes:
-                sub_value = Decimal("0")
-                for sub_code in transform.subaccount_codes:
-                    d, c = self._sql_ledger([sub_code], Bucket.PNL_EXCLUDED, mode="period")
-                    sub_value += signed_by_side(d, c, 'net')
-                return sub_value
-            return value
+        if formula == Formula.NEGATE:
+            return -value
 
         # 未知 transform，不处理
         return value
@@ -734,7 +712,7 @@ class ReportReconciliation:
         if formula == Formula.CLASSIFIED_SUM:
             return None, "CLASSIFIED_SUM 依赖分类器缓存，需独立验证分类器", True, "classifier"
 
-        # Transform 类型（POSITIVE_PART/NEGATIVE_PART/OPENING_FALLBACK/SUBACCOUNT_FALLBACK/NEGATE）
+        # Transform 类型（POSITIVE_PART/NEGATIVE_PART/NEGATE）
         # 这些是 transform，不应在 source 位置出现；若出现，跳过
         return None, f"未知/Transform formula: {formula}", True, "unknown_formula"
 

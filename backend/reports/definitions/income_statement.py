@@ -4,16 +4,15 @@
 - 汇总字段（gross_profit / total_operating_expenses / operating_profit /
   gross_profit_total / net_profit）禁止用 LEDGER_COMPOSITE 重新写公式，
   必须用 SUM_FIELDS 引用已定义的子字段。
-- 子字段（revenue / cogs / expenses / tax_surcharges）各自挂 transform，
-  汇总字段自动继承子字段的计算结果（含 SubaccountFallback）。
+- 子字段（revenue / cogs / expenses / tax_surcharges）各自取数，汇总字段
+  自动继承子字段的计算结果。
 - 这样消灭了"同一逻辑两处定义漂移"的 bug（如 gross_profit_total 漏 6403 子科目）。
 """
 from reports.dsl import (
     Field, Part, Bucket,
     LEDGER_COMPOSITE, LEDGER_PERIOD, SUM_FIELDS, ESCAPE_HATCH,
-    SubaccountFallback, ExpenseCategory, BankFinancial,
+    ExpenseCategory, BankFinancial,
 )
-from crud.finance._profit import SURCHARGE_SUB_CODES
 from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL
 
 
@@ -77,10 +76,9 @@ INCOME_STATEMENT = [
         source=BankFinancial([FINANCIAL_EXPENSES]),
     visible=True),
 
-    # 6403 主科目余额为 0 时回退到子科目（与 _profit.py SURCHARGE_SUB_CODES 同源，11 个子科目）
+    # 6403 按前缀聚合父科目与子科目：子科目挂账时不会漏，父科目有余额时也不重复。
     Field("tax_surcharges", "税金及附加",
         source=LEDGER_PERIOD([TAXES_AND_SURCHARGES_EXPENSE], bucket=Bucket.PNL_EXCLUDED),
-        transform=SubaccountFallback(SURCHARGE_SUB_CODES),
     visible=True),
 
     # ── 附加税明细 ──
