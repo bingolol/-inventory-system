@@ -135,7 +135,7 @@ class TestErrorChannelMigrationT5:
         def boom(*args, **kwargs):
             raise RuntimeError("测试注入故障")
 
-        monkeypatch.setattr(income_tax_mod, "generate_income_statement", boom)
+        monkeypatch.setattr(income_tax_mod, "read_income_statement", boom)
         with IsolatedTestClient(app, raise_server_exceptions=False) as c:
             r = c.get("/api/income-tax-report?year=2026",
                       headers={"X-Account-ID": "1", "X-Operator": "user"})

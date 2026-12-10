@@ -199,7 +199,7 @@ class TestCashFlowCheck:
 
 class TestIncomeTaxCaliberRaisesOnMissingKey:
     def _calc(self, monkeypatch, payload):
-        monkeypatch.setattr(income_tax_router, "generate_income_statement",
+        monkeypatch.setattr(income_tax_router, "read_income_statement",
                             lambda *a, **kw: payload)
         return income_tax_router._calc_accounting_caliber(
             None, 1, datetime(2026, 1, 1), datetime(2027, 1, 1))

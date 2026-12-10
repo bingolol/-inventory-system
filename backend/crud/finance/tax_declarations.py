@@ -696,8 +696,8 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     end_date_str = (end_date_exclusive - timedelta(days=1)).strftime("%Y-%m-%d")
 
     # 会计准则口径：直接复用利润表，与 /api/income-tax-report 一致。
-    from .income_statement import generate_income_statement
-    is_data = generate_income_statement(
+    from services.report_statements import read_income_statement
+    is_data = read_income_statement(
         db, account_id,
         start_date.strftime("%Y-%m-%d"),
         end_date_str
@@ -749,7 +749,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     if quarter is None:
         cumulative_actual_tax = tax_result.actual_tax
     else:
-        cumulative_statement = generate_income_statement(
+        cumulative_statement = read_income_statement(
             db, account_id, datetime(year, 1, 1).strftime("%Y-%m-%d"), end_date_str)
         cumulative_profit = cumulative_statement.get("gross_profit_total")
         if cumulative_profit is None:
