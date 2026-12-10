@@ -202,6 +202,29 @@ def test_read_income_statement_matches_engine(statement_reads_test_db):
         assert result[key] == value, f"{key} 与引擎直算不一致"
 
 
+def test_income_statement_source_modes_match_engine(statement_reads_test_db):
+    db, _accounts = statement_reads_test_db
+    from crud.finance._snapshot import LedgerSnapshot
+    from reports.definitions.income_statement import INCOME_STATEMENT
+    from reports.engine import ReportEngine
+    from services.report_statements import read_income_statement
+
+    for mode in ("invoice", "ledger", "both"):
+        result = read_income_statement(
+            db, 1, "2025-01-01", "2025-03-31", source_mode=mode)
+        direct = ReportEngine().execute(
+            INCOME_STATEMENT,
+            LedgerSnapshot(db, 1, bs_cutoff=_cutoff(), period_start=datetime(2025, 1, 1),
+                           period_end=_cutoff()),
+            source_mode=mode,
+        )
+        for key, value in direct.items():
+            if isinstance(value, dict) and "value" in value:
+                assert result[key]["value"] == value["value"], f"{mode}/{key}"
+            else:
+                assert result[key] == value, f"{mode}/{key}"
+
+
 def test_reconcile_payload_covers_every_field(statement_reads_test_db):
     db, _accounts = statement_reads_test_db
     from reports.definitions.balance_sheet import BALANCE_SHEET
@@ -232,6 +255,27 @@ def test_reconcile_payload_covers_every_field(statement_reads_test_db):
         assert payload["summary"]["status"] in ReconciliationStatus.VALUES
 
 
+def test_source_modes_match_engine_and_keep_balanced(statement_reads_test_db):
+    db, _accounts = statement_reads_test_db
+    from crud.finance._snapshot import LedgerSnapshot
+    from reports.definitions.balance_sheet import BALANCE_SHEET
+    from reports.engine import ReportEngine
+    from services.report_statements import read_balance_sheet
+
+    for mode in ("invoice", "ledger", "both"):
+        result = read_balance_sheet(db, 1, "2025-03-31", source_mode=mode)
+        direct = ReportEngine().execute(
+            BALANCE_SHEET, LedgerSnapshot(db, 1, bs_cutoff=_cutoff()), source_mode=mode)
+        for key, value in direct.items():
+            if isinstance(value, dict) and "value" in value:
+                assert result[key]["value"] == value["value"], f"{mode}/{key}"
+            else:
+                assert result[key] == value, f"{mode}/{key}"
+        assert result["balanced"] is True
+        if mode == "both":
+            assert isinstance(result["total_assets"], dict)
+
+
 def test_trace_result_keeps_nested_readings(statement_reads_test_db):
     db, _accounts = statement_reads_test_db
     from services.report_statements import read_balance_sheet
@@ -256,13 +300,26 @@ def test_read_definition_is_the_primitive_for_cwbb(statement_reads_test_db):
 
 def test_read_cash_flow_is_available_for_cwbb(statement_reads_test_db):
     db, _accounts = statement_reads_test_db
+    from reports.definitions.cash_flow import CASH_FLOW
+    from reports.reconcile import EvidenceIdentity
     from services.report_statements import read_cash_flow
 
     result = read_cash_flow(db, 1, "2025-01-01", "2025-03-31", reconcile=True)
 
     # 基线账没有银行流水或现金分类，净现金流为 0；关键是没有分录也不报 0 假平衡。
     assert result["net_cash_flow"] == 0
-    assert result["_reconciliation"]["report_type"] == "cash_flow"
+    payload = result["_reconciliation"]
+    assert payload["report_type"] == "cash_flow"
+    labeled_fields = [field for field in CASH_FLOW if field.label is not None]
+    assert payload["summary"]["total"] == len(labeled_fields)
+    for field in payload["fields"]:
+        assert field["identity"] in EvidenceIdentity.VALUES, field["key"]
+        if field["identity"] == EvidenceIdentity.SKIPPED:
+            assert field["skip_reason"], f"{field['key']} 跳过但没写原因"
+
+    confirmed = read_cash_flow(
+        db, 1, "2025-01-01", "2025-03-31", confirmed_classification_only=True)
+    assert "net_cash_flow" in confirmed
 
 
 def test_invalid_source_mode_is_rejected(statement_reads_test_db):
