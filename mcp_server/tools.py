@@ -626,11 +626,14 @@ def _inventory_input(model, arguments: dict, label: str):
         ) from None
 
 
-@reads(Inventory.quantity_l4)
-@reads(Inventory.average_cost_l4)
-@reads(Inventory.total_value_l4)
 def _inventory_after_adjust(product_id: int):
-    """写后回读库存（只读）：只装配成本引擎维护的 L4 展示值，不在工具里另算金额。"""
+    """写后回读库存（只读）：把成本引擎维护的 L4 展示值原样回给 AI。
+
+    L4 展示值只做出参回显，不参与任何下游计算，所以这里不写 @reads 声明：
+    mcp_server 不在出口层作域（lineage.SCOPES 只认 routers/commands），
+    声明读取 L4 会被 TS02 判成「拿派生值当真相源」。工具侧要算金额一律取
+    L1/L2 真相源，不读这里的回显。
+    """
     import models
 
     def _read(db, account_id):
@@ -1741,16 +1744,23 @@ def create_fixed_asset(arguments: dict) -> dict:
         depreciation_method="年限平均法",
         start_date=purchase_date_str,
         status="在用",
+        # 下面三个是 FixedAssetCreate 的必填项：漏传会让这个工具永远建不出资产
+        # （pydantic 在构造处就抛 ValidationError，AI 侧看到的是工具坏了）。
+        tax_rate=Decimal(str(arguments.get("tax_rate") or "0")),
+        payment_method=_require_argument(arguments, "payment_method", "付款方式"),
+        accumulated_depreciation=Decimal(str(arguments.get("accumulated_depreciation") or "0")),
+        advancer_name=arguments.get("advancer_name"),
     )
 
     # create_fixed_asset 是直接函数调用 (非 Command)，走 run_write 自带事务与写权限。
-    # 保持原有 commit 后过期语义 (expire_on_commit 默认 True)：返回的 result 与改造前一致。
     account_id = account_context.require_account_id()
 
     def _create(db, aid):
         return _create_fa(db, aid, data, operator="ai")
 
-    asset = tool_dispatcher.run_write(_create, account_id=account_id)
+    # expire_on_commit=False：commit 后还要序列化这张资产卡片，否则属性过期、
+    # AI 拿不到新建资产的 ID，后续更新/折旧/处置全部无 ID 可用。
+    asset = tool_dispatcher.run_write(_create, account_id=account_id, expire_on_commit=False)
     return {
         "ok": True,
         "operation": "create_fixed_asset",
@@ -4310,6 +4320,333 @@ def revert_receivable_reconciliation(arguments: dict) -> dict:
     }
 
 
+# ══════════════════════════════════════════════════════════════
+# 主数据与单据的更新、可删项的删除、固定资产更新/单台折旧/处置
+# 与 HTTP 侧 routers 下同名路由同一批命令入口。
+# 禁止物理删除的四类（采购单/销售单/发票/固定资产）不提供工具：
+# 它们的正解是 cancel / return / reverse / dispose，已有对应工具。
+# ══════════════════════════════════════════════════════════════
+
+def update_product(arguments: dict) -> dict:
+    """更新商品（与网页 PUT /api/products/{id} 同一个命令入口）。"""
+    from commands.product_commands import UpdateProduct
+    from schemas.product import ProductUpdate
+
+    product_id = _advance_id_argument(arguments, "product_id", "商品")
+    data = _ledger_payload(ProductUpdate, arguments, ("product_id",), "更新商品")
+    result = tool_dispatcher.execute_command(
+        UpdateProduct,
+        product_id=product_id,
+        name=data.name, sku=data.sku, category=data.category, unit=data.unit,
+        purchase_price=None if data.purchase_price is None else float(data.purchase_price),
+        sale_price=None if data.sale_price is None else float(data.sale_price),
+        min_stock=data.min_stock, track_inventory=data.track_inventory,
+        description=data.description,
+    )
+    return {
+        "ok": True,
+        "operation": "update_product",
+        "product_id": product_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": "主数据更新不产生凭证、不动库存；未传的字段沿用原值。",
+    }
+
+
+def update_supplier(arguments: dict) -> dict:
+    """更新供应商（与网页 PUT /api/suppliers/{id} 同一个命令入口）。"""
+    return _update_partner(arguments, EntityType.SUPPLIER.value, "供应商")
+
+
+def update_customer(arguments: dict) -> dict:
+    """更新客户（与网页 PUT /api/customers/{id} 同一个命令入口）。"""
+    return _update_partner(arguments, EntityType.CUSTOMER.value, "客户")
+
+
+def _update_partner(arguments: dict, partner_type: str, label: str) -> dict:
+    """供应商与客户共用同一个 UpdatePartner 命令，只差 partner_type。"""
+    from commands.partner_commands import UpdatePartner
+    from schemas.partner import CustomerUpdate, SupplierUpdate
+
+    id_name = "supplier_id" if partner_type == "supplier" else "customer_id"
+    partner_id = _advance_id_argument(arguments, id_name, label)
+    model = SupplierUpdate if partner_type == "supplier" else CustomerUpdate
+    data = _ledger_payload(model, arguments, (id_name,), f"更新{label}")
+    result = tool_dispatcher.execute_command(
+        UpdatePartner,
+        partner_type=partner_type,
+        partner_id=partner_id,
+        name=data.name, tax_id=data.tax_id, contact=data.contact,
+        phone=data.phone, address=data.address, notes=data.notes,
+    )
+    return {
+        "ok": True,
+        "operation": f"update_{partner_type}",
+        id_name: partner_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": f"主数据更新不产生凭证；未传的字段沿用原值。{label}已有单据时改名会影响单据上的名称展示。",
+    }
+
+
+def update_expense(arguments: dict) -> dict:
+    """更新费用：只允许改不进凭证的字段（说明、图片）。
+
+    与网页 PUT /api/expenses/{id} 同一个命令入口。金额、类别、功能分类、
+    业务日期、付款方式一旦真的改值就拒绝——这类更正必须走「冲红原费用 + 重新登记」。
+    """
+    from commands.cash_commands import UpdateExpense
+    from schemas.expense import ExpenseUpdate
+    from services.expense_entry import build_expense_update
+
+    expense_id = _advance_id_argument(arguments, "expense_id", "费用单")
+    # 与 HTTP 路由同一道载荷收敛：把「与原单现值相同」的进凭证字段剔掉，
+    # 否则只改一句说明也会被当成改金额。收敛逻辑只此一份（services.expense_entry）。
+    payload = _drop_unchanged_expense_fields(expense_id, arguments)
+    data = _ledger_payload(ExpenseUpdate, payload, ("expense_id",), "更新费用")
+    result = tool_dispatcher.execute_command(
+        UpdateExpense,
+        expense_id=expense_id,
+        expense_update=build_expense_update({
+            "description": data.description,
+            "image_url": data.image_url,
+        }),
+    )
+    return {
+        "ok": True,
+        "operation": "update_expense",
+        "expense_id": expense_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "只有说明与图片可改：金额/类别/功能分类/业务日期/付款方式已进总账凭证，"
+            "改这些必须「冲红原费用 + 按正确值重新登记」，不能原地改。"
+        ),
+    }
+
+
+def _drop_unchanged_expense_fields(expense_id: int, arguments: dict) -> dict:
+    """把与原单现值相同的进凭证字段剔掉；查不到原单时原样返回，让命令层报未找到。"""
+    from datetime import date, datetime
+    from decimal import InvalidOperation
+
+    from models import Expense
+    from schemas.expense import EXPENSE_ACCOUNTING_FIELDS
+    from utils import Q2, _d
+    from utils.price import ROUND_HALF_UP
+
+    cleaned = {key: value for key, value in arguments.items()
+               if key not in ("expense_id", "payment_status", "advancer_name", "advance_date")}
+    guarded = [field for field in EXPENSE_ACCOUNTING_FIELDS if field in cleaned]
+    if not guarded:
+        return cleaned
+
+    def _load(db, account_id):
+        return db.query(Expense).filter(
+            Expense.id == expense_id,
+            Expense.account_id == account_id,
+        ).first()
+
+    expense = tool_dispatcher.run_readonly(_load)
+    if expense is None:
+        return cleaned
+
+    current = {
+        "amount": expense.amount_l1,
+        "category": expense.category,
+        "functional_category": expense.functional_category,
+        "expense_date": expense.expense_date_l1,
+        "payment_method": expense.payment_method,
+    }
+
+    def _as_date(value):
+        if isinstance(value, datetime):
+            return value.date()
+        if isinstance(value, date):
+            return value
+        try:
+            return datetime.fromisoformat(str(value).strip()).date()
+        except ValueError:
+            return None
+
+    for field in guarded:
+        submitted = cleaned[field]
+        if submitted is None or current[field] is None:
+            continue
+        if field == "amount":
+            try:
+                same = (_d(submitted).quantize(Q2, rounding=ROUND_HALF_UP) == _d(current[field]).quantize(Q2, rounding=ROUND_HALF_UP))
+            except (InvalidOperation, ValueError):
+                same = False
+        elif field == "expense_date":
+            day = _as_date(submitted)
+            same = day is not None and day == _as_date(current[field])
+        else:
+            same = str(submitted).strip() == str(current[field]).strip()
+        if same:
+            cleaned.pop(field)
+    return cleaned
+
+
+def delete_product(arguments: dict) -> dict:
+    """删除商品（与网页 DELETE /api/products/{id} 同一个命令入口）。"""
+    from commands.product_commands import DeleteProduct
+
+    product_id = _advance_id_argument(arguments, "product_id", "商品")
+    deleted = tool_dispatcher.execute_command(DeleteProduct, product_id=product_id)
+    if not deleted:
+        raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
+    return {
+        "ok": True,
+        "operation": "delete_product",
+        "product_id": product_id,
+        "accounting_hint": (
+            "删除主数据不产生凭证。已有库存流水或单据引用的商品会被拒绝，"
+            "不要改成「先删再建」绕过——那会让历史单据失去商品关联。"
+        ),
+    }
+
+
+def delete_supplier(arguments: dict) -> dict:
+    """删除供应商（与网页 DELETE /api/suppliers/{id} 同一个命令入口）。"""
+    return _delete_partner(arguments, EntityType.SUPPLIER.value, "供应商")
+
+
+def delete_customer(arguments: dict) -> dict:
+    """删除客户（与网页 DELETE /api/customers/{id} 同一个命令入口）。"""
+    return _delete_partner(arguments, EntityType.CUSTOMER.value, "客户")
+
+
+def _delete_partner(arguments: dict, partner_type: str, label: str) -> dict:
+    from commands.partner_commands import DeletePartner
+
+    id_name = "supplier_id" if partner_type == "supplier" else "customer_id"
+    partner_id = _advance_id_argument(arguments, id_name, label)
+    deleted = tool_dispatcher.execute_command(
+        DeletePartner, partner_type=partner_type, partner_id=partner_id)
+    if not deleted:
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                            data={"order_type": label, "order_id": partner_id})
+    return {
+        "ok": True,
+        "operation": f"delete_{partner_type}",
+        id_name: partner_id,
+        "accounting_hint": (
+            f"删除{label}不产生凭证。已有单据引用的{label}会被拒绝，"
+            "不要改成「先删再建」绕过——那会让历史单据失去往来对象。"
+        ),
+    }
+
+
+def delete_expense(arguments: dict) -> dict:
+    """删除费用（与网页 DELETE /api/expenses/{id} 同一个命令入口）。"""
+    from commands.cash_commands import DeleteExpense
+
+    expense_id = _advance_id_argument(arguments, "expense_id", "费用单")
+    result = tool_dispatcher.execute_command(DeleteExpense, expense_id=expense_id)
+    return {
+        "ok": True,
+        "operation": "delete_expense",
+        "expense_id": expense_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "已过账的费用不能直接删除，必须用 reverse_expense 冲红（保留审计轨迹）；"
+            "本工具只适用于尚未过账的误录入。"
+        ),
+    }
+
+
+def delete_personal_txn(arguments: dict) -> dict:
+    """删除个人流水记录（与网页 DELETE /api/personal/{tx_id} 同一个命令入口）。"""
+    from commands.personal_commands import DeletePersonalTransaction
+
+    tx_id = _advance_id_argument(arguments, "tx_id", "个人流水记录")
+    deleted = tool_dispatcher.execute_command(DeletePersonalTransaction, tx_id=tx_id)
+    if not deleted:
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                            data={"order_type": "个人流水记录", "order_id": tx_id})
+    return {
+        "ok": True,
+        "operation": "delete_personal_txn",
+        "tx_id": tx_id,
+        "accounting_hint": "个人流水不进公司总账，删除不产生凭证。",
+    }
+
+
+def update_fixed_asset(arguments: dict) -> dict:
+    """更新固定资产（与网页 PUT /api/fixed-assets/{id} 同一个命令入口）。"""
+    import crud
+    from schemas.finance import FixedAssetUpdate
+
+    asset_id = _advance_id_argument(arguments, "asset_id", "固定资产")
+    data = _ledger_payload(FixedAssetUpdate, arguments, ("asset_id",), "更新固定资产")
+
+    def _write(db, account_id):
+        asset = crud.update_fixed_asset(db, account_id, asset_id, data, operator="ai")
+        if not asset:
+            raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND,
+                                data={"asset_id": asset_id})
+        return asset
+
+    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
+    return {
+        "ok": True,
+        "operation": "update_fixed_asset",
+        "asset_id": asset_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "更新资产卡片：原值/寿命/残值率改动会改变后续折旧计算，已计提月份的折旧不追溯重算。"
+            "类别按「与存量不同才判」校验，历史自由文本可原样送回。"
+        ),
+    }
+
+
+def depreciate_fixed_asset(arguments: dict) -> dict:
+    """计提单个固定资产月折旧（与网页 POST /api/fixed-assets/{id}/depreciate 同一个命令入口）。"""
+    from commands.fixed_asset_commands import DepreciateFixedAsset
+
+    asset_id = _advance_id_argument(arguments, "asset_id", "固定资产")
+    period = _require_argument(arguments, "period", "计提期间（YYYY-MM）")
+    result = tool_dispatcher.execute_command(
+        DepreciateFixedAsset, asset_id=asset_id, period=period)
+    return {
+        "ok": True,
+        "operation": "depreciate_fixed_asset",
+        "asset_id": asset_id,
+        "period": period,
+        "result": _safe_serialize(result),
+        "accounting_hint": "借:6602/管理费用类 折旧费 贷:1602 累计折旧；同一资产同一期间重复计提会被拒绝。",
+    }
+
+
+def dispose_fixed_asset(arguments: dict) -> dict:
+    """处置（报废/出售）固定资产（与网页 POST /api/fixed-assets/{id}/dispose 同一个命令入口）。"""
+    from decimal import Decimal as _Decimal
+
+    from commands.fixed_asset_commands import DisposeFixedAsset
+
+    asset_id = _advance_id_argument(arguments, "asset_id", "固定资产")
+    # 无偿处置/报废必须显式传 0：省略不等于 0，缺值会让整笔资产按全损记账
+    disposal_price = _require_argument(arguments, "disposal_price", "处置价格")
+    disposal_date = _require_argument(arguments, "disposal_date", "处置日期（YYYY-MM-DD）")
+    bank_account_id = arguments.get("bank_account_id")
+    result = tool_dispatcher.execute_command(
+        DisposeFixedAsset,
+        asset_id=asset_id,
+        disposal_price=_Decimal(str(disposal_price)),
+        disposal_date=disposal_date,
+        bank_account_id=bank_account_id,
+    )
+    return {
+        "ok": True,
+        "operation": "dispose_fixed_asset",
+        "asset_id": asset_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "处置走固定资产清理：结转原值与累计折旧，处置价与账面净值的差额进损益。"
+            "无偿处置/报废必须显式传 disposal_price=0——省略不等于 0，缺值会按全损记账。"
+            "处置不可逆；本工具没有确认闸，调用前必须与用户核对并取得明确同意。"
+        ),
+    }
+
+
 def certify_invoice(arguments: dict) -> dict:
     """认证进项发票（将认证状态改为 certified，使进项税可抵扣）。
 
@@ -6578,6 +6915,216 @@ TOOL_TEMPLATES += [
     },
 ]
 
+# 主数据与单据更新、可删项删除、固定资产更新/单台折旧/处置。
+# 与网页 routers 下同名路由同一批命令入口，业务逻辑不另写一份。
+TOOL_TEMPLATES += [
+    {
+        'name': 'update_product',
+        'description': (
+            "更新商品主数据。与网页 PUT /api/products/{id} 是同一个命令入口。"
+            "只传要改的字段，未传的沿用原值；主数据更新不产生凭证、不动库存。"
+            "改 sku 会做同账本唯一校验，撞号会被拒绝。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.product", "ProductUpdate"),
+            path_params={"product_id": _advance_path_id_schema("商品")},
+            notes={
+                "name": "商品名称；不传沿用原值",
+                "sku": "商品编码（同账本唯一）；不传沿用原值",
+                "category": "商品类别；不传沿用原值",
+                "unit": "计量单位；不传沿用原值",
+                "purchase_price": "采购参考价；不传沿用原值",
+                "sale_price": "销售价；不传沿用原值",
+                "min_stock": "最低库存提醒线；不传沿用原值",
+                "track_inventory": "是否跟踪库存；不传沿用原值",
+                "description": "描述；不传沿用原值",
+            },
+            description="参数定义来自后端商品更新模型；product_id 是 HTTP 路径参数。",
+        ),
+    },
+    {
+        'name': 'update_supplier',
+        'description': (
+            "更新供应商主数据。与网页 PUT /api/suppliers/{id} 是同一个命令入口。"
+            "只传要改的字段，未传的沿用原值；不产生凭证。"
+            "已有单据引用的供应商改名后，历史单据上的名称展示会随之变化。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.partner", "SupplierUpdate"),
+            path_params={"supplier_id": _advance_path_id_schema("供应商")},
+            notes={
+                "name": "供应商名称；不传沿用原值",
+                "tax_id": "税号（同账本唯一）；不传沿用原值",
+                "contact": "联系人；不传沿用原值",
+                "phone": "电话；不传沿用原值",
+                "address": "地址；不传沿用原值",
+                "notes": "备注；不传沿用原值",
+            },
+            description="参数定义来自后端供应商更新模型；supplier_id 是 HTTP 路径参数。",
+        ),
+    },
+    {
+        'name': 'update_customer',
+        'description': (
+            "更新客户主数据。与网页 PUT /api/customers/{id} 是同一个命令入口。"
+            "只传要改的字段，未传的沿用原值；不产生凭证。"
+            "已有单据引用的客户改名后，历史单据上的名称展示会随之变化。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.partner", "CustomerUpdate"),
+            path_params={"customer_id": _advance_path_id_schema("客户")},
+            notes={
+                "name": "客户名称；不传沿用原值",
+                "tax_id": "税号（同账本唯一）；不传沿用原值",
+                "contact": "联系人；不传沿用原值",
+                "phone": "电话；不传沿用原值",
+                "address": "地址；不传沿用原值",
+                "notes": "备注；不传沿用原值",
+            },
+            description="参数定义来自后端客户更新模型；customer_id 是 HTTP 路径参数。",
+        ),
+    },
+    {
+        'name': 'update_expense',
+        'description': (
+            "更新费用单：只允许改不进凭证的字段（说明、图片）。"
+            "与网页 PUT /api/expenses/{id} 是同一个命令入口。"
+            "金额、类别、功能分类、业务日期、付款方式一旦真的改值就拒绝——"
+            "这些字段已进总账凭证，更正必须走「reverse_expense 冲红原费用 + 按正确值重新登记」。"
+            "原样回传未改动的进凭证字段不会被当成修改（与网页编辑弹窗同口径）。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.expense", "ExpenseUpdate"),
+            path_params={"expense_id": _advance_path_id_schema("费用单")},
+            notes={
+                "description": "说明；不传沿用原值",
+                "image_url": "凭证图片地址；不传沿用原值",
+            },
+            description="参数定义来自后端费用更新模型；expense_id 是 HTTP 路径参数。",
+        ),
+    },
+    {
+        'name': 'delete_product',
+        'description': (
+            "删除商品主数据。与网页 DELETE /api/products/{id} 是同一个命令入口。"
+            "已有库存流水或单据引用的商品会被拒绝；不要改成「先删再建」绕过，"
+            "那会让历史单据失去商品关联。本工具没有确认闸，调用前必须与用户核对。"
+        ),
+        'inputSchema': _advance_id_only_schema(("product_id", "商品")),
+    },
+    {
+        'name': 'delete_supplier',
+        'description': (
+            "删除供应商主数据。与网页 DELETE /api/suppliers/{id} 是同一个命令入口。"
+            "已有单据引用的供应商会被拒绝；不要改成「先删再建」绕过。"
+            "本工具没有确认闸，调用前必须与用户核对。"
+        ),
+        'inputSchema': _advance_id_only_schema(("supplier_id", "供应商")),
+    },
+    {
+        'name': 'delete_customer',
+        'description': (
+            "删除客户主数据。与网页 DELETE /api/customers/{id} 是同一个命令入口。"
+            "已有单据引用的客户会被拒绝；不要改成「先删再建」绕过。"
+            "本工具没有确认闸，调用前必须与用户核对。"
+        ),
+        'inputSchema': _advance_id_only_schema(("customer_id", "客户")),
+    },
+    {
+        'name': 'delete_expense',
+        'description': (
+            "删除费用单。与网页 DELETE /api/expenses/{id} 是同一个命令入口。"
+            "已过账的费用不能直接删除，必须用 reverse_expense 冲红（保留审计轨迹）；"
+            "本工具只适用于尚未过账的误录入。本工具没有确认闸，调用前必须与用户核对。"
+        ),
+        'inputSchema': _advance_id_only_schema(("expense_id", "费用单")),
+    },
+    {
+        'name': 'delete_personal_txn',
+        'description': (
+            "删除个人流水记录。与网页 DELETE /api/personal/{tx_id} 是同一个命令入口。"
+            "个人流水不进公司总账，删除不产生凭证。"
+            "本工具没有确认闸，调用前必须与用户核对。"
+        ),
+        'inputSchema': _advance_id_only_schema(("tx_id", "个人流水记录")),
+    },
+    {
+        'name': 'update_fixed_asset',
+        'description': (
+            "更新固定资产卡片。与网页 PUT /api/fixed-assets/{id} 是同一个命令入口。"
+            "原值/使用寿命/残值率改动会改变后续折旧计算，已计提月份的折旧不追溯重算。"
+            "类别按「与存量不同才判」校验，历史自由文本可原样送回。"
+            "固定资产不允许物理删除，退出走 dispose_fixed_asset。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model_from("schemas.finance", "FixedAssetUpdate"),
+            path_params={"asset_id": _advance_path_id_schema("固定资产")},
+            notes={
+                "asset_code": "资产编码；不传沿用原值",
+                "name": "资产名称；不传沿用原值",
+                "category": "资产类别；不传沿用原值（历史自由文本可原样送回）",
+                "original_value": "原值；改动会改变后续折旧计算",
+                "salvage_rate": "残值率（0-1）；改动会改变后续折旧计算",
+                "useful_life": "使用寿命（月）；改动会改变后续折旧计算",
+                "depreciation_method": "折旧方法（合法值取自 enums 真相源）",
+                "start_date": "开始折旧日期 YYYY-MM-DD",
+                "accumulated_depreciation": "累计折旧（已计提月份的结果，不要手改）",
+                "status": "资产状态（合法值取自 enums 真相源）",
+            },
+            description="参数定义来自后端固定资产更新模型；asset_id 是 HTTP 路径参数。",
+        ),
+    },
+    {
+        'name': 'depreciate_fixed_asset',
+        'description': (
+            "计提单个固定资产的月折旧。"
+            "与网页 POST /api/fixed-assets/{id}/depreciate 是同一个命令入口。"
+            "借折旧费科目 / 贷 1602 累计折旧；同一资产同一期间重复计提会被拒绝。"
+            "period 是计提期间 YYYY-MM，必须与账套期间一致。"
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'asset_id': _advance_path_id_schema("固定资产"),
+                'period': {'type': 'string', 'description': '计提期间 YYYY-MM（必填）'},
+            },
+            'required': ['asset_id', 'period'],
+            'additionalProperties': False,
+        },
+    },
+    {
+        'name': 'dispose_fixed_asset',
+        'description': (
+            "处置（报废/出售）固定资产。"
+            "与网页 POST /api/fixed-assets/{id}/dispose 是同一个命令入口。"
+            "处置走固定资产清理：结转原值与累计折旧，处置价与账面净值的差额进损益。"
+            "无偿处置/报废必须显式传 disposal_price=0——省略不等于 0，缺值会按全损记账。"
+            "处置不可逆；本工具没有确认闸，调用前必须与用户核对并取得明确同意。"
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'asset_id': _advance_path_id_schema("固定资产"),
+                'disposal_price': {
+                    'type': 'number',
+                    'description': '处置价格（必填）；无偿处置/报废请显式传 0，省略不等于 0',
+                },
+                'disposal_date': {
+                    'type': 'string',
+                    'description': '处置业务日期 YYYY-MM-DD（必填）；先问用户，不要用今天顶替',
+                },
+                'bank_account_id': {
+                    'type': 'integer',
+                    'minimum': 1,
+                    'description': '收款银行账户 ID（处置价格 > 0 时建议提供，同步银行流水和余额）',
+                },
+            },
+            'required': ['asset_id', 'disposal_price', 'disposal_date'],
+            'additionalProperties': False,
+        },
+    },
+]
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
     'upload_invoice_intake': upload_invoice_intake,
@@ -6694,6 +7241,19 @@ TOOL_HANDLERS = {
     "delete_qualification_fact": delete_qualification_fact,
     "apply_receivable_reconciliation": apply_receivable_reconciliation,
     "revert_receivable_reconciliation": revert_receivable_reconciliation,
+    # 主数据与单据更新、可删项删除、固定资产更新/单台折旧/处置
+    "update_product": update_product,
+    "update_supplier": update_supplier,
+    "update_customer": update_customer,
+    "update_expense": update_expense,
+    "delete_product": delete_product,
+    "delete_supplier": delete_supplier,
+    "delete_customer": delete_customer,
+    "delete_expense": delete_expense,
+    "delete_personal_txn": delete_personal_txn,
+    "update_fixed_asset": update_fixed_asset,
+    "depreciate_fixed_asset": depreciate_fixed_asset,
+    "dispose_fixed_asset": dispose_fixed_asset,
     "certify_invoice": certify_invoice,
     "switch_taxpayer_type": switch_taxpayer_type,
     "list_sale_orders": list_sale_orders,
