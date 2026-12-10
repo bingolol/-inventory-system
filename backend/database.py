@@ -223,8 +223,18 @@ def verify_schema_matches_models(engine):
         for column in table.columns:
             if column.name not in installed:
                 problems.append(f"缺列 {table_name}.{column.name}")
-    if signed_ledger_view.VIEW_NAME not in inspector.get_view_names():
+    # 只查名字存在不够：升级改了定号 SQL 后库里的旧视图不会被重建（上线不带迁移），
+    # 只比名字会静默放行、按旧口径算错借贷方向。这里比定义文本，与开发态的
+    # ensure_view 用同一判据（_is_current）。
+    with engine.connect() as connection:
+        installed_view = signed_ledger_view._installed_sql(connection)
+    if installed_view is None:
         problems.append(f"缺视图 {signed_ledger_view.VIEW_NAME}")
+    elif not signed_ledger_view._is_current(installed_view):
+        problems.append(
+            f"视图 {signed_ledger_view.VIEW_NAME} 定义与代码不一致"
+            "（库里是旧定义，升级改过定号 SQL 但上线版本不会重建）"
+        )
 
     if problems:
         raise SchemaMismatchError(

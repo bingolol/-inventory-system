@@ -198,7 +198,7 @@ def post_intake(
             account_id=account_id,
             operator=operator,
             intake_id=intake_id,
-            items=list(order.items),
+            items=[item.model_dump() for item in order.items],
             sale_order_action=order.sale_order_action,
             purchase_order_action=order.purchase_order_action,
             related_order_id=order.related_order_id,

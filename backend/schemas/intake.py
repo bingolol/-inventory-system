@@ -7,6 +7,7 @@ from typing import List, Optional
 from pydantic import AliasPath, BaseModel, Field, computed_field
 
 from enums import INVOICE_DIRECTION_PATTERN, INVOICE_TYPE_PATTERN, ORDER_ACTION_PATTERN
+from .invoice import InvoiceItemCreate
 
 # 正式入账前必须齐备的票面字段（与任务03方案一致）
 REQUIRED_POSTING_FIELDS = ("invoice_no",
@@ -50,7 +51,7 @@ class IntakePostRequest(BaseModel):
     并给出商品明细。缺省不补齐，由 CreateInvoice 的同一个守卫拒绝。
     """
 
-    items: List[dict] = Field(default_factory=list, description="商品明细行")
+    items: List[InvoiceItemCreate] = Field(default_factory=list, description="商品明细行")
     sale_order_action: Optional[str] = Field(None, pattern=ORDER_ACTION_PATTERN,
         description="销项必填：link_existing=关联已有销售单, auto_create=自动生成销售单")
     purchase_order_action: Optional[str] = Field(None, pattern=ORDER_ACTION_PATTERN,

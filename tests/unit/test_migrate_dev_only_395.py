@@ -113,6 +113,22 @@ class TestReleaseModeNeverMigrates:
 
         assert f"缺视图 {database.signed_ledger_view.VIEW_NAME}" in str(excinfo.value)
 
+    def test_stale_view_definition_is_reported(self, pristine_engine, monkeypatch):
+        """视图还在但定义过期（升级改过定号 SQL）必须报红，不能只看名字存在。"""
+        with pristine_engine.connect() as conn:
+            conn.execute(text(f"DROP VIEW {database.signed_ledger_view.VIEW_NAME}"))
+            conn.execute(text(
+                f"CREATE VIEW {database.signed_ledger_view.VIEW_NAME} AS SELECT 1 AS aml_id"))
+            conn.commit()
+        _use_engine(monkeypatch, pristine_engine)
+        monkeypatch.setattr(workspace, "is_frozen", lambda: True)
+
+        with pytest.raises(SchemaMismatchError) as excinfo:
+            database.init_db()
+
+        message = str(excinfo.value)
+        assert f"视图 {database.signed_ledger_view.VIEW_NAME} 定义与代码不一致" in message, message
+
 
 class TestVerificationIsReadOnly:
     def test_passes_on_guarded_engine_without_maintenance_mode(self, pristine_engine, monkeypatch):
