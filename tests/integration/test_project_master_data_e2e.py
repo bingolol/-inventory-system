@@ -1,3 +1,4 @@
+from helpers import field
 """#183 项目主数据入口端到端：HTTP 建项目 → 领用 → 外包归集 → 结转 → 报表行与列表列。
 
 覆盖票面验收条：
@@ -158,25 +159,29 @@ def test_blank_name_and_illegal_status_rejected(client):
 
 
 def test_ai_operator_can_create_project(client):
-    """项目端点对 AI 开放：X-Operator: ai 建项目走 AI 网关包装，命令层校验不变。
+    """项目端点只对前端与 MCP 开放：AI 走 HTTP 一律 403。
 
-    放行响应包装为 {"ok", "entity", "operation", "idempotent", "state_after"}；
-    业务校验（重名拒绝等）仍由命令层给出，错误体在包装的 entity.error 下。
+    AI 侧 HTTP 写通道已关闭，AI 建项目请走 MCP 的 create_project 工具；
+    前端（user）建项目行为不变，重名仍由命令层拒绝。
     """
     ai_headers = {**headers(), 'X-Operator': 'ai'}
     name = _unique('AI建项目')
-    response = client.post('/api/projects', json={"status": 'active', 'name': name},
-                           headers=ai_headers)
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body['ok'] is True and body['operation'] == 'created', body
-    assert body['entity']['entity_type'] == 'project', body
-    assert body['entity']['data']['name'] == name, body
+
+    blocked = client.post('/api/projects', json={"status": 'active', 'name': name},
+                          headers=ai_headers)
+    assert blocked.status_code == 403, blocked.text
+    assert blocked.json()['error']['code'] == 'ENDPOINT_NOT_ALLOWED_FOR_AI'
+
+    # 前端建同名项目：放行且命令层校验不变
+    created = client.post('/api/projects', json={"status": 'active', 'name': name},
+                          headers=headers())
+    assert created.status_code == 200, created.text
+    assert field(created.json(), "entity_type") == 'project', created.text
 
     duplicate = client.post('/api/projects', json={"status": 'active', 'name': name},
-                            headers=ai_headers)
+                            headers=headers())
     assert duplicate.status_code == 409, duplicate.text
-    error = duplicate.json()['entity']['error']
+    error = field(duplicate.json(), "error")
     assert error['code'] == 'PROJECT_NAME_DUPLICATE', error
     assert name in error['message'], error
 

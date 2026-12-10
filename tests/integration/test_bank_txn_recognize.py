@@ -21,7 +21,7 @@ from helpers import get_entity_id, make_headers
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 
-H = make_headers(operator="ai", account_id=1)
+H = make_headers(operator="user", account_id=1)
 HU = make_headers(operator="user", account_id=1)
 
 

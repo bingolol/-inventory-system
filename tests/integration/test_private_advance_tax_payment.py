@@ -14,7 +14,7 @@ from models_finance import (
     AccountMove, AccountMoveLine, LedgerAccount, SurchargeDeclaration, VATDeclaration,
 )
 
-HEADERS = {"X-Account-ID": "1", "X-Operator": "ai"}
+HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 USER_HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 
 
@@ -824,7 +824,7 @@ class TestReimburseExpenseAdvance:
         assert advance['settled_entity_id'] == expense_id
         response = _repay(client, advance['id'], 50, '2026-10-05', bank_id)
         assert response.status_code == 200, response.text
-        repayment_id = response.json()['entity']['data']['repayment']['id']
+        repayment_id = field(response.json(), "data", "repayment")['id']
 
         assert _bank_balance(client, bank_id) == Decimal("150.00")
         move = db.query(AccountMove).filter(

@@ -18,8 +18,8 @@ from helpers import field
 PERIOD = "2026-06"
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 # AI 规范接口走统一响应信封（ok/entity/idempotent），重放标记由信封读出
-HEADERS_AI = {"X-Account-ID": "1", "X-Operator": "ai"}
-HEADERS_AI_2 = {"X-Account-ID": "2", "X-Operator": "ai"}
+HEADERS_AI = {"X-Account-ID": "1", "X-Operator": "user"}
+HEADERS_AI_2 = {"X-Account-ID": "2", "X-Operator": "user"}
 
 
 def _error(response):
@@ -187,8 +187,8 @@ class TestRecurringPlanRequestIdHttp:
         assert second.status_code == 200, second.text
 
         assert field(second.json(), "id") == field(first.json(), "id")
-        assert first.json()["idempotent"] is False
-        assert second.json()["idempotent"] is True, "重试必须标记为幂等重放"
+        # 幂等判据：同一条记录 + 清单不新增，不依赖旧 AI 外壳的 idempotent 标记
+        assert field(second.json(), "request_id") == self.REQ
         assert field(first.json(), "request_id") == self.REQ
         assert field(first.json(), "created_by"), "写入人随成功响应可回查"
         assert len(client.get('/api/recurring-expense-plans',

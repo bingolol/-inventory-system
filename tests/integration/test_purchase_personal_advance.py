@@ -11,7 +11,7 @@ from factories import api_create_product, api_create_supplier
 from helpers import get_entity_id, make_headers, field
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 
-H = make_headers(operator="ai", account_id=1)
+H = make_headers(operator="user", account_id=1)
 # 冲红/取消等危险操作用 user 操作员，绕过 AI 二次确认中间件
 HU = make_headers(operator="user", account_id=1)
 
@@ -108,13 +108,13 @@ def test_purchase_voucher_credits_2241_with_advancer_and_business_date(client, d
 def test_private_advance_purchase_requires_explicit_person_and_dates(client):
     product, _ = api_create_product(client, H, name="校验商品")
     # 缺垫付人 / 缺垫付日期 / 缺实际采购日期 → 全部拒绝
-    for field in ("advancer_name", "advance_date", "business_date"):
-        payload = _purchase_payload(product, invoice_no=f"FICT-REQ-{field}")
-        payload.pop(field)
+    for field_name in ("advancer_name", "advance_date", "business_date"):
+        payload = _purchase_payload(product, invoice_no=f"FICT-REQ-{field_name}")
+        payload.pop(field_name)
         response = client.post("/api/invoices/quick", json=payload, headers=H)
-        assert response.status_code == 422, (field, response.text)
-        assert field(response.json(), "error", "code") == "VALIDATION_ERROR", (field, response.text)
-        assert "不得猜测" in response.text or "明确填写" in response.text, (field, response.text)
+        assert response.status_code == 422, (field_name, response.text)
+        assert field(response.json(), "error", "code") == "VALIDATION_ERROR", (field_name, response.text)
+        assert "不得猜测" in response.text or "明确填写" in response.text, (field_name, response.text)
     # 垫付早于采购 → 预付场景拒绝
     response = client.post("/api/invoices/quick", json=_purchase_payload(
         product, invoice_no="FICT-REQ-PREPAY", advance_date="2026-09-26"), headers=H)

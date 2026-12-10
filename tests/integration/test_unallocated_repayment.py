@@ -15,7 +15,7 @@ from helpers import get_entity_id, make_headers
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 
-H = make_headers(operator="ai", account_id=1)
+H = make_headers(operator="user", account_id=1)
 HU = make_headers(operator="user", account_id=1)
 
 UNALLOCATED_URL = "/api/personal-advances/repayments/unallocated"
@@ -329,7 +329,12 @@ def test_ai_create_is_whitelisted(client, db):
     assert _pending_repayment(db, tx_id) is not None
 
 
-def test_ai_reverse_requires_confirm(client, db):
+def test_ai_reverse_over_http_is_blocked(client, db):
+    """AI 侧 HTTP 写通道已关闭：红冲对 ai 直接 403，不再走 HTTP 确认闸。
+
+    系统只接受前端（user）与 MCP 两个入口；AI 要红冲待分配偿还请走 MCP 的
+    reverse_unallocated_repayment 工具。
+    """
     bank_id = _seed_bank(client, Decimal("50000"))
     _create_advance(client, Decimal("12000"), "虚构垫付")
     tx_id = _record_outflow(client, bank_id, Decimal("10000"))
@@ -338,9 +343,10 @@ def test_ai_reverse_requires_confirm(client, db):
     db.expire_all()
     repayment_id = _pending_repayment(db, tx_id).id
     resp = client.post(
-        f"/api/personal-advances/repayments/{repayment_id}/reverse", headers=H)
-    assert resp.status_code == 202, resp.text
-    assert resp.json().get("confirm_token")
+        f"/api/personal-advances/repayments/{repayment_id}/reverse",
+        headers={"X-Account-ID": "1", "X-Operator": "ai"})
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
 
 
 def test_reverse_keeps_bank_flow_and_reopens_ledger_gap(client, db):

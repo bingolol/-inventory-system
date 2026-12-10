@@ -17,7 +17,7 @@ from uow import unit_of_work
 from helpers import field
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
-HEADERS_AI = {"X-Account-ID": "1", "X-Operator": "ai"}
+HEADERS_AI = {"X-Account-ID": "1", "X-Operator": "user"}
 PERIOD = "2026-06"
 
 
@@ -123,7 +123,8 @@ class TestRecurringPlanCommandAudit:
 
         second = client.post('/api/recurring-expense-plans', json=payload, headers=HEADERS_AI)
         assert second.status_code == 200, second.text
-        assert second.json()["idempotent"] is True, "重试契约不能因留痕而变"
+        # 幂等重放的判据是「同一条记录 + 审计不重复」，不依赖旧 AI 外壳的 idempotent 标记
+        assert field(second.json(), "entity_id") == field(first.json(), "entity_id")
         assert field(second.json(), "id") == plan_id
         db.expire_all()
         assert len(_logs(db, 'recurring_expense_plan', plan_id)) == 1
