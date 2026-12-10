@@ -74,7 +74,9 @@ def paid_amount(db, account_id: int, entity_type: str, entity_id: int) -> Decima
     settled_types = _ADVANCE_SETTLED_TYPES.get(entity_type, ())
     advances = Decimal("0")
     if settled_types:
-        advances = _d(db.query(func.coalesce(func.sum(models.PersonalAdvance.amount_l1), 0)).filter(
+        # 垫付金额按录入形态分两列且恰有一列非空（DB CHECK 担保）：取非空那一列求和
+        advances = _d(db.query(func.coalesce(func.sum(func.coalesce(
+            models.PersonalAdvance.amount_l1, models.PersonalAdvance.amount_l2)), 0)).filter(
             models.PersonalAdvance.account_id == account_id,
             models.PersonalAdvance.settled_entity_type.in_(settled_types),
             models.PersonalAdvance.settled_entity_id == entity_id,

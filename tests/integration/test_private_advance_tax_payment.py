@@ -302,7 +302,7 @@ class TestPrivateAdvancePaymentCreatesLinkedDetail:
 
         advance = _advance(db, advance_id)
         assert advance.advancer_name == "虚构垫付人甲"
-        assert advance.amount_l1 == Decimal("1.00")
+        assert advance.amount == Decimal("1.00")
         assert advance.advance_date_l1.date() == date(2026, 10, 15)
         assert advance.debit_account_code == "222103"
         assert advance.settled_entity_type == "payment"
@@ -390,7 +390,7 @@ class TestPrivateAdvanceSurchargePayment:
         payment_id = _entity_id(response)
         advance = _advance(db, _response_data(response)["personal_advance_id"])
         assert advance.debit_account_code == "222110"
-        assert advance.amount_l1 == Decimal("12.00")
+        assert advance.amount == Decimal("12.00")
 
         assert _bank_balance(client, bank_id) == Decimal("200.00")
         _assert_no_bank_transactions(db)
@@ -562,7 +562,7 @@ class TestOldPaymentBackfill:
         assert advance.settled_entity_type == "payment"
         assert advance.settled_entity_id == payment.id
         assert advance.debit_account_code == "222103"
-        assert advance.amount_l1 == Decimal("1.00")
+        assert advance.amount == Decimal("1.00")
         assert _other_payable(client) == Decimal("1.00")
         db.expire_all()
         assert db.query(AccountMove).count() == moves_before

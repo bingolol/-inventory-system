@@ -40,25 +40,51 @@ def get_linked_expense_advance(db, account_id: int, expense_id: int):
     ).first()
 
 
-@reads(models.Expense.amount_l1)
-@reads(models.Expense.expense_date_l1)
-@writes(models.PersonalAdvance.amount_l1)
+@writes(models.PersonalAdvance.amount_l2)
 @writes(models.PersonalAdvance.advance_date_l1)
 @writes(models.PersonalAdvance.paid_amount_l4)
+def record_linked_advance(db, account_id: int, *, advancer_name: str, amount,
+                          advance_date, debit_account_code: str,
+                          settled_entity_type: str, settled_entity_id: int,
+                          description: str):
+    """关联单据派生垫付明细的唯一落库点（amount_l2）。
+
+    金额由调用方从来源单据算定：费用/付款/采购取该单据价税合计，
+    固定资产取已过账凭证里 2241 贷方合计。明细不单独过账，只做按人追溯与偿还台账。
+    """
+    advance = models.PersonalAdvance(
+        account_id=account_id,
+        advance_no=next_advance_no(db, account_id),
+        advancer_name=advancer_name[:100],
+        amount_l2=_d(amount).quantize(Q2, rounding=ROUND_HALF_UP),
+        advance_date_l1=advance_date,
+        debit_account_code=debit_account_code,
+        settled_entity_type=settled_entity_type,
+        settled_entity_id=settled_entity_id,
+        description=description[:500],
+        image_url="",
+        repayment_status="unpaid",
+        paid_amount_l4=Decimal("0"),
+        is_reversed=False,
+    )
+    db.add(advance)
+    db.flush()
+    return advance
+
+
+@reads(models.Expense.amount_l1)
+@reads(models.Expense.expense_date_l1)
 def create_linked_expense_advance(db, account_id: int, expense, advancer_name: str, debit_account_code: str):
     if get_linked_expense_advance(db, account_id, expense.id):
         raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY,
             data={"details": f"费用 #{expense.id} 已关联个人垫付明细"})
-    advance = models.PersonalAdvance(
-        account_id=account_id, advance_no=next_advance_no(db, account_id),
-        advancer_name=advancer_name.strip(), amount_l1=_d(expense.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
-        advance_date_l1=expense.expense_date_l1, debit_account_code=debit_account_code,
+    advance = record_linked_advance(
+        db, account_id, advancer_name=advancer_name.strip(),
+        amount=expense.amount_l1, advance_date=expense.expense_date_l1,
+        debit_account_code=debit_account_code,
         settled_entity_type=LINKED_EXPENSE_TYPE, settled_entity_id=expense.id,
-        description=f"由个人垫付费用 #{expense.id} 生成", image_url="",
-        repayment_status="unpaid", paid_amount_l4=Decimal("0"), is_reversed=False,
+        description=f"由个人垫付费用 #{expense.id} 生成",
     )
-    db.add(advance)
-    db.flush()
     recalculate_payment_status(db, account_id, EntityType.EXPENSE.value, expense.id)
     return advance
 
@@ -84,9 +110,6 @@ def linked_advances_by_payment_ids(db, account_id: int, payment_ids: list[int]) 
 
 @reads(models.Payment.amount_l1)
 @reads(models.Payment.payment_date_l1)
-@writes(models.PersonalAdvance.amount_l1)
-@writes(models.PersonalAdvance.advance_date_l1)
-@writes(models.PersonalAdvance.paid_amount_l4)
 def create_linked_advance(db, account_id: int, payment, *, advancer_name: str,
                           debit_account_code: str, description: str = ""):
     existing = get_linked_advance(db, account_id, payment.id)
@@ -104,24 +127,13 @@ def create_linked_advance(db, account_id: int, payment, *, advancer_name: str,
             data={"details": "个人垫付付款必须明确填写实际垫付人姓名"},
             ai_instruction="STOP_RETRYING. 请由用户提供实际垫付人，不得使用默认姓名。",
         )
-    advance = models.PersonalAdvance(
-        account_id=account_id,
-        advance_no=next_advance_no(db, account_id),
-        advancer_name=name[:100],
-        amount_l1=_d(payment.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
-        advance_date_l1=payment.payment_date_l1,
+    return record_linked_advance(
+        db, account_id, advancer_name=name,
+        amount=payment.amount_l1, advance_date=payment.payment_date_l1,
         debit_account_code=debit_account_code,
-        settled_entity_type=LINKED_ENTITY_TYPE,
-        settled_entity_id=payment.id,
-        description=(description or f"由付款单 #{payment.id} 生成")[:500],
-        image_url="",
-        repayment_status="unpaid",
-        paid_amount_l4=Decimal("0"),
-        is_reversed=False,
+        settled_entity_type=LINKED_ENTITY_TYPE, settled_entity_id=payment.id,
+        description=description or f"由付款单 #{payment.id} 生成",
     )
-    db.add(advance)
-    db.flush()
-    return advance
 
 
 def _posted_journal_rows(db, account_id: int, source_type: str, source_id: int):
@@ -247,9 +259,6 @@ def get_linked_purchase_advance(db, account_id: int, purchase_order_id: int):
 
 @reads(models.PurchaseOrder.total_price_l1)
 @reads(models.PurchaseOrder.purchase_date_l1)
-@writes(models.PersonalAdvance.amount_l1)
-@writes(models.PersonalAdvance.advance_date_l1)
-@writes(models.PersonalAdvance.paid_amount_l4)
 def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name: str,
                                    advance_date, description: str = ""):
     """为个人垫付采购单生成垫付明细。
@@ -310,23 +319,13 @@ def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name:
             data={"field": "PurchaseOrder.inventory_account_code_l3",
                   "field_label": "采购订单库存科目", "purchase_order_id": order.id},
         )
-    advance = models.PersonalAdvance(
-        account_id=account_id,
-        advance_no=next_advance_no(db, account_id),
-        advancer_name=name[:100],
-        amount_l1=_d(order.total_price_l1).quantize(Q2, rounding=ROUND_HALF_UP),
-        advance_date_l1=advance_dt,
+    advance = record_linked_advance(
+        db, account_id, advancer_name=name,
+        amount=order.total_price_l1, advance_date=advance_dt,
         debit_account_code=debit_code,
-        settled_entity_type=LINKED_PURCHASE_TYPE,
-        settled_entity_id=order.id,
-        description=(description or f"由采购单 #{order.id} 生成")[:500],
-        image_url="",
-        repayment_status="unpaid",
-        paid_amount_l4=Decimal("0"),
-        is_reversed=False,
+        settled_entity_type=LINKED_PURCHASE_TYPE, settled_entity_id=order.id,
+        description=description or f"由采购单 #{order.id} 生成",
     )
-    db.add(advance)
-    db.flush()
     recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
     return advance
 
@@ -423,9 +422,6 @@ def _asset_journal_rows(db, account_id: int, asset_id: int):
     return None
 
 
-@writes(models.PersonalAdvance.amount_l1)
-@writes(models.PersonalAdvance.advance_date_l1)
-@writes(models.PersonalAdvance.paid_amount_l4)
 def create_linked_asset_advance(db, account_id: int, asset, *, advancer_name: str,
                                 description: str = ""):
     """为个人垫付建卡的固定资产生成垫付明细。
@@ -469,24 +465,13 @@ def create_linked_asset_advance(db, account_id: int, asset, *, advancer_name: st
             data={"field": "LedgerAccount.code",
                   "field_label": "固定资产采购借方科目", "fixed_asset_id": asset.id},
         )
-    advance = models.PersonalAdvance(
-        account_id=account_id,
-        advance_no=next_advance_no(db, account_id),
-        advancer_name=name[:100],
-        amount_l1=_d(credit_2241).quantize(Q2, rounding=ROUND_HALF_UP),
-        advance_date_l1=datetime.combine(asset.start_date_l1, datetime.min.time()),
+    return record_linked_advance(
+        db, account_id, advancer_name=name,
+        amount=credit_2241, advance_date=datetime.combine(asset.start_date_l1, datetime.min.time()),
         debit_account_code=debit_code,
-        settled_entity_type=LINKED_ASSET_TYPE,
-        settled_entity_id=asset.id,
-        description=(description or f"由固定资产 #{asset.id} 生成")[:500],
-        image_url="",
-        repayment_status="unpaid",
-        paid_amount_l4=Decimal("0"),
-        is_reversed=False,
+        settled_entity_type=LINKED_ASSET_TYPE, settled_entity_id=asset.id,
+        description=description or f"由固定资产 #{asset.id} 生成",
     )
-    db.add(advance)
-    db.flush()
-    return advance
 
 
 def ensure_asset_advance_can_delete(db, account_id: int, asset_id: int) -> None:

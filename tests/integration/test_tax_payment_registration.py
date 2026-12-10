@@ -350,7 +350,7 @@ class TestPaymentRegistrationConvert:
             models.PersonalAdvance.settled_entity_id == payment_id,
         ).one()
         assert advance.advancer_name == "陈洪亮"
-        assert Decimal(str(advance.amount_l1)) == Decimal("87.84")
+        assert Decimal(str(advance.amount)) == Decimal("87.84")
         assert data["advance_id"] == advance.id
         assert data["move_id"] is not None
         assert _count_moves(db, payment_id) == 1

@@ -71,7 +71,7 @@ def derive_advance_ledger(db: Any, advance) -> None:
     """
     paid = _advance_allocated_total(db, advance.account_id, advance.id)
     advance.paid_amount_l4 = paid
-    advance.repayment_status = _compute_status(advance.amount_l1, paid)
+    advance.repayment_status = _compute_status(advance.amount, paid)
 
 
 @writes(PersonalAdvanceRepaymentAllocation.amount_l1)
@@ -273,7 +273,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
         db.flush()
 
         post_journal(db, account_id, EntityType.PERSONAL_ADVANCE.value, {
-            "amount": advance.amount_l1,
+            "amount": advance.amount,
             "debit_account_code": advance.debit_account_code,
             "date": data.advance_date.isoformat(),
             "partner_id": None,
@@ -289,7 +289,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 db, account_id, advance.settled_entity_type, advance.settled_entity_id)
 
         log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE.value, advance.id,
-               f"创建个人垫付:{advance.advance_no} {advance.advancer_name} {advance.amount_l1}",
+               f"创建个人垫付:{advance.advance_no} {advance.advancer_name} {advance.amount}",
                operator=cmd.operator)
 
         from schemas import PersonalAdvanceOut
@@ -300,11 +300,11 @@ class CreatePersonalAdvanceHandler(CommandHandler):
             operation=OperationType.CREATE,
             entity_type=EntityType.PERSONAL_ADVANCE,
             entity_id=advance.id,
-            summary=f"个人垫付单 {advance.advance_no} 创建成功，{advance.advancer_name} 垫付 {advance.amount_l1}",
-            ai_hint=f"已形成 {advance.amount_l1} 其他应付款负债。偿还时调用 POST /api/personal-advances/{advance.id}/repay。",
+            summary=f"个人垫付单 {advance.advance_no} 创建成功，{advance.advancer_name} 垫付 {advance.amount}",
+            ai_hint=f"已形成 {advance.amount} 其他应付款负债。偿还时调用 POST /api/personal-advances/{advance.id}/repay。",
             data=out,
             changes={
-                "other_payable": {"amount": f"+{advance.amount_l1}"},
+                "other_payable": {"amount": f"+{advance.amount}"},
                 "advance_id": advance.id,
                 "advance_no": advance.advance_no,
             },success=True).to_dict()
@@ -351,12 +351,12 @@ class RepayPersonalAdvanceHandler(CommandHandler):
 
         repay_amount = _d(data.amount).quantize(Q2, rounding=ROUND_HALF_UP)
         allocated = _advance_allocated_total(db, account_id, advance.id)
-        remaining = _d(advance.amount_l1) - allocated
+        remaining = _d(advance.amount) - allocated
         if repay_amount > remaining:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"偿还金额 {repay_amount} 超过未还余额 {remaining}。"
-                    f"垫付单 {advance.advance_no} 总额 {advance.amount_l1}，已还 {allocated}。"},
+                    f"垫付单 {advance.advance_no} 总额 {advance.amount}，已还 {allocated}。"},
                 ai_instruction=(
                     f"STOP_RETRYING. 垫付单 #{advance_id} 最大可偿还金额为 {remaining}，"
                     f"请减少偿还金额。"
@@ -574,7 +574,7 @@ class ReversePersonalAdvanceHandler(CommandHandler):
             ai_hint="垫付凭证已冲红，原记录保留（审计可追溯）。",
             data=out,
             changes={
-                "other_payable": {"amount": f"-{advance.amount_l1}"},
+                "other_payable": {"amount": f"-{advance.amount}"},
                 "is_reversed": True,
             },success=True).to_dict()
 
@@ -987,7 +987,7 @@ class AllocateRepaymentHandler(CommandHandler):
                           "allocation_id": duplicate.id},
                 )
             allocated_amount = _advance_allocated_total(db, account_id, item.advance_id)
-            remaining = _d(advance.amount_l1) - allocated_amount
+            remaining = _d(advance.amount) - allocated_amount
             item_amount = _d(item.amount).quantize(Q2, rounding=ROUND_HALF_UP)
             if item_amount > remaining:
                 raise BusinessError(
@@ -995,7 +995,7 @@ class AllocateRepaymentHandler(CommandHandler):
                     data={"advance_id": item.advance_id, "advance_no": advance.advance_no,
                           "amount": item_amount,
                           "remaining": remaining.quantize(Q2, rounding=ROUND_HALF_UP),
-                          "advance_amount": _d(advance.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP),
+                          "advance_amount": _d(advance.amount).quantize(Q2, rounding=ROUND_HALF_UP),
                           "paid_amount": allocated_amount},
                     ai_instruction=(
                         f"STOP_RETRYING. 垫付单 {advance.advance_no} 未还余额 {remaining}，"

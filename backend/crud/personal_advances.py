@@ -125,7 +125,9 @@ def get_personal_advance_summary(db: Session, account_id: int):
     rows = db.query(
         models.PersonalAdvance.advancer_name.label("advancer_name"),
         sqlfunc.count(models.PersonalAdvance.id).label("advance_count"),
-        sqlfunc.coalesce(sqlfunc.sum(models.PersonalAdvance.amount_l1), 0).label("total_amount"),
+        # 垫付金额两列互斥（DB CHECK 担保），取非空那一列求和
+        sqlfunc.coalesce(sqlfunc.sum(sqlfunc.coalesce(
+            models.PersonalAdvance.amount_l1, models.PersonalAdvance.amount_l2)), 0).label("total_amount"),
         sqlfunc.coalesce(sqlfunc.sum(models.PersonalAdvance.paid_amount_l4), 0).label("paid_amount"),
     ).filter(
         models.PersonalAdvance.account_id == account_id,
@@ -136,7 +138,7 @@ def get_personal_advance_summary(db: Session, account_id: int):
     for r in rows:
         total = _d(r.total_amount).quantize(Q2, rounding=ROUND_HALF_UP)
         paid = _d(r.paid_amount).quantize(Q2, rounding=ROUND_HALF_UP)
-        # NOTE: SQL 层 coalesce 确保不返回 None，amount_l1/paid_amount_l4 不可为 NULL
+        # NOTE: SQL 层 coalesce 确保不返回 None，垫付金额两列至少一列非空、paid_amount_l4 不可为 NULL
         result.append(schemas.PersonalAdvanceSummary(
             advancer_name=r.advancer_name,
             advance_count=int(r.advance_count or 0),
@@ -184,7 +186,9 @@ def get_personal_advance_totals(db: Session, account_id: int):
     remaining_after_pending 是显式扣除待分配后的净额，两者差额不自动调平。
     """
     row = db.query(
-        sqlfunc.coalesce(sqlfunc.sum(models.PersonalAdvance.amount_l1), 0).label("total_amount"),
+        # 垫付金额两列互斥（DB CHECK 担保），取非空那一列求和
+        sqlfunc.coalesce(sqlfunc.sum(sqlfunc.coalesce(
+            models.PersonalAdvance.amount_l1, models.PersonalAdvance.amount_l2)), 0).label("total_amount"),
         sqlfunc.coalesce(sqlfunc.sum(models.PersonalAdvance.paid_amount_l4), 0).label("paid_amount"),
     ).filter(
         models.PersonalAdvance.account_id == account_id,
@@ -193,7 +197,7 @@ def get_personal_advance_totals(db: Session, account_id: int):
 
     total = _d(row.total_amount).quantize(Q2, rounding=ROUND_HALF_UP)
     paid = _d(row.paid_amount).quantize(Q2, rounding=ROUND_HALF_UP)
-    # NOTE: SQL 层 coalesce 确保不返回 None，amount_l1/paid_amount_l4 不可为 NULL
+    # NOTE: SQL 层 coalesce 确保不返回 None，垫付金额两列至少一列非空、paid_amount_l4 不可为 NULL
     remaining = (total - paid).quantize(Q2, rounding=ROUND_HALF_UP)
     pending = get_pending_repayment_total(db, account_id)
     return {
