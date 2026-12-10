@@ -27,7 +27,7 @@ from commands.intake_commands import (
 )
 import crud.intake as intake_crud
 from database import get_db
-from enums import IntakeSource
+from enums import INTAKE_UPLOAD_SUFFIXES, IntakeSource
 from errors import BusinessError, ErrorCode
 from models import InvoiceIntake
 from schemas.intake import (IntakeDraftUpdate, IntakeList, IntakeNotesUpdate, IntakeOut,
@@ -59,7 +59,7 @@ async def upload_intake(
 ):
     """上传PDF或图片原件，逐份保存候选和人工补录入口。"""
     suffix = os.path.splitext(file.filename or '')[1].lower()
-    if suffix not in ('.pdf', '.png', '.jpg', '.jpeg', '.webp'):
+    if suffix not in INTAKE_UPLOAD_SUFFIXES:
         raise BusinessError(code=ErrorCode.INTAKE_UNSUPPORTED_FORMAT, data={'filename': file.filename})
 
     content = await file.read()
