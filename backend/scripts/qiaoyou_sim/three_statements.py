@@ -10,11 +10,8 @@ from datetime import datetime
 from decimal import Decimal
 from database import SessionLocal, set_maintenance_mode
 import models
-from crud.finance import (
-    generate_balance_sheet,
-    generate_income_statement,
-    generate_cash_flow_statement,
-)
+from crud.finance import generate_cash_flow_statement
+from services.report_statements import read_balance_sheet, read_income_statement
 
 
 ACCOUNT_ID = 1
@@ -39,7 +36,7 @@ def print_balance_sheet(db, account_id, date_str):
     print(f"  资产负债表 (会小企01表)    巧游电子科技    报告期：{date_str}")
     print("=" * 96)
 
-    bs = generate_balance_sheet(db, account_id, date_str)
+    bs = read_balance_sheet(db, account_id, date_str)
 
     asset_rows = [
         ("一、流动资产", None),
@@ -111,7 +108,7 @@ def print_income_statement(db, account_id, start, end):
     print(f"  期间：{start} ~ {end}")
     print("=" * 70)
 
-    is_data = generate_income_statement(db, account_id, start, end)
+    is_data = read_income_statement(db, account_id, start, end)
 
     items = [
         ("一、营业收入", is_data.get("revenue"), False),
