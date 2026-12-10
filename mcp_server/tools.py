@@ -2837,6 +2837,7 @@ def reverse_invoice(arguments: dict) -> dict:
         original_invoice_id=invoice_id,
         red_invoice_id=red_invoice_id,
         reason=_require_argument(arguments, "reason", "冲红原因"),
+        confirm_token=arguments.get("confirm_token"),
     )
     return {
         "ok": True,
@@ -2886,6 +2887,7 @@ def reverse_expense(arguments: dict) -> dict:
     result = tool_dispatcher.execute_command(
         ReverseExpense,
         expense_id=expense_id,
+        confirm_token=arguments.get("confirm_token"),
     )
     return {
         "ok": True,
@@ -2932,6 +2934,7 @@ def reverse_receipt(arguments: dict) -> dict:
     result = tool_dispatcher.execute_command(
         ReverseReceipt,
         receipt_id=receipt_id,
+        confirm_token=arguments.get("confirm_token"),
     )
     return {
         "ok": True,
@@ -2979,6 +2982,7 @@ def reverse_payment(arguments: dict) -> dict:
     result = tool_dispatcher.execute_command(
         ReversePayment,
         payment_id=payment_id,
+        confirm_token=arguments.get("confirm_token"),
     )
     return {
         "ok": True,
@@ -3498,6 +3502,7 @@ def reverse_personal_advance(arguments: dict) -> dict:
     result = tool_dispatcher.execute_command(
         ReversePersonalAdvance,
         advance_id=advance_id,
+        confirm_token=arguments.get("confirm_token"),
     )
     return {
         "ok": True,
@@ -3518,6 +3523,7 @@ def reverse_personal_advance_repayment(arguments: dict) -> dict:
         ReversePersonalAdvanceRepayment,
         advance_id=advance_id,
         repayment_id=repayment_id,
+        confirm_token=arguments.get("confirm_token"),
     )
     return {
         "ok": True,
@@ -3576,6 +3582,7 @@ def reverse_unallocated_repayment(arguments: dict) -> dict:
     result = tool_dispatcher.execute_command(
         ReverseUnallocatedRepayment,
         repayment_id=repayment_id,
+        confirm_token=arguments.get("confirm_token"),
     )
     return {
         "ok": True,
@@ -3619,6 +3626,7 @@ def reverse_repayment_allocation(arguments: dict) -> dict:
         ReverseRepaymentAllocation,
         repayment_id=repayment_id,
         allocation_id=allocation_id,
+        confirm_token=arguments.get("confirm_token"),
     )
     return {
         "ok": True,
@@ -3748,7 +3756,9 @@ def reverse_project_transfer(arguments: dict) -> dict:
     from schemas.project import ProjectCostTransferReverse
 
     data = _project_payload(ProjectCostTransferReverse, arguments, (), "结转红冲")
-    result = tool_dispatcher.execute_command(ReverseProjectCostTransfer, data=data)
+    result = tool_dispatcher.execute_command(ReverseProjectCostTransfer, data=data,
+        confirm_token=arguments.get("confirm_token"),
+    )
     return {
         "ok": True,
         "operation": "reverse_project_transfer",
@@ -3952,7 +3962,9 @@ def reverse_cash_flow(arguments: dict) -> dict:
     from commands.finance_commands import ReverseCashFlowTransaction
 
     transaction_id = _advance_id_argument(arguments, "transaction_id", "现金流水")
-    tool_dispatcher.execute_command(ReverseCashFlowTransaction, transaction_id=transaction_id)
+    tool_dispatcher.execute_command(ReverseCashFlowTransaction, transaction_id=transaction_id,
+        confirm_token=arguments.get("confirm_token"),
+    )
     return {
         "ok": True,
         "operation": "reverse_cash_flow",
@@ -4077,7 +4089,9 @@ def reverse_bank_transaction(arguments: dict) -> dict:
 
     bank_transaction_id = _advance_id_argument(arguments, "bank_transaction_id", "银行流水")
     tool_dispatcher.execute_command(ReverseBankTransaction,
-                                    bank_transaction_id=bank_transaction_id)
+                                    bank_transaction_id=bank_transaction_id,
+        confirm_token=arguments.get("confirm_token"),
+    )
     return {
         "ok": True,
         "operation": "reverse_bank_transaction",
@@ -4308,6 +4322,7 @@ def revert_receivable_reconciliation(arguments: dict) -> dict:
         record_ids=data.record_ids,
         reason=data.reason,
         plan_hash=data.plan_hash or "",
+        confirm_token=arguments.get("confirm_token"),
     )
     return {
         "ok": True,
@@ -4490,7 +4505,9 @@ def delete_product(arguments: dict) -> dict:
     from commands.product_commands import DeleteProduct
 
     product_id = _advance_id_argument(arguments, "product_id", "商品")
-    deleted = tool_dispatcher.execute_command(DeleteProduct, product_id=product_id)
+    deleted = tool_dispatcher.execute_command(DeleteProduct, product_id=product_id,
+        confirm_token=arguments.get("confirm_token"),
+    )
     if not deleted:
         raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
     return {
@@ -4540,7 +4557,9 @@ def delete_expense(arguments: dict) -> dict:
     from commands.cash_commands import DeleteExpense
 
     expense_id = _advance_id_argument(arguments, "expense_id", "费用单")
-    result = tool_dispatcher.execute_command(DeleteExpense, expense_id=expense_id)
+    result = tool_dispatcher.execute_command(DeleteExpense, expense_id=expense_id,
+        confirm_token=arguments.get("confirm_token"),
+    )
     return {
         "ok": True,
         "operation": "delete_expense",
@@ -4558,7 +4577,9 @@ def delete_personal_txn(arguments: dict) -> dict:
     from commands.personal_commands import DeletePersonalTransaction
 
     tx_id = _advance_id_argument(arguments, "tx_id", "个人流水记录")
-    deleted = tool_dispatcher.execute_command(DeletePersonalTransaction, tx_id=tx_id)
+    deleted = tool_dispatcher.execute_command(DeletePersonalTransaction, tx_id=tx_id,
+        confirm_token=arguments.get("confirm_token"),
+    )
     if not deleted:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                             data={"order_type": "个人流水记录", "order_id": tx_id})
@@ -4633,6 +4654,7 @@ def dispose_fixed_asset(arguments: dict) -> dict:
         disposal_price=_Decimal(str(disposal_price)),
         disposal_date=disposal_date,
         bank_account_id=bank_account_id,
+        confirm_token=arguments.get("confirm_token"),
     )
     return {
         "ok": True,

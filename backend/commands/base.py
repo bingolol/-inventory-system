@@ -10,7 +10,7 @@
 
 import logging
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, ClassVar, Dict, Optional, Type
 
 from errors import BusinessError, ErrorCode
@@ -42,6 +42,12 @@ class Command(ABC):
 
     account_id: int
     operator: str
+
+    # 确认令牌：不可逆命令由确认闸拦下时返回，调用方带回来重试即放行。
+    # 用 field(kw_only=True) 而不是普通默认值字段：子类还有一批无默认值的必填
+    # 字段（order_type 等），普通默认值字段会触发「无默认值跟在有默认值之后」
+    # 的 dataclass 约束；kw_only 让它只走关键字传参，不参与位置参数顺序。
+    confirm_token: Optional[str] = field(default=None, kw_only=True)
 
     # 业务日期必答项，三种合法取值：
     # 1. 点号路径字符串（如 "expense.expense_date"）：日期藏在子对象里时不必为
@@ -180,6 +186,46 @@ def _run_validation(cmd: Command, db: Any, contract) -> None:
         check.run(cmd, db)
 
 
+def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
+    """不可逆操作的确认闸：没确认就先落待确认记录并拦下。
+
+    位置在月结闸门与校验之后、执行业务之前：先让入参和期间该报的错报完，
+    再谈确认——否则用户会在一个本来就执行不了的操作上点确认。
+
+    已确认的调用由调用方在命令上带 `confirm_token`；令牌必须与本次命令一致，
+    防止「确认 A 却执行了 B」。
+    """
+    from .confirmation import (
+        ConfirmationRequired, PendingCommand, TOKEN_TTL, declaration_for,
+        new_token, pending_command_store, serialize_command,
+    )
+
+    declaration = declaration_for(cmd)
+    if declaration is None:
+        return
+
+    token = getattr(cmd, "confirm_token", None)
+    if token:
+        record = pending_command_store.get(token)
+        if record is not None and record.command_name == type(cmd).__name__:
+            # 令牌有效且就是这条命令：消费掉，放行
+            pending_command_store.remove(token)
+            return
+
+    fresh = new_token()
+    record = PendingCommand(
+        token=fresh,
+        command_name=type(cmd).__name__,
+        summary=declaration.summary,
+        payload=serialize_command(cmd),
+        account_id=cmd.account_id,
+        operator=getattr(cmd, "operator", "") or "",
+    )
+    pending_command_store.put(record)
+    raise ConfirmationRequired(token=fresh, summary=record.summary,
+                               expires_at=record.created_at + TOKEN_TTL)
+
+
 def dispatch(cmd: Command, db: Any) -> Any:
     """查找已注册的 Handler 并执行 handle()
 
@@ -211,6 +257,8 @@ def dispatch(cmd: Command, db: Any) -> Any:
         # 月结防线收在派发这一个 seam 上：HTTP、MCP、脚本都从这里过
         _assert_period_open(cmd, db)
         _run_validation(cmd, db, contract)
+        # 不可逆操作的确认闸：同样只挂在派发这一个 seam 上
+        _assert_confirmed(cmd, db, contract)
         result = handler_cls().handle(cmd, db)
         write_audit(cmd, db, contract, result)
         return result

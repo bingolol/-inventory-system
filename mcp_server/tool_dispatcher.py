@@ -19,6 +19,8 @@
 - operator 必须为 'ai' 以便审计追溯
 - 异常不吞, 全部透传给 agent
 """
+import contextvars
+from contextlib import contextmanager
 from typing import Any
 
 import database
@@ -29,6 +31,21 @@ from errors import BusinessError, ErrorCode
 # 「调用方没传 account_id」与「显式传 None」是两件事：前者要求已选账本，
 # 后者是知识规则这类允许无账本的查询。用哨兵值区分，不靠真值判断。
 _ACCOUNT_UNSET = object()
+
+# 本轮调用携带的确认令牌（由 MCP server 在调用前设置）。
+# 走 contextvar 而不是加参数：确认闸是命令层的横切关注点，工具本身不该
+# 各自多一个「确认令牌」参数，否则每加一个不可逆工具都要记得加一次。
+_confirm_token = contextvars.ContextVar("mcp_confirm_token", default=None)
+
+
+@contextmanager
+def confirmation_token(token):
+    """在作用域内提供确认令牌；退出时恢复，避免串到下一次调用。"""
+    reset = _confirm_token.set(token)
+    try:
+        yield
+    finally:
+        _confirm_token.reset(reset)
 
 
 def _open_session():
@@ -46,18 +63,26 @@ def execute_command(cmd_cls, **kwargs) -> Any:
     自动注入 account_id (从 account_context) 和 operator='ai'。
     kwargs 中若显式传 account_id / operator 则覆盖默认值。
 
+    不可逆命令会在命令层被确认闸拦下（抛 ConfirmationRequired）。调用方拿到
+    令牌后，把 `confirm_token` 作为关键字参数再调一次即可放行——这条路径对
+    所有工具统一，工具本身不必各自处理确认。
+
     :param cmd_cls: Command 子类 (如 CreateOrder)
     :param kwargs: Command 字段值
     :return: handler.handle() 返回值
     :raises BusinessError: 业务校验失败时透传
+    :raises ConfirmationRequired: 不可逆操作尚未确认
     :raises Exception: 其他异常透传
     """
     from .account_context import require_account_id
 
     account_id = kwargs.pop("account_id", None) or require_account_id()
     operator = kwargs.pop("operator", "ai")
+    # 确认令牌来自本轮调用上下文；显式传参优先（便于单点测试）
+    confirm_token = kwargs.pop("confirm_token", None) or _confirm_token.get()
 
-    cmd = cmd_cls(account_id=account_id, operator=operator, **kwargs)
+    extra = {"confirm_token": confirm_token} if confirm_token else {}
+    cmd = cmd_cls(account_id=account_id, operator=operator, **extra, **kwargs)
 
     db = _open_session()
     # commit 后默认会 expire 所有 ORM 对象属性, 导致序列化时 __dict__ 为空

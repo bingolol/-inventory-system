@@ -21,6 +21,8 @@
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Any, Callable, Iterable, Optional, Tuple, Union
 
+from .confirmation import ConfirmationDecl
+
 Validator = Callable[[Any, Any], None]
 """校验回调签名：(cmd, db) -> None；不通过时抛 BusinessError。"""
 
@@ -102,6 +104,8 @@ class CommandContract:
     idempotency: Optional[IdempotencyDecl] = None
     audit: Optional[AuditCallback] = None
     audit_waiver: str = ""
+    # 不可逆操作声明：声明后，命令执行前必须有人在前端确认（闸在 dispatch）
+    confirmation: Optional["ConfirmationDecl"] = None
 
     def __post_init__(self):
         if not self.validation and not self.validation_waiver.strip():

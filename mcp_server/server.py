@@ -49,6 +49,7 @@ from . import tools
 from . import tool_dispatcher
 from . import resources as resources_mod
 from . import prompts as prompts_mod
+from commands.confirmation import ConfirmationRequired
 from errors import BusinessError
 from database import init_db
 
@@ -117,8 +118,32 @@ async def call_tool(name: str, arguments: dict):
         )
 
     try:
-        result = handler(arguments)
+        # 确认令牌由 AI 在重试时通过参数带回来，放进上下文供命令层确认闸消费。
+        # 取走后要从 arguments 里移除：工具契约没有这个字段，留着会被 extra=forbid 拒掉。
+        token = arguments.pop("confirm_token", None) if isinstance(arguments, dict) else None
+        with tool_dispatcher.confirmation_token(token):
+            result = handler(arguments)
         return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))]
+    except ConfirmationRequired as pending:
+        # 不可逆操作没有确认过：不是失败，是「已提交待确认」。
+        # 前端会轮询 /api/confirm/pending 弹出确认框；用户确认后命令才真正执行。
+        return CallToolResult(
+            isError=False,
+            content=[TextContent(
+                type="text",
+                text=json.dumps({
+                    "ok": True,
+                    "status": "pending_confirmation",
+                    "confirm_token": pending.token,
+                    "summary": pending.summary,
+                    "expires_at": pending.expires_at,
+                    "ai_instruction": (
+                        "该操作不可逆，已提交待用户确认，不要重复调用。"
+                        "告诉用户去界面确认；确认后系统会真正执行。"
+                    ),
+                }, ensure_ascii=False, default=str),
+            )],
+        )
     except BusinessError as e:
         err = tool_dispatcher.format_business_error(e)
         return CallToolResult(
