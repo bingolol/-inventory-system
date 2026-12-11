@@ -134,7 +134,7 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 - 录付款 → create_payment(payment_type, amount, payment_date, payment_method, withholding_tax_amount, related_entity_type, related_entity_id, [bank_account_id, tax_type, tax_period])
 - 录费用 → create_expense(category, amount, expense_date, functional_category, payment_method, [description])
 - 录银行手续费/利息 → create_bank_entry(entry_type, amount, transaction_date, [description, bank_account_id])
-- 录固定资产 → create_fixed_asset(name, cost, purchase_date, useful_life, salvage_rate, [category])
+- 录固定资产 → create_fixed_asset(name, cost, purchase_date, useful_life, salvage_rate, category, tax_rate, payment_method, [advancer_name])
 - 折旧计提 → batch_depreciate(period)
 - 月结 → month_end_close(period, [force, require_confirm])；重复执行按命令层幂等规则不叠加，force=True 冲红重做
 - 增值税申报 → declare_vat(period, [taxpayer_type, declared_vat_l1, declared_at, source_evidence, force])

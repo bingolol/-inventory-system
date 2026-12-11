@@ -529,12 +529,14 @@ def setup_basic_data(arguments: dict) -> dict:
             db.add(s)
             db.flush()
             result["suppliers"].append({"id": s.id, "name": s.name})
-        # 银行账户
+        # 银行账户：balance_l4 是 NOT NULL 的 L4 派生列，开户余额固定 0
+        # （期初银行存款走期初余额流程），与 CreateBankAccount 同一口径。
         if bank_account:
             ba = models.BankAccount(
                 account_id=account_id,
-                bank_name=bank_account.get("bank_name", ""),
-                account_number=bank_account.get("account_number", ""),
+                bank_name=_require_argument(bank_account, "bank_name", "银行名称"),
+                account_number=_require_argument(bank_account, "account_number", "银行账号"),
+                balance_l4=Decimal("0"),
             )
             db.add(ba)
             db.flush()
@@ -1317,6 +1319,34 @@ def _fixed_asset_prepare(arguments: dict) -> dict:
     useful_life = _require_argument(arguments, "useful_life", "使用寿命（月）")
     category = _require_argument(arguments, "category", "资产类别")
 
+    # 税率与付款方式都是结算事实，缺值不猜（无税传 0，不传即拒）
+    tax_rate = Decimal(str(_require_argument(arguments, "tax_rate", "税率（无税传 0）")))
+    if tax_rate < 0 or tax_rate > 1:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": f"tax_rate 必须在 0 到 1 之间，收到：{tax_rate}"})
+    payment_method = _require_argument(arguments, "payment_method", "付款方式")
+    if payment_method not in PAYMENT_METHOD_VALUES:
+        from errors import legal_values_text
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"付款方式不合法，合法值：{legal_values_text(PAYMENT_METHOD_VALUES)}，"
+                    f"收到：{payment_method}"})
+    advancer_name = (arguments.get("advancer_name") or "").strip()
+    if payment_method == "private_advance" and not advancer_name:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "个人垫付建卡必须填写 advancer_name（实际垫付人），不得使用系统默认姓名"},
+            ai_instruction="STOP_RETRYING. 请先向用户确认实际垫付人姓名，再提交建卡；不得猜测或使用默认姓名。")
+    if payment_method != "private_advance" and advancer_name:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "advancer_name 只在 payment_method=private_advance 时填写"})
+
+    # 价税分离只走 utils.price 唯一实现：原值按不含税口径传入，税额与价税合计由税率派生
+    from utils.price import tax_from_rate, with_tax_from
+
+    tax_amount = tax_from_rate(cost_dec, tax_rate)
+    amount_with_tax = with_tax_from(cost_dec, tax_amount)
+
     # 固定资产采购不直接结转损益, 已月结只警告; 正式执行由命令层拒绝
     is_closed, date_warnings = _check_business_date(purchase_date_str, "create_fixed_asset")
 
@@ -1328,6 +1358,11 @@ def _fixed_asset_prepare(arguments: dict) -> dict:
         "cost_dec": cost_dec,
         "salvage_rate": salvage_rate,
         "useful_life": useful_life,
+        "tax_rate": tax_rate,
+        "tax_amount": tax_amount,
+        "amount_with_tax": amount_with_tax,
+        "payment_method": payment_method,
+        "advancer_name": advancer_name,
         "monthly_depreciation": ((cost_dec * (Decimal("1") - salvage_rate)) / Decimal(str(useful_life))).quantize(Q2, rounding=ROUND_HALF_UP),
         "is_closed": is_closed,
         "warnings": date_warnings,
@@ -1349,8 +1384,11 @@ def _fixed_asset_hint(monthly: float, long_form: bool) -> str:
 
 def _fixed_asset_preview(payload: dict) -> tool_spec.Preview:
     monthly = float(payload["monthly_depreciation"])
+    credit_account = "2241 其他应付款(个人垫付)" if payload["payment_method"] == "private_advance" else "2202 应付账款"
     return tool_spec.Preview(
-        amount_with_tax=payload["cost_dec"],
+        amount_with_tax=payload["amount_with_tax"],
+        tax_amount=payload["tax_amount"],
+        amount_without_tax=payload["cost_dec"],
         extra={
             "name": payload["name"],
             "purchase_date": payload["purchase_date_str"],
@@ -1358,6 +1396,10 @@ def _fixed_asset_preview(payload: dict) -> tool_spec.Preview:
             "category": payload["category"],
             "salvage_rate": float(payload["salvage_rate"]),
             "useful_life": payload["useful_life"],
+            "tax_rate": float(payload["tax_rate"]),
+            "payment_method": payload["payment_method"],
+            "advancer_name": payload["advancer_name"],
+            "credit_account": credit_account,
             "monthly_depreciation": monthly,
             "warnings": payload["warnings"],
         },
@@ -1367,7 +1409,7 @@ def _fixed_asset_preview(payload: dict) -> tool_spec.Preview:
 
 def _fixed_asset_execute(payload: dict):
     from schemas.finance import FixedAssetCreate
-    from crud.finance.fixed_assets import create_fixed_asset as _create_fa
+    from commands.fixed_asset_commands import CreateFixedAssetWithJournal
 
     if payload["is_closed"]:
         raise _period_closed(payload["purchase_date_str"], "直接补录", payload["warnings"])
@@ -1381,12 +1423,17 @@ def _fixed_asset_execute(payload: dict):
         useful_life=payload["useful_life"],
         depreciation_method="年限平均法",
         start_date=payload["purchase_date_str"],
+        accumulated_depreciation=Decimal("0"),
         status="在用",
+        tax_rate=payload["tax_rate"],
+        payment_method=payload["payment_method"],
+        advancer_name=payload["advancer_name"] or None,
     )
 
-    # create_fixed_asset 是直接函数调用 (非 Command)，走 run_write 自带事务与写权限。
-    return tool_dispatcher.run_write(
-        lambda db, aid: _create_fa(db, aid, data, operator="ai"))
+    # 建卡与过账都交给命令层唯一入口 CreateFixedAssetWithJournal：
+    # 直调 crud 会建出没有凭证、没有垫付明细的资产（账实不符）。
+    return tool_dispatcher.execute_command(
+        CreateFixedAssetWithJournal, data=data, advancer_name=payload["advancer_name"])
 
 
 CREATE_FIXED_ASSET = tool_spec.WriteTool(
@@ -1394,8 +1441,11 @@ CREATE_FIXED_ASSET = tool_spec.WriteTool(
     prepare=_fixed_asset_prepare,
     preview=_fixed_asset_preview,
     execute=_fixed_asset_execute,
-    amount=lambda payload: payload["cost_dec"],
-    after_result=lambda result, payload: {"monthly_depreciation": float(payload["monthly_depreciation"])},
+    amount=lambda payload: payload["amount_with_tax"],
+    after_result=lambda result, payload: {
+        "asset_id": result.id, "asset_code": result.asset_code,
+        "monthly_depreciation": float(payload["monthly_depreciation"]),
+    },
     warnings=lambda result, payload: payload["warnings"],
     hint=lambda result, payload: _fixed_asset_hint(float(payload["monthly_depreciation"]), long_form=True),
 )
@@ -1408,12 +1458,14 @@ def create_fixed_asset(arguments: dict) -> dict:
 
     参数:
         name: str  资产名称
-        cost: float  原值
+        cost: float  原值（不含税口径；无票/小规模采购传含税全额并让 tax_rate=0）
         purchase_date: str  采购日期 (YYYY-MM-DD)
         useful_life: int  使用寿命 (月)，必须显式传
         salvage_rate: float  残值率，必须显式传
         category: str  资产类别，必须显式传 (完整合法值见工具 schema 的 enum，真相源 enums.ASSET_CATEGORIES)
-        notes: str  备注 (用于生成 asset_code)
+        tax_rate: float  税率，必须显式传 (无税传 0)；> 0 时税额单列进项 222102
+        payment_method: str  付款方式，必须显式传: company=公司采购(贷2202) | private_advance=个人垫付(贷2241)
+        advancer_name: str  实际垫付人姓名，payment_method=private_advance 时必填
     """
     return tool_spec.run(CREATE_FIXED_ASSET, arguments)
 
@@ -2440,20 +2492,25 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
                 warnings.append(f"费用 id={entity_id} 已红冲过, 重复红冲无效。")
 
         elif entity_type in (EntityType.RECEIPT.value, EntityType.PAYMENT.value):
-            cls = models.Receipt if entity_type == EntityType.RECEIPT.value else models.Payment
-            date_field = "receipt_date_l1" if entity_type == EntityType.RECEIPT.value else "payment_date_l1"
+            from services.reversal_status import payment_is_reversed, receipt_is_reversed
+
+            is_receipt = entity_type == EntityType.RECEIPT.value
+            cls = models.Receipt if is_receipt else models.Payment
+            date_field = "receipt_date_l1" if is_receipt else "payment_date_l1"
             obj = db.query(cls).filter(cls.id == entity_id).first()
             if not obj:
-                if entity_type == EntityType.RECEIPT.value:
+                if is_receipt:
                     raise BusinessError(code=ErrorCode.RECEIPT_NOT_FOUND,
                                         data={'receipt_id': entity_id})
                 raise BusinessError(code=ErrorCode.PAYMENT_NOT_FOUND,
                                     data={'payment_id': entity_id})
-            already_reversed = bool(obj.is_reversed)
+            # 收付款没有 is_reversed 列；冲红痕迹是反向单，判定只走唯一入口
+            already_reversed = (receipt_is_reversed(db, obj) if is_receipt
+                                else payment_is_reversed(db, obj))
             original_date = getattr(obj, date_field, None)
             original = {
                 # 金额缺值是 None 不是 0：0 会被读成「这笔钱是 0」，与「没记录金额」是两件事
-                "id": obj.id, "amount": float(obj.amount) if obj.amount is not None else None,
+                "id": obj.id, "amount": float(obj.amount_l1) if obj.amount_l1 is not None else None,
                 "is_reversed": already_reversed,
                 "date": original_date.isoformat() if original_date else None,
             }
@@ -2886,18 +2943,37 @@ def add_supplier(arguments: dict) -> dict:
 def add_bank_account(arguments: dict) -> dict:
     """新增单个银行账户 (写操作)。
 
+    开户余额固定为 0：期初银行存款必须走期初余额流程（自动过账到 1002），
+    不在开户时录入。
+
     参数:
         bank_name: str  银行名称
-        account_number: str  账号
+        account_number: str  银行账号
+        description: str  描述 (选填)
     """
-    import models
-    bank_name = arguments.get("bank_name")
+    from schemas.bank import BankAccountCreate
+    from commands.bank_commands import CreateBankAccount
+
+    bank_name = (arguments.get("bank_name") or "").strip()
     if not bank_name:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'bank_name 必填'})
-    return _add_single_entity(
-        models.BankAccount, arguments, "bank_account",
-        lambda a: {"bank_name": bank_name, "account_number": a.get("account_number", "")}
+    account_number = (arguments.get("account_number") or "").strip()
+    if not account_number:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={'details': 'account_number 必填：银行账号为空时账户无法使用'})
+    # 余额原样交给命令层：开户余额为 0、期初走 OpeningBalance 的规则只在
+    # CreateBankAccount 一处，工具不另写一份判定。
+    balance = arguments.get("balance")
+    data = BankAccountCreate(
+        bank_name=bank_name,
+        account_number=account_number,
+        balance=Decimal(str(balance)) if balance is not None else Decimal("0"),
+        description=arguments.get("description", ""),
     )
+    # 开户走命令层：balance_l4 是 L4 派生列（NOT NULL），由 CreateBankAccount 置 0、
+    # 首个账户同步期初银行存款并写审计；直插 ORM 会漏掉 balance_l4 与审计。
+    result = tool_dispatcher.execute_command(CreateBankAccount, data=data)
+    return {"ok": True, "bank_account": _safe_serialize(result)}
 
 
 # ══════════════════════════════════════════════════════════════
@@ -3174,50 +3250,72 @@ def _certify_prepare(arguments: dict) -> dict:
     invoice_id = arguments.get("invoice_id")
     if not invoice_id:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'invoice_id 必填'})
-    return {"invoice_id": invoice_id}
+    certification_date = (arguments.get("certification_date") or "").strip()
+    if not certification_date:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "certification_date 必填（YYYY-MM-DD）：认证日期是外部事实，必须由用户提供",
+                  "field": "certification_date"},
+            ai_instruction="STOP_RETRYING. 先向用户确认实际认证日期，再重试；不得用今天或任意日期代替。")
+    return {"invoice_id": invoice_id, "certification_date": certification_date}
 
 
 def _certify_preview(payload: dict) -> tool_spec.Preview:
-    return tool_spec.Preview(
-        extra={"invoice_id": payload["invoice_id"]},
-        accounting_hint=_CERTIFY_HINT,
-    )
-
-
-def _certify_execute(payload: dict) -> dict:
     import models
 
     invoice_id = payload["invoice_id"]
 
-    def _certify(db, aid):
+    def _read(db, aid):
         inv = db.query(models.Invoice).filter(
             models.Invoice.id == invoice_id,
             models.Invoice.account_id == aid,
         ).first()
         if not inv:
             raise BusinessError(code=ErrorCode.INVOICE_NOT_FOUND, data={'invoice_id': invoice_id})
-        if inv.direction != "in":
-            raise BusinessError(code=ErrorCode.INVOICE_CERTIFICATION_INVALID, data={'details': '只能认证进项发票 (direction=in)'})
-        if inv.invoice_type != "special":
-            raise BusinessError(code=ErrorCode.INVOICE_CERTIFICATION_INVALID, data={'details': '只能认证专票 (invoice_type=special)'})
-        if inv.certification_status_l3 == "certified":
-            return {"status": "already_certified", "invoice_no": inv.invoice_no}
-        inv.certification_status_l3 = "certified"
-        return {"status": "certified", "invoice_no": inv.invoice_no,
-                "tax_amount": float(inv.tax_amount_l1) if inv.tax_amount_l1 else 0}
+        return {
+            "invoice_no": inv.invoice_no,
+            "direction": inv.direction,
+            "invoice_type": inv.invoice_type,
+            "certification_status": inv.certification_status_l3,
+            # 税额缺值回 None，不显示 0（G-54）
+            "tax_amount": float(inv.tax_amount_l1) if inv.tax_amount_l1 is not None else None,
+        }
 
-    return tool_dispatcher.run_write(_certify)
+    facts = tool_dispatcher.run_readonly(_read)
+    return tool_spec.Preview(
+        extra={**facts, "invoice_id": invoice_id,
+               "certification_date": payload["certification_date"]},
+        accounting_hint=_CERTIFY_HINT,
+    )
+
+
+def _certify_execute(payload: dict) -> dict:
+    from commands.orders import CertifyInvoice
+
+    # 只走命令层：命令会校验方向/票种、要求认证日期、写审计，并对无票采购补记价税分离。
+    return tool_dispatcher.execute_command(
+        CertifyInvoice, invoice_id=payload["invoice_id"],
+        certification_date=payload["certification_date"])
 
 
 def _certify_shape(result, payload: dict) -> dict:
-    out = {"ok": True, "operation": "certify_invoice", "result": _safe_serialize(result)}
-    # 只有真正认证成功才给会计提示；重复认证保持原样（改造前该分支就没有提示）
-    if result["status"] == "certified":
-        # 税额缺值不能显示 0：0 会让用户以为「这张票没有进项税」，
-        # 与「系统没取到税额」是两件事（G-54）。
-        tax = result.get("tax_amount")
-        tax_text = tax if tax is not None else "（税额未取到，请核对发票）"
-        out["accounting_hint"] = f"发票 {result['invoice_no']} 认证完成，进项税 {tax_text} 可于下期抵扣。"
+    invoice = result
+    certification_date = getattr(invoice, "certification_date_l3", None)
+    # 税额缺值不回 0：0 会让用户以为「这张票没有进项税」（G-54）
+    tax = invoice.tax_amount_l1
+    out = {
+        "ok": True,
+        "operation": "certify_invoice",
+        "result": {
+            "status": "certified",
+            "invoice_id": invoice.id,
+            "invoice_no": invoice.invoice_no,
+            "certification_date": certification_date.isoformat() if certification_date else None,
+            "tax_amount": float(tax) if tax is not None else None,
+        },
+    }
+    tax_text = f"{float(tax):.2f}" if tax is not None else "（税额未取到，请核对发票）"
+    out["accounting_hint"] = f"发票 {invoice.invoice_no} 认证完成，进项税 {tax_text} 可于下期抵扣。"
     return out
 
 
@@ -3233,10 +3331,11 @@ CERTIFY_INVOICE = tool_spec.WriteTool(
 def certify_invoice(arguments: dict) -> dict:
     """认证进项发票（将认证状态改为 certified，使进项税可抵扣）。
 
-    调用路径: 直接更新 invoice.certification_status_l3
+    调用路径: dispatch(CertifyInvoice(invoice_id, certification_date))
 
     参数:
         invoice_id: int  发票ID
+        certification_date: str  认证日期 YYYY-MM-DD，必须由用户提供
     """
     return tool_spec.run(CERTIFY_INVOICE, arguments)
 
@@ -3658,9 +3757,10 @@ TOOL_TEMPLATES = [
                 "bank_account": {
                     "type": "object",
                     "properties": {
-                        "bank_name": {"type": "string"},
-                        "account_number": {"type": "string"},
+                        "bank_name": {"type": "string", "description": "银行名称"},
+                        "account_number": {"type": "string", "description": "银行账号"},
                     },
+                    "description": "开户余额固定为 0；期初银行存款走期初余额流程",
                 },
             },
         },
@@ -3858,24 +3958,31 @@ TOOL_TEMPLATES = [
         "name": "create_fixed_asset",
         "description": (
             "用户说「买了一台电脑」「录入固定资产」「设备入账」时用本 tool。"
-            "会计影响: 借:固定资产 贷:应付账款(公司采购)/其他应付款(个人垫付)。"
+            "会计影响: 借:固定资产 贷:应付账款(公司采购)/其他应付款(个人垫付)；有税率时另借进项税额。"
+            "建卡与过账同事务落库，建出资产就一定有成对凭证。"
             "次月起按月计提折旧: 借:管理费用 贷:累计折旧 (每月金额 = 原值×(1-残值率)÷使用寿命)。"
-            "支持 dry_run 预演 (会返回 monthly_depreciation 字段)。"
+            "支持 dry_run 预演 (返回税额、价税合计、贷方科目、monthly_depreciation)。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "资产名称"},
-                "cost": {"type": "number", "description": "原值"},
+                "cost": {"type": "number", "description": "原值（不含税口径；无票/小规模传含税全额并让 tax_rate=0）"},
                 "purchase_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "useful_life": {"type": "integer", "description": "使用寿命(月)，必须按资产类别与用户约定显式传"},
                 "salvage_rate": {"type": "number", "description": "残值率（如 0.05），必须显式传"},
                 "category": {"type": "string", "enum": ASSET_CATEGORIES,
                              "description": "资产类别，必须按用户描述从清单里选定，系统不给默认类别"},
-                "notes": {"type": "string"},
+                "tax_rate": {"type": "number",
+                             "description": "税率（如 0.13）；无税/小规模传 0，不传即拒"},
+                "payment_method": {"type": "string", "enum": PAYMENT_METHOD_VALUES,
+                                   "description": "付款方式: company=公司采购(贷2202) | private_advance=个人垫付(贷2241)"},
+                "advancer_name": {"type": "string",
+                                  "description": "实际垫付人姓名，payment_method=private_advance 时必填"},
                 "dry_run": {"type": "boolean", "default": False},
             },
-            "required": ["name", "cost", "purchase_date", "useful_life", "salvage_rate", "category"],
+            "required": ["name", "cost", "purchase_date", "useful_life", "salvage_rate", "category",
+                         "tax_rate", "payment_method"],
         },
     },
     {
@@ -4162,14 +4269,18 @@ TOOL_TEMPLATES = [
     },
     {
         "name": "add_bank_account",
-        "description": "新增单个银行账户 (写操作)。",
+        "description": (
+            "新增单个银行账户 (写操作)。开户余额固定为 0；"
+            "期初银行存款必须走期初余额流程（自动过账 1002），不在开户时录入。"
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "bank_name": {"type": "string"},
-                "account_number": {"type": "string"},
+                "bank_name": {"type": "string", "description": "银行名称"},
+                "account_number": {"type": "string", "description": "银行账号"},
+                "description": {"type": "string", "description": "描述（选填）"},
             },
-            "required": ["bank_name"],
+            "required": ["bank_name", "account_number"],
         },
     },
     # ── 14. 上下文恢复 ──
@@ -4245,15 +4356,18 @@ TOOL_TEMPLATES = [
         "name": "certify_invoice",
         "description": (
             "认证进项专票，认证后进项税额可于下期抵扣。"
-            "只能认证进项(direction=in)专票(invoice_type=special)。"
+            "只能认证进项(direction=in)专票(invoice_type=special)，销项票不需要认证。"
+            "认证日期是外部事实，必须由用户提供。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "invoice_id": {"type": "integer", "description": "发票 ID"},
+                "certification_date": {"type": "string",
+                                      "description": "认证日期 YYYY-MM-DD，从税务平台/勾选记录抄录，不自动填今天"},
                 "dry_run": {"type": "boolean", "default": False},
             },
-            "required": ["invoice_id"],
+            "required": ["invoice_id", "certification_date"],
         },
     },
     {

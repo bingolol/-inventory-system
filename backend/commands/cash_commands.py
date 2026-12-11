@@ -41,6 +41,7 @@ from services.expense_payment_allocations import allocation_rows, create_payment
 from services.expense_entry import resolve_payment_status, validate_expense_entry
 from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
 from services.receivable_status import recalculate_sale_order_status
+from services.reversal_status import payment_is_reversed, receipt_is_reversed
 from utils import to_decimal, Q2
 from utils.price import ROUND_HALF_UP
 from utils.period import period_hash
@@ -604,33 +605,17 @@ def _receipt_payload_matches(receipt: Receipt, data: ReceiptCreate) -> bool:
     )
 
 
-def _payment_is_reversed(db: Any, payment: Payment) -> bool:
-    return db.query(Payment.id).filter(
-        Payment.account_id == payment.account_id,
-        Payment.amount_l1 < 0,
-        Payment.description == f"冲销付款 #{payment.id}",
-    ).first() is not None
-
-
-def _receipt_is_reversed(db: Any, receipt: Receipt) -> bool:
-    return db.query(Receipt.id).filter(
-        Receipt.account_id == receipt.account_id,
-        Receipt.amount_l1 < 0,
-        Receipt.description == f"冲销收款 #{receipt.id}",
-    ).first() is not None
-
-
 def _resolve_payment_idempotency(db: Any, account_id: int, data: PaymentCreate):
     """键家族/加代/冲红感知解析在 idempotency 模块；这里只声明付款的键与冲红谓词。"""
     return idempotency.resolve_key_family(
         db, Payment, account_id, _payment_idempotency_key(data),
-        is_reversed=lambda row: _payment_is_reversed(db, row))
+        is_reversed=lambda row: payment_is_reversed(db, row))
 
 
 def _resolve_receipt_idempotency(db: Any, account_id: int, data: ReceiptCreate):
     return idempotency.resolve_key_family(
         db, Receipt, account_id, _receipt_idempotency_key(data),
-        is_reversed=lambda row: _receipt_is_reversed(db, row))
+        is_reversed=lambda row: receipt_is_reversed(db, row))
 
 
 def _duplicate_payment_result(db: Any, account_id: int, payment: Payment, data: PaymentCreate):
@@ -1165,7 +1150,25 @@ class CreatePaymentHandler(CommandHandler):
                 description=advance_desc,
             )
 
-        post_journal(db, account_id, EntityType.PAYMENT.value, journal_source)
+        try:
+            post_journal(db, account_id, EntityType.PAYMENT.value, journal_source)
+        except BusinessError as exc:
+            # 公司付款无银行账户时会落到 1001 库存现金；空账本现金为 0，引擎抛余额不足。
+            # 余额硬校验不改，但错误要说清三条出路，不能让用户看到「库存现金不足」无从下手。
+            if (bank_account_id is None
+                    and (exc.data or {}).get("accounting_code") == "INSUFFICIENT_BALANCE"):
+                raise BusinessError(
+                    code=exc.code,
+                    data={
+                        **exc.data,
+                        "details": "账本没有可用的付款资金来源：没有指定银行账户，库存现金余额也不足。"
+                                   "请先开户并录期初余额（1002），或先录库存现金期初（1001）；"
+                                   "个人代垫请改用 payment_method=private_advance。",
+                    },
+                    ai_instruction="STOP_RETRYING. 付款不能凭空发生。先问用户：开户并录期初余额、"
+                                   "录库存现金期初，还是这笔钱实际是个人垫付（private_advance）。",
+                ) from exc
+            raise
 
         db.flush()
         log_note = f"创建付款: {data.payment_type} {data.amount}"
