@@ -722,6 +722,9 @@ def adjust_inventory(arguments: dict) -> dict:
         approved=data.approved,
         disposition=data.disposition,
         gain_account_code=data.gain_account_code,
+        # 确认闸的令牌随参数回顾：MCP server 也会把它放进上下文，这里显式传一份，
+        # 让不经 server 的直调（测试、脚本）走同一条放行路径。
+        confirm_token=arguments.get("confirm_token"),
     )
     if not inv:
         raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
@@ -736,6 +739,8 @@ def adjust_inventory(arguments: dict) -> dict:
             "库存已调整：盘盈/盘亏金额先挂 1901 待处理财产损溢过渡，不直接进损益；"
             "approved=true 时已在同一事务内完成 1901 → 损益/应收转销（不可逆）；"
             "approved=false 时要转销必须另调 approve_inventory_adjustment，并带上本次返回的 adjustment_id。"
+            "期初建账补存货不是本工具的用途：那会把业主自有存货记成盘盈，转销后冲减管理费用、虚增利润；"
+            "期初请用 create_opening_balance。"
         ),
     }
 
@@ -754,6 +759,7 @@ def approve_inventory_adjustment(arguments: dict) -> dict:
         disposition=data.disposition,
         approve_date=data.approve_date,
         gain_account_code=data.gain_account_code,
+        confirm_token=arguments.get("confirm_token"),
     )
     return {
         "ok": True,
@@ -6594,9 +6600,15 @@ TOOL_TEMPLATES += [
         'description': (
             "库存盘点调整：把商品库存改成指定数量（quantity 是调整后的目标数量，不是增减量）。"
             "与网页 PUT /api/inventory/{product_id} 是同一个命令入口。"
+            "【不要拿它建期初库存】给账套补建期初存货请用 create_opening_balance"
+            "（借 1405 库存商品，贷 实收资本/利润分配）。MCP 侧没有「新增商品带初始库存」的工具，"
+            "期初一律走 create_opening_balance。"
+            "用本工具补期初会把业主自己投进来的存货记成「白得的货」：盘盈转销贷记管理费用，"
+            "费用被冲减、利润凭空抬高，而且账上留的是盘点单痕迹，不是建账痕迹。"
             "盘盈盘亏金额先挂 1901 待处理财产损溢过渡，默认不直接进损益；"
             "approved=true 时在同一事务内完成 1901 → 损益/应收转销。"
-            "转销不可逆，本工具没有确认闸：调用前必须先把商品、目标数量、日期与原因与用户核对并取得明确同意。"
+            "本工具已纳入确认闸：调用后返回 pending_confirmation，用户在前端点确认后，"
+            "带 confirm_token 重试才真正落地。"
             "返回的 adjustment_id 是后续审批转销（approve_inventory_adjustment）的唯一凭据，必须原样保留。"
             "命令层按既有规则拒绝时（数量为负、缺原因、缺日期、盘盈无成本、盘亏无账面平均成本），"
             "不要改小数量或换商品硬试，把拒绝原因原样告诉用户。"
@@ -6608,8 +6620,9 @@ TOOL_TEMPLATES += [
         'description': (
             "库存盘盈盘亏审批转销：把先前挂在 1901 待处理财产损溢的盘点调整转到损益/应收科目。"
             "与网页 POST /api/inventory/{product_id}/approve 是同一个命令入口。"
-            "审批转销不可逆，也没有对应的撤销工具，本工具没有确认闸："
-            "调用前必须先把 adj_id、处置方式与审批日期与用户核对并取得明确同意。"
+            "审批转销不可逆，也没有对应的撤销工具；本工具已纳入确认闸："
+            "调用后返回 pending_confirmation，用户在前端点确认后带 confirm_token 重试才落地，"
+            "拿到 pending_confirmation 不等于已执行。"
             "adj_id 必须取自 adjust_inventory 返回的 adjustment_id，同一 adj_id 只能审批一次，重复审批会被拒绝；"
             "已冲红的调整不能审批；处置方式必须与调整方向一致（盘亏 management/compensation/abnormal，盘盈 gain），"
             "方向不符会被拒绝。审批只转销 1901 过渡金额，不改库存数量。"

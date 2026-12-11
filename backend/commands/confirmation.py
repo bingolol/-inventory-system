@@ -11,16 +11,21 @@
 ----------
 1. 命令在自己的契约里声明 `confirmation=ConfirmationDecl(summary=...)`，表明这是
    不可逆操作。
-2. dispatch 走到闸时，若本次调用带了 `confirm_token`，说明用户已在前端点过确认：
-   校验令牌与命令一致后放行。
-3. 没带令牌：落一条待确认记录（形状是「命令类名 + 参数」而不是 HTTP 请求），
-   抛 `ConfirmationRequired`，由调用方（MCP 工具 / 路由）翻译成「已提交待确认」。
+2. dispatch 走到闸时，若本次调用带了 `confirm_token`：校验令牌与命令一致、
+   且该记录已由前端写入批准时间，才放行并消费令牌。
+3. 没带令牌或没批准：落一条待确认记录（形状是「命令类名 + 参数」而不是 HTTP
+   请求），抛 `ConfirmationRequired`，由调用方（MCP 工具 / 路由）翻译成
+   「已提交待确认」。
 
-为什么存命令而不是存 HTTP 请求
-------------------------------
-存 HTTP 请求的旧做法要求确认后重放一次 HTTP 调用，而 MCP 没有 HTTP 可重放。
-存命令形状后，确认端点在同一个进程里直接 `dispatch` 同一条命令即可，
-两个入口共用一条重放路径，也不再需要「伪造一个 user 请求头」这种绕法。
+确认之后谁来执行
+----------------
+确认端点只把记录标成「已批准」，不执行命令。执行仍由发起方带同一张令牌重试
+`dispatch` 完成——工具按自己的入参重建命令，回执就是工具原本的结构。之所以不在
+确认端点里按 payload 反推命令：反推要处理嵌套对象、Decimal、缺字段等映射，得到的
+是一条「看起来等价」的命令，而工具手上本来就有最原始的入参。
+
+令牌不是放行凭据，`approved_at` 才是：令牌会随工具返回回传给 AI（否则 AI 无法
+带令牌重试），手握令牌不等于有人点过确认。
 """
 
 from __future__ import annotations
@@ -88,6 +93,13 @@ IRREVERSIBLE_COMMANDS: dict[str, str] = {
     "CancelOrder": "取消{order_type}单 #{order_id}",
     "ReturnOrder": "退货{order_type}单 #{order_id}",
     "DisposeFixedAsset": "处置固定资产 #{asset_id}",
+    # 库存盘点类：盘点既改库存数量又出凭证，且「盘亏转管理费用、盘盈转营业外收入」
+    # 会直接改利润总额。纳入确认的理由不是金额大小，而是它常常被当成「补库存」
+    # 随手调用——期初建账应走期初余额/商品初始库存，走盘点会把业主自有存货记成
+    # 白得的货并冲减管理费用，利润被凭空抬高。审批转销是 1901 → 损益的最终一步，
+    # 系统没有对应的撤销命令，必须确认。
+    "AdjustInventory": "盘点调整商品 #{product_id} 库存至 {quantity}（原因：{reason}）",
+    "ApproveInventoryAdjustment": "盘盈盘亏转销 调整单 #{adj_id}（不可撤销）",
     # 删除类
     "DeleteExpense": "删除费用 #{expense_id}",
     "DeleteProduct": "删除商品 #{product_id}",
@@ -124,7 +136,8 @@ def _render_summary(template: str, cmd: Any) -> str:
                        "invoice_id", "bank_transaction_id", "transaction_id", "move_id",
                        "advance_id", "repayment_id", "allocation_id", "transfer_id",
                        "adjustment_id", "depreciation_id", "asset_id", "product_id",
-                       "partner_id", "tx_id", "bank_account_id", "intake_id"):
+                       "partner_id", "tx_id", "bank_account_id", "intake_id",
+                       "quantity", "reason", "adj_id"):
         if hasattr(cmd, field_name):
             values[field_name] = getattr(cmd, field_name)
     return template.format_map(values)
@@ -142,7 +155,12 @@ class ConfirmationRequired(Exception):
 
 @dataclass
 class PendingCommand:
-    """一条待确认的命令记录（内存态，落库由 store 负责）。"""
+    """一条待确认的命令记录（内存态，落库由 store 负责）。
+
+    `approved_at` 是闸门的真正判据：令牌只证明「知道这条待确认记录」，不能
+    证明「有人点过确认」。令牌会回传给 AI（否则它无法重试），所以放行必须看
+    前端写入的批准时间，而不是「调用方手里有没有令牌」。
+    """
 
     token: str
     command_name: str
@@ -151,6 +169,11 @@ class PendingCommand:
     created_at: float = 0.0
     account_id: Optional[int] = None
     operator: str = ""
+    approved_at: float = 0.0
+
+    @property
+    def approved(self) -> bool:
+        return self.approved_at > 0
 
 
 def new_token() -> str:
@@ -158,10 +181,11 @@ def new_token() -> str:
 
 
 def serialize_command(cmd: Any) -> dict:
-    """把命令的可重建参数抽出来：只取简单类型，复杂对象交给调用方显式处理。
+    """把命令参数抽成可 JSON 化的快照，随待确认记录一起存下来。
 
-    参数里出现不能 JSON 化的对象时直接失败，不静默丢弃——丢一个参数会让
-    确认后的重放变成「少参数的另一次操作」，比不确认更危险。
+    这份快照只用于让用户看清「被拦下的是哪一笔操作」，不用于重建命令执行：
+    执行由发起方带令牌重试完成。参数里出现不能 JSON 化的对象时仍然直接失败，
+    不静默丢弃——半份参数会让待确认记录描述的操作与实际不符。
     """
     from dataclasses import fields, is_dataclass
 
@@ -240,9 +264,18 @@ class PendingCommandStore:
                 "  payload TEXT,"
                 "  account_id INTEGER,"
                 "  operator VARCHAR(100),"
-                "  created_at REAL NOT NULL"
+                "  created_at REAL NOT NULL,"
+                "  approved_at REAL NOT NULL DEFAULT 0"
                 ")"
             ))
+            # 老库已有该表时上面的 IF NOT EXISTS 是空操作，列不会补上；
+            # 按列存在性补一次，避免「升级后写 approved_at 报 no such column」。
+            columns = {row[1] for row in conn.execute(
+                text("PRAGMA table_info(" + self.TABLE + ")")).fetchall()}
+            if "approved_at" not in columns:
+                conn.execute(text(
+                    "ALTER TABLE " + self.TABLE +
+                    " ADD COLUMN approved_at REAL NOT NULL DEFAULT 0"))
             conn.commit()
         self._table_db = db_key
 
@@ -275,8 +308,10 @@ class PendingCommandStore:
                          {"t": record.token})
             conn.execute(text(
                 "INSERT INTO " + self.TABLE + " "
-                "(token, command_name, summary, payload, account_id, operator, created_at) "
-                "VALUES (:token, :name, :summary, :payload, :account_id, :operator, :ca)"
+                "(token, command_name, summary, payload, account_id, operator, "
+                " created_at, approved_at) "
+                "VALUES (:token, :name, :summary, :payload, :account_id, :operator, "
+                "        :ca, :approved_at)"
             ), {
                 "token": record.token,
                 "name": record.command_name,
@@ -285,8 +320,27 @@ class PendingCommandStore:
                 "account_id": record.account_id,
                 "operator": record.operator,
                 "ca": record.created_at,
+                "approved_at": record.approved_at,
             })
             conn.commit()
+
+    def approve(self, token: str) -> bool:
+        """标记「用户已在前端点过确认」；返回是否命中一条未过期的待确认记录。
+
+        只写批准时间，不执行命令：执行仍由调用方带令牌重试完成，两条入口
+        （前端/MCP）共用同一条落地路径，后端不必按 payload 重建命令。
+        """
+        from middleware.confirm_middleware import _bypass_write_guard
+        from sqlalchemy import text
+
+        self._ensure_table()
+        with _bypass_write_guard(), self._engine_connect() as conn:
+            result = conn.execute(text(
+                "UPDATE " + self.TABLE + " SET approved_at = :now "
+                "WHERE token = :t AND approved_at <= 0"
+            ), {"now": time.time(), "t": token})
+            conn.commit()
+            return result.rowcount > 0
 
     def get(self, token: str) -> Optional[PendingCommand]:
         from sqlalchemy import text
@@ -294,7 +348,8 @@ class PendingCommandStore:
         self._ensure_table()
         with self._engine_connect() as conn:
             row = conn.execute(text(
-                "SELECT command_name, summary, payload, account_id, operator, created_at "
+                "SELECT command_name, summary, payload, account_id, operator, "
+                "       created_at, approved_at "
                 "FROM " + self.TABLE + " WHERE token = :t"
             ), {"t": token}).fetchone()
         if row is None:
@@ -310,6 +365,7 @@ class PendingCommandStore:
             created_at=row[5],
             account_id=row[3],
             operator=row[4] or "",
+            approved_at=row[6] or 0.0,
         )
 
     def remove(self, token: str) -> None:
@@ -329,12 +385,16 @@ class PendingCommandStore:
         now = time.time()
         with self._engine_connect() as conn:
             rows = conn.execute(text(
-                "SELECT token, command_name, summary, account_id, operator, created_at "
+                "SELECT token, command_name, summary, account_id, operator, "
+                "       created_at, approved_at "
                 "FROM " + self.TABLE + " ORDER BY created_at DESC"
             )).fetchall()
         return [
             {
                 "token": row[0],
+                # 与 HTTP 形状的清单字段对齐：前端对话框只认 confirm_token，
+                # 两种形状都给出同名字段，前端不必按形状分叉取键。
+                "confirm_token": row[0],
                 "kind": "command",
                 "command_name": row[1],
                 "summary": row[2],
@@ -342,6 +402,7 @@ class PendingCommandStore:
                 "operator": row[4],
                 "created_at": row[5],
                 "expires_at": row[5] + TOKEN_TTL,
+                "approved": bool(row[6]),
             }
             for row in rows
             if now - row[5] <= TOKEN_TTL

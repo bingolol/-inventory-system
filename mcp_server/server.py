@@ -125,8 +125,9 @@ async def call_tool(name: str, arguments: dict):
             result = handler(arguments)
         return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))]
     except ConfirmationRequired as pending:
-        # 不可逆操作没有确认过：不是失败，是「已提交待确认」。
-        # 前端会轮询 /api/confirm/pending 弹出确认框；用户确认后命令才真正执行。
+        # 不可逆操作没有用户确认过：不是失败，是「已提交待确认」。
+        # 令牌回传给 AI 是安全的——它只证明「知道这条记录」，放行看的是前端写入的
+        # 批准时间。AI 自己带令牌重试没有用户点过确认，闸会再拦一次。
         return CallToolResult(
             isError=False,
             content=[TextContent(
@@ -138,8 +139,9 @@ async def call_tool(name: str, arguments: dict):
                     "summary": pending.summary,
                     "expires_at": pending.expires_at,
                     "ai_instruction": (
-                        "该操作不可逆，已提交待用户确认，不要重复调用。"
-                        "告诉用户去界面确认；确认后系统会真正执行。"
+                        "该操作不可逆，未执行。请告诉用户到界面点确认；"
+                        "用户确认后再调用一次本工具，带上 confirm_token，命令才会真正落地。"
+                        "用户没确认前带令牌重试无效，只会再拿到一次待确认。"
                     ),
                 }, ensure_ascii=False, default=str),
             )],

@@ -194,6 +194,15 @@ def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
 
     已确认的调用由调用方在命令上带 `confirm_token`；令牌必须与本次命令一致，
     防止「确认 A 却执行了 B」。
+
+    令牌不是放行凭据，`approved_at` 才是：令牌会随工具返回回传给 AI（否则
+    AI 无法带令牌重试），手握令牌不等于有人点过确认。只有前端确认端点写入的
+    批准时间能让命令落地，AI 自己重复调用只会再拿到一次「待确认」。
+
+    只拦 AI：系统就两个操作入口，人在网页上点「确认调整」「确认红冲」这个动作
+    本身就是确认，再弹一次是让人确认自己的点击；AI 经 MCP 发起时没有人在按
+    按钮，才需要把请求送到前端等人点。判据取命令上的 operator（MCP 一律注入
+    'ai'），与 HTTP 中间件按 `X-Operator: ai` 判定的口径一致。
     """
     from .confirmation import (
         ConfirmationRequired, PendingCommand, TOKEN_TTL, declaration_for,
@@ -204,6 +213,9 @@ def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
     if declaration is None:
         return
 
+    if (getattr(cmd, "operator", "") or "") != "ai":
+        return
+
     # 测试与内部编排可在作用域内声明「用户已确认」；生产路径没有开关可开
     if is_auto_confirmed():
         return
@@ -212,9 +224,14 @@ def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
     if token:
         record = pending_command_store.get(token)
         if record is not None and record.command_name == type(cmd).__name__:
-            # 令牌有效且就是这条命令：消费掉，放行
-            pending_command_store.remove(token)
-            return
+            if record.approved:
+                # 令牌有效、就是这条命令、且用户已确认：消费掉，放行
+                pending_command_store.remove(token)
+                return
+            # 用户还没在前端点确认：沿用手上这张令牌再拦一次，不重复落记录，
+            # 免得每次重试都在待确认清单里堆一条同名项。
+            raise ConfirmationRequired(token=token, summary=record.summary,
+                                       expires_at=record.created_at + TOKEN_TTL)
 
     fresh = new_token()
     record = PendingCommand(

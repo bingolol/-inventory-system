@@ -1,11 +1,17 @@
 """
 确认操作路由
 
-提供三个 API 供前端管理待确认请求：
+提供接口供前端管理待确认请求：
 - GET  /api/confirm/pending       → 获取所有待确认请求列表
-- POST /api/confirm/{token}       → 确认执行（重放原始请求，返回实际结果）
+- POST /api/confirm/{token}       → 确认执行（HTTP 形状重放请求；命令形状只标批准）
 - DELETE /api/confirm/{token}     → 取消（丢弃请求）
 - GET  /api/confirm/{token}/status → 查询单个请求状态
+
+两种形状并存（见 commands/confirmation.py 的说明）：
+- kind="http"    ：旧的 HTTP 请求形状，确认后由本路由重放请求
+- kind="command" ：命令形状（MCP 工具调命令层被拦下产生的），确认后只写
+  `approved_at`，真正的执行由调用方带令牌重试完成——MCP 没有 HTTP 可重放，
+  后端也不需要按 payload 重建命令。
 """
 
 import json
@@ -18,21 +24,49 @@ logger = logging.getLogger("inventory")
 router = APIRouter()
 
 
+def _command_store():
+    from commands.confirmation import pending_command_store
+    return pending_command_store
+
+
 @router.get("/pending")
 def list_pending():
-    """获取所有待确认请求列表"""
-    return {"pending": confirm_store.list_pending()}
+    """获取所有待确认请求列表（两种形状合并）
+
+    命令形状是 AI 经 MCP 触发的：闸落在命令层，HTTP 中间件看不到它，
+    只查旧表会让这些待确认项永远不出现在用户面前。
+    """
+    pending = confirm_store.list_pending() + _command_store().list_pending()
+    pending.sort(key=lambda row: row.get("created_at") or 0)
+    for row in pending:
+        # 旧形状没有 kind 字段，统一补上，前端按 kind 决定按钮语义
+        row.setdefault("kind", "http")
+    return {"pending": pending}
 
 
 @router.get("/{token}/status")
 def get_status(token: str):
     """查询单个确认请求状态"""
+    record = _command_store().get(token)
+    if record is not None:
+        from commands.confirmation import TOKEN_TTL as COMMAND_TTL
+        return {
+            "status": "approved" if record.approved else "pending",
+            "kind": "command",
+            "confirm_token": token,
+            "command_name": record.command_name,
+            "summary": record.summary,
+            "created_at": record.created_at,
+            "expires_at": record.created_at + COMMAND_TTL,
+        }
+
     entry = confirm_store.get(token)
     if entry is None:
         return {"status": "not_found", "detail": "确认令牌不存在或已过期"}
     from middleware.confirm_middleware import TOKEN_TTL
     return {
         "status": "pending",
+        "kind": "http",
         "confirm_token": token,
         "method": entry["method"],
         "path": entry["path"],
@@ -45,6 +79,12 @@ def get_status(token: str):
 @router.delete("/{token}")
 def cancel_confirm(token: str):
     """取消待确认请求（用户拒绝执行）"""
+    record = _command_store().get(token)
+    if record is not None:
+        _command_store().remove(token)
+        logger.info("[Confirm] 用户已拒绝命令: %s (token=%s)", record.summary, token)
+        return {"message": f"已取消: {record.summary}", "status": "cancelled"}
+
     entry = confirm_store.get(token)
     if entry is None:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "确认令牌", "order_id": 0})
@@ -57,10 +97,31 @@ def cancel_confirm(token: str):
 
 @router.post("/{token}")
 async def confirm_execute(token: str, request: Request):
-    """确认执行：重放原始请求并返回实际结果
+    """确认执行
 
-    通过 httpx 将原始请求转发回本服务，绕过中间件再次拦截。
+    命令形状：只把记录标成「已批准」，不在这里执行。执行仍由发起方带令牌
+    重试完成，这样工具按自己的入参重建命令，返回结构就是工具原本的回执，
+    不需要从序列化 payload 反推一个可能不等价的命令。
+
+    HTTP 形状（历史遗留）：通过 httpx 将原始请求转发回本服务，绕过中间件再次拦截。
     """
+    record = _command_store().get(token)
+    if record is not None:
+        hit = _command_store().approve(token)
+        if not hit:
+            # 已被确认过或刚好过期：不重复批准，也不静默当成功
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                data={"order_type": "确认令牌", "order_id": 0})
+        logger.info("[Confirm] 用户已批准命令: %s (token=%s)", record.summary, token)
+        return {
+            "status": "approved",
+            "kind": "command",
+            "confirm_token": token,
+            "command_name": record.command_name,
+            "summary": record.summary,
+            "detail": "已允许执行。发起方带确认令牌重试后才会真正落地。",
+        }
+
     entry = confirm_store.get(token)
     if entry is None:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "确认令牌", "order_id": 0})
