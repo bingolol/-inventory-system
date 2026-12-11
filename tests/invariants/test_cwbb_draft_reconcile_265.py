@@ -353,3 +353,28 @@ class TestDraftStructuralContract:
         assert old.status_code == 200, old.text
         assert old.json() == plain.json()
         assert "_reconciliation" not in old.json()
+
+
+class TestProfitMismatchGate:
+    """#405 复审：利润表两路取数不一致必须抛 INCOME_STATEMENT_INVALID，不得静默出数。"""
+
+    def test_profit_mismatch_error_carries_both_profits_and_diff(self, db, book, monkeypatch):
+        import services.report_statements as statements_module
+        monkeypatch.setattr(
+            statements_module, "_ledger_independent_profit",
+            lambda *args, **kwargs: Decimal("123.45"))
+        with pytest.raises(BusinessError) as exc_info:
+            statements_module.read_income_statement(db, 1, "2026-06-01", "2026-06-30")
+        err = exc_info.value
+        assert err.code == ErrorCode.INCOME_STATEMENT_INVALID
+        assert Decimal(str(err.data["report_profit"])) == Decimal("2000")
+        assert Decimal(str(err.data["ledger_independent_profit"])) == Decimal("123.45")
+        assert Decimal(str(err.data["diff"])) == Decimal("1876.55")
+        assert "快照利润总额" in err.message
+        assert "总账独立直查利润总额" in err.message
+        assert "未过账" in err.message and "未过账" in err.ai_instruction
+
+    def test_matching_profit_passes_gate(self, db, book):
+        import services.report_statements as statements_module
+        result = statements_module.read_income_statement(db, 1, "2026-06-01", "2026-06-30")
+        assert Decimal(str(result["gross_profit_total"])) == Decimal("2000")

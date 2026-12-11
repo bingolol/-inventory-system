@@ -22,7 +22,8 @@ from models_finance import AccountMoveLine
 from operation_result import EntityType
 from reports.dsl import Field
 from reports.engine import ReportEngine
-from reports.reconcile import ReportReconciliation, values_for_reconcile
+from reports.reconcile import (
+    ReportReconciliation, independent_ledger_profit, values_for_reconcile)
 from services.report_reads import require_ledger_for_reports, require_report_field
 from utils import Q2, end_of_day, to_decimal
 from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
@@ -263,6 +264,14 @@ def read_balance_sheet(
 
 @reads(AccountMoveLine.debit_l2)
 @reads(AccountMoveLine.credit_l2)
+def _ledger_independent_profit(db: Any, snapshot: "LedgerSnapshot",
+                               start_dt: datetime, end_dt: datetime):
+    """独立 SQL 重算利润总额；保留模块级可替换点供测试模拟两路不一致。"""
+    return independent_ledger_profit(db, snapshot.ledger, start_dt, end_dt)
+
+
+@reads(AccountMoveLine.debit_l2)
+@reads(AccountMoveLine.credit_l2)
 @reads(BankTransaction.amount_l1)
 def read_income_statement(
     db: Any,
@@ -291,6 +300,27 @@ def read_income_statement(
     window = StatementWindow(bs_cutoff=end, period_start=start, period_end=end)
     result, snapshot = _execute(
         db, account_id, INCOME_STATEMENT, window, trace=trace, source_mode=source_mode)
+    # 利润总额硬校验（旧利润表生成器同款 INCOME_STATEMENT_INVALID 闸门）：
+    # 快照内存聚合与 SQL 直查是两条独立路径，差异超容差必须阻断，不得静默出数。
+    if snapshot.ledger is not None:
+        raw_profit = result["gross_profit_total"]
+        # trace=True 或 source_mode=both 时引擎输出 {"value": ...}，取内层读数
+        if isinstance(raw_profit, dict):
+            raw_profit = raw_profit["value"]
+        report_profit = to_decimal(raw_profit).quantize(
+            Q2, rounding=ROUND_HALF_UP)
+        ledger_profit = _ledger_independent_profit(db, snapshot, start, end)
+        diff = (report_profit - ledger_profit).quantize(Q2, rounding=ROUND_HALF_UP)
+        if abs(diff) > MONEY_TOLERANCE:
+            raise BusinessError(
+                code=ErrorCode.INCOME_STATEMENT_INVALID,
+                data={
+                    "report_profit": float(report_profit),
+                    "ledger_independent_profit": float(ledger_profit),
+                    "diff": float(diff),
+                    "period": f"{start_date} 至 {end_date}",
+                },
+            )
     if reconcile:
         _attach_reconciliation(
             result, db, snapshot, INCOME_STATEMENT, "income_statement", source_mode)

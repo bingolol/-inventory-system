@@ -10,7 +10,8 @@
 - 直接用 SQLAlchemy ORM 查 AccountMoveLine/Invoice/StockMove 等表
 - 应用相同的 bucket 过滤（PNL_EXCLUDED/BUSINESS_ONLY/INTERNAL_ONLY）
 - 应用相同的 cutoff（period_start/period_end 或 bs_cutoff）
-- OPENING / CLASSIFIED_SUM / TAX_BASE_PROFIT 跳过（无法独立验证）；
+- OPENING / CLASSIFIED_SUM 跳过（无法独立验证）；TAX_BASE_PROFIT 用独立 SQL
+  前缀聚合重算，供利润表硬校验与对账共用；
 
 输出：ReconciliationResult，每个字段带一个**验证身份**（`FieldEvidence`），
 汇总层的计数与 status 全部从身份派生——调用方不再自己减、自己补：
@@ -24,6 +25,7 @@
 （匹配或不匹配）、要么跳过。不存在「既自证又独立」或「跳过了但算通过」。
 """
 from dataclasses import dataclass, field as dc_field
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -32,7 +34,8 @@ from domain.ledger_sign import signed_by_side
 from .dsl import Field, Source, Formula, Bucket, Part
 from enums import ReportSourceMode
 from operation_result import EntityType
-from utils.price import RECONCILE_TOLERANCE
+from utils import Q2
+from utils.price import RECONCILE_TOLERANCE, ROUND_HALF_UP
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -385,6 +388,39 @@ def _sql_ledger_query(db, ledger, codes: List[str], bucket: Bucket,
     return Decimal(str(row.d)), Decimal(str(row.c))
 
 
+def independent_ledger_profit(db, ledger, start_dt: datetime, end_dt: datetime) -> Decimal:
+    """SQL 直查损益科目净额（前缀聚合、排除结转），作为利润表硬校验基准。
+
+    与 crud.finance._profit.compute_cumulative_profit 同一套科目清单与借贷方向：
+    报表路径走 snapshot 内存聚合，本函数走数据库聚合，两条路径互不复用实现，
+    差异本身就是对账证据（INCOME_STATEMENT_INVALID）。
+    """
+    from crud.finance._profit import (
+        COST_CODES, EXPENSE_CODES, NON_OP_EXPENSE_CODES,
+        NON_OP_INCOME_CODES, REVENUE_CODES,
+    )
+
+    # AccountMove.date_l1 是 Date 类型，统一按 date 比较，避免 SQLite 下
+    # datetime 与 'YYYY-MM-DD' 字符串比较把边界日漏掉（旧校验同此处理）。
+    start_d = start_dt.date() if isinstance(start_dt, datetime) else start_dt
+    end_d = end_dt.date() if isinstance(end_dt, datetime) else end_dt
+
+    def _net(codes, debit_positive: bool) -> Decimal:
+        d, c = _sql_ledger_query(
+            db, ledger, list(codes), Bucket.PNL_EXCLUDED,
+            start=start_d, end=end_d, source_mode="exclude", prefix=True,
+        )
+        return (d - c) if debit_positive else (c - d)
+
+    revenue = _net(REVENUE_CODES, debit_positive=False)
+    cogs = _net(COST_CODES, debit_positive=True)
+    expenses = _net(EXPENSE_CODES, debit_positive=True)
+    non_op_income = _net(NON_OP_INCOME_CODES, debit_positive=False)
+    non_op_expense = _net(NON_OP_EXPENSE_CODES, debit_positive=True)
+    return (revenue - cogs - expenses + non_op_income - non_op_expense).quantize(
+        Q2, rounding=ROUND_HALF_UP)
+
+
 def _sql_invoice_tax_net(db, account_id: int, bs_cutoff=None) -> Decimal:
     """独立 SQL：发票表销项税 - 进项税（已认证专票）"""
     from models import Invoice
@@ -635,7 +671,12 @@ class ReportReconciliation:
             return None, "SUM_FIELDS 依赖子字段，对账在子字段层验证", True, "aggregation"
 
         if formula == Formula.TAX_BASE_PROFIT:
-            return None, "税基利润复用 compute_cumulative_profit，无法独立重算", True, "tax_base_profit"
+            if self._ledger is None:
+                return None, "税基利润对账需要已建总账", True, "tax_base_profit_no_ledger"
+            if self._period_start is None or self._period_end is None:
+                return None, "税基利润只在期间报表出现，缺期间窗口", True, "tax_base_profit_no_period"
+            return independent_ledger_profit(
+                self.db, self._ledger, self._period_start, self._period_end), "", False, ""
 
         if formula == Formula.OPENING:
             return None, "OPENING 期初数据，不在 SQL 对账范围", True, "opening"

@@ -313,7 +313,12 @@ class TestReconcileSemantics:
             assert f.diff == Decimal("0") and f.matched is True
 
         assert _field(res, "net_profit").skip_reason == "aggregation"
-        assert _field(res, "gross_profit_total").skip_reason == "tax_base_profit"
+        # 税基利润走独立 SQL 前缀聚合重算，不再标记 skipped；两侧同值且计入独立验证
+        tax_base = _field(res, "gross_profit_total")
+        assert tax_base.skipped is False and tax_base.skip_reason == ""
+        assert tax_base.identity == "independent"
+        assert tax_base.sql_value == tax_base.engine_value
+        assert tax_base.matched is True
 
 
 class TestReconcileDataShapes:
