@@ -923,12 +923,10 @@ DEFAULT_BIND_HOST = "127.0.0.1"
 if __name__ == "__main__":
     bind_host = os.environ.get("INVENTORY_BIND_HOST") or DEFAULT_BIND_HOST
 
-    # ── 单实例保护：探测端口，已占用则提示退出 ──
-    from single_instance import check as check_port
-    check_port(host=bind_host)
-
-    # ── 工作区排他锁：同一工作区只允许一个进程写账 ──
-    # 端口探测只拦「同端口」的第二个后端；MCP 走 stdio 不占端口，必须靠这把锁。
+    # ── 单实例保护：工作区 + 角色排他锁 ──
+    # 这是唯一判据：同一工作区只允许一个 main 角色进程。它同时覆盖「端口被占」
+    # 与「MCP 走 stdio 不占端口」两种情况，不再另做端口探测——两套机制会给出
+    # 两种不同的拒绝文案，且端口探测对 MCP 完全无效。
     from instance_lock import acquire_or_exit
     _instance_lock = acquire_or_exit("main")
 

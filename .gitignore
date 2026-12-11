@@ -52,8 +52,9 @@ dist2/
 dist3/
 dist4/
 # 实例锁与占用者信息（运行时产物，每台机器不同）
-instance.lock
-instance.lock.owner
+# 按角色分开：instance.main.lock / instance.mcp.lock，各带 .owner
+instance.*.lock
+instance.*.lock.owner
 # 打包产物（PyInstaller COLLECT 输出），与 build.py 的 DIST 同名
 /dist/
 *.spec.bak
