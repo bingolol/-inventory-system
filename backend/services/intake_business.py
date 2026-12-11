@@ -24,8 +24,12 @@ def validate_business(db, account_id, intake, facts):
     if missing:
         raise BusinessError(code=ErrorCode.INTAKE_FACTS_INCOMPLETE, data={'fields': '、'.join(FACT_LABELS[key] for key in missing), 'missing_fields': missing})
     has_invoice = facts.get('business_kind') != EntityType.EXPENSE.value or facts.get('has_invoice')
-    if has_invoice and missing_posting_fields(intake):
-        raise BusinessError(code=ErrorCode.INTAKE_FACE_INCOMPLETE)
+    missing_face_fields = missing_posting_fields(intake)
+    if has_invoice and missing_face_fields:
+        raise BusinessError(
+            code=ErrorCode.INTAKE_FACE_INCOMPLETE,
+            data={'fields': '、'.join(missing_face_fields), 'missing_fields': missing_face_fields},
+        )
     f = BusinessFacts.model_validate(facts)
     if not f.delivery_completed:
         raise BusinessError(code=ErrorCode.INTAKE_DELIVERY_PENDING)
@@ -71,8 +75,20 @@ def validate_business(db, account_id, intake, facts):
         raise BusinessError(code=ErrorCode.INTAKE_PURPOSE_INVALID)
     for item in (f.items or []) if f.business_kind in ('purchase', 'sale') else []:
         product = db.query(models.Product).filter_by(id=item.product_id, account_id=account_id).first()
-        if not product or product.track_inventory_l3 != (f.purpose != 'service'):
-            raise BusinessError(code=ErrorCode.INTAKE_PRODUCT_INVALID)
+        expected_inventory = f.purpose != 'service'
+        if not product or product.track_inventory_l3 != expected_inventory:
+            track_hint = '管理库存（track_inventory=true）' if expected_inventory else '不管理库存（track_inventory=false）'
+            reason = (f'当前账本缺少编号 {item.product_id} 的产品' if not product else
+                      f'产品“{product.name}”的库存管理设置与用途“{f.purpose}”不符，应选{track_hint}的产品')
+            raise BusinessError(
+                code=ErrorCode.INTAKE_PRODUCT_INVALID,
+                data={
+                    'reason': reason,
+                    'product_id': item.product_id,
+                    'purpose': f.purpose,
+                    'expected_track_inventory': expected_inventory,
+                },
+            )
     account = db.get(models.Account, account_id)
     identity = (resolve_identity_record(db, account, f.actual_date)
                 if f.business_kind in ('sale', 'purchase', EntityType.FIXED_ASSET.value) else None)

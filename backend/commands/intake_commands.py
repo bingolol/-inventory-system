@@ -435,7 +435,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
         if missing:
             raise BusinessError(
                 code=ErrorCode.INTAKE_FACE_INCOMPLETE,
-                data={"missing_fields": missing, "intake_id": intake.id},
+                data={"fields": '、'.join(missing), "missing_fields": missing, "intake_id": intake.id},
                 action_data={'fields': missing},
             )
 
