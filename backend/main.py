@@ -447,6 +447,7 @@ from routers import business_todos
 from routers import tax_evidence
 from routers import business_facts
 from routers import report_contract
+from routers import ui_context
 app.include_router(business_todos.router, prefix='/api/business-todos', tags=['真实业务待办'])
 app.include_router(tax_evidence.router, prefix='/api/historical-tax-evidence', tags=['历史税务证据'])
 app.include_router(business_facts.router, prefix='/api/business-facts', tags=['业务事实'])
@@ -462,6 +463,7 @@ app.include_router(payments.router, prefix="/api/payments", tags=["付款管理"
 app.include_router(receipts.router, prefix="/api/receipts", tags=["收款管理"])
 app.include_router(check.router, prefix="/api/check", tags=["前置条件检查"])
 app.include_router(accounting_check.router, prefix="/api/accounting", tags=["会计准则约束检查"])
+app.include_router(ui_context.router, prefix="/api/ui-context", tags=["界面上下文"])
 app.include_router(finance.router, prefix="/api/finance", tags=["财务管理查询"])
 app.include_router(receivable_reconciliation.router, prefix="/api/finance/receivable-reconciliation", tags=["应收核销"])
 app.include_router(month_end.router, prefix="/api/finance", tags=["月末结账"])

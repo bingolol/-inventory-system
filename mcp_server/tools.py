@@ -913,6 +913,21 @@ def get_connection_context(arguments: dict) -> dict:
     return account_context.get_connection_context()
 
 
+def get_ui_context(arguments: dict) -> dict:
+    """读取用户此刻在界面上看什么：页面、期间、账本。
+
+    这是「少问一句」的来源：用户说「这个月的报表」，AI 先读这里就知道是哪个月；
+    读不到（前端没开或没上报）时返回 available=False，此时应直接问用户，不要猜。
+    页面与期间只是默认值，不参与任何账务计算。
+    """
+    import ui_context
+    from instance_identity import get_runtime_identity
+
+    identity = get_runtime_identity()
+    context = ui_context.load(identity["instance_id"])
+    return {"ok": True, **ui_context.describe(context)}
+
+
 def set_current_account(arguments: dict) -> dict:
     """设置当前账本上下文。"""
     account_id = arguments.get("account_id")
@@ -5414,6 +5429,16 @@ TOOL_TEMPLATES = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "get_ui_context",
+        "description": (
+            "读取用户此刻在界面上看什么：当前页面、当前期间（YYYY-MM / YYYY-QN）、当前账本。"
+            "用户说「这个月」「这张报表」时先读这里，不要直接问；"
+            "返回 available=false 表示前端没上报，这时才直接问用户，绝不猜月份或页面。"
+            "页面与期间只是默认值，用户明确说了别的以用户为准。"
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "set_current_account",
         "description": (
             "核对实例后明确选择当前账本。首次操作或切换账本时调用；先用 get_connection_context 读取并核对实例身份。"
@@ -7186,6 +7211,7 @@ TOOL_HANDLERS = {
     'get_invoice_intake': get_invoice_intake,
     'extract_invoice_intake': extract_invoice_intake,
     "get_connection_context": get_connection_context,
+    "get_ui_context": get_ui_context,
     "set_current_account": set_current_account,
     "setup_basic_data": setup_basic_data,
     "list_products": list_products,
