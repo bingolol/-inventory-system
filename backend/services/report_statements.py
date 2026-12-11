@@ -277,8 +277,9 @@ def read_income_statement(
 ) -> dict:
     """利润表：`start_date` 至 `end_date` 的期间报表。
 
-    `require_ledger=False` 只给已有自己缺口形态的消费者（税务核对、会计向导）：
-    总账未初始化时它们要返回 no_data / 规则说明，而不是把 409 甩给用户。
+    `require_ledger=False` 只给已有自己缺口形态的消费者（税务核对、报表 trace）：
+    总账未初始化时它们要返回 no_data / 空结构，而不是把 409 甩给用户；会计向导
+    不在此列——新账套必须显式报 LEDGER_NOT_INITIALIZED（AP-7.3）。
     """
     from reports.definitions.income_statement import INCOME_STATEMENT
 

@@ -67,7 +67,27 @@ def test_small_scale_missing_facts_declaration_carries_unconfirmed_marker(client
     assert "补录" in system["reduction_item"]
 
 
-def test_small_scale_over_headcount_guide_label_matches_module_3(client):
+def _init_ledger(db, account_id):
+    """给 API 新建的账套初始化总账（向导要求先建账，AP-7.3 不返回全 0）。"""
+    from finance_integration import CHART_OF_ACCOUNTS
+    acc = db.query(models.Account).filter(models.Account.id == account_id).one()
+    ledger = models_finance.Ledger(
+        code=acc.code, name=acc.name, type=acc.type or "company",
+        taxpayer_type_l3=acc.taxpayer_type_l3 or "small_scale")
+    db.add(ledger)
+    db.flush()
+    for code, name, atype in CHART_OF_ACCOUNTS:
+        la = models_finance.LedgerAccount(
+            ledger_id=ledger.id, code=code, name=name,
+            account_type=atype, is_leaf=True, is_active=True)
+        db.add(la)
+        db.flush()
+        db.add(models_finance.LedgerAccountBalance(
+            ledger_account_id=la.id, balance_l4=0, debit_total_l4=0, credit_total_l4=0))
+    db.commit()
+
+
+def test_small_scale_over_headcount_guide_label_matches_module_3(client, db):
     """超 300 人的小规模：指南 profile 与 module_3 都判一般企业（25%）。
 
     季度用固定日期派生（不取 date.today()）：业务日期必须是可复现的常量，
@@ -82,6 +102,7 @@ def test_small_scale_over_headcount_guide_label_matches_module_3(client):
     }, headers=make_headers(operator="user"))
     assert created.status_code == 200, created.text
     account_id = created.json()["id"]
+    _init_ledger(db, account_id)
     account_headers = make_headers(operator="user", account_id=str(account_id))
     ref_date = date(2026, 6, 30)
     quarter = (ref_date.month - 1) // 3 + 1

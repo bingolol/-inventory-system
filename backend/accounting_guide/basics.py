@@ -17,7 +17,6 @@ def build_module_basics(db: Session, account_id: int, start_date: datetime, end_
         db, account_id,
         start_date.strftime("%Y-%m-%d"),
         (end_date - timedelta(days=1)).strftime("%Y-%m-%d"),
-        require_ledger=False,
     )
     revenue = _d(is_data.get("revenue", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
     cost = _d(is_data.get("cost_of_goods_sold", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
@@ -115,7 +114,6 @@ def build_module_statements(db: Session, account_id: int, start_date: datetime, 
         db, account_id,
         start_date.strftime("%Y-%m-%d"),
         (end_date - timedelta(days=1)).strftime("%Y-%m-%d"),
-        require_ledger=False,
     )
     net_profit = float(_d(is_data.get("net_profit", 0)).quantize(Q2, rounding=ROUND_HALF_UP))
     revenue = float(_d(is_data.get("revenue", 0)).quantize(Q2, rounding=ROUND_HALF_UP))
