@@ -120,10 +120,11 @@ class PurchaseOrderOut(BaseModel):
 # ── 无票采购（#314）：没有票面字段，税额恒为 0 ──
 
 class NoInvoicePurchaseItem(BaseModel):
-    product_id: int
-    quantity: int = Field(..., gt=0)
+    product_id: int = Field(description="商品 ID，用 list_products 查到的真实 ID；必须跟踪库存")
+    quantity: int = Field(..., gt=0, description="数量（正整数）")
     # 无票采购的成交单价就是成本单价：没有票面不含税价可分离，也不允许 0 单价行
-    unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6)
+    unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6,
+        description="实际成交成本单价，必须大于 0；无票采购不分离进项税")
 
 
 class NoInvoicePurchaseCreate(BaseModel):
@@ -141,11 +142,12 @@ class NoInvoicePurchaseCreate(BaseModel):
                                 description="付款状态：unpaid/partial/paid")
     purpose: str = Field(
         ..., description="采购用途：materials（材料→1403）或 resale（商品→1405）")
-    items: List[NoInvoicePurchaseItem] = Field(..., min_length=1)
+    items: List[NoInvoicePurchaseItem] = Field(..., min_length=1,
+        description="采购明细行，至少一行；只收跟踪库存的实物商品")
     evidence: Optional[str] = Field(
         None, max_length=4000,
         description="凭据说明（收据/转账记录/口述原文等）；空=未登记，不伪造")
-    notes: str = ""
+    notes: str = Field("", description="备注（可选），只写用户确认的内容")
     idempotency_key: str = Field(
         ..., min_length=1, max_length=128,
         description="幂等键：同一笔无票采购重试必须沿用同一个，重复提交返回原单")
@@ -154,8 +156,8 @@ class NoInvoicePurchaseCreate(BaseModel):
 # ── 无票销售：含税成交额，不生成发票 ──
 
 class NoInvoiceSaleItem(BaseModel):
-    product_id: int
-    quantity: int = Field(..., gt=0)
+    product_id: int = Field(description="商品 ID，用 list_products 查到的真实 ID")
+    quantity: int = Field(..., gt=0, description="数量（正整数）")
     # 无票销售录入的是含税成交单价（顾客实际付的钱），由系统按身份征收率价税分离；
     # 0 单价行（赠品/无偿赠送）仍显式拒绝，与发票驱动销售同一口径。
     gross_unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6,
@@ -173,7 +175,8 @@ class NoInvoiceSaleCreate(BaseModel):
     business_date: datetime = Field(..., description="实际销售日期 YYYY-MM-DD")
     payment_status: str = Field(..., pattern=PAYMENT_STATUS_PATTERN,
                                 description="收款状态：unpaid/partial/paid")
-    items: List[NoInvoiceSaleItem] = Field(..., min_length=1)
+    items: List[NoInvoiceSaleItem] = Field(..., min_length=1,
+        description="销售明细行，至少一行")
     tax_rate: Optional[Decimal] = Field(
         None, ge=0, le=1, max_digits=12, decimal_places=3,
         description="适用税率；小规模不填（按政策征收率），一般纳税人必填")
@@ -183,7 +186,7 @@ class NoInvoiceSaleCreate(BaseModel):
     idempotency_key: str = Field(
         ..., min_length=1, max_length=128,
         description="幂等键：同一笔无票销售重试时必须沿用同一个值")
-    notes: str = ""
+    notes: str = Field("", description="备注（可选），只写用户确认的内容")
 
 
 # ── Sale Order + Items ──
@@ -344,7 +347,7 @@ class InventoryApprove(BaseModel):
 
 class ReturnItemCreate(BaseModel):
     """退货明细"""
-    product_id: int
+    product_id: int = Field(description="商品 ID，必须是原单明细里的商品")
     quantity: int = Field(..., gt=0, description="退货数量（必须>0）")
 
 
