@@ -351,6 +351,25 @@ def g45_unresolvable_gaps(repo_root: Path) -> list[str]:
     return problems
 
 
+_FIELD_EMPTY_FACTORIES = frozenset({"dict", "list", "set", "str", "tuple"})
+
+
+def _is_field_empty_default(node: ast.AST) -> bool:
+    """field(default=空值) 或 field(default_factory=空容器) 是否属于空默认。"""
+    if not isinstance(node, ast.Call):
+        return False
+    if getattr(node.func, "id", None) != "field":
+        return False
+    for kw in node.keywords:
+        if kw.arg == "default":
+            return ast.unparse(kw.value) in _DATACLASS_EMPTY_DEFAULTS
+        if kw.arg == "default_factory":
+            factory = kw.value
+            name = getattr(factory, "id", None) or getattr(factory, "attr", None)
+            return name in _FIELD_EMPTY_FACTORIES
+    return False
+
+
 def _detect_g46_dataclass(rel: str, tree: ast.Module):
     """G-46 计数层：命令 dataclass 字段的非空默认值。"""
     if rel.startswith(_DATACLASS_EXCLUDED_PREFIXES):
@@ -371,6 +390,11 @@ def _detect_g46_dataclass(rel: str, tree: ast.Module):
                 continue
             rendered = ast.unparse(stmt.value)
             if rendered in _DATACLASS_EMPTY_DEFAULTS:
+                continue
+            # field(default=<空值>) / field(default_factory=<空容器或时间>) 与
+            # 字面量空默认是同一件事：命令缺值时的语义仍是「未提供」，不是顶替。
+            # 只放行这些具名空值，其他 default 仍按违规报。
+            if _is_field_empty_default(stmt.value):
                 continue
             yield rules.Violation(
                 "G-46", rel, stmt.lineno,

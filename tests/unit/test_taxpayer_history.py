@@ -726,7 +726,7 @@ class TestCreationPaths:
     def test_create_account_command_writes_initial_history(self, db):
         account = CreateAccountHandler().handle(
             CreateAccount(account_id=0, name="命令账本", code="cmd-account",
-                          taxpayer_type="general", urban_tax_rate_tier="city", type='company', operator='test'), db)
+                          taxpayer_type="general", urban_tax_rate_tier="city", type='company', operator='user'), db)
         rows = _history(db, account.id)
         assert [(row.taxpayer_type_l3, row.is_initial) for row in rows] == [("general", True)]
         assert rows[0].confirmation_status == "confirmed"

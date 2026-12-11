@@ -489,6 +489,9 @@ def _openapi_contract():
 # 守卫要求本表与实测盲区严格相等：新掉进盲区的端点必须报红，不允许静默漏掉；
 # 「无读键需求」必须写清页面不读返回值的依据，「有读键」必须写清读哪些键、由谁兜底。
 BLIND_SPOTS: dict[tuple[str, str], tuple[str, bool, str]] = {
+    ('POST', '/api/ui-context'):
+        ("direct", False, "无读键需求：界面上下文上报是单向的，前端 fire-and-forget，不读返回；"
+         "写失败静默（不影响用户操作），因此无键可读"),
     # —— 按引用传递 ——
     ('DELETE', '/api/customers/{}'):
         ("ref", False, "无读键需求：PartnerList 走 useCrudDialog，删除后不读返回值"),

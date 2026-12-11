@@ -13,7 +13,7 @@ from decimal import Decimal
 
 from errors import ErrorCode
 from factories import api_create_product, api_create_supplier
-from helpers import get_account_id, make_headers
+from helpers import get_account_id, make_headers, field
 from models import Inventory, Invoice, PurchaseOrder, StockMove
 
 
@@ -266,7 +266,7 @@ class TestNoInvoiceItemsEditMessage:
                            headers=_headers())
         assert resp2.status_code == 422, resp2.text
         payload = resp2.json()
-        error = payload["error"] if "error" in payload else payload["entity"]["error"]
+        error = payload["error"] if "error" in payload else field(payload, "error")
         assert error["code"] == ErrorCode.VALIDATION_ERROR.value, error
         details = error["data"]["details"]
         assert "无票采购单不支持明细编辑" in details, details
@@ -287,6 +287,6 @@ class TestNoInvoiceItemsEditMessage:
                            headers=_headers())
         assert resp2.status_code == 422, resp2.text
         payload = resp2.json()
-        error = payload["error"] if "error" in payload else payload["entity"]["error"]
+        error = payload["error"] if "error" in payload else field(payload, "error")
         details = error["data"]["details"]
         assert "更正发票或红冲重录" in details, details

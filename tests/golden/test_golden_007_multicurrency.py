@@ -13,7 +13,7 @@ import database, models
 from golden_helpers import make_engine
 
 _engine, _SessionLocal = make_engine()
-H = {"X-Account-ID": "1", "X-Operator": "golden_test"}
+H = {"X-Account-ID": "1", "X-Operator": "user"}
 
 
 class TestGolden007MultiCurrency:

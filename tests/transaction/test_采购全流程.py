@@ -16,7 +16,7 @@ from models import PurchaseOrder, StockMove
 from tests.factories import make_product, make_supplier
 
 
-def make_purchase_order(db, items, supplier_id=None, operator="test"):
+def make_purchase_order(db, items, supplier_id=None, operator="user"):
     """fixture 建单：与发票驱动路径同参（auto_generated_from），订单层校验照常生效。
 
     生产上订单只能由发票（CreateInvoice auto_create）创建，直接 CreateOrder 会被
@@ -77,7 +77,7 @@ class Test订单不存在统一拒绝:
     def test_not_found_rejected(self, db, command_cls, extra_kwargs):
         with pytest.raises(BusinessError, match="ORDER_NOT_FOUND|不存在"):
             dispatch(command_cls(order_type="purchase", account_id=1,
-                                 operator="test", order_id=99999,
+                                 operator="user", order_id=99999,
                                  **extra_kwargs), db)
 
 
@@ -89,16 +89,16 @@ class Test取消采购单:
         s = make_supplier(db, 1)
         items = [{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
-        dispatch(CancelOrder(order_type="purchase", account_id=1, operator="test", order_id=order.id), db)
+        dispatch(CancelOrder(order_type="purchase", account_id=1, operator="user", order_id=order.id), db)
         with pytest.raises(BusinessError):
-            dispatch(CancelOrder(order_type="purchase", account_id=1, operator="test", order_id=order.id), db)
+            dispatch(CancelOrder(order_type="purchase", account_id=1, operator="user", order_id=order.id), db)
 
     def test_cancel_success(self, db):
         p = make_product(db, 1, track_inventory=False, purchase_price=Decimal("10"))
         s = make_supplier(db, 1)
         items = [{"product_id": p.id, "quantity_l1": 3, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
-        result = dispatch(CancelOrder(order_type="purchase", account_id=1, operator="test", order_id=order.id), db)
+        result = dispatch(CancelOrder(order_type="purchase", account_id=1, operator="user", order_id=order.id), db)
         assert result.status == "cancelled"
 
 
@@ -112,7 +112,7 @@ class Test删除采购单:
         items = [{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
         with pytest.raises(BusinessError) as excinfo:
-            dispatch(DeleteOrder(order_type="purchase", account_id=1, operator="test", order_id=order.id), db)
+            dispatch(DeleteOrder(order_type="purchase", account_id=1, operator="user", order_id=order.id), db)
         assert excinfo.value.code == "ORDER_HAS_BUSINESS_RECORDS"
         assert db.query(PurchaseOrder).filter(PurchaseOrder.id == order.id).first() is not None
 
@@ -128,7 +128,7 @@ class Test更新采购单:
         dupe_items = [{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13},
                       {"product_id": p.id, "quantity_l1": 2, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         with pytest.raises(BusinessError, match="ORDER_DUPLICATE_PRODUCT|重复"):
-            dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="test", order_id=order.id, items=dupe_items), db)
+            dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="user", order_id=order.id, items=dupe_items), db)
 
     def test_update_to_empty_voids_order(self, db):
         """items=[] 语义是整单作废：单据保留、状态 cancelled，不硬删除"""
@@ -136,7 +136,7 @@ class Test更新采购单:
         s = make_supplier(db, 1)
         items = [{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
-        result = dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="test", order_id=order.id, items=[]), db)
+        result = dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="user", order_id=order.id, items=[]), db)
         assert result is None
         kept = db.query(PurchaseOrder).filter(PurchaseOrder.id == order.id).first()
         assert kept is not None, "已发生业务的采购单禁止硬删除"
@@ -149,7 +149,7 @@ class Test更新采购单:
         items = [{"product_id": p1.id, "quantity_l1": 2, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
         new_items = [{"product_id": p2.id, "quantity_l1": 3, "unit_price_l1": 20, "tax_rate_l1": 0.13}]
-        result = dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="test", order_id=order.id, items=new_items), db)
+        result = dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="user", order_id=order.id, items=new_items), db)
         assert result is not None
         assert result.total_price_l1 == Decimal("60.00")
         assert len(result.items) == 1
@@ -161,7 +161,7 @@ class Test更新采购单:
         items = [{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
         result = dispatch(UpdateOrderFields(order_type="purchase", 
-            account_id=1, operator="test", order_id=order.id,
+            account_id=1, operator="user", order_id=order.id,
             notes="更新备注",
         ), db)
         assert result.notes == "更新备注"

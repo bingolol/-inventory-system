@@ -14,7 +14,7 @@ from golden_helpers import make_engine, _get_id
 from independent_accounting_engine import calculate, Facts, FixedAsset
 
 _engine, _SessionLocal = make_engine()
-H = {"X-Account-ID":"1","X-Operator":"golden_test"}
+H = {"X-Account-ID":"1","X-Operator":"user"}
 
 # ═══ L1 业务事实（硬编码）═══
 ORIGINAL = Decimal("60000"); SALVAGE = Decimal("0.05"); MONTHS = 60

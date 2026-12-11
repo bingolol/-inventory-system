@@ -134,7 +134,7 @@ def _assert_moves_balanced(db, ledger_id):
 
 
 def _declare(db, account_id, period):
-    result = dispatch(DeclareVAT(account_id=account_id, operator="test", period=period), db)
+    result = dispatch(DeclareVAT(account_id=account_id, operator="user", period=period), db)
     db.flush()
     declaration = db.query(models_finance.VATDeclaration).filter(
         models_finance.VATDeclaration.account_id == account_id,

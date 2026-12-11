@@ -64,3 +64,25 @@ workspace.ensure_workspace()
 # 数据——建账仍由各层夹具在调用时执行（导入期建账会与类级整表重建错位，见 G-52）。
 import database as _database
 _database.init_db()
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _confirmed_by_default():
+    """测试默认视为「前端已确认」：不可逆操作不必每条用例都走两步。
+
+    系统只接受前端与 MCP 两个操作入口，不可逆操作要人确认。测试里大量用例验证的
+    是红冲/退货/取消之后的账务结果，不是在验证确认流程本身——它们扮演的正是
+    「用户点了确认」的那个前端。
+
+    需要验证闸本身的用例（tests/integration/test_mcp_confirmation_gate.py）
+    在自己的夹具里把开关关掉。
+    """
+    from commands import confirmation
+
+    token = confirmation._auto_confirm.set(True)
+    try:
+        yield
+    finally:
+        confirmation._auto_confirm.reset(token)

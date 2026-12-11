@@ -22,6 +22,10 @@ FRONTEND = os.path.join(ROOT, 'frontend')
 BACKEND = os.path.join(ROOT, 'backend')
 DIST = os.path.join(ROOT, 'dist', '进销存管理系统')
 
+# MCP 服务器独立 exe（stdio 传输，AI 工具通过 mcpServers 启动）
+MCP_EXE_NAME = 'inventory-mcp.exe'
+MCP_EXE = os.path.join(ROOT, 'dist', MCP_EXE_NAME)
+
 
 def run(cmd, cwd=None, check=True):
     """执行命令并实时输出"""
@@ -198,6 +202,24 @@ def run_pyinstaller():
     print(f"[OK] 打包完成: {exe_path}")
 
 
+def build_mcp_server():
+    """构建 MCP 服务器独立 exe（stdio 传输，单文件）
+
+    必须在 run_pyinstaller() 之后跑：后者会清空 build/ 与 dist/。
+    """
+    print("\n" + "=" * 50)
+    print("步骤 3.5/5: 构建 MCP 服务器 exe...")
+    print("=" * 50)
+
+    run("pyinstaller --noconfirm mcp_server.spec", cwd=ROOT)
+
+    if not os.path.exists(MCP_EXE):
+        print(f"[错误] MCP 打包失败，exe 不存在: {MCP_EXE}")
+        sys.exit(1)
+    size_mb = os.path.getsize(MCP_EXE) / (1024 * 1024)
+    print(f"[OK] MCP 服务器构建完成: {MCP_EXE} ({size_mb:.1f}MB)")
+
+
 def create_installer():
     """创建安装脚本和桌面快捷方式"""
     print("\n" + "=" * 50)
@@ -303,6 +325,11 @@ pause
         shutil.copy2(icon_src, os.path.join(DIST, 'app_icon.ico'))
         print(f"[OK] 图标已复制到发布目录")
 
+    # 复制 MCP 服务器 exe（AI 工具通过 mcpServers 启动，需与主程序同目录以共用实例身份）
+    if os.path.exists(MCP_EXE):
+        shutil.copy2(MCP_EXE, os.path.join(DIST, MCP_EXE_NAME))
+        print(f"[OK] MCP 服务器已复制到发布目录")
+
     print(f"\n发布目录: {DIST}")
     print("将此目录打包成 zip 即可分发给用户")
 
@@ -371,6 +398,7 @@ def main(build_number=None):
 
     create_db_template()
     run_pyinstaller()
+    build_mcp_server()
     create_installer()
     build_installer_exe()
 

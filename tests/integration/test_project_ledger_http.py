@@ -490,7 +490,7 @@ class TestPersonalAdvanceCollection:
         assert data.personal_advance_id is None, '直构形态：只有通用 source_type，没有专用入参'
 
         with pytest.raises(BusinessError) as failure:
-            dispatch(CreateProjectCostEntry(account_id=1, data=data, operator="test"), db)
+            dispatch(CreateProjectCostEntry(account_id=1, data=data, operator="user"), db)
         error = failure.value
         assert error.code is ErrorCode.PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY
         assert 'personal_advance_id' in error.data['entry_hint'], error.data

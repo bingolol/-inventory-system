@@ -181,7 +181,7 @@ def _invoice(db, direction, lines, rate, issue_date, invoice_type, header=None):
             item["amount_with_tax"] = str(ln[4])
         items.append(item)
     invoice = dispatch(CreateInvoice(
-        account_id=ACCOUNT_ID, operator="test",
+        account_id=ACCOUNT_ID, operator="user",
         invoice_no=f"INV-CI-{uuid.uuid4().hex[:8]}",
         direction=direction, invoice_type=invoice_type, tax_rate=_d(rate),
         amount_without_tax=header[0], tax_amount=header[1], amount_with_tax=header[2],
@@ -209,7 +209,7 @@ def _switch_identity(db, new_type, effective):
 
 
 def _close(db, period):
-    dispatch(MonthEndClose(account_id=ACCOUNT_ID, operator="test", period=period, require_confirm=True), db)
+    dispatch(MonthEndClose(account_id=ACCOUNT_ID, operator="user", period=period, require_confirm=True), db)
     db.commit()
 
 
@@ -262,7 +262,7 @@ def _build_book(db):
     original = db.query(Invoice).filter(Invoice.id == sale_mar.id).one()
     blue_line = sorted(original.items, key=lambda li: li.id)[0]
     red = dispatch(CreateInvoice(
-        account_id=ACCOUNT_ID, operator="test",
+        account_id=ACCOUNT_ID, operator="user",
         invoice_no=f"INV-CI-RED-{uuid.uuid4().hex[:8]}",
         direction="out", invoice_type="special", tax_rate=None,
         amount_without_tax=Decimal("-1100.00"), tax_amount=Decimal("-143.00"),
@@ -277,7 +277,7 @@ def _build_book(db):
                 "original_invoice_item_id": blue_line.id}],
     certification_status='n_a', payment_method='company'), db)
     db.commit()
-    dispatch(ReverseInvoice(account_id=ACCOUNT_ID, operator="test",
+    dispatch(ReverseInvoice(account_id=ACCOUNT_ID, operator="user",
                             original_invoice_id=original.id, red_invoice_id=red.id,
                             reason="不变量测试销售红冲"), db)
     db.commit()
@@ -285,7 +285,7 @@ def _build_book(db):
     # 跨期采购退货：退掉已月结的 1 月采购单 10 件
     return_order = db.query(PurchaseOrder).filter(
         PurchaseOrder.id == purchase_jan.related_order_id).one()
-    dispatch(ReturnOrder(account_id=ACCOUNT_ID, operator="test", order_type="purchase",
+    dispatch(ReturnOrder(account_id=ACCOUNT_ID, operator="user", order_type="purchase",
                          order_id=return_order.id, return_date="2026-03-25",
                          reason="不变量测试采购退货",
                          items=[{"product_id": p1.id, "quantity": 10}]), db)

@@ -105,7 +105,7 @@ class TestSaleIntakeGrossTotal:
 
     def test_gross_total_rewrites_lines_and_locks_order_total(self, db, account, ledger, accts, products):
         order = OrderLifecycle.create_sale_order(
-            db=db, account_id=account.id, operator="test",
+            db=db, account_id=account.id, operator="user",
             items=_sale_items(products), sale_date=date(2026, 6, 1),
             has_invoice=True, auto_generated_from="TP-INV-S-001",
             total_price=Decimal("113.00"),
@@ -130,7 +130,7 @@ class TestSaleIntakeGrossTotal:
         items[0]["amount_with_tax_l1"] = Decimal("113.00")
         with pytest.raises(BusinessError) as exc_info:
             OrderLifecycle.create_sale_order(
-                db=db, account_id=account.id, operator="test",
+                db=db, account_id=account.id, operator="user",
                 items=items, sale_date=date(2026, 6, 1),
                 has_invoice=True, auto_generated_from="TP-INV-S-002",
                 total_price=Decimal("113.00"),
@@ -151,7 +151,7 @@ class TestPurchaseIntakeTotalPrice:
         items = [{"product_id": products[0].id, "quantity_l1": 3, "unit_price_l1": Decimal("10.00"),
                   "tax_rate_l1": Decimal("0.13"), "total_price_l1": Decimal("30.00")}]
         order = OrderLifecycle.create_purchase_order(
-            db=db, account_id=account.id, operator="test",
+            db=db, account_id=account.id, operator="user",
             items=items, purchase_date=date(2026, 6, 1),
             inventory_account_code="1405", payment_method="company",
             auto_generated_from="TP-INV-P-001",
@@ -173,7 +173,7 @@ class TestPurchaseIntakeTotalPrice:
         items[0]["amount_with_tax_l1"] = Decimal("113.00")
         with pytest.raises(BusinessError) as exc_info:
             OrderLifecycle.create_purchase_order(
-                db=db, account_id=account.id, operator="test",
+                db=db, account_id=account.id, operator="user",
                 items=items, purchase_date=date(2026, 6, 1),
                 inventory_account_code="1405", payment_method="company",
                 auto_generated_from="TP-INV-P-002",

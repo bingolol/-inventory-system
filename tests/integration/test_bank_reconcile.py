@@ -202,7 +202,7 @@ class TestMonthEndGuard:
         # 月结应被拒绝
         from commands.month_end import MonthEndClose, MonthEndCloseHandler
         from errors import BusinessError
-        cmd = MonthEndClose(account_id=acc.id, operator="test", period="2025-01", require_confirm=True)
+        cmd = MonthEndClose(account_id=acc.id, operator="user", period="2025-01", require_confirm=True)
         with pytest.raises(BusinessError) as exc:
             MonthEndCloseHandler().handle(cmd, db)
         assert "银行对账未完成" in exc.value.message

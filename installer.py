@@ -20,6 +20,8 @@ import zipfile
 # 安装包内嵌的应用文件目录（PyInstaller 打包时放入 _MEIPASS/app_files/）
 APP_NAME = "进销存管理系统"
 EXE_NAME = "进销存管理系统.exe"
+# MCP 服务器独立 exe，与主程序同目录安装（实例身份按 exe 所在目录派生）
+MCP_EXE_NAME = "inventory-mcp.exe"
 
 
 def get_resource_dir():
@@ -131,7 +133,7 @@ class InstallerApp:
                 raise Exception(f"安装包数据不存在: {src_dir}")
 
             # 复制 _internal 目录和 exe
-            items_to_copy = ['_internal', EXE_NAME, 'app_icon.ico']
+            items_to_copy = ['_internal', EXE_NAME, MCP_EXE_NAME, 'app_icon.ico']
             total = len(items_to_copy)
             for i, item in enumerate(items_to_copy):
                 src = os.path.join(src_dir, item)

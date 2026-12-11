@@ -17,10 +17,11 @@ from database import get_db, Base, init_db
 import database, models
 from golden_helpers import make_engine, _get_id
 from independent_accounting_engine import calculate, Facts, Purchase, Sale, CashFlow
+from helpers import field
 
 _engine, _SessionLocal = make_engine()
 ACCT_ID = 1
-HEADERS = {"X-Account-ID": str(ACCT_ID), "X-Operator": "golden_test"}
+HEADERS = {"X-Account-ID": str(ACCT_ID), "X-Operator": "user"}
 
 
 class TestSmallScaleTrade:
@@ -118,7 +119,7 @@ class TestSmallScaleTrade:
                        "unit_price": float(UC), "tax_rate": 0}],
         }, headers=HEADERS)
         assert r.status_code in (200, 201), r.text
-        s["purchase_id"] = r.json()["entity"]["data"]["related_order_id"]
+        s["purchase_id"] = field(r.json(), "data", "related_order_id")
 
         # 付款
         r = c.post("/api/payments", json={
@@ -144,7 +145,7 @@ class TestSmallScaleTrade:
                        "unit_price": float(UP), "tax_rate": 0}],
         }, headers=HEADERS)
         assert r.status_code in (200, 201), r.text
-        s["sale_id"] = r.json()["entity"]["data"]["related_order_id"]
+        s["sale_id"] = field(r.json(), "data", "related_order_id")
 
         # 收款
         r = c.post("/api/receipts", json={

@@ -69,8 +69,17 @@ def _guard_execute(conn, clauseelement, multiparams, params, execution_options):
     _guard_text_dml(stmt_str, first_word)
 
 
+# SQLite 写锁等待上限（秒）。桌面版主进程与 MCP 独立进程共用同一个工作区库，
+# WAL 只让读写不互斥，写-写冲突仍会立刻抛 "database is locked"；busy_timeout
+# 让后到的写者排队等锁而不是直接失败。
+SQLITE_BUSY_TIMEOUT_SECONDS = 30
+
+
 def _make_engine(db_url: str):
-    e = create_engine(db_url, connect_args={"check_same_thread": False})
+    e = create_engine(db_url, connect_args={
+        "check_same_thread": False,
+        "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
+    })
     event.listen(e, 'before_execute', _guard_execute)
     return e
 

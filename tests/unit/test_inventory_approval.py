@@ -68,7 +68,7 @@ def product(db, small_scale_account):
 
 def _adjust(db, quantity: int, approved: bool = False):
     cmd = AdjustInventory(
-        account_id=1, operator="test", product_id=1, quantity=quantity,
+        account_id=1, operator="user", product_id=1, quantity=quantity,
         reason="盘点", adjust_date="2026-06-15", unit_cost=100,
         approved=approved,
     gain_account_code='6601')
@@ -134,7 +134,7 @@ class TestApprovalTransferOut:
         adj_id = _latest_adj_id(db)
 
         result = ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
-            account_id=1, operator="test", product_id=1, adj_id=adj_id,
+            account_id=1, operator="user", product_id=1, adj_id=adj_id,
             disposition=disposition, approve_date="2026-06-30",
         gain_account_code='6601'), db)
         db.flush()
@@ -151,7 +151,7 @@ class TestApprovalTransferOut:
         adj_id = _latest_adj_id(db)
 
         result = ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
-            account_id=1, operator="test", product_id=1, adj_id=adj_id,
+            account_id=1, operator="user", product_id=1, adj_id=adj_id,
             disposition="gain", approve_date="2026-06-30",
         gain_account_code='6601'), db)
         db.flush()
@@ -167,7 +167,7 @@ class TestApprovalTransferOut:
         adj_id = _latest_adj_id(db)
 
         ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
-            account_id=1, operator="test", product_id=1, adj_id=adj_id,
+            account_id=1, operator="user", product_id=1, adj_id=adj_id,
             disposition="gain", approve_date="2026-06-30",
             gain_account_code="6301",
         ), db)
@@ -182,14 +182,14 @@ class TestApprovalTransferOut:
         adj_id = _latest_adj_id(db)
         handler = ApproveInventoryAdjustmentHandler()
         handler.handle(ApproveInventoryAdjustment(
-            account_id=1, operator="test", product_id=1, adj_id=adj_id,
+            account_id=1, operator="user", product_id=1, adj_id=adj_id,
             disposition="management", approve_date="2026-06-30",
         gain_account_code='6601'), db)
         db.flush()
 
         with pytest.raises(BusinessError) as exc:
             handler.handle(ApproveInventoryAdjustment(
-                account_id=1, operator="test", product_id=1, adj_id=adj_id,
+                account_id=1, operator="user", product_id=1, adj_id=adj_id,
                 disposition="management", approve_date="2026-06-30",
             gain_account_code='6601'), db)
         assert exc.value.code == ErrorCode.INVENTORY_ADJUSTMENT_ALREADY_APPROVED
@@ -201,7 +201,7 @@ class TestApprovalTransferOut:
 
         with pytest.raises(BusinessError) as exc:
             ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
-                account_id=1, operator="test", product_id=1, adj_id=adj_id,
+                account_id=1, operator="user", product_id=1, adj_id=adj_id,
                 disposition="management", approve_date="2026-06-30",
             gain_account_code='6601'), db)
         assert exc.value.code == ErrorCode.VALIDATION_ERROR
@@ -246,13 +246,13 @@ class TestReverseAfterApproval:
         db.flush()
         adj_id = _latest_adj_id(db)
         ApproveInventoryAdjustmentHandler().handle(ApproveInventoryAdjustment(
-            account_id=1, operator="test", product_id=1, adj_id=adj_id,
+            account_id=1, operator="user", product_id=1, adj_id=adj_id,
             disposition="management", approve_date="2026-06-30",
         gain_account_code='6601'), db)
         db.flush()
 
         ReverseInventoryAdjustmentHandler().handle(ReverseInventoryAdjustment(
-            account_id=1, operator="test", product_id=1, adj_id=adj_id,
+            account_id=1, operator="user", product_id=1, adj_id=adj_id,
         ), db)
         db.flush()
 
@@ -271,7 +271,7 @@ class TestReverseTwiceRejected:
         db.flush()
         adj_id = _latest_adj_id(db)
         ReverseInventoryAdjustmentHandler().handle(ReverseInventoryAdjustment(
-            account_id=1, operator="test", product_id=1, adj_id=adj_id,
+            account_id=1, operator="user", product_id=1, adj_id=adj_id,
         ), db)
         db.flush()
         reversal_count = db.query(AccountMove).filter(
@@ -282,7 +282,7 @@ class TestReverseTwiceRejected:
 
         with pytest.raises(BusinessError) as exc:
             ReverseInventoryAdjustmentHandler().handle(ReverseInventoryAdjustment(
-                account_id=1, operator="test", product_id=1, adj_id=adj_id,
+                account_id=1, operator="user", product_id=1, adj_id=adj_id,
             ), db)
         assert exc.value.code == ErrorCode.VALIDATION_ERROR
         assert "已冲红" in str(exc.value.data)

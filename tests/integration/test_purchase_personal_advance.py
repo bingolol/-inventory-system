@@ -8,10 +8,10 @@ from decimal import Decimal
 
 import models
 from factories import api_create_product, api_create_supplier
-from helpers import get_entity_id, make_headers
+from helpers import get_entity_id, make_headers, field
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 
-H = make_headers(operator="ai", account_id=1)
+H = make_headers(operator="user", account_id=1)
 # 冲红/取消等危险操作用 user 操作员，绕过 AI 二次确认中间件
 HU = make_headers(operator="user", account_id=1)
 
@@ -108,25 +108,25 @@ def test_purchase_voucher_credits_2241_with_advancer_and_business_date(client, d
 def test_private_advance_purchase_requires_explicit_person_and_dates(client):
     product, _ = api_create_product(client, H, name="校验商品")
     # 缺垫付人 / 缺垫付日期 / 缺实际采购日期 → 全部拒绝
-    for field in ("advancer_name", "advance_date", "business_date"):
-        payload = _purchase_payload(product, invoice_no=f"FICT-REQ-{field}")
-        payload.pop(field)
+    for field_name in ("advancer_name", "advance_date", "business_date"):
+        payload = _purchase_payload(product, invoice_no=f"FICT-REQ-{field_name}")
+        payload.pop(field_name)
         response = client.post("/api/invoices/quick", json=payload, headers=H)
-        assert response.status_code == 422, (field, response.text)
-        assert response.json()["entity"]["error"]["code"] == "VALIDATION_ERROR", (field, response.text)
-        assert "不得猜测" in response.text or "明确填写" in response.text, (field, response.text)
+        assert response.status_code == 422, (field_name, response.text)
+        assert field(response.json(), "error", "code") == "VALIDATION_ERROR", (field_name, response.text)
+        assert "不得猜测" in response.text or "明确填写" in response.text, (field_name, response.text)
     # 垫付早于采购 → 预付场景拒绝
     response = client.post("/api/invoices/quick", json=_purchase_payload(
         product, invoice_no="FICT-REQ-PREPAY", advance_date="2026-09-26"), headers=H)
     assert response.status_code == 422, response.text
-    assert response.json()["entity"]["error"]["code"] == "VALIDATION_ERROR", response.text
+    assert field(response.json(), "error", "code") == "VALIDATION_ERROR", response.text
     assert "预付" in response.text, response.text
     # 公司采购携带垫付字段 → 拒绝
     payload = _purchase_payload(product, invoice_no="FICT-REQ-COMPANY",
                                 payment_method="company", business_date=None)
     response = client.post("/api/invoices/quick", json=payload, headers=H)
     assert response.status_code == 422, response.text
-    assert response.json()["entity"]["error"]["code"] == "VALIDATION_ERROR", response.text
+    assert field(response.json(), "error", "code") == "VALIDATION_ERROR", response.text
     assert "只用于个人垫付" in response.text, response.text
 
 
@@ -183,7 +183,7 @@ def test_purchase_cancel_closes_advance(client):
 def test_purchase_redflush_closes_advance(client):
     product, _ = api_create_product(client, H, name="红冲商品")
     result = _create_advance_purchase(client, product, invoice_no="FICT-PURCHASE-RED")
-    original_invoice_id = result["entity"]["entity_id"]
+    original_invoice_id = field(result, "entity_id")
     original_body = client.get(f"/api/invoices/{original_invoice_id}", headers=H).json()
     original_invoice = original_body.get("entity", original_body)
     original_item_id = original_invoice["items"][0]["id"]
@@ -201,7 +201,7 @@ def test_purchase_redflush_closes_advance(client):
                    "original_invoice_item_id": original_item_id}],
     }, headers=H)
     assert red.status_code == 200, red.text
-    red_invoice_id = red.json()["entity"]["entity_id"]
+    red_invoice_id = field(red.json(), "entity_id")
     response = client.post(f"/api/invoices/{original_invoice_id}/reverse",
                            json={"red_invoice_id": red_invoice_id, "reason": "虚构整单退货"}, headers=HU)
     assert response.status_code == 200, response.text
@@ -243,7 +243,7 @@ def test_purchase_advance_backfill_without_duplicate_voucher(client, db):
         "purchase_order_id": purchase["id"],
     }, headers=H)
     assert duplicate.status_code == 409, duplicate.text
-    assert duplicate.json()["entity"]["error"]["code"] == "DUPLICATE_ENTRY", duplicate.text
+    assert field(duplicate.json(), "error", "code") == "DUPLICATE_ENTRY", duplicate.text
 
 
 def test_backfill_rejects_company_purchase(client):
@@ -269,7 +269,7 @@ def test_backfill_rejects_company_purchase(client):
         "purchase_order_id": purchase["id"],
     }, headers=H)
     assert backfill.status_code == 422, backfill.text
-    assert backfill.json()["entity"]["error"]["code"] == "VALIDATION_ERROR", backfill.text
+    assert field(backfill.json(), "error", "code") == "VALIDATION_ERROR", backfill.text
     assert "不是个人垫付采购" in backfill.text, backfill.text
 
 

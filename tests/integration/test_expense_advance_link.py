@@ -1,11 +1,12 @@
+from helpers import field
 from decimal import Decimal
 
-H = {'X-Account-ID': '1', 'X-Operator': 'ai'}
+H = {'X-Account-ID': '1', 'X-Operator': 'user'}
 USER = {'X-Account-ID': '1', 'X-Operator': 'user'}
 
 def _confirmed(client, response):
     if response.status_code == 202:
-        return client.post('/api/confirm/' + response.json()['entity']['confirm_token'], headers=USER)
+        return client.post('/api/confirm/' + field(response.json(), "confirm_token"), headers=USER)
     return response
 
 def _create(client, **extra):
@@ -25,7 +26,7 @@ def test_direct_expense_requires_actual_advancer_and_payment_date(client):
                                             advance_date='2026-09-11')),
     ):
         assert resp.status_code == 422, f"{label}: {resp.text}"
-        assert resp.json()['entity']['error']['code'] == 'VALIDATION_ERROR', label
+        assert field(resp.json(), "error", "code") == 'VALIDATION_ERROR', label
     assert client.get('/api/expenses', headers=H).json()['total'] == 0
 
 def test_direct_expense_has_one_voucher_one_advance_and_reversal_guard(client):
@@ -36,7 +37,7 @@ def test_direct_expense_has_one_voucher_one_advance_and_reversal_guard(client):
     before=client.get('/api/finance/journal/moves',headers=H).json()['total']
     created = _create(client, advancer_name='虚构甲', advance_date='2026-09-10')
     assert created.status_code == 200, created.text
-    expense_id=created.json()['entity']['entity_id']
+    expense_id=field(created.json(), "entity_id")
     advances=client.get('/api/personal-advances',headers=H).json()['items']
     assert len(advances)==1
     advance=advances[0]
@@ -52,7 +53,7 @@ def test_direct_expense_has_one_voucher_one_advance_and_reversal_guard(client):
     assert repay.status_code==200, repay.text
     rejected=_confirmed(client,client.post(f'/api/expenses/{expense_id}/reverse',headers=H))
     assert rejected.status_code>=400, rejected.text
-    repayment_id=repay.json()['entity']['data']['repayment']['id']
+    repayment_id=field(repay.json(), "data", "repayment")['id']
     undone=_confirmed(client,client.post(f"/api/personal-advances/{advance['id']}/repayments/{repayment_id}/reverse",headers=H))
     assert undone.status_code==200, undone.text
     reversed_expense=_confirmed(client,client.post(f'/api/expenses/{expense_id}/reverse',headers=H))
@@ -71,7 +72,7 @@ def test_edit_cannot_turn_posted_company_expense_into_private_advance(client):
     created=client.post('/api/expenses',headers=H,json={
         "functional_category": '管理费用', "payment_status": 'unpaid','category':'房租','amount':'100',
         'expense_date':'2026-09-10','payment_method':'company'})
-    expense_id=created.json()['entity']['entity_id']
+    expense_id=field(created.json(), "entity_id")
     changed=client.put(f'/api/expenses/{expense_id}',headers=H,json={'payment_method':'private_advance'})
     assert changed.status_code>=400, changed.text
     assert client.get('/api/personal-advances/totals',headers=H).json()['remaining_amount']==0

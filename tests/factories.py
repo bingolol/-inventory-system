@@ -78,7 +78,7 @@ def ensure_test_product(account_id=None, min_stock=1000):
                         adjust_date="2026-01-01",
                         reason="测试初始化库存",
                         unit_cost=float(product.purchase_price_l3 or 10),
-                        operator="test",
+                        operator="user",
                     gain_account_code='6601'),
                     db,
                 )

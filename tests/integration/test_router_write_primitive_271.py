@@ -15,7 +15,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from helpers import get_entity_id, make_headers
+from helpers import get_entity_id, make_headers, field
 from models import BankTransaction, OperationLog
 from models_finance import AccountMove, AccountMoveLine
 from operation_result import EntityType
@@ -61,7 +61,7 @@ class Test现金流冲红走命令层:
             "counter_account_code": "2202",
         }, headers=HEADERS)
         assert resp.status_code in (200, 201), resp.text
-        tx_id = resp.json()["entity"]["id"]
+        tx_id = field(resp.json(), "id")
 
         # 正向凭证由命令层落（CreateCashFlowTransactionHandler）
         assert _moves(db, EntityType.CASH_FLOW.value, tx_id), "现金流水正向凭证缺失"

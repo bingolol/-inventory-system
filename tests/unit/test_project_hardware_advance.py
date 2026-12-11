@@ -52,7 +52,7 @@ def _advance_4001(db, amount="5387.00", advance_date=date(2026, 6, 30)):
     """真实垫付命令：借 4001 生产成本 / 贷 2241 其他应付款，一张垫付单 + 一张凭证。"""
     return dispatch(CreatePersonalAdvance(
         account_id=1,
-        operator="test",
+        operator="user",
         data=PersonalAdvanceCreate(
             advancer_name="陈洪亮",
             amount=Decimal(amount),
@@ -74,14 +74,14 @@ def _hardware_entry(db, project, advance_id, **overrides):
     }
     payload.update(overrides)
     return dispatch(CreateProjectCostEntry(
-        account_id=1, data=ProjectCostEntryCreate(**payload), operator="test"), db)
+        account_id=1, data=ProjectCostEntryCreate(**payload), operator="user"), db)
 
 
 def _transfer(db, project, **overrides):
     payload = dict(project_id=project.id, transfer_date=date(2026, 6, 30))
     payload.update(overrides)
     return dispatch(TransferProjectCost(
-        account_id=1, data=ProjectCostTransferCreate(**payload), operator="test"), db)
+        account_id=1, data=ProjectCostTransferCreate(**payload), operator="user"), db)
 
 
 def _net_balance(db, code):
@@ -197,7 +197,7 @@ def test_hardware_entry_transfers_alone_by_entry_ids(db):
 
     # 同项目再挂一笔普通外包成本：单笔结转不能把它一起结走
     other = dispatch(CreateProjectCostEntry(
-        account_id=1, operator="test",
+        account_id=1, operator="user",
         data=ProjectCostEntryCreate(
             project_id=project.id,
             entry_type=ProjectCostEntryType.OUTSOURCE_SERVICES,
@@ -393,7 +393,7 @@ def test_outsource_and_labor_types_do_not_carry_pending_details(db):
     db.commit()
 
     result = dispatch(CreateProjectCostEntry(
-        account_id=1, operator="test",
+        account_id=1, operator="user",
         data=ProjectCostEntryCreate(
             project_id=project.id,
             entry_type=ProjectCostEntryType.OUTSOURCE_SERVICES,

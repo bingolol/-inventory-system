@@ -78,7 +78,7 @@ class TestUnclosedProjectPrompt:
         """①有未结转归集行：月结被阻断在"需确认"，提示项携带可核对数字，且未发生任何计提写库。"""
         seed_unclosed_projects(db, ledger)
 
-        cmd = MonthEndClose(account_id=1, operator="test", period="2026-06", require_confirm=True)
+        cmd = MonthEndClose(account_id=1, operator="user", period="2026-06", require_confirm=True)
         with pytest.raises(BusinessError) as exc:
             MonthEndCloseHandler().handle(cmd, db)
 
@@ -100,7 +100,7 @@ class TestUnclosedProjectPrompt:
         """②确认后月结照常完成；结果携带提示项；未生成任何贷记 4001 的结转分录（红线）。"""
         seed_unclosed_projects(db, ledger)
 
-        cmd = MonthEndClose(account_id=1, operator="test", period="2026-06",
+        cmd = MonthEndClose(account_id=1, operator="user", period="2026-06",
                             require_confirm=False)
         result = MonthEndCloseHandler().handle(cmd, db)
 
@@ -119,7 +119,7 @@ class TestUnclosedProjectPrompt:
 
     def test_no_prompt_when_no_unclosed_entries(self, db, ledger):
         """③a无归集行（空台账）：不出现该提示，require_confirm=True 也不阻断（防空库永真）。"""
-        cmd = MonthEndClose(account_id=1, operator="test", period="2026-06", require_confirm=True)
+        cmd = MonthEndClose(account_id=1, operator="user", period="2026-06", require_confirm=True)
         result = MonthEndCloseHandler().handle(cmd, db)
         assert result["unclosed_projects"] is None
 
@@ -130,7 +130,7 @@ class TestUnclosedProjectPrompt:
         db.commit()
         assert collect_unclosed_project_costs(db, 1, "2026-06") is None
 
-        cmd = MonthEndClose(account_id=1, operator="test", period="2026-06", require_confirm=True)
+        cmd = MonthEndClose(account_id=1, operator="user", period="2026-06", require_confirm=True)
         result = MonthEndCloseHandler().handle(cmd, db)
         assert result["unclosed_projects"] is None
 
@@ -169,7 +169,7 @@ class TestPrecheckDetails:
 
 def _transfer_project(db, project_id):
     dispatch(TransferProjectCost(account_id=1, data=ProjectCostTransferCreate(
-        project_id=project_id, transfer_date=date(2026, 6, 30)), operator="test"), db)
+        project_id=project_id, transfer_date=date(2026, 6, 30)), operator="user"), db)
     db.commit()
     db.expire_all()
 
@@ -233,7 +233,7 @@ class TestRowLevelTransferFilter:
         from models import ProjectCostTransfer
         batch = db.query(ProjectCostTransfer).filter_by(project_id=p.id).one()
         dispatch(ReverseProjectCostTransfer(account_id=1, data=ProjectCostTransferReverse(
-            transfer_id=batch.id), operator="test"), db)
+            transfer_id=batch.id), operator="user"), db)
         db.commit()
         db.expire_all()
 

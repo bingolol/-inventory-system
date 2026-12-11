@@ -52,7 +52,7 @@ class TestCreateOpeningBalanceValidation:
         kwargs = {key: Decimal(value) for key, value in balances.items()}
         cmd = CreateOpeningBalance(
             account_id=account.id,
-            operator="test",
+            operator="user",
             date=date,
             **kwargs,
         )
@@ -81,7 +81,7 @@ class TestCreateOpeningBalanceValidation:
         kwargs = {key: Decimal(value) for key, value in balances.items()}
         cmd = CreateOpeningBalance(
             account_id=account.id,
-            operator="test",
+            operator="user",
             date=date,
             **kwargs,
         )

@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { reportUiContext } from '../utils/uiContext'
 import { companyMenu, personalMenu, flattenMenuEntries } from '../composables/menuConfig'
 
 const views = import.meta.glob('../views/*.vue')
@@ -103,6 +104,13 @@ router.beforeEach(async (to) => {
       return '/'
     }
   }
+})
+
+router.afterEach((to) => {
+  // 把「用户此刻在哪个页面」告诉后端，AI 通过 MCP 的 get_ui_context 读取。
+  // 静默失败：界面状态只是给 AI 的默认值，不影响用户操作。
+  if (to.name === 'Login') return
+  reportUiContext({ route: to.fullPath, title: to.meta.title || '' })
 })
 
 export default router

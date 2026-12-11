@@ -73,7 +73,7 @@ class TestPurchaseCreateTriggersAccounting:
     def test_creates_account_move_and_stock_move(self, db, account, accts, product):
         invoice = dispatch(CreateInvoice(
             account_id=account.id,
-            operator="test",
+            operator="user",
             invoice_no="TEST-INV-PUR-001",
             direction="in",
             invoice_type="special",
@@ -151,7 +151,7 @@ class TestPurchaseCreateTriggersAccounting:
         """
         invoice = dispatch(CreateInvoice(
             account_id=account.id,
-            operator="test",
+            operator="user",
             invoice_no="TEST-INV-PUR-NEG-001",
             direction="in",
             invoice_type="special",
@@ -203,7 +203,7 @@ class TestPurchaseCreateTriggersAccounting:
         from engine_finance import FinanceEngine
         invoice = dispatch(CreateInvoice(
             account_id=account.id,
-            operator="test",
+            operator="user",
             invoice_no="TEST-INV-PUR-002",
             direction="in",
             invoice_type="ordinary",
@@ -261,7 +261,7 @@ class TestSmallScaleTaxpayerPurchase:
 
         invoice = dispatch(CreateInvoice(
             account_id=acc.id,
-            operator="test",
+            operator="user",
             invoice_no="TEST-INV-PUR-003",
             direction="in",
             invoice_type="ordinary",
@@ -312,7 +312,7 @@ class TestCancelPurchaseTriggersReversal:
     def test_cancel_creates_reversal(self, db, account, accts, product):
         invoice = dispatch(CreateInvoice(
             account_id=account.id,
-            operator="test",
+            operator="user",
             invoice_no="TEST-INV-PUR-004",
             direction="in",
             invoice_type="ordinary",
@@ -335,7 +335,7 @@ class TestCancelPurchaseTriggersReversal:
             PurchaseOrder.id == invoice.related_order_id
         ).first()
 
-        cancel_cmd = CancelOrder(order_type="purchase", account_id=account.id, operator="test", order_id=order.id)
+        cancel_cmd = CancelOrder(order_type="purchase", account_id=account.id, operator="user", order_id=order.id)
         dispatch(cancel_cmd, db)
         db.flush()
 

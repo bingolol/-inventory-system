@@ -22,7 +22,7 @@ import pytest
 
 import models
 from errors import BusinessError, ErrorCode
-from helpers import get_account_id, make_headers
+from helpers import get_account_id, make_headers, field
 from models import Expense
 from models_finance import AccountMove, AccountMoveLine
 from mcp_server import tools
@@ -193,7 +193,7 @@ class Test零金额与缺失可区分:
         # 只断 `in (400, 422)` 时，「显式 0 被当成缺字段」也满足，
         # 而本类要证的正是「0 是金额值不是空值」
         assert response.status_code == 422, response.text
-        error = response.json()["entity"]["error"]
+        error = field(response.json(), "error")
         assert error["code"] == "VALIDATION_ERROR", error
         assert "金额必须大于 0" in error["data"]["details"], error
         assert _expense_count(client) == expenses_before
@@ -493,7 +493,7 @@ class Test进凭证字段在操作之前就被拦:
         created = client.post("/api/expenses", headers=make_headers(),
                               json=_http_body(expense_date="2026-11-22"))
         assert created.status_code == 200, created.text
-        expense_id = created.json()["entity"]["entity_id"]
+        expense_id = field(created.json(), "entity_id")
 
         calls = {"n": 0}
         original = command_base.dispatch
@@ -526,7 +526,7 @@ class Test进凭证字段在操作之前就被拦:
         created = client.post("/api/expenses", headers=make_headers(),
                               json=_distinct_body())
         assert created.status_code == 200, created.text
-        expense_id = created.json()["entity"]["entity_id"]
+        expense_id = field(created.json(), "entity_id")
 
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(), json=payload)
         assert response.status_code in (400, 422), response.text
@@ -544,7 +544,7 @@ class Test进凭证字段在操作之前就被拦:
         created = client.post("/api/expenses", headers=make_headers(),
                               json=_distinct_body())
         assert created.status_code == 200, created.text
-        expense_id = created.json()["entity"]["entity_id"]
+        expense_id = field(created.json(), "entity_id")
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
                               json={"description": "新描述"})
         assert response.status_code == 200, response.text
@@ -649,7 +649,7 @@ class Test进凭证字段在操作之前就被拦:
         created = client.post("/api/expenses", headers=make_headers(),
                               json=_distinct_body())
         assert created.status_code == 200, created.text
-        expense_id = created.json()["entity"]["entity_id"]
+        expense_id = field(created.json(), "entity_id")
         _close_period(client, "2026-09")
 
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
@@ -688,7 +688,7 @@ class Test进凭证字段在操作之前就被拦:
         created = client.post("/api/expenses", headers=make_headers(),
                               json=_distinct_body(expense_date="2026-11-10"))
         assert created.status_code == 200, created.text
-        expense_id = created.json()["entity"]["entity_id"]
+        expense_id = field(created.json(), "entity_id")
         for value in ("随手写的类别", "房租"):
             response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
                                   json={"category": value})

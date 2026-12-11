@@ -14,7 +14,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import func
 
-from helpers import make_headers, PAID_IN_FULL_HINT
+from helpers import make_headers, PAID_IN_FULL_HINT, field
 from factories import api_create_customer, api_create_product, api_create_supplier
 from engine_journal import JournalEngine
 from engine_receivable import ReceivableEngine
@@ -69,7 +69,7 @@ def _sale(client, customer_name, product_id, *, gross="101.00", tax="1.00",
                    "unit_price": unit_price, "tax_rate": "0.01"}],
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), resp.text
-    return resp.json()["entity"]["sale_order_id"]
+    return field(resp.json(), "sale_order_id")
 
 
 def _purchase(client, supplier_name, product_id, *, gross="101.00", tax="1.00",
@@ -91,7 +91,7 @@ def _purchase(client, supplier_name, product_id, *, gross="101.00", tax="1.00",
                    "unit_price": unit_price, "tax_rate": "0.01"}],
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), resp.text
-    return resp.json()["entity"]["data"]["related_order_id"]
+    return field(resp.json(), "data", "related_order_id")
 
 
 def _receipt(client, sale_id, amount, receipt_date="2026-06-15", bank_account_id=None):
@@ -106,7 +106,7 @@ def _receipt(client, sale_id, amount, receipt_date="2026-06-15", bank_account_id
         payload["bank_account_id"] = bank_account_id
     resp = client.post("/api/receipts", json=payload, headers=HEADERS)
     assert resp.status_code in (200, 201), resp.text
-    return resp.json()["entity"]["entity_id"]
+    return field(resp.json(), "entity_id")
 
 
 def _payment(client, purchase_id, amount, payment_date="2026-06-15", bank_account_id=None):
@@ -123,7 +123,7 @@ def _payment(client, purchase_id, amount, payment_date="2026-06-15", bank_accoun
         payload["bank_account_id"] = bank_account_id
     resp = client.post("/api/payments", json=payload, headers=HEADERS)
     assert resp.status_code in (200, 201), resp.text
-    return resp.json()["entity"]["entity_id"]
+    return field(resp.json(), "entity_id")
 
 
 def _bank_account(client, opening="5000.00"):
@@ -307,7 +307,7 @@ class TestCustomerAging:
             "description": "虚构：给已取消销售单收款",
         }, headers=HEADERS)
         assert resp.status_code == 409, resp.text
-        assert resp.json()["entity"]["error"]["code"] == "ORDER_INVALID_STATE"
+        assert field(resp.json(), "error", "code") == "ORDER_INVALID_STATE"
 
         data = _aging(client, cid)
         assert Decimal(str(data["balance"])) == Decimal("101.00")
@@ -791,7 +791,7 @@ class TestSupplierAging:
             "description": "虚构：给已取消采购单付款",
         }, headers=HEADERS)
         assert resp.status_code == 409, resp.text
-        assert resp.json()["entity"]["error"]["code"] == "ORDER_INVALID_STATE"
+        assert field(resp.json(), "error", "code") == "ORDER_INVALID_STATE"
 
         data = _aging(client, sid, "supplier")
         assert Decimal(str(data["balance"])) == Decimal("-101.00")

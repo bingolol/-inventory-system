@@ -7,7 +7,9 @@ from uuid import uuid4
 import pytest
 
 
-TEMPLATE_DIR = Path(__file__).resolve().parents[2] / "docs" / "操作" / "模板" / "templates"
+# 模板已归档：AI 侧 HTTP 通道停用后，这些脚本只作历史参考，路径随之移到 docs/历史/
+TEMPLATE_DIR = (Path(__file__).resolve().parents[2] / "docs" / "历史"
+                / "归档_AI_HTTP通道模板" / "templates")
 
 
 @pytest.mark.parametrize(

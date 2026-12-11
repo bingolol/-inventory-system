@@ -170,7 +170,7 @@ def _engine_voucher(db, period, reverse, target, amount, sequence_before):
 
 
 def _close(db, period, force):
-    result = dispatch(MonthEndClose(account_id=1, operator="test", period=period,
+    result = dispatch(MonthEndClose(account_id=1, operator="user", period=period,
                                     force=force, require_confirm=False), db)
     db.commit()
     db.expire_all()
@@ -645,7 +645,7 @@ class TestPendingBlocksCorrection:
         tax_before = {m.id for m in _tax_family_moves(db)}
 
         with pytest.raises(BusinessError) as exc:
-            dispatch(MonthEndClose(account_id=1, operator="test", period="2026-04",
+            dispatch(MonthEndClose(account_id=1, operator="user", period="2026-04",
                                    force=True, require_confirm=False), db)
         db.rollback()
 

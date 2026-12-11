@@ -110,7 +110,7 @@ def _tax_payment(db, amount, tax_type, tax_period, payment_date=None):
         tax_type=tax_type, tax_period=tax_period, withholding_tax_amount=Decimal("0"),
         payment_method="company",
     )
-    return dispatch(CreatePayment(account_id=1, operator="test", data=data), db)
+    return dispatch(CreatePayment(account_id=1, operator="user", data=data), db)
 
 
 def _payment_lines(db, payment_id):
@@ -160,7 +160,7 @@ class TestIncomeTaxDeclaration:
 
         system = generate_income_tax_prepayment(db, 1, 2026, 3)
         result = dispatch(DeclareIncomeTax(
-            account_id=1, operator="test", period="2026-Q3",
+            account_id=1, operator="user", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
         special_business_prepaid=Decimal("0")), db)
 
@@ -183,18 +183,18 @@ class TestIncomeTaxDeclaration:
 
     def test_duplicate_rejected_and_force_replaces(self, db, ledger):
         first = dispatch(DeclareIncomeTax(
-            account_id=1, operator="test", period="2026-Q3",
+            account_id=1, operator="user", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
         special_business_prepaid=Decimal("0")), db)
         with pytest.raises(BusinessError) as failure:
             dispatch(DeclareIncomeTax(
-                account_id=1, operator="test", period="2026-Q3",
+                account_id=1, operator="user", period="2026-Q3",
                 declared_prepaid_cumulative=Decimal("0"),
             special_business_prepaid=Decimal("0")), db)
         assert failure.value.code is ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED
 
         second = dispatch(DeclareIncomeTax(
-            account_id=1, operator="test", period="2026-Q3", force=True,
+            account_id=1, operator="user", period="2026-Q3", force=True,
             declared_prepaid_cumulative=Decimal("0"),
         special_business_prepaid=Decimal("0")), db)
         count = db.query(models_finance.IncomeTaxDeclaration).filter_by(
@@ -211,7 +211,7 @@ class TestIncomeTaxDeclaration:
         # 官方应补录入 999999 自相矛盾 → 拒绝
         with pytest.raises(BusinessError) as exc1:
             dispatch(DeclareIncomeTax(
-                account_id=1, operator="test", period="2026-Q3",
+                account_id=1, operator="user", period="2026-Q3",
                 declared_prepaid_cumulative=Decimal("0"),
                 actual_tax_payable=Decimal("0"),
                 tax_supplement=Decimal("999999"),
@@ -221,7 +221,7 @@ class TestIncomeTaxDeclaration:
     def test_quarter_period_required(self, db, ledger):
         with pytest.raises(BusinessError) as exc2:
             dispatch(DeclareIncomeTax(
-                account_id=1, operator="test", period="2026-09",
+                account_id=1, operator="user", period="2026-09",
                 declared_prepaid_cumulative=Decimal("0"),
             special_business_prepaid=Decimal("0")), db)
         assert exc2.value.code is ErrorCode.VALIDATION_ERROR, exc2.value.code
@@ -230,12 +230,12 @@ class TestIncomeTaxDeclaration:
 class TestTaxPaymentAttribution:
     def test_duplicate_vat_declaration_uses_declaration_code(self, db, ledger):
         dispatch(DeclareVAT(
-            account_id=1, operator="test", period="2026-Q3",
+            account_id=1, operator="user", period="2026-Q3",
             taxpayer_type="small_scale",
         ), db)
         with pytest.raises(BusinessError) as failure:
             dispatch(DeclareVAT(
-                account_id=1, operator="test", period="2026-Q3",
+                account_id=1, operator="user", period="2026-Q3",
                 taxpayer_type="small_scale",
             ), db)
         assert failure.value.code is ErrorCode.DUPLICATE_DECLARATION
@@ -333,7 +333,7 @@ class TestTaxPaymentAttribution:
                           ("6001", Decimal("0"), Decimal("10000"))], name="收入")
         # 官方申报事实按原表自洽传入：第32行应补 100，缴款基准取申报事实
         declared = dispatch(DeclareIncomeTax(
-            account_id=1, operator="test", period="2026-Q3",
+            account_id=1, operator="user", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
             actual_tax_payable=Decimal("100.00"),
             tax_supplement=Decimal("100.00"),
@@ -426,7 +426,7 @@ class TestTaxPaymentAttribution:
                 tax_type="vat", tax_period="2026-Q3", withholding_tax_amount=Decimal("0"),
                 payment_method="company",
             )
-            dispatch(CreatePayment(account_id=2, operator="test", data=data), db)
+            dispatch(CreatePayment(account_id=2, operator="user", data=data), db)
         assert "尚未申报" in str(failure.value)
 
     def test_payment_reversal_copies_tax_attribution(self, db, ledger):
@@ -476,7 +476,7 @@ class TestTaxDeclarationStatusDebitLines:
         _manual_move(db, [("1122", Decimal("10000"), Decimal("0")),
                           ("6001", Decimal("0"), Decimal("10000"))], name="收入")
         declared = dispatch(DeclareIncomeTax(
-            account_id=1, operator="test", period="2026-Q3",
+            account_id=1, operator="user", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
             actual_tax_payable=Decimal("100.00"),
             tax_supplement=Decimal("100.00"),
@@ -495,7 +495,7 @@ class TestSurchargeDeclarationPosting:
     def test_one_cent_component_is_posted(self, db, ledger):
         _vat_declaration(db, payable=Decimal("0.01"))
         dispatch(DeclareSurcharge(
-            account_id=1, operator="test", period="2026-Q3",
+            account_id=1, operator="user", period="2026-Q3",
             urban_construction_tax_l1=Decimal("0.01"),
             education_surcharge_l1=Decimal("0"),
             local_education_surcharge_l1=Decimal("0"),
@@ -520,7 +520,7 @@ class TestTaxCheckAutoLoad:
         _surcharge_declaration(db, urban=Decimal("0"), education=Decimal("0"), local=Decimal("0"))
         # 官方全 0 是有效申报事实：显式传 0，核对引擎才有官方基准可装载
         dispatch(DeclareIncomeTax(
-            account_id=1, operator="test", period="2026-Q3",
+            account_id=1, operator="user", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
             actual_tax_payable=Decimal("0"),
             tax_supplement=Decimal("0"),
@@ -560,7 +560,7 @@ class TestIncomeTaxThreeAmounts:
                           ("2202", Decimal("0"), Decimal("2000"))], name="费用")
         system = generate_income_tax_prepayment(db, 1, 2026, 3)
         result = dispatch(DeclareIncomeTax(
-            account_id=1, operator="test", period="2026-Q3",
+            account_id=1, operator="user", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("300.00"),
             actual_tax_payable=system["actual_tax_payable"].quantize(Q2),
             tax_supplement=(system["actual_tax_payable"] - Decimal("300.00")).quantize(Q2),
@@ -585,7 +585,7 @@ class TestIncomeTaxThreeAmounts:
         assert system["prepaid_tax"] == Decimal("300.00")
         # 官方字段按原表自洽传入（累计已预缴 300 与此前申报推定一致）
         result = dispatch(DeclareIncomeTax(
-            account_id=1, operator="test", period="2026-Q2",
+            account_id=1, operator="user", period="2026-Q2",
             declared_prepaid_cumulative=Decimal("300.00"),
             actual_tax_payable=system["actual_tax_payable"].quantize(Q2),
             tax_supplement=(system["actual_tax_payable"] - Decimal("300.00")).quantize(Q2),
@@ -602,7 +602,7 @@ class TestIncomeTaxThreeAmounts:
                           ("2202", Decimal("0"), Decimal("2000"))], name="费用")
         system = generate_income_tax_prepayment(db, 1, 2026, 3)
         dispatch(DeclareIncomeTax(
-            account_id=1, operator="test", period="2026-Q3",
+            account_id=1, operator="user", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
             actual_tax_payable=Decimal("350.00"),
             tax_supplement=Decimal("350.00"),
@@ -623,7 +623,7 @@ class TestIncomeTaxThreeAmounts:
         _manual_move(db, [("1122", Decimal("10000"), Decimal("0")),
                           ("6001", Decimal("0"), Decimal("10000"))], name="收入")
         dispatch(DeclareIncomeTax(
-            account_id=1, operator="test", period="2026-Q3",
+            account_id=1, operator="user", period="2026-Q3",
             declared_prepaid_cumulative=Decimal("0"),
             actual_tax_payable=Decimal("350.00"),
             tax_supplement=Decimal("350.00"),
@@ -668,7 +668,7 @@ class TestRemove222104AndExpenseMap:
     @pytest.mark.parametrize("category,expected", [("税金及附加", "6403"), ("所得税", "6801")])
     def test_tax_expense_posts_to_special_account(self, db, ledger, category, expected):
         result = dispatch(CreateExpense(
-            account_id=1, operator="test",
+            account_id=1, operator="user",
             expense=ExpenseCreate(
                 category=category, amount=Decimal("10"),
                 expense_date=datetime(2026, 9, 10),

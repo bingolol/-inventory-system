@@ -13,7 +13,7 @@ import pytest
 import models
 from account_codes import PRODUCTION_COST
 from enums import ProjectCostEntryType, ProjectStatus
-from helpers import make_headers
+from helpers import make_headers, field, unwrap
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from tests.factories import ensure_default_account
 from tests.unit.test_engine_period_close import post_manual_move
@@ -65,9 +65,8 @@ def test_month_end_http_blocks_until_confirmed_when_projects_unclosed(client, un
 
     assert response.status_code == 409, response.text
     body = response.json()
-    assert body['ok'] is False
-    # 结构化错误在 dispatch 的 entity 包装里：前端与助手都从这里取 code 与提示
-    error = body['entity']['error']
+    # 前端身份拿到原样响应（没有 ok/entity 外壳）；错误体直接在 error 下
+    error = field(body, "error")
     assert error['code'] == 'MONTH_END_CONFIRM_REQUIRED'
     assert error['action'] == 'user_confirm'
     assert error['data']['require_confirm'] is True
@@ -91,8 +90,7 @@ def test_month_end_http_completes_after_confirmation_without_project_transfer(
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body['ok'] is True
-    result = body['entity']
+    result = unwrap(body)
     assert result['status'] == 'ok'
     unclosed = result['unclosed_projects']
     assert unclosed is not None

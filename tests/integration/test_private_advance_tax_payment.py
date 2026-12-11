@@ -9,12 +9,12 @@ import pytest
 
 import models
 from enums import FlowBusinessKind
-from helpers import get_entity_id, PAID_IN_FULL_HINT
+from helpers import get_entity_id, PAID_IN_FULL_HINT, field
 from models_finance import (
     AccountMove, AccountMoveLine, LedgerAccount, SurchargeDeclaration, VATDeclaration,
 )
 
-HEADERS = {"X-Account-ID": "1", "X-Operator": "ai"}
+HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 USER_HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}
 
 
@@ -136,7 +136,7 @@ def _reverse_repayment(client, advance_id, repayment_id):
 
 def _confirm_if_needed(client, response):
     if response.status_code == 202:
-        token = response.json()["entity"]["confirm_token"]
+        token = field(response.json(), "confirm_token")
         return client.post(f"/api/confirm/{token}", headers=USER_HEADERS)
     return response
 
@@ -150,7 +150,7 @@ def _repay(client, advance_id, amount, repayment_date, bank_account_id=None):
 
 
 def _response_data(response):
-    return response.json()["entity"]["data"]
+    return field(response.json(), "data")
 
 
 def _advance(db, advance_id):
@@ -824,7 +824,7 @@ class TestReimburseExpenseAdvance:
         assert advance['settled_entity_id'] == expense_id
         response = _repay(client, advance['id'], 50, '2026-10-05', bank_id)
         assert response.status_code == 200, response.text
-        repayment_id = response.json()['entity']['data']['repayment']['id']
+        repayment_id = field(response.json(), "data", "repayment")['id']
 
         assert _bank_balance(client, bank_id) == Decimal("150.00")
         move = db.query(AccountMove).filter(

@@ -1135,8 +1135,8 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.ENDPOINT_NOT_ALLOWED_FOR_AI: (
         403, ActionType.NONE,
-        "AI 不允许调用此接口: {method} {path}",
-        "STOP_RETRYING. 该接口对 AI 未开放，请改用规范接口（见 ai_instruction / suggested_endpoint）。"
+        "系统只接受前端界面与 MCP 两种操作入口，此接口不对其他调用方开放: {method} {path}",
+        "STOP_RETRYING. AI 请走 MCP 工具（tools/list 可查），不要用 X-Operator: ai 调 HTTP 接口。"
     ),
     ErrorCode.SECURITY_VIOLATION: (
         403, ActionType.NONE,

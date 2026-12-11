@@ -130,7 +130,7 @@ def _make_invoice_pair(db, order_id, blue_id, red_id):
 def _reverse_invoice(db, invoice, red_invoice):
     cmd = ReverseInvoice(
         account_id=ACCOUNT_ID, original_invoice_id=invoice.id,
-        red_invoice_id=red_invoice.id, reason="红字发票冲红", operator="test",
+        red_invoice_id=red_invoice.id, reason="红字发票冲红", operator="user",
     )
     ReverseInvoiceHandler().handle(cmd, db)
     db.flush()
@@ -143,7 +143,7 @@ def _build_partial_return_scenario(db):
     return_sale_order(
         db=db, account_id=ACCOUNT_ID, order_id=1,
         return_date="2026-06-20", reason="部分退货",
-        items=[{"product_id": PRODUCT_ID, "quantity": 3}], operator="test",
+        items=[{"product_id": PRODUCT_ID, "quantity": 3}], operator="user",
     )
     db.flush()
     invoice, red_invoice = _make_invoice_pair(db, order_id=1, blue_id=1, red_id=2)
@@ -196,7 +196,7 @@ class Test340B红票冲红剩余部分的反向流水:
         return_sale_order(
             db=db, account_id=ACCOUNT_ID, order_id=1,
             return_date="2026-06-20", reason="部分退货",
-            items=[{"product_id": PRODUCT_ID, "quantity": 3}], operator="test",
+            items=[{"product_id": PRODUCT_ID, "quantity": 3}], operator="user",
         )
         db.flush()
         # 红票 id 刻意取 2，与销售单 B 的 id 相同 —— 制造取值域重叠

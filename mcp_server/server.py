@@ -11,6 +11,7 @@
 3. 跑 MCP stdio main loop
 """
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -18,9 +19,18 @@ import sys
 from pathlib import Path
 
 # 把 backend 目录加入 sys.path, 让 mcp_server 能 import commands/policy/reports
-_BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
-if str(_BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(_BACKEND_DIR))
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    # 打包态：backend 与仓库根都解在 _MEIPASS 下（mcp_server.spec 的 pathex/datas 决定）
+    _MEIPASS = Path(sys._MEIPASS)
+    _BACKEND_DIR = _MEIPASS / "backend"
+    _REPO_ROOT = _MEIPASS
+else:
+    _BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
+    _REPO_ROOT = Path(__file__).resolve().parent.parent
+
+for _path in (str(_BACKEND_DIR), str(_REPO_ROOT)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 from mcp.server import Server
 from mcp.server.models import InitializationOptions
@@ -39,6 +49,7 @@ from . import tools
 from . import tool_dispatcher
 from . import resources as resources_mod
 from . import prompts as prompts_mod
+from commands.confirmation import ConfirmationRequired
 from errors import BusinessError
 from database import init_db
 
@@ -46,9 +57,14 @@ logger = logging.getLogger("mcp_server")
 
 # 初始化数据库 (WAL 模式 + 自动迁移 + 触发器, 幂等)
 def _init_database():
-    """确保数据库 schema 最新、WAL 模式已开启、写保护触发器已就绪。"""
+    """确保数据库 schema 最新、WAL 模式已开启、写保护触发器已就绪。
+
+    迁移模块用 print 输出进度，而 stdio 通道的 stdout 是 JSON-RPC 协议通道，
+    初始化期间把 stdout 指向 stderr，避免迁移提示混进协议流。
+    """
     try:
-        init_db()
+        with contextlib.redirect_stdout(sys.stderr):
+            init_db()
         logger.info("MCP server 数据库初始化完成 (WAL + 迁移 + 触发器)")
     except Exception as e:
         logger.warning(f"数据库初始化失败: {e}")
@@ -102,8 +118,32 @@ async def call_tool(name: str, arguments: dict):
         )
 
     try:
-        result = handler(arguments)
+        # 确认令牌由 AI 在重试时通过参数带回来，放进上下文供命令层确认闸消费。
+        # 取走后要从 arguments 里移除：工具契约没有这个字段，留着会被 extra=forbid 拒掉。
+        token = arguments.pop("confirm_token", None) if isinstance(arguments, dict) else None
+        with tool_dispatcher.confirmation_token(token):
+            result = handler(arguments)
         return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))]
+    except ConfirmationRequired as pending:
+        # 不可逆操作没有确认过：不是失败，是「已提交待确认」。
+        # 前端会轮询 /api/confirm/pending 弹出确认框；用户确认后命令才真正执行。
+        return CallToolResult(
+            isError=False,
+            content=[TextContent(
+                type="text",
+                text=json.dumps({
+                    "ok": True,
+                    "status": "pending_confirmation",
+                    "confirm_token": pending.token,
+                    "summary": pending.summary,
+                    "expires_at": pending.expires_at,
+                    "ai_instruction": (
+                        "该操作不可逆，已提交待用户确认，不要重复调用。"
+                        "告诉用户去界面确认；确认后系统会真正执行。"
+                    ),
+                }, ensure_ascii=False, default=str),
+            )],
+        )
     except BusinessError as e:
         err = tool_dispatcher.format_business_error(e)
         return CallToolResult(

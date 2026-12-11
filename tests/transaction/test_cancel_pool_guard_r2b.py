@@ -28,7 +28,7 @@ from tests.factories import make_product, make_supplier
 def _make_purchase(db, items, supplier_id):
     """夹具建采购单：与发票驱动路径同参（auto_generated_from），无行税额。"""
     return dispatch(CreateOrder(
-        order_type="purchase", account_id=1, operator="test",
+        order_type="purchase", account_id=1, operator="user",
         items=items, supplier_id=supplier_id,
         business_date=datetime(2026, 6, 18, 10, 0, 0),
         auto_generated_from="INV-FIXTURE",
@@ -41,7 +41,7 @@ def _make_purchase(db, items, supplier_id):
 def _make_sale(db, items):
     """夹具建销售单：消耗库存池（移动加权出库）。"""
     return dispatch(CreateOrder(
-        order_type="sale", account_id=1, operator="test",
+        order_type="sale", account_id=1, operator="user",
         items=items, customer_id=None,
         business_date=datetime(2026, 6, 20, 10, 0, 0),
         auto_generated_from="INV-FIXTURE",
@@ -84,7 +84,7 @@ class TestCancelShapeReversalGuard:
 
         with pytest.raises(BusinessError) as exc:
             dispatch(UpdateOrderItems(
-                order_type="purchase", account_id=1, operator="test",
+                order_type="purchase", account_id=1, operator="user",
                 order_id=purchase_a.id,
                 items=[{"product_id": product.id, "quantity_l1": 5,
                         "unit_price_l1": 10, "tax_rate_l1": 0}],
@@ -116,7 +116,7 @@ class TestCancelShapeReversalGuard:
         assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, 50.00)
 
         order = dispatch(UpdateOrderItems(
-            order_type="purchase", account_id=1, operator="test",
+            order_type="purchase", account_id=1, operator="user",
             order_id=purchase_a.id,
             items=[{"product_id": product.id, "quantity_l1": 5,
                     "unit_price_l1": 10, "tax_rate_l1": 0}],

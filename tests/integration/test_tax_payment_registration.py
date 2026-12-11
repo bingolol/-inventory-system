@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 import models
 import models_finance
-from helpers import make_headers
+from helpers import make_headers, field
 from models_finance import AccountMove, IncomeTaxDeclaration
 
 HEADERS = make_headers("user")
@@ -507,70 +507,35 @@ class TestPaymentRegistrationConvert:
         assert resp.json()["error"]["code"] == "TAX_PAYMENT_REGISTRATION_NOT_FOUND"
 
 
-class TestAIOperatorChannel:
-    """AI 通道（X-Operator: ai）：三端点在白名单内（canonical=True），走同一命令层。
+class TestAIOperatorChannelClosed:
+    """AI 侧 HTTP 写通道已关闭：缴款登记的写接口对 ai 一律 403。
 
-    登记响应为 AI 网关包装（ok/entity/operation），幂等键重放返回原登记；
-    转正护栏（未核实拒/等额校验/防重）由命令层给出，与 user 通道同一套。
+    系统只接受前端（user）与 MCP 两个入口；AI 要登记缴款事实请走 MCP 的
+    register_tax_payment / verify_tax_payment_registration /
+    convert_tax_payment_registration。业务护栏（幂等、未核实拒转正、
+    日期关系待核）由 user 通道的用例覆盖，这里只钉通道边界。
     """
 
     AI_HEADERS = make_headers("ai")
 
-    def test_ai_register_wrapped_and_idempotent_replay(self, client):
-        key = "ai-pay-reg-1"
-        payload = {
-            "tax_type": "income_tax", "tax_period": "2026",
-            "amount_l1": "100.00", "idempotency_key": key,
-        }
-        resp = client.post("/api/tax/payment-registrations",
-                           json=payload, headers=self.AI_HEADERS)
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert body["ok"] is True and body["operation"] == "created", body
-        data = body["entity"]["data"]
-        assert data["tax_type"] == "income_tax"
-        assert data["idempotency_key"] == key
+    def test_ai_register_is_blocked(self, client):
+        resp = client.post("/api/tax/payment-registrations", json={
+            "tax_type": "income_tax", "tax_period": "2026", "amount_l1": "100.00",
+        }, headers=self.AI_HEADERS)
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
 
-        replay = client.post("/api/tax/payment-registrations",
-                             json=payload, headers=self.AI_HEADERS)
-        assert replay.status_code == 200, replay.text
-        assert replay.json()["entity"]["data"]["id"] == data["id"]
+    def test_ai_patch_is_blocked(self, client):
+        resp = client.patch("/api/tax/payment-registrations/1",
+                            json={"payer_name_l1": "bigboss"}, headers=self.AI_HEADERS)
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
 
-    def test_ai_patch_and_convert_guardrails_match_user_channel(self, client):
-        created = client.post("/api/tax/payment-registrations", json={
-            "tax_type": "income_tax", "tax_period": "2026",
-            "amount_l1": "100.00",
-        }, headers=self.AI_HEADERS).json()["entity"]["data"]
-        registration_id = created["id"]
-
-        patched = client.patch(
-            f"/api/tax/payment-registrations/{registration_id}",
-            json={"payer_name_l1": "bigboss"}, headers=self.AI_HEADERS)
-        assert patched.status_code == 200, patched.text
-        assert patched.json()["entity"]["data"]["payer_name_l1"] == "bigboss"
-
-        converted = client.post(
-            f"/api/tax/payment-registrations/{registration_id}/convert",
-            headers=self.AI_HEADERS)
-        assert converted.status_code == 422, converted.text
-        error = converted.json()["entity"]["error"]
-        assert error["code"] == "TAX_PAYMENT_REGISTRATION_NOT_VERIFIED", error
-
-    def test_ai_convert_blocked_by_date_relation_pending(self, client):
-        """AI 通道同一闸：双日期不同未确认，转正拒绝（#292）。"""
-        created = client.post("/api/tax/payment-registrations", json={
-            "tax_type": "income_tax", "tax_period": "2026-Q3",
-            "amount_l1": "375.42", **DATE_RELATION_FIELDS,
-        }, headers=self.AI_HEADERS).json()["entity"]["data"]
-        assert created["verification_status"] == "verified"
-        assert created["date_relation_status"] == "pending"
-
-        converted = client.post(
-            f"/api/tax/payment-registrations/{created['id']}/convert",
-            headers=self.AI_HEADERS)
-        assert converted.status_code == 422, converted.text
-        error = converted.json()["entity"]["error"]
-        assert error["code"] == "TAX_PAYMENT_REGISTRATION_DATE_RELATION_PENDING", error
+    def test_ai_convert_is_blocked(self, client):
+        resp = client.post("/api/tax/payment-registrations/1/convert",
+                           headers=self.AI_HEADERS)
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
 
 
 # ── 日期关系待核（#292）：双日期不同 ≠ 已核实，显式确认前不得转正 ──

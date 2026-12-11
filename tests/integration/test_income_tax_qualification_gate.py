@@ -26,7 +26,7 @@ from account_codes import INCOME_TAX_PAYABLE
 from commands.base import dispatch
 from commands.month_end import MonthEndClose
 from errors import BusinessError, ErrorCode
-from helpers import make_headers
+from helpers import make_headers, field
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from operation_result import EntityType
 from tests.factories import (
@@ -214,7 +214,7 @@ class TestMonthEndGateBeforeDepreciation:
         monkeypatch.setattr(FinanceOrchestrator, "batch_depreciate", spy)
 
         with pytest.raises(BusinessError) as exc:
-            dispatch(MonthEndClose(account_id=1, operator="test", period=PERIOD,
+            dispatch(MonthEndClose(account_id=1, operator="user", period=PERIOD,
                                    force=False, require_confirm=False), db)
 
         assert exc.value.code == GATE_CODE
@@ -240,8 +240,8 @@ class TestMonthEndHttpGateError:
 
         assert response.status_code == 409, response.text
         body = response.json()
-        assert body['ok'] is False
-        error = body['entity']['error']
+        # 前端身份拿到原样响应（没有 ok 外壳）；判据看错误码与动作
+        error = field(body, "error")
         assert error['code'] == GATE_CODE.value
         assert error['action'] == 'user_input'
         assert error['data']['period'] == PERIOD

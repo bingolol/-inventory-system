@@ -82,6 +82,26 @@ def _reset_db():
     app.dependency_overrides.clear()
 
 
+@pytest.fixture(autouse=True)
+def _confirmed_by_default():
+    """测试默认视为「前端已确认」：不可逆操作不必每条用例都走两步。
+
+    系统只接受前端与 MCP 两个操作入口，不可逆操作要人确认。测试里的大量用例
+    验证的是红冲/退货/取消之后的账务结果，不是在验证确认流程本身——它们扮演的
+    正是「用户点了确认」的那个前端。
+
+    需要验证闸本身的用例（tests/integration/test_mcp_confirmation_gate.py）
+    用 @pytest.mark.no_auto_confirm 关掉这个默认。
+    """
+    from commands import confirmation
+
+    token = confirmation._auto_confirm.set(True)
+    try:
+        yield
+    finally:
+        confirmation._auto_confirm.reset(token)
+
+
 @pytest.fixture
 def db():
     """返回当前测试的隔离数据库 session"""

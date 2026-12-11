@@ -21,7 +21,7 @@ def test_asset_amount_change_requires_explicit_tax_before_mutation(db, rate):
     db.add(invoice)
     db.flush()
     with pytest.raises(BusinessError) as error:
-        dispatch(UpdateAssetWithInvoice(account_id=1, asset_id=asset.id, original_value=226, operator="test"), db)
+        dispatch(UpdateAssetWithInvoice(account_id=1, asset_id=asset.id, original_value=226, operator="user"), db)
     assert error.value.data['field'] == 'tax_amount'
     assert asset.original_value_l1 == 113
     assert invoice.amount_with_tax_l1 == 113

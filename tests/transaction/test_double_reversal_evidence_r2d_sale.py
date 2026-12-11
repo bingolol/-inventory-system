@@ -20,7 +20,7 @@ from tests.factories import make_customer, make_product, make_supplier
 
 def _make_purchase(db, items, supplier_id):
     return dispatch(CreateOrder(
-        order_type="purchase", account_id=1, operator="test",
+        order_type="purchase", account_id=1, operator="user",
         items=items, supplier_id=supplier_id,
         business_date=datetime(2026, 6, 18, 10, 0, 0),
         auto_generated_from="INV-FIXTURE",
@@ -32,7 +32,7 @@ def _make_purchase(db, items, supplier_id):
 
 def _make_sale(db, items, customer_id):
     return dispatch(CreateOrder(
-        order_type="sale", account_id=1, operator="test",
+        order_type="sale", account_id=1, operator="user",
         items=items, customer_id=customer_id,
         business_date=datetime(2026, 6, 18, 10, 0, 0),
         auto_generated_from="INV-FIXTURE",
@@ -65,7 +65,7 @@ def test_sale_items_empty_delete_writes_single_reversal_move(db):
         f"造数后池异常: qty={pool.quantity_l4} value={pool.total_value_l4}"
 
     result = dispatch(UpdateOrderItems(
-        order_type="sale", account_id=1, operator="test",
+        order_type="sale", account_id=1, operator="user",
         order_id=sale.id, items=[],
     ), db)
     db.flush()
