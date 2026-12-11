@@ -272,6 +272,22 @@ async def main():
         stream=sys.stderr,
     )
 
+    # 工作区排他锁：与桌面版主程序共用一把锁，同一工作区只允许一个进程写账。
+    # 拿不到锁时把提示写到 stderr 并退出——stdout 是 JSON-RPC 协议通道，不能碰。
+    from instance_lock import InstanceAlreadyRunning, InstanceLock
+
+    try:
+        instance_lock = InstanceLock(role="MCP server").acquire()
+    except InstanceAlreadyRunning as running:
+        holder = running.holder
+        print(
+            f"inventory-mcp 未启动：本工作区已被 "
+            f"{holder.get('role') or '另一个进程'}（PID {holder.get('pid') or '未知'}）占用。"
+            f"同一工作区同一时间只允许一个进程写账，请先关闭它。",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     _init_database()
     _init_context()
 
