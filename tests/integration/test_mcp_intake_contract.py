@@ -1,30 +1,16 @@
 """MCP 录账链路契约必须自解释：agent 只读工具契约，不读源码。
 
 钉住两件事：
-1. 六个收件工具的每个输入参数都有中文说明（含 $ref 展开的嵌套字段）；
-2. 保存事实的版本号来源写在契约里——取自 get_intake_business 的 revision，
-   首次保存传 0，过期返回 INTAKE_FACTS_STALE，且 get_invoice_intake 不冒充版本来源。
+1. 保存事实的版本号来源写在契约里——取自 get_intake_business 的 revision，
+   首次保存传 0，过期返回 INTAKE_FACTS_STALE，且 get_invoice_intake 不冒充版本来源；
+2. 保存事实的合并语义与预演标识来源写清楚。
+全部工具的参数说明齐全由 test_mcp_contract_complete.py 统一守卫。
 """
-from helpers import undescribed_schema_properties
 from mcp_server import tools
-
-INTAKE_TOOLS = (
-    'get_invoice_intake', 'extract_invoice_intake', 'get_intake_business',
-    'save_intake_business_facts', 'preview_intake_business', 'execute_intake_business',
-)
 
 
 def _template(name):
     return {template['name']: template for template in tools.TOOL_TEMPLATES}[name]
-
-
-def test_every_intake_tool_parameter_is_described():
-    templates = {template['name']: template for template in tools.TOOL_TEMPLATES}
-    missing = {
-        name: undescribed_schema_properties(templates[name]['inputSchema'])
-        for name in INTAKE_TOOLS
-    }
-    assert {name: paths for name, paths in missing.items() if paths} == {}
 
 
 def test_save_facts_names_revision_source_and_merge_semantics():

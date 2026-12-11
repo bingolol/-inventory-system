@@ -211,27 +211,45 @@ def assert_tools_registered(tools, names):
     return {"missing_templates": missing_templates, "missing_handlers": missing_handlers}
 
 
-def undescribed_schema_properties(schema, defs=None, prefix=""):
-    """列出 JSON Schema 中没有说明的参数路径（含 $ref 展开）。
+def undescribed_schema_properties(schema, defs=None, prefix="", depth=0):
+    """列出 JSON Schema 中没有说明的参数路径（含 $ref 与内联对象展开）。
 
     agent 只能读工具契约，不能读源码；没说明的参数就是契约缺口。
     返回空列表表示每个参数都有 description，调用方显式断言。
     """
     defs = schema.get("$defs", {}) if defs is None else defs
     missing = []
+    if depth > 10:
+        return missing
     for name, prop in (schema.get("properties") or {}).items():
+        path = prefix + name
         if "$ref" in prop:
             missing += undescribed_schema_properties(
-                defs[prop["$ref"].split("/")[-1]], defs, prefix + name + ".")
+                defs[prop["$ref"].split("/")[-1]], defs, path + ".", depth + 1)
             continue
         if not str(prop.get("description") or "").strip():
-            missing.append(prefix + name)
-        for key in ("anyOf", "oneOf", "allOf", "items"):
-            subs = prop.get(key)
-            if isinstance(subs, dict):
-                subs = [subs]
-            for sub in subs or []:
-                if "$ref" in sub:
-                    missing += undescribed_schema_properties(
-                        defs[sub["$ref"].split("/")[-1]], defs, prefix + name + ".")
+            missing.append(path)
+        missing += _nested_undescribed(prop, defs, path + ".", depth)
+    return missing
+
+
+def _nested_undescribed(prop, defs, prefix, depth):
+    missing = []
+    for key in ("anyOf", "oneOf", "allOf"):
+        subs = prop.get(key) or []
+        for sub in subs:
+            if "$ref" in sub:
+                missing += undescribed_schema_properties(
+                    defs[sub["$ref"].split("/")[-1]], defs, prefix, depth + 1)
+            elif isinstance(sub, dict):
+                missing += undescribed_schema_properties(sub, defs, prefix, depth + 1)
+    items = prop.get("items")
+    if isinstance(items, dict):
+        if "$ref" in items:
+            missing += undescribed_schema_properties(
+                defs[items["$ref"].split("/")[-1]], defs, prefix, depth + 1)
+        else:
+            missing += undescribed_schema_properties(items, defs, prefix, depth + 1)
+    if isinstance(prop.get("properties"), dict):
+        missing += undescribed_schema_properties(prop, defs, prefix, depth + 1)
     return missing
