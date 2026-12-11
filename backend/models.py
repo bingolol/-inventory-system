@@ -1082,12 +1082,19 @@ class PersonalAdvance(Base):
     偿还时由 PersonalAdvanceRepayment 记录，生成 dr 2241 cr 1002/1001 反向分录。
     """
     __tablename__ = "personal_advances"
+    __table_args__ = (
+        # 金额按录入形态二选一：手工建单落 amount_l1，关联单据（费用/付款/采购/固资）派生的落 amount_l2。
+        # 两列都空或多于一个非空都说明形态没落对，DB 层直接拒绝。
+        CheckConstraint("(amount_l1 IS NULL) <> (amount_l2 IS NULL)",
+                        name="ck_personal_advances_amount_shape"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True, comment="所属账本")
     advance_no = Column(String(30), index=True, comment="垫付单号 PA-YYYY-0001")
     advancer_name = Column(String(100), nullable=False, comment="垫付人姓名（自由填写）")
-    amount_l1 = Column(Numeric(12, 2), nullable=False, comment="[L1-外部] 垫付金额", info={"source":"external"})
+    amount_l1 = Column(Numeric(12, 2), nullable=True, comment="[L1-外部] 手工建单录入的垫付金额；关联单据生成的垫付为空", info={"source":"external"})
+    amount_l2 = Column(Numeric(12, 2), nullable=True, comment="[L2-引擎] 关联单据（费用/付款/采购/固资）派生的垫付金额；手工建单的垫付为空", info={"source":"computed"})
     advance_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 垫付日期", info={"source":"external"})
 
     # 借方科目编码：默认 6601 管理费用，可选 1405 库存商品 / 1601 固定资产 / 6602 销售费用 等
@@ -1123,11 +1130,28 @@ class PersonalAdvance(Base):
                                cascade="all, delete-orphan")
 
     @property
+    def amount(self):
+        """垫付金额的唯一读取入口：手工录入（amount_l1）与关联单据派生（amount_l2）二选一。
+
+        DB 约束保证恰有一列非空；两列都空说明录入形态没落值，抛缺值错误，不猜、不写 0。
+        """
+        if self.amount_l1 is not None:
+            return Decimal(str(self.amount_l1))
+        if self.amount_l2 is not None:
+            return Decimal(str(self.amount_l2))
+        from errors import BusinessError, ErrorCode
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "PersonalAdvance.amount",
+                  "field_label": f"个人垫付单 {self.advance_no} 的垫付金额"},
+        )
+
+    @property
     def remaining_amount(self):
         """未偿还余额 = 垫付金额 - 已偿还金额（冲红的垫付单余额为0）"""
         if self.is_reversed:
             return Decimal('0')
-        return (Decimal(str(self.amount_l1)) - Decimal(str(self.paid_amount_l4 or 0))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        return (self.amount - Decimal(str(self.paid_amount_l4 or 0))).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
 
 class PersonalAdvanceRepayment(Base):

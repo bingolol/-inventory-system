@@ -103,7 +103,7 @@ def derived_reimbursement(db, account_id, advance, as_of):
         models.PersonalAdvanceRepayment.repayment_date_l1 <= _cutoff(as_of),
     ).order_by(models.PersonalAdvanceRepayment.id).all()
     paid = sum((allocation.amount_l1 for allocation, _ in rows), Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP)
-    amount = advance.amount_l1.quantize(Q2, rounding=ROUND_HALF_UP)
+    amount = advance.amount.quantize(Q2, rounding=ROUND_HALF_UP)
     repayment_ids = sorted({repayment.id for _, repayment in rows})
     basis = f'按垫付偿还记录推导：{advance.advance_no} 金额 {amount} 元，已偿还 {paid} 元（{len(repayment_ids)} 笔）'
     return {'value': '已报销' if paid >= amount else '未报销', 'basis': basis,

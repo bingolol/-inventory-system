@@ -74,7 +74,7 @@ class PersonalAdvanceOut(BaseModel):
     account_id: int
     advance_no: str
     advancer_name: str
-    amount: Decimal = Field(validation_alias="amount_l1")
+    amount: Decimal = Field(description="垫付金额：取 amount_l1（手工录入）或 amount_l2（关联单据派生）中有值的一列")
     advance_date: datetime = Field(validation_alias="advance_date_l1")
     debit_account_code: str
     settled_entity_type: Optional[str] = None

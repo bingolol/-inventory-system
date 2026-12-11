@@ -59,8 +59,8 @@ def test_collect_all_structure_and_completeness():
         for w in by_field["TaxpayerTypeHistory.taxpayer_type_l3"]["writers"]
     )
     assert any(
-        "create_linked_expense_advance" in w["func"]
-        for w in by_field["PersonalAdvance.amount_l1"]["writers"]
+        "record_linked_advance" in w["func"]
+        for w in by_field["PersonalAdvance.amount_l2"]["writers"]
     )
 
     # 3. 财务报表行数与唯一真相源 cwbb_lines 严格对齐，且无未识别科目/DSL 键

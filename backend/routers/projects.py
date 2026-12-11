@@ -322,17 +322,11 @@ def list_collectable_advances(
 
     items = []
     for advance in advances:
-        if advance.amount_l1 is None:
-            raise BusinessError(
-                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                data={"field": "personal_advance.amount_l1",
-                      "field_label": f"个人垫付单 {advance.advance_no} 的垫付金额"},
-            )
         items.append({
             "id": advance.id,
             "advance_no": advance.advance_no,
             "advancer_name": advance.advancer_name,
-            "amount": float(_d(advance.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)),
+            "amount": float(advance.amount.quantize(Q2, rounding=ROUND_HALF_UP)),
             "advance_date": (advance.advance_date_l1.isoformat()
                              if advance.advance_date_l1 else None),
             "description": advance.description or "",

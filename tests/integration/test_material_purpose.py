@@ -133,7 +133,7 @@ class TestQuickPurchasePurpose:
             models.PersonalAdvance.settled_entity_id == order.id,
         ).one()
         assert advance.advancer_name == "虚构垫付人"
-        assert advance.amount_l1 == Decimal("101.00")
+        assert advance.amount == Decimal("101.00")
 
     def test_resale_purchase_uses_inventory_goods(self, client, db):
         """转售商品：借 1405 库存商品，贷 2202 应付账款"""

@@ -426,14 +426,7 @@ def _collect_from_advance(db: Any, account_id: int, advance_id: int,
             advance.id,
             f"借方科目是 {advance.debit_account_code}，不是 {PRODUCTION_COST} 生产成本"
             "（存货类垫付请走「项目领用」出库，费用类垫付不要挂归集行）")
-    if advance.amount_l1 is None:
-        raise BusinessError(
-            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-            data={"field": "personal_advance.amount_l1",
-                  "field_label": f"个人垫付单 {advance.advance_no} 的垫付金额"},
-        )
-
-    amount = _d(advance.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
+    amount = advance.amount.quantize(Q2, rounding=ROUND_HALF_UP)
     if declared_amount is not None and _d(declared_amount).quantize(Q2, rounding=ROUND_HALF_UP) != amount:
         raise BusinessError(
             code=ErrorCode.PROJECT_ADVANCE_AMOUNT_MISMATCH,
@@ -562,6 +555,7 @@ class CreateProjectCostEntry(Command):
 @register(CreateProjectCostEntry)
 class CreateProjectCostEntryHandler(CommandHandler):
     @reads(PersonalAdvance.amount_l1)
+    @reads(PersonalAdvance.amount_l2)
     @writes(ProjectCostEntry.amount_l1)
     def handle(self, cmd: CreateProjectCostEntry, db: Any) -> Any:
         data = cmd.data

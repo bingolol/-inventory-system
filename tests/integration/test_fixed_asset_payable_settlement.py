@@ -118,7 +118,7 @@ def test_no_invoice_asset_settled_by_earlier_personal_payment(client, db):
     # 付款流程同步生成挂付款单的垫付明细
     details = _advance_details(db, "payment", payment_id)
     assert len(details) == 1
-    assert Decimal(str(details[0].amount_l1)) == Decimal("600.00")
+    assert Decimal(str(details[0].amount)) == Decimal("600.00")
 
     # 垫付明细偿还后 2241 结清
     repay = client.post(f"/api/personal-advances/{details[0].id}/repay", json={
@@ -154,7 +154,7 @@ def test_private_advance_asset_creates_advance_detail(client, db):
     assert len(details) == 1
     detail = details[0]
     assert detail.advancer_name == "虚构垫付人"
-    assert Decimal(str(detail.amount_l1)) == Decimal("600.00")
+    assert Decimal(str(detail.amount)) == Decimal("600.00")
     assert detail.debit_account_code == "1601"
     assert detail.repayment_status == "unpaid"
 

@@ -104,7 +104,7 @@ SUBJECT_ORIGIN_MAP: list[tuple[str, str, str]] = [
     ("222111", "SurchargeDeclaration.education_surcharge_l1 + Payment.amount_l1", "附加税申报过账（DeclareSurcharge）与教育费附加缴款"),
     ("222112", "SurchargeDeclaration.local_education_surcharge_l1 + Payment.amount_l1", "附加税申报过账（DeclareSurcharge）与地方教育附加缴款"),
     ("2221", "AccountMoveLine.credit_l2/debit_l2 + Payment.amount_l1", "各税种计提/申报过账与缴税付款"),
-    ("2241", "PersonalAdvance.amount_l1 + PersonalAdvanceRepayment.amount_l1 + AccountMoveLine", "个人垫付（费用/采购/付款/固资）挂账与偿还（RepayPersonalAdvance）"),
+    ("2241", "PersonalAdvance.amount_l1/amount_l2 + PersonalAdvanceRepayment.amount_l1 + AccountMoveLine", "个人垫付（费用/采购/付款/固资）挂账与偿还（RepayPersonalAdvance）"),
     ("2501", "AccountMoveLine.credit_l2/debit_l2", "长期借款取得与偿还凭证"),
     ("3001", "AccountMoveLine.credit_l2 + OpeningBalance", "实收资本注资/期初余额"),
     ("3002", "AccountMoveLine.credit_l2", "资本公积凭证/期初余额"),
@@ -124,7 +124,7 @@ SUBJECT_ORIGIN_MAP: list[tuple[str, str, str]] = [
     ("5601", "Expense.amount_l1 + AccountMoveLine.debit_l2", "销售费用单（含商品维修费/广告费类别）与服务类采购"),
     ("5602", "Expense.amount_l1 + FixedAssetDepreciation.amount_l2 + AccountMoveLine.debit_l2", "管理费用单（含开办费/业务招待费/研究费用）、折旧与摊销"),
     ("5603", "BankTransaction.amount_l1 + Expense.amount_l1 + AccountMoveLine", "财务费用（银行手续费/利息对账生成凭证与费用单）"),
-    ("571101", "PersonalAdvance.amount_l1 + Expense.amount_l1 + AccountMoveLine.debit_l2", "税收滞纳金专项凭证（仅认已确认来源）"),
+    ("571101", "PersonalAdvance.amount_l1/amount_l2 + Expense.amount_l1 + AccountMoveLine.debit_l2", "税收滞纳金专项凭证（仅认已确认来源）"),
     ("5711", "AccountMoveLine.debit_l2", "营业外支出（固资处置损失、滞纳金等）"),
     ("5801", "IncomeTaxDeclaration + AccountMoveLine.debit_l2", "月结企业所得税计提/冲回（EngineTax / EngineIncomeTax）"),
     ("6001", "Invoice.amount_without_tax_l1 + SaleOrder.total_price_l1 + AccountMoveLine.credit_l2", "销项发票/销售单过账（record_sale）主营业务收入"),
@@ -138,7 +138,7 @@ SUBJECT_ORIGIN_MAP: list[tuple[str, str, str]] = [
     ("6601", "Expense.amount_l1 + FixedAssetDepreciation.amount_l2 + AccountMoveLine.debit_l2", "管理费用单、折旧与摊销、服务类采购"),
     ("6602", "Expense.amount_l1 + AccountMoveLine.debit_l2", "销售费用单（含商品维修费/广告费类别）"),
     ("6603", "BankTransaction.amount_l1 + Expense.amount_l1 + AccountMoveLine", "财务费用（银行手续费/利息对账凭证与费用单）"),
-    ("6711", "PersonalAdvance.amount_l1 + AccountMoveLine.debit_l2", "营业外支出 / 税收滞纳金"),
+    ("6711", "PersonalAdvance.amount_l1/amount_l2 + AccountMoveLine.debit_l2", "营业外支出 / 税收滞纳金"),
     ("6801", "IncomeTaxDeclaration + AccountMoveLine.debit_l2", "月结企业所得税计提/冲回（EngineTax / EngineIncomeTax）"),
 ]
 

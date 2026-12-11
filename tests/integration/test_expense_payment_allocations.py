@@ -171,7 +171,7 @@ def test_quarterly_rent_personal_advance_settles_each_month(client, db):
         PersonalAdvance.settled_entity_id == payment_id,
     ).one()
     assert advance.advancer_name == "陈洪亮"
-    assert Decimal(str(advance.amount_l1)) == Decimal("13000.00")
+    assert Decimal(str(advance.amount)) == Decimal("13000.00")
     assert advance.is_reversed is False
 
     sheet = _balance_sheet(client, "2026-10-24")

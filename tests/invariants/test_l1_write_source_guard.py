@@ -649,13 +649,13 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "实现改成就地更新后，这条不再命中，删掉本条"),
     DeclaredException(
         "ProjectCostTransfer", "amount_l1", "handle", 1, "列注释已声明取数来源",
-        "backend/models.py:1272 列注释「[L1-外部] 结转金额（=本批次关联归集行金额之和，"
+        "backend/models.py:1297 列注释「[L1-外部] 结转金额（=本批次关联归集行金额之和，"
         "写库前逐分勾稽）」；docs/架构/血缘追溯表.md:184 同句",
         "结转金额是本批次归集行金额之和，列注释与血缘表都写明了这个来源",
         "口径改成显式录入后，这条不再命中，删掉本条"),
     DeclaredException(
         "ProjectCostTransferItem", "amount_l1", "handle", 1, "列注释已声明取数来源",
-        "backend/models.py:1313 列注释「[L1-外部] 结转时的归集行金额快照」；"
+        "backend/models.py:1338 列注释「[L1-外部] 结转时的归集行金额快照」；"
         "docs/架构/血缘追溯表.md:185 同句",
         "结转明细金额是归集行金额快照，列注释与血缘表都写明了这个来源",
         "口径改成显式录入后，这条不再命中，删掉本条"),
@@ -745,49 +745,6 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         ":311「固定资产原值确认(因:发票不含税额或价税合计)」",
         "资产原值按可否抵扣在不含税额/价税合计之间取值，docs 写明了来源与条件",
         "口径改成显式录入后，删掉本条"),
-    DeclaredException(
-        "PersonalAdvance", "advance_date_l1", "create_linked_expense_advance", 1,
-        "docs 已声明取数来源",
-        "docs/架构/数据因果链.md:167「当直接由个人垫付时，确认垫付人与同一天的垫付日期，"
-        "生成与费用关联的垫付明细，不另过账」",
-        "关联垫付明细的日期与费用同日，docs 写明了这个口径",
-        "口径改成显式录入后，删掉本条"),
-    # ── 直接取真相源字段（无入参）：§2.9 新增行允许，逐处登记 ──
-    DeclaredException(
-        "PersonalAdvance", "amount_l1", "create_linked_expense_advance", 1,
-        CATEGORY_TRUTH_SOURCE_READ,
-        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
-        "逐处仍需登记可核验声明」",
-        "关联垫付明细金额直接取费用 expense.amount_l1，没有调用方入参可缺省",
-        "口径改成显式录入后，这条不再命中，删掉本条"),
-    DeclaredException(
-        "PersonalAdvance", "amount_l1", "create_linked_advance", 1,
-        CATEGORY_TRUTH_SOURCE_READ,
-        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
-        "逐处仍需登记可核验声明」",
-        "关联垫付明细金额直接取付款单 payment.amount_l1，没有调用方入参可缺省",
-        "口径改成显式录入后，这条不再命中，删掉本条"),
-    DeclaredException(
-        "PersonalAdvance", "advance_date_l1", "create_linked_advance", 1,
-        CATEGORY_TRUTH_SOURCE_READ,
-        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
-        "逐处仍需登记可核验声明」",
-        "关联垫付明细日期直接取付款单 payment.payment_date_l1，没有调用方入参可缺省",
-        "口径改成显式录入后，这条不再命中，删掉本条"),
-    DeclaredException(
-        "PersonalAdvance", "amount_l1", "create_linked_purchase_advance", 1,
-        CATEGORY_TRUTH_SOURCE_READ,
-        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
-        "逐处仍需登记可核验声明」",
-        "关联垫付明细金额直接取采购单 order.total_price_l1，没有调用方入参可缺省",
-        "口径改成显式录入后，这条不再命中，删掉本条"),
-    DeclaredException(
-        "PersonalAdvance", "advance_date_l1", "create_linked_asset_advance", 1,
-        CATEGORY_TRUTH_SOURCE_READ,
-        "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
-        "逐处仍需登记可核验声明」",
-        "关联垫付明细日期直接取资产 asset.start_date_l1，没有调用方入参可缺省",
-        "口径改成显式录入后，这条不再命中，删掉本条"),
     DeclaredException(
         "PersonalAdvanceRepayment", "amount_l1", "handle", 1, CATEGORY_TRUTH_SOURCE_READ,
         "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
