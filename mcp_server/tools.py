@@ -2452,20 +2452,25 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
                 warnings.append(f"费用 id={entity_id} 已红冲过, 重复红冲无效。")
 
         elif entity_type in (EntityType.RECEIPT.value, EntityType.PAYMENT.value):
-            cls = models.Receipt if entity_type == EntityType.RECEIPT.value else models.Payment
-            date_field = "receipt_date_l1" if entity_type == EntityType.RECEIPT.value else "payment_date_l1"
+            from services.reversal_status import payment_is_reversed, receipt_is_reversed
+
+            is_receipt = entity_type == EntityType.RECEIPT.value
+            cls = models.Receipt if is_receipt else models.Payment
+            date_field = "receipt_date_l1" if is_receipt else "payment_date_l1"
             obj = db.query(cls).filter(cls.id == entity_id).first()
             if not obj:
-                if entity_type == EntityType.RECEIPT.value:
+                if is_receipt:
                     raise BusinessError(code=ErrorCode.RECEIPT_NOT_FOUND,
                                         data={'receipt_id': entity_id})
                 raise BusinessError(code=ErrorCode.PAYMENT_NOT_FOUND,
                                     data={'payment_id': entity_id})
-            already_reversed = bool(obj.is_reversed)
+            # 收付款没有 is_reversed 列；冲红痕迹是反向单，判定只走唯一入口
+            already_reversed = (receipt_is_reversed(db, obj) if is_receipt
+                                else payment_is_reversed(db, obj))
             original_date = getattr(obj, date_field, None)
             original = {
                 # 金额缺值是 None 不是 0：0 会被读成「这笔钱是 0」，与「没记录金额」是两件事
-                "id": obj.id, "amount": float(obj.amount) if obj.amount is not None else None,
+                "id": obj.id, "amount": float(obj.amount_l1) if obj.amount_l1 is not None else None,
                 "is_reversed": already_reversed,
                 "date": original_date.isoformat() if original_date else None,
             }
