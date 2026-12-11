@@ -1317,6 +1317,33 @@ def _fixed_asset_prepare(arguments: dict) -> dict:
     useful_life = _require_argument(arguments, "useful_life", "使用寿命（月）")
     category = _require_argument(arguments, "category", "资产类别")
 
+    # 税率与付款方式都是结算事实，缺值不猜（无税传 0，不传即拒）
+    tax_rate = Decimal(str(_require_argument(arguments, "tax_rate", "税率（无税传 0）")))
+    if tax_rate < 0 or tax_rate > 1:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": f"tax_rate 必须在 0 到 1 之间，收到：{tax_rate}"})
+    payment_method = _require_argument(arguments, "payment_method", "付款方式")
+    if payment_method not in PAYMENT_METHOD_VALUES:
+        from errors import legal_values_text
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "付款方式取值不合法",
+                                  "legal_values": legal_values_text(PAYMENT_METHOD_VALUES)})
+    advancer_name = (arguments.get("advancer_name") or "").strip()
+    if payment_method == "private_advance" and not advancer_name:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "个人垫付建卡必须填写 advancer_name（实际垫付人），不得使用系统默认姓名"},
+            ai_instruction="STOP_RETRYING. 请先向用户确认实际垫付人姓名，再提交建卡；不得猜测或使用默认姓名。")
+    if payment_method != "private_advance" and advancer_name:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "advancer_name 只在 payment_method=private_advance 时填写"})
+
+    # 价税分离只走 utils.price 唯一实现：原值按不含税口径传入，税额与价税合计由税率派生
+    from utils.price import tax_from_rate, with_tax_from
+
+    tax_amount = tax_from_rate(cost_dec, tax_rate)
+    amount_with_tax = with_tax_from(cost_dec, tax_amount)
+
     # 固定资产采购不直接结转损益, 已月结只警告; 正式执行由命令层拒绝
     is_closed, date_warnings = _check_business_date(purchase_date_str, "create_fixed_asset")
 
@@ -1328,6 +1355,11 @@ def _fixed_asset_prepare(arguments: dict) -> dict:
         "cost_dec": cost_dec,
         "salvage_rate": salvage_rate,
         "useful_life": useful_life,
+        "tax_rate": tax_rate,
+        "tax_amount": tax_amount,
+        "amount_with_tax": amount_with_tax,
+        "payment_method": payment_method,
+        "advancer_name": advancer_name,
         "monthly_depreciation": ((cost_dec * (Decimal("1") - salvage_rate)) / Decimal(str(useful_life))).quantize(Q2, rounding=ROUND_HALF_UP),
         "is_closed": is_closed,
         "warnings": date_warnings,
@@ -1349,8 +1381,11 @@ def _fixed_asset_hint(monthly: float, long_form: bool) -> str:
 
 def _fixed_asset_preview(payload: dict) -> tool_spec.Preview:
     monthly = float(payload["monthly_depreciation"])
+    credit_account = "2241 其他应付款(个人垫付)" if payload["payment_method"] == "private_advance" else "2202 应付账款"
     return tool_spec.Preview(
-        amount_with_tax=payload["cost_dec"],
+        amount_with_tax=payload["amount_with_tax"],
+        tax_amount=payload["tax_amount"],
+        amount_without_tax=payload["cost_dec"],
         extra={
             "name": payload["name"],
             "purchase_date": payload["purchase_date_str"],
@@ -1358,6 +1393,10 @@ def _fixed_asset_preview(payload: dict) -> tool_spec.Preview:
             "category": payload["category"],
             "salvage_rate": float(payload["salvage_rate"]),
             "useful_life": payload["useful_life"],
+            "tax_rate": float(payload["tax_rate"]),
+            "payment_method": payload["payment_method"],
+            "advancer_name": payload["advancer_name"],
+            "credit_account": credit_account,
             "monthly_depreciation": monthly,
             "warnings": payload["warnings"],
         },
@@ -1367,7 +1406,7 @@ def _fixed_asset_preview(payload: dict) -> tool_spec.Preview:
 
 def _fixed_asset_execute(payload: dict):
     from schemas.finance import FixedAssetCreate
-    from crud.finance.fixed_assets import create_fixed_asset as _create_fa
+    from commands.fixed_asset_commands import CreateFixedAssetWithJournal
 
     if payload["is_closed"]:
         raise _period_closed(payload["purchase_date_str"], "直接补录", payload["warnings"])
@@ -1381,12 +1420,17 @@ def _fixed_asset_execute(payload: dict):
         useful_life=payload["useful_life"],
         depreciation_method="年限平均法",
         start_date=payload["purchase_date_str"],
+        accumulated_depreciation=Decimal("0"),
         status="在用",
+        tax_rate=payload["tax_rate"],
+        payment_method=payload["payment_method"],
+        advancer_name=payload["advancer_name"] or None,
     )
 
-    # create_fixed_asset 是直接函数调用 (非 Command)，走 run_write 自带事务与写权限。
-    return tool_dispatcher.run_write(
-        lambda db, aid: _create_fa(db, aid, data, operator="ai"))
+    # 建卡与过账都交给命令层唯一入口 CreateFixedAssetWithJournal：
+    # 直调 crud 会建出没有凭证、没有垫付明细的资产（账实不符）。
+    return tool_dispatcher.execute_command(
+        CreateFixedAssetWithJournal, data=data, advancer_name=payload["advancer_name"])
 
 
 CREATE_FIXED_ASSET = tool_spec.WriteTool(
@@ -1394,8 +1438,11 @@ CREATE_FIXED_ASSET = tool_spec.WriteTool(
     prepare=_fixed_asset_prepare,
     preview=_fixed_asset_preview,
     execute=_fixed_asset_execute,
-    amount=lambda payload: payload["cost_dec"],
-    after_result=lambda result, payload: {"monthly_depreciation": float(payload["monthly_depreciation"])},
+    amount=lambda payload: payload["amount_with_tax"],
+    after_result=lambda result, payload: {
+        "asset_id": result.id, "asset_code": result.asset_code,
+        "monthly_depreciation": float(payload["monthly_depreciation"]),
+    },
     warnings=lambda result, payload: payload["warnings"],
     hint=lambda result, payload: _fixed_asset_hint(float(payload["monthly_depreciation"]), long_form=True),
 )
@@ -1408,11 +1455,14 @@ def create_fixed_asset(arguments: dict) -> dict:
 
     参数:
         name: str  资产名称
-        cost: float  原值
+        cost: float  原值（不含税口径；无票/小规模采购传含税全额并让 tax_rate=0）
         purchase_date: str  采购日期 (YYYY-MM-DD)
         useful_life: int  使用寿命 (月)，必须显式传
         salvage_rate: float  残值率，必须显式传
         category: str  资产类别，必须显式传 (完整合法值见工具 schema 的 enum，真相源 enums.ASSET_CATEGORIES)
+        tax_rate: float  税率，必须显式传 (无税传 0)；> 0 时税额单列进项 222102
+        payment_method: str  付款方式，必须显式传: company=公司采购(贷2202) | private_advance=个人垫付(贷2241)
+        advancer_name: str  实际垫付人姓名，payment_method=private_advance 时必填
         notes: str  备注 (用于生成 asset_code)
     """
     return tool_spec.run(CREATE_FIXED_ASSET, arguments)
@@ -3875,24 +3925,32 @@ TOOL_TEMPLATES = [
         "name": "create_fixed_asset",
         "description": (
             "用户说「买了一台电脑」「录入固定资产」「设备入账」时用本 tool。"
-            "会计影响: 借:固定资产 贷:应付账款(公司采购)/其他应付款(个人垫付)。"
+            "会计影响: 借:固定资产 贷:应付账款(公司采购)/其他应付款(个人垫付)；有税率时另借进项税额。"
+            "建卡与过账同事务落库，建出资产就一定有成对凭证。"
             "次月起按月计提折旧: 借:管理费用 贷:累计折旧 (每月金额 = 原值×(1-残值率)÷使用寿命)。"
-            "支持 dry_run 预演 (会返回 monthly_depreciation 字段)。"
+            "支持 dry_run 预演 (返回税额、价税合计、贷方科目、monthly_depreciation)。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "资产名称"},
-                "cost": {"type": "number", "description": "原值"},
+                "cost": {"type": "number", "description": "原值（不含税口径；无票/小规模传含税全额并让 tax_rate=0）"},
                 "purchase_date": {"type": "string", "description": "YYYY-MM-DD"},
                 "useful_life": {"type": "integer", "description": "使用寿命(月)，必须按资产类别与用户约定显式传"},
                 "salvage_rate": {"type": "number", "description": "残值率（如 0.05），必须显式传"},
                 "category": {"type": "string", "enum": ASSET_CATEGORIES,
                              "description": "资产类别，必须按用户描述从清单里选定，系统不给默认类别"},
+                "tax_rate": {"type": "number",
+                             "description": "税率（如 0.13）；无税/小规模传 0，不传即拒"},
+                "payment_method": {"type": "string", "enum": PAYMENT_METHOD_VALUES,
+                                   "description": "付款方式: company=公司采购(贷2202) | private_advance=个人垫付(贷2241)"},
+                "advancer_name": {"type": "string",
+                                  "description": "实际垫付人姓名，payment_method=private_advance 时必填"},
                 "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False},
             },
-            "required": ["name", "cost", "purchase_date", "useful_life", "salvage_rate", "category"],
+            "required": ["name", "cost", "purchase_date", "useful_life", "salvage_rate", "category",
+                         "tax_rate", "payment_method"],
         },
     },
     {

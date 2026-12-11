@@ -145,31 +145,24 @@ class Test写工具仍以ai身份写审计:
         # 审计要覆盖到真实实体，不能只有一张空壳
         assert {"invoice_intake", "invoice"} <= {row.entity_type for row in rows}
 
-    def test_固定资产建卡当前不可用是既有缺陷(self, seam):
-        """钉住既有缺陷：create_fixed_asset 走不到 run_write，卡在 schema 校验。
-
-        工具没有把 `accumulated_depreciation` / `tax_rate` / `payment_method`
-        传给 `FixedAssetCreate`，而这三个字段在 schema 里是必填——所以这个工具
-        当前**无条件抛 ValidationError**，从来不会写库，也就谈不上审计 operator。
-
-        改造前后行为一致（本票不改业务校验）。写成断言是为了让「修好它」成为
-        一次有意识的行为变更，而不是某天悄悄改变了这个工具的可用性。
-        """
+    def test_固定资产建卡走命令层并以ai身份写审计(self, seam):
+        """create_fixed_asset 经 CreateFixedAssetWithJournal 建卡并过账，审计 operator='ai'。"""
         from mcp_server import tools
 
-        before = seam.query(models.OperationLog).count()
-        # 钉具体异常类型：注释已说明「失败在 schema 校验」，
-        # 裸 Exception 下 TypeError 也算通过
-        from pydantic import ValidationError
-        with pytest.raises(ValidationError) as caught:
-            tools.create_fixed_asset({
-                "name": "接缝设备", "cost": 1000, "purchase_date": "2026-06-01",
-                "useful_life": 36, "salvage_rate": 0.05, "category": "电子设备",
-            })
-        assert "validation error" in str(caught.value).lower(), caught.value
-        assert seam.query(models.OperationLog).count() == before, \
-            "建卡在 schema 就失败，不应产生任何审计或写入"
-        assert seam.query(models.FixedAsset).count() == 0
+        before_log = seam.query(models.OperationLog).count()
+        result = tools.create_fixed_asset({
+            "name": "接缝设备", "cost": 1000, "purchase_date": "2026-06-01",
+            "useful_life": 36, "salvage_rate": 0.05, "category": "电子设备",
+            "tax_rate": 0, "payment_method": "company",
+        })
+
+        assert result["asset_id"], result
+        rows = seam.query(models.OperationLog).order_by(
+            models.OperationLog.id.asc()).offset(before_log).all()
+        assert rows, "建卡必须写审计日志"
+        assert {row.operator for row in rows} == {"ai"}, \
+            [(row.entity_type, row.operation, row.operator) for row in rows]
+        assert seam.query(models.FixedAsset).count() == 1
 
     def test_切换纳税人类型落身份记录(self, seam):
         """run_write 路径要把身份变更落进真相源表并标记已确认。"""
