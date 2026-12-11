@@ -71,6 +71,21 @@ def test_account_number_is_required(client, db):
     assert db.query(models.BankAccount).count() == 0
 
 
+def test_setup_basic_data_creates_bank_account_with_zero_balance(client, db):
+    """setup_basic_data 的银行账户分支同样不能漏写 NOT NULL 的 balance_l4。"""
+    _bind_account()
+
+    result = tools.setup_basic_data({
+        "bank_account": {"bank_name": "初始化银行", "account_number": "6222020000005"},
+    })
+
+    account = db.query(models.BankAccount).filter(
+        models.BankAccount.id == result["result"]["bank_account"]["id"],
+    ).one()
+    assert account.bank_name == "初始化银行"
+    assert Decimal(str(account.balance_l4)) == Decimal("0.00")
+
+
 def test_opening_balance_is_rejected(client, db):
     _bind_account()
 

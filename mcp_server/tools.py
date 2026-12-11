@@ -529,12 +529,14 @@ def setup_basic_data(arguments: dict) -> dict:
             db.add(s)
             db.flush()
             result["suppliers"].append({"id": s.id, "name": s.name})
-        # 银行账户
+        # 银行账户：balance_l4 是 NOT NULL 的 L4 派生列，开户余额固定 0
+        # （期初银行存款走期初余额流程），与 CreateBankAccount 同一口径。
         if bank_account:
             ba = models.BankAccount(
                 account_id=account_id,
                 bank_name=bank_account.get("bank_name", ""),
                 account_number=bank_account.get("account_number", ""),
+                balance_l4=Decimal("0"),
             )
             db.add(ba)
             db.flush()
@@ -3749,9 +3751,10 @@ TOOL_TEMPLATES = [
                 "bank_account": {
                     "type": "object",
                     "properties": {
-                        "bank_name": {"type": "string"},
-                        "account_number": {"type": "string"},
+                        "bank_name": {"type": "string", "description": "银行名称"},
+                        "account_number": {"type": "string", "description": "银行账号"},
                     },
+                    "description": "开户余额固定为 0；期初银行存款走期初余额流程",
                 },
             },
         },
