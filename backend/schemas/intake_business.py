@@ -24,14 +24,21 @@ FACT_LABELS = {
     'expense_category': '费用类别', 'functional_category': '费用归属', 'description': '业务说明',
 }
 
+# 合法值提示一律从 enums 唯一出处派生，供 schema 说明使用（不在描述里手抄成员）
+_KIND_VALUES_TEXT = '、'.join(f'{value}={label}' for value, label in INTAKE_BUSINESS_KIND_LABELS.items())
+_PURPOSE_VALUES_TEXT = legal_values_text(INTAKE_BUSINESS_PURPOSE_VALUES)
+_SETTLEMENT_VALUES_TEXT = '、'.join(f'{value}={label}' for value, label in INTAKE_SETTLEMENT_LABELS.items())
+_FUNCTIONAL_VALUES_TEXT = legal_values_text(EXPENSE_FUNCTIONAL_CATEGORIES)
+
 
 class BusinessItem(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    product_id: int = Field(gt=0)
-    quantity: int = Field(gt=0)
+    product_id: int = Field(gt=0, description='商品或服务编号；从商品列表读取，不要猜。')
+    quantity: int = Field(gt=0, description='数量，正整数。')
     unit_price: Decimal = Field(gt=0, max_digits=12, decimal_places=6,
         description='含税单价。行含税金额 = quantity × unit_price，各行含税合计须等于价税合计。')
-    tax_rate: Decimal = Field(ge=0, le=1, max_digits=5, decimal_places=3)
+    tax_rate: Decimal = Field(ge=0, le=1, max_digits=5, decimal_places=3,
+        description='税率，0~1 的小数（如 0.13 表示 13%）。')
     tax_amount: Optional[Decimal] = Field(None, ge=0, max_digits=12, decimal_places=2,
         description='票面行税额。多行含税票必填；单行可留空用整票税额兜底；各行为 0 合法。')
 
@@ -41,32 +48,56 @@ class BusinessFacts(BaseModel):
     # 业务类型成员由 enums 的收件标签表派生（#210 收紧接口手抄）；派生取值走 pattern，
     # 不用 `Literal[*元组]`（星号下标是 3.11 语法，打包目标 Python 3.10+）。
     # 同层的 purpose 是用途分类，与实体类型无关，不引用这里。
-    business_kind: Optional[str] = Field(None, pattern=INTAKE_BUSINESS_KIND_PATTERN)
+    business_kind: Optional[str] = Field(None, pattern=INTAKE_BUSINESS_KIND_PATTERN,
+        description=f'业务类型。合法值：{_KIND_VALUES_TEXT}')
     # purpose 的合法值唯一出处是 enums.INTAKE_BUSINESS_PURPOSE_VALUES（四分支子集的并集）；
     # 校验走 validator 派生（Literal 手抄并集是抄本，G-33 的 Literal 判据会拦回流）。
-    purpose: Optional[str] = None
-    actual_date: Optional[date] = None
-    delivery_completed: Optional[bool] = None
-    partner_id: Optional[int] = Field(None, gt=0)
-    amount_with_tax: Optional[Decimal] = Field(None, gt=0, max_digits=12, decimal_places=2)
-    tax_amount: Optional[Decimal] = Field(None, ge=0, max_digits=12, decimal_places=2)
-    input_tax_deducted: Optional[bool] = None
-    input_tax_deduction_date: Optional[date] = None
-    has_invoice: Optional[bool] = None
-    items: Optional[list[BusinessItem]] = None
-    settlement: Optional[Literal['unpaid', 'company', 'personal']] = None
-    settlement_date: Optional[date] = None
-    settlement_amount: Optional[Decimal] = Field(None, gt=0, max_digits=12, decimal_places=2)
-    bank_account_id: Optional[int] = Field(None, gt=0)
-    advancer_name: Optional[str] = Field(None, min_length=1, max_length=100)
-    asset_code: Optional[str] = Field(None, min_length=1, max_length=50)
-    asset_name: Optional[str] = Field(None, min_length=1, max_length=100)
-    asset_start_date: Optional[date] = None
-    useful_life: Optional[int] = Field(None, gt=0)
-    salvage_rate: Optional[Decimal] = Field(None, ge=0, le=1)
-    expense_category: Optional[str] = Field(None, min_length=1)
-    functional_category: Optional[str] = Field(None, min_length=1)
-    description: Optional[str] = Field(None, max_length=500)
+    purpose: Optional[str] = Field(None,
+        description=f'用途分类。合法值：{_PURPOSE_VALUES_TEXT}')
+    actual_date: Optional[date] = Field(None,
+        description='实际交付或服务完成日期，不是发票开具日期。')
+    delivery_completed: Optional[bool] = Field(None,
+        description='交付或服务是否已完成；未完成不能入账。')
+    partner_id: Optional[int] = Field(None, gt=0,
+        description='交易方编号。采购填供应商编号，销售填客户编号，从对应列表读取。')
+    amount_with_tax: Optional[Decimal] = Field(None, gt=0, max_digits=12, decimal_places=2,
+        description='用户确认的含税金额（价税合计）。')
+    tax_amount: Optional[Decimal] = Field(None, ge=0, max_digits=12, decimal_places=2,
+        description='用户确认的税额，不是价税合计。')
+    input_tax_deducted: Optional[bool] = Field(None,
+        description='进项税是否已经抵扣。')
+    input_tax_deduction_date: Optional[date] = Field(None,
+        description='实际抵扣日期。')
+    has_invoice: Optional[bool] = Field(None,
+        description='是否已取得发票。')
+    items: Optional[list[BusinessItem]] = Field(None,
+        description='产品明细。各行含税金额合计须等于含税金额；未知时留空，不要猜。')
+    settlement: Optional[Literal['unpaid', 'company', 'personal']] = Field(None,
+        description=f'收付款方式。合法值：{_SETTLEMENT_VALUES_TEXT}')
+    settlement_date: Optional[date] = Field(None,
+        description='实际收付款日期。')
+    settlement_amount: Optional[Decimal] = Field(None, gt=0, max_digits=12, decimal_places=2,
+        description='实际收付款金额。')
+    bank_account_id: Optional[int] = Field(None, gt=0,
+        description='公司银行账户编号，从银行账户列表读取。')
+    advancer_name: Optional[str] = Field(None, min_length=1, max_length=100,
+        description='个人垫付时的垫付人姓名。')
+    asset_code: Optional[str] = Field(None, min_length=1, max_length=50,
+        description='固定资产编号。')
+    asset_name: Optional[str] = Field(None, min_length=1, max_length=100,
+        description='固定资产名称。')
+    asset_start_date: Optional[date] = Field(None,
+        description='固定资产开始使用日期。')
+    useful_life: Optional[int] = Field(None, gt=0,
+        description='固定资产使用年限，单位为月。')
+    salvage_rate: Optional[Decimal] = Field(None, ge=0, le=1,
+        description='预计净残值率，0~1 的小数。')
+    expense_category: Optional[str] = Field(None, min_length=1,
+        description='费用类别。')
+    functional_category: Optional[str] = Field(None, min_length=1,
+        description=f'费用归属。合法值：{_FUNCTIONAL_VALUES_TEXT}')
+    description: Optional[str] = Field(None, max_length=500,
+        description='业务说明，只写用户已确认的内容。')
 
     @field_validator("functional_category")
     @classmethod
@@ -127,13 +158,19 @@ def assert_settlement_matches_kind(facts):
 
 class SaveFactsInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    expected_revision: int = Field(ge=0)
-    changes: BusinessFacts
+    expected_revision: int = Field(ge=0,
+        description='业务事实版本号，用于防止并发覆盖。取自业务事实读取结果（MCP: get_intake_business；'
+                    'HTTP: GET /api/intakes/{intake_id}/business）的 revision；从未保存过事实时为 0。'
+                    '版本不一致返回 INTAKE_FACTS_STALE，必须重新读取后再保存。')
+    changes: BusinessFacts = Field(
+        description='本次新增或修改的事实字段。只传本次确认的字段，未传字段保持原值（合并保存，不是整体替换）。')
 
 
 class ExecuteBusinessInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    preview_token: str = Field(min_length=1)
+    preview_token: str = Field(min_length=1,
+        description='预演标识，取自 preview_intake_business 返回的 preview_token。'
+                    '同一标识重试返回原执行结果；预演过期或被新预演覆盖时需重新预演。')
 
 
 class BusinessOut(BaseModel):

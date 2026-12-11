@@ -5573,13 +5573,13 @@ def _allocate_repayment_input_schema() -> dict:
 TOOL_TEMPLATES = [
     {
         'name': 'get_invoice_intake',
-        'description': '读取资料收件草稿、本机提取候选、明细、来源页与失败原因。候选不是用户确认，不表示已入账。',
-        'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1}}, 'required': ['intake_id']},
+        'description': '读取资料收件草稿、本机提取候选、明细、来源页与失败原因。返回的是票面草稿，不含业务事实版本；保存事实前先调 get_intake_business 取 revision。候选不是用户确认，不表示已入账。',
+        'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1, 'description': '资料收件编号，取自收件列表或上传结果返回的 id'}}, 'required': ['intake_id']},
     },
     {
         'name': 'extract_invoice_intake',
         'description': '在本机重新提取已上传原件，仅保存候选，不覆盖人工草稿，不调用外部识别、不入账。扫描件保留手动补录。',
-        'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1}}, 'required': ['intake_id']},
+        'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1, 'description': '资料收件编号，取自收件列表或上传结果返回的 id'}}, 'required': ['intake_id']},
     },
     # ── 1. 上下文 ──
     {
@@ -6283,7 +6283,7 @@ TOOL_TEMPLATES = [
 
 def _business_tool_schema(schema=None):
     result = schema.model_json_schema() if schema else {'type': 'object', 'properties': {}, 'required': []}
-    result['properties']['intake_id'] = {'type': 'integer', 'minimum': 1, 'description': '资料收件编号'}
+    result['properties']['intake_id'] = {'type': 'integer', 'minimum': 1, 'description': '资料收件编号，取自 get_invoice_intake 返回的 id'}
     result.setdefault('required', []).append('intake_id')
     result['additionalProperties'] = False
     return result
@@ -6316,13 +6316,13 @@ TOOL_TEMPLATES += [
      'inputSchema': FinancialReportSelection.model_json_schema()},
     {'name': 'check_tax', 'description': '只读核对税务金额，返回八项系统金额、外部金额、差额、缺失原因和各自来源期间。展示及金额运算使用book_exact、declared_exact、diff_exact精确十进制文本；旧数值字段仅兼容。未知外部金额不填，确认无金额才填0。按每项期间核对，所得税费用不是累计所得税、预缴或应补税额。匹配不证明申报或缴款成功。',
      'inputSchema': TaxCheckInput.model_json_schema()},
-    {'name': 'get_intake_business', 'description': '读取当前账本资料的已确认事实、版本和真正缺失项。只询问缺失信息；草稿和预演均不是已入账。',
+    {'name': 'get_intake_business', 'description': '读取当前账本资料的已确认事实、版本和真正缺失项。返回的 revision 就是 save_intake_business_facts 的 expected_revision；从未保存过事实时为 0。只询问缺失信息；草稿和预演均不是已入账。',
      'inputSchema': _business_tool_schema()},
-    {'name': 'save_intake_business_facts', 'description': '保存用户明确确认的实际日期、用途、收付款、垫付人等事实。须携带读取到的版本；未知字段不填、票面不得推断为交付或付款。只保存，不入账。',
+    {'name': 'save_intake_business_facts', 'description': '保存用户明确确认的实际日期、用途、收付款、垫付人等事实。expected_revision 取自 get_intake_business 返回的 revision（首次保存传 0），版本不一致会被拒绝，必须重新读取。changes 只传本次确认的字段，未传字段保持原值。未知字段不填、票面不得推断为交付或付款。只保存，不入账。',
      'inputSchema': _business_tool_schema(SaveFactsInput)},
-    {'name': 'preview_intake_business', 'description': '使用已保存事实预演同一受控业务，展示日期、库存、往来和凭证。回滚预演业务，不产生正式记录。失败原因需要处理后重新预演。',
+    {'name': 'preview_intake_business', 'description': '使用已保存事实预演同一受控业务，展示日期、库存、往来和凭证。返回的 preview_token 供 execute_intake_business 使用。回滚预演业务，不产生正式记录。失败原因需要处理后重新预演。',
      'inputSchema': _business_tool_schema()},
-    {'name': 'execute_intake_business', 'description': '仅在用户明确确认当前预演后执行入账，必须使用该预演标识。检查status为executed及真实业务/凭证编号后才可报告成功。failed表示失败，不能重试旧标识或谎报完成。',
+    {'name': 'execute_intake_business', 'description': '仅在用户明确确认当前预演后执行入账，preview_token 取自 preview_intake_business 返回的 preview_token。检查status为executed及真实业务/凭证编号后才可报告成功。failed表示失败，不能重试旧标识或谎报完成。',
      'inputSchema': _business_tool_schema(ExecuteBusinessInput)},
     {'name': 'get_number_trace', 'description': '只读数字下钻：返回报表行金额、组成项、凭证来源、行级来源链接、来源摘要、规则与税种规则编号、未知项、警告、说明草稿、历史基准差异及变化解释（期末/年初或本期/上期，上期标注保存版本或实时重算）。金额只取报表快照；组成项与来源回查总账，不自动改账。规则未建时显示规则待补充；没有组成项时变化归因显示待补充。',
      'inputSchema': NumberTraceInput.model_json_schema()},
