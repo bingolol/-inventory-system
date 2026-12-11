@@ -300,6 +300,43 @@ def execute_intake_business(arguments: dict) -> dict:
     return _business_command(arguments, ExecuteIntakeBusiness, ExecuteBusinessInput)
 
 
+def update_invoice_intake(arguments: dict) -> dict:
+    """补全或修正收件票面草稿（与网页 PATCH /api/intakes/{id} 同一个命令入口）。
+
+    本机提取常常只认出部分字段，其余留在空值；预演入账前必须把票面补齐，
+    否则会被 INTAKE_FACE_INCOMPLETE 拦下。只传要改的字段，未传的保持不变。
+    """
+    from commands.intake_commands import UpdateInvoiceIntake
+    from schemas.intake import IntakeDraftUpdate
+
+    intake_id = _intake_id(arguments)
+    # exclude_unset：只把调用方真正给的字段交给命令层，没给的保持原值。
+    # 用 exclude_none 会把「显式清空」也吞掉，与「未提供」混为一谈。
+    changes = IntakeDraftUpdate.model_validate(
+        {key: value for key, value in arguments.items() if key != "intake_id"}
+    ).model_dump(exclude_unset=True)
+    if not changes:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "至少要提供一个票面字段（invoice_no/direction/"
+                             "invoice_type/counterparty_name/issue_date/tax_rate/"
+                             "amount_with_tax/tax_amount 等）"},
+        )
+
+    intake = tool_dispatcher.execute_command(
+        UpdateInvoiceIntake, intake_id=intake_id, changes=changes)
+    return {
+        "ok": True,
+        "operation": "update_invoice_intake",
+        "intake_id": intake_id,
+        "intake": _safe_serialize(intake),
+        "accounting_hint": (
+            "补全票面草稿不产生凭证、不入账；票面齐了再走 preview_intake_business "
+            "与 execute_intake_business。"
+        ),
+    }
+
+
 # ══════════════════════════════════════════════════════════════
 # 1b. 收件原件入口：把本机原件送进来（HTTP 侧是 POST /api/intakes/upload）
 # ══════════════════════════════════════════════════════════════
@@ -6324,6 +6361,33 @@ TOOL_TEMPLATES += [
      'inputSchema': _business_tool_schema()},
     {'name': 'execute_intake_business', 'description': '仅在用户明确确认当前预演后执行入账，必须使用该预演标识。检查status为executed及真实业务/凭证编号后才可报告成功。failed表示失败，不能重试旧标识或谎报完成。',
      'inputSchema': _business_tool_schema(ExecuteBusinessInput)},
+    {'name': 'update_invoice_intake',
+     'description': (
+         '补全或修正收件票面草稿（与网页 PATCH /api/intakes/{id} 是同一个命令入口）。'
+         '本机提取常只认出部分字段、其余留空，预演入账前必须补齐票面，否则会被 '
+         'INTAKE_FACE_INCOMPLETE 拦下。只传要改的字段，未传的保持不变；'
+         '票面字段一律取原件原文，认不出的字段问用户，不要编造。'
+         '补票面不入账、不产生凭证；齐了再走 preview_intake_business / execute_intake_business。'
+     ),
+     'inputSchema': _project_input_schema(
+         _project_model_from("schemas.intake", "IntakeDraftUpdate"),
+         path_params={"intake_id": _advance_path_id_schema("收件草稿")},
+         notes={
+             "invoice_no": "发票号码（取原件原文）",
+             "direction": "in 进项 / out 销项",
+             "invoice_type": "发票类型（ordinary 普通 / special 专用 等，取原件）",
+             "counterparty_name": "交易方名称（取原件）",
+             "seller_name": "销售方名称（取原件；票面有就填）",
+             "buyer_name": "购买方名称（取原件；票面有就填）",
+             "issue_date": "开票日期 YYYY-MM-DD（取票面，不要用今天）",
+             "business_date": "业务发生日期 YYYY-MM-DD；票面认不出时问用户",
+             "tax_rate": "税率（0-1 之间的小数，如 0.13）",
+             "amount_with_tax": "价税合计（取票面）",
+             "tax_amount": "税额（取票面；红字为负）",
+             "notes": "备注；没有就留空",
+         },
+         description="参数定义来自后端票面草稿输入模型；intake_id 是 HTTP 路径参数。只传要改的字段。",
+     )},
     {'name': 'get_number_trace', 'description': '只读数字下钻：返回报表行金额、组成项、凭证来源、行级来源链接、来源摘要、规则与税种规则编号、未知项、警告、说明草稿、历史基准差异及变化解释（期末/年初或本期/上期，上期标注保存版本或实时重算）。金额只取报表快照；组成项与来源回查总账，不自动改账。规则未建时显示规则待补充；没有组成项时变化归因显示待补充。',
      'inputSchema': NumberTraceInput.model_json_schema()},
     {'name': 'list_report_warnings', 'description': '只读列出当前账本报表警告；可按版本或未保存报表锚点过滤。不跨账本，不把警告当作已处理。',
@@ -7383,6 +7447,7 @@ TOOL_HANDLERS = {
     'save_intake_business_facts': save_intake_business_facts,
     'preview_intake_business': preview_intake_business,
     'execute_intake_business': execute_intake_business,
+    'update_invoice_intake': update_invoice_intake,
     'get_invoice_intake': get_invoice_intake,
     'extract_invoice_intake': extract_invoice_intake,
     "get_connection_context": get_connection_context,
