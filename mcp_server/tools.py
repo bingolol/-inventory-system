@@ -2953,18 +2953,42 @@ def add_supplier(arguments: dict) -> dict:
 def add_bank_account(arguments: dict) -> dict:
     """新增单个银行账户 (写操作)。
 
+    开户余额固定为 0：期初银行存款必须走期初余额流程（自动过账到 1002），
+    不在开户时录入。
+
     参数:
         bank_name: str  银行名称
-        account_number: str  账号
+        account_number: str  银行账号
+        description: str  描述 (选填)
     """
-    import models
-    bank_name = arguments.get("bank_name")
+    from schemas.bank import BankAccountCreate
+    from commands.bank_commands import CreateBankAccount
+
+    bank_name = (arguments.get("bank_name") or "").strip()
     if not bank_name:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'bank_name 必填'})
-    return _add_single_entity(
-        models.BankAccount, arguments, "bank_account",
-        lambda a: {"bank_name": bank_name, "account_number": a.get("account_number", "")}
+    account_number = (arguments.get("account_number") or "").strip()
+    if not account_number:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={'details': 'account_number 必填：银行账号为空时账户无法使用'})
+    balance = arguments.get("balance")
+    if balance not in (None, 0):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "开户时不支持直接录入余额。请先创建账户（余额为0），"
+                    "再通过「期初余额」录入银行存款期初，系统会自动过账到 1002 科目。"},
+            ai_instruction="STOP_RETRYING. 期初余额必须走 OpeningBalance 流程，不能在开户时直接录入。")
+
+    data = BankAccountCreate(
+        bank_name=bank_name,
+        account_number=account_number,
+        balance=Decimal("0"),
+        description=arguments.get("description", ""),
     )
+    # 开户走命令层：balance_l4 是 L4 派生列（NOT NULL），由 CreateBankAccount 置 0、
+    # 首个账户同步期初银行存款并写审计；直插 ORM 会漏掉 balance_l4 与审计。
+    result = tool_dispatcher.execute_command(CreateBankAccount, data=data)
+    return {"ok": True, "bank_account": _safe_serialize(result)}
 
 
 # ══════════════════════════════════════════════════════════════
@@ -4237,14 +4261,18 @@ TOOL_TEMPLATES = [
     },
     {
         "name": "add_bank_account",
-        "description": "新增单个银行账户 (写操作)。",
+        "description": (
+            "新增单个银行账户 (写操作)。开户余额固定为 0；"
+            "期初银行存款必须走期初余额流程（自动过账 1002），不在开户时录入。"
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "bank_name": {"type": "string"},
-                "account_number": {"type": "string"},
+                "bank_name": {"type": "string", "description": "银行名称"},
+                "account_number": {"type": "string", "description": "银行账号"},
+                "description": {"type": "string", "description": "描述（选填）"},
             },
-            "required": ["bank_name"],
+            "required": ["bank_name", "account_number"],
         },
     },
     # ── 14. 上下文恢复 ──
