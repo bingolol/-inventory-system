@@ -7,14 +7,15 @@ ESCAPE_HATCH / OpeningFallback / SubaccountFallback / legacy 生成函数
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PRODUCTION_ROOTS = (ROOT / "backend", ROOT / "mcp_server")
+PRODUCTION_ROOTS = (ROOT / "backend", ROOT / "mcp_server", ROOT / "scripts")
 
 FORBIDDEN = (
     "ESCAPE_HATCH",
-    "OpeningFallback",
-    "SubaccountFallback",
+    "OPENING_FALLBACK",
+    "SUBACCOUNT_FALLBACK",
     "generate_balance_sheet",
     "generate_income_statement",
+    "generate_cash_flow_statement",
     "crud.finance.balance_sheet",
     "crud.finance.income_statement",
 )

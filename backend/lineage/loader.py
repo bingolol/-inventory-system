@@ -68,6 +68,7 @@ DECLARATION_MODULES: tuple[str, ...] = (
     "crud.invoice_linkage",
     "crud.products",
     "crud.reports",
+    "crud.finance._profit",
     "crud.finance.cash_flow",
     "crud.finance.cash_flow_classifier",
     "crud.finance.fixed_assets",

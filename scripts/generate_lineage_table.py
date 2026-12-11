@@ -59,6 +59,7 @@ FORMULA_LABELS = {
     "EXPENSE_CATEGORY": "费用单按类别汇总",
     "BANK_FINANCIAL": "银行确认利息分录",
     "OPENING": "期初余额直取",
+    "TAX_BASE_PROFIT": "税基利润（损益科目前缀汇总）",
     "DUAL_SOURCE": "双口径对账",
     "SQL_SOURCE": "独立 SQL 直查",
 }
@@ -524,6 +525,17 @@ def collect_financial_reports() -> dict[str, Any]:
             formula_text = formula_cn
             tables_fields.append("Invoice.tax_amount_l1 + Invoice.certification_status_l3")
             origins.append("销项发票税额 − 已认证进项专票税额")
+        elif fname == "TAX_BASE_PROFIT":
+            from crud.finance._profit import (
+                REVENUE_CODES, COST_CODES, EXPENSE_CODES,
+                NON_OP_INCOME_CODES, NON_OP_EXPENSE_CODES,
+            )
+            codes.extend(REVENUE_CODES + COST_CODES + EXPENSE_CODES
+                         + NON_OP_INCOME_CODES + NON_OP_EXPENSE_CODES)
+            formula_text = f"{formula_cn}（收入-成本-费用+营业外收支，排除月结/年结）"
+            tables_fields.append("AccountMoveLine.debit_l2/credit_l2 + AccountMove.source_type")
+            origins.append(
+                "月结所得税与利润表共用 compute_cumulative_profit（crud/finance/_profit.py）")
         else:
             formula_text = f"{formula_cn} ({fname})"
 
@@ -535,13 +547,6 @@ def collect_financial_reports() -> dict[str, Any]:
                 transform_text = "取正部 max(值, 0)"
             elif tf_name == "NEGATIVE_PART":
                 transform_text = "取负部绝对值 |min(值, 0)|" if f.transform.abs else "取负部 min(值, 0)"
-            elif tf_name == "OPENING_FALLBACK":
-                transform_text = f"无凭证时回退期初 OpeningBalance.{f.transform.opening_key}"
-                tables_fields.append(f"OpeningBalance.{f.transform.opening_key}")
-            elif tf_name == "SUBACCOUNT_FALLBACK":
-                subs = f.transform.subaccount_codes
-                codes.extend(subs)
-                transform_text = f"主科目为 0 时回退 {len(subs)} 个子科目合计"
             elif tf_name == "NEGATE":
                 transform_text = "符号取反（-值）"
             else:

@@ -582,9 +582,6 @@ class ReportReconciliation:
         if formula == Formula.NEGATE:
             return -value
 
-        if formula == Formula.NEGATE:
-            return -value
-
         # 未知 transform，不处理
         return value
 
