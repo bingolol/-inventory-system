@@ -30,6 +30,7 @@ from account_codes import PRODUCTION_COST
 from account_dep import get_account_id, get_operator
 from commands.base import dispatch
 from commands.project_commands import (
+    UpdateProject,
     ConfirmProjectLaborEngagement, CreateProject, CreateProjectCostEntry, CreateProjectIssue,
 )
 from commands.project_transfer_commands import (
@@ -48,6 +49,7 @@ from operation_result import EntityType, OperationResult
 from routers._commands import dispatch_endpoint
 from schemas.project import (
     ProjectCostEntryCreate, ProjectCostTransferCreate, ProjectCostTransferReverse,
+    ProjectUpdate,
     ProjectCreate, ProjectIssueCreate, ProjectLaborConfirm,
 )
 from source_ref import SourceRef
@@ -57,6 +59,8 @@ from utils.price import minus, ROUND_HALF_UP
 router = APIRouter()
 router.add_api_route(
     '', dispatch_endpoint(CreateProject, ProjectCreate), methods=['POST'])
+router.add_api_route(
+    '/{project_id}', dispatch_endpoint(UpdateProject, ProjectUpdate), methods=['PUT'])
 router.add_api_route(
     '/issues', dispatch_endpoint(CreateProjectIssue, ProjectIssueCreate), methods=['POST'])
 router.add_api_route(

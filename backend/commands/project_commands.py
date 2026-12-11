@@ -17,13 +17,13 @@ from __future__ import annotations
 from utils.dataclass_compat import dataclass
 from datetime import datetime, time
 from decimal import Decimal
-from typing import Any
+from typing import Any, Optional
 
 import models
 from account_codes import INVENTORY_ACCOUNT_CODES, OTHER_PAYABLES, PRODUCTION_COST
 from commands import idempotency
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
-from commands.contract import CommandContract, IdempotencyDecl
+from commands.contract import AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck
 from crud.base import log_op
 from domain.project_cost import (
     PENDING_DETAILS_CAVEAT, missing_pending_details, needs_pending_details,
@@ -66,6 +66,17 @@ _SOURCE_LABELS = {
 
 def _source_label(source_type: str, source_id: int) -> str:
     return f"{_SOURCE_LABELS.get(source_type, source_type)} #{source_id}"
+
+
+def _require_project_exists(cmd, db: Any) -> None:
+    """校验项目存在且属于本账本；不判状态（关闭的项目也要能改回来）。"""
+    project = db.query(models.Project.id).filter(
+        models.Project.id == cmd.project_id,
+        models.Project.account_id == cmd.account_id,
+    ).first()
+    if project is None:
+        raise BusinessError(code=ErrorCode.PROJECT_NOT_FOUND,
+                            data={"project_id": cmd.project_id})
 
 
 def _get_project(db: Any, account_id: int, project_id: int) -> models.Project:
@@ -236,6 +247,90 @@ class CreateProjectHandler(CommandHandler):
                 "status": project.status,
                 "created_at": project.created_at.isoformat() if project.created_at else None,
             },changes={}, success=True).to_dict()
+
+
+@dataclass
+class UpdateProject(Command):
+    """项目主档更新（改名 / 改状态）。
+
+    改名仍受同账套唯一约束（表上 uix_project_account_name）：撞名明确拒绝，
+    不自动加后缀。状态切换只改主档标记，不动已归集行与已结转凭证。
+    """
+
+    business_date_field = NO_BUSINESS_DATE  # 主数据维护，无业务日期
+    project_id: int = 0
+    name: Optional[str] = None
+    status: Optional[str] = None
+
+    contract = CommandContract(
+        validation=(
+            ValidationCheck("target_exists", _require_project_exists),
+        ),
+        # 不声明幂等键：更新是「改到目标状态」，重复提交得到同一结果，
+        # 没有「同键返回首次结果」的语义需要兑现；声明了就必须实现重放钩子。
+        idempotency=None,
+        audit=lambda cmd, db, result: (
+            AuditRecord(
+                operation="update",
+                entity_type=EntityType.PROJECT.value,
+                entity_id=result["data"]["id"],
+                detail=f"更新项目「{result['data']['name']}」（状态 {result['data']['status']}）",
+            ),
+        ),
+    )
+
+
+@register(UpdateProject)
+class UpdateProjectHandler(CommandHandler):
+    def handle(self, cmd: UpdateProject, db: Any) -> Any:
+        project = db.query(models.Project).filter(
+            models.Project.account_id == cmd.account_id,
+            models.Project.id == cmd.project_id,
+        ).first()
+        if project is None:
+            raise BusinessError(code=ErrorCode.PROJECT_NOT_FOUND,
+                                data={"project_id": cmd.project_id})
+
+        if cmd.name is not None and cmd.name != project.name:
+            conflict = db.query(models.Project).filter(
+                models.Project.account_id == cmd.account_id,
+                models.Project.name == cmd.name,
+                models.Project.id != project.id,
+            ).first()
+            if conflict is not None:
+                raise BusinessError(
+                    code=ErrorCode.PROJECT_NAME_DUPLICATE,
+                    data={"project_name": conflict.name,
+                          "existing_project_id": conflict.id,
+                          "existing_status": conflict.status},
+                )
+            project.name = cmd.name
+
+        if cmd.status is not None:
+            project.status = cmd.status
+
+        db.flush()
+        log_op(
+            db, cmd.account_id, "update", EntityType.PROJECT.value, project.id,
+            f"更新项目：「{project.name}」（状态 {project.status}）",
+            operator=cmd.operator,
+        )
+
+        return OperationResult(
+            operation=OperationType.UPDATE,
+            entity_type=EntityType.PROJECT,
+            entity_id=project.id,
+            summary=f"更新项目「{project.name}」成功（状态 {project.status}）",
+            ai_hint=(
+                "项目主档已更新；已归集的成本行与已结转凭证不受影响。"
+                "关闭项目（status=closed）后不能再挂新的归集行。"
+            ),
+            data={
+                "id": project.id,
+                "name": project.name,
+                "status": project.status,
+            },
+            changes={}, success=True).to_dict()
 
 
 # ═══════════════════════════════════════════════════════════

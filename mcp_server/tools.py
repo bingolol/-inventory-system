@@ -3781,6 +3781,31 @@ def create_project(arguments: dict) -> dict:
     }
 
 
+def update_project(arguments: dict) -> dict:
+    """更新项目主档（改名 / 改状态），与网页 PUT /api/projects/{id} 同一个命令入口。"""
+    from commands.project_commands import UpdateProject
+    from schemas.project import ProjectUpdate
+
+    project_id = _advance_id_argument(arguments, "project_id", "项目")
+    data = _project_payload(ProjectUpdate, arguments, ("project_id",), "更新项目")
+    result = tool_dispatcher.execute_command(
+        UpdateProject,
+        project_id=project_id,
+        name=data.name,
+        status=data.status,
+    )
+    return {
+        "ok": True,
+        "operation": "update_project",
+        "project_id": project_id,
+        "result": _safe_serialize(result),
+        "accounting_hint": (
+            "项目主档更新不产生凭证、不动已归集的成本行与已结转凭证；"
+            "关闭项目（status=closed）后不能再挂新的归集行。"
+        ),
+    }
+
+
 def create_project_issue(arguments: dict) -> dict:
     """项目领用出库（与网页 POST /api/projects/issues 同一个命令入口）。"""
     from commands.project_commands import CreateProjectIssue
@@ -6614,6 +6639,22 @@ TOOL_TEMPLATES += [
         ),
     },
     {
+        'name': 'update_project',
+        'description': (
+            "更新项目主档：改名或改状态。与网页 PUT /api/projects/{id} 是同一个命令入口。"
+            "只传要改的字段（name / status 至少一项）；改名仍受同账套唯一约束，撞名明确拒绝。"
+            "改状态只改主档标记：不动已归集的成本行，也不动已结转的凭证；"
+            "关闭项目（status=closed）后不能再挂新的归集行。"
+        ),
+        'inputSchema': _project_input_schema(
+            _project_model("ProjectUpdate"),
+            path_params={"project_id": _advance_path_id_schema("项目")},
+            notes={"name": "项目新名称（同账套唯一）；不传沿用原名",
+                   "status": "项目状态：active 进行中 / closed 已关闭；不传沿用原状态"},
+            description="参数定义来自后端项目主档更新模型；project_id 是 HTTP 路径参数。",
+        ),
+    },
+    {
         'name': 'create_project_issue',
         'description': (
             "项目领用出库：把存货发到项目上（借 4001 生产成本，贷 1403 原材料或 1405 库存商品）。"
@@ -7397,6 +7438,7 @@ TOOL_HANDLERS = {
     "reverse_repayment_allocation": reverse_repayment_allocation,
     # 项目成本归集（项目主档 / 领用出库 / 成本归集行 / 确认用工性质 / 完工结转 / 结转红冲）
     "create_project": create_project,
+    "update_project": update_project,
     "create_project_issue": create_project_issue,
     "create_project_cost_entry": create_project_cost_entry,
     "confirm_project_labor": confirm_project_labor,
