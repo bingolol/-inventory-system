@@ -160,7 +160,7 @@ class TestIncomeStatementCheck:
 
 class TestCashFlowCheck:
     def _check_with(self, monkeypatch, payload):
-        monkeypatch.setattr(ac.crud, "generate_cash_flow_statement",
+        monkeypatch.setattr(ac, "read_cash_flow_statement",
                             lambda *a, **kw: payload)
         return ac.cash_flow_check(db=None, account_id=1,
                                   start_date="2026-01-01", end_date="2026-06-30")
