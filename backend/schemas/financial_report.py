@@ -3,14 +3,16 @@ from datetime import date as ReportDate
 from typing import Literal
 
 import re
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from errors import BusinessError, ErrorCode
 
 
 class FinancialReportSelection(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    report_type: Literal['monthly', 'quarterly', 'annual']
-    date: ReportDate
+    report_type: Literal['monthly', 'quarterly', 'annual'] = Field(
+        description='报表类型：monthly=月报 / quarterly=季报 / annual=年报。')
+    date: ReportDate = Field(
+        description='报表所属期间的日历日期 YYYY-MM-DD；系统按该日期归集所属月份、季度或年度。')
 
     @field_validator('date', mode='before')
     @classmethod

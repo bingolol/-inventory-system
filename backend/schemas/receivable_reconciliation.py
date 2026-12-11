@@ -9,14 +9,21 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class ReconciliationConfirmation(BaseModel):
-    receipt_id: int = Field(..., gt=0)
-    sale_order_id: Optional[int] = Field(None, gt=0)
-    candidate_move_id: Optional[int] = Field(None, gt=0)
-    amount: Decimal = Field(..., gt=0, max_digits=14, decimal_places=2)
-    action: Literal["confirm"] = "confirm"
-    confirmed_by: str = Field(..., min_length=1, max_length=50)
-    confirmed_at: datetime = Field(...)
-    evidence: str = Field(..., min_length=1, max_length=500)
+    receipt_id: int = Field(..., gt=0, description='收款单编号，取自核销方案或收款记录')
+    sale_order_id: Optional[int] = Field(None, gt=0,
+        description='核销目标销售单编号；与 candidate_move_id 至少填一个')
+    candidate_move_id: Optional[int] = Field(None, gt=0,
+        description='候选应收分录编号；与 sale_order_id 至少填一个')
+    amount: Decimal = Field(..., gt=0, max_digits=14, decimal_places=2,
+        description='本次核销金额，必须大于 0')
+    action: Literal["confirm"] = Field('confirm',
+        description='固定为 confirm，表示逐笔确认核销')
+    confirmed_by: str = Field(..., min_length=1, max_length=50,
+        description='逐笔确认人姓名')
+    confirmed_at: datetime = Field(...,
+        description='逐笔确认时间（ISO 8601）')
+    evidence: str = Field(..., min_length=1, max_length=500,
+        description='可回查的确认依据，不能只写「已确认」')
 
     @model_validator(mode="after")
     def _target_required(self):
@@ -28,7 +35,8 @@ class ReconciliationConfirmation(BaseModel):
 class ReceivableReconciliationApply(BaseModel):
     as_of: date = Field(...)
     plan_hash: str = Field(..., pattern=r"^[0-9a-f]{64}$")
-    confirmations: list[ReconciliationConfirmation] = Field(..., min_length=1)
+    confirmations: list[ReconciliationConfirmation] = Field(..., min_length=1,
+        description='逐笔确认的核销明细，至少一条；系统不替用户确认')
 
 
 class ReceivableReconciliationRevert(BaseModel):

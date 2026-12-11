@@ -38,11 +38,12 @@ def check_unit_precision(unit: str, amounts: list[Decimal | None]) -> None:
 
 
 class QuarterAssets(StrictEvidenceInput):
-    quarter: int = Field(..., ge=1, le=4)
-    opening_amount: Money
-    closing_amount: Money
-    unit: Literal['元', '万元']
-    source: str = Field(..., min_length=1, max_length=200)
+    quarter: int = Field(..., ge=1, le=4, description='季度序号 1–4。')
+    opening_amount: Money = Field(description='季初资产总额，按原件填写。')
+    closing_amount: Money = Field(description='季末资产总额，按原件填写。')
+    unit: Literal['元', '万元'] = Field(description='金额单位：元 / 万元，必须与原件一致。')
+    source: str = Field(..., min_length=1, max_length=200,
+        description='原件位置（文件名、页码或单元格），便于回查。')
 
     @model_validator(mode='after')
     def validate_amounts(self):
@@ -52,12 +53,17 @@ class QuarterAssets(StrictEvidenceInput):
 
 
 class IncomeTaxMetrics(StrictEvidenceInput):
-    accrual_cumulative: Money | None = None
-    prepaid_cumulative: Money | None = None
-    due_current: Money | None = None
-    paid_current: Money | None = None
-    unit: Literal['元', '万元']
-    source: str = Field(..., min_length=1, max_length=200)
+    accrual_cumulative: Money | None = Field(None,
+        description='累计计提所得税费用；原件没有就留空，不填 0。')
+    prepaid_cumulative: Money | None = Field(None,
+        description='累计预缴所得税额；原件没有就留空。')
+    due_current: Money | None = Field(None,
+        description='本期应补（退）所得税额；原件没有就留空。')
+    paid_current: Money | None = Field(None,
+        description='本期已缴所得税额；原件没有就留空。')
+    unit: Literal['元', '万元'] = Field(description='金额单位：元 / 万元，必须与原件一致。')
+    source: str = Field(..., min_length=1, max_length=200,
+        description='原件位置（文件名、页码或单元格），便于回查。')
 
     @model_validator(mode='after')
     def validate_amounts(self):
@@ -67,12 +73,17 @@ class IncomeTaxMetrics(StrictEvidenceInput):
 
 
 class HistoricalValue(StrictEvidenceInput):
-    statement: Literal['balance_sheet', 'income_statement', 'cash_flow_statement']
-    line_no: int = Field(..., ge=1, le=53)
-    column: Literal['end_amount', 'start_amount', 'period_amount', 'cumulative_amount', 'prior_amount']
-    amount: Decimal = Field(..., max_digits=20, decimal_places=6)
-    unit: Literal['元', '万元']
-    source: str = Field(..., min_length=1, max_length=200)
+    statement: Literal['balance_sheet', 'income_statement', 'cash_flow_statement'] = Field(
+        description='报表：balance_sheet=资产负债表 / income_statement=利润表 / cash_flow_statement=现金流量表。')
+    line_no: int = Field(..., ge=1, le=53, description='原件行次（1–53），按报表行次填写。')
+    column: Literal['end_amount', 'start_amount', 'period_amount', 'cumulative_amount', 'prior_amount'] = Field(
+        description='金额列：end_amount=期末 / start_amount=期初 / period_amount=本期 / '
+                    'cumulative_amount=本年累计 / prior_amount=上年同期。')
+    amount: Decimal = Field(..., max_digits=20, decimal_places=6,
+        description='原件该行该列金额；看不到就留空，不要推算。')
+    unit: Literal['元', '万元'] = Field(description='金额单位：元 / 万元，必须与原件一致。')
+    source: str = Field(..., min_length=1, max_length=200,
+        description='原件位置（文件名、页码或单元格），便于回查。')
 
     @model_validator(mode='after')
     def validate_rmb_precision(self):
@@ -82,24 +93,40 @@ class HistoricalValue(StrictEvidenceInput):
 
 
 class ReviewReportEvidence(StrictEvidenceInput):
-    version_id: int = Field(..., gt=0)
-    evidence_id: int = Field(..., gt=0)
-    expected_revision: int = Field(..., ge=0)
-    taxpayer_name: str = Field(..., min_length=1, max_length=200)
-    taxpayer_id: str | None = Field(None, min_length=1, max_length=50)
-    period_start: date
-    period_end: date
-    note: str = Field(..., min_length=1, max_length=2000)
-    values: list[HistoricalValue] = Field(default_factory=list, max_length=300)
-    asset_quarters: list[QuarterAssets] = Field(default_factory=list, max_length=4)
-    tax_metrics: IncomeTaxMetrics | None = None
-    receipt_no: str | None = Field(None, min_length=1, max_length=100)
-    occurred_on: date | None = None
-    outcome: Literal['success', 'failure'] | None = None
-    submission_kind: Literal['financial_report', 'income_tax'] | None = None
-    tax_kind: Literal['income_tax', 'vat', 'surcharge', 'other'] | None = None
-    amount: Decimal | None = Field(None, ge=0, max_digits=20, decimal_places=6)
-    amount_unit: Literal['元', '万元'] | None = None
+    version_id: int = Field(..., gt=0,
+        description='固定报表版本编号，取自 get_report_version 或 save_report_version 返回的 id。')
+    evidence_id: int = Field(..., gt=0,
+        description='原件附件编号，取自 attach_report_evidence 返回的 id。')
+    expected_revision: int = Field(..., ge=0,
+        description='原件当前核对版本，取自 attach_report_evidence 或 get_report_version 返回的原件 revision；首次核对传 0。')
+    taxpayer_name: str = Field(..., min_length=1, max_length=200,
+        description='原件上的纳税人名称，逐字照抄。')
+    taxpayer_id: str | None = Field(None, min_length=1, max_length=50,
+        description='原件上的纳税人识别号；没有就留空，不要猜。')
+    period_start: date = Field(description='原件所属期起始日。')
+    period_end: date = Field(description='原件所属期截止日。')
+    note: str = Field(..., min_length=1, max_length=2000,
+        description='核对说明：看了哪份原件、核对了哪些项目。')
+    values: list[HistoricalValue] = Field(default_factory=list, max_length=300,
+        description='逐行核对的历史报表金额；只填原件上能看到的行。')
+    asset_quarters: list[QuarterAssets] = Field(default_factory=list, max_length=4,
+        description='年报季末资产数据；核对年报时按原件填写。')
+    tax_metrics: IncomeTaxMetrics | None = Field(None,
+        description='企业所得税四项金额；原件没有该表时留空。')
+    receipt_no: str | None = Field(None, min_length=1, max_length=100,
+        description='回执编号；仅报送回执或缴款凭证有。')
+    occurred_on: date | None = Field(None,
+        description='回执或缴款的实际发生日期。')
+    outcome: Literal['success', 'failure'] | None = Field(None,
+        description='回执结果：success=报送成功 / failure=报送失败；没有回执留空。')
+    submission_kind: Literal['financial_report', 'income_tax'] | None = Field(None,
+        description='报送类型：financial_report=财务报表 / income_tax=企业所得税。')
+    tax_kind: Literal['income_tax', 'vat', 'surcharge', 'other'] | None = Field(None,
+        description='税款类型：income_tax=企业所得税 / vat=增值税 / surcharge=附加税 / other=其他。')
+    amount: Decimal | None = Field(None, ge=0, max_digits=20, decimal_places=6,
+        description='凭证金额；与 amount_unit 成对填写，不猜单位。')
+    amount_unit: Literal['元', '万元'] | None = Field(None,
+        description='凭证金额单位：元 / 万元；与 amount 成对填写。')
 
     @model_validator(mode='after')
     def validate_payment_amount_unit(self):
@@ -112,10 +139,13 @@ class ReviewReportEvidence(StrictEvidenceInput):
 
 
 class DeclareReportSubmission(StrictEvidenceInput):
-    version_id: int = Field(..., gt=0)
-    submission_kind: Literal['financial_report', 'income_tax']
-    submitted_on: date
-    note: str = Field(..., min_length=1, max_length=2000)
+    version_id: int = Field(..., gt=0,
+        description='固定报表版本编号，取自 get_report_version 或 save_report_version 返回的 id。')
+    submission_kind: Literal['financial_report', 'income_tax'] = Field(
+        description='报送类型：financial_report=财务报表 / income_tax=企业所得税。')
+    submitted_on: date = Field(description='用户声明的实际报送日期。')
+    note: str = Field(..., min_length=1, max_length=2000,
+        description='用户对报送情况的说明；不推定受理或缴款结果。')
 
 
 class ArchiveRecordInput(StrictEvidenceInput):
@@ -127,16 +157,22 @@ class ArchiveRecordInput(StrictEvidenceInput):
 
 
 class EvidenceFileInput(StrictEvidenceInput):
-    version_id: int = Field(..., gt=0)
-    file_path: str = Field(..., min_length=1, max_length=2000)
+    version_id: int = Field(..., gt=0,
+        description='固定报表版本编号，取自 get_report_version 或 save_report_version 返回的 id。')
+    file_path: str = Field(..., min_length=1, max_length=2000,
+        description='用户明确指定的本机文件路径（PDF 或 .xls）；必须是用户给出的路径，不猜。')
 
 
 class AttachReportEvidenceInput(EvidenceFileInput):
-    kind: Literal['historical_report', 'submission_receipt', 'payment_receipt']
+    kind: Literal['historical_report', 'submission_receipt', 'payment_receipt'] = Field(
+        description='原件类型：historical_report=历史报表 / submission_receipt=报送回执 / '
+                    'payment_receipt=缴款凭证。')
 
 
 class ExportReportVersionInput(EvidenceFileInput):
-    expected_fingerprint: str = Field(..., pattern=r'^[0-9a-f]{64}$')
+    expected_fingerprint: str = Field(..., pattern=r'^[0-9a-f]{64}$',
+        description='导出预检指纹，取自 preview_report_version_export 返回的 fingerprint；'
+                    '过期后需重新预检，不得直接换指纹重试。')
 
 
 def parse_evidence_input(schema: type[BaseModel], arguments: dict) -> BaseModel:

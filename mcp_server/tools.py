@@ -5057,6 +5057,7 @@ EXPENSE_TOOL_NOTES = {
     "advancer_name": "payment_method=private_advance 时必填，实际垫付人姓名",
     "advance_date": "payment_method=private_advance 时必填，垫付日期须与费用日期同一天",
     "description": "费用说明，可空",
+    "image_url": "费用凭证图片地址（可选）；只填用户提供或系统已上传的地址，不猜",
 }
 
 
@@ -5248,6 +5249,7 @@ def _surcharge_input_schema() -> dict:
             "local_education_surcharge_l1": "用户从税务局申报表抄录的地方教育附加金额",
             "declared_at": "实际申报日期；不传保持为空",
             "source_evidence": "申报查询页或回执等来源证据",
+            "notes": "申报说明（可选），只写用户确认的内容",
         },
     )
 
@@ -5266,6 +5268,7 @@ def _income_tax_input_schema() -> dict:
             "reduction_amount": "官方减免所得税额；不传保持为空",
             "declared_at": "实际申报日期；不传保持为空",
             "source_evidence": "申报表或回执等来源证据",
+            "notes": "申报说明（可选），只写用户确认的内容",
         },
         extra_properties={
             "force": {"type": "boolean", "default": False,
@@ -5610,13 +5613,13 @@ def _allocate_repayment_input_schema() -> dict:
 TOOL_TEMPLATES = [
     {
         'name': 'get_invoice_intake',
-        'description': '读取资料收件草稿、本机提取候选、明细、来源页与失败原因。候选不是用户确认，不表示已入账。',
-        'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1}}, 'required': ['intake_id']},
+        'description': '读取资料收件草稿、本机提取候选、明细、来源页与失败原因。返回的是票面草稿，不含业务事实版本；保存事实前先调 get_intake_business 取 revision。候选不是用户确认，不表示已入账。',
+        'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1, 'description': '资料收件编号，取自收件列表或上传结果返回的 id'}}, 'required': ['intake_id']},
     },
     {
         'name': 'extract_invoice_intake',
         'description': '在本机重新提取已上传原件，仅保存候选，不覆盖人工草稿，不调用外部识别、不入账。扫描件保留手动补录。',
-        'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1}}, 'required': ['intake_id']},
+        'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1, 'description': '资料收件编号，取自收件列表或上传结果返回的 id'}}, 'required': ['intake_id']},
     },
     # ── 1. 上下文 ──
     {
@@ -5665,10 +5668,10 @@ TOOL_TEMPLATES = [
                     "items": {
                         "type": "object",
                         "properties": {
-                            "name": {"type": "string"},
+                            "name": {"type": "string", "description": "商品名称（须向用户确认）"},
                             "sku": {"type": "string", "description": "商品编码（必填，同账本唯一）"},
                             "category": {"type": "string", "description": "商品类别，自由文本，系统不校验取值（不是「商品/服务」二选一）"},
-                            "unit": {"type": "string"},
+                            "unit": {"type": "string", "description": "计量单位（须向用户确认）"},
                             "track_inventory": {"type": "boolean", "description": "是否跟踪库存"},
                         },
                         "required": ["name", "sku", "category", "unit", "track_inventory"],
@@ -5682,9 +5685,10 @@ TOOL_TEMPLATES = [
                 },
                 "bank_account": {
                     "type": "object",
+                    "description": "银行账户（可选）；只填用户明确提供的开户行与账号",
                     "properties": {
-                        "bank_name": {"type": "string"},
-                        "account_number": {"type": "string"},
+                        "bank_name": {"type": "string", "description": "开户银行名称"},
+                        "account_number": {"type": "string", "description": "银行账号"},
                     },
                 },
             },
@@ -5749,6 +5753,7 @@ TOOL_TEMPLATES = [
                 "tax_amount": {"type": "number", "description": "票面税额 (必须来自票面, 系统不推导; 0税率填0)"},
                 "items": {
                     "type": "array",
+                    "description": "销售明细行；商品来自 list_products，各行不含税金额合计应与票面一致",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -5757,13 +5762,13 @@ TOOL_TEMPLATES = [
                             "unit_price": {"type": "number", "description": "不含税单价 (票面单价)"},
                             "tax_rate": {"type": "number", "description": "该行税率数字 (如 0.01 / 0.06 / 0.13), 必填"},
                             "tax_amount": {"type": "number", "description": "该行票面税额；多行含税票必填，单行可省略由整票税额兜底 (行税额契约 #92)"},
-                            "notes": {"type": "string"},
+                            "notes": {"type": "string", "description": "行备注（可选），只写用户确认的内容"},
                         },
                     },
                 },
                 "invoice_type": {"type": "string", "enum": list(INVOICE_TYPE_VALUES), "description": "按票面填写：ordinary 普票 / special 专票"},
                 "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "description": "company=公司收款(借1002) / private_advance=个人垫付(借2241其他应付款)；必须按用户实际结算方式显式传"},
-                "notes": {"type": "string"},
+                "notes": {"type": "string", "description": "单据备注（可选），只写用户确认的内容"},
                 "dry_run": {"type": "boolean", "default": False, "description": "True 仅预演金额, 不写库"},
             },
             "required": ["customer_name", "sale_date", "issue_date", "invoice_no", "invoice_type",
@@ -5822,23 +5827,24 @@ TOOL_TEMPLATES = [
                 "tax_amount": {"type": "number", "description": "票面税额 (必须来自票面, 系统不推导; 0税率填0)"},
                 "items": {
                     "type": "array",
+                    "description": "采购明细行；商品来自 list_products，数量与不含税单价按票面填写",
                     "items": {
                         "type": "object",
                         "properties": {
                             "product_id": {"type": "integer", "description": "商品 ID"},
-                            "quantity": {"type": "number"},
+                            "quantity": {"type": "number", "description": "数量（票面数量）"},
                             "unit_price": {"type": "number", "description": "不含税单价 (票面单价)"},
                             "tax_rate": {"type": "number", "description": "该行税率数字 (如 0.01 / 0.06 / 0.13), 必填"},
                             "tax_amount": {"type": "number", "description": "该行票面税额；多行含税票必填，单行可省略由整票税额兜底 (行税额契约 #92)"},
-                            "notes": {"type": "string"},
+                            "notes": {"type": "string", "description": "行备注（可选），只写用户确认的内容"},
                         },
                     },
                 },
                 "invoice_type": {"type": "string", "enum": list(INVOICE_TYPE_VALUES), "description": "按票面填写：ordinary 普票 / special 专票"},
                 "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "description": "company=公司付款(贷2202应付账款) / private_advance=个人垫付(贷2241其他应付款)；必须按用户实际结算方式显式传"},
                 "purpose": {"type": "string", "enum": list(PURCHASE_PURPOSE_VALUES), "default": "resale", "description": "采购用途: materials=维修/生产材料 / resale=转售商品，落账科目见 domain/purchase_purpose.py 映射。维修材料必须显式选 materials，不能默认当商品；不确定时先问用户"},
-                "notes": {"type": "string"},
-                "dry_run": {"type": "boolean", "default": False},
+                "notes": {"type": "string", "description": "单据备注（可选），只写用户确认的内容"},
+                "dry_run": {"type": "boolean", "default": False, "description": "True 仅预演金额与会计影响, 不写库"},
             },
             "required": ["supplier_name", "purchase_date", "issue_date", "invoice_no", "invoice_type",
                          "amount_with_tax", "tax_amount", "items", "payment_method"],
@@ -5869,11 +5875,11 @@ TOOL_TEMPLATES = [
             "type": "object",
             "properties": {
                 "entry_type": {"type": "string", "enum": list(BANK_ENTRY_KIND_VALUES), "description": "bank_fee 银行扣款 / interest_income 利息收入"},
-                "amount": {"type": "number"},
-                "transaction_date": {"type": "string", "description": "YYYY-MM-DD"},
-                "description": {"type": "string"},
-                "bank_account_id": {"type": "integer"},
-                "dry_run": {"type": "boolean", "default": False},
+                "amount": {"type": "number", "description": "发生额（正数），按银行流水填写"},
+                "transaction_date": {"type": "string", "description": "银行流水日期 YYYY-MM-DD"},
+                "description": {"type": "string", "description": "摘要，写银行流水上的业务说明"},
+                "bank_account_id": {"type": "integer", "description": "公司银行账户编号，取自 list_bank_accounts；不传按既有规则取首个公司账户"},
+                "dry_run": {"type": "boolean", "default": False, "description": "True 仅预演会计分录, 不写库"},
             },
             "required": ["entry_type", "amount", "transaction_date"],
         },
@@ -5897,8 +5903,8 @@ TOOL_TEMPLATES = [
                 "salvage_rate": {"type": "number", "description": "残值率（如 0.05），必须显式传"},
                 "category": {"type": "string", "enum": ASSET_CATEGORIES,
                              "description": "资产类别，必须按用户描述从清单里选定，系统不给默认类别"},
-                "notes": {"type": "string"},
-                "dry_run": {"type": "boolean", "default": False},
+                "notes": {"type": "string", "description": "备注（可选），只写用户确认的内容"},
+                "dry_run": {"type": "boolean", "default": False, "description": "True 仅预演折旧与会计影响, 不写库"},
             },
             "required": ["name", "cost", "purchase_date", "useful_life", "salvage_rate", "category"],
         },
@@ -6018,7 +6024,8 @@ TOOL_TEMPLATES = [
                 "date_from": {"type": "string", "description": "YYYY-MM-DD (含)"},
                 "date_to": {"type": "string", "description": "YYYY-MM-DD (含)"},
                 "counterparty_name": {"type": "string", "description": "购销方名称模糊匹配"},
-                "limit": {"type": "integer", "default": 100, "maximum": 500},
+                "limit": {"type": "integer", "default": 100, "maximum": 500,
+                          "description": "返回条数上限（默认 100，最大 500）"},
             },
         },
     },
@@ -6031,7 +6038,7 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "order_id": {"type": "integer"},
+                "order_id": {"type": "integer", "description": "销售单编号，取自 list_sale_orders 或创建结果"},
             },
             "required": ["order_id"],
         },
@@ -6044,7 +6051,7 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "order_id": {"type": "integer"},
+                "order_id": {"type": "integer", "description": "采购单编号，取自采购单列表或创建结果"},
             },
             "required": ["order_id"],
         },
@@ -6062,7 +6069,8 @@ TOOL_TEMPLATES = [
                 "date_to": {"type": "string", "description": "YYYY-MM-DD"},
                 "move_type": {"type": "string", "description": "凭证类型，取 EntityType 成员值（如 sale_order/purchase_order/receipt/payment/expense）；历史数据里另有 manual"},
                 "source_model": {"type": "string", "enum": [e.value for e in EntityType], "description": "来源单据类型，取 EntityType 成员值"},
-                "limit": {"type": "integer", "default": 100, "maximum": 500},
+                "limit": {"type": "integer", "default": 100, "maximum": 500,
+                          "description": "返回条数上限（默认 100，最大 500）"},
             },
         },
     },
@@ -6100,9 +6108,9 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "expense_id": {"type": "integer"},
-                "reason": {"type": "string"},
-                "dry_run": {"type": "boolean", "default": False},
+                "expense_id": {"type": "integer", "description": "费用单编号，取自费用列表或创建结果"},
+                "reason": {"type": "string", "description": "冲红原因（记入审计日志）"},
+                "dry_run": {"type": "boolean", "default": False, "description": "True 仅预检原单状态, 不实际冲红"},
             },
             "required": ["expense_id"],
         },
@@ -6117,9 +6125,9 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "receipt_id": {"type": "integer"},
-                "reason": {"type": "string"},
-                "dry_run": {"type": "boolean", "default": False},
+                "receipt_id": {"type": "integer", "description": "收款单编号，取自收款结果或销售单详情"},
+                "reason": {"type": "string", "description": "冲红原因（记入审计日志）"},
+                "dry_run": {"type": "boolean", "default": False, "description": "True 仅预检原单状态, 不实际冲红"},
             },
             "required": ["receipt_id"],
         },
@@ -6134,9 +6142,9 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "payment_id": {"type": "integer"},
-                "reason": {"type": "string"},
-                "dry_run": {"type": "boolean", "default": False},
+                "payment_id": {"type": "integer", "description": "付款单编号，取自付款结果或采购单详情"},
+                "reason": {"type": "string", "description": "冲红原因（记入审计日志）"},
+                "dry_run": {"type": "boolean", "default": False, "description": "True 仅预检原单状态, 不实际冲红"},
             },
             "required": ["payment_id"],
         },
@@ -6148,7 +6156,7 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string"},
+                "name": {"type": "string", "description": "商品名称（必填，须向用户确认）"},
                 "sku": {"type": "string", "description": "商品编码（必填，同账本唯一）"},
                 # 不设 default：助手必须向用户追问，不能拿「商品」「个」「追踪库存」当默认值
                 "category": {"type": "string", "description": "商品类别（必填，须向用户确认）；自由文本，系统不校验取值"},
@@ -6165,9 +6173,10 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string"},
+                "name": {"type": "string", "description": "客户名称（必填，须向用户确认）"},
                 "tax_id": {"type": "string", "description": "税号（选填；填了同账本唯一）"},
-                "confirm_duplicate_name": {"type": "boolean", "default": False},
+                "confirm_duplicate_name": {"type": "boolean", "default": False,
+                                           "description": "重名时由用户确认后置 true；名称本身不唯一"},
             },
             "required": ["name"],
         },
@@ -6178,9 +6187,10 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string"},
+                "name": {"type": "string", "description": "供应商名称（必填，须向用户确认）"},
                 "tax_id": {"type": "string", "description": "税号（选填；填了同账本唯一）"},
-                "confirm_duplicate_name": {"type": "boolean", "default": False},
+                "confirm_duplicate_name": {"type": "boolean", "default": False,
+                                           "description": "重名时由用户确认后置 true；名称本身不唯一"},
             },
             "required": ["name"],
         },
@@ -6191,8 +6201,8 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "bank_name": {"type": "string"},
-                "account_number": {"type": "string"},
+                "bank_name": {"type": "string", "description": "开户银行名称（必填，向用户确认全称）"},
+                "account_number": {"type": "string", "description": "银行账号（选填，按用户提供填写）"},
             },
             "required": ["bank_name"],
         },
@@ -6262,7 +6272,8 @@ TOOL_TEMPLATES = [
                     "description": "6711 必填 tax_late_fee（税收滞纳金）；其他科目不要填",
                 },
                 "description": {"type": "string", "description": "描述；6711 必须写属期/缴款书号/事由"},
-                "dry_run": {"type": "boolean", "default": False},
+                "dry_run": {"type": "boolean", "default": False,
+                            "description": "True 仅预演会计分录, 不写库"},
             },
             "required": ["advancer_name", "amount", "advance_date", "debit_account_code"],
         },
@@ -6276,8 +6287,9 @@ TOOL_TEMPLATES = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "invoice_id": {"type": "integer", "description": "发票 ID"},
-                "dry_run": {"type": "boolean", "default": False},
+                "invoice_id": {"type": "integer", "description": "进项专票编号，取自 list_invoices 返回的 id"},
+                "dry_run": {"type": "boolean", "default": False,
+                            "description": "True 仅预检认证条件, 不写库"},
             },
             "required": ["invoice_id"],
         },
@@ -6302,7 +6314,8 @@ TOOL_TEMPLATES = [
                     "type": "string",
                     "description": "生效日期 YYYY-MM-DD，必须具体到日；不接受仅月份，也不按 1 号推断",
                 },
-                "dry_run": {"type": "boolean", "default": False},
+                "dry_run": {"type": "boolean", "default": False,
+                            "description": "True 仅预检切换影响, 不写库"},
             },
             "required": ["taxpayer_type", "effective_date"],
         },
@@ -6320,7 +6333,7 @@ TOOL_TEMPLATES = [
 
 def _business_tool_schema(schema=None):
     result = schema.model_json_schema() if schema else {'type': 'object', 'properties': {}, 'required': []}
-    result['properties']['intake_id'] = {'type': 'integer', 'minimum': 1, 'description': '资料收件编号'}
+    result['properties']['intake_id'] = {'type': 'integer', 'minimum': 1, 'description': '资料收件编号，取自 get_invoice_intake 返回的 id'}
     result.setdefault('required', []).append('intake_id')
     result['additionalProperties'] = False
     return result
@@ -6353,13 +6366,13 @@ TOOL_TEMPLATES += [
      'inputSchema': FinancialReportSelection.model_json_schema()},
     {'name': 'check_tax', 'description': '只读核对税务金额，返回八项系统金额、外部金额、差额、缺失原因和各自来源期间。展示及金额运算使用book_exact、declared_exact、diff_exact精确十进制文本；旧数值字段仅兼容。未知外部金额不填，确认无金额才填0。按每项期间核对，所得税费用不是累计所得税、预缴或应补税额。匹配不证明申报或缴款成功。',
      'inputSchema': TaxCheckInput.model_json_schema()},
-    {'name': 'get_intake_business', 'description': '读取当前账本资料的已确认事实、版本和真正缺失项。只询问缺失信息；草稿和预演均不是已入账。',
+    {'name': 'get_intake_business', 'description': '读取当前账本资料的已确认事实、版本和真正缺失项。返回的 revision 就是 save_intake_business_facts 的 expected_revision；从未保存过事实时为 0。只询问缺失信息；草稿和预演均不是已入账。',
      'inputSchema': _business_tool_schema()},
-    {'name': 'save_intake_business_facts', 'description': '保存用户明确确认的实际日期、用途、收付款、垫付人等事实。须携带读取到的版本；未知字段不填、票面不得推断为交付或付款。只保存，不入账。',
+    {'name': 'save_intake_business_facts', 'description': '保存用户明确确认的实际日期、用途、收付款、垫付人等事实。expected_revision 取自 get_intake_business 返回的 revision（首次保存传 0），版本不一致会被拒绝，必须重新读取。changes 只传本次确认的字段，未传字段保持原值。未知字段不填、票面不得推断为交付或付款。只保存，不入账。',
      'inputSchema': _business_tool_schema(SaveFactsInput)},
-    {'name': 'preview_intake_business', 'description': '使用已保存事实预演同一受控业务，展示日期、库存、往来和凭证。回滚预演业务，不产生正式记录。失败原因需要处理后重新预演。',
+    {'name': 'preview_intake_business', 'description': '使用已保存事实预演同一受控业务，展示日期、库存、往来和凭证。返回的 preview_token 供 execute_intake_business 使用。回滚预演业务，不产生正式记录。失败原因需要处理后重新预演。',
      'inputSchema': _business_tool_schema()},
-    {'name': 'execute_intake_business', 'description': '仅在用户明确确认当前预演后执行入账，必须使用该预演标识。检查status为executed及真实业务/凭证编号后才可报告成功。failed表示失败，不能重试旧标识或谎报完成。',
+    {'name': 'execute_intake_business', 'description': '仅在用户明确确认当前预演后执行入账，preview_token 取自 preview_intake_business 返回的 preview_token。检查status为executed及真实业务/凭证编号后才可报告成功。failed表示失败，不能重试旧标识或谎报完成。',
      'inputSchema': _business_tool_schema(ExecuteBusinessInput)},
     {'name': 'update_invoice_intake',
      'description': (
@@ -6411,16 +6424,22 @@ TOOL_TEMPLATES += [
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'rule_id': {'type': 'string'},
-                'domain': {'type': 'string', 'enum': ['accounting', 'tax']},
-                'scope': {'type': 'string', 'enum': ['global', 'ledger']},
-                'status': {'type': 'string', 'enum': ['draft', 'active', 'superseded', 'retired']},
-                'target_type': {'type': 'string', 'enum': list(KNOWLEDGE_TARGET_TYPE_VALUES)},
-                'target_key': {'type': 'string'},
-                'q': {'type': 'string'},
+                'rule_id': {'type': 'string', 'description': '规则编号；知道编号时优先按编号查'},
+                'domain': {'type': 'string', 'enum': ['accounting', 'tax'],
+                           'description': '规则领域：accounting=会计 / tax=税务'},
+                'scope': {'type': 'string', 'enum': ['global', 'ledger'],
+                          'description': '适用范围：global=全局 / ledger=本账本'},
+                'status': {'type': 'string', 'enum': ['draft', 'active', 'superseded', 'retired'],
+                           'description': '规则状态：draft=草稿 / active=生效 / superseded=被替代 / retired=已退役'},
+                'target_type': {'type': 'string', 'enum': list(KNOWLEDGE_TARGET_TYPE_VALUES),
+                                'description': '规则目标类型（报表行/科目/税种/业务场景/交易场景），取值见系统枚举'},
+                'target_key': {'type': 'string', 'description': '目标键，如报表行键、科目编码、税种代码'},
+                'q': {'type': 'string', 'description': '关键词模糊搜索；没有明确关键词就留空'},
                 'as_of': {'type': 'string', 'description': '目标期末 YYYY-MM-DD'},
-                'account_id': {'type': 'integer', 'minimum': 1},
-                'version': {'type': 'integer', 'minimum': 1},
+                'account_id': {'type': 'integer', 'minimum': 1,
+                               'description': '账本编号（可选）；不传使用当前账本'},
+                'version': {'type': 'integer', 'minimum': 1,
+                            'description': '规则版本号（可选）；不传取目标期末生效版本'},
             },
         },
     },
@@ -6430,10 +6449,12 @@ TOOL_TEMPLATES += [
         'inputSchema': {
             'type': 'object',
             'properties': {
-                'rule_id': {'type': 'string'},
+                'rule_id': {'type': 'string', 'description': '规则编号，取自 search_knowledge_rules 返回的 rule_id'},
                 'as_of': {'type': 'string', 'description': '目标期末 YYYY-MM-DD'},
-                'account_id': {'type': 'integer', 'minimum': 1},
-                'version': {'type': 'integer', 'minimum': 1},
+                'account_id': {'type': 'integer', 'minimum': 1,
+                               'description': '账本编号（可选）；不传使用当前账本'},
+                'version': {'type': 'integer', 'minimum': 1,
+                            'description': '规则版本号（可选）；不传取目标期末生效版本'},
             },
             'required': ['rule_id'],
         },
@@ -6445,7 +6466,8 @@ TOOL_TEMPLATES += [
             'type': 'object',
             'properties': {
                 'as_of': {'type': 'string', 'description': '目标期末 YYYY-MM-DD'},
-                'account_id': {'type': 'integer', 'minimum': 1},
+                'account_id': {'type': 'integer', 'minimum': 1,
+                               'description': '账本编号（可选）；不传使用当前账本'},
             },
         },
     },
@@ -6732,7 +6754,8 @@ TOOL_TEMPLATES += [
                    "product_id": "领用商品 ID，必须是当前账本里真实存在的商品",
                    "quantity": "领用数量（整数，>0）",
                    "issue_date": "领用日期 YYYY-MM-DD；日期不明时先问用户，不要用今天顶替",
-                   "idempotency_key": "业务幂等键；同一账本内重发同一 key 返回首次结果，不产生第二笔出库"},
+                   "idempotency_key": "业务幂等键；同一账本内重发同一 key 返回首次结果，不产生第二笔出库",
+                   "notes": "备注（可选），只写用户确认的内容"},
             description="参数定义来自后端领用出库输入模型；缺必填字段明确拒绝，不补默认值。",
         ),
     },
@@ -6763,7 +6786,8 @@ TOOL_TEMPLATES += [
                    "labor_engagement": "用工性质（labor 行必填）：一次性劳务 / 长期雇佣 / 用工性质待核",
                    "labor_evidence_source": "用工性质判定依据来源：user_statement/screenshot/system_query/file_recognition",
                    "labor_evidence_detail": "判定依据（labor 行必填，写明谁、何时、如何确认）",
-                   "idempotency_key": "业务幂等键；同一账本内重发同一 key 返回首次结果，不产生第二张归集行与第二次过账"},
+                   "idempotency_key": "业务幂等键；同一账本内重发同一 key 返回首次结果，不产生第二张归集行与第二次过账",
+                   "notes": "备注（可选）；无票硬件必须写明「暂称/日期暂估/明细及票据待核」"},
             description="参数定义来自后端成本归集输入模型；缺必填字段明确拒绝，不补默认值。",
         ),
     },
@@ -7146,7 +7170,15 @@ TOOL_TEMPLATES += [
                 "quarter": "季度 1-4；仅 prepayment 口径填写",
                 "asset_input_value": "资产总额（原表口径数值）；与 asset_input_unit 必须成对",
                 "asset_input_unit": "资产单位：元 / 万元；与 asset_input_value 必须成对",
+                "employee_count": "从业人数（原表口径）；未知时留空",
+                "asset_input_text": "原表资产原样表述（如「0.18万元」）；不传时按值与单位组装",
+                "industry_restricted": "是否属于限制或禁止行业；未知时留空",
+                "industry_source": "行业判定依据；填了 industry_restricted 就应说明来源",
+                "small_micro_declared": "是否自行申报为小型微利企业；未知时留空",
+                "source_file": "资料来源文件名；没有就留空",
+                "source_location": "资料中的位置；没有就留空",
                 "verify_status": "核实状态（合法值取自 enums 真相源）",
+                "verify_note": "核实说明；没有就留空",
             },
             description="参数定义来自后端资格事实更新模型；fact_id 是 HTTP 路径参数。整行覆盖。",
         ),
