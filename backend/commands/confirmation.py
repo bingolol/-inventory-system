@@ -148,7 +148,7 @@ class PendingCommand:
     command_name: str
     summary: str
     payload: dict = field(default_factory=dict)
-    created_at: float = field(default_factory=time.time)
+    created_at: float = 0.0
     account_id: Optional[int] = None
     operator: str = ""
 
@@ -262,6 +262,12 @@ class PendingCommandStore:
     def put(self, record: PendingCommand) -> None:
         from middleware.confirm_middleware import _bypass_write_guard
         from sqlalchemy import text
+
+        # created_at 缺值（0.0）时补当前时间：0 会被 get() 的过期判定当成早已过期，
+        # 记录刚落库就读不回来。补在这里而不是给字段默认 time.time()，
+        # 是因为命令 dataclass 的默认值会被 G-46 判成「构造缺值静默顶替」。
+        if not record.created_at:
+            record.created_at = time.time()
 
         self._ensure_table()
         with _bypass_write_guard(), self._engine_connect() as conn:

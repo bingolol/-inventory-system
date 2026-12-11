@@ -91,12 +91,18 @@ def test_skill_states_tool_contract_wins_on_conflict():
     assert "无冲突" not in text and "不冲突" not in text, "skill 出现否定式冲突表述"
 
 
-def test_skill_points_to_http_fallback_when_mcp_tool_is_unavailable():
-    """没有业务工具时，助手仍能找到项目的正式接口操作入口。"""
+def test_skill_is_mcp_only_with_no_http_fallback():
+    """系统只接受前端与 MCP 两个入口：没有工具时说明缺口，不许改用 HTTP。
+
+    AI 侧 HTTP 写通道已关闭（X-Operator 非 user 一律 403），skill 里不能再留
+    「没有工具就走 HTTP 模板」的兜底指引——那会让 AI 反复撞 403。
+    """
     text = _read(SKILL_FILE)
-    assert "没有所需工具时" in text
-    assert "../../../docs/操作/模板/README.md" in text
-    assert "正式 HTTP 接口" in text
+    assert "只用 MCP 业务工具" in text
+    assert "没有所需工具时说明缺口" in text
+    # 旧兜底路径必须消失，且不得再指向已归档的模板
+    assert "docs/操作/模板" not in text, "skill 仍指向已归档的 HTTP 模板"
+    assert "使用可访问的正式 HTTP 接口" not in text, "skill 仍留 HTTP 兜底指引"
 
 
 def test_skill_has_no_conflicting_date_instructions():
