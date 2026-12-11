@@ -12,6 +12,9 @@
 钉的是**科目集合与方向**，不是取数实现——DSL 引擎走 LedgerSnapshot 内存聚合，
 独立对账走 SQL 直查，两条路径必须保持独立（差异即对账证据）。
 """
+from datetime import datetime
+from decimal import Decimal
+
 from crud.finance import _profit
 from reports.definitions.income_statement import INCOME_STATEMENT
 from reports.dsl import Formula
@@ -179,6 +182,32 @@ def test_plan_surcharge_is_prefix_period():
     assert plan is not None
     assert plan.kind == 'parts'
     assert plan.parts[0].prefix is True
+
+
+class _PrefixSnapshot:
+    """只提供 pnl_dc_prefix 的账本替身：父科目与子科目各自有发生额。"""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def pnl_dc_prefix(self, code, _start, _end):
+        debit = credit = Decimal('0')
+        for full_code, (row_debit, row_credit) in self.rows.items():
+            if full_code == code or full_code.startswith(code):
+                debit += row_debit
+                credit += row_credit
+        return debit, credit
+
+
+def test_tax_base_profit_uses_prefix_so_parent_and_child_are_not_double_counted():
+    """6403 父科目与子科目同时有发生额时，税基利润只吃一次前缀合计。"""
+    snapshot = _PrefixSnapshot({
+        _profit.TAXES_AND_SURCHARGES_EXPENSE: (Decimal('100'), Decimal('0')),
+        '640302': (Decimal('50'), Decimal('0')),
+    })
+    profit = _profit.compute_cumulative_profit(
+        snapshot, datetime(2026, 1, 1), datetime(2026, 12, 31))
+    assert profit == Decimal('-150.00')
 
 
 def test_interest_plan_is_bank_financial_only():
