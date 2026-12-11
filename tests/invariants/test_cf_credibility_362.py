@@ -325,17 +325,13 @@ def test_unconfirmed_flow_is_excluded_from_amounts_and_sources(db, ledger_id):
     assert ('bank_entry', odd.id) not in all_refs
 
 
-# ═══ 形态判据：不依赖 legacy 的取数函数 ═══
+# ═══ 形态判据：底稿仍出满 22 行 ═══
 
-def test_cwbb_cash_flow_does_not_call_legacy_generator(db, ledger_id, monkeypatch):
-    """生产底稿必须走 DSL + 可信度模块；legacy 生成器被调即红。"""
+def test_cwbb_cash_flow_statement_has_22_rows(db, ledger_id):
+    """生产底稿的现金流量表仍出满 22 行；不再调用 legacy 由 G-59 静态护栏兜住。"""
     import crud.finance.cwbb_xqykjzz as cwbb
     from models import Account
 
-    def fail(*args, **kwargs):
-        raise AssertionError('底稿现金流量表不得再调用 legacy 生成器')
-
-    monkeypatch.setattr(cwbb, 'generate_cash_flow_statement', fail, raising=False)
     account = db.query(Account).filter(Account.id == 1).one()
     report = cwbb.generate_cwbb_xqykjzz(db, 1, 'monthly', '2026-06-30', account)
     assert len(report['cash_flow_statement']) == 22

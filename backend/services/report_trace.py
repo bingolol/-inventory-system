@@ -476,7 +476,8 @@ class SnapshotFactSource:
         # 适配器按 'YYYY-MM-DD' 字符串取窗口；请求里是 datetime，这里转换一次。
         generated = read_cash_flow_statement(
             self._db, self._account_id,
-            _date_text(request.start), _date_text(request.end))
+            _date_text(request.start), _date_text(request.end),
+            require_ledger=False)
         sources = generated.get('detail_sources') or {}
         bank_ids, cash_ids = set(), set()
         for payloads in sources.values():

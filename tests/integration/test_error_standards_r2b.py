@@ -32,12 +32,12 @@ class TestCashFlowCheckViolationSemantic:
     """C-1：cash_flow_check 异常出口 violations 语义化，不拼 str(e)"""
 
     def test_check_failure_hides_raw_exception(self, client, monkeypatch):
-        import crud
+        from services import accounting_checks
 
         def boom(*args, **kwargs):
             raise RuntimeError("SECRET-CF-DRIFT: select * from account_move")
 
-        monkeypatch.setattr(crud, "generate_cash_flow_statement", boom)
+        monkeypatch.setattr(accounting_checks, "read_cash_flow_statement", boom)
         resp = client.get("/api/accounting/cash-flow",
                           params={"start_date": "2026-01-01", "end_date": "2026-01-31"},
                           headers=HEADERS)

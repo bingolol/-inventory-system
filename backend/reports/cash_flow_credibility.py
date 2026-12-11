@@ -43,9 +43,9 @@ def cash_flow_values(snapshot, values=None) -> dict:
         snapshot.session, snapshot.account_id,
         bs_cutoff=snapshot.window_start, opening_at=snapshot.window_start,
     )
-    beginning_cash = ReportEngine().execute(BALANCE_SHEET, beginning)['monetary_funds']
+    beginning_cash = _d(ReportEngine().execute(BALANCE_SHEET, beginning)['monetary_funds'])
     values['beginning_cash'] = beginning_cash
-    values['ending_cash'] = beginning_cash + values['net_cash_flow']
+    values['ending_cash'] = beginning_cash + _d(values['net_cash_flow'])
     return values
 
 
@@ -102,23 +102,29 @@ def cash_balance_diff(snapshot, net_cash_flow, *, beginning_cash=None, ending_ca
     不是本期快照的——本期快照的货币资金已经含本期业务，用它当起点会把本期发生额
     算两遍，差额恒为 0。
     """
-    if beginning_cash is None or ending_cash is None:
+    if beginning_cash is None:
         from crud.finance._snapshot import LedgerSnapshot
         from reports.definitions.balance_sheet import BALANCE_SHEET
         from reports.engine import ReportEngine
 
-        engine = ReportEngine()
         start = snapshot.window_start
         beginning = LedgerSnapshot(
             snapshot.session, snapshot.account_id,
             bs_cutoff=start, opening_at=start)
-        beginning_cash = _d(engine.execute(BALANCE_SHEET, beginning)['monetary_funds'])
+        beginning_cash = _d(
+            ReportEngine().execute(BALANCE_SHEET, beginning)['monetary_funds'])
+    if ending_cash is None:
+        from crud.finance._snapshot import LedgerSnapshot
+        from reports.definitions.balance_sheet import BALANCE_SHEET
+        from reports.engine import ReportEngine
+
         ending = LedgerSnapshot(
             snapshot.session, snapshot.account_id,
             bs_cutoff=snapshot.window_end,
             period_start=snapshot.window_start, period_end=snapshot.window_end,
         )
-        independent_ending = _d(engine.execute(BALANCE_SHEET, ending)['monetary_funds'])
+        independent_ending = _d(
+            ReportEngine().execute(BALANCE_SHEET, ending)['monetary_funds'])
     else:
         independent_ending = _d(ending_cash)
     flow_ending = _d(beginning_cash) + _d(net_cash_flow)

@@ -11,6 +11,8 @@ PRODUCTION_ROOTS = (ROOT / "backend", ROOT / "mcp_server", ROOT / "scripts")
 
 FORBIDDEN = (
     "ESCAPE_HATCH",
+    "OpeningFallback",
+    "SubaccountFallback",
     "OPENING_FALLBACK",
     "SUBACCOUNT_FALLBACK",
     "generate_balance_sheet",

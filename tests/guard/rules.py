@@ -3889,6 +3889,8 @@ def _detect_g58(rel: str, tree: ast.Module):
 # mcp_server 与仓库根 scripts（含 backend/scripts），ARCHIVE 按既有口径排除。
 _REPORT_LEGACY_TOKENS = frozenset({
     "ESCAPE_HATCH",
+    "OpeningFallback",
+    "SubaccountFallback",
     "OPENING_FALLBACK",
     "SUBACCOUNT_FALLBACK",
     "generate_balance_sheet",

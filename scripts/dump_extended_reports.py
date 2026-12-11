@@ -8,7 +8,7 @@
     python scripts/dump_extended_reports.py --tree <树> --db <库> --out <out.json>
 
 对拍流程（票面口径）：
-    1. git archive 出基线树；
+    1. git archive 出基线树（须已包含 services.report_statements，报表收口后的基线）；
     2. 同一份库，两棵树各跑一次本脚本 + check_sign_pool_diff dump；
     3. diff 两份 JSON；
     4. **先人为造差异证明对拍看得见**，再谈「0 差异」。

@@ -6,6 +6,7 @@
     python scripts/check_sign_pool_diff.py diff --a <改造前.json> --b <改造后.json>
 
 改造前的树用 `git archive <基点 SHA> | tar -x -C <临时目录>` 导出，不必再开 worktree。
+两棵树都必须包含 `services.report_statements`（报表收口后的基线），否则 dump 会 ImportError。
 夹具账本由 `scripts/seed_sign_pool_fixture.py` 建；`snapshot` 以 `mode=ro` 打开源库，
 源库全程只读，副本落在隔离工作区。
 

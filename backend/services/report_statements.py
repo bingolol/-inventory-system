@@ -305,6 +305,8 @@ def read_cash_flow_statement(
     account_id: int,
     start_date: Any,
     end_date: Any,
+    *,
+    require_ledger: bool = True,
 ) -> dict:
     """现金流量表生产读入口：返回既有 `/cash-flows/statement` 的形状。
 
@@ -316,7 +318,8 @@ def read_cash_flow_statement(
     from reports.cash_flow_lines import CASH_FLOW_ITEMS
     from reports.definitions.cash_flow import CASH_FLOW
 
-    require_ledger_for_reports(db, account_id)
+    if require_ledger:
+        require_ledger_for_reports(db, account_id)
     start = _as_datetime(start_date, day_end=False)
     end = _as_datetime(end_date, day_end=True)
     window = StatementWindow(bs_cutoff=end, period_start=start, period_end=end)
