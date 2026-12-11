@@ -245,6 +245,27 @@ class Test盘盈必须前端确认:
         again_listed = client.get("/api/confirm/pending", headers=headers).json()["pending"]
         assert token not in [row["confirm_token"] for row in again_listed]
 
+    def test_令牌跨账本不放行(self, mcp):
+        """确认要对上账本：拿 A 账本的批准放行 B 账本的同名命令必须被拦。"""
+        import time as _time
+
+        from commands.confirmation import (
+            ConfirmationRequired, PendingCommand, new_token, pending_command_store,
+        )
+
+        tools, db = mcp
+        product_id = _tracked_product(tools)
+
+        foreign = new_token()
+        pending_command_store.put(PendingCommand(
+            token=foreign, command_name="AdjustInventory", summary="盘点调整商品 #1",
+            payload={}, account_id=get_account_id() + 999, operator="ai",
+            approved_at=_time.time()))
+
+        with pytest.raises(ConfirmationRequired):
+            _surplus(tools, product_id, confirm_token=foreign)
+        assert _inventory_qty(db, product_id) in (None, 0), "别的账本的批准不得改本账本库存"
+
     def test_审批转销也需确认(self, mcp):
         from commands.confirmation import ConfirmationRequired
 
