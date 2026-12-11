@@ -534,8 +534,8 @@ def setup_basic_data(arguments: dict) -> dict:
         if bank_account:
             ba = models.BankAccount(
                 account_id=account_id,
-                bank_name=bank_account.get("bank_name", ""),
-                account_number=bank_account.get("account_number", ""),
+                bank_name=_require_argument(bank_account, "bank_name", "银行名称"),
+                account_number=_require_argument(bank_account, "account_number", "银行账号"),
                 balance_l4=Decimal("0"),
             )
             db.add(ba)
@@ -1327,9 +1327,10 @@ def _fixed_asset_prepare(arguments: dict) -> dict:
     payment_method = _require_argument(arguments, "payment_method", "付款方式")
     if payment_method not in PAYMENT_METHOD_VALUES:
         from errors import legal_values_text
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "付款方式取值不合法",
-                                  "legal_values": legal_values_text(PAYMENT_METHOD_VALUES)})
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"付款方式不合法，合法值：{legal_values_text(PAYMENT_METHOD_VALUES)}，"
+                    f"收到：{payment_method}"})
     advancer_name = (arguments.get("advancer_name") or "").strip()
     if payment_method == "private_advance" and not advancer_name:
         raise BusinessError(
@@ -1465,7 +1466,6 @@ def create_fixed_asset(arguments: dict) -> dict:
         tax_rate: float  税率，必须显式传 (无税传 0)；> 0 时税额单列进项 222102
         payment_method: str  付款方式，必须显式传: company=公司采购(贷2202) | private_advance=个人垫付(贷2241)
         advancer_name: str  实际垫付人姓名，payment_method=private_advance 时必填
-        notes: str  备注 (用于生成 asset_code)
     """
     return tool_spec.run(CREATE_FIXED_ASSET, arguments)
 
@@ -2973,18 +2973,13 @@ def add_bank_account(arguments: dict) -> dict:
     if not account_number:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={'details': 'account_number 必填：银行账号为空时账户无法使用'})
+    # 余额原样交给命令层：开户余额为 0、期初走 OpeningBalance 的规则只在
+    # CreateBankAccount 一处，工具不另写一份判定。
     balance = arguments.get("balance")
-    if balance not in (None, 0):
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "开户时不支持直接录入余额。请先创建账户（余额为0），"
-                    "再通过「期初余额」录入银行存款期初，系统会自动过账到 1002 科目。"},
-            ai_instruction="STOP_RETRYING. 期初余额必须走 OpeningBalance 流程，不能在开户时直接录入。")
-
     data = BankAccountCreate(
         bank_name=bank_name,
         account_number=account_number,
-        balance=Decimal("0"),
+        balance=Decimal(str(balance)) if balance is not None else Decimal("0"),
         description=arguments.get("description", ""),
     )
     # 开户走命令层：balance_l4 是 L4 派生列（NOT NULL），由 CreateBankAccount 置 0、
@@ -3973,7 +3968,6 @@ TOOL_TEMPLATES = [
                                    "description": "付款方式: company=公司采购(贷2202) | private_advance=个人垫付(贷2241)"},
                 "advancer_name": {"type": "string",
                                   "description": "实际垫付人姓名，payment_method=private_advance 时必填"},
-                "notes": {"type": "string"},
                 "dry_run": {"type": "boolean", "default": False},
             },
             "required": ["name", "cost", "purchase_date", "useful_life", "salvage_rate", "category",
