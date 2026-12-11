@@ -164,7 +164,8 @@ class TaxCheckEngine:
         from services.report_statements import read_income_statement
         ist = read_income_statement(self.db, self.account_id,
                                     book_start.strftime("%Y-%m-%d"),
-                                    book_end.strftime("%Y-%m-%d"))
+                                    book_end.strftime("%Y-%m-%d"),
+                                    require_ledger=False)
         checks.append(self._ck("gross_profit", "利润总额", declared.get("gross_profit"),
                                ist["gross_profit_total"], book_start, book_end,
                                "该段利润表利润总额，不是本年累计金额",

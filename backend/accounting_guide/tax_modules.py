@@ -186,7 +186,8 @@ def build_module_income_tax(db: Session, account_id: int, start_date: datetime, 
     is_data = read_income_statement(
         db, account_id,
         start_date.strftime("%Y-%m-%d"),
-        (end_date - timedelta(days=1)).strftime("%Y-%m-%d")
+        (end_date - timedelta(days=1)).strftime("%Y-%m-%d"),
+        require_ledger=False,
     )
     revenue = _d(is_data.get("revenue", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
     cost = _d(is_data.get("cost_of_goods_sold", 0)).quantize(Q2, rounding=ROUND_HALF_UP)

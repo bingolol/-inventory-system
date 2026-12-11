@@ -105,6 +105,23 @@ def seed_opening_balance():
         ob.retained_earnings_l1 = Decimal('35000.00')
         if not ob.id:
             db.add(ob)
+        db.flush()
+        # 期初余额必须过账到总账：报表只读总账，期初回退已删除（#410）
+        from finance_integration import post_journal
+        from operation_result import EntityType
+        post_journal(db, ACCOUNT_ID, EntityType.OPENING_BALANCE.value, {
+            "lines": [
+                {"account_code": "1001", "debit": Decimal('10000.00'), "credit": Decimal('0')},
+                {"account_code": "1002", "debit": Decimal('50000.00'), "credit": Decimal('0')},
+                {"account_code": "1122", "debit": Decimal('5000.00'), "credit": Decimal('0')},
+                {"account_code": "1405", "debit": Decimal('20000.00'), "credit": Decimal('0')},
+                {"account_code": "3001", "debit": Decimal('0'), "credit": Decimal('50000.00')},
+                {"account_code": "4104", "debit": Decimal('0'), "credit": Decimal('35000.00')},
+            ],
+            "date": "2026-01-01",
+            "source_model": EntityType.OPENING_BALANCE.value,
+            "source_id": ob.id,
+        })
 
         product = Product(
             account_id=ACCOUNT_ID,
