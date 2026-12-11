@@ -164,7 +164,7 @@ class TestCashFlowStatementClassification:
         zero_bucket 是「不串桶」判据：投资/筹资两档必须证明经营桶没被算进去。
         经营档自身就是经营桶，其 zero_bucket 与 bucket 同指一格（不重复断言异桶）。
         """
-        from crud.finance import generate_cash_flow_statement
+        from services.report_statements import read_cash_flow_statement
 
         tx = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
@@ -177,14 +177,14 @@ class TestCashFlowStatementClassification:
         db.add(tx)
         db.flush()
 
-        result = generate_cash_flow_statement(db, 1, "2026-01-01", "2026-01-31")
+        result = read_cash_flow_statement(db, 1, "2026-01-01", "2026-01-31")
         assert result[bucket[0]][bucket[1]] == Decimal(amount), label
         assert result[zero_bucket[0]][zero_bucket[1]] == (
             Decimal(amount) if zero_bucket == bucket else Decimal("0.00")), label
 
     def test_mixed_categories(self, db, seed_data):
         """混合分类正确"""
-        from crud.finance import generate_cash_flow_statement
+        from services.report_statements import read_cash_flow_statement
 
         tx1 = models.BankTransaction(is_reversed=False,
             account_id=1, bank_account_id=1,
@@ -213,7 +213,7 @@ class TestCashFlowStatementClassification:
         db.add_all([tx1, tx2, tx3])
         db.flush()
 
-        result = generate_cash_flow_statement(db, 1, "2026-01-01", "2026-01-31")
+        result = read_cash_flow_statement(db, 1, "2026-01-01", "2026-01-31")
         assert result["operating_activities"]["inflows"] == Decimal("1000.00")
         assert result["investing_activities"]["outflows"] == Decimal("5000.00")
         assert result["financing_activities"]["inflows"] == Decimal("50000.00")

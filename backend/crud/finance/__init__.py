@@ -10,10 +10,7 @@ from .opening_balances import (
     list_opening_balances,
     get_latest_opening_balance,
 )
-from .cash_flow import (
-    list_cash_flow_transactions,
-    generate_cash_flow_statement,
-)
+from .cash_flow import list_cash_flow_transactions
 from .cwbb_xqykjzz import generate_cwbb_xqykjzz
 from .fixed_assets import (
     create_fixed_asset,
@@ -63,7 +60,6 @@ __all__ = [
     "list_opening_balances",
     "get_latest_opening_balance",
     # 报表
-    "generate_cash_flow_statement",
     "list_cash_flow_transactions",
     "generate_cwbb_xqykjzz",
     # 固定资产

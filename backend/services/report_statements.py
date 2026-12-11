@@ -134,7 +134,14 @@ def _collect_statement_gaps(snapshot) -> list[dict]:
         return bool(ids)
 
     gaps = []
-    if snapshot.bank_transactions() and not has_ledger(BANK_DEPOSITS):
+    # BS 快照没有期间窗口，bank_transactions() 会返回该账套全部历史流水；
+    # 缺口判据必须按报表截止日再筛一次，否则资产日之后的流水也会触发告警。
+    bank_rows = []
+    for txn in snapshot.bank_transactions():
+        txn_date = getattr(txn, "transaction_date_l1", None)
+        if txn_date is None or txn_date <= snapshot.cutoff:
+            bank_rows.append(txn)
+    if bank_rows and not has_ledger(BANK_DEPOSITS):
         gaps.append({
             "code": "bank_ledger_missing",
             "fields": ["ending_bank", "monetary_funds"],
@@ -266,12 +273,18 @@ def read_income_statement(
     trace: bool = False,
     reconcile: bool = False,
     source_mode: str = ReportSourceMode.INVOICE,
+    require_ledger: bool = True,
 ) -> dict:
-    """利润表：`start_date` 至 `end_date` 的期间报表。"""
+    """利润表：`start_date` 至 `end_date` 的期间报表。
+
+    `require_ledger=False` 只给已有自己缺口形态的消费者（税务核对、会计向导）：
+    总账未初始化时它们要返回 no_data / 规则说明，而不是把 409 甩给用户。
+    """
     from reports.definitions.income_statement import INCOME_STATEMENT
 
     _validate_source_mode(source_mode)
-    require_ledger_for_reports(db, account_id)
+    if require_ledger:
+        require_ledger_for_reports(db, account_id)
     start = _as_datetime(start_date, day_end=False)
     end = _as_datetime(end_date, day_end=True)
     window = StatementWindow(bs_cutoff=end, period_start=start, period_end=end)
@@ -281,6 +294,73 @@ def read_income_statement(
         _attach_reconciliation(
             result, db, snapshot, INCOME_STATEMENT, "income_statement", source_mode)
     return result
+
+
+@reads(BankTransaction.amount_l1)
+@reads(CashFlowTransaction.amount_l1)
+@reads(OpeningBalance.cash_balance_l1)
+@reads(OpeningBalance.bank_balance_l1)
+def read_cash_flow_statement(
+    db: Any,
+    account_id: int,
+    start_date: Any,
+    end_date: Any,
+) -> dict:
+    """现金流量表生产读入口：返回既有 `/cash-flows/statement` 的形状。
+
+    金额由 DSL 的 `CASH_FLOW` 定义按确认分类执行；差额、未确认分类与逐笔来源
+    由 `cash_flow_credibility` 在同一快照上产出。这是 legacy CF 生成器的替代，
+    出口键名不变，路由/会计检查/trace 不需要改消费侧。
+    """
+    from reports.cash_flow_credibility import cash_flow_credibility, cash_flow_values
+    from reports.cash_flow_lines import CASH_FLOW_ITEMS
+    from reports.definitions.cash_flow import CASH_FLOW
+
+    require_ledger_for_reports(db, account_id)
+    start = _as_datetime(start_date, day_end=False)
+    end = _as_datetime(end_date, day_end=True)
+    window = StatementWindow(bs_cutoff=end, period_start=start, period_end=end)
+    raw, snapshot = _execute(
+        db, account_id, CASH_FLOW, window, trace=False,
+        source_mode=ReportSourceMode.INVOICE, confirmed_classification_only=True)
+    values = cash_flow_values(snapshot, values=raw)
+
+    def amount(key: str):
+        return to_decimal(require_report_field(values, key, f"现金流量表 {key}")).quantize(
+            Q2, rounding=ROUND_HALF_UP)
+
+    net_cash_flow = amount("net_cash_flow")
+    beginning_cash = amount("beginning_cash")
+    credibility = cash_flow_credibility(
+        snapshot, net_cash_flow, beginning_cash=beginning_cash)
+    return {
+        "period": f"{start.strftime('%Y-%m-%d')} 至 {end.strftime('%Y-%m-%d')}",
+        "operating_activities": {
+            "inflows": amount("operating_inflows"),
+            "outflows": -amount("operating_outflows"),
+            "net": amount("net_operating"),
+        },
+        "investing_activities": {
+            "inflows": amount("investing_inflows"),
+            "outflows": -amount("investing_outflows"),
+            "net": amount("net_investing"),
+        },
+        "financing_activities": {
+            "inflows": amount("financing_inflows"),
+            "outflows": -amount("financing_outflows"),
+            "net": amount("net_financing"),
+        },
+        "net_cash_flow": net_cash_flow,
+        "beginning_cash_balance": beginning_cash,
+        "ending_cash_balance": amount("ending_cash"),
+        "cash_balance_diff": credibility["cash_balance_diff"],
+        "classification_issues": credibility["classification_issues"],
+        "detail_sources": credibility["detail_sources"],
+        "cf_details": {
+            item.code: amount(item.code)
+            for item in CASH_FLOW_ITEMS if item.classifiable and item.code in values
+        },
+    }
 
 
 @reads(BankTransaction.amount_l1)

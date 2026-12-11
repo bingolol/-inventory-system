@@ -67,7 +67,7 @@ def build_payload(tree: Path, db_path: Path) -> dict:
     sys.path.insert(0, str(tree / "backend"))
     sys.path.insert(0, str(tree))
 
-    from crud.finance.cash_flow import generate_cash_flow_statement
+    from services.report_statements import read_cash_flow_statement
     from crud.finance.tax_declarations import (aggregate_vat_invoices,
                                               compute_carry_forward,
                                               compute_vat_prepaid)
@@ -82,7 +82,7 @@ def build_payload(tree: Path, db_path: Path) -> dict:
             aid = account.id
             case = {}
             try:
-                case["cash_flow_statement"] = generate_cash_flow_statement(
+                case["cash_flow_statement"] = read_cash_flow_statement(
                     db, aid, "2026-01-01", "2026-07-15")
             except Exception as exc:  # 逐面独立捕获：一面失败不掩盖其他面
                 case["cash_flow_statement"] = _error(exc)

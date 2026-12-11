@@ -472,9 +472,9 @@ class SnapshotFactSource:
         return tuple(self._lines(ids))
 
     def _cf_statement(self, request: FactRequest) -> CashFlowFacts:
-        from crud.finance.cash_flow import generate_cash_flow_statement
-        # legacy 生成器按 'YYYY-MM-DD' 字符串取窗口；请求里是 datetime，这里转换一次。
-        generated = generate_cash_flow_statement(
+        from services.report_statements import read_cash_flow_statement
+        # 适配器按 'YYYY-MM-DD' 字符串取窗口；请求里是 datetime，这里转换一次。
+        generated = read_cash_flow_statement(
             self._db, self._account_id,
             _date_text(request.start), _date_text(request.end))
         sources = generated.get('detail_sources') or {}

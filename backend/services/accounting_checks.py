@@ -14,7 +14,8 @@ from errors import BusinessError, ErrorCode, legal_values_text
 from policy.entity_profile import EntityProfile, build_profile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
 from services.report_reads import missing_report_field_errors, report_field_missing_error
-from services.report_statements import read_balance_sheet, read_income_statement
+from services.report_statements import (
+    read_balance_sheet, read_cash_flow_statement, read_income_statement)
 from utils.price import MONEY_TOLERANCE
 
 _engine = AccountingEngine()
@@ -486,7 +487,7 @@ def income_statement_check(db, account_id: int, start_date: str, end_date: str) 
 def cash_flow_check(db, account_id: int, start_date: str, end_date: str) -> dict:
     """检查现金流量表等式是否正确（三态同上；缺段/缺净额键记为无法判定）。"""
     try:
-        cash_flow = crud.generate_cash_flow_statement(db, account_id, start_date, end_date)
+        cash_flow = read_cash_flow_statement(db, account_id, start_date, end_date)
 
         missing = []
         for section_key, section_label in _CASH_FLOW_SECTION_FIELDS:

@@ -8,8 +8,8 @@
    有这类流水时，相关行必须标成待确认而不是填 0。
 3. **`detail_sources`** —— 每行金额由哪几笔流水构成，供用户逐条回查。
 
-这三件事此前只有 legacy 的 `generate_cash_flow_statement` 提供，DSL 只给金额，
-所以底稿改不走引擎（#362 记录的问题）。本模块把它们做成**与取数路径无关**的
+这三件事此前只有过程式现金流生成器提供，DSL 只给金额，所以底稿改不走引擎
+（#362 记录的问题）。本模块把它们做成**与取数路径无关**的
 一层：输入是快照（含分类结果），输出是这三个结构，谁算金额都能复用。
 
 设计上的取舍（经 bigboss 拍板）：
@@ -26,14 +26,19 @@ from utils import _d
 from utils.price import ROUND_HALF_UP
 
 
-def cash_flow_values(snapshot) -> dict:
-    """确认分类-only 的 22 行金额；期初现金取期间起点的独立账面读数。"""
+def cash_flow_values(snapshot, values=None) -> dict:
+    """确认分类-only 的 22 行金额；期初现金取期间起点的独立账面读数。
+
+    `values` 可传调用方已用同一快照、同一 `confirmed_classification_only=True`
+    执行出来的结果，避免重复跑一遍引擎。
+    """
     from crud.finance._snapshot import LedgerSnapshot
     from reports.definitions.balance_sheet import BALANCE_SHEET
     from reports.definitions.cash_flow import CASH_FLOW
     from reports.engine import ReportEngine
 
-    values = ReportEngine(confirmed_classification_only=True).execute(CASH_FLOW, snapshot)
+    if values is None:
+        values = ReportEngine(confirmed_classification_only=True).execute(CASH_FLOW, snapshot)
     beginning = LedgerSnapshot(
         snapshot.session, snapshot.account_id,
         bs_cutoff=snapshot.window_start, opening_at=snapshot.window_start,

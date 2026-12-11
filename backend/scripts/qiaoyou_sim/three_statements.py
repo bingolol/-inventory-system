@@ -10,7 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 from database import SessionLocal, set_maintenance_mode
 import models
-from crud.finance import generate_cash_flow_statement
+from services.report_statements import read_cash_flow_statement
 from services.report_statements import read_balance_sheet, read_income_statement
 
 
@@ -152,7 +152,7 @@ def print_cash_flow_statement(db, account_id, start, end):
     print(f"  期间：{start} ~ {end}")
     print("=" * 80)
 
-    cf = generate_cash_flow_statement(db, account_id, start, end)
+    cf = read_cash_flow_statement(db, account_id, start, end)
 
     op = cf.get("operating_activities", {})
     inv = cf.get("investing_activities", {})
