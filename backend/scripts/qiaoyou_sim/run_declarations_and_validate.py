@@ -142,16 +142,16 @@ def run_validation():
     # BS check
     db = SessionLocal()
     try:
-        from crud.finance import generate_balance_sheet, generate_income_statement
+        from services.report_statements import read_balance_sheet, read_income_statement
         from crud.finance._ledger_helpers import _bal
 
-        bs = generate_balance_sheet(db, ACCOUNT_ID, "2026-06-30")
+        bs = read_balance_sheet(db, ACCOUNT_ID, "2026-06-30")
         ta = Decimal(str(bs.get("total_assets", 0)))
         tle = Decimal(str(bs.get("total_liabilities_and_equity", 0)))
         diff = ta - tle
         dprint(f"\n[BS] assets={ta:.2f} le={tle:.2f} diff={diff:.2f} balanced={abs(diff)<Decimal('0.01')}")
 
-        is_data = generate_income_statement(db, ACCOUNT_ID, "2026-01-01", "2026-06-30")
+        is_data = read_income_statement(db, ACCOUNT_ID, "2026-01-01", "2026-06-30")
         np = Decimal(str(is_data.get("net_profit", 0)))
         dprint(f"[IS] revenue={is_data.get('revenue')} cogs={is_data.get('cost_of_goods_sold')} "
               f"surcharge={is_data.get('tax_surcharges')} net_profit={np:.2f}")

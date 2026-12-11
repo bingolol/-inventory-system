@@ -102,32 +102,6 @@ def is_test_db():
     return db, la, ledger
 
 
-def test_old_is_vs_new_engine(is_test_db):
-    """旧版 generate_income_statement 与新 ReportEngine 输出一致"""
-    db, la, ledger = is_test_db
-
-    start = "2025-01-01"
-    end = "2025-06-30"
-
-    from crud.finance.income_statement import generate_income_statement
-    old = generate_income_statement(db, account_id=1, start_date=start, end_date=end)
-
-    from reports.engine import ReportEngine
-    from reports.definitions.income_statement import INCOME_STATEMENT
-
-    end_dt = datetime(2025, 6, 30, 23, 59, 59)
-    snapshot = LedgerSnapshot(db, account_id=1, bs_cutoff=end_dt,
-                              period_start=datetime(2025, 1, 1),
-                              period_end=end_dt)
-    engine = ReportEngine()
-    new = engine.execute(INCOME_STATEMENT, snapshot)
-
-    assert Decimal(str(new["revenue"])) == Decimal(str(old["revenue"]))
-    assert Decimal(str(new["cost_of_goods_sold"])) == Decimal(str(old["cost_of_goods_sold"]))
-    assert Decimal(str(new["net_profit"])) == Decimal(str(old["net_profit"]))
-    assert Decimal(str(new["gross_profit_total"])) == Decimal(str(old["gross_profit_total"]))
-
-
 def test_trace_mode_returns_contributions(is_test_db):
     """trace=true 时返回 AML ids"""
     db, la, ledger = is_test_db

@@ -29,7 +29,7 @@ pytestmark = pytest.mark.usefixtures("bootstrap_db")
 from commands.base import dispatch
 from commands.month_end import MonthEndClose
 from commands.orders import CreateInvoice, ReturnOrder, ReverseInvoice
-from crud.finance.income_statement import generate_income_statement
+from services.report_statements import read_income_statement
 from errors import BusinessError
 from factories import make_product
 from models import Account, Invoice, InvoiceItem, PurchaseItem, PurchaseOrder, SaleOrder, StockMove
@@ -80,7 +80,7 @@ def _cogs_from_stock_moves(db, start, end):
 
 
 def _report_cogs(db, start, end):
-    report = generate_income_statement(
+    report = read_income_statement(
         db, ACCOUNT_ID, start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"))
     return _d(report["cost_of_goods_sold"])
 

@@ -56,7 +56,7 @@ def _without(mapping: dict, *keys):
 
 class TestBalanceSheetCheckThreeStates:
     def _check_with(self, monkeypatch, payload):
-        monkeypatch.setattr(ac.crud, "generate_balance_sheet",
+        monkeypatch.setattr(ac, "read_balance_sheet",
                             lambda *a, **kw: payload)
         return ac.balance_sheet_check(db=None, account_id=1, report_date="2026-09-30")
 
@@ -116,7 +116,7 @@ class TestBalanceSheetCheckThreeStates:
 
 class TestIncomeStatementCheck:
     def _check_with(self, monkeypatch, payload):
-        monkeypatch.setattr(ac.crud, "generate_income_statement",
+        monkeypatch.setattr(ac, "read_income_statement",
                             lambda *a, **kw: payload)
         return ac.income_statement_check(db=None, account_id=1,
                                          start_date="2026-01-01", end_date="2026-06-30")
@@ -160,7 +160,7 @@ class TestIncomeStatementCheck:
 
 class TestCashFlowCheck:
     def _check_with(self, monkeypatch, payload):
-        monkeypatch.setattr(ac.crud, "generate_cash_flow_statement",
+        monkeypatch.setattr(ac, "read_cash_flow_statement",
                             lambda *a, **kw: payload)
         return ac.cash_flow_check(db=None, account_id=1,
                                   start_date="2026-01-01", end_date="2026-06-30")
@@ -199,7 +199,7 @@ class TestCashFlowCheck:
 
 class TestIncomeTaxCaliberRaisesOnMissingKey:
     def _calc(self, monkeypatch, payload):
-        monkeypatch.setattr(income_tax_router, "generate_income_statement",
+        monkeypatch.setattr(income_tax_router, "read_income_statement",
                             lambda *a, **kw: payload)
         return income_tax_router._calc_accounting_caliber(
             None, 1, datetime(2026, 1, 1), datetime(2027, 1, 1))

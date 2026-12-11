@@ -239,17 +239,12 @@ class TestDraftDslContract:
         savepoint.rollback()
 
     def test_draft_pnl_invisible_and_posted_pnl_visible(self, db, book, ledger_id):
-        from crud.finance import generate_income_statement
         draft = _add_move(db, ledger_id, _day(25), [
             (ADMINISTRATIVE_EXPENSES, EXTRA_EXP, Decimal("0")),
             (BANK_DEPOSITS, Decimal("0"), EXTRA_EXP),
         ], source_type="expense", state="draft", name="DRAFT-EXP")
         report = _cwbb(db)
         assert _row(report, "income_statement", 14)["period_amount"] == 2000
-        legacy = generate_income_statement(db, 1, "2026-06-01", "2026-06-30")
-        assert draft.id not in [u["move_id"] for u in
-                                legacy["expense_details"]["unknown"][ADMINISTRATIVE_EXPENSES]]
-        assert legacy["financial_detail_move_ids"] == []
 
         savepoint = db.begin_nested()
         _add_move(db, ledger_id, _day(26), [
@@ -263,7 +258,6 @@ class TestDraftDslContract:
         savepoint.rollback()
 
     def test_draft_bank_financial_voucher_invisible_in_direct_query(self, db, book, ledger_id):
-        from crud.finance import generate_income_statement
         from models import BankAccount, BankTransaction
         bank = BankAccount(account_id=1, bank_name="虚构测试银行",
                            account_number="DRAFT-FIN", balance_l4=Decimal("0"))
@@ -280,10 +274,9 @@ class TestDraftDslContract:
             (FINANCIAL_EXPENSES, EXTRA_EXP, Decimal("0")),
             (BANK_DEPOSITS, Decimal("0"), EXTRA_EXP),
         ], source_type="bank_entry", source_id=tx.id, state="draft", name="DRAFT-FIN")
-        result = generate_income_statement(db, 1, "2026-06-01", "2026-06-30")
-        assert result["financial_detail_move_ids"] == []
+        from services.report_statements import read_income_statement
+        result = read_income_statement(db, 1, "2026-06-01", "2026-06-30")
         assert result["interest_net_expense"] == 0.0
-        assert result["financial_unclassified"] == 0.0
 
     def test_unconfirmed_cash_flow_excluded_and_pending(self, db, book, ledger_id):
         from models import CashFlowTransaction
@@ -310,23 +303,6 @@ class TestDraftDslContract:
         assert _row(report, "cash_flow_statement", 20)["period_amount"] == -88
         assert _row(report, "cash_flow_statement", 5)["period_sources"] == [
             {"source_type": "cash_flow", "source_id": str(tx.id)}]
-
-    def test_profit_mismatch_error_carries_both_profits_and_diff(self, db, book, monkeypatch):
-        import crud.finance.income_statement as income_statement_module
-        from crud.finance import generate_income_statement
-        monkeypatch.setattr(income_statement_module, "_ledger_independent_profit",
-                            lambda *args, **kwargs: Decimal("123.45"))
-        with pytest.raises(BusinessError) as exc_info:
-            generate_income_statement(db, 1, "2026-06-01", "2026-06-30")
-        err = exc_info.value
-        assert err.code == ErrorCode.INCOME_STATEMENT_INVALID
-        assert Decimal(str(err.data["report_profit"])) == Decimal("2000")
-        assert Decimal(str(err.data["ledger_independent_profit"])) == Decimal("123.45")
-        assert Decimal(str(err.data["diff"])) == Decimal("1876.55")
-        assert "快照利润总额" in err.message
-        assert "总账独立直查利润总额" in err.message
-        assert "未过账" in err.message and "未过账" in err.ai_instruction
-
 
 class TestDraftStructuralContract:
     def test_no_legacy_helpers_or_draft_reconcile_side(self):

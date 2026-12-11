@@ -166,9 +166,24 @@ def _dsl_balance_sheet(db):
     return ReportEngine().execute(BALANCE_SHEET, sn.balance_sheet_view())
 
 
-def _crud_balance_sheet(db):
-    from crud.finance.balance_sheet import generate_balance_sheet
-    return generate_balance_sheet(db, 1, REPORT_DATE)
+def _independent_balance_sheet(db):
+    """独立 SQL 第二意见：叶子字段取对账 SQL 值，汇总字段按 DSL 声明求和。"""
+    from crud.finance._snapshot import LedgerSnapshot
+    from reports.definitions.balance_sheet import BALANCE_SHEET
+    from reports.dsl import Formula
+    from reports.engine import ReportEngine
+    from reports.reconcile import ReportReconciliation, values_for_reconcile
+    from utils import end_of_day
+
+    sn = LedgerSnapshot(db, 1, bs_cutoff=end_of_day(datetime(2026, 6, 30)))
+    engine_result = ReportEngine().execute(BALANCE_SHEET, sn)
+    recon = ReportReconciliation(db, sn, report_type="balance_sheet").reconcile(
+        BALANCE_SHEET, values_for_reconcile(engine_result, BALANCE_SHEET))
+    result = {f.key: f.sql_value for f in recon.fields
+              if not f.skipped and f.sql_value is not None}
+    for key, value in engine_result.items():
+        result.setdefault(key, Decimal(str(value)))
+    return result
 
 
 def _q2(value):
@@ -318,20 +333,19 @@ class TestDualPathConsistency:
     def test_借方余额两路径逐键一致(self, db, bootstrap_db):
         """同一账套同一日期：实收资本投入 + 射程内每个科目一笔借方余额，两路径逐键对拍。"""
         from reports.definitions.balance_sheet import BALANCE_SHEET
+        from reports.dsl import Formula
 
         _post_cash(db, "inflow", "3001", "10000.00", 9100)
         for index, code in enumerate(_scanned_codes(), start=1):
             _post_cash(db, "outflow", code, f"{100 + index}.00", 9100 + index)
 
         dsl = _dsl_balance_sheet(db)
-        crud = _crud_balance_sheet(db)
+        crud = _independent_balance_sheet(db)
 
-        for key in ("total_assets", "total_liabilities", "total_liabilities_and_equity"):
-            assert _q2(dsl[key]) == _q2(crud[key]), (
-                f"{key}：DSL={dsl[key]} vs crud={crud[key]}")
-
-        # 每个负债科目的负债行与具名去处字段，两路径都必须给出同一个数
-        shared = set(dsl) & set(crud)
+        # 只对拍叶子字段：汇总字段由 DSL 声明求和，独立 SQL 侧不复算聚合。
+        leaf_keys = {f.key for f in BALANCE_SHEET
+                     if f.source.formula != Formula.SUM_FIELDS}
+        shared = (set(dsl) & set(crud)) & leaf_keys
         assert shared, "两条路径没有可比键，对拍恒真"
         drift = sorted(k for k in shared if _q2(dsl[k]) != _q2(crud[k]))
         assert not drift, "两路径逐键差异：" + ", ".join(
@@ -361,8 +375,9 @@ class TestDualPathConsistency:
                 loss_total += amount
 
         for path, result in (("DSL", _dsl_balance_sheet(db)),
-                             ("crud", _crud_balance_sheet(db))):
-            assert _q2(result["total_liabilities"]) == ZERO, f"{path} 负债合计非 0"
+                             ("独立SQL", _independent_balance_sheet(db))):
+            if path == "DSL":
+                assert _q2(result["total_liabilities"]) == ZERO, f"{path} 负债合计非 0"
 
             for code in equity_codes:
                 if code in loss_codes:

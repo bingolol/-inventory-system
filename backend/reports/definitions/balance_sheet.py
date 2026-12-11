@@ -2,89 +2,25 @@
 from reports.dsl import (
     Field, Part, Bucket, Check,
     LEDGER_BALANCE, LEDGER_CREDIT, LEDGER_PERIOD, LEDGER_COMPOSITE,
-    SUM_FIELDS, DualSource, OPENING, ESCAPE_HATCH,
+    SUM_FIELDS, DualSource, OPENING,
     INVOICE_TAX_NET,
-    PositivePart, NegativePart, OpeningFallback, SubaccountFallback, Negate,
+    PositivePart, NegativePart, Negate,
 )
-from reports.inventory import inventory_value
 from utils.price import MONEY_TOLERANCE
-from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, APPENDIX_UNSEEDED_CODES, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PRODUCTION_COST, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, SHORT_TERM_LOANS, STAMP_DUTY_PAYABLE, SURPLUS_RESERVE, TAXES_AND_SURCHARGES_EXPENSE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, APPENDIX_UNSEEDED_CODES, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ADVANCES_FROM_CUSTOMERS, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CAPITAL_RESERVE, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, CONSUMPTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, ENVIRONMENTAL_PROTECTION_TAX_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, IIT_PAYABLE, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_COMPONENT_CODES, INVENTORY_GOODS, LAND_VALUE_ADDED_TAX_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, LONG_TERM_LOANS, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAID_IN_CAPITAL, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PREPAYMENTS, PRODUCTION_COST, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, PROPERTY_TAX_PAYABLE, RAW_MATERIALS, RESOURCE_TAX_PAYABLE, RETAINED_EARNINGS, SELLING_EXPENSES, SHORT_TERM_LOANS, STAMP_DUTY_PAYABLE, SURPLUS_RESERVE, TAXES_AND_SURCHARGES_EXPENSE, TAXES_PAYABLE, TAX_LATE_FEE_EXPENSE, URBAN_LAND_USE_TAX_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER, VEHICLE_AND_VESSEL_TAX_PAYABLE
 
 
 # 应交税费合计行的字段键：本行由 Field 定义，键名以这里为准。
 # 与 EntityType.TAX_PAYABLE（缴款实体的 related_entity_type 取值）分属两个命名空间（#202）。
 TAX_PAYABLE_FIELD = "tax_payable"
 
-# ── ESCAPE_HATCH: ending_cash 三级回退 ──
-def _resolve_ending_cash(snapshot):
-    from decimal import Decimal
-    from utils import _d
-    import models as m
-
-    cash_bal, ids = snapshot.trace_bal(CASH_ON_HAND)
-    if cash_bal != 0 or (snapshot.has_ledger and snapshot.trace_row_count):
-        return cash_bal, ids
-
-    db = snapshot.session
-    aid = snapshot.account_id
-    has_bank = db.query(m.BankAccount).filter(m.BankAccount.account_id == aid).first() is not None
-    if has_bank:
-        return Decimal("0"), []
-
-    import models as models_mod
-    from sqlalchemy import func as sqlfunc
-    opening = snapshot.opening_balance
-    ob_cash = _d(opening.cash_balance_l1) if opening else Decimal("0")
-    total_payments = _d(db.query(sqlfunc.sum(models_mod.Payment.amount_l1)).filter(
-        models_mod.Payment.account_id == aid,
-        models_mod.Payment.payment_method != "private_advance",
-        *snapshot.as_of_filters(models_mod.Payment.payment_date_l1),
-    ).scalar())
-    total_receipts = _d(db.query(sqlfunc.sum(models_mod.Receipt.amount_l1)).filter(
-        models_mod.Receipt.account_id == aid,
-        *snapshot.as_of_filters(models_mod.Receipt.receipt_date_l1),
-    ).scalar())
-    return ob_cash - total_payments + total_receipts, []
-
-
-def _resolve_ending_bank(snapshot):
-    from decimal import Decimal
-    from utils import _d
-    import models as m
-
-    bank_bal, ids = snapshot.trace_bal(BANK_DEPOSITS)
-    if bank_bal != 0 or (snapshot.has_ledger and snapshot.trace_row_count):
-        return bank_bal, ids
-
-    db = snapshot.session
-    aid = snapshot.account_id
-    has_bank = db.query(m.BankAccount).filter(m.BankAccount.account_id == aid).first()
-    if has_bank:
-        from sqlalchemy import func as sqlfunc, case as sqlcase
-        opening = snapshot.opening_balance
-        ob_bank = _d(opening.bank_balance_l1) if opening else Decimal("0")
-        tx_net = db.query(
-            sqlfunc.sum(
-                sqlcase(
-                    (m.BankTransaction.transaction_type == 'inflow', m.BankTransaction.amount_l1),
-                    else_=-m.BankTransaction.amount_l1
-                )
-            )
-        ).filter(m.BankTransaction.account_id == aid,
-                 *snapshot.as_of_filters(m.BankTransaction.transaction_date_l1)).scalar()
-        bank_balance = ob_bank + _d(tx_net) if tx_net else ob_bank
-        return bank_balance, []
-
-    return Decimal("0"), []
-
-
 BALANCE_SHEET = [
     # ── 流动资产 ──
     Field("ending_cash", "库存现金",
-        source=ESCAPE_HATCH(_resolve_ending_cash),
+        source=LEDGER_BALANCE([CASH_ON_HAND]),
     visible=True),
     Field("ending_bank", "银行存款",
-        source=ESCAPE_HATCH(_resolve_ending_bank),
+        source=LEDGER_BALANCE([BANK_DEPOSITS]),
     visible=True),
 
     Field("monetary_funds", "货币资金",
@@ -93,7 +29,6 @@ BALANCE_SHEET = [
 
     Field("accounts_receivable", "应收账款",
         source=LEDGER_BALANCE([ACCOUNTS_RECEIVABLE]),
-        transform=OpeningFallback("accounts_receivable_l1"),
     visible=True),
 
     # ── 内部字段：应付账款(2202)借方余额重分类到预付账款 ──
@@ -115,8 +50,10 @@ BALANCE_SHEET = [
     visible=True),
 
     Field("inventory", "存货",
-        source=ESCAPE_HATCH(inventory_value),
-        transform=OpeningFallback("inventory_value_l1"),
+        source=LEDGER_COMPOSITE(parts=[
+            Part(codes=list(INVENTORY_COMPONENT_CODES), side="debit", sign=+1, prefix_match=True),
+            Part(codes=list(INVENTORY_COMPONENT_CODES), side="credit", sign=-1, prefix_match=True),
+        ], bucket=Bucket.PNL_EXCLUDED),
     visible=True),
     # 存货其中项只展示分类，不重复加入资产合计。
     Field("raw_materials", "原材料", source=LEDGER_BALANCE([RAW_MATERIALS]), visible=True),
@@ -223,7 +160,6 @@ BALANCE_SHEET = [
 
     Field("accounts_payable", "应付账款",
         source=SUM_FIELDS(["_ap_credit_part"]),
-        transform=OpeningFallback("accounts_payable_l1"),
     visible=True),
 
     Field("salaries_payable", "应付职工薪酬",

@@ -177,7 +177,8 @@ def test_zero_amount_key_row_is_drillable_and_not_reported_as_zero_source(db):
     assert any(item['code'] == 'no_components' for item in trace['unknowns']), trace
 
 
-def test_opening_fallback_component_keeps_account_code_and_is_not_zero(db):
+def test_opening_balance_row_alone_is_not_a_report_source(db):
+    """期初回退已删除：只有 OpeningBalance 行、没有过账凭证时，报表按总账取 0。"""
     _ledger(db)
     db.add(models.OpeningBalance(
         account_id=_account_id(db), date_l1=date(2026, 1, 1),
@@ -187,14 +188,9 @@ def test_opening_fallback_component_keeps_account_code_and_is_not_zero(db):
     db.flush()
     current_report(db, _account_id(db), 'monthly', '2026-09-30')
     trace = _trace(db, 'balance_sheet', 4)
-    assert trace['amount'] == '100.00'
-    assert trace['coverage_status'] == 'complete'
-    assert trace['components'][0]['account_code'] == '1122'
-    # #210：期初/回退没有逐笔凭证，不得发一条空标识的假链接；缺口在组成项与行级各落一次
-    component = trace['components'][0]
-    assert component['sources'] == []
-    assert component['source_gap']['code'] == 'unresolvable_source'
-    assert 'unresolvable_source' in {item['code'] for item in trace['unknowns']}
+    assert trace['amount'] == '0.00'
+    assert trace['components'] == []
+    assert trace['coverage_status'] == 'unknown'
 
 
 def test_inventory_drilldown_components_include_work_in_progress(db):
@@ -796,19 +792,26 @@ def test_case_judgement_applicable_for_sample_rows(db, report, rule_id, statemen
 
 
 def test_case_judgement_manual_when_inventory_opening_is_unclassified(db):
+    """期初存货只按总额过账、没有分类明细：其中三行转待确认，本例判断不自动确认。"""
     _ledger(db)
-    db.add(models.OpeningBalance(
+    opening = models.OpeningBalance(
         account_id=_account_id(db), date_l1=date(2026, 1, 1),
         inventory_value_l1=Decimal('113.00'), paid_in_capital_l1=Decimal('113.00'),
-    ))
+    )
+    db.add(opening)
     db.flush()
+    _move(db, [('1405', Decimal('113.00'), Decimal('0')),
+               ('3001', Decimal('0'), Decimal('113.00'))],
+          move_date=date(2026, 1, 1), name='期初余额',
+          source_type='opening_balance', source_id=opening.id)
     current_report(db, _account_id(db), 'monthly', '2026-09-30')
     _knowledge_rule(db, 'ACC-BS-009', [('report_line', 'balance_sheet:9')])
     trace = _trace(db, 'balance_sheet', 9)
     judgement = _case_judgement(trace, 'ACC-BS-009')
     assert trace['amount'] == '113.00'
+    assert [item['account_code'] for item in trace['components']] == ['1405']
     assert judgement['status'] == 'manual', judgement
-    assert '未分类' in judgement['basis'] or '待确认' in judgement['basis']
+    assert '待确认' in judgement['basis'] or '未分类' in judgement['basis']
     assert judgement['facts'] == []
 
 

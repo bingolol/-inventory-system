@@ -1975,18 +1975,15 @@ def get_knowledge_coverage(arguments: dict) -> dict:
 def get_balance_sheet(arguments: dict) -> dict:
     """查询资产负债表 (带 trace 追溯链, 只读)。
 
+    调用路径: services.report_statements.read_balance_sheet，与报表页、导出、
+    所得税共用同一入口；对账由适配器在同一快照上完成。
     对应 sim run_declarations_and_validate.run_validation 的 BS 部分。
-    调用路径: ReportEngine().execute(BALANCE_SHEET, sn, trace=True, source_mode='invoice')
 
     参数:
         date: str  报表日期 (YYYY-MM-DD)
         reconcile: bool  是否返回双路径对账结果 (默认 true)
     """
-    from crud.finance._snapshot import LedgerSnapshot
-    from reports.engine import ReportEngine
-    from reports.definitions.balance_sheet import BALANCE_SHEET
-    from reports.reconcile import ReportReconciliation
-    from utils import end_of_day
+    from services.report_statements import read_balance_sheet
 
     date_str = arguments.get("date")
     if not date_str:
@@ -1995,12 +1992,14 @@ def get_balance_sheet(arguments: dict) -> dict:
     summary_only = arguments.get("summary_only", False)
 
     account_id = account_context.require_account_id()
-    qd = end_of_day(datetime.strptime(date_str, "%Y-%m-%d"))
 
     def _read(db, aid):
-        sn = LedgerSnapshot(db, aid, bs_cutoff=qd)
-        engine = ReportEngine()
-        result = engine.execute(BALANCE_SHEET, sn, trace=True, source_mode=EntityType.INVOICE.value)
+        result = read_balance_sheet(
+            db, aid, date_str, trace=True,
+            reconcile=reconcile and not summary_only,
+            source_mode=EntityType.INVOICE.value,
+        )
+        reconciliation = result.pop("_reconciliation", None)
         # summary: 挑 6-8 个关键数字给 agent 讲给用户
         values = _extract_values(result)
         summary_keys = [
@@ -2013,12 +2012,8 @@ def get_balance_sheet(arguments: dict) -> dict:
                "summary": summary}
         if not summary_only:
             out["balance_sheet"] = result
-        if reconcile and not summary_only:
-            recon = ReportReconciliation(db, sn, report_type="balance_sheet")
-            recon_values = _extract_values(result)
-            out["reconciliation"] = recon.reconcile(
-                BALANCE_SHEET, recon_values, source_mode=EntityType.INVOICE.value
-            ).to_dict()
+        if reconciliation is not None:
+            out["reconciliation"] = reconciliation
         return out
 
     return tool_dispatcher.run_readonly(_read, account_id=account_id)
@@ -2027,19 +2022,16 @@ def get_balance_sheet(arguments: dict) -> dict:
 def get_income_statement(arguments: dict) -> dict:
     """查询利润表 (带 trace 追溯链, 只读)。
 
+    调用路径: services.report_statements.read_income_statement，与报表页、导出、
+    所得税共用同一入口；对账由适配器在同一快照上完成。
     对应 sim run_declarations_and_validate.run_validation 的 IS 部分。
-    调用路径: ReportEngine().execute(INCOME_STATEMENT, sn, trace=True)
 
     参数:
         start_date: str  开始日期 (YYYY-MM-DD)
         end_date: str  结束日期 (YYYY-MM-DD)
         reconcile: bool  是否返回对账结果 (默认 true)
     """
-    from crud.finance._snapshot import LedgerSnapshot
-    from reports.engine import ReportEngine
-    from reports.definitions.income_statement import INCOME_STATEMENT
-    from reports.reconcile import ReportReconciliation
-    from utils import end_of_day
+    from services.report_statements import read_income_statement
 
     start_str = arguments.get("start_date")
     end_str = arguments.get("end_date")
@@ -2048,13 +2040,11 @@ def get_income_statement(arguments: dict) -> dict:
     reconcile = arguments.get("reconcile", True)
 
     account_id = account_context.require_account_id()
-    sd = datetime.strptime(start_str, "%Y-%m-%d")
-    ed = end_of_day(datetime.strptime(end_str, "%Y-%m-%d"))
 
     def _read(db, aid):
-        sn = LedgerSnapshot(db, aid, bs_cutoff=ed, period_start=sd, period_end=ed)
-        engine = ReportEngine()
-        result = engine.execute(INCOME_STATEMENT, sn, trace=True)
+        result = read_income_statement(
+            db, aid, start_str, end_str, trace=True, reconcile=reconcile)
+        reconciliation = result.pop("_reconciliation", None)
         # summary: 关键数字
         values = _extract_values(result)
         summary_keys = [
@@ -2065,10 +2055,8 @@ def get_income_statement(arguments: dict) -> dict:
         summary = {k: values.get(k, 0) for k in summary_keys if k in values}
         out = {"ok": True, "start_date": start_str, "end_date": end_str,
                "account_id": aid, "summary": summary, "income_statement": result}
-        if reconcile:
-            recon = ReportReconciliation(db, sn, report_type="income_statement")
-            recon_values = _extract_values(result)
-            out["reconciliation"] = recon.reconcile(INCOME_STATEMENT, recon_values).to_dict()
+        if reconciliation is not None:
+            out["reconciliation"] = reconciliation
         return out
 
     return tool_dispatcher.run_readonly(_read, account_id=account_id)

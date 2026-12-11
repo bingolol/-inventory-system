@@ -300,6 +300,10 @@ class LedgerSnapshot:
         """利润表发生额：排除 period_close/year_close。替代 pnl_lp()"""
         return self.per_dc(code, start, end, exclude=PNL_CLOSE_MODELS)
 
+    def pnl_dc_prefix(self, code: str, start: datetime, end: datetime) -> Tuple[Decimal, Decimal]:
+        """利润表发生额前缀匹配：覆盖父科目与全部子科目，排除 period_close/year_close。"""
+        return self.per_dc_prefix(code, start, end, exclude=PNL_CLOSE_MODELS)
+
     def biz_dc(self, code: str, start: datetime, end: datetime) -> Tuple[Decimal, Decimal]:
         """业务发生额：排除所有内部结转。替代 business_lp()"""
         return self.per_dc(code, start, end, exclude=INTERNAL_TRANSFER_MODELS)

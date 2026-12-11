@@ -58,8 +58,8 @@
          更新沿用 cmd.x or record.x_l1、业务日期从原单据确定性继承、同一凭证内的
          恒等式正算、同值自默认均豁免。缺值猜科目
          （`order.inventory_account_code_l3 or INVENTORY_GOODS`）按兜底拦截。
-         特许三处见 docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价、
-         报表 DSL 期初回退）。
+         特许两处见 docs/架构/单一真相源原则.md §2.9（口径11 行税额、盘盈估价）。
+         报表生产路径不得有回退分支。
 
     G-49 借贷定号散写（Python 与 SQL 两面，含金额转换 helper 包裹的借贷字段；
          符号池 domain/ledger_sign 唯一实现）
@@ -3884,6 +3884,44 @@ def _detect_g58(rel: str, tree: ast.Module):
         )
 
 
+# ---------- 报表生产路径不得出现 legacy 生成器或回退构造（G-59，#404/#414）----------
+# 只认代码里的标识符：注释/文档字符串里提历史函数名不算复活。射程覆盖 backend、
+# mcp_server 与仓库根 scripts（含 backend/scripts），ARCHIVE 按既有口径排除。
+_REPORT_LEGACY_TOKENS = frozenset({
+    "ESCAPE_HATCH",
+    "OpeningFallback",
+    "SubaccountFallback",
+    "OPENING_FALLBACK",
+    "SUBACCOUNT_FALLBACK",
+    "generate_balance_sheet",
+    "generate_income_statement",
+    "generate_cash_flow_statement",
+})
+
+
+def _detect_g59(rel: str, tree: ast.Module):
+    found: dict[str, int] = {}
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Name):
+            names.append(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.append(node.attr)
+        elif isinstance(node, ast.alias):
+            names.extend(name for name in (node.name, node.asname) if name)
+        for name in names:
+            if name in _REPORT_LEGACY_TOKENS and name not in found:
+                found[name] = node.lineno
+    for name, lineno in sorted(found.items()):
+        yield Violation(
+            "G-59", rel, lineno,
+            f"报表生产代码又出现已删除的 legacy/回退构造 {name}：报表只走 "
+            "services.report_statements 的 DSL 读入口；回退分支与 legacy 生成器已随 "
+            "#404 删除，不得复活",
+            reason="report_legacy_construct",
+        )
+
+
 # ---------- 规则声明层的静态判据（AS-11/AS-12/AS-13，#279）----------
 # `backend/rules/rules_definition.py` 的 AS-11/AS-12/AS-13 有完整声明（invariants +
 # prohibited + related_fields）但没有任何执行处：enforce_rules 不消费它们，护栏也不判这些
@@ -4103,6 +4141,7 @@ PYTHON_DETECTORS = {
     "G-56": _detect_as12,
     "G-57": _detect_as13,
     "G-58": _detect_g58,
+    "G-59": _detect_g59,
 }
 
 JS_DETECTORS = {
@@ -4273,6 +4312,14 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
         "backend/utils/price.py 的 ROUND_HALF_UP 形成两套舍入，0.005 边界上分位会漂。"
         "金额类改走 price 的具名入口（ROUND_HALF_UP），数量/比率类显式写出自己的 rounding；"
         "留空吃默认一律拦。零容忍，不设基线、不设 allowlist（#259 阶段2）",
+        "error",
+    ),
+    RuleMeta(
+        "G-59",
+        "报表生产路径不得出现已删除的 legacy 生成器与回退构造："
+        "generate_balance_sheet / generate_income_statement / generate_cash_flow_statement / "
+        "ESCAPE_HATCH / OPENING_FALLBACK / SUBACCOUNT_FALLBACK。报表只走 "
+        "services.report_statements 的 DSL 读入口（#404/#414）",
         "error",
     ),
 )
@@ -4460,12 +4507,21 @@ SCOPES = {
         ),
     ),
     # G-40 拦兜底分支；utils/price.py 是口径11 行税额兜底的唯一实现本体（特许位置，
-    # 其余两处特许——盘盈估价与报表 DSL 期初回退——现有判据碰不到，见 _detect_g40 注释）。
+    # 另一处特许盘盈估价现有判据碰不到，见 _detect_g40 注释）。
     "python_no_fallback": FileScope(
         includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py")),
         excludes=(
             "backend/migrations/", "backend/scripts/", "backend/ARCHIVE/",
             "backend/utils/price.py",
+        ),
+    ),
+    # G-59 报表 legacy/回退构造（#404/#414）：射程覆盖生产后端、MCP 与仓库根 scripts；
+    # ARCHIVE 与迁移脚本按既有口径排除。
+    "python_report_production": FileScope(
+        includes=(("backend", "**/*.py"), ("mcp_server", "**/*.py"), ("scripts", "**/*.py")),
+        excludes=(
+            "backend/migrations/", "backend/scripts/ARCHIVE/", "backend/ARCHIVE/",
+            "mcp_server/ARCHIVE/", "scripts/ARCHIVE/",
         ),
     ),
     # G-35 容差字面量：政策目录与容差真相源本体不扫。
@@ -4591,6 +4647,7 @@ SCOPED_RULES = {
     "python_enum_copies": ("G-33",),
     "python_user_messages": ("G-34",),
     "python_no_fallback": ("G-40",),
+    "python_report_production": ("G-59",),
     # G-54 金额零默认（#394 接入）：判据自动识别「政策判定三元」与「被后续显式拒绝
     # 兜住」两类合法形态；其余刻意写法走 _G54_SANCTIONS 登记（棘轮 2 条，只降不升）。
     # A 档（写路径单笔事实被猜 0）已在 #394 全部改造清零。

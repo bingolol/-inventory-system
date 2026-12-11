@@ -10,9 +10,9 @@ from sqlalchemy.orm import Session
 from database import get_db
 from account_dep import get_account_id
 import crud, models
-from crud.finance.income_statement import generate_income_statement
 from enums import OrderStatus
 from openpyxl import Workbook
+from services.report_statements import read_income_statement
 from lineage import reads
 from models import Inventory, Product
 
@@ -222,7 +222,7 @@ def export_profit(format: str = "excel", start_date: str = None, end_date: str =
     """导出利润报表：利润数字走申报口径利润表，订单行仅作业务计数。"""
     start = start_date or "2000-01-01"
     end = end_date or date.today().isoformat()
-    income = generate_income_statement(db, account_id, start, end)
+    income = read_income_statement(db, account_id, start, end)
 
     q_sale = db.query(models.SaleOrder).filter(
         models.SaleOrder.account_id == account_id,
@@ -250,7 +250,7 @@ def export_profit(format: str = "excel", start_date: str = None, end_date: str =
     ws.append(["业务计数（非申报口径）"])
     ws.append(["采购笔数", len(purchase_orders), "销售笔数", len(sale_orders)])
     ws.append([])
-    ws.append(["申报口径利润表", income["period"]])
+    ws.append(["申报口径利润表", f"{start} 至 {end}"])
     ws.append(["营业收入", income["revenue"], "营业成本", income["cost_of_goods_sold"]])
     ws.append(["毛利", income["gross_profit"], "营业利润", income["operating_profit"]])
     ws.append(["利润总额", income["gross_profit_total"], "净利润", income["net_profit"]])

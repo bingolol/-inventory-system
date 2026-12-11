@@ -178,16 +178,16 @@ class Test无声明字段显式报缺:
 
 class Test报表定义与测试引用:
     def test_报表读取方按模块归组并带引用行号(self, dl, registry):
-        impact = dl.compute_impact(registry, "StockMove.total_cost_l2")
-        reg_readers = _registry_reader_funcs(registry, "StockMove.total_cost_l2")
-        assert "generate_balance_sheet" in reg_readers, (
-            "注册表里 balance_sheet 必须读取该字段，断言才不是恒真")
+        impact = dl.compute_impact(registry, "AccountMoveLine.debit_l2")
+        reg_readers = _registry_reader_funcs(registry, "AccountMoveLine.debit_l2")
+        assert "read_balance_sheet" in reg_readers, (
+            "注册表里报表读取适配器必须读取该字段，断言才不是恒真")
         by_module = {r["module"]: r for r in impact["reports"]}
-        assert "crud.finance.balance_sheet" in by_module
-        sheet = by_module["crud.finance.balance_sheet"]
-        assert sheet["functions"] == ["generate_balance_sheet"]
+        assert "services.report_statements" in by_module
+        sheet = by_module["services.report_statements"]
+        assert "read_balance_sheet" in sheet["functions"]
         assert sheet["report_name"], "报表名取模块 docstring，不得为空"
-        assert sheet["field_refs"]["StockMove.total_cost_l2"], "模块内引用行号不得为空"
+        assert sheet["field_refs"]["AccountMoveLine.debit_l2"], "模块内引用行号不得为空"
 
     def test_测试引用扫描返回文件与行号(self, dl):
         hits = dl.find_test_references("StockMove.unit_cost_l2")

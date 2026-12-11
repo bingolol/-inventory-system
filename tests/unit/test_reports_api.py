@@ -137,5 +137,5 @@ def test_bs_trace_returns_nested(api_test_db):
     paid_in = result["paid_in_capital"]
     assert paid_in["value"] == 50000
     assert paid_in["contributions"][0]["amount"] == 50000.0
-    # 货币资金经 ESCAPE_HATCH(借向净额) + SUM_FIELDS(+1) 线程,金额不落缺口
+    # 货币资金经 LEDGER_BALANCE(借向净额) + SUM_FIELDS(+1) 线程,金额不落缺口
     assert result["monetary_funds"]["contributions"][0]["amount"] == 50000.0

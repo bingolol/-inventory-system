@@ -161,10 +161,11 @@ class TaxCheckEngine:
                                "该段6403净借方发生额，排除损益结转；包括该科目记录的税金及附加",
                                taxpayer_type, needs_ledger=True))
         # ── 损益核对：利润总额（利润表），取该段窗口 ──
-        from crud.finance import generate_income_statement
-        ist = generate_income_statement(self.db, self.account_id,
-                                        book_start.strftime("%Y-%m-%d"),
-                                        book_end.strftime("%Y-%m-%d"))
+        from services.report_statements import read_income_statement
+        ist = read_income_statement(self.db, self.account_id,
+                                    book_start.strftime("%Y-%m-%d"),
+                                    book_end.strftime("%Y-%m-%d"),
+                                    require_ledger=False)
         checks.append(self._ck("gross_profit", "利润总额", declared.get("gross_profit"),
                                ist["gross_profit_total"], book_start, book_end,
                                "该段利润表利润总额，不是本年累计金额",

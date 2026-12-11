@@ -237,7 +237,7 @@ doc-type: reference
 
 | 文件 | 职责 |
 |------|------|
-| `dsl.py` | 类型定义：`Formula`（17 种公式）/ `Bucket`（凭证过滤桶）/ `Part`/`Source`/`Field`/`Check`；工厂函数 `LEDGER_BALANCE`/`LEDGER_COMPOSITE`/`SUM_FIELDS`/`INVOICE_TAX_NET`/`ESCAPE_HATCH` 等 |
+| `dsl.py` | 类型定义：`Formula`（公式类型）/ `Bucket`（凭证过滤桶）/ `Part`/`Source`/`Field`/`Check`；工厂函数 `LEDGER_BALANCE`/`LEDGER_COMPOSITE`/`SUM_FIELDS`/`INVOICE_TAX_NET`/`TAX_BASE_PROFIT` 等 |
 | `engine.py` | `ReportEngine.execute(fields, snapshot, trace, source_mode)` 拓扑排序解析字段 |
 | `reconcile.py` | `ReportReconciliation.reconcile` 双路径对账（独立 SQL vs 引擎值，0.02 容差） |
 | `definitions/balance_sheet.py` | `BALANCE_SHEET: List[Field]` + `BALANCE_CHECKS`（含 `资产 == 负债 + 权益`） |
@@ -471,7 +471,7 @@ def calculate_income_tax(profile: EntityProfile, profit: Decimal,
 ```python
 # backend/reports/dsl.py
 class Formula(Enum):  # CUM_BALANCE / CUM_CREDIT / PERIOD_NET / COMPOSITE /
-    ...               # SUM_FIELDS / INVOICE_TAX_NET / STOCK_MOVES / ESCAPE_HATCH ...
+    ...               # SUM_FIELDS / INVOICE_TAX_NET / STOCK_MOVES / TAX_BASE_PROFIT ...
 
 class Bucket(Enum):  # ALL / PNL_EXCLUDED / BUSINESS_ONLY / INTERNAL_ONLY
     ...
@@ -488,7 +488,7 @@ LEDGER_BALANCE(codes, bucket=PNL_EXCLUDED) -> Source
 LEDGER_COMPOSITE(parts, bucket=PNL_EXCLUDED) -> Source
 SUM_FIELDS(deps) -> Source              # 支持 (key, sign) 带符号
 INVOICE_TAX_NET() -> Source
-ESCAPE_HATCH(resolver) -> Source
+TAX_BASE_PROFIT() -> Source
 
 # backend/reports/engine.py
 class ReportEngine:

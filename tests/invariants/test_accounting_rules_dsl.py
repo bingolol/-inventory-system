@@ -38,7 +38,7 @@ def _low_tier_reads():
     """L1/L2 两笔低层读取：任何「L4 才受限」的判据都不该拦它们。"""
     return [
         _read("StockMove.quantity_l1", "L1", "list_inventory", "crud.products"),
-        _read("AccountMoveLine.debit_l2", "L2", "generate_balance_sheet", "crud.reports"),
+        _read("AccountMoveLine.debit_l2", "L2", "read_balance_sheet", "crud.reports"),
     ]
 
 
@@ -114,7 +114,7 @@ class TestAS08TierMonotonic:
         class MockRegistry:
             reads = [
                 _read("Inventory.quantity_l4", "L4", "list_inventory", "crud.products"),
-                _read("BankAccount.balance_l4", "L4", "generate_balance_sheet", "crud.reports"),
+                _read("BankAccount.balance_l4", "L4", "read_balance_sheet", "crud.reports"),
             ]
             writes = []
 
@@ -222,7 +222,7 @@ class TestAS10L4NoRead:
         class MockRegistry:
             reads = [
                 _read("Inventory.quantity_l4", "L4", "list_inventory", "crud.products"),
-                _read("BankAccount.balance_l4", "L4", "generate_balance_sheet", "crud.reports"),
+                _read("BankAccount.balance_l4", "L4", "read_balance_sheet", "crud.reports"),
             ]
             writes = []
 

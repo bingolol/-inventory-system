@@ -8,7 +8,7 @@
     python scripts/dump_extended_reports.py --tree <树> --db <库> --out <out.json>
 
 对拍流程（票面口径）：
-    1. git archive 出基线树；
+    1. git archive 出基线树（须已包含 services.report_statements，报表收口后的基线）；
     2. 同一份库，两棵树各跑一次本脚本 + check_sign_pool_diff dump；
     3. diff 两份 JSON；
     4. **先人为造差异证明对拍看得见**，再谈「0 差异」。
@@ -67,7 +67,7 @@ def build_payload(tree: Path, db_path: Path) -> dict:
     sys.path.insert(0, str(tree / "backend"))
     sys.path.insert(0, str(tree))
 
-    from crud.finance.cash_flow import generate_cash_flow_statement
+    from services.report_statements import read_cash_flow_statement
     from crud.finance.tax_declarations import (aggregate_vat_invoices,
                                               compute_carry_forward,
                                               compute_vat_prepaid)
@@ -82,7 +82,7 @@ def build_payload(tree: Path, db_path: Path) -> dict:
             aid = account.id
             case = {}
             try:
-                case["cash_flow_statement"] = generate_cash_flow_statement(
+                case["cash_flow_statement"] = read_cash_flow_statement(
                     db, aid, "2026-01-01", "2026-07-15")
             except Exception as exc:  # 逐面独立捕获：一面失败不掩盖其他面
                 case["cash_flow_statement"] = _error(exc)

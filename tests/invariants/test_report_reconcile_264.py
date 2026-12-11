@@ -255,7 +255,7 @@ class TestReconcileSemantics:
         absent = {"_vat_net", "_opening_retained"} - {f.key for f in res.fields}
         assert absent == {"_vat_net", "_opening_retained"}, "label=None 字段应全部不进对账"
         # 跳过的字段数与报表定义里 SUM_FIELDS 行数一致，不能漏比；
-        # ESCAPE_HATCH 三条资产字段自 #265 起走等价 SQL 第二路径，不再跳过
+        # 现金/银行/存货已是普通总账取数，走独立 SQL 第二路径，不再跳过
         assert res.skipped_count == sum(
             1 for f in BALANCE_SHEET
             if f.label is not None and f.source.formula == Formula.SUM_FIELDS)
@@ -313,7 +313,7 @@ class TestReconcileSemantics:
             assert f.diff == Decimal("0") and f.matched is True
 
         assert _field(res, "net_profit").skip_reason == "aggregation"
-        assert _field(res, "gross_profit_total").skip_reason == "escape_hatch"
+        assert _field(res, "gross_profit_total").skip_reason == "tax_base_profit"
 
 
 class TestReconcileDataShapes:

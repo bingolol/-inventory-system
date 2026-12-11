@@ -7,7 +7,7 @@ agent 通过 URI 读取系统数据, 用于讲解、对账、自检。
 - accounting://report/balance-sheet?date=YYYY-MM-DD  资产负债表 + trace
 - accounting://ledger/accounts  会计科目表
 """
-from datetime import datetime, date
+from datetime import date
 from urllib.parse import urlparse, parse_qs
 from typing import Any
 
@@ -21,11 +21,7 @@ from policy.vat_facts import (
     resolve_small_scale_vat_policy,
 )
 from policy.entity_profile import load_profile
-from reports.engine import ReportEngine
-from reports.definitions.balance_sheet import BALANCE_SHEET
-from crud.finance._snapshot import LedgerSnapshot
 from operation_result import EntityType
-from utils import end_of_day
 from utils.period import (parse_quarter, quarter_month_periods, quarter_of_month,
                           quarter_period, quarter_start_date, validate_period)
 import models_finance
@@ -202,21 +198,20 @@ def _read_vat_applicable(query: dict) -> dict:
 
 
 def _read_balance_sheet(query: dict) -> dict:
-    """资产负债表 (默认带 trace 追溯链)。"""
+    """资产负债表 (默认带 trace 追溯链)，与报表页共用统一读取入口。"""
     from .account_context import require_account_id
+    from services.report_statements import read_balance_sheet
 
     date_str = query.get("date", [None])[0]
     if not date_str:
         raise ValueError("balance-sheet resource 必须提供 date 参数 (YYYY-MM-DD)")
 
     account_id = require_account_id()
-    qd = end_of_day(datetime.strptime(date_str, "%Y-%m-%d"))
 
     db = SessionLocal()
     try:
-        sn = LedgerSnapshot(db, account_id, bs_cutoff=qd)
-        engine = ReportEngine()
-        result = engine.execute(BALANCE_SHEET, sn, trace=True, source_mode=EntityType.INVOICE.value)
+        result = read_balance_sheet(
+            db, account_id, date_str, trace=True, source_mode=EntityType.INVOICE.value)
         return {
             "date": date_str,
             "account_id": account_id,
@@ -227,9 +222,9 @@ def _read_balance_sheet(query: dict) -> dict:
 
 
 def _read_income_statement(query: dict) -> dict:
-    """利润表 (默认带 trace 追溯链)。"""
+    """利润表 (默认带 trace 追溯链)，与报表页共用统一读取入口。"""
     from .account_context import require_account_id
-    from reports.definitions.income_statement import INCOME_STATEMENT
+    from services.report_statements import read_income_statement
 
     start_str = query.get("start", [None])[0]
     end_str = query.get("end", [None])[0]
@@ -237,14 +232,10 @@ def _read_income_statement(query: dict) -> dict:
         raise ValueError("income-statement resource 必须提供 start 和 end 参数 (YYYY-MM-DD)")
 
     account_id = require_account_id()
-    sd = datetime.strptime(start_str, "%Y-%m-%d")
-    ed = end_of_day(datetime.strptime(end_str, "%Y-%m-%d"))
 
     db = SessionLocal()
     try:
-        sn = LedgerSnapshot(db, account_id, bs_cutoff=ed, period_start=sd, period_end=ed)
-        engine = ReportEngine()
-        result = engine.execute(INCOME_STATEMENT, sn, trace=True)
+        result = read_income_statement(db, account_id, start_str, end_str, trace=True)
         return {
             "start_date": start_str,
             "end_date": end_str,

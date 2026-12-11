@@ -9,11 +9,13 @@
   都有计划，且计划的科目/方向等于 DSL 声明——这是「删掉平行表」之后的替代锁，
   原来钉 `IS_SIMPLE_SOURCES` 的那几条在这里改成钉「计划由 DSL 派生」。
 
-钉的是**科目集合与方向**，不是取数实现——DSL 引擎走 LedgerSnapshot 内存聚合、
-_ledger_independent_profit 走 SQL 直查，两条路径必须保持独立（差异即对账证据）。
+钉的是**科目集合与方向**，不是取数实现——DSL 引擎走 LedgerSnapshot 内存聚合，
+独立对账走 SQL 直查，两条路径必须保持独立（差异即对账证据）。
 """
+from datetime import datetime
+from decimal import Decimal
+
 from crud.finance import _profit
-from crud.finance import income_statement as is_mod
 from reports.definitions.income_statement import INCOME_STATEMENT
 from reports.dsl import Formula
 from reports.pnl_plans import all_planned_keys, plan_for
@@ -54,16 +56,6 @@ def _dsl_parts(key):
     return [set(source.codes or ())]
 
 
-def test_profit_constants_are_single_source():
-    """income_statement 的常量必须是 _profit 的同一对象，不是逐字副本。"""
-    assert is_mod._REVENUE_CODES is _profit.REVENUE_CODES
-    assert is_mod._COST_CODES is _profit.COST_CODES
-    assert is_mod._EXPENSE_CODES is _profit.EXPENSE_CODES
-    assert is_mod._SURCHARGE_SUB_CODES is _profit.SURCHARGE_SUB_CODES
-    assert is_mod._NON_OP_INCOME_CODES is _profit.NON_OP_INCOME_CODES
-    assert is_mod._NON_OP_EXPENSE_CODES is _profit.NON_OP_EXPENSE_CODES
-
-
 def test_revenue_codes_match_dsl():
     """营业收入行的 DSL 科目组成 == _profit.REVENUE_CODES。
 
@@ -90,12 +82,12 @@ def test_expense_codes_cover_dsl_expense_lines():
     assert dsl == set(_profit.EXPENSE_CODES)
 
 
-def test_surcharge_sub_codes_match_dsl_fallback():
-    """税金及附加的子科目回退清单 == DSL SubaccountFallback 的声明。"""
+def test_surcharge_uses_prefix_aggregation():
+    """税金及附加按 6403 前缀聚合父科目与子科目，不再回退。"""
     field = _field('tax_surcharges')
-    assert field.transform is not None, '税金及附加行必须有 SubaccountFallback'
-    # DSL 把回退子科目放在 subaccount_codes（transform 是 Source，不是独立类）
-    assert tuple(field.transform.subaccount_codes) == tuple(_profit.SURCHARGE_SUB_CODES)
+    assert field.transform is None
+    assert field.source.prefix_match is True
+    assert field.source.codes == [_profit.TAXES_AND_SURCHARGES_EXPENSE]
 
 
 def test_non_operating_codes_match_dsl():
@@ -110,16 +102,16 @@ def test_non_operating_codes_match_dsl():
 
 # ═══ 取数计划从 DSL 编译（原「平行表 ↔ DSL」锁的替代） ═══
 
-# 不按科目取凭证行的字段：汇总行由子字段求和，ESCAPE_HATCH 走自定义 resolver。
+# 不按科目取凭证行的字段：汇总行由子字段求和，税基利润走统一函数。
 # 这两类没有取数计划，装配层按各自的专门策略处理。
 NON_ROW_FORMULAS = {
     Formula.SUM_FIELDS,
-    Formula.ESCAPE_HATCH,
+    Formula.TAX_BASE_PROFIT,
 }
 
 
 def test_every_row_key_has_a_plan_except_summary_lines():
-    """每个按科目取行的字段都必须有取数计划；汇总行与逃生口没有计划。"""
+    """每个按科目取行的字段都必须有取数计划；汇总行与税基利润没有计划。"""
     planned = set(all_planned_keys())
     row_keys = {f.key for f in INCOME_STATEMENT
                 if f.source.formula not in NON_ROW_FORMULAS}
@@ -184,10 +176,38 @@ def test_plan_expense_categories_match_dsl():
     assert not problems, problems
 
 
-def test_plan_surcharge_fallback_matches_profit_constants():
-    """税金及附加计划的子科目回退清单 == _profit.SURCHARGE_SUB_CODES。"""
+def test_plan_surcharge_is_prefix_period():
+    """税金及附加计划按 6403 前缀聚合，不再携带子科目回退清单。"""
     plan = plan_for('tax_surcharges')
-    assert set(plan.fallback_codes) == set(_profit.SURCHARGE_SUB_CODES)
+    assert plan is not None
+    assert plan.kind == 'parts'
+    assert plan.parts[0].prefix is True
+
+
+class _PrefixSnapshot:
+    """只提供 pnl_dc_prefix 的账本替身：父科目与子科目各自有发生额。"""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def pnl_dc_prefix(self, code, _start, _end):
+        debit = credit = Decimal('0')
+        for full_code, (row_debit, row_credit) in self.rows.items():
+            if full_code == code or full_code.startswith(code):
+                debit += row_debit
+                credit += row_credit
+        return debit, credit
+
+
+def test_tax_base_profit_uses_prefix_so_parent_and_child_are_not_double_counted():
+    """6403 父科目与子科目同时有发生额时，税基利润只吃一次前缀合计。"""
+    snapshot = _PrefixSnapshot({
+        _profit.TAXES_AND_SURCHARGES_EXPENSE: (Decimal('100'), Decimal('0')),
+        '640302': (Decimal('50'), Decimal('0')),
+    })
+    profit = _profit.compute_cumulative_profit(
+        snapshot, datetime(2026, 1, 1), datetime(2026, 12, 31))
+    assert profit == Decimal('-150.00')
 
 
 def test_interest_plan_is_bank_financial_only():

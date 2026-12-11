@@ -207,9 +207,10 @@ class TestAccountingGuideIdentitySegments:
 
         guide = client.get("/api/accounting-guide", params={
             "year": today.year, "quarter": quarter}, headers=account_headers)
-        assert guide.status_code == 200, guide.text
+        # 新账套尚未初始化总账：向导与所得税报表都显式要求先建账，不返回全 0（AP-7.3）。
+        assert guide.status_code == 409, guide.text
+        assert guide.json()["error"]["code"] == "LEDGER_NOT_INITIALIZED"
         income = client.get("/api/income-tax-report", params={
             "year": today.year, "quarter": quarter}, headers=account_headers)
-        assert income.status_code == 200, income.text
-        # 内容断言（#122）：返回 quarter 与请求推导一致
-        assert income.json().get("quarter") == quarter
+        assert income.status_code == 409, income.text
+        assert income.json()["error"]["code"] == "LEDGER_NOT_INITIALIZED"

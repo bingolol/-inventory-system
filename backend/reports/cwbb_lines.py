@@ -38,7 +38,7 @@ class BalanceSheetLine:
 
 @dataclass(frozen=True)
 class IncomeStatementLine:
-    """会小企02表（利润表）一行。legacy_keys 指向 generate_income_statement 输出键。"""
+    """会小企02表（利润表）一行。legacy_keys 为历史行键元数据，生成器已退役。"""
     line_no: int
     name: str
     legacy_keys: tuple               # legacy 输出键（多键求和）；空元组 = 官方固定空行

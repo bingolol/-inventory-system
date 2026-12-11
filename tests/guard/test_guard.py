@@ -1346,6 +1346,24 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
              "def f(x):\n    return round(x)\n"),
         ],
     ),
+    "G-59": (
+        [
+            # legacy 生成器被重新 import
+            ("backend/services/probe.py",
+             "from crud.finance import generate_balance_sheet\n"),
+            # 已删枚举成员直接构造复活
+            ("backend/reports/probe.py",
+             "def f(src):\n    return src.formula == Formula.OPENING_FALLBACK\n"),
+        ],
+        [
+            # 统一读入口
+            ("backend/services/probe.py",
+             "from services.report_statements import read_balance_sheet\n"),
+            # 注释里提历史函数名不算复活（AST 只认标识符）
+            ("backend/services/probe.py",
+             "# 历史上 generate_balance_sheet 在这里\nVALUE = 1\n"),
+        ],
+    ),
     "G-54": (
         [
             # 五种落点各一条：0 是金额值不是空值

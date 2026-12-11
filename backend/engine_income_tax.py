@@ -12,7 +12,7 @@ from models_finance import AccountMoveLine
 from errors import BusinessError, ErrorCode
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance._profit import (
-    REVENUE_CODES, COST_CODES, EXPENSE_CODES, SURCHARGE_SUB_CODES,
+    REVENUE_CODES, COST_CODES, EXPENSE_CODES,
     NON_OP_INCOME_CODES, NON_OP_EXPENSE_CODES,
     compute_cumulative_profit,
 )
@@ -25,7 +25,7 @@ from policy.policy_engine import calculate_income_tax as policy_income_tax
 from utils import Q2
 from utils.price import ROUND_HALF_UP
 from utils.period import parse_period
-from account_codes import INCOME_TAX_PAYABLE, TAXES_AND_SURCHARGES_EXPENSE
+from account_codes import INCOME_TAX_PAYABLE
 
 # 缴款及其红冲共用 source_type=payment（reverse_journal 保留原 source_model），
 # 是现金结算事实不是计提：「已计提」只认 222105 上的计提族净发生（tax_income*），
@@ -128,24 +128,19 @@ class IncomeTaxEngine:
         # ── 1. 利润 + 科目明细 ──
         profit_trace = {}
         for code in REVENUE_CODES:
-            d, c, _ = sn.trace_pnl_dc(code, year_start, close_dt)
+            d, c, _ = sn.trace_pnl_dc_prefix(code, year_start, close_dt)
             profit_trace[code] = {"debit": float(d), "credit": float(c), "net": float(c - d)}
         for code in COST_CODES:
-            d, c, _ = sn.trace_pnl_dc(code, year_start, close_dt)
+            d, c, _ = sn.trace_pnl_dc_prefix(code, year_start, close_dt)
             profit_trace[code] = {"debit": float(d), "credit": float(c), "net": float(d - c)}
         for code in EXPENSE_CODES:
-            d, c, _ = sn.trace_pnl_dc(code, year_start, close_dt)
-            net = d - c
-            if code == TAXES_AND_SURCHARGES_EXPENSE and net == Decimal("0"):
-                for sub in SURCHARGE_SUB_CODES:
-                    sd, sc, _ = sn.trace_pnl_dc(sub, year_start, close_dt)
-                    net += sd - sc
-            profit_trace[code] = {"debit": float(d), "credit": float(c), "net": float(net)}
+            d, c, _ = sn.trace_pnl_dc_prefix(code, year_start, close_dt)
+            profit_trace[code] = {"debit": float(d), "credit": float(c), "net": float(d - c)}
         for code in NON_OP_INCOME_CODES:
-            d, c, _ = sn.trace_pnl_dc(code, year_start, close_dt)
+            d, c, _ = sn.trace_pnl_dc_prefix(code, year_start, close_dt)
             profit_trace[code] = {"debit": float(d), "credit": float(c), "net": float(c - d)}
         for code in NON_OP_EXPENSE_CODES:
-            d, c, _ = sn.trace_pnl_dc(code, year_start, close_dt)
+            d, c, _ = sn.trace_pnl_dc_prefix(code, year_start, close_dt)
             profit_trace[code] = {"debit": float(d), "credit": float(c), "net": float(d - c)}
 
         cumulative_profit = compute_cumulative_profit(sn, year_start, close_dt)

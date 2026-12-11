@@ -4,25 +4,16 @@
 - 汇总字段（gross_profit / total_operating_expenses / operating_profit /
   gross_profit_total / net_profit）禁止用 LEDGER_COMPOSITE 重新写公式，
   必须用 SUM_FIELDS 引用已定义的子字段。
-- 子字段（revenue / cogs / expenses / tax_surcharges）各自挂 transform，
-  汇总字段自动继承子字段的计算结果（含 SubaccountFallback）。
+- 子字段（revenue / cogs / expenses / tax_surcharges）各自取数，汇总字段
+  自动继承子字段的计算结果。
 - 这样消灭了"同一逻辑两处定义漂移"的 bug（如 gross_profit_total 漏 6403 子科目）。
 """
 from reports.dsl import (
     Field, Part, Bucket,
-    LEDGER_COMPOSITE, LEDGER_PERIOD, SUM_FIELDS, ESCAPE_HATCH,
-    SubaccountFallback, ExpenseCategory, BankFinancial,
+    LEDGER_COMPOSITE, LEDGER_PERIOD, SUM_FIELDS, TAX_BASE_PROFIT,
+    ExpenseCategory, BankFinancial,
 )
-from crud.finance._profit import SURCHARGE_SUB_CODES
 from account_codes import ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, ASSET_DISPOSAL_GAINS, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_CONSUMPTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LAND_VALUE_ADDED, TAX_SURCHARGE_LOCAL_EDUCATION, TAX_SURCHARGE_PROPERTY, TAX_SURCHARGE_RESOURCE, TAX_SURCHARGE_STAMP_DUTY, TAX_SURCHARGE_URBAN_LAND_USE, TAX_SURCHARGE_VEHICLE_AND_VESSEL
-
-
-def _resolve_cumulative_profit(snapshot):
-    """利润总额：与月结所得税基数保持一致"""
-    from crud.finance._profit import compute_cumulative_profit
-    start = snapshot.window_start
-    end = snapshot.window_end
-    return compute_cumulative_profit(snapshot, start, end), []
 
 
 INCOME_STATEMENT = [
@@ -77,10 +68,9 @@ INCOME_STATEMENT = [
         source=BankFinancial([FINANCIAL_EXPENSES]),
     visible=True),
 
-    # 6403 主科目余额为 0 时回退到子科目（与 _profit.py SURCHARGE_SUB_CODES 同源，11 个子科目）
+    # 6403 按前缀聚合父科目与子科目：子科目挂账时不会漏，父科目有余额时也不重复。
     Field("tax_surcharges", "税金及附加",
         source=LEDGER_PERIOD([TAXES_AND_SURCHARGES_EXPENSE], bucket=Bucket.PNL_EXCLUDED),
-        transform=SubaccountFallback(SURCHARGE_SUB_CODES),
     visible=True),
 
     # ── 附加税明细 ──
@@ -98,8 +88,8 @@ INCOME_STATEMENT = [
     visible=True),
 
     # ── 税金及附加的其余法定明细（会小企02表 6/7/8/9 行）──
-    # 每一项都是 6403 下的一个专用子科目，按科目精确取数即可，与 legacy
-    # generate_income_statement 的 surcharge_detail_codes 同一份口径。
+    # 每一项都是 6403 下的一个专用子科目，按科目精确取数即可；6403 合计行
+    # 用前缀聚合，父科目与子科目不会重复也不会漏。
     # 第 8 行「城镇土地使用税、房产税、车船税、印花税」是四税合一，
     # 四个字段分开声明、由行次映射表求和，避免在取数层提前合并而丢掉单项。
     Field("resource_tax", "资源税",
@@ -176,7 +166,7 @@ INCOME_STATEMENT = [
 
     # 利润总额 = 统一税基口径
     Field("gross_profit_total", "利润总额",
-        source=ESCAPE_HATCH(_resolve_cumulative_profit),
+        source=TAX_BASE_PROFIT(),
     visible=True),
 
     Field("net_profit", "净利润",

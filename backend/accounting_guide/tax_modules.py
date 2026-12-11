@@ -5,7 +5,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from crud.finance import aggregate_vat_invoices
-from crud.finance.income_statement import generate_income_statement
+from services.report_statements import read_income_statement
 from crud.finance.tax_declarations import compute_carry_forward
 from policy.policy_engine import (
     calculate_vat as policy_vat,
@@ -183,10 +183,10 @@ def build_module_surcharge(vat_payable_l1: float, surcharge_halved_l3: bool, urb
 
 
 def build_module_income_tax(db: Session, account_id: int, start_date: datetime, end_date: datetime, profile):
-    is_data = generate_income_statement(
+    is_data = read_income_statement(
         db, account_id,
         start_date.strftime("%Y-%m-%d"),
-        (end_date - timedelta(days=1)).strftime("%Y-%m-%d")
+        (end_date - timedelta(days=1)).strftime("%Y-%m-%d"),
     )
     revenue = _d(is_data.get("revenue", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
     cost = _d(is_data.get("cost_of_goods_sold", 0)).quantize(Q2, rounding=ROUND_HALF_UP)

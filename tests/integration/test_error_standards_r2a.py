@@ -82,12 +82,12 @@ class TestRawExceptionPassthrough:
     """S-2/S-3：异常原文只进日志，响应给语义化话术（Error-AP1）。"""
 
     def test_cash_flow_statement_failure_hides_raw_exception(self, client, monkeypatch):
-        import crud
+        from services import report_statements
 
         def boom(*args, **kwargs):
             raise RuntimeError("SECRET-LEDGER-DRIFT: select * from account_move")
 
-        monkeypatch.setattr(crud, "generate_cash_flow_statement", boom)
+        monkeypatch.setattr(report_statements, "read_cash_flow_statement", boom)
         resp = client.get("/api/cash-flows/statement",
                           params={"start_date": "2026-01-01", "end_date": "2026-01-31"},
                           headers=HEADERS)

@@ -10,6 +10,7 @@ vi.mock('../../src/api/finance', () => ({ default: { getBalanceSheet: vi.fn() } 
 const payload = {
   balanced: true,
   monetary_funds: 0,
+  ending_bank: 0,
   accounts_receivable: 100,
   prepayments: 0,
   inventory: 226,
@@ -66,6 +67,26 @@ describe('资产负债表', () => {
     expect(retained.text()).toContain('0.00')
     expect(profit.text()).toContain('100.00')
     expect(equity.text()).toContain('100.00')
+    wrapper.unmount()
+  })
+
+  it('有流水无分录时，银行存款与货币资金显示待确认并给出下一步', async () => {
+    financeApi.getBalanceSheet.mockResolvedValue({
+      ...payload,
+      _gaps: [{
+        code: 'bank_ledger_missing',
+        fields: ['ending_bank', 'monetary_funds'],
+        message: '存在银行流水，但总账没有银行存款（1002）分录',
+        next_action: '先初始化总账或补记银行存款凭证，再出报表',
+      }],
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="balance-sheet-gaps"]').exists()).toBe(true)
+    const rows = wrapper.findAll('.bs-row')
+    expect(rows.find(row => row.text().includes('其中：银行存款')).text()).toContain('待确认')
+    expect(rows.find(row => row.text().includes('货币资金')).text()).toContain('待确认')
     wrapper.unmount()
   })
 })

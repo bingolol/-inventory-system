@@ -29,8 +29,11 @@ def get_cash_flow_statement(
     # 账本缺口检查放在 try 之外：BusinessError 若进下面的 except Exception
     # 会被吞成 INTERNAL_ERROR，显式缺口就不能以 409 语义到达用户（#284）。
     require_ledger_for_reports(db, account_id)
+    from services.report_statements import read_cash_flow_statement
     try:
-        return crud.generate_cash_flow_statement(db, account_id, start_date, end_date)
+        return read_cash_flow_statement(db, account_id, start_date, end_date)
+    except BusinessError:
+        raise
     except Exception:
         # 异常原文不进响应（Error-AP1），语义化话术与同文件创建分支同形状
         raise semantic_details_error(ErrorCode.INTERNAL_ERROR, "生成现金流量表失败")

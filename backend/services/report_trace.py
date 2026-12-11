@@ -112,7 +112,7 @@ def _trace_periods(report: dict, statement: str, column: str):
         start = datetime.strptime(report['periods']['year_start'], '%Y-%m-%d')
         return start, end_of_day(datetime.strptime(report['period_end'], '%Y-%m-%d')), None
     if statement != 'balance_sheet' and column == 'prior_amount':
-        # 上年列与生成器同窗：generate_income_statement(prior_start, prior_end)。
+        # 上年列与利润表同窗：read_income_statement(prior_start, prior_end)。
         prior_start = periods.get('prior_year_start')
         prior_end = periods.get('prior_year_end')
         if not prior_start or not prior_end:
@@ -257,17 +257,6 @@ def _pnl_key_amounts(db: Session, sn: LedgerSnapshot, key: str, start, end) -> d
         return _interest_net_amounts(db, sn, start, end)
 
     merged = _parts_amounts(db, sn, plan.parts, start, end)
-    if plan.fallback_codes and sum(merged.values(), Decimal('0')) == 0:
-        # 与利润表口径一致：主科目净额为 0 时回退到 DSL 声明的明细子科目。
-        sub = defaultdict(Decimal)
-        for code in plan.fallback_codes:
-            _debit, _credit, ids = sn.trace_pnl_dc(code, start, end)
-            for line, _move, _account in _aml_rows(db, ids):
-                amount = signed_by_side(_d(line.debit_l2), _d(line.credit_l2), 'debit')
-                if amount:
-                    sub[line.id] += amount
-        if sum(sub.values(), Decimal('0')) != 0:
-            return dict(sub)
     return merged
 
 
@@ -483,11 +472,12 @@ class SnapshotFactSource:
         return tuple(self._lines(ids))
 
     def _cf_statement(self, request: FactRequest) -> CashFlowFacts:
-        from crud.finance.cash_flow import generate_cash_flow_statement
-        # legacy 生成器按 'YYYY-MM-DD' 字符串取窗口；请求里是 datetime，这里转换一次。
-        generated = generate_cash_flow_statement(
+        from services.report_statements import read_cash_flow_statement
+        # 适配器按 'YYYY-MM-DD' 字符串取窗口；请求里是 datetime，这里转换一次。
+        generated = read_cash_flow_statement(
             self._db, self._account_id,
-            _date_text(request.start), _date_text(request.end))
+            _date_text(request.start), _date_text(request.end),
+            require_ledger=False)
         sources = generated.get('detail_sources') or {}
         bank_ids, cash_ids = set(), set()
         for payloads in sources.values():

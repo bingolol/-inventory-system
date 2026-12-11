@@ -17,7 +17,7 @@ from decimal import Decimal
 
 import pytest
 
-from crud.finance.income_statement import generate_income_statement
+from services.report_statements import read_income_statement
 from factories import api_create_customer, api_create_product, api_create_supplier
 from helpers import get_account_id, make_headers
 from models import Inventory, SaleOrder, StockMove
@@ -196,7 +196,7 @@ class TestIndividualBusinessMixedScenario:
 
         # ── 利润表：收入 2318.81，成本 = 5×151 + 4×151 = 1359.00，毛利 959.81 ──
         # 成本按出库时锁定的移动加权 151.00/件，与 StockMove 流水同源。
-        statement = generate_income_statement(
+        statement = read_income_statement(
             db, get_account_id(), "2026-06-01", "2026-06-30")
         assert Decimal(str(statement["revenue"])) == Decimal("2318.81")
         assert Decimal(str(statement["cost_of_goods_sold"])) == Decimal("1359.00")

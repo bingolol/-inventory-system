@@ -34,6 +34,9 @@ ALLOWED_LOCAL_FIXTURES = {
     "test_reports_cf.py": {"cf_test_db": "CF 测试需要银行科目表与种子数据"},
     "test_reports_dual.py": {"both_db": "对照测试需要预置总账分录"},
     "test_reports_engine.py": {"is_test_db": "利润表引擎测试需要独立科目表与种子数据"},
+    "test_report_statement_reads_405.py": {
+        "statement_reads_test_db": "报表读取适配器需要独立科目表与固定期末账种子",
+    },
     "test_knowledge_rules_36.py": {
         "knowledge_client": "只挂知识规则路由与 BusinessError 处理的最小 FastAPI 客户端",
     },
@@ -67,6 +70,7 @@ ALLOWED_ENGINE_FILES = {
     "test_reports_cf.py",
     "test_reports_dual.py",
     "test_reports_engine.py",
+    "test_report_statement_reads_405.py",
     "test_snapshot_trace.py",
     "test_security.py",
     # 存量库表结构升级要自建 :memory: 引擎：共享 db fixture 按现役模型建表，模拟不出旧库

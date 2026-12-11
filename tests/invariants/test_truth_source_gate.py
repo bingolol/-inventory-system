@@ -229,7 +229,7 @@ def test_出口层作域只有一张表且非出口层全档判红():
     assert in_scope("routers.bank_reconcile", EXPORT_SCOPE)
     assert in_scope("commands.orders._sale", EXPORT_SCOPE)
     for not_export in ("engine_bank_reconcile", "services.report_contract",
-                       "crud.finance.balance_sheet", "reports.inventory",
+                       "services.report_statements", "reports.inventory",
                        "policy.entity_profile", "mcp_server.tools", ""):
         assert not in_scope(not_export, EXPORT_SCOPE), (
             f"{not_export!r} 被判成出口层了——它的 L4 读取会绕过 TS02/AS-08")

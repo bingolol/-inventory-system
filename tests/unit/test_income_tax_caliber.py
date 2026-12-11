@@ -138,9 +138,9 @@ class TestMissingAccountNoGuess:
 
     def test_missing_account_raises_even_when_statement_is_available(self, db, monkeypatch):
         from errors import BusinessError, ErrorCode
-        import crud.finance.income_statement as income_statement_module
+        import services.report_statements as report_statements_module
 
-        monkeypatch.setattr(income_statement_module, "generate_income_statement",
+        monkeypatch.setattr(report_statements_module, "read_income_statement",
                             lambda *args, **kwargs: {})
 
         with pytest.raises(BusinessError) as exc:

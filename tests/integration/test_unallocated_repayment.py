@@ -406,14 +406,14 @@ def test_reversed_repayment_frees_transaction_for_relink(client, db):
 
 
 def test_linked_outflow_classified_as_financing_cf16(client, db):
-    from crud import generate_cash_flow_statement
+    from services.report_statements import read_cash_flow_statement
     bank_id = _seed_bank(client, Decimal("50000"))
     _create_advance(client, Decimal("12000"), "虚构垫付")
     tx_id = _record_outflow(client, bank_id, Decimal("10000"))
     client.post(UNALLOCATED_URL, json={"bank_transaction_id": tx_id}, headers=HU)
     db.expire_all()
 
-    result = generate_cash_flow_statement(db, 1, "2026-01-01", "2026-12-31")
+    result = read_cash_flow_statement(db, 1, "2026-01-01", "2026-12-31")
     assert Decimal(str(result["financing_activities"]["outflows"])) == Decimal("10000"), \
         "偿还个人垫付按 #216 归筹资活动，不得算进经营"
     assert Decimal(str(result["operating_activities"]["outflows"])) == Decimal("0"), \
@@ -425,7 +425,7 @@ def test_linked_outflow_classified_as_financing_cf16(client, db):
 
 
 def test_legacy_repayment_also_financing(client, db):
-    from crud import generate_cash_flow_statement
+    from services.report_statements import read_cash_flow_statement
     bank_id = _seed_bank(client, Decimal("50000"))
     advance_id = _create_advance(client, Decimal("12000"), "虚构垫付")
     repaid = client.post(f"/api/personal-advances/{advance_id}/repay", json={
@@ -433,6 +433,6 @@ def test_legacy_repayment_also_financing(client, db):
     }, headers=HU)
     assert repaid.status_code == 200, repaid.text
     db.expire_all()
-    result = generate_cash_flow_statement(db, 1, "2026-01-01", "2026-12-31")
+    result = read_cash_flow_statement(db, 1, "2026-01-01", "2026-12-31")
     assert Decimal(str(result["financing_activities"]["outflows"])) == Decimal("10000"), \
         "既有偿还路径同样归筹资：分类器与 enums 的 #216 口径必须一致"

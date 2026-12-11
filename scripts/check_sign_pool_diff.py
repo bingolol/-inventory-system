@@ -6,11 +6,12 @@
     python scripts/check_sign_pool_diff.py diff --a <改造前.json> --b <改造后.json>
 
 改造前的树用 `git archive <基点 SHA> | tar -x -C <临时目录>` 导出，不必再开 worktree。
+两棵树都必须包含 `services.report_statements`（报表收口后的基线），否则 dump 会 ImportError。
 夹具账本由 `scripts/seed_sign_pool_fixture.py` 建；`snapshot` 以 `mode=ro` 打开源库，
 源库全程只读，副本落在隔离工作区。
 
-`dump` 只读账本：报表引擎（DSL 路径）、legacy 直算路径、双路径对账、下钻组成项各算一遍，
-把结果规范化成字符串后落 JSON。两棵树的 JSON 逐字段相等即「数值没变」。
+`dump` 只读账本：报表引擎（DSL 路径）与双路径对账各算一遍，把结果规范化成
+字符串后落 JSON。两棵树的 JSON 逐字段相等即「数值没变」。
 """
 from __future__ import annotations
 
@@ -50,7 +51,6 @@ def _dump(tree: str, db_path: str, out_path: str) -> None:
 
     from datetime import datetime
 
-    from crud.finance import generate_balance_sheet, generate_income_statement
     from crud.finance._snapshot import LedgerSnapshot
     from database import SessionLocal
     from reports.definitions.balance_sheet import BALANCE_SHEET
@@ -83,9 +83,6 @@ def _dump(tree: str, db_path: str, out_path: str) -> None:
             recon_is = ReportReconciliation(db, sn_is, report_type="income_statement").reconcile(
                 INCOME_STATEMENT, values_for_reconcile(is_plain, INCOME_STATEMENT)).to_dict()
 
-            legacy_bs = generate_balance_sheet(db, account_id, "2026-07-15")
-            legacy_is = generate_income_statement(db, account_id, "2026-01-01", "2026-07-15")
-
             payload["cases"][key] = {
                 "engine_balance_sheet_trace": bs,
                 "engine_balance_sheet": bs_plain,
@@ -93,8 +90,6 @@ def _dump(tree: str, db_path: str, out_path: str) -> None:
                 "engine_income_statement_trace": is_trace,
                 "engine_income_statement": is_plain,
                 "reconcile_income_statement": recon_is,
-                "legacy_balance_sheet": legacy_bs,
-                "legacy_income_statement": legacy_is,
             }
     finally:
         db.close()

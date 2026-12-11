@@ -31,12 +31,10 @@ class Formula(Enum):
     EXPENSE_CATEGORY    = auto()   # 按费用单类别取数：科目 + Expense.category 归类
     BANK_FINANCIAL      = auto()   # 财务费用里已由银行流水确认的部分（利息）
     OPENING             = auto()   # 期初余额字段
-    ESCAPE_HATCH        = auto()   # 逃生口：自定义 resolver
+    TAX_BASE_PROFIT     = auto()   # 税基利润：复用 _profit.compute_cumulative_profit
     POSITIVE_PART       = auto()   # max(value, 0)
     NEGATIVE_PART       = auto()   # max(-value, 0)
-    OPENING_FALLBACK    = auto()   # 值=0 时兜底到期初
-    SUBACCOUNT_FALLBACK = auto()   # 主科目=0 时回退子科目
-    NEGATE              = auto()   # 取反：-value
+    NEGATE              = auto()   # 取反
     DUAL_SOURCE         = auto()   # 双口径 (internal wrapper)
     SQL_SOURCE          = auto()   # 第二条独立取数路径：具名查询函数引用（对账用）
 
@@ -210,9 +208,9 @@ def OPENING(key: str) -> Source:
     return Source(formula=Formula.OPENING, key=key, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
-def ESCAPE_HATCH(resolver: Callable) -> Source:
-    """逃生口：resolver(snapshot) -> (value, [ids])"""
-    return Source(formula=Formula.ESCAPE_HATCH, resolver=resolver, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
+def TAX_BASE_PROFIT() -> Source:
+    """利润总额（统一税基口径）：引擎内部复用 _profit.compute_cumulative_profit。"""
+    return Source(formula=Formula.TAX_BASE_PROFIT, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 
 def SQL_SOURCE(resolver: Callable[[SqlContext], Decimal], *, label: str) -> Source:
@@ -286,16 +284,6 @@ def PositivePart() -> Source:
 def NegativePart(*, abs: bool = False) -> Source:
     """max(-value, 0)，abs=True 返回绝对值"""
     return Source(formula=Formula.NEGATIVE_PART, abs=abs, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
-
-
-def OpeningFallback(opening_key: str) -> Source:
-    """值=0 时兜底到期初"""
-    return Source(formula=Formula.OPENING_FALLBACK, opening_key=opening_key, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
-
-
-def SubaccountFallback(sub_codes: List[str]) -> Source:
-    """主科目=0 时回退子科目合计"""
-    return Source(formula=Formula.SUBACCOUNT_FALLBACK, subaccount_codes=list(sub_codes), bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[])
 
 
 def Negate() -> Source:

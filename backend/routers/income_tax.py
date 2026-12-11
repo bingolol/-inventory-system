@@ -18,7 +18,7 @@ from utils import _d, Q2
 from utils.period import quarter_bounds
 from utils.price import minus, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
-from crud.finance.income_statement import generate_income_statement
+from services.report_statements import read_income_statement
 from policy.entity_profile import build_profile
 from services.taxpayer_history import resolve_identity_for_period
 from services.report_reads import require_report_field
@@ -40,7 +40,7 @@ def _calc_accounting_caliber(db: Session, account_id: int, start_date: datetime,
     利润表输出键缺失一律抛 TRUTH_SOURCE_FIELD_MISSING（#267）：这些字段要落进
     IncomeTaxReport 申报口径，缺键折 0 会算出负营业费用之类的假数。
     """
-    is_data = generate_income_statement(
+    is_data = read_income_statement(
         db, account_id,
         start_date.strftime("%Y-%m-%d"),
         (end_date - timedelta(days=1)).strftime("%Y-%m-%d")
