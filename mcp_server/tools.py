@@ -3262,50 +3262,72 @@ def _certify_prepare(arguments: dict) -> dict:
     invoice_id = arguments.get("invoice_id")
     if not invoice_id:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'invoice_id 必填'})
-    return {"invoice_id": invoice_id}
+    certification_date = (arguments.get("certification_date") or "").strip()
+    if not certification_date:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "certification_date 必填（YYYY-MM-DD）：认证日期是外部事实，必须由用户提供",
+                  "field": "certification_date"},
+            ai_instruction="STOP_RETRYING. 先向用户确认实际认证日期，再重试；不得用今天或任意日期代替。")
+    return {"invoice_id": invoice_id, "certification_date": certification_date}
 
 
 def _certify_preview(payload: dict) -> tool_spec.Preview:
-    return tool_spec.Preview(
-        extra={"invoice_id": payload["invoice_id"]},
-        accounting_hint=_CERTIFY_HINT,
-    )
-
-
-def _certify_execute(payload: dict) -> dict:
     import models
 
     invoice_id = payload["invoice_id"]
 
-    def _certify(db, aid):
+    def _read(db, aid):
         inv = db.query(models.Invoice).filter(
             models.Invoice.id == invoice_id,
             models.Invoice.account_id == aid,
         ).first()
         if not inv:
             raise BusinessError(code=ErrorCode.INVOICE_NOT_FOUND, data={'invoice_id': invoice_id})
-        if inv.direction != "in":
-            raise BusinessError(code=ErrorCode.INVOICE_CERTIFICATION_INVALID, data={'details': '只能认证进项发票 (direction=in)'})
-        if inv.invoice_type != "special":
-            raise BusinessError(code=ErrorCode.INVOICE_CERTIFICATION_INVALID, data={'details': '只能认证专票 (invoice_type=special)'})
-        if inv.certification_status_l3 == "certified":
-            return {"status": "already_certified", "invoice_no": inv.invoice_no}
-        inv.certification_status_l3 = "certified"
-        return {"status": "certified", "invoice_no": inv.invoice_no,
-                "tax_amount": float(inv.tax_amount_l1) if inv.tax_amount_l1 else 0}
+        return {
+            "invoice_no": inv.invoice_no,
+            "direction": inv.direction,
+            "invoice_type": inv.invoice_type,
+            "certification_status": inv.certification_status_l3,
+            # 税额缺值回 None，不显示 0（G-54）
+            "tax_amount": float(inv.tax_amount_l1) if inv.tax_amount_l1 is not None else None,
+        }
 
-    return tool_dispatcher.run_write(_certify)
+    facts = tool_dispatcher.run_readonly(_read)
+    return tool_spec.Preview(
+        extra={**facts, "invoice_id": invoice_id,
+               "certification_date": payload["certification_date"]},
+        accounting_hint=_CERTIFY_HINT,
+    )
+
+
+def _certify_execute(payload: dict) -> dict:
+    from commands.orders import CertifyInvoice
+
+    # 只走命令层：命令会校验方向/票种、要求认证日期、写审计，并对无票采购补记价税分离。
+    return tool_dispatcher.execute_command(
+        CertifyInvoice, invoice_id=payload["invoice_id"],
+        certification_date=payload["certification_date"])
 
 
 def _certify_shape(result, payload: dict) -> dict:
-    out = {"ok": True, "operation": "certify_invoice", "result": _safe_serialize(result)}
-    # 只有真正认证成功才给会计提示；重复认证保持原样（改造前该分支就没有提示）
-    if result["status"] == "certified":
-        # 税额缺值不能显示 0：0 会让用户以为「这张票没有进项税」，
-        # 与「系统没取到税额」是两件事（G-54）。
-        tax = result.get("tax_amount")
-        tax_text = tax if tax is not None else "（税额未取到，请核对发票）"
-        out["accounting_hint"] = f"发票 {result['invoice_no']} 认证完成，进项税 {tax_text} 可于下期抵扣。"
+    invoice = result
+    certification_date = getattr(invoice, "certification_date_l3", None)
+    # 税额缺值不回 0：0 会让用户以为「这张票没有进项税」（G-54）
+    tax = invoice.tax_amount_l1
+    out = {
+        "ok": True,
+        "operation": "certify_invoice",
+        "result": {
+            "status": "certified",
+            "invoice_id": invoice.id,
+            "invoice_no": invoice.invoice_no,
+            "certification_date": certification_date.isoformat() if certification_date else None,
+            "tax_amount": float(tax) if tax is not None else None,
+        },
+    }
+    tax_text = f"{float(tax):.2f}" if tax is not None else "（税额未取到，请核对发票）"
+    out["accounting_hint"] = f"发票 {invoice.invoice_no} 认证完成，进项税 {tax_text} 可于下期抵扣。"
     return out
 
 
@@ -3321,10 +3343,11 @@ CERTIFY_INVOICE = tool_spec.WriteTool(
 def certify_invoice(arguments: dict) -> dict:
     """认证进项发票（将认证状态改为 certified，使进项税可抵扣）。
 
-    调用路径: 直接更新 invoice.certification_status_l3
+    调用路径: dispatch(CertifyInvoice(invoice_id, certification_date))
 
     参数:
         invoice_id: int  发票ID
+        certification_date: str  认证日期 YYYY-MM-DD，必须由用户提供
     """
     return tool_spec.run(CERTIFY_INVOICE, arguments)
 
@@ -4345,15 +4368,18 @@ TOOL_TEMPLATES = [
         "name": "certify_invoice",
         "description": (
             "认证进项专票，认证后进项税额可于下期抵扣。"
-            "只能认证进项(direction=in)专票(invoice_type=special)。"
+            "只能认证进项(direction=in)专票(invoice_type=special)，销项票不需要认证。"
+            "认证日期是外部事实，必须由用户提供。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "invoice_id": {"type": "integer", "description": "发票 ID"},
+                "certification_date": {"type": "string",
+                                      "description": "认证日期 YYYY-MM-DD，从税务平台/勾选记录抄录，不自动填今天"},
                 "dry_run": {"type": "boolean", "default": False},
             },
-            "required": ["invoice_id"],
+            "required": ["invoice_id", "certification_date"],
         },
     },
     {

@@ -141,12 +141,18 @@ def get_invoice(invoice_id):
     return get(f"/api/invoices/{invoice_id}")
 
 
-def certify_invoice(invoice_id):
+def certify_invoice(invoice_id, certification_date):
     """认证进项专票（一般纳税人专用，普票无需认证）。
+
+    参数：
+        invoice_id: 发票 ID
+        certification_date: 认证日期 "YYYY-MM-DD"，必须由用户从勾选平台抄录，
+                            后端不会自动填今天，不传直接报错
 
     返回成功后该进项税额可抵扣。
     """
-    return post(f"/api/invoices/{invoice_id}/certify", {})
+    return post(f"/api/invoices/{invoice_id}/certify",
+                {"certification_date": certification_date})
 
 
 # === 端到端示例 ===
@@ -202,5 +208,5 @@ if __name__ == "__main__":
     print(f"   {inv2}")
 
     print("\n3. 认证专票（方式 A 的专票）")
-    cer = certify_invoice(inv_id)
+    cer = certify_invoice(inv_id, "2026-06-20")
     print(f"   {cer}")

@@ -1150,7 +1150,25 @@ class CreatePaymentHandler(CommandHandler):
                 description=advance_desc,
             )
 
-        post_journal(db, account_id, EntityType.PAYMENT.value, journal_source)
+        try:
+            post_journal(db, account_id, EntityType.PAYMENT.value, journal_source)
+        except BusinessError as exc:
+            # 公司付款无银行账户时会落到 1001 库存现金；空账本现金为 0，引擎抛余额不足。
+            # 余额硬校验不改，但错误要说清三条出路，不能让用户看到「库存现金不足」无从下手。
+            if (bank_account_id is None
+                    and (exc.data or {}).get("accounting_code") == "INSUFFICIENT_BALANCE"):
+                raise BusinessError(
+                    code=exc.code,
+                    data={
+                        **exc.data,
+                        "details": "账本没有可用的付款资金来源：没有指定银行账户，库存现金余额也不足。"
+                                   "请先开户并录期初余额（1002），或先录库存现金期初（1001）；"
+                                   "个人代垫请改用 payment_method=private_advance。",
+                    },
+                    ai_instruction="STOP_RETRYING. 付款不能凭空发生。先问用户：开户并录期初余额、"
+                                   "录库存现金期初，还是这笔钱实际是个人垫付（private_advance）。",
+                ) from exc
+            raise
 
         db.flush()
         log_note = f"创建付款: {data.payment_type} {data.amount}"
