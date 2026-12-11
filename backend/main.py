@@ -930,7 +930,7 @@ if __name__ == "__main__":
     # ── 工作区排他锁：同一工作区只允许一个进程写账 ──
     # 端口探测只拦「同端口」的第二个后端；MCP 走 stdio 不占端口，必须靠这把锁。
     from instance_lock import acquire_or_exit
-    _instance_lock = acquire_or_exit("主程序（HTTP 后端）")
+    _instance_lock = acquire_or_exit("main")
 
     import sys
     import uvicorn

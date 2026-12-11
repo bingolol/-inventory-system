@@ -277,13 +277,14 @@ async def main():
     from instance_lock import InstanceAlreadyRunning, InstanceLock
 
     try:
-        instance_lock = InstanceLock(role="MCP server").acquire()
+        instance_lock = InstanceLock(role="mcp").acquire()
     except InstanceAlreadyRunning as running:
         holder = running.holder
         print(
-            f"inventory-mcp 未启动：本工作区已被 "
-            f"{holder.get('role') or '另一个进程'}（PID {holder.get('pid') or '未知'}）占用。"
-            f"同一工作区同一时间只允许一个进程写账，请先关闭它。",
+            f"inventory-mcp 未启动：本工作区已有另一个 MCP 在运行"
+            f"（PID {holder.get('pid') or '未知'}）。"
+            f"同一工作区同一角色只允许一个进程；桌面版主程序不受此限，可同时运行。"
+            f"请先关闭正在使用 MCP 的 AI 工具（如 Qoder）。",
             file=sys.stderr,
         )
         sys.exit(1)

@@ -1,87 +1,110 @@
-"""实例锁：同一工作区同一时刻只允许一个进程持锁。
+"""实例锁：同一工作区的同一角色只允许一个进程，角色之间可以并存。
 
-判据不靠读代码推断：
-- 第一个锁能拿到，第二个拿不到并抛 InstanceAlreadyRunning
-- 占用者信息（PID/用途）能被失败方读到，用于提示文案
-- 释放后可以重新拿到（进程退出即释放，不留死锁）
+要守住的两件事：
+1. 主程序与 MCP 必须能同时跑（它们是一个实例的两个部件，不是两个实例）
+2. 同类进程不能有第二个（又开一个桌面版、或 AI 工具重复拉起 MCP）
 """
+import json
 import os
-import tempfile
 from pathlib import Path
 
 import pytest
 
-from instance_lock import (
-    InstanceAlreadyRunning, InstanceLock, LOCK_FILE_NAME,
-)
+from instance_lock import InstanceAlreadyRunning, InstanceLock, ROLES
 
 
 @pytest.fixture
 def workspace(tmp_path):
-    """独立工作区：每个用例一个临时目录，互不干扰。"""
     return str(tmp_path)
 
 
-class Test排他:
-    def test_第二个锁拿不到(self, workspace):
-        first = InstanceLock(role="主程序", workspace_root=workspace).acquire()
+class Test角色内互斥:
+    def test_第二个主程序拿不到锁(self, workspace):
+        first = InstanceLock(role="main", workspace_root=workspace).acquire()
         try:
             with pytest.raises(InstanceAlreadyRunning) as blocked:
-                InstanceLock(role="MCP server", workspace_root=workspace).acquire()
-            # 提示要能说清是谁占着，否则用户不知道该关哪个
-            assert blocked.value.holder.get("role") == "主程序"
+                InstanceLock(role="main", workspace_root=workspace).acquire()
             assert blocked.value.holder.get("pid") == os.getpid()
         finally:
             first.release()
 
-    def test_释放后可以重新拿到(self, workspace):
-        first = InstanceLock(role="主程序", workspace_root=workspace).acquire()
-        first.release()
-
-        again = InstanceLock(role="MCP server", workspace_root=workspace).acquire()
+    def test_第二个mcp拿不到锁(self, workspace):
+        first = InstanceLock(role="mcp", workspace_root=workspace).acquire()
         try:
-            assert again.role == "MCP server"
+            with pytest.raises(InstanceAlreadyRunning):
+                InstanceLock(role="mcp", workspace_root=workspace).acquire()
+        finally:
+            first.release()
+
+    def test_释放后可以重新拿到(self, workspace):
+        InstanceLock(role="main", workspace_root=workspace).acquire().release()
+        again = InstanceLock(role="main", workspace_root=workspace).acquire()
+        try:
+            assert again.role == "main"
         finally:
             again.release()
 
+
+class Test角色间并存:
+    def test_主程序与mcp可以同时持锁(self, workspace):
+        """这条是核心判据：一个实例的两个部件必须能同时跑。"""
+        main_lock = InstanceLock(role="main", workspace_root=workspace).acquire()
+        try:
+            mcp_lock = InstanceLock(role="mcp", workspace_root=workspace).acquire()
+            try:
+                assert main_lock.role == "main"
+                assert mcp_lock.role == "mcp"
+            finally:
+                mcp_lock.release()
+        finally:
+            main_lock.release()
+
     def test_不同工作区互不影响(self, tmp_path):
-        """锁的粒度是工作区：两个库各自可以有一个进程持锁。"""
+        """锁的粒度是工作区：两个库各自可以有一个主程序。"""
         a = tmp_path / "ws-a"
         b = tmp_path / "ws-b"
         a.mkdir()
         b.mkdir()
 
-        lock_a = InstanceLock(role="主程序", workspace_root=str(a)).acquire()
-        lock_b = InstanceLock(role="MCP server", workspace_root=str(b)).acquire()
+        lock_a = InstanceLock(role="main", workspace_root=str(a)).acquire()
+        lock_b = InstanceLock(role="main", workspace_root=str(b)).acquire()
         try:
-            assert lock_a.role == "主程序"
-            assert lock_b.role == "MCP server"
+            assert lock_a.role == lock_b.role == "main"
         finally:
             lock_a.release()
             lock_b.release()
 
 
 class Test占用者信息:
-    def test_占用者信息落在sidecar而不是锁文件(self, workspace):
-        """Windows 锁住文件后别的进程连读都读不了，所以身份必须写在旁边。"""
-        lock = InstanceLock(role="主程序", workspace_root=workspace).acquire()
+    def test_占用者信息落在sidecar(self, workspace):
+        """Windows 锁住文件后别人连读都读不了，身份必须写在旁边。"""
+        lock = InstanceLock(role="main", workspace_root=workspace).acquire()
         try:
-            lock_path = Path(workspace) / LOCK_FILE_NAME
+            lock_path = Path(workspace) / "instance.main.lock"
             owner_path = lock_path.with_suffix(lock_path.suffix + ".owner")
             assert lock_path.exists()
-            assert owner_path.exists(), "占用者信息应写在 .owner 文件"
-            import json
+            assert owner_path.exists()
             info = json.loads(owner_path.read_text(encoding="utf-8"))
-            assert info["role"] == "主程序"
+            assert info["role"] == "main"
             assert info["pid"] == os.getpid()
+            assert info["label"] == ROLES["main"][1]
         finally:
             lock.release()
 
-    def test_锁文件只占一位不写内容(self, workspace):
-        """锁文件只承载「有没有人持锁」，不写身份——写进去别人也读不到。"""
-        lock = InstanceLock(role="主程序", workspace_root=workspace).acquire()
+    def test_两个角色的锁文件互不覆盖(self, workspace):
+        main_lock = InstanceLock(role="main", workspace_root=workspace).acquire()
+        mcp_lock = InstanceLock(role="mcp", workspace_root=workspace).acquire()
         try:
-            lock_path = Path(workspace) / LOCK_FILE_NAME
-            assert lock_path.stat().st_size <= 1
+            main_owner = Path(workspace) / "instance.main.lock.owner"
+            mcp_owner = Path(workspace) / "instance.mcp.lock.owner"
+            assert json.loads(main_owner.read_text(encoding="utf-8"))["role"] == "main"
+            assert json.loads(mcp_owner.read_text(encoding="utf-8"))["role"] == "mcp"
         finally:
-            lock.release()
+            main_lock.release()
+            mcp_lock.release()
+
+
+class Test参数校验:
+    def test_未知角色明确拒绝(self, workspace):
+        with pytest.raises(ValueError, match="未知角色"):
+            InstanceLock(role="frontend", workspace_root=workspace)
