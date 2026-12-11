@@ -24,7 +24,7 @@ import time
 import pytest
 from helpers import get_entity_id, extract_data, get_stock, make_headers
 
-HEADERS = make_headers("e2e_test")
+HEADERS = make_headers("user")
 UNIQUE = str(int(time.time()))[-6:]
 
 

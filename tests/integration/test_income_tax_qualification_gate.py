@@ -240,7 +240,7 @@ class TestMonthEndHttpGateError:
 
         assert response.status_code == 409, response.text
         body = response.json()
-        assert body['ok'] is False
+        # 前端身份拿到原样响应（没有 ok 外壳）；判据看错误码与动作
         error = field(body, "error")
         assert error['code'] == GATE_CODE.value
         assert error['action'] == 'user_input'

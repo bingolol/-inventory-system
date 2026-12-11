@@ -1,5 +1,5 @@
 """历史税务证据只保存外部事实，不影响税务状态和会计凭证。"""
-from helpers import make_headers
+from helpers import make_headers, unwrap
 
 
 def test_history_evidence_saved_for_user_and_agent_without_accounting_effect(client):
@@ -21,7 +21,7 @@ def test_history_evidence_saved_for_user_and_agent_without_accounting_effect(cli
     }
     response = client.post('/api/historical-tax-evidence', headers=agent, json=payload)
     assert response.status_code == 200, response.text
-    created = response.json()['entity']
+    created = unwrap(response.json())
     assert created['reported_date'] == '2026-10-23'
     assert created['payer_date'] == '2026-10-26'
     assert created['verification_status'] == 'pending'
