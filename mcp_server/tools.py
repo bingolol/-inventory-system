@@ -277,8 +277,18 @@ def _business_command(arguments, command, schema=None):
     if schema:
         try:
             payload = schema.model_validate(payload).model_dump(mode='json', exclude_unset=True)
-        except ValidationError:
-            raise BusinessError(code=ErrorCode.INTAKE_PARAMETERS_INVALID)
+        except ValidationError as error:
+            # 校验详情（含合法值、字段路径）随错误返回，agent 不必回头读源码找判据。
+            # 风格沿用本文件其他 except ValidationError：data.fields 带 field/type，
+            # 额外带 msg——合法值枚举就在 msg 里（如 purpose 的合法值）。
+            raise BusinessError(
+                code=ErrorCode.INTAKE_PARAMETERS_INVALID,
+                data={'fields': [
+                    {'field': '.'.join(str(part) for part in item['loc']),
+                     'type': item['type'], 'msg': item['msg']}
+                    for item in error.errors()
+                ]},
+            ) from error
     row = tool_dispatcher.execute_command(command, intake_id=_intake_id(arguments), **payload)
     return BusinessOut.model_validate(row).model_dump(mode='json')
 
@@ -6355,11 +6365,11 @@ TOOL_TEMPLATES += [
      'inputSchema': TaxCheckInput.model_json_schema()},
     {'name': 'get_intake_business', 'description': '读取当前账本资料的已确认事实、版本和真正缺失项。只询问缺失信息；草稿和预演均不是已入账。',
      'inputSchema': _business_tool_schema()},
-    {'name': 'save_intake_business_facts', 'description': '保存用户明确确认的实际日期、用途、收付款、垫付人等事实。须携带读取到的版本；未知字段不填、票面不得推断为交付或付款。只保存，不入账。',
+    {'name': 'save_intake_business_facts', 'description': '保存用户明确确认的实际日期、用途、收付款、垫付人等事实。须携带版本：首次保存传 expected_revision=0，之后用 get_intake_business 返回的 revision，版本不符报 INTAKE_FACTS_STALE。未知字段不填、票面不得推断为交付或付款。purpose 必须填系统枚举值，不能用中文业务词：销售只接受 resale（实物转售）或 service（服务），固定资产只接受 self_use；其余按校验错误返回的合法值选择。只保存，不入账。',
      'inputSchema': _business_tool_schema(SaveFactsInput)},
-    {'name': 'preview_intake_business', 'description': '使用已保存事实预演同一受控业务，展示日期、库存、往来和凭证。回滚预演业务，不产生正式记录。失败原因需要处理后重新预演。',
+    {'name': 'preview_intake_business', 'description': '使用已保存事实预演同一受控业务，展示日期、库存、往来和凭证。回滚预演业务，不产生正式记录。返回的 preview_token 仅供本次预演：事实、票面、库存或往来一变即失效；连续入账多单时每单都要重新预演取新 token，不能复用之前的。失败原因处理后也要重新预演。',
      'inputSchema': _business_tool_schema()},
-    {'name': 'execute_intake_business', 'description': '仅在用户明确确认当前预演后执行入账，必须使用该预演标识。检查status为executed及真实业务/凭证编号后才可报告成功。failed表示失败，不能重试旧标识或谎报完成。',
+    {'name': 'execute_intake_business', 'description': '仅在用户明确确认当前预演后执行入账，必须使用本次 preview_intake_business 返回的 preview_token。该标识一次性：上一单执行会改变库存等状态，使下一单旧标识失效并报 INTAKE_PREVIEW_STALE，须重新预演再执行。检查status为executed及真实业务/凭证编号后才可报告成功。failed表示失败，不能重试旧标识或谎报完成。',
      'inputSchema': _business_tool_schema(ExecuteBusinessInput)},
     {'name': 'update_invoice_intake',
      'description': (
@@ -6379,8 +6389,8 @@ TOOL_TEMPLATES += [
              "counterparty_name": "交易方名称（取原件）",
              "seller_name": "销售方名称（取原件；票面有就填）",
              "buyer_name": "购买方名称（取原件；票面有就填）",
-             "issue_date": "开票日期 YYYY-MM-DD（取票面，不要用今天）",
-             "business_date": "业务发生日期 YYYY-MM-DD；票面认不出时问用户",
+             "issue_date": "开票日期，必须 RFC3339 带时区，如 2026-12-08T00:00:00Z（日期取票面，不要用今天；只给 YYYY-MM-DD 或不带时区会被工具层拒绝）",
+             "business_date": "业务发生日期，同样用 RFC3339 带时区，如 2026-12-08T00:00:00Z；票面认不出时问用户",
              "tax_rate": "税率（0-1 之间的小数，如 0.13）",
              "amount_with_tax": "价税合计（取票面）",
              "tax_amount": "税额（取票面；红字为负）",

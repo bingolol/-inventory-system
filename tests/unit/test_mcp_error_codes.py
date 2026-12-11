@@ -195,3 +195,91 @@ def test_switch_taxpayer_type_schema_requires_effective_date():
     assert set(schema["properties"]) == {"taxpayer_type", "effective_date", "dry_run"}
     assert "必须具体到日" in schema["properties"]["effective_date"]["description"]
     assert "不接受仅月份" in template["description"]
+
+
+def test_intake_face_incomplete_message_carries_missing_fields():
+    """票面不完整时把缺失字段回给助手，不必回头读 REQUIRED_POSTING_FIELDS。"""
+    missing = ['invoice_no', 'issue_date', 'tax_amount']
+    error = BusinessError(
+        code=ErrorCode.INTAKE_FACE_INCOMPLETE,
+        data={'fields': '、'.join(missing), 'missing_fields': missing},
+    )
+    for field in missing:
+        assert field in error.message
+    assert error.data['missing_fields'] == missing
+
+
+@pytest.mark.parametrize("relative_path", [
+    "backend/services/intake_business.py",
+    "backend/commands/intake_commands.py",
+])
+def test_intake_face_incomplete_raises_with_fields(relative_path):
+    """两个抛出点都要把 fields 放进 data；只放 action_data 不会渲染进文案。"""
+    path = Path(__file__).resolve().parents[2] / relative_path
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == 'BusinessError'
+        and any(isinstance(kw.value, ast.Attribute)
+                and kw.value.attr == 'INTAKE_FACE_INCOMPLETE'
+                for kw in node.keywords if kw.arg == 'code')
+    ]
+    assert calls, f'{relative_path} 未找到 INTAKE_FACE_INCOMPLETE 抛出点'
+    for node in calls:
+        data = next((kw.value for kw in node.keywords if kw.arg == 'data'), None)
+        assert isinstance(data, ast.Dict), f'{relative_path}:{node.lineno} 缺少 data'
+        keys = {key.value for key in data.keys if isinstance(key, ast.Constant)}
+        assert {'fields', 'missing_fields'} <= keys, (
+            f'{relative_path}:{node.lineno} 的 data 缺字段: {keys}')
+
+
+def test_intake_product_invalid_message_carries_judgement():
+    """产品判据错误要说清用途与库存管理的对应关系，不让助手猜。"""
+    reason = '产品“A4纸”的库存管理设置与用途“resale”不符，应选管理库存（track_inventory=true）的产品'
+    error = BusinessError(
+        code=ErrorCode.INTAKE_PRODUCT_INVALID,
+        data={'reason': reason, 'product_id': 7, 'purpose': 'resale',
+              'expected_track_inventory': True},
+    )
+    assert reason in error.message
+    assert error.data['expected_track_inventory'] is True
+
+
+def test_business_validation_error_exposes_field_paths_and_legal_values():
+    """非法用途的合法值在 Pydantic msg 里，必须随 data.fields 出给助手。"""
+    from mcp_server.tools import _business_command
+    from schemas.intake_business import SaveFactsInput
+
+    with pytest.raises(BusinessError) as exc:
+        _business_command(
+            {'intake_id': 1, 'expected_revision': 0,
+             'changes': {'purpose': '办公用品销售'}},
+            object(), SaveFactsInput,
+        )
+    assert exc.value.code is ErrorCode.INTAKE_PARAMETERS_INVALID
+    purpose_error = next(
+        field for field in exc.value.data['fields']
+        if field['field'] == 'changes.purpose')
+    assert purpose_error['type'] == 'value_error'
+    assert '合法值' in purpose_error['msg']
+    assert 'resale' in purpose_error['msg']
+
+
+def test_intake_tool_descriptions_expose_judgements():
+    """录账工具说明要自带判据：枚举、一次性令牌、RFC3339 日期。"""
+    import json
+
+    from mcp_server import tools
+
+    descriptions = {item['name']: item['description']
+                    for item in tools.TOOL_TEMPLATES}
+    facts = descriptions['save_intake_business_facts']
+    assert 'resale' in facts and 'service' in facts
+    assert 'expected_revision' in facts
+    assert 'preview_token' in descriptions['preview_intake_business']
+    execute = descriptions['execute_intake_business']
+    assert 'preview_token' in execute and 'INTAKE_PREVIEW_STALE' in execute
+    update = next(item for item in tools.TOOL_TEMPLATES
+                  if item['name'] == 'update_invoice_intake')
+    assert '2026-12-08T00:00:00Z' in json.dumps(update, ensure_ascii=False)
