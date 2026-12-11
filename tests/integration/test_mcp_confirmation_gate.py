@@ -14,6 +14,18 @@ from errors import BusinessError
 from helpers import get_account_id
 
 
+@pytest.fixture(autouse=True)
+def _no_auto_confirm():
+    """本文件验证确认闸本身，必须让闸真的拦下来。"""
+    from commands import confirmation
+
+    token = confirmation._auto_confirm.set(False)
+    try:
+        yield
+    finally:
+        confirmation._auto_confirm.reset(token)
+
+
 @pytest.fixture
 def mcp(client, fresh_tables, db):
     from mcp_server import account_context, tools

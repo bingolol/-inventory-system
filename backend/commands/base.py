@@ -197,11 +197,15 @@ def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
     """
     from .confirmation import (
         ConfirmationRequired, PendingCommand, TOKEN_TTL, declaration_for,
-        new_token, pending_command_store, serialize_command,
+        is_auto_confirmed, new_token, pending_command_store, serialize_command,
     )
 
     declaration = declaration_for(cmd)
     if declaration is None:
+        return
+
+    # 测试与内部编排可在作用域内声明「用户已确认」；生产路径没有开关可开
+    if is_auto_confirmed():
         return
 
     token = getattr(cmd, "confirm_token", None)

@@ -25,6 +25,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import time
 import uuid
@@ -33,6 +34,17 @@ from typing import Any, Optional
 
 # 令牌有效期（秒）：与既有 HTTP 确认闸保持一致的用户体验
 TOKEN_TTL = 300
+
+# 「本轮调用视为用户已确认」的开关，只给测试与内部编排用。
+# 系统只有前端与 MCP 两个操作入口，不可逆操作要人确认；测试扮演的正是
+# 「用户点了确认」的那个前端，所以它们不该为了过闸把每条用例都改成两步。
+# 生产代码不设置它——没有环境变量、没有配置项，只能由代码显式进出作用域。
+_auto_confirm: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "confirm_auto_confirm", default=False)
+
+
+def is_auto_confirmed() -> bool:
+    return _auto_confirm.get()
 
 
 @dataclass(frozen=True)
@@ -208,14 +220,17 @@ class PendingCommandStore:
     TABLE = "pending_command_confirms"
 
     def __init__(self) -> None:
-        self._table_checked = False
+        # 记录「在哪个库上建过表」而不是布尔值：测试与多工作区会切库，
+        # 布尔缓存会让新库里没有表却以为已建好（no such table）。
+        self._table_db: Optional[str] = None
 
     def _ensure_table(self) -> None:
-        if self._table_checked:
-            return
         from middleware.confirm_middleware import _bypass_write_guard
         from sqlalchemy import text
 
+        db_key = self._current_db_key()
+        if self._table_db == db_key:
+            return
         with _bypass_write_guard(), self._engine_connect() as conn:
             conn.execute(text(
                 "CREATE TABLE IF NOT EXISTS " + self.TABLE + " ("
@@ -229,7 +244,16 @@ class PendingCommandStore:
                 ")"
             ))
             conn.commit()
-        self._table_checked = True
+        self._table_db = db_key
+
+    @staticmethod
+    def _current_db_key() -> str:
+        """当前库的标识：引擎 URL 变化即视为换了库。"""
+        from database import _engine
+        try:
+            return str(_engine.url)
+        except Exception:  # pragma: no cover - 引擎未就绪时按「未知库」处理
+            return "unknown"
 
     def _engine_connect(self):
         from database import _engine
