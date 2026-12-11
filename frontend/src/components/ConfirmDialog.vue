@@ -17,8 +17,8 @@
       </el-alert>
       <div class="confirm-detail">
         <div class="detail-row" v-for="item in pendingItems" :key="item.confirm_token">
-          <el-tag :type="item.method === 'DELETE' ? 'danger' : 'warning'" size="small">
-            {{ item.method }}
+          <el-tag :type="item.kind === 'command' ? 'warning' : (item.method === 'DELETE' ? 'danger' : 'warning')" size="small">
+            {{ item.kind === 'command' ? 'AI 操作' : item.method }}
           </el-tag>
           <span class="detail-summary">{{ item.summary }}</span>
           <div class="detail-actions">
@@ -62,10 +62,13 @@ const pollPending = async () => {
     for (const item of pendingItems.value) {
       if (item._loading) loadingMap[item.confirm_token] = true
     }
-    pendingItems.value = items.map(item => ({
-      ...item,
-      _loading: loadingMap[item.confirm_token] || false
-    }))
+    // 已批准的项不再展示：AI 带令牌重试后命令才会落地，留在框里会一直挂在屏幕上
+    pendingItems.value = items
+      .filter(item => !item.approved)
+      .map(item => ({
+        ...item,
+        _loading: loadingMap[item.confirm_token] || false
+      }))
     visible.value = pendingItems.value.length > 0
   } catch (e) {
     console.error('轮询待确认请求失败:', e)
@@ -76,8 +79,13 @@ const pollPending = async () => {
 const handleConfirm = async (item) => {
   item._loading = true
   try {
-    const res = await api.post(`/confirm/${item.confirm_token}`)
-    ElMessage.success(`${item.summary} 执行成功`)
+    await api.post(`/confirm/${item.confirm_token}`)
+    if (item.kind === 'command') {
+      // 命令形状：这一步只代表「用户允许」，真正的执行由 AI 带令牌重试触发
+      ElMessage.success(`已允许：${item.summary}。请回到对话让 AI 继续，命令落地后才生效`)
+    } else {
+      ElMessage.success(`${item.summary} 执行成功`)
+    }
     // 从列表中移除
     pendingItems.value = pendingItems.value.filter(i => i.confirm_token !== item.confirm_token)
     visible.value = pendingItems.value.length > 0
