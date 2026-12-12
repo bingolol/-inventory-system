@@ -147,6 +147,26 @@ class TestMissingAccountNoGuess:
             generate_income_tax_prepayment(db, 999, 2026, 1)
         assert exc.value.code == ErrorCode.ACCOUNT_NOT_FOUND
 
+    @pytest.mark.parametrize("missing_key", [
+        "revenue", "cost_of_goods_sold", "tax_surcharges",
+        "total_operating_expenses", "gross_profit_total",
+    ])
+    def test_missing_statement_field_raises_instead_of_zero(self, db, seed_data, monkeypatch, missing_key):
+        """利润表缺任何一个底数键都报 TRUTH_SOURCE_FIELD_MISSING，不按 0 算出预缴表。"""
+        from errors import BusinessError, ErrorCode
+        import services.report_statements as report_statements_module
+
+        full = {"revenue": Decimal("10000"), "cost_of_goods_sold": Decimal("5000"),
+                "tax_surcharges": Decimal("300"), "total_operating_expenses": Decimal("2300"),
+                "gross_profit_total": Decimal("2700")}
+        monkeypatch.setattr(report_statements_module, "read_income_statement",
+                            lambda *args, **kwargs: {k: v for k, v in full.items() if k != missing_key})
+
+        with pytest.raises(BusinessError) as exc:
+            generate_income_tax_prepayment(db, 1, 2026, 1)
+        assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+        assert exc.value.data["field"] == missing_key
+
 
 class TestGeneralTaxpayerSmallMicroConvergence:
     """GT-D02：一般纳税人身份 + 利润 ≤300 万，月结与 A200000 必须同一口径。
