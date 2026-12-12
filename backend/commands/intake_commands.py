@@ -430,7 +430,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
                 )
                 return {"intake": intake, EntityType.INVOICE.value: existing_invoice, "already_posted": True}
 
-        missing = missing_posting_fields(intake)
+        missing = missing_posting_fields(intake, line_rates=bool(cmd.items))
         if missing:
             raise BusinessError(
                 code=ErrorCode.INTAKE_FACE_INCOMPLETE,

@@ -97,8 +97,10 @@ def _intakes(db, account_id, as_of):
         if (business and business.status == 'executed') or intake.status in (IntakeStatus.POSTED, IntakeStatus.LINKED):
             continue
         facts = business.facts if business else {}
-        missing = missing_fact_fields(facts)
-        face = missing_posting_fields(intake) if facts.get('business_kind') != EntityType.EXPENSE.value or facts.get('has_invoice') else []
+        from services.intake_business import input_tax_deductible
+        missing = missing_fact_fields(facts, input_tax_deductible(db, account_id, intake, facts))
+        face = (missing_posting_fields(intake, line_rates=bool(facts.get('items')))
+                if facts.get('business_kind') != EntityType.EXPENSE.value or facts.get('has_invoice') else [])
         kind = 'missing_facts' if missing or face or facts.get('delivery_completed') is False else 'unposted'
         status = 'execution_failed' if business and business.status == 'failed' else (
             'executing' if business and business.status == 'executing' else

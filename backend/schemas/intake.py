@@ -15,15 +15,23 @@ REQUIRED_POSTING_FIELDS = ("invoice_no",
     "invoice_type",
     "counterparty_name",
     "issue_date",
-    "tax_rate",
     "amount_with_tax",
     "tax_amount",
 )
 
 
-def missing_posting_fields(intake) -> List[str]:
-    """返回尚未补齐的必填票面字段名（命令层与输出模型共用同一实现）"""
-    return [name for name in REQUIRED_POSTING_FIELDS if getattr(intake, name, None) in (None, "")]
+def missing_posting_fields(intake, line_rates=None) -> List[str]:
+    """返回尚未补齐的必填票面字段名（命令层与输出模型共用同一实现）。
+
+    整票税率是单税率摘要，各行税率不同时为空，所以不排在必填清单里。入账时带不带
+    行税率决定它是否必填：带（采购、销售票的明细行）就不必填；不带（费用票、
+    固定资产票）时没有行税率可依，必须由票面给出。草稿阶段还不知道走哪种业务，
+    line_rates 传 None，不把整票税率列为缺失。
+    """
+    missing = [name for name in REQUIRED_POSTING_FIELDS if getattr(intake, name, None) in (None, "")]
+    if line_rates is False and getattr(intake, "tax_rate", None) in (None, ""):
+        missing.append("tax_rate")
+    return missing
 
 
 class IntakeDraftUpdate(BaseModel):

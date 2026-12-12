@@ -14,7 +14,8 @@ from schemas.payment import PaymentCreate
 from schemas.receipt import ReceiptCreate
 from schemas.personal_advance import PersonalAdvanceCreate
 from domain.line_tax import resolve_line_tax
-from services.intake_business import validate_business, last_move_id, voucher_summary
+from services.intake_business import (booking_facts, intake_tax_rate, validate_business,
+                                      last_move_id, voucher_summary)
 from services.payable_status import recalculate_payment_status
 from services.receivable_status import recalculate_sale_order_status
 from utils import Q2
@@ -26,10 +27,11 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
                  facts: dict, *, preview: bool = False) -> dict:
     """使用用户确认事实派发业务及结算命令，预演也走同一条路径。"""
     f = validate_business(db, account_id, intake, facts)
+    confirmed = booking_facts(facts, f)
     before_move = last_move_id(db, account_id)
     common_invoice = dict(account_id=account_id, operator=operator,
         invoice_no=intake.invoice_no, direction=intake.direction, invoice_type=intake.invoice_type,
-        tax_rate=intake.tax_rate,
+        tax_rate=intake_tax_rate(intake, f),
         tax_amount=intake.tax_amount, amount_with_tax=intake.amount_with_tax,
         counterparty_name=intake.counterparty_name, seller_name=intake.seller_name or '',
         buyer_name=intake.buyer_name or '', pdf_path=intake.file_path)
@@ -53,7 +55,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
                 certification_status='pending' if intake.invoice_type == 'special' else 'n_a', items=[], payment_method='company'), db)
     elif f.business_kind == EntityType.FIXED_ASSET.value:
         created = dispatch(CreateInvoiceWithFixedAsset(**common_invoice,
-            issue_date=intake.issue_date.date().isoformat(), confirmed_business=facts,
+            issue_date=intake.issue_date.date().isoformat(), confirmed_business=confirmed,
             asset_code=f.asset_code, asset_name=f.asset_name, start_date=f.asset_start_date.isoformat(),
             useful_life=f.useful_life, salvage_rate=f.salvage_rate, items=[],
             # 固资建卡的方向/票种来自收件票面（common_invoice）；折旧方法与资产状态
@@ -91,7 +93,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         amount_without_tax=intake.amount_without_tax, issue_date=intake.issue_date.date(),
         business_date=f.actual_date, items=items,
         purchase_order_action='auto_create' if f.business_kind == 'purchase' else None,
-        sale_order_action='auto_create' if f.business_kind == 'sale' else None, confirmed_business=facts,
+        sale_order_action='auto_create' if f.business_kind == 'sale' else None, confirmed_business=confirmed,
         certification_status=('certified' if f.input_tax_deducted else 'pending') if f.business_kind == 'purchase' and intake.invoice_type == 'special' else 'n_a',
         # 采购/销售票同上：垫付结算是 settlement 维度事实（CreatePersonalAdvance），
         # 单据侧按公司账套口径 company 记账，个人垫付须显式传 private_advance 才改写

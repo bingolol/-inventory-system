@@ -36,6 +36,7 @@ from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES,
                    PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES)
 from domain.purchase_purpose import resolve_inventory_account_code
+from domain.line_tax import summary_tax_rate
 from finance_integration import (
     PAYMENT_TYPE_SALARY, PAYMENT_TYPE_TAX, PAYMENT_TYPE_VALUES,
     resolve_payment_debit_account,
@@ -269,7 +270,6 @@ def get_intake_business(arguments: dict) -> dict:
 
 
 def _business_command(arguments, command, schema=None):
-    from schemas.intake_business import BusinessOut
     from pydantic import ValidationError
     payload = {key: value for key, value in arguments.items() if key != 'intake_id'}
     if schema is None and payload:
@@ -290,7 +290,9 @@ def _business_command(arguments, command, schema=None):
                 ]},
             ) from error
     row = tool_dispatcher.execute_command(command, intake_id=_intake_id(arguments), **payload)
-    return BusinessOut.model_validate(row).model_dump(mode='json')
+    from crud.intake_business import business_out
+    return tool_dispatcher.run_readonly(
+        lambda db, account_id: business_out(db, account_id, row).model_dump(mode='json'))
 
 
 def save_intake_business_facts(arguments: dict) -> dict:
@@ -1261,6 +1263,9 @@ def _invoice_face_data(arguments: dict) -> dict:
         raise invoice_input_error('items', '明细不含税合计与票面不含税金额不一致，请按票面核对',
                                   line_total=str(line_total), amount_without_tax=str(amount_without_tax))
 
+    # 整票税率是单税率摘要：各行税率相同时才存在，混合税率为空
+    summary = summary_tax_rate(item["tax_rate"] for item in issues)
+
     return {
         "invoice_no": invoice_no,
         "invoice_type": invoice_type,
@@ -1269,7 +1274,7 @@ def _invoice_face_data(arguments: dict) -> dict:
         "tax_amount": tax_amount,
         "amount_without_tax": amount_without_tax,
         "invoice_items": invoice_items,
-        "tax_rate": str(issues[0]["tax_rate"]),
+        "tax_rate": None if summary is None else str(summary),
     }
 
 
@@ -6626,7 +6631,7 @@ TOOL_TEMPLATES += [
              "buyer_name": "购买方名称（取原件；票面有就填）",
              "issue_date": "开票日期，必须 RFC3339 带时区，如 2026-12-08T00:00:00Z（日期取票面，不要用今天；只给 YYYY-MM-DD 或不带时区会被工具层拒绝）",
              "business_date": "业务发生日期，同样用 RFC3339 带时区，如 2026-12-08T00:00:00Z；票面认不出时问用户",
-             "tax_rate": "税率（0-1 之间的小数，如 0.13）",
+             "tax_rate": "整票税率（0-1 之间的小数，如 0.13）：各明细行税率相同时填；混合税率留空，入账时按明细行各自的税率，不要拿其中一行顶替",
              "amount_with_tax": "价税合计（取票面）",
              "tax_amount": "税额（取票面；红字为负）",
              "notes": "备注；没有就留空",

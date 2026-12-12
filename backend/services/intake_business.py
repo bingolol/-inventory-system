@@ -1,14 +1,16 @@
 """已确认事实到既有业务命令的编排；不提交事务，不根据票面猜测交付或支付。"""
 import hashlib
 import json
+from datetime import date
 from decimal import Decimal
 from sqlalchemy import func
 import models
 from models_finance import AccountMove, AccountPeriod, Ledger, LedgerAccount
-from schemas.intake_business import (BusinessFacts, assert_settlement_matches_kind,
+from schemas.intake_business import (BusinessFacts, asks_input_tax_deducted,
+                                     assert_settlement_matches_kind,
                                      missing_fact_fields, FACT_LABELS)
 from commands.intake_commands import missing_posting_fields
-from domain.line_tax import resolve_line_tax
+from domain.line_tax import resolve_line_tax, summary_tax_rate
 from errors import BusinessError, ErrorCode
 from services.taxpayer_history import resolve_identity_record
 from utils import Q2
@@ -19,18 +21,61 @@ from enums import (INTAKE_EXCLUDED_EXPENSE_CATEGORIES, INTAKE_EXPENSE_PURPOSE_VA
 from operation_result import EntityType
 
 
+def input_tax_deductible(db, account_id, intake, facts):
+    """这张票的进项税是否可能抵扣：专用发票，且账本在业务日期是一般纳税人。
+
+    事实还不够判定（业务类型、实际日期未定）或业务日期的身份无法确定时返回 False：
+    不可能或判定不了的抵扣不向用户追问。身份问题不在这里下结论，预演时由
+    validate_business 的身份解析照常报出。
+    """
+    if not asks_input_tax_deducted(facts) or intake.invoice_type != 'special':
+        return False
+    actual_date = facts.get('actual_date')
+    if not actual_date:
+        return False
+    account = db.get(models.Account, account_id)
+    try:
+        identity = resolve_identity_record(db, account, date.fromisoformat(str(actual_date)[:10]))
+    except BusinessError as error:
+        if error.code is ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED:
+            return False
+        raise
+    return identity['taxpayer_type_l3'] == 'general'
+
+
+def intake_tax_rate(intake, business):
+    """入账用的整票税率：票面给了单税率摘要就用它，否则由已确认的明细行税率汇总。"""
+    if intake.tax_rate is not None:
+        return intake.tax_rate
+    return summary_tax_rate([item.tax_rate for item in business.items or []])
+
+
+def booking_facts(facts, business):
+    """下游自动建单与记凭证按字典读取的入账事实。
+
+    用户确认的事实原样带上，再加进系统按身份与票种定下的进项抵扣事实
+    （validate_business 已把不可能抵扣的定为 False）——它们不写回用户确认的事实，
+    只在入账时按业务日期的身份解析一次。
+    """
+    return {**facts, 'input_tax_deducted': business.input_tax_deducted}
+
+
 def validate_business(db, account_id, intake, facts):
-    missing = missing_fact_fields(facts)
+    deductible = input_tax_deductible(db, account_id, intake, facts)
+    missing = missing_fact_fields(facts, deductible)
     if missing:
         raise BusinessError(code=ErrorCode.INTAKE_FACTS_INCOMPLETE, data={'fields': '、'.join(FACT_LABELS[key] for key in missing), 'missing_fields': missing})
     has_invoice = facts.get('business_kind') != EntityType.EXPENSE.value or facts.get('has_invoice')
-    missing_face_fields = missing_posting_fields(intake)
+    missing_face_fields = missing_posting_fields(intake, line_rates=bool(facts.get('items')))
     if has_invoice and missing_face_fields:
         raise BusinessError(
             code=ErrorCode.INTAKE_FACE_INCOMPLETE,
             data={'fields': '、'.join(missing_face_fields), 'missing_fields': missing_face_fields},
         )
     f = BusinessFacts.model_validate(facts)
+    if asks_input_tax_deducted(facts) and not deductible and f.input_tax_deducted is None:
+        # 不可能抵扣的票（小规模纳税人，或不是专用发票）：抵扣事实由身份与票种定为「未抵扣」
+        f.input_tax_deducted = False
     if not f.delivery_completed:
         raise BusinessError(code=ErrorCode.INTAKE_DELIVERY_PENDING)
     if f.business_kind == 'purchase' and (intake.direction != 'in' or f.purpose not in PURCHASE_PURPOSE_VALUES):

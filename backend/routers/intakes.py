@@ -34,7 +34,7 @@ from schemas.intake import (IntakeDraftUpdate, IntakeList, IntakeNotesUpdate, In
                             IntakePostRequest)
 from workspace import get_pdfs_dir
 from commands.intake_business_commands import SaveIntakeBusinessFacts, PreviewIntakeBusiness, ExecuteIntakeBusiness
-from crud.intake_business import read_business
+from crud.intake_business import business_out, read_business
 from schemas.intake_business import SaveFactsInput, BusinessOut, ExecuteBusinessInput
 
 router = APIRouter()
@@ -269,14 +269,14 @@ def save_intake_business_facts(intake_id: int, data: SaveFactsInput, db: Session
     row = dispatch(SaveIntakeBusinessFacts(account_id=account_id, operator=operator,
         intake_id=intake_id, expected_revision=data.expected_revision,
         changes=data.changes.model_dump(mode='json', exclude_unset=True)), db)
-    return BusinessOut.model_validate(row)
+    return business_out(db, account_id, row)
 
 
 @router.post('/{intake_id}/business/preview', response_model=BusinessOut)
 def preview_intake_business(intake_id: int, db: Session = Depends(get_db),
                             account_id: int = Depends(get_account_id), operator: str = Depends(get_operator)):
     row = dispatch(PreviewIntakeBusiness(account_id=account_id, operator=operator, intake_id=intake_id), db)
-    return BusinessOut.model_validate(row)
+    return business_out(db, account_id, row)
 
 
 @router.post('/{intake_id}/business/execute', response_model=BusinessOut)
@@ -284,4 +284,4 @@ def execute_intake_business(intake_id: int, data: ExecuteBusinessInput, db: Sess
                             account_id: int = Depends(get_account_id), operator: str = Depends(get_operator)):
     row = dispatch(ExecuteIntakeBusiness(account_id=account_id, operator=operator,
         intake_id=intake_id, preview_token=data.preview_token), db)
-    return BusinessOut.model_validate(row)
+    return business_out(db, account_id, row)

@@ -91,6 +91,18 @@ def summarize_lines(lines: Sequence[LineTax]) -> tuple[Decimal, Decimal, Decimal
     )
 
 
+def summary_tax_rate(rates: Sequence) -> Optional[Decimal]:
+    """整票税率（单税率摘要）：各行税率相同取该税率，混合税率或没有行时为空。
+
+    混合税率的票没有单一的整票税率，不能拿其中一行顶替——那会把一张多税率票
+    记成单税率票，发票列表与票面追溯都会显示错误的税率。
+    """
+    values = [_d(rate) for rate in rates if rate is not None]
+    if not values or any(value != values[0] for value in values):
+        return None
+    return values[0]
+
+
 def require_header_totals(
     lines: Sequence[LineTax],
     *,

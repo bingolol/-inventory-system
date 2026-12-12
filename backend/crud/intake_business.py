@@ -17,6 +17,22 @@ def get_business(db, account_id, intake_id):
     return db.query(IntakeBusiness).filter(IntakeBusiness.intake_id == intake_id).first()
 
 
+def business_out(db, account_id, row):
+    """业务事实行的对外形状。
+
+    缺失项里的「进项税是否已经抵扣」取决于账本身份与票种，事实行上没有这一列，
+    在这里判定后随行带进输出模型；没有事实行时业务类型未定，按不可能抵扣算。
+    """
+    from services.intake_business import input_tax_deductible
+
+    intake = require_intake(db, account_id, row.intake_id)
+    values = {name: getattr(row, name) for name in IntakeBusiness.__table__.columns.keys()}
+    return BusinessOut.model_validate(
+        {**values, 'input_tax_deductible': input_tax_deductible(db, account_id, intake, row.facts or {})})
+
+
 def read_business(db, account_id, intake_id):
     row = get_business(db, account_id, intake_id)
-    return BusinessOut.model_validate(row) if row else BusinessOut(intake_id=intake_id)
+    if row is None:
+        return BusinessOut(intake_id=intake_id, input_tax_deductible=False)
+    return business_out(db, account_id, row)

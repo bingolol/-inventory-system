@@ -65,7 +65,8 @@ class BusinessFacts(BaseModel):
     tax_amount: Optional[Decimal] = Field(None, ge=0, max_digits=12, decimal_places=2,
         description='用户确认的税额，不是价税合计。')
     input_tax_deducted: Optional[bool] = Field(None,
-        description='进项税是否已经抵扣。')
+        description='进项税是否已经抵扣。只有一般纳税人取得专用发票时才需要回答；'
+                    '其余情况由系统按账本身份与票种定为未抵扣，不用填。')
     input_tax_deduction_date: Optional[date] = Field(None,
         description='实际抵扣日期。')
     has_invoice: Optional[bool] = Field(None,
@@ -116,20 +117,31 @@ class BusinessFacts(BaseModel):
         return value
 
 
-def missing_fact_fields(facts):
+def asks_input_tax_deducted(facts):
+    """进项税抵扣事实是否属于这张票要回答的问题：只有采购与固定资产票。
+
+    费用票一律不可抵扣（validate_business 拒绝为真），这项事实对它没有可回答的取值。
+    """
+    return facts.get('business_kind') in ('purchase', EntityType.FIXED_ASSET.value)
+
+
+def missing_fact_fields(facts, input_tax_deductible):
+    """返回还没确认的事实字段名。
+
+    input_tax_deductible：按账本身份与票种，这张票的进项税是否可能抵扣
+    （services.intake_business.input_tax_deductible）。不可能抵扣时「进项税是否
+    已经抵扣」由系统定为否，不列为缺失，也就不向用户追问。
+    """
     required = ['business_kind', 'purpose', 'actual_date', 'delivery_completed', 'amount_with_tax', 'tax_amount', 'settlement']
     if facts.get('business_kind') in ('purchase', 'sale'):
         required += ['partner_id', 'items']
-    if facts.get('business_kind') in ('purchase', EntityType.FIXED_ASSET.value):
-        required += ['input_tax_deducted']
+    if asks_input_tax_deducted(facts) and input_tax_deductible:
+        required.append('input_tax_deducted')
     if facts.get('business_kind') == EntityType.FIXED_ASSET.value:
         required += ['partner_id', 'asset_code', 'asset_name', 'asset_start_date', 'useful_life', 'salvage_rate']
     if facts.get('business_kind') == EntityType.EXPENSE.value:
         required += ['has_invoice', 'expense_category', 'functional_category']
-        if facts.get('has_invoice'):
-            required += ['input_tax_deducted']
-    if facts.get('input_tax_deducted') and (facts.get('business_kind') in ('purchase', EntityType.FIXED_ASSET.value) or
-                                           (facts.get('business_kind') == EntityType.EXPENSE.value and facts.get('has_invoice'))):
+    if facts.get('input_tax_deducted') and asks_input_tax_deducted(facts):
         required += ['input_tax_deduction_date']
     if facts.get('settlement') in ('company', 'personal'):
         required += ['settlement_date', 'settlement_amount']
@@ -184,11 +196,14 @@ class BusinessOut(BaseModel):
     preview: Optional[dict] = None
     result: Optional[dict] = None
     last_error: Optional[dict] = None
+    # 按账本身份与票种算出的「进项税是否可能抵扣」，决定缺失项里有没有抵扣事实。
+    # 事实行上没有这一列，由读取方（crud.intake_business.business_out）带进来；不对外输出。
+    input_tax_deductible: bool = Field(exclude=True)
 
     @computed_field
     @property
     def missing_fields(self) -> list[str]:
-        return missing_fact_fields(self.facts)
+        return missing_fact_fields(self.facts, self.input_tax_deductible)
 
     @computed_field
     @property
