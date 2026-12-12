@@ -4,10 +4,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "backend"
 from decimal import Decimal
 import pytest
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, joinedload
+from sqlalchemy.orm import sessionmaker
 from database import Base
-import models, models_finance
-from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+import models
+from models_finance import AccountMoveLine, LedgerAccount
 
 
 @pytest.fixture

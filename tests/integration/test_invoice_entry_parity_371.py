@@ -21,7 +21,7 @@ import pytest
 
 from errors import BusinessError, ErrorCode
 from helpers import get_account_id, make_headers
-from models import Invoice, InvoiceItem
+from models import Invoice
 
 
 def _headers():

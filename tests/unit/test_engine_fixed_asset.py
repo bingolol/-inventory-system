@@ -2,8 +2,6 @@
 from datetime import date
 from decimal import Decimal
 import pytest
-import models
-import models_finance
 from models import FixedAsset, Account
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from engine_fixed_asset import FixedAssetEngine

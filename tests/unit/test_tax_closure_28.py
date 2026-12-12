@@ -10,7 +10,6 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func as sqlfunc
 
 import models
 import models_finance

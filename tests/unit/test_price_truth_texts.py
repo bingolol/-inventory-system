@@ -11,7 +11,6 @@
 from decimal import Decimal
 from pathlib import Path
 
-import pytest
 
 from utils.price import split_amounts, tax_from_rate, with_tax_from, without_tax_from
 

@@ -9,7 +9,7 @@
 import sys
 import pytest
 from decimal import Decimal
-from datetime import datetime, date
+from datetime import datetime
 from pathlib import Path
 
 # 把 backend 加入 sys.path

@@ -4,7 +4,7 @@ from datetime import date as date_obj, datetime
 from decimal import Decimal
 from models import Account, Payment, Receipt
 from models_finance import (
-    Ledger, LedgerAccount, LedgerAccountBalance, AccountMove, AccountMoveLine,
+    Ledger, LedgerAccount, AccountMove, AccountMoveLine,
     AccountPartialReconcile,
 )
 from accounting_engine import AccountingError

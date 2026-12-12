@@ -1,10 +1,9 @@
 """财务查询 API 集成测试"""
-import time
 import pytest
 from decimal import Decimal
 
 from factories import ensure_test_product
-from helpers import get_entity_id, make_headers
+from helpers import make_headers
 from factories import api_create_customer, api_create_supplier
 
 HEADERS = make_headers()

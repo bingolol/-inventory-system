@@ -9,7 +9,6 @@
 2. 唯一实现：`commands/orders/` 里只有一处 ORDER_DUPLICATE_PRODUCT 抛出点；
 3. 入口一致：HTTP 建票、收件执行、命令层对同一张违规票给同一个错误码。
 """
-from collections import Counter
 
 import pytest
 

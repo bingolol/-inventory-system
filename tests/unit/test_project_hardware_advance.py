@@ -10,12 +10,11 @@
 明细待核」必须跟着归集行与结转批次走，不能因为结转就把说明丢掉。
 """
 import uuid
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
-import models
 from account_codes import (
     BANK_DEPOSITS, MAIN_BUSINESS_COST, OTHER_PAYABLES, PRODUCTION_COST,
 )

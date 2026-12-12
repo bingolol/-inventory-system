@@ -18,7 +18,7 @@ import models
 from models_finance import Ledger
 from engine_bank import BankEngine
 from errors import BusinessError, ErrorCode
-from enums import FlowBusinessKind, derive_flow_category
+from enums import FlowBusinessKind
 
 
 @pytest.fixture

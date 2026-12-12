@@ -169,7 +169,7 @@ class Test列引用形式:
     def test_derives_源字段不接受字符串(self, clean_registry):
         """@derives 的 from_fields 与首参同一套契约：列引用 + import 期存在性校验"""
         from lineage import LineageDeclarationError, derives
-        from models import Inventory, StockMove
+        from models import Inventory
 
         with pytest.raises(LineageDeclarationError) as exc:
             derives(Inventory.quantity_l4,

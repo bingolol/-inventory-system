@@ -12,8 +12,6 @@ Behavior 9: 删除资产 → 关联发票清空
 Behavior 10: 发票金额计算使用 AccountingEngine
 """
 
-import sys
-import os
 import pytest
 from decimal import Decimal
 
@@ -36,7 +34,6 @@ def _extract_data(resp_json):
         return resp_json["data"]
     return resp_json
 
-from accounting_engine import AccountingEngine
 
 
 # 测试数据库（文件 SQLite，唯一路径）：临时库与会话工厂由 db_builder 一并返回，

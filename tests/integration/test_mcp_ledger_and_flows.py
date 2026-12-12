@@ -8,7 +8,6 @@ commands.finance_commands / commands.tax_evidence_commands / commands.personal_c
 
 返回形状按 OperationResult 实测：标识在 result.entity_id。
 """
-import uuid
 from decimal import Decimal
 
 import pytest

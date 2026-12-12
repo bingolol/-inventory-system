@@ -6,7 +6,6 @@ Behavior 3: 费用发生（权责发生制）
 Behavior 4: 费用付款
 """
 
-import os
 import pytest
 from decimal import Decimal
 

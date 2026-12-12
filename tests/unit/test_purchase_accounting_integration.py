@@ -6,7 +6,7 @@ purchase_order_action='auto_create'），禁止直接 CreateOrder。
 RED→GREEN loop 验证 Buyer 侧的采购行为能正确触发会计系统和库存引擎。
 """
 import pytest
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 
 from models import Account, Product, PurchaseOrder, PurchaseItem
@@ -15,7 +15,6 @@ from models_finance import (
 )
 from commands.base import dispatch
 from commands.orders import CreateInvoice, CancelOrder
-from enums import OrderStatus, PaymentMethod
 from models import StockMove
 from tests.factories import ensure_identity_baseline
 

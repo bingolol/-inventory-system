@@ -6,9 +6,7 @@
 3. 更新/删除操作返回 OperationResult
 """
 
-import os
 import pytest
-from decimal import Decimal
 
 from test_support.http_client import IsolatedTestClient as TestClient
 from helpers import add_order_action
@@ -16,7 +14,6 @@ from helpers import add_order_action
 from main import app
 from database import get_db, Base
 import database
-import models
 
 
 # 测试数据库：临时文件库与其会话工厂由 db_builder 一并返回，不再在导入期另建一个

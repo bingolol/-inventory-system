@@ -1,9 +1,7 @@
 """集成测试：小企业会计准则财务报表接口"""
-from decimal import Decimal
 import os
 import pytest
 import xlrd
-from io import BytesIO
 
 from helpers import make_headers, field
 

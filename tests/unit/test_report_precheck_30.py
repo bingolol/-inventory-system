@@ -6,7 +6,6 @@ from decimal import Decimal
 import pytest
 
 import models
-import models_finance
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
 from models import Payment
 from models_finance import AccountMove, AccountMoveLine, IncomeTaxDeclaration, Ledger, LedgerAccount

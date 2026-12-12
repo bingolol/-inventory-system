@@ -5,8 +5,7 @@ import pytest
 from decimal import Decimal
 from io import BytesIO
 from openpyxl import load_workbook
-from database import SessionLocal
-from helpers import get_account_id, uniq
+from helpers import uniq
 from factories import api_create_product, api_create_customer, api_create_supplier
 
 from helpers import make_headers

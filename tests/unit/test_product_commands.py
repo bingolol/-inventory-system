@@ -72,7 +72,6 @@ class TestProductCommands:
 
     def test_inventory_non_negative(self, command_db):
         """库存调整不能导致负数"""
-        from models import Product
         product = dispatch(CreateProduct(
             account_id=ACCOUNT_ID, operator=OPERATOR,
             name="负库存测试", sku="NEG-001",
@@ -213,7 +212,6 @@ class TestProductCommands:
 
     def test_create_product_duplicate_sku_rejected(self, command_db):
         """同一账本内 SKU 归一化后重复：拒绝并指出冲突商品。"""
-        from models import Product
         first = dispatch(CreateProduct(
             account_id=ACCOUNT_ID, operator=OPERATOR,
             name="编码冲突甲", sku="dup-sku-001",

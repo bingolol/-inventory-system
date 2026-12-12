@@ -5,7 +5,6 @@
 档2 补建——没有原期初但账套已有已过账业务凭证，期初晚于业务会重复计入。
 PUT/DELETE 由 readonly 中间件无条件 403（期初只支持重开，不提供改删命令入口）。
 """
-import pytest
 from commands.base import dispatch
 from commands.finance_commands import (
     CreateOpeningBalance,

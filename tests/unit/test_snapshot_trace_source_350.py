@@ -29,10 +29,9 @@ from models import Account, BankAccount, BankTransaction, Expense, Invoice, Prod
 from models_finance import (
     AccountMove, AccountMoveLine, Ledger, LedgerAccount, LedgerAccountBalance,
 )
-from services.report_assembly import CF_BANK_GROUP, CF_CASH_GROUP
+from services.report_assembly import CF_BANK_GROUP
 from services.report_facts import FactRequest
 from services.report_trace import SnapshotFactSource
-from helpers import field
 
 CHART = [
     ('1001', '库存现金', 'asset'),

@@ -8,7 +8,7 @@ import sys
 
 from events import EventBus, bus
 from main import app
-from middleware import invariant_check_middleware, logging_middleware, register_middleware
+from middleware import register_middleware
 from test_support.http_client import IsolatedTestClient
 
 _PROBE_EVENT = "test.event_bus.depth_probe"

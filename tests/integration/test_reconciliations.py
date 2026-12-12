@@ -1,7 +1,6 @@
 """集成测试：对账管理 (routers/reconciliations.py)"""
 import pytest
 from decimal import Decimal
-from database import SessionLocal
 from helpers import get_account_id, get_entity_id, make_headers
 from factories import api_create_customer, api_create_supplier, api_create_product, api_create_sale
 

@@ -20,7 +20,6 @@ from test_support.auth import test_auth_headers
 # 错位，表现为单跑绿、合跑红。
 import workspace
 
-import database
 from database import init_db, set_maintenance_mode
 
 # 账本身份基线的唯一实现在 test_support.accounts（e2e 与其它层共用一份）。

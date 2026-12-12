@@ -5,7 +5,6 @@
   单元测试 (DB):    factories.make_product(db, account_id)
 """
 import uuid
-from datetime import datetime, timedelta
 from decimal import Decimal
 
 from tests.helpers import get_entity_id, headers, uniq
@@ -130,9 +129,6 @@ def ensure_default_account(db, account_id=1, name="测试账本", code="test",
     （general+add_confirmed_identity_baseline）两个 conftest 的 bootstrap 变体。
     identity="baseline"→ensure_identity_baseline；"confirmed"→add_confirmed_identity_baseline。
     """
-    import models
-    import models_finance
-    import models_bank
     from database import Base
     from models import Account
     from models_finance import Ledger, LedgerAccount, LedgerAccountBalance

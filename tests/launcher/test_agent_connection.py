@@ -1,11 +1,9 @@
 """经临时HTTP账本和真实助手工具验证上下文，不导入真实工作区。"""
 
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
 # unittest 不加载 tests/conftest.py，进程内导入 backend 顶层模块需自行补路径

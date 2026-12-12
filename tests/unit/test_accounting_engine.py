@@ -12,9 +12,8 @@ Behavior 5: 固定资产折旧-年数总和法
 
 import pytest
 from decimal import Decimal
-from datetime import datetime, date
 
-from accounting_engine import AccountingEngine, InvoiceAmounts, AccountingError, AccountingErrorCode
+from accounting_engine import AccountingEngine, AccountingError, AccountingErrorCode
 from errors import BusinessError, ErrorCode
 
 

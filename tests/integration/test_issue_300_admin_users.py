@@ -14,7 +14,6 @@ import uuid
 import pytest
 from sqlalchemy import inspect as sa_inspect, text
 
-import database
 import models
 from migrations.auto_migrate import LEGACY_BACKFILL, run as auto_migrate_run
 

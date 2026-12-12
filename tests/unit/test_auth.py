@@ -1,5 +1,4 @@
 """TDD: 登录认证 — 绕过 HTTP，直接测试 login 函数"""
-import hashlib
 import pytest
 import models
 from errors import BusinessError, ErrorCode

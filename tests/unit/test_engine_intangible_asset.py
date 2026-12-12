@@ -2,7 +2,6 @@
 from datetime import date
 from decimal import Decimal
 import pytest
-import models
 from models import IntangibleAsset, Account
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from engine_intangible_asset import IntangibleAssetEngine

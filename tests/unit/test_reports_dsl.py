@@ -1,9 +1,7 @@
 """reports.dsl 类型系统测试 — P2 tracer bullet"""
-import pytest
-from decimal import Decimal
 
 from reports.dsl import (
-    Field, Source, Part, Check,
+    Field, Part, Check,
     Formula, Bucket,
     LEDGER_BALANCE, LEDGER_CREDIT, LEDGER_PERIOD, LEDGER_COMPOSITE,
     SUM_FIELDS, DualSource, OPENING, TAX_BASE_PROFIT,

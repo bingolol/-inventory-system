@@ -4,7 +4,6 @@
 五列全部可空，无需 LEGACY_BACKFILL 登记；CheckConstraint 只随 create_all
 落在新建库上，旧库不追溯重建表（规格 §一）。
 """
-import pytest
 from sqlalchemy import inspect, text
 
 from migrations.auto_migrate import run as auto_migrate

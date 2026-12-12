@@ -23,7 +23,7 @@
   资产负债表：资产 132,012 = 负债 1,612 + 权益 130,400
 """
 
-import sys, os, pytest, tempfile, uuid
+import sys, os, pytest, uuid
 from datetime import date
 from decimal import Decimal
 
@@ -31,13 +31,11 @@ pytestmark = pytest.mark.golden
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'backend'))
 
 from test_support.http_client import IsolatedTestClient as TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
 from main import app
 from database import get_db, Base, init_db
 import database
-from models import Account, Inventory, StockMove, PurchaseOrder, SaleOrder, OpeningBalance
+from models import Account, Inventory, StockMove
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from rules import enforce_rules
 from services.taxpayer_history import record_type_change

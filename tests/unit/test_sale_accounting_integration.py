@@ -7,13 +7,12 @@ import pytest
 from datetime import datetime
 from decimal import Decimal
 
-from models import Account, Product, SaleOrder, SaleItem, Inventory, StockMove
+from models import Account, Product, SaleOrder, Inventory, StockMove
 from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,
 )
 from commands.base import dispatch
 from commands.orders import CreateInvoice
-from enums import OrderStatus
 from tests.factories import ensure_identity_baseline
 
 

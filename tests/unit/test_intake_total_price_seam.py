@@ -22,7 +22,7 @@ import pytest
 from commands.orders._lifecycle import OrderLifecycle
 from errors import BusinessError, ErrorCode
 from factories import ensure_identity_baseline, make_product
-from models import Account, Ledger, LedgerAccount, PurchaseItem, PurchaseOrder, SaleItem, SaleOrder
+from models import Account, Ledger, LedgerAccount, PurchaseItem, SaleItem
 
 
 @pytest.fixture

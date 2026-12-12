@@ -1,11 +1,11 @@
 """TDD: 报表口径 — 一般纳税人收入用不含税，小规模用含税"""
 import pytest
-from datetime import datetime, date
+from datetime import datetime
 from decimal import Decimal
 from itertools import count
 
 from models import Account, SaleOrder, SaleItem, Product
-from enums import OrderStatus, PaymentStatus
+from enums import OrderStatus
 from services.report_statements import read_income_statement
 from finance_integration import post_journal
 

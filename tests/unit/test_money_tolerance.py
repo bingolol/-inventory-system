@@ -9,7 +9,7 @@ import pytest
 
 from accounting_engine import AccountingError
 from engine_journal import JournalEngine
-from reports.dsl import Check, Field, LEDGER_PERIOD
+from reports.dsl import Field, LEDGER_PERIOD
 from reports.reconcile import ReportReconciliation
 from rules import runtime_checks
 from services import report_contract

@@ -6,7 +6,6 @@ tax_from_rate / with_tax_from 是全系统唯一正向计税与含税合成实�
 """
 from decimal import Decimal
 
-import pytest
 
 from utils.price import (
     line_amount_from,

@@ -7,7 +7,6 @@ fixed_asset_purchase 并存，应付定位与核销必须兼容两种来源。
 """
 from decimal import Decimal
 
-import pytest
 from helpers import get_entity_id, make_headers
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.guard import allowlist, rules, rules_data_trust
-from tests.guard.allowlist import CLEANUP_ENTRIES, CleanupEntry, REVIEW_ACKNOWLEDGED, acknowledged, apply_allowlist
+from tests.guard.allowlist import CLEANUP_ENTRIES, CleanupEntry, acknowledged, apply_allowlist
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

@@ -15,9 +15,7 @@
 为什么认领单独一张表：`bank_transactions` 是账务事实真相源，有不可变触发器
 保护；「归哪一行」是判断不是事实，需要能改判并留审计轨迹。
 """
-from decimal import Decimal
 
-import pytest
 
 from models import BankTransaction, BankTransactionClassification
 

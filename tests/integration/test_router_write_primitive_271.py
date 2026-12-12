@@ -12,12 +12,11 @@
 3. 命令层入口存在且可被 dispatch（不是把写原语改名藏起来）。
 """
 import uuid
-from datetime import datetime
 from decimal import Decimal
 
 from helpers import get_entity_id, make_headers, field
-from models import BankTransaction, OperationLog
-from models_finance import AccountMove, AccountMoveLine
+from models import OperationLog
+from models_finance import AccountMove
 from operation_result import EntityType
 from tests.integration.test_purchase_invoice_vat import _switch_to_general
 from tests.integration.test_tax_declaration import _seed_golden_invoices

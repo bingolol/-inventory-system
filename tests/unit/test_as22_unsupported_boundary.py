@@ -8,11 +8,7 @@
 
 运行:python -m pytest tests/unit/test_as22_unsupported_boundary.py -v
 """
-import os
-import sys
-import tempfile
 import pytest
-from pathlib import Path
 
 
 @pytest.fixture(scope="module", autouse=True)

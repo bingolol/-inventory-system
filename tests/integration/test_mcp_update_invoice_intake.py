@@ -9,7 +9,7 @@ import pytest
 
 import models
 from errors import BusinessError, ErrorCode
-from helpers import assert_tools_registered, field, get_account_id
+from helpers import assert_tools_registered, get_account_id
 
 NEW_TOOLS = ("update_invoice_intake",)
 PDF = b"%PDF-1.4\nfictitious face completion\n%%EOF"

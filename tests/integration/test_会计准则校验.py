@@ -17,7 +17,6 @@
 """
 
 import pytest
-import time
 import uuid
 from decimal import Decimal, ROUND_HALF_UP
 from database import SessionLocal, set_maintenance_mode

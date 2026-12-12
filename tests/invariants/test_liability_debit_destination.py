@@ -170,7 +170,6 @@ def _independent_balance_sheet(db):
     """独立 SQL 第二意见：叶子字段取对账 SQL 值，汇总字段按 DSL 声明求和。"""
     from crud.finance._snapshot import LedgerSnapshot
     from reports.definitions.balance_sheet import BALANCE_SHEET
-    from reports.dsl import Formula
     from reports.engine import ReportEngine
     from reports.reconcile import ReportReconciliation, values_for_reconcile
     from utils import end_of_day

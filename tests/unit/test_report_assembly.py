@@ -11,14 +11,14 @@ import pytest
 from knowledge import report_rows
 from services import report_assembly
 from services.report_assembly import (
-    AmlLine, COMPONENT_FIELDS, COMPONENT_OPTIONAL_FIELDS, CashFlowFacts,
+    AmlLine, CashFlowFacts,
     DictFactSource, FlowEntry, NonOperatingEntry, OpeningFacts, TaxPayableFacts,
     assemble_trace_components, resolve_coverage_status, resolve_special_assembly,
     special_assembly_conflicts, trace_balance,
 )
-from services.report_facts import FactRequest, plan_request
+from services.report_facts import plan_request
 from helpers import assert_trace_equation, assert_component_field_set
-from utils import Q2, _d
+from utils import _d
 
 REPORT = {'period_start': '2026-09-01', 'period_end': '2026-09-30', 'periods': {}}
 

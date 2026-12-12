@@ -24,7 +24,7 @@ from datetime import datetime, date
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
-from account_codes import ACCOUNT_NAME_BY_CODE, ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
+from account_codes import ACCOUNT_NAME_BY_CODE, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
 from lineage import reads
 from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
@@ -37,7 +37,7 @@ from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES,
                    PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES)
 from domain.purchase_purpose import resolve_inventory_account_code
 from finance_integration import (
-    PAYMENT_TYPE_PURCHASE, PAYMENT_TYPE_SALARY, PAYMENT_TYPE_TAX, PAYMENT_TYPE_VALUES,
+    PAYMENT_TYPE_SALARY, PAYMENT_TYPE_TAX, PAYMENT_TYPE_VALUES,
     resolve_payment_debit_account,
 )
 from operation_result import EntityType
@@ -51,7 +51,7 @@ from utils.price import MONEY_TOLERANCE, without_tax_from, line_amount_from
 from . import tool_dispatcher
 from . import tool_spec
 from . import account_context
-from models import Inventory, Product, ProjectCostEntry
+from models import Product, ProjectCostEntry
 
 logger = logging.getLogger("mcp_server.tools")
 
@@ -2730,7 +2730,6 @@ def list_journal_entries(arguments: dict) -> dict:
     limit = min(int(arguments.get("limit", 100)), 500)
 
     def _query(db, aid):
-        import models
         from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
         import models as _m
         acc = db.query(_m.Account).filter(_m.Account.id == aid).first()
@@ -2804,8 +2803,7 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
     """
     def _check(db, aid):
         import models
-        from models_finance import VATDeclaration, SurchargeDeclaration, AccountMove
-        from sqlalchemy import extract
+        from models_finance import VATDeclaration
         warnings = []
         already_reversed = False
         original = {}
@@ -3364,7 +3362,6 @@ def list_recent_operations(arguments: dict) -> dict:
     operation_type = arguments.get("operation_type")  # 可选过滤: invoice/receipt/expense/payment
 
     def _query(db, aid):
-        from models_finance import AccountMove
         import models
         results = []
 

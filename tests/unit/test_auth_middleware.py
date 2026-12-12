@@ -1,9 +1,6 @@
 """TDD: Auth 中间件 — 从 Bearer token 解析用户"""
-import hashlib
-import time
 from datetime import datetime, timedelta
 
-import pytest
 
 import models
 from routers.auth import _generate_salt, _hash_password, _make_token_pair, get_user_from_token

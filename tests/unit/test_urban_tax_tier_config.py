@@ -1,6 +1,5 @@
 """#156 账本级城建税档次：唯一映射、三档金额、配置贯通与缺值报错。"""
 from datetime import date
-from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest

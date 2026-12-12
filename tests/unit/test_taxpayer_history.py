@@ -17,7 +17,6 @@ from policy.entity_profile import load_profile
 from routers.auth import auto_login, register
 from schemas.user import AutoLoginSetupRequest, InitialSetupRequest, BootstrapInitRequest
 from routers.bootstrap import bootstrap_init
-from schemas.user import LoginRequest
 from services.business_todos import taxpayer_identity
 from services.taxpayer_history import (
     _period_of,

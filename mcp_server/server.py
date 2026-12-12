@@ -14,7 +14,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
 import sys
 from pathlib import Path
 
@@ -38,10 +37,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import (
     Tool, ResourcesCapability, ResourceTemplate, PromptsCapability,
     Prompt, PromptArgument, GetPromptResult, PromptMessage,
-    TextContent, ImageContent, EmbeddedResource,
-    CallToolResult, ReadResourceResult,
-    ServerCapabilities, LoggingLevel,
-    ToolsCapability,
+    TextContent, CallToolResult, ServerCapabilities, ToolsCapability,
 )
 
 from . import account_context

@@ -26,7 +26,6 @@ from commands.contract import declared_contract
 from models_finance import AccountPeriod, Ledger
 from schemas.bank import BankTransactionCreate
 from schemas.expense import ExpenseCreate
-from schemas.invoice import InvoiceQuickCreate
 from schemas.order import NoInvoicePurchaseCreate, NoInvoiceSaleCreate
 from schemas.project import ProjectCostEntryCreate, ProjectCostTransferCreate
 from schemas.receipt import ReceiptCreate
@@ -93,9 +92,7 @@ def _expense_recipe(db):
 
 def _payment_recipe(db):
     """付款：显式幂等键；核销对象是刚建的费用单，银行账户先备好余额。"""
-    from commands.bank_commands import CreateBankAccount, CreateBankTransaction
     from commands.cash_commands import CreateExpense, CreatePayment
-    from schemas.bank import BankAccountCreate, BankTransactionCreate
     from schemas.payment import PaymentCreate
 
     tag = uuid.uuid4().hex[:8]
@@ -338,7 +335,7 @@ def _transfer_recipe(db):
 def _reverse_transfer_recipe(db):
     """红冲结转：同批次已红冲时重试返回 already 结果。"""
     from commands.project_transfer_commands import (
-        ReverseProjectCostTransfer, TransferProjectCost,
+        ReverseProjectCostTransfer,
     )
     from schemas.project import ProjectCostTransferReverse
 
@@ -390,7 +387,7 @@ def _link_recurring_expense_recipe(db):
     """周期费用关联：请求号 + 载荷指纹，同号同载荷返回首次关联。"""
     from commands.recurring_expense_commands import request_body_fingerprint
     from commands.recurring_plan_commands import (
-        CreateRecurringPlan, LinkRecurringPlanExpense,
+        LinkRecurringPlanExpense,
     )
 
     tag = uuid.uuid4().hex[:8]

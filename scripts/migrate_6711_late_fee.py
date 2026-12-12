@@ -24,7 +24,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from migrations.late_fee_6711 import (  # noqa: E402
-    apply_plan, audit_6711, build_plan, dumps, rollback_sql,
+    apply_plan, audit_6711, build_plan, rollback_sql,
 )
 
 

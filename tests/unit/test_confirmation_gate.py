@@ -1,8 +1,7 @@
 """确认闸的单元测试：不可逆命令未确认前被拦，带有效令牌后放行。"""
-import pytest
 
 from commands.confirmation import (
-    ConfirmationRequired, IRREVERSIBLE_COMMANDS, declaration_for,
+    IRREVERSIBLE_COMMANDS, declaration_for,
     pending_command_store,
 )
 
