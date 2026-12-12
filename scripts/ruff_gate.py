@@ -12,7 +12,9 @@ import tempfile
 from pathlib import Path
 
 #: 语法错不用显式选：ruff 的 invalid-syntax 诊断与 --select 无关（#226 实测）。
-RUFF_SELECT = "F821,F811"
+#: F401 基线 0：改动文件里出现未使用导入即拦。副作用导入（导入即注册）写 noqa 注释加原因，
+#: 再导出用 `X as X` 冗余别名，两者都是显式声明，不靠门禁放行。
+RUFF_SELECT = "F821,F811,F401"
 RUFF_TIMEOUT_SECONDS = 60
 #: 参与检查的顶层目录；范围外的 .py（如前端里的脚本）不动。
 RUFF_SCOPES = ("backend/", "tests/", "scripts/", "mcp_server/")
@@ -22,7 +24,9 @@ RUFF_EXCLUDED_PARTS = (".qoder", "**/ARCHIVE")
 RUFF_FIX_HINT = (
     "  修法：invalid-syntax=同行塞了两条语句或括号未闭合，改完先 "
     "python -m py_compile <文件>；F821=名字没定义，通常是漏 import 或删代码时"
-    "把定义一起带走；F811=同名重复定义把前一个遮住了。"
+    "把定义一起带走；F811=同名重复定义把前一个遮住了；"
+    "F401=导入没人用，直接删；导入即注册的副作用导入写 `# noqa: F401` 并注明原因，"
+    "故意再导出用 `X as X`。"
 )
 
 
