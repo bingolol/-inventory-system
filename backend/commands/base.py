@@ -206,7 +206,8 @@ def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
     """
     from .confirmation import (
         ConfirmationRequired, PendingCommand, TOKEN_TTL, declaration_for,
-        is_auto_confirmed, new_token, pending_command_store, serialize_command,
+        is_auto_confirmed, new_token, pending_command_store, pending_summary,
+        serialize_command,
     )
 
     declaration = declaration_for(cmd)
@@ -243,7 +244,7 @@ def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
     record = PendingCommand(
         token=fresh,
         command_name=type(cmd).__name__,
-        summary=declaration.summary,
+        summary=pending_summary(cmd, db, declaration),
         payload=serialize_command(cmd),
         account_id=cmd.account_id,
         operator=getattr(cmd, "operator", "") or "",

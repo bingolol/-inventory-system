@@ -38,8 +38,11 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-# 令牌有效期（秒）：与既有 HTTP 确认闸保持一致的用户体验
-TOKEN_TTL = 300
+from operation_result import EntityType
+
+# 令牌有效期（秒）。确认要人切到界面、看清是哪一笔再点，再回到对话让 AI 重试，
+# 这个来回需要时间；过期后 AI 重新发起即可拿到新令牌。
+TOKEN_TTL = 1800
 
 # 「本轮调用视为用户已确认」的开关，只给测试与内部编排用。
 # 系统只有前端与 MCP 两个操作入口，不可逆操作要人确认；测试扮演的正是
@@ -72,22 +75,23 @@ class ConfirmationDecl:
 # 不可逆命令的确认登记表：命令名 → 摘要模板。
 # 存量命令大多还没迁到 CommandContract（在 contract_baseline.LEGACY_COMMANDS 里），
 # 给它们逐个补完整契约（校验 + 审计 + 幂等）是另一件独立工程；确认闸不该等它。
-# 这张表只登记「这条命令不可逆」，摘要里的 {id} 取命令上同名字段。
+# 这张表只登记「这条命令不可逆」，摘要里的 {字段} 取命令上同名字段；编号藏在
+# 嵌套入参里时（如项目结转的 data.transfer_id），按同名属性往里找一层。
 IRREVERSIBLE_COMMANDS: dict[str, str] = {
     # 红冲类
     "ReverseExpense": "红冲费用 #{expense_id}",
     "ReversePayment": "红冲付款 #{payment_id}",
     "ReverseReceipt": "红冲收款 #{receipt_id}",
-    "ReverseInvoice": "红冲发票 #{invoice_id}",
+    "ReverseInvoice": "红冲发票 #{original_invoice_id}",
     "ReverseBankTransaction": "红冲银行流水 #{bank_transaction_id}",
     "ReverseCashFlowTransaction": "红冲现金流水 #{transaction_id}",
-    "ReverseJournal": "红冲凭证 #{move_id}",
+    "ReverseJournal": "红冲 {source_type} #{source_id} 的凭证",
     "ReversePersonalAdvance": "红冲个人垫付 #{advance_id}",
     "ReversePersonalAdvanceRepayment": "红冲垫付偿还 #{repayment_id}",
     "ReverseUnallocatedRepayment": "红冲待分配偿还 #{repayment_id}",
     "ReverseRepaymentAllocation": "撤销偿还分配 #{allocation_id}",
     "ReverseProjectCostTransfer": "红冲项目结转 #{transfer_id}",
-    "ReverseInventoryAdjustment": "红冲库存调整 #{adjustment_id}",
+    "ReverseInventoryAdjustment": "红冲库存调整 调整单 #{adj_id}",
     "ReverseDepreciation": "红冲折旧 #{depreciation_id}",
     "ReverseAssetDisposal": "红冲资产处置 #{asset_id}",
     # 取消/退货类
@@ -130,23 +134,130 @@ def declaration_for(cmd: Any) -> Optional[ConfirmationDecl]:
     return ConfirmationDecl(summary=_render_summary(template, cmd), reversible=False)
 
 
+_VALUE_LABELS = {
+    ("order_type", "sale"): "销售",
+    ("order_type", "purchase"): "采购",
+}
+
+
+def _lookup(cmd: Any, name: str) -> Any:
+    """取摘要或对象描述要用的值：先看命令自己的字段，没有再往嵌套入参里找一层。"""
+    value = getattr(cmd, name, None)
+    if value is not None:
+        return value
+    for nested in (vars(cmd).values() if hasattr(cmd, "__dict__") else ()):
+        value = getattr(nested, name, None)
+        if value is not None:
+            return value
+    return None
+
+
 def _render_summary(template: str, cmd: Any) -> str:
-    """把摘要模板里的 {field} 换成命令上的实际值；取不到就保留占位符。"""
+    """把摘要模板里的 {字段} 换成命令上的实际值；取不到就写成「?」。"""
 
     class _Safe(dict):
         def __missing__(self, key):
-            return "?"
+            value = _lookup(cmd, key)
+            return "?" if value is None else _VALUE_LABELS.get((key, str(value)), str(value))
 
-    values = _Safe()
-    for field_name in ("order_type", "order_id", "expense_id", "payment_id", "receipt_id",
-                       "invoice_id", "bank_transaction_id", "transaction_id", "move_id",
-                       "advance_id", "repayment_id", "allocation_id", "transfer_id",
-                       "adjustment_id", "depreciation_id", "asset_id", "product_id",
-                       "partner_id", "tx_id", "bank_account_id", "intake_id",
-                       "quantity", "reason", "adj_id", "taxpayer_type", "effective_date"):
-        if hasattr(cmd, field_name):
-            values[field_name] = getattr(cmd, field_name)
-    return template.format_map(values)
+    return template.format_map(_Safe())
+
+
+# 待确认摘要补充的对象信息：命令名 →（命令上的编号字段, 模型名, 取哪些列）。
+# 只取名称、金额、日期这类能让人认出「是哪一笔」的列；银行账户只给开户行，不展示账号。
+# 模型名写成 {order_type} / {partner_type} 时，按命令上的类型字段选销售/采购、客户/供应商。
+_DETAIL_TARGETS = {
+    "ReverseExpense": ("expense_id", "Expense", ("category", "amount_l1", "expense_date_l1", "description")),
+    "DeleteExpense": ("expense_id", "Expense", ("category", "amount_l1", "expense_date_l1", "description")),
+    "ReversePayment": ("payment_id", "Payment", ("payment_type", "amount_l1", "payment_date_l1", "description")),
+    "ReverseReceipt": ("receipt_id", "Receipt", ("receipt_type", "amount_l1", "receipt_date_l1", "description")),
+    "ReverseInvoice": ("original_invoice_id", "Invoice",
+                       ("invoice_no", "counterparty_name", "amount_with_tax_l1", "issue_date_l1")),
+    "ReverseBankTransaction": ("bank_transaction_id", "BankTransaction",
+                               ("transaction_type", "amount_l1", "transaction_date_l1", "description")),
+    "ReverseCashFlowTransaction": ("transaction_id", "CashFlowTransaction",
+                                   ("amount_l1", "transaction_date_l1", "description")),
+    "DeleteCashFlowTransaction": ("transaction_id", "CashFlowTransaction",
+                                  ("amount_l1", "transaction_date_l1", "description")),
+    "ReversePersonalAdvance": ("advance_id", "PersonalAdvance",
+                               ("advancer_name", "amount_l1", "advance_date_l1", "description")),
+    "ReversePersonalAdvanceRepayment": ("repayment_id", "PersonalAdvanceRepayment",
+                                        ("amount_l1", "repayment_date_l1")),
+    "ReverseUnallocatedRepayment": ("repayment_id", "PersonalAdvanceRepayment",
+                                    ("amount_l1", "repayment_date_l1")),
+    "ReverseRepaymentAllocation": ("allocation_id", "PersonalAdvanceRepaymentAllocation", ("amount_l1",)),
+    "ReverseProjectCostTransfer": ("transfer_id", "ProjectCostTransfer", ("amount_l1", "transfer_date")),
+    "ReverseInventoryAdjustment": ("product_id", "Product", ("name", "sku")),
+    "AdjustInventory": ("product_id", "Product", ("name", "sku")),
+    "ApproveInventoryAdjustment": ("product_id", "Product", ("name", "sku")),
+    "ReverseDepreciation": ("asset_id", "FixedAsset", ("asset_code", "name")),
+    "ReverseAssetDisposal": ("asset_id", "FixedAsset", ("asset_code", "name", "original_value_l1")),
+    "DisposeFixedAsset": ("asset_id", "FixedAsset", ("asset_code", "name", "original_value_l1")),
+    "UpdateFixedAsset": ("asset_id", "FixedAsset", ("asset_code", "name")),
+    "CancelOrder": ("order_id", "{order_type}", ("order_no", "total_price_l1", "sale_date_l1", "purchase_date_l1")),
+    "ReturnOrder": ("order_id", "{order_type}", ("order_no", "total_price_l1", "sale_date_l1", "purchase_date_l1")),
+    "DeleteProduct": ("product_id", "Product", ("name", "sku")),
+    "DeletePartner": ("partner_id", "{partner_type}", ("name",)),
+    "DeletePersonalTransaction": ("tx_id", "PersonalTransaction",
+                                  ("category", "amount_l1", "date_l1", "description")),
+    "DeleteBankAccount": ("bank_account_id", "BankAccount", ("bank_name",)),
+    "DeleteInvoiceIntake": ("intake_id", "InvoiceIntake",
+                            ("invoice_no", "counterparty_name", "original_filename")),
+}
+_TYPE_MODELS = {
+    "order_type": {"sale": "SaleOrder", "purchase": "PurchaseOrder"},
+    "partner_type": {"customer": "Customer", "supplier": "Supplier"},
+}
+_MONEY_COLUMNS = frozenset({"amount_l1", "amount_with_tax_l1", "total_price_l1", "original_value_l1"})
+_TEXT_LABELS = {
+    ("payment_type", EntityType.EXPENSE.value): "费用付款",
+    ("payment_type", "purchase"): "采购付款",
+    ("payment_type", "salary"): "工资",
+    ("payment_type", "tax"): "缴税",
+    ("receipt_type", "sale"): "销售收款",
+}
+_DESCRIPTION_LIMIT = 30
+
+
+def _cell(column: str, value: Any) -> str:
+    if column in _MONEY_COLUMNS:
+        return f"{value:,.2f} 元"
+    if "date" in column and hasattr(value, "date"):
+        return value.date().isoformat()
+    text = _TEXT_LABELS.get((column, str(value)), str(value))
+    return text if len(text) <= _DESCRIPTION_LIMIT else text[:_DESCRIPTION_LIMIT] + "…"
+
+
+def target_detail(db: Any, cmd: Any) -> str:
+    """被操作对象的名称、金额、日期；对象在当前账本查不到时返回空串。"""
+    target = _DETAIL_TARGETS.get(type(cmd).__name__)
+    if target is None:
+        return ""
+    id_field, model_name, columns = target
+    for type_field, options in _TYPE_MODELS.items():
+        if model_name == "{" + type_field + "}":
+            model_name = options.get(str(getattr(cmd, type_field, "")), "")
+    import models
+
+    model = getattr(models, model_name, None)
+    row_id = getattr(cmd, id_field, None)
+    if model is None or row_id is None:
+        return ""
+    row = db.query(model).filter(model.id == row_id, model.account_id == cmd.account_id).first()
+    if row is None:
+        return ""
+    return "，".join(
+        _cell(column, value)
+        for column in columns
+        for value in (getattr(row, column, None),)
+        if value not in (None, "")
+    )
+
+
+def pending_summary(cmd: Any, db: Any, declaration: ConfirmationDecl) -> str:
+    """写进待确认记录的摘要：声明的一句话，加上被操作对象的名称、金额、日期。"""
+    detail = target_detail(db, cmd)
+    return f"{declaration.summary}（{detail}）" if detail else declaration.summary
 
 
 class ConfirmationRequired(Exception):
@@ -386,10 +497,23 @@ class PendingCommandStore:
                          {"t": token})
             conn.commit()
 
+    def purge_expired(self) -> None:
+        """清掉已过期的记录：没人重试的待确认不会再被取用，留着只会越积越多。"""
+        from middleware.confirm_middleware import _bypass_write_guard
+        from sqlalchemy import text
+
+        self._ensure_table()
+        with _bypass_write_guard(), self._engine_connect() as conn:
+            conn.execute(text(
+                "DELETE FROM " + self.TABLE + " WHERE :now - created_at > :ttl"
+            ), {"now": time.time(), "ttl": TOKEN_TTL})
+            conn.commit()
+
     def list_pending(self) -> list[dict]:
         from sqlalchemy import text
 
         self._ensure_table()
+        self.purge_expired()
         now = time.time()
         with self._engine_connect() as conn:
             rows = conn.execute(text(

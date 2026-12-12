@@ -4,14 +4,18 @@
 不在工具契约里，这条路径只有从协议入口调用才测得到。
 """
 import asyncio
+import dataclasses
 import json
+import re
+import time
+from types import SimpleNamespace
 
 import pytest
 from mcp import types
 
 import enums
 import models
-from commands.confirmation import pending_command_store
+from commands.confirmation import IRREVERSIBLE_COMMANDS, pending_command_store
 from errors import BusinessError, ErrorCode
 from helpers import get_account_id
 
@@ -164,3 +168,107 @@ class Test收款核销对象:
 
         db.expire_all()
         assert db.query(models.Receipt).count() == 0
+
+
+def _create_expense(tools):
+    return tools.create_expense(_expense_args(description="确认摘要样例"))["result"]["entity_id"]
+
+
+def _bare_command(cls):
+    """按字段类型给最小样例值，构造一条只用来渲染摘要的命令。
+
+    带默认值的字段也照样填：编号字段常以 0 或 None 作默认，留着会渲染成 #0 或 #?。
+    """
+    values = {}
+    for item in dataclasses.fields(cls):
+        if item.name in ("account_id", "operator", "confirm_token"):
+            continue
+        annotation = str(item.type)
+        if re.search(r"\bint\b", annotation):
+            values[item.name] = 7
+        elif "str" in annotation:
+            values[item.name] = "x"
+        elif "bool" in annotation:
+            values[item.name] = False
+        else:
+            values[item.name] = SimpleNamespace()
+    return cls(account_id=1, operator="ai", **values)
+
+
+class Test待确认摘要与清单:
+    def test_摘要带出对象名称金额日期(self, mcp):
+        tools, _ = mcp
+        expense_id = _create_expense(tools)
+
+        pending = _payload(_call("reverse_expense", {"expense_id": expense_id}))
+
+        assert pending["summary"].startswith("红冲费用 #")
+        assert "100.00 元" in pending["summary"] and "2026-06-03" in pending["summary"]
+        assert pending["expires_in_seconds"] > 29 * 60
+        assert "get_pending_confirmations" in pending["ai_instruction"]
+
+    @pytest.mark.parametrize("name", sorted(IRREVERSIBLE_COMMANDS))
+    def test_每条不可逆命令的摘要都取得到编号(self, name):
+        """模板里的字段必须真的在命令上，否则界面只会显示「红冲发票 #?」。"""
+        import commands  # noqa: F401  导入即完成命令注册
+        from commands.base import _registry
+        from commands.confirmation import declaration_for
+
+        cls = next(item for item in _registry if item.__name__ == name)
+        cmd = _bare_command(cls)
+        if name == "ReverseProjectCostTransfer":
+            cmd.data = SimpleNamespace(transfer_id=7)
+
+        summary = declaration_for(cmd).summary
+
+        assert "?" not in summary, summary
+        assert "7" in summary or name == "SwitchTaxpayerType", summary
+
+    def test_有效期半小时且过期记录会被清掉(self, client, fresh_tables, db):
+        from sqlalchemy import text
+
+        from commands import confirmation
+
+        assert confirmation.TOKEN_TTL == 30 * 60
+        stale = confirmation.PendingCommand(
+            token="f" * 32, command_name="ReverseExpense", summary="过期项",
+            account_id=get_account_id(), operator="ai")
+        stale.created_at = time.time() - confirmation.TOKEN_TTL - 1
+        confirmation.pending_command_store.put(stale)
+
+        listing = confirmation.pending_command_store.list_pending()
+
+        assert all(row["token"] != stale.token for row in listing)
+        db.expire_all()
+        assert db.execute(text(
+            "SELECT COUNT(*) FROM pending_command_confirms WHERE token = :t"),
+            {"t": stale.token}).scalar() == 0
+
+    def test_AI能查到用户是否已在界面确认(self, mcp):
+        tools, _ = mcp
+        expense_id = _create_expense(tools)
+        token = _payload(_call("reverse_expense", {"expense_id": expense_id}))["confirm_token"]
+
+        def listed():
+            return next(row for row in _payload(_call("get_pending_confirmations", {}))["pending"]
+                        if row["confirm_token"] == token)
+
+        assert listed()["approved"] is False
+        assert listed()["seconds_left"] > 29 * 60
+
+        assert pending_command_store.approve(token) is True
+        assert listed()["approved"] is True
+
+    def test_别的账本的待确认不外泄(self, mcp):
+        from tests.factories import ensure_default_account
+
+        tools, db = mcp
+        expense_id = _create_expense(tools)
+        _call("reverse_expense", {"expense_id": expense_id})
+        ensure_default_account(db, account_id=2, name="另一个账本", code="proto-other")
+        db.commit()
+
+        tools.set_current_account({"account_id": 2, "instance_id":
+                                   tools.get_connection_context({})["identity"]["instance_id"]})
+
+        assert _payload(_call("get_pending_confirmations", {}))["pending"] == []

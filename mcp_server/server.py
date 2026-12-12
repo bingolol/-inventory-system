@@ -15,6 +15,7 @@ import contextlib
 import json
 import logging
 import sys
+import time
 from pathlib import Path
 
 # 把 backend 目录加入 sys.path, 让 mcp_server 能 import commands/policy/reports
@@ -149,10 +150,13 @@ async def call_tool(name: str, arguments: dict):
                     "confirm_token": pending.token,
                     "summary": pending.summary,
                     "expires_at": pending.expires_at,
+                    "expires_in_seconds": max(int(pending.expires_at - time.time()), 0),
                     "ai_instruction": (
-                        "该操作不可逆，未执行。请告诉用户到界面点确认；"
+                        "该操作不可逆，未执行。请告诉用户到界面核对后点确认；"
+                        "之后用 get_pending_confirmations 查看 approved 是否为 true。"
                         "用户确认后再调用一次本工具，带上 confirm_token，命令才会真正落地。"
-                        "用户没确认前带令牌重试无效，只会再拿到一次待确认。"
+                        "用户没确认前带令牌重试无效，只会再拿到一次待确认；"
+                        "超过有效期后要重新发起原操作。"
                     ),
                 }, ensure_ascii=False, default=str),
             )],

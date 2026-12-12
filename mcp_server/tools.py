@@ -1015,6 +1015,36 @@ def set_current_account(arguments: dict) -> dict:
     return {"ok": True, "current_account_id": account_id, **account_context.get_connection_context()}
 
 
+def get_pending_confirmations(arguments: dict) -> dict:
+    """列出当前账本等人确认的操作，供 AI 判断用户是否已在界面点过确认。
+
+    approved=True 只表示用户已允许：命令要等调用方带 confirm_token 重试才真正落地。
+    """
+    from commands.confirmation import TOKEN_TTL, pending_command_store
+
+    account_id = account_context.require_account_id()
+    now = datetime.now().timestamp()
+    rows = [row for row in pending_command_store.list_pending() if row["account_id"] == account_id]
+    return {
+        "ok": True,
+        "pending": [
+            {
+                "confirm_token": row["confirm_token"],
+                "command_name": row["command_name"],
+                "summary": row["summary"],
+                "approved": row["approved"],
+                "seconds_left": max(int(row["expires_at"] - now), 0),
+            }
+            for row in rows
+        ],
+        "ttl_seconds": TOKEN_TTL,
+        "accounting_hint": (
+            "approved=true 表示用户已在界面点过确认：带上该项 confirm_token 重新调用原工具，"
+            "命令才会落地；false 表示还没点，继续等待，不要反复催用户。"
+        ),
+    }
+
+
 # ══════════════════════════════════════════════════════════════
 # 2-6. 基础数据: setup_basic_data / list_*
 # ══════════════════════════════════════════════════════════════
@@ -7522,6 +7552,19 @@ TOOL_TEMPLATES += [
     },
 ]
 
+TOOL_TEMPLATES += [
+    {
+        'name': 'get_pending_confirmations',
+        'description': (
+            "列出当前账本里等人确认的操作：AI 发起的不可逆操作被确认闸拦下后，会落到界面等用户点确认。"
+            "用户说「我确认过了」「有没有待确认的」时调用。approved=true 表示用户已在界面点过确认，"
+            "此时带上该项的 confirm_token 重新调用原工具，命令才会真正落地；false 表示还没点，继续等待。"
+            "每项自带有效期，过期后要重新发起原操作。只读：不批准、不取消、不执行任何命令。"
+        ),
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
+]
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
     'upload_invoice_intake': upload_invoice_intake,
@@ -7657,4 +7700,5 @@ TOOL_HANDLERS = {
     "certify_invoice": certify_invoice,
     "switch_taxpayer_type": switch_taxpayer_type,
     "list_sale_orders": list_sale_orders,
+    "get_pending_confirmations": get_pending_confirmations,
 }
