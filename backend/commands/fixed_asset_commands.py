@@ -5,17 +5,18 @@ router 只负责 HTTP 解析 + dispatch。
 """
 
 from utils.dataclass_compat import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional
 
 import models
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.contract import AuditRecord, CommandContract, ValidationCheck
 from crud.base import log_op
 from engine_fixed_asset import FixedAssetEngine
 from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
-from lineage import derives, reads
+from lineage import derives, reads, writes
 from operation_result import OperationType, EntityType, OperationResult
 from utils.price import zero_if_absent
 from utils.period import period_end_date, validate_period
@@ -346,3 +347,195 @@ class CreateFixedAssetWithJournalHandler(CommandHandler):
         log_op(db, cmd.account_id, "create", EntityType.FIXED_ASSET.value, asset.id,
                f"创建固定资产并过账: {asset.name}", operator=cmd.operator)
         return asset
+
+
+# ═══════════════════════════════════════════════════════════
+# 5. UpdateFixedAsset — 修改资产卡片（不追溯重算已提折旧）
+# ═══════════════════════════════════════════════════════════
+
+# 卡片可改字段：接口/schema 用业务名（original_value），ORM 列带层级后缀
+# （original_value_l1）。两张名字对上才写得进去——旧实现直接 setattr 业务名，
+# 折旧相关字段全落在实例上、没进库，接口还返回 200，等于静默不生效。
+CARD_FIELD_COLUMNS = {
+    "asset_code": "asset_code",
+    "name": "name",
+    "category": "category",
+    "original_value": "original_value_l1",
+    "salvage_rate": "salvage_rate_l3",
+    "useful_life": "useful_life_l3",
+    "depreciation_method": "depreciation_method_l3",
+    "start_date": "start_date_l1",
+    "status": "status",
+}
+
+# 累计折旧是 L4 派生字段（由 FixedAssetDepreciation 汇总），只能由折旧引擎写：
+# 手改会让「账面累计折旧」与「已过账折旧凭证之和」对不上，差额说不出来源。
+DERIVED_FIELDS = {"accumulated_depreciation"}
+
+# 改这些字段会影响后续月份折旧额；已提月份不追溯重算
+DEPRECIATION_PARAMS = {"original_value", "salvage_rate", "useful_life",
+                       "depreciation_method", "start_date"}
+
+
+def _require_known_card_fields(cmd: "UpdateFixedAsset", db: Any) -> None:
+    unknown = set(cmd.changes or {}) - set(CARD_FIELD_COLUMNS) - DERIVED_FIELDS
+    if unknown:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"资产卡片没有这些字段：{'、'.join(sorted(unknown))}",
+                  "unknown_fields": sorted(unknown)},
+            ai_instruction="STOP_RETRYING. 只改资产卡片上确实存在的字段。",
+        )
+
+
+def _forbid_derived_writes(cmd: "UpdateFixedAsset", db: Any) -> None:
+    hit = set(cmd.changes or {}) & DERIVED_FIELDS
+    if hit:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": (
+                "累计折旧是派生字段（由各月折旧流水汇总），不能手改；"
+                "要改历史折旧请先红冲对应月份的折旧再重新计提。"
+            ), "field": sorted(hit)[0]},
+            ai_instruction=(
+                "STOP_RETRYING. 累计折旧只能由折旧引擎写：红冲该月折旧 "
+                "(reverse_depreciation) 后再重新计提，不要直接改累计折旧。"
+            ),
+        )
+
+
+def _require_card_values_in_range(cmd: "UpdateFixedAsset", db: Any) -> None:
+    """值域与建卡口径一致（建卡 schema 带 ge/le，更新 schema 没带，落到这里判）。"""
+    changes = cmd.changes or {}
+    if "original_value" in changes:
+        original_value = Decimal(str(changes["original_value"]))
+        if original_value <= 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"固定资产原值必须大于 0，收到 {original_value}"},
+            )
+    if "salvage_rate" in changes:
+        salvage_rate = Decimal(str(changes["salvage_rate"]))
+        if salvage_rate < 0 or salvage_rate > 1:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": (
+                    f"残值率必须在 0–1 之间（如 0.05 表示 5%），收到 {salvage_rate}"
+                )},
+            )
+    if "useful_life" in changes:
+        useful_life = int(changes["useful_life"])
+        if useful_life <= 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"使用寿命（月）必须大于 0，收到 {useful_life}"},
+            )
+
+
+def _require_card_start_date_format(cmd: "UpdateFixedAsset", db: Any) -> None:
+    raw = (cmd.changes or {}).get("start_date")
+    if not raw:
+        return
+    if isinstance(raw, date):
+        return
+    try:
+        datetime.strptime(str(raw), "%Y-%m-%d")
+    except ValueError:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"start_date 格式错误: {raw}，应为 YYYY-MM-DD"},
+        ) from None
+
+
+def _require_card_asset_exists(cmd: "UpdateFixedAsset", db: Any) -> None:
+    exists = db.query(models.FixedAsset.id).filter(
+        models.FixedAsset.id == cmd.asset_id,
+        models.FixedAsset.account_id == cmd.account_id,
+    ).first()
+    if not exists:
+        raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND,
+                            data={"asset_id": cmd.asset_id})
+
+
+def _require_category_change_legal(cmd: "UpdateFixedAsset", db: Any) -> None:
+    raw = (cmd.changes or {}).get("category")
+    if raw is None:
+        return
+    from services.asset_category import ensure_fixed_asset_category_change
+    asset = db.query(models.FixedAsset).filter(
+        models.FixedAsset.id == cmd.asset_id,
+        models.FixedAsset.account_id == cmd.account_id,
+    ).first()
+    if asset is None:
+        return
+    ensure_fixed_asset_category_change(stored_category=asset.category,
+                                       incoming_category=raw)
+
+
+@dataclass
+class UpdateFixedAsset(Command):
+    business_date_field = NO_BUSINESS_DATE  # 改卡片参数不产生业务期间归属
+    asset_id: int = 0
+    # 只带用户实际要改的字段（PATCH 语义）；键名用接口字段名
+    changes: Any = None
+
+    contract = CommandContract(
+        validation=(
+            ValidationCheck("card_fields_known", _require_known_card_fields),
+            ValidationCheck("accumulated_depreciation_readonly", _forbid_derived_writes),
+            ValidationCheck("card_values_in_range", _require_card_values_in_range),
+            ValidationCheck("card_start_date_format", _require_card_start_date_format),
+            ValidationCheck("card_asset_exists", _require_card_asset_exists),
+            ValidationCheck("card_category_change_legal", _require_category_change_legal),
+        ),
+        audit=lambda cmd, db, result: () if not result["notes"] else (
+            AuditRecord(
+                operation="update",
+                entity_type=EntityType.FIXED_ASSET.value,
+                entity_id=result["asset_id"],
+                detail=result["audit_detail"],
+            ),
+        ),
+    )
+
+
+@register(UpdateFixedAsset)
+class UpdateFixedAssetHandler(CommandHandler):
+    # 只声明带层级后缀的真相源字段；asset_code/name/category/status 是没有层级
+    # 后缀的描述性列，lineage 不接受声明（写它们不改变任何数字的来源）。
+    @writes(models.FixedAsset.original_value_l1)
+    @writes(models.FixedAsset.salvage_rate_l3)
+    @writes(models.FixedAsset.useful_life_l3)
+    @writes(models.FixedAsset.depreciation_method_l3)
+    @writes(models.FixedAsset.start_date_l1)
+    def handle(self, cmd: UpdateFixedAsset, db: Any) -> Any:
+        changes = dict(cmd.changes or {})
+        asset = db.query(models.FixedAsset).filter(
+            models.FixedAsset.id == cmd.asset_id,
+            models.FixedAsset.account_id == cmd.account_id,
+        ).one()
+
+        parsed_changes = dict(changes)
+        raw_start = parsed_changes.get("start_date")
+        if raw_start and not isinstance(raw_start, date):
+            parsed_changes["start_date"] = datetime.strptime(
+                str(raw_start), "%Y-%m-%d").date()
+
+        # 记下改了什么（旧值 → 新值）；审计记录是这张卡变更的唯一痕迹
+        notes = []
+        for field_name, value in parsed_changes.items():
+            column = CARD_FIELD_COLUMNS[field_name]
+            before = getattr(asset, column)
+            if str(before) == str(value):
+                continue
+            setattr(asset, column, value)
+            notes.append(f"{field_name} {before} → {value}")
+        db.flush()
+
+        detail = f"更新固定资产: {asset.name}"
+        if notes:
+            detail += "（" + "；".join(notes) + "）"
+        if set(changes) & DEPRECIATION_PARAMS:
+            detail += "（仅影响后续期间计提，已提月份不追溯重算）"
+        return {"asset_id": asset.id, "name": asset.name, "notes": notes,
+                "audit_detail": detail}

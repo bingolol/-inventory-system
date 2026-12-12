@@ -124,6 +124,9 @@ class FixedAssetCreate(FixedAssetBase):
 
 
 class FixedAssetUpdate(BaseModel):
+    # 字段名写错不许静默忽略：这个端点的字段全都会改账，丢掉一个等于"用户以为改了"。
+    model_config = {"extra": "forbid"}
+
     asset_code: Optional[str] = None
     name: Optional[str] = None
     # 类别不在这里加 pattern：PUT 会把界面读出的历史自由文本原样送回，
