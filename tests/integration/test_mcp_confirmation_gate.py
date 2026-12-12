@@ -174,6 +174,34 @@ def _inventory_qty(db, product_id):
     return row.quantity_l4 if row else None
 
 
+class Test网页人工操作不被拦:
+    """闸只拦 AI：人在网页点「确认调整」这个动作本身就是那次确认。
+
+    本文件关掉了 auto_confirm，所以这条用例真正在验「operator 判据」——
+    若闸变成对所有调用人生效，网页调整会直接撞 ConfirmationRequired。
+    """
+
+    def test_网页调整与审批照常执行(self, client):
+        from factories import api_create_product
+        from helpers import make_headers
+
+        h = make_headers(operator="user", account_id=get_account_id())
+        product, _ = api_create_product(client, h, name="虚构确认闸网页商品")
+
+        adjusted = client.put(f"/api/inventory/{product}", json={
+            "quantity": 3, "unit_cost": 10,
+            "adjust_date": "2026-06-10", "reason": "盘盈",
+        }, headers=h)
+        assert adjusted.status_code == 200, adjusted.text
+        adj_id = adjusted.json()["adjustment_id"]
+        assert adj_id > 0
+
+        approved = client.post(f"/api/inventory/{product}/approve", json={
+            "adj_id": adj_id, "disposition": "gain", "approve_date": "2026-06-11",
+        }, headers=h)
+        assert approved.status_code == 200, approved.text
+
+
 class Test盘盈必须前端确认:
     """盘盈/盘亏与审批转销纳入确认闸（用户要求：高危操作前端二次确认才放行）。
 
