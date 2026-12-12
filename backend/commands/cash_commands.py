@@ -1293,7 +1293,11 @@ def prepare_receipt(db: Any, account_id: int, data: ReceiptCreate):
             SaleOrder.id == data.related_entity_id,
             SaleOrder.account_id == account_id,
         ).first()
-        if sale_order and sale_order.status == OrderStatus.CANCELLED:
+        # 核销对象必须查得回原表：单号对不上就不收款，不留挂空的核销引用
+        if sale_order is None:
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                data={"order_type": "销售单", "order_id": data.related_entity_id})
+        if sale_order.status == OrderStatus.CANCELLED:
             raise BusinessError(
                 code=ErrorCode.ORDER_INVALID_STATE,
                 data={"status": "已取消", "action": "收款"},

@@ -322,9 +322,21 @@ def update_invoice_intake(arguments: dict) -> dict:
     intake_id = _intake_id(arguments)
     # exclude_unset：只把调用方真正给的字段交给命令层，没给的保持原值。
     # 用 exclude_none 会把「显式清空」也吞掉，与「未提供」混为一谈。
-    changes = IntakeDraftUpdate.model_validate(
-        {key: value for key, value in arguments.items() if key != "intake_id"}
-    ).model_dump(exclude_unset=True)
+    from pydantic import ValidationError
+    try:
+        changes = IntakeDraftUpdate.model_validate(
+            {key: value for key, value in arguments.items() if key != "intake_id"}
+        ).model_dump(exclude_unset=True)
+    except ValidationError as error:
+        # 校验详情（字段路径、类型、原话）随错误返回，agent 不必回头读契约源码找判据。
+        raise BusinessError(
+            code=ErrorCode.INTAKE_PARAMETERS_INVALID,
+            data={'fields': [
+                {'field': '.'.join(str(part) for part in item['loc']),
+                 'type': item['type'], 'msg': item['msg']}
+                for item in error.errors()
+            ]},
+        ) from error
     if not changes:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
@@ -896,7 +908,18 @@ def _contract_model(schema, arguments: dict):
         if explicit_id != int(current):
             raise BusinessError(code=ErrorCode.ACCOUNT_MISMATCH,
                                 data={'details': '显式 account_id 与当前选中账本不一致'})
-    return schema.model_validate(raw)
+    from pydantic import ValidationError
+    try:
+        return schema.model_validate(raw)
+    except ValidationError as error:
+        # 校验详情（字段路径、类型、原话）随错误返回，agent 不必回头读契约源码找判据。
+        fields = [{'field': '.'.join(str(part) for part in item['loc']),
+                   'type': item['type'], 'msg': item['msg']}
+                  for item in error.errors()]
+        raise BusinessError(
+            code=ErrorCode.REPORT_CONTRACT_INVALID,
+            data={'details': '、'.join(item['field'] for item in fields), 'fields': fields},
+        ) from error
 
 
 def get_number_trace(arguments: dict) -> dict:
