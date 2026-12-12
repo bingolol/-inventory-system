@@ -696,6 +696,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     end_date_str = (end_date_exclusive - timedelta(days=1)).strftime("%Y-%m-%d")
 
     # 会计准则口径：直接复用利润表，与 /api/income-tax-report 一致。
+    from services.report_reads import require_report_field
     from services.report_statements import read_income_statement
     is_data = read_income_statement(
         db, account_id,
@@ -703,11 +704,14 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
         end_date_str
     )
 
-    operating_revenue = _d(is_data.get("revenue", 0))
-    operating_cost = _d(is_data.get("cost_of_goods_sold", 0))
-    tax_and_surcharge = _d(is_data.get("tax_surcharges", 0))
-    operating_expenses = _d(is_data.get("total_operating_expenses", 0)) - tax_and_surcharge
-    gross_profit = _d(is_data.get("gross_profit_total", 0))  # 利润总额
+    # 五个底数键缺键即抛 TRUTH_SOURCE_FIELD_MISSING，与 /api/income-tax-report 同口径：
+    # 折 0 会把「不知道」当成「为零」算出一张假的预缴表（AP-7.3）。
+    operating_revenue = _d(require_report_field(is_data, "revenue", "利润表营业收入"))
+    operating_cost = _d(require_report_field(is_data, "cost_of_goods_sold", "利润表营业成本"))
+    tax_and_surcharge = _d(require_report_field(is_data, "tax_surcharges", "利润表税金及附加"))
+    operating_expenses = (_d(require_report_field(
+        is_data, "total_operating_expenses", "利润表营业费用合计")) - tax_and_surcharge)
+    gross_profit = _d(require_report_field(is_data, "gross_profit_total", "利润表利润总额"))
 
     # 实际利润额（简化，不考虑纳税调整）
     actual_profit = gross_profit

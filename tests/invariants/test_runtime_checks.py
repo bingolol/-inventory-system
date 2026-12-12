@@ -193,6 +193,57 @@ class TestAS06红字冲减:
 
 
 # ═══════════════════════════════════════════════════════════════
+# AS-01: 资产负债恒等式
+# ═══════════════════════════════════════════════════════════════
+
+class TestAS01资产负债恒等式:
+    """打桩资产负债表，只钉「缺金额键」这一支：报违规，不折 0 报平衡。"""
+
+    def _check(self, monkeypatch, sheet):
+        import services.report_statements as report_statements_module
+        from rules import validate_rules_runtime
+        monkeypatch.setattr(report_statements_module, "read_balance_sheet",
+                            lambda *args, **kwargs: sheet)
+        return validate_rules_runtime(
+            db=None, rule_id="AS-01",
+            context={"report_date": "2026-06-30", "account_id": 1})
+
+    def test_平衡无违规(self, monkeypatch):
+        vs = self._check(monkeypatch, {"total_assets": Decimal("100"),
+                                       "total_liabilities": Decimal("60"),
+                                       "total_equity": Decimal("40")})
+        assert vs == [], [v.message for v in vs]
+
+    @pytest.mark.parametrize("missing_key", ["total_assets", "total_liabilities", "total_equity"])
+    def test_缺金额键报违规不报平衡(self, monkeypatch, missing_key):
+        """资产 100、负债 100、权益缺键：折 0 会算出 100 ≠ 100 + 0，报「不平」而把缺字段说成差额；
+        资产 0、负债 100 缺键、权益 0：折 0 会算成 0 = 0 + 0，真不平被漏报。
+        两种都应报「缺字段」，而不是给出恒等式差额。"""
+        sheet = {"total_assets": Decimal("100"),
+                 "total_liabilities": Decimal("100"),
+                 "total_equity": Decimal("100")}
+        del sheet[missing_key]
+        vs = self._check(monkeypatch, sheet)
+        assert len(vs) == 1, [v.message for v in vs]
+        assert "缺金额字段" in vs[0].message
+        assert vs[0].detail["missing_fields"] == [missing_key]
+        assert "BS 不平" not in vs[0].message
+
+    def test_报表生成失败报违规(self, monkeypatch):
+        import services.report_statements as report_statements_module
+        from rules import validate_rules_runtime
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("engine down")
+        monkeypatch.setattr(report_statements_module, "read_balance_sheet", _boom)
+        vs = validate_rules_runtime(
+            db=None, rule_id="AS-01",
+            context={"report_date": "2026-06-30", "account_id": 1})
+        assert len(vs) == 1
+        assert "BS 生成失败" in vs[0].message
+
+
+# ═══════════════════════════════════════════════════════════════
 # API 完整性
 # ═══════════════════════════════════════════════════════════════
 
