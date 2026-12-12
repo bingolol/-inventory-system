@@ -740,7 +740,7 @@ def adjust_inventory(arguments: dict) -> dict:
             "approved=true 时已在同一事务内完成 1901 → 损益/应收转销（不可逆）；"
             "approved=false 时要转销必须另调 approve_inventory_adjustment，并带上本次返回的 adjustment_id。"
             "期初建账补存货不是本工具的用途：那会把业主自有存货记成盘盈，转销后冲减管理费用、虚增利润；"
-            "期初请用 create_opening_balance。"
+            "期初请用 create_opening_balance 的 items（总账与明细同一事务、成对校验）。"
         ),
     }
 
@@ -4082,13 +4082,16 @@ def create_opening_balance(arguments: dict) -> dict:
         paid_in_capital=data.paid_in_capital,
         retained_earnings=data.retained_earnings,
         force=data.force,
+        # 明细与总额在同一事务落库；month 命令自己校验配对，这里只做透传
+        items=[item.model_dump() for item in data.items] if data.items else None,
     )
     return {
         "ok": True,
         "operation": "create_opening_balance",
         "result": _safe_serialize(result),
         "accounting_hint": (
-            "期初余额是账套起点的事实，不是当期业务；只落期初与科目余额，不产生业务凭证。"
+            "期初余额是账套起点的事实，不是当期业务；只落期初与科目余额，不产生采购/销售单据。"
+            "带 items 时同步建立各商品的库存明细，明细金额合计必须与 inventory_value 相等。"
             "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
         ),
     }
@@ -6597,9 +6600,9 @@ TOOL_TEMPLATES += [
         'description': (
             "库存盘点调整：把商品库存改成指定数量（quantity 是调整后的目标数量，不是增减量）。"
             "与网页 PUT /api/inventory/{product_id} 是同一个命令入口。"
-            "【不要拿它建期初库存】给账套补建期初存货请用 create_opening_balance"
-            "（借 1405 库存商品，贷 实收资本/利润分配）。MCP 侧没有「新增商品带初始库存」的工具，"
-            "期初一律走 create_opening_balance。"
+            "【不要拿它建期初库存】给账套补建期初存货请用 create_opening_balance 的 items"
+            "（借 1405 库存商品，贷 实收资本/利润分配；总账与明细同一事务、成对校验）。"
+            "期初一律走 create_opening_balance，商品建档不再接受 initial_stock。"
             "用本工具补期初会把业主自己投进来的存货记成「白得的货」：盘盈转销贷记管理费用，"
             "费用被冲减、利润凭空抬高，而且账上留的是盘点单痕迹，不是建账痕迹。"
             "盘盈盘亏金额先挂 1901 待处理财产损溢过渡，默认不直接进损益；"
@@ -6885,7 +6888,11 @@ TOOL_TEMPLATES += [
             "十三个余额字段全部必填且金额 >= 0；retained_earnings 允许为负。"
             "全零会被拒绝：那通常意味着漏传数据，确实为 0 时也要至少填一项非零记录。"
             "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
-            "期初只落起点余额，不产生业务凭证。"
+            "期初只落起点余额与期初凭证，不产生采购/销售单据。"
+            "【建期初存货必须带 items】items 每行 {product_id, quantity, unit_cost}；"
+            "明细金额合计必须等于 inventory_value，对不上会被拒绝（差额只能是舍入尾差）。"
+            "只填 inventory_value 不填 items，库存明细仍是空的，后续开单会报无库存；"
+            "这时不要用 adjust_inventory 补——盘盈会冲减管理费用、虚增利润。"
         ),
         'inputSchema': _project_input_schema(
             _project_model_from("schemas.finance", "OpeningBalanceCreate"),
@@ -6894,7 +6901,7 @@ TOOL_TEMPLATES += [
                 "cash_balance": "库存现金余额（>=0）",
                 "bank_balance": "银行存款余额（>=0）",
                 "accounts_receivable": "应收账款余额（>=0）",
-                "inventory_value": "存货价值（>=0）",
+                "inventory_value": "存货价值（>=0）；带 items 时必须等于明细金额合计",
                 "fixed_assets_original": "固定资产原值（>=0）",
                 "accumulated_depreciation": "累计折旧（>=0）",
                 "intangible_assets_original": "无形资产原值（>=0）",
@@ -6905,6 +6912,8 @@ TOOL_TEMPLATES += [
                 "paid_in_capital": "实收资本（>=0）",
                 "retained_earnings": "未分配利润（允许为负，反映累计亏损）",
                 "force": "账套已有业务凭证时新建期初会遮蔽原期初；必须由用户明确同意后才传 true",
+                "items": "期初存货明细[{product_id, quantity, unit_cost}]；与 inventory_value 配对校验，"
+                         "商品必须真实存在且跟踪库存，同一商品只能一行",
             },
             description="参数定义来自后端期初余额输入模型；缺必填字段明确拒绝，不补默认值、不用 0 顶替。",
         ),

@@ -35,12 +35,13 @@ class ProductBase(BaseModel):
 
 
 class ProductCreate(ProductBase):
+    # 期初存货不从这里建（只写库存流水、不写凭证，会让账实不符）：>0 由命令层拒绝
+    # 并指向期初余额的 items。字段保持必填——给默认 0 等于让入口缺值静默落猜值。
     initial_stock: int
-    # BR-21：期初库存业务日期，initial_stock>0 时必填；禁止系统按当前时间兜底。
     initial_stock_date: Optional[str] = Field(
         default=None,
         pattern=r"^\d{4}-\d{2}-\d{2}$",
-        description="期初库存业务日期 YYYY-MM-DD（initial_stock>0 时必填）")
+        description="兼容旧调用方保留；期初存货请用 POST /api/opening-balances 的 items")
 
     @field_validator("name")
     @classmethod

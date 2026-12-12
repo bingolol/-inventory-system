@@ -103,9 +103,9 @@ class CreateProduct(Command):
     min_stock: int = 0
     track_inventory: bool
     description: str = ""
+    # 两个字段只为兼容旧调用方保留（前端表单仍会带 initial_stock: 0）：
+    # 期初存货改走 CreateOpeningBalance 的 items，这里 >0 直接拒。
     initial_stock: float = 0.0
-    # BR-21：期初库存业务日期由调用方显式传入（YYYY-MM-DD）；initial_stock>0 时必填，
-    # 禁止用 datetime.now() 兜底，否则期初流水日期不可复现。
     initial_stock_date: str = ""
 
 
@@ -116,22 +116,23 @@ class CreateProductHandler(CommandHandler):
     @writes(Product.min_stock_l3)
     @writes(Product.track_inventory_l3)
     def handle(self, cmd: CreateProduct, db: Any) -> Any:
-        # 0. 期初库存需要显式业务日期（BR-21），先校验再落库
-        opening_date = None
-        if cmd.initial_stock > 0 and cmd.track_inventory:
-            if not cmd.initial_stock_date:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "期初库存日期(initial_stock_date)必填，格式 YYYY-MM-DD"},
-                    ai_instruction="STOP_RETRYING. 创建商品带期初库存时必须提供 initial_stock_date（YYYY-MM-DD），业务日期不允许取当前时间。",
-                )
-            try:
-                opening_date = datetime.strptime(cmd.initial_stock_date, "%Y-%m-%d")
-            except ValueError as error:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"期初库存日期格式无效: {cmd.initial_stock_date}，应为 YYYY-MM-DD"},
-                ) from error
+        # 期初库存不再由商品建档建立：这条路径过去只写 StockMove/Inventory、
+        # 不写凭证，结果是库存明细有值而总账 1405 为 0（有货无账）。期初存货统一走
+        # CreateOpeningBalance 的 items —— 总账与明细同一事务、同一 source_id。
+        # 字段保留只为兼容旧调用方（前端表单仍会带 initial_stock: 0）。
+        if cmd.initial_stock > 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": (
+                    "创建商品不接受期初库存（initial_stock）：期初入库只记库存流水、"
+                    "不记总账，会让账实不符。期初存货请在期初余额（create_opening_balance）"
+                    "的 items 里与存货总额一起建；已开账的存货请走采购单入库。"
+                )},
+                ai_instruction=(
+                    "STOP_RETRYING. 期初库存要用期初余额的 items 建，不要用商品建档带库存；"
+                    "已有业务的补货走采购入库。"
+                ),
+            )
 
         # 1. 创建商品（SKU 先归一化并预检账本内唯一；名称重名只提示不拦截）
         sku = _normalize_required_sku(cmd.sku)
@@ -156,35 +157,7 @@ class CreateProductHandler(CommandHandler):
         if warning:
             product.duplicate_name_warning = warning
 
-        # 2. 创建初始库存流水（opening_date 仅在需要建期初库存时解析）
-        if opening_date is not None:
-            unit_price = Decimal(str(cmd.purchase_price or "0"))
-            if unit_price <= 0:
-                # 期初库存按 0 成本入账会让库存无成本基础（对齐盘盈入库的
-                # 零成本拦截口径）：先建立采购成本，或去掉期初库存走采购入库
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    ai_instruction=(
-                        "STOP_RETRYING. 期初库存入库需要非零成本。"
-                        "（1）提供大于 0 的 purchase_price 建立商品成本；或"
-                        "（2）不带 initial_stock 创建商品，期初库存通过采购单入库。"
-                    ),
-                    data={"details": "期初库存入库需要非零成本：期初入库按 0 成本记账会让"
-                          "库存无成本基础。请提供大于 0 的采购单价（purchase_price），"
-                          "或去掉期初库存、后续通过采购单入库。"},
-                )
-            InventoryEngine(db).inbound(
-                account_id=cmd.account_id,
-                product_id=product.id,
-                quantity=cmd.initial_stock,
-                unit_price=unit_price,
-                source_type=EntityType.PRODUCT_OPENING.value,
-                source_id=product.id,
-                operator=cmd.operator,
-                move_date=opening_date,
-            )
-
-        # 3. 日志
+        # 2. 日志
         log_op(db, cmd.account_id, "create", EntityType.PRODUCT.value, product.id,
              f"创建商品: {product.name} (SKU:{product.sku})", operator=cmd.operator)
         db.flush()

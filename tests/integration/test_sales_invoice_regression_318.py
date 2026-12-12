@@ -19,7 +19,7 @@ from decimal import Decimal
 import pytest
 
 import models
-from factories import api_create_customer, api_create_product
+from factories import api_create_customer, api_create_opening_stock, api_create_product
 from helpers import make_headers
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount, SaleReturn
 
@@ -40,12 +40,13 @@ def _tag():
 
 
 def _tracked_product(client, *, stock=OPENING_STOCK, unit_cost="10.00"):
-    """有库存的实物商品；期初入库流水当天成本即移动加权均价。"""
+    """有库存的实物商品；期初存货经期初余额的 items 入库，流水成本即移动加权均价。"""
     product_id, _ = api_create_product(
         client, H, name=f"虚构有票库存品{_tag()}", track_inventory=True,
-        purchase_price=unit_cost, sale_price="100.00",
-        min_stock=0, initial_stock=stock, initial_stock_date="2026-06-01",
+        purchase_price=unit_cost, sale_price="100.00", min_stock=0,
     )
+    api_create_opening_stock(client, H, [(product_id, stock, unit_cost)],
+                             date="2026-06-01")
     return product_id
 
 

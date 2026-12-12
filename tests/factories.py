@@ -322,6 +322,35 @@ def api_create_supplier(client, headers, **overrides):
     return get_entity_id(resp.json()), resp.json()
 
 
+def api_create_opening_stock(client, headers, items, *, date='2026-01-01'):
+    """通过期初余额建立期初存货，返回期初余额响应。
+
+    items: [(product_id, quantity, unit_cost), ...]
+    存货总额取明细金额合计，实收资本取同额——期初的存货来源是业主投入，
+    这样资产负债表才配平。明细与总额由同一条命令在一个事务里落库，
+    总账 1405 与库存明细因此必然成对（不能用商品建档带库存那条已封的路径）。
+    """
+    total = sum((Decimal(str(quantity)) * Decimal(str(unit_cost))
+                 for _, quantity, unit_cost in items), Decimal('0'))
+    total = total.quantize(Decimal('0.01'))
+    payload = {
+        'date': date,
+        'cash_balance': '0', 'bank_balance': '0', 'accounts_receivable': '0',
+        'inventory_value': str(total),
+        'fixed_assets_original': '0', 'accumulated_depreciation': '0',
+        'intangible_assets_original': '0', 'accumulated_amortization': '0',
+        'accounts_payable': '0', 'tax_payable': '0', 'long_term_borrowings': '0',
+        'paid_in_capital': str(total), 'retained_earnings': '0',
+        'force': False,
+        'items': [{'product_id': product_id, 'quantity': quantity,
+                   'unit_cost': str(unit_cost)}
+                  for product_id, quantity, unit_cost in items],
+    }
+    resp = client.post('/api/opening-balances', json=payload, headers=headers)
+    assert resp.status_code == 200, f"建期初存货失败: {resp.text}"
+    return resp.json()
+
+
 def create_intake(client, name='业务事实.pdf'):
     response = client.post('/api/intakes/upload', files={'file': (name, b'%PDF-fictional-business-' + name.encode(), 'application/pdf')}, headers=headers())
     assert response.status_code == 200, response.text

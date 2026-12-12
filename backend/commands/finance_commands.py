@@ -47,6 +47,8 @@ class CreateOpeningBalance(Command):
     paid_in_capital: Any = None             # Decimal
     retained_earnings: Any = None           # Decimal
     force: bool = False                     # 用户已确认新期初遮蔽原期初
+    # 期初存货明细：[{product_id, quantity, unit_cost}]；给了明细就与 inventory_value 配对
+    items: Any = None
 
 
 @register(CreateOpeningBalance)
@@ -101,6 +103,97 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 data={"assets": total_assets, "liabilities": total_liabilities + total_equity}
             )
 
+        # 2.5 期初存货明细：先算出明细合计，与 inventory_value 配对
+        #     单位成本取 6 位、行金额按 2 位舍入后再求和，避免逐行截断累积出分差。
+        #     差额只能是舍入尾差（<= 0.01×行数），对不上就是漏了或错填了商品。
+        item_plan: list[tuple[int, int, Decimal]] = []
+        if cmd.items:
+            seen: set[int] = set()
+            items_total = Decimal("0")
+            for raw in cmd.items:
+                get = (lambda key: raw.get(key)) if isinstance(raw, dict) else (lambda key: getattr(raw, key))
+                product_id = int(get("product_id"))
+                quantity = int(get("quantity"))
+                unit_cost = to_decimal(get("unit_cost"))
+                if product_id <= 0 or quantity <= 0:
+                    raise BusinessError(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": f"期初存货明细有非法行：product_id={product_id}, quantity={quantity}"},
+                        ai_instruction="STOP_RETRYING. 期初明细的数量必须大于 0，商品 ID 必须真实存在。",
+                    )
+                if product_id in seen:
+                    raise BusinessError(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": f"期初存货明细里商品 {product_id} 出现了多次，请合并成一行"},
+                        ai_instruction="STOP_RETRYING. 同一商品只能有一行期初明细。",
+                    )
+                seen.add(product_id)
+                product = db.query(models.Product).filter(
+                    models.Product.id == product_id,
+                    models.Product.account_id == cmd.account_id,
+                ).first()
+                if product is None:
+                    raise BusinessError(
+                        code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id},
+                        ai_instruction="STOP_RETRYING. 期初明细里的商品不在当前账本，先建商品再建期初。",
+                    )
+                if not product.track_inventory_l3:
+                    raise BusinessError(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": f"商品 {product.name} 不跟踪库存，不能进期初存货明细"},
+                        ai_instruction="STOP_RETRYING. 只有跟踪库存的商品才能有期初数量。",
+                    )
+                # 0 成本期初入库会让这批库存没有成本基础（出库成本、毛利都算不出来），
+                # 与盘盈入库的零成本拦截同口径：先给出真实单价，或改走采购入库。
+                if unit_cost <= 0:
+                    raise BusinessError(
+                        code=ErrorCode.VALIDATION_ERROR,
+                        data={"details": (
+                            f"期初存货明细里商品 {product.name} 的单位成本是 {unit_cost}："
+                            "按 0 成本建期初会让这批库存没有成本基础，后续出库成本与毛利都无法计算。"
+                        )},
+                        ai_instruction=(
+                            "STOP_RETRYING. 期初存货需要非零成本：填真实的进货单价（unit_cost>0）；"
+                            "拿不到单价的存货先不要进期初，等采购入库时再建立成本。"
+                        ),
+                    )
+                line_amount = (Decimal(quantity) * unit_cost).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP)
+                items_total += line_amount
+                item_plan.append((product_id, quantity, unit_cost))
+
+            items_total = items_total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            inventory_value = to_decimal(cmd.inventory_value).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP)
+            diff = (items_total - inventory_value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if diff != Decimal("0"):
+                raise BusinessError(
+                    code=ErrorCode.BALANCE_SHEET_UNBALANCED,
+                    data={
+                        "items_total": str(items_total),
+                        "inventory_value": str(inventory_value),
+                        "difference": str(diff),
+                        "details": (
+                            f"期初存货明细合计 {items_total} 与存货总额 inventory_value "
+                            f"{inventory_value} 不一致，差额 {diff}。"
+                            "两处描述的是同一批存货，必须对上；差额只能来自舍入尾差。"
+                        ),
+                    },
+                    ai_instruction=(
+                        "STOP_RETRYING. 期初存货明细与存货总额不平：先核对每个商品的数量与单价，"
+                        "或修正 inventory_value，不要用默认值把差额抹平。"
+                    ),
+                )
+        elif to_decimal(cmd.inventory_value) > 0:
+            # 只有总额没有明细：明细库存仍是空的，采购/销售做不了，届时一定有人
+            # 想去用盘盈补——那是把业主自有存货记成白得的货。这里留下日志便于追。
+            import logging
+            logging.getLogger("inventory").info(
+                "[OpeningBalance] 账套 %s 期初存货 %s 未提供明细（items），"
+                "库存明细仍为空；如需要按商品管理库存请在 items 里列出",
+                cmd.account_id, cmd.inventory_value,
+            )
+
         # 3. 创建 ORM 对象
         opening_balance = models.OpeningBalance(
             account_id=cmd.account_id,
@@ -144,6 +237,25 @@ class CreateOpeningBalanceHandler(CommandHandler):
             "source_model": EntityType.OPENING_BALANCE.value,
             "source_id": opening_balance.id,
         })
+
+        # 4.5 期初存货明细入库：与总账凭证同一事务、同一 source_id。
+        #     这是「总账 1405」与「库存明细」唯一成对的入口——只写一边就会
+        #     出现有账无货或有货无账，差额无法解释。
+        if item_plan:
+            from engine_inventory import InventoryEngine
+            inventory_engine = InventoryEngine(db)
+            move_at = datetime.combine(ob_date, datetime.min.time())
+            for item_product_id, item_quantity, item_unit_cost in item_plan:
+                inventory_engine.inbound(
+                    account_id=cmd.account_id,
+                    product_id=item_product_id,
+                    quantity=item_quantity,
+                    unit_price=item_unit_cost,
+                    source_type=EntityType.PRODUCT_OPENING.value,
+                    source_id=opening_balance.id,
+                    operator=cmd.operator,
+                    move_date=move_at,
+                )
 
         # 5. 同步 BankAccount.balance 与 1002 科目余额
         #    防止期初余额进总账但 BankAccount.balance 未更新导致后续付款/收款校验出错
