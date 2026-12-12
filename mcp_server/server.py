@@ -93,7 +93,22 @@ async def list_tools() -> list[Tool]:
     ]
 
 
-@server.call_tool()
+def _register_call_tool():
+    """注册工具调用入口，并关掉 SDK 自带的契约校验。
+
+    入参校验由各工具自己的后端输入模型负责，报错走六段式错误协议（错误码、
+    合法值、ai_instruction）。SDK 的契约校验抢在工具之前执行，与本服务有两处冲突：
+    confirm_token 这类信封字段不在工具契约里，带令牌重试会被它当成多余字段拒掉，
+    前端已批准的不可逆操作就永远落不了地；它返回的又是一句没有错误码的英文原文。
+    旧版 SDK 没有这个开关，本来就不做契约校验。
+    """
+    try:
+        return server.call_tool(validate_input=False)
+    except TypeError:
+        return server.call_tool()
+
+
+@_register_call_tool()
 async def call_tool(name: str, arguments: dict):
     """执行 tool 调用。
 
