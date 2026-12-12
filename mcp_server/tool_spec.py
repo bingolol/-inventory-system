@@ -63,7 +63,7 @@ class WriteTool:
     - extra(result, payload) -> dict: 紧接 operation 的附加字段
     - amount(payload) -> 数值: 回执的 amount
     - after_result(result, payload) -> dict: 紧接 result 的附加字段
-    - warnings(result, payload) -> list: 为空时不出该键
+    - warnings(result, payload) -> list: 返回 None 时不出该键；空列表原样输出
     - hint: 会计提示常量, 或 hint(result, payload) -> str; 空串不出该键
     """
     operation: str
