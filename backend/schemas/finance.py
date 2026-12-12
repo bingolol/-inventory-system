@@ -8,12 +8,11 @@ from decimal import Decimal
 from schemas.invoice import InvoiceOut
 from .common import AssetCategoryInput, PaginatedResponse
 from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN,
-                   FLOW_CATEGORY_PATTERN, INTANGIBLE_ASSET_CATEGORY_PATTERN,
+                   INTANGIBLE_ASSET_CATEGORY_PATTERN,
                    INTANGIBLE_ASSET_STATUS_PATTERN, PAYMENT_METHOD_PATTERN,
                    PAYMENT_TAX_TYPE_PATTERN, TRANSACTION_TYPE_PATTERN)
 from policy.vat_facts import VAT_SMALL_SCALE_SYNDICATED_RATE
 from policy.income_tax_facts import INCOME_TAX_STATUTORY_RATE
-from account_codes import ACCOUNTS_PAYABLE
 
 
 # ── Opening Balance (期初余额) ──

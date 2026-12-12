@@ -55,7 +55,7 @@ class AttachReportEvidenceHandler(CommandHandler):
             filename=filename, content=cmd.content, sha256=digest, extraction=extraction)
         db.add(evidence)
         flush_evidence(db)
-        import handlers
+        import handlers  # noqa: F401  确保事件订阅者在独立进程内注册一次
         emit('report_evidence.changed', entity_id=evidence.id, db=db, account_id=cmd.account_id,
              operator=cmd.operator, log_detail='登记报表原件，尚未核对外部结果')
         return evidence_detail(db, evidence)
@@ -131,7 +131,7 @@ class ReviewReportEvidenceHandler(CommandHandler):
             db.flush()
         except IntegrityError as error:
             raise BusinessError(code=ErrorCode.REPORT_EVIDENCE_STALE) from error
-        import handlers
+        import handlers  # noqa: F401  确保事件订阅者在独立进程内注册一次
         emit('report_evidence.changed', entity_id=evidence.id, db=db, account_id=cmd.account_id,
              operator=cmd.operator, log_action='update', log_detail='追加原件核对版本，保留历史核对与原件')
         return evidence_detail(db, evidence)
@@ -161,7 +161,7 @@ class DeclareReportSubmissionHandler(CommandHandler):
                 'extraction_note': '仅为用户声明，尚无成功回执证明。'})
         db.add(row)
         flush_evidence(db)
-        import handlers
+        import handlers  # noqa: F401  确保事件订阅者在独立进程内注册一次
         emit('report_evidence.changed', entity_id=row.id, db=db, account_id=cmd.account_id,
              operator=cmd.operator, log_detail='记录用户报送声明，尚不证明外部成功')
         return evidence_detail(db, row)
@@ -201,7 +201,7 @@ class RecordReportArchiveHandler(CommandHandler):
                 'extraction_note': '归档记录为人工登记的外部存储证据，不改变申报或缴款状态。'})
         db.add(row)
         flush_evidence(db)
-        import handlers
+        import handlers  # noqa: F401  确保事件订阅者在独立进程内注册一次
         emit('report_evidence.changed', entity_id=row.id, db=db, account_id=cmd.account_id,
              operator=cmd.operator, log_detail='登记报表归档证据，不改变申报或缴款状态')
         return evidence_detail(db, row)
@@ -235,7 +235,7 @@ class ExportSavedReportHandler(CommandHandler):
                     'template_sha256': preview['template']['sha256']})
             db.add(row)
             flush_evidence(db)
-            import handlers
+            import handlers  # noqa: F401  确保事件订阅者在独立进程内注册一次
             emit('report_evidence.changed', entity_id=row.id, db=db, account_id=cmd.account_id,
                  operator=cmd.operator, log_detail='保存固定版本导出文件，已回读核对，尚未报送')
         return {'version_id': version.id, 'evidence_id': row.id, 'filename': row.filename,

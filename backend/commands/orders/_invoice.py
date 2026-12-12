@@ -5,7 +5,6 @@
 """
 
 from collections import Counter
-from dataclasses import field
 from utils.dataclass_compat import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -35,16 +34,13 @@ from commands.orders._invoice_lines import (
     reject_duplicate_original_lines, reject_duplicate_products,
 )
 from crud.base import log_op
-from image_utils import delete_old_image
 from accounting_engine import AccountingEngine
 from lineage import reads, writes
 
-from policy.entity_profile import build_profile
 from policy.taxpayer_context import context_for_date
 from policy.vat_facts import resolve_small_scale_vat_policy, validate_small_scale_invoice_rate
 from crud.invoice_linkage import invoice_candidate_supplier_ids, validate_link_target
 from rules import enforce_rules
-from services.accounting_periods import is_period_closed, period_label
 from services.red_invoice import prepare_red_invoice, red_covers_original
 
 from . import _cascade
@@ -1433,7 +1429,7 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                 invoice.amount_without_tax_l1 = amount_without_tax
                 invoice.tax_amount_l1 = tax_amount
                 invoice.amount_with_tax_l1 = amount_with_tax
-                from finance_integration import reverse_journal, post_journal
+                from finance_integration import post_journal
                 from engine_finance import FinanceEngine
                 fe = FinanceEngine(db, cmd.account_id)
                 confirmed = db.query(models.IntakeBusiness).join(

@@ -9,7 +9,7 @@ from typing import Any, Optional
 from sqlalchemy.orm import Session
 
 import models_finance
-from errors import BusinessError, ErrorCode
+from errors import BusinessError
 
 
 def get_business_info(db: Session, account_id: int, period: str) -> Optional[models_finance.VatBusinessInfo]:

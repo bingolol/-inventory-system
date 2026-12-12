@@ -11,8 +11,7 @@ from __future__ import annotations
 
 from reports.cash_flow_lines import CASH_FLOW_ITEMS, CF_ACTIVITY_CODES
 from reports.dsl import (
-    Field, Bucket,
-    SUM_FIELDS, SUM_CLASSIFIED, OPENING,
+    Field, SUM_FIELDS, SUM_CLASSIFIED, OPENING,
 )
 
 ACTIVITY_LABELS = (

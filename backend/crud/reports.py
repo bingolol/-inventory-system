@@ -1,6 +1,6 @@
 """统计报表"""
 
-from datetime import datetime, timedelta, date
+from datetime import timedelta, date
 from sqlalchemy.orm import Session
 from sqlalchemy import func as sqlfunc
 import models, schemas

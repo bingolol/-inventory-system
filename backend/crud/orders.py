@@ -10,11 +10,9 @@ from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy.orm import Session
 import models
 
-from .base import gen_order_no, log_op, get_or_create_inventory
 from operation_result import EntityType
 from utils import to_decimal, Q2, get_or_404
 from utils.price import MONEY_QUANT, split_amounts, tax_from_rate
-from enums import OrderType
 
 logger = logging.getLogger("inventory")
 

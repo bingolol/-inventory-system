@@ -7,7 +7,7 @@ from typing import List
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from fastapi import FastAPI, Request, Depends, Header, HTTPException
+from fastapi import FastAPI, Request, Depends, Header
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -23,7 +23,7 @@ from account_dep import get_operator
 from dependencies import get_user_from_token
 from uow import unit_of_work
 import models, schemas, crud
-from image_utils import UPLOAD_DIR, BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, generate_filename, save_image_file, delete_old_image
+from image_utils import BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, generate_filename, save_image_file, delete_old_image
 from enums import ALL_ENUMS, ENUM_LABELS, UNIT_PRICE_VALID_VALUES_TEXT
 from errors import (
     BusinessError, ErrorCode, ERROR_REGISTRY, ERROR_STATUS_MAP, legal_values_text,
@@ -73,8 +73,8 @@ def _startup():
     confirm_store.cleanup_expired()
     # ── EventBus 初始化 ──
     from middleware import register_middleware
-    import handlers
-    import commands
+    import handlers  # noqa: F401  导入即注册事件订阅者
+    import commands  # noqa: F401  导入即注册命令注册表
     register_middleware()
     # ── 审计日志事件监听 ──
     from utils.audit import register_listeners

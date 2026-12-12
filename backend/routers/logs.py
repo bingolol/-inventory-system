@@ -4,7 +4,7 @@ from database import get_db
 from account_dep import get_account_id
 from dependencies import Pagination, DateRange
 from schemas import PaginatedResponse, OperationLogOut
-import schemas, crud
+import crud
 
 router = APIRouter()
 

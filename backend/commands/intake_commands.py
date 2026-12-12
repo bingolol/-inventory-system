@@ -4,7 +4,6 @@
 正式开票仍由既有 CreateInvoice 完成，本模块不复制开票/凭证逻辑。
 """
 
-from dataclasses import field
 from utils.dataclass_compat import dataclass
 from datetime import date, datetime
 import json
@@ -15,7 +14,7 @@ from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from enums import INVOICE_DIRECTION_VALUES, INVOICE_TYPE_VALUES, IntakeSource, IntakeStatus
 from errors import BusinessError, ErrorCode, invoice_input_error
-from schemas.intake import REQUIRED_POSTING_FIELDS, missing_posting_fields
+from schemas.intake import missing_posting_fields
 from utils import Q2, to_decimal
 from utils.price import without_tax_from, ROUND_HALF_UP
 from operation_result import EntityType

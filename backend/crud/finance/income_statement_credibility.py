@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 from sqlalchemy.orm import Session, aliased
-from sqlalchemy import func as sqlfunc, or_, case
+from sqlalchemy import or_, case
 
 import models
 from utils import _d, Q2

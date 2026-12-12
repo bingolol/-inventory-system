@@ -3,9 +3,9 @@ from sqlalchemy.orm import Session
 from database import get_db
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
-from schemas import PaginatedResponse, ProductOut
+from schemas import PaginatedResponse
 import schemas, crud
-from commands import dispatch, CreateProduct, UpdateProduct, DeleteProduct, AdjustInventory
+from commands import dispatch, CreateProduct, UpdateProduct, DeleteProduct
 from errors import BusinessError, ErrorCode
 from lineage import reads
 from operation_result import OperationResult, EntityType, OperationType

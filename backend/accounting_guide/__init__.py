@@ -8,7 +8,6 @@ from datetime import timedelta
 from database import get_db
 from models import Account
 from account_dep import get_account_id
-from utils import _d
 from utils.period import quarter_label
 from errors import BusinessError, ErrorCode
 from policy.entity_profile import build_profile

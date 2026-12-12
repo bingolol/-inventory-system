@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from sqlalchemy import func, select, union_all
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from models_finance import (
     LedgerAccount, LedgerAccountBalance, AccountMoveLine, AccountMove,

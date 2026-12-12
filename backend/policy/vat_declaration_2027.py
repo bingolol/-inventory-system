@@ -24,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any, Mapping, Optional
+from typing import Any, Optional
 
 from policy.policy_engine import VATResult
 from policy.vat_form_2027 import (

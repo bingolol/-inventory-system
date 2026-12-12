@@ -21,7 +21,7 @@ import models
 from account_codes import INCOME_TAX_PAYABLE
 from commands.cash_commands import TAX_TYPE_LABELS
 from crud.finance._snapshot import LedgerSnapshot
-from crud.finance.tax_declarations import declared_amount_for, tax_paid_amount
+from crud.finance.tax_declarations import declared_amount_for
 from models_finance import (
     AccountMoveLine,
     IncomeTaxDeclaration, SurchargeDeclaration, TaxPaymentRegistration, VATDeclaration,

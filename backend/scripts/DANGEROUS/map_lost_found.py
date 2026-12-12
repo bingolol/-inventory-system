@@ -1,7 +1,5 @@
 """将 lost_and_found 数据映射回原始表"""
 import sqlite3
-import os
-import re
 
 DB_CURRENT = r"C:\Users\Administrator\Desktop\inventory-system\backend\inventory.db"
 DB_RECOVERED = r"C:\Users\Administrator\Desktop\inventory-system\backend\recovered.db"

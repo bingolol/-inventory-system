@@ -20,7 +20,7 @@ context 字段说明(按规则):
     AS-06: invoice_id(校验红字发票金额为负)
     AS-07: asset_id(校验处置凭证用了6301/6701)
 """
-from typing import List, Dict, Any
+from typing import List, Any
 from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy.orm import Session
 from .dsl import RuleViolation

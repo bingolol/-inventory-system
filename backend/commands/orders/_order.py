@@ -4,7 +4,6 @@ order_type='sale' | 'purchase' 区分销售/采购类型。
 类型专有逻辑委托给 _sale.py / _purchase.py。
 """
 
-from dataclasses import field
 from utils.dataclass_compat import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -12,7 +11,7 @@ from typing import Any, List, Optional
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.orders import get_purchase_order, get_sale_order
-from enums import OrderStatus, PaymentStatus, ORDER_STATUS_VALUES
+from enums import OrderStatus, ORDER_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
 from lineage import reads, writes
 

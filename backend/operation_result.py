@@ -7,10 +7,10 @@
 4. 自检是否出现幻觉
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 
 class OperationType(str, Enum):

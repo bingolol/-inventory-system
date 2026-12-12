@@ -4,7 +4,7 @@
 # 企业所得税报表 — 会计准则口径（总账说话）
 # 收入/成本/费用/利润全部取自《小企业会计准则》利润表，确保与财务报表一致。
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from decimal import Decimal

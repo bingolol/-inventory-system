@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import field
 from utils.dataclass_compat import dataclass
 from decimal import Decimal
 from utils.price import ROUND_HALF_UP

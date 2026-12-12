@@ -3,7 +3,7 @@
 所有新会计系统模型集中在此文件，不混入老 models.py。
 """
 
-from datetime import datetime, date
+from datetime import datetime
 from decimal import Decimal
 from sqlalchemy import (
     Column, Integer, String, Numeric, Boolean, DateTime, Date, Text,
@@ -11,7 +11,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, relationship
 from database import Base
-from utils import Q2
 
 
 class Ledger(Base):

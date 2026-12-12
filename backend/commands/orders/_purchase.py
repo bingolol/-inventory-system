@@ -3,16 +3,13 @@
 import time
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, List, Optional
 
 import models
 from domain.line_tax import resolve_line_tax
 from enums import OrderStatus, InvoiceDirection, OrderSourceKind
 from events import emit
-from commands.base import Command, CommandHandler
 from commands.orders._invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle
-from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
 from crud.orders import get_purchase_order, get_first_purchase_stock_move
 from accounting_engine import AccountingEngine
@@ -23,8 +20,7 @@ from utils import Q2
 from utils.price import with_tax_from, ROUND_HALF_UP
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
-from lineage import reads, writes, TIER_L1, TIER_L3
-from services.accounting_periods import is_period_closed, period_label
+from lineage import writes
 from services.payable_status import snapshot as payable_snapshot
 from services.return_allocation import allocate_return
 from services.purchase_pool_guard import (

@@ -2,14 +2,12 @@
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from typing import Optional, List
 from decimal import Decimal
 
 from database import get_db
-from models import Product, Supplier, Customer, Inventory, Expense
+from models import Product, Supplier, Inventory
 from account_dep import get_account_id
-from errors import BusinessError, ErrorCode, legal_values_text
-from utils import _d
+from errors import legal_values_text
 
 router = APIRouter()
 

@@ -157,10 +157,10 @@ class SchemaMismatchError(RuntimeError):
 
 def _import_model_modules():
     """导入全部模型模块，让 Base.metadata 收齐表定义（建表与结构比对都靠它）。"""
-    import models
-    import models_finance
-    import models_bank
-    import models_knowledge
+    import models  # noqa: F401  导入即向 Base.metadata 注册表定义
+    import models_finance  # noqa: F401
+    import models_bank  # noqa: F401
+    import models_knowledge  # noqa: F401
 
 
 def run_schema_migrations(engine):

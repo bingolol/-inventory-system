@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models_finance import (
-    LedgerAccount, LedgerAccountBalance, AccountMove, AccountMoveLine,
+    LedgerAccount, AccountMove,
 )
 from services.finance_reads import (
     account_balances, existing_ledger_id, partner_balance_aging, trial_balance,

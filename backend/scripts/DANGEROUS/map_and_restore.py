@@ -1,8 +1,5 @@
 """精确映射 lost_and_found 到原始表，并重建数据库"""
 import sqlite3
-import os
-import shutil
-from decimal import Decimal
 
 DB_CURRENT = r"C:\Users\Administrator\Desktop\inventory-system\backend\inventory.db"
 DB_RECOVERED = r"C:\Users\Administrator\Desktop\inventory-system\backend\recovered.db"

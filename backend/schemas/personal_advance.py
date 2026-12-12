@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from enums import PERSONAL_ADVANCE_DEBIT_ACCOUNTS
 from errors import BusinessError, ErrorCode, legal_values_text
-from account_codes import ADMINISTRATIVE_EXPENSES, TAX_LATE_FEE_EXPENSE
+from account_codes import TAX_LATE_FEE_EXPENSE
 
 
 class PersonalAdvanceBase(BaseModel):

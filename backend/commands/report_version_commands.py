@@ -39,6 +39,6 @@ class SaveReportVersionHandler(CommandHandler):
             add_source_links(db, cmd.account_id, 'report_line', target_key, [
                 SourceLinkInput(role='amount', verification='system_query', **ref) for ref in refs
             ])
-        import handlers  # 确保独立助手进程也注册一次统一日志处理器
+        import handlers  # noqa: F401  确保独立助手进程也注册一次统一日志处理器
         emit('report_version.created', version=version, db=db, account_id=cmd.account_id, operator=cmd.operator)
         return version_detail(db, cmd.account_id, version.id)

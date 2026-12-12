@@ -14,7 +14,7 @@
 - JournalRule 校验科目结构，补充 AS-01 的盲区
 - 例：销售凭证必须用 6001（营业收入），如果误用 6051（其他业务收入），AS-01 不报错，但 JournalRule 会报错
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from .dsl import RuleViolation

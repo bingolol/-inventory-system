@@ -1,8 +1,8 @@
 """银行对账引擎 — 匹配、调节、确认"""
 import logging
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import List, Dict, Optional
+from typing import List, Dict
 
 from sqlalchemy.orm import Session
 

@@ -20,7 +20,6 @@ from .contract import CommandContract, IdempotencyDecl
 from .cash_commands import CreatePayment
 from crud.base import log_op
 from finance_integration import get_or_create_ledger_id
-from models import Payment
 from models_finance import AccountMove, TaxPaymentRegistration
 from errors import BusinessError, ErrorCode
 from lineage import writes

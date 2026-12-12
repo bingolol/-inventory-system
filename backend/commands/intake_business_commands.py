@@ -1,5 +1,4 @@
 """软件与助手共用的业务事实、预演及执行命令。"""
-from dataclasses import field
 from utils.dataclass_compat import dataclass
 from datetime import datetime, timezone
 import uuid

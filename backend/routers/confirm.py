@@ -14,7 +14,6 @@
   后端也不需要按 payload 重建命令。
 """
 
-import json
 import logging
 from fastapi import APIRouter, Request
 from middleware.confirm_middleware import confirm_store

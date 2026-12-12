@@ -24,7 +24,6 @@ from models_finance import (
 )
 from engine_journal import JournalEngine
 from errors import BusinessError, ErrorCode
-from utils import Q2
 from lineage import writes, reads
 from rules import enforce_rules
 

@@ -21,7 +21,6 @@ from commands.tax_payment_registration_commands import (
 )
 from crud.base import log_op, get_account
 from crud.finance import (
-    get_vat_declaration,
     list_vat_declarations,
     declarations_by_period,
 )
@@ -34,10 +33,8 @@ from utils.period import (
 )
 from models_finance import IncomeTaxDeclaration, SurchargeDeclaration, TaxPaymentRegistration
 from schemas.finance import (
-    VATDeclarationOut,
     SurchargeDeclarationOut,
     IncomeTaxDeclarationOut, TaxDeclarationStatusOut,
-    DeclaredPeriodOut,
     TaxPaymentRegistrationCreate, TaxPaymentRegistrationOut, TaxPaymentRegistrationUpdate,
     TaxPaymentRegistrationConvertIn,
 )
@@ -46,7 +43,6 @@ from services.finance_entry import (
     build_surcharge_declaration,
     build_vat_declaration,
 )
-from operation_result import EntityType
 
 router = APIRouter()
 

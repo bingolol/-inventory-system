@@ -1,7 +1,7 @@
 """收款路由"""
 
 from datetime import datetime
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends
 from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
 

@@ -10,9 +10,7 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-import shutil
 from datetime import datetime, date
-from decimal import Decimal
 from pathlib import Path
 
 from database import SessionLocal, set_maintenance_mode, init_db, DB_PATH

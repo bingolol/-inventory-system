@@ -9,8 +9,6 @@ from models import Account
 from errors import BusinessError, ErrorCode
 from lineage import writes
 from services.taxpayer_history import record_initial_history
-from utils.sequencer import next_order_no as gen_order_no
-from utils.sequencer import next_advance_no, next_invoice_no
 
 
 def log_op(db, account_id, operation, entity_type, entity_id, detail="", operator="user", business_source=None):

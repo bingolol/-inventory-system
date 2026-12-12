@@ -13,7 +13,7 @@ related_order_id + related_order_type 推导。
 差额登记都由 validate_link_target 一处编排,handler 不再散写门的触发条件。
 """
 
-from typing import Set, List, Optional
+from typing import Set, List
 from sqlalchemy.orm import Session
 from sqlalchemy import exists as sa_exists
 

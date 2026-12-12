@@ -49,7 +49,6 @@ from finance_integration import get_or_create_ledger_id, post_journal
 from lineage import reads, writes
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.project import ProjectCostEntryCreate, ProjectCreate, ProjectIssueCreate, ProjectLaborConfirm
-from services.accounting_periods import is_period_closed, period_label
 from services.business_facts import record_fact, recorded_value
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP

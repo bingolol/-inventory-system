@@ -9,13 +9,12 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional, List
 
-from sqlalchemy.orm import Session
 
 import models
 from models import FixedAsset, FixedAssetDepreciation
 from errors import BusinessError, ErrorCode
 from enums import FlowBusinessKind
-from finance_integration import post_journal, reverse_journal
+from finance_integration import post_journal
 from cost_engine import straight_line_depreciation
 from lineage import writes, derives, reads
 from rules import enforce_rules
