@@ -40,9 +40,26 @@ class OpeningBalanceBase(BaseModel):
     retained_earnings: Decimal = Field(max_digits=12, decimal_places=2)
 
 
+class OpeningInventoryItem(BaseModel):
+    """期初存货明细：某商品在账套起点有多少件、单价多少。
+
+    明细与 `inventory_value` 是同一笔存货的两种表述（明细×单价之和对上总额），
+    两者由同一条命令在一个事务里落库，避免「总账有存货、库存明细是空的」
+    ——那种状态下采购/销售都做不了，还要靠盘盈去补，会把业主自有存货记成
+    白得的货、冲减管理费用。
+    """
+
+    product_id: int = Field(..., gt=0, description="商品 ID，必须是当前账本里真实存在的商品")
+    quantity: int = Field(..., gt=0, description="期初数量，正整数（与调库存量同一口径）")
+    unit_cost: Decimal = Field(..., ge=0, max_digits=12, decimal_places=6,
+                               description="期初单位成本；合计金额由数量×单价派生")
+
+
 class OpeningBalanceCreate(OpeningBalanceBase):
     # 账套已有业务凭证时，新建期初会遮蔽原期初，必须显式确认后才落库
     force: bool
+    # 期初存货明细：给了明细就与 inventory_value 配对校验，合不上直接拒
+    items: Optional[List[OpeningInventoryItem]] = None
 
 
 class OpeningBalanceUpdate(BaseModel):

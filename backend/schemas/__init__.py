@@ -56,6 +56,7 @@ from .project import ProjectIssueCreate, ProjectCostEntryCreate
 
 from .finance import (
     OpeningBalanceBase, OpeningBalanceCreate, OpeningBalanceUpdate, OpeningBalanceOut,
+    OpeningInventoryItem,
     FixedAssetBase, FixedAssetCreate, FixedAssetUpdate, FixedAssetOut, FixedAssetWithInvoiceUpdate,
     FixedAssetListSummary, FixedAssetListResponse, InvoiceDisplaySummary,
     IntangibleAssetBase, IntangibleAssetCreate, IntangibleAssetUpdate, IntangibleAssetOut,
@@ -123,6 +124,7 @@ __all__ = [
     "PersonalAdvanceSummary",
     # finance
     "OpeningBalanceBase", "OpeningBalanceCreate", "OpeningBalanceUpdate", "OpeningBalanceOut",
+    "OpeningInventoryItem",
     "FixedAssetBase", "FixedAssetCreate", "FixedAssetUpdate", "FixedAssetOut",
     "FixedAssetListSummary", "FixedAssetListResponse", "InvoiceDisplaySummary",
     "IntangibleAssetBase", "IntangibleAssetCreate", "IntangibleAssetUpdate", "IntangibleAssetOut",

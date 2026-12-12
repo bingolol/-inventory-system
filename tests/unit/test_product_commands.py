@@ -1,7 +1,6 @@
-"""商品命令回归：期初库存业务日期（BR-21）、库存非负约束"""
+"""商品命令回归：期初库存入口已收编到期初余额、库存非负约束"""
 
 import pytest
-from datetime import datetime
 from decimal import Decimal
 
 import models
@@ -120,85 +119,29 @@ class TestProductCommands:
         inv = command_db.query(Inv).filter(Inv.product_id == product.id).first()
         assert inv is not None and inv.quantity_l4 == 100, "调整未更新 Inventory"
 
-    def test_create_product_initial_stock_records_given_date(self, command_db):
-        """期初库存流水日期取调用方显式传入的业务日期，而不是系统当前时间"""
-        product = dispatch(CreateProduct(
-            account_id=ACCOUNT_ID, operator=OPERATOR,
-            name="期初库存测试", sku="OPEN-001",
-            purchase_price=10, sale_price=20,
-            initial_stock=10, initial_stock_date="2026-01-15",
-        track_inventory=True), command_db)
-        command_db.commit()
+    @pytest.mark.parametrize("extra,tag", [
+        ({}, "NO-DATE"),
+        ({"initial_stock_date": "2026-01-15"}, "DATE-OK"),
+        ({"initial_stock_date": "2026/01/15"}, "DATE-BAD"),
+    ])
+    def test_create_product_rejects_initial_stock(self, command_db, extra, tag):
+        """商品建档不再接受期初库存：这条路只写库存流水、不写凭证（有货无账）。
 
-        from models import StockMove
-        from operation_result import EntityType
-        move = command_db.query(StockMove).filter(
-            StockMove.account_id == ACCOUNT_ID,
-            StockMove.product_id == product.id,
-            StockMove.source_type == EntityType.PRODUCT_OPENING.value,
-        ).one()
-        assert move.move_date_l1 == datetime(2026, 1, 15)
-        assert move.quantity_l1 == 10
-
-    def test_create_product_initial_stock_requires_date(self, command_db):
-        """BR-21：期初库存不提供业务日期时拒绝，禁止 datetime.now() 兜底"""
-        with pytest.raises(BusinessError) as exc:
-            dispatch(CreateProduct(
-                account_id=ACCOUNT_ID, operator=OPERATOR,
-                name="期初无日期", sku="OPEN-002",
-                purchase_price=10, sale_price=20,
-                initial_stock=5,
-            track_inventory=True), command_db)
-        assert "期初库存日期" in str(exc.value)
-
-    def test_create_product_initial_stock_rejects_bad_date(self, command_db):
-        """期初库存日期格式非法时拒绝，且不落商品行。"""
+        期初存货统一走 CreateOpeningBalance 的 items——总账 1405 与库存明细
+        在同一事务、同一 source_id 落库。原来挂在商品建档上的三条口径随业务迁走：
+        BR-21 的「业务日期必填、不许 now() 兜底」与 P-6 的「0 成本拒绝」
+        现在由期初余额的 date / unit_cost 承担（见 test_opening_balance_inventory_items）。
+        """
         before = command_db.query(models.Product).count()
         with pytest.raises(BusinessError) as exc:
             dispatch(CreateProduct(
                 account_id=ACCOUNT_ID, operator=OPERATOR,
-                name="期初日期非法", sku="OPEN-003",
+                name="期初库存被拒", sku=f"OPEN-REJECT-{tag}",
                 purchase_price=10, sale_price=20,
-                initial_stock=5, initial_stock_date="2026/01/15",
-            track_inventory=True), command_db)
-        assert "格式无效" in str(exc.value)
-        # docstring 承诺「不落商品」：拒单后商品表不得新增行
-        assert command_db.query(models.Product).count() == before, \
-            "日期非法被拒后不应落下商品行"
-
-    @pytest.mark.parametrize("zero_price", [None, 0])
-    def test_create_product_initial_stock_rejects_zero_cost(self, command_db, zero_price):
-        """P-6：期初入库 0 成本静默通过改为显式拒绝（对齐盘盈零成本拒绝口径）。
-
-        purchase_price 缺失/为 0 时原实现按 0 成本入账，期初库存无成本基础；
-        与盘盈入库的零成本拦截同口径：先建立成本，或去掉期初库存走采购入库。
-        """
-        with pytest.raises(BusinessError) as exc:
-            dispatch(CreateProduct(
-                account_id=ACCOUNT_ID, operator=OPERATOR,
-                name="期初零成本", sku=f"OPEN-ZERO-{zero_price}",
-                purchase_price=zero_price, sale_price=20,
-                initial_stock=10, initial_stock_date="2026-01-15",
-            track_inventory=True), command_db)
-        assert "期初" in str(exc.value) and "成本" in str(exc.value)
-        command_db.rollback()
-
-    def test_create_product_initial_stock_with_cost_ok(self, command_db):
-        """P-6 反向用例：有成本基期初入库照常成功，守卫不堵合法路径"""
-        from models import StockMove
-        from operation_result import EntityType
-        product = dispatch(CreateProduct(
-            account_id=ACCOUNT_ID, operator=OPERATOR,
-            name="期初有成本", sku="OPEN-COSTED",
-            purchase_price=10, sale_price=20,
-            initial_stock=10, initial_stock_date="2026-01-15",
-        track_inventory=True), command_db)
-        command_db.commit()
-        move = command_db.query(StockMove).filter(
-            StockMove.source_type == EntityType.PRODUCT_OPENING.value,
-            StockMove.product_id == product.id,
-        ).one()
-        assert move.total_cost_l2 == Decimal("100.00")
+                initial_stock=10, track_inventory=True, **extra), command_db)
+        assert exc.value.code == ErrorCode.VALIDATION_ERROR
+        assert "initial_stock" in exc.value.data.get("details", "")
+        assert command_db.query(models.Product).count() == before, "被拒后不应落下商品行"
 
     def test_create_product_requires_sku(self, command_db):
         """SKU 同账本必填：纯空白不允许落库。"""
