@@ -33,7 +33,6 @@ from finance_integration import post_journal, reverse_journal
 from lineage import reads, writes
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.project import ProjectCostTransferCreate, ProjectCostTransferReverse
-from services.accounting_periods import is_period_closed, period_label
 from services.business_facts import recorded_value
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP

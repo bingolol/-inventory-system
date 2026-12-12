@@ -34,7 +34,6 @@ from schemas import (
 )
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
-from errors import BusinessError, ErrorCode
 import crud
 from commands.base import dispatch
 from commands.personal_advance_commands import (

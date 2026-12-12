@@ -2,29 +2,24 @@
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, List, Optional
 
 import models
 from enums import ENUM_LABELS, OrderStatus
 from events import emit
 from domain.sale_order import SaleOrderDomain
-from commands.base import Command, CommandHandler
 from commands.orders._invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle
-from crud.base import gen_order_no as _generate_order_no
 from crud.products import get_product
 from crud.orders import get_sale_order, apply_gross_total
 from utils import _d, Q2
-from utils.price import without_tax_from, line_amount_from, tax_from_rate, ROUND_HALF_UP
+from utils.price import line_amount_from, tax_from_rate, ROUND_HALF_UP
 from utils.sequencer import next_order_no
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
-from services.accounting_periods import is_period_closed, period_label
 from services.receivable_status import snapshot as receivable_snapshot
 from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
-from lineage import reads, writes, TIER_L1, TIER_L2, TIER_L3
-from policy.vat_facts import VAT_SMALL_SCALE_REDUCED_RATE
+from lineage import writes
 from operation_result import EntityType
 
 

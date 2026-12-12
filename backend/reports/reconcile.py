@@ -24,14 +24,14 @@
 三条身份互斥且穷尽：一个字段要么独立验证过（匹配或不匹配）、要么自证过
 （匹配或不匹配）、要么跳过。不存在「既自证又独立」或「跳过了但算通过」。
 """
-from dataclasses import dataclass, field as dc_field
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 from domain.ledger_sign import signed_by_side
 
-from .dsl import Field, Source, Formula, Bucket, Part
+from .dsl import Field, Source, Formula, Bucket
 from enums import ReportSourceMode
 from operation_result import EntityType
 from utils import Q2
@@ -452,7 +452,6 @@ def _sql_stock_moves_value(db, account_id: int, bs_cutoff=None) -> Decimal:
     按产品聚合 quantity_l1 与 total_cost_l2，正库存余额累加成本。
     """
     from models import StockMove
-    from sqlalchemy import func
 
     q = db.query(
         StockMove.product_id,

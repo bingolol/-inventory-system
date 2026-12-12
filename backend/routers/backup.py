@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from dependencies import get_user_from_token
 from enums import UserRole
-from errors import BusinessError, ErrorCode, ActionType
+from errors import BusinessError, ErrorCode
 from pathlib import Path
 
 import workspace

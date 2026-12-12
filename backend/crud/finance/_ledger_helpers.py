@@ -10,7 +10,7 @@ from sqlalchemy import func as sqlfunc
 
 import models
 from utils import _d
-from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
+from models_finance import LedgerAccount, AccountMove, AccountMoveLine
 from operation_result import EntityType
 
 

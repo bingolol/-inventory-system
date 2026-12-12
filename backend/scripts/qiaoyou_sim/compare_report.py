@@ -6,7 +6,6 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from datetime import datetime
 from decimal import Decimal
 from database import SessionLocal, set_maintenance_mode
 import models
@@ -18,8 +17,8 @@ from account_codes import (
     VAT_OUTPUT,
     VAT_SMALL_SCALE,
 )
-from models_finance import Ledger, AccountMove
-from crud.finance._ledger_helpers import _lp, _crd, business_lp, pnl_lp
+from models_finance import Ledger
+from crud.finance._ledger_helpers import business_lp, pnl_lp
 from utils.period import parse_period
 
 

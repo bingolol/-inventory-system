@@ -1,9 +1,8 @@
 # ⚠️ 注意：本路由当前仅包含只读操作（GET），不需要 uow 包裹。
 # 如未来新增写操作（POST/PUT/DELETE）：单命令走 dispatch（自带事务），复合写入用 write_transaction 包裹。
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
-from typing import Optional
 from datetime import date, datetime, timedelta
 
 from database import get_db

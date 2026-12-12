@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from errors import BusinessError, ErrorCode, ActionType
+from errors import BusinessError, ErrorCode
 from sqlalchemy.orm import Session
 from database import get_db
 from account_dep import get_account_id, get_operator

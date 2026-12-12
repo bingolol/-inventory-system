@@ -47,7 +47,6 @@ from .bank_reconcile import (
     ReconcileBank,
     ForceMatchBankReconciliation,
     ConfirmBankReconciliation,
-    GenerateReconciliationEntry,
 )
 from .cash_commands import (
     CreateExpense,
@@ -83,8 +82,6 @@ from .fixed_asset_commands import (
     DepreciateFixedAsset,
     BatchDepreciateFixedAssets,
     DisposeFixedAsset,
-    ReverseDepreciation,
-    ReverseAssetDisposal,
 )
 from .orders import (
     CreateOrder,
@@ -113,6 +110,7 @@ __all__ = [
     "CommandHandler",
     "register",
     "dispatch",
+    "dispatch_safe",
     "get_registered_commands",
     # Product commands
     "CreateProduct",
@@ -185,4 +183,8 @@ __all__ = [
     "UpdateInvoiceIntake",
     "PostInvoiceIntake",
     "SaveIntakeBusinessFacts", "PreviewIntakeBusiness", "ExecuteIntakeBusiness",
+    # 事实与证据录入
+    "RecordBusinessFact", "RecordHistoricalTaxEvidence",
+    # 银行往来函证复核
+    "ApplyReceiptReconciliation", "RevertReceiptReconciliation",
 ]

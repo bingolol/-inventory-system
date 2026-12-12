@@ -1,6 +1,5 @@
 """用 Python 从 SQLite 文件中恢复已删除的 account_moves 数据"""
-import os, struct, re
-from decimal import Decimal
+import os, re
 
 backend_dir = os.path.dirname(os.path.abspath(__file__))
 db_path = os.path.join(backend_dir, "inventory.db")

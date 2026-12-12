@@ -11,7 +11,6 @@ from decimal import Decimal
 from enum import Enum, auto
 from typing import Any, Callable, Dict, List, Optional
 
-from utils.price import MONEY_TOLERANCE
 
 # ═══════════════════════════════════════════════════════════════
 # 公式类型

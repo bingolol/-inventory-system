@@ -11,7 +11,7 @@ import models
 from accounting_engine import AccountingEngine
 from crud.orders import get_first_purchase_stock_move
 from domain.line_tax import resolve_line_tax
-from enums import OrderStatus, InvoiceType
+from enums import OrderStatus
 from operation_result import EntityType
 from utils import to_decimal, Q2
 from utils.price import line_amount_from, with_tax_from, ROUND_HALF_UP
@@ -87,7 +87,6 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
     """
     from engine_finance import FinanceEngine
     from engine_inventory import InventoryEngine
-    from finance_integration import post_journal
 
     lines = []
     sale_order = db.query(models.SaleOrder).filter(

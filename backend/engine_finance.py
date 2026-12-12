@@ -4,7 +4,6 @@
 业务代码不再手写 JournalEngine source dict。
 """
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Optional, List
 from sqlalchemy.orm import Session
 import models
 from models import TaxpayerTypeHistory
@@ -14,7 +13,7 @@ from utils import Q2
 # BR-27: 税额是实体字段，引擎只读不推导
 from domain.line_tax import LineTax, require_balanced, resolve_line_tax, summarize_lines
 from errors import BusinessError, ErrorCode
-from enums import CertificationStatus, OrderStatus
+from enums import CertificationStatus
 from lineage import reads
 from policy.taxpayer_context import context_for_date, context_for_taxpayer_type
 

@@ -1,7 +1,7 @@
 """付款路由"""
 
 from datetime import datetime
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends
 from sqlalchemy import func as sqlfunc
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,7 @@ from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 from utils.period import month_start, next_month_start
 from crud.finance import list_payments, count_payments, get_payment
-from crud.personal_advances import (
+from services.personal_advance_link import (
     get_linked_advance,
     linked_advances_by_payment_ids,
 )

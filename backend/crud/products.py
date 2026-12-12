@@ -7,9 +7,8 @@
 import logging
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, func as sqlfunc
-import models, schemas
+import models
 
-from .base import get_or_create_inventory
 from errors import BusinessError, ErrorCode
 from lineage import reads
 from models import Product, StockMove

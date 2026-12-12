@@ -1,6 +1,5 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
-from decimal import Decimal
 from database import get_db
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange

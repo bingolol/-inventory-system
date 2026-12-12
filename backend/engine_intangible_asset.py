@@ -11,7 +11,6 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional, List
 
-from sqlalchemy.orm import Session
 
 import models
 from models import IntangibleAsset, IntangibleAssetAmortization
@@ -19,7 +18,7 @@ from errors import BusinessError, ErrorCode
 from finance_integration import post_journal
 from cost_engine import straight_line_depreciation
 from lineage import writes, derives, reads
-from rules import enforce_rules
+from rules import enforce_rules  # noqa: F401  业务入口契约：入口模块命名空间须可见 enforce_rules
 from engine_asset_base import BaseAssetEngine
 from utils.period import period_bounds
 from utils.price import zero_if_absent

@@ -1,9 +1,8 @@
 """资产负债表定义 — 会小企01表"""
 from reports.dsl import (
     Field, Part, Bucket, Check,
-    LEDGER_BALANCE, LEDGER_CREDIT, LEDGER_PERIOD, LEDGER_COMPOSITE,
-    SUM_FIELDS, DualSource, OPENING,
-    INVOICE_TAX_NET,
+    LEDGER_BALANCE, LEDGER_CREDIT, LEDGER_COMPOSITE,
+    SUM_FIELDS, OPENING,
     PositivePart, NegativePart, Negate,
 )
 from utils.price import MONEY_TOLERANCE

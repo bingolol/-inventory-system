@@ -6,10 +6,9 @@ import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from datetime import datetime
 from decimal import Decimal
 from database import SessionLocal, set_maintenance_mode
-import models
+import models  # noqa: F401  导入即向 Base.metadata 注册表定义
 from services.report_statements import read_cash_flow_statement
 from services.report_statements import read_balance_sheet, read_income_statement
 

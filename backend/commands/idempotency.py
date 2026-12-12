@@ -9,7 +9,7 @@
 重放标记形状（changes.replayed / _idempotent / idempotent_replay）是对外契约，
 不在此统一；各域的命中结果装配函数与 handler 回退共用同一份实现。
 """
-from typing import Any, Callable, Optional, Tuple, Type
+from typing import Any, Callable, Optional, Tuple
 
 from sqlalchemy.orm import Session
 

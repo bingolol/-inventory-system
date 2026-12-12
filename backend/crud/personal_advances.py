@@ -6,15 +6,13 @@
 本模块只负责读取查询与汇总报表。
 """
 
-from datetime import datetime
 from decimal import Decimal
 from sqlalchemy.orm import Session
-from sqlalchemy import func as sqlfunc, and_
+from sqlalchemy import func as sqlfunc
 import models
 import schemas
 
 from accounting_engine import _d
-from services.personal_advance_link import get_linked_advance, linked_advances_by_payment_ids
 from utils import Q2, get_or_404
 from utils.price import ROUND_HALF_UP
 from utils.sequencer import next_advance_no

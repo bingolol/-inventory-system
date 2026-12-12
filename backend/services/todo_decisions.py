@@ -4,7 +4,6 @@
 expected_revision 必须等于当前最大 revision，expected_fingerprint 必须是对象指纹。
 """
 import re
-from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 

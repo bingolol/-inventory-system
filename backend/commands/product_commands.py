@@ -11,13 +11,13 @@ import time
 from typing import Any, Optional
 
 import models
-from sqlalchemy import func, or_
+from sqlalchemy import func
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 
 from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op, get_or_create_inventory
 from errors import BusinessError, ErrorCode, legal_values_text
-from utils import Q2, normalize_business_key
+from utils import normalize_business_key
 from utils.price import line_amount_from
 from engine_inventory import InventoryEngine
 from lineage import writes, reads

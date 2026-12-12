@@ -20,7 +20,6 @@ MCP ：AI 调 get_ui_context 工具读取 → 直接知道账本、页面、期�
 
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass
 from typing import Any, Optional

@@ -32,7 +32,7 @@ _gateway_authorized = contextvars.ContextVar('_gateway_authorized', default=Fals
 import re
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 import models
 from operation_result import EntityType

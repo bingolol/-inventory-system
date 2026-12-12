@@ -48,16 +48,16 @@ from .personal import (
 from .personal_advance import (
     PersonalAdvanceBase, PersonalAdvanceCreate, PersonalAdvanceOut,
     PersonalAdvanceRepaymentCreate, PersonalAdvanceRepaymentOut,
-    PersonalAdvanceSummary, RepaymentAllocationCreate, RepaymentAllocationInput,
-    RepaymentAllocationOut, UnallocatedRepaymentCreate,
+    PersonalAdvanceSummary, RepaymentAllocationCreate, RepaymentAllocationOut,
+    UnallocatedRepaymentCreate,
 )
 
 from .project import ProjectIssueCreate, ProjectCostEntryCreate
 
 from .finance import (
     OpeningBalanceBase, OpeningBalanceCreate, OpeningBalanceUpdate, OpeningBalanceOut,
-    FixedAssetBase, FixedAssetCreate, FixedAssetUpdate, FixedAssetOut, FixedAssetWithInvoiceUpdate,
-    FixedAssetListSummary, FixedAssetListResponse, InvoiceDisplaySummary,
+    FixedAssetBase, FixedAssetCreate, FixedAssetUpdate, FixedAssetOut,
+    FixedAssetWithInvoiceUpdate, FixedAssetListSummary, FixedAssetListResponse, InvoiceDisplaySummary,
     IntangibleAssetBase, IntangibleAssetCreate, IntangibleAssetUpdate, IntangibleAssetOut,
     TaxReport, TaxReportMonth, IncomeTaxReport,
     VATDeclaration, IncomeTaxPrepayment, AssetDepreciationDetail,
@@ -71,7 +71,7 @@ from .finance import (
 
 from .inventory_adjustment import InventoryAdjustmentCreate, InventoryAdjustmentOut
 from .bank import (
-    BankAccountBase, BankAccountCreate, BankAccountUpdate, BankAccountOut, BankAccountList,
+    BankAccountCreate,
     BankTransactionCreate, BankTransactionOut, BankTransactionListSummary, BankTransactionListResponse,
 )
 
@@ -121,9 +121,12 @@ __all__ = [
     "PersonalAdvanceRepaymentCreate", "PersonalAdvanceRepaymentOut",
     "UnallocatedRepaymentCreate",
     "PersonalAdvanceSummary",
+    "RepaymentAllocationCreate", "RepaymentAllocationOut",
     # finance
     "OpeningBalanceBase", "OpeningBalanceCreate", "OpeningBalanceUpdate", "OpeningBalanceOut",
     "FixedAssetBase", "FixedAssetCreate", "FixedAssetUpdate", "FixedAssetOut",
+    "FixedAssetWithInvoiceUpdate",
+    "FixedAssetWithInvoiceUpdate",
     "FixedAssetListSummary", "FixedAssetListResponse", "InvoiceDisplaySummary",
     "IntangibleAssetBase", "IntangibleAssetCreate", "IntangibleAssetUpdate", "IntangibleAssetOut",
     "TaxReport", "TaxReportMonth", "IncomeTaxReport",
@@ -134,7 +137,9 @@ __all__ = [
     "BalanceSheet", "IncomeStatement",
     "CashFlowTransactionCreate", "CashFlowTransactionUpdate", "CashFlowTransactionOut",
     "CashFlowStatement",
+    "BankAccountCreate",
     "InventoryAdjustmentCreate", "InventoryAdjustmentOut",
+    "ProjectIssueCreate", "ProjectCostEntryCreate",
     "BankTransactionCreate", "BankTransactionOut", "BankTransactionListSummary", "BankTransactionListResponse",
     # qualification（小微资格期间事实）
     "QualificationFactCreate", "QualificationFactUpdate", "QualificationFactOut",

@@ -17,7 +17,6 @@ from enums import (
     PROJECT_STATUS_VALUES,
     LaborEngagement,
     ProjectCostEntryType,
-    ProjectStatus,
 )
 from errors import BusinessError, ErrorCode, legal_values_text
 

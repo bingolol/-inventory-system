@@ -159,7 +159,7 @@ class ReconcileBankHandler(CommandHandler):
     @reads(BankReconciliation.adjusted_book_l4)
     @reads(BankReconciliation.adjusted_statement_l4)
     def handle(self, cmd: ReconcileBank, db: Any):
-        import models, models_bank
+        import models
 
         ba = db.query(models.BankAccount).filter(
             models.BankAccount.account_id == cmd.account_id,
@@ -200,7 +200,7 @@ class ForceMatchBankReconciliation(Command):
 @register(ForceMatchBankReconciliation)
 class ForceMatchBankReconciliationHandler(CommandHandler):
     def handle(self, cmd: ForceMatchBankReconciliation, db: Any):
-        import models, models_bank
+        import models_bank
 
         rec = db.query(models_bank.BankReconciliation).filter(
             models_bank.BankReconciliation.id == cmd.reconciliation_id,
@@ -227,7 +227,7 @@ class ConfirmBankReconciliation(Command):
 @register(ConfirmBankReconciliation)
 class ConfirmBankReconciliationHandler(CommandHandler):
     def handle(self, cmd: ConfirmBankReconciliation, db: Any):
-        import models, models_bank
+        import models_bank
 
         rec = db.query(models_bank.BankReconciliation).filter(
             models_bank.BankReconciliation.id == cmd.reconciliation_id,
@@ -254,7 +254,7 @@ class GenerateReconciliationEntry(Command):
 @register(GenerateReconciliationEntry)
 class GenerateReconciliationEntryHandler(CommandHandler):
     def handle(self, cmd: GenerateReconciliationEntry, db: Any):
-        import models, models_bank
+        import models_bank
 
         rec = db.query(models_bank.BankReconciliation).filter(
             models_bank.BankReconciliation.id == cmd.reconciliation_id,

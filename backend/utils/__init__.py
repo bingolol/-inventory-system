@@ -2,7 +2,6 @@ from decimal import Decimal
 from datetime import datetime
 from typing import Optional, Type, Any
 from sqlalchemy.orm import Session
-from sqlalchemy import ColumnElement
 import re
 import unicodedata
 

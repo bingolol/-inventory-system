@@ -35,7 +35,6 @@ import pkgutil
 import re
 import sys
 from collections import defaultdict
-from dataclasses import field as dc_field
 from utils.dataclass_compat import dataclass
 from difflib import get_close_matches
 from pathlib import Path

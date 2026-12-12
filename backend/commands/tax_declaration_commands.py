@@ -409,7 +409,6 @@ class DeclareIncomeTaxHandler(CommandHandler):
     def handle(self, cmd: DeclareIncomeTax, db: Any) -> Any:
         import models
         from crud.finance.tax_declarations import generate_income_tax_prepayment
-        from policy.entity_profile import load_profile
 
         (year, quarter, period_start, period_end), existing = prepare_income_tax_declaration(
             db, cmd.account_id, cmd.period, cmd.force)
@@ -609,9 +608,6 @@ class DeclareSurchargeHandler(CommandHandler):
     @writes(SurchargeDeclaration.local_education_surcharge_l1)
     @writes(SurchargeDeclaration.total_l1)
     def handle(self, cmd: DeclareSurcharge, db: Any) -> Any:
-        import models
-        from models_finance import AccountMove
-        from utils.period import parse_period
 
         vat_decl, existing = prepare_surcharge_declaration(
             db, cmd.account_id, cmd.period)

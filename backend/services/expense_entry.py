@@ -11,13 +11,12 @@ HTTP 路由与 MCP 工具都在这里取同一套判据，两条通道不各自�
 dry_run 预演同样调用本模块：预演通过只说明当前输入能过校验，不承诺正式执行一定成功，
 正式执行仍会完整走一遍。
 """
-from typing import Any, Optional
+from typing import Any
 
 from errors import BusinessError, ErrorCode, legal_values_text
 from enums import (EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
                    PAYMENT_METHOD_VALUES)
 from schemas.expense import ExpenseCreate
-from services.accounting_periods import is_period_closed, period_label
 
 # 字段键 → 用户可读名称；缺值报错与 422 文案共用，不另抄一份
 EXPENSE_FIELD_LABELS = {

@@ -3,7 +3,6 @@
 """
 import sqlite3
 import json
-import os
 
 DB_RESTORED = r"C:\Users\Administrator\Desktop\inventory-system\backend\restored.db"
 

@@ -13,11 +13,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import models
 from commands.orders._invoice_lines import reject_duplicate_products
-from crud.base import gen_order_no
+from utils.sequencer import next_order_no as gen_order_no
 from crud.products import get_product
 from domain.line_tax import LineTax, require_balanced
 from domain.sale_order import SaleOrderDomain
-from engine_finance import FinanceEngine
 from enums import OrderStatus, OrderType, PaymentMethod, PaymentStatus, OrderSourceKind
 from errors import BusinessError, ErrorCode
 from events import emit

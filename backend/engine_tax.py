@@ -9,7 +9,6 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, Optional
 
 from sqlalchemy.orm import Session
-from sqlalchemy import func as sqlfunc
 
 from accounting_engine import is_prior_year_period
 from enums import TaxpayerType
