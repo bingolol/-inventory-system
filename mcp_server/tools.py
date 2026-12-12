@@ -1985,7 +1985,9 @@ def batch_depreciate(arguments: dict) -> dict:
 # ══════════════════════════════════════════════════════════════
 def declare_vat(arguments: dict) -> dict:
     """提交增值税申报；输入、属期解析和重复快照规则与 HTTP 共用。"""
-    from commands.tax_declaration_commands import DeclareVAT, prepare_vat_declaration
+    from commands.tax_declaration_commands import (
+        DeclareVAT, build_vat_override_preview, prepare_vat_declaration,
+    )
     from services.finance_entry import build_vat_declaration
 
     dry_run = bool(arguments.get("dry_run", False))
@@ -2000,8 +2002,8 @@ def declare_vat(arguments: dict) -> dict:
         def _preview(db, aid):
             resolved, existing = prepare_vat_declaration(
                 db, aid, request.period, request.taxpayer_type, force,
-                allow_existing=True)
-            return {
+                allow_existing=True, declared_vat_l1=request.declared_vat_l1)
+            preview = {
                 "period": request.period,
                 "taxpayer_type": resolved["taxpayer_type"],
                 "existing_declaration": (
@@ -2009,6 +2011,12 @@ def declare_vat(arguments: dict) -> dict:
                     if existing else None
                 ),
             }
+            if existing:
+                # 覆盖前先看差异：只报「已存在」等于让用户盲确认
+                preview["override"] = build_vat_override_preview(
+                    db, aid, request.period, resolved, existing,
+                    request.declared_vat_l1)
+            return preview
 
         preview = tool_dispatcher.run_readonly(_preview, account_id=account_id)
         return _make_dry_run_result(
@@ -2036,7 +2044,8 @@ def declare_vat(arguments: dict) -> dict:
             "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
             "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
             "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
-            "增值税申报覆盖前必须走 force=True，由命令层冲红旧转账凭证并保留审计。"
+            "增值税申报覆盖前必须先把 dry_run 返回的 override 差异报给用户，用户确认后再传 force=True，"
+            "由命令层冲红旧转账凭证并保留审计。"
         ),
     }
 
@@ -2188,6 +2197,7 @@ def declare_income_tax(arguments: dict) -> dict:
     """提交企业所得税预缴申报；官方事实字段与 HTTP 共用，不补默认值。"""
     from commands.tax_declaration_commands import (
         DeclareIncomeTax,
+        build_income_tax_override_preview,
         prepare_income_tax_declaration,
         validate_income_tax_fact_formula,
     )
@@ -2201,10 +2211,17 @@ def declare_income_tax(arguments: dict) -> dict:
     force = bool(arguments.get("force", False))
     account_id = account_context.require_account_id()
 
+    def _incoming_facts():
+        # 与正式入库同一份取值：官方事实五列都从 request 派生，不另算
+        from commands.tax_declaration_commands import _income_tax_incoming_facts
+        return _income_tax_incoming_facts(request)
+
     def _read_estimate(db, aid):
         from crud.finance import generate_income_tax_prepayment
+        # 只读测算，不在这里拦重复申报：拦截与差异载荷由 dispatch 统一给，
+        # 否则重复提交会在拿到估算前就抛错，调用方只看到一句「已存在」。
         parsed, _existing = prepare_income_tax_declaration(
-            db, aid, request.period, force, allow_existing=dry_run)
+            db, aid, request.period, force, allow_existing=True)
         year, quarter = parsed[0], parsed[1]
         validate_income_tax_fact_formula(
             quarter,
@@ -2230,17 +2247,23 @@ def declare_income_tax(arguments: dict) -> dict:
     def _read_existing(db, aid):
         _parsed, existing = prepare_income_tax_declaration(
             db, aid, request.period, force, allow_existing=True)
-        return ({"id": existing.id, "period": existing.period}
-                if existing else None)
+        if not existing:
+            return None
+        # 覆盖前先看差异：旧申报事实 vs 本次提交的事实
+        return build_income_tax_override_preview(existing, _incoming_facts())
 
     if dry_run:
-        existing = tool_dispatcher.run_readonly(_read_existing, account_id=account_id)
+        override = tool_dispatcher.run_readonly(_read_existing, account_id=account_id)
         return _make_dry_run_result(
             operation="declare_income_tax",
             extra={
                 "period": request.period,
                 "system_estimate": estimate,
-                "existing_declaration": existing,
+                "existing_declaration": (
+                    None if override is None
+                    else {"id": override["declaration_id"],
+                          "period": override["period"]}),
+                "override": override,
             },
             accounting_hint=(
                 "企业所得税申报只记录外部申报事实（第30行已预缴、第32行应补退），"
@@ -2268,7 +2291,10 @@ def declare_income_tax(arguments: dict) -> dict:
         "period": request.period,
         "result": _safe_serialize(result),
         "system_estimate": estimate,
-        "accounting_hint": "所得税申报只记录外部事实；计提凭证由月结生成，缴款时按 tax_type=income_tax 关联本快照。",
+        "accounting_hint": (
+            "所得税申报只记录外部事实；计提凭证由月结生成，缴款时按 tax_type=income_tax 关联本快照。"
+            "覆盖已有申报前必须先把 dry_run 返回的 override 差异报给用户，用户确认后再传 force=True。"
+        ),
     }
 
 
@@ -5947,8 +5973,9 @@ TOOL_TEMPLATES = [
             "用户说「申报增值税」「报税」「交 VAT」时用本 tool。"
             "申报金额由系统按政策计算 (发票是销项税真相源), 不是 agent 自己算。"
             "期间格式: 小规模 YYYY-QQ (按季, 如 2026-Q2) / 一般纳税人 YYYY-MM (按月, 如 2026-06)。"
-            "重复申报会被拒绝；force=True 可在用户明确确认后覆盖重建。"
-            "支持 dry_run 预演（会返回 existing_declaration 检查是否已申报）。"
+            "重复申报会被拒绝，拒绝载荷的 changes 列出旧值/新值/差额，先把差异报给用户；"
+            "用户明确确认后才可 force=True 覆盖重建（会删除旧快照并冲红该属期转出未交增值税凭证）。"
+            "支持 dry_run 预演（返回 existing_declaration 与 override 差异）。"
             "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
             "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
             "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
@@ -5973,7 +6000,8 @@ TOOL_TEMPLATES = [
             "第30行 declared_prepaid_cumulative = 本年累计已预缴所得税额; "
             "第32行 tax_supplement = 本期应补（退）所得税额。"
             "两项不填时保持为空并标缺项待核，不用系统测算值顶替；填了则校验官方字段公式。"
-            "重复申报拒绝, force=True 覆盖。支持 dry_run 返回系统测算参考。"
+            "重复申报拒绝，拒绝载荷的 changes 列出旧值/新值/差额，先把差异报给用户，"
+            "用户明确确认后才可 force=True 覆盖。支持 dry_run 返回系统测算参考与 override 差异。"
         ),
         "inputSchema": _income_tax_input_schema(),
     },

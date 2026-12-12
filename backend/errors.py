@@ -561,7 +561,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.TAX_CHECK_PARAMETERS_INVALID: (422, ActionType.USER_INPUT, '税务核对参数有误：月份请填有效的YYYY-MM，金额最多两位小数且不超过14位整数；未知金额不填，确认无金额填0，请勿添加未定义字段', 'STOP_RETRYING. 核对字段、月份与金额，不能用0猜测未知金额。'),
     ErrorCode.PERIOD_CLOSED: (409, ActionType.USER_INPUT, '期间 {period} 已月结，禁止{action}；请走调整凭证或反月结流程。', 'STOP_RETRYING. 已月结期间不能直接补录或重复结转；请改用调整凭证，或由用户确认后反月结。'),
     ErrorCode.DUPLICATE_DECLARATION: (409, ActionType.USER_INPUT, '属期 {period} 已存在{tax_type_label}申报记录，禁止重复申报；如需更正请先冲销旧申报。', 'STOP_RETRYING. 不重复申报同一属期；先核对旧申报并走冲销或更正流程。'),
-    ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED: (409, ActionType.USER_CONFIRM, '属期 {period} 已存在{tax_type_label}申报记录，如需覆盖请传 force=True 重新执行。', 'STOP_RETRYING. 覆盖申报快照前必须取得用户明确确认，并保留原申报证据。'),
+    ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED: (409, ActionType.USER_CONFIRM, '属期 {period} 已存在{tax_type_label}申报记录，覆盖会替换旧申报；新旧逐项差异见 changes，用户确认后传 force=True 重新执行', 'STOP_RETRYING. 先把 data.changes 里每一项的旧值与新值报给用户，用户明确同意后再带 force=True 重提；用户未确认前不得覆盖——覆盖会删除旧申报及其证据，增值税还会冲红该属期的转出未交增值税凭证。'),
     ErrorCode.MONTH_END_CONFIRM_REQUIRED: (409, ActionType.USER_CONFIRM, '月结 {period} 不可逆，会生成凭证并结转损益；请用户明确确认后重传 require_confirm=False。', 'STOP_RETRYING. 月结不可逆，必须先向用户确认；不得自行确认。'),
     ErrorCode.INCOME_TAX_QUALIFICATION_PENDING: (
         409, ActionType.USER_INPUT,
