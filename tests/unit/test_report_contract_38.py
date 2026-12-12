@@ -1,11 +1,10 @@
 """#38 报表解释与警告共享契约测试。"""
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 
 import pytest
 
 import models
-import models_finance
 from errors import BusinessError, ErrorCode
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
@@ -15,7 +14,7 @@ from models_reporting import (
 )
 from models_todos import TodoDecision
 from schemas.report_contract import (
-    ReportBaselineCreate, ReportExplanationConfirm, ReportExplanationCreate,
+    ReportBaselineCreate, ReportExplanationCreate,
     ReportExplanationUpdateRequest, ReportWarningDecisionInput, ReportWarningImport,
     ReportWarningItem, SourceLinkInput,
 )
@@ -24,7 +23,6 @@ from services.report_identity import report_fingerprint
 from services.report_trace import build_number_trace
 from services.report_versions import current_report
 from tests.factories import ensure_default_account
-from utils import _d
 from utils.price import WAN_YUAN_QUANT
 
 

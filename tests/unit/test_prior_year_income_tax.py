@@ -3,7 +3,7 @@
 当年月结仍走 6801；以前年度（业务年度早于当前会计年度）走
 借 6901 / 贷 222105，并同笔结转 借 3004 / 贷 6901。
 """
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 
 import pytest

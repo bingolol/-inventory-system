@@ -6,8 +6,7 @@ import pytest
 from crud.base import delete_account
 from errors import BusinessError
 from models import (
-    Account, BankAccount, BankTransaction, Payment, Receipt,
-    FixedAsset, IntangibleAsset
+    Account, BankAccount, Payment, FixedAsset, IntangibleAsset
 )
 from decimal import Decimal
 from datetime import datetime

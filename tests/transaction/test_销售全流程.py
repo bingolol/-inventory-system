@@ -20,10 +20,10 @@ from sqlalchemy import func as sqlfunc
 from tests.factories import (
     api_create_product, api_create_customer, api_create_supplier,
 )
-from tests.helpers import get_entity_id, uniq
+from tests.helpers import uniq
 
 from enums import OrderStatus
-from models import SaleOrder, SaleItem, Inventory, StockMove, Invoice, Account, User, UserAccount
+from models import SaleOrder, SaleItem, Inventory, StockMove, Account, User, UserAccount
 from database import set_maintenance_mode
 
 

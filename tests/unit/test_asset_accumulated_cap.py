@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import pytest
 
-from accounting_engine import AccountingEngine, AccountingError, AccountingErrorCode
+from accounting_engine import AccountingEngine
 
 _engine = AccountingEngine()
 

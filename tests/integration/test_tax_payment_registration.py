@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 import models
 import models_finance
-from helpers import make_headers, field
+from helpers import make_headers
 from models_finance import AccountMove, IncomeTaxDeclaration
 
 HEADERS = make_headers("user")

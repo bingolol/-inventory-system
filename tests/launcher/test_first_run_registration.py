@@ -14,7 +14,6 @@ import sqlite3
 import subprocess
 import sys
 
-import workspace
 
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))

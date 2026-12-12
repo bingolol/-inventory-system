@@ -9,7 +9,7 @@ from decimal import Decimal
 import pytest
 
 import models
-from helpers import get_account_id, make_headers
+from helpers import get_account_id
 from mcp_server import tools
 
 

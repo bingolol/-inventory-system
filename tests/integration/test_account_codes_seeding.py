@@ -2,7 +2,6 @@
 from account_codes import CHART_OF_ACCOUNTS
 from database import set_maintenance_mode
 from helpers import make_headers
-from models import Account, User, UserAccount
 from models_finance import LedgerAccount
 
 H = make_headers(operator="user", account_id=1)

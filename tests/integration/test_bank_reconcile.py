@@ -2,13 +2,13 @@
 import sys, os, uuid
 import contextlib
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "backend"))
-from datetime import datetime, date, timedelta
+from datetime import datetime, date
 from decimal import Decimal
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from database import Base
-import models, models_finance, models_bank
+import models, models_bank
 from models_finance import LedgerAccount, AccountMove, AccountMoveLine, LedgerAccountBalance
 
 @pytest.fixture
@@ -120,7 +120,7 @@ class TestBankEngine:
 class TestBankAPI:
 
     def setup_method(self):
-        import tempfile, models_bank
+        import tempfile
         self._tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False); self._tmp.close()
         from sqlalchemy import create_engine
         from sqlalchemy.orm import sessionmaker

@@ -12,8 +12,7 @@ from datetime import datetime, date
 from decimal import Decimal
 
 from models import (
-    Account, Product, SaleOrder, SaleItem, PurchaseOrder,
-    Inventory, StockMove, Invoice,
+    Account, Product, SaleOrder, SaleItem, Inventory, StockMove, Invoice,
 )
 from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,

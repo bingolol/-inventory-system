@@ -53,7 +53,7 @@ if str(BACKEND) not in sys.path:
 SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
-from ruff_gate import RUFF_EXCLUDED_PARTS, in_ruff_scope, run_ruff
+from ruff_gate import in_ruff_scope, run_ruff
 
 HOOK_MARKER = "# inventory-system pre-commit check"
 MAX_SECRET_SCAN_BYTES = 1_000_000

@@ -1,10 +1,8 @@
 """在独立子进程和临时工作区调用真实HTTP入口，不运行应用启动迁移。"""
 
-import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from test_support.runtime import OwnedTestWorkspace
 

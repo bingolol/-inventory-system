@@ -18,8 +18,6 @@
 from __future__ import annotations
 
 import argparse
-import html as html_mod
-import inspect
 import json
 import sys
 from collections import defaultdict

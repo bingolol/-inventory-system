@@ -172,7 +172,6 @@ def test_unconfirmed_flow_reported_and_excluded_from_sources(db, ledger_id):
     这条是本票最容易做错的地方：如果未确认的流水也出现在来源里，载荷就自相矛盾
     ——「这笔没归好类」与「这笔算进了 CF01」同时成立。
     """
-    from models import BankTransaction
 
     txn = _add_bank_txn(db, amount='300.00', direction='outflow', item_code=None,
                         description='用途不明的转账')
@@ -193,7 +192,6 @@ def test_unconfirmed_flow_reported_and_excluded_from_sources(db, ledger_id):
 
 def test_unconfirmed_flow_reported_for_cash_transactions(db, ledger_id):
     """现金流水同样要能被判为未确认。"""
-    from models import CashFlowTransaction
 
     txn = _add_cash_txn(db, amount='120.00', direction='outflow', item_code=None,
                         description='现金用途不明')

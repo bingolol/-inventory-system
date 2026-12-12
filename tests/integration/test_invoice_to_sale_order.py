@@ -10,7 +10,6 @@
 """
 import uuid
 import pytest
-from datetime import datetime
 from decimal import Decimal
 from database import SessionLocal
 from models import Invoice, SaleOrder

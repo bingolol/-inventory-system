@@ -6,13 +6,11 @@
 本文件只跑临时副本库，不碰 backend/inventory.db。
 """
 import json
-import shutil
 import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts' / 'audit_asset_category.py'

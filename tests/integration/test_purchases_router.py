@@ -1,6 +1,5 @@
 """集成测试：采购单 API (routers/purchases.py)"""
 import uuid
-import pytest
 from decimal import Decimal
 from helpers import get_account_id, get_entity_id, extract_data, field
 from factories import api_create_product, api_create_supplier

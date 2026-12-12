@@ -13,12 +13,11 @@
 布置口径：利润/已计提凭证是场景输入（直写布置，金额取引擎算出的目标值，
 不硬编码）；税额断言一律取引擎/命令算出的目标值。
 """
-from datetime import date, datetime
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
 
-import models_finance
 from commands.base import dispatch
 from commands.month_end import MonthEndClose
 from commands.month_end_preview import preview_month_close

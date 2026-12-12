@@ -1,13 +1,14 @@
 """Ruff 门禁接线自身的用例（#226 接线，#227 收窄与共用实现）。
 
-钉住四件事：
+钉住五件事：
 1. 语法错与未定义名一定拦得住——真实发生过"两条语句压成一行"，看 diff 看不出，
    只有 py_compile/import 才现形，烧掉并行会话两个 Turn；
 2. 只扫本次改动的文件：checkout 里躺着与本次无关的坏文件时不得报红
    （#227 第一版红在这里——ruff 一旦带上 --extend-exclude 就忽略显式文件清单改扫项目根，
    临时镜像才是把两种口径掰回一致的那一层）；
 3. 排除项真的生效（ARCHIVE 不拦、`.qoder` 副本不参与），否则门禁数字不可信；
-4. 提交钩子与合并冒烟用同一份实现，不允许两套口径。
+4. 提交钩子与合并冒烟用同一份实现，不允许两套口径；
+5. 未使用导入（F401）拦得住，且显式声明过的副作用导入放行——基线 0 靠这两条一起守住。
 """
 from __future__ import annotations
 
@@ -30,6 +31,16 @@ SYNTAX_BROKEN = "def f():\n    a = 1        b = 2\n    return a\n"
 UNDEFINED_NAME = "def g():\n    return missing_import + 1\n"
 # 重复定义遮蔽：后一个 import 把前一个盖住，被盖的那个再也不会生效
 REDEFINED = "import os\nimport os\n\nprint(os.sep)\n"
+# 未使用导入：写了 import 却没人用（F401 基线 0 拦的就是这个）
+UNUSED_IMPORT = "import json\n\n\nVALUE = 1\n"
+# 导入即注册的副作用导入：显式标 noqa 才放行，靠的是声明而不是门禁开口子
+SIDE_EFFECT_IMPORT = "import models  # noqa: F401  导入即向 Base.metadata 注册表定义\n"
+
+# 未使用导入：写了 import 却没人用（F401 基线 0 拦的就是这个）
+UNUSED_IMPORT = "import json\n\n\nVALUE = 1\n"
+# 导入即注册的副作用导入：显式标 noqa 才放行，靠的是声明而不是门禁开口子
+SIDE_EFFECT_IMPORT = "import models  # noqa: F401  导入即向 Base.metadata 注册表定义\n"
+
 
 
 def _load(path: Path, name: str):
@@ -81,6 +92,58 @@ def test_redefined_import_is_caught_in_backend():
     ok, detail = _run({"backend/redefined_here.py": REDEFINED})
     assert not ok
     assert "F811" in detail
+
+
+def test_unused_import_is_caught():
+    """F401 基线 0：改动文件里冒出未使用导入就要红。"""
+    ok, detail = _run({"backend/services/leftover.py": UNUSED_IMPORT})
+    assert not ok, detail
+    assert "F401" in detail
+    assert "json" in detail
+
+
+def test_noqa_side_effect_import_passes():
+    """导入即注册的副作用导入是显式声明，不进红：noqa 是唯一开口，写原因由审查轴管。"""
+    ok, detail = _run({"backend/services/registered.py": SIDE_EFFECT_IMPORT})
+    assert ok, detail
+
+
+def test_selected_rules_do_not_drift():
+    """门禁选型与 ruff.toml 同源；语法错不进 select（ruff 的 invalid-syntax 与选型无关）。"""
+    gate = _gate()
+    configured = next(row for row in RUFF_CONFIG.read_text(encoding="utf-8").splitlines()
+                      if row.startswith("select"))
+    listed = set(re.findall(r'"([^"]+)"', configured))
+    assert listed - {"E9"} == set(gate.RUFF_SELECT.split(",")), (
+        f"ruff.toml select {sorted(listed)} 与 ruff_gate 选型 "
+        f"{gate.RUFF_SELECT} 不一致")
+    assert "F401" in listed
+
+
+def test_unused_import_is_caught():
+    """F401 基线 0：改动文件里冒出未使用导入就要红。"""
+    ok, detail = _run({"backend/services/leftover.py": UNUSED_IMPORT})
+    assert not ok, detail
+    assert "F401" in detail
+    assert "json" in detail
+
+
+def test_noqa_side_effect_import_passes():
+    """导入即注册的副作用导入是显式声明，不进红：noqa 是唯一开口，写原因由审查轴管。"""
+    ok, detail = _run({"backend/services/registered.py": SIDE_EFFECT_IMPORT})
+    assert ok, detail
+
+
+def test_selected_rules_do_not_drift():
+    """门禁选型与 ruff.toml 同源；语法错不进 select（ruff 的 invalid-syntax 与选型无关）。"""
+    gate = _gate()
+    configured = next(row for row in RUFF_CONFIG.read_text(encoding="utf-8").splitlines()
+                      if row.startswith("select"))
+    listed = set(re.findall(r'"([^"]+)"', configured))
+    assert listed - {"E9"} == set(gate.RUFF_SELECT.split(",")), (
+        f"ruff.toml select {sorted(listed)} 与 ruff_gate 选型 "
+        f"{gate.RUFF_SELECT} 不一致")
+    assert "F401" in listed
 
 
 def test_archive_paths_are_excluded():

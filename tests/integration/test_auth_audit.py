@@ -2,7 +2,6 @@
 import json
 import uuid
 
-import pytest
 
 import database
 import models

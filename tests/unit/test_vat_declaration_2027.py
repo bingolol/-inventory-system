@@ -15,7 +15,6 @@ import pytest
 from policy.policy_engine import VATResult
 from policy.vat_declaration_2027 import DeclarationFacts, build_main_form
 from policy.vat_form_2027 import (
-    COLUMN_GENERAL,
     COLUMN_IMMEDIATE_REFUND,
     MainFormRow,
 )

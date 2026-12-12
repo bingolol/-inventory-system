@@ -10,11 +10,9 @@
 4. 一次取全：事实包里的凭证行覆盖本行取数引用到的全部行，装配不再回调取数口。
 """
 import inspect
-from decimal import Decimal
 
 import pytest
 
-from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.definitions.income_statement import INCOME_STATEMENT
 from services.report_assembly import DictFactSource
 from services.report_facts import (

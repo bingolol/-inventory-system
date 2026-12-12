@@ -659,8 +659,8 @@ def _run_truth_source_hard_constraints():
             sys.exit(1)
         logger.info("✅ Ruff F821 检查通过（0 undefined name）")
 
-        # F401（未使用导入）仅警告不阻断：存量多为 __init__.py 蓄意再导出，
-        # 阻断会让全项目无法启动；新代码应保持零新增（代码审查轴按 F401 报告）
+        # F401 已由 ruff_gate 在改动文件上阻断（基线 0）；启动期这里只做汇总，
+        # 不阻断启动：还有存量说明有绕过门禁的提交，按审查轴红点处理
         try:
             f401 = _sp.run(
                 [ruff_bin, "check", "backend/", "--select", "F401",

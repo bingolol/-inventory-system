@@ -8,7 +8,6 @@ advance.paid_amount_l4 / repayment_status 与 repayment.allocation_status 都由
 import uuid
 from decimal import Decimal
 
-import pytest
 
 import models
 from helpers import get_entity_id, make_headers, field

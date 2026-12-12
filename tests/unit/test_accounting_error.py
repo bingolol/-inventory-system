@@ -5,7 +5,6 @@
 不依赖 app/TestClient,只测转换逻辑。
 """
 import pytest
-from decimal import Decimal
 
 from accounting_engine import AccountingError, AccountingErrorCode
 

@@ -5,7 +5,6 @@
 """
 from decimal import Decimal
 
-import models
 from helpers import make_headers
 from models_finance import AccountMove
 

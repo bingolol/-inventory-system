@@ -14,7 +14,6 @@
   rollback SQL。
 """
 import argparse
-import json
 import shutil
 import sys
 from datetime import datetime

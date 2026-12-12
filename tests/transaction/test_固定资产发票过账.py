@@ -10,12 +10,11 @@
 """
 import pytest
 from decimal import Decimal
-from datetime import date
 
 pytestmark = [pytest.mark.usefixtures("bootstrap_db"), pytest.mark.golden]
 
 from tests.helpers import uniq
-from models import Invoice, FixedAsset, Account
+from models import FixedAsset, Account
 from models_finance import LedgerAccount, LedgerAccountBalance, Ledger, AccountMove
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}

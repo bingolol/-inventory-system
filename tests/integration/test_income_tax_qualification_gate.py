@@ -21,7 +21,6 @@ from decimal import Decimal
 import pytest
 
 import models
-import models_finance
 from account_codes import INCOME_TAX_PAYABLE
 from commands.base import dispatch
 from commands.month_end import MonthEndClose

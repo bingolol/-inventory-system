@@ -17,7 +17,6 @@ from reports.dsl import Field, LEDGER_CREDIT
 from reports.reconcile import ReportReconciliation, values_for_reconcile
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.definitions.income_statement import INCOME_STATEMENT
-from helpers import field
 
 # 巧游回放 as-of 2026-06-30 的 2202 贷方合计：27.88 + 41.98 + 132.19
 AP_CREDIT = 202.05

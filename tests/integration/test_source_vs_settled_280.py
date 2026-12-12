@@ -13,7 +13,6 @@
 """
 import uuid
 
-import pytest
 
 from helpers import make_headers, field
 from factories import api_create_customer, api_create_product, api_create_supplier

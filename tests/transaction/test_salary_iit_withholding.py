@@ -461,7 +461,7 @@ class TestSalaryIITReversal:
     def test_冲红工资付款_222108被冲回(self, db, bootstrap_db):
         from models import Expense, Payment, BankAccount
         from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-        from finance_integration import post_journal, reverse_journal, get_or_create_ledger_id
+        from finance_integration import post_journal, reverse_journal
         from uow import unit_of_work
 
         # 1. 计提+发放(同上)

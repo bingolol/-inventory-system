@@ -17,7 +17,7 @@ from commands.recurring_plan_commands import (
     LinkRecurringPlanExpense,
     UnlinkRecurringPlanPeriod,
 )
-from errors import BusinessError, ErrorCode
+from errors import BusinessError
 from uow import unit_of_work
 
 HEADERS = {"X-Account-ID": "1", "X-Operator": "user"}

@@ -6,7 +6,6 @@
 from datetime import datetime
 from decimal import Decimal
 
-from helpers import get_account_id
 from models import Invoice
 from models_finance import Ledger
 from tests.helpers import headers

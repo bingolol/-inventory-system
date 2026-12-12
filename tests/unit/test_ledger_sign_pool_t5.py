@@ -7,7 +7,6 @@
 from datetime import date
 from decimal import Decimal
 
-import sqlite3
 import pytest
 from sqlalchemy import text
 

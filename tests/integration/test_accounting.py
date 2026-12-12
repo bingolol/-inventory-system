@@ -1,12 +1,9 @@
 """P1 会计恒等式测试：资产 = 负债 + 权益"""
 
-import sys, os, pytest, tempfile, uuid
-from decimal import Decimal
+import sys, os, pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'backend'))
 
 from test_support.http_client import IsolatedTestClient as TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
 from main import app
 from database import get_db, Base, init_db

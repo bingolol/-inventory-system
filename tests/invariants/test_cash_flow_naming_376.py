@@ -19,7 +19,6 @@ import ast
 from decimal import Decimal
 from pathlib import Path
 
-import pytest
 
 from reports.cash_flow_lines import (
     CASH_FLOW_ITEMS,

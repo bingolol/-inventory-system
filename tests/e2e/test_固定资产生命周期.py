@@ -5,7 +5,6 @@
 前端视图与生命周期链路无任何测试触碰。
 自举与 client fixture 由 tests/e2e/conftest.py 提供（#124 候选 3 收敛）。
 """
-import pytest
 
 
 def test_fixed_asset_lifecycle_create_depreciate_dispose(client):

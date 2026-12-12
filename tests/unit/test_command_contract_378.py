@@ -28,7 +28,6 @@ from commands.contract_baseline import (
     AUDIT_IN_HANDLER, LEGACY_COMMANDS, VALIDATION_IN_HANDLER,
 )
 from errors import BusinessError, ErrorCode
-from helpers import field
 
 
 # ═══════════════════════════════════════════════════════════

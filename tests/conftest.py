@@ -3,7 +3,6 @@ import sys
 import os
 import atexit
 import tempfile
-from pathlib import Path
 
 # 在任何应用模块导入前覆盖业务工作区，不能复用外部传入的目录。
 if any(name in sys.modules for name in ("database", "main", "workspace")):

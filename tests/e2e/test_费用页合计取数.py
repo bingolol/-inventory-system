@@ -16,7 +16,6 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-import pytest
 
 FRONTEND_ROOT = Path(__file__).resolve().parents[2] / "frontend"
 EXPENSES_VIEW = FRONTEND_ROOT / "src" / "views" / "Expenses.vue"

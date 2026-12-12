@@ -19,7 +19,6 @@ def reset_security_state():
 @pytest.fixture
 def secure_db():
     """专用 fixture：为安全测试创建 in-memory 引擎 + SecureSession，不能复用共享 fixture。"""
-    import database
     from database import set_maintenance_mode
     import models  # noqa: F401
     import models_finance  # noqa: F401

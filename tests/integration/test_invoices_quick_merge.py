@@ -7,7 +7,6 @@
 """
 import uuid
 import pytest
-from datetime import datetime
 import database
 from models import Account, Invoice, FixedAsset
 from factories import ensure_test_product

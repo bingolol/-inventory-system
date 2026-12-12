@@ -11,7 +11,6 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from accounting_engine import AccountingError
 from database import Base
 from engine_journal import JournalEngine
 from errors import BusinessError

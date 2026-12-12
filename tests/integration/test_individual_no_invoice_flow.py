@@ -15,12 +15,11 @@
 import uuid
 from decimal import Decimal
 
-import pytest
 
 from services.report_statements import read_income_statement
 from factories import api_create_customer, api_create_product, api_create_supplier
 from helpers import get_account_id, make_headers
-from models import Inventory, SaleOrder, StockMove
+from models import SaleOrder, StockMove
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 
 

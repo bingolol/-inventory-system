@@ -273,7 +273,6 @@ class Test业务入口拦截:
         import engine_inventory
         import engine_fixed_asset
         import engine_intangible_asset
-        import commands.orders
 
         # 验证 enforce_rules 在各模块的命名空间中
         for module in (engine_journal, engine_inventory, engine_fixed_asset,

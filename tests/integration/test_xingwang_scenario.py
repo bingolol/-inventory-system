@@ -4,14 +4,11 @@
 适配实际API端点，对设计文档做必要调整（标注 COMMENT）。
 """
 
-import sys, os, pytest, tempfile, uuid
-from urllib.parse import quote
+import sys, os, pytest
 from decimal import Decimal
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'backend'))
 
 from test_support.http_client import IsolatedTestClient as TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
 from main import app
 from database import get_db, Base, init_db

@@ -474,7 +474,6 @@ class TestE2EAISaleLifecycle:
 
     def test_ai_cancel_sale_order(self, client):
         """AI 取消销售单 → 触发 cancel 流程（替代已拦截的 DELETE）"""
-        from datetime import datetime
 
         # 准备：先 user 身份创建销售单
         sku = f"OP-AI-DEL-{UNIQUE}"

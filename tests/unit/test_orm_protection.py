@@ -1,10 +1,10 @@
 """ORM 防护测试 — before_update 事件 + @property 只读"""
 import pytest
 from decimal import Decimal
-from datetime import datetime, date
+from datetime import date
 
 import models
-from models_finance import AccountMove, AccountMoveLine, Ledger
+from models_finance import AccountMove, Ledger
 from errors import BusinessError
 
 

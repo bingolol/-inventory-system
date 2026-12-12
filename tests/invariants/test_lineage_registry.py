@@ -135,7 +135,6 @@ class TestTierSuffixConsistency:
 
     def test_writes_tier_matches_suffix(self, loaded_registry):
         """所有 @writes 声明的 tier 应与字段名后缀一致"""
-        from lineage import FieldRef
         mismatches = []
         for w in loaded_registry.writes:
             suffix_tier = w.field.tier_from_suffix
@@ -148,7 +147,6 @@ class TestTierSuffixConsistency:
 
     def test_reads_tier_matches_suffix(self, loaded_registry):
         """所有 @reads 声明的 tier 应与字段名后缀一致"""
-        from lineage import FieldRef
         mismatches = []
         for r in loaded_registry.reads:
             suffix_tier = r.field.tier_from_suffix

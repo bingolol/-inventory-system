@@ -5,7 +5,6 @@
   2. 申报与账面不一致 → mismatch + warning
   3. 缺失申报数据 → no_data + warning
 """
-from decimal import Decimal
 
 import pytest
 

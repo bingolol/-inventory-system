@@ -1,5 +1,4 @@
 """#30 T1/T2 报表预检 API：累计衔接、0.01、跨表桥、年初与导出前置门。"""
-from datetime import date
 
 from helpers import make_headers
 from models_reporting import ReportWarning

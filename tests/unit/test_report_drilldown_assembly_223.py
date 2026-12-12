@@ -7,12 +7,12 @@
 from decimal import Decimal
 
 from services.report_assembly import (
-    AmlLine, COMPONENT_FIELDS, COMPONENT_OPTIONAL_FIELDS, DictFactSource,
-    InvoiceFact, ExpenseLineFact, assemble_trace_components, trace_balance,
+    AmlLine, DictFactSource,
+    InvoiceFact, ExpenseLineFact, assemble_trace_components,
 )
 from services.report_facts import plan_request
 from helpers import assert_trace_equation, assert_component_field_set
-from utils import Q2, _d
+from utils import _d
 
 REPORT = {'period_start': '2026-09-01', 'period_end': '2026-09-30', 'periods': {}}
 

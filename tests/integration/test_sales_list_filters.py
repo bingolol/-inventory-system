@@ -6,7 +6,6 @@
 import uuid
 from decimal import Decimal
 
-import pytest
 
 from enums import PENDING_RECEIPT_PAYMENT_STATUSES
 from helpers import make_headers, extract_data, uniq

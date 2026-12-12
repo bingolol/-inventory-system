@@ -10,7 +10,7 @@ pytestmark = pytest.mark.golden
 from main import app
 from database import get_db, Base, init_db
 import database, models
-from golden_helpers import make_engine, _get_id
+from golden_helpers import make_engine
 from independent_accounting_engine import calculate, Facts, Purchase, Sale, Return, FixedAsset, Expense, CashFlow
 from helpers import field
 

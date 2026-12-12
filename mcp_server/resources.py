@@ -9,13 +9,11 @@ agent 通过 URI 读取系统数据, 用于讲解、对账、自检。
 """
 from datetime import date
 from urllib.parse import urlparse, parse_qs
-from typing import Any
 
 from database import SessionLocal
 from errors import BusinessError, ErrorCode
 from policy.vat_facts import (
     load_vat_facts,
-    PolicyExpiredError,
     describe_small_scale_vat_policy,
     is_small_scale_at_or_above_threshold,
     resolve_small_scale_vat_policy,
@@ -101,7 +99,7 @@ def _read_vat_applicable(query: dict) -> dict:
     """
     from .account_context import require_account_id
     from decimal import Decimal
-    from models_finance import VATDeclaration, SurchargeDeclaration
+    from models_finance import VATDeclaration
     import models
 
     period = query.get("period", [None])[0]

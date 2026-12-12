@@ -15,7 +15,7 @@ from models_reporting import (
     ReportSourceLink, ReportVersion, ReportWarning,
 )
 from services.report_identity import report_fingerprint
-from services.report_trace import build_number_trace, resolve_coverage_status
+from services.report_trace import build_number_trace
 from services.report_versions import current_report
 from tests.factories import ensure_default_account
 from utils import Q2, _d

@@ -34,7 +34,6 @@ from reports.dsl import Field, Formula, LEDGER_BALANCE, LEDGER_CREDIT
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.definitions.cash_flow import CASH_FLOW
 from reports.definitions.income_statement import INCOME_STATEMENT
-from helpers import field
 from account_codes import (
     ACCOUNTS_RECEIVABLE, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS,
     MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, SHORT_TERM_LOANS,
