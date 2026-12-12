@@ -141,6 +141,24 @@ class Test主数据更新与删除:
         assert not_found.value.code == ErrorCode.PRODUCT_NOT_FOUND
 
 
+class Test删除个人流水预演:
+    def test_预演不删记录(self, mcp):
+        tools, db = mcp
+        created = tools.create_personal_txn({
+            "type": "expense", "amount": "120.00", "date": "2026-06-19",
+            "category": "餐饮", "description": "虚构：预演删除",
+        })
+        tx_id = created["result"]["id"]
+
+        preview = tools.delete_personal_txn({"tx_id": tx_id, "dry_run": True})
+        assert preview["dry_run"] is True and preview["tx_id"] == tx_id
+        assert "result" not in preview
+
+        db.expire_all()
+        assert db.query(models.PersonalTransaction).filter(
+            models.PersonalTransaction.id == tx_id).first() is not None, "预演不得删除"
+
+
 class Test费用更新只改说明与图片:
     def test_只改说明成功(self, mcp):
         tools, db = mcp

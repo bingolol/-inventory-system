@@ -3794,6 +3794,9 @@ def _advance_id_argument(arguments: dict, name: str, label: str) -> int:
     return value
 
 
+_TOOL_ENVELOPE_KEYS = frozenset({"dry_run", "confirm_token"})
+
+
 def _advance_payload(model, arguments: dict, path_params: tuple):
     """把工具入参交给后端输入模型校验：与 HTTP 同一个 pydantic 模型，非法值落同一套校验。
 
@@ -3802,7 +3805,8 @@ def _advance_payload(model, arguments: dict, path_params: tuple):
     """
     from pydantic import ValidationError
 
-    payload = {name: value for name, value in arguments.items() if name not in path_params}
+    payload = {name: value for name, value in arguments.items()
+               if name not in path_params and name not in _TOOL_ENVELOPE_KEYS}
     try:
         return model.model_validate(payload)
     except ValidationError as error:
@@ -3815,6 +3819,47 @@ def _advance_payload(model, arguments: dict, path_params: tuple):
     ) from None
 
 
+def _repay_personal_advance_prepare(arguments: dict) -> dict:
+    from schemas.personal_advance import PersonalAdvanceRepaymentCreate
+
+    advance_id = _advance_id_argument(arguments, "advance_id", "个人垫付单")
+    data = _advance_payload(PersonalAdvanceRepaymentCreate, arguments, ("advance_id",))
+    return {"arguments": arguments, "advance_id": advance_id, "data": data}
+
+
+def _repay_personal_advance_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        amount_with_tax=data.amount,
+        extra={
+            "advance_id": payload["advance_id"],
+            "repayment_date": data.repayment_date.isoformat(),
+            "bank_account_id": data.bank_account_id,
+            "description": data.description,
+        },
+        accounting_hint="借:2241 其他应付款 贷:1002 银行存款（传了 bank_account_id）/ 1001 库存现金（未传）。",
+    )
+
+
+def _repay_personal_advance_execute(payload: dict):
+    from commands.personal_advance_commands import RepayPersonalAdvance
+    return tool_dispatcher.execute_command(
+        RepayPersonalAdvance,
+        advance_id=payload["advance_id"],
+        data=payload["data"],
+    )
+
+
+REPAY_PERSONAL_ADVANCE = tool_spec.WriteTool(
+    operation="repay_personal_advance",
+    prepare=_repay_personal_advance_prepare,
+    preview=_repay_personal_advance_preview,
+    execute=_repay_personal_advance_execute,
+    extra=lambda result, payload: {"advance_id": payload["advance_id"]},
+    hint="借:2241 其他应付款 贷:1002 银行存款（传了 bank_account_id）/ 1001 库存现金（未传）。",
+)
+
+
 def repay_personal_advance(arguments: dict) -> dict:
     """偿还个人垫付（与网页 POST /api/personal-advances/{id}/repay 同一个命令入口）。
 
@@ -3822,70 +3867,88 @@ def repay_personal_advance(arguments: dict) -> dict:
         advance_id: int  垫付单 ID
         amount / repayment_date / bank_account_id? / description  见 PersonalAdvanceRepaymentCreate
     """
-    from commands.personal_advance_commands import RepayPersonalAdvance
-    from schemas.personal_advance import PersonalAdvanceRepaymentCreate
+    return tool_spec.run(REPAY_PERSONAL_ADVANCE, arguments)
 
-    advance_id = _advance_id_argument(arguments, "advance_id", "个人垫付单")
-    data = _advance_payload(PersonalAdvanceRepaymentCreate, arguments, ("advance_id",))
 
-    result = tool_dispatcher.execute_command(
-        RepayPersonalAdvance,
-        advance_id=advance_id,
-        data=data,
+def _reverse_personal_advance_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "advance_id": _advance_id_argument(arguments, "advance_id", "个人垫付单")}
+
+
+def _reverse_personal_advance_preview(payload: dict) -> tool_spec.Preview:
+    return tool_spec.Preview(
+        extra={"advance_id": payload["advance_id"]},
+        accounting_hint="红冲垫付凭证：反向冲掉原「借 debit_account_code / 贷 2241」分录，原单保留。",
     )
-    return {
-        "ok": True,
-        "operation": "repay_personal_advance",
-        "advance_id": advance_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "借:2241 其他应付款 贷:1002 银行存款（传了 bank_account_id）/ 1001 库存现金（未传）。"
-        ),
-    }
+
+
+def _reverse_personal_advance_execute(payload: dict):
+    from commands.personal_advance_commands import ReversePersonalAdvance
+    return tool_dispatcher.execute_command(
+        ReversePersonalAdvance,
+        advance_id=payload["advance_id"],
+        confirm_token=payload["arguments"].get("confirm_token"),
+    )
+
+
+REVERSE_PERSONAL_ADVANCE = tool_spec.WriteTool(
+    operation="reverse_personal_advance",
+    prepare=_reverse_personal_advance_prepare,
+    preview=_reverse_personal_advance_preview,
+    execute=_reverse_personal_advance_execute,
+    extra=lambda result, payload: {"advance_id": payload["advance_id"]},
+    hint="红冲垫付凭证：反向冲掉原「借 debit_account_code / 贷 2241」分录，原单保留。",
+)
 
 
 def reverse_personal_advance(arguments: dict) -> dict:
     """红冲垫付单（与网页 POST /api/personal-advances/{id}/reverse 同一个命令入口）。"""
-    from commands.personal_advance_commands import ReversePersonalAdvance
+    return tool_spec.run(REVERSE_PERSONAL_ADVANCE, arguments)
 
-    advance_id = _advance_id_argument(arguments, "advance_id", "个人垫付单")
-    result = tool_dispatcher.execute_command(
-        ReversePersonalAdvance,
-        advance_id=advance_id,
-        confirm_token=arguments.get("confirm_token"),
+
+def _reverse_personal_advance_repayment_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "advance_id": _advance_id_argument(arguments, "advance_id", "个人垫付单"),
+            "repayment_id": _advance_id_argument(arguments, "repayment_id", "偿还记录")}
+
+
+def _reverse_personal_advance_repayment_preview(payload: dict) -> tool_spec.Preview:
+    return tool_spec.Preview(
+        extra={"advance_id": payload["advance_id"], "repayment_id": payload["repayment_id"]},
+        accounting_hint=(
+            "红冲偿还凭证：冲回 2241；该偿还关联的银行流水生成镜像流水冲回银行，"
+            "全部分配明细一并回滚，垫付单已还金额按明细重算。"
+        ),
     )
-    return {
-        "ok": True,
-        "operation": "reverse_personal_advance",
-        "advance_id": advance_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": "红冲垫付凭证：反向冲掉原「借 debit_account_code / 贷 2241」分录，原单保留。",
-    }
+
+
+def _reverse_personal_advance_repayment_execute(payload: dict):
+    from commands.personal_advance_commands import ReversePersonalAdvanceRepayment
+    return tool_dispatcher.execute_command(
+        ReversePersonalAdvanceRepayment,
+        advance_id=payload["advance_id"],
+        repayment_id=payload["repayment_id"],
+        confirm_token=payload["arguments"].get("confirm_token"),
+    )
+
+
+REVERSE_PERSONAL_ADVANCE_REPAYMENT = tool_spec.WriteTool(
+    operation="reverse_personal_advance_repayment",
+    prepare=_reverse_personal_advance_repayment_prepare,
+    preview=_reverse_personal_advance_repayment_preview,
+    execute=_reverse_personal_advance_repayment_execute,
+    extra=lambda result, payload: {"advance_id": payload["advance_id"],
+                                   "repayment_id": payload["repayment_id"]},
+    hint=(
+        "红冲偿还凭证：冲回 2241；该偿还关联的银行流水生成镜像流水冲回银行，"
+        "全部分配明细一并回滚，垫付单已还金额按明细重算。"
+    ),
+)
 
 
 def reverse_personal_advance_repayment(arguments: dict) -> dict:
     """红冲单笔偿还记录（与网页 POST /api/personal-advances/{id}/repayments/{rid}/reverse 同一入口）。"""
-    from commands.personal_advance_commands import ReversePersonalAdvanceRepayment
-
-    advance_id = _advance_id_argument(arguments, "advance_id", "个人垫付单")
-    repayment_id = _advance_id_argument(arguments, "repayment_id", "偿还记录")
-    result = tool_dispatcher.execute_command(
-        ReversePersonalAdvanceRepayment,
-        advance_id=advance_id,
-        repayment_id=repayment_id,
-        confirm_token=arguments.get("confirm_token"),
-    )
-    return {
-        "ok": True,
-        "operation": "reverse_personal_advance_repayment",
-        "advance_id": advance_id,
-        "repayment_id": repayment_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "红冲偿还凭证：冲回 2241；该偿还关联的银行流水生成镜像流水冲回银行，"
-            "全部分配明细一并回滚，垫付单已还金额按明细重算。"
-        ),
-    }
+    return tool_spec.run(REVERSE_PERSONAL_ADVANCE_REPAYMENT, arguments)
 
 
 def list_unallocated_repayments(arguments: dict) -> dict:
@@ -3909,83 +3972,153 @@ def list_unallocated_repayments(arguments: dict) -> dict:
     }
 
 
-def create_unallocated_repayment(arguments: dict) -> dict:
-    """关联已登记的支出流水生成待分配偿还凭证（与网页 POST .../repayments/unallocated 同一入口）。"""
-    from commands.personal_advance_commands import CreateUnallocatedRepayment
+def _create_unallocated_repayment_prepare(arguments: dict) -> dict:
     from schemas.personal_advance import UnallocatedRepaymentCreate
 
-    data = _advance_payload(UnallocatedRepaymentCreate, arguments, ())
-    result = tool_dispatcher.execute_command(CreateUnallocatedRepayment, data=data)
-    return {
-        "ok": True,
-        "operation": "create_unallocated_repayment",
-        "result": _safe_serialize(result),
-        "accounting_hint": "借:2241 其他应付款 贷:1002 银行存款；不新建银行支出、不改银行余额。",
-    }
+    return {"data": _advance_payload(UnallocatedRepaymentCreate, arguments, ())}
+
+
+def _create_unallocated_repayment_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        extra={"bank_transaction_id": data.bank_transaction_id,
+               "description": data.description},
+        accounting_hint="借:2241 其他应付款 贷:1002 银行存款；不新建银行支出、不改银行余额。",
+    )
+
+
+def _create_unallocated_repayment_execute(payload: dict):
+    from commands.personal_advance_commands import CreateUnallocatedRepayment
+    return tool_dispatcher.execute_command(CreateUnallocatedRepayment, data=payload["data"])
+
+
+CREATE_UNALLOCATED_REPAYMENT = tool_spec.WriteTool(
+    operation="create_unallocated_repayment",
+    prepare=_create_unallocated_repayment_prepare,
+    preview=_create_unallocated_repayment_preview,
+    execute=_create_unallocated_repayment_execute,
+    hint="借:2241 其他应付款 贷:1002 银行存款；不新建银行支出、不改银行余额。",
+)
+
+
+def create_unallocated_repayment(arguments: dict) -> dict:
+    """关联已登记的支出流水生成待分配偿还凭证（与网页 POST .../repayments/unallocated 同一入口）。"""
+    return tool_spec.run(CREATE_UNALLOCATED_REPAYMENT, arguments)
+
+
+def _reverse_unallocated_repayment_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "repayment_id": _advance_id_argument(arguments, "repayment_id", "待分配偿还记录")}
+
+
+def _reverse_unallocated_repayment_preview(payload: dict) -> tool_spec.Preview:
+    return tool_spec.Preview(
+        extra={"repayment_id": payload["repayment_id"]},
+        accounting_hint="只冲总账凭证：银行流水原样保留、不新建镜像支出；已落地的分配明细一并回滚。",
+    )
+
+
+def _reverse_unallocated_repayment_execute(payload: dict):
+    from commands.personal_advance_commands import ReverseUnallocatedRepayment
+    return tool_dispatcher.execute_command(
+        ReverseUnallocatedRepayment,
+        repayment_id=payload["repayment_id"],
+        confirm_token=payload["arguments"].get("confirm_token"),
+    )
+
+
+REVERSE_UNALLOCATED_REPAYMENT = tool_spec.WriteTool(
+    operation="reverse_unallocated_repayment",
+    prepare=_reverse_unallocated_repayment_prepare,
+    preview=_reverse_unallocated_repayment_preview,
+    execute=_reverse_unallocated_repayment_execute,
+    extra=lambda result, payload: {"repayment_id": payload["repayment_id"]},
+    hint="只冲总账凭证：银行流水原样保留、不新建镜像支出；已落地的分配明细一并回滚。",
+)
 
 
 def reverse_unallocated_repayment(arguments: dict) -> dict:
     """红冲待分配偿还凭证（与网页 POST /api/personal-advances/repayments/{rid}/reverse 同一入口）。"""
-    from commands.personal_advance_commands import ReverseUnallocatedRepayment
+    return tool_spec.run(REVERSE_UNALLOCATED_REPAYMENT, arguments)
 
-    repayment_id = _advance_id_argument(arguments, "repayment_id", "待分配偿还记录")
-    result = tool_dispatcher.execute_command(
-        ReverseUnallocatedRepayment,
-        repayment_id=repayment_id,
-        confirm_token=arguments.get("confirm_token"),
+
+def _allocate_repayment_prepare(arguments: dict) -> dict:
+    from schemas.personal_advance import RepaymentAllocationCreate
+
+    return {"repayment_id": _advance_id_argument(arguments, "repayment_id", "偿还记录"),
+            "data": _advance_payload(RepaymentAllocationCreate, arguments, ("repayment_id",))}
+
+
+def _allocate_repayment_preview(payload: dict) -> tool_spec.Preview:
+    return tool_spec.Preview(
+        extra={"repayment_id": payload["repayment_id"],
+               "allocations_count": len(payload["data"].allocations)},
+        accounting_hint="分配只改明细归属：不产生凭证、不动 2241 总账、不新建银行流水。",
     )
-    return {
-        "ok": True,
-        "operation": "reverse_unallocated_repayment",
-        "repayment_id": repayment_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "只冲总账凭证：银行流水原样保留、不新建镜像支出；已落地的分配明细一并回滚。"
-        ),
-    }
+
+
+def _allocate_repayment_execute(payload: dict):
+    from commands.personal_advance_commands import AllocateRepayment
+    return tool_dispatcher.execute_command(
+        AllocateRepayment,
+        repayment_id=payload["repayment_id"],
+        data=payload["data"],
+    )
+
+
+ALLOCATE_REPAYMENT = tool_spec.WriteTool(
+    operation="allocate_repayment",
+    prepare=_allocate_repayment_prepare,
+    preview=_allocate_repayment_preview,
+    execute=_allocate_repayment_execute,
+    extra=lambda result, payload: {"repayment_id": payload["repayment_id"]},
+    hint="分配只改明细归属：不产生凭证、不动 2241 总账、不新建银行流水。",
+)
 
 
 def allocate_repayment(arguments: dict) -> dict:
     """偿还分配明细（与网页 POST /api/personal-advances/repayments/{rid}/allocations 同一入口）。"""
-    from commands.personal_advance_commands import AllocateRepayment
-    from schemas.personal_advance import RepaymentAllocationCreate
+    return tool_spec.run(ALLOCATE_REPAYMENT, arguments)
 
-    repayment_id = _advance_id_argument(arguments, "repayment_id", "偿还记录")
-    data = _advance_payload(RepaymentAllocationCreate, arguments, ("repayment_id",))
-    result = tool_dispatcher.execute_command(
-        AllocateRepayment,
-        repayment_id=repayment_id,
-        data=data,
+
+def _reverse_repayment_allocation_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "repayment_id": _advance_id_argument(arguments, "repayment_id", "偿还记录"),
+            "allocation_id": _advance_id_argument(arguments, "allocation_id", "偿还分配明细")}
+
+
+def _reverse_repayment_allocation_preview(payload: dict) -> tool_spec.Preview:
+    return tool_spec.Preview(
+        extra={"repayment_id": payload["repayment_id"],
+               "allocation_id": payload["allocation_id"]},
+        accounting_hint="撤销只回滚明细归属：不产生反向凭证、不动 2241 总账；原行保留供审计。",
     )
-    return {
-        "ok": True,
-        "operation": "allocate_repayment",
-        "repayment_id": repayment_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": "分配只改明细归属：不产生凭证、不动 2241 总账、不新建银行流水。",
-    }
+
+
+def _reverse_repayment_allocation_execute(payload: dict):
+    from commands.personal_advance_commands import ReverseRepaymentAllocation
+    return tool_dispatcher.execute_command(
+        ReverseRepaymentAllocation,
+        repayment_id=payload["repayment_id"],
+        allocation_id=payload["allocation_id"],
+        confirm_token=payload["arguments"].get("confirm_token"),
+    )
+
+
+REVERSE_REPAYMENT_ALLOCATION = tool_spec.WriteTool(
+    operation="reverse_repayment_allocation",
+    prepare=_reverse_repayment_allocation_prepare,
+    preview=_reverse_repayment_allocation_preview,
+    execute=_reverse_repayment_allocation_execute,
+    extra=lambda result, payload: {"repayment_id": payload["repayment_id"],
+                                   "allocation_id": payload["allocation_id"]},
+    hint="撤销只回滚明细归属：不产生反向凭证、不动 2241 总账；原行保留供审计。",
+)
 
 
 def reverse_repayment_allocation(arguments: dict) -> dict:
     """撤销一条偿还分配明细（与网页 POST .../allocations/{aid}/reverse 同一入口）。"""
-    from commands.personal_advance_commands import ReverseRepaymentAllocation
-
-    repayment_id = _advance_id_argument(arguments, "repayment_id", "偿还记录")
-    allocation_id = _advance_id_argument(arguments, "allocation_id", "偿还分配明细")
-    result = tool_dispatcher.execute_command(
-        ReverseRepaymentAllocation,
-        repayment_id=repayment_id,
-        allocation_id=allocation_id,
-        confirm_token=arguments.get("confirm_token"),
-    )
-    return {
-        "ok": True,
-        "operation": "reverse_repayment_allocation",
-        "repayment_id": repayment_id,
-        "allocation_id": allocation_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": "撤销只回滚明细归属：不产生反向凭证、不动 2241 总账；原行保留供审计。",
-    }
+    return tool_spec.run(REVERSE_REPAYMENT_ALLOCATION, arguments)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -3994,10 +4127,14 @@ def reverse_repayment_allocation(arguments: dict) -> dict:
 # ══════════════════════════════════════════════════════════════
 
 def _project_payload(model, arguments: dict, path_params: tuple, label: str):
-    """项目入参交给后端输入模型校验：与 HTTP 同一个 pydantic 模型，非法值落同一套校验。"""
+    """项目入参交给后端输入模型校验：与 HTTP 同一个 pydantic 模型，非法值落同一套校验。
+
+    路径参数与工具信封字段（dry_run / confirm_token）不属于后端输入模型，校验前先摘掉。
+    """
     from pydantic import ValidationError
 
-    payload = {name: value for name, value in arguments.items() if name not in path_params}
+    payload = {name: value for name, value in arguments.items()
+               if name not in path_params and name not in _TOOL_ENVELOPE_KEYS}
     try:
         return model.model_validate(payload)
     except ValidationError as error:
@@ -4009,139 +4146,311 @@ def _project_payload(model, arguments: dict, path_params: tuple, label: str):
         ) from None
 
 
+CREATE_PROJECT_HINT = "创建项目主档不产生凭证、不动库存与总账；成本归集与结转是另外的动作。"
+
+
+def _create_project_prepare(arguments: dict) -> dict:
+    from schemas.project import ProjectCreate
+    return {"arguments": arguments,
+            "data": _project_payload(ProjectCreate, arguments, (), "创建项目")}
+
+
+def _create_project_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        extra={"name": data.name, "status": data.status},
+        accounting_hint=CREATE_PROJECT_HINT,
+    )
+
+
+def _create_project_execute(payload: dict):
+    from commands.project_commands import CreateProject
+    return tool_dispatcher.execute_command(CreateProject, data=payload["data"])
+
+
+CREATE_PROJECT = tool_spec.WriteTool(
+    operation="create_project",
+    prepare=_create_project_prepare,
+    preview=_create_project_preview,
+    execute=_create_project_execute,
+    hint=CREATE_PROJECT_HINT,
+)
+
+
 def create_project(arguments: dict) -> dict:
     """创建项目主档（与网页 POST /api/projects 同一个命令入口）。"""
-    from commands.project_commands import CreateProject
-    from schemas.project import ProjectCreate
-
-    data = _project_payload(ProjectCreate, arguments, (), "创建项目")
-    result = tool_dispatcher.execute_command(CreateProject, data=data)
-    return {
-        "ok": True,
-        "operation": "create_project",
-        "result": _safe_serialize(result),
-        "accounting_hint": "创建项目主档不产生凭证、不动库存与总账；成本归集与结转是另外的动作。",
-    }
+    return tool_spec.run(CREATE_PROJECT, arguments)
 
 
-def update_project(arguments: dict) -> dict:
-    """更新项目主档（改名 / 改状态），与网页 PUT /api/projects/{id} 同一个命令入口。"""
-    from commands.project_commands import UpdateProject
+UPDATE_PROJECT_HINT = (
+    "项目主档更新不产生凭证、不动已归集的成本行与已结转凭证；"
+    "关闭项目（status=closed）后不能再挂新的归集行。"
+)
+
+
+def _update_project_prepare(arguments: dict) -> dict:
     from schemas.project import ProjectUpdate
 
     project_id = _advance_id_argument(arguments, "project_id", "项目")
     data = _project_payload(ProjectUpdate, arguments, ("project_id",), "更新项目")
-    result = tool_dispatcher.execute_command(
+    return {"arguments": arguments, "project_id": project_id, "data": data}
+
+
+def _update_project_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        extra={"project_id": payload["project_id"], "name": data.name, "status": data.status},
+        accounting_hint=UPDATE_PROJECT_HINT,
+    )
+
+
+def _update_project_execute(payload: dict):
+    from commands.project_commands import UpdateProject
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
         UpdateProject,
-        project_id=project_id,
+        project_id=payload["project_id"],
         name=data.name,
         status=data.status,
     )
-    return {
-        "ok": True,
-        "operation": "update_project",
-        "project_id": project_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "项目主档更新不产生凭证、不动已归集的成本行与已结转凭证；"
-            "关闭项目（status=closed）后不能再挂新的归集行。"
-        ),
-    }
+
+
+UPDATE_PROJECT = tool_spec.WriteTool(
+    operation="update_project",
+    prepare=_update_project_prepare,
+    preview=_update_project_preview,
+    execute=_update_project_execute,
+    extra=lambda result, payload: {"project_id": payload["project_id"]},
+    hint=UPDATE_PROJECT_HINT,
+)
+
+
+def update_project(arguments: dict) -> dict:
+    """更新项目主档（改名 / 改状态），与网页 PUT /api/projects/{id} 同一个命令入口。"""
+    return tool_spec.run(UPDATE_PROJECT, arguments)
+
+
+CREATE_PROJECT_ISSUE_HINT = (
+    "借:4001 生产成本 贷:1405 库存商品（金额取移动加权实际成本，不是售价）；"
+    "同一 idempotency_key 重复提交返回首次结果，不产生第二笔出库。"
+)
+
+
+def _create_project_issue_prepare(arguments: dict) -> dict:
+    from schemas.project import ProjectIssueCreate
+    return {"arguments": arguments,
+            "data": _project_payload(ProjectIssueCreate, arguments, (), "项目领用出库")}
+
+
+def _create_project_issue_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        extra={
+            "project_id": data.project_id,
+            "product_id": data.product_id,
+            "quantity": data.quantity,
+            "issue_date": data.issue_date.isoformat(),
+        },
+        accounting_hint=CREATE_PROJECT_ISSUE_HINT,
+    )
+
+
+def _create_project_issue_execute(payload: dict):
+    from commands.project_commands import CreateProjectIssue
+    return tool_dispatcher.execute_command(CreateProjectIssue, data=payload["data"])
+
+
+CREATE_PROJECT_ISSUE = tool_spec.WriteTool(
+    operation="create_project_issue",
+    prepare=_create_project_issue_prepare,
+    preview=_create_project_issue_preview,
+    execute=_create_project_issue_execute,
+    hint=CREATE_PROJECT_ISSUE_HINT,
+)
 
 
 def create_project_issue(arguments: dict) -> dict:
     """项目领用出库（与网页 POST /api/projects/issues 同一个命令入口）。"""
-    from commands.project_commands import CreateProjectIssue
-    from schemas.project import ProjectIssueCreate
+    return tool_spec.run(CREATE_PROJECT_ISSUE, arguments)
 
-    data = _project_payload(ProjectIssueCreate, arguments, (), "项目领用出库")
-    result = tool_dispatcher.execute_command(CreateProjectIssue, data=data)
-    return {
-        "ok": True,
-        "operation": "create_project_issue",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "借:4001 生产成本 贷:1405 库存商品（金额取移动加权实际成本，不是售价）；"
-            "同一 idempotency_key 重复提交返回首次结果，不产生第二笔出库。"
-        ),
-    }
+
+CREATE_PROJECT_COST_ENTRY_HINT = (
+    "本行新建凭证时：借:4001 生产成本 贷:按 channel 走应付/现金/银行/工资；"
+    "引用 personal_advance_id 时沿用该垫付单已过的凭证，不重复过账；"
+    "无票硬件（hardware_no_invoice）只建立关联，不生成付款/应付款/第二张生产成本凭证。"
+)
+
+
+def _create_project_cost_entry_prepare(arguments: dict) -> dict:
+    from schemas.project import ProjectCostEntryCreate
+    return {"arguments": arguments,
+            "data": _project_payload(ProjectCostEntryCreate, arguments, (), "项目成本归集")}
+
+
+def _create_project_cost_entry_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        amount_with_tax=data.amount,
+        extra={
+            "project_id": data.project_id,
+            "entry_type": data.entry_type,
+            "entry_date": data.entry_date.isoformat(),
+            "channel": data.channel,
+            "personal_advance_id": data.personal_advance_id,
+        },
+        accounting_hint=CREATE_PROJECT_COST_ENTRY_HINT,
+    )
+
+
+def _create_project_cost_entry_execute(payload: dict):
+    from commands.project_commands import CreateProjectCostEntry
+    return tool_dispatcher.execute_command(CreateProjectCostEntry, data=payload["data"])
+
+
+CREATE_PROJECT_COST_ENTRY = tool_spec.WriteTool(
+    operation="create_project_cost_entry",
+    prepare=_create_project_cost_entry_prepare,
+    preview=_create_project_cost_entry_preview,
+    execute=_create_project_cost_entry_execute,
+    hint=CREATE_PROJECT_COST_ENTRY_HINT,
+)
 
 
 def create_project_cost_entry(arguments: dict) -> dict:
     """项目成本归集行（与网页 POST /api/projects/cost-entries 同一个命令入口）。"""
-    from commands.project_commands import CreateProjectCostEntry
-    from schemas.project import ProjectCostEntryCreate
-
-    data = _project_payload(ProjectCostEntryCreate, arguments, (), "项目成本归集")
-    result = tool_dispatcher.execute_command(CreateProjectCostEntry, data=data)
-    return {
-        "ok": True,
-        "operation": "create_project_cost_entry",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "本行新建凭证时：借:4001 生产成本 贷:按 channel 走应付/现金/银行/工资；"
-            "引用 personal_advance_id 时沿用该垫付单已过的凭证，不重复过账；"
-            "无票硬件（hardware_no_invoice）只建立关联，不生成付款/应付款/第二张生产成本凭证。"
-        ),
-    }
+    return tool_spec.run(CREATE_PROJECT_COST_ENTRY, arguments)
 
 
-def confirm_project_labor(arguments: dict) -> dict:
-    """确认待核人工行的最终用工性质（与网页 POST .../confirm-labor 同一个命令入口）。"""
-    from commands.project_commands import ConfirmProjectLaborEngagement
+CONFIRM_PROJECT_LABOR_HINT = "确认只写业务事实并解锁结转，不改任何凭证；同值重复确认返回原结果。"
+
+
+def _confirm_project_labor_prepare(arguments: dict) -> dict:
     from schemas.project import ProjectLaborConfirm
 
     entry_id = _advance_id_argument(arguments, "entry_id", "项目归集行")
     data = _project_payload(ProjectLaborConfirm, arguments, ("entry_id",), "确认用工性质")
-    result = tool_dispatcher.execute_command(
-        ConfirmProjectLaborEngagement,
-        entry_id=entry_id,
-        data=data,
+    return {"arguments": arguments, "entry_id": entry_id, "data": data}
+
+
+def _confirm_project_labor_preview(payload: dict) -> tool_spec.Preview:
+    return tool_spec.Preview(
+        extra={"entry_id": payload["entry_id"],
+               "labor_engagement": payload["data"].labor_engagement},
+        accounting_hint=CONFIRM_PROJECT_LABOR_HINT,
     )
-    return {
-        "ok": True,
-        "operation": "confirm_project_labor",
-        "entry_id": entry_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": "确认只写业务事实并解锁结转，不改任何凭证；同值重复确认返回原结果。",
-    }
+
+
+def _confirm_project_labor_execute(payload: dict):
+    from commands.project_commands import ConfirmProjectLaborEngagement
+    return tool_dispatcher.execute_command(
+        ConfirmProjectLaborEngagement,
+        entry_id=payload["entry_id"],
+        data=payload["data"],
+    )
+
+
+CONFIRM_PROJECT_LABOR = tool_spec.WriteTool(
+    operation="confirm_project_labor",
+    prepare=_confirm_project_labor_prepare,
+    preview=_confirm_project_labor_preview,
+    execute=_confirm_project_labor_execute,
+    extra=lambda result, payload: {"entry_id": payload["entry_id"]},
+    hint=CONFIRM_PROJECT_LABOR_HINT,
+)
+
+
+def confirm_project_labor(arguments: dict) -> dict:
+    """确认待核人工行的最终用工性质（与网页 POST .../confirm-labor 同一个命令入口）。"""
+    return tool_spec.run(CONFIRM_PROJECT_LABOR, arguments)
+
+
+TRANSFER_PROJECT_COST_HINT = (
+    "借:6401 主营业务成本 贷:4001 生产成本。不传 entry_ids 结转全部未结转行；"
+    "传空列表会被拒绝（部分结转至少选一行）。用工性质待核的人工行拒绝结转并点名。"
+)
+
+
+def _transfer_project_cost_prepare(arguments: dict) -> dict:
+    from schemas.project import ProjectCostTransferCreate
+    return {"arguments": arguments,
+            "data": _project_payload(ProjectCostTransferCreate, arguments, (), "项目完工结转")}
+
+
+def _transfer_project_cost_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        amount_with_tax=data.expected_amount,
+        extra={
+            "project_id": data.project_id,
+            "transfer_date": data.transfer_date.isoformat(),
+            "entry_count": len(data.entry_ids) if data.entry_ids is not None else None,
+        },
+        accounting_hint=TRANSFER_PROJECT_COST_HINT,
+    )
+
+
+def _transfer_project_cost_execute(payload: dict):
+    from commands.project_transfer_commands import TransferProjectCost
+    return tool_dispatcher.execute_command(TransferProjectCost, data=payload["data"])
+
+
+TRANSFER_PROJECT_COST = tool_spec.WriteTool(
+    operation="transfer_project_cost",
+    prepare=_transfer_project_cost_prepare,
+    preview=_transfer_project_cost_preview,
+    execute=_transfer_project_cost_execute,
+    hint=TRANSFER_PROJECT_COST_HINT,
+)
 
 
 def transfer_project_cost(arguments: dict) -> dict:
     """项目完工结转（与网页 POST /api/projects/transfers 同一个命令入口）。"""
-    from commands.project_transfer_commands import TransferProjectCost
-    from schemas.project import ProjectCostTransferCreate
+    return tool_spec.run(TRANSFER_PROJECT_COST, arguments)
 
-    data = _project_payload(ProjectCostTransferCreate, arguments, (), "项目完工结转")
-    result = tool_dispatcher.execute_command(TransferProjectCost, data=data)
-    return {
-        "ok": True,
-        "operation": "transfer_project_cost",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "借:6401 主营业务成本 贷:4001 生产成本。不传 entry_ids 结转全部未结转行；"
-            "传空列表会被拒绝（部分结转至少选一行）。用工性质待核的人工行拒绝结转并点名。"
-        ),
-    }
+
+REVERSE_PROJECT_TRANSFER_HINT = (
+    "红冲结转批次：归集行重新变为未结转，原凭证与明细保留审计轨迹（不物理删除），不可逆。"
+)
+
+
+def _reverse_project_transfer_prepare(arguments: dict) -> dict:
+    from schemas.project import ProjectCostTransferReverse
+    return {"arguments": arguments,
+            "data": _project_payload(ProjectCostTransferReverse, arguments, (), "结转红冲")}
+
+
+def _reverse_project_transfer_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        extra={
+            "transfer_id": data.transfer_id,
+            "reversal_date": data.reversal_date.isoformat() if data.reversal_date else None,
+        },
+        accounting_hint=REVERSE_PROJECT_TRANSFER_HINT,
+    )
+
+
+def _reverse_project_transfer_execute(payload: dict):
+    from commands.project_transfer_commands import ReverseProjectCostTransfer
+    return tool_dispatcher.execute_command(
+        ReverseProjectCostTransfer,
+        data=payload["data"],
+        confirm_token=payload["arguments"].get("confirm_token"),
+    )
+
+
+REVERSE_PROJECT_TRANSFER = tool_spec.WriteTool(
+    operation="reverse_project_transfer",
+    prepare=_reverse_project_transfer_prepare,
+    preview=_reverse_project_transfer_preview,
+    execute=_reverse_project_transfer_execute,
+    hint=REVERSE_PROJECT_TRANSFER_HINT,
+)
 
 
 def reverse_project_transfer(arguments: dict) -> dict:
     """红冲一次完工结转批次（与网页 POST /api/projects/transfers/reverse 同一个命令入口）。"""
-    from commands.project_transfer_commands import ReverseProjectCostTransfer
-    from schemas.project import ProjectCostTransferReverse
-
-    data = _project_payload(ProjectCostTransferReverse, arguments, (), "结转红冲")
-    result = tool_dispatcher.execute_command(ReverseProjectCostTransfer, data=data,
-        confirm_token=arguments.get("confirm_token"),
-    )
-    return {
-        "ok": True,
-        "operation": "reverse_project_transfer",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "红冲结转批次：归集行重新变为未结转，原凭证与明细保留审计轨迹（不物理删除），不可逆。"
-        ),
-    }
+    return tool_spec.run(REVERSE_PROJECT_TRANSFER, arguments)
 
 
 @reads(ProjectCostEntry.amount_l1)
@@ -4223,7 +4532,8 @@ def _ledger_payload(model, arguments: dict, path_params: tuple, label: str):
     """入参交给后端输入模型校验：与 HTTP 同一个 pydantic 模型，非法值落同一套校验。"""
     from pydantic import ValidationError
 
-    payload = {name: value for name, value in arguments.items() if name not in path_params}
+    payload = {name: value for name, value in arguments.items()
+               if name not in path_params and name not in _TOOL_ENVELOPE_KEYS}
     try:
         return model.model_validate(payload)
     except ValidationError as error:
@@ -4304,13 +4614,36 @@ def record_historical_tax_evidence(arguments: dict) -> dict:
     }
 
 
-def create_cash_flow(arguments: dict) -> dict:
-    """创建现金流水（与网页 POST /api/cash-flows/transactions 同一个命令入口）。"""
-    from commands.finance_commands import CreateCashFlowTransaction
-    from schemas.finance import CashFlowTransactionCreate
+CREATE_CASH_FLOW_HINT = (
+    "现金流水按账本引擎口径过账：inflow 借 1002 银行存款 / 贷对方科目，"
+    "outflow 借对方科目 / 贷 1002 银行存款。"
+    "对方科目 counter_account_code 必填——分类由它派生，不传不会被默认归到经营。"
+)
 
-    data = _ledger_payload(CashFlowTransactionCreate, arguments, (), "创建现金流水")
-    result = tool_dispatcher.execute_command(
+
+def _create_cash_flow_prepare(arguments: dict) -> dict:
+    from schemas.finance import CashFlowTransactionCreate
+    return {"arguments": arguments,
+            "data": _ledger_payload(CashFlowTransactionCreate, arguments, (), "创建现金流水")}
+
+
+def _create_cash_flow_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        amount_with_tax=data.amount,
+        extra={
+            "type": data.type,
+            "transaction_date": data.transaction_date,
+            "counter_account_code": data.counter_account_code,
+        },
+        accounting_hint=CREATE_CASH_FLOW_HINT,
+    )
+
+
+def _create_cash_flow_execute(payload: dict):
+    from commands.finance_commands import CreateCashFlowTransaction
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
         CreateCashFlowTransaction,
         type=data.type,
         amount=data.amount,
@@ -4320,44 +4653,92 @@ def create_cash_flow(arguments: dict) -> dict:
         related_entity_type=data.related_entity_type,
         related_entity_id=data.related_entity_id,
     )
-    return {
-        "ok": True,
-        "operation": "create_cash_flow",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "现金流水按账本引擎口径过账：inflow 借 1002 银行存款 / 贷对方科目，"
-            "outflow 借对方科目 / 贷 1002 银行存款。"
-            "对方科目 counter_account_code 必填——分类由它派生，不传不会被默认归到经营。"
-        ),
-    }
+
+
+CREATE_CASH_FLOW = tool_spec.WriteTool(
+    operation="create_cash_flow",
+    prepare=_create_cash_flow_prepare,
+    preview=_create_cash_flow_preview,
+    execute=_create_cash_flow_execute,
+    hint=CREATE_CASH_FLOW_HINT,
+)
+
+
+def create_cash_flow(arguments: dict) -> dict:
+    """创建现金流水（与网页 POST /api/cash-flows/transactions 同一个命令入口）。"""
+    return tool_spec.run(CREATE_CASH_FLOW, arguments)
+
+
+REVERSE_CASH_FLOW_HINT = (
+    "现金流水凭证已冲红，原记录保留（审计可追溯），不可逆。"
+    "本工具没有确认闸：调用前必须与用户核对并取得明确同意。"
+)
+
+
+def _reverse_cash_flow_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "transaction_id": _advance_id_argument(arguments, "transaction_id", "现金流水")}
+
+
+def _reverse_cash_flow_preview(payload: dict) -> tool_spec.Preview:
+    return tool_spec.Preview(
+        extra={"transaction_id": payload["transaction_id"]},
+        accounting_hint=REVERSE_CASH_FLOW_HINT,
+    )
+
+
+def _reverse_cash_flow_execute(payload: dict):
+    from commands.finance_commands import ReverseCashFlowTransaction
+    return tool_dispatcher.execute_command(
+        ReverseCashFlowTransaction,
+        transaction_id=payload["transaction_id"],
+        confirm_token=payload["arguments"].get("confirm_token"),
+    )
+
+
+def _reverse_cash_flow_shape(result, payload: dict) -> dict:
+    return {"ok": True, "operation": "reverse_cash_flow",
+            "transaction_id": payload["transaction_id"],
+            "accounting_hint": REVERSE_CASH_FLOW_HINT}
+
+
+REVERSE_CASH_FLOW = tool_spec.WriteTool(
+    operation="reverse_cash_flow",
+    prepare=_reverse_cash_flow_prepare,
+    preview=_reverse_cash_flow_preview,
+    execute=_reverse_cash_flow_execute,
+    shape=_reverse_cash_flow_shape,
+    hint=REVERSE_CASH_FLOW_HINT,
+)
 
 
 def reverse_cash_flow(arguments: dict) -> dict:
     """红冲现金流水（与网页 POST /api/cash-flows/transactions/{id}/reverse 同一个命令入口）。"""
-    from commands.finance_commands import ReverseCashFlowTransaction
-
-    transaction_id = _advance_id_argument(arguments, "transaction_id", "现金流水")
-    tool_dispatcher.execute_command(ReverseCashFlowTransaction, transaction_id=transaction_id,
-        confirm_token=arguments.get("confirm_token"),
-    )
-    return {
-        "ok": True,
-        "operation": "reverse_cash_flow",
-        "transaction_id": transaction_id,
-        "accounting_hint": (
-            "现金流水凭证已冲红，原记录保留（审计可追溯），不可逆。"
-            "本工具没有确认闸：调用前必须与用户核对并取得明确同意。"
-        ),
-    }
+    return tool_spec.run(REVERSE_CASH_FLOW, arguments)
 
 
-def create_personal_txn(arguments: dict) -> dict:
-    """创建个人流水记录（与网页 POST /api/personal 同一个命令入口）。"""
-    from commands.personal_commands import CreatePersonalTransaction
+CREATE_PERSONAL_TXN_HINT = "个人流水是老板个人往来台账，不进公司总账、不生成凭证；日期必填，不要用今天顶替。"
+
+
+def _create_personal_txn_prepare(arguments: dict) -> dict:
     from schemas.personal import PersonalTransactionCreate
+    return {"arguments": arguments,
+            "data": _ledger_payload(PersonalTransactionCreate, arguments, (), "创建个人流水")}
 
-    data = _ledger_payload(PersonalTransactionCreate, arguments, (), "创建个人流水")
-    result = tool_dispatcher.execute_command(
+
+def _create_personal_txn_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        amount_with_tax=data.amount,
+        extra={"type": data.type, "date": data.date, "category": data.category},
+        accounting_hint=CREATE_PERSONAL_TXN_HINT,
+    )
+
+
+def _create_personal_txn_execute(payload: dict):
+    from commands.personal_commands import CreatePersonalTransaction
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
         CreatePersonalTransaction,
         type=data.type,
         amount=float(data.amount),
@@ -4366,26 +4747,49 @@ def create_personal_txn(arguments: dict) -> dict:
         image_url=data.image_url or "",
         date=data.date,
     )
-    return {
-        "ok": True,
-        "operation": "create_personal_txn",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "个人流水是老板个人往来台账，不进公司总账、不生成凭证；日期必填，不要用今天顶替。"
-        ),
-    }
 
 
-def update_personal_txn(arguments: dict) -> dict:
-    """更新个人流水记录（与网页 PUT /api/personal/{tx_id} 同一个命令入口）。"""
-    from commands.personal_commands import UpdatePersonalTransaction
+CREATE_PERSONAL_TXN = tool_spec.WriteTool(
+    operation="create_personal_txn",
+    prepare=_create_personal_txn_prepare,
+    preview=_create_personal_txn_preview,
+    execute=_create_personal_txn_execute,
+    hint=CREATE_PERSONAL_TXN_HINT,
+)
+
+
+def create_personal_txn(arguments: dict) -> dict:
+    """创建个人流水记录（与网页 POST /api/personal 同一个命令入口）。"""
+    return tool_spec.run(CREATE_PERSONAL_TXN, arguments)
+
+
+UPDATE_PERSONAL_TXN_HINT = "更新按「旧流水作废 + 新流水重建」实现，未传的字段沿用原值；不改公司总账。"
+
+
+def _update_personal_txn_prepare(arguments: dict) -> dict:
     from schemas.personal import PersonalTransactionUpdate
 
     tx_id = _advance_id_argument(arguments, "tx_id", "个人流水记录")
     data = _ledger_payload(PersonalTransactionUpdate, arguments, ("tx_id",), "更新个人流水")
+    return {"arguments": arguments, "tx_id": tx_id, "data": data}
+
+
+def _update_personal_txn_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        amount_with_tax=data.amount,
+        extra={"tx_id": payload["tx_id"], "type": data.type,
+               "date": data.date, "category": data.category},
+        accounting_hint=UPDATE_PERSONAL_TXN_HINT,
+    )
+
+
+def _update_personal_txn_execute(payload: dict):
+    from commands.personal_commands import UpdatePersonalTransaction
+    data = payload["data"]
     result = tool_dispatcher.execute_command(
         UpdatePersonalTransaction,
-        tx_id=tx_id,
+        tx_id=payload["tx_id"],
         type=data.type,
         amount=None if data.amount is None else float(data.amount),
         category=data.category,
@@ -4395,87 +4799,165 @@ def update_personal_txn(arguments: dict) -> dict:
     )
     if not result:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
-                            data={"order_type": "个人流水记录", "order_id": tx_id})
-    return {
-        "ok": True,
-        "operation": "update_personal_txn",
-        "tx_id": tx_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "更新按「旧流水作废 + 新流水重建」实现，未传的字段沿用原值；不改公司总账。"
-        ),
-    }
+                            data={"order_type": "个人流水记录", "order_id": payload["tx_id"]})
+    return result
 
 
-# ══════════════════════════════════════════════════════════════
-# 银行流水 / 定期费用计划 / 小微资格事实 / 应收核销
-# 与 HTTP 侧 routers/bank_transactions.py、recurring_expenses.py、
-# qualification.py、receivable_reconciliation.py 同一批入口。
-# ══════════════════════════════════════════════════════════════
+UPDATE_PERSONAL_TXN = tool_spec.WriteTool(
+    operation="update_personal_txn",
+    prepare=_update_personal_txn_prepare,
+    preview=_update_personal_txn_preview,
+    execute=_update_personal_txn_execute,
+    extra=lambda result, payload: {"tx_id": payload["tx_id"]},
+    hint=UPDATE_PERSONAL_TXN_HINT,
+)
+
+
+def update_personal_txn(arguments: dict) -> dict:
+    """更新个人流水记录（与网页 PUT /api/personal/{tx_id} 同一个命令入口）。"""
+    return tool_spec.run(UPDATE_PERSONAL_TXN, arguments)
+
+
+CREATE_BANK_TRANSACTION_HINT = (
+    "录入银行流水只记银行事实，不自动生成业务凭证；"
+    "利息/手续费要生成凭证用 recognize_bank_transaction。"
+    "同一 client_request_id_l1 重复提交返回首次结果，不落第二笔。"
+)
+
+
+def _create_bank_transaction_prepare(arguments: dict) -> dict:
+    from schemas.bank import BankTransactionCreate
+    return {"arguments": arguments,
+            "data": _ledger_payload(BankTransactionCreate, arguments, (), "录入银行流水")}
+
+
+def _create_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
+    data = payload["data"]
+    return tool_spec.Preview(
+        amount_with_tax=data.amount,
+        extra={
+            "bank_account_id": data.bank_account_id,
+            "transaction_type": data.transaction_type,
+            "transaction_date": data.transaction_date.date().isoformat(),
+        },
+        accounting_hint=CREATE_BANK_TRANSACTION_HINT,
+    )
+
+
+def _create_bank_transaction_execute(payload: dict):
+    from commands.bank_commands import CreateBankTransaction
+    return tool_dispatcher.execute_command(CreateBankTransaction, data=payload["data"])
+
+
+CREATE_BANK_TRANSACTION = tool_spec.WriteTool(
+    operation="create_bank_transaction",
+    prepare=_create_bank_transaction_prepare,
+    preview=_create_bank_transaction_preview,
+    execute=_create_bank_transaction_execute,
+    hint=CREATE_BANK_TRANSACTION_HINT,
+)
+
 
 def create_bank_transaction(arguments: dict) -> dict:
     """录入银行流水（与网页 POST /api/bank-transactions 同一个命令入口）。"""
-    from commands.bank_commands import CreateBankTransaction
-    from schemas.bank import BankTransactionCreate
-
-    data = _ledger_payload(BankTransactionCreate, arguments, (), "录入银行流水")
-    result = tool_dispatcher.execute_command(CreateBankTransaction, data=data)
-    return {
-        "ok": True,
-        "operation": "create_bank_transaction",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "录入银行流水只记银行事实，不自动生成业务凭证；"
-            "利息/手续费要生成凭证用 recognize_bank_transaction。"
-            "同一 client_request_id_l1 重复提交返回首次结果，不落第二笔。"
-        ),
-    }
+    return tool_spec.run(CREATE_BANK_TRANSACTION, arguments)
 
 
-def recognize_bank_transaction(arguments: dict) -> dict:
-    """确认已有银行流水的业务性质并生成利息/手续费凭证。"""
-    from commands.bank_commands import RecognizeBankTransaction
+RECOGNIZE_BANK_TRANSACTION_HINT = (
+    "只补总账侧凭证：不新建流水、不改银行余额；"
+    "金额/日期/账户/方向一律取流水真相源，请求不可携带。"
+    "同一流水已有凭证时幂等返回原凭证。"
+)
+
+
+def _recognize_bank_transaction_prepare(arguments: dict) -> dict:
     from schemas.bank import BankTransactionRecognize
 
     bank_transaction_id = _advance_id_argument(arguments, "bank_transaction_id", "银行流水")
     data = _ledger_payload(BankTransactionRecognize, arguments,
                            ("bank_transaction_id",), "确认银行流水性质")
-    result = tool_dispatcher.execute_command(
-        RecognizeBankTransaction,
-        bank_transaction_id=bank_transaction_id,
-        data=data,
+    return {"arguments": arguments, "bank_transaction_id": bank_transaction_id, "data": data}
+
+
+def _recognize_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
+    return tool_spec.Preview(
+        extra={"bank_transaction_id": payload["bank_transaction_id"],
+               "entry_type": payload["data"].entry_type},
+        accounting_hint=RECOGNIZE_BANK_TRANSACTION_HINT,
     )
-    return {
-        "ok": True,
-        "operation": "recognize_bank_transaction",
-        "bank_transaction_id": bank_transaction_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "只补总账侧凭证：不新建流水、不改银行余额；"
-            "金额/日期/账户/方向一律取流水真相源，请求不可携带。"
-            "同一流水已有凭证时幂等返回原凭证。"
-        ),
-    }
+
+
+def _recognize_bank_transaction_execute(payload: dict):
+    from commands.bank_commands import RecognizeBankTransaction
+    return tool_dispatcher.execute_command(
+        RecognizeBankTransaction,
+        bank_transaction_id=payload["bank_transaction_id"],
+        data=payload["data"],
+    )
+
+
+RECOGNIZE_BANK_TRANSACTION = tool_spec.WriteTool(
+    operation="recognize_bank_transaction",
+    prepare=_recognize_bank_transaction_prepare,
+    preview=_recognize_bank_transaction_preview,
+    execute=_recognize_bank_transaction_execute,
+    extra=lambda result, payload: {"bank_transaction_id": payload["bank_transaction_id"]},
+    hint=RECOGNIZE_BANK_TRANSACTION_HINT,
+)
+
+
+def recognize_bank_transaction(arguments: dict) -> dict:
+    """确认已有银行流水的业务性质并生成利息/手续费凭证。"""
+    return tool_spec.run(RECOGNIZE_BANK_TRANSACTION, arguments)
+
+
+REVERSE_BANK_TRANSACTION_HINT = (
+    "手录流水生成镜像流水冲红；利息/手续费凭证与流水双冲。原记录保留审计轨迹，不可逆。"
+    "本工具没有确认闸：调用前必须与用户核对并取得明确同意。"
+)
+
+
+def _reverse_bank_transaction_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "bank_transaction_id": _advance_id_argument(
+                arguments, "bank_transaction_id", "银行流水")}
+
+
+def _reverse_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
+    return tool_spec.Preview(
+        extra={"bank_transaction_id": payload["bank_transaction_id"]},
+        accounting_hint=REVERSE_BANK_TRANSACTION_HINT,
+    )
+
+
+def _reverse_bank_transaction_execute(payload: dict):
+    from commands.finance_commands import ReverseBankTransaction
+    return tool_dispatcher.execute_command(
+        ReverseBankTransaction,
+        bank_transaction_id=payload["bank_transaction_id"],
+        confirm_token=payload["arguments"].get("confirm_token"),
+    )
+
+
+def _reverse_bank_transaction_shape(result, payload: dict) -> dict:
+    return {"ok": True, "operation": "reverse_bank_transaction",
+            "bank_transaction_id": payload["bank_transaction_id"],
+            "accounting_hint": REVERSE_BANK_TRANSACTION_HINT}
+
+
+REVERSE_BANK_TRANSACTION = tool_spec.WriteTool(
+    operation="reverse_bank_transaction",
+    prepare=_reverse_bank_transaction_prepare,
+    preview=_reverse_bank_transaction_preview,
+    execute=_reverse_bank_transaction_execute,
+    shape=_reverse_bank_transaction_shape,
+    hint=REVERSE_BANK_TRANSACTION_HINT,
+)
 
 
 def reverse_bank_transaction(arguments: dict) -> dict:
     """红冲银行流水（与网页 POST /api/bank-transactions/{id}/reverse 同一个命令入口）。"""
-    from commands.finance_commands import ReverseBankTransaction
-
-    bank_transaction_id = _advance_id_argument(arguments, "bank_transaction_id", "银行流水")
-    tool_dispatcher.execute_command(ReverseBankTransaction,
-                                    bank_transaction_id=bank_transaction_id,
-        confirm_token=arguments.get("confirm_token"),
-    )
-    return {
-        "ok": True,
-        "operation": "reverse_bank_transaction",
-        "bank_transaction_id": bank_transaction_id,
-        "accounting_hint": (
-            "手录流水生成镜像流水冲红；利息/手续费凭证与流水双冲。原记录保留审计轨迹，不可逆。"
-            "本工具没有确认闸：调用前必须与用户核对并取得明确同意。"
-        ),
-    }
+    return tool_spec.run(REVERSE_BANK_TRANSACTION, arguments)
 
 
 def _recurring_plan_module():
@@ -4947,23 +5429,53 @@ def delete_expense(arguments: dict) -> dict:
     }
 
 
-def delete_personal_txn(arguments: dict) -> dict:
-    """删除个人流水记录（与网页 DELETE /api/personal/{tx_id} 同一个命令入口）。"""
-    from commands.personal_commands import DeletePersonalTransaction
+DELETE_PERSONAL_TXN_HINT = "个人流水不进公司总账，删除不产生凭证。"
 
-    tx_id = _advance_id_argument(arguments, "tx_id", "个人流水记录")
-    deleted = tool_dispatcher.execute_command(DeletePersonalTransaction, tx_id=tx_id,
-        confirm_token=arguments.get("confirm_token"),
+
+def _delete_personal_txn_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "tx_id": _advance_id_argument(arguments, "tx_id", "个人流水记录")}
+
+
+def _delete_personal_txn_preview(payload: dict) -> tool_spec.Preview:
+    return tool_spec.Preview(
+        extra={"tx_id": payload["tx_id"]},
+        accounting_hint=DELETE_PERSONAL_TXN_HINT,
+    )
+
+
+def _delete_personal_txn_execute(payload: dict):
+    from commands.personal_commands import DeletePersonalTransaction
+    deleted = tool_dispatcher.execute_command(
+        DeletePersonalTransaction,
+        tx_id=payload["tx_id"],
+        confirm_token=payload["arguments"].get("confirm_token"),
     )
     if not deleted:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
-                            data={"order_type": "个人流水记录", "order_id": tx_id})
-    return {
-        "ok": True,
-        "operation": "delete_personal_txn",
-        "tx_id": tx_id,
-        "accounting_hint": "个人流水不进公司总账，删除不产生凭证。",
-    }
+                            data={"order_type": "个人流水记录", "order_id": payload["tx_id"]})
+    return deleted
+
+
+def _delete_personal_txn_shape(result, payload: dict) -> dict:
+    return {"ok": True, "operation": "delete_personal_txn",
+            "tx_id": payload["tx_id"],
+            "accounting_hint": DELETE_PERSONAL_TXN_HINT}
+
+
+DELETE_PERSONAL_TXN = tool_spec.WriteTool(
+    operation="delete_personal_txn",
+    prepare=_delete_personal_txn_prepare,
+    preview=_delete_personal_txn_preview,
+    execute=_delete_personal_txn_execute,
+    shape=_delete_personal_txn_shape,
+    hint=DELETE_PERSONAL_TXN_HINT,
+)
+
+
+def delete_personal_txn(arguments: dict) -> dict:
+    """删除个人流水记录（与网页 DELETE /api/personal/{tx_id} 同一个命令入口）。"""
+    return tool_spec.run(DELETE_PERSONAL_TXN, arguments)
 
 
 def update_fixed_asset(arguments: dict) -> dict:
@@ -5730,7 +6242,15 @@ def _advance_path_id_schema(label: str) -> dict:
     }
 
 
-def _advance_model_input_schema(model, *, path_params: dict, notes: dict, description: str) -> dict:
+_ADVANCE_DRY_RUN_PROPERTY = {
+    "type": "boolean",
+    "default": False,
+    "description": "True 仅预演本次动作并回显参数与会计影响，不写库。",
+}
+
+
+def _advance_model_input_schema(model, *, path_params: dict, notes: dict, description: str,
+                                dry_run: bool = False) -> dict:
     """个人垫付工具参数：从后端输入模型派生，路径参数单列；嵌套模型的 $defs 一并带出。"""
     schema = model.model_json_schema()
     properties = schema.get("properties", {})
@@ -5738,6 +6258,8 @@ def _advance_model_input_schema(model, *, path_params: dict, notes: dict, descri
         if name in properties:
             properties[name] = {**properties[name], "description": note}
     properties.update(path_params)
+    if dry_run:
+        properties["dry_run"] = dict(_ADVANCE_DRY_RUN_PROPERTY)
     result = {
         "type": "object",
         "properties": properties,
@@ -5750,11 +6272,14 @@ def _advance_model_input_schema(model, *, path_params: dict, notes: dict, descri
     return result
 
 
-def _advance_id_only_schema(*params) -> dict:
+def _advance_id_only_schema(*params, dry_run: bool = False) -> dict:
     """只有单据 ID 的工具参数（红冲类）；业务后果写在工具描述里。"""
+    properties = {name: _advance_path_id_schema(label) for name, label in params}
+    if dry_run:
+        properties["dry_run"] = dict(_ADVANCE_DRY_RUN_PROPERTY)
     return {
         "type": "object",
-        "properties": {name: _advance_path_id_schema(label) for name, label in params},
+        "properties": properties,
         "required": [name for name, _ in params],
         "additionalProperties": False,
         "description": "只有单据 ID；缺值明确拒绝，不猜单号。",
@@ -5775,13 +6300,15 @@ def _project_model_from(module_name: str, class_name: str):
     return getattr(importlib.import_module(module_name), class_name)
 
 
-def _project_input_schema(model, *, notes: dict, description: str, path_params: dict | None = None) -> dict:
+def _project_input_schema(model, *, notes: dict, description: str,
+                          path_params: dict | None = None, dry_run: bool = False) -> dict:
     """项目工具参数：从后端输入模型派生，路径参数单列；嵌套模型的 $defs 一并带出。"""
     return _advance_model_input_schema(
         model,
         path_params=path_params or {},
         notes=notes,
         description=description,
+        dry_run=dry_run,
     )
 
 
@@ -5799,6 +6326,7 @@ def _repay_personal_advance_input_schema() -> dict:
             "description": "备注；没有就留空，不要编造",
         },
         description="参数定义来自后端偿还输入模型；advance_id 是 HTTP 路径参数。缺必填字段明确拒绝，不补默认值。",
+        dry_run=True,
     )
 
 
@@ -5813,6 +6341,7 @@ def _unallocated_repayment_input_schema() -> dict:
             "description": "备注；没有就留空，不要编造",
         },
         description="金额、日期、银行账户一律取流水真相源，模型禁止携带这些字段；只补总账侧凭证。",
+        dry_run=True,
     )
 
 
@@ -5828,6 +6357,7 @@ def _allocate_repayment_input_schema() -> dict:
                            "同一次提交里同一垫付单只允许一行",
         },
         description="参数定义来自后端分配输入模型；repayment_id 是 HTTP 路径参数。分配不改总账。",
+        dry_run=True,
     )
 
 
@@ -6861,6 +7391,7 @@ TOOL_TEMPLATES += [
             "传了 bank_account_id 会自动生成一笔支出流水扣该银行账户，不传走库存现金 1001。"
             "垫付单已冲红不可偿还。本工具没有幂等键：重复调用会各落一笔偿还记录，"
             "调用前必须把金额、日期、账户与用户核对并取得明确同意。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _repay_personal_advance_input_schema(),
     },
@@ -6874,8 +7405,9 @@ TOOL_TEMPLATES += [
             "该垫付单名下还有未冲红的偿还记录时会被拒绝：必须先用 reverse_personal_advance_repayment "
             "把它的偿还记录全部红冲掉，再红冲垫付单。"
             "由付款单/个人垫付采购单/固定资产/费用自动生成的垫付明细不能直接红冲，要去冲红来源单据。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
-        'inputSchema': _advance_id_only_schema(("advance_id", "个人垫付单")),
+        'inputSchema': _advance_id_only_schema(("advance_id", "个人垫付单"), dry_run=True),
     },
     {
         'name': 'reverse_personal_advance_repayment',
@@ -6885,8 +7417,10 @@ TOOL_TEMPLATES += [
             "该偿还的全部分配明细一并回滚，垫付单已还金额按明细重算。偿还记录翻 is_reversed 保留审计轨迹，不可逆。"
             "本工具没有确认闸：调用前必须与用户核对 repayment_id 确实属于这张垫付单并取得明确同意。"
             "已冲红的偿还记录不能重复红冲。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
-        'inputSchema': _advance_id_only_schema(("advance_id", "个人垫付单"), ("repayment_id", "偿还记录")),
+        'inputSchema': _advance_id_only_schema(("advance_id", "个人垫付单"), ("repayment_id", "偿还记录"),
+                                              dry_run=True),
     },
     {
         'name': 'list_unallocated_repayments',
@@ -6909,6 +7443,7 @@ TOOL_TEMPLATES += [
             "bank_transaction_id 是唯一标识：同一流水重复提交返回原记录，不重复记账。"
             "垫付台账不推进，差额以待分配偿还款显式展示；分配到具体垫付单用 allocate_repayment。"
             "流水必须是支出、未被其他业务占用、未被冲红，否则会被拒绝。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _unallocated_repayment_input_schema(),
     },
@@ -6919,8 +7454,9 @@ TOOL_TEMPLATES += [
             "后果：只冲总账凭证，银行流水原样保留、不新建镜像支出（钱确实付出去了，撤销的只是偿还认定）；"
             "该偿还已落地的分配明细一并回滚。凭证红冲后 2241 回到未偿还状态，与流水模块的差额重新显式存在，不可逆。"
             "本工具没有确认闸：调用前必须与用户核对并取得明确同意。已冲红的会被拒绝。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
-        'inputSchema': _advance_id_only_schema(("repayment_id", "待分配偿还记录")),
+        'inputSchema': _advance_id_only_schema(("repayment_id", "待分配偿还记录"), dry_run=True),
     },
     {
         'name': 'allocate_repayment',
@@ -6931,6 +7467,7 @@ TOOL_TEMPLATES += [
             "单行不得超过该垫付单的未还余额；同一次提交里同一垫付单只允许一行，"
             "且该偿还对同一垫付单已有活跃明细时会被拒绝。已冲红的垫付单不能接受分配。"
             "分配只改明细归属：不产生凭证、不动 2241 总账、不新建银行流水。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _allocate_repayment_input_schema(),
     },
@@ -6942,8 +7479,10 @@ TOOL_TEMPLATES += [
             "受影响垫付单的已还金额按明细重算，该笔偿还的待分配额回升，不可逆。"
             "本工具没有确认闸：调用前必须与用户核对 allocation_id 属于该笔偿还并取得明确同意。"
             "已撤销的明细不能重复撤销。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
-        'inputSchema': _advance_id_only_schema(("repayment_id", "偿还记录"), ("allocation_id", "偿还分配明细")),
+        'inputSchema': _advance_id_only_schema(("repayment_id", "偿还记录"), ("allocation_id", "偿还分配明细"),
+                                              dry_run=True),
     },
 ]
 
@@ -6955,12 +7494,14 @@ TOOL_TEMPLATES += [
             "创建项目主档（项目成本归集的前提）。与网页 POST /api/projects 是同一个命令入口。"
             "同账套内项目名称唯一，重名明确拒绝、不自动改名；status 取 active 进行中 / closed 已关闭。"
             "创建主档不产生凭证、不动库存与总账。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model("ProjectCreate"),
             notes={"name": "项目名称（同账套唯一），用用户给的真实名称，不要自己编",
                    "status": "项目状态：active 进行中 / closed 已关闭"},
             description="参数定义来自后端项目主档输入模型；缺必填字段明确拒绝，不补默认值。",
+            dry_run=True,
         ),
     },
     {
@@ -6970,6 +7511,7 @@ TOOL_TEMPLATES += [
             "只传要改的字段（name / status 至少一项）；改名仍受同账套唯一约束，撞名明确拒绝。"
             "改状态只改主档标记：不动已归集的成本行，也不动已结转的凭证；"
             "关闭项目（status=closed）后不能再挂新的归集行。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model("ProjectUpdate"),
@@ -6977,6 +7519,7 @@ TOOL_TEMPLATES += [
             notes={"name": "项目新名称（同账套唯一）；不传沿用原名",
                    "status": "项目状态：active 进行中 / closed 已关闭；不传沿用原状态"},
             description="参数定义来自后端项目主档更新模型；project_id 是 HTTP 路径参数。",
+            dry_run=True,
         ),
     },
     {
@@ -6986,6 +7529,7 @@ TOOL_TEMPLATES += [
             "与网页 POST /api/projects/issues 是同一个命令入口。"
             "金额取移动加权实际成本，不接受手写单价；quantity 是领用数量（整数，库存数量账口径）。"
             "同一 idempotency_key 重复提交返回首次结果，不产生第二笔出库。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model("ProjectIssueCreate"),
@@ -6996,6 +7540,7 @@ TOOL_TEMPLATES += [
                    "idempotency_key": "业务幂等键；同一账本内重发同一 key 返回首次结果，不产生第二笔出库",
                    "notes": "备注（可选），只写用户确认的内容"},
             description="参数定义来自后端领用出库输入模型；缺必填字段明确拒绝，不补默认值。",
+            dry_run=True,
         ),
     },
     {
@@ -7009,6 +7554,7 @@ TOOL_TEMPLATES += [
             "不生成付款/应付款/第二张生产成本凭证，notes 必须写明「暂称/日期暂估/明细及票据待核」。"
             "labor 行必填 labor_engagement + labor_evidence_source + labor_evidence_detail；"
             "用工性质待核只许关联已有垫付单（不新开付款、代扣必须 0），确认前禁结转。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model("ProjectCostEntryCreate"),
@@ -7028,6 +7574,7 @@ TOOL_TEMPLATES += [
                    "idempotency_key": "业务幂等键；同一账本内重发同一 key 返回首次结果，不产生第二张归集行与第二次过账",
                    "notes": "备注（可选）；无票硬件必须写明「暂称/日期暂估/明细及票据待核」"},
             description="参数定义来自后端成本归集输入模型；缺必填字段明确拒绝，不补默认值。",
+            dry_run=True,
         ),
     },
     {
@@ -7037,6 +7584,7 @@ TOOL_TEMPLATES += [
             "只收正式性质（一次性劳务/长期雇佣），用工性质待核是被确认对象、不能作为目标；判定依据必填。"
             "确认只写业务事实并解锁结转，不改任何凭证；同值重复确认返回原结果，"
             "已确认性质的改判走业务事实更正入口。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model("ProjectLaborConfirm"),
@@ -7045,6 +7593,7 @@ TOOL_TEMPLATES += [
                    "labor_evidence_source": "判定依据来源：user_statement/screenshot/system_query/file_recognition",
                    "labor_evidence_detail": "判定依据（必填，写明谁、何时、如何确认），不要编造"},
             description="参数定义来自后端确认用工性质输入模型；entry_id 是 HTTP 路径参数。",
+            dry_run=True,
         ),
     },
     {
@@ -7055,6 +7604,7 @@ TOOL_TEMPLATES += [
             "传空列表会被拒绝（空列表没有「结转全部」的含义）。"
             "expected_amount 可选：提供时命令层在写库前逐分勾稽，不一致直接拒绝。"
             "用工性质待核的人工行会拒绝结转并点名，必须先用 confirm_project_labor 确认。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model("ProjectCostTransferCreate"),
@@ -7064,6 +7614,7 @@ TOOL_TEMPLATES += [
                    "expected_amount": "调用方主张的结转金额；提供时写库前逐分勾稽，不一致拒绝",
                    "notes": "备注；没有就留空，不要编造"},
             description="参数定义来自后端结转输入模型；缺必填字段明确拒绝，不补默认值。",
+            dry_run=True,
         ),
     },
     {
@@ -7072,6 +7623,7 @@ TOOL_TEMPLATES += [
             "红冲一次完工结转批次。与网页 POST /api/projects/transfers/reverse 是同一个命令入口。"
             "后果：归集行重新变为未结转，原凭证与明细保留审计轨迹（不物理删除），不可逆。"
             "本工具没有确认闸：调用前必须与用户核对 transfer_id 并取得明确同意。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model("ProjectCostTransferReverse"),
@@ -7079,6 +7631,7 @@ TOOL_TEMPLATES += [
                    "reversal_date": "红冲凭证业务日期 YYYY-MM-DD；缺省沿用原结转日期",
                    "notes": "备注；没有就留空，不要编造"},
             description="参数定义来自后端结转红冲输入模型；缺必填字段明确拒绝，不补默认值。",
+            dry_run=True,
         ),
     },
     {
@@ -7169,6 +7722,7 @@ TOOL_TEMPLATES += [
             "type=inflow 收 / outflow 支；counter_account_code 对方科目必填——"
             "现金流分类由它派生，不传不会被默认归到经营类。"
             "投资/筹资类业务应走关联单据路径，不要用本工具硬记。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model_from("schemas.finance", "CashFlowTransactionCreate"),
@@ -7182,6 +7736,7 @@ TOOL_TEMPLATES += [
                 "related_entity_id": "关联实体 ID（与 related_entity_type 成对）",
             },
             description="参数定义来自后端现金流水输入模型；缺必填字段明确拒绝，不补默认值。",
+            dry_run=True,
         ),
     },
     {
@@ -7190,8 +7745,9 @@ TOOL_TEMPLATES += [
             "红冲现金流水。与网页 POST /api/cash-flows/transactions/{transaction_id}/reverse 是同一个命令入口。"
             "后果：生成红字凭证冲回原流水，原记录保留审计轨迹（不物理删除），不可逆。"
             "本工具没有确认闸：调用前必须与用户核对 transaction_id 并取得明确同意。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
-        'inputSchema': _advance_id_only_schema(("transaction_id", "现金流水")),
+        'inputSchema': _advance_id_only_schema(("transaction_id", "现金流水"), dry_run=True),
     },
     {
         'name': 'create_personal_txn',
@@ -7199,6 +7755,7 @@ TOOL_TEMPLATES += [
             "创建个人流水记录（老板个人往来台账）。与网页 POST /api/personal 是同一个命令入口。"
             "个人流水不进公司总账、不生成凭证；type=income 收 / expense 支。"
             "date 必填（YYYY-MM-DD），先问用户，不要用今天顶替；category 须与收支方向一致。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model_from("schemas.personal", "PersonalTransactionCreate"),
@@ -7211,6 +7768,7 @@ TOOL_TEMPLATES += [
                 "date": "交易日期 YYYY-MM-DD（必填）；先问用户，不要用今天顶替",
             },
             description="参数定义来自后端个人流水输入模型；缺必填字段明确拒绝，不补默认值。",
+            dry_run=True,
         ),
     },
     {
@@ -7220,6 +7778,7 @@ TOOL_TEMPLATES += [
             "按「旧流水作废 + 新流水重建」实现：未传的字段沿用原值，不是改成空。"
             "改 type 时 category 必须与新方向一致，否则会被拒绝。"
             "个人流水不进公司总账、不生成凭证。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model_from("schemas.personal", "PersonalTransactionUpdate"),
@@ -7233,6 +7792,7 @@ TOOL_TEMPLATES += [
                 "date": "交易日期 YYYY-MM-DD；不传沿用原值",
             },
             description="参数定义来自后端个人流水更新模型；tx_id 是 HTTP 路径参数。",
+            dry_run=True,
         ),
     },
 ]
@@ -7247,6 +7807,7 @@ TOOL_TEMPLATES += [
             "流水是已发生的银行事实：只记事实，不自动生成业务凭证。"
             "transaction_type=inflow 流入 / outflow 流出；同一 client_request_id_l1 重复提交返回首次结果，不落第二笔。"
             "利息/手续费要生成凭证用 recognize_bank_transaction，不要用本工具重复记账。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model_from("schemas.bank", "BankTransactionCreate"),
@@ -7260,6 +7821,7 @@ TOOL_TEMPLATES += [
                 "client_request_id_l1": "客户端幂等请求号；同一账本内相同请求号只落一笔，重复提交返回首次结果",
             },
             description="参数定义来自后端银行流水输入模型；缺必填字段明确拒绝，不补默认值。",
+            dry_run=True,
         ),
     },
     {
@@ -7270,6 +7832,7 @@ TOOL_TEMPLATES += [
             "只补总账侧凭证：不新建流水、不改银行余额；金额/日期/账户/方向一律取流水真相源，请求不可携带。"
             "entry_type=interest_income 利息收入（流入）/ bank_fee 手续费（流出）。"
             "同一流水已有凭证时幂等返回原凭证，不重复记账。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
         'inputSchema': _project_input_schema(
             _project_model_from("schemas.bank", "BankTransactionRecognize"),
@@ -7280,6 +7843,7 @@ TOOL_TEMPLATES += [
                 "note": "必要说明；没有就留空",
             },
             description="参数定义来自后端确认流水性质输入模型；bank_transaction_id 是 HTTP 路径参数。",
+            dry_run=True,
         ),
     },
     {
@@ -7288,8 +7852,9 @@ TOOL_TEMPLATES += [
             "红冲银行流水。与网页 POST /api/bank-transactions/{id}/reverse 是同一个命令入口。"
             "手录流水生成镜像流水冲红；利息/手续费凭证与流水双冲。原记录保留审计轨迹，不可逆。"
             "本工具没有确认闸：调用前必须与用户核对 bank_transaction_id 并取得明确同意。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
-        'inputSchema': _advance_id_only_schema(("bank_transaction_id", "银行流水")),
+        'inputSchema': _advance_id_only_schema(("bank_transaction_id", "银行流水"), dry_run=True),
     },
     {
         'name': 'list_recurring_expense_plans',
@@ -7602,8 +8167,9 @@ TOOL_TEMPLATES += [
             "删除个人流水记录。与网页 DELETE /api/personal/{tx_id} 是同一个命令入口。"
             "个人流水不进公司总账，删除不产生凭证。"
             "本工具没有确认闸，调用前必须与用户核对。"
+            "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
-        'inputSchema': _advance_id_only_schema(("tx_id", "个人流水记录")),
+        'inputSchema': _advance_id_only_schema(("tx_id", "个人流水记录"), dry_run=True),
     },
     {
         'name': 'update_fixed_asset',
