@@ -227,7 +227,7 @@ class TestIncomeTaxDeclaration:
 
 
 class TestTaxPaymentAttribution:
-    def test_duplicate_vat_declaration_uses_declaration_code(self, db, ledger):
+    def test_duplicate_vat_declaration_uses_override_code(self, db, ledger):
         dispatch(DeclareVAT(
             account_id=1, operator="user", period="2026-Q3",
             taxpayer_type="small_scale",
@@ -237,7 +237,7 @@ class TestTaxPaymentAttribution:
                 account_id=1, operator="user", period="2026-Q3",
                 taxpayer_type="small_scale",
             ), db)
-        assert failure.value.code is ErrorCode.DUPLICATE_DECLARATION
+        assert failure.value.code is ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED
 
     def test_tax_payment_requires_declaration_snapshot(self, db, ledger):
         with pytest.raises(BusinessError) as failure:

@@ -100,7 +100,9 @@ class TestVATDeclaration:
         }, headers=HEADERS)
         assert resp.status_code == 409, resp.text
         error = resp.json()["error"]
-        assert error["code"] == "DUPLICATE_DECLARATION", error
+        # 与所得税同一个码：VAT 本来也支持 force 覆盖，说「禁止重复申报」不成立
+        assert error["code"] == "DECLARATION_OVERRIDE_CONFIRM_REQUIRED", error
+        assert error["action"] == "user_confirm", error
         assert "2026-Q2" in error["message"], error
 
     def test_pending_declarations_returns_list(self, client):
