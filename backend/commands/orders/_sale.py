@@ -537,8 +537,8 @@ def update_sale_fields(db, account_id, operator, order_id, **fields):
                                  f"剩余应收 {snap['remaining']} 元），不能手工修改；请通过收款或冲红收款调整",
                       "order_id": order.id, "payment_status": snap["status"],
                       "remaining": str(snap["remaining"])},
-                ai_instruction="STOP_RETRYING. 不要手工改收款状态；收款走 POST /api/receipts，"
-                               "冲红走 POST /api/receipts/{收款ID}/reverse。",
+                ai_instruction="STOP_RETRYING. 不要手工改收款状态；收款走 create_receipt，"
+                               "冲红走 reverse_receipt。",
             )
 
     field_map = {

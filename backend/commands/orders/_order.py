@@ -55,7 +55,7 @@ def _guard_manual_status_write(order, amount_status):
             data={"details": "挂起单据只能通过到期确认接口恢复为已完成；"
                              "普通更新不能改状态，避免跳过库存与凭证联动",
                   "order_id": order.id, "status": order.status},
-            ai_instruction="STOP_RETRYING. 请调用 POST /api/sales|purchases/{id}/confirm-suspension。",
+            ai_instruction="STOP_RETRYING. 挂起单据到期后要在界面点确认才生效；助手工具没有这个入口，请用户到界面确认。",
         )
     if amount_status not in ORDER_STATUS_VALUES:
         raise BusinessError(
@@ -105,7 +105,7 @@ class CreateOrderHandler(CommandHandler):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"禁止直接创建{cmd.order_type}订单：系统只允许开票订单录入。"
-                    f"请通过 POST /api/invoices（direction='{direction}'，"
+                    f"请通过发票录入（direction='{direction}'，"
                     f"sale_order_action='auto_create' / purchase_order_action='auto_create'）创建发票，由发票自动生成订单。"},
                 ai_instruction=(
                     f"STOP_RETRYING. CreateOrder 直接调用已被禁用。"

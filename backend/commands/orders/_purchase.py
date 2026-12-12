@@ -354,7 +354,7 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
                 data={"details": f"采购单付款状态由累计付款自动计算（当前 {snap['status']}，剩余应付 {snap['remaining']} 元），不能手工修改；请通过付款或冲红调整",
                       "order_id": order.id, "payment_status": snap["status"],
                       "remaining": str(snap["remaining"])},
-                ai_instruction="STOP_RETRYING. 不要手工改付款状态；付款走 POST /api/payments，冲红走冲红入口。",
+                ai_instruction="STOP_RETRYING. 不要手工改付款状态；付款走 create_payment，冲红走 reverse_payment。",
             )
     inventory_code = fields.get('inventory_account_code')
     if inventory_code is not None and inventory_code not in INVENTORY_ACCOUNT_CODES:

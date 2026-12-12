@@ -236,8 +236,8 @@ class CreateProjectHandler(CommandHandler):
             entity_id=project.id,
             summary=f"创建项目「{project.name}」成功（状态 {project.status}）",
             ai_hint=(
-                "项目主档已创建，可继续走 POST /api/projects/issues 领用、"
-                "POST /api/projects/cost-entries 归集、POST /api/projects/transfers 结转；"
+                "项目主档已创建，可继续走 create_project_issue 领用、"
+                "create_project_cost_entry 归集、transfer_project_cost 结转；"
                 "同账套内项目名唯一，重名会被拒绝。"
             ),
             data={
@@ -658,7 +658,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
         if data.entry_type == ProjectCostEntryType.ISSUE_MATERIALS:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "硬件领用必须走出库命令 POST /api/projects/issues，不能直接挂归集行"},
+                data={"details": "硬件领用必须走项目领用出库，不能直接挂归集行"},
             )
 
         # 无票硬件（#290）：只建立「项目 ↔ 已有垫付单」关联，凭证沿用那张垫付单；
@@ -830,14 +830,14 @@ class CreateProjectCostEntryHandler(CommandHandler):
             hint_text = (
                 f"已计入 {PRODUCTION_COST} 生产成本 {amount}，凭证沿用个人垫付单 "
                 f"{advance.advance_no}：这笔支出的 {OTHER_PAYABLES} 其他应付款仍挂在垫付单上，"
-                f"偿还原垫付单走 POST /api/personal-advances/{advance.id}/repay，"
+                f"偿还原垫付单走 repay_personal_advance（垫付单 #{advance.id}），"
                 "不要为同一笔支出另挂归集行或再过一遍账。"
             )
             if labor_engagement == LaborEngagement.PENDING:
                 hint_text = (
                     f"已关联个人垫付单 {advance.advance_no}（金额 {amount}，凭证沿用 "
                     f"#{entry.voucher_ref}，未重复过账）；用工性质待核：本行确认前禁止结转，"
-                    f"确认后走 POST /api/projects/cost-entries/{entry.id}/confirm-labor "
+                    f"确认后走 confirm_project_labor（归集行 #{entry.id}）"
                     "填写正式用工性质与判定依据。"
                 )
             if needs_pending_details(data.entry_type):
@@ -846,7 +846,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
                     f"金额 {amount} 与凭证 #{entry.voucher_ref} 都取自那张垫付单：未新增付款、"
                     f"未新增应付款、未生成第二张生产成本凭证，公司银行余额不变。"
                     f"这条是明细及票据待核的无票硬件（暂称口径，不代表已核实台数）："
-                    f"要结转请走 POST /api/projects/transfers 并传 entry_ids=[{entry.id}] 单独结这一行；"
+                    f"要结转请走 transfer_project_cost 并传 entry_ids=[{entry.id}] 单独结这一行；"
                     f"取得明细或发票后把资料关联回垫付单 {advance.advance_no} 与本归集行，"
                     "金额、日期或税务处理要更正时走红冲 + 重录，原凭证与审计记录保留。"
                 )
@@ -962,7 +962,7 @@ class ConfirmProjectLaborEngagementHandler(CommandHandler):
             entity_id=entry.id,
             summary=f"归集行 #{entry.id} 用工性质已确认：{cmd.data.labor_engagement}",
             ai_hint="确认只更新业务事实并解锁结转，未改任何凭证；"
-                    "结转走 POST /api/projects/transfers，重分类或税务处理另走正式通道。",
+                    "结转走 transfer_project_cost，重分类或税务处理另走正式通道。",
             data={"entry_id": entry.id, "previous_value": LaborEngagement.PENDING,
                   "labor_engagement": cmd.data.labor_engagement},
             changes={}, success=True).to_dict()

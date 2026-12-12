@@ -86,8 +86,7 @@ def _build_items(db: Any, account_id: int, rows) -> List[dict]:
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": (
                     f"无票采购只支持实物商品：{product.name} 是不追踪库存的服务类商品。"
-                    "服务类支出请走费用入口（POST /api/expenses）或项目成本归集"
-                    "（POST /api/projects/cost-entries）。"
+                    "服务类支出请走费用入口或项目成本归集。"
                 ), "product_id": row.product_id},
                 ai_instruction="STOP_RETRYING. 该商品 track_inventory=False，禁止走无票采购入库。",
             )

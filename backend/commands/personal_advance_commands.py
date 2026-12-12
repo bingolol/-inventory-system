@@ -190,8 +190,8 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 entity_id=advance.id,
                 summary=f"已为付款单 #{payment.id} 补建垫付明细 {advance.advance_no}",
                 ai_hint=(f"垫付明细已关联付款单 #{payment.id}，未重复过账；"
-                         f"偿还走 POST /api/personal-advances/{advance.id}/repay，"
-                         f"冲红请走 POST /api/payments/{payment.id}/reverse。"),
+                         f"偿还走 repay_personal_advance（垫付单 #{advance.id}），"
+                         f"冲红请走 reverse_payment（付款单 #{payment.id}）。"),
                 data=out,
                 changes={
                     "advance_id": advance.id,
@@ -231,7 +231,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 entity_id=advance.id,
                 summary=f"已为采购单 #{order.id} 补建垫付明细 {advance.advance_no}",
                 ai_hint=(f"垫付明细已关联采购单 #{order.id}，未重复过账；"
-                         f"偿还走 POST /api/personal-advances/{advance.id}/repay，"
+                         f"偿还走 repay_personal_advance（垫付单 #{advance.id}），"
                          f"冲红请先录红字进项发票再冲红原采购发票或取消采购单。"),
                 data=out,
                 changes={
@@ -244,7 +244,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
         if data.debit_account_code.startswith("222"):
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "税款垫付请通过缴税付款登记税种及所属期，不能直接新增垫付凭证"},
-                ai_instruction="STOP_RETRYING. 请通过 POST /api/payments 登记税款及所属期。")
+                ai_instruction="STOP_RETRYING. 请通过 create_payment（付款类型选缴税）登记税款及所属期。")
 
         debit_partner_id, debit_partner_type = None, 'advancer'
         if data.debit_account_code == ACCOUNTS_PAYABLE:
@@ -301,7 +301,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
             entity_type=EntityType.PERSONAL_ADVANCE,
             entity_id=advance.id,
             summary=f"个人垫付单 {advance.advance_no} 创建成功，{advance.advancer_name} 垫付 {advance.amount}",
-            ai_hint=f"已形成 {advance.amount} 其他应付款负债。偿还时调用 POST /api/personal-advances/{advance.id}/repay。",
+            ai_hint=f"已形成 {advance.amount} 其他应付款负债。偿还时调用 repay_personal_advance（垫付单 #{advance.id}）。",
             data=out,
             changes={
                 "other_payable": {"amount": f"+{advance.amount}"},
@@ -491,7 +491,7 @@ class ReversePersonalAdvanceHandler(CommandHandler):
                     f"请先红冲所有偿还记录后再红冲垫付单。"},
                 ai_instruction=(
                     f"STOP_RETRYING. 先调用 "
-                    f"POST /api/personal-advances/{advance_id}/repayments/{{rid}}/reverse "
+                    f"reverse_personal_advance_repayment（垫付单 #{advance_id}，偿还记录 {{rid}}）"
                     f"红冲所有偿还记录，再红冲垫付单。"
                 ),
             )
@@ -512,7 +512,7 @@ class ReversePersonalAdvanceHandler(CommandHandler):
         if advance.settled_entity_type == EntityType.PAYMENT.value and advance.settled_entity_id:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"垫付单 {advance.advance_no} 由付款单 #{advance.settled_entity_id} 自动生成，凭证属于付款单；请调用 POST /api/payments/{advance.settled_entity_id}/reverse",
+                data={"details": f"垫付单 {advance.advance_no} 由付款单 #{advance.settled_entity_id} 自动生成，凭证属于付款单；请红冲付款单 #{advance.settled_entity_id}",
                       "payment_id": advance.settled_entity_id, "advance_id": advance_id},
                 ai_instruction=f"STOP_RETRYING. 请冲红付款单 #{advance.settled_entity_id}，系统会同步标记该垫付明细。",
             )
@@ -527,7 +527,7 @@ class ReversePersonalAdvanceHandler(CommandHandler):
         if advance.settled_entity_type == "expense_direct" and advance.settled_entity_id:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"该垫付明细属于费用 #{advance.settled_entity_id}，请冲红原费用"},
-                ai_instruction=f"STOP_RETRYING. 请通过 POST /api/expenses/{advance.settled_entity_id}/reverse 冲红费用。")
+                ai_instruction=f"STOP_RETRYING. 请通过 reverse_expense（费用单 #{advance.settled_entity_id}）冲红费用。")
         if advance.settled_entity_type == EntityType.PURCHASE_ORDER.value and advance.settled_entity_id:
             source_order = db.query(models.PurchaseOrder).filter(
                 models.PurchaseOrder.id == advance.settled_entity_id,

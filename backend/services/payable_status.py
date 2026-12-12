@@ -196,7 +196,7 @@ def ensure_payment_within_remaining(db, account_id: int, entity_type: str, entit
             ai_instruction="STOP_RETRYING. 先用垫付补建入口生成垫付明细，再走垫付偿还；不要按普通付款新挂负债。",
         )
     if snap["remaining"] <= 0:
-        hint = (f"；如为偿还个人垫付，请使用 POST /api/personal-advances/{advance.id}/repay"
+        hint = (f"；如为偿还个人垫付，请登记垫付单 #{advance.id} 的偿还"
                 if advance else "")
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,

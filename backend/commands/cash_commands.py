@@ -78,7 +78,7 @@ def _expense_result(db, account_id, db_expense, linked_advance, replayed=False):
                  if replayed
                  else (f"个人垫付费用已创建并关联垫付明细 #{linked_advance.id}；无需重复付款。"
                        if linked_advance
-                       else "费用已创建，状态为未付款。如需付款，请调用 POST /api/payments。")),
+                       else "费用已创建，状态为未付款。如需付款，请调用 create_payment（付款类型选费用付款）。")),
         data={
             "id": db_expense.id,
             "account_id": db_expense.account_id,
@@ -969,7 +969,7 @@ def prepare_payment(db: Any, account_id: int, data: PaymentCreate) -> dict:
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"固定资产 #{fixed_asset.id} 按个人垫付入账（贷 2241 {private_payable}），不能再用付款接口结算；请通过垫付明细偿还",
                       "fixed_asset_id": fixed_asset.id, "private_payable": str(private_payable)},
-                ai_instruction="STOP_RETRYING. 查询该资产的垫付明细，走 POST /api/personal-advances/{垫付明细ID}/repay 偿还。",
+                ai_instruction="STOP_RETRYING. 查询该资产的垫付明细，走 repay_personal_advance 偿还。",
             )
         if to_decimal(data.amount) > company_payable:
             raise BusinessError(
@@ -1218,7 +1218,7 @@ class CreatePaymentHandler(CommandHandler):
         if private_advance and linked_advance:
             ai_hint = (f"个人垫付付款已完成，形成其他应付款，不扣公司银行账户；"
                        f"垫付明细 {linked_advance.advance_no}（#{linked_advance.id}），"
-                       f"偿还走 POST /api/personal-advances/{linked_advance.id}/repay。")
+                       f"偿还走 repay_personal_advance（垫付单 #{linked_advance.id}）。")
         if allocation_plan:
             ai_hint += f"已按分摊结清 {len(allocation_plan)} 张费用并逐条核销应付。"
 

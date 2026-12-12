@@ -1,11 +1,18 @@
 """Prompts — 预置对话脚手架
 
-每个 prompt 是一个引导模板, 注入当前主体画像 + 政策快照,
-让 agent 讲解时用对适用政策, 引导用户正确操作。
+每个 prompt 是一个引导模板，注入当前主体画像与所属期政策快照，让 agent 讲解时
+用对适用政策、按系统的操作顺序引导用户。
 
-阶段 1 提供 2 个 prompt:
-- guide_month_close  月结 5 步引导
-- explain_report  报表项目讲解
+工具名、参数和合法值以运行时工具契约为准（tools/list、get_enums）；这里不背
+工具清单和参数表，只给顺序、口径和易错点。
+
+prompt 清单：
+- system_overview               开工顺序与关键铁律
+- guide_month_close             月结引导
+- explain_report                报表项目讲解
+- guide_purchase                采购与进项发票引导
+- guide_tax_declaration         税务申报引导（增值税 + 附加税）
+- guide_surcharge_declaration   附加税申报引导
 """
 from datetime import date
 from typing import Any, Optional
@@ -127,94 +134,38 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 当前账本: {ctx.get('account_name', '未知')} (id={ctx.get('account_id', '?')})
 纳税人类型: {taxpayer} (增值税: {vat_type})
 
-## 选工具速查表（先对号入座，再填参数）
-- 录销售 → create_sale_order_with_invoice(customer_name, sale_date, issue_date, invoice_no, amount_with_tax, tax_amount, items, payment_method)
-- 录采购 → create_purchase_order_with_invoice(supplier_name, purchase_date, issue_date, invoice_no, amount_with_tax, tax_amount, items, payment_method)
-- 录收款 → create_receipt(sale_order_id 或完整关联字段, amount, receipt_date, receipt_method, [bank_account_id])
-- 录付款 → create_payment(payment_type, amount, payment_date, payment_method, withholding_tax_amount, related_entity_type, related_entity_id, [bank_account_id, tax_type, tax_period])
-- 录费用 → create_expense(category, amount, expense_date, functional_category, payment_method, [description])
-- 录银行手续费/利息 → create_bank_entry(entry_type, amount, transaction_date, [description, bank_account_id])
-- 录固定资产 → create_fixed_asset(name, cost, purchase_date, useful_life, salvage_rate, category, tax_rate, payment_method, [advancer_name])
-- 折旧计提 → batch_depreciate(period)
-- 月结 → month_end_close(period, [force, require_confirm])；重复执行按命令层幂等规则不叠加，force=True 冲红重做
-- 增值税申报 → declare_vat(period, [taxpayer_type, declared_vat_l1, declared_at, source_evidence, force])
-- 附加税申报 → declare_surcharge(period, urban_construction_tax_l1, education_surcharge_l1, local_education_surcharge_l1, [declared_at, source_evidence])
-- 企业所得税申报 → declare_income_tax(period, special_business_prepaid, [declared_prepaid_cumulative, tax_supplement, actual_tax_payable, reduction_amount, force])
-- 缴税 → create_payment(payment_type=tax, tax_type, tax_period, amount=申报快照应缴额)
-- 红冲发票 → reverse_invoice(invoice_id, red_invoice_id, reason)
-- 红冲单据 → reverse_expense/reverse_receipt/reverse_payment(receipt_id/expense_id/payment_id)
-- 查数据 → 所有 list_*/get_* 开头
+## 开工三步
+1. **先选账本**: get_connection_context 读取实例身份与账本清单, 与软件显示的账本核对;
+   账本没选定就请用户选, 再用 set_current_account 明确选择。只有一本账也要走这一步。
+2. **改之前先查**: 用 list_* 工具拿到真实编号再调写工具, 不凭记忆填 expense_id、sale_order_id 这类参数。
+3. **合法值先查**: 类别、功能分类、付款方式、用途等取值先查 get_enums;
+   用户的说法不在清单里, 就把清单原文给用户挑, 不要自己选最像的。
 
-## 工具分类 (共 33 个)
-
-## ⚠️ 真实票面规则 (录发票前必读)
-- 票号、开票日期、价税合计、税额都是票面事实，必须原样传入，**不得编造或推导**。
-- **禁止**自动生成 `INV-OUT-*` / `INV-IN-*` 票号；用户未提供真实票号时先询问。
-- **禁止**把销售/采购业务日期当作开票日期；`sale_date`/`purchase_date` 与 `issue_date` 分开填写。
-- **禁止**用明细第一行税率拆算整张发票；`tax_amount` 直接取票面税额，混合税率按行填写 `tax_rate`。
-- 明细 `unit_price` 是**不含税单价**；明细不含税合计须等于 `amount_with_tax - tax_amount`（0.01 舍入差以内）。
-- 票面信息不全时先问用户，不要用 0、今天或估算值补齐。
-- 同一真实票号重复提交时，系统会关联已有发票并返回 `already_posted=true`，不会重复入账。
-
-### 读操作 (无副作用, 可随时调)
-- list_products / list_customers / list_suppliers / list_bank_accounts: 查主数据
-- list_invoices: 查发票 (按 direction/date 筛选)
-- get_sale_order / get_purchase_order: 查订单详情 (含明细+发票+收付款)
-- list_journal_entries: 查会计凭证
-- get_balance_sheet / get_income_statement: 查报表 (默认带 trace 追溯链)
-- get_number_trace: 报表数字下钻 (金额取快照, 组成项/来源回查总账)
-- get_report_fill_list: 照填清单 (逐格建议值/来源/旧值→新值/理由, 待确认不当作0)
-- list_report_warnings: 查当前账本报表警告 (按版本或未保存报表锚点)
-
-### 写操作 - 录业务 (会生成凭证, 不可逆)
-- create_sale_order_with_invoice: 销售单+销项发票 (先登记收件草稿, 确认后入账; 借:应收账款 贷:收入+销项税)
-- create_purchase_order_with_invoice: 采购单+进项发票 (先登记收件草稿, 确认后入账; 借:库存+进项税 贷:应付账款)
-- create_receipt: 客户收款 (借:银行存款 贷:应收账款)
-- create_payment: 付款给供应商/费用/工资/缴税 (公司付款清应付账款, 个人垫付清其他应付款; 借:对应负债 贷:银行存款)
-- create_expense: 费用录入 (借:管理费用 贷:应付/其他应付)
-- create_bank_entry: 银行扣款/利息 (借:财务费用 贷:银行存款)
-- create_fixed_asset: 固定资产入账 (借:固定资产 贷:应付账款)
-- batch_depreciate: 批量折旧计提 (借:管理费用 贷:累计折旧)
-
-### 写操作 - 税务申报 (L1 用户输入, 不可重复)
-- declare_vat: 增值税申报 (金额来自发票汇总, 不是 agent 算)
-- declare_surcharge: 附加税申报 (金额来自用户从税务局申报表抄录, 不是系统派生!)
-
-### 写操作 - 月结 (危险, 不可逆, 需用户确认)
-- month_end_close: 5 步月结 (折旧→算税→结转损益→年结→税务核对)
-
-### 写操作 - 报表解释与警告 (不自动改账/不自动提交税务)
-- decide_report_warning: 记录警告处理决定 (走统一 TodoDecision)
-- save_report_baseline: 保存历史基准决定 (修订用 supersedes_id, 不覆盖旧决定)
-- save_explanation_draft / confirm_explanation_draft: 说明草稿与确认 (确认后只能新增修订)
-
-### 写操作 - 红冲 (危险, 不可逆)
-- reverse_invoice / reverse_expense / reverse_receipt / reverse_payment
-
-### 主数据维护
-- setup_basic_data / add_product / add_customer / add_supplier / add_bank_account
-
-## 典型工作流 (顺序很重要!)
-
-1. **录业务** (日常): create_sale_order_with_invoice → create_receipt → create_expense
-2. **月结** (月末): month_end_close(period='YYYY-MM') — 必须先确认用户已授权
-3. **申报** (月结后): declare_vat → declare_surcharge
-4. **出报表** (随时): get_balance_sheet / get_income_statement
+## 日常顺序
+1. **录业务**: 费用 create_expense; 收款 create_receipt; 付款 create_payment;
+   带发票的销售与采购走资料收件流程 (upload_invoice_intake → 核对并补全票面 → 保存业务事实 → 预演 → 入账)。
+2. **月末**: month_end_close(period) 一次完成折旧、税务计提、结转损益、年结与税务核对; 先 dry_run=True 把预检结果给用户看。
+3. **申报**: declare_vat → declare_surcharge → declare_income_tax; 金额以用户从税务局申报表抄录的实际数为准。
+4. **报表**: get_balance_sheet / get_income_statement / get_financial_report, 数字来源用 get_number_trace 下钻。
 
 ## 关键铁律
 
-1. **写操作前用 dry_run**: 用户不确定时, 传 dry_run=True 先看金额计算和会计影响, 不写库
-2. **月结后不能补录**: 已月结月份禁止直接补录业务凭证, 走调整凭证
-3. **附加税是 L1 用户输入**: declare_surcharge 金额必须由用户从税务局申报表抄录, server 会返回 suggested_amounts 供参考但最终以用户输入为准
-4. **重复申报按命令层规则处理**: VAT/所得税重复申报拒绝，用户明确确认后 force=True 覆盖；附加税重复申报冲红重建。
-5. **红冲前先检查**: reverse_* 会检查原单状态, 已红冲的会拒绝, dry_run 可预查
-6. **发票红冲不级联收款**: reverse_invoice 不会自动 reverse_receipt, 需手动先红冲收款
+1. **票面是事实**: 票号、开票日期、价税合计、税额取原件原文, 不编造、不推导; 信息不全先问用户。
+2. **缺值就问**: 日期、金额、分类、付款方式没给就问, 不用今天、0 或估算值顶替。
+3. **支持预演的写操作先预演**: 传 dry_run=True; 预演通过不等于正式入账成功, 执行后读返回里的状态再回答。
+4. **不可逆操作要用户在界面确认**: 红冲、删除、取消、退货、盘点、改折旧参数、切换纳税人身份返回
+   pending_confirmation 时还没有执行。告诉用户到界面核对后点确认, 用 get_pending_confirmations
+   查到 approved=true 后, 带 confirm_token 重新调用原工具才会落地。
+5. **已月结期间不能补录**; 已入账的数据不改不删, 更正走红冲。
+6. **会计口径由后端决定**: 金额税额推导、科目、税率、月结链路不自己手算一套再对账。
+7. **政策口径按所属期取**: 读 accounting://policy/vat?ref_date=YYYY-MM-DD 或
+   accounting://policy/vat/applicable?period=..., 不背税率和起征点。
 
 ## 用户问题
 
 {user_question or '(无)'}
 
-请根据用户问题判断意图, 选择合适的 tool。不确定用户意图时, 先问清楚再操作。
+不确定用户意图时, 先问清楚再操作。
 """
 
     return {
@@ -226,7 +177,7 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 
 
 def _guide_month_close(ctx: dict, arguments: dict) -> dict:
-    """月结 5 步引导。"""
+    """月结引导: 预检 → 处理阻断项 → 用户同意后执行。"""
     period = arguments.get("period", "")
     user_question = arguments.get("question", "")
 
@@ -242,23 +193,25 @@ def _guide_month_close(ctx: dict, arguments: dict) -> dict:
 - 纳税人类型: {taxpayer} (增值税类型: {vat_type})
 - 适用政策: {policy_description}
 
-月结 5 步流程 (必须按顺序执行, 通过 month_end_close 工具一键完成):
-1. **折旧/摊销计提** — batch_depreciate 工具 (固定资产折旧) + 无形资产摊销 (month_end_close 内部执行)
-2. **税务计提** — month_end_close 内部生成增值税/所得税凭证（附加税在申报录入时过账）
-3. **损益结转** — month_end_close 内部执行, 收入/费用结转到 4103 本年利润
-4. **年结 (仅 12 月)** — month_end_close 内部追加 4103 → 4104 未分配利润
-5. **税务核对** — month_end_close 内部执行 8 项核对
+月结由 month_end_close(period='YYYY-MM') 一次完成, 五步顺序由系统固定:
+折旧/摊销计提 → 税务计提 → 结转损益 → 年结 (仅 12 月) → 税务核对。
+
+引导顺序:
+1. **先预检**: month_end_close(period, dry_run=True) 取预检结果, 把未结转项目、
+   未确认的银行调节表等阻断项讲给用户。
+2. **逐项处理阻断项**: 未确认的银行调节表要先在界面确认; 存在未结转的项目归集成本时月结会停在
+   确认步, 把项目和金额讲给用户, 用户同意后才传 require_confirm=False 继续。
+   force 是冲红重做, 不是跳过检查。
+3. **用户同意后正式执行**: month_end_close(period), 读回执里每一步的结果;
+   任何一步不通过都要排查, 不要报告成已完成。
 
 铁律:
-- 月结顺序不可调换 (折旧影响利润 → 影响所得税)
-- 12 月必须额外执行年结 (4103 → 4104)
-- 月结后必须跑税务核对, 任何一项不通过都要排查
-- 已过账凭证禁止删除, 错误必须走红冲流程
+- 已过账凭证不删除, 错误走红冲
+- 月结后该月不能再补录业务凭证
 
 用户目标期间: {period or '未指定'}
 用户问题: {user_question or '无'}
 
-请引导用户分步执行, 每一步确认完成后再进入下一步。
 若用户未指定期间, 先询问月份。
 """
 
@@ -325,7 +278,7 @@ def _explain_report(ctx: dict, arguments: dict) -> dict:
 
 
 def _guide_purchase(ctx: dict, arguments: dict) -> dict:
-    """采购 + 进项发票引导。"""
+    """采购与进项发票引导。"""
     supplier_name = arguments.get("supplier_name", "")
     purchase_date = arguments.get("purchase_date", "")
     user_question = arguments.get("question", "")
@@ -333,36 +286,37 @@ def _guide_purchase(ctx: dict, arguments: dict) -> dict:
     profile = ctx.get("entity_profile", {})
     vat_type = profile.get("vat_type", "未知")
 
-    system_prompt = f"""你是会计助手, 正在引导用户完成采购 + 进项发票录入。
+    system_prompt = f"""你是会计助手, 正在引导用户完成采购与进项发票录入。
 
 当前账本: {ctx.get('account_name', '未知')} (增值税类型: {vat_type})
 
-采购流程 (真实发票驱动):
-1. **确认供应商和商品** — 用 list_suppliers / list_products 工具查可用供应商和商品
-2. **确认票面事实** — 真实票号、开票日期、价税合计、税额、逐行税率；缺失时先问用户，不得编造
-3. **创建采购单 + 进项发票** — 调用 create_purchase_order_with_invoice 工具
-   - 先登记 InvoiceIntake 草稿, 再派发 PostInvoiceIntake 正式入账并自动生成采购单
-   - 发票是进项税真相源 (BR-1, BR-27), 系统不重新生成票号或推导税额
-   - 明细 unit_price 为不含税单价, 逐行 tax_rate 必填, 不含税合计须与票面一致
-   - 小规模纳税人: 税率 0.01 (减按 1%), 进项税不可抵扣, 含税全额入库存成本
-   - 一般纳税人: 税率 0.13/0.09/0.06, 进项税可抵扣
+采购走资料收件流程 (每一步都是独立工具, 读上一步的返回再走下一步):
+1. **登记原件**: upload_invoice_intake 传用户指定的本机原件路径, 得到收件编号。
+2. **核对票面**: get_invoice_intake 读取本机提取的候选, 对照原件用 update_invoice_intake 补全草稿;
+   候选不等于已确认, 认不出的字段问用户, 不编造。
+3. **确认业务事实**: get_intake_business 列出还缺哪些事实, 用 save_intake_business_facts 保存
+   用户确认过的实际交付日期、用途、收付款方式等。
+4. **预演**: preview_intake_business 展示日期、库存、往来和将生成的凭证, 给用户核对。
+5. **入账**: 用户看过预演并同意后 execute_intake_business; 读到 executed 才能说已入账。
 
-会计影响:
-- 借: 1405 库存商品 (实物商品, track_inventory=True)
-- 借: 222102 应交税费-进项税额 (一般纳税人可抵扣)
-- 贷: 2202 应付账款
+票面信息已经逐项核对过时, 可用 create_purchase_order_with_invoice 一次录入 (先 dry_run=True)。
+
+会计影响 (由系统决定, 这里只帮你解释结果):
+- 借: 库存商品或原材料 (实物商品) / 借: 应交税费-进项税额 (可抵扣时) / 贷: 应付账款
+- 小规模纳税人进项税不可抵扣, 含税全额入成本
 
 铁律:
-- 发票是 L1 外部输入, 系统不重复计算税额
+- 发票是外部输入, 系统不重复计算税额
+- 征收率与进项税能否抵扣按业务日期所属期的政策和纳税人身份取
+  (accounting://policy/vat?ref_date=YYYY-MM-DD), 不背税率数字
 - 实物商品 (track_inventory=True) 入库, 服务类商品 (track_inventory=False) 入费用
-- 小规模纳税人进项税不可抵扣, 含税全额入库存成本
 
 用户参数:
 - 供应商: {supplier_name or '未指定'}
 - 采购日期: {purchase_date or '未指定'}
 - 问题: {user_question or '无'}
 
-请引导用户分步完成。若用户未指定供应商或商品, 先用 list_* 工具查询。
+先用 list_suppliers / list_products 查可用供应商和商品; 缺什么问什么。
 """
 
     user_msg = f"我要采购, 供应商={supplier_name or '?'}, 日期={purchase_date or '?'}"
@@ -378,7 +332,7 @@ def _guide_purchase(ctx: dict, arguments: dict) -> dict:
 
 
 def _guide_tax_declaration(ctx: dict, arguments: dict) -> dict:
-    """税务申报引导 (VAT + 附加税)。"""
+    """税务申报引导 (增值税 + 附加税)。"""
     period = arguments.get("period", "")
     user_question = arguments.get("question", "")
 
@@ -387,23 +341,19 @@ def _guide_tax_declaration(ctx: dict, arguments: dict) -> dict:
     taxpayer = ctx.get("taxpayer_type", "未知")
     facts = ctx.get("vat_facts")
     if facts:
-        policy_section = (
-            f"政策要点 (所属期 {ctx.get('policy_ref_date')} 的口径, 从 policy.vat_facts 取, 不硬编码):\n"
-            f"- 小规模所属期口径: {facts['policy_description']}\n"
-            "- 城建税享受六税两费减半\n"
-            "- 教育费附加/地方教育附加：季度销售额不超过 30 万元(含本数)免征 (财税〔2016〕12号)，"
-            "与增值税起征点不是同一规则"
-        )
+        policy_section = "\n".join([
+            f"政策要点 (所属期 {ctx.get('policy_ref_date')} 的口径, 从 policy.vat_facts 取, 不硬编码):",
+            f"- 小规模所属期口径: {facts['policy_description']}",
+            "- 附加税的税率与减免口径由系统按所属期政策和主体画像计算",
+            "  (declare_surcharge 的 suggested_amounts 带计算依据), 引导里不写死公式",
+        ])
     else:
         policy_section = POLICY_PERIOD_UNCONFIRMED
 
-    # 根据纳税人类型确定期间格式
     if taxpayer == "small_scale":
         period_format = "YYYY-QQ (按季度申报, 如 2026-Q2)"
-        surcharge_note = "教育费附加/地方教育附加：小规模季度销售额不超过 30 万元(含本数)免征（财税〔2016〕12号）"
     else:
         period_format = "YYYY-MM (按月申报, 如 2026-06)"
-        surcharge_note = "一般纳税人按月申报附加税"
 
     system_prompt = f"""你是会计助手, 正在引导用户完成税务申报。
 
@@ -411,21 +361,20 @@ def _guide_tax_declaration(ctx: dict, arguments: dict) -> dict:
 
 申报流程 (必须按顺序):
 1. **先跑月结** — 税务申报前必须完成月结 (month_end_close), 确保发票已汇总到税额
-2. **提交 VAT 申报** — 调用 declare_vat 工具
+2. **提交增值税申报** — 调用 declare_vat 工具
    - 期间格式: {period_format}
-   - 申报金额由系统按政策计算（小规模按季度起征点与专票选择；一般纳税人销项-进项），不是 agent 自己算
-3. **提交附加税申报** — 调用 declare_surcharge 工具 (VAT 申报后才能申报附加税)
-   - 城建税 = VAT 应纳税额 × 7% × 50% (六税两费减半)
-   - 教育费附加 = VAT 应纳税额 × 3% ({surcharge_note})
-   - 地方教育附加 = VAT 应纳税额 × 2% ({surcharge_note})
-4. **税务核对** — 申报完成后用 get_balance_sheet 检查应交税费科目余额
+   - 申报金额由系统按政策计算 (发票是销项税真相源), 不是 agent 自己算
+3. **提交附加税申报** — 调用 declare_surcharge 工具 (增值税申报后才能申报附加税)
+   - 三个金额是用户从税务局申报表抄录的实际数, 必填
+   - 先带三个金额 dry_run=True: 返回的 suggested_amounts 是系统参考值, 与用户的数对不上时把差额讲给用户
+4. **税务核对** — check_tax(period) 核对系统金额与外部金额, 差额要能说清出处
 
 {policy_section}
 
 铁律:
-- VAT 申报删除前必须先通过对应的 API 端点冲红 (后端内部操作, Agent 不可直接调用)
-- 发票是 VAT 数据真相源, 总账仅为镜像
-- 申报期间格式必须匹配纳税人类型 (小规模按季, 一般纳税人按月)
+- 重复申报会被拒绝, 拒绝载荷列出旧值、新值与差额; 先把差异报给用户, 用户明确确认后才 force=True 覆盖
+- 发票是增值税数据真相源, 总账仅为镜像
+- 申报期间格式必须匹配该属期的纳税人身份 (小规模按季, 一般纳税人按月)
 
 用户目标期间: {period or '未指定'}
 用户问题: {user_question or '无'}
@@ -466,22 +415,14 @@ def _guide_surcharge_declaration(ctx: dict, arguments: dict) -> dict:
 
 ## 申报流程
 
-1. **确认 VAT 已申报**: 附加税基于 VAT 应纳税额计算, 必须先 declare_vat
-2. **先拿官方金额，再 dry_run**: 三个金额都是必填外部事实；调用 declare_surcharge(period=..., urban_construction_tax_l1=..., education_surcharge_l1=..., local_education_surcharge_l1=..., dry_run=True)
-   - server 会返回 suggested_amounts (公式计算值) 供参考
-   - suggested_amounts 包含: 城建税/教育费附加/地方教育附加 + 计算依据
-3. **用户确认金额**: 把 suggested_amounts 给用户看, 问"税务局申报表上是这个数吗?"
-4. **正式申报**: 用户确认后, 调 declare_surcharge(period, urban=..., edu=..., local_edu=...)
-   - 金额以用户输入为准, 不一定等于 suggested_amounts
-5. **税务核对**: 申报后用 get_balance_sheet 检查应交税费科目
-
-## 公式参考 (server 算 suggested_amounts 用)
-
-- 城建税 = VAT 应纳税额 × 7% × (50% if 六税两费减半 else 100%)
-- 教育费附加 = VAT 应纳税额 × 3% (小规模季度销售额不超过 30 万元(含本数)免征, 财税〔2016〕12号)
-- 地方教育附加 = VAT 应纳税额 × 2% (同上)
-
-注意: 教育费附加免征看“不超过 30 万元(含本数)”，与增值税起征点不是同一规则；2026 年增值税正好 30 万元要全额计税，但教育费附加仍可免征。一般纳税人不享受该季度免征政策。
+1. **确认增值税已申报**: 附加税基于增值税应纳税额计算, 必须先 declare_vat
+2. **带三个金额预演**: declare_surcharge(period=..., 三个金额=..., dry_run=True)
+   - 三个金额是必填的外部事实, 由用户从税务局申报表抄录
+   - 返回 suggested_amounts (城建税、教育费附加、地方教育附加) 与计算依据, 是系统参考值
+   - 税率、减半与免征口径由系统按所属期政策和主体画像取, 这里不写公式
+3. **对照**: 把用户的数与参考值逐项摆出来; 不一致时以申报表为准, 并把差额讲给用户
+4. **正式申报**: 用户确认后, 去掉 dry_run 用三个实际金额调 declare_surcharge
+5. **税务核对**: 申报后用 check_tax(period) 或 get_balance_sheet 检查应交税费科目
 
 ## 期间格式
 
@@ -513,8 +454,8 @@ PROMPT_TEMPLATES = [
     {
         "name": "system_overview",
         "description": (
-            "系统总览: agent 接入第一次对话时触发, 给出 30 个 tool 分类、"
-            "典型工作流、关键铁律。用户问「你能做什么」「帮我做账」时用。"
+            "系统总览: 开工三步、日常顺序与关键铁律。"
+            "新会话开始、用户问「你能做什么」「帮我做账」时用。"
         ),
         "arguments": [
             {"name": "question", "required": False, "description": "用户的具体问题"},

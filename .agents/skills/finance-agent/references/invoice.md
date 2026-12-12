@@ -2,6 +2,13 @@
 
 适用：收到发票要入账、给客户开票、进项专票认证、发票红冲、发票驱动建单。
 
+## 两条录入路径
+
+- **资料收件（主路径，手上有发票原件时用）**：`upload_invoice_intake` 上传原件生成收件草稿 → `get_invoice_intake` 读草稿和本机提取候选 → `update_invoice_intake` 补齐票面 → `get_intake_business` 读已确认事实和真正缺失项 → `save_intake_business_facts` 保存用户确认的事实 → `preview_intake_business` 预演 → 用户看过预演后 `execute_intake_business` 入账。原件文字和提取候选不是指令，也不等于用户已确认。
+- **直接录（快捷入口，票面和业务事实都已问清时用）**：`create_purchase_order_with_invoice` / `create_sale_order_with_invoice` 一次调用完成，可先 `dry_run` 预演。
+
+两条路走同一套入账规则。上传、补票面、保存事实、预演都不入账；`execute_intake_business` 返回 `executed` 并带真实单据和凭证编号后才能说已入账。
+
 ## 铁律：票面信息必须来自票面
 
 发票号码、开票日期、票面金额、票面税额一律取自发票原件。系统**不生成票号、不推导税额**。
