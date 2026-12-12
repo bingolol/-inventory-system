@@ -272,3 +272,70 @@ class Test待确认摘要与清单:
                                    tools.get_connection_context({})["identity"]["instance_id"]})
 
         assert _payload(_call("get_pending_confirmations", {}))["pending"] == []
+
+
+READ_TOOLS = {
+    "list_expenses": "expenses", "list_receipts": "receipts", "list_payments": "payments",
+    "list_fixed_assets": "fixed_assets", "list_purchase_orders": "purchase_orders",
+    "list_projects": "projects", "list_bank_transactions": "bank_transactions",
+    "list_invoice_intakes": "intakes",
+}
+
+
+class Test读工具:
+    def test_新读工具都成对登记且参数带说明(self):
+        from mcp_server import tools
+
+        templates = {item["name"]: item for item in tools.TOOL_TEMPLATES}
+        for name in (*READ_TOOLS, "get_enums", "get_pending_confirmations"):
+            assert name in templates and name in tools.TOOL_HANDLERS, name
+            for param, schema in templates[name]["inputSchema"]["properties"].items():
+                assert schema.get("description"), (name, param)
+
+    @pytest.mark.parametrize("name,key", sorted(READ_TOOLS.items()))
+    def test_空账本也能调用且返回清单键(self, mcp, name, key):
+        payload = _payload(_call(name, {}))
+
+        assert payload["ok"] is True and payload[key] == []
+
+    def test_改之前查得到费用编号(self, mcp):
+        tools, _ = mcp
+        expense_id = _create_expense(tools)
+
+        june = _payload(_call("list_expenses", {"date_from": "2026-06-01", "date_to": "2026-06-30",
+                                                "is_reversed": False}))["expenses"]
+        row = next(item for item in june if item["id"] == expense_id)
+
+        assert row["amount"] == 100.0 and row["expense_date"] == "2026-06-03"
+        assert row["category"] == enums.EXPENSE_CATEGORIES[0]
+        assert _payload(_call("list_expenses", {"date_from": "2026-07-01"}))["expenses"] == []
+
+    def test_收件箱里没入账的草稿列得出来(self, mcp, tmp_path):
+        from tests.fixtures.invoice_text_pdf import make_pdf
+
+        tools, _ = mcp
+        sample = tmp_path / "读工具样例.pdf"
+        sample.write_bytes(make_pdf())
+        intake_id = tools.upload_invoice_intake({"file_path": str(sample)})["id"]
+
+        rows = _payload(_call("list_invoice_intakes", {"status": "pending"}))["intakes"]
+
+        assert [row["id"] for row in rows] == [intake_id]
+        assert rows[0]["invoice_no"] is None and rows[0]["original_filename"] == "读工具样例.pdf"
+
+    def test_合法值清单与网页下拉同源(self, mcp):
+        import enums as enum_module
+
+        payload = _payload(_call("get_enums", {}))
+
+        assert payload["values"]["expense_categories"] == list(enum_module.EXPENSE_CATEGORIES)
+        assert payload["values"]["expense_functional_categories"] == list(
+            enum_module.EXPENSE_FUNCTIONAL_CATEGORIES)
+        assert payload["labels"] == json.loads(json.dumps(enum_module.ENUM_LABELS, ensure_ascii=False))
+
+    def test_条数越界给结构化错误(self, mcp):
+        result = _call("list_expenses", {"limit": 0})
+
+        assert result.isError is True
+        error = _payload(result)["error"]
+        assert set(error) == ERROR_KEYS and error["code"] == "VALIDATION_ERROR"

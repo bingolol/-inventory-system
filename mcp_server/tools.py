@@ -5138,6 +5138,142 @@ def list_sale_orders(arguments: dict) -> dict:
 
 
 # ══════════════════════════════════════════════════════════════
+# 查询类读工具：按单据类型列出当前账本的记录。
+# 改动类工具（红冲、付款、删除、退货）都要先有真实编号，这里让 AI 先查再改。
+# 只读 L1 事实列与主数据，不读 L4 派生余额；会话由 run_readonly 提供。
+# ══════════════════════════════════════════════════════════════
+def _money(value):
+    """金额列转数值；空值保持为空，不用 0 顶替。"""
+    return None if value is None else float(value)
+
+
+def _day(value):
+    """日期时间列转 YYYY-MM-DD；空值保持为空。"""
+    if value is None:
+        return None
+    return (value.date() if hasattr(value, "date") else value).isoformat()
+
+
+def _listing_limit(arguments: dict) -> int:
+    limit = arguments.get("limit", 50)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "limit 必须是 1 到 200 的整数"})
+    return limit
+
+
+def _listing(tool_name: str, model_name: str, date_field, result_key: str, describe, filter_by=None):
+    """生成一个列表工具：按业务日期窗口与附加条件取当前账本的记录，编号倒序。"""
+    def handler(arguments: dict) -> dict:
+        def _query(db, account_id):
+            import models
+            model = getattr(models, model_name)
+            query = db.query(model).filter(model.account_id == account_id)
+            if date_field:
+                column = getattr(model, date_field)
+                if arguments.get("date_from"):
+                    query = query.filter(column >= _to_datetime(_parse_date(arguments["date_from"])))
+                if arguments.get("date_to"):
+                    query = query.filter(column <= _to_datetime(_parse_date(arguments["date_to"]), end_of_day=True))
+            if filter_by is not None:
+                query = filter_by(query, model, arguments)
+            rows = query.order_by(model.id.desc()).limit(_listing_limit(arguments)).all()
+            return [describe(row) for row in rows]
+        return {"ok": True, result_key: tool_dispatcher.run_readonly(_query),
+                "accounting_hint": "只读查询，不修改任何数据。"}
+    handler.__name__ = handler.__qualname__ = tool_name
+    return handler
+
+
+def _equals(field: str, argument: str):
+    """按「某列等于某入参」过滤；入参没给就不过滤。"""
+    def apply(query, model, arguments):
+        value = arguments.get(argument)
+        return query.filter(getattr(model, field) == value) if value is not None else query
+    return apply
+
+
+list_expenses = _listing(
+    "list_expenses", "Expense", "expense_date_l1", "expenses",
+    lambda row: {"id": row.id, "category": row.category, "functional_category": row.functional_category,
+                 "amount": _money(row.amount_l1), "expense_date": _day(row.expense_date_l1),
+                 "payment_method": row.payment_method, "payment_status": row.payment_status,
+                 "is_reversed": bool(row.is_reversed), "description": row.description},
+    filter_by=lambda query, model, arguments: _equals("category", "category")(
+        _equals("is_reversed", "is_reversed")(query, model, arguments), model, arguments),
+)
+
+list_receipts = _listing(
+    "list_receipts", "Receipt", "receipt_date_l1", "receipts",
+    lambda row: {"id": row.id, "receipt_type": row.receipt_type, "amount": _money(row.amount_l1),
+                 "receipt_date": _day(row.receipt_date_l1), "receipt_method": row.receipt_method,
+                 "settled_entity_type": row.settled_entity_type, "settled_entity_id": row.settled_entity_id,
+                 "description": row.description},
+)
+
+list_payments = _listing(
+    "list_payments", "Payment", "payment_date_l1", "payments",
+    lambda row: {"id": row.id, "payment_type": row.payment_type, "amount": _money(row.amount_l1),
+                 "withholding_tax_amount": _money(row.withholding_tax_amount_l1),
+                 "payment_date": _day(row.payment_date_l1), "payment_method": row.payment_method,
+                 "settled_entity_type": row.settled_entity_type, "settled_entity_id": row.settled_entity_id,
+                 "tax_type": row.tax_type, "tax_period": row.tax_period, "description": row.description},
+    filter_by=_equals("payment_type", "payment_type"),
+)
+
+list_fixed_assets = _listing(
+    "list_fixed_assets", "FixedAsset", None, "fixed_assets",
+    lambda row: {"id": row.id, "asset_code": row.asset_code, "name": row.name, "category": row.category,
+                 "original_value": _money(row.original_value_l1), "start_date": _day(row.start_date_l1),
+                 "status": row.status},
+    filter_by=_equals("status", "status"),
+)
+
+list_purchase_orders = _listing(
+    "list_purchase_orders", "PurchaseOrder", "purchase_date_l1", "purchase_orders",
+    lambda row: {"id": row.id, "order_no": row.order_no, "purchase_date": _day(row.purchase_date_l1),
+                 "total_price": _money(row.total_price_l1), "tax_amount": _money(row.tax_amount_l1),
+                 "status": row.status, "payment_status": row.payment_status, "supplier_id": row.supplier_id},
+    filter_by=_equals("status", "status"),
+)
+
+list_projects = _listing(
+    "list_projects", "Project", None, "projects",
+    lambda row: {"id": row.id, "name": row.name, "status": row.status},
+    filter_by=_equals("status", "status"),
+)
+
+list_bank_transactions = _listing(
+    "list_bank_transactions", "BankTransaction", "transaction_date_l1", "bank_transactions",
+    lambda row: {"id": row.id, "bank_account_id": row.bank_account_id, "transaction_type": row.transaction_type,
+                 "amount": _money(row.amount_l1), "transaction_date": _day(row.transaction_date_l1),
+                 "is_reversed": bool(row.is_reversed), "source_type": row.source_type,
+                 "source_id": row.source_id, "description": row.description},
+    filter_by=_equals("bank_account_id", "bank_account_id"),
+)
+
+list_invoice_intakes = _listing(
+    "list_invoice_intakes", "InvoiceIntake", None, "intakes",
+    lambda row: {"id": row.id, "invoice_no": row.invoice_no, "direction": row.direction,
+                 "invoice_type": row.invoice_type, "counterparty_name": row.counterparty_name,
+                 "issue_date": _day(row.issue_date), "amount_with_tax": _money(row.amount_with_tax),
+                 "tax_amount": _money(row.tax_amount), "status": row.status, "source": row.source,
+                 "original_filename": row.original_filename, "invoice_id": row.invoice_id},
+    filter_by=_equals("status", "status"),
+)
+
+
+def get_enums(arguments: dict) -> dict:
+    """枚举合法值与中文标签；与网页下拉同源（backend/enums.py）。"""
+    from enums import ALL_ENUMS, ENUM_LABELS
+
+    return {"ok": True, "values": ALL_ENUMS, "labels": ENUM_LABELS,
+            "accounting_hint": (
+                "录入前先在这里核对合法值；用户的说法不在清单里时，把清单原文给用户挑，不要自己选最像的。"
+            )}
+
+
+# ══════════════════════════════════════════════════════════════
 # Tool 清单 (供 server.py 注册)
 # ══════════════════════════════════════════════════════════════
 # 费用工具的业务说明：只写模型表达不出来的东西（什么情况下要先问用户、
@@ -7565,6 +7701,114 @@ TOOL_TEMPLATES += [
     },
 ]
 
+_LISTING_WINDOW_PARAMS = {
+    'date_from': {'type': 'string', 'description': '开始日期 YYYY-MM-DD（含）；不传则不限'},
+    'date_to': {'type': 'string', 'description': '结束日期 YYYY-MM-DD（含）；不传则不限'},
+}
+_LISTING_LIMIT_PARAM = {
+    'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200,
+              'description': '最多返回条数，默认 50，最大 200；按编号倒序，最新的在前'},
+}
+
+
+def _listing_schema(window: bool = True, **extra) -> dict:
+    properties = dict(_LISTING_WINDOW_PARAMS) if window else {}
+    properties.update(extra)
+    properties.update(_LISTING_LIMIT_PARAM)
+    return {'type': 'object', 'properties': properties, 'additionalProperties': False}
+
+
+_STATUS_PARAM = {'type': 'string', 'description': '按状态精确筛选（合法值见 get_enums）；不传则不限'}
+
+TOOL_TEMPLATES += [
+    {
+        'name': 'list_expenses',
+        'description': (
+            "只读：列出当前账本的费用单（按费用日期、类别、是否已红冲筛选）。"
+            "红冲、付款、删除费用前先在这里查真实的费用编号，不要凭记忆填 expense_id。"
+        ),
+        'inputSchema': _listing_schema(
+            category={'type': 'string', 'description': '按费用类别精确筛选；不传则不限'},
+            is_reversed={'type': 'boolean',
+                         'description': 'true 只看已红冲的，false 只看未红冲的；不传则都列'},
+        ),
+    },
+    {
+        'name': 'list_receipts',
+        'description': (
+            "只读：列出当前账本的收款记录（按收款日期筛选），含金额、收款方式与核销的销售单编号。"
+            "红冲收款、核对某笔收款前先在这里查真实的收款编号。"
+        ),
+        'inputSchema': _listing_schema(),
+    },
+    {
+        'name': 'list_payments',
+        'description': (
+            "只读：列出当前账本的付款记录（按付款日期、付款类型筛选），含金额、付款方式、关联单据与税种属期。"
+            "红冲付款、核对某笔付款前先在这里查真实的付款编号。"
+        ),
+        'inputSchema': _listing_schema(
+            payment_type={'type': 'string', 'description': '按付款类型筛选（合法值见 get_enums）；不传则不限'},
+        ),
+    },
+    {
+        'name': 'list_fixed_assets',
+        'description': (
+            "只读：列出当前账本的固定资产卡片（编号、名称、类别、原值、开始使用日期、状态）。"
+            "计提折旧、处置、改卡片前先在这里查真实的资产编号，不要凭记忆填 asset_id。"
+        ),
+        'inputSchema': _listing_schema(window=False, status=_STATUS_PARAM),
+    },
+    {
+        'name': 'list_purchase_orders',
+        'description': (
+            "只读：列出当前账本的采购单（编号、日期、价税合计、税额、状态、供应商编号）。"
+            "付采购款、退货、取消采购单前先在这里查真实的采购单编号。"
+        ),
+        'inputSchema': _listing_schema(status=_STATUS_PARAM),
+    },
+    {
+        'name': 'list_projects',
+        'description': (
+            "只读：列出当前账本的项目主档（编号、名称、状态）。"
+            "项目领用、成本归集、完工结转前先在这里查真实的项目编号。"
+        ),
+        'inputSchema': _listing_schema(window=False, status=_STATUS_PARAM),
+    },
+    {
+        'name': 'list_bank_transactions',
+        'description': (
+            "只读：列出当前账本的银行流水（按交易日期、银行账户筛选），含收付方向、金额与是否已红冲。"
+            "红冲流水、确认流水性质前先在这里查真实的流水编号。"
+        ),
+        'inputSchema': _listing_schema(
+            bank_account_id={'type': 'integer',
+                             'description': '按银行账户编号筛选（取自 list_bank_accounts）；不传则不限'},
+        ),
+    },
+    {
+        'name': 'list_invoice_intakes',
+        'description': (
+            "只读：列出当前账本收件箱里的资料草稿（票号、方向、类型、交易对方、开票日期、金额、状态）。"
+            "用户说「收件箱里有什么」「哪张票还没入账」时用；继续处理某张草稿前，先在这里查它的收件编号。"
+        ),
+        'inputSchema': _listing_schema(
+            window=False,
+            status={'type': 'string',
+                    'description': '按草稿状态筛选：pending 待补全 / linked 已关联发票 / posted 已入账；不传则都列'},
+        ),
+    },
+    {
+        'name': 'get_enums',
+        'description': (
+            "只读：返回全部枚举合法值与中文标签，与网页下拉同源。"
+            "录入前先在这里核对类别、功能分类、付款方式、用途、收付款方式等字段的合法值；"
+            "用户的说法不在清单里时，把清单原文给用户挑，不要自己选最像的。"
+        ),
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
+]
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
     'upload_invoice_intake': upload_invoice_intake,
@@ -7701,4 +7945,13 @@ TOOL_HANDLERS = {
     "switch_taxpayer_type": switch_taxpayer_type,
     "list_sale_orders": list_sale_orders,
     "get_pending_confirmations": get_pending_confirmations,
+    "list_expenses": list_expenses,
+    "list_receipts": list_receipts,
+    "list_payments": list_payments,
+    "list_fixed_assets": list_fixed_assets,
+    "list_purchase_orders": list_purchase_orders,
+    "list_projects": list_projects,
+    "list_bank_transactions": list_bank_transactions,
+    "list_invoice_intakes": list_invoice_intakes,
+    "get_enums": get_enums,
 }
