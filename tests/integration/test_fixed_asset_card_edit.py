@@ -1,0 +1,223 @@
+"""固定资产卡片编辑：字段必须真落库、累计折旧不许手改、折旧参数只影响后续期间。
+
+回归起点：旧实现把接口字段名（original_value）直接 setattr 到 ORM 对象上，
+而列名是 original_value_l1，中间没有同义映射——原值/寿命/残值率/折旧方法/
+启用日期/累计折旧七个字段全落在实例上没进库，接口照样返回 200。
+"""
+from decimal import Decimal
+
+import pytest
+
+import models
+from errors import BusinessError
+from helpers import get_account_id, headers, uniq
+
+
+@pytest.fixture(autouse=True)
+def _fresh(fresh_tables):
+    """每个用例从干净账本开始：dispatch 会真实提交，不重建就会互相污染。"""
+    yield
+
+
+def _payload(**overrides):
+    payload = {
+        "accumulated_depreciation": 0, "tax_rate": 0, "payment_method": "company",
+        "asset_code": uniq("FA-CARD"), "name": "虚构卡片资产", "category": "电子设备",
+        "original_value": "1200.00", "salvage_rate": "0", "useful_life": 12,
+        "depreciation_method": "年限平均法", "start_date": "2025-12-01", "status": "在用",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _create(client, **overrides):
+    response = client.post("/api/fixed-assets", json=_payload(**overrides), headers=headers())
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def _asset(db, asset_id):
+    db.rollback()
+    return db.query(models.FixedAsset).filter(models.FixedAsset.id == asset_id).one()
+
+
+def test_改折旧参数真的落库(client, db):
+    """接口收到的原值/寿命/残值率必须写进对应的 _l1/_l3 列，而不是停在实例上。"""
+    asset_id = _create(client)
+    response = client.put(f"/api/fixed-assets/{asset_id}", json={
+        "original_value": "2400.00", "useful_life": 24, "salvage_rate": "0.10",
+    }, headers=headers())
+    assert response.status_code == 200, response.text
+
+    asset = _asset(db, asset_id)
+    assert Decimal(str(asset.original_value_l1)) == Decimal("2400.00")
+    assert asset.useful_life_l3 == 24
+    assert Decimal(str(asset.salvage_rate_l3)) == Decimal("0.10")
+
+    # 响应体读的也是同一组列，不能只是"看起来改了"
+    body = response.json()
+    assert Decimal(str(body["original_value"])) == Decimal("2400.00")
+    assert body["useful_life"] == 24
+
+
+def test_已提月份折旧不追溯重算(client, db):
+    """改原值只影响后续计提：已提月份的折旧额与累计折旧都不动。"""
+    asset_id = _create(client)
+    first = client.post(f"/api/fixed-assets/{asset_id}/depreciate?period=2026-01",
+                        headers=headers())
+    assert first.status_code == 200, first.text
+
+    db.rollback()
+    dep_jan = db.query(models.FixedAssetDepreciation).filter(
+        models.FixedAssetDepreciation.asset_id == asset_id).one()
+    assert Decimal(str(dep_jan.amount_l2)) == Decimal("100.00")   # 1200/12
+    assert Decimal(str(_asset(db, asset_id).accumulated_depreciation_l4)) == Decimal("100.00")
+
+    updated = client.put(f"/api/fixed-assets/{asset_id}",
+                         json={"original_value": "2400.00"}, headers=headers())
+    assert updated.status_code == 200, updated.text
+
+    db.rollback()
+    dep_jan = db.query(models.FixedAssetDepreciation).filter(
+        models.FixedAssetDepreciation.id == dep_jan.id).one()
+    assert Decimal(str(dep_jan.amount_l2)) == Decimal("100.00"), "已提月份被追溯改写了"
+    assert Decimal(str(_asset(db, asset_id).accumulated_depreciation_l4)) == Decimal("100.00")
+
+    second = client.post(f"/api/fixed-assets/{asset_id}/depreciate?period=2026-02",
+                         headers=headers())
+    assert second.status_code == 200, second.text
+    db.rollback()
+    dep_feb = db.query(models.FixedAssetDepreciation).filter(
+        models.FixedAssetDepreciation.asset_id == asset_id,
+        models.FixedAssetDepreciation.period == "2026-02").one()
+    assert Decimal(str(dep_feb.amount_l2)) == Decimal("200.00")   # 按新原值 2400/12
+    assert Decimal(str(_asset(db, asset_id).accumulated_depreciation_l4)) == Decimal("300.00")
+
+
+def test_累计折旧不许手改(client, db):
+    """累计折旧是 L4 派生字段：手改会让账面数与已过账折旧凭证之和对不上。"""
+    asset_id = _create(client)
+    response = client.put(f"/api/fixed-assets/{asset_id}",
+                          json={"accumulated_depreciation": "500.00"}, headers=headers())
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert "红冲" in response.text
+
+    assert Decimal(str(_asset(db, asset_id).accumulated_depreciation_l4)) == Decimal("0")
+
+
+@pytest.mark.parametrize("body,expected", [
+    ({"original_value": "0"}, "原值必须大于 0"),
+    ({"useful_life": 0}, "使用寿命"),
+    ({"salvage_rate": "1.5"}, "残值率"),
+])
+def test_值域校验与建卡同口径(client, db, body, expected):
+    asset_id = _create(client)
+    response = client.put(f"/api/fixed-assets/{asset_id}", json=body, headers=headers())
+    assert response.status_code == 422, response.text
+    assert expected in response.text
+
+
+def test_未知字段被拒(client, db):
+    """字段名写错不许静默忽略：写错了等于没改，用户还以为改了。"""
+    asset_id = _create(client)
+    response = client.put(f"/api/fixed-assets/{asset_id}",
+                          json={"original_amount": "999.00"}, headers=headers())
+    assert response.status_code == 422, response.text
+    assert "original_amount" in response.text
+
+
+def test_改卡片的审计日志记下新旧值(client, db):
+    asset_id = _create(client)
+    client.put(f"/api/fixed-assets/{asset_id}",
+               json={"original_value": "2400.00"}, headers=headers())
+    db.rollback()
+    log = (db.query(models.OperationLog)
+           .filter(models.OperationLog.entity_type == "fixed_asset",
+                   models.OperationLog.entity_id == asset_id,
+                   models.OperationLog.operation == "update")
+           .order_by(models.OperationLog.id.desc()).first())
+    assert log is not None
+    assert "1200.00" in log.detail and "2400.00" in log.detail
+    assert "不追溯重算" in log.detail
+
+
+class TestAI改卡片要人确认:
+    """AI 经 MCP 改折旧参数时，必须有人在前端点确认才落地。"""
+
+    @pytest.fixture(autouse=True)
+    def _no_auto_confirm(self):
+        from commands import confirmation
+
+        token = confirmation._auto_confirm.set(False)
+        try:
+            yield
+        finally:
+            confirmation._auto_confirm.reset(token)
+
+    def _tools(self):
+        from mcp_server import tools
+
+        identity = tools.get_connection_context({})["identity"]
+        tools.set_current_account({"account_id": get_account_id(),
+                                   "instance_id": identity["instance_id"]})
+        return tools
+
+    def test_未确认时不改库且返回待确认(self, client, db):
+        from commands.confirmation import ConfirmationRequired, pending_command_store
+
+        asset_id = _create(client)
+        tools = self._tools()
+        with pytest.raises(ConfirmationRequired) as pending:
+            tools.update_fixed_asset({"asset_id": asset_id, "original_value": "2400.00"})
+
+        assert "固定资产" in pending.value.summary
+        assert Decimal(str(_asset(db, asset_id).original_value_l1)) == Decimal("1200.00")
+
+        pending_command_store.approve(pending.value.token)
+        result = tools.update_fixed_asset({
+            "asset_id": asset_id, "original_value": "2400.00",
+            "confirm_token": pending.value.token,
+        })
+        assert result["ok"] is True
+        assert Decimal(str(_asset(db, asset_id).original_value_l1)) == Decimal("2400.00")
+
+    def test_令牌不能跨资产使用(self, client, db):
+        """确认的是 1 号卡，不能拿去改 2 号卡。"""
+        from commands.confirmation import ConfirmationRequired, pending_command_store
+
+        first = _create(client)
+        second = _create(client, asset_code=uniq("FA-CARD-2"))
+        tools = self._tools()
+        with pytest.raises(ConfirmationRequired) as pending:
+            tools.update_fixed_asset({"asset_id": first, "original_value": "2400.00"})
+        pending_command_store.approve(pending.value.token)
+
+        with pytest.raises(ConfirmationRequired):
+            tools.update_fixed_asset({"asset_id": second, "original_value": "2400.00",
+                                      "confirm_token": pending.value.token})
+        assert Decimal(str(_asset(db, second).original_value_l1)) == Decimal("1200.00")
+
+
+def test_网页人工改卡片不被闸拦(client, db):
+    """人在网页上提交就是确认，不该再弹一次确认框。"""
+    asset_id = _create(client)
+    response = client.put(f"/api/fixed-assets/{asset_id}",
+                          json={"original_value": "2400.00"}, headers=headers())
+    assert response.status_code == 200, response.text
+    assert Decimal(str(_asset(db, asset_id).original_value_l1)) == Decimal("2400.00")
+
+
+def test_命令层直接改也拦住累计折旧(client, db):
+    """绕过 HTTP 直接 dispatch 同样被拦：防线在命令层，不在路由。"""
+    from commands.base import dispatch
+    from commands.fixed_asset_commands import UpdateFixedAsset
+
+    asset_id = _create(client)
+    with pytest.raises(BusinessError) as failure:
+        dispatch(UpdateFixedAsset(
+            account_id=get_account_id(), operator="user", asset_id=asset_id,
+            changes={"accumulated_depreciation": "1.00"}), db)
+    assert failure.value.code.value == "VALIDATION_ERROR"
+    # 拒绝方式可以有两种（派生字段禁写 / 未知字段），但结果必须是同一个：库值不动
+    assert Decimal(str(_asset(db, asset_id).accumulated_depreciation_l4)) == Decimal("0")

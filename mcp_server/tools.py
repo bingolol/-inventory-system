@@ -4030,7 +4030,10 @@ def _ledger_payload(model, arguments: dict, path_params: tuple, label: str):
     """入参交给后端输入模型校验：与 HTTP 同一个 pydantic 模型，非法值落同一套校验。"""
     from pydantic import ValidationError
 
-    payload = {name: value for name, value in arguments.items() if name not in path_params}
+    payload = {name: value for name, value in arguments.items()
+               # confirm_token 是确认闸的传输字段，不是业务参数：交给输入模型校验会
+               # 被「未知字段」判定拒掉（更新类 schema 已收紧 extra=forbid）
+               if name not in path_params and name != "confirm_token"}
     try:
         return model.model_validate(payload)
     except ValidationError as error:
@@ -4778,27 +4781,27 @@ def delete_personal_txn(arguments: dict) -> dict:
 
 def update_fixed_asset(arguments: dict) -> dict:
     """更新固定资产（与网页 PUT /api/fixed-assets/{id} 同一个命令入口）。"""
-    import crud
+    from commands.fixed_asset_commands import UpdateFixedAsset
     from schemas.finance import FixedAssetUpdate
 
     asset_id = _advance_id_argument(arguments, "asset_id", "固定资产")
     data = _ledger_payload(FixedAssetUpdate, arguments, ("asset_id",), "更新固定资产")
 
-    def _write(db, account_id):
-        asset = crud.update_fixed_asset(db, account_id, asset_id, data, operator="ai")
-        if not asset:
-            raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND,
-                                data={"asset_id": asset_id})
-        return asset
-
-    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
+    result = tool_dispatcher.execute_command(
+        UpdateFixedAsset,
+        asset_id=asset_id,
+        changes=data.model_dump(exclude_unset=True),
+        confirm_token=arguments.get("confirm_token"),
+    )
     return {
         "ok": True,
         "operation": "update_fixed_asset",
         "asset_id": asset_id,
         "result": _safe_serialize(result),
         "accounting_hint": (
-            "更新资产卡片：原值/寿命/残值率改动会改变后续折旧计算，已计提月份的折旧不追溯重算。"
+            "更新资产卡片：原值/寿命/残值率/折旧方法改动只影响后续月份计提，"
+            "已计提月份的折旧不追溯重算。累计折旧是派生字段，不能手改——"
+            "要改历史折旧先红冲该月折旧再重新计提。"
             "类别按「与存量不同才判」校验，历史自由文本可原样送回。"
         ),
     }
@@ -5009,31 +5012,27 @@ def switch_taxpayer_type(arguments: dict) -> dict:
                 f"自 {effective.isoformat()} 起生效。"),
         )
 
-    from services.taxpayer_history import record_type_change, recorded_taxpayer_type
-    import models
-    account_id = account_context.require_account_id()
+    from commands.taxpayer_commands import SwitchTaxpayerType
 
-    def _switch(db, aid):
-        account = db.query(models.Account).filter(models.Account.id == aid).first()
-        if not account:
-            raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={'account_id': aid})
-        # 回显当前记录身份走服务唯一读出口，不直读列（G-36，审查 M7）。
-        old_type = recorded_taxpayer_type(account)
-        record_type_change(
-            db, account, taxpayer_type,
-            effective_date=effective,
-            basis=f"助手切换纳税人类型（生效日期 {effective.isoformat()}）",
-        )
-        return {"old_type": old_type, "new_type": taxpayer_type,
-                "effective_date": effective.isoformat()}
-
-    result = tool_dispatcher.run_write(_switch, account_id=account_id)
+    # 身份变更改的是整本账后续期间的口径，写入统一走命令层（确认闸 + 审计日志）。
+    # 这里的日期/类型校验留在工具层是有意的：未选账本时也要先报字段错，
+    # 不能先被「请先选账本」挡住。
+    result = tool_dispatcher.execute_command(
+        SwitchTaxpayerType,
+        taxpayer_type=taxpayer_type,
+        effective_date=effective.isoformat(),
+        basis=f"助手切换纳税人类型（生效日期 {effective.isoformat()}）",
+        confirm_token=arguments.get("confirm_token"),
+    )
+    if not result.get("changed", True):
+        hint = f"账本当前已是{type_labels[taxpayer_type]}，未产生身份变更记录。"
+    else:
+        hint = (f"纳税人类型：{type_labels.get(result['old_type'], result['old_type'])} → "
+                f"{type_labels[taxpayer_type]}，自 {effective.isoformat()} 起生效。")
     return {
         "ok": True, "operation": "switch_taxpayer_type",
         "result": _safe_serialize(result),
-        "accounting_hint": (
-            f"纳税人类型：{type_labels.get(result['old_type'], result['old_type'])} → "
-            f"{type_labels[taxpayer_type]}，自 {effective.isoformat()} 起生效。"),
+        "accounting_hint": hint,
     }
 
 

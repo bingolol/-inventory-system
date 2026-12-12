@@ -15,6 +15,7 @@ from . import cash_commands  # noqa: F401
 from . import personal_advance_commands  # noqa: F401
 from . import bank_commands  # noqa: F401
 from . import fixed_asset_commands  # noqa: F401
+from . import taxpayer_commands  # noqa: F401
 from . import intake_commands  # noqa: F401
 from .intake_business_commands import SaveIntakeBusinessFacts, PreviewIntakeBusiness, ExecuteIntakeBusiness
 from .business_fact_commands import RecordBusinessFact

@@ -22,14 +22,15 @@ from dependencies import Pagination
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 import crud
+from crud.finance import get_fixed_asset
 from lineage import reads
 from commands.base import dispatch, dispatch_safe
-from routers._commands import write_transaction
 from commands.fixed_asset_commands import (
     DepreciateFixedAsset,
     BatchDepreciateFixedAssets,
     DisposeFixedAsset,
     CreateFixedAssetWithJournal,
+    UpdateFixedAsset,
 )
 from operation_result import EntityType
 
@@ -117,12 +118,14 @@ def update_fixed_asset(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    """更新固定资产"""
-    with write_transaction(db):
-        asset = crud.update_fixed_asset(db, account_id, asset_id, data, operator=operator)
-        if not asset:
-            raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND, data={"asset_id": asset_id})
-    db.refresh(asset)
+    """更新固定资产：只 dispatch，字段落列与校验由命令层做。"""
+    dispatch(UpdateFixedAsset(
+        account_id=account_id,
+        operator=operator,
+        asset_id=asset_id,
+        changes=data.model_dump(exclude_unset=True),
+    ), db)
+    asset = get_fixed_asset(db, account_id, asset_id)
     return _to_out(asset)
 
 

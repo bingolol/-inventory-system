@@ -223,11 +223,13 @@ def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
     token = getattr(cmd, "confirm_token", None)
     if token:
         record = pending_command_store.get(token)
-        # 令牌要同时对上命令与账本：用户切了账本再重试，等于拿 A 账本的确认
-        # 去放行 B 账本的同名命令。账本不符时不沿用该记录，按新操作重新排队。
+        # 令牌要同时对得上命令、账本与参数：用户切了账本再重试，等于拿 A 账本的确认
+        # 去放行 B 账本的同名命令；参数变了则是另一笔操作（确认的是 1 号卡改成
+        # 2400，不能拿去改 2 号卡）。任一项对不上就不沿用该记录，按新操作重新排队。
         if (record is not None
                 and record.command_name == type(cmd).__name__
-                and record.account_id == cmd.account_id):
+                and record.account_id == cmd.account_id
+                and record.payload == serialize_command(cmd)):
             if record.approved:
                 # 令牌有效、就是这条命令、且用户已确认：消费掉，放行
                 pending_command_store.remove(token)

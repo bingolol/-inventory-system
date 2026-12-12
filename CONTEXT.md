@@ -111,10 +111,10 @@ Routers → (Commands / 直接调用) → FinanceEngines → ORM
 | 分类 | 字段 |
 |------|------|
 | **纳税人类型** | `Account.taxpayer_type_l3`（general / small_scale；仅表示账本当前值，历史业务日期一律走身份解析器） |
-| **纳税人身份历史** | `TaxpayerTypeHistory`（`effective_date` + `basis` + `confirmation_status` + `superseded_by_id`）：建账写已确认初始记录，初始生效日默认 2025-12-01（身份历史定稿基线，L3 政策配置）；改类型必须带生效日期和依据，追加新记录，不原地改；解析器按业务日期取最近一条未更正且已确认的记录，缺生效日、未确认、早于基线或无记录时阻断过账与申报；旧库不迁移、不补录 |
+| **纳税人身份历史** | `TaxpayerTypeHistory`（`effective_date` + `basis` + `confirmation_status` + `superseded_by_id`）：建账写已确认初始记录，初始生效日默认 2025-12-01（身份历史定稿基线，L3 政策配置）；改类型必须带生效日期和依据，追加新记录，不原地改；**生效日期不得早于任一已固化申报属期的末日**（否则已申报税额与按新身份重算的结果对不上，历史申报错了走更正申报）；解析器按业务日期取最近一条未更正且已确认的记录，缺生效日、未确认、早于基线或无记录时阻断过账与申报；旧库不迁移、不补录 |
 | **个体工商户建账配置** | `Account.income_tax_method_l3`（经营所得征收方式：deemed / audit / unset）、`Account.vat_filing_cycle_l3`（增值税申报周期：monthly / quarterly）：仅个体工商户账本有值，其他账本保持 NULL；个体户建账申报周期必填，征收方式不填落 unset（显式「未定」，不按缺值推断核定或查账）；是政策配置文本，不参与金额推导，读写边界见 [功能模块说明「账本管理」](docs/业务/功能模块说明.md) |
 | **商品属性** | `Product.track_inventory_l3`（是否追踪库存）, `Product.purchase_price_l3`, `Product.sale_price_l3`, `Product.min_stock_l3` |
-| **固定资产参数** | `FixedAsset.depreciation_method_l3`, `FixedAsset.useful_life_l3`, `FixedAsset.salvage_rate_l3` |
+| **固定资产参数** | `FixedAsset.depreciation_method_l3`, `FixedAsset.useful_life_l3`, `FixedAsset.salvage_rate_l3`。改这些参数（含 `original_value_l1` / `start_date_l1`）只影响**后续月份**计提，已提月份不追溯重算也不出调整凭证；`accumulated_depreciation_l4` 是派生字段，只能由折旧引擎写，手改一律拒绝（要改历史折旧先红冲该月计提再重提） |
 | **发票认证** | `Invoice.certification_status_l3` |
 
 #### L4 — 派生汇总（性能缓存，仅供报表/API 查询）

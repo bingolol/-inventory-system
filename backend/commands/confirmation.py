@@ -11,8 +11,9 @@
 ----------
 1. 命令在自己的契约里声明 `confirmation=ConfirmationDecl(summary=...)`，表明这是
    不可逆操作。
-2. dispatch 走到闸时，若本次调用带了 `confirm_token`：校验令牌与命令一致、
-   且该记录已由前端写入批准时间，才放行并消费令牌。
+2. dispatch 走到闸时，若本次调用带了 `confirm_token`：校验令牌与命令、账本、
+   参数快照三者一致（换一笔操作/换一个账本就不算同一张确认），且该记录已由
+   前端写入批准时间，才放行并消费令牌。
 3. 没带令牌或没批准：落一条待确认记录（形状是「命令类名 + 参数」而不是 HTTP
    请求），抛 `ConfirmationRequired`，由调用方（MCP 工具 / 路由）翻译成
    「已提交待确认」。
@@ -100,6 +101,11 @@ IRREVERSIBLE_COMMANDS: dict[str, str] = {
     # 系统没有对应的撤销命令，必须确认。
     "AdjustInventory": "盘点调整商品 #{product_id} 库存至 {quantity}（原因：{reason}）",
     "ApproveInventoryAdjustment": "盘盈盘亏转销 调整单 #{adj_id}（不可撤销）",
+    # 结构性口径变更：改的不是某一笔单据，而是后续所有期间的算法前提。
+    # 固定资产改折旧参数只影响后续计提，但会让若干月份的折旧额与之前不同；
+    # 纳税人身份切换决定税率与申报周期，改错了整本账口径都歪，且没有撤销命令。
+    "UpdateFixedAsset": "修改固定资产 #{asset_id} 的卡片参数（折旧参数只影响后续计提）",
+    "SwitchTaxpayerType": "纳税人身份切换为 {taxpayer_type}，自 {effective_date} 起生效",
     # 删除类
     "DeleteExpense": "删除费用 #{expense_id}",
     "DeleteProduct": "删除商品 #{product_id}",
@@ -137,7 +143,7 @@ def _render_summary(template: str, cmd: Any) -> str:
                        "advance_id", "repayment_id", "allocation_id", "transfer_id",
                        "adjustment_id", "depreciation_id", "asset_id", "product_id",
                        "partner_id", "tx_id", "bank_account_id", "intake_id",
-                       "quantity", "reason", "adj_id"):
+                       "quantity", "reason", "adj_id", "taxpayer_type", "effective_date"):
         if hasattr(cmd, field_name):
             values[field_name] = getattr(cmd, field_name)
     return template.format_map(values)
@@ -194,7 +200,9 @@ def serialize_command(cmd: Any) -> dict:
 
     payload: dict[str, Any] = {}
     for item in fields(cmd):
-        if item.name in ("account_id", "operator"):
+        # account_id / operator 由入口注入；confirm_token 是「带哪张令牌重试」的
+        # 传输字段，不是业务参数——把它算进快照会让「批准后带令牌重试」永远对不上。
+        if item.name in ("account_id", "operator", "confirm_token"):
             continue
         value = getattr(cmd, item.name)
         if value is None or isinstance(value, (str, int, float, bool)):
