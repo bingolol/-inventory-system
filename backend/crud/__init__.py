@@ -1,11 +1,15 @@
-"""crud 包：按领域拆分的 CRUD 操作，统一 re-export 保持 crud.xxx 调用方式不变
+"""crud 包：按领域拆分的 CRUD 操作，对外只暴露 `__all__` 里列出的名字
 
 写操作已迁移至 commands 层，本包仅保留读取查询和少量仍被 router 直接调用的写操作。
+
+本包是收窄过的门口：`crud.<name>` 与 `from crud import <name>` 只认 `__all__` 内的名字，
+其余函数一律从子模块直取（`from crud.<子模块> import <函数>`）。
+再导出只保留 router、MCP 工具和 main 启动自检直接调用的读法；子模块内的公有函数不自动进门口。
 """
 
 from .base import (
-    gen_order_no, log_op, get_or_create_inventory,
-    list_accounts, get_account, update_account, create_account, delete_account,
+    log_op,
+    list_accounts, get_account, create_account, delete_account,
 )
 from .products import (
     list_products, get_product,
@@ -19,10 +23,6 @@ from .orders import (
     list_purchase_orders, get_purchase_order,
     list_sale_orders, get_sale_order,
     sum_purchase_order_total_price, sum_sale_order_total_price,
-    _distribute_total_price,
-)
-from .invoices import (
-    list_invoices, get_invoice,
 )
 from .personal import (
     list_personal_transactions,
@@ -30,26 +30,54 @@ from .personal import (
     get_personal_category_summary, get_personal_monthly_summary,
 )
 from .personal_advances import (
-    generate_advance_no,
     list_personal_advances, get_personal_advance,
     list_repayments_by_advance, get_repayment,
     get_personal_advance_summary, get_personal_advance_totals,
-    list_unallocated_repayments, get_pending_repayment_total,
-    active_allocated_for_advance, repayment_allocated_total,
-    repayment_unallocated_total, list_allocations_by_repayment,
-    get_linked_advance, linked_advances_by_payment_ids,
+    list_unallocated_repayments, list_allocations_by_repayment,
 )
 from .finance import (
-    get_opening_balance, get_opening_balance_by_date,
+    get_opening_balance,
     list_opening_balances,
     get_latest_opening_balance,
     list_cash_flow_transactions,
     generate_cwbb_xqykjzz,
-    create_fixed_asset, get_fixed_asset, list_fixed_assets, update_fixed_asset, delete_fixed_asset,
-    create_intangible_asset, get_intangible_asset, list_intangible_assets, update_intangible_asset, delete_intangible_asset,
-    aggregate_vat_invoices,
-    generate_vat_declaration, generate_income_tax_prepayment, generate_asset_depreciation_detail,
-    list_payments, get_payment, list_receipts, get_receipt,
+    create_fixed_asset, list_fixed_assets, update_fixed_asset,
 )
 from .logs import list_operation_logs
 from .reports import get_overview, get_purchase_report, get_sale_report, get_trend
+
+__all__ = [
+    # base
+    "log_op",
+    "list_accounts", "get_account", "create_account", "delete_account",
+    # products
+    "list_products", "get_product",
+    "list_inventory", "get_stock_alerts",
+    # partners
+    "list_suppliers", "get_supplier",
+    "list_customers", "get_customer",
+    # orders
+    "list_purchase_orders", "get_purchase_order",
+    "list_sale_orders", "get_sale_order",
+    "sum_purchase_order_total_price", "sum_sale_order_total_price",
+    # personal
+    "list_personal_transactions",
+    "get_personal_summary",
+    "get_personal_category_summary", "get_personal_monthly_summary",
+    # personal_advances
+    "list_personal_advances", "get_personal_advance",
+    "list_repayments_by_advance", "get_repayment",
+    "get_personal_advance_summary", "get_personal_advance_totals",
+    "list_unallocated_repayments", "list_allocations_by_repayment",
+    # finance
+    "get_opening_balance",
+    "list_opening_balances",
+    "get_latest_opening_balance",
+    "list_cash_flow_transactions",
+    "generate_cwbb_xqykjzz",
+    "create_fixed_asset", "list_fixed_assets", "update_fixed_asset",
+    # logs
+    "list_operation_logs",
+    # reports
+    "get_overview", "get_purchase_report", "get_sale_report", "get_trend",
+]
