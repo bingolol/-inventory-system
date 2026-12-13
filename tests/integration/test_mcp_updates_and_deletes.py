@@ -87,8 +87,9 @@ class Test工具契约登记:
         assert product["additionalProperties"] is False
 
         expense = templates["update_expense"]["inputSchema"]
-        # 只有说明与图片可改：进凭证的字段不得出现在参数面
-        assert set(expense["properties"]) == {"expense_id", "description", "image_url"}
+        # 只有说明与图片可改：进凭证的字段不得出现在参数面；dry_run 是统一的预演信封字段
+        assert set(expense["properties"]) == {"expense_id", "description", "image_url", "dry_run"}
+        assert "dry_run" not in expense.get("required", [])
 
         dispose = templates["dispose_fixed_asset"]["inputSchema"]
         assert set(dispose["required"]) == {"asset_id", "disposal_price", "disposal_date"}

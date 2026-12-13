@@ -6,6 +6,7 @@
 - preview(payload): 预演附加字段、金额与会计提示；可跑只读闸门
 - execute(payload): 调命令层正式执行 (只经 tool_dispatcher)
 - shape: 结果整形；缺省由字段声明拼出, 只有回执形态特殊的工具才自己写
+  shape 不写 accounting_hint, 提示只由 spec.hint 在末尾追加一次
 
 正式回执的默认键序: ok, operation, extra, result, amount, after_result, warnings, accounting_hint。
 dry_run 判定、预演信封字段、默认整形、全部工具共用的提示文案收在本模块；改预演语义改这里。
@@ -79,21 +80,26 @@ class WriteTool:
 
 
 def shape_result(spec: WriteTool, result: Any, payload: Any) -> dict:
-    """正式执行结果整形: 有 shape 用 shape, 否则按默认键序拼。"""
+    """正式执行结果整形: 有 shape 用 shape, 否则按默认键序拼。
+
+    accounting_hint 只在末尾按 spec.hint 追加一次, shape 不再重复写,
+    预演与正式回执因此共用同一句提示。
+    """
     if spec.shape is not None:
-        return spec.shape(result, payload)
-    out = {"ok": True, "operation": spec.operation}
-    if spec.extra is not None:
-        out.update(spec.extra(result, payload))
-    out["result"] = serialize(result)
-    if spec.amount is not None:
-        out["amount"] = float(spec.amount(payload))
-    if spec.after_result is not None:
-        out.update(spec.after_result(result, payload))
-    if spec.warnings is not None:
-        warnings = spec.warnings(result, payload)
-        if warnings is not None:
-            out["warnings"] = warnings
+        out = spec.shape(result, payload)
+    else:
+        out = {"ok": True, "operation": spec.operation}
+        if spec.extra is not None:
+            out.update(spec.extra(result, payload))
+        out["result"] = serialize(result)
+        if spec.amount is not None:
+            out["amount"] = float(spec.amount(payload))
+        if spec.after_result is not None:
+            out.update(spec.after_result(result, payload))
+        if spec.warnings is not None:
+            warnings = spec.warnings(result, payload)
+            if warnings is not None:
+                out["warnings"] = warnings
     hint = spec.hint(result, payload) if callable(spec.hint) else spec.hint
     if hint:
         out["accounting_hint"] = hint

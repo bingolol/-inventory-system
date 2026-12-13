@@ -128,7 +128,7 @@ class Test写工具规格与预演:
             prop = template["inputSchema"]["properties"]["dry_run"]
             assert prop["type"] == "boolean" and prop["default"] is False, name
             assert "dry_run=true" in template["description"], f"{name} 未写明预演口径"
-        assert "dry_run" not in templates["create_opening_balance"]["inputSchema"]["properties"]
+        assert "dry_run" in templates["create_opening_balance"]["inputSchema"]["properties"]
 
     def test_预演现金流水不落库且正式回执键序不变(self, mcp):
         tools, db = mcp

@@ -229,12 +229,51 @@ def get_invoice_intake(arguments: dict) -> dict:
     return tool_dispatcher.run_readonly(read)
 
 
-def extract_invoice_intake(arguments: dict) -> dict:
+def _impact_preview(hint: str):
+    """预演回显参数，并说明本次的会计影响；不写库。"""
+    def preview(payload: dict) -> tool_spec.Preview:
+        request = {k: v for k, v in payload.get("arguments", {}).items() if k != "confirm_token"}
+        return tool_spec.Preview(extra={"request": tool_spec.serialize(request)},
+                                 accounting_hint=hint)
+    return preview
+
+
+def _passthrough_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments}
+
+
+def _strip_envelope(arguments: dict) -> dict:
+    """工具信封字段不进命令层输入模型。"""
+    return {k: v for k, v in arguments.items() if k not in ("dry_run", "confirm_token")}
+
+
+def _direct_write(operation: str, hint: str, execute) -> tool_spec.WriteTool:
+    """命令层自己收信封的写工具：预演回显参数，正式执行原样返回命令结果。"""
+    return tool_spec.WriteTool(
+        operation=operation,
+        prepare=_passthrough_prepare,
+        preview=_impact_preview(hint),
+        execute=lambda payload: execute(_strip_envelope(payload["arguments"])),
+        shape=lambda result, payload: result,
+        hint=hint,
+    )
+
+
+def _extract_invoice_intake_write(arguments: dict) -> dict:
     """共用本机提取命令，只更新候选，不改变人工草稿或执行入账。"""
     from commands.intake_commands import ExtractInvoiceIntake
     from schemas.intake import IntakeOut
     intake = tool_dispatcher.execute_command(ExtractInvoiceIntake, intake_id=_intake_id(arguments))
     return IntakeOut.model_validate(intake).model_dump(mode='json')
+
+
+EXTRACT_INVOICE_INTAKE_HINT = "只重跑本机提取并保存候选，不改人工草稿、不生成凭证。"
+
+EXTRACT_INVOICE_INTAKE = _direct_write("extract_invoice_intake", EXTRACT_INVOICE_INTAKE_HINT, _extract_invoice_intake_write)
+
+
+def extract_invoice_intake(arguments: dict) -> dict:
+    return tool_spec.run(EXTRACT_INVOICE_INTAKE, arguments)
 
 
 def get_intake_business(arguments: dict) -> dict:
@@ -270,10 +309,19 @@ def _business_command(arguments, command, schema=None):
     return BusinessOut.model_validate(row).model_dump(mode='json')
 
 
-def save_intake_business_facts(arguments: dict) -> dict:
+def _save_intake_business_facts_write(arguments: dict) -> dict:
     from commands.intake_business_commands import SaveIntakeBusinessFacts
     from schemas.intake_business import SaveFactsInput
     return _business_command(arguments, SaveIntakeBusinessFacts, SaveFactsInput)
+
+
+SAVE_INTAKE_BUSINESS_FACTS_HINT = "只保存业务事实，不生成凭证、不入账。"
+
+SAVE_INTAKE_BUSINESS_FACTS = _direct_write("save_intake_business_facts", SAVE_INTAKE_BUSINESS_FACTS_HINT, _save_intake_business_facts_write)
+
+
+def save_intake_business_facts(arguments: dict) -> dict:
+    return tool_spec.run(SAVE_INTAKE_BUSINESS_FACTS, arguments)
 
 
 def preview_intake_business(arguments: dict) -> dict:
@@ -281,13 +329,22 @@ def preview_intake_business(arguments: dict) -> dict:
     return _business_command(arguments, PreviewIntakeBusiness)
 
 
-def execute_intake_business(arguments: dict) -> dict:
+def _execute_intake_business_write(arguments: dict) -> dict:
     from commands.intake_business_commands import ExecuteIntakeBusiness
     from schemas.intake_business import ExecuteBusinessInput
     return _business_command(arguments, ExecuteIntakeBusiness, ExecuteBusinessInput)
 
 
-def update_invoice_intake(arguments: dict) -> dict:
+EXECUTE_INTAKE_BUSINESS_HINT = "按已确认的预演入账，生成正式凭证与业务记录。"
+
+EXECUTE_INTAKE_BUSINESS = _direct_write("execute_intake_business", EXECUTE_INTAKE_BUSINESS_HINT, _execute_intake_business_write)
+
+
+def execute_intake_business(arguments: dict) -> dict:
+    return tool_spec.run(EXECUTE_INTAKE_BUSINESS, arguments)
+
+
+def _update_invoice_intake_write(arguments: dict) -> dict:
     """补全或修正收件票面草稿（与网页 PATCH /api/intakes/{id} 同一个命令入口）。
 
     本机提取常常只认出部分字段，其余留在空值；预演入账前必须把票面补齐，
@@ -317,11 +374,19 @@ def update_invoice_intake(arguments: dict) -> dict:
         "operation": "update_invoice_intake",
         "intake_id": intake_id,
         "intake": _safe_serialize(intake),
-        "accounting_hint": (
-            "补全票面草稿不产生凭证、不入账；票面齐了再走 preview_intake_business "
-            "与 execute_intake_business。"
-        ),
     }
+
+
+UPDATE_INVOICE_INTAKE_HINT = (
+    "补全票面草稿不产生凭证、不入账；票面齐了再走 preview_intake_business "
+    "与 execute_intake_business。"
+)
+
+UPDATE_INVOICE_INTAKE = _direct_write("update_invoice_intake", UPDATE_INVOICE_INTAKE_HINT, _update_invoice_intake_write)
+
+
+def update_invoice_intake(arguments: dict) -> dict:
+    return tool_spec.run(UPDATE_INVOICE_INTAKE, arguments)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -337,7 +402,7 @@ def _intake_payload(intake, duplicate: bool) -> dict:
     return out.model_dump(mode='json')
 
 
-def upload_invoice_intake(arguments: dict) -> dict:
+def _upload_invoice_intake_write(arguments: dict) -> dict:
     """把用户明确指定的本机原件登记成收件草稿，并跑一次本机提取。
 
     与 POST /api/intakes/upload 走同一组命令（CreateInvoiceIntake +
@@ -405,6 +470,15 @@ def upload_invoice_intake(arguments: dict) -> dict:
     return tool_dispatcher.run_write(_store, account_id=account_id)
 
 
+UPLOAD_INVOICE_INTAKE_HINT = "只登记收件草稿并跑一次提取，不自动记账、不创建正式发票。"
+
+UPLOAD_INVOICE_INTAKE = _direct_write("upload_invoice_intake", UPLOAD_INVOICE_INTAKE_HINT, _upload_invoice_intake_write)
+
+
+def upload_invoice_intake(arguments: dict) -> dict:
+    return tool_spec.run(UPLOAD_INVOICE_INTAKE, arguments)
+
+
 # ══════════════════════════════════════════════════════════════
 # 1c. 无票采购 / 无票销售（HTTP 侧是 POST /api/purchases|sales/no-invoice）
 # ══════════════════════════════════════════════════════════════
@@ -442,7 +516,7 @@ def _no_invoice_command(command, audit_rejected, data) -> dict:
         raise
 
 
-def create_no_invoice_purchase(arguments: dict) -> dict:
+def _create_no_invoice_purchase_write(arguments: dict) -> dict:
     """无票采购入库：与 HTTP 同一个 CreateNoInvoicePurchase 命令入口。"""
     from commands.orders import CreateNoInvoicePurchase, audit_rejected_no_invoice
     from schemas.order import NoInvoicePurchaseCreate
@@ -453,7 +527,7 @@ def create_no_invoice_purchase(arguments: dict) -> dict:
             "result": _safe_serialize(result)}
 
 
-def create_no_invoice_sale(arguments: dict) -> dict:
+def _create_no_invoice_sale_write(arguments: dict) -> dict:
     """无票销售：与 HTTP 同一个 CreateNoInvoiceSale 命令入口。"""
     from commands.orders import CreateNoInvoiceSale, audit_rejected_no_invoice_sale
     from schemas.order import NoInvoiceSaleCreate
@@ -462,6 +536,46 @@ def create_no_invoice_sale(arguments: dict) -> dict:
     result = _no_invoice_command(CreateNoInvoiceSale, audit_rejected_no_invoice_sale, data)
     return {"ok": True, "operation": "create_no_invoice_sale",
             "result": _safe_serialize(result)}
+
+
+CREATE_NO_INVOICE_PURCHASE_HINT = (
+    "无票采购入库生成采购凭证并增加库存，但没有发票，进项税不能抵扣。"
+)
+
+CREATE_NO_INVOICE_PURCHASE = tool_spec.WriteTool(
+    operation="create_no_invoice_purchase",
+    prepare=_passthrough_prepare,
+    preview=_impact_preview(CREATE_NO_INVOICE_PURCHASE_HINT),
+    execute=lambda payload: _create_no_invoice_purchase_write(
+        _strip_envelope(payload["arguments"])),
+    shape=lambda result, payload: result,
+    hint=CREATE_NO_INVOICE_PURCHASE_HINT,
+)
+
+
+def create_no_invoice_purchase(arguments: dict) -> dict:
+    """无票采购入库：与 HTTP 同一个 CreateNoInvoicePurchase 命令入口。"""
+    return tool_spec.run(CREATE_NO_INVOICE_PURCHASE, arguments)
+
+
+CREATE_NO_INVOICE_SALE_HINT = (
+    "无票销售生成销售凭证并扣减库存，但没有销项发票，收入仍需申报。"
+)
+
+CREATE_NO_INVOICE_SALE = tool_spec.WriteTool(
+    operation="create_no_invoice_sale",
+    prepare=_passthrough_prepare,
+    preview=_impact_preview(CREATE_NO_INVOICE_SALE_HINT),
+    execute=lambda payload: _create_no_invoice_sale_write(
+        _strip_envelope(payload["arguments"])),
+    shape=lambda result, payload: result,
+    hint=CREATE_NO_INVOICE_SALE_HINT,
+)
+
+
+def create_no_invoice_sale(arguments: dict) -> dict:
+    """无票销售：与 HTTP 同一个 CreateNoInvoiceSale 命令入口。"""
+    return tool_spec.run(CREATE_NO_INVOICE_SALE, arguments)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -516,101 +630,185 @@ def _order_after_write(order_type: str, order_id: int):
     return tool_dispatcher.run_readonly(_read)
 
 
+CANCEL_PURCHASE_ORDER_HINT = (
+    "采购单已取消：原单保留为 cancelled（不物理删除，审计轨迹留着）；"
+    "已入账的采购凭证被冲红、库存按原入库数量退回；"
+    "关联付款记录一并红冲，这是账务冲销，不等于钱已经退给对方。"
+)
+
+
+def _cancel_purchase_order_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "order_id": _order_id_argument(arguments, "采购单")}
+
+
+def _cancel_purchase_order_execute(payload: dict):
+    from commands.orders import CancelOrder
+    return tool_dispatcher.execute_command(
+        CancelOrder, order_type="purchase", order_id=payload["order_id"])
+
+
+def _cancel_purchase_order_shape(result, payload: dict) -> dict:
+    order_id = payload["order_id"]
+    return {"ok": True, "operation": "cancel_purchase_order",
+            "order_id": order_id,
+            "order": _order_after_write("purchase", order_id),
+            "result": _safe_serialize(result)}
+
+
+CANCEL_PURCHASE_ORDER = tool_spec.WriteTool(
+    operation="cancel_purchase_order",
+    prepare=_cancel_purchase_order_prepare,
+    preview=_impact_preview(CANCEL_PURCHASE_ORDER_HINT),
+    execute=_cancel_purchase_order_execute,
+    shape=_cancel_purchase_order_shape,
+    hint=CANCEL_PURCHASE_ORDER_HINT,
+)
+
+
 def cancel_purchase_order(arguments: dict) -> dict:
     """取消采购单：与 HTTP 同一个 CancelOrder 命令入口。"""
-    from commands.orders import CancelOrder
+    return tool_spec.run(CANCEL_PURCHASE_ORDER, arguments)
 
-    order_id = _order_id_argument(arguments, "采购单")
-    result = tool_dispatcher.execute_command(
-        CancelOrder, order_type="purchase", order_id=order_id)
-    return {
-        "ok": True,
-        "operation": "cancel_purchase_order",
-        "order_id": order_id,
-        "order": _order_after_write("purchase", order_id),
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "采购单已取消：原单保留为 cancelled（不物理删除，审计轨迹留着）；"
-            "已入账的采购凭证被冲红、库存按原入库数量退回；"
-            "关联付款记录一并红冲，这是账务冲销，不等于钱已经退给对方。"
-        ),
-    }
+
+CANCEL_SALE_ORDER_HINT = (
+    "销售单已取消：原单保留为 cancelled（不物理删除，审计轨迹留着）；"
+    "已入账的销售凭证被冲红、库存按原出库数量回补；"
+    "关联收款记录一并红冲，这是账务冲销，不等于钱已经退给客户。"
+)
+
+
+def _cancel_sale_order_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "order_id": _order_id_argument(arguments, "销售单")}
+
+
+def _cancel_sale_order_execute(payload: dict):
+    from commands.orders import CancelOrder
+    return tool_dispatcher.execute_command(
+        CancelOrder, order_type="sale", order_id=payload["order_id"])
+
+
+def _cancel_sale_order_shape(result, payload: dict) -> dict:
+    order_id = payload["order_id"]
+    return {"ok": True, "operation": "cancel_sale_order",
+            "order_id": order_id,
+            "order": _order_after_write("sale", order_id),
+            "result": _safe_serialize(result)}
+
+
+CANCEL_SALE_ORDER = tool_spec.WriteTool(
+    operation="cancel_sale_order",
+    prepare=_cancel_sale_order_prepare,
+    preview=_impact_preview(CANCEL_SALE_ORDER_HINT),
+    execute=_cancel_sale_order_execute,
+    shape=_cancel_sale_order_shape,
+    hint=CANCEL_SALE_ORDER_HINT,
+)
 
 
 def cancel_sale_order(arguments: dict) -> dict:
     """取消销售单：与 HTTP 同一个 CancelOrder 命令入口。"""
-    from commands.orders import CancelOrder
-
-    order_id = _order_id_argument(arguments, "销售单")
-    result = tool_dispatcher.execute_command(
-        CancelOrder, order_type="sale", order_id=order_id)
-    return {
-        "ok": True,
-        "operation": "cancel_sale_order",
-        "order_id": order_id,
-        "order": _order_after_write("sale", order_id),
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "销售单已取消：原单保留为 cancelled（不物理删除，审计轨迹留着）；"
-            "已入账的销售凭证被冲红、库存按原出库数量回补；"
-            "关联收款记录一并红冲，这是账务冲销，不等于钱已经退给客户。"
-        ),
-    }
+    return tool_spec.run(CANCEL_SALE_ORDER, arguments)
 
 
-def return_purchase_order(arguments: dict) -> dict:
-    """采购退货：与 HTTP 同一个 ReturnOrder 命令入口。"""
-    from commands.orders import ReturnOrder
+RETURN_PURCHASE_ORDER_HINT = (
+    "采购退货已记账：原单状态保留（不改成 cancelled），本次只冲红对应部分——"
+    "库存按原采购成本退回、应付冲减、进项税额转出；"
+    "付款不自动冲销，需要退款时另走 reverse_payment。"
+)
+
+
+def _return_purchase_order_prepare(arguments: dict) -> dict:
     from schemas.order import PurchaseReturnCreate
 
     order_id = _order_id_argument(arguments, "采购单")
     data = _return_input(PurchaseReturnCreate, arguments)
     items = [{"product_id": it.product_id, "quantity": it.quantity} for it in data.items]
-    result = tool_dispatcher.execute_command(
-        ReturnOrder, order_type="purchase", order_id=order_id,
-        return_date=data.return_date, reason=data.reason, items=items)
-    return {
-        "ok": True,
-        "operation": "return_purchase_order",
-        "order_id": order_id,
-        "returned_items": items,
-        "order": _order_after_write("purchase", order_id),
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "采购退货已记账：原单状态保留（不改成 cancelled），本次只冲红对应部分——"
-            "库存按原采购成本退回、应付冲减、进项税额转出；"
-            "付款不自动冲销，需要退款时另走 reverse_payment。"
-        ),
-    }
+    return {"arguments": arguments, "order_id": order_id, "data": data, "items": items}
 
 
-def return_sale_order(arguments: dict) -> dict:
-    """销售退货：与 HTTP 同一个 ReturnOrder 命令入口。"""
+def _return_purchase_order_execute(payload: dict):
     from commands.orders import ReturnOrder
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
+        ReturnOrder, order_type="purchase", order_id=payload["order_id"],
+        return_date=data.return_date, reason=data.reason, items=payload["items"])
+
+
+def _return_purchase_order_shape(result, payload: dict) -> dict:
+    order_id = payload["order_id"]
+    return {"ok": True, "operation": "return_purchase_order",
+            "order_id": order_id,
+            "returned_items": payload["items"],
+            "order": _order_after_write("purchase", order_id),
+            "result": _safe_serialize(result)}
+
+
+RETURN_PURCHASE_ORDER = tool_spec.WriteTool(
+    operation="return_purchase_order",
+    prepare=_return_purchase_order_prepare,
+    preview=_impact_preview(RETURN_PURCHASE_ORDER_HINT),
+    execute=_return_purchase_order_execute,
+    shape=_return_purchase_order_shape,
+    hint=RETURN_PURCHASE_ORDER_HINT,
+)
+
+
+def return_purchase_order(arguments: dict) -> dict:
+    """采购退货：与 HTTP 同一个 ReturnOrder 命令入口。"""
+    return tool_spec.run(RETURN_PURCHASE_ORDER, arguments)
+
+
+RETURN_SALE_ORDER_HINT = (
+    "销售退货已记账：原单状态保留（不改成 cancelled），本次只冲红对应部分——"
+    "库存回补、收入与成本冲红；"
+    "没传 red_invoice_id 时税额是预计数、红票待取得，不能当成已开红票；"
+    "收款不自动冲销，需要退款时另走 reverse_receipt。"
+)
+
+
+def _return_sale_order_prepare(arguments: dict) -> dict:
     from schemas.order import SaleReturnCreate
 
     order_id = _order_id_argument(arguments, "销售单")
     data = _return_input(SaleReturnCreate, arguments)
     items = [{"product_id": it.product_id, "quantity": it.quantity} for it in data.items]
-    result = tool_dispatcher.execute_command(
-        ReturnOrder, order_type="sale", order_id=order_id,
-        return_date=data.return_date, reason=data.reason, items=items,
+    return {"arguments": arguments, "order_id": order_id, "data": data, "items": items}
+
+
+def _return_sale_order_execute(payload: dict):
+    from commands.orders import ReturnOrder
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
+        ReturnOrder, order_type="sale", order_id=payload["order_id"],
+        return_date=data.return_date, reason=data.reason, items=payload["items"],
         red_invoice_id=data.red_invoice_id)
-    return {
-        "ok": True,
-        "operation": "return_sale_order",
-        "order_id": order_id,
-        "returned_items": items,
-        "order": _order_after_write("sale", order_id),
-        "return_tax_info": _safe_serialize(getattr(result, "return_tax_info", {})),
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "销售退货已记账：原单状态保留（不改成 cancelled），本次只冲红对应部分——"
-            "库存回补、收入与成本冲红；"
-            "没传 red_invoice_id 时税额是预计数、红票待取得，不能当成已开红票；"
-            "收款不自动冲销，需要退款时另走 reverse_receipt。"
-        ),
-    }
+
+
+def _return_sale_order_shape(result, payload: dict) -> dict:
+    order_id = payload["order_id"]
+    return {"ok": True, "operation": "return_sale_order",
+            "order_id": order_id,
+            "returned_items": payload["items"],
+            "order": _order_after_write("sale", order_id),
+            "return_tax_info": _safe_serialize(getattr(result, "return_tax_info", {})),
+            "result": _safe_serialize(result)}
+
+
+RETURN_SALE_ORDER = tool_spec.WriteTool(
+    operation="return_sale_order",
+    prepare=_return_sale_order_prepare,
+    preview=_impact_preview(RETURN_SALE_ORDER_HINT),
+    execute=_return_sale_order_execute,
+    shape=_return_sale_order_shape,
+    hint=RETURN_SALE_ORDER_HINT,
+)
+
+
+def return_sale_order(arguments: dict) -> dict:
+    """销售退货：与 HTTP 同一个 ReturnOrder 命令入口。"""
+    return tool_spec.run(RETURN_SALE_ORDER, arguments)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -682,16 +880,29 @@ def _inventory_after_adjust(product_id: int):
     return _safe_serialize(tool_dispatcher.run_readonly(_read))
 
 
-def adjust_inventory(arguments: dict) -> dict:
-    """库存盘点调整：与 HTTP 同一个 AdjustInventory 命令入口。"""
-    from commands.product_commands import AdjustInventory
+ADJUST_INVENTORY_HINT = (
+    "库存已调整：盘盈/盘亏金额先挂 1901 待处理财产损溢过渡，不直接进损益；"
+    "approved=true 时已在同一事务内完成 1901 → 损益/应收转销（不可逆）；"
+    "approved=false 时要转销必须另调 approve_inventory_adjustment，并带上本次返回的 adjustment_id。"
+    "期初建账补存货不是本工具的用途：那会把业主自有存货记成盘盈，转销后冲减管理费用、虚增利润；"
+    "期初请用 create_opening_balance。"
+)
+
+
+def _adjust_inventory_prepare(arguments: dict) -> dict:
     from schemas.order import InventoryAdjust
 
     product_id = _product_id_argument(arguments)
     data = _inventory_input(InventoryAdjust, arguments, "库存调整")
+    return {"arguments": arguments, "product_id": product_id, "data": data}
+
+
+def _adjust_inventory_execute(payload: dict):
+    from commands.product_commands import AdjustInventory
+    data = payload["data"]
     inv = tool_dispatcher.execute_command(
         AdjustInventory,
-        product_id=product_id,
+        product_id=payload["product_id"],
         quantity=data.quantity,
         adjust_date=data.adjust_date,
         reason=data.reason,
@@ -699,58 +910,81 @@ def adjust_inventory(arguments: dict) -> dict:
         approved=data.approved,
         disposition=data.disposition,
         gain_account_code=data.gain_account_code,
-        # 确认闸的令牌随参数回顾：MCP server 也会把它放进上下文，这里显式传一份，
-        # 让不经 server 的直调（测试、脚本）走同一条放行路径。
-        confirm_token=arguments.get("confirm_token"),
+        confirm_token=payload["arguments"].get("confirm_token"),
     )
     if not inv:
-        raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
-    return {
-        "ok": True,
-        "operation": "adjust_inventory",
-        "product_id": product_id,
-        # 调整单号是审批转销的唯一凭据（HTTP 侧同一份回执字段 adjustment_id）
-        "adjustment_id": getattr(inv, "adjustment_id", None),
-        "inventory": _inventory_after_adjust(product_id),
-        "accounting_hint": (
-            "库存已调整：盘盈/盘亏金额先挂 1901 待处理财产损溢过渡，不直接进损益；"
-            "approved=true 时已在同一事务内完成 1901 → 损益/应收转销（不可逆）；"
-            "approved=false 时要转销必须另调 approve_inventory_adjustment，并带上本次返回的 adjustment_id。"
-            "期初建账补存货不是本工具的用途：那会把业主自有存货记成盘盈，转销后冲减管理费用、虚增利润；"
-            "期初请用 create_opening_balance。"
-        ),
-    }
+        raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
+                            data={"product_id": payload["product_id"]})
+    return inv
 
 
-def approve_inventory_adjustment(arguments: dict) -> dict:
-    """盘盈盘亏审批转销：与 HTTP 同一个 ApproveInventoryAdjustment 命令入口。"""
-    from commands.product_commands import ApproveInventoryAdjustment
+def _adjust_inventory_shape(result, payload: dict) -> dict:
+    product_id = payload["product_id"]
+    return {"ok": True, "operation": "adjust_inventory",
+            "product_id": product_id,
+            "adjustment_id": getattr(result, "adjustment_id", None),
+            "inventory": _inventory_after_adjust(product_id)}
+
+
+ADJUST_INVENTORY = tool_spec.WriteTool(
+    operation="adjust_inventory",
+    prepare=_adjust_inventory_prepare,
+    preview=_impact_preview(ADJUST_INVENTORY_HINT),
+    execute=_adjust_inventory_execute,
+    shape=_adjust_inventory_shape,
+    hint=ADJUST_INVENTORY_HINT,
+)
+
+
+def adjust_inventory(arguments: dict) -> dict:
+    """库存盘点调整：与 HTTP 同一个 AdjustInventory 命令入口。"""
+    return tool_spec.run(ADJUST_INVENTORY, arguments)
+
+
+APPROVE_INVENTORY_ADJUSTMENT_HINT = (
+    "审批转销已完成：1901 待处理财产损溢上的过渡金额已转到损益/应收科目；"
+    "转销不可逆，也没有对应的撤销工具；本次操作不改库存数量。"
+)
+
+
+def _approve_inventory_adjustment_prepare(arguments: dict) -> dict:
     from schemas.order import InventoryApprove
 
     product_id = _product_id_argument(arguments)
     data = _inventory_input(InventoryApprove, arguments, "库存审批转销")
-    result = tool_dispatcher.execute_command(
+    return {"arguments": arguments, "product_id": product_id, "data": data}
+
+
+def _approve_inventory_adjustment_execute(payload: dict):
+    from commands.product_commands import ApproveInventoryAdjustment
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
         ApproveInventoryAdjustment,
-        product_id=product_id,
+        product_id=payload["product_id"],
         adj_id=data.adj_id,
         disposition=data.disposition,
         approve_date=data.approve_date,
         gain_account_code=data.gain_account_code,
-        confirm_token=arguments.get("confirm_token"),
+        confirm_token=payload["arguments"].get("confirm_token"),
     )
-    return {
-        "ok": True,
-        "operation": "approve_inventory_adjustment",
-        "product_id": product_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "审批转销已完成：1901 待处理财产损溢上的过渡金额已转到损益/应收科目；"
-            "转销不可逆，也没有对应的撤销工具；本次操作不改库存数量。"
-        ),
-    }
 
 
-def save_report_version(arguments: dict) -> dict:
+APPROVE_INVENTORY_ADJUSTMENT = tool_spec.WriteTool(
+    operation="approve_inventory_adjustment",
+    prepare=_approve_inventory_adjustment_prepare,
+    preview=_impact_preview(APPROVE_INVENTORY_ADJUSTMENT_HINT),
+    execute=_approve_inventory_adjustment_execute,
+    extra=lambda result, payload: {"product_id": payload["product_id"]},
+    hint=APPROVE_INVENTORY_ADJUSTMENT_HINT,
+)
+
+
+def approve_inventory_adjustment(arguments: dict) -> dict:
+    """盘盈盘亏审批转销：与 HTTP 同一个 ApproveInventoryAdjustment 命令入口。"""
+    return tool_spec.run(APPROVE_INVENTORY_ADJUSTMENT, arguments)
+
+
+def _save_report_version_write(arguments: dict) -> dict:
     """保存用户明确口径的本地报表快照，不表示已报送。"""
     from commands.report_version_commands import SaveReportVersion
     from schemas.report_version import ReportVersionCreate, parse_version_input
@@ -758,7 +992,16 @@ def save_report_version(arguments: dict) -> dict:
     return tool_dispatcher.execute_command(SaveReportVersion, data=data)
 
 
-def attach_report_evidence(arguments: dict) -> dict:
+SAVE_REPORT_VERSION_HINT = "只保存报表快照，不导出、不报送、不缴款、不入账。"
+
+SAVE_REPORT_VERSION = _direct_write("save_report_version", SAVE_REPORT_VERSION_HINT, _save_report_version_write)
+
+
+def save_report_version(arguments: dict) -> dict:
+    return tool_spec.run(SAVE_REPORT_VERSION, arguments)
+
+
+def _attach_report_evidence_write(arguments: dict) -> dict:
     """读取明确原件路径并登记到固定版本，候选不作为指令或已确认结果。"""
     from schemas.report_evidence import AttachReportEvidenceInput, parse_evidence_input
     from commands.report_evidence_commands import AttachReportEvidence
@@ -769,7 +1012,16 @@ def attach_report_evidence(arguments: dict) -> dict:
         kind=data.kind, content=content, filename=filename)
 
 
-def review_report_evidence(arguments: dict) -> dict:
+ATTACH_REPORT_EVIDENCE_HINT = "只登记原件关联，不改变报表数值、不表示已报送。"
+
+ATTACH_REPORT_EVIDENCE = _direct_write("attach_report_evidence", ATTACH_REPORT_EVIDENCE_HINT, _attach_report_evidence_write)
+
+
+def attach_report_evidence(arguments: dict) -> dict:
+    return tool_spec.run(ATTACH_REPORT_EVIDENCE, arguments)
+
+
+def _review_report_evidence_write(arguments: dict) -> dict:
     """追加用户核对过的明确事实，不从文字候选推定成功。"""
     from schemas.report_evidence import ReviewReportEvidence, parse_evidence_input
     from commands.report_evidence_commands import ReviewReportEvidenceCommand
@@ -777,12 +1029,30 @@ def review_report_evidence(arguments: dict) -> dict:
         data=parse_evidence_input(ReviewReportEvidence, arguments))
 
 
-def declare_report_submission(arguments: dict) -> dict:
+REVIEW_REPORT_EVIDENCE_HINT = "只追加核对结果，不改账、不标记报送成功或缴款。"
+
+REVIEW_REPORT_EVIDENCE = _direct_write("review_report_evidence", REVIEW_REPORT_EVIDENCE_HINT, _review_report_evidence_write)
+
+
+def review_report_evidence(arguments: dict) -> dict:
+    return tool_spec.run(REVIEW_REPORT_EVIDENCE, arguments)
+
+
+def _declare_report_submission_write(arguments: dict) -> dict:
     """仅记录用户报送声明，不替代外部回执。"""
     from schemas.report_evidence import DeclareReportSubmission, parse_evidence_input
     from commands.report_evidence_commands import DeclareReportSubmissionCommand
     return tool_dispatcher.execute_command(DeclareReportSubmissionCommand,
         data=parse_evidence_input(DeclareReportSubmission, arguments))
+
+
+DECLARE_REPORT_SUBMISSION_HINT = "只记录用户报送声明，不产生税务回执或凭证。"
+
+DECLARE_REPORT_SUBMISSION = _direct_write("declare_report_submission", DECLARE_REPORT_SUBMISSION_HINT, _declare_report_submission_write)
+
+
+def declare_report_submission(arguments: dict) -> dict:
+    return tool_spec.run(DECLARE_REPORT_SUBMISSION, arguments)
 
 
 def preview_report_version_export(arguments: dict) -> dict:
@@ -798,7 +1068,7 @@ def preview_report_version_export(arguments: dict) -> dict:
     return tool_dispatcher.run_readonly(read)
 
 
-def export_report_version(arguments: dict) -> dict:
+def _export_report_version_write(arguments: dict) -> dict:
     """保存已回读核对的固定版本文件，返回软件原件下载入口而非报送成功。"""
     from schemas.report_evidence import ExportReportVersionInput, parse_evidence_input
     from services.report_local_file import read_selected_file
@@ -808,6 +1078,15 @@ def export_report_version(arguments: dict) -> dict:
     result = tool_dispatcher.execute_command(ExportSavedReport, version_id=data.version_id,
         template_content=content, template_filename=filename, expected_fingerprint=data.expected_fingerprint)
     return {key: value for key, value in result.items() if key != 'content'}
+
+
+EXPORT_REPORT_VERSION_HINT = "只导出并保存文件副本，不代表已申报、已受理或已缴款。"
+
+EXPORT_REPORT_VERSION = _direct_write("export_report_version", EXPORT_REPORT_VERSION_HINT, _export_report_version_write)
+
+
+def export_report_version(arguments: dict) -> dict:
+    return tool_spec.run(EXPORT_REPORT_VERSION, arguments)
 
 
 def get_report_version(arguments: dict) -> dict:
@@ -826,11 +1105,20 @@ def get_business_todos(arguments: dict) -> dict:
     return tool_dispatcher.run_readonly(list_business_todos, as_of=data.as_of)
 
 
-def save_todo_decision(arguments: dict) -> dict:
+def _save_todo_decision_write(arguments: dict) -> dict:
     """持久保存用户明确的暂缓、恢复或期限依据，不改变账务。"""
     from schemas.business_todo import TodoDecisionInput, parse_todo_input
     from commands.business_todo_commands import SaveTodoDecision
     return tool_dispatcher.execute_command(SaveTodoDecision, data=parse_todo_input(TodoDecisionInput, arguments))
+
+
+SAVE_TODO_DECISION_HINT = "只保存待办决定，不改变余额或账务状态。"
+
+SAVE_TODO_DECISION = _direct_write("save_todo_decision", SAVE_TODO_DECISION_HINT, _save_todo_decision_write)
+
+
+def save_todo_decision(arguments: dict) -> dict:
+    return tool_spec.run(SAVE_TODO_DECISION, arguments)
 
 
 def get_financial_report(arguments: dict) -> dict:
@@ -907,7 +1195,7 @@ def get_report_fill_list(arguments: dict) -> dict:
         lambda db, aid: build_fill_list(db, aid, anchor=anchor, **kwargs))
 
 
-def decide_report_warning(arguments: dict) -> dict:
+def _decide_report_warning_write(arguments: dict) -> dict:
     """写入警告决定：只追加 TodoDecision，不自动改账或改本期数。"""
     from schemas.report_contract import ReportWarningDecisionInput
     from commands.report_contract_commands import DecideReportWarning
@@ -915,7 +1203,16 @@ def decide_report_warning(arguments: dict) -> dict:
     return tool_dispatcher.execute_command(DecideReportWarning, data=data)
 
 
-def save_report_baseline(arguments: dict) -> dict:
+DECIDE_REPORT_WARNING_HINT = "只追加警告决定，不自动改账或改本期数。"
+
+DECIDE_REPORT_WARNING = _direct_write("decide_report_warning", DECIDE_REPORT_WARNING_HINT, _decide_report_warning_write)
+
+
+def decide_report_warning(arguments: dict) -> dict:
+    return tool_spec.run(DECIDE_REPORT_WARNING, arguments)
+
+
+def _save_report_baseline_write(arguments: dict) -> dict:
     """保存历史基准决定；新修订必须用 supersedes_id，不覆盖旧决定。"""
     from schemas.report_contract import ReportBaselineCreate
     from commands.report_contract_commands import CreateReportBaseline
@@ -923,7 +1220,16 @@ def save_report_baseline(arguments: dict) -> dict:
     return tool_dispatcher.execute_command(CreateReportBaseline, data=data)
 
 
-def save_explanation_draft(arguments: dict) -> dict:
+SAVE_REPORT_BASELINE_HINT = "只保存历史基准决定，不覆盖旧决定、不改账。"
+
+SAVE_REPORT_BASELINE = _direct_write("save_report_baseline", SAVE_REPORT_BASELINE_HINT, _save_report_baseline_write)
+
+
+def save_report_baseline(arguments: dict) -> dict:
+    return tool_spec.run(SAVE_REPORT_BASELINE, arguments)
+
+
+def _save_explanation_draft_write(arguments: dict) -> dict:
     """保存说明草稿：可挂警告/基准，也可仅挂报表锚点或版本与报表行；不自动确认。"""
     from schemas.report_contract import ReportExplanationCreate
     from commands.report_contract_commands import CreateReportExplanation
@@ -931,12 +1237,30 @@ def save_explanation_draft(arguments: dict) -> dict:
     return tool_dispatcher.execute_command(CreateReportExplanation, data=data)
 
 
-def confirm_explanation_draft(arguments: dict) -> dict:
+SAVE_EXPLANATION_DRAFT_HINT = "只保存说明草稿，不确认、不改账。"
+
+SAVE_EXPLANATION_DRAFT = _direct_write("save_explanation_draft", SAVE_EXPLANATION_DRAFT_HINT, _save_explanation_draft_write)
+
+
+def save_explanation_draft(arguments: dict) -> dict:
+    return tool_spec.run(SAVE_EXPLANATION_DRAFT, arguments)
+
+
+def _confirm_explanation_draft_write(arguments: dict) -> dict:
     """确认说明草稿；确认后不可改，只能新增修订。"""
     from schemas.report_contract import ReportExplanationConfirm
     from commands.report_contract_commands import ConfirmReportExplanation
     data = _contract_model(ReportExplanationConfirm, arguments)
     return tool_dispatcher.execute_command(ConfirmReportExplanation, data=data)
+
+
+CONFIRM_EXPLANATION_DRAFT_HINT = "确认说明草稿后不可改；不改变报表金额或凭证。"
+
+CONFIRM_EXPLANATION_DRAFT = _direct_write("confirm_explanation_draft", CONFIRM_EXPLANATION_DRAFT_HINT, _confirm_explanation_draft_write)
+
+
+def confirm_explanation_draft(arguments: dict) -> dict:
+    return tool_spec.run(CONFIRM_EXPLANATION_DRAFT, arguments)
 
 
 def get_connection_context(arguments: dict) -> dict:
@@ -972,7 +1296,7 @@ def set_current_account(arguments: dict) -> dict:
 # ══════════════════════════════════════════════════════════════
 # 2-6. 基础数据: setup_basic_data / list_*
 # ══════════════════════════════════════════════════════════════
-def setup_basic_data(arguments: dict) -> dict:
+def _setup_basic_data_write(arguments: dict) -> dict:
     """建立基础数据 (商品/客户/供应商/银行账户)。
 
     对应 sim helpers.setup_basic_data。
@@ -1065,13 +1389,22 @@ def setup_basic_data(arguments: dict) -> dict:
 
     # setup_basic_data 写的是主数据 (商品/客户/供应商/银行账户)，没有对应 Command，
     # 走 run_write 自带事务与写权限。账本已在上面解析过，显式传入避免重复解析。
-    result = tool_dispatcher.run_write(_create, account_id=account_id)
-    return {
-        "ok": True,
-        "operation": "setup_basic_data",
-        "result": result,
-        "accounting_hint": "基础数据创建不生成会计凭证, 仅建立主数据。",
-    }
+    return tool_dispatcher.run_write(_create, account_id=account_id)
+
+
+SETUP_BASIC_DATA_HINT = "只建立商品/客户/供应商/银行账户主数据，不生成会计凭证。"
+
+SETUP_BASIC_DATA = tool_spec.WriteTool(
+    operation="setup_basic_data",
+    prepare=_passthrough_prepare,
+    preview=_impact_preview(SETUP_BASIC_DATA_HINT),
+    execute=lambda payload: _setup_basic_data_write(_strip_envelope(payload["arguments"])),
+    hint=SETUP_BASIC_DATA_HINT,
+)
+
+
+def setup_basic_data(arguments: dict) -> dict:
+    return tool_spec.run(SETUP_BASIC_DATA, arguments)
 
 
 @reads(Product.purchase_price_l3)
@@ -1218,6 +1551,14 @@ def _sale_order_prepare(arguments: dict) -> dict:
             "face": face, "warnings": date_warnings}
 
 
+SALE_ORDER_WITH_INVOICE_HINT = (
+    "发票驱动: 先登记收件草稿再正式入账, 自动生成销售单。"
+    "会计影响: 借:应收账款 贷:主营业务收入+应交税费-销项税额。"
+    "实物商品 (track_inventory=True) 还会: 借:主营业务成本 贷:库存商品 (按 unit_cost 加权平均)。"
+    "服务类商品 (track_inventory=False) 不结转成本。"
+)
+
+
 def _sale_order_preview(payload: dict) -> tool_spec.Preview:
     face = payload["face"]
     return tool_spec.Preview(
@@ -1233,11 +1574,7 @@ def _sale_order_preview(payload: dict) -> tool_spec.Preview:
             "invoice_type": face["invoice_type"],
             "warnings": payload["warnings"],
         },
-        accounting_hint=(
-            "会计影响: 借:应收账款 贷:主营业务收入+应交税费-销项税额。"
-            "实物商品 (track_inventory=True) 还会: 借:主营业务成本 贷:库存商品 (按 unit_cost 加权平均)。"
-            "服务类商品 (track_inventory=False) 不结转成本。"
-        ),
+        accounting_hint=SALE_ORDER_WITH_INVOICE_HINT,
     )
 
 
@@ -1287,12 +1624,6 @@ def _sale_order_shape(result: dict, payload: dict) -> dict:
         "amount_without_tax": float(face["amount_without_tax"]),
         "tax_amount": float(face["tax_amount"]),
         "warnings": payload["warnings"],
-        "accounting_hint": (
-            "发票驱动: 先登记收件草稿再正式入账, 自动生成销售单。"
-            "会计影响: 借:应收账款 贷:主营业务收入+应交税费-销项税额。"
-            "实物商品还会: 借:主营业务成本 贷:库存商品 (按 unit_cost 加权平均); "
-            "服务类商品不结转成本。"
-        ),
     }
 
 
@@ -1302,6 +1633,7 @@ CREATE_SALE_ORDER_WITH_INVOICE = tool_spec.WriteTool(
     preview=_sale_order_preview,
     execute=_sale_order_execute,
     shape=_sale_order_shape,
+    hint=SALE_ORDER_WITH_INVOICE_HINT,
 )
 
 
@@ -1362,6 +1694,14 @@ def _purchase_order_prepare(arguments: dict) -> dict:
             "inventory_label": inventory_label, "warnings": date_warnings}
 
 
+def _purchase_order_hint(result, payload: dict) -> str:
+    return (
+        "发票驱动: 先登记收件草稿再正式入账, 自动生成采购单。"
+        f"会计影响: 借:{payload['inventory_label']} 借:应交税费-进项税额 贷:应付账款。"
+        "小规模纳税人进项税不可抵扣, 含税全额入库存成本。"
+    )
+
+
 def _purchase_order_preview(payload: dict) -> tool_spec.Preview:
     face = payload["face"]
     return tool_spec.Preview(
@@ -1379,10 +1719,7 @@ def _purchase_order_preview(payload: dict) -> tool_spec.Preview:
             "inventory_account_code": payload["inventory_account_code"],
             "warnings": payload["warnings"],
         },
-        accounting_hint=(
-            f"会计影响: 借:{payload['inventory_label']} 借:应交税费-进项税额 贷:应付账款。"
-            "小规模纳税人进项税不可抵扣, 含税全额入库存成本。"
-        ),
+        accounting_hint=_purchase_order_hint(None, payload),
     )
 
 
@@ -1435,11 +1772,6 @@ def _purchase_order_shape(result: dict, payload: dict) -> dict:
         "purpose": payload["purpose"],
         "inventory_account_code": payload["inventory_account_code"],
         "warnings": payload["warnings"],
-        "accounting_hint": (
-            "发票驱动: 先登记收件草稿再正式入账, 自动生成采购单。"
-            f"会计影响: 借:{payload['inventory_label']} 借:应交税费-进项税额 贷:应付账款。"
-            "小规模纳税人进项税不可抵扣, 含税全额入库存成本。"
-        ),
     }
 
 
@@ -1449,6 +1781,7 @@ CREATE_PURCHASE_ORDER_WITH_INVOICE = tool_spec.WriteTool(
     preview=_purchase_order_preview,
     execute=_purchase_order_execute,
     shape=_purchase_order_shape,
+    hint=_purchase_order_hint,
 )
 
 
@@ -3415,7 +3748,7 @@ def _partner_before_add(db, account_id: int, payload: dict, arguments: dict,
                 )
 
 
-def add_product(arguments: dict) -> dict:
+def _add_product_write(arguments: dict) -> dict:
     """新增单个商品 (写操作)。
 
     参数:
@@ -3443,7 +3776,16 @@ def add_product(arguments: dict) -> dict:
                               before_add=_product_before_add)
 
 
-def add_customer(arguments: dict) -> dict:
+ADD_PRODUCT_HINT = "只建立商品主数据，不生成凭证、不动库存。"
+
+ADD_PRODUCT = _direct_write("add_product", ADD_PRODUCT_HINT, _add_product_write)
+
+
+def add_product(arguments: dict) -> dict:
+    return tool_spec.run(ADD_PRODUCT, arguments)
+
+
+def _add_customer_write(arguments: dict) -> dict:
     """新增单个客户 (写操作)。
 
     参数:
@@ -3465,7 +3807,16 @@ def add_customer(arguments: dict) -> dict:
                               _build, before_add=_check)
 
 
-def add_supplier(arguments: dict) -> dict:
+ADD_CUSTOMER_HINT = "只建立客户主数据，不生成凭证。"
+
+ADD_CUSTOMER = _direct_write("add_customer", ADD_CUSTOMER_HINT, _add_customer_write)
+
+
+def add_customer(arguments: dict) -> dict:
+    return tool_spec.run(ADD_CUSTOMER, arguments)
+
+
+def _add_supplier_write(arguments: dict) -> dict:
     """新增单个供应商 (写操作)。
 
     参数:
@@ -3487,7 +3838,16 @@ def add_supplier(arguments: dict) -> dict:
                               _build, before_add=_check)
 
 
-def add_bank_account(arguments: dict) -> dict:
+ADD_SUPPLIER_HINT = "只建立供应商主数据，不生成凭证。"
+
+ADD_SUPPLIER = _direct_write("add_supplier", ADD_SUPPLIER_HINT, _add_supplier_write)
+
+
+def add_supplier(arguments: dict) -> dict:
+    return tool_spec.run(ADD_SUPPLIER, arguments)
+
+
+def _add_bank_account_write(arguments: dict) -> dict:
     """新增单个银行账户 (写操作)。
 
     开户余额固定为 0：期初银行存款必须走期初余额流程（自动过账到 1002），
@@ -3521,6 +3881,15 @@ def add_bank_account(arguments: dict) -> dict:
     # 首个账户同步期初银行存款并写审计；直插 ORM 会漏掉 balance_l4 与审计。
     result = tool_dispatcher.execute_command(CreateBankAccount, data=data)
     return {"ok": True, "bank_account": _safe_serialize(result)}
+
+
+ADD_BANK_ACCOUNT_HINT = "只建立银行账户，开户余额为 0；期初存款另走期初余额。"
+
+ADD_BANK_ACCOUNT = _direct_write("add_bank_account", ADD_BANK_ACCOUNT_HINT, _add_bank_account_write)
+
+
+def add_bank_account(arguments: dict) -> dict:
+    return tool_spec.run(ADD_BANK_ACCOUNT, arguments)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -4545,8 +4914,13 @@ def _ledger_payload(model, arguments: dict, path_params: tuple, label: str):
         ) from None
 
 
-def create_opening_balance(arguments: dict) -> dict:
-    """创建期初余额（与网页 POST /api/opening-balances 同一个命令入口）。"""
+CREATE_OPENING_BALANCE_HINT = (
+    "期初余额是账套起点的事实，不是当期业务；只落期初与科目余额，不产生业务凭证。"
+    "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
+)
+
+
+def _create_opening_balance_prepare(arguments: dict) -> dict:
     from commands.finance_commands import CreateOpeningBalance
     from schemas.finance import OpeningBalanceCreate
 
@@ -4567,9 +4941,13 @@ def create_opening_balance(arguments: dict) -> dict:
             data={"details": "期初余额全部为 0，请确认是否遗漏了数据。若确实为 0，请至少填写一项非零记录。"},
             ai_instruction="STOP_RETRYING. 全零期初通常意味着漏传数据，请与用户逐项核对余额后再提交。",
         )
+    return {"arguments": arguments, "data": data, "command": CreateOpeningBalance}
 
-    result = tool_dispatcher.execute_command(
-        CreateOpeningBalance,
+
+def _create_opening_balance_execute(payload: dict):
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
+        payload["command"],
         date=data.date,
         cash_balance=data.cash_balance,
         bank_balance=data.bank_balance,
@@ -4586,32 +4964,51 @@ def create_opening_balance(arguments: dict) -> dict:
         retained_earnings=data.retained_earnings,
         force=data.force,
     )
-    return {
-        "ok": True,
-        "operation": "create_opening_balance",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "期初余额是账套起点的事实，不是当期业务；只落期初与科目余额，不产生业务凭证。"
-            "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
-        ),
-    }
+
+
+CREATE_OPENING_BALANCE = tool_spec.WriteTool(
+    operation="create_opening_balance",
+    prepare=_create_opening_balance_prepare,
+    preview=_impact_preview(CREATE_OPENING_BALANCE_HINT),
+    execute=_create_opening_balance_execute,
+    hint=CREATE_OPENING_BALANCE_HINT,
+)
+
+
+def create_opening_balance(arguments: dict) -> dict:
+    """创建期初余额（与网页 POST /api/opening-balances 同一个命令入口）。"""
+    return tool_spec.run(CREATE_OPENING_BALANCE, arguments)
+
+
+RECORD_HISTORICAL_TAX_EVIDENCE_HINT = (
+    "只存事实，不申报、不过账、不生成凭证；缺失的日期与金额保持为空标待核，不要用 0 顶替。"
+)
+
+
+def _record_historical_tax_evidence_prepare(arguments: dict) -> dict:
+    from schemas.tax_evidence import HistoricalTaxEvidenceInput
+    return {"arguments": arguments,
+            "data": _ledger_payload(HistoricalTaxEvidenceInput, arguments, (), "历史税务证据")}
+
+
+def _record_historical_tax_evidence_execute(payload: dict):
+    from commands.tax_evidence_commands import RecordHistoricalTaxEvidence
+    return tool_dispatcher.execute_command(
+        RecordHistoricalTaxEvidence, data=payload["data"])
+
+
+RECORD_HISTORICAL_TAX_EVIDENCE = tool_spec.WriteTool(
+    operation="record_historical_tax_evidence",
+    prepare=_record_historical_tax_evidence_prepare,
+    preview=_impact_preview(RECORD_HISTORICAL_TAX_EVIDENCE_HINT),
+    execute=_record_historical_tax_evidence_execute,
+    hint=RECORD_HISTORICAL_TAX_EVIDENCE_HINT,
+)
 
 
 def record_historical_tax_evidence(arguments: dict) -> dict:
     """登记历史税务证据（与网页 POST /api/historical-tax-evidence 同一个命令入口）。"""
-    from commands.tax_evidence_commands import RecordHistoricalTaxEvidence
-    from schemas.tax_evidence import HistoricalTaxEvidenceInput
-
-    data = _ledger_payload(HistoricalTaxEvidenceInput, arguments, (), "历史税务证据")
-    result = tool_dispatcher.execute_command(RecordHistoricalTaxEvidence, data=data)
-    return {
-        "ok": True,
-        "operation": "record_historical_tax_evidence",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "只存事实，不申报、不过账、不生成凭证；缺失的日期与金额保持为空标待核，不要用 0 顶替。"
-        ),
-    }
+    return tool_spec.run(RECORD_HISTORICAL_TAX_EVIDENCE, arguments)
 
 
 CREATE_CASH_FLOW_HINT = (
@@ -4698,8 +5095,7 @@ def _reverse_cash_flow_execute(payload: dict):
 
 def _reverse_cash_flow_shape(result, payload: dict) -> dict:
     return {"ok": True, "operation": "reverse_cash_flow",
-            "transaction_id": payload["transaction_id"],
-            "accounting_hint": REVERSE_CASH_FLOW_HINT}
+            "transaction_id": payload["transaction_id"]}
 
 
 REVERSE_CASH_FLOW = tool_spec.WriteTool(
@@ -4941,8 +5337,7 @@ def _reverse_bank_transaction_execute(payload: dict):
 
 def _reverse_bank_transaction_shape(result, payload: dict) -> dict:
     return {"ok": True, "operation": "reverse_bank_transaction",
-            "bank_transaction_id": payload["bank_transaction_id"],
-            "accounting_hint": REVERSE_BANK_TRANSACTION_HINT}
+            "bank_transaction_id": payload["bank_transaction_id"]}
 
 
 REVERSE_BANK_TRANSACTION = tool_spec.WriteTool(
@@ -5002,13 +5397,22 @@ def list_recurring_expense_gaps(arguments: dict) -> dict:
     }
 
 
-def create_recurring_expense_plan(arguments: dict) -> dict:
-    """登记周期费用计划（只写计划，不生成费用/凭证/流水）。"""
-    from commands.recurring_plan_commands import CreateRecurringPlan
+CREATE_RECURRING_EXPENSE_PLAN_HINT = (
+    "只写计划表，不生成费用、不生成凭证、不产生流水。"
+    "amount_kind=unknown 时金额必须留空，不要填 0（0 是金额值，不是「不知道」）。"
+)
 
+
+def _create_recurring_expense_plan_prepare(arguments: dict) -> dict:
     module = _recurring_plan_module()
     data = _ledger_payload(module.PlanCreateRequest, arguments, (), "登记周期费用计划")
-    result = tool_dispatcher.execute_command(
+    return {"arguments": arguments, "data": data}
+
+
+def _create_recurring_expense_plan_execute(payload: dict):
+    from commands.recurring_plan_commands import CreateRecurringPlan
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
         CreateRecurringPlan,
         category=data.category,
         functional_category=data.functional_category,
@@ -5021,39 +5425,58 @@ def create_recurring_expense_plan(arguments: dict) -> dict:
         request_id=data.request_id,
         payload_fingerprint="",
     )
-    return {
-        "ok": True,
-        "operation": "create_recurring_expense_plan",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "只写计划表，不生成费用、不生成凭证、不产生流水。"
-            "amount_kind=unknown 时金额必须留空，不要填 0（0 是金额值，不是「不知道」）。"
-        ),
-    }
 
 
-def decide_recurring_expense_period(arguments: dict) -> dict:
-    """用户显式判定某属期：不适用 / 确认未发生（不是把金额记成 0）。"""
-    from commands.recurring_plan_commands import MarkRecurringPlanPeriod
+CREATE_RECURRING_EXPENSE_PLAN = tool_spec.WriteTool(
+    operation="create_recurring_expense_plan",
+    prepare=_create_recurring_expense_plan_prepare,
+    preview=_impact_preview(CREATE_RECURRING_EXPENSE_PLAN_HINT),
+    execute=_create_recurring_expense_plan_execute,
+    hint=CREATE_RECURRING_EXPENSE_PLAN_HINT,
+)
 
+
+def create_recurring_expense_plan(arguments: dict) -> dict:
+    """登记周期费用计划（只写计划，不生成费用/凭证/流水）。"""
+    return tool_spec.run(CREATE_RECURRING_EXPENSE_PLAN, arguments)
+
+
+DECIDE_RECURRING_EXPENSE_PERIOD_HINT = (
+    "这是用户表态，不是程序推断：not_applicable 本月不适用 / missing 本月确认未发生。"
+    "已落实的费用仍由费用单自己入账，本判定不生成凭证。"
+)
+
+
+def _decide_recurring_expense_period_prepare(arguments: dict) -> dict:
     module = _recurring_plan_module()
     data = _ledger_payload(module.PlanPeriodMarkRequest, arguments, (), "判定周期费用属期")
-    result = tool_dispatcher.execute_command(
+    return {"arguments": arguments, "data": data}
+
+
+def _decide_recurring_expense_period_execute(payload: dict):
+    from commands.recurring_plan_commands import MarkRecurringPlanPeriod
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
         MarkRecurringPlanPeriod,
         plan_id=data.plan_id,
         period=data.period,
         state=data.state,
         notes=data.notes,
     )
-    return {
-        "ok": True,
-        "operation": "decide_recurring_expense_period",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "这是用户表态，不是程序推断：not_applicable 本月不适用 / missing 本月确认未发生。"
-            "已落实的费用仍由费用单自己入账，本判定不生成凭证。"
-        ),
-    }
+
+
+DECIDE_RECURRING_EXPENSE_PERIOD = tool_spec.WriteTool(
+    operation="decide_recurring_expense_period",
+    prepare=_decide_recurring_expense_period_prepare,
+    preview=_impact_preview(DECIDE_RECURRING_EXPENSE_PERIOD_HINT),
+    execute=_decide_recurring_expense_period_execute,
+    hint=DECIDE_RECURRING_EXPENSE_PERIOD_HINT,
+)
+
+
+def decide_recurring_expense_period(arguments: dict) -> dict:
+    """用户显式判定某属期：不适用 / 确认未发生（不是把金额记成 0）。"""
+    return tool_spec.run(DECIDE_RECURRING_EXPENSE_PERIOD, arguments)
 
 
 def _qualification_crud():
@@ -5062,11 +5485,21 @@ def _qualification_crud():
     return importlib.import_module("crud.finance.qualification")
 
 
-def add_qualification_fact(arguments: dict) -> dict:
-    """新增所属期小微资格事实行（与网页 POST /api/accounts/{id}/qualification-facts 同一入口）。"""
+ADD_QUALIFICATION_FACT_HINT = (
+    "只写所属期资格事实，不判优惠、不改账；资产金额值 + 单位（元/万元）必须成对传入，"
+    "缺失字段保持为空，不用 0 顶替。"
+)
+
+
+def _add_qualification_fact_prepare(arguments: dict) -> dict:
     from schemas.qualification import QualificationFactCreate
 
     data = _ledger_payload(QualificationFactCreate, arguments, (), "新增资格事实行")
+    return {"arguments": arguments, "data": data}
+
+
+def _add_qualification_fact_execute(payload: dict):
+    data = payload["data"]
     crud = _qualification_crud()
 
     def _write(db, account_id):
@@ -5078,24 +5511,39 @@ def add_qualification_fact(arguments: dict) -> dict:
         return row
 
     # expire_on_commit=False：commit 后还要序列化这一行，否则属性过期、AI 拿不到新建行 ID
-    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
-    return {
-        "ok": True,
-        "operation": "add_qualification_fact",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "只写所属期资格事实，不判优惠、不改账；资产金额值 + 单位（元/万元）必须成对传入，"
-            "缺失字段保持为空，不用 0 顶替。"
-        ),
-    }
+    return tool_dispatcher.run_write(_write, expire_on_commit=False)
 
 
-def update_qualification_fact(arguments: dict) -> dict:
-    """整行更新资格事实行（与网页 PUT /api/accounts/{id}/qualification-facts/{fact_id} 同一入口）。"""
+ADD_QUALIFICATION_FACT = tool_spec.WriteTool(
+    operation="add_qualification_fact",
+    prepare=_add_qualification_fact_prepare,
+    preview=_impact_preview(ADD_QUALIFICATION_FACT_HINT),
+    execute=_add_qualification_fact_execute,
+    hint=ADD_QUALIFICATION_FACT_HINT,
+)
+
+
+def add_qualification_fact(arguments: dict) -> dict:
+    """新增所属期小微资格事实行（与网页 POST /api/accounts/{id}/qualification-facts 同一入口）。"""
+    return tool_spec.run(ADD_QUALIFICATION_FACT, arguments)
+
+
+UPDATE_QUALIFICATION_FACT_HINT = (
+    "整行更新（编辑表单提交全量字段）；口径/年度/季度变更时重查唯一键，撞键拒绝。"
+)
+
+
+def _update_qualification_fact_prepare(arguments: dict) -> dict:
     from schemas.qualification import QualificationFactUpdate
 
     fact_id = _advance_id_argument(arguments, "fact_id", "资格事实行")
     data = _ledger_payload(QualificationFactUpdate, arguments, ("fact_id",), "更新资格事实行")
+    return {"arguments": arguments, "fact_id": fact_id, "data": data}
+
+
+def _update_qualification_fact_execute(payload: dict):
+    data = payload["data"]
+    fact_id = payload["fact_id"]
     crud = _qualification_crud()
 
     def _write(db, account_id):
@@ -5106,20 +5554,37 @@ def update_qualification_fact(arguments: dict) -> dict:
                operator="ai")
         return row
 
-    # expire_on_commit=False：commit 后还要序列化这一行，否则属性过期、AI 拿不到新建行 ID
-    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
-    return {
-        "ok": True,
-        "operation": "update_qualification_fact",
-        "fact_id": fact_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": "整行更新（编辑表单提交全量字段）；口径/年度/季度变更时重查唯一键，撞键拒绝。",
-    }
+    return tool_dispatcher.run_write(_write, expire_on_commit=False)
 
 
-def delete_qualification_fact(arguments: dict) -> dict:
-    """删除一条资格事实行（误录入清理入口）。"""
-    fact_id = _advance_id_argument(arguments, "fact_id", "资格事实行")
+UPDATE_QUALIFICATION_FACT = tool_spec.WriteTool(
+    operation="update_qualification_fact",
+    prepare=_update_qualification_fact_prepare,
+    preview=_impact_preview(UPDATE_QUALIFICATION_FACT_HINT),
+    execute=_update_qualification_fact_execute,
+    extra=lambda result, payload: {"fact_id": payload["fact_id"]},
+    hint=UPDATE_QUALIFICATION_FACT_HINT,
+)
+
+
+def update_qualification_fact(arguments: dict) -> dict:
+    """整行更新资格事实行（与网页 PUT /api/accounts/{id}/qualification-facts/{fact_id} 同一入口）。"""
+    return tool_spec.run(UPDATE_QUALIFICATION_FACT, arguments)
+
+
+DELETE_QUALIFICATION_FACT_HINT = (
+    "只清理误录入的行；判定结论用 verify_status 表达，不要靠删行改史。"
+    "本工具没有确认闸：调用前必须与用户核对并取得明确同意。"
+)
+
+
+def _delete_qualification_fact_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "fact_id": _advance_id_argument(arguments, "fact_id", "资格事实行")}
+
+
+def _delete_qualification_fact_execute(payload: dict):
+    fact_id = payload["fact_id"]
     crud = _qualification_crud()
 
     def _write(db, account_id):
@@ -5130,66 +5595,98 @@ def delete_qualification_fact(arguments: dict) -> dict:
                f"删除资格事实行: ID={fact_id}", operator="ai")
         return {"deleted_fact_id": fact_id}
 
-    # expire_on_commit=False：commit 后还要序列化这一行，否则属性过期、AI 拿不到新建行 ID
-    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
-    return {
-        "ok": True,
-        "operation": "delete_qualification_fact",
-        "fact_id": fact_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "只清理误录入的行；判定结论用 verify_status 表达，不要靠删行改史。"
-            "本工具没有确认闸：调用前必须与用户核对并取得明确同意。"
-        ),
-    }
+    return tool_dispatcher.run_write(_write, expire_on_commit=False)
 
 
-def apply_receivable_reconciliation(arguments: dict) -> dict:
-    """执行已逐笔确认的应收核销（与网页 POST /api/finance/receivable-reconciliation/apply 同一入口）。"""
-    from commands.receivable_reconciliation_commands import ApplyReceiptReconciliation
+DELETE_QUALIFICATION_FACT = tool_spec.WriteTool(
+    operation="delete_qualification_fact",
+    prepare=_delete_qualification_fact_prepare,
+    preview=_impact_preview(DELETE_QUALIFICATION_FACT_HINT),
+    execute=_delete_qualification_fact_execute,
+    extra=lambda result, payload: {"fact_id": payload["fact_id"]},
+    hint=DELETE_QUALIFICATION_FACT_HINT,
+)
+
+
+def delete_qualification_fact(arguments: dict) -> dict:
+    """删除一条资格事实行（误录入清理入口）。"""
+    return tool_spec.run(DELETE_QUALIFICATION_FACT, arguments)
+
+
+APPLY_RECEIVABLE_RECONCILIATION_HINT = (
+    "每笔核销都必须带 confirmed_by、confirmed_at 与 evidence（可回查依据）；"
+    "重复执行不重复核销。核销方案由 GET /api/finance/receivable-reconciliation/plan 生成，"
+    "plan_hash 必须与方案一致。"
+)
+
+
+def _apply_receivable_reconciliation_prepare(arguments: dict) -> dict:
     from schemas.receivable_reconciliation import ReceivableReconciliationApply
+    return {"arguments": arguments,
+            "data": _ledger_payload(ReceivableReconciliationApply, arguments, (), "应收核销")}
 
-    data = _ledger_payload(ReceivableReconciliationApply, arguments, (), "应收核销")
-    result = tool_dispatcher.execute_command(
+
+def _apply_receivable_reconciliation_execute(payload: dict):
+    from commands.receivable_reconciliation_commands import ApplyReceiptReconciliation
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
         ApplyReceiptReconciliation,
         as_of=data.as_of,
         expected_plan_hash=data.plan_hash,
         confirmations=[item.model_dump(mode="json") for item in data.confirmations],
     )
-    return {
-        "ok": True,
-        "operation": "apply_receivable_reconciliation",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "每笔核销都必须带 confirmed_by、confirmed_at 与 evidence（可回查依据）；"
-            "重复执行不重复核销。核销方案由 GET /api/finance/receivable-reconciliation/plan 生成，"
-            "plan_hash 必须与方案一致。"
-        ),
-    }
 
 
-def revert_receivable_reconciliation(arguments: dict) -> dict:
-    """按核销记录 ID 定向回退应收核销（与网页 POST .../revert 同一入口）。"""
-    from commands.receivable_reconciliation_commands import RevertReceiptReconciliation
+APPLY_RECEIVABLE_RECONCILIATION = tool_spec.WriteTool(
+    operation="apply_receivable_reconciliation",
+    prepare=_apply_receivable_reconciliation_prepare,
+    preview=_impact_preview(APPLY_RECEIVABLE_RECONCILIATION_HINT),
+    execute=_apply_receivable_reconciliation_execute,
+    hint=APPLY_RECEIVABLE_RECONCILIATION_HINT,
+)
+
+
+def apply_receivable_reconciliation(arguments: dict) -> dict:
+    """执行已逐笔确认的应收核销（与网页 POST /api/finance/receivable-reconciliation/apply 同一入口）。"""
+    return tool_spec.run(APPLY_RECEIVABLE_RECONCILIATION, arguments)
+
+
+REVERT_RECEIVABLE_RECONCILIATION_HINT = (
+    "只删核销记录并恢复剩余额；reason 必填（写明为什么回退）。"
+    "本工具没有确认闸：调用前必须与用户核对 record_ids 并取得明确同意。"
+)
+
+
+def _revert_receivable_reconciliation_prepare(arguments: dict) -> dict:
     from schemas.receivable_reconciliation import ReceivableReconciliationRevert
+    return {"arguments": arguments,
+            "data": _ledger_payload(ReceivableReconciliationRevert, arguments, (), "回退应收核销")}
 
-    data = _ledger_payload(ReceivableReconciliationRevert, arguments, (), "回退应收核销")
-    result = tool_dispatcher.execute_command(
+
+def _revert_receivable_reconciliation_execute(payload: dict):
+    from commands.receivable_reconciliation_commands import RevertReceiptReconciliation
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
         RevertReceiptReconciliation,
         record_ids=data.record_ids,
         reason=data.reason,
         plan_hash=data.plan_hash or "",
-        confirm_token=arguments.get("confirm_token"),
+        confirm_token=payload["arguments"].get("confirm_token"),
     )
-    return {
-        "ok": True,
-        "operation": "revert_receivable_reconciliation",
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "只删核销记录并恢复剩余额；reason 必填（写明为什么回退）。"
-            "本工具没有确认闸：调用前必须与用户核对 record_ids 并取得明确同意。"
-        ),
-    }
+
+
+REVERT_RECEIVABLE_RECONCILIATION = tool_spec.WriteTool(
+    operation="revert_receivable_reconciliation",
+    prepare=_revert_receivable_reconciliation_prepare,
+    preview=_impact_preview(REVERT_RECEIVABLE_RECONCILIATION_HINT),
+    execute=_revert_receivable_reconciliation_execute,
+    hint=REVERT_RECEIVABLE_RECONCILIATION_HINT,
+)
+
+
+def revert_receivable_reconciliation(arguments: dict) -> dict:
+    """按核销记录 ID 定向回退应收核销（与网页 POST .../revert 同一入口）。"""
+    return tool_spec.run(REVERT_RECEIVABLE_RECONCILIATION, arguments)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -5199,99 +5696,185 @@ def revert_receivable_reconciliation(arguments: dict) -> dict:
 # 它们的正解是 cancel / return / reverse / dispose，已有对应工具。
 # ══════════════════════════════════════════════════════════════
 
-def update_product(arguments: dict) -> dict:
-    """更新商品（与网页 PUT /api/products/{id} 同一个命令入口）。"""
-    from commands.product_commands import UpdateProduct
+PARTNER_UPDATE_HINT = "主数据更新不产生凭证；未传的字段沿用原值。{label}已有单据时改名会影响单据上的名称展示。"
+PARTNER_DELETE_HINT = (
+    "删除{label}不产生凭证。已有单据引用的{label}会被拒绝，"
+    "不要改成「先删再建」绕过——那会让历史单据失去往来对象。"
+)
+
+
+def _partner_update_prepare(partner_type: str, label: str, id_name: str):
+    def prepare(arguments: dict) -> dict:
+        from schemas.partner import CustomerUpdate, SupplierUpdate
+
+        model = SupplierUpdate if partner_type == "supplier" else CustomerUpdate
+        partner_id = _advance_id_argument(arguments, id_name, label)
+        data = _ledger_payload(model, arguments, (id_name,), f"更新{label}")
+        return {"arguments": arguments, "partner_id": partner_id, "data": data}
+    return prepare
+
+
+def _partner_update_execute(partner_type: str):
+    def execute(payload: dict):
+        from commands.partner_commands import UpdatePartner
+        data = payload["data"]
+        return tool_dispatcher.execute_command(
+            UpdatePartner,
+            partner_type=partner_type,
+            partner_id=payload["partner_id"],
+            name=data.name, tax_id=data.tax_id, contact=data.contact,
+            phone=data.phone, address=data.address, notes=data.notes,
+        )
+    return execute
+
+
+def _partner_update_spec(partner_type: str, label: str, id_name: str) -> tool_spec.WriteTool:
+    hint = PARTNER_UPDATE_HINT.format(label=label)
+    return tool_spec.WriteTool(
+        operation=f"update_{partner_type}",
+        prepare=_partner_update_prepare(partner_type, label, id_name),
+        preview=_impact_preview(hint),
+        execute=_partner_update_execute(partner_type),
+        extra=lambda result, payload: {id_name: payload["partner_id"]},
+        hint=hint,
+    )
+
+
+def _partner_delete_prepare(label: str, id_name: str):
+    def prepare(arguments: dict) -> dict:
+        return {"arguments": arguments,
+                "partner_id": _advance_id_argument(arguments, id_name, label)}
+    return prepare
+
+
+def _partner_delete_execute(partner_type: str, label: str):
+    def execute(payload: dict):
+        from commands.partner_commands import DeletePartner
+        deleted = tool_dispatcher.execute_command(
+            DeletePartner, partner_type=partner_type, partner_id=payload["partner_id"])
+        if not deleted:
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                data={"order_type": label, "order_id": payload["partner_id"]})
+        return deleted
+    return execute
+
+
+def _partner_delete_spec(partner_type: str, label: str, id_name: str) -> tool_spec.WriteTool:
+    hint = PARTNER_DELETE_HINT.format(label=label)
+
+    def shape(result, payload: dict) -> dict:
+        return {"ok": True, "operation": f"delete_{partner_type}",
+                id_name: payload["partner_id"]}
+
+    return tool_spec.WriteTool(
+        operation=f"delete_{partner_type}",
+        prepare=_partner_delete_prepare(label, id_name),
+        preview=_impact_preview(hint),
+        execute=_partner_delete_execute(partner_type, label),
+        shape=shape,
+        hint=hint,
+    )
+
+UPDATE_PRODUCT_HINT = "主数据更新不产生凭证、不动库存；未传的字段沿用原值。"
+
+
+def _update_product_prepare(arguments: dict) -> dict:
     from schemas.product import ProductUpdate
 
     product_id = _advance_id_argument(arguments, "product_id", "商品")
     data = _ledger_payload(ProductUpdate, arguments, ("product_id",), "更新商品")
-    result = tool_dispatcher.execute_command(
+    return {"arguments": arguments, "product_id": product_id, "data": data}
+
+
+def _update_product_execute(payload: dict):
+    from commands.product_commands import UpdateProduct
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
         UpdateProduct,
-        product_id=product_id,
+        product_id=payload["product_id"],
         name=data.name, sku=data.sku, category=data.category, unit=data.unit,
         purchase_price=None if data.purchase_price is None else float(data.purchase_price),
         sale_price=None if data.sale_price is None else float(data.sale_price),
         min_stock=data.min_stock, track_inventory=data.track_inventory,
         description=data.description,
     )
-    return {
-        "ok": True,
-        "operation": "update_product",
-        "product_id": product_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": "主数据更新不产生凭证、不动库存；未传的字段沿用原值。",
-    }
+
+
+UPDATE_PRODUCT = tool_spec.WriteTool(
+    operation="update_product",
+    prepare=_update_product_prepare,
+    preview=_impact_preview(UPDATE_PRODUCT_HINT),
+    execute=_update_product_execute,
+    extra=lambda result, payload: {"product_id": payload["product_id"]},
+    hint=UPDATE_PRODUCT_HINT,
+)
+
+
+def update_product(arguments: dict) -> dict:
+    """更新商品（与网页 PUT /api/products/{id} 同一个命令入口）。"""
+    return tool_spec.run(UPDATE_PRODUCT, arguments)
+
+
+UPDATE_SUPPLIER = _partner_update_spec(EntityType.SUPPLIER.value, "供应商", "supplier_id")
 
 
 def update_supplier(arguments: dict) -> dict:
     """更新供应商（与网页 PUT /api/suppliers/{id} 同一个命令入口）。"""
-    return _update_partner(arguments, EntityType.SUPPLIER.value, "供应商")
+    return tool_spec.run(UPDATE_SUPPLIER, arguments)
+
+
+UPDATE_CUSTOMER = _partner_update_spec(EntityType.CUSTOMER.value, "客户", "customer_id")
 
 
 def update_customer(arguments: dict) -> dict:
     """更新客户（与网页 PUT /api/customers/{id} 同一个命令入口）。"""
-    return _update_partner(arguments, EntityType.CUSTOMER.value, "客户")
+    return tool_spec.run(UPDATE_CUSTOMER, arguments)
 
 
-def _update_partner(arguments: dict, partner_type: str, label: str) -> dict:
-    """供应商与客户共用同一个 UpdatePartner 命令，只差 partner_type。"""
-    from commands.partner_commands import UpdatePartner
-    from schemas.partner import CustomerUpdate, SupplierUpdate
-
-    id_name = "supplier_id" if partner_type == "supplier" else "customer_id"
-    partner_id = _advance_id_argument(arguments, id_name, label)
-    model = SupplierUpdate if partner_type == "supplier" else CustomerUpdate
-    data = _ledger_payload(model, arguments, (id_name,), f"更新{label}")
-    result = tool_dispatcher.execute_command(
-        UpdatePartner,
-        partner_type=partner_type,
-        partner_id=partner_id,
-        name=data.name, tax_id=data.tax_id, contact=data.contact,
-        phone=data.phone, address=data.address, notes=data.notes,
-    )
-    return {
-        "ok": True,
-        "operation": f"update_{partner_type}",
-        id_name: partner_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": f"主数据更新不产生凭证；未传的字段沿用原值。{label}已有单据时改名会影响单据上的名称展示。",
-    }
+UPDATE_EXPENSE_HINT = (
+    "只有说明与图片可改：金额/类别/功能分类/业务日期/付款方式已进总账凭证，"
+    "改这些必须「冲红原费用 + 按正确值重新登记」，不能原地改。"
+)
 
 
-def update_expense(arguments: dict) -> dict:
-    """更新费用：只允许改不进凭证的字段（说明、图片）。
-
-    与网页 PUT /api/expenses/{id} 同一个命令入口。金额、类别、功能分类、
-    业务日期、付款方式一旦真的改值就拒绝——这类更正必须走「冲红原费用 + 重新登记」。
-    """
-    from commands.cash_commands import UpdateExpense
+def _update_expense_prepare(arguments: dict) -> dict:
     from schemas.expense import ExpenseUpdate
-    from services.expense_entry import build_expense_update
 
     expense_id = _advance_id_argument(arguments, "expense_id", "费用单")
     # 与 HTTP 路由同一道载荷收敛：把「与原单现值相同」的进凭证字段剔掉，
     # 否则只改一句说明也会被当成改金额。收敛逻辑只此一份（services.expense_entry）。
     payload = _drop_unchanged_expense_fields(expense_id, arguments)
     data = _ledger_payload(ExpenseUpdate, payload, ("expense_id",), "更新费用")
-    result = tool_dispatcher.execute_command(
+    return {"arguments": arguments, "expense_id": expense_id, "data": data}
+
+
+def _update_expense_execute(payload: dict):
+    from commands.cash_commands import UpdateExpense
+    from services.expense_entry import build_expense_update
+    data = payload["data"]
+    return tool_dispatcher.execute_command(
         UpdateExpense,
-        expense_id=expense_id,
+        expense_id=payload["expense_id"],
         expense_update=build_expense_update({
             "description": data.description,
             "image_url": data.image_url,
         }),
     )
-    return {
-        "ok": True,
-        "operation": "update_expense",
-        "expense_id": expense_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "只有说明与图片可改：金额/类别/功能分类/业务日期/付款方式已进总账凭证，"
-            "改这些必须「冲红原费用 + 按正确值重新登记」，不能原地改。"
-        ),
-    }
+
+
+UPDATE_EXPENSE = tool_spec.WriteTool(
+    operation="update_expense",
+    prepare=_update_expense_prepare,
+    preview=_impact_preview(UPDATE_EXPENSE_HINT),
+    execute=_update_expense_execute,
+    extra=lambda result, payload: {"expense_id": payload["expense_id"]},
+    hint=UPDATE_EXPENSE_HINT,
+)
+
+
+def update_expense(arguments: dict) -> dict:
+    """更新费用：只允许改不进凭证的字段（说明、图片）。"""
+    return tool_spec.run(UPDATE_EXPENSE, arguments)
 
 
 def _drop_unchanged_expense_fields(expense_id: int, arguments: dict) -> dict:
@@ -5357,76 +5940,97 @@ def _drop_unchanged_expense_fields(expense_id: int, arguments: dict) -> dict:
     return cleaned
 
 
-def delete_product(arguments: dict) -> dict:
-    """删除商品（与网页 DELETE /api/products/{id} 同一个命令入口）。"""
-    from commands.product_commands import DeleteProduct
+DELETE_PRODUCT_HINT = (
+    "删除主数据不产生凭证。已有库存流水或单据引用的商品会被拒绝，"
+    "不要改成「先删再建」绕过——那会让历史单据失去商品关联。"
+)
 
-    product_id = _advance_id_argument(arguments, "product_id", "商品")
-    deleted = tool_dispatcher.execute_command(DeleteProduct, product_id=product_id,
-        confirm_token=arguments.get("confirm_token"),
+
+def _delete_product_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "product_id": _advance_id_argument(arguments, "product_id", "商品")}
+
+
+def _delete_product_execute(payload: dict):
+    from commands.product_commands import DeleteProduct
+    deleted = tool_dispatcher.execute_command(
+        DeleteProduct, product_id=payload["product_id"],
+        confirm_token=payload["arguments"].get("confirm_token"),
     )
     if not deleted:
-        raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id})
-    return {
-        "ok": True,
-        "operation": "delete_product",
-        "product_id": product_id,
-        "accounting_hint": (
-            "删除主数据不产生凭证。已有库存流水或单据引用的商品会被拒绝，"
-            "不要改成「先删再建」绕过——那会让历史单据失去商品关联。"
-        ),
-    }
+        raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
+                            data={"product_id": payload["product_id"]})
+    return deleted
+
+
+def _delete_product_shape(result, payload: dict) -> dict:
+    return {"ok": True, "operation": "delete_product",
+            "product_id": payload["product_id"]}
+
+
+DELETE_PRODUCT = tool_spec.WriteTool(
+    operation="delete_product",
+    prepare=_delete_product_prepare,
+    preview=_impact_preview(DELETE_PRODUCT_HINT),
+    execute=_delete_product_execute,
+    shape=_delete_product_shape,
+    hint=DELETE_PRODUCT_HINT,
+)
+
+
+def delete_product(arguments: dict) -> dict:
+    """删除商品（与网页 DELETE /api/products/{id} 同一个命令入口）。"""
+    return tool_spec.run(DELETE_PRODUCT, arguments)
+
+
+DELETE_SUPPLIER = _partner_delete_spec(EntityType.SUPPLIER.value, "供应商", "supplier_id")
 
 
 def delete_supplier(arguments: dict) -> dict:
     """删除供应商（与网页 DELETE /api/suppliers/{id} 同一个命令入口）。"""
-    return _delete_partner(arguments, EntityType.SUPPLIER.value, "供应商")
+    return tool_spec.run(DELETE_SUPPLIER, arguments)
+
+
+DELETE_CUSTOMER = _partner_delete_spec(EntityType.CUSTOMER.value, "客户", "customer_id")
 
 
 def delete_customer(arguments: dict) -> dict:
     """删除客户（与网页 DELETE /api/customers/{id} 同一个命令入口）。"""
-    return _delete_partner(arguments, EntityType.CUSTOMER.value, "客户")
+    return tool_spec.run(DELETE_CUSTOMER, arguments)
 
 
-def _delete_partner(arguments: dict, partner_type: str, label: str) -> dict:
-    from commands.partner_commands import DeletePartner
+DELETE_EXPENSE_HINT = (
+    "已过账的费用不能直接删除，必须用 reverse_expense 冲红（保留审计轨迹）；"
+    "本工具只适用于尚未过账的误录入。"
+)
 
-    id_name = "supplier_id" if partner_type == "supplier" else "customer_id"
-    partner_id = _advance_id_argument(arguments, id_name, label)
-    deleted = tool_dispatcher.execute_command(
-        DeletePartner, partner_type=partner_type, partner_id=partner_id)
-    if not deleted:
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
-                            data={"order_type": label, "order_id": partner_id})
-    return {
-        "ok": True,
-        "operation": f"delete_{partner_type}",
-        id_name: partner_id,
-        "accounting_hint": (
-            f"删除{label}不产生凭证。已有单据引用的{label}会被拒绝，"
-            "不要改成「先删再建」绕过——那会让历史单据失去往来对象。"
-        ),
-    }
+
+def _delete_expense_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "expense_id": _advance_id_argument(arguments, "expense_id", "费用单")}
+
+
+def _delete_expense_execute(payload: dict):
+    from commands.cash_commands import DeleteExpense
+    return tool_dispatcher.execute_command(
+        DeleteExpense, expense_id=payload["expense_id"],
+        confirm_token=payload["arguments"].get("confirm_token"),
+    )
+
+
+DELETE_EXPENSE = tool_spec.WriteTool(
+    operation="delete_expense",
+    prepare=_delete_expense_prepare,
+    preview=_impact_preview(DELETE_EXPENSE_HINT),
+    execute=_delete_expense_execute,
+    extra=lambda result, payload: {"expense_id": payload["expense_id"]},
+    hint=DELETE_EXPENSE_HINT,
+)
 
 
 def delete_expense(arguments: dict) -> dict:
     """删除费用（与网页 DELETE /api/expenses/{id} 同一个命令入口）。"""
-    from commands.cash_commands import DeleteExpense
-
-    expense_id = _advance_id_argument(arguments, "expense_id", "费用单")
-    result = tool_dispatcher.execute_command(DeleteExpense, expense_id=expense_id,
-        confirm_token=arguments.get("confirm_token"),
-    )
-    return {
-        "ok": True,
-        "operation": "delete_expense",
-        "expense_id": expense_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "已过账的费用不能直接删除，必须用 reverse_expense 冲红（保留审计轨迹）；"
-            "本工具只适用于尚未过账的误录入。"
-        ),
-    }
+    return tool_spec.run(DELETE_EXPENSE, arguments)
 
 
 DELETE_PERSONAL_TXN_HINT = "个人流水不进公司总账，删除不产生凭证。"
@@ -5459,8 +6063,7 @@ def _delete_personal_txn_execute(payload: dict):
 
 def _delete_personal_txn_shape(result, payload: dict) -> dict:
     return {"ok": True, "operation": "delete_personal_txn",
-            "tx_id": payload["tx_id"],
-            "accounting_hint": DELETE_PERSONAL_TXN_HINT}
+            "tx_id": payload["tx_id"]}
 
 
 DELETE_PERSONAL_TXN = tool_spec.WriteTool(
@@ -5478,82 +6081,122 @@ def delete_personal_txn(arguments: dict) -> dict:
     return tool_spec.run(DELETE_PERSONAL_TXN, arguments)
 
 
-def update_fixed_asset(arguments: dict) -> dict:
-    """更新固定资产（与网页 PUT /api/fixed-assets/{id} 同一个命令入口）。"""
-    import crud
+UPDATE_FIXED_ASSET_HINT = (
+    "更新资产卡片：原值/寿命/残值率改动会改变后续折旧计算，已计提月份的折旧不追溯重算。"
+    "类别按「与存量不同才判」校验，历史自由文本可原样送回。"
+)
+
+
+def _update_fixed_asset_prepare(arguments: dict) -> dict:
     from schemas.finance import FixedAssetUpdate
 
     asset_id = _advance_id_argument(arguments, "asset_id", "固定资产")
     data = _ledger_payload(FixedAssetUpdate, arguments, ("asset_id",), "更新固定资产")
+    return {"arguments": arguments, "asset_id": asset_id, "data": data}
+
+
+def _update_fixed_asset_execute(payload: dict):
+    import crud
+    asset_id = payload["asset_id"]
 
     def _write(db, account_id):
-        asset = crud.update_fixed_asset(db, account_id, asset_id, data, operator="ai")
+        asset = crud.update_fixed_asset(db, account_id, asset_id, payload["data"], operator="ai")
         if not asset:
             raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND,
                                 data={"asset_id": asset_id})
         return asset
 
-    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
-    return {
-        "ok": True,
-        "operation": "update_fixed_asset",
-        "asset_id": asset_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "更新资产卡片：原值/寿命/残值率改动会改变后续折旧计算，已计提月份的折旧不追溯重算。"
-            "类别按「与存量不同才判」校验，历史自由文本可原样送回。"
-        ),
-    }
+    return tool_dispatcher.run_write(_write, expire_on_commit=False)
+
+
+UPDATE_FIXED_ASSET = tool_spec.WriteTool(
+    operation="update_fixed_asset",
+    prepare=_update_fixed_asset_prepare,
+    preview=_impact_preview(UPDATE_FIXED_ASSET_HINT),
+    execute=_update_fixed_asset_execute,
+    extra=lambda result, payload: {"asset_id": payload["asset_id"]},
+    hint=UPDATE_FIXED_ASSET_HINT,
+)
+
+
+def update_fixed_asset(arguments: dict) -> dict:
+    """更新固定资产（与网页 PUT /api/fixed-assets/{id} 同一个命令入口）。"""
+    return tool_spec.run(UPDATE_FIXED_ASSET, arguments)
+
+
+DEPRECIATE_FIXED_ASSET_HINT = "借:6602/管理费用类 折旧费 贷:1602 累计折旧；同一资产同一期间重复计提会被拒绝。"
+
+
+def _depreciate_fixed_asset_prepare(arguments: dict) -> dict:
+    return {"arguments": arguments,
+            "asset_id": _advance_id_argument(arguments, "asset_id", "固定资产"),
+            "period": _require_argument(arguments, "period", "计提期间（YYYY-MM）")}
+
+
+def _depreciate_fixed_asset_execute(payload: dict):
+    from commands.fixed_asset_commands import DepreciateFixedAsset
+    return tool_dispatcher.execute_command(
+        DepreciateFixedAsset, asset_id=payload["asset_id"], period=payload["period"])
+
+
+DEPRECIATE_FIXED_ASSET = tool_spec.WriteTool(
+    operation="depreciate_fixed_asset",
+    prepare=_depreciate_fixed_asset_prepare,
+    preview=_impact_preview(DEPRECIATE_FIXED_ASSET_HINT),
+    execute=_depreciate_fixed_asset_execute,
+    extra=lambda result, payload: {"asset_id": payload["asset_id"],
+                                   "period": payload["period"]},
+    hint=DEPRECIATE_FIXED_ASSET_HINT,
+)
 
 
 def depreciate_fixed_asset(arguments: dict) -> dict:
     """计提单个固定资产月折旧（与网页 POST /api/fixed-assets/{id}/depreciate 同一个命令入口）。"""
-    from commands.fixed_asset_commands import DepreciateFixedAsset
+    return tool_spec.run(DEPRECIATE_FIXED_ASSET, arguments)
 
-    asset_id = _advance_id_argument(arguments, "asset_id", "固定资产")
-    period = _require_argument(arguments, "period", "计提期间（YYYY-MM）")
-    result = tool_dispatcher.execute_command(
-        DepreciateFixedAsset, asset_id=asset_id, period=period)
-    return {
-        "ok": True,
-        "operation": "depreciate_fixed_asset",
-        "asset_id": asset_id,
-        "period": period,
-        "result": _safe_serialize(result),
-        "accounting_hint": "借:6602/管理费用类 折旧费 贷:1602 累计折旧；同一资产同一期间重复计提会被拒绝。",
-    }
+
+DISPOSE_FIXED_ASSET_HINT = (
+    "处置走固定资产清理：结转原值与累计折旧，处置价与账面净值的差额进损益。"
+    "无偿处置/报废必须显式传 disposal_price=0——省略不等于 0，缺值会按全损记账。"
+    "处置不可逆；本工具没有确认闸，调用前必须与用户核对并取得明确同意。"
+)
+
+
+def _dispose_fixed_asset_prepare(arguments: dict) -> dict:
+    from decimal import Decimal as _Decimal
+
+    return {"arguments": arguments,
+            "asset_id": _advance_id_argument(arguments, "asset_id", "固定资产"),
+            "disposal_price": _Decimal(str(_require_argument(arguments, "disposal_price", "处置价格"))),
+            "disposal_date": _require_argument(arguments, "disposal_date", "处置日期（YYYY-MM-DD）"),
+            "bank_account_id": arguments.get("bank_account_id")}
+
+
+def _dispose_fixed_asset_execute(payload: dict):
+    from commands.fixed_asset_commands import DisposeFixedAsset
+    return tool_dispatcher.execute_command(
+        DisposeFixedAsset,
+        asset_id=payload["asset_id"],
+        disposal_price=payload["disposal_price"],
+        disposal_date=payload["disposal_date"],
+        bank_account_id=payload["bank_account_id"],
+        confirm_token=payload["arguments"].get("confirm_token"),
+    )
+
+
+DISPOSE_FIXED_ASSET = tool_spec.WriteTool(
+    operation="dispose_fixed_asset",
+    prepare=_dispose_fixed_asset_prepare,
+    preview=_impact_preview(DISPOSE_FIXED_ASSET_HINT),
+    execute=_dispose_fixed_asset_execute,
+    extra=lambda result, payload: {"asset_id": payload["asset_id"]},
+    hint=DISPOSE_FIXED_ASSET_HINT,
+)
 
 
 def dispose_fixed_asset(arguments: dict) -> dict:
     """处置（报废/出售）固定资产（与网页 POST /api/fixed-assets/{id}/dispose 同一个命令入口）。"""
-    from decimal import Decimal as _Decimal
-
-    from commands.fixed_asset_commands import DisposeFixedAsset
-
-    asset_id = _advance_id_argument(arguments, "asset_id", "固定资产")
-    # 无偿处置/报废必须显式传 0：省略不等于 0，缺值会让整笔资产按全损记账
-    disposal_price = _require_argument(arguments, "disposal_price", "处置价格")
-    disposal_date = _require_argument(arguments, "disposal_date", "处置日期（YYYY-MM-DD）")
-    bank_account_id = arguments.get("bank_account_id")
-    result = tool_dispatcher.execute_command(
-        DisposeFixedAsset,
-        asset_id=asset_id,
-        disposal_price=_Decimal(str(disposal_price)),
-        disposal_date=disposal_date,
-        bank_account_id=bank_account_id,
-        confirm_token=arguments.get("confirm_token"),
-    )
-    return {
-        "ok": True,
-        "operation": "dispose_fixed_asset",
-        "asset_id": asset_id,
-        "result": _safe_serialize(result),
-        "accounting_hint": (
-            "处置走固定资产清理：结转原值与累计折旧，处置价与账面净值的差额进损益。"
-            "无偿处置/报废必须显式传 disposal_price=0——省略不等于 0，缺值会按全损记账。"
-            "处置不可逆；本工具没有确认闸，调用前必须与用户核对并取得明确同意。"
-        ),
-    }
+    return tool_spec.run(DISPOSE_FIXED_ASSET, arguments)
 
 
 def _certify_prepare(arguments: dict) -> dict:
@@ -6242,10 +6885,13 @@ def _advance_path_id_schema(label: str) -> dict:
     }
 
 
+_DRY_RUN_TOOL_SENTENCE = (
+    "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
+)
 _ADVANCE_DRY_RUN_PROPERTY = {
     "type": "boolean",
     "default": False,
-    "description": "True 仅预演本次动作并回显参数与会计影响，不写库。",
+    "description": _DRY_RUN_TOOL_SENTENCE,
 }
 
 
@@ -8247,6 +8893,26 @@ TOOL_TEMPLATES += [
         },
     },
 ]
+
+# 写工具统一预演口径：schema 属性与工具描述同一句话，避免两份说法漂移。
+_WRITE_OPERATIONS = {value.operation for value in globals().values()
+                     if isinstance(value, tool_spec.WriteTool)}
+
+for _template in TOOL_TEMPLATES:
+    if _template.get("name") not in _WRITE_OPERATIONS:
+        continue
+    _schema = _template.get("inputSchema")
+    if isinstance(_schema, dict):
+        _properties = dict(_schema.get("properties") or {})
+        _dry_run_property = dict(_properties.get("dry_run") or {})
+        _dry_run_property["type"] = "boolean"
+        _dry_run_property["default"] = False
+        _dry_run_property["description"] = _DRY_RUN_TOOL_SENTENCE
+        _properties["dry_run"] = _dry_run_property
+        _template["inputSchema"] = {**_schema, "properties": _properties}
+    _description = _template.get("description") or ""
+    if _DRY_RUN_TOOL_SENTENCE not in _description:
+        _template["description"] = (_description.rstrip() + " " + _DRY_RUN_TOOL_SENTENCE).strip()
 
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {

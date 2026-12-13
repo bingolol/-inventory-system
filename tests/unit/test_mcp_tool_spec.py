@@ -91,3 +91,14 @@ def test_prepare_error_propagates_and_execute_is_not_called():
     with pytest.raises(BusinessError):
         tool_spec.run(spec, {})
     assert called == []
+
+
+def test_custom_shape_gets_hint_from_spec_only():
+    out = tool_spec.run(_spec(
+        shape=lambda result, payload: {"ok": True, "custom": result["id"]},
+        hint="正式提示",
+    ), {})
+
+    # shape 只写自己特有的字段; accounting_hint 由 spec.hint 统一追加在末尾
+    assert list(out) == ["ok", "custom", "accounting_hint"]
+    assert out["accounting_hint"] == "正式提示"
