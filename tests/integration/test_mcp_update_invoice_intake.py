@@ -4,6 +4,7 @@
 票面补齐后业务预演能进入下一步（不再因票面缺字段被拒）。
 """
 import uuid
+from datetime import datetime
 
 import pytest
 
@@ -143,3 +144,46 @@ class Test补全票面:
                 f"票面已补齐，不应再报票面不完整：{err.data}")
         else:
             assert result.get("ok") is True, result
+
+
+class Test日期口径:
+    def test_带时区的开票日期按北京日期落库(self, mcp, tmp_path):
+        """2026-12-07T16:30:00Z 在北京已是 12-08，落库必须是 12-08 零点。
+
+        按 UTC 截取会记到 12-07：跨月时整张票进错月份，报表与申报都跟着错。
+        """
+        tools, db = mcp
+        intake_id = _upload(tools, tmp_path)
+
+        tools.update_invoice_intake({
+            "intake_id": intake_id,
+            "issue_date": "2026-12-07T16:30:00Z",
+            "business_date": "2026-12-07T20:00:00-05:00",
+        })
+
+        db.expire_all()
+        row = db.query(models.InvoiceIntake).filter(
+            models.InvoiceIntake.id == intake_id).first()
+        assert row.issue_date == datetime(2026, 12, 8, 0, 0)
+        assert row.business_date == datetime(2026, 12, 8, 0, 0)
+        assert row.issue_date.tzinfo is None, "库里的时间列不带时区"
+
+    def test_只给YYYYMMDD同样被接受(self, mcp, tmp_path):
+        """契约写 YYYY-MM-DD，就真的接受 YYYY-MM-DD。"""
+        tools, db = mcp
+        intake_id = _upload(tools, tmp_path)
+
+        tools.update_invoice_intake({"intake_id": intake_id,
+                                     "issue_date": "2026-12-08"})
+
+        db.expire_all()
+        row = db.query(models.InvoiceIntake).filter(
+            models.InvoiceIntake.id == intake_id).first()
+        assert row.issue_date == datetime(2026, 12, 8, 0, 0)
+
+    def test_认不出的日期明确拒绝(self, mcp, tmp_path):
+        tools, _ = mcp
+        intake_id = _upload(tools, tmp_path)
+        with pytest.raises(BusinessError):
+            tools.update_invoice_intake({"intake_id": intake_id,
+                                         "issue_date": "2026年12月8日"})

@@ -7,6 +7,7 @@ from typing import List, Optional
 from pydantic import AliasPath, BaseModel, Field, computed_field
 
 from enums import INVOICE_DIRECTION_PATTERN, INVOICE_TYPE_PATTERN, ORDER_ACTION_PATTERN
+from .common import BusinessDate
 from .invoice import InvoiceItemCreate
 
 # 正式入账前必须齐备的票面字段（与任务03方案一致）
@@ -43,8 +44,8 @@ class IntakeDraftUpdate(BaseModel):
     counterparty_name: Optional[str] = Field(None, max_length=200)
     seller_name: Optional[str] = Field(None, max_length=200)
     buyer_name: Optional[str] = Field(None, max_length=200)
-    issue_date: Optional[datetime] = None
-    business_date: Optional[datetime] = None
+    issue_date: Optional[BusinessDate] = None
+    business_date: Optional[BusinessDate] = None
     tax_rate: Optional[Decimal] = Field(None, ge=0, le=1, max_digits=12, decimal_places=3)
     amount_with_tax: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2)
     tax_amount: Optional[Decimal] = Field(None, max_digits=12, decimal_places=2)

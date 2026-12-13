@@ -5,7 +5,7 @@
 """
 
 from utils.dataclass_compat import dataclass
-from datetime import date, datetime
+from datetime import datetime
 import json
 from typing import Any, List, Optional
 
@@ -14,6 +14,7 @@ from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from enums import INVOICE_DIRECTION_VALUES, INVOICE_TYPE_VALUES, IntakeSource, IntakeStatus
 from errors import BusinessError, ErrorCode, invoice_input_error
+from policy.business_date import as_business_date
 from schemas.intake import missing_posting_fields
 from utils import Q2, to_decimal
 from utils.price import without_tax_from, ROUND_HALF_UP
@@ -56,19 +57,17 @@ def _clean_text(value: Any) -> Optional[str]:
 
 
 def _parse_issue_date(value: Any) -> Optional[datetime]:
-    """开票日期只接受明确传入的日期，不用今天补齐"""
+    """开票日期只接受明确传入的日期，不用今天补齐
+
+    日期口径统一取 policy.business_date：给了带时区的时刻按北京时间取日期，
+    否则 2026-12-07T16:30:00Z（北京已是 12 月 8 日）会被记到前一天。
+    """
     if value is None or value == "":
         return None
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, date):
-        return datetime.combine(value, datetime.min.time())
-    if isinstance(value, str):
-        try:
-            return datetime.strptime(value, "%Y-%m-%d")
-        except ValueError:
-            raise BusinessError(code=ErrorCode.INVOICE_INVALID_DATE, data={"date": value})
-    raise BusinessError(code=ErrorCode.INVOICE_INVALID_DATE, data={"date": value})
+    try:
+        return datetime.combine(as_business_date(value), datetime.min.time())
+    except BusinessError:
+        raise BusinessError(code=ErrorCode.INVOICE_INVALID_DATE, data={"date": value}) from None
 
 
 def _load_intake(db: Any, account_id: int, intake_id: int) -> models.InvoiceIntake:

@@ -42,6 +42,7 @@ from finance_integration import (
     resolve_payment_debit_account,
 )
 from operation_result import EntityType
+from policy.business_date import as_business_date
 from policy.surcharge_facts import (EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt,
                                     load_surcharge_facts)
 from utils import Q2
@@ -58,22 +59,19 @@ logger = logging.getLogger("mcp_server.tools")
 
 
 def _parse_date(d):
-    """日期参数转 date 对象 (兼容 str / date / datetime)。"""
+    """日期参数转 date 对象 (兼容 str / date / datetime)。
+
+    统一取 policy.business_date 的日期口径：给了带时区的时刻先换成北京时间再取日期
+    （2026-12-07T16:30:00Z 在北京已是 12 月 8 日），不按 UTC 日期截取。
+    """
     if d is None:
         return None
     if isinstance(d, date) and not isinstance(d, datetime):
         return d
-    if isinstance(d, datetime):
-        return d.date()
-    if isinstance(d, str):
-        try:
-            return datetime.strptime(d, "%Y-%m-%d").date()
-        except ValueError:
-            try:
-                return datetime.fromisoformat(d).date()
-            except ValueError:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'无法解析日期: {d}'}) from None
-    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'无法解析日期: {d}'})
+    try:
+        return as_business_date(d)
+    except BusinessError:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'无法解析日期: {d}'}) from None
 
 
 def _validate_period_by_taxpayer(period: str, tool_name: str = "") -> str:
@@ -1704,7 +1702,7 @@ def _period_warnings(biz_date) -> list:
     """跨期提示：只提示不拦截，拦截判据在后端唯一入口。"""
     if not biz_date:
         return []
-    day = biz_date.date() if isinstance(biz_date, datetime) else biz_date
+    day = as_business_date(biz_date)
     today = date.today()
     if day < today.replace(day=1):
         return [
@@ -2505,7 +2503,7 @@ def get_balance_sheet(arguments: dict) -> dict:
     summary_only = arguments.get("summary_only", False)
 
     account_id = account_context.require_account_id()
-    qd = end_of_day(datetime.strptime(date_str, "%Y-%m-%d"))
+    qd = end_of_day(datetime.combine(_parse_date(date_str), datetime.min.time()))
 
     def _read(db, aid):
         sn = LedgerSnapshot(db, aid, bs_cutoff=qd)
@@ -2558,8 +2556,8 @@ def get_income_statement(arguments: dict) -> dict:
     reconcile = arguments.get("reconcile", True)
 
     account_id = account_context.require_account_id()
-    sd = datetime.strptime(start_str, "%Y-%m-%d")
-    ed = end_of_day(datetime.strptime(end_str, "%Y-%m-%d"))
+    sd = datetime.combine(_parse_date(start_str), datetime.min.time())
+    ed = end_of_day(datetime.combine(_parse_date(end_str), datetime.min.time()))
 
     def _read(db, aid):
         sn = LedgerSnapshot(db, aid, bs_cutoff=ed, period_start=sd, period_end=ed)
@@ -4711,7 +4709,6 @@ def update_expense(arguments: dict) -> dict:
 
 def _drop_unchanged_expense_fields(expense_id: int, arguments: dict) -> dict:
     """把与原单现值相同的进凭证字段剔掉；查不到原单时原样返回，让命令层报未找到。"""
-    from datetime import date, datetime
     from decimal import InvalidOperation
 
     from models import Expense
@@ -4744,13 +4741,9 @@ def _drop_unchanged_expense_fields(expense_id: int, arguments: dict) -> dict:
     }
 
     def _as_date(value):
-        if isinstance(value, datetime):
-            return value.date()
-        if isinstance(value, date):
-            return value
         try:
-            return datetime.fromisoformat(str(value).strip()).date()
-        except ValueError:
+            return as_business_date(value)
+        except BusinessError:
             return None
 
     for field in guarded:
@@ -5290,7 +5283,7 @@ EXPENSE_TOOL_NOTES = {
     "expense_date": "费用实际发生日期 YYYY-MM-DD；用户没给日期时先问，不要用今天",
     "payment_method": "company=公司付款(贷2202应付账款) / private_advance=个人垫付(贷2241其他应付款)；必须按实际结算方式显式传",
     "advancer_name": "payment_method=private_advance 时必填，实际垫付人姓名",
-    "advance_date": "payment_method=private_advance 时必填，垫付日期须与费用日期同一天",
+    "advance_date": "payment_method=private_advance 时必填，垫付日期 YYYY-MM-DD，须与费用日期同一天",
     "description": "费用说明，可空",
     "image_url": "费用凭证图片地址（可选）；只填用户提供或系统已上传的地址，不猜",
 }
@@ -5462,7 +5455,7 @@ def _vat_input_schema() -> dict:
             "period": "小规模 YYYY-Qn / 一般纳税人 YYYY-MM，按身份历史解析",
             "taxpayer_type": "可空；提供时用于校验与身份历史解析结果一致",
             "declared_vat_l1": "实际申报应缴数；不传保持为空，不用测算值顶替",
-            "declared_at": "实际申报日期；不传保持为空",
+            "declared_at": "实际申报日期 YYYY-MM-DD；不传保持为空；给了带时区的时刻按北京时间取日期",
             "source_evidence": "申报查询页或回执等来源证据",
         },
         extra_properties={
@@ -5482,7 +5475,7 @@ def _surcharge_input_schema() -> dict:
             "urban_construction_tax_l1": "用户从税务局申报表抄录的城建税金额",
             "education_surcharge_l1": "用户从税务局申报表抄录的教育费附加金额",
             "local_education_surcharge_l1": "用户从税务局申报表抄录的地方教育附加金额",
-            "declared_at": "实际申报日期；不传保持为空",
+            "declared_at": "实际申报日期 YYYY-MM-DD；不传保持为空；给了带时区的时刻按北京时间取日期",
             "source_evidence": "申报查询页或回执等来源证据",
             "notes": "申报说明（可选），只写用户确认的内容",
         },
@@ -5501,7 +5494,7 @@ def _income_tax_input_schema() -> dict:
             "tax_supplement": "官方应补（退）所得税额；不传保持为空",
             "actual_tax_payable": "官方实际应纳所得税额；不传保持为空",
             "reduction_amount": "官方减免所得税额；不传保持为空",
-            "declared_at": "实际申报日期；不传保持为空",
+            "declared_at": "实际申报日期 YYYY-MM-DD；不传保持为空；给了带时区的时刻按北京时间取日期",
             "source_evidence": "申报表或回执等来源证据",
             "notes": "申报说明（可选），只写用户确认的内容",
         },
@@ -6629,8 +6622,8 @@ TOOL_TEMPLATES += [
              "counterparty_name": "交易方名称（取原件）",
              "seller_name": "销售方名称（取原件；票面有就填）",
              "buyer_name": "购买方名称（取原件；票面有就填）",
-             "issue_date": "开票日期，必须 RFC3339 带时区，如 2026-12-08T00:00:00Z（日期取票面，不要用今天；只给 YYYY-MM-DD 或不带时区会被工具层拒绝）",
-             "business_date": "业务发生日期，同样用 RFC3339 带时区，如 2026-12-08T00:00:00Z；票面认不出时问用户",
+             "issue_date": "开票日期，格式 YYYY-MM-DD，如 2026-12-08（日期取票面，不要用今天）；带时区的时刻按北京时间取日期",
+             "business_date": "业务发生日期，格式 YYYY-MM-DD，如 2026-12-08；票面认不出时问用户",
              "tax_rate": "整票税率（0-1 之间的小数，如 0.13）：各明细行税率相同时填；混合税率留空，入账时按明细行各自的税率，不要拿其中一行顶替",
              "amount_with_tax": "价税合计（取票面）",
              "tax_amount": "税额（取票面；红字为负）",

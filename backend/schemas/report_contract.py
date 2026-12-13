@@ -1,12 +1,12 @@
 """报表解释与警告共享契约的公开输入模型；网页与 MCP 共用。"""
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from enums import SOURCE_REF_TYPE_PATTERN
+from .common import LocalDatetime
 
 ReportType = Literal['monthly', 'quarterly', 'annual']
 WarningSource = Literal['external_tax_page', 'internal_check', 'user_note']
@@ -111,8 +111,8 @@ class ReportWarningDecisionInput(BaseModel):
         description='引用的知识规则编号；没有就留空。')
     explanation_draft_id: int | None = Field(None, gt=0,
         description='关联的说明草稿编号（可选），取自 save_explanation_draft 返回的 id。')
-    decided_at: datetime | None = Field(None,
-        description='决定时间（可选）；不传由系统记录当前时间。')
+    decided_at: LocalDatetime | None = Field(None,
+        description='决定时间（可选）YYYY-MM-DD；给了带时区的时刻按北京时间换算，不传由系统记录当前时间。')
 
 
 class ReportBaselineCreate(BaseModel):

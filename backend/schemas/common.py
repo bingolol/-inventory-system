@@ -5,10 +5,12 @@ try:
     from typing import Annotated
 except ImportError:  # Python 3.8
     from typing_extensions import Annotated
-from pydantic import BaseModel, BeforeValidator
+from datetime import date, datetime
+from pydantic import BaseModel, BeforeValidator, AfterValidator
 from decimal import Decimal
 
 from errors import BusinessError, ErrorCode
+from policy.business_date import as_business_date, as_local_datetime
 
 T = TypeVar("T")
 
@@ -66,5 +68,12 @@ def blank_to_none(value):
     return None if isinstance(value, str) and not value.strip() else value
 
 
-# 资产类别入参：留空按「未填」放行，非空时由字段自己的枚举 pattern 判合法值
+# 资产类别入参：留空按「未填」放行，非空值由字段自己的枚举 pattern 判合法值
 AssetCategoryInput = Annotated[Optional[str], BeforeValidator(blank_to_none)]
+
+# 输入模型里的日期字段：契约写 YYYY-MM-DD；给了带时间的写法也接，带时区的按北京时间取日期。
+# 用 BeforeValidator 而不是 AfterValidator：pydantic 自带的 date 解析只认纯日期，
+# 带时间的字符串会在进校验之前就被拒（与「带时区按北京时间换算」相悖）。
+BusinessDate = Annotated[date, BeforeValidator(as_business_date)]
+# 输入模型里的时间字段：带时区的换成北京时间并去掉时区，与库里不带时区的时间列一致
+LocalDatetime = Annotated[datetime, AfterValidator(as_local_datetime)]

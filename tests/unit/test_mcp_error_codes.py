@@ -267,7 +267,7 @@ def test_business_validation_error_exposes_field_paths_and_legal_values():
 
 
 def test_intake_tool_descriptions_expose_judgements():
-    """录账工具说明要自带判据：枚举、一次性令牌、RFC3339 日期。"""
+    """录账工具说明要自带判据：枚举、一次性令牌、日期格式。"""
     import json
 
     from mcp_server import tools
@@ -282,4 +282,8 @@ def test_intake_tool_descriptions_expose_judgements():
     assert 'preview_token' in execute and 'INTAKE_PREVIEW_STALE' in execute
     update = next(item for item in tools.TOOL_TEMPLATES
                   if item['name'] == 'update_invoice_intake')
-    assert '2026-12-08T00:00:00Z' in json.dumps(update, ensure_ascii=False)
+    dumped = json.dumps(update, ensure_ascii=False)
+    # 日期口径是 YYYY-MM-DD；带时区的时刻按北京时间取日期，不要求 RFC3339
+    assert '2026-12-08' in dumped
+    assert 'YYYY-MM-DD' in dumped
+    assert 'RFC3339' not in dumped
