@@ -6638,6 +6638,17 @@ def get_enums(arguments: dict) -> dict:
             )}
 
 
+def get_tool_map(arguments: dict) -> dict:
+    """只读：工具地图——动线、分岔判据、全量工具归组、已知缺口。
+
+    不知道该用哪个工具、不确定能不能跳过某一步、刚被拒绝不知道下一跳时读它。
+    地图是定位用的，参数、合法值、返回结构仍以各工具自己的契约为准。
+    """
+    from .tool_map import render
+
+    return {"ok": True, "tool_map": render()}
+
+
 def _window(arguments: dict):
     """列表工具的业务日期窗口（与网页 DateRange 同口径：起日零点、止日当天末刻）。"""
     start = arguments.get("date_from")
@@ -9303,6 +9314,16 @@ TOOL_TEMPLATES += [
 
 TOOL_TEMPLATES += [
     {
+        'name': 'get_tool_map',
+        'description': (
+            "只读：返回工具地图——主流程动线、岔路口判据、全量工具按动线归组、已知缺口。"
+            "不知道该用哪个工具、不确定能不能跳过某一步、刚被拒绝不知道下一跳、"
+            "按工具名猜不出归哪一步时读它。"
+            "地图只做定位：参数、合法值、返回结构仍以各工具自己的契约为准。"
+        ),
+        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+    },
+    {
         'name': 'get_enums',
         'description': (
             "只读：返回全部枚举合法值与中文标签，与网页下拉同源。"
@@ -9643,4 +9664,5 @@ TOOL_HANDLERS = {
     "list_inventory_balances": list_inventory_balances,
     "list_partner_balances": list_partner_balances,
     "get_enums": get_enums,
+    "get_tool_map": get_tool_map,
 }
