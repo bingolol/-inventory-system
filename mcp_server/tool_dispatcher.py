@@ -10,6 +10,7 @@
 
 三个入口, 工具函数只做入参转换与结果整形, 不再自己开会话:
 - execute_command: 走 commands 层的写操作 (真相源单据一律走这里)
+- run_commands: 同上, 但一个事务里跑多条命令 (一次业务动作要写两个对象时用)
 - run_write: 不走 commands 层的主数据写入 (商品/客户/供应商/银行账户),
   自带事务与写权限
 - run_readonly: 只读查询, 不开写权限
@@ -57,6 +58,20 @@ def _open_session():
     return database.SessionLocal()
 
 
+def _build_command(cmd_cls, kwargs) -> Any:
+    """按 MCP 口径组装命令：注入账本、操作者与确认令牌，不改调用方入参对象。"""
+    from .account_context import require_account_id
+
+    kwargs = dict(kwargs)
+    account_id = kwargs.pop("account_id", None) or require_account_id()
+    operator = kwargs.pop("operator", "ai")
+    # 确认令牌来自本轮调用上下文；显式传参优先（便于单点测试）
+    confirm_token = kwargs.pop("confirm_token", None) or _confirm_token.get()
+
+    extra = {"confirm_token": confirm_token} if confirm_token else {}
+    return cmd_cls(account_id=account_id, operator=operator, **extra, **kwargs)
+
+
 def execute_command(cmd_cls, **kwargs) -> Any:
     """同步执行 Command 并返回结果。
 
@@ -74,15 +89,7 @@ def execute_command(cmd_cls, **kwargs) -> Any:
     :raises ConfirmationRequired: 不可逆操作尚未确认
     :raises Exception: 其他异常透传
     """
-    from .account_context import require_account_id
-
-    account_id = kwargs.pop("account_id", None) or require_account_id()
-    operator = kwargs.pop("operator", "ai")
-    # 确认令牌来自本轮调用上下文；显式传参优先（便于单点测试）
-    confirm_token = kwargs.pop("confirm_token", None) or _confirm_token.get()
-
-    extra = {"confirm_token": confirm_token} if confirm_token else {}
-    cmd = cmd_cls(account_id=account_id, operator=operator, **extra, **kwargs)
+    cmd = _build_command(cmd_cls, kwargs)
 
     db = _open_session()
     # commit 后默认会 expire 所有 ORM 对象属性, 导致序列化时 __dict__ 为空
@@ -94,6 +101,38 @@ def execute_command(cmd_cls, **kwargs) -> Any:
         # 事务由 dispatch 自带（一次 dispatch 一个事务，成功提交失败回滚），
         # 这里不再自管 commit/rollback。
         return dispatch(cmd, db)
+    finally:
+        _request_write_perm.reset(token)
+        db.close()
+
+
+def run_commands(fn) -> Any:
+    """在同一事务里按顺序派发多条命令：任一失败整笔回滚。
+
+    只给「一次业务动作要写两个对象」的工具用。默认的一命令一事务在这种工具里
+    会留下半成品：前一条命令已经提交，后一条失败回滚，中间态（收件草稿这类
+    过程物）就永远躺在库里，AI 重试还会再生成一条。放到一个事务里，过程物跟
+    业务事实同生共死。
+
+    事务可重入：作用域内 dispatch 沿用本处提交点，不会中途 commit。
+
+    :param fn: 接收 step(cmd_cls, **kwargs) 的函数；step 的返回值即 handler 结果
+    :return: fn 的返回值
+    """
+    from .account_context import require_account_id
+
+    require_account_id()
+    db = _open_session()
+    db.expire_on_commit = False
+    token = _request_write_perm.set(True)
+    try:
+        from uow import unit_of_work
+
+        def step(cmd_cls, **kwargs):
+            return dispatch(_build_command(cmd_cls, kwargs), db)
+
+        with unit_of_work(db):
+            return fn(step)
     finally:
         _request_write_perm.reset(token)
         db.close()

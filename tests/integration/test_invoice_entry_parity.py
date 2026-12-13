@@ -176,3 +176,23 @@ def test_mcp_dry_run_still_requires_payment_method(client, db):
     assert error.code is ErrorCode.TRUTH_SOURCE_FIELD_MISSING
     assert db.query(Invoice).count() == 0
     assert db.query(InvoiceIntake).count() == 0
+
+
+@pytest.mark.parametrize("direction", ["in", "out"])
+def test_mcp_post_failure_leaves_no_intake_draft(client, db, direction):
+    """入账失败不能留孤儿草稿：收件草稿与正式发票必须同生共死。
+
+    明细指向不存在的商品时，票面判据全部通过、草稿先落库，直到入账那一步
+    建发票才被判据拦下。两段写入若各占一个事务，草稿就留在收件箱里，AI 重试
+    再生成一张，人工看到一串永远入不了账的残稿。草稿是过程物，不是业务事实，
+    失败就该跟着回滚。
+    """
+    _set_account()
+    missing_product = 987654321
+    body = _mcp_body(missing_product, direction)
+    error = _mcp_error(body, direction)
+    assert error.code is ErrorCode.PRODUCT_NOT_FOUND, error.code
+
+    db.expire_all()
+    assert db.query(InvoiceIntake).count() == 0, "入账被拒后不该留下收件草稿"
+    assert db.query(Invoice).count() == 0

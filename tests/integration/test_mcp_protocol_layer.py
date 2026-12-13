@@ -472,3 +472,65 @@ class Test读工具补遗:
 
         assert payload["partner_balances"]["summary"]["partner_count"] == 0
         assert payload["partner_balances"]["items"] == []
+
+
+class Test收件草稿清理:
+    """残稿要清得掉，已入账的要挡住：删除工具是入账失败之外的唯一出路。"""
+
+    def _draft(self, db, status="pending", invoice_no=None):
+        from decimal import Decimal
+
+        row = models.InvoiceIntake(
+            account_id=get_account_id(), source="upload", status=status,
+            original_filename="残稿.jpg", invoice_no=invoice_no,
+            amount_with_tax=Decimal("120.00"))
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row.id
+
+    def _approved_call(self, name, arguments):
+        """不可逆工具：先拿令牌、由用户批准，再带令牌重试。"""
+        token = _payload(_call(name, arguments))["confirm_token"]
+        assert pending_command_store.approve(token) is True
+        return _call(name, {**arguments, "confirm_token": token})
+
+    def test_待补全草稿删得掉且不动总账(self, mcp):
+        from models_finance import AccountMove
+
+        tools, db = mcp
+        intake_id = self._draft(db, invoice_no="CLEAN-0001")
+        moves_before = db.query(AccountMove).count()
+
+        done = self._approved_call("delete_invoice_intake", {"intake_id": intake_id})
+        assert done.isError is False, done
+        assert _payload(done)["ok"] is True
+
+        db.expire_all()
+        assert db.query(models.InvoiceIntake).filter(
+            models.InvoiceIntake.id == intake_id).first() is None
+        assert db.query(AccountMove).count() == moves_before, "删草稿不该产生或删除凭证"
+
+    def test_已入账草稿删不掉(self, mcp):
+        """已入账是业务事实，撤销只能冲红发票，不能靠删草稿。"""
+        tools, db = mcp
+        intake_id = self._draft(db, status="posted", invoice_no="CLEAN-0002")
+
+        refused = self._approved_call("delete_invoice_intake", {"intake_id": intake_id})
+
+        assert refused.isError is True, refused
+        assert _payload(refused)["error"]["code"] == ErrorCode.INTAKE_BUSINESS_LOCKED.value
+        db.expire_all()
+        assert db.query(models.InvoiceIntake).filter(
+            models.InvoiceIntake.id == intake_id).first() is not None
+
+    def test_编号不存在给结构化错误(self, mcp):
+        """编造编号不静默成功：确认闸先拦一次，批准后由命令层判「没有这张草稿」。
+
+        存在性判据只在命令层（与网页 DELETE 同一处），工具不另写一份。
+        """
+        tools, db = mcp
+        refused = self._approved_call("delete_invoice_intake", {"intake_id": 987654321})
+
+        assert refused.isError is True, refused
+        assert _payload(refused)["error"]["code"] == ErrorCode.INTAKE_NOT_FOUND.value

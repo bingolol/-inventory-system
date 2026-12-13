@@ -359,10 +359,33 @@ def update_invoice_intake(arguments: dict) -> dict:
     }
 
 
+def delete_invoice_intake(arguments: dict) -> dict:
+    """删除未入账的收件草稿（与网页 DELETE /api/intakes/{id} 同一个命令入口）。
+
+    草稿是过程物、不是业务事实：删除不产生凭证、不动总账、不留业务痕迹（审计
+    日志照留）。已补全为已入账/已关联的草稿不在这条路上，只能冲红发票。
+
+    不可逆命令，AI 发起时会被确认闸拦下，等用户在网页点确认后带令牌重试。
+    """
+    from commands.intake_commands import DeleteInvoiceIntake
+
+    intake_id = _intake_id(arguments)
+    result = tool_dispatcher.execute_command(DeleteInvoiceIntake, intake_id=intake_id)
+    return {
+        "ok": True,
+        "operation": "delete_invoice_intake",
+        "intake_id": intake_id,
+        "removed_facts": result.get("removed_facts", 0),
+        "accounting_hint": (
+            "草稿不是业务事实，删除不产生凭证。已入账的资料删不掉，"
+            "要撤销请用 reverse_invoice 冲红发票。"
+        ),
+    }
+
+
 # ══════════════════════════════════════════════════════════════
 # 1b. 收件原件入口：把本机原件送进来（HTTP 侧是 POST /api/intakes/upload）
-# ══════════════════════════════════════════════════════════════
-# 允许的原件后缀与 HTTP 上传入口共用 enums.INTAKE_UPLOAD_SUFFIXES
+# ══════════════════════════════════════════════════════════════# 允许的原件后缀与 HTTP 上传入口共用 enums.INTAKE_UPLOAD_SUFFIXES
 
 
 def _intake_payload(intake, duplicate: bool) -> dict:
@@ -1334,31 +1357,35 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
 
     from commands.intake_commands import CreateInvoiceIntake, PostInvoiceIntake
 
-    intake = tool_dispatcher.execute_command(
-        CreateInvoiceIntake,
-        source="assistant",
-        changes={
-            "invoice_no": face["invoice_no"],
-            "direction": "out",
-            "invoice_type": face["invoice_type"],
-            "counterparty_name": customer_name,
-            "seller_name": arguments.get("seller_name", ""),
-            "buyer_name": arguments.get("buyer_name", ""),
-            "issue_date": face["issue_date"].isoformat(),
-            "business_date": sale_date.isoformat(),
-            "tax_rate": face["tax_rate"],
-            "amount_with_tax": str(face["amount_with_tax"]),
-            "tax_amount": str(face["tax_amount"]),
-            "notes": arguments.get("notes", ""),
-        },
-    )
-    posted = tool_dispatcher.execute_command(
-        PostInvoiceIntake,
-        intake_id=intake.id,
-        items=face["invoice_items"],
-        sale_order_action="auto_create",
-        payment_method=arguments["payment_method"],
-    )
+    def _chain(step):
+        """登记草稿与正式入账同属一次业务动作：入账失败连草稿一起回滚。"""
+        intake = step(
+            CreateInvoiceIntake,
+            source="assistant",
+            changes={
+                "invoice_no": face["invoice_no"],
+                "direction": "out",
+                "invoice_type": face["invoice_type"],
+                "counterparty_name": customer_name,
+                "seller_name": arguments.get("seller_name", ""),
+                "buyer_name": arguments.get("buyer_name", ""),
+                "issue_date": face["issue_date"].isoformat(),
+                "business_date": sale_date.isoformat(),
+                "tax_rate": face["tax_rate"],
+                "amount_with_tax": str(face["amount_with_tax"]),
+                "tax_amount": str(face["tax_amount"]),
+                "notes": arguments.get("notes", ""),
+            },
+        )
+        return step(
+            PostInvoiceIntake,
+            intake_id=intake.id,
+            items=face["invoice_items"],
+            sale_order_action="auto_create",
+            payment_method=arguments["payment_method"],
+        )
+
+    posted = tool_dispatcher.run_commands(_chain)
     invoice = posted["invoice"]
     return {
         "ok": True,
@@ -1455,32 +1482,36 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
 
     from commands.intake_commands import CreateInvoiceIntake, PostInvoiceIntake
 
-    intake = tool_dispatcher.execute_command(
-        CreateInvoiceIntake,
-        source="assistant",
-        changes={
-            "invoice_no": face["invoice_no"],
-            "direction": "in",
-            "invoice_type": face["invoice_type"],
-            "counterparty_name": supplier_name,
-            "seller_name": arguments.get("seller_name", ""),
-            "buyer_name": arguments.get("buyer_name", ""),
-            "issue_date": face["issue_date"].isoformat(),
-            "business_date": purchase_date.isoformat(),
-            "tax_rate": face["tax_rate"],
-            "amount_with_tax": str(face["amount_with_tax"]),
-            "tax_amount": str(face["tax_amount"]),
-            "notes": arguments.get("notes", ""),
-        },
-    )
-    posted = tool_dispatcher.execute_command(
-        PostInvoiceIntake,
-        intake_id=intake.id,
-        items=face["invoice_items"],
-        purchase_order_action="auto_create",
-        payment_method=arguments["payment_method"],
-        purpose=purpose,
-    )
+    def _chain(step):
+        """登记草稿与正式入账同属一次业务动作：入账失败连草稿一起回滚。"""
+        intake = step(
+            CreateInvoiceIntake,
+            source="assistant",
+            changes={
+                "invoice_no": face["invoice_no"],
+                "direction": "in",
+                "invoice_type": face["invoice_type"],
+                "counterparty_name": supplier_name,
+                "seller_name": arguments.get("seller_name", ""),
+                "buyer_name": arguments.get("buyer_name", ""),
+                "issue_date": face["issue_date"].isoformat(),
+                "business_date": purchase_date.isoformat(),
+                "tax_rate": face["tax_rate"],
+                "amount_with_tax": str(face["amount_with_tax"]),
+                "tax_amount": str(face["tax_amount"]),
+                "notes": arguments.get("notes", ""),
+            },
+        )
+        return step(
+            PostInvoiceIntake,
+            intake_id=intake.id,
+            items=face["invoice_items"],
+            purchase_order_action="auto_create",
+            payment_method=arguments["payment_method"],
+            purpose=purpose,
+        )
+
+    posted = tool_dispatcher.run_commands(_chain)
     invoice = posted["invoice"]
     return {
         "ok": True,
@@ -5996,6 +6027,16 @@ TOOL_TEMPLATES = [
         'description': '在本机重新提取已上传原件，仅保存候选，不覆盖人工草稿，不调用外部识别、不入账。扫描件保留手动补录。',
         'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1, 'description': '资料收件编号，取自收件列表或上传结果返回的 id'}}, 'required': ['intake_id']},
     },
+    {
+        'name': 'delete_invoice_intake',
+        'description': (
+            "删除未入账的收件草稿（与网页 DELETE /api/intakes/{id} 同一个入口）。草稿是过程物，"
+            "删掉不产生凭证、不动总账。收件箱里留着明显是残稿（重复上传、票面认错、用户改主意）"
+            "的条目时用它清理；已入账或已关联的草稿删不掉，要撤销请用 reverse_invoice 冲红发票。"
+            "不可逆操作，需要用户在网页确认后才执行。"
+        ),
+        'inputSchema': {'type': 'object', 'properties': {'intake_id': {'type': 'integer', 'minimum': 1, 'description': '要删除的资料收件编号，取自 list_invoice_intakes'}}, 'required': ['intake_id']},
+    },
     # ── 1. 上下文 ──
     {
         "name": "get_connection_context",
@@ -8065,6 +8106,7 @@ TOOL_HANDLERS = {
     'update_invoice_intake': update_invoice_intake,
     'get_invoice_intake': get_invoice_intake,
     'extract_invoice_intake': extract_invoice_intake,
+    'delete_invoice_intake': delete_invoice_intake,
     "get_connection_context": get_connection_context,
     "get_ui_context": get_ui_context,
     "set_current_account": set_current_account,
