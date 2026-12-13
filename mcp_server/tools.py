@@ -4436,29 +4436,15 @@ def decide_recurring_expense_period(arguments: dict) -> dict:
     }
 
 
-def _qualification_crud():
-    import importlib
-
-    return importlib.import_module("crud.finance.qualification")
-
-
 def add_qualification_fact(arguments: dict) -> dict:
-    """新增所属期小微资格事实行（与网页 POST /api/accounts/{id}/qualification-facts 同一入口）。"""
+    """新增所属期小微资格事实行（与网页 POST /api/accounts/{id}/qualification-facts 同一命令入口）。"""
+    from commands.qualification_commands import CreateQualificationFact
     from schemas.qualification import QualificationFactCreate
 
     data = _ledger_payload(QualificationFactCreate, arguments, (), "新增资格事实行")
-    crud = _qualification_crud()
 
-    def _write(db, account_id):
-        from crud.base import log_op
-        row = crud.create_qualification_fact(db, account_id, data)
-        log_op(db, account_id, "create", "entity_qualification_fact", row.id,
-               f"新增资格事实行: {row.caliber} {row.year} Q{row.quarter if row.quarter else '-'}",
-               operator="ai")
-        return row
-
-    # expire_on_commit=False：commit 后还要序列化这一行，否则属性过期、AI 拿不到新建行 ID
-    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
+    result = tool_dispatcher.execute_command(
+        CreateQualificationFact, changes=data.model_dump(exclude_unset=True))
     return {
         "ok": True,
         "operation": "add_qualification_fact",
@@ -4471,23 +4457,16 @@ def add_qualification_fact(arguments: dict) -> dict:
 
 
 def update_qualification_fact(arguments: dict) -> dict:
-    """整行更新资格事实行（与网页 PUT /api/accounts/{id}/qualification-facts/{fact_id} 同一入口）。"""
+    """整行更新资格事实行（与网页 PUT /api/accounts/{id}/qualification-facts/{fact_id} 同一命令入口）。"""
+    from commands.qualification_commands import UpdateQualificationFact
     from schemas.qualification import QualificationFactUpdate
 
     fact_id = _advance_id_argument(arguments, "fact_id", "资格事实行")
     data = _ledger_payload(QualificationFactUpdate, arguments, ("fact_id",), "更新资格事实行")
-    crud = _qualification_crud()
 
-    def _write(db, account_id):
-        from crud.base import log_op
-        row = crud.update_qualification_fact(db, account_id, fact_id, data)
-        log_op(db, account_id, "update", "entity_qualification_fact", row.id,
-               f"更新资格事实行: {row.caliber} {row.year} Q{row.quarter if row.quarter else '-'}",
-               operator="ai")
-        return row
-
-    # expire_on_commit=False：commit 后还要序列化这一行，否则属性过期、AI 拿不到新建行 ID
-    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
+    result = tool_dispatcher.execute_command(
+        UpdateQualificationFact, fact_id=fact_id,
+        changes=data.model_dump(exclude_unset=True))
     return {
         "ok": True,
         "operation": "update_qualification_fact",
@@ -4498,20 +4477,13 @@ def update_qualification_fact(arguments: dict) -> dict:
 
 
 def delete_qualification_fact(arguments: dict) -> dict:
-    """删除一条资格事实行（误录入清理入口）。"""
+    """删除一条资格事实行（误录入清理入口；与网页 DELETE 同一命令入口）。"""
+    from commands.qualification_commands import DeleteQualificationFact
+
     fact_id = _advance_id_argument(arguments, "fact_id", "资格事实行")
-    crud = _qualification_crud()
-
-    def _write(db, account_id):
-        from crud.base import log_op
-        crud.get_qualification_fact(db, account_id, fact_id)
-        crud.delete_qualification_fact(db, account_id, fact_id)
-        log_op(db, account_id, "delete", "entity_qualification_fact", fact_id,
-               f"删除资格事实行: ID={fact_id}", operator="ai")
-        return {"deleted_fact_id": fact_id}
-
-    # expire_on_commit=False：commit 后还要序列化这一行，否则属性过期、AI 拿不到新建行 ID
-    result = tool_dispatcher.run_write(_write, expire_on_commit=False)
+    result = tool_dispatcher.execute_command(
+        DeleteQualificationFact, fact_id=fact_id,
+        confirm_token=arguments.get("confirm_token"))
     return {
         "ok": True,
         "operation": "delete_qualification_fact",
@@ -4519,7 +4491,7 @@ def delete_qualification_fact(arguments: dict) -> dict:
         "result": _safe_serialize(result),
         "accounting_hint": (
             "只清理误录入的行；判定结论用 verify_status 表达，不要靠删行改史。"
-            "本工具没有确认闸：调用前必须与用户核对并取得明确同意。"
+            "删除不可逆：AI 发起会先落一条待确认记录，需用户在前端点确认后带 confirm_token 重试。"
         ),
     }
 

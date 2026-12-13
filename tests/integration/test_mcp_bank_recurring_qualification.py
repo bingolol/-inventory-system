@@ -231,7 +231,9 @@ class Test小微资格事实:
             "verify_status": "pending_review",
         })
         assert created["ok"] is True, created
-        fact_id = created["result"]["id"]
+        # 命令返回操作回执（fact_id + 换算后的元值），不再回整行快照
+        fact_id = created["result"]["fact_id"]
+        assert Decimal(str(created["result"]["total_assets_yuan"])) == Decimal("1800.0")
 
         db.expire_all()
         row = db.query(EntityQualificationFact).filter(
