@@ -15,13 +15,16 @@ from typing import List
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from crud.base import get_account, log_op
+from crud.base import get_account
 from crud.finance.qualification import (
-    create_qualification_fact,
-    delete_qualification_fact,
     get_qualification_fact,
     list_qualification_facts,
-    update_qualification_fact,
+)
+from commands.base import dispatch
+from commands.qualification_commands import (
+    CreateQualificationFact,
+    DeleteQualificationFact,
+    UpdateQualificationFact,
 )
 from database import get_db
 from account_dep import get_operator
@@ -32,7 +35,6 @@ from schemas.qualification import (
     QualificationFactOut,
     QualificationFactUpdate,
 )
-from routers._commands import write_transaction
 
 router = APIRouter()
 
@@ -52,15 +54,13 @@ def post_qualification_fact(account_id: int, body: QualificationFactCreate,
     """新增一条所属期资格事实行（同口径同所属期唯一，重复录入 409）
 
     资产金额值 + 单位（元/万元）必须成对显式传入，落库统一换算成元并保留
-    原表表述；缺失字段保持空，不用 0 顶替。
+    原表表述；缺失字段保持空，不用 0 顶替。写入走命令层（校验 + 审计一处裁定）。
     """
     get_account(db, account_id)
-    with write_transaction(db):
-        row = create_qualification_fact(db, account_id, body)
-        log_op(db, account_id, "create", "entity_qualification_fact", row.id,
-               f"新增资格事实行: {row.caliber} {row.year} Q{row.quarter if row.quarter else '-'}",
-               operator=operator)
-    db.refresh(row)
+    result = dispatch(CreateQualificationFact(
+        account_id=account_id, operator=operator,
+        changes=body.model_dump(exclude_unset=True)), db)
+    row = get_qualification_fact(db, account_id, result["fact_id"])
     return QualificationFactOut.model_validate(row)
 
 
@@ -70,12 +70,10 @@ def put_qualification_fact(account_id: int, fact_id: int, body: QualificationFac
                            db: Session = Depends(get_db)):
     """整行更新资格事实行（口径/年度/季度变更时重查唯一键，撞键 409）"""
     get_account(db, account_id)
-    with write_transaction(db):
-        row = update_qualification_fact(db, account_id, fact_id, body)
-        log_op(db, account_id, "update", "entity_qualification_fact", row.id,
-               f"更新资格事实行: {row.caliber} {row.year} Q{row.quarter if row.quarter else '-'}",
-               operator=operator)
-    db.refresh(row)
+    dispatch(UpdateQualificationFact(
+        account_id=account_id, operator=operator, fact_id=fact_id,
+        changes=body.model_dump(exclude_unset=True)), db)
+    row = get_qualification_fact(db, account_id, fact_id)
     return QualificationFactOut.model_validate(row)
 
 
@@ -85,11 +83,8 @@ def remove_qualification_fact(account_id: int, fact_id: int,
                               db: Session = Depends(get_db)):
     """删除一条资格事实行（误录入的清理入口；判定结论以行级核实状态表达，不靠删行改史）"""
     get_account(db, account_id)
-    get_qualification_fact(db, account_id, fact_id)
-    with write_transaction(db):
-        delete_qualification_fact(db, account_id, fact_id)
-        log_op(db, account_id, "delete", "entity_qualification_fact", fact_id,
-               f"删除资格事实行: ID={fact_id}", operator=operator)
+    dispatch(DeleteQualificationFact(
+        account_id=account_id, operator=operator, fact_id=fact_id), db)
     return {"ok": True, "deleted_fact_id": fact_id}
 
 

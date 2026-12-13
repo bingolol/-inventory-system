@@ -111,10 +111,10 @@ Routers → (Commands / 直接调用) → FinanceEngines → ORM
 | 分类 | 字段 |
 |------|------|
 | **纳税人类型** | `Account.taxpayer_type_l3`（general / small_scale；仅表示账本当前值，历史业务日期一律走身份解析器） |
-| **纳税人身份历史** | `TaxpayerTypeHistory`（`effective_date` + `basis` + `confirmation_status` + `superseded_by_id`）：建账写已确认初始记录，初始生效日默认 2025-12-01（身份历史定稿基线，L3 政策配置）；改类型必须带生效日期和依据，追加新记录，不原地改；解析器按业务日期取最近一条未更正且已确认的记录，缺生效日、未确认、早于基线或无记录时阻断过账与申报；旧库不迁移、不补录 |
+| **纳税人身份历史** | `TaxpayerTypeHistory`（`effective_date` + `basis` + `confirmation_status` + `superseded_by_id`）：建账写已确认初始记录，初始生效日默认 2025-12-01（身份历史定稿基线，L3 政策配置）；改类型必须带生效日期和依据，追加新记录，不原地改；**生效日期不得早于任一已固化申报属期的末日**（否则已申报税额与按新身份重算的结果对不上，历史申报错了走更正申报）；解析器按业务日期取最近一条未更正且已确认的记录，缺生效日、未确认、早于基线或无记录时阻断过账与申报；旧库不迁移、不补录 |
 | **个体工商户建账配置** | `Account.income_tax_method_l3`（经营所得征收方式：deemed / audit / unset）、`Account.vat_filing_cycle_l3`（增值税申报周期：monthly / quarterly）：仅个体工商户账本有值，其他账本保持 NULL；个体户建账申报周期必填，征收方式不填落 unset（显式「未定」，不按缺值推断核定或查账）；是政策配置文本，不参与金额推导，读写边界见 [功能模块说明「账本管理」](docs/业务/功能模块说明.md) |
 | **商品属性** | `Product.track_inventory_l3`（是否追踪库存）, `Product.purchase_price_l3`, `Product.sale_price_l3`, `Product.min_stock_l3` |
-| **固定资产参数** | `FixedAsset.depreciation_method_l3`, `FixedAsset.useful_life_l3`, `FixedAsset.salvage_rate_l3` |
+| **固定资产参数** | `FixedAsset.depreciation_method_l3`, `FixedAsset.useful_life_l3`, `FixedAsset.salvage_rate_l3`。改这些参数（含 `original_value_l1` / `start_date_l1`）只影响**后续月份**计提，已提月份不追溯重算也不出调整凭证；`accumulated_depreciation_l4` 是派生字段，只能由折旧引擎写，手改一律拒绝（要改历史折旧先红冲该月计提再重提） |
 | **发票认证** | `Invoice.certification_status_l3` |
 
 #### L4 — 派生汇总（性能缓存，仅供报表/API 查询）
@@ -229,7 +229,7 @@ L1 发票 (Invoice/PurchaseOrder)
 | 取消订单 | `InventoryEngine.reverse()` | 回退 quantity | source_type = `xxx_reversal` |
 
 - StockMove 一旦生成**严禁修改或删除**，错误修正通过红冲调整单实现
-- 创建商品可同时登记期初库存：期初入库必须显式提供业务日期（BR-21，`initial_stock_date`），流水 `source_type = product_opening`；期初成本取商品采购单价，成本 ≤ 0 时拒绝（与盘盈入库的零成本拦截同口径）。不带期初时，库存通过采购单/期初余额/调整单创建
+- 期初存货只走期初余额（`create_opening_balance` 的 `items`）：明细与存货总额配对校验（`Σ 数量×单价 = inventory_value`，差额只能是舍入尾差），流水 `source_type = product_opening`、日期取期初日期，总账 1405 与库存明细同一事务、同一 `source_id`。商品建档不再接受期初库存（`initial_stock > 0` 直接拒绝，只写库存流水会造成有货无账）；非期初的库存通过采购单/调整单创建
 - **COGS 真相源**: 所有涉及销售成本的查询/报表必须读 `SaleItem.unit_cost_l2`（出库时锁定的移动加权平均成本），禁止读 `Product.purchase_price_l3`。见 [docs/架构/单一真相源原则.md](docs/架构/单一真相源原则.md)
 - 系统实现: `backend/engine_inventory.py`（写入 StockMove），`backend/cost_engine.py`（加权平均 L2 计算真相源）
 
@@ -559,6 +559,7 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 - 申报状态由「快照 + 归属缴款」派生，不建状态表；月结核对自动使用申报快照。
 - 移除 222104：新账本不再创建该科目，BS/报表不再读取；历史余额用 `scripts/migrate_222104.py` 先审计，0 余额停用，非 0 必须拆分到 222110/111/112 后生成重分类凭证，无法拆分标「待核实」。
 - 费用映射：`税金及附加`→`6403`、`所得税`→`6801`，费用入账优先按 `category` 选择科目，避免回退 6601。
+- 同一属期重复申报一律拒绝，增值税与所得税共用 `DECLARATION_OVERRIDE_CONFIRM_REQUIRED`：载荷 `changes` 逐项给出旧值/新值/差额（一侧缺值时差额为 null，不折 0），`side_effects` 说明覆盖会删除旧快照与证据、增值税还会冲红该属期转出未交增值税凭证。用户确认后才允许 `force=True` 覆盖；`dry_run` 预览返回同一份 `override` 差异，覆盖前必须先报差异再取确认。
 
 ### BR-31: 报表解释与警告共享契约
 

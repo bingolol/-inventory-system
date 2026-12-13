@@ -36,6 +36,13 @@ from operation_result import EntityType
 
 TOLERANCE = MONEY_TOLERANCE  # 误差容忍，分档真相源见 utils/price.py
 
+# 恒等式两侧的三个合计键，标签与 services.accounting_checks 的资产负债表金额字段一致。
+_BS_EQUITY_FIELDS = (
+    ("total_assets", "资产负债表资产总计"),
+    ("total_liabilities", "资产负债表负债合计"),
+    ("total_equity", "资产负债表权益合计"),
+)
+
 
 def _make_violation(rule_id: str, message: str, fix_hint: str = "", field: str = None, detail: Any = None) -> RuleViolation:
     """构造违规结果"""
@@ -84,25 +91,39 @@ def check_as01(db: Session, context: dict) -> List[RuleViolation]:
             ))
 
     if report_date and account_id:
+        from services.report_reads import missing_report_field_errors
         from services.report_statements import read_balance_sheet
         try:
             bs = read_balance_sheet(db, account_id, report_date)
-            total_assets = Decimal(str(bs.get("total_assets", 0)))
-            total_liabilities = Decimal(str(bs.get("total_liabilities", 0)))
-            total_equity = Decimal(str(bs.get("total_equity", 0)))
-            diff = total_assets - total_liabilities - total_equity
-            if abs(diff) > TOLERANCE:
-                violations.append(_make_violation(
-                    "AS-01",
-                    f"BS 不平:资产 {total_assets} ≠ 负债 {total_liabilities} + 权益 {total_equity} (差 {diff})",
-                    fix_hint="检查报表生成逻辑或凭证数据 cutoff",
-                    detail={"report_date": str(report_date), "diff": float(diff)},
-                ))
         except Exception as e:
             violations.append(_make_violation(
                 "AS-01",
                 f"BS 生成失败,无法校验恒等式: {e}",
                 fix_hint="检查 read_balance_sheet / ReportEngine 路径",
+            ))
+            return violations
+        # 缺键报违规，不折 0：折 0 可能把「不知道权益」算成两边相等而漏报。
+        missing = missing_report_field_errors(bs, _BS_EQUITY_FIELDS)
+        if missing:
+            violations.append(_make_violation(
+                "AS-01",
+                "资产负债表缺金额字段，无法校验恒等式: "
+                + "；".join(m.message for m in missing),
+                fix_hint="检查资产负债表 DSL 的 total_assets / total_liabilities / total_equity 产出",
+                detail={"report_date": str(report_date),
+                        "missing_fields": [m.data["field"] for m in missing]},
+            ))
+            return violations
+        total_assets = Decimal(str(bs["total_assets"]))
+        total_liabilities = Decimal(str(bs["total_liabilities"]))
+        total_equity = Decimal(str(bs["total_equity"]))
+        diff = total_assets - total_liabilities - total_equity
+        if abs(diff) > TOLERANCE:
+            violations.append(_make_violation(
+                "AS-01",
+                f"BS 不平:资产 {total_assets} ≠ 负债 {total_liabilities} + 权益 {total_equity} (差 {diff})",
+                fix_hint="检查报表生成逻辑或凭证数据 cutoff",
+                detail={"report_date": str(report_date), "diff": float(diff)},
             ))
 
     return violations

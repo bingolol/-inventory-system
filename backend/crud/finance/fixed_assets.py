@@ -5,7 +5,6 @@ from sqlalchemy.orm import Session
 
 import models, schemas
 from ..base import log_op
-from services.asset_category import ensure_fixed_asset_category_change
 from utils import get_or_404
 from lineage import writes
 from operation_result import EntityType
@@ -47,23 +46,6 @@ def list_fixed_assets(db: Session, account_id: int, status: str = None):
     if status:
         query = query.filter(models.FixedAsset.status == status)
     return query.order_by(models.FixedAsset.created_at.desc()).all()
-
-
-def update_fixed_asset(db: Session, account_id: int, asset_id: int, data: schemas.FixedAssetUpdate, operator: str = "user"):
-    asset = get_fixed_asset(db, account_id, asset_id)
-    if not asset:
-        return None
-    changes = data.model_dump(exclude_unset=True)
-    if "category" in changes:
-        ensure_fixed_asset_category_change(stored_category=asset.category,
-                                           incoming_category=changes["category"])
-    for key, value in changes.items():
-        if key == "start_date" and value:
-            value = datetime.strptime(value, "%Y-%m-%d").date()
-        setattr(asset, key, value)
-    db.flush()
-    log_op(db, account_id, "update", EntityType.FIXED_ASSET.value, asset_id, f"更新固定资产: {asset.name}", operator=operator)
-    return asset
 
 
 def delete_fixed_asset(db: Session, account_id: int, asset_id: int, operator: str = "user"):

@@ -16,7 +16,6 @@ from .fixed_assets import (
     create_fixed_asset,
     get_fixed_asset,
     list_fixed_assets,
-    update_fixed_asset,
     delete_fixed_asset,
 )
 from .intangible_assets import (
@@ -66,7 +65,6 @@ __all__ = [
     "create_fixed_asset",
     "get_fixed_asset",
     "list_fixed_assets",
-    "update_fixed_asset",
     "delete_fixed_asset",
     # 无形资产
     "create_intangible_asset",

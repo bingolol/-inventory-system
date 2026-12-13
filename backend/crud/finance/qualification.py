@@ -74,8 +74,9 @@ def _duplicate_detail(row: EntityQualificationFact) -> str:
     return f"已存在行 ID={row.id}（{period}，{row.caliber}）"
 
 
-def _ensure_no_duplicate(db: Session, account_id: int, caliber: str, year: int,
+def ensure_period_unique(db: Session, account_id: int, caliber: str, year: int,
                          quarter: int | None, exclude_id: int | None = None):
+    """同口径同所属期唯一预检。crud 落库前与命令层校验步骤共用这一处判据。"""
     query = db.query(EntityQualificationFact).filter(
         EntityQualificationFact.account_id == account_id,
         EntityQualificationFact.caliber == caliber,
@@ -99,7 +100,7 @@ def _ensure_no_duplicate(db: Session, account_id: int, caliber: str, year: int,
 
 def create_qualification_fact(db: Session, account_id: int,
                               data: QualificationFactCreate) -> EntityQualificationFact:
-    _ensure_no_duplicate(db, account_id, data.caliber, data.year, data.quarter)
+    ensure_period_unique(db, account_id, data.caliber, data.year, data.quarter)
     row = EntityQualificationFact(
         account_id=account_id,
         caliber=data.caliber,
@@ -133,7 +134,7 @@ def create_qualification_fact(db: Session, account_id: int,
 def update_qualification_fact(db: Session, account_id: int, fact_id: int,
                               data: QualificationFactUpdate) -> EntityQualificationFact:
     row = get_qualification_fact(db, account_id, fact_id)
-    _ensure_no_duplicate(db, account_id, data.caliber, data.year, data.quarter,
+    ensure_period_unique(db, account_id, data.caliber, data.year, data.quarter,
                          exclude_id=fact_id)
     row.caliber = data.caliber
     row.year = data.year

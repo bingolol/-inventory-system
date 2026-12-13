@@ -4,6 +4,7 @@ import itertools
 import pytest
 
 from errors import BusinessError, ErrorCode
+from factories import api_create_opening_stock
 from helpers import get_account_id, get_entity_id, make_headers
 from mcp_server import tools
 from models import Invoice, InvoiceIntake
@@ -22,11 +23,14 @@ def _product(client):
     response = client.post("/api/products", json={
         "name": "契约测试商品", "sku": f"PARITY-{next(_SEQ)}",
         "unit": "个", "purchase_price": 100, "sale_price": 100,
-        "min_stock": 0, "track_inventory": True, "initial_stock": 1000,
-        "initial_stock_date": "2026-09-01",
+        "min_stock": 0, "track_inventory": True, "initial_stock": 0,
     }, headers=make_headers())
     assert response.status_code == 200, response.text
-    return get_entity_id(response.json())
+    product_id = get_entity_id(response.json())
+    # 出库需要库存：期初存货走期初余额的 items（商品建档不再接受期初库存）
+    api_create_opening_stock(client, make_headers(), [(product_id, 1000, "100.00")],
+                             date="2026-08-01")
+    return product_id
 
 
 def _body(product_id, direction, **overrides):
@@ -156,7 +160,9 @@ def test_normal_entry_produces_same_journal_lines(client, db, direction):
     assert result["ok"] is True, result
 
     db.expire_all()
-    moves = db.query(AccountMove).order_by(AccountMove.id.asc()).all()
+    # 期初余额本身也过一张凭证（借 1405 / 贷 4001），这里只比对两张发票凭证
+    moves = [move for move in db.query(AccountMove).order_by(AccountMove.id.asc()).all()
+             if move.source_type != "opening_balance"]
     assert len(moves) == 2, [move.id for move in moves]
     assert _signature(db, moves[0]) == _signature(db, moves[1])
 

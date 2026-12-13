@@ -71,6 +71,7 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
         paid_in_capital=data.paid_in_capital,
         retained_earnings=data.retained_earnings,
         force=data.force,
+        items=data.items,
     )
     opening_balance = dispatch_safe(cmd, db, "创建期初余额失败，请检查输入数据")
     db.refresh(opening_balance)

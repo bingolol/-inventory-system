@@ -65,6 +65,9 @@ class QualificationFactCreate(BaseModel):
     verify_status: str = Field(pattern=QUALIFICATION_STATUS_PATTERN)
     verify_note: str | None = None
 
+    # 字段名写错不许被静默忽略：ignored 的未知字段会让「改了但没生效」看起来像成功
+    model_config = ConfigDict(extra="forbid")
+
     @model_validator(mode="after")
     def _validate_pairs(self):
         _check_asset_value_unit_pair(self.asset_input_value, self.asset_input_unit)
@@ -88,6 +91,9 @@ class QualificationFactUpdate(BaseModel):
     source_location: str | None = Field(default=None, max_length=200)
     verify_status: str = Field(pattern=QUALIFICATION_STATUS_PATTERN)
     verify_note: str | None = None
+
+    # 字段名写错不许被静默忽略：ignored 的未知字段会让「改了但没生效」看起来像成功
+    model_config = ConfigDict(extra="forbid")
 
     @model_validator(mode="after")
     def _validate_pairs(self):

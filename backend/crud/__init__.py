@@ -41,7 +41,7 @@ from .finance import (
     get_latest_opening_balance,
     list_cash_flow_transactions,
     generate_cwbb_xqykjzz,
-    create_fixed_asset, list_fixed_assets, update_fixed_asset,
+    create_fixed_asset, list_fixed_assets,
 )
 from .logs import list_operation_logs
 from .reports import get_overview, get_purchase_report, get_sale_report, get_trend
@@ -75,7 +75,7 @@ __all__ = [
     "get_latest_opening_balance",
     "list_cash_flow_transactions",
     "generate_cwbb_xqykjzz",
-    "create_fixed_asset", "list_fixed_assets", "update_fixed_asset",
+    "create_fixed_asset", "list_fixed_assets",
     # logs
     "list_operation_logs",
     # reports

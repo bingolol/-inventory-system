@@ -70,7 +70,7 @@ def _compile(path: str) -> re.Pattern:
 # 新能力优先作为现有规范端点的可选字段（如 fixed_asset 嵌套对象），而非新增并行端点。
 AI_CAPABILITIES: list[Capability] = [
     # ── 商品 / 合作伙伴 ──
-    Capability("POST",   "/api/products",            "创建商品", params_hint="name,sku,unit,purchase_price,sale_price,min_stock,track_inventory,initial_stock; sku 必填且同账本唯一; initial_stock>0 时必填 initial_stock_date(YYYY-MM-DD); 可选 category,description", canonical=True, replaces=[]),
+    Capability("POST",   "/api/products",            "创建商品", params_hint="name,sku,unit,purchase_price,sale_price,min_stock,track_inventory,initial_stock; sku 必填且同账本唯一; initial_stock 是兼容旧调用方的必填字段，只能传 0（>0 会被拒）——期初存货请用 POST /api/opening-balances 的 items 与存货总额一起建; 可选 category,description", canonical=True, replaces=[]),
     Capability("PUT",    "/api/products/{id}",       "更新商品", params_hint="可部分更新", canonical=True, replaces=[]),
     Capability("POST",   "/api/suppliers",           "创建供应商", params_hint="name; 可选 tax_id(同账本唯一),contact,phone,address,notes; confirm_duplicate_name 必填：先传 false，遇 409 PARTNER_NAME_SUSPECTED_DUPLICATE 由用户确认后再传 true 重试", canonical=True, replaces=[]),
     Capability("POST",   "/api/customers",           "创建客户", params_hint="name; 可选 tax_id(同账本唯一),contact,phone,address,notes; confirm_duplicate_name 必填：先传 false，遇 409 PARTNER_NAME_SUSPECTED_DUPLICATE 由用户确认后再传 true 重试", canonical=True, replaces=[]),

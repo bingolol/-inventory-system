@@ -356,9 +356,21 @@ def _update_invoice_intake_write(arguments: dict) -> dict:
     intake_id = _intake_id(arguments)
     # exclude_unset：只把调用方真正给的字段交给命令层，没给的保持原值。
     # 用 exclude_none 会把「显式清空」也吞掉，与「未提供」混为一谈。
-    changes = IntakeDraftUpdate.model_validate(
-        {key: value for key, value in arguments.items() if key != "intake_id"}
-    ).model_dump(exclude_unset=True)
+    from pydantic import ValidationError
+    try:
+        changes = IntakeDraftUpdate.model_validate(
+            {key: value for key, value in arguments.items() if key != "intake_id"}
+        ).model_dump(exclude_unset=True)
+    except ValidationError as error:
+        # 校验详情（字段路径、类型、原话）随错误返回，agent 不必回头读契约源码找判据。
+        raise BusinessError(
+            code=ErrorCode.INTAKE_PARAMETERS_INVALID,
+            data={'fields': [
+                {'field': '.'.join(str(part) for part in item['loc']),
+                 'type': item['type'], 'msg': item['msg']}
+                for item in error.errors()
+            ]},
+        ) from error
     if not changes:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
@@ -885,7 +897,7 @@ ADJUST_INVENTORY_HINT = (
     "approved=true 时已在同一事务内完成 1901 → 损益/应收转销（不可逆）；"
     "approved=false 时要转销必须另调 approve_inventory_adjustment，并带上本次返回的 adjustment_id。"
     "期初建账补存货不是本工具的用途：那会把业主自有存货记成盘盈，转销后冲减管理费用、虚增利润；"
-    "期初请用 create_opening_balance。"
+    "期初请用 create_opening_balance 的 items（总账与明细同一事务、成对校验）。"
 )
 
 
@@ -1161,7 +1173,18 @@ def _contract_model(schema, arguments: dict):
         if explicit_id != int(current):
             raise BusinessError(code=ErrorCode.ACCOUNT_MISMATCH,
                                 data={'details': '显式 account_id 与当前选中账本不一致'})
-    return schema.model_validate(raw)
+    from pydantic import ValidationError
+    try:
+        return schema.model_validate(raw)
+    except ValidationError as error:
+        # 校验详情（字段路径、类型、原话）随错误返回，agent 不必回头读契约源码找判据。
+        fields = [{'field': '.'.join(str(part) for part in item['loc']),
+                   'type': item['type'], 'msg': item['msg']}
+                  for item in error.errors()]
+        raise BusinessError(
+            code=ErrorCode.REPORT_CONTRACT_INVALID,
+            data={'details': '、'.join(item['field'] for item in fields), 'fields': fields},
+        ) from error
 
 
 def get_number_trace(arguments: dict) -> dict:
@@ -2421,15 +2444,17 @@ def _declare_vat_prepare(arguments: dict) -> dict:
 
 
 def _declare_vat_preview(payload: dict) -> tool_spec.Preview:
-    from commands.tax_declaration_commands import prepare_vat_declaration
+    from commands.tax_declaration_commands import (
+        build_vat_override_preview, prepare_vat_declaration,
+    )
 
     request = payload["request"]
 
     def _read(db, aid):
         resolved, existing = prepare_vat_declaration(
             db, aid, request.period, request.taxpayer_type, payload["force"],
-            allow_existing=True)
-        return {
+            allow_existing=True, declared_vat_l1=request.declared_vat_l1)
+        preview = {
             "period": request.period,
             "taxpayer_type": resolved["taxpayer_type"],
             "existing_declaration": (
@@ -2437,6 +2462,12 @@ def _declare_vat_preview(payload: dict) -> tool_spec.Preview:
                 if existing else None
             ),
         }
+        if existing:
+            # 覆盖前先看差异：只报「已存在」等于让用户盲确认
+            preview["override"] = build_vat_override_preview(
+                db, aid, request.period, resolved, existing,
+                request.declared_vat_l1)
+        return preview
 
     return tool_spec.Preview(
         extra=tool_dispatcher.run_readonly(_read, account_id=payload["account_id"]),
@@ -2470,7 +2501,8 @@ DECLARE_VAT = tool_spec.WriteTool(
         "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
         "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
         "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
-        "增值税申报覆盖前必须走 force=True，由命令层冲红旧转账凭证并保留审计。"
+        "增值税申报覆盖前必须先把 dry_run 返回的 override 差异报给用户，用户确认后再传 force=True，"
+        "由命令层冲红旧转账凭证并保留审计。"
     ),
 )
 
@@ -2639,15 +2671,17 @@ def declare_surcharge(arguments: dict) -> dict:
 # ══════════════════════════════════════════════════════════════
 # 15b. 企业所得税预缴申报: declare_income_tax
 # ══════════════════════════════════════════════════════════════
-def _income_tax_estimate(db, aid, request, force: bool, dry_run: bool) -> dict:
+def _income_tax_estimate(db, aid, request, force: bool) -> dict:
     from commands.tax_declaration_commands import (
         prepare_income_tax_declaration,
         validate_income_tax_fact_formula,
     )
     from crud.finance import generate_income_tax_prepayment
 
+    # 只读测算，不在这里拦重复申报：拦截与差异载荷由 dispatch 统一给，
+    # 否则重复提交会在拿到估算前就抛错，调用方只看到一句「已存在」。
     parsed, _existing = prepare_income_tax_declaration(
-        db, aid, request.period, force, allow_existing=dry_run)
+        db, aid, request.period, force, allow_existing=True)
     year, quarter = parsed[0], parsed[1]
     validate_income_tax_fact_formula(
         quarter,
@@ -2676,30 +2710,44 @@ def _declare_income_tax_prepare(arguments: dict) -> dict:
     force = bool(arguments.get("force", False))
     account_id = account_context.require_account_id()
     estimate = tool_dispatcher.run_readonly(
-        lambda db, aid: _income_tax_estimate(
-            db, aid, request, force, tool_spec.wants_dry_run(arguments)),
+        lambda db, aid: _income_tax_estimate(db, aid, request, force),
         account_id=account_id,
     )
     return {"request": request, "force": force, "account_id": account_id, "estimate": estimate}
 
 
 def _declare_income_tax_preview(payload: dict) -> tool_spec.Preview:
-    from commands.tax_declaration_commands import prepare_income_tax_declaration
+    from commands.tax_declaration_commands import (
+        _income_tax_incoming_facts, build_income_tax_override_preview,
+        prepare_income_tax_declaration,
+    )
 
     request = payload["request"]
 
     def _read(db, aid):
         _parsed, existing = prepare_income_tax_declaration(
             db, aid, request.period, payload["force"], allow_existing=True)
-        return ({"id": existing.id, "period": existing.period}
-                if existing else None)
+        if not existing:
+            return None
+        # 覆盖前先看差异：旧申报事实 vs 本次提交的事实
+        return {
+            "declaration": {"id": existing.id, "period": existing.period},
+            "override": build_income_tax_override_preview(
+                existing, _income_tax_incoming_facts(request)),
+        }
 
+    existing_or_override = tool_dispatcher.run_readonly(
+        _read, account_id=payload["account_id"])
     return tool_spec.Preview(
         extra={
             "period": request.period,
             "system_estimate": payload["estimate"],
-            "existing_declaration": tool_dispatcher.run_readonly(
-                _read, account_id=payload["account_id"]),
+            "existing_declaration": (
+                None if existing_or_override is None
+                else existing_or_override["declaration"]),
+            "override": (
+                None if existing_or_override is None
+                else existing_or_override["override"]),
         },
         accounting_hint=(
             "企业所得税申报只记录外部申报事实（第30行已预缴、第32行应补退），"
@@ -2735,7 +2783,10 @@ DECLARE_INCOME_TAX = tool_spec.WriteTool(
     execute=_declare_income_tax_execute,
     extra=lambda result, payload: {"period": payload["request"].period},
     after_result=lambda result, payload: {"system_estimate": payload["estimate"]},
-    hint="所得税申报只记录外部事实；计提凭证由月结生成，缴款时按 tax_type=income_tax 关联本快照。",
+    hint=(
+        "所得税申报只记录外部事实；计提凭证由月结生成，缴款时按 tax_type=income_tax 关联本快照。"
+        "覆盖已有申报前必须先把 dry_run 返回的 override 差异报给用户，用户确认后再传 force=True。"
+    ),
 )
 
 
@@ -4915,7 +4966,8 @@ def _ledger_payload(model, arguments: dict, path_params: tuple, label: str):
 
 
 CREATE_OPENING_BALANCE_HINT = (
-    "期初余额是账套起点的事实，不是当期业务；只落期初与科目余额，不产生业务凭证。"
+    "期初余额是账套起点的事实，不是当期业务；只落期初与科目余额，不产生采购/销售单据。"
+    "带 items 时同步建立各商品的库存明细，明细金额合计必须与 inventory_value 相等。"
     "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
 )
 
@@ -4963,6 +5015,8 @@ def _create_opening_balance_execute(payload: dict):
         paid_in_capital=data.paid_in_capital,
         retained_earnings=data.retained_earnings,
         force=data.force,
+        # 明细与总额在同一事务落库；month 命令自己校验配对，这里只做透传
+        items=[item.model_dump() for item in data.items] if data.items else None,
     )
 
 
@@ -5479,12 +5533,6 @@ def decide_recurring_expense_period(arguments: dict) -> dict:
     return tool_spec.run(DECIDE_RECURRING_EXPENSE_PERIOD, arguments)
 
 
-def _qualification_crud():
-    import importlib
-
-    return importlib.import_module("crud.finance.qualification")
-
-
 ADD_QUALIFICATION_FACT_HINT = (
     "只写所属期资格事实，不判优惠、不改账；资产金额值 + 单位（元/万元）必须成对传入，"
     "缺失字段保持为空，不用 0 顶替。"
@@ -5499,19 +5547,11 @@ def _add_qualification_fact_prepare(arguments: dict) -> dict:
 
 
 def _add_qualification_fact_execute(payload: dict):
+    from commands.qualification_commands import CreateQualificationFact
+
     data = payload["data"]
-    crud = _qualification_crud()
-
-    def _write(db, account_id):
-        from crud.base import log_op
-        row = crud.create_qualification_fact(db, account_id, data)
-        log_op(db, account_id, "create", "entity_qualification_fact", row.id,
-               f"新增资格事实行: {row.caliber} {row.year} Q{row.quarter if row.quarter else '-'}",
-               operator="ai")
-        return row
-
-    # expire_on_commit=False：commit 后还要序列化这一行，否则属性过期、AI 拿不到新建行 ID
-    return tool_dispatcher.run_write(_write, expire_on_commit=False)
+    return tool_dispatcher.execute_command(
+        CreateQualificationFact, changes=data.model_dump(exclude_unset=True))
 
 
 ADD_QUALIFICATION_FACT = tool_spec.WriteTool(
@@ -5542,19 +5582,12 @@ def _update_qualification_fact_prepare(arguments: dict) -> dict:
 
 
 def _update_qualification_fact_execute(payload: dict):
+    from commands.qualification_commands import UpdateQualificationFact
+
     data = payload["data"]
-    fact_id = payload["fact_id"]
-    crud = _qualification_crud()
-
-    def _write(db, account_id):
-        from crud.base import log_op
-        row = crud.update_qualification_fact(db, account_id, fact_id, data)
-        log_op(db, account_id, "update", "entity_qualification_fact", row.id,
-               f"更新资格事实行: {row.caliber} {row.year} Q{row.quarter if row.quarter else '-'}",
-               operator="ai")
-        return row
-
-    return tool_dispatcher.run_write(_write, expire_on_commit=False)
+    return tool_dispatcher.execute_command(
+        UpdateQualificationFact, fact_id=payload["fact_id"],
+        changes=data.model_dump(exclude_unset=True))
 
 
 UPDATE_QUALIFICATION_FACT = tool_spec.WriteTool(
@@ -5574,7 +5607,7 @@ def update_qualification_fact(arguments: dict) -> dict:
 
 DELETE_QUALIFICATION_FACT_HINT = (
     "只清理误录入的行；判定结论用 verify_status 表达，不要靠删行改史。"
-    "本工具没有确认闸：调用前必须与用户核对并取得明确同意。"
+    "删除不可逆：AI 发起会先落一条待确认记录，需用户在前端点确认后带 confirm_token 重试。"
 )
 
 
@@ -5584,18 +5617,11 @@ def _delete_qualification_fact_prepare(arguments: dict) -> dict:
 
 
 def _delete_qualification_fact_execute(payload: dict):
-    fact_id = payload["fact_id"]
-    crud = _qualification_crud()
+    from commands.qualification_commands import DeleteQualificationFact
 
-    def _write(db, account_id):
-        from crud.base import log_op
-        crud.get_qualification_fact(db, account_id, fact_id)
-        crud.delete_qualification_fact(db, account_id, fact_id)
-        log_op(db, account_id, "delete", "entity_qualification_fact", fact_id,
-               f"删除资格事实行: ID={fact_id}", operator="ai")
-        return {"deleted_fact_id": fact_id}
-
-    return tool_dispatcher.run_write(_write, expire_on_commit=False)
+    return tool_dispatcher.execute_command(
+        DeleteQualificationFact, fact_id=payload["fact_id"],
+        confirm_token=payload["arguments"].get("confirm_token"))
 
 
 DELETE_QUALIFICATION_FACT = tool_spec.WriteTool(
@@ -6082,7 +6108,9 @@ def delete_personal_txn(arguments: dict) -> dict:
 
 
 UPDATE_FIXED_ASSET_HINT = (
-    "更新资产卡片：原值/寿命/残值率改动会改变后续折旧计算，已计提月份的折旧不追溯重算。"
+    "更新资产卡片：原值/寿命/残值率/折旧方法改动只影响后续月份计提，"
+    "已计提月份的折旧不追溯重算。累计折旧是派生字段，不能手改——"
+    "要改历史折旧先红冲该月折旧再重新计提。"
     "类别按「与存量不同才判」校验，历史自由文本可原样送回。"
 )
 
@@ -6096,17 +6124,14 @@ def _update_fixed_asset_prepare(arguments: dict) -> dict:
 
 
 def _update_fixed_asset_execute(payload: dict):
-    import crud
-    asset_id = payload["asset_id"]
+    from commands.fixed_asset_commands import UpdateFixedAsset
 
-    def _write(db, account_id):
-        asset = crud.update_fixed_asset(db, account_id, asset_id, payload["data"], operator="ai")
-        if not asset:
-            raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND,
-                                data={"asset_id": asset_id})
-        return asset
-
-    return tool_dispatcher.run_write(_write, expire_on_commit=False)
+    return tool_dispatcher.execute_command(
+        UpdateFixedAsset,
+        asset_id=payload["asset_id"],
+        changes=payload["data"].model_dump(exclude_unset=True),
+        confirm_token=payload["arguments"].get("confirm_token"),
+    )
 
 
 UPDATE_FIXED_ASSET = tool_spec.WriteTool(
@@ -6335,7 +6360,8 @@ def _switch_taxpayer_prepare(arguments: dict) -> dict:
     else:
         effective = _parse_date(raw_effective_date)
 
-    return {"taxpayer_type": taxpayer_type, "effective": effective, "labels": type_labels}
+    return {"arguments": arguments, "taxpayer_type": taxpayer_type,
+            "effective": effective, "labels": type_labels}
 
 
 def _switch_taxpayer_preview(payload: dict) -> tool_spec.Preview:
@@ -6350,28 +6376,19 @@ def _switch_taxpayer_preview(payload: dict) -> tool_spec.Preview:
 
 
 def _switch_taxpayer_execute(payload: dict) -> dict:
-    from services.taxpayer_history import record_type_change, recorded_taxpayer_type
-    import models
+    from commands.taxpayer_commands import SwitchTaxpayerType
 
-    taxpayer_type = payload["taxpayer_type"]
+    # 身份变更改的是整本账后续期间的口径，写入统一走命令层（确认闸 + 审计日志）。
+    # 日期/类型校验留在工具层是有意的：未选账本时也要先报字段错，
+    # 不能先被「请先选账本」挡住。
     effective = payload["effective"]
-    account_id = account_context.require_account_id()
-
-    def _switch(db, aid):
-        account = db.query(models.Account).filter(models.Account.id == aid).first()
-        if not account:
-            raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={'account_id': aid})
-        # 回显当前记录身份走服务唯一读出口，不直读列（G-36，审查 M7）。
-        old_type = recorded_taxpayer_type(account)
-        record_type_change(
-            db, account, taxpayer_type,
-            effective_date=effective,
-            basis=f"助手切换纳税人类型（生效日期 {effective.isoformat()}）",
-        )
-        return {"old_type": old_type, "new_type": taxpayer_type,
-                "effective_date": effective.isoformat()}
-
-    return tool_dispatcher.run_write(_switch, account_id=account_id)
+    return tool_dispatcher.execute_command(
+        SwitchTaxpayerType,
+        taxpayer_type=payload["taxpayer_type"],
+        effective_date=effective.isoformat(),
+        basis=f"助手切换纳税人类型（生效日期 {effective.isoformat()}）",
+        confirm_token=payload["arguments"].get("confirm_token"),
+    )
 
 
 SWITCH_TAXPAYER_TYPE = tool_spec.WriteTool(
@@ -6380,8 +6397,10 @@ SWITCH_TAXPAYER_TYPE = tool_spec.WriteTool(
     preview=_switch_taxpayer_preview,
     execute=_switch_taxpayer_execute,
     hint=lambda result, payload: (
-        f"纳税人类型：{payload['labels'].get(result['old_type'], result['old_type'])} → "
-        f"{payload['labels'][payload['taxpayer_type']]}，自 {payload['effective'].isoformat()} 起生效。"),
+        f"账本当前已是{payload['labels'][payload['taxpayer_type']]}，未产生身份变更记录。"
+        if not result.get("changed", True)
+        else f"纳税人类型：{payload['labels'].get(result['old_type'], result['old_type'])} → "
+             f"{payload['labels'][payload['taxpayer_type']]}，自 {payload['effective'].isoformat()} 起生效。"),
 )
 
 
@@ -7335,8 +7354,9 @@ TOOL_TEMPLATES = [
             "用户说「申报增值税」「报税」「交 VAT」时用本 tool。"
             "申报金额由系统按政策计算 (发票是销项税真相源), 不是 agent 自己算。"
             "期间格式: 小规模 YYYY-QQ (按季, 如 2026-Q2) / 一般纳税人 YYYY-MM (按月, 如 2026-06)。"
-            "重复申报会被拒绝；force=True 可在用户明确确认后覆盖重建。"
-            "支持 dry_run 预演（会返回 existing_declaration 检查是否已申报）。"
+            "重复申报会被拒绝，拒绝载荷的 changes 列出旧值/新值/差额，先把差异报给用户；"
+            "用户明确确认后才可 force=True 覆盖重建（会删除旧快照并冲红该属期转出未交增值税凭证）。"
+            "支持 dry_run 预演（返回 existing_declaration 与 override 差异）。"
             "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
             "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
             "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
@@ -7361,7 +7381,8 @@ TOOL_TEMPLATES = [
             "第30行 declared_prepaid_cumulative = 本年累计已预缴所得税额; "
             "第32行 tax_supplement = 本期应补（退）所得税额。"
             "两项不填时保持为空并标缺项待核，不用系统测算值顶替；填了则校验官方字段公式。"
-            "重复申报拒绝, force=True 覆盖。支持 dry_run 返回系统测算参考。"
+            "重复申报拒绝，拒绝载荷的 changes 列出旧值/新值/差额，先把差异报给用户，"
+            "用户明确确认后才可 force=True 覆盖。支持 dry_run 返回系统测算参考与 override 差异。"
         ),
         "inputSchema": _income_tax_input_schema(),
     },
@@ -7992,9 +8013,9 @@ TOOL_TEMPLATES += [
         'description': (
             "库存盘点调整：把商品库存改成指定数量（quantity 是调整后的目标数量，不是增减量）。"
             "与网页 PUT /api/inventory/{product_id} 是同一个命令入口。"
-            "【不要拿它建期初库存】给账套补建期初存货请用 create_opening_balance"
-            "（借 1405 库存商品，贷 实收资本/利润分配）。MCP 侧没有「新增商品带初始库存」的工具，"
-            "期初一律走 create_opening_balance。"
+            "【不要拿它建期初库存】给账套补建期初存货请用 create_opening_balance 的 items"
+            "（借 1405 库存商品，贷 实收资本/利润分配；总账与明细同一事务、成对校验）。"
+            "期初一律走 create_opening_balance，商品建档不再接受 initial_stock。"
             "用本工具补期初会把业主自己投进来的存货记成「白得的货」：盘盈转销贷记管理费用，"
             "费用被冲减、利润凭空抬高，而且账上留的是盘点单痕迹，不是建账痕迹。"
             "盘盈盘亏金额先挂 1901 待处理财产损溢过渡，默认不直接进损益；"
@@ -8303,7 +8324,11 @@ TOOL_TEMPLATES += [
             "十三个余额字段全部必填且金额 >= 0；retained_earnings 允许为负。"
             "全零会被拒绝：那通常意味着漏传数据，确实为 0 时也要至少填一项非零记录。"
             "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
-            "期初只落起点余额，不产生业务凭证。"
+            "期初只落起点余额与期初凭证，不产生采购/销售单据。"
+            "【建期初存货必须带 items】items 每行 {product_id, quantity, unit_cost}；"
+            "明细金额合计必须等于 inventory_value，对不上会被拒绝（差额只能是舍入尾差）。"
+            "只填 inventory_value 不填 items，库存明细仍是空的，后续开单会报无库存；"
+            "这时不要用 adjust_inventory 补——盘盈会冲减管理费用、虚增利润。"
         ),
         'inputSchema': _project_input_schema(
             _project_model_from("schemas.finance", "OpeningBalanceCreate"),
@@ -8312,7 +8337,7 @@ TOOL_TEMPLATES += [
                 "cash_balance": "库存现金余额（>=0）",
                 "bank_balance": "银行存款余额（>=0）",
                 "accounts_receivable": "应收账款余额（>=0）",
-                "inventory_value": "存货价值（>=0）",
+                "inventory_value": "存货价值（>=0）；带 items 时必须等于明细金额合计",
                 "fixed_assets_original": "固定资产原值（>=0）",
                 "accumulated_depreciation": "累计折旧（>=0）",
                 "intangible_assets_original": "无形资产原值（>=0）",
@@ -8323,6 +8348,8 @@ TOOL_TEMPLATES += [
                 "paid_in_capital": "实收资本（>=0）",
                 "retained_earnings": "未分配利润（允许为负，反映累计亏损）",
                 "force": "账套已有业务凭证时新建期初会遮蔽原期初；必须由用户明确同意后才传 true",
+                "items": "期初存货明细[{product_id, quantity, unit_cost}]；与 inventory_value 配对校验，"
+                         "商品必须真实存在且跟踪库存，同一商品只能一行",
             },
             description="参数定义来自后端期初余额输入模型；缺必填字段明确拒绝，不补默认值、不用 0 顶替。",
         ),
@@ -8639,7 +8666,7 @@ TOOL_TEMPLATES += [
             "删除一条资格事实行（误录入清理入口）。"
             "与网页 DELETE /api/accounts/{account_id}/qualification-facts/{fact_id} 是同一个入口。"
             "只用于清理误录入：判定结论用 verify_status 表达，不要靠删行改史。"
-            "本工具没有确认闸：调用前必须与用户核对 fact_id 并取得明确同意。"
+            "删除不可逆：AI 发起会先落一条待确认记录，需用户在前端点确认后带 confirm_token 重试才落地。"
         ),
         'inputSchema': _advance_id_only_schema(("fact_id", "资格事实行")),
     },
