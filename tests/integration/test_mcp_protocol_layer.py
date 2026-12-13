@@ -339,3 +339,136 @@ class Test读工具:
         assert result.isError is True
         error = _payload(result)["error"]
         assert set(error) == ERROR_KEYS and error["code"] == "VALIDATION_ERROR"
+
+
+# 写了但没有读的那几类对象：垫付单、现金流水、个人流水、存货余额、往来余额
+MORE_READ_TOOLS = {
+    "list_personal_advances": "personal_advances",
+    "list_cash_transactions": "cash_transactions",
+    "list_personal_transactions": "personal_transactions",
+    "list_inventory_balances": "inventory",
+}
+
+
+class Test读工具补遗:
+    def test_都成对登记且参数带说明(self, mcp):
+        from mcp_server import tools
+
+        templates = {item["name"]: item for item in tools.TOOL_TEMPLATES}
+        for name in (*MORE_READ_TOOLS, "list_partner_balances"):
+            assert name in templates and name in tools.TOOL_HANDLERS, name
+            for param, schema in templates[name]["inputSchema"]["properties"].items():
+                assert schema.get("description"), (name, param)
+
+    @pytest.mark.parametrize("name,key", sorted(
+        item for item in MORE_READ_TOOLS.items() if item[0] != "list_personal_transactions"))
+    def test_空账本也能调用且返回清单键(self, mcp, name, key):
+        payload = _payload(_call(name, {}))
+
+        assert payload["ok"] is True and payload[key] == []
+
+    def test_空账本的个人流水返回空清单与零合计(self, mcp):
+        payload = _payload(_call("list_personal_transactions", {}))
+
+        assert payload["ok"] is True
+        assert payload["personal_transactions"]["items"] == []
+        assert payload["personal_transactions"]["sum_balance"] == 0.0
+
+    def test_垫付单查得到未还余额(self, mcp):
+        """偿还前要能查到真实编号与未还金额；未还 = 金额 − 已还（与网页同一份派生）。
+
+        同时验筛选项真的在筛：按垫付人过滤时不能把别人的单也带出来。
+        """
+        tools, _ = mcp
+        created = tools.create_personal_advance({
+            "advancer_name": "虚构垫付人", "amount": 500,
+            "advance_date": "2026-06-05",
+            "debit_account_code": "6601",
+            "description": "虚构：垫付办公用品",
+        })
+        assert created["ok"] is True, created
+        advance_id = created["result"]["data"]["id"]
+        tools.create_personal_advance({
+            "advancer_name": "别的垫付人", "amount": 300,
+            "advance_date": "2026-06-06", "debit_account_code": "6601",
+            "description": "虚构：另一张垫付单",
+        })
+
+        rows = _payload(_call("list_personal_advances", {"advancer_name": "虚构"}))["personal_advances"]
+
+        assert [row["id"] for row in rows] == [advance_id], rows
+        row = rows[0]
+        assert float(row["amount"]) == 500.0
+        assert float(row["remaining_amount"]) == 500.0, row
+        assert row["repayment_status"] == "unpaid" and row["is_reversed"] is False
+        assert row["advance_date"].startswith("2026-06-05")
+
+    def test_现金流水查得到编号与是否已红冲(self, mcp):
+        tools, _ = mcp
+        created = tools.create_cash_flow({
+            "type": "outflow", "amount": "300.00",
+            "description": "虚构：现金支付办公费",
+            "transaction_date": "2026-06-10",
+            "counter_account_code": "6601",
+        })
+        transaction_id = created["result"]["id"]
+
+        rows = _payload(_call("list_cash_transactions",
+                              {"date_from": "2026-06-01", "date_to": "2026-06-30"}))["cash_transactions"]
+
+        row = next(item for item in rows if item["transaction_id"] == transaction_id)
+        assert row["amount"] == 300.0 and row["type"] == "outflow"
+        assert row["is_reversed"] is False and row["flow_category"]
+
+    def test_个人流水查得到编号与合计(self, mcp):
+        tools, _ = mcp
+        created = tools.create_personal_txn({
+            "type": "expense", "amount": "88.00", "date": "2026-06-12",
+            "category": enums.PERSONAL_EXPENSE_CATEGORIES[1],
+            "description": "虚构：个人支出",
+        })
+        assert created["ok"] is True, created
+
+        payload = _payload(_call("list_personal_transactions", {"type": "expense"}))
+
+        assert payload["personal_transactions"]["sum_expense"] == 88.0
+        assert payload["personal_transactions"]["items"][0]["amount"] == 88.0
+
+    def test_存货余额按流入累计给数量(self, mcp):
+        """数量取库存流水累计，不拿最低库存或进价顶替：建了商品还没入库，数量就是 0。"""
+        tools, db = mcp
+        tools.add_product({"name": "虚构存货样例", "sku": "READ-INV-01", "category": "商品",
+                           "unit": "个", "track_inventory": True})
+        db.expire_all()
+        product = db.query(models.Product).filter(models.Product.sku == "READ-INV-01").first()
+        product.min_stock_l3 = 5
+        db.commit()
+
+        rows = _payload(_call("list_inventory_balances", {"search": "虚构存货"}))["inventory"]
+
+        assert len(rows) == 1, rows
+        assert rows[0]["product_sku"] == "READ-INV-01"
+        assert rows[0]["quantity"] == 0, "没入库不能有数量"
+        assert rows[0]["min_stock"] == 5 and rows[0]["is_alert"] is True
+
+    def test_往来余额必须给期间(self, mcp):
+        """余额是某段期间的期初/期末：不给期间就明确拒绝，不用今天替用户假定。"""
+        missing = _call("list_partner_balances", {"party_type": "customer"})
+
+        assert missing.isError is True
+        assert _payload(missing)["error"]["code"] == "TRUTH_SOURCE_FIELD_MISSING"
+
+    def test_往来余额主体类型不合法给结构化错误(self, mcp):
+        bad = _call("list_partner_balances", {"party_type": "employee",
+                                              "start_date": "2026-01-01",
+                                              "end_date": "2026-06-30"})
+
+        assert bad.isError is True
+        assert _payload(bad)["error"]["code"] == "VALIDATION_ERROR"
+
+    def test_往来余额空账本返回零汇总(self, mcp):
+        payload = _payload(_call("list_partner_balances", {
+            "party_type": "customer", "start_date": "2026-01-01", "end_date": "2026-06-30"}))
+
+        assert payload["partner_balances"]["summary"]["partner_count"] == 0
+        assert payload["partner_balances"]["items"] == []

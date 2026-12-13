@@ -5271,6 +5271,153 @@ def get_enums(arguments: dict) -> dict:
             )}
 
 
+def _window(arguments: dict):
+    """列表工具的业务日期窗口（与网页 DateRange 同口径：起日零点、止日当天末刻）。"""
+    start = arguments.get("date_from")
+    end = arguments.get("date_to")
+    return (_to_datetime(_parse_date(start)) if start else None,
+            _to_datetime(_parse_date(end), end_of_day=True) if end else None)
+
+
+def list_personal_advances(arguments: dict) -> dict:
+    """只读：列出个人垫付单（垫付人、金额、已还、未还、状态）。
+
+    偿还、红冲、分配偿还前先在这里查真实的垫付单编号；未还余额取
+    PersonalAdvanceOut 的同一份派生（amount - paid），工具不另算一遍。
+    """
+    from crud.personal_advances import list_personal_advances as _list
+    from schemas.personal_advance import PersonalAdvanceOut
+
+    limit = _listing_limit(arguments)
+    start, end = _window(arguments)
+
+    def _query(db, account_id):
+        _total, items = _list(db, account_id, skip=0, limit=limit,
+                              advancer_name=arguments.get("advancer_name"),
+                              status=arguments.get("status"),
+                              start_date=start, end_date=end)
+        # 已冲红的单保留呈现（审计追溯），由 is_reversed 标识，与网页一致
+        return [PersonalAdvanceOut.model_validate(item).model_dump(mode="json")
+                for item in items]
+
+    return {"ok": True, "personal_advances": tool_dispatcher.run_readonly(_query),
+            "accounting_hint": "只读查询，不修改任何数据。"}
+
+
+def list_cash_transactions(arguments: dict) -> dict:
+    """只读：列出库存现金流水（收支方向、金额、现金流量分类、是否已红冲）。"""
+    from crud import list_cash_flow_transactions as _list
+
+    limit = _listing_limit(arguments)
+    start, end = _window(arguments)
+    category = arguments.get("flow_category")
+
+    def _query(db, account_id):
+        _total, items = _list(db, account_id, 0, limit, start, end, category)
+        return [{
+            "transaction_id": row.id, "type": row.type, "amount": _money(row.amount_l1),
+            "flow_category": row.flow_category_l2, "flow_item_code": row.cash_flow_item_code_l2,
+            "transaction_date": _day(row.transaction_date_l1), "description": row.description,
+            "related_entity_type": row.source_type, "related_entity_id": row.source_id,
+            "is_reversed": bool(row.is_reversed),
+        } for row in items]
+
+    return {"ok": True, "cash_transactions": tool_dispatcher.run_readonly(_query),
+            "accounting_hint": "只读查询，不修改任何数据。"}
+
+
+def list_personal_transactions(arguments: dict) -> dict:
+    """只读：列出个人流水（老板个人往来台账，不进公司总账）与收支合计。"""
+    from crud.personal import list_personal_transactions as _list
+
+    limit = _listing_limit(arguments)
+    start, end = _window(arguments)
+
+    def _query(db, account_id):
+        total, items, sum_income, sum_expense, sum_balance = _list(
+            db, account_id, skip=0, limit=limit, type=arguments.get("type"),
+            category=arguments.get("category"), start_date=start, end_date=end)
+        return {
+            "total": total,
+            "items": [{
+                "transaction_id": row.id, "type": row.type, "amount": _money(row.amount_l1),
+                "category": row.category, "date": _day(row.date_l1),
+                "description": row.description,
+            } for row in items],
+            "sum_income": float(sum_income), "sum_expense": float(sum_expense),
+            "sum_balance": float(sum_balance),
+        }
+
+    return {"ok": True, "personal_transactions": tool_dispatcher.run_readonly(_query),
+            "accounting_hint": "只读查询，不修改任何数据。"}
+
+
+def list_inventory_balances(arguments: dict) -> dict:
+    """只读：列出存货余额（数量按库存流水累计，成本与金额是引擎维护的展示值）。
+
+    盘点调整前先在这里查真实数量；数量是 L1 流水累计，不读缓存列。
+    """
+    from crud.products import list_inventory as _list
+    import models
+
+    limit = _listing_limit(arguments)
+
+    def _query(db, account_id):
+        _total, items = _list(db, account_id, skip=0, limit=limit,
+                              alert_only=bool(arguments.get("alert_only", False)),
+                              search=arguments.get("search"),
+                              category=arguments.get("category"))
+        product_ids = [product.id for product, _qty in items if product is not None]
+        caches = {row.product_id: row for row in db.query(models.Inventory).filter(
+            models.Inventory.account_id == account_id,
+            models.Inventory.product_id.in_(product_ids),
+        ).all()} if product_ids else {}
+        rows = []
+        for product, quantity in items:
+            if product is None:
+                continue
+            cache = caches.get(product.id)
+            rows.append({
+                "product_id": product.id, "product_name": product.name,
+                "product_sku": product.sku, "category": product.category,
+                "unit": product.unit, "quantity": quantity,
+                "min_stock": product.min_stock_l3,
+                "is_alert": quantity < (product.min_stock_l3 or 0),
+                # 成本与金额只做出参回显，不参与下游计算（与写后回读同口径）
+                "average_cost": _money(cache.average_cost_l4) if cache else None,
+                "total_value": _money(cache.total_value_l4) if cache else None,
+            })
+        return rows
+
+    return {"ok": True, "inventory": tool_dispatcher.run_readonly(_query),
+            "accounting_hint": "只读查询，不修改任何数据。"}
+
+
+def list_partner_balances(arguments: dict) -> dict:
+    """只读：按客户或供应商列出往来对账（期初、本期发生、已收付、期末余额）。
+
+    区间必填：往来余额是「某段期间的期初/期末」，不给区间就没有可回答的余额，
+    不按今天替用户假定（与网页 GET /api/reconciliations 同一入口）。
+    """
+    from crud.reconciliations import list_partner_reconciliations
+
+    party_type = arguments.get("party_type")
+    start = _require_argument(arguments, "start_date", "对账起始日期 YYYY-MM-DD")
+    end = _require_argument(arguments, "end_date", "对账截止日期 YYYY-MM-DD")
+    if party_type not in (EntityType.CUSTOMER.value, EntityType.SUPPLIER.value):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "party_type 必须是 customer 或 supplier"})
+
+    def _query(db, account_id):
+        # Decimal 一律经 serialize 转成数值，回执里不出现不可序列化的类型
+        return tool_spec.serialize(list_partner_reconciliations(
+            db, account_id, party_type,
+            _parse_date(start).isoformat(), _parse_date(end).isoformat()))
+
+    return {"ok": True, "partner_balances": tool_dispatcher.run_readonly(_query),
+            "accounting_hint": "只读查询，不修改任何数据；余额按期间口径，跨期不混算。"}
+
+
 # ══════════════════════════════════════════════════════════════
 # Tool 清单 (供 server.py 注册)
 # ══════════════════════════════════════════════════════════════
@@ -7797,6 +7944,78 @@ TOOL_TEMPLATES += [
         ),
     },
     {
+        'name': 'list_personal_advances',
+        'description': (
+            "只读：列出个人垫付单（编号、垫付人、金额、已还、未还余额、偿还状态、是否已冲红）。"
+            "偿还、红冲、分配偿还、按垫付单归集项目成本前，先在这里查真实的垫付单编号与未还余额，"
+            "不要凭记忆填 advance_id。已冲红的单也列出（审计追溯），看 is_reversed 分辨。"
+        ),
+        'inputSchema': _listing_schema(
+            advancer_name={'type': 'string', 'description': '按垫付人姓名模糊筛选；不传则不限'},
+            status={'type': 'string',
+                    'description': '按偿还状态精确筛选（unpaid 未还 / partial 部分已还 / paid 已还清；'
+                                   '合法值见 get_enums）；不传则不限'},
+        ),
+    },
+    {
+        'name': 'list_cash_transactions',
+        'description': (
+            "只读：列出库存现金流水（收支方向、金额、现金流量分类、来源单据、是否已红冲）。"
+            "红冲现金流水前先在这里查真实的流水编号，不要凭记忆填 transaction_id。"
+        ),
+        'inputSchema': _listing_schema(
+            flow_category={'type': 'string',
+                           'description': '按现金流量分类筛选：operating 经营 / investing 投资 / financing 筹资；不传则不限'},
+        ),
+    },
+    {
+        'name': 'list_personal_transactions',
+        'description': (
+            "只读：列出个人流水（老板个人往来台账，不进公司总账），附本期收入、支出、结余合计。"
+            "改或删个人流水前先在这里查真实的流水编号。"
+        ),
+        'inputSchema': _listing_schema(
+            type={'type': 'string', 'description': '按类型筛选：income 收入 / expense 支出；不传则都列'},
+            category={'type': 'string', 'description': '按分类精确筛选；不传则不限'},
+        ),
+    },
+    {
+        'name': 'list_inventory_balances',
+        'description': (
+            "只读：列出存货余额（商品编号、名称、单位、当前数量、最低库存、是否预警），"
+            "成本与金额列是成本引擎维护的展示值。盘点调整、卖货前先在这里查真实数量与商品编号；"
+            "数量是库存流水累计，不是缓存估算。"
+        ),
+        'inputSchema': _listing_schema(
+            window=False,
+            search={'type': 'string', 'description': '按商品名称或规格模糊搜索；不传则不限'},
+            category={'type': 'string', 'description': '按商品分类精确筛选；不传则不限'},
+            alert_only={'type': 'boolean',
+                        'description': 'true 只看低于最低库存的商品；不传或 false 列全部'},
+        ),
+    },
+    {
+        'name': 'list_partner_balances',
+        'description': (
+            "只读：按客户或供应商列出往来对账（期初余额、本期发生、已收付、期末余额）。"
+            "回答「谁还欠我钱」「我还欠谁钱」「这笔收款核到哪张单」前用它；"
+            "期间必填——往来余额是某段期间的期初/期末，不给期间就没有可回答的余额，"
+            "不要拿今天或本月替用户假定。"
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'party_type': {'type': 'string',
+                               'enum': [EntityType.CUSTOMER.value, EntityType.SUPPLIER.value],
+                               'description': 'customer 客户（应收）/ supplier 供应商（应付）'},
+                'start_date': {'type': 'string', 'description': '对账起始日期 YYYY-MM-DD（含）'},
+                'end_date': {'type': 'string', 'description': '对账截止日期 YYYY-MM-DD（含）'},
+            },
+            'required': ['party_type', 'start_date', 'end_date'],
+            'additionalProperties': False,
+        },
+    },
+    {
         'name': 'get_enums',
         'description': (
             "只读：返回全部枚举合法值与中文标签，与网页下拉同源。"
@@ -7951,5 +8170,10 @@ TOOL_HANDLERS = {
     "list_projects": list_projects,
     "list_bank_transactions": list_bank_transactions,
     "list_invoice_intakes": list_invoice_intakes,
+    "list_personal_advances": list_personal_advances,
+    "list_cash_transactions": list_cash_transactions,
+    "list_personal_transactions": list_personal_transactions,
+    "list_inventory_balances": list_inventory_balances,
+    "list_partner_balances": list_partner_balances,
     "get_enums": get_enums,
 }
