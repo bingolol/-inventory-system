@@ -114,6 +114,64 @@ class Test工具契约登记:
         assert "tx_id" in update["properties"]
 
 
+class Test写工具规格与预演:
+    """这批工具改走 tool_spec.WriteTool：dry_run 只读不写，正式回执键序不变。"""
+
+    WRITE_TOOLS = ("create_cash_flow", "reverse_cash_flow",
+                   "create_personal_txn", "update_personal_txn")
+
+    def test_契约声明dry_run(self, mcp):
+        tools, _ = mcp
+        templates = {t["name"]: t for t in tools.TOOL_TEMPLATES}
+        for name in self.WRITE_TOOLS:
+            template = templates[name]
+            prop = template["inputSchema"]["properties"]["dry_run"]
+            assert prop["type"] == "boolean" and prop["default"] is False, name
+            assert "dry_run=true" in template["description"], f"{name} 未写明预演口径"
+        assert "dry_run" in templates["create_opening_balance"]["inputSchema"]["properties"]
+
+    def test_预演现金流水不落库且正式回执键序不变(self, mcp):
+        tools, db = mcp
+        db.expire_all()
+        moves_before = db.query(AccountMove).count()
+
+        preview = tools.create_cash_flow({
+            "type": "outflow", "amount": "300.00",
+            "description": "虚构：预演现金支付", "transaction_date": "2026-06-10",
+            "counter_account_code": "6601", "dry_run": True,
+        })
+        assert preview["dry_run"] is True
+        assert preview["amount_with_tax"] == 300.0
+        assert preview["counter_account_code"] == "6601"
+        db.expire_all()
+        assert db.query(AccountMove).count() == moves_before, "dry_run 必须一笔凭证都不写"
+        assert db.query(models.CashFlowTransaction).count() == 0
+
+        done = tools.create_cash_flow({
+            "type": "outflow", "amount": "300.00",
+            "description": "虚构：正式现金支付", "transaction_date": "2026-06-10",
+            "counter_account_code": "6601",
+        })
+        assert list(done) == ["ok", "operation", "result", "accounting_hint"]
+
+    def test_预演红冲现金流水不改凭证(self, mcp):
+        tools, db = mcp
+        created = tools.create_cash_flow({
+            "type": "inflow", "amount": "500.00",
+            "description": "虚构：待红冲货款", "transaction_date": "2026-06-11",
+            "counter_account_code": "6001",
+        })
+        tx_id = created["result"]["id"]
+
+        db.expire_all()
+        moves_before = db.query(AccountMove).count()
+        out = tools.reverse_cash_flow({"transaction_id": tx_id, "dry_run": True})
+        assert out["dry_run"] is True and out["transaction_id"] == tx_id
+        assert "result" not in out, "红冲回执沿用旧形状：没有 result 段"
+        db.expire_all()
+        assert db.query(AccountMove).count() == moves_before
+
+
 class Test期初余额:
     def test_全零期初明确拒绝不静默落空(self, mcp):
         """全零通常意味着漏传数据：与 HTTP 同一道闸，明确拒绝。"""

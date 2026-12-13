@@ -7,10 +7,10 @@
 BUILD_INFO = {
     "major": '0',
     "build": '403',
-    "commit": '56731c78',
-    "commit_full": '56731c78c4761cf5ad6a2a9e9747b6742cea787a',
-    "date": '20261212',
-    "built_at": '2026-12-12T20:31:34',
+    "commit": '6e033036',
+    "commit_full": '6e0330364e6d2253215bff0b40b184da47e669f9',
+    "date": '20261213',
+    "built_at": '2026-12-13T23:42:51',
     "dirty": True,
 }
 

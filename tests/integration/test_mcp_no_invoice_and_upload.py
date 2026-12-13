@@ -109,6 +109,24 @@ class Test无票采购:
         # 无票采购不生成发票
         assert db.query(models.Invoice).count() == invoices_before
 
+    def test_预演只回显参数与会计影响不落单(self, mcp):
+        tools, db = mcp
+        supplier_id = _supplier_id(tools, "MCP无票预演供应商")
+        product_id = _product_id(tools, _key("MCP-NI-DRY"))
+        orders_before = db.query(models.PurchaseOrder).count()
+
+        result = tools.create_no_invoice_purchase({
+            "supplier_id": supplier_id, "business_date": "2026-06-01",
+            "payment_method": "company", "payment_status": "unpaid", "purpose": "resale",
+            "items": [{"product_id": product_id, "quantity": 1, "unit_price": "10.00"}],
+            "idempotency_key": _key("mcp-purchase-dry"), "dry_run": True,
+        })
+
+        assert result["dry_run"] is True
+        assert result["request"]["supplier_id"] == supplier_id
+        assert "进项税" in result["accounting_hint"]
+        assert db.query(models.PurchaseOrder).count() == orders_before
+
     def test_被拒的录入留痕且不落单(self, mcp):
         """服务类商品走无票采购被拒：拒绝记录单独提交，业务数据一行不落。"""
         tools, db = mcp

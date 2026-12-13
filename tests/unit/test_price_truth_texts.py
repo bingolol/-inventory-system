@@ -47,5 +47,9 @@ def test_accounting_engine_ai_instruction_matches_price_apis():
 
 
 def test_mcp_prompt_keeps_face_tax_priority():
-    # MCP 侧 BR-27 口径：票面税额优先，系统不推导
-    assert "直接取票面税额" in _read("mcp_server/prompts.py")
+    # MCP 侧 BR-27 口径：票面税额优先，系统不推导。
+    # 引导词改写后表述变成「票面是事实…税额取原件原文，不编造、不推导」，
+    # 判据跟到新措辞上，规则本身不变。
+    text = _read("mcp_server/prompts.py")
+    assert "票面是事实" in text
+    assert "税额取原件原文" in text and "不推导" in text

@@ -176,6 +176,45 @@ class Test银行流水:
         assert row is not None, "红冲保留原流水，不物理删除"
 
 
+class Test写工具规格与预演:
+    """银行流水三个写工具改走 tool_spec.WriteTool：dry_run 只读不写。"""
+
+    WRITE_TOOLS = ("create_bank_transaction", "recognize_bank_transaction",
+                   "reverse_bank_transaction")
+
+    def test_契约声明dry_run(self, mcp):
+        tools, _ = mcp
+        templates = {t["name"]: t for t in tools.TOOL_TEMPLATES}
+        for name in self.WRITE_TOOLS:
+            template = templates[name]
+            prop = template["inputSchema"]["properties"]["dry_run"]
+            assert prop["type"] == "boolean" and prop["default"] is False, name
+            assert "dry_run=true" in template["description"], f"{name} 未写明预演口径"
+
+    def test_预演确认流水性质不被extra_forbid拒绝(self, mcp, client):
+        """BankTransactionRecognize 是 extra=forbid：dry_run 是工具信封字段，不得漏进模型。"""
+        from models_finance import AccountMove
+
+        tools, db = mcp
+        bank_id = _bank_id(client)
+        created = tools.create_bank_transaction({
+            "bank_account_id": bank_id, "transaction_type": "inflow",
+            "amount": "80.00", "transaction_date": "2026-06-18",
+            "description": "虚构：利息到账",
+            "client_request_id_l1": f"req-{uuid.uuid4().hex[:10]}",
+        })
+        tx_id = _entity_id(created["result"])
+
+        db.expire_all()
+        moves_before = db.query(AccountMove).count()
+        out = tools.recognize_bank_transaction({
+            "bank_transaction_id": tx_id, "entry_type": "interest_income", "dry_run": True,
+        })
+        assert out["dry_run"] is True and out["bank_transaction_id"] == tx_id
+        db.expire_all()
+        assert db.query(AccountMove).count() == moves_before, "dry_run 必须一笔凭证都不写"
+
+
 class Test定期费用计划:
     def test_只写计划不生成费用与凭证(self, mcp):
         """登记计划只写计划表：不生成费用、不生成凭证、不产生流水。"""
@@ -231,7 +270,9 @@ class Test小微资格事实:
             "verify_status": "pending_review",
         })
         assert created["ok"] is True, created
-        fact_id = created["result"]["id"]
+        # 命令返回操作回执（fact_id + 换算后的元值），不再回整行快照
+        fact_id = created["result"]["fact_id"]
+        assert Decimal(str(created["result"]["total_assets_yuan"])) == Decimal("1800.0")
 
         db.expire_all()
         row = db.query(EntityQualificationFact).filter(

@@ -1,0 +1,64 @@
+"""所有写工具走同一个预演口径：schema 暴露 dry_run，描述写明同一句话。"""
+from mcp_server import tool_spec, tools
+
+# 本批迁入 WriteTool 的写工具：预演必须回显参数并说明本次会计影响。
+BATCH_TOOLS = tuple("""
+extract_invoice_intake update_invoice_intake upload_invoice_intake
+save_intake_business_facts execute_intake_business save_report_version
+attach_report_evidence review_report_evidence declare_report_submission
+export_report_version save_todo_decision decide_report_warning
+save_report_baseline save_explanation_draft confirm_explanation_draft
+setup_basic_data add_bank_account add_product add_customer add_supplier
+create_no_invoice_purchase create_no_invoice_sale
+cancel_purchase_order cancel_sale_order return_purchase_order return_sale_order
+adjust_inventory approve_inventory_adjustment create_opening_balance
+record_historical_tax_evidence create_recurring_expense_plan
+decide_recurring_expense_period add_qualification_fact update_qualification_fact
+delete_qualification_fact apply_receivable_reconciliation
+revert_receivable_reconciliation update_product delete_product update_expense
+delete_expense update_fixed_asset depreciate_fixed_asset dispose_fixed_asset
+update_supplier update_customer delete_supplier delete_customer
+""".split())
+
+
+def _write_specs():
+    return {value.operation: value for value in vars(tools).values()
+            if isinstance(value, tool_spec.WriteTool)}
+
+
+def test_every_write_tool_exposes_dry_run():
+    templates = {template["name"]: template for template in tools.TOOL_TEMPLATES}
+    sentence = tools._DRY_RUN_TOOL_SENTENCE
+
+    for operation, spec in sorted(_write_specs().items()):
+        template = templates[operation]
+        schema = template["inputSchema"]
+        dry_run = schema["properties"]["dry_run"]
+
+        assert dry_run["type"] == "boolean", operation
+        assert dry_run["default"] is False, operation
+        assert "dry_run" not in schema.get("required", []), operation
+        assert dry_run["description"] == sentence, operation
+        assert sentence in template["description"], operation
+
+
+def test_every_batch_tool_preview_states_accounting_impact():
+    """预演除了回显参数，还要有一句本次的会计影响，且与正式回执同一句。"""
+    specs = _write_specs()
+
+    for operation in BATCH_TOOLS:
+        spec = specs[operation]
+        assert spec.hint.strip(), operation
+
+        preview = spec.preview({"arguments": {}})
+        assert preview.accounting_hint == spec.hint, operation
+        assert "request" in preview.extra, operation
+
+
+def test_handlers_and_specs_use_the_same_operations():
+    """写工具必须经 tool_spec.run 出入，不再留未登记的公开写入口。"""
+    handlers = set(tools.TOOL_HANDLERS)
+
+    for operation in sorted(_write_specs()):
+        assert operation in handlers, operation
+        assert callable(getattr(tools, operation)), operation

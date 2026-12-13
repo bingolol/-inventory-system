@@ -122,11 +122,17 @@ IRREVERSIBLE_COMMANDS: dict[str, str] = {
 
 
 def declaration_for(cmd: Any) -> Optional[ConfirmationDecl]:
-    """取命令的确认声明：先看契约，再看登记表；都没有就是不需要确认。"""
+    """取命令的确认声明：先看契约，再看登记表；都没有就是不需要确认。
+
+    两条来源的摘要都走同一套占位符替换：契约里可以写「删除 #{fact_id}」，
+    不必因为走哪条路径而决定摘要能不能带 ID。
+    """
     contract = getattr(type(cmd), "contract", None)
     declared = getattr(contract, "confirmation", None) if contract is not None else None
     if declared is not None:
-        return declared
+        return ConfirmationDecl(
+            summary=_render_summary(declared.summary, cmd),
+            reversible=declared.reversible)
 
     template = IRREVERSIBLE_COMMANDS.get(type(cmd).__name__)
     if template is None:

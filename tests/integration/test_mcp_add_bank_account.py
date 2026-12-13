@@ -86,6 +86,33 @@ def test_setup_basic_data_creates_bank_account_with_zero_balance(client, db):
     assert Decimal(str(account.balance_l4)) == Decimal("0.00")
 
 
+def test_dry_run_does_not_create_account(client, db):
+    _bind_account()
+
+    result = tools.add_bank_account({"bank_name": "预演银行", "account_number": "6222020000006",
+                                     "dry_run": True})
+
+    assert result["dry_run"] is True
+    assert result["request"]["bank_name"] == "预演银行"
+    assert "银行账户" in result["accounting_hint"]
+    assert db.query(models.BankAccount).count() == 0
+
+
+def test_setup_basic_data_dry_run_writes_nothing(client, db):
+    _bind_account()
+
+    result = tools.setup_basic_data({
+        "customers": ["预演客户"],
+        "bank_account": {"bank_name": "预演银行", "account_number": "6222020000007"},
+        "dry_run": True,
+    })
+
+    assert result["dry_run"] is True
+    assert result["request"]["customers"] == ["预演客户"]
+    assert db.query(models.Customer).count() == 0
+    assert db.query(models.BankAccount).count() == 0
+
+
 def test_opening_balance_is_rejected(client, db):
     _bind_account()
 

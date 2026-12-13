@@ -87,8 +87,9 @@ class Test工具契约登记:
         assert product["additionalProperties"] is False
 
         expense = templates["update_expense"]["inputSchema"]
-        # 只有说明与图片可改：进凭证的字段不得出现在参数面
-        assert set(expense["properties"]) == {"expense_id", "description", "image_url"}
+        # 只有说明与图片可改：进凭证的字段不得出现在参数面；dry_run 是统一的预演信封字段
+        assert set(expense["properties"]) == {"expense_id", "description", "image_url", "dry_run"}
+        assert "dry_run" not in expense.get("required", [])
 
         dispose = templates["dispose_fixed_asset"]["inputSchema"]
         assert set(dispose["required"]) == {"asset_id", "disposal_price", "disposal_date"}
@@ -139,6 +140,24 @@ class Test主数据更新与删除:
         with pytest.raises(BusinessError) as not_found:
             tools.delete_product({"product_id": 999999})
         assert not_found.value.code == ErrorCode.PRODUCT_NOT_FOUND
+
+
+class Test删除个人流水预演:
+    def test_预演不删记录(self, mcp):
+        tools, db = mcp
+        created = tools.create_personal_txn({
+            "type": "expense", "amount": "120.00", "date": "2026-06-19",
+            "category": "餐饮", "description": "虚构：预演删除",
+        })
+        tx_id = created["result"]["id"]
+
+        preview = tools.delete_personal_txn({"tx_id": tx_id, "dry_run": True})
+        assert preview["dry_run"] is True and preview["tx_id"] == tx_id
+        assert "result" not in preview
+
+        db.expire_all()
+        assert db.query(models.PersonalTransaction).filter(
+            models.PersonalTransaction.id == tx_id).first() is not None, "预演不得删除"
 
 
 class Test费用更新只改说明与图片:
