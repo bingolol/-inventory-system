@@ -142,6 +142,82 @@ class Test工具契约登记:
         assert collectable["additionalProperties"] is False
 
 
+WRITE_TOOLS = (
+    "create_project",
+    "update_project",
+    "create_project_issue",
+    "create_project_cost_entry",
+    "confirm_project_labor",
+    "transfer_project_cost",
+    "reverse_project_transfer",
+)
+
+
+class Test写工具规格与预演:
+    """这批工具改走 tool_spec.WriteTool：dry_run 只读不写，正式回执键序不变。"""
+
+    def test_契约声明dry_run且只读工具不声明(self, mcp):
+        tools, _ = mcp
+        templates = {t["name"]: t for t in tools.TOOL_TEMPLATES}
+        for name in WRITE_TOOLS:
+            template = templates[name]
+            prop = template["inputSchema"]["properties"]["dry_run"]
+            assert prop["type"] == "boolean" and prop["default"] is False, name
+            assert "dry_run=true" in template["description"], f"{name} 未写明预演口径"
+        assert "dry_run" not in templates["list_collectable_advances"]["inputSchema"]["properties"]
+
+    def test_预演成本归集与确认用工不落库(self, mcp):
+        """dry_run 不得写归集行/凭证；确认用工的模型是 extra=forbid，信封字段不能漏进去。"""
+        tools, db = mcp
+        project_id = _project_id(tools)
+
+        db.expire_all()
+        before = (db.query(models.ProjectCostEntry).count(), db.query(AccountMove).count())
+        preview = tools.create_project_cost_entry({
+            "project_id": project_id, "entry_type": "outsource_services",
+            "amount": "1500.00", "entry_date": "2026-06-05", "channel": "payable",
+            "withholding_tax_amount": "0", "dry_run": True,
+        })
+        assert preview["dry_run"] is True
+        assert preview["operation"] == "create_project_cost_entry"
+        assert preview["amount_with_tax"] == 1500.0
+        db.expire_all()
+        assert (db.query(models.ProjectCostEntry).count(),
+                db.query(AccountMove).count()) == before, "dry_run 必须一笔都不写"
+
+        advance_id = _advance_id(tools, 700)
+        created = tools.create_project_cost_entry({
+            "project_id": project_id, "entry_type": "labor",
+            "entry_date": "2026-06-04", "personal_advance_id": advance_id,
+            "withholding_tax_amount": "0", "labor_engagement": "用工性质待核",
+            "labor_evidence_source": "user_statement",
+            "labor_evidence_detail": "虚构：用户口头说明，性质待核",
+        })
+        entry_id = created["result"]["entity_id"]
+
+        confirm_preview = tools.confirm_project_labor({
+            "entry_id": entry_id, "labor_engagement": "一次性劳务",
+            "labor_evidence_source": "user_statement",
+            "labor_evidence_detail": "虚构：用户 2026-06-05 确认按一次性劳务处理",
+            "dry_run": True,
+        })
+        assert confirm_preview["dry_run"] is True
+        assert confirm_preview["entry_id"] == entry_id
+
+        # 预演没有写业务事实：待核人工仍挡结转
+        with pytest.raises(BusinessError) as blocked:
+            tools.transfer_project_cost({
+                "project_id": project_id, "transfer_date": "2026-06-30",
+            })
+        assert blocked.value.code == ErrorCode.PROJECT_LABOR_ENGAGEMENT_PENDING
+
+    def test_正式回执键序保持(self, mcp):
+        tools, _ = mcp
+        project_id = _project_id(tools)
+        updated = tools.update_project({"project_id": project_id, "status": "closed"})
+        assert list(updated) == ["ok", "operation", "project_id", "result", "accounting_hint"]
+
+
 class Test领用出库与结转:
     def test_领用出库记4001再完工结转6401(self, mcp):
         """完整链路：领用出库 → 借 4001 生产成本 → 完工结转 → 借 6401。"""

@@ -108,7 +108,7 @@ class Test工具契约登记:
         assert repay["required"] == ["advance_id", "amount", "repayment_date"]
         assert repay["additionalProperties"] is False
         assert set(repay["properties"]) == {"advance_id", "amount", "repayment_date",
-                                            "bank_account_id", "description"}
+                                            "bank_account_id", "description", "dry_run"}
 
         allocate = templates["allocate_repayment"]["inputSchema"]
         assert allocate["required"] == ["repayment_id", "allocations"]
@@ -364,3 +364,105 @@ class Test分配上限与重复:
             models.PersonalAdvanceRepayment.id == repayment_id,
             models.PersonalAdvanceRepayment.advance_id.is_(None),
         ).count() == 1
+
+
+class Test写工具规格与预演:
+    """这批工具改走 tool_spec.WriteTool：dry_run 只读不写，正式回执键序不变。"""
+
+    WRITE_TOOLS = (
+        "repay_personal_advance",
+        "reverse_personal_advance",
+        "reverse_personal_advance_repayment",
+        "create_unallocated_repayment",
+        "reverse_unallocated_repayment",
+        "allocate_repayment",
+        "reverse_repayment_allocation",
+    )
+
+    def test_契约声明dry_run且只读工具不声明(self, mcp):
+        tools, _ = mcp
+        templates = {t["name"]: t for t in tools.TOOL_TEMPLATES}
+        for name in self.WRITE_TOOLS:
+            assert "dry_run" in templates[name]["inputSchema"]["properties"], name
+        assert "dry_run" not in templates["list_unallocated_repayments"]["inputSchema"]["properties"]
+
+    def test_描述写明预演口径且与参数说明一致(self, mcp):
+        """调用方只看描述也该知道 dry_run 怎么用；参数说明同源。"""
+        tools, _ = mcp
+        templates = {t["name"]: t for t in tools.TOOL_TEMPLATES}
+        for name in self.WRITE_TOOLS:
+            template = templates[name]
+            assert "dry_run=true" in template["description"], f"{name} 未写明预演口径"
+            prop = template["inputSchema"]["properties"]["dry_run"]
+            assert prop["type"] == "boolean" and prop["default"] is False
+            assert "不写库" in prop["description"], f"{name} 参数说明缺少不写库"
+
+    def test_预演偿还只回显不落库(self, mcp, client):
+        tools, db = mcp
+        bank_id = _seed_bank(client, Decimal("50000"))
+        advance_id = _advance_id(tools, 1000.00, "虚构垫付-预演偿还")
+
+        db.expire_all()
+        before = (
+            db.query(models.PersonalAdvanceRepayment).count(),
+            db.query(AccountMove).count(),
+            db.query(models.BankTransaction).count(),
+        )
+
+        out = tools.repay_personal_advance({
+            "advance_id": advance_id, "amount": "100.00",
+            "repayment_date": "2026-06-05", "bank_account_id": bank_id,
+            "dry_run": True,
+        })
+        assert out["ok"] is True and out["dry_run"] is True
+        assert out["operation"] == "repay_personal_advance"
+        assert out["advance_id"] == advance_id
+        assert out["amount_with_tax"] == 100.0
+        assert out["message"] and out["accounting_hint"]
+
+        db.expire_all()
+        after = (
+            db.query(models.PersonalAdvanceRepayment).count(),
+            db.query(AccountMove).count(),
+            db.query(models.BankTransaction).count(),
+        )
+        assert after == before, "dry_run 必须一笔都不写"
+
+        # 预演过之后正式调用照常落地，回执键序与旧版一致
+        done = tools.repay_personal_advance({
+            "advance_id": advance_id, "amount": "100.00",
+            "repayment_date": "2026-06-05", "bank_account_id": bank_id,
+        })
+        assert list(done) == ["ok", "operation", "advance_id", "result", "accounting_hint"]
+
+    def test_预演红冲不翻标记(self, mcp):
+        tools, db = mcp
+        advance_id = _advance_id(tools, 800.00, "虚构垫付-预演红冲")
+
+        out = tools.reverse_personal_advance({"advance_id": advance_id, "dry_run": True})
+        assert out["dry_run"] is True and out["advance_id"] == advance_id
+
+        db.expire_all()
+        advance = db.query(models.PersonalAdvance).filter(
+            models.PersonalAdvance.id == advance_id).first()
+        assert advance is not None and advance.is_reversed is False
+
+class Test预演信封字段:
+    """工具信封字段不属于业务输入模型：dry_run 不能在 extra=forbid 模型上被拒。"""
+
+    def test_预演待分配偿还的信封字段不进模型(self, mcp, client):
+        """UnallocatedRepaymentCreate 是 extra=forbid：dry_run 是工具信封字段，不得漏进模型。"""
+        tools, db = mcp
+        bank_id = _seed_bank(client, Decimal("50000"))
+        tx_id = _record_outflow(client, bank_id, Decimal("800"))
+
+        db.expire_all()
+        before = (db.query(models.PersonalAdvanceRepayment).count(),
+                  db.query(AccountMove).count())
+        out = tools.create_unallocated_repayment({"bank_transaction_id": tx_id, "dry_run": True})
+        assert out["ok"] is True and out["dry_run"] is True
+        assert out["operation"] == "create_unallocated_repayment"
+        assert out["bank_transaction_id"] == tx_id
+        db.expire_all()
+        assert (db.query(models.PersonalAdvanceRepayment).count(),
+                db.query(AccountMove).count()) == before
