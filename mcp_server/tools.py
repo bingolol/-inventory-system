@@ -2247,19 +2247,19 @@ def create_bank_entry(arguments: dict) -> dict:
 # 12-13. 固定资产: create_fixed_asset / batch_depreciate
 # ══════════════════════════════════════════════════════════════
 def _fixed_asset_prepare(arguments: dict) -> dict:
-    name = arguments.get("name")
-    cost = arguments.get("cost")
-    purchase_date_str = arguments.get("purchase_date")
+    name = str(_require_argument(arguments, "name", "资产名称")).strip()
+    cost = _require_argument(arguments, "cost", "资产原值（元）")
+    purchase_date_str = _require_argument(arguments, "purchase_date", "购置日期（YYYY-MM-DD）")
 
-    if not name:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-    if cost is None or cost <= 0:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'cost 必填且必须 > 0'})
-    if not purchase_date_str:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'purchase_date 必填 (YYYY-MM-DD)'})
+    try:
+        cost_dec = Decimal(str(cost))
+    except (ArithmeticError, ValueError):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={'details': f'资产原值必须是数值，收到：{cost}'}) from None
+    if cost_dec <= 0:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': '资产原值必须大于 0'})
 
     purchase_date = _parse_date(purchase_date_str)
-    cost_dec = Decimal(str(cost))
     salvage_rate = Decimal(str(_require_argument(arguments, "salvage_rate", "残值率")))
     useful_life = _require_argument(arguments, "useful_life", "使用寿命（月）")
     category = _require_argument(arguments, "category", "资产类别")
@@ -4048,6 +4048,7 @@ def list_recent_operations(arguments: dict) -> dict:
                     "amount_with_tax": float(inv.amount_with_tax_l1),
                     "date": inv.issue_date_l1.isoformat() if inv.issue_date_l1 else None,
                     "counterparty": inv.counterparty_name,
+                    "created_at": inv.created_at.isoformat() if inv.created_at else None,
                     "can_undo": True,
                     "undo_tool": "reverse_invoice",
                     "undo_param": "invoice_id",
@@ -4072,6 +4073,7 @@ def list_recent_operations(arguments: dict) -> dict:
                     "id": r.id,
                     "amount": float(r.amount_l1),
                     "date": r.receipt_date_l1.isoformat() if r.receipt_date_l1 else None,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
                     "can_undo": True,
                     "undo_tool": "reverse_receipt",
                     "undo_param": "receipt_id",
@@ -4084,12 +4086,19 @@ def list_recent_operations(arguments: dict) -> dict:
                 models.Payment.amount_l1 > 0,
             ).order_by(models.Payment.id.desc()).limit(limit).all()
             for p in payments:
+                # 金额的 NULL 是「不知道」，不能折 0——否则可撤销列表把一笔未知金额说成 0 元。
+                if p.amount_l1 is None:
+                    raise BusinessError(
+                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                        data={"field": "amount_l1", "field_label": "付款金额"},
+                    )
                 results.append({
                     "type": EntityType.PAYMENT.value,
                     "id": p.id,
-                    "amount": float(p.amount_l1) if p.amount_l1 is not None else 0,
+                    "amount": float(p.amount_l1),
                     "payment_type": getattr(p, "payment_type", None),
                     "date": p.payment_date_l1.isoformat() if p.payment_date_l1 else None,
+                    "created_at": p.created_at.isoformat() if p.created_at else None,
                     "can_undo": True,
                     "undo_tool": "reverse_payment",
                     "undo_param": "payment_id",
@@ -4116,13 +4125,16 @@ def list_recent_operations(arguments: dict) -> dict:
                     "amount": amt,
                     "category": e.category,
                     "date": exp_date.isoformat() if exp_date else None,
+                    "created_at": e.created_at.isoformat() if e.created_at else None,
                     "can_undo": True,
                     "undo_tool": "reverse_expense",
                     "undo_param": "expense_id",
                 })
 
-        # 按 id 倒序合并 (id 越大越新)
-        results.sort(key=lambda x: x["id"], reverse=True)
+        # 按创建时间倒序合并。各表 id 各自递增，跨表比 id 会把早录的收款
+        # 排到晚录的费用前面，「撤销刚才那笔」就会选错对象；created_at 缺失
+        # （历史数据）的排最后，同时间再按 id 兜底。
+        results.sort(key=lambda x: (x.get("created_at") or "", x["id"]), reverse=True)
         return results[:limit]
 
     return {"ok": True, "operations": tool_dispatcher.run_readonly(_query)}
@@ -6480,28 +6492,6 @@ def switch_taxpayer_type(arguments: dict) -> dict:
     return tool_spec.run(SWITCH_TAXPAYER_TYPE, arguments)
 
 
-def list_sale_orders(arguments: dict) -> dict:
-    """列出当前账本所有销售单（按日期排序），包含 SO 编号、金额、收款状态。
-    
-    用于做收款前查询销售单 ID，避免凭记忆编号。
-    """
-    def _query(db, aid):
-        import models
-        items = db.query(models.SaleOrder).filter(
-            models.SaleOrder.account_id == aid,
-        ).order_by(models.SaleOrder.id.asc()).all()
-        return [{
-            "id": so.id,
-            "order_no": so.order_no,
-            "sale_date": so.sale_date_l1.isoformat() if so.sale_date_l1 else None,
-            "total_price": float(so.total_price_l1) if so.total_price_l1 else 0,
-            "status": so.status,
-            "payment_status": so.payment_status,
-            "customer_id": so.partner_id,
-        } for so in items]
-    return {"ok": True, "sale_orders": tool_dispatcher.run_readonly(_query)}
-
-
 # ══════════════════════════════════════════════════════════════
 # 查询类读工具：按单据类型列出当前账本的记录。
 # 改动类工具（红冲、付款、删除、退货）都要先有真实编号，这里让 AI 先查再改。
@@ -6530,6 +6520,8 @@ def _listing_limit(arguments: dict) -> int:
 def _listing(tool_name: str, model_name: str, date_field, result_key: str, describe, filter_by=None):
     """生成一个列表工具：按业务日期窗口与附加条件取当前账本的记录，编号倒序。"""
     def handler(arguments: dict) -> dict:
+        limit = _listing_limit(arguments)
+
         def _query(db, account_id):
             import models
             model = getattr(models, model_name)
@@ -6542,10 +6534,19 @@ def _listing(tool_name: str, model_name: str, date_field, result_key: str, descr
                     query = query.filter(column <= _to_datetime(_parse_date(arguments["date_to"]), end_of_day=True))
             if filter_by is not None:
                 query = filter_by(query, model, arguments)
-            rows = query.order_by(model.id.desc()).limit(_listing_limit(arguments)).all()
-            return [describe(row) for row in rows]
-        return {"ok": True, result_key: tool_dispatcher.run_readonly(_query),
-                "accounting_hint": "只读查询，不修改任何数据。"}
+            total = query.count()
+            rows = query.order_by(model.id.desc()).limit(limit).all()
+            return [describe(row) for row in rows], total
+
+        rows, total = tool_dispatcher.run_readonly(_query)
+        # 结果被 limit 截断时必须说出来：只给前 50 条不带截断标记，
+        # 助手会把「查到 50 笔」当成「共 50 笔」报给用户。
+        return {"ok": True, result_key: rows, "returned": len(rows), "total": total,
+                "limit": limit, "has_more": total > len(rows),
+                "accounting_hint": (
+                    "只读查询，不修改任何数据。has_more=true 表示结果被 limit 截断，"
+                    "不是全部记录；需要完整清单时按日期窗口分批取。"
+                )}
     handler.__name__ = handler.__qualname__ = tool_name
     return handler
 
@@ -6602,6 +6603,15 @@ list_purchase_orders = _listing(
     filter_by=_equals("status", "status"),
 )
 
+list_sale_orders = _listing(
+    "list_sale_orders", "SaleOrder", "sale_date_l1", "sale_orders",
+    lambda row: {"id": row.id, "order_no": row.order_no, "sale_date": _day(row.sale_date_l1),
+                 "total_price": _money(row.total_price_l1), "tax_amount": _money(row.tax_amount_l1),
+                 "status": row.status, "payment_status": row.payment_status,
+                 "customer_id": row.customer_id},
+    filter_by=_equals("status", "status"),
+)
+
 list_projects = _listing(
     "list_projects", "Project", None, "projects",
     lambda row: {"id": row.id, "name": row.name, "status": row.status},
@@ -6629,13 +6639,59 @@ list_invoice_intakes = _listing(
 
 
 def get_enums(arguments: dict) -> dict:
-    """枚举合法值与中文标签；与网页下拉同源（backend/enums.py）。"""
-    from enums import ALL_ENUMS, ENUM_LABELS
+    """枚举合法值与中文标签；与网页下拉同源（backend/enums.py）。
 
-    return {"ok": True, "values": ALL_ENUMS, "labels": ENUM_LABELS,
-            "accounting_hint": (
-                "录入前先在这里核对合法值；用户的说法不在清单里时，把清单原文给用户挑，不要自己选最像的。"
-            )}
+    names 只取需要的几组：全量返回约 1.3 万字，录入一个字段时没必要整包塞进上下文。
+    组名与字段名都收：助手熟的是字段名（functional_category），枚举组叫另一个名字
+    （expense_functional_categories）；映射取自 enums.FIELD_ENUM_ALIASES，与 HTTP 422 报错
+    用同一份。返回值仍按组名给，requested_as 说明是按哪个名字问到的。
+    """
+    from enums import ALL_ENUMS, ENUM_LABELS, FIELD_ENUM_ALIASES
+
+    names = arguments.get("names")
+    requested_as = {}
+    if names is None:
+        values, labels = ALL_ENUMS, ENUM_LABELS
+    else:
+        if not isinstance(names, list) or not names:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "names 必须是非空数组，元素取枚举组名或字段名"},
+            )
+        groups, unknown = [], []
+        for name in names:
+            group = name if name in ALL_ENUMS else FIELD_ENUM_ALIASES.get(name)
+            if group is None or group not in ALL_ENUMS:
+                unknown.append(name)
+            elif group not in groups:
+                groups.append(group)
+                if group != name:
+                    requested_as[name] = group
+        if unknown:
+            options = sorted(set(ALL_ENUMS) | set(FIELD_ENUM_ALIASES))
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                action_data={"options": options},
+                data={"details": f"未知的枚举名：{'、'.join(unknown)}；可用键名见 action_data.options",
+                      "unknown": unknown, "valid_values": options},
+            )
+        values = {group: ALL_ENUMS[group] for group in groups}
+        labels = {group: ENUM_LABELS[group] for group in groups if group in ENUM_LABELS}
+
+    out = {"ok": True, "values": values, "labels": labels}
+    if requested_as:
+        out["requested_as"] = requested_as
+    out["accounting_hint"] = (
+        "录入前先在这里核对合法值；用户的说法不在清单里时，把清单原文给用户挑，不要自己选最像的。"
+    )
+    return out
+
+
+def suggest_tool_names(name: str, limit: int = 3) -> list:
+    """未知工具名的相近候选：拼错或记错名字时给出可重试的选项。"""
+    import difflib
+
+    return difflib.get_close_matches(str(name), list(TOOL_HANDLERS), n=limit, cutoff=0.6)
 
 
 def get_tool_map(arguments: dict) -> dict:
@@ -6783,8 +6839,8 @@ def list_partner_balances(arguments: dict) -> dict:
     from crud.reconciliations import list_partner_reconciliations
 
     party_type = arguments.get("party_type")
-    start = _require_argument(arguments, "start_date", "对账起始日期 YYYY-MM-DD")
-    end = _require_argument(arguments, "end_date", "对账截止日期 YYYY-MM-DD")
+    start = _require_argument(arguments, "start_date", "对账起始日期（YYYY-MM-DD）")
+    end = _require_argument(arguments, "end_date", "对账截止日期（YYYY-MM-DD）")
     if party_type not in (EntityType.CUSTOMER.value, EntityType.SUPPLIER.value):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "party_type 必须是 customer 或 supplier"})
@@ -7567,7 +7623,8 @@ TOOL_TEMPLATES = [
         "description": (
             "用户说「客户付款了」「收到了款」「录入收款」时用本 tool。"
             "银行流入: 借:银行存款 贷:应收账款。"
-            "必填参数 sale_order_id: 之前 create_sale_order_with_invoice 返回的, 或从 get_sale_order 查。"
+            "核销对象二选一，两者都没有会被拒：①传 sale_order_id（来自 create_sale_order_with_invoice"
+            "或 get_sale_order）；②同时传 receipt_type + related_entity_type + related_entity_id。"
             "bank_account_id 可选，不传时按既有规则取首个公司银行账户。"
             "receipt_date、receipt_method、amount 必填；支持 dry_run 预演。"
         ),
@@ -8118,15 +8175,6 @@ TOOL_TEMPLATES = [
                             "description": "True 仅预检切换影响, 不写库"},
             },
             "required": ["taxpayer_type", "effective_date"],
-        },
-    },
-    # ── P5 补全: 销售单列表 ──
-    {
-        "name": "list_sale_orders",
-        "description": "列出当前账本所有销售单（按 ID 排序），含编号/金额/日期/收款状态。做收款前查 SO ID 用。",
-        "inputSchema": {
-            "type": "object",
-            "properties": {},
         },
     },
 ]
@@ -9326,11 +9374,25 @@ TOOL_TEMPLATES += [
     {
         'name': 'get_enums',
         'description': (
-            "只读：返回全部枚举合法值与中文标签，与网页下拉同源。"
+            "只读：返回枚举合法值与中文标签，与网页下拉同源。"
             "录入前先在这里核对类别、功能分类、付款方式、用途、收付款方式等字段的合法值；"
             "用户的说法不在清单里时，把清单原文给用户挑，不要自己选最像的。"
+            "只查一两组时传 names（如 ['payment_method']），避免把全量 1.3 万字拉进上下文；"
+            "不传 names 返回全部，键名就是可传的 names 值。"
         ),
-        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'names': {
+                    'type': 'array', 'items': {'type': 'string'},
+                    'description': (
+                        '要取的枚举组名，取 get_enums 不传参时返回的键名（如 payment_method、'
+                        'expense_categories）；不传则返回全部。未知组名会报 VALIDATION_ERROR 并列出可用键名。'
+                    ),
+                },
+            },
+            'additionalProperties': False,
+        },
     },
     {
         'name': 'get_pending_confirmations',
@@ -9474,6 +9536,15 @@ TOOL_TEMPLATES += [
             "项目领用、成本归集、完工结转前先在这里查真实的项目编号。"
         ),
         'inputSchema': _listing_schema(window=False, status=_STATUS_PARAM),
+    },
+    {
+        'name': 'list_sale_orders',
+        'description': (
+            "只读：列出当前账本的销售单（编号、日期、价税合计、税额、状态、收款状态、客户编号）。"
+            "做收款、退货、取消销售单前先在这里查真实的销售单编号。"
+            "has_more=true 表示结果被 limit 截断，不是全部；需要完整清单时按日期窗口分批取。"
+        ),
+        'inputSchema': _listing_schema(status=_STATUS_PARAM),
     },
     {
         'name': 'list_purchase_orders',

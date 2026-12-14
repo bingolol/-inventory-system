@@ -121,11 +121,18 @@ async def call_tool(name: str, arguments: dict):
     """
     handler = tools.TOOL_HANDLERS.get(name)
     if not handler:
+        # 名字拼错时给相近候选，助手能直接重试，不用先去翻全量工具表。
+        suggestions = tools.suggest_tool_names(name)
+        message = f"未知 tool: {name}"
+        if suggestions:
+            message += f"；是不是想调用：{'、'.join(suggestions)}"
+        else:
+            message += "；可用 get_tool_map 查全量工具名"
         return CallToolResult(
             isError=True,
             content=[TextContent(
                 type="text",
-                text=f'{{"ok": false, "error": "未知 tool: {name}"}}',
+                text=json.dumps({"ok": False, "error": message}, ensure_ascii=False),
             )],
         )
 

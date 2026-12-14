@@ -43,7 +43,8 @@ class Test工具契约:
         schema = next(t for t in tools.TOOL_TEMPLATES
                       if t["name"] == "update_project")["inputSchema"]
         assert schema["required"] == ["project_id"]
-        assert set(schema["properties"]) == {"project_id", "name", "status"}
+        # 写工具统一带 dry_run 信封（schema 与描述同一句话），不是业务参数
+        assert set(schema["properties"]) == {"project_id", "name", "status", "dry_run"}
 
 
 class Test项目更新:
