@@ -3152,8 +3152,9 @@ def list_invoices(arguments: dict) -> dict:
             q = q.filter(models.Invoice.issue_date_l1 < _parse_date(date_to) + timedelta(days=1))
         if counterparty_name:
             q = q.filter(models.Invoice.counterparty_name.like(f"%{counterparty_name}%"))
+        total = q.count()
         items = q.order_by(models.Invoice.issue_date_l1.desc()).limit(limit).all()
-        return [{
+        rows = [{
             "id": inv.id,
             "invoice_no": inv.invoice_no,
             "direction": inv.direction,
@@ -3168,8 +3169,12 @@ def list_invoices(arguments: dict) -> dict:
             "related_order_id": inv.related_order_id,
             "related_order_type": inv.related_order_type,
         } for inv in items]
+        return rows, total
 
-    return {"ok": True, "invoices": tool_dispatcher.run_readonly(_query)}
+    rows, total = tool_dispatcher.run_readonly(_query)
+    return {"ok": True, "invoices": rows, "returned": len(rows), "total": total,
+            "limit": limit, "has_more": total > len(rows),
+            "accounting_hint": "只读查询，不修改任何数据。has_more=true 表示结果被 limit 截断。"}
 
 
 def get_sale_order(arguments: dict) -> dict:
@@ -6747,17 +6752,20 @@ def list_cash_transactions(arguments: dict) -> dict:
     category = arguments.get("flow_category")
 
     def _query(db, account_id):
-        _total, items = _list(db, account_id, 0, limit, start, end, category)
-        return [{
+        total, items = _list(db, account_id, 0, limit, start, end, category)
+        rows = [{
             "transaction_id": row.id, "type": row.type, "amount": _money(row.amount_l1),
             "flow_category": row.flow_category_l2, "flow_item_code": row.cash_flow_item_code_l2,
             "transaction_date": _day(row.transaction_date_l1), "description": row.description,
             "related_entity_type": row.source_type, "related_entity_id": row.source_id,
             "is_reversed": bool(row.is_reversed),
         } for row in items]
+        return rows, total
 
-    return {"ok": True, "cash_transactions": tool_dispatcher.run_readonly(_query),
-            "accounting_hint": "只读查询，不修改任何数据。"}
+    rows, total = tool_dispatcher.run_readonly(_query)
+    return {"ok": True, "cash_transactions": rows, "returned": len(rows), "total": total,
+            "limit": limit, "has_more": total > len(rows),
+            "accounting_hint": "只读查询，不修改任何数据。has_more=true 表示结果被 limit 截断。"}
 
 
 def list_personal_transactions(arguments: dict) -> dict:
@@ -6771,19 +6779,21 @@ def list_personal_transactions(arguments: dict) -> dict:
         total, items, sum_income, sum_expense, sum_balance = _list(
             db, account_id, skip=0, limit=limit, type=arguments.get("type"),
             category=arguments.get("category"), start_date=start, end_date=end)
+        rows = [{
+            "transaction_id": row.id, "type": row.type, "amount": _money(row.amount_l1),
+            "category": row.category, "date": _day(row.date_l1),
+            "description": row.description,
+        } for row in items]
         return {
-            "total": total,
-            "items": [{
-                "transaction_id": row.id, "type": row.type, "amount": _money(row.amount_l1),
-                "category": row.category, "date": _day(row.date_l1),
-                "description": row.description,
-            } for row in items],
+            "total": total, "returned": len(rows), "limit": limit,
+            "has_more": total > len(rows), "items": rows,
             "sum_income": float(sum_income), "sum_expense": float(sum_expense),
             "sum_balance": float(sum_balance),
         }
 
-    return {"ok": True, "personal_transactions": tool_dispatcher.run_readonly(_query),
-            "accounting_hint": "只读查询，不修改任何数据。"}
+    result = tool_dispatcher.run_readonly(_query)
+    return {"ok": True, "personal_transactions": result,
+            "accounting_hint": "只读查询，不修改任何数据。has_more=true 表示结果被 limit 截断。"}
 
 
 def list_inventory_balances(arguments: dict) -> dict:
