@@ -140,6 +140,7 @@ async def call_tool(name: str, arguments: dict):
         # 确认令牌由 AI 在重试时通过参数带回来，放进上下文供命令层确认闸消费。
         # 取走后要从 arguments 里移除：工具契约没有这个字段，留着会被 extra=forbid 拒掉。
         token = arguments.pop("confirm_token", None) if isinstance(arguments, dict) else None
+        tools.validate_write_arguments(name, arguments)
         with tool_dispatcher.confirmation_token(token):
             result = handler(arguments)
         return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))]

@@ -587,7 +587,7 @@ def test_bad_page_and_date_inputs_are_not_empty_results(mcp):
         assert _payload(result)["error"]["code"] == "VALIDATION_ERROR"
 
 
-@pytest.mark.parametrize("key", ["dryRun", "dry-run", "dryrun"])
+@pytest.mark.parametrize("key", ["dryRun", "dry-run", "dryrun", "dry_rum", "preview"])
 def test_misspelled_preview_never_posts(mcp, key):
     tools, _ = mcp
     result = _call("create_expense", _expense_args(**{key: True}))
@@ -637,3 +637,57 @@ def test_undo_refuses_ambiguous_creation_time(mcp):
     result = _call("undo_last_operation", {"dry_run": True})
     assert result.isError
     assert "list_recent_operations" in _payload(result)["error"]["message"]
+
+
+def test_echo_preview_lists_missing_fields_and_discloses_scope(mcp):
+    result = _call("execute_intake_business", {"dry_run": True})
+    assert result.isError
+    error = _payload(result)["error"]
+    assert set(error["data"]["missing_fields"]) == {"intake_id", "preview_token"}
+    args = {"dry_run": True, "name": "预演商品", "sku": "TEST-PREVIEW",
+            "unit": "个", "category": "商品", "track_inventory": False}
+    preview = _payload(_call("add_product", args))
+    assert preview["dry_run"] and preview["preview_scope"] == "parameters_only"
+    assert "未执行" in preview["message"]
+    assert not _payload(_call("list_products", {}))["products"]
+
+
+def test_missing_ledger_is_not_zero_journals(mcp):
+    tools, db = mcp
+    account = models.Account(name="无账簿", type="company", code="no-ledger-mcp",
+                             taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3="city")
+    db.add(account)
+    db.commit()
+    identity = tools.get_connection_context({})["identity"]
+    tools.set_current_account({"account_id": account.id, "instance_id": identity["instance_id"]})
+    result = _call("list_journal_entries", {})
+    assert result.isError
+    assert _payload(result)["error"]["code"] == "LEDGER_NOT_INITIALIZED"
+
+
+def test_preview_targets_exact_expense_even_if_another_one_arrives(mcp):
+    tools, _ = mcp
+    first = _create_expense(tools)
+    preview = _payload(_call("undo_last_operation", {"dry_run": True}))
+    second = tools.create_expense(_expense_args(amount=99))["result"]["entity_id"]
+    assert "重调本" not in preview["message"]
+    action = preview["next_action"]
+    assert action == {"tool": "reverse_expense", "arguments": {"expense_id": first}}
+    pending = _payload(_call(action["tool"], action["arguments"]))
+    assert pending["status"] == "pending_confirmation"
+    assert pending_command_store.approve(pending["confirm_token"])
+    done = _call(action["tool"], dict(action["arguments"], confirm_token=pending["confirm_token"]))
+    assert not done.isError
+    assert {e["id"]: e["is_reversed"] for e in tools.list_expenses({})["expenses"]} == {
+        first: True, second: False}
+
+
+def test_every_write_tool_rejects_unknown_top_level_fields(mcp):
+    tools, _ = mcp
+    for name in sorted(tools._WRITE_OPERATIONS):
+        result = _call(name, {"dry_rum": True})
+        assert result.isError, name
+        assert _payload(result)["error"]["data"]["unknown_fields"] == ["dry_rum"], name
+    result = _call("add_bank_account", {"bank_name": "测试银行", "dry_run": True})
+    assert result.isError
+    assert _payload(result)["error"]["data"]["missing_fields"] == ["account_number"]

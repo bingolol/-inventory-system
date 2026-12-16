@@ -200,8 +200,11 @@ def _impact_preview(hint: str):
     """预演回显参数，并说明本次的会计影响；不写库。"""
     def preview(payload: dict) -> tool_spec.Preview:
         request = {k: v for k, v in payload.get("arguments", {}).items() if k != "confirm_token"}
-        return tool_spec.Preview(extra={"request": tool_spec.serialize(request)},
-                                 accounting_hint=hint)
+        return tool_spec.Preview(extra={
+            "request": tool_spec.serialize(request),
+            "preview_scope": "parameters_only",
+            "message": "仅回显参数和预计影响，未执行写入，未完成全部业务校验。",
+        }, accounting_hint=hint)
     return preview
 
 
@@ -3306,15 +3309,17 @@ def list_journal_entries(arguments: dict) -> dict:
     limit, offset = _page_args(arguments, 100, 500)
 
     def _query(db, aid):
-        from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
-        import models as _m
-        acc = db.query(_m.Account).filter(_m.Account.id == aid).first()
-        if not acc:
-            return [], 0
-        ledger = db.query(Ledger).filter(Ledger.code == acc.code).first()
-        if not ledger:
-            return [], 0
-        q = db.query(AccountMove).filter(AccountMove.ledger_id == ledger.id)
+        from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+        from services.finance_reads import existing_ledger_id
+        from models import Account
+
+        ledger_id = existing_ledger_id(db, aid)
+        if ledger_id is None:
+            account = db.get(Account, aid)
+            raise BusinessError(code=ErrorCode.LEDGER_NOT_INITIALIZED, data={
+                "account_id": aid, "account_code": account.code, "account_name": account.name,
+            })
+        q = db.query(AccountMove).filter(AccountMove.ledger_id == ledger_id)
         if date_from:
             q = q.filter(AccountMove.date_l1 >= date_from.date())
         if date_to:
@@ -4140,7 +4145,9 @@ def _undo_preview(payload: dict) -> tool_spec.Preview:
     return tool_spec.Preview(
         extra={
             "target": target,
-            "warnings": ["未实际撤销。核对后请按目标编号调用对应冲红工具，等待界面确认。"],
+            "next_action": {"tool": target["undo_tool"], "arguments": {target["undo_param"]: target["id"]}},
+            "message": "未实际撤销。核对目标后用 next_action 指定的工具和单号发起冲红，等待界面确认。",
+            "warnings": ["重新选择最近一笔可能换单，请使用本次预演的单号。"],
         },
         accounting_hint=f"将调用 {target['undo_tool']}({target['undo_param']}={target['id']}) 撤销。",
     )
@@ -8072,9 +8079,11 @@ TOOL_TEMPLATES = [
             "type": "object",
             "properties": {
                 "bank_name": {"type": "string", "description": "开户银行名称（必填，向用户确认全称）"},
-                "account_number": {"type": "string", "description": "银行账号（选填，按用户提供填写）"},
+                "account_number": {"type": "string", "description": "银行账号（必填，按用户提供填写）"},
+                "description": {"type": "string", "description": "账户说明（选填）"},
+                "balance": {"type": "number", "description": "开户余额仅允许 0，期初存款另走期初余额"},
             },
-            "required": ["bank_name"],
+            "required": ["bank_name", "account_number"],
         },
     },
     # ── 14. 上下文恢复 ──
@@ -9599,6 +9608,30 @@ for _template in TOOL_TEMPLATES:
     _description = _template.get("description") or ""
     if _DRY_RUN_TOOL_SENTENCE not in _description:
         _template["description"] = (_description.rstrip() + " " + _DRY_RUN_TOOL_SENTENCE).strip()
+
+_WRITE_SCHEMAS = {item["name"]: item["inputSchema"] for item in TOOL_TEMPLATES
+                  if item["name"] in _WRITE_OPERATIONS}
+
+
+def validate_write_arguments(name: str, arguments: dict):
+    """协议入口按公开参数名拦截拼写错误，防止预演选项被忽略后直接记账。"""
+    schema = _WRITE_SCHEMAS.get(name)
+    if schema is None:
+        return
+    unknown = sorted(arguments.keys() - schema["properties"].keys())
+    if unknown:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": f"未识别参数 {', '.join(unknown)}。请核对工具参数名，预演请用 dry_run=true。未执行。",
+            "unknown_fields": unknown,
+        })
+    if arguments.get("dry_run") is True:
+        missing = [key for key in schema.get("required", ()) if key not in arguments]
+        if missing:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+                "details": f"预演缺少必填参数：{', '.join(missing)}。请补齐后重新预演。",
+                "missing_fields": missing,
+            })
+
 
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {

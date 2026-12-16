@@ -18,19 +18,13 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Callable
 
-DRY_RUN_MESSAGE = "dry_run=True, 未实际写库。确认无误后重调本 tool 并传 dry_run=False。"
+DRY_RUN_MESSAGE = "仅预演，未实际写库。请核对结果，预演不保证正式执行成功。"
 
 
 def wants_dry_run(arguments: dict) -> bool:
     """调用方是否要求预演。缺省按正式执行。"""
     from errors import BusinessError, ErrorCode
 
-    # 常见的大小写、分隔符误写会让预演意图被当成缺省正式执行。
-    for key in arguments:
-        if key != "dry_run" and key.lower().replace("-", "").replace("_", "").strip() == "dryrun":
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
-                "details": f"预演参数名应为 dry_run，收到 {key}。未执行。",
-            })
     value = arguments.get("dry_run", False)
     if not isinstance(value, bool):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={

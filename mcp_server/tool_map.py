@@ -176,7 +176,7 @@ PROSE = """\
 
 - **「这笔录错了」** → 先核对账本和单据阶段。收件草稿用 `update_invoice_intake` 更正。
   `list_recent_operations` 只查发票、费用和收付款，不能代表全部操作。用 `undo_last_operation`
-  预演定位后，核对类型、金额、日期和编号，按具体编号发起 `reverse_expense`、`reverse_payment`
+  预演定位后，核对类型、金额、日期和编号，按 next_action 指定的单号发起 `reverse_expense`、`reverse_payment`
   或 `reverse_receipt`。候选不唯一先问用户。发票用 `reverse_invoice`，须有独立录入的红字发票和原因。
   不自动跳到更早一笔，不删除已入账数据。
 - **「账对不上」** → 往来余额看 `list_partner_balances`（期间必填）；凭证看
@@ -203,7 +203,7 @@ PROSE = """\
 
 ## 每步的状态语义
 
-同一个工具会停在四种状态，说错就是把没做的事说成做了：
+若预演返回 preview_scope=parameters_only，只展示输入与预计影响，不能声称业务校验已通过。
 
 | 状态 | 从哪看出来 | 能怎么说 |
 |---|---|---|
