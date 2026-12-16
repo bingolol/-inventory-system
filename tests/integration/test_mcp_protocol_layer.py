@@ -495,6 +495,15 @@ class Test收件草稿清理:
         assert pending_command_store.approve(token) is True
         return _call(name, {**arguments, "confirm_token": token})
 
+    def test_update_cannot_create_second_normalized_number(self, mcp):
+        tools, db = mcp
+        first = self._draft(db, invoice_no="Ａb 001")
+        second = self._draft(db)
+        result = _call("update_invoice_intake", {"intake_id": second, "invoice_no": "AB001"})
+        assert result.isError and _payload(result)["error"]["code"] == "INVOICE_DUPLICATE_NUMBER"
+        assert tools.get_invoice_intake({"intake_id": second})["invoice_no"] is None
+        assert tools.get_recording_status({"invoice_no": "ab001"})["intake_id"] == first
+
     def test_lookup_drafts_by_normalized_number_never_guesses(self, mcp):
         _, db = mcp
         first = self._draft(db, invoice_no="Ａb 001")

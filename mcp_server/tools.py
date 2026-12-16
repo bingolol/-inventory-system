@@ -1781,10 +1781,11 @@ def _purchase_order_prepare(arguments: dict) -> dict:
 
 
 def _purchase_order_hint(result, payload: dict) -> str:
+    credit = ("其他应付款，并生成垫付明细" if payload["arguments"]["payment_method"] == PaymentMethod.PRIVATE_ADVANCE
+              else "应付账款")
     return (
         "发票驱动: 先登记收件草稿再正式入账, 自动生成采购单。"
-        f"会计影响: 借:{payload['inventory_label']} 借:应交税费-进项税额 贷:应付账款。"
-        "个人垫付时另生成垫付明细并结清对应应付账款。"
+        f"会计影响: 借:{payload['inventory_label']} 借:应交税费-进项税额 贷:{credit}。"
         "小规模纳税人进项税不可抵扣, 含税全额入库存成本。"
     )
 

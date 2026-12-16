@@ -255,6 +255,7 @@ def test_advance_preview_and_post_use_explicit_payer_and_date(client, db):
     assert pre["advancer_name"] == "测试垫付人" and pre["advance_date"] == "2026-10-01"
     assert db.query(PersonalAdvance).count() == 0
     _mcp_call(body, "in")
+    assert _mcp_call(dict(body, dry_run=True), "in")["already_posted"]
     advance = db.query(PersonalAdvance).one()
     assert advance.advancer_name == "测试垫付人" and advance.advance_date_l1.date().isoformat() == "2026-10-01"
 
@@ -293,3 +294,18 @@ def test_assistant_rejects_unsupported_invoice_line_fields(client, db):
     err = _mcp_error(body, "out")
     assert err.code == ErrorCode.INVOICE_FACE_INVALID and err.data["field"] == "items[0].original_invoice_item_id"
     assert db.query(Invoice).count() == 0
+
+
+@pytest.mark.parametrize("change", [{"purpose": "materials"}, {"advancer_name": "另一人"},
+                                    {"advance_date": "2026-10-03"},
+                                    {"payment_method": "company", "advancer_name": None, "advance_date": None}])
+def test_replay_does_not_echo_changed_purchase_facts(client, db, change):
+    _set_account()
+    body = _mcp_body(_product(client), "in", payment_method="private_advance", purpose="resale",
+                     advancer_name="原垫付人", advance_date="2026-10-01")
+    _mcp_call(body, "in")
+    for dry_run in (True, False):
+        err = _mcp_error(dict(body, dry_run=dry_run, **change), "in")
+        assert err.code == ErrorCode.INTAKE_FACE_CONFLICT
+        assert set(change) & set(err.data["conflicts"])
+    assert db.query(Invoice).count() == 1

@@ -513,3 +513,25 @@ class TestBusinessOwnership:
                 assert failure.value.code.value == 'INTAKE_NOT_FOUND'
         finally:
             tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+
+
+def test_status_missing_tax_rate_matches_business_preview(client):
+    intake_id = create_intake(client, "费用缺税率.pdf")
+    base = f"/api/intakes/{intake_id}"
+    draft = client.patch(base, json={
+        "invoice_no": "TAX-MISSING", "direction": "in", "invoice_type": "ordinary",
+        "counterparty_name": "虚构出租人", "issue_date": "2026-09-01",
+        "amount_with_tax": "1300.00", "tax_amount": "0.00",
+    }, headers=headers())
+    assert draft.status_code == 200
+    saved = client.patch(base + "/business/facts", json={"expected_revision": 0, "changes": {
+        "business_kind": "expense", "purpose": "expense", "actual_date": "2026-09-01",
+        "delivery_completed": True, "amount_with_tax": "1300.00", "tax_amount": "0.00",
+        "has_invoice": True, "expense_category": "房租", "functional_category": "管理费用",
+        "settlement": "unpaid",
+    }}, headers=headers())
+    assert saved.status_code == 200 and not saved.json()["missing_fields"], saved.text
+    fields = _assistant_status(intake_id)["missing_face_fields"]
+    preview = client.post(base + "/business/preview", headers=headers()).json()
+    assert preview["last_error"]["data"]["missing_fields"] == ["tax_rate"]
+    assert fields == ["tax_rate"]

@@ -5,9 +5,8 @@ from crud.intake_business import get_business, read_business
 from enums import IntakeStatus, OrderStatus
 from models import Expense, Invoice
 from operation_result import EntityType
-from schemas.intake import missing_posting_fields
 from schemas.invoice import normalize_invoice_no
-from services.intake_business import fingerprint
+from services.intake_business import business_face_fields, fingerprint
 from utils import normalize_business_key
 
 
@@ -58,7 +57,7 @@ def _draft(db, account_id, intake):
         "failed": "读取上次失败原因，修正后重新预演。",
         "executing": "正在执行，稍后再查，勿重复提交。",
     }
-    face = [] if business.facts.get("has_invoice") is False else missing_posting_fields(intake)
+    face = business_face_fields(intake, business.facts)
     return {"status": status, "revision": business.revision, "missing_face_fields": face,
             "missing_fields": business.missing_fields, "last_error": business.last_error,
             "message": messages.get(status, "状态待核对，勿重新提交。"),
