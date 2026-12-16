@@ -19,6 +19,22 @@ class BankEngine:
         self.db = db
         self.account_id = account_id
 
+    def require_account(self, bank_account_id: int, *, lock: bool = False) -> BankAccount:
+        """查找当前账本的银行账户；写流水时才加锁。"""
+        query = self.db.query(BankAccount).filter(
+            BankAccount.id == bank_account_id,
+            BankAccount.account_id == self.account_id,
+        )
+        if lock:
+            query = query.with_for_update()
+        account = query.first()
+        if account is None:
+            raise BusinessError(
+                code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
+                data={"bank_account_id": bank_account_id},
+            )
+        return account
+
     @writes(BankTransaction.amount_l1)
     @writes(BankTransaction.flow_category_l2)
     @writes(BankTransaction.cash_flow_item_code_l2)
@@ -77,15 +93,7 @@ class BankEngine:
             )
         if business_kind is not None:
             flow_category = derive_flow_category(business_kind)
-        bank_account = self.db.query(BankAccount).filter(
-            BankAccount.id == bank_account_id,
-            BankAccount.account_id == self.account_id,
-        ).with_for_update().first()
-        if not bank_account:
-            raise BusinessError(
-                code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                data={"bank_account_id": bank_account_id},
-            )
+        bank_account = self.require_account(bank_account_id, lock=True)
 
         amount = _d(amount)
         reference_no = (reference_no or "").strip()

@@ -222,3 +222,168 @@ class Test收件原件上传:
         with pytest.raises(BusinessError) as caught:
             tools.upload_invoice_intake({})
         assert caught.value.code is ErrorCode.VALIDATION_ERROR
+
+
+def _service_sale_args(tools):
+    product_id = _product_id(tools, _key("MCP-REPLAY-SVC"), track_inventory=False,
+                             name="模拟无票维修服务")
+    return {
+        "business_date": "2026-06-02", "payment_status": "unpaid",
+        "items": [{"product_id": product_id, "quantity": 1, "gross_unit_price": "240.00"}],
+        "evidence": "模拟：维修服务", "notes": "模拟单",
+        "idempotency_key": _key("mcp-replay"),
+    }
+
+
+def _posted_counts(db):
+    from models_finance import AccountMove
+
+    db.expire_all()
+    return tuple(db.query(model).count() for model in (
+        models.SaleOrder, models.Invoice, models.Receipt, models.BankTransaction, models.StockMove, AccountMove,
+    ))
+
+
+def test_no_invoice_sale_preview_validates_product_and_rolls_back(mcp):
+    tools, db = mcp
+    args = _service_sale_args(tools)
+    before = _posted_counts(db)
+    notes_before = (db.query(models.OperationLog).count(), db.query(models.AuditLog).count())
+
+    bad = {**args, "items": [{"product_id": 999999, "quantity": 1, "gross_unit_price": "240.00"}]}
+    with pytest.raises(BusinessError) as excinfo:
+        tools.create_no_invoice_sale({**bad, "dry_run": True})
+    assert excinfo.value.code is ErrorCode.PRODUCT_NOT_FOUND
+    assert _posted_counts(db) == before
+    assert (db.query(models.OperationLog).count(), db.query(models.AuditLog).count()) == notes_before
+
+    preview = tools.create_no_invoice_sale({**args, "dry_run": True})
+    assert preview["dry_run"] is True
+    assert preview["preview_scope"] == "posting"
+    assert preview["amount_with_tax"] == 240
+    assert "sale_id" not in preview
+    assert _posted_counts(db) == before
+    assert (db.query(models.OperationLog).count(), db.query(models.AuditLog).count()) == notes_before
+
+
+@pytest.mark.parametrize("foreign_bank", [False, True])
+def test_receipt_preview_and_submit_reject_invalid_bank_in_same_way(mcp, foreign_bank):
+    tools, db = mcp
+    sale_id = tools.create_no_invoice_sale(_service_sale_args(tools))["result"]["entity_id"]
+    bank_id = 999999
+    if foreign_bank:
+        other = models.Account(
+            name="模拟备选账本", code=_key("bank-book"), type="company",
+            taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3="city",
+        )
+        db.add(other)
+        db.flush()
+        bank = models.BankAccount(account_id=other.id, bank_name="模拟异账银行",
+                                  account_number="TEST-FOREIGN", balance_l4=0)
+        db.add(bank)
+        db.commit()
+        bank_id = bank.id
+    args = {
+        "sale_order_id": sale_id, "amount": 240, "receipt_date": "2026-06-02",
+        "receipt_method": "company", "bank_account_id": bank_id,
+        "idempotency_key": _key("mcp-invalid-bank"),
+    }
+    before = _posted_counts(db)
+    for dry_run in (True, False):
+        with pytest.raises(BusinessError) as excinfo:
+            tools.create_receipt({**args, "dry_run": dry_run})
+        assert excinfo.value.code is ErrorCode.BANK_ACCOUNT_NOT_FOUND
+        assert _posted_counts(db) == before
+
+
+def test_no_invoice_sale_replay_matches_original_facts_even_after_receipt(mcp):
+    tools, db = mcp
+    args = _service_sale_args(tools)
+    first = tools.create_no_invoice_sale(args)["result"]
+    sale_id = first["entity_id"]
+    record = db.query(models.OperationLog).filter_by(
+        entity_type="sale_order", entity_id=sale_id, operation="record_request",
+    ).one()
+    assert set(record.business_source) == {"model", "kind", "fingerprint"}
+    assert record.business_source["model"] == "sale_order"
+    assert len(record.business_source["fingerprint"]) == 64
+    assert all(ch in "0123456789abcdef" for ch in record.business_source["fingerprint"])
+    assert args["evidence"] not in record.detail and args["notes"] not in record.detail
+    bank_id = tools.add_bank_account({"bank_name": "模拟微信入账",
+                                      "account_number": "SIM-REPLAY-001"})["bank_account"]["id"]
+    tools.create_receipt({
+        "sale_order_id": sale_id, "amount": 240, "receipt_date": "2026-06-02",
+        "receipt_method": "company", "bank_account_id": bank_id,
+    })
+    before = _posted_counts(db)
+
+    equivalent = {**args, "items": [{**args["items"][0], "gross_unit_price": "240.000000"}]}
+    replay = tools.create_no_invoice_sale(equivalent)["result"]["data"]
+    assert replay["idempotent_replay"] is True
+    assert replay["sale_id"] == sale_id
+    assert replay["payment_status"] == "paid"
+    assert _posted_counts(db) == before
+
+    changed = {**args, "items": [{**args["items"][0], "gross_unit_price": "241.00"}]}
+    for dry_run in (True, False):
+        with pytest.raises(BusinessError) as excinfo:
+            tools.create_no_invoice_sale({**changed, "dry_run": dry_run})
+        assert excinfo.value.code is ErrorCode.DUPLICATE_ENTRY
+        assert _posted_counts(db) == before
+    assert tools.get_sale_order({"order_id": sale_id})["order"]["total_price"] == 240
+
+
+def test_no_invoice_sale_legacy_key_without_request_record_fails_safe(mcp):
+    from datetime import datetime
+
+    from enums import OrderSourceKind
+
+    tools, db = mcp
+    args = _service_sale_args(tools)
+    legacy = models.SaleOrder(
+        account_id=get_account_id(), order_no=_key("mcp-old"), order_type="retail",
+        total_price_l1=240, tax_amount_l1=2.38, has_invoice_l1=False,
+        payment_status="unpaid", status="completed",
+        source_type=OrderSourceKind.NO_INVOICE, idempotency_key=args["idempotency_key"],
+        sale_date_l1=datetime(2026, 6, 2),
+    )
+    db.add(legacy)
+    db.commit()
+    before = _posted_counts(db)
+
+    for dry_run in (True, False):
+        with pytest.raises(BusinessError) as excinfo:
+            tools.create_no_invoice_sale({**args, "dry_run": dry_run})
+        assert excinfo.value.code is ErrorCode.DUPLICATE_ENTRY
+        assert f"#{legacy.id}" in str(excinfo.value)
+        assert _posted_counts(db) == before
+
+
+def test_cancel_sale_tool_describes_frontend_approval(mcp):
+    tools, _ = mcp
+    spec = next(t for t in tools.TOOL_TEMPLATES if t["name"] == "cancel_sale_order")
+    assert "没有确认闸" not in spec["description"]
+    assert "待确认令牌" in spec["description"]
+    assert "界面批准" in spec["description"]
+
+
+def test_no_invoice_sale_preview_rolls_back_inventory_and_finance(mcp):
+    tools, db = mcp
+    supplier = _supplier_id(tools, "模拟预演入库供应商")
+    product = _product_id(tools, _key("MCP-PREVIEW-STOCK"))
+    tools.create_no_invoice_purchase({
+        "supplier_id": supplier, "business_date": "2026-06-01",
+        "payment_method": "company", "payment_status": "unpaid", "purpose": "resale",
+        "items": [{"product_id": product, "quantity": 10, "unit_price": "100.00"}],
+        "idempotency_key": _key("mcp-preview-stock"),
+    })
+    before = _posted_counts(db)
+    costs_before = db.query(models.Inventory).filter_by(product_id=product).one().quantity_l4
+    preview = tools.create_no_invoice_sale({
+        "business_date": "2026-06-02", "payment_status": "unpaid",
+        "items": [{"product_id": product, "quantity": 4, "gross_unit_price": "113.00"}],
+        "idempotency_key": _key("mcp-trial-stock"), "dry_run": True,
+    })
+    assert preview["amount_with_tax"] == 452
+    assert _posted_counts(db) == before
+    assert db.query(models.Inventory).filter_by(product_id=product).one().quantity_l4 == costs_before

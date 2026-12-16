@@ -1303,6 +1303,8 @@ def prepare_receipt(db: Any, account_id: int, data: ReceiptCreate):
                 data={"status": "已取消", "action": "收款"},
                 ai_instruction="STOP_RETRYING. 已取消的销售单不能收款；请确认对应的有效销售单或作为预收处理。",
             )
+    if data.bank_account_id is not None:
+        BankEngine(db, account_id).require_account(data.bank_account_id)
     return sale_order
 
 

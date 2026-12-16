@@ -912,10 +912,18 @@ class TestPurchaseOrderAdvanceReimbursement:
             "bank_account_id": bank_id,
         })
         assert blocked.status_code == 422, blocked.text
-        assert PAID_IN_FULL_HINT in blocked.text, blocked.text
-        assert "personal-advances" in blocked.text, blocked.text
+        error = blocked.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR"
+        assert PAID_IN_FULL_HINT in error["message"]
+        details = error["data"]
+        assert details["entity_type"] == "purchase_order"
+        assert details["entity_id"] == order_id
+        assert details["advance_id"] == advance_id
+        assert Decimal(details["remaining"]) == Decimal("0")
+        assert "垫付明细偿还接口" in error["ai_instruction"]
         db.expire_all()
         assert db.query(models.Payment).count() == payments_before
+        assert _bank_balance(client, bank_id) == Decimal("200.00")
 
         repaid = _repay(client, advance_id, Decimal("80"), "2026-10-10", bank_id)
         assert repaid.status_code == 200, repaid.text

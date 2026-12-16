@@ -151,7 +151,8 @@ def test_assistant_shares_todos_and_rejects_account_override(client):
     task = result['items'][0]
     saved = tools.TOOL_HANDLERS['save_todo_decision']({'key': task['key'], 'as_of': '2026-10-24',
         'expected_fingerprint': task['fingerprint'], 'expected_revision': 0, 'action': 'defer', 'reason': '虚构用户决定暂缓'})
-    assert saved == listing(client)
+    assert saved["accounting_hint"] == "只保存待办决定，不改变余额或账务状态。"
+    assert {key: value for key, value in saved.items() if key != "accounting_hint"} == listing(client)
     with pytest.raises(BusinessError) as failure:
         tools.TOOL_HANDLERS['get_business_todos']({'as_of': '2026-10-24', 'account_id': 9999})
     assert failure.value.code.value == 'TODO_INPUT_INVALID'

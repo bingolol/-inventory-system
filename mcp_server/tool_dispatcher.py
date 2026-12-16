@@ -106,10 +106,10 @@ def execute_command(cmd_cls, **kwargs) -> Any:
         db.close()
 
 
-def run_commands(fn) -> Any:
+def run_commands(fn, *, preview=None) -> Any:
     """在同一事务里按顺序派发多条命令：任一失败整笔回滚。
 
-    只给「一次业务动作要写两个对象」的工具用。默认的一命令一事务在这种工具里
+    适用于复合写入或可回滚的业务预演。默认的一命令一事务在这种工具里
     会留下半成品：前一条命令已经提交，后一条失败回滚，中间态（收件草稿这类
     过程物）就永远躺在库里，AI 重试还会再生成一条。放到一个事务里，过程物跟
     业务事实同生共死。
@@ -117,7 +117,8 @@ def run_commands(fn) -> Any:
     事务可重入：作用域内 dispatch 沿用本处提交点，不会中途 commit。
 
     :param fn: 接收 step(cmd_cls, **kwargs) 的函数；step 的返回值即 handler 结果
-    :return: fn 的返回值
+    :param preview: 仅限无外部副作用的命令，在回滚前提取普通数据，禁止返回临时单号或数据库对象。
+    :return: 正式结果或预演摘要
     """
     from .account_context import require_account_id
 
@@ -132,7 +133,13 @@ def run_commands(fn) -> Any:
             return dispatch(_build_command(cmd_cls, kwargs), db)
 
         with unit_of_work(db):
-            return fn(step)
+            if preview is None:
+                return fn(step)
+            with db.begin_nested() as trial:
+                try:
+                    return preview(fn(step))
+                finally:
+                    trial.rollback()
     finally:
         _request_write_perm.reset(token)
         db.close()

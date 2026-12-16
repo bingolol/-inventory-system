@@ -1,5 +1,7 @@
 """所有写工具走同一个预演口径：schema 暴露 dry_run，描述写明同一句话。"""
-from mcp_server import tool_spec, tools
+from helpers import get_account_id, uniq
+from mcp_server import account_context, tool_spec, tools
+from models import SaleOrder
 
 # 本批迁入 WriteTool 的写工具：预演必须回显参数并说明本次会计影响。
 BATCH_TOOLS = tuple("""
@@ -42,7 +44,25 @@ def test_every_write_tool_exposes_dry_run():
         assert sentence in template["description"], operation
 
 
-def test_every_batch_tool_preview_states_accounting_impact():
+def _prepared_no_invoice_sale(spec, monkeypatch):
+    """过账型预演需要真实的已选测试账本和经 prepare 校验的请求。"""
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    identity = tools.get_connection_context({})["identity"]
+    tools.set_current_account({"account_id": get_account_id(),
+                               "instance_id": identity["instance_id"]})
+    product = tools.add_product({
+        "name": "模拟预演维修服务", "sku": uniq("SALE-PREVIEW-HINT"),
+        "category": "服务", "unit": "次", "track_inventory": False,
+    })["product"]
+    arguments = {
+        "business_date": "2026-06-02", "payment_status": "unpaid",
+        "items": [{"product_id": product["id"], "quantity": 1, "gross_unit_price": "240.00"}],
+        "idempotency_key": uniq("mcp-sale-preview-hint"),
+    }
+    return arguments, spec.prepare(arguments)
+
+
+def test_every_batch_tool_preview_states_accounting_impact(client, fresh_tables, db, monkeypatch):
     """预演除了回显参数，还要有一句本次的会计影响，且与正式回执同一句。"""
     specs = _write_specs()
 
@@ -50,7 +70,17 @@ def test_every_batch_tool_preview_states_accounting_impact():
         spec = specs[operation]
         assert spec.hint.strip(), operation
 
-        preview = spec.preview({"arguments": {}})
+        if operation == "create_no_invoice_sale":
+            arguments, prepared = _prepared_no_invoice_sale(spec, monkeypatch)
+            orders_before = db.query(SaleOrder).count()
+            preview = spec.preview(prepared)
+            assert preview.extra["request"] == arguments
+            assert db.query(SaleOrder).count() == orders_before
+            receipt = tools.create_no_invoice_sale(arguments)
+            assert receipt["ok"] is True
+            assert receipt["accounting_hint"] == preview.accounting_hint
+        else:
+            preview = spec.preview({"arguments": {}})
         assert preview.accounting_hint == spec.hint, operation
         assert "request" in preview.extra, operation
 
