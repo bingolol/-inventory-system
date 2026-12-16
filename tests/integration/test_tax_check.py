@@ -501,7 +501,7 @@ def _post_invoice(client, invoice_no, invoice_type, amount, tax, rate='0.01',
 
 
 def _no_invoice_sale(client):
-    """无票销售 fixture（照 test_no_invoice_sale.py 先例）：无票采购入库 → 客户 → 录入销售。
+    """无票销售 fixture（照 test_no_invoice_sale.py 先例）：无票采购入库 → 客户 → 录入销售 → 关联实收。
 
     含税成交 505，小规模按 1% 价税分离 → 不含税 500.00、销项税 5.00。
     """
@@ -523,14 +523,30 @@ def _no_invoice_sale(client):
     customer_id, _ = api_create_customer(client, headers())
     sold = client.post("/api/sales/no-invoice", json={
         "business_date": "2026-09-05",
-        "payment_status": "paid",
+        "payment_status": "unpaid",
         "customer_id": customer_id,
         "items": [{"product_id": product_id, "quantity": 1,
                    "gross_unit_price": "505.00"}],
         "idempotency_key": "no-invoice-sale-329",
-        "evidence": "微信收款截图 2026-09-05",
+        "evidence": "客户签收单 2026-09-05",
     }, headers=headers())
     assert sold.status_code == 200, sold.text
+    sale = sold.json()["data"]
+    assert sale["payment_status"] == "unpaid"
+    assert Decimal(str(sale["tax_amount"])) == Decimal("5.00")
+
+    # 创建销售只登记应收；原场景的 505 元实收另行关联同一张销售单。
+    bank = client.post("/api/bank-accounts", json={
+        "bank_name": "虚构核对收款户", "account_number": "00000000000329", "balance": 0,
+    }, headers=headers())
+    assert bank.status_code == 200, bank.text
+    receipt = client.post("/api/receipts", json={
+        "sale_order_id": sale["sale_id"], "amount": "505.00",
+        "receipt_date": "2026-09-05", "receipt_method": "company",
+        "bank_account_id": bank.json()["id"], "description": "微信收款截图 2026-09-05",
+    }, headers=headers())
+    assert receipt.status_code == 200, receipt.text
+    return sale["sale_id"]
 
 
 def test_small_scale_output_vat_checks_special_invoices_only(client, db):
@@ -542,7 +558,8 @@ def test_small_scale_output_vat_checks_special_invoices_only(client, db):
     """
     _post_invoice(client, "OUT-SP-Q3", 'special', '100.00', '1.00')
     _post_invoice(client, "OUT-OD-Q3", 'ordinary', '100.00', '1.00')
-    _no_invoice_sale(client)
+    sale_id = _no_invoice_sale(client)
+    assert db.get(models.SaleOrder, sale_id).payment_status == "paid"
 
     declared = client.post("/api/tax/declare?force=true", json={
         "period": "2026-Q3", "taxpayer_type": "small_scale"}, headers=headers())
