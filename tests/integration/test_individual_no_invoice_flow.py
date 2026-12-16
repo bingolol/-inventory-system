@@ -101,14 +101,26 @@ def _no_invoice_sale(client, product_id, quantity, gross_price, customer_id=None
     resp = client.post("/api/sales/no-invoice", json={
         "customer_id": customer_id,
         "business_date": "2026-06-10",
-        "payment_status": "paid",
+        "payment_status": "unpaid",
         "items": [{"product_id": product_id, "quantity": quantity,
                    "gross_unit_price": gross_price}],
         "idempotency_key": _key("sell"),
-        "evidence": "手写收据 + 微信收款截图 2026-06-10",
+        "evidence": "手写收据 2026-06-10",
     }, headers=_h())
     assert resp.status_code == 200, resp.text
-    return resp.json()["data"]
+    sale = resp.json()["data"]
+    assert sale["payment_status"] == "unpaid"
+    bank = client.post("/api/bank-accounts", json={
+        "bank_name": "虚构公司微信", "account_number": "00000000000610", "balance": 0,
+    }, headers=_h())
+    assert bank.status_code == 200, bank.text
+    receipt = client.post("/api/receipts", json={
+        "sale_order_id": sale["sale_id"], "amount": sale["total_price"],
+        "receipt_date": "2026-06-10", "receipt_method": "company",
+        "bank_account_id": bank.json()["id"], "description": "微信收款截图 2026-06-10",
+    }, headers=_h())
+    assert receipt.status_code == 200, receipt.text
+    return sale
 
 
 def _inventory_row(client, product_id):
@@ -175,6 +187,7 @@ class TestIndividualBusinessMixedScenario:
         db.expire_all()
         order = db.query(SaleOrder).filter(
             SaleOrder.id == no_invoice_sale["sale_id"]).one()
+        assert order.payment_status == "paid"
         assert order.total_price_l1 == Decimal("1130.00")
         assert order.tax_amount_l1 == Decimal("11.19")
         assert order.source_type == "no_invoice"
@@ -230,7 +243,7 @@ class TestIndividualBusinessMixedScenario:
         key = _key("dup")
         payload = {
             "business_date": "2026-06-10",
-            "payment_status": "paid",
+            "payment_status": "unpaid",
             "items": [{"product_id": product_id, "quantity": 1,
                        "gross_unit_price": "101.00"}],
             "idempotency_key": key,

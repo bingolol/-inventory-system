@@ -54,7 +54,7 @@ def _close_period(db, month: str) -> None:
 def _entity_of(result):
     """从各命令自己的返回形状里取实体标识：命令对外契约由各域自持，这里只认几种。"""
     if isinstance(result, dict):
-        for key in ("entity_id", "id", "plan_id"):
+        for key in ("entity_id", "id", "plan_id", "sale_id"):
             if result.get(key) is not None:
                 return result[key]
         entity = result.get("entity")
@@ -243,6 +243,22 @@ def _no_invoice_sale_recipe(db):
     ))
 
 
+def _no_invoice_sale_with_receipt_recipe(db):
+    """同一业务键同时保护销售、实收和到账流水。"""
+    from commands.orders._no_invoice_receipt import CreateNoInvoiceSaleWithReceipt
+    from schemas.no_invoice_receipt import NoInvoiceSaleWithReceiptCreate
+
+    sale = _no_invoice_sale_recipe(db).data
+    bank_id = _bank_account_with_balance(db, uuid.uuid4().hex[:8], "100.00")
+    return CreateNoInvoiceSaleWithReceipt(
+        account_id=1, operator="user",
+        data=NoInvoiceSaleWithReceiptCreate(
+            sale=sale.model_dump(), receipt_date=datetime(2026, 6, 15),
+            bank_account_id=bank_id, amount=Decimal("80.00"),
+        ),
+    )
+
+
 def _ensure_customer(db) -> int:
     row = db.query(models.Customer).filter(
         models.Customer.account_id == 1).first()
@@ -416,6 +432,7 @@ SCENARIOS = {
     "CreateBankTransaction": _bank_txn_recipe,
     "CreateNoInvoicePurchase": _no_invoice_purchase_recipe,
     "CreateNoInvoiceSale": _no_invoice_sale_recipe,
+    "CreateNoInvoiceSaleWithReceipt": _no_invoice_sale_with_receipt_recipe,
     "CreateProjectIssue": _project_issue_recipe,
     "CreateProjectCostEntry": _project_cost_entry_recipe,
     "TransferProjectCost": _transfer_recipe,
@@ -473,6 +490,11 @@ def _assert_replay_contract(db, cmd_factory, month: str, entity_type: str):
 
     db.expire_all()
     logs_after_first = _log_count(db, entity_type, first_id)
+    paired = cmd_factory is _no_invoice_sale_with_receipt_recipe
+    if paired:
+        assert first["idempotent_replay"] is False
+        tracked = (models.SaleOrder, models.Receipt, models.BankTransaction)
+        counts = tuple(db.query(model).count() for model in tracked)
 
     _close_period(db, month)
     assert is_period_closed(db, 1, date(int(month[:4]), int(month[5:]), 15)) is True
@@ -484,6 +506,11 @@ def _assert_replay_contract(db, cmd_factory, month: str, entity_type: str):
     assert second != first or first_id == _entity_of(second)
 
     db.expire_all()
+    if paired:
+        assert second["idempotent_replay"] is True
+        for key in ("sale_id", "receipt_id", "bank_transaction_id"):
+            assert first[key] is not None and second[key] == first[key]
+        assert tuple(db.query(model).count() for model in tracked) == counts
     logs_after_replay = _log_count(db, entity_type, first_id)
     # 允许重放自己留一条「幂等命中」的留痕，但不允许再记一条成功日志：
     # 成功日志数在重放前后必须一致，除非这条命令的既有契约就是留重放痕迹
@@ -519,6 +546,7 @@ _ENTITY_TYPE_BY_COMMAND = {
     "CreateBankTransaction": "bank_transaction",
     "CreateNoInvoicePurchase": "purchase_order",
     "CreateNoInvoiceSale": "sale_order",
+    "CreateNoInvoiceSaleWithReceipt": "sale_order",
     "CreateProjectIssue": "project_cost_entry",
     "CreateProjectCostEntry": "project_cost_entry",
     "TransferProjectCost": "project_cost_transfer",
