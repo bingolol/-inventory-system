@@ -12,7 +12,7 @@ test('上传原件、补全票面并与助手共享事实后预演入账', async
   await page.getByRole('option', { name: '隔离测试公司', exact: true }).click()
   await expect(page.getByTestId('page-title')).toHaveText('资料收件箱')
 
-  const invoiceNo = `INTAKE-${runtime.run_id.slice(0, 8)}`
+  const invoiceNo = `INTAKE-${runtime.run_id.slice(0, 8).toUpperCase()}`
   await page.locator('.intake-container input[type=file]').setInputFiles({
     name: '虚构发票.pdf',
     mimeType: 'application/pdf',
@@ -24,9 +24,8 @@ test('上传原件、补全票面并与助手共享事实后预演入账', async
   await expect(row).toContainText('待补全')
 
   // 侧栏徽标：上传后待整理数大于 0（事件通知 + 重新拉取 total）
-  const badge = page.locator('.si', { hasText: '资料收件箱' }).locator('.si-badge')
-  await expect(badge).toHaveText(/^\d+$/)
-  expect(Number(await badge.textContent())).toBeGreaterThan(0)
+  const inbox = page.getByRole('link', { name: /^收件箱\s+[1-9]\d*$/ })
+  await expect(inbox).toHaveAttribute('href', '/intake')
 
   await row.getByRole('button', { name: '补全' }).click()
   const dialog = page.locator('.el-dialog:visible')
@@ -69,7 +68,7 @@ test('上传原件、补全票面并与助手共享事实后预演入账', async
     const body = await response.json()
     return body.entity_id || body.id
   }
-  const supplierId = await create('suppliers', { name: '虚构隔离供应商' })
+  const supplierId = await create('suppliers', { name: '虚构隔离供应商', confirm_duplicate_name: false })
   const productId = await create('products', {
     name: '虚构隔离转售商品', sku: `UI-${runtime.run_id}`,
     unit: '个', purchase_price: 0, sale_price: 0, min_stock: 0, track_inventory: true, initial_stock: 0,

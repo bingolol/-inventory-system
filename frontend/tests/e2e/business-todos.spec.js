@@ -1,7 +1,41 @@
 import { test, expect } from '@playwright/test'
 import { loadIsolatedRuntime } from '../support/isolated-runtime.js'
-import { todoActionLabel } from '../../src/utils/todoActions'
 const runtime = loadIsolatedRuntime()
+
+const todoPanel = page => page.getByTestId('business-todos')
+const todoRow = (panel, intakeId) => panel.locator(`[data-task-key="intake:${intakeId}"]`)
+const todoStatus = row => row.locator('.todo-status').first()
+
+async function openMissingFacts(panel) {
+  await panel.locator('[data-todo-group="missing_facts"]')
+    .getByRole('button', { name: '继续填写', exact: true }).click()
+}
+
+async function openDetails(details, title) {
+  if (await details.getAttribute('open') === null) {
+    await details.getByText(title, { exact: true }).click()
+  }
+}
+
+async function openDeferred(panel) {
+  const more = panel.locator('.workbench-more').filter({ hasText: '查看暂缓事项与更新设置' })
+  await openDetails(more, '查看暂缓事项与更新设置')
+  const deferred = more.locator('.workbench-deferred')
+  await openDetails(deferred, /^已暂缓的事项/)
+  await deferred.getByRole('button', { name: '查看事项', exact: true }).click()
+}
+
+async function refreshTodos(panel) {
+  const more = panel.locator('.workbench-more').filter({ hasText: '查看暂缓事项与更新设置' })
+  await openDetails(more, '查看暂缓事项与更新设置')
+  const settings = more.locator('.workbench-settings')
+  await openDetails(settings, '查看截至日期与更新设置')
+  await settings.getByRole('button', { name: '刷新待办', exact: true }).click()
+}
+
+async function openEvidence(row) {
+  await openDetails(row.locator('.todo-evidence'), '查看原始记录和处理历史')
+}
 
 test('待办分层认领：暂缓扛住内容漂移，已确认期限漂移后明确失效', async ({ page }) => {
   await page.goto('/')
@@ -23,8 +57,10 @@ test('待办分层认领：暂缓扛住内容漂移，已确认期限漂移后�
     expect(listing.status()).toBe(200)
     return (await listing.json()).items.find(row => row.key === `intake:${intakeId}`)
   }
-  const row = page.getByTestId('business-todos').locator(`[data-task-key="intake:${intakeId}"]`)
+  const panel = todoPanel(page)
+  const row = todoRow(panel, intakeId)
   await page.reload()
+  await openMissingFacts(panel)
   await expect(row).toContainText('待确认')
 
   // 低后果：暂缓之后继续补事实，决定必须还在（#74 的原始故障形态）
@@ -34,9 +70,8 @@ test('待办分层认领：暂缓扛住内容漂移，已确认期限漂移后�
       expected_revision: current.decision_revision, action: 'defer', reason: '虚构：等资料回话' } })).status()).toBe(200)
   expect((await saveFacts({ description: '虚构：供应商回话后再核' }, 1)).status()).toBe(200)
   await page.reload()
-  // 工作台首屏只列未暂缓项，暂缓行要点「查看全部」展开后才能看到
-  await page.getByTestId('business-todos').getByRole('button', { name: /查看全部/ }).click()
-  await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
+  await openDeferred(panel)
+  await expect(todoStatus(row)).toHaveText('暂缓处理')
   await expect(row).not.toContainText('该决定因内容变化失效')
 
   // 高后果：已确认的缴款期限在内容漂移后必须失效并可见，不能被一起放宽
@@ -52,11 +87,15 @@ test('待办分层认领：暂缓扛住内容漂移，已确认期限漂移后�
         tax_kind: current.tax_kind, period_start: current.period_start, period_end: current.period_end,
         taxpayer_type: current.taxpayer_identity.type } } })).status()).toBe(200)
   await page.reload()
+  await openMissingFacts(panel)
   await expect(row).toContainText('2026-10-26')
   expect((await saveFacts({ description: '虚构：补一句说明，金额与期限未变' }, 2)).status()).toBe(200)
   await page.reload()
-  await expect(row).toContainText('该决定因内容变化失效')
-  await expect(row).toContainText('期限：待核实')
+  await openMissingFacts(panel)
+  await openEvidence(row)
+  await expect(row.getByRole('alert')).toContainText('该决定因内容变化失效')
+  await openEvidence(row)
+  await expect(row.getByText('期限尚未核实。', { exact: true })).toBeVisible()
   await page.getByTestId('business-todos').screenshot({ path: `${runtime.output_dir}/business-todos-stale.png`, animations: 'disabled' })
 })
 
@@ -75,41 +114,40 @@ test('待办支持暂缓、刷新、可信来源展示与查询失败重试', as
   await page.reload()
   await page.locator('.side-acct .el-select').click()
   await page.getByRole('option', { name: '虚构待办网页公司', exact: true }).click()
-  const panel = page.getByTestId('business-todos')
-  const row = panel.locator(`[data-task-key="intake:${intakeId}"]`)
+  const panel = todoPanel(page)
+  const row = todoRow(panel, intakeId)
+  await openMissingFacts(panel)
   await expect(row).toContainText('待确认')
-  await expect(row).toContainText('期限：待核实')
+  await openEvidence(row)
+  await expect(row.getByText('期限尚未核实。', { exact: true })).toBeVisible()
   await row.getByRole('button', { name: '处理决定', exact: true }).click()
   await row.getByLabel('待办决定原因').fill('虚构资料待补充，不改变余额')
   await row.getByRole('button', { name: '暂缓处理', exact: true }).click()
-  // 工作台首屏只列未暂缓项，暂缓行要点「查看全部」展开后才能看到（刷新后要重新展开）
-  await panel.getByRole('button', { name: /查看全部/ }).click()
-  await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
+  await openDeferred(panel)
+  await expect(todoStatus(row)).toHaveText('暂缓处理')
   await page.reload()
-  await panel.getByRole('button', { name: /查看全部/ }).click()
-  await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
-  await row.getByText('查看来源及处理记录', { exact: true }).click()
+  await openDeferred(panel)
+  await expect(todoStatus(row)).toHaveText('暂缓处理')
+  await openEvidence(row)
   await expect(row).toContainText('虚构资料待补充，不改变余额')
   await panel.screenshot({ path: `${runtime.output_dir}/business-todos-deferred.png`, animations: 'disabled' })
   await page.route('**/api/business-todos?**', route => route.fulfill({ status: 503, contentType: 'application/json',
     body: JSON.stringify({ error: { code: 'TODO_QUERY_FAILED', message: '待办查询失败', action: 'retry', action_data: {}, data: {}, ai_instruction: '查询失败不是无待办' } }) }))
-  // 此刻还是正常态，只有卡片头一个「刷新待办」；点击后进入查询失败态
-  await panel.getByRole('button', { name: '刷新待办', exact: true }).click()
+  await refreshTodos(panel)
   await expect(panel.getByRole('alert')).toContainText('待办查询失败')
   await expect(panel).not.toContainText('暂无待处理事项')
   await panel.screenshot({ path: `${runtime.output_dir}/business-todos-failed.png`, animations: 'disabled' })
   await page.unroute('**/api/business-todos?**')
-  // 失败态有两个「刷新待办」（卡片头一个、失败行内一个），限定失败行内的按钮
-  await panel.locator('.todo-error').getByRole('button', { name: '刷新待办', exact: true }).click()
-  await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
+  await panel.getByRole('alert').getByRole('button', { name: '刷新待办', exact: true }).click()
+  await expect(todoStatus(row)).toHaveText('暂缓处理')
   await row.getByRole('button', { name: '处理决定', exact: true }).click()
   await row.getByLabel('待办决定原因').fill('虚构资料已补充，恢复核对')
   await row.getByRole('button', { name: '恢复处理', exact: true }).click()
-  await expect(row.locator('.status-badge')).toHaveText('待确认')
-  await row.getByRole('button', { name: todoActionLabel('missing_facts'), exact: true }).click()
-  // 主按钮文案按 kind 映射；收件箱只消费一次 intake 参数（打开抽屉后从地址栏抹掉），
-  // 断言钉住带资料 id 的带参地址
-  await expect(page).toHaveURL(new RegExp(`/intake\\?intake=${intakeId}`))
+  await openMissingFacts(panel)
+  await expect(todoStatus(row)).toHaveText('待确认')
+  await row.getByRole('button', { name: '继续填写', exact: true }).click()
+  await expect(page).toHaveURL(url => url.pathname === '/intake')
+  await expect(page.locator('.business-confirmation')).toContainText('虚构待补事实.pdf')
 })
 
 test('填写期间内容有变化：先问一次，不确认不落库，确认后才落库', async ({ page }) => {
@@ -121,18 +159,19 @@ test('填写期间内容有变化：先问一次，不确认不落库，确认�
     multipart: { file: { name: '虚构确认闸门.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-fictional-confirm-gate') } } })
   expect(uploaded.status()).toBe(200)
   const intakeId = (await uploaded.json()).id
-  const panel = page.getByTestId('business-todos')
-  const row = panel.locator(`[data-task-key="intake:${intakeId}"]`)
+  const panel = todoPanel(page)
+  const row = todoRow(panel, intakeId)
   await page.reload()
-  await expect(row.locator('.status-badge')).toHaveText('待确认')
+  await openMissingFacts(panel)
+  await expect(todoStatus(row)).toHaveText('待确认')
 
   await row.getByRole('button', { name: '处理决定', exact: true }).click()
   await row.getByLabel('待办决定原因').fill('虚构：按旧内容写的理由')
   const patched = await page.request.patch(`${runtime.backend_url}/api/intakes/${intakeId}/business/facts`, {
     headers, data: { expected_revision: 0, changes: { description: '虚构：补一句说明，内容有变' } } })
   expect(patched.status()).toBe(200)
-  await panel.getByRole('button', { name: '刷新待办', exact: true }).click()
-  await expect(row.locator('.status-badge')).toHaveText('待确认')
+  await refreshTodos(panel)
+  await expect(todoStatus(row)).toHaveText('待确认')
 
   const gate = page.locator('.el-message-box')
   await row.getByRole('button', { name: '暂缓处理', exact: true }).click()
@@ -142,17 +181,16 @@ test('填写期间内容有变化：先问一次，不确认不落库，确认�
   await gate.getByRole('button', { name: '先不提交', exact: true }).click()
   await expect(gate).toBeHidden()
   await expect(row.getByLabel('待办决定原因')).toHaveValue('虚构：按旧内容写的理由')
-  await expect(row.locator('.status-badge')).toHaveText('待确认')
+  await expect(todoStatus(row)).toHaveText('待确认')
 
   await row.getByRole('button', { name: '暂缓处理', exact: true }).click()
   await expect(gate).toBeVisible()
   await gate.getByRole('button', { name: '仍然适用，提交', exact: true }).click()
-  // 工作台首屏只列未暂缓项，暂缓行要点「查看全部」展开后才能看到（刷新后要重新展开）
-  await panel.getByRole('button', { name: /查看全部/ }).click()
-  await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
+  await openDeferred(panel)
+  await expect(todoStatus(row)).toHaveText('暂缓处理')
   await page.reload()
-  await panel.getByRole('button', { name: /查看全部/ }).click()
-  await expect(row.locator('.status-badge')).toHaveText('暂缓处理')
+  await openDeferred(panel)
+  await expect(todoStatus(row)).toHaveText('暂缓处理')
   await panel.screenshot({ path: `${runtime.output_dir}/business-todos-confirm.png`, animations: 'disabled' })
 })
 
@@ -167,12 +205,12 @@ test('待办直达：点主按钮打开对应记录而不是列表顶部', async
   const intakeId = (await uploaded.json()).id
   await page.reload()
 
-  const row = page.getByTestId('business-todos').locator(`[data-task-key="intake:${intakeId}"]`)
+  const panel = todoPanel(page)
+  const row = todoRow(panel, intakeId)
+  await openMissingFacts(panel)
   await expect(row).toContainText('待确认')
-  // 主按钮文案来自 kind 映射（上传未补事实 → missing_facts → 补齐资料），不写死
-  await row.getByRole('button', { name: todoActionLabel('missing_facts'), exact: true }).click()
-  // 直达带参地址，收件箱只消费一次 intake 参数（打开抽屉后从地址栏抹掉）
-  await expect(page).toHaveURL(new RegExp(`/intake\\?intake=${intakeId}`))
+  await row.getByRole('button', { name: '继续填写', exact: true }).click()
+  await expect(page).toHaveURL(url => url.pathname === '/intake')
   await expect(page.locator('.el-drawer__header')).toContainText('确认业务与入账')
   await expect(page.locator('.business-confirmation')).toContainText('虚构直达样例.pdf')
 })
