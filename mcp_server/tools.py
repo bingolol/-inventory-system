@@ -3793,10 +3793,11 @@ def reverse_payment(arguments: dict) -> dict:
 # 27-30. 主数据细粒度创建 (P3, 替代粗粒度 setup_basic_data)
 # ══════════════════════════════════════════════════════════════
 def _add_single_entity(model_cls, arguments: dict, field_name: str, build_dict_fn,
-                       before_add=None) -> dict:
+                       before_add=None, *, audit_create_detail: str | None = None) -> dict:
     """通用单条主数据创建 (开写权限, operator='ai')。
 
     before_add(db, account_id, payload) 在落库前执行，用于唯一键预检并返回提示列表。
+    audit_create_detail 只启用既有操作日志，不存业务字段；日志和实体在同一事务提交。
     """
     account_id = account_context.require_account_id()
 
@@ -3806,6 +3807,10 @@ def _add_single_entity(model_cls, arguments: dict, field_name: str, build_dict_f
         obj = model_cls(account_id=aid, **payload)
         db.add(obj)
         db.flush()
+        if audit_create_detail is not None:
+            from crud.base import log_op
+
+            log_op(db, aid, "create", field_name, obj.id, audit_create_detail, operator="ai")
         result = {"ok": True, field_name: _safe_serialize(obj)}
         if warnings:
             result["warnings"] = warnings
@@ -3918,7 +3923,7 @@ def _add_product_write(arguments: dict) -> dict:
             "track_inventory_l3": _require_argument(args, "track_inventory", "是否追踪库存"),
         }
     return _add_single_entity(models.Product, arguments, EntityType.PRODUCT.value, _build,
-                              before_add=_product_before_add)
+                              before_add=_product_before_add, audit_create_detail="创建商品")
 
 
 ADD_PRODUCT_HINT = "只建立商品主数据，不生成凭证、不动库存。"
@@ -3980,7 +3985,7 @@ def _add_supplier_write(arguments: dict) -> dict:
         return _partner_before_add(db, account_id, payload, arguments,
                                    models.Supplier, "供应商")
     return _add_single_entity(models.Supplier, arguments, EntityType.SUPPLIER.value,
-                              _build, before_add=_check)
+                              _build, before_add=_check, audit_create_detail="创建供应商")
 
 
 ADD_SUPPLIER_HINT = "只建立供应商主数据，不生成凭证。"
