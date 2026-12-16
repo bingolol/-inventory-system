@@ -29,5 +29,5 @@ def list_cash_flow_transactions(db: Session, account_id: int, skip: int = 0, lim
     if flow_category:
         q = q.filter(models.CashFlowTransaction.flow_category_l2 == flow_category)
     total = q.count()
-    items = q.order_by(models.CashFlowTransaction.transaction_date_l1.desc()).offset(skip).limit(limit).all()
+    items = q.order_by(models.CashFlowTransaction.transaction_date_l1.desc(), models.CashFlowTransaction.id.desc()).offset(skip).limit(limit).all()
     return total, items

@@ -534,3 +534,106 @@ class Test收件草稿清理:
 
         assert refused.isError is True, refused
         assert _payload(refused)["error"]["code"] == ErrorCode.INTAKE_NOT_FOUND.value
+
+
+@pytest.mark.parametrize("value", [None, 0, "false", [], {}])
+def test_invalid_preview_flag_never_posts(mcp, value):
+    tools, _ = mcp
+    result = _call("create_expense", _expense_args(dry_run=value))
+    assert tools.list_expenses({})["total"] == 0
+    assert result.isError is True
+    error = _payload(result)["error"]
+    assert set(error) == ERROR_KEYS and error["code"] == "VALIDATION_ERROR"
+    assert "dry_run" in error["message"]
+
+
+def test_paged_lists_accept_and_report_offsets(mcp):
+    tools, _ = mcp
+    schemas = {t["name"]: t["inputSchema"]["properties"] for t in tools.TOOL_TEMPLATES}
+    names = {*READ_TOOLS, *MORE_READ_TOOLS, "list_sale_orders", "list_invoices", "list_journal_entries"}
+    for name in sorted(names):
+        payload = _payload(_call(name, {"offset": 2, "limit": 1}))
+        page = payload["personal_transactions"] if name == "list_personal_transactions" else payload
+        assert page["offset"] == 2 and page["total"] == page["returned"] == 0, name
+        assert page["next_offset"] is None and page["has_more"] is False, name
+        assert schemas[name]["offset"]["minimum"] == 0, name
+
+
+def test_same_day_page_does_not_repeat_first_record(mcp):
+    tools, _ = mcp
+    ids = [tools.create_expense(_expense_args(amount=amount))["result"]["entity_id"]
+           for amount in (11, 22, 33)]
+    for name, key in [("list_expenses", "expenses"), ("list_journal_entries", "entries")]:
+        query = {"date_from": "2026-06-03", "date_to": "2026-06-03", "limit": 2}
+        first = _payload(_call(name, query))
+        last = _payload(_call(name, dict(query, offset=2)))
+        assert len(last[key]) == 1 and last[key][0] not in first[key]
+        assert first["total"] == last["total"] == 3
+        assert first["has_more"] and first["next_offset"] == 2
+        assert not last["has_more"] and last["next_offset"] is None
+        if name == "list_expenses":
+            assert [row["id"] for row in first[key] + last[key]] == ids[::-1]
+
+
+def test_bad_page_and_date_inputs_are_not_empty_results(mcp):
+    for name, args in [
+        ("list_invoices", {"limit": -1}), ("list_journal_entries", {"limit": True}),
+        ("list_expenses", {"offset": -1}), ("list_inventory_balances", {"offset": False}),
+        ("list_invoices", {"direction": "invalid"}),
+        ("list_expenses", {"date_from": "2026-03-02", "date_to": "2026-03-01"}),
+    ]:
+        result = _call(name, args)
+        assert result.isError, (name, args)
+        assert _payload(result)["error"]["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.parametrize("key", ["dryRun", "dry-run", "dryrun"])
+def test_misspelled_preview_never_posts(mcp, key):
+    tools, _ = mcp
+    result = _call("create_expense", _expense_args(**{key: True}))
+    assert tools.list_expenses({})["total"] == 0
+    assert result.isError and "dry_run" in _payload(result)["error"]["message"]
+
+
+def test_retry_reports_recorded_expense_amount(mcp):
+    args = _expense_args(request_id="expense-retry-001")
+    original = _payload(_call("create_expense", args))
+    retry = _payload(_call("create_expense", dict(args, amount=999)))
+    assert retry["result"]["entity_id"] == original["result"]["entity_id"]
+    assert retry["result"]["changes"]["replayed"]
+    assert retry["amount"] == retry["result"]["data"]["amount"] == 100
+    assert any("未重复" in warning for warning in retry["warnings"])
+    assert _payload(_call("list_expenses", {}))["total"] == 1
+
+
+@pytest.mark.parametrize("tool", ["get_sale_order", "get_purchase_order"])
+def test_missing_order_never_returns_success(mcp, tool):
+    result = _call(tool, {"order_id": 999999})
+    assert result.isError
+    assert _payload(result)["error"]["code"] == "ORDER_NOT_FOUND"
+
+
+def test_unexpected_exception_is_parseable_and_private(mcp, monkeypatch):
+    tools, _ = mcp
+
+    def fail(_args):
+        raise RuntimeError('内部信息 "private"\n不可回显')
+
+    monkeypatch.setitem(tools.TOOL_HANDLERS, "list_expenses", fail)
+    result = _call("list_expenses", {})
+    assert result.isError
+    error = _payload(result)["error"]
+    assert set(error) == ERROR_KEYS and error["code"] == "INTERNAL_ERROR"
+    assert "private" not in result.content[0].text
+
+
+def test_undo_refuses_ambiguous_creation_time(mcp):
+    tools, db = mcp
+    _create_expense(tools)
+    tools.create_expense(_expense_args(amount=33))
+    rows = db.query(models.Expense).all()
+    rows[1].created_at = rows[0].created_at
+    db.commit()
+    result = _call("undo_last_operation", {"dry_run": True})
+    assert result.isError
+    assert "list_recent_operations" in _payload(result)["error"]["message"]

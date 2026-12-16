@@ -10,19 +10,25 @@ from typing import Any
 from models import Payment, Receipt
 
 
-def _has_reversal(db: Any, model, original, label: str) -> bool:
-    return db.query(model.id).filter(
-        model.account_id == original.account_id,
+def reversed_ids(db: Any, model, account_id: int, ids) -> set[int]:
+    """同一账本同类原单中，哪些已有冲销记录。按页查，避免逐笔查库。"""
+    label = {Receipt: "冲销收款", Payment: "冲销付款"}[model]
+    originals = {f"{label} #{row_id}": row_id for row_id in ids}
+    if not originals:
+        return set()
+    mirrors = db.query(model.description).filter(
+        model.account_id == account_id,
         model.amount_l1 < 0,
-        model.description == f"{label} #{original.id}",
-    ).first() is not None
+        model.description.in_(originals.keys()),
+    )
+    return {originals[description] for (description,) in mirrors}
 
 
 def receipt_is_reversed(db: Any, receipt: Receipt) -> bool:
     """这笔收款是否已有对应的冲红反向收款。"""
-    return _has_reversal(db, Receipt, receipt, "冲销收款")
+    return receipt.id in reversed_ids(db, Receipt, receipt.account_id, [receipt.id])
 
 
 def payment_is_reversed(db: Any, payment: Payment) -> bool:
     """这笔付款是否已有对应的冲红反向付款。"""
-    return _has_reversal(db, Payment, payment, "冲销付款")
+    return payment.id in reversed_ids(db, Payment, payment.account_id, [payment.id])

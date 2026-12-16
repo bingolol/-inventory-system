@@ -136,7 +136,7 @@ PROSE = """\
   草稿是过程物：重复上传、认错票面、用户改主意，用 `delete_invoice_intake` 清掉（只删待补全的）。
 - **没有原件、票面和事实都已问清** → 走快捷路径：`create_purchase_order_with_invoice` /
   `create_sale_order_with_invoice`，一次调用完成登记与入账，可先 `dry_run` 预演。这两条是
-  原子的：入账被拒时草稿跟着回滚，失败后直接重试，不会留残稿。
+  原子的：入账被拒时草稿跟着回滚，明确被拒后先修正输入。若回执丢失，先查单，不盲目重录。
 - **根本没有票**（个体户、小规模常见）→ `create_no_invoice_purchase` /
   `create_no_invoice_sale`：按实际成交金额入账，不生成发票、不产生进项税。
 
@@ -174,10 +174,11 @@ PROSE = """\
 
 ## 接入口：用户不是从头开始
 
-- **「这笔录错了」** → 先分清阶段：刚录、还没入账，用 `list_recent_operations` 找到它，
-  `undo_last_operation` 撤掉；已是草稿，用对应的 `delete_*`；已经入账，只能红冲
-  （`reverse_expense` / `reverse_payment` / `reverse_receipt` / `reverse_invoice` …），
-  已入账数据不改不删。
+- **「这笔录错了」** → 先核对账本和单据阶段。收件草稿用 `update_invoice_intake` 更正。
+  `list_recent_operations` 只查发票、费用和收付款，不能代表全部操作。用 `undo_last_operation`
+  预演定位后，核对类型、金额、日期和编号，按具体编号发起 `reverse_expense`、`reverse_payment`
+  或 `reverse_receipt`。候选不唯一先问用户。发票用 `reverse_invoice`，须有独立录入的红字发票和原因。
+  不自动跳到更早一笔，不删除已入账数据。
 - **「账对不上」** → 往来余额看 `list_partner_balances`（期间必填）；凭证看
   `list_journal_entries`；报表某个数哪来的看 `get_number_trace`；应收核销用
   `apply_receivable_reconciliation`，撤核销用 `revert_receivable_reconciliation`。
@@ -193,6 +194,8 @@ PROSE = """\
 - `get_enums`：全部合法值与中文标签，与网页下拉同源。用户的说法不在清单里，把清单给用户
   挑，不要自己选一个最像的。
 - `list_*`：改之前查真实编号。**不要凭记忆填 id**——填错就是一条查不到来源的记录。
+- 清单返回 has_more=true 时，保持筛选条件，把 next_offset 传给 offset 续查。个人流水合计覆盖所有页，只取一次。
+- 费用重试沿用原 request_id，回执标记 replayed 表示取回原单，不能说成新建成功。
 - `get_pending_confirmations`：不可逆操作被确认闸拦下后落在界面等人点。`approved=false`
   继续等，`true` 后带 `confirm_token` 重试原工具（30 分钟内有效）。
 - `search_knowledge_rules` / `get_knowledge_rule` / `get_knowledge_coverage`：查税务与会计

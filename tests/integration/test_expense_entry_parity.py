@@ -903,3 +903,11 @@ class Test月结后重放不被误拒:
         assert _entity(retry)["entity_id"] == first_id, retry.text
         assert _changes(retry).get("replayed") is True, retry.text
         assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
+
+        _set_account()
+        replay = tools.create_expense(_mcp_body(request_id=request_id, description=description))
+        assert replay["result"]["entity_id"] == first_id
+        assert replay["result"]["changes"]["replayed"] is True
+        with pytest.raises(BusinessError) as blocked:
+            tools.create_expense(_mcp_body(request_id=uuid.uuid4().hex, description=description))
+        assert blocked.value.code == ErrorCode.PERIOD_CLOSED

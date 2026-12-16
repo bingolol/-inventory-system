@@ -33,7 +33,7 @@ def list_personal_transactions(db: Session, account_id: int, skip: int = 0, limi
     sum_income = sum_income if sum_income is not None else 0
     sum_expense = q.filter(models.PersonalTransaction.type == EntityType.EXPENSE.value).with_entities(sqlfunc.sum(models.PersonalTransaction.amount_l1)).scalar()
     sum_expense = sum_expense if sum_expense is not None else 0
-    items = q.order_by(models.PersonalTransaction.date_l1.desc()).offset(skip).limit(limit).all()
+    items = q.order_by(models.PersonalTransaction.date_l1.desc(), models.PersonalTransaction.id.desc()).offset(skip).limit(limit).all()
     income = _d(sum_income).quantize(Q2, rounding=ROUND_HALF_UP)
     expense = _d(sum_expense).quantize(Q2, rounding=ROUND_HALF_UP)
     # 净额在取数层算好（公式池收编口径）：路由装配层不写跨字段金额减法（护栏 G-50）。

@@ -47,7 +47,7 @@ from . import tool_dispatcher
 from . import resources as resources_mod
 from . import prompts as prompts_mod
 from commands.confirmation import ConfirmationRequired
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 from database import init_db
 
 logger = logging.getLogger("mcp_server")
@@ -170,22 +170,16 @@ async def call_tool(name: str, arguments: dict):
         )
     except BusinessError as e:
         err = tool_dispatcher.format_business_error(e)
-        return CallToolResult(
-            isError=True,
-            content=[TextContent(
-                type="text",
-                text=json.dumps({"ok": False, "error": err}, ensure_ascii=False, default=str),
-            )],
-        )
-    except Exception as e:
-        logger.exception(f"tool {name} 执行失败")
-        return CallToolResult(
-            isError=True,
-            content=[TextContent(
-                type="text",
-                text=f'{{"ok": false, "error": "{type(e).__name__}: {str(e)}"}}',
-            )],
-        )
+    except Exception:
+        logger.exception("tool %s 执行失败", name)
+        err = tool_dispatcher.format_business_error(BusinessError(code=ErrorCode.INTERNAL_ERROR))
+    return CallToolResult(
+        isError=True,
+        content=[TextContent(
+            type="text",
+            text=json.dumps({"ok": False, "error": err}, ensure_ascii=False, default=str),
+        )],
+    )
 
 
 # ──────────────────────────────────────────────────────────────

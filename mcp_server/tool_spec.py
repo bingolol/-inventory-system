@@ -23,14 +23,27 @@ DRY_RUN_MESSAGE = "dry_run=True, 未实际写库。确认无误后重调本 tool
 
 def wants_dry_run(arguments: dict) -> bool:
     """调用方是否要求预演。缺省按正式执行。"""
-    return bool(arguments.get("dry_run", False))
+    from errors import BusinessError, ErrorCode
+
+    # 常见的大小写、分隔符误写会让预演意图被当成缺省正式执行。
+    for key in arguments:
+        if key != "dry_run" and key.lower().replace("-", "").replace("_", "").strip() == "dryrun":
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+                "details": f"预演参数名应为 dry_run，收到 {key}。未执行。",
+            })
+    value = arguments.get("dry_run", False)
+    if not isinstance(value, bool):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "预演开关 dry_run 必须是布尔值。预演请传 true，正式执行请传 false，不加引号。",
+        })
+    return value
 
 
 def serialize(obj: Any, _depth: int = 0) -> Any:
     """递归序列化, 处理 Decimal/datetime/ORM 模型。"""
     if _depth > 10:
         return "<truncated>"
-    if obj is None or isinstance(obj, (str, int, bool)):
+    if obj is None or isinstance(obj, (str, int, float, bool)):
         return obj
     if isinstance(obj, Decimal):
         return float(obj)
@@ -108,8 +121,9 @@ def shape_result(spec: WriteTool, result: Any, payload: Any) -> dict:
 
 def run(spec: WriteTool, arguments: dict) -> dict:
     """按规格执行一个写工具: 预演走 preview, 否则走 execute + shape。"""
+    dry_run = wants_dry_run(arguments)
     payload = spec.prepare(arguments)
-    if wants_dry_run(arguments):
+    if dry_run:
         out = {
             "ok": True,
             "dry_run": True,
