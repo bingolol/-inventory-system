@@ -25,7 +25,7 @@ from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.contract import AuditRecord, CommandContract, IdempotencyDecl
 from crud.base import log_op
 from crud.products import get_product
-from enums import OrderSourceKind, TaxpayerType
+from enums import NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES, OrderSourceKind, TaxpayerType
 from errors import BusinessError, ErrorCode
 from uow import commit_audit_side_record
 from lineage import reads
@@ -101,6 +101,26 @@ def _require_matching_request(db: Any, cmd, existing: models.SaleOrder) -> None:
               "sale_order_id": existing.id},
         ai_instruction=("STOP_RETRYING. 先用 get_sale_order 核对原单和用户确认的业务事实。"
                         "不要为同一笔业务更换幂等键或重新入账。"),
+    )
+
+
+def _require_initial_payment_status(data: NoInvoiceSaleCreate) -> None:
+    """销售创建没有收款事实，已收/部分收只能逐笔核销后由收款记录派生。"""
+    if data.payment_status in NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES:
+        return
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={
+            "field": "payment_status",
+            "allowed_values": list(NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES),
+            "details": "无票销售创建只登记应收，不能直接标记已收款或部分收款；请另行登记并关联实际收款。",
+        },
+        ai_instruction=(
+            "STOP_RETRYING. 先核实账本、客户、这笔销售是否已存在以及实收金额、日期和实际收款账户；"
+            "未知项集中问清，不猜默认账户。未开单时先预演未收的销售；请用户确认销售和收款范围后，"
+            "只创建一张销售单，再用 create_receipt 关联原单并显式指定收款账户。"
+            "已有销售单就只登记尚未记录的收款，同一业务勿换幂等键重录。"
+        ),
     )
 
 
@@ -221,6 +241,7 @@ class CreateNoInvoiceSale(Command):
         """幂等重放早于月结闸门：同键重试返回首次销售单（装配与 handler 共用）。"""
         if self.data is None:
             return None
+        _require_initial_payment_status(self.data)
         key = idempotency.normalize_key(self.data.idempotency_key)
         if not key:
             return None
@@ -255,6 +276,7 @@ class CreateNoInvoiceSaleHandler(CommandHandler):
     @reads(models.Product.track_inventory_l3)
     def handle(self, cmd: CreateNoInvoiceSale, db: Any) -> dict:
         data = cmd.data
+        _require_initial_payment_status(data)
         idempotency_key = _normalize_idempotency_key(data.idempotency_key)
 
         # 幂等检查放在命令层（路由层不做）；重放装配与钩子共用 _idempotent_replay。

@@ -15,6 +15,7 @@ vi.mock('../../src/api/orders', () => ({
 }))
 
 import NoInvoiceOrderDialog from '../../src/components/NoInvoiceOrderDialog.vue'
+import { useEnumsStore } from '../../src/stores/enums'
 import { useAccountStore } from '../../src/stores/account'
 import {
   createIdempotencyKey,
@@ -25,6 +26,10 @@ import {
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  useEnumsStore().enums = { values: {
+    payment_status: ['unpaid', 'pending', 'partial', 'paid'],
+    no_invoice_sale_initial_payment_statuses: ['unpaid', 'pending'],
+  } }
   createNoInvoiceSale.mockReset()
   createNoInvoicePurchase.mockReset()
 })
@@ -39,7 +44,7 @@ const stubs = {
   'el-form': { template: '<form><slot /></form>' },
   'el-form-item': { props: ['label'], template: '<div class="form-item"><slot /></div>' },
   'el-select': { props: ['modelValue'], template: '<div class="select"><slot /></div>' },
-  'el-option': true,
+  'el-option': { props: ['value'], template: '<div :data-option="value" />' },
   'el-input': { props: ['modelValue'], template: '<input :value="modelValue" />' },
   'el-input-number': { props: ['modelValue'], template: '<input />' },
   'el-date-picker': true,
@@ -147,6 +152,26 @@ describe('列表来源形态文案', () => {
     expect(sourceTypeLabel('no_invoice')).toBe('无票')
     expect(sourceTypeLabel('invoice')).toBe('有票')
     expect(sourceTypeLabel(null)).toBe('未标')
+  })
+})
+
+describe('无票单据初始收款状态', () => {
+  it('销售选项只取专用后端枚举，采购仍展示完整付款状态', () => {
+    const sale = mountDialog()
+    const purchase = mountDialog({ orderType: 'purchase' })
+    const options = wrapper => wrapper.findAll('[data-option]').map(node => node.attributes('data-option'))
+    expect(options(sale).filter(value => ['unpaid', 'pending', 'partial', 'paid'].includes(value))).toEqual(['unpaid', 'pending'])
+    expect(options(purchase)).toEqual(['unpaid', 'pending', 'partial', 'paid'])
+    expect(sale.text()).toContain('明确选择收款账户')
+  })
+
+  it.each(['paid', 'partial'])('销售不提交也不偷偷改写旧状态 %s', async (status) => {
+    const wrapper = mountDialog()
+    fillSaleRow(wrapper)
+    wrapper.vm.form.payment_status = status
+    await wrapper.vm.submit()
+    expect(createNoInvoiceSale).not.toHaveBeenCalled()
+    expect(wrapper.vm.form.payment_status).toBe(status)
   })
 })
 

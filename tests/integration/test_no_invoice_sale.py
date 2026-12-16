@@ -17,7 +17,7 @@ from commands.orders import CreateOrder
 from errors import BusinessError, ErrorCode
 from factories import api_create_customer, api_create_product, api_create_supplier
 from helpers import get_account_id, make_headers
-from models import Inventory, Invoice, OperationLog, SaleOrder, StockMove
+from models import BankTransaction, Inventory, Invoice, OperationLog, Receipt, SaleOrder, StockMove
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 
 
@@ -32,7 +32,7 @@ def _key():
 def _post_no_invoice_sale(client, **overrides):
     payload = {
         "business_date": "2026-06-05",
-        "payment_status": "paid",
+        "payment_status": "unpaid",
         "items": overrides.pop("items"),
         "idempotency_key": overrides.pop("idempotency_key", _key()),
     }
@@ -247,7 +247,7 @@ class TestNoInvoiceSaleValidation:
         product_id = _seed_stock(client)
         resp = client.post("/api/sales/no-invoice", json={
             "business_date": "2026-06-05",
-            "payment_status": "paid",
+            "payment_status": "unpaid",
             "items": [{"product_id": product_id, "quantity": 1,
                        "gross_unit_price": "10.00"}],
         }, headers=_headers())
@@ -453,3 +453,51 @@ class TestNoInvoiceSaleCancelAndReturn:
         assert Decimal(str(statement["revenue"])) == Decimal("223.76")
         amounts = _voucher_amounts(db, order_id)
         assert amounts["6001"] == (Decimal("0.00"), Decimal("447.52"))
+
+
+class TestNoInvoiceSaleInitialStatuses:
+    @pytest.mark.parametrize("status", ["paid", "partial"])
+    def test_http_new_no_invoice_sale_cannot_claim_money_received(self, client, db, status):
+        product_id = _seed_stock(client)
+        tracked = (SaleOrder, Receipt, BankTransaction, Invoice, StockMove, AccountMove)
+        before = tuple(db.query(model).count() for model in tracked)
+        request_key = _key()
+        for _attempt in range(2):
+            response = _post_no_invoice_sale(
+                client, payment_status=status, idempotency_key=request_key,
+                items=[{"product_id": product_id, "quantity": 1, "gross_unit_price": "180.00"}],
+            )
+            assert response.status_code == 422, response.text
+            error = response.json()["error"]
+            assert error["code"] == "VALIDATION_ERROR"
+            assert error["data"]["field"] == "payment_status"
+            assert error["data"]["allowed_values"] == ["unpaid", "pending"]
+            assert "create_receipt" in error["ai_instruction"]
+            db.expire_all()
+            assert tuple(db.query(model).count() for model in tracked) == before
+
+    def test_http_and_mcp_share_initial_statuses_for_the_sale_form(self, client):
+        from enums import NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES
+        from mcp_server import tools
+
+        response = client.get("/api/enums", headers=_headers())
+        assert response.status_code == 200, response.text
+        values = response.json()["values"]
+        expected = list(NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES)
+        assert values["no_invoice_sale_initial_payment_statuses"] == expected == ["unpaid", "pending"]
+        assert "paid" in values["payment_status"] and "partial" in values["payment_status"]
+        template = next(t for t in tools.TOOL_TEMPLATES if t["name"] == "create_no_invoice_sale")
+        assert template["inputSchema"]["properties"]["payment_status"]["enum"] == expected
+
+    def test_http_pending_sale_can_record_receivable_without_cash(self, client, db):
+        product_id = _seed_stock(client)
+        receipts_before = db.query(Receipt).count()
+        response = _post_no_invoice_sale(
+            client, payment_status="pending",
+            items=[{"product_id": product_id, "quantity": 1, "gross_unit_price": "180.00"}],
+        )
+        assert response.status_code == 200, response.text
+        order_id = response.json()["data"]["sale_id"]
+        assert response.json()["data"]["payment_status"] == "pending"
+        assert db.query(Receipt).count() == receipts_before
+        assert _voucher_amounts(db, order_id)["1122"] == (Decimal("180.00"), Decimal("0.00"))

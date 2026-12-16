@@ -31,6 +31,7 @@ from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES,
                    INTAKE_UPLOAD_SUFFIXES,
                    INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, KNOWLEDGE_TARGET_TYPE_VALUES,
+                   NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES,
                    PAYMENT_METHOD_VALUES, PAYMENT_RELATED_ENTITY_TYPES, PAYMENT_STATUS_VALUES,
                    PAYMENT_TAX_TYPE_VALUES,
                    PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
@@ -600,6 +601,82 @@ def _create_no_invoice_sale_write(payload: dict) -> dict:
     result = _no_invoice_command(CreateNoInvoiceSale, audit_rejected_no_invoice_sale, payload["data"])
     return {"ok": True, "operation": "create_no_invoice_sale",
             "result": _safe_serialize(result)}
+
+
+def _prepare_no_invoice_receipt(arguments):
+    from schemas.no_invoice_receipt import NoInvoiceSaleWithReceiptCreate
+
+    request = _strip_envelope(arguments)
+    return {
+        "request": request, "data": _no_invoice_input(NoInvoiceSaleWithReceiptCreate, request),
+        "confirm_token": arguments.get("confirm_token"),
+    }
+
+
+def _preflight_no_invoice_receipt(payload):
+    from commands.orders._no_invoice_receipt import (
+        CreateNoInvoiceSaleWithReceipt, preview_no_invoice_sale_with_receipt,
+    )
+
+    def _preview(db, account_id):
+        return preview_no_invoice_sale_with_receipt(CreateNoInvoiceSaleWithReceipt(
+            data=payload["data"], account_id=account_id, operator="ai"), db)
+
+    return tool_dispatcher.run_write(_preview)
+
+
+def _preview_no_invoice_receipt(payload):
+    result = _preflight_no_invoice_receipt(payload)
+    return tool_spec.Preview(
+        amount_with_tax=payload["data"].amount,
+        extra={
+            "request": tool_spec.serialize(payload["request"]), **result,
+            "message": (
+                "这笔原请求已经入账，本次没有再写。核对原回执，不再生成待批准项。"
+                if result.get("idempotent_replay")
+                else ("仅预演，未入账。事实完整且用户未明确要求只看或暂缓时：说明预演，"
+                      "直接用同一事实生成一条应用待批准项，请用户在应用点一次；不要另问口头确认。"
+                      "用户改口后用修正事实重新预演；不用旧幂等键或旧令牌，已有旧待办请用户取消。")
+            ),
+        },
+        accounting_hint=_NO_INVOICE_RECEIPT_HINT,
+    )
+
+
+def _write_no_invoice_receipt(payload):
+    from commands.orders._no_invoice_receipt import CreateNoInvoiceSaleWithReceipt
+
+    # 生成待批准项前先用真实命令预演当前事实；回滚预演事务后才进入确认闸。
+    if not payload["confirm_token"]:
+        _preflight_no_invoice_receipt(payload)
+    return tool_dispatcher.execute_command(CreateNoInvoiceSaleWithReceipt, data=payload["data"])
+
+
+_NO_INVOICE_RECEIPT_HINT = "不生成发票；同一事务入账销售、公司全额收款、银行流水及凭证。"
+
+CREATE_NO_INVOICE_SALE_WITH_RECEIPT = tool_spec.WriteTool(
+    operation="create_no_invoice_sale_with_receipt",
+    prepare=_prepare_no_invoice_receipt,
+    preview=_preview_no_invoice_receipt,
+    execute=_write_no_invoice_receipt,
+    shape=lambda result, payload: {"ok": True, "result": result},
+    hint=_NO_INVOICE_RECEIPT_HINT,
+)
+
+
+def create_no_invoice_sale_with_receipt(arguments: dict) -> dict:
+    return tool_spec.run(CREATE_NO_INVOICE_SALE_WITH_RECEIPT, arguments)
+
+
+def _no_invoice_receipt_schema():
+    from schemas.no_invoice_receipt import NoInvoiceSaleWithReceiptCreate
+
+    schema = NoInvoiceSaleWithReceiptCreate.model_json_schema()
+    schema.setdefault("properties", {})["confirm_token"] = {
+        "type": "string",
+        "description": "首次预演或申请确认不传；仅在用户于应用批准后，与原始业务事实一起传回同一令牌。",
+    }
+    return schema
 
 
 CREATE_NO_INVOICE_PURCHASE_HINT = (
@@ -3697,6 +3774,24 @@ def reverse_expense(arguments: dict) -> dict:
 
 
 def _reverse_receipt_prepare(arguments: dict) -> dict:
+    refund_fields = (
+        "refund_date", "actual_refund_date", "refund_datetime", "actual_refund_datetime",
+        "refund_at", "actual_refund_at", "refundDate", "actualRefundDate",
+        "refund_amount", "actual_refund_amount", "refundAmount", "actualRefundAmount",
+    )
+    supplied = [field for field in refund_fields if field in arguments]
+    if supplied:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": (
+                f"不支持登记已实际退款的日期或金额参数（{', '.join(supplied)}）。"
+                "收款冲销只用于按原收款日整笔更正错记的收款；本次未执行冲销、未发起退款。"
+            )},
+            ai_instruction=(
+                "STOP_RETRYING. 不要去掉退款日期或金额重试，也不要改用撤单、退货或手工流水代替。"
+                "说明目前不能登记实际退款，保留实际退款凭证与原收款的关联。"
+            ),
+        )
     return _reverse_payload(arguments, EntityType.RECEIPT.value, "receipt_id", "收款")
 
 
@@ -6527,7 +6622,7 @@ def list_sale_orders(arguments: dict) -> dict:
             "total_price": float(so.total_price_l1) if so.total_price_l1 else 0,
             "status": so.status,
             "payment_status": so.payment_status,
-            "customer_id": so.partner_id,
+            "customer_id": so.customer_id,
         } for so in items]
     return {"ok": True, "sale_orders": tool_dispatcher.run_readonly(_query)}
 
@@ -6954,7 +7049,8 @@ def _receipt_input_schema() -> dict:
         notes={
             "sale_order_id": "销售单ID捷径；与 receipt_type + related_entity_type + related_entity_id 二选一",
             "amount": "实际收款金额，必须大于 0；用户没给金额时先问",
-            "receipt_method": "company=公司收款 / private_advance=个人垫付；必须按实际结算方式显式传",
+            "receipt_method": ("company=公司收款 / private_advance=个人垫付；微信是渠道，"
+                               "已核实收进本账本公司微信时传 company 和实际 bank_account_id，归属不明先核对"),
             "receipt_date": "实际收款日期 YYYY-MM-DD；用户没给日期时先问，不用今天",
             "idempotency_key": "收款业务唯一标识；同一标识重试只落一笔",
         },
@@ -7116,11 +7212,11 @@ def _no_invoice_sale_input_schema() -> dict:
 
     return _no_invoice_input_schema(
         NoInvoiceSaleCreate,
-        enum_sources={"payment_status": PAYMENT_STATUS_VALUES},
+        enum_sources={"payment_status": NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES},
         notes={
             "customer_id": "客户 ID；留空=散客。填了必须属于当前账本",
             "business_date": "实际销售日期 YYYY-MM-DD；日期不明时先问用户，不要用今天",
-            "payment_status": "收款状态；按实际已收情况传，不要按金额推",
+            "payment_status": "销售创建初始为未收或待收；已实收请另关联 create_receipt，不能直接标已收或部分收",
             "items": "明细行：product_id + quantity + gross_unit_price（顾客实付的含税成交单价，必须大于 0；不含税收入与销项税由系统按征收率分离）",
             "tax_rate": "适用税率；小规模不填（系统按业务日期的政策征收率取档），一般纳税人必须显式传，没有默认税率",
             "evidence": "凭据说明（收款记录/送货单/口述原文等）；没有就留空，不要伪造",
@@ -7596,9 +7692,10 @@ TOOL_TEMPLATES = [
         "name": "create_receipt",
         "description": (
             "用户说「客户付款了」「收到了款」「录入收款」时用本 tool。"
+            "微信是渠道：实际进已核实的本账本公司微信账户时传 company 与实际账户ID，不能传微信作为方式值。"
             "银行流入: 借:银行存款 贷:应收账款。"
             "必填参数 sale_order_id: 之前 create_sale_order_with_invoice 返回的, 或从 get_sale_order 查。"
-            "bank_account_id 可选，不传时按既有规则取首个公司银行账户。"
+            "新无票销售单的公司到账必须带本账本的 bank_account_id，不猜账户；其他既有场景沿用原规则。"
             "receipt_date、receipt_method、amount 必填；支持 dry_run 预演。"
         ),
         "inputSchema": _receipt_input_schema(),
@@ -7944,9 +8041,9 @@ TOOL_TEMPLATES = [
     {
         "name": "reverse_receipt",
         "description": (
-            "用户说「那笔收款录错了」「红冲收款」「客户退款」时用本 tool。"
-            "生成负数 Receipt + 反向银行流水 + 红冲凭证 + 销售单 payment_status 按累计收款重新派生。"
-            "已红冲过的收款会被拒绝。支持 dry_run 预查。"
+            "仅更正录错的原收款：按原收款日期整笔红冲，不能指定实际退款日或部分金额。"
+            "生成负数收款、反向账内银行流水和红冲凭证，并重新计算销售单的收款状态。"
+            "不发起转账，不用于登记客户已实际收到的退款。已红冲过的收款会被拒绝；dry_run 仅预查。"
         ),
         "inputSchema": {
             "type": "object",
@@ -8359,12 +8456,23 @@ TOOL_TEMPLATES += [
         'inputSchema': _no_invoice_purchase_input_schema(),
     },
     {
+        'name': 'create_no_invoice_sale_with_receipt',
+        'description': ('无票销售和一笔公司全额到账一起入账。先核对客户、日期、实际金额和账本内银行账户；'
+                        'dry_run 预演不入账。预演后直接生成一条应用待批准项，不另问口头确认；'
+                        '用户明确只看或暂缓时，到预演为止。改口须按新事实重新预演、使用新幂等键，'
+                        '勿用旧令牌。发起待批准前系统也会重新验算；应用批准后携同一事实与令牌重试。'
+                        '若是原请求回执遗失，保留原幂等键，不换键重录。'),
+        'inputSchema': _no_invoice_receipt_schema(),
+    },
+    {
         'name': 'create_no_invoice_sale',
         'description': (
             "无票销售（个体户/小规模常见）：按实际成交含税金额确认收入并价税分离，不生成发票、不写票号。"
             "与网页 POST /api/sales/no-invoice 是同一个命令入口。"
             "同一 idempotency_key 且原请求一致才返回原单，不重复出库或过账。"
             "原事实冲突或无法核对时先查原单；不要为同一业务换键重录。"
+            "销售只登记应收；已实收须另关联 create_receipt，公司收款必须显式选实际账户。"
+            "新单还未生成 ID 时，可把清楚的销售和收款计划放到一份草稿请用户确认，不能猜收款账户。"
             "不要传 invoice_no / tax_amount 字段：无票销售没有票面，参数契约里没有这些字段，传了会被直接拒绝。"
             "成功后仍需按未开票收入申报，不能因为系统已入账就报告已开票。"
             "传 dry_run=true 执行正式业务校验后回滚；用户确认后才正式执行。"
@@ -8422,7 +8530,7 @@ TOOL_TEMPLATES += [
             "退货不可逆，本工具没有确认闸：调用前必须先与用户核对退货商品、数量与退货日期。"
             "没传 red_invoice_id 时本次税额是预计数、红票待取得，不能报告成已开红票；"
             "传了则以红票行税额为准，且红票行数量必须与本次退货数量一致。"
-            "收款不自动冲销，需要退款时另走 reverse_receipt，不能因为退货成功就报告已退款。"
+            "收款不自动冲销；实际退款不由本工具执行或记录，不能因为退货成功就报告已退款。"
             "累计退货数量超过原销售数量会被拒绝，这时要核对已退货记录，不要改小数量硬试。"
         ),
         'inputSchema': _sale_return_input_schema(),
@@ -9551,6 +9659,7 @@ TOOL_HANDLERS = {
     'upload_invoice_intake': upload_invoice_intake,
     'create_no_invoice_purchase': create_no_invoice_purchase,
     'create_no_invoice_sale': create_no_invoice_sale,
+    'create_no_invoice_sale_with_receipt': create_no_invoice_sale_with_receipt,
     'cancel_purchase_order': cancel_purchase_order,
     'return_purchase_order': return_purchase_order,
     'cancel_sale_order': cancel_sale_order,

@@ -21,7 +21,8 @@ from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
 from enums import (
     ENUM_LABELS, PAYMENT_TAX_TYPE_LABELS,
-    FlowBusinessKind, OrderStatus, PaymentStatus, flow_business_kind_for_payment,
+    FlowBusinessKind, OrderSourceKind, OrderStatus, PaymentMethod, PaymentStatus,
+    flow_business_kind_for_payment,
 )
 from errors import BusinessError, ErrorCode
 from finance_integration import (
@@ -1302,6 +1303,16 @@ def prepare_receipt(db: Any, account_id: int, data: ReceiptCreate):
                 code=ErrorCode.ORDER_INVALID_STATE,
                 data={"status": "已取消", "action": "收款"},
                 ai_instruction="STOP_RETRYING. 已取消的销售单不能收款；请确认对应的有效销售单或作为预收处理。",
+            )
+        if (sale_order.source_type == OrderSourceKind.NO_INVOICE
+                and data.receipt_method == PaymentMethod.COMPANY and data.bank_account_id is None):
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "bank_account_id", "field_label": "无票销售的实际收款账户"},
+                ai_instruction=(
+                    "STOP_RETRYING. 无票销售的公司收款必须选定当前账本中的实际收款账户。"
+                    "用 list_bank_accounts 查找；无法确认时问用户，不要默认第一个账户。"
+                ),
             )
     if data.bank_account_id is not None:
         BankEngine(db, account_id).require_account(data.bank_account_id)

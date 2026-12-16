@@ -40,6 +40,7 @@ FLOWS: list[tuple[str, str, list[str]]] = [
     ("单据录入快捷路径：票面齐了直接建单", "口头信息齐、不必走收件箱时", [
         "create_purchase_order_with_invoice", "create_sale_order_with_invoice",
         "create_no_invoice_purchase", "create_no_invoice_sale",
+        "create_no_invoice_sale_with_receipt",
         "cancel_purchase_order", "return_purchase_order",
         "cancel_sale_order", "return_sale_order",
         "get_purchase_order", "get_sale_order",
@@ -149,7 +150,7 @@ PROSE = """\
 
 ### 5. 分岔：钱怎么走的？
 
-- 客户付了钱 → `create_receipt`（可核销到销售单）。红冲走 `reverse_receipt`。
+- 客户付了钱 → `create_receipt`（可核销到销售单）。收款记错才用 `reverse_receipt` 按原日整笔冲销，不用于记录实际退款。
 - 付给供应商、发工资、缴税 → `create_payment`。`payment_method` 必须显式给：公司付款 /
   个人垫付，两者科目完全不同。
 - 老板或员工先垫了 → `create_personal_advance`；还钱走 `repay_personal_advance`，一笔还款

@@ -66,6 +66,7 @@ class ConfirmationDecl:
 
     summary: str
     reversible: bool = False
+    require_all_operators: bool = False
 
     def __post_init__(self):
         if not self.summary or not self.summary.strip():
@@ -132,7 +133,8 @@ def declaration_for(cmd: Any) -> Optional[ConfirmationDecl]:
     if declared is not None:
         return ConfirmationDecl(
             summary=_render_summary(declared.summary, cmd),
-            reversible=declared.reversible)
+            reversible=declared.reversible,
+            require_all_operators=declared.require_all_operators)
 
     template = IRREVERSIBLE_COMMANDS.get(type(cmd).__name__)
     if template is None:

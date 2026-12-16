@@ -28,14 +28,35 @@ def _command_store():
     return pending_command_store
 
 
+_NAMED_SCOPE_COMMAND = "CreateNoInvoiceSaleWithReceipt"
+
+
+def _confirmed_book_visible(request: Request, command_name: str | None, account_id: int | None) -> bool:
+    # AuthGuard 校验请求者对 X-Account-ID 的成员权限，前端随请求传当前账本。
+    # 新收款批准卡含客户、到账账户名称，只在同账本显示、批准或取消。
+    if command_name != _NAMED_SCOPE_COMMAND:
+        return True
+    return account_id is not None and request.headers.get("x-account-id") == str(account_id)
+
+
+def _require_visible_book(request: Request, record) -> None:
+    if not _confirmed_book_visible(request, record.command_name, record.account_id):
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                            data={"order_type": "确认令牌", "order_id": 0})
+
+
 @router.get("/pending")
-def list_pending():
+def list_pending(request: Request):
     """获取所有待确认请求列表（两种形状合并）
 
     命令形状是 AI 经 MCP 触发的：闸落在命令层，HTTP 中间件看不到它，
     只查旧表会让这些待确认项永远不出现在用户面前。
     """
-    pending = confirm_store.list_pending() + _command_store().list_pending()
+    command_items = [
+        row for row in _command_store().list_pending()
+        if _confirmed_book_visible(request, row.get("command_name"), row.get("account_id"))
+    ]
+    pending = confirm_store.list_pending() + command_items
     pending.sort(key=lambda row: row.get("created_at") or 0)
     for row in pending:
         # 旧形状没有 kind 字段，统一补上，前端按 kind 决定按钮语义
@@ -44,10 +65,12 @@ def list_pending():
 
 
 @router.get("/{token}/status")
-def get_status(token: str):
+def get_status(token: str, request: Request):
     """查询单个确认请求状态"""
     record = _command_store().get(token)
     if record is not None:
+        if not _confirmed_book_visible(request, record.command_name, record.account_id):
+            return {"status": "not_found", "detail": "确认令牌不存在或已过期"}
         from commands.confirmation import TOKEN_TTL as COMMAND_TTL
         return {
             "status": "approved" if record.approved else "pending",
@@ -76,12 +99,16 @@ def get_status(token: str):
 
 
 @router.delete("/{token}")
-def cancel_confirm(token: str):
+def cancel_confirm(token: str, request: Request):
     """取消待确认请求（用户拒绝执行）"""
     record = _command_store().get(token)
     if record is not None:
+        _require_visible_book(request, record)
         _command_store().remove(token)
-        logger.info("[Confirm] 用户已拒绝命令: %s (token=%s)", record.summary, token)
+        if record.command_name == _NAMED_SCOPE_COMMAND:
+            logger.info("[Confirm] 用户已拒绝无票到账命令 (account_id=%s)", record.account_id)
+        else:
+            logger.info("[Confirm] 用户已拒绝命令: %s (token=%s)", record.summary, token)
         return {"message": f"已取消: {record.summary}", "status": "cancelled"}
 
     entry = confirm_store.get(token)
@@ -106,12 +133,16 @@ async def confirm_execute(token: str, request: Request):
     """
     record = _command_store().get(token)
     if record is not None:
+        _require_visible_book(request, record)
         hit = _command_store().approve(token)
         if not hit:
             # 已被确认过或刚好过期：不重复批准，也不静默当成功
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                                 data={"order_type": "确认令牌", "order_id": 0})
-        logger.info("[Confirm] 用户已批准命令: %s (token=%s)", record.summary, token)
+        if record.command_name == _NAMED_SCOPE_COMMAND:
+            logger.info("[Confirm] 用户已批准无票到账命令 (account_id=%s)", record.account_id)
+        else:
+            logger.info("[Confirm] 用户已批准命令: %s (token=%s)", record.summary, token)
         return {
             "status": "approved",
             "kind": "command",

@@ -8,13 +8,13 @@
 """
 from __future__ import annotations
 
-TOOL_COUNT = 140
-WRITE_COUNT = 91
+TOOL_COUNT = 141
+WRITE_COUNT = 92
 
 TOOL_INVENTORY = """\
 ## 全量工具按动线归组
 
-共 140 个工具：写 91 / 读 49。这里只给名字和归组——按顺序看，同一步该用哪几个就在一起。参数、合法值、返回结构以运行时契约为准，不在这张图上。
+共 141 个工具：写 92 / 读 49。这里只给名字和归组——按顺序看，同一步该用哪几个就在一起。参数、合法值、返回结构以运行时契约为准，不在这张图上。
 
 **开工：上下文与合法值**（7）
 
@@ -41,14 +41,15 @@ TOOL_INVENTORY = """\
 `get_intake_business` · `save_intake_business_facts` · `preview_intake_business`
 `execute_intake_business`
 
-**单据录入快捷路径：票面齐了直接建单**（12）
+**单据录入快捷路径：票面齐了直接建单**（13）
 
 口头信息齐、不必走收件箱时。
 
 `create_purchase_order_with_invoice` · `create_sale_order_with_invoice`
-`create_no_invoice_purchase` · `create_no_invoice_sale` · `cancel_purchase_order`
-`return_purchase_order` · `cancel_sale_order` · `return_sale_order` · `get_purchase_order`
-`get_sale_order` · `list_purchase_orders` · `list_sale_orders`
+`create_no_invoice_purchase` · `create_no_invoice_sale`
+`create_no_invoice_sale_with_receipt` · `cancel_purchase_order` · `return_purchase_order`
+`cancel_sale_order` · `return_sale_order` · `get_purchase_order` · `get_sale_order`
+`list_purchase_orders` · `list_sale_orders`
 
 **发票本体：查、认证、红冲**（3）
 

@@ -214,7 +214,7 @@ def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
     if declaration is None:
         return
 
-    if (getattr(cmd, "operator", "") or "") != "ai":
+    if not declaration.require_all_operators and (getattr(cmd, "operator", "") or "") != "ai":
         return
 
     # 测试与内部编排可在作用域内声明「用户已确认」；生产路径没有开关可开

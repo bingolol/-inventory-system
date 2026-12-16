@@ -539,6 +539,8 @@ def _enum_pattern(values) -> str:
 
 ORDER_STATUS_VALUES = _enum_values(OrderStatus)
 PAYMENT_STATUS_VALUES = _enum_values(PaymentStatus)
+# 无票销售创建只登记应收；有真实收款以后由收款记录派生已收/部分收。
+NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES = (PaymentStatus.UNPAID, PaymentStatus.PENDING)
 PAYMENT_METHOD_VALUES = _enum_values(PaymentMethod)
 PURCHASE_PURPOSE_VALUES = _enum_values(PurchasePurpose)
 BANK_ENTRY_KIND_VALUES = _enum_values(BankEntryKind)
@@ -1270,6 +1272,7 @@ ALL_ENUMS = {
     "personal_income_categories": PERSONAL_INCOME_CATEGORIES,
     "order_status": ORDER_STATUS_VALUES,
     "payment_status": PAYMENT_STATUS_VALUES,
+    "no_invoice_sale_initial_payment_statuses": NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES,
     # 待收子集（未收款 + 部分收款）：前端收款参考取这里拼查询参数，不在界面抄字面量
     "pending_receipt_payment_status": PENDING_RECEIPT_PAYMENT_STATUSES,
     "payment_method": PAYMENT_METHOD_VALUES,

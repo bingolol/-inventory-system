@@ -70,6 +70,7 @@ export const useEnumsStore = defineStore('enums', {
 
     // 支付状态选项
     paymentStatusOptions(state) { return optionsOf(state, 'payment_status') },
+    noInvoiceSaleInitialPaymentStatusOptions(state) { return optionsOf(state, 'no_invoice_sale_initial_payment_statuses') },
 
     // 支付方式选项
     paymentMethodOptions(state) { return optionsOf(state, 'payment_method') },

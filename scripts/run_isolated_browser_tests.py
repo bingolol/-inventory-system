@@ -32,7 +32,7 @@ KEEP_ALIVE_TIMEOUT_SECONDS = 75
 E2E_MODULES = [
     ('基础数据', ['products.spec', 'inventory.spec', 'suppliers.spec', 'customers.spec']),
     ('业务单据', ['purchases.spec', 'sales.spec', 'invoices.spec']),
-    ('资金费用', ['expenses.spec', 'cashflow.spec', 'bank-transactions.spec']),
+    ('资金费用', ['expenses.spec', 'cashflow.spec', 'bank-transactions.spec', 'w4-named-confirmation.spec']),
     ('收件流程', ['intake']),
     ('账簿报表', ['reports.spec', 'financial-reports.spec', 'report-template.spec', 'report-filling.spec',
                   'report-evidence.spec', 'report-versions.spec',
