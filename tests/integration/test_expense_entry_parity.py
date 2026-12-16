@@ -905,6 +905,8 @@ class Test月结后重放不被误拒:
         assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
 
         _set_account()
+        preview = tools.create_expense(_mcp_body(request_id=request_id, description=description, dry_run=True))
+        assert preview["already_recorded"] and preview["expense_id"] == first_id
         replay = tools.create_expense(_mcp_body(request_id=request_id, description=description))
         assert replay["result"]["entity_id"] == first_id
         assert replay["result"]["changes"]["replayed"] is True

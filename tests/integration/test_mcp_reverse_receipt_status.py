@@ -187,3 +187,26 @@ def test_recent_history_marks_reversed_and_never_retargets_older_row(client, db,
     with pytest.raises(BusinessError) as err:
         tools.undo_last_operation({"dry_run": True})
     assert err.value.code == ErrorCode.UNDO_NOT_AVAILABLE
+
+
+def test_invoice_codes_never_resolve_to_arbitrary_first_row(client, db):
+    from errors import BusinessError, ErrorCode
+
+    _bind_account()
+    first = _invoice(db)
+    first.invoice_code = "A"
+    db.flush()
+    second = _invoice(db)
+    db.commit()
+    status = tools.get_recording_status({"invoice_no": "ｍix-1"})
+    assert status["status"] == "ambiguous"
+    assert {row["invoice_id"] for row in status["invoices"]} == {first.id, second.id}
+    with pytest.raises(BusinessError) as err:
+        tools.create_sale_order_with_invoice({
+            "customer_name": "虚构客户", "sale_date": "2026-03-01", "issue_date": "2026-03-01",
+            "invoice_no": "MIX-1", "invoice_type": "ordinary", "payment_method": "company",
+            "amount_with_tax": 107, "tax_amount": 7,
+            "items": [{"product_id": 1, "quantity": 1, "unit_price": 100, "tax_rate": 0.07}],
+        })
+    assert err.value.code == ErrorCode.INVOICE_FACE_INVALID
+    assert db.query(models.InvoiceIntake).count() == 0

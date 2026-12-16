@@ -5,6 +5,13 @@ from tests.factories import create_intake, complete_purchase, headers
 from factories import api_create_product, api_create_supplier, api_create_customer
 
 
+def _assistant_status(intake_id):
+    from mcp_server import tools
+    identity = tools.get_connection_context({})["identity"]
+    tools.set_current_account({"account_id": get_account_id(), "instance_id": identity["instance_id"]})
+    return tools.get_recording_status({"intake_id": intake_id})
+
+
 class TestSharedBusinessFacts:
     def test_save_partial_facts_survives_reload_without_posting_or_overwriting(self, client):
         intake_id = create_intake(client)
@@ -119,6 +126,8 @@ class TestFailedBusiness:
         assert failed['status'] == 'failed'
         assert failed['result'] is None
         assert failed['last_error']['code'] == 'INVOICE_DUPLICATE_NUMBER'
+        status = _assistant_status(intake_id)
+        assert status['status'] == 'failed' and status['last_error']['code'] == 'INVOICE_DUPLICATE_NUMBER'
         assert client.get(base, headers=headers()).json()['last_error'] == failed['last_error']
         assert not client.get('/api/purchases', headers=headers()).json()['items']
         assert len(client.get('/api/invoices', headers=headers()).json()['items']) == 1
@@ -215,6 +224,9 @@ class TestExpenseEvidence:
         assert executed['status'] == 'executed', executed
         assert executed['result']['business_type'] == 'expense'
         assert executed['result']['invoice_id'] is None
+        status = _assistant_status(intake_id)
+        assert status['status'] == 'recorded' and status['expense_id'] == executed['result']['business_id']
+        assert status['amount'] == 1300
         entries = [(l['account_code'], l['debit'], l['credit'])
                    for v in executed['result']['vouchers'] for l in v['lines']]
         assert ('6601', '1300.00', '0.00') in entries
@@ -258,9 +270,14 @@ class TestAssistantBusinessFacts:
         preview = tools.TOOL_HANDLERS['preview_intake_business']({'intake_id': intake_id})
         assert preview['status'] == 'previewed', preview
         assert not client.get('/api/invoices', headers=headers()).json()['items']
+        status = tools.get_recording_status({'intake_id': intake_id})
+        assert status['status'] == 'previewed' and 'preview_token' not in status
+        assert status['revision'] == saved['revision']
         result = tools.TOOL_HANDLERS['execute_intake_business']({'intake_id': intake_id, 'preview_token': preview['preview_token']})
         assert result['status'] == 'executed', result
         assert client.get(f'/api/intakes/{intake_id}/business', headers=headers()).json()['result'] == result['result']
+        status = tools.get_recording_status({'intake_id': intake_id})
+        assert status['status'] == 'recorded' and status['invoice_id'] == result['result']['invoice_id']
         names = {tool['name'] for tool in tools.TOOL_TEMPLATES}
         assert {'get_intake_business', 'save_intake_business_facts', 'preview_intake_business', 'execute_intake_business'} <= names
 
@@ -391,6 +408,22 @@ class TestMaterialClassification:
 
 
 class TestPreviewAccountScope:
+    def test_reconnect_detects_stale_preview_without_consuming_it(self, client):
+        intake_id, _ = complete_purchase(client, '断线时账本变动.pdf')
+        base = f'/api/intakes/{intake_id}/business'
+        preview = client.post(base + '/preview', headers=headers()).json()
+        assert _assistant_status(intake_id)['status'] == 'previewed'
+        expense = client.post('/api/expenses', json={
+            'category': '办公用品', 'functional_category': '管理费用', 'amount': '100.00',
+            'expense_date': '2026-10-02', 'payment_method': 'company',
+        }, headers=headers())
+        assert expense.status_code == 200, expense.text
+        assert _assistant_status(intake_id)['status'] == 'stale'
+        assert client.get(base, headers=headers()).json()['preview_token'] == preview['preview_token']
+        assert client.post(base + '/execute', json={'preview_token': preview['preview_token']},
+                           headers=headers()).status_code == 409
+
+
     def test_another_accounts_voucher_does_not_invalidate_current_preview(self, client):
         intake_id, _ = complete_purchase(client, '预演账本归属.pdf')
         base = f'/api/intakes/{intake_id}/business'

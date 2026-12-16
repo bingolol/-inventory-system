@@ -495,6 +495,18 @@ class Test收件草稿清理:
         assert pending_command_store.approve(token) is True
         return _call(name, {**arguments, "confirm_token": token})
 
+    def test_lookup_drafts_by_normalized_number_never_guesses(self, mcp):
+        _, db = mcp
+        first = self._draft(db, invoice_no="Ａb 001")
+        pending = _payload(_call("get_recording_status", {"invoice_no": "ab001"}))
+        assert pending["intake_id"] == first and pending["status"] == "draft"
+        assert "direction" in pending["missing_face_fields"] and pending["missing_fields"]
+        second = self._draft(db, invoice_no="AB001")
+        multiple = _payload(_call("get_recording_status", {"invoice_no": "AB001"}))
+        assert multiple["status"] == "ambiguous" and set(multiple["intake_ids"]) == {first, second}
+        assert _payload(_call("get_recording_status", {"intake_id": first}))["status"] == "draft"
+        assert db.query(models.IntakeBusiness).count() == 0
+
     def test_待补全草稿删得掉且不动总账(self, mcp):
         from models_finance import AccountMove
 
@@ -691,3 +703,61 @@ def test_every_write_tool_rejects_unknown_top_level_fields(mcp):
     result = _call("add_bank_account", {"bank_name": "测试银行", "dry_run": True})
     assert result.isError
     assert _payload(result)["error"]["data"]["missing_fields"] == ["account_number"]
+
+
+def test_expense_preview_runs_duplicate_check_without_writing(mcp):
+    tools, _ = mcp
+    args = _expense_args(request_id="preview-repeat")
+    pre = _payload(_call("create_expense", dict(args, dry_run=True)))
+    assert pre["dry_run"] and tools.list_expenses({})["total"] == 0
+    assert tools.list_journal_entries({})["total"] == 0
+    posted = _payload(_call("create_expense", args))
+    result = _call("create_expense", dict(args, request_id="preview-other", dry_run=True))
+    assert result.isError and _payload(result)["error"]["code"] == "EXPENSE_DUPLICATE_SUSPECTED"
+    replay = _payload(_call("create_expense", dict(args, dry_run=True, amount=777)))
+    assert replay["already_recorded"] and replay["expense_id"] == posted["result"]["entity_id"]
+    assert replay["amount_with_tax"] == 100
+    assert tools.list_expenses({})["total"] == tools.list_journal_entries({})["total"] == 1
+
+
+@pytest.mark.parametrize("args", [{}, {"request_id": " "}, {"intake_id": True},
+                                  {"invoice_no": 123}, {"request_id": "a", "invoice_no": "b"},
+                                  {"request_id": "a", "account_id": 2}])
+def test_recording_status_needs_one_exact_key(mcp, args):
+    result = _call("get_recording_status", args)
+    assert result.isError
+    assert _payload(result)["error"]["code"] in ("VALIDATION_ERROR", "INTAKE_INVALID_REFERENCE")
+
+
+def test_recording_status_tracks_reversal_and_isolates_accounts(mcp):
+    from tests.factories import ensure_default_account
+
+    tools, db = mcp
+    key = {"request_id": "reconnect"}
+    assert _payload(_call("get_recording_status", key))["status"] == "not_found"
+    expense_id = tools.create_expense(_expense_args(**key))["result"]["entity_id"]
+    status = _payload(_call("get_recording_status", key))
+    assert status["status"] == "recorded" and status["amount"] == 100 and status["expense_id"] == expense_id
+    initial = _payload(_call("reverse_expense", {"expense_id": expense_id}))
+    assert _payload(_call("get_recording_status", key))["status"] == "recorded"
+    assert pending_command_store.approve(initial["confirm_token"])
+    assert not _call("reverse_expense", {"expense_id": expense_id, "confirm_token": initial["confirm_token"]}).isError
+    assert _payload(_call("get_recording_status", key))["status"] == "reversed"
+    draft = Test收件草稿清理()._draft(db, invoice_no="ABC-OTHER")
+    ensure_default_account(db, account_id=2, name="另一个账本", code="proto-other")
+    db.commit()
+    tools.set_current_account({"account_id": 2, "instance_id": tools.get_connection_context({})["identity"]["instance_id"]})
+    for args in (key, {"intake_id": draft}, {"invoice_no": "ABC-OTHER"}):
+        assert _payload(_call("get_recording_status", args))["status"] == "not_found"
+
+
+def test_invoice_preview_collects_missing_line_fields_and_accepts_supplier_id(mcp):
+    result = _call("create_purchase_order_with_invoice", {
+        "supplier_id": 420, "items": [{"product_id": 1}, {"tax_rate": 0}],
+        "dry_run": True, "purchase_date": "2026-09-02", "payment_method": "company",
+    })
+    assert result.isError
+    missing = _payload(result)["error"]["data"]["missing_fields"]
+    assert set(missing) == {"issue_date", "invoice_no", "invoice_type", "amount_with_tax", "tax_amount",
+                            "items[0].quantity", "items[0].unit_price", "items[0].tax_rate",
+                            "items[1].product_id", "items[1].quantity", "items[1].unit_price"}

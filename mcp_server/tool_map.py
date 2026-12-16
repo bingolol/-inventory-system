@@ -1,6 +1,6 @@
 """工具地图 —— 面向助手的定位图。
 
-140 个工具一次全给，说明书写在每个工具自己身上，但没有一份东西说
+所有工具一次全给，说明书写在每个工具自己身上，但没有一份东西说
 「这些工具按什么顺序用、走到岔路口该看哪一条」。这份地图补的就是这个。
 
 两层结构：
@@ -22,7 +22,7 @@ __all__ = ["FLOWS", "PROSE", "render"]
 FLOWS: list[tuple[str, str, list[str]]] = [
     ("开工：上下文与合法值", "每次会话开头都要走，不是业务动作", [
         "get_tool_map", "get_connection_context", "set_current_account", "get_ui_context",
-        "get_enums", "get_pending_confirmations", "list_recent_operations",
+        "get_enums", "get_recording_status", "get_pending_confirmations", "list_recent_operations",
     ]),
     ("主档：商品、往来单位、银行账户、项目", "业务发生前先把主档建对", [
         "setup_basic_data",
@@ -195,6 +195,9 @@ PROSE = """\
   挑，不要自己选一个最像的。
 - `list_*`：改之前查真实编号。**不要凭记忆填 id**——填错就是一条查不到来源的记录。
 - 清单返回 has_more=true 时，保持筛选条件，把 next_offset 传给 offset 续查。个人流水合计覆盖所有页，只取一次。
+- 费用首次录入保留唯一请求号。中断后重新选择原账本，用 `get_recording_status` 按费用请求号、
+  票号或收件编号核对。已入账或已冲红不重录，草稿只补缺项，预演失效要重做，执行仍须用户确认。
+  未查到或匹配多条时先人工核对。待批准的冲红另查 `get_pending_confirmations`。
 - 费用重试沿用原 request_id，回执标记 replayed 表示取回原单，不能说成新建成功。
 - `get_pending_confirmations`：不可逆操作被确认闸拦下后落在界面等人点。`approved=false`
   继续等，`true` 后带 `confirm_token` 重试原工具（30 分钟内有效）。
@@ -204,6 +207,8 @@ PROSE = """\
 ## 每步的状态语义
 
 若预演返回 preview_scope=parameters_only，只展示输入与预计影响，不能声称业务校验已通过。
+preview_scope=posting 表示按当时数据执行入账校验并回滚，正式写入时仍会重验。
+order_status=suspended 表示订单挂起，到期需用户确认，不得宣称已出入库或已生成凭证。
 
 | 状态 | 从哪看出来 | 能怎么说 |
 |---|---|---|
