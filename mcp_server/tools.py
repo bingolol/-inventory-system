@@ -565,13 +565,39 @@ def _create_no_invoice_purchase_write(arguments: dict) -> dict:
             "result": _safe_serialize(result)}
 
 
-def _create_no_invoice_sale_write(arguments: dict) -> dict:
-    """无票销售：与 HTTP 同一个 CreateNoInvoiceSale 命令入口。"""
-    from commands.orders import CreateNoInvoiceSale, audit_rejected_no_invoice_sale
+def _create_no_invoice_sale_prepare(arguments: dict) -> dict:
     from schemas.order import NoInvoiceSaleCreate
 
-    data = _no_invoice_input(NoInvoiceSaleCreate, arguments)
-    result = _no_invoice_command(CreateNoInvoiceSale, audit_rejected_no_invoice_sale, data)
+    request = _strip_envelope(arguments)
+    return {"request": request, "data": _no_invoice_input(NoInvoiceSaleCreate, request)}
+
+
+def _create_no_invoice_sale_preview(payload: dict) -> tool_spec.Preview:
+    from commands.orders import CreateNoInvoiceSale
+
+    def _project(result):
+        # 新单只存在于预演事务，不将其临时单号交给调用者。
+        order = result["data"]
+        summary = {"preview_scope": "posting", "idempotent_replay": order["idempotent_replay"]}
+        if order["idempotent_replay"]:
+            summary["sale_id"] = order["sale_id"]
+            summary["message"] = "已有相同请求的无票销售单，请核对原单，未新增订单。"
+        return tool_spec.Preview(
+            amount_with_tax=order["total_price"],
+            tax_amount=order["tax_amount"],
+            extra={"request": tool_spec.serialize(payload["request"]), **summary},
+            accounting_hint=CREATE_NO_INVOICE_SALE_HINT,
+        )
+
+    return tool_dispatcher.run_commands(
+        lambda step: step(CreateNoInvoiceSale, data=payload["data"]), preview=_project)
+
+
+def _create_no_invoice_sale_write(payload: dict) -> dict:
+    """无票销售：与 HTTP 同一个 CreateNoInvoiceSale 命令入口。"""
+    from commands.orders import CreateNoInvoiceSale, audit_rejected_no_invoice_sale
+
+    result = _no_invoice_command(CreateNoInvoiceSale, audit_rejected_no_invoice_sale, payload["data"])
     return {"ok": True, "operation": "create_no_invoice_sale",
             "result": _safe_serialize(result)}
 
@@ -602,10 +628,9 @@ CREATE_NO_INVOICE_SALE_HINT = (
 
 CREATE_NO_INVOICE_SALE = tool_spec.WriteTool(
     operation="create_no_invoice_sale",
-    prepare=_passthrough_prepare,
-    preview=_impact_preview(CREATE_NO_INVOICE_SALE_HINT),
-    execute=lambda payload: _create_no_invoice_sale_write(
-        _strip_envelope(payload["arguments"])),
+    prepare=_create_no_invoice_sale_prepare,
+    preview=_create_no_invoice_sale_preview,
+    execute=_create_no_invoice_sale_write,
     shape=lambda result, payload: result,
     hint=CREATE_NO_INVOICE_SALE_HINT,
 )
@@ -3768,10 +3793,11 @@ def reverse_payment(arguments: dict) -> dict:
 # 27-30. 主数据细粒度创建 (P3, 替代粗粒度 setup_basic_data)
 # ══════════════════════════════════════════════════════════════
 def _add_single_entity(model_cls, arguments: dict, field_name: str, build_dict_fn,
-                       before_add=None) -> dict:
+                       before_add=None, *, audit_create_detail: str | None = None) -> dict:
     """通用单条主数据创建 (开写权限, operator='ai')。
 
     before_add(db, account_id, payload) 在落库前执行，用于唯一键预检并返回提示列表。
+    audit_create_detail 只启用既有操作日志，不存业务字段；日志和实体在同一事务提交。
     """
     account_id = account_context.require_account_id()
 
@@ -3781,6 +3807,10 @@ def _add_single_entity(model_cls, arguments: dict, field_name: str, build_dict_f
         obj = model_cls(account_id=aid, **payload)
         db.add(obj)
         db.flush()
+        if audit_create_detail is not None:
+            from crud.base import log_op
+
+            log_op(db, aid, "create", field_name, obj.id, audit_create_detail, operator="ai")
         result = {"ok": True, field_name: _safe_serialize(obj)}
         if warnings:
             result["warnings"] = warnings
@@ -3893,7 +3923,7 @@ def _add_product_write(arguments: dict) -> dict:
             "track_inventory_l3": _require_argument(args, "track_inventory", "是否追踪库存"),
         }
     return _add_single_entity(models.Product, arguments, EntityType.PRODUCT.value, _build,
-                              before_add=_product_before_add)
+                              before_add=_product_before_add, audit_create_detail="创建商品")
 
 
 ADD_PRODUCT_HINT = "只建立商品主数据，不生成凭证、不动库存。"
@@ -3955,7 +3985,7 @@ def _add_supplier_write(arguments: dict) -> dict:
         return _partner_before_add(db, account_id, payload, arguments,
                                    models.Supplier, "供应商")
     return _add_single_entity(models.Supplier, arguments, EntityType.SUPPLIER.value,
-                              _build, before_add=_check)
+                              _build, before_add=_check, audit_create_detail="创建供应商")
 
 
 ADD_SUPPLIER_HINT = "只建立供应商主数据，不生成凭证。"
@@ -7094,7 +7124,7 @@ def _no_invoice_sale_input_schema() -> dict:
             "items": "明细行：product_id + quantity + gross_unit_price（顾客实付的含税成交单价，必须大于 0；不含税收入与销项税由系统按征收率分离）",
             "tax_rate": "适用税率；小规模不填（系统按业务日期的政策征收率取档），一般纳税人必须显式传，没有默认税率",
             "evidence": "凭据说明（收款记录/送货单/口述原文等）；没有就留空，不要伪造",
-            "idempotency_key": "幂等键（必填）：同一笔无票销售重试必须沿用同一个；同键重复提交返回原销售单，不重复出库或过账",
+            "idempotency_key": "幂等键（必填）：同一笔无票销售重试须沿用原键和原请求；事实不一致或旧单无法核对时先查原单，勿换键重录",
         },
     )
 
@@ -8333,9 +8363,11 @@ TOOL_TEMPLATES += [
         'description': (
             "无票销售（个体户/小规模常见）：按实际成交含税金额确认收入并价税分离，不生成发票、不写票号。"
             "与网页 POST /api/sales/no-invoice 是同一个命令入口。"
-            "同一 idempotency_key 重复提交返回原销售单，不重复出库或过账；重试必须沿用原键，不要换新键。"
+            "同一 idempotency_key 且原请求一致才返回原单，不重复出库或过账。"
+            "原事实冲突或无法核对时先查原单；不要为同一业务换键重录。"
             "不要传 invoice_no / tax_amount 字段：无票销售没有票面，参数契约里没有这些字段，传了会被直接拒绝。"
             "成功后仍需按未开票收入申报，不能因为系统已入账就报告已开票。"
+            "传 dry_run=true 执行正式业务校验后回滚；用户确认后才正式执行。"
         ),
         'inputSchema': _no_invoice_sale_input_schema(),
     },
@@ -8374,7 +8406,8 @@ TOOL_TEMPLATES += [
             "取消销售单：冲红该单已入账的销售凭证并按原出库数量回补库存，单据本身保留"
             "（状态置 cancelled，不物理删除），留审计轨迹。"
             "与网页 POST /api/sales/{id}/cancel 是同一个命令入口。"
-            "取消不可逆，本工具没有确认闸，也没有对应的恢复工具：调用前必须先把单号、金额与用户核对并取得明确同意。"
+            "取消不可逆，须先向用户核对单号、金额并取得明确同意。工具先返回待确认令牌；"
+            "用户还须在界面批准，再带原令牌重试才执行；无恢复工具。"
             "关联的收款记录会一并红冲，那是账务冲销，不等于钱已经退给客户。"
             "命令层按既有规则拒绝时（例如库存回补不足、已取消的单重复取消），不要重试或换单号重试，把拒绝原因原样告诉用户。"
         ),

@@ -2,7 +2,7 @@
 
 验证目标：
   1. 前端请求（X-Operator: user） → 操作日志标记为 user
-  2. AI 请求（传 X-Operator: ai） → 操作日志标记为 ai
+  2. 旧 AI HTTP 写入拒绝；实际 MCP 写入 → 操作日志标记为 ai
   3. 显式 X-Operator: user → 操作日志标记为 user
   4. router 层、Command 层、EventBus 层都正确传递 operator
   5. 什么身份都不带的写入 → 403 拒绝，不落一条猜出来的操作人（#243）
@@ -12,7 +12,10 @@
   - 查询 operation_logs 表验证 operator 字段值
 """
 
+import asyncio
+import json
 import time
+
 import pytest
 from test_support.http_client import IsolatedTestClient as TestClient
 # 认证启用后操作日志的 operator 取登录账号名；X-Operator 只是通道声明，
@@ -25,15 +28,13 @@ from test_support.auth import TEST_ADMIN_USERNAME
 import database
 from database import set_maintenance_mode
 
-from models import Account
+from models import Account, Invoice, OperationLog, Product, Supplier
 
 # 账本身份基线的唯一实现在 test_support.accounts：本文件不再抄一份（两份实现会各自漂移）。
 # 不走 `from conftest import ...`：多层测试同进程合跑时同名 conftest 会解析到别层那一份。
 from test_support.accounts import ensure_account_identity
 
 from main import app
-from models import OperationLog
-from helpers import field
 
 
 @pytest.fixture(scope="module")
@@ -125,6 +126,57 @@ def client():
         yield c
 
 
+@pytest.fixture
+def mcp_call(client, monkeypatch):
+    """调用真实 MCP 分发与回执整形，复用本用例隔离账本，不开监听端口。"""
+    from mcp_server import account_context
+    from mcp_server.server import call_tool
+
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+
+    def call(name, arguments, *, error_code=None):
+        response = asyncio.run(call_tool(name, arguments))
+        content = response if isinstance(response, list) else response.content
+        payload = json.loads(content[0].text)
+        if error_code is None:
+            assert not getattr(response, "isError", False), payload
+        else:
+            assert response.isError, payload
+            assert payload["error"]["code"] == error_code, payload
+        return payload
+
+    identity = call("get_connection_context", {})["identity"]
+    assert call("set_current_account", {
+        "account_id": ACCOUNT_ID, "instance_id": identity["instance_id"],
+    })["ok"]
+    return call
+
+
+def _assert_legacy_ai_write_blocked(response):
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
+
+
+def _create_sale_via_mcp(mcp_call, face):
+    with database.SessionLocal() as db:
+        assert db.query(Invoice).filter(
+            Invoice.account_id == ACCOUNT_ID, Invoice.invoice_no == face["invoice_no"],
+        ).count() == 0
+    result = mcp_call("create_sale_order_with_invoice", {
+        "customer_name": face["counterparty_name"],
+        "sale_date": face["business_date"],
+        "payment_method": "company",
+        **{key: face[key] for key in (
+            "invoice_no", "invoice_type", "issue_date", "amount_with_tax",
+            "tax_amount", "seller_name", "buyer_name", "items",
+        )},
+    })
+    assert result["ok"] is True
+    assert result["invoice_id"]
+    assert result["sale_order_id"]
+    return result["sale_order_id"]
+
+
 def _query_last_log_for(client, entity_type, entity_id, expected_operator, detail_substring=None):
     """查询指定实体的最新操作日志，验证 operator 字段
 
@@ -205,71 +257,95 @@ class TestUserHeaderWritesUser:
 
 
 # ═══════════════════════════════════════════════════════════════
-# 测试 2: 显式传 X-Operator: ai（API/AI 场景）→ 标记为 ai
+# 测试 2: AI 旧 HTTP 写入口拒绝；对应的 MCP 写入保留主数据与日志覆盖
 # ═══════════════════════════════════════════════════════════════
 class TestAIOperatorHeader:
-    """显式传 X-Operator: ai 时，日志应标记为 ai（API/AI 调用场景）"""
+    """比较旧 HTTP 通道与实际 MCP 通道：拒绝前者、后者正常写入并归属 ai。"""
 
-    def test_create_product_with_ai_header(self, client):
-        """POST /api/products 传 X-Operator: ai → 日志 operator=ai"""
+    def test_create_product_with_ai_header(self, client, mcp_call):
         sku = f"OP-AI-{UNIQUE}"
+        product = {
+            "name": f"AI创建测试-{UNIQUE}", "sku": sku,
+            "unit": "个", "category": "测试", "track_inventory": True,
+        }
         headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
-        resp = client.post("/api/products", json={
-            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-            "name": f"AI创建测试-{UNIQUE}",
-            "sku": sku,
-            "unit": "个",
-            "purchase_price": 10.00,
-            "sale_price": 20.00,
-            "category": "测试",
+        response = client.post("/api/products", json={
+            **product, "min_stock": 0, "initial_stock": 0,
+            "purchase_price": 10.00, "sale_price": 20.00,
         }, headers=headers_ai)
-        assert resp.status_code in (200, 201), f"AI 创建商品失败: {resp.text}"
-        product_id = _get_entity_id(resp.json())
+        _assert_legacy_ai_write_blocked(response)
+        with database.SessionLocal() as db:
+            assert db.query(Product).filter_by(account_id=ACCOUNT_ID, sku=sku).count() == 0
 
+        created = mcp_call("add_product", product)
+        assert created["ok"] is True
+        product_id = created["product"]["id"]
+        with database.SessionLocal() as db:
+            assert db.query(Product).filter_by(account_id=ACCOUNT_ID, sku=sku, id=product_id).count() == 1
+        mcp_call("add_product", product, error_code="PRODUCT_SKU_DUPLICATE")
+        with database.SessionLocal() as db:
+            assert db.query(Product).filter_by(account_id=ACCOUNT_ID, sku=sku).count() == 1
+            assert db.query(OperationLog).filter_by(
+                account_id=ACCOUNT_ID, entity_type="product", entity_id=product_id, operation="create",
+            ).count() == 1, "AI 商品创建必须恰好记一条日志；拒绝重复创建不能再留成功日志"
         log = _query_last_log_for(client, "product", product_id, "ai",
-                                   detail_substring="创建商品")
+                                  detail_substring="创建商品")
         assert log.operation == "create"
 
-    def test_create_supplier_with_ai_header(self, client):
-        """POST /api/suppliers 传 X-Operator: ai → 日志 operator=ai"""
+    def test_create_supplier_with_ai_header(self, client, mcp_call):
+        name = f"AI创建供应商-{UNIQUE}"
+        supplier = {"name": name, "confirm_duplicate_name": False}
         headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
-        resp = client.post("/api/suppliers", json={"confirm_duplicate_name": False,
-            "name": f"AI创建供应商-{UNIQUE}",
-            "contact": "AI",
-            "phone": "13800000098",
+        response = client.post("/api/suppliers", json={
+            **supplier, "contact": "测试", "phone": "13800000098",
         }, headers=headers_ai)
-        assert resp.status_code in (200, 201), f"AI 创建供应商失败: {resp.text}"
-        supplier_id = _get_entity_id(resp.json())
+        _assert_legacy_ai_write_blocked(response)
+        with database.SessionLocal() as db:
+            assert db.query(Supplier).filter_by(account_id=ACCOUNT_ID, name=name).count() == 0
 
-        _query_last_log_for(client, "supplier", supplier_id, "ai",
+        web = client.post("/api/suppliers", json={
+            "name": f"网页审计供应商-{UNIQUE}", "confirm_duplicate_name": False,
+        }, headers=HEADERS_BASE)
+        assert web.status_code in (200, 201), web.text
+        _query_last_log_for(client, "supplier", _get_entity_id(web.json()), TEST_ADMIN_USERNAME,
                             detail_substring="创建供应商")
 
-    def test_update_product_with_ai_header(self, client):
-        """PUT /api/products/{id} 传 X-Operator: ai → 日志 operator=ai（update）"""
-        # 先用 user 身份创建
+        created = mcp_call("add_supplier", supplier)
+        assert created["ok"] is True
+        supplier_id = created["supplier"]["id"]
+        with database.SessionLocal() as db:
+            assert db.query(Supplier).filter_by(account_id=ACCOUNT_ID, name=name, id=supplier_id).count() == 1
+        mcp_call("add_supplier", supplier, error_code="PARTNER_NAME_SUSPECTED_DUPLICATE")
+        with database.SessionLocal() as db:
+            assert db.query(Supplier).filter_by(account_id=ACCOUNT_ID, name=name).count() == 1
+            assert db.query(OperationLog).filter_by(
+                account_id=ACCOUNT_ID, entity_type="supplier", entity_id=supplier_id, operation="create",
+            ).count() == 1, "AI 供应商创建必须恰好记一条日志；拒绝重复创建不能再留成功日志"
+        _query_last_log_for(client, "supplier", supplier_id, "ai", detail_substring="创建供应商")
+
+    def test_update_product_with_ai_header(self, client, mcp_call):
         sku = f"OP-AI-UPD-{UNIQUE}"
-        resp = client.post("/api/products", json={
+        original_name = f"AI更新测试-{UNIQUE}"
+        response = client.post("/api/products", json={
             "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-            "name": f"AI更新测试-{UNIQUE}",
-            "sku": sku,
-            "unit": "个",
-            "purchase_price": 10.00,
-            "sale_price": 20.00,
-            "category": "测试",
+            "name": original_name, "sku": sku, "unit": "个",
+            "purchase_price": 10.00, "sale_price": 20.00, "category": "测试",
         }, headers=HEADERS_BASE)
-        assert resp.status_code in (200, 201)
-        product_id = _get_entity_id(resp.json())
+        assert response.status_code in (200, 201), response.text
+        product_id = _get_entity_id(response.json())
 
-        # AI 更新
         headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
-        resp = client.put(f"/api/products/{product_id}", json={
-            "name": f"AI更新后的名字-{UNIQUE}",
-        }, headers=headers_ai)
-        assert resp.status_code == 200, f"AI 更新商品失败: {resp.text}"
+        new_name = f"AI更新后的名字-{UNIQUE}"
+        response = client.put(f"/api/products/{product_id}", json={"name": new_name}, headers=headers_ai)
+        _assert_legacy_ai_write_blocked(response)
+        with database.SessionLocal() as db:
+            assert db.get(Product, product_id).name == original_name
 
-        # 验证最新日志（update 操作）
-        log = _query_last_log_for(client, "product", product_id, "ai",
-                                   detail_substring="更新商品")
+        changed = mcp_call("update_product", {"product_id": product_id, "name": new_name})
+        assert changed["ok"] is True
+        with database.SessionLocal() as db:
+            assert db.get(Product, product_id).name == new_name
+        log = _query_last_log_for(client, "product", product_id, "ai", detail_substring="更新商品")
         assert log.operation == "update"
 
 
@@ -282,7 +358,7 @@ class TestAIOperatorHeader:
 class TestE2EWithOperatorPropagation:
     """端到端验证：销售单创建通过 EventBus 触发 handlers 写日志，operator 必须正确传播"""
 
-    def test_create_sale_with_ai_propagates_to_eventbus_logs(self, client):
+    def test_create_sale_with_ai_propagates_to_eventbus_logs(self, client, mcp_call):
         """AI 创建销售单 → Command 内 _log + handlers.py 内 _log 都应标记为 ai"""
         # 先记录当前最大日志 id（避免被共享数据库里其他测试的旧数据干扰）
         db = database.SessionLocal()
@@ -314,12 +390,12 @@ class TestE2EWithOperatorPropagation:
         }, headers=HEADERS_BASE)
         assert resp_cust.status_code in (200, 201)
         customer_id = _get_entity_id(resp_cust.json())
+        assert customer_id
 
-        # AI 创建销售单（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 1 * 20 = 20
+        # 同一真实票面形状：旧入口拒绝，MCP 才创建对应销售单。
         cust_name = f"销售测试客户-{UNIQUE}"
         headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
-        resp = client.post("/api/invoices/quick", json={
+        face = {
 
             "certification_status": 'n_a',
             "is_red_invoice": False,
@@ -332,9 +408,10 @@ class TestE2EWithOperatorPropagation:
             "business_date": "2026-05-19",
             "sale_order_action": "auto_create",
             "items": [{"product_id": product_id, "quantity": 1, "unit_price": "20.00", "tax_rate": "0"}],
-        }, headers=headers_ai)
-        assert resp.status_code in (200, 201), f"AI 创建销售单失败: {resp.text}"
-        sale_id = _extract_sale_id_from_invoice(resp.json())
+        }
+        _assert_legacy_ai_write_blocked(client.post("/api/invoices/quick", json=face, headers=headers_ai))
+        sale_id = _create_sale_via_mcp(mcp_call, face)
+        assert mcp_call("get_sale_order", {"order_id": sale_id})["order"]["customer_id"] == customer_id
 
         # 验证日志：本次测试创建的日志都应标记为 ai
         # 用 id > max_id 过滤掉历史脏数据
@@ -380,9 +457,9 @@ class TestGetOperatorDependency:
 class TestE2EAISaleLifecycle:
     """端到端验证：AI 创建销售单（不危险）→ User 删除销售单，验证 operator + created_at"""
 
-    def test_ai_create_sale_order_local_time(self, client):
-        """AI 创建销售单 → 验证日志 operator=ai 且 created_at 是本地时间"""
-        from datetime import datetime
+    def test_ai_create_sale_order_local_time(self, client, mcp_call):
+        """MCP 创建销售单 → 验证日志 operator=ai 且 created_at 是本地时间。"""
+        from datetime import datetime, timedelta
 
         # 记录创建前最大 id
         db = database.SessionLocal()
@@ -412,12 +489,10 @@ class TestE2EAISaleLifecycle:
         assert r.status_code in (200, 201), f"客户创建失败: {r.text}"
         customer_id = _get_entity_id(r.json())
 
-        # 3. AI 创建销售单（发票驱动：小规模纳税人 tax_rate=0, tax_amount=0, amount_with_tax=不含税合计）
-        # 不含税合计 = 1 * 20 = 20
-        request_time = datetime.now()
+        # 3. 将同一票面提交至被封的旧 HTTP 入口和当前 MCP 入口。
         cust_name = f"AI创建销售单测试客户-{UNIQUE}"
         headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
-        r = client.post("/api/invoices/quick", json={
+        face = {
 
             "certification_status": 'n_a',
             "is_red_invoice": False,
@@ -430,10 +505,12 @@ class TestE2EAISaleLifecycle:
             "business_date": "2026-05-19",
             "sale_order_action": "auto_create",
             "items": [{"product_id": product_id, "quantity": 1, "unit_price": "20.00", "tax_rate": "0"}],
-        }, headers=headers_ai)
-        assert r.status_code in (200, 201), f"AI 销售单创建失败: {r.text}"
-        sale_id = _extract_sale_id_from_invoice(r.json())
+        }
+        _assert_legacy_ai_write_blocked(client.post("/api/invoices/quick", json=face, headers=headers_ai))
+        request_time = datetime.now()
+        sale_id = _create_sale_via_mcp(mcp_call, face)
         after_request_time = datetime.now()
+        assert mcp_call("get_sale_order", {"order_id": sale_id})["order"]["customer_id"] == customer_id
 
         # 4. 查询所有本次产生的销售单日志
         db = database.SessionLocal()
@@ -460,6 +537,7 @@ class TestE2EAISaleLifecycle:
         for log in logs:
             # 偏差应在 ±60s 内（考虑代码执行耗时）
             diff_seconds = (log.created_at - request_time).total_seconds()
+            assert log.created_at <= after_request_time + timedelta(seconds=1)
             assert -1 <= diff_seconds <= 60, \
                 f"id={log.id} created_at={log.created_at} 偏离请求时间 {diff_seconds:+.1f}s（应 -1~+60s）"
 
@@ -472,8 +550,19 @@ class TestE2EAISaleLifecycle:
                 f"id={log.id} 时间偏差 {seconds_ago:.1f}s 异常（应 < 60s = 1 分钟内）"
 
 
-    def test_ai_cancel_sale_order(self, client):
-        """AI 取消销售单 → 触发 cancel 流程（替代已拦截的 DELETE）"""
+    def test_ai_cancel_sale_order(self, client, mcp_call):
+        """旧 AI HTTP 拒绝；MCP 取消仍需网页批准后带令牌重试。"""
+        from commands import confirmation
+
+        auto_confirm = confirmation._auto_confirm.set(False)
+        try:
+            sale_id = self._assert_ai_cancel_requires_web_approval(client, mcp_call)
+        finally:
+            confirmation._auto_confirm.reset(auto_confirm)
+
+        assert mcp_call("get_sale_order", {"order_id": sale_id})["order"]["status"] == "cancelled"
+
+    def _assert_ai_cancel_requires_web_approval(self, client, mcp_call):
 
         # 准备：先 user 身份创建销售单
         sku = f"OP-AI-DEL-{UNIQUE}"
@@ -508,15 +597,30 @@ class TestE2EAISaleLifecycle:
         }, headers=HEADERS_BASE)
         sale_id = _extract_sale_id_from_invoice(r.json())
 
-        # AI 取消（危险操作，先 pending 再确认）
+        assert sale_id
+        arguments = {"order_id": sale_id}
+        status_before = mcp_call("get_sale_order", arguments)["order"]["status"]
+        assert status_before != "cancelled"
         headers_ai = {**HEADERS_BASE, "X-Operator": "ai"}
-        r = client.post(f"/api/sales/{sale_id}/cancel", headers=headers_ai)
-        assert r.status_code == 202, f"AI 取消销售单应进入待确认: {r.text}"
-        token = field(r.json(), "confirm_token")
+        _assert_legacy_ai_write_blocked(client.post(f"/api/sales/{sale_id}/cancel", headers=headers_ai))
+        assert mcp_call("get_sale_order", arguments)["order"]["status"] == status_before
 
-        # 用户确认执行
-        r = client.post(f"/api/confirm/{token}", headers=HEADERS_BASE)
-        assert r.status_code == 200, f"确认 AI 取消销售单失败: {r.text}"
+        pending = mcp_call("cancel_sale_order", arguments)
+        assert pending["status"] == "pending_confirmation"
+        token = pending["confirm_token"]
+        assert mcp_call("get_sale_order", arguments)["order"]["status"] == status_before
+
+        approved = client.post(f"/api/confirm/{token}", headers=HEADERS_BASE)
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["status"] == "approved"
+        assert mcp_call("get_sale_order", arguments)["order"]["status"] == status_before
+
+        done = mcp_call("cancel_sale_order", {**arguments, "confirm_token": token})
+        assert done["ok"] is True
+        assert done["order_id"] == sale_id
+        assert mcp_call("get_sale_order", arguments)["order"]["status"] == "cancelled"
+        _query_last_log_for(client, "sale_order", sale_id, "ai")
+        return sale_id
 
 
     def test_user_cancel_sale_order_local_time(self, client):

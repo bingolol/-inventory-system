@@ -5,13 +5,16 @@
 - 含税成交额按业务日期所属身份的征收率价税分离：不含税收入进 6001，
   销项税进 222103（小规模）或 222101（一般纳税人）；
 - 库存走 InventoryEngine.outbound，COGS 锁定 unit_cost_l2，与发票驱动销售同一套；
-- 幂等键在命令层校验：同键重复提交返回原销售单，不新增订单/库存/凭证。
+- 幂等键在命令层校验：同键且原请求事实一致才返回原销售单，不新增订单/库存/凭证。
 
 OrderIntake 的「必须由发票驱动」防线不动：本命令显式传 allow_no_invoice=True，
 与发票路径互斥；直接 CreateOrder / POST /api/sales 仍被拒。
 """
 
+import hashlib
+import json
 import logging
+
 from utils.dataclass_compat import dataclass
 from decimal import Decimal
 from typing import Any, List, Optional
@@ -19,7 +22,7 @@ from typing import Any, List, Optional
 import models
 from commands import idempotency
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
-from commands.contract import CommandContract, IdempotencyDecl
+from commands.contract import AuditRecord, CommandContract, IdempotencyDecl
 from crud.base import log_op
 from crud.products import get_product
 from enums import OrderSourceKind, TaxpayerType
@@ -37,6 +40,68 @@ from ._lifecycle import OrderLifecycle
 
 
 logger = logging.getLogger("inventory")
+
+_REQUEST_HISTORY = "record_request"
+_REQUEST_SOURCE = "no_invoice_sale_request_v1"
+
+
+def _request_fingerprint(data: NoInvoiceSaleCreate) -> str:
+    """保留用户确认的原请求事实摘要，不用之后可变的收款状态推测原请求。"""
+    facts = {
+        "customer_id": data.customer_id,
+        "business_date": data.business_date.isoformat(),
+        "payment_status": data.payment_status,
+        "items": sorted(
+            (row.product_id, row.quantity, format(row.gross_unit_price.normalize(), "f"))
+            for row in data.items
+        ),
+        "tax_rate": format(data.tax_rate.normalize(), "f") if data.tax_rate is not None else None,
+        "evidence": (data.evidence or "").strip() or None,
+        "notes": data.notes,
+    }
+    canonical = json.dumps(facts, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _record_original_request(cmd, _db, result):
+    """记录同一事务中的原请求摘要，不改销售单、凭证或已有历史。"""
+    if result["data"]["idempotent_replay"]:
+        return ()
+    return (AuditRecord(
+        operation=_REQUEST_HISTORY,
+        entity_type=EntityType.SALE_ORDER.value,
+        entity_id=result["entity_id"],
+        detail="记录无票销售原始请求摘要",
+        business_source={
+            "model": EntityType.SALE_ORDER.value,
+            "kind": _REQUEST_SOURCE,
+            "fingerprint": _request_fingerprint(cmd.data),
+        },
+    ),)
+
+
+def _require_matching_request(db: Any, cmd, existing: models.SaleOrder) -> None:
+    rows = db.query(models.OperationLog.business_source).filter(
+        models.OperationLog.account_id == cmd.account_id,
+        models.OperationLog.entity_type == EntityType.SALE_ORDER.value,
+        models.OperationLog.entity_id == existing.id,
+        models.OperationLog.operation == _REQUEST_HISTORY,
+    ).all()
+    source = rows[0][0] if len(rows) == 1 else None
+    fingerprint = (
+        source.get("fingerprint")
+        if isinstance(source, dict) and source.get("kind") == _REQUEST_SOURCE else None
+    )
+    if fingerprint == _request_fingerprint(cmd.data):
+        return
+    reason = "无法核对原请求事实" if fingerprint is None else "本次请求事实与原单不一致"
+    raise BusinessError(
+        code=ErrorCode.DUPLICATE_ENTRY,
+        data={"details": f"幂等键已对应无票销售单 #{existing.id}；{reason}，没有新增订单",
+              "sale_order_id": existing.id},
+        ai_instruction=("STOP_RETRYING. 先用 get_sale_order 核对原单和用户确认的业务事实。"
+                        "不要为同一笔业务更换幂等键或重新入账。"),
+    )
 
 
 def _normalize_idempotency_key(raw: Optional[str]) -> str:
@@ -147,10 +212,9 @@ class CreateNoInvoiceSale(Command):
             "已加载的客户与库存，且在写库前一次完成。"),
         idempotency=IdempotencyDecl(
             key="data.idempotency_key",
-            source="无票销售输入契约的 idempotency_key（必填）：同账本同键命中已有"
-                   "销售单即重放，不重复出库与过账"),
-        audit_waiver=(
-            "本批只立契约与幂等；销售单日志与幂等命中的留痕仍在 handler 与重放装配里。"),
+            source="无票销售输入契约的 idempotency_key（必填）：同账本同键且原请求事实一致"
+                   "才重放，不重复出库与过账"),
+        audit=_record_original_request,
     )
 
     def replay_if_already_applied(self, db: Any) -> Any:
@@ -168,6 +232,7 @@ def _idempotent_replay(db: Any, cmd, idempotency_key: str):
     existing = _find_existing(db, cmd.account_id, idempotency_key)
     if existing is None:
         return None
+    _require_matching_request(db, cmd, existing)
     log_op(
         db, cmd.account_id, "create", EntityType.SALE_ORDER.value, existing.id,
         f"无票销售幂等命中（键 {idempotency_key}）：返回原销售单 {existing.order_no}，"

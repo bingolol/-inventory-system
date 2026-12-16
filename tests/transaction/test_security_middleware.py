@@ -77,17 +77,38 @@ class TestGatewayIntegration:
         pytest.param("user", "user-prod", "SEC-USER-PROD", id="user"),
         pytest.param("ai", "ai-prod", "SEC-AI-PROD", id="ai"),
     ])
-    def test_post_allowed_for_both_operators(self, client, account_id, operator, name, sku):
-        """X-Operator: user 与 ai 都能写白名单端点（/api/products）。
+    def test_product_write_uses_the_right_channel(self, client, account_id, operator, name, sku, monkeypatch):
+        """网页用户可直接写入；AI 走 MCP，不能靠声明 HTTP 头取得写权限。"""
+        from database import SessionLocal
+        from mcp_server import account_context, tools
+        from models import Product
 
-        两档只有身份与商品标识不同，断言语义相同；
-        ai 档能过说明 /api/products 在白名单里。
-        """
+        product = {"name": name, "sku": sku, "track_inventory": True, "unit": "个"}
         resp = client.post("/api/products", json={
-            "min_stock": 0, "track_inventory": True, "initial_stock": 0,
-            "name": name, "sku": sku, "purchase_price": 10, "sale_price": 20, "unit": "个",
+            **product, "min_stock": 0, "initial_stock": 0, "purchase_price": 10, "sale_price": 20,
         }, headers={"X-Operator": operator, "X-Account-ID": str(account_id)})
-        assert resp.status_code == 200, f"{operator} 应可写白名单端点：{resp.text}"
+        if operator == "user":
+            assert resp.status_code == 200, resp.text
+        else:
+            assert resp.status_code == 403, resp.text
+            assert resp.json()["error"]["code"] == "ENDPOINT_NOT_ALLOWED_FOR_AI"
+            with SessionLocal() as db:
+                assert db.query(Product).filter_by(account_id=account_id, sku=sku).count() == 0
+
+            monkeypatch.setattr(account_context, "_current_account_id", 0)
+            # 事务层已绑定独立数据库；MCP 发现侧使用同一测试会话工厂。
+            monkeypatch.setattr(account_context, "SessionLocal", SessionLocal)
+            context = tools.get_connection_context({})
+            assert any(row["id"] == account_id for row in context["accounts"])
+            identity = context["identity"]
+            selected = tools.set_current_account({
+                "account_id": account_id, "instance_id": identity["instance_id"],
+            })
+            assert selected["ok"] is True
+            assert tools.add_product({**product, "category": "测试"})["ok"] is True
+
+        with SessionLocal() as db:
+            assert db.query(Product).filter_by(account_id=account_id, sku=sku, name=name).count() == 1
 
     def test_post_no_operator_blocked(self, client, account_id):
         """无 X-Operator → 网关 403，到不了中间件"""

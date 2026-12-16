@@ -8,6 +8,7 @@ from errors import BusinessError, ErrorCode
 from helpers import make_headers
 from mcp_server import tools
 from models_finance import AccountMove, AccountPeriod, Ledger
+from tests.integration.test_month_end_unclosed_project_http import unclosed_ledger as unclosed_ledger
 
 HEADERS = make_headers(operator="user")
 PERIOD = "2026-Q2"

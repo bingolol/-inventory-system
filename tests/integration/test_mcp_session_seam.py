@@ -177,23 +177,39 @@ class Test写工具仍以ai身份写审计:
         assert rows[-1].taxpayer_type_l3 == "general"
         assert rows[-1].confirmation_status == "confirmed"
 
-    def test_主数据写入不写审计是既有行为(self, seam):
-        """把「主数据 ORM 写入不产生 OperationLog」钉成显式事实。
-
-        这不是本票引入的：add_product/setup_basic_data 直接走 ORM，没有 log_op。
-        写成断言是为了让将来「顺手补审计」成为一次有意识的行为变更，
-        而不是悄悄改掉 operator 口径。
-        """
+    def test_指定主数据写入恰好记一条ai创建日志(self, seam):
+        """仅 add_product/add_supplier 新增同事务 OperationLog；批量铺底保持既有口径。"""
+        from helpers import uniq
         from mcp_server import tools
 
-        before = seam.query(models.OperationLog).count()
-        tools.add_product({"name": "接缝商品甲", "sku": "SEAM-001", "category": "商品",
-                           "unit": "个", "track_inventory": True})
-        tools.setup_basic_data({"customers": ["接缝客户甲"]})
-        assert seam.query(models.OperationLog).count() == before
-        # 但数据确实落库了，证明「没日志」不等于「没写」
-        assert seam.query(models.Product).filter(
-            models.Product.sku == "SEAM-001").count() == 1
+        log = models.OperationLog
+        last_id = seam.query(log.id).order_by(log.id.desc()).limit(1).scalar() or 0
+        product_id = tools.add_product({"name": "接缝商品甲", "sku": "SEAM-001",
+                                        "category": "商品", "unit": "个",
+                                        "track_inventory": True})["product"]["id"]
+        supplier_name = uniq("接缝审计供应商")
+        supplier_id = tools.add_supplier({"name": supplier_name})["supplier"]["id"]
+        assert seam.query(models.Product).filter_by(
+            account_id=ACCOUNT_ID, id=product_id, sku="SEAM-001").count() == 1
+        assert seam.query(models.Supplier).filter_by(
+            account_id=ACCOUNT_ID, id=supplier_id, name=supplier_name).count() == 1
+
+        rows = seam.query(log).filter(log.id > last_id).order_by(log.id).all()
+        assert [
+            (r.account_id, r.entity_type, r.entity_id, r.operation, r.operator) for r in rows
+        ] == [
+            (ACCOUNT_ID, "product", product_id, "create", "ai"),
+            (ACCOUNT_ID, "supplier", supplier_id, "create", "ai"),
+        ]
+
+        before_setup = seam.query(log).count()
+        customer_name = uniq("接缝批量铺底客户")
+        setup = tools.setup_basic_data({"customers": [customer_name]})
+        assert setup["ok"] is True
+        customer_id = setup["result"]["customers"][0]["id"]
+        assert seam.query(models.Customer).filter_by(
+            account_id=ACCOUNT_ID, id=customer_id, name=customer_name).count() == 1
+        assert seam.query(log).count() == before_setup
 
 
 # ══════════════════════════════════════════════════════════════
