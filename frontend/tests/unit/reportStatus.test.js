@@ -17,6 +17,8 @@ describe('报表版本六态文案', () => {
     expect(chainItemText(item('exported', 'exported'))).toBe('已导出')
     expect(chainItemText(item('receipt', 'none'))).toBe('无回执')
     expect(chainItemText(item('paid', 'documents_only'))).toBe('仅有缴款资料待核对')
+    expect(chainItemText(item('posted', 'unknown'))).toBe('待核对（账簿资料不全）')
+    expect(chainTone(item('posted', 'unknown'))).toBe('warning')
     expect(chainItemText(item('posted', 'not_applicable'))).toBe('不适用（无应缴税款）')
     expect(chainItemText(item('archived', 'archived_with_difference'))).toBe('已归档，核对有差异')
   })

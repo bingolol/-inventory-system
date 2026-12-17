@@ -5,10 +5,15 @@
 全部查询强制 account_id 过滤。
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
+
+import models
+from finance_integration import get_existing_ledger_id
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from services.unpaid_return_balance import has_order_settlement, linked_unpaid_return_amounts
 
 from models import PurchaseOrder, SaleOrder, Invoice, Supplier, Customer
 from enums import OrderStatus, InvoiceDirection
@@ -116,6 +121,101 @@ def _period_invoices(db: Session, account_id: int, cfg: dict, partner_name: str,
     ).all()
 
 
+def _verified_physical_return_period(db: Session, account_id: int, cfg: dict, partner_id: int,
+                                     start_dt, end_dt):
+    """仅已证实纯非现金的实物退货子口径；原有无退货的累计口径不改。"""
+    purchase = _is_supplier(cfg)
+    original = cfg["order_model"]
+    role = "supplier" if purchase else "customer"
+    date_column = getattr(original, cfg["order_date_attr"])
+    order_kind = "purchase_order" if purchase else "sale_order"
+    alloc = models.ReturnAllocation
+    from sqlalchemy import or_, select
+
+    refs = [original.id.in_(select(alloc.order_id).filter_by(
+        account_id=account_id, order_type=order_kind,
+    ).filter(alloc.return_date <= end_dt.date()))]
+    lid = get_existing_ledger_id(db, account_id)
+    if not purchase and lid is not None:
+        refs.append(original.id.in_(select(models.SaleReturn.original_order_id).filter(
+            models.SaleReturn.ledger_id == lid,
+            models.SaleReturn.return_date_l1 < end_dt.replace(microsecond=0) + timedelta(seconds=1),
+        )))
+    order_query = db.query(original).filter(
+        original.account_id == account_id, getattr(original, cfg["partner_key"]) == partner_id,
+        original.status == OrderStatus.COMPLETED, date_column <= end_dt,
+    )
+    with_returns = order_query.filter(or_(*refs)).all()
+    if not with_returns:
+        return None
+
+    def pending():
+        return {"balance_status": "needs_review", "noncash_return_reduction": None,
+                "opening_balance": None, "current_amount": None, "paid_amount": None,
+                "closing_balance": None, "unpaid_orders": None, "return_items": []}
+
+    scoped = order_query.all()
+    # 往来对账按对方汇总。如该对方有非单一口径的资金凭证，不把它冒认作纯实物路径。
+    company_control = "2202" if purchase else "1122"
+    cash_postings = db.query(AccountMove.id).join(
+        AccountMoveLine, AccountMoveLine.move_id == AccountMove.id,
+    ).join(LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id).filter(
+        AccountMove.ledger_id == lid, LedgerAccount.ledger_id == lid, LedgerAccount.code == company_control,
+        AccountMoveLine.partner_id == partner_id, AccountMoveLine.partner_type == role,
+        AccountMove.state == "posted", AccountMove.source_type.in_(("receipt", "payment", "personal_advance")),
+    ).first()
+    if cash_postings or any(o.total_price_l1 is None or has_order_settlement(
+            db, account_id, o, purchase=purchase) for o in scoped):
+        return pending()
+
+    reductions = {}
+    return_items = []
+    opening_adjustment = Decimal("0")
+    current_adjustment = Decimal("0")
+    for order in with_returns:
+        amounts = linked_unpaid_return_amounts(db, account_id, order, purchase=purchase, through=end_dt.date())
+        if not amounts:
+            return pending()
+        reductions[order.id] = sum((amount for _, amount in amounts), Decimal("0"))
+        for day, amount in amounts:
+            if day < start_dt.date():
+                opening_adjustment += amount
+            else:
+                current_adjustment += amount
+                return_items.append({
+                    "date": day.isoformat(), "description": f"实物退货冲减（原单 {order.order_no}）",
+                    "amount": -amount, "payment_status": "noncash_return", "has_invoice": False,
+                    "notes": "仅冲减原单，不是收付或退款",
+                })
+    earlier = [o for o in scoped if getattr(o, cfg["order_date_attr"]) < start_dt]
+    within = [o for o in scoped if getattr(o, cfg["order_date_attr"]) >= start_dt]
+    opening = sum((o.total_price_l1 for o in earlier), Decimal("0")) - opening_adjustment
+    current = sum((o.total_price_l1 for o in within), Decimal("0")) - current_adjustment
+    outstanding = sum(o.total_price_l1 > reductions.get(o.id, Decimal("0")) for o in within)
+    return {"balance_status": "verified_unpaid_returns",
+            "noncash_return_reduction": current_adjustment.quantize(Q2, rounding=ROUND_HALF_UP),
+            "opening_balance": opening.quantize(Q2, rounding=ROUND_HALF_UP),
+            "current_amount": current.quantize(Q2, rounding=ROUND_HALF_UP),
+            "paid_amount": Decimal("0.00"),
+            "closing_balance": (opening + current).quantize(Q2, rounding=ROUND_HALF_UP),
+            "unpaid_orders": outstanding, "return_items": return_items}
+
+
+def _period_balance(db, account_id, cfg, partner_id, start_dt, end_dt, orders):
+    selected = _verified_physical_return_period(db, account_id, cfg, partner_id, start_dt, end_dt)
+    if selected is not None:
+        return selected
+    opening = _opening_unpaid(db, account_id, cfg, partner_id, start_dt)
+    current = sum((_d(o.total_price_l1) for o in orders), Decimal("0"))
+    paid = sum((_order_paid(db, account_id, cfg, o) for o in orders), Decimal("0"))
+    return {"opening_balance": opening.quantize(Q2, rounding=ROUND_HALF_UP),
+            "current_amount": current.quantize(Q2, rounding=ROUND_HALF_UP),
+            "paid_amount": paid.quantize(Q2, rounding=ROUND_HALF_UP),
+            "closing_balance": (opening + current - paid).quantize(Q2, rounding=ROUND_HALF_UP),
+            "unpaid_orders": sum(_order_remaining(db, account_id, cfg, o) > 0 for o in orders),
+            "return_items": []}
+
+
 def calc_partner_reconciliation(db: Session, account_id: int, party_type: str, partner_id: int,
                                 start_dt, end_dt):
     """计算单个合作伙伴的对账汇总数据；partner 不存在返回 None"""
@@ -124,28 +224,14 @@ def calc_partner_reconciliation(db: Session, account_id: int, party_type: str, p
     if not partner:
         return None
 
-    opening = _opening_unpaid(db, account_id, cfg, partner_id, start_dt)
     orders = _period_orders(db, account_id, cfg, partner_id, start_dt, end_dt)
     invs = _period_invoices(db, account_id, cfg, partner.name, start_dt, end_dt)
-
-    current = sum((_d(o.total_price_l1) for o in orders), Decimal('0'))
-    # 累计法：已收/已付按单据累计净额求和，未清家数按「还有剩余」判定，两侧同口径（#179）
-    paid = sum((_order_paid(db, account_id, cfg, o) for o in orders), Decimal('0'))
-    unpaid_orders = len([o for o in orders if _order_remaining(db, account_id, cfg, o) > 0])
-    inv_amount = sum((_d(i.amount_with_tax_l1) for i in invs), Decimal('0'))
-
-    closing = opening + current - paid
-    return {
-        "partner_id": partner_id,
-        "partner_name": partner.name,
-        "opening_balance": opening.quantize(Q2, rounding=ROUND_HALF_UP),
-        "current_amount": current.quantize(Q2, rounding=ROUND_HALF_UP),
-        "paid_amount": paid.quantize(Q2, rounding=ROUND_HALF_UP),
-        "closing_balance": closing.quantize(Q2, rounding=ROUND_HALF_UP),
-        "invoice_amount": inv_amount.quantize(Q2, rounding=ROUND_HALF_UP),
-        "order_count": len(orders),
-        "unpaid_orders": unpaid_orders
-    }
+    balance = _period_balance(db, account_id, cfg, partner_id, start_dt, end_dt, orders)
+    balance.pop("return_items")
+    return {"partner_id": partner_id, "partner_name": partner.name, **balance,
+            "invoice_amount": sum((_d(i.amount_with_tax_l1) for i in invs), Decimal("0")).quantize(
+                Q2, rounding=ROUND_HALF_UP),
+            "order_count": len(orders)}
 
 
 def list_partner_reconciliations(db: Session, account_id: int, party_type: str,
@@ -159,33 +245,41 @@ def list_partner_reconciliations(db: Session, account_id: int, party_type: str,
     ).all()
 
     results = []
-    total_opening = total_current = total_paid = total_closing = total_invoice = Decimal('0')
-
+    keys = ("opening_balance", "current_amount", "paid_amount", "closing_balance",
+            "invoice_amount", "noncash_return_reduction")
+    totals = dict.fromkeys(keys, Decimal("0"))
+    statuses = set()
     for p in partners:
         rec = calc_partner_reconciliation(db, account_id, party_type, p.id, start_dt, end_dt)
-        if rec and (rec["current_amount"] > 0 or rec["opening_balance"] > 0 or rec["closing_balance"] > 0):
+        if rec and (rec.get("balance_status") == "needs_review" or any(
+                rec.get(field) for field in ("current_amount", "opening_balance", "closing_balance", "noncash_return_reduction"))):
             results.append(rec)
-            total_opening += rec["opening_balance"]
-            total_current += rec["current_amount"]
-            total_paid += rec["paid_amount"]
-            total_closing += rec["closing_balance"]
-            total_invoice += rec["invoice_amount"]
+            if rec.get("balance_status"):
+                statuses.add(rec["balance_status"])
+            for key in keys:
+                value = rec.get(key, Decimal("0"))
+                totals[key] = None if value is None or totals[key] is None else totals[key] + value
+    results.sort(key=lambda x: (x["closing_balance"] is None, x["closing_balance"] or 0), reverse=True)
 
-    results.sort(key=lambda x: x["closing_balance"], reverse=True)
+    def total(field):
+        amount = totals[field]
+        return amount.quantize(Q2, rounding=ROUND_HALF_UP) if amount is not None else None
 
+    summary = {
+        "partner_count": len(results),
+        "total_opening": total("opening_balance"), "total_current": total("current_amount"),
+        "total_paid": total("paid_amount"), "total_closing": total("closing_balance"),
+        "total_invoice": total("invoice_amount"),
+    }
+    if statuses:
+        summary["balance_status"] = "needs_review" if "needs_review" in statuses else "verified_unpaid_returns"
+        summary["total_noncash_return_reduction"] = total("noncash_return_reduction")
     return {
         "party_type": party_type,
         "period_start": start_date,
         "period_end": end_date,
-        "summary": {
-            "partner_count": len(results),
-            "total_opening": total_opening.quantize(Q2, rounding=ROUND_HALF_UP),
-            "total_current": total_current.quantize(Q2, rounding=ROUND_HALF_UP),
-            "total_paid": total_paid.quantize(Q2, rounding=ROUND_HALF_UP),
-            "total_closing": total_closing.quantize(Q2, rounding=ROUND_HALF_UP),
-            "total_invoice": total_invoice.quantize(Q2, rounding=ROUND_HALF_UP)
-        },
-        "items": results
+        "summary": summary,
+        "items": results,
     }
 
 
@@ -199,7 +293,6 @@ def get_reconciliation_detail(db: Session, account_id: int, party_type: str, par
     if not partner:
         raise BusinessError(code=cfg["error_code"], data={"order_type": cfg["order_label"], "order_id": partner_id})
 
-    opening = _opening_unpaid(db, account_id, cfg, partner_id, start_dt)
     orders = _period_orders(db, account_id, cfg, partner_id, start_dt, end_dt)
     invs = _period_invoices(db, account_id, cfg, partner.name, start_dt, end_dt)
 
@@ -225,21 +318,15 @@ def get_reconciliation_detail(db: Session, account_id: int, party_type: str, par
             "notes": i.notes or ""
         })
 
+    balance = _period_balance(db, account_id, cfg, partner_id, start_dt, end_dt, orders)
+    items.extend(balance.pop("return_items"))
+    balance.pop("unpaid_orders")
     items.sort(key=lambda x: x["date"])
-    current = sum((_d(o.total_price_l1) for o in orders), Decimal('0'))
-    paid = sum((_order_paid(db, account_id, cfg, o) for o in orders), Decimal('0'))
-    closing = opening + current - paid
     inv_amount = sum((_d(i.amount_with_tax_l1) for i in invs), Decimal('0'))
 
     return {
-        "partner_name": partner.name,
-        "party_type": party_type,
-        "period_start": start_date,
-        "period_end": end_date,
-        "opening_balance": opening.quantize(Q2, rounding=ROUND_HALF_UP),
-        "current_amount": current.quantize(Q2, rounding=ROUND_HALF_UP),
-        "paid_amount": paid.quantize(Q2, rounding=ROUND_HALF_UP),
-        "closing_balance": closing.quantize(Q2, rounding=ROUND_HALF_UP),
+        "partner_name": partner.name, "party_type": party_type,
+        "period_start": start_date, "period_end": end_date, **balance,
         "invoice_amount": inv_amount.quantize(Q2, rounding=ROUND_HALF_UP),
-        "items": items
+        "items": items,
     }

@@ -8,7 +8,7 @@
   >
     <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px">
       <template #title>
-        <span v-if="orderType === 'sale'">无票销售不开发票：单价填<b>含税成交单价</b>（顾客实付），不含税收入与销项税由系统按身份征收率分离。</span>
+        <span v-if="orderType === 'sale'">无票销售不开发票：单价填<b>含税成交单价</b>（顾客实付），不含税收入与销项税由系统按身份征收率分离。先保存销售单；已实际收款的，请关联该销售单另行登记收款，并明确选择收款账户。</span>
         <span v-else>无票采购不取得发票：单价填<b>实际成交单价</b>（直接进存货成本），不产生进项税。</span>
       </template>
     </el-alert>
@@ -38,7 +38,7 @@
 
       <el-form-item :label="paymentStatusLabel" required>
         <el-select v-model="form.payment_status" style="width:100%">
-          <el-option v-for="opt in enumsStore.paymentStatusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+          <el-option v-for="opt in paymentStatusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
       </el-form-item>
 
@@ -162,6 +162,9 @@ const dialogTitle = computed(() => (isSale.value ? '新建无票销售' : '新�
 const partnerLabel = computed(() => (isSale.value ? '客户（可空=散客）' : '供应商'))
 const partnerPlaceholder = computed(() => (isSale.value ? '选择客户，留空按散客处理' : '选择供应商'))
 const dateLabel = computed(() => (isSale.value ? '销售日期' : '采购日期'))
+const paymentStatusOptions = computed(() => isSale.value
+  ? enumsStore.noInvoiceSaleInitialPaymentStatusOptions
+  : enumsStore.paymentStatusOptions)
 const paymentStatusLabel = computed(() => (isSale.value ? '收款状态' : '付款状态'))
 const priceColumnLabel = computed(() => (isSale.value ? '含税成交单价' : '实际成交单价'))
 const subtotalLabel = computed(() => (isSale.value ? '含税合计' : '合计'))
@@ -235,6 +238,14 @@ function validItems() {
 
 async function submit() {
   if (isSale.value) {
+    if (!paymentStatusOptions.value.length) {
+      ElMessage.warning('无票销售收款状态暂不可用，请刷新后重试')
+      return
+    }
+    if (!paymentStatusOptions.value.some(option => option.value === form.payment_status)) {
+      ElMessage.warning('请选有效的初始收款状态；实际收款请关联销售单另行登记，并选择收款账户')
+      return
+    }
     if (taxRateRequired.value && (form.tax_rate === null || form.tax_rate === undefined || form.tax_rate === '')) {
       ElMessage.warning('一般纳税人无票销售必须选择适用税率')
       return

@@ -225,6 +225,13 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
     elif due:
         status = 'pending'
         note = '本期存在应缴税款，账内暂未找到未冲红的缴款或计提凭证；显示待入账，不手工置位。'
+    elif ledger is None or any(
+        issue.get('code') == 'ledger_missing'
+        for issue in (version.snapshot.get('precheck') or {}).get('issues', [])
+    ):
+        # 账套已建、总账未初始化；后来补建也不能把当时的未知改成零。
+        status = 'unknown'
+        note = '本版账簿资料不全，应缴税款待核对。请核实账簿和原始资料，不能按零处理。'
     else:
         status = 'not_applicable'
         note = '本版本期间没有应缴税款，未生成缴款或计提凭证；显示不适用，不手工置位。'

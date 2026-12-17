@@ -84,12 +84,17 @@ def _reject_illegal_values(payload: dict) -> None:
     method_label = "付款方式" if method_field == "payment_method" else "收款方式"
     method = payload.get(method_field)
     if method is not None and method not in PAYMENT_METHOD_VALUES:
+        hint = ("STOP_RETRYING. 微信是渠道，不是收款方式值。已核实资金进本账本公司账户时，"
+                "使用 company 并传已核实的 bank_account_id；归属未明确时先核对。"
+                "事实已核实就不重复追问。"
+                if method_field == "receipt_method"
+                else "STOP_RETRYING. 付款方式决定贷方科目，不能猜；请确认是公司付款还是个人垫付。")
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"{method_label}不合法，合法值：{legal_values_text(PAYMENT_METHOD_VALUES)}，收到：{method}",
                   method_field: method,
                   "valid_values": list(PAYMENT_METHOD_VALUES)},
-            ai_instruction="STOP_RETRYING. 付款方式决定贷方科目，不能猜；请确认是公司付款还是个人垫付。",
+            ai_instruction=hint,
         )
     tax_type = payload.get("tax_type")
     if tax_type is not None and tax_type not in PAYMENT_TAX_TYPE_VALUES:

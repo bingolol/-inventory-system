@@ -177,3 +177,93 @@ def test_reversing_invoice_linked_receipt_rolls_status_back(client, db):
     paid, item = _paid_amount(client, customer_name)
     assert paid == Decimal("0.00"), f"红冲后往来已收应归零: {item}"
     assert _balance_sheet_ar(client) == GROSS
+
+
+def _read_mcp(tool_name, arguments):
+    import asyncio
+    import json
+    from mcp_server import server
+
+    result = asyncio.run(server.call_tool(tool_name, arguments))
+    assert not getattr(result, "isError", False), result
+    texts = result if isinstance(result, list) else result.content
+    return json.loads(texts[0].text)
+
+
+def _set_mcp_book(monkeypatch):
+    from mcp_server import account_context, tools
+
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
+    instance = tools.get_connection_context({})["identity"]["instance_id"]
+    tools.set_current_account({"account_id": 1, "instance_id": instance})
+
+
+def _mcp_settlements(order_id, receipt_ids):
+    detail = _read_mcp("get_sale_order", {"order_id": order_id})
+    listed = _read_mcp("list_receipts", {"date_from": "2026-07-20", "date_to": "2026-07-20"})
+    by_id = {line["id"]: line for line in listed["receipts"] if line["id"] in receipt_ids}
+    assert set(by_id) == receipt_ids, listed
+    return detail, by_id
+
+
+def test_mcp_can_see_280_already_received_on_invoice_and_only_20_outstanding(client, db, monkeypatch):
+    _set_mcp_book(monkeypatch)
+    customer_name = f"R3 MCP旧单客户{_tag()}"
+    order_id, _ = _sale(client, customer_name, Decimal("300.00"))
+    invoice_id = _out_invoice_id(db, order_id)
+    receipt = _receipt(client, amount="280.00", related_entity_type="invoice", related_entity_id=invoice_id)
+    assert receipt.status_code == 200, receipt.text
+    receipt_id = get_receipt_id(receipt.json())
+
+    paid, balance = _paid_amount(client, customer_name)
+    assert paid == Decimal("280.00")
+    assert Decimal(str(balance["closing_balance"])) == _balance_sheet_ar(client) == Decimal("20.00")
+    detail, by_id = _mcp_settlements(order_id, {receipt_id})
+    assert detail["order"]["payment_status"] == "partial"
+    assert by_id[receipt_id]["settled_entity_type"] == "invoice"
+    assert by_id[receipt_id]["settled_entity_id"] == invoice_id
+    assert Decimal(str(by_id[receipt_id]["amount"])) == paid
+    assert {row["id"] for row in detail["receipts"]} == {receipt_id}, detail
+    line = detail["receipts"][0]
+    assert (line["settled_entity_type"], line["settled_entity_id"]) == ("invoice", invoice_id)
+    assert detail["receipt_summary"] == {"net_received": 280.0, "remaining_receivable": 20.0}
+
+
+def test_mcp_combines_direct_and_invoice_receipts_and_offsets_only_the_red_record(client, db, monkeypatch):
+    _set_mcp_book(monkeypatch)
+    customer_name = f"R3 MCP红冲客户{_tag()}"
+    order_id, _ = _sale(client, customer_name, Decimal("300.00"))
+    invoice_id = _out_invoice_id(db, order_id)
+    rows = {}
+    for amount, kind, target in (("280.00", "invoice", invoice_id), ("10.00", "sale_order", order_id)):
+        response = _receipt(client, amount=amount, related_entity_type=kind, related_entity_id=target)
+        assert response.status_code == 200, response.text
+        rows[kind] = get_receipt_id(response.json())
+    invoice_receipt = rows["invoice"]
+    response = client.post(f"/api/receipts/{invoice_receipt}/reverse", headers=H)
+    assert response.status_code == 200, response.text
+    reversal = response.json()["reversal_id"]
+
+    paid, balance = _paid_amount(client, customer_name)
+    assert paid == Decimal("10.00")
+    assert Decimal(str(balance["closing_balance"])) == _balance_sheet_ar(client) == Decimal("290.00")
+    # 有一笔别单的销项收款存在。通用列表可见，查询本单不能混入。
+    other, _ = _sale(client, f"R3 MCP另一客户{_tag()}")
+    other_invoice = _out_invoice_id(db, other)
+    response = _receipt(client, amount="11.00", related_entity_type="invoice", related_entity_id=other_invoice)
+    assert response.status_code == 200, response.text
+    unrelated = get_receipt_id(response.json())
+    receipt_ids = {*rows.values(), reversal}
+    detail, by_id = _mcp_settlements(order_id, receipt_ids | {unrelated})
+    assert detail["order"]["payment_status"] == "partial"
+    assert by_id[unrelated]["settled_entity_id"] == other_invoice
+    detail_by_id = {line["id"]: line for line in detail["receipts"]}
+    assert set(detail_by_id) == receipt_ids and len(detail["receipts"]) == 3, detail
+    assert (detail_by_id[rows["sale_order"]]["settled_entity_type"],
+            detail_by_id[rows["sale_order"]]["settled_entity_id"]) == ("sale_order", order_id)
+    assert (detail_by_id[reversal]["settled_entity_type"],
+            detail_by_id[reversal]["settled_entity_id"]) == ("invoice", invoice_id)
+    assert detail_by_id[reversal]["is_reversed"] and not detail_by_id[invoice_receipt]["is_reversed"]
+    assert Decimal(str(detail_by_id[reversal]["amount"])) == Decimal("-280.00")
+    assert sum(Decimal(str(x["amount"])) for x in detail_by_id.values()) == paid
+    assert detail["receipt_summary"] == {"net_received": 10.0, "remaining_receivable": 290.0}

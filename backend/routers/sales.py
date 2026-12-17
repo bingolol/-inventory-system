@@ -1,4 +1,12 @@
 from fastapi import APIRouter, Depends
+from commands.confirmation import ConfirmationRequired
+from commands.orders._no_invoice_receipt import (
+    CreateNoInvoiceSaleWithReceipt, preview_no_invoice_sale_with_receipt,
+)
+from schemas.no_invoice_receipt import NoInvoiceSaleWithReceiptCreate
+from fastapi.responses import JSONResponse
+
+
 from sqlalchemy.orm import Session
 from database import get_db
 from errors import BusinessError, ErrorCode
@@ -106,7 +114,8 @@ def create_no_invoice_sale(
 
     与已停用的 POST /api/sales 是两条独立通道：发票驱动销售仍走
     POST /api/invoices（direction='out', sale_order_action='auto_create'）。
-    幂等键在命令层校验，重复提交返回原销售单。
+    幂等键在命令层校验，重复提交返回原销售单。初建只登记应收；
+    已实际收款须用关联收款接口指定真实账户，不能直接传已收/部分收状态。
     """
     try:
         return dispatch(CreateNoInvoiceSale(
@@ -118,6 +127,33 @@ def create_no_invoice_sale(
         # 业务事务已回滚，拒绝记录单独提交：拦下的尝试同样是审计事实。
         audit_rejected_no_invoice_sale(db, account_id, operator, data, error)
         raise
+
+
+@router.post("/no-invoice/with-company-receipt")
+def create_no_invoice_sale_with_receipt(
+    data: NoInvoiceSaleWithReceiptCreate,
+    dry_run: bool = False,
+    confirm_token: str | None = None,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    """销售及一笔公司全额收款：预演不写入，正式入账须用已批准令牌。"""
+    cmd = CreateNoInvoiceSaleWithReceipt(
+        data=data, account_id=account_id, operator=operator, confirm_token=confirm_token,
+    )
+    if dry_run:
+        return preview_no_invoice_sale_with_receipt(cmd, db)
+    if not confirm_token:
+        # 先完成真实预演，不把错误金额或不合法方案排进用户的批准列表。
+        preview_no_invoice_sale_with_receipt(cmd, db)
+    try:
+        return dispatch(cmd, db)
+    except ConfirmationRequired as pending:
+        return JSONResponse(status_code=202, content={
+            "status": "pending_confirmation", "confirm_token": pending.token,
+            "summary": pending.summary, "expires_at": pending.expires_at,
+        })
 
 
 @router.get("/{sale_id}", response_model=schemas.SaleOrderOut)

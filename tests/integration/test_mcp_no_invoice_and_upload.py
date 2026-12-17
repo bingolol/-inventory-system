@@ -165,7 +165,7 @@ class Test无票销售:
         })
         orders_before = db.query(models.SaleOrder).count()
         arguments = {
-            "business_date": "2026-06-02", "payment_status": "paid",
+            "business_date": "2026-06-02", "payment_status": "unpaid",
             "items": [{"product_id": product_id, "quantity": 4,
                        "gross_unit_price": "113.00"}],
             "idempotency_key": _key("mcp-sale"),
@@ -264,6 +264,53 @@ def test_no_invoice_sale_preview_validates_product_and_rolls_back(mcp):
     assert "sale_id" not in preview
     assert _posted_counts(db) == before
     assert (db.query(models.OperationLog).count(), db.query(models.AuditLog).count()) == notes_before
+
+
+@pytest.mark.parametrize("status", ["paid", "partial"])
+def test_mcp_preview_and_submit_cannot_claim_no_invoice_receipt(mcp, status):
+    tools, db = mcp
+    args = {**_service_sale_args(tools), "payment_status": status}
+    before = _posted_counts(db)
+    for dry_run in (True, False, False):
+        with pytest.raises(BusinessError) as exc:
+            tools.create_no_invoice_sale({**args, "dry_run": dry_run})
+        assert exc.value.code is ErrorCode.VALIDATION_ERROR
+        assert exc.value.data["field"] == "payment_status"
+        assert "create_receipt" in exc.value.ai_instruction
+        assert _posted_counts(db) == before
+
+
+def test_no_invoice_company_receipt_requires_explicit_bank_and_replays_once(mcp):
+    tools, db = mcp
+    sale_id = tools.create_no_invoice_sale(_service_sale_args(tools))["result"]["entity_id"]
+    first_bank = tools.add_bank_account({"bank_name": "模拟非目标账户",
+                                         "account_number": _key("not-used")})["bank_account"]["id"]
+    bank_id = tools.add_bank_account({"bank_name": "模拟明确选择账户",
+                                      "account_number": _key("correct-bank")})["bank_account"]["id"]
+    before = _posted_counts(db)
+    args = {
+        "sale_order_id": sale_id, "amount": 240, "receipt_date": "2026-06-02",
+        "receipt_method": "company", "idempotency_key": _key("explicit-sale-receipt"),
+    }
+    for dry_run in (True, False):
+        with pytest.raises(BusinessError) as exc:
+            tools.create_receipt({**args, "dry_run": dry_run})
+        assert exc.value.code is ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+        assert exc.value.data["field"] == "bank_account_id"
+        assert _posted_counts(db) == before
+    explicit = {**args, "bank_account_id": bank_id}
+    assert tools.create_receipt({**explicit, "dry_run": True})["bank_account_id"] == bank_id
+    assert _posted_counts(db) == before
+    posted = tools.create_receipt(explicit)["result"]["entity_id"]
+    replay = tools.create_receipt(explicit)["result"]["entity_id"]
+    assert replay == posted
+    current = _posted_counts(db)
+    assert current[:3] == (before[0], before[1], before[2] + 1)
+    assert current[3] == before[3] + 1
+    receipt = db.get(models.Receipt, posted)
+    assert receipt.settled_entity_id == sale_id and receipt.bank_account_id == bank_id
+    assert db.get(models.BankAccount, first_bank).balance_l4 == 0
+    assert tools.get_sale_order({"order_id": sale_id})["order"]["payment_status"] == "paid"
 
 
 @pytest.mark.parametrize("foreign_bank", [False, True])
@@ -387,3 +434,38 @@ def test_no_invoice_sale_preview_rolls_back_inventory_and_finance(mcp):
     assert preview["amount_with_tax"] == 452
     assert _posted_counts(db) == before
     assert db.query(models.Inventory).filter_by(product_id=product).one().quantity_l4 == costs_before
+
+def test_receipt_method_guidance_for_verified_company_wechat(mcp):
+    import asyncio
+    import json
+
+    from enums import PAYMENT_METHOD_VALUES
+    from mcp_server import server
+
+    tools, db = mcp
+    tool = next(t for t in tools.TOOL_TEMPLATES if t["name"] == "create_receipt")
+    method = tool["inputSchema"]["properties"]["receipt_method"]
+    assert method["enum"] == list(PAYMENT_METHOD_VALUES)
+    sale_id = tools.create_no_invoice_sale(_service_sale_args(tools))["result"]["entity_id"]
+    bank_id = tools.add_bank_account({"bank_name": "模拟经营微信A",
+                                      "account_number": _key("wechat-guidance")})["bank_account"]["id"]
+    base = {"sale_order_id": sale_id, "amount": 1, "bank_account_id": bank_id,
+            "receipt_date": "2026-06-02", "dry_run": True}
+    before = _posted_counts(db)
+
+    def call(method_value):
+        result = asyncio.run(server.call_tool("create_receipt", {**base, "receipt_method": method_value}))
+        blocks = result if isinstance(result, list) else result.content
+        return json.loads(blocks[0].text)
+
+    rejected = call("微信")
+    assert rejected["ok"] is False and rejected["error"]["code"] == "VALIDATION_ERROR"
+    assert "微信是渠道" in rejected["error"]["ai_instruction"]
+    assert "bank_account_id" in rejected["error"]["ai_instruction"]
+    assert "事实已核实就不重复追问" in rejected["error"]["ai_instruction"]
+    assert "微信是渠道" in method["description"]
+    assert "微信是渠道" in tool["description"]
+
+    preview = call("company")
+    assert preview["ok"] and preview["dry_run"] and preview["bank_account_id"] == bank_id
+    assert preview["receipt_method"] == "company" and _posted_counts(db) == before

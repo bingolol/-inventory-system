@@ -77,7 +77,6 @@ LEGACY_COMMANDS: frozenset[str] = frozenset({
     "RecordHistoricalTaxEvidence",
     "RecordReportArchive",
     "RefreshReportPrecheck",
-    "RepayPersonalAdvance",
     "RestoreOrder",
     "ReturnOrder",
     "ReverseAssetDisposal",
@@ -132,6 +131,7 @@ VALIDATION_IN_HANDLER: frozenset[str] = frozenset({
     "CreateRecurringPlan",
     "LinkRecurringPlanExpense",
     "RegisterTaxPayment",
+    "RepayPersonalAdvance",
     "ReverseProjectCostTransfer",
     "TransferProjectCost",
 })
@@ -153,6 +153,7 @@ AUDIT_IN_HANDLER: frozenset[str] = frozenset({
     "CreateRecurringPlan",
     "LinkRecurringPlanExpense",
     "RegisterTaxPayment",
+    "RepayPersonalAdvance",
     "ReverseProjectCostTransfer",
     "TransferProjectCost",
 })

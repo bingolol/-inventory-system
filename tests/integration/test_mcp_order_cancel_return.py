@@ -56,9 +56,9 @@ def _purchase_order_id(tools, supplier_id, product_id, quantity=10, prefix="mcp-
 
 
 def _sale_order_id(tools, product_id, quantity=4, prefix="mcp-cancel-sale"):
-    """无票销售：造一张已完成的销售单（原单状态 completed）。"""
+    """无票销售：已完成出库但未收款；取消与退货只验证原单、凭证和库存。"""
     created = tools.create_no_invoice_sale({
-        "business_date": "2026-06-02", "payment_status": "paid",
+        "business_date": "2026-06-02", "payment_status": "unpaid",
         "items": [{"product_id": product_id, "quantity": quantity,
                    "gross_unit_price": "113.00"}],
         "idempotency_key": _key(prefix),

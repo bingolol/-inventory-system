@@ -95,8 +95,10 @@ class PersonalAdvanceOut(BaseModel):
 class PersonalAdvanceRepaymentCreate(BaseModel):
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2, description="偿还金额")
     repayment_date: date = Field(..., description="偿还日期 YYYY-MM-DD")
-    bank_account_id: Optional[int] = Field(default=None, description="银行账户ID，不传则走库存现金1001")
+    bank_account_id: Optional[int] = Field(default=None, gt=0, strict=True, description="新偿还须指定本账本实际出款银行；手工现金未开放")
     description: str = Field(default="", max_length=500)
+    request_id: Optional[str] = Field(default=None, max_length=100,
+                                      description="客户端原请求号；同一笔始终沿用，跨入口核对原事实")
 
 
 class PersonalAdvanceRepaymentOut(BaseModel):

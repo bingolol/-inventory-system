@@ -38,3 +38,17 @@ def get_partner_reconciliation_detail(
 ):
     """获取单个合作伙伴的对账明细"""
     return get_reconciliation_detail(db, account_id, party_type, partner_id, start_date, end_date)
+
+
+@router.get("/period")
+def get_partner_direct_bank_period(
+    party_type: str = Query(..., pattern="^(supplier|customer)$"),
+    partner_id: int = Query(..., gt=0),
+    start_date: str = Query(...),
+    end_date: str = Query(...),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    from crud.reconciliation_period import get_direct_bank_period
+
+    return get_direct_bank_period(db, account_id, party_type, partner_id, start_date, end_date)

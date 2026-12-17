@@ -3,6 +3,8 @@
 收付款表没有 is_reversed 列（冲红落一张负数反向单）；预检读列会抛
 AttributeError，把预检和正式冲红一起挡死。金额也只有 amount_l1。
 """
+import asyncio
+import json
 from datetime import datetime
 from decimal import Decimal
 
@@ -10,7 +12,8 @@ import pytest
 
 import models
 from helpers import get_account_id
-from mcp_server import tools
+from mcp_server import server, tools
+from models_finance import AccountMove
 
 
 @pytest.fixture(autouse=True)
@@ -117,3 +120,54 @@ def test_reverse_receipt_refuses_double_reversal(client, db):
         tools.reverse_receipt({"receipt_id": receipt.id})
 
     assert excinfo.value.code == ErrorCode.REVERSAL_ALREADY_DONE
+
+@pytest.mark.parametrize(
+    ("refund_field", "value", "dry_run"),
+    [
+        ("refund_date", "2026-03-02T00:12:00+08:00", True),
+        ("actual_refund_date", "2026-03-02T00:12:00+08:00", True),
+        ("refund_date", "2026-03-02T00:12:00+08:00", False),
+        ("refund_amount", 35, True),
+        ("actual_refund_amount", 35, False),
+    ],
+    ids=["real_refund_date_preview", "actual_refund_date_preview", "real_refund_date_execute",
+         "real_refund_amount_preview", "actual_refund_amount_execute"],
+)
+def test_reverse_receipt_rejects_explicit_refund_fact(client, db, refund_field, value, dry_run):
+    receipt = _receipt(db)
+    db.commit()
+    _bind_account()
+    original_id = receipt.id
+    before = tuple(db.query(model).count() for model in (models.Receipt, models.BankTransaction, AccountMove))
+    pending = tools.get_pending_confirmations({})["pending"]
+    result = asyncio.run(server.call_tool(
+        "reverse_receipt", {
+            "receipt_id": original_id, "dry_run": dry_run,
+            refund_field: value,
+        },
+    ))
+    blocks = result if isinstance(result, list) else result.content
+    payload = json.loads(blocks[0].text)
+    assert payload["ok"] is False, payload
+    assert payload["error"]["code"] == "VALIDATION_ERROR" and refund_field in payload["error"]["message"]
+    assert "实际退款" in payload["error"]["message"]
+    assert "不要去掉退款日期或金额重试" in payload["error"]["ai_instruction"]
+    assert tuple(db.query(model).count() for model in (models.Receipt, models.BankTransaction, AccountMove)) == before
+    assert tools.get_pending_confirmations({})["pending"] == pending
+    assert db.get(models.Receipt, original_id).receipt_date_l1 == datetime(2026, 3, 1)
+
+
+def test_reverse_receipt_preserves_general_amount_and_reason_legacy_preview(client, db):
+    receipt = _receipt(db)
+    db.commit()
+    _bind_account()
+    before = db.query(models.Receipt).count()
+
+    result = tools.reverse_receipt({
+        "receipt_id": receipt.id, "amount": 35,
+        "reason": "备注提到退款，不作为实际退款事实", "dry_run": True,
+    })
+
+    assert result["ok"] and result["dry_run"]
+    assert result["original"]["amount"] == 100.0
+    assert db.query(models.Receipt).count() == before

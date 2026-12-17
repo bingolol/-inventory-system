@@ -293,6 +293,25 @@ class CreateFixedAssetWithJournal(Command):
     advancer_name: str = ""
 
 
+def asset_vat_separation(db, account_id, purchase_date, tax_rate):
+    """按采购日身份核对是否允许拆进项。税率 0 表示不拆分；不擅自改用户确认的资产原值。"""
+    if not tax_rate:
+        return False
+    from policy.taxpayer_context import context_for_date
+
+    account = db.get(models.Account, account_id)
+    profile = context_for_date(db, account, purchase_date)
+    if not profile.enable_vat_deduction:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "本账本在采购日不能单列进项税。请按核实的价税合计填资产原值，"
+                             "税率填 0（不拆分），本次未建卡。"},
+            ai_instruction="STOP_RETRYING. 只在含税总价不清时追问，别猜金额或重复加税。"
+                           "按已核实的价税合计传 cost、tax_rate=0，重新预演并核对折旧。",
+        )
+    return True
+
+
 @register(CreateFixedAssetWithJournal)
 class CreateFixedAssetWithJournalHandler(CommandHandler):
     def handle(self, cmd: CreateFixedAssetWithJournal, db: Any) -> Any:
@@ -313,6 +332,7 @@ class CreateFixedAssetWithJournalHandler(CommandHandler):
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "advancer_name 只在 payment_method=private_advance 时填写"})
 
+        separate_vat = asset_vat_separation(db, cmd.account_id, data.start_date, data.tax_rate)
         asset = crud.create_fixed_asset(db, cmd.account_id, data, operator=cmd.operator)
         # 价税分离：一般纳税人传 tax_rate > 0 时，engine_journal 会拆出 222102 进项税
         tax_amount = tax_from_rate(data.original_value, data.tax_rate)
@@ -332,7 +352,7 @@ class CreateFixedAssetWithJournalHandler(CommandHandler):
             journal_source["partner_type"] = EntityType.FIXED_ASSET.value
         # 进项税是否抵扣是真相源：有税额才可能抵扣，无税额时同样显式给判定，
         # 不让凭证层按缺省值猜「可抵扣」
-        journal_source["account_config"] = {"enable_vat_deduction": tax_amount > 0}
+        journal_source["account_config"] = {"enable_vat_deduction": separate_vat and tax_amount > 0}
         # tax_amount 无条件写入：无税资产（tax_rate=0）也必须显式传 0，
         # 让「确实无税」与「忘了传」区分开。凭证层 _build_asset_purchase 对该键必填，
         # 缺键会抛 FIELD_REQUIRED（G-54）。

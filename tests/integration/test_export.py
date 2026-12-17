@@ -208,7 +208,7 @@ class TestExportOrderNullCounterparty:
             unit_price="30.00", issue_date="2026-06-15", product_id=pid_p,
             action_key="purchase_order_action")
         resp = client.post("/api/sales/no-invoice", json={
-            "business_date": "2026-06-16", "payment_status": "paid",
+            "business_date": "2026-06-16", "payment_status": "unpaid",
             "items": [{"product_id": pid_s, "quantity": 1, "gross_unit_price": "60.00"}],
             "idempotency_key": f"export-null-customer-{uniq('ENC')}",
         }, headers=ORDER_HEADERS)

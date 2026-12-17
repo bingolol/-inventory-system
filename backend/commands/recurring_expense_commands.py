@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, Optional
@@ -142,26 +143,20 @@ def _plan_replay(db: Any, account_id: int, request_id: Optional[str],
     return replayed
 
 
-@writes(models.RecurringExpensePlan.amount_l1)
-def create_plan(db: Any, account_id: int, operator: str, *, category: str,
-                functional_category: str, period_start: str,
-                period_end: Optional[str], amount_kind: str,
-                amount: Optional[Decimal], fact_source: str,
-                notes: str = "", request_id: Optional[str] = None,
-                payload_fingerprint: str) -> dict:
-    """登记一条周期费用计划（只写计划表，不产生任何费用或凭证）。
-
-    请求号由客户端生成、重试时复用：同号且请求体逐字节相同则返回首次记录并
-    标记幂等重放，同号换载荷拒绝。载荷指纹由调用方传入，取自 HTTP 请求体
-    原始字节；不按类别或金额去重，合法多计划各用各的请求号。
-    """
+def prepare_recurring_plan(db: Any, account_id: int, *, category: str,
+                           functional_category: str, period_start: str,
+                           period_end: Optional[str], amount_kind: str,
+                           amount: Optional[Decimal], fact_source: str,
+                           request_id: Optional[str], payload_fingerprint: str
+                           ) -> tuple[Optional[dict], Optional[Decimal]]:
+    """只读校验，供预演与正式登记共用；返回已存计划或新计划的入库金额。"""
     normalized_request_id = (request_id or "").strip() or None
 
     # 重放与冲突判定先于入参校验：重试一笔已成功的写入，不该因后来的校验变化
     # 被拒；同号换载荷也要在这里挡住，不被 422 掩盖成"字段不合法"。
     replay = _plan_replay(db, account_id, normalized_request_id, payload_fingerprint)
     if replay is not None:
-        return replay
+        return replay, None
 
     if category not in EXPENSE_CATEGORIES:
         raise BusinessError(
@@ -190,6 +185,31 @@ def create_plan(db: Any, account_id: int, operator: str, *, category: str,
             data={"field": "fact_source",
                   "field_label": "事实来源（谁在何时依据什么确定该计划）"},
         )
+    return None, amount_value
+
+
+@writes(models.RecurringExpensePlan.amount_l1)
+def create_plan(db: Any, account_id: int, operator: str, *, category: str,
+                functional_category: str, period_start: str,
+                period_end: Optional[str], amount_kind: str,
+                amount: Optional[Decimal], fact_source: str,
+                notes: str = "", request_id: Optional[str] = None,
+                payload_fingerprint: str) -> dict:
+    """登记一条周期费用计划（只写计划表，不产生任何费用或凭证）。
+
+    请求号由客户端生成、重试时复用：同号且载荷指纹相同则返回首次记录并
+    标记幂等重放，同号换载荷拒绝。载荷指纹由调用方传入，HTTP 使用请求体
+    原始字节，MCP 使用已解析的计划事实；不按类别或金额去重，合法多计划各用各的请求号。
+    """
+    normalized_request_id = (request_id or "").strip() or None
+    replay, amount_value = prepare_recurring_plan(
+        db, account_id, category=category, functional_category=functional_category,
+        period_start=period_start, period_end=period_end, amount_kind=amount_kind,
+        amount=amount, fact_source=fact_source, request_id=normalized_request_id,
+        payload_fingerprint=payload_fingerprint,
+    )
+    if replay is not None:
+        return replay
 
     row = models.RecurringExpensePlan(
         account_id=account_id, category=category,
@@ -724,24 +744,39 @@ def list_plan_gaps(db: Any, account_id: int, period: str) -> dict:
                 entry["cancellable"] = True
         items.append(entry)
 
+    # 同月同类的多份计划可能自动命中同一笔费用；它只是线索，不是逐份核实。
+    # 保留既有按类别识别的 state、月结和用户显式分摊，只补充需核实的只读说明。
+    references = Counter(item["expense_id"] for item in items if item["expense_id"] is not None)
+    needs_review = 0
+    for item in items:
+        if item.get("link_source") != "auto" or references[item["expense_id"]] < 2:
+            continue
+        needs_review += 1
+        item["requires_review"] = True
+        item["state_label"] = "同类费用待核对"
+        item["impact"] = (
+            f"多份计划指向同一张费用单 #{item['expense_id']}。这条只是按类别匹配，"
+            "金额是计划数。先核对原单对应哪份计划，不要直接补记或当成已付。"
+        )
+
     pending = [i for i in items if i["state"] == "pending"]
+    note = ("只检查用户已登记的周期费用计划；没有计划就不猜该有什么支出。"
+            "金额为估计的计划不会变成实付，也不进可抵扣进项。")
+    if needs_review:
+        note += f"另有 {needs_review} 份自动匹配的计划需核对，不计入未处理数。"
     return {
         "period": period,
         "items": items,
         "total": len(items),
         "pending_count": len(pending),
-        "coverage_note": ("只检查用户已登记的周期费用计划；没有计划就不猜该有什么支出。"
-                          "金额为估计的计划不会变成实付，也不进可抵扣进项。"),
+        "review_required_count": needs_review,
+        "coverage_note": note,
     }
 
 
-def mark_plan_period(db: Any, account_id: int, operator: str, *, plan_id: int,
-                     period: str, state: str, notes: str = "") -> dict:
-    """用户显式判定某属期：不适用 / 确认未发生 / 已落实费用。
-
-    这是用户对事实的表态，不是程序推断；同 (计划, 属期) 只保留一条，重复提交
-    更新判定而不是新增。已落实必须给 expense_id 且该费用单属于本账本。
-    """
+def check_plan_period_decision(db: Any, account_id: int, *, plan_id: int,
+                               period: str, state: str) -> None:
+    """属期判定的只读校验；预演不写表，正式提交仍在命令事务中重新核对。"""
     _validate_period(period, "属期")
     if state not in (STATE_NOT_APPLICABLE, STATE_MISSING):
         raise BusinessError(
@@ -764,6 +799,16 @@ def mark_plan_period(db: Any, account_id: int, operator: str, *, plan_id: int,
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"计划 {plan_id} 不覆盖属期 {period}，不能对该属期做判定"},
         )
+
+
+def mark_plan_period(db: Any, account_id: int, operator: str, *, plan_id: int,
+                     period: str, state: str, notes: str = "") -> dict:
+    """用户显式判定某属期：不适用 / 确认未发生 / 已落实费用。
+
+    这是用户对事实的表态，不是程序推断；同 (计划, 属期) 只保留一条，重复提交
+    更新判定而不是新增。已落实必须给 expense_id 且该费用单属于本账本。
+    """
+    check_plan_period_decision(db, account_id, plan_id=plan_id, period=period, state=state)
 
     row = db.query(models.RecurringExpensePlanPeriod).filter(
         models.RecurringExpensePlanPeriod.account_id == account_id,

@@ -7,7 +7,10 @@ from .common import PaginatedResponse
 from .mappers import FieldMap, SchemaMapper
 from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_PATTERN,
                            INVENTORY_ACCOUNT_PATTERN)
-from enums import ORDER_STATUS_PATTERN, PAYMENT_METHOD_PATTERN, PAYMENT_STATUS_PATTERN
+from enums import (
+    NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES, ORDER_STATUS_PATTERN,
+    PAYMENT_METHOD_PATTERN, PAYMENT_STATUS_PATTERN,
+)
 
 
 # ── 共享映射器 ──
@@ -173,8 +176,11 @@ class NoInvoiceSaleCreate(BaseModel):
     customer_id: Optional[int] = Field(
         None, gt=0, description="客户 ID（可空=散客）；填了必须属于当前账本")
     business_date: datetime = Field(..., description="实际销售日期 YYYY-MM-DD")
-    payment_status: str = Field(..., pattern=PAYMENT_STATUS_PATTERN,
-                                description="收款状态：unpaid/partial/paid")
+    payment_status: str = Field(
+        ..., pattern=PAYMENT_STATUS_PATTERN,
+        json_schema_extra={"enum": list(NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES)},
+        description="初建只登记应收；已实收须另关联真实收款，不能直接标为已收或部分收",
+    )
     items: List[NoInvoiceSaleItem] = Field(..., min_length=1,
         description="销售明细行，至少一行")
     tax_rate: Optional[Decimal] = Field(

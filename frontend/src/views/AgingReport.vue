@@ -20,35 +20,41 @@
             <el-date-picker v-model="rcFilter.end_date" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" />
           </FilterBar>
 
+          <el-alert v-if="rcResult.summary?.balance_status === 'needs_review'" type="warning" :closable="false"
+            title="有退货与资金记录或依据不全，欠款待核；不要按零或原单金额催款。" />
           <div v-if="rcResult.summary" class="rc-stats">
             <div class="rc-stat"><span class="rc-stat-label">对方数量</span><span class="rc-stat-value">{{ rcResult.summary.partner_count }}</span></div>
-            <div class="rc-stat"><span class="rc-stat-label">期初欠款</span><span class="rc-stat-value c-primary">{{ formatMoney(rcResult.summary.total_opening) }}</span></div>
-            <div class="rc-stat"><span class="rc-stat-label">本期发生</span><span class="rc-stat-value c-warning">{{ formatMoney(rcResult.summary.total_current) }}</span></div>
-            <div class="rc-stat"><span class="rc-stat-label">已收/已付</span><span class="rc-stat-value c-success">{{ formatMoney(rcResult.summary.total_paid) }}</span></div>
-            <div class="rc-stat"><span class="rc-stat-label">期末欠款</span><span class="rc-stat-value c-danger">{{ formatMoney(rcResult.summary.total_closing) }}</span></div>
+            <div class="rc-stat"><span class="rc-stat-label">期初欠款</span><span class="rc-stat-value c-primary">{{ formatRcAmount(rcResult.summary.total_opening) }}</span></div>
+            <div class="rc-stat"><span class="rc-stat-label">本期发生（净）</span><span class="rc-stat-value c-warning">{{ formatRcAmount(rcResult.summary.total_current) }}</span></div>
+            <div v-if="rcResult.summary.balance_status" class="rc-stat"><span class="rc-stat-label">实物退货冲减</span><span class="rc-stat-value">{{ formatRcAmount(rcResult.summary.total_noncash_return_reduction) }}</span></div>
+            <div class="rc-stat"><span class="rc-stat-label">已收/已付</span><span class="rc-stat-value c-success">{{ formatRcAmount(rcResult.summary.total_paid) }}</span></div>
+            <div class="rc-stat"><span class="rc-stat-label">期末欠款</span><span class="rc-stat-value c-danger">{{ formatRcAmount(rcResult.summary.total_closing) }}</span></div>
             <div class="rc-stat"><span class="rc-stat-label">发票金额</span><span class="rc-stat-value" style="color:#9b59b6;">{{ formatMoney(rcResult.summary.total_invoice) }}</span></div>
           </div>
 
           <el-table v-if="rcResult.items?.length" :data="rcResult.items" stripe border style="width:100%" @row-click="onRowClick">
             <el-table-column prop="partner_name" label="对方名称" min-width="150" />
             <el-table-column prop="opening_balance" label="期初欠款" min-width="110" align="right">
-              <template #default="{ row }">¥{{ formatMoney(row.opening_balance) }}</template>
+              <template #default="{ row }">{{ formatRcAmount(row.opening_balance) }}</template>
             </el-table-column>
-            <el-table-column prop="current_amount" label="本期发生" min-width="110" align="right">
-              <template #default="{ row }">¥{{ formatMoney(row.current_amount) }}</template>
+            <el-table-column prop="current_amount" label="本期发生（净）" min-width="110" align="right">
+              <template #default="{ row }">{{ formatRcAmount(row.current_amount) }}</template>
+            </el-table-column>
+            <el-table-column v-if="rcResult.summary?.balance_status" prop="noncash_return_reduction" label="实物退货冲减" min-width="120" align="right">
+              <template #default="{ row }">{{ formatRcAmount(row.noncash_return_reduction ?? (row.balance_status === 'needs_review' ? null : 0)) }}</template>
             </el-table-column>
             <el-table-column prop="paid_amount" label="已收/已付" min-width="110" align="right">
-              <template #default="{ row }">¥{{ formatMoney(row.paid_amount) }}</template>
+              <template #default="{ row }">{{ formatRcAmount(row.paid_amount) }}</template>
             </el-table-column>
             <el-table-column prop="closing_balance" label="期末欠款" min-width="110" align="right">
-              <template #default="{ row }"><span :class="row.closing_balance>0?'text-danger':''">¥{{ formatMoney(row.closing_balance) }}</span></template>
+              <template #default="{ row }"><span :class="row.closing_balance>0?'text-danger':''">{{ formatRcAmount(row.closing_balance) }}</span></template>
             </el-table-column>
             <el-table-column prop="invoice_amount" label="发票金额" min-width="110" align="right">
               <template #default="{ row }">¥{{ formatMoney(row.invoice_amount) }}</template>
             </el-table-column>
             <el-table-column prop="order_count" label="单据数" min-width="80" align="center" />
             <el-table-column prop="unpaid_orders" label="未结清" min-width="80" align="center">
-              <template #default="{ row }"><span class="status-badge danger" v-if="row.unpaid_orders>0">{{ row.unpaid_orders }}</span><span v-else class="text-muted">-</span></template>
+              <template #default="{ row }"><span class="status-badge danger" v-if="row.unpaid_orders>0">{{ row.unpaid_orders }}</span><span v-else class="text-muted">{{ row.unpaid_orders === null ? '待核' : '-' }}</span></template>
             </el-table-column>
             <el-table-column label="操作" width="80" align="center">
               <template #default="{ row }"><el-button type="primary" size="small" text @click.stop="showDetail(row)">明细</el-button></template>
@@ -84,10 +90,13 @@
 
     <el-drawer v-model="drawerVisible" :title="`${detailResult?.partner_name||''} - 对账明细`" size="700px">
       <div v-if="detailResult">
+        <el-alert v-if="detailResult.balance_status === 'needs_review'" type="warning" :closable="false"
+          title="退货与资金记录或依据不全，欠款待核。" />
         <div style="display:flex;gap:12px;margin-bottom:16px;">
-          <div style="flex:1;text-align:center;"><span style="font-size:12px;color:var(--text-secondary);display:block;">期初欠款</span><span style="font-size:18px;font-weight:700;">¥{{ formatMoney(detailResult.opening_balance) }}</span></div>
-          <div style="flex:1;text-align:center;"><span style="font-size:12px;color:var(--text-secondary);display:block;">本期发生</span><span style="font-size:18px;font-weight:700;">¥{{ formatMoney(detailResult.current_amount) }}</span></div>
-          <div style="flex:1;text-align:center;"><span style="font-size:12px;color:var(--text-secondary);display:block;">期末欠款</span><span style="font-size:18px;font-weight:700;">¥{{ formatMoney(detailResult.closing_balance) }}</span></div>
+          <div style="flex:1;text-align:center;"><span style="font-size:12px;color:var(--text-secondary);display:block;">期初欠款</span><span style="font-size:18px;font-weight:700;">{{ formatRcAmount(detailResult.opening_balance) }}</span></div>
+          <div style="flex:1;text-align:center;"><span style="font-size:12px;color:var(--text-secondary);display:block;">本期发生（净）</span><span style="font-size:18px;font-weight:700;">{{ formatRcAmount(detailResult.current_amount) }}</span></div>
+          <div v-if="detailResult.balance_status" style="flex:1;text-align:center;"><span style="font-size:12px;color:var(--text-secondary);display:block;">实物退货冲减</span><span>{{ formatRcAmount(detailResult.noncash_return_reduction) }}</span></div>
+          <div style="flex:1;text-align:center;"><span style="font-size:12px;color:var(--text-secondary);display:block;">期末欠款</span><span style="font-size:18px;font-weight:700;">{{ formatRcAmount(detailResult.closing_balance) }}</span></div>
         </div>
         <el-table :data="detailResult.items" stripe border size="small">
           <el-table-column prop="date" label="日期" min-width="100" />
@@ -97,7 +106,8 @@
           </el-table-column>
           <el-table-column prop="payment_status" label="状态" min-width="80" align="center">
             <template #default="{ row }">
-              <StatusTag v-if="enumsReady" :status="row.payment_status" type="payment_status"
+              <span v-if="row.payment_status === 'noncash_return'">实物退货</span>
+              <StatusTag v-else-if="enumsReady" :status="row.payment_status" type="payment_status"
                 :label="row.payment_status === 'invoice' ? '发票' : null" />
               <span v-else class="text-muted">-</span>
             </template>
@@ -132,6 +142,7 @@ const defaultRcFilter = () => ({ start_date: getMonthRange().start, end_date: to
 const rcFilter = ref(defaultRcFilter())
 const rcResult = ref({})
 const rcLoading = ref(false)
+const formatRcAmount = (value) => value == null ? '待核' : `¥${formatMoney(value)}`
 const drawerVisible = ref(false)
 const detailResult = ref(null)
 

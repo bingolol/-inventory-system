@@ -14,7 +14,7 @@ const TEXTS = {
     none: '暂无缴款证明', confirmed: '已有缴款证明', failed: '缴款失败凭证',
     documents_only: '仅有缴款资料待核对',
   },
-  posted: { posted: '已入账', pending: '待入账', not_applicable: '不适用（无应缴税款）' },
+  posted: { posted: '已入账', pending: '待入账', unknown: '待核对（账簿资料不全）', not_applicable: '不适用（无应缴税款）' },
   archived: {
     not_archived: '未归档', archived: '已归档', archived_with_difference: '已归档，核对有差异',
   },
@@ -25,7 +25,7 @@ const TONES = {
   submitted: { confirmed: 'success', declared: 'warning', failed: 'danger', conflict: 'danger', none: 'info' },
   receipt: { confirmed: 'success', failed: 'danger', conflict: 'danger', none: 'info' },
   paid: { confirmed: 'success', failed: 'danger', documents_only: 'warning', none: 'info' },
-  posted: { posted: 'success', pending: 'warning', not_applicable: 'info' },
+  posted: { posted: 'success', pending: 'warning', unknown: 'warning', not_applicable: 'info' },
   archived: { archived: 'success', archived_with_difference: 'warning', not_archived: 'info' },
 }
 

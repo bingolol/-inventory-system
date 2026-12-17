@@ -25,7 +25,7 @@ from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.contract import AuditRecord, CommandContract, IdempotencyDecl
 from crud.base import log_op
 from crud.products import get_product
-from enums import OrderSourceKind, TaxpayerType
+from enums import NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES, OrderSourceKind, TaxpayerType
 from errors import BusinessError, ErrorCode
 from uow import commit_audit_side_record
 from lineage import reads
@@ -101,6 +101,29 @@ def _require_matching_request(db: Any, cmd, existing: models.SaleOrder) -> None:
               "sale_order_id": existing.id},
         ai_instruction=("STOP_RETRYING. 先用 get_sale_order 核对原单和用户确认的业务事实。"
                         "不要为同一笔业务更换幂等键或重新入账。"),
+    )
+
+
+def _require_initial_payment_status(data: NoInvoiceSaleCreate) -> None:
+    """销售创建没有收款事实，已收/部分收只能逐笔核销后由收款记录派生。"""
+    if data.payment_status in NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES:
+        return
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={
+            "field": "payment_status",
+            "allowed_values": list(NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES),
+            "details": "无票销售创建只登记应收，不能直接标记已收款或部分收款；收款状态由关联的实际收款决定。",
+        },
+        ai_instruction=(
+            "STOP_RETRYING. 先查本账本原单和收款，沿用已核实的客户、销售日、到账日、金额和账户；"
+            "只集中问仍不明确的事实，不猜账户。同一业务勿换幂等键重录。"
+            "已有销售单只用 create_receipt 关联原单尚未登记的实收，不另开单。"
+            "新单已核实客户，且一笔全额到本账本一个公司账户时，优先用 "
+            "create_no_invoice_sale_with_receipt（sale.payment_status=unpaid，指定 bank_account_id）"
+            "先预演；只看或暂缓就停，否则发一张应用确认卡，不另问口头确认。"
+            "部分、分次或多账户到账不套全额工具；新单先预演应收，确认后只开一单，再逐笔关联实际收款。"
+        ),
     )
 
 
@@ -221,6 +244,7 @@ class CreateNoInvoiceSale(Command):
         """幂等重放早于月结闸门：同键重试返回首次销售单（装配与 handler 共用）。"""
         if self.data is None:
             return None
+        _require_initial_payment_status(self.data)
         key = idempotency.normalize_key(self.data.idempotency_key)
         if not key:
             return None
@@ -255,6 +279,7 @@ class CreateNoInvoiceSaleHandler(CommandHandler):
     @reads(models.Product.track_inventory_l3)
     def handle(self, cmd: CreateNoInvoiceSale, db: Any) -> dict:
         data = cmd.data
+        _require_initial_payment_status(data)
         idempotency_key = _normalize_idempotency_key(data.idempotency_key)
 
         # 幂等检查放在命令层（路由层不做）；重放装配与钩子共用 _idempotent_replay。

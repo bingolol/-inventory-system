@@ -1,10 +1,12 @@
 """软件与助手共用的业务事实、预演及执行命令。"""
+from contextlib import contextmanager
 from utils.dataclass_compat import dataclass
 from datetime import datetime, timezone
 import uuid
 import logging
+import sqlite3
 from sqlalchemy import update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
 from crud.intake_business import get_business, require_intake
@@ -13,6 +15,7 @@ from models import IntakeBusiness
 from schemas.intake_business import BusinessFacts, assert_settlement_matches_kind
 from services.intake_business import fingerprint
 from commands.intake_business_execution import run_business
+from uow import begin_immediate, mark_rollback_only
 
 
 @dataclass(kw_only=True)
@@ -26,6 +29,22 @@ class SaveIntakeBusinessFacts(Command):
 @register(SaveIntakeBusinessFacts)
 class SaveIntakeBusinessFactsHandler(CommandHandler):
     def handle(self, cmd, db):
+        try:
+            with _bounded_facts_lock_wait(db):
+                # 先拿写锁再读版本；后到者读到最新事实，而不是升级 WAL 旧快照。
+                begin_immediate(db)
+                return self._save(cmd, db)
+        except OperationalError as error:
+            if not _is_sqlite_lock(error.orig):
+                raise
+            # 若调用方已有旧读快照，回滚 SAVEPOINT 不会释放它。
+            # 必须终止整笔事务（含未提交的外层操作），不能静默重放。
+            busy = BusinessError(code=ErrorCode.INTAKE_FACTS_BUSY)
+            mark_rollback_only(db, busy)
+            raise busy from error
+
+    @staticmethod
+    def _save(cmd, db):
         intake = require_intake(db, cmd.account_id, cmd.intake_id)
         if intake.status != 'pending':
             raise BusinessError(code=ErrorCode.INTAKE_BUSINESS_LOCKED, data={'intake_id': intake.id})
@@ -58,6 +77,48 @@ class SaveIntakeBusinessFactsHandler(CommandHandler):
         log_op(db, cmd.account_id, 'confirm_facts', 'invoice_intake', intake.id,
                '保存已确认业务事实，尚未执行入账', operator=cmd.operator)
         return row
+
+
+# 网页请求 10 秒即超时；不要让这条交互沿用全局 30 秒数据库锁等待。
+_FACTS_BUSY_TIMEOUT_MS = 2000
+
+
+@contextmanager
+def _bounded_facts_lock_wait(db):
+    connection = db.connection()
+    if connection.dialect.name != 'sqlite':
+        yield
+        return
+    raw = connection.connection.dbapi_connection
+    original_ms = int(raw.execute('PRAGMA busy_timeout').fetchone()[0])
+    if original_ms <= _FACTS_BUSY_TIMEOUT_MS:
+        yield
+        return
+    raw.execute(f'PRAGMA busy_timeout={_FACTS_BUSY_TIMEOUT_MS}')
+    try:
+        yield
+    finally:
+        # 在 UoW 提交/回滚、归还连接之前，恢复这同一条物理连接。
+        if not connection.invalidated:
+            try:
+                raw.execute(f'PRAGMA busy_timeout={original_ms}')
+            except sqlite3.Error as error:
+                # 无法恢复的连接不能留给下一次请求。
+                connection.invalidate()
+                raise OperationalError('PRAGMA busy_timeout', None, error) from error
+
+
+def _is_sqlite_lock(error):
+    if not isinstance(error, sqlite3.OperationalError):
+        return False
+    name = getattr(error, 'sqlite_errorname', '')
+    if name:
+        return name in ('SQLITE_BUSY', 'SQLITE_LOCKED') or name.startswith(
+            ('SQLITE_BUSY_', 'SQLITE_LOCKED_'))
+    # Python 3.10 的 sqlite3 异常不提供 sqlite_errorname。
+    message = str(error)
+    return message in ('database is locked', 'database table is locked') or message.startswith(
+        'database table is locked: ')
 
 
 @dataclass

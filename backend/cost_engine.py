@@ -41,10 +41,10 @@ def straight_line_depreciation(original: Decimal, useful_life: int,
     """
     if useful_life <= 0:
         return Decimal("0")
-    depreciable = quantize(original * (Decimal("1") - salvage_rate))
-    months = useful_life
-    monthly = quantize(depreciable / months)
-    remaining = depreciable - accumulated
+    # AS-05：先按原精度除以月数，不能先将折旧总额取分再算月额。
+    depreciable = original * (Decimal("1") - salvage_rate)
+    monthly = quantize(depreciable / useful_life)
+    remaining = quantize(depreciable) - accumulated
     if remaining <= 0:
         return Decimal("0")
     return min(monthly, remaining)

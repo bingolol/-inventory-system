@@ -310,12 +310,21 @@ class CreateCashFlowTransaction(Command):
     related_entity_id: Optional[int] = None
 
 
+def require_manual_cash_writes_enabled():
+    """Manual cash creation/editing intentionally remain unavailable."""
+    message = "手工现金新建和编辑未开放，本次未记账，不自动改到银行。"
+    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, message=message,
+                        data={"details": message},
+                        ai_instruction="STOP_RETRYING. 不要改参数或改记银行；只可查历史。")
+
+
 @register(CreateCashFlowTransaction)
 class CreateCashFlowTransactionHandler(CommandHandler):
     @writes(CashFlowTransaction.amount_l1)
     @writes(CashFlowTransaction.flow_category_l2)
     @writes(CashFlowTransaction.transaction_date_l1)
     def handle(self, cmd: CreateCashFlowTransaction, db: Any) -> Any:
+        require_manual_cash_writes_enabled()
         # 1. 分类按业务事实（对方科目）派生（#216）：命令层不再接受调用方传分类字面量，
         #    未传也不再静默兑默认；派生判定唯一入口在 enums
         flow_category = derive_flow_category(
@@ -387,6 +396,7 @@ class UpdateCashFlowTransaction(Command):
 @register(UpdateCashFlowTransaction)
 class UpdateCashFlowTransactionHandler(CommandHandler):
     def handle(self, cmd: UpdateCashFlowTransaction, db: Any) -> Any:
+        require_manual_cash_writes_enabled()
         # 1. 查记录
         transaction = db.query(models.CashFlowTransaction).filter(
             models.CashFlowTransaction.id == cmd.transaction_id,

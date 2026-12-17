@@ -66,6 +66,9 @@ class ConfirmationDecl:
 
     summary: str
     reversible: bool = False
+    require_all_operators: bool = False
+    # 当前只供全额原子收款：业务键只用来拦相互冲突的卡，批准仍绑定完整快照。
+    reuse_exact_pending: bool = False
 
     def __post_init__(self):
         if not self.summary or not self.summary.strip():
@@ -132,7 +135,9 @@ def declaration_for(cmd: Any) -> Optional[ConfirmationDecl]:
     if declared is not None:
         return ConfirmationDecl(
             summary=_render_summary(declared.summary, cmd),
-            reversible=declared.reversible)
+            reversible=declared.reversible,
+            require_all_operators=declared.require_all_operators,
+            reuse_exact_pending=declared.reuse_exact_pending)
 
     template = IRREVERSIBLE_COMMANDS.get(type(cmd).__name__)
     if template is None:
@@ -431,23 +436,118 @@ class PendingCommandStore:
         with _bypass_write_guard(), self._engine_connect() as conn:
             conn.execute(text("DELETE FROM " + self.TABLE + " WHERE token = :t"),
                          {"t": record.token})
-            conn.execute(text(
-                "INSERT INTO " + self.TABLE + " "
-                "(token, command_name, summary, payload, account_id, operator, "
-                " created_at, approved_at) "
-                "VALUES (:token, :name, :summary, :payload, :account_id, :operator, "
-                "        :ca, :approved_at)"
-            ), {
-                "token": record.token,
-                "name": record.command_name,
-                "summary": record.summary,
-                "payload": json.dumps(record.payload, ensure_ascii=False),
-                "account_id": record.account_id,
-                "operator": record.operator,
-                "ca": record.created_at,
-                "approved_at": record.approved_at,
-            })
+            self._insert(conn, record)
             conn.commit()
+
+    def _insert(self, conn, record: PendingCommand) -> None:
+        from sqlalchemy import text
+
+        conn.execute(text(
+            "INSERT INTO " + self.TABLE + " "
+            "(token, command_name, summary, payload, account_id, operator, "
+            " created_at, approved_at) "
+            "VALUES (:token, :name, :summary, :payload, :account_id, :operator, "
+            "        :ca, :approved_at)"
+        ), {
+            "token": record.token,
+            "name": record.command_name,
+            "summary": record.summary,
+            "payload": json.dumps(record.payload, ensure_ascii=False),
+            "account_id": record.account_id,
+            "operator": record.operator,
+            "ca": record.created_at,
+            "approved_at": record.approved_at,
+        })
+
+    @staticmethod
+    def _scoped_key(payload: Any) -> str | None:
+        """只读出该 opt-in 的业务键；金额、客户等仍按完整快照比对。"""
+        if not isinstance(payload, dict):
+            return None
+        data = payload.get("data")
+        sale = data.get("sale") if isinstance(data, dict) else None
+        key = sale.get("idempotency_key") if isinstance(sale, dict) else None
+        return (key.strip() or None) if isinstance(key, str) else None
+
+    def resolve_scoped(self, candidate: PendingCommand, presented_token: str | None) -> PendingCommand | None:
+        """复用、申请或原子消费仅限 opt-in 命令；None 表示本轮明确消费已批准的原卡。"""
+        from errors import BusinessError, ErrorCode
+        from middleware.confirm_middleware import _bypass_write_guard
+        from sqlalchemy import text
+
+        key = self._scoped_key(candidate.payload)
+        if key is None:
+            raise BusinessError(code=ErrorCode.CONFIRMATION_CARD_MISMATCH)
+
+        self._ensure_table()
+        with _bypass_write_guard(), self._engine_connect() as conn:
+            # SQLite 跨进程串行：查旧卡、插新卡或消费已批卡必须是同一个写事务。
+            conn.execute(text("BEGIN IMMEDIATE"))
+            now = time.time()
+            rows = conn.execute(text(
+                "SELECT token, summary, payload, created_at, approved_at, operator FROM " + self.TABLE
+                + " WHERE command_name = :name AND account_id = :account_id AND created_at >= :cutoff"
+                " ORDER BY (approved_at > 0) DESC, created_at ASC, token ASC"
+            ), {"name": candidate.command_name, "account_id": candidate.account_id,
+                "cutoff": now - TOKEN_TTL}).fetchall()
+
+            exact = []
+            conflicts = set()
+            for token, summary, raw, created, approved, operator in rows:
+                try:
+                    snapshot = json.loads(raw) if raw else None
+                except (TypeError, ValueError):
+                    snapshot = None
+                stored_key = self._scoped_key(snapshot)
+                if stored_key is None:
+                    conflicts.add("unknown")
+                    continue
+                if stored_key != key:
+                    continue
+                if (operator or "") != candidate.operator or snapshot != candidate.payload:
+                    conflicts.add("approved" if approved else "pending")
+                    continue
+                exact.append(PendingCommand(token=token, command_name=candidate.command_name,
+                                            summary=summary, payload=snapshot, created_at=created,
+                                            account_id=candidate.account_id, operator=operator or "",
+                                            approved_at=approved or 0.0))
+
+            matched = next((item for item in exact if item.token == presented_token), None)
+            if presented_token is not None and matched is None:
+                # 不区分错账本、错操作者、改参、撤销或过期，避免把别人的卡信息当回执。
+                raise BusinessError(code=ErrorCode.CONFIRMATION_CARD_MISMATCH)
+            if conflicts:
+                state = "unknown" if "unknown" in conflicts else "approved" if "approved" in conflicts else "pending"
+                raise BusinessError(code=ErrorCode.CONFIRMATION_CANDIDATE_CONFLICT, data={"state": state})
+
+            # 参数相同不代表卡上的内容仍准确。这里仅核对已展示的摘要；连版本升级
+            # 引起的摘要格式改变也须重新确认。不换卡、不消费原批准，并保留原状态。
+            if any(item.summary != candidate.summary for item in exact):
+                state = "approved" if any(item.approved for item in exact) else "pending"
+                raise BusinessError(code=ErrorCode.CONFIRMATION_SUMMARY_CHANGED, data={"state": state})
+
+            if matched is not None and matched.approved:
+                result = conn.execute(text(
+                    "DELETE FROM " + self.TABLE + " WHERE token = :token AND command_name = :name"
+                    " AND account_id = :account_id AND operator = :operator AND created_at = :created"
+                    " AND approved_at = :approved AND approved_at > 0 AND created_at >= :cutoff"
+                ), {"token": matched.token, "name": matched.command_name, "account_id": matched.account_id,
+                    "operator": matched.operator, "created": matched.created_at,
+                    "approved": matched.approved_at, "cutoff": time.time() - TOKEN_TTL})
+                if result.rowcount != 1:
+                    raise BusinessError(code=ErrorCode.CONFIRMATION_CARD_MISMATCH)
+                conn.commit()
+                return None
+
+            if exact:
+                conn.commit()
+                # 仅持原未批准令牌时续等；无令牌时若原卡已批准，调用方不得回传令牌。
+                return matched or exact[0]
+
+            candidate.created_at = now
+            self._insert(conn, candidate)
+            conn.commit()
+            return candidate
 
     def approve(self, token: str) -> bool:
         """标记「用户已在前端点过确认」；返回是否命中一条未过期的待确认记录。
