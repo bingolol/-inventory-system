@@ -155,7 +155,8 @@ def _verified_physical_return_period(db: Session, account_id: int, cfg: dict, pa
                 "closing_balance": None, "unpaid_orders": None, "return_items": []}
 
     scoped = order_query.all()
-    # 往来对账按对方汇总。如该对方有非单一口径的资金凭证，不把它冒认作纯实物路径。
+    through = end_dt.date()
+    # 当期及以前的混合资金凭证仍待核；期末以后发生的结算不能改写旧期间。
     company_control = "2202" if purchase else "1122"
     cash_postings = db.query(AccountMove.id).join(
         AccountMoveLine, AccountMoveLine.move_id == AccountMove.id,
@@ -163,9 +164,10 @@ def _verified_physical_return_period(db: Session, account_id: int, cfg: dict, pa
         AccountMove.ledger_id == lid, LedgerAccount.ledger_id == lid, LedgerAccount.code == company_control,
         AccountMoveLine.partner_id == partner_id, AccountMoveLine.partner_type == role,
         AccountMove.state == "posted", AccountMove.source_type.in_(("receipt", "payment", "personal_advance")),
+        or_(AccountMove.date_l1.is_(None), AccountMove.date_l1 <= through),
     ).first()
     if cash_postings or any(o.total_price_l1 is None or has_order_settlement(
-            db, account_id, o, purchase=purchase) for o in scoped):
+            db, account_id, o, purchase=purchase, through=through) for o in scoped):
         return pending()
 
     reductions = {}
@@ -173,7 +175,7 @@ def _verified_physical_return_period(db: Session, account_id: int, cfg: dict, pa
     opening_adjustment = Decimal("0")
     current_adjustment = Decimal("0")
     for order in with_returns:
-        amounts = linked_unpaid_return_amounts(db, account_id, order, purchase=purchase, through=end_dt.date())
+        amounts = linked_unpaid_return_amounts(db, account_id, order, purchase=purchase, through=through)
         if not amounts:
             return pending()
         reductions[order.id] = sum((amount for _, amount in amounts), Decimal("0"))

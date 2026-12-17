@@ -23,7 +23,7 @@ from typing import Optional
 from sqlalchemy import func
 
 import models
-from enums import InvoiceDirection, PaymentStatus
+from enums import InvoiceDirection, OrderStatus, PaymentStatus
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from utils import Q2, to_decimal
@@ -38,6 +38,26 @@ def get_sale_order(db, account_id: int, sale_order_id: int) -> Optional[models.S
         models.SaleOrder.id == sale_order_id,
         models.SaleOrder.account_id == account_id,
     ).first()
+
+
+def invoice_linked_customer_sales(db, account_ids, invoice_ids):
+    """Resolve a live sales invoice by explicit relationship, not by customer name."""
+    invoice, sale, customer = models.Invoice, models.SaleOrder, models.Customer
+    return db.query(invoice.account_id, invoice.id, sale).join(
+        sale, (sale.id == invoice.related_order_id) & (sale.account_id == invoice.account_id),
+    ).join(
+        customer, (customer.id == sale.customer_id) & (customer.account_id == sale.account_id),
+    ).filter(
+        invoice.account_id.in_(account_ids), invoice.id.in_(invoice_ids),
+        invoice.direction == InvoiceDirection.OUT, invoice.is_reversed.is_(False),
+        invoice.is_red_invoice.is_(False), invoice.related_order_type == SALE_ORDER,
+        sale.status != OrderStatus.CANCELLED,
+    )
+
+
+def invoice_linked_customer_sale(db, account_id: int, invoice_id: int):
+    row = invoice_linked_customer_sales(db, (account_id,), (invoice_id,)).one_or_none()
+    return row[2] if row is not None else None
 
 
 def total_amount(order: models.SaleOrder) -> Decimal:

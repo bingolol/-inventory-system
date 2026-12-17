@@ -2364,7 +2364,7 @@ def _receipt_prepare(arguments: dict) -> dict:
         if (data.bank_account_id is None and data.receipt_method == PaymentMethod.COMPANY
                 and data.receipt_type == "sale" and type(arguments.get(key)) is int
                 and arguments[key] > 0):
-            prepare_receipt(db, current_account, data, verify_ai_invoice_link=True)
+            prepare_receipt(db, current_account, data)
         return None
 
     # 对历史上已经成功的同一笔请求，原键与原事实照旧；这条路径永不 dispatch。
@@ -2388,7 +2388,7 @@ def _receipt_preview(payload: dict) -> tool_spec.Preview:
         if original is not None:
             return original
         _assert_period_open(command, db)
-        prepare_receipt(db, aid, data, verify_ai_invoice_link=True)
+        prepare_receipt(db, aid, data)
 
     original = payload["legacy_replay"]
     if original is None:
@@ -5550,7 +5550,7 @@ def create_project_issue(arguments: dict) -> dict:
 
 
 CREATE_PROJECT_COST_ENTRY_HINT = (
-    "本行新建凭证时：借:4001 生产成本 贷:按 channel 走应付/现金/银行/工资；"
+    "本行新建凭证时：借:4001 生产成本 贷:按 channel 走应付/银行/工资（现金停用）；"
     "引用 personal_advance_id 时沿用该垫付单已过的凭证，不重复过账；"
     "无票硬件（hardware_no_invoice）只建立关联，不生成付款/应付款/第二张生产成本凭证。"
 )
@@ -5558,8 +5558,13 @@ CREATE_PROJECT_COST_ENTRY_HINT = (
 
 def _create_project_cost_entry_prepare(arguments: dict) -> dict:
     from schemas.project import ProjectCostEntryCreate
-    return {"arguments": arguments,
-            "data": _project_payload(ProjectCostEntryCreate, arguments, (), "项目成本归集")}
+    from enums import ProjectCostChannel
+    from services.manual_cash_policy import require_manual_cash_writes_enabled
+
+    data = _project_payload(ProjectCostEntryCreate, arguments, (), "项目成本归集")
+    if data.channel == ProjectCostChannel.CASH:
+        require_manual_cash_writes_enabled()
+    return {"arguments": arguments, "data": data}
 
 
 def _create_project_cost_entry_preview(payload: dict) -> tool_spec.Preview:

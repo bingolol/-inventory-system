@@ -316,6 +316,52 @@ def test_http_approved_mismatch_rolls_back_and_corrected_draft_works(client, db,
     assert _sizes(db)[:3] == tuple(n + 1 for n in before[:3])
 
 
+@pytest.mark.parametrize("valid_receipt_day", ["2026-06-05", "2026-06-08"])
+def test_early_receipt_rejected_before_approval_or_posting(client, db, setup, valid_receipt_day):
+    payload, headers, _ = setup
+    payload["receipt_date"] = valid_receipt_day
+    early = {**payload, "receipt_date": "2026-05-29"}
+    before = _sizes(db)
+
+    def pending_tokens():
+        response = client.get("/api/confirm/pending", headers=headers)
+        assert response.status_code == 200
+        return {item["confirm_token"] for item in response.json()["pending"]}
+
+    initial_tokens = pending_tokens()
+    for args in ({"dry_run": True}, {}):
+        response = client.post(_ROUTE, json=early, headers=headers, params=args)
+        assert response.status_code >= 400, response.text
+        assert "到账日早于销售日" in response.text and "预收款" in response.text
+        assert "confirm_token" not in response.json()
+        mcp = asyncio.run(server.call_tool(_TOOL, deepcopy({**early, **args})))
+        assert mcp.isError
+        error = json.loads(mcp.content[0].text)["error"]
+        assert error["data"]["field"] == "receipt_date"
+        assert "预收款" in error["ai_instruction"]
+    assert pending_tokens() == initial_tokens
+    assert _sizes(db) == before
+
+    preview = client.post(_ROUTE, json=payload, headers=headers, params={"dry_run": True})
+    assert preview.status_code == 200, preview.text
+    pending = client.post(_ROUTE, json=payload, headers=headers)
+    assert pending.status_code == 202, pending.text
+    token = pending.json()["confirm_token"]
+    _approve(client, headers, token)
+
+    # 带已批准令牌时路由跳过预演，正式命令自身也必须拒绝提前到账。
+    approved_early = client.post(_ROUTE, json=early, headers=headers, params={"confirm_token": token})
+    assert approved_early.status_code >= 400, approved_early.text
+    assert "到账日早于销售日" in approved_early.text
+    assert _sizes(db) == before
+    assert db.get(models.BankAccount, payload["bank_account_id"]).balance_l4 == Decimal("0.00")
+
+    posted = client.post(_ROUTE, json=payload, headers=headers, params={"confirm_token": token})
+    assert posted.status_code == 200, posted.text
+    assert _sizes(db)[:3] == tuple(n + 1 for n in before[:3])
+    assert db.get(models.Receipt, posted.json()["receipt_id"]).receipt_date_l1.date().isoformat() == valid_receipt_day
+
+
 def test_stdio_reconnect_recovers_committed_pair_without_original_receipt(client, db, setup, tmp_path):
     """真正子进程 JSON-RPC；模拟业务已提交但主调方丢弃正式回执。"""
     import sys

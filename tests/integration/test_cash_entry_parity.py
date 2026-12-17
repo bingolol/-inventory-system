@@ -276,21 +276,21 @@ class Test执行中失败不留半笔:
     @pytest.mark.parametrize("entry", ["http", "mcp"])
     def test_付款过账失败时整笔回滚(self, client, db, entry, monkeypatch):
         expense_id = _create_expense(client)
-        bank_id = _seed_bank(client) if entry == "mcp" else None
+        bank_id = _seed_bank(client)
         payments_before = _count(client, "payment")
         moves_before = _move_count(client)
+        from commands import cash_commands
+
+        def reject_voucher(*args):
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR, data={"details": "测试强制拒绝付款凭证"})
+        monkeypatch.setattr(cash_commands, "post_journal", reject_voucher)
         if entry == "http":
             response = client.post("/api/payments", headers=HEADERS,
-                                   json=_payment_payload(expense_id))
+                                   json=_payment_payload(expense_id, bank_account_id=bank_id))
             assert response.status_code == 422, response.text
             assert _error(response)["code"] == ErrorCode.VALIDATION_ERROR.value
         else:
-            from commands import cash_commands
-
-            def reject_voucher(*args):
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR, data={"details": "测试强制拒绝付款凭证"})
-            monkeypatch.setattr(cash_commands, "post_journal", reject_voucher)
             _set_account()
             error = _mcp_error("payment", _mcp_payload("payment", expense_id, bank_account_id=bank_id))
             assert error.code is ErrorCode.VALIDATION_ERROR
@@ -342,12 +342,19 @@ class Test收付款工具不得改写或丢弃入参:
             assert "个人代收" in error.ai_instruction
             assert _count(client, "receipt") == 0
 
-        # 网页兼容旧事实；MCP 只读回原记录，不得改为公司收款或另录一笔。
-        previous = client.post("/api/receipts", headers=HEADERS, json=payload)
-        assert previous.status_code == 200, previous.text
+        # Static legacy record; no old live creation path is enabled or exercised.
+        from datetime import datetime
+        from decimal import Decimal
+        from models import Receipt
+        previous = Receipt(account_id=1, receipt_type="sale", settled_entity_type="sale_order",
+                           settled_entity_id=sale_id, amount_l1=Decimal(str(payload["amount"])),
+                           receipt_date_l1=datetime.fromisoformat(payload["receipt_date"]),
+                           receipt_method="private_advance", idempotency_key=f'key:{payload["idempotency_key"]}')
+        db.add(previous)
+        db.commit()
         result = tools.create_receipt(payload)
         assert result["ok"] is True and result["result"]["_idempotent"] is True
-        assert result["result"]["entity_id"] == get_entity_id(previous.json())
+        assert result["result"]["entity_id"] == previous.id
         assert result["result"]["data"]["receipt_method"] == "private_advance"
         assert _count(client, "receipt") == 1
 
@@ -369,3 +376,27 @@ class Test收付款工具契约:
         assert {"receipt_date", "receipt_method", "amount"} <= set(schema["required"])
         assert "payment_date" not in schema["properties"]
         assert "idempotency_key" in schema["properties"]
+
+
+@pytest.mark.parametrize("kind", ["receipt", "payment"])
+def test_http_company_never_defaults_to_first_bank_or_cash(client, db, kind):
+    entity_id = _create_expense(client) if kind == "payment" else _create_sale(client)
+    _seed_bank(client)
+    actual_bank = _seed_bank(client)
+    payload = (_payment_payload(entity_id) if kind == "payment" else _receipt_payload(entity_id))
+    path = "/api/payments" if kind == "payment" else "/api/receipts"
+    before = (_count(client, kind), _move_count(client))
+    # Omitted account can only hit the read/validation path in the repaired handler.
+    response = client.post(path, headers=HEADERS, json=payload)
+    assert response.status_code == 422, response.text
+    detail = _error(response)
+    assert detail["code"] == ErrorCode.TRUTH_SOURCE_FIELD_MISSING.value
+    assert detail["data"]["field"] == "bank_account_id"
+    assert (_count(client, kind), _move_count(client)) == before
+    # The explicitly chosen second bank is preserved, not the first account.
+    response = client.post(path, headers=HEADERS, json={**payload, "bank_account_id": actual_bank})
+    assert response.status_code == 200, response.text
+    from models import Payment, Receipt
+    model = Payment if kind == "payment" else Receipt
+    saved = db.get(model, get_entity_id(response.json()))
+    assert saved.bank_account_id == actual_bank and saved.bank_transaction_id is not None

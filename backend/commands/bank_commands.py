@@ -15,7 +15,7 @@ from commands.contract import (
 )
 from crud.base import log_op
 from engine_bank import BankEngine
-from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG, legal_values_text
+from errors import BusinessError, ErrorCode, legal_values_text
 from enums import BANK_ENTRY_KIND_VALUES, BankEntryKind, FlowBusinessKind, TransactionType
 from finance_integration import post_bank_fee_journal
 from lineage import writes
@@ -519,7 +519,7 @@ class CreateBankEntry(Command):
     amount: float = 0.0
     transaction_date: str = ""     # YYYY-MM-DD
     description: str = ""
-    bank_account_id: Optional[int] = None  # None 时使用首个银行账户（兼容 BR-9）
+    bank_account_id: Optional[int] = None  # Must be explicitly provided for a new bank entry.
 
 
 @register(CreateBankEntry)
@@ -527,8 +527,6 @@ class CreateBankEntryHandler(CommandHandler):
     # BankTransaction 由 BankEngine.record_transaction 写入；
     # AccountMove 由 post_bank_fee_journal / post_journal 写入；Handler 仅编排。
     def handle(self, cmd: CreateBankEntry, db: Any) -> Any:
-        import models as _models
-
         if cmd.entry_type not in BANK_ENTRY_KIND_VALUES:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -539,15 +537,12 @@ class CreateBankEntryHandler(CommandHandler):
         direction = "in" if cmd.entry_type == "interest_income" else "out"
 
         if cmd.bank_account_id is None:
-            ba = db.query(_models.BankAccount).filter(
-                _models.BankAccount.account_id == cmd.account_id,
-            ).first()
-            if not ba:
-                raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                                    message=NO_BANK_ACCOUNT_MSG)
-            bank_account_id = ba.id
-        else:
-            bank_account_id = cmd.bank_account_id
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "bank_account_id", "field_label": "实际银行账户"},
+                ai_instruction="STOP_RETRYING. 先核对原回单，不自动选取首户或记作现金。",
+            )
+        bank_account_id = BankEngine(db, cmd.account_id).require_account(cmd.bank_account_id).id
 
         try:
             transaction_date = datetime.strptime(cmd.transaction_date, "%Y-%m-%d")
