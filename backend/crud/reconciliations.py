@@ -11,6 +11,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 import models
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE
 from finance_integration import get_existing_ledger_id
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from services.unpaid_return_balance import has_order_settlement, linked_unpaid_return_amounts
@@ -24,6 +25,15 @@ from utils.price import ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from operation_result import EntityType
+
+# 往来对账汇总的输出字段名。与 EntityType 成员值同名，但属「报表列名」这一
+# 另一命名空间：改 EntityType 不该连带改这里的接口契约，反之亦然。
+_OPENING = "opening_balance"
+_CURRENT = "current_amount"
+_PAID = "paid_amount"
+_CLOSING = "closing_balance"
+_INVOICE = "invoice_amount"
+_NONCASH = "noncash_return_reduction"
 
 _PARTY_CONFIG = {
     "supplier": {
@@ -126,9 +136,9 @@ def _verified_physical_return_period(db: Session, account_id: int, cfg: dict, pa
     """仅已证实纯非现金的实物退货子口径；原有无退货的累计口径不改。"""
     purchase = _is_supplier(cfg)
     original = cfg["order_model"]
-    role = "supplier" if purchase else "customer"
+    role = EntityType.SUPPLIER.value if purchase else EntityType.CUSTOMER.value
     date_column = getattr(original, cfg["order_date_attr"])
-    order_kind = "purchase_order" if purchase else "sale_order"
+    order_kind = EntityType.PURCHASE_ORDER.value if purchase else EntityType.SALE_ORDER.value
     alloc = models.ReturnAllocation
     from sqlalchemy import or_, select
 
@@ -156,13 +166,15 @@ def _verified_physical_return_period(db: Session, account_id: int, cfg: dict, pa
 
     scoped = order_query.all()
     # 往来对账按对方汇总。如该对方有非单一口径的资金凭证，不把它冒认作纯实物路径。
-    company_control = "2202" if purchase else "1122"
+    company_control = ACCOUNTS_PAYABLE if purchase else ACCOUNTS_RECEIVABLE
     cash_postings = db.query(AccountMove.id).join(
         AccountMoveLine, AccountMoveLine.move_id == AccountMove.id,
     ).join(LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id).filter(
         AccountMove.ledger_id == lid, LedgerAccount.ledger_id == lid, LedgerAccount.code == company_control,
         AccountMoveLine.partner_id == partner_id, AccountMoveLine.partner_type == role,
-        AccountMove.state == "posted", AccountMove.source_type.in_(("receipt", "payment", "personal_advance")),
+        AccountMove.state == "posted",
+        AccountMove.source_type.in_((EntityType.RECEIPT.value, EntityType.PAYMENT.value,
+                                     EntityType.PERSONAL_ADVANCE.value)),
     ).first()
     if cash_postings or any(o.total_price_l1 is None or has_order_settlement(
             db, account_id, o, purchase=purchase) for o in scoped):
@@ -245,21 +257,20 @@ def list_partner_reconciliations(db: Session, account_id: int, party_type: str,
     ).all()
 
     results = []
-    keys = ("opening_balance", "current_amount", "paid_amount", "closing_balance",
-            "invoice_amount", "noncash_return_reduction")
+    keys = (_OPENING, _CURRENT, _PAID, _CLOSING, _INVOICE, _NONCASH)
     totals = dict.fromkeys(keys, Decimal("0"))
     statuses = set()
     for p in partners:
         rec = calc_partner_reconciliation(db, account_id, party_type, p.id, start_dt, end_dt)
         if rec and (rec.get("balance_status") == "needs_review" or any(
-                rec.get(field) for field in ("current_amount", "opening_balance", "closing_balance", "noncash_return_reduction"))):
+                rec.get(field) for field in (_CURRENT, _OPENING, _CLOSING, _NONCASH))):
             results.append(rec)
             if rec.get("balance_status"):
                 statuses.add(rec["balance_status"])
             for key in keys:
                 value = rec.get(key, Decimal("0"))
                 totals[key] = None if value is None or totals[key] is None else totals[key] + value
-    results.sort(key=lambda x: (x["closing_balance"] is None, x["closing_balance"] or 0), reverse=True)
+    results.sort(key=lambda x: (x[_CLOSING] is None, x[_CLOSING] or 0), reverse=True)
 
     def total(field):
         amount = totals[field]
@@ -267,9 +278,9 @@ def list_partner_reconciliations(db: Session, account_id: int, party_type: str,
 
     summary = {
         "partner_count": len(results),
-        "total_opening": total("opening_balance"), "total_current": total("current_amount"),
-        "total_paid": total("paid_amount"), "total_closing": total("closing_balance"),
-        "total_invoice": total("invoice_amount"),
+        "total_opening": total(_OPENING), "total_current": total(_CURRENT),
+        "total_paid": total(_PAID), "total_closing": total(_CLOSING),
+        "total_invoice": total(_INVOICE),
     }
     if statuses:
         summary["balance_status"] = "needs_review" if "needs_review" in statuses else "verified_unpaid_returns"

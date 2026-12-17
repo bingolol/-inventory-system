@@ -4,13 +4,16 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, BANK_DEPOSITS
 from crud.reconciliations import get_partner
 from errors import BusinessError, ErrorCode
 from finance_integration import get_existing_ledger_id
 from instance_identity import get_runtime_identity
 from models import BankAccount, BankTransaction, OperationLog, Payment, PurchaseOrder, Receipt, SaleOrder
 from models_finance import AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount
+from operation_result import EntityType
 from policy.business_date import as_business_date
+from utils.price import zero_if_absent
 
 
 @dataclass(frozen=True)
@@ -23,7 +26,9 @@ class _VerifiedMovement:
 def _period_totals(movements, start, stop):
     """Aggregate complete, verified facts. An unknown set is not a zero balance."""
     if not movements:
-        return dict.fromkeys(("opening_balance", "current_amount", "actual_settlement", "closing_balance"))
+        # 无已证实事实时四项均为 None（未知），不得以 0 冒充结清。
+        return {"opening_balance": None, "current_amount": None,
+                "actual_settlement": None, "closing_balance": None}
     opening = activity = settlement = Decimal(0)
     for fact in movements:
         if fact.day < start:
@@ -41,7 +46,8 @@ def _split_has_dated_confirmations(db, account_id, receipt, allocations, stop):
     """Match each live allocation to exactly one persisted confirmation in the book."""
     expected = {edge.id: (edge, oid, target) for edge, oid, target in allocations}
     logs = (db.query(OperationLog.detail, OperationLog.business_source).filter_by(
-        account_id=account_id, entity_type="receipt", entity_id=receipt.id, operation="reconcile").all())
+        account_id=account_id, entity_type=EntityType.RECEIPT.value, entity_id=receipt.id,
+        operation="reconcile").all())
     seen = set()
     for detail, source in logs:
         if not isinstance(source, dict) or source.get("source") != "receivable_reconciliation":
@@ -74,18 +80,22 @@ def _split_has_dated_confirmations(db, account_id, receipt, allocations, stop):
 
 def _verified_customer_split(db, account_id, ledger_id, receipt, move, line, edges,
                              orders_by_line, outstanding, stop):
-    """Only verified, fully allocated company bank receipts in domestic currency."""
+    """Only verified, fully allocated company bank receipts in domestic currency.
+
+    分录行的借/贷只有一侧有值：另一侧缺值在会计上就是 0（A 类语义），
+    统一经 zero_if_absent 显式折算，不用 `or 0`。
+    """
     amount = line.credit_l2
     if (receipt.receipt_method != "company" or receipt.receipt_type != "sale"
-            or move.reversed_entry_id is not None or (line.debit_l2 or 0) != 0
+            or move.reversed_entry_id is not None or zero_if_absent(line.debit_l2) != 0
             or line.currency_id is not None or line.amount_currency_l2 not in (None, 0)
             or line.amount_residual_l2 != 0 or move.amount_total_l2 != amount
             or len(move.line_ids) != 2):
         return None
     [bank_line] = [candidate for candidate in move.line_ids if candidate.id != line.id]
     bank_subject = db.get(LedgerAccount, bank_line.ledger_account_id)
-    if (bank_subject is None or (bank_subject.ledger_id, bank_subject.code) != (ledger_id, "1002")
-            or bank_line.debit_l2 != amount or (bank_line.credit_l2 or 0) != 0
+    if (bank_subject is None or (bank_subject.ledger_id, bank_subject.code) != (ledger_id, BANK_DEPOSITS)
+            or bank_line.debit_l2 != amount or zero_if_absent(bank_line.credit_l2) != 0
             or bank_line.currency_id is not None or bank_line.amount_currency_l2 not in (None, 0)):
         return None
     allocations, distributed = [], {}
@@ -96,7 +106,8 @@ def _verified_customer_split(db, account_id, ledger_id, receipt, move, line, edg
                 or edge.amount_currency_l2 not in (None, 0)):
             return None
         target = db.get(AccountMoveLine, edge.debit_move_id)
-        if (target is None or (target.debit_l2 or 0) <= 0 or (target.credit_l2 or 0) != 0
+        if (target is None or zero_if_absent(target.debit_l2) <= 0
+                or zero_if_absent(target.credit_l2) != 0
                 or target.currency_id is not None or target.amount_currency_l2 not in (None, 0)):
             return None
         allocations.append((edge, oid, target))
@@ -110,12 +121,13 @@ def _verified_customer_split(db, account_id, ledger_id, receipt, move, line, edg
 def get_direct_bank_period(db, account_id, party_type, partner_id, start_date, end_date):
     try:
         start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
-        if start.isoformat() != start_date or end.isoformat() != end_date or start > end:
-            raise ValueError()
-        stop = end + timedelta(days=1)
     except (ValueError, TypeError, OverflowError):
         raise BusinessError(code=ErrorCode.INVOICE_INVALID_DATE,
                             data={"date": f"{start_date} ~ {end_date}"}) from None
+    if start.isoformat() != start_date or end.isoformat() != end_date or start > end:
+        raise BusinessError(code=ErrorCode.INVOICE_INVALID_DATE,
+                            data={"date": f"{start_date} ~ {end_date}"})
+    stop = end + timedelta(days=1)
     partner = get_partner(db, account_id, party_type, partner_id)
     if partner is None:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
@@ -130,8 +142,9 @@ def get_direct_bank_period(db, account_id, party_type, partner_id, start_date, e
 
     if ledger_id is None:
         return unresolved("missing_ledger")
-    customer = party_type == "customer"
-    order_source, cash_source = ("sale_order", "receipt") if customer else ("purchase_order", "payment")
+    customer = party_type == EntityType.CUSTOMER.value
+    order_source, cash_source = ((EntityType.SALE_ORDER.value, EntityType.RECEIPT.value) if customer
+                                 else (EntityType.PURCHASE_ORDER.value, EntityType.PAYMENT.value))
     model = Receipt if customer else Payment
     order_model = SaleOrder if customer else PurchaseOrder
     direction = "inflow" if customer else "outflow"
@@ -139,7 +152,7 @@ def get_direct_bank_period(db, account_id, party_type, partner_id, start_date, e
             .join(LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id)
             .filter(AccountMove.ledger_id == ledger_id, LedgerAccount.ledger_id == ledger_id,
                     AccountMove.state == "posted", AccountMove.date_l1 < stop,
-                    LedgerAccount.code == ("1122" if customer else "2202"),
+                    LedgerAccount.code == (ACCOUNTS_RECEIVABLE if customer else ACCOUNTS_PAYABLE),
                     (AccountMoveLine.partner_id == partner_id) | AccountMoveLine.partner_id.is_(None))
             .order_by(AccountMove.date_l1, AccountMove.id, AccountMoveLine.id).all())
     zero = Decimal(0)
@@ -185,7 +198,7 @@ def get_direct_bank_period(db, account_id, party_type, partner_id, start_date, e
             bank = db.get(BankAccount, flow.bank_account_id)
             if bank is None or bank.account_id != account_id:
                 return unresolved("unverified_bank_account")
-            if db.query(BankTransaction.id).filter_by(account_id=account_id, source_type="reversal",
+            if db.query(BankTransaction.id).filter_by(account_id=account_id, source_type=EntityType.REVERSAL.value,
                                                        source_id=flow.id).first() is not None:
                 return unresolved("reversed_bank_fact")
             # A settled-document reference alone is not proof: require the actual ledger allocations.

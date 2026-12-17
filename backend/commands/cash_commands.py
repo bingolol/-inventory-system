@@ -127,8 +127,9 @@ def _already_applied_expense(db, account_id, expense, *, check_saved_facts=False
             or (existing.image_url or "") != (expense.image_url or "")):
         raise BusinessError(
             code=ErrorCode.DUPLICATE_ENTRY,
-            message=f"费用单 #{existing.id} 已登记 {existing.amount_l1:.2f} 元，与本次提交不同。本次未新增、未修改。",
-            data={"expense_id": existing.id, "amount": float(existing.amount_l1)},
+            data={"expense_id": existing.id, "amount": float(existing.amount_l1),
+                  "details": f"费用单 #{existing.id} 已登记 {existing.amount_l1:.2f} 元，"
+                             "与本次提交不同。本次未新增、未修改。"},
             ai_instruction=(
                 "STOP_RETRYING. 用 list_expenses 核对本账本原费用、原日期、类别、金额和应付状态。"
                 "改口不是第二笔，不要换号重记，也不要说已更新。"
@@ -930,8 +931,9 @@ def _require_ai_payment_bank(db: Any, account_id: int, bank_account_id: Optional
     if bank_account_id is None:
         raise BusinessError(
             code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-            message="本次未新增付款。请核对实际扣款的公司银行账户；若确为现金支付，请核对原凭据后手工登记。",
-            data={"field": "bank_account_id", "field_label": "实际扣款的公司银行账户"},
+            data={"field": "bank_account_id", "field_label": "实际扣款的公司银行账户",
+                  "details": "本次未新增付款。请核对实际扣款的公司银行账户；"
+                             "若确为现金支付，请核对原凭据后手工登记。"},
             ai_instruction=(
                 "STOP_RETRYING. 先核对原单与 list_bank_accounts，凭实际扣款事实匹配账户，不猜首户或唯一银行。"
                 "能从前文及原凭据核实的不重复问；只集中确认仍不明的金额、日期或付款账户。"
@@ -946,8 +948,8 @@ def _require_ai_payment_bank(db: Any, account_id: int, bank_account_id: Optional
             raise
         raise BusinessError(
             code=error.code,
-            message="本次未新增付款；指定银行账户不属于当前账本或已不存在。",
-            data={"field": "bank_account_id", "bank_account_id": bank_account_id},
+            data={"field": "bank_account_id", "bank_account_id": bank_account_id,
+                  "details": "本次未新增付款；指定银行账户不属于当前账本或已不存在。"},
             ai_instruction=(
                 "STOP_RETRYING. 核对原始扣款凭据与当前账本的实际账户，不换到默认银行。"
                 + AI_PAYMENT_FUNDING_CHECK

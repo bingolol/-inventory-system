@@ -7735,7 +7735,8 @@ def get_partner_direct_bank_period(arguments: dict) -> dict:
 
     party = arguments.get("party_type")
     partner = arguments.get("partner_id")
-    if party not in ("customer", "supplier") or type(partner) is not int or partner <= 0:
+    if party not in (EntityType.CUSTOMER.value, EntityType.SUPPLIER.value) \
+            or type(partner) is not int or partner <= 0:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "须提供有效的客户或供应商编号"})
     def query(db, account_id):
@@ -10459,7 +10460,8 @@ TOOL_TEMPLATES += [
             "不能用当前单据状态或旧列表代替历史余额。"
         ),
         'inputSchema': {"type": "object", "properties": {
-            "party_type": {"type": "string", "enum": ["customer", "supplier"],
+            "party_type": {"type": "string",
+                           "enum": [EntityType.CUSTOMER.value, EntityType.SUPPLIER.value],
                            "description": "客户应收选 customer，供应商应付选 supplier"},
             "partner_id": {"type": "integer", "minimum": 1,
                            "description": "从本账本 list_customers 或 list_suppliers 核实的编号，同名先定位原单"},

@@ -99,8 +99,6 @@ def test_web_edit_invalidates_the_old_report_explanation_confirmation(client, db
                     response = await call(confirm, **reference, dry_run=False)
                     error = response.get("error", {}).get("code")
                 changed.append((field, added["revision"], current["revision"], error))
-                print("EDIT", changed[-1], "status after prior confirm",
-                      db.get(ReportExplanationDraft, added["id"]).status)
                 if error != "TODO_STALE":
                     continue
                 assert _facts(db) == after_edit
@@ -126,6 +124,5 @@ def test_web_edit_invalidates_the_old_report_explanation_confirmation(client, db
                 assert replay["error"]["code"] == "REPORT_CONTRACT_INVALID"
                 assert _facts(db) == final
             assert [r[3] for r in changed] == ["TODO_STALE"] * 3
-            print("Only fresh confirmations accepted; replays and stale edits had no effect.")
 
     asyncio.run(scenario())

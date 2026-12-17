@@ -13,7 +13,7 @@ from finance_integration import get_existing_ledger_id
 import models
 from models_finance import AccountMove,AccountMoveLine,AccountPartialReconcile,LedgerAccount
 from services.receivable_reconciliation_plan import build_receipt_reconciliation_plan
-from tests.integration.test_atomic_no_invoice_receipt import setup
+from tests.integration.test_atomic_no_invoice_receipt import setup  # noqa: F401 - pytest fixture，导入即注册
 
 def test_confirmed_two_orders_against_one_existing_receipt(client,db,setup,tmp_path):
     base,_,other=setup
@@ -128,7 +128,6 @@ def test_confirmed_two_orders_against_one_existing_receipt(client,db,setup,tmp_p
             current=await period('2026-09-15')
             assert (current['status'],current['opening_balance'],current['actual_settlement'],current['closing_balance'])==('verified_bank_split_only',226,170,56)
             assert [a['allocated_amount'] for a in current['verified_allocations'][0]['allocations']]==['113.00','57.00']
-            print('asof split proof:',old,current)
             assert nonmatch()==before and matches.count()==2
             # Document receipts display and confirm audit are different products surfaces; record, don't conflate.
             observed=[]
@@ -136,6 +135,4 @@ def test_confirmed_two_orders_against_one_existing_receipt(client,db,setup,tmp_p
                 sale=await call('get_sale_order',order_id=i)
                 observed.append(dict(order=i,receipt_summary=sale['receipt_summary'],receipt_ids=[j['id'] for j in sale['receipts']]))
                 assert nonmatch()==before
-            print('confirmed split',[(x.id,x.amount_l2) for x in rows],'residuals',(0,56,0),
-                  'bank balances',before[1],'original document reads',observed,'audit counts',len(audit))
     run(scenario())

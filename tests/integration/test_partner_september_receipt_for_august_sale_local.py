@@ -105,12 +105,10 @@ def test_september_statement_includes_receipt_against_august_sale(client,db,fres
                     hreply=client.get('/api/reconciliations/detail',params={**params,'partner_id':customer},headers=h)
                     assert hreply.status_code==200,hreply.text
                     detail=hreply.json()
-                    print("period details:", detail["items"])
                     assert detail['partner_name']=='虚构退货客户'
                     if row is not None:
                         assert D(str(listing['summary']['total_closing']))==D(str(row['closing_balance']))
                     observed[key]=tuple(tuple(D(str(o[f])) for f in fields) if o else None for o in (row,detail))
-                    print(label,key,start,end,'fields',fields,'MCP / HTTP',observed[key],'bank',immut[2])
                     assert state()==immut
                     assert journal('sale_order',oid,date(2026,8,27))=={"1122":[113,0],"6001":[0,100],
                                     "222101":[0,13],"6401":[100,0],"1405":[0,100]}
@@ -149,8 +147,6 @@ def test_september_statement_includes_receipt_against_august_sale(client,db,fres
             by_code={r['code']:(D(str(r['debit'])),D(str(r['credit']))) for r in trial['rows']}
             assert trial['balanced'] and by_code['1002']==(40,0) and by_code['1122']==(113,40),trial
             assert state()==after, 'readback and trial balance must not modify bookkeeping'
-            print('verified same-day trial balance', {k:by_code[k] for k in ('1002','1122')},
-                  'original order net received / remaining',order['receipt_summary'],'bank balances',after[2])
             expected={'september_only':((113,0,40,73),)*2}
             assert after_statements==expected,(after_statements,expected)
     run(scenario())

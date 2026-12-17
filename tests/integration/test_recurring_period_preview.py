@@ -29,8 +29,6 @@ def test_period_preview_rejects_defer_wrong_month_and_missing_plan(client, db, f
                 assert _snap(db, _PLAN, _PERIOD, *_LEDGER) == before
                 assert not applied['ok'] and applied['error']['code'] == expected
                 receipts.append((preview, applied))
-            print('F: defer, before start, after end, absent plan (preview -> action):',
-                  [(p['ok'], a['ok']) for p, a in receipts], flush=True)
             for preview, applied in receipts:
                 assert not preview['ok'] and preview['error'] == applied['error']
             for result in receipts[0]:

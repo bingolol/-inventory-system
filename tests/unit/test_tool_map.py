@@ -145,6 +145,8 @@ def test_map_cites_only_real_tools(tool_names, map_module):
         # 状态与字段
         "dry_run", "dry_run=true", "pending_confirmation", "confirm_token",
         "approved=false", "payment_method", "true", "false",
+        # 字段名：get_report_fill_list 回执里的候选版本线索，不是可调用的工具
+        "compare_version_id",
         # 通配前缀：正文讲的是「这一类」，不是某一个工具
         "add_*", "list_*", "reverse_*", "delete_*",
         # 手册与技能

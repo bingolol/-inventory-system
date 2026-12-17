@@ -29,6 +29,7 @@ from commands.project_transfer_commands import TransferProjectCost
 from enums import ProjectCostEntryType, ProjectStatus
 from errors import BusinessError, ErrorCode
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+from operation_result import EntityType
 from commands.month_end import MonthEndClose, MonthEndCloseHandler, collect_unclosed_project_costs
 from schemas.project import ProjectCostTransferCreate
 from tests.factories import ensure_default_account
@@ -43,14 +44,33 @@ def make_project(db, name, status=ProjectStatus.ACTIVE):
 
 
 def make_entry(db, project, amount):
+    """造一条领料归集行。
+
+    领料行在真实链路里必然挂着一张已过账的 PROJECT_ISSUE 凭证（voucher_ref），
+    结转前置检查按那张凭证认业务日；只造归集行而不造凭证，等于造了一条
+    生产上不存在的行，检查会（正确地）拒绝结转。
+    """
+    move = AccountMove(
+        ledger_id=_ledger_id(db), move_type="project_issue",
+        source_type=EntityType.PROJECT_ISSUE.value, source_id=project.id,
+        date_l1=datetime(2026, 6, 10), state="posted", amount_total_l2=Decimal(amount),
+    )
+    db.add(move)
+    db.flush()
     entry = models.ProjectCostEntry(
         account_id=1, project_id=project.id,
         entry_type=ProjectCostEntryType.ISSUE_MATERIALS,
-        amount_l1=Decimal(amount),
+        amount_l1=Decimal(amount), voucher_ref=move.id,
+        source_type=EntityType.PROJECT_ISSUE.value,
     )
     db.add(entry)
     db.flush()
     return entry
+
+
+def _ledger_id(db):
+    from finance_integration import get_existing_ledger_id
+    return get_existing_ledger_id(db, 1)
 
 
 @pytest.fixture
@@ -77,6 +97,7 @@ class TestUnclosedProjectPrompt:
     def test_prompt_blocks_month_end_at_confirm_step(self, db, ledger):
         """①有未结转归集行：月结被阻断在"需确认"，提示项携带可核对数字，且未发生任何计提写库。"""
         seed_unclosed_projects(db, ledger)
+        before = db.query(AccountMove).count()  # 布景凭证（领料凭证 + 4001 挂账）数
 
         cmd = MonthEndClose(account_id=1, operator="user", period="2026-06", require_confirm=True)
         with pytest.raises(BusinessError) as exc:
@@ -92,8 +113,8 @@ class TestUnclosedProjectPrompt:
         assert err.data["require_confirm"] is True
         assert err.data["unclosed_projects"]["total_unclosed"] == 7087.0
         assert err.data["unclosed_projects"]["production_cost_balance"] == 7087.0
-        # 阻断在任何写库之前：没有计提/折旧/结转凭证
-        assert db.query(AccountMove).count() == 1  # 仅布景用的 4001 挂账凭证
+        # 阻断在任何写库之前：没有计提/折旧/结转凭证（凭证数与布景后完全一致）
+        assert db.query(AccountMove).count() == before
         db.rollback()
 
     def test_confirmed_month_end_completes_without_project_transfer(self, db, ledger):

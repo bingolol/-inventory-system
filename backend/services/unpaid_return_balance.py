@@ -8,26 +8,29 @@ import models
 from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE
 from finance_integration import get_existing_ledger_id
 from models_finance import AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount
+from operation_result import EntityType
 
 
 def has_order_settlement(db, account_id: int, order, *, purchase: bool) -> bool:
     """实际收付款与垫付有任何历史记录，即使净额为零也不视作纯实物。"""
     if purchase:
         return (db.query(models.Payment.id).filter_by(
-            account_id=account_id, settled_entity_type="purchase_order", settled_entity_id=order.id,
+            account_id=account_id, settled_entity_type=EntityType.PURCHASE_ORDER.value,
+            settled_entity_id=order.id,
         ).first() is not None or db.query(models.PersonalAdvance.id).filter_by(
-            account_id=account_id, settled_entity_type="purchase_order", settled_entity_id=order.id,
+            account_id=account_id, settled_entity_type=EntityType.PURCHASE_ORDER.value,
+            settled_entity_id=order.id,
         ).first() is not None)
     from sqlalchemy import and_, or_, select
     invoices = select(models.Invoice.id).filter_by(
-        account_id=account_id, related_order_type="sale_order", related_order_id=order.id,
+        account_id=account_id, related_order_type=EntityType.SALE_ORDER.value, related_order_id=order.id,
         direction=InvoiceDirection.OUT,
     )
     return db.query(models.Receipt.id).filter(
         models.Receipt.account_id == account_id,
-        or_(and_(models.Receipt.settled_entity_type == "sale_order",
+        or_(and_(models.Receipt.settled_entity_type == EntityType.SALE_ORDER.value,
                  models.Receipt.settled_entity_id == order.id),
-            and_(models.Receipt.settled_entity_type == "invoice",
+            and_(models.Receipt.settled_entity_type == EntityType.INVOICE.value,
                  models.Receipt.settled_entity_id.in_(invoices))),
     ).first() is not None
 
@@ -38,10 +41,10 @@ def linked_unpaid_return_amounts(db, account_id: int, order, *, purchase: bool,
     """[] 没有截至期末的退货；None 证据不足；其余为确证且已冲减本单的业务日、金额。
     截止日按凭证及来源业务日核，不使用当前原单余额倒推历史。
     """
-    return_kind = "purchase_return" if purchase else "sale_return"
-    order_kind = "purchase_order" if purchase else "sale_order"
+    return_kind = EntityType.PURCHASE_RETURN.value if purchase else EntityType.SALE_RETURN.value
+    order_kind = EntityType.PURCHASE_ORDER.value if purchase else EntityType.SALE_ORDER.value
     code = ACCOUNTS_PAYABLE if purchase else ACCOUNTS_RECEIVABLE
-    party_type = "supplier" if purchase else "customer"
+    party_type = EntityType.SUPPLIER.value if purchase else EntityType.CUSTOMER.value
     party_id = order.supplier_id if purchase else order.customer_id
     if order.account_id != account_id:
         return None

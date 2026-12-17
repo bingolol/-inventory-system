@@ -41,6 +41,25 @@ class PersonalSummary(BaseModel):
     total_expense: Decimal
     total_balance: Decimal
 
+
+class OperationResultOut(BaseModel):
+    """OperationResult.to_dict() 的响应契约。
+
+    收付款这类「命令派发」端点把 handler 的 OperationResult 原样透传，
+    之前没有 response_model，契约只能靠静态解析 handler 的 return 分支推断；
+    handler 一旦多出分支（如跨日重放）就解析不出唯一键集。这里把信封的
+    八个键显式声明成契约，`data` 保留为开放字典：它的内容随业务实体变化
+    （付款/收款字段由各自的 *Out 模型与用例钉住）。
+    """
+    success: bool
+    operation: str
+    entity_type: str
+    entity_id: int
+    summary: str
+    changes: dict = {}
+    ai_hint: str = ""
+    data: dict = {}
+
 def validate_cny_currency(value):
     """多币种未实现：只接受 CNY；外币输入必须明确 422，不静默忽略。"""
     if value and str(value).upper() != "CNY":

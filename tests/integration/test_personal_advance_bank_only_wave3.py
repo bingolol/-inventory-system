@@ -114,7 +114,6 @@ def test_selected_second_bank_repayment_and_keyed_replay(client, db, fresh_table
                     assert changed["error"]["code"]=="DUPLICATE_ENTRY", changed
                     assert changed["error"]["data"]["repayment_id"]==rid
             assert _same(db)==settled
-            print("Wave3 B: absent/invalid/foreign bank blocked; actual 2241->1002, second bank only 240.50->200.25, outstanding61; keyed reconnect and HTTP original receipts, no duplicate.")
             # A distinct, explicitly verified second transfer can be same day/same amount.
             another = await call("repay_personal_advance",dict(args,request_id="fixture-bank-pay-back-2"))
             assert another["ok"] and another["result"]["entity_id"]!=rid

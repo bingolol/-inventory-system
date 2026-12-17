@@ -99,6 +99,5 @@ def test_one_bill_for_two_rent_plans_needs_review_not_two_postings(client, db, f
                 assert uncertain['requires_review'] and uncertain['link_source'] == 'auto'
                 assert Decimal(str(uncertain['amount'])) == 600
             assert _snap(db, _PERIOD) == persisted and _snap(db, *_LEDGER, _PLAN) == posted
-            print('F: two 600 plans, one unpaid 580; 6601 +580, 2202 credit 580; review 2 -> 1; no extra posting')
 
     asyncio.run(flow())

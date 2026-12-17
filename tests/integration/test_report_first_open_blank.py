@@ -95,10 +95,8 @@ def test_read_uninitialized_book_is_not_a_zero_or_a_filing(client, db, tmp_path)
             q = get(f"accounts/{aid}/qualification", ref_date="2026-06-30")
             assert q["status"] == "pending_review" and q["sources"] == [] and q["missing_fields"]
             assert all(q[key] is None for key in ("employee_count", "total_assets", "small_micro_declared"))
-            print("BLANK qualification", q["status"], q["missing_fields"])
             report = await call("get_financial_report", **selection)
             web = get("financial-reports/cwbb-xqykjzz", **selection)
-            print("BLANK precheck", report.get("precheck"), report.get("error"))
             assert report["account_id"] == aid and report["taxpayer_name"] == name
             assert web["prepared_fingerprint"] == report["prepared_fingerprint"]
             assert not report["precheck"]["ready"]
@@ -107,21 +105,18 @@ def test_read_uninitialized_book_is_not_a_zero_or_a_filing(client, db, tmp_path)
                                  ("income_statement", ("cumulative_amount", "period_amount"))):
                 assert all(row[column] is None for row in report[key] for column in columns)
             listing = await call("get_report_fill_list", anchor_key=anchor)
-            print("BLANK fill", listing.get("counts"), listing.get("error"))
             assert listing["version_id"] is None and listing["compare_version_id"] is None
             assert listing["rows"] and all(r["suggested_value"] is None for r in listing["rows"])
             for line, column in (("IS-1", "period_amount"), ("BS-36", "end_amount")):
                 entry, = [r for r in listing["rows"] if r["line_code"] == line and r["column"] == column]
                 assert entry["pending"]
                 trace = await call("get_number_trace", **entry["trace"])
-                print("BLANK trace", line, trace.get("amount"), trace.get("status"), trace.get("error"))
                 assert "error" not in trace and trace["amount"] is None
             tax = await call("check_tax", period="2026-06")
             web_tax = get("tax/check", period="2026-06")
             assert web_tax["checks"] == tax["checks"] and not tax["all_passed"]
             assert not tax["invoice_lines"] and len(tax["checks"]) == 8
             for row in tax["checks"]:
-                print("BLANK tax", row["key"], row["book_exact"], row["declared_exact"], row["status"])
                 assert row["status"] == "no_data" and row["declared_exact"] is row["diff_exact"] is None
                 if row["key"] in ("sales","input_vat","output_vat"):
                     assert float(row["book_exact"]) == 0
@@ -136,8 +131,6 @@ def test_read_uninitialized_book_is_not_a_zero_or_a_filing(client, db, tmp_path)
             dry = await call("save_report_version", **args, dry_run=True)
             assert dry.get("dry_run") and facts(db) == before
             record = await call("save_report_version", **args, dry_run=False)
-            print("BLANK saved", record.get("error"), record.get("posted_status"), record.get("posting_note"),
-                  record.get("submission_status"), record.get("payment_status"))
             after = facts(db)
             assert "error" not in record, record.get("error")
             assert len(after[-1]) == 1 and before[:-2] == after[:-2]
@@ -147,10 +140,8 @@ def test_read_uninitialized_book_is_not_a_zero_or_a_filing(client, db, tmp_path)
             assert read["submission_status"] == read["income_tax_submission_status"] == "no_evidence"
             assert read["payment_status"] == "no_evidence" and read["confirmed_income_tax_paid"] is None
             assert read["posted_moves"] == [] and read["tax_due"] == [] and facts(db) == after
-            print("BLANK confirmed no saved filing or payment, no move. Status", read["posted_status"], read["posting_note"])
             assert read["posted_status"] == record["posted_status"] == "unknown"
             assert api["status_chain"] == read["status_chain"]
             assert next(row for row in read["status_chain"] if row["key"] == "posted")["state"] == "unknown"
-            print("BLANK_CHAIN", json.dumps(api["status_chain"], ensure_ascii=False))
             assert "没有应缴税款" not in read["posting_note"] and "待核" in read["posting_note"]
     asyncio.run(scenario())

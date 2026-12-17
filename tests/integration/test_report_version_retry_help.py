@@ -108,8 +108,6 @@ def test_report_snapshot_retry_must_use_readback_not_another_save(client, db, tm
             assert len(after[-1]) == 3 and after[:-2] == seed[:-2]
             assert after[-1][0] == persisted[-1][0]
             assert len(after[-2]) > len(seed[-2])  # fixed versions save their local source links
-            print("REPLAY local report", first_id, retry_id, separate_id,
-                  "same fingerprint, original retained; income 116.00, no new accounting or filing facts")
             words = (await call("get_tool_map"))["tool_map"]
             desc = next(t["description"] for t in TOOL_TEMPLATES if t["name"] == "save_report_version")
             assert all(k in desc for k in ("每次正式保存都新增版本", "回执不明不要重发",

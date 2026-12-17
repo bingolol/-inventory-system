@@ -107,12 +107,10 @@ def test_visible_book_and_selected_mcp_book_are_separate(client, db):
             visible = (await call("list_personal_transactions", **sept))["personal_transactions"]
             assert visible["sum_balance"] == 99 and visible["total"] == 1
             assert (await call("get_pending_confirmations"))["pending"] == []
-            print("UI-vs-MCP", ui["note"], "selected September before switch=-68.20; visible September after verified switch=99.00")
             # “改下，我问的是十月。” 上下文没变，明确月份优先，不再问账本。
             octo = dict(date_from="2026-10-01", date_to="2026-10-31")
             next_month = (await call("list_personal_transactions", **octo))["personal_transactions"]
             assert next_month["sum_balance"] == -10 and next_month["total"] == 1
-            print("EXPLICIT October overrides page: -10.00")
             assert state(db) == before
             assert ui.get("account_alignment") == "different" and ui.get("mcp_account_id") == a
             assert "未切换" in ui["note"] and "不同" in ui["note"]
@@ -123,5 +121,4 @@ def test_visible_book_and_selected_mcp_book_are_separate(client, db):
             assert other["account_id"] == b and other.get("account_alignment") == "unselected"
             assert (await call("get_connection_context"))["current_account"] is None
             assert state(db) == before
-            print("RECONNECT page known, MCP unselected; no business changes")
     asyncio.run(check())

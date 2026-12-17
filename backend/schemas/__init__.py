@@ -6,7 +6,7 @@ from .account import (
 )
 
 from .common import (
-    ReportOverview, PaginatedResponse, PersonalSummary,
+    ReportOverview, PaginatedResponse, PersonalSummary, OperationResultOut,
 )
 
 from .product import ProductBase, ProductCreate, ProductUpdate, ProductOut
@@ -86,7 +86,7 @@ __all__ = [
     "AccountOut", "AccountUpdate", "AccountCreate",
     "TaxpayerIdentityCorrectionCreate",
     # common
-    "ReportOverview", "PaginatedResponse", "PersonalSummary",
+    "ReportOverview", "PaginatedResponse", "PersonalSummary", "OperationResultOut",
     # product
     "ProductBase", "ProductCreate", "ProductUpdate", "ProductOut",
     # partner

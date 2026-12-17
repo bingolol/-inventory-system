@@ -284,23 +284,34 @@ def _check_payable_service_dates(db: Any, account_id: int, entries: list, transf
 
 
 def _check_material_dates(db: Any, account_id: int, entries: list, transfer_date) -> None:
-    """领料按已过账领料凭证认定业务日。整项或勾选含未来领料时，拒绝整批而非悄悄删行。"""
+    """领料按已过账领料凭证认定业务日。整项或勾选含未来领料时，拒绝整批而非悄悄删行。
+
+    领料凭证的 `source_id` 指向 StockMove（出库流水），不是归集行；归集行只在
+    `voucher_ref` 上挂着那张凭证。所以这里按 `voucher_ref` 逐行取日期，不能像
+    外包/人工那样用 `(move.id, move.source_id)` 当键——那个键的两位都对不上。
+    """
     from finance_integration import get_existing_ledger_id
 
     issues = [e for e in entries if e.entry_type == ProjectCostEntryType.ISSUE_MATERIALS]
     if not issues:
         return
+    vouchers = {entry.voucher_ref for entry in issues if entry.voucher_ref is not None}
+    if not vouchers:
+        # 一条领料都没挂凭证：与「凭证查不到」同义，不能让它们静默通过。
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"无法核对归集行 #{issues[0].id} 的领料凭证日期，请先核对项目台账。"},
+        )
     move = models.AccountMove
-    dates = {(m.id, m.source_id): m.date_l1 for m in db.query(
-        move.id, move.source_id, move.date_l1).filter(
-            move.ledger_id == get_existing_ledger_id(db, account_id),
-            move.id.in_([entry.voucher_ref for entry in issues]),
-            move.source_type == EntityType.PROJECT_ISSUE.value,
-            move.state == "posted",
-        ).all()}
+    dates = {row_id: when for row_id, when in db.query(move.id, move.date_l1).filter(
+        move.ledger_id == get_existing_ledger_id(db, account_id),
+        move.id.in_(vouchers),
+        move.source_type == EntityType.PROJECT_ISSUE.value,
+        move.state == "posted",
+    ).all()}
     dated = []
     for entry in issues:
-        issue_date = dates.get((entry.voucher_ref, entry.id))
+        issue_date = dates.get(entry.voucher_ref)
         if issue_date is None:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,

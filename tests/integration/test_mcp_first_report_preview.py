@@ -97,8 +97,6 @@ def test_first_local_report_and_note_use_readonly_prerequisites(client, db, tmp_
             assert trace["amount"] is None
             assert not db.query(Ledger).filter_by(code=code).first()
             assert facts(db) == final
-            print("FIRST local monthly preview/formal:", mismatches,
-                  "1 local snapshot, 1 confirmed text, no vouchers or filing; amount", trace["amount"])
         assert mismatches == [
             (True, "REPORT_VERSION_STALE", "REPORT_VERSION_INPUT_INVALID"),
             (False, "REPORT_VERSION_STALE", "REPORT_VERSION_INPUT_INVALID"),

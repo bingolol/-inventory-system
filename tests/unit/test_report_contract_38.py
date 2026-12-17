@@ -329,7 +329,12 @@ class TestBaselineAndExplanation:
             ReportExplanationUpdateRequest(explanation_id=draft['id'],
                                            title='应交税费说明 v2', expected_revision=1))
         assert updated['title'] == '应交税费说明 v2'
-        confirmed = report_contract.confirm_explanation(db, 1, draft['id'], 1)
+        # 改了标题就是另一份文字：先前核对的 revision 1 已作废，用旧号确认必须被拒。
+        with pytest.raises(BusinessError) as stale:
+            report_contract.confirm_explanation(db, 1, draft['id'], 1)
+        assert stale.value.code == ErrorCode.TODO_STALE
+        assert updated['revision'] == 2
+        confirmed = report_contract.confirm_explanation(db, 1, draft['id'], 2)
         assert confirmed['status'] == 'confirmed'
         with pytest.raises(BusinessError):
             report_contract.update_explanation(db, 1, draft['id'],
@@ -339,7 +344,9 @@ class TestBaselineAndExplanation:
             target_key='balance_sheet:BS-36', title='应交税费说明 v2',
             warning_id=warning_id, supersedes_id=draft['id'],
         ), 'test')
-        assert revision['revision'] == 2
+        # 新修订号 = 被替代那份的当前 revision + 1；那份因编辑已升到 2，故这里为 3。
+        assert revision['revision'] == confirmed['revision'] + 1
+        assert revision['revision'] == 3
         old = db.query(ReportExplanationDraft).filter_by(id=draft['id']).one()
         assert old.status == 'confirmed'
 

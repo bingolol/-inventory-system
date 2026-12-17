@@ -272,6 +272,11 @@ def _detect_g45_schema(rel: str, tree: ast.Module):
     类名集外的非空默认整段不进本计数——出参/报表响应类（`*Out`/`*Response`）的 `Decimal("0")`
     归 #267/#245 的读侧折 0；`*Update` 类在 PATCH 语义下是「沿用原值」，属 §2.9 豁免；
     政策常量作默认归 #250/#246。扩类名集须同轮烧掉该档存量，另开票。
+
+    **PrivateAttr 不是输入面**：`PrivateAttr(default=...)` 声明的是 pydantic 私有属性，
+    不在模型字段集里，调用方无论传什么都不会落成该字段的默认值——缺值静默落猜值这条
+    风险对私有属性不成立。它只在类内由 validator 覆写，形态上以 `_` 开头。
+    注意豁免只认 `PrivateAttr` 调用本身：普通字段写成 `_x: str = "公司"` 仍按裸赋值计。
     """
     if not rel.startswith(_SCHEMA_DIR_PREFIX):
         return
@@ -284,6 +289,9 @@ def _detect_g45_schema(rel: str, tree: ast.Module):
             if not isinstance(stmt, ast.AnnAssign) or stmt.value is None:
                 continue
             if not isinstance(stmt.target, ast.Name):
+                continue
+            if (isinstance(stmt.value, ast.Call)
+                    and getattr(stmt.value.func, "id", None) == "PrivateAttr"):
                 continue
             rendered = ast.unparse(stmt.value)
             if isinstance(stmt.value, ast.Call) and getattr(stmt.value.func, "id", None) == "Field":

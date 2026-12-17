@@ -49,8 +49,11 @@ def _reject_without_posting(db, facts):
 
 def test_ambiguous_dates_never_create_receipts(client, db, setup):
     facts = _facts(client, setup, False)
+    before = _sizes(db)
     for value in ("20260605", 20260605, 1.0, "1", "1797367200"):
         _reject_without_posting(db, dict(facts, receipt_date=value))
+    # 五个歧义值逐个被拒后，账本规模与调用前一致（没有任何一张被落库）。
+    assert _sizes(db) == before
 
 
 @pytest.mark.parametrize("explicit", [True, False])
@@ -86,7 +89,10 @@ def test_clock_crosses_beijing_midnight_once(client, db, setup, explicit):
 def test_reversed_or_unidentified_history_blocks_cross_day(client, db, setup, missing_key):
     facts = dict(_facts(client, setup, False), receipt_date="2026-06-05T17:05:01Z")
     _history(db, facts, reversed_row=not missing_key, missing_key=missing_key)
+    before = _sizes(db)
     _reject_without_posting(db, facts)
+    # 历史已被冲红或缺幂等键时，跨日重放同样不得落库。
+    assert _sizes(db) == before
 
 
 @pytest.mark.parametrize("explicit", [False, True])

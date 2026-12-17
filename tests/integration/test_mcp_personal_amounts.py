@@ -26,8 +26,6 @@ def test_correction_requires_positive_cents_and_confirmed_direction(client, db, 
                 assert before == state(db)
                 actual = await call(CHANGE, tx_id=txid, dry_run=False, **change)
                 details = (await call("list_personal_transactions"))["personal_transactions"]
-                print("MEAL", change, "preview", draft.get("dry_run"), "wrote", actual.get("ok"),
-                      "balance", details["sum_balance"])
                 outcomes.append((bool(draft.get("error")), bool(actual.get("error")), before == state(db)))
             assert outcomes == [(True, True, True)] * len(fields)
             # “更正为支出62.08，摘要日期照旧。” 原编号重试不多记。
@@ -44,7 +42,6 @@ def test_correction_requires_positive_cents_and_confirmed_direction(client, db, 
             assert checked["total"] == 3 and checked["sum_expense"] == 198.48
             assert checked["sum_balance"] == -198.48 and checked["sum_income"] == 0
             assert all(t["type"] == "expense" and t["category"] == "餐饮" for t in checked["items"])
-            print("MEAL VERIFIED", checked["total"], "net", checked["sum_balance"])
     asyncio.run(scenario())
 
 
@@ -56,7 +53,6 @@ def test_web_correction_matches_creation_amount(client, db, value):
     before = state(db)
     route = "/api/personal/" + str(created["id"])
     rejected = client.put(route, json={"amount": value}, headers=headers)
-    print("WEB MEAL", value, "status", rejected.status_code, "stored", rejected.json().get("amount"))
     assert rejected.status_code == 422 and before == state(db)
     changed = client.put(route, json={"amount": "62.08"}, headers=headers)
     assert changed.status_code == 200
@@ -76,7 +72,6 @@ def test_new_personal_preview_uses_direction_rules(client, db, tmp_path):
                 reply = await call(CREATE, dry_run=dry, **received)
                 errors.append(reply.get("error", {}).get("code"))
                 assert state(db) == before
-            print("PERSONAL CREATE incompatible category", errors)
             assert errors == ["PERSONAL_CATEGORY_INVALID"] * 2
             # “不是收入，是支出餐饮。” 只预演。
             draft = await call(CREATE, dry_run=True, **MEAL)

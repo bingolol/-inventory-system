@@ -27,11 +27,9 @@ def test_empty_ledger_first_expense_then_correction(client, db, fresh_tables, tm
     async def exercise():
         async with fresh(db, tmp_path) as call:
             assert (await call("list_expenses"))["expenses"] == []
-            print("虚构：10月12日甲仓房租600，算管理费用，还没付。先看看。", flush=True)
             preview = await call("create_expense", dict(facts, dry_run=True))
             assert preview["ok"] and preview["dry_run"] and D(str(preview["amount_with_tax"])) == 600
             assert preview["payment_status"] == "unpaid" and _snapshot(db) == before
-            print("虚构：确认只挂公司应付，不要付款。", flush=True)
             first = await call("create_expense", facts)
             assert first["ok"] and D(str(first["amount"])) == 600
             row = first["result"]["data"]
@@ -54,14 +52,11 @@ def test_empty_ledger_first_expense_then_correction(client, db, fresh_tables, tm
             same = await call("create_expense", dict(facts, amount=600))
             assert same["ok"] and same["result"]["data"]["id"] == eid and same["result"]["changes"].get("replayed")
             assert _snapshot(db) == frozen
-            print("虚构：重新打开后，刚才那笔其实650，不是第二笔。先看原单。", flush=True)
             mismatches = []
             for change in ({"amount":"650.00"}, {"expense_date":"2026-10-13"}, {"category":"水电"}):
                 for dry in (True, False):
                     out = await call("create_expense", dict(facts, dry_run=dry, **change))
                     assert _snapshot(db) == frozen
-                    print("同号改口", change, dry, out.get("ok"), out.get("amount_with_tax", out.get("amount")),
-                          out.get("result",{}).get("data",{}).get("amount"), out.get("error",{}).get("code"), flush=True)
                     if out.get("ok"):
                         mismatches.append((change, dry))
                     else:
@@ -116,5 +111,4 @@ def test_web_replays_and_mcp_readback_is_scoped_to_selected_ledger(client, db, f
             other_preview = await call("create_expense", dict(facts, dry_run=True))
             assert other_preview["ok"] and other_preview["dry_run"] and "expense_id" not in other_preview
             assert _snapshot(db) == frozen
-            print("网页原样同号仍回原笔，MCP原账读回，另选空账不见原单，均未新增。", flush=True)
     asyncio.run(exercise())
