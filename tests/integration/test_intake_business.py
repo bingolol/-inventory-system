@@ -593,7 +593,11 @@ class TestPreviewAccountScope:
         other = client.post('/api/accounts', json={"taxpayer_type": 'small_scale', "urban_tax_rate_tier": 'city', 'name': '虚构无关账本', 'code': 'fictional-unrelated', 'type': 'company'}, headers=headers())
         assert other.status_code == 200, other.text
         other_headers = make_headers(operator='user', account_id=other.json()['id'])
-        opening = client.post('/api/opening-balances', json={"bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, 'date': '2026-01-01', 'cash_balance': '500.00', 'paid_in_capital': '500.00'}, headers=other_headers)
+        bank = client.post('/api/bank-accounts', json={
+            'bank_name': '虚构无关账本银行', 'account_number': 'INTAKE-OTHER-500', 'balance': 0,
+        }, headers=other_headers)
+        assert bank.status_code == 200, bank.text
+        opening = client.post('/api/opening-balances', json={"cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, 'date': '2026-01-01', 'bank_balance': '500.00', 'paid_in_capital': '500.00'}, headers=other_headers)
         assert opening.status_code == 200, opening.text
         executed = client.post(base + '/execute', json={'preview_token': preview['preview_token']}, headers=headers())
         assert executed.status_code == 200, executed.text

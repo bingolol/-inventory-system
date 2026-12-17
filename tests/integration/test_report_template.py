@@ -133,7 +133,7 @@ def test_not_applicable_rows_export_blank_while_zero_rows_are_written(client):
         'account_number': 'NA-EXPORT'}, headers=headers())
     assert bank.status_code == 200, bank.text
     entry = client.post('/api/bank/entry', json={'entry_type': 'interest_income', 'amount': '1.00',
-        'transaction_date': '2026-09-21'}, headers=headers())
+        'transaction_date': '2026-09-21', 'bank_account_id': bank.json()['id']}, headers=headers())
     assert entry.status_code == 200, entry.text
     template = build_template(amount_prefill=None)
     form = {'report_type': 'monthly', 'date': '2026-09-30'}

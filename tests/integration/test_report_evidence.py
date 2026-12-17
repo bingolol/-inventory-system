@@ -89,7 +89,7 @@ def test_quarter_assets_and_income_tax_metrics_keep_units_periods_and_unknowns_d
         "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,'date': '2026-01-01', 'bank_balance': '100.00',
         'paid_in_capital': '100.00'}, headers=headers()).status_code == 200
     assert client.post('/api/bank/entry', json={'entry_type': 'interest_income', 'amount': '50.00',
-        'transaction_date': '2026-06-21'}, headers=headers()).status_code == 200
+        'transaction_date': '2026-06-21', 'bank_account_id': bank.json()['id']}, headers=headers()).status_code == 200
     version = create_version(client)
     evidence, _ = upload(client, version)
     body = review_body(version, evidence, asset_quarters=[
@@ -321,8 +321,12 @@ def test_export_and_declaration_without_receipt_stays_unconfirmed(client):
 
 
 def test_posted_status_shows_tax_voucher_number_from_unreversed_move(client):
+    bank = client.post('/api/bank-accounts', json={
+        'bank_name': '虚构所得税扣款银行', 'account_number': 'EVIDENCE-TAX-POSTED', 'balance': 0,
+    }, headers=headers())
+    assert bank.status_code == 200, bank.text
     assert client.post('/api/opening-balances', json={
-        "bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,'date': '2026-01-01', 'cash_balance': '1000.00',
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,'date': '2026-01-01', 'bank_balance': '1000.00',
         'paid_in_capital': '1000.00'}, headers=headers()).status_code == 200
     version = create_version(client)
     declared = client.post('/api/tax/income-tax-declaration', json={'period': '2026-Q3',
@@ -333,7 +337,8 @@ def test_posted_status_shows_tax_voucher_number_from_unreversed_move(client):
     paid = client.post('/api/payments', json={
         "payment_method": 'company', "withholding_tax_amount": 0,'payment_type': 'tax', 'related_entity_type': 'tax_payable',
         'related_entity_id': 0, 'amount': '100.00', 'payment_date': '2026-10-15T00:00:00',
-        'tax_type': 'income_tax', 'tax_period': '2026-Q3', 'description': '虚构所得税缴款'}, headers=headers())
+        'tax_type': 'income_tax', 'tax_period': '2026-Q3', 'bank_account_id': bank.json()['id'],
+        'description': '虚构所得税缴款'}, headers=headers())
     assert paid.status_code == 200, paid.text
     status = client.get(f"/api/report-versions/{version['id']}/status", headers=headers()).json()
     assert status['posted_status'] == 'posted'
