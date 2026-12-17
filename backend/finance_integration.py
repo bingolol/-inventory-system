@@ -12,7 +12,7 @@ from crud.base import get_account
 from accounting_engine import AccountingError
 from account_codes import (
     CHART_OF_ACCOUNTS,  # 科目代码唯一真相源；转出保持旧引用可用
-    ACCOUNTS_PAYABLE, OTHER_PAYABLES, PAYROLL_PAYABLE,
+    ACCOUNTS_PAYABLE, CASH_ON_HAND, OTHER_PAYABLES, PAYROLL_PAYABLE,
     SELLING_EXPENSES, ADMINISTRATIVE_EXPENSES, FINANCIAL_EXPENSES,
     TAXES_AND_SURCHARGES_EXPENSE, INCOME_TAX_EXPENSE,
 )
@@ -194,6 +194,9 @@ def reverse_journal(
     force=True 时允许冲红重建后的最新正向凭证；若最近一条仍是冲红凭证，
     说明没有新的正向凭证可冲，返回 None，避免重复冲红同一张原凭证。
     """
+    if source_type == EntityType.CASH_FLOW.value:
+        from services.manual_cash_policy import require_manual_cash_writes_enabled
+        require_manual_cash_writes_enabled()
     ledger_id = get_or_create_ledger_id(db, account_id)
     existing_reversal = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
@@ -219,6 +222,13 @@ def reverse_journal(
         original = orig_query.first()
     if not original:
         return None
+    cash_line = db.query(AccountMoveLine.id).join(
+        LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+    ).filter(AccountMoveLine.move_id == original.id, LedgerAccount.ledger_id == ledger_id,
+             LedgerAccount.code == CASH_ON_HAND).first()
+    if cash_line is not None:
+        from services.manual_cash_policy import require_manual_cash_writes_enabled
+        require_manual_cash_writes_enabled()
 
     # 先撤销原凭证参与的核销：冲红后由新分录重新对冲，
     # 收款退款才能把原发票恢复为未结，而不是留下孤立贷方行。

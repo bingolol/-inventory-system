@@ -1,4 +1,4 @@
-"""AI 收款工具必须按已核实账户和原始单据办理；历史 HTTP 合约保留。"""
+"""AI 收款工具必须按已核实账户和原始单据办理；历史记录只能读回。"""
 import asyncio
 from datetime import datetime
 from decimal import Decimal
@@ -48,11 +48,16 @@ def test_receipt_tool_blocks_default_bank_and_private_collection_before_new_writ
 def test_bank_mismatch_on_legacy_same_key_returns_original_account_and_no_new_write(client, db, setup):
     payload, headers, another_bank = setup
     facts = _sale_receipt_input(client, setup)
-    legacy = client.post("/api/receipts", headers=headers, json={
-        **facts, "receipt_method": "private_advance", "bank_account_id": payload["bank_account_id"],
-    })
-    assert legacy.status_code == 200, legacy.text
-    original = db.query(models.Receipt).one()
+    # Static legacy record, never invoke the stopped new-receipt path.
+    original = models.Receipt(
+        account_id=get_account_id(), receipt_type="sale",
+        settled_entity_type="sale_order", settled_entity_id=facts["sale_order_id"],
+        amount_l1=Decimal(facts["amount"]), receipt_date_l1=datetime.fromisoformat(facts["receipt_date"]),
+        receipt_method="private_advance", bank_account_id=payload["bank_account_id"],
+        idempotency_key=f'key:{facts["idempotency_key"]}',
+    )
+    db.add(original)
+    db.commit()
     receipt_id, original_bank = original.id, original.bank_account_id
     before = _sizes(db)
     request = {**facts, "receipt_method": "private_advance", "bank_account_id": another_bank}
@@ -80,12 +85,14 @@ def _new_invoice(db, aid, **overrides):
     return row.id
 
 
-def test_invoice_receipt_tool_requires_verified_in_book_live_outgoing_target(db, setup):
+def test_invoice_receipt_tool_requires_verified_in_book_live_outgoing_target(client, db, setup):
     payload, _, _ = setup
     aid = get_account_id()
     other_aid = aid + 1000
     ensure_default_account(db, account_id=other_aid, code=uniq("isolated-other"))
-    valid = _new_invoice(db, aid)
+    order = _sale_receipt_input(client, setup)["sale_order_id"]
+    valid = _new_invoice(db, aid, related_order_id=order, related_order_type="sale_order")
+    no_link = _new_invoice(db, aid)
     unrelated = _new_invoice(db, other_aid)
     incoming = _new_invoice(db, aid, direction="in")
     reversed_id = _new_invoice(db, aid, is_reversed=True)
@@ -95,7 +102,7 @@ def test_invoice_receipt_tool_requires_verified_in_book_live_outgoing_target(db,
         "amount": payload["amount"], "receipt_date": payload["receipt_date"], "receipt_method": "company",
         "bank_account_id": payload["bank_account_id"], "receipt_type": "sale", "related_entity_type": "invoice",
     }
-    for target, code in [(unrelated, "ORDER_NOT_FOUND"), (20304050, "ORDER_NOT_FOUND"),
+    for target, code in [(no_link, "ORDER_INVALID_STATE"), (unrelated, "ORDER_NOT_FOUND"), (20304050, "ORDER_NOT_FOUND"),
                          (incoming, "ORDER_INVALID_STATE"), (reversed_id, "ORDER_INVALID_STATE")]:
         for dry_run in (True, False):
             reply = _receipt_call({**facts, "related_entity_id": target}, dry_run)

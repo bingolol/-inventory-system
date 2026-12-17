@@ -176,11 +176,25 @@ class ReceivableEngine:
 
         receipt_keys = {}
         if receipt_ids:
-            for receipt in self.db.query(
-                Receipt.id, Receipt.settled_entity_type, Receipt.settled_entity_id,
-            ).filter(Receipt.id.in_(receipt_ids)).all():
+            receipts = self.db.query(
+                Receipt.id, Receipt.account_id, Receipt.settled_entity_type, Receipt.settled_entity_id,
+            ).filter(Receipt.id.in_(receipt_ids)).all()
+            invoice_refs = [(r.account_id, r.settled_entity_id) for r in receipts
+                            if r.settled_entity_type == EntityType.INVOICE.value]
+            invoice_sales = {}
+            if invoice_refs:
+                from services.receivable_status import invoice_linked_customer_sales
+
+                account_ids, invoice_ids = zip(*invoice_refs)
+                invoice_sales = {(aid, iid): sale.id for aid, iid, sale in
+                                 invoice_linked_customer_sales(self.db, set(account_ids), set(invoice_ids)).all()}
+            for receipt in receipts:
                 key = self._document_key(receipt.settled_entity_type, receipt.settled_entity_id)
                 receipt_keys[receipt.id] = {key} if key else set()
+                if receipt.settled_entity_type == EntityType.INVOICE.value:
+                    order_id = invoice_sales.get((receipt.account_id, receipt.settled_entity_id))
+                    if order_id is not None:
+                        receipt_keys[receipt.id].add((EntityType.SALE_ORDER.value, order_id))
 
         payment_keys = {}
         if payment_ids:

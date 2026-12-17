@@ -7,7 +7,7 @@ R3 实测：收款挂「发票」（related_entity_type=invoice，后端接受�
 
 决策（方案 a）：订单已收口径 = 挂订单收款 + 经发票追溯到该订单的收款
 （invoice.related_order_type=sale_order + related_order_id 链），总账不动。
-禁止方案 b（不给发票挂联收款 422）。
+发票和有效销售单有明确同账本客户时，允许通过挂票收款；没有归属证据拒绝。
 
 本文件钉四件事：
 1. 挂订单收款照旧：已收/状态派生口径不回退；
@@ -57,7 +57,14 @@ def _out_invoice_id(db, order_id):
 
 def _receipt(client, *, amount, related_entity_type, related_entity_id,
              receipt_date="2026-07-20", description="R3 挂联收款"):
+    bank = client.post("/api/bank-accounts", json={
+        "bank_name": f"虚构R3银行{_tag()}", "account_number": _tag(), "balance": 0,
+    }, headers=H)
+    assert bank.status_code == 200, bank.text
+    from helpers import get_entity_id
+    bank_id = get_entity_id(bank.json())
     payload = {
+        "bank_account_id": bank_id,
         "receipt_type": "sale",
         "related_entity_type": related_entity_type,
         "related_entity_id": related_entity_id,
@@ -267,3 +274,69 @@ def test_mcp_combines_direct_and_invoice_receipts_and_offsets_only_the_red_recor
     assert Decimal(str(detail_by_id[reversal]["amount"])) == Decimal("-280.00")
     assert sum(Decimal(str(x["amount"])) for x in detail_by_id.values()) == paid
     assert detail["receipt_summary"] == {"net_received": 10.0, "remaining_receivable": 290.0}
+
+
+def test_invoice_receipt_reconciles_only_verified_customer_and_order(client, db, monkeypatch):
+    from models_finance import AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount
+
+    _set_mcp_book(monkeypatch)
+    order_id, cid = _sale(client, f"R3目标客户{_tag()}", Decimal("300.00"))
+    other_order, other_cid = _sale(client, f"R3无关客户{_tag()}", Decimal("101.00"))
+    invoice_id = _out_invoice_id(db, order_id)
+    reply = _receipt(client, amount="280.00", related_entity_type="invoice", related_entity_id=invoice_id)
+    assert reply.status_code == 200, reply.text
+    receipt_id = get_receipt_id(reply.json())
+
+    def control(source, sid):
+        return db.query(AccountMoveLine).join(AccountMove).join(
+            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+        ).filter(AccountMove.source_type == source, AccountMove.source_id == sid,
+                 LedgerAccount.code == "1122").one()
+
+    sale, receipt = control("sale_order", order_id), control("receipt", receipt_id)
+    other_sale = control("sale_order", other_order)
+    assert (receipt.partner_id, receipt.partner_type, receipt.credit_l2, receipt.amount_residual_l2) == (
+        cid, "customer", Decimal("280.00"), Decimal("0.00"))
+    assert (sale.amount_residual_l2, other_sale.amount_residual_l2) == (Decimal("20.00"), Decimal("101.00"))
+    matches = db.query(AccountPartialReconcile).filter_by(credit_move_id=receipt.id).all()
+    assert [(line.debit_move_id, line.amount_l2) for line in matches] == [(sale.id, Decimal("280.00"))]
+
+    def period_for(partner):
+        query = {"party_type": "customer", "partner_id": partner,
+                 "start_date": "2026-07-01", "end_date": "2026-07-31"}
+        http = client.get("/api/reconciliations/period", params=query, headers=H)
+        assert http.status_code == 200, http.text
+        mcp = _read_mcp("get_partner_direct_bank_period", query)["partner_period"]
+        for field in ("status", "closing_balance"):
+            assert mcp[field] == http.json()[field], (mcp, http.text)
+        return http.json()
+
+    for person, closing in ((cid, "20.00"), (other_cid, "101.00")):
+        period = period_for(person)
+        assert period["status"] == "verified_direct_bank_only", period
+        assert Decimal(str(period["closing_balance"])) == Decimal(closing)
+
+    # Seed a separate legacy source and journal line from fixture facts.
+    # Never update an immutable line or invoke any legacy recording route.
+    from datetime import datetime
+    from finance_integration import post_journal
+    from models import Receipt
+
+    original = db.get(Receipt, receipt_id)
+    legacy = Receipt(account_id=1, receipt_type="sale", settled_entity_type="invoice",
+                     settled_entity_id=invoice_id, amount_l1=Decimal("1.00"),
+                     receipt_date_l1=datetime(2026, 7, 21), receipt_method="company",
+                     bank_account_id=original.bank_account_id, description="静态历史凭证夹具")
+    db.add(legacy)
+    db.flush()
+    post_journal(db, 1, "receipt", {"amount": "1.00", "date": "2026-07-21",
+                 "bank_account_id": legacy.bank_account_id, "source_model": "receipt", "source_id": legacy.id})
+    db.commit()
+    assert period_for(cid)["reason"] == "unattributed_control_account"
+    assert Decimal(str(period_for(other_cid)["closing_balance"])) == Decimal("101.00")
+
+    # Missing actual invoice -> order provenance must still block verification.
+    invoice = db.get(Invoice, invoice_id)
+    invoice.related_order_id = invoice.related_order_type = None
+    db.commit()
+    assert period_for(other_cid)["reason"] == "unattributed_control_account"

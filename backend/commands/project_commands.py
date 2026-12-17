@@ -766,6 +766,9 @@ class CreateProjectCostEntryHandler(CommandHandler):
     @writes(ProjectCostEntry.amount_l1)
     def handle(self, cmd: CreateProjectCostEntry, db: Any) -> Any:
         data = cmd.data
+        if data.channel == ProjectCostChannel.CASH:
+            from services.manual_cash_policy import require_manual_cash_writes_enabled
+            require_manual_cash_writes_enabled()
         project = _get_project(db, cmd.account_id, data.project_id)
 
         if data.entry_type == ProjectCostEntryType.ISSUE_MATERIALS:

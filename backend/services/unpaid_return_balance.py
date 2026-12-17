@@ -2,6 +2,8 @@
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
+from sqlalchemy import and_, or_, select
+
 from enums import InvoiceDirection
 
 import models
@@ -10,26 +12,37 @@ from finance_integration import get_existing_ledger_id
 from models_finance import AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount
 
 
-def has_order_settlement(db, account_id: int, order, *, purchase: bool) -> bool:
-    """实际收付款与垫付有任何历史记录，即使净额为零也不视作纯实物。"""
+def has_order_settlement(db, account_id: int, order, *, purchase: bool,
+                         through: date | None = None) -> bool:
+    """已发生的资金记录即使净额为零也不是纯实物；历史只看截至当天。"""
+    def exists(query, business_date):
+        if through is not None:
+            end = datetime.combine(through, time.max)
+            # 未知业务日不能证明该资金记录晚于截止日，保留待核。
+            query = query.filter(or_(business_date.is_(None), business_date <= end))
+        return query.first() is not None
+
     if purchase:
-        return (db.query(models.Payment.id).filter_by(
+        payments = db.query(models.Payment.id).filter_by(
             account_id=account_id, settled_entity_type="purchase_order", settled_entity_id=order.id,
-        ).first() is not None or db.query(models.PersonalAdvance.id).filter_by(
+        )
+        advances = db.query(models.PersonalAdvance.id).filter_by(
             account_id=account_id, settled_entity_type="purchase_order", settled_entity_id=order.id,
-        ).first() is not None)
-    from sqlalchemy import and_, or_, select
+        )
+        return (exists(payments, models.Payment.payment_date_l1)
+                or exists(advances, models.PersonalAdvance.advance_date_l1))
     invoices = select(models.Invoice.id).filter_by(
         account_id=account_id, related_order_type="sale_order", related_order_id=order.id,
         direction=InvoiceDirection.OUT,
     )
-    return db.query(models.Receipt.id).filter(
+    receipts = db.query(models.Receipt.id).filter(
         models.Receipt.account_id == account_id,
         or_(and_(models.Receipt.settled_entity_type == "sale_order",
                  models.Receipt.settled_entity_id == order.id),
             and_(models.Receipt.settled_entity_type == "invoice",
                  models.Receipt.settled_entity_id.in_(invoices))),
-    ).first() is not None
+    )
+    return exists(receipts, models.Receipt.receipt_date_l1)
 
 
 def linked_unpaid_return_amounts(db, account_id: int, order, *, purchase: bool,
@@ -68,7 +81,7 @@ def linked_unpaid_return_amounts(db, account_id: int, order, *, purchase: bool,
         return []
     ids = set(dates)
     if (not party_id or lid is None or order.total_price_l1 is None or has_settlement
-            or has_order_settlement(db, account_id, order, purchase=purchase)):
+            or has_order_settlement(db, account_id, order, purchase=purchase, through=through)):
         return None
 
     def control_lines(source, source_ids):
