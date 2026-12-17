@@ -57,7 +57,7 @@ FLOWS: list[tuple[str, str, list[str]]] = [
     ("结算：收款、付款、往来余额、应收核销", "钱进钱出与往来对账", [
         "create_receipt", "reverse_receipt", "list_receipts",
         "create_payment", "reverse_payment", "list_payments",
-        "list_partner_balances", "apply_receivable_reconciliation",
+        "get_partner_direct_bank_period", "list_partner_balances", "apply_receivable_reconciliation",
         "revert_receivable_reconciliation", "list_journal_entries",
     ]),
     ("垫付与个人往来", "公司欠老板/员工的钱，以及老板私账", [
@@ -68,7 +68,7 @@ FLOWS: list[tuple[str, str, list[str]]] = [
         "reverse_repayment_allocation", "create_personal_txn", "update_personal_txn",
         "delete_personal_txn", "list_personal_transactions",
     ]),
-    ("银行与现金：流水登记、性质确认、红冲", "银行/现金的每一笔进出", [
+    ("银行流水与手工现金历史", "银行流水按回单登记和定性；手工现金新建和编辑未开放，只查历史，不转记银行", [
         "create_bank_entry", "create_bank_transaction", "recognize_bank_transaction",
         "reverse_bank_transaction", "list_bank_transactions",
         "create_cash_flow", "reverse_cash_flow", "list_cash_transactions",
@@ -135,7 +135,9 @@ PROSE = """\
   `get_intake_business` 读已确认事实与真正缺失项 → `save_intake_business_facts` 存用户确认的
   事实 → `preview_intake_business` 预演 → 用户看过预演后 `execute_intake_business` 入账。
   草稿是过程物：重复上传、认错票面、用户改主意，用 `delete_invoice_intake` 清掉（只删待补全的）。
-- **没有原件、票面和事实都已问清** → 走快捷路径：`create_purchase_order_with_invoice` /
+- **有票采购、个人垫付** → 不走快捷。先查发票及收件，已登记的不重复，已有原件沿用；
+  没有原件请用户提供。核实采购日、实际垫付人和垫付日，只问缺项，不改作公司付款。
+- **其它没有原件、票面和事实都已问清** → 走快捷路径：`create_purchase_order_with_invoice` /
   `create_sale_order_with_invoice`，一次调用完成登记与入账，可先 `dry_run` 预演。这两条是
   原子的：入账被拒时草稿跟着回滚，失败后直接重试，不会留残稿。
 - **根本没有票**（个体户、小规模常见）→ `create_no_invoice_purchase` /
@@ -150,13 +152,21 @@ PROSE = """\
 
 ### 5. 分岔：钱怎么走的？
 
-- 客户付了钱 → `create_receipt`（可核销到销售单）。收款记错才用 `reverse_receipt` 按原日整笔冲销，不用于记录实际退款。
-- 付给供应商、发工资、缴税 → `create_payment`。`payment_method` 必须显式给：公司付款 /
-  个人垫付，两者科目完全不同。
-- 老板或员工先垫了 → `create_personal_advance`；还钱走 `repay_personal_advance`，一笔还款
-  拆到多张垫付单用 `allocate_repayment`，未分配的用 `create_unallocated_repayment` 先补建。
-- 银行/现金进出 → `create_bank_transaction` / `create_cash_flow` 登记流水；利息、手续费这类
-  需要定性时 `recognize_bank_transaction`。
+- 客户付了钱：先用当前账本核对原单、已收记录和实际到账账户。确认是**新无票销售且一笔全额到账一个公司账户**
+  → `create_no_invoice_sale_with_receipt`，只一次软件确认；**已有单**且明确实际公司账户 → `create_receipt` 核销原单。
+  归属不明先核实，剩下的关键事实集中问一次；个人代收不是个人垫付（private_advance），没有安全入口时说明本次未登记，
+  不转写成公司收款。收款记错才用 `reverse_receipt` 按原日整笔冲销，不用于记录实际退款。
+- 付给供应商、发工资、缴税 → `create_payment`。新公司银行付款必须明确本账本实际扣款账户，不猜首户或现金；
+  个人垫付明确实际垫付人、不填公司银行，已随付款登记的垫付不另记。结果不明先核对原付款、冲红和流水，
+  不为同一笔更正或重试换业务键。
+- 老板或员工先垫了 → `create_personal_advance`；新还款明确本账本实际出款银行再走 `repay_personal_advance`。
+  手工现金未开放，不默认银行；同一笔沿用原请求号，结果不清楚先查不重记。已有银行支出要分给多张垫付单，
+  先核对原流水与现有偿还，再用 `create_unallocated_repayment` 和 `allocate_repayment` 归属已有款项。
+- 真实银行进出：核对当前账本的实际账户和银行回单，先用 `list_bank_transactions` 查是否已登记；
+  未登记的银行流水用 `create_bank_transaction`。已有流水只缺利息、手续费定性时用
+  `recognize_bank_transaction`，不要再建一条；已核实没有原流水且要新增利息或手续费时用 `create_bank_entry`。
+- 手工纸币不是银行流水：手工现金新建和编辑未开放，只用 `list_cash_transactions` 查历史。
+  本次不记账，不自动改到银行或用其他业务入口补记。
 
 ### 6. 期末：一个期间怎么收口
 
@@ -170,6 +180,11 @@ PROSE = """\
 预检指纹 → `export_report_version` 导出 → `attach_report_evidence` 挂原件、
 `review_report_evidence` 追加核对 → `declare_report_submission` 记录「已报送」。
 
+固版每次正式保存新增版本。回执不明先核对已存版本，不重复保存：已知编号用
+`get_report_version`；没有编号，用同账同属期的 `get_report_fill_list` 取得
+`compare_version_id`，只当最近版本线索，再核对口径，不能断言是刚才那次。
+无法确认时请核对网页版本列表；只在用户明确另存时再保存。
+
 报送、缴款、入账、归档是四个独立状态，由证据或账内未冲红凭证推导，**不能靠工具置位**。
 导出不等于申报成功。
 
@@ -179,13 +194,16 @@ PROSE = """\
   `undo_last_operation` 撤掉；已是草稿，用对应的 `delete_*`；已经入账，只能红冲
   （`reverse_expense` / `reverse_payment` / `reverse_receipt` / `reverse_invoice` …），
   已入账数据不改不删。
-- **「账对不上」** → 往来余额看 `list_partner_balances`（期间必填）；凭证看
+- **「账对不上」** → 核实账本、对象和期间；同名用原单区分。指定客户或供应商的期间往来先用
+  `get_partner_direct_bank_period`，只报可核实的银行收付及逐笔确认的客户拆分。待核不报零；改口按新截止日重查，
+  不以今天的结清状态回答上月余额。旧列表 `list_partner_balances` 仅供定位，查不到不代表结清。
+  多户未逐一核清，不用已核小计当完整汇总。凭证看
   `list_journal_entries`；报表某个数哪来的看 `get_number_trace`；应收核销用
   `apply_receivable_reconciliation`，撤核销用 `revert_receivable_reconciliation`。
 - **「这张票哪去了」** → `list_invoice_intakes` 看收件箱、`list_invoices` 看正式发票；
   两者之间就是「没入账」的那一段。
-- **「该收的钱收了吗」** → `list_receipts`、`list_sale_orders`、`list_partner_balances`
-  三个角度互相印证。
+- **「该收的钱收了吗」** → 查 `get_sale_order`、`list_receipts` 和 `list_bank_transactions`，
+  按原单和来源编号核对，不能仅凭同额推断。遇多单分配还须核对核销记录；证据不足先待核。
 - **「哪些还没做」** → `get_business_todos`、`list_recurring_expense_gaps`、
   `list_report_warnings`。
 
@@ -195,7 +213,8 @@ PROSE = """\
   挑，不要自己选一个最像的。
 - `list_*`：改之前查真实编号。**不要凭记忆填 id**——填错就是一条查不到来源的记录。
 - `get_pending_confirmations`：不可逆操作被确认闸拦下后落在界面等人点。`approved=false`
-  继续等，`true` 后带 `confirm_token` 重试原工具（30 分钟内有效）。
+  继续等，`true` 也只说明已批准；原意未变、账本和事实一致才带 `confirm_token` 重试原工具（30 分钟内有效）。
+  改口或暂缓先停；旧卡未批请用户点该卡“取消”，已批或结果不明先查原单。同一笔改口不换键，不用旧令牌。
 - `search_knowledge_rules` / `get_knowledge_rule` / `get_knowledge_coverage`：查税务与会计
   口径的出处，不拿记忆当准则。
 
@@ -214,8 +233,8 @@ PROSE = """\
 
 1. **银行对账本身没有工具**：网页有对账入口，助手侧只能登记流水、确认性质。用户要对账，
    说明缺口，不要拿别的工具凑。
-2. **收付款账户的缺省**：没指定银行账户时，系统取账本里的第一个账户。多张卡时要主动问
-   用户用哪张。
+2. **收付款账户**：先核实本账本实际收付账户，不用第一个账户或唯一候选代替事实。只问还不能核实的账户，
+   不把私人微信代收记成公司进账，也不为不明收付另造手工流水。
 3. **工具全量常驻**：所有工具一次全给，选择成本在这一侧——先按上面的动线定位，再到附录里
    找具体工具名，不要在契约列表里从头翻。
 4. **没有专门的「查历史某笔」全文检索**：靠对应的 `list_*` 加日期窗口，窗口不给就等于

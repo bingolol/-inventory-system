@@ -20,7 +20,7 @@ from decimal import Decimal
 from typing import Any, Optional
 
 import models
-from account_codes import INVENTORY_ACCOUNT_CODES, OTHER_PAYABLES, PRODUCTION_COST
+from account_codes import ACCOUNTS_PAYABLE, INVENTORY_ACCOUNT_CODES, OTHER_PAYABLES, PRODUCTION_COST
 from commands import idempotency
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.contract import AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck
@@ -155,6 +155,51 @@ def _find_idempotent_entry(db: Any, account_id: int, idempotency_key: str | None
         models.ProjectCostEntry.account_id == account_id,
         models.ProjectCostEntry.idempotency_key == idempotency_key,
     ).first()
+
+
+def matching_project_issue(db: Any, account_id: int, data: ProjectIssueCreate):
+    """仅同账本、同原始事实才是重试。核对已过账来源，不按当前库存重算。"""
+    key = _normalize_idempotency_key(data.idempotency_key)
+    entry = _find_idempotent_entry(db, account_id, key)
+    if entry is None:
+        return None
+
+    move = None
+    if (entry.entry_type == ProjectCostEntryType.ISSUE_MATERIALS
+            and entry.source_type == EntityType.PROJECT_ISSUE.value
+            and entry.project_id == data.project_id and (entry.notes or "") == data.notes):
+        from finance_integration import get_existing_ledger_id
+
+        move = db.query(StockMove).join(
+            AccountMove, AccountMove.source_id == StockMove.source_id,
+        ).filter(
+            AccountMove.id == entry.voucher_ref,
+            AccountMove.ledger_id == get_existing_ledger_id(db, account_id),
+            AccountMove.source_type == EntityType.PROJECT_ISSUE.value,
+            AccountMove.state == "posted",
+            AccountMove.date_l1 == data.issue_date,
+            StockMove.account_id == account_id,
+            StockMove.id == entry.source_id,
+            StockMove.source_type == EntityType.PROJECT_ISSUE.value,
+            StockMove.source_id == entry.id,
+        ).first()
+    if (move is None or move.product_id != data.product_id
+            or move.quantity_l1 != -data.quantity or move.move_date_l1 is None
+            or move.move_date_l1.date() != data.issue_date):
+        project_name = db.query(models.Project.name).filter(
+            models.Project.account_id == account_id,
+            models.Project.id == entry.project_id,
+        ).scalar()
+        label = f"「{project_name}」" if project_name else f"项目 #{entry.project_id}"
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            message=(f"已有{label}成本记录 #{entry.id}，"
+                     "未能匹配本次领用。本次未更正，也未再次出库。"),
+            data={"entry_id": entry.id, "project_id": entry.project_id},
+            ai_instruction=("STOP_RETRYING. 先核对原项目台账和凭证，同一笔改口不要换键另记。"
+                            "如需更正，先核实原记录和可用的更正方式。"),
+        )
+    return entry
 
 
 def _replay_idempotent_result(db: Any, entry, project) -> dict:
@@ -350,7 +395,7 @@ class CreateProjectIssue(Command):
             "提到声明单上会重复加载同一批实体。"),
         idempotency=IdempotencyDecl(
             key="data.idempotency_key",
-            source="领用输入契约的 idempotency_key：同账本同键命中已有归集行即重放"),
+            source="领用输入契约的 idempotency_key：同账本同键且领用事实一致才重放"),
         audit_waiver=(
             "本批只立契约与幂等；领用的 log_op 仍在 handler 内，"
             "文案迁移随审计一族另批进行。"),
@@ -361,8 +406,7 @@ class CreateProjectIssue(Command):
         data = self.data
         if data is None:
             return None
-        key = _normalize_idempotency_key(getattr(data, 'idempotency_key', None))
-        if not key:
+        if not data.idempotency_key:
             return None
         project = db.query(models.Project).filter(
             models.Project.id == data.project_id,
@@ -370,7 +414,7 @@ class CreateProjectIssue(Command):
         ).first()
         if project is None:
             return None
-        existing = _find_idempotent_entry(db, self.account_id, key)
+        existing = matching_project_issue(db, self.account_id, data)
         if existing is not None:
             return _replay_idempotent_result(db, existing, project)
         return None
@@ -386,7 +430,7 @@ class CreateProjectIssueHandler(CommandHandler):
         project = _get_project(db, cmd.account_id, data.project_id)
 
         idempotency_key = _normalize_idempotency_key(data.idempotency_key)
-        existing = _find_idempotent_entry(db, cmd.account_id, idempotency_key)
+        existing = matching_project_issue(db, cmd.account_id, data)
         if existing is not None:
             return _replay_idempotent_result(db, existing, project)
 
@@ -606,6 +650,74 @@ def _assert_hardware_entry_shape(data) -> None:
         raise _hardware_entry_invalid("labor_engagement（无票硬件不是人工）")
 
 
+def _is_unpaid_outsource(data: ProjectCostEntryCreate) -> bool:
+    return (data.entry_type == ProjectCostEntryType.OUTSOURCE_SERVICES
+            and data.channel == ProjectCostChannel.PAYABLE
+            and data.personal_advance_id is None)
+
+
+def _verify_unpaid_outsource_replay(db: Any, account_id: int,
+                                   data: ProjectCostEntryCreate, entry) -> bool:
+    """仅校验未付外包的同键重放；其它成本入口的原重放约定不变。"""
+    from finance_integration import get_existing_ledger_id
+
+    proposed = _is_unpaid_outsource(data)
+    move = None
+    lines = None
+    if entry.entry_type == ProjectCostEntryType.OUTSOURCE_SERVICES:
+        ledger_id = get_existing_ledger_id(db, account_id)
+        move = db.query(AccountMove).filter(
+            AccountMove.id == entry.voucher_ref, AccountMove.ledger_id == ledger_id,
+            AccountMove.source_type == EntityType.PROJECT_COST_ENTRY.value,
+            AccountMove.source_id == entry.id, AccountMove.state == "posted",
+        ).first()
+        if move is not None:
+            entries = db.query(
+                models.LedgerAccount.code, models.AccountMoveLine).join(
+                models.LedgerAccount, models.AccountMoveLine.ledger_account_id == models.LedgerAccount.id,
+            ).filter(models.AccountMoveLine.move_id == move.id,
+                     models.LedgerAccount.ledger_id == ledger_id).all()
+            lines = dict(entries)
+            if len(entries) != 2:
+                lines.pop(PRODUCTION_COST, None)
+    if not proposed and not (lines and ACCOUNTS_PAYABLE in lines):
+        return False
+
+    if (proposed and lines and set(lines) == {PRODUCTION_COST, ACCOUNTS_PAYABLE}
+            and entry.project_id == data.project_id and entry.amount_l1 == data.amount
+            and (entry.source_type, entry.source_id) == (data.source_type, data.source_id)
+            and (entry.notes or "") == pending_details_text(data.notes, data.entry_type)
+            and move.date_l1 == data.entry_date and data.withholding_tax_amount == 0):
+        cost, payable = lines[PRODUCTION_COST], lines[ACCOUNTS_PAYABLE]
+        if (cost.debit_l2 == payable.credit_l2 == entry.amount_l1
+                and cost.credit_l2 == payable.debit_l2 == 0
+                and payable.partner_id == data.partner_id
+                and payable.partner_type == (data.partner_type if data.partner_id is not None else None)):
+            return True
+
+    name = db.query(models.Project.name).filter(
+        models.Project.id == entry.project_id, models.Project.account_id == account_id,
+    ).scalar()
+    label = f"「{name}」" if name else f"项目 #{entry.project_id}"
+    raise BusinessError(
+        code=ErrorCode.DUPLICATE_ENTRY,
+        message=(f"已有{label}成本记录 #{entry.id}，未能匹配本次外包。"
+                 "本次未更正，也未新增成本或应付款。"),
+        data={"project_id": entry.project_id, "entry_id": entry.id},
+        ai_instruction=("STOP_RETRYING. 请先核对同账本原项目、外包应付款和凭证；"
+                        "同一笔改口不要换键另记。"),
+    )
+
+
+def existing_unpaid_outsource(db: Any, account_id: int, data: ProjectCostEntryCreate) -> dict | None:
+    """只读：查明确匹配的原外包凭证；改口须停下核对。"""
+    entry = _find_idempotent_entry(db, account_id, _normalize_idempotency_key(data.idempotency_key))
+    if entry is not None and _verify_unpaid_outsource_replay(db, account_id, data, entry):
+        return {"entry_id": entry.id, "project_id": entry.project_id, "voucher_ref": entry.voucher_ref,
+                "amount": entry.amount_l1}
+    return None
+
+
 @dataclass
 class CreateProjectCostEntry(Command):
     data: ProjectCostEntryCreate = None
@@ -642,6 +754,7 @@ class CreateProjectCostEntry(Command):
             return None
         existing = _find_idempotent_entry(db, self.account_id, key)
         if existing is not None:
+            _verify_unpaid_outsource_replay(db, self.account_id, data, existing)
             return _replay_idempotent_result(db, existing, project)
         return None
 
@@ -671,6 +784,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
         idempotency_key = _normalize_idempotency_key(data.idempotency_key)
         existing = _find_idempotent_entry(db, cmd.account_id, idempotency_key)
         if existing is not None:
+            _verify_unpaid_outsource_replay(db, cmd.account_id, data, existing)
             return _replay_idempotent_result(db, existing, project)
 
         advance = None
@@ -824,6 +938,8 @@ class CreateProjectCostEntryHandler(CommandHandler):
             credit_text = f"贷方 {credit_code}"
             hint_text = (f"已计入 {PRODUCTION_COST} 生产成本 {amount}，贷方 {credit_code}；"
                          "一次性劳务与长期雇佣的判定依据已随业务事实记录保存。")
+            if _is_unpaid_outsource(data):
+                hint_text = f"已记外包成本 {amount}（借 4001、贷 2202），尚未付款。"
         else:
             credit_text = (f"沿用个人垫付单 {advance.advance_no} 的凭证 #{entry.voucher_ref}，"
                            f"未重复过账")

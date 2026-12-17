@@ -8,13 +8,13 @@
 """
 from __future__ import annotations
 
-TOOL_COUNT = 141
+TOOL_COUNT = 142
 WRITE_COUNT = 92
 
 TOOL_INVENTORY = """\
 ## 全量工具按动线归组
 
-共 141 个工具：写 92 / 读 49。这里只给名字和归组——按顺序看，同一步该用哪几个就在一起。参数、合法值、返回结构以运行时契约为准，不在这张图上。
+共 142 个工具：写 92 / 读 50。这里只给名字和归组——按顺序看，同一步该用哪几个就在一起。参数、合法值、返回结构以运行时契约为准，不在这张图上。
 
 **开工：上下文与合法值**（7）
 
@@ -65,14 +65,14 @@ TOOL_INVENTORY = """\
 `create_recurring_expense_plan` · `list_recurring_expense_plans`
 `list_recurring_expense_gaps` · `decide_recurring_expense_period`
 
-**结算：收款、付款、往来余额、应收核销**（10）
+**结算：收款、付款、往来余额、应收核销**（11）
 
 钱进钱出与往来对账。
 
 `create_receipt` · `reverse_receipt` · `list_receipts` · `create_payment`
-`reverse_payment` · `list_payments` · `list_partner_balances`
-`apply_receivable_reconciliation` · `revert_receivable_reconciliation`
-`list_journal_entries`
+`reverse_payment` · `list_payments` · `get_partner_direct_bank_period`
+`list_partner_balances` · `apply_receivable_reconciliation`
+`revert_receivable_reconciliation` · `list_journal_entries`
 
 **垫付与个人往来**（14）
 
@@ -85,9 +85,9 @@ TOOL_INVENTORY = """\
 `create_personal_txn` · `update_personal_txn` · `delete_personal_txn`
 `list_personal_transactions`
 
-**银行与现金：流水登记、性质确认、红冲**（8）
+**银行流水与手工现金历史**（8）
 
-银行/现金的每一笔进出。
+银行流水按回单登记和定性；手工现金新建和编辑未开放，只查历史，不转记银行。
 
 `create_bank_entry` · `create_bank_transaction` · `recognize_bank_transaction`
 `reverse_bank_transaction` · `list_bank_transactions` · `create_cash_flow`

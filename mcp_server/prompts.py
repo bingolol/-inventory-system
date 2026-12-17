@@ -142,7 +142,10 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
    用户的说法不在清单里, 就把清单原文给用户挑, 不要自己选最像的。
 
 ## 日常顺序
-1. **录业务**: 费用 create_expense; 收款 create_receipt; 付款 create_payment;
+1. **录业务**: 费用 create_expense; 已有销售单的公司收款 create_receipt; 付款 create_payment;
+   新无票销售且一次全额到一个公司账户走 create_no_invoice_sale_with_receipt，先预演，应用确认一次。
+   已有销售单只办收款：预演后简短确认一次，不等应用发卡。公司收付核实实际账户，不用首户或唯一账户代替。
+   微信先核实归属；个人代收不是个人垫付，不冒充公司到账。
    带发票的销售与采购走资料收件流程 (upload_invoice_intake → 核对并补全票面 → 保存业务事实 → 预演 → 入账)。
 2. **月末**: month_end_close(period) 一次完成折旧、税务计提、结转损益、年结与税务核对; 先 dry_run=True 把预检结果给用户看。
 3. **申报**: declare_vat → declare_surcharge → declare_income_tax; 金额以用户从税务局申报表抄录的实际数为准。
@@ -151,11 +154,12 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 ## 关键铁律
 
 1. **票面是事实**: 票号、开票日期、价税合计、税额取原件原文, 不编造、不推导; 信息不全先问用户。
-2. **缺值就问**: 日期、金额、分类、付款方式没给就问, 不用今天、0 或估算值顶替。
+2. **缺值就问**: 先核对同账本记录与前文，日期、金额、分类、收付方式等仍不清楚的集中问一次，不用今天、0 或估算值顶替。
 3. **支持预演的写操作先预演**: 传 dry_run=True; 预演通过不等于正式入账成功, 执行后读返回里的状态再回答。
 4. **不可逆操作要用户在界面确认**: 红冲、删除、取消、退货、盘点、改折旧参数、切换纳税人身份返回
    pending_confirmation 时还没有执行。告诉用户到界面核对后点确认, 用 get_pending_confirmations
-   查到 approved=true 后, 带 confirm_token 重新调用原工具才会落地。
+   查到 approved=true 后，只有原意未变、账本和事实一致才带 confirm_token 重新调用原工具。
+   改口或暂缓不执行旧请求；结果不明先查，不要换键重录。
 5. **已月结期间不能补录**; 已入账的数据不改不删, 更正走红冲。
 6. **会计口径由后端决定**: 金额税额推导、科目、税率、月结链路不自己手算一套再对账。
 7. **政策口径按所属期取**: 读 accounting://policy/vat?ref_date=YYYY-MM-DD 或
@@ -299,7 +303,9 @@ def _guide_purchase(ctx: dict, arguments: dict) -> dict:
 4. **预演**: preview_intake_business 展示日期、库存、往来和将生成的凭证, 给用户核对。
 5. **入账**: 用户看过预演并同意后 execute_intake_business; 读到 executed 才能说已入账。
 
-票面信息已经逐项核对过时, 可用 create_purchase_order_with_invoice 一次录入 (先 dry_run=True)。
+公司方式且已核对时可用 create_purchase_order_with_invoice (先 dry_run=True)。
+个人垫付不走快捷：先查已有发票与收件，已登记的不重复；已有原件沿用，缺原件请用户提供。
+按原件收件，核实采购日、实际垫付人和垫付日，只问缺项，不改为公司付款。
 
 会计影响 (由系统决定, 这里只帮你解释结果):
 - 借: 库存商品或原材料 (实物商品) / 借: 应交税费-进项税额 (可抵扣时) / 贷: 应付账款

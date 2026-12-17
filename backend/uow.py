@@ -18,6 +18,18 @@ logger = logging.getLogger("inventory")
 # 用 ContextVar 而不是模块布尔量：sync 路由跑在线程池 worker 里，worker 线程
 # 会被复用，token 级 reset 保证不跨请求泄漏。
 _in_uow = contextvars.ContextVar("in_unit_of_work", default=False)
+_ROLLBACK_ONLY = "_uow_rollback_only_error"
+
+
+def mark_rollback_only(db: Session, error: Exception) -> None:
+    """当前事务已不能安全提交；由最外层 UoW 回滚，保留第一条失败原因。"""
+    db.info.setdefault(_ROLLBACK_ONLY, error)
+
+
+def _raise_if_rollback_only(db: Session) -> None:
+    error = db.info.get(_ROLLBACK_ONLY)
+    if error is not None:
+        raise error
 
 
 def begin_immediate(db: Session) -> None:
@@ -53,16 +65,20 @@ def unit_of_work(db: Session):
        提交点，内层不 commit 也不 rollback
     """
     if _in_uow.get():
+        _raise_if_rollback_only(db)
         yield db
         return
     token = _in_uow.set(True)
     try:
         yield db
+        # 外层即使捕获了须终止事务的错误，也不能把随后的操作另开事务后提交。
+        _raise_if_rollback_only(db)
         db.commit()
     except Exception:
         db.rollback()
         raise
     finally:
+        db.info.pop(_ROLLBACK_ONLY, None)
         _in_uow.reset(token)
 
 

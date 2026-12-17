@@ -53,15 +53,21 @@ def _require_active_transaction(cmd, db) -> None:
 def _require_category_in_direction(cmd, db) -> None:
     """分类必须属于当前收支方向的合法集合。
 
-    更新未传 type 时按原行方向判定；未传 category 则本次不改分类，不校验——
-    「没改」和「改成非法值」是两件事。这是该规则的唯一实现，路由不再自行校验。
+    改方向时也要核验实际会沿用的旧分类，不能把“餐饮支出”变成“餐饮收入”。
+    未改方向且未改分类的旧记录仍可只改其他字段；新建保留原有未分类语义。
     """
     category = cmd.category
-    if not category:
-        return
     direction = cmd.type
-    if direction is None:
-        direction = _load_active_transaction(cmd, db).type
+    if isinstance(cmd, UpdatePersonalTransaction):
+        old = _load_active_transaction(cmd, db)
+        direction = cmd.type if cmd.type is not None else old.type
+        if not category:
+            if direction == old.type:
+                return
+            if category is None:
+                category = old.category
+    elif not category:
+        return
     allowed = (PERSONAL_INCOME_CATEGORIES if direction == "income"
                else PERSONAL_EXPENSE_CATEGORIES)
     if category in allowed:

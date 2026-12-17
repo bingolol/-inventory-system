@@ -108,7 +108,9 @@ class Test工具契约登记:
         assert repay["required"] == ["advance_id", "amount", "repayment_date"]
         assert repay["additionalProperties"] is False
         assert set(repay["properties"]) == {"advance_id", "amount", "repayment_date",
-                                            "bank_account_id", "description", "dry_run"}
+                                            "bank_account_id", "description", "request_id", "dry_run"}
+        assert "手工现金未开放" in repay["properties"]["bank_account_id"]["description"]
+        assert "同一笔" in repay["properties"]["request_id"]["description"]
 
         allocate = templates["allocate_repayment"]["inputSchema"]
         assert allocate["required"] == ["repayment_id", "allocations"]

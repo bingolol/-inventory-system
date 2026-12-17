@@ -250,10 +250,10 @@ class Test收付款月结与正常入账:
     def test_正常录入生成相同凭证行(self, client, db, kind):
         first = _create_expense(client) if kind == "payment" else _create_sale(client)
         second = _create_expense(client) if kind == "payment" else _create_sale(client)
-        bank_id = _seed_bank(client) if kind == "payment" else None
+        bank_id = _seed_bank(client)
         path = "/api/payments" if kind == "payment" else "/api/receipts"
         http_payload = (_payment_payload(first, bank_account_id=bank_id) if kind == "payment"
-                        else _receipt_payload(first))
+                        else _receipt_payload(first, bank_account_id=bank_id))
         response = client.post(path, headers=HEADERS, json=http_payload)
         assert response.status_code == 200, response.text
         http_id = get_entity_id(response.json())
@@ -274,8 +274,9 @@ class Test收付款月结与正常入账:
 
 class Test执行中失败不留半笔:
     @pytest.mark.parametrize("entry", ["http", "mcp"])
-    def test_付款过账失败时整笔回滚(self, client, db, entry):
+    def test_付款过账失败时整笔回滚(self, client, db, entry, monkeypatch):
         expense_id = _create_expense(client)
+        bank_id = _seed_bank(client) if entry == "mcp" else None
         payments_before = _count(client, "payment")
         moves_before = _move_count(client)
         if entry == "http":
@@ -284,9 +285,16 @@ class Test执行中失败不留半笔:
             assert response.status_code == 422, response.text
             assert _error(response)["code"] == ErrorCode.VALIDATION_ERROR.value
         else:
+            from commands import cash_commands
+
+            def reject_voucher(*args):
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR, data={"details": "测试强制拒绝付款凭证"})
+            monkeypatch.setattr(cash_commands, "post_journal", reject_voucher)
             _set_account()
-            error = _mcp_error("payment", _mcp_payload("payment", expense_id))
+            error = _mcp_error("payment", _mcp_payload("payment", expense_id, bank_account_id=bank_id))
             assert error.code is ErrorCode.VALIDATION_ERROR
+            assert "测试强制拒绝付款凭证" in error.message
         assert _count(client, "payment") == payments_before
         assert _move_count(client) == moves_before
 
@@ -296,7 +304,7 @@ class Test收付款工具不得改写或丢弃入参:
     def test_调用方字典不被修改(self, client, db, kind):
         entity_id = _create_expense(client) if kind == "payment" else _create_sale(client)
         _set_account()
-        payload = _mcp_payload(kind, entity_id, dry_run=True)
+        payload = _mcp_payload(kind, entity_id, dry_run=True, bank_account_id=_seed_bank(client))
         snapshot = dict(payload)
         _call_mcp(kind, payload)
         assert payload == snapshot
@@ -316,10 +324,32 @@ class Test收付款工具不得改写或丢弃入参:
     def test_收款方式必须透传(self, client, db):
         sale_id = _create_sale(client)
         _set_account()
+        bank_id = _seed_bank(client)
         result = tools.create_receipt(_mcp_payload(
-            "receipt", sale_id, receipt_method="private_advance"))
+            "receipt", sale_id, receipt_method="company", bank_account_id=bank_id))
         assert result["ok"] is True, result
+        assert result["result"]["data"]["receipt_method"] == "company"
+        assert result["result"]["data"]["bank_account_id"] == bank_id
+
+    def test_个人代收不得冒充垫付但可读旧收款(self, client, db):
+        sale_id = _create_sale(client)
+        _set_account()
+        payload = _mcp_payload("receipt", sale_id, receipt_method="private_advance",
+                               idempotency_key=_tag())
+        for dry_run in (True, False):
+            error = _mcp_error("receipt", {**payload, "dry_run": dry_run})
+            assert error.code is ErrorCode.VALIDATION_ERROR
+            assert "个人代收" in error.ai_instruction
+            assert _count(client, "receipt") == 0
+
+        # 网页兼容旧事实；MCP 只读回原记录，不得改为公司收款或另录一笔。
+        previous = client.post("/api/receipts", headers=HEADERS, json=payload)
+        assert previous.status_code == 200, previous.text
+        result = tools.create_receipt(payload)
+        assert result["ok"] is True and result["result"]["_idempotent"] is True
+        assert result["result"]["entity_id"] == get_entity_id(previous.json())
         assert result["result"]["data"]["receipt_method"] == "private_advance"
+        assert _count(client, "receipt") == 1
 
 
 class Test收付款工具契约:

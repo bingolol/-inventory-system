@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import models
-from enums import ENUM_LABELS, OrderStatus
+from enums import ENUM_LABELS, OrderSourceKind, OrderStatus
 from events import emit
 from domain.sale_order import SaleOrderDomain
 from commands.orders._invoice_lines import reject_duplicate_products
@@ -68,6 +68,101 @@ def locked_reverse_cost(move, source_type: str, source_id: int, product_id: int)
             ),
         )
     return unit_cost
+
+
+def _check_return_documents(db, ledger_id, previous, vat_code):
+    """逐单核对历史凭证，不能把缺凭证、别的科目或待核对的价税当作本次的舍入尾差。"""
+    from account_codes import ACCOUNTS_RECEIVABLE, MAIN_BUSINESS_INCOME
+    from utils.price import minus
+
+    if not previous:
+        return
+    move, line, account = models.AccountMove, models.AccountMoveLine, models.LedgerAccount
+    rows = db.query(move.source_id, move.id, account.code, line.debit_l2, line.credit_l2).join(
+        line, line.move_id == move.id).join(account, account.id == line.ledger_account_id).filter(
+        move.ledger_id == ledger_id, account.ledger_id == ledger_id,
+        move.source_type == EntityType.SALE_RETURN.value, move.source_id.in_(previous),
+        move.state == "posted", account.code.in_([ACCOUNTS_RECEIVABLE, MAIN_BUSINESS_INCOME, vat_code]),
+    ).all()
+    seen = {}
+    for document_id, move_id, code, debit, credit in rows:
+        by_move = seen.setdefault(document_id, {})
+        by_move.setdefault(move_id, {}).setdefault(code, []).append((debit, credit))
+    for document_id, (gross, net) in previous.items():
+        vouchers = seen.get(document_id, {})
+        if len(vouchers) == 1:
+            lines = next(iter(vouchers.values()))
+            expected = {ACCOUNTS_RECEIVABLE: (0, gross), MAIN_BUSINESS_INCOME: (net, 0),
+                        vat_code: (minus(gross, net), 0)}
+            if all(lines.get(k, [(0, 0)]) == [v] for k, v in expected.items()):
+                continue
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "原退货单与已过账凭证价税不一致，请先核对，不自动补差。"},
+        )
+
+
+def _unbilled_line_return(db, account_id, order, line, order_total, order_tax, taxpayer_type):
+    """单一库存商品，无票又未补票：用 #104 累计数量分摊原价税，减去已经实际冲回的金额。
+
+    退货单头是含税金额，行是未税金额。老批次按原数据扣除，不重算、不改旧单；
+    一旦已有票据，不在这里替代原票据口径。
+    """
+    from sqlalchemy.orm import selectinload
+
+    from accounting_engine import AccountingEngine
+    from account_codes import VAT_OUTPUT, VAT_SMALL_SCALE
+    from enums import TaxpayerType
+    from finance_integration import get_or_create_ledger_id
+    from services.return_allocation import prior_allocation
+    from utils.price import minus, without_tax_from
+
+    item = order.items[0]
+    prior = prior_allocation(db, account_id, EntityType.SALE_ORDER.value,
+                             order.id, item.product_id)
+    ledger_id = get_or_create_ledger_id(db, account_id)
+    previous = db.query(models.SaleReturn).options(
+        selectinload(models.SaleReturn.items)
+    ).filter_by(ledger_id=ledger_id,
+                original_order_id=order.id).all()
+
+    def inconsistent():
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "无法核对原销售及历次退货的数量或价税，请先核对原单和退货记录。"},
+        )
+
+    prior_qty = 0
+    prior_gross = prior_net = Decimal("0")
+    amounts = {}
+    for document in previous:
+        if len(document.items) != 1:
+            inconsistent()
+        row = document.items[0]
+        if (row.product_id != item.product_id or row.quantity_l1 <= 0
+                or not 0 <= row.total_price_l1 <= document.total_with_tax_l1):
+            inconsistent()
+        prior_qty += row.quantity_l1
+        prior_gross += document.total_with_tax_l1
+        prior_net += row.total_price_l1
+        amounts[document.id] = document.total_with_tax_l1, row.total_price_l1
+    if prior_qty != prior["quantity"]:
+        inconsistent()
+
+    vat_code = VAT_SMALL_SCALE if taxpayer_type == TaxpayerType.SMALL_SCALE else VAT_OUTPUT
+    _check_return_documents(db, ledger_id, amounts, vat_code)
+    cumulative = prior_qty + line["quantity_l1"]
+    if cumulative > item.quantity_l1:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"累计退货数量 {cumulative} 超过原数量 {item.quantity_l1}；请核对已退货记录"},
+        )
+    target = AccountingEngine().cumulative_return_target
+    gross = minus(target(order_total, item.quantity_l1, cumulative), prior_gross)
+    tax = minus(target(order_tax, item.quantity_l1, cumulative), minus(prior_gross, prior_net))
+    if not 0 <= tax <= gross:
+        inconsistent()
+    return without_tax_from(gross, tax), tax
 
 
 def return_sale_order(db, account_id, operator, order_id, return_date, reason, items,
@@ -240,6 +335,18 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         expected_tax = (order_tax * tax_ratio).quantize(Q2, rounding=ROUND_HALF_UP)
     else:
         expected_tax = Decimal('0')
+    if (order.source_type == OrderSourceKind.NO_INVOICE
+            and original_invoice is None and red_invoice is None
+            and len(order.items) == len(reverse_plan) == len(return_lines) == 1
+            and order_total > 0 and 0 <= order_tax <= order_total
+            and order.items[0].total_price_l1 == order_revenue
+            and not db.query(models.Invoice.id).filter_by(
+                account_id=account_id, direction="out",
+                related_order_type=EntityType.SALE_ORDER.value, related_order_id=order.id,
+            ).first()):
+        total_revenue_ret, expected_tax = _unbilled_line_return(
+            db, account_id, order, return_lines[0], order_total, order_tax, taxpayer_type)
+        return_lines[0]["total_price_l1"] = total_revenue_ret
     tax_amount_ret = expected_tax
     actual_tax = None
     tax_difference = None

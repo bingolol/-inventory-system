@@ -187,11 +187,54 @@ def test_assistant_reads_same_report_and_pending_issues_as_software(client):
     assert result == response.json()
 
 
-def test_formal_borrowings_advances_and_reserves_are_not_overwritten_by_zero(client):
-    for code, amount in [('2001', '100.01'), ('2203', '20.02'), ('3002', '30.03'), ('3101', '40.04')]:
-        result = client.post('/api/cash-flows/transactions', json={'type': 'inflow', 'amount': amount,
-            'flow_category': 'financing', 'transaction_date': '2026-07-10', 'counter_account_code': code}, headers=headers())
-        assert result.status_code == 200, result.text
+def _given_historical_cash(db, day, amount, *, direction, category, item_code,
+                           counter_code=None):
+    """仅置入虚构的旧流水/凭证；不经过任何现金写入口或会计分录生成命令。"""
+    import models
+    from finance_integration import get_or_create_ledger_id
+    from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+
+    account_id = get_account_id()
+    when = datetime.fromisoformat(day)
+    amount = Decimal(amount)
+    row = models.CashFlowTransaction(
+        account_id=account_id, type=direction, amount_l1=amount,
+        flow_category_l2=category, cash_flow_item_code_l2=item_code,
+        transaction_date_l1=when, description='虚构历史流水，只读报表夹具',
+        is_reversed=False,
+    )
+    db.add(row)
+    db.flush()
+    row_id = row.id
+    if counter_code is not None:
+        ledger = get_or_create_ledger_id(db, account_id)
+        move = AccountMove(
+            ledger_id=ledger, move_type=EntityType.CASH_FLOW.value,
+            date_l1=when.date(), state='posted',
+            source_type=EntityType.CASH_FLOW.value, source_id=row_id,
+            amount_total_l2=amount, is_reversal=False,
+        )
+        db.add(move)
+        db.flush()
+        # 历史现金夹具明确是库存现金，不假冒是银行收付。
+        debit_code, credit_code = ('1001', counter_code) if direction == 'inflow' else (counter_code, '1001')
+        for code, debit, credit in ((debit_code, amount, Decimal('0')),
+                                    (credit_code, Decimal('0'), amount)):
+            account = db.query(LedgerAccount).filter_by(ledger_id=ledger, code=code).one()
+            db.add(AccountMoveLine(move_id=move.id, ledger_account_id=account.id,
+                                   debit_l2=debit, credit_l2=credit,
+                                   amount_residual_l2=amount))
+    db.commit()
+    return row_id
+
+
+def test_formal_borrowings_advances_and_reserves_are_not_overwritten_by_zero(client, db):
+    for code, amount, category, item in (
+        ('2001', '100.01', 'financing', 'CF14'), ('2203', '20.02', 'operating', 'CF01'),
+        ('3002', '30.03', 'financing', 'CF15'), ('3101', '40.04', 'financing', 'CF15'),
+    ):
+        _given_historical_cash(db, '2026-07-10', amount, direction='inflow',
+                               category=category, item_code=item, counter_code=code)
     report = client.get('/api/financial-reports/cwbb-xqykjzz',
         params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers()).json()
     rows = {row['line_no']: row for row in report['balance_sheet']}
@@ -205,10 +248,9 @@ def test_formal_borrowings_advances_and_reserves_are_not_overwritten_by_zero(cli
     assert cash[1]['period_amount'] == 20.02
 
 
-def test_unclassified_financial_expense_shows_pending_interest_instead_of_zero(client):
-    result = client.post('/api/cash-flows/transactions', json={'type': 'outflow', 'amount': '12.34',
-        'flow_category': 'operating', 'transaction_date': '2026-07-10', 'counter_account_code': '6603'}, headers=headers())
-    assert result.status_code == 200, result.text
+def test_unclassified_financial_expense_shows_pending_interest_instead_of_zero(client, db):
+    _given_historical_cash(db, '2026-07-10', '12.34', direction='outflow',
+                           category='operating', item_code='CF06', counter_code='6603')
     response = client.get('/api/financial-reports/cwbb-xqykjzz',
         params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers())
     assert response.status_code == 200, response.text
@@ -268,11 +310,12 @@ def test_company_fixed_asset_payment_is_investing_cash_flow(client):
     assert cash[12]['period_amount'] == 113.00
 
 
-def test_cash_refunds_keep_negative_sign_in_payment_and_receipt_rows(client):
-    for direction, code, amount in [('inflow', '1403', '20.00'), ('outflow', '6001', '5.00')]:
-        result = client.post('/api/cash-flows/transactions', json={'type': direction, 'amount': amount,
-            'flow_category': 'operating', 'transaction_date': '2026-07-10', 'counter_account_code': code}, headers=headers())
-        assert result.status_code == 200, result.text
+def test_historical_cash_flow_report_keeps_opposite_directions_signed(client, db):
+    # 只读历史报表中的相反资金方向。既不退款，也不对旧流水做任何更正。
+    _given_historical_cash(db, '2026-07-10', '20.00', direction='inflow',
+                           category='operating', item_code='CF03', counter_code='1403')
+    _given_historical_cash(db, '2026-07-10', '5.00', direction='outflow',
+                           category='operating', item_code='CF01', counter_code='6001')
     report = client.get('/api/financial-reports/cwbb-xqykjzz', params={'report_type': 'quarterly',
         'date': '2026-09-30'}, headers=headers()).json()
     rows = {row['line_no']: row for row in report['cash_flow_statement']}
@@ -304,16 +347,17 @@ def test_unclassified_administrative_advance_does_not_claim_detail_is_zero(clien
     assert report['precheck']['ready'] is False
 
 
-def test_cash_flow_transaction_list_accepts_date_range(client):
+def test_cash_flow_transaction_list_accepts_date_range(client, db):
     """GET /api/cash-flows/transactions 的日期由 DateRange 解析成 datetime，不得再按字符串解析。"""
-    created = client.post('/api/cash-flows/transactions', json={'type': 'inflow', 'amount': '10.00',
-        'flow_category': 'operating', 'transaction_date': '2026-07-10', 'counter_account_code': '6001'},
-        headers=headers())
-    assert created.status_code == 200, created.text
+    inside = _given_historical_cash(db, '2026-07-10', '10.00', direction='inflow',
+                                    category='operating', item_code='CF01')
+    _given_historical_cash(db, '2026-06-30', '11.00', direction='inflow',
+                           category='operating', item_code='CF01')
     response = client.get('/api/cash-flows/transactions',
         params={'start_date': '2026-07-01', 'end_date': '2026-07-31'}, headers=headers())
     assert response.status_code == 200, response.text
     assert response.json()['total'] == 1
+    assert [item['id'] for item in response.json()['items']] == [inside]
 
 
 def _report_anchor(report):
@@ -332,13 +376,9 @@ def _trace_total(trace):
     return sum((Decimal(item['amount']) for item in trace['components']), Decimal('0'))
 
 
-def test_report_page_trace_returns_components_for_key_rows_and_unknown_for_no_key_rows(client):
-    revenue = client.post('/api/cash-flows/transactions', json={
-        'type': 'inflow', 'amount': '1000.00', 'flow_category': 'operating',
-        'transaction_date': '2026-09-10', 'counter_account_code': '6001',
-        'description': '虚构销售收款',
-    }, headers=headers())
-    assert revenue.status_code == 200, revenue.text
+def test_report_page_trace_returns_components_for_key_rows_and_unknown_for_no_key_rows(client, db):
+    _given_historical_cash(db, '2026-09-10', '1000.00', direction='inflow',
+                           category='operating', item_code='CF01', counter_code='6001')
     expense = client.post('/api/expenses', json={
         "functional_category": '管理费用',
         'category': '房租', 'amount': '200.00', 'expense_date': '2026-09-10',
@@ -370,13 +410,9 @@ def test_report_page_trace_returns_components_for_key_rows_and_unknown_for_no_ke
     assert any(item['code'] == 'no_components' for item in zero_row['unknowns'])
 
 
-def test_trace_params_from_fill_list_match_direct_trace(client):
-    revenue = client.post('/api/cash-flows/transactions', json={
-        'type': 'inflow', 'amount': '888.00', 'flow_category': 'operating',
-        'transaction_date': '2026-09-11', 'counter_account_code': '6001',
-        'description': '虚构销售收款',
-    }, headers=headers())
-    assert revenue.status_code == 200, revenue.text
+def test_trace_params_from_fill_list_match_direct_trace(client, db):
+    _given_historical_cash(db, '2026-09-11', '888.00', direction='inflow',
+                           category='operating', item_code='CF01', counter_code='6001')
     report = client.get('/api/financial-reports/cwbb-xqykjzz',
         params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers()).json()
     anchor = _report_anchor(report)
@@ -401,12 +437,8 @@ def test_cash_flow_trace_uses_bank_and_cash_transaction_sources(client, db):
     assert bank.status_code == 200, bank.text
     _create_confirmed_bank_entry(db, bank.json()['id'], 'interest_income', '50.00',
                                  '2026-09-12', 'CF02')
-    cash = client.post('/api/cash-flows/transactions', json={
-        'type': 'inflow', 'amount': '100.00', 'flow_category': 'operating',
-        'transaction_date': '2026-09-13', 'counter_account_code': '6001',
-        'description': '虚构现金销售',
-    }, headers=headers())
-    assert cash.status_code == 200, cash.text
+    _given_historical_cash(db, '2026-09-13', '100.00', direction='inflow',
+                           category='operating', item_code='CF01', counter_code='6001')
     report = client.get('/api/financial-reports/cwbb-xqykjzz',
         params={'report_type': 'quarterly', 'date': '2026-09-30'}, headers=headers()).json()
     anchor = _report_anchor(report)

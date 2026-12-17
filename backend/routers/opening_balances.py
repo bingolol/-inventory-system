@@ -50,8 +50,8 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
     if all(f == Decimal('0') for f in numeric_fields):
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "期初余额全部为 0，请确认是否遗漏了数据。若确实为 0，请至少填写一项非零记录。"},
-            ai_instruction="STOP_RETRYING. 全零期初通常意味着漏传数据，请与用户逐项核对余额后再提交。",
+            data={"details": "期初余额全部为 0，本次未登记。若新账确实从零开始，跳过期初，直接记第一笔实际业务。"},
+            ai_instruction="STOP_RETRYING. 若遗漏余额，请核实后再填。已确认新账全零就跳过，别重复询问或虚填非零金额。",
         )
     cmd = CreateOpeningBalance(
         account_id=account_id,

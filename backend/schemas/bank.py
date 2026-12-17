@@ -1,6 +1,6 @@
 """银行账户/流水 Schema"""
 
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, PrivateAttr, field_validator, model_validator
 from typing import Optional, List
 from datetime import datetime
 from decimal import Decimal
@@ -75,7 +75,23 @@ class BankTransactionBase(BaseModel):
 
 
 class BankTransactionCreate(BankTransactionBase):
-    pass
+    # 保留原解析只为旧请求号查重。日期格式的内部判据不作为 API 可写字段。
+    _calendar_input: bool = PrivateAttr(default=True)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _calendar_origin(cls, values, handler):
+        parsed = handler(values)
+        if isinstance(values, dict):
+            source = values.get("transaction_date")
+            if isinstance(source, (int, float, Decimal, str)):
+                text = source.strip() if isinstance(source, str) else ""
+                parsed._calendar_input = len(text) >= 10 and text[4] == "-" and text[7] == "-"
+        return parsed
+
+    @property
+    def calendar_input(self) -> bool:
+        return self._calendar_input
 
 
 class BankBalanceBasis(BaseModel):

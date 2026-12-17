@@ -40,8 +40,12 @@ def test_every_write_tool_exposes_dry_run():
         assert dry_run["type"] == "boolean", operation
         assert dry_run["default"] is False, operation
         assert "dry_run" not in schema.get("required", []), operation
-        assert dry_run["description"] == sentence, operation
-        assert sentence in template["description"], operation
+        expected = sentence
+        if operation == "create_no_invoice_sale_with_receipt":
+            expected = tools._ATOMIC_DRY_RUN_SENTENCE
+            assert "先申请应用确认" in expected and sentence not in template["description"]
+        assert dry_run["description"] == expected, operation
+        assert expected in template["description"], operation
 
 
 def _prepared_no_invoice_sale(spec, monkeypatch):
@@ -70,7 +74,19 @@ def test_every_batch_tool_preview_states_accounting_impact(client, fresh_tables,
         spec = specs[operation]
         assert spec.hint.strip(), operation
 
-        if operation == "create_no_invoice_sale":
+        if operation == "add_bank_account":
+            # 开户预演现在与正式共用必填项与账本；不能再给空入参宣称预演成功。
+            from models import BankAccount
+            monkeypatch.setattr(account_context, "_current_account_id", 0)
+            identity = tools.get_connection_context({})["identity"]
+            tools.set_current_account({"account_id": get_account_id(),
+                                       "instance_id": identity["instance_id"]})
+            args = {"bank_name": "模拟开户预演", "account_number": "SYN-ONLY-PREVIEW"}
+            count = db.query(BankAccount).count()
+            preview = spec.preview(spec.prepare(args))
+            assert preview.extra["request"] == args
+            assert db.query(BankAccount).count() == count
+        elif operation == "create_no_invoice_sale":
             arguments, prepared = _prepared_no_invoice_sale(spec, monkeypatch)
             orders_before = db.query(SaleOrder).count()
             preview = spec.preview(prepared)
@@ -79,6 +95,10 @@ def test_every_batch_tool_preview_states_accounting_impact(client, fresh_tables,
             receipt = tools.create_no_invoice_sale(arguments)
             assert receipt["ok"] is True
             assert receipt["accounting_hint"] == preview.accounting_hint
+        elif operation in ("save_report_version", "confirm_explanation_draft"):
+            # 这两项必须凭已选账本及真实指纹/草稿核对，不能用空参数预演。
+            # 具体 request 与会计提示在 test_mcp_first_report_preview 通过真实 MCP 核验。
+            continue
         else:
             preview = spec.preview({"arguments": {}})
         assert preview.accounting_hint == spec.hint, operation

@@ -4,13 +4,12 @@ from sqlalchemy.orm import Session
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from events import emit
-from errors import BusinessError, ErrorCode
 from models_reporting import ReportVersion
 from schemas.report_contract import SourceLinkInput
 from schemas.report_version import ReportVersionCreate
 from services.report_contract import add_source_links
 from services.report_trace import build_version_source_chain, version_source_target_key
-from services.report_versions import current_report, report_fingerprint, version_detail
+from services.report_versions import report_fingerprint, require_current_report_for_save, version_detail
 
 
 @dataclass
@@ -24,9 +23,7 @@ class SaveReportVersionHandler(CommandHandler):
     def handle(self, cmd: SaveReportVersion, db: Session) -> dict:
         """保存口径与快照，并把该版所有可下钻行的来源链一次性落库；不写分录、不覆盖旧报送。"""
         data = ReportVersionCreate.model_validate(cmd.data)
-        report = current_report(db, cmd.account_id, data.report_type, data.date.isoformat())
-        if report_fingerprint(report) != data.expected_fingerprint:
-            raise BusinessError(code=ErrorCode.REPORT_VERSION_STALE)
+        report = require_current_report_for_save(db, cmd.account_id, data)
         version = ReportVersion(account_id=cmd.account_id, report_type=data.report_type,
             reference_date=data.date.isoformat(), period_start=report['period_start'], period_end=report['period_end'],
             basis_note=data.basis_note.strip(), snapshot=report, snapshot_sha256=report_fingerprint(report))

@@ -718,30 +718,44 @@ def create_explanation(db: Session, account_id: int, data, operator: str) -> dic
 
 
 def update_explanation(db: Session, account_id: int, explanation_id: int, data) -> dict:
+    from uow import begin_immediate
+    begin_immediate(db)
     row = _load_explanation(db, account_id, explanation_id)
     if row.status != 'draft':
         raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
                             data={'details': '只有 draft 状态可编辑；confirmed 后请新增修订'})
     if row.revision != data.expected_revision:
         raise BusinessError(code=ErrorCode.TODO_STALE)
-    if data.title is not None:
-        row.title = data.title
-    if data.body_markdown is not None:
-        row.body_markdown = data.body_markdown
-    if data.body_plain is not None:
-        row.body_plain = data.body_plain
+    # 修改标题或任一正文后，先前核对的是另一份文字，不能沿用旧确认。
+    changed = False
+    for field in ("title", "body_markdown", "body_plain"):
+        value = getattr(data, field)
+        if value is not None and value != getattr(row, field):
+            setattr(row, field, value)
+            changed = True
+    if changed:
+        row.revision += 1
     db.flush()
     return serialize_explanation(db, row)
 
 
-def confirm_explanation(db: Session, account_id: int, explanation_id: int,
-                        expected_revision: int) -> dict:
+def require_confirmable_explanation(db: Session, account_id: int, explanation_id: int,
+                                     expected_revision: int) -> ReportExplanationDraft:
+    """核对选定账本的一份草稿是否仍是用户刚读过的版本，不修改状态。"""
     row = _load_explanation(db, account_id, explanation_id)
     if row.status != 'draft':
         raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
                             data={'details': '只有 draft 状态可确认'})
     if row.revision != expected_revision:
         raise BusinessError(code=ErrorCode.TODO_STALE)
+    return row
+
+
+def confirm_explanation(db: Session, account_id: int, explanation_id: int,
+                        expected_revision: int) -> dict:
+    from uow import begin_immediate
+    begin_immediate(db)
+    row = require_confirmable_explanation(db, account_id, explanation_id, expected_revision)
     row.status = 'confirmed'
     row.confirmed_at = datetime.now()
     db.flush()
@@ -761,8 +775,12 @@ def list_explanations(db: Session, account_id: int, version_id: int | None = Non
     query = db.query(ReportExplanationDraft).filter(ReportExplanationDraft.account_id == account_id)
     if version_id is not None:
         version = load_version(db, account_id, version_id)
-        query = query.filter(ReportExplanationDraft.anchor_key == anchor_key(
-            version.report_type, version.period_start, version.period_end))
+        # 警告按属期共享，说明则跟随固定版本，与报表行下钻的范围一致。
+        query = query.filter(
+            ReportExplanationDraft.version_id == version.id,
+            ReportExplanationDraft.anchor_key == anchor_key(
+                version.report_type, version.period_start, version.period_end),
+        )
     elif anchor:
         query = query.filter(ReportExplanationDraft.anchor_key == anchor)
     if warning_id is not None:

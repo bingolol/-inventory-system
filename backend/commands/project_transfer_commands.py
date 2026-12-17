@@ -244,14 +244,88 @@ class TransferProjectCost(Command):
         return None
 
 
+@dataclass(frozen=True)
+class _TransferSelection:
+    project: Any
+    entries: list
+    amount: Decimal
+    existing: Optional[ProjectCostTransfer] = None
+
+
+def _check_payable_service_dates(db: Any, account_id: int, entries: list, transfer_date) -> None:
+    """只识别本归集行直接过账、贷应付账款的外包/人工。垫付等其他来源不在此推断。"""
+    from account_codes import ACCOUNTS_PAYABLE
+    from finance_integration import get_existing_ledger_id
+
+    services = {(e.voucher_ref, e.id) for e in entries
+                if e.entry_type in (ProjectCostEntryType.OUTSOURCE_SERVICES, ProjectCostEntryType.LABOR)
+                and e.voucher_ref is not None}
+    if not services:
+        return
+    ledger_id = get_existing_ledger_id(db, account_id)
+    move, line, acct = models.AccountMove, models.AccountMoveLine, models.LedgerAccount
+    rows = db.query(move.id, move.source_id, move.date_l1).join(
+        line, line.move_id == move.id).join(acct, acct.id == line.ledger_account_id).filter(
+        move.id.in_([ref for ref, _ in services]), move.ledger_id == ledger_id,
+        move.source_type == EntityType.PROJECT_COST_ENTRY.value, move.state == "posted",
+        acct.ledger_id == ledger_id, acct.code == ACCOUNTS_PAYABLE, line.credit_l2 > 0,
+        move.date_l1 > transfer_date,
+    ).order_by(move.date_l1.desc(), move.source_id).all()
+    for voucher, row_id, when in rows:
+        if (voucher, row_id) in services:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"应付成本 #{row_id} 在 {when} 入账，晚于结转日 {transfer_date}。"
+                                 "本次未结转，请核对完工日，或只勾选当时已发生的成本。",
+                      "transfer_date": transfer_date.isoformat(), "later_entry_id": row_id,
+                      "later_date": when.isoformat()},
+                ai_instruction="STOP_RETRYING. 不得自动延后结转或擅自拆单。确认要结转的实际批次和日期后再预演。",
+            )
+
+
+def _check_material_dates(db: Any, account_id: int, entries: list, transfer_date) -> None:
+    """领料按已过账领料凭证认定业务日。整项或勾选含未来领料时，拒绝整批而非悄悄删行。"""
+    from finance_integration import get_existing_ledger_id
+
+    issues = [e for e in entries if e.entry_type == ProjectCostEntryType.ISSUE_MATERIALS]
+    if not issues:
+        return
+    move = models.AccountMove
+    dates = {(m.id, m.source_id): m.date_l1 for m in db.query(
+        move.id, move.source_id, move.date_l1).filter(
+            move.ledger_id == get_existing_ledger_id(db, account_id),
+            move.id.in_([entry.voucher_ref for entry in issues]),
+            move.source_type == EntityType.PROJECT_ISSUE.value,
+            move.state == "posted",
+        ).all()}
+    dated = []
+    for entry in issues:
+        issue_date = dates.get((entry.voucher_ref, entry.id))
+        if issue_date is None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"无法核对归集行 #{entry.id} 的领料凭证日期，请先核对项目台账。"},
+            )
+        dated.append((issue_date, entry.id))
+
+    latest, row_id = max(dated)
+    if latest > transfer_date:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"领料 #{row_id} 在 {latest}，晚于结转日 {transfer_date}。"
+                             "本次未结转，请核对完工日，或只勾选当时已发生的成本。",
+                  "transfer_date": transfer_date.isoformat(), "later_entry_id": row_id,
+                  "later_date": latest.isoformat(),
+                  "issued_by_date": sorted(i for day, i in dated if day <= transfer_date)},
+            ai_instruction="STOP_RETRYING. 不得自动延后结转或擅自拆单。确认要结转的实际批次和日期后再预演。",
+        )
+
+
 @register(TransferProjectCost)
 class TransferProjectCostHandler(CommandHandler):
+    @staticmethod
     @reads(ProjectCostEntry.amount_l1)
-    @writes(ProjectCostTransferItem.amount_l1)
-    # 批次金额与明细行逐分勾稽（明细与批次不同源即拒），结转行金额按归集行落列
-    @reads(ProjectCostTransferItem.amount_l1)
-    @writes(ProjectCostTransfer.amount_l1)
-    def handle(self, cmd: TransferProjectCost, db: Any) -> Any:
+    def select(cmd: TransferProjectCost, db: Any) -> _TransferSelection:
         data = cmd.data
         project = _get_transfer_project(db, cmd.account_id, data.project_id)
 
@@ -262,7 +336,7 @@ class TransferProjectCostHandler(CommandHandler):
                 # 重复结转命中首次批次，幂等返回原凭证（不二次过账、不二次写明细）
                 replay = _latest_posted_batch(db, cmd.account_id, project.id)
                 if replay is not None:
-                    return _transfer_result(replay, project, already=True)
+                    return _TransferSelection(project, [], replay.amount_l1, replay)
                 raise BusinessError(
                     code=ErrorCode.PROJECT_TRANSFER_NOTHING_TO_TRANSFER,
                     data={"project_name": project.name},
@@ -283,7 +357,7 @@ class TransferProjectCostHandler(CommandHandler):
             # 同批重复提交命中已存在的等价批次 → 幂等返回
             exact = _find_batch_for_entry_ids(db, cmd.account_id, project.id, data.entry_ids)
             if exact is not None:
-                return _transfer_result(exact, project, already=True)
+                return _TransferSelection(project, [], exact.amount_l1, exact)
             consumed = consumed_entry_ids(db, cmd.account_id)
             closed = [e.id for e in entries if e.id in consumed]
             if closed:
@@ -317,6 +391,24 @@ class TransferProjectCostHandler(CommandHandler):
                 data={"transfer_amount": _d(data.expected_amount).quantize(Q2, rounding=ROUND_HALF_UP),
                       "ledger_amount": ledger_amount},
             )
+
+        _check_material_dates(db, cmd.account_id, entries, data.transfer_date)
+        _check_payable_service_dates(db, cmd.account_id, entries, data.transfer_date)
+        return _TransferSelection(project, entries, ledger_amount)
+
+    @reads(ProjectCostEntry.amount_l1)
+    @writes(ProjectCostTransferItem.amount_l1)
+    # 批次金额与明细行逐分勾稽（明细与批次不同源即拒），结转行金额按归集行落列
+    @reads(ProjectCostTransferItem.amount_l1)
+    @writes(ProjectCostTransfer.amount_l1)
+    def handle(self, cmd: TransferProjectCost, db: Any) -> Any:
+        data = cmd.data
+        selection = self.select(cmd, db)
+        project = selection.project
+        if selection.existing is not None:
+            return _transfer_result(selection.existing, project, already=True)
+        entries = selection.entries
+        ledger_amount = selection.amount
 
         # ── 落批次 + 明细 ──
         # 批次里只要有无票硬件行，待核说明就跟着批次走：结转后「未结转」状态消失，
@@ -368,6 +460,19 @@ class TransferProjectCostHandler(CommandHandler):
         db.flush()
 
         return _transfer_result(batch, project)
+
+
+def preview_project_transfer(db: Any, account_id: int, data: ProjectCostTransferCreate) -> dict:
+    """同一选行与金额口径；只查询，不创建批次、凭证或账簿。"""
+    cmd = TransferProjectCost(account_id=account_id, operator="ai", data=data)
+    selection = TransferProjectCostHandler.select(cmd, db)
+    batch = selection.existing
+    return {
+        "amount": selection.amount,
+        "entry_count": batch.entry_count if batch is not None else len(selection.entries),
+        "transfer_id": batch.id if batch is not None else None,
+        "date": (batch.transfer_date if batch is not None else data.transfer_date).isoformat(),
+    }
 
 
 # ═══════════════════════════════════════════════════════════

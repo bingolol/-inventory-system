@@ -48,9 +48,16 @@ def test_salary_payment_hint_amounts_are_cent_exact(client, db):
     """hint 里的应发/实发/代扣逐分守恒，且不出现浮点长尾。"""
     from mcp_server import tools
 
+    from models import BankAccount
+
     _use_account()
+    bank = BankAccount(account_id=get_account_id(), bank_name="工资预演测试账户",
+                       account_number="SYN-172", balance_l4=Decimal("0"))
+    db.add(bank)
+    db.commit()
     result = tools.create_payment({
         "payment_type": "salary",
+        "bank_account_id": bank.id,
         "related_entity_type": "expense",
         "related_entity_id": 1,
         "amount": 0.1,

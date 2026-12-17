@@ -14,8 +14,8 @@ import pytest
 
 import models
 from errors import BusinessError, ErrorCode
-from helpers import assert_tools_registered, get_account_id
-from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from helpers import assert_tools_registered, get_account_id, make_headers
+from models_finance import AccountMove, AccountMoveLine
 
 NEW_TOOLS = (
     "create_opening_balance",
@@ -62,20 +62,31 @@ def _opening(tools, **overrides):
     return tools.create_opening_balance(payload)
 
 
-def _net(db, code):
-    """当前账本某科目的（借方合计, 贷方合计）。"""
-    from finance_integration import get_or_create_ledger_id
+def _cash_business_snapshot(db):
+    """拒绝后不能新增现金、改记银行或生成凭证。"""
+    db.expire_all()
+    tables = (models.CashFlowTransaction, models.BankAccount, models.BankTransaction,
+              AccountMove, AccountMoveLine)
+    return tuple(
+        tuple(tuple(row) for row in db.execute(table.__table__.select().order_by(table.id)))
+        for table in tables
+    )
 
-    ledger_id = get_or_create_ledger_id(db, get_account_id())
-    rows = db.query(AccountMoveLine.debit_l2, AccountMoveLine.credit_l2).join(
-        LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
-    ).filter(
-        LedgerAccount.ledger_id == ledger_id,
-        LedgerAccount.code == code,
-    ).all()
-    debit = sum((Decimal(str(row[0] or 0)) for row in rows), Decimal("0"))
-    credit = sum((Decimal(str(row[1] or 0)) for row in rows), Decimal("0"))
-    return debit, credit
+
+def _seed_available_test_bank(db):
+    """合成账上有可用银行，防止把回落误通过当作停写。"""
+    db.add(models.BankAccount(
+        account_id=get_account_id(), bank_name="虚构测试银行",
+        account_number="synthetic-not-a-bank-number", balance_l4=Decimal("123.45"),
+    ))
+    db.commit()
+
+
+MANUAL_CASH_ARGS = {
+    "type": "outflow", "amount": "30.00",
+    "description": "虚构：停写回归", "transaction_date": "2026-06-10",
+    "counter_account_code": "6601",
+}
 
 
 class Test工具契约登记:
@@ -87,7 +98,9 @@ class Test工具契约登记:
 
         descriptions = {t["name"]: t["description"] for t in tools.TOOL_TEMPLATES}
         assert "不申报" in descriptions["record_historical_tax_evidence"]
-        assert "counter_account_code" in descriptions["create_cash_flow"]
+        assert "停用" in descriptions["create_cash_flow"]
+        assert "可查历史" in descriptions["create_cash_flow"]
+        assert "不自动改到银行" in descriptions["create_cash_flow"]
 
     def test_参数从后端模型派生(self, mcp):
         """参数面来自后端输入模型；路径参数单列；禁自造字段。"""
@@ -102,6 +115,7 @@ class Test工具契约登记:
         cash = templates["create_cash_flow"]["inputSchema"]
         assert set(cash["required"]) == {"type", "amount", "transaction_date",
                                          "counter_account_code"}
+        assert "对方科目" in cash["properties"]["counter_account_code"]["description"]
 
         reverse = templates["reverse_cash_flow"]["inputSchema"]
         assert reverse["required"] == ["transaction_id"]
@@ -115,7 +129,7 @@ class Test工具契约登记:
 
 
 class Test写工具规格与预演:
-    """这批工具改走 tool_spec.WriteTool：dry_run 只读不写，正式回执键序不变。"""
+    """保留 dry_run 契约；停写工具不能回报成功预演或正式回执。"""
 
     WRITE_TOOLS = ("create_cash_flow", "reverse_cash_flow",
                    "create_personal_txn", "update_personal_txn")
@@ -127,32 +141,26 @@ class Test写工具规格与预演:
             template = templates[name]
             prop = template["inputSchema"]["properties"]["dry_run"]
             assert prop["type"] == "boolean" and prop["default"] is False, name
-            assert "dry_run=true" in template["description"], f"{name} 未写明预演口径"
+            if name == "create_cash_flow":
+                for description in (template["description"], prop["description"]):
+                    assert "预演" in description and "停用" in description, name
+            else:
+                assert "dry_run=true" in template["description"], f"{name} 未写明预演口径"
         assert "dry_run" in templates["create_opening_balance"]["inputSchema"]["properties"]
 
-    def test_预演现金流水不落库且正式回执键序不变(self, mcp):
+    @pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "formal"])
+    def test_现金新建预演和执行均拒且没有业务写入(self, mcp, dry_run):
         tools, db = mcp
-        db.expire_all()
-        moves_before = db.query(AccountMove).count()
+        _seed_available_test_bank(db)
+        before = _cash_business_snapshot(db)
 
-        preview = tools.create_cash_flow({
-            "type": "outflow", "amount": "300.00",
-            "description": "虚构：预演现金支付", "transaction_date": "2026-06-10",
-            "counter_account_code": "6601", "dry_run": True,
-        })
-        assert preview["dry_run"] is True
-        assert preview["amount_with_tax"] == 300.0
-        assert preview["counter_account_code"] == "6601"
-        db.expire_all()
-        assert db.query(AccountMove).count() == moves_before, "dry_run 必须一笔凭证都不写"
-        assert db.query(models.CashFlowTransaction).count() == 0
+        with pytest.raises(BusinessError) as stopped:
+            tools.create_cash_flow({**MANUAL_CASH_ARGS, "dry_run": dry_run})
 
-        done = tools.create_cash_flow({
-            "type": "outflow", "amount": "300.00",
-            "description": "虚构：正式现金支付", "transaction_date": "2026-06-10",
-            "counter_account_code": "6601",
-        })
-        assert list(done) == ["ok", "operation", "result", "accounting_hint"]
+        assert stopped.value.code == ErrorCode.VALIDATION_ERROR
+        assert "未记账" in stopped.value.message and "不自动改到银行" in stopped.value.message
+        assert "STOP_RETRYING" in stopped.value.ai_instruction
+        assert _cash_business_snapshot(db) == before
 
     def test_预演红冲现金流水不改凭证(self, mcp):
         tools, db = mcp
@@ -260,29 +268,21 @@ class Test历史税务证据:
 
 
 class Test现金流水:
-    def test_对方科目派生分类并落1001凭证(self, mcp):
-        """counter_account_code 是分类的唯一派生输入；缺值即拒，不默认归经营。"""
-        tools, db = mcp
-        created = tools.create_cash_flow({
-            "type": "outflow", "amount": "300.00",
-            "description": "虚构：现金支付办公费",
-            "transaction_date": "2026-06-10",
-            "counter_account_code": "6601",
-        })
-        assert created["ok"] is True, created
-        tx_id = created["result"]["id"]
+    def test_网页现金新建拒绝且没有业务写入(self, client, fresh_tables, db):
+        _seed_available_test_bank(db)
+        before = _cash_business_snapshot(db)
+        answer = client.post("/api/cash-flows/transactions", json=MANUAL_CASH_ARGS,
+                             headers=make_headers(account_id=get_account_id()))
 
-        db.expire_all()
-        tx = db.query(models.CashFlowTransaction).filter(
-            models.CashFlowTransaction.id == tx_id).first()
-        assert tx is not None
-        assert tx.flow_category_l2, "分类必须由对方科目派生出来，不能为空"
-
-        _, credit_1002 = _net(db, "1002")
-        assert credit_1002 == Decimal("300.00"), "现金支出贷 1002 银行存款（账本引擎口径）"
+        assert answer.status_code == 422
+        error = answer.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR"
+        assert "未记账" in error["message"] and "不自动改到银行" in error["message"]
+        assert "STOP_RETRYING" in error["ai_instruction"]
+        assert _cash_business_snapshot(db) == before
 
     def test_缺对方科目明确拒绝(self, mcp):
-        """不传对方科目会被拒，不会静默默认成 2202 归经营。"""
+        """没有对方科目也不能改变停写结论，不能提示补参数继续。"""
         tools, _ = mcp
         with pytest.raises(BusinessError) as missing:
             tools.create_cash_flow({
@@ -291,6 +291,7 @@ class Test现金流水:
                 "transaction_date": "2026-06-10",
             })
         assert missing.value.code == ErrorCode.VALIDATION_ERROR
+        assert "未记账" in missing.value.message and "STOP_RETRYING" in missing.value.ai_instruction
 
     def test_红冲落红字凭证且原记录保留(self, mcp):
         tools, db = mcp

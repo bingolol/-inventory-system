@@ -1,6 +1,9 @@
 """费用/采购分期付款、累计应付、幂等与冲红重算回归。"""
 from decimal import Decimal
 
+import models
+from models_finance import AccountMove
+
 from factories import api_create_product, api_create_supplier
 from helpers import get_entity_id, make_headers, PAID_IN_FULL_HINT
 from tests.integration.test_intake_business import complete_purchase, create_intake
@@ -150,6 +153,59 @@ def test_expense_installments_finish_then_extra_payment_is_blocked(client, db):
     assert client.get("/api/personal-advances", headers=H).json()["total"] == advances_before
 
 
+def _advance_payment_effects(db, bank_id):
+    account_id = int(H["X-Account-ID"])
+    db.expire_all()
+    bank = db.query(models.BankAccount).filter_by(id=bank_id, account_id=account_id).one()
+    return {
+        "bank_balance": bank.balance_l4,
+        "payments": db.query(models.Payment).filter_by(account_id=account_id).count(),
+        "bank_moves": db.query(models.BankTransaction).filter_by(account_id=account_id).count(),
+        "repayments": db.query(models.PersonalAdvanceRepayment).filter_by(account_id=account_id).count(),
+        "vouchers": db.query(AccountMove).count(),
+    }
+
+
+def _assert_paid_via_personal_advance(blocked, *, entity_type, entity_id, advance_id):
+    assert blocked.status_code == 422, blocked.text
+    error = blocked.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert PAID_IN_FULL_HINT in error["message"]
+    assert f"垫付单 #{advance_id} 的偿还" in error["message"]
+    facts = error["data"]
+    assert (facts["entity_type"], facts["entity_id"], facts["advance_id"]) == (entity_type, entity_id, advance_id)
+    assert Decimal(facts["remaining"]) == Decimal("0.00")
+    assert Decimal(facts["paid"]) == Decimal(facts["total"])
+    assert error["ai_instruction"].startswith("STOP_RETRYING.")
+    assert "偿还个人垫付" in error["ai_instruction"]
+    assert "不要再生成" in error["ai_instruction"]
+    assert "/api/" not in error["ai_instruction"]
+
+
+def _assert_full_advance_repayment(client, db, response, *, bank_id, advance_id, amount, before):
+    assert response.status_code == 200, response.text
+    account_id = int(H["X-Account-ID"])
+    data = response.json()["data"]
+    repaid, advance = data["repayment"], data["advance"]
+    assert (repaid["account_id"], repaid["advance_id"], repaid["bank_account_id"]) == (account_id, advance_id, bank_id)
+    assert Decimal(str(repaid["amount"])) == amount
+    assert (advance["account_id"], advance["id"], advance["repayment_status"]) == (account_id, advance_id, "paid")
+    assert Decimal(str(advance["remaining_amount"])) == Decimal("0.00")
+
+    actual = _advance_payment_effects(db, bank_id)
+    assert actual == {
+        "bank_balance": before["bank_balance"] - amount,
+        "payments": before["payments"],
+        "bank_moves": before["bank_moves"] + 1,
+        "repayments": before["repayments"] + 1,
+        "vouchers": before["vouchers"] + 1,
+    }
+    flow = db.get(models.BankTransaction, repaid["bank_transaction_id"])
+    assert (flow.account_id, flow.bank_account_id, flow.transaction_type) == (account_id, bank_id, "outflow")
+    assert (flow.source_type, flow.source_id, flow.amount_l1) == ("personal_advance_repayment", repaid["id"], amount)
+    assert Decimal(str(_balance_sheet(client)["other_payable"])) == Decimal("0.00")
+
+
 def test_expense_fully_personal_advanced_blocks_company_payment_and_repays_via_advance(client, db):
     bank_id = _seed_bank(client, "500.00")
     expense_id = _create_expense(client, "100.00")
@@ -160,19 +216,19 @@ def test_expense_fully_personal_advanced_blocks_company_payment_and_repays_via_a
     advance_id = created.json()["data"]["personal_advance_id"]
     payments_before = client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"]
 
+    before = _advance_payment_effects(db, bank_id)
     blocked = _pay(client, expense_id, "100.00", bank_id=bank_id)
-    assert blocked.status_code == 422, blocked.text
-    assert PAID_IN_FULL_HINT in blocked.text, blocked.text
-    assert "personal-advances" in blocked.text, blocked.text
+    _assert_paid_via_personal_advance(blocked, entity_type="expense", entity_id=expense_id, advance_id=advance_id)
+    assert _advance_payment_effects(db, bank_id) == before
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
 
     repaid = client.post(f"/api/personal-advances/{advance_id}/repay", json={
         "amount": "100.00", "repayment_date": "2026-10-10", "bank_account_id": bank_id,
     }, headers=H)
-    assert repaid.status_code == 200, repaid.text
+    _assert_full_advance_repayment(client, db, repaid, bank_id=bank_id, advance_id=advance_id,
+                                  amount=Decimal("100.00"), before=before)
     advance = client.get(f"/api/personal-advances/{advance_id}", headers=H).json()
     assert advance["repayment_status"] == "paid"
-    assert Decimal(str(_balance_sheet(client)["other_payable"])) == Decimal("0.00")
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
 
 
@@ -281,16 +337,17 @@ def test_intake_2202_personal_settlement_is_paid_and_blocks_new_payment(client, 
     assert _purchase(client, order_id)["payment_status"] == "paid"
     payments_before = client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"]
 
+    before = _advance_payment_effects(db, bank_id)
     blocked = _pay_purchase(client, order_id, "113.00", bank_id=bank_id)
-    assert blocked.status_code == 422, blocked.text
-    assert PAID_IN_FULL_HINT in blocked.text, blocked.text
-    assert "personal-advances" in blocked.text, blocked.text
+    _assert_paid_via_personal_advance(blocked, entity_type="purchase_order", entity_id=order_id, advance_id=advance_id)
+    assert _advance_payment_effects(db, bank_id) == before
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
 
     repaid = client.post(f"/api/personal-advances/{advance_id}/repay", json={
         "amount": "113.00", "repayment_date": "2026-10-10", "bank_account_id": bank_id,
     }, headers=H)
-    assert repaid.status_code == 200, repaid.text
+    _assert_full_advance_repayment(client, db, repaid, bank_id=bank_id, advance_id=advance_id,
+                                  amount=Decimal("113.00"), before=before)
     assert _purchase(client, order_id)["payment_status"] == "paid"
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
 
@@ -323,16 +380,17 @@ def test_quick_private_advance_purchase_is_paid_and_blocks_new_payment(client, d
                    and a["settled_entity_id"] == order_id)
     payments_before = client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"]
 
+    before = _advance_payment_effects(db, bank_id)
     blocked = _pay_purchase(client, order_id, "100.00", bank_id=bank_id)
-    assert blocked.status_code == 422, blocked.text
-    assert PAID_IN_FULL_HINT in blocked.text, blocked.text
-    assert "personal-advances" in blocked.text, blocked.text
+    _assert_paid_via_personal_advance(blocked, entity_type="purchase_order", entity_id=order_id, advance_id=advance["id"])
+    assert _advance_payment_effects(db, bank_id) == before
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
 
     repaid = client.post(f"/api/personal-advances/{advance['id']}/repay", json={
         "amount": "100.00", "repayment_date": "2026-10-10", "bank_account_id": bank_id,
     }, headers=H)
-    assert repaid.status_code == 200, repaid.text
+    _assert_full_advance_repayment(client, db, repaid, bank_id=bank_id, advance_id=advance["id"],
+                                  amount=Decimal("100.00"), before=before)
     assert _purchase(client, order_id)["payment_status"] == "paid"
     assert client.get("/api/payments?page=1&page_size=100", headers=H).json()["total"] == payments_before
 

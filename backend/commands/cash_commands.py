@@ -21,7 +21,7 @@ from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
 from enums import (
     ENUM_LABELS, PAYMENT_TAX_TYPE_LABELS,
-    FlowBusinessKind, OrderSourceKind, OrderStatus, PaymentMethod, PaymentStatus,
+    FlowBusinessKind, InvoiceDirection, OrderSourceKind, OrderStatus, PaymentMethod, PaymentStatus,
     flow_business_kind_for_payment,
 )
 from errors import BusinessError, ErrorCode
@@ -100,7 +100,7 @@ def _expense_result(db, account_id, db_expense, linked_advance, replayed=False):
         },
         changes=changes, success=True).to_dict()
 
-def _already_applied_expense(db, account_id, expense):
+def _already_applied_expense(db, account_id, expense, *, check_saved_facts=False):
     """同账本内同 request_id 已建单时返回该费用行，否则 None。
 
     幂等判定的唯一实现：派发器的重放钩子与 handler 都调这里，不各写一份查询。
@@ -110,15 +110,38 @@ def _already_applied_expense(db, account_id, expense):
     request_id = (expense.request_id or "").strip() or None
     if not request_id:
         return None
-    return db.query(Expense).filter(
+    existing = db.query(Expense).filter(
         Expense.account_id == account_id,
         Expense.request_id == request_id,
     ).first()
+    if existing is None or not check_saved_facts:
+        return existing
+
+    before_day = existing.expense_date_l1.date() if existing.expense_date_l1 else None
+    if (existing.amount_l1 != expense.amount
+            or before_day != expense.expense_date.date()
+            or existing.category != expense.category
+            or existing.functional_category != expense.functional_category
+            or existing.payment_method != expense.payment_method
+            or (existing.description or "") != expense.description
+            or (existing.image_url or "") != (expense.image_url or "")):
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            message=f"费用单 #{existing.id} 已登记 {existing.amount_l1:.2f} 元，与本次提交不同。本次未新增、未修改。",
+            data={"expense_id": existing.id, "amount": float(existing.amount_l1)},
+            ai_instruction=(
+                "STOP_RETRYING. 用 list_expenses 核对本账本原费用、原日期、类别、金额和应付状态。"
+                "改口不是第二笔，不要换号重记，也不要说已更新。"
+            ),
+        )
+    return existing
 
 
 @dataclass
 class CreateExpense(Command):
     expense: Optional[ExpenseCreate] = None
+    # 目前仅由 MCP 的普通公司应付入口开启；网页保留既有 request_id 合同。
+    check_saved_facts: bool = False
 
     # 业务日期在子对象上，不为此改 dataclass 结构；点号路径由派发闸门解析
     business_date_field = "expense.expense_date"
@@ -143,7 +166,8 @@ class CreateExpense(Command):
         也应拿到首次结果而不是 PERIOD_CLOSED。handler 内保留同一段判定，
         使直接实例化 Handler 的调用路径（不经过 dispatch）行为不变。
         """
-        existing = _already_applied_expense(db, self.account_id, self.expense)
+        existing = _already_applied_expense(
+            db, self.account_id, self.expense, check_saved_facts=self.check_saved_facts)
         if existing is None:
             return None
         linked = get_linked_expense_advance(db, self.account_id, existing.id)
@@ -165,7 +189,8 @@ class CreateExpenseHandler(CommandHandler):
         # 后来月结、或同一份入参在业务上已被接受过而被拒。返回写成
         # _expense_result 直接调用，让响应字段护栏能顺着同模块 helper 解析出形状。
         request_id = (expense.request_id or "").strip() or None
-        existing = _already_applied_expense(db, account_id, expense)
+        existing = _already_applied_expense(
+            db, account_id, expense, check_saved_facts=cmd.check_saved_facts)
         if existing is not None:
             linked = get_linked_expense_advance(db, account_id, existing.id)
             return _expense_result(db, account_id, existing, linked, replayed=True)
@@ -470,9 +495,19 @@ class DeleteExpenseHandler(CommandHandler):
 # Payment Commands
 # ═══════════════════════════════════════════════════════════
 
+AI_PAYMENT_FUNDING_CHECK = (
+    "前次结果不明或改口时，先在当前账本查原付款、核销对象、冲红状态与对应银行流水，"
+    "核对真实付款凭据；不要按同额猜测、自动重试或换键重录。"
+)
+
+
 @dataclass
 class CreatePayment(Command):
     data: Optional[PaymentCreate] = None
+    # 仅 create_payment MCP 设置；不是 HTTP 入参，也不改变已存在的键规则。
+    verify_ai_funding: bool = False
+    # AI 收到跨北京日的显式时区时，保留原解析用于历史键只读比对。
+    legacy_payment_date: Optional[datetime] = None
 
     business_date_field = "data.payment_date"
 
@@ -495,9 +530,15 @@ class CreatePayment(Command):
         """幂等重放早于月结闸门：同键重试返回首次付款（键家族/冲红判定由模块统一）。"""
         if self.data is None:
             return None
-        existing_payment, _ = _resolve_payment_idempotency(db, self.account_id, self.data)
+        verify_funding = self.operator == "ai" and self.verify_ai_funding
+        existing_payment, effective_key = _resolve_payment_idempotency(db, self.account_id, self.data)
+        if verify_funding and self.legacy_payment_date is not None:
+            return _replay_payment_across_local_date(
+                db, self.account_id, self.data, self.legacy_payment_date, existing_payment, effective_key)
         if existing_payment is not None:
-            return _duplicate_payment_result(db, self.account_id, existing_payment, self.data)
+            return _duplicate_payment_result(
+                db, self.account_id, existing_payment, self.data, verify_ai_funding=verify_funding,
+            )
         return None
 
 
@@ -619,8 +660,20 @@ def _resolve_receipt_idempotency(db: Any, account_id: int, data: ReceiptCreate):
         is_reversed=lambda row: receipt_is_reversed(db, row))
 
 
-def _duplicate_payment_result(db: Any, account_id: int, payment: Payment, data: PaymentCreate):
-    if not _payment_payload_matches(db, account_id, payment, data):
+def _duplicate_payment_result(db: Any, account_id: int, payment: Payment, data: PaymentCreate, *,
+                              verify_ai_funding: bool = False):
+    matches = _payment_payload_matches(db, account_id, payment, data)
+    changed_bank = data.bank_account_id is not None and data.bank_account_id != payment.bank_account_id
+    if verify_ai_funding and (not matches or changed_bank):
+        field = "bank_account_id" if changed_bank else "idempotency_key"
+        details = "付款账户与原付款不同" if changed_bank else "本次事实与原付款不同"
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"field": field, "payment_id": payment.id, "original_bank_account_id": payment.bank_account_id,
+                  "details": f"{details}（原付款 #{payment.id}）；本次未新增或改动付款。"},
+            ai_instruction="STOP_RETRYING. 同一笔付款的更正不是另一笔新付款。" + AI_PAYMENT_FUNDING_CHECK,
+        )
+    if not matches:
         raise BusinessError(
             code=ErrorCode.DUPLICATE_ENTRY,
             data={"details": f"付款唯一标识已被另一笔付款使用（原付款 #{payment.id}）；如为新付款请生成新的唯一标识",
@@ -648,6 +701,37 @@ def _duplicate_payment_result(db: Any, account_id: int, payment: Payment, data: 
         changes=changes,success=True).to_dict()
     result["_idempotent"] = True
     return result
+
+
+def _replay_payment_across_local_date(db, account_id, data, raw_date, current_record, current_key):
+    """北京时间跨日时，同时核对转换前后的键；不生成旧键的新世代。"""
+    historical_data = data.model_copy(update={"payment_date": raw_date})
+    historical, historical_key = _resolve_payment_idempotency(db, account_id, historical_data)
+    if historical is not None and current_record is not None and current_record.id != historical.id:
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"field": "payment_date", "payment_ids": [historical.id, current_record.id],
+                  "details": "原日期和北京时间各有不同付款记录，本次未新增；请按凭据确认原付款。"},
+            ai_instruction="STOP_RETRYING. 日期改写不能选择另一张付款。" + AI_PAYMENT_FUNDING_CHECK,
+        )
+    if historical is not None and (
+        current_record is None or _business_date(historical.payment_date_l1) == _business_date(raw_date)
+    ):
+        result = _duplicate_payment_result(
+            db, account_id, historical, historical_data, verify_ai_funding=True)
+        result["_legacy_date_replay"] = True
+        return result
+    if current_record is not None:
+        return _duplicate_payment_result(db, account_id, current_record, data, verify_ai_funding=True)
+    if (historical_key != _payment_idempotency_key(historical_data)
+            or current_key != _payment_idempotency_key(data)):
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"field": "payment_date", "status": "historical_payment_reversed",
+                  "details": "相关日期对应的历史付款已冲红，本次未新增付款；请核对原单和流水。"},
+            ai_instruction="STOP_RETRYING. 不用换日期或换键来自动重录已冲红付款。" + AI_PAYMENT_FUNDING_CHECK,
+        )
+    return None
 
 
 def _duplicate_receipt_result(receipt: Receipt, data: ReceiptCreate):
@@ -841,7 +925,37 @@ def _expense_allocation_plan(db: Any, account_id: int, data: PaymentCreate):
     return plan
 
 
-def prepare_payment(db: Any, account_id: int, data: PaymentCreate) -> dict:
+def _require_ai_payment_bank(db: Any, account_id: int, bank_account_id: Optional[int]):
+    """不把缺失的付款凭据解释成首户或库存现金。"""
+    if bank_account_id is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            message="本次未新增付款。请核对实际扣款的公司银行账户；若确为现金支付，请核对原凭据后手工登记。",
+            data={"field": "bank_account_id", "field_label": "实际扣款的公司银行账户"},
+            ai_instruction=(
+                "STOP_RETRYING. 先核对原单与 list_bank_accounts，凭实际扣款事实匹配账户，不猜首户或唯一银行。"
+                "能从前文及原凭据核实的不重复问；只集中确认仍不明的金额、日期或付款账户。"
+                "实际现金付款在本工具不能登记，不要改成银行付款或个人垫付绕过。"
+                + AI_PAYMENT_FUNDING_CHECK
+            ),
+        )
+    try:
+        return BankEngine(db, account_id).require_account(bank_account_id)
+    except BusinessError as error:
+        if error.code != ErrorCode.BANK_ACCOUNT_NOT_FOUND:
+            raise
+        raise BusinessError(
+            code=error.code,
+            message="本次未新增付款；指定银行账户不属于当前账本或已不存在。",
+            data={"field": "bank_account_id", "bank_account_id": bank_account_id},
+            ai_instruction=(
+                "STOP_RETRYING. 核对原始扣款凭据与当前账本的实际账户，不换到默认银行。"
+                + AI_PAYMENT_FUNDING_CHECK
+            ),
+        ) from error
+
+
+def prepare_payment(db: Any, account_id: int, data: PaymentCreate, *, verify_ai_funding: bool = False) -> dict:
     """付款写入前的唯一准备与校验入口，正式执行与 MCP 预演共用。"""
     if data.withholding_tax_amount > 0 and data.payment_type != "salary":
         raise BusinessError(
@@ -1003,9 +1117,12 @@ def prepare_payment(db: Any, account_id: int, data: PaymentCreate) -> dict:
             entity=purchase_order)
 
     bank_account_id = None
+    verified_bank = None
     if not private_advance:
         bank_account_id = data.bank_account_id
-        if not bank_account_id:
+        if verify_ai_funding:
+            verified_bank = _require_ai_payment_bank(db, account_id, bank_account_id)
+        elif not bank_account_id:
             default_bank = db.query(BankAccount).filter(
                 BankAccount.account_id == account_id,
             ).first()
@@ -1020,6 +1137,7 @@ def prepare_payment(db: Any, account_id: int, data: PaymentCreate) -> dict:
         "private_advance": private_advance,
         "advancer_name": advancer_name,
         "bank_account_id": bank_account_id,
+        "verified_bank": verified_bank,
     }
 
 
@@ -1033,13 +1151,24 @@ class CreatePaymentHandler(CommandHandler):
         account_id = cmd.account_id
         data = cmd.data
 
+        verify_funding = cmd.operator == "ai" and cmd.verify_ai_funding
+        if verify_funding and cmd.legacy_payment_date is not None:
+            from uow import begin_immediate
+
+            # 写入前再次比较两个日期的键，不能把写锁前的只读未命中视为授权。
+            begin_immediate(db)
+            prior = cmd.replay_if_already_applied(db)
+            if prior is not None:
+                return prior
         existing_payment, idempotency_key = _resolve_payment_idempotency(
             db, account_id, data,
         )
         if existing_payment is not None:
-            return _duplicate_payment_result(db, account_id, existing_payment, data)
+            return _duplicate_payment_result(
+                db, account_id, existing_payment, data, verify_ai_funding=verify_funding,
+            )
 
-        prepared = prepare_payment(db, account_id, data)
+        prepared = prepare_payment(db, account_id, data, verify_ai_funding=verify_funding)
         expense = prepared["expense"]
         purchase_order = prepared["purchase_order"]
         allocation_plan = prepared["allocation_plan"]
@@ -1257,9 +1386,65 @@ class ReversePaymentHandler(CommandHandler):
 # Receipt Commands
 # ═══════════════════════════════════════════════════════════
 
+def replay_receipt_calendar(db, account_id: int, data: ReceiptCreate, normalized: Optional[ReceiptCreate]):
+    """MCP 对两个可能日期的只读核对；正式跨日收款还会在写锁内重复此检查。"""
+    def stop():
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"field": "receipt_date", "details": "到账日或历史收款不明确。本次未新增，请核对实际到账日 YYYY-MM-DD。"},
+            ai_instruction=("STOP_RETRYING. 先核对原单、历史收款及有无冲红。不得把数字当时间戳，"
+                            "也不能自动换日期或换键重录。只核对仍不明确的北京时间到账日 YYYY-MM-DD。"
+                            "先按原单及银行流水核实，不能据此断言以前未记账。"),
+        )
+
+    # 显式键可能指向任一日期；自动键按日期分别查。已冲红的键不能自动续代。
+    variants = (data, normalized) if normalized is not None else (data,)
+    seen = set()
+    matches = {}
+    for candidate in variants:
+        key = _receipt_idempotency_key(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        row, resolved = _resolve_receipt_idempotency(db, account_id, candidate)
+        if row is None:
+            if resolved != key:
+                stop()
+            continue
+        if row.receipt_date_l1 is None or row.amount_l1 is None:
+            stop()
+        fact = next((v for v in variants if _receipt_payload_matches(row, v)), None)
+        if fact is None:
+            stop()
+        matches[row.id] = _duplicate_receipt_result(row, fact)
+    if len(matches) > 1:
+        stop()
+    if matches:
+        return next(iter(matches.values()))
+    if normalized is None:
+        stop()
+
+    # 旧数据可能无键或曾用另一个请求号。跨日时同原单有可混淆的记录，先查清。
+    days = {data.receipt_date.date(), normalized.receipt_date.date()}
+    rows = db.query(Receipt).filter(
+        Receipt.account_id == account_id,
+        Receipt.settled_entity_type == data.related_entity_type,
+        Receipt.settled_entity_id == data.related_entity_id,
+    ).all()
+    for row in rows:
+        if row.receipt_date_l1 is None or row.amount_l1 is None:
+            stop()
+        if row.receipt_date_l1.date() in days and abs(row.amount_l1) == data.amount:
+            stop()
+    return None
+
+
 @dataclass
 class CreateReceipt(Command):
     data: Optional[ReceiptCreate] = None
+    # 仅 create_receipt MCP 包装设置；不属于 ReceiptCreate 入参或旧业务事实。
+    verify_ai_invoice_link: bool = False
+    legacy_receipt_date: Optional[datetime] = None  # 仅显式时区跨北京日保留旧日期
 
     business_date_field = "data.receipt_date"
 
@@ -1280,15 +1465,47 @@ class CreateReceipt(Command):
         """幂等重放早于月结闸门：同键重试返回首次收款。"""
         if self.data is None:
             return None
+        if self.operator == "ai" and self.verify_ai_invoice_link and self.legacy_receipt_date is not None:
+            legacy = self.data.model_copy(update={"receipt_date": self.legacy_receipt_date})
+            return replay_receipt_calendar(db, self.account_id, legacy, self.data)
         existing_receipt, _ = _resolve_receipt_idempotency(db, self.account_id, self.data)
         if existing_receipt is not None:
             return _duplicate_receipt_result(existing_receipt, self.data)
         return None
 
 
-def prepare_receipt(db: Any, account_id: int, data: ReceiptCreate):
+def _require_live_ai_receipt_invoice(db: Any, account_id: int, invoice_id: int) -> None:
+    invoice = db.query(Invoice).filter(
+        Invoice.id == invoice_id, Invoice.account_id == account_id,
+    ).first()
+    if invoice is None:
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                            data={"order_type": "当前账本的发票", "order_id": invoice_id})
+    if invoice.direction != InvoiceDirection.OUT or invoice.is_reversed or invoice.is_red_invoice:
+        raise BusinessError(
+            code=ErrorCode.ORDER_INVALID_STATE,
+            data={"status": "非有效销项蓝票", "action": "登记客户收款"},
+            ai_instruction="STOP_RETRYING. 先核对同一业务在本账本的有效原单；不要将进项、红票或已冲红发票当成可收款凭据。",
+        )
+    if invoice.related_order_id is not None or invoice.related_order_type is not None:
+        linked = None
+        if invoice.related_order_type == EntityType.SALE_ORDER.value and invoice.related_order_id is not None:
+            linked = db.query(SaleOrder).filter(
+                SaleOrder.id == invoice.related_order_id, SaleOrder.account_id == account_id,
+            ).first()
+        if linked is None or linked.status == OrderStatus.CANCELLED:
+            raise BusinessError(
+                code=ErrorCode.ORDER_INVALID_STATE,
+                data={"status": "发票的销售单关联缺失或无效", "action": "登记客户收款"},
+                ai_instruction="STOP_RETRYING. 请核对该发票与有效销售单的关联，不要换单据猜测或绕过校验。",
+            )
+
+
+def prepare_receipt(db: Any, account_id: int, data: ReceiptCreate, *, verify_ai_invoice_link: bool = False):
     """收款写入前的唯一准备入口，正式执行与 MCP 预演共用。"""
     sale_order = None
+    if verify_ai_invoice_link and data.related_entity_type == EntityType.INVOICE.value:
+        _require_live_ai_receipt_invoice(db, account_id, data.related_entity_id)
     if data.related_entity_type == EntityType.SALE_ORDER.value:
         sale_order = db.query(SaleOrder).filter(
             SaleOrder.id == data.related_entity_id,
@@ -1326,6 +1543,17 @@ class CreateReceiptHandler(CommandHandler):
     def handle(self, cmd: CreateReceipt, db: Any) -> Any:
         account_id = cmd.account_id
         data = cmd.data
+        verify_invoice = cmd.operator == "ai" and cmd.verify_ai_invoice_link
+        cross_day = verify_invoice and cmd.legacy_receipt_date is not None
+        if cross_day or (verify_invoice and data.related_entity_type == EntityType.INVOICE.value):
+            from uow import begin_immediate
+
+            # 核对发票关联和跨日双键时，最终判定与写入不可拆开。
+            begin_immediate(db)
+            if cross_day:
+                prior = cmd.replay_if_already_applied(db)
+                if prior is not None:
+                    return prior
 
         existing_receipt, idempotency_key = _resolve_receipt_idempotency(
             db, account_id, data,
@@ -1333,7 +1561,7 @@ class CreateReceiptHandler(CommandHandler):
         if existing_receipt is not None:
             return _duplicate_receipt_result(existing_receipt, data)
 
-        sale_order = prepare_receipt(db, account_id, data)
+        sale_order = prepare_receipt(db, account_id, data, verify_ai_invoice_link=verify_invoice)
         receipt_snapshot = None
 
         receipt = Receipt(

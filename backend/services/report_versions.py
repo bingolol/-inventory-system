@@ -17,6 +17,14 @@ def current_report(db: Session, account_id: int, report_type: str, date: str) ->
     return generate_cwbb_xqykjzz(db, account_id, report_type, date, account)
 
 
+def require_current_report_for_save(db: Session, account_id: int, data) -> dict:
+    """保存前再次核对已选账本、期间和数据指纹；预演也用同一只读检查。"""
+    report = current_report(db, account_id, data.report_type, data.date.isoformat())
+    if report_fingerprint(report) != data.expected_fingerprint:
+        raise BusinessError(code=ErrorCode.REPORT_VERSION_STALE)
+    return report
+
+
 def report_differences(saved: dict, current: dict) -> list[dict]:
     """列出确定的金额差异，未知值不转换成0或用于凑平。"""
     differences = []

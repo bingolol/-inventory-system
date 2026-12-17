@@ -7,10 +7,12 @@ router 只负责 HTTP 解析 + dispatch。
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from hashlib import sha256
 from typing import Any, Optional
 
 import models
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.contract import CommandContract, IdempotencyDecl
 from crud.base import log_op
 from engine_bank import BankEngine
 from enums import FlowBusinessKind, PersonalAdvanceStatus, RepaymentAllocationStatus, TransactionType
@@ -314,11 +316,103 @@ class CreatePersonalAdvanceHandler(CommandHandler):
 # 2. RepayPersonalAdvance — 偿还垫付单
 # ═══════════════════════════════════════════════════════════
 
+def require_repayment_bank(db: Any, account_id: int, bank_account_id: Optional[int]):
+    """新偿还只用已知银行；历史回查和既有流水分配不走这个入口。"""
+    if type(bank_account_id) is not int or bank_account_id <= 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            message="手工现金未开放，未指定出款银行，本次未记账。",
+            data={"details": "如果实际由银行出款，只确认本账本的实际出款账户；不要把现金改记银行。"},
+            ai_instruction="STOP_RETRYING. 先核对实际资金来源；现金或不明先停，不默认账户、不重复提交。",
+        )
+    try:
+        return BankEngine(db, account_id).require_account(bank_account_id)
+    except BusinessError as error:
+        if error.code != ErrorCode.BANK_ACCOUNT_NOT_FOUND:
+            raise
+        raise BusinessError(
+            code=error.code,
+            message="指定银行在本账本找不到，本次未记账。",
+            data={"bank_account_id": bank_account_id},
+            ai_instruction="STOP_RETRYING. 先核对本账本的真实出款银行；不要默认首户或改记现金。",
+        ) from error
+
+
+def _repayment_bank_key(data: Optional[PersonalAdvanceRepaymentCreate]) -> Optional[str]:
+    # 只用明确请求号，不用同日同额等内容猜测另一笔；复用银行流水既有唯一索引。
+    value = (data.request_id or "").strip() if data else ""
+    return ("advance-repayment:" + sha256(value.encode("utf-8")).hexdigest()) if value else None
+
+
+def _repayment_result(repayment, advance, *, replayed=False):
+    from schemas import PersonalAdvanceOut, PersonalAdvanceRepaymentOut
+
+    original = PersonalAdvanceRepaymentOut.model_validate(repayment).model_dump()
+    current = PersonalAdvanceOut.model_validate(advance).model_dump()
+    amt = repayment.amount_l1
+    changes = {"advance_id": advance.id, "repayment_status": advance.repayment_status,
+               "remaining_amount": current["remaining_amount"]}
+    if replayed:
+        changes["replayed"] = True
+        summary = f"原偿还记录 #{repayment.id} 已登记，本次未再次记账。"
+        hint = "只读回原偿还及垫付单当前余额，不是又偿还一次。"
+    else:
+        changes["other_payable"] = {"amount": f"-{amt}"}
+        summary = f"偿还个人垫付 {advance.advance_no} 成功，金额 {amt}，状态: {advance.repayment_status}"
+        hint = (f"其他应付款已减少 {amt}，未还余额 {current['remaining_amount']}。"
+                + ("已还清。" if advance.repayment_status == PersonalAdvanceStatus.PAID else ""))
+    return OperationResult(
+        operation=OperationType.CREATE, entity_type=EntityType.PERSONAL_ADVANCE_REPAYMENT,
+        entity_id=repayment.id, summary=summary, ai_hint=hint,
+        data={"repayment": original, "advance": current}, changes=changes, success=True,
+    ).to_dict()
+
+
+def replay_personal_advance_repayment(db, account_id, advance_id, data):
+    key = _repayment_bank_key(data)
+    if not key:
+        return None
+    slip = db.query(models.BankTransaction).filter_by(
+        account_id=account_id, client_request_id_l1=key).first()
+    if slip is None:
+        return None
+    repayment = None
+    if slip.source_type == EntityType.PERSONAL_ADVANCE_REPAYMENT.value:
+        repayment = db.query(PersonalAdvanceRepayment).filter_by(
+            account_id=account_id, id=slip.source_id, bank_transaction_id=slip.id).first()
+    if (repayment is None or repayment.advance_id != advance_id
+            or repayment.amount_l1 != data.amount
+            or repayment.repayment_date_l1.date() != data.repayment_date
+            or repayment.bank_account_id != data.bank_account_id
+            or (repayment.description or "") != data.description):
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            message="原请求号已登记，和本次偿还事实不同。本次未新增、未修改。",
+            data={"repayment_id": repayment.id} if repayment is not None else {},
+            ai_instruction="STOP_RETRYING. 先查原偿还记录与银行流水；改口或状态不明不要换号重记。",
+        )
+    advance = db.query(PersonalAdvance).filter_by(account_id=account_id, id=advance_id).first()
+    if advance is None:
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                            data={"order_type": "个人垫付单", "order_id": advance_id})
+    return _repayment_result(repayment, advance, replayed=True)
+
+
 @dataclass
 class RepayPersonalAdvance(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = NO_BUSINESS_DATE  # 保持原期间口径，本批只限制新偿还资金来源并保护已给号的重试
     advance_id: int = 0
     data: Optional[PersonalAdvanceRepaymentCreate] = None
+
+    contract = CommandContract(
+        validation_waiver="偿还事实、有效银行及剩余金额仍由 RepayPersonalAdvanceHandler 校验。",
+        idempotency=IdempotencyDecl(key="data.request_id",
+                                    source="本账本银行流水的偿还专属请求号及相符原单"),
+        audit_waiver="既有偿还 log_op 仍随业务事务执行，重放不增加日志。",
+    )
+
+    def replay_if_already_applied(self, db):
+        return replay_personal_advance_repayment(db, self.account_id, self.advance_id, self.data)
 
 
 @register(RepayPersonalAdvance)
@@ -327,11 +421,16 @@ class RepayPersonalAdvanceHandler(CommandHandler):
     @writes(PersonalAdvanceRepayment.repayment_date_l1)
     @writes(PersonalAdvance.paid_amount_l4)
     def handle(self, cmd: RepayPersonalAdvance, db: Any) -> Any:
-        from schemas import PersonalAdvanceOut, PersonalAdvanceRepaymentOut
+        from uow import begin_immediate
 
         account_id = cmd.account_id
         advance_id = cmd.advance_id
         data = cmd.data
+
+        begin_immediate(db)
+        original = cmd.replay_if_already_applied(db)
+        if original is not None:
+            return original
 
         advance = db.query(models.PersonalAdvance).filter(
             models.PersonalAdvance.id == advance_id,
@@ -368,7 +467,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
                 data={"details": "偿还金额必须大于 0"},
             )
 
-        bank_account_id = data.bank_account_id
+        bank_account_id = require_repayment_bank(db, account_id, data.bank_account_id).id
 
         # 先创建 repayment 拿到 id，再创建 bank_transaction，避免后续 UPDATE BankTransaction
         # （BankTransaction 是真相源表，禁止 UPDATE）
@@ -386,19 +485,19 @@ class RepayPersonalAdvanceHandler(CommandHandler):
         db.add(repayment)
         db.flush()
 
-        if bank_account_id is not None:
-            bank_tx = BankEngine(db, account_id).record_transaction(
-                bank_account_id=bank_account_id,
-                transaction_type="outflow",
-                amount=repay_amount,
-                transaction_date=datetime.combine(data.repayment_date, datetime.min.time()),
-                description=f"偿还个人垫付: {advance.advancer_name} {advance.advance_no} {data.description}".strip(),
-                # 偿还垫付是往来借款性质的现金流，#216 需求方拍定归筹资活动
-                business_kind=FlowBusinessKind.PERSONAL_ADVANCE_REPAYMENT,
-                source_type=EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
-                source_id=repayment.id,
-            )
-            repayment.bank_transaction_id = bank_tx.id
+        bank_tx = BankEngine(db, account_id).record_transaction(
+            bank_account_id=bank_account_id,
+            transaction_type="outflow",
+            amount=repay_amount,
+            transaction_date=datetime.combine(data.repayment_date, datetime.min.time()),
+            description=f"偿还个人垫付: {advance.advancer_name} {advance.advance_no} {data.description}".strip(),
+            # 偿还垫付是往来借款性质的现金流，#216 需求方拍定归筹资活动
+            business_kind=FlowBusinessKind.PERSONAL_ADVANCE_REPAYMENT,
+            source_type=EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
+            source_id=repayment.id,
+            client_request_id_l1=_repayment_bank_key(data),
+        )
+        repayment.bank_transaction_id = bank_tx.id
 
         post_journal(db, account_id, EntityType.PERSONAL_ADVANCE_REPAYMENT, {
             "amount": repay_amount,
@@ -421,29 +520,7 @@ class RepayPersonalAdvanceHandler(CommandHandler):
 
         db.refresh(repayment)
         db.refresh(advance)
-        out = PersonalAdvanceRepaymentOut.model_validate(repayment).model_dump()
-        advance_out = PersonalAdvanceOut.model_validate(advance).model_dump()
-
-        return OperationResult(
-            operation=OperationType.CREATE,
-            entity_type=EntityType.PERSONAL_ADVANCE_REPAYMENT,
-            entity_id=repayment.id,
-            summary=(
-                f"偿还个人垫付 {advance.advance_no} 成功，金额 {repay_amount}，"
-                f"状态: {advance.repayment_status}"
-            ),
-            ai_hint=(
-                f"其他应付款已减少 {repay_amount}，未还余额 "
-                f"{advance_out['remaining_amount']}。"
-                + ("已还清。" if advance.repayment_status == PersonalAdvanceStatus.PAID else "")
-            ),
-            data={"repayment": out, "advance": advance_out},
-            changes={
-                "other_payable": {"amount": f"-{repay_amount}"},
-                "advance_id": advance_id,
-                "repayment_status": advance.repayment_status,
-                "remaining_amount": advance_out["remaining_amount"],
-            },success=True).to_dict()
+        return _repayment_result(repayment, advance)
 
 
 # ═══════════════════════════════════════════════════════════

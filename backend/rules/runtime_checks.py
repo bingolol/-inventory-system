@@ -379,14 +379,21 @@ def check_as05(db: Session, context: dict) -> List[RuleViolation]:
                     FixedAssetDepreciation.asset_id == asset_id
                 ).order_by(FixedAssetDepreciation.id.desc()).first()
                 if latest and latest.amount_l2:
-                    # 尾差：最后一期剩余可计提金额可能小于月折旧额（接近残值）
-                    remaining_before = max_depr - latest.accumulated_before_l2
-                    expected_final = min(expected_monthly, remaining_before).quantize(Q2, rounding=ROUND_HALF_UP)
+                    # 按 AS-05 独立复算：尾差可能为正也可能为负。最后一期必须恰抵余值。
+                    remaining_before = (max_depr - latest.accumulated_before_l2).quantize(Q2, rounding=ROUND_HALF_UP)
+                    expected_final = min(expected_monthly, remaining_before)
+                    if (expected_monthly > 0 and remaining_before > expected_monthly
+                            and latest.accumulated_before_l2 == expected_monthly * (useful_life - 1)):
+                        recorded = db.query(FixedAssetDepreciation).filter_by(
+                            account_id=asset.account_id, asset_id=asset_id,
+                        ).count()
+                        if recorded == useful_life:
+                            expected_final = remaining_before
                     actual = latest.amount_l2
-                    if actual != expected_monthly and actual != expected_final and actual > TOLERANCE:
+                    if actual != expected_final and actual > TOLERANCE:
                         violations.append(_make_violation(
                             "AS-05",
-                            f"资产 {asset_id} 月折旧额 {actual} ≠ 期望 {expected_monthly} 或尾差 {expected_final} (原值×(1-残值率)÷寿命)",
+                            f"资产 {asset_id} 月折旧额 {actual} ≠ 本期应提 {expected_final}（常规月额 {expected_monthly}） (原值×(1-残值率)÷寿命)",
                             fix_hint="检查 record_depreciation 计算公式",
                             field="FixedAssetDepreciation.amount_l2",
                             detail={"asset_id": asset_id, "actual": float(actual), "expected": float(expected_monthly), "final": float(expected_final)},

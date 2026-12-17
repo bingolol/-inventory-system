@@ -8,6 +8,8 @@ import dataclasses
 import json
 import re
 import time
+from datetime import datetime
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -404,21 +406,30 @@ class Test读工具补遗:
         assert row["advance_date"].startswith("2026-06-05")
 
     def test_现金流水查得到编号与是否已红冲(self, mcp):
-        tools, _ = mcp
-        created = tools.create_cash_flow({
-            "type": "outflow", "amount": "300.00",
-            "description": "虚构：现金支付办公费",
-            "transaction_date": "2026-06-10",
-            "counter_account_code": "6601",
-        })
-        transaction_id = created["result"]["id"]
+        _, db = mcp
+        # 离线假夹具代表已存在的历史数据；不通过现金新建、编辑或红冲接口制造。
+        old = models.CashFlowTransaction(
+            account_id=get_account_id(), type="outflow", amount_l1=Decimal("30.00"),
+            transaction_date_l1=datetime(2026, 6, 10), flow_category_l2="operating",
+            description="虚构：只读历史流水", is_reversed=False,
+        )
+        db.add(old)
+        db.commit()
+        transaction_id = old.id
+        before = db.query(models.CashFlowTransaction).count()
 
-        rows = _payload(_call("list_cash_transactions",
-                              {"date_from": "2026-06-01", "date_to": "2026-06-30"}))["cash_transactions"]
-
+        response = _call("list_cash_transactions",
+                         {"date_from": "2026-06-01", "date_to": "2026-06-30"})
+        assert response.isError is False
+        rows = _payload(response)["cash_transactions"]
         row = next(item for item in rows if item["transaction_id"] == transaction_id)
-        assert row["amount"] == 300.0 and row["type"] == "outflow"
-        assert row["is_reversed"] is False and row["flow_category"]
+        assert row["amount"] == 30.0 and row["type"] == "outflow"
+        assert row["is_reversed"] is False and row["flow_category"] == "operating"
+
+        db.expire_all()
+        assert db.query(models.CashFlowTransaction).count() == before
+        saved = db.get(models.CashFlowTransaction, transaction_id)
+        assert saved.amount_l1 == Decimal("30.00") and saved.is_reversed is False
 
     def test_个人流水查得到编号与合计(self, mcp):
         tools, _ = mcp

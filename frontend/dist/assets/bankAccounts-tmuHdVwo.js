@@ -1,1 +1,0 @@
-import{f as c}from"./index-D6-kljxh.js";const a=()=>c.get("/bank-accounts"),o=t=>c.post("/bank-accounts",t),s=(t,n)=>c.put(`/bank-accounts/${t}`,n),e=t=>c.delete(`/bank-accounts/${t}`),k={getBankAccounts:a,createBankAccount:o,updateBankAccount:s,deleteBankAccount:e};export{k as b};

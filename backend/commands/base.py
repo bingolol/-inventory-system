@@ -222,6 +222,20 @@ def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
         return
 
     token = getattr(cmd, "confirm_token", None)
+    if declaration.reuse_exact_pending:
+        proposed = PendingCommand(
+            token=new_token(), command_name=type(cmd).__name__,
+            summary=pending_summary(cmd, db, declaration), payload=serialize_command(cmd),
+            account_id=cmd.account_id, operator=getattr(cmd, "operator", "") or "",
+        )
+        record = pending_command_store.resolve_scoped(proposed, token or None)
+        if record is None:
+            return  # 已按原快照和原操作者原子消费了已批准令牌。
+        if record.approved:
+            raise BusinessError(code=ErrorCode.CONFIRMATION_ALREADY_APPROVED)
+        raise ConfirmationRequired(token=record.token, summary=record.summary,
+                                   expires_at=record.created_at + TOKEN_TTL)
+
     if token:
         record = pending_command_store.get(token)
         # 令牌要同时对得上命令、账本与参数：用户切了账本再重试，等于拿 A 账本的确认
@@ -250,7 +264,7 @@ def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
         operator=getattr(cmd, "operator", "") or "",
     )
     pending_command_store.put(record)
-    raise ConfirmationRequired(token=fresh, summary=record.summary,
+    raise ConfirmationRequired(token=record.token, summary=record.summary,
                                expires_at=record.created_at + TOKEN_TTL)
 
 

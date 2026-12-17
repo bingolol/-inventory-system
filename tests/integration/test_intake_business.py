@@ -1,5 +1,8 @@
 """从网页业务入口验证共享事实与实际执行，不操作真实工作区。"""
 from decimal import Decimal
+
+import pytest
+
 from helpers import make_headers, get_account_id, get_entity_id
 from tests.factories import create_intake, complete_purchase, headers
 from factories import api_create_product, api_create_supplier, api_create_customer
@@ -358,6 +361,198 @@ class TestConcurrentConfirmation:
         shared = client.get(base, headers=headers()).json()
         assert shared['revision'] == 1
         assert len(shared['history']) == 1
+
+
+    def test_concurrent_first_confirmation_under_wal_read_overlap(self, client, db, monkeypatch):
+        """让未先取写锁的两次确认读到同一空版本；真实 SQLite WAL，不注入异常。"""
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        from commands import intake_business_commands as intake_commands
+        from models import IntakeBusiness, OperationLog
+
+        intake_id = create_intake(client, '首次并发确认.pdf')
+        base = f'/api/intakes/{intake_id}/business'
+        h = headers()
+        both_read = Barrier(2, timeout=5)
+        get_business = intake_commands.get_business
+
+        def overlap_read(session, account_id, target):
+            connection = session.connection()
+            if not connection.connection.dbapi_connection.in_transaction:
+                # 强制普通读取建立 WAL 快照，等待另外一次也读完旧版本。
+                connection.exec_driver_sql('BEGIN DEFERRED')
+                row = get_business(session, account_id, target)
+                both_read.wait()
+                return row
+            # 已先取得写事务的后到者不能在旧状态上开始读取。
+            return get_business(session, account_id, target)
+
+        monkeypatch.setattr(intake_commands, 'get_business', overlap_read)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda name: client.patch(base + '/facts',
+                json={'expected_revision': 0, 'changes': {'advancer_name': name}},
+                headers=h), ['虚构甲', '虚构乙']))
+        # 即使修复前返回了 500，也保留单一赢家、原事实与审计的证据。
+        saved, = db.query(IntakeBusiness).filter_by(intake_id=intake_id).all()
+        assert saved.revision == 1 and len(saved.history) == 1
+        success, = [r for r in results if r.status_code == 200]
+        assert saved.facts == success.json()['facts']
+        assert db.query(OperationLog).filter_by(
+            entity_type='invoice_intake', entity_id=intake_id, operation='confirm_facts'
+        ).count() == 1
+        assert sorted(r.status_code for r in results) == [200, 409]
+        losing, = [r for r in results if r.status_code == 409]
+        assert losing.json()['error']['code'] == 'INTAKE_FACTS_STALE'
+
+    @pytest.mark.parametrize('configured_ms', [30000, 40])
+    def test_first_confirmation_when_writer_stays_unavailable(self, client, db, configured_ms):
+        """长锁返回 503；既不等到网页超时，也不污染连接池配置。"""
+        import sqlite3
+        from contextlib import closing
+        from time import monotonic
+
+        from sqlalchemy import event
+
+        from models import IntakeBusiness, OperationLog
+
+        intake_id = create_intake(client, f'首次确认写锁-{configured_ms}.pdf')
+        base = f'/api/intakes/{intake_id}/business'
+        h = headers()
+        engine = db.get_bind()
+        old_timeouts = {}
+        checked_out_begins = set()
+        wait_at_begin, wait_at_return = [], []
+        payload = {'expected_revision': 0, 'changes': {'advancer_name': '虚构甲'}}
+
+        def get_timeout(raw):
+            return raw.execute('PRAGMA busy_timeout').fetchone()[0]
+
+        def on_checkout(raw, _record, _proxy):
+            old_timeouts[raw] = get_timeout(raw)
+            raw.execute(f'PRAGMA busy_timeout={configured_ms}')
+
+        def on_begin(conn, cursor, statement, *unused):
+            if statement == 'BEGIN IMMEDIATE':
+                raw = conn.connection.dbapi_connection
+                checked_out_begins.add(raw)
+                wait_at_begin.append(get_timeout(raw))
+
+        def on_checkin(raw, _record):
+            if raw in checked_out_begins:
+                checked_out_begins.remove(raw)
+                wait_at_return.append(get_timeout(raw))
+            if raw in old_timeouts:
+                raw.execute(f'PRAGMA busy_timeout={old_timeouts.pop(raw)}')
+
+        listeners = [('checkout', on_checkout), ('before_cursor_execute', on_begin), ('checkin', on_checkin)]
+        for kind, listener in listeners:
+            event.listen(engine, kind, listener)
+        try:
+            with closing(sqlite3.connect(engine.url.database)) as holder:
+                holder.execute('BEGIN IMMEDIATE')
+                start = monotonic()
+                busy = client.patch(base + '/facts', json=payload, headers=h)
+                waited = monotonic() - start
+                # API 必须先返回，随后才释放对方的锁。
+                holder.rollback()
+            assert busy.status_code == 503, busy.text
+            assert busy.json()['error']['code'] == 'INTAKE_FACTS_BUSY'
+            if configured_ms == 30000:
+                assert 1.8 <= waited < 6, waited
+            # 松锁后确认仍是零写；后续是用户明确发起的新请求，不是后台重放。
+            assert client.get(base, headers=h).json()['revision'] == 0
+            assert db.query(IntakeBusiness).filter_by(intake_id=intake_id).count() == 0
+            assert db.query(OperationLog).filter_by(
+                entity_type='invoice_intake', entity_id=intake_id, operation='confirm_facts'
+            ).count() == 0
+            db.rollback()  # 在注销监听器前归还测试读连接。
+            saved = client.patch(base + '/facts', json=payload, headers=h)
+            assert saved.status_code == 200 and saved.json()['revision'] == 1, saved.text
+            stale = client.patch(base + '/facts', json=payload, headers=h)
+            assert stale.status_code == 409 and stale.json()['error']['code'] == 'INTAKE_FACTS_STALE'
+            assert wait_at_begin == [min(configured_ms, 2000)] * 3
+            assert wait_at_return == [configured_ms] * 3
+        finally:
+            db.rollback()
+            for kind, listener in listeners:
+                event.remove(engine, kind, listener)
+
+    def test_stale_outer_snapshot_aborts_entire_transaction_without_replay(self, client, db):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from commands.base import dispatch
+        from commands.intake_business_commands import SaveIntakeBusinessFacts
+        from errors import BusinessError, ErrorCode
+        from models import IntakeBusiness, OperationLog
+        from uow import unit_of_work
+
+        intake_id = create_intake(client, '外层旧快照.pdf')
+        account_id = get_account_id()
+        h = headers()
+        base = f'/api/intakes/{intake_id}/business'
+        saved_op = OperationLog(account_id=account_id, operator='user', entity_type='invoice_intake',
+                                entity_id=intake_id, operation='fixture_committed')
+        db.add(saved_op)
+        db.commit()
+
+        with pytest.raises(BusinessError) as aborted:
+            with unit_of_work(db):
+                db.connection().exec_driver_sql('BEGIN DEFERRED')
+                assert db.query(IntakeBusiness).filter_by(intake_id=intake_id).first() is None
+                # 独立线程不继承此 pytest 线程的 UoW 上下文。
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    winner = pool.submit(client.patch, base + '/facts',
+                        json={'expected_revision': 0, 'changes': {'advancer_name': '虚构赢家'}}, headers=h).result()
+                assert winner.status_code == 200, winner.text
+                db.add(OperationLog(account_id=account_id, operator='user', entity_type='invoice_intake',
+                                    entity_id=intake_id, operation='fixture_uncommitted'))
+                command = SaveIntakeBusinessFacts(account_id=account_id, operator='user', intake_id=intake_id,
+                    expected_revision=0, changes={'advancer_name': '虚构输家'})
+                with pytest.raises(BusinessError) as caught:
+                    dispatch(command, db)
+                assert caught.value.code == ErrorCode.INTAKE_FACTS_BUSY
+                assert getattr(caught.value.__cause__.orig, 'sqlite_errorname', 'SQLITE_BUSY_SNAPSHOT') == (
+                    'SQLITE_BUSY_SNAPSHOT')
+                # 即使外层捕获错误并继续，不能再次派发或把新写入与失败操作分开提交。
+                with pytest.raises(BusinessError) as prevented:
+                    dispatch(command, db)
+                assert prevented.value is caught.value
+        assert aborted.value is caught.value and not db.in_transaction() and not db.new
+
+        with unit_of_work(db):
+            db.add(OperationLog(account_id=account_id, operator='user', entity_type='invoice_intake',
+                                entity_id=intake_id, operation='fixture_new_transaction'))
+
+        saved, = db.query(IntakeBusiness).filter_by(intake_id=intake_id).all()
+        assert saved.facts == winner.json()['facts'] and saved.revision == 1 and len(saved.history) == 1
+        operations = db.query(OperationLog.operation).filter_by(entity_type='invoice_intake', entity_id=intake_id)
+        operations = [name for (name,) in operations]
+        assert operations.count('confirm_facts') == 1
+        assert 'fixture_committed' in operations and 'fixture_new_transaction' in operations
+        assert 'fixture_uncommitted' not in operations
+
+    def test_first_confirmation_rolls_back_if_audit_write_fails(self, client, db, monkeypatch):
+        import sqlite3
+
+        from sqlalchemy.exc import OperationalError
+
+        from commands import intake_business_commands as intake_commands
+        from models import IntakeBusiness
+
+        intake_id = create_intake(client, '首次确认审计失败.pdf')
+        h = headers()
+
+        def fail_audit(*args, **kwargs):
+            raise OperationalError('fixture: audit write', {}, sqlite3.OperationalError('disk I/O error'))
+
+        monkeypatch.setattr(intake_commands, 'log_op', fail_audit)
+        failed = client.patch(f'/api/intakes/{intake_id}/business/facts',
+            json={'expected_revision': 0, 'changes': {'advancer_name': '虚构甲'}},
+            headers=h)
+        assert failed.status_code == 500, failed.text
+        assert failed.json()['error']['code'] == 'INTERNAL_ERROR'
+        assert db.query(IntakeBusiness).filter_by(intake_id=intake_id).count() == 0
 
 
 class TestMaterialClassification:

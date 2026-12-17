@@ -22,7 +22,7 @@ from commands.contract import CommandContract, IdempotencyDecl
 from crud.base import log_op
 from crud.products import get_product
 from domain.purchase_purpose import resolve_inventory_account_code
-from enums import OrderSourceKind
+from enums import OrderSourceKind, PaymentMethod, PaymentStatus
 from errors import BusinessError, ErrorCode
 from uow import commit_audit_side_record
 from lineage import reads
@@ -117,6 +117,22 @@ def _order_payload(order: models.PurchaseOrder, *, replay: bool) -> dict:
     }
 
 
+def _require_separate_company_payment(data: NoInvoicePurchaseCreate) -> None:
+    """新公司无票入库只立应付；付款事实必须由真实付款/核销入口处理。"""
+    if data.payment_method == PaymentMethod.COMPANY and data.payment_status != PaymentStatus.UNPAID:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            message="新无票采购只能先登记入库和应付，不能直接标为已付或部分已付。本次未登记。",
+            data={"details": "请先核对是否已有原采购单及付款。采购入库不能证明银行已付。"},
+            ai_instruction=(
+                "STOP_RETRYING. 先查 get_purchase_order、list_payments 和原银行流水。"
+                "未入库且用户确认分开登记时，才以 unpaid 登记原采购事实；实际已付款、且尚无原付款或流水时，"
+                "再按真实金额、日期和指定出款银行用 create_payment 关联原单。"
+                "已有付款或流水先核对和正确归属，不重复记付款，不猜账户或用现金替代。"
+            ),
+        )
+
+
 @dataclass(kw_only=True)
 class CreateNoInvoicePurchase(Command):
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
@@ -134,6 +150,15 @@ class CreateNoInvoicePurchase(Command):
             "本批只立契约与幂等；采购单日志与幂等命中的留痕仍在 handler 与重放装配里。"),
     )
 
+    def preview_existing(self, db: Any):
+        """与正式重放同一份核对；预演只取回原记录，不写重放日志。"""
+        key = _normalize_idempotency_key(self.data.idempotency_key)
+        order = _matching_order(db, self, key)
+        if order is not None:
+            return _order_payload(order, replay=True)
+        _require_separate_company_payment(self.data)
+        return None
+
     def replay_if_already_applied(self, db: Any) -> Any:
         """幂等重放早于月结闸门：同键重试返回首次采购单（装配与 handler 共用）。"""
         if self.data is None:
@@ -144,9 +169,37 @@ class CreateNoInvoicePurchase(Command):
         return _idempotent_replay(db, self, key)
 
 
+def _matching_order(db: Any, cmd, key: str):
+    """只比对已保存的采购事实；现付款状态会随付款变化，不能当作原始状态。"""
+    order = _find_existing(db, cmd.account_id, key)
+    if order is None:
+        return None
+    data = cmd.data
+    saved = sorted((line.product_id, line.quantity_l1, line.unit_price_l1) for line in order.items)
+    requested = sorted((line.product_id, line.quantity, line.unit_price) for line in data.items)
+    if (order.source_type != OrderSourceKind.NO_INVOICE
+            or order.supplier_id != data.supplier_id
+            or order.purchase_date_l1.date() != data.business_date.date()
+            or order.inventory_account_code_l3 != resolve_inventory_account_code(data.purpose)
+            or order.payment_method != data.payment_method
+            or (order.evidence or "").strip() != (data.evidence or "").strip()
+            or (order.notes or "") != data.notes
+            or saved != requested):
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            message=f"与原采购单 #{order.id} 的记录不一致。本次未修改，也未新增。",
+            data={"purchase_order_id": order.id, "details": "请核对原采购单的业务事实和数量、单价。"},
+            ai_instruction=(
+                "STOP_RETRYING. 用 get_purchase_order 查看本账本原单，核对供应商、日期、用途、"
+                "商品、数量及单价。改口不是另一单，不要换键重录，也不要说已更正。"
+            ),
+        )
+    return order
+
+
 def _idempotent_replay(db: Any, cmd, idempotency_key: str):
     """幂等命中装配：钩子与 handler 回退共用同一份实现，不新增任何记录。"""
-    existing = _find_existing(db, cmd.account_id, idempotency_key)
+    existing = _matching_order(db, cmd, idempotency_key)
     if existing is None:
         return None
     log_op(
@@ -161,7 +214,7 @@ def _idempotent_replay(db: Any, cmd, idempotency_key: str):
         entity_id=existing.id,
         summary=f"无票采购单 {existing.order_no} 已存在（幂等键命中），沿用首次结果",
         ai_hint=("检测到相同 idempotency_key 的无票采购单；本次为重复提交，"
-                 "系统返回原单，未新增订单、库存或凭证。"),
+                 "只回原单当前状态，不表示更正或付款成功；未新增订单、库存或凭证。"),
         data=_order_payload(existing, replay=True),
         changes={"idempotent_replay": True}, success=True).to_dict()
 
@@ -177,6 +230,7 @@ class CreateNoInvoicePurchaseHandler(CommandHandler):
         replay = _idempotent_replay(db, cmd, idempotency_key)
         if replay is not None:
             return replay
+        _require_separate_company_payment(data)
 
         _require_supplier(db, cmd.account_id, data.supplier_id)
         # 用途是用户确认的业务事实：materials→1403 原材料，resale→1405 库存商品；

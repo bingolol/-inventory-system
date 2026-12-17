@@ -16,6 +16,7 @@ from errors import BusinessError, ErrorCode
 from enums import FlowBusinessKind
 from finance_integration import post_journal
 from cost_engine import straight_line_depreciation
+from utils.price import quantize
 from lineage import writes, derives, reads
 from rules import enforce_rules
 from engine_asset_base import BaseAssetEngine
@@ -40,7 +41,19 @@ class FixedAssetEngine(BaseAssetEngine):
         salvage_rate = Decimal(str(asset.salvage_rate_l3))
         useful_life = int(asset.useful_life_l3)
         accumulated = Decimal(str(asset.accumulated_depreciation_l4))
-        return straight_line_depreciation(original, useful_life, accumulated, salvage_rate)
+        monthly = straight_line_depreciation(original, useful_life, accumulated, salvage_rate)
+        # 原月额向下取分时，最后一期也要结清尾差，不增加第 N+1 期。
+        # 只有同账本既有流水期数与累计额均匹配正常进度，才认定为最后一期；
+        # 不因日历跨度、期初余额或缺少明细而提前提足。
+        if monthly > 0 and accumulated == monthly * (useful_life - 1):
+            remaining = quantize(original * (Decimal("1") - salvage_rate)) - accumulated
+            if remaining > monthly:
+                recorded = self.db.query(FixedAssetDepreciation).filter_by(
+                    account_id=self.account_id, asset_id=asset.id,
+                ).count()
+                if recorded == useful_life - 1:
+                    return remaining
+        return monthly
 
     @writes(FixedAssetDepreciation.amount_l2)
     @writes(FixedAssetDepreciation.accumulated_before_l2)

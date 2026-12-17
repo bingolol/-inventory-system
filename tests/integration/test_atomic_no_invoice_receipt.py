@@ -63,6 +63,54 @@ def _approve(client, headers, token):
     assert result.json()["status"] == "approved"
 
 
+def test_legacy_paid_error_routes_verified_full_receipt_to_one_card(client, db, setup):
+    payload, headers, _ = setup
+    payload["receipt_date"] = "2026-06-08"
+    before = _sizes(db)
+
+    def pending_tokens():
+        response = client.get("/api/confirm/pending", headers=headers)
+        assert response.status_code == 200
+        return {item["confirm_token"] for item in response.json()["pending"]}
+
+    initial_tokens = pending_tokens()
+    legacy = "create_no_invoice_sale"
+    tools_by_name = {t.name: t for t in asyncio.run(server.list_tools())}
+    spec = tools_by_name[legacy]
+    status = spec.inputSchema["properties"]["payment_status"]
+    assert status["enum"] == ["unpaid", "pending"]
+    assert _TOOL in spec.description and _TOOL in status["description"]
+    assert "create_receipt" in spec.description
+    assert "不另问口头确认" in tools_by_name[_TOOL].description
+
+    for claimed in ("paid", "partial"):
+        rejected = {**payload["sale"], "payment_status": claimed}
+        error = asyncio.run(server.call_tool(legacy, deepcopy(rejected)))
+        assert error.isError
+        detail = json.loads(error.content[0].text)["error"]
+        assert detail["data"]["field"] == "payment_status"
+        guidance = detail["ai_instruction"]
+        assert _TOOL in guidance and "create_receipt" in guidance
+        for condition in ("已有销售单", "全额", "部分", "不猜", "只看"):
+            assert condition in guidance
+        assert _sizes(db) == before
+
+    preview = _mcp({**payload, "dry_run": True})
+    assert preview["sale_date"][:10] == payload["sale"]["business_date"]
+    assert preview["receipt_date"][:10] == payload["receipt_date"]
+    assert pending_tokens() == initial_tokens
+    card = _mcp(payload)
+    token = card["confirm_token"]
+    try:
+        assert token not in initial_tokens
+        assert pending_tokens() == initial_tokens | {token}
+        assert all(day in card["summary"] for day in ("2026-06-05", "2026-06-08"))
+        assert _sizes(db) == before
+    finally:
+        client.delete(f"/api/confirm/{token}", headers=headers)
+    assert pending_tokens() == initial_tokens
+
+
 def test_mcp_preview_native_http_approval_and_retry(client, db, setup):
     payload, headers, other_bank = setup
     before = _sizes(db)
@@ -113,7 +161,16 @@ def test_mcp_preview_native_http_approval_and_retry(client, db, setup):
     _approve(client, headers, token)
     assert _sizes(db) == before
     changed = _mcp({**payload, "bank_account_id": other_bank, "confirm_token": token})
-    assert changed["status"] == "pending_confirmation" and changed["confirm_token"] != token
+    assert changed["error"]["code"] == "CONFIRMATION_CARD_MISMATCH" and "confirm_token" not in changed
+    different_facts = _mcp({**payload, "bank_account_id": other_bank})
+    assert different_facts["error"]["code"] == "CONFIRMATION_CANDIDATE_CONFLICT", different_facts
+    assert different_facts["error"]["data"]["state"] == "approved"
+    assert token not in json.dumps(different_facts)
+    # HTTP 用户可以批准，但不可以作为另一操作者执行 MCP 申请的原卡。
+    wrong_operator = client.post(_ROUTE, json=payload, headers=headers, params={"confirm_token": token})
+    assert wrong_operator.status_code == 409, wrong_operator.text
+    assert wrong_operator.json()["error"]["code"] == "CONFIRMATION_CARD_MISMATCH"
+    assert client.get(f"/api/confirm/{token}/status", headers=headers).json()["status"] == "approved"
     assert _sizes(db) == before
 
     posted = _mcp({**payload, "confirm_token": token})["result"]
@@ -131,6 +188,112 @@ def test_mcp_preview_native_http_approval_and_retry(client, db, setup):
     error = _mcp({**payload, "bank_account_id": other_bank})
     assert error["error"]["code"] == "DUPLICATE_ENTRY", error
     assert _sizes(db) == after
+
+
+def test_same_total_item_corrections_are_visible_and_still_need_fresh_approval(client, db, setup):
+    original, headers, _ = setup
+    original_id = original["sale"]["items"][0]["product_id"]
+    original["sale"]["evidence"] = "虚构凭据备注不应进入确认明细"
+    original["sale"]["notes"] = "虚构私人备注不应进入确认明细"
+    product_name = "虚构网络布线配件"
+    replacement_id, _ = api_create_product(
+        client, headers, name=product_name, track_inventory=False, category="配件")
+    before = _sizes(db)
+    initial = _mcp(original)
+    initial_token = initial["confirm_token"]
+    _approve(client, headers, initial_token)
+
+    corrected = deepcopy(original)
+    # 故意沿用同一个键来证明参数快照校验：令牌不得只绑定总额或幂等键。
+    corrected["sale"]["items"] = [
+        {"product_id": replacement_id, "quantity": 1, "gross_unit_price": "226.00"},
+    ]
+    wrong = _mcp({**corrected, "confirm_token": initial_token})
+    assert wrong["error"]["code"] == "CONFIRMATION_CARD_MISMATCH" and initial_token not in json.dumps(wrong)
+    blocked = _mcp(corrected)
+    assert blocked["error"]["code"] == "CONFIRMATION_CANDIDATE_CONFLICT"
+    assert blocked["error"]["data"]["state"] == "approved" and initial_token not in json.dumps(blocked)
+    assert client.get(f"/api/confirm/{initial_token}/status", headers=headers).json()["status"] == "approved"
+    assert _sizes(db) == before
+    assert client.delete(f"/api/confirm/{initial_token}", headers=headers).status_code == 200
+
+    invalidated = _mcp({**original, "confirm_token": initial_token})
+    assert invalidated["error"]["code"] == "CONFIRMATION_CARD_MISMATCH"
+    changed_product = _mcp(corrected)
+    second_token = changed_product["confirm_token"]
+    assert changed_product["status"] == "pending_confirmation" and second_token != initial_token
+    assert f"#{original_id}：" in initial["summary"]
+    assert initial["summary"].count("2026-06-05") == 1
+    assert f"「{product_name}」#{replacement_id}：1×226元" in changed_product["summary"]
+    assert _sizes(db) == before
+
+    revised = deepcopy(corrected)
+    revised["sale"]["items"][0].update(quantity=3, gross_unit_price="75.333333")
+    draft = _mcp({**revised, "dry_run": True})
+    http = client.post(_ROUTE, json=revised, headers=headers, params={"dry_run": True})
+    assert http.status_code == 200, http.text
+    assert draft["items"] == http.json()["items"] == [{
+        "product_id": replacement_id, "product_name": product_name,
+        "quantity": 3, "gross_unit_price": "75.333333",
+    }]
+    wrong = _mcp({**revised, "confirm_token": second_token})
+    assert wrong["error"]["code"] == "CONFIRMATION_CARD_MISMATCH" and second_token not in json.dumps(wrong)
+    blocked = _mcp(revised)
+    assert blocked["error"]["code"] == "CONFIRMATION_CANDIDATE_CONFLICT"
+    assert blocked["error"]["data"]["state"] == "pending" and second_token not in json.dumps(blocked)
+    assert client.get(f"/api/confirm/{second_token}/status", headers=headers).json()["status"] == "pending"
+    assert _sizes(db) == before
+    assert client.delete(f"/api/confirm/{second_token}", headers=headers).status_code == 200
+    final_pending = _mcp(revised)
+    third_token = final_pending["confirm_token"]
+    assert third_token not in (initial_token, second_token)
+    assert final_pending["summary"] == draft["approval_summary"] == http.json()["approval_summary"]
+    assert len({initial["summary"], changed_product["summary"], final_pending["summary"]}) == 3
+    assert all("含税全款 226.00 元" in row["summary"] for row in (initial, changed_product, final_pending))
+    assert "3×75.333333元" in final_pending["summary"]
+    visible_items = json.dumps(draft["items"], ensure_ascii=False) + final_pending["summary"]
+    assert "虚构凭据备注" not in visible_items and "虚构私人备注" not in visible_items
+    assert "00000000000001" not in visible_items
+    assert _sizes(db) == before
+
+    for obsolete in (initial_token, second_token):
+        assert client.get(f"/api/confirm/{obsolete}/status", headers=headers).json()["status"] == "not_found"
+    _approve(client, headers, third_token)
+    posted = _mcp({**revised, "confirm_token": third_token})["result"]
+    after = _sizes(db)
+    assert after[:3] == tuple(n + 1 for n in before[:3])
+    replay = _mcp({**revised, "confirm_token": third_token})["result"]
+    assert replay["sale_id"] == posted["sale_id"] and _sizes(db) == after
+
+
+def test_long_approval_card_links_all_items_to_preview_and_exposes_omissions(client, db, setup):
+    payload, headers, _ = setup
+    products = [api_create_product(
+        client, headers, name=f"虚构条目{i}" + "长" * 30, track_inventory=False, category="服务",
+    )[0] for i in range(7)]
+    payload["amount"] = "6.00"
+    payload["sale"]["items"] = [{
+        "product_id": id_, "quantity": 1, "gross_unit_price": "1.00",
+    } for id_ in products[:6]]
+    before = _sizes(db)
+    first = _mcp({**payload, "dry_run": True})
+    assert [row["product_id"] for row in first["items"]] == products[:6]
+    assert all(row["gross_unit_price"] == "1" for row in first["items"])
+    summary = first["approval_summary"]
+    assert len(summary) <= 500 and "另 3 项见预演" in summary
+    assert f"#{products[0]}：" in summary and f"#{products[5]}：" not in summary
+
+    changed = deepcopy(payload)
+    changed["sale"]["items"][-1]["product_id"] = products[-1]
+    second = _mcp({**changed, "dry_run": True})
+    assert second["amount"] == first["amount"] == "6.00"
+    assert second["items"][-1]["product_id"] == products[-1]
+    # 换的是折叠后的条目：所有明细在预演可见，卡片也不能仍然字节相同。
+    assert second["approval_summary"] != summary
+    assert first["items_check_code"] != second["items_check_code"]
+    assert first["items_check_code"] in summary
+    assert second["items_check_code"] in second["approval_summary"]
+    assert _sizes(db) == before
 
 
 def test_http_approved_mismatch_rolls_back_and_corrected_draft_works(client, db, setup):

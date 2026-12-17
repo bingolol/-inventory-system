@@ -31,6 +31,7 @@ from schemas.bank import (
     BankAccountOut,
     BankTransactionOut,
 )
+from policy.business_date import as_local_datetime
 from services.bank_balance import transaction_payload
 from utils import _d
 from utils.price import ROUND_HALF_UP
@@ -46,6 +47,32 @@ class CreateBankAccount(Command):
     data: Optional[BankAccountCreate] = None
 
 
+def check_bank_registration(db, account_id, data, *, check_repeat: bool):
+    """预演只查已选账本；正式创建时再核，原网页开户流程不增加重名限制。"""
+    if data.balance is not None and data.balance > 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "开户时不支持直接录入期初余额。请先创建银行账户（余额为0），"
+                    "再通过「期初余额」功能录入银行存款期初，系统会自动过账到总账 1002 科目。"},
+            ai_instruction="STOP_RETRYING. 期初余额必须走 OpeningBalance 流程，不能在开户时直接录入。"
+        )
+
+    if check_repeat:
+        match = db.query(BankAccount.id).filter(
+            BankAccount.account_id == account_id,
+            BankAccount.bank_name == data.bank_name,
+            BankAccount.account_number == data.account_number,
+        ).order_by(BankAccount.id).limit(2).all()
+        if match:
+            message = ("当前账本已有同银行同账号的账户，请先核对已有账户，不要重复建档。"
+                       if len(match) == 1 else "当前账本有多个相同银行账户，请先核对；不自动选择。")
+            raise BusinessError(
+                code=ErrorCode.DUPLICATE_ENTRY,
+                data={"details": message, "bank_account_id": match[0].id if len(match) == 1 else None},
+                ai_instruction="STOP_RETRYING. 用 list_bank_accounts 只读核对，不重发建档；若是批量，本次整批未新增。",
+            )
+
+
 @register(CreateBankAccount)
 class CreateBankAccountHandler(CommandHandler):
     @writes(BankAccount.balance_l4)
@@ -53,13 +80,11 @@ class CreateBankAccountHandler(CommandHandler):
         import models as _models
 
         data = cmd.data
-        if data.balance is not None and data.balance > 0:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "开户时不支持直接录入期初余额。请先创建银行账户（余额为0），"
-                        "再通过「期初余额」功能录入银行存款期初，系统会自动过账到总账 1002 科目。"},
-                ai_instruction="STOP_RETRYING. 期初余额必须走 OpeningBalance 流程，不能在开户时直接录入。"
-            )
+        if cmd.operator == "ai":
+            # 同一明确账户被单独或随批量建档重发时，在原主数据事务内复核。
+            from uow import begin_immediate
+            begin_immediate(db)
+        check_bank_registration(db, cmd.account_id, data, check_repeat=cmd.operator == "ai")
 
         # 期初银行余额只归属首个银行账户：开户前先数一次，第二个及以后的账户从 0 起
         is_first_bank_account = db.query(BankAccount).filter(
@@ -237,26 +262,45 @@ def _bank_txn_payload_matches(transaction: BankTransaction, data: BankTransactio
     )
 
 
-def _replay_bank_txn(db: Any, account_id: int, data: Optional[BankTransactionCreate],
-                     operator: str = "") -> Any:
-    """幂等重放唯一入口：同键命中且载荷一致 → 返回首次结果；键撞到不同内容 → 拒绝。
-
-    重放先于入参校验与闸门：重试一笔已成功的写入，不该因为期间后来月结、
-    或同一份入参在业务上已被接受过而被拒（cash_commands.CreateExpense 同口径）。
-    """
+def resolve_bank_slip(db: Any, account_id: int, data: BankTransactionCreate):
+    """只读查重。旧解析仅供核对已成功的同键请求，新记取本地日期。"""
     existing = _already_recorded_bank_txn(db, account_id, data)
     if existing is None:
+        if not data.calendar_input:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"field": "transaction_date", "details": "请按回单填写日期 YYYY-MM-DD，不用纯数字。"},
+                ai_instruction="STOP_RETRYING. 先核对原流水；别把纯数字当时间戳，别换号补录。",
+            )
         return None
-    if not _bank_txn_payload_matches(existing, data):
+    when = data.transaction_date
+    local = as_local_datetime(when) if data.calendar_input else when
+    requested = data.model_copy(update={"transaction_date": local})
+    # 旧版本直接丢掉时区；跨日时只有历史落库时间也相同才按原请求回读。
+    old_exact = (
+        when.tzinfo is not None and existing.transaction_date_l1 == when.replace(tzinfo=None)
+        and _bank_txn_payload_matches(existing, data)
+    )
+    # 紧凑文本若按旧解析，不同的 YYYYMMDD 可能仅差一秒，不能只比错误日期的年月日。
+    date_match = data.calendar_input and _bank_txn_payload_matches(existing, requested)
+    if not old_exact and not date_match:
         raise BusinessError(
             code=ErrorCode.DUPLICATE_ENTRY,
             data={"details": f"银行流水幂等请求号已被另一笔流水使用（原流水 #{existing.id}）；"
-                             "如为新流水请生成新的请求号",
+                             "先核对原记录；改口不是新流水，不能换号重记",
                   "bank_transaction_id": existing.id,
                   "client_request_id_l1": (data.client_request_id_l1 or "").strip()},
-            ai_instruction="STOP_RETRYING. 幂等请求号只能重放同一笔流水；"
-                           "新流水必须使用新的请求号。",
+            ai_instruction="STOP_RETRYING. 未改原记录；仅有确切另一笔流水时才另用新号。",
         )
+    return existing
+
+
+def _replay_bank_txn(db: Any, account_id: int, data: Optional[BankTransactionCreate],
+                     operator: str = "") -> Any:
+    """预演与正式共用同一组核验，只有正式重放才写原有审计记录。"""
+    existing = resolve_bank_slip(db, account_id, data) if data is not None else None
+    if existing is None:
+        return None
     log_op(db, account_id, "create", "bank_transaction", existing.id,
            f"银行流水 #{existing.id} 幂等重放：同请求号已落流水，返回首次结果，未重复落库",
            operator=operator)
@@ -284,7 +328,7 @@ class CreateBankTransactionHandler(CommandHandler):
             bank_account_id=data.bank_account_id,
             transaction_type=data.transaction_type,
             amount=data.amount,
-            transaction_date=data.transaction_date,
+            transaction_date=as_local_datetime(data.transaction_date),
             description=data.description,
             reference_no=data.reference_no,
             # 手动银行流水（无关联单据、无对方科目）按经营收付口径派生（#216）；
@@ -320,7 +364,9 @@ class RecognizeBankTransaction(Command):
 @register(RecognizeBankTransaction)
 class RecognizeBankTransactionHandler(CommandHandler):
     # AccountMove 由 post_bank_fee_journal / post_journal 写入；Handler 仅编排校验与幂等。
-    def handle(self, cmd: RecognizeBankTransaction, db: Any) -> Any:
+    @staticmethod
+    def resolve(cmd: RecognizeBankTransaction, db: Any, *, lock: bool):
+        """预演与正式只认原流水；正式仍在自己的事务内加锁并重新核验。"""
         import models as _models
 
         kind = cmd.data.entry_type if cmd.data else ""
@@ -332,10 +378,13 @@ class RecognizeBankTransactionHandler(CommandHandler):
                       "valid_values_text": legal_values_text(BANK_ENTRY_KIND_VALUES)},
             )
 
-        tx = db.query(BankTransaction).filter(
+        query = db.query(BankTransaction).filter(
             BankTransaction.id == cmd.bank_transaction_id,
             BankTransaction.account_id == cmd.account_id,
-        ).with_for_update().first()
+        )
+        if lock:
+            query = query.with_for_update()
+        tx = query.first()
         if not tx:
             raise BusinessError(
                 code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
@@ -405,6 +454,12 @@ class RecognizeBankTransactionHandler(CommandHandler):
             AccountMove.is_reversal == False,
         ).first()
 
+        return tx, bank_account, existing_move
+
+    def handle(self, cmd: RecognizeBankTransaction, db: Any) -> Any:
+        tx, _, existing_move = self.resolve(cmd, db, lock=True)
+        kind = cmd.data.entry_type
+        is_interest = kind == BankEntryKind.INTEREST_INCOME
         amount = _d(tx.amount_l1)
         direction = "in" if is_interest else "out"
         move_date = tx.transaction_date_l1.date().isoformat()

@@ -15,8 +15,14 @@ class _SaleItem(NoInvoiceSaleItem):
 class _UnpaidSale(NoInvoiceSaleCreate):
     model_config = ConfigDict(extra="forbid")
     customer_id: int = Field(gt=0, description="本账本内已核实的买方 ID")
-    payment_status: str = PaymentStatus.UNPAID
-    items: list[_SaleItem] = Field(min_length=1)
+    payment_status: str = Field(
+        default=PaymentStatus.UNPAID,
+        description="销售初始状态只能是 unpaid，可省略；全额收款关联后自动结清，不能直接传 paid 或 partial。",
+    )
+    items: list[_SaleItem] = Field(
+        min_length=1,
+        description="至少一行。商品和服务均用本账本的 product_id、正整数 quantity 和含税成交单价 gross_unit_price。",
+    )
 
     @field_validator("payment_status")
     @classmethod

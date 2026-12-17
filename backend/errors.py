@@ -86,6 +86,7 @@ class ErrorCode(str, Enum):
     INTAKE_INVALID_REFERENCE = 'INTAKE_INVALID_REFERENCE'
     INTAKE_UNSUPPORTED_FORMAT = 'INTAKE_UNSUPPORTED_FORMAT'
     INTAKE_FACTS_STALE = 'INTAKE_FACTS_STALE'
+    INTAKE_FACTS_BUSY = 'INTAKE_FACTS_BUSY'
     INTAKE_PREVIEW_STALE = 'INTAKE_PREVIEW_STALE'
     INTAKE_FACTS_INCOMPLETE = 'INTAKE_FACTS_INCOMPLETE'
     INTAKE_FACE_INCOMPLETE = 'INTAKE_FACE_INCOMPLETE'
@@ -280,6 +281,10 @@ class ErrorCode(str, Enum):
     # 兜底分支禁令（G-40）：缺值不得用另一字段、静态主数据或推算值顶替
     TRUTH_SOURCE_FIELD_MISSING = "TRUTH_SOURCE_FIELD_MISSING"
     DUPLICATE_ENTRY = "DUPLICATE_ENTRY"
+    CONFIRMATION_ALREADY_APPROVED = "CONFIRMATION_ALREADY_APPROVED"
+    CONFIRMATION_CARD_MISMATCH = "CONFIRMATION_CARD_MISMATCH"
+    CONFIRMATION_CANDIDATE_CONFLICT = "CONFIRMATION_CANDIDATE_CONFLICT"
+    CONFIRMATION_SUMMARY_CHANGED = "CONFIRMATION_SUMMARY_CHANGED"
     DATA_INTEGRITY_ERROR = "DATA_INTEGRITY_ERROR"
     READONLY_DATA = "READONLY_DATA"
     INTERNAL_ERROR = "INTERNAL_ERROR"
@@ -546,6 +551,10 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.INTAKE_FACTS_STALE: (
         409, ActionType.USER_INPUT, '资料收件{intake_id}的事实已更新，请重新读取并核对，不能覆盖较新版本。',
         'STOP_RETRYING. 重新读取当前事实版本，保留已确认内容，再询问真正缺失的信息。'
+    ),
+    ErrorCode.INTAKE_FACTS_BUSY: (
+        503, ActionType.RETRY, '数据库正在处理其他写入，本次确认未保存，请稍后重试。',
+        '锁忙不代表已确认或已核定版本冲突。先重新读取该收件，只在原版本仍一致时重试，不覆盖已确认内容。'
     ),
     ErrorCode.INTAKE_FACTS_INCOMPLETE: (422, ActionType.USER_INPUT, '业务事实尚未补全：{fields}', 'STOP_RETRYING. 只询问返回的缺失事实，不得补零或猜测。'),
     ErrorCode.INTAKE_FACE_INCOMPLETE: (422, ActionType.USER_INPUT, '请先保存并核对完整票面草稿，缺失字段：{fields}', 'STOP_RETRYING. 按缺失字段回原件核对补全，字段值取原文，不要猜。'),
@@ -1096,6 +1105,29 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "字段验证失败: {details}",
         "STOP_RETRYING. 数据验证失败，请检查输入数据并修正后重试。"
+    ),
+    ErrorCode.CONFIRMATION_CARD_MISMATCH: (
+        409, ActionType.USER_INPUT, '这个确认不能用于本次请求。本次未入账，也未生成新卡。',
+        'STOP_RETRYING. 确认只对原账本、申请操作者与原始事实有效，撤销、过期或已使用后不可重放批准。'
+        '先在原账本核对确认卡和收款；仅原请求未入账且确认无效时，核对后明确重新申请。'
+        '改口先处理旧卡，不要改业务键来绕过。'
+    ),
+    ErrorCode.CONFIRMATION_CANDIDATE_CONFLICT: (
+        409, ActionType.USER_INPUT, '当前账本存在需核对的原确认，本次未入账，也未生成新卡。',
+        'STOP_RETRYING. 确认未批准且用户确实要更正：请用户在原账本撤销旧卡，再用修正后的事实和同一业务键预演。'
+        '旧卡已批准或状态不明：先核对原销售、收款与凭据，不能静默作废、换业务键、口头放行或重复入账。'
+        '确认旧申请尚未执行且用户明确不要旧操作时，才由用户在原账本处理旧卡。'
+    ),
+    ErrorCode.CONFIRMATION_SUMMARY_CHANGED: (
+        409, ActionType.USER_INPUT, '旧确认卡的内容与当前核验结果不一致。本次没有入账，也没有新建确认卡。请先核对原单和确认状态。',
+        'STOP_RETRYING. 不用旧令牌，不换业务键。先核对原销售、收款与确认状态；若已入账，只核对原回执，不重录。'
+        '旧卡仍待批准且本次尚未入账，请用户取消旧卡；若旧卡已批准、结果不明或界面无卡，先核对原记录，'
+        '不要执行旧批准，也不要自动撤销。需等旧批准失效并核实未入账，再用同一业务键重新预演、请用户确认。'
+    ),
+    ErrorCode.CONFIRMATION_ALREADY_APPROVED: (
+        409, ActionType.USER_INPUT, '这笔已批准，本次没有执行或新建确认卡。请先核对是否已经入账。',
+        'STOP_RETRYING. 先核对原业务；未入账时只可用原批准令牌重试同一份事实和幂等键。'
+        '原令牌遗失时先请用户核对旧确认；不要自行改用新幂等键、重复申请或声称已入账。'
     ),
     ErrorCode.DUPLICATE_ENTRY: (
         409, ActionType.USER_INPUT,

@@ -154,9 +154,8 @@ async def call_tool(name: str, arguments: dict):
                     "ai_instruction": (
                         "该操作不可逆，未执行。请告诉用户到界面核对后点确认；"
                         "之后用 get_pending_confirmations 查看 approved 是否为 true。"
-                        "用户确认后再调用一次本工具，带上 confirm_token，命令才会真正落地。"
-                        "用户没确认前带令牌重试无效，只会再拿到一次待确认；"
-                        "超过有效期后要重新发起原操作。"
+                        "只有用户确认、原意未变、账本和事实一致时才带 confirm_token 重试原工具。"
+                        "用户改口或暂缓，不要执行旧请求。过期或结果不明先查原单和待办，不要自动补录。"
                     ),
                 }, ensure_ascii=False, default=str),
             )],

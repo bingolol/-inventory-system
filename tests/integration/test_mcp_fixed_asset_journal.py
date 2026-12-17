@@ -76,6 +76,8 @@ def test_company_purchase_posts_asset_and_payable(client, db):
 
 
 def test_tax_rate_splits_input_vat(client, db):
+    from tests.factories import ensure_default_account
+    ensure_default_account(db, account_id=get_account_id(), taxpayer_type="general", identity="confirmed")
     _bind_account()
 
     result = tools.create_fixed_asset(_asset_args(tax_rate=0.13, cost=5000))
@@ -106,6 +108,8 @@ def test_private_advance_posts_other_payables_and_links_advance(client, db):
 
 
 def test_dry_run_reports_tax_and_credit_account_without_writing(client, db):
+    from tests.factories import ensure_default_account
+    ensure_default_account(db, account_id=get_account_id(), taxpayer_type="general", identity="confirmed")
     import models
 
     _bind_account()
@@ -140,3 +144,98 @@ def test_private_advance_requires_advancer_name(client, db):
 
     assert excinfo.value.code == ErrorCode.VALIDATION_ERROR
     assert "advancer_name" in str(excinfo.value.data)
+
+
+@pytest.mark.parametrize("kind", ["small_scale", "general"])
+def test_new_company_acquisition_uses_verified_vat_basis(client, db, kind):
+    """采购日小规模不拆进项：传错不建卡；总价进卡、总账和后续折旧均一致。"""
+    import models
+    from helpers import make_headers
+    from tests.factories import ensure_default_account
+
+    aid = get_account_id()
+    ensure_default_account(db, account_id=aid, taxpayer_type=kind, identity="confirmed")
+    _bind_account()
+    h = make_headers("user", account_id=aid)
+    request = dict(asset_code="SYN-FA-NEW", name="新店虚构设备", category="电子设备",
+                   start_date="2026-04-10", original_value="5000", useful_life=60, salvage_rate="0.05",
+                   accumulated_depreciation="0", depreciation_method="年限平均法", status="在用",
+                   payment_method="company", tax_rate="0.13")
+
+    def snapshot():
+        db.expire_all()
+        tables = (models.FixedAsset, models.FixedAssetDepreciation, models.PersonalAdvance,
+                  models.Payment, models.BankTransaction, AccountMove, AccountMoveLine,
+                  models.LedgerAccountBalance)
+        return [db.execute(t.__table__.select().order_by(t.id)).all() for t in tables]
+
+    before = snapshot()
+    if kind == "small_scale":
+        for dry in (True, False):
+            with pytest.raises(BusinessError) as rejected:
+                tools.create_fixed_asset(_asset_args(tax_rate=0.13, cost=5000, dry_run=dry))
+            assert rejected.value.code == ErrorCode.VALIDATION_ERROR
+            assert "价税合计" in rejected.value.data["details"]
+            assert snapshot() == before
+        rejected_http = client.post("/api/fixed-assets", json=request, headers=h)
+        assert rejected_http.status_code == 422 and "价税合计" in rejected_http.text
+        assert snapshot() == before
+        request.update(original_value="5650", tax_rate="0")
+    created = client.post("/api/fixed-assets", json=request, headers=h)
+    assert created.status_code == 200, created.text
+    asset_id = created.json()["id"]
+    db.expire_all()
+    card = db.get(models.FixedAsset, asset_id)
+    cost = Decimal("5650") if kind == "small_scale" else Decimal("5000")
+    assert card.account_id == aid and card.original_value_l1 == cost
+    lines = {"1601": (cost, 0), "2202": (0, Decimal("5650"))}
+    if kind == "general":
+        lines["222102"] = (Decimal("650"), 0)
+    assert _posted_lines(db, asset_id) == lines
+    preview = tools.batch_depreciate({"period": "2026-05", "dry_run": True})
+    assert Decimal(str(preview["preview"]["total"])) == Decimal("89.46" if kind == "small_scale" else "79.17")
+
+
+def test_unresolved_purchase_date_identity_cannot_claim_vat(client, db):
+    """账本当前是一般身份，不代表早于基线的采购日就能拆进项。"""
+    import models
+    from helpers import make_headers
+
+    created = client.post("/api/accounts", headers=make_headers("user", account_id=get_account_id()), json={
+        "type": "company", "name": "虚构身份待核公司", "code": "FIXTURE-OPENING-IDENTITY",
+        "taxpayer_type": "general", "urban_tax_rate_tier": "county", "initial_effective_date": "2026-05-01",
+    })
+    assert created.status_code == 200, created.text
+    account_id = created.json()["id"]
+    request = dict(asset_code="SYN-FA-PRIOR", name="虚构自用设备", category="电子设备",
+                   start_date="2026-04-10", original_value="5000", useful_life=60, salvage_rate="0.05",
+                   accumulated_depreciation="0", depreciation_method="年限平均法", status="在用",
+                   payment_method="company", tax_rate="0.13")
+    identity = tools.get_connection_context({})["identity"]
+    tools.set_current_account({"account_id": account_id, "instance_id": identity["instance_id"]})
+    try:
+        for dry in (True, False):
+            with pytest.raises(BusinessError) as rejected:
+                tools.create_fixed_asset(_asset_args(tax_rate=0.13, cost=5000, dry_run=dry))
+            assert rejected.value.code == ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED
+            assert rejected.value.data["reason"] == "before_baseline"
+        result = client.post("/api/fixed-assets", json=request,
+                             headers=make_headers("user", account_id=account_id))
+        assert result.status_code == 409 and "TAXPAYER_IDENTITY_UNCONFIRMED" in result.text
+        assert "before_baseline" in result.text
+        db.expire_all()
+        for table in (models.FixedAsset, models.FixedAssetDepreciation, models.PersonalAdvance,
+                      models.Payment, models.BankTransaction, AccountMove, AccountMoveLine):
+            assert db.query(table).count() == 0
+    finally:
+        _bind_account()
+
+
+def test_fixed_asset_tool_requires_item_evidence_not_status_alone():
+    import asyncio
+    from mcp_server import server
+
+    tool = next(t for t in asyncio.run(server.list_tools()) if t.name == "create_fixed_asset")
+    assert "一般纳税人身份不代表本笔可抵扣" in tool.description
+    assert "只问缺项" in tool.description
+    assert "未核实不能猜" in tool.inputSchema["properties"]["tax_rate"]["description"]

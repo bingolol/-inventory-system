@@ -86,7 +86,7 @@ class ProjectIssueCreate(BaseModel):
     issue_date: date = Field(..., description="领用日期 YYYY-MM-DD")
     idempotency_key: Optional[str] = Field(
         None, max_length=120,
-        description="业务幂等键（#165）；同一账本内重发同一 key 返回首次结果，不产生第二笔出库")
+        description="业务幂等键（#165）；同账本同键同事实重试返回原记录；更正须核对原领用，不另记")
     notes: str = Field(default="", max_length=500)
 
 

@@ -34,7 +34,8 @@ class PersonalTransactionCreate(BaseModel):
 
 class PersonalTransactionUpdate(BaseModel):
     type: Optional[str] = None
-    amount: Optional[Decimal] = None
+    # 更新也按新建口径：方向由 type 指定，金额为正且精确到分，不能靠负支出表示收入。
+    amount: Optional[Decimal] = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     category: Optional[str] = None
     description: Optional[str] = None
     image_url: Optional[str] = None
