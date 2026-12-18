@@ -1,6 +1,6 @@
 """工具地图 —— 面向助手的定位图。
 
-140 个工具一次全给，说明书写在每个工具自己身上，但没有一份东西说
+所有工具一次全给，说明书写在每个工具自己身上，但没有一份东西说
 「这些工具按什么顺序用、走到岔路口该看哪一条」。这份地图补的就是这个。
 
 两层结构：
@@ -22,7 +22,7 @@ __all__ = ["FLOWS", "PROSE", "render"]
 FLOWS: list[tuple[str, str, list[str]]] = [
     ("开工：上下文与合法值", "每次会话开头都要走，不是业务动作", [
         "get_tool_map", "get_connection_context", "set_current_account", "get_ui_context",
-        "get_enums", "get_pending_confirmations", "list_recent_operations",
+        "get_enums", "get_recording_status", "get_pending_confirmations", "list_recent_operations",
     ]),
     ("主档：商品、往来单位、银行账户、项目", "业务发生前先把主档建对", [
         "setup_basic_data",
@@ -139,7 +139,7 @@ PROSE = """\
   没有原件请用户提供。核实采购日、实际垫付人和垫付日，只问缺项，不改作公司付款。
 - **其它没有原件、票面和事实都已问清** → 走快捷路径：`create_purchase_order_with_invoice` /
   `create_sale_order_with_invoice`，一次调用完成登记与入账，可先 `dry_run` 预演。这两条是
-  原子的：入账被拒时草稿跟着回滚，失败后直接重试，不会留残稿。
+  原子的：入账被拒时草稿跟着回滚，明确被拒后先修正输入。若回执丢失，先查单，不盲目重录。
 - **根本没有票**（个体户、小规模常见）→ `create_no_invoice_purchase` /
   `create_no_invoice_sale`：按实际成交金额入账，不生成发票、不产生进项税。
 
@@ -191,9 +191,12 @@ PROSE = """\
 ## 接入口：用户不是从头开始
 
 - **「这笔录错了」** → 先分清阶段：刚录、还没入账，用 `list_recent_operations` 找到它，
-  `undo_last_operation` 撤掉；已是草稿，用对应的 `delete_*`；已经入账，只能红冲
-  （`reverse_expense` / `reverse_payment` / `reverse_receipt` / `reverse_invoice` …），
-  已入账数据不改不删。
+  `undo_last_operation` 撤掉；已是草稿，用对应的 `delete_*`，收件草稿用 `update_invoice_intake`
+  更正；已经入账，只能红冲（`reverse_expense` / `reverse_payment` / `reverse_receipt` /
+  `reverse_invoice` …），已入账数据不改不删。`list_recent_operations` 只查发票、费用和收付款，
+  不能代表全部操作；`undo_last_operation` 先预演定位，核对类型、金额、日期和编号，按 next_action
+  指定的单号发起冲红，候选不唯一先问用户。发票用 `reverse_invoice`，须有独立录入的红字发票和原因。
+  不自动跳到更早一笔。
 - **「账对不上」** → 核实账本、对象和期间；同名用原单区分。指定客户或供应商的期间往来先用
   `get_partner_direct_bank_period`，只报可核实的银行收付及逐笔确认的客户拆分。待核不报零；改口按新截止日重查，
   不以今天的结清状态回答上月余额。旧列表 `list_partner_balances` 仅供定位，查不到不代表结清。
@@ -212,6 +215,11 @@ PROSE = """\
 - `get_enums`：全部合法值与中文标签，与网页下拉同源。用户的说法不在清单里，把清单给用户
   挑，不要自己选一个最像的。
 - `list_*`：改之前查真实编号。**不要凭记忆填 id**——填错就是一条查不到来源的记录。
+- 清单返回 has_more=true 时，保持筛选条件，把 next_offset 传给 offset 续查。个人流水合计覆盖所有页，只取一次。
+- 费用首次录入保留唯一请求号。中断后重新选择原账本，用 `get_recording_status` 按费用请求号、
+  票号或收件编号核对。已入账或已冲红不重录，草稿只补缺项，预演失效要重做，执行仍须用户确认。
+  未查到或匹配多条时先人工核对。待批准的冲红另查 `get_pending_confirmations`。
+- 费用重试沿用原 request_id，回执标记 replayed 表示取回原单，不能说成新建成功。
 - `get_pending_confirmations`：不可逆操作被确认闸拦下后落在界面等人点。`approved=false`
   继续等，`true` 也只说明已批准；原意未变、账本和事实一致才带 `confirm_token` 重试原工具（30 分钟内有效）。
   改口或暂缓先停；旧卡未批请用户点该卡“取消”，已批或结果不明先查原单。同一笔改口不换键，不用旧令牌。
@@ -220,7 +228,9 @@ PROSE = """\
 
 ## 每步的状态语义
 
-同一个工具会停在四种状态，说错就是把没做的事说成做了：
+若预演返回 preview_scope=parameters_only，只展示输入与预计影响，不能声称业务校验已通过。
+preview_scope=posting 表示按当时数据执行入账校验并回滚，正式写入时仍会重验。
+order_status=suspended 表示订单挂起，到期需用户确认，不得宣称已出入库或已生成凭证。
 
 | 状态 | 从哪看出来 | 能怎么说 |
 |---|---|---|

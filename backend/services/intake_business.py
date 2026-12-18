@@ -60,13 +60,21 @@ def booking_facts(facts, business):
     return {**facts, 'input_tax_deducted': business.input_tax_deducted}
 
 
+def business_face_fields(intake, facts):
+    """恢复查询和正式预演共用票面必填口径，业务类型未定时暂不追问整票税率。"""
+    if facts.get("business_kind") == EntityType.EXPENSE.value and facts.get("has_invoice") is False:
+        return []
+    line_rates = bool(facts.get("items")) if facts.get("business_kind") else None
+    return missing_posting_fields(intake, line_rates=line_rates)
+
+
 def validate_business(db, account_id, intake, facts):
     deductible = input_tax_deductible(db, account_id, intake, facts)
     missing = missing_fact_fields(facts, deductible)
     if missing:
         raise BusinessError(code=ErrorCode.INTAKE_FACTS_INCOMPLETE, data={'fields': '、'.join(FACT_LABELS[key] for key in missing), 'missing_fields': missing})
     has_invoice = facts.get('business_kind') != EntityType.EXPENSE.value or facts.get('has_invoice')
-    missing_face_fields = missing_posting_fields(intake, line_rates=bool(facts.get('items')))
+    missing_face_fields = business_face_fields(intake, facts)
     if has_invoice and missing_face_fields:
         raise BusinessError(
             code=ErrorCode.INTAKE_FACE_INCOMPLETE,

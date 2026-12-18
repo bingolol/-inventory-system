@@ -7,32 +7,21 @@
 - 会计分录预告: 每个写 tool 返回 accounting_hint, 说明借贷科目
 - operator='ai': 所有写操作走审计路径
 
-18 个 tool:
-  上下文 (1):  set_current_account
-  基础数据 (5): setup_basic_data, list_products, list_customers, list_suppliers, list_bank_accounts
-  销售 (2):    create_sale_order_with_invoice, create_receipt
-  采购 (1):    create_purchase_order_with_invoice
-  费用 (1):    create_expense
-  银行 (1):    create_bank_entry
-  固定资产 (2): create_fixed_asset, batch_depreciate
-  税务申报 (3): declare_vat, declare_surcharge, declare_income_tax
-  月结 (1):    month_end_close
-  报表 (2):    get_balance_sheet, get_income_statement
+工具清单与操作指引见 get_tool_map。
 """
 import logging
 from datetime import datetime, date
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Any
 
 from account_codes import ACCOUNT_NAME_BY_CODE, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
 from lineage import reads
 from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
-                   INTAKE_UPLOAD_SUFFIXES,
+                   INTAKE_UPLOAD_SUFFIXES, OrderStatus, PaymentMethod,
                    INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, KNOWLEDGE_TARGET_TYPE_VALUES,
                    NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES,
-                   PAYMENT_METHOD_VALUES, PAYMENT_RELATED_ENTITY_TYPES, PAYMENT_STATUS_VALUES, PaymentMethod,
+                   PAYMENT_METHOD_VALUES, PAYMENT_RELATED_ENTITY_TYPES, PAYMENT_STATUS_VALUES,
                    PAYMENT_TAX_TYPE_VALUES,
                    PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
                    PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES)
@@ -49,12 +38,13 @@ from policy.surcharge_facts import (EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_su
 from utils import Q2
 from utils.period import (month_period_to_quarter, parse_quarter,
                           quarter_start_date, validate_period)
-from utils.price import MONEY_TOLERANCE, without_tax_from, line_amount_from
+from utils.price import MONEY_TOLERANCE, line_amount_from
 
 from . import tool_dispatcher
 from . import tool_spec
 from . import account_context
 from models import Product, ProjectCostEntry
+from services.reversal_status import reversed_ids
 
 logger = logging.getLogger("mcp_server.tools")
 
@@ -182,28 +172,6 @@ def _check_business_date(biz_date, tool_name: str) -> tuple[bool, list]:
     return is_closed, warnings
 
 
-# 辅助: 安全序列化
-# ──────────────────────────────────────────────────────────────
-def _safe_serialize(obj: Any, _depth: int = 0) -> Any:
-    """递归序列化, 处理 Decimal/datetime/ORM 模型。"""
-    if _depth > 10:
-        return "<truncated>"
-    if obj is None or isinstance(obj, (str, int, bool)):
-        return obj
-    if isinstance(obj, Decimal):
-        return float(obj)
-    if isinstance(obj, (datetime, date)):
-        return obj.isoformat()
-    if isinstance(obj, list):
-        return [_safe_serialize(x, _depth + 1) for x in obj]
-    if isinstance(obj, dict):
-        return {k: _safe_serialize(v, _depth + 1) for k, v in obj.items()}
-    if hasattr(obj, "__dict__"):
-        d = {k: v for k, v in obj.__dict__.items() if not k.startswith("_")}
-        return {k: _safe_serialize(v, _depth + 1) for k, v in d.items()}
-    return str(obj)
-
-
 # ══════════════════════════════════════════════════════════════
 # 1. 上下文: set_current_account
 # ══════════════════════════════════════════════════════════════
@@ -212,6 +180,19 @@ def _intake_id(arguments):
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise BusinessError(code=ErrorCode.INTAKE_INVALID_REFERENCE, data={'intake_id': value})
     return value
+
+
+def get_recording_status(arguments: dict) -> dict:
+    """一次只核对一个明确标识，禁止混用账本或默认选择最近一笔。"""
+    from .recording_status import lookup
+
+    if set(arguments) == {"intake_id"}:
+        _intake_id(arguments)
+    elif (len(arguments) != 1 or not arguments.keys() <= {"request_id", "invoice_no"}
+          or not all(isinstance(v, str) and v.strip() for v in arguments.values())):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "请仅提供费用请求号、发票号码或收件编号中的一项，不能为空。"})
+    return tool_dispatcher.run_readonly(lookup, **arguments)
 
 
 def get_invoice_intake(arguments: dict) -> dict:
@@ -233,8 +214,11 @@ def _impact_preview(hint: str):
     """预演回显参数，并说明本次的会计影响；不写库。"""
     def preview(payload: dict) -> tool_spec.Preview:
         request = {k: v for k, v in payload.get("arguments", {}).items() if k != "confirm_token"}
-        return tool_spec.Preview(extra={"request": tool_spec.serialize(request)},
-                                 accounting_hint=hint)
+        return tool_spec.Preview(extra={
+            "request": tool_spec.serialize(request),
+            "preview_scope": "parameters_only",
+            "message": "仅回显参数和预计影响，未执行写入，未完成全部业务校验。",
+        }, accounting_hint=hint)
     return preview
 
 
@@ -386,7 +370,7 @@ def _update_invoice_intake_write(arguments: dict) -> dict:
         "ok": True,
         "operation": "update_invoice_intake",
         "intake_id": intake_id,
-        "intake": _safe_serialize(intake),
+        "intake": tool_spec.serialize(intake),
     }
 
 
@@ -586,7 +570,7 @@ def _create_no_invoice_purchase_write(payload: dict) -> dict:
 
     result = _no_invoice_command(CreateNoInvoicePurchase, audit_rejected_no_invoice, payload["data"])
     return {"ok": True, "operation": "create_no_invoice_purchase",
-            "result": _safe_serialize(result)}
+            "result": tool_spec.serialize(result)}
 
 
 def _sale_mcp_datetime(value) -> datetime:
@@ -704,7 +688,7 @@ def _create_no_invoice_sale_write(payload: dict) -> dict:
 
     result = _no_invoice_command(CreateNoInvoiceSale, audit_rejected_no_invoice_sale, payload["data"])
     return {"ok": True, "operation": "create_no_invoice_sale",
-            "result": _safe_serialize(result)}
+            "result": tool_spec.serialize(result)}
 
 
 def _prepare_no_invoice_receipt(arguments):
@@ -903,7 +887,7 @@ def _cancel_purchase_order_shape(result, payload: dict) -> dict:
     return {"ok": True, "operation": "cancel_purchase_order",
             "order_id": order_id,
             "order": _order_after_write("purchase", order_id),
-            "result": _safe_serialize(result)}
+            "result": tool_spec.serialize(result)}
 
 
 CANCEL_PURCHASE_ORDER = tool_spec.WriteTool(
@@ -944,7 +928,7 @@ def _cancel_sale_order_shape(result, payload: dict) -> dict:
     return {"ok": True, "operation": "cancel_sale_order",
             "order_id": order_id,
             "order": _order_after_write("sale", order_id),
-            "result": _safe_serialize(result)}
+            "result": tool_spec.serialize(result)}
 
 
 CANCEL_SALE_ORDER = tool_spec.WriteTool(
@@ -992,7 +976,7 @@ def _return_purchase_order_shape(result, payload: dict) -> dict:
             "order_id": order_id,
             "returned_items": payload["items"],
             "order": _order_after_write("purchase", order_id),
-            "result": _safe_serialize(result)}
+            "result": tool_spec.serialize(result)}
 
 
 RETURN_PURCHASE_ORDER = tool_spec.WriteTool(
@@ -1042,8 +1026,8 @@ def _return_sale_order_shape(result, payload: dict) -> dict:
             "order_id": order_id,
             "returned_items": payload["items"],
             "order": _order_after_write("sale", order_id),
-            "return_tax_info": _safe_serialize(getattr(result, "return_tax_info", {})),
-            "result": _safe_serialize(result)}
+            "return_tax_info": tool_spec.serialize(getattr(result, "return_tax_info", {})),
+            "result": tool_spec.serialize(result)}
 
 
 RETURN_SALE_ORDER = tool_spec.WriteTool(
@@ -1127,7 +1111,7 @@ def _inventory_after_adjust(product_id: int):
             "last_updated": inv.last_updated,
         }
 
-    return _safe_serialize(tool_dispatcher.run_readonly(_read))
+    return tool_spec.serialize(tool_dispatcher.run_readonly(_read))
 
 
 _INVENTORY_DRY_RUN = (
@@ -1810,7 +1794,7 @@ def list_products(arguments: dict) -> dict:
             "id": p.id, "name": p.name, "sku": p.sku,
             "category": p.category, "unit": p.unit,
             "track_inventory": p.track_inventory_l3,
-            "purchase_price": float(p.purchase_price_l3) if p.purchase_price_l3 else 0,
+            "purchase_price": _money(p.purchase_price_l3),
         } for p in items]
     return {"ok": True, "products": tool_dispatcher.run_readonly(_query)}
 
@@ -1855,70 +1839,68 @@ def list_bank_accounts(arguments: dict) -> dict:
 # ══════════════════════════════════════════════════════════════
 # 7. 销售: create_sale_order_with_invoice (真实发票驱动)
 # ══════════════════════════════════════════════════════════════
-def _invoice_face_data(arguments: dict) -> dict:
-    """校验真实票面数据，禁止自动生成票号或推导税额 (BR-27, 任务03)"""
-    invoice_no = str(arguments.get("invoice_no") or "").strip()
-    if not invoice_no:
+def _invoice_face_data(arguments: dict, direction, partner, business_date) -> dict:
+    """与快捷建票共用输入模型，先核实票面精度，再计算行合计。"""
+    from pydantic import ValidationError
+    from schemas.invoice import InvoiceQuickCreate
+    from services.invoice_entry import quick_invoice_amounts
+
+    if not arguments.get("invoice_no"):
         raise invoice_input_error("invoice_no", "请填写真实票面票号，系统不自动生成")
-    invoice_type = arguments.get("invoice_type")
-    if invoice_type not in INVOICE_TYPE_VALUES:
-        raise invoice_input_error("invoice_type", "请按票面选择普通发票或专用发票")
-    issue_date_str = arguments.get("issue_date")
-    if not issue_date_str:
+    issue_date = _parse_date(arguments.get("issue_date"))
+    if not issue_date:
         raise invoice_input_error("issue_date", "请填写真实开票日期，与业务日期分开")
-    if arguments.get("amount_with_tax") is None:
-        raise invoice_input_error("amount_with_tax", "请填写票面价税合计")
-    if arguments.get("tax_amount") is None:
-        raise invoice_input_error("tax_amount", "请填写票面税额，系统不推导")
-
-    issues = arguments.get("items") or []
-    if not issues:
-        raise invoice_input_error("items", "请填写票面明细")
-
-    issue_date = _parse_date(issue_date_str)
-    amount_with_tax = Decimal(str(arguments["amount_with_tax"])).quantize(Q2, rounding=ROUND_HALF_UP)
-    tax_amount = Decimal(str(arguments["tax_amount"])).quantize(Q2, rounding=ROUND_HALF_UP)
-    amount_without_tax = without_tax_from(amount_with_tax, tax_amount).quantize(Q2, rounding=ROUND_HALF_UP)
-    if amount_without_tax < 0:
-        raise invoice_input_error("tax_amount", "税额不能大于价税合计")
-
-    invoice_items = []
-    line_total = Decimal("0")
-    for index, item in enumerate(issues):
-        if item.get("product_id") is None:
-            raise invoice_input_error(f"items[{index}].product_id", "请指定明细产品", item_index=index)
-        for field, label in (('quantity', '数量'), ('unit_price', '不含税单价')):
-            if item.get(field) is None:
-                raise invoice_input_error(f'items[{index}].{field}', f'请填写明细{label}', item_index=index)
-        if item.get("tax_rate") is None:
-            raise invoice_input_error(f"items[{index}].tax_rate", "请填写该行票面税率", item_index=index)
-        line_total += line_amount_from(item["quantity"], item["unit_price"])
-        line_item = {
-            "product_id": item["product_id"],
-            "quantity": item["quantity"],
-            "unit_price": str(item["unit_price"]),
-            "tax_rate": str(item["tax_rate"]),
-        }
-        if item.get("tax_amount") is not None:
-            # 行税额契约（#92）：多行含税票逐行必填；单行/零税额可省略，由收件执行层兜底
-            line_item["tax_amount"] = str(item["tax_amount"])
-        invoice_items.append(line_item)
+    rows = arguments.get("items")
+    if isinstance(rows, list):
+        operation = "create_purchase_order_with_invoice" if direction == "in" else "create_sale_order_with_invoice"
+        line_schema = _WRITE_SCHEMAS[operation]["properties"]["items"]["items"]
+        for index, item in enumerate(rows):
+            if isinstance(item, dict):
+                unknown = sorted(item.keys() - line_schema["properties"].keys())
+                if unknown:
+                    raise invoice_input_error(f"items[{index}].{unknown[0]}", "不支持该明细参数，备注请写在整张单据上。",
+                                              unknown_fields=unknown)
+                for key in ("product_id", "quantity"):
+                    if isinstance(item.get(key), bool):
+                        raise invoice_input_error(f"items[{index}].{key}", "请填写整数，不能填真假值")
+    try:
+        face = InvoiceQuickCreate(
+            invoice_no=arguments["invoice_no"], invoice_type=arguments.get("invoice_type"),
+            direction=direction, counterparty_name=partner, is_red_invoice=False,
+            seller_name=arguments.get("seller_name", ""), buyer_name=arguments.get("buyer_name", ""),
+            issue_date=issue_date.isoformat(), business_date=business_date,
+            amount_with_tax=arguments.get("amount_with_tax"), tax_amount=arguments.get("tax_amount"),
+            items=rows, payment_method=arguments["payment_method"],
+            advancer_name=arguments.get("advancer_name"), advance_date=_parse_date(arguments.get("advance_date")),
+            sale_order_action="auto_create" if direction == "out" else None,
+            purchase_order_action="auto_create" if direction == "in" else None,
+        )
+    except ValidationError as exc:
+        fields = ["".join(f"[{key}]" if isinstance(key, int) else f".{key}" for key in err["loc"]).lstrip(".")
+                  for err in exc.errors()]
+        raise invoice_input_error(fields[0], "请核对票面字段类型、金额精度和明细：" + "、".join(fields),
+                                  fields=fields) from exc
+    tax_amount, amount_without_tax = quick_invoice_amounts(face)
+    invoice_items = [item.model_dump(mode="json", exclude_none=True) for item in face.items]
+    line_total = sum(line_amount_from(item.quantity, item.unit_price) for item in face.items)
     if abs(line_total - amount_without_tax) > MONEY_TOLERANCE:
         raise invoice_input_error('items', '明细不含税合计与票面不含税金额不一致，请按票面核对',
                                   line_total=str(line_total), amount_without_tax=str(amount_without_tax))
 
     # 整票税率是单税率摘要：各行税率相同时才存在，混合税率为空
-    summary = summary_tax_rate(item["tax_rate"] for item in issues)
+    summary = summary_tax_rate(item.tax_rate for item in face.items)
 
     return {
-        "invoice_no": invoice_no,
-        "invoice_type": invoice_type,
+        "invoice_no": arguments["invoice_no"].strip(),
+        "invoice_type": face.invoice_type,
         "issue_date": issue_date,
-        "amount_with_tax": amount_with_tax,
+        "amount_with_tax": face.amount_with_tax,
         "tax_amount": tax_amount,
         "amount_without_tax": amount_without_tax,
         "invoice_items": invoice_items,
         "tax_rate": None if summary is None else str(summary),
+        "advancer_name": face.advancer_name,
+        "advance_date": face.advance_date,
     }
 
 
@@ -1930,9 +1912,9 @@ def _sale_order_prepare(arguments: dict) -> dict:
 
     from services.invoice_entry import validate_invoice_order_entry
     validate_invoice_order_entry(sale_date_str, arguments.get("payment_method"),
-                                 require_payment_method=False)
+                                 require_payment_method=True)
     sale_date = _parse_date(sale_date_str)
-    face = _invoice_face_data(arguments)
+    face = _invoice_face_data(arguments, "out", customer_name, sale_date)
 
     # 跨期 / 已月结校验（按业务日期，不按开票日期）
     is_closed, date_warnings = _check_business_date(sale_date, "create_sale_order_with_invoice")
@@ -1951,6 +1933,16 @@ SALE_ORDER_WITH_INVOICE_HINT = (
 )
 
 
+def _invoice_preview_status(result: dict) -> dict:
+    status = {"preview_scope": "posting", "already_posted": result["already_posted"],
+              "order_status": result["order_status"]}
+    if result["already_posted"]:
+        status.update(invoice_id=result["invoice"].id, message="已有正式发票，请核对原单，勿重复入账。")
+    if result["order_status"] == OrderStatus.SUSPENDED:
+        status["message"] = "挂起订单不产生库存变化或凭证，到期后需用户确认。预演未新增单据。"
+    return status
+
+
 def _sale_order_preview(payload: dict) -> tool_spec.Preview:
     face = payload["face"]
     return tool_spec.Preview(
@@ -1958,6 +1950,7 @@ def _sale_order_preview(payload: dict) -> tool_spec.Preview:
         amount_without_tax=face["amount_without_tax"],
         tax_amount=face["tax_amount"],
         extra={
+            **_sale_order_execute(payload, preview=_invoice_preview_status),
             "customer_name": payload["customer_name"],
             "sale_date": payload["sale_date"].isoformat(),
             "issue_date": face["issue_date"].isoformat(),
@@ -1970,7 +1963,7 @@ def _sale_order_preview(payload: dict) -> tool_spec.Preview:
     )
 
 
-def _sale_order_execute(payload: dict):
+def _sale_order_execute(payload: dict, *, preview=None):
     from commands.intake_commands import CreateInvoiceIntake, PostInvoiceIntake
 
     arguments = payload["arguments"]
@@ -2004,7 +1997,7 @@ def _sale_order_execute(payload: dict):
             payment_method=arguments["payment_method"],
         )
 
-    return tool_dispatcher.run_commands(_chain)
+    return tool_dispatcher.run_commands(_chain, preview=preview)
 
 
 def _sale_order_shape(result: dict, payload: dict) -> dict:
@@ -2017,6 +2010,7 @@ def _sale_order_shape(result: dict, payload: dict) -> dict:
         "invoice_id": invoice.id,
         "sale_order_id": invoice.related_order_id,
         "already_posted": result["already_posted"],
+        "order_status": result["order_status"],
         "amount_with_tax": float(face["amount_with_tax"]),
         "amount_without_tax": float(face["amount_without_tax"]),
         "tax_amount": float(face["tax_amount"]),
@@ -2046,7 +2040,7 @@ def create_sale_order_with_invoice(arguments: dict) -> dict:
         invoice_no: str  真实票号
         amount_with_tax: number  票面价税合计
         tax_amount: number  票面税额
-        items: list  [{product_id, quantity, unit_price(不含税), tax_rate, tax_amount?(多行含税票必填), notes?}]
+        items: list  [{product_id, quantity, unit_price(不含税), tax_rate, tax_amount?(多行含税票必填)}]
         invoice_type: str  发票类型 (ordinary/special, 按票面必填)
         payment_method: str  收款方式 (company/private_advance)，必须显式传
         notes: str  备注
@@ -2078,19 +2072,24 @@ def _purchase_order_prepare(arguments: dict) -> dict:
 
     if not supplier_name and not supplier_id:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "supplier_name 或 supplier_id 必填"})
-    if supplier_id and not supplier_name:
+    if supplier_id is not None:
+        if type(supplier_id) is not int or supplier_id <= 0:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "供应商编号须为正整数"})
         def _lookup(db, aid):
             import models
             s = db.query(models.Supplier).filter(models.Supplier.id == supplier_id, models.Supplier.account_id == aid).first()
             return s.name if s else None
-        supplier_name = tool_dispatcher.run_readonly(_lookup)
-        if not supplier_name:
+        resolved_name = tool_dispatcher.run_readonly(_lookup)
+        if not resolved_name:
             raise BusinessError(code=ErrorCode.SUPPLIER_NOT_FOUND, data={"supplier_id": supplier_id})
+        if supplier_name and supplier_name != resolved_name:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "供应商编号与名称不一致，请核对供应商。"})
+        supplier_name = resolved_name
     from services.invoice_entry import validate_invoice_order_entry
     validate_invoice_order_entry(purchase_date_str, arguments.get("payment_method"),
                                  require_payment_method=True)
     purchase_date = _parse_date(purchase_date_str)
-    face = _invoice_face_data(arguments)
+    face = _invoice_face_data(arguments, "in", supplier_name, purchase_date)
     purpose = arguments.get("purpose") or "resale"
     inventory_account_code = resolve_inventory_account_code(purpose)
     inventory_label = f"{inventory_account_code} {ACCOUNT_NAME_BY_CODE[inventory_account_code]}"
@@ -2106,9 +2105,11 @@ def _purchase_order_prepare(arguments: dict) -> dict:
 
 
 def _purchase_order_hint(result, payload: dict) -> str:
+    credit = ("其他应付款，并生成垫付明细" if payload["arguments"]["payment_method"] == PaymentMethod.PRIVATE_ADVANCE
+              else "应付账款")
     return (
         "发票驱动: 先登记收件草稿再正式入账, 自动生成采购单。"
-        f"会计影响: 借:{payload['inventory_label']} 借:应交税费-进项税额 贷:应付账款。"
+        f"会计影响: 借:{payload['inventory_label']} 借:应交税费-进项税额 贷:{credit}。"
         "小规模纳税人进项税不可抵扣, 含税全额入库存成本。"
     )
 
@@ -2120,6 +2121,9 @@ def _purchase_order_preview(payload: dict) -> tool_spec.Preview:
         amount_without_tax=face["amount_without_tax"],
         tax_amount=face["tax_amount"],
         extra={
+            **_purchase_order_execute(payload, preview=_invoice_preview_status),
+            "advancer_name": face["advancer_name"],
+            "advance_date": face["advance_date"].isoformat() if face["advance_date"] else None,
             "supplier_name": payload["supplier_name"],
             "purchase_date": payload["purchase_date"].isoformat(),
             "issue_date": face["issue_date"].isoformat(),
@@ -2134,7 +2138,7 @@ def _purchase_order_preview(payload: dict) -> tool_spec.Preview:
     )
 
 
-def _purchase_order_execute(payload: dict):
+def _purchase_order_execute(payload: dict, *, preview=None):
     from commands.intake_commands import CreateInvoiceIntake, PostInvoiceIntake
 
     arguments = payload["arguments"]
@@ -2166,10 +2170,12 @@ def _purchase_order_execute(payload: dict):
             items=face["invoice_items"],
             purchase_order_action="auto_create",
             payment_method=arguments["payment_method"],
+            advancer_name=face["advancer_name"],
+            advance_date=face["advance_date"],
             purpose=payload["purpose"],
         )
 
-    return tool_dispatcher.run_commands(_chain)
+    return tool_dispatcher.run_commands(_chain, preview=preview)
 
 
 def _purchase_order_shape(result: dict, payload: dict) -> dict:
@@ -2182,6 +2188,7 @@ def _purchase_order_shape(result: dict, payload: dict) -> dict:
         "invoice_id": invoice.id,
         "purchase_order_id": invoice.related_order_id,
         "already_posted": result["already_posted"],
+        "order_status": result["order_status"],
         "amount_with_tax": float(face["amount_with_tax"]),
         "amount_without_tax": float(face["amount_without_tax"]),
         "tax_amount": float(face["tax_amount"]),
@@ -2213,7 +2220,7 @@ def create_purchase_order_with_invoice(arguments: dict) -> dict:
         invoice_no: str  真实票号
         amount_with_tax: number  票面价税合计
         tax_amount: number  票面税额
-        items: list  [{product_id, quantity, unit_price(不含税), tax_rate, tax_amount?(多行含税票必填), notes?}]
+        items: list  [{product_id, quantity, unit_price(不含税), tax_rate, tax_amount?(多行含税票必填)}]
         invoice_type: str  发票类型 (ordinary/special, 按票面必填)
         payment_method: str  仅公司采购可走本快捷入口；个人垫付请用原件收件流程
         purpose: str  采购用途 (materials 材料→1403 / resale 商品→1405；维修材料必须显式传 materials，未填按 resale)
@@ -2737,13 +2744,19 @@ def _expense_execute(payload: dict):
         CreateExpense, expense=payload["expense"], check_saved_facts=payload["check_saved_facts"])
 
 
+def _expense_warnings(result: dict) -> list:
+    if result["changes"].get("replayed"):
+        return ["本次请求号已使用，未重复记账。返回原费用，请核对原单金额和日期。"]
+    return _period_warnings(result["data"]["expense_date"])
+
+
 CREATE_EXPENSE = tool_spec.WriteTool(
     operation="create_expense",
     prepare=_expense_prepare,
     preview=_expense_preview,
     execute=_expense_execute,
-    amount=lambda payload: payload["expense"].amount,
-    warnings=lambda result, payload: _period_warnings(payload["expense"].expense_date),
+    after_result=lambda result, payload: {"amount": result["data"]["amount"]},
+    warnings=lambda result, payload: _expense_warnings(result),
     hint=(
         "费用入账: 借:6601 管理费用 (或 6602 销售/6603 财务) "
         "贷:2202 应付账款 (公司采购) / 2241 其他应付款 (个人垫付 private_advance)。"
@@ -2954,19 +2967,19 @@ def create_bank_entry(arguments: dict) -> dict:
 # 12-13. 固定资产: create_fixed_asset / batch_depreciate
 # ══════════════════════════════════════════════════════════════
 def _fixed_asset_prepare(arguments: dict) -> dict:
-    name = arguments.get("name")
-    cost = arguments.get("cost")
-    purchase_date_str = arguments.get("purchase_date")
+    name = str(_require_argument(arguments, "name", "资产名称")).strip()
+    cost = _require_argument(arguments, "cost", "资产原值（元）")
+    purchase_date_str = _require_argument(arguments, "purchase_date", "购置日期（YYYY-MM-DD）")
 
-    if not name:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-    if cost is None or cost <= 0:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'cost 必填且必须 > 0'})
-    if not purchase_date_str:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'purchase_date 必填 (YYYY-MM-DD)'})
+    try:
+        cost_dec = Decimal(str(cost))
+    except (ArithmeticError, ValueError):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={'details': f'资产原值必须是数值，收到：{cost}'}) from None
+    if cost_dec <= 0:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': '资产原值必须大于 0'})
 
     purchase_date = _parse_date(purchase_date_str)
-    cost_dec = Decimal(str(cost))
     salvage_rate = Decimal(str(_require_argument(arguments, "salvage_rate", "残值率")))
     useful_life = _require_argument(arguments, "useful_life", "使用寿命（月）")
     category = _require_argument(arguments, "category", "资产类别")
@@ -3843,43 +3856,47 @@ def list_invoices(arguments: dict) -> dict:
         limit: int  最多返回条数 (默认 100, 上限 500)
     """
     direction = arguments.get("direction")
-    date_from = arguments.get("date_from")
-    date_to = arguments.get("date_to")
+    date_from, date_to = _window(arguments)
     counterparty_name = arguments.get("counterparty_name")
-    limit = min(int(arguments.get("limit", 100)), 500)
+    limit, offset = _page_args(arguments, 100, 500)
 
     def _query(db, aid):
         import models
-        from datetime import timedelta
         q = db.query(models.Invoice).filter(models.Invoice.account_id == aid)
-        if direction in INVOICE_DIRECTION_VALUES:
+        if direction is not None:
+            if direction not in INVOICE_DIRECTION_VALUES:
+                from errors import legal_values_text
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+                    "details": f"发票方向 direction 不合法，可选值：{legal_values_text(INVOICE_DIRECTION_VALUES)}",
+                })
             q = q.filter(models.Invoice.direction == direction)
         if date_from:
-            q = q.filter(models.Invoice.issue_date_l1 >= _parse_date(date_from))
+            q = q.filter(models.Invoice.issue_date_l1 >= date_from)
         if date_to:
-            # issue_date_l1 在 SQLite 存为 datetime 字符串, 用 < next_day 避免
-            # '2026-07-07 00:00:00.000000' > '2026-07-07' 的字符串比较问题
-            q = q.filter(models.Invoice.issue_date_l1 < _parse_date(date_to) + timedelta(days=1))
+            q = q.filter(models.Invoice.issue_date_l1 <= date_to)
         if counterparty_name:
             q = q.filter(models.Invoice.counterparty_name.like(f"%{counterparty_name}%"))
-        items = q.order_by(models.Invoice.issue_date_l1.desc()).limit(limit).all()
-        return [{
+        total = q.count()
+        items = q.order_by(models.Invoice.issue_date_l1.desc(), models.Invoice.id.desc()).offset(offset).limit(limit).all()
+        rows = [{
             "id": inv.id,
             "invoice_no": inv.invoice_no,
             "direction": inv.direction,
             "invoice_type": inv.invoice_type,
-            "amount_without_tax": float(inv.amount_without_tax_l1) if inv.amount_without_tax_l1 else 0,
-            "tax_amount": float(inv.tax_amount_l1) if inv.tax_amount_l1 else 0,
-            "amount_with_tax": float(inv.amount_with_tax_l1) if inv.amount_with_tax_l1 else 0,
-            "tax_rate": float(inv.tax_rate_l1) if inv.tax_rate_l1 else 0,
+            "amount_without_tax": _money(inv.amount_without_tax_l1),
+            "tax_amount": _money(inv.tax_amount_l1),
+            "amount_with_tax": _money(inv.amount_with_tax_l1),
+            "tax_rate": _money(inv.tax_rate_l1),
             "counterparty_name": inv.counterparty_name,
             "issue_date": inv.issue_date_l1.isoformat() if inv.issue_date_l1 else None,
             "is_reversed": inv.is_reversed,
             "related_order_id": inv.related_order_id,
             "related_order_type": inv.related_order_type,
         } for inv in items]
+        return rows, total
 
-    return {"ok": True, "invoices": tool_dispatcher.run_readonly(_query)}
+    rows, total = tool_dispatcher.run_readonly(_query)
+    return _page_result("invoices", rows, total, limit, offset)
 
 
 def get_sale_order(arguments: dict) -> dict:
@@ -3890,9 +3907,7 @@ def get_sale_order(arguments: dict) -> dict:
     参数:
         order_id: int  销售单 ID
     """
-    order_id = arguments.get("order_id")
-    if not order_id:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'order_id 必填'})
+    order_id = _order_id_argument(arguments, "销售单")
 
     def _query(db, aid):
         import models
@@ -3905,7 +3920,8 @@ def get_sale_order(arguments: dict) -> dict:
             models.SaleOrder.id == order_id,
         ).first()
         if not order:
-            return {"order": None, "error": f"销售单 {order_id} 不存在"}
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                data={"order_type": "销售单", "order_id": order_id})
 
         items = [{
             "id": it.id,
@@ -3913,7 +3929,7 @@ def get_sale_order(arguments: dict) -> dict:
             "product_name": it.product.name if it.product else None,
             "quantity": float(it.quantity_l1),
             "unit_price": float(it.unit_price_l1),
-            "tax_rate": float(it.tax_rate_l1) if it.tax_rate_l1 else 0,
+            "tax_rate": _money(it.tax_rate_l1),
             "notes": it.notes,
         } for it in (order.items or [])]
 
@@ -3926,7 +3942,7 @@ def get_sale_order(arguments: dict) -> dict:
         inv_data = [{
             "id": inv.id, "invoice_no": inv.invoice_no,
             "direction": inv.direction, "invoice_type": inv.invoice_type,
-            "amount_with_tax": float(inv.amount_with_tax_l1) if inv.amount_with_tax_l1 else 0,
+            "amount_with_tax": _money(inv.amount_with_tax_l1),
             "issue_date": inv.issue_date_l1.isoformat() if inv.issue_date_l1 else None,
             "is_reversed": inv.is_reversed,
         } for inv in invoices]
@@ -3960,11 +3976,12 @@ def get_sale_order(arguments: dict) -> dict:
                 )
             net_received += r.amount_l1
             rcpt_data.append({
-                "id": r.id, "amount": float(r.amount_l1),
+                "id": r.id, "amount": _money(r.amount_l1),
                 "settled_entity_type": r.settled_entity_type,
                 "settled_entity_id": r.settled_entity_id,
                 "receipt_date": r.receipt_date_l1.isoformat() if r.receipt_date_l1 else None,
                 "is_reversed": r.amount_l1 <= 0,
+                "is_reversal": r.amount_l1 < 0,
             })
 
         net_received = net_received.quantize(Q2, rounding=ROUND_HALF_UP)
@@ -3976,7 +3993,7 @@ def get_sale_order(arguments: dict) -> dict:
                 "id": order.id, "order_no": order.order_no,
                 "customer_id": order.customer_id,
                 "customer_name": order.customer.name if order.customer else None,
-                "total_price": float(order.total_price_l1) if order.total_price_l1 else 0,
+                "total_price": _money(order.total_price_l1),
                 "payment_status": order.payment_status,
                 "status": order.status,
                 "sale_date": order.sale_date_l1.isoformat() if order.sale_date_l1 else None,
@@ -3998,9 +4015,7 @@ def get_purchase_order(arguments: dict) -> dict:
     参数:
         order_id: int  采购单 ID
     """
-    order_id = arguments.get("order_id")
-    if not order_id:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'order_id 必填'})
+    order_id = _order_id_argument(arguments, "采购单")
 
     def _query(db, aid):
         import models
@@ -4010,7 +4025,8 @@ def get_purchase_order(arguments: dict) -> dict:
             models.PurchaseOrder.id == order_id,
         ).first()
         if not order:
-            return {"order": None, "error": f"采购单 {order_id} 不存在"}
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                data={"order_type": "采购单", "order_id": order_id})
 
         items = [{
             "id": it.id,
@@ -4018,7 +4034,7 @@ def get_purchase_order(arguments: dict) -> dict:
             "product_name": it.product.name if it.product else None,
             "quantity": float(it.quantity_l1),
             "unit_price": float(it.unit_price_l1),
-            "tax_rate": float(it.tax_rate_l1) if it.tax_rate_l1 else 0,
+            "tax_rate": _money(it.tax_rate_l1),
         } for it in (order.items or [])]
 
         invoices = db.query(models.Invoice).filter(
@@ -4028,7 +4044,7 @@ def get_purchase_order(arguments: dict) -> dict:
         ).all()
         inv_data = [{
             "id": inv.id, "invoice_no": inv.invoice_no,
-            "amount_with_tax": float(inv.amount_with_tax_l1) if inv.amount_with_tax_l1 else 0,
+            "amount_with_tax": _money(inv.amount_with_tax_l1),
             "issue_date": inv.issue_date_l1.isoformat() if inv.issue_date_l1 else None,
             "is_reversed": inv.is_reversed,
         } for inv in invoices]
@@ -4039,7 +4055,7 @@ def get_purchase_order(arguments: dict) -> dict:
                 "id": order.id, "order_no": order.order_no,
                 "supplier_id": order.supplier_id,
                 "supplier_name": order.supplier.name if order.supplier else None,
-                "total_price": float(order.total_price_l1) if order.total_price_l1 else 0,
+                "total_price": _money(order.total_price_l1),
                 "payment_status": order.payment_status,
                 "status": order.status,
                 "purchase_date": order.purchase_date_l1.isoformat() if order.purchase_date_l1 else None,
@@ -4065,32 +4081,34 @@ def list_journal_entries(arguments: dict) -> dict:
         source_model: str  来源模型 (sale_order/purchase_order/expense/fixed_asset/...)
         limit: int  最多返回条数 (默认 100, 上限 500)
     """
-    date_from = arguments.get("date_from")
-    date_to = arguments.get("date_to")
+    date_from, date_to = _window(arguments)
     move_type = arguments.get("move_type")
     source_type = arguments.get("source_model")
-    limit = min(int(arguments.get("limit", 100)), 500)
+    limit, offset = _page_args(arguments, 100, 500)
 
     def _query(db, aid):
-        from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
-        import models as _m
-        acc = db.query(_m.Account).filter(_m.Account.id == aid).first()
-        if not acc:
-            return []
-        ledger = db.query(Ledger).filter(Ledger.code == acc.code).first()
-        if not ledger:
-            return []
-        q = db.query(AccountMove).filter(AccountMove.ledger_id == ledger.id)
+        from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+        from services.finance_reads import existing_ledger_id
+        from models import Account
+
+        ledger_id = existing_ledger_id(db, aid)
+        if ledger_id is None:
+            account = db.get(Account, aid)
+            raise BusinessError(code=ErrorCode.LEDGER_NOT_INITIALIZED, data={
+                "account_id": aid, "account_code": account.code, "account_name": account.name,
+            })
+        q = db.query(AccountMove).filter(AccountMove.ledger_id == ledger_id)
         if date_from:
-            q = q.filter(AccountMove.date_l1 >= _parse_date(date_from))
+            q = q.filter(AccountMove.date_l1 >= date_from.date())
         if date_to:
-            q = q.filter(AccountMove.date_l1 <= _parse_date(date_to))
+            q = q.filter(AccountMove.date_l1 <= date_to.date())
         if move_type:
             q = q.filter(AccountMove.move_type == move_type)
         if source_type:
             q = q.filter(AccountMove.source_type == source_type)
         q = q.filter(AccountMove.state == "posted")
-        moves = q.order_by(AccountMove.date_l1.desc()).limit(limit).all()
+        total = q.count()
+        moves = q.order_by(AccountMove.date_l1.desc(), AccountMove.id.desc()).offset(offset).limit(limit).all()
 
         out = []
         lines_by_move = {}
@@ -4121,13 +4139,14 @@ def list_journal_entries(arguments: dict) -> dict:
                 "lines": [{
                     "account_code": acct_map[line.ledger_account_id].code if line.ledger_account_id in acct_map else "",
                     "account_name": acct_map[line.ledger_account_id].name if line.ledger_account_id in acct_map else "",
-                    "debit": float(line.debit_l2) if line.debit_l2 else 0,
-                    "credit": float(line.credit_l2) if line.credit_l2 else 0,
+                    "debit": _money(line.debit_l2),
+                    "credit": _money(line.credit_l2),
                 } for line in lines],
             })
-        return out
+        return out, total
 
-    return {"ok": True, "entries": tool_dispatcher.run_readonly(_query)}
+    rows, total = tool_dispatcher.run_readonly(_query)
+    return _page_result("entries", rows, total, limit, offset)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -4153,7 +4172,7 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
 
         if entity_type == EntityType.INVOICE.value:
             inv = db.query(models.Invoice).filter(
-                models.Invoice.id == entity_id
+                models.Invoice.account_id == aid, models.Invoice.id == entity_id
             ).first()
             if not inv:
                 raise BusinessError(code=ErrorCode.INVOICE_NOT_FOUND, data={'invoice_id': entity_id})
@@ -4175,16 +4194,19 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             if already_reversed:
                 warnings.append(f"发票 id={entity_id} 已红冲过, 重复红冲无效。")
             # 检查关联收款 (sale_order 的 receipts)
-            if inv.direction == "out" and inv.related_order_id:
+            if (inv.direction == "out" and inv.related_order_type == EntityType.SALE_ORDER.value
+                    and inv.related_order_id):
                 receipts = db.query(models.Receipt).filter(
+                    models.Receipt.account_id == aid,
                     models.Receipt.settled_entity_type == EntityType.SALE_ORDER.value,
                     models.Receipt.settled_entity_id == inv.related_order_id,
                     models.Receipt.amount_l1 > 0,
                 ).all()
-                if receipts:
-                    r_ids = [r.id for r in receipts]
+                reversed_receipts = reversed_ids(db, models.Receipt, aid, (r.id for r in receipts))
+                r_ids = [r.id for r in receipts if r.id not in reversed_receipts]
+                if r_ids:
                     warnings.append(
-                        f"该销售发票关联 {len(receipts)} 笔未红冲的收款 (id={r_ids})。"
+                        f"该销售发票关联 {len(r_ids)} 笔未红冲的收款 (id={r_ids})。"
                         f"红冲发票不会自动红冲收款, 应先 reverse_receipt 再 reverse_invoice, "
                         f"否则应收账款和银行存款会对不上。"
                     )
@@ -4209,7 +4231,7 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
 
         elif entity_type == EntityType.EXPENSE.value:
             exp = db.query(models.Expense).filter(
-                models.Expense.id == entity_id
+                models.Expense.account_id == aid, models.Expense.id == entity_id
             ).first()
             if not exp:
                 raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={'expense_id': entity_id})
@@ -4236,7 +4258,7 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             is_receipt = entity_type == EntityType.RECEIPT.value
             cls = models.Receipt if is_receipt else models.Payment
             date_field = "receipt_date_l1" if is_receipt else "payment_date_l1"
-            obj = db.query(cls).filter(cls.id == entity_id).first()
+            obj = db.query(cls).filter(cls.account_id == aid, cls.id == entity_id).first()
             if not obj:
                 if is_receipt:
                     raise BusinessError(code=ErrorCode.RECEIPT_NOT_FOUND,
@@ -4280,8 +4302,9 @@ def _reverse_payload(arguments: dict, entity_type: str, id_name: str, label: str
     一条明确的错误码，而不是让它走完整条命令链路才发现不可做。
     """
     entity_id = arguments.get(id_name)
-    if not entity_id:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'{id_name} 必填'})
+    if type(entity_id) is not int or entity_id <= 0:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": f"{label}编号 {id_name} 必须是正整数"})
 
     status = _check_reverse_status(entity_type, entity_id)
     if status["already_reversed"] and not tool_spec.wants_dry_run(arguments):
@@ -4543,7 +4566,7 @@ def _add_single_entity(model_cls, arguments: dict, field_name: str, build_dict_f
             from crud.base import log_op
 
             log_op(db, aid, "create", field_name, obj.id, audit_create_detail, operator="ai")
-        result = {"ok": True, field_name: _safe_serialize(obj)}
+        result = {"ok": True, field_name: tool_spec.serialize(obj)}
         if warnings:
             result["warnings"] = warnings
         return result
@@ -4734,7 +4757,7 @@ def _add_bank_account_write(arguments: dict) -> dict:
 
     data = _bank_registration_data(arguments)
     result = tool_dispatcher.execute_command(CreateBankAccount, data=data)
-    return {"ok": True, "bank_account": _safe_serialize(result)}
+    return {"ok": True, "bank_account": tool_spec.serialize(result)}
 
 
 ADD_BANK_ACCOUNT_HINT = (
@@ -4765,7 +4788,7 @@ def list_recent_operations(arguments: dict) -> dict:
     用户说「刚才那笔销售」「昨天那笔费用」「撤销上一步」时用。
     返回每条操作的 id / 类型 / 金额 / 时间 / 是否可撤销。
     """
-    limit = min(int(arguments.get("limit", 10)), 50)
+    limit = _listing_limit(arguments, 10, 50)
     operation_type = arguments.get("operation_type")  # 可选过滤: invoice/receipt/expense/payment
 
     def _query(db, aid):
@@ -4776,8 +4799,7 @@ def list_recent_operations(arguments: dict) -> dict:
         if not operation_type or operation_type == EntityType.INVOICE.value:
             invs = db.query(models.Invoice).filter(
                 models.Invoice.account_id == aid,
-                models.Invoice.is_reversed == False,
-            ).order_by(models.Invoice.id.desc()).limit(limit).all()
+            ).order_by(models.Invoice.created_at.desc(), models.Invoice.id.desc()).limit(limit).all()
             for inv in invs:
                 # B 类（§2.9）：发票价税合计的 NULL 是「不知道」，缺值当 0 会静默改写可撤销列表
                 if inv.amount_with_tax_l1 is None:
@@ -4792,8 +4814,12 @@ def list_recent_operations(arguments: dict) -> dict:
                     "amount_with_tax": float(inv.amount_with_tax_l1),
                     "date": inv.issue_date_l1.isoformat() if inv.issue_date_l1 else None,
                     "counterparty": inv.counterparty_name,
-                    "can_undo": True,
+                    "created_at": inv.created_at.isoformat() if inv.created_at else None,
+                    "can_undo": False,
+                    "is_reversed": inv.is_reversed,
+                    "is_red_invoice": inv.is_red_invoice,
                     "undo_tool": "reverse_invoice",
+                    "undo_note": "发票不能自动撤销。核对原票状态，冲红须另备红字发票编号和原因。",
                     "undo_param": "invoice_id",
                 })
 
@@ -4802,7 +4828,8 @@ def list_recent_operations(arguments: dict) -> dict:
             receipts = db.query(models.Receipt).filter(
                 models.Receipt.account_id == aid,
                 models.Receipt.amount_l1 > 0,
-            ).order_by(models.Receipt.id.desc()).limit(limit).all()
+            ).order_by(models.Receipt.created_at.desc(), models.Receipt.id.desc()).limit(limit).all()
+            reversed_receipts = reversed_ids(db, models.Receipt, aid, (row.id for row in receipts))
             for r in receipts:
                 # B 类（§2.9）：收款金额的 NULL 是「不知道」，缺值当 0 会静默改写可撤销列表
                 # （查询已按 amount_l1 > 0 过滤，NULL 不会入选；此处检查是显式报缺的最后防线）
@@ -4816,7 +4843,8 @@ def list_recent_operations(arguments: dict) -> dict:
                     "id": r.id,
                     "amount": float(r.amount_l1),
                     "date": r.receipt_date_l1.isoformat() if r.receipt_date_l1 else None,
-                    "can_undo": True,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                    "can_undo": r.id not in reversed_receipts,
                     "undo_tool": "reverse_receipt",
                     "undo_param": "receipt_id",
                 })
@@ -4826,15 +4854,23 @@ def list_recent_operations(arguments: dict) -> dict:
             payments = db.query(models.Payment).filter(
                 models.Payment.account_id == aid,
                 models.Payment.amount_l1 > 0,
-            ).order_by(models.Payment.id.desc()).limit(limit).all()
+            ).order_by(models.Payment.created_at.desc(), models.Payment.id.desc()).limit(limit).all()
+            reversed_payments = reversed_ids(db, models.Payment, aid, (row.id for row in payments))
             for p in payments:
+                # 金额的 NULL 是「不知道」，不能折 0——否则可撤销列表把一笔未知金额说成 0 元。
+                if p.amount_l1 is None:
+                    raise BusinessError(
+                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                        data={"field": "amount_l1", "field_label": "付款金额"},
+                    )
                 results.append({
                     "type": EntityType.PAYMENT.value,
                     "id": p.id,
-                    "amount": float(p.amount_l1) if p.amount_l1 is not None else 0,
+                    "amount": float(p.amount_l1),
                     "payment_type": getattr(p, "payment_type", None),
                     "date": p.payment_date_l1.isoformat() if p.payment_date_l1 else None,
-                    "can_undo": True,
+                    "created_at": p.created_at.isoformat() if p.created_at else None,
+                    "can_undo": p.id not in reversed_payments,
                     "undo_tool": "reverse_payment",
                     "undo_param": "payment_id",
                 })
@@ -4843,8 +4879,7 @@ def list_recent_operations(arguments: dict) -> dict:
         if not operation_type or operation_type == EntityType.EXPENSE.value:
             exps = db.query(models.Expense).filter(
                 models.Expense.account_id == aid,
-                models.Expense.is_reversed == False,
-            ).order_by(models.Expense.id.desc()).limit(limit).all()
+            ).order_by(models.Expense.created_at.desc(), models.Expense.id.desc()).limit(limit).all()
             for e in exps:
                 # B 类（§2.9）：费用金额的 NULL 是「不知道」，缺值当 0 会静默改写可撤销列表
                 if e.amount_l1 is None:
@@ -4860,23 +4895,31 @@ def list_recent_operations(arguments: dict) -> dict:
                     "amount": amt,
                     "category": e.category,
                     "date": exp_date.isoformat() if exp_date else None,
-                    "can_undo": True,
+                    "created_at": e.created_at.isoformat() if e.created_at else None,
+                    "can_undo": not e.is_reversed,
                     "undo_tool": "reverse_expense",
                     "undo_param": "expense_id",
                 })
 
-        # 按 id 倒序合并 (id 越大越新)
-        results.sort(key=lambda x: x["id"], reverse=True)
+        # 按创建时间倒序合并。各表 id 各自递增，跨表比 id 会把早录的收款
+        # 排到晚录的费用前面，「撤销刚才那笔」就会选错对象；created_at 缺失
+        # （历史数据）的排最后，同时间再按 id 兜底。
+        results.sort(key=lambda x: (x.get("created_at") or "", x["id"]), reverse=True)
         return results[:limit]
 
     return {"ok": True, "operations": tool_dispatcher.run_readonly(_query)}
 
 
 def _undo_prepare(arguments: dict) -> dict:
-    recent = list_recent_operations({"limit": 1})
+    recent = list_recent_operations({"limit": 2})
     ops = recent.get("operations", [])
-    if not ops:
-        raise BusinessError(code=ErrorCode.UNDO_NOT_AVAILABLE, data={})
+    if not ops or not ops[0]["can_undo"]:
+        raise BusinessError(code=ErrorCode.UNDO_NOT_AVAILABLE,
+                            data={"target": ops[0] if ops else None})
+    if not ops[0]["created_at"] or (len(ops) > 1 and ops[0]["created_at"] == ops[1]["created_at"]):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "无法按创建时间确定最近一笔。请先查 list_recent_operations，核对后按具体单号冲红。",
+        })
     return {"target": ops[0]}
 
 
@@ -4885,7 +4928,9 @@ def _undo_preview(payload: dict) -> tool_spec.Preview:
     return tool_spec.Preview(
         extra={
             "target": target,
-            "warnings": ["dry_run 未实际撤销。确认后重调 dry_run=False 执行。"],
+            "next_action": {"tool": target["undo_tool"], "arguments": {target["undo_param"]: target["id"]}},
+            "message": "未实际撤销。核对目标后用 next_action 指定的工具和单号发起冲红，等待界面确认。",
+            "warnings": ["重新选择最近一笔可能换单，请使用本次预演的单号。"],
         },
         accounting_hint=f"将调用 {target['undo_tool']}({target['undo_param']}={target['id']}) 撤销。",
     )
@@ -5224,7 +5269,7 @@ def list_unallocated_repayments(arguments: dict) -> dict:
     return {
         "ok": True,
         "operation": "list_unallocated_repayments",
-        "repayments": _safe_serialize(tool_dispatcher.run_readonly(_read)),
+        "repayments": tool_spec.serialize(tool_dispatcher.run_readonly(_read)),
     }
 
 
@@ -5810,7 +5855,7 @@ def list_collectable_advances(arguments: dict) -> dict:
     return {
         "ok": True,
         "operation": "list_collectable_advances",
-        "result": _safe_serialize(tool_dispatcher.run_readonly(_project_collectable_advances)),
+        "result": tool_spec.serialize(tool_dispatcher.run_readonly(_project_collectable_advances)),
     }
 
 
@@ -6380,7 +6425,7 @@ def list_recurring_expense_plans(arguments: dict) -> dict:
     return {
         "ok": True,
         "operation": "list_recurring_expense_plans",
-        "plans": _safe_serialize(tool_dispatcher.run_readonly(_read)),
+        "plans": tool_spec.serialize(tool_dispatcher.run_readonly(_read)),
     }
 
 
@@ -6397,7 +6442,7 @@ def list_recurring_expense_gaps(arguments: dict) -> dict:
         "ok": True,
         "operation": "list_recurring_expense_gaps",
         "period": period,
-        "result": _safe_serialize(tool_dispatcher.run_readonly(_read)),
+        "result": tool_spec.serialize(tool_dispatcher.run_readonly(_read)),
     }
 
 
@@ -7418,28 +7463,6 @@ def switch_taxpayer_type(arguments: dict) -> dict:
     return tool_spec.run(SWITCH_TAXPAYER_TYPE, arguments)
 
 
-def list_sale_orders(arguments: dict) -> dict:
-    """列出当前账本所有销售单（按日期排序），包含 SO 编号、金额、收款状态。
-    
-    用于做收款前查询销售单 ID，避免凭记忆编号。
-    """
-    def _query(db, aid):
-        import models
-        items = db.query(models.SaleOrder).filter(
-            models.SaleOrder.account_id == aid,
-        ).order_by(models.SaleOrder.id.asc()).all()
-        return [{
-            "id": so.id,
-            "order_no": so.order_no,
-            "sale_date": so.sale_date_l1.isoformat() if so.sale_date_l1 else None,
-            "total_price": float(so.total_price_l1) if so.total_price_l1 else 0,
-            "status": so.status,
-            "payment_status": so.payment_status,
-            "customer_id": so.customer_id,
-        } for so in items]
-    return {"ok": True, "sale_orders": tool_dispatcher.run_readonly(_query)}
-
-
 # ══════════════════════════════════════════════════════════════
 # 查询类读工具：按单据类型列出当前账本的记录。
 # 改动类工具（红冲、付款、删除、退货）都要先有真实编号，这里让 AI 先查再改。
@@ -7457,37 +7480,65 @@ def _day(value):
     return (value.date() if hasattr(value, "date") else value).isoformat()
 
 
-def _listing_limit(arguments: dict) -> int:
-    limit = arguments.get("limit", 50)
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+_PAGE_HINT = "只读查询。has_more=true 时保持筛选条件不变，将 next_offset 作为 offset 继续取；期间有增删请从头核对。"
+
+
+def _listing_limit(arguments: dict, default=50, maximum=200) -> int:
+    limit = arguments.get("limit", default)
+    if type(limit) is not int or not 1 <= limit <= maximum:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "limit 必须是 1 到 200 的整数"})
+                            data={"details": f"limit 必须是 1 到 {maximum} 的整数"})
     return limit
+
+
+def _page_args(arguments: dict, default=50, maximum=200):
+    offset = arguments.get("offset", 0)
+    if type(offset) is not int or not 0 <= offset <= 2**63 - 1:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "翻页位置 offset 必须是非负整数，请使用上次返回的 next_offset"})
+    return _listing_limit(arguments, default, maximum), offset
+
+
+def _page_info(rows, total, limit, offset):
+    next_offset = offset + len(rows)
+    more = next_offset < total
+    return {"returned": len(rows), "total": total, "limit": limit, "offset": offset,
+            "has_more": more, "next_offset": next_offset if more else None}
+
+
+def _page_result(key, rows, total, limit, offset):
+    return {"ok": True, key: rows, **_page_info(rows, total, limit, offset),
+            "accounting_hint": _PAGE_HINT}
 
 
 def _listing(tool_name: str, model_name: str, date_field, result_key: str, describe,
              filter_by=None, *, enrich_page=None):
     """生成一个列表工具：按业务日期窗口与附加条件取当前账本的记录，编号倒序。"""
     def handler(arguments: dict) -> dict:
+        limit, offset = _page_args(arguments)
+        start, end = _window(arguments) if date_field else (None, None)
+
         def _query(db, account_id):
             import models
             model = getattr(models, model_name)
             query = db.query(model).filter(model.account_id == account_id)
             if date_field:
                 column = getattr(model, date_field)
-                if arguments.get("date_from"):
-                    query = query.filter(column >= _to_datetime(_parse_date(arguments["date_from"])))
-                if arguments.get("date_to"):
-                    query = query.filter(column <= _to_datetime(_parse_date(arguments["date_to"]), end_of_day=True))
+                if start:
+                    query = query.filter(column >= start)
+                if end:
+                    query = query.filter(column <= end)
             if filter_by is not None:
                 query = filter_by(query, model, arguments)
-            rows = query.order_by(model.id.desc()).limit(_listing_limit(arguments)).all()
+            total = query.count()
+            rows = query.order_by(model.id.desc()).offset(offset).limit(limit).all()
             page = [describe(row) for row in rows]
             if enrich_page is not None:
                 enrich_page(db, account_id, page)
-            return page
-        return {"ok": True, result_key: tool_dispatcher.run_readonly(_query),
-                "accounting_hint": "只读查询，不修改任何数据。"}
+            return page, total
+
+        rows, total = tool_dispatcher.run_readonly(_query)
+        return _page_result(result_key, rows, total, limit, offset)
     handler.__name__ = handler.__qualname__ = tool_name
     return handler
 
@@ -7557,6 +7608,15 @@ list_purchase_orders = _listing(
     filter_by=_equals("status", "status"),
 )
 
+list_sale_orders = _listing(
+    "list_sale_orders", "SaleOrder", "sale_date_l1", "sale_orders",
+    lambda row: {"id": row.id, "order_no": row.order_no, "sale_date": _day(row.sale_date_l1),
+                 "total_price": _money(row.total_price_l1), "tax_amount": _money(row.tax_amount_l1),
+                 "status": row.status, "payment_status": row.payment_status,
+                 "customer_id": row.customer_id},
+    filter_by=_equals("status", "status"),
+)
+
 list_projects = _listing(
     "list_projects", "Project", None, "projects",
     lambda row: {"id": row.id, "name": row.name, "status": row.status},
@@ -7585,13 +7645,59 @@ list_invoice_intakes = _listing(
 
 
 def get_enums(arguments: dict) -> dict:
-    """枚举合法值与中文标签；与网页下拉同源（backend/enums.py）。"""
-    from enums import ALL_ENUMS, ENUM_LABELS
+    """枚举合法值与中文标签；与网页下拉同源（backend/enums.py）。
 
-    return {"ok": True, "values": ALL_ENUMS, "labels": ENUM_LABELS,
-            "accounting_hint": (
-                "录入前先在这里核对合法值；用户的说法不在清单里时，把清单原文给用户挑，不要自己选最像的。"
-            )}
+    names 只取需要的几组：全量返回约 1.3 万字，录入一个字段时没必要整包塞进上下文。
+    组名与字段名都收：助手熟的是字段名（functional_category），枚举组叫另一个名字
+    （expense_functional_categories）；映射取自 enums.FIELD_ENUM_ALIASES，与 HTTP 422 报错
+    用同一份。返回值仍按组名给，requested_as 说明是按哪个名字问到的。
+    """
+    from enums import ALL_ENUMS, ENUM_LABELS, FIELD_ENUM_ALIASES
+
+    names = arguments.get("names")
+    requested_as = {}
+    if names is None:
+        values, labels = ALL_ENUMS, ENUM_LABELS
+    else:
+        if not isinstance(names, list) or not names:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "names 必须是非空数组，元素取枚举组名或字段名"},
+            )
+        groups, unknown = [], []
+        for name in names:
+            group = name if name in ALL_ENUMS else FIELD_ENUM_ALIASES.get(name)
+            if group is None or group not in ALL_ENUMS:
+                unknown.append(name)
+            elif group not in groups:
+                groups.append(group)
+                if group != name:
+                    requested_as[name] = group
+        if unknown:
+            options = sorted(set(ALL_ENUMS) | set(FIELD_ENUM_ALIASES))
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                action_data={"options": options},
+                data={"details": f"未知的枚举名：{'、'.join(unknown)}；可用键名见 action_data.options",
+                      "unknown": unknown, "valid_values": options},
+            )
+        values = {group: ALL_ENUMS[group] for group in groups}
+        labels = {group: ENUM_LABELS[group] for group in groups if group in ENUM_LABELS}
+
+    out = {"ok": True, "values": values, "labels": labels}
+    if requested_as:
+        out["requested_as"] = requested_as
+    out["accounting_hint"] = (
+        "录入前先在这里核对合法值；用户的说法不在清单里时，把清单原文给用户挑，不要自己选最像的。"
+    )
+    return out
+
+
+def suggest_tool_names(name: str, limit: int = 3) -> list:
+    """未知工具名的相近候选：拼错或记错名字时给出可重试的选项。"""
+    import difflib
+
+    return difflib.get_close_matches(str(name), list(TOOL_HANDLERS), n=limit, cutoff=0.6)
 
 
 def get_tool_map(arguments: dict) -> dict:
@@ -7609,8 +7715,12 @@ def _window(arguments: dict):
     """列表工具的业务日期窗口（与网页 DateRange 同口径：起日零点、止日当天末刻）。"""
     start = arguments.get("date_from")
     end = arguments.get("date_to")
-    return (_to_datetime(_parse_date(start)) if start else None,
-            _to_datetime(_parse_date(end), end_of_day=True) if end else None)
+    start = _to_datetime(start) if start else None
+    end = _to_datetime(end, end_of_day=True) if end else None
+    if start and end and start > end:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "开始日期 date_from 不能晚于结束日期 date_to"})
+    return start, end
 
 
 def list_personal_advances(arguments: dict) -> dict:
@@ -7622,68 +7732,70 @@ def list_personal_advances(arguments: dict) -> dict:
     from crud.personal_advances import list_personal_advances as _list
     from schemas.personal_advance import PersonalAdvanceOut
 
-    limit = _listing_limit(arguments)
+    limit, offset = _page_args(arguments)
     start, end = _window(arguments)
 
     def _query(db, account_id):
-        _total, items = _list(db, account_id, skip=0, limit=limit,
+        total, items = _list(db, account_id, skip=offset, limit=limit,
                               advancer_name=arguments.get("advancer_name"),
                               status=arguments.get("status"),
                               start_date=start, end_date=end)
         # 已冲红的单保留呈现（审计追溯），由 is_reversed 标识，与网页一致
         return [PersonalAdvanceOut.model_validate(item).model_dump(mode="json")
-                for item in items]
+                for item in items], total
 
-    return {"ok": True, "personal_advances": tool_dispatcher.run_readonly(_query),
-            "accounting_hint": "只读查询，不修改任何数据。"}
+    rows, total = tool_dispatcher.run_readonly(_query)
+    return _page_result("personal_advances", rows, total, limit, offset)
 
 
 def list_cash_transactions(arguments: dict) -> dict:
     """只读：列出库存现金流水（收支方向、金额、现金流量分类、是否已红冲）。"""
     from crud import list_cash_flow_transactions as _list
 
-    limit = _listing_limit(arguments)
+    limit, offset = _page_args(arguments)
     start, end = _window(arguments)
     category = arguments.get("flow_category")
 
     def _query(db, account_id):
-        _total, items = _list(db, account_id, 0, limit, start, end, category)
-        return [{
+        total, items = _list(db, account_id, offset, limit, start, end, category)
+        rows = [{
             "transaction_id": row.id, "type": row.type, "amount": _money(row.amount_l1),
             "flow_category": row.flow_category_l2, "flow_item_code": row.cash_flow_item_code_l2,
             "transaction_date": _day(row.transaction_date_l1), "description": row.description,
             "related_entity_type": row.source_type, "related_entity_id": row.source_id,
             "is_reversed": bool(row.is_reversed),
         } for row in items]
+        return rows, total
 
-    return {"ok": True, "cash_transactions": tool_dispatcher.run_readonly(_query),
-            "accounting_hint": "只读查询，不修改任何数据。"}
+    rows, total = tool_dispatcher.run_readonly(_query)
+    return _page_result("cash_transactions", rows, total, limit, offset)
 
 
 def list_personal_transactions(arguments: dict) -> dict:
     """只读：列出个人流水（老板个人往来台账，不进公司总账）与收支合计。"""
     from crud.personal import list_personal_transactions as _list
 
-    limit = _listing_limit(arguments)
+    limit, offset = _page_args(arguments)
     start, end = _window(arguments)
 
     def _query(db, account_id):
         total, items, sum_income, sum_expense, sum_balance = _list(
-            db, account_id, skip=0, limit=limit, type=arguments.get("type"),
+            db, account_id, skip=offset, limit=limit, type=arguments.get("type"),
             category=arguments.get("category"), start_date=start, end_date=end)
+        rows = [{
+            "transaction_id": row.id, "type": row.type, "amount": _money(row.amount_l1),
+            "category": row.category, "date": _day(row.date_l1),
+            "description": row.description,
+        } for row in items]
         return {
-            "total": total,
-            "items": [{
-                "transaction_id": row.id, "type": row.type, "amount": _money(row.amount_l1),
-                "category": row.category, "date": _day(row.date_l1),
-                "description": row.description,
-            } for row in items],
+            **_page_info(rows, total, limit, offset), "items": rows,
             "sum_income": float(sum_income), "sum_expense": float(sum_expense),
             "sum_balance": float(sum_balance),
         }
 
-    return {"ok": True, "personal_transactions": tool_dispatcher.run_readonly(_query),
-            "accounting_hint": "只读查询，不修改任何数据。"}
+    result = tool_dispatcher.run_readonly(_query)
+    return {"ok": True, "personal_transactions": result,
+            "accounting_hint": _PAGE_HINT + "收支合计覆盖全部匹配流水，不要跨页重复相加。"}
 
 
 def list_inventory_balances(arguments: dict) -> dict:
@@ -7694,10 +7806,10 @@ def list_inventory_balances(arguments: dict) -> dict:
     from crud.products import list_inventory as _list
     import models
 
-    limit = _listing_limit(arguments)
+    limit, offset = _page_args(arguments)
 
     def _query(db, account_id):
-        _total, items = _list(db, account_id, skip=0, limit=limit,
+        total, items = _list(db, account_id, skip=offset, limit=limit,
                               alert_only=bool(arguments.get("alert_only", False)),
                               search=arguments.get("search"),
                               category=arguments.get("category"))
@@ -7724,10 +7836,10 @@ def list_inventory_balances(arguments: dict) -> dict:
                 "average_cost": _money(cache.average_cost_l4) if cache else None,
                 "total_value": _money(cache.total_value_l4) if cache else None,
             })
-        return rows
+        return rows, total
 
-    return {"ok": True, "inventory": tool_dispatcher.run_readonly(_query),
-            "accounting_hint": "只读查询，不修改任何数据。"}
+    rows, total = tool_dispatcher.run_readonly(_query)
+    return _page_result("inventory", rows, total, limit, offset)
 
 
 def get_partner_direct_bank_period(arguments: dict) -> dict:
@@ -7754,8 +7866,8 @@ def list_partner_balances(arguments: dict) -> dict:
     from crud.reconciliations import list_partner_reconciliations
 
     party_type = arguments.get("party_type")
-    start = _require_argument(arguments, "start_date", "对账起始日期 YYYY-MM-DD")
-    end = _require_argument(arguments, "end_date", "对账截止日期 YYYY-MM-DD")
+    start = _require_argument(arguments, "start_date", "对账起始日期（YYYY-MM-DD）")
+    end = _require_argument(arguments, "end_date", "对账截止日期（YYYY-MM-DD）")
     if party_type not in (EntityType.CUSTOMER.value, EntityType.SUPPLIER.value):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "party_type 必须是 customer 或 supplier"})
@@ -8380,7 +8492,20 @@ def _allocate_repayment_input_schema() -> dict:
     )
 
 
+_OFFSET_PARAM = {"type": "integer", "minimum": 0, "default": 0,
+                 "description": "跳过的条数。保持筛选不变，续查传上次的 next_offset。"}
+
 TOOL_TEMPLATES = [
+    {
+        'name': 'get_recording_status',
+        'description': '中断或回执丢失后，在当前账本核对已入账、已冲红、草稿、预演或失败状态。只提供一项编号。只读，不消费确认。查不到或多条匹配均不可自动重录。',
+        'inputSchema': {'type': 'object', 'minProperties': 1, 'maxProperties': 1,
+                        'additionalProperties': False, 'properties': {
+            'request_id': {'type': 'string', 'description': '创建费用时使用的原请求号'},
+            'invoice_no': {'type': 'string', 'description': '原始发票号码，保留前导零'},
+            'intake_id': {'type': 'integer', 'minimum': 1, 'description': '原收件编号，含无票费用收件'},
+        }},
+    },
     {
         'name': 'get_invoice_intake',
         'description': '读取资料收件草稿、本机提取候选、明细、来源页与失败原因。返回的是票面草稿，不含业务事实版本；保存事实前先调 get_intake_business 取 revision。候选不是用户确认，不表示已入账。',
@@ -8532,6 +8657,8 @@ TOOL_TEMPLATES = [
                 "sale_date": {"type": "string", "description": "销售业务日期 YYYY-MM-DD (不是开票日期)"},
                 "issue_date": {"type": "string", "description": "票面开票日期 YYYY-MM-DD"},
                 "invoice_no": {"type": "string", "description": "真实票面发票号码"},
+                "seller_name": {"type": "string", "description": "票面销方名称"},
+                "buyer_name": {"type": "string", "description": "票面购方名称"},
                 "amount_with_tax": {"type": "number", "description": "票面价税合计"},
                 "tax_amount": {"type": "number", "description": "票面税额 (必须来自票面, 系统不推导; 0税率填0)"},
                 "items": {
@@ -8539,20 +8666,21 @@ TOOL_TEMPLATES = [
                     "description": "销售明细行；商品来自 list_products，各行不含税金额合计应与票面一致",
                     "items": {
                         "type": "object",
+                        "required": ["product_id", "quantity", "unit_price", "tax_rate"],
+                        "additionalProperties": False,
                         "properties": {
                             "product_id": {"type": "integer", "description": "商品 ID (从 list_products 查)"},
-                            "quantity": {"type": "number", "description": "数量"},
+                            "quantity": {"type": "integer", "description": "数量"},
                             "unit_price": {"type": "number", "description": "不含税单价 (票面单价)"},
                             "tax_rate": {"type": "number", "description": "该行税率数字 (如 0.01 / 0.06 / 0.13), 必填"},
                             "tax_amount": {"type": "number", "description": "该行票面税额；多行含税票必填，单行可省略由整票税额兜底 (行税额契约 #92)"},
-                            "notes": {"type": "string", "description": "行备注（可选），只写用户确认的内容"},
                         },
                     },
                 },
                 "invoice_type": {"type": "string", "enum": list(INVOICE_TYPE_VALUES), "description": "按票面填写：ordinary 普票 / special 专票"},
-                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "description": "company=公司收款(借1002) / private_advance=个人垫付(借2241其他应付款)；必须按用户实际结算方式显式传"},
+                "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "description": "按实际情况填写，销售不支持个人垫付，收款须另行登记"},
                 "notes": {"type": "string", "description": "单据备注（可选），只写用户确认的内容"},
-                "dry_run": {"type": "boolean", "default": False, "description": "True 仅预演金额, 不写库"},
+                "dry_run": {"type": "boolean", "default": False, "description": "True 执行入账校验并回滚，不保存单据"},
             },
             "required": ["customer_name", "sale_date", "issue_date", "invoice_no", "invoice_type",
                          "amount_with_tax", "tax_amount", "items", "payment_method"],
@@ -8602,7 +8730,7 @@ TOOL_TEMPLATES = [
             "purpose: 维修/生产材料必须显式传 materials (借1403原材料); 可销售商品传 resale (借1405库存商品); "
             "不确定用途时先问用户, 不要按商品名称猜; 未填按 resale 保留旧行为。"
             "小规模纳税人进项税不可抵扣, 含税全额入库存成本。"
-            "必填参数 supplier_name 从 list_suppliers 查, product_id 从 list_products 查。"
+            "供应商名称或编号从 list_suppliers 查, product_id 从 list_products 查。"
             "票面信息未知时先向用户询问, 不要猜; 支持 dry_run 预演。"
         ),
         "inputSchema": {
@@ -8610,9 +8738,13 @@ TOOL_TEMPLATES = [
             "properties": {
                 "supplier_name": {"type": "string", "description": "供应商名称 (从 list_suppliers 查)"},
                 "supplier_id": {"type": "integer", "description": "供应商 ID（与 supplier_name 二选一，优先用 ID）"},
+                "advancer_name": {"type": "string", "description": "实际垫付人，个人垫付采购必填"},
+                "advance_date": {"type": "string", "description": "实际垫付日期 YYYY-MM-DD，个人垫付采购必填"},
                 "purchase_date": {"type": "string", "description": "采购业务日期 YYYY-MM-DD (不是开票日期)"},
                 "issue_date": {"type": "string", "description": "票面开票日期 YYYY-MM-DD"},
                 "invoice_no": {"type": "string", "description": "真实票面发票号码"},
+                "seller_name": {"type": "string", "description": "票面销方名称"},
+                "buyer_name": {"type": "string", "description": "票面购方名称"},
                 "amount_with_tax": {"type": "number", "description": "票面价税合计"},
                 "tax_amount": {"type": "number", "description": "票面税额 (必须来自票面, 系统不推导; 0税率填0)"},
                 "items": {
@@ -8620,13 +8752,14 @@ TOOL_TEMPLATES = [
                     "description": "采购明细行；商品来自 list_products，数量与不含税单价按票面填写",
                     "items": {
                         "type": "object",
+                        "required": ["product_id", "quantity", "unit_price", "tax_rate"],
+                        "additionalProperties": False,
                         "properties": {
                             "product_id": {"type": "integer", "description": "商品 ID"},
-                            "quantity": {"type": "number", "description": "数量（票面数量）"},
+                            "quantity": {"type": "integer", "description": "数量（票面数量）"},
                             "unit_price": {"type": "number", "description": "不含税单价 (票面单价)"},
                             "tax_rate": {"type": "number", "description": "该行税率数字 (如 0.01 / 0.06 / 0.13), 必填"},
                             "tax_amount": {"type": "number", "description": "该行票面税额；多行含税票必填，单行可省略由整票税额兜底 (行税额契约 #92)"},
-                            "notes": {"type": "string", "description": "行备注（可选），只写用户确认的内容"},
                         },
                     },
                 },
@@ -8634,9 +8767,10 @@ TOOL_TEMPLATES = [
                 "payment_method": {"type": "string", "enum": list(PAYMENT_METHOD_VALUES), "description": "company=公司采购挂应付，非实际付款。private_advance=个人垫付，不支持本快捷入口；须使用原件收件流程。"},
                 "purpose": {"type": "string", "enum": list(PURCHASE_PURPOSE_VALUES), "default": "resale", "description": "采购用途: materials=维修/生产材料 / resale=转售商品，落账科目见 domain/purchase_purpose.py 映射。维修材料必须显式选 materials，不能默认当商品；不确定时先问用户"},
                 "notes": {"type": "string", "description": "单据备注（可选），只写用户确认的内容"},
-                "dry_run": {"type": "boolean", "default": False, "description": "True 仅预演金额与会计影响, 不写库"},
+                "dry_run": {"type": "boolean", "default": False, "description": "True 执行入账校验并回滚，不保存单据"},
             },
-            "required": ["supplier_name", "purchase_date", "issue_date", "invoice_no", "invoice_type",
+            "anyOf": [{"required": ["supplier_id"]}, {"required": ["supplier_name"]}],
+            "required": ["purchase_date", "issue_date", "invoice_no", "invoice_type",
                          "amount_with_tax", "tax_amount", "items", "payment_method"],
         },
     },
@@ -8827,7 +8961,8 @@ TOOL_TEMPLATES = [
                 "date_from": {"type": "string", "description": "YYYY-MM-DD (含)"},
                 "date_to": {"type": "string", "description": "YYYY-MM-DD (含)"},
                 "counterparty_name": {"type": "string", "description": "购销方名称模糊匹配"},
-                "limit": {"type": "integer", "default": 100, "maximum": 500,
+                "offset": _OFFSET_PARAM,
+                "limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500,
                           "description": "返回条数上限（默认 100，最大 500）"},
             },
         },
@@ -8876,7 +9011,8 @@ TOOL_TEMPLATES = [
                 "date_to": {"type": "string", "description": "YYYY-MM-DD"},
                 "move_type": {"type": "string", "description": "凭证类型，取 EntityType 成员值（如 sale_order/purchase_order/receipt/payment/expense）；历史数据里另有 manual"},
                 "source_model": {"type": "string", "enum": [e.value for e in EntityType], "description": "来源单据类型，取 EntityType 成员值"},
-                "limit": {"type": "integer", "default": 100, "maximum": 500,
+                "offset": _OFFSET_PARAM,
+                "limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500,
                           "description": "返回条数上限（默认 100，最大 500）"},
             },
         },
@@ -8886,7 +9022,7 @@ TOOL_TEMPLATES = [
         "name": "reverse_invoice",
         "description": (
             "用户说「那张发票作废」「红冲发票」「销售取消了」时用本 tool。"
-            "红字发票冲红: 标记原发票 is_reversed=True, 生成红字发票 (金额取负)。"
+            "发票冲红须提供已独立录入的红字发票编号和原因，不自动生成红字发票。"
             "会级联冲红关联的 expense 凭证, 但不会自动红冲关联收款! "
             "若该销售已收款, 必须先 reverse_receipt 再 reverse_invoice, 否则应收和银行存款对不上。"
             "若该发票已申报 VAT, 红冲后必须重新申报 VAT。"
@@ -8897,7 +9033,7 @@ TOOL_TEMPLATES = [
             "type": "object",
             "properties": {
                 "invoice_id": {"type": "integer", "description": "原发票 ID (从 list_invoices 查)"},
-                "red_invoice_id": {"type": "integer", "description": "用户已独立录入的红字发票 ID (负数金额, 发票号 H-原号)"},
+                "red_invoice_id": {"type": "integer", "description": "用户已独立录入的红字发票 ID (负数金额)"},
                 "reason": {"type": "string", "description": "冲红原因 (记入审计日志)"},
                 "dry_run": {"type": "boolean", "default": False, "description": "True 仅检查原单状态, 不实际红冲"},
             },
@@ -9025,13 +9161,13 @@ TOOL_TEMPLATES = [
         "name": "list_recent_operations",
         "description": (
             "用户说「刚才那笔」「最近录了什么」「撤销上一步」时用本 tool。"
-            "列出最近 N 条写操作 (按 id 倒序), 每条返回 type/id/amount/date/can_undo/undo_tool。"
-            "无副作用, 可随时调。可选 operation_type 过滤 (invoice/receipt/expense)。"
+            "按创建时间倒序列出发票、收款、付款和费用。can_undo 仅表示可尝试快捷冲红，仍须通过业务校验和人工确认。"
+            "可按 operation_type 筛选，不包含其他类型的写操作。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "limit": {"type": "integer", "default": 10, "description": "返回条数, 最大 50"},
+                "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50, "description": "返回条数, 最大 50"},
                 "operation_type": {
                     "type": "string",
                     "enum": [EntityType.INVOICE.value, EntityType.RECEIPT.value, EntityType.PAYMENT.value, EntityType.EXPENSE.value],
@@ -9044,8 +9180,8 @@ TOOL_TEMPLATES = [
         "name": "undo_last_operation",
         "description": (
             "用户说「撤销刚才那笔」「录错了想撤销」时用本 tool。"
-            "自动 list_recent_operations(limit=1) 取最近一笔, 调对应 reverse_* tool 撤销。"
-            "建议先传 dry_run=True 预查要撤销哪笔, 用户确认后再 dry_run=False 执行。"
+            "仅针对最近的费用或收付款。发票、已冲红或时间并列时停止，不自动找更早的单据。"
+            "先传 dry_run=true 核对目标，再按回复中的工具名和编号发起冲红。"
             "危险: 不可逆, 会生成红字凭证。"
         ),
         "inputSchema": {
@@ -9135,15 +9271,6 @@ TOOL_TEMPLATES = [
             "required": ["taxpayer_type", "effective_date"],
         },
     },
-    # ── P5 补全: 销售单列表 ──
-    {
-        "name": "list_sale_orders",
-        "description": "列出当前账本所有销售单（按 ID 排序），含编号/金额/日期/收款状态。做收款前查 SO ID 用。",
-        "inputSchema": {
-            "type": "object",
-            "properties": {},
-        },
-    },
 ]
 
 def _business_tool_schema(schema=None):
@@ -9170,8 +9297,9 @@ _LISTING_WINDOW_PARAMS = {
     'date_to': {'type': 'string', 'description': '结束日期 YYYY-MM-DD（含）；不传则不限'},
 }
 _LISTING_LIMIT_PARAM = {
+    'offset': _OFFSET_PARAM,
     'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200,
-              'description': '最多返回条数，默认 50，最大 200；按编号倒序，最新的在前'},
+              'description': '最多返回条数，默认 50，最大 200'},
 }
 
 
@@ -10362,11 +10490,25 @@ TOOL_TEMPLATES += [
     {
         'name': 'get_enums',
         'description': (
-            "只读：返回全部枚举合法值与中文标签，与网页下拉同源。"
+            "只读：返回枚举合法值与中文标签，与网页下拉同源。"
             "录入前先在这里核对类别、功能分类、付款方式、用途、收付款方式等字段的合法值；"
             "用户的说法不在清单里时，把清单原文给用户挑，不要自己选最像的。"
+            "只查一两组时传 names（如 ['payment_method']），避免把全量 1.3 万字拉进上下文；"
+            "不传 names 返回全部，键名就是可传的 names 值。"
         ),
-        'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'names': {
+                    'type': 'array', 'items': {'type': 'string'},
+                    'description': (
+                        '要取的枚举组名，取 get_enums 不传参时返回的键名（如 payment_method、'
+                        'expense_categories）；不传则返回全部。未知组名会报 VALIDATION_ERROR 并列出可用键名。'
+                    ),
+                },
+            },
+            'additionalProperties': False,
+        },
     },
     {
         'name': 'get_pending_confirmations',
@@ -10536,6 +10678,15 @@ TOOL_TEMPLATES += [
         'inputSchema': _listing_schema(window=False, status=_STATUS_PARAM),
     },
     {
+        'name': 'list_sale_orders',
+        'description': (
+            "只读：列出当前账本的销售单（编号、日期、价税合计、税额、状态、收款状态、客户编号）。"
+            "做收款、退货、取消销售单前先在这里查真实的销售单编号。"
+            "has_more=true 表示结果被 limit 截断，需要完整清单时用 next_offset 续查。"
+        ),
+        'inputSchema': _listing_schema(status=_STATUS_PARAM),
+    },
+    {
         'name': 'list_purchase_orders',
         'description': (
             "只读：列出当前账本的采购单（编号、日期、价税合计、税额、状态、供应商编号）。"
@@ -10579,8 +10730,44 @@ for _template in TOOL_TEMPLATES:
     if _dry_hint not in _description:
         _template["description"] = (_description.rstrip() + " " + _dry_hint).strip()
 
+_WRITE_SCHEMAS = {item["name"]: item["inputSchema"] for item in TOOL_TEMPLATES
+                  if item["name"] in _WRITE_OPERATIONS}
+
+
+def validate_write_arguments(name: str, arguments: dict):
+    """协议入口按公开参数名拦截拼写错误，防止预演选项被忽略后直接记账。"""
+    schema = _WRITE_SCHEMAS.get(name)
+    if schema is None:
+        return
+    unknown = sorted(arguments.keys() - schema["properties"].keys())
+    if unknown:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": f"未识别参数 {', '.join(unknown)}。请核对工具参数名，预演请用 dry_run=true。未执行。",
+            "unknown_fields": unknown,
+        })
+    if arguments.get("dry_run") is True:
+        missing = [key for key in schema.get("required", ()) if key not in arguments]
+        if name in ("create_purchase_order_with_invoice", "create_sale_order_with_invoice"):
+            if "supplier_id" in schema["properties"] and not (arguments.get("supplier_id") or arguments.get("supplier_name")):
+                missing.append("supplier_id 或 supplier_name")
+            if "advancer_name" in schema["properties"] and arguments.get("payment_method") == PaymentMethod.PRIVATE_ADVANCE:
+                missing.extend(key for key in ("advancer_name", "advance_date") if not arguments.get(key))
+            required = schema["properties"]["items"]["items"]["required"]
+            rows = arguments.get("items")
+            if isinstance(rows, list):
+                for index, item in enumerate(rows):
+                    if isinstance(item, dict):
+                        missing.extend(f"items[{index}].{key}" for key in required if item.get(key) in (None, ""))
+        if missing:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+                "details": f"预演缺少必填参数：{', '.join(missing)}。请补齐后重新预演。",
+                "missing_fields": missing,
+            })
+
+
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
+    'get_recording_status': get_recording_status,
     'upload_invoice_intake': upload_invoice_intake,
     'create_no_invoice_purchase': create_no_invoice_purchase,
     'create_no_invoice_sale': create_no_invoice_sale,
