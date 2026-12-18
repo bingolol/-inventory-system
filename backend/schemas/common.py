@@ -6,7 +6,7 @@ try:
 except ImportError:  # Python 3.8
     from typing_extensions import Annotated
 from datetime import date, datetime
-from pydantic import BaseModel, BeforeValidator, AfterValidator
+from pydantic import BaseModel, BeforeValidator, AfterValidator, ConfigDict
 from decimal import Decimal
 
 from errors import BusinessError, ErrorCode
@@ -50,7 +50,15 @@ class OperationResultOut(BaseModel):
     handler 一旦多出分支（如跨日重放）就解析不出唯一键集。这里把信封的
     八个键显式声明成契约，`data` 保留为开放字典：它的内容随业务实体变化
     （付款/收款字段由各自的 *Out 模型与用例钉住）。
+
+    `extra="allow"` 是必须的：handler 还会在信封上补下划线开头的业务标记
+    （`_idempotent` 表示「这是原单重放、没有新增」，`_legacy_date_replay`
+    表示「按旧日期格式找回的原单」）。它们是业务语义而不是调试残留——
+    裁掉之后调用方读不到「这是重放」，会把重放当新建。契约的作用是钉住
+    固定键、不是禁止扩展，所以这里放行额外键。
     """
+    model_config = ConfigDict(extra="allow")
+
     success: bool
     operation: str
     entity_type: str

@@ -32,9 +32,12 @@ def test_list_sale_orders_returns_customers_without_crossing_accounts(db, monkey
         )
         db.add(row)
         db.flush()
+        # 与 _listing 工厂的行形状一致：sale_date 是业务日期（_day 只给日期部分），
+        # 并回显 tax_amount。
         return {
             "id": row.id, "order_no": order_no, "customer_id": buyer_id,
-            "sale_date": sale_date.isoformat(), "total_price": 12.34,
+            "sale_date": sale_date.date().isoformat(), "total_price": 12.34,
+            "tax_amount": 0.0,
             "payment_status": "paid", "status": "completed",
         }
 
@@ -47,8 +50,14 @@ def test_list_sale_orders_returns_customers_without_crossing_accounts(db, monkey
         monkeypatch.setattr(account_context, "_current_account_id", account_id)
         response = asyncio.run(server.call_tool("list_sale_orders", {}))
         assert isinstance(response, list), response
-        return json.loads(response[0].text)
+        payload = json.loads(response[0].text)
+        # 列表统一带分页信封（returned/total/limit/offset/has_more/next_offset）
+        # 与只读提示；这里只核业务行，分页字段由 test_mcp_list_pagination 系列钉。
+        assert payload["ok"] is True
+        assert payload["returned"] == len(payload["sale_orders"])
+        return payload["sale_orders"]
 
-    assert listed(empty_id) == {"ok": True, "sale_orders": []}
-    assert listed(first_id) == {"ok": True, "sale_orders": [named, walk_in]}
-    assert listed(other_id) == {"ok": True, "sale_orders": [other_order]}
+    # 列表按编号倒序（_listing 统一口径）：先建的在后。
+    assert listed(empty_id) == []
+    assert listed(first_id) == [walk_in, named]
+    assert listed(other_id) == [other_order]

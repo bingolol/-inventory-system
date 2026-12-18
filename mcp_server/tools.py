@@ -2699,6 +2699,10 @@ def _expense_prepare(arguments: dict) -> dict:
                 hit = command.replay_if_already_applied(db)
                 if hit is not None:
                     return hit["data"]
+            # 预演也要跑重复可疑检查：窗口内同类别、同金额、同日期、同付款方式
+            # 的费用会被正式执行拒成 409，预演不先拦就会让用户以为能记。
+            # 只读调用同一个判定函数，不写库。
+            command.assert_not_duplicate(db)
             _assert_period_open(command, db)
             return None
 
@@ -10750,8 +10754,9 @@ def validate_write_arguments(name: str, arguments: dict):
         if name in ("create_purchase_order_with_invoice", "create_sale_order_with_invoice"):
             if "supplier_id" in schema["properties"] and not (arguments.get("supplier_id") or arguments.get("supplier_name")):
                 missing.append("supplier_id 或 supplier_name")
-            if "advancer_name" in schema["properties"] and arguments.get("payment_method") == PaymentMethod.PRIVATE_ADVANCE:
-                missing.extend(key for key in ("advancer_name", "advance_date") if not arguments.get(key))
+            # 不再在这里补判 advancer_name/advance_date：个人垫付的快捷建单已关闭，
+            # 该分支由 prepare 的业务闸门拒绝（并给出「用发票原件走收件事实确认」的
+            # 正确去向）。预检抢先报「缺垫付人」，会把用户引到一条走不通的路上。
             required = schema["properties"]["items"]["items"]["required"]
             rows = arguments.get("items")
             if isinstance(rows, list):

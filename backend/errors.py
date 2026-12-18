@@ -222,6 +222,12 @@ class ErrorCode(str, Enum):
 
     # 银行账户 (9xxx)
     BANK_ACCOUNT_NOT_FOUND = "BANK_ACCOUNT_NOT_FOUND"
+    # 付款出款账户缺失/不属于本账本：模板自带「本次未新增付款」这层结论，
+    # 因为这两条是「拒收本次付款」而不是「某个字段格式不对」，用户最需要先知道
+    # 账没有动。走通用 TRUTH_SOURCE_FIELD_MISSING 只能表达「字段缺值」，
+    # 补文案又必须绕开 message=（Error-AP2 禁止），所以单列专用码。
+    PAYMENT_BANK_FIELD_MISSING = "PAYMENT_BANK_FIELD_MISSING"
+    PAYMENT_BANK_NOT_IN_BOOK = "PAYMENT_BANK_NOT_IN_BOOK"
     BANK_TRANSACTION_NOT_FOUND = "BANK_TRANSACTION_NOT_FOUND"
     BANK_TRANSACTION_NOT_OUTFLOW = "BANK_TRANSACTION_NOT_OUTFLOW"
     BANK_TRANSACTION_REVERSED = "BANK_TRANSACTION_REVERSED"
@@ -848,6 +854,19 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "银行账户不存在: ID={bank_account_id}",
         "STOP_RETRYING. 银行账户不存在，请检查账户ID是否正确。"
+    ),
+    ErrorCode.PAYMENT_BANK_FIELD_MISSING: (
+        422, ActionType.USER_INPUT,
+        "本次未新增付款：{field_label}缺少取值。请核对实际扣款的公司银行账户后重试；"
+        "若确为现金支付，请核对原凭据后手工登记。",
+        "STOP_RETRYING. 不得按首户、唯一账户或推算值顶替缺失的出款账户；"
+        "向用户核对实际扣款凭据后重新提交。"
+    ),
+    ErrorCode.PAYMENT_BANK_NOT_IN_BOOK: (
+        404, ActionType.USER_INPUT,
+        "本次未新增付款：指定银行账户不属于当前账本或已不存在（ID={bank_account_id}）。"
+        "请核对原扣款凭据与当前账本的实际账户。",
+        "STOP_RETRYING. 不得换到默认银行或跨账本引用账户；核对凭据后重新提交。"
     ),
     ErrorCode.BANK_TRANSACTION_NOT_FOUND: (
         404, ActionType.NONE,

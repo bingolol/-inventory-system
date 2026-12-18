@@ -172,6 +172,19 @@ def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) 
     # 避免查询触发 autoflush，把尚未核对的新票号先写进唯一约束
     with db.no_autoflush:
         from schemas.invoice import normalize_invoice_no
+
+        # 先看正式发票：票号已入账时，票面字段不一致才是最有信息量的答复
+        # （哪几项对不上），不能先被「收件表同号」的笼统重复错误盖掉。
+        existing_invoice = _unique_invoice(db, account_id, invoice_no)
+        if existing_invoice:
+            conflicts = _field_conflicts(intake, existing_invoice)
+            if conflicts:
+                raise _face_conflict(invoice_no, conflicts, existing_invoice_id=existing_invoice.id)
+            intake.status = IntakeStatus.LINKED
+            intake.invoice_id = existing_invoice.id
+            return
+
+        # 正式发票没有，才看收件表里的同号草稿。
         others = [r for r in matching_numbers(db, account_id, normalize_invoice_no(invoice_no)) if r.id != intake.id]
         if len(others) > 1:
             raise invoice_input_error("invoice_no", "同号收件不唯一，请按收件编号核对。")
@@ -185,15 +198,6 @@ def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) 
                       "existing_invoice_code": "",
                       "counterparty_name": other.counterparty_name or ""},
             )
-
-        existing_invoice = _unique_invoice(db, account_id, invoice_no)
-        if existing_invoice:
-            conflicts = _field_conflicts(intake, existing_invoice)
-            if conflicts:
-                raise _face_conflict(invoice_no, conflicts, existing_invoice_id=existing_invoice.id)
-            intake.status = IntakeStatus.LINKED
-            intake.invoice_id = existing_invoice.id
-            return
 
     intake.status = IntakeStatus.PENDING
     intake.invoice_id = None

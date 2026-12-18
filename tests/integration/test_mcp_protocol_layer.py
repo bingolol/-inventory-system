@@ -628,13 +628,24 @@ def test_misspelled_preview_never_posts(mcp, key):
 
 
 def test_retry_reports_recorded_expense_amount(mcp):
+    """同请求号、同事实重试返回首次结果；同请求号改了事实必须被拒。
+
+    幂等键只认「同一笔的重提」，不是「换金额重记」的通行证：
+    金额、日期、类别、付款方式任一项与原单不符时按 DUPLICATE_ENTRY 拒绝，
+    与 test_expense_idempotency 同口径。
+    """
     args = _expense_args(request_id="expense-retry-001")
     original = _payload(_call("create_expense", args))
-    retry = _payload(_call("create_expense", dict(args, amount=999)))
-    assert retry["result"]["entity_id"] == original["result"]["entity_id"]
-    assert retry["result"]["changes"]["replayed"]
-    assert retry["amount"] == retry["result"]["data"]["amount"] == 100
-    assert any("未重复" in warning for warning in retry["warnings"])
+    same = _payload(_call("create_expense", args))
+    assert same["result"]["entity_id"] == original["result"]["entity_id"]
+    assert same["result"]["changes"]["replayed"]
+    assert same["amount"] == same["result"]["data"]["amount"] == 100
+    assert any("未重复" in warning for warning in same["warnings"])
+
+    changed = _payload(_call("create_expense", dict(args, amount=999)))
+    assert changed["ok"] is False
+    assert changed["error"]["code"] == "DUPLICATE_ENTRY"
+    assert "与本次提交不同" in changed["error"]["message"]
     assert _payload(_call("list_expenses", {}))["total"] == 1
 
 
@@ -726,6 +737,12 @@ def test_every_write_tool_rejects_unknown_top_level_fields(mcp):
 
 
 def test_expense_preview_runs_duplicate_check_without_writing(mcp):
+    """预演要跑重复检查，但一行都不许写。
+
+    三条路径各测一次：①全新事实预演不写库；②换了请求号但事实相同的预演
+    要报重复可疑；③同请求号同事实的预演识别为「已记录」并回显原单号。
+    同请求号改了事实的预演按 DUPLICATE_ENTRY 拒（事实不符不是重放）。
+    """
     tools, _ = mcp
     args = _expense_args(request_id="preview-repeat")
     pre = _payload(_call("create_expense", dict(args, dry_run=True)))
@@ -734,9 +751,11 @@ def test_expense_preview_runs_duplicate_check_without_writing(mcp):
     posted = _payload(_call("create_expense", args))
     result = _call("create_expense", dict(args, request_id="preview-other", dry_run=True))
     assert result.isError and _payload(result)["error"]["code"] == "EXPENSE_DUPLICATE_SUSPECTED"
-    replay = _payload(_call("create_expense", dict(args, dry_run=True, amount=777)))
-    assert replay["already_recorded"] and replay["expense_id"] == posted["result"]["entity_id"]
+    replay = _payload(_call("create_expense", dict(args, dry_run=True)))
+    assert replay["status"] == "already_recorded" and replay["expense_id"] == posted["result"]["entity_id"]
     assert replay["amount_with_tax"] == 100
+    changed = _call("create_expense", dict(args, dry_run=True, amount=777))
+    assert changed.isError and _payload(changed)["error"]["code"] == "DUPLICATE_ENTRY"
     assert tools.list_expenses({})["total"] == tools.list_journal_entries({})["total"] == 1
 
 

@@ -44,6 +44,11 @@ def test_every_write_tool_exposes_dry_run():
         if operation == "create_no_invoice_sale_with_receipt":
             expected = tools._ATOMIC_DRY_RUN_SENTENCE
             assert "先申请应用确认" in expected and sentence not in template["description"]
+        elif operation in ("adjust_inventory", "approve_inventory_adjustment"):
+            # 库存盘点类：预演不改库存、正式执行要先申请确认，口径比通用句更严。
+            expected = tools._INVENTORY_DRY_RUN
+        elif operation == "create_cash_flow":
+            expected = tools.CREATE_CASH_FLOW_HINT
         assert dry_run["description"] == expected, operation
         assert expected in template["description"], operation
 
