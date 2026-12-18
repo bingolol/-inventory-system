@@ -45,6 +45,10 @@ def test_一轮完整录账会话从空账本走到报表(mcp):
 
     _call("建供应商", tools.setup_basic_data, {"suppliers": ["会话供应商甲"]})
     _call("建客户", tools.add_customer, {"name": "会话客户甲"})
+    # 公司到账必须落到本账本已核实的银行账户，不能按首户或同额推断。
+    bank = _call("建银行账户", tools.add_bank_account, {
+        "bank_name": "会话基本户", "account_number": "SESSION-0001"})
+    bank_account_id = bank["bank_account"]["id"]
     product = _call("建商品", tools.add_product, {
         "name": "会话商品甲", "sku": "SESSION-1", "category": "商品",
         "unit": "个", "track_inventory": True})
@@ -91,6 +95,7 @@ def test_一轮完整录账会话从空账本走到报表(mcp):
     receipt = _call("收款", tools.create_receipt, {
         "sale_order_id": sale_order_id, "amount": 2020,
         "receipt_method": "company", "receipt_date": "2026-03-06",
+        "bank_account_id": bank_account_id,
     })
     assert receipt["ok"] is True
 
