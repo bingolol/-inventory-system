@@ -72,27 +72,38 @@ def _is_supplier(cfg: dict) -> bool:
     return cfg["order_model"] is PurchaseOrder
 
 
-def _order_paid(db: Session, account_id: int, cfg: dict, order) -> Decimal:
+def _order_paid(db: Session, account_id: int, cfg: dict, order, through=None) -> Decimal:
     """已收/已付都按累计净额算（#179）：供应商累计净付款，客户累计净收款。
 
     状态字段（paid/partial/unpaid）只用于展示，不参与金额计算——
     部分收款的单按状态算会在「已收」里记 0、期末余额按整单虚计。
     超额收付不外溢：本单最多算到价税合计，多收部分留在预收/预付口径。
+
+    `through` 给出时只算业务日期早于该时点的收付：期初余额问的是
+    「截止期初日已经收了多少」，拿今天的累计净额会把期初后的收款
+    倒算进期初（用今天的结清状态回答上月余额）。
     """
     total = _d(order.total_price_l1)
     if _is_supplier(cfg):
-        return min(payable_paid_amount(db, account_id, EntityType.PURCHASE_ORDER.value, order.id), total)
-    return min(received_amount(db, account_id, order.id), total)
+        return min(payable_paid_amount(db, account_id, EntityType.PURCHASE_ORDER.value, order.id,
+                                       through=through), total)
+    return min(received_amount(db, account_id, order.id, through=through), total)
 
 
-def _order_remaining(db: Session, account_id: int, cfg: dict, order) -> Decimal:
+def _order_remaining(db: Session, account_id: int, cfg: dict, order, through=None) -> Decimal:
     """未收尾款 = 价税合计 − 累计净额；收满即 0，不为负（与 receivable_status.snapshot 同口径）。"""
     total = _d(order.total_price_l1)
-    return max(total - _order_paid(db, account_id, cfg, order), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
+    return max(total - _order_paid(db, account_id, cfg, order, through=through),
+               Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def _opening_unpaid(db: Session, account_id: int, cfg: dict, partner_id: int, start_dt) -> Decimal:
-    """期初余额：start_dt 前已完成且未付清的订单剩余合计（累计法，供应商/客户同口径）"""
+    """期初余额：start_dt 前已完成且未付清的订单剩余合计（累计法，供应商/客户同口径）。
+
+    收款/付款必须按 start_dt 截断：期初问的是「截止期初日还欠多少」，
+    拿今天的累计净额会把期初之后的收付倒算进期初，等于用今天的结清状态
+    回答上月余额（项目红线明确禁止）。
+    """
     order_model = cfg["order_model"]
     partner_fk = getattr(order_model, cfg["partner_key"])
     order_date = getattr(order_model, cfg["order_date_attr"])
@@ -102,7 +113,7 @@ def _opening_unpaid(db: Session, account_id: int, cfg: dict, partner_id: int, st
         order_date < start_dt,
         order_model.status == OrderStatus.COMPLETED,
     ).all()
-    return sum((_order_remaining(db, account_id, cfg, order) for order in orders),
+    return sum((_order_remaining(db, account_id, cfg, order, through=start_dt) for order in orders),
                Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
@@ -219,13 +230,40 @@ def _period_balance(db, account_id, cfg, partner_id, start_dt, end_dt, orders):
         return selected
     opening = _opening_unpaid(db, account_id, cfg, partner_id, start_dt)
     current = sum((_d(o.total_price_l1) for o in orders), Decimal("0"))
-    paid = sum((_order_paid(db, account_id, cfg, o) for o in orders), Decimal("0"))
+    # 期间已收 = 截止期末的累计已收 − 截止期初的累计已收：跨期收款（上月的单本月收）
+    # 属于本期发生的收付，必须计入本期；只按「期间内新建订单」累计会把它漏掉，
+    # 让本期已收恒为 0、期末余额虚高。
+    paid = _paid_between(db, account_id, cfg, partner_id, start_dt, end_dt)
     return {"opening_balance": opening.quantize(Q2, rounding=ROUND_HALF_UP),
             "current_amount": current.quantize(Q2, rounding=ROUND_HALF_UP),
             "paid_amount": paid.quantize(Q2, rounding=ROUND_HALF_UP),
             "closing_balance": (opening + current - paid).quantize(Q2, rounding=ROUND_HALF_UP),
             "unpaid_orders": sum(_order_remaining(db, account_id, cfg, o) > 0 for o in orders),
             "return_items": []}
+
+
+def _paid_between(db: Session, account_id: int, cfg: dict, partner_id: int, start_dt, end_dt) -> Decimal:
+    """本期发生的收付：截止期末累计 − 截止期初累计（含该往来户全部未清订单）。
+
+    期初口径按 start_dt 截断、期末口径按 end_dt+1 截断（含当日），两者之差
+    就是落在本期的收付。用「订单」维度而不是「收付记录」维度，是为了与
+    期初/期末两个余额用同一套累计法，差额天然可解释。
+    """
+    order_model = cfg["order_model"]
+    partner_fk = getattr(order_model, cfg["partner_key"])
+    order_date = getattr(order_model, cfg["order_date_attr"])
+    end_exclusive = end_dt + timedelta(days=1)
+    scoped = db.query(order_model).filter(
+        order_model.account_id == account_id,
+        partner_fk == partner_id,
+        order_date < end_exclusive,
+        order_model.status == OrderStatus.COMPLETED,
+    ).all()
+    cumulative_end = sum((_order_paid(db, account_id, cfg, o, through=end_exclusive) for o in scoped),
+                         Decimal("0"))
+    cumulative_start = sum((_order_paid(db, account_id, cfg, o, through=start_dt) for o in scoped),
+                           Decimal("0"))
+    return (cumulative_end - cumulative_start).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
 def calc_partner_reconciliation(db: Session, account_id: int, party_type: str, partner_id: int,

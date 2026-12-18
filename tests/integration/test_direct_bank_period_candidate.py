@@ -147,7 +147,9 @@ def test_september_statement_includes_receipt_against_august_sale(client,db,fres
             by_code={r['code']:(D(str(r['debit'])),D(str(r['credit']))) for r in trial['rows']}
             assert trial['balanced'] and by_code['1002']==(40,0) and by_code['1122']==(113,40),trial
             assert state()==after, 'readback and trial balance must not modify bookkeeping'
-            assert after_statements=={'september_only':((73,0,0,73),)*2}
+            # 九月区间含 9/15 收款：期初 113（8 月销售未收）、本期收 40、期末 73。
+            # 只报「期初 73、本期 0」是把收款倒算进期初（用今天的结清状态回答上月余额）。
+            assert after_statements=={'september_only':((113,0,40,73),)*2}
             async def verify(kind,pid,begin,end,want):
                 args=dict(party_type=kind,partner_id=pid,start_date=begin,end_date=end)
                 saved=state()
