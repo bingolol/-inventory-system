@@ -62,9 +62,13 @@ def test_every_producer_append_declares_positioning_fields():
 
 
 def test_financial_expense_issue_points_at_pending_interest_line(client, db):
-    entry = client.post('/api/cash-flows/transactions', json={'type': 'outflow', 'amount': '12.34',
-        'flow_category': 'operating', 'transaction_date': '2026-07-10', 'counter_account_code': '6603'}, headers=HEADERS)
-    assert entry.status_code == 200, entry.text
+    """财务费用未分类要定位到利润表第 19 行。
+
+    手工现金新建已关闭，改用直接过账的凭证布景：本用例验的是「报表问题定位」，
+    与流水从哪个入口进来无关，凭证上的 6603 财务费用行才是判据。
+    """
+    _manual_move(db, [('6603', '12.34', '0'), ('1002', '0', '12.34')],
+                 move_date=date(2026, 7, 10))
     issue = _issues(_report(client), 'financial_classification_missing')[0]
     assert issue['statement'] == 'income_statement'
     assert issue['line_no'] == 19, issue
@@ -131,9 +135,9 @@ def test_ledger_missing_issue_declares_virtual_row(client):
 
 
 def test_issue_checks_resolve_from_declared_fields_not_item_text(client, db):
-    entry = client.post('/api/cash-flows/transactions', json={'type': 'outflow', 'amount': '12.34',
-        'flow_category': 'operating', 'transaction_date': '2026-07-10', 'counter_account_code': '6603'}, headers=HEADERS)
-    assert entry.status_code == 200, entry.text
+    # 手工现金新建已关闭：两笔都用直接过账的凭证布景，判据是科目行不是入口。
+    _manual_move(db, [('6603', '12.34', '0'), ('1002', '0', '12.34')],
+                 move_date=date(2026, 7, 10))
     _manual_move(db, [('6701', '6.66', '0'), ('2241', '0', '6.66')], move_date=date(2026, 8, 3))
     lines = _check_lines(client)
     # 季报有本期/本年累计两个激活列，每列各出一条 issue，行次相同、列不同

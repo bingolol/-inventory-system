@@ -31,16 +31,20 @@ def post_opening(client, body, force=False):
 
 
 def add_bank_inflow(client):
-    """银行流水：过账到总账，属票面点名的漏查类别。"""
-    resp = client.post("/api/cash-flows/transactions", json={
-        "type": "inflow",
-        "amount": 5000,
-        "description": "虚构银行进账",
-        "transaction_date": "2026-06-20",
-        # 对方科目是分类的派生输入，必填（#251）
-        "counter_account_code": "6001",
+    """造一笔已过账的业务凭证（期初闸门档2 的判据是「有任何非期初凭证」）。
+
+    手工现金新建已关闭，改用费用单：它仍走正式入口、会过账到总账，
+    同样属于「票面点名的已发生业务」。
+    """
+    resp = client.post("/api/expenses", json={
+        "category": "办公用品",
+        "functional_category": "管理费用",
+        "amount": "5000.00",
+        "expense_date": "2026-06-20",
+        "payment_method": "company",
+        "description": "虚构：期初前已发生的办公支出",
     }, headers=headers())
-    assert resp.status_code == 200, resp.text
+    assert resp.status_code in (200, 201), resp.text
 
 
 def openings(db):

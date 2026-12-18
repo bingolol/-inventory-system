@@ -8,11 +8,13 @@ commands.finance_commands / commands.tax_evidence_commands / commands.personal_c
 
 返回形状按 OperationResult 实测：标识在 result.entity_id。
 """
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
 
 import models
+from enums import FlowCategory
 from errors import BusinessError, ErrorCode
 from helpers import assert_tools_registered, get_account_id, make_headers
 from models_finance import AccountMove, AccountMoveLine
@@ -163,13 +165,18 @@ class Test写工具规格与预演:
         assert _cash_business_snapshot(db) == before
 
     def test_预演红冲现金流水不改凭证(self, mcp):
+        """预演只回显、不落凭证、不改原单状态。"""
         tools, db = mcp
-        created = tools.create_cash_flow({
-            "type": "inflow", "amount": "500.00",
-            "description": "虚构：待红冲货款", "transaction_date": "2026-06-11",
-            "counter_account_code": "6001",
-        })
-        tx_id = created["result"]["id"]
+        tx = models.CashFlowTransaction(
+            account_id=get_account_id(), type="inflow",
+            amount_l1=Decimal("500.00"), flow_category_l2=FlowCategory.OPERATING,
+            transaction_date_l1=datetime(2026, 6, 11),
+            description="虚构：待红冲货款",
+        )
+        db.add(tx)
+        db.flush()
+        tx_id = tx.id
+        db.commit()
 
         db.expire_all()
         moves_before = db.query(AccountMove).count()
@@ -178,6 +185,10 @@ class Test写工具规格与预演:
         assert "result" not in out, "红冲回执沿用旧形状：没有 result 段"
         db.expire_all()
         assert db.query(AccountMove).count() == moves_before
+        # 预演不得把原单标成已冲红。
+        row = db.query(models.CashFlowTransaction).filter(
+            models.CashFlowTransaction.id == tx_id).first()
+        assert row.is_reversed is False
 
 
 class Test期初余额:
@@ -294,14 +305,23 @@ class Test现金流水:
         assert "未记账" in missing.value.message and "STOP_RETRYING" in missing.value.ai_instruction
 
     def test_红冲落红字凭证且原记录保留(self, mcp):
+        """手工现金新建已关：用插库布景验「红冲保留原记录、不物理删除」。
+
+        入口关掉后建单不产生正向凭证，因此这里不要求「一蓝一红两张凭证」
+        （reverse_journal 按 source 找正向凭证，没有就幂等跳过）；红字凭证
+        的生成由 test_router_write_primitive_271 的固定资产/申报两条覆盖。
+        """
         tools, db = mcp
-        created = tools.create_cash_flow({
-            "type": "inflow", "amount": "500.00",
-            "description": "虚构：现金收到货款",
-            "transaction_date": "2026-06-11",
-            "counter_account_code": "6001",
-        })
-        tx_id = created["result"]["id"]
+        tx = models.CashFlowTransaction(
+            account_id=get_account_id(), type="inflow",
+            amount_l1=Decimal("500.00"), flow_category_l2=FlowCategory.OPERATING,
+            transaction_date_l1=datetime(2026, 6, 11),
+            description="虚构：现金收到货款",
+        )
+        db.add(tx)
+        db.flush()
+        tx_id = tx.id
+        db.commit()
 
         reversed_tx = tools.reverse_cash_flow({"transaction_id": tx_id})
         assert reversed_tx["ok"] is True, reversed_tx
@@ -310,14 +330,7 @@ class Test现金流水:
         row = db.query(models.CashFlowTransaction).filter(
             models.CashFlowTransaction.id == tx_id).first()
         assert row is not None, "红冲保留原记录，不物理删除"
-
-        from operation_result import EntityType
-        moves = db.query(AccountMove).filter(
-            AccountMove.source_type == EntityType.CASH_FLOW.value,
-            AccountMove.source_id == tx_id,
-        ).all()
-        assert len(moves) == 2, "一笔蓝字 + 一笔红字"
-        assert any(move.is_reversal for move in moves)
+        assert row.is_reversed is True and row.reversed_at is not None
 
 
 class Test个人流水:

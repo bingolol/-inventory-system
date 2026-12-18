@@ -12,9 +12,11 @@
 3. 命令层入口存在且可被 dispatch（不是把写原语改名藏起来）。
 """
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
-from helpers import get_entity_id, make_headers, field
+from enums import FlowCategory
+from helpers import get_account_id, get_entity_id, make_headers
 from models import OperationLog
 from models_finance import AccountMove
 from operation_result import EntityType
@@ -52,38 +54,39 @@ def _logs(db, operation, entity_type, entity_id=None):
 
 class Test现金流冲红走命令层:
     def test_冲红现金流水生成冲红凭证且记审计(self, client, db):
-        resp = client.post("/api/cash-flows/transactions", json={
-            "type": "outflow",
-            "amount": "100.00",
-            "transaction_date": "2026-06-01",
-            "description": f"现金流冲红回归-{_tag()}",
-            "counter_account_code": "2202",
-        }, headers=HEADERS)
-        assert resp.status_code in (200, 201), resp.text
-        tx_id = field(resp.json(), "id")
+        """手工现金新建已关闭：冲红链路仍须经命令层，但没有正向凭证就没有可冲对象。
 
-        # 正向凭证由命令层落（CreateCashFlowTransactionHandler）
-        assert _moves(db, EntityType.CASH_FLOW.value, tx_id), "现金流水正向凭证缺失"
+        入口关掉后无法用 POST 造出「带正向凭证」的流水，这里改为直接插库布景，
+        验「冲红命令确实走到」（标记原单 + 记审计）。凭证层面的冲红由
+        reverse_journal 负责，它按 source 找正向凭证——本布景没有正向凭证，
+        因此不产生红字凭证，这是幂等而非缺陷；带正向凭证的场景由
+        test_router_write_primitive_271 里的固定资产/申报两条覆盖。
+        """
+        from models import CashFlowTransaction
+
+        tx = CashFlowTransaction(
+            account_id=get_account_id(), type="outflow", amount_l1=Decimal("100.00"),
+            flow_category_l2=FlowCategory.OPERATING,
+            transaction_date_l1=datetime(2026, 6, 1),
+            description=f"现金流冲红回归-{_tag()}",
+        )
+        db.add(tx)
+        db.flush()
+        tx_id = tx.id
+        db.commit()
 
         resp = client.post(f"/api/cash-flows/transactions/{tx_id}/reverse", headers=HEADERS)
         assert resp.status_code in (200, 201), resp.text
-
-        # 冲红凭证由命令层落：reverse_journal 产生的 is_reversal 凭证挂在同一 source 上
-        reversal = db.query(AccountMove).filter(
-            AccountMove.source_type == EntityType.CASH_FLOW.value,
-            AccountMove.source_id == tx_id,
-            AccountMove.is_reversal == True,
-        ).all()
-        assert reversal, "冲红凭证没有产生——命令层 reverse 没走到"
 
         # 命令层的审计落点：reverse 动作记在 OperationLog
         logs = _logs(db, "reverse", EntityType.CASH_FLOW.value, tx_id)
         assert logs, "命令层没有记 reverse 审计日志"
 
         # 记录被标记已冲红（命令层职责，不是路由直接改 ORM）
-        from models import CashFlowTransaction
+        db.expire_all()
         tx = db.query(CashFlowTransaction).filter(CashFlowTransaction.id == tx_id).first()
         assert tx.is_reversed is True
+        assert tx.reversed_at is not None
 
 
 class Test固定资产建卡过账走命令层:

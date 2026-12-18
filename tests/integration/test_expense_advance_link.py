@@ -34,6 +34,16 @@ def test_direct_expense_has_one_voucher_one_advance_and_reversal_guard(client):
         "bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
         'date':'2026-01-01','cash_balance':'100.00','paid_in_capital':'100.00'})
     assert opening.status_code == 200, opening.text
+    # 垫付偿还是真金白银从银行出款（手工现金未开放），必须先有本账本银行账户及余额。
+    bank = client.post('/api/bank-accounts', headers=H, json={
+        'bank_name': '虚构偿还基本户', 'account_number': 'REPAY-0001', 'balance': 0})
+    assert bank.status_code in (200, 201), bank.text
+    bank_id = field(bank.json(), 'id')
+    funded = client.post('/api/bank-transactions', headers=H, json={
+        'bank_account_id': bank_id, 'transaction_type': 'inflow', 'amount': '500.00',
+        'transaction_date': '2026-09-01', 'description': '虚构入金',
+        'client_request_id_l1': 'repay-fund-0001'})
+    assert funded.status_code in (200, 201), funded.text
     before=client.get('/api/finance/journal/moves',headers=H).json()['total']
     created = _create(client, advancer_name='虚构甲', advance_date='2026-09-10')
     assert created.status_code == 200, created.text
@@ -49,7 +59,9 @@ def test_direct_expense_has_one_voucher_one_advance_and_reversal_guard(client):
         'related_entity_type':'expense','related_entity_id':expense_id,'amount':'25.00',
         'payment_method':'company','payment_date':'2026-10-01','description':'虚构偿还'})
     assert duplicate.status_code>=400, duplicate.text
-    repay=client.post(f"/api/personal-advances/{advance['id']}/repay",headers=H,json={'amount':'25','repayment_date':'2026-10-01'})
+    repay=client.post(f"/api/personal-advances/{advance['id']}/repay",headers=H,
+                      json={'amount':'25','repayment_date':'2026-10-01',
+                            'bank_account_id': bank_id})
     assert repay.status_code==200, repay.text
     rejected=_confirmed(client,client.post(f'/api/expenses/{expense_id}/reverse',headers=H))
     assert rejected.status_code>=400, rejected.text

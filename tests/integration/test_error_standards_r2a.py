@@ -17,7 +17,7 @@ import pytest
 
 from enums import EXPENSE_CATEGORIES
 from errors import BusinessError, ErrorCode, legal_values_text
-from helpers import make_headers
+from helpers import get_account_id, make_headers
 
 HEADERS = make_headers(operator="user")
 
@@ -206,15 +206,29 @@ class TestDeadDeleteEndpoints:
 
 
 class TestCashFlowReverseEntityType:
-    """S-8：现金流水冲红回执的实体类型应是 cash_flow，不再错挂 expense。"""
+    """S-8：现金流水冲红回执的实体类型应是 cash_flow，不再错挂 expense。
 
-    def test_reverse_receipt_entity_type_is_cash_flow(self, client):
-        resp = client.post("/api/cash-flows/transactions", json={
-            "type": "inflow", "amount": "100.00", "transaction_date": "2026-07-10",
-            "counter_account_code": "2001", "description": "冲红回执实体类型钉子",
-        }, headers=HEADERS)
-        assert resp.status_code == 200, resp.text
-        tx_id = _unwrap(resp.json())["id"]
+    手工现金新建已关闭，流水改为直接插库布景；本用例验的是冲红回执的
+    entity_type，与流水从哪个入口进来无关。
+    """
+
+    def test_reverse_receipt_entity_type_is_cash_flow(self, client, db):
+        from datetime import datetime
+        from decimal import Decimal
+
+        from enums import FlowCategory
+        from models import CashFlowTransaction
+
+        tx = CashFlowTransaction(
+            account_id=get_account_id(), type="inflow", amount_l1=Decimal("100.00"),
+            flow_category_l2=FlowCategory.FINANCING,
+            transaction_date_l1=datetime(2026, 7, 10),
+            description="冲红回执实体类型钉子",
+        )
+        db.add(tx)
+        db.flush()
+        tx_id = tx.id
+        db.commit()
 
         rev = client.post(f"/api/cash-flows/transactions/{tx_id}/reverse", headers=HEADERS)
         assert rev.status_code == 200, rev.text

@@ -2699,11 +2699,13 @@ def _expense_prepare(arguments: dict) -> dict:
                 hit = command.replay_if_already_applied(db)
                 if hit is not None:
                     return hit["data"]
-            # 预演也要跑重复可疑检查：窗口内同类别、同金额、同日期、同付款方式
-            # 的费用会被正式执行拒成 409，预演不先拦就会让用户以为能记。
+            # 月结先判：已月结期间根本不许补录，这条比「重复可疑」硬——
+            # 先报重复可疑会把用户引向「确认后就能记」，而实际上确认了也记不了。
+            _assert_period_open(command, db)
+            # 再判重复可疑：窗口内同类别、同金额、同日期、同付款方式的费用
+            # 会被正式执行拒成 409，预演不先拦就会让用户以为能记。
             # 只读调用同一个判定函数，不写库。
             command.assert_not_duplicate(db)
-            _assert_period_open(command, db)
             return None
 
         existing = tool_dispatcher.run_readonly(read, account_id=account_id)
