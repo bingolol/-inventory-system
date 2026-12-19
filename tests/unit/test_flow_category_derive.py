@@ -106,7 +106,12 @@ class TestFixedAssetPurchasePath:
 
 
 class TestManualCashFlowCommand:
-    """手动现金流水：分类按对方科目（业务事实）派生，命令不再收分类字面量"""
+    """手动现金通道已关闭：命令必须拒绝，且不落任何流水。
+
+    分类派生逻辑仍在 enums（下面 TestCounterAccountDerivation 直接验），
+    但 CreateCashFlowTransaction 这道入口按业务口径不开放写入，本类钉住
+    「拒绝且不留痕」这一事实，避免有人把闸门摘掉后无人发现。
+    """
 
     @pytest.fixture
     def seeded(self, db):
@@ -126,21 +131,46 @@ class TestManualCashFlowCommand:
         ), db)
 
     @pytest.mark.parametrize(
-        "type_,counter_account_code,expected_category",
+        "type_,counter_account_code",
         [
-            ("inflow", "2001", FlowCategory.FINANCING),
-            ("outflow", "2501", FlowCategory.FINANCING),
-            ("outflow", "1601", FlowCategory.INVESTING),
-            ("outflow", "2202", FlowCategory.OPERATING),
+            ("inflow", "2001"),
+            ("outflow", "2501"),
+            ("outflow", "1601"),
+            ("outflow", "2202"),
         ],
         ids=["借款流入归筹资", "还款流出归筹资", "固定资产付款归投资", "默认对方科目归经营"],
     )
-    def test_counter_account_derives_category(self, seeded, type_, counter_account_code,
-                                              expected_category):
-        """手动流水的分类按对方科目（业务事实）派生（#216 AC）：
-        2001/2501 归筹资、1601 归投资、默认 2202 归经营"""
-        tx = self._create(seeded, type_=type_, counter_account_code=counter_account_code)
-        assert tx.flow_category_l2 == expected_category
+    def test_manual_cash_writes_are_rejected(self, seeded, type_, counter_account_code):
+        """四种对方科目都走同一道闸门：拒绝，并说明本次未记账、不自动改记银行。"""
+        from models import CashFlowTransaction
+
+        before = seeded.query(CashFlowTransaction).count()
+        with pytest.raises(BusinessError) as rejected:
+            self._create(seeded, type_=type_, counter_account_code=counter_account_code)
+        assert rejected.value.code == ErrorCode.VALIDATION_ERROR
+        assert "手工现金新建和编辑未开放" in rejected.value.data["details"]
+        assert "不自动改到银行" in rejected.value.data["details"]
+        # 拒绝不是「悄悄跳过」：账本里没有多出任何一条现金流水。
+        assert seeded.query(CashFlowTransaction).count() == before
+
+
+class TestCounterAccountDerivation:
+    """对方科目 → 业务事实类型 → 分类的派生链（闸门关闭后仍须正确）。"""
+
+    @pytest.mark.parametrize(
+        "counter_account_code,expected_category",
+        [
+            ("2001", FlowCategory.FINANCING),
+            ("2501", FlowCategory.FINANCING),
+            ("1601", FlowCategory.INVESTING),
+            ("2202", FlowCategory.OPERATING),
+        ],
+        ids=["借款流入归筹资", "还款流出归筹资", "固定资产付款归投资", "默认对方科目归经营"],
+    )
+    def test_counter_account_derives_category(self, counter_account_code, expected_category):
+        """2001/2501 归筹资、1601 归投资、默认 2202 归经营（#216 AC）。"""
+        kind = flow_business_kind_for_counter_account(counter_account_code)
+        assert derive_flow_category(kind) == expected_category
 
 
 def _flow_category_literal_violations():

@@ -108,14 +108,12 @@ def test_two_actual_installments_and_reopen_september(client, db, fresh_tables):
             assert (await call('list_receipts',date_from='2026-09-30',date_to='2026-09-30'))['receipts']==[]
             assert (await call('list_bank_transactions',date_from='2026-09-30',date_to='2026-09-30'))['bank_transactions']==[]
             assert snap()==baseline
-            print('CN1 前文唯一原单113，问：这40.01元是到公司微信，还是私人微信？未提交。')
             # Negative preview: a missing destination is not permission to choose one.
             one=dict(sale_order_id=clicked,amount='40.01',receipt_method='company',receipt_date='2026-09-30',
                      idempotency_key='real-1-fixture-0930')
             missing=await sdk.call_tool('create_receipt',{**one,'dry_run':True})
             err=json.loads(missing.content[0].text)['error']
             assert missing.isError and err['data']['field']=='bank_account_id' and snap()==baseline
-            print('missing-account preview:',err['code'],'zero bookkeeping changes')
             # 公司微信，先别记。确认，就按这个记到八月那张上。
             one['bank_account_id']=bank['模拟公司微信']
             async def collect(facts,want_net,want_remaining,want_bal):
@@ -161,7 +159,6 @@ def test_two_actual_installments_and_reopen_september(client, db, fresh_tables):
                 replay=await call('create_receipt',**facts,dry_run=False)
                 assert replay['result']['entity_id']==rid and replay['result']['_idempotent']
                 assert snap()==after
-                print('MCP',day,'到账',paid,'借1002贷1122，已收/余',want_net,want_remaining,'银行A/B/对照',balances(),'预演及重放无新增')
                 return rid
             async def view(start,end,want):
                 saved=snap()
@@ -175,7 +172,6 @@ def test_two_actual_installments_and_reopen_september(client, db, fresh_tables):
                     assert row['status']=='verified_direct_bank_only',row.get('reason')
                     assert tuple(money(row[k]) for k in fields)==want
                 assert snap()==saved
-                print('MCP + HTTP',start,end,tuple(str(money(direct[k])) for k in fields))
                 return direct
             f1=await collect(one,D('40.01'),D('72.99'),(D('602.01'),700,220))
             sep=('2026-09-01','2026-09-30',(113,0,D('40.01'),D('72.99')))
@@ -202,7 +198,6 @@ def test_two_actual_installments_and_reopen_september(client, db, fresh_tables):
                 v=rep.json()
                 by={r['code']:(money(r['debit']),money(r['credit'])) for r in v['rows']}
                 assert v['balanced'] and by.get('1002',(0,0))==(settled,0) and by['1122']==(113,settled)
-                print('HTTP trial control',day,'1002',by.get('1002',(0,0)),'1122',by['1122'])
             assert journal('sale_order',oid,'2026-08-27',sale_lines).amount_residual_l2==0
             await select(aux)
             assert (await call('list_customers',name_like='同名维修'))['customers']==[dict(id=c2,name=alias)]
@@ -217,11 +212,8 @@ def test_two_actual_installments_and_reopen_september(client, db, fresh_tables):
             await select(aid)
             assert await view(*sep)==prior
             assert snap()==last
-            print('same customer name in different book -> no ledger evidence, needs review not zero; return original book -> same totals, no change')
             old=await call('list_partner_balances',party_type='customer',start_date='2026-09-01',end_date='2026-09-30')
             guide=(await call('get_tool_map'))['tool_map']
-            print('legacy September:',[{k:x[k] for k in ('opening_balance','current_amount','paid_amount','closing_balance')} for x in old['partner_balances']['items']],old['accounting_hint'])
-            print('MCP map includes verified detail tool:', 'get_partner_direct_bank_period' in guide)
             assert snap()==last
             assert old['verification_status']=='legacy_unverified'
             assert '空表不代表结清' in old['accounting_hint'] and '跨期不混算' not in old['accounting_hint']
@@ -231,11 +223,9 @@ def test_two_actual_installments_and_reopen_september(client, db, fresh_tables):
             actual_sep=await view(*sep)
             assert (money(actual_sep['opening_balance']),money(actual_sep['actual_settlement']),
                     money(actual_sep['closing_balance']))==(113,D('40.01'),D('72.99'))
-            print('CN2 九月底还欠72.99元：上月113元，九月实收40.01元。十月一日才收清。')
             await select(aux)
             aux_read=(await call('get_partner_direct_bank_period',**check))['partner_period']
             assert aux_read['status']=='needs_review' and aux_read['closing_balance'] is None
-            print('CN3 乙账同名客户：未找到足够凭证，不能按零或结清回答。')
             await select(aid)
             assert snap()==last
     setting=confirmation._auto_confirm.set(False)

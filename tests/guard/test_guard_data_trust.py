@@ -48,12 +48,20 @@ SAMPLES: dict[str, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {
          # 数字字面量顶替缺值同样是猜值
          ("backend/schemas/order.py",
           "class OrderCreate(BaseModel):\n"
-          "    quantity: int = Field(1)\n")],
+          "    quantity: int = Field(1)\n"),
+         # 下划线开头的普通字段仍是模型字段，裸赋值照计（不能靠加 `_` 绕过）
+         ("backend/schemas/order.py",
+          "class OrderCreate(BaseModel):\n"
+          "    _internal_flag: bool = True\n")],
         [("backend/schemas/order.py",
           "class OrderCreate(BaseModel):\n"
           "    payment_method: str\n"
           "    note: str = Field(default_factory=list)\n"
           "    memo: str | None = None\n"),
+         # PrivateAttr 是 pydantic 私有属性，不在输入面，缺值无从落猜值
+         ("backend/schemas/order.py",
+          "class OrderCreate(BaseModel):\n"
+          "    _calendar_input: bool = PrivateAttr(default=True)\n"),
          # 空值形态是「保持为空」，不是猜值：豁免集必须受用例保护（豁免漂一次，"已归零"结论全错）
          ("backend/schemas/order.py",
           "class OrderCreate(BaseModel):\n"

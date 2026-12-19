@@ -83,6 +83,21 @@ class SaveIntakeBusinessFactsHandler(CommandHandler):
 _FACTS_BUSY_TIMEOUT_MS = 2000
 
 
+def _set_busy_timeout(raw, milliseconds):
+    """设置 SQLite 的 busy_timeout。
+
+    PRAGMA 语句不接受绑定参数（sqlite3 只在 DML 上认 `?`），只能把数字拼进语句；
+    入参经 int() 收敛并落在非负区间内，拼进去的永远是自己算出的整数。
+    """
+    value = int(milliseconds)
+    if value < 0:
+        # 调用方只有本模块两处常量与 sqlite 回读值，负值说明连接状态已坏，
+        # 按数据完整性问题报，不落成 500。
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                            data={"details": f"busy_timeout 必须是非负整数毫秒，收到 {value}"})
+    raw.execute('PRAGMA busy_timeout=' + str(value))
+
+
 @contextmanager
 def _bounded_facts_lock_wait(db):
     connection = db.connection()
@@ -94,14 +109,14 @@ def _bounded_facts_lock_wait(db):
     if original_ms <= _FACTS_BUSY_TIMEOUT_MS:
         yield
         return
-    raw.execute(f'PRAGMA busy_timeout={_FACTS_BUSY_TIMEOUT_MS}')
+    _set_busy_timeout(raw, _FACTS_BUSY_TIMEOUT_MS)
     try:
         yield
     finally:
         # 在 UoW 提交/回滚、归还连接之前，恢复这同一条物理连接。
         if not connection.invalidated:
             try:
-                raw.execute(f'PRAGMA busy_timeout={original_ms}')
+                _set_busy_timeout(raw, original_ms)
             except sqlite3.Error as error:
                 # 无法恢复的连接不能留给下一次请求。
                 connection.invalidate()

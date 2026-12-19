@@ -167,12 +167,13 @@ def test_normal_entry_produces_same_journal_lines(client, db, direction):
     assert _signature(db, moves[0]) == _signature(db, moves[1])
 
 
-def test_mcp_dry_run_still_requires_payment_method(client, db):
+@pytest.mark.parametrize("direction", ["in", "out"])
+def test_mcp_dry_run_still_requires_payment_method(client, db, direction):
     product_id = _product(client)
     _set_account()
-    body = _mcp_body(product_id, "in", dry_run=True)
+    body = _mcp_body(product_id, direction, dry_run=True)
     body.pop("payment_method")
-    error = _mcp_error(body, "in")
+    error = _mcp_error(body, direction)
     assert error.code is ErrorCode.TRUTH_SOURCE_FIELD_MISSING
     assert db.query(Invoice).count() == 0
     assert db.query(InvoiceIntake).count() == 0
@@ -195,4 +196,104 @@ def test_mcp_post_failure_leaves_no_intake_draft(client, db, direction):
 
     db.expire_all()
     assert db.query(InvoiceIntake).count() == 0, "入账被拒后不该留下收件草稿"
+    assert db.query(Invoice).count() == 0
+
+
+@pytest.mark.parametrize("direction", ["in", "out"])
+def test_preview_checks_real_product_and_rolls_back(client, db, direction):
+    import models
+
+    _set_account()
+    missing = _mcp_body(987654321, direction, dry_run=True)
+    assert _mcp_error(missing, direction).code == ErrorCode.PRODUCT_NOT_FOUND
+
+    body = _mcp_body(_product(client), direction)
+    tables = (Invoice, InvoiceIntake, AccountMove, AccountMoveLine, models.PurchaseOrder,
+              models.SaleOrder, models.StockMove, models.OperationLog, models.Customer,
+              models.DocumentSequence)
+
+    def snapshot():
+        db.expire_all()
+        return ([db.query(table).count() for table in tables],
+                tools.list_inventory_balances({})["inventory"],
+                [(seq.id, seq.last_number) for seq in db.query(models.DocumentSequence).all()])
+
+    before = snapshot()
+    preview = _mcp_call(dict(body, dry_run=True), direction)
+    assert preview["preview_scope"] == "posting" and not preview["already_posted"]
+    assert "invoice_id" not in preview
+    assert snapshot() == before
+    posted = _mcp_call(body, direction)
+    assert not posted["already_posted"]
+    for key in ({"invoice_no": body["invoice_no"].lower()}, {"intake_id": posted["intake_id"]}):
+        status = tools.get_recording_status(key)
+        assert status["status"] == "recorded" and status["invoice_id"] == posted["invoice_id"]
+        assert status["related_order_id"] == posted["purchase_order_id" if direction == "in" else "sale_order_id"]
+    after = snapshot()
+    replay = _mcp_call(dict(body, dry_run=True, invoice_no=body["invoice_no"].lower()), direction)
+    assert replay["already_posted"] and replay["invoice_id"] == posted["invoice_id"]
+    assert snapshot() == after
+    different = dict(body["items"][0], quantity=2, unit_price=500)
+    assert _mcp_error(dict(body, dry_run=True, items=[different]), direction).code == ErrorCode.INTAKE_FACE_CONFLICT
+    shifted = dict(body, dry_run=True)
+    shifted["purchase_date" if direction == "in" else "sale_date"] = "2026-09-29"
+    assert _mcp_error(shifted, direction).code == ErrorCode.INTAKE_FACE_CONFLICT
+    conflict = _mcp_error(dict(body, dry_run=True, issue_date="2026-10-09"), direction)
+    assert conflict.code == _mcp_error(dict(body, issue_date="2026-10-09"), direction).code
+    assert snapshot() == after
+
+
+def test_advance_purchase_must_go_through_intake_business(client, db):
+    """个人垫付的采购不再走快捷建单：必须用发票原件走收件事实确认流程。
+
+    快捷入口没有垫付人和垫付日字段，把个人垫付预演成普通应付会让账挂错对象。
+    这里钉住闸门本身（拒绝 + 不落任何记录），垫付事实的正确登记路径由
+    test_intake_business 系列覆盖。
+    """
+    from models import PersonalAdvance
+
+    _set_account()
+    body = _mcp_body(_product(client), "in", payment_method="private_advance",
+                     advancer_name="测试垫付人", advance_date="2026-10-01")
+    for dry_run in (True, False):
+        err = _mcp_error(dict(body, dry_run=dry_run), "in")
+        assert err.code == ErrorCode.VALIDATION_ERROR
+        assert "个人垫付" in err.message and "发票原件" in err.message
+        assert err.data["required_path"] == "intake_business"
+    assert db.query(PersonalAdvance).count() == 0
+
+
+def test_supplier_id_cannot_silently_override_or_ignore_name(client, db):
+    _set_account()
+    body = _mcp_body(_product(client), "in", supplier_id=99999991, dry_run=True)
+    assert _mcp_error(body, "in").code == ErrorCode.SUPPLIER_NOT_FOUND
+
+
+@pytest.mark.parametrize("fields", [{"items": [None]}, {"tax_amount": "NaN"},
+                                    {"amount_with_tax": "1010.001"}, {"invoice_no": True}])
+def test_invalid_face_returns_business_error_before_writing(client, db, fields):
+    _set_account()
+    body = _mcp_body(_product(client), "in", **fields)
+    for dry_run in (True, False):
+        assert _mcp_error(dict(body, dry_run=dry_run), "in").code == ErrorCode.INVOICE_FACE_INVALID
+    assert not db.query(InvoiceIntake).count()
+
+
+def test_recovery_distinguishes_suspended_order_from_completed(client, db):
+    _set_account()
+    body = _mcp_body(_product(client), "in", purchase_date="2099-06-01")
+    assert _mcp_call(dict(body, dry_run=True), "in")["order_status"] == "suspended"
+    result = _mcp_call(body, "in")
+    assert result["order_status"] == "suspended"
+    status = tools.get_recording_status({"intake_id": result["intake_id"]})
+    assert status["status"] == "suspended"
+    assert status["related_order_id"] == result["purchase_order_id"]
+
+
+def test_assistant_rejects_unsupported_invoice_line_fields(client, db):
+    _set_account()
+    body = _mcp_body(_product(client), "out")
+    body["items"][0]["original_invoice_item_id"] = 999999
+    err = _mcp_error(body, "out")
+    assert err.code == ErrorCode.INVOICE_FACE_INVALID and err.data["field"] == "items[0].original_invoice_item_id"
     assert db.query(Invoice).count() == 0

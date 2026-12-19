@@ -399,6 +399,36 @@ def _recurring_plan_recipe(db):
     )
 
 
+def _repay_personal_advance_recipe(db):
+    """个人垫付偿还：幂等键在 data.request_id，绑定本账本银行流水的请求号。
+
+    偿还必须落到真实出款银行（手工现金未开放），所以先造一个带余额的账户。
+    垫付单本身直接插库布景：它是既有事实，不是本配方要验证的写入。
+    """
+    from commands.personal_advance_commands import RepayPersonalAdvance
+    from models import PersonalAdvance
+    from schemas.personal_advance import PersonalAdvanceRepaymentCreate
+
+    tag = uuid.uuid4().hex[:8]
+    bank_id = _bank_account_with_balance(db, tag, "5000.00")
+    advance = PersonalAdvance(
+        account_id=1, advance_no=f"PA-REPLAY-{tag}", advancer_name="虚构垫付人",
+        amount_l1=Decimal("1000.00"), advance_date_l1=datetime(2026, 6, 1),
+        debit_account_code="6601", repayment_status="unpaid",
+        paid_amount_l4=Decimal("0"),
+    )
+    db.add(advance)
+    db.flush()
+    return RepayPersonalAdvance(
+        account_id=1, operator="user", advance_id=advance.id,
+        data=PersonalAdvanceRepaymentCreate(
+            amount=Decimal("300.00"), repayment_date=date(2026, 6, 2),
+            bank_account_id=bank_id, description="虚构偿还",
+            request_id=f"replay-repay-{tag}",
+        ),
+    )
+
+
 def _link_recurring_expense_recipe(db):
     """周期费用关联：请求号 + 载荷指纹，同号同载荷返回首次关联。"""
     from commands.recurring_expense_commands import request_body_fingerprint
@@ -440,6 +470,7 @@ SCENARIOS = {
     "RegisterTaxPayment": _tax_payment_registration_recipe,
     "CreateRecurringPlan": _recurring_plan_recipe,
     "LinkRecurringPlanExpense": _link_recurring_expense_recipe,
+    "RepayPersonalAdvance": _repay_personal_advance_recipe,
 }
 
 
@@ -554,6 +585,7 @@ _ENTITY_TYPE_BY_COMMAND = {
     "RegisterTaxPayment": "tax_payment_registration",
     "CreateRecurringPlan": "recurring_expense_plan",
     "LinkRecurringPlanExpense": "recurring_expense_plan_period",
+    "RepayPersonalAdvance": "personal_advance_repayment",
 }
 
 

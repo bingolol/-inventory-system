@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models import Payment
+from schemas.common import OperationResultOut
 from schemas.payment import ExpenseAllocationOut, PaymentOut, PaymentListResponse, PaymentListSummary
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
@@ -87,7 +88,7 @@ def get_payment_by_id(
     )
 
 
-@router.post("")
+@router.post("", response_model=OperationResultOut)
 def create_payment(
     body: dict = Body(...),
     db: Session = Depends(get_db),

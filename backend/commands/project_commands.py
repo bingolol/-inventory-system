@@ -193,9 +193,9 @@ def matching_project_issue(db: Any, account_id: int, data: ProjectIssueCreate):
         label = f"「{project_name}」" if project_name else f"项目 #{entry.project_id}"
         raise BusinessError(
             code=ErrorCode.DUPLICATE_ENTRY,
-            message=(f"已有{label}成本记录 #{entry.id}，"
-                     "未能匹配本次领用。本次未更正，也未再次出库。"),
-            data={"entry_id": entry.id, "project_id": entry.project_id},
+            data={"entry_id": entry.id, "project_id": entry.project_id,
+                  "details": f"已有{label}成本记录 #{entry.id}，"
+                             "未能匹配本次领用。本次未更正，也未再次出库。"},
             ai_instruction=("STOP_RETRYING. 先核对原项目台账和凭证，同一笔改口不要换键另记。"
                             "如需更正，先核实原记录和可用的更正方式。"),
         )
@@ -701,9 +701,9 @@ def _verify_unpaid_outsource_replay(db: Any, account_id: int,
     label = f"「{name}」" if name else f"项目 #{entry.project_id}"
     raise BusinessError(
         code=ErrorCode.DUPLICATE_ENTRY,
-        message=(f"已有{label}成本记录 #{entry.id}，未能匹配本次外包。"
-                 "本次未更正，也未新增成本或应付款。"),
-        data={"project_id": entry.project_id, "entry_id": entry.id},
+        data={"project_id": entry.project_id, "entry_id": entry.id,
+              "details": f"已有{label}成本记录 #{entry.id}，未能匹配本次外包。"
+                         "本次未更正，也未新增成本或应付款。"},
         ai_instruction=("STOP_RETRYING. 请先核对同账本原项目、外包应付款和凭证；"
                         "同一笔改口不要换键另记。"),
     )

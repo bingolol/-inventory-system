@@ -136,11 +136,18 @@ except ImportError as error:
 result["criteria_file"] = str(Path(rules.__file__).resolve())
 try:
     violations = rules.scan_repo(Path.cwd())
-    # burn-down 条目（CLEANUP_ENTRIES）按「规则 + 路径」匹配，登记的是本 ref 自己的
-    # 存量；条目过期与否由 test_guard 的真实扫描把关，冒烟只关心这个 ref 本身有没有
-    # 未豁免违规，故忽略 stale。
-    kept, _stale = allowlist.apply_allowlist(violations, allowlist.CLEANUP_ENTRIES)
-    unack, acked, stale_acked = allowlist.acknowledged(kept)
+    # 冒烟只关心「这个 ref 本身有没有未豁免违规」；条目过期与否由 test_guard 的
+    # 真实扫描把关。所以两条过期判定都要传 stale_scope：只在本次实际扫描到的
+    # 路径上判过期。合成小仓库里没有 tests/integration，若不传范围，登记在真实
+    # 仓库里的 G-30 确认会因「零命中」被误报成过期，把干净 ref 判成失败。
+    # 判据可能来自被扫 ref 自己的 tests/guard（版本较旧，没有 iter_scope_files）：
+    # 取不到就退回不限定范围，与旧行为一致。
+    iter_scope = getattr(rules, "iter_scope_files", None)
+    scanned = ({rel for rel, _source in iter_scope(Path.cwd(), rules.SCOPES["python_tests"])}
+               if iter_scope is not None and hasattr(rules, "SCOPES") else None)
+    kept, _stale = allowlist.apply_allowlist(
+        violations, allowlist.CLEANUP_ENTRIES, stale_scope=scanned)
+    unack, acked, stale_acked = allowlist.acknowledged(kept, stale_scope=scanned)
     details = [violation.render() for violation in unack]
     details.extend("[allowlist] 过期确认：" + rule + " " + path + "（违规已消失，请删除）"
                    for rule, path in stale_acked)

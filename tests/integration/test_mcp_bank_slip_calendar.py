@@ -33,9 +33,6 @@ def test_slip_calendar_vs_number(client, db, tmp_path):
                 pre = await call(TOOL, **facts, dry_run=True)
                 ans = await call(TOOL, **facts)
                 response = web(client, slip(b, when, f"probe-num-http{n}"))
-                print("AMBIGUOUS", type(when).__name__, "preview", pre.get("transaction_date"),
-                      "MCP", ans.get("result", {}).get("transaction_date"), "HTTP",
-                      response.status_code, response.json().get("transaction_date"))
                 observed.append((pre.get("error", {}).get("code"), ans.get("error", {}).get("code"), response.status_code))
         assert observed == [("VALIDATION_ERROR", "VALIDATION_ERROR", 422)]*2
         assert snapshot(db) == before
@@ -62,8 +59,6 @@ def test_slip_mcp_http_timezone_and_changed_fact(client, db, tmp_path):
                 ans = await call(TOOL, **{**facts, "amount": "57.61"}, dry_run=dry)
                 checks.append(ans.get("error", {}).get("code"))
                 assert snapshot(db) == after
-            print("DATE", preview["transaction_date"], posted["result"]["transaction_date"],
-                  replay.json()["transaction_date"], "changed amount preview/formal", checks)
             assert checks == ["DUPLICATE_ENTRY", "DUPLICATE_ENTRY"]
             assert preview["transaction_date"] == "2026-10-01"
             assert posted["result"]["transaction_date"].startswith("2026-10-01T00:04:01")
@@ -113,5 +108,4 @@ def test_slip_legacy_days_read_only(client, db, tmp_path):
                         assert refused["error"]["code"] == "DUPLICATE_ENTRY"
                     assert web(client, updated).status_code == 409
                     assert snapshot(db) == before
-                print("LEGACY retained calendar date", old_day[:10], "no new entry")
     asyncio.run(test())

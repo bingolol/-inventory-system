@@ -112,3 +112,6 @@ def test_verified_label_change_blocks_reuse_and_consumption_of_original_card(
             assert all(original[key] == value for key, value in submitted.items() if key != "idempotent_replay")
             assert original["idempotent_replay"] and "confirm_token" not in replay
         assert _sizes(db) == after
+    else:
+        # 卡已批准但摘要变了：本支同样不得新增任何记录（与 pending 支对称断言）。
+        assert _sizes(db) == before

@@ -181,6 +181,9 @@ def test_new_company_acquisition_uses_verified_vat_basis(client, db, kind):
         assert rejected_http.status_code == 422 and "价税合计" in rejected_http.text
         assert snapshot() == before
         request.update(original_value="5650", tax_rate="0")
+    else:
+        # 一般纳税人：不需要补价税合计，建卡前账本仍未变动（与 small_scale 支对称）。
+        assert snapshot() == before
     created = client.post("/api/fixed-assets", json=request, headers=h)
     assert created.status_code == 200, created.text
     asset_id = created.json()["id"]

@@ -8,20 +8,21 @@
 """
 from __future__ import annotations
 
-TOOL_COUNT = 142
+TOOL_COUNT = 143
 WRITE_COUNT = 92
 
 TOOL_INVENTORY = """\
 ## 全量工具按动线归组
 
-共 142 个工具：写 92 / 读 50。这里只给名字和归组——按顺序看，同一步该用哪几个就在一起。参数、合法值、返回结构以运行时契约为准，不在这张图上。
+共 143 个工具：写 92 / 读 51。这里只给名字和归组——按顺序看，同一步该用哪几个就在一起。参数、合法值、返回结构以运行时契约为准，不在这张图上。
 
-**开工：上下文与合法值**（7）
+**开工：上下文与合法值**（8）
 
 每次会话开头都要走，不是业务动作。
 
 `get_tool_map` · `get_connection_context` · `set_current_account` · `get_ui_context`
-`get_enums` · `get_pending_confirmations` · `list_recent_operations`
+`get_enums` · `get_recording_status` · `get_pending_confirmations`
+`list_recent_operations`
 
 **主档：商品、往来单位、银行账户、项目**（15）
 

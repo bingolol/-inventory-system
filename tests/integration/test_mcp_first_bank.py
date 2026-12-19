@@ -54,7 +54,6 @@ def test_start_blank_without_any_guess(client, db, fresh_tables):
                     answer = await call(tool, **facts, dry_run=dry)
                     errors.append(answer.get("error", {}).get("code"))
                     assert state(db) == blank
-            print("FIRST missing ledger", unbound, "missing account or positive opening", errors)
             assert unbound == ["ACCOUNT_SELECTION_REQUIRED"]*2
             assert all(errors)
     asyncio.run(run())
@@ -72,8 +71,6 @@ def test_batch_bank_never_drops_supplied_opening(client, db, fresh_tables):
             assert state(db) == before
             answer = await call(SETUP, **args, dry_run=False)
             outcomes = [i.get("error", {}).get("code") for i in (draft, answer)]
-            print("FIRST batch supplied 1200", outcomes, "stored balances", [str(a[2]) for a in state(db)[0][0]],
-                  "additional customers", state(db)[1] - before[1])
             assert outcomes == ["VALIDATION_ERROR", "VALIDATION_ERROR"]
             assert state(db) == before
     asyncio.run(run())
@@ -118,7 +115,6 @@ def test_blank_bank_reconnect_find_one_and_read_unverified(client, db, fresh_tab
                 for dry in [True, False]:
                     response = await call(tool, **facts, dry_run=dry)
                     outcomes.append(response.get("error", {}).get("code"))
-            print("FIRST same bank after reconnect", outcomes, "accounts", len(state(db)[0][0]))
             assert all(outcomes) and state(db) == after
             # “收到一笔45.20元转账。” 尚缺到账日和明确收款户。
             bare = dict(transaction_type="inflow", amount="45.20", client_request_id_l1="SYN-FIRST")
@@ -142,7 +138,6 @@ def test_blank_bank_reconnect_find_one_and_read_unverified(client, db, fresh_tab
             assert (await call("list_bank_accounts"))["bank_accounts"] == []
             assert (await call("list_bank_transactions"))["bank_transactions"] == []
             assert state(db) == once
-            print("FIRST new HTTP book, MCP confirmed slip +45.20; actual balance unverified; one bank, one slip, zero business vouchers; other book unchanged")
     asyncio.run(run())
 
 def test_first_cards_distinguish_numbers_and_books(client, db, fresh_tables):
@@ -175,7 +170,6 @@ def test_first_cards_distinguish_numbers_and_books(client, db, fresh_tables):
             after = state(db)
             assert len(after[0][0]) == 3 and all(b[2]==0 for b in after[0][0])
             assert after[0][1:] == before[0][1:] and after[1:] == single[1:]
-            print("FIRST two books and same last four digits book1=2 book2=1, no postings")
     asyncio.run(run())
 
 
@@ -190,7 +184,6 @@ def test_batch_blank_bank_is_not_omission(client, db, fresh_tables):
             for dry in (True, False):
                 result = await call(SETUP, **customer, bank_account={}, dry_run=dry)
                 statuses.append(result.get("error", {}).get("code"))
-            print("FIRST empty requested bank", statuses, "extra customers", state(db)[1]-before[1])
             assert statuses == ["VALIDATION_ERROR"]*2 and state(db) == before
             # “那先只建客户。” 此时不传银行，不用再问账号。
             draft = await call(SETUP, **customer, dry_run=True)
@@ -199,5 +192,4 @@ def test_batch_blank_bank_is_not_omission(client, db, fresh_tables):
             assert done.get("ok") and done["result"]["bank_account"] is None
             after = state(db)
             assert after[1] == before[1]+1 and after[0] == before[0] and after[2] == before[2]
-            print("FIRST explicitly customer only: one customer, zero banks")
     asyncio.run(run())

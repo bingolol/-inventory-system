@@ -44,6 +44,11 @@ def test_every_write_tool_exposes_dry_run():
         if operation == "create_no_invoice_sale_with_receipt":
             expected = tools._ATOMIC_DRY_RUN_SENTENCE
             assert "先申请应用确认" in expected and sentence not in template["description"]
+        elif operation in ("adjust_inventory", "approve_inventory_adjustment"):
+            # 库存盘点类：预演不改库存、正式执行要先申请确认，口径比通用句更严。
+            expected = tools._INVENTORY_DRY_RUN
+        elif operation == "create_cash_flow":
+            expected = tools.CREATE_CASH_FLOW_HINT
         assert dry_run["description"] == expected, operation
         assert expected in template["description"], operation
 
@@ -67,8 +72,15 @@ def _prepared_no_invoice_sale(spec, monkeypatch):
 
 
 def test_every_batch_tool_preview_states_accounting_impact(client, fresh_tables, db, monkeypatch):
-    """预演除了回显参数，还要有一句本次的会计影响，且与正式回执同一句。"""
+    """预演除了回显参数，还要有一句本次的会计影响。
+
+    默认要求预演与正式回执同一句（防止两处说法漂移）。例外是库存盘点类：
+    正式回执说「库存已调整」，预演必须说「仅预演，库存未调整」——同一句会让
+    用户以为预演已经改了库存。这类工具的预演口径单独声明，这里只要求它
+    非空且确实点明「预演/未调整」。
+    """
     specs = _write_specs()
+    PREVIEW_SPECIFIC_HINT = {"adjust_inventory", "approve_inventory_adjustment"}
 
     for operation in BATCH_TOOLS:
         spec = specs[operation]
@@ -101,7 +113,11 @@ def test_every_batch_tool_preview_states_accounting_impact(client, fresh_tables,
             continue
         else:
             preview = spec.preview({"arguments": {}})
-        assert preview.accounting_hint == spec.hint, operation
+        if operation in PREVIEW_SPECIFIC_HINT:
+            assert preview.accounting_hint.strip(), operation
+            assert "仅预演" in preview.accounting_hint, operation
+        else:
+            assert preview.accounting_hint == spec.hint, operation
         assert "request" in preview.extra, operation
 
 

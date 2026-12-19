@@ -47,7 +47,7 @@ from . import tool_dispatcher
 from . import resources as resources_mod
 from . import prompts as prompts_mod
 from commands.confirmation import ConfirmationRequired
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 from database import init_db
 
 logger = logging.getLogger("mcp_server")
@@ -121,11 +121,18 @@ async def call_tool(name: str, arguments: dict):
     """
     handler = tools.TOOL_HANDLERS.get(name)
     if not handler:
+        # 名字拼错时给相近候选，助手能直接重试，不用先去翻全量工具表。
+        suggestions = tools.suggest_tool_names(name)
+        message = f"未知 tool: {name}"
+        if suggestions:
+            message += f"；是不是想调用：{'、'.join(suggestions)}"
+        else:
+            message += "；可用 get_tool_map 查全量工具名"
         return CallToolResult(
             isError=True,
             content=[TextContent(
                 type="text",
-                text=f'{{"ok": false, "error": "未知 tool: {name}"}}',
+                text=json.dumps({"ok": False, "error": message}, ensure_ascii=False),
             )],
         )
 
@@ -133,6 +140,7 @@ async def call_tool(name: str, arguments: dict):
         # 确认令牌由 AI 在重试时通过参数带回来，放进上下文供命令层确认闸消费。
         # 取走后要从 arguments 里移除：工具契约没有这个字段，留着会被 extra=forbid 拒掉。
         token = arguments.pop("confirm_token", None) if isinstance(arguments, dict) else None
+        tools.validate_write_arguments(name, arguments)
         with tool_dispatcher.confirmation_token(token):
             result = handler(arguments)
         return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))]
@@ -162,22 +170,16 @@ async def call_tool(name: str, arguments: dict):
         )
     except BusinessError as e:
         err = tool_dispatcher.format_business_error(e)
-        return CallToolResult(
-            isError=True,
-            content=[TextContent(
-                type="text",
-                text=json.dumps({"ok": False, "error": err}, ensure_ascii=False, default=str),
-            )],
-        )
-    except Exception as e:
-        logger.exception(f"tool {name} 执行失败")
-        return CallToolResult(
-            isError=True,
-            content=[TextContent(
-                type="text",
-                text=f'{{"ok": false, "error": "{type(e).__name__}: {str(e)}"}}',
-            )],
-        )
+    except Exception:
+        logger.exception("tool %s 执行失败", name)
+        err = tool_dispatcher.format_business_error(BusinessError(code=ErrorCode.INTERNAL_ERROR))
+    return CallToolResult(
+        isError=True,
+        content=[TextContent(
+            type="text",
+            text=json.dumps({"ok": False, "error": err}, ensure_ascii=False, default=str),
+        )],
+    )
 
 
 # ──────────────────────────────────────────────────────────────

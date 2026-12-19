@@ -61,8 +61,6 @@ def test_company_new_purchase_never_sets_unproved_paid_status(client,db,fresh_ta
                 assert row.payment_status==status and row.total_price_l1==D("133.00")
                 assert voucher(db,"purchase_order",row.id)==[("1403",D("133"),D(0)),("2202",D(0),D("133"))]
                 assert state(db)[4:9]==blank[4:9]
-                print("WAVE3 baseline mismatch",status,"preview",preview.get("ok"),"formal",applied.get("ok"),
-                      "stored",row.payment_status,"open GL payable 133.00, payments 0, bank flows 0",flush=True)
             assert not preview.get("ok") and not applied.get("ok")
             for reply in (preview,applied):
                 assert reply["error"]["code"]=="VALIDATION_ERROR"
@@ -126,5 +124,4 @@ def test_company_new_purchase_and_actual_bank_payment_keep_separate_facts(client
             retry=await call("create_payment",payment)
             assert retry["result"]["entity_id"]==pid_paid and retry["result"]["_idempotent"]
             assert state(db)==frozen
-            print("B6 distinct non-cash facts: stock 4 at133, paid once44.25, bank155.75, balance88.75; exact reconnect retries do not write another business record.")
     asyncio.run(run())

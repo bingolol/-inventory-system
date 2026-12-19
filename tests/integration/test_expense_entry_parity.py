@@ -706,6 +706,7 @@ class Test幂等键与重复确认两个入口一致:
     """
 
     def test_mcp_同request_id重复提交返回首次结果(self, client, db):
+        """幂等键只认「同一笔的重提」：同事实重放返回首次结果，改事实则拒。"""
         _set_account()
         request_id = f"parity-{uuid.uuid4().hex}"
         description = f"幂等-{uuid.uuid4().hex[:8]}"
@@ -713,10 +714,15 @@ class Test幂等键与重复确认两个入口一致:
                                                description=description))
         first_id = first["result"]["entity_id"]
 
-        second = tools.create_expense(_mcp_body(request_id=request_id, amount=999.00,
-                                                description=description))
-        assert second["result"]["entity_id"] == first_id, second
-        assert second["result"]["changes"].get("replayed") is True, second
+        same = tools.create_expense(_mcp_body(request_id=request_id,
+                                              description=description))
+        assert same["result"]["entity_id"] == first_id, same
+        assert same["result"]["changes"].get("replayed") is True, same
+
+        # 同请求号换了金额 = 改口，不是重提：按 DUPLICATE_ENTRY 拒，不静默返回原单。
+        changed = _mcp_error(_mcp_body(request_id=request_id, amount=999.00,
+                                       description=description))
+        assert changed.code == ErrorCode.DUPLICATE_ENTRY
         assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
 
     def test_mcp_同内容重复409且确认出口才放行(self, client, db):
@@ -903,3 +909,14 @@ class Test月结后重放不被误拒:
         assert _entity(retry)["entity_id"] == first_id, retry.text
         assert _changes(retry).get("replayed") is True, retry.text
         assert db.query(Expense).filter(Expense.request_id == request_id).count() == 1
+
+        _set_account()
+        preview = tools.create_expense(_mcp_body(request_id=request_id, description=description, dry_run=True))
+        # 预演识别到原单时回 status=already_recorded 并给出原 expense_id。
+        assert preview["status"] == "already_recorded" and preview["expense_id"] == first_id
+        replay = tools.create_expense(_mcp_body(request_id=request_id, description=description))
+        assert replay["result"]["entity_id"] == first_id
+        assert replay["result"]["changes"]["replayed"] is True
+        with pytest.raises(BusinessError) as blocked:
+            tools.create_expense(_mcp_body(request_id=uuid.uuid4().hex, description=description))
+        assert blocked.value.code == ErrorCode.PERIOD_CLOSED

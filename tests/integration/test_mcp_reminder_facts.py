@@ -123,7 +123,6 @@ def test_estimate_reconnect_same_request_and_correction(client, db, fresh_tables
             october = (await call(_GAPS, {'period': '2026-10'}))['result']
             assert october['pending_count'] == 1 and '不是实付' in october['items'][0]['impact']
             assert _snap(db, _PLAN, _PERIOD) == first and _snap(db, *_LEDGER) == ledger
-            print('F: 600 estimate, one row after reconnect; 9 changes x 2 refused; no posting')
             # 用户明确要求分别登记两处门店；同月份同类别同金额不是判重依据。
             separate = dict(facts, request_id='fictional-shop-2', notes='虚构二店租金')
             assert (await call(_CREATE, dict(separate, dry_run=True)))['dry_run']
@@ -178,7 +177,6 @@ def test_unknown_hold_decide_and_readback(client, db, fresh_tables, tmp_path):
             january = (await call(_GAPS, {'period': '2027-01'}))['result']
             assert january['pending_count'] == 1 and january['items'][0]['state'] == 'pending'
             assert _snap(db, *_LEDGER) == ledger
-            print('F: unknown not zero; hold pending; Oct/Nov explicit decisions only; January pending')
             rounded = dict(_facts('sample-rounded'), amount='600.005')
             exact = await call(_CREATE, dict(rounded, dry_run=True))
             assert Decimal(exact['plan_amount']) == Decimal('600.01')
@@ -223,7 +221,6 @@ def test_old_unverifiable_plan_preserved_and_web_raw_bytes(client, db, fresh_tab
             assert {p['id'] for p in plans} == {old_id, web_id}
             assert all(Decimal(str(p['amount'])) == 600 for p in plans)
             assert _snap(db, _PLAN, _PERIOD) == before and _snap(db, *_LEDGER) == ledger
-            print('F: 2 legacy/cross-channel plans preserved; HTTP exact bytes replay, extra space refused')
 
     asyncio.run(flow())
 
@@ -254,7 +251,6 @@ def test_rules_are_not_payment_evidence(client, db, fresh_tables, tmp_path):
             assert gap['total'] == 0 and gap['gaps'] and not gap['items']
             assert (await call('get_knowledge_coverage', {'as_of':'2026-11-22'}))['ok']
             assert _snap(db, *observed) == before
-            print('F: catalog 6601 v1/v2 + missing query + coverage; no plan, posting or rule changes')
 
     asyncio.run(flow())
 
@@ -308,7 +304,6 @@ def test_fresh_ledger_first_plan_and_switch(client, db, fresh_tables, tmp_path):
             again = (await call(_CREATE, facts))['result']
             assert again['idempotent_replay'] and again['id'] == created['id']
             assert len(_snap(db, _PLAN)[0]) == 1 and _snap(db, *_LEDGER) == ledger
-            print('F: empty unseeded ledger shows knowledge gap; only selected first store gets one 600 plan')
 
     asyncio.run(flow())
 
@@ -358,7 +353,6 @@ def test_ordinary_todo_defer_and_resume_not_marking_plan(client, db, fresh_table
             assert resumed['status'] == 'pending_confirmation' and resumed['decision_revision'] == 2
             assert [x['action'] for x in resumed['decision_history']] == ['defer', 'resume']
             assert _snap(db, *observed) == before
-            print('F: ordinary evidence todo defer, stale replay refused, resume; 2 decisions only, no posting')
 
     asyncio.run(flow())
 
@@ -378,7 +372,6 @@ def test_first_launch_no_accounts_no_invented_plan(tmp_path):
                 result = await call(operation, args)
                 assert not result['ok'] and result['error']['code'] == 'ACCOUNT_SELECTION_REQUIRED'
                 assert result['error']['data']['available_accounts'] == []
-            print('F: first unconfigured app, no accounts; no silent selection, plan or charge')
 
     asyncio.run(flow())
     db_file = tmp_path / 'inventory.db'

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from models import Receipt
+from schemas.common import OperationResultOut
 from schemas.receipt import ReceiptOut, ReceiptListResponse, ReceiptListSummary
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination
@@ -56,7 +57,7 @@ def get_receipt_by_id(
     return ReceiptOut.model_validate(get_receipt(db, account_id, receipt_id))
 
 
-@router.post("")
+@router.post("", response_model=OperationResultOut)
 def create_receipt(
     body: dict = Body(...),
     db: Session = Depends(get_db),

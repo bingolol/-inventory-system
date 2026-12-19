@@ -120,7 +120,6 @@ def test_customer_statements_asof_existing_sale_then_receipt(client,db,fresh_tab
                     if row is not None:
                         assert D(str(listing['summary']['total_closing']))==D(str(row['closing_balance']))
                     observed[key]=tuple(tuple(D(str(o[f])) for f in fields) if o else None for o in (row,detail))
-                    print(label,key,start,end,'fields',fields,'MCP / HTTP',observed[key],'bank',immut[2])
                     assert state()==immut
                     assert journal('sale_order',oid,date(2026,9,11))=={"1122":[452,0],"6001":[0,400],
                                     "222101":[0,52],"6401":[400,0],"1405":[0,400]}

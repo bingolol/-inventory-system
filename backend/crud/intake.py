@@ -5,7 +5,26 @@ from typing import Optional, Tuple
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from models import InvoiceIntake
+from models import InvoiceIntake, PurchaseOrder, SaleOrder
+from operation_result import EntityType
+from utils import normalize_business_key
+
+
+def matching_numbers(db: Session, account_id: int, normalized_no: str):
+    """收件保留原文，只取本账本编号列，按正式票号规则比对。"""
+    rows = db.query(InvoiceIntake.id, InvoiceIntake.invoice_no, InvoiceIntake.invoice_id).filter(
+        InvoiceIntake.account_id == account_id, InvoiceIntake.invoice_no.isnot(None)).order_by(InvoiceIntake.id)
+    return [r for r in rows if normalize_business_key(r.invoice_no) == normalized_no]
+
+
+def invoice_order_status(db: Session, invoice) -> Optional[str]:
+    """从发票关联的实际订单读取状态，保存发票不能证明已过账。"""
+    model = {EntityType.PURCHASE_ORDER.value: PurchaseOrder,
+             EntityType.SALE_ORDER.value: SaleOrder}.get(invoice.related_order_type)
+    if model is None:
+        return None
+    return db.query(model.status).filter(model.account_id == invoice.account_id,
+                                         model.id == invoice.related_order_id).scalar()
 
 
 def find_by_file_sha(db: Session, account_id: int, file_sha256: str) -> Optional[InvoiceIntake]:

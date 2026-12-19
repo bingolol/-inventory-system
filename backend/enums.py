@@ -1353,3 +1353,22 @@ ALL_ENUMS = {
     "vat_info_special_taxpayer": VAT_INFO_SPECIAL_TAXPAYER_VALUES,
     "vat_info_policy_type": VAT_INFO_POLICY_TYPE_VALUES,
 }
+
+# 字段名 → ALL_ENUMS key：HTTP 422 校验错误与 MCP get_enums 共用这一份。
+# 助手常按字段名问合法值（如 functional_category），这里给它同一个答案，
+# 不再要求它先知道枚举组的命名。只放跨接口含义唯一的字段；同名字段含义不同的
+# 由调用方按路径覆盖（见 main.FIELD_ENUM_MAP_BY_PATH）。
+FIELD_ENUM_ALIASES = {
+    "direction": "invoice_direction",
+    "invoice_type": "invoice_type",
+    "certification_status": "certification_status",
+    "payment_method": "payment_method",
+    "receipt_method": "receipt_method",
+    "payment_status": "payment_status",
+    "flow_category": "flow_category",
+    "functional_category": "expense_functional_categories",
+    "depreciation_method": "depreciation_methods",
+    "asset_status": "asset_status",
+    "gain_account_code": "gain_account_codes",
+    "inventory_account_code": "inventory_account_codes",
+}

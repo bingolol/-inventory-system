@@ -29,5 +29,4 @@ def test_missing_positive_bank_is_not_a_cash_or_default_bank_repayment(client, d
             rejected = client.post(f"/api/personal-advances/{advance}/repay", headers=headers, json=facts)
             assert rejected.status_code == 404 and "本次未记账" in rejected.text
             assert _same(db) == before
-            print("B11 joint: selected positive bank id does not exist; true stdio preview/action and HTTP reject at 0 writes.")
     asyncio.run(verify())

@@ -103,7 +103,22 @@ CLEANUP_ENTRIES: tuple[CleanupEntry, ...] = (
 # 走 CLEANUP_ENTRIES（票号 + 原因 + 烧毁计划）或直接烧掉（#160）。
 # 原 G-03 六条 error 级确认已全部改成显式断言烧掉，处置记录见
 # tests/guard/baseline.md「REVIEW_ACKNOWLEDGED 存量处置」。
-REVIEW_ACKNOWLEDGED: frozenset[tuple[str, str]] = frozenset()
+#
+# G-30 跨文件同名测试：以下两对确认是**分层镜像**，不是复制粘贴的重复用例——
+# 同名是因为它们验证同一个业务事实，而两侧覆盖的层次不同，任一侧删掉都会
+# 留下未被验证的路径：
+#   · 候选期读数 vs 已核读数：一侧只覆盖「单期九月」，另一侧在同样流程上
+#     追加了客户拆分、跨期边界、供应商付款后读数与未证实期的 needs_review
+#     断言（证据不足时四项金额必须为 None，不能按 0 报结清）。
+#   · stdio 传输 vs 直连 SDK：一侧走 audit_transport_context.fresh 的进程内
+#     传输，另一侧走 create_connected_server_and_client_session 直连，用来分别
+#     钉住「真走 stdio 协议」与「工具参数校验」两条路径。
+REVIEW_ACKNOWLEDGED: frozenset[tuple[str, str]] = frozenset({
+    ("G-30", "tests/integration/test_direct_bank_period_candidate.py vs "
+             "tests/integration/test_partner_september_receipt_for_august_sale_local.py"),
+    ("G-30", "tests/integration/test_direct_bank_period_split_read_local.py vs "
+             "tests/integration/test_split_period_local.py"),
+})
 
 
 def _rule_severity(rule_id: str) -> str:

@@ -45,7 +45,7 @@ def list_personal_advances(
         q = q.filter(models.PersonalAdvance.advance_date_l1 <= end_date)
     # 已冲红单据默认仍然展示（便于审计追溯），由前端标识
     total = q.count()
-    items = q.order_by(models.PersonalAdvance.advance_date_l1.desc()).offset(skip).limit(limit).all()
+    items = q.order_by(models.PersonalAdvance.advance_date_l1.desc(), models.PersonalAdvance.id.desc()).offset(skip).limit(limit).all()
     return total, items
 
 

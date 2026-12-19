@@ -71,7 +71,7 @@ def list_inventory(db: Session, account_id: int, skip: int = 0, limit: int = 100
         q = q.filter(models.Product.category == category)
 
     total = q.count()
-    rows = q.offset(skip).limit(limit).all()
+    rows = q.order_by(models.Product.id.asc()).offset(skip).limit(limit).all()
     items = [(row[0], int(row[1]) if row[1] else 0) for row in rows]
     return total, items
 

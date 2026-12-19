@@ -95,7 +95,6 @@ def test_personal_direction_and_reconnect(client, db, tmp_path):
                 reply = await call(CHANGE, tx_id=previous, type="income", dry_run=dry)
                 answers.append(reply.get("error", {}).get("code"))
             reread = (await call("list_personal_transactions", **filters))["personal_transactions"]
-            print("MCP direction-only:", answers, [(r["type"],r["category"],r["amount"]) for r in reread["items"]])
             assert answers == ["PERSONAL_CATEGORY_INVALID"] * 2
             assert state(db) == before
             # “是兼职。金额和日期没变，先看一眼。” 只补这一个缺项。
@@ -129,7 +128,6 @@ def test_personal_direction_and_reconnect(client, db, tmp_path):
             elsewhere = (await call("list_personal_transactions", **filters))["personal_transactions"]
             assert elsewhere["total"] == 1 and elsewhere["sum_balance"] == -68.2
             assert state(db) == after
-            print("MCP corrected: income=68.20 spent=68.20 net=0; October=-68.20 second book=-68.20; corporate unchanged")
     asyncio.run(scenario())
 
 
@@ -140,7 +138,6 @@ def test_web_api_personal_direction(client, db):
     before = state(db)
     endpoint = f"/api/personal/{txid}"
     failed = client.put(endpoint, json={"type":"income"}, headers=headers)
-    print("HTTP direction-only:", failed.status_code, failed.json().get("category"))
     assert failed.status_code == 422 and "PERSONAL_CATEGORY_INVALID" in failed.text
     assert state(db) == before
     corrected = client.put(endpoint, json={"type":"income", "category":"兼职"}, headers=headers)

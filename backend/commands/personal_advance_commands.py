@@ -321,8 +321,8 @@ def require_repayment_bank(db: Any, account_id: int, bank_account_id: Optional[i
     if type(bank_account_id) is not int or bank_account_id <= 0:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message="手工现金未开放，未指定出款银行，本次未记账。",
-            data={"details": "如果实际由银行出款，只确认本账本的实际出款账户；不要把现金改记银行。"},
+            data={"details": "手工现金未开放，未指定出款银行，本次未记账。"
+                             "如果实际由银行出款，只确认本账本的实际出款账户；不要把现金改记银行。"},
             ai_instruction="STOP_RETRYING. 先核对实际资金来源；现金或不明先停，不默认账户、不重复提交。",
         )
     try:
@@ -332,8 +332,8 @@ def require_repayment_bank(db: Any, account_id: int, bank_account_id: Optional[i
             raise
         raise BusinessError(
             code=error.code,
-            message="指定银行在本账本找不到，本次未记账。",
-            data={"bank_account_id": bank_account_id},
+            data={"bank_account_id": bank_account_id,
+                  "details": "指定银行在本账本找不到，本次未记账。"},
             ai_instruction="STOP_RETRYING. 先核对本账本的真实出款银行；不要默认首户或改记现金。",
         ) from error
 
@@ -387,8 +387,9 @@ def replay_personal_advance_repayment(db, account_id, advance_id, data):
             or (repayment.description or "") != data.description):
         raise BusinessError(
             code=ErrorCode.DUPLICATE_ENTRY,
-            message="原请求号已登记，和本次偿还事实不同。本次未新增、未修改。",
-            data={"repayment_id": repayment.id} if repayment is not None else {},
+            data={"repayment_id": repayment.id, "details": "原请求号已登记，和本次偿还事实不同。本次未新增、未修改。"}
+            if repayment is not None
+            else {"details": "原请求号已登记，和本次偿还事实不同。本次未新增、未修改。"},
             ai_instruction="STOP_RETRYING. 先查原偿还记录与银行流水；改口或状态不明不要换号重记。",
         )
     advance = db.query(PersonalAdvance).filter_by(account_id=account_id, id=advance_id).first()

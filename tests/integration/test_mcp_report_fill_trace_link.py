@@ -145,7 +145,6 @@ def test_saved_fill_link_uses_exact_version_and_unsaved_link_keeps_anchor(client
             assert first != second
             before = _facts(db)
             assert len(before[-1]) == 2 and len(before[9]) == 0
-            print("Fixed revenue V1=231.00 V2=280.00 delta=49.00; old fingerprint rejected")
             # “清单上营业收入这格，打开看下差的到底是哪张，别重记。”
             latest = await call("get_report_fill_list", version_id=second)
             assert 'version_id' in latest, str(latest)[:450]
@@ -163,7 +162,6 @@ def test_saved_fill_link_uses_exact_version_and_unsaved_link_keeps_anchor(client
             ):
                 link = _income_row(report)["trace"]
                 trace = await call("get_number_trace", **link)
-                print("Trace link", version, link, trace.get("amount"), trace.get("error", {}).get("code"))
                 assert "error" not in trace, trace.get("error")
                 assert trace["version_id"] == version and trace["amount"] == revenue
                 assert trace["anchor_key"] == latest["anchor_key"]
@@ -179,8 +177,6 @@ def test_saved_fill_link_uses_exact_version_and_unsaved_link_keeps_anchor(client
                     if version == second:
                         assert Decimal(trace["difference"]["amount"]) == 0
                         assert sorted(Decimal(c["amount"]) for c in trace["components"]) == [49, 231]
-                    print("Fixed refs", version, refs, "component amounts",
-                          [c["amount"] for c in trace["components"]], "balance", trace["difference"])
                     web = client.get(f"/api/report-versions/{version}/trace",
                                      params={"statement": "income_statement", "line": "IS-1",
                                              "column": "period_amount"},

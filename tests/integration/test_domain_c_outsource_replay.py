@@ -56,7 +56,6 @@ def test_unpaid_outsource_replay(client, db, fresh_tables, tmp_path):
                          channel="payable", withholding_tax_amount="0", partner_type="supplier", partner_id=p,
                          notes="机柜理线", idempotency_key="FABRICATED-SERVICE-1")
             s0 = state()
-            print("脚本中文：5月12日，仓库项目安装和理线178.36元，由安防公司完成，还没付。")
             for project in (a, b):
                 preview = await c("create_project_cost_entry", dict(facts, project_id=project, dry_run=True))
                 assert preview["ok"] and preview["dry_run"] and preview["project_id"] == project and state() == s0
@@ -68,15 +67,12 @@ def test_unpaid_outsource_replay(client, db, fresh_tables, tmp_path):
         conflicts = []
         async with fresh(db, tmp_path) as c:
             await bind(c)
-            print("脚本中文：前一次没看回执。说错了，改成门店布线；分别测试项目、金额、日期、供方及备注。")
             for key, value in (("project_id", b), ("amount", "185.36"), ("entry_date", "2026-05-13"),
                                ("partner_id", q), ("notes", "机柜加装")):
                 changed = {**facts, key: value}
                 for dry in (True, False):
                     got = await c("create_project_cost_entry", dict(changed, dry_run=dry))
                     error = got.get("error", {})
-                    print("ACTUAL", key, dry, got.get("ok"), got.get("project_id"), got.get("result", {}).get("summary"),
-                          error.get("code"), flush=True)
                     if error.get("code") == "DUPLICATE_ENTRY":
                         assert error["data"]["project_id"] == a and error["data"]["entry_id"] == original
                         assert "虚构仓库布线" in error["message"] and "不要换键" in error["ai_instruction"]
@@ -94,7 +90,6 @@ def test_unpaid_outsource_replay(client, db, fresh_tables, tmp_path):
             assert exact["result"]["data"]["idempotent_replay"] and state() == after_first
             assert not conflicts, conflicts
             assert probe["already_recorded"] and probe["voucher_ref"] == original_move and Decimal(str(probe["amount_with_tax"])) == Decimal("178.36")
-            print("另有第二笔独立服务：5月12日、同价，由原供方在门店完成，已明确不是原笔更正。")
             second = dict(facts, project_id=b, idempotency_key="FABRICATED-SERVICE-2", notes="门店新装")
             p2 = await c("create_project_cost_entry", dict(second, dry_run=True))
             assert p2["dry_run"] and not p2.get("already_recorded") and state() == after_first
@@ -111,7 +106,6 @@ def test_unpaid_outsource_replay(client, db, fresh_tables, tmp_path):
                         for code, b in db.query(models.LedgerAccount.code, models.LedgerAccountBalance)
                         .join(models.LedgerAccountBalance).filter(models.LedgerAccount.ledger_id == ledger)
                         if b.debit_total_l4 or b.credit_total_l4}
-            print("独立双笔合计应付356.72；实际科目", balances, flush=True)
             assert balances == {"4001": (Decimal("356.72"),0), "2202": (0,Decimal("356.72"))}
             assert state() == after_second
     asyncio.run(exercise())

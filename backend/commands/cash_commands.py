@@ -127,8 +127,9 @@ def _already_applied_expense(db, account_id, expense, *, check_saved_facts=False
             or (existing.image_url or "") != (expense.image_url or "")):
         raise BusinessError(
             code=ErrorCode.DUPLICATE_ENTRY,
-            message=f"费用单 #{existing.id} 已登记 {existing.amount_l1:.2f} 元，与本次提交不同。本次未新增、未修改。",
-            data={"expense_id": existing.id, "amount": float(existing.amount_l1)},
+            data={"expense_id": existing.id, "amount": float(existing.amount_l1),
+                  "details": f"费用单 #{existing.id} 已登记 {existing.amount_l1:.2f} 元，"
+                             "与本次提交不同。本次未新增、未修改。"},
             ai_instruction=(
                 "STOP_RETRYING. 用 list_expenses 核对本账本原费用、原日期、类别、金额和应付状态。"
                 "改口不是第二笔，不要换号重记，也不要说已更新。"
@@ -158,6 +159,41 @@ class CreateExpense(Command):
             "本批只立契约与幂等，不改 95 处日志文案；handler 内的 log_op 保留原样，"
             "审计迁移随个人流水一族先行落地。"),
     )
+
+    def assert_not_duplicate(self, db: Any) -> None:
+        """窗口内同内容的费用视为重复可疑，抛 409 让人确认。
+
+        handler 与预演共用这一份判定：预演不先拦，用户会以为能记，
+        正式执行才撞 409。确认出口只认精确 expense_id（confirm_duplicate_expense_id），
+        防止客户端用任意值绕过窗口。
+        """
+        expense = self.expense
+        recent = db.query(Expense).filter(
+            Expense.account_id == self.account_id,
+            Expense.is_reversed == False,  # noqa: E712 - 与列默认值比较，语义是「未冲红」
+            Expense.category == expense.category,
+            Expense.functional_category == expense.functional_category,
+            Expense.amount_l1 == expense.amount,
+            Expense.expense_date_l1 == expense.expense_date,
+            Expense.payment_method == expense.payment_method,
+            Expense.description == expense.description,
+            Expense.created_at >= datetime.now() - timedelta(
+                seconds=EXPENSE_DUPLICATE_WINDOW_SECONDS),
+        ).order_by(Expense.id.desc()).first()
+        confirmed = (recent is not None
+                     and expense.confirm_duplicate_expense_id == recent.id)
+        if recent is not None and not confirmed:
+            raise BusinessError(
+                code=ErrorCode.EXPENSE_DUPLICATE_SUSPECTED,
+                data={
+                    "expense_id": recent.id,
+                    "window_seconds": EXPENSE_DUPLICATE_WINDOW_SECONDS,
+                    "category": expense.category,
+                    "amount": f"{expense.amount:.2f}",
+                    "confirm_field": "confirm_duplicate_expense_id",
+                    "confirm_value": recent.id,
+                },
+            )
 
     def replay_if_already_applied(self, db: Any) -> Any:
         """同账本内同 request_id 已建单时返回首次结果（幂等重放）。
@@ -201,34 +237,7 @@ class CreateExpenseHandler(CommandHandler):
         private_advance = expense.payment_method == "private_advance"
 
         # ── 同内容短时间重复（无幂等键或换了键）：409 让人确认，不静默建单 ──
-        recent = db.query(Expense).filter(
-            Expense.account_id == account_id,
-            Expense.is_reversed == False,
-            Expense.category == expense.category,
-            Expense.functional_category == expense.functional_category,
-            Expense.amount_l1 == expense.amount,
-            Expense.expense_date_l1 == expense.expense_date,
-            Expense.payment_method == expense.payment_method,
-            Expense.description == expense.description,
-            Expense.created_at >= datetime.now() - timedelta(
-                seconds=EXPENSE_DUPLICATE_WINDOW_SECONDS),
-        ).order_by(Expense.id.desc()).first()
-        # 确认出口：用户看过 409 提示后回传提示中的 expense_id，才允许同内容再记一笔。
-        # 只认精确 ID，防止客户端用任意值绕过窗口。
-        confirmed = (recent is not None
-                     and expense.confirm_duplicate_expense_id == recent.id)
-        if recent is not None and not confirmed:
-            raise BusinessError(
-                code=ErrorCode.EXPENSE_DUPLICATE_SUSPECTED,
-                data={
-                    "expense_id": recent.id,
-                    "window_seconds": EXPENSE_DUPLICATE_WINDOW_SECONDS,
-                    "category": expense.category,
-                    "amount": f"{expense.amount:.2f}",
-                    "confirm_field": "confirm_duplicate_expense_id",
-                    "confirm_value": recent.id,
-                },
-            )
+        cmd.assert_not_duplicate(db)
 
         db_expense = Expense(
             account_id=account_id,
@@ -926,11 +935,15 @@ def _expense_allocation_plan(db: Any, account_id: int, data: PaymentCreate):
 
 
 def _require_payment_bank(db: Any, account_id: int, bank_account_id: Optional[int]):
-    """不把缺失的付款凭据解释成首户或库存现金。"""
+    """不把缺失的付款凭据解释成首户或库存现金。
+
+    两处都用专用错误码：模板本身就带「本次未新增付款」这层结论，用户先知道
+    账没有动，再看该补什么。走通用 TRUTH_SOURCE_FIELD_MISSING 只能表达「字段
+    缺值」，而补文案又必须绕开 message=（Error-AP2 禁止）。
+    """
     if bank_account_id is None:
         raise BusinessError(
-            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-            message="本次未新增付款。请核对实际扣款的公司银行账户。现金付款暂未开放，不得改记银行。",
+            code=ErrorCode.PAYMENT_BANK_FIELD_MISSING,
             data={"field": "bank_account_id", "field_label": "实际扣款的公司银行账户"},
             ai_instruction=(
                 "STOP_RETRYING. 先核对原单与 list_bank_accounts，凭实际扣款事实匹配账户，不猜首户或唯一银行。"
@@ -945,8 +958,7 @@ def _require_payment_bank(db: Any, account_id: int, bank_account_id: Optional[in
         if error.code != ErrorCode.BANK_ACCOUNT_NOT_FOUND:
             raise
         raise BusinessError(
-            code=error.code,
-            message="本次未新增付款；指定银行账户不属于当前账本或已不存在。",
+            code=ErrorCode.PAYMENT_BANK_NOT_IN_BOOK,
             data={"field": "bank_account_id", "bank_account_id": bank_account_id},
             ai_instruction=(
                 "STOP_RETRYING. 核对原始扣款凭据与当前账本的实际账户，不换到默认银行。"

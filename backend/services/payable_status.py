@@ -48,40 +48,55 @@ def total_amount(entity, entity_type: str) -> Decimal:
     return _d(entity.total_price_l1).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
-def paid_amount(db, account_id: int, entity_type: str, entity_id: int) -> Decimal:
+def paid_amount(db, account_id: int, entity_type: str, entity_id: int, through=None) -> Decimal:
     """净付款额：本类型付款记录（含冲红负数）加未冲红的关联垫付明细。
 
     费用付款若带分摊行，由分摊行逐张计入（含冲红镜像负数），主费用不再重复相加；
     没有分摊行的历史付款仍按 related_entity_id 计入。
+
+    `through` 给出时只算付款日期早于该时点的记录：往来对账的期初余额问的是
+    「截止期初日已付多少」，用全量累计会把期初之后的付款倒算进去。
+    分摊行与垫付明细是期初口径之外的另一层归集，调用方传 through 时应自行
+    确认这些路径是否参与（当前只有往来对账的订单口径使用，它不带分摊行）。
     """
     if entity_type == EXPENSE:
-        direct = db.query(func.coalesce(func.sum(models.Payment.amount_l1), 0)).filter(
+        direct_query = db.query(func.coalesce(func.sum(models.Payment.amount_l1), 0)).filter(
             models.Payment.account_id == account_id,
             models.Payment.payment_type == _PAYMENT_TYPES[EXPENSE],
             models.Payment.settled_entity_type == EXPENSE,
             models.Payment.settled_entity_id == entity_id,
             ~models.Payment.id.in_(expense_payment_allocations.payment_ids_with_allocations(account_id)),
-        ).scalar()
+        )
+        if through is not None:
+            direct_query = direct_query.filter(models.Payment.payment_date_l1 < through)
+        direct = direct_query.scalar()
         payments = (_d(direct)
                     + expense_payment_allocations.allocated_amount(db, account_id, entity_id))
     else:
-        payments = db.query(func.coalesce(func.sum(models.Payment.amount_l1), 0)).filter(
+        payments_query = db.query(func.coalesce(func.sum(models.Payment.amount_l1), 0)).filter(
             models.Payment.account_id == account_id,
             models.Payment.payment_type == _PAYMENT_TYPES[entity_type],
             models.Payment.settled_entity_type == entity_type,
             models.Payment.settled_entity_id == entity_id,
-        ).scalar()
+        )
+        if through is not None:
+            payments_query = payments_query.filter(models.Payment.payment_date_l1 < through)
+        payments = payments_query.scalar()
     settled_types = _ADVANCE_SETTLED_TYPES.get(entity_type, ())
     advances = Decimal("0")
     if settled_types:
         # 垫付金额按录入形态分两列且恰有一列非空（DB CHECK 担保）：取非空那一列求和
-        advances = _d(db.query(func.coalesce(func.sum(func.coalesce(
+        advances_query = db.query(func.coalesce(func.sum(func.coalesce(
             models.PersonalAdvance.amount_l1, models.PersonalAdvance.amount_l2)), 0)).filter(
             models.PersonalAdvance.account_id == account_id,
             models.PersonalAdvance.settled_entity_type.in_(settled_types),
             models.PersonalAdvance.settled_entity_id == entity_id,
             models.PersonalAdvance.is_reversed == False,
-        ).scalar())
+        )
+        if through is not None:
+            advances_query = advances_query.filter(
+                models.PersonalAdvance.advance_date_l1 < through)
+        advances = _d(advances_query.scalar())
     return (_d(payments) + advances).quantize(Q2, rounding=ROUND_HALF_UP)
 
 

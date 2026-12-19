@@ -48,8 +48,8 @@ def scenario(client, db, fresh_tables):
 
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize(("target", "error_code"), [
-    (None, "TRUTH_SOURCE_FIELD_MISSING"), (True, "VALIDATION_ERROR"), ("1", "VALIDATION_ERROR"),
-    (0, "VALIDATION_ERROR"), ("foreign", "BANK_ACCOUNT_NOT_FOUND"),
+    (None, "PAYMENT_BANK_FIELD_MISSING"), (True, "VALIDATION_ERROR"), ("1", "VALIDATION_ERROR"),
+    (0, "VALIDATION_ERROR"), ("foreign", "PAYMENT_BANK_NOT_IN_BOOK"),
 ])
 def test_missing_invalid_or_foreign_company_bank_never_writes(db, scenario, dry_run, target, error_code):
     facts, bank_ids = scenario

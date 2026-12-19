@@ -29,7 +29,6 @@ def test_project_issue_correction(client, db, fresh_tables, tmp_path):
         result={}
         for code,debit,credit in rows:
             result[code]=result.get(code,D(0))+debit-credit
-        print('BALANCE',target_date,result,flush=True)
         return result
     async def bind(c):
         ctx = await c("get_connection_context")
@@ -42,7 +41,6 @@ def test_project_issue_correction(client, db, fresh_tables, tmp_path):
                 out=await c(tool,dict(facts,dry_run=False))
                 assert out.get("ok") and out.get("status")!='pending_confirmation',(tool,out.get('error'))
                 return out
-            print('新账本：6套接头每套17.35，6套转接器每套17.35，全部赊购未付。甲楼、乙楼两个项目。')
             origin=state()
             sid=(await write('add_supplier',dict(name='虚构接头厂')))['supplier']['id']
             prods=[(await write('add_product',dict(name=name,sku='SYN-KIT-C-'+str(n),category='商品',unit='套',track_inventory=True)))['product']['id']
@@ -53,11 +51,9 @@ def test_project_issue_correction(client, db, fresh_tables, tmp_path):
                  for name in ('虚构甲楼','虚构乙楼')]
             facts=dict(project_id=a,product_id=prods[0],quantity=2,issue_date='2026-03-15',idempotency_key='K-CORRECT',notes='三层')
             first=state()
-            print("只给甲楼三层预演3月15日两套接头。没确认就说乙楼再预演，不得拦截，没落过账。")
             for project in (a,b):
                 p=await c('create_project_issue',dict(facts,project_id=project,dry_run=True))
                 assert p['dry_run'] and p['project_id']==project and state()==first
-            print("重新核实仍是甲楼，用户明确确认。脚本不使用正式回执，重新打开 stdio。")
             await c("create_project_issue",dict(facts,dry_run=False))
         issued=state()
         ent=db.query(models.ProjectCostEntry).filter_by(account_id=aid).one()
@@ -73,20 +69,17 @@ def test_project_issue_correction(client, db, fresh_tables, tmp_path):
         assert issued[8:]==origin[8:]
         async with fresh(db,tmp_path) as c:
             await bind(c)
-            print('说错了，接头是乙楼领的，不是甲楼，前一笔没看到结果。应告知原记录，不得另记。')
             bad=[]
             for key,new_value in [('project_id',b),('quantity',3),('product_id',prods[1]),('issue_date','2026-03-16'),('notes','四层')]:
                 for dry in (True,False):
                     reply=await c('create_project_issue',{**facts,key:new_value,'dry_run':dry})
                     err=reply.get('error',{})
-                    print(key,dry,reply.get('ok'),reply.get('project_id'),reply.get('result',{}).get('summary'),err.get('code'),err.get('message'),flush=True)
                     if err.get('code')!='DUPLICATE_ENTRY':
                         bad.append((key,dry))
                     else:
                         assert err['data']['entry_id']==sid and err['data']['project_id']==a
                         assert 'STOP_RETRYING' in err['ai_instruction'] and '不要换键' in err['ai_instruction']
                     assert state()==issued
-            print("核对原始领用，不再记一笔。")
             preview=await c('create_project_issue',{**facts,'dry_run':True})
             reply=await c('create_project_issue',facts)
             assert state()==issued and reply['result']['data']['idempotent_replay']

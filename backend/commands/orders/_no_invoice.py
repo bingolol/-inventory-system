@@ -122,8 +122,8 @@ def _require_separate_company_payment(data: NoInvoicePurchaseCreate) -> None:
     if data.payment_method == PaymentMethod.COMPANY and data.payment_status != PaymentStatus.UNPAID:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message="新无票采购只能先登记入库和应付，不能直接标为已付或部分已付。本次未登记。",
-            data={"details": "请先核对是否已有原采购单及付款。采购入库不能证明银行已付。"},
+            data={"details": "新无票采购只能先登记入库和应付，不能直接标为已付或部分已付。本次未登记。"
+                             "请先核对是否已有原采购单及付款。采购入库不能证明银行已付。"},
             ai_instruction=(
                 "STOP_RETRYING. 先查 get_purchase_order、list_payments 和原银行流水。"
                 "未入库且用户确认分开登记时，才以 unpaid 登记原采购事实；实际已付款、且尚无原付款或流水时，"
@@ -187,8 +187,9 @@ def _matching_order(db: Any, cmd, key: str):
             or saved != requested):
         raise BusinessError(
             code=ErrorCode.DUPLICATE_ENTRY,
-            message=f"与原采购单 #{order.id} 的记录不一致。本次未修改，也未新增。",
-            data={"purchase_order_id": order.id, "details": "请核对原采购单的业务事实和数量、单价。"},
+            data={"purchase_order_id": order.id,
+                  "details": f"与原采购单 #{order.id} 的记录不一致。本次未修改，也未新增。"
+                             "请核对原采购单的业务事实和数量、单价。"},
             ai_instruction=(
                 "STOP_RETRYING. 用 get_purchase_order 查看本账本原单，核对供应商、日期、用途、"
                 "商品、数量及单价。改口不是另一单，不要换键重录，也不要说已更正。"

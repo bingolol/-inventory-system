@@ -16,7 +16,7 @@ from mcp_server.server import server
 import models
 from models_finance import AccountMove,AccountMoveLine,AccountPartialReconcile,LedgerAccount
 from services.receivable_reconciliation_plan import build_receipt_reconciliation_plan
-from tests.integration.test_atomic_no_invoice_receipt import setup
+from tests.integration.test_atomic_no_invoice_receipt import setup  # noqa: F401 - pytest fixture，导入即注册
 
 @pytest.mark.parametrize("proof_mode", ["on_time", "after_cutoff", "unvouched"])
 def test_confirmed_two_orders_against_one_existing_receipt(client,db,setup,proof_mode):
@@ -158,16 +158,10 @@ def test_confirmed_two_orders_against_one_existing_receipt(client,db,setup,proof
                 assert not later['verified_allocations'][0]['in_period']
             else:
                 assert later['status']=='needs_review' and tuple(later[k] for k in cols)==(None,None,None,None)
-            print('SPLIT_PERIOD',proof_mode,
-                  'before receipt', tuple(old[k] for k in cols),
-                  'at receipt',result['status'],tuple(result[k] for k in cols),
-                  'next day',later['status'],tuple(later[k] for k in cols))
             # Document receipts display and confirm audit are different products surfaces; record, don't conflate.
             observed=[]
             for i in ids:
                 sale=await call('get_sale_order',order_id=i)
                 observed.append(dict(order=i,receipt_summary=sale['receipt_summary'],receipt_ids=[j['id'] for j in sale['receipts']]))
                 assert nonmatch()==before
-            print('confirmed split',[(x.id,x.amount_l2) for x in rows],'residuals',(0,56,0),
-                  'bank balances',before[1],'original document reads',observed,'audit counts',len(audit))
     run(scenario())

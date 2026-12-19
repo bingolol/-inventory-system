@@ -5,14 +5,15 @@
 """
 
 from utils.dataclass_compat import dataclass
-from datetime import datetime
+from datetime import date, datetime
 import json
 from typing import Any, List, Optional
 
 import models
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op
-from enums import INVOICE_DIRECTION_VALUES, INVOICE_TYPE_VALUES, IntakeSource, IntakeStatus
+from crud.intake import invoice_order_status, matching_numbers
+from enums import INVOICE_DIRECTION_VALUES, INVOICE_TYPE_VALUES, IntakeSource, IntakeStatus, PaymentMethod
 from errors import BusinessError, ErrorCode, invoice_input_error
 from policy.business_date import as_business_date
 from schemas.intake import missing_posting_fields
@@ -34,7 +35,9 @@ _VALID_DIRECTIONS = INVOICE_DIRECTION_VALUES
 _VALID_INVOICE_TYPES = INVOICE_TYPE_VALUES
 
 _FACE_LABELS = {'direction': '进销方向', 'invoice_type': '发票类型', 'counterparty_name': '交易对方',
-                'seller_name': '销方名称', 'buyer_name': '买方名称', 'issue_date': '开票日期',
+                'seller_name': '销方名称', 'buyer_name': '买方名称', 'issue_date': '开票日期', 'business_date': '业务日期',
+                'purpose': '采购用途', 'payment_method': '付款方式', 'advancer_name': '垫付人',
+                'advance_date': '垫付日期', 'items': '发票明细', 'related_order_type': '关联单据类型',
                 'amount_with_tax': '价税合计', 'tax_amount': '票面税额', 'tax_rate': '票面税率'}
 
 
@@ -111,7 +114,8 @@ def _field_conflicts(intake: models.InvoiceIntake, invoice: models.Invoice) -> L
         conflicts.append("amount_with_tax")
     if intake.tax_amount is not None and to_decimal(intake.tax_amount) != to_decimal(invoice.tax_amount_l1):
         conflicts.append("tax_amount")
-    if intake.tax_rate is not None and to_decimal(intake.tax_rate) != to_decimal(invoice.tax_rate_l1):
+    if intake.tax_rate is not None and (
+            invoice.tax_rate_l1 is None or to_decimal(intake.tax_rate) != to_decimal(invoice.tax_rate_l1)):
         conflicts.append('tax_rate')
     return conflicts
 
@@ -125,15 +129,28 @@ def _changes_conflict_with_intake(existing: models.InvoiceIntake, changes: dict)
     for name in ('seller_name', 'buyer_name'):
         if changes.get(name) and getattr(existing, name) and _clean_text(changes[name]) != getattr(existing, name):
             conflicts.append(name)
-    if "issue_date" in changes:
-        incoming = _parse_issue_date(changes["issue_date"])
-        if incoming and existing.issue_date and incoming.date() != existing.issue_date.date():
-            conflicts.append("issue_date")
+    for name in ("issue_date", "business_date"):
+        if name in changes:
+            incoming = _parse_issue_date(changes[name])
+            saved = getattr(existing, name)
+            if incoming != saved:
+                conflicts.append(name)
     for name in ("amount_with_tax", "tax_amount", "tax_rate"):
         if name in changes and changes[name] not in (None, ""):
             if getattr(existing, name) is None or to_decimal(changes[name]) != to_decimal(getattr(existing, name)):
                 conflicts.append(name)
+    if "tax_rate" in changes and changes["tax_rate"] is None and existing.tax_rate is not None:
+        conflicts.append("tax_rate")
     return conflicts
+
+
+def _unique_invoice(db, account_id, number):
+    from schemas.invoice import normalize_invoice_no
+    matches = db.query(models.Invoice).filter_by(
+        account_id=account_id, invoice_no=normalize_invoice_no(number)).limit(2).all()
+    if len(matches) > 1:
+        raise invoice_input_error("invoice_no", "同号发票不唯一，请核对发票代码，不可自动关联。")
+    return matches[0] if matches else None
 
 
 def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) -> None:
@@ -152,14 +169,13 @@ def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) 
         intake.invoice_id = None
         return
 
-    from schemas.invoice import normalize_invoice_no
-    normalized_no = normalize_invoice_no(invoice_no)
     # 避免查询触发 autoflush，把尚未核对的新票号先写进唯一约束
     with db.no_autoflush:
-        existing_invoice = db.query(models.Invoice).filter(
-            models.Invoice.account_id == account_id,
-            models.Invoice.invoice_no == normalized_no,
-        ).first()
+        from schemas.invoice import normalize_invoice_no
+
+        # 先看正式发票：票号已入账时，票面字段不一致才是最有信息量的答复
+        # （哪几项对不上），不能先被「收件表同号」的笼统重复错误盖掉。
+        existing_invoice = _unique_invoice(db, account_id, invoice_no)
         if existing_invoice:
             conflicts = _field_conflicts(intake, existing_invoice)
             if conflicts:
@@ -168,12 +184,12 @@ def _resolve_invoice_no(db: Any, account_id: int, intake: models.InvoiceIntake) 
             intake.invoice_id = existing_invoice.id
             return
 
-        other = db.query(models.InvoiceIntake).filter(
-            models.InvoiceIntake.account_id == account_id,
-            models.InvoiceIntake.invoice_no == invoice_no,
-            models.InvoiceIntake.id != intake.id,
-        ).first()
-        if other:
+        # 正式发票没有，才看收件表里的同号草稿。
+        others = [r for r in matching_numbers(db, account_id, normalize_invoice_no(invoice_no)) if r.id != intake.id]
+        if len(others) > 1:
+            raise invoice_input_error("invoice_no", "同号收件不唯一，请按收件编号核对。")
+        if others:
+            other = _load_intake(db, account_id, others[0].id)
             raise BusinessError(
                 code=ErrorCode.INVOICE_DUPLICATE_NUMBER,
                 data={"invoice_number": invoice_no, "existing_intake_id": other.id,
@@ -257,11 +273,12 @@ class CreateInvoiceIntakeHandler(CommandHandler):
         # 同一票号再次登记：数据一致则复用已有收件，字段冲突则明确报错
         incoming_no = _clean_text(cmd.changes.get("invoice_no"))
         if incoming_no:
-            existing_intake = db.query(models.InvoiceIntake).filter(
-                models.InvoiceIntake.account_id == cmd.account_id,
-                models.InvoiceIntake.invoice_no == incoming_no,
-            ).first()
-            if existing_intake:
+            from schemas.invoice import normalize_invoice_no
+            matches = matching_numbers(db, cmd.account_id, normalize_invoice_no(incoming_no))
+            if len(matches) > 1:
+                raise invoice_input_error("invoice_no", "同号收件不唯一，请按收件编号核对。")
+            if matches:
+                existing_intake = _load_intake(db, cmd.account_id, matches[0].id)
                 conflicts = _changes_conflict_with_intake(existing_intake, cmd.changes)
                 if conflicts:
                     raise _face_conflict(incoming_no, conflicts, existing_intake_id=existing_intake.id)
@@ -387,6 +404,63 @@ class PostInvoiceIntake(Command):
     related_order_id: Optional[int] = None
     payment_method: str
     purpose: Optional[str] = None
+    advancer_name: Optional[str] = None
+    advance_date: Optional[date] = None
+
+
+def _check_order_replay(db, cmd, intake, invoice):
+    """快捷重试只在本次事实与原单一致时返回原单，不能把新输入当作已保存的事实。"""
+    from domain.purchase_purpose import resolve_inventory_account_code
+    from services.personal_advance_link import get_linked_purchase_advance
+
+    purchase = cmd.purchase_order_action == "auto_create"
+    expected = EntityType.PURCHASE_ORDER if purchase else EntityType.SALE_ORDER
+    if invoice.related_order_type != expected.value:
+        raise _face_conflict(invoice.invoice_no, ["related_order_type"], existing_invoice_id=invoice.id)
+    model = models.PurchaseOrder if purchase else models.SaleOrder
+    order = db.query(model).filter_by(account_id=cmd.account_id, id=invoice.related_order_id).one_or_none()
+    if order is None:
+        raise _face_conflict(invoice.invoice_no, ["related_order_type"], existing_invoice_id=invoice.id)
+    conflicts = []
+    order_date = order.purchase_date_l1 if purchase else order.sale_date_l1
+    if intake.business_date is None or intake.business_date.date() != order_date.date():
+        conflicts.append("business_date")
+    if purchase:
+        if order.inventory_account_code_l3 != resolve_inventory_account_code(cmd.purpose):
+            conflicts.append("purpose")
+        if order.payment_method != cmd.payment_method:
+            conflicts.append("payment_method")
+        elif order.payment_method == PaymentMethod.PRIVATE_ADVANCE:
+            advance = get_linked_purchase_advance(db, cmd.account_id, order.id)
+            if advance is None or advance.is_reversed or advance.advancer_name != _clean_text(cmd.advancer_name):
+                conflicts.append("advancer_name")
+            if advance is None or advance.advance_date_l1.date() != cmd.advance_date:
+                conflicts.append("advance_date")
+    if not _same_invoice_lines(invoice, cmd.items):
+        conflicts.append("items")
+    if conflicts:
+        raise _face_conflict(invoice.invoice_no, conflicts, existing_invoice_id=invoice.id)
+
+
+def _same_invoice_lines(invoice, items):
+    saved = {i.product_id: i for i in invoice.items}
+    if len(saved) != len(items) or set(saved) != {i["product_id"] for i in items}:
+        return False
+    for item in items:
+        row = saved[item["product_id"]]
+        if (item["quantity"] != row.quantity_l1 or to_decimal(item["unit_price"]) != row.unit_price_l1
+                or to_decimal(item["tax_rate"]) != row.tax_rate_l1
+                or (item.get("tax_amount") is not None and to_decimal(item["tax_amount"]) != row.tax_amount_l1)):
+            return False
+    return True
+
+
+def _post_result(db, cmd, intake, invoice, *, already_posted):
+    if (already_posted and cmd.operator == "ai" and cmd.items
+            and (cmd.purchase_order_action == "auto_create" or cmd.sale_order_action == "auto_create")):
+        _check_order_replay(db, cmd, intake, invoice)
+    return {"intake": intake, EntityType.INVOICE.value: invoice, "already_posted": already_posted,
+            "order_status": invoice_order_status(db, invoice)}
 
 
 @register(PostInvoiceIntake)
@@ -404,7 +478,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
                 models.Invoice.account_id == cmd.account_id,
             ).first()
             if invoice:
-                return {"intake": intake, EntityType.INVOICE.value: invoice, "already_posted": True}
+                return _post_result(db, cmd, intake, invoice, already_posted=True)
 
         # 已进入事实确认流程的资料必须使用对应预演标识执行；旧接口不能绕过。
         if db.query(models.IntakeBusiness).filter_by(intake_id=intake.id).first():
@@ -412,10 +486,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
 
         # 入账前再次核对票号，避免并发下重复创建
         if intake.invoice_no:
-            existing_invoice = db.query(models.Invoice).filter(
-                models.Invoice.account_id == cmd.account_id,
-                models.Invoice.invoice_no == intake.invoice_no,
-            ).first()
+            existing_invoice = _unique_invoice(db, cmd.account_id, intake.invoice_no)
             if existing_invoice:
                 # 票号相同不代表票面一致；正式发票可能在草稿保存后由其他入口创建。
                 _resolve_invoice_no(db, cmd.account_id, intake)
@@ -427,7 +498,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
                     f"资料收件关联既有发票: {existing_invoice.invoice_no}",
                     operator=cmd.operator,
                 )
-                return {"intake": intake, EntityType.INVOICE.value: existing_invoice, "already_posted": True}
+                return _post_result(db, cmd, intake, existing_invoice, already_posted=True)
 
         missing = missing_posting_fields(intake, line_rates=bool(cmd.items))
         if missing:
@@ -461,6 +532,8 @@ class PostInvoiceIntakeHandler(CommandHandler):
                 related_order_id=cmd.related_order_id,
                 payment_method=cmd.payment_method,
                 purpose=cmd.purpose,
+                advancer_name=cmd.advancer_name,
+                advance_date=cmd.advance_date,
                 # 认证状态由票面种类推导：专票待认证、普票不适用（与资料收件执行路径同判据）
                 certification_status=('pending' if intake.invoice_type == 'special' else 'n_a')),
             db,
@@ -475,7 +548,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
             f"资料收件正式入账: {invoice.invoice_no}",
             operator=cmd.operator,
         )
-        return {"intake": intake, EntityType.INVOICE.value: invoice, "already_posted": False}
+        return _post_result(db, cmd, intake, invoice, already_posted=False)
 
 
 # ═══════════════════════════════════════════════════════════

@@ -24,7 +24,7 @@ from dependencies import get_user_from_token
 from uow import unit_of_work
 import models, schemas, crud
 from image_utils import BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, generate_filename, save_image_file, delete_old_image
-from enums import ALL_ENUMS, ENUM_LABELS, UNIT_PRICE_VALID_VALUES_TEXT
+from enums import ALL_ENUMS, ENUM_LABELS, FIELD_ENUM_ALIASES, UNIT_PRICE_VALID_VALUES_TEXT
 from errors import (
     BusinessError, ErrorCode, ERROR_REGISTRY, ERROR_STATUS_MAP, legal_values_text,
 )
@@ -137,21 +137,9 @@ from middleware.instance_binding import InstanceBindingMiddleware
 app.add_middleware(InstanceBindingMiddleware, identity=app.state.instance_identity)  # 最外层
 
 # ── 422 校验错误处理器：枚举值写错时返回字段名+非法值+合法值列表 ──
-# 字段名 → ALL_ENUMS key 的映射；只放跨接口含义唯一的字段，同名字段一律走 FIELD_ENUM_MAP_BY_PATH
-FIELD_ENUM_MAP = {
-    "direction": "invoice_direction",
-    "invoice_type": "invoice_type",
-    "certification_status": "certification_status",
-    "payment_method": "payment_method",
-    "receipt_method": "receipt_method",
-    "payment_status": "payment_status",
-    "flow_category": "flow_category",
-    "functional_category": "expense_functional_categories",
-    "depreciation_method": "depreciation_methods",
-    "asset_status": "asset_status",
-    "gain_account_code": "gain_account_codes",
-    "inventory_account_code": "inventory_account_codes",
-}
+# 字段名 → ALL_ENUMS key 的映射；只放跨接口含义唯一的字段，同名字段一律走 FIELD_ENUM_MAP_BY_PATH。
+# 表本身在 enums.py：MCP get_enums 按字段名提问时用的是同一份，不另抄。
+FIELD_ENUM_MAP = dict(FIELD_ENUM_ALIASES)
 
 # 同名字段跨接口含义不同，按路径前缀覆盖全局表（前缀内未列出的字段仍走全局表）。
 # type：个人流水 income/expense ≠ 现金流量 inflow/outflow

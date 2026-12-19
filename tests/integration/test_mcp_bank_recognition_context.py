@@ -145,7 +145,6 @@ def test_existing_outflow_uses_only_the_confirmed_reference(client, db, tmp_path
             # 显式测试相同请求的服务端重放，不是未知时自动发起。
             replay = await call(ENTRY, **facts)
             assert replay.get("ok") and snapshot(db) == after
-            print("FEE-CHAIN booked=1 debit6603=7.50 credit1002=7.50 bank=85.00 gl1002=92.50 other_bank=0.00 residual_unclassified=7.50")
     asyncio.run(scenario())
 
 
@@ -162,6 +161,5 @@ def test_preview_wrong_direction_must_match_formal_rejection(client, db, tmp_pat
                 answer = await call(ENTRY, bank_transaction_id=ids[0], entry_type="interest_income", dry_run=dry)
                 answers.append(answer.get("error", {}).get("code"))
                 assert snapshot(db) == steady
-            print("OUTFLOW-AS-INTEREST preview/formal:", answers, "zero business changes")
             assert answers == ["BANK_TRANSACTION_DIRECTION_MISMATCH"] * 2
     asyncio.run(scenario())

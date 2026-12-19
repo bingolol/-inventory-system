@@ -95,7 +95,6 @@ def test_unpaid_partial_physical_returns(client, db, fresh_tables, tmp_path, kin
             expected_on_return = order_price - net_amount
             facts=dict(order_id=oid,return_date="2026-09-12",reason="虚构同批实物部分退回，未收亦未付款",
                        items=[dict(product_id=pid,quantity=qty)])
-            print("ordinary physical return scope", kind, order_price, expected_on_return, net_amount, flush=True)
             preview = await good(tool,**facts,dry_run=True)
             assert preview["dry_run"] and snapshot(docs+money)==before
             pending = await call(tool,facts)
@@ -126,9 +125,6 @@ def test_unpaid_partial_physical_returns(client, db, fresh_tables, tmp_path, kin
             edge=db.query(AccountPartialReconcile).filter_by(ledger_id=posted.ledger_id).one()
             assert (edge.debit_move_id,edge.credit_move_id)==expected_pair
             assert edge.amount_l2==D(expected_on_return)
-            print("DIRECT NON-CASH CONTROL OFFSET",kind,edge.amount_l2,
-                  "original remainder",original_line.amount_residual_l2,
-                  "return remainder",control_line.amount_residual_l2,flush=True)
             assert abs(original_line.amount_residual_l2)==D(net_amount) and control_line.amount_residual_l2==0
             if kind=="sale":
                 saved=db.get(models.SaleReturn,ret_id)
@@ -172,8 +168,6 @@ def test_unpaid_partial_physical_returns(client, db, fresh_tables, tmp_path, kin
                     assert D(str(detail["noncash_return_reduction"]))==D(str(row["noncash_return_reduction"]))==adjustment
                     assert D(str(summary["total_noncash_return_reduction"]))==adjustment
                 assert snapshot(docs+money)==after
-                print("PERIOD",kind,start,stop,"original",order_price,"open/current/paid/close",expected,
-                      "return only",credits,flush=True)
             # Probe API behavior when either fact source cannot certify this known history.
             # This only substitutes a read predicate/answer after both successful business assertions.
             import crud.reconciliations as recs
@@ -194,7 +188,6 @@ def test_unpaid_partial_physical_returns(client, db, fresh_tables, tmp_path, kin
                         assert summary[key] is None
                     assert not [i for i in detail["items"] if i["payment_status"]=="noncash_return"]
                     assert snapshot(docs+money)==after
-                    print("INCOMPLETE READ EVIDENCE",kind,evidence,"needs_review, not zero",flush=True)
             assert before!=after and snapshot(docs+money)==after
             assert portal["unpaid_return_balance"] == {
                 "status": "verified_unpaid_return",
