@@ -47,7 +47,7 @@ import { today } from '../utils/date'
 
 const activeTab = ref('sales')
 
-const saleApi = { getForEdit: ordersApi.getSaleForEdit, create: ordersApi.createSale, update: ordersApi.updateSale, delete: ordersApi.deleteSale, getList: ordersApi.getSales, confirmSuspension: ordersApi.confirmSuspendedSale }
+const saleApi = { create: ordersApi.createSale, update: ordersApi.updateSale, delete: ordersApi.deleteSale, getList: ordersApi.getSales, confirmSuspension: ordersApi.confirmSuspendedSale }
 // 销售创建走发票驱动（POST /api/invoices/quick）：tax_rate 不设硬编码默认值，
 // 由"客户税率记忆"预填或用户显式选择；invoice_type 默认普票。
 const SALE_DEFAULTS = { customer_name: '', tax_rate: null, invoice_no: '', invoice_type: 'ordinary', has_invoice: true, payment_status: 'unpaid', notes: '', image_url: '', total_price: null, business_date: today() }

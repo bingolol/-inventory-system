@@ -206,6 +206,7 @@
 import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import partnersApi from '../api/partners'
+import ordersApi from '../api/orders'
 import invoicesApi from '../api/invoices'
 import { formatMoney, formatDate, splitOrderNo } from '../utils/format'
 import { resolveImageUrl, handleError } from '../api/index'
@@ -333,8 +334,15 @@ async function showEdit(row) {
   if (props.orderType === 'sale') {
     const account = accountStore.currentAccountId
     try {
-      row = await props.api.getForEdit(row.id)
+      const detail = await ordersApi.getSaleForEdit(row.id)
       if (account !== accountStore.currentAccountId) return
+      if (detail.id !== row.id || !Array.isArray(detail.items) ||
+          typeof detail.customer_locked !== 'boolean' ||
+          (!detail.line_lock_reason && typeof detail.requires_tax_rate !== 'boolean')) {
+        ElMessage.error('销售单编辑信息不完整，请刷新销售记录后重试')
+        return
+      }
+      row = detail
     } catch (error) {
       handleError(error, { defaultMsg: '读取销售单编辑信息失败' })
       return

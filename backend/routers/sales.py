@@ -165,7 +165,7 @@ def get_sale(sale_id: int, account_id: int = Depends(get_account_id), db: Sessio
     return _build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id))
 
 
-@router.get("/{sale_id}/edit")
+@router.get("/{sale_id}/edit", response_model=schemas.SaleOrderEditOut)
 def get_sale_for_edit(sale_id: int, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     order = crud.get_sale_order(db, account_id, sale_id)
     if not order:

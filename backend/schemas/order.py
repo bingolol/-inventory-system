@@ -299,6 +299,13 @@ class SaleOrderOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class SaleOrderEditOut(SaleOrderOut):
+    """编辑表单的只读预览，不能替代提交时的业务校验。"""
+    customer_locked: bool
+    line_lock_reason: Optional[str]
+    requires_tax_rate: Optional[bool]
+
+
 # ── Inventory ──
 
 class InventoryOut(BaseModel):
