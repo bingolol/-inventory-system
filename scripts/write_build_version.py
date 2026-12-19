@@ -60,7 +60,8 @@ def build_number_from_history() -> str:
         return "0"
 
 
-def write(build: str | None) -> dict:
+def write(build: str | None, target: Path | None = None) -> dict:
+    """把版本信息写到 target；缺省写 backend/build_version.py，只有真实构建走缺省。"""
     major = read_major()
     commit_full = _git("rev-parse", "HEAD")
     commit = commit_full[:8]
@@ -76,7 +77,7 @@ def write(build: str | None) -> dict:
         "dirty": _worktree_dirty(),
     }
 
-    TARGET.write_text(_render(info), encoding="utf-8")
+    (target or TARGET).write_text(_render(info), encoding="utf-8")
     return info
 
 
@@ -126,13 +127,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="写入构建版本信息")
     parser.add_argument("--build", default=None,
                         help="构建号，通常填发布票号（如 403）；缺省用提交数")
+    parser.add_argument("--out", default=None,
+                        help="输出路径；缺省写 backend/build_version.py，只有真实构建用缺省")
     options = parser.parse_args()
 
-    info = write(options.build)
+    target = Path(options.out) if options.out else TARGET
+    info = write(options.build, target)
     version = f"v{info['major']}.{info['build']}.0+{info['date']}.{info['commit']}"
     if info["dirty"]:
         version += ".dirty"
-    print(f"[OK] 版本信息已写入 {TARGET}")
+    print(f"[OK] 版本信息已写入 {target}")
     print(f"     版本号: {version}")
     print(f"     提交:   {info['commit_full']}")
     print(f"     构建于: {info['built_at']}")
