@@ -31,16 +31,27 @@ KEEP_ALIVE_TIMEOUT_SECONDS = 75
 # （'inventory' 一词匹配所有文件路径，实测退化为跑全量）；'intake' 是有意的宽匹配（三个收件 spec）。
 E2E_MODULES = [
     ('基础数据', ['products.spec', 'inventory.spec', 'suppliers.spec', 'customers.spec']),
-    ('业务单据', ['purchases.spec', 'sales.spec', 'invoices.spec']),
-    ('资金费用', ['expenses.spec', 'cashflow.spec', 'bank-transactions.spec', 'w4-named-confirmation.spec']),
+    ('业务单据', ['purchases.spec', 'sales.spec', 'invoices.spec',
+                  'desktop-invoice-expense-decisions.spec', 'desktop-order-decision-density.spec']),
+    ('资金费用', ['expenses.spec', 'cashflow.spec', 'bank-transactions.spec',
+                  'bank-reconciliation-read-states.spec', 'w4-named-confirmation.spec']),
     ('收件流程', ['intake']),
     ('账簿报表', ['reports.spec', 'financial-reports.spec', 'report-template.spec', 'report-filling.spec',
                   'report-evidence.spec', 'report-versions.spec',
-                  'reconciliations.spec', 'logs.spec', 'knowledge.spec', 'project-cost.spec']),
-    ('税务', ['tax-report.spec', 'tax-check.spec', 'tax-payment.spec', 'tax-evidence.spec']),
+                  'reconciliations.spec', 'logs.spec', 'knowledge.spec', 'project-cost.spec',
+                  'desktop-balance-sheet-trace.spec', 'desktop-opening-review.spec',
+                  'desktop-linked-dialogs.spec']),
+    ('税务', ['tax-report.spec', 'tax-check.spec', 'tax-payment.spec', 'tax-evidence.spec',
+              'desktop-tax-and-settings-guidance.spec']),
+    # 跨业务的桌面入口、子流程和弹窗矩阵集中巡检；收件专项仍由上面的 intake 前缀收录。
     ('系统巡检', ['dashboard.spec', 'business-todos.spec', 'navigation.spec', 'personal.spec',
                   'backup.spec', 'admin-permission.spec', 'isolation.spec', 'accountingGuide.spec',
-                  'consoleErrors.spec', 'account-identity.spec']),
+                  'consoleErrors.spec', 'account-identity.spec',
+                  'desktop-workbench-two-states.spec', 'desktop-entry-visual-matrix.spec',
+                  'desktop-component-guidance.spec', 'desktop-density-guidance.spec',
+                  'desktop-detail-retention.spec', 'desktop-nested-confirmation-guidance.spec',
+                  'desktop-nested-review-layout.spec', 'desktop-second-level.spec',
+                  'desktop-subflow-guidance.spec', 'desktop-user-decision-density.spec']),
     ('巧游回放', ['qiaoyou-full-replay.spec']),
 ]
 

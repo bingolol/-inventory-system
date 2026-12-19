@@ -185,21 +185,22 @@ def get_reconciliation(
         BankStatement.bank_account_id == ba.id,
         BankStatement.period_start == period_start,
     ).order_by(BankStatement.id).all()
-    state = {"bank_account_id": ba.id, "statement_imported": bool(statements),
-             "statement_ids": [stmt.id for stmt in statements]}
+    statement_ids = [stmt.id for stmt in statements]
     rec = db.query(models_bank.BankReconciliation).filter(
         models_bank.BankReconciliation.bank_account_id == ba.id,
         models_bank.BankReconciliation.account_id == account_id,
         models_bank.BankReconciliation.period == period,
     ).first()
     if not rec:
-        return {"exists": False, **state}
+        return {"exists": False, "bank_account_id": ba.id,
+                "statement_imported": bool(statement_ids), "statement_ids": statement_ids}
 
     items = db.query(models_bank.ReconciliationItem).filter(
         models_bank.ReconciliationItem.reconciliation_id == rec.id,
     ).all()
     return {
-        "exists": True, **state,
+        "exists": True, "bank_account_id": ba.id,
+        "statement_imported": bool(statement_ids), "statement_ids": statement_ids,
         "book_balance_scope": "ledger_bank_deposits",
         "id": rec.id, "period": rec.period, "status": rec.status,
         "book_balance": float(rec.book_balance_l4), "statement_balance": float(rec.statement_balance_l1),

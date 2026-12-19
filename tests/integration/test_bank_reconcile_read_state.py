@@ -65,6 +65,11 @@ def test_get_empty_imported_generated_and_confirmed_distinct(client, db):
     db.commit()
     for bank, rec in ((a, generated), (b, confirmed), (a, generated)):
         current = read(bank=bank)
+        assert set(current) == {
+            "exists", "bank_account_id", "statement_imported", "statement_ids",
+            "book_balance_scope", "id", "period", "status", "book_balance",
+            "statement_balance", "adjusted_book", "adjusted_statement", "balanced", "items",
+        }
         assert current["id"] == rec and current["exists"] is True
         assert current["bank_account_id"] == bank
         assert current["book_balance_scope"] == "ledger_bank_deposits"
