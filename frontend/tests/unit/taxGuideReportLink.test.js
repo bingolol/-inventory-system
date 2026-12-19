@@ -16,14 +16,17 @@ vi.mock('../../src/api/invoices', async (importOriginal) => {
 })
 
 describe('引导进入税务报表', () => {
-  it('带入月份，并显示报表接口实际返回的进销项税额', async () => {
-    invoicesApi.getTaxReportMonthly.mockResolvedValue({ taxpayer_type: 'general', output_tax_l1: '130', input_tax_l1: '65', tax_payable: '65', invoice_list: [] })
+  it('带入月份，显示报表返回的实际查询期间和进销项税额', async () => {
+    invoicesApi.getTaxReportMonthly.mockResolvedValue({
+      taxpayer_type: 'general', period_start: '2026-09-01', period_end: '2026-09-30',
+      output_tax_l1: '130', input_tax_l1: '65', tax_payable: '65', invoice_list: [],
+    })
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
     await router.push('/period-end-tax?tab=tax&guidePeriod=2026-09')
     const wrapper = mount(VATReportSection, { global: { plugins: [createPinia(), router, ElementPlus] } })
     await flushPromises()
     expect(invoicesApi.getTaxReportMonthly).toHaveBeenCalledWith(2026, 9)
-    expect(wrapper.text()).toContain('2026年9月')
+    expect(wrapper.get('.vat-period').text()).toBe('已查询：2026-09-01 ~ 2026-09-30')
     expect(wrapper.text()).toContain('130.00')
     expect(wrapper.text()).toContain('65.00')
     wrapper.unmount()
