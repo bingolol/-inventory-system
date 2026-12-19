@@ -1,8 +1,4 @@
-"""P1-1：销售单编辑只改数量/单价时，行税率必须沿用原值且金额重算。
-
-回归的是真实浏览器冒烟里的「字段“税率”为必填项」：前端编辑保存不回传 tax_rate，
-后端更新路径此前复用新建 schema（tax_rate 必填）导致整单 422。
-"""
+"""销售单编辑的税率、含税单价和发票关联。"""
 import uuid
 from decimal import Decimal
 
@@ -31,34 +27,23 @@ def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
         set_maintenance_mode(False)
 
 
-def _sale_order(client, db, *, quantity=3, unit_price='100.00', tax_rate='0.13'):
+def _sale_order(client, db, *, quantity=3, price="101.00", rate=None):
     product = ensure_test_product()
     _seed_stock(product)
-    net = (Decimal(unit_price) * quantity).quantize(Decimal('0.01'))
-    tax = (net * Decimal(tax_rate)).quantize(Decimal('0.01'))
-    invoice_no = f'P1-1-{uuid.uuid4().hex[:10].upper()}'
-    response = client.post('/api/invoices/quick', json={
-        "certification_status": 'n_a', "is_red_invoice": False,
-        'invoice_no': invoice_no, 'direction': 'out', 'invoice_type': 'ordinary',
-        'amount_with_tax': str(net + tax), 'tax_rate': tax_rate,
-        'tax_amount': str(tax), 'counterparty_name': '虚构客户',
-        'seller_name': '本账本', 'buyer_name': '虚构客户',
-        'issue_date': '2026-06-15', 'sale_order_action': 'auto_create',
-        "business_date": '2026-06-15',
-        'items': [{'product_id': product, 'quantity': quantity,
-                   'unit_price': unit_price, 'tax_rate': tax_rate,
-                   'tax_amount': str(tax), 'amount_with_tax': str(net + tax)}],
+    response = client.post('/api/sales/no-invoice', json={
+        "business_date": "2026-06-15", "payment_status": "unpaid",
+        "items": [{"product_id": product, "quantity": quantity, "gross_unit_price": price}], "tax_rate": rate,
+        "idempotency_key": uuid.uuid4().hex,
     }, headers=_headers())
     assert response.status_code == 200, response.text
-    invoice = db.query(Invoice).filter(Invoice.invoice_no == invoice_no).one()
-    return invoice.related_order_id, product
+    return response.json()["data"]["sale_id"], product
 
 
 def test_sale_edit_without_tax_rate_keeps_original_rate(client, db):
     order_id, product = _sale_order(client, db)
 
     response = client.put(f'/api/sales/{order_id}', json={
-        'items': [{'product_id': product, 'quantity': 2, 'unit_price': '100.00'}],
+        'items': [{'product_id': product, 'quantity': 2, 'gross_unit_price': '101.00'}],
     }, headers=_headers())
     assert response.status_code == 200, response.text
 
@@ -67,16 +52,16 @@ def test_sale_edit_without_tax_rate_keeps_original_rate(client, db):
     assert len(items) == 1
     assert items[0].product_id == product
     assert items[0].quantity_l1 == 2
-    assert items[0].tax_rate_l1 == Decimal('0.13')
+    assert items[0].tax_rate_l1 == Decimal('0.01')
     assert items[0].total_price_l1 == Decimal('200.00')
 
 
 def test_sale_edit_quantity_keeps_unit_price_and_recalculates_gross(client, db):
-    """改数量不改价：单价保持 100，含税总额按 12×100×1.13 重算为 1356。"""
-    order_id, product = _sale_order(client, db, quantity=10, unit_price='100.00', tax_rate='0.13')
+    """改数量不改价：单价保持 100，含税总额按 12×101 重算为 1212。"""
+    order_id, product = _sale_order(client, db, quantity=10)
 
     response = client.put(f'/api/sales/{order_id}', json={
-        'items': [{'product_id': product, 'quantity': 12, 'unit_price': '100.00'}],
+        'items': [{'product_id': product, 'quantity': 12, 'gross_unit_price': '101.00'}],
     }, headers=_headers())
     assert response.status_code == 200, response.text
 
@@ -85,38 +70,34 @@ def test_sale_edit_quantity_keeps_unit_price_and_recalculates_gross(client, db):
     item = db.query(SaleItem).filter(SaleItem.order_id == order_id).one()
     assert item.unit_price_l1 == Decimal('100')
     assert item.total_price_l1 == Decimal('1200.00')
-    assert order.tax_amount_l1 == Decimal('156.00')
-    assert order.total_price_l1 == Decimal('1356.00')
+    assert order.tax_amount_l1 == Decimal('12.00')
+    assert order.total_price_l1 == Decimal('1212.00')
 
 
-def test_sale_edit_custom_total_locks_then_clearing_recovers_auto(client, db):
-    """口径 A：锁定值 = 含税总额；分摊改写单价，清空锁定后按新单价重算。"""
-    order_id, product = _sale_order(client, db, quantity=10, unit_price='100.00', tax_rate='0.13')
+def test_sale_edit_rejects_custom_total_then_allows_auto(client, db):
+    """锁定总额被拒绝，原价不变。"""
+    order_id, product = _sale_order(client, db, quantity=10)
 
     locked = client.put(f'/api/sales/{order_id}', json={
-        'items': [{'product_id': product, 'quantity': 12, 'unit_price': '100.00'}],
+        'items': [{'product_id': product, 'quantity': 12, 'gross_unit_price': '101.00'}],
         'total_price': '1130.00',
     }, headers=_headers())
-    assert locked.status_code == 200, locked.text
+    assert locked.status_code == 422 and "锁定总额" in locked.text
     db.expire_all()
     order = db.get(SaleOrder, order_id)
-    item = db.query(SaleItem).filter(SaleItem.order_id == order_id).one()
-    assert item.unit_price_l1 == Decimal('83.333333')
-    assert item.total_price_l1 == Decimal('1000.00')
-    assert order.tax_amount_l1 == Decimal('130.00')
-    assert order.total_price_l1 == Decimal('1130.00')
-    assert item.total_price_l1 == (item.unit_price_l1 * item.quantity_l1).quantize(Decimal('0.01'))
+    assert order.total_price_l1 == Decimal('1010.00')
+    assert order.items[0].gross_unit_price_l1 == Decimal('101.00')
 
     cleared = client.put(f'/api/sales/{order_id}', json={
-        'items': [{'product_id': product, 'quantity': 12, 'unit_price': '100.00'}],
+        'items': [{'product_id': product, 'quantity': 12, 'gross_unit_price': '101.00'}],
     }, headers=_headers())
     assert cleared.status_code == 200, cleared.text
     db.expire_all()
     order = db.get(SaleOrder, order_id)
     item = db.query(SaleItem).filter(SaleItem.order_id == order_id).one()
     assert item.unit_price_l1 == Decimal('100')
-    assert order.total_price_l1 == Decimal('1356.00')
-    assert order.tax_amount_l1 == Decimal('156.00')
+    assert order.total_price_l1 == Decimal('1212.00')
+    assert order.tax_amount_l1 == Decimal('12.00')
 
 
 def _service_product(client, name):
@@ -163,11 +144,23 @@ def test_sale_edit_mixed_rates_gross_total_identity(client, db):
         ],
         'total_price': '1000.00',
     }, headers=_headers())
-    assert locked.status_code == 200, locked.text
-
+    assert locked.status_code == 409, locked.text
+    assert locked.json()["error"]["code"] == "ORDER_ITEMS_FOLLOW_INVOICE"
     db.expire_all()
-    order = db.get(SaleOrder, order_id)
-    items = db.query(SaleItem).filter(SaleItem.order_id == order_id).all()
+    assert db.get(SaleOrder, order_id).total_price_l1 == Decimal("763.00")
+
+    # 多税率锁总额只在内部建单路径使用，独立验证分摊与尾差。
+    from datetime import datetime
+    from commands.orders._lifecycle import OrderLifecycle
+    from helpers import get_account_id
+    from schemas.order import SaleItemCreate
+    order = OrderLifecycle.create_sale_order(
+        db=db, account_id=get_account_id(), operator="user",
+        items=[SaleItemCreate(product_id=pid, quantity=q, unit_price=u, tax_rate=r).to_orm_kwargs()
+               for pid, q, u, r in [(p1, 2, 150, "0.13"), (p2, 4, 100, "0.06")]],
+        sale_date=datetime(2026, 6, 15), has_invoice=True,
+        total_price=Decimal("1000.00"), auto_generated_from="TEST-MIXED")
+    items = order.items
     rows = {i.product_id: i for i in items}
     assert rows[p1].total_price_l1 == Decimal('393.18')
     assert rows[p2].total_price_l1 == Decimal('524.25')

@@ -20,6 +20,7 @@
         </el-select>
         <el-select
           v-else
+          :disabled="saleEdit && form.customerLocked"
           v-model="form[partnerField]"
           filterable allow-create default-first-option clearable
           :placeholder="'选择或输入' + partnerLabel + '名(可空=散客)'"
@@ -67,7 +68,11 @@
         </el-select>
       </el-form-item>
 
-      <!-- 支付状态（销售创建由发票驱动生成未收款单，不在此选择；编辑时可改） -->
+      <el-form-item v-if="saleEdit && !lockReason && form.requiresTaxRate" label="适用税率">
+        <el-select v-model="form.tax_rate" clearable placeholder="同商品沿用原税率，新增商品请选择适用税率">
+          <el-option v-for="opt in TAX_RATE_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+      </el-form-item>
       <el-form-item v-if="!hidePaymentStatus" label="支付状态">
         <el-select v-model="form.payment_status" style="width:100%">
           <template v-if="!isEdit || useEnumsForPayment">
@@ -91,11 +96,21 @@
       </el-form-item>
     </el-form>
 
+    <template v-if="lockReason">
+      <el-alert :title="lockReason" type="info" :closable="false" show-icon />
+      <el-table :data="form.items" size="small" border>
+        <el-table-column prop="product_name" label="商品" />
+        <el-table-column prop="quantity" label="数量" />
+        <el-table-column prop="unit_price" label="不含税单价" />
+      </el-table>
+    </template>
     <OrderItemEditor
+      v-else
+      :gross="saleEdit"
       :items="form.items"
       :products="products"
       :show-stock="showStock"
-      :show-custom-price="showCustomPrice"
+      :show-custom-price="showCustomPrice && !saleEdit"
       :order-total="orderTotal"
       v-model:total-price="form.total_price"
       :title="itemsTitle"
@@ -103,7 +118,8 @@
     />
 
     <div v-if="isEdit && form.items.length===0" style="margin-top:8px;color:var(--el-color-danger);font-size:12px">
-      <el-icon><Warning /></el-icon> 删除所有商品后保存将自动删除此{{ titleName }}单
+      <el-icon><Warning /></el-icon> <span v-if="saleEdit">请保留至少一行商品。整单作废请使用取消操作。</span>
+      <span v-else>删除所有商品后保存将自动删除此{{ titleName }}单</span>
     </div>
 
     <!-- 操作反馈 -->
@@ -169,6 +185,9 @@ const props = defineProps({
   confirmText: { type: String, default: '确认' },
   updateApi: { type: Function, default: () => {} }
 })
+
+const saleEdit = computed(() => props.isEdit && props.orderType === 'sale')
+const lockReason = computed(() => saleEdit.value ? props.form.lockReason : '')
 
 const term = computed(() => {
   if (props.orderType) {

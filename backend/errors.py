@@ -43,6 +43,13 @@ class ErrorCode(str, Enum):
 
     # 订单 (2xxx)
     ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
+    ORDER_ITEMS_FOLLOW_INVOICE = "ORDER_ITEMS_FOLLOW_INVOICE"
+    SALE_SOURCE_UNVERIFIED = "SALE_SOURCE_UNVERIFIED"
+    SALE_EDIT_STATUS_CONFLICT = "SALE_EDIT_STATUS_CONFLICT"
+    SALE_EDIT_HAS_RETURNS = "SALE_EDIT_HAS_RETURNS"
+    SALE_BELOW_RECEIVED = "SALE_BELOW_RECEIVED"
+    SALE_CUSTOMER_LOCKED = "SALE_CUSTOMER_LOCKED"
+    SALE_TOTAL_LOCK_UNSUPPORTED = "SALE_TOTAL_LOCK_UNSUPPORTED"
     ORDER_INVALID_STATE = "ORDER_INVALID_STATE"
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
     # 已发生业务的单据禁止硬删除，必须作废/红冲
@@ -415,6 +422,41 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "{order_type}不存在: ID={order_id}",
         "STOP_RETRYING. {order_type}不存在，请检查ID是否正确，或向用户确认正确的{order_type}。"
+    ),
+    ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE: (
+        409, ActionType.USER_INPUT,
+        "销售单 {order_no} 已关联发票，不能直接修改明细。请核对原发票，需更正时红冲原票后重新生成销售单。",
+        "STOP_RETRYING. 已关联发票的销售单不能单独改明细，请先核对原票和关联关系。",
+    ),
+    ErrorCode.SALE_SOURCE_UNVERIFIED: (
+        422, ActionType.USER_INPUT,
+        "销售单 {order_no} 无法确认无票销售来源，请核实原单和发票关联。",
+        "STOP_RETRYING. 核实来源前，请勿编辑明细。",
+    ),
+    ErrorCode.SALE_EDIT_STATUS_CONFLICT: (
+        422, ActionType.USER_INPUT,
+        "销售单 {order_no} 修改明细时不能同时切换订单状态，请单独取消或恢复。",
+        "STOP_RETRYING. 明细和状态必须分别操作。",
+    ),
+    ErrorCode.SALE_EDIT_HAS_RETURNS: (
+        422, ActionType.USER_INPUT,
+        "销售单 {order_no} 已有退货记录，不能修改原明细，请核对退货单。",
+        "STOP_RETRYING. 保留原销售行作为退货依据。",
+    ),
+    ErrorCode.SALE_BELOW_RECEIVED: (
+        422, ActionType.USER_INPUT,
+        "销售单 {order_no} 修改后总额 {gross} 元低于净收款 {received} 元，差额 {difference} 元，请先核对收款。",
+        "STOP_RETRYING. 不得自动更改收款或转移差额。",
+    ),
+    ErrorCode.SALE_CUSTOMER_LOCKED: (
+        422, ActionType.USER_INPUT,
+        "销售单 {order_no} 已入账或存在关联业务，不能直接更换客户，请核对原单和往来记录。",
+        "STOP_RETRYING. 请保留原客户及关联记录。",
+    ),
+    ErrorCode.SALE_TOTAL_LOCK_UNSUPPORTED: (
+        422, ActionType.USER_INPUT,
+        "销售单不能锁定总额，请核对商品明细。无票销售请逐行填写含税成交单价。",
+        "STOP_RETRYING. 不要提交自定义总额。",
     ),
     ErrorCode.ORDER_INVALID_STATE: (
         409, ActionType.USER_SELECT,

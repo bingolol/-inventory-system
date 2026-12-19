@@ -260,9 +260,17 @@ class DeleteOrderHandler(CommandHandler):
 # 5. UpdateOrderItems — 更新订单明细（全量替换）
 # ═══════════════════════════════════════════════════════════
 
+def _sale_edit_date(cmd, db):
+    if cmd.order_type == "sale" and cmd.items:
+        order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+        return order.sale_date_l1
+    return None
+
+
 @dataclass(kw_only=True)
 class UpdateOrderItems(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _sale_edit_date
+    period_closed_action = "修改销售单明细"
     order_type: str
     order_id: int = 0
     items: List[dict]
@@ -279,6 +287,7 @@ class UpdateOrderItemsHandler(CommandHandler):
     @reads(Product.track_inventory_l3)
     @writes(SaleItem.quantity_l1)
     @writes(SaleItem.unit_price_l1)
+    @writes(SaleItem.gross_unit_price_l1)
     @writes(SaleItem.tax_rate_l1)
     @writes(SaleItem.total_price_l1)
     @writes(SaleOrder.total_price_l1)
@@ -291,11 +300,12 @@ class UpdateOrderItemsHandler(CommandHandler):
     @writes(PurchaseOrder.tax_amount_l1)
     def handle(self, cmd: UpdateOrderItems, db: Any) -> Any:
         order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
-        _guard_manual_status_write(order, cmd.status)
+        if cmd.order_type != "sale" or cmd.status != order.status:
+            _guard_manual_status_write(order, cmd.status)
         if cmd.order_type == "sale":
             return _sale.update_sale_items(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
-                order_id=cmd.order_id, items=cmd.items, total_price=cmd.total_price,
+                order_id=cmd.order_id, items=cmd.items, total_price=cmd.total_price, status=cmd.status,
             )
         elif cmd.order_type == "purchase":
             return _purchase.update_purchase_items(
