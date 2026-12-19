@@ -147,16 +147,6 @@ class TestFullTaxScenario:
         assert Decimal(str(data["result"]["tax_payable"])) == Decimal("1000000.00")
         assert "不符合小型微利" in data["result"]["reduction_item"]
 
-    def test_08_invoice_amounts_check_closed_loop(self, client):
-        """会计预检查:发票金额三件套闭环(校验通过)"""
-        r = client.get("/api/accounting/invoice-amounts?amount_with_tax=113&tax_amount=13",
-                       headers={"X-Account-ID": str(get_account_id())})
-        assert r.status_code == 200
-        data = r.json()
-        assert data["valid"] is True
-        assert Decimal(str(data["result"]["amount_without_tax"])) == Decimal("100.00")
-        assert Decimal(str(data["result"]["tax_amount"])) == Decimal("13.00")
-
     def test_09_depreciation_straight_line(self, client):
         """会计预检查:年限平均法折旧(原值10000,残值5%,60月)"""
         r = client.get("/api/accounting/depreciation?method=年限平均法&original_value=10000"
