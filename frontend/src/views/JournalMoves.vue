@@ -79,14 +79,13 @@
       </template>
       <ReadFeedback v-else :status="detailResource.status.value"
         error-text="凭证明细读取失败。未展示旧凭证，请重试。" empty-text="暂无可展示的凭证"
-        @retry="detailResource.reload" />
+        @retry="openById(selectedMoveId)" />
     </el-drawer>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { getJournalMoves, getJournalMove } from '../api/finance'
 import { formatMoney, formatDate, formatDateTime } from '../utils/format'
@@ -135,12 +134,19 @@ const detail = computed(() => detailResource.data.value)
 const route = useRoute()
 const router = useRouter()
 
+function showMoveNotFound() {
+  selectedMoveId.value = null
+  detailResource.invalidate()
+  drawerVisible.value = false
+  // 不区分另一账本和不存在，也不展示服务器可能附带的细节。
+  handleError({ response: { status: 404 } }, { defaultMsg: '凭证不存在或不属于当前账本' })
+  if (route.query.move_id) router.replace({ query: { ...route.query, move_id: undefined } })
+}
+
 async function openById(id) {
   const moveId = Number(id)
-  // 深链目标不存在：明确提示并清参数，不留一个刷新后反复报错的 URL
-  if (!Number.isInteger(moveId) || moveId <= 0) {
-    ElMessage.warning('凭证不存在或不属于当前账本')
-    router.replace({ query: { ...route.query, move_id: undefined } })
+  if (!Number.isSafeInteger(moveId) || moveId <= 0) {
+    showMoveNotFound()
     return
   }
   selectedMoveId.value = moveId
@@ -149,12 +155,7 @@ async function openById(id) {
   if (detailResource.status.value !== RESOURCE_ERROR || selectedMoveId.value !== moveId) return
   const error = detailResource.error.value
   // 取数资源公开的是归一化错误，不再是 Axios 的 response 对象。
-  if (error?.status === 404) {
-    drawerVisible.value = false
-    ElMessage.warning('凭证不存在或不属于当前账本')
-    if (route.query.move_id) router.replace({ query: { ...route.query, move_id: undefined } })
-  }
-
+  if (error?.status === 404) showMoveNotFound()
 }
 
 onMounted(() => {
@@ -168,8 +169,8 @@ watch(() => route.query.move_id, (moveId) => {
 })
 
 watch(drawerVisible, (open) => {
-  // 行点击等普通打开也清一次：不残留旧深链参数
-  if (!open && route.query.move_id) {
+  // 缺失凭证已清参数；正常关窗不残留链接。
+  if (!open && selectedMoveId.value !== null && route.query.move_id) {
     router.replace({ query: { ...route.query, move_id: undefined } })
   }
 })

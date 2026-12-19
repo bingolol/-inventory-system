@@ -261,7 +261,12 @@ describe('银行对账待办定位（?period=&line=|&item=）', () => {
   function reconciliationPayload(items) {
     return {
       exists: true,
+      statement_imported: true,
+      statement_ids: [33],
+      bank_account_id: 8,
+      book_balance_scope: 'ledger_bank_deposits',
       id: 9,
+      period: '2025-10',
       status: 'pending',
       balanced: false,
       statement_balance: '1000.00',
@@ -295,6 +300,7 @@ describe('银行对账待办定位（?period=&line=|&item=）', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('待核对的原始流水 #33 属于 2025-10 对账单')
+    expect(bankReconcileApi.getReconciliation).toHaveBeenCalledWith('2025-10')
     const focusRows = wrapper.findAll('tr').filter(tr => tr.classes().includes('row-focus'))
     expect(focusRows).toHaveLength(1)
     expect(focusRows[0].text()).toContain('利息未入账')

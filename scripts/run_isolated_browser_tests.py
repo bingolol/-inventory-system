@@ -39,7 +39,7 @@ E2E_MODULES = [
     ('账簿报表', ['reports.spec', 'financial-reports.spec', 'report-template.spec', 'report-filling.spec',
                   'report-evidence.spec', 'report-versions.spec',
                   'reconciliations.spec', 'logs.spec', 'knowledge.spec', 'project-cost.spec',
-                  'desktop-balance-sheet-trace.spec', 'desktop-opening-review.spec',
+                  'desktop-balance-sheet-trace.spec', 'desktop-opening-review.spec', 'journal-amount-read.spec',
                   'desktop-linked-dialogs.spec']),
     ('税务', ['tax-report.spec', 'tax-check.spec', 'tax-payment.spec', 'tax-evidence.spec',
               'desktop-tax-and-settings-guidance.spec']),
