@@ -24,6 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from operation_result import EntityType, OperationResult, OperationType
+from test_support.fastapi_routes import iter_http_routes
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_ROOT = REPO_ROOT / "backend"
@@ -622,12 +623,11 @@ def _route_endpoints():
     from main import app
 
     routes: dict[tuple[str, str], object] = {}
-    for route in app.routes:
+    for path, methods, route in iter_http_routes(app):
         if not isinstance(route, APIRoute):
             continue
-        endpoint = (route.endpoint,)
-        for method in route.methods & _UPPER_METHODS:
-            routes[(method, _normalize_path(route.path))] = endpoint[0]
+        for method in methods & _UPPER_METHODS:
+            routes[(method, _normalize_path(path))] = route.endpoint
     return routes
 
 
