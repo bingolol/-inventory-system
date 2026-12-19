@@ -7,12 +7,13 @@ import pytest
 import models
 import models_finance
 from crud.finance.tax_declarations import (
-    compute_carry_forward, compute_vat_prepaid, load_declared_values,
+    compute_carry_forward, compute_vat_transfer_out_ytd, load_declared_values,
     resolve_declaration_periods,
 )
 from services.vat_periods import is_legacy_period, resolve_vat_period
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
+from account_codes import VAT_INPUT, VAT_UNPAID
 from policy.entity_profile import build_profile
 from services.taxpayer_history import record_type_change
 from tests.factories import ensure_default_account
@@ -226,19 +227,56 @@ class TestCarryForwardPostedOnly:
         assert carry == Decimal("100.00")
 
 
-class TestVatPrepaidPostedOnly:
-    """本年已预缴只认已过账的 vat_transfer_out 凭证：draft 不计入，posted 计入。"""
+class TestVatTransferOutYtd:
+    """本年累计转出只认已过账的 vat_transfer_out 凭证：draft 不计入，posted 计入。"""
 
-    def test_draft_prepaid_move_is_excluded(self, db):
+    def test_draft_transfer_move_is_excluded(self, db):
         account = ensure_default_account(db)
         ledger = db.query(models_finance.Ledger).filter_by(code=account.code).one()
-        _move_line(db, ledger.id, "222102", Decimal("25.00"),
+        _move_line(db, ledger.id, VAT_UNPAID, Decimal("25.00"),
                    date(2026, 5, 15), state="draft", side="credit",
                    source_type=EntityType.VAT_TRANSFER_OUT.value)
-        _move_line(db, ledger.id, "222102", Decimal("40.00"),
+        _move_line(db, ledger.id, VAT_UNPAID, Decimal("40.00"),
                    date(2026, 5, 15), state="posted", side="credit",
                    source_type=EntityType.VAT_TRANSFER_OUT.value)
 
-        prepaid = compute_vat_prepaid(db, account.id, 2026, 3)
+        transferred = compute_vat_transfer_out_ytd(db, account.id, 2026, 3)
 
-        assert prepaid == Decimal("40.00")
+        assert transferred == Decimal("40.00")
+
+    def test_transfer_out_only_counts_unpaid_vat_through_quarter_end(self, db):
+        account = ensure_default_account(db)
+        ledger = db.query(models_finance.Ledger).filter_by(code=account.code).one()
+        for day, code, amount in (
+            (date(2025, 12, 31), VAT_UNPAID, "10"),
+            (date(2026, 1, 1), VAT_UNPAID, "40"),
+            (date(2026, 6, 30), VAT_UNPAID, "60"),
+            (date(2026, 6, 15), VAT_INPUT, "9"),
+            (date(2026, 7, 1), VAT_UNPAID, "80"),
+        ):
+            _move_line(db, ledger.id, code, Decimal(amount), day, side="credit",
+                       source_type=EntityType.VAT_TRANSFER_OUT.value)
+        assert compute_vat_transfer_out_ytd(db, account.id, 2026, 2) == Decimal("100.00")
+
+    def test_transfer_out_does_not_pay_a_later_small_scale_period(self, db):
+        from commands.tax_declaration_commands import compute_vat_declaration_facts
+        from crud.finance.tax_declarations import tax_paid_amount
+        from finance_integration import post_journal
+
+        account = ensure_default_account(db, taxpayer_type="general", identity="confirmed")
+        assert compute_vat_transfer_out_ytd(db, account.id, 2026, 1) is None
+        source = EntityType.VAT_TRANSFER_OUT.value
+        post_journal(db, account.id, source, {
+            "amount": Decimal("180.00"), "date": date(2026, 6, 30),
+            "source_model": source, "source_id": 1,
+        })
+        record_type_change(db, account, "small_scale", effective_date=date(2026, 7, 1),
+                           basis="测试身份变更")
+        db.flush()
+        period = "2026-Q3"
+        resolved = resolve_vat_period(db, account.id, period)
+        facts = compute_vat_declaration_facts(db, account.id, period, resolved)
+        assert compute_vat_transfer_out_ytd(db, account.id, 2026, 3) == Decimal("180.00")
+        assert facts["taxpayer_type"] == "small_scale"
+        assert facts["vat_result"].tax_payable == Decimal("0.00")
+        assert tax_paid_amount(db, account.id, "vat", period) == Decimal("0.00")

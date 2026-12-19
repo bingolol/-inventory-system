@@ -34,7 +34,7 @@ from policy.entity_profile import (
     SMALL_MICRO_MAX_EMPLOYEES,
     SMALL_MICRO_MAX_TOTAL_ASSETS,
 )
-from utils.period import quarter_of_month
+from utils.period import quarter_end_date, quarter_of_month
 
 # 口径取值（值集唯一出处 enums.QualificationCaliber，G-33）
 CALIBER_PREPAYMENT = QualificationCaliber.PREPAYMENT
@@ -358,3 +358,15 @@ def resolve_qualification(db: Session, account_id: int, ref_date: date) -> Quali
     rows = _rows_for(db, account_id, caliber, ref_date.year, quarter)
     other_rows = _other_caliber_rows(db, account_id, caliber, ref_date.year, quarter)
     return decide_qualification(ref_date, caliber, rows, other_rows)
+
+
+def resolve_filing_qualification(db: Session, account_id: int, year: int,
+                                 quarter: int | None) -> QualificationAssessment:
+    """申报、报表和向导共用所属期。12 月属于年结，第四季度预缴用 11 月取同季事实。"""
+    if quarter is None:
+        ref_date = date(year, 12, 31)
+    elif quarter == 4:
+        ref_date = date(year, 11, 30)
+    else:
+        ref_date = quarter_end_date(year, quarter)
+    return resolve_qualification(db, account_id, ref_date)

@@ -4,11 +4,11 @@
 # 企业所得税报表 — 会计准则口径（总账说话）
 # 收入/成本/费用/利润全部取自《小企业会计准则》利润表，确保与财务报表一致。
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Optional
+from typing import Annotated, Optional
 
 from database import get_db
 from models import Account
@@ -20,6 +20,7 @@ from utils.price import minus, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from services.report_statements import read_income_statement
 from policy.entity_profile import build_profile
+from policy.qualification import resolve_filing_qualification
 from services.taxpayer_history import resolve_identity_for_period
 from services.report_reads import require_report_field
 from policy.policy_engine import calculate_income_tax as policy_income_tax
@@ -71,7 +72,7 @@ def _calc_accounting_caliber(db: Session, account_id: int, start_date: datetime,
 @router.get("", response_model=IncomeTaxReport)
 async def get_income_tax_report(
     year: int,
-    quarter: Optional[int] = None,
+    quarter: Annotated[Optional[int], Query(ge=1, le=4)] = None,
     db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id)
 ):
@@ -94,7 +95,6 @@ async def get_income_tax_report(
         taxable_income = Decimal('0')
 
     # 使用 policy_engine 计算所得税；报表可回溯历史期间，画像按所属期解析。
-    account = db.query(Account).filter(Account.id == account_id).first()
     identity = resolve_identity_for_period(db, account, start_date, end_date)
     profile = build_profile(
         account, start_date.date(), vat_type_override=identity["taxpayer_type_l3"],
@@ -103,6 +103,7 @@ async def get_income_tax_report(
         profile=profile,
         profit=taxable_income,
         ref_date=start_date.date(),
+        qualification=resolve_filing_qualification(db, account_id, year, quarter),
     )
 
     # 构建报表

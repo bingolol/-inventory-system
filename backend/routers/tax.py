@@ -24,7 +24,7 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
     """汇总增值税属期数据（销项+进项抵扣）并计算应纳税额。
 
     发票汇总复用 crud.finance.aggregate_vat_invoices（单一真相源），
-    与 generate_vat_declaration 共用同一套进项抵扣逻辑，避免双轨漂移。
+    与 compute_vat_declaration_facts 共用同一套进项抵扣逻辑，避免双轨漂移。
     日期边界：左闭右开 [start_date, end_date)。
     """
     agg = aggregate_vat_invoices(db, account_id, start_date, end_date)

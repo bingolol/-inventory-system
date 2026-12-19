@@ -3931,11 +3931,12 @@ def _detect_g59(rel: str, tree: ast.Module):
 # 不手写文件清单——清单会随重构腐掉，函数名是声明层自己写的触发条件。
 # 退货处理路径：声明层的两个入口 Handler（按形状认，不写文件清单）。
 _AS_RETURN_ENTRY = re.compile(r"ReturnSaleOrderHandler|ReturnPurchaseOrderHandler")
-# 申报路径：声明层写的是 calculate_vat / generate_vat_declaration，但实际实现分散在
+# 申报路径：声明层写的是 calculate_vat / compute_vat_declaration_facts，但实际实现分散在
 # 引擎、政策引擎、申报 CRUD 与税种模块里（_general_segment_vat / build_module_vat 等），
 # 只认那两个名字会把射程缩到 1 个文件。按「申报/增值税口径的函数名族」认路径，
 # 且**排除**非申报语境（校验、期间解析、发票辅助校验）。
 _AS_DECLARATION_ENTRY = re.compile(
+    r"compute_vat_declaration_facts|compute_vat_transfer_out_ytd|"
     r"calculate_vat|generate_vat_declaration|build_module_vat|_general_segment_vat|"
     r"_small_scale_vat|compute_vat_prepaid|aggregate_vat_invoices|resolve_small_scale_vat_policy")
 _AS_DECLARATION_EXCLUDE = re.compile(
@@ -4293,7 +4294,7 @@ RULE_META_ENTRIES: tuple[RuleMeta, ...] = (
     ),
     RuleMeta(
         "G-56",
-        "AS-12 报税数据源单一：申报路径（calculate_vat/generate_vat_declaration 所在模块）内不得用"
+        "AS-12 报税数据源单一：申报路径（calculate_vat/compute_vat_declaration_facts 所在模块）内不得用"
         "硬编码税率字面量 Decimal(0.x) 参与乘法算税额（改读 policy 的 PolicyFact 或 "
         "InvoiceItem.tax_rate_l1），也不得直读 Account.taxpayer_type_l3 当前快照（身份按业务日期"
         "经 TaxpayerTypeHistory / resolve_identity_record 解析）（#279）",
