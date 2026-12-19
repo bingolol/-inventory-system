@@ -527,6 +527,10 @@ class ReverseJournal(Command):
 @register(ReverseJournal)
 class ReverseJournalHandler(CommandHandler):
     def handle(self, cmd: ReverseJournal, db: Any) -> Any:
+        # 手工现金写入未开放：现金流凭证不能经通用冲红入口绕过。
+        # 入口闸与命令层其余停用入口同层，放在碰数据库之前
+        if cmd.source_type == EntityType.CASH_FLOW.value:
+            require_manual_cash_writes_enabled()
         from finance_integration import reverse_journal
         from datetime import datetime as _dt
 

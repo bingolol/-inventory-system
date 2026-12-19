@@ -193,10 +193,9 @@ def reverse_journal(
 
     force=True 时允许冲红重建后的最新正向凭证；若最近一条仍是冲红凭证，
     说明没有新的正向凭证可冲，返回 None，避免重复冲红同一张原凭证。
+
+    原凭证含库存现金分录时拒绝（手工现金写入未开放）。
     """
-    if source_type == EntityType.CASH_FLOW.value:
-        from services.manual_cash_policy import require_manual_cash_writes_enabled
-        require_manual_cash_writes_enabled()
     ledger_id = get_or_create_ledger_id(db, account_id)
     existing_reversal = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
@@ -222,6 +221,8 @@ def reverse_journal(
         original = orig_query.first()
     if not original:
         return None
+    # 手工现金写入未开放：原凭证含库存现金分录时，在撤销核销等任何写入之前拒绝。
+    # 现金流水记录级的新建/编辑/删除/冲红入口闸在命令层，本函数只按分录是否碰库存现金兜底
     cash_line = db.query(AccountMoveLine.id).join(
         LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
     ).filter(AccountMoveLine.move_id == original.id, LedgerAccount.ledger_id == ledger_id,
