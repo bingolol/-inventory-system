@@ -340,18 +340,19 @@ def build_installer_exe():
     print("步骤 5/5: 构建一键安装器...")
     print("=" * 50)
 
-    # 检查 dist2 目录是否存在（应用文件）
+    # dist2 是安装器内嵌的应用副本，必须每次都从本次 dist 重新复制。
+    # 只在「不存在时复制」会把上一次构建的程序打进新安装包——安装包版本看着新、
+    # 装出来还是旧代码，而且构建日志全绿，只在装完运行才暴露。
+    src = DIST
+    if not os.path.exists(src):
+        print(f"[错误] 应用目录不存在，无法构建安装器: {src}")
+        sys.exit(1)
     app_dist = os.path.join(ROOT, 'dist2', '进销存管理系统')
-    if not os.path.exists(app_dist):
-        # 如果 dist2 不存在，把 dist/进销存管理系统 复制过来
-        src = DIST
-        if os.path.exists(src):
-            os.makedirs(os.path.join(ROOT, 'dist2'), exist_ok=True)
-            dst = app_dist
-            if os.path.exists(dst):
-                shutil.rmtree(dst, ignore_errors=True)
-            shutil.copytree(src, dst)
-            print(f"[OK] 已复制应用文件到 {dst}")
+    if os.path.exists(app_dist):
+        shutil.rmtree(app_dist, ignore_errors=True)
+    os.makedirs(os.path.join(ROOT, 'dist2'), exist_ok=True)
+    shutil.copytree(src, app_dist)
+    print(f"[OK] 已复制应用文件到 {app_dist}")
 
     run("pyinstaller --noconfirm installer.spec", cwd=ROOT)
 

@@ -7,7 +7,10 @@
     destroy-on-close
   >
     <FlowGuidance data-testid="order-form-next" :title="isEdit ? '先核原单，再改确有变动的内容' : (showDate ? '先核验对象和日期，再逐行对商品' : '先核验对象，再逐行对商品')" check>
-      <template v-if="isEdit && !form.items.length">原有规则：删空明细后保存将删除订单，不是只清空表单。</template>
+      <template v-if="saleEdit && lockReason">本单明细按下方关联原因锁定。只保存仍可编辑的内容。</template>
+      <template v-else-if="saleEdit && !form.items.length">请保留至少一行商品；整单作废请回列表使用取消操作。</template>
+      <template v-else-if="saleEdit">按含税成交价核对每行；新增商品需要税率时按表单提示填写。收款不在这里登记。</template>
+      <template v-else-if="isEdit && !form.items.length">采购原有规则：删空明细后保存将删除订单，不是只清空表单。</template>
       <template v-else-if="showInvoiceFields">票号和类型照原发票填写；这张表不是登记实际收款的入口。</template>
       <template v-else>选对采购或销售对象，核对数量和合计。要查原单请回列表，不要重复新建。</template>
     </FlowGuidance>
@@ -25,6 +28,7 @@
         </el-select>
         <el-select
           v-else
+          :disabled="saleEdit && form.customerLocked"
           v-model="form[partnerField]"
           filterable allow-create default-first-option clearable
           :placeholder="'选择或输入' + partnerLabel + '名(可空=散客)'"
@@ -72,7 +76,11 @@
         </el-select>
       </el-form-item>
 
-      <!-- 支付状态（销售创建由发票驱动生成未收款单，不在此选择；编辑时可改） -->
+      <el-form-item v-if="saleEdit && !lockReason && form.requiresTaxRate" label="适用税率">
+        <el-select v-model="form.tax_rate" clearable placeholder="同商品沿用原税率，新增商品请选择适用税率">
+          <el-option v-for="opt in TAX_RATE_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+      </el-form-item>
       <el-form-item v-if="!hidePaymentStatus" label="支付状态">
         <el-select v-model="form.payment_status" style="width:100%">
           <template v-if="!isEdit || useEnumsForPayment">
@@ -96,11 +104,21 @@
       </el-form-item>
     </el-form>
 
+    <template v-if="lockReason">
+      <el-alert :title="lockReason" type="info" :closable="false" show-icon />
+      <el-table :data="form.items" size="small" border>
+        <el-table-column prop="product_name" label="商品" />
+        <el-table-column prop="quantity" label="数量" />
+        <el-table-column prop="unit_price" label="不含税单价" />
+      </el-table>
+    </template>
     <OrderItemEditor
+      v-else
+      :gross="saleEdit"
       :items="form.items"
       :products="products"
       :show-stock="showStock"
-      :show-custom-price="showCustomPrice"
+      :show-custom-price="showCustomPrice && !saleEdit"
       :order-total="orderTotal"
       v-model:total-price="form.total_price"
       :title="itemsTitle"
@@ -108,7 +126,8 @@
     />
 
     <div v-if="isEdit && form.items.length===0" style="margin-top:8px;color:var(--el-color-danger);font-size:12px">
-      <el-icon><Warning /></el-icon> 删除所有商品后保存将自动删除此{{ titleName }}单
+      <el-icon><Warning /></el-icon> <span v-if="saleEdit">请保留至少一行商品。整单作废请使用取消操作。</span>
+      <span v-else>删除所有商品后保存将自动删除此{{ titleName }}单</span>
     </div>
 
     <!-- 操作反馈 -->
@@ -175,6 +194,9 @@ const props = defineProps({
   confirmText: { type: String, default: '确认' },
   updateApi: { type: Function, default: () => {} }
 })
+
+const saleEdit = computed(() => props.isEdit && props.orderType === 'sale')
+const lockReason = computed(() => saleEdit.value ? props.form.lockReason : '')
 
 const term = computed(() => {
   if (props.orderType) {

@@ -91,6 +91,7 @@ class OrderLifecycle:
     @writes(SaleOrder.sale_date_l1)
     @writes(SaleItem.quantity_l1)
     @writes(SaleItem.unit_price_l1)
+    @writes(SaleItem.gross_unit_price_l1)
     @writes(SaleItem.tax_rate_l1)
     @writes(SaleItem.total_price_l1)
     @writes(SaleItem.unit_cost_l2)
@@ -135,6 +136,32 @@ class OrderLifecycle:
             idempotency_key=idempotency_key,
             evidence=evidence,
         )
+
+    @staticmethod
+    def replace_sale_lines(db, order, operator, lines, tax):
+        """冲销、替换明细、重新出库及过账在同一事务内完成。"""
+        from finance_orchestrator import FinanceOrchestrator
+        from services.receivable_status import recalculate_sale_order_status
+
+        account_id = order.account_id
+        intake = OrderLifecycle._sale_intake
+        intake.validate_lines(db, account_id, lines)
+        posted = order.status == OrderStatus.COMPLETED
+        if posted:
+            FinanceOrchestrator(db, account_id).reverse_sale_order(order, operator, force=True)
+        order.items.clear()
+        db.flush()
+        intake.save_lines(db, account_id, order, lines, tax)
+        # 通过外键写入的行要重新加载，库存与凭证必须使用本次保存的明细。
+        db.expire(order, ["items"])
+        emit("sale_order.items_updated", db=db, account_id=account_id, order=order,
+             operator=operator, force=True, log_action="update",
+             log_detail=f"更新销售单明细 {order.order_no}")
+        if posted:
+            intake.adapter.post_create_checks(db=db, account_id=account_id, order=order,
+                                              date_value=order.sale_date_l1)
+            recalculate_sale_order_status(db, account_id, order.id)
+        db.flush()
 
     # ═══════════════════════════════════════════════════════════
     # 采购单创建

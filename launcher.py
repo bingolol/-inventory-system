@@ -93,18 +93,27 @@ def wait_for_server(port: int, timeout: int = 30):
     raise TimeoutError(f"后端服务启动超时（{timeout}s）")
 
 
-def run_backend(port: int):
-    """在后台线程中运行 uvicorn 后端服务"""
-    import workspace
-    import uvicorn
-    from main import KEEP_ALIVE_TIMEOUT_SECONDS, app
+def _ensure_std_streams():
+    """console=False (PyInstaller) 下 sys.stdout/stderr 可能是 None。
 
-    # console=False (PyInstaller) 下 sys.stdout/stderr 可能为 None，
-    # uvicorn 的 ColourizedFormatter 会调用 sys.stderr.isatty() 导致崩溃。
+    必须在任何后端模块 import 之前补上：backend/main.py 在模块顶层就要拿
+    sys.stdout.buffer 包 UTF-8 StreamHandler，先 import 再补流会直接
+    AttributeError，表现为「双击打不开、只报启动超时」。
+    uvicorn 的 ColourizedFormatter 也会调用 sys.stderr.isatty()。
+    """
     if sys.stdout is None:
         sys.stdout = open(os.devnull, 'w', encoding='utf-8')
     if sys.stderr is None:
         sys.stderr = open(os.devnull, 'w', encoding='utf-8')
+
+
+def run_backend(port: int):
+    """在后台线程中运行 uvicorn 后端服务"""
+    _ensure_std_streams()
+
+    import workspace
+    import uvicorn
+    from main import KEEP_ALIVE_TIMEOUT_SECONDS, app
 
     # 确保工作区目录存在
     workspace.ensure_workspace()

@@ -649,13 +649,13 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "实现改成就地更新后，这条不再命中，删掉本条"),
     DeclaredException(
         "ProjectCostTransfer", "amount_l1", "handle", 1, "列注释已声明取数来源",
-        "backend/models.py:1297 列注释「[L1-外部] 结转金额（=本批次关联归集行金额之和，"
+        "backend/models.py:1301 列注释「[L1-外部] 结转金额（=本批次关联归集行金额之和，"
         "写库前逐分勾稽）」；docs/架构/血缘追溯表.md:184 同句",
         "结转金额是本批次归集行金额之和，列注释与血缘表都写明了这个来源",
         "口径改成显式录入后，这条不再命中，删掉本条"),
     DeclaredException(
         "ProjectCostTransferItem", "amount_l1", "handle", 1, "列注释已声明取数来源",
-        "backend/models.py:1338 列注释「[L1-外部] 结转时的归集行金额快照」；"
+        "backend/models.py:1342 列注释「[L1-外部] 结转时的归集行金额快照」；"
         "docs/架构/血缘追溯表.md:185 同句",
         "结转明细金额是归集行金额快照，列注释与血缘表都写明了这个来源",
         "口径改成显式录入后，这条不再命中，删掉本条"),
@@ -694,33 +694,33 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
     DeclaredException(
         "VATDeclaration", "total_revenue_l1", "handle", 1, "列注释已声明取数来源",
         "backend/models_finance.py:380 列注释「[L1-外部] 本期销售额：DeclareVAT 申报时"
-        "按政策计算结果固化的申报表口径」；docs/架构/血缘追溯表.md:247 同句",
+        "按政策计算结果固化的申报表口径」；docs/架构/血缘追溯表.md:248 同句",
         "申报表销售额按政策计算结果固化，列注释与血缘表都写明了这个来源",
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
         "SurchargeDeclaration", "vat_payable_l1", "handle", 2, "列注释已声明取数来源",
         "backend/models_finance.py:487 列注释「[L1-外部] 计税依据：附加税申报时取增值税申报的"
-        "应纳/实缴增值税额」；docs/架构/血缘追溯表.md:235 同句",
+        "应纳/实缴增值税额」；docs/架构/血缘追溯表.md:236 同句",
         "附加税计税依据取增值税申报税额，列注释与血缘表都写明了这个来源",
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
         "PurchaseInvoiceDiscrepancy", "invoice_total_l1",
         "_register_purchase_invoice_discrepancy", 1, "列注释已声明取数来源",
-        "backend/models.py:672 列注释「[L1-外部] 登记时的发票价税合计快照」；"
+        "backend/models.py:676 列注释「[L1-外部] 登记时的发票价税合计快照」；"
         "docs/架构/血缘追溯表.md:192 同句",
         "登记时固化发票价税合计快照，列注释写明是快照",
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
         "PurchaseInvoiceDiscrepancy", "purchase_total_l1",
         "_register_purchase_invoice_discrepancy", 1, "列注释已声明取数来源",
-        "backend/models.py:674 列注释「[L1-外部] 登记时的采购单价税合计快照」；"
+        "backend/models.py:678 列注释「[L1-外部] 登记时的采购单价税合计快照」；"
         "docs/架构/血缘追溯表.md:193 同句",
         "登记时固化采购单价税合计快照，列注释写明是快照",
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
         "PurchaseInvoiceDiscrepancy", "difference_l1",
         "_register_purchase_invoice_discrepancy", 1, "列注释已声明取数来源",
-        "backend/models.py:676 列注释「[L1-外部] 发票减采购的差额，登记时由前两项相减填充，"
+        "backend/models.py:680 列注释「[L1-外部] 发票减采购的差额，登记时由前两项相减填充，"
         "不随后续变化重算」；docs/架构/血缘追溯表.md:191 同句",
         "差额由前两列相减填充，列注释写明了算法",
         "口径改成显式录入后，删掉本条"),
@@ -732,9 +732,9 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "口径改成显式录入后，删掉本条"),
     DeclaredException(
         "ExpensePaymentAllocation", "amount_l1", "mirror_reversal_allocations", 1, "红冲镜像",
-        "backend/models.py:896 列注释「[L1-外部] 分摊到该费用的付款金额；冲红付款镜像为负数」；"
+        "backend/models.py:900 列注释「[L1-外部] 分摊到该费用的付款金额；冲红付款镜像为负数」；"
         "docs/架构/血缘追溯表.md:95 同句；"
-        "docs/架构/字段状态矩阵.md:310 R74「冲红付款镜像为负数」",
+        "docs/架构/字段状态矩阵.md:311 R74「冲红付款镜像为负数」",
         "冲红付款时按原分摊行镜像负数行，列注释逐字写明",
         "口径变了或改成显式录入后，删掉本条"),
     DeclaredException(

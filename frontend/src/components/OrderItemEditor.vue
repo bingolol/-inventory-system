@@ -14,13 +14,18 @@
           <NumberInput v-model="row.quantity" :min="1" size="small" style="width:90px" />
         </template>
       </el-table-column>
-      <el-table-column label="单价" width="120">
+      <el-table-column :label="gross ? '含税成交单价' : '单价'" :width="gross ? 165 : 120">
         <template #default="{ row }">
-          <NumberInput v-model="row.unit_price" :min="0" :precision="6" size="small" style="width:110px" />
+          <NumberInput v-if="gross" v-model="row.gross_unit_price" :min="0" :precision="6" :controls="false"
+                       size="small" placeholder="未登记，请填写" style="width:100%" />
+          <NumberInput v-else v-model="row.unit_price" :min="0" :precision="6" size="small" style="width:110px" />
         </template>
       </el-table-column>
       <el-table-column label="小计" width="100">
-        <template #default="{ row }">¥{{ formatMoney(row.quantity * row.unit_price) }}</template>
+        <template #default="{ row }">
+          <template v-if="gross">{{ saleLineCents(row) == null ? '—' : '¥' + formatMoney(saleLineCents(row) / 100) }}</template>
+          <template v-else>¥{{ formatMoney(row.quantity * row.unit_price) }}</template>
+        </template>
       </el-table-column>
       <el-table-column label="操作" width="60">
         <template #default="{ $index }">
@@ -30,7 +35,10 @@
     </el-table>
     <div style="margin-top:8px;">
       <el-button size="small" @click="addItem"><el-icon><Plus /></el-icon> 添加商品</el-button>
-      <template v-if="showCustomPrice">
+      <span v-if="gross" class="total-amount" style="float:right">
+        含税合计 {{ orderTotal == null ? '—' : '¥' + formatMoney(orderTotal) }}
+      </span>
+      <template v-else-if="showCustomPrice">
         <div style="float:right;display:flex;align-items:center;gap:8px;">
           <span class="subtotal-label">不含税合计: ¥{{ formatMoney(orderTotal) }}</span>
           <span class="subtotal-arrow">→</span>
@@ -48,10 +56,12 @@
 
 <script setup>
 import { Delete, Plus } from '@element-plus/icons-vue'
+import { saleLineCents } from '../utils/saleEdit'
 import { formatMoney } from '../utils/format'
 import NumberInput from './NumberInput.vue'
 
 const props = defineProps({
+  gross: Boolean,
   /** 明细行数组（引用类型，直接操作） */
   items: { type: Array, required: true },
   /** 商品列表 */
@@ -79,7 +89,10 @@ const productLabel = (p) => {
 
 /** 添加空行 */
 const addItem = () => {
-  props.items.push({ product_id: null, quantity: 1, unit_price: 0 })
+  const row = { product_id: null, quantity: 1 }
+  if (props.gross) row.gross_unit_price = null
+  else row.unit_price = 0
+  props.items.push(row)
 }
 
 /** 删除行 */

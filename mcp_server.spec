@@ -9,6 +9,7 @@
 """
 
 import os
+import sys
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
 block_cipher = None
@@ -18,6 +19,12 @@ ROOT = os.path.abspath('.')
 
 # 后端代码目录
 BACKEND = os.path.join(ROOT, 'backend')
+
+# collect_submodules 是按 sys.path 去找包的，不是按 Analysis 的 pathex。
+# 不先把 backend 放进来，routers/schemas/policy 会静默返回空列表——
+# 打包照常成功，运行时才 ModuleNotFoundError。
+if BACKEND not in sys.path:
+    sys.path.insert(0, BACKEND)
 
 # 收集隐式依赖：mcp 本体 + 它的传递依赖，以及 backend 侧的运行时依赖
 hidden_imports = [
@@ -55,6 +62,13 @@ hidden_imports = [
 # policy/__init__.py 用 importlib.import_module(f"policy.{submodule}") 惰性导出，
 # 静态分析扫不到这些子模块。
 hidden_imports += collect_submodules('policy')
+
+# tools.py 用 importlib.import_module 取路由里的请求模型与 schema 模块，模块名是
+# 运行时拼的字符串，静态分析同样扫不到。漏收时打包版一启动就
+# ModuleNotFoundError: No module named 'routers'——MCP 进程直接退出，AI 工具只看到
+# 一个连不上的 server。按目录内容整包收集，新增路由/模型不会漏。
+hidden_imports += collect_submodules('routers')
+hidden_imports += collect_submodules('schemas')
 
 # mcp/server/fastmcp/__init__.py 调 importlib.metadata.version("mcp")，需要包元数据。
 datas = [

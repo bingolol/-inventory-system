@@ -55,18 +55,18 @@ def _assert_total_identity(db, order_id):
 
 
 def test_locked_gross_total_identity_through_http(client, db):
-    """锁定 1130（13% 单行）：净额 1000、单价 83.333333、税额 130、总额 1130。"""
-    order_id, product = _sale_order(client, db, quantity=10, unit_price='100.00', tax_rate='0.13')
+    """无票改行拒绝锁定总额，保留未改动的含税合计和税额。"""
+    order_id, product = _sale_order(client, db, quantity=10, price="113.00", rate="0.13")
 
     response = client.put(f'/api/sales/{order_id}', json={
-        'items': [{'product_id': product, 'quantity': 12, 'unit_price': '100.00'}],
+        'items': [{'product_id': product, 'quantity': 12, 'gross_unit_price': '113.00'}],
         'total_price': '1130.00',
     }, headers=_headers())
-    assert response.status_code == 200, response.text
+    assert response.status_code == 422, response.text
 
     order, items = _assert_total_identity(db, order_id)
     assert len(items) == 1
-    assert items[0].unit_price_l1 == Decimal('83.333333')
+    assert items[0].unit_price_l1 == Decimal('100')
     assert items[0].total_price_l1 == Decimal('1000.00')
     assert order.tax_amount_l1 == Decimal('130.00')
     assert order.total_price_l1 == Decimal('1130.00')
@@ -74,10 +74,10 @@ def test_locked_gross_total_identity_through_http(client, db):
 
 def test_unlocked_quantity_edit_identity_through_http(client, db):
     """未锁定 10→12：单价不动，净额 1200、税额 156、总额 1356。"""
-    order_id, product = _sale_order(client, db, quantity=10, unit_price='100.00', tax_rate='0.13')
+    order_id, product = _sale_order(client, db, quantity=10, price="113.00", rate="0.13")
 
     response = client.put(f'/api/sales/{order_id}', json={
-        'items': [{'product_id': product, 'quantity': 12, 'unit_price': '100.00'}],
+        'items': [{'product_id': product, 'quantity': 12, 'gross_unit_price': '113.00'}],
     }, headers=_headers())
     assert response.status_code == 200, response.text
 

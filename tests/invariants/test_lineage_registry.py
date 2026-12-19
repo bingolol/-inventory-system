@@ -45,7 +45,7 @@ class TestRegistryCompleteness:
                       "AccountMoveLine.credit_l2", "AccountMoveLine.amount_residual_l2"]),
             # SaleItem.unit_cost_l2 是 COGS 真相源（项目记忆硬约束）
             ("销售链路", ["SaleItem.unit_cost_l2", "SaleItem.quantity_l1",
-                          "SaleItem.unit_price_l1", "SaleItem.tax_rate_l1",
+                          "SaleItem.unit_price_l1", "SaleItem.gross_unit_price_l1", "SaleItem.tax_rate_l1",
                           "SaleOrder.total_price_l1", "SaleOrder.sale_date_l1"]),
             ("采购链路", ["PurchaseItem.quantity_l1", "PurchaseItem.unit_price_l1",
                           "PurchaseOrder.total_price_l1", "PurchaseOrder.purchase_date_l1"]),

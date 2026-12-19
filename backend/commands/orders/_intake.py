@@ -287,13 +287,7 @@ class OrderIntake:
                     f"{'sale_order_action' if isinstance(self.adapter, SaleIntakeAdapter) else 'purchase_order_action'}='auto_create') 创建。"},
                 ai_instruction="STOP_RETRYING. OrderIntake 拒绝无 auto_generated_from 的直接调用。",
             )
-        self._validate_items(items)
-        from crud.inventory_classification import inventory_classification_state
-        from domain.inventory_classification import require_inventory_classification
-        codes, quantities = inventory_classification_state(db, account_id, [item['product_id'] for item in items])
-        # 采购按订单库存科目校验；销售出库没有库存科目，按库存商品口径校验——
-        # 材料必须先重分类为库存商品才能销售，不能用销售绕过分类护栏。
-        require_inventory_classification(codes, quantities, type_kwargs.get('inventory_account_code') or INVENTORY_GOODS)
+        self.validate_lines(db, account_id, items, type_kwargs.get("inventory_account_code") or INVENTORY_GOODS)
         date_value = self._parse_date(business_date)
         # #83：未来业务日期允许录入，但单据挂起；不得静默把日期改成今天。
         suspended = is_future_business_date(date_value)
@@ -321,61 +315,7 @@ class OrderIntake:
         db.add(order)
         db.flush()
 
-        account = db.get(models.Account, account_id)
-        enable_vat = vat_deduction_enabled(account)
-        items_data, total_tax = self._calculate_items(db, account_id, items, enable_vat)
-
-        applied_gross_tax = None
-        if total_price is not None:
-            if any(it.get("tax_amount_l1") is not None or it.get("amount_with_tax_l1") is not None
-                   for it in items_data):
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "已有票面行税额的订单不能同时指定整单总价"},
-                )
-            if isinstance(self.adapter, SaleIntakeAdapter):
-                # 口径 A：销售单的锁定值 = 含税总额，分摊后改写单价并反算行税额
-                from crud.orders import apply_gross_total
-                applied_gross_tax = apply_gross_total(items_data, total_price)
-            else:
-                from crud.orders import _distribute_total_price
-                _distribute_total_price(items_data, total_price)
-
-        for it in items_data:
-            item_kwargs = {
-                "order_id": order.id,
-                "product_id": it["product_id"],
-                "quantity_l1": it["quantity_l1"],
-                "unit_price_l1": it["unit_price_l1"],
-                "tax_rate_l1": it["tax_rate_l1"],
-                "total_price_l1": it["total_price_l1"],
-            }
-            if self.adapter.line_tax_fields:
-                item_kwargs["tax_amount_l1"] = it["tax_amount_l1"]
-                item_kwargs["amount_with_tax_l1"] = it["amount_with_tax_l1"]
-            item = self.adapter.item_model(**item_kwargs)
-            db.add(item)
-
-        final_total = sum(_d(it["total_price_l1"]) for it in items_data)
-        line_taxes = [it.get("tax_amount_l1") for it in items_data]
-        line_grosses = [it.get("amount_with_tax_l1") for it in items_data]
-        all_line_tax = bool(items_data) and all(value is not None for value in line_taxes)
-        all_line_gross = bool(items_data) and all(value is not None for value in line_grosses)
-        # 行税额齐备时以行为准；否则沿用整票税额，避免新旧口径混用。
-        if applied_gross_tax is not None:
-            resolved_tax = applied_gross_tax
-        elif all_line_tax:
-            resolved_tax = sum(line_taxes, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
-        else:
-            resolved_tax = _d(tax_amount).quantize(Q2, rounding=ROUND_HALF_UP) if tax_amount is not None else total_tax.quantize(Q2, rounding=ROUND_HALF_UP)
-        if total_price is not None:
-            order.total_price_l1 = _d(total_price).quantize(Q2, rounding=ROUND_HALF_UP)
-        elif all_line_gross:
-            order.total_price_l1 = sum(line_grosses, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
-        else:
-            order.total_price_l1 = (final_total + resolved_tax).quantize(Q2, rounding=ROUND_HALF_UP)
-        order.tax_amount_l1 = resolved_tax
-        db.flush()
+        self.save_lines(db, account_id, order, items, tax_amount, total_price)
 
         if suspended:
             # 挂起单据不转完成态：库存/凭证 handler 会据 status 早退，
@@ -411,6 +351,75 @@ class OrderIntake:
 
         db.flush()
         return order
+
+    def validate_lines(self, db, account_id, items, inventory_account_code=INVENTORY_GOODS):
+        self._validate_items(items)
+        from crud.inventory_classification import inventory_classification_state
+        from domain.inventory_classification import require_inventory_classification
+        codes, quantities = inventory_classification_state(db, account_id, [item['product_id'] for item in items])
+        # 采购按订单库存科目校验；销售出库没有库存科目，按库存商品口径校验——
+        # 材料必须先重分类为库存商品才能销售，不能用销售绕过分类护栏。
+        require_inventory_classification(codes, quantities, inventory_account_code)
+
+    def save_lines(self, db, account_id, order, items, tax_amount, total_price=None):
+        """建单和替换明细共用行金额、税额与单头合计。"""
+        account = db.get(models.Account, account_id)
+        enable_vat = vat_deduction_enabled(account)
+        items_data, total_tax = self._calculate_items(db, account_id, items, enable_vat)
+
+        applied_gross_tax = None
+        if total_price is not None:
+            if any(it.get("tax_amount_l1") is not None or it.get("amount_with_tax_l1") is not None
+                   for it in items_data):
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": "已有票面行税额的订单不能同时指定整单总价"},
+                )
+            if isinstance(self.adapter, SaleIntakeAdapter):
+                # 口径 A：销售单的锁定值 = 含税总额，分摊后改写单价并反算行税额
+                from crud.orders import apply_gross_total
+                applied_gross_tax = apply_gross_total(items_data, total_price)
+            else:
+                from crud.orders import _distribute_total_price
+                _distribute_total_price(items_data, total_price)
+
+        for it in items_data:
+            item_kwargs = {
+                "order_id": order.id,
+                "product_id": it["product_id"],
+                "quantity_l1": it["quantity_l1"],
+                "unit_price_l1": it["unit_price_l1"],
+                "tax_rate_l1": it["tax_rate_l1"],
+                "total_price_l1": it["total_price_l1"],
+            }
+            if isinstance(self.adapter, SaleIntakeAdapter):
+                item_kwargs["gross_unit_price_l1"] = it["gross_unit_price_l1"]
+            if self.adapter.line_tax_fields:
+                item_kwargs["tax_amount_l1"] = it["tax_amount_l1"]
+                item_kwargs["amount_with_tax_l1"] = it["amount_with_tax_l1"]
+            item = self.adapter.item_model(**item_kwargs)
+            db.add(item)
+
+        final_total = sum(_d(it["total_price_l1"]) for it in items_data)
+        line_taxes = [it.get("tax_amount_l1") for it in items_data]
+        line_grosses = [it.get("amount_with_tax_l1") for it in items_data]
+        all_line_tax = bool(items_data) and all(value is not None for value in line_taxes)
+        all_line_gross = bool(items_data) and all(value is not None for value in line_grosses)
+        # 行税额齐备时以行为准；否则沿用整票税额，避免新旧口径混用。
+        if applied_gross_tax is not None:
+            resolved_tax = applied_gross_tax
+        elif all_line_tax:
+            resolved_tax = sum(line_taxes, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
+        else:
+            resolved_tax = _d(tax_amount).quantize(Q2, rounding=ROUND_HALF_UP) if tax_amount is not None else total_tax.quantize(Q2, rounding=ROUND_HALF_UP)
+        if total_price is not None:
+            order.total_price_l1 = _d(total_price).quantize(Q2, rounding=ROUND_HALF_UP)
+        elif all_line_gross:
+            order.total_price_l1 = sum(line_grosses, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
+        else:
+            order.total_price_l1 = (final_total + resolved_tax).quantize(Q2, rounding=ROUND_HALF_UP)
+        order.tax_amount_l1 = resolved_tax
+        db.flush()
 
     # ── 私有工具方法 ──
 
@@ -459,7 +468,10 @@ class OrderIntake:
             if not product:
                 raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND,
                                     data={"product_id": it["product_id"]})
-            line_total = line_amount_from(it["quantity_l1"], it["unit_price_l1"])
+            if it.get("gross_unit_price_l1") is not None:
+                line_total = it["net_amount"]
+            else:
+                line_total = line_amount_from(it["quantity_l1"], it["unit_price_l1"])
             tax_rate = it["tax_rate_l1"]
             item_tax = tax_from_rate(line_total, tax_rate) if enable_vat else Decimal("0")
             line_tax = it.get("tax_amount_l1")
@@ -480,6 +492,7 @@ class OrderIntake:
                 "product_id": it["product_id"],
                 "quantity_l1": it["quantity_l1"],
                 "unit_price_l1": it["unit_price_l1"],
+                "gross_unit_price_l1": it.get("gross_unit_price_l1"),
                 "tax_rate_l1": tax_rate,
                 "total_price_l1": line_total,
                 "tax_amount_l1": line_tax,

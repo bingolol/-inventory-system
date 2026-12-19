@@ -1,4 +1,5 @@
 import { ref, computed } from 'vue'
+import { saleEditFields, saleLineCents } from '../utils/saleEdit'
 import { ElMessage } from 'element-plus'
 import { handleError } from '../utils/errorHandler'
 import { priceFieldFor } from '../constants/terminology'
@@ -54,9 +55,14 @@ export function useOrderForm(config) {
     items: []
   })
 
-  const editOrderTotal = computed(() =>
-    editForm.value.items.reduce((sum, item) => sum + (item.quantity * item.unit_price), 0)
-  )
+  const editOrderTotal = computed(() => {
+    if (orderType === 'sale') {
+      const cents = editForm.value.items.map(saleLineCents)
+      if (!cents.length || cents.includes(null)) return null
+      return cents.reduce((sum, amount) => sum + amount, 0) / 100
+    }
+    return editForm.value.items.reduce((sum, item) => sum + (item.quantity * item.unit_price), 0)
+  })
 
   // ── 明细行操作工厂 ──
   const createItemActions = (formRef) => {
@@ -71,7 +77,9 @@ export function useOrderForm(config) {
       if (!currentProductId) return
 
       // 自动填充单价（销售取售价、采购取采购价）；API 返回 Decimal 字符串，Number 化后再入模
-      if (autoFillPrice) {
+      if (formRef === editForm && orderType === 'sale') {
+        formRef.value.items[idx].gross_unit_price = null
+      } else if (autoFillPrice) {
         const p = products.value.find(x => x.id === currentProductId)
         if (p) formRef.value.items[idx].unit_price = Number(p[priceFieldFor(orderType)]) || 0
       }
@@ -124,6 +132,10 @@ export function useOrderForm(config) {
   // ── 设置编辑表单 ──
   const setEditForm = (row, defaults = {}) => {
     editingId.value = row.id
+    if (orderType === 'sale') {
+      editForm.value = { id: row.id, ...saleEditFields(row) }
+      return
+    }
     editForm.value = {
       id: row.id,
       items: (row.items || []).map(item => ({
