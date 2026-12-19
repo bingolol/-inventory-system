@@ -16,6 +16,7 @@ from pydantic import BaseModel
 import ai_gateway
 from ai_gateway import AI_CAPABILITIES
 from main import app
+from test_support.fastapi_routes import iter_http_routes
 
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -40,9 +41,9 @@ def _body_model(route):
 
 def _routes_by_norm():
     out = {}
-    for r in app.routes:
-        for m in (getattr(r, "methods", None) or set()) - {"HEAD", "OPTIONS"}:
-            out[(m, _norm(r.path))] = r
+    for path, methods, route in iter_http_routes(app):
+        for method in methods - {"HEAD", "OPTIONS"}:
+            out[(method, _norm(path))] = route
     return out
 
 
