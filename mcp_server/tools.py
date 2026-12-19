@@ -4439,7 +4439,8 @@ def reverse_expense(arguments: dict) -> dict:
     return tool_spec.run(REVERSE_EXPENSE, arguments)
 
 
-def _reverse_receipt_prepare(arguments: dict) -> dict:
+def _reject_reverse_receipt_refund_fields(arguments: dict) -> None:
+    """已实际退款不是收款冲销；保留原退款事实，不引导调用方删字段重试。"""
     refund_fields = (
         "refund_date", "actual_refund_date", "refund_datetime", "actual_refund_datetime",
         "refund_at", "actual_refund_at", "refundDate", "actualRefundDate",
@@ -4450,7 +4451,7 @@ def _reverse_receipt_prepare(arguments: dict) -> dict:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": (
-                f"不支持登记已实际退款的日期或金额参数（{', '.join(supplied)}）。"
+                f"实际退款暂不能登记（{', '.join(supplied)}）。不要删去退款日期或金额重试。"
                 "收款冲销只用于按原收款日整笔更正错记的收款；本次未执行冲销、未发起退款。"
             )},
             ai_instruction=(
@@ -4458,6 +4459,10 @@ def _reverse_receipt_prepare(arguments: dict) -> dict:
                 "说明目前不能登记实际退款，保留实际退款凭证与原收款的关联。"
             ),
         )
+
+
+def _reverse_receipt_prepare(arguments: dict) -> dict:
+    _reject_reverse_receipt_refund_fields(arguments)
     return _reverse_payload(arguments, EntityType.RECEIPT.value, "receipt_id", "收款")
 
 
@@ -10750,6 +10755,9 @@ def validate_write_arguments(name: str, arguments: dict):
     schema = _WRITE_SCHEMAS.get(name)
     if schema is None:
         return
+    if name == "reverse_receipt":
+        # 这些字段仍不在公开契约中；明确退款应给专门拒绝，其他未知参数照常拦截。
+        _reject_reverse_receipt_refund_fields(arguments)
     unknown = sorted(arguments.keys() - schema["properties"].keys())
     if unknown:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={

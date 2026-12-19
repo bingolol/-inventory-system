@@ -121,13 +121,10 @@ def test_reverse_receipt_refuses_double_reversal(client, db):
 
     assert excinfo.value.code == ErrorCode.REVERSAL_ALREADY_DONE
 
-@pytest.mark.xfail(
-    reason="合并冲突待处理：本地 validate_write_arguments 的「未识别参数」校验抢在业务层"
-           "refund_fields 拒绝之前，参数在校验层就被拦下，业务层那句"
-           "「实际退款不能登记」的专门文案发不出来。两条设计各自都正当，需定让谁让步；"
-           "本用例保留期望值不动，修好后来回变绿。",
-    strict=True,
-)
+def _no_receipt_reversal(*_args, **_kwargs):
+    pytest.fail("退款参数和未知参数必须在进入收款冲销处理前被拒绝")
+
+
 @pytest.mark.parametrize(
     ("refund_field", "value", "dry_run"),
     [
@@ -140,7 +137,8 @@ def test_reverse_receipt_refuses_double_reversal(client, db):
     ids=["real_refund_date_preview", "actual_refund_date_preview", "real_refund_date_execute",
          "real_refund_amount_preview", "actual_refund_amount_execute"],
 )
-def test_reverse_receipt_rejects_explicit_refund_fact(client, db, refund_field, value, dry_run):
+def test_reverse_receipt_rejects_explicit_refund_fact(client, db, monkeypatch, refund_field, value, dry_run):
+    monkeypatch.setitem(tools.TOOL_HANDLERS, "reverse_receipt", _no_receipt_reversal)
     receipt = _receipt(db)
     db.commit()
     _bind_account()
@@ -157,11 +155,39 @@ def test_reverse_receipt_rejects_explicit_refund_fact(client, db, refund_field, 
     payload = json.loads(blocks[0].text)
     assert payload["ok"] is False, payload
     assert payload["error"]["code"] == "VALIDATION_ERROR" and refund_field in payload["error"]["message"]
-    assert "实际退款" in payload["error"]["message"]
+    assert "实际退款暂不能登记" in payload["error"]["message"]
+    assert "不要删去退款日期或金额重试" in payload["error"]["message"]
     assert "不要去掉退款日期或金额重试" in payload["error"]["ai_instruction"]
     assert tuple(db.query(model).count() for model in (models.Receipt, models.BankTransaction, AccountMove)) == before
     assert tools.get_pending_confirmations({})["pending"] == pending
     assert db.get(models.Receipt, original_id).receipt_date_l1 == datetime(2026, 3, 1)
+
+
+@pytest.mark.parametrize("extra", [{"dry_rum": True},
+                                   {"dry_rum": True, "refund_amount": 35}])
+def test_reverse_receipt_keeps_unknown_arg_rejection_and_prioritizes_explicit_refund(monkeypatch, extra):
+    monkeypatch.setitem(tools.TOOL_HANDLERS, "reverse_receipt", _no_receipt_reversal)
+    result = asyncio.run(server.call_tool("reverse_receipt", {"receipt_id": 1, **extra}))
+    assert result.isError
+    error = json.loads(result.content[0].text)["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    if "refund_amount" in extra:
+        assert "实际退款暂不能登记" in error["message"]
+        assert "不要删去退款日期或金额重试" in error["message"]
+    else:
+        assert error["data"]["unknown_fields"] == ["dry_rum"]
+        assert "未识别参数" in error["message"]
+
+
+def test_reverse_receipt_direct_prepare_still_refuses_actual_refund(monkeypatch):
+    from errors import BusinessError, ErrorCode
+
+    monkeypatch.setattr(tools, "_reverse_payload", _no_receipt_reversal)
+    with pytest.raises(BusinessError) as caught:
+        tools.reverse_receipt({"receipt_id": 1, "refund_amount": 35})
+    assert caught.value.code == ErrorCode.VALIDATION_ERROR
+    assert "实际退款暂不能登记" in caught.value.message
+    assert "不要去掉退款日期或金额重试" in caught.value.ai_instruction
 
 
 def test_reverse_receipt_preserves_general_amount_and_reason_legacy_preview(client, db):
