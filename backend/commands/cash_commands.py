@@ -21,7 +21,7 @@ from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
 from engine_bank import BankEngine
 from enums import (
     ENUM_LABELS, PAYMENT_TAX_TYPE_LABELS,
-    FlowBusinessKind, InvoiceDirection, OrderSourceKind, OrderStatus, PaymentMethod, PaymentStatus,
+    FlowBusinessKind, InvoiceDirection, OrderStatus, PaymentMethod, PaymentStatus,
     flow_business_kind_for_payment,
 )
 from errors import BusinessError, ErrorCode
@@ -31,7 +31,7 @@ from finance_integration import (
 )
 from image_utils import delete_old_image
 from lineage import reads, writes
-from models import BankAccount, Expense, FixedAsset, Invoice, Payment, PurchaseOrder, Receipt, SaleOrder
+from models import Expense, FixedAsset, Invoice, Payment, PurchaseOrder, Receipt, SaleOrder
 from models_finance import AccountMove, SurchargeDeclaration, VATDeclaration
 from operation_result import EntityType, OperationResult, OperationType
 from schemas import ExpenseCreate, ExpenseUpdate
@@ -41,7 +41,7 @@ from services.personal_advance_link import create_linked_advance, create_linked_
 from services.expense_payment_allocations import allocation_rows, create_payment_allocations
 from services.expense_entry import resolve_payment_status, validate_expense_entry
 from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
-from services.receivable_status import recalculate_sale_order_status
+from services.receivable_status import invoice_linked_customer_sale, recalculate_sale_order_status
 from services.reversal_status import payment_is_reversed, receipt_is_reversed
 from utils import to_decimal, Q2
 from utils.price import ROUND_HALF_UP
@@ -934,7 +934,7 @@ def _expense_allocation_plan(db: Any, account_id: int, data: PaymentCreate):
     return plan
 
 
-def _require_ai_payment_bank(db: Any, account_id: int, bank_account_id: Optional[int]):
+def _require_payment_bank(db: Any, account_id: int, bank_account_id: Optional[int]):
     """不把缺失的付款凭据解释成首户或库存现金。
 
     两处都用专用错误码：模板本身就带「本次未新增付款」这层结论，用户先知道
@@ -1132,14 +1132,7 @@ def prepare_payment(db: Any, account_id: int, data: PaymentCreate, *, verify_ai_
     verified_bank = None
     if not private_advance:
         bank_account_id = data.bank_account_id
-        if verify_ai_funding:
-            verified_bank = _require_ai_payment_bank(db, account_id, bank_account_id)
-        elif not bank_account_id:
-            default_bank = db.query(BankAccount).filter(
-                BankAccount.account_id == account_id,
-            ).first()
-            if default_bank:
-                bank_account_id = default_bank.id
+        verified_bank = _require_payment_bank(db, account_id, bank_account_id)
 
     return {
         "expense": expense,
@@ -1292,25 +1285,7 @@ class CreatePaymentHandler(CommandHandler):
                 description=advance_desc,
             )
 
-        try:
-            post_journal(db, account_id, EntityType.PAYMENT.value, journal_source)
-        except BusinessError as exc:
-            # 公司付款无银行账户时会落到 1001 库存现金；空账本现金为 0，引擎抛余额不足。
-            # 余额硬校验不改，但错误要说清三条出路，不能让用户看到「库存现金不足」无从下手。
-            if (bank_account_id is None
-                    and (exc.data or {}).get("accounting_code") == "INSUFFICIENT_BALANCE"):
-                raise BusinessError(
-                    code=exc.code,
-                    data={
-                        **exc.data,
-                        "details": "账本没有可用的付款资金来源：没有指定银行账户，库存现金余额也不足。"
-                                   "请先开户并录期初余额（1002），或先录库存现金期初（1001）；"
-                                   "个人代垫请改用 payment_method=private_advance。",
-                    },
-                    ai_instruction="STOP_RETRYING. 付款不能凭空发生。先问用户：开户并录期初余额、"
-                                   "录库存现金期初，还是这笔钱实际是个人垫付（private_advance）。",
-                ) from exc
-            raise
+        post_journal(db, account_id, EntityType.PAYMENT.value, journal_source)
 
         db.flush()
         log_note = f"创建付款: {data.payment_type} {data.amount}"
@@ -1486,38 +1461,30 @@ class CreateReceipt(Command):
         return None
 
 
-def _require_live_ai_receipt_invoice(db: Any, account_id: int, invoice_id: int) -> None:
-    invoice = db.query(Invoice).filter(
-        Invoice.id == invoice_id, Invoice.account_id == account_id,
-    ).first()
+def _require_live_receipt_invoice(db: Any, account_id: int, invoice_id: int):
+    invoice = db.query(Invoice).filter(Invoice.id == invoice_id, Invoice.account_id == account_id).first()
     if invoice is None:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                             data={"order_type": "当前账本的发票", "order_id": invoice_id})
     if invoice.direction != InvoiceDirection.OUT or invoice.is_reversed or invoice.is_red_invoice:
+        raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
+                            data={"status": "非有效销项蓝票", "action": "登记客户收款"},
+                            ai_instruction="STOP_RETRYING. 先核对有效原单，不拿进项、红票或已冲红发票收款。")
+    order = invoice_linked_customer_sale(db, account_id, invoice_id)
+    if order is None:
         raise BusinessError(
             code=ErrorCode.ORDER_INVALID_STATE,
-            data={"status": "非有效销项蓝票", "action": "登记客户收款"},
-            ai_instruction="STOP_RETRYING. 先核对同一业务在本账本的有效原单；不要将进项、红票或已冲红发票当成可收款凭据。",
+            data={"status": "发票未关联本账本有明确客户的有效销售单", "action": "登记客户收款"},
+            ai_instruction="STOP_RETRYING. 先核对发票、销售单和客户归属，不能按名称猜客户或借别的销售单入账。",
         )
-    if invoice.related_order_id is not None or invoice.related_order_type is not None:
-        linked = None
-        if invoice.related_order_type == EntityType.SALE_ORDER.value and invoice.related_order_id is not None:
-            linked = db.query(SaleOrder).filter(
-                SaleOrder.id == invoice.related_order_id, SaleOrder.account_id == account_id,
-            ).first()
-        if linked is None or linked.status == OrderStatus.CANCELLED:
-            raise BusinessError(
-                code=ErrorCode.ORDER_INVALID_STATE,
-                data={"status": "发票的销售单关联缺失或无效", "action": "登记客户收款"},
-                ai_instruction="STOP_RETRYING. 请核对该发票与有效销售单的关联，不要换单据猜测或绕过校验。",
-            )
+    return order
 
 
-def prepare_receipt(db: Any, account_id: int, data: ReceiptCreate, *, verify_ai_invoice_link: bool = False):
+def prepare_receipt(db: Any, account_id: int, data: ReceiptCreate):
     """收款写入前的唯一准备入口，正式执行与 MCP 预演共用。"""
     sale_order = None
-    if verify_ai_invoice_link and data.related_entity_type == EntityType.INVOICE.value:
-        _require_live_ai_receipt_invoice(db, account_id, data.related_entity_id)
+    if data.related_entity_type == EntityType.INVOICE.value:
+        sale_order = _require_live_receipt_invoice(db, account_id, data.related_entity_id)
     if data.related_entity_type == EntityType.SALE_ORDER.value:
         sale_order = db.query(SaleOrder).filter(
             SaleOrder.id == data.related_entity_id,
@@ -1533,18 +1500,14 @@ def prepare_receipt(db: Any, account_id: int, data: ReceiptCreate, *, verify_ai_
                 data={"status": "已取消", "action": "收款"},
                 ai_instruction="STOP_RETRYING. 已取消的销售单不能收款；请确认对应的有效销售单或作为预收处理。",
             )
-        if (sale_order.source_type == OrderSourceKind.NO_INVOICE
-                and data.receipt_method == PaymentMethod.COMPANY and data.bank_account_id is None):
-            raise BusinessError(
-                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                data={"field": "bank_account_id", "field_label": "无票销售的实际收款账户"},
-                ai_instruction=(
-                    "STOP_RETRYING. 无票销售的公司收款必须选定当前账本中的实际收款账户。"
-                    "用 list_bank_accounts 查找；无法确认时问用户，不要默认第一个账户。"
-                ),
-            )
-    if data.bank_account_id is not None:
-        BankEngine(db, account_id).require_account(data.bank_account_id)
+    if data.receipt_method != PaymentMethod.COMPANY or data.bank_account_id is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "bank_account_id", "field_label": "本账本实际公司到账账户",
+                  "details": "个人代收、现金及账户不明的收款本次不登记。"},
+            ai_instruction="STOP_RETRYING. 先核对到账凭据和本账本账户，不默认首户、不改记银行或个人垫付。",
+        )
+    BankEngine(db, account_id).require_account(data.bank_account_id)
     return sale_order
 
 
@@ -1557,7 +1520,7 @@ class CreateReceiptHandler(CommandHandler):
         data = cmd.data
         verify_invoice = cmd.operator == "ai" and cmd.verify_ai_invoice_link
         cross_day = verify_invoice and cmd.legacy_receipt_date is not None
-        if cross_day or (verify_invoice and data.related_entity_type == EntityType.INVOICE.value):
+        if cross_day or data.related_entity_type == EntityType.INVOICE.value:
             from uow import begin_immediate
 
             # 核对发票关联和跨日双键时，最终判定与写入不可拆开。
@@ -1573,7 +1536,7 @@ class CreateReceiptHandler(CommandHandler):
         if existing_receipt is not None:
             return _duplicate_receipt_result(existing_receipt, data)
 
-        sale_order = prepare_receipt(db, account_id, data, verify_ai_invoice_link=verify_invoice)
+        sale_order = prepare_receipt(db, account_id, data)
         receipt_snapshot = None
 
         receipt = Receipt(
@@ -1593,15 +1556,6 @@ class CreateReceiptHandler(CommandHandler):
         db.add(receipt)
         db.flush()
 
-        if not data.bank_account_id:
-            default_bank = db.query(BankAccount).filter(
-                BankAccount.account_id == account_id,
-            ).first()
-            if default_bank:
-                data.bank_account_id = default_bank.id
-        # 回填到收款单，红冲时才能按同一银行账户退回资金
-        receipt.bank_account_id = data.bank_account_id
-
         if data.bank_account_id:
             # 经 BankEngine.record_transaction 统一入口写入（含行锁、余额同步）
             bank_transaction = BankEngine(db, account_id).record_transaction(
@@ -1620,24 +1574,10 @@ class CreateReceiptHandler(CommandHandler):
             receipt.source_type = EntityType.BANK_ENTRY.value
             receipt.source_id = bank_transaction.id
 
-        if data.related_entity_type == EntityType.SALE_ORDER.value and sale_order:
-            # #179：状态按该单累计净收款派生（unpaid/partial/paid），不再无条件写 paid；
-            # 红冲收款行同为负数收款事实，撤销后这里会自动回退。
-            # 超额收款沿用既有核销保护口径：允许、留作未核销预收，但不外溢冲抵其他单据。
+        if sale_order is not None:
+            # Direct and invoice-linked receipts use the same verified order and customer.
+            # Excess remains unapplied, never transferred to another order.
             receipt_snapshot = recalculate_sale_order_status(db, account_id, sale_order.id)
-        elif data.related_entity_type == EntityType.INVOICE.value and data.related_entity_id:
-            # R3 方案 a：挂发票的收款经发票链计入订单已收（received_amount 已并入），
-            # 状态派生与挂单收款同一条链——发票 belong 销售单时回写该单 payment_status，
-            # 否则订单列表的状态字段与往来管理/快照的已收口径分叉。
-            linked_invoice = db.query(Invoice).filter(
-                Invoice.id == data.related_entity_id,
-                Invoice.account_id == account_id,
-            ).first()
-            if (linked_invoice is not None
-                    and linked_invoice.related_order_type == EntityType.SALE_ORDER.value
-                    and linked_invoice.related_order_id):
-                receipt_snapshot = recalculate_sale_order_status(
-                    db, account_id, linked_invoice.related_order_id)
 
         journal_source = {
             "amount": to_decimal(data.amount),

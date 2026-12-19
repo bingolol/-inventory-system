@@ -360,7 +360,8 @@ def test_asset_and_tax_metric_differences_also_generate_history_todos(client):
 def test_quarter_asset_todo_disappears_when_current_books_match_external(client):
     from tests.integration.test_report_versions import create_version
     from tests.integration.test_report_evidence import upload, review_body
-    assert client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'FICTIONAL-METRIC-FIX'}, headers=headers()).status_code == 200
+    bank = client.post('/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构银行', 'account_number': 'FICTIONAL-METRIC-FIX'}, headers=headers())
+    assert bank.status_code == 200, bank.text
     assert client.post('/api/opening-balances', json={"cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False, 'date': '2026-01-01', 'bank_balance': '100', 'paid_in_capital': '100'}, headers=headers()).status_code == 200
     version = create_version(client)
     evidence, _ = upload(client, version)
@@ -370,7 +371,7 @@ def test_quarter_asset_todo_disappears_when_current_books_match_external(client)
     assert reviewed.status_code == 200, reviewed.text
     assert any(row['key'].endswith('metrics:1') for row in listing(client)['items'])
     assert client.post('/api/bank/entry', json={'entry_type': 'interest_income', 'amount': '20',
-        'transaction_date': '2026-03-21'}, headers=headers()).status_code == 200
+        'transaction_date': '2026-03-21', 'bank_account_id': bank.json()['id']}, headers=headers()).status_code == 200
     assert not any(row['key'].endswith('metrics:1') for row in listing(client)['items'])
     # 旧版本仍过期；消除已补正差异不应覆盖旧报送。
     assert any(row['key'].endswith(':stale') for row in listing(client)['items'])

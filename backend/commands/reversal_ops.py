@@ -24,7 +24,7 @@ from typing import Optional
 
 import models
 from engine_bank import BankEngine
-from enums import PaymentStatus, TransactionType
+from enums import PaymentMethod, PaymentStatus, TransactionType
 from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
 from lineage import reads, writes
@@ -33,6 +33,7 @@ from services.expense_payment_allocations import (
     allocated_expense_ids, mirror_reversal_allocations,
 )
 from services.payable_status import recalculate_payment_status
+from services.manual_cash_policy import require_manual_cash_writes_enabled
 from services.receivable_status import recalculate_sale_order_status
 from services.personal_advance_link import get_linked_advance
 from utils import _d
@@ -95,6 +96,8 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
     ).first()
     if existing_reversal:
         return existing_reversal
+    if not receipt.bank_account_id or not receipt.bank_transaction_id:
+        require_manual_cash_writes_enabled()
 
     reversal = models.Receipt(
         account_id=account_id,
@@ -209,6 +212,10 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
         ).first()
         if original_tx:
             bank_account_id = original_tx.bank_account_id
+
+    if payment.payment_method != PaymentMethod.PRIVATE_ADVANCE and (
+            not bank_account_id or not payment.bank_transaction_id):
+        require_manual_cash_writes_enabled()
 
     # B 类（§2.9）：代扣税额的 NULL 是「不知道」，缺值当 0 会静默改写冲销金额
     if payment.withholding_tax_amount_l1 is None:

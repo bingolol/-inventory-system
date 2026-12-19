@@ -195,4 +195,54 @@ def test_unpaid_partial_physical_returns(client, db, fresh_tables, tmp_path, kin
             }
             if kind=="sale":
                 assert portal["receipt_summary"]=={"net_received":0.0,"remaining_receivable":float(net_amount)}
+
+            # A confirmed company-bank settlement belongs to October, not the earlier
+            # September return statement. This creates no cash payment or refund.
+            bank = models.BankAccount(account_id=aid, bank_name="虚构公司结算账户",
+                                      account_number="SYN-RETURNS-ONLY", balance_l4=D("1000.00"))
+            db.add(bank)
+            db.commit()
+            bank_id = bank.id
+            day = "2026-10-01"
+            common = dict(amount=str(net_amount), bank_account_id=bank_id, idempotency_key="synthetic-later-bank")
+            if kind == "sale":
+                source, model = "receipt", models.Receipt
+                settled = await good("create_receipt", **common, sale_order_id=oid,
+                                     receipt_method="company", receipt_date=day)
+                expected_lines = {"1002": (net_amount, 0), control: (0, net_amount)}
+            else:
+                source, model = "payment", models.Payment
+                settled = await good("create_payment", **common, payment_type="purchase",
+                                     related_entity_type="purchase_order", related_entity_id=oid,
+                                     payment_method="company", payment_date=day, withholding_tax_amount="0")
+                expected_lines = {control: (net_amount, 0), "1002": (0, net_amount)}
+            db.expire_all()
+            settlement = db.query(model).filter_by(account_id=aid).one()
+            assert settled["result"]["entity_id"] == settlement.id
+            assert settlement.amount_l1 == net_amount and settlement.bank_account_id == bank_id
+            _, settlement_lines = amount_map(source, settlement.id, day)
+            assert settlement_lines == expected_lines
+            historical = dict(party_type=item_type, start_date="2026-09-10", end_date="2026-09-30")
+            after_settlement = snapshot(docs + money)
+            listing = (await good("list_partner_balances", **historical))["partner_balances"]
+            [row] = listing["items"]
+            one = client.get("/api/reconciliations/detail", headers=h,
+                             params=dict(historical, partner_id=partner))
+            assert one.status_code == 200, one.text
+            detail, summary = one.json(), listing["summary"]
+            assert detail["balance_status"] == row["balance_status"] == summary["balance_status"] == "verified_unpaid_returns"
+            for result in (detail, row):
+                assert tuple(D(str(result[key])) for key in columns) == (0, net_amount, 0, net_amount), result
+                assert D(str(result["noncash_return_reduction"])) == expected_on_return
+            assert tuple(D(str(summary[key])) for key in summaries) == (0, net_amount, 0, net_amount)
+            assert snapshot(docs + money) == after_settlement
+
+            # Including October 1 is genuinely mixed return + actual settlement.
+            # It still fails closed rather than publishing the pure-return amount.
+            mixed = client.get("/api/reconciliations/detail", headers=h,
+                               params=dict(historical, end_date=day, partner_id=partner))
+            assert mixed.status_code == 200, mixed.text
+            assert mixed.json()["balance_status"] == "needs_review"
+            assert all(mixed.json()[key] is None for key in columns)
+            assert snapshot(docs + money) == after_settlement
     asyncio.run(task())

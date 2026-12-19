@@ -166,6 +166,11 @@ class JournalEngine:
 
     def post(self, ledger_id: int, move_type: str, source: dict) -> AccountMove:
         lines, journal_code, validation = self._build(move_type, source)
+        if any(line["account_code"] == CASH_ON_HAND
+               and (zero_if_absent(line.get("debit")) or zero_if_absent(line.get("credit")))
+               for line in lines):
+            from services.manual_cash_policy import require_manual_cash_writes_enabled
+            require_manual_cash_writes_enabled()
 
         self._validate(lines, validation)
 

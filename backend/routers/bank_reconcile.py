@@ -243,7 +243,7 @@ class BankEntryBody(BaseModel):
     amount: float
     transaction_date: str  # YYYY-MM-DD
     description: str = ""
-    bank_account_id: Optional[int] = Field(default=None, description="银行账户ID，为空时自动选择首个账户")
+    bank_account_id: Optional[int] = Field(default=None, description="实际发生利息或手续费的本账本银行账户ID")
 
 
 @router.post("/bank/entry")

@@ -22,6 +22,7 @@ from utils.price import ROUND_HALF_UP
 from account_codes import CHART_OF_ACCOUNTS, account_code_exists, ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, PROFIT_DISTRIBUTION, SELLING_EXPENSES, SHORT_TERM_LOANS, TAXES_PAYABLE
 from reports.definitions.balance_sheet import TAX_PAYABLE_FIELD
 from operation_result import EntityType
+from services.manual_cash_policy import require_manual_cash_writes_enabled
 from models import BankAccount, CashFlowTransaction, OpeningBalance
 
 
@@ -69,6 +70,8 @@ class CreateOpeningBalanceHandler(CommandHandler):
     @writes(OpeningBalance.paid_in_capital_l1)
     @writes(OpeningBalance.retained_earnings_l1)
     def handle(self, cmd: CreateOpeningBalance, db: Any) -> Any:
+        if to_decimal(cmd.cash_balance):
+            require_manual_cash_writes_enabled()
         # 1. 校验：日期不能重复
         ob_date = datetime.strptime(cmd.date, "%Y-%m-%d").date()
         existing = db.query(models.OpeningBalance).filter(
@@ -88,6 +91,8 @@ class CreateOpeningBalanceHandler(CommandHandler):
         if problem is not None and not cmd.force:
             raise BusinessError(code=problem.code, data=problem.data)
         shadowed_ob = shadowable_opening_balance(db, cmd.account_id, ob_date)
+        if shadowed_ob is not None and to_decimal(shadowed_ob.cash_balance_l1):
+            require_manual_cash_writes_enabled()
         business_moves = posted_business_move_count(db, cmd.account_id)
 
         # 2. 校验：资产 = 负债 + 权益（含非流动资产/负债）
@@ -310,14 +315,6 @@ class CreateCashFlowTransaction(Command):
     related_entity_id: Optional[int] = None
 
 
-def require_manual_cash_writes_enabled():
-    """Manual cash creation/editing intentionally remain unavailable."""
-    raise BusinessError(
-        code=ErrorCode.VALIDATION_ERROR,
-        data={"details": "手工现金新建和编辑未开放，本次未记账，不自动改到银行。"},
-        ai_instruction="STOP_RETRYING. 不要改参数或改记银行；只可查历史。")
-
-
 @register(CreateCashFlowTransaction)
 class CreateCashFlowTransactionHandler(CommandHandler):
     @writes(CashFlowTransaction.amount_l1)
@@ -477,6 +474,7 @@ class DeleteCashFlowTransaction(Command):
 @register(DeleteCashFlowTransaction)
 class DeleteCashFlowTransactionHandler(CommandHandler):
     def handle(self, cmd: DeleteCashFlowTransaction, db: Any) -> Any:
+        require_manual_cash_writes_enabled()
         # 1. 查记录
         transaction = db.query(models.CashFlowTransaction).filter(
             models.CashFlowTransaction.id == cmd.transaction_id,
@@ -640,6 +638,7 @@ class ReverseCashFlowTransaction(Command):
 @register(ReverseCashFlowTransaction)
 class ReverseCashFlowTransactionHandler(CommandHandler):
     def handle(self, cmd: ReverseCashFlowTransaction, db: Any) -> Any:
+        require_manual_cash_writes_enabled()
         transaction = db.query(models.CashFlowTransaction).filter(
             models.CashFlowTransaction.id == cmd.transaction_id,
             models.CashFlowTransaction.account_id == cmd.account_id,

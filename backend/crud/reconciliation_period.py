@@ -13,6 +13,7 @@ from models import BankAccount, BankTransaction, OperationLog, Payment, Purchase
 from models_finance import AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount
 from operation_result import EntityType
 from policy.business_date import as_business_date
+from services.receivable_status import invoice_linked_customer_sale
 from utils.price import zero_if_absent
 
 
@@ -160,8 +161,29 @@ def get_direct_bank_period(db, account_id, party_type, partner_id, start_date, e
     registers, order_lines, orders_by_line, seen_flows = {}, {}, {}, set()
     if not rows:
         return unresolved("no_posted_partner_evidence")
+
+    def receipt_invoice_sale(row):
+        if (customer and row is not None and row.account_id == account_id
+                and row.receipt_type == "sale"
+                and row.settled_entity_type == EntityType.INVOICE.value
+                and row.settled_entity_id is not None):
+            return invoice_linked_customer_sale(db, account_id, row.settled_entity_id)
+        return None
+
     for move, line in rows:
-        if line.partner_id is None or (line.partner_type != party_type and not line.partner_type):
+        if line.partner_id is None:
+            # Only a verified same-book invoice -> sale -> other customer may exclude
+            # a known legacy receipt. Truly unassigned evidence stays pending.
+            if customer and move.source_type == cash_source and not move.is_reversal:
+                receipt = db.get(Receipt, move.source_id)
+                sale = receipt_invoice_sale(receipt)
+                if (sale is not None and sale.customer_id != partner_id
+                        and receipt.receipt_method == "company" and receipt.amount_l1 > 0
+                        and line.credit_l2 == receipt.amount_l1 and (line.debit_l2 or zero) == 0
+                        and receipt.receipt_date_l1.date() == move.date_l1):
+                    continue
+            return unresolved("unattributed_control_account")
+        if not line.partner_type:
             return unresolved("unattributed_control_account")
         if line.partner_type != party_type:
             continue
@@ -182,9 +204,15 @@ def get_direct_bank_period(db, account_id, party_type, partner_id, start_date, e
         else:
             row = db.get(model, move.source_id)
             if (row is None or row.account_id != account_id or row.amount_l1 != -signed or signed >= 0
-                    or row.settled_entity_type != order_source or not row.bank_transaction_id
-                    or row.bank_transaction_id in seen_flows):
+                    or not row.bank_transaction_id or row.bank_transaction_id in seen_flows):
                 return unresolved("unverified_direct_settlement")
+            if row.settled_entity_type == order_source:
+                settled_order_id = row.settled_entity_id
+            else:
+                sale = receipt_invoice_sale(row)
+                if sale is None or sale.customer_id != partner_id:
+                    return unresolved("unverified_direct_settlement")
+                settled_order_id = sale.id
             booked_date = row.receipt_date_l1 if customer else row.payment_date_l1
             if booked_date is None or booked_date.date() != move.date_l1:
                 return unresolved("unverified_settlement_date")
@@ -219,16 +247,16 @@ def get_direct_bank_period(db, account_id, party_type, partner_id, start_date, e
                                     for oid, value in sorted(allocated.items())],
                 })
             else:
-                wanted = order_lines.get(row.settled_entity_id)
+                wanted = order_lines.get(settled_order_id)
                 if (wanted is None or not edges or any(
                     edge.ledger_id != ledger_id or edge.amount_l2 <= 0 or
                     (edge.debit_move_id, edge.credit_move_id) !=
                     ((wanted, line.id) if customer else (line.id, wanted))
                     for edge in edges) or sum((edge.amount_l2 for edge in edges), zero) != -signed):
                     return unresolved("unverified_or_cross_order_allocation")
-                if row.settled_entity_id not in registers or registers[row.settled_entity_id] + signed < zero:
+                if settled_order_id not in registers or registers[settled_order_id] + signed < zero:
                     return unresolved("unallocated_or_excess_settlement")
-                registers[row.settled_entity_id] += signed
+                registers[settled_order_id] += signed
             seen_flows.add(row.bank_transaction_id)
             movements.append(_VerifiedMovement(move.date_l1, -signed, True))
     if not registers:
