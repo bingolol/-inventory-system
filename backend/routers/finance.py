@@ -43,7 +43,7 @@ class AccountMoveSummary(BaseModel):
     move_type: str
     date: date
     state: str = "draft"
-    amount_total: Decimal = Decimal("0")
+    amount_total: Decimal = Field(validation_alias="amount_total_l2")
     # 对外字段名保持 source_model，列已统一为 source_type（#211）
     source_model: Optional[str] = Field(None, validation_alias="source_type")
     source_id: Optional[int] = None
