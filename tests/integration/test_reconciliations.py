@@ -167,9 +167,17 @@ class TestCustomerPartialReceiptReconciliation:
         return order_id, customer_id, name
 
     def _receipt(self, client, order_id, amount, day):
+        # 公司到账必须落到本账本已核实的银行账户，不能按首户或同额推断。
+        bank = client.post("/api/bank-accounts", json={
+            "balance": 0, "bank_name": "虚构累计对账银行",
+            "account_number": f"REC-CUM-{day}",
+        }, headers=H)
+        assert bank.status_code == 200, bank.text
+        bank_id = get_entity_id(bank.json())
         resp = client.post("/api/receipts", json={
             "sale_order_id": order_id, "amount": str(amount),
             "receipt_date": f"2026-08-{day}T10:00:00", "receipt_method": "company",
+            "bank_account_id": bank_id,
             "description": "虚构累计对账收款",
         }, headers=H)
         assert resp.status_code == 200, resp.text
