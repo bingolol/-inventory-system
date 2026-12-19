@@ -48,6 +48,9 @@ def ledger(db):
     ).one()
     cash_balance.balance_l4 = Decimal("100000")
     cash_balance.debit_total_l4 = Decimal("100000")
+    # 公司缴款必须落到本账本已核实的银行账户，不能按首户或同额推断。
+    db.add(models.BankAccount(id=1, account_id=1, bank_name="测试银行",
+                              account_number="TAX-28-001", balance_l4=Decimal("100000")))
     db.flush()
     return ledger
 
@@ -107,7 +110,7 @@ def _tax_payment(db, amount, tax_type, tax_period, payment_date=None):
         payment_type="tax", related_entity_type="tax_payable", related_entity_id=0,
         amount=amount, payment_date=payment_date or datetime(2026, 10, 10),
         tax_type=tax_type, tax_period=tax_period, withholding_tax_amount=Decimal("0"),
-        payment_method="company",
+        payment_method="company", bank_account_id=1,
     )
     return dispatch(CreatePayment(account_id=1, operator="user", data=data), db)
 
@@ -254,7 +257,7 @@ class TestTaxPaymentAttribution:
         assert payment.tax_period == "2026-Q3"
         lines = _payment_lines(db, payment.id)
         assert ("222103", Decimal("100.00"), Decimal("0.00")) in lines
-        assert ("1001", Decimal("0.00"), Decimal("100.00")) in lines
+        assert ("1002", Decimal("0.00"), Decimal("100.00")) in lines
 
     def test_general_vat_payment_debits_222107_after_transfer_out(self, db, ledger):
         account = db.query(models.Account).filter(models.Account.code == ledger.code).one()

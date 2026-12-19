@@ -148,7 +148,7 @@ class TestManualCashFlowCommand:
         with pytest.raises(BusinessError) as rejected:
             self._create(seeded, type_=type_, counter_account_code=counter_account_code)
         assert rejected.value.code == ErrorCode.VALIDATION_ERROR
-        assert "手工现金新建和编辑未开放" in rejected.value.data["details"]
+        assert "手工现金新建、编辑、删除和冲红未开放" in rejected.value.data["details"]
         assert "不自动改到银行" in rejected.value.data["details"]
         # 拒绝不是「悄悄跳过」：账本里没有多出任何一条现金流水。
         assert seeded.query(CashFlowTransaction).count() == before
