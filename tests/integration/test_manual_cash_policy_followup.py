@@ -6,10 +6,9 @@ import pytest
 from commands.finance_commands import (
     CreateCashFlowTransactionHandler, CreateOpeningBalanceHandler,
     DeleteCashFlowTransactionHandler, ReverseCashFlowTransactionHandler,
-    UpdateCashFlowTransactionHandler,
+    ReverseJournalHandler, UpdateCashFlowTransactionHandler,
 )
 from errors import BusinessError, ErrorCode
-from finance_integration import reverse_journal
 
 
 class NoSession:
@@ -29,8 +28,15 @@ def test_manual_cash_gate_precedes_session_io(handler):
 
 
 def test_cash_cannot_enter_via_generic_voucher_or_nonzero_opening():
+    # 通用冲红命令的入口闸按来源类型生效：现金流来源在碰数据库之前就拒绝
     with pytest.raises(BusinessError, match="未开放"):
-        reverse_journal(NoSession(), 1, "cash_flow", 5)
+        ReverseJournalHandler().handle(
+            SimpleNamespace(source_type="cash_flow", source_id=5), NoSession())
+    # 其他来源不被误拦：放行到凭证函数，由那里开始访问会话
+    with pytest.raises(AssertionError, match="session access"):
+        ReverseJournalHandler().handle(
+            SimpleNamespace(account_id=1, source_type="expense", source_id=5,
+                            reversal_date=None, force=False), NoSession())
     with pytest.raises(BusinessError, match="未开放"):
         CreateOpeningBalanceHandler().handle(SimpleNamespace(cash_balance="1.00"), NoSession())
 
