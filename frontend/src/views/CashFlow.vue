@@ -1,17 +1,23 @@
 <template>
-  <div v-loading="loading">
+  <div class="cash-report" v-loading="loading">
     <div class="box" style="margin-bottom:16px;">
-      <div class="bh"><span class="page-title">现金流量表</span>
-        <el-button size="small" type="primary" @click="showCreateDialog">新增流水</el-button>
-      </div>
-      <FilterBar @search="load" @reset="resetDates">
+      <PageHeader title="现金流量表" description="先查询起止日期，再核对净现金流量与期初、期末余额；下方历史只供查阅。">
+        <template #actions>
+          <el-button v-if="!desktopVisuals" size="small" type="primary" @click="showCreateDialog">新增流水</el-button>
+        </template>
+      </PageHeader>
+      <FilterBar hint="修改日期后点查询，结果旁显示实际取数的期间。" @search="load" @reset="resetDates">
         <el-date-picker v-model="q.startDate" type="date" placeholder="开始日期" value-format="YYYY-MM-DD" style="width:150px;" />
         <span style="color:var(--text-placeholder);line-height:32px;">至</span>
         <el-date-picker v-model="q.endDate" type="date" placeholder="结束日期" value-format="YYYY-MM-DD" style="width:150px;" />
       </FilterBar>
     </div>
 
-    <div v-if="d" class="row" style="margin-bottom:16px;">
+    <p v-if="d && desktopVisuals" class="page-action-hint cash-period" data-testid="cash-statement-period">统计期间：{{ formatDate(reading.start) }} 至 {{ formatDate(reading.end) }} · 金额单位：元</p>
+    <ReadFeedback v-if="!d" :status="statement.status.value" :empty="statement.empty.value"
+      error-text="现金流量表读取失败，请检查期间或重试。下方历史流水独立读取。"
+      empty-text="该期间没有可展示的现金流量表" data-testid="cash-statement-state" @retry="load" />
+    <div v-if="d" class="row cash-groups" style="margin-bottom:16px;">
       <div class="c4" v-for="s in sections" :key="s.title">
         <div class="c" :style="{ borderLeft:'3px solid '+s.color }">
           <div class="cl">{{ s.title }}</div>
@@ -31,30 +37,27 @@
       </table>
     </div>
 
-    <div class="box">
-      <div class="bh"><span class="bt">现金流水</span></div>
+    <div class="box cash-history">
+      <div class="bh"><span class="bt">{{ desktopVisuals ? '历史现金流水' : '现金流水' }}</span></div>
+      <p v-if="desktopVisuals" class="page-action-hint">下表只展示本期已登记的历史现金流水；手工新增和冲红未开放。</p>
       <table class="tbl" v-if="tx.length">
-        <tr><th>日期</th><th style="width:60px;">类型</th><th style="width:120px;">金额</th><th>描述</th><th style="width:100px;">操作</th></tr>
+        <tr><th>日期</th><th style="width:60px;">类型</th><th style="width:120px;">金额</th><th>描述</th><th v-if="!desktopVisuals" style="width:100px;">操作</th></tr>
         <tr v-for="t in tx" :key="t.id">
           <td>{{ formatDate(t.transaction_date) }}</td>
           <td><span class="bg" :class="t.type==='inflow'?'bs':'bd'">{{ t.type==='inflow'?'流入':'流出' }}</span></td>
           <td :style="{ color:t.type==='inflow'?'var(--success)':'var(--danger)', fontWeight:600 }">{{ t.type==='inflow'?'+':'-' }}{{ formatMoney(t.amount) }}</td>
           <td style="color:var(--text-secondary);">{{ t.description||'-' }}</td>
-          <td>
+          <td v-if="!desktopVisuals">
             <el-popconfirm title="确定冲红此流水？" @confirm="handleReverse(t)">
               <template #reference><el-button size="small" link type="danger">冲红</el-button></template>
             </el-popconfirm>
           </td>
         </tr>
       </table>
-      <!-- 读取失败不得显示「暂无流水记录」：失败与确实没有数据是两件事 -->
-      <div v-else-if="txResource.status.value === 'error'" data-testid="cash-flow-tx-error"
-           style="padding:24px 0;text-align:center;color:var(--danger);font-size:13px;">
-        流水读取失败：{{ txResource.errorMessage.value }}
-        <el-button type="primary" link @click="load">重新读取</el-button>
-      </div>
-      <div v-else-if="txResource.status.value === 'loading'" style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">取数中…</div>
-      <div v-else data-testid="cash-flow-tx-empty" style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">暂无流水记录</div>
+      <ReadFeedback v-else :status="txResource.status.value" :empty="txResource.empty.value"
+        :data-testid="txResource.status.value === RESOURCE_ERROR ? 'cash-flow-tx-error' : txResource.empty.value ? 'cash-flow-tx-empty' : undefined"
+        :error-text="`流水读取失败：${txResource.errorMessage.value}`" empty-text="暂无流水记录"
+        retry-text="重新读取" @retry="load" />
     </div>
 
     <el-dialog v-model="dialogVisible" title="新增现金流水" width="500px">
@@ -74,14 +77,14 @@
 </template>
 
 <script setup>
-import { ref, computed, reactive } from 'vue'
+import { computed, reactive } from 'vue'
 import { ElMessage } from 'element-plus'
 import financeApi from '../api/finance'
 import { formatMoney, formatDate } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { httpReadResource } from '../composables/readAdapters'
-import { decodePage } from '../composables/readResource'
+import { decodePage, decodeFields, decodeNumbers, RESOURCE_ERROR, RESOURCE_LOADING, RESOURCE_SUCCESS } from '../composables/readResource'
 import { handleError } from '../utils/errorHandler'
 import { useEnumsStore } from '../stores/enums'
 import { useAccountStore } from '../stores/account'
@@ -89,13 +92,39 @@ import { yearStart, today } from '../utils/date'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
 import FilterBar from '../components/FilterBar.vue'
+import PageHeader from '../components/PageHeader.vue'
+import ReadFeedback from '../components/ReadFeedback.vue'
+import { useDesktopVisuals } from '../composables/useDesktopVisuals'
 
 const enumsStore = useEnumsStore()
 const accountStore = useAccountStore()
 
 const q = reactive({ startDate: yearStart(), endDate: today() })
-const d = ref(null)
-const loading = ref(false)
+const desktopVisuals = useDesktopVisuals()
+const statementKey = () => `${accountStore.currentAccountId}|${q.startDate}~${q.endDate}`
+const statement = httpReadResource({
+  request: async () => {
+    const start = q.startDate, end = q.endDate
+    const raw = await financeApi.getCashFlowStatement(start, end)
+    return { raw, start, end }
+  },
+  decode: ({ raw, start, end }) => {
+    const groups = decodeFields(raw, {
+      operating_activities: 'object', investing_activities: 'object', financing_activities: 'object',
+    }, { label: '现金流量表' })
+    const totals = decodeNumbers(raw, ['net_cash_flow', 'beginning_cash_balance', 'ending_cash_balance'],
+      { label: '现金流量表' })
+    for (const [key, value] of Object.entries(groups)) {
+      groups[key] = decodeNumbers(value, ['inflows', 'outflows', 'net'], { label: '现金流量分类' })
+    }
+    return { values: { ...totals, ...groups }, start, end }
+  },
+  key: statementKey,
+  label: '现金流量表',
+})
+const reading = computed(() => statement.data.value)
+const d = computed(() => reading.value?.values)
+const loading = computed(() => statement.status.value === RESOURCE_LOADING)
 
 // 现金流水列表：读取走取数资源。原先这里是 `catch (_) { tx.value = [] }`——
 // 请求失败被静默吞掉，页面显示「暂无流水记录」，正是本票要根治的形态。
@@ -107,7 +136,7 @@ const txResource = httpReadResource({
   key: () => `${accountStore.currentAccountId}|${JSON.stringify(txParams())}`,
   label: '现金流水',
 })
-const tx = computed(() => (txResource.status.value === 'success' ? txResource.data.value.items : []))
+const tx = computed(() => (txResource.status.value === RESOURCE_SUCCESS ? txResource.data.value.items : []))
 
 const sections = computed(() => {
   const s = d.value
@@ -143,15 +172,13 @@ const {
 })
 
 const load = async () => {
-  loading.value = true
-  try {
-    d.value = await financeApi.getCashFlowStatement(q.startDate, q.endDate)
-  } catch (e) { handleError(e, { defaultMsg:'获取现金流量表失败' }) }
-  finally { loading.value = false }
-  // 流水列表与报表分开取数：报表失败不掩盖流水失败，反之亦然
-  await txResource.reload()
-  if (txResource.status.value === 'error') {
-    handleError(txResource.error.value, { defaultMsg: '获取现金流水失败' })
+  // 两个查询都发布各自状态。历史记录成功不能掩盖报表失败，反之亦然。
+  await Promise.all([statement.reload(), txResource.reload()])
+  if (statement.status.value === RESOURCE_ERROR) {
+    handleError(statement.error.value, { defaultMsg: '获取现金流量表失败', feedback: 'silent' })
+  }
+  if (txResource.status.value === RESOURCE_ERROR) {
+    handleError(txResource.error.value, { defaultMsg: '获取现金流水失败', feedback: 'silent' })
   }
 }
 
@@ -192,4 +219,10 @@ useAccountAwareData(load)
 .c-success { color:var(--success); }
 .c-danger { color:var(--danger); }
 
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .cash-period { margin: var(--spacing-3) 0; }
+  .cash-groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .cash-history .page-action-hint { margin-bottom: var(--spacing-2); }
+  .tbl th:not(:first-child), .tbl td:not(:first-child) { font-variant-numeric: tabular-nums; }
+}
 </style>

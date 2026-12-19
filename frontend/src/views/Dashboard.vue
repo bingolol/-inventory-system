@@ -1,14 +1,10 @@
 <template>
-  <div class="d" v-loading="loading">
+  <div class="d" v-loading="!desktopVisuals && loading">
     <header v-if="desktopVisuals" class="workbench-hero">
       <div class="workbench-intro">
         <p class="workbench-tag"><span aria-hidden="true"></span> 日常经营</p>
         <h1 class="page-title">工作台</h1>
         <p class="workbench-lede">记录今天的生意，看看还有什么需要处理。</p>
-        <div class="d-quick" data-testid="workbench-quick">
-          <el-button type="primary" @click="router.push('/daily')">记一笔</el-button>
-          <el-button @click="router.push('/intake?upload=1')">上传资料</el-button>
-        </div>
       </div>
       <div class="workbench-plate" aria-hidden="true">
         <!-- 暗纸上直接去除印刷外沿的亮底，内部浅羽毛仍使用原像素。 -->
@@ -36,6 +32,37 @@
         部分数据加载失败，<el-button type="primary" link @click="loadAll">点击重试</el-button>
       </template>
     </el-alert>
+    <section v-if="desktopVisuals" class="workbench-next" aria-label="下一步" data-testid="workbench-next">
+      <h2>下一步</h2>
+      <div v-if="nextTodo" class="workbench-next-action">
+        <div><strong>{{ nextTodo.title }}</strong><p>{{ nextTodo.reason }}</p></div>
+        <el-button type="primary" @click="router.push(nextTodo.route)">{{ nextTodo.action }}</el-button>
+      </div>
+      <div v-else-if="nextFact" class="workbench-next-action">
+        <div><strong>{{ nextFact.title }}</strong><p>{{ nextFact.description }}</p></div>
+        <el-button type="primary" @click="factsPanel?.openPendingFact(nextFact.key)">核对这条记录</el-button>
+      </div>
+      <div v-else-if="actionsEmpty" class="workbench-next-action">
+        <div><strong>暂无待办理事项</strong><p>有采购、销售或费用时，先进入日常记账选择业务。</p></div>
+        <el-button type="primary" @click="router.push('/daily')">记一笔</el-button>
+      </div>
+      <div v-else-if="actionsError" class="workbench-next-action">
+        <div><strong>尚不能判断是否有待办</strong><p>下方有读取失败的具体事项和重新读取入口。</p></div>
+        <a class="workbench-todos-link" href="#workbench-todo-list">查看读取状态</a>
+      </div>
+      <div v-else-if="actionsPending" class="workbench-next-action" role="status">
+        <div><strong>正在检查当前账本的待办</strong><p>读取结束后才显示需要处理的事项。</p></div>
+      </div>
+      <div v-else class="workbench-next-action">
+        <div><strong>现在有事项在处理或等待核对</strong><p>请到清单查看当前状态，不要重复提交。</p></div>
+        <a class="workbench-todos-link" href="#workbench-todo-list">查看待办</a>
+      </div>
+      <div class="d-quick workbench-shortcuts" data-testid="workbench-quick">
+        <el-button v-if="!actionsEmpty" link type="primary" @click="router.push('/daily')">记一笔</el-button>
+        <el-button link type="primary" @click="router.push('/intake?upload=1')">上传资料</el-button>
+        <el-button link type="primary" @click="router.push('/intake')">打开收件箱</el-button>
+      </div>
+    </section>
     <div v-if="desktopVisuals" class="desk-heading">
       <h2><span class="desk-index" aria-hidden="true">01</span> 经营概况</h2>
       <p class="overview-caption">{{ profitLoss.period }} · 金额单位：元</p>
@@ -43,7 +70,7 @@
     <div v-else class="overview-caption">{{ profitLoss.period }} · 金额单位：元</div>
 
     <!-- Row 1: 4 metrics -->
-    <div class="d-metrics" :class="desktopVisuals ? 'workbench-section' : 'd-row'">
+    <div class="d-metrics" :class="desktopVisuals ? 'workbench-section' : 'd-row'" :aria-busy="desktopVisuals && loading ? true : undefined">
       <div class="d-c">
         <div class="d-ct">
           <span class="d-cl">本月利润</span>
@@ -78,14 +105,14 @@
     </div>
 
 
-    <section class="workbench-actions" aria-label="需要你处理">
+    <section id="workbench-todo-list" class="workbench-actions" aria-label="需要你处理">
       <div v-if="desktopVisuals" class="desk-heading">
         <h2><span class="desk-index" aria-hidden="true">02</span> 需要你处理</h2>
       </div>
       <h2 v-else>需要你处理</h2>
       <p v-if="actionsEmpty" class="actions-empty">当前没有需要处理的事项。</p>
       <DashboardTodo compact workbench @state="actionStates.todos = $event">
-        <DashboardFacts workbench @state="actionStates.facts = $event" />
+        <DashboardFacts ref="factsPanel" workbench @state="actionStates.facts = $event" />
       </DashboardTodo>
     </section>
 
@@ -122,7 +149,16 @@
         </div>
       </div>
     </div>
-    <details class="board-sources"><summary>查看统计口径与来源</summary><p>本月利润按 {{ profitLoss.period }} 利润表统计；待收款与待付款取账内应收账款、应付账款余额；库存占用资金取现有库存成本。销售笔数取已完成订单数量。待办与业务状态只反映系统内已登记的记录。</p></details>
+    <details class="board-sources">
+      <summary>查看统计口径与来源</summary>
+      <dl>
+        <div><dt>本月利润</dt><dd>{{ profitLoss.period }} 利润表</dd></div>
+        <div><dt>待收、待付款</dt><dd>账内应收账款、应付账款余额</dd></div>
+        <div><dt>库存占用</dt><dd>现有库存成本</dd></div>
+        <div><dt>销售笔数</dt><dd>已完成的销售订单</dd></div>
+        <div><dt>待办与状态</dt><dd>只反映系统内已登记的记录</dd></div>
+      </dl>
+    </details>
   </div>
 </template>
 
@@ -144,15 +180,21 @@ import DashboardFacts from '../components/DashboardFacts.vue'
 use([LineChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 const router = useRouter()
 const desktopVisuals = useDesktopVisuals()
+const factsPanel = ref(null)
 const actionStates = reactive({ todos: null, facts: null })
 const actionsEmpty = computed(() => Object.values(actionStates).every(state => state && !state.loading && !state.error && state.count === 0))
+const actionsError = computed(() => Object.values(actionStates).some(state => state?.error))
+const actionsPending = computed(() => Object.values(actionStates).some(state => !state || state.loading))
+const nextTodo = computed(() => (actionsPending.value || actionStates.todos?.error ? null : actionStates.todos?.primary))
+const nextFact = computed(() => (actionsPending.value || actionsError.value ? null : actionStates.facts?.primary))
+
 const { loading, profitLoss, inventory, receivable, alerts, trendData, trendDays, errors, loadErrors, loadAll } = useDashboardData()
 
 // 预警列表的成功值：status=success 时 data 才是合法数组；其余状态一律空（模板按状态分支）
 const alertList = computed(() => (alerts.status.value === 'success' ? alerts.data.value : []))
 
 // null 表示这个字段没取到数（请求失败或响应缺键），不能折叠成 0/0.00 冒充真实数据。
-// 加载中与失败要分开：还没回来时显示「取数中…」，否则页面会在数据到达前先宣称取数失败。
+// 加载中与失败要分开；桌面只保持各区取数提示，不用总遮罩盖住已可操作的区域。
 // 三种状态与文案统一由 utils/metricText 定义，两个看板共用同一份（#355）。
 const moneyText = (value) => moneyOf(value, loading.value)
 const countText = (value) => metricText(value, loading.value)
@@ -394,9 +436,19 @@ useAccountAwareData(loadAll)
 }
 
 .board-sources { color: var(--text-secondary); font-size: 13px; }
+.board-sources dl { margin: var(--spacing-2) 0; max-inline-size: 62ch; }
+.board-sources dl div {
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr);
+  gap: var(--spacing-2);
+  border-block-start: 1px solid var(--border-lighter);
+  padding-block: 4px;
+  line-height: 1.5;
+}
+.board-sources dt { font-weight: 600; }
+.board-sources dd { margin: 0; overflow-wrap: anywhere; }
 
 @media not all and (min-width: 761px) and (hover: hover) and (pointer: fine) {
-  .board-sources p { max-width: 75ch; line-height: 1.8; margin: 12px 0; }
   .d :deep(button:focus-visible), .d :deep(summary:focus-visible), .d :deep(input:focus-visible), .d :deep(select:focus-visible) { outline: 2px solid var(--primary); outline-offset: 3px; }
   @media(max-width:1000px) { .d-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media(max-width:760px) { .d-row:not(.d-metrics) { flex-direction: column; } }
@@ -405,7 +457,6 @@ useAccountAwareData(loadAll)
 }
 
 @media (min-width: 761px) and (hover: hover) and (pointer: fine) {
-  .board-sources p { max-width: 75ch; line-height: 1.8; margin: 10px 0; }
   .d :deep(:is(button, summary, input, select):focus-visible) { outline: 2px solid var(--primary); outline-offset: 3px; }
   /* 电脑版工作台把可读的概况与趋势带回首屏，不缩小主要操作。 */
   @media (min-width: 1024px) and (hover: hover) and (pointer: fine) {
@@ -444,5 +495,24 @@ useAccountAwareData(loadAll)
     .d-c:nth-child(2) { border-right: 0; }
     .d-c:nth-child(-n+2) { border-bottom: 1px dashed var(--border-color); }
   }
+}
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .workbench-next { margin-bottom: var(--spacing-4); }
+  .workbench-next h2 { margin: 0 0 var(--spacing-2); font-size: 19px; }
+  .workbench-next-action {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: var(--spacing-3);
+    padding: var(--spacing-3);
+    background: var(--primary-lighter);
+    border: 1px solid var(--border-light);
+    border-inline-start: var(--spacing-1) solid var(--action-fill);
+    border-radius: var(--radius-md);
+  }
+  .workbench-next-action strong { font-size: 16px; }
+  .workbench-next-action p { margin: var(--spacing-1) 0 0; color: var(--text-secondary); }
+  .workbench-next .workbench-shortcuts { margin-top: var(--spacing-2); }
+  .workbench-todos-link { color: var(--primary); }
+  .workbench-todos-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .workbench-hero { min-block-size: 0; margin-block-end: var(--spacing-4); }
 }
 </style>

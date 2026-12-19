@@ -49,6 +49,9 @@
     </el-table>
 
     <el-dialog v-model="editVisible" title="编辑说明草稿" width="760px" destroy-on-close>
+      <FlowGuidance title="先核对说明引用的报告期间与依据">
+        这里编辑的是草稿。确认后只能新增修订，不改变账内金额或税务申报状态。
+      </FlowGuidance>
       <el-form label-position="top">
         <el-form-item label="标题">
           <el-input v-model="editForm.title" maxlength="200" show-word-limit />
@@ -68,6 +71,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from './FlowGuidance.vue'
 import { reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -127,7 +131,10 @@ async function saveEdit() {
 async function confirm(row) {
   try {
     await ElMessageBox.confirm(
-      '确认后不可修改，只能新增修订。确认不改变账务数字或外部申报状态，确定继续？',
+      [
+        '确认后，本份说明不能再改。需要更正时，请新增修订。',
+        '不会改变账务数字，也不会提交外部申报。',
+      ].join('\n'),
       '确认说明草稿', { confirmButtonText: '确认', cancelButtonText: '取消', type: 'warning' },
     )
   } catch {
@@ -146,7 +153,7 @@ async function confirm(row) {
 
 async function archive(row) {
   try {
-    await ElMessageBox.confirm('归档后该说明不再作为当前说明使用，原记录仍保留。确定归档？',
+    await ElMessageBox.confirm('归档后，不再使用这份说明。\n原记录仍保留，不会删除。',
       '归档说明草稿', { confirmButtonText: '归档', cancelButtonText: '取消', type: 'warning' })
   } catch {
     return

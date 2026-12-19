@@ -121,6 +121,10 @@
     </el-alert>
 
     <template #footer>
+      <div v-if="desktopVisuals && !resultSummary" class="order-review" data-testid="no-invoice-review">
+        <span><strong>提交前核对</strong> · {{ subtotalLabel }} <strong>¥{{ formatMoney(itemsTotal) }}</strong></span>
+        <span class="page-action-hint">核对业务日期、单据金额和{{ paymentStatusLabel }}；提交成功即入账，不是草稿。</span>
+      </div>
       <el-button @click="$emit('update:visible', false)">关闭</el-button>
       <el-button type="primary" :loading="submitting" @click="submit">提交</el-button>
     </template>
@@ -136,6 +140,9 @@ import { TAX_RATE_OPTIONS } from '../constants/taxRates'
 import { formatMoney } from '../utils/format'
 import NumberInput from './NumberInput.vue'
 import { today } from '../utils/date'
+import { useDesktopVisuals } from '../composables/useDesktopVisuals'
+
+const desktopVisuals = useDesktopVisuals()
 import { handleError } from '../utils/errorHandler'
 import ordersApi from '../api/orders'
 import {
@@ -307,4 +314,11 @@ defineExpose({ form, idempotencyKey, submit, addItem, removeItem, showTaxRate, t
 .items-footer { margin-top: 8px; display: flex; justify-content: space-between; align-items: center; }
 .items-total { font-weight: 600; color: var(--el-color-primary); }
 .result-lines { margin-top: 6px; font-size: 13px; }
+.order-review {
+  display: grid;
+  gap: var(--spacing-1);
+  text-align: start;
+  margin-bottom: var(--spacing-2);
+}
+.order-review > span:first-child { color: var(--text-primary); }
 </style>

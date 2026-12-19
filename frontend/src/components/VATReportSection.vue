@@ -10,7 +10,7 @@
       </el-radio-group>
     </div>
 
-    <FilterBar v-if="reportType === 'quarterly'" @search="getTaxReport" @reset="resetFilters">
+    <FilterBar v-if="reportType === 'quarterly'" hint="按季度查建议值与本季发票；实际申报看对应申报记录。" @search="getTaxReport" @reset="resetFilters">
       <el-select v-model="quarterYear" placeholder="年份" style="width:120px">
         <el-option v-for="year in years" :key="year" :label="year" :value="year" />
       </el-select>
@@ -18,7 +18,7 @@
         <el-option v-for="q in vatQuarters" :key="q" :label="quarterLabel(q)" :value="String(q)" />
       </el-select>
     </FilterBar>
-    <FilterBar v-else @search="getMonthlyTaxReport" @reset="resetFilters">
+    <FilterBar v-else hint="选择月份后查询；结果上写的是实际已经读取的期间。" @search="getMonthlyTaxReport" @reset="resetFilters">
       <el-select v-model="monthYear" placeholder="年份" style="width:120px">
         <el-option v-for="year in years" :key="year" :label="year" :value="year" />
       </el-select>
@@ -29,9 +29,8 @@
 
     <div v-if="taxReport" class="vat-report">
       <div class="vat-report-title">
-        <span v-if="reportType === 'quarterly'">{{ quarterYear }}年第{{ quarter }}季度增值税报表</span>
-        <span v-else>{{ monthYear }}年{{ month }}月增值税报表</span>
-        <span class="vat-period">{{ taxReport.period_start }} ~ {{ taxReport.period_end }}</span>
+        <span>增值税报表</span>
+        <span class="vat-period">已查询：{{ taxReport.period_start }} ~ {{ taxReport.period_end }}</span>
       </div>
 
       <el-table :data="tableData" style="width:100%" :show-header="false">

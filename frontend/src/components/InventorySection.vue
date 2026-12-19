@@ -1,6 +1,6 @@
 <template>
   <div>
-    <FilterBar @search="onSearch" @reset="onReset">
+    <FilterBar hint="这里只查库存和盘点。实际采购到货从采购单处理，不用盘点替代入库。" @search="onSearch" @reset="onReset">
       <el-input v-model="searchKeyword" placeholder="搜索商品名称/编码" clearable style="width:220px" @clear="onSearch" @keyup.enter="onSearch">
         <template #prefix><el-icon><Search /></el-icon></template>
       </el-input>
@@ -56,6 +56,9 @@
     </div>
 
     <el-dialog v-model="adjustVisible" title="库存盘点调整" width="450px" destroy-on-close>
+      <FlowGuidance data-testid="inventory-count-next" title="按实物盘点结果核对调整" check>
+        填的是盘点后的库存量，不是增加或减少几件；先复核当前数量，再填写差异原因。
+      </FlowGuidance>
       <el-form :model="adjustForm" label-width="0">
         <div class="inv-group" style="border-left-color:var(--warning);">
           <div class="inv-group-header"><span class="inv-group-tag" style="background:var(--warning-light);color:var(--warning);">盘点调整</span></div>
@@ -71,9 +74,11 @@
       <template #footer>
         <el-button @click="adjustVisible = false">取消</el-button>
         <el-popconfirm
-          :title="`确认将库存从 ${adjustForm.current_quantity} 调整为 ${adjustForm.quantity}？`"
-          confirm-button-text="确认"
-          cancel-button-text="取消"
+          :title="stockCountDecision(adjustForm)"
+          :width="308"
+          popper-class="decision-review-popper"
+          confirm-button-text="确认盘点"
+          cancel-button-text="继续核对"
           @confirm="handleAdjust"
         >
           <template #reference>
@@ -86,10 +91,12 @@
 </template>
 
 <script setup>
+import FlowGuidance from './FlowGuidance.vue'
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import productsApi from '../api/products'
 import { formatMoney } from '../utils/format'
+import { stockCountDecision } from '../utils/decisionCopy'
 import { handleError } from '../api/index'
 import { useCategories } from '../composables/useCategories'
 import { useAccountAwareData } from '../composables/useAccountAwareData'

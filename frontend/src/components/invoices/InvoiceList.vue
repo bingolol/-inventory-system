@@ -222,7 +222,7 @@ function handleAction(key, row) {
       emit('view-original', row.related_original_invoice_id)
       break
     case 'certify':
-      emit('certify', row.id)
+      emit('certify', row)
       break
     case 'uncertify':
       emit('uncertify', row)

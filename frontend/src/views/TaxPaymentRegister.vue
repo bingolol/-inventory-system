@@ -5,14 +5,14 @@
       <span>所属期 {{ route.query.guidePeriod || '未带' }}</span>
     </div>
     <StatCards :items="[
-      { label: '登记行', value: registrations.length, color: 'primary' },
-      { label: '待核登记', value: pendingCount, color: 'warning' },
-      { label: '未匹配差异', value: unmatchedCount, color: 'danger' }
+      { label: '登记行', value: listExpected ? registrations.length : '未取得', color: 'primary' },
+      { label: '待核登记', value: listExpected ? pendingCount : '未取得', color: 'warning' },
+      { label: '未匹配差异', value: unmatchedCount ?? '未取得', color: 'danger' }
     ]" />
 
     <el-card shadow="never" class="register-card">
       <template #header>
-        <PageHeader title="税务缴款登记">
+        <PageHeader title="税务缴款登记" description="先按所属期找原登记，再核实日期与凭据；登记事实不生成付款或凭证。">
           <template #actions>
             <el-button size="small" type="primary" @click="openCreate">登记缴款</el-button>
             <el-button size="small" @click="refresh">刷新</el-button>
@@ -29,7 +29,12 @@
         已按税款所属期「{{ periodFilter }}」过滤
         <el-button size="small" link @click="clearPeriodFilter">清除过滤</el-button>
       </p>
-      <el-table :data="registrations" stripe v-loading="loading" empty-text="暂无缴款登记">
+      <el-table :data="registrations" stripe>
+        <template #empty>
+          <ReadFeedback :status="registerResource.status.value" :empty="registerResource.empty.value"
+            error-text="缴款登记没读到，不能当作没有登记。" empty-text="当前查询没有缴款登记。"
+            @retry="refresh" />
+        </template>
         <el-table-column prop="id" label="#" width="60" />
         <el-table-column label="税种" width="100">
           <template #default="{ row }">{{ taxTypeLabel(row.tax_type) }}</template>
@@ -85,11 +90,14 @@
 
     <el-card shadow="never" class="register-card">
       <template #header><PageHeader title="期末税务差异（申报 vs 实缴）" /></template>
-      <TaxPaymentDifferenceBlock @loaded="onDiffLoaded" />
+      <TaxPaymentDifferenceBlock @loaded="onDiffLoaded" @unavailable="onDiffLoaded(null)" />
     </el-card>
 
     <el-dialog v-model="dialogVisible" :title="editingId ? '核实订正（填值即移出待核）' : '登记缴款'"
                width="560px" :close-on-click-modal="false">
+      <FlowGuidance data-testid="tax-register-next" :title="editingId ? '核实已有登记的待核项目' : '登记已经发生的缴款事实，不再次付款'" check>
+        请按真实单据分别确认税款所属期、税务查询和个人付款日期。证据缺失保留待核，不替换任一日期。
+      </FlowGuidance>
       <el-form :model="form" label-width="110px">
         <FormGroup title="缴款事实" color="primary">
           <FormField label="税种" label-width="110px">
@@ -147,6 +155,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 // 税务缴款登记页（#289）：事实层 CRUD + 三口径差异展示。只展示不调平。
 import { ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -166,6 +175,10 @@ import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
 import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
+import ReadFeedback from '../components/ReadFeedback.vue'
+import { useAccountStore } from '../stores/account'
+import { httpReadResource } from '../composables/readAdapters'
+import { RESOURCE_SUCCESS } from '../composables/readResource'
 
 // 缴款税种值集与标签唯一出处 /api/enums 的 payment_tax_type 域（#374）：
 // 前端不维护本地税种表，知识域 knowledge_tax_type 是另一个命名空间，不合并。
@@ -194,15 +207,14 @@ const EMPTY_FORM = {
   date_relation_note: '',
 }
 
-const loading = ref(false)
 const saving = ref(false)
-const registrations = ref([])
+const accountStore = useAccountStore()
 const dialogVisible = ref(false)
 const editingId = ref(null)
-const unmatchedCount = ref(0)
+const unmatchedCount = ref(null)
 const form = ref({ ...EMPTY_FORM })
 
-const onDiffLoaded = summary => { unmatchedCount.value = summary?.unmatched ?? 0 }
+const onDiffLoaded = summary => { unmatchedCount.value = summary?.unmatched ?? null }
 
 // 链接参数 ?period= 进入期间筛选（后端 /tax/payment-registrations 支持 tax_period 过滤）；
 // 路由参数变化（含清除过滤）时跟随并重新拉取
@@ -221,15 +233,16 @@ const clearPeriodFilter = () => {
 const pendingCount = computed(() => registrations.value.filter(
   row => row.verification_status === 'pending' || row.date_relation_status === 'pending').length)
 
-const fetchData = async () => {
-  loading.value = true
-  try {
-    const rows = await getPaymentRegistrations(
-      periodFilter.value ? { tax_period: periodFilter.value } : {})
-    registrations.value = fromRegistrationRows(rows)
-  } catch (e) { handleError(e, { defaultMsg: '加载缴款登记失败' }) }
-  finally { loading.value = false }
-}
+const registerResource = httpReadResource({
+  request: () => getPaymentRegistrations(periodFilter.value ? { tax_period: periodFilter.value } : {}),
+  key: () => `${accountStore.currentAccountId}|${periodFilter.value}`,
+  decode: fromRegistrationRows,
+  isEmpty: rows => rows.length === 0,
+  label: '缴款登记',
+})
+const listExpected = computed(() => registerResource.status.value === RESOURCE_SUCCESS)
+const registrations = computed(() => listExpected.value ? registerResource.data.value : [])
+const fetchData = () => registerResource.reload()
 
 const refresh = () => fetchData()
 useAccountAwareData(fetchData)

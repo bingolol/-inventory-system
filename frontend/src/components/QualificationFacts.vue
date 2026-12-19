@@ -1,5 +1,8 @@
 <template>
-  <el-dialog v-model="visible" title="期间资格资料（小型微利）" width="980px" top="4vh" @open="onOpen">
+  <el-dialog v-model="visible" title="期间资格资料（小型微利）" :width="desktopVisuals ? 'min(1180px, calc(100vw - 48px))' : '980px'" top="4vh" @open="onOpen">
+    <FlowGuidance title="先选事实所属期和表单口径，再核对应原件" check>
+      年度与季度事实分别记录；不拿账本设置中的当前参考值补历史数据。
+    </FlowGuidance>
     <p class="qual-intro">按所属期登记小型微利资格资料（申报表原值），资格判定按「所属期 + 口径」取数；
     这里的人数/资产是期间事实，与账本设置里的参考值互不替代。缺项保持待核，系统不用 0 顶替。</p>
 
@@ -64,6 +67,9 @@
 
     <!-- 新增/编辑表单 -->
     <el-dialog v-model="formVisible" :title="form.fact_id ? '编辑资格事实行' : '新增资格事实行'" width="640px" append-to-body>
+      <FlowGuidance data-testid="qualification-fact-next" title="从原表抄这期实际数值和单位" check>
+        人数、资产金额或单位不明确时保持待核；不要用零代替缺项，来源位置按原件填写。
+      </FlowGuidance>
       <el-form label-width="108px">
         <el-form-item label="口径" required>
           <el-radio-group v-model="form.caliber">
@@ -134,6 +140,8 @@
 </template>
 
 <script setup>
+import { useDesktopVisuals } from '../composables/useDesktopVisuals'
+import FlowGuidance from './FlowGuidance.vue'
 import { computed, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import qualificationApi from '../api/qualification'
@@ -146,6 +154,7 @@ import { handleError } from '../utils/errorHandler'
 const accountStore = useAccountStore()
 const enumsStore = useEnumsStore()
 
+const desktopVisuals = useDesktopVisuals()
 const visible = ref(false)
 const saving = ref(false)
 const statusLoading = ref(false)
@@ -302,8 +311,13 @@ async function save() {
 async function remove(row) {
   try {
     await ElMessageBox.confirm(
-      `确定删除 ${periodText(row)}（${caliberLabel(row.caliber)}）这条资格事实行吗？`,
-      '删除资格事实行', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+      [
+        `所属期：${periodText(row)}（${caliberLabel(row.caliber)}）`,
+        `来源：${[row.source_file, row.source_location].filter(Boolean).join(' · ') || '未登记'}`,
+        '仅删除账本里的这条资格资料，不删除原文件或凭证。',
+        '该期间的资格依据可能需重新核对。',
+      ].join('\n'),
+      '删除这条期间资格资料？', { type: 'warning', confirmButtonText: '删除此条', cancelButtonText: '保留资料' })
   } catch {
     return
   }

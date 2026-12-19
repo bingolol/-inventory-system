@@ -3,11 +3,7 @@
     <div class="login-container">
       <div class="login-brand">
         <div class="brand-icon">
-          <svg viewBox="0 0 48 48" width="48" height="48">
-            <rect x="6" y="20" width="10" height="20" rx="2" fill="currentColor" opacity="0.7"/>
-            <rect x="19" y="12" width="10" height="28" rx="2" fill="currentColor" opacity="0.85"/>
-            <rect x="32" y="6" width="10" height="34" rx="2" fill="currentColor"/>
-          </svg>
+          <img class="login-magpie" src="/inventory-magpie.png" alt="" width="48" height="48" />
         </div>
         <h1 class="brand-title">进销存管理系统</h1>
         <p class="brand-desc">库存 · 采购 · 销售 · 财务 一体化管理</p>
@@ -26,7 +22,7 @@
             <el-icon :size="28" color="#409EFF"><CircleCheckFilled /></el-icon>
             <div>
               <h3 class="setup-title">欢迎使用</h3>
-              <p class="setup-desc">首次使用，请创建管理员账号</p>
+              <p class="setup-desc">仅新系统需要创建管理员。首次初始化，不是登录已有账本。</p>
             </div>
           </div>
 
@@ -110,6 +106,9 @@
         </template>
 
         <template v-else>
+          <FlowGuidance data-testid="login-existing-next" title="登录已有系统">
+            用原有账号进入；公共电脑不要勾选「记住我」。
+          </FlowGuidance>
           <el-form ref="formRef" :model="form" :rules="rules" @submit.prevent="handleLogin">
             <el-form-item prop="username">
               <el-input
@@ -168,6 +167,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { ref, reactive, shallowRef, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
@@ -338,6 +338,7 @@ async function handleLogin() {
   margin-bottom: 32px;
 }
 
+.login-magpie { display: block; border-radius: var(--radius-sm); }
 .brand-icon {
   display: inline-flex;
   align-items: center;
@@ -477,5 +478,52 @@ async function handleLogin() {
 }
 .fade-enter-from, .fade-leave-to {
   opacity: 0;
+}
+
+/* 桌面进入系统前是一张独立的登录页，不展示尚不能使用的业务按钮。 */
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .login-page {
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: var(--spacing-5);
+    background: var(--bg-page);
+  }
+  .login-container {
+    display: grid;
+    grid-template-columns: minmax(220px, .8fr) minmax(350px, 1.2fr);
+    gap: clamp(var(--spacing-5), 5vw, 72px);
+    align-items: center;
+    inline-size: min(100%, 860px);
+    padding: clamp(var(--spacing-4), 4vw, 56px);
+    border: 1px solid var(--paper-edge);
+    border-radius: var(--radius-md);
+    background: var(--paper-sheet);
+    box-shadow: var(--paper-imprint);
+  }
+  .login-brand { text-align: start; margin: 0; }
+  .brand-icon {
+    inline-size: 92px;
+    block-size: 92px;
+    background: transparent;
+    box-shadow: none;
+    justify-content: flex-start;
+  }
+  .login-magpie { inline-size: 92px; block-size: 92px; }
+  .brand-title, .setup-title { color: var(--text-primary); }
+  .brand-title { font-size: clamp(22px, 3vw, 34px); letter-spacing: .035em; }
+  .brand-desc, .setup-desc, .login-hint, .loading-state { color: var(--text-secondary); }
+  .login-hint code { color: var(--primary); background: var(--bg-elevated); overflow-wrap: anywhere; }
+  .login-card { background: var(--bg-card) !important; border-color: var(--border-light) !important; }
+  .login-card :deep(.el-input__wrapper) { background: var(--bg-card); border-color: var(--border-color); }
+  .login-card :deep(.el-input__wrapper:hover) { border-color: var(--primary); }
+  .login-card :deep(.el-input__wrapper.is-focus) { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+  .login-card :deep(.el-input__inner) { color: var(--text-primary); }
+  .login-card :deep(.el-input__inner::placeholder),
+  .login-card :deep(.el-input__prefix), .login-card :deep(.el-checkbox__label) { color: var(--text-secondary); }
+  .setup-header { border-color: var(--border-light); }
+  @media (max-width: 900px) {
+    .login-container { max-inline-size: 480px; grid-template-columns: minmax(0,1fr); gap: var(--spacing-4); }
+    .brand-icon, .login-magpie { inline-size: 64px; block-size: 64px; }
+  }
 }
 </style>

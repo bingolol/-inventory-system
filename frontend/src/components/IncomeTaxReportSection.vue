@@ -1,6 +1,6 @@
 <template>
   <div v-loading="loading">
-    <FilterBar @search="getReport" @reset="resetFilters">
+    <FilterBar hint="先按季度查估算，再核对资质与实际报送材料；这里不是缴款凭据。" @search="getReport" @reset="resetFilters">
       <el-select v-model="year" placeholder="年份" style="width:120px">
         <el-option v-for="y in years" :key="y" :label="y" :value="y" />
       </el-select>
@@ -14,7 +14,7 @@
       <div class="it-hero">
         <div class="it-hero-top">
           <div class="it-hero-title">企业所得税</div>
-          <span class="it-period">{{ year }}年第{{ quarter }}季度</span>
+          <span class="it-period">已查询 {{ r.queryYear }} 年第 {{ r.queryQuarter }} 季度</span>
         </div>
         <div class="it-hero-main">
           <div class="it-hero-number">
@@ -122,7 +122,11 @@ const { years, year, quarter, quarters, ready, reset } = useReportYears(0, {
 // 所得税季度估算报表：读取走取数资源，失败与「还没查询」严格分开。
 // 解码只校验「税额字段确实下发了」（缺键说明契约漂移），整包原样保留给模板消费。
 const reportResource = httpReadResource({
-  request: () => invoicesApi.getIncomeTaxReport(year.value, quarter.value).then(fromIncomeTaxReport),
+  request: async () => {
+    const queryYear = year.value, queryQuarter = quarter.value
+    const raw = fromIncomeTaxReport(await invoicesApi.getIncomeTaxReport(queryYear, queryQuarter))
+    return raw ? { ...raw, queryYear, queryQuarter } : raw
+  },
   decode: (raw) => {
     if (!('tax_amount' in raw)) {
       throw new DecodeError('所得税报表响应缺少字段 tax_amount')

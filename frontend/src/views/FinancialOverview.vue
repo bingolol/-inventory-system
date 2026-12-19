@@ -1,6 +1,7 @@
 <template>
   <div class="fo" v-loading="loading">
-    <div class="page-title-row"><span class="page-title">财务总览</span></div>
+    <PageHeader title="财务总览" description="先看关心的指标，再从卡片上的入口核对其原报表或清单。" />
+    <p v-if="desktopVisuals" class="page-action-hint fo-dates">资产负债截至 {{ formatDate(reportDate) }} · 损益与现金流：{{ profitLoss.period || '本月' }} · 金额单位：元</p>
     <el-alert v-if="loadErrors" type="warning" :closable="false" show-icon style="margin-bottom:12px;">
       <template #title>
         部分数据加载失败，<el-button type="primary" link @click="loadAll">点击重试</el-button>
@@ -11,16 +12,16 @@
     <div class="fo-row">
       <KpiCard label="别人欠我" :value="displayMoney(bs?.accounts_receivable)" data-field="accounts_receivable" color="var(--primary)" border-color="var(--primary)" hint="应收账款 · 查看往来 →" clickable @click="router.push('/finance/receivable/aging')" />
       <KpiCard label="我欠别人" :value="displayMoney(bs?.accounts_payable)" data-field="accounts_payable" color="var(--danger)" border-color="var(--danger)" hint="应付账款 · 查看往来 →" clickable @click="router.push('/finance/receivable/aging')" />
-      <KpiCard label="本月净利润" :value="displayMoney(profitLoss.net_profit)" data-field="net_profit" color="var(--success)" border-color="var(--success)" hint="利润总额 − 所得税费用 · 查看利润表 →" clickable @click="router.push('/financial-reports')" />
+      <KpiCard label="本月净利润" :value="displayMoney(profitLoss.net_profit)" data-field="net_profit" color="var(--success)" border-color="var(--success)" hint="利润总额 − 所得税费用 · 查看利润表 →" clickable @click="openIncomeStatement()" />
       <KpiCard label="库存资金" :value="displayMoney(inventory.total_stock_value)" data-field="inventory_value" color="var(--warning)" border-color="var(--warning)" clickable @click="router.push('/inventory-goods')">
         <template #default>
-          <div class="fo-ms">{{ unitText(inventory.total_quantity, '件') }} · {{ alertText }} · 查看库存 →</div>
+          <span class="fo-ms">{{ unitText(inventory.total_quantity, '件') }} · {{ alertText }} · 查看库存 →</span>
         </template>
       </KpiCard>
     </div>
 
     <!-- Row 2: health -->
-    <div class="fo-bh"><span class="fo-bt">财务健康度</span><span class="fo-bl" @click="router.push('/financial-reports')">查看资产负债表 →</span></div>
+    <div class="fo-bh"><span class="fo-bt">财务健康度</span><el-button link type="primary" @click="openBalanceSheet">查看资产负债表 →</el-button></div>
     <div class="fo-row">
       <div class="fo-metric" v-for="m in health" :key="m.label">
         <div class="fo-ml">{{ m.label }}</div>
@@ -33,7 +34,7 @@
     </div>
 
     <!-- Row 3: Balance sheet -->
-    <div class="fo-bh"><span class="fo-bt">资产负债摘要</span><span class="fo-bl" @click="router.push('/financial-reports')">查看资产负债表 →</span></div>
+    <div class="fo-bh"><span class="fo-bt">资产负债摘要</span><el-button link type="primary" @click="openBalanceSheet">查看资产负债表 →</el-button></div>
     <div class="fo-tri">
       <div class="fo-tc"><div class="fo-th" style="color:var(--primary);">资产</div>
         <div class="fo-tr"><span>货币资金</span><span class="fo-tv" data-field="monetary_funds">{{ displayMoney(bs?.monetary_funds) }}</span></div>
@@ -59,7 +60,7 @@
     <div class="fo-quad">
       <div class="fo-qb fo-clickable" @click="router.push('/period-end-tax')"><div class="fo-qh">增值税 <span class="fo-ql-link">查看税务 →</span></div><div class="fo-qr"><span class="fo-ql">应纳税额</span><span class="fo-qv c-danger" data-field="vat_payable">{{ displayMoney(tax.vat_payable) }}</span></div></div>
       <div class="fo-qb fo-clickable" @click="router.push('/period-end-tax')"><div class="fo-qh">企业所得税 <span class="fo-ql-link">查看税务 →</span></div><div class="fo-qr"><span class="fo-ql">应纳税额</span><span class="fo-qv c-warning" data-field="income_tax_amount">{{ displayMoney(tax.income_tax_payable) }}</span></div></div>
-      <div class="fo-qb fo-clickable" @click="router.push('/financial-reports')"><div class="fo-qh">利润速览 <span class="fo-ql-link">查看利润表 →</span></div><div class="fo-qr"><span class="fo-ql">营业收入</span><span class="fo-qv" data-field="revenue">{{ displayMoney(profitLoss.total_revenue) }}</span></div><div class="fo-qr"><span class="fo-ql">净利润</span><span class="fo-qv c-success" data-field="net_profit">{{ displayMoney(profitLoss.net_profit) }}</span></div></div>
+      <div class="fo-qb fo-clickable" @click="openIncomeStatement()"><div class="fo-qh">利润速览 <span class="fo-ql-link">查看利润表 →</span></div><div class="fo-qr"><span class="fo-ql">营业收入</span><span class="fo-qv" data-field="revenue">{{ displayMoney(profitLoss.total_revenue) }}</span></div><div class="fo-qr"><span class="fo-ql">净利润</span><span class="fo-qv c-success" data-field="net_profit">{{ displayMoney(profitLoss.net_profit) }}</span></div></div>
       <div class="fo-qb fo-clickable" @click="router.push('/cash-flows')"><div class="fo-qh">现金流量 <span class="fo-ql-link">查看现金流量表 →</span></div><div class="fo-qr"><span class="fo-ql">净现金流</span><span class="fo-qv" :class="cashFlow?.net_cash_flow == null ? '' : (cashFlow.net_cash_flow >= 0 ? 'c-success' : 'c-danger')" data-field="net_cash_flow">{{ displayMoney(cashFlow?.net_cash_flow) }}</span></div></div>
     </div>
 
@@ -93,13 +94,18 @@ import { metricText, unitText as unitOf } from '../utils/metricText'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useFinancialOverview } from '../composables/useDashboardData'
 import KpiCard from '../components/KpiCard.vue'
+import PageHeader from '../components/PageHeader.vue'
+import { useDesktopVisuals } from '../composables/useDesktopVisuals'
 
 const router = useRouter()
+const desktopVisuals = useDesktopVisuals()
+const openBalanceSheet = () => router.push({ path: '/financial-reports', query: { tab: 'balance-sheet' } })
+const openIncomeStatement = () => router.push({ path: '/financial-reports', query: { tab: 'income-statement' } })
 // 端点组合、键名翻译、null 三态与错误归并都在 composable 里；本页只负责摆放（#355）。
 // 四个指标与工作台共用同一套取数与同一份键名映射，改名不会再出现「改一处漏一处」。
 const {
   loading, loadErrors, balanceSheet, openingBalanceExists, cashFlow, expenses, expenseItems,
-  inventory, tax, profitLoss, alerts, errors, loadAll, loadExpenses
+  inventory, tax, profitLoss, alerts, errors, reportDate, loadAll, loadExpenses
 } = useFinancialOverview()
 
 const bs = computed(() => balanceSheet.value)
@@ -187,4 +193,13 @@ useAccountAwareData(loadAll)
 .c-danger { color: var(--danger); }
 .c-success { color: var(--success); }
 .c-warning { color: var(--warning); }
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .fo-dates { margin-bottom: var(--spacing-3); }
+  .fo-bt { font-size: 16px; }
+  .fo-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--spacing-2); }
+  .fo-row > * { min-inline-size: 0; }
+}
+@media (min-width: 761px) and (max-width: 1000px) and (hover: hover) and (pointer: fine) {
+  .fo-row, .fo-quad { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 </style>

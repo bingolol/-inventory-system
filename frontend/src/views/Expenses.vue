@@ -8,7 +8,7 @@
 
     <el-card shadow="never">
       <template #header>
-        <PageHeader title="费用管理">
+        <PageHeader title="费用管理" description="找费用用年份筛选；已经付过的钱应登记在对应费用上，不要重新新增一笔费用。">
           <template #actions>
             <el-button @click="planDialogVisible = true">周期费用计划</el-button>
             <el-button type="primary" @click="openCreateDialog">
@@ -19,7 +19,7 @@
       </template>
       <RecurringExpenseGaps ref="gapsRef" :period="gapPeriod" class="gaps-box" />
 
-      <FilterBar @search="searchExpenses" @reset="resetFilter">
+      <FilterBar hint="筛选合计只包括筛选里的未冲红记录，不等于实际付款总额。" @search="searchExpenses" @reset="resetFilter">
         <el-select v-model="filterForm.year" placeholder="年份" clearable style="width:120px;">
           <el-option v-for="y in years" :key="y" :label="y" :value="y" />
         </el-select>
@@ -95,6 +95,10 @@
     </el-card>
 
     <el-dialog v-model="dialogVisible" :title="currentExpenseId?'编辑费用':'新增费用'" width="500px">
+      <FlowGuidance :title="currentExpenseId ? '更正这条费用' : '先核对费用事实'" check>
+        {{ currentExpenseId ? '核对日期、用途和金额。若要登记实际付款，请回到费用列表找到这条记录。'
+          : '公司账户方式先登记费用和应付，不从银行扣款；若实际由个人垫付，请填写真实垫付人。' }}
+      </FlowGuidance>
       <el-form :model="expenseForm" :rules="expenseRules" ref="expenseFormRef" label-width="0">
         <FormGroup title="费用信息" color="primary">
           <FormField label="日期" prop="expense_date"><el-date-picker v-model="expenseForm.expense_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
@@ -118,6 +122,9 @@
     </el-dialog>
 
     <el-dialog v-model="paymentDialogVisible" title="费用付款" width="460px">
+      <FlowGuidance data-testid="expense-payment-next" title="确认前核对这笔实际付款" check>
+        先核对原费用、实付金额与付款日期，再选实际出款方；这一步不是修改原费用金额。
+      </FlowGuidance>
       <el-form :model="paymentForm" :rules="paymentRules" ref="paymentFormRef" label-width="0" v-if="paymentTarget">
         <FormGroup :title="`费用 ${paymentTarget.category}, 金额 ¥${formatMoney(paymentTarget.amount)}`" color="danger">
           <FormField label="付款金额" prop="amount"><el-input v-model.number="paymentForm.amount" /></FormField>
@@ -134,6 +141,9 @@
     </el-dialog>
 
     <el-dialog v-model="planDialogVisible" title="周期费用计划" width="720px">
+      <FlowGuidance title="费用计划与已发生费用分开">
+        先找已有计划或检查缺口；计划用于后续核对，不要把计划金额当成已经支付。
+      </FlowGuidance>
       <div class="plan-hint">
         计划只用于提醒"这个月应该有没有这笔费用"，不会自动生成费用、凭证或银行流水；
         估计金额不是实付，补录仍走新增费用。
@@ -192,6 +202,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { ref, computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
@@ -389,12 +400,22 @@ async function createExpenseWithConfirm(data) {
     const error = e?.response?.data?.error
     if (error?.code !== 'EXPENSE_DUPLICATE_SUSPECTED') throw e
     const duplicateId = error.data?.expense_id
-    await ElMessageBox.confirm(
-      `检测到 ${error.data?.window_seconds ?? 60} 秒内已有一笔内容完全相同的费用（ID=${duplicateId}）。`
-        + '确认这是另一笔费用并继续创建吗？',
-      '疑似重复费用',
-      { type: 'warning', confirmButtonText: '确认创建', cancelButtonText: '取消' }
-    )
+    try {
+      await ElMessageBox.confirm(
+        [
+          `已有费用编号：${duplicateId}`,
+          `日期：${formatDate(data.expense_date)}　金额：¥${formatMoney(data.amount)}`,
+          `系统发现 ${error.data?.window_seconds ?? 60} 秒内有一笔相同内容。`,
+          '暂不新增会保留当前输入。要查原记录，请关闭表单后回费用列表。',
+        ].join('\n'),
+        '疑似重复费用',
+        { type: 'warning', confirmButtonText: '确为另一笔，创建', cancelButtonText: '暂不新增' },
+      )
+    } catch (reason) {
+      // 复用 CRUD 弹窗的主动取消约定；不写入、不显示虚假的“保存失败”。
+      if (reason === 'cancel' || reason === 'close') throw Object.assign(new Error('用户取消新增'), { cancelled: true })
+      throw reason
+    }
     return expensesApi.createExpense({
       ...data,
       request_id: newRequestId(),

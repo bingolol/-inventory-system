@@ -7,6 +7,9 @@
     title="红字发票录入"
     width="1100px"
   >
+    <FlowGuidance data-testid="red-invoice-next" title="选原蓝票，再核对发生了什么" check>
+      实物退货、仅金额折让、开票错误是不同业务；核对变更类型、发生日期和金额后，按实际需要选择底部操作。
+    </FlowGuidance>
     <el-form label-width="110px">
       <el-form-item label="原蓝票" required>
         <el-select
@@ -173,6 +176,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../FlowGuidance.vue'
 import { ref, reactive, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import invoicesApi from '../../api/invoices'

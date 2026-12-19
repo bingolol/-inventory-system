@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import ReportTraceDrawer from '../../src/components/ReportTraceDrawer.vue'
 import ReportRuleDetail from '../../src/components/ReportRuleDetail.vue'
 import { createReportExplanation, getReportTrace } from '../../src/api/reportFill'
@@ -35,6 +36,7 @@ const trace = {
       amount: '200.00', period: '2026-09-10', note: '房租付款',
     }],
   }],
+  difference: { amount: '0.00', reason: null },
   unexplained_balance: '0.00',
   unknowns: [],
   rules: [
@@ -144,17 +146,25 @@ const stubs = {
   'el-alert': { props: ['title'], template: '<div>{{ title }}<slot /></div>' },
 }
 
+const createTestRouter = () => createRouter({
+  history: createMemoryHistory(),
+  routes: [
+    { path: '/', component: { template: '<div />' } },
+    { path: '/finance/books', component: { template: '<div />' } },
+  ],
+})
+
 function render() {
   return mount(ReportTraceDrawer, {
     props: { modelValue: true, params },
-    global: { stubs, plugins: [createPinia()] },
+    global: { stubs, plugins: [createPinia(), createTestRouter()] },
   })
 }
 
 function renderWith(customParams) {
   return mount(ReportTraceDrawer, {
     props: { modelValue: true, params: customParams },
-    global: { stubs, plugins: [createPinia()] },
+    global: { stubs, plugins: [createPinia(), createTestRouter()] },
   })
 }
 
@@ -204,9 +214,37 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     expect(wrapper.vm.sourceSummary).toBe('其他应付款 200.00（房租付款）')
     expect(wrapper.vm.expandedPanels).toEqual([])
     expect(wrapper.text()).toContain('来源摘要')
-    expect(wrapper.text()).toContain('来源完整')
+    expect(wrapper.get('[data-testid="trace-unexplained"]').text()).toContain('组成项已对上')
+    expect(wrapper.find('[data-testid="trace-amount-difference"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="trace-rule-review"]').text()).toBe('规则有待核对')
+    expect(wrapper.get('[data-testid="trace-report-period"]').text()).toContain('2026-07-01 至 2026-09-30')
+    expect(wrapper.get('[data-testid="component-source-period"]').text()).toContain('2026-09-10')
     expect(wrapper.text()).toContain('复制到说明草稿')
     wrapper.unmount()
+  })
+
+  it('明确负差额保留原因，金额和来源未知时不误报为零或对上', async () => {
+    getReportTrace.mockResolvedValueOnce({
+      ...trace, unexplained_balance: '-5.50', coverage_status: 'partial',
+      difference: { amount: '-5.50', reason: '与已保存快照存在差额' },
+    })
+    const partial = render()
+    await flushPromises()
+    expect(partial.get('[data-testid="trace-unexplained"]').text()).toContain('有未解释差额')
+    expect(partial.get('[data-testid="trace-amount-difference"]').text()).toContain('-5.50 元')
+    expect(partial.get('[data-testid="trace-amount-difference"]').text()).toContain('与已保存快照存在差额')
+    partial.unmount()
+
+    getReportTrace.mockResolvedValueOnce({
+      ...trace, amount: null, unexplained_balance: null, coverage_status: 'unknown', components: [],
+      difference: { amount: null, reason: null },
+    })
+    const unknown = render()
+    await flushPromises()
+    expect(unknown.get('[data-testid="trace-at-a-glance"]').text()).toContain('待确认')
+    expect(unknown.get('[data-testid="trace-unexplained"]').text()).toContain('来源待核对')
+    expect(unknown.find('[data-testid="trace-amount-difference"]').exists()).toBe(false)
+    unknown.unmount()
   })
 
   it('复制到说明草稿提交 target-only 草稿并带规则、来源与变化解释', async () => {
@@ -390,6 +428,7 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     const block = wrapper.get('[data-testid="trace-row-source-links"]')
     expect(block.text()).toContain('记-2026-09-0012')
     expect(block.text()).not.toContain('#12')
+    expect(block.get('a').attributes('href')).toBe('/finance/books?tab=journal&move_id=12')
     wrapper.unmount()
   })
 
@@ -437,6 +476,22 @@ describe('数字下钻抽屉：摘要、展开与说明草稿', () => {
     expect(block.text()).toContain('普通发票')
     expect(block.text()).not.toContain('buyer')
     expect(block.text()).not.toContain('seller')
+    wrapper.unmount()
+  })
+
+  it('仅可读的凭证名没有有效编号时不冒充可点击链接', async () => {
+    getReportTrace.mockResolvedValue({
+      ...trace, source_links: [
+        { source_type: 'account_move', source_id: null, display_ref: '旧快照凭证' },
+        { source_type: 'account_move', source_id: '-1', display_ref: '未关联凭证' },
+      ],
+    })
+    const wrapper = render()
+    await flushPromises()
+    const sources = wrapper.get('[data-testid="trace-row-source-links"]')
+    expect(sources.text()).toContain('旧快照凭证')
+    expect(sources.text()).toContain('未关联凭证')
+    expect(sources.findAll('a')).toHaveLength(0)
     wrapper.unmount()
   })
 

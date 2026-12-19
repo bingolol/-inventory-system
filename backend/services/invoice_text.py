@@ -47,6 +47,7 @@ class _Candidates:
     def __init__(self, result):
         self.result = result
         self.candidates = {}
+        self.incomplete_invoice_no = False
 
     def offer(self, name, value, page, text):
         if value is None:
@@ -54,8 +55,16 @@ class _Candidates:
             return
         self.candidates.setdefault(name, []).append({'value': value, 'page': page, 'text': text})
 
+    def incomplete_number(self, page, text):
+        self.incomplete_invoice_no = True
+        warning = f'第{page}页发票号码不完整或有歧义，未自动选择：{text}'
+        if warning not in self.result['warnings']:
+            self.result['warnings'].append(warning)
+
     def consolidate(self):
         for name, values in self.candidates.items():
+            if name == 'invoice_no' and self.incomplete_invoice_no:
+                continue
             if len({entry['value'] for entry in values}) == 1:
                 self.result['fields'][name] = values[0]
             else:
@@ -107,7 +116,8 @@ def _visual_lines(spans):
     for y, x, piece, size in sorted(spans, key=lambda s: (-s[0], s[1])):
         for line in lines:
             if abs(line.y - y) <= max(1.5, size * 0.5):
-                line.spans.append((x, piece, size))
+                if (x, piece, size) not in line.spans:
+                    line.spans.append((x, piece, size))
                 break
         else:
             line = _VisualLine(y)
@@ -120,13 +130,28 @@ def _unparsed(result):
     result['_unparsed_details'] = result.get('_unparsed_details', 0) + 1
 
 
-def _parse_line_text(raw, page_no, box):
+def _invoice_number(value):
+    """Join only a complete eight-digit paper or twenty-digit electronic number."""
+    groups = re.findall(r'[0-9]+', value)
+    compact = ''.join(groups)
+    return compact if len(compact) in (8, 20) else None
+
+
+_INVOICE_NUMBER_RUN = r'([0-9]+(?:[ \t\u3000]+[0-9]+)*)'
+
+
+def _parse_line_text(raw, page_no, box, *, numbers=True, details=True):
     """一行文字套字段正则（传统文字流与重建视觉行共用）。"""
     line = re.sub(r'(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])', '', raw).strip()
     if not line:
         return
-    for number in re.findall(r'发票(?:号码|号)\s*[:：]?\s*(\d{8,20})(?!\d)', line):
-        box.offer('invoice_no', number, page_no, raw)
+    if numbers:
+        for fragment in re.findall(r'发票(?:号码|号)\s*[:：]?\s*' + _INVOICE_NUMBER_RUN, line):
+            number = _invoice_number(fragment)
+            if number is None:
+                box.incomplete_number(page_no, raw)
+            else:
+                box.offer('invoice_no', number, page_no, raw)
     for issued in re.finditer(r'开票日期\s*[:：]?\s*(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})', line):
         try:
             box.offer('issue_date', date(*map(int, issued.groups())).isoformat(), page_no, raw)
@@ -157,20 +182,25 @@ def _parse_line_text(raw, page_no, box):
             box.offer(field, _money(match[1]), page_no, raw)
     # 明细：右侧固定列（顺序正常的版式）；少于7个 token 的行可能是换行品名碎片，
     # 交由坐标路径按列锚点解析，这里不记失败。
+    if not details:
+        return
     tokens = raw.split()
     if line.startswith('*'):
-        if len(tokens) < 7:
+        if len(tokens) < 8:
+            _unparsed(box.result)
             return
         else:
             try:
                 rate = tokens[-2]
-                if rate.endswith('%'):
+                amount = _money(tokens[-3])
+                tax = _money(tokens[-1])
+                if rate.endswith('%') and amount is not None and tax is not None:
                     box.result.setdefault('_detail_rows', []).append({
                         'name': ' '.join(tokens[:-7]) or tokens[0],
                         'specification': tokens[-7], 'unit': tokens[-6],
                         'quantity': str(Decimal(tokens[-5])), 'unit_price': str(Decimal(tokens[-4].replace(',', ''))),
-                        'amount_without_tax': _money(tokens[-3]),
-                        'tax_rate': str(Decimal(rate[:-1]) / 100), 'tax_amount': _money(tokens[-1]),
+                        'amount_without_tax': amount,
+                        'tax_rate': str(Decimal(rate[:-1]) / 100), 'tax_amount': tax,
                         'page': page_no, 'text': raw,
                     })
                 else:
@@ -218,6 +248,8 @@ def _parse_detail_rows(lines, page_no, box):
     numeric_anchors = [(x, key) for x, key in anchors if key in ('quantity', 'unit_price', 'amount_without_tax', 'tax_rate', 'tax_amount')]
     # 表头各列 x 几乎重合（顺序版式整行绘制）时没有可用的列几何，交给传统路径
     if len({round(x, 1) for x, _key in numeric_anchors}) < 3:
+        for line in lines:
+            _parse_line_text(line.text(), page_no, box, numbers=False)
         return
     for line in lines:
         if not any(piece.startswith('*') for _x, piece, _s in line.spans):
@@ -238,7 +270,8 @@ def _parse_detail_rows(lines, page_no, box):
             elif not _HEADER_LABEL_RE.search(piece):
                 name_parts.append(piece)
         for other in lines:
-            if other is line or abs(other.y - line.y) > 16:
+            if (other is line or abs(other.y - line.y) > 16
+                    or any(piece.startswith('*') for _x, piece, _size in other.spans)):
                 continue
             for x, piece, _size in other.spans:
                 if piece.endswith('%'):
@@ -344,7 +377,7 @@ def _parse_visual(lines, page_no, box):
     _parse_detail_rows(lines, page_no, box)
 
     # 标签-值带配对：发票号码/开票日期的值常画在标签下方另一行
-    patterns = (('发票号码', 'invoice_no', r'(\d{8,20})(?!\d)'),
+    patterns = (('发票号码', 'invoice_no', _INVOICE_NUMBER_RUN),
                 ('开票日期', 'issue_date', r'(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})'))
     for label_text, field, pattern in patterns:
         for line in lines:
@@ -357,7 +390,8 @@ def _parse_visual(lines, page_no, box):
                     for vx, vpiece, _vs in other.spans:
                         if abs(vx - x) > 60:
                             continue
-                        match = re.search(pattern, vpiece)
+                        match = (re.fullmatch(pattern, vpiece) if field == 'invoice_no'
+                                 else re.search(pattern, vpiece))
                         if not match:
                             continue
                         if field == 'issue_date':
@@ -366,7 +400,11 @@ def _parse_visual(lines, page_no, box):
                             except ValueError:
                                 pass
                         else:
-                            box.offer(field, match.group(1), page_no, vpiece)
+                            number = _invoice_number(match.group(1))
+                            if number is None:
+                                box.incomplete_number(page_no, other.text())
+                            else:
+                                box.offer(field, number, page_no, other.text())
 
     # 合计：金额与"合/计"标签常分属相邻行（标签可能竖排单字），以金额行找标签
     # 价税合计（小写）：金额画在标签相邻行，按 y 带收拢
@@ -421,13 +459,19 @@ def extract_invoice_text(filename):
                 continue
             raw_text = page.extract_text() or ''
             result['pages'].append({'page': index, 'text': raw_text[:100000]})
+            lines = _visual_lines(_page_spans(page))
+            positioned_details = any(
+                piece.startswith('*') for line in lines for _x, piece, _size in line.spans
+            )
+            positioned_numbers = any(
+                re.search(r'发票(?:号码|号)', line.text()) for line in lines
+            )
             for raw in raw_text.splitlines():
-                _parse_line_text(raw, index, box)
-            spans = _page_spans(page)
-            if spans:
-                lines = _visual_lines(spans)
+                _parse_line_text(raw, index, box, numbers=not positioned_numbers,
+                                 details=not positioned_details)
+            if lines:
                 for line in lines:
-                    _parse_line_text(line.text(), index, box)
+                    _parse_line_text(line.text(), index, box, details=False)
                 _parse_visual(lines, index, box)
                 result['pages'][-1]['text'] = '\n'.join(line.text() for line in lines)[:100000]
     except Exception:
@@ -436,16 +480,8 @@ def extract_invoice_text(filename):
         return result
 
     box.consolidate()
-    rows = result.pop('_detail_rows', [])
-    seen = set()
-    items = []
-    for row in rows:
-        key = (row['name'], row['specification'], row['unit'], row['quantity'],
-               row['unit_price'], row['amount_without_tax'], row['tax_rate'], row['tax_amount'])
-        if key in seen:
-            continue
-        seen.add(key)
-        items.append(row)
+    # Detail identity is the physical page/line. Never compare prices or names across rows.
+    items = result.pop('_detail_rows', [])
     result['items'] = items
     unparsed_details = result.pop('_unparsed_details', 0)
     rates = {item['tax_rate'] for item in items if item.get('tax_rate')}

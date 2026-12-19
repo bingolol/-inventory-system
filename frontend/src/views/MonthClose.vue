@@ -9,7 +9,7 @@
 
     <el-card shadow="never">
       <template #header>
-        <PageHeader title="期末处理">
+        <PageHeader title="期末处理" description="先看同一期预检里的阻断和待核。执行会生成凭证并锁定期间，不是单纯跑一次查询。">
           <template #actions>
             <el-date-picker v-model="period" type="month" value-format="YYYY-MM" style="width:160px;" placeholder="选择月份" />
             <el-button type="danger" @click="handleMonthClose" :loading="monthClosing">执行月结</el-button>
@@ -51,7 +51,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -80,8 +80,16 @@ const canCloseColor = ref('warning')
 const incomeTaxNote = computed(() => lastResult.value?.income_tax_note
   || '小微资格待核：预计计提为参考值，不可据此过账；请补录从业人数与资产总额后重读预检')
 
+function markCardsPending() {
+  closedLabel.value = '待核对预检'
+  closedColor.value = 'warning'
+  canCloseLabel.value = '待核对预检'
+  canCloseColor.value = 'warning'
+}
+watch(period, markCardsPending)
+
 function syncCards(data) {
-  if (!data) return
+  if (!data) { markCardsPending(); return }
   closedLabel.value = data.closed_state?.label || '未知'
   closedColor.value = data.closed_state?.closed ? undefined : 'warning'
   canCloseLabel.value = data.can_close ? '可执行' : '存在阻断'
@@ -92,13 +100,13 @@ async function handleMonthClose() {
   if (!period.value) { ElMessage.warning('请先选择月结期间'); return }
   try {
     await ElMessageBox.confirm(
-      `确认执行 ${period.value} 月结？
-
-月结会生成折旧/摊销、税金计提与损益结转凭证，该期间凭证随即锁定。
-需要更正时走既有冲红重结流程（force 重跑），不直接修改已过账凭证。
-存在未结转项目成本时先提示确认；资格待核等硬阻断不会被确认绕过。
-
-请先看上方预检的阻断原因与待核事项。`,
+      [
+        `准备结账：${period.value}。`,
+        '点「执行月结」会生成折旧、摊销、税金计提和损益结转凭证。',
+        '月结后，该期间凭证会锁定。要更正，请走冲红重结。',
+        '未结转项目成本会单独提示；资格待核等硬阻断不会被跳过。',
+        '尚未核对完，请取消并查看预检。',
+      ].join('\n'),
       '月结确认',
       { confirmButtonText: '执行月结', cancelButtonText: '取消', type: 'warning' })
   } catch { return }

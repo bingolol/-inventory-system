@@ -5,7 +5,7 @@
       差额只展示来源，不自动补税、退税或抵减下期。
     </p>
 
-    <div v-if="focusActive" class="paydiff-focus" data-testid="paydiff-focus">
+    <div v-if="focusActive && reportReady" class="paydiff-focus" data-testid="paydiff-focus">
       <span v-if="focusMatched">已聚焦 {{ focusLabel }}：其余属期已隐藏。</span>
       <span v-else>没有找到 {{ focusLabel }} 的差异行，以下显示全部属期。</span>
       <el-button size="small" link @click="emit('clear-focus')">显示全部属期</el-button>
@@ -33,7 +33,12 @@
       </ul>
     </div>
 
-    <el-table :data="focusedRows" stripe v-loading="loading" empty-text="暂无申报或缴款记录">
+    <el-table :data="focusedRows" stripe>
+      <template #empty>
+        <ReadFeedback :status="differenceResource.status.value" :empty="differenceResource.empty.value"
+          error-text="缴款差异读取失败，不能判断是否匹配。" empty-text="查询未发现申报或缴款记录。"
+          @retry="fetchData" />
+      </template>
       <el-table-column label="税种" width="100">
         <template #default="{ row }">{{ row.tax_type_label }}</template>
       </el-table-column>
@@ -82,8 +87,11 @@
 // 税款缴款差异区块（#289）：三口径并列只展示，不调平、不改任何数字。
 // 申报侧缺快照显示「未知」而不是 0；登记行保留双日期与待核标记。
 // #296：222105 借方余额（缴款已入账、计提未核实）以「性质待核」警示区并列展示。
-import { ref, computed } from 'vue'
-import { handleError } from '../utils/errorHandler'
+import { computed } from 'vue'
+import ReadFeedback from './ReadFeedback.vue'
+import { useAccountStore } from '../stores/account'
+import { httpReadResource } from '../composables/readAdapters'
+import { decodeFields, RESOURCE_SUCCESS } from '../composables/readResource'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { getPaymentDifferences } from '../api/taxDeclaration'
 import { formatMoney } from '../utils/format'
@@ -112,10 +120,19 @@ const props = defineProps({
   tax: { type: String, default: '' },
 })
 
-const loading = ref(false)
-const rows = ref([])
-const notes = ref([])
-const debitBalance = ref(null)
+const accountStore = useAccountStore()
+const differenceResource = httpReadResource({
+  request: getPaymentDifferences,
+  key: () => accountStore.currentAccountId,
+  decode: raw => ({ ...raw, ...decodeFields(raw, { rows: 'array' }, { label: '缴款差异' }) }),
+  isEmpty: report => report.rows.length === 0,
+  label: '缴款差异',
+})
+const reportReady = computed(() => differenceResource.status.value === RESOURCE_SUCCESS)
+const report = computed(() => reportReady.value ? differenceResource.data.value : null)
+const rows = computed(() => report.value?.rows || [])
+const notes = computed(() => report.value?.notes || [])
+const debitBalance = computed(() => report.value?.income_tax_debit_balance || null)
 
 const summary = computed(() => ({
   rows: rows.value.length,
@@ -135,19 +152,13 @@ const focusedRows = computed(() => {
   return matched.length ? matched : rows.value
 })
 
-const emit = defineEmits(['loaded', 'clear-focus'])
+const emit = defineEmits(['loaded', 'unavailable', 'clear-focus'])
 defineExpose({ summary })
 
 const fetchData = async () => {
-  loading.value = true
-  try {
-    const data = await getPaymentDifferences()
-    rows.value = data?.rows || []
-    notes.value = data?.notes || []
-    debitBalance.value = data?.income_tax_debit_balance || null
-    emit('loaded', summary.value)
-  } catch (e) { handleError(e, { defaultMsg: '加载缴款差异失败' }) }
-  finally { loading.value = false }
+  emit('unavailable')
+  await differenceResource.reload()
+  if (reportReady.value) emit('loaded', summary.value)
 }
 
 useAccountAwareData(fetchData)

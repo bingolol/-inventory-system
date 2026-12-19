@@ -8,7 +8,7 @@
 
     <el-card shadow="never">
       <template #header>
-        <PageHeader title="项目成本台账">
+        <PageHeader title="项目成本台账" description="核金额进成本台账看来源；关联已有垫付与完工结转不是新增付款。">
           <template #actions>
             <el-button type="primary" @click="openCreateDialog">
               <el-icon><Plus /></el-icon> 新建项目
@@ -17,7 +17,7 @@
         </PageHeader>
       </template>
 
-      <FilterBar @search="loadList" @reset="resetFilter">
+      <FilterBar hint="找在建项目用状态筛选。未结转金额及其来源要在项目行里逐笔核对。" @search="loadList" @reset="resetFilter">
         <el-select v-model="filterStatus" placeholder="项目状态" clearable style="width:160px;">
           <el-option v-for="opt in enumsStore.projectStatusOptions" :key="opt.value"
             :label="opt.label" :value="opt.value" />
@@ -78,6 +78,9 @@
     <!-- 关联已有硬件垫付（#290）：无票、明细待核的历史硬件成本，只建立关联 -->
     <el-dialog v-model="hardwareDialogVisible" :title="`关联已有硬件垫付 - ${hardwareTarget?.name || ''}`"
       width="620px">
+      <FlowGuidance title="先找到已过账的垫付单" check>
+        建立项目归属，不重复新增付款或成本凭证。没有原始垫付单就先返回核实。
+      </FlowGuidance>
       <el-form :model="hardwareForm" :rules="hardwareRules" ref="hardwareFormRef" label-width="0">
         <FormGroup title="选择垫付单" color="warning">
           <FormField label="垫付单" label-width="90px" prop="personal_advance_id">
@@ -120,6 +123,9 @@
 
     <!-- 新建项目 -->
     <el-dialog v-model="createDialogVisible" title="新建项目" width="480px">
+      <FlowGuidance data-testid="project-create-next" title="先建立项目主档">
+        保存的是项目名称和状态，不等于归集成本或支付费用。
+      </FlowGuidance>
       <el-form :model="createForm" :rules="createRules" ref="createFormRef" label-width="0">
         <FormGroup title="项目主档" color="primary">
           <FormField label="项目名称" label-width="90px" prop="name">
@@ -142,6 +148,9 @@
 
     <!-- 发起完工结转 -->
     <el-dialog v-model="transferDialogVisible" :title="`完工结转 - ${transferTarget?.name || ''}`" width="520px">
+      <FlowGuidance title="确认这次结转的范围和日期" check>
+        这里结转该项目全部未结转成本。只处理某一笔，请回成本台账在对应明细行办。
+      </FlowGuidance>
       <el-form :model="transferForm" :rules="transferRules" ref="transferFormRef" label-width="0">
         <FormGroup title="结转范围" color="success">
           <div class="info-line">未结转成本：<b>{{ formatMoney(transferTarget?.unclosed_amount) }}</b></div>
@@ -155,7 +164,7 @@
         </FormGroup>
       </el-form>
       <div class="dialog-note">
-        一次结转该项目全部未结转归集行；只想结一部分请先在成本台账里勾选归集行。
+        一次结转该项目全部未结转归集行；只处理单笔请在成本台账对应归集行点「单独结转」。
       </div>
       <template #footer>
         <el-button @click="transferDialogVisible = false">取消</el-button>
@@ -166,6 +175,9 @@
     <!-- 成本台账抽屉 -->
     <el-drawer v-model="ledgerDrawerVisible" :title="`成本台账 - ${ledgerTarget?.name || ''}`" size="820px" direction="rtl">
       <div v-loading="ledgerLoading">
+        <FlowGuidance title="先核对归集行来源，再决定是否结转">
+          已经结转的行无需再操作；金额来源看本行单据和凭证列，不要重新登记付款。
+        </FlowGuidance>
         <div class="drawer-summary">
           <span>归集合计 {{ formatMoney(ledgerTotals.collected_total) }}</span>
           <span>已结转 {{ formatMoney(ledgerTotals.transferred_total) }}</span>
@@ -215,8 +227,8 @@
           </el-table-column>
         </el-table>
         <div class="table-note">
-          写「沿用…凭证」的归集行不再重复过账（成本凭证由那张单据自己承担）；写「本行新建凭证」的是这笔归集行另过一张。
-          标「明细及票据待核」的是无票硬件：设备名称与日期都是暂估口径，「一批」只是金额汇总，不代表已核实台数。
+          <p>写「沿用…凭证」的归集行不再重复过账；「本行新建凭证」才表示另过一张。</p>
+          <p>无票硬件标「明细及票据待核」时，名称与日期仍属暂估。「一批」只是金额汇总，不代表已核实台数。</p>
         </div>
 
         <h4 class="drawer-section">结转批次</h4>
@@ -224,6 +236,8 @@
           <template #empty><el-empty description="还没有结转批次" /></template>
           <el-table-column type="expand">
             <template #default="{ row }">
+              <div class="batch-review" data-testid="project-transfer-detail">
+                <p>批次 #{{ row.id }} · 已包含的归集明细，仅供查看</p>
               <el-table :data="row.entries" size="small" class="batch-detail">
                 <el-table-column label="归集行" min-width="90">
                   <template #default="scope">#{{ scope.row.entry_id }}</template>
@@ -237,6 +251,7 @@
                   <template #default="scope"><span class="money">{{ formatMoney(scope.row.amount) }}</span></template>
                 </el-table-column>
               </el-table>
+              </div>
             </template>
           </el-table-column>
           <el-table-column label="批次" min-width="80">
@@ -292,6 +307,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
@@ -563,4 +579,7 @@ useAccountAwareData(loadList)
 .drawer-section { margin:16px 0 8px; font-size:14px; color:var(--text-primary); }
 .batch-detail { margin:0 12px; }
 .pending-tag { margin-left:6px; }
+.batch-review { padding: var(--spacing-2) var(--spacing-3); }
+.batch-review p { margin: 0 0 var(--spacing-2); color: var(--text-secondary); line-height: 1.5; }
+.table-note p { margin-block: 4px; }
 </style>

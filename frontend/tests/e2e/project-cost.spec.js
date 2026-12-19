@@ -108,6 +108,13 @@ test.describe('项目成本台账页', () => {
 
     await row.locator('[data-testid="action-ledger"]').click()
     await expect(drawer).toContainText('已结转')
+    const batch = drawer.getByRole('row').filter({ has: page.getByTestId('action-reverse') })
+    await batch.locator('.el-table__expand-icon').click()
+    const breakdown = drawer.getByTestId('project-transfer-detail')
+    await expect(breakdown).toContainText('已包含的归集明细，仅供查看')
+    await expect(breakdown.locator('tbody tr')).toHaveCount(2)
+    await expect(breakdown.getByRole('cell', { name: '5,387.00', exact: true })).toBeVisible()
+    await expect(breakdown.getByRole('cell', { name: '200.00', exact: true })).toBeVisible()
     const reverse = drawer.locator('[data-testid="action-reverse"]')
     await expect(reverse).toBeVisible()
 

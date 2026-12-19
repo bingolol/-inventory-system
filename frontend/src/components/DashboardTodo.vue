@@ -61,13 +61,17 @@
         <form v-if="editing === item.key" @submit.prevent class="todo-form">
           <label>决定原因<input v-model="reason" aria-label="待办决定原因" required maxlength="2000" /></label>
           <el-button :loading="saving" :disabled="!reason.trim()" @click="decide(item.status === 'deferred' ? 'resume' : 'defer')">{{ item.status === 'deferred' ? '恢复处理' : '暂缓处理' }}</el-button>
-          <details><summary>登记已核对的期限依据</summary>
-            <label>凭证截止日期<input type="date" v-model="dueOn" aria-label="凭证截止日期" /></label>
-            <label>原始凭证与位置<input v-model="deadlineSource" aria-label="期限原始依据" maxlength="2000" /></label>
-            <label>凭证属期起<input type="date" v-model="deadlineStart" aria-label="期限依据属期起" /></label>
-            <label>凭证属期止<input type="date" v-model="deadlineEnd" aria-label="期限依据属期止" /></label>
-            <label>凭证适用身份<select v-model="deadlineTaxpayer" aria-label="期限依据适用身份"><option value="unverified">待核实</option><option value="small_scale">小规模纳税人</option><option value="general">一般纳税人</option></select></label>
-            <label><input type="checkbox" v-model="deadlineConfirmed" />已核对该事项、税种、属期和身份适用的凭证期限</label>
+          <details class="deadline-review">
+            <summary>登记已核对的期限依据</summary>
+            <p>先核对通知或原凭证，再记录页面、日期和适用属期。这里仅保存依据，不会申报、缴款或改账。</p>
+            <div class="deadline-fields">
+              <label>凭证截止日期<input type="date" v-model="dueOn" aria-label="凭证截止日期" /></label>
+              <label>适用身份<select v-model="deadlineTaxpayer" aria-label="期限依据适用身份"><option value="unverified">待核实</option><option value="small_scale">小规模纳税人</option><option value="general">一般纳税人</option></select></label>
+              <label>凭证属期起<input type="date" v-model="deadlineStart" aria-label="期限依据属期起" /></label>
+              <label>凭证属期止<input type="date" v-model="deadlineEnd" aria-label="期限依据属期止" /></label>
+              <label class="deadline-source">原始凭证与位置<input v-model="deadlineSource" aria-label="期限原始依据" maxlength="2000" /></label>
+            </div>
+            <label class="deadline-check"><input type="checkbox" v-model="deadlineConfirmed" />已核对该事项、税种、属期和身份适用的凭证期限</label>
             <el-button :loading="saving" :disabled="!dueOn || !deadlineSource.trim() || !reason.trim() || !deadlineConfirmed" @click="decide('set_deadline')">保存期限依据</el-button>
           </details>
         </form>
@@ -214,7 +218,19 @@ async function decide(action) {
   } finally { saving.value = false }
 }
 useAccountAwareData(load)
-watchEffect(() => emit('state', { loading: loading.value, error: !!error.value || noAccount.value, count: items.value.filter(item => item.status !== 'deferred').length }))
+watchEffect(() => {
+  const remaining = items.value.filter(item => item.status !== 'deferred')
+  const item = remaining.find(row => row.status !== 'executing')
+  // 主动作沿用真实待办的判定和目标；不从原件名推断类型，也不加未确认的日期。
+  const group = item && groupWorkbenchTodos([item])[0]
+  const primary = group ? {
+    title: group.title,
+    reason: item.kind === 'missing_facts' ? item.reason || group.description : group.description,
+    route: item.route,
+    action: item.kind === 'missing_facts' ? '继续填写' : todoActionLabel(item.kind),
+  } : null
+  emit('state', { loading: loading.value, error: !!error.value || noAccount.value, count: remaining.length, primary })
+})
 </script>
 
 <style scoped>
@@ -280,4 +296,15 @@ select { font: inherit; color: inherit; padding: 6px; border: 1px solid var(--bo
 .workbench-todos .todo-item { padding: 16px; margin-top: 12px; background: var(--bg-hover); border: 0; border-radius: 8px; }
 @media(max-width:600px) { .workbench-todos { padding: 0; } .business-task { align-items: flex-start; flex-direction: column; gap: 12px; } }
 .workbench-more { color: var(--text-secondary); font-size: 13px; margin-top: 10px; }
+
+.deadline-review { margin-top: 8px; padding: 7px 9px; border-left: 2px solid var(--border-color); font-size: 13px; }
+.deadline-review > summary { cursor: pointer; font-weight: 600; color: var(--primary); }
+.deadline-review > p { margin: 5px 0; color: var(--text-regular); line-height: 1.45; }
+.deadline-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; }
+.deadline-fields > label { display: grid; gap: 2px; min-width: 0; }
+.deadline-fields input, .deadline-fields select { width: 100%; min-width: 0; font: inherit; padding: 4px 6px; }
+.deadline-source { grid-column: 1 / -1; }
+.deadline-check { display: flex; align-items: start; gap: 6px; padding: 7px 0; line-height: 1.4; }
+.deadline-check input { margin-top: 2px; }
+@media (max-width: 520px) { .deadline-fields { grid-template-columns: 1fr; } }
 </style>

@@ -1,6 +1,6 @@
 <template>
   <el-card shadow="never">
-    <template #header><div class="card-header"><span class="page-title">会计账簿</span></div></template>
+    <template #header><PageHeader title="会计账簿" description="查单张凭证选凭证查询；核对某天所有科目的借贷合计选试算平衡表。" /></template>
     <el-tabs v-model="activeTab">
       <el-tab-pane label="凭证查询" name="journal"><JournalMoves /></el-tab-pane>
       <el-tab-pane label="试算平衡表" name="trial"><TrialBalance /></el-tab-pane>
@@ -12,6 +12,7 @@
 import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import JournalMoves from './JournalMoves.vue'
+import PageHeader from '../components/PageHeader.vue'
 import TrialBalance from './TrialBalance.vue'
 const route = useRoute()
 const activeTab = ref(route.query.tab === 'trial' ? 'trial' : 'journal')

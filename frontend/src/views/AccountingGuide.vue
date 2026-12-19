@@ -5,6 +5,8 @@
       <a
         v-for="m in modules"
         :key="m.id"
+        :href="`#${m.id}`"
+        :aria-current="activeModule === m.id ? 'location' : undefined"
         class="ag-nav-item"
         :class="{ active: activeModule === m.id }"
         @click.prevent="scrollToModule(m.id)"
@@ -27,6 +29,9 @@
         </div>
       </div>
 
+      <FlowGuidance title="先选期间，再选要理解的问题">
+        左栏跳到不同主题。样例只解释已经发生的业务；学习和展开答案不改账。
+      </FlowGuidance>
       <template v-if="data">
         <div class="ag-info-bar">
           <span><b>{{ data.profile.name }}</b></span>
@@ -498,6 +503,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { computed, ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import accountingGuideApi from '../api/accountingGuide'
@@ -591,7 +597,8 @@ const query = async () => {
 const scrollToModule = (id) => {
   activeModule.value = id
   const el = document.getElementById(id)
-  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  if (el) el.scrollIntoView({ behavior: reducedMotion ? 'instant' : 'smooth', block: 'start' })
 }
 
 const onScroll = () => {

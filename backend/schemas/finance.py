@@ -523,6 +523,17 @@ class VATDeclarationCreate(BaseModel):
     source_evidence: str = Field(default="", description="申报查询页/回执等来源证据")
 
 
+    @field_validator("declared_at", mode="before")
+    @classmethod
+    def _reject_timestamp_without_calendar_date(cls, value):
+        if isinstance(value, (int, float, Decimal)) or (
+            isinstance(value, str) and
+            not (len(value) >= 10 and value[4] == "-" and value[7] == "-")
+        ):
+            raise ValueError("实际申报日期必须为 YYYY-MM-DD 或带时区的 ISO 时间")
+        return value
+
+
 class VATDeclarationOut(BaseModel):
     id: int
     period: str

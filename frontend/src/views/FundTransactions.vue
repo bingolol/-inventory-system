@@ -8,7 +8,7 @@
 
     <el-card shadow="never">
       <template #header>
-        <PageHeader title="资金流水">
+        <PageHeader title="资金流水" description="这里只登记已发生的收款或付款；银行账单匹配在「银行对账」。" >
           <template #actions>
             <div style="display:flex;gap:8px;align-items:center;">
               <el-radio-group v-model="mode" @change="onModeChange">
@@ -22,13 +22,10 @@
       </template>
       <el-table :data="items" stripe style="width:100%" v-loading="loading">
         <template #empty>
-          <!-- 读取失败不得显示「暂无记录」：失败与确实没有数据是两件事 -->
-          <el-empty v-if="listResource.status.value === 'error'" data-testid="fund-list-error"
-                    :description="`${mode==='receipt'?'收款':'付款'}列表读取失败，不能当作没有记录`">
-            <el-button size="small" @click="loadItems">重新加载</el-button>
-          </el-empty>
-          <el-empty v-else-if="listResource.status.value === 'loading'" description="取数中…" />
-          <el-empty v-else :description="`暂无${mode==='receipt'?'收款':'付款'}记录`" />
+          <ReadFeedback :status="listResource.status.value" empty
+            :data-testid="listResource.status.value === RESOURCE_ERROR ? 'fund-list-error' : undefined"
+            :error-text="`${mode==='receipt'?'收款':'付款'}列表读取失败，不能当作没有记录`"
+            :empty-text="`暂无${mode==='receipt'?'收款':'付款'}记录`" @retry="loadItems" />
         </template>
         <el-table-column :prop="mode==='receipt'?'receipt_date':'payment_date'" label="日期" min-width="110">
           <template #default="{ row }">{{ formatDate(mode==='receipt'?row.receipt_date:row.payment_date) }}</template>
@@ -148,7 +145,7 @@
           </template>
           <FormField label="结算方式" label-width="80px"><el-select v-model="form.method" style="width:100%"><el-option label="公司账户" value="company" /><el-option label="个人垫付" value="private_advance" /></el-select></FormField>
           <FormField v-if="mode==='payment' && form.method==='private_advance'" label="实际垫付人" label-width="80px" prop="advancer_name"><el-input v-model="form.advancer_name" placeholder="必须填写真实垫付人姓名" /></FormField>
-          <FormField v-if="mode!=='payment' || form.method!=='private_advance'" label="银行账户" label-width="80px"><el-select v-model="form.bank_account_id" clearable style="width:100%" placeholder="选择银行账户（可选）"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
+          <FormField v-if="mode!=='payment' || form.method!=='private_advance'" label="银行账户" label-width="80px"><el-select v-model="form.bank_account_id" clearable style="width:100%"  :placeholder="desktopVisuals && form.method === 'company' ? '选择本账本实际收付款账户' : '选择银行账户（可选）'"><el-option v-for="ba in bankAccounts" :key="ba.id" :label="ba.bank_name" :value="ba.id" /></el-select></FormField>
           <!-- 代扣个人所得税：工资发放填代扣税额（实发=金额，应发=金额+代扣），
                其余付款填 0。后端不判定起征点，按用户口径落账。 -->
           <FormField v-if="mode==='payment'" label="代扣个税" label-width="80px">
@@ -158,7 +155,18 @@
           <FormField label="描述" label-width="80px"><el-input v-model="form.description" /></FormField>
         </FormGroup>
       </el-form>
-      <template #footer><el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" :loading="submitting" @click="save">保存</el-button></template>
+      <template #footer>
+        <div v-if="desktopVisuals" class="fund-review" data-testid="fund-save-review">
+          <strong>保存前核对{{ mode === 'receipt' ? '已实际到账' : '已实际付款' }}的信息</strong>
+          <dl class="fund-review-facts">
+            <div v-for="fact in fundReview" :key="fact.label" :class="{ 'fund-review-source': fact.long }">
+              <dt>{{ fact.label }}</dt><dd :class="{ 'fund-review-amount': fact.money }">{{ fact.value }}</dd>
+            </div>
+          </dl>
+          <p class="fund-review-effect">保存会正式登记这笔流水。银行账单请到「银行对账」核对。</p>
+        </div>
+        <el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" :loading="submitting" @click="save">保存</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -172,6 +180,11 @@ import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
+import ReadFeedback from '../components/ReadFeedback.vue'
+import { useDesktopVisuals } from '../composables/useDesktopVisuals'
+import { RESOURCE_ERROR } from '../composables/readResource'
+
+const desktopVisuals = useDesktopVisuals()
 import StatusTag from '../components/StatusTag.vue'
 import ActionColumn from '../components/ActionColumn.vue'
 import receiptsApi from '../api/receipts'
@@ -482,6 +495,22 @@ async function loadCustomers() {
 }
 
 // 原 save 的 payload 组装原样保留：字段名按收款/付款模式映射后端契约
+const fundReview = computed(() => {
+  const selectedBank = bankAccounts.value.find(row => row.id === form.value.bank_account_id)
+  const selectedOrder = references.value.find(row => row.id === form.value.related_entity_id)
+  const facts = [
+    { label: '金额', value: form.value.amount > 0 ? `¥${formatMoney(form.value.amount)}` : '未填金额', money: true },
+    { label: '日期', value: form.value.date ? formatDate(form.value.date) : '未填日期' },
+  ]
+  if (showRelatedSelect.value) facts.push({ label: '原单', value: selectedOrder?.label || '未选关联单据', long: true })
+  if (form.value.method === 'company') {
+    facts.push({ label: '银行账户', value: selectedBank?.bank_name || '未选银行账户', long: true })
+  } else if (mode.value === 'payment') {
+    facts.push({ label: '实际垫付人', value: form.value.advancer_name || '未填垫付人', long: true })
+  }
+  return facts
+})
+
 const buildPayload = (f) => {
   const payload = {
     [dateField.value]: f.date,
@@ -685,4 +714,26 @@ useAccountAwareData(() => { loadItems() })
     min-inline-size: 0;
   }
 }
+.fund-review {
+  text-align: start;
+  margin-bottom: var(--spacing-2);
+  padding: var(--spacing-2) var(--spacing-3);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+.fund-review > strong { display: block; color: var(--text-primary); }
+.fund-review-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--spacing-1) var(--spacing-4);
+  margin: var(--spacing-2) 0;
+  line-height: 1.45;
+}
+.fund-review-facts div { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: var(--spacing-2); align-items: baseline; font-size: 14px; }
+.fund-review-source { grid-column: 1 / -1; }
+.fund-review-facts dt { color: var(--text-secondary); }
+.fund-review-facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.fund-review-amount { font-variant-numeric: tabular-nums; }
+.fund-review-effect { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.5; }
 </style>

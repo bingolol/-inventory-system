@@ -11,6 +11,7 @@
     />
     <StatCards :items="[
       { label: '对账期间', value: period, color: 'primary' },
+      { label: '对账单状态', value: statementLabel, color: 'text-placeholder' },
       { label: '调节表状态', value: reconciliation?.status || '-', color: statusColor },
       { label: '是否平衡', value: reconciliation?.balanced === true ? '平衡 ✅' : reconciliation?.balanced === false ? '不平衡 ❌' : '-', color: reconciliation?.balanced === true ? 'success' : reconciliation?.balanced === false ? 'danger' : 'text-placeholder' }
     ]" />
@@ -30,10 +31,13 @@
       </template>
     </el-alert>
 
+    <FlowGuidance :title="reconciliation?.id ? '先看差异明细，再决定是否生成凭证或确认' : '先选月份，找到或导入这期的银行对账单'">
+      {{ reconciliation?.id ? '对照银行对账单余额和账面余额；仍有差异先复核。' : '导入的是银行原始依据。没有对账单时不能把本期视作已经对平。' }}
+    </FlowGuidance>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
       <el-date-picker v-model="period" type="month" value-format="YYYY-MM" style="width:160px;" placeholder="选择月份" @change="loadReconciliation" />
       <el-button type="primary" @click="showImportDialog">导入对账单</el-button>
-      <el-button @click="handleReconcile" :disabled="!statementImported">执行对账</el-button>
+      <el-button @click="handleReconcile" :disabled="!statementImported || reconciling || reconciliation?.status === 'confirmed'">执行对账</el-button>
       <el-button @click="handleGenerateEntry" :disabled="!reconciliation?.id">生成补录凭证</el-button>
       <el-button type="success" @click="handleConfirm" :disabled="!reconciliation?.id || reconciliation?.status==='confirmed'">确认调节表</el-button>
       <el-button size="small" @click="showBankEntryDialog">银行手续费/利息</el-button>
@@ -44,9 +48,9 @@
       <table class="tbl">
         <tr><th>项目</th><th>金额</th></tr>
         <tr><td>银行对账单余额</td><td style="font-weight:600;">¥{{ formatMoney(reconciliation.statement_balance) }}</td></tr>
-        <tr><td>公司账面余额</td><td style="font-weight:600;">¥{{ formatMoney(reconciliation.book_balance) }}</td></tr>
+        <tr><td>公司账面余额（总账银行存款）</td><td style="font-weight:600;">¥{{ formatMoney(reconciliation.book_balance) }}</td></tr>
         <tr><td>调整后银行余额</td><td>¥{{ formatMoney(reconciliation.adjusted_statement) }}</td></tr>
-        <tr><td>调整后账面余额</td><td>¥{{ formatMoney(reconciliation.adjusted_book) }}</td></tr>
+        <tr><td>调整后账面余额（基于总账）</td><td>¥{{ formatMoney(reconciliation.adjusted_book) }}</td></tr>
       </table>
     </div>
 
@@ -65,6 +69,9 @@
     </div>
 
     <el-dialog v-model="importDialogVisible" title="导入银行对账单" width="560px">
+      <FlowGuidance data-testid="bank-import-next" title="对好银行账户、所属月和原件余额" check>
+        余额依据与明细来自银行原件；导入后再执行对账，不会据此宣告已平衡。
+      </FlowGuidance>
       <el-form :model="stmtForm" label-width="0">
         <FormGroup title="对账单信息" color="primary">
           <FormField label="银行账户" label-width="90px">
@@ -102,6 +109,9 @@
     </el-dialog>
 
     <el-dialog v-model="bankEntryDialogVisible" title="银行手续费/利息直录" width="460px">
+      <FlowGuidance title="先查这笔手续费或利息有没有录过" check>
+        若银行原流水已存在，请到银行账户确认性质，不要再通过直录新增一笔。
+      </FlowGuidance>
       <el-form :model="bankEntryForm" label-width="0">
         <FormGroup title="录入信息" color="warning">
           <FormField label="类型" label-width="80px"><el-select v-model="bankEntryForm.entry_type" style="width:100%"><el-option label="利息收入" value="interest_income" /><el-option label="银行手续费" value="bank_fee" /></el-select></FormField>
@@ -116,6 +126,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { ref, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -146,7 +157,6 @@ const routePeriod = typeof route.query.period === 'string' && PERIOD_PATTERN.tes
   ? route.query.period : ''
 
 const period = ref(routePeriod || currentMonth())
-const statementImported = ref(false)
 const importDialogVisible = ref(false)
 const importing = ref(false)
 const bankEntryDialogVisible = ref(false)
@@ -163,12 +173,19 @@ const reconciliationResource = httpReadResource({
   // 校验 exists 的类型后原样保留整包：调节项目、余额与状态都由页面消费，
   // 只声明 exists 会把 items 一起丢掉。
   decode: (raw) => {
-    decodeFields(raw, { exists: 'boolean' }, { label: '对账结果' })
+    decodeFields(raw, { exists: 'boolean', statement_imported: 'boolean' }, { label: '对账结果' })
     return raw
   },
-  isEmpty: (data) => data.exists === false,
+  isEmpty: (data) => data.exists === false && data.statement_imported === false,
   key: () => `${accountStore.currentAccountId}|${period.value}`,
   label: '对账结果',
+})
+const statementImported = computed(() => reconciliationResource.status.value === 'success'
+  && reconciliationResource.data.value.statement_imported)
+const statementLabel = computed(() => {
+  const status = reconciliationResource.status.value
+  if (status !== 'success') return '-'
+  return statementImported.value ? '已导入' : '未导入'
 })
 const reconciliation = computed(() => {
   if (reconciliationResource.status.value !== 'success') return null
@@ -248,14 +265,12 @@ const loadReconciliation = async () => {
   if (!period.value) return
   await reconciliationResource.reload()
   if (reconciliationResource.status.value === 'error') {
-    statementImported.value = false
     // 该账本还没有银行账户不是读取失败，不弹错误提示
     if (reconciliationResource.error.value?.code !== 'BANK_ACCOUNT_NOT_FOUND') {
       handleError(reconciliationResource.error.value, { defaultMsg: '获取对账结果失败' })
     }
     return
   }
-  statementImported.value = reconciliationResource.data.value.exists !== false
 }
 
 const showImportDialog = async () => {
@@ -278,12 +293,13 @@ const handleImport = async () => {
     await bankReconcileApi.importBankStatement(stmtForm.value)
     ElMessage.success('对账单导入成功')
     importDialogVisible.value = false
-    statementImported.value = true
+    await loadReconciliation()
   } catch (e) { handleError(e, { defaultMsg: '导入对账单失败' }) }
   finally { importing.value = false }
 }
 
 const handleReconcile = async () => {
+  if (!statementImported.value || reconciling.value || reconciliation.value?.status === 'confirmed') return
   reconciling.value = true
   try {
     await bankReconcileApi.reconcileBank(period.value)

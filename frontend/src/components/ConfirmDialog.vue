@@ -1,45 +1,61 @@
 <template>
-  <!-- AI危险操作确认对话框 -->
   <el-dialog
     v-model="visible"
-    title="操作确认"
-    width="480px"
+    class="pending-approval-dialog"
+    :title="dialogTitle"
+    width="min(640px, calc(100vw - 28px))"
+    align-center
     :close-on-click-modal="false"
     :close-on-press-escape="false"
     :show-close="false"
     destroy-on-close
   >
     <div class="confirm-body">
-      <el-alert type="warning" :closable="false" show-icon>
-        <template #title>
-          <span>AI 请求执行危险操作，需要您的确认</span>
-        </template>
-      </el-alert>
-      <div class="confirm-detail">
-        <div class="detail-row" v-for="item in pendingItems" :key="item.confirm_token">
-          <el-tag :type="item.kind === 'command' ? 'warning' : (item.method === 'DELETE' ? 'danger' : 'warning')" size="small">
-            {{ item.kind === 'command' ? 'AI 操作' : item.method }}
-          </el-tag>
-          <span class="detail-summary">{{ item.summary }}</span>
-          <div class="detail-actions">
-            <el-button size="small" type="danger" @click="handleConfirm(item)" :loading="item._loading">
-              确认执行
-            </el-button>
-            <el-button size="small" @click="handleCancel(item)">
-              取消
-            </el-button>
-          </div>
+      <section class="approval-card" v-for="{ item, copy } in approvalCards" :key="item.confirm_token">
+        <header>
+          <span class="approval-kicker">{{ item.kind === 'command' ? '助手发起' : '提交后立即执行' }}</span>
+          <h3 v-if="copy">{{ copy.title }}</h3>
+        </header>
+        <div class="detail-summary">
+          <template v-if="copy">
+            <dl class="approval-facts">
+              <div v-for="fact in copy.facts" :key="fact.label" class="approval-fact">
+                <dt>{{ fact.label }}</dt>
+                <dd :class="{ 'approval-amount': fact.amount }">{{ fact.value }} <small v-if="fact.id">#{{ fact.id }}</small></dd>
+              </div>
+            </dl>
+            <p v-for="detail in copy.details" :key="detail" class="approval-extra">{{ detail }}</p>
+          </template>
+          <p v-else class="approval-raw">{{ item.summary }}</p>
         </div>
-      </div>
+        <div class="approval-effect">
+          <template v-if="item.kind === 'command'">
+            <p><strong>允许助手继续：</strong>这一步不入账。</p>
+            <p>允许后，回到助手对话，让它完成这笔操作。</p>
+            <p><strong>不允许：</strong>取消本次请求。</p>
+          </template>
+          <template v-else>
+            <p><strong>确认执行：</strong>现在就执行上面的操作。</p>
+            <p><strong>不允许：</strong>取消本次请求。</p>
+          </template>
+        </div>
+        <div class="detail-actions">
+          <el-button @click="handleCancel(item)">不允许</el-button>
+          <el-button :type="item.kind === 'command' ? 'primary' : 'danger'" @click="handleConfirm(item)" :loading="item._loading">
+            {{ item.kind === 'command' ? '允许助手继续' : '确认执行' }}
+          </el-button>
+        </div>
+      </section>
     </div>
-    <template #footer>
+    <template v-if="pendingItems.length > 1" #footer>
       <el-button @click="handleCancelAll">全部取消</el-button>
     </template>
   </el-dialog>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { confirmationCardCopy } from '../utils/confirmationCardCopy'
 import { ElMessage } from 'element-plus'
 import api from '../api/index'
 import { useAccountStore } from '../stores/account'
@@ -47,6 +63,11 @@ import { handleError } from '../utils/errorHandler'
 
 const visible = ref(false)
 const pendingItems = ref([])
+const approvalCards = computed(() => pendingItems.value.map(item => ({ item, copy: confirmationCardCopy(item) })))
+const dialogTitle = computed(() => {
+  if (pendingItems.value.length > 1) return '逐条核对待确认操作'
+  return pendingItems.value[0]?.kind === 'command' ? '是否允许助手继续？' : '是否确认执行？'
+})
 
 let pollTimer = null
 
@@ -82,7 +103,7 @@ const handleConfirm = async (item) => {
     await api.post(`/confirm/${item.confirm_token}`)
     if (item.kind === 'command') {
       // 命令形状：这一步只代表「用户允许」，真正的执行由 AI 带令牌重试触发
-      ElMessage.success(`已允许：${item.summary}。请回到对话让 AI 继续，命令落地后才生效`)
+      ElMessage.success('已允许，尚未入账。请回到助手对话继续。')
     } else {
       ElMessage.success(`${item.summary} 执行成功`)
     }
@@ -100,7 +121,7 @@ const handleConfirm = async (item) => {
 const handleCancel = async (item) => {
   try {
     await api.delete(`/confirm/${item.confirm_token}`)
-    ElMessage.info(`已取消: ${item.summary}`)
+    ElMessage.info('已取消本次请求')
     pendingItems.value = pendingItems.value.filter(i => i.confirm_token !== item.confirm_token)
     visible.value = pendingItems.value.length > 0
   } catch (e) {
@@ -143,33 +164,68 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.confirm-body {
+.pending-approval-dialog {
+  max-inline-size: calc(100vw - 28px);
+  max-block-size: calc(100dvh - 24px);
   display: flex;
   flex-direction: column;
-  gap: 16px;
 }
-.confirm-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-height: 300px;
+.pending-approval-dialog :deep(.el-dialog__body) {
+  min-block-size: 0;
   overflow-y: auto;
 }
-.detail-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  background: var(--el-fill-color-light);
-  border-radius: 6px;
+.confirm-body {
+  display: grid;
+  gap: var(--spacing-4);
 }
-.detail-summary {
-  flex: 1;
-  font-size: 14px;
+.approval-card {
+  display: grid;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3) var(--spacing-4);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  min-inline-size: 0;
 }
+.approval-kicker { color: var(--text-secondary); font-size: 13px; }
+.approval-card h3 { font-size: 17px; line-height: 1.45; margin: 4px 0 0; }
+.detail-summary { min-inline-size: 0; overflow-wrap: anywhere; }
+.approval-facts { margin: 0; }
+.approval-fact {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--spacing-2);
+  padding-block: 5px;
+  border-block-start: 1px solid var(--border-lighter);
+  font-size: 15px;
+  line-height: 1.5;
+}
+.approval-fact dt, .approval-fact small { color: var(--text-secondary); }
+.approval-fact dd { margin: 0; font-weight: 600; }
+.approval-fact .approval-amount { color: var(--primary-dark); font-size: 24px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.approval-extra, .approval-raw { margin: 0; line-height: 1.65; font-size: 14px; white-space: pre-line; }
+.approval-extra + .approval-extra { margin-block-start: var(--spacing-1); }
+.approval-effect {
+  padding: var(--spacing-2) var(--spacing-3);
+  background: var(--primary-light);
+  color: var(--text-primary);
+  border-inline-start: 3px solid var(--primary);
+  border-radius: var(--radius-sm);
+}
+.approval-effect p { margin: 0; font-size: 14px; line-height: 1.6; }
+.approval-effect p + p { margin-block-start: 4px; }
 .detail-actions {
   display: flex;
-  gap: 6px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--spacing-2);
+}
+.detail-actions .el-button { margin: 0; min-block-size: 36px; }
+@media (max-width: 520px) {
+  .approval-card { padding-inline: var(--spacing-3); }
+  .approval-fact { grid-template-columns: 108px minmax(0, 1fr); gap: 6px; font-size: 14px; }
+  .approval-fact .approval-amount { font-size: 22px; }
 }
 </style>

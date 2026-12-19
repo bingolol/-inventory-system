@@ -1,5 +1,6 @@
 <template>
-  <el-container class="app-shell">
+  <router-view v-if="route.path === '/login' && desktopVisuals" />
+  <el-container v-else class="app-shell">
     <aside class="side" :class="{ collapsed }">
       <div class="side-hd">
         <div class="side-nm">
@@ -103,6 +104,9 @@
   </el-dialog>
 
   <el-dialog v-model="createDialogVisible" title="新建账本" width="440px">
+    <FlowGuidance data-testid="book-create-next" title="新建是另起一个账本，不是切换已有账本" check>
+      先核对所需类型和名称；已有账本请取消、用左侧下拉切换。
+    </FlowGuidance>
     <el-form label-width="100px">
       <el-form-item label="账本名称"><el-input v-model="createForm.name" placeholder="如：XX公司" maxlength="50" show-word-limit /></el-form-item>
       <!-- 账本类型（公司/个人/个体工商户）取自 /api/enums 的 account_kind，不在页面另抄一份 -->
@@ -172,6 +176,9 @@
       show-icon
       style="margin-bottom: 14px;"
     />
+    <FlowGuidance :title="forcedPasswordChange ? '改掉临时密码后才能继续' : '这里只修改自己的登录密码'" check>
+      输入当前密码再定新密码。密码不写进账本；请不要填到业务备注或发给其他人。
+    </FlowGuidance>
     <el-form ref="pwdFormRef" :model="pwdForm" :rules="pwdRules" label-width="90px">
       <el-form-item label="当前密码" prop="old_password">
         <el-input v-model="pwdForm.old_password" type="password" show-password />
@@ -191,6 +198,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from './FlowGuidance.vue'
 import { useDesktopVisuals } from '../composables/useDesktopVisuals'
 import { computed, ref, reactive, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'

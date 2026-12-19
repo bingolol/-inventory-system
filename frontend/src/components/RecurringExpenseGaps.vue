@@ -48,13 +48,13 @@
       <div class="rg-note">{{ note }}</div>
     </template>
 
-    <el-dialog v-model="linkDialog.visible" title="关联已有费用" width="720px">
+    <el-dialog v-model="linkDialog.visible" title="关联已有费用" width="min(720px, calc(100vw - 30px))">
       <template v-if="linkDialog.plan">
-        <div class="rg-link-plan">
-          计划「{{ linkDialog.plan.category }}」覆盖属期：{{ linkDialog.plan.period_start }} 至
-          {{ linkDialog.plan.period_end || `长期（这里到当前属期 ${period} 为止）` }}。
-          金额按原属期分摊，各期合计必须等于费用单总额。
-        </div>
+        <header class="rg-link-plan">
+          <h3>把一张已有费用单分到对应属期</h3>
+          <p>计划：{{ linkDialog.plan.category }}</p>
+          <p>计划范围：{{ linkDialog.plan.period_start }} 至 {{ linkDialog.plan.period_end || `当前属期 ${period}（长期计划）` }}</p>
+        </header>
         <el-alert v-if="linkDialog.loadError" type="error" :closable="false" show-icon>
           <template #title>{{ linkDialog.loadError }}</template>
         </el-alert>
@@ -91,9 +91,12 @@
             </el-table>
             <div class="rg-link-tools">
               <el-button size="small" data-testid="link-fill" @click="fillFromFirst">按首行已填金额填满其余勾选行</el-button>
-              <span class="rg-link-sum">勾选 {{ checkedCount }} 期，合计 {{ checkedSumLabel }}</span>
             </div>
-            <div class="rg-link-hint">金额留空不会被自动补上；不确定的分摊先核实再填，不猜。</div>
+            <dl class="rg-link-review">
+              <div><dt>原费用单总额</dt><dd>{{ selectedExpense ? formatAmount(selectedExpense.amount) : '未选择' }}</dd></div>
+              <div><dt>当前分摊合计</dt><dd class="rg-link-sum">{{ checkedSumLabel }} · {{ checkedCount }} 期</dd></div>
+            </dl>
+            <div class="rg-link-hint">两边金额应相等。分摊留空不会自动补上。</div>
           </div>
           <el-alert v-if="linkDialog.localError" type="warning" :closable="false" show-icon>
             <template #title>{{ linkDialog.localError }}</template>
@@ -355,9 +358,11 @@ async function sendLink(body) {
 async function cancelLink(item) {
   try {
     await ElMessageBox.confirm(
-      `撤销属期 ${props.period} 的费用关联？撤销后该属期回到未处理。`
-      + '注意：如需恢复对本费用单的关联，需先撤销同批次其余属期再整批重新关联；'
-      + '或改用另一张费用单单独关联本属期。',
+      [
+        `费用属期：${props.period}。`,
+        '撤销后，这期回到未处理。原费用单与凭证仍保留。',
+        '要恢复使用同一费用单，先撤销同批其余属期，再整批关联；也可另选费用单。',
+      ].join('\n'),
       '撤销关联',
       { confirmButtonText: '撤销关联', cancelButtonText: '不撤销', type: 'warning' },
     )
@@ -397,7 +402,18 @@ defineExpose({ refresh: load })
 .rg-actions { display:flex; gap:6px; }
 .rg-hint { font-size:12px; color:var(--text-secondary); }
 .rg-note { margin-top:8px; font-size:11px; color:var(--text-placeholder); line-height:1.6; }
-.rg-link-plan { font-size:12px; color:var(--text-secondary); margin-bottom:12px; line-height:1.6; }
+.rg-link-plan { font-size:14px; color:var(--text-secondary); margin-bottom:12px; line-height:1.5; }
+.rg-link-plan h3 { color:var(--text-primary); font-size:16px; margin:0 0 var(--spacing-1); }
+.rg-link-plan p { margin:var(--spacing-1) 0; }
+.rg-link-review {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--spacing-3);
+  margin:var(--spacing-2) 0; padding:var(--spacing-2) var(--spacing-3);
+  border:1px solid var(--border-lighter); border-radius:var(--radius-sm);
+  background:var(--bg-elevated);
+}
+.rg-link-review dt { color:var(--text-secondary); font-size:13px; }
+.rg-link-review dd { margin:4px 0 0; color:var(--text-primary); font-weight:600; font-variant-numeric:tabular-nums; }
+
 .rg-link-field { margin-bottom:14px; }
 .rg-link-label { display:block; font-size:12px; color:var(--text-secondary); margin-bottom:6px; }
 .rg-opt-date { width:88px; display:inline-block; }
@@ -405,6 +421,6 @@ defineExpose({ refresh: load })
 .rg-opt-desc { color:var(--text-secondary); }
 .rg-link-truncated { margin-top:4px; font-size:11px; color:var(--text-placeholder); }
 .rg-link-tools { display:flex; align-items:center; gap:10px; margin-top:8px; }
-.rg-link-sum { font-size:12px; color:var(--text-regular); font-family:var(--font-mono); }
+.rg-link-sum { overflow-wrap: anywhere; }
 .rg-link-hint { margin-top:6px; font-size:11px; color:var(--text-placeholder); }
 </style>

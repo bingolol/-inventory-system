@@ -709,6 +709,22 @@ body {
   }
 }
 
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .el-dialog__footer, .el-drawer__footer { background: var(--bg-elevated); }
+  .el-drawer__header { border-bottom: 1px solid var(--border-light); }
+  .el-button:not(.is-disabled):focus-visible,
+  .el-drawer__close-btn:focus-visible, .el-dialog__headerbtn:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+  .page-action-hint {
+    margin: var(--spacing-1) 0 0;
+    color: var(--text-secondary);
+    font-size: var(--font-size-sm, 13px);
+    line-height: 1.55;
+  }
+}
+
 /* ── 表单 ── */
 
 .el-form-item__label {
@@ -999,6 +1015,14 @@ body {
 
 .el-message-box__message {
   color: var(--text-regular);
+}
+.decision-review-popper { max-inline-size: calc(100vw - 24px); }
+.el-message-box__message p,
+.el-message-box__message label,
+.decision-review-popper .el-popconfirm__main {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
 }
 
 .el-notification {

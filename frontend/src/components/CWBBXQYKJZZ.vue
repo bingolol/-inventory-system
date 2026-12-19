@@ -1,5 +1,8 @@
 <template>
   <div data-testid="cwbb-report">
+    <FlowGuidance title="先核所属期与三张表，再拿文件">
+      看单行金额的来源用表格视图；对照税务表样用模板预览。能导出只表示通过本系统检查，不表示已经申报。
+    </FlowGuidance>
     <div class="cwbb-toolbar">
       <el-radio-group v-model="reportType" aria-label="报表类型">
         <el-radio-button value="monthly">月报</el-radio-button>
@@ -24,6 +27,7 @@
     </div>
     <p class="cwbb-help">金额单位：元。导出不等于报送成功；选择模板后先预检，下载前程序会回读核对填入的金额。更改期间、模板或账本后须重新预检。表格视图中的金额可点击下钻逐笔来源，零金额行也可打开查看。</p>
     <p v-if="loadError" role="alert" class="cwbb-error">{{ loadError }}</p>
+    <p v-else-if="loading" role="status" class="cwbb-help">正在读取所选期间的三张报表。</p>
     <div v-if="templatePreview" data-testid="template-preview" class="cwbb-precheck" role="status">
       模板结构已识别：{{ templatePreview.template.filename }}，共{{ templatePreview.template.sheets.length }}张表。
       {{ templatePreview.ready ? '当前报表预检通过，可以导出。' : '报表仍有未处理警告或待确认项目，暂不能导出。' }}
@@ -55,7 +59,7 @@
     <ReportVersionPanel :report-type="reportType" :date="reportDate || ''" :fingerprint="data?.prepared_fingerprint || ''" />
 
     <div v-if="data" class="cwbb-body">
-      <div v-if="viewMode === 'table'" class="cwbb-header">
+      <div v-if="viewMode === 'table' && activeSheet !== 'bs'" class="cwbb-header">
         <div><strong>纳税人识别号：</strong>{{ data.taxpayer_id || '-' }}</div>
         <div><strong>纳税人名称：</strong>{{ data.taxpayer_name || '-' }}</div>
         <div><strong>所属期：</strong>{{ data.period_start }} 至 {{ data.period_end }}</div>
@@ -64,24 +68,8 @@
       <el-tabs v-model="activeSheet">
         <el-tab-pane label="资产负债表（会小企01表）" name="bs">
           <TaxTemplatePreview v-if="viewMode === 'template'" :data="data" sheet="bs" />
-          <el-table v-else :data="data.balance_sheet" size="small" border class="cwbb-table">
-            <el-table-column prop="line_no" label="行次" width="60" align="center" />
-            <el-table-column prop="name" label="项目" />
-            <el-table-column prop="end_amount" label="期末余额" align="right">
-              <template #default="{ row }">
-                <button type="button" class="cwbb-amount-link"
-                  :aria-label="traceAria('balance_sheet', row, 'end_amount')"
-                  @click="openTrace('balance_sheet', row, 'end_amount')">{{ reportAmount(row.end_amount, row.end_status) }}</button>
-              </template>
-            </el-table-column>
-            <el-table-column prop="start_amount" label="年初余额" align="right">
-              <template #default="{ row }">
-                <button type="button" class="cwbb-amount-link"
-                  :aria-label="traceAria('balance_sheet', row, 'start_amount')"
-                  @click="openTrace('balance_sheet', row, 'start_amount')">{{ reportAmount(row.start_amount, row.start_status) }}</button>
-              </template>
-            </el-table-column>
-          </el-table>
+          <SmallBusinessBalanceSheet v-else :data="data" :report-amount="reportAmount" :trace-aria="traceAria"
+            @trace="(row, column) => openTrace('balance_sheet', row, column)" />
         </el-tab-pane>
 
         <el-tab-pane label="利润表（会小企02表）" name="is">
@@ -144,7 +132,7 @@
       </el-tabs>
     </div>
 
-    <div v-else style="padding:40px 0;">
+    <div v-else-if="!loading && !loadError" style="padding:40px 0;">
       <el-empty description="暂无数据，请选择报表类型和日期后查询" />
     </div>
 
@@ -153,6 +141,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from './FlowGuidance.vue'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import financeApi from '../api/finance'
@@ -163,6 +152,7 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import TaxTemplatePreview from './TaxTemplatePreview.vue'
 import ReportVersionPanel from './ReportVersionPanel.vue'
 import ReportTraceDrawer from './ReportTraceDrawer.vue'
+import SmallBusinessBalanceSheet from './SmallBusinessBalanceSheet.vue'
 import { buildTraceParams, COLUMN_LABELS } from '../utils/reportFill'
 import { reconcileStatementStatus, reconcileText, reconcileTone } from '../utils/reportStatus'
 import { today } from '../utils/date'

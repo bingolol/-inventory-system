@@ -1,9 +1,10 @@
 <template>
   <div>
+    <p v-if="desktopVisuals" class="page-action-hint is-query-hint">先确定起止日期。带下划线的金额可以展开，查看单据和凭证来源。</p>
     <div class="is-top">
-      <el-date-picker v-model="s" type="date" placeholder="开始日期" format="YYYY-MM-DD" value-format="YYYY-MM-DD" @change="load" style="width:150px" />
+      <el-date-picker v-model="s" type="date" placeholder="开始日期" aria-label="利润表开始日期" format="YYYY-MM-DD" value-format="YYYY-MM-DD" @change="load" style="width:150px" />
       <span style="color:var(--text-secondary);">至</span>
-      <el-date-picker v-model="e" type="date" placeholder="结束日期" format="YYYY-MM-DD" value-format="YYYY-MM-DD" @change="load" style="width:150px" />
+      <el-date-picker v-model="e" type="date" placeholder="结束日期" aria-label="利润表结束日期" format="YYYY-MM-DD" value-format="YYYY-MM-DD" @change="load" style="width:150px" />
       <el-button type="primary" @click="load" :loading="loading">查询</el-button>
     </div>
 
@@ -11,7 +12,7 @@
       <div class="is-hero">
         <div>
           <div class="is-hero-title">利润表</div>
-          <div class="is-hero-period">{{ formatDate(s) }} ~ {{ formatDate(e) }}</div>
+          <div class="is-hero-period">{{ formatDate(reading.start) }} ~ {{ formatDate(reading.end) }}</div>
         </div>
         <div class="is-hero-result">
           <div class="is-hero-label">净利润</div>
@@ -27,7 +28,7 @@
             @click="toggleRow('revenue')">{{ formatMoney(d.revenue) }}</button>
           <div v-else class="is-card-value c-primary">{{ formatMoney(d.revenue) }}</div>
           <div class="is-card-formula">总账 6001/6051 不含税净发生额 · 区间为所选起止日期</div>
-          <ReportFieldDrill v-if="openRow === 'revenue'" field-label="营业收入" :contributions="contribs.revenue || []" />
+          <ReportFieldDrill v-if="!desktopVisuals && openRow === 'revenue'" field-label="营业收入" :contributions="contribs.revenue || []" />
         </div>
 
         <div class="is-card">
@@ -37,7 +38,7 @@
             @click="toggleRow('cost_of_goods_sold')">{{ formatMoney(d.cost_of_goods_sold) }}</button>
           <div v-else class="is-card-value c-warning">{{ formatMoney(d.cost_of_goods_sold) }}</div>
           <div class="is-card-formula">已售商品的成本合计</div>
-          <ReportFieldDrill v-if="openRow === 'cost_of_goods_sold'" field-label="营业成本" :contributions="contribs.cost_of_goods_sold || []" />
+          <ReportFieldDrill v-if="!desktopVisuals && openRow === 'cost_of_goods_sold'" field-label="营业成本" :contributions="contribs.cost_of_goods_sold || []" />
         </div>
 
         <div class="is-card is-card-hl">
@@ -46,6 +47,9 @@
           <div class="is-card-formula">营业收入 − 营业成本 = 毛利润</div>
         </div>
       </div>
+
+      <ReportFieldDrill v-if="desktopVisuals && topDrill" class="is-top-drill"
+        :field-label="topDrill" :contributions="contribs[openRow]" />
 
       <div class="is-breakdown">
         <div class="is-breakdown-title">费用明细</div>
@@ -121,6 +125,8 @@ import financeApi from '../api/finance'
 import { formatMoney, formatDate } from '../utils/format'
 import { normalizeTraceReadings } from '../utils/reportTrace'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useDesktopVisuals } from '../composables/useDesktopVisuals'
+import { useAccountStore } from '../stores/account'
 import { httpReadResource } from '../composables/readAdapters'
 import { DecodeError } from '../composables/readResource'
 import { handleError } from '../utils/errorHandler'
@@ -137,8 +143,8 @@ const props = defineProps({
   startDate: { type: String, default: () => yearStart() },
   endDate: { type: String, default: () => today() }
 })
-const d = ref(null)
-const contribs = ref({})
+const desktopVisuals = useDesktopVisuals()
+const accountStore = useAccountStore()
 const openRow = ref('')
 const s = ref(props.startDate)
 const e = ref(props.endDate)
@@ -147,31 +153,33 @@ watch(() => [props.startDate, props.endDate], ([ns, ne]) => { s.value = ns; e.va
 // 利润表：读取走取数资源。原先失败时 d=null、模板落到「暂无数据，请先录入业务数据」
 // ——把读取失败说成了「没有数据」，正是本票要根治的形态。
 const sheetResource = httpReadResource({
-  request: () => financeApi.getIncomeStatement(s.value, e.value, { trace: true }),
+  request: async () => {
+    const start = s.value, end = e.value
+    const raw = await financeApi.getIncomeStatement(start, end, { trace: true })
+    return { raw, start, end }
+  },
   // trace 响应是「行键 → 标量 或 { value, contributions }」的扁平对象
-  decode: (raw) => {
+  decode: ({ raw, start, end }) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Object.keys(raw).length) {
       throw new DecodeError('利润表响应不是非空对象')
     }
-    return raw
+    return { ...normalizeTraceReadings(raw), start, end }
   },
-  key: () => `${s.value}~${e.value}`,
+  key: () => `${accountStore.currentAccountId}|${s.value}~${e.value}`,
   label: '利润表',
 })
 const loading = computed(() => sheetResource.status.value === 'loading')
+const reading = computed(() => sheetResource.data.value)
+const d = computed(() => reading.value?.values)
+const contribs = computed(() => reading.value?.contributions || {})
+const topDrill = computed(() => ({ revenue: '营业收入', cost_of_goods_sold: '营业成本' })[openRow.value])
 
 const load = async () => {
   openRow.value = ''
   await sheetResource.reload()
   if (sheetResource.status.value === 'error') {
     handleError(sheetResource.error.value, { defaultMsg: '加载利润表失败，请检查所选起止日期与总账数据' })
-    d.value = null
-    contribs.value = {}
-    return
   }
-  const { values, contributions } = normalizeTraceReadings(sheetResource.data.value)
-  d.value = values
-  contribs.value = contributions
 }
 const hasDrill = key => (contribs.value[key] || []).length > 0
 const toggleRow = key => { openRow.value = openRow.value === key ? '' : key }
@@ -253,4 +261,41 @@ useAccountAwareData(load)
 }
 .is-fc-amount:hover, .is-fc-amount:focus-visible { text-decoration: underline; }
 .is-fc-amount:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .is-query-hint { margin-bottom: var(--spacing-3); }
+  .is-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+    gap: var(--spacing-3);
+    animation: none;
+  }
+  .is-hero, .is-card {
+    background: var(--bg-card);
+    color: var(--text-primary);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+  }
+  .is-hero {
+    flex-direction: column-reverse;
+    justify-content: space-between;
+    gap: var(--spacing-1);
+    padding: var(--spacing-3);
+    margin: 0;
+  }
+  .is-hero:where(*) { border-inline-start: var(--spacing-1) solid var(--action-fill); }
+  .is-hero-title { font-size: 13px; }
+  .is-hero-period, .is-hero-label { color: var(--text-secondary); }
+  .is-hero-result { text-align: start; }
+  .is-hero-value, .is-card-value { font-variant-numeric: tabular-nums; }
+  .is-cards { margin-bottom: 0; gap: var(--spacing-2); }
+  .is-card { padding: var(--spacing-3); }
+  .is-card-hl { background: var(--bg-elevated); }
+  .is-top-drill, .is-breakdown, .is-formula-chain { grid-column: 1 / -1; }
+  .is-breakdown { margin-bottom: 0; }
+  .is-fc-step { box-shadow: none; }
+}
+@media (min-width: 761px) and (max-width: 1000px) and (hover: hover) and (pointer: fine) {
+  .is-body { grid-template-columns: minmax(0, 1fr); }
+  .is-hero { flex-direction: row; }
+}
 </style>

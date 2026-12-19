@@ -4,6 +4,8 @@
       <el-popconfirm
         v-if="action.confirm"
         :title="action.confirm"
+        :width="308"
+        popper-class="decision-review-popper"
         @confirm="handleClick(action)"
       >
         <template #reference>
@@ -32,7 +34,7 @@
     </template>
 
     <el-dropdown v-if="moreActions.length" size="small">
-      <el-button size="small" link>
+      <el-button size="small" link aria-label="更多操作">
         <el-icon><More /></el-icon>
       </el-button>
       <template #dropdown>

@@ -7,12 +7,15 @@ import { loadIsolatedRuntime, assertTestHealth } from '../support/isolated-runti
 const runtime = loadIsolatedRuntime()
 const driver = resolve(process.cwd(), 'tests/support/w4-approval-driver.py')
 const date = '2026-12-16'
+const python = process.env.INVENTORY_TEST_PYTHON
+if (!python) throw new Error('缺少隔离浏览器启动器的 Python 解释器')
+test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 })
 
 
 test('待确认卡显示当前账本和客户，取消不入账，批准后仅重试入账一次', async ({ page }) => {
   const fixture_id = randomUUID().replaceAll('-', '')
   function run(mode, fields = {}) {
-    const stdout = execFileSync('python', ['-B', driver], {
+    const stdout = execFileSync(python, ['-B', driver], {
       env: process.env, input: JSON.stringify({ mode, fixture_id, ...fields }),
       encoding: 'utf-8', timeout: 25000,
     })
@@ -37,7 +40,8 @@ test('待确认卡显示当前账本和客户，取消不入账，批准后仅�
     await page.getByRole('option', { name, exact: true }).click()
     await expect(page.locator('.side-acct')).toContainText(name)
   }
-  const dialog = page.getByRole('dialog', { name: '操作确认' })
+  const dialog = page.getByRole('dialog', { name: '是否允许助手继续？' })
+  const window = dialog.locator('.pending-approval-dialog')
   const ask = amount => {
     const result = run('request', { amount, date })
     expect(result.is_error).toBe(false)
@@ -60,12 +64,17 @@ test('待确认卡显示当前账本和客户，取消不入账，批准后仅�
   await select(fixture.names[0])
   async function checkCard(amount) {
     await expect(dialog).toBeVisible()
-    const card = dialog.locator('.detail-row')
+    const card = dialog.locator('.approval-card')
     await expect(card).toHaveCount(1)
-    for (const text of [fixture.names[0], fixture.customer_name, fixture.bank_name, String(amount), date]) {
-      await expect(card.locator('.detail-summary')).toContainText(text)
+    const facts = { '实收金额（含税）': `¥${amount}.00`, 入账账本: fixture.names[0], 客户: fixture.customer_name,
+      到账账户: fixture.bank_name, 销售及到账日: date }
+    for (const [label, value] of Object.entries(facts)) {
+      const row = card.locator('.approval-fact').filter({ has: page.getByText(label, { exact: true }) })
+      await expect(row.locator('dd')).toContainText(value)
     }
     await expect(card.locator('.detail-summary')).not.toContainText(fixture.bank_number)
+    await expect(card.getByText('允许后，回到助手对话，让它完成这笔操作。', { exact: true })).toBeVisible()
+    await expect(card.locator('.approval-effect')).toContainText('这一步不入账。')
     return card
   }
   async function clickAndCheck(card, label, method, token) {
@@ -81,12 +90,27 @@ test('待确认卡显示当前账本和客户，取消不入账，批准后仅�
 
   const first = await checkCard(176)
   expect(run('read')).toEqual(empty)
-  await clickAndCheck(first, '取消', 'DELETE', canceledToken)
+  await clickAndCheck(first, '不允许', 'DELETE', canceledToken)
   const token = ask(177)
   expect(token).not.toBe(canceledToken)
   const fresh = await checkCard(177)
   expect(run('read')).toEqual(empty)
-  await clickAndCheck(fresh, '确认执行', 'POST', token)
+  await expect(page.locator('.el-message')).toHaveCount(0)
+  for (const [width, height, colorScheme] of [[1440, 900, 'light'], [1024, 768, 'dark'], [390, 900, 'light']]) {
+    await page.setViewportSize({ width, height })
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+    const button = fresh.getByRole('button', { name: '允许助手继续', exact: true })
+    await expect(button).toBeInViewport()
+    const { x, y, width: w, height: h } = await window.boundingBox()
+    expect(x).toBeGreaterThanOrEqual(0)
+    expect(x + w).toBeLessThanOrEqual(width + 1)
+    expect(y + h).toBeLessThanOrEqual(height + 1)
+    await window.screenshot({
+      path: resolve(runtime.output_dir, `ai-approval-closeup-${width}-${colorScheme}.png`),
+      animations: 'disabled',
+    })
+  }
+  await clickAndCheck(fresh, '允许助手继续', 'POST', token)
 
   const applied = run('execute', { amount: 177, date, token })
   expect(applied.is_error).toBe(false)

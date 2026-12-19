@@ -68,6 +68,9 @@
 
     <!-- 建号对话框 -->
     <el-dialog v-model="createDialogVisible" title="新建用户" width="400px" :close-on-click-modal="false">
+      <FlowGuidance title="先核对用户名与角色" check>
+        角色决定可看到的功能；创建后按现有窗口处理仅显示一次的临时密码。
+      </FlowGuidance>
       <el-form ref="userFormRef" :model="userForm" :rules="userRules" label-width="90px">
         <el-form-item label="用户名" prop="username">
           <el-input v-model="userForm.username" placeholder="2-50 个字符，全局唯一" maxlength="50" show-word-limit />
@@ -93,13 +96,9 @@
 
     <!-- 重置密码结果：只显示一次 -->
     <el-dialog v-model="tempPwdVisible" title="临时密码（只显示一次）" width="420px" :close-on-click-modal="false">
-      <el-alert
-        title="请立即把临时密码告知用户。关闭本窗口后无法再次查看；用户登录后必须修改。"
-        type="warning"
-        :closable="false"
-        show-icon
-        style="margin-bottom: 14px;"
-      />
+      <FlowGuidance title="先核对账号，再复制密码" check>
+        关闭后不能再次查看。请用安全方式私下交给对应用户；用户首次登录仍需改密。
+      </FlowGuidance>
       <div class="temp-pwd">
         <div class="temp-pwd-name">{{ tempPwd.username }}</div>
         <code class="temp-pwd-code">{{ tempPwd.password }}</code>
@@ -113,6 +112,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { ref, reactive, onMounted } from 'vue'
 import api from '../api/index'
 import { useAuthStore } from '../stores/auth'
@@ -192,7 +192,11 @@ const tempPwd = reactive({ username: '', password: '' })
 async function handleResetPassword(row) {
   try {
     await ElMessageBox.confirm(
-      `重置「${row.username}」的密码？该用户现有登录会话会立即失效，下次登录必须改密。`,
+      [
+        `账号：${row.username}`,
+        '重置会让该用户现在的登录失效。',
+        '临时密码只显示一次，下次登录必须改密。',
+      ].join('\n'),
       '重置密码',
       { type: 'warning', confirmButtonText: '重置', cancelButtonText: '取消' },
     )
@@ -234,9 +238,10 @@ async function handleToggleStatus(row) {
   const nextActive = !row.is_active
   try {
     await ElMessageBox.confirm(
-      nextActive
-        ? `启用「${row.username}」？启用后该账号可以正常登录。`
-        : `停用「${row.username}」？该用户现有登录会话会立即失效，且无法再登录。`,
+      [
+        `账号：${row.username}`,
+        nextActive ? '启用后，该账号可以重新登录。' : '停用后，当前登录会失效，也不能再次登录。',
+      ].join('\n'),
       nextActive ? '启用账号' : '停用账号',
       { type: 'warning', confirmButtonText: nextActive ? '启用' : '停用', cancelButtonText: '取消' },
     )

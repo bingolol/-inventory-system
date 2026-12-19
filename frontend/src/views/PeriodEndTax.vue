@@ -1,6 +1,9 @@
 <template>
   <el-card shadow="never">
     <template #header><div class="card-header"><span class="page-title">期末税务</span></div></template>
+    <FlowGuidance data-testid="tax-stages-next" title="先确认要查什么，再走相应步骤">
+      看当期测算用税务报表；核对申报与缴款用缴款差异；需要关账先看期末处理的预检。它们不是同一个动作。
+    </FlowGuidance>
     <el-tabs v-model="activeTab">
       <el-tab-pane label="办税引导" name="guide" lazy><TaxGuide :focus-period="focusPeriod" /></el-tab-pane>
       <el-tab-pane label="税务报表" name="tax" lazy><TaxReport /></el-tab-pane>
@@ -15,6 +18,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import TaxReport from './TaxReport.vue'

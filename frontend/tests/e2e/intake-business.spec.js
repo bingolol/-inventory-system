@@ -48,6 +48,16 @@ test('保存已确认事实后重新打开仍存在，预演后才可明确执�
   await page.screenshot({ path: `${runtime.output_dir}/business-preview.png`, fullPage: true, animations: 'disabled' })
   await drawer.getByRole('button', { name: '确认执行入账', exact: true }).click()
   const confirmation = page.getByRole('dialog', { name: '执行当前预演' })
+  const message = confirmation.locator('.el-message-box__message p')
+  await expect(message).toHaveCSS('white-space', 'pre-line')
+  expect((await message.textContent()).split('\n')).toEqual([
+    '点「确认入账」，这张单会正式入账。',
+    '请先核对：业务日期、库存变动、往来款、凭证金额。',
+    '发现不符，点「返回核对」，不会入账。',
+  ])
+  await confirmation.getByRole('button', { name: '返回核对', exact: true }).click()
+  await expect(drawer).toContainText('预演已就绪，尚未入账')
+  await drawer.getByRole('button', { name: '确认执行入账', exact: true }).click()
   await confirmation.getByRole('button', { name: '确认入账', exact: true }).click()
   await expect(drawer).toContainText('已执行入账')
   await expect(drawer).toContainText('费用记录')

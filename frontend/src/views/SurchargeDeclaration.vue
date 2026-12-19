@@ -9,7 +9,7 @@
 
     <el-card shadow="never">
       <template #header>
-        <PageHeader title="附加税申报">
+        <PageHeader title="附加税申报" description="按实际所属期与申报依据核对；系统测算不是已申报或已缴款。">
           <template #actions>
             <el-button size="small" type="primary" @click="refresh">刷新</el-button>
           </template>
@@ -78,7 +78,10 @@
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="editingExisting ? '附加税订正（覆盖重建）' : '录入附加税'" width="540px" :close-on-click-modal="false">
+    <el-dialog v-model="dialogVisible" :title="editingExisting ? '附加税订正（覆盖重建）' : '录入附加税'" width="min(540px, calc(100vw - 28px))" :close-on-click-modal="false">
+      <FlowGuidance :title="editingExisting ? '确认这是该属期的订正' : '核对所属期与申报原件'" check>
+        只填有依据的实际数据。这里只保存账本记录，不向税务平台提交，也不会付款。
+      </FlowGuidance>
       <el-form :model="editForm" label-width="0">
         <FormGroup title="附加税信息" color="primary">
           <FormField label="所属期间" label-width="100px"><el-input :model-value="editForm.period" disabled /></FormField>
@@ -97,15 +100,19 @@
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleSave" :loading="saving">确认录入</el-button>
+        <el-button type="primary" @click="handleSave" :loading="saving">{{ editingExisting ? '保存本地订正' : '保存附加税记录' }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="vatDialogVisible" :title="vatForm.force ? '增值税订正（覆盖重建）' : '申报增值税'" width="540px" :close-on-click-modal="false">
-      <p class="vat-hint">
-        提交后系统锁定本期计算值作为建议值；如有实际申报数请直接录入，缴款将按实际申报数等额校验。
-        建议值与实际数的差异只展示、不自动调平。{{ vatForm.force ? '订正会覆盖重建本期申报快照。' : '' }}
-      </p>
+    <el-dialog v-model="vatDialogVisible" :title="vatForm.force ? '增值税订正（覆盖重建）' : '登记增值税申报记录'" width="min(580px, calc(100vw - 28px))" :close-on-click-modal="false">
+      <FlowGuidance title="区分系统建议与实际申报回执" check>
+        这个窗口保存账本中的申报事实，不代替外部平台操作；没有证据时不要把建议值当实缴金额。
+      </FlowGuidance>
+      <dl class="vat-review-notes">
+        <div><dt>系统建议</dt><dd>保存时锁定本期计算值，不等于实际申报数。</dd></div>
+        <div><dt>实际申报</dt><dd>照回执录入，缺证可留空。缴款按实际申报数校验。</dd></div>
+        <div v-if="vatForm.force"><dt>本地订正</dt><dd>会重建本期申报快照，不自动把差异调平。</dd></div>
+      </dl>
       <el-form :model="vatForm" label-width="0">
         <FormGroup title="申报事实（可选录入，缺证留空）" color="primary">
           <FormField label="所属期间" label-width="100px"><el-input :model-value="vatForm.period" disabled /></FormField>
@@ -155,13 +162,14 @@
       </el-form>
       <template #footer>
         <el-button @click="vatDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleVatSave" :loading="savingVat">{{ vatForm.force ? '确认订正' : '确认申报' }}</el-button>
+        <el-button type="primary" @click="handleVatSave" :loading="savingVat">{{ vatForm.force ? '保存本地订正' : '保存申报记录' }}</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { formatMoney } from '../utils/format'
@@ -346,12 +354,19 @@ useAccountAwareData(fetchData)
 </script>
 
 <style scoped>
-.vat-hint {
-  color: var(--el-text-color-regular);
-  line-height: 1.6;
-  margin: 0 0 12px;
-  font-size: 13px;
+.vat-review-notes { margin: var(--spacing-2) 0 var(--spacing-3); }
+.vat-review-notes div {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+  gap: var(--spacing-2);
+  padding: 4px 0;
+  border-block-start: 1px solid var(--border-lighter);
+  font-size: 14px;
+  line-height: 1.55;
 }
+.vat-review-notes dt { font-weight: 600; color: var(--text-primary); }
+.vat-review-notes dd { margin: 0; color: var(--text-secondary); }
+
 .vat-gap-reason {
   color: var(--el-text-color-secondary);
   font-size: 12px;

@@ -187,3 +187,64 @@ class TestScrambledLayoutExtraction:
         assert row['amount_without_tax'] == '1000.00'
         assert row['tax_rate'] == '0.06'
         assert row['tax_amount'] == '60.00'
+
+
+def test_labelled_split_number_preserves_leading_zero_and_manual_edit(client):
+    lines = [line.replace('99990000000000000041', '0000 00000000 00000041') for line in SAMPLE_LINES]
+    data = upload(client, make_pdf(lines))
+    number = data['extraction']['fields']['invoice_no']
+    assert number == {'value': '00000000000000000041', 'page': 1,
+                      'text': '发票号码：0000 00000000 00000041'}
+    assert data['invoice_no'] is None
+    path = f"/api/intakes/{data['id']}"
+    corrected = client.patch(path, json={'invoice_no': '人工核对00041'}, headers=headers())
+    assert corrected.status_code == 200, corrected.text
+    refreshed = client.post(path + '/extract', headers=headers())
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()['invoice_no'] == '人工核对00041'
+    assert refreshed.json()['extraction']['fields']['invoice_no'] == number
+
+
+def test_truncated_label_is_not_completed_across_pages_or_posted(client):
+    from io import BytesIO
+    from pypdf import PdfWriter
+
+    first = [line.replace('99990000000000000041', '0000 123456') for line in SAMPLE_LINES]
+    writer = PdfWriter()
+    writer.append(BytesIO(make_pdf(first)))
+    writer.append(BytesIO(make_pdf(['0000000041'])))
+    merged = BytesIO()
+    writer.write(merged)
+    data = upload(client, merged.getvalue())
+    result = data['extraction']
+    assert result['status'] == 'partial'
+    assert 'invoice_no' not in result['fields']
+    assert '0000 123456' in result['pages'][0]['text']
+    assert '0000000041' in result['pages'][1]['text']
+    assert any('第1页' in warning and '0000 123456' in warning for warning in result['warnings'])
+    path = f"/api/intakes/{data['id']}"
+    rejected = client.post(path + '/post', json=None, headers=headers())
+    assert rejected.status_code == 422, rejected.text
+    state = client.get(path, headers=headers()).json()
+    assert state['status'] == 'pending' and state['invoice_id'] is None
+
+
+def test_identical_detail_rows_survive_on_same_and_different_pages(client):
+    from io import BytesIO
+    from pypdf import PdfWriter
+
+    item = SAMPLE_LINES[8]
+    lines = SAMPLE_LINES[:8] + [item, item, SAMPLE_LINES[9],
+                                '合计 ¥400.00 ¥45.00', '价税合计：¥445.00']
+    writer = PdfWriter()
+    writer.append(BytesIO(make_pdf(lines)))
+    writer.append(BytesIO(make_pdf([SAMPLE_LINES[7], item])))
+    merged = BytesIO()
+    writer.write(merged)
+    result = upload(client, merged.getvalue())['extraction']
+    assert result['status'] == 'extracted', result['warnings']
+    assert [(row['page'], row['name'], row['tax_amount']) for row in result['items']] == [
+        (1, '*电子设备*过滤器', '13.00'), (1, '*电子设备*过滤器', '13.00'),
+        (1, '*维修服务*检测服务', '6.00'), (2, '*电子设备*过滤器', '13.00'),
+    ]
+    assert 'tax_rate' not in result['fields']

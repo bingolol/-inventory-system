@@ -7,6 +7,9 @@
     :title="isEdit ? '编辑发票' : '新增发票'"
     width="600px"
   >
+    <FlowGuidance data-testid="invoice-data-next" :title="isEdit ? '先对照原票，再更正票面' : '先照原票录入，再核对金额方式'" check>
+      价税合计和不含税是不同录法。多税率票按原票核真实整票税额；需要红冲请使用专用红字入口。
+    </FlowGuidance>
     <el-form :model="invoiceForm" label-width="100px">
       <el-form-item label="发票号码" required>
         <el-input v-model="invoiceForm.invoice_no" placeholder="请输入发票号码" />
@@ -79,6 +82,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../FlowGuidance.vue'
 import { ref, computed, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import invoicesApi, { deriveAmounts } from '../../api/invoices'

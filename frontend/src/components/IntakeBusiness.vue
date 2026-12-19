@@ -8,6 +8,10 @@
       <p v-if="record.missing_fields.length">待确认：{{ record.missing_fields.map(key => record.field_labels[key]).join('、') }}</p>
       <p v-if="suggestionApplied" class="business-suggestion">已按票面与提取候选预填建议值，请逐项核对、修正后保存确认；实际交付日期与结算方式请自行填写。</p>
       <p v-if="record.last_error" role="alert" class="business-error">未完成：{{ record.last_error.message }}。修正事实后请重新预演。</p>
+      <div v-if="desktopVisuals && !locked && !resultUnknown" class="business-step" data-testid="intake-next-action">
+        <strong>{{ nextAction.title }}</strong>
+        <p>{{ nextAction.hint }}</p>
+      </div>
       <el-form label-position="top" :disabled="loading || Boolean(busy) || locked" class="business-form">
         <template v-for="field in fields" :key="field.key">
           <fieldset v-if="field.key === 'items'" class="business-items">
@@ -75,6 +79,9 @@ import { useAccountStore } from '../stores/account'
 import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../api/index'
 import { isResultUnknown } from '../utils/errorHandler'
+import { useDesktopVisuals } from '../composables/useDesktopVisuals'
+
+const desktopVisuals = useDesktopVisuals()
 
 const props = defineProps({ intake: { type: Object, required: true } })
 const emit = defineEmits(['changed'])
@@ -155,6 +162,17 @@ function changes() {
 }
 const dirty = computed(() => JSON.stringify(changes()) !== initial.value)
 const canExecute = computed(() => active && !loading.value && !loadError.value && !locked.value && !busy.value && !dirty.value && record.value?.status === 'previewed' && Boolean(record.value.preview_token))
+const nextAction = computed(() => {
+  if (loading.value || busy.value) return { title: '正在读取或处理资料', hint: '状态返回后再继续，避免重复操作。' }
+  if (dirty.value || record.value?.missing_fields.length) {
+    return { title: '下一步：核对并保存事实', hint: '补齐上方待确认的内容，保存后才能查看预演。' }
+  }
+  if (canExecute.value) {
+    return { title: '下一步：核对预演并确认执行入账', hint: '核对日期、库存变动、往来款和凭证金额；最后仍需确认。' }
+  }
+  return { title: '下一步：查看入账预演', hint: '先看准备生成的记录和凭证，没有确认执行就不会入账。' }
+})
+
 const impact = computed(() => record.value?.result || record.value?.preview)
 const statusText = computed(() => {
   if (props.intake.status === 'linked') return '已关联已有发票，请核对原业务记录'
@@ -268,7 +286,11 @@ async function execute() {
   const accountId = accountStore.currentAccountId
   const token = record.value.preview_token
   try {
-    await ElMessageBox.confirm('确认以上实际日期、库存、往来款和凭证金额，执行当前预演入账？', '执行当前预演', {
+    await ElMessageBox.confirm([
+      '点「确认入账」，这张单会正式入账。',
+      '请先核对：业务日期、库存变动、往来款、凭证金额。',
+      '发现不符，点「返回核对」，不会入账。',
+    ].join('\n'), '执行当前预演', {
       confirmButtonText: '确认入账', cancelButtonText: '返回核对', type: 'warning',
     })
   } catch { return }
@@ -299,4 +321,12 @@ onMounted(load)
 .business-error { color: var(--el-text-color-primary); border-left: 3px solid var(--el-color-danger); padding-left: 12px; }
 .business-suggestion { color: var(--el-text-color-secondary); border-left: 3px solid var(--el-color-primary); padding-left: 12px; }
 @media (max-width: 700px) { .business-form { grid-template-columns: 1fr; } }
+ .business-step {
+   margin-block: var(--spacing-2) var(--spacing-3);
+   padding: var(--spacing-2) var(--spacing-3);
+   color: var(--text-primary);
+   background: var(--primary-lighter);
+   border-inline-start: var(--spacing-1) solid var(--action-fill);
+ }
+ .business-step p { margin: var(--spacing-1) 0 0; color: var(--text-secondary); }
 </style>

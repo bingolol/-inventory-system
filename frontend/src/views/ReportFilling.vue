@@ -26,8 +26,12 @@
         「资产负债表/利润表 → 小企业会计准则报表」保存版本。保存说明或处理决定不改账，也不代表已申报或已缴款。
       </p>
       <p v-if="error" role="alert" class="filling-error">{{ error }}</p>
+      <p v-else-if="loading && !fill" role="status" class="filling-help">正在读取当前账本及所选期间，不显示上次结果。</p>
+      <p v-if="report && fill" data-testid="filling-applied-period" class="page-action-hint">
+        当前结果期间：{{ report.period_start }} 至 {{ report.period_end }}
+      </p>
 
-      <el-tabs v-model="activeTab">
+      <el-tabs v-if="report && fill" v-model="activeTab">
         <el-tab-pane label="照填清单" name="fill">
           <ReportFillList :fill="fill" :versions="periodVersions" :compare-choice="compareChoice"
             :loading="loading" @update:compare-choice="onCompareChange" @open-trace="openTrace" />
@@ -122,11 +126,19 @@ async function loadContracts(token = epoch) {
 }
 
 async function loadAll() {
-  if (!reportDate.value) return
   const token = ++epoch
-  loading.value = true
+  report.value = null
+  fill.value = null
+  versions.value = []
+  warnings.value = []
+  explanations.value = []
+  precheck.value = null
+  traceVisible.value = false
+  traceParams.value = null
   precheckLoading.value = false
-  error.value = ''
+  loading.value = Boolean(reportDate.value)
+  error.value = reportDate.value ? '' : '请先选择报表日期。'
+  if (!reportDate.value) return
   try {
     const [reportResult, versionResult] = await Promise.all([
       financeApi.getCWBBXQYKJZZ(reportType.value, reportDate.value),
@@ -163,7 +175,8 @@ async function onCompareChange(value) {
   loading.value = true
   error.value = ''
   try {
-    fill.value = await getReportFillList(fillParams())
+    const result = await getReportFillList(fillParams())
+    if (token === epoch) fill.value = result
   } catch (err) {
     if (token === epoch) error.value = handleError(err, { defaultMsg: '读取对照版本失败' }).message
   } finally {
@@ -193,16 +206,9 @@ function openTrace(params) {
 }
 
 watch(reportType, () => { compareChoice.value = 'auto'; loadAll() })
-watch(reportDate, value => { if (value) { compareChoice.value = 'auto'; loadAll() } })
+watch(reportDate, () => { compareChoice.value = 'auto'; loadAll() })
 
 useAccountAwareData(() => {
-  report.value = null
-  versions.value = []
-  fill.value = null
-  warnings.value = []
-  explanations.value = []
-  precheck.value = null
-  precheckLoading.value = false
   compareChoice.value = 'auto'
   loadAll()
 })

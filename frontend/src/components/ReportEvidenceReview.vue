@@ -1,7 +1,10 @@
 <template>
   <form data-testid="evidence-review" class="evidence-review" novalidate @submit.prevent="save">
-    <h4>核对原件 · {{ evidence.filename }}</h4>
-    <p>{{ evidence.extraction_note }}</p>
+    <header class="evidence-review-heading">
+      <h4>核对这份外部原件</h4>
+      <p><strong>原件：</strong>{{ evidence.filename }}</p>
+      <p>{{ evidence.extraction_note }}</p>
+    </header>
     <details v-if="evidence.extracted_text"><summary>查看本机提取的原件文字</summary><pre class="evidence-review-text">{{ evidence.extracted_text }}</pre></details>
     <p v-if="evidence.review?.identity_warning" role="status">{{ evidence.review.identity_warning }}</p>
     <FormGroup title="原件主体与所属期"><fieldset :disabled="busy">
@@ -28,7 +31,8 @@
       <el-button :disabled="busy" @click="form.values.push(emptyValue())">补录金额行</el-button>
       <details>
         <summary>核对各季资产和所得税金额</summary>
-        <p>季度平均数＝各季（期初＋期末）之和÷季度数÷2。缺少季度时保持待核实。</p>
+        <p>按原件分别录入各季期初与期末资产，保留原单位。</p>
+        <p>缺少季度时保持待核实，不用零补。计算口径：各季（期初＋期末）之和 ÷ 季度数 ÷ 2。</p>
         <div v-for="(row, index) in form.asset_quarters" :key="index" class="evidence-review-row">
           <label>季度<select v-model.number="row.quarter" required><option value="">请选择</option><option v-for="q in [1, 2, 3, 4]" :key="q" :value="q">第{{ q }}季度</option></select></label>
           <label>期初资产<input v-model="row.opening_amount" inputmode="decimal" required></label>
@@ -61,7 +65,14 @@
     <FormField label="核对说明"><el-input v-model="form.note" aria-label="核对说明" type="textarea" required maxlength="2000" /></FormField>
     <el-button native-type="submit" type="primary" :loading="busy" :disabled="busy">保存核对记录</el-button>
     <p>当前核对第{{ evidence.revision }}版；更正将追加新版，原件与旧核对记录继续保留。</p>
-    <details v-if="evidence.reviews.length"><summary>查看历次核对记录</summary><div v-for="entry in evidence.reviews" :key="entry.revision"><p>第{{ entry.revision }}版 · {{ formatDateTime(entry.created_at) }} · {{ entry.payload.note }}</p><pre class="evidence-review-text">{{ describeReview(entry.payload) }}</pre></div></details>
+    <details v-if="evidence.reviews.length" class="evidence-review-history">
+      <summary>查看历次核对记录</summary>
+      <article v-for="entry in evidence.reviews" :key="entry.revision">
+        <p><strong>第{{ entry.revision }}版</strong> · {{ formatDateTime(entry.created_at) }}</p>
+        <p>核对说明：{{ entry.payload.note }}</p>
+        <pre class="evidence-review-text">{{ describeReview(entry.payload) }}</pre>
+      </article>
+    </details>
   </form>
 </template>
 
@@ -131,4 +142,9 @@ function describeReview(facts) {
 .evidence-review-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; color: var(--text-primary); }
 .evidence-review-toggle { display: block; margin: 12px 0; }
 .evidence-review summary { cursor: pointer; padding: 8px 0; }
+.evidence-review-heading { overflow-wrap: anywhere; }
+.evidence-review-heading h4 { margin: var(--spacing-2) 0; font-size: 16px; }
+.evidence-review-heading p { margin: var(--spacing-1) 0; }
+.evidence-review-history article { padding-block-start: var(--spacing-2); border-block-start: 1px solid var(--border-lighter); overflow-wrap: anywhere; }
+.evidence-review-history article p { margin-block: var(--spacing-1); }
 </style>
