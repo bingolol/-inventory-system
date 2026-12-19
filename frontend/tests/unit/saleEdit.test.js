@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { useOrderForm } from '../../src/composables/useOrderForm'
-import { saleEditPatch, saleLinesLocked } from '../../src/utils/saleEdit'
+import { saleEditPatch } from '../../src/utils/saleEdit'
 
 const sale = {
+  customer_locked: true, line_lock_reason: null, requires_tax_rate: false,
   id: 17, status: 'completed', has_invoice: false, source_type: 'no_invoice',
   notes: '送货', image_url: '', customer_name: '门店',
   items: [{ product_id: 8, quantity: 1, unit_price: '223.76', gross_unit_price: '226', tax_rate: '0.01' }]
@@ -39,9 +40,10 @@ describe('销售单明细编辑', () => {
     form.notes = '签收'
     expect(saleEditPatch(form)).toEqual({ notes: '签收' })
   })
-  it.each([{has_invoice: true}, {source_type: null}, {source_type: 'invoice'}])('锁单只提交变化的附件 %o', flags => {
-    const form = edit({ ...sale, ...flags }).editForm.value
-    expect(saleLinesLocked(form)).toBeTruthy()
+  it.each(['已关联发票', '来源未核实', '已有退货', '期间已月结'])('锁单只提交变化的附件 %s', reason => {
+    const form = edit({ ...sale, line_lock_reason: reason }).editForm.value
+    expect(form.lockReason).toBe(reason)
+    form.items[0].quantity = 6
     form.image_url = 'a.jpg'
     expect(saleEditPatch(form)).toEqual({ image_url: 'a.jpg' })
   })

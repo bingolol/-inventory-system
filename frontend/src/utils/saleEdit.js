@@ -1,10 +1,4 @@
 // 保存备注或附件时不发送明细，避免触发重新出库和记账。
-export function saleLinesLocked(form) {
-  if (form.has_invoice) return '销售单已关联发票，不能直接修改明细。需更正时请核对并红冲原票后重新生成销售单。'
-  if (form.source_type !== 'no_invoice') return '无法确认无票销售来源，请先核实原单和发票关联。'
-  return ''
-}
-
 export function saleEditFields(row) {
   const items = row.items.map(item => ({
     product_id: item.product_id,
@@ -21,8 +15,10 @@ export function saleEditFields(row) {
     tax_rate: null,
   }
   return {
-    ...fields, source_type: row.source_type, has_invoice: row.has_invoice,
-    customerLocked: row.has_invoice || row.status === 'completed',
+    ...fields,
+    customerLocked: row.customer_locked,
+    lockReason: row.line_lock_reason,
+    requiresTaxRate: row.requires_tax_rate,
     original: { ...fields, items: items.map(item => ({ ...item })) },
   }
 }
@@ -33,7 +29,7 @@ export function saleEditPatch(form) {
   for (const key of ['notes', 'image_url']) {
     if (form[key] !== original[key]) patch[key] = form[key]
   }
-  if (saleLinesLocked(form)) return patch
+  if (form.lockReason) return patch
   if (!items.length) throw new Error('请保留至少一行商品。整单作废请使用取消操作。')
   const changed = items.length !== original.items.length || items.some((row, index) =>
     ['product_id', 'quantity', 'gross_unit_price'].some(key => row[key] !== original.items[index][key]))

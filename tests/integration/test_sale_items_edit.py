@@ -135,6 +135,7 @@ def test_closed_period_rejects_lines_only(client, db):
     db.commit()
     resp = client.put(f"/api/sales/{oid}", headers=_h(), json={"items": [_line(pid)]})
     assert "PERIOD_CLOSED" in resp.text, resp.text
+    assert "月结" in client.get(f"/api/sales/{oid}/edit", headers=_h()).json()["line_lock_reason"]
     assert client.put(f"/api/sales/{oid}", headers=_h(), json={"notes": "月结"}).status_code == 200
 
 
@@ -223,7 +224,39 @@ def test_cancelled_sale_cannot_be_reactivated_by_edit(client, db):
     other, _ = api_create_customer(client, _h())
     assert client.put(url, headers=_h(), json={"customer_id": other}).status_code == 422
     db.expire_all()
+    options = client.get(url + "/edit", headers=_h())
+    assert options.status_code == 200 and options.json()["customer_locked"] is True
     assert db.get(SaleOrder, oid).status == "cancelled"
     assert db.get(SaleOrder, oid).customer_id == cid
     assert db.query(Inventory).filter_by(product_id=pid).one().quantity_l4 == 200
     assert Decimal(str(_ar(client, cid))) == 0
+
+
+def test_tax_rate_selector_follows_sale_date(client, db):
+    from factories import add_confirmed_identity_baseline
+    from models import Account
+    from tests.integration.test_no_invoice_sale import _post_no_invoice_sale
+
+    account = db.get(Account, get_account_id())
+    account.taxpayer_type_l3 = "general"
+    add_confirmed_identity_baseline(db, get_account_id(), taxpayer_type="general")
+    db.commit()
+    pid = _seed_stock(client)
+    response = _post_no_invoice_sale(client, items=[_line(pid, 1, "113")], tax_rate="0.13")
+    assert response.status_code == 200, response.text
+    oid = response.json()["data"]["sale_id"]
+    db.expire_all()
+    db.get(Account, get_account_id()).taxpayer_type_l3 = "small_scale"
+    db.commit()
+    options = client.get(f"/api/sales/{oid}/edit", headers=_h())
+    assert options.status_code == 200, options.text
+    assert options.json()["requires_tax_rate"] is True
+    assert not options.json()["line_lock_reason"]
+    new_pid = _seed_stock(client)
+    missing = client.put(f"/api/sales/{oid}", headers=_h(), json={"items": [_line(new_pid, 2, "113")]})
+    assert missing.status_code == 422 and "税率" in missing.text, missing.text
+    result = client.put(f"/api/sales/{oid}", headers=_h(), json={
+        "items": [dict(_line(new_pid, 2, "113"), tax_rate="0.13")]})
+    assert result.status_code == 200, result.text
+    db.expire_all()
+    assert db.get(SaleOrder, oid).tax_amount_l1 == 26

@@ -329,7 +329,17 @@ function onNoInvoiceSaved() {
   loadData()
 }
 
-function showEdit(row) {
+async function showEdit(row) {
+  if (props.orderType === 'sale') {
+    const account = accountStore.currentAccountId
+    try {
+      row = await props.api.getForEdit(row.id)
+      if (account !== accountStore.currentAccountId) return
+    } catch (error) {
+      handleError(error, { defaultMsg: '读取销售单编辑信息失败' })
+      return
+    }
+  }
   const defaults = props.orderType === 'sale' ? {} : {
     supplier_id: row.supplier_id, tax_rate: row.tax_rate != null ? Number(row.tax_rate) : undefined,
     payment_method: row.payment_method, payment_status: row.payment_status,

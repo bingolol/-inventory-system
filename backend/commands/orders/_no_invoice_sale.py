@@ -160,16 +160,16 @@ def _require_customer(db: Any, account_id: int, customer_id: Optional[int]):
     return customer
 
 
+def needs_explicit_sale_rate(db, account, business_date):
+    """无票销售按交易日身份决定是否由用户指定税率。"""
+    return context_for_date(db, account, business_date).taxpayer_type == TaxpayerType.GENERAL
+
+
 def _resolve_tax_rate(db: Any, account: models.Account, business_date,
                       explicit_rate: Optional[Decimal]) -> Decimal:
-    """无票销售的征收率/税率：小规模取政策事实，一般纳税人必须由调用方显式给出。
-
-    身份按业务日期解析（不读账本当前快照）；政策税率从 policy 取档，不写字面量。
-    """
     # 业务日期是 datetime；身份与政策取档都按 date 比较。
     ref_date = business_date.date() if hasattr(business_date, "date") else business_date
-    context = context_for_date(db, account, ref_date)
-    if context.taxpayer_type in (TaxpayerType.SMALL_SCALE, TaxpayerType.SMALL_MICRO):
+    if not needs_explicit_sale_rate(db, account, ref_date):
         # 小规模纳税人含税销售额 ÷ (1 + 征收率)；减按征收的优惠按业务日期取档。
         policy = resolve_small_scale_vat_policy(ref_date)
         return policy.reduced_rate

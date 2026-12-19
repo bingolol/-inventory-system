@@ -68,7 +68,7 @@
         </el-select>
       </el-form-item>
 
-      <el-form-item v-if="saleEdit && !lockReason && showSaleRate" label="适用税率">
+      <el-form-item v-if="saleEdit && !lockReason && form.requiresTaxRate" label="适用税率">
         <el-select v-model="form.tax_rate" clearable placeholder="同商品沿用原税率，新增商品请选择适用税率">
           <el-option v-for="opt in TAX_RATE_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
@@ -148,20 +148,13 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { saleLinesLocked } from '../utils/saleEdit'
 import ImageUpload from './ImageUpload.vue'
 import OrderItemEditor from './OrderItemEditor.vue'
-import { useAccountStore } from '../stores/account'
 import { useEnumsStore } from '../stores/enums'
 import { TAX_RATE_OPTIONS } from '../constants/taxRates'
 import { getOrderTerminology } from '../constants/terminology'
 
 const enumsStore = useEnumsStore()
-const accountStore = useAccountStore()
-const showSaleRate = computed(() => {
-  const type = accountStore.currentAccount?.taxpayer_type
-  return type !== 'small_scale' && type !== 'small_micro'
-})
 
 const props = defineProps({
   visible: Boolean,
@@ -194,7 +187,7 @@ const props = defineProps({
 })
 
 const saleEdit = computed(() => props.isEdit && props.orderType === 'sale')
-const lockReason = computed(() => saleEdit.value ? saleLinesLocked(props.form) : '')
+const lockReason = computed(() => saleEdit.value ? props.form.lockReason : '')
 
 const term = computed(() => {
   if (props.orderType) {

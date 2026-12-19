@@ -13,7 +13,7 @@ from crud.products import get_product
 from crud.orders import get_sale_order
 from crud.invoice_linkage import has_invoice
 from models_finance import AccountMove
-from services.accounting_periods import get_ledger
+from services.accounting_periods import get_ledger, is_period_closed, period_label
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP, minus, with_tax_from
 from utils.sequencer import next_order_no
@@ -23,7 +23,7 @@ from services.receivable_status import (
     received_amount, snapshot as receivable_snapshot,
 )
 from schemas.order import NoInvoiceSaleItem
-from ._no_invoice_sale import prepare_sale_lines
+from ._no_invoice_sale import needs_explicit_sale_rate, prepare_sale_lines
 from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
 from lineage import writes
@@ -527,22 +527,38 @@ def _customer_locked(db, order):
         ledger_id=ledger.id, source_type=kind, source_id=order.id).first() is not None)
 
 
-def _guard_sale_edit(db, order, total_price, status):
+def _guard_sale_edit(db, order, total_price=None, status=None):
+    data = {"order_no": order.order_no}
     if has_invoice(db, order.account_id, EntityType.SALE_ORDER.value, order.id):
-        raise BusinessError(code=ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE,
-                            data={"order_no": order.order_no})
+        raise BusinessError(code=ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE, data=data)
     if order.source_type != OrderSourceKind.NO_INVOICE:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "无法确认无票销售来源，请核实原单和发票关联后再修改明细"})
+        raise BusinessError(code=ErrorCode.SALE_SOURCE_UNVERIFIED, data=data)
     if status is not None and status != order.status:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "修改明细时不能同时切换订单状态，请单独取消或恢复销售单"})
+        raise BusinessError(code=ErrorCode.SALE_EDIT_STATUS_CONFLICT, data=data)
     if total_price is not None:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "无票销售不能锁定总额，请填写各行含税成交单价"})
+        raise BusinessError(code=ErrorCode.SALE_TOTAL_LOCK_UNSUPPORTED, data=data)
     if _has_returns(db, order):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "销售单已有退货记录，不能修改原明细，请核对退货单"})
+        raise BusinessError(code=ErrorCode.SALE_EDIT_HAS_RETURNS, data=data)
+
+
+def sale_edit_options(db, order):
+    """预览仅用于表单，写入时仍重新检查当时的关联、期间和税率。"""
+    options = {"customer_locked": _customer_locked(db, order),
+               "line_lock_reason": None, "requires_tax_rate": None}
+    try:
+        _guard_sale_edit(db, order)
+        if is_period_closed(db, order.account_id, order.sale_date_l1):
+            raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={
+                "period": period_label(order.sale_date_l1), "action": "修改销售单明细"})
+        account = db.get(models.Account, order.account_id)
+        options["requires_tax_rate"] = needs_explicit_sale_rate(db, account, order.sale_date_l1)
+    except BusinessError as error:
+        if error.code not in (ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE, ErrorCode.SALE_SOURCE_UNVERIFIED,
+                              ErrorCode.SALE_EDIT_HAS_RETURNS, ErrorCode.PERIOD_CLOSED,
+                              ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED):
+            raise
+        options["line_lock_reason"] = error.message
+    return options
 
 
 def _prepare_replacement(db, account_id, order, items):
@@ -597,8 +613,8 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
     received = received_amount(db, account_id, order.id)
     if gross < received:
         difference = minus(received, gross)
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
-            "details": f"修改后总额 {gross} 元低于净收款 {received} 元，差额 {difference:.2f} 元，请先核对收款",
+        raise BusinessError(code=ErrorCode.SALE_BELOW_RECEIVED, data={
+            "order_no": order.order_no, "gross": str(gross), "received": str(received),
             "difference": str(difference),
         })
     OrderLifecycle.replace_sale_lines(db, order, operator, lines, tax)
@@ -613,8 +629,7 @@ def update_sale_fields(db, account_id, operator, order_id, **fields):
 
     customer_id = fields.get("customer_id")
     if customer_id is not None and customer_id != order.customer_id and _customer_locked(db, order):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
-            "details": "销售单已入账或存在关联业务，不能直接更换客户，请核对原单和往来记录"})
+        raise BusinessError(code=ErrorCode.SALE_CUSTOMER_LOCKED, data={"order_no": order.order_no})
     # 审查 H1：字段更新直写 status 会绕过挂起恢复的到期门禁（#83），
     # 与采购侧 update_purchase_fields 同款拦截：转 completed 前业务日期必须已到。
     old_status = order.status

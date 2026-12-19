@@ -19,7 +19,7 @@ from commands.base import dispatch
 from routers._commands import write_transaction
 from commands.orders import (
     CancelOrder, RestoreOrder,
-    UpdateOrderItems,
+    UpdateOrderItems, sale_edit_options,
     UpdateOrderFields, ReturnOrder,
     ConfirmSuspendedOrder,
     CreateNoInvoiceSale, audit_rejected_no_invoice_sale,
@@ -165,6 +165,15 @@ def get_sale(sale_id: int, account_id: int = Depends(get_account_id), db: Sessio
     return _build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id))
 
 
+@router.get("/{sale_id}/edit")
+def get_sale_for_edit(sale_id: int, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
+    order = crud.get_sale_order(db, account_id, sale_id)
+    if not order:
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": sale_id})
+    invoiced = linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)
+    return {**_build_sale_out(order, invoiced=invoiced).model_dump(), **sale_edit_options(db, order)}
+
+
 @router.put("/{sale_id}")
 def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
     with write_transaction(db):
@@ -173,8 +182,7 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
             has_items = data.items is not None
 
             if not has_items and data.total_price is not None:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                    data={"details": "销售单不能单独锁定总额，请核对商品明细"})
+                raise BusinessError(code=ErrorCode.SALE_TOTAL_LOCK_UNSUPPORTED)
 
             # 非空明细全量替换，空列表只执行整单作废。
             if has_items:
