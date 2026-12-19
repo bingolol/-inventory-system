@@ -153,3 +153,20 @@ class TestAuthGuard:
         with IsolatedTestClient(app, token_provider=False) as raw:
             resp = raw.get("/api/products", headers={"X-Account-ID": str(account_id)})
         assert resp.status_code == 200, resp.text
+
+    @pytest.mark.parametrize("method,path,payload", [
+        ("GET", "/api/invoices", None),
+        ("POST", "/api/invoices/quick", {}),
+    ], ids=["read", "write"])
+    def test_instance_and_account_headers_without_token_rejected(
+            self, client, monkeypatch, method, path, payload):
+        """GT-D05 形状：只带实例头与账本头、不带登录令牌。
+
+        读被 401 拦下；写也在进路由前被 401 拦下，不会落到参数校验的 422。
+        """
+        monkeypatch.delenv("AUTH_GUARD_ENABLED", raising=False)
+        account_id = client.get("/api/accounts").json()[0]["id"]
+        with IsolatedTestClient(app, token_provider=False) as raw:
+            resp = raw.request(method, path, headers={"X-Account-ID": str(account_id)}, json=payload)
+        assert resp.status_code == 401, resp.text
+        assert _code(resp) == "AUTH_REQUIRED"
