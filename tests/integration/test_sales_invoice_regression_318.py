@@ -19,7 +19,9 @@ from decimal import Decimal
 import pytest
 
 import models
-from factories import api_create_customer, api_create_opening_stock, api_create_product
+from factories import (
+    api_create_bank_account, api_create_customer, api_create_opening_stock, api_create_product,
+)
 from helpers import make_headers
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount, SaleReturn
 
@@ -140,11 +142,13 @@ def _receivable(client, customer_id):
 
 
 def _receipt(client, order_id, amount, receipt_date):
+    bank_id, _ = api_create_bank_account(client, H)
     return client.post("/api/receipts", json={
         "sale_order_id": order_id,
         "amount": str(amount),
         "receipt_date": f"{receipt_date}T00:00:00",
         "receipt_method": "company",
+        "bank_account_id": bank_id,
         "description": "虚构有票销售收款",
     }, headers=H)
 

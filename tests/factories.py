@@ -322,6 +322,20 @@ def api_create_supplier(client, headers, **overrides):
     return get_entity_id(resp.json()), resp.json()
 
 
+def api_create_bank_account(client, headers, *, name="虚构银行"):
+    """建一个本账本的银行账户，余额为 0，返回 (账户ID, 响应)。
+
+    公司收付款必须落到本账本已核实的账户，不能按首户或同额推断；
+    收款类布景用它建户，需要出款的布景再另行入金。
+    """
+    tag = uniq("BANK")
+    resp = client.post("/api/bank-accounts", json={
+        "bank_name": name, "account_number": f"ACC-{tag}", "balance": 0,
+    }, headers=headers)
+    assert resp.status_code in (200, 201), f"建银行账户失败: {resp.text}"
+    return resp.json()["id"], resp.json()
+
+
 def api_create_opening_stock(client, headers, items, *, date='2026-01-01'):
     """通过期初余额建立期初存货，返回期初余额响应。
 

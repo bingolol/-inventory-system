@@ -274,11 +274,11 @@ class TestAnnualIncomeTaxDeclaration:
     用例各自 force 重建所需快照，不依赖类内顺序。
     """
 
-    def _declare_annual(self, client, actual="100.00"):
+    def _declare_annual(self, client, actual="100.00", period="2026"):
         # A100000 第38行＝第36行实际应纳−第37行累计预缴（分摊前口径），官方字段齐全自洽
         return client.post("/api/tax/income-tax-declaration?force=true", json={
             "special_business_prepaid": 0,
-            "period": "2026",
+            "period": period,
             "actual_tax_payable": actual,
             "declared_prepaid_cumulative": 0,
             "tax_supplement": actual,
@@ -291,6 +291,7 @@ class TestAnnualIncomeTaxDeclaration:
             "bank_name": "虚构测试银行", "account_number": "6222600000000101",
         }, headers=HEADERS)
         assert response.status_code == 200, response.text
+        bank_id = response.json()["id"]
         response = client.post("/api/opening-balances", json={
             "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0,
             "fixed_assets_original": 0, "accumulated_depreciation": 0,
@@ -304,8 +305,12 @@ class TestAnnualIncomeTaxDeclaration:
         if response.status_code == 409:
             # 同类前序用例已建同日期期初余额，银行余额已就位，直接复用
             assert response.json()["error"]["code"] == "BALANCE_ALREADY_EXISTS", response.text
-            return
+            # 余额在前序用例建的账户上，回有钱的那个账户
+            funded = [row for row in client.get("/api/bank-accounts", headers=HEADERS).json()["items"]
+                      if row["account_number"] == "6222600000000101"]
+            return max(funded, key=lambda row: Decimal(str(row["balance"])))["id"]
         assert response.status_code == 200, response.text
+        return bank_id
 
     def test_declare_annual_period_creates_snapshot(self, client):
         """年度属期 YYYY：period_start=1月1日、period_end=12月31日，第32行按公式。"""
@@ -348,7 +353,7 @@ class TestAnnualIncomeTaxDeclaration:
         """缴款闸扩为季度或年度：tax_period=YYYY 的所得税缴款可过闸并落账。"""
         resp = self._declare_annual(client)
         assert resp.status_code in (200, 201), resp.text
-        self._seed_bank(client)
+        bank_id = self._seed_bank(client)
         payment = client.post("/api/payments", json={
             "payment_method": "company", "withholding_tax_amount": 0,
             "payment_type": "tax",
@@ -358,6 +363,7 @@ class TestAnnualIncomeTaxDeclaration:
             "payment_date": "2026-10-15T00:00:00",
             "tax_type": "income_tax",
             "tax_period": "2026",
+            "bank_account_id": bank_id,
             "description": "虚构年度汇算清缴缴款",
         }, headers=HEADERS)
         assert payment.status_code in (200, 201), payment.text
@@ -367,18 +373,20 @@ class TestAnnualIncomeTaxDeclaration:
 
     def test_annual_duplicate_payment_blocked(self, client):
         """年度属期与季度同一重复闸：已缴清后再缴按 DUPLICATE_TAX_PAYMENT 拒绝。"""
-        resp = self._declare_annual(client)
+        # 类级库里前序用例已缴清 2026 属期；换一个年度，本用例才有自己的首笔缴款
+        resp = self._declare_annual(client, period="2025")
         assert resp.status_code in (200, 201), resp.text
-        self._seed_bank(client)
+        bank_id = self._seed_bank(client)
         payload = {
             "payment_method": "company", "withholding_tax_amount": 0,
             "payment_type": "tax",
             "related_entity_type": "tax_payable",
             "related_entity_id": 0,
             "amount": "100.00",
-            "payment_date": "2026-10-15T00:00:00",
+            "payment_date": "2025-10-15T00:00:00",
             "tax_type": "income_tax",
-            "tax_period": "2026",
+            "tax_period": "2025",
+            "bank_account_id": bank_id,
         }
         first = client.post("/api/payments", json=payload, headers=HEADERS)
         assert first.status_code in (200, 201), first.text

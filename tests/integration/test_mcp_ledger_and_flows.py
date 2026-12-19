@@ -57,10 +57,10 @@ def mcp(client, fresh_tables, db):
 def _opening(tools, **overrides):
     """期初余额：资产 = 负债 + 权益是硬约束（命令层 BALANCE_SHEET_UNBALANCED）。
 
-    默认 实收资本 10000 = 库存现金 1500 + 银行存款 8500，两边相等。
+    默认 实收资本 10000 = 银行存款 10000，两边相等；期初现金入口未开放，现金恒为 0。
     """
     payload = {**OPENING_FIELDS, "paid_in_capital": "10000.00",
-               "cash_balance": "1500.00", "bank_balance": "8500.00", **overrides}
+               "bank_balance": "10000.00", **overrides}
     return tools.create_opening_balance(payload)
 
 
@@ -210,7 +210,8 @@ class Test期初余额:
         row = db.query(models.OpeningBalance).filter(
             models.OpeningBalance.id == opening_id).first()
         assert row is not None
-        assert Decimal(str(row.cash_balance_l1)) == Decimal("1500.00")
+        assert Decimal(str(row.cash_balance_l1)) == Decimal("0.00")
+        assert Decimal(str(row.bank_balance_l1)) == Decimal("10000.00")
         assert Decimal(str(row.paid_in_capital_l1)) == Decimal("10000.00")
 
     def test_不平衡的期初明确拒绝(self, mcp):
@@ -304,18 +305,13 @@ class Test现金流水:
         assert missing.value.code == ErrorCode.VALIDATION_ERROR
         assert "未记账" in missing.value.message and "STOP_RETRYING" in missing.value.ai_instruction
 
-    def test_红冲落红字凭证且原记录保留(self, mcp):
-        """手工现金新建已关：用插库布景验「红冲保留原记录、不物理删除」。
-
-        入口关掉后建单不产生正向凭证，因此这里不要求「一蓝一红两张凭证」
-        （reverse_journal 按 source 找正向凭证，没有就幂等跳过）；红字凭证
-        的生成由 test_router_write_primitive_271 的固定资产/申报两条覆盖。
-        """
+    def test_红冲入口未开放时拒绝且原记录不动(self, mcp):
+        """手工现金冲红未开放：与新建同一道闸，工具层在写入前拒绝，原记录不被动。"""
         tools, db = mcp
         tx = models.CashFlowTransaction(
             account_id=get_account_id(), type="inflow",
             amount_l1=Decimal("500.00"), flow_category_l2=FlowCategory.OPERATING,
-            transaction_date_l1=datetime(2026, 6, 11),
+            transaction_date_l1=datetime(2026, 6, 11), is_reversed=False,
             description="虚构：现金收到货款",
         )
         db.add(tx)
@@ -323,14 +319,17 @@ class Test现金流水:
         tx_id = tx.id
         db.commit()
 
-        reversed_tx = tools.reverse_cash_flow({"transaction_id": tx_id})
-        assert reversed_tx["ok"] is True, reversed_tx
+        with pytest.raises(BusinessError) as rejected:
+            tools.reverse_cash_flow({"transaction_id": tx_id})
+        assert rejected.value.code == ErrorCode.VALIDATION_ERROR
+        assert "冲红未开放" in rejected.value.data["details"]
+        assert "STOP_RETRYING" in rejected.value.ai_instruction
 
         db.expire_all()
         row = db.query(models.CashFlowTransaction).filter(
             models.CashFlowTransaction.id == tx_id).first()
-        assert row is not None, "红冲保留原记录，不物理删除"
-        assert row.is_reversed is True and row.reversed_at is not None
+        assert row is not None, "拒绝不得删除原记录"
+        assert row.is_reversed is False and row.reversed_at is None
 
 
 class Test个人流水:

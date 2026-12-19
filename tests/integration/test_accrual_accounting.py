@@ -676,8 +676,8 @@ def test_receive_sale(client):
     assert bank_account["balance"] == "62000.00"  # 50000 + 12000
 
 
-def test_receive_sale_without_bank_uses_default_and_reverses_bank(client):
-    """未指定银行账户时使用默认账户，红冲必须退回同一银行。"""
+def test_receive_sale_with_bank_reverses_to_same_bank(client):
+    """收款落到指定的本账本银行账户，红冲必须退回同一银行。"""
     _setup_opening_balance(client, 50000)
     bank_id = client.get("/api/bank-accounts", headers={"X-Account-ID": "1"}).json()["items"][0]["id"]
 
@@ -719,7 +719,8 @@ def test_receive_sale_without_bank_uses_default_and_reverses_bank(client):
 
     receipt = client.post("/api/receipts", json={
         "sale_order_id": sale_id, "amount": "100.00", "receipt_date": "2026-06-20T00:00:00",
-        "receipt_method": "company", "description": "默认银行收款测试",
+        "receipt_method": "company", "bank_account_id": bank_id,
+        "description": "默认银行收款测试",
     }, headers={"X-Account-ID": "1"})
     assert receipt.status_code == 200
     receipt_id = get_entity_id(receipt.json())

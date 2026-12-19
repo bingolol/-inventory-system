@@ -95,8 +95,8 @@ class TestOpeningBalance:
         payload = {
             "intangible_assets_original": 0, "accumulated_amortization": 0, "long_term_borrowings": 0, "force": False,
             "date": "2026-01-01",
-            "cash_balance": 50000.00,
-            "bank_balance": 200000.00,
+            "cash_balance": 0.00,
+            "bank_balance": 250000.00,
             "accounts_receivable": 30000.00,
             "inventory_value": 10000.00,
             "fixed_assets_original": 100000.00,
@@ -119,8 +119,8 @@ class TestOpeningBalance:
         expected_amounts = {
 
             "intangible_assets_original": 0, "accumulated_amortization": 0, "long_term_borrowings": 0,
-            "cash_balance": 50000.00,
-            "bank_balance": 200000.00,
+            "cash_balance": 0.00,
+            "bank_balance": 250000.00,
             "accounts_receivable": 30000.00,
             "inventory_value": 10000.00,
             "fixed_assets_original": 100000.00,
