@@ -1,4 +1,4 @@
-"""会计准则约束检查：计算与校验逻辑，路由层只做 HTTP 装配（GET /api/accounting-check/*）。"""
+"""会计准则约束检查：计算与校验逻辑，路由层只做 HTTP 装配（GET /api/accounting/*）。"""
 from __future__ import annotations
 
 from datetime import date
@@ -73,38 +73,6 @@ def _indeterminate_check_result(missing: list[BusinessError],
     if accounting_rule:
         result["accounting_rule"] = accounting_rule
     return result
-
-
-def invoice_amounts_check(amount_with_tax: Decimal, tax_amount: Decimal) -> dict:
-    """检查发票金额等式：不含税金额 + 税额 == 含税金额（BR-27: 税额手动输入，不推导）"""
-    amount_without_tax = amount_with_tax - tax_amount
-    # @verifies: 不含税 + 税额 对 含税（BR-27 三段平衡校验）。差值只用于判是否失衡，
-    # 不产出新金额；这类式子不许下沉进引擎，否则引擎自证自己的输入。
-    diff = amount_without_tax + tax_amount - amount_with_tax
-
-    if diff != Decimal("0"):
-        return {
-            "valid": False,
-            "violations": [
-                f"金额不平衡：不含税 {amount_without_tax} + 税额 {tax_amount} = {amount_without_tax + tax_amount} ≠ 含税 {amount_with_tax}（差额 {diff}）"
-            ],
-            "ai_instruction": "STOP_RETRYING. 发票金额计算错误。含税金额务必等于 不含税金额 + 税额。",
-            "accounting_rule": "《小企业会计准则》第十五条：收入按从购买方已收或应收的合同价款确定"
-        }
-
-    return {
-        "valid": True,
-        "result": {
-            "amount_without_tax": float(amount_without_tax),
-            "tax_amount": float(tax_amount),
-            "amount_with_tax": float(amount_with_tax),
-        },
-        "rules": [
-            "发票金额三件套：不含税金额 + 税额 = 含税金额",
-            f"计算：{float(amount_without_tax)} + {float(tax_amount)} = {float(amount_with_tax)}"
-        ],
-        "ai_instruction": "发票金额计算正确，可以继续。"
-    }
 
 
 def depreciation_check(method: str, original_value: Decimal, salvage_rate: Optional[Decimal],

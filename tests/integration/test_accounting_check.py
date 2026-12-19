@@ -17,19 +17,18 @@ HEADERS = make_headers()
 _DEP_Q = "original_value=12000&salvage_rate=0.05&useful_life=12&months_used=3"
 
 
-class TestCheckInvoiceAmounts:
-    def test_valid_invoice_amounts(self, client):
-        resp = client.get("/api/accounting/invoice-amounts?amount_with_tax=103&tax_amount=3", headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["valid"] is True
+class TestInvoiceAmountsCheckRemoved:
+    def test_invoice_amounts_check_is_gone(self, client):
+        """发票金额自检已下线：它只拿含税金额与税额两个入参自减自加，结论恒为「平衡」。
 
-    def test_invalid_invoice_amounts(self, client):
-        resp = client.get("/api/accounting/invoice-amounts?amount_with_tax=105.50&tax_amount=3.07", headers=HEADERS)
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "result" in data
-        assert "amount_without_tax" in data["result"]
+        三件套是否平衡由写入时的 AccountingEngine.validate_invoice_amounts 校验；
+        这里钉住下线结果，避免自证式检查被重新接回。
+        """
+        resp = client.get("/api/accounting/invoice-amounts?amount_with_tax=103&tax_amount=3",
+                          headers=HEADERS)
+        assert resp.status_code == 404, resp.text
+        from services import accounting_checks
+        assert not hasattr(accounting_checks, "invoice_amounts_check")
 
 
 class TestCheckDepreciation:

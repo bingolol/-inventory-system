@@ -153,7 +153,7 @@ doc-type: reference
 | `tax_declaration.py` | `/api/tax` | `/declare`、`/surcharge-declaration` |
 | `financial_reports.py` | `/api/financial-reports` | `/balance-sheet`、`/income-statement`、`/cash-flow` |
 | `report_contract.py` | `/api` | `/report-fill-list`、`/report-warnings/translate`、`/report-explanations/draft`、`/report-trace`、`/report-versions/{id}/trace` |
-| `accounting_check.py` | `/api/accounting` | 会计准则约束检查（invoice-amounts / depreciation / vat 等） |
+| `accounting_check.py` | `/api/accounting` | 会计准则约束检查（depreciation / amortization / vat / income-tax 等） |
 | `ai_capabilities.py` | `/api/_ai` | `GET /capabilities` AI 能力发现 |
 
 #### `commands/` — 命令模式写操作
