@@ -2,36 +2,47 @@
   <el-container class="app-shell">
     <aside class="side" :class="{ collapsed }">
       <div class="side-hd">
-        <div class="side-nm">{{ collapsed ? '进' : '进销存' }}</div>
+        <div class="side-nm">
+          <template v-if="desktopVisuals">
+            <img class="side-mark" src="/inventory-magpie.png" alt="" width="34" height="34" />
+            <span>进销存</span>
+          </template>
+          <template v-else>{{ collapsed ? '进' : '进销存' }}</template>
+        </div>
         <div class="side-nm-sub" v-if="!collapsed && currentAccount?.name">{{ currentAccount.name }}</div>
         <div class="side-sub" v-else-if="!collapsed" :title="versionTitle">{{ versionLabel }}</div>
         <div class="side-type" v-if="!collapsed && currentAccount?.taxpayer_type === 'general'">一般纳税人</div>
         <div class="side-type" v-else-if="!collapsed && currentAccount?.taxpayer_type === 'small_scale' && currentAccount?.type !== 'personal'">小规模纳税人</div>
         <div class="side-type" v-else-if="!collapsed && currentAccount?.type !== 'personal'">身份待核实</div>
       </div>
-      <div class="side-acct" v-if="!collapsed">
-        <el-select v-model="currentAccountId" size="small" class="acct-sl" placeholder="请选择账本" @change="onAccountChange">
+      <div v-if="!collapsed" class="side-acct">
+        <label v-if="desktopVisuals" class="side-acct-label" for="shell-account">当前账本</label>
+        <el-select id="shell-account" v-model="currentAccountId" :size="desktopVisuals ? undefined : 'small'" class="acct-sl" placeholder="请选择账本" @change="onAccountChange">
           <el-option v-for="acc in accounts" :key="acc.id" :label="acc.name" :value="acc.id" />
         </el-select>
         <div class="side-acct-acts">
-          <span class="sa-btn" title="新建账本" @click="openCreateDialog">＋</span>
-          <span class="sa-btn" title="重命名" @click="openRenameDialog">✎</span>
-          <span class="sa-btn" title="期间资格资料（小型微利）" @click="openQualificationFacts">微</span>
-          <span class="sa-btn" title="删除" @click="openDeleteConfirm">−</span>
+          <component :is="desktopVisuals ? 'button' : 'span'" class="sa-btn" :type="desktopVisuals ? 'button' : undefined" aria-label="新建账本" title="新建账本" @click="openCreateDialog">＋</component>
+          <component :is="desktopVisuals ? 'button' : 'span'" class="sa-btn" :type="desktopVisuals ? 'button' : undefined" aria-label="重命名账本" title="重命名" @click="openRenameDialog">✎</component>
+          <component :is="desktopVisuals ? 'button' : 'span'" class="sa-btn" :type="desktopVisuals ? 'button' : undefined" aria-label="期间资格资料（小型微利）" title="期间资格资料（小型微利）" @click="openQualificationFacts">微</component>
+          <component :is="desktopVisuals ? 'button' : 'span'" class="sa-btn" :type="desktopVisuals ? 'button' : undefined" aria-label="删除账本" title="删除" @click="openDeleteConfirm">−</component>
         </div>
       </div>
-      <nav class="side-nav">
+      <nav id="shell-navigation" class="side-nav" aria-label="业务导航">
         <a v-for="item in menuItems" :key="item.key" class="si"
            :class="{ active: activeSectionKey === item.key }"
+           :aria-current="activeSectionKey === item.key ? (route.path === item.path ? 'page' : 'location') : null"
+           :aria-label="collapsedTitle(item)"
            :href="item.path" :title="collapsedTitle(item)"
            @click.prevent="handleMenuSelect(item.path)">
-          <span class="si-ic"><el-icon><component :is="menuIcons[item.icon]" /></el-icon></span>
+          <span class="si-ic" aria-hidden="true"><el-icon><component :is="menuIcons[item.icon]" /></el-icon></span>
           <span class="si-txt">{{ item.title }}</span>
           <span class="si-badge" v-if="!collapsed && sectionBadge(item)">{{ sectionBadge(item) }}</span>
           <span class="si-dot" v-else-if="collapsed && sectionBadge(item)"></span>
         </a>
       </nav>
-      <button class="side-toggle" type="button" :title="collapsed ? '展开菜单' : '折叠菜单'" @click="toggleCollapsed">
+      <button class="side-toggle" type="button" :title="collapsed ? '展开菜单' : '折叠菜单'"
+              :aria-label="collapsed ? '展开菜单' : '折叠菜单'" :aria-expanded="!collapsed"
+              aria-controls="shell-navigation" @click="toggleCollapsed">
         <el-icon><component :is="collapsed ? Expand : Fold" /></el-icon>
       </button>
     </aside>
@@ -42,8 +53,8 @@
           <span class="app-bar-desc" v-if="currentDesc">{{ currentDesc }}</span>
         </div>
         <div class="app-bar-right">
-          <el-button link class="admin-entry" data-testid="admin-entry" @click="router.push('/admin')">
-            <el-icon><Setting /></el-icon> 管理维护
+          <el-button link class="admin-entry" aria-label="管理维护" data-testid="admin-entry" @click="router.push('/admin')">
+            <el-icon><Setting /></el-icon><span v-if="desktopVisuals">管理维护</span><template v-else> 管理维护</template>
           </el-button>
           <el-dropdown trigger="click" @command="handleUserCommand">
             <span class="user-dropdown-trigger">
@@ -58,7 +69,7 @@
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <span class="app-bar-date">{{ currentDate }}</span>
+          <span class="app-bar-date"><span v-if="desktopVisuals" class="app-bar-date-label">今天</span>{{ currentDate }}</span>
         </div>
       </el-header>
       <el-main class="app-body">
@@ -66,7 +77,7 @@
         <SectionNav />
         <router-view v-if="route.path === '/login' || (selectedAccountExists && !accountStore.connectionError)" :key="currentAccountId" />
         <el-alert v-else-if="accountStore.connectionError" :title="accountStore.connectionError" type="error" :closable="false" show-icon />
-        <el-empty v-else description="请在左侧明确选择要操作的账本，选择后再开始处理业务。" />
+        <el-empty v-else :description="desktopVisuals ? '请明确选择要操作的账本，选择后再开始处理业务。' : '请在左侧明确选择要操作的账本，选择后再开始处理业务。'" />
       </el-main>
     </el-container>
   </el-container>
@@ -180,6 +191,7 @@
 </template>
 
 <script setup>
+import { useDesktopVisuals } from '../composables/useDesktopVisuals'
 import { computed, ref, reactive, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import accountsApi from '../api/accounts'
@@ -318,6 +330,7 @@ const collapsedTitle = (section) => {
   return pending > 0 ? `${section.title}（待整理 ${pending} 份）` : section.title
 }
 
+const desktopVisuals = useDesktopVisuals()
 const currentDate = ref('')
 const accounts = ref([])
 
@@ -421,71 +434,211 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.settings-hint { font-size:12px; color:var(--text-placeholder); line-height:1.6; margin-top:-4px; }
-.app-shell { height: 100vh; overflow: hidden; }
-
-/* Sidebar — Claude 暖米色浅色侧栏 */
-.side {
-  width: 200px; flex-shrink: 0;
-  background: var(--sidebar-bg); border-right: 1px solid var(--sidebar-border);
-  display: flex; flex-direction: column; overflow-y: auto;
-  transition: width 0.2s ease;
+@media not all and (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .settings-hint { font-size:12px; color:var(--text-placeholder); line-height:1.6; margin-top:-4px; }
+  .app-shell { height: 100vh; overflow: hidden; }
+  /* Sidebar — Claude 暖米色浅色侧栏 */
+  .side {
+    width: 200px; flex-shrink: 0;
+    background: var(--sidebar-bg); border-right: 1px solid var(--sidebar-border);
+    display: flex; flex-direction: column; overflow-y: auto;
+    transition: width 0.2s ease;
+  }
+  .side-hd { padding: 20px 16px 14px; border-bottom: 1px solid var(--sidebar-border); }
+  .side-nm { font-size: 16px; font-weight: 800; color: var(--sidebar-primary); font-family: var(--font-display); letter-spacing: 0.5px; }
+  .side-nm-sub { font-size: 12px; color: var(--sidebar-foreground); margin-top: 2px; }
+  .side-sub { font-size: 11px; color: var(--sidebar-foreground); opacity: 0.6; margin-top: 1px; }
+  .side-type { font-size: 10px; color: var(--sidebar-primary); opacity: 0.8; margin-top: 1px; font-weight: 600; }
+  .side-acct { padding: 8px 10px; border-bottom: 1px solid var(--sidebar-border); }
 }
-.side-hd { padding: 20px 16px 14px; border-bottom: 1px solid var(--sidebar-border); }
-.side-nm { font-size: 16px; font-weight: 800; color: var(--sidebar-primary); font-family: var(--font-display); letter-spacing: 0.5px; }
-.side-nm-sub { font-size: 12px; color: var(--sidebar-foreground); margin-top: 2px; }
-.side-sub { font-size: 11px; color: var(--sidebar-foreground); opacity: 0.6; margin-top: 1px; }
-.side-type { font-size: 10px; color: var(--sidebar-primary); opacity: 0.8; margin-top: 1px; font-weight: 600; }
-.side-acct { padding: 8px 10px; border-bottom: 1px solid var(--sidebar-border); }
+
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .settings-hint { font-size: 12px; color: var(--text-placeholder); line-height: 1.6; margin-top: -4px; }
+  .app-shell { height: 100vh; height: 100dvh; overflow: hidden; }
+  .app-main { min-width: 0; min-height: 0; }
+  .side {
+    width: 226px;
+    flex: none;
+    background: var(--sidebar-bg);
+    color: var(--sidebar-foreground);
+    border-right: 1px solid var(--sidebar-border);
+    display: flex;
+    flex-direction: column;
+    transition: width var(--transition-base);
+  }
+  .side-hd { padding: 24px 18px 16px; border-bottom: 1px solid var(--sidebar-border); }
+  .side-nm { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 700; letter-spacing: .07em; }
+  .side-mark { display: block; flex: none; object-fit: contain; border-radius: 4px; }
+  .side-nm-sub { font-size: 13px; margin-top: 12px; overflow-wrap: anywhere; }
+  .side-sub { font-size: 12px; color: var(--sidebar-muted); margin-top: 5px; }
+  .side-type { width: fit-content; font-size: 11px; margin-top: 4px; color: var(--sidebar-muted); letter-spacing: .04em; }
+  .side-acct { padding: 12px 14px 14px; border-bottom: 1px solid var(--sidebar-border); min-width: 0; }
+  .side-acct-label { display: block; font-size: 11px; font-weight: 600; color: var(--sidebar-muted); letter-spacing: .12em; margin-bottom: 5px; }
+}
+
 .side-acct-acts { display: flex; gap: 4px; margin-top: 6px; }
-.sa-btn { flex:1; display:flex; align-items:center; justify-content:center; padding:3px 0; border:1px solid var(--sidebar-border); border-radius:8px; font-size:13px; color:var(--sidebar-foreground); cursor:pointer; background:transparent; }
-.sa-btn:hover { background:var(--sidebar-accent); color:var(--sidebar-primary); border-color:var(--sidebar-border); }
-.acct-sl { width: 100%; }
-.side-nav { padding: 4px 6px; flex: 1; overflow-y: auto; }
-.sgt { font-size: 10px; font-weight: 600; color: var(--sidebar-foreground); opacity: 0.5; padding: 10px 10px 3px; letter-spacing: 1px; text-transform: uppercase; display: flex; align-items: center; gap: 4px; }
-.sgt-ic { font-size: 12px; }
-.si { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; font-size: 13px; color: var(--sidebar-foreground); cursor: pointer; text-decoration: none; margin: 1px 0; border-left: 3px solid transparent; }
-.si:hover { background: var(--sidebar-accent); color: var(--sidebar-primary); }
-.si.active { background: var(--sidebar-accent); color: var(--sidebar-primary); font-weight: 700; border-left-color: var(--sidebar-primary); }
-.si-ic { font-size: 15px; width: 18px; display: inline-flex; align-items: center; justify-content: center; }
-.si-badge { margin-left: auto; min-width: 16px; height: 16px; line-height: 16px; padding: 0 4px; border-radius: 8px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 700; text-align: center; }
-.si-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--danger); flex-shrink: 0; }
-.side-toggle { margin: 8px 10px; display: flex; align-items: center; justify-content: center; padding: 5px 0; border: 1px solid var(--sidebar-border); border-radius: 8px; background: transparent; color: var(--sidebar-foreground); cursor: pointer; }
-.side-toggle:hover { background: var(--sidebar-accent); color: var(--sidebar-primary); }
 
-/* 折叠态：只留图标竖条，悬停看 tooltip */
-.side.collapsed { width: 56px; }
-.side.collapsed .side-hd { padding: 16px 0 10px; text-align: center; }
-.side.collapsed .side-acct { display: none; }
-.side.collapsed .side-nav { padding: 4px 4px; }
-.side.collapsed .si { justify-content: center; padding: 8px 0; }
-.side.collapsed .si-txt { display: none; }
-.side.collapsed .sgt { display: none; }
-.side.collapsed .sg { border-top: 1px dashed var(--sidebar-border); margin-top: 4px; padding-top: 4px; }
-
-/* Header — 暖白顶栏 + 品牌色底边 */
-.app-bar {
-  background: var(--bg-card); border-bottom: 2px solid var(--primary);
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 0 24px; height: 48px !important; position: sticky; top: 0; z-index: 100;
+@media not all and (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .sa-btn { flex:1; display:flex; align-items:center; justify-content:center; padding:3px 0; border:1px solid var(--sidebar-border); border-radius:8px; font-size:13px; color:var(--sidebar-foreground); cursor:pointer; background:transparent; }
+  .sa-btn:hover { background:var(--sidebar-accent); color:var(--sidebar-primary); border-color:var(--sidebar-border); }
 }
-.app-bar-left { display: flex; align-items: center; gap: 10px; }
-.app-bar-title { font-size: 15px; font-weight: 700; color: var(--primary); }
-.app-bar-desc { font-size: 12px; color: var(--text-placeholder); }
-.app-bar-date { font-size: 12px; color: var(--text-secondary); background: var(--primary-light); padding: 2px 12px; border-radius: 8px; border: 1px solid var(--primary-lighter); font-weight: 500; }
 
-/* User dropdown */
-.user-dropdown-trigger { display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 4px 10px; border-radius: 8px; margin-right: 12px; }
-.user-dropdown-trigger:hover { background: var(--primary-light); }
-.user-avatar { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 13px; font-weight: 700; }
-.user-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .sa-btn, .side-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--sidebar-border);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--sidebar-foreground);
+    cursor: pointer;
+    min-height: 32px;
+  }
+  .sa-btn { flex: 1; font: inherit; font-size: 13px; }
+  .sa-btn:hover, .side-toggle:hover { background: var(--sidebar-accent); }
+}
 
-/* Content — Claude 暗色背景 */
-.app-body { padding: 24px; overflow-y: auto; background: var(--bg-page); }
+.acct-sl { width: 100%; }
 
-/* Scrollbar */
-.side::-webkit-scrollbar { width: 4px; }
-.side::-webkit-scrollbar-thumb { background: var(--sidebar-border); border-radius: 4px; }
-.app-body::-webkit-scrollbar { width: 6px; }
-.app-body::-webkit-scrollbar-thumb { background: var(--border-lighter); border-radius: 4px; }
+@media not all and (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .side-nav { padding: 4px 6px; flex: 1; overflow-y: auto; }
+  .sgt { font-size: 10px; font-weight: 600; color: var(--sidebar-foreground); opacity: 0.5; padding: 10px 10px 3px; letter-spacing: 1px; text-transform: uppercase; display: flex; align-items: center; gap: 4px; }
+  .sgt-ic { font-size: 12px; }
+  .si { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; font-size: 13px; color: var(--sidebar-foreground); cursor: pointer; text-decoration: none; margin: 1px 0; border-left: 3px solid transparent; }
+  .si:hover { background: var(--sidebar-accent); color: var(--sidebar-primary); }
+  .si.active { background: var(--sidebar-accent); color: var(--sidebar-primary); font-weight: 700; border-left-color: var(--sidebar-primary); }
+  .si-ic { font-size: 15px; width: 18px; display: inline-flex; align-items: center; justify-content: center; }
+  .si-badge { margin-left: auto; min-width: 16px; height: 16px; line-height: 16px; padding: 0 4px; border-radius: 8px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 700; text-align: center; }
+  .si-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--danger); flex-shrink: 0; }
+  .side-toggle { margin: 8px 10px; display: flex; align-items: center; justify-content: center; padding: 5px 0; border: 1px solid var(--sidebar-border); border-radius: 8px; background: transparent; color: var(--sidebar-foreground); cursor: pointer; }
+  .side-toggle:hover { background: var(--sidebar-accent); color: var(--sidebar-primary); }
+  /* 折叠态：只留图标竖条，悬停看 tooltip */
+  .side.collapsed { width: 56px; }
+  .side.collapsed .side-hd { padding: 16px 0 10px; text-align: center; }
+  .side.collapsed .side-acct { display: none; }
+  .side.collapsed .side-nav { padding: 4px 4px; }
+  .side.collapsed .si { justify-content: center; padding: 8px 0; }
+  .side.collapsed .si-txt { display: none; }
+  .side.collapsed .sgt { display: none; }
+  .side.collapsed .sg { border-top: 1px dashed var(--sidebar-border); margin-top: 4px; padding-top: 4px; }
+  /* Header — 暖白顶栏 + 品牌色底边 */
+  .app-bar {
+    background: var(--bg-card); border-bottom: 2px solid var(--primary);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 24px; height: 48px !important; position: sticky; top: 0; z-index: 100;
+  }
+  .app-bar-left { display: flex; align-items: center; gap: 10px; }
+  .app-bar-title { font-size: 15px; font-weight: 700; color: var(--primary); }
+  .app-bar-desc { font-size: 12px; color: var(--text-placeholder); }
+  .app-bar-date { font-size: 12px; color: var(--text-secondary); background: var(--primary-light); padding: 2px 12px; border-radius: 8px; border: 1px solid var(--primary-lighter); font-weight: 500; }
+  /* User dropdown */
+  .user-dropdown-trigger { display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 4px 10px; border-radius: 8px; margin-right: 12px; }
+  .user-dropdown-trigger:hover { background: var(--primary-light); }
+  .user-avatar { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 13px; font-weight: 700; }
+  .user-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+  /* Content — Claude 暗色背景 */
+  .app-body { padding: 24px; overflow-y: auto; background: var(--bg-page); }
+  /* Scrollbar */
+  .side::-webkit-scrollbar { width: 4px; }
+  .side::-webkit-scrollbar-thumb { background: var(--sidebar-border); border-radius: 4px; }
+  .app-body::-webkit-scrollbar { width: 6px; }
+  .app-body::-webkit-scrollbar-thumb { background: var(--border-lighter); border-radius: 4px; }
+}
+
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .side-nav { padding: 12px 10px; flex: 1; overflow-y: auto; }
+  .si {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 44px;
+    padding: 6px 10px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    font-size: 14px;
+    color: var(--sidebar-foreground);
+    text-decoration: none;
+    margin-bottom: 4px;
+  }
+  .si:hover { background: var(--sidebar-accent); }
+  .si.active { background: var(--sidebar-primary); color: var(--action-contrast); font-weight: 700; border-color: var(--sidebar-active-edge); }
+  .si.active::before { content: ''; width: 5px; height: 5px; border: 1px solid currentColor; border-radius: 50%; }
+  .si-ic { font-size: 16px; width: 20px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+  .si-badge { margin-left: auto; min-width: 18px; line-height: 18px; padding: 0 5px; border-radius: 4px; background: var(--danger-light); color: var(--danger); font-size: 11px; font-weight: 700; text-align: center; }
+  .si-dot { position: absolute; top: 7px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--sidebar-notice); }
+  .side-toggle { flex: none; margin: 10px 14px 14px; }
+  .side :is(a, button):focus-visible { outline: 2px solid var(--sidebar-focus); outline-offset: 2px; }
+  .side.collapsed { width: 60px; }
+  .side.collapsed .side-hd { padding: 16px 0; }
+  .side.collapsed .side-nm { justify-content: center; }
+  .side.collapsed .side-nm span, .side.collapsed .side-acct, .side.collapsed .si-txt { display: none; }
+  .side.collapsed .side-nav { padding: 8px 6px; }
+  .side.collapsed .si { position: relative; justify-content: center; padding: 6px 0; }
+  .side.collapsed .si.active::before { display: none; }
+  .side.collapsed .side-toggle { margin-inline: 9px; }
+  .app-bar {
+    background: var(--bg-card);
+    border-bottom: 1px solid var(--border-color);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 24px;
+    height: 56px !important;
+    position: sticky;
+    top: 0;
+    z-index: 100;
+  }
+  .app-bar-left, .app-bar-right { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .app-bar-title { font-size: 14px; font-weight: 700; color: var(--text-primary); white-space: nowrap; }
+  .app-bar-desc { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .app-bar-date { font-size: 12px; color: var(--text-secondary); background: var(--bg-elevated); padding: 3px 10px; border-radius: 4px; border: 1px solid var(--border-light); white-space: nowrap; }
+  .app-bar-date-label { display: none; }
+  .admin-entry { color: var(--text-regular); gap: 4px; }
+  .user-dropdown-trigger { display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 4px 6px; border-radius: 6px; min-height: 36px; }
+  .user-dropdown-trigger:hover { background: var(--bg-hover); }
+  .user-dropdown-trigger:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .user-avatar { display: inline-grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 6px; background: var(--primary-light); color: var(--primary); font-size: 13px; font-weight: 700; }
+  .user-name { font-size: 13px; font-weight: 600; color: var(--text-primary); max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .app-body { min-width: 0; padding: clamp(18px, 2.4vw, 36px); overflow: auto; background: var(--bg-page); }
+  .side-nav, .app-body { scrollbar-width: thin; }
+  /* 宽屏把账本导航与页面纸边排齐；选中时不挪动图标或文字。 */
+  @media (min-width: 1024px) and (hover: hover) and (pointer: fine) {
+    .app-bar {
+      padding-inline: clamp(var(--spacing-6), 2.4vw, var(--spacing-10));
+    }
+
+    .app-body {
+      padding-block: clamp(var(--spacing-4), 2.35vh, var(--spacing-6)) var(--spacing-8);
+    }
+
+    .side:not(.collapsed) .si {
+      position: relative;
+      padding-inline-start: var(--spacing-5);
+    }
+
+    .side:not(.collapsed) .si.active::before {
+      position: absolute;
+      inset-inline-start: var(--spacing-2);
+      inline-size: 3px;
+      block-size: var(--spacing-3);
+      border: 0;
+      border-radius: var(--radius-full);
+      background: var(--sidebar-focus);
+    }
+  }
+  /* 放大时让页面说明先收，让完整的今天日期和工具留在顶栏。 */
+  @media (min-width: 761px) and (max-width: 1023px) and (hover: hover) and (pointer: fine) {
+    .app-bar-left { flex: 1 1 auto; }
+    .app-bar-right, .app-bar-date { flex: none; }
+    .app-bar-date-label { display: inline; margin-inline-end: var(--spacing-1); }
+  }
+  @media (min-width: 761px) and (max-width: 860px) and (hover: hover) and (pointer: fine) {
+    .app-bar, .app-bar-right { gap: var(--spacing-2); }
+    .app-bar-desc { display: none; }
+    .user-name { max-inline-size: 7ch; }
+  }
+  @media (prefers-reduced-motion: reduce) { .side { transition: none; } }
+}
 </style>
