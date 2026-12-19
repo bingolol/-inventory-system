@@ -78,7 +78,7 @@
     </el-card>
 
     <el-dialog v-model="dialogVisible" :title="`新增${mode==='receipt'?'收款':'付款'}`" width="500px">
-      <el-form :model="form" :rules="rules" ref="formRef" label-width="0">
+      <el-form class="fund-visual-form" :model="form" :rules="rules" ref="formRef" label-width="0">
         <FormGroup :title="`${mode==='receipt'?'收款':'付款'}信息`" :color="mode==='receipt'?'success':'danger'">
           <FormField :label="`${mode==='receipt'?'收款':'付款'}日期`" label-width="80px" prop="date"><el-date-picker v-model="form.date" type="date" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%;" /></FormField>
           <FormField :label="`${mode==='receipt'?'收款':'付款'}金额`" label-width="80px" prop="amount"><el-input v-model.number="form.amount" :readonly="mode==='payment' && form.entity_type==='tax'" /></FormField>
@@ -663,4 +663,26 @@ useAccountAwareData(() => { loadItems() })
 .debit-lines { margin-top: 8px; padding: 8px 10px; border-radius: 4px; background: var(--el-fill-color-lighter, #f5f7fa); }
 .debit-title { margin-bottom: 4px; font-size: 12px; color: var(--text-regular); }
 .debit-line { display: flex; justify-content: space-between; font-size: 12px; line-height: 1.8; }
+
+/* 电脑端给原有资金表单留足控件宽度，不改变确认或填写逻辑。 */
+@media (min-width: 1024px) and (hover: hover) and (pointer: fine) {
+  :global(.el-dialog:has(.fund-visual-form)) {
+    inline-size: min(42rem, calc(100vw - var(--spacing-12)));
+  }
+
+  .fund-visual-form :deep(.ff > .fc) {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .fund-visual-form :deep(.el-select__wrapper) {
+    display: flex;
+    inline-size: 100%;
+  }
+
+  .fund-visual-form :deep(.el-select__selection) {
+    flex: 1;
+    min-inline-size: 0;
+  }
+}
 </style>

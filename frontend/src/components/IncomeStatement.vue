@@ -194,6 +194,19 @@ useAccountAwareData(load)
 .is-hero-label { font-size: 12px; color: rgba(255,255,255,0.4); display: block; margin-bottom: 2px; }
 .is-hero-value { font-size: 28px; font-weight: 800; letter-spacing: -1px; }
 
+/* 暗色桌面用纸面文字色，期间与净利润名称和金额都能核对。 */
+@media (prefers-color-scheme: dark) and (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .is-hero {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-inline-start: var(--spacing-1) solid var(--action-fill);
+    border-radius: var(--radius-md);
+  }
+
+  .is-hero-period, .is-hero-label { color: var(--text-secondary); }
+}
+
 .is-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
 .is-card { background: var(--bg-elevated); border: 1px solid var(--border-lighter); border-radius: 12px; padding: 16px; }
 .is-card-hl { background: var(--primary-light); border-color: var(--border-light); }

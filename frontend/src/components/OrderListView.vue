@@ -21,7 +21,7 @@
           </div>
         </div>
       </template>
-      <FilterBar @search="search" @reset="resetFilters">
+      <FilterBar class="order-list-toolbar" @search="search" @reset="resetFilters">
         <el-input v-if="showKeywordSearch" v-model="keyword" placeholder="搜索单号/供应商/项目" clearable style="width:220px" @clear="search" @keyup.enter="search">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
@@ -30,7 +30,8 @@
           <el-option v-for="opt in enumsStore.orderStatusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
       </FilterBar>
-      <el-table :data="list" stripe style="width:100%" v-loading="loading" show-summary :summary-method="getSummaries" :row-class-name="orderRowClass">
+      <p v-if="compactDesktopOrders && list.length" class="order-scroll-hint">横向滚动可查看后续列和操作</p>
+      <el-table class="order-list-table" :data="list" stripe style="width:100%" v-loading="loading" show-summary :summary-method="getSummaries" :row-class-name="orderRowClass" :scrollbar-always-on="compactDesktopOrders">
         <template #empty>
           <!-- 读取失败不得显示「暂无记录」 -->
           <el-empty v-if="status === 'error'" data-testid="list-error" :description="'列表读取失败，不能当作没有' + emptyLabel">
@@ -63,9 +64,13 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column :prop="term.partnerPropName" :label="term.partnerLabel" min-width="120" />
-        <el-table-column label="商品数" min-width="80"><template #default="{ row }">{{ row.items?.length || 0 }}</template></el-table-column>
+        <el-table-column v-if="!compactDesktopOrders" key="standard-partner-position" :prop="term.partnerPropName" :label="term.partnerLabel" min-width="120" />
+        <el-table-column v-if="!compactDesktopOrders" key="standard-count-position" label="商品数" min-width="80"><template #default="{ row }">{{ row.items?.length || 0 }}</template></el-table-column>
         <el-table-column prop="total_price" label="总价" min-width="110" align="right"><template #default="{ row }"><span class="money">¥{{ formatMoney(row.total_price) }}</span></template></el-table-column>
+        <!-- 宽屏鼠标端把原收付状态放在金额旁，不被右侧固定操作遮住。 -->
+        <el-table-column v-if="paymentBesideTotal" key="desktop-payment-position" prop="payment_status" :label="term.paymentStatusLabel" min-width="100" align="center"><template #default="{ row }"><StatusTag :status="row.payment_status" type="payment_status" size="small" /></template></el-table-column>
+        <el-table-column v-if="compactDesktopOrders" key="zoom-partner-position" :prop="term.partnerPropName" :label="term.partnerLabel" min-width="120" />
+        <el-table-column v-if="compactDesktopOrders" key="zoom-count-position" label="商品数" min-width="80"><template #default="{ row }">{{ row.items?.length || 0 }}</template></el-table-column>
         <el-table-column prop="has_invoice" label="已开票" min-width="80" align="center"><template #default="{ row }"><span class="status-badge" :class="row.has_invoice?'success':'info'">{{ row.has_invoice?'是':'否' }}</span></template></el-table-column>
         <!-- 来源形态：这张单有没有票（source_type），与「已开票」（发票关联表）是两个概念 -->
         <el-table-column label="来源" min-width="80" align="center">
@@ -85,10 +90,10 @@
             <span v-else>—</span>
           </template>
         </el-table-column>
-        <el-table-column prop="payment_status" :label="term.paymentStatusLabel" min-width="100" align="center"><template #default="{ row }"><StatusTag :status="row.payment_status" type="payment_status" size="small" /></template></el-table-column>
+        <el-table-column v-if="!paymentBesideTotal" key="standard-payment-position" prop="payment_status" :label="term.paymentStatusLabel" min-width="100" align="center"><template #default="{ row }"><StatusTag :status="row.payment_status" type="payment_status" size="small" /></template></el-table-column>
         <el-table-column prop="status" label="状态" min-width="190">
           <template #default="{ row }">
-            <StatusTag :status="row.status" type="order" size="small" />
+            <StatusTag :status="row.status" type="order" size="small" :label="paymentBesideTotal ? enumsStore.getLabel('order_status', row.status) : undefined" />
             <span v-if="row.status==='suspended'" class="suspended-hint">
               业务日期 {{ formatDate(row.business_date) }} 未到，届时确认生效
             </span>
@@ -102,7 +107,7 @@
             <span v-else style="color:#999;font-size:12px">无</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right">
+        <el-table-column label="操作" width="200" :fixed="compactDesktopOrders ? false : 'right'">
           <template #default="{ row }">
             <el-button size="small" link type="primary" @click="showEdit(row)">编辑</el-button>
             <el-popconfirm v-if="row.status==='suspended' && props.api.confirmSuspension" title="业务日期已到才能确认；确认后补记库存与凭证，只记一次" @confirm="handleConfirmSuspension(row)">
@@ -203,7 +208,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import partnersApi from '../api/partners'
 import ordersApi from '../api/orders'
@@ -257,6 +262,21 @@ const isDeleteBlocked = (row) => {
 }
 
 const term = computed(() => getOrderTerminology(props.orderType))
+const desktopOrderMedia = window.matchMedia?.('(min-width: 1024px) and (hover: hover) and (pointer: fine)')
+// 窄桌面正文不足以并排显示金额、付款状态和固定操作；把操作留在横向滚动末端。
+const compactDesktopOrderMedia = window.matchMedia?.('(min-width: 761px) and (max-width: 1080px) and (hover: hover) and (pointer: fine)')
+const desktopOrderScan = ref(Boolean(desktopOrderMedia?.matches))
+const compactDesktopOrders = ref(Boolean(compactDesktopOrderMedia?.matches))
+const paymentBesideTotal = computed(() => desktopOrderScan.value || compactDesktopOrders.value)
+const syncDesktopOrderScan = ({ matches }) => { desktopOrderScan.value = matches }
+const syncCompactDesktopOrders = ({ matches }) => { compactDesktopOrders.value = matches }
+desktopOrderMedia?.addEventListener('change', syncDesktopOrderScan)
+compactDesktopOrderMedia?.addEventListener('change', syncCompactDesktopOrders)
+onBeforeUnmount(() => {
+  desktopOrderMedia?.removeEventListener('change', syncDesktopOrderScan)
+  compactDesktopOrderMedia?.removeEventListener('change', syncCompactDesktopOrders)
+})
+
 const accountStore = useAccountStore()
 const accountName = computed(() => accountStore.currentAccount?.name || '')
 const noInvoiceLabel = computed(() => (props.orderType === 'sale' ? '新建无票销售' : '新建无票采购'))
@@ -559,5 +579,25 @@ async function handleEditSave() {
   margin-top: 2px;
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+.order-scroll-hint {
+  margin: 0 0 var(--spacing-2);
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+/* 宽桌面把查询留在筛选条件旁；合计列保持原值和列位，只为标签留足两字宽。 */
+@media (min-width: 1600px) and (hover: hover) and (pointer: fine) {
+  .order-list-toolbar {
+    justify-content: flex-start;
+    gap: var(--spacing-4);
+  }
+
+  .order-list-toolbar :deep(.filter-bar-actions) { margin-inline-start: 0; }
+
+  .order-list-table :deep(.el-table__footer-wrapper td:first-child .cell) {
+    padding-inline: var(--spacing-1);
+    white-space: nowrap;
+  }
 }
 </style>

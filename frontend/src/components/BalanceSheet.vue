@@ -191,4 +191,31 @@ useAccountAwareData(loadBalanceSheet)
 .bs-row-btn:hover .bs-val, .bs-row-btn:focus-visible .bs-val { text-decoration: underline; }
 .bs-row-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .bs-gap-line { font-size: 13px; line-height: 1.8; }
+/* 高缩放桌面：明细在表内横滚，不让双栏的最小宽度撑动整个应用。 */
+@media (min-width: 761px) and (max-width: 1023px) and (hover: hover) and (pointer: fine) {
+  .bs-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .bs-col,
+  .bs-table {
+    min-inline-size: 0;
+  }
+
+  .bs-col :deep(.rfd-panel),
+  .bs-col :deep(.rfd-table) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .bs-col :deep(.rfd-table .el-scrollbar__bar.is-horizontal) {
+    opacity: 1;
+  }
+}
+
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: reduce) {
+  .bs-body {
+    animation: none;
+  }
+}
 </style>
