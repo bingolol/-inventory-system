@@ -1,5 +1,8 @@
 <template>
   <div>
+    <FlowGuidance title="先查截至日，再核资产与负债权益">
+      带下划线的金额可以打开逐笔来源；标「待确认」不是零，也不是已经查清。
+    </FlowGuidance>
     <div class="bs-top">
       <el-date-picker v-model="reportDate" type="date" placeholder="选择日期" format="YYYY-MM-DD" value-format="YYYY-MM-DD" @change="loadBalanceSheet" style="width:160px" />
       <el-button type="primary" @click="loadBalanceSheet" :loading="loading">查询</el-button>
@@ -11,7 +14,7 @@
     <div v-if="d" class="bs-body">
       <div class="bs-title">
         <span class="bs-title-text">资产负债表</span>
-        <span class="bs-title-date">截至 {{ formatDate(reportDate) }}</span>
+        <span class="bs-title-date">截至 {{ formatDate(reading.date) }}</span>
       </div>
       <div class="bs-cols">
         <div class="bs-col">
@@ -68,13 +71,15 @@
 </template>
 
 <script setup>
+import FlowGuidance from './FlowGuidance.vue'
 import { ref, computed, watch } from 'vue'
 import financeApi from '../api/finance'
 import { formatMoney, formatDate } from '../utils/format'
 import { normalizeTraceReadings } from '../utils/reportTrace'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { httpReadResource } from '../composables/readAdapters'
-import { DecodeError } from '../composables/readResource'
+import { DecodeError, RESOURCE_SUCCESS } from '../composables/readResource'
+import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { today } from '../utils/date'
 import ReportFieldDrill from './ReportFieldDrill.vue'
@@ -118,30 +123,34 @@ const RIGHT_ROWS = [
 ]
 
 const props = defineProps({ date: { type: String, default: () => today() } })
-const d = ref(null)
-const contribs = ref({})
+const accountStore = useAccountStore()
 const openRow = ref('')
 const reportDate = ref(props.date)
 
 // 资产负债表：读取走取数资源。原先失败时 d=null、模板落到「暂无数据，请先设置期初余额」
 // ——把读取失败说成了「没有数据」，正是本票要根治的形态。
 const sheetResource = httpReadResource({
-  request: () => financeApi.getBalanceSheet(reportDate.value, { trace: true }),
+  request: async () => {
+    const date = reportDate.value
+    return { raw: await financeApi.getBalanceSheet(date, { trace: true }), date }
+  },
   // trace 模式的响应是「行键 → 标量 或 { value, contributions }」的扁平对象，
   // 不是包一层 values/contributions。这里只校验「是非空对象」，
   // 逐键归一再交给 normalizeTraceReadings（它认得两种形态）。
-  decode: (raw) => {
+  decode: ({ raw, date }) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Object.keys(raw).length) {
       throw new DecodeError('资产负债表响应不是非空对象')
     }
-    return raw
+    return { ...normalizeTraceReadings(raw), gaps: raw._gaps, date }
   },
-  key: () => reportDate.value,
+  key: () => `${accountStore.currentAccountId}|${reportDate.value}`,
   label: '资产负债表',
 })
 const loading = computed(() => sheetResource.status.value === 'loading')
-const gaps = computed(() =>
-  Array.isArray(sheetResource.data.value?._gaps) ? sheetResource.data.value._gaps : [])
+const reading = computed(() => sheetResource.status.value === RESOURCE_SUCCESS ? sheetResource.data.value : null)
+const d = computed(() => reading.value?.values)
+const contribs = computed(() => reading.value?.contributions || {})
+const gaps = computed(() => Array.isArray(reading.value?.gaps) ? reading.value.gaps : [])
 const gapFields = computed(() =>
   new Set(gaps.value.flatMap(gap => gap.fields || [])))
 const valueText = key => gapFields.value.has(key) ? '待确认' : formatMoney(d.value[key])
@@ -153,13 +162,7 @@ const loadBalanceSheet = async () => {
   await sheetResource.reload()
   if (sheetResource.status.value === 'error') {
     handleError(sheetResource.error.value, { defaultMsg: '加载资产负债表失败，请检查期初余额是否已设置' })
-    d.value = null
-    contribs.value = {}
-    return
   }
-  const { values, contributions } = normalizeTraceReadings(sheetResource.data.value)
-  d.value = values
-  contribs.value = contributions
 }
 
 const hasDrill = key => (contribs.value[key] || []).length > 0

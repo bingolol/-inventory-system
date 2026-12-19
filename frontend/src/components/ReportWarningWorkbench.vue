@@ -91,6 +91,9 @@
     </el-table>
 
     <el-dialog v-model="importVisible" title="导入税务网页警告" width="1000px" destroy-on-close>
+      <FlowGuidance data-testid="warning-import-next" :title="translated ? '核对识别结果后才确认导入' : '先粘贴原警告并解析'">
+        识别不到的字段保留缺口；导入的是待办警告，不提交税务，也不写报表数字。
+      </FlowGuidance>
       <p class="wb-help">粘贴税务网页的校验提示。系统按项目名和数字列解析；识别不了的行会单独列出，不猜行次、不自动判定分类。</p>
       <el-form label-position="top">
         <div class="wb-form-row">
@@ -199,6 +202,9 @@
     </el-dialog>
 
     <el-dialog v-model="decisionVisible" title="记录警告处理决定" width="620px" destroy-on-close>
+      <FlowGuidance data-testid="warning-decision-next" title="先核来源差异，再记录决定" check>
+        选择决定后写清原因；即使保存也不修改本期金额。缺依据不要为了通过预检直接豁免。
+      </FlowGuidance>
       <p v-if="decisionWarning" class="wb-warning-summary">
         {{ decisionWarning.row_code }} · {{ decisionWarning.field_label }}
         <small>{{ COLUMN_LABELS[decisionWarning.column_code] || decisionWarning.column_code }} ·
@@ -235,6 +241,9 @@
     </el-dialog>
 
     <el-dialog v-model="draftVisible" title="生成说明草稿" width="760px" destroy-on-close>
+      <FlowGuidance title="先审阅并修改说明，再保存为草稿">
+        生成和复制都不表示已提交；保存后进「说明草稿」复核和确认。
+      </FlowGuidance>
       <el-form label-position="top">
         <el-form-item label="标题">
           <el-input v-model="draftForm.title" maxlength="200" show-word-limit />
@@ -259,6 +268,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from './FlowGuidance.vue'
 import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {

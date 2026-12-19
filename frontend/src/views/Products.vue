@@ -2,7 +2,7 @@
   <div>
     <el-card shadow="never">
       <template #header>
-        <PageHeader title="商品列表">
+        <PageHeader title="商品列表" description="查名称或编码找到已有商品；改资料与盘点、入库分别处理。">
           <template #actions>
             <el-button type="primary" @click="showDialog(null)">
               <el-icon><Plus /></el-icon> 新增商品
@@ -19,7 +19,7 @@
           </template>
         </PageHeader>
       </template>
-      <FilterBar @search="loadData" @reset="resetFilters">
+      <FilterBar hint="编码精确查询适合核对同名商品；导出只含你在表中勾选的行。" @search="loadData" @reset="resetFilters">
         <el-input v-model="filters.search" placeholder="搜索名称/编码" clearable style="width:220px" @clear="loadData" @keyup.enter="loadData">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
@@ -74,6 +74,9 @@
     </el-card>
 
     <el-dialog v-model="dialogVisible" :title="editingId ? '编辑商品' : '新增商品'" width="560px" destroy-on-close>
+      <FlowGuidance data-testid="product-master-next" :title="editingId ? '先核编码，再改本商品的资料' : '查重后再建商品资料'">
+        这里填写名称、编码、单位等资料。要纠正现存数量，请到库存明细使用已有的调整流程。
+      </FlowGuidance>
       <el-form ref="formRef" :model="form" :rules="formRules" label-width="0">
         <div class="p-group" style="border-left-color:var(--primary);">
           <div class="p-group-header"><span class="p-group-tag" style="background:var(--primary-light);color:var(--primary);">基本信息</span></div>
@@ -104,6 +107,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus, Download, Search } from '@element-plus/icons-vue'

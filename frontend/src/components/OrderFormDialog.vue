@@ -6,6 +6,14 @@
     width="680px"
     destroy-on-close
   >
+    <FlowGuidance data-testid="order-form-next" :title="isEdit ? '先核原单，再改确有变动的内容' : (showDate ? '先核验对象和日期，再逐行对商品' : '先核验对象，再逐行对商品')" check>
+      <template v-if="saleEdit && lockReason">本单明细按下方关联原因锁定。只保存仍可编辑的内容。</template>
+      <template v-else-if="saleEdit && !form.items.length">请保留至少一行商品；整单作废请回列表使用取消操作。</template>
+      <template v-else-if="saleEdit">按含税成交价核对每行；新增商品需要税率时按表单提示填写。收款不在这里登记。</template>
+      <template v-else-if="isEdit && !form.items.length">采购原有规则：删空明细后保存将删除订单，不是只清空表单。</template>
+      <template v-else-if="showInvoiceFields">票号和类型照原发票填写；这张表不是登记实际收款的入口。</template>
+      <template v-else>选对采购或销售对象，核对数量和合计。要查原单请回列表，不要重复新建。</template>
+    </FlowGuidance>
     <el-form ref="formRef" :model="form" :rules="rules" label-width="80px">
       <!-- 客户/供应商 -->
       <el-form-item :label="partnerLabel" :prop="partnerField">
@@ -147,6 +155,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from './FlowGuidance.vue'
 import { computed, ref } from 'vue'
 import ImageUpload from './ImageUpload.vue'
 import OrderItemEditor from './OrderItemEditor.vue'

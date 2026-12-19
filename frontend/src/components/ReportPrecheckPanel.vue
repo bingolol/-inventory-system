@@ -208,6 +208,9 @@ function levelClass(level) {
 .precheck-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .precheck-table th, .precheck-table td { border-bottom: 1px solid var(--border-lighter); padding: 8px; text-align: left; vertical-align: top; }
 .precheck-table th { white-space: nowrap; color: var(--text-regular); font-weight: 600; }
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .precheck-table .status-badge { white-space: nowrap; }
+}
 .precheck-table .money { text-align: right; white-space: nowrap; }
 .precheck-message { min-width: 280px; line-height: 1.6; }
 .precheck-warning { display: block; color: var(--primary); font-size: 12px; }

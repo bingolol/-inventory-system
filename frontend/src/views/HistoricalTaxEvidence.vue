@@ -8,6 +8,9 @@
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <el-form v-if="editing" ref="formRef" :model="form" :rules="rules" class="evidence-form" @submit.prevent="save">
       <h3>{{ form.supersedes_id ? `更正记录 ${form.supersedes_id}` : '添加历史税务证据' }}</h3>
+      <FlowGuidance data-testid="historical-evidence-next" :title="form.supersedes_id ? '在原记录旁留下更正依据' : '先找到可回查的原始资料'">
+        所属期、页面日期和付款人陈述分别保留。金额或日期不清楚时，可按表单规则留空待核，不猜填。
+      </FlowGuidance>
       <p v-if="form.supersedes_id">更正会保留原记录及原因，不能覆盖或删除原资料。</p>
       <FormGroup title="资料信息" color="primary">
         <div class="fields">
@@ -62,6 +65,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { nextTick, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import taxEvidenceApi from '../api/historicalTaxEvidence'

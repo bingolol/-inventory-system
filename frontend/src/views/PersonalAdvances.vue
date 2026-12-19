@@ -41,7 +41,7 @@
 
     <el-card shadow="never">
       <template #header>
-        <PageHeader title="个人垫付管理">
+        <PageHeader title="个人垫付管理" description="先找原垫付单再偿还；待分配的款已出账，不能因此再付一次。">
           <template #actions>
             <el-button type="primary" @click="openCreateDialog">
               <el-icon><Plus /></el-icon> 新增垫付
@@ -49,7 +49,7 @@
           </template>
         </PageHeader>
       </template>
-      <FilterBar @search="loadList" @reset="resetFilter">
+      <FilterBar hint="可按实际垫付人、日期和偿还状态找原单；已还／未还按当前这张单核对。" @search="loadList" @reset="resetFilter">
         <el-input v-model="filterForm.advancer_name" placeholder="垫付人姓名" clearable style="width:160px;" />
         <el-select v-model="filterForm.status" placeholder="状态" clearable style="width:120px;">
           <el-option label="未偿还" value="unpaid" />
@@ -118,7 +118,10 @@
     </el-card>
 
     <!-- 创建垫付对话框 -->
-    <el-dialog v-model="createDialogVisible" title="新增个人垫付" width="540px">
+    <el-dialog v-model="createDialogVisible" title="新增个人垫付" width="min(540px, calc(100vw - 28px))">
+      <FlowGuidance title="记录实际由个人先付的钱" check>
+        原业务已记录垫付时，不要再新增。这里只记个人先付的事实，不是公司已偿还。
+      </FlowGuidance>
       <el-form :model="createForm" :rules="createDialogRules" ref="createFormRef" label-width="0">
         <FormGroup title="垫付信息" color="primary">
           <FormField label="垫付人" label-width="90px" prop="advancer_name"><el-input v-model="createForm.advancer_name" placeholder="如 老板张三" /></FormField>
@@ -139,12 +142,15 @@
       </el-form>
       <template #footer>
         <el-button @click="createDialogVisible=false">取消</el-button>
-        <el-button type="primary" :loading="createSubmitting" @click="saveCreate">保存</el-button>
+        <el-button type="primary" :loading="createSubmitting" @click="saveCreate">保存垫付</el-button>
       </template>
     </el-dialog>
 
     <!-- 偿还对话框 -->
     <el-dialog v-model="repayDialogVisible" :title="`偿还垫付单 ${repayTarget?.advance_no || ''}`" width="500px">
+      <FlowGuidance data-testid="advance-repay-next" title="对照原单核对实付银行、金额和日期" check>
+        不预选银行；现金或出款账户尚不明确就先停，不要选别的银行顶替。
+      </FlowGuidance>
       <el-form :model="repayForm" :rules="repayRules" ref="repayFormRef" label-width="0">
         <FormGroup title="偿还信息" color="success">
           <div class="info-line">垫付人: <b>{{ repayTarget?.advancer_name }}</b></div>
@@ -152,7 +158,7 @@
           <FormField label="偿还金额" label-width="90px" prop="amount"><el-input v-model.number="repayForm.amount" type="number" /></FormField>
           <FormField label="偿还日期" label-width="90px" prop="repayment_date"><el-date-picker v-model="repayForm.repayment_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
           <FormField label="支付方式" label-width="90px">
-            <el-select v-model="repayForm.bank_account_id" placeholder="选择银行账户（留空=现金）" clearable style="width:100%;">
+            <el-select v-model="repayForm.bank_account_id" placeholder="选择本账本实际出款银行" clearable style="width:100%;">
               <el-option v-for="b in bankAccounts" :key="b.id" :label="`${b.bank_name} (${formatMoney(b.balance)})`" :value="b.id" />
             </el-select>
           </FormField>
@@ -167,8 +173,15 @@
 
     <!-- 偿还记录抽屉 -->
     <el-drawer v-model="repaymentsDrawerVisible" :title="`偿还记录 - ${repayTarget?.advance_no || ''}`" size="600px" direction="rtl">
+      <FlowGuidance title="核对原单的已偿还日期和金额">
+        历史记录只供核对，不要照着再发一笔偿还；冲红前确认选中的是哪张原凭证。
+      </FlowGuidance>
       <el-table :data="repayments" stripe v-loading="repaymentsLoading">
-        <template #empty><el-empty description="暂无偿还记录" /></template>
+        <template #empty>
+          <ReadFeedback :status="repaymentsResource.status.value" :empty="repaymentsResource.empty.value"
+            error-text="偿还记录读取失败，不代表这张单没有偿还过。" empty-text="这张垫付单还没有偿还记录。"
+            @retry="repaymentsResource.reload()" />
+        </template>
         <el-table-column label="日期" min-width="110">
           <template #default="{ row }">{{ formatDate(row.repayment_date) }}</template>
         </el-table-column>
@@ -192,6 +205,8 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
+import ReadFeedback from '../components/ReadFeedback.vue'
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
@@ -207,7 +222,7 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useBankAccounts } from '../composables/useBankAccounts'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { httpReadResource } from '../composables/readAdapters'
-import { decodePage } from '../composables/readResource'
+import { decodeList, decodePage, RESOURCE_LOADING, RESOURCE_SUCCESS } from '../composables/readResource'
 import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { today } from '../utils/date'
@@ -330,8 +345,15 @@ const repayRules = {
 
 // 偿还记录抽屉
 const repaymentsDrawerVisible = ref(false)
-const repayments = ref([])
-const repaymentsLoading = ref(false)
+const repaymentsResource = httpReadResource({
+  request: () => advancesApi.listPersonalAdvanceRepayments(repayTarget.value.id),
+  key: () => `${accountStore.currentAccountId}|${repayTarget.value?.id}`,
+  decode: raw => decodeList(raw, { label: '偿还记录' }),
+  isEmpty: items => items.length === 0,
+  label: '偿还记录',
+})
+const repayments = computed(() => repaymentsResource.status.value === RESOURCE_SUCCESS ? repaymentsResource.data.value : [])
+const repaymentsLoading = computed(() => repaymentsResource.status.value === RESOURCE_LOADING)
 
 const loadList = async () => {
   await listResource.reload()
@@ -360,6 +382,7 @@ const loadUnallocated = async () => {
 const resetFilter = () => { filterForm.value = { advancer_name: '', status: '', start_date: '', end_date: '' }; loadList() }
 
 const openRepayDialog = async (row) => {
+  const book = accountStore.currentAccountId
   repayTarget.value = row
   repayForm.value = {
     amount: row.remaining_amount,
@@ -368,7 +391,7 @@ const openRepayDialog = async (row) => {
     description: '',
   }
   await loadBankAccounts()
-  repayDialogVisible.value = true
+  if (accountStore.currentAccountId === book && repayTarget.value?.id === row.id) repayDialogVisible.value = true
 }
 
 const saveRepay = async () => {
@@ -389,11 +412,7 @@ const saveRepay = async () => {
 const viewRepayments = async (row) => {
   repayTarget.value = row
   repaymentsDrawerVisible.value = true
-  repaymentsLoading.value = true
-  try {
-    repayments.value = await advancesApi.listPersonalAdvanceRepayments(row.id) || []
-  } catch (e) { handleError(e, { defaultMsg: '获取偿还记录失败' }); repayments.value = [] }
-  finally { repaymentsLoading.value = false }
+  await repaymentsResource.reload()
 }
 
 const handleReverseAdvance = async (row) => {
@@ -405,12 +424,13 @@ const handleReverseAdvance = async (row) => {
 }
 
 const handleReverseRepayment = async (row) => {
-  if (!repayTarget.value) { ElMessage.warning('请先选择垫付单'); return }
+  const target = repayTarget.value
+  if (!target) { ElMessage.warning('请先选择垫付单'); return }
   try {
-    await advancesApi.reversePersonalAdvanceRepayment(repayTarget.value.id, row.id)
+    await advancesApi.reversePersonalAdvanceRepayment(target.id, row.id)
     ElMessage.success('偿还记录已冲红')
     // 刷新偿还记录 + 列表
-    viewRepayments(repayTarget.value)
+    if (repayTarget.value === target && repaymentsDrawerVisible.value) viewRepayments(target)
     loadList()
   } catch (e) { handleError(e, { defaultMsg: '冲红失败' }) }
 }
@@ -423,7 +443,13 @@ const handleReverseUnallocated = async (row) => {
   } catch (e) { handleError(e, { defaultMsg: '冲红失败' }) }
 }
 
-useAccountAwareData(loadList)
+useAccountAwareData(() => {
+  repayDialogVisible.value = false
+  repaymentsDrawerVisible.value = false
+  repayTarget.value = null
+  repaymentsResource.invalidate()
+  loadList()
+})
 </script>
 
 <style scoped>

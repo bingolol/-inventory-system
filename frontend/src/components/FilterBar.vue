@@ -10,14 +10,19 @@
       <el-button data-testid="filter-reset" @click="$emit('reset')">重置</el-button>
       <slot name="extra-actions" />
     </div>
+    <p v-if="hint && desktopVisuals" class="page-action-hint filter-bar-hint">{{ hint }}</p>
   </div>
 </template>
 
 <script setup>
 import { Search } from '@element-plus/icons-vue'
+import { useDesktopVisuals } from '../composables/useDesktopVisuals'
+
+const desktopVisuals = useDesktopVisuals()
 
 defineProps({
-  compact: { type: Boolean, default: false }
+  compact: { type: Boolean, default: false },
+  hint: { type: String, default: '' }
 })
 
 defineEmits(['search', 'reset'])
@@ -46,5 +51,11 @@ const barStyle = {
   gap: 8px;
   align-items: center;
   margin-left: auto;
+}
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  .filter-bar { justify-content: flex-start; }
+  .filter-bar-fields { min-inline-size: 0; }
+  .filter-bar-actions { margin-inline-start: 0; }
+  .filter-bar-hint { flex-basis: 100%; }
 }
 </style>

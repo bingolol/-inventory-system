@@ -7,7 +7,7 @@
           <el-button type="primary" @click="openCreate"><el-icon><Plus /></el-icon> {{ addLabel }}</el-button>
         </div>
       </template>
-      <FilterBar @search="onSearch" @reset="onReset">
+      <FilterBar :hint="`先在本账本按名称查已有${partnerLabel}。需要核对欠款时去往来管理，不要在联系资料里补金额。`" @search="onSearch" @reset="onReset">
         <el-input v-model="keyword" :placeholder="searchPlaceholder" clearable style="width:220px" @clear="onSearch" @keyup.enter="onSearch">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
@@ -21,7 +21,8 @@
         <el-table-column label="操作" width="140" fixed="right">
           <template #default="{ row }">
             <el-button size="small" link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-popconfirm title="确定删除?" @confirm="handleDelete(row.id)">
+            <el-popconfirm :title="deletionReview(row)" :width="308" popper-class="decision-review-popper"
+              confirm-button-text="删除资料" cancel-button-text="保留资料" @confirm="handleDelete(row.id)">
               <template #reference><el-button size="small" link type="danger">删除</el-button></template>
             </el-popconfirm>
           </template>
@@ -33,6 +34,9 @@
     </el-card>
 
     <el-dialog v-model="dialogVisible" :title="editingId ? editTitle : addTitle" width="500px" destroy-on-close>
+      <FlowGuidance data-testid="partner-master-next" :title="editingId ? '只更正联系资料' : '先确定不是账本里的同名对象'">
+        名称和联系方式用于后续识别。保存这里不会录订单、欠款或收付款。
+      </FlowGuidance>
       <el-form :model="form" :rules="rules" ref="formRef" label-width="0">
         <FormGroup title="联系信息" color="primary">
           <FormField label="名称" label-width="70px" prop="name"><el-input v-model="form.name" /></FormField>
@@ -51,6 +55,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from './FlowGuidance.vue'
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus, Search } from '@element-plus/icons-vue'
@@ -73,6 +78,13 @@ const props = defineProps({
   partnerLabel: { type: String, default: '记录' },
   api: { type: Object, required: true }
 })
+function deletionReview(row) {
+  return [
+    `${props.partnerLabel}：${row.name}`,
+    '正在删除往来资料。若只是名称或联系方式不对，请返回编辑。',
+  ].join('\n')
+}
+
 
 const list = ref([])
 const keyword = ref('')

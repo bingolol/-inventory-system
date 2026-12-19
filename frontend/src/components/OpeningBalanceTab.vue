@@ -8,6 +8,9 @@
         </div>
       </template>
 
+      <FlowGuidance data-testid="opening-balance-next" title="先对齐启用日和期初凭据" check>
+        这里保存已有资金、欠款和资产的期初，不是登记新收款。资产负债平衡只表示算式对，仍需核对来源。
+      </FlowGuidance>
       <el-form :model="form" :rules="rules" ref="formRef">
         <div class="ob-date">
           <span class="ob-date-label">期初日期</span>
@@ -42,7 +45,7 @@
           </div>
           <div class="ob-bar-right">
             <span>资产 {{ formatMoney(totalAssets) }}</span>
-            <span class="ob-bar-vs">=</span>
+            <span class="ob-bar-vs">{{ isBalanced ? '=' : '≠' }}</span>
             <span>负债 {{ formatMoney(totalLiabilities) }}</span>
             <span class="ob-bar-vs">+</span>
             <span>权益 {{ formatMoney(totalEquity) }}</span>
@@ -80,7 +83,8 @@
           <el-table-column label="操作" width="150" fixed="right">
             <template #default="{ row }">
               <el-button size="small" link type="primary" @click="loadForEdit(row)">编辑</el-button>
-              <el-popconfirm title="确定删除？" @confirm="handleDelete(row.id)">
+              <el-popconfirm :title="openingDeleteCopy(row)" :width="308" popper-class="decision-review-popper"
+                confirm-button-text="删除这条期初" cancel-button-text="保留期初" @confirm="handleDelete(row.id)">
                 <template #reference><el-button size="small" link type="danger">删除</el-button></template>
               </el-popconfirm>
             </template>
@@ -92,6 +96,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from './FlowGuidance.vue'
 import { ref, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import financeApi from '../api/finance'
@@ -105,6 +110,13 @@ import { today } from '../utils/date'
 
 const formRef = ref(null)
 const saving = ref(false)
+function openingDeleteCopy(row) {
+  return [
+    `期初日期：${row.date}`,
+    `该记录的资产合计：¥${formatMoney(calculateTotalAssets(row))}`,
+    '不确定请保留这条期初记录。',
+  ].join('\n')
+}
 const isEdit = ref(false)
 const accountStore = useAccountStore()
 
@@ -218,8 +230,13 @@ async function handleSave() {
         const code = e?.response?.data?.error?.code
         if (!FORCE_CONFIRM_CODES.includes(code)) throw e
         await ElMessageBox.confirm(
-          '该账本已有期初余额或已过账业务。确认用本次输入遮蔽原期初？原期初凭证会被冲红后重建。',
-          '需要确认', { type: 'warning', confirmButtonText: '确认重建', cancelButtonText: '取消' }
+          [
+            `本次期初日期：${form.value.date}。`,
+            `本次金额：资产 ¥${formatMoney(totalAssets.value)}，负债 ¥${formatMoney(totalLiabilities.value)}，权益 ¥${formatMoney(totalEquity.value)}。`,
+            '当前账本已有期初或已过账业务。重建会冲红旧期初凭证，并用这次的数字重建。',
+            '不确定请保留原期初。',
+          ].join('\n'),
+          '要重建该账本的期初吗？', { type: 'warning', confirmButtonText: '确认重建', cancelButtonText: '保留原期初' }
         )
         await financeApi.createOpeningBalance({ ...form.value, force: true })
       }

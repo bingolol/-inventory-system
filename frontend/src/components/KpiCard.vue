@@ -1,10 +1,11 @@
 <template>
-  <div class="kpi-card" :class="{ 'kpi-clickable': clickable }" :style="borderStyle" @click="$emit('click')">
-    <div class="kpi-label">{{ label }}</div>
-    <div class="kpi-value" :style="valueStyle">{{ value }}</div>
-    <div v-if="$slots.default" class="kpi-slots"><slot /></div>
-    <div v-if="hint" class="kpi-hint">{{ hint }}</div>
-  </div>
+  <component :is="clickable ? 'button' : 'div'" :type="clickable ? 'button' : undefined"
+    class="kpi-card" :class="{ 'kpi-clickable': clickable }" :style="borderStyle" @click="$emit('click')">
+    <span class="kpi-label">{{ label }}</span>
+    <span class="kpi-value" :style="valueStyle">{{ value }}</span>
+    <span v-if="$slots.default" class="kpi-slots"><slot /></span>
+    <span v-if="hint" class="kpi-hint">{{ hint }}</span>
+  </component>
 </template>
 
 <script setup>
@@ -41,6 +42,9 @@ const valueStyle = computed(() => ({
 }
 
 .kpi-clickable {
+  text-align: start;
+  font: inherit;
+  color: inherit;
   cursor: pointer;
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
@@ -49,6 +53,9 @@ const valueStyle = computed(() => ({
   transform: translateY(-2px);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
+
+.kpi-card > span { display: block; }
+.kpi-clickable:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
 .kpi-label {
   font-size: 12px;
@@ -63,7 +70,8 @@ const valueStyle = computed(() => ({
   letter-spacing: -0.5px;
   line-height: 1.2;
   margin-bottom: 2px;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
 .kpi-slots {

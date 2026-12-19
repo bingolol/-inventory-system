@@ -2,7 +2,7 @@
   <div>
     <el-card shadow="never">
       <template #header>
-        <PageHeader title="库存管理">
+        <PageHeader title="库存管理" description="先找到商品并比较当前库存和预警线；实际数量有差异，再进入这一项盘点。" >
           <template #actions>
             <el-dropdown>
               <el-button><el-icon><Download /></el-icon> 导出</el-button>
@@ -16,7 +16,7 @@
           </template>
         </PageHeader>
       </template>
-      <FilterBar @search="loadData" @reset="resetFilters">
+      <FilterBar hint="仅显示预警时，列表不是全部库存。低于预警线不等于要改库存。" @search="loadData" @reset="resetFilters">
         <el-input v-model="filters.search" placeholder="搜索商品名称/编码" clearable style="width:220px" @clear="loadData" @keyup.enter="loadData">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
@@ -27,12 +27,8 @@
       </FilterBar>
       <el-table :data="list" v-loading="loading" stripe style="width:100%" :row-class-name="productRowClass">
         <template #empty>
-          <!-- 读取失败不得显示「暂无库存数据」：失败与确实没有数据是两件事 -->
-          <el-empty v-if="status === 'error'" data-testid="list-error" description="库存数据读取失败，不能当作没有库存">
-            <el-button size="small" @click="loadData">重新加载</el-button>
-          </el-empty>
-          <el-empty v-else-if="status === 'loading'" description="取数中…" />
-          <el-empty v-else description="暂无库存数据" />
+          <ReadFeedback :status="status" empty :data-testid="status === RESOURCE_ERROR ? 'list-error' : undefined"
+            error-text="库存数据读取失败，不能当作没有库存" empty-text="暂无库存数据" @retry="loadData" />
         </template>
         <el-table-column prop="product_sku" label="编码" min-width="110" />
         <el-table-column prop="product_name" label="商品名称" min-width="140" />
@@ -74,6 +70,9 @@
     </el-card>
 
     <el-dialog v-model="adjustVisible" title="库存盘点调整" width="450px" destroy-on-close>
+      <FlowGuidance data-testid="stock-ledger-count-next" title="核对这件商品的实际库存总数" check>
+        填盘点后的数量，不填增减差额。数量差异和原因要同时清楚，确认前不要把盘点当成出入库单。
+      </FlowGuidance>
       <el-form :model="adjustForm" label-width="80px">
         <el-form-item label="商品">
           <span style="font-weight:600;">{{ adjustForm.product_name }}</span>
@@ -90,11 +89,14 @@
         <el-alert v-if="adjustForm.quantity < 0" title="注意：将产生负库存" type="warning" :closable="false" show-icon style="margin-top:8px" />
       </el-form>
       <template #footer>
+        <p v-if="desktopVisuals" class="page-action-hint">把实物数量和调整原因核对清楚。最终确认后才改变库存。</p>
         <el-button @click="adjustVisible = false">取消</el-button>
         <el-popconfirm
-          :title="`确认将库存从 ${adjustForm.current_quantity} 调整为 ${adjustForm.quantity}？`"
-          confirm-button-text="确认"
-          cancel-button-text="取消"
+          :title="stockCountDecision(adjustForm)"
+          :width="308"
+          popper-class="decision-review-popper"
+          confirm-button-text="确认盘点"
+          cancel-button-text="继续核对"
           @confirm="handleAdjust"
         >
           <template #reference>
@@ -107,12 +109,14 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download, Search } from '@element-plus/icons-vue'
 import productsApi from '../api/products'
 import exportApi from '../api/export'
 import { formatMoney } from '../utils/format'
+import { stockCountDecision } from '../utils/decisionCopy'
 import { handleError } from '../api/index'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCategories } from '../composables/useCategories'
@@ -120,6 +124,11 @@ import { useList } from '../composables/useList'
 import PageHeader from '../components/PageHeader.vue'
 import StatusTag from '../components/StatusTag.vue'
 import FilterBar from '../components/FilterBar.vue'
+import ReadFeedback from '../components/ReadFeedback.vue'
+import { RESOURCE_ERROR } from '../composables/readResource'
+import { useDesktopVisuals } from '../composables/useDesktopVisuals'
+
+const desktopVisuals = useDesktopVisuals()
 import ActionColumn from '../components/ActionColumn.vue'
 
 // 待办直达：/inventory-goods?tab=inventory&product=<id>，focusProductId 由

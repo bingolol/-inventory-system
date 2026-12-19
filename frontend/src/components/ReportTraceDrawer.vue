@@ -1,50 +1,40 @@
 <template>
-  <el-drawer :model-value="modelValue" :title="reportTraceTitle(trace)" size="760px" :destroy-on-close="true"
-    @update:model-value="$emit('update:modelValue', $event)">
+  <el-drawer :model-value="modelValue" :title="reportTraceTitle(trace)" size="min(760px, 100vw)"
+    class="report-trace-drawer" :destroy-on-close="true" @update:model-value="$emit('update:modelValue', $event)">
+    <template #header="{ titleId }">
+      <div class="trace-title">
+        <p>{{ trace?.synthetic_warning ? '内部校验' : trace?.statement_label || '报表来源' }}<template v-if="trace?.line?.row"> · 第{{ trace.line.row }}行</template></p>
+        <h2 :id="titleId">{{ trace?.line?.label || trace?.line?.code || '数字下钻' }}<template v-if="trace?.column"> · {{ columnLabel(trace.column) }}</template></h2>
+      </div>
+    </template>
     <div v-if="loading" class="trace-loading">正在读取来源…</div>
     <el-alert v-else-if="error" :title="error" type="error" :closable="false" />
     <div v-else-if="trace" class="trace" data-testid="report-trace-drawer">
-      <div class="trace-head">
-        <div>
-          <h3>{{ trace.line?.label || trace.line?.code }}</h3>
-          <p class="trace-meta">
-            {{ trace.line?.code }} · {{ columnLabel(trace.column) }} · {{ trace.period }} ·
-            单位：{{ trace.unit }}
-          </p>
-        </div>
+      <div class="trace-head" data-testid="trace-at-a-glance">
         <div class="trace-amount">
+          <span class="trace-label">报表金额<span v-if="trace.unit">（{{ trace.unit }}）</span></span>
           <strong>{{ reportTraceAmount(trace) }}</strong>
-          <span class="status-badge" :class="coverageType(trace.coverage_status)">
-            {{ coverageLabel(trace.coverage_status) }}
-          </span>
+        </div>
+        <div class="trace-reconciliation">
+          <p data-testid="trace-report-period"><span class="trace-label">报表区间</span> <span>{{ reportPeriod }}</span></p>
+          <p data-testid="trace-unexplained"><span class="trace-label">金额核对</span> <strong>{{ amountReconciliation }}</strong></p>
+          <p v-if="ruleReviewNeeded" data-testid="trace-rule-review" class="trace-gap">规则有待核对</p>
         </div>
       </div>
+
+      <el-alert v-if="hasDifference" type="warning" :closable="false" class="trace-alert"
+        data-testid="trace-amount-difference"
+        :title="`本行有 ${trace.difference.amount} 元差额`">
+        <p>{{ trace.difference.reason || '这部分没有组成项解释。' }}</p>
+      </el-alert>
 
       <div class="trace-summary" data-testid="trace-summary">
-        <p><span class="trace-label">来源摘要：</span>{{ sourceSummary }}</p>
-        <p><span class="trace-label">来源完整度：</span>{{ coverageLabel(trace.coverage_status) }}</p>
-        <p data-testid="trace-comparison-summary">
-          <span class="trace-label">变化摘要：</span>{{ comparisonSummary }}
-        </p>
-      </div>
-
-      <div class="trace-actions">
-        <el-button type="primary" size="small" :loading="copying" data-testid="trace-copy-draft"
-          @click="copyToDraft">复制到说明草稿</el-button>
-        <span class="trace-muted">
-          保存后到「报表填报 → 说明草稿」确认；确认不改账，也不代表税务页面已接受。
-        </span>
+        <p><span class="trace-label">来源摘要</span><span>{{ sourceSummary }}</span></p>
+        <p data-testid="trace-comparison-summary"><span class="trace-label">变化摘要</span><span>{{ comparisonSummary }}</span></p>
       </div>
 
       <el-collapse v-model="expandedPanels" class="trace-detail" @change="onDetailChange">
         <el-collapse-item name="detail" :title="`金额构成与解释（组成项 ${trace.components?.length || 0} 项）`">
-          <p class="trace-unexplained" data-testid="trace-unexplained">
-            未解释余额：{{ unexplainedText }}
-          </p>
-          <p v-if="trace.formula" class="trace-formula">{{ trace.formula }}</p>
-          <el-alert v-if="trace.difference?.amount" type="warning" :closable="false" class="trace-alert"
-            :title="`组成项与报表差额 ${trace.difference.amount} 元：${trace.difference.reason || '保留为未解释来源'}`" />
-
           <section v-if="invoiceGroups.length" data-testid="trace-invoice-list">
             <h4>发票清单（{{ invoiceRowCount }} 张）</h4>
             <el-table v-for="(group, groupIndex) in invoiceGroups" :key="groupIndex"
@@ -58,45 +48,41 @@
 
           <section>
             <h4>组成项</h4>
+            <p class="trace-muted trace-component-help">展开某项可核对所用规则和原凭证。来源期间按该组成项的取数口径显示，可能与报表区间不同。</p>
             <el-table v-if="trace.components?.length" :data="trace.components" border size="small"
               @expand-change="onComponentExpand">
               <el-table-column type="expand">
                 <template #default="{ row }">
                   <div class="component-detail" data-testid="trace-component-detail">
-                    <p class="trace-muted">
-                      科目：{{ row.account_code || '无科目（流水/业务事实）' }} ·
-                      期间：{{ row.period || '—' }}
-                    </p>
+                    <div class="component-overview">
+                      <p><span class="trace-label">科目</span> {{ row.account_code || '无科目（流水/业务事实）' }}</p>
+                      <p data-testid="component-source-period"><span class="trace-label">来源期间</span> {{ row.period || '—' }}</p>
+                    </div>
                     <p v-if="!(row.rule_ids || []).length" class="trace-gap" data-testid="component-rule-gap">
-                      规则待补充：{{ row.gap_reason || '知识库没有该科目的生效规则' }}
+                      <strong>规则待补充：</strong>{{ row.gap_reason || '知识库没有该科目的生效规则' }}
                     </p>
                     <ReportRuleDetail v-for="rule in componentRules(row)" :key="rule.id"
                       :rule="rule" :judgement="rule.case_judgement"
                       :detail="ruleDetails[rule.id]" :loading="!!ruleLoading[rule.id]" />
                     <p class="component-tax" data-testid="component-tax">
-                      税务口径：{{ componentTaxText(row, trace) }}
+                      <strong>税务口径：</strong>{{ componentTaxText(row, trace) }}
                     </p>
-                    <div class="component-sources">
-                      <h5>来源（{{ row.sources?.length || 0 }}）</h5>
-                      <ul v-if="row.sources?.length" class="trace-list">
-                        <li v-for="(source, index) in row.sources" :key="`${source.source_type}-${source.source_id}-${index}`">
-                          {{ sourceLinkText(source) }}
-                        </li>
-                      </ul>
-                      <p v-else class="trace-muted">无逐笔来源。</p>
+                    <div class="component-sources" data-testid="component-trace-sources">
+                      <h5>逐条来源（{{ row.sources?.length || 0 }} 条）</h5>
+                      <ReportTraceSources :sources="row.sources || []" :enums="enumsStore.enums" />
                     </div>
                   </div>
                 </template>
               </el-table-column>
               <el-table-column prop="label" label="组成项" min-width="150" show-overflow-tooltip />
-              <el-table-column prop="amount" label="金额" min-width="110" align="right" />
-              <el-table-column prop="period" label="期间" min-width="100" />
-              <el-table-column label="来源" min-width="150">
+              <el-table-column prop="amount" label="金额" min-width="91" align="right" />
+              <el-table-column prop="period" label="来源期间" min-width="124" show-overflow-tooltip />
+              <el-table-column label="来源" min-width="110">
                 <template #default="{ row }">
                   <span>{{ sourceText(row) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="规则" min-width="120">
+              <el-table-column label="规则" min-width="94">
                 <template #default="{ row }">
                   <span v-if="(row.rule_ids || []).length">{{ row.rule_ids.join('、') }}</span>
                   <span v-else class="trace-gap">规则待补充</span>
@@ -106,6 +92,8 @@
             <p v-else class="trace-muted">没有逐项组成来源；规则未建时显示“规则待补充”，不能当作 0 解释。</p>
           </section>
 
+          <p v-if="trace.formula" class="trace-formula"><span class="trace-label">取数式</span> {{ trace.formula }}</p>
+
           <section data-testid="trace-unknowns">
             <h4>未知或未解释项（{{ trace.unknowns?.length || 0 }}）</h4>
             <ul v-if="trace.unknowns?.length" class="trace-list">
@@ -114,17 +102,12 @@
                 <span v-if="item.amount">（{{ item.amount }} 元）</span>
               </li>
             </ul>
-            <p v-else class="trace-muted">没有未知项记录；未解释余额仍单列在上方。</p>
+            <p v-else class="trace-muted">没有额外的未知项；金额核对状态已在上面列出。</p>
           </section>
 
-          <section data-testid="trace-row-source-links">
-            <h4>行级来源链接（{{ trace.source_links?.length || 0 }}）</h4>
-            <ul v-if="trace.source_links?.length" class="trace-list">
-              <li v-for="(link, index) in trace.source_links" :key="`${link.source_type}-${link.source_id}-${index}`">
-                {{ sourceLinkText(link) }}
-              </li>
-            </ul>
-            <p v-else class="trace-muted">没有行级来源链接；不把空白当作已核对。</p>
+          <section v-if="trace.source_links?.length" data-testid="trace-row-source-links">
+            <h4>本行补充来源（{{ trace.source_links.length }} 条）</h4>
+            <ReportTraceSources :sources="trace.source_links" :enums="enumsStore.enums" />
           </section>
 
           <section v-if="caseJudgements.length" data-testid="trace-case-judgements">
@@ -249,7 +232,7 @@
               </p>
             </section>
             <p class="trace-muted">
-              可点上方“复制到说明草稿”，变化解释会一并写入草稿；确认不改账，也不代表税务页面已接受。
+              可点下方“复制到说明草稿”，变化解释会一并写入草稿；确认不改账，也不代表税务页面已接受。
             </p>
           </div>
           <p v-else class="trace-muted" data-testid="trace-comparison-unavailable">
@@ -258,7 +241,15 @@
         </el-collapse-item>
       </el-collapse>
 
-      <p class="trace-footnote">下钻只读：金额取报表快照，组成项和来源回查总账；不修改账务。规则正文按 rule_id 实时读取，不复制到本页。</p>
+      <div class="trace-actions" data-testid="trace-draft-action">
+        <div>
+          <strong>要留下核对说明？</strong>
+          <p class="trace-muted">只保存本地草稿，可到「报表填报 → 说明草稿」核对与确认。不改账，也不会报送税务。</p>
+        </div>
+        <el-button plain type="primary" :loading="copying" data-testid="trace-copy-draft"
+          @click="copyToDraft">复制到说明草稿</el-button>
+      </div>
+      <p class="trace-footnote">报表金额取自快照；组成项和来源回查总账，规则依据按期末日期读取。</p>
     </div>
   </el-drawer>
 </template>
@@ -276,10 +267,10 @@ import { handleError } from '../utils/errorHandler'
 import {
   COLUMN_LABELS, STATUS_LABELS, buildTraceDraftPayload,
   componentTaxText, displayAmount, invoiceTraceGroups, reportTraceAmount, reportTraceTitle,
-  sourceRefDisplay, sourceRefLabel, traceComparisonSummary, traceSourceSummary,
-  unexplainedBalanceText,
+  sourceRefLabel, traceComparisonSummary, traceSourceSummary,
 } from '../utils/reportFill'
 import ReportRuleDetail from './ReportRuleDetail.vue'
+import ReportTraceSources from './ReportTraceSources.vue'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -300,13 +291,28 @@ const ruleDetails = ref({})
 const ruleLoading = ref({})
 
 const columnLabel = column => COLUMN_LABELS[column] || column || '—'
-const coverageLabel = status => ({ complete: '来源完整', partial: '部分来源', unknown: '来源未知' })[status] || status
-const coverageType = status => ({ complete: 'success', partial: 'warning', unknown: 'info' })[status] || 'info'
 const sourceSummary = computed(() => traceSourceSummary(trace.value, enumsStore.enums))
 const invoiceGroups = computed(() => invoiceTraceGroups(trace.value, enumsStore.enums))
 const invoiceRowCount = computed(() => invoiceGroups.value.reduce(
   (total, group) => total + group.rows.length, 0))
-const unexplainedText = computed(() => unexplainedBalanceText(trace.value))
+const reportPeriod = computed(() => trace.value?.period?.replace('~', ' 至 ') || '—')
+const hasDifference = computed(() => {
+  const amount = trace.value?.difference?.amount
+  return amount != null && String(amount).trim() !== '' && Number.isFinite(Number(amount)) && Number(amount) !== 0
+})
+const amountReconciliation = computed(() => {
+  const row = trace.value
+  if (!row || row.coverage_status === 'unknown' || row.unexplained_balance == null
+    || String(row.unexplained_balance).trim() === '' || !row.components?.length) {
+    return '来源待核对'
+  }
+  if (Number(row.unexplained_balance) === 0) return '组成项已对上'
+  return '有未解释差额'
+})
+const ruleReviewNeeded = computed(() => (
+  (trace.value?.components || []).some(row => !(row.rule_ids || []).length || !!row.gap_reason)
+  || (trace.value?.rules || []).some(rule => rule.status === 'missing' || !!rule.gap_reason)
+))
 const comparison = computed(() => trace.value?.comparison || null)
 const caseJudgements = computed(() => (trace.value?.rules || [])
   .map(rule => rule.case_judgement)
@@ -329,17 +335,6 @@ function sourceText(component) {
   const first = sources[0]
   const note = first.note || sourceRefLabel(first.source_type, enumsStore.enums)
   return sources.length > 1 ? `${note} 等 ${sources.length} 条` : note
-}
-
-function sourceLinkText(link) {
-  if (!link) return ''
-  const display = sourceRefDisplay(link)
-  return [
-    sourceRefLabel(link.source_type, enumsStore.enums),
-    display.text,
-    link.amount ? `金额 ${link.amount}` : '',
-    display.gap || !link.period ? '' : `（${link.period}）`,
-  ].filter(Boolean).join(' · ')
 }
 
 function componentRules(row) {
@@ -439,28 +434,57 @@ watch(() => [props.modelValue, props.params], load, { immediate: true, deep: tru
 </script>
 
 <style scoped>
-.trace-loading { padding: 24px; color: var(--text-placeholder); }
-.trace-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-.trace-head h3 { margin: 0 0 4px; }
-.trace-meta { margin: 0; color: var(--text-placeholder); font-size: 12px; }
-.trace-amount { text-align: right; }
-.trace-amount strong { display: block; font-size: 24px; font-variant-numeric: tabular-nums; }
-.trace-summary { margin: 12px 0; padding: 8px 12px; border-radius: 6px; background: var(--el-fill-color-light); }
-.trace-summary p { margin: 2px 0; font-size: 13px; }
-.trace-label { color: var(--text-placeholder); }
-.trace-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+:global(.report-trace-drawer .el-drawer__header) {
+  align-items: center; gap: 12px; margin: 0; padding: 14px 19px 11px;
+  border-bottom: 1px solid var(--el-border-color-light);
+}
+:global(.report-trace-drawer .el-drawer__body) { padding: 15px 19px 18px; }
+.trace-title { min-width: 0; color: var(--el-text-color-primary); }
+.trace-title p { margin: 0 0 3px; font-size: 12px; color: var(--el-text-color-secondary); }
+.trace-title h2 { margin: 0; font-size: 19px; line-height: 1.35; overflow-wrap: anywhere; }
+.trace-loading { padding: 24px; color: var(--el-text-color-secondary); }
+.trace-head {
+  display: grid; grid-template-columns: minmax(160px, 1fr) minmax(220px, 1fr);
+  align-items: center; gap: 12px 18px; padding: 12px 15px;
+  border: 1px solid var(--el-border-color-light); border-radius: 8px;
+  background: var(--el-fill-color-light);
+}
+.trace-amount strong { display: block; font-size: clamp(23px, 3vw, 31px); line-height: 1.3; font-variant-numeric: tabular-nums; }
+.trace-reconciliation { min-width: 0; }
+.trace-reconciliation p { margin: 0; font-size: 13px; line-height: 1.6; }
+.trace-reconciliation p + p { margin-top: 3px; }
+.trace-summary { margin: 10px 0; padding: 7px 2px; }
+.trace-summary p { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 9px; margin: 3px 0; font-size: 13px; line-height: 1.45; }
+.trace-label { color: var(--el-text-color-secondary); font-size: 12px; font-weight: 500; margin-right: 5px; }
+.trace-actions {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+  margin: 14px 0 0; padding: 11px 12px; border: 1px solid var(--el-border-color-light);
+  border-radius: 7px; font-size: 13px;
+}
+.trace-actions p { margin: 2px 0 0; }
 .trace-detail { margin-top: 8px; }
+.trace-detail :deep(.el-collapse-item__header) { font-weight: 600; line-height: 1.4; min-height: 43px; height: auto; padding: 8px 4px; }
 .trace-unexplained { margin: 4px 0; font-weight: 600; }
-.trace-formula { margin: 12px 0; padding: 8px 12px; background: var(--el-fill-color-light); border-radius: 6px; font-size: 13px; }
-.trace-alert { margin: 10px 0; }
-.trace section { margin-top: 18px; }
-.trace h4 { margin: 0 0 8px; }
-.trace h5 { margin: 8px 0 4px; font-size: 13px; }
-.trace-list { margin: 0; padding-left: 20px; line-height: 1.8; }
-.trace-muted { color: var(--text-placeholder); font-size: 12px; }
-.trace-gap { color: var(--el-color-warning-dark-2); font-size: 12px; }
-.component-detail { padding: 6px 2px; }
-.component-tax { font-size: 13px; }
+.trace-formula { margin: 9px 0; font-size: 12px; overflow-wrap: anywhere; }
+.trace-alert { margin: 8px 0; }
+.trace-alert p { margin: 0; }
+.trace section { margin-top: 12px; }
+.trace h4 { margin: 0 0 5px; font-size: 14px; }
+.trace h5 { margin: 6px 0 3px; font-size: 13px; }
+.trace-list { margin: 0; padding-left: 20px; line-height: 1.65; }
+.trace-muted { color: var(--el-text-color-secondary); font-size: 12px; }
+.trace-gap { color: var(--warning); font-size: 12px; }
+.trace-component-help { margin: 0 0 7px; }
+.component-detail { padding: 8px 9px 9px; background: var(--el-fill-color-lighter); }
+.component-overview { display: flex; flex-wrap: wrap; gap: 3px 16px; }
+.component-overview p, .component-detail > p { margin: 3px 0; font-size: 13px; line-height: 1.45; }
+.component-tax { color: var(--el-text-color-regular); }
+.component-sources { margin-top: 7px; }
+@media (max-width: 600px) {
+  :global(.report-trace-drawer .el-drawer__header),
+  :global(.report-trace-drawer .el-drawer__body) { padding-left: 12px; padding-right: 12px; }
+  .trace-head { grid-template-columns: 1fr; gap: 5px; }
+}
 .trace-compare-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .trace-compare-table th, .trace-compare-table td {
   padding: 6px 8px; border-bottom: 1px solid var(--el-border-color-lighter); text-align: left;

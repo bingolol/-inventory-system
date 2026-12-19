@@ -1,14 +1,17 @@
 <template>
   <div>
-    <div style="margin-bottom:16px;">
+    <FlowGuidance title="先核对当前个人账本，再记或查">
+      日常私人收支记在这里；替公司垫付款请回对应公司账本，不混作个人支出。
+    </FlowGuidance>
+    <div class="personal-totals">
       <StatCards :items="statItems" />
     </div>
 
-    <el-row :gutter="16" style="margin-bottom: 16px;">
-      <el-col :span="12">
+    <el-row :gutter="16" class="personal-charts">
+      <el-col :xs="24" :span="12">
         <el-card shadow="never">
           <template #header>
-            <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div class="personal-section-title">
               <span style="font-weight:600;">分类统计</span>
               <el-radio-group v-model="categoryChartType" size="small" @change="loadCategorySummary">
                 <el-radio-button value="expense">支出</el-radio-button>
@@ -19,10 +22,10 @@
           <v-chart :option="categoryChartOption" autoresize style="height: 300px;" />
         </el-card>
       </el-col>
-      <el-col :span="12">
+      <el-col :xs="24" :span="12">
         <el-card shadow="never">
           <template #header>
-            <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div class="personal-section-title">
               <span style="font-weight:600;">月度趋势</span>
               <el-radio-group v-model="monthlyChartType" size="small" @change="loadMonthlySummary">
                 <el-radio-button value="all">全部</el-radio-button>
@@ -38,12 +41,12 @@
 
     <el-card shadow="never">
       <template #header>
-        <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div class="personal-section-title">
           <span style="font-weight:600;">流水记录</span>
           <el-button type="primary" size="small" @click="openCreate"><el-icon><Plus /></el-icon> 记一笔</el-button>
         </div>
       </template>
-      <div style="margin-bottom:12px;display:flex;gap:12px;flex-wrap:wrap;">
+      <div class="personal-filters">
         <el-select v-model="typeFilter" placeholder="类型筛选" clearable style="width:120px" @change="onTypeChange">
           <el-option label="收入" value="income" />
           <el-option label="支出" value="expense" />
@@ -51,7 +54,7 @@
         <el-select v-model="categoryFilter" placeholder="分类筛选" clearable style="width:130px" @change="loadData">
           <el-option v-for="cat in filterCategoryOptions" :key="cat" :label="cat" :value="cat" />
         </el-select>
-        <el-date-picker v-model="dateRange" type="daterange" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="YYYY-MM-DD" @change="loadData" />
+        <el-date-picker v-model="dateRange" class="personal-range" type="daterange" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="YYYY-MM-DD" @change="loadData" />
         <el-button @click="loadData">查询</el-button>
       </div>
       <el-table :data="list" stripe style="width:100%">
@@ -92,14 +95,15 @@
         <el-table-column label="操作" width="120" fixed="right">
           <template #default="{ row }">
             <el-button size="small" link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-popconfirm title="确定删除?" @confirm="handleDelete(row.id)">
+            <el-popconfirm :title="recordDeletion(row)" :width="308" popper-class="decision-review-popper"
+              confirm-button-text="删除流水" cancel-button-text="保留流水" @confirm="handleDelete(row.id)">
               <template #reference><el-button size="small" link type="danger">删除</el-button></template>
             </el-popconfirm>
           </template>
         </el-table-column>
       </el-table>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding:10px 16px;background:var(--fill-light);border-radius:6px;">
-        <div style="display:flex;gap:24px;font-size:14px;">
+      <div class="personal-summary">
+        <div class="personal-summary-totals">
           <span>筛选合计：</span>
           <span class="c-success" style="font-weight:600;">收入 ¥{{ formatMoney(filterSummary.sum_income) }}</span>
           <span class="c-danger" style="font-weight:600;">支出 ¥{{ formatMoney(filterSummary.sum_expense) }}</span>
@@ -109,7 +113,10 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑记录' : '记一笔'" width="460px" destroy-on-close>
+    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑记录' : '记一笔'" width="min(460px, calc(100vw - 28px))" destroy-on-close>
+      <FlowGuidance data-testid="personal-entry-next" :title="editingId ? '更正当前记录' : '确认这是本个人账本的一笔收支'" check>
+        看清类型、日期和金额再保存。要回看已记的记录，请取消并使用流水列表。
+      </FlowGuidance>
       <el-form :model="form" :rules="rules" ref="formRef" label-width="0" style="padding-right:20px;">
         <FormField label="类型" label-width="80px" prop="type">
           <el-radio-group v-model="form.type">
@@ -144,6 +151,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import VChart from 'vue-echarts'
@@ -168,6 +176,14 @@ import { today } from '../utils/date'
 
 use([BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 
+
+function recordDeletion(row) {
+  return [
+    `流水日期：${formatDate(row.date)}`,
+    `${row.type === 'income' ? '收入' : '支出'}：¥${formatMoney(row.amount)}`,
+    '只删除当前个人账本里的这一笔记录。',
+  ].join('\n')
+}
 const enumsStore = useEnumsStore()
 const accountStore = useAccountStore()
 
@@ -352,4 +368,48 @@ useAccountAwareData(loadData, loadSummary, loadCategorySummary, loadMonthlySumma
 enumsStore.fetchEnums()
 </script>
 
-<style scoped></style>
+<style scoped>
+.personal-totals, .personal-charts { margin-block-end: var(--spacing-4); }
+.personal-section-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+}
+.personal-filters {
+  display: flex;
+  gap: var(--spacing-3);
+  flex-wrap: wrap;
+  margin-block-end: var(--spacing-3);
+}
+.personal-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+  margin-block-start: var(--spacing-3);
+  padding: var(--spacing-2) var(--spacing-4);
+  background: var(--fill-light);
+  border-radius: var(--radius-sm);
+}
+.personal-summary-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-1) var(--spacing-4);
+  font-size: 14px;
+}
+@media (max-width: 760px) {
+  .personal-totals :deep(.row) { flex-wrap: wrap; }
+  .personal-totals :deep(.c4) { flex-basis: 100%; }
+  .personal-totals :deep(.stat-mini-value) { overflow-wrap: anywhere; }
+  .personal-charts { row-gap: var(--spacing-3); }
+  .personal-section-title :deep(.el-radio-group) { flex-wrap: wrap; }
+  .personal-filters :deep(.personal-range) { max-inline-size: 100%; }
+  .personal-summary { padding-inline: var(--spacing-2); }
+  .personal-summary :deep(.el-pagination) { flex-wrap: wrap; min-inline-size: 0; }
+  .personal-summary :deep(.el-pagination__sizes) { min-inline-size: 0; max-inline-size: 100%; }
+  .personal-summary :deep(.el-select) { max-inline-size: 100%; }
+}
+</style>

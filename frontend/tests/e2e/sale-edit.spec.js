@@ -46,6 +46,14 @@ test('销售明细按含税成交价编辑，已关联发票只保存备注', as
       return saved
     }
     await edit(tag + '-A')
+    const guidance = dialog.getByTestId('order-form-next')
+    await expect(guidance).toContainText('按含税成交价核对')
+    await dialog.locator('.el-table .el-button--danger').click()
+    await expect(guidance).toContainText('整单作废请回列表使用取消操作')
+    await expect(guidance).not.toContainText('删空明细后保存将删除')
+    await dialog.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await edit(tag + '-A')
     await expect(dialog.getByText('含税成交单价')).toBeVisible()
     await expect(dialog.getByText('锁定总额', { exact: false })).toHaveCount(0)
     const quantity = dialog.getByRole('spinbutton').first()
@@ -64,6 +72,7 @@ test('销售明细按含税成交价编辑，已关联发票只保存备注', as
     await page.locator('.el-tab-pane:visible .el-table__row').filter({hasText: tag})
       .filter({hasNotText: tag + '-A'}).first().getByRole('button', {name: '编辑'}).click()
     await expect(dialog.getByText(/已关联发票/)).toBeVisible()
+    await expect(guidance).toContainText('本单明细按下方关联原因锁定')
     await expect(dialog.getByRole('spinbutton')).toHaveCount(0)
     await dialog.locator('textarea').fill('仅改备注')
     const notes = await save(invoice.related_order_id)

@@ -63,6 +63,22 @@ test('待办分层认领：暂缓扛住内容漂移，已确认期限漂移后�
   await openMissingFacts(panel)
   await expect(row).toContainText('待确认')
 
+  const decisionWrites = []
+  page.on('request', req => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/business-todos/decision') decisionWrites.push(req.method())
+  })
+  await row.getByRole('button', { name: '处理决定', exact: true }).click()
+  const deadline = row.locator('.deadline-review')
+  await deadline.getByText('登记已核对的期限依据', { exact: true }).press('Enter')
+  await expect(deadline.getByText(/不会申报、缴款或改账/)).toBeVisible()
+  await expect(deadline.getByRole('button', { name: '保存期限依据' })).toBeDisabled()
+  await deadline.getByLabel('凭证截止日期').fill('2026-10-26')
+  await deadline.getByLabel('期限原始依据').fill('虚构期限通知第1页')
+  await expect(deadline.getByRole('button', { name: '保存期限依据' })).toBeDisabled()
+  await deadline.getByText('登记已核对的期限依据', { exact: true }).click()
+  await expect(deadline.getByLabel('凭证截止日期')).toBeHidden()
+  expect(decisionWrites).toEqual([])
+
   // 低后果：暂缓之后继续补事实，决定必须还在（#74 的原始故障形态）
   let current = await task()
   expect((await page.request.post(`${runtime.backend_url}/api/business-todos/decision`, { headers: base,

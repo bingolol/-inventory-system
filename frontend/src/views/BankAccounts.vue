@@ -1,6 +1,9 @@
 <template>
   <div v-loading="loading">
     <div class="page-title-row"><span class="page-title">银行账户</span></div>
+    <FlowGuidance title="先选银行账户，再核对流水">
+      看账内计算余额前，先读余额依据；要与银行回单核实，请进入银行对账。
+    </FlowGuidance>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
       <el-select v-model="currentAccountId" placeholder="选择银行账户" style="width:240px;" @change="onAccountChange">
         <el-option v-for="acc in accounts" :key="acc.id" :label="`${acc.bank_name} (${maskAccount(acc.account_number)})`" :value="acc.id">
@@ -55,6 +58,9 @@
     </div>
 
     <el-dialog v-model="showManageAccounts" title="管理银行账户" width="600px">
+      <FlowGuidance data-testid="bank-account-next" title="先核对账本里的账户名称和尾号">
+        找到已有账户就编辑资料；不要把同一个账户重复新增。这里不是录收付款的入口。
+      </FlowGuidance>
       <div style="display:flex;flex-direction:column;gap:8px;">
         <div v-for="acc in accounts" :key="acc.id" style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-elevated);border-radius:6px;">
           <div style="flex:1;"><div style="font-size:14px;font-weight:600;color:var(--text-primary);">{{ acc.bank_name }}</div><div style="font-size:12px;color:var(--text-secondary);">{{ maskAccount(acc.account_number) }}</div></div>
@@ -67,7 +73,7 @@
             else if (key === 'delete') deleteAccount(acc.id)
           }" />
         </div>
-        <div style="display:flex;align-items:center;justify-content:center;gap:6px;padding:12px;border:2px dashed var(--border-lighter);border-radius:8px;cursor:pointer;color:var(--text-secondary);font-size:13px;" @click="openCreateAccount">+ 添加银行账户</div>
+        <el-button class="bank-add-account" @click="openCreateAccount">+ 添加银行账户</el-button>
       </div>
     </el-dialog>
 
@@ -84,6 +90,9 @@
     </el-dialog>
 
     <el-dialog v-model="repaymentDialogVisible" title="生成待分配偿还凭证" width="520px">
+      <FlowGuidance title="原支出已存在，只补偿还凭证" check>
+        钱已付但暂不确定对应哪张垫付单时用此操作；它不会再从银行出款。
+      </FlowGuidance>
       <div v-if="repaymentTx" style="display:flex;flex-direction:column;gap:12px;">
         <div style="padding:10px 12px;background:var(--bg-elevated);border-radius:6px;font-size:13px;line-height:1.9;">
           <div>流水日期：<strong>{{ formatDate(repaymentTx.transaction_date) }}</strong></div>
@@ -102,6 +111,9 @@
     </el-dialog>
 
     <el-dialog v-model="recognizeDialogVisible" title="确认流水性质并生成凭证" width="520px">
+      <FlowGuidance title="按银行原文确认性质，不重复录流水" check>
+        核对原日期、方向和金额；若不是利息或手续费，不能为了处理这条记录而猜选。
+      </FlowGuidance>
       <div v-if="recognizeTx" style="display:flex;flex-direction:column;gap:12px;">
         <div style="padding:10px 12px;background:var(--bg-elevated);border-radius:6px;font-size:13px;line-height:1.9;">
           <div>流水日期：<strong>{{ formatDate(recognizeTx.transaction_date) }}</strong></div>
@@ -126,6 +138,9 @@
     </el-dialog>
 
     <el-dialog v-model="classifyDialogVisible" title="认领现金流量表分类" width="560px">
+      <FlowGuidance title="为已有银行流水补报表归类" check>
+        先对照银行流水原文，确认分类再提交；这一步不是新增或冲红现金流水。
+      </FlowGuidance>
       <div v-if="classifyTx" style="display:flex;flex-direction:column;gap:12px;">
         <div style="padding:10px 12px;background:var(--bg-elevated);border-radius:6px;font-size:13px;line-height:1.9;">
           <div>流水日期：<strong>{{ formatDate(classifyTx.transaction_date) }}</strong></div>
@@ -157,6 +172,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import bankAccountsApi from '../api/bankAccounts'
@@ -402,6 +418,7 @@ useAccountAwareData(async () => { await loadAccounts(); if (currentAccountId.val
 </script>
 
 <style scoped>
+.bank-add-account { min-height: 40px; width: 100%; }
 .box { background:var(--bg-card); border:1px solid var(--border-lighter); border-radius:10px; padding:16px; }
 .bh { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
 .bt { font-size:13px; font-weight:600; color:var(--text-primary); }

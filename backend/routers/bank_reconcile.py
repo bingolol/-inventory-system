@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from database import get_db
 from utils import get_or_404
+from utils.period import period_bounds
 from account_dep import get_account_id, get_operator
 from commands.base import dispatch
 from commands.bank_reconcile import (
@@ -156,29 +157,51 @@ def reconcile_bank(
 @reads(ReconciliationItem.amount_l2)
 def get_reconciliation(
     period: str = Query(...),
+    bank_account_id: Optional[int] = Query(None, gt=0),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
     import models_bank, models
-    ba = db.query(models.BankAccount).filter(
+    try:
+        period_start, _period_end = period_bounds(period)
+    except ValueError as exc:
+        raise semantic_details_error(ErrorCode.VALIDATION_ERROR, "对账期间不是有效月份") from exc
+    banks = db.query(models.BankAccount).filter(
         models.BankAccount.account_id == account_id,
-    ).first()
+    )
+    if bank_account_id is not None:
+        banks = banks.filter(models.BankAccount.id == bank_account_id)
+    ba = banks.first()
     if not ba:
-        # 查询语义：还没有银行账户时就是“没有对账结果”，不用 404 打扰用户
-        return {"exists": False}
+        if bank_account_id is not None:
+            raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
+                                data={"bank_account_id": bank_account_id})
+        return {"exists": False, "statement_imported": False, "statement_ids": []}
 
+    # Source references, not inferred balances: the existing statement read endpoint
+    # returns original bank observations for these records including explicit nulls.
+    statements = db.query(BankStatement.id).filter(
+        BankStatement.account_id == account_id,
+        BankStatement.bank_account_id == ba.id,
+        BankStatement.period_start == period_start,
+    ).order_by(BankStatement.id).all()
+    statement_ids = [stmt.id for stmt in statements]
     rec = db.query(models_bank.BankReconciliation).filter(
         models_bank.BankReconciliation.bank_account_id == ba.id,
         models_bank.BankReconciliation.account_id == account_id,
         models_bank.BankReconciliation.period == period,
     ).first()
     if not rec:
-        return {"exists": False}
+        return {"exists": False, "bank_account_id": ba.id,
+                "statement_imported": bool(statement_ids), "statement_ids": statement_ids}
 
     items = db.query(models_bank.ReconciliationItem).filter(
         models_bank.ReconciliationItem.reconciliation_id == rec.id,
     ).all()
     return {
+        "exists": True, "bank_account_id": ba.id,
+        "statement_imported": bool(statement_ids), "statement_ids": statement_ids,
+        "book_balance_scope": "ledger_bank_deposits",
         "id": rec.id, "period": rec.period, "status": rec.status,
         "book_balance": float(rec.book_balance_l4), "statement_balance": float(rec.statement_balance_l1),
         "adjusted_book": float(rec.adjusted_book_l4), "adjusted_statement": float(rec.adjusted_statement_l4),

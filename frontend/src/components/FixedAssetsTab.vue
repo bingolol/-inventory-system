@@ -18,7 +18,7 @@
           </div>
         </div>
       </template>
-      <FilterBar @search="loadData" @reset="resetFilters">
+      <FilterBar hint="找某项资产先用状态筛选。表头计提折旧按所选月份，行内操作只针对该资产。" @search="loadData" @reset="resetFilters">
         <el-select v-model="statusFilter" placeholder="状态筛选" clearable style="width:120px" @change="loadData">
           <el-option label="在用" value="在用" />
           <el-option label="停用" value="停用" />
@@ -58,8 +58,12 @@
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑固定资产' : '新增固定资产'" width="680px" destroy-on-close>
-      <el-form :model="form" label-width="0">
+    <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑固定资产' : '新增固定资产'" :width="desktopVisuals ? 'min(850px, calc(100vw - 48px))' : '680px'" destroy-on-close>
+      <FlowGuidance data-testid="fixed-asset-next" :title="isEdit ? '更正资产资料' : '确认入账前核对原值与折旧起点'" check>
+        {{ isEdit ? '核对这条资产档案。已发生处置请回到资产列表走处置入口。'
+          : '使用寿命以月计；公司方式先登记应付，不直接扣银行款。实际个人垫付请填写真实垫付人。' }}
+      </FlowGuidance>
+      <el-form :model="form" label-width="0" class="asset-entry-form">
         <div class="fa-group" style="border-left-color:var(--primary);">
           <div class="fa-group-header">
             <span class="fa-group-tag" style="background:var(--primary-light);color:var(--primary);">基本信息</span>
@@ -77,10 +81,10 @@
           <div class="fa-group-body">
             <div class="fa-field"><span class="fa-label" style="min-width:100px;">原值</span><el-input-number v-model="form.original_value" :min="0" :precision="2" style="width:100%" controls-position="right" /></div>
             <div class="fa-field"><span class="fa-label" style="min-width:100px;">残值率</span><el-input-number v-model="form.salvage_rate" :min="0" :max="1" :precision="2" :step="0.01" style="width:100%" controls-position="right" /></div>
-            <div class="fa-field"><span class="fa-label" style="min-width:100px;">使用寿命</span><el-input-number v-model="form.useful_life" :min="1" style="width:100%" controls-position="right" /></div>
+            <div class="fa-field"><span class="fa-label" style="min-width:100px;">使用寿命（月）</span><el-input-number v-model="form.useful_life" aria-label="使用寿命（月）" :min="1" style="width:100%" controls-position="right" /></div>
             <div class="fa-field"><span class="fa-label" style="min-width:100px;">折旧方法</span><el-select v-model="form.depreciation_method" style="width:100%"><el-option label="年限平均法" value="年限平均法" /></el-select></div>
             <div class="fa-field"><span class="fa-label" style="min-width:100px;">增值税率</span><el-input-number v-model="form.tax_rate" :min="0" :max="1" :precision="2" :step="0.01" style="width:100%" controls-position="right" /></div>
-            <div class="fa-field"><span class="fa-label" style="min-width:100px;">付款方式</span><el-select v-model="form.payment_method" style="width:100%"><el-option label="公司付款（贷 2202 应付）" value="company" /><el-option label="个人垫付（贷 2241 其他应付）" value="private_advance" /></el-select></div>
+            <div class="fa-field"><span class="fa-label" style="min-width:100px;">付款方式</span><el-select v-model="form.payment_method" style="width:100%"><el-option label="登记公司应付（不扣银行款）" value="company" /><el-option label="个人垫付（贷 2241 其他应付）" value="private_advance" /></el-select></div>
             <div class="fa-field" v-if="form.payment_method === 'private_advance'"><span class="fa-label" style="min-width:100px;">实际垫付人</span><el-input v-model="form.advancer_name" placeholder="必须填写真实垫付人姓名" /></div>
           </div>
         </div>
@@ -98,9 +102,15 @@
       <template #footer><el-button @click="dialogVisible = false">取消</el-button><el-button type="primary" @click="handleSave">{{ isEdit ? '保存' : '确认入账' }}</el-button></template>
     </el-dialog>
 
-    <el-dialog v-model="disposeDialogVisible" title="处置固定资产" width="460px">
+    <el-dialog v-model="disposeDialogVisible" title="处置固定资产" width="min(545px, calc(100vw - 28px))">
       <div v-if="disposingAsset">
-        <p style="margin-bottom:12px;font-size:13px;color:var(--text-secondary);">资产: {{ disposingAsset.name }} ({{ disposingAsset.asset_code }})</p>
+        <section class="asset-dispose-review">
+          <h3>这项资产已经报废或出售了吗？</h3>
+          <dl>
+            <div><dt>资产名称</dt><dd>{{ disposingAsset.name }}</dd></div>
+            <div><dt>资产编码</dt><dd>{{ disposingAsset.asset_code }}</dd></div>
+          </dl>
+        </section>
         <el-form label-width="0">
           <div class="fg" style="border-left-color:var(--warning);">
             <div class="fgh"><span class="fgt" style="background:var(--warning-light);color:var(--warning);">处置信息</span></div>
@@ -111,12 +121,21 @@
           </div>
         </el-form>
       </div>
-      <template #footer><el-button @click="disposeDialogVisible=false">取消</el-button><el-button type="warning" @click="confirmDispose">确认处置</el-button></template>
+      <template #footer>
+        <div class="asset-dispose-effect">
+          <p><strong>确认处置：</strong>更新资产状态并生成处置凭证。</p>
+          <p>请核对实际处置日期和价格。没有发生，请取消。</p>
+          <p>此处不选择银行账户，不能核对某个账户是否到账。</p>
+        </div>
+        <el-button @click="disposeDialogVisible=false">取消</el-button>
+        <el-button type="warning" @click="confirmDispose">确认处置</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
+import FlowGuidance from './FlowGuidance.vue'
 import { ref, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -126,6 +145,7 @@ import { formatMoney } from '../utils/format'
 import AccountingTip from './AccountingTip.vue'
 import FilterBar from './FilterBar.vue'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useDesktopVisuals } from '../composables/useDesktopVisuals'
 import { httpReadResource } from '../composables/readAdapters'
 import { decodePage } from '../composables/readResource'
 import { useEnumsStore } from '../stores/enums'
@@ -136,6 +156,7 @@ import { today, currentMonth } from '../utils/date'
 // 类别下拉的合法值来自 /api/enums（真相源 backend/enums.py），界面不抄清单（G-33）
 const enumsStore = useEnumsStore()
 const accountStore = useAccountStore()
+const desktopVisuals = useDesktopVisuals()
 
 // 待办直达：/fixed-assets?asset=<id>&period=<YYYY-MM>。period 预选折旧期间，
 // asset 由前端在列表里定位高亮；定位失败显式警告，不静默。
@@ -343,10 +364,28 @@ enumsStore.fetchEnums()
 .fa-group-body { padding: 4px 16px 12px; display: flex; flex-direction: column; gap: 10px; }
 .fa-field { display: flex; align-items: center; gap: 12px; }
 .fa-label { font-size: 13px; color: var(--text-regular); flex-shrink: 0; }
+.asset-dispose-review { margin-block-end: var(--spacing-3); }
+.asset-dispose-review h3 { font-size: 16px; line-height: 1.45; margin: 0 0 var(--spacing-2); }
+.asset-dispose-review dl { margin: 0; }
+.asset-dispose-review dl div { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: var(--spacing-2); padding-block: 4px; font-size: 14px; }
+.asset-dispose-review dt { color: var(--text-secondary); }
+.asset-dispose-review dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.asset-dispose-effect { text-align: start; margin-block-end: var(--spacing-2); color: var(--text-primary); }
+.asset-dispose-effect p { margin: 0; font-size: 14px; line-height: 1.55; }
+.asset-dispose-effect p + p { margin-top: 4px; }
 .fg { background:var(--bg-elevated); border:1px solid var(--border-light); border-left:4px solid; border-radius:12px; overflow:hidden; }
 .fgh { padding:12px 16px 4px; }
 .fgt { display:inline-block; padding:2px 12px; border-radius:9999px; font-size:12px; font-weight:600; }
 .fgb { padding:4px 16px 12px; display:flex; flex-direction:column; gap:10px; }
 .ff { display:flex; align-items:center; gap:12px; }
 .fl { font-size:13px; color:var(--text-regular); flex-shrink:0; }
+@media (min-width: 1024px) and (hover: hover) and (pointer: fine) {
+  .asset-entry-form .fa-group-body {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--spacing-2) var(--spacing-4);
+  }
+  .asset-entry-form .fa-field { min-width: 0; }
+  .asset-entry-form .fa-field > * { min-inline-size: 0; }
+}
 </style>

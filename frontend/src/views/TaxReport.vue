@@ -21,6 +21,9 @@
     </el-card>
 
     <el-dialog v-model="taxCheckDialogVisible" title="税务核对" width="960px" class="tax-check-dialog">
+      <FlowGuidance data-testid="tax-check-next" title="先确认期间，再填与外部报表同口径的数">
+        打开时是系统建议，不是外部凭据；没有凭据先留空。核对结果不等于完成申报或缴款。
+      </FlowGuidance>
       <p class="check-help">填写外部报表中相同口径的金额（元）。打开时会按系统账面值预填为建议，请对照外部报表逐项修改；清空表示该项未知，也可清空后先核对来源和期间再补充。</p>
       <p class="check-help">发票汇总按纳税人类型取当月或当季；账面费用、利润取所选月份。所得税费用不是累计所得税、已预缴税额或本期应补税额。</p>
       <el-form :model="taxCheckForm" label-position="top" class="tax-check-form" @submit.prevent="handleTaxCheck">
@@ -88,6 +91,7 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'

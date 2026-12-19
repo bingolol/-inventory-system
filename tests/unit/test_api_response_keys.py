@@ -253,7 +253,6 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     'frontend/src/views/Personal.vue#loadCategorySummary#getPersonalCategorySummary -> GET /api/personal/category_summary',
     'frontend/src/views/Personal.vue#loadMonthlySummary#getPersonalMonthlySummary -> GET /api/personal/monthly_summary',
     'frontend/src/views/Personal.vue#loadSummary#getPersonalSummary -> GET /api/personal/summary',
-    'frontend/src/views/PersonalAdvances.vue#viewRepayments#listPersonalAdvanceRepayments -> GET /api/personal-advances/{}/repayments',
     'frontend/src/views/ReportFilling.vue#loadAll#getCWBBXQYKJZZ -> GET /api/financial-reports/cwbb-xqykjzz',
     'frontend/src/views/ReportFilling.vue#loadContracts#getReportFillList -> GET /api/report-fill-list',
     'frontend/src/views/ReportFilling.vue#loadContracts#getReportPrecheck -> GET /api/report-precheck',
@@ -262,7 +261,6 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     'frontend/src/views/SurchargeDeclaration.vue#fetchData#getPendingDeclarations -> GET /api/tax/pending-declarations',
     # #289：登记页把 GET 响应整体赋给表格（registrations.value = ... || []），
     # 静态解析拿不到读键；行形状由 tests/integration/test_tax_payment_registration.py 钉住。
-    'frontend/src/views/TaxPaymentRegister.vue#fetchData#getPaymentRegistrations -> GET /api/tax/payment-registrations',
     # TaxGuide 四段状态取数（T3.3），2026-11-19 人工核对：四源在 Promise.allSettled
     # 里装载、整体写入 stageData ref，逐键消费在 stages computed 间接进行，调用行附近
     # 没有可解析的赋值/解构/链式读取。business-todos 与 month-close/preview 本就是
@@ -293,14 +291,30 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     'frontend/src/components/VATReportSection.vue#request#getTaxReport -> GET /api/tax-report',
     'frontend/src/components/VATReportSection.vue#request#getTaxReportMonthly -> GET /api/tax-report/monthly',
     'frontend/src/views/AccountingGuide.vue#request#getAccountingGuide -> GET /api/accounting-guide',
+    # 对账/账龄、现金流、凭证和试算的读取键由各页解码器校验；浏览器专项
+    # desktop-component-guidance、desktop-density-guidance、desktop-nested-review-layout 和
+    # desktop-subflow-guidance 验证真实查询、来源、重试或错误非空态。
+    'frontend/src/views/AgingReport.vue#request#getPartnerReceivable -> GET /api/finance/receivable/partner/{}',
+    'frontend/src/views/AgingReport.vue#request#getReconciliationDetail -> GET /api/reconciliations/detail',
+    'frontend/src/views/AgingReport.vue#request#getReconciliations -> GET /api/reconciliations',
     'frontend/src/views/Backup.vue#request#listBackups -> GET /api/backup/list',
     'frontend/src/views/BankReconcile.vue#request#getReconciliation -> GET /api/bank/reconciliation',
+    'frontend/src/views/CashFlow.vue#request#getCashFlowStatement -> GET /api/cash-flows/statement',
     'frontend/src/views/CashFlow.vue#request#getCashFlowTransactions -> GET /api/cash-flows/transactions',
     'frontend/src/views/Expenses.vue#request#getExpenses -> GET /api/expenses',
+    # 原件是文件响应，由 Blob 解码器校验，不是供模板读取字段的 JSON 记录。
+    # desktop-nested-confirmation-guidance 验证读取失败重试，desktop-intake-delete-view 验证真实原件仍可读。
+    'frontend/src/views/IntakeInbox.vue#request#fetchIntakeFile -> GET /api/intakes/{}/file',
     'frontend/src/views/IntakeInbox.vue#request#listIntakes -> GET /api/intakes',
+    'frontend/src/views/JournalMoves.vue#request#getJournalMove -> GET /api/finance/journal/moves/{}',
     'frontend/src/views/Personal.vue#request#getPersonalTransactions -> GET /api/personal',
     'frontend/src/views/PersonalAdvances.vue#request#getPersonalAdvances -> GET /api/personal-advances',
+    # 原以页面取数函数作身份，现由 readResource 的命名请求闭包发起；
+    # desktop-second-level / desktop-tax-and-settings-guidance 继续验证成功数据与读取失败不混用。
+    'frontend/src/views/PersonalAdvances.vue#request#listPersonalAdvanceRepayments -> GET /api/personal-advances/{}/repayments',
     'frontend/src/views/ProjectCost.vue#request#getProjects -> GET /api/projects',
+    'frontend/src/views/TaxPaymentRegister.vue#request#getPaymentRegistrations -> GET /api/tax/payment-registrations',
+    'frontend/src/views/TrialBalance.vue#request#getTrialBalance -> GET /api/finance/reports/trial-balance',
 })
 KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('DELETE', '/api/bank-accounts/{}'),
@@ -1082,6 +1096,8 @@ def test_contract_is_derived_from_openapi():
     assert ("POST", "/api/invoices/upload") in fields, "POST /api/invoices/upload 未派生出字段"
     assert ("GET", "/api/purchases") in fields, "GET /api/purchases 未派生出字段"
     assert fields[("GET", "/api/invoices")], fields[("GET", "/api/invoices")]
+    reconciliation = fields[("GET", "/api/bank/reconciliation")]
+    assert {"exists", "bank_account_id", "statement_imported", "statement_ids", "book_balance_scope"} <= reconciliation
 
 
 def test_frontend_api_modules_are_covered():

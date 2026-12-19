@@ -510,6 +510,8 @@ test.describe('周期费用跨期关联', () => {
     await dialog(page).locator('[data-testid="link-fill"]').click();
     await expect(periodRows.nth(1).locator('.el-input input')).toHaveValue(PER_PERIOD_AMOUNT);
     await expect(dialog(page).locator('.rg-link-sum')).toContainText('¥240.00');
+    await expect(dialog(page).locator('.rg-link-review').getByText('原费用单总额', { exact: true })).toBeVisible();
+    await expect(dialog(page).locator('.rg-link-review').getByText('¥240.00', { exact: true })).toBeVisible();
 
     await dialog(page).locator('[data-testid="link-submit"]').click();
     // 成功后弹窗关闭、缺口刷新：已落实区块出现显式关联行与凭证

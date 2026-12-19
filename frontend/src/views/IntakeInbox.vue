@@ -2,7 +2,7 @@
   <div class="intake-container">
     <el-card shadow="never">
       <template #header>
-        <PageHeader title="资料收件箱">
+        <PageHeader title="资料收件箱" description="找缺信息的资料选「待补全」。先核对原件，再打开对应行的业务确认。" >
           <template #actions>
             <el-upload
               ref="uploadRef"
@@ -18,7 +18,7 @@
         </PageHeader>
       </template>
 
-      <FilterBar @search="search" @reset="resetFilters">
+      <FilterBar hint="可用票号、交易对方或文件名查找。仅上传资料不会入账。" @search="search" @reset="resetFilters">
         <el-form :inline="true" :model="filters" class="inline-filter-form">
           <el-form-item label="状态" class="filter-item">
             <el-select v-model="filters.status" placeholder="全部" clearable>
@@ -35,17 +35,18 @@
 
       <details v-if="uploadResults.length" open data-testid="upload-results" aria-live="polite" class="upload-results">
         <summary>本次上传结果（逐份处理）</summary>
-        <ul><li v-for="item in uploadResults" :key="item.uid">{{ item.name }}：{{ item.message }}</li></ul>
+        <ul>
+          <li v-for="item in uploadResults" :key="item.uid">
+            <strong>{{ item.name }}</strong><span>{{ item.message }}</span>
+          </li>
+        </ul>
       </details>
       <el-table data-testid="intake-table" :data="list" v-loading="loading">
         <template #empty>
-          <!-- 读取失败不得显示「还没有收件资料」 -->
-          <el-empty v-if="listResource.status.value === 'error'" data-testid="intake-list-error"
-                    description="收件列表读取失败，不能当作没有收件资料">
-            <el-button size="small" @click="loadIntakes">重新加载</el-button>
-          </el-empty>
-          <el-empty v-else-if="listResource.status.value === 'loading'" description="取数中…" />
-          <el-empty v-else description="还没有收件资料，可多选上传PDF或图片原件" />
+          <ReadFeedback :status="listResource.status.value" empty
+            :data-testid="listResource.status.value === RESOURCE_ERROR ? 'intake-list-error' : undefined"
+            error-text="收件列表读取失败，不能当作没有收件资料"
+            empty-text="还没有收件资料，可多选上传PDF或图片原件" @retry="loadIntakes" />
         </template>
         <el-table-column label="原件" min-width="150">
           <template #default="{ row }">{{ row.original_filename || '—' }}</template>
@@ -115,9 +116,12 @@
     </el-card>
 
     <el-dialog v-model="draftVisible" title="补全票面信息" width="min(900px, calc(100vw - 32px))">
+      <FlowGuidance data-testid="intake-draft-next" title="只补票面信息，不确认业务" check>
+        看原件再核对号码、日期、金额；候选只填空白。保存这里只更新草稿，是否入账要在业务确认中另行决定。
+      </FlowGuidance>
       <IntakeExtraction v-if="draftExtraction" :result="draftExtraction" @apply="applyCandidates" />
       <el-button v-if="draftHasFile" :loading="extracting" class="reextract" @click="reextract">重新提取候选</el-button>
-      <el-form :model="draftForm" label-width="100px">
+      <el-form :model="draftForm" label-width="100px" class="intake-face-form">
         <el-form-item label="发票号码" required>
           <el-input v-model="draftForm.invoice_no" placeholder="按票面填写真实票号" />
         </el-form-item>
@@ -160,7 +164,7 @@
         <el-form-item label="税额" required>
           <el-input v-model.number="draftForm.tax_amount" placeholder="按票面填写，系统不推导" />
         </el-form-item>
-        <el-form-item label="备注">
+        <el-form-item label="备注" class="intake-face-wide">
           <el-input v-model="draftForm.notes" type="textarea" placeholder="可填写资料说明" />
         </el-form-item>
       </el-form>
@@ -171,6 +175,9 @@
     </el-dialog>
 
     <el-dialog v-model="noteVisible" title="更正备注" width="min(560px, calc(100vw - 32px))" data-testid="intake-note-dialog">
+      <FlowGuidance data-testid="intake-note-next" title="核对旧备注，再写新备注和原因">
+        这里不改原件和金额，也不做入账。需要补票面内容，请用「补全」。
+      </FlowGuidance>
       <el-form :model="noteForm" label-width="100px">
         <el-form-item label="当前备注">
           <span data-testid="intake-note-current">{{ noteRow?.notes || '（无）' }}</span>
@@ -200,8 +207,15 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="previewVisible" title="原件预览" width="820px">
-      <iframe v-if="previewUrl" :src="previewUrl" width="100%" height="520px" frameborder="0" />
+    <el-dialog v-model="previewVisible" title="原件预览" width="820px" @close="clearPreview">
+      <p v-if="previewTarget" class="page-action-hint intake-original-name">{{ previewTarget.original_filename }}</p>
+      <FlowGuidance title="看本次上传的原件">
+        在这里核对内容不会保存票面、确认业务或入账。
+      </FlowGuidance>
+      <iframe v-if="previewUrl" :src="previewUrl" title="上传的原件" class="intake-preview-frame" />
+      <ReadFeedback v-else-if="previewTarget" :status="previewResource.status.value"
+        error-text="原件没有读到。可以重试，不影响票面或入账状态。" empty-text="无法显示原件。"
+        @retry="loadPreview" />
     </el-dialog>
     <el-drawer :model-value="Boolean(businessRow)" title="确认业务与入账" size="min(920px, 96vw)" @close="businessRow = null">
       <IntakeBusiness v-if="businessRow" :key="businessRow.id" :intake="businessRow" @changed="loadIntakes" />
@@ -210,11 +224,14 @@
 </template>
 
 <script setup>
+import FlowGuidance from '../components/FlowGuidance.vue'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '../components/PageHeader.vue'
 import FilterBar from '../components/FilterBar.vue'
+import ReadFeedback from '../components/ReadFeedback.vue'
+import { RESOURCE_ERROR } from '../composables/readResource'
 import IntakeExtraction from '../components/IntakeExtraction.vue'
 import IntakeBusiness from '../components/IntakeBusiness.vue'
 import intakeApi from '../api/intake'
@@ -225,7 +242,7 @@ import { useAccountStore } from '../stores/account'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { usePagination } from '../composables/usePagination'
 import { httpReadResource } from '../composables/readAdapters'
-import { decodePage } from '../composables/readResource'
+import { decodePage, DecodeError, RESOURCE_SUCCESS } from '../composables/readResource'
 import { TAX_RATE_OPTIONS } from '../constants/taxRates'
 
 const enumsStore = useEnumsStore()
@@ -244,8 +261,20 @@ const draftExtraction = ref(null)
 const draftHasFile = ref(false)
 const extracting = ref(false)
 
+const previewResource = httpReadResource({
+  request: () => intakeApi.fetchIntakeFile(previewTarget.value.id),
+  key: () => `${accountStore.currentAccountId}|${previewTarget.value?.id}`,
+  decode: response => {
+    const file = response?.data instanceof Blob ? response.data : response
+    if (!(file instanceof Blob)) throw new DecodeError('原件响应不是可读取的文件')
+    return file
+  },
+  label: '收件原件',
+})
 const previewVisible = ref(false)
 const previewUrl = ref('')
+const previewTarget = ref(null)
+let previewGeneration = 0
 const businessRow = ref(null)
 const noteVisible = ref(false)
 const noteRow = ref(null)
@@ -347,10 +376,8 @@ useAccountAwareData(() => {
   noteForm.notes = ''
   noteForm.reason = ''
   previewVisible.value = false
-  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
-  previewUrl.value = ''
+  clearPreview()
   uploadResults.value = []
-  list.value = []
   restoreListState()
   loadIntakes()
 })
@@ -482,9 +509,13 @@ async function submitNote() {
 async function removeIntake(row) {
   try {
     await ElMessageBox.confirm(
-      '将删除这份未入账资料及其原件、提取候选和已保存的业务事实草稿，已入账或已关联的资料不能删除。确定删除？',
-      '删除资料收件',
-      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+      [
+        `资料：${row.original_filename || '未命名原件'}`,
+        '删除后，原件、提取候选和已保存的草稿都会移除。',
+        '只可删除未入账、未关联的资料。不确定就保留。',
+      ].join('\n'),
+      '删除未入账资料',
+      { confirmButtonText: '删除资料', cancelButtonText: '保留资料', type: 'warning' },
     )
   } catch {
     return
@@ -555,22 +586,45 @@ async function saveDraft() {
   }
 }
 
-async function previewFile(row) {
-  try {
-    const response = await intakeApi.fetchIntakeFile(row.id)
-    // 响应拦截器对 blob 请求返回完整 axios 响应，取 data 里的 Blob 再建对象地址
-    const blob = response?.data instanceof Blob ? response.data : response
-    if (!(blob instanceof Blob)) throw new Error('原件响应格式不正确')
-    if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
-    previewUrl.value = URL.createObjectURL(blob)
-    previewVisible.value = true
-  } catch (error) {
-    handleError(error, { defaultMsg: '读取原件失败' })
-  }
+function clearPreview() {
+  previewGeneration += 1
+  previewResource.invalidate()
+  previewTarget.value = null
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+  previewUrl.value = ''
+}
+onBeforeUnmount(clearPreview)
+
+async function loadPreview() {
+  if (!previewTarget.value) return
+  const generation = ++previewGeneration
+  await previewResource.reload()
+  if (generation !== previewGeneration || previewResource.status.value !== RESOURCE_SUCCESS) return
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+  previewUrl.value = URL.createObjectURL(previewResource.data.value)
+}
+
+function previewFile(row) {
+  clearPreview()
+  previewTarget.value = row
+  previewVisible.value = true
+  return loadPreview()
 }
 </script>
 
 <style scoped>
+@media (min-width: 1024px) and (hover: hover) and (pointer: fine) {
+  .intake-face-form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--spacing-4);
+    align-items: start;
+  }
+  .intake-face-wide { grid-column: 1 / -1; }
+  .intake-face-form :deep(.el-form-item__content) { min-width: 0; }
+}
+.intake-original-name { overflow-wrap: anywhere; }
+.intake-preview-frame { width: 100%; height: min(520px, 62vh); border: 0; display: block; }
 .intake-container { display: flex; flex-direction: column; gap: 16px; }
 .missing { color: var(--el-color-warning); }
 .complete { color: var(--el-color-success); }
@@ -578,4 +632,7 @@ async function previewFile(row) {
 .upload-results { margin-bottom: 16px; line-height: 1.6; color: var(--el-text-color-primary); }
 .upload-results summary { cursor: pointer; }
 .reextract { margin-bottom: 16px; }
+.upload-results li { padding-block: 4px; overflow-wrap: anywhere; }
+.upload-results li strong { display: inline-block; margin-inline-end: var(--spacing-2); color: var(--text-primary); }
+.upload-results li span { color: var(--text-secondary); }
 </style>

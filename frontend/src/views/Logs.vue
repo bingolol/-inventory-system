@@ -4,7 +4,7 @@
       <template #header>
         <span class="page-title">操作日志</span>
       </template>
-      <FilterBar @search="search" @reset="reset">
+      <FilterBar hint="核对变化先限定对象与时间，再看操作者和详情；查看日志不撤销操作。" @search="search" @reset="reset">
         <el-select v-model="filters.entity_type" placeholder="实体类型" clearable style="width:140px" @change="search">
           <el-option label="商品" value="product" />
           <el-option label="供应商" value="supplier" />

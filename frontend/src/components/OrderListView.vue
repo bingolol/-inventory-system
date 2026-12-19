@@ -21,7 +21,9 @@
           </div>
         </div>
       </template>
-      <FilterBar class="order-list-toolbar" @search="search" @reset="resetFilters">
+      <FilterBar class="order-list-toolbar"
+        :hint="showKeywordSearch ? '可按单号、供应商或项目查找；展开对应行核对商品、单价和凭据。单据状态与付款状态分别显示。' : '按日期和状态查找；展开对应行核对商品、单价和凭据。'"
+        @search="search" @reset="resetFilters">
         <el-input v-if="showKeywordSearch" v-model="keyword" placeholder="搜索单号/供应商/项目" clearable style="width:220px" @clear="search" @keyup.enter="search">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
@@ -33,12 +35,8 @@
       <p v-if="compactDesktopOrders && list.length" class="order-scroll-hint">横向滚动可查看后续列和操作</p>
       <el-table class="order-list-table" :data="list" stripe style="width:100%" v-loading="loading" show-summary :summary-method="getSummaries" :row-class-name="orderRowClass" :scrollbar-always-on="compactDesktopOrders">
         <template #empty>
-          <!-- 读取失败不得显示「暂无记录」 -->
-          <el-empty v-if="status === 'error'" data-testid="list-error" :description="'列表读取失败，不能当作没有' + emptyLabel">
-            <el-button size="small" @click="loadData">重新加载</el-button>
-          </el-empty>
-          <el-empty v-else-if="status === 'loading'" description="取数中…" />
-          <el-empty v-else :description="'暂无' + emptyLabel" />
+          <ReadFeedback :status="status" empty :data-testid="status === RESOURCE_ERROR ? 'list-error' : undefined"
+            :error-text="'列表读取失败，不能当作没有' + emptyLabel" :empty-text="'暂无' + emptyLabel" @retry="loadData" />
         </template>
         <el-table-column type="expand" width="40">
           <template #default="{ row }">
@@ -110,7 +108,9 @@
         <el-table-column label="操作" width="200" :fixed="compactDesktopOrders ? false : 'right'">
           <template #default="{ row }">
             <el-button size="small" link type="primary" @click="showEdit(row)">编辑</el-button>
-            <el-popconfirm v-if="row.status==='suspended' && props.api.confirmSuspension" title="业务日期已到才能确认；确认后补记库存与凭证，只记一次" @confirm="handleConfirmSuspension(row)">
+            <el-popconfirm v-if="row.status==='suspended' && props.api.confirmSuspension"
+              :title="suspensionReview(row)" :width="308" popper-class="decision-review-popper"
+              confirm-button-text="确认到期单" cancel-button-text="返回核对" @confirm="handleConfirmSuspension(row)">
               <template #reference><el-button size="small" link type="primary" style="margin-left:4px">到期确认</el-button></template>
             </el-popconfirm>
             <el-dropdown v-if="row.status==='pending'" style="margin-left:4px">
@@ -133,7 +133,11 @@
               </el-popconfirm>
               <el-button v-else-if="ra.condition(row)" size="small" link :type="ra.type||'primary'" style="margin-left:4px" @click="ra.handler(row)">{{ ra.label }}</el-button>
             </template>
-            <el-popconfirm v-if="!isDeleteBlocked(row)" :title="deleteConfirmText" @confirm="orderForm.handleDelete(row.id)"><template #reference><el-button size="small" link type="danger" style="margin-left:4px">删除</el-button></template></el-popconfirm>
+            <el-popconfirm v-if="!isDeleteBlocked(row)"
+              :title="deletionReview(row)" :width="308" popper-class="decision-review-popper"
+              confirm-button-text="删除此单" cancel-button-text="保留单据" @confirm="orderForm.handleDelete(row.id)">
+              <template #reference><el-button size="small" link type="danger" style="margin-left:4px">删除</el-button></template>
+            </el-popconfirm>
           </template>
         </el-table-column>
       </el-table>
@@ -223,6 +227,8 @@ import StatusTag from './StatusTag.vue'
 import OrderFormDialog from './OrderFormDialog.vue'
 import NoInvoiceOrderDialog from './NoInvoiceOrderDialog.vue'
 import FilterBar from './FilterBar.vue'
+import ReadFeedback from './ReadFeedback.vue'
+import { RESOURCE_ERROR } from '../composables/readResource'
 import { useOrderPage } from '../composables/useOrderPage'
 import { useAccountStore } from '../stores/account'
 import { getOrderTerminology, buildOrderPayload } from '../constants/terminology'
@@ -262,6 +268,20 @@ const isDeleteBlocked = (row) => {
 }
 
 const term = computed(() => getOrderTerminology(props.orderType))
+function suspensionReview(row) {
+  return [
+    `${term.value.orderLabel}：${row.order_no}`,
+    `业务日期：${formatDate(row.business_date)}。未到期不能确认。`,
+    '确认后补记库存和凭证，只入账一次。',
+  ].join('\n')
+}
+function deletionReview(row) {
+  return [
+    props.deleteConfirmText,
+    `${term.value.orderLabel}：${row.order_no}`,
+    '点「保留单据」退出，不做修改。',
+  ].join('\n')
+}
 const desktopOrderMedia = window.matchMedia?.('(min-width: 1024px) and (hover: hover) and (pointer: fine)')
 // 窄桌面正文不足以并排显示金额、付款状态和固定操作；把操作留在横向滚动末端。
 const compactDesktopOrderMedia = window.matchMedia?.('(min-width: 761px) and (max-width: 1080px) and (hover: hover) and (pointer: fine)')

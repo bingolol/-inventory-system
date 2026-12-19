@@ -80,7 +80,8 @@
       </div>
 
       <el-collapse v-if="pending.coverage_gaps && pending.coverage_gaps.length" class="mcp-gaps">
-        <el-collapse-item title="本次未覆盖的核对范围" name="gaps">
+        <el-collapse-item :title="`本次未覆盖的核对范围（${pending.coverage_gaps.length} 项）`" name="gaps">
+          <p class="mcp-hint mcp-gaps-note">这几项不在预检结果里。下次需要核对时，回对应业务原件，不能把未覆盖当成已核清。</p>
           <ul class="mcp-list">
             <li v-for="(gap, index) in pending.coverage_gaps" :key="index">{{ gap }}</li>
           </ul>
@@ -222,5 +223,6 @@ defineExpose({ refresh: load })
 .mcp-bank-row .ok { color:var(--success); }
 .mcp-bank-row .bad { color:var(--danger); }
 .mcp-hint { font-size:12px; color:var(--text-secondary); line-height:1.6; }
-.mcp-note { font-size:11px; color:var(--text-placeholder); line-height:1.6; margin-top:8px; }
+.mcp-note { font-size:12px; color:var(--text-secondary); line-height:1.55; margin-top:8px; }
+.mcp-gaps-note { margin: 3px 0 7px; }
 </style>
