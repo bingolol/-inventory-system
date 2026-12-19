@@ -13,23 +13,13 @@ from enums import DEPRECIATION_METHODS
 from errors import legal_values_text
 from services.accounting_checks import (
     amortization_check, balance_sheet_check, cash_flow_check, depreciation_check,
-    income_statement_check, income_tax_check, invoice_amounts_check, vat_check,
+    income_statement_check, income_tax_check, vat_check,
 )
 
 router = APIRouter()
 
 # 折旧方法名取自分类真相源（描述文本与 services 层共用 enums 的取值）
 _DEPRECIATION_METHOD_TEXT = legal_values_text(DEPRECIATION_METHODS)
-
-
-@router.get("/invoice-amounts")
-def check_invoice_amounts(
-    amount_with_tax: Decimal = Query(..., description="含税金额"),
-    tax_amount: Decimal = Query(..., description="税额（发票上的实际值）"),
-    account_id: int = Depends(get_account_id),
-):
-    """检查发票金额等式：不含税金额 + 税额 == 含税金额（BR-27: 税额手动输入，不推导）"""
-    return invoice_amounts_check(amount_with_tax, tax_amount)
 
 
 @router.get("/depreciation")
