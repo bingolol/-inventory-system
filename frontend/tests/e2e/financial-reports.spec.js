@@ -82,3 +82,72 @@ test.describe('财务报表', () => {
     });
   });
 });
+
+test('高缩放桌面：资产负债表下钻只在明细内滚动并尊重减少动画', async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 576 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/financial-reports');
+  await page.getByRole('tab', { name: '资产负债表', exact: true }).click();
+  const drill = page.getByRole('button', { name: '展开 应收账款 的组成项' });
+  await drill.click();
+  await expect(drill).toHaveAttribute('aria-expanded', 'true');
+  const sheet = page.locator('.bs-body');
+  await expect(sheet).toHaveCSS('animation-name', 'none');
+  const outer = await page.locator('.app-body').evaluate(element => ({
+    viewport: element.clientWidth,
+    content: element.scrollWidth,
+    position: element.scrollLeft,
+  }));
+  expect(outer.content).toBeLessThanOrEqual(outer.viewport + 1);
+  expect(outer.position).toBe(0);
+  const body = page.getByTestId('report-field-drill').locator('.el-table__body-wrapper .el-scrollbar__wrap');
+  const contribution = body.locator('tr.el-table__row').first().locator('td').last();
+  await expect(contribution).toHaveText('10.10');
+  const rowY = (await contribution.boundingBox()).y;
+  if (rowY > 510) {
+    await page.mouse.move(724, 460);
+    await page.mouse.wheel(0, Math.ceil(rowY - 270));
+    await expect.poll(async () => (await contribution.boundingBox()).y).toBeLessThan(510);
+  }
+  const rect = await body.boundingBox();
+  await page.mouse.move(rect.x + 100, Math.min(540, Math.max(72, rect.y + 32)));
+  await page.mouse.wheel(460, 0);
+  await expect.poll(() => body.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+  await expect.poll(() => contribution.evaluate(element => {
+    const { left, top, width, height } = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  })).toBe(true);
+});
+
+for (const width of [768, 1366]) {
+  test(`暗色桌面 ${width}：利润表标题、期间和净利润清晰可读`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await page.goto('/financial-reports');
+    const summary = page.locator('.is-hero');
+    await expect(summary.locator('.is-hero-title')).toHaveText('利润表');
+    await expect(summary.locator('.is-hero-period')).toHaveText(/\d{4}-\d{2}-\d{2} ~ \d{4}-\d{2}-\d{2}/);
+    await expect(summary.locator('.is-hero-value')).toHaveText('-1.10');
+    const contrasts = await summary.evaluate(element => {
+      const colorParts = color => color.match(/[\d.]+/g).map(Number);
+      const linear = v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+      const luminance = values => values[0] * .2126 + values[1] * .7152 + values[2] * .0722;
+      const ratio = (foreground, background) => {
+        const alpha = foreground[3] ?? 1;
+        const fg = luminance(background.slice(0, 3).map((bg, i) => linear((alpha * foreground[i] + (1 - alpha) * bg) / 255)));
+        const bg = luminance(background.slice(0, 3).map(v => linear(v / 255)));
+        return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05);
+      };
+      const style = getComputedStyle(element);
+      const backgrounds = (style.backgroundImage.match(/rgba?\([^)]+\)/g) || [style.backgroundColor]).map(colorParts);
+      return Object.fromEntries(['title', 'period', 'label', 'value'].map(part => {
+        const foreground = colorParts(getComputedStyle(element.querySelector(`.is-hero-${part}`)).color);
+        return [part, Math.min(...backgrounds.map(background => ratio(foreground, background)))];
+      }));
+    });
+    expect(contrasts.title, JSON.stringify(contrasts)).toBeGreaterThanOrEqual(4.5);
+    expect(contrasts.period).toBeGreaterThanOrEqual(4.5);
+    expect(contrasts.label).toBeGreaterThanOrEqual(4.5);
+    expect(contrasts.value).toBeGreaterThanOrEqual(4.5);
+  });
+}
