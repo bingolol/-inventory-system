@@ -43,6 +43,7 @@ class ErrorCode(str, Enum):
 
     # 订单 (2xxx)
     ORDER_NOT_FOUND = "ORDER_NOT_FOUND"
+    ORDER_ITEMS_FOLLOW_INVOICE = "ORDER_ITEMS_FOLLOW_INVOICE"
     ORDER_INVALID_STATE = "ORDER_INVALID_STATE"
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
     # 已发生业务的单据禁止硬删除，必须作废/红冲
@@ -415,6 +416,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         404, ActionType.NONE,
         "{order_type}不存在: ID={order_id}",
         "STOP_RETRYING. {order_type}不存在，请检查ID是否正确，或向用户确认正确的{order_type}。"
+    ),
+    ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE: (
+        409, ActionType.USER_INPUT,
+        "销售单 {order_no} 已关联发票，不能直接修改明细。请核对原发票，需更正时红冲原票后重新生成销售单。",
+        "STOP_RETRYING. 已关联发票的销售单不能单独改明细，请先核对原票和关联关系。",
     ),
     ErrorCode.ORDER_INVALID_STATE: (
         409, ActionType.USER_SELECT,

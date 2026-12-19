@@ -176,11 +176,20 @@ def _resolve_tax_rate(db: Any, account: models.Account, business_date,
     if explicit_rate is None:
         raise BusinessError(
             code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-            data={"field": "NoInvoiceSaleCreate.tax_rate", "field_label": "无票销售适用税率"},
+            data={"field": "tax_rate", "field_label": "无票销售适用税率"},
             ai_instruction=("STOP_RETRYING. 一般纳税人无票销售没有默认征收率，"
                             "必须按商品适用税率显式传 tax_rate。"),
         )
     return explicit_rate
+
+
+def prepare_sale_lines(db, account_id, business_date, rows, explicit_rate):
+    """按原销售日期解析身份和适用税率。"""
+    account = db.get(models.Account, account_id)
+    if account is None:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
+    rate = _resolve_tax_rate(db, account, business_date, explicit_rate)
+    return _build_items(db, account_id, rows, rate)
 
 
 def _build_items(db: Any, account_id: int, rows, tax_rate: Decimal):
@@ -199,13 +208,15 @@ def _build_items(db: Any, account_id: int, rows, tax_rate: Decimal):
         gross = line_amount_from(row.quantity, row.gross_unit_price)
         net, tax = split_amounts(gross, tax_rate)
         total_tax += tax
-        # 单价保留 6 位；intake 会按 数量 × 单价 重新取整到分，含税合计可能有一分以内尾差。
+        # 行净额直接取拆分结果，避免大数量乘回六位单价产生尾差。
         net_unit_price = (net / Decimal(row.quantity)).quantize(
             MONEY_QUANT, rounding=ROUND_HALF_UP)
         items.append({
             "product_id": row.product_id,
             "quantity_l1": row.quantity,
             "unit_price_l1": net_unit_price,
+            "gross_unit_price_l1": row.gross_unit_price,
+            "net_amount": net,
             "tax_rate_l1": tax_rate,
         })
     return items, total_tax.quantize(Q2, rounding=ROUND_HALF_UP)
@@ -288,12 +299,8 @@ class CreateNoInvoiceSaleHandler(CommandHandler):
             return replay
 
         _require_customer(db, cmd.account_id, data.customer_id)
-        account = db.query(models.Account).filter(
-            models.Account.id == cmd.account_id).first()
-        if account is None:
-            raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
-        tax_rate = _resolve_tax_rate(db, account, data.business_date, data.tax_rate)
-        items, total_tax = _build_items(db, cmd.account_id, data.items, tax_rate)
+        items, total_tax = prepare_sale_lines(
+            db, cmd.account_id, data.business_date, data.items, data.tax_rate)
 
         order = OrderLifecycle.create_sale_order(
             db=db, account_id=cmd.account_id, operator=cmd.operator,

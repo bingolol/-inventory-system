@@ -34,11 +34,12 @@ PRIORITY_FINANCE = 30
 # ═══════════════════════════════════════════════════════════
 
 @on("sale_order.created", priority=PRIORITY_INVENTORY)
+@on("sale_order.items_updated", priority=PRIORITY_INVENTORY)
 def handle_sale_order_created_inventory(
-    *, db, account_id, operator, order, deduct_inventory=True, **kwargs
+    *, db, account_id, operator, order, deduct_inventory=True, force=False, **kwargs
 ):
-    """销售单创建：库存出库并回写 unit_cost"""
-    if order.status == OrderStatus.SUSPENDED:
+    """销售单入账时按本次明细出库并回写成本。"""
+    if order.status != OrderStatus.COMPLETED:
         # #83：未来日期挂起单据不进库存；到期确认后会再次触发本事件。
         return
     if not deduct_inventory:
@@ -50,7 +51,8 @@ def handle_sale_order_created_inventory(
     for item in order.items:
         product = get_product(db, account_id, item.product_id)
         if product and product.track_inventory_l3:
-            unit_cost = eng.outbound(
+            outbound = eng.force_outbound if force else eng.outbound
+            unit_cost = outbound(
                 account_id=account_id,
                 product_id=item.product_id,
                 quantity=item.quantity_l1,
@@ -65,11 +67,12 @@ def handle_sale_order_created_inventory(
 
 
 @on("sale_order.created", priority=PRIORITY_FINANCE)
-def handle_sale_order_created_finance(*, db, account_id, order, **kwargs):
-    """销售单创建：生成销售凭证"""
-    if order.status == OrderStatus.SUSPENDED:
+@on("sale_order.items_updated", priority=PRIORITY_FINANCE)
+def handle_sale_order_created_finance(*, db, account_id, order, force=False, **kwargs):
+    """首次入账或改行冲销后生成销售凭证。"""
+    if order.status != OrderStatus.COMPLETED:
         return
-    FinanceEngine(db, account_id).record_sale(order)
+    FinanceEngine(db, account_id).record_sale(order, force=force)
 
 
 # ═══════════════════════════════════════════════════════════

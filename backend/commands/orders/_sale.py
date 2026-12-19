@@ -10,13 +10,20 @@ from domain.sale_order import SaleOrderDomain
 from commands.orders._invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle
 from crud.products import get_product
-from crud.orders import get_sale_order, apply_gross_total
+from crud.orders import get_sale_order
+from crud.invoice_linkage import has_invoice
+from models_finance import AccountMove
+from services.accounting_periods import get_ledger
 from utils import _d, Q2
-from utils.price import line_amount_from, tax_from_rate, ROUND_HALF_UP
+from utils.price import ROUND_HALF_UP, minus, with_tax_from
 from utils.sequencer import next_order_no
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
-from services.receivable_status import snapshot as receivable_snapshot
+from services.receivable_status import (
+    received_amount, snapshot as receivable_snapshot,
+)
+from schemas.order import NoInvoiceSaleItem
+from ._no_invoice_sale import prepare_sale_lines
 from services.return_allocation import allocate_return
 from services.taxpayer_history import resolve_identity_record
 from lineage import writes
@@ -502,20 +509,76 @@ def restore_sale_order(db, account_id, operator, order_id):
     return order
 
 
+def _has_returns(db, order):
+    ledger = get_ledger(db, order.account_id)
+    return ledger is not None and db.query(models.SaleReturn.id).filter_by(
+        ledger_id=ledger.id, original_order_id=order.id).first() is not None
+
+
+def _customer_locked(db, order):
+    kind = EntityType.SALE_ORDER.value
+    if order.status == OrderStatus.COMPLETED or has_invoice(db, order.account_id, kind, order.id):
+        return True
+    if db.query(models.Receipt.id).filter_by(
+            account_id=order.account_id, settled_entity_type=kind, settled_entity_id=order.id).first():
+        return True
+    ledger = get_ledger(db, order.account_id)
+    return _has_returns(db, order) or (ledger is not None and db.query(AccountMove.id).filter_by(
+        ledger_id=ledger.id, source_type=kind, source_id=order.id).first() is not None)
+
+
+def _guard_sale_edit(db, order, total_price, status):
+    if has_invoice(db, order.account_id, EntityType.SALE_ORDER.value, order.id):
+        raise BusinessError(code=ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE,
+                            data={"order_no": order.order_no})
+    if order.source_type != OrderSourceKind.NO_INVOICE:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "无法确认无票销售来源，请核实原单和发票关联后再修改明细"})
+    if status is not None and status != order.status:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "修改明细时不能同时切换订单状态，请单独取消或恢复销售单"})
+    if total_price is not None:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "无票销售不能锁定总额，请填写各行含税成交单价"})
+    if _has_returns(db, order):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "销售单已有退货记录，不能修改原明细，请核对退货单"})
+
+
+def _prepare_replacement(db, account_id, order, items):
+    rows = []
+    old_rates = {row.product_id: row.tax_rate_l1 for row in order.items}
+    rates = set()
+    for item in items:
+        if item.get("unit_price_l1") is not None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": "无票销售请只填含税成交单价，不能提交不含税单价"})
+        if item.get("gross_unit_price_l1") is None:
+            raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                                data={"field": "gross_unit_price", "field_label": "无票销售含税成交单价"})
+        rows.append(NoInvoiceSaleItem(product_id=item["product_id"], quantity=item["quantity_l1"],
+                                      gross_unit_price=item["gross_unit_price_l1"]))
+        rate = item.get("tax_rate_l1")
+        rates.add(rate if rate is not None else old_rates.get(item["product_id"]))
+    if len(rates) > 1 and None not in rates:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "同一张无票销售单请使用同一税率"})
+    explicit_rate = None if None in rates else rates.pop()
+    return prepare_sale_lines(db, account_id, order.sale_date_l1, rows, explicit_rate)
+
+
 @writes(models.SaleItem.quantity_l1)
 @writes(models.SaleItem.unit_price_l1)
+@writes(models.SaleItem.gross_unit_price_l1)
 @writes(models.SaleItem.tax_rate_l1)
 @writes(models.SaleItem.total_price_l1)
 @writes(models.SaleOrder.total_price_l1)
 @writes(models.SaleOrder.tax_amount_l1)
-def update_sale_items(db, account_id, operator, order_id, items, total_price=None):
-    """更新销售单明细 — 提取自 UpdateSaleOrderItemsHandler"""
+def update_sale_items(db, account_id, operator, order_id, items, total_price=None, status=None):
+    """空列表表示作废；非空列表全量替换未关联发票的无票销售明细。"""
     order = get_sale_order(db, account_id, order_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": order_id})
-
-    if items:
-        reject_duplicate_products(items)
 
     if len(items) == 0:
         # 整单作废形态：已发生业务的单据禁止硬删除（唯一性约束口径 4），
@@ -528,92 +591,17 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         )
         return None
 
-    from finance_orchestrator import FinanceOrchestrator
-    orch = FinanceOrchestrator(db, account_id)
-
-    old_status = order.status
-
-    if old_status == OrderStatus.COMPLETED:
-        # 部分明细更新（删部分行）的冲红-重建路线：直连 orchestrator，不发取消/
-        # 删除事件
-        orch.reverse_sale_order(order, operator, force=True)
-
-    # 更新路径的税率缺省口径（P1-1）：既有订单改数量/单价时不回传 tax_rate，
-    # 沿用原单同商品行的税率；原单没有该商品行则拒绝，绝不默认 0（BR-29）。
-    old_tax_rates = {
-        item.product_id: item.tax_rate_l1
-        for item in (order.items or [])
-        if item.tax_rate_l1 is not None
-    }
-
-    for item in order.items[:]:
-        db.delete(item)
-    db.flush()
-
-    items_data = []
-    total = Decimal('0')
-    tax_total = Decimal('0')
-    for it in items:
-        product = get_product(db, account_id, it['product_id'])
-        if not product:
-            raise BusinessError(code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": it['product_id']})
-        tax_rate = it.get('tax_rate_l1')
-        if tax_rate is None:
-            tax_rate = old_tax_rates.get(it['product_id'])
-        if tax_rate is None:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": (
-                    f"商品 {it['product_id']} 未提供行税率，且原单没有同商品行可沿用；"
-                    "请在明细中显式填写 tax_rate")},
-            )
-        line_total = line_amount_from(it['quantity_l1'], it['unit_price_l1'])
-        tax_total += tax_from_rate(line_total, tax_rate)
-        items_data.append({
-            'product_id': it['product_id'],
-            'quantity_l1': it['quantity_l1'],
-            'unit_price_l1': it['unit_price_l1'],
-            'tax_rate_l1': tax_rate,
-            'total_price_l1': line_total,
+    _guard_sale_edit(db, order, total_price, status)
+    lines, tax = _prepare_replacement(db, account_id, order, items)
+    gross = with_tax_from(sum(line["net_amount"] for line in lines), tax)
+    received = received_amount(db, account_id, order.id)
+    if gross < received:
+        difference = minus(received, gross)
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": f"修改后总额 {gross} 元低于净收款 {received} 元，差额 {difference:.2f} 元，请先核对收款",
+            "difference": str(difference),
         })
-        total += line_total
-
-    applied_gross_tax = None
-    if total_price is not None:
-        # 口径 A：锁定值 = 含税总额；分摊后改写单价，税额取差额，保证
-        # Σ净额 + Σ行税额 == 锁定总额，且逐行净额 == round(单价×数量, 2)
-        applied_gross_tax = apply_gross_total(items_data, total_price)
-
-    for it in items_data:
-        new_item = models.SaleItem(
-            order_id=order.id,
-            product_id=it['product_id'],
-            quantity_l1=it['quantity_l1'],
-            unit_price_l1=it['unit_price_l1'],
-            tax_rate_l1=it['tax_rate_l1'],
-            total_price_l1=it['total_price_l1'],
-        )
-        db.add(new_item)
-
-    final_total = sum(_d(it['total_price_l1']) for it in items_data)
-    if total_price is not None:
-        order.total_price_l1 = _d(total_price).quantize(Q2, rounding=ROUND_HALF_UP)
-        order.tax_amount_l1 = applied_gross_tax
-    else:
-        # 未指定自定义金额：单价不动，按数量重算含税总额（与创建口径一致）
-        # total = 不含税合计 + 行税额；税额也要回写，否则凭证会出现 net = 总价 - 旧税额
-        order.tax_amount_l1 = tax_total.quantize(Q2, rounding=ROUND_HALF_UP)
-        order.total_price_l1 = (final_total + tax_total).quantize(Q2, rounding=ROUND_HALF_UP)
-    db.flush()
-
-    if order.status == OrderStatus.COMPLETED:
-        orch.record_sale_order_completed(order, operator)
-
-    emit("sale_order.items_updated", db=db, account_id=account_id, order=order,
-         operator=operator,
-         log_action="update",
-         log_detail=f"更新销售单明细 {order.order_no}")
-    db.flush()
+    OrderLifecycle.replace_sale_lines(db, order, operator, lines, tax)
     return order
 
 
@@ -623,6 +611,10 @@ def update_sale_fields(db, account_id, operator, order_id, **fields):
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": order_id})
 
+    customer_id = fields.get("customer_id")
+    if customer_id is not None and customer_id != order.customer_id and _customer_locked(db, order):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "销售单已入账或存在关联业务，不能直接更换客户，请核对原单和往来记录"})
     # 审查 H1：字段更新直写 status 会绕过挂起恢复的到期门禁（#83），
     # 与采购侧 update_purchase_fields 同款拦截：转 completed 前业务日期必须已到。
     old_status = order.status

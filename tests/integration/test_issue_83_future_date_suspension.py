@@ -288,8 +288,8 @@ class TestFutureBusinessDateSuspension:
             "items": [{"product_id": pid, "quantity": 10,
                        "unit_price": "100.00", "tax_rate": "0.03"}],
         }, headers=headers())
-        assert put.status_code == 422, put.text
-        assert "尚未到期" in put.text
+        assert put.status_code == 409, put.text
+        assert "ORDER_ITEMS_FOLLOW_INVOICE" in put.text
 
         db = SessionLocal()
         try:
@@ -300,8 +300,8 @@ class TestFutureBusinessDateSuspension:
         finally:
             db.close()
 
-    def test_past_date_sale_field_update_with_items_not_blocked(self, client):
-        """对照：过去日期销售单带 items+status=completed 正常更新，不触发到期门禁。"""
+    def test_past_date_sale_invoice_blocks_items(self, client):
+        """对照：已开票的过去日期销售单，同状态提交也受明细锁约束。"""
         aid = get_account_id()
         past = _future_date(-5)
         pid = ensure_test_product(aid)
@@ -314,7 +314,8 @@ class TestFutureBusinessDateSuspension:
             "items": [{"product_id": pid, "quantity": 10,
                        "unit_price": "100.00", "tax_rate": "0.03"}],
         }, headers=headers())
-        assert put.status_code == 200, put.text
+        assert put.status_code == 409, put.text
+        assert "ORDER_ITEMS_FOLLOW_INVOICE" in put.text
         assert "尚未到期" not in put.text
 
     def test_cancelled_future_purchase_restore_requires_business_date(self, client, monkeypatch):

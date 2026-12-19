@@ -31,7 +31,7 @@ KEEP_ALIVE_TIMEOUT_SECONDS = 75
 # （'inventory' 一词匹配所有文件路径，实测退化为跑全量）；'intake' 是有意的宽匹配（三个收件 spec）。
 E2E_MODULES = [
     ('基础数据', ['products.spec', 'inventory.spec', 'suppliers.spec', 'customers.spec']),
-    ('业务单据', ['purchases.spec', 'sales.spec', 'invoices.spec']),
+    ('业务单据', ['purchases.spec', 'sales.spec', 'sale-edit.spec', 'invoices.spec']),
     ('资金费用', ['expenses.spec', 'cashflow.spec', 'bank-transactions.spec', 'w4-named-confirmation.spec']),
     ('收件流程', ['intake']),
     ('账簿报表', ['reports.spec', 'financial-reports.spec', 'report-template.spec', 'report-filling.spec',

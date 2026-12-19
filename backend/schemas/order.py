@@ -19,6 +19,7 @@ _item_to_orm_mapper = SchemaMapper([
     FieldMap("product_id"),
     FieldMap("quantity", "quantity_l1"),
     FieldMap("unit_price", "unit_price_l1"),
+    FieldMap("gross_unit_price", "gross_unit_price_l1"),
     FieldMap("tax_rate", "tax_rate_l1"),
     FieldMap("tax_amount", "tax_amount_l1"),
     FieldMap("amount_with_tax", "amount_with_tax_l1"),
@@ -214,6 +215,7 @@ class SaleItemOut(BaseModel):
     product_id: int
     product_name: Optional[str] = None
     quantity: int
+    gross_unit_price: Optional[Decimal] = None
     unit_price: Decimal
     tax_rate: Decimal
     total_price: Decimal
@@ -223,15 +225,13 @@ class SaleItemOut(BaseModel):
 
 
 class SaleItemUpdate(BaseModel):
-    """销售单更新明细：税率缺省表示沿用原单同商品行，不推断默认值（BR-29）。
-
-    新建路径仍用 `SaleItemCreate`（tax_rate 必填）；更新是对既有订单的全量替换，
-    前端只回传 product_id/quantity/unit_price 时不得因为缺 tax_rate 整单 422。
-    """
+    """明细全量替换。命令先检查来源和关联发票，再校验单价口径。"""
     product_id: int
     quantity: int = Field(..., gt=0)
-    unit_price: Decimal = Field(..., gt=0, max_digits=12, decimal_places=6,
-        description="不含税单价，必须大于 0。0 单价行（赠品/无偿赠送）本系统不支持")
+    gross_unit_price: Optional[Decimal] = Field(
+        None, gt=0, max_digits=12, decimal_places=6, description="无票销售含税成交单价")
+    unit_price: Optional[Decimal] = Field(
+        None, gt=0, max_digits=12, decimal_places=6, description="不含税单价，不能用于无票改行")
     tax_rate: Optional[Decimal] = Field(
         None, ge=0, le=1, max_digits=12, decimal_places=3,
         description="缺省时沿用原单同商品行税率；原单没有该商品行则拒绝，不默认 0")

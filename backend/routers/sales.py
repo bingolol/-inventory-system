@@ -40,6 +40,7 @@ def _build_sale_out(order, invoiced: bool = False):
             product_name=item.product.name if item.product else None,
             quantity=item.quantity_l1,
             unit_price=item.unit_price_l1,
+            gross_unit_price=item.gross_unit_price_l1,
             tax_rate=item.tax_rate_l1,
             total_price=item.total_price_l1,
             notes=item.notes or "",
@@ -171,7 +172,11 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
             order = None
             has_items = data.items is not None
 
-            # 1) items 全量替换 → UpdateSaleOrderItems
+            if not has_items and data.total_price is not None:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                    data={"details": "销售单不能单独锁定总额，请核对商品明细"})
+
+            # 非空明细全量替换，空列表只执行整单作废。
             if has_items:
                 items_dicts = [item.to_orm_kwargs() for item in data.items]
                 cmd = UpdateOrderItems(
@@ -180,6 +185,7 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
                     operator=operator,
                     order_id=sale_id,
                     items=items_dicts,
+                    status=data.status if items_dicts else None,
                     total_price=data.total_price,
                 )
                 order = dispatch(cmd, db)
@@ -199,15 +205,12 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
                 elif data.status == OrderStatus.COMPLETED and current.status == OrderStatus.CANCELLED:
                     dispatch(RestoreOrder(order_type="sale", account_id=account_id, operator=operator, order_id=sale_id), db)
 
-                        # 4) 普通字段 → UpdateSaleOrderFields
-            #    有 items 时 status 也作为普通字段设置（只 setattr，不做库存联动）
+            # 普通字段不处理状态切换。
             field_kwargs = {}
             for k in ('customer_id', 'payment_status', 'notes', 'image_url'):
                 v = getattr(data, k, None)
                 if v is not None:
                     field_kwargs[k] = v
-            if has_items and data.status is not None:
-                field_kwargs['status'] = data.status
             if field_kwargs:
                 dispatch(UpdateOrderFields(
                     order_type="sale",

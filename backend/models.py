@@ -449,6 +449,10 @@ class SaleItem(Base):
     def set_calculated_cost(self, cost: Decimal):
         self.unit_cost_l2 = cost
 
+    gross_unit_price_l1 = Column(Numeric(12, 6), nullable=True,
+                                 comment="[L1-外部] 无票销售含税成交单价，未登记时为空",
+                                 info={"source": "external"})
+
     order = relationship("SaleOrder", back_populates="items")
     product = relationship("Product", back_populates="sale_items")
 

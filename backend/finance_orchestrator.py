@@ -35,25 +35,6 @@ class FinanceOrchestrator:
             models.Product.account_id == self.account_id,
         ).first()
 
-    def record_sale_order_completed(self, order: models.SaleOrder, operator: str):
-        """销售单完成入账：库存出库 + 销售凭证"""
-        for item in order.items:
-            product = self._product(item.product_id)
-            if product and product.track_inventory_l3:
-                unit_cost = self.inventory.force_outbound(
-                    account_id=self.account_id,
-                    product_id=item.product_id,
-                    quantity=item.quantity_l1,
-                    source_type=EntityType.SALE_ORDER.value,
-                    source_id=order.id,
-                    operator=operator,
-                    move_date=order.sale_date_l1,
-                )
-                item.set_calculated_cost(unit_cost)
-            else:
-                item.set_calculated_cost(Decimal("0"))
-        return self.finance.record_sale(order)
-
     def reverse_sale_order(self, order: models.SaleOrder, operator: str, force: bool = False):
         """冲销销售单：库存回退 + 冲销凭证"""
         for item in order.items:

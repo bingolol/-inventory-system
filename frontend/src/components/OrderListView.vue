@@ -46,8 +46,11 @@
               <el-table :data="row.items" size="small" :border="true" style="width:100%">
                 <el-table-column prop="product_name" label="商品" min-width="120" />
                 <el-table-column prop="quantity" label="数量" width="80" />
-                <el-table-column prop="unit_price" label="单价" width="100" align="right"><template #default="{ row: item }"><span class="money">¥{{ formatMoney(item.unit_price) }}</span></template></el-table-column>
-                <el-table-column prop="total_price" label="小计" width="110" align="right"><template #default="{ row: item }"><span class="money">¥{{ formatMoney(item.total_price) }}</span></template></el-table-column>
+                <el-table-column v-if="orderType === 'sale' && row.source_type === 'no_invoice'" label="含税成交单价" width="130" align="right">
+                  <template #default="{ row: item }">{{ item.gross_unit_price == null ? '未登记' : '¥' + item.gross_unit_price }}</template>
+                </el-table-column>
+                <el-table-column prop="unit_price" :label="orderType === 'sale' ? '不含税单价' : '单价'" width="110" align="right"><template #default="{ row: item }"><span class="money">¥{{ formatMoney(item.unit_price) }}</span></template></el-table-column>
+                <el-table-column prop="total_price" :label="orderType === 'sale' ? '不含税小计' : '小计'" width="110" align="right"><template #default="{ row: item }"><span class="money">¥{{ formatMoney(item.total_price) }}</span></template></el-table-column>
               </el-table>
             </div>
           </template>
@@ -191,7 +194,7 @@
       :show-custom-price="term.showCustomPrice"
       :show-payment-method="term.showPaymentMethod"
       :use-enums-for-payment="term.showPaymentMethod"
-      :hide-payment-status="term.showPaymentMethod"
+      :hide-payment-status="orderType === 'sale' || term.showPaymentMethod"
       :business-type="term.businessType"
       :update-api="(id, data) => api.update(id, data)"
       @save="handleEditSave"
@@ -217,6 +220,7 @@ import FilterBar from './FilterBar.vue'
 import { useOrderPage } from '../composables/useOrderPage'
 import { useAccountStore } from '../stores/account'
 import { getOrderTerminology, buildOrderPayload } from '../constants/terminology'
+import { saleEditPatch } from '../utils/saleEdit'
 import { sourceTypeLabel, sourceTypeBadgeClass } from '../utils/noInvoiceOrder'
 
 const props = defineProps({
@@ -326,12 +330,11 @@ function onNoInvoiceSaved() {
 }
 
 function showEdit(row) {
-  // P1-1：销售单行税率逐行可能不同，编辑框的订单级税率取首个有值行作为新行兜底
-  // 「自定义金额」默认留空 = 自动计算；只有用户显式填写时才锁定总额，改数量不再反算单价
-  const saleRowTaxRate = row.items?.find(i => i.tax_rate != null)?.tax_rate
-  const defaults = props.orderType === 'sale'
-    ? { customer_name: row[term.value.partnerPropName] || '', tax_rate: saleRowTaxRate != null ? Number(saleRowTaxRate) : undefined, has_invoice: row.has_invoice, payment_status: row.payment_status, notes: row.notes || '', image_url: row.image_url || '', total_price: null }
-    : { supplier_id: row.supplier_id, tax_rate: row.tax_rate != null ? Number(row.tax_rate) : undefined, has_invoice: row.has_invoice, payment_method: row.payment_method, notes: row.notes || '', image_url: row.image_url || '' }
+  const defaults = props.orderType === 'sale' ? {} : {
+    supplier_id: row.supplier_id, tax_rate: row.tax_rate != null ? Number(row.tax_rate) : undefined,
+    payment_method: row.payment_method, payment_status: row.payment_status,
+    notes: row.notes || '', image_url: row.image_url || '',
+  }
   orderForm.setEditForm(row, defaults)
   orderForm.editDialogVisible.value = true
   loadPartnerOptions()
@@ -469,7 +472,37 @@ async function handleSave(keepOpen = false) {
   await _createPurchase(keepOpen)
 }
 
+async function saveSaleEdit() {
+  const form = orderForm.editForm.value
+  let patch
+  try {
+    patch = saleEditPatch(form)
+  } catch (error) {
+    ElMessage.warning(error.message)
+    return
+  }
+  try {
+    if (!form.customerLocked && form.customer_name !== form.original.customer_name) {
+      const customerId = await resolveCustomerId(form.customer_name)
+      if (!customerId) {
+        ElMessage.warning('请确认客户，不能直接清空原客户')
+        return
+      }
+      patch.customer_id = customerId
+    }
+    if (Object.keys(patch).length) {
+      await props.api.update(form.id, patch)
+      ElMessage.success('销售单修改成功')
+      loadData()
+    }
+    orderForm.editDialogVisible.value = false
+  } catch (error) {
+    handleError(error, { defaultMsg: term.value.feedback.editError })
+  }
+}
+
 async function handleEditSave() {
+  if (props.orderType === 'sale') return saveSaleEdit()
   const validItems = orderForm.editForm.value.items.filter(i => i.product_id && i.quantity > 0)
   try {
     const f = orderForm.editForm.value
@@ -479,7 +512,7 @@ async function handleEditSave() {
       unit_price: i.unit_price,
       ...(i.tax_rate == null ? {} : { tax_rate: i.tax_rate })
     }))
-    const partnerId = props.orderType === 'sale' ? await resolveCustomerId(f[term.value.partnerField]) : f[term.value.partnerField]
+    const partnerId = f[term.value.partnerField]
 
     await props.api.update(f.id, buildOrderPayload({
       orderType: props.orderType,

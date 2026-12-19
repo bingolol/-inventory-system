@@ -20,7 +20,6 @@ BACKEND = pathlib.Path(__file__).resolve().parents[2] / 'backend'
 LOG_ONLY_EVENTS = {
     # 订单族：业务联动在命令内直写，事件只承担审计留痕
     'sale_order.returned',          # 退货的库存/凭证联动在 _sale.py 命令内直写
-    'sale_order.items_updated',     # 明细更新只改单，不触发库存/凭证
     'sale_order.fields_updated',    # 字段更新同上
     'purchase_order.returned',      # 采购退货同理
     'purchase_order.updated',       # 采购单更新同上
