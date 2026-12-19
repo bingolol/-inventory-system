@@ -70,13 +70,24 @@ def test_构建脚本先写版本再打包():
     assert write_at < pyinstaller_at, "写版本必须在打包之前"
 
 
-def test_版本脚本能独立运行():
-    """构建脚本要能在干净环境跑；跑完版本号仍符合格式。"""
+def test_版本脚本能独立运行(tmp_path):
+    """构建脚本要能在干净环境跑；跑完版本号仍符合格式。
+
+    输出指到临时目录：仓库里的 backend/build_version.py 只由真实构建改写，
+    跑一遍测试不该把工作区弄脏。
+    """
+    tracked = REPO_ROOT / "backend" / "build_version.py"
+    before = tracked.read_bytes()
+    out = tmp_path / "build_version.py"
     result = subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "write_build_version.py"),
-         "--build", "403"],
+         "--build", "403", "--out", str(out)],
         cwd=REPO_ROOT, capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=120,
     )
     assert result.returncode == 0, f"写版本脚本失败：{result.stdout}{result.stderr}"
     assert "v0.403.0" in (result.stdout or ""), "版本号应包含指定的构建号"
+    namespace: dict = {}
+    exec(out.read_text(encoding="utf-8"), namespace)
+    assert namespace["version_string"]().startswith("v0.403.0"), "输出文件应带指定的构建号"
+    assert tracked.read_bytes() == before, "跑测试不得改写仓库里的 backend/build_version.py"
