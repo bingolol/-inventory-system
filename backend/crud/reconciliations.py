@@ -56,9 +56,9 @@ def parse_period(start_date: str, end_date: str):
     try:
         start_dt = datetime.strptime(start_date, "%Y-%m-%d")
         end_exclusive = datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)
-        if end_exclusive <= start_dt:
-            raise ValueError("reversed period")
     except (ValueError, OverflowError):
+        raise BusinessError(code=ErrorCode.INVOICE_INVALID_DATE, data={"date": f"{start_date} ~ {end_date}"})
+    if end_exclusive <= start_dt:
         raise BusinessError(code=ErrorCode.INVOICE_INVALID_DATE, data={"date": f"{start_date} ~ {end_date}"})
     return start_dt, end_exclusive
 

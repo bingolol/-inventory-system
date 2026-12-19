@@ -301,9 +301,10 @@ def test_long_term_labor_requires_payroll_channel_and_no_withholding(db):
     db.commit()
 
     with pytest.raises(BusinessError) as mismatch:
+        # 现金通道整体被「手工现金未开放」拦在最前面；这条规则要在开放通道上才测得到。
         _collect(db, project,
                  entry_type=ProjectCostEntryType.LABOR,
-                 channel=ProjectCostChannel.CASH,
+                 channel=ProjectCostChannel.BANK, bank_account_id=1,
                  labor_engagement=LaborEngagement.LONG_TERM,
                  labor_evidence_source="user_statement",
                  labor_evidence_detail="有考勤与固定岗位")

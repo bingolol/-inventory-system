@@ -65,8 +65,8 @@ def _validate(cmd, db):
     if cmd.receipt_day < cmd.sale_day:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
-            message="到账日早于销售日，可能是预收款。这一入口不能登记，本次未入账。",
-            data={"field": "receipt_date", "sale_date": cmd.sale_day.isoformat(),
+            data={"details": "到账日早于销售日，可能是预收款。这一入口不能登记，本次未入账。",
+                  "field": "receipt_date", "sale_date": cmd.sale_day.isoformat(),
                   "receipt_date": cmd.receipt_day.isoformat()},
             ai_instruction=("STOP_RETRYING. 先核对实际销售日、到账日及原收款；"
                             "确属销售前收款就保留原日期，核对预收款处理，不要改日期、换键或当成销售后收款重录。"),
