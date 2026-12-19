@@ -89,8 +89,8 @@ def seed_opening_balance():
     try:
         ob = OpeningBalance(account_id=ACCOUNT_ID)
         ob.date_l1 = date(2026, 1, 1)
-        ob.cash_balance_l1 = Decimal('10000.00')
-        ob.bank_balance_l1 = Decimal('50000.00')
+        ob.cash_balance_l1 = Decimal('0')
+        ob.bank_balance_l1 = Decimal('60000.00')
         ob.accounts_receivable_l1 = Decimal('5000.00')
         ob.inventory_value_l1 = Decimal('20000.00')
         ob.fixed_assets_original_l1 = Decimal('0')
@@ -105,13 +105,13 @@ def seed_opening_balance():
         if not ob.id:
             db.add(ob)
         db.flush()
-        # 期初余额必须过账到总账：报表只读总账，期初回退已删除（#410）
+        # 期初余额必须过账到总账：报表只读总账，期初回退已删除（#410）。
+        # 流动资产用银行存款充当：期初现金入口未开放，凭证不得出现库存现金分录
         from finance_integration import post_journal
         from operation_result import EntityType
         post_journal(db, ACCOUNT_ID, EntityType.OPENING_BALANCE.value, {
             "lines": [
-                {"account_code": "1001", "debit": Decimal('10000.00'), "credit": Decimal('0')},
-                {"account_code": "1002", "debit": Decimal('50000.00'), "credit": Decimal('0')},
+                {"account_code": "1002", "debit": Decimal('60000.00'), "credit": Decimal('0')},
                 {"account_code": "1122", "debit": Decimal('5000.00'), "credit": Decimal('0')},
                 {"account_code": "1405", "debit": Decimal('20000.00'), "credit": Decimal('0')},
                 {"account_code": "3001", "debit": Decimal('0'), "credit": Decimal('50000.00')},
