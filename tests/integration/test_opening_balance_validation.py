@@ -28,26 +28,27 @@ class TestCreateOpeningBalanceValidation:
     @pytest.mark.parametrize("date, balances, label", [
         pytest.param(
             "2026-11-01",
-            {"cash_balance": "100", "accounts_payable": "60", "paid_in_capital": "40"},
+            {"bank_balance": "100", "accounts_payable": "60", "paid_in_capital": "40"},
             "流动资产 100 = 负债 60 + 权益 40", id="basic"),
         pytest.param(
             "2026-11-02",
-            {"cash_balance": "100", "fixed_assets_original": "50",
+            {"bank_balance": "100", "fixed_assets_original": "50",
              "accumulated_depreciation": "10", "accounts_payable": "60",
              "paid_in_capital": "80"},
             "总资产 100+50-10=140 = 负债 60 + 权益 80", id="fixed_asset"),
         pytest.param(
             "2026-11-03",
-            {"cash_balance": "100", "intangible_assets_original": "30",
+            {"bank_balance": "100", "intangible_assets_original": "30",
              "accumulated_amortization": "5", "accounts_payable": "50",
              "long_term_borrowings": "20", "paid_in_capital": "55"},
             "总资产 100+30-5=125 = 负债 50+20 + 权益 55", id="intangible"),
     ])
     def test_balanced_opening_balance_passes(self, db, account, date, balances, label):
-        """三种资产构成都平衡时都要放行，且现金原值落库。
+        """三种资产构成都平衡时都要放行，且流动资产原值落库。
 
         非流动资产那两档是判别输入：若校验漏算固定资产/无形资产，
         这两档的「不平衡」会变成「平衡」而放过，本用例会红。
+        流动资产用银行存款充当：期初现金入口未开放，带现金的期初在更早一道闸门就被拒。
         """
         kwargs = {key: Decimal(value) for key, value in balances.items()}
         cmd = CreateOpeningBalance(
@@ -58,16 +59,16 @@ class TestCreateOpeningBalanceValidation:
         )
         result = dispatch(cmd, db)
         assert result is not None, label
-        assert result.cash_balance_l1 == Decimal("100"), "期初现金未落库"
+        assert result.bank_balance_l1 == Decimal("100"), "期初银行存款未落库"
 
     @pytest.mark.parametrize("date, balances, label", [
         pytest.param(
             "2026-11-04",
-            {"cash_balance": "100", "accounts_payable": "60", "paid_in_capital": "30"},
+            {"bank_balance": "100", "accounts_payable": "60", "paid_in_capital": "30"},
             "资产 100 ≠ 负债 60 + 权益 30", id="unbalanced_basic"),
         pytest.param(
             "2026-11-05",
-            {"cash_balance": "100", "fixed_assets_original": "50",
+            {"bank_balance": "100", "fixed_assets_original": "50",
              "accumulated_depreciation": "10", "accounts_payable": "60",
              "paid_in_capital": "40"},
             "总资产 140 ≠ 负债 60 + 权益 40（非流动资产必须计入校验）",
