@@ -41,12 +41,12 @@ def _create_tx(client, headers, bank_account_id, reference_no):
 
 def _opening_payload(date_value):
     return {
-        "bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0,
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0,
         "fixed_assets_original": 0, "accumulated_depreciation": 0,
         "intangible_assets_original": 0, "accumulated_amortization": 0,
         "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0,
         "retained_earnings": 0, "force": False,
-        "date": date_value, "cash_balance": "100.00", "paid_in_capital": "100.00",
+        "date": date_value, "bank_balance": "100.00", "paid_in_capital": "100.00",
     }
 
 

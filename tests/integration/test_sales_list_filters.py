@@ -9,7 +9,9 @@ from decimal import Decimal
 
 from enums import PENDING_RECEIPT_PAYMENT_STATUSES
 from helpers import make_headers, extract_data, uniq
-from factories import api_create_product, api_create_customer, api_create_sale
+from factories import (
+    api_create_bank_account, api_create_product, api_create_customer, api_create_sale,
+)
 
 HEADERS = make_headers()
 
@@ -66,11 +68,13 @@ def _create_two_customers_one_paid(client):
     )
     assert order_b is not None, "销售单B未生成"
 
+    bank_id, _ = api_create_bank_account(client, HEADERS)
     resp = client.post("/api/receipts", json={
         "receipt_method": 'company',
         "sale_order_id": order_a,
         "amount": "113.00",
         "receipt_date": "2026-08-01T10:00:00",
+        "bank_account_id": bank_id,
     }, headers=HEADERS)
     assert resp.status_code in (200, 201), f"收款失败: {resp.text}"
     return name_a, name_b, order_a, order_b
@@ -146,9 +150,11 @@ class TestPendingReceiptSubsetFilter:
         return order_id, customer_id
 
     def _receipt(self, client, order_id, amount):
+        bank_id, _ = api_create_bank_account(client, HEADERS)
         resp = client.post("/api/receipts", json={
             "sale_order_id": order_id, "amount": str(amount),
             "receipt_date": "2026-09-15T10:00:00", "receipt_method": "company",
+            "bank_account_id": bank_id,
             "description": "待收子集回归收款",
         }, headers=HEADERS)
         assert resp.status_code in (200, 201), resp.text

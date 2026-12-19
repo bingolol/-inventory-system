@@ -205,14 +205,14 @@ class TestDeadDeleteEndpoints:
         self._assert_guiding_raise(caught, "/api/opening-balances")
 
 
-class TestCashFlowReverseEntityType:
-    """S-8：现金流水冲红回执的实体类型应是 cash_flow，不再错挂 expense。
+class TestCashFlowReverseClosed:
+    """手工现金冲红未开放：HTTP 入口回业务拒绝回执，不落半条冲红。
 
-    手工现金新建已关闭，流水改为直接插库布景；本用例验的是冲红回执的
-    entity_type，与流水从哪个入口进来无关。
+    流水用直接插库布景（新建入口同样未开放）；闸在命令层最前面，
+    原单不会被标记已冲红。
     """
 
-    def test_reverse_receipt_entity_type_is_cash_flow(self, client, db):
+    def test_reverse_closed_is_business_rejection(self, client, db):
         from datetime import datetime
         from decimal import Decimal
 
@@ -221,9 +221,9 @@ class TestCashFlowReverseEntityType:
 
         tx = CashFlowTransaction(
             account_id=get_account_id(), type="inflow", amount_l1=Decimal("100.00"),
-            flow_category_l2=FlowCategory.FINANCING,
+            flow_category_l2=FlowCategory.FINANCING, is_reversed=False,
             transaction_date_l1=datetime(2026, 7, 10),
-            description="冲红回执实体类型钉子",
+            description="冲红入口关闭钉子",
         )
         db.add(tx)
         db.flush()
@@ -231,10 +231,15 @@ class TestCashFlowReverseEntityType:
         db.commit()
 
         rev = client.post(f"/api/cash-flows/transactions/{tx_id}/reverse", headers=HEADERS)
-        assert rev.status_code == 200, rev.text
-        body = _unwrap(rev.json())
-        assert body["entity_type"] == "cash_flow", body
-        assert body["data"]["transaction_id"] == tx_id
+        assert rev.status_code == 422, rev.text
+        err = _unwrap_error(rev)
+        assert err["code"] == ErrorCode.VALIDATION_ERROR.value
+        assert "冲红未开放" in err["message"] and "未记账" in err["message"]
+        assert "STOP_RETRYING" in err["ai_instruction"]
+
+        db.expire_all()
+        row = db.get(CashFlowTransaction, tx_id)
+        assert row is not None and row.is_reversed is False and row.reversed_at is None
 
 
 class TestJournalMoveNotFound:

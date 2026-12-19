@@ -389,8 +389,11 @@ def test_http_company_never_defaults_to_first_bank_or_cash(client, db, kind):
     # Omitted account can only hit the read/validation path in the repaired handler.
     response = client.post(path, headers=HEADERS, json=payload)
     assert response.status_code == 422, response.text
+    # 缺账户按入口各自的语义码：收款是真相源字段缺失，付款有专用码（模板自带「本次未新增付款」）
     detail = _error(response)
-    assert detail["code"] == ErrorCode.TRUTH_SOURCE_FIELD_MISSING.value
+    expected_code = (ErrorCode.PAYMENT_BANK_FIELD_MISSING if kind == "payment"
+                     else ErrorCode.TRUTH_SOURCE_FIELD_MISSING)
+    assert detail["code"] == expected_code.value
     assert detail["data"]["field"] == "bank_account_id"
     assert (_count(client, kind), _move_count(client)) == before
     # The explicitly chosen second bank is preserved, not the first account.

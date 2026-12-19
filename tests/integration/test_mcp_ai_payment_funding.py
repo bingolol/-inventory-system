@@ -107,9 +107,11 @@ def test_private_advance_preview_and_result_do_not_debit_bank(db, scenario):
     assert after[0] == before[0] + 1 and after[1] == before[1] and after[3] == before[3]
 
 
-def test_original_http_default_account_payment_can_still_be_read_without_a_new_write(client, db, scenario):
+def test_original_http_payment_can_still_be_read_without_a_new_write(client, db, scenario):
     facts, bank_ids = scenario
-    legacy = client.post("/api/payments", headers=HEADERS, json=facts)
+    # 原单按现行规则带扣款账户登记；读取侧要不带账户也回执原单
+    legacy = client.post("/api/payments", headers=HEADERS,
+                         json={**facts, "bank_account_id": bank_ids[0]})
     assert legacy.status_code == 200, legacy.text
     original_id = get_entity_id(legacy.json())
     saved_bank = db.get(models.Payment, original_id).bank_account_id

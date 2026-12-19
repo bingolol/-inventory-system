@@ -7,7 +7,7 @@
 
 本文件钉住四件事：
 1. 有银行流水的收款/付款：来源指向那条流水，核销对象指向业务单，两者互不兼作；
-2. 无银行流水的路径：来源两列为 NULL（显式缺口），核销对象照常；
+2. 不带本账本银行账户的收款（个人代收、现金）：明确拒绝、不登记，不回落默认账户；
 3. 对外契约：related_entity_* 映射核销对象、保持必填档；source_type/source_id 是新开的两列；
 4. 反证：把来源写回核销对象（旧写法）必须被下面的断言抓住。
 """
@@ -191,18 +191,18 @@ class Test来源与核销对象分列:
         assert row["source_id"] is not None
 
 
-class Test无银行流水时来源落显式缺口:
-    """独立测试类：class 级夹具重置数据库，账本内没有银行账户，收款走现金路径。"""
+class Test无银行账户的收款不登记:
+    """独立测试类：class 级夹具重置数据库，账本内没有银行账户。"""
 
-    def test_收款来源为空核销对象照常(self, client, db):
-        # 前置条件必须实测钉住：账本里没有任何银行账户，收款才不会回落生成流水。
-        # 若这条断言失守，下面「来源为空」就成了假绿（实际是走了默认银行账户）。
+    def test_个人代收不带账户被拒绝且不留记录(self, client, db):
+        # 前置条件必须实测钉住：账本里没有任何银行账户，拒绝只能来自「不登记」这道闸，
+        # 不可能是账户不存在之类的原因。
         from models import BankAccount
-        assert db.query(BankAccount).count() == 0, (
-            "本类要求账本内无银行账户，否则 cash_commands 会回落到默认账户并生成流水")
+        assert db.query(BankAccount).count() == 0, "本类要求账本内无银行账户"
         _, customer_name = _customer(client)
         product_id = _service(client)
         sale_id = _sale(client, customer_name, product_id)
+        before = db.query(Receipt).count()
 
         resp = client.post("/api/receipts", json={
             "receipt_type": "sale",
@@ -213,14 +213,10 @@ class Test无银行流水时来源落显式缺口:
             "receipt_date": "2026-06-20T00:00:00",
             "bank_account_id": None,
         }, headers=HEADERS)
-        assert resp.status_code in (200, 201), resp.text
-        receipt_id = field(resp.json(), "entity_id")
-
-        row = db.query(Receipt).filter(Receipt.id == receipt_id).first()
-        assert row.bank_transaction_id is None
-        # 显式缺口＝两列都空，不是编造链接、不是 'none' 字面量、不是核销对象
-        assert row.source_type is None, (
-            f"无银行流水的收款来源应为空（显式缺口），实际 {row.source_type!r}")
-        assert row.source_id is None
-        assert row.settled_entity_type == "sale_order"
-        assert row.settled_entity_id == sale_id
+        assert resp.status_code == 422, resp.text
+        error = resp.json()["error"]
+        assert error["code"] == "TRUTH_SOURCE_FIELD_MISSING"
+        assert error["data"]["field"] == "bank_account_id"
+        assert "个人代收、现金及账户不明的收款本次不登记" in error["data"]["details"]
+        assert "STOP_RETRYING" in error["ai_instruction"]
+        assert db.query(Receipt).count() == before, "被拒的收款不得留下任何记录"

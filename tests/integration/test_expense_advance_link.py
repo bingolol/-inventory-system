@@ -31,8 +31,8 @@ def test_direct_expense_requires_actual_advancer_and_payment_date(client):
 
 def test_direct_expense_has_one_voucher_one_advance_and_reversal_guard(client):
     opening=client.post('/api/opening-balances',headers=H,json={
-        "bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
-        'date':'2026-01-01','cash_balance':'100.00','paid_in_capital':'100.00'})
+        "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
+        'date':'2026-01-01','bank_balance':'100.00','paid_in_capital':'100.00'})
     assert opening.status_code == 200, opening.text
     # 垫付偿还是真金白银从银行出款（手工现金未开放），必须先有本账本银行账户及余额。
     bank = client.post('/api/bank-accounts', headers=H, json={

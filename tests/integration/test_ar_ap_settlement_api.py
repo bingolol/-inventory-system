@@ -95,15 +95,17 @@ def _purchase(client, supplier_name, product_id, *, gross="101.00", tax="1.00",
 
 
 def _receipt(client, sale_id, amount, receipt_date="2026-06-15", bank_account_id=None):
+    # 公司到账必须落到本账本已核实的银行账户，不按首户或同额推断；用例没指定就现建一个。
+    if bank_account_id is None:
+        bank_account_id = _bank_account(client)
     payload = {
         "sale_order_id": sale_id,
         "amount": str(amount),
         "receipt_date": f"{receipt_date}T00:00:00",
         "receipt_method": "company",
+        "bank_account_id": bank_account_id,
         "description": "虚构收款",
     }
-    if bank_account_id is not None:
-        payload["bank_account_id"] = bank_account_id
     resp = client.post("/api/receipts", json=payload, headers=HEADERS)
     assert resp.status_code in (200, 201), resp.text
     return field(resp.json(), "entity_id")
@@ -852,8 +854,9 @@ class TestLinkedDocumentIsolation:
         JournalEngine(db).post(ledger_id, "payment", {
             "amount": Decimal("101.00"), "date": "2026-05-20",
             "debit_account_code": "2202", "partner_id": sid,
-            "partner_type": "supplier", "bank_account_id": None,
-            # 付款方式与会改账的科目一样是真相源，缺值不再猜「公司付款」（§2.9）
+            # 公司付款落到上面建好的出款账户；付款方式与会改账的科目一样是真相源，
+            # 缺值不再猜「公司付款」（§2.9）
+            "partner_type": "supplier", "bank_account_id": bank,
             "payment_method": "company",
             "source_model": "payment", "source_id": historical.id,
         })

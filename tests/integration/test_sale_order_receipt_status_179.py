@@ -9,7 +9,9 @@ from decimal import Decimal
 from uuid import uuid4
 
 from enums import PENDING_RECEIPT_PAYMENT_STATUSES
-from factories import api_create_customer, api_create_product, api_create_sale
+from factories import (
+    api_create_bank_account, api_create_customer, api_create_product, api_create_sale,
+)
 from helpers import make_headers, field
 
 H = make_headers(operator="user", account_id=1)
@@ -44,11 +46,13 @@ def get_receipt_id(payload):
 
 
 def _receipt(client, order_id, amount, *, receipt_date="2026-07-20", **extra):
+    bank_id, _ = api_create_bank_account(client, H)
     payload = {
         "sale_order_id": order_id,
         "amount": str(amount),
         "receipt_date": f"{receipt_date}T00:00:00",
         "receipt_method": "company",
+        "bank_account_id": bank_id,
         "description": "虚构三态收款",
     }
     payload.update(extra)

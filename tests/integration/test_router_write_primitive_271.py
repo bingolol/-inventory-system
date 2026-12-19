@@ -6,7 +6,8 @@
 - routers/tax_declaration.py 申报 force 覆盖前的 reverse_journal
 
 本文件钉三件事：
-1. 三处流程仍各自走通（行为不回归）；
+1. 固定资产、申报两处流程仍各自走通（行为不回归）；现金流冲红入口未开放
+   （手工现金写入整体暂停），该处钉「命令层在最前面拒绝、不留冲红痕迹」；
 2. 凭证确实由命令层产生——用 AccountMove.source_type/source_id 形状实测确认，
    并断言 OperationLog 记到了对应的业务动作（命令层 log_op 的落点）；
 3. 命令层入口存在且可被 dispatch（不是把写原语改名藏起来）。
@@ -53,21 +54,19 @@ def _logs(db, operation, entity_type, entity_id=None):
 
 
 class Test现金流冲红走命令层:
-    def test_冲红现金流水生成冲红凭证且记审计(self, client, db):
-        """手工现金新建已关闭：冲红链路仍须经命令层，但没有正向凭证就没有可冲对象。
+    def test_冲红入口未开放时命令层拒绝且不留冲红痕迹(self, client, db):
+        """手工现金冲红未开放：拒绝发生在命令层，原单不标记、不记 reverse 审计。
 
-        入口关掉后无法用 POST 造出「带正向凭证」的流水，这里改为直接插库布景，
-        验「冲红命令确实走到」（标记原单 + 记审计）。凭证层面的冲红由
-        reverse_journal 负责，它按 source 找正向凭证——本布景没有正向凭证，
-        因此不产生红字凭证，这是幂等而非缺陷；带正向凭证的场景由
-        test_router_write_primitive_271 里的固定资产/申报两条覆盖。
+        路由只 dispatch；闸在 ReverseCashFlowTransactionHandler 最前面，
+        所以「什么都没写」正是命令层在位的证据。带正向凭证的冲红
+        由本文件的固定资产/申报两条覆盖。
         """
         from models import CashFlowTransaction
 
         tx = CashFlowTransaction(
             account_id=get_account_id(), type="outflow", amount_l1=Decimal("100.00"),
             flow_category_l2=FlowCategory.OPERATING,
-            transaction_date_l1=datetime(2026, 6, 1),
+            transaction_date_l1=datetime(2026, 6, 1), is_reversed=False,
             description=f"现金流冲红回归-{_tag()}",
         )
         db.add(tx)
@@ -76,17 +75,17 @@ class Test现金流冲红走命令层:
         db.commit()
 
         resp = client.post(f"/api/cash-flows/transactions/{tx_id}/reverse", headers=HEADERS)
-        assert resp.status_code in (200, 201), resp.text
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+        assert "冲红未开放" in resp.text
 
-        # 命令层的审计落点：reverse 动作记在 OperationLog
-        logs = _logs(db, "reverse", EntityType.CASH_FLOW.value, tx_id)
-        assert logs, "命令层没有记 reverse 审计日志"
-
-        # 记录被标记已冲红（命令层职责，不是路由直接改 ORM）
+        # 入口关闭时不得留下冲红痕迹：没有 reverse 审计，原单也未被标记
+        assert not _logs(db, "reverse", EntityType.CASH_FLOW.value, tx_id), \
+            "入口关闭时不应记 reverse 审计日志"
         db.expire_all()
         tx = db.query(CashFlowTransaction).filter(CashFlowTransaction.id == tx_id).first()
-        assert tx.is_reversed is True
-        assert tx.reversed_at is not None
+        assert tx is not None and tx.is_reversed is False
+        assert tx.reversed_at is None
 
 
 class Test固定资产建卡过账走命令层:

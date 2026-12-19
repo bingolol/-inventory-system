@@ -62,9 +62,10 @@ def seed_bank(client, balance="200.00"):
     """公司付款要有银行余额；造数先例同 test_tax_declaration.TestAnnualIncomeTaxDeclaration."""
     response = client.post("/api/bank-accounts", json={
         "balance": 0,
-        "bank_name": "虚构测试银行", "account_number": "6222600000000289",
-    }, headers=HEADERS)
+            "bank_name": "虚构测试银行", "account_number": "6222600000000289",
+        }, headers=HEADERS)
     assert response.status_code == 200, response.text
+    bank_id = response.json()["id"]
     response = client.post("/api/opening-balances", json={
         "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0,
         "fixed_assets_original": 0, "accumulated_depreciation": 0,
@@ -77,8 +78,12 @@ def seed_bank(client, balance="200.00"):
     }, headers=HEADERS)
     if response.status_code == 409:
         assert response.json()["error"]["code"] == "BALANCE_ALREADY_EXISTS", response.text
-        return
+        # 余额在前序用例建的账户上，回有钱的那个账户
+        funded = [row for row in client.get("/api/bank-accounts", headers=HEADERS).json()["items"]
+                  if row["account_number"] == "6222600000000289"]
+        return max(funded, key=lambda row: Decimal(str(row["balance"])))["id"]
     assert response.status_code == 200, response.text
+    return bank_id
 
 
 class TestTaxPeriodRangeAnnual:
@@ -155,7 +160,7 @@ class TestPaymentDifferencesEndpoint:
     def test_matched_row_with_formal_payment(self, client):
         """正式缴款等额到平：申报 100、缴款 100 → matched，登记合计 0。"""
         _declare_annual(client, period="2026-Q2", amount="100.00")
-        seed_bank(client)
+        bank_id = seed_bank(client)
         payment = client.post("/api/payments", json={
             "payment_method": "company", "withholding_tax_amount": 0,
             "payment_type": "tax",
@@ -165,6 +170,7 @@ class TestPaymentDifferencesEndpoint:
             "payment_date": "2026-08-15T00:00:00",
             "tax_type": "income_tax",
             "tax_period": "2026-Q2",
+            "bank_account_id": bank_id,
             "description": "虚构季度等额缴款",
         }, headers=HEADERS)
         assert payment.status_code in (200, 201), payment.text
@@ -180,7 +186,7 @@ class TestPaymentDifferencesEndpoint:
     def test_direct_payment_underpay_posts_actual_amount(self, client):
         """#298 直接付款通道同样按实缴入账：申报 87.84、缴 87.76，差 0.08 只展示。"""
         _declare_annual(client, period="2026-Q3", amount="87.84")
-        seed_bank(client)
+        bank_id = seed_bank(client)
         payment = client.post("/api/payments", json={
             "payment_method": "company", "withholding_tax_amount": 0,
             "payment_type": "tax",
@@ -190,6 +196,7 @@ class TestPaymentDifferencesEndpoint:
             "payment_date": "2026-10-23T00:00:00",
             "tax_type": "income_tax",
             "tax_period": "2026-Q3",
+            "bank_account_id": bank_id,
             "description": "按实缴入账（少缴 0.08 保留）",
         }, headers=HEADERS)
         assert payment.status_code in (200, 201), payment.text

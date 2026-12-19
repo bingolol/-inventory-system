@@ -646,7 +646,8 @@ class TestCompanyTaxPayment:
         bank_id = _seed_bank(client, Decimal("200"))
         _seed_vat(db, Decimal("1"))
 
-        response = _tax_payment(client, Decimal("1"), payment_method="company")
+        response = _tax_payment(client, Decimal("1"), payment_method="company",
+                                bank_account_id=bank_id)
         assert response.status_code == 200, response.text
         payment = _payment_row(db, _entity_id(response))
 
@@ -726,7 +727,8 @@ class TestCompanyTaxPaymentReversal:
     def test_reversal_returns_company_bank(self, client, db):
         bank_id = _seed_bank(client, Decimal("200"))
         _seed_vat(db, Decimal("1"))
-        created = _tax_payment(client, Decimal("1"), payment_method="company")
+        created = _tax_payment(client, Decimal("1"), payment_method="company",
+                               bank_account_id=bank_id)
         assert created.status_code == 200, created.text
         payment_id = _entity_id(created)
 
@@ -974,12 +976,14 @@ class TestVATPaymentWithoutDeclaredAmount:
         ))
         db.commit()
 
-        wrong = _tax_payment(client, Decimal("71.28"), tax_period="2026-Q3")
+        wrong = _tax_payment(client, Decimal("71.28"), tax_period="2026-Q3",
+                             bank_account_id=bank_id)
         assert wrong.status_code == 422, wrong.text
         assert _error_code(wrong) == "TAX_PAYMENT_AMOUNT_MISMATCH", \
             "无实际申报数时仍按建议值 71.29 等额校验"
 
-        ok = _tax_payment(client, Decimal("71.29"), tax_period="2026-Q3")
+        ok = _tax_payment(client, Decimal("71.29"), tax_period="2026-Q3",
+                          bank_account_id=bank_id)
         assert ok.status_code == 200, ok.text
         assert _bank_balance(client, bank_id) == Decimal("128.71")
 
@@ -1006,14 +1010,16 @@ class TestVATPaymentWithDeclaredAmount:
         ))
         db.commit()
 
-        wrong = _tax_payment(client, Decimal("71.29"), tax_period="2026-Q1")
+        wrong = _tax_payment(client, Decimal("71.29"), tax_period="2026-Q1",
+                             bank_account_id=bank_id)
         assert wrong.status_code == 422, wrong.text
         assert _error_code(wrong) == "TAX_PAYMENT_AMOUNT_MISMATCH"
         error_data = wrong.json().get("error", {}) or wrong.json().get("entity", {}).get("error", {})
         assert Decimal(str(error_data["data"]["remaining"])) == Decimal("71.28"), \
             "缴款基准应切换为实际申报数，差额不自动调平"
 
-        ok = _tax_payment(client, Decimal("71.28"), tax_period="2026-Q1")
+        ok = _tax_payment(client, Decimal("71.28"), tax_period="2026-Q1",
+                          bank_account_id=bank_id)
         assert ok.status_code == 200, ok.text
         assert _bank_balance(client, bank_id) == Decimal("128.72")
 
@@ -1024,6 +1030,7 @@ class TestVATPaymentWithDeclaredAmount:
 
         # 同 payload 重放会命中自动幂等键返回原付款；换新幂等键的新缴款请求才走重复校验
         duplicate = _tax_payment(client, Decimal("0.01"), tax_period="2026-Q1",
-                                 description="虚构增值税重复缴款尝试")
+                                 description="虚构增值税重复缴款尝试",
+                                 bank_account_id=bank_id)
         assert duplicate.status_code == 409, duplicate.text
         assert _error_code(duplicate) == "DUPLICATE_TAX_PAYMENT"

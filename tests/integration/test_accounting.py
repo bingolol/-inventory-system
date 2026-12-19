@@ -61,10 +61,10 @@ class TestAccountingEquation:
         return resp.json()
 
     def test_opening_balance_balanced(self, client):
-        """期初余额：现金 50000 = 实收资本 50000"""
+        """期初余额：银行存款 50000 = 实收资本 50000（期初现金入口未开放，现金为 0）"""
         resp = client.post("/api/opening-balances", json={
-            "bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
-            "date": "2026-06-01", "cash_balance": 50000, "paid_in_capital": 50000,
+            "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
+            "date": "2026-06-01", "bank_balance": 50000, "paid_in_capital": 50000,
         }, headers=HEADERS)
         assert resp.status_code == 200
 
@@ -73,10 +73,11 @@ class TestAccountingEquation:
 
     def test_purchase_keeps_balanced(self, client):
         """采购入库后仍平衡：库存↑ + 应付↑"""
-        client.post("/api/opening-balances", json={
-            "bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
-            "date": "2026-06-01", "cash_balance": 50000, "paid_in_capital": 50000,
+        resp = client.post("/api/opening-balances", json={
+            "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
+            "date": "2026-06-01", "bank_balance": 50000, "paid_in_capital": 50000,
         }, headers=HEADERS)
+        assert resp.status_code == 200, resp.text
 
         # 创建商品
         resp = client.post("/api/products", json={
@@ -114,10 +115,11 @@ class TestAccountingEquation:
 
     def test_sale_keeps_balanced(self, client):
         """销售出库后仍平衡：库存↓ + 收入↑"""
-        client.post("/api/opening-balances", json={
-            "bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
-            "date": "2026-06-01", "cash_balance": 50000, "paid_in_capital": 50000,
+        resp = client.post("/api/opening-balances", json={
+            "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
+            "date": "2026-06-01", "bank_balance": 50000, "paid_in_capital": 50000,
         }, headers=HEADERS)
+        assert resp.status_code == 200, resp.text
 
         resp = client.post("/api/products", json={
             "unit": '个', "min_stock": 0, "track_inventory": True, "initial_stock": 0,
@@ -175,10 +177,11 @@ class TestAccountingEquation:
 
     def test_expense_keeps_balanced(self, client):
         """费用记录后仍平衡"""
-        client.post("/api/opening-balances", json={
-            "bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
-            "date": "2026-06-01", "cash_balance": 50000, "paid_in_capital": 50000,
+        resp = client.post("/api/opening-balances", json={
+            "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
+            "date": "2026-06-01", "bank_balance": 50000, "paid_in_capital": 50000,
         }, headers=HEADERS)
+        assert resp.status_code == 200, resp.text
 
         resp = client.post("/api/expenses", json={
             "functional_category": '管理费用', "payment_status": 'unpaid',
@@ -194,10 +197,11 @@ class TestAccountingEquation:
 
     def test_multi_transaction_balanced(self, client):
         """多笔交易后仍平衡"""
-        client.post("/api/opening-balances", json={
-            "bank_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
-            "date": "2026-06-01", "cash_balance": 50000, "paid_in_capital": 50000,
+        resp = client.post("/api/opening-balances", json={
+            "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "retained_earnings": 0, "force": False,
+            "date": "2026-06-01", "bank_balance": 50000, "paid_in_capital": 50000,
         }, headers=HEADERS)
+        assert resp.status_code == 200, resp.text
 
         # 商品 x 2
         r1 = client.post("/api/products", json={
