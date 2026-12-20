@@ -124,7 +124,8 @@ class LedgerSnapshot:
         """本期期初含期初凭证，不含起始日业务。同一窗口由底稿和现金流表共享。"""
         start = self.window_start
         if start is None:
-            raise ValueError("计算期初余额需要明确的期间起点")
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": "计算期初余额需要明确的期间起点"})
         return LedgerSnapshot(self.session, self.account_id, bs_cutoff=start, opening_at=start)
 
     def balance_sheet_view(self):

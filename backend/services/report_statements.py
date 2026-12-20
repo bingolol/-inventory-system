@@ -239,7 +239,8 @@ def read_balance_sheet(
     result, snapshot = _execute(
         db, account_id, BALANCE_SHEET, window, trace=trace, source_mode=source_mode)
 
-    diff = balance_difference(result, check_total=True)
+    require_report_field(result, "total_liabilities_and_equity", "资产负债表负债与权益合计")
+    diff = balance_difference(result)
     result["balanced"] = abs(diff) < MONEY_TOLERANCE
 
     gaps = _collect_statement_gaps(snapshot)

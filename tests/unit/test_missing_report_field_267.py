@@ -97,6 +97,19 @@ class TestBalanceSheetCheckThreeStates:
         assert out["missing_fields"] == []
         assert any("资产负债表不平衡" in text for text in out["violations"])
 
+    @pytest.mark.parametrize("assets, reported, expected", [
+        ("100", "99", "-1"), ("120", "100.001", "20"),
+    ])
+    def test_reported_total_cannot_mask_an_imbalance(self, monkeypatch, assets, reported, expected):
+        from services.report_reads import balance_difference
+        data = dict(FULL_BS, total_assets=Decimal(assets),
+                    total_liabilities_and_equity=Decimal(reported))
+        assert balance_difference(data) == Decimal(expected)
+        assert balance_difference({k: {"value": v} for k, v in data.items()}) == Decimal(expected)
+        out = self._check_with(monkeypatch, data)
+        assert out["valid"] is False
+        assert out["identity"] == "self_evident"
+
     def test_null_equity_is_named_as_a_gap(self, monkeypatch):
         """键存在但值为空仍须点名缺口，不得给出平衡结论。"""
         out = self._check_with(monkeypatch, {**FULL_BS, "total_equity": None})

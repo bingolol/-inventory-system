@@ -207,7 +207,8 @@ def balance_sheet_check(db, account_id: int, report_date: str) -> dict:
                 "identity": EvidenceIdentity.SELF_EVIDENT,
                 "missing_fields": [],
                 "violations": [
-                    f"资产负债表不平衡：资产={total_assets}，负债={total_liabilities}，权益={total_equity}"
+                    f"资产负债表不平衡：资产={total_assets}，负债={total_liabilities}，权益={total_equity}，"
+                    f"负债与权益列报合计={balance_sheet.get('total_liabilities_and_equity')}，最大差额={diff}"
                 ],
                 "ai_instruction": "STOP_RETRYING. 资产负债表不平衡，请检查：1) 期初余额是否正确；2) 收支记录是否完整；3) 金额计算是否正确。",
                 "accounting_rule": "《小企业会计准则》第二十一条：资产 = 负债 + 所有者权益"

@@ -69,7 +69,7 @@ BALANCE_FIELDS = (
 )
 
 
-def balance_difference(data, *, check_total=False):
+def balance_difference(data):
     """同一张表内的恒等式，仅用于一致性检查。"""
     from decimal import Decimal
 
@@ -81,11 +81,12 @@ def balance_difference(data, *, check_total=False):
 
     assets, liabilities, equity = (amount(*field) for field in BALANCE_FIELDS)
     combined = liabilities + equity
-    if check_total:
+    diff = assets - combined
+    if "total_liabilities_and_equity" in data:
         reported = amount("total_liabilities_and_equity", "资产负债表负债与权益合计")
-        if reported != combined:
-            return reported - combined
-    return assets - combined
+        # 两项都必须成立，列报合计的尾差不能掩盖资产差额。
+        return max(diff, reported - combined, key=abs)
+    return diff
 
 
 def income_tax_base(data):

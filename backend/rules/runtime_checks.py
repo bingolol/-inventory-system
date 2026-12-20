@@ -113,7 +113,8 @@ def check_as01(db: Session, context: dict) -> List[RuleViolation]:
         if abs(diff) >= TOLERANCE:
             violations.append(_make_violation(
                 "AS-01",
-                f"BS 不平:资产 {total_assets} ≠ 负债 {total_liabilities} + 权益 {total_equity} (差 {diff})",
+                f"BS 不平:资产 {total_assets}，负债 {total_liabilities}，权益 {total_equity}，"
+                f"负债与权益列报合计 {bs.get('total_liabilities_and_equity')} (最大差额 {diff})",
                 fix_hint="检查报表生成逻辑或凭证数据 cutoff",
                 detail={"report_date": str(report_date), "diff": float(diff)},
             ))
