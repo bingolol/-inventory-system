@@ -10,17 +10,24 @@
     python build.py
 """
 
+import json
 import os
+import platform
 import sys
 import subprocess
 import shutil
 import tempfile
 from pathlib import Path
 
+from portable_support import MANIFEST, RUNTIME_EXE, check_runtime, require_x64_exe, sha256_file
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 FRONTEND = os.path.join(ROOT, 'frontend')
 BACKEND = os.path.join(ROOT, 'backend')
 DIST = os.path.join(ROOT, 'dist', '进销存管理系统')
+
+APP_EXE_NAME = '进销存.exe'
+PORTABLE_DIST = Path(ROOT) / 'dist-portable'
 
 # MCP 服务器独立 exe（stdio 传输，AI 工具通过 mcpServers 启动）
 MCP_EXE_NAME = 'inventory-mcp.exe'
@@ -195,7 +202,7 @@ def run_pyinstaller():
     run("pyinstaller inventory.spec", cwd=ROOT)
 
     # 检查输出
-    exe_path = os.path.join(DIST, '进销存管理系统.exe')
+    exe_path = os.path.join(DIST, APP_EXE_NAME)
     if not os.path.exists(exe_path):
         print(f"[错误] 打包失败，exe 不存在: {exe_path}")
         sys.exit(1)
@@ -228,7 +235,7 @@ def create_installer():
 
     # 创建安装脚本
     install_bat = os.path.join(DIST, '安装.bat')
-    install_content = r'''@echo off
+    install_content = rf'''@echo off
 chcp 65001 >nul 2>&1
 title 进销存管理系统 - 安装
 
@@ -239,11 +246,11 @@ echo.
 
 :: 获取当前目录
 set "APP_DIR=%~dp0"
-set "EXE_PATH=%APP_DIR%进销存管理系统.exe"
+set "EXE_PATH=%APP_DIR%{APP_EXE_NAME}"
 
 :: 检查 exe 是否存在
 if not exist "%EXE_PATH%" (
-    echo [错误] 找不到 进销存管理系统.exe
+    echo [错误] 找不到 {APP_EXE_NAME}
     pause
     exit /b 1
 )
@@ -274,10 +281,10 @@ pause
 
     # 创建 PowerShell 快捷方式脚本
     ps1_path = os.path.join(DIST, 'create_shortcut.ps1')
-    ps1_content = '''$ws = New-Object -ComObject WScript.Shell
+    ps1_content = f'''$ws = New-Object -ComObject WScript.Shell
 $desktop = [Environment]::GetFolderPath('Desktop')
 $s = $ws.CreateShortcut("$desktop\\进销存管理系统.lnk")
-$s.TargetPath = Join-Path $PSScriptRoot '进销存管理系统.exe'
+$s.TargetPath = Join-Path $PSScriptRoot '{APP_EXE_NAME}'
 $s.WorkingDirectory = $PSScriptRoot
 $s.IconLocation = Join-Path $PSScriptRoot 'app_icon.ico'
 $s.Save()
@@ -382,6 +389,78 @@ def write_build_version(build_number=None):
     run(cmd, cwd=ROOT)
 
 
+def _validate_portable_host(runtime_dir):
+    if sys.platform != 'win32' or platform.machine().lower() not in ('amd64', 'x86_64') or sys.maxsize <= 2**32:
+        raise RuntimeError("请在 Windows x64 上用 64 位 Python 构建单文件版。")
+    runtime = check_runtime(Path(runtime_dir))
+    import webview
+    if 'WEBVIEW2_RUNTIME_PATH' not in webview.settings:
+        raise RuntimeError("单文件构建需要支持 WEBVIEW2_RUNTIME_PATH 的 pywebview（6.1 或以上）。")
+    return runtime
+
+
+def _portable_pyinstaller(spec, directory, stage, env=None):
+    subprocess.run(
+        [sys.executable, "-m", "PyInstaller", "--noconfirm",
+         "--distpath", str(directory), "--workpath", str(stage), spec],
+        cwd=ROOT, check=True, env=env,
+    )
+
+
+def _assert_portable_contents(exe, mcp_digest):
+    import hashlib
+    from PyInstaller.archive.readers import CArchiveReader
+
+    archive = CArchiveReader(str(exe))
+    entries = {name.replace('\\', '/'): name for name in archive.toc}
+    mcp_entry = f'portable/{MCP_EXE_NAME}'
+    required = {
+        f'portable/{MANIFEST}', mcp_entry, f'portable/webview2/{RUNTIME_EXE}',
+        'portable/webview2/msedge.dll', 'portable/webview2/icudtl.dat',
+        'frontend/dist/index.html', 'backend/inventory.db.template',
+    }
+    missing = required - entries.keys()
+    if missing or not any(name.startswith('portable/webview2/locales/') for name in entries):
+        raise RuntimeError(f"单文件归档缺少工作所需的资源：{sorted(missing) or ['WebView2 本地化资源']}")
+    if any(Path(name).suffix.lower() in {'.db', '.sqlite', '.sqlite3'} for name in entries):
+        raise RuntimeError("单文件归档含账本文件，拒绝交付。")
+    if hashlib.sha256(archive.extract(entries[mcp_entry])).hexdigest() != mcp_digest:
+        raise RuntimeError("单文件归档内的 MCP 校验失败，拒绝交付。")
+
+
+def build_portable(runtime_dir, build_number=None):
+    """单独构建一个免安装的 exe；常规 dist 与安装器流程不变。"""
+    runtime = _validate_portable_host(runtime_dir)
+    write_build_version(build_number)
+    build_frontend()
+    create_db_template()
+
+    PORTABLE_DIST.mkdir(parents=True, exist_ok=True)
+    # 用同盘临时目录验证新产物，成功后原子替换目标，不覆盖常规安装包。
+    with tempfile.TemporaryDirectory(prefix='.portable-build-', dir=PORTABLE_DIST) as temp:
+        temp_root = Path(temp)
+        mcp_output = temp_root / 'mcp'
+        _portable_pyinstaller("mcp_server.spec", mcp_output, temp_root / 'mcp-work')
+        mcp_exe = mcp_output / MCP_EXE_NAME
+        require_x64_exe(mcp_exe)
+        digest = sha256_file(mcp_exe)
+        manifest = temp_root / MANIFEST
+        manifest.write_text(json.dumps({"mcp_sha256": digest}), encoding='utf-8')
+        env = dict(os.environ, INVENTORY_PORTABLE_RUNTIME_DIR=str(runtime),
+                   INVENTORY_PORTABLE_MCP_EXE=str(mcp_exe),
+                   INVENTORY_PORTABLE_MANIFEST=str(manifest))
+        destination = temp_root / 'app'
+        _portable_pyinstaller("inventory.spec", destination, temp_root / 'app-work', env=env)
+        staged = destination / APP_EXE_NAME
+        require_x64_exe(staged)
+        if {entry.name for entry in destination.iterdir()} != {APP_EXE_NAME}:
+            raise RuntimeError("单文件构建产出了旁置文件，拒绝交付。")
+        _assert_portable_contents(staged, digest)
+        output = PORTABLE_DIST / APP_EXE_NAME
+        os.replace(staged, output)
+    print(f"[OK] 单文件 Windows 版: {output}")
+
+
 def main(build_number=None):
     print("=" * 50)
     print("  进销存管理系统 - 一键构建")
@@ -417,5 +496,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="构建进销存管理系统发布物")
     parser.add_argument('--build', default=None,
                         help='构建号，通常填发布票号（如 403）；缺省用提交数')
+    parser.add_argument('--portable', type=Path, metavar='WEBVIEW2_X64_DIR',
+                        help='构建单文件 Windows 版，传入已解压的微软 WebView2 x64 固定版目录')
     options = parser.parse_args()
-    main(options.build)
+    if options.portable is None:
+        main(options.build)
+    else:
+        build_portable(options.portable, options.build)

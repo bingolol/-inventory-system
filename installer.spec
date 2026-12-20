@@ -6,8 +6,6 @@
 
 import os
 
-block_cipher = None
-
 ROOT = os.path.abspath('.')
 APP_FILES_DIR = os.path.join(ROOT, 'dist2', APP_NAME := '进销存管理系统')
 
@@ -17,7 +15,7 @@ a = Analysis(
     binaries=[],
     datas=[
         # 将应用文件嵌入安装器
-        (os.path.join(APP_FILES_DIR, EXE_NAME := '进销存管理系统.exe'), 'app_files'),
+        (os.path.join(APP_FILES_DIR, '进销存.exe'), 'app_files'),
         (os.path.join(APP_FILES_DIR, 'inventory-mcp.exe'), 'app_files'),
         (os.path.join(APP_FILES_DIR, 'app_icon.ico'), 'app_files'),
         (os.path.join(APP_FILES_DIR, '_internal'), 'app_files/_internal'),
@@ -32,17 +30,15 @@ a = Analysis(
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
-    cipher=block_cipher,
     noarchive=False,
 )
 
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+pyz = PYZ(a.pure)
 
 exe = EXE(
     pyz,
     a.scripts,
     a.binaries,
-    a.zipfiles,
     a.datas,
     [],
     name='进销存管理系统安装包',
