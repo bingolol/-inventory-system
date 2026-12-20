@@ -144,6 +144,9 @@ test('小企资产负债表保留53行和两列原值，零差额不警示，18�
     await link.click()
     const voucher = await popupPromise
     await expect(voucher.getByTestId('journal-detail-review')).toContainText(sourceVoucher.name)
+    expect(['bank_fee_entry', 'opening_balance']).toContain(sourceVoucher.move_type)
+    const typeName = sourceVoucher.move_type === 'bank_fee_entry' ? '银行手续费／利息' : '期初余额'
+    await expect(voucher.getByTestId('journal-detail-review').getByText(typeName, { exact: true })).toBeVisible()
     await expect(voucher.getByTestId('journal-detail-review')).toContainText(ACCOUNT)
     await voucher.close()
     await sources.getByRole('button', { name: '收起至前 5 条' }).click()

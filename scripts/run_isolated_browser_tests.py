@@ -40,6 +40,7 @@ E2E_MODULES = [
                   'report-evidence.spec', 'report-versions.spec',
                   'reconciliations.spec', 'logs.spec', 'knowledge.spec', 'project-cost.spec',
                   'desktop-balance-sheet-trace.spec', 'desktop-opening-review.spec', 'journal-amount-read.spec',
+                  'journal-move-type-labels.spec',
                   'desktop-linked-dialogs.spec']),
     ('税务', ['tax-report.spec', 'tax-check.spec', 'tax-payment.spec', 'tax-evidence.spec',
               'desktop-tax-and-settings-guidance.spec']),
