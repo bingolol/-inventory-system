@@ -278,3 +278,11 @@ def test_purchase_return_and_red_same_id_are_independent(client, db):
         for m in (physical, correction)})
     assert facts[("purchase_return", doc.id)]["biz_doc_no"] == doc.return_no
     assert facts[("invoice", red.id)]["biz_doc_no"] == red.invoice_no
+    from services.report_trace import attach_display_refs
+    refs = [{"source_type": "purchase_return", "source_id": doc.id}]
+    attach_display_refs(db, get_account_id(), refs)
+    assert refs[0]["display_ref"] == doc.return_no
+    other = _biz_facts_index(SimpleNamespace(session=db, account_id=get_account_id()), {
+        correction.id: {"source_model": "purchase_return", "source_id": doc.id,
+                        "move_id": correction.id}})
+    assert ("purchase_return", doc.id) not in other

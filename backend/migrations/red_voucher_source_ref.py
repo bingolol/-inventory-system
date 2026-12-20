@@ -87,7 +87,7 @@ def _audit_connection(con: sqlite3.Connection, db_path: str) -> dict:
             "date": str(row["date_l1"]) if row["date_l1"] is not None else None,
             "state": row["state"],
             "source_model": row["source_type"],
-            "source_gap": gap,
+            "source_gap": gap or classification == "blocker",
             "source_id": row["source_id"],
             "is_reversal": bool(row["is_reversal"]),
             "invoice_no": row["invoice_no"],
@@ -110,7 +110,7 @@ def _audit_connection(con: sqlite3.Connection, db_path: str) -> dict:
             "reclassify": len(buckets["reclassify"]),
             "retained": len(buckets["retained"]),
             "blocker": len(buckets["blocker"]),
-            "clean": not buckets["blocker"],
+            "clean": not any(r["source_gap"] for r in lines),
         },
     }
 

@@ -172,6 +172,8 @@ class ReportEngine:
                 known = amounts is not None and aid in amounts
                 source_model = str(m.get("source_model") or "")
                 fact = biz_facts.get((source_model, m.get("source_id")), {})
+                if "linked_move_id" in fact and fact["linked_move_id"] != m.get("move_id"):
+                    fact = {}
                 # 类型标签只依赖凭证来源类型（唯一表 enums.SOURCE_REF_TYPE_LABELS，
                 # 表外取值兜底「来源」），与票面三事实是否解析得到无关；
                 # 连来源类型都没有的裸 id 条目（INVOICE_TAX_NET 等）落 null。
@@ -674,22 +676,15 @@ def _biz_facts_index(snapshot, metas: dict) -> dict:
     db = snapshot.session
     account_id = snapshot.account_id
 
-    for kind, doc, party, party_id in (
-        (EntityType.PURCHASE_RETURN, m.PurchaseReturn, m.Supplier, m.PurchaseReturn.supplier_id),
-        (EntityType.SALE_RETURN, m.SaleReturn, m.Customer, m.SaleReturn.customer_id),
-    ):
-        ids = wanted.get(kind.value)
-        if not ids:
-            continue
-        from services.finance_reads import existing_ledger_id
-        ledger_id = existing_ledger_id(db, account_id)
-        rows = db.query(doc.id, doc.return_no, doc.return_date_l1, party.name).outerjoin(
-            party, (party_id == party.id) & (party.account_id == account_id)).filter(
-            doc.ledger_id == ledger_id, doc.id.in_(ids))
-        for sid, number, when, name in rows:
-            facts[(kind.value, sid)] = {
+    from services.finance_reads import return_documents
+    move_refs = {(meta.get("source_model"), meta.get("source_id"), meta.get("move_id"))
+                 for meta in metas.values()}
+    for kind, (sid, number, when, name, move_id) in return_documents(db, account_id, wanted):
+        if (kind, sid, move_id) in move_refs:
+            facts[(kind, sid)] = {
                 "biz_doc_no": number, "biz_counterparty": name,
                 "biz_date": str(when)[:10] if when is not None else None,
+                "linked_move_id": move_id,
             }
 
     sale_ids = wanted.get(EntityType.SALE_ORDER.value)

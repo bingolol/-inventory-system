@@ -63,3 +63,36 @@ def ensure_ledger_id(db, account_id: int):
     from finance_integration import get_or_create_ledger_id
 
     return get_or_create_ledger_id(db, account_id)
+
+
+def return_documents(db, account_id, wanted):
+    """仅返回与凭证唯一对应的同账簿退货单。无反向关联时排除同号发票。"""
+    import models
+    from models_finance import AccountMove
+    from operation_result import EntityType
+
+    for kind, doc, party, party_id in (
+        (EntityType.PURCHASE_RETURN, models.PurchaseReturn, models.Supplier,
+         models.PurchaseReturn.supplier_id),
+        (EntityType.SALE_RETURN, models.SaleReturn, models.Customer,
+         models.SaleReturn.customer_id),
+    ):
+        ids = wanted.get(kind.value)
+        if not ids:
+            continue
+        ledger_id = existing_ledger_id(db, account_id)
+        rows = db.query(doc.id, doc.return_no, doc.return_date_l1, party.name, AccountMove.id).select_from(
+            doc).join(AccountMove, (AccountMove.ledger_id == doc.ledger_id)
+                      & (AccountMove.source_type == kind.value) & (AccountMove.source_id == doc.id)
+                      & AccountMove.is_reversal.is_(False)).outerjoin(
+            party, (party_id == party.id) & (party.account_id == account_id)).outerjoin(
+            models.Invoice, (models.Invoice.account_id == account_id) & (models.Invoice.id == doc.id)
+        ).filter(doc.ledger_id == ledger_id, doc.id.in_(ids),
+                 (doc.move_id == AccountMove.id) |
+                 (doc.move_id.is_(None) & models.Invoice.id.is_(None)))
+        by_id = {}
+        for row in rows:
+            by_id[row[0]] = None if row[0] in by_id else row
+        for row in by_id.values():
+            if row is not None:
+                yield kind.value, row

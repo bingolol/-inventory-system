@@ -104,13 +104,14 @@ def test_audit_classifies_reclassify_retained_blocker(tmp_path):
     path = _db(tmp_path, include_retained=True, include_blocker=True)
     audit = audit_voucher_source(path)
     assert audit["summary"] == {
-        "sale_return_moves": 3, "purchase_return_moves": 0, "source_gaps": 1, "reclassify": 1, "retained": 1,
+        "sale_return_moves": 3, "purchase_return_moves": 0, "source_gaps": 2, "reclassify": 1, "retained": 1,
         "blocker": 1, "clean": False,
     }
     assert audit["reclassify"][0]["move_id"] == 101
     assert audit["reclassify"][0]["invoice_no"] == "RED-001"
     assert audit["retained"][0]["move_id"] == 102
     assert audit["blocker"][0]["move_id"] == 103
+    assert audit["blocker"][0]["source_gap"] is True
 
     plan = build_plan(audit)
     assert plan["ready"] is False
@@ -215,6 +216,7 @@ def test_purchase_red_and_real_return_are_distinct(tmp_path):
 
 @pytest.mark.parametrize("change", [
     "insert into sale_returns values (11,1,NULL)",
+    "insert into sale_returns values (11,1,999)",
     "update invoices set amount_with_tax_l1=-112",
     "update invoices set direction='in'",
     "update invoices set booked_date_l1='2026-06-21'",
@@ -225,7 +227,9 @@ def test_stale_or_ambiguous_evidence_cannot_reclassify(tmp_path, change):
     plan = build_plan(audit_voucher_source(path), [101])
     with sqlite3.connect(path) as con:
         con.execute(change)
-    assert audit_voucher_source(path)["reclassify"] == []
+    audit = audit_voucher_source(path)
+    assert audit["reclassify"] == []
+    assert audit["summary"]["source_gaps"] == 2
     with pytest.raises(ValueError):
         apply_plan(path, plan)
     assert _source_type(path, 101) == ("sale_return", 11)

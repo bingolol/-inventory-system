@@ -803,7 +803,11 @@ SOURCE_DISPLAY_MODELS = {
 def _display_ref_index(db: Session, account_id: int,
                        wanted: dict[str, set[int]]) -> dict[tuple[str, str], str]:
     """按来源类型批量回查可读单号，返回 (类型, 标识文本) → 单号。"""
+    from services.finance_reads import return_documents
     index: dict[tuple[str, str], str] = {}
+    for kind, (sid, number, _, _, _) in return_documents(db, account_id, wanted):
+        if number and number.strip():
+            index[(kind, str(sid))] = number.strip()
     for source_type, ids in wanted.items():
         model = SOURCE_DISPLAY_MODELS.get(source_type)
         field = SOURCE_DISPLAY_FIELDS.get(source_type)

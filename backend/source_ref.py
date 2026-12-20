@@ -29,6 +29,8 @@ SOURCE_GAP_CODE = "unresolvable_source"
 # 没有编号列的类型（费用、付款、收款、现金流水、期初）不在这里，取不到可读标识即落显式缺口。
 SOURCE_DISPLAY_FIELDS = {
     EntityType.INVOICE.value: 'invoice_no',
+    EntityType.PURCHASE_RETURN.value: 'return_no',
+    EntityType.SALE_RETURN.value: 'return_no',
     EntityType.PERSONAL_ADVANCE.value: 'advance_no',
     EntityType.BANK_ENTRY.value: 'reference_no',
 }
