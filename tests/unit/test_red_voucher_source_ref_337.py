@@ -238,19 +238,23 @@ def test_stale_or_ambiguous_evidence_cannot_reclassify(tmp_path, change):
 def test_return_allocation_upgrade_preserves_legacy_rows_and_separates_sources(db):
     from database import Base
     from migrations import return_sources
-    from sqlalchemy import create_engine, inspect
+    from sqlalchemy import inspect
     from sqlalchemy.schema import CreateTable
+    from tests.factories import ensure_default_account, make_product
 
-    engine = create_engine("sqlite://")
+    engine = db.get_bind()
+    assert engine.url.database == ":memory:"
+    account = ensure_default_account(db)
+    product = make_product(db, account.id)
+    account_id, product_id = account.id, product.id
+    db.commit()
     table = Base.metadata.tables["return_allocations"]
     ddl = str(CreateTable(table).compile(engine))
     ddl = "\n".join(line for line in ddl.splitlines() if "return_type VARCHAR" not in line)
     ddl = ddl.replace("product_id, return_type, return_id", "product_id, return_id")
     with engine.begin() as conn:
-        conn.exec_driver_sql("CREATE TABLE accounts (id INTEGER PRIMARY KEY)")
-        conn.exec_driver_sql("CREATE TABLE products (id INTEGER PRIMARY KEY)")
-        conn.exec_driver_sql("INSERT INTO accounts VALUES (1)")
-        conn.exec_driver_sql("INSERT INTO products VALUES (1)")
+        # 只在本用例独占的内存库中构造旧版分摊表。
+        table.drop(conn)
         conn.exec_driver_sql(ddl)
         conn.exec_driver_sql("CREATE INDEX ix_old_order ON return_allocations(order_id)")
         for rid, basis in [(3, '{"source":"red_invoice"}'), (4, None)]:
@@ -259,8 +263,8 @@ def test_return_allocation_upgrade_preserves_legacy_rows_and_separates_sources(d
                   (account_id, order_type, order_id, product_id, return_id, return_date,
                    quantity, original_quantity, cumulative_quantity, original_cost, prior_cost,
                    current_cost, original_tax, prior_tax, current_tax, basis_json)
-                VALUES (1,'purchase_order',5,1,?,'2026-06-20',1,4,1,400,0,100,52,0,13,?)
-            """, (rid, basis))
+                VALUES (?,'purchase_order',5,?,?,'2026-06-20',1,4,1,400,0,100,52,0,13,?)
+            """, (account_id, product_id, rid, basis))
     for _ in range(2):
         return_sources.run(engine, Base)
     assert "ix_old_order" in {r["name"] for r in inspect(engine).get_indexes(table.name)}
