@@ -157,7 +157,7 @@ VAT_2027_ROW_META: dict[str, tuple[str, str, str, str]] = {
     "0B10": ("按简易计税方法计算的应纳税额", "缺口（FormFieldGap；小规模本身走 0B01/0B07 口径）", "无一般纳税人简易计税源", "本账套无一般纳税人简易计税项目"),
     "0B11": ("应纳税额减征额", "DeclarationFacts.tax_reduction；无减征事实时落缺口（不写 0）", "policy_engine.calculate_vat 减征结果", "需具备政策依据与减免性质代码"),
     "0B20": ("应纳税额合计", "compute_total_tax_payable = 0B07 - 0B09 + 0B10 - 0B11（缺口项在返回值 gaps 中并列显露）", "派生自 0B07/0B09/0B10/0B11", "公式行（vat_form_2027.py）"),
-    "0C01": ("本期抵减预缴税额", "DeclarationFacts.prepaid_offset（compute_vat_prepaid）；无记录时落缺口", "VATDeclaration / Payment(tax_type=vat)", "前期预缴申报/缴税付款记录"),
+    "0C01": ("本期抵减预缴税额", "DeclarationFacts.prepaid_offset；未提供时落缺口", "缺少本期可抵减预缴事实", "须核实预缴凭据，转出未交凭证不能代替预缴"),
     "0C02": ("本期应补（退）税额", "compute_supplement_or_refund = 0B20 - 0C01", "派生自 0B20/0C01；落库 VATDeclaration.declared_vat_l1", "公式行 → DeclareVATHandler 落申报快照并过账 vat_transfer_out"),
     "0D01": ("城市维护建设税本期应补（退）税额", "随附列资料（三）附加税费情况表（SurchargeDeclaration）", "SurchargeDeclaration.urban_construction_tax_l1 + Account.urban_tax_rate_tier_l3 + Account.surcharge_halved_l3", "附加税申报（POST /api/tax/surcharge-declaration）→ 借 540302/640302 贷 222110"),
     "0D02": ("教育费附加本期应补（退）费额", "随附列资料（三）附加税费情况表（SurchargeDeclaration）", "SurchargeDeclaration.education_surcharge_l1 + Account.surcharge_halved_l3", "附加税申报（POST /api/tax/surcharge-declaration）→ 借 540303/640303 贷 222111"),

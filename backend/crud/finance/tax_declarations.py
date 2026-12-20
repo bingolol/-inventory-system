@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, func as sqlfunc, or_
@@ -19,15 +19,15 @@ from errors import BusinessError, ErrorCode
 from accounting_engine import AccountingEngine
 from policy.entity_profile import load_account_with_profile, load_profile, build_profile
 from services.taxpayer_history import resolve_identity_for_period_by_account
-from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
-from policy.qualification import resolve_qualification
+from policy.policy_engine import calculate_income_tax as policy_income_tax
+from policy.qualification import resolve_filing_qualification
 from policy.vat_facts import resolve_small_scale_vat_policy, validate_small_scale_invoice_rate
 from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,
     VATDeclaration, SurchargeDeclaration, IncomeTaxDeclaration,
 )
 from lineage import reads
-from account_codes import CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_UNPAID_TRANSFER
+from account_codes import CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, LOCAL_EDUCATION_SURCHARGE_PAYABLE, VAT_INPUT, VAT_OUTPUT, VAT_UNPAID, VAT_UNPAID_TRANSFER
 from operation_result import EntityType
 from models import FixedAsset, FixedAssetDepreciation, Invoice, SaleItem, TaxpayerTypeHistory
 
@@ -64,58 +64,76 @@ def compute_carry_forward(db, account, start_date, profile=None):
         profile = load_profile(db, account.id, ref_date=start_date.date())
     if profile.vat_type != "general":
         return Decimal("0")
-    prev_end = start_date - timedelta(seconds=1)
-    ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
-    if not ledger:
-        return Decimal("0")
-    def _deb(code, cutoff):
-        r = db.query(sqlfunc.coalesce(sqlfunc.sum(AccountMoveLine.debit_l2), 0)).join(
-            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
-        ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id).filter(
-            LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == code,
-            AccountMove.state == "posted",
-            AccountMove.date_l1 <= cutoff).scalar()
-        return _d(r)
-    def _crd(code, cutoff):
-        r = db.query(sqlfunc.coalesce(sqlfunc.sum(AccountMoveLine.credit_l2), 0)).join(
-            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
-        ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id).filter(
-            LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == code,
-            AccountMove.state == "posted",
-            AccountMove.date_l1 <= cutoff).scalar()
-        return _d(r)
-    prev_input = _deb(VAT_INPUT, prev_end) - _crd(VAT_INPUT, prev_end)
-    prev_output = _crd(VAT_OUTPUT, prev_end) - _deb(VAT_OUTPUT, prev_end)
-    # 转出未交增值税（222106）是「应交增值税」明细的借方：已缴的属期把它转出后，
-    # 留抵余额必须把它加回，否则每个有应纳的月份都会把留抵少算一笔（GT-D01）。
-    # 口径与资产负债表 _vat_net（VAT_INPUT + VAT_UNPAID_TRANSFER 取净借方）一致。
-    prev_transfer_out = _deb(VAT_UNPAID_TRANSFER, prev_end) - _crd(VAT_UNPAID_TRANSFER, prev_end)
-    return max(prev_input - prev_output + prev_transfer_out, Decimal("0")).quantize(
-        Q2, rounding=ROUND_HALF_UP)
+    from crud.finance._snapshot import LedgerSnapshot
+    snapshot = LedgerSnapshot(db, account.id, bs_cutoff=start_date - timedelta(seconds=1))
+    return opening_vat_credit(snapshot, start_date)
 
 
-def compute_vat_prepaid(db, account_id, year, quarter):
-    """汇总同年此前季度已预缴增值税（vat_transfer_out 累计）。"""
-    _, prev_q_end_exclusive = _quarter_range(year, quarter)
-    prev_q_end = prev_q_end_exclusive - timedelta(days=1)
-    year_start = datetime(year, 1, 1)
-    import models
-    account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    if not account:
-        return Decimal("0")
+def opening_vat_credit(snapshot, start):
+    """截至所属段前一日，转出未交的借方已抵销历史应纳额。"""
+    cutoff = start - timedelta(seconds=1)
+    credit = (snapshot.bal_at(VAT_INPUT, cutoff)
+              + snapshot.bal_at(VAT_UNPAID_TRANSFER, cutoff)
+              - snapshot.crd_at(VAT_OUTPUT, cutoff))
+    return max(credit, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def calculate_vat_segment(db, account, start, segment):
+    """按所属段身份和起始日取留抵、选政策。申报单一属期传入整段汇总。"""
+    from policy.policy_engine import calculate_vat
+
+    profile = segment["profile"]
+    carry = compute_carry_forward(db, account, start, profile)
+    result = calculate_vat(
+        profile=profile, total_revenue_l1=segment["output_total"],
+        input_tax_l1=segment["input_tax_l1"], output_tax_l1=segment["output_tax_l1"],
+        ordinary_revenue=segment["ordinary_revenue"],
+        special_revenue_1pct=segment["special_revenue_1pct"],
+        special_revenue_3pct=segment["special_revenue_3pct"],
+        carry_forward_l1=carry, ref_date=start.date(),
+    )
+    return carry, result
+
+
+def vat_segments(db, account, agg):
+    """同一期间逐段计算，报表、向导共用应纳额和留抵合计。"""
+    segments = []
+    payable = Decimal("0")
+    credit = Decimal("0")
+    for segment in agg["segments"]:
+        carry, result = calculate_vat_segment(db, account, segment["start"], segment)
+        payable += result.tax_payable
+        credit += carry
+        segments.append((segment, result))
+    return payable, credit, segments
+
+
+def compute_vat_transfer_out_ytd(db, account_id, year, quarter):
+    """对账用的年初至本季末转出未交增值税贷方发生额。无转出记录时留空。"""
+    _, end_exclusive = _quarter_range(year, quarter)
+    account = db.get(models.Account, account_id)
+    if account is None:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
     ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
-    if not ledger:
-        return Decimal("0")
-    total = _d(db.query(sqlfunc.coalesce(sqlfunc.sum(AccountMoveLine.credit_l2), 0)).join(
+    if ledger is None:
+        raise BusinessError(
+            code=ErrorCode.LEDGER_NOT_INITIALIZED,
+            data={"account_id": account_id, "account_code": account.code, "account_name": account.name},
+        )
+    total = db.query(sqlfunc.sum(AccountMoveLine.credit_l2)).join(
         AccountMove, AccountMoveLine.move_id == AccountMove.id
+    ).join(
+        LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
     ).filter(
         AccountMove.ledger_id == ledger.id,
+        LedgerAccount.ledger_id == ledger.id,
+        LedgerAccount.code == VAT_UNPAID,
         AccountMove.source_type == EntityType.VAT_TRANSFER_OUT.value,
         AccountMove.state == "posted",
-        AccountMove.date_l1 >= year_start,
-        AccountMove.date_l1 <= prev_q_end,
-    ).scalar())
-    return total.quantize(Q2, rounding=ROUND_HALF_UP)
+        AccountMove.date_l1 >= date(year, 1, 1),
+        AccountMove.date_l1 < end_exclusive.date(),
+    ).scalar()
+    return total.quantize(Q2, rounding=ROUND_HALF_UP) if total is not None else None
 
 
 _SEGMENT_SUM_KEYS = (
@@ -274,10 +292,7 @@ def aggregate_vat_invoices(db: Session, account_id: int, start_date: datetime, e
                            account=None, profile=None):
     """汇总一个增值税属期内的发票数据（销项 + 进项抵扣）—— 单一真相源。
 
-    被 routers/tax.py（报表页）与 generate_vat_declaration（申报表）、
-    engine_tax_check（税务核对）共用，避免双轨计算导致一般纳税人进项抵扣
-    在某一路径遗漏（历史 bug：generate_vat_declaration 未传 input_tax_l1，
-    造成一般纳税人应纳税额虚高、附加税虚高，并经 generate_income_tax_prepayment 传播至所得税）。
+    报表、申报快照与税务核对共用同一份发票汇总与进项抵扣口径。
 
     日期边界：左闭右开 [start_date, end_date_exclusive)。
     进项抵扣规则：仅一般纳税人，且仅已认证的增值税专用发票可抵扣。
@@ -586,88 +601,7 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
     }
 
 
-@reads(TaxpayerTypeHistory.taxpayer_type_l3)
-@reads(Invoice.amount_without_tax_l1)
-@reads(Invoice.tax_amount_l1)
-def generate_vat_declaration(db: Session, account_id: int, year: int, quarter: int):
-    """生成增值税纳税申报表"""
-    start_date, end_date_exclusive = _quarter_range(year, quarter)
-
-    agg = aggregate_vat_invoices(db, account_id, start_date, end_date_exclusive)
-    if len(agg["segments"]) > 1:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
-            f"{quarter_period(year, quarter)} 内身份多次变化，不能生成单一增值税申报表；"
-            "请按身份段分别申报")})
-    account = agg["account"]
-    # 申报表复用发票汇总的所属期画像，避免同一请求重复查询。
-    profile = agg["profile"]
-    carry_forward_l1 = compute_carry_forward(db, account, start_date, profile)
-    vat_result = policy_vat(
-        profile=profile,
-        total_revenue_l1=agg["output_total"],
-        input_tax_l1=agg["input_tax_l1"],
-        output_tax_l1=agg["output_tax_l1"],
-        ordinary_revenue=agg["ordinary_revenue"],
-        special_revenue_1pct=agg["special_revenue_1pct"],
-        special_revenue_3pct=agg["special_revenue_3pct"],
-        carry_forward_l1=carry_forward_l1,
-        ref_date=start_date.date(),
-    )
-
-    # 已预缴税额（从之前的季度申报）
-    tax_paid = compute_vat_prepaid(db, account_id, year, quarter)
-
-    # 应补退税额
-    tax_supplement = vat_result.tax_payable - tax_paid
-
-    return {
-        "year": year,
-        "quarter": quarter,
-        "period_start": start_date.strftime("%Y-%m-%d"),
-        "period_end": (end_date_exclusive - timedelta(days=1)).strftime("%Y-%m-%d"),
-        "total_revenue_l1": vat_result.total_revenue_l1.quantize(Q2, rounding=ROUND_HALF_UP),
-        "output_tax_l1": agg["output_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
-        # 未开票收入单列：申报表「未开票销售额」栏次直接取这里，不从发票清单反推。
-        "uninvoiced_revenue": agg["uninvoiced_revenue"].quantize(Q2, rounding=ROUND_HALF_UP),
-        "uninvoiced_tax_l1": agg["uninvoiced_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
-        "input_tax_l1": agg["input_tax_l1"].quantize(Q2, rounding=ROUND_HALF_UP),
-        "carry_forward_l1": carry_forward_l1.quantize(Q2, rounding=ROUND_HALF_UP),
-        "tax_rate": vat_result.tax_rate,
-        "tax_payable_gross": vat_result.tax_payable_gross,
-        "tax_reduction": vat_result.tax_reduction,
-        "tax_payable": vat_result.tax_payable,
-        "tax_paid": tax_paid.quantize(Q2, rounding=ROUND_HALF_UP),
-        "tax_supplement": tax_supplement.quantize(Q2, rounding=ROUND_HALF_UP),
-        "reduction_item": vat_result.reduction_item,
-        "reduction_amount": vat_result.reduction_amount,
-        "policy_period": vat_result.policy_period,
-        "threshold_amount": vat_result.threshold_amount,
-        "threshold_inclusive": vat_result.threshold_inclusive,
-        "is_at_or_above_threshold": vat_result.is_at_or_above_threshold,
-        "ordinary_tax": vat_result.ordinary_tax,
-        "special_tax_1pct": vat_result.special_tax_1pct,
-        "special_tax_3pct": vat_result.special_tax_3pct,
-        "invoice_list": agg["out_invoices"],
-    }
-
-
 # ── 企业所得税预缴申报表 (A类) ──
-
-def _qualification_ref_date(year: int, quarter: int | None):
-    """申报属期 → 资格取数 ref_date（P0-2 接线：用申报期末日期定口径）。
-
-    年度申报期末 12-31 → resolver 归为 annual；季度预缴期末落在季末日 → 归为
-    所在季度。唯一例外是 Q4 预缴：期末 12-31 会被 resolver 归入年结口径
-    （12 月→annual），而季度预缴申报必须读 prepayment/同年 Q4 事实行，所以取
-    11-30（同属期同年度，口径与季度仍由 resolver 统一换算，不在调用点重算）。
-    """
-    if quarter is None:
-        return datetime(year, 12, 31).date()
-    if quarter == 4:
-        return datetime(year, 11, 30).date()
-    _, end_exclusive = _quarter_range(year, quarter)
-    return (end_exclusive - timedelta(days=1)).date()
-
 
 @reads(Invoice.amount_without_tax_l1)
 @reads(TaxpayerTypeHistory.taxpayer_type_l3)
@@ -696,7 +630,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     end_date_str = (end_date_exclusive - timedelta(days=1)).strftime("%Y-%m-%d")
 
     # 会计准则口径：直接复用利润表，与 /api/income-tax-report 一致。
-    from services.report_reads import require_report_field
+    from services.report_reads import income_tax_base
     from services.report_statements import read_income_statement
     is_data = read_income_statement(
         db, account_id,
@@ -704,14 +638,8 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
         end_date_str
     )
 
-    # 五个底数键缺键即抛 TRUTH_SOURCE_FIELD_MISSING，与 /api/income-tax-report 同口径：
-    # 折 0 会把「不知道」当成「为零」算出一张假的预缴表（AP-7.3）。
-    operating_revenue = _d(require_report_field(is_data, "revenue", "利润表营业收入"))
-    operating_cost = _d(require_report_field(is_data, "cost_of_goods_sold", "利润表营业成本"))
-    tax_and_surcharge = _d(require_report_field(is_data, "tax_surcharges", "利润表税金及附加"))
-    operating_expenses = (_d(require_report_field(
-        is_data, "total_operating_expenses", "利润表营业费用合计")) - tax_and_surcharge)
-    gross_profit = _d(require_report_field(is_data, "gross_profit_total", "利润表利润总额"))
+    operating_revenue, operating_cost, tax_and_surcharge, operating_expenses, gross_profit = (
+        income_tax_base(is_data))
 
     # 实际利润额（简化，不考虑纳税调整）
     actual_profit = gross_profit
@@ -723,8 +651,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     profile = build_profile(
         account, start_date.date(), vat_type_override=identity["taxpayer_type_l3"],
         surcharge_halved_l3=account.surcharge_halved_l3)
-    qualification = resolve_qualification(
-        db, account_id, _qualification_ref_date(year, quarter))
+    qualification = resolve_filing_qualification(db, account_id, year, quarter)
     tax_result = policy_income_tax(
         profile=profile,
         profit=actual_profit,

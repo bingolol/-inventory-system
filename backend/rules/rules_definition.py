@@ -308,7 +308,7 @@ Rule(
     id="AS-12",
     name="报税数据源单一(发票汇总,禁硬编码)",
     source="BR-1;BR-4;单一真相源原则 §2.2",
-    trigger="增值税申报(calculate_vat, generate_vat_declaration)",
+    trigger="增值税申报(calculate_vat, compute_vat_declaration_facts)",
     expected_chain="L1(Invoice.tax_amount_l1, InvoiceItem.tax_rate_l1) + L3(TaxpayerTypeHistory 按业务日期解析的身份) → L2(AccountingEngine.calculate_vat 输出)",
     invariants=[
         "销项税额 = Σ(Invoice.tax_amount_l1 WHERE direction=OUT)",

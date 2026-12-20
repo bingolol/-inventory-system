@@ -72,7 +72,7 @@ def _new(db):
 
     snapshot = _snapshot(db)
     dsl = cash_flow_values(snapshot)
-    return cash_flow_credibility(snapshot, dsl['net_cash_flow'])
+    return cash_flow_credibility(snapshot, dsl)
 
 
 def _refs_key(refs):
@@ -376,3 +376,34 @@ def test_new_path_does_not_call_legacy_generator():
                 called.add(func.attr)
     assert 'generate_cash_flow_statement' not in called, (
         '新路径不得调用 legacy 生成器，否则等价性比对是自证')
+
+
+def test_month_opening_excludes_first_day_and_is_shared_with_draft(db, ledger_id):
+    from account_codes import PAID_IN_CAPITAL
+    from crud.finance.cwbb_xqykjzz import generate_cwbb_xqykjzz
+    from models import Account
+    from reports.definitions.cash_flow import CASH_FLOW
+    from reports.engine import ReportEngine
+    from services.report_statements import read_balance_sheet, read_cash_flow_statement
+
+    for day, amount in [(date(2026, 5, 31), "123.45"), (date(2026, 6, 1), "10.01")]:
+        _add_move(db, ledger_id, day, [
+            (BANK_DEPOSITS, Decimal(amount), Decimal(0)),
+            (PAID_IN_CAPITAL, Decimal(0), Decimal(amount)),
+        ], name=str(day))
+    _add_bank_txn(db, amount="10.01", day=1, direction="inflow", item_code="CF15")
+    db.commit()
+    raw = ReportEngine(confirmed_classification_only=True).execute(CASH_FLOW, _snapshot(db))
+    assert (raw["beginning_cash"], raw["ending_cash"]) == (123.45, 133.46)
+    statement = read_cash_flow_statement(db, 1, "2026-06-01", "2026-06-30")
+    assert statement["beginning_cash_balance"] == Decimal("123.45")
+    assert statement["ending_cash_balance"] == Decimal("133.46")
+    assert statement["cash_balance_diff"] == 0
+    report = generate_cwbb_xqykjzz(db, 1, "monthly", "2026-06-30", db.get(Account, 1))
+    rows = {row["line_no"]: row["period_amount"] for row in report["cash_flow_statement"]}
+    assert (Decimal(str(rows[21])), Decimal(str(rows[22]))) == (
+        Decimal("123.45"), Decimal("133.46"))
+    check = read_balance_sheet(db, 1, "2026-06-30", reconcile=True)["_reconciliation"]
+    assert check["balance_check"] == {"identity": "self_evident", "matched": True}
+    assert check["independent_verified"] == sum(
+        f["identity"] == "independent" for f in check["fields"])

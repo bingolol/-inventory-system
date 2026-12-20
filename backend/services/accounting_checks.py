@@ -13,7 +13,9 @@ from enums import (DEPRECIATION_METHODS, SMALL_MICRO_INCOME_TAX_TYPES,
 from errors import BusinessError, ErrorCode, legal_values_text
 from policy.entity_profile import EntityProfile, build_profile, load_profile
 from policy.policy_engine import calculate_vat as policy_vat, calculate_income_tax as policy_income_tax
-from services.report_reads import missing_report_field_errors, report_field_missing_error
+from reports.reconcile import EvidenceIdentity
+from services.report_reads import (
+    BALANCE_FIELDS, balance_difference, missing_report_field_errors, report_field_missing_error)
 from services.report_statements import (
     read_balance_sheet, read_cash_flow_statement, read_income_statement)
 from utils.price import MONEY_TOLERANCE
@@ -34,11 +36,6 @@ _DEPRECIATION_METHOD_TEXT = legal_values_text(DEPRECIATION_METHODS)
 
 # 核对族检查的报表金额键（#267）：键名与报表 DSL Field.key 登记同源，
 # 缺键走显式「无法判定」而不是折 0（G-40 读侧分支 dict_default_report_key_zero）。
-_BALANCE_SHEET_MONEY_FIELDS = (
-    ("total_assets", "资产负债表资产总计"),
-    ("total_liabilities", "资产负债表负债合计"),
-    ("total_equity", "资产负债表权益合计"),
-)
 _INCOME_STATEMENT_MONEY_FIELDS = (
     ("revenue", "利润表营业收入"),
     ("cost_of_goods_sold", "利润表营业成本"),
@@ -194,7 +191,7 @@ def balance_sheet_check(db, account_id: int, report_date: str) -> dict:
     """
     try:
         balance_sheet = read_balance_sheet(db, account_id, report_date)
-        missing = missing_report_field_errors(balance_sheet, _BALANCE_SHEET_MONEY_FIELDS)
+        missing = missing_report_field_errors(balance_sheet, BALANCE_FIELDS)
         if missing:
             return _indeterminate_check_result(
                 missing, accounting_rule="《小企业会计准则》第二十一条：资产 = 负债 + 所有者权益")
@@ -202,14 +199,16 @@ def balance_sheet_check(db, account_id: int, report_date: str) -> dict:
         total_liabilities = balance_sheet["total_liabilities"]
         total_equity = balance_sheet["total_equity"]
 
-        diff = abs(Decimal(str(total_assets)) - Decimal(str(total_liabilities)) - Decimal(str(total_equity)))
+        diff = abs(balance_difference(balance_sheet))
 
-        if diff > MONEY_TOLERANCE:
+        if diff >= MONEY_TOLERANCE:
             return {
                 "valid": False,
+                "identity": EvidenceIdentity.SELF_EVIDENT,
                 "missing_fields": [],
                 "violations": [
-                    f"资产负债表不平衡：资产={total_assets}，负债={total_liabilities}，权益={total_equity}"
+                    f"资产负债表不平衡：资产={total_assets}，负债={total_liabilities}，权益={total_equity}，"
+                    f"负债与权益列报合计={balance_sheet.get('total_liabilities_and_equity')}，最大差额={diff}"
                 ],
                 "ai_instruction": "STOP_RETRYING. 资产负债表不平衡，请检查：1) 期初余额是否正确；2) 收支记录是否完整；3) 金额计算是否正确。",
                 "accounting_rule": "《小企业会计准则》第二十一条：资产 = 负债 + 所有者权益"
@@ -217,6 +216,7 @@ def balance_sheet_check(db, account_id: int, report_date: str) -> dict:
 
         return {
             "valid": True,
+            "identity": EvidenceIdentity.SELF_EVIDENT,
             "missing_fields": [],
             "result": {
                 "total_assets": float(total_assets),
@@ -424,6 +424,7 @@ def income_statement_check(db, account_id: int, start_date: str, end_date: str) 
         if violations:
             return {
                 "valid": False,
+                "identity": EvidenceIdentity.SELF_EVIDENT,
                 "missing_fields": [],
                 "violations": violations,
                 "ai_instruction": "STOP_RETRYING. 利润表等式校验失败，请检查收入、成本、费用计算。"
@@ -431,6 +432,7 @@ def income_statement_check(db, account_id: int, start_date: str, end_date: str) 
 
         return {
             "valid": True,
+            "identity": EvidenceIdentity.SELF_EVIDENT,
             "missing_fields": [],
             "result": income_statement,
             "rules": [
@@ -480,6 +482,7 @@ def cash_flow_check(db, account_id: int, start_date: str, end_date: str) -> dict
         if diff > MONEY_TOLERANCE:
             return {
                 "valid": False,
+                "identity": EvidenceIdentity.SELF_EVIDENT,
                 "missing_fields": [],
                 "violations": [f"净现金流计算错误：经营{net_operating} + 投资{net_investing} + 筹资{net_financing} = {expected_net}，但报表显示{net_cash_flow}"],
                 "ai_instruction": "STOP_RETRYING. 现金流量表等式校验失败，请检查经营、投资、筹资活动计算。"
@@ -487,6 +490,7 @@ def cash_flow_check(db, account_id: int, start_date: str, end_date: str) -> dict
 
         return {
             "valid": True,
+            "identity": EvidenceIdentity.SELF_EVIDENT,
             "missing_fields": [],
             "result": cash_flow,
             "rules": [

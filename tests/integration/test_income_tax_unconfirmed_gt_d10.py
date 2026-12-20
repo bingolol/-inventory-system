@@ -66,6 +66,49 @@ def test_small_scale_missing_facts_declaration_carries_unconfirmed_marker(client
     assert "按 25% 预缴" in system["reduction_item"]
     assert "补录" in system["reduction_item"]
 
+    # 账本基础资料齐全，仍不能代替本季度的资格核实。
+    from engine_income_tax import IncomeTaxEngine
+    month = IncomeTaxEngine(db).calculate(account.id, "2026-03")
+    assert month.qualification_status == "pending_review"
+    assert month.tax_payable_l2 == Decimal("9000.00")
+    params = {"year": 2026, "quarter": 1}
+    report = client.get("/api/income-tax-report", params=params, headers=HEADERS)
+    guide = client.get("/api/accounting-guide", params=params, headers=HEADERS)
+    assert report.status_code == 200, report.text
+    assert guide.status_code == 200, guide.text
+    module = guide.json()["module_3_income_tax"]
+    assert Decimal(report.json()["tax_amount"]) == Decimal("9000.00")
+    assert module["tax_payable"] == 9000
+    for result in (report.json(), module):
+        assert result["small_micro_unconfirmed"] is True
+        assert result["small_micro_missing"] == system["small_micro_missing"]
+    assert "待核" in guide.json()["profile"]["income_label"]
+    assert "参考" in module["steps"][-1]["label"]
+
+
+def test_q4_and_annual_reports_use_their_own_qualification(client, db):
+    from tests.factories import clear_qualification_facts, seed_qualification_fact
+    account = db.query(models.Account).filter_by(code="test").one()
+    clear_qualification_facts(db, account.id)
+    seed_qualification_fact(db, account.id, quarter=4, verify_status="disqualified",
+                            verify_note="第四季度核实不符合")
+    seed_qualification_fact(db, account.id, caliber="annual", quarter=None)
+    _move(db, date(2026, 11, 20),
+          [("1122", "10000", "0"), ("6001", "0", "10000")], "第四季度收入")
+    for period, expected in [({"quarter": 4}, "2500.00"), ({}, "500.00")]:
+        report = client.get("/api/income-tax-report", params={"year": 2026, **period},
+                            headers=HEADERS)
+        assert report.status_code == 200, report.text
+        assert Decimal(report.json()["tax_amount"]) == Decimal(expected)
+        assert report.json()["small_micro_unconfirmed"] is False
+    guide = client.get("/api/accounting-guide", params={"year": 2026, "quarter": 4},
+                       headers=HEADERS)
+    assert guide.status_code == 200, guide.text
+    assert guide.json()["module_3_income_tax"]["tax_payable"] == 2500
+    invalid = client.get("/api/income-tax-report", params={"year": 2026, "quarter": 5},
+                         headers=HEADERS)
+    assert invalid.status_code == 422
+
 
 def _init_ledger(db, account_id):
     """给 API 新建的账套初始化总账（向导要求先建账，AP-7.3 不返回全 0）。"""
@@ -103,6 +146,9 @@ def test_small_scale_over_headcount_guide_label_matches_module_3(client, db):
     assert created.status_code == 200, created.text
     account_id = created.json()["id"]
     _init_ledger(db, account_id)
+    from tests.factories import seed_qualification_fact
+    seed_qualification_fact(db, account_id, employee_count=301,
+                            verify_status="disqualified", verify_note="人数超限")
     account_headers = make_headers(operator="user", account_id=str(account_id))
     ref_date = date(2026, 6, 30)
     quarter = (ref_date.month - 1) // 3 + 1

@@ -131,8 +131,7 @@ def compute_vat_declaration_facts(db: Any, account_id: int, period: str,
     这一个来源，口径变动不会只在某一条路径上生效。
     """
     from crud.finance import aggregate_vat_invoices
-    from crud.finance.tax_declarations import compute_carry_forward
-    from policy.policy_engine import calculate_vat as policy_vat
+    from crud.finance.tax_declarations import calculate_vat_segment
     from policy.vat_form_2027 import resolve_form_version
 
     taxpayer_type = resolved["taxpayer_type"]
@@ -151,18 +150,7 @@ def compute_vat_declaration_facts(db: Any, account_id: int, period: str,
             "period": period,
             "taxpayer_type": profile.vat_type,
         })
-    carry_forward_l1 = compute_carry_forward(db, account, period_start, profile)
-    vat_result = policy_vat(
-        profile=profile,
-        total_revenue_l1=agg["output_total"],
-        input_tax_l1=agg["input_tax_l1"],
-        output_tax_l1=agg["output_tax_l1"],
-        ordinary_revenue=agg["ordinary_revenue"],
-        special_revenue_1pct=agg["special_revenue_1pct"],
-        special_revenue_3pct=agg["special_revenue_3pct"],
-        carry_forward_l1=carry_forward_l1,
-        ref_date=period_start.date(),
-    )
+    carry_forward_l1, vat_result = calculate_vat_segment(db, account, period_start, agg)
 
     # 2027 版新表：属期 ≥ 2027-01-01 时额外产出新表结构（含缺口清单）。
     # 旧表路径完全不变——新表结构是**附加**返回，不改动既有六列的语义。

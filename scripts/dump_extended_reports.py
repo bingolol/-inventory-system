@@ -1,7 +1,7 @@
 """扩展对拍覆盖面：现金流量表 / 增值税 / 申报测算（#259 票面不可宽免项）。
 
 `scripts/check_sign_pool_diff.py` 的 `dump` 只覆盖它自己认得的那批报表；票面点名的
-现金流量表、增值税聚合、增值税结转与预缴、所得税测算不在它的射程内。本脚本补这几面，
+现金流量表、增值税聚合、增值税留抵与本年累计转出、所得税测算不在它的射程内。本脚本补这几面，
 产出与 `dump` 同构的 JSON，可直接喂给 `check_sign_pool_diff.py diff`。
 
 用法（与 dump 同接口）：
@@ -70,7 +70,7 @@ def build_payload(tree: Path, db_path: Path) -> dict:
     from services.report_statements import read_cash_flow_statement
     from crud.finance.tax_declarations import (aggregate_vat_invoices,
                                               compute_carry_forward,
-                                              compute_vat_prepaid)
+                                              compute_vat_transfer_out_ytd)
     from database import SessionLocal
     from models import Account
 
@@ -98,9 +98,9 @@ def build_payload(tree: Path, db_path: Path) -> dict:
             except Exception as exc:
                 case["vat_carry_forward"] = _error(exc)
             try:
-                case["vat_prepaid"] = compute_vat_prepaid(db, aid, 2026, 2)
+                case["vat_transfer_out_ytd"] = compute_vat_transfer_out_ytd(db, aid, 2026, 2)
             except Exception as exc:
-                case["vat_prepaid"] = _error(exc)
+                case["vat_transfer_out_ytd"] = _error(exc)
             payload["cases"][f"account-{aid}"] = case
     finally:
         db.close()

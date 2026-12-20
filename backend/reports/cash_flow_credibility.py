@@ -26,27 +26,12 @@ from utils import _d
 from utils.price import ROUND_HALF_UP
 
 
-def cash_flow_values(snapshot, values=None) -> dict:
-    """确认分类-only 的 22 行金额；期初现金取期间起点的独立账面读数。
-
-    `values` 可传调用方已用同一快照、同一 `confirmed_classification_only=True`
-    执行出来的结果，避免重复跑一遍引擎。
-    """
-    from crud.finance._snapshot import LedgerSnapshot
-    from reports.definitions.balance_sheet import BALANCE_SHEET
+def cash_flow_values(snapshot) -> dict:
+    """现金流金额只取引擎的已确认分类口径。"""
     from reports.definitions.cash_flow import CASH_FLOW
     from reports.engine import ReportEngine
 
-    if values is None:
-        values = ReportEngine(confirmed_classification_only=True).execute(CASH_FLOW, snapshot)
-    beginning = LedgerSnapshot(
-        snapshot.session, snapshot.account_id,
-        bs_cutoff=snapshot.window_start, opening_at=snapshot.window_start,
-    )
-    beginning_cash = _d(ReportEngine().execute(BALANCE_SHEET, beginning)['monetary_funds'])
-    values['beginning_cash'] = beginning_cash
-    values['ending_cash'] = beginning_cash + _d(values['net_cash_flow'])
-    return values
+    return ReportEngine(confirmed_classification_only=True).execute(CASH_FLOW, snapshot)
 
 
 def _confirmed_code_for_bank(snapshot, txn):
@@ -91,58 +76,19 @@ def collect_flow_sources(snapshot) -> tuple:
     return dict(sources), unconfirmed
 
 
-def cash_balance_diff(snapshot, net_cash_flow, *, beginning_cash=None, ending_cash=None) -> Decimal:
-    """现金流推出的期末余额 对 独立账面货币资金的差。
-
-    两个读数各有出处，所以差值有意义：
-    - 「现金流推出的期末」= 期初货币资金 + 本期净流量（净流量来自流水分类）；
-    - 「独立账面」= 资产负债表引擎按总账科目算的 `monetary_funds`。
-
-    期初货币资金取**期初快照**的 `monetary_funds`（`opening_at` 截到期间起点），
-    不是本期快照的——本期快照的货币资金已经含本期业务，用它当起点会把本期发生额
-    算两遍，差额恒为 0。
-    """
-    if beginning_cash is None:
-        from crud.finance._snapshot import LedgerSnapshot
+def cash_flow_credibility(snapshot, values, *, ledger_ending=None) -> dict:
+    """对照流水推得的期末现金与独立总账余额，保留未确认分类和逐笔来源。"""
+    if ledger_ending is None:
         from reports.definitions.balance_sheet import BALANCE_SHEET
         from reports.engine import ReportEngine
 
-        start = snapshot.window_start
-        beginning = LedgerSnapshot(
-            snapshot.session, snapshot.account_id,
-            bs_cutoff=start, opening_at=start)
-        beginning_cash = _d(
-            ReportEngine().execute(BALANCE_SHEET, beginning)['monetary_funds'])
-    if ending_cash is None:
-        from crud.finance._snapshot import LedgerSnapshot
-        from reports.definitions.balance_sheet import BALANCE_SHEET
-        from reports.engine import ReportEngine
-
-        ending = LedgerSnapshot(
-            snapshot.session, snapshot.account_id,
-            bs_cutoff=snapshot.window_end,
-            period_start=snapshot.window_start, period_end=snapshot.window_end,
-        )
-        independent_ending = _d(
-            ReportEngine().execute(BALANCE_SHEET, ending)['monetary_funds'])
-    else:
-        independent_ending = _d(ending_cash)
-    flow_ending = _d(beginning_cash) + _d(net_cash_flow)
-    return (flow_ending - independent_ending).quantize(
-        Decimal('0.01'), rounding=ROUND_HALF_UP)
-
-
-def cash_flow_credibility(snapshot, net_cash_flow, *, beginning_cash=None, ending_cash=None) -> dict:
-    """一次取齐三个可信度结构，形状与 legacy 的输出一致，可直接替换。
-
-    `net_cash_flow` 是本期现金净增加额（收为正、付为负），由调用方从 DSL 的
-    `net_cash_flow` 字段取。返回 `{'cash_balance_diff', 'classification_issues',
-    'detail_sources'}`；调用方按原有键名读取，不需要改消费侧。
-    """
+        ledger_ending = ReportEngine().execute(
+            BALANCE_SHEET, snapshot.balance_sheet_view())["monetary_funds"]
+    diff = (_d(values["ending_cash"]) - _d(ledger_ending)).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP)
     sources, unconfirmed = collect_flow_sources(snapshot)
     return {
-        'cash_balance_diff': cash_balance_diff(
-            snapshot, net_cash_flow, beginning_cash=beginning_cash, ending_cash=ending_cash),
+        'cash_balance_diff': diff,
         'classification_issues': unconfirmed,
         'detail_sources': sources,
     }

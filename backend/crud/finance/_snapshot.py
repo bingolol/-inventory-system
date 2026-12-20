@@ -36,6 +36,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from copy import copy
+from functools import cached_property
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -117,6 +118,15 @@ class LedgerSnapshot:
     def trace_account_codes(self) -> set[str]:
         """快照内出现过凭证行的科目编码集合（只读副本）。"""
         return set(self._trace_rows_by_code)
+
+    @cached_property
+    def opening_view(self):
+        """本期期初含期初凭证，不含起始日业务。同一窗口由底稿和现金流表共享。"""
+        start = self.window_start
+        if start is None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": "计算期初余额需要明确的期间起点"})
+        return LedgerSnapshot(self.session, self.account_id, bs_cutoff=start, opening_at=start)
 
     def balance_sheet_view(self):
         """复用已加载数据，按累计口径计算资产负债表，不重新查询。"""

@@ -14,8 +14,7 @@ from utils.price import ROUND_HALF_UP
 from utils.period import month_start, next_month_start, quarter_bounds
 from errors import BusinessError, ErrorCode
 from crud.finance import aggregate_vat_invoices
-from crud.finance.tax_declarations import compute_carry_forward
-from policy.policy_engine import calculate_vat as policy_vat
+from crud.finance.tax_declarations import vat_segments
 
 router = APIRouter()
 
@@ -24,7 +23,7 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
     """汇总增值税属期数据（销项+进项抵扣）并计算应纳税额。
 
     发票汇总复用 crud.finance.aggregate_vat_invoices（单一真相源），
-    与 generate_vat_declaration 共用同一套进项抵扣逻辑，避免双轨漂移。
+    与 compute_vat_declaration_facts 共用同一套进项抵扣逻辑，避免双轨漂移。
     日期边界：左闭右开 [start_date, end_date)。
     """
     agg = aggregate_vat_invoices(db, account_id, start_date, end_date)
@@ -32,30 +31,13 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
     profile = agg["profile"]
 
     # 使用 policy_engine 计算增值税（单一计算真相源）；按身份段各算各的税额后相加。
-    tax_payable = Decimal("0")
+    tax_payable, carry_forward_l1, segments = vat_segments(db, account, agg)
     tax_payable_gross = Decimal("0")
     tax_reduction = Decimal("0")
-    carry_forward_l1 = Decimal("0")
     reduction_item = ""
-    for segment in agg["segments"]:
-        segment_profile = segment["profile"]
-        segment_carry = compute_carry_forward(
-            db, account, segment["start"], segment_profile)
-        segment_result = policy_vat(
-            profile=segment_profile,
-            total_revenue_l1=segment["output_total"],
-            input_tax_l1=segment["input_tax_l1"],
-            output_tax_l1=segment["output_tax_l1"],
-            ordinary_revenue=segment["ordinary_revenue"],
-            special_revenue_1pct=segment["special_revenue_1pct"],
-            special_revenue_3pct=segment["special_revenue_3pct"],
-            carry_forward_l1=segment_carry,
-            ref_date=segment["start"].date(),
-        )
-        tax_payable += segment_result.tax_payable
+    for _, segment_result in segments:
         tax_payable_gross += segment_result.tax_payable_gross
         tax_reduction += segment_result.tax_reduction
-        carry_forward_l1 += segment_carry
         reduction_item = segment_result.reduction_item
 
     invoice_outs = []

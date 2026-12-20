@@ -27,7 +27,6 @@ from .intangible_assets import (
 )
 from .tax_declarations import (
     aggregate_vat_invoices,
-    generate_vat_declaration,
     generate_income_tax_prepayment,
     generate_asset_depreciation_detail,
     get_vat_declaration,
@@ -74,7 +73,6 @@ __all__ = [
     "delete_intangible_asset",
     # 税务
     "aggregate_vat_invoices",
-    "generate_vat_declaration",
     "generate_income_tax_prepayment",
     "generate_asset_depreciation_detail",
     "get_vat_declaration",

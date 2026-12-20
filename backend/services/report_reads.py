@@ -49,7 +49,7 @@ def report_field_missing_error(key: str, label: str) -> BusinessError:
 
 def require_report_field(data: dict[str, Any], key: str, label: str) -> Any:
     """键存在才取值；缺键即抛 TRUTH_SOURCE_FIELD_MISSING，绝不折 0。"""
-    if key not in data:
+    if key not in data or data[key] is None:
         raise report_field_missing_error(key, label)
     return data[key]
 
@@ -59,4 +59,47 @@ def missing_report_field_errors(
 ) -> list[BusinessError]:
     """按 fields 声明顺序收拢缺失键的错误清单；空列表 = 键全部在场。"""
     return [report_field_missing_error(key, label)
-            for key, label in fields if key not in data]
+            for key, label in fields if key not in data or data[key] is None]
+
+
+BALANCE_FIELDS = (
+    ("total_assets", "资产负债表资产总计"),
+    ("total_liabilities", "资产负债表负债合计"),
+    ("total_equity", "资产负债表权益合计"),
+)
+
+
+def balance_difference(data):
+    """同一张表内的恒等式，仅用于一致性检查。"""
+    from decimal import Decimal
+
+    def amount(key, label):
+        raw = require_report_field(data, key, label)
+        if isinstance(raw, dict):
+            raw = require_report_field(raw, "value", label)
+        return Decimal(str(raw))
+
+    assets, liabilities, equity = (amount(*field) for field in BALANCE_FIELDS)
+    combined = liabilities + equity
+    diff = assets - combined
+    if "total_liabilities_and_equity" in data:
+        reported = amount("total_liabilities_and_equity", "资产负债表负债与权益合计")
+        # 两项都必须成立，列报合计的尾差不能掩盖资产差额。
+        return max(diff, reported - combined, key=abs)
+    return diff
+
+
+def income_tax_base(data):
+    """申报、报表与向导共用的五个金额。营业费用单列时扣除已列示的税金。"""
+    from utils import _d
+    from utils.price import minus
+
+    def amount(key, label):
+        return _d(require_report_field(data, key, label))
+
+    revenue = amount("revenue", "利润表营业收入")
+    cost = amount("cost_of_goods_sold", "利润表营业成本")
+    surcharge = amount("tax_surcharges", "利润表税金及附加")
+    expenses = minus(amount("total_operating_expenses", "利润表营业费用合计"), surcharge)
+    profit = amount("gross_profit_total", "利润表利润总额")
+    return revenue, cost, surcharge, expenses, profit

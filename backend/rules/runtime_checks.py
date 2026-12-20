@@ -36,14 +36,6 @@ from operation_result import EntityType
 
 TOLERANCE = MONEY_TOLERANCE  # 误差容忍，分档真相源见 utils/price.py
 
-# 恒等式两侧的三个合计键，标签与 services.accounting_checks 的资产负债表金额字段一致。
-_BS_EQUITY_FIELDS = (
-    ("total_assets", "资产负债表资产总计"),
-    ("total_liabilities", "资产负债表负债合计"),
-    ("total_equity", "资产负债表权益合计"),
-)
-
-
 def _make_violation(rule_id: str, message: str, fix_hint: str = "", field: str = None, detail: Any = None) -> RuleViolation:
     """构造违规结果"""
     rule = get_rule_by_id(rule_id)
@@ -91,7 +83,7 @@ def check_as01(db: Session, context: dict) -> List[RuleViolation]:
             ))
 
     if report_date and account_id:
-        from services.report_reads import missing_report_field_errors
+        from services.report_reads import BALANCE_FIELDS, balance_difference, missing_report_field_errors
         from services.report_statements import read_balance_sheet
         try:
             bs = read_balance_sheet(db, account_id, report_date)
@@ -103,7 +95,7 @@ def check_as01(db: Session, context: dict) -> List[RuleViolation]:
             ))
             return violations
         # 缺键报违规，不折 0：折 0 可能把「不知道权益」算成两边相等而漏报。
-        missing = missing_report_field_errors(bs, _BS_EQUITY_FIELDS)
+        missing = missing_report_field_errors(bs, BALANCE_FIELDS)
         if missing:
             violations.append(_make_violation(
                 "AS-01",
@@ -117,11 +109,12 @@ def check_as01(db: Session, context: dict) -> List[RuleViolation]:
         total_assets = Decimal(str(bs["total_assets"]))
         total_liabilities = Decimal(str(bs["total_liabilities"]))
         total_equity = Decimal(str(bs["total_equity"]))
-        diff = total_assets - total_liabilities - total_equity
-        if abs(diff) > TOLERANCE:
+        diff = balance_difference(bs)
+        if abs(diff) >= TOLERANCE:
             violations.append(_make_violation(
                 "AS-01",
-                f"BS 不平:资产 {total_assets} ≠ 负债 {total_liabilities} + 权益 {total_equity} (差 {diff})",
+                f"BS 不平:资产 {total_assets}，负债 {total_liabilities}，权益 {total_equity}，"
+                f"负债与权益列报合计 {bs.get('total_liabilities_and_equity')} (最大差额 {diff})",
                 fix_hint="检查报表生成逻辑或凭证数据 cutoff",
                 detail={"report_date": str(report_date), "diff": float(diff)},
             ))

@@ -10,8 +10,7 @@ from collections import deque
 from decimal import Decimal
 from typing import Any, Dict, List
 
-from sqlalchemy import case, or_
-from sqlalchemy.orm import aliased
+from sqlalchemy import or_
 
 from .dsl import Field, Source, Formula, Bucket, SqlContext
 from domain.ledger_sign import signed_by_side
@@ -267,6 +266,11 @@ class ReportEngine:
             return compute_cumulative_profit(
                 snapshot, snapshot.window_start, snapshot.window_end), [], None
         elif source.formula == Formula.OPENING:
+            if source.key == "monetary_funds":
+                from reports.definitions.balance_sheet import BALANCE_SHEET
+
+                funds = ReportEngine().execute(BALANCE_SHEET, snapshot.opening_view)["monetary_funds"]
+                return _d(funds), [], {}
             ob = snapshot.opening_balance
             val = getattr(ob, source.key, Decimal("0")) if ob else Decimal("0")
             return _d(val), [], {}
@@ -562,61 +566,16 @@ class ReportEngine:
         return value, ids, amounts
 
     def _resolve_bank_financial(self, source: Source, snapshot) -> tuple:
-        """财务费用里已由银行流水确认的利息：来源是银行流水且方向为 inflow。
+        """利息金额和下钻行共享同一份确认分类与冲红来源。"""
+        from crud.finance.income_statement_credibility import bank_financial_details
 
-        与 legacy `_bank_financial_details` 同一份口径：不从摘要或商品名称猜分类。
-        红冲凭证要按原凭证的来源认（`is_reversal` 时取 `reversed_entry_id`），
-        否则红冲会认不出它冲的是哪条银行流水，利息被重复计一次。
-        """
-        from models import BankTransaction
-        from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-
-        start = snapshot.window_start
-        end = snapshot.window_end
+        start, end = snapshot.window_start, snapshot.window_end
         if not source.codes or start is None or end is None:
             return Decimal("0"), [], {}
-        db = snapshot.session
-        ledger = snapshot.ledger
-        if ledger is None:
-            return Decimal("0"), [], {}
-
-        origin = aliased(AccountMove)
-        rows = db.query(
-            AccountMoveLine.id, AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
-        ).join(
-            AccountMove, AccountMoveLine.move_id == AccountMove.id,
-        ).join(
-            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
-        ).join(
-            origin,
-            origin.id == case((AccountMove.is_reversal == True, AccountMove.reversed_entry_id),
-                              else_=AccountMove.id),
-        ).join(
-            BankTransaction, BankTransaction.id == origin.source_id,
-        ).filter(
-            AccountMove.ledger_id == ledger.id,
-            origin.ledger_id == ledger.id,
-            LedgerAccount.ledger_id == ledger.id,
-            LedgerAccount.code.in_(list(source.codes)),
-            origin.source_type == EntityType.BANK_ENTRY.value,
-            BankTransaction.account_id == snapshot.account_id,
-            BankTransaction.transaction_type == 'inflow',
-            AccountMove.date_l1 >= start.date(),
-            AccountMove.date_l1 <= end.date(),
-            AccountMove.state == "posted",
-        ).all()
-
-        value = Decimal("0")
-        ids: List[int] = []
-        amounts: Dict[int, Decimal] = {}
-        for aml_id, debit, credit in rows:
-            amount = signed_by_side(debit, credit, "debit")
-            if not amount:
-                continue
-            value += amount
-            ids.append(aml_id)
-            amounts[aml_id] = amount
-        return value, ids, amounts
+        details = bank_financial_details(
+            snapshot.session, snapshot.account_id, snapshot.ledger, start, end, source.codes)
+        amounts = details["interest_lines"]
+        return details["interest_net_expense"], list(amounts), amounts
 
     def _resolve_sql_source(self, source: Source, snapshot) -> tuple:
         """执行第二条独立取数路径：调声明里的具名查询函数，不在引擎侧解析语句文本。

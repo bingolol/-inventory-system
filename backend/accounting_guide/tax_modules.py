@@ -5,10 +5,12 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from crud.finance import aggregate_vat_invoices
+from services.report_reads import income_tax_base, require_report_field
+from policy.qualification import resolve_filing_qualification
+from utils.period import quarter_of_date
 from services.report_statements import read_income_statement
-from crud.finance.tax_declarations import compute_carry_forward
+from crud.finance.tax_declarations import vat_segments
 from policy.policy_engine import (
-    calculate_vat as policy_vat,
     calculate_income_tax as policy_income_tax,
 )
 from policy.surcharge_facts import effective_rates, is_edu_surcharge_exempt, load_surcharge_facts
@@ -23,33 +25,17 @@ def build_module_vat(db: Session, account_id: int, start_date: datetime, end_dat
     agg = aggregate_vat_invoices(db, account_id, start_date, end_date, account=account)
     profile = agg["profile"]
 
-    vat_payable = Decimal("0")
+    vat_payable, carry_forward_l1, details = vat_segments(db, account, agg)
     ordinary_tax = Decimal("0")
     special_tax_1pct = Decimal("0")
     special_tax_3pct = Decimal("0")
-    carry_forward_l1 = Decimal("0")
     policy_period = ""
     reduction_item = ""
     small_result = None
     small_policy = None
     segments = []
-    for segment in agg["segments"]:
+    for segment, segment_result in details:
         segment_profile = segment["profile"]
-        segment_carry = compute_carry_forward(
-            db, account, segment["start"], segment_profile)
-        segment_result = policy_vat(
-            profile=segment_profile,
-            total_revenue_l1=segment["output_total"],
-            input_tax_l1=segment["input_tax_l1"],
-            output_tax_l1=segment["output_tax_l1"],
-            ordinary_revenue=segment["ordinary_revenue"],
-            special_revenue_1pct=segment["special_revenue_1pct"],
-            special_revenue_3pct=segment["special_revenue_3pct"],
-            carry_forward_l1=segment_carry,
-            ref_date=segment["start"].date(),
-        )
-        vat_payable += segment_result.tax_payable
-        carry_forward_l1 += segment_carry
         # 一般纳税人保持旧语义：ordinary_tax 取销项税额；小规模取普票拆分的税额。
         ordinary_tax += (
             segment_result.ordinary_tax if segment_profile.vat_type == "small_scale"
@@ -188,21 +174,22 @@ def build_module_income_tax(db: Session, account_id: int, start_date: datetime, 
         start_date.strftime("%Y-%m-%d"),
         (end_date - timedelta(days=1)).strftime("%Y-%m-%d"),
     )
-    revenue = _d(is_data.get("revenue", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
-    cost = _d(is_data.get("cost_of_goods_sold", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
-    tax_surcharge = _d(is_data.get("tax_surcharges", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
-    admin_exp = _d(is_data.get("administrative_expenses", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
-    selling_exp = _d(is_data.get("selling_expenses", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
-    fin_exp = _d(is_data.get("financial_expenses", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
-    total_opex = (admin_exp + selling_exp + fin_exp).quantize(Q2, rounding=ROUND_HALF_UP)
-    non_op_income = _d(is_data.get("non_operating_income", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
-    non_op_expense = _d(is_data.get("non_operating_expense", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
-    taxable_income = _d(is_data.get("gross_profit_total", 0)).quantize(Q2, rounding=ROUND_HALF_UP)
-    if taxable_income < 0:
-        taxable_income = Decimal("0")
+
+    def amount(key, label):
+        return _d(require_report_field(is_data, key, label)).quantize(Q2, rounding=ROUND_HALF_UP)
+
+    revenue, cost, tax_surcharge, total_opex, profit = income_tax_base(is_data)
+    admin_exp = amount("administrative_expenses", "利润表管理费用")
+    selling_exp = amount("selling_expenses", "利润表销售费用")
+    fin_exp = amount("financial_expenses", "利润表财务费用")
+    non_op_income = amount("non_operating_income", "利润表营业外收入")
+    non_op_expense = amount("non_operating_expense", "利润表营业外支出")
+    taxable_income = max(profit, Decimal("0"))
 
     tax_result = policy_income_tax(
         profile=profile, profit=taxable_income, ref_date=start_date.date(),
+        qualification=resolve_filing_qualification(
+            db, account_id, start_date.year, quarter_of_date(start_date.date())),
     )
 
     steps = []
@@ -231,12 +218,15 @@ def build_module_income_tax(db: Session, account_id: int, start_date: datetime, 
                       "explain": "非日常经营的支出：6701 其他营业外支出 + 6711 税收滞纳金明细", "cls": "negative"})
 
     steps.append({"label": "应纳税所得额", "value": float(taxable_income),
-                  "explain": f"利润 = 收入 {float(revenue)} - 成本 {float(cost)} - 费用 {float(total_opex)} - 税金 {float(tax_surcharge)} + 营业外 {float(non_op_income - non_op_expense)} = {float(taxable_income)}",
+                  "explain": f"利润 = 收入 {float(revenue)} - 成本 {float(cost)} - 费用 {float(total_opex)} - 税金 {float(tax_surcharge)} + 营业外 {float(non_op_income - non_op_expense)} = {float(profit)}"
+                             + ("。本期亏损，应纳税所得额按 0 列示。" if profit < 0 else ""),
                   "cls": "subtotal"})
 
     entity_label = ""
     applied_type = tax_result.applied_income_type
-    if applied_type == "personal":
+    if tax_result.small_micro_unconfirmed:
+        entity_label = tax_result.reduction_item
+    elif applied_type == "personal":
         entity_label = "个体工商户，不缴纳企业所得税（缴个人所得税，本系统不处理）"
     elif applied_type == "small_micro":
         entity_label = "小型微利企业（年利润 ≤ 300 万、从业人数 ≤ 300 人、资产总额 ≤ 5000 万），实际税率 5%（= 法定税率 25% × 优惠减按 20%）"
@@ -248,8 +238,9 @@ def build_module_income_tax(db: Session, account_id: int, start_date: datetime, 
     if float(tax_result.reduction_amount) > 0:
         steps.append({"label": "减免税额", "value": float(-tax_result.reduction_amount),
                       "explain": tax_result.reduction_item, "cls": "reduction"})
-    steps.append({"label": "应纳企业所得税", "value": float(tax_result.tax_payable),
-                  "explain": f"应纳税所得额 {float(taxable_income)} × 实际税率 {float(tax_result.tax_rate) if tax_result.tax_rate > 0 else 0} = {float(tax_result.tax_payable)} 元",
+    steps.append({"label": "企业所得税参考值" if tax_result.small_micro_unconfirmed else "应纳企业所得税",
+                  "value": float(tax_result.tax_payable),
+                  "explain": f"应纳税所得额 {taxable_income} 元，减免 {tax_result.reduction_amount} 元后，税额为 {tax_result.tax_payable} 元",
                   "cls": "result"})
 
     return {
@@ -259,6 +250,8 @@ def build_module_income_tax(db: Session, account_id: int, start_date: datetime, 
         "tax_rate": float(tax_result.tax_rate), "tax_payable": float(tax_result.tax_payable),
         "reduction_amount": float(tax_result.reduction_amount), "reduction_item": tax_result.reduction_item,
         "entity_type": applied_type,
+        "small_micro_unconfirmed": tax_result.small_micro_unconfirmed,
+        "small_micro_missing": tax_result.small_micro_missing,
         "is_loss": float(taxable_income) <= 0 and applied_type != "personal",
         "is_personal": applied_type == "personal", "steps": steps,
     }

@@ -2,7 +2,7 @@
 
 项目码、行次与官方名称的唯一真相源是 `reports/cash_flow_lines.py`；本文件只声明
 「每个项目码怎么取数」：明细行按项目码逐个声明 SUM_CLASSIFIED，各活动段的
-流入/流出/净额与期初/期末行用 SUM_FIELDS 引用明细行。
+流入/流出/净额与期末行用 SUM_FIELDS 引用明细行，期初取资产负债表货币资金。
 
 流入/流出的分界来自命名表里的 `display_negate`（官方表样支出项正数列示），
 不在这里另写一份「哪些是流出」的清单——那份清单错一处，现金流净额就会静默错。
@@ -57,10 +57,8 @@ def _build_fields() -> list[Field]:
                         source=SUM_FIELDS(["net_operating", "net_investing",
                                            "net_financing"]),
                         visible=True))
-    fields.append(Field("_beg_cash", None, source=OPENING("cash_balance"), visible=True))
-    fields.append(Field("_beg_bank", None, source=OPENING("bank_balance"), visible=True))
     fields.append(Field("beginning_cash", "期初现金及现金等价物余额",
-                        source=SUM_FIELDS(["_beg_cash", "_beg_bank"]), visible=True))
+                        source=OPENING("monetary_funds"), visible=True))
     fields.append(Field("ending_cash", "期末现金及现金等价物余额",
                         source=SUM_FIELDS(["beginning_cash", "net_cash_flow"]),
                         visible=True))

@@ -65,7 +65,7 @@ async def get_accounting_guide(
             # GT-D10：展示必须用实际生效口径（applied），不能拿候选的 profile.income_type，
             # 否则小规模超人数时头部写 5%、module_3 却按 25%，同页两个数打架。
             "income_type": m3["entity_type"],
-            "income_label": {
+            "income_label": "小微资格待核（税额仅供参考）" if m3["small_micro_unconfirmed"] else {
                 "personal": "个体工商户（不缴企业所得税）",
                 "small_micro": "小型微利企业（5%）",
                 "general": "一般企业（25%）",

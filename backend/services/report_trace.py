@@ -290,43 +290,9 @@ def _expense_detail_amounts(db: Session, sn: LedgerSnapshot, codes, categories,
     return amounts
 
 
-def _bank_interest_move_ids(db: Session, move_ids: list[int]) -> set[int]:
-    """生成器第 19 行口径：银行流水来源（冲红回根）且方向为 inflow 的凭证。"""
-    if not move_ids:
-        return set()
-    moves = db.query(AccountMove).filter(AccountMove.id.in_(move_ids)).all()
-    origin_ids = {(move.reversed_entry_id or move.id) for move in moves}
-    inflow_origins = {
-        row[0] for row in db.query(AccountMove.id).join(
-            models.BankTransaction, models.BankTransaction.id == AccountMove.source_id,
-        ).filter(
-            AccountMove.id.in_(origin_ids),
-            AccountMove.source_type == EntityType.BANK_ENTRY.value,
-            models.BankTransaction.transaction_type == 'inflow',
-        ).all()
-    }
-    return {move.id for move in moves
-            if (move.reversed_entry_id or move.id) in inflow_origins}
-
-
 def _interest_net_amounts(db: Session, sn: LedgerSnapshot, start, end) -> dict:
-    """第 19 行利息组成项：与 _bank_financial_details 同口径，只算银行流水利息。
-
-    行金额只含 inflow 利息；把手续费等 6603 全额算进来会触发缩放虚构金额。
-    """
-    _debit, _credit, ids = sn.trace_pnl_dc(FINANCIAL_EXPENSES, start, end)
-    rows = _aml_rows(db, ids)
-    keep = _bank_interest_move_ids(db, [move.id for _line, move, _account in rows])
-    amounts = {}
-    for line, move, _account in rows:
-        if move.id not in keep:
-            continue
-        amount = signed_by_side(_d(line.debit_l2), _d(line.credit_l2), 'debit')
-        if amount:
-            amounts[line.id] = amount
-    return amounts
-
-
+    from crud.finance.income_statement_credibility import bank_financial_details
+    return bank_financial_details(db, sn.account_id, sn.ledger, start, end)["interest_lines"]
 
 
 class SnapshotFactSource:

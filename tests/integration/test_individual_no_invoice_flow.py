@@ -224,15 +224,17 @@ class TestIndividualBusinessMixedScenario:
         assert amounts["1405"] == (Decimal("0.00"), Decimal("755.00"))
 
         # ── 增值税申报口径：发票销售额 + 未开票销售额 ──
-        from crud.finance.tax_declarations import generate_vat_declaration
-        declaration = generate_vat_declaration(db, get_account_id(), 2026, 2)
-        assert declaration["uninvoiced_revenue"] == Decimal("1118.81")
-        assert declaration["total_revenue_l1"] == Decimal("2318.81")
-        assert declaration["output_tax_l1"] == Decimal("23.19")
-        # 季度销售额 2318.81 远低于 30 万元起征点：小规模全额免征，
-        # 账上仍按 1% 计提 222103，季度末月结再结转免税（不在本用例范围）。
-        assert declaration["is_at_or_above_threshold"] is False
-        assert declaration["tax_payable"] == Decimal("0.00")
+        from commands.tax_declaration_commands import compute_vat_declaration_facts
+        from services.vat_periods import resolve_vat_period
+        account_id = get_account_id()
+        period = "2026-Q2"
+        facts = compute_vat_declaration_facts(
+            db, account_id, period, resolve_vat_period(db, account_id, period))
+        assert facts["agg"]["uninvoiced_revenue"] == Decimal("1118.81")
+        assert facts["vat_result"].total_revenue_l1 == Decimal("2318.81")
+        assert facts["agg"]["output_tax_l1"] == Decimal("23.19")
+        assert facts["vat_result"].is_at_or_above_threshold is False
+        assert facts["vat_result"].tax_payable == Decimal("0.00")
 
     def test_repeat_submission_does_not_duplicate(self, client, db):
         supplier_id, _ = api_create_supplier(client, _h())
