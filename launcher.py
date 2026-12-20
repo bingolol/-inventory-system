@@ -16,6 +16,7 @@ import socket
 import threading
 import time
 import logging
+from pathlib import Path
 import traceback
 
 # 将 backend 目录加入 Python 路径
@@ -77,18 +78,25 @@ def save_port(port: int):
         logging.getLogger("launcher").warning(f"写入端口文件失败: {e}")
 
 
-def wait_for_server(port: int, timeout: int = 30):
+def wait_for_server(port: int, timeout: int = 30, *, expected_identity=None):
     """等待后端服务就绪，轮询 /api/health"""
     import urllib.request
     url = f"http://127.0.0.1:{port}/api/health"
     start = time.time()
     while time.time() - start < timeout:
-        try:
-            with urllib.request.urlopen(url, timeout=2) as r:
-                if r.status == 200:
-                    return
-        except Exception:
-            pass
+        if expected_identity is not None:
+            # 只访问回环地址；其他端口若已经被占用，不能当作当前账套。
+            from instance_identity import probe_backend
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+            if probe_backend(expected_identity, url, opener=opener):
+                return
+        else:
+            try:
+                with urllib.request.urlopen(url, timeout=2) as r:
+                    if r.status == 200:
+                        return
+            except Exception:
+                pass
         time.sleep(0.5)
     raise TimeoutError(f"后端服务启动超时（{timeout}s）")
 
@@ -248,16 +256,66 @@ def _clear_startup_failure() -> None:
         logging.getLogger("launcher").warning(f"清理启动失败记录失败: {error}")
 
 
+def _show_portable_error(reason: str) -> None:
+    """单文件模式为无控制台程序；启动前出错时直接提示，不初始化账本。"""
+    import ctypes
+    logging.getLogger("launcher").error(reason)
+    ctypes.windll.user32.MessageBoxW(None, reason, "进销存：单文件版启动失败", 0x10)
+
+
+def _portable_workspace():
+    import workspace
+    from instance_identity import InstanceMismatchError, get_runtime_identity, probe_backend
+    from urllib.request import ProxyHandler, build_opener
+
+    selected = Path(workspace.get_workspace_root())
+    identity = get_runtime_identity()
+    port_file = Path(workspace.get_port_path())
+    if port_file.is_file():
+        try:
+            port = int(port_file.read_text(encoding='utf-8').strip())
+        except (OSError, ValueError):
+            port = None
+        if port is not None and 1 <= port <= 65535:
+            try:
+                active = probe_backend(
+                    identity, f"http://127.0.0.1:{port}/api/health",
+                    opener=build_opener(ProxyHandler({})).open,
+                )
+            except (InstanceMismatchError, ValueError):
+                active = False  # 陈旧端口可能已被其他服务占用；不复用其连接。
+            if active:
+                raise RuntimeError("这套账本已有进销存在运行，请回到现有窗口或先关闭它。")
+    return selected, identity
+
+
 def main():
     """主入口：检测端口 → 启动后端 → 打开原生窗口"""
+    _ensure_std_streams()
     setup_logging()
     logger = logging.getLogger("launcher")
+    runtime = selected_workspace = expected_identity = None
+    if getattr(sys, 'frozen', False):
+        try:
+            from portable_support import prepare_renderer
+            runtime = prepare_renderer(Path(_base))
+            if runtime is not None:
+                import webview as portable_webview
+                portable_webview.settings['WEBVIEW2_RUNTIME_PATH'] = str(runtime)
+                # WebView2 也会读取环境；确保内置版本和所选账套的浏览器数据路径一致。
+                os.environ["WEBVIEW2_BROWSER_EXECUTABLE_FOLDER"] = str(runtime)
+                selected_workspace, expected_identity = _portable_workspace()
+        except Exception as exc:
+            _show_portable_error(f"无法准备单文件版运行环境：{exc}")
+            return 1
 
     # ── 1. 确定端口 ──
     env_port = os.environ.get('INVENTORY_PORT')
     if env_port:
         try:
             selected_port = int(env_port)
+            if runtime is not None and not 1 <= selected_port <= 65535:
+                raise ValueError(env_port)
             logger.info(f"使用环境变量指定端口: {selected_port}")
         except ValueError:
             logger.error(f"环境变量 INVENTORY_PORT='{env_port}' 不是有效端口号，将自动检测")
@@ -273,9 +331,16 @@ def main():
             else:
                 logger.info(f"使用默认端口 {DEFAULT_PORT}")
         except RuntimeError as e:
+            if runtime is not None:
+                _show_portable_error(str(e))
+                return 1
             logger.error(str(e))
             _write_crash_log(str(e))
             sys.exit(1)
+
+    if runtime is not None and not is_port_available(selected_port):
+        _show_portable_error("指定的本地服务端口已被占用；未连接其他账本。")
+        return 1
 
     # ── 2. 后台启动 uvicorn ──
     _clear_startup_failure()
@@ -284,7 +349,7 @@ def main():
 
     # ── 3. 等待服务就绪 ──
     try:
-        wait_for_server(selected_port)
+        wait_for_server(selected_port, expected_identity=expected_identity)
         logger.info("后端服务已就绪，正在打开应用窗口...")
     except TimeoutError as e:
         reason = _read_startup_failure()
@@ -293,8 +358,23 @@ def main():
             f"看日志 {os.path.join(os.environ.get('APPDATA', ''), '进销存管理系统', 'app.log')}")
         logger.error(message)
         _write_crash_log(message)
+        if runtime is not None:
+            _show_portable_error(message)
         _pause_if_console()
         sys.exit(1)
+    except (RuntimeError, ValueError) as exc:
+        if runtime is None:
+            raise
+        _show_portable_error(f"无法核对本地服务的账本身份，未打开页面：{exc}")
+        return 1
+
+    if runtime is not None:
+        try:
+            from portable_support import cache_mcp
+            mcp_path = cache_mcp(Path(_base), selected_workspace)
+            logger.info("单文件版 MCP 程序：%s", mcp_path)
+        except Exception as exc:
+            logger.warning("未准备独立 MCP 程序，桌面与账本服务仍可用：%s", exc)
 
     # ── 4. 创建 pywebview 原生窗口 ──
     try:
@@ -309,11 +389,20 @@ def main():
             min_size=(1024, 600),
             text_select=True,
         )
+        renderer = {}
+        if runtime is not None:
+            storage = str(selected_workspace / 'webview2')
+            os.environ["WEBVIEW2_USER_DATA_FOLDER"] = storage
+            renderer = {'gui': 'edgechromium', 'storage_path': storage}
         webview.start(
             debug=os.environ.get('WEBVIEW_DEBUG', '0') == '1',
             private_mode=False,
+            **renderer,
         )
-    except ImportError:
+    except ImportError as exc:
+        if runtime is not None:
+            _show_portable_error(f"未能加载内置桌面窗口：{exc}")
+            return 1
         logger.warning("pywebview 未安装，切换到浏览器模式...")
         import webbrowser
         webbrowser.open(f"http://127.0.0.1:{selected_port}")
@@ -321,9 +410,11 @@ def main():
         error_detail = f"窗口创建失败: {e}\n\n{traceback.format_exc()}"
         logger.error(error_detail)
         _write_crash_log(error_detail)
+        if runtime is not None:
+            _show_portable_error(error_detail)
         _pause_if_console()
         sys.exit(1)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

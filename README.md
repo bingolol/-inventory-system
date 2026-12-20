@@ -94,8 +94,30 @@ python build.py
 
 产物：
 
-- `dist/进销存管理系统` —— 应用主程序（exe + 资源）
+- `dist/进销存管理系统/进销存.exe` —— 应用主程序（与同目录资源一起运行）
 - `dist/进销存管理系统安装包.exe` —— 单文件安装器（tkinter GUI）
+
+覆盖安装时保留「创建桌面快捷方式」，可刷新已有快捷方式的目标；使用解压版时，运行新目录中的「安装.bat」。数据目录不变。
+
+### Windows 单文件免安装版
+
+构建者：在 Windows x64 准备 Python 3.11 x64、Node.js、项目依赖和 PyInstaller 6；从微软下载并完整解压 **WebView2 Fixed Version x64**（不是 Evergreen 在线安装器）。
+建议在独立的干净构建工作区执行；单文件命令会重新编译前端，避免打包过时的页面。
+
+```powershell
+python -m pip install -r backend/requirements.txt "pyinstaller>=6,<7" "pywebview>=6.1,<7"
+python build.py --portable "C:\build-deps\Microsoft.WebView2.FixedVersionRuntime.<版本>.x64"
+python scripts/smoke_portable_windows.py .\dist-portable\进销存.exe
+```
+
+只复制 `dist-portable/进销存.exe` 到另一台 Windows 10/11 x64 电脑即可尝试运行。目标机不需安装本项目、Python、Node.js 或另外下载 WebView2。
+首次启动要解包完整浏览器运行时，需要本地临时磁盘空间，文件会比常规版大。固定版运行时不会自行滚动升级；更新程序时由构建者用微软的新固定版重新打包。
+现有常规安装器仍由 `python build.py` 生成，两套产物目录独立。
+
+只复制程序，不会复制账本。已有机器沿用 `%APPDATA%\进销存管理系统`（或原先显式指定的 `INVENTORY_WORKSPACE`）；新机器首次打开为空账，须按正常首次设置操作。换新版前先关闭旧窗口并备份账套。
+若要在外部 AI 客户端使用 stdio MCP，首次打开后可从应用日志取得同工作区下的 `portable-mcp/<版本校验值>/inventory-mcp.exe` 路径；自定义工作区时，AI 客户端也须使用同一个 `INVENTORY_WORKSPACE`。桌面应用不会自行启动 MCP 或改变外部 AI 设置。
+
+上面的冒烟脚本只读取复制后的单文件产物，另建测试数据目录验证本地服务、首页以及内置 MCP 的实际握手与工具列表，不调用写账；随后仍应在无 WebView2 的干净 Windows、断开外网，用该文件双击确认窗口能渲染。具体固定版来源见 [微软 WebView2 分发说明](https://learn.microsoft.com/zh-cn/microsoft-edge/webview2/concepts/distribution)。
 
 > 若 PyInstaller 报 `missing module`，在虚拟环境中安装缺失包，或将其加入 `inventory.spec` 的 `hiddenimports`。
 

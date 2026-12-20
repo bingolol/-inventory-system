@@ -167,3 +167,4 @@ backend/full_data_dump.txt
 
 # 编辑器/工具工作区：不属于仓库内容，git add -A 会误收
 .qoder/
+/dist-portable/
