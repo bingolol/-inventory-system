@@ -192,12 +192,8 @@ def _one_sided_asset_line(db, la, ledger, amount, name):
     db.commit()
 
 
-def test_bs_balanced_gate_one_cent_balanced_two_cents_not(bs_test_db):
-    """BS 平衡判据边界（#145）：报表严格小于容差，会计检查 `>` 容差。
-
-    期望值取替换前 `Decimal('0.01')` 字面量的判定结果：报表侧差一分即不平，
-    accounting_check 侧差一分仍判平；两侧各锁一次，防止换常量翻判。
-    """
+def test_bs_report_and_check_reject_one_cent_and_two_cents(bs_test_db):
+    """报表与会计检查只在绝对差额小于一分钱时判平。"""
     from services.report_statements import read_balance_sheet
     from routers.accounting_check import check_balance_sheet
 
@@ -211,16 +207,16 @@ def test_bs_balanced_gate_one_cent_balanced_two_cents_not(bs_test_db):
     assert verdicts()[:2] == (True, True)
 
     _one_sided_asset_line(db, la, ledger, "0.01", "IMB-ONE-CENT")
-    balanced, valid, _ = verdicts()
-    # 报表 balanced 严格小于容差：差一分即不平；会计检查 `>` 容差才不平：一分仍判平。
+    balanced, valid, violations = verdicts()
     assert balanced is False
-    assert valid is True
+    assert valid is False
+    assert any("资产负债表不平衡" in text and "最大差额=0.01" in text for text in violations)
 
     _one_sided_asset_line(db, la, ledger, "0.01", "IMB-TWO-CENTS")
     balanced, valid, violations = verdicts()
     assert balanced is False
     assert valid is False
-    assert any("资产负债表不平衡" in text for text in violations)
+    assert any("资产负债表不平衡" in text and "最大差额=0.02" in text for text in violations)
 
 
 def test_bs_router_balanced_is_exact_decimal_verdict(bs_test_db):
