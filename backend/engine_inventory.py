@@ -386,9 +386,9 @@ class InventoryEngine:
         写一条方向相反的 StockMove，更新缓存。
 
         - 整单取消：不传 source_id_override，使用 (source_type_reversal, source_id) 做幂等检查
-        - 部分退货：传 source_id_override=return_id（纳秒时间戳），
+        - 部分退货：传 source_id_override=return_id（退货单或红票主键），
           StockMove.source_id 字段使用 return_id 避免与整单冲销的幂等冲突；
-          但 _get_move_date 仍用原 source_id 取业务日期，确保 StockMove.move_date 与原单日期一致。
+          传入 move_date 时采用退货或红票记账日。
         - 明细更新冲红：传 force=True 跳过幂等检查，并取最近一次正向流水作为冲红基准
           （同一 source_id 经过"冲红+重建"后会有多条正向流水，需冲红最近一条而非最早一条）。
 

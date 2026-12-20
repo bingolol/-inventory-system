@@ -109,7 +109,7 @@ def _reverse(client, original_id, red_id):
 
 def _red_purchase_return_move(db, red_id):
     return db.query(AccountMove).filter(
-        AccountMove.source_type == 'purchase_return',
+        AccountMove.move_type == 'purchase_return', AccountMove.source_type == 'invoice',
         AccountMove.source_id == red_id).one()
 
 
@@ -238,3 +238,43 @@ def test_identity_switch_small_to_general_red_has_no_input_tax_transfer(client, 
     assert amounts['2202'] == (Decimal('226.00'), Decimal('0.00'))
     assert amounts['1405'] == (Decimal('0.00'), Decimal('226.00'))
     assert '222102' not in amounts, "原段不可抵扣，红冲不得转出进项税额"
+
+
+def test_purchase_return_and_red_same_id_are_independent(client, db):
+    from types import SimpleNamespace
+    from models import PurchaseReturn, ReturnAllocation
+    from reports.engine import _biz_facts_index
+
+    _switch_to_general(client)
+    pid, _ = api_create_product(client, _headers())
+    blue, order_id = _purchase_with_certified_special(client, db, pid, quantity=4)
+    for day in ("2026-06-17", "2026-06-18"):
+        _partial_return(client, order_id, pid, return_date=day, quantity=1)
+    red = _no_line_red_correction(
+        client, db, blue, net=Decimal("200"), tax=Decimal("26"), gross=Decimal("226"))
+    doc = db.query(PurchaseReturn).filter_by(original_order_id=order_id).order_by(
+        PurchaseReturn.id.desc()).first()
+    assert doc.id == red.id
+    response = _reverse(client, blue.id, red.id)
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert doc.total_with_tax_l1 == Decimal("113")
+    assert doc.status == "posted"
+    assert doc.supplier_id and doc.reason
+    physical = db.get(AccountMove, doc.move_id)
+    correction = _red_purchase_return_move(db, red.id)
+    assert physical.source_type == "purchase_return" and physical.source_id == doc.id
+    assert physical.amount_total_l2 == Decimal("113")
+    assert correction.amount_total_l2 == Decimal("226")
+    allocations = db.query(ReturnAllocation).filter_by(order_id=order_id, return_id=doc.id).all()
+    assert sorted((a.return_type, a.current_cost) for a in allocations) == [
+        ("invoice", Decimal("200")), ("purchase_return", Decimal("100"))]
+    reversals = db.query(StockMove).filter_by(source_type="purchase_order_reversal",
+                                             source_id=doc.id).all()
+    assert sorted((m.cause_source_type, m.cause_source_id, m.quantity_l1) for m in reversals) == [
+        ("invoice", red.id, -2), ("purchase_return", doc.id, -1)]
+    facts = _biz_facts_index(SimpleNamespace(session=db, account_id=get_account_id()), {
+        m.id: {"source_model": m.source_type, "source_id": m.source_id, "move_id": m.id}
+        for m in (physical, correction)})
+    assert facts[("purchase_return", doc.id)]["biz_doc_no"] == doc.return_no
+    assert facts[("invoice", red.id)]["biz_doc_no"] == red.invoice_no

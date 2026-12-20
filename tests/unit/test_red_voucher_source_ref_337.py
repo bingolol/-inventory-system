@@ -32,17 +32,24 @@ def _db(tmp_path, *, include_retained=True, include_blocker=False):
                                     date_l1 text, state text, ref text,
                                     source_type text, source_id integer,
                                     purchase_order_ref integer,
-                                    amount_total_l2 numeric default 0,
+                                    amount_total_l2 numeric default 113,
                                     amount_untaxed_l2 numeric default 0,
                                     amount_tax_l2 numeric default 0,
                                     operator_id integer, posted_at text,
                                     reversed_entry_id integer,
                                     is_reversal integer default 0);
         create table invoices (id integer primary key, invoice_no text,
-                               direction text, is_red_invoice integer);
+                               direction text, is_red_invoice integer,
+                               account_id integer, booked_date_l1 text, amount_with_tax_l1 numeric);
+        create table accounts (id integer primary key, code text);
+        create table ledgers (id integer primary key, code text);
+        insert into accounts values (5, 'A');
+        insert into ledgers values (1, 'A');
+        create table sale_returns (id integer primary key, ledger_id integer, move_id integer);
+        create table purchase_returns (id integer primary key, ledger_id integer, move_id integer);
     """)
-    con.execute("insert into invoices values (11, 'RED-001', 'out', 1)")
-    con.execute("insert into invoices values (12, 'BLUE-001', 'out', 0)")
+    con.execute("insert into invoices values (11, 'RED-001', 'out', 1, 5, '2026-06-20', -113)")
+    con.execute("insert into invoices values (12, 'BLUE-001', 'out', 0, 5, '2026-06-20', 113)")
     move_columns = ("id, ledger_id, name, move_type, date_l1, state, "
                     "source_type, source_id, is_reversal")
     # 红票级联存量：sale_return + 红票 id（历史写法）
@@ -97,7 +104,7 @@ def test_audit_classifies_reclassify_retained_blocker(tmp_path):
     path = _db(tmp_path, include_retained=True, include_blocker=True)
     audit = audit_voucher_source(path)
     assert audit["summary"] == {
-        "sale_return_moves": 3, "reclassify": 1, "retained": 1,
+        "sale_return_moves": 3, "purchase_return_moves": 0, "source_gaps": 1, "reclassify": 1, "retained": 1,
         "blocker": 1, "clean": False,
     }
     assert audit["reclassify"][0]["move_id"] == 101
@@ -189,3 +196,73 @@ def test_script_blocks_on_ambiguous_source(tmp_path):
     payload = json.loads(proc.stdout)
     assert payload["result"] == "blocked"
     assert _source_type(path, 103) == ("sale_return", 12)
+
+
+def test_purchase_red_and_real_return_are_distinct(tmp_path):
+    path = _db(tmp_path)
+    with sqlite3.connect(path) as con:
+        con.execute("insert into invoices values (13, 'RED-IN', 'in', 1, 5, '2026-06-20', -113)")
+        con.execute("""insert into account_moves (id,ledger_id,move_type,date_l1,state,source_type,source_id)
+                       values (104,1,'purchase_return','2026-06-20','posted','purchase_return',13)""")
+        con.execute("insert into sale_returns values (11,1,101)")
+    audit = audit_voucher_source(path)
+    assert [r["move_id"] for r in audit["reclassify"]] == [104]
+    assert [r["move_id"] for r in audit["retained"] if r["source_gap"]] == [102]
+    apply_plan(path, build_plan(audit, [104]))
+    assert _source_type(path, 101) == ("sale_return", 11)
+    assert _source_type(path, 104) == ("invoice", 13)
+
+
+@pytest.mark.parametrize("change", [
+    "insert into sale_returns values (11,1,NULL)",
+    "update invoices set amount_with_tax_l1=-112",
+    "update invoices set direction='in'",
+    "update invoices set booked_date_l1='2026-06-21'",
+    "update invoices set account_id=6",
+])
+def test_stale_or_ambiguous_evidence_cannot_reclassify(tmp_path, change):
+    path = _db(tmp_path)
+    plan = build_plan(audit_voucher_source(path), [101])
+    with sqlite3.connect(path) as con:
+        con.execute(change)
+    assert audit_voucher_source(path)["reclassify"] == []
+    with pytest.raises(ValueError):
+        apply_plan(path, plan)
+    assert _source_type(path, 101) == ("sale_return", 11)
+
+
+def test_return_allocation_upgrade_preserves_legacy_rows_and_separates_sources(db):
+    from database import Base
+    from migrations import return_sources
+    from sqlalchemy import create_engine, inspect
+    from sqlalchemy.schema import CreateTable
+
+    engine = create_engine("sqlite://")
+    table = Base.metadata.tables["return_allocations"]
+    ddl = str(CreateTable(table).compile(engine))
+    ddl = "\n".join(line for line in ddl.splitlines() if "return_type VARCHAR" not in line)
+    ddl = ddl.replace("product_id, return_type, return_id", "product_id, return_id")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE accounts (id INTEGER PRIMARY KEY)")
+        conn.exec_driver_sql("CREATE TABLE products (id INTEGER PRIMARY KEY)")
+        conn.exec_driver_sql("INSERT INTO accounts VALUES (1)")
+        conn.exec_driver_sql("INSERT INTO products VALUES (1)")
+        conn.exec_driver_sql(ddl)
+        conn.exec_driver_sql("CREATE INDEX ix_old_order ON return_allocations(order_id)")
+        for rid, basis in [(3, '{"source":"red_invoice"}'), (4, None)]:
+            conn.exec_driver_sql("""
+                INSERT INTO return_allocations
+                  (account_id, order_type, order_id, product_id, return_id, return_date,
+                   quantity, original_quantity, cumulative_quantity, original_cost, prior_cost,
+                   current_cost, original_tax, prior_tax, current_tax, basis_json)
+                VALUES (1,'purchase_order',5,1,?,'2026-06-20',1,4,1,400,0,100,52,0,13,?)
+            """, (rid, basis))
+    for _ in range(2):
+        return_sources.run(engine, Base)
+    assert "ix_old_order" in {r["name"] for r in inspect(engine).get_indexes(table.name)}
+    with engine.begin() as conn:
+        assert conn.exec_driver_sql(
+            "SELECT id, return_id, return_type, current_cost, current_tax FROM return_allocations "
+            "ORDER BY id").all() == [(1, 3, "invoice", 100, 13), (2, 4, None, 100, 13)]
+        key = inspect(conn).get_unique_constraints(table.name)[0]["column_names"]
+        assert key == ["account_id", "order_type", "order_id", "product_id", "return_type", "return_id"]

@@ -159,6 +159,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
             order_type=EntityType.PURCHASE_ORDER.value,
             order_id=order.id,
             product_id=red_item.product_id,
+            return_type=EntityType.INVOICE.value,
             return_id=red_invoice.id,
             return_date=red_invoice.booked_date_l1,
             quantity=quantity,
@@ -189,6 +190,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
             source_id=order.id,
             operator=operator,
             source_id_override=red_invoice.id,
+            cause_source_type=EntityType.INVOICE.value, cause_source_id=red_invoice.id,
             move_date=posting_dt,
             total_cost_override=cost,
         )
@@ -205,7 +207,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
             "inventory_cost_return": total_cost.quantize(Q2, rounding=ROUND_HALF_UP),
             "tax_return": total_tax.quantize(Q2, rounding=ROUND_HALF_UP),
             "enable_vat_deduction": enable_vat,
-            "source_model": EntityType.PURCHASE_RETURN.value,
+            "source_model": EntityType.INVOICE.value,
             "source_id": red_invoice.id,
             "date": posting_dt,
         })
@@ -280,6 +282,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice):
             order_type=EntityType.SALE_ORDER.value,
             order_id=order.id,
             product_id=red_item.product_id,
+            return_type=EntityType.INVOICE.value,
             return_id=red_invoice.id,
             return_date=red_invoice.booked_date_l1,
             quantity=quantity,
@@ -300,6 +303,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice):
             source_id=order.id,
             operator=operator,
             source_id_override=red_invoice.id,
+            cause_source_type=EntityType.INVOICE.value, cause_source_id=red_invoice.id,
             move_date=posting_dt,
             total_cost_override=cost,
         )

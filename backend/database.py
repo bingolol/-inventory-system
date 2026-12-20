@@ -174,7 +174,7 @@ def run_schema_migrations(engine):
         immutable_triggers,
         invoice_line_tax, invoice_red_backfill, invoice_red_lines,
         knowledge_rules_v2, payment_idempotency, pending_confirms,
-        repayment_allocations, repayment_unallocated, user_accounts,
+        repayment_allocations, repayment_unallocated, return_sources, user_accounts,
         uq_bank_reference_opening,
         uq_document_sequences, uq_expenses_request_id, uq_invoice_blue_product,
         uq_invoices_code_no, uq_move_bank_entry_active, uq_move_supplement_purchase,
@@ -188,6 +188,7 @@ def run_schema_migrations(engine):
         Base.metadata.create_all(bind=engine)
         invoice_red_lines.run(engine, Base)
         uq_invoice_blue_product.run(engine, Base)
+        return_sources.run(engine, Base)
         auto_migrate.run(engine, Base)
         uq_products_sku.run(engine, Base)
         uq_partner_tax_id.run(engine, Base)

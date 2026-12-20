@@ -8,7 +8,7 @@
 安全边界：
 - 默认只读审计 + 输出计划，不写库；
 - 有 blocker 或未确认候选时拒绝 --apply；
-- 只改 account_moves.source_type（sale_return → invoice，且 source_id 必须是
+- 只改 account_moves.source_type（退货单类型 → invoice，且 source_id 必须是
   红票主键），不动 source_id、分录行、余额；
 - --apply 前先备份 database 及同目录 -wal/-shm；回退=恢复备份或执行输出的
   rollback SQL。
@@ -49,7 +49,7 @@ def main():
     if plan["blockers"]:
         output["result"] = "blocked"
         print(dumps(output))
-        print("审计发现 source_id 指向非红字发票的 sale_return 凭证，语义不清，"
+        print("审计发现退货凭证来源证据冲突，语义不清，"
               "禁止迁移；请先人工核对。", file=sys.stderr)
         return 2
 

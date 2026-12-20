@@ -62,24 +62,26 @@ def linked_unpaid_return_amounts(db, account_id: int, order, *, purchase: bool,
     if order.account_id != account_id:
         return None
     allocation = models.ReturnAllocation
-    alloc = db.query(allocation.return_id, allocation.return_date).filter_by(
+    alloc = db.query(allocation.return_type, allocation.return_id, allocation.return_date).filter_by(
         account_id=account_id, order_type=order_kind, order_id=order.id,
     )
     if through is not None:
         alloc = alloc.filter(allocation.return_date <= through)
     dates = {}
-    for ret_id, day in alloc.distinct().all():
-        dates.setdefault(ret_id, set()).add(day)
+    for kind, ret_id, day in alloc.distinct().all():
+        if kind not in (return_kind, EntityType.INVOICE.value):
+            return None
+        dates.setdefault((kind, ret_id), set()).add(day)
     lid = get_existing_ledger_id(db, account_id)
-    if not purchase and lid is not None:
-        sale_return = models.SaleReturn
-        docs = db.query(sale_return.id, sale_return.return_date_l1).filter_by(
+    if lid is not None:
+        doc = models.PurchaseReturn if purchase else models.SaleReturn
+        docs = db.query(doc.id, doc.return_date_l1).filter_by(
             ledger_id=lid, original_order_id=order.id,
         )
         if through is not None:
-            docs = docs.filter(sale_return.return_date_l1 < datetime.combine(through + timedelta(days=1), time.min))
+            docs = docs.filter(doc.return_date_l1 < datetime.combine(through + timedelta(days=1), time.min))
         for ret_id, when in docs.all():
-            dates.setdefault(ret_id, set()).add(when.date())
+            dates.setdefault((return_kind, ret_id), set()).add(when.date())
     if not dates:
         return []
     ids = set(dates)
@@ -98,8 +100,19 @@ def linked_unpaid_return_amounts(db, account_id: int, order, *, purchase: bool,
         ).all()
 
     originals = control_lines(order_kind, [order.id])
-    returns = control_lines(return_kind, ids)
-    if len(originals) != 1 or len(returns) != len(ids) or {sid for sid, _, _ in returns} != ids:
+    returns = []
+    for kind in {key[0] for key in ids}:
+        source_ids = {sid for k, sid in ids if k == kind}
+        if kind == EntityType.INVOICE.value:
+            red_ids = db.query(models.Invoice.id).filter_by(
+                account_id=account_id, is_red_invoice=True,
+                direction=InvoiceDirection.IN if purchase else InvoiceDirection.OUT,
+            ).filter(models.Invoice.id.in_(source_ids)).all()
+            if {sid for (sid,) in red_ids} != source_ids:
+                return None
+        returns.extend(((kind, sid), line, day)
+                       for sid, line, day in control_lines(kind, source_ids))
+    if len(originals) != 1 or len(returns) != len(ids) or {key for key, _, _ in returns} != ids:
         return None
     base = originals[0][1]
     if (base.credit_l2, base.debit_l2) != (

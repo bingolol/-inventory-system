@@ -674,6 +674,24 @@ def _biz_facts_index(snapshot, metas: dict) -> dict:
     db = snapshot.session
     account_id = snapshot.account_id
 
+    for kind, doc, party, party_id in (
+        (EntityType.PURCHASE_RETURN, m.PurchaseReturn, m.Supplier, m.PurchaseReturn.supplier_id),
+        (EntityType.SALE_RETURN, m.SaleReturn, m.Customer, m.SaleReturn.customer_id),
+    ):
+        ids = wanted.get(kind.value)
+        if not ids:
+            continue
+        from services.finance_reads import existing_ledger_id
+        ledger_id = existing_ledger_id(db, account_id)
+        rows = db.query(doc.id, doc.return_no, doc.return_date_l1, party.name).outerjoin(
+            party, (party_id == party.id) & (party.account_id == account_id)).filter(
+            doc.ledger_id == ledger_id, doc.id.in_(ids))
+        for sid, number, when, name in rows:
+            facts[(kind.value, sid)] = {
+                "biz_doc_no": number, "biz_counterparty": name,
+                "biz_date": str(when)[:10] if when is not None else None,
+            }
+
     sale_ids = wanted.get(EntityType.SALE_ORDER.value)
     if sale_ids:
         rows = db.query(m.SaleOrder.id, m.SaleOrder.auto_generated_from,

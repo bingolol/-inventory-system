@@ -508,6 +508,7 @@ class ReturnAllocation(Base):
     order_type = Column(String(20), nullable=False, comment="purchase_order/sale_order")
     order_id = Column(Integer, nullable=False, index=True)
     product_id = Column(Integer, nullable=False, index=True)
+    return_type = Column(String(30), nullable=True, comment="分摊来源单据类型，历史证据不足时为空")
     return_id = Column(Integer, nullable=False, comment="本次退货/红冲的来源ID")
     return_date = Column(Date, nullable=False)
     quantity = Column(Numeric(12, 0), nullable=False)
@@ -523,7 +524,7 @@ class ReturnAllocation(Base):
     created_at = Column(DateTime, default=datetime.now)
 
     __table_args__ = (
-        UniqueConstraint('account_id', 'order_type', 'order_id', 'product_id', 'return_id',
+        UniqueConstraint('account_id', 'order_type', 'order_id', 'product_id', 'return_type', 'return_id',
                          name='uix_return_allocation_source'),
     )
 

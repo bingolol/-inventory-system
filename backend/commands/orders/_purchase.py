@@ -1,6 +1,5 @@
 """采购单领域规则/校验 — 被 _order.py 的参数化命令调用"""
 
-import time
 from datetime import datetime
 from decimal import Decimal
 
@@ -22,7 +21,8 @@ from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
 from lineage import writes
 from services.payable_status import snapshot as payable_snapshot
-from services.return_allocation import allocate_return
+from services.return_allocation import new_return_source, prepare_return
+from utils.sequencer import next_order_no
 from services.purchase_pool_guard import (
     ensure_purchase_cancel_pool_can_absorb,
     ensure_purchase_return_line_can_absorb,
@@ -34,7 +34,7 @@ _accounting = AccountingEngine()
 
 def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items):
     """采购退货 — 提取自 ReturnPurchaseOrderHandler"""
-    from finance_integration import post_journal
+    from finance_integration import get_or_create_ledger_id, post_journal
 
     order = get_purchase_order(db, account_id, order_id)
     if not order:
@@ -53,6 +53,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         raise BusinessError(code=ErrorCode.ORDER_EMPTY_ITEMS,
                             data={"order_type": "采购退货单"})
 
+    reject_duplicate_products(items)
     original_qty_map = {item.product_id: item.quantity_l1 for item in order.items}
     for ret in items:
         pid = ret['product_id']
@@ -82,7 +83,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     FinanceEngine.require_known_line_tax_allocation(order)
 
     eng = InventoryEngine(db)
-    return_id = int(time.time() * 1000)
+    allocations = []
     return_dt = (datetime.fromisoformat(return_date)
                  if isinstance(return_date, str) else return_date)
     if not isinstance(return_dt, datetime):
@@ -137,13 +138,13 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         else:
             original_tax = Decimal("0")
 
-        allocation = allocate_return(
+        allocation = prepare_return(
             db,
             account_id=account_id,
             order_type=EntityType.PURCHASE_ORDER.value,
             order_id=order.id,
             product_id=pid,
-            return_id=return_id,
+            return_type=EntityType.PURCHASE_RETURN.value,
             return_date=return_dt.date(),
             quantity=qty_ret,
             original_quantity=orig_qty,
@@ -159,24 +160,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         ensure_purchase_return_line_can_absorb(
             db, account_id, order, pid, inventory_cost_ret, available_pool)
 
-        product = db.query(models.Product).filter(
-            models.Product.id == pid,
-            models.Product.account_id == account_id,
-        ).first()
-        if product and product.track_inventory_l3:
-            eng.reverse(
-                account_id=account_id,
-                product_id=pid,
-                quantity=int(qty_ret),
-                unit_cost=Decimal("0"),
-                source_type=EntityType.PURCHASE_ORDER.value,
-                source_id=order.id,
-                operator=operator,
-                source_id_override=return_id,
-                move_date=return_dt,
-                total_cost_override=inventory_cost_ret,
-            )
-
+        allocations.append(allocation)
         gross_ret = with_tax_from(inventory_cost_ret, tax_ret)
         total_inventory_cost += inventory_cost_ret
         total_tax_ret += tax_ret
@@ -186,17 +170,40 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     tax_amount_ret = total_tax_ret.quantize(Q2, rounding=ROUND_HALF_UP)
     total_with_tax_ret = total_gross_ret.quantize(Q2, rounding=ROUND_HALF_UP)
 
-    post_journal(db, account_id, EntityType.PURCHASE_RETURN.value, {
+    doc = models.PurchaseReturn(
+        ledger_id=get_or_create_ledger_id(db, account_id),
+        return_no=next_order_no(db, account_id, "CT", return_dt),
+        original_order_id=order.id, supplier_id=order.supplier_id,
+        total_with_tax_l1=total_with_tax_ret, return_date_l1=return_dt, reason=reason,
+    )
+    ref = new_return_source(db, doc, EntityType.PURCHASE_RETURN)
+    for allocation in allocations:
+        allocation.return_id = doc.id
+        db.add(allocation)
+        product = get_product(db, account_id, allocation.product_id)
+        if product and product.track_inventory_l3:
+            eng.reverse(
+                account_id=account_id, product_id=allocation.product_id,
+                quantity=int(allocation.quantity), unit_cost=Decimal("0"),
+                source_type=EntityType.PURCHASE_ORDER.value, source_id=order.id,
+                operator=operator, source_id_override=doc.id, move_date=return_dt,
+                total_cost_override=allocation.current_cost,
+                cause_source_type=EntityType.PURCHASE_RETURN.value, cause_source_id=doc.id,
+            )
+
+    move = post_journal(db, account_id, EntityType.PURCHASE_RETURN.value, {
         "partner_id": order.supplier_id or 0,
         "total_with_tax": total_with_tax_ret,
         "inventory_cost_return": inventory_cost_ret,
         "tax_return": tax_amount_ret if enable_vat_deduction else Decimal("0"),
         "enable_vat_deduction": enable_vat_deduction,
-        "source_model": EntityType.PURCHASE_RETURN.value,
-        "source_id": return_id,
+        "source_model": ref.source_type,
+        "source_id": ref.source_id,
         "date": return_date,
     })
 
+    doc.move_id = move.id
+    doc.status = move.state
     emit("purchase_order.returned", db=db, account_id=account_id, order=order,
          operator=operator, return_amount=total_with_tax_ret,
          log_action="return",

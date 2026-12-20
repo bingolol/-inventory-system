@@ -328,6 +328,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                         order_type=EntityType.PURCHASE_ORDER.value,
                         order_id=purchase_order.id,
                         product_id=item.product_id,
+                        return_type=EntityType.INVOICE.value,
                         return_id=red_invoice.id,
                         return_date=red_invoice.booked_date_l1,
                         quantity=rem_qty,
@@ -349,7 +350,8 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                             quantity=rem_qty, unit_cost=to_decimal(item.unit_price_l1),
                             source_type=EntityType.PURCHASE_ORDER.value, source_id=purchase_order.id,
                             operator=operator, source_id_override=red_invoice.id,
-                            total_cost_override=cost,
+                            cause_source_type=EntityType.INVOICE.value, cause_source_id=red_invoice.id,
+                            move_date=red_invoice.booked_date_l1, total_cost_override=cost,
                         )
                     total_cost_ret += cost
                     total_tax_ret += tax
@@ -363,7 +365,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                     "inventory_cost_return": inventory_cost_return,
                     "tax_return": tax_return,
                     "enable_vat_deduction": enable_vat,
-                    "source_model": EntityType.PURCHASE_RETURN.value,
+                    "source_model": EntityType.INVOICE.value,
                     "source_id": red_invoice.id,
                     # 凭证落记账期间（booked_date_l1），与销售分支（#181）及
                     # _red_cascade 有行采购分支同一口径；开票日可能是跨月日期

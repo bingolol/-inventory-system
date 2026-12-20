@@ -10,6 +10,19 @@ from sqlalchemy.orm import Session
 import models
 from accounting_engine import AccountingEngine
 from errors import BusinessError, ErrorCode
+from source_ref import SourceRef
+
+
+def new_return_source(db, doc, kind):
+    """新退货单不能复用历史上尚未核实来源的同号凭证。"""
+    db.add(doc)
+    db.flush()
+    ref = SourceRef.document(kind, doc.id)
+    if db.query(models.AccountMove.id).filter_by(
+            ledger_id=doc.ledger_id, source_type=ref.source_type, source_id=ref.source_id).first():
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": f"退货单编号与历史凭证来源冲突，请核对来源 {ref.source_type} #{doc.id}"})
+    return ref
 
 
 def _d(value) -> Decimal:
@@ -34,15 +47,13 @@ def _prior_from_reversal_moves(db: Session, account_id: int, order_type: str,
 
 
 def prior_allocation(db: Session, account_id: int, order_type: str, order_id: int,
-                     product_id: int, exclude_return_id: Optional[int] = None) -> dict:
+                     product_id: int) -> dict:
     query = db.query(models.ReturnAllocation).filter(
         models.ReturnAllocation.account_id == account_id,
         models.ReturnAllocation.order_type == order_type,
         models.ReturnAllocation.order_id == order_id,
         models.ReturnAllocation.product_id == product_id,
     )
-    if exclude_return_id is not None:
-        query = query.filter(models.ReturnAllocation.return_id != exclude_return_id)
     rows = query.all()
     if rows:
         return {
@@ -56,14 +67,14 @@ def prior_allocation(db: Session, account_id: int, order_type: str, order_id: in
     return {"quantity": quantity, "cost": cost, "tax": None, "source": "stock_moves"}
 
 
-def allocate_return(
+def prepare_return(
     db: Session,
     *,
     account_id: int,
     order_type: str,
     order_id: int,
     product_id: int,
-    return_id: int,
+    return_type: str,
     return_date,
     quantity,
     original_quantity,
@@ -71,23 +82,13 @@ def allocate_return(
     original_tax,
     basis: Optional[dict] = None,
 ) -> models.ReturnAllocation:
-    """写一条分摊记录；同一来源幂等返回已有记录。"""
-    existing = db.query(models.ReturnAllocation).filter(
-        models.ReturnAllocation.account_id == account_id,
-        models.ReturnAllocation.order_type == order_type,
-        models.ReturnAllocation.order_id == order_id,
-        models.ReturnAllocation.product_id == product_id,
-        models.ReturnAllocation.return_id == return_id,
-    ).first()
-    if existing:
-        return existing
-
+    """先计算分摊，单据金额齐备并取得主键后再写入。"""
     original_quantity = _d(original_quantity)
     quantity = _d(quantity)
     original_cost = _d(original_cost)
     original_tax = _d(original_tax)
     prior = prior_allocation(
-        db, account_id, order_type, order_id, product_id, exclude_return_id=return_id)
+        db, account_id, order_type, order_id, product_id)
     cumulative_quantity = _d(prior["quantity"]) + quantity
     if cumulative_quantity > original_quantity:
         raise BusinessError(
@@ -140,7 +141,7 @@ def allocate_return(
         order_type=order_type,
         order_id=order_id,
         product_id=product_id,
-        return_id=return_id,
+        return_type=return_type,
         return_date=return_date,
         quantity=quantity,
         original_quantity=original_quantity,
@@ -166,6 +167,22 @@ def allocate_return(
             **(basis or {}),
         },
     )
+    return record
+
+
+def allocate_return(db: Session, *, account_id: int, order_type: str, order_id: int,
+                    product_id: int, return_type: str, return_id: int, **amounts):
+    """同单据同商品重复分摊只返回一次，退货单与红票各自编号。"""
+    existing = db.query(models.ReturnAllocation).filter_by(
+        account_id=account_id, order_type=order_type, order_id=order_id,
+        product_id=product_id, return_type=return_type, return_id=return_id,
+    ).one_or_none()
+    if existing is not None:
+        return existing
+    record = prepare_return(
+        db, account_id=account_id, order_type=order_type, order_id=order_id,
+        product_id=product_id, return_type=return_type, **amounts)
+    record.return_id = return_id
     db.add(record)
     db.flush()
     return record
