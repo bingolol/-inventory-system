@@ -329,7 +329,7 @@ def test_scenario5_red_line_keeps_own_tax_and_cascades_original_cost(client, db)
         Decimal('-100.00'), Decimal('-13.00'), Decimal('-113.00'))
 
     move = db.query(AccountMove).filter(
-        AccountMove.source_type == 'purchase_return',
+        AccountMove.move_type == 'purchase_return', AccountMove.source_type == 'invoice',
         AccountMove.source_id == red_id,
     ).one()
     rows = db.query(LedgerAccount.code, AccountMoveLine.debit_l2,

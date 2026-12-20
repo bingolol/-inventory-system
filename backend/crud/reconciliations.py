@@ -152,10 +152,11 @@ def _verified_physical_return_period(db: Session, account_id: int, cfg: dict, pa
         account_id=account_id, order_type=order_kind,
     ).filter(alloc.return_date <= through))]
     lid = get_existing_ledger_id(db, account_id)
-    if not purchase and lid is not None:
-        refs.append(original.id.in_(select(models.SaleReturn.original_order_id).filter(
-            models.SaleReturn.ledger_id == lid,
-            models.SaleReturn.return_date_l1 < end_exclusive,
+    if lid is not None:
+        doc = models.PurchaseReturn if purchase else models.SaleReturn
+        refs.append(original.id.in_(select(doc.original_order_id).filter(
+            doc.ledger_id == lid,
+            doc.return_date_l1 < end_exclusive,
         )))
     order_query = db.query(original).filter(
         original.account_id == account_id, getattr(original, cfg["partner_key"]) == partner_id,

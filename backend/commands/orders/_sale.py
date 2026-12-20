@@ -24,7 +24,7 @@ from services.receivable_status import (
 )
 from schemas.order import NoInvoiceSaleItem
 from ._no_invoice_sale import needs_explicit_sale_rate, prepare_sale_lines
-from services.return_allocation import allocate_return
+from services.return_allocation import new_return_source, allocate_return
 from services.taxpayer_history import resolve_identity_record
 from lineage import writes
 from operation_result import EntityType
@@ -409,8 +409,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         return_date_l1=return_dt,
         reason=reason,
     )
-    db.add(sale_return)
-    db.flush()
+    ref = new_return_source(db, sale_return, EntityType.SALE_RETURN)
     for line in return_lines:
         db.add(models.SaleReturnItem(return_id=sale_return.id, **line))
     db.flush()
@@ -422,6 +421,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
             order_type=EntityType.SALE_ORDER.value,
             order_id=order.id,
             product_id=plan["product_id"],
+            return_type=EntityType.SALE_RETURN.value,
             return_id=sale_return.id,
             return_date=return_dt.date(),
             quantity=plan["quantity"],
@@ -457,18 +457,20 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     order.return_tax_info = tax_info
     cost_return = cost_return.quantize(Q2, rounding=ROUND_HALF_UP)
 
-    post_journal(db, account_id, EntityType.SALE_RETURN.value, {
+    move = post_journal(db, account_id, EntityType.SALE_RETURN.value, {
         "partner_id": order.customer_id or 0,
         "total_with_tax": total_with_tax_ret,
         "total_without_tax": total_without_tax_ret,
         "tax_amount": tax_amount_ret,
         "cost_return": cost_return,
         "taxpayer_type": taxpayer_type,
-        "source_model": EntityType.SALE_RETURN.value,
-        "source_id": sale_return.id,
+        "source_model": ref.source_type,
+        "source_id": ref.source_id,
         "date": return_date,
     })
 
+    sale_return.move_id = move.id
+    sale_return.status = move.state
     emit("sale_order.returned", db=db, account_id=account_id, order=order,
          operator=operator, return_amount=total_with_tax_ret,
          log_action="return",

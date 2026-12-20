@@ -200,7 +200,7 @@ def test_partial_red_return_only_reverses_mapped_line_and_once(client, db):
     assert [(row.product_id, row.quantity_l1) for row in moves] == [
         (products[0], Decimal('-1'))]
     reverse_count = db.query(AccountMove).filter(
-        AccountMove.source_type == 'purchase_return').count()
+        AccountMove.move_type == 'purchase_return', AccountMove.source_type == 'invoice').count()
 
     second = _reverse(client, original.id, red_id)
     # 二次冲红实测是 422 + VALIDATION_ERROR（「该红字发票已冲红，不能重复冲红」）；
@@ -213,7 +213,7 @@ def test_partial_red_return_only_reverses_mapped_line_and_once(client, db):
         StockMove.source_type == 'purchase_order_reversal',
     ).count() == len(moves)
     assert db.query(AccountMove).filter(
-        AccountMove.source_type == 'purchase_return').count() == reverse_count
+        AccountMove.move_type == 'purchase_return', AccountMove.source_type == 'invoice').count() == reverse_count
 
 
 def test_two_partial_red_invoices_mark_original_only_after_full_coverage(client, db):
@@ -238,7 +238,7 @@ def test_two_partial_red_invoices_mark_original_only_after_full_coverage(client,
     assert db.get(Invoice, original.id).is_reversed is True
 
     moves = db.query(AccountMove).filter(
-        AccountMove.source_type == 'purchase_return',
+        AccountMove.move_type == 'purchase_return', AccountMove.source_type == 'invoice',
         AccountMove.source_id.in_([first_id, second_id]),
     ).all()
     assert len(moves) == 2
@@ -598,7 +598,7 @@ def test_cross_period_return_posts_at_change_date(client, db):
     red = db.get(Invoice, red_id)
     assert red.booked_date_l1 == date(2026, 1, 10)
     move = db.query(AccountMove).filter(
-        AccountMove.source_type == 'purchase_return',
+        AccountMove.move_type == 'purchase_return', AccountMove.source_type == 'invoice',
         AccountMove.source_id == red_id,
     ).one()
     assert move.date_l1 == date(2026, 1, 10)
@@ -807,7 +807,7 @@ def test_two_line_red_reverses_tax_and_stock_per_mapped_blue_line(client, db):
         (products[0], Decimal('-1')), (products[1], Decimal('-1'))])
 
     move = db.query(AccountMove).filter(
-        AccountMove.source_type == 'purchase_return',
+        AccountMove.move_type == 'purchase_return', AccountMove.source_type == 'invoice',
         AccountMove.source_id == red_id,
     ).order_by(AccountMove.id.desc()).first()
     assert move is not None

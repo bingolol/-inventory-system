@@ -1,19 +1,5 @@
-"""红票级联凭证来源引用迁移（#337，默认 dry-run）。
-
-历史红字级联凭证把事实来源写成 sale_return + 红票 id；新口径凭证来源写
-invoice（发票族）+ 红票 id（_red_cascade / _cascade 红票冲销写点）。本迁移把
-存量里「source_type=sale_return 且 source_id 是红票主键」的凭证对齐到新口径：
-- 动机一（票号反查）：trace 票面映射按 source_type+source_id 反查原表，发票族
-  映射才能取到红票票号（reports/engine._biz_facts_index）；
-- 动机二（幂等键一致）：post_journal 以 (source_model, source_id) 做重复过账
-  防御（finance_integration），口径不齐会让同一张红票重建出第二张凭证。
-
-判定规则（只读审计）：
-- reclassify：source_id 在 invoices 表且 is_red_invoice=1（红票）→ 改 invoice；
-- retained：source_id 不在 invoices 表（退货操作的合成时间戳键，不指向任何
-  单据表，另有语义，保持 sale_return，票面反查落显式缺口）；
-- blocker：source_id 在 invoices 表但不是红票（蓝票撞号，语义不清，必须停下
-  人工核对，不能靠改类型改变经济含义）。
+"""退货凭证来源审计。只有同账簿、同方向、记账日与含税金额一致且无竞争来源
+的红票才可逐行确认。真实退货单保留，孤立标识列缺口，证据冲突阻断。
 
 安全边界：
 - 默认只读审计 + 输出计划，不写库；
@@ -31,12 +17,11 @@ from pathlib import Path
 
 from migrations.immutable_triggers import _immutable_update_triggers
 
-MOVE_SOURCE_TYPE_OLD = "sale_return"
 MOVE_SOURCE_TYPE_NEW = "invoice"
 
 
 def audit_voucher_source(db_path: str | Path) -> dict:
-    """只读审计一个 SQLite 库的 sale_return 凭证来源。"""
+    """只读审计一个 SQLite 库的退货凭证来源。"""
     path = Path(db_path)
     if not path.exists():
         raise FileNotFoundError(f"数据库不存在：{path}")
@@ -54,36 +39,46 @@ def _audit_connection(con: sqlite3.Connection, db_path: str) -> dict:
             """
             select am.id as move_id, am.ledger_id, am.name as move_name,
                    am.move_type, am.date_l1, am.state, am.source_id,
-                   am.is_reversal
-            from account_moves am
-            where am.source_type = 'sale_return'
-            order by am.id
+                   am.is_reversal, am.source_type, i.invoice_no, i.id AS iid,
+                   coalesce(pr.id, sr.id) AS doc_id, coalesce(pr.move_id, sr.move_id) AS linked,
+                   (i.is_red_invoice = 1 AND i.direction = CASE am.source_type
+                       WHEN 'purchase_return' THEN 'in' ELSE 'out' END
+                    AND am.move_type = am.source_type AND i.booked_date_l1 = am.date_l1
+                    AND abs(i.amount_with_tax_l1) = am.amount_total_l2
+                    AND am.is_reversal = 0 AND am.state = 'posted'
+                    AND NOT EXISTS (SELECT 1 FROM account_moves other
+                        WHERE other.ledger_id = am.ledger_id AND other.source_id = am.source_id
+                        AND other.source_type IN ('invoice', am.source_type)
+                        AND other.id != am.id AND other.is_reversal = 0)) AS unique_red
+            FROM account_moves am
+            LEFT JOIN ledgers l ON l.id = am.ledger_id
+            LEFT JOIN invoices i ON i.id = am.source_id AND i.account_id IN
+                (SELECT id FROM accounts WHERE code = l.code)
+            LEFT JOIN purchase_returns pr ON am.source_type = 'purchase_return'
+                AND pr.id = am.source_id AND pr.ledger_id = am.ledger_id
+            LEFT JOIN sale_returns sr ON am.source_type = 'sale_return'
+                AND sr.id = am.source_id AND sr.ledger_id = am.ledger_id
+            WHERE am.source_type IN ('sale_return','purchase_return')
+            ORDER BY am.id
             """
         )
     ]
-    invoice_ids = sorted({row["source_id"] for row in rows if row["source_id"]})
-    invoices = {}
-    if invoice_ids:
-        placeholders = ",".join("?" for _ in invoice_ids)
-        for row in con.execute(
-            "select id, invoice_no, direction, is_red_invoice "
-            f"from invoices where id in ({placeholders})",
-            invoice_ids,
-        ):
-            invoices[row["id"]] = dict(row)
-
     lines = []
     for row in rows:
-        invoice = invoices.get(row["source_id"]) if row["source_id"] else None
-        if invoice is None:
-            classification, reason = "retained", (
-                "source_id 不在发票表：退货操作的合成键，不指向单据表，保持 sale_return")
-        elif invoice["is_red_invoice"]:
-            classification, reason = "reclassify", (
-                f"source_id 是红票 {invoice['invoice_no']}，凭证事实来源是红票本身")
+        gap = False
+        if row["doc_id"] is not None:
+            if row["linked"] == row["move_id"] or (
+                    row["linked"] is None and row["iid"] is None):
+                classification, reason = "retained", "同账簿退货单已存在"
+            else:
+                classification, reason = "blocker", "退货单与凭证或发票证据冲突"
+        elif row["iid"] is None:
+            classification, reason = "retained", "来源缺口：无对应退货单或同账簿发票"
+            gap = True
+        elif row["unique_red"]:
+            classification, reason = "reclassify", "同账簿红票方向、记账日和金额唯一匹配"
         else:
-            classification, reason = "blocker", (
-                f"source_id 指向非红字发票 {invoice['invoice_no']}，语义不清，人工核对")
+            classification, reason = "blocker", "红票证据不足或已有同来源凭证，请人工核对"
         lines.append({
             "move_id": row["move_id"],
             "ledger_id": row["ledger_id"],
@@ -91,10 +86,11 @@ def _audit_connection(con: sqlite3.Connection, db_path: str) -> dict:
             "move_type": row["move_type"],
             "date": str(row["date_l1"]) if row["date_l1"] is not None else None,
             "state": row["state"],
-            "source_model": MOVE_SOURCE_TYPE_OLD,
+            "source_model": row["source_type"],
+            "source_gap": gap or classification == "blocker",
             "source_id": row["source_id"],
             "is_reversal": bool(row["is_reversal"]),
-            "invoice_no": invoice["invoice_no"] if invoice else None,
+            "invoice_no": row["invoice_no"],
             "classification": classification,
             "reason": reason,
         })
@@ -108,11 +104,13 @@ def _audit_connection(con: sqlite3.Connection, db_path: str) -> dict:
         "retained": buckets["retained"],
         "blocker": buckets["blocker"],
         "summary": {
-            "sale_return_moves": len(lines),
+            "sale_return_moves": sum(r["source_model"] == "sale_return" for r in lines),
+            "purchase_return_moves": sum(r["source_model"] == "purchase_return" for r in lines),
+            "source_gaps": sum(r["source_gap"] for r in lines),
             "reclassify": len(buckets["reclassify"]),
             "retained": len(buckets["retained"]),
             "blocker": len(buckets["blocker"]),
-            "clean": not buckets["blocker"],
+            "clean": not any(r["source_gap"] for r in lines),
         },
     }
 
@@ -164,8 +162,17 @@ def apply_plan(db_path: str | Path, plan: dict) -> dict:
     trg_name, trg_sql = trigger
     path = Path(db_path)
     con = sqlite3.connect(str(path))
+    con.row_factory = sqlite3.Row
     try:
         with con:
+            con.execute("BEGIN IMMEDIATE")
+            live = _audit_connection(con, str(path))
+            if live["blocker"] or live["reclassify"] != [
+                    {k: v for k, v in item.items() if k != "confirmed"}
+                    for item in plan["reclassify"]]:
+                raise ValueError("凭证来源证据已变化，请重新审计")
+            if not plan["reclassify"]:
+                return {"reclassified_moves": 0}
             con.execute(f"DROP TRIGGER IF EXISTS {trg_name}")
             reclassified = 0
             for item in plan["reclassify"]:
@@ -175,7 +182,7 @@ def apply_plan(db_path: str | Path, plan: dict) -> dict:
                     "update account_moves set source_type = ? "
                     "where id = ? and source_type = ? and source_id = ?",
                     (MOVE_SOURCE_TYPE_NEW, item["move_id"],
-                     MOVE_SOURCE_TYPE_OLD, item["source_id"]),
+                     item["source_model"], item["source_id"]),
                 )
                 reclassified += cur.rowcount
             con.execute(trg_sql)
@@ -185,12 +192,13 @@ def apply_plan(db_path: str | Path, plan: dict) -> dict:
 
 
 def rollback_sql(plan: dict) -> list[str]:
-    move_ids = ",".join(str(item["move_id"]) for item in plan["reclassify"])
     statements = []
-    if move_ids:
-        statements.append(
-            "UPDATE account_moves SET source_type = 'sale_return' "
-            f"WHERE id IN ({move_ids});")
+    for source in ("sale_return", "purchase_return"):
+        move_ids = ",".join(str(int(item["move_id"])) for item in plan["reclassify"]
+                            if item["source_model"] == source)
+        if move_ids:
+            statements.append(f"UPDATE account_moves SET source_type = '{source}' "
+                              f"WHERE id IN ({move_ids});")
     statements.append("-- 或直接恢复执行前备份的 database 及 -wal/-shm 文件")
     return statements
 
