@@ -16,13 +16,13 @@ from schemas import IncomeTaxReport
 from account_dep import get_account_id
 from utils import _d, Q2
 from utils.period import quarter_bounds
-from utils.price import minus, ROUND_HALF_UP
+from utils.price import ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from services.report_statements import read_income_statement
 from policy.entity_profile import build_profile
 from policy.qualification import resolve_filing_qualification
 from services.taxpayer_history import resolve_identity_for_period
-from services.report_reads import require_report_field
+from services.report_reads import income_tax_base, require_report_field
 from policy.policy_engine import calculate_income_tax as policy_income_tax
 
 router = APIRouter()
@@ -47,15 +47,10 @@ def _calc_accounting_caliber(db: Session, account_id: int, start_date: datetime,
         (end_date - timedelta(days=1)).strftime("%Y-%m-%d")
     )
 
-    revenue = _d(require_report_field(is_data, "revenue", "利润表营业收入"))
-    cost = _d(require_report_field(is_data, "cost_of_goods_sold", "利润表营业成本"))
-    tax_surcharge = _d(require_report_field(is_data, "tax_surcharges", "利润表税金及附加"))
-    operating_expenses = minus(
-        require_report_field(is_data, "total_operating_expenses", "利润表营业费用合计"), tax_surcharge)
+    revenue, cost, tax_surcharge, operating_expenses, gross_profit_total = income_tax_base(is_data)
     gross_profit = _d(require_report_field(is_data, "gross_profit", "利润表营业毛利"))
     non_operating_income = _d(require_report_field(is_data, "non_operating_income", "利润表营业外收入"))
     non_operating_expense = _d(require_report_field(is_data, "non_operating_expense", "利润表营业外支出"))
-    gross_profit_total = _d(require_report_field(is_data, "gross_profit_total", "利润表利润总额"))
 
     return {
         "revenue": revenue,

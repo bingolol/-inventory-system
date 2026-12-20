@@ -64,34 +64,48 @@ def compute_carry_forward(db, account, start_date, profile=None):
         profile = load_profile(db, account.id, ref_date=start_date.date())
     if profile.vat_type != "general":
         return Decimal("0")
-    prev_end = start_date - timedelta(seconds=1)
-    ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
-    if not ledger:
-        return Decimal("0")
-    def _deb(code, cutoff):
-        r = db.query(sqlfunc.coalesce(sqlfunc.sum(AccountMoveLine.debit_l2), 0)).join(
-            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
-        ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id).filter(
-            LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == code,
-            AccountMove.state == "posted",
-            AccountMove.date_l1 <= cutoff).scalar()
-        return _d(r)
-    def _crd(code, cutoff):
-        r = db.query(sqlfunc.coalesce(sqlfunc.sum(AccountMoveLine.credit_l2), 0)).join(
-            LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id
-        ).join(AccountMove, AccountMoveLine.move_id == AccountMove.id).filter(
-            LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == code,
-            AccountMove.state == "posted",
-            AccountMove.date_l1 <= cutoff).scalar()
-        return _d(r)
-    prev_input = _deb(VAT_INPUT, prev_end) - _crd(VAT_INPUT, prev_end)
-    prev_output = _crd(VAT_OUTPUT, prev_end) - _deb(VAT_OUTPUT, prev_end)
-    # 转出未交增值税（222106）是「应交增值税」明细的借方：已缴的属期把它转出后，
-    # 留抵余额必须把它加回，否则每个有应纳的月份都会把留抵少算一笔（GT-D01）。
-    # 口径与资产负债表 _vat_net（VAT_INPUT + VAT_UNPAID_TRANSFER 取净借方）一致。
-    prev_transfer_out = _deb(VAT_UNPAID_TRANSFER, prev_end) - _crd(VAT_UNPAID_TRANSFER, prev_end)
-    return max(prev_input - prev_output + prev_transfer_out, Decimal("0")).quantize(
-        Q2, rounding=ROUND_HALF_UP)
+    from crud.finance._snapshot import LedgerSnapshot
+    snapshot = LedgerSnapshot(db, account.id, bs_cutoff=start_date - timedelta(seconds=1))
+    return opening_vat_credit(snapshot, start_date)
+
+
+def opening_vat_credit(snapshot, start):
+    """截至所属段前一日，转出未交的借方已抵销历史应纳额。"""
+    cutoff = start - timedelta(seconds=1)
+    credit = (snapshot.bal_at(VAT_INPUT, cutoff)
+              + snapshot.bal_at(VAT_UNPAID_TRANSFER, cutoff)
+              - snapshot.crd_at(VAT_OUTPUT, cutoff))
+    return max(credit, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def calculate_vat_segment(db, account, start, segment):
+    """按所属段身份和起始日取留抵、选政策。申报单一属期传入整段汇总。"""
+    from policy.policy_engine import calculate_vat
+
+    profile = segment["profile"]
+    carry = compute_carry_forward(db, account, start, profile)
+    result = calculate_vat(
+        profile=profile, total_revenue_l1=segment["output_total"],
+        input_tax_l1=segment["input_tax_l1"], output_tax_l1=segment["output_tax_l1"],
+        ordinary_revenue=segment["ordinary_revenue"],
+        special_revenue_1pct=segment["special_revenue_1pct"],
+        special_revenue_3pct=segment["special_revenue_3pct"],
+        carry_forward_l1=carry, ref_date=start.date(),
+    )
+    return carry, result
+
+
+def vat_segments(db, account, agg):
+    """同一期间逐段计算，报表、向导共用应纳额和留抵合计。"""
+    segments = []
+    payable = Decimal("0")
+    credit = Decimal("0")
+    for segment in agg["segments"]:
+        carry, result = calculate_vat_segment(db, account, segment["start"], segment)
+        payable += result.tax_payable
+        credit += carry
+        segments.append((segment, result))
+    return payable, credit, segments
 
 
 def compute_vat_transfer_out_ytd(db, account_id, year, quarter):
@@ -616,7 +630,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     end_date_str = (end_date_exclusive - timedelta(days=1)).strftime("%Y-%m-%d")
 
     # 会计准则口径：直接复用利润表，与 /api/income-tax-report 一致。
-    from services.report_reads import require_report_field
+    from services.report_reads import income_tax_base
     from services.report_statements import read_income_statement
     is_data = read_income_statement(
         db, account_id,
@@ -624,14 +638,8 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
         end_date_str
     )
 
-    # 五个底数键缺键即抛 TRUTH_SOURCE_FIELD_MISSING，与 /api/income-tax-report 同口径：
-    # 折 0 会把「不知道」当成「为零」算出一张假的预缴表（AP-7.3）。
-    operating_revenue = _d(require_report_field(is_data, "revenue", "利润表营业收入"))
-    operating_cost = _d(require_report_field(is_data, "cost_of_goods_sold", "利润表营业成本"))
-    tax_and_surcharge = _d(require_report_field(is_data, "tax_surcharges", "利润表税金及附加"))
-    operating_expenses = (_d(require_report_field(
-        is_data, "total_operating_expenses", "利润表营业费用合计")) - tax_and_surcharge)
-    gross_profit = _d(require_report_field(is_data, "gross_profit_total", "利润表利润总额"))
+    operating_revenue, operating_cost, tax_and_surcharge, operating_expenses, gross_profit = (
+        income_tax_base(is_data))
 
     # 实际利润额（简化，不考虑纳税调整）
     actual_profit = gross_profit

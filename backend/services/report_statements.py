@@ -23,8 +23,8 @@ from operation_result import EntityType
 from reports.dsl import Field
 from reports.engine import ReportEngine
 from reports.reconcile import (
-    ReportReconciliation, independent_ledger_profit, values_for_reconcile)
-from services.report_reads import require_ledger_for_reports, require_report_field
+    EvidenceIdentity, ReportReconciliation, independent_ledger_profit, values_for_reconcile)
+from services.report_reads import balance_difference, require_ledger_for_reports, require_report_field
 from utils import Q2, end_of_day, to_decimal
 from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 
@@ -239,17 +239,7 @@ def read_balance_sheet(
     result, snapshot = _execute(
         db, account_id, BALANCE_SHEET, window, trace=trace, source_mode=source_mode)
 
-    # 平衡读数的两个金额键缺键即抛 TRUTH_SOURCE_FIELD_MISSING，不折 0——
-    # 折 0 会让界面拿到 balanced=True 的假结论。
-    ta_raw = require_report_field(result, "total_assets", "资产负债表资产总计")
-    tle_raw = require_report_field(
-        result, "total_liabilities_and_equity", "资产负债表负债与权益合计")
-    # trace 与 BOTH 口径下引擎返回 {"value": ...} 嵌套读数，其余口径返回标量。
-    nested_readings = trace or source_mode == ReportSourceMode.BOTH
-    total_assets = ta_raw["value"] if nested_readings else ta_raw
-    total_liabilities_and_equity = tle_raw["value"] if nested_readings else tle_raw
-    diff = (to_decimal(total_assets) - to_decimal(total_liabilities_and_equity)).quantize(
-        Q2, rounding=ROUND_HALF_UP)
+    diff = balance_difference(result, check_total=True)
     result["balanced"] = abs(diff) < MONEY_TOLERANCE
 
     gaps = _collect_statement_gaps(snapshot)
@@ -259,6 +249,10 @@ def read_balance_sheet(
     if reconcile:
         _attach_reconciliation(
             result, db, snapshot, BALANCE_SHEET, "balance_sheet", source_mode)
+        # 同一张表的加总不进入独立字段对账计数。
+        result["_reconciliation"]["balance_check"] = {
+            "identity": EvidenceIdentity.SELF_EVIDENT, "matched": result["balanced"],
+        }
     return result
 
 
@@ -345,7 +339,7 @@ def read_cash_flow_statement(
     由 `cash_flow_credibility` 在同一快照上产出。这是 legacy CF 生成器的替代，
     出口键名不变，路由/会计检查/trace 不需要改消费侧。
     """
-    from reports.cash_flow_credibility import cash_flow_credibility, cash_flow_values
+    from reports.cash_flow_credibility import cash_flow_credibility
     from reports.cash_flow_lines import CASH_FLOW_ITEMS
     from reports.definitions.cash_flow import CASH_FLOW
 
@@ -354,10 +348,9 @@ def read_cash_flow_statement(
     start = _as_datetime(start_date, day_end=False)
     end = _as_datetime(end_date, day_end=True)
     window = StatementWindow(bs_cutoff=end, period_start=start, period_end=end)
-    raw, snapshot = _execute(
+    values, snapshot = _execute(
         db, account_id, CASH_FLOW, window, trace=False,
         source_mode=ReportSourceMode.INVOICE, confirmed_classification_only=True)
-    values = cash_flow_values(snapshot, values=raw)
 
     def amount(key: str):
         return to_decimal(require_report_field(values, key, f"现金流量表 {key}")).quantize(
@@ -365,8 +358,7 @@ def read_cash_flow_statement(
 
     net_cash_flow = amount("net_cash_flow")
     beginning_cash = amount("beginning_cash")
-    credibility = cash_flow_credibility(
-        snapshot, net_cash_flow, beginning_cash=beginning_cash)
+    credibility = cash_flow_credibility(snapshot, values)
     return {
         "period": f"{start.strftime('%Y-%m-%d')} 至 {end.strftime('%Y-%m-%d')}",
         "operating_activities": {

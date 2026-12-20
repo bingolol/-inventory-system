@@ -323,9 +323,16 @@ class TestDraftStructuralContract:
     ])
     def test_snapshot_construction_count(self, db, book, report_type, report_date, expected):
         import crud.finance.cwbb_xqykjzz as module
-        with patch.object(module, "LedgerSnapshot", wraps=module.LedgerSnapshot) as snapshot:
+        import crud.finance._snapshot as snapshots
+        import services.report_metrics as metrics
+        # 底稿直接创建期间快照，期初快照由 opening_view 创建，两处共用同一计数。
+        with patch.object(module, "LedgerSnapshot", wraps=module.LedgerSnapshot) as snapshot, \
+                patch.object(snapshots, "LedgerSnapshot", snapshot), \
+                patch.object(metrics, "LedgerSnapshot", wraps=metrics.LedgerSnapshot) as assets:
             _cwbb(db, report_type, report_date)
         assert snapshot.call_count == expected
+        # 已结束季度的资产指标每季另读期初、期末各一次。
+        assert assets.call_count == (8 if report_type == "annual" else 4)
 
     @pytest.fixture
     def client(self, db, book, monkeypatch):

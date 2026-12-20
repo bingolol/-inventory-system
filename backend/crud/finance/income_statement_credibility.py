@@ -63,40 +63,41 @@ def _confirmed_expense_details(db: Session, account_id: int, ledger: Ledger,
     return {'amounts': totals, 'unknown': unknown}
 
 
-def _bank_financial_details(db, account_id, ledger, start_dt, end_dt):
+def bank_financial_details(db, account_id, ledger, start_dt, end_dt, codes=(FINANCIAL_EXPENSES,)):
     """按已确认银行业务识别利息及手续费，不从描述或商品名称猜分类。"""
     if ledger is None:
-        return {'interest_net_expense': Decimal('0'), 'classified_financial_net': Decimal('0'), 'source_move_ids': []}
+        return {'interest_net_expense': Decimal('0'), 'classified_financial_net': Decimal('0'), 'source_move_ids': [], 'interest_lines': {}}
     origin = aliased(AccountMove)
     rows = db.query(AccountMoveLine.debit_l2, AccountMoveLine.credit_l2,
-        models.BankTransaction.transaction_type, AccountMove.id).join(
+        models.BankTransaction.transaction_type, AccountMove.id, AccountMoveLine.id).join(
         AccountMove, AccountMoveLine.move_id == AccountMove.id).join(
         LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).join(
         origin, origin.id == case((AccountMove.is_reversal == True, AccountMove.reversed_entry_id), else_=AccountMove.id)).join(
         models.BankTransaction, models.BankTransaction.id == origin.source_id).filter(
         AccountMove.ledger_id == ledger.id, origin.ledger_id == ledger.id,
-        LedgerAccount.ledger_id == ledger.id, LedgerAccount.code == FINANCIAL_EXPENSES,
+        LedgerAccount.ledger_id == ledger.id, LedgerAccount.code.in_(codes),
         origin.source_type == EntityType.BANK_ENTRY.value, models.BankTransaction.account_id == account_id,
         AccountMove.date_l1 >= start_dt.date(), AccountMove.date_l1 <= end_dt.date(),
         AccountMove.state == "posted",
     ).all()
-    interest = Decimal('0')
+    interest = {}
     classified = Decimal('0')
     ids = set()
-    for debit, credit, direction, move_id in rows:
+    for debit, credit, direction, move_id, line_id in rows:
         net = signed_by_side(_d(debit), _d(credit), "debit")
         classified += net
-        if direction == 'inflow':
-            interest += net
+        if direction == 'inflow' and net:
+            interest[line_id] = net
         ids.add(move_id)
-    return {'interest_net_expense': interest.quantize(Q2, rounding=ROUND_HALF_UP),
+    return {'interest_lines': interest,
+            'interest_net_expense': sum(interest.values(), Decimal('0')).quantize(Q2, rounding=ROUND_HALF_UP),
             'classified_financial_net': classified.quantize(Q2, rounding=ROUND_HALF_UP), 'source_move_ids': sorted(ids)}
 
 
 def income_statement_credibility(snapshot: LedgerSnapshot, values: dict) -> dict:
     """利润表金额之外的分类缺口与已确认来源，不重新计算报表金额。"""
     start, end = snapshot.window_start, snapshot.window_end
-    financial = _bank_financial_details(
+    financial = bank_financial_details(
         snapshot.session, snapshot.account_id, snapshot.ledger, start, end)
     expense = _confirmed_expense_details(
         snapshot.session, snapshot.account_id, snapshot.ledger, start, end)

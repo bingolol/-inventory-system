@@ -97,18 +97,11 @@ class TestBalanceSheetCheckThreeStates:
         assert out["missing_fields"] == []
         assert any("资产负债表不平衡" in text for text in out["violations"])
 
-    def test_zero_value_none_is_not_key_present_path(self, monkeypatch):
-        """值为 None（键在但取不到数）也不产出假平衡：折进 Decimal('None')
-        会被既有异常分支判为生成失败，结论仍不得是 valid=True。
-
-        只断 `valid is False` 时，任何别的异常降到 valid=False 也满足；
-        这里钉住「走的是生成失败分支」（返回体里没有 missing_fields 键，
-        且 violations 提到生成失败），才区分得出「缺键三态」与「意外异常」。
-        """
+    def test_null_equity_is_named_as_a_gap(self, monkeypatch):
+        """键存在但值为空仍须点名缺口，不得给出平衡结论。"""
         out = self._check_with(monkeypatch, {**FULL_BS, "total_equity": None})
         assert out["valid"] is False
-        # 生成失败分支不产出 missing_fields（那是缺键三态才有的）
-        assert "missing_fields" not in out, out
+        assert out["missing_fields"] == ["total_equity"]
         assert out["violations"], out
 
 
@@ -234,3 +227,31 @@ class TestIncomeTaxCaliberRaisesOnMissingKey:
         payload = {**FULL_TAX_IS, "total_operating_expenses": Decimal("0.00")}
         out = self._calc(monkeypatch, payload)
         assert out["operating_expenses"] == Decimal("-10.00")
+
+
+@pytest.mark.parametrize("key", [
+    "revenue", "cost_of_goods_sold", "tax_surcharges", "total_operating_expenses", "gross_profit_total",
+])
+@pytest.mark.parametrize("absent", [True, False])
+def test_income_tax_consumers_reject_missing_or_null_base(db, monkeypatch, key, absent):
+    from accounting_guide import tax_modules
+    from crud.finance.tax_declarations import generate_income_tax_prepayment
+    from services import report_statements
+    from tests.factories import ensure_default_account
+
+    account = ensure_default_account(db)
+    data = dict(FULL_TAX_IS)
+    if absent:
+        del data[key]
+    else:
+        data[key] = None
+    for module in (tax_modules, income_tax_router, report_statements):
+        monkeypatch.setattr(module, "read_income_statement", lambda *a, **kw: data)
+    args = db, account.id, datetime(2026, 1, 1), datetime(2026, 4, 1)
+    for call in (lambda: income_tax_router._calc_accounting_caliber(*args),
+                 lambda: generate_income_tax_prepayment(db, account.id, 2026, 1),
+                 lambda: tax_modules.build_module_income_tax(*args, None)):
+        with pytest.raises(BusinessError) as exc:
+            call()
+        assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+        assert exc.value.data["field"] == key

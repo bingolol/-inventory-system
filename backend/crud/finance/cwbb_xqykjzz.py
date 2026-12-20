@@ -202,7 +202,7 @@ def generate_cwbb_xqykjzz(
 
     sn_end = LedgerSnapshot(db, account_id, bs_cutoff=end_dt,
                             period_start=opening_dt, period_end=end_dt)
-    sn_start = LedgerSnapshot(db, account_id, bs_cutoff=opening_dt, opening_at=opening_dt)
+    sn_start = sn_end.opening_view
     bs_end_trace = _read(BALANCE_SHEET, sn_end.balance_sheet_view(), trace=True)
     bs_start_trace = _read(BALANCE_SHEET, sn_start, trace=True)
     bs_end = {key: entry['value'] for key, entry in bs_end_trace.items()}
@@ -245,14 +245,8 @@ def generate_cwbb_xqykjzz(
     # 现金流量表只认「确认分类」：推断出来的分类不入金额，未确认流水由
     # classification_issues 显式暴露。与可信度模块、底稿行取数同一口径。
     cf_cumulative = _read(CASH_FLOW, sn_end, confirmed_only=True)
-    # 期初现金以独立资产负债表为准；CASH_FLOW 的 OPENING 键未接上当前模型列名。
-    cf_cumulative['beginning_cash'] = bs_start['monetary_funds']
-    cf_cumulative['ending_cash'] = (
-        bs_start['monetary_funds'] + cf_cumulative['net_cash_flow']
-    )
     cf_cumulative_credibility = cash_flow_credibility(
-        sn_end, cf_cumulative['net_cash_flow'],
-        beginning_cash=bs_start['monetary_funds'], ending_cash=bs_end['monetary_funds'])
+        sn_end, cf_cumulative, ledger_ending=bs_end['monetary_funds'])
 
     if report_type == 'annual':
         is_period = is_cumulative
@@ -262,33 +256,20 @@ def generate_cwbb_xqykjzz(
     else:
         sn_period = LedgerSnapshot(db, account_id, bs_cutoff=end_dt,
                                    period_start=period_start_dt, period_end=end_dt)
-        sn_period_start = LedgerSnapshot(db, account_id, bs_cutoff=period_start_dt,
-                                         opening_at=period_start_dt)
-        period_beginning = _read(BALANCE_SHEET, sn_period_start)['monetary_funds']
         is_period = _read(INCOME_STATEMENT, sn_period)
         is_period_credibility = income_statement_credibility(sn_period, is_period)
         cf_period = _read(CASH_FLOW, sn_period, confirmed_only=True)
-        cf_period['beginning_cash'] = period_beginning
-        cf_period['ending_cash'] = period_beginning + cf_period['net_cash_flow']
         cf_period_credibility = cash_flow_credibility(
-            sn_period, cf_period['net_cash_flow'],
-            beginning_cash=period_beginning, ending_cash=bs_end['monetary_funds'])
+            sn_period, cf_period, ledger_ending=bs_end['monetary_funds'])
 
     sn_prior = LedgerSnapshot(db, account_id, bs_cutoff=prior_end_dt,
                               period_start=prior_start_dt, period_end=prior_end_dt)
-    sn_prior_start = LedgerSnapshot(db, account_id, bs_cutoff=prior_start_dt,
-                                    opening_at=prior_start_dt)
-    prior_beginning = _read(BALANCE_SHEET, sn_prior_start)['monetary_funds']
     prior_ending = _read(
         BALANCE_SHEET, sn_prior.balance_sheet_view())['monetary_funds']
     is_prior = _read(INCOME_STATEMENT, sn_prior)
     is_prior_credibility = income_statement_credibility(sn_prior, is_prior)
     cf_prior = _read(CASH_FLOW, sn_prior, confirmed_only=True)
-    cf_prior['beginning_cash'] = prior_beginning
-    cf_prior['ending_cash'] = prior_beginning + cf_prior['net_cash_flow']
-    cf_prior_credibility = cash_flow_credibility(
-        sn_prior, cf_prior['net_cash_flow'],
-        beginning_cash=prior_beginning, ending_cash=prior_ending)
+    cf_prior_credibility = cash_flow_credibility(sn_prior, cf_prior, ledger_ending=prior_ending)
 
     def _bs_amount(data, line):
         """底稿资产负债表行取数：多键求和；display_abs 是官方表样展示口径（第19行）。"""

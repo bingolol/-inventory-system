@@ -575,7 +575,8 @@ class TestReconcileVerificationStatus:
         assert res.independent_count == 0
         assert res.self_evident_count == 0
         assert all(f.skipped for f in res.fields)
-        assert {f.skip_reason for f in res.fields} <= {"classifier", "aggregation"}
+        assert {f.key for f in res.fields if f.skip_reason == "opening"} == {"beginning_cash"}
+        assert {f.skip_reason for f in res.fields} == {"classifier", "aggregation", "opening"}
 
         # 状态判定：未验证，且兼容布尔不得再报「全匹配」
         assert res.status == "unverified"
