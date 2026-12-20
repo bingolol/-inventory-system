@@ -1,11 +1,13 @@
 """测试单文件入口的编排与 Fail-Closed 行为，不运行真账或 GUI。"""
 from contextlib import contextmanager
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import runpy
 import struct
+import sys
 import tempfile
 from types import ModuleType, SimpleNamespace
 import unittest
@@ -43,6 +45,19 @@ class WindowsPortableTests(unittest.TestCase):
         context = tempfile.TemporaryDirectory()
         self.addCleanup(context.cleanup)
         self.root = Path(context.name)
+
+    def test_cp1252_build_log_does_not_mask_success_in_parent_or_child(self):
+        with tempfile.TemporaryFile(mode="w+b") as raw:
+            with io.TextIOWrapper(raw, encoding="cp1252", errors="strict") as stream, \
+                    patch.object(sys, "stdout", stream), patch.object(sys, "stderr", stream):
+                portable.print_status("完成: 进销存.exe")
+                command = f'"{sys.executable}" -c "print(chr(21253))"'
+                build.run(command, cwd=self.root)
+                stream.flush()
+                stream.seek(0)
+                log = stream.read()
+        self.assertIn(r"\u5b8c\u6210: \u8fdb\u9500\u5b58.exe", log)
+        self.assertIn(r"\u5305", log)
 
     def test_portable_build_rejects_non_windows_before_any_work(self):
         with patch.object(build.sys, "platform", "linux"), \

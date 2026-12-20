@@ -56,12 +56,26 @@ class WindowsExecutableNameTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, patch.object(build, "DIST", td), \
                 patch.object(build, "ROOT", td), \
                 patch.dict("sys.modules", {"PyInstaller": pyinstaller_stub}):
+            executable = Path(td) / EXPECTED_EXE
+            old_executable = Path(td) / f"{STABLE_NAME}.exe"
+
             def package(*_args, **_kwargs):
-                (Path(td) / EXPECTED_EXE).touch()
+                executable.touch()
 
             with patch.object(build, "run", side_effect=package) as run:
                 build.run_pyinstaller()
             run.assert_called_once_with("pyinstaller inventory.spec", cwd=td)
+            self.assertTrue(executable.is_file(), "正常打包后必须存在精确名称的 Windows 主程序")
+
+            executable.unlink()
+
+            def package_old_name(*_args, **_kwargs):
+                old_executable.touch()
+
+            with patch.object(build, "run", side_effect=package_old_name):
+                with self.assertRaises(SystemExit) as failure:
+                    build.run_pyinstaller()
+            self.assertEqual(failure.exception.code, 1, "只生成旧名时不能报告打包成功")
 
     def test_portable_install_updates_target_without_renaming_managed_shortcut(self):
         with tempfile.TemporaryDirectory() as td, patch.object(build, "DIST", td), \

@@ -17,6 +17,23 @@ MANIFEST = "manifest.json"
 PE_X64 = 0x8664
 
 
+def print_status(message: str) -> None:
+    """可重定向的构建日志：保留目标编码，无法表示的字符以转义记录。"""
+    try:
+        print(message)
+    except UnicodeEncodeError as exc:
+        encoding = getattr(sys.stdout, "encoding", None) or exc.encoding
+        print(message.encode(encoding, errors="backslashreplace").decode(encoding))
+
+
+def configure_cli_output() -> None:
+    """保护 argparse 和入口错误在 Windows 旧代码页下的重定向输出。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="backslashreplace")
+
+
 def require_x64_exe(path: Path) -> None:
     """要求真实 Windows x64 PE，避免把 x86/ARM64 运行时混进 x64 包。"""
     try:

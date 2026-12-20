@@ -17,7 +17,7 @@ from urllib.request import ProxyHandler, build_opener
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from portable_support import MCP_EXE, require_x64_exe
+from portable_support import MCP_EXE, configure_cli_output, print_status, require_x64_exe
 from test_support.runtime import OwnedTestWorkspace
 
 
@@ -128,10 +128,11 @@ def smoke(exe):
                 raise RuntimeError("重启后账本实例身份改变。")
         if any(item.name != copied.name for item in drop.iterdir()):
             raise RuntimeError("运行时在被拷贝 exe 的旁边生成了文件。")
-    print("Windows 单文件冒烟通过：隔离账套、首页、MCP 握手与工具列表、重启身份一致；GUI 渲染仍需人工确认。")
+    print_status("Windows 单文件冒烟通过：隔离账套、首页、MCP 握手与工具列表、重启身份一致；GUI 渲染仍需人工确认。")
 
 
 if __name__ == "__main__":
+    configure_cli_output()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     args = parser.parse_args()
