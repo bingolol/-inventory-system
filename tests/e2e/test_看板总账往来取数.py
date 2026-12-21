@@ -139,12 +139,19 @@ def ar_ap_activity(client, account_id):
     sale_order_id = sale_data.get("related_order_id") or get_entity_id(sale.json())
     assert sale_order_id, f"未取到自动生成销售单ID：{sale.json()}"
 
+    bank = client.post("/api/bank-accounts", json={
+        "bank_name": "看板往来银行", "account_number": f"DSH-BANK-{tag}", "balance": 0,
+    })
+    assert bank.status_code in (200, 201), bank.text
+    bank_account_id = bank.json()["id"]
+
     receipt = client.post("/api/receipts", json={
         "receipt_method": 'company',
         "sale_order_id": sale_order_id,
         "amount": float(PARTIAL_RECEIPT),
         "receipt_date": date.today().isoformat(),
         "description": f"看板往来部分收款{tag}",
+        "bank_account_id": bank_account_id,
     })
     assert receipt.status_code in (200, 201), receipt.text
 
