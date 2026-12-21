@@ -5,26 +5,22 @@ import contextvars
 
 _gateway_authorized = contextvars.ContextVar('_gateway_authorized', default=False)
 
-"""AI 接口网关 — 规范接口白名单 + 403 硬拦截
+"""AI 接口网关 — 写请求硬拦截（仅放行前端 user）
 
-约束 AI Agent 只能调用"规范接口"，杜绝过度开发带来的多入口混乱：
-  - 同一业务能力的增/改/删，对 AI 只暴露 1 个规范端点（如发票创建只走 /quick）。
-  - 变体端点（已被合并的 /with-fixed-asset 等）对 AI 不再可调用。
+系统只接受两种写入口：前端界面（X-Operator: user）与 MCP 工具；AI 侧的 HTTP 写通道已关闭。
 
 拦截规则：
-  - GET / HEAD：查询全部放行
+  - 非写方法（GET/HEAD 等）：放行
+  - 基础设施前缀（_SKIP_PREFIXES，如 /api/auth、/api/bootstrap）：放行
   - 写操作（POST/PUT/DELETE/PATCH）：
+    · X-Operator: user → 放行（前端正常操作）
     · 无 X-Operator 头 → 403（curl 直调直接拒绝）
-    · X-Operator: user → 全部放行（前端正常操作）
-    · X-Operator: ai → 白名单校验：命中放行（带 state_after 包装）；否则 403
+    · 其他任何值（包括 ai）→ 403，并在 ai_instruction 里指路 MCP 工具
 
-设计意图：X-Operator 只作 AIGateway 的通道判定（user/ai），不再参与身份认定；
-身份一律来自 Bearer 令牌。前端发 user，AI Agent 设 ai 走白名单；
-脚本/curl 不设头时写操作直接 403。
+X-Operator 只作 AIGateway 的通道判定（user），不参与身份认定；身份一律来自 Bearer 令牌。
 
-白名单 AI_CAPABILITIES 是"唯一真相源"，同时驱动：
-  - 本中间件的放行判断
-  - GET /api/_ai/capabilities 发现接口的返回内容
+AI_CAPABILITIES 只是规范接口说明清单（供错误提示里的可用接口指路使用），不参与写请求放行；
+GET /api/_ai/capabilities 已改为下线说明，指向 MCP 的 tools/list。
 
 设计参考 confirm_middleware.py 的 ASGI 中间件模式。
 """
