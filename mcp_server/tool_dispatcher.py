@@ -1,22 +1,23 @@
 """Tool dispatcher — 桥接 MCP tool 调用与 backend commands 层
 
 职责:
-1. 创建数据库 Session
+1. 创建数据库 Session, 并在 finally 里关闭
 2. 设置写权限 contextvar (与 WritePermissionMiddleware 等价)
-3. 强制 operator='ai' 写入审计日志
+3. 默认注入 operator='ai' 写入审计日志
 4. 调用 commands.dispatch 执行业务命令
-5. commit / rollback + 关闭 Session
+5. 事务边界: execute_command 交给 dispatch 自带的一命令一事务 (成功提交、失败回滚);
+   run_commands / run_write 用 unit_of_work 自管共享事务 (作用域内 dispatch 沿用该提交点)
 6. BusinessError 透传为 MCP error, 不吞异常
 
-三个入口, 工具函数只做入参转换与结果整形, 不再自己开会话:
+四个入口, 工具函数只做入参转换与结果整形, 不再自己开会话:
 - execute_command: 走 commands 层的写操作 (真相源单据一律走这里)
 - run_commands: 同上, 但一个事务里跑多条命令 (一次业务动作要写两个对象时用)
-- run_write: 不走 commands 层的主数据写入 (商品/客户/供应商/银行账户),
-  自带事务与写权限
+- run_write: 不走 commands 层的辅助写入与预检落盘 (收件草稿、无票单据/收款封装、
+  开账基础资料、商品/客户/供应商单条建档), 自带事务与写权限
 - run_readonly: 只读查询, 不开写权限
 
 铁律:
-- 写操作只走 commands 层, 禁止 server 直接 UPDATE 真相源表
+- 真相源单据的写操作只走 commands 层, 禁止 server 直接 UPDATE 真相源表
 - operator 必须为 'ai' 以便审计追溯
 - 异常不吞, 全部透传给 agent
 """
@@ -147,10 +148,10 @@ def run_commands(fn, *, preview=None) -> Any:
 
 def run_write(fn, *args, expire_on_commit: bool = True, account_id=_ACCOUNT_UNSET,
               **kwargs) -> Any:
-    """执行不走 commands 层的主数据写入, 自带事务与写权限。
+    """执行不走 commands 层的辅助写入, 自带事务与写权限。
 
-    只给商品/客户/供应商/银行账户这类没有对应 Command 的主数据写入用;
-    真相源单据一律走 execute_command。
+    用于没有对应 Command 的辅助写入与预检落盘 (收件草稿、无票单据/收款封装、
+    开账基础资料、商品/客户/供应商单条建档); 真相源单据一律走 execute_command。
 
     :param fn: 接收 (db, account_id) 作为前两个参数的函数
     :param expire_on_commit: 是否在 commit 后过期 ORM 对象属性。默认 True 与

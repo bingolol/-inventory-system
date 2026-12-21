@@ -127,7 +127,7 @@ doc-type: reference
 
 | 中间件 | 拦截时机 | 职责 |
 |--------|---------|------|
-| `AIGatewayMiddleware` | ASGI 入口 | AI 白名单校验（`X-Operator==ai` 时按 `AI_CAPABILITIES` 列表拦截） |
+| `AIGatewayMiddleware` | ASGI 入口 | 写请求硬拦截：仅放行 `X-Operator: user`；无头或其他值（含 `ai`）一律 403 并指路 MCP |
 | `WritePermissionMiddleware` | ASGI 入口 | 给放行的写请求设 `SecureSession` 令牌 |
 | `ReadonlyMiddleware` | `dispatch` 阶段 | 拦截 DELETE/PUT 历史数据（发票/资产/费用/销售/采购/期初等 8 个端点） |
 | `ConfirmMiddleware` | ASGI 入口 | AI 危险操作返回 202 + confirm_token，5 分钟 TTL |
@@ -154,7 +154,7 @@ doc-type: reference
 | `financial_reports.py` | `/api/financial-reports` | `/balance-sheet`、`/income-statement`、`/cash-flow` |
 | `report_contract.py` | `/api` | `/report-fill-list`、`/report-warnings/translate`、`/report-explanations/draft`、`/report-trace`、`/report-versions/{id}/trace` |
 | `accounting_check.py` | `/api/accounting` | 会计准则约束检查（depreciation / amortization / vat / income-tax 等） |
-| `ai_capabilities.py` | `/api/_ai` | `GET /capabilities` AI 能力发现 |
+| `ai_capabilities.py` | `/api/_ai` | `GET /capabilities` 下线说明（`status: retired`，指向 MCP `tools/list`） |
 
 #### `commands/` — 命令模式写操作
 
@@ -213,9 +213,11 @@ doc-type: reference
 
 #### `engine_*.py` — 会计核算引擎子系统（14 个引擎）
 
+这 14 个 `engine_*.py` 与 `accounting_engine.py`、`cost_engine.py` 同放在 `backend/` 顶层：执行栈在 `.importlinter` 里同层登记（平铺名 `engine_*` 与 `backend.engine_*` 双节点），引擎群清单以 `backend/lineage/registry.py` 的 `SCOPES` 与 `backend/truth_source_scanner.py`（扫 `commands/` 与 `engine_*.py`）为权威；迁移进子包需同步改这三处，故保持顶层平铺（详见 [架构参考.md](架构参考.md#分层架构)）。
+
 | 文件 | 核心类 | 入口方法 |
 |------|--------|----------|
-| `accounting_engine.py` | `AccountingEngine`（纯计算，无 DB） | `calculate_invoice_amounts` / `calculate_depreciation_*` / `calculate_vat` / `calculate_income_tax` |
+| `accounting_engine.py` | `AccountingEngine`（纯计算，无 DB） | `calculate_invoice_amounts` / `calculate_return_amounts` / `calculate_depreciation_*` / `calculate_intangible_amortization`（增值税/所得税政策计算在 `policy/policy_engine.py`） |
 | `cost_engine.py` | 纯函数 | `weighted_average(total_qty, total_value)` / `straight_line_depreciation(original, useful_life, salvage_rate)` |
 | `engine_inventory.py` | `InventoryEngine` | `inbound` / `outbound`（返回 unit_cost）/ `force_outbound` / `force_inbound` / `reverse` |
 | `engine_finance.py` | `FinanceEngine` | `record_purchase` / `record_sale` / `reverse_purchase` / `reverse_sale`；身份策略走 `policy.entity_profile.vat_deduction_enabled`，税率 `_vat_rate(taxpayer_type)` |
