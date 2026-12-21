@@ -120,9 +120,13 @@ app.add_middleware(
 )
 
 # ── 安全中间件栈（从外到内执行）──
-#   1. AIGatewayMiddleware：白名单校验入口合法性
-#   2. WritePermissionMiddleware：给已放行的写请求设 SecureSession 令牌
-#   3. ConfirmMiddleware：对危险写操作做二次确认
+#   1. InstanceBindingMiddleware：拒绝缺少实例身份或目标错配的请求
+#   2. AuthGuardMiddleware：认证边界（Bearer 令牌）
+#   3. AIGatewayMiddleware：写请求硬拦截，仅放行 X-Operator: user
+#   4. WritePermissionMiddleware：给已放行的写请求设 SecureSession 写权限上下文
+#   5. ReadonlyMiddleware：只读拦截，阻止 DELETE/PUT 历史数据
+#   6. ConfirmMiddleware：仅拦截 X-Operator: ai 的危险路径（AI HTTP 写已关闭，经 HTTP 不再到达）
+#     现行不可逆操作确认闸在命令层 commands/confirmation.py（dispatch 落待确认记录）
 from middleware.confirm_middleware import ConfirmMiddleware
 from middleware.write_permission import WritePermissionMiddleware
 from middleware.readonly_middleware import ReadonlyMiddleware

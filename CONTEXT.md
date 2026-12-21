@@ -459,7 +459,7 @@ BS 利润公式：`收入 - 成本 - 期间费用 - 税金及附加 - 所得税 
 - 偿还金额 ≤ `remaining_amount`（amount - paid_amount），禁止超额偿还。
 - BS 报表 `total_current_liabilities` 必须包含 `other_payable`（2241 余额），否则资产与权益错配不平。
 - 偿还流程的多步原子性（实体写 + 总账 + 银行流水 + 状态更新）由 `unit_of_work(db)` 包裹，与 `expenses` / `payments` 路由模式一致，不走 Command 层。
-- AI 网关已对 4 个写接口开放（create/repay/reverse/reverse-repayment），`/reverse` 自动走 ConfirmMiddleware 二次确认。
+- AI 写操作一律走 MCP 工具（AI 侧 HTTP 写通道已关闭，HTTP 写请求只接受前端 `X-Operator: user`）；不可逆操作在命令层确认闸落待确认记录，由用户确认后带 `confirm_token` 重试才执行。
 
 ---
 

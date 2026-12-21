@@ -45,7 +45,7 @@ doc-type: reference
 - **数据分级 L1-L4**：字段后缀强制标注来源层级，禁止 L4 缓存作下游真相源
 - **金额精度**：`Decimal` + `round(2)`，`Money` 值对象封装运算
 - **价税分离**：`utils/price.py` 提供 `split`/`combine`/`quantize` 统一计算
-- **危险操作拦截**：`readonly_middleware` 403 + `confirm_middleware` 202 双层防护
+- **危险操作拦截**：`readonly_middleware` 403 拦历史数据改删；不可逆操作由命令层确认闸（`commands/confirmation.py`，dispatch 落待确认记录，带 `confirm_token` 重试）拦截
 - **真相源不可变**：5 张流水表（StockMove / AccountMove / 折旧/摊销/银行流水）双层防护（ORM `before_update` + SQLite `BEFORE UPDATE` 触发器）
 - **声明式报表 DSL**：BS / IS / CashFlow 三张报表通过 `Field` + `Source` 配置化生成，与独立 SQL 路径双路对账
 - **启动硬约束**：应用启动跑 Truth Source 静态扫描 + 不变量测试，ERROR 级违规拒绝启动
@@ -70,12 +70,13 @@ doc-type: reference
                               ↓
 ┌─────────────────────────────────────────────────────────────────┐
 │  Middleware Stack (从外到内)                                      │
-│  AIGatewayMiddleware → WritePermissionMiddleware                 │
+│  InstanceBindingMiddleware → AuthGuardMiddleware                 │
+│  → AIGatewayMiddleware → WritePermissionMiddleware               │
 │  → ReadonlyMiddleware → ConfirmMiddleware → CORS                 │
 └─────────────────────────────────────────────────────────────────┘
                               ↓
 ┌─────────────────────────────────────────────────────────────────┐
-│  Routers (42) — 读→CRUD，写→Commands                             │
+│  Routers (53) — 读→CRUD，写→Commands                             │
 └─────────────────────────────────────────────────────────────────┘
         ↓ (读)                              ↓ (写)
 ┌──────────────────────────┐    ┌─────────────────────────────────┐
@@ -127,10 +128,12 @@ doc-type: reference
 
 | 中间件 | 拦截时机 | 职责 |
 |--------|---------|------|
+| `InstanceBindingMiddleware` | ASGI 入口（最外层） | 拒绝缺少实例身份或目标错配的请求 |
+| `AuthGuardMiddleware` | ASGI 入口 | 认证边界（Bearer 令牌解析与拒绝审计） |
 | `AIGatewayMiddleware` | ASGI 入口 | 写请求硬拦截：仅放行 `X-Operator: user`；无头或其他值（含 `ai`）一律 403 并指路 MCP |
-| `WritePermissionMiddleware` | ASGI 入口 | 给放行的写请求设 `SecureSession` 令牌 |
+| `WritePermissionMiddleware` | ASGI 入口 | 给放行的写请求设 `SecureSession` 写权限上下文 |
 | `ReadonlyMiddleware` | `dispatch` 阶段 | 拦截 DELETE/PUT 历史数据（发票/资产/费用/销售/采购/期初等 8 个端点） |
-| `ConfirmMiddleware` | ASGI 入口 | AI 危险操作返回 202 + confirm_token，5 分钟 TTL |
+| `ConfirmMiddleware` | ASGI 入口（最内层） | 仅匹配 `X-Operator: ai` 的危险路径并返回 202 + confirm_token（5 分钟 TTL）；AI HTTP 写已关闭，经 HTTP 先被 AIGateway 403；现行确认闸在命令层 `commands/confirmation.py` |
 
 ---
 
@@ -138,7 +141,7 @@ doc-type: reference
 
 ### 4.1 后端模块
 
-#### `routers/` — API 路由层（42 文件）
+#### `routers/` — API 路由层（53 文件）
 
 读操作直接调 CRUD，写操作通过 Commands。前缀在 [main.py](../../backend/main.py#L230-L267) 集中注册。代表端点：
 
@@ -221,7 +224,7 @@ doc-type: reference
 | `cost_engine.py` | 纯函数 | `weighted_average(total_qty, total_value)` / `straight_line_depreciation(original, useful_life, salvage_rate)` |
 | `engine_inventory.py` | `InventoryEngine` | `inbound` / `outbound`（返回 unit_cost）/ `force_outbound` / `force_inbound` / `reverse` |
 | `engine_finance.py` | `FinanceEngine` | `record_purchase` / `record_sale` / `reverse_purchase` / `reverse_sale`；身份策略走 `policy.entity_profile.vat_deduction_enabled`，税率 `_vat_rate(taxpayer_type)` |
-| `engine_journal.py` | `JournalEngine` | `post(ledger_id, move_type, source) -> AccountMove`（17 个 `_build_*` 方法） |
+| `engine_journal.py` | `JournalEngine` | `post(ledger_id, move_type, source) -> AccountMove`（19 个 `_build_*` 方法） |
 | `engine_ledger.py` | `LedgerEngine` | `update_balance` / `get_balance` / `get_trial_balance` |
 | `engine_tax.py` | `TaxAccrualEngine` | `execute(account_id, period, taxpayer_type)` 月结税金计提 |
 | `engine_tax_check.py` | `TaxCheckEngine` | `execute(period, declared)` 税表核对 |
@@ -289,8 +292,9 @@ doc-type: reference
 | 文件 | 中间件 | 拦截 |
 |------|--------|------|
 | `readonly_middleware.py` | `ReadonlyMiddleware` | 8 个 DELETE 端点 + 1 个 PUT/DELETE（期初余额） |
-| `confirm_middleware.py` | `ConfirmMiddleware` | AI 危险操作（DELETE 一律 + 含 `/cancel`/`/reverse`/`/dispose`/`/return` 的 POST/PUT），5 分钟 token |
-| `write_permission.py` | `WritePermissionMiddleware` | 给放行的写请求设 contextvar 令牌 |
+| `confirm_middleware.py` | `ConfirmMiddleware` | 仅 `X-Operator: ai`：DELETE 一律 + PUT 含 `/cancel`/`/void`/`/confirm` + POST 含 `/reverse`/`/cancel`/`/dispose`/`/return`，返回 202 + 5 分钟 token（AI HTTP 写已关闭，经 HTTP 先被 AIGateway 403；现行确认闸在 `commands/confirmation.py`） |
+| `write_permission.py` | `WritePermissionMiddleware` | 给放行的写请求设 contextvar 写权限令牌 |
+| `auth_guard.py` | `AuthGuardMiddleware` | 认证边界：从 Bearer 令牌解析用户，缺省开启 |
 | `instance_binding.py` | `InstanceBindingMiddleware` | 拒绝缺少实例身份或目标错配的请求 |
 
 #### `migrations/`
@@ -307,17 +311,17 @@ doc-type: reference
 |------|------|
 | `accounting_guide/` | 会计教育指引（basics/static_modules/tax_modules/helper） |
 | `utils/` | `audit.py`（审计监听）/ `period.py`（期间工具）/ `price.py`（价税分离）/ `process_guard.py`（子进程管理）/ `sequencer.py`（单号生成） |
-| `schemas/` | Pydantic 模式（24 文件，150+ 类，Base/Create/Update/Out 命名约定 + `validation_alias` 映射 `_l1`~`_l4` 后缀） |
+| `schemas/` | Pydantic 模式（34 文件，270+ 类，Base/Create/Update/Out 命名约定 + `validation_alias` 映射 `_l1`~`_l4` 后缀） |
 
 ### 4.2 前端模块
 
 | 目录 | 代表文件 |
 |------|----------|
-| `views/` | `Dashboard.vue` / `AccountingBooks.vue` / `AccountingGuide.vue` / `BankReconcile.vue` / `CashFlow.vue` / `Expenses.vue` / `FinancialOverview.vue` / `FixedAssets.vue` / `Invoices.vue` 等 35 个 |
-| `components/` | `BalanceSheet.vue` / `IncomeStatement.vue` / `AccountingTip.vue` / `FilterBar.vue` / `FormField.vue` / `ImageUpload.vue` + `invoices/` 子目录等 24+ 个 |
-| `composables/` | `useAccountAwareData.js` / `useDashboardData.js` / `useList.js` / `useOrderForm.js` / `useOrderList.js` / `usePagination.js` 等 9 个 |
+| `views/` | `Dashboard.vue` / `AccountingBooks.vue` / `AccountingGuide.vue` / `BankReconcile.vue` / `CashFlow.vue` / `Expenses.vue` / `FinancialOverview.vue` / `FixedAssets.vue` / `Invoices.vue` 等 43 个 |
+| `components/` | `BalanceSheet.vue` / `IncomeStatement.vue` / `AccountingTip.vue` / `FilterBar.vue` / `FormField.vue` / `ImageUpload.vue` + `invoices/` 等子目录共 59 个 |
+| `composables/` | `useAccountAwareData.js` / `useDashboardData.js` / `useList.js` / `useOrderForm.js` / `useOrderList.js` / `usePagination.js` 等 15 个 |
 | `stores/` | `account.js`（当前账本）/ `auth.js`（认证）/ `enums.js`（枚举缓存） |
-| `api/` | `invoices.js` / `orders.js` / `partners.js` / `bankReconcile.js` / `taxDeclaration.js` 等 21 个 |
+| `api/` | `invoices.js` / `orders.js` / `partners.js` / `bankReconcile.js` / `taxDeclaration.js` 等 32 个 |
 | `constants/` | `taxRates.js` / `terminology.js` |
 | `utils/` | `date.js` / `format.js` / `errorHandler.js` / `invoiceCalc.js` |
 
@@ -335,9 +339,14 @@ ORM 表分布：
 
 | 文件 | 表数 | 业务域 |
 |------|------|--------|
-| `models.py` | 31 | 用户/账本/期初/资产/商品/伙伴/采购/销售/库存/日志/个人/发票/费用/银行/收付款 |
-| `models_finance.py` | 17 | 账簿核心/会计凭证/期间序号/退货/坏账暂估/税务申报 |
+| `models.py` | 48 | 用户/账本/期初/资产/商品/伙伴/采购/销售/库存/日志/个人/发票/费用/银行/收付款 |
+| `models_finance.py` | 21 | 账簿核心/会计凭证/期间序号/退货/坏账暂估/税务申报 |
 | `models_bank.py` | 4 | 银行对账（对账单/明细行/对账会话/匹配项） |
+| `models_facts.py` | 1 | 业务事实记录（`business_fact_records`） |
+| `models_knowledge.py` | 4 | 知识规则/来源/关联/缺口 |
+| `models_reporting.py` | 8 | 报表版本/证据/回执声明/警告/来源链接/基线决定/解释草稿 |
+| `models_tax_evidence.py` | 1 | 历史税务证据（`historical_tax_evidence`） |
+| `models_todos.py` | 1 | 待办决定（`todo_decisions`） |
 
 ---
 
