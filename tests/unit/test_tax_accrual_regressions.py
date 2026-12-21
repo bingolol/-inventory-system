@@ -259,3 +259,31 @@ class TestFix4SmallScaleExemption:
         # 专票 5 是否留缴由上面的 15.00 精确值证明（全额转出会是 20）。
         assert Decimal(str(lines_map["222103"].credit_l2)) == Decimal("0"), (
             lines_map["222103"].credit_l2)
+
+    def test_income_tax_base_includes_same_month_vat_exemption(
+        self, db, small_scale_account, ledger, full_accts, product
+    ):
+        """季度末月减免结转（贷 6301 营业外收入）须计入同期所得税税基"""
+        so = _make_sale_order(
+            db, tax_rate=Decimal("0.01"),
+            unit_price=Decimal("200"), quantity=10,
+        )
+        FinanceEngine(db, account_id=1).record_sale(so)
+        db.add(Invoice(
+            account_id=1, invoice_no="INV-ORD-002",
+            direction=InvoiceDirection.OUT, invoice_type=InvoiceType.ORDINARY,
+            tax_rate_l1=Decimal("0.01"), amount_without_tax_l1=Decimal("2000"),
+            tax_amount_l1=Decimal("20"), amount_with_tax_l1=Decimal("2020"),
+            issue_date_l1=date(2026, 6, 10), counterparty_name="客户A",
+            certification_status_l3='n_a', change_type_l1='normal',
+            is_red_invoice=False, review_status_l1='not_required',
+        ))
+        db.commit()
+
+        result = TaxAccrualEngine(db).execute(account_id=1, period="2026-06")
+        db.flush()
+
+        # 收入 2000 - 成本 1000 + 普票减免转入营业外收入 20 = 1020；小型微利实际税负 5% → 51.00
+        assert result["status"] == "ok"
+        assert Decimal(str(result["cumulative_profit"])).quantize(Decimal("0.01")) == Decimal("1020.00")
+        assert Decimal(str(result["target_income_tax"])).quantize(Decimal("0.01")) == Decimal("51.00")

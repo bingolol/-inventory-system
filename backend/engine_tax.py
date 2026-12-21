@@ -122,7 +122,13 @@ class TaxAccrualEngine:
                 })
                 logger.info(f"月结 {period} 转出未交增值税: {general_vat}")
 
-        # ── 所得税回显与计提（计算与资格闸门已前移到所有凭证之前，这里用 r）──
+        # ── 所得税重算：增值税减免结转已入账（贷记 6301 营业外收入），
+        # 税基必须与利润表利润总额同口径；重算后再过一次资格闸门。
+        # 首算只用于前置闸门，保证待核时任何凭证都不发生。
+        r = IncomeTaxEngine(self.db).calculate(account_id, period)
+        assert_income_tax_postable(r, period)
+
+        # ── 所得税回显与计提 ──
         rate_info = r.trace.get("rate", {})
         reason = rate_info.get("reason", "")
         reduction = rate_info.get("reduction", "")

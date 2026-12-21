@@ -16,25 +16,15 @@ def step7_jun_2026(db, account_id: int):
     print("\n=== 阶段 7：2026 年 6 月（纳税人切换）===")
 
     import models
+    from services.taxpayer_history import record_type_change
 
-    # 6月初切换为一般纳税人
+    # 6月初切换为一般纳税人（身份变更走身份服务，确认状态与生效日由服务统一补齐）
     acc = db.query(models.Account).filter(models.Account.id == account_id).first()
     old_type = acc.taxpayer_type_l3
-    acc.taxpayer_type_l3 = "general"
-
-    # 写 TaxpayerTypeHistory 以便回溯查询（如果模型存在）
-    try:
-        db.add(models.TaxpayerTypeHistory(
-            account_id=account_id,
-            taxpayer_type_l3="general",
-            effective_period="2026-06",
-        ))
-        db.flush()
-        print(f"[6月] 纳税人切换: {old_type} → general（生效期间 2026-06，已写历史记录）")
-    except AttributeError:
-        # TaxpayerTypeHistory 模型不存在（旧版本），跳过
-        db.flush()
-        print(f"[6月] 纳税人切换: {old_type} → general（生效期间 2026-06，未写历史记录）")
+    record_type_change(db, acc, "general", effective_date=date(2026, 6, 1),
+                       basis="模拟账套 2026-06 转一般纳税人")
+    db.flush()
+    print(f"[6月] 纳税人切换: {old_type} → general（生效日期 2026-06-01，已写历史记录）")
 
     # 销售：联通 21836（含税6%，一般纳税人）
     # 注意：切换后默认税率应为 0.06（信息服务税目）

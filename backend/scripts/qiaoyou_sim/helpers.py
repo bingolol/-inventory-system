@@ -104,8 +104,54 @@ def setup_basic_data(db, account_id: int) -> None:
     db.flush()
 
 
+def setup_qualification_facts(db, account_id: int) -> None:
+    """阶段1：补录小微资格期间事实（所得税优惠判定以资格事实行为真相源）"""
+    from commands.qualification_commands import CreateQualificationFact
+
+    periods = [
+        ("annual", 2025, None),          # 2025-12 年结按年度汇算口径
+        ("prepayment", 2026, 1),         # 2026-01~03 按 Q1 预缴口径
+        ("prepayment", 2026, 2),         # 2026-04~06 按 Q2 预缴口径
+    ]
+    for caliber, year, quarter in periods:
+        with unit_of_work(db):
+            dispatch(CreateQualificationFact(
+                account_id=account_id, operator="sim",
+                changes={
+                    "caliber": caliber,
+                    "year": year,
+                    "quarter": quarter,
+                    "employee_count": 1,
+                    "asset_input_value": "100",
+                    "asset_input_unit": "万元",
+                    "industry_restricted": False,
+                    "small_micro_declared": True,
+                    "source_file": "模拟账套资格资料",
+                    "source_location": "2025年度汇算及2026年季度预缴",
+                    "verify_status": "qualified",
+                },
+            ), db)
+    db.flush()
+
+
 # ── 业务创建工具 ──
 # 价税分离统一走 utils.price.split_amounts（顶部已 import as _split_amounts）
+
+def _invoice_items_payload(items: list) -> list[dict]:
+    """把模拟脚本的含税单价行转成发票明细行（InvoiceItemCreate.unit_price 是不含税单价）"""
+    payload = []
+    for pn, qty, price, rate, _ in items:
+        line_gross = (Decimal(str(qty)) * Decimal(str(price))).quantize(Q2, rounding=ROUND_HALF_UP)
+        line_net, _ = _split_amounts(line_gross, Decimal(str(rate)))
+        unit_net = (line_net / Decimal(str(qty))).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+        payload.append({
+            "product_id": PRODUCTS[pn],
+            "quantity": qty,
+            "unit_price": str(unit_net),
+            "tax_rate": str(rate),
+        })
+    return payload
+
 
 def create_sale_order(db, account_id: int, customer_name: str, sale_date: datetime,
                       items: list, has_invoice: bool = True,
@@ -118,15 +164,7 @@ def create_sale_order(db, account_id: int, customer_name: str, sale_date: dateti
 
     架构约束（project_memory）：has_invoice 参数已废弃，系统只允许开票订单录入。
     """
-    invoice_items = [
-        {
-            "product_id": PRODUCTS[pn],
-            "quantity": qty,
-            "unit_price": str(price),
-            "tax_rate": str(rate),
-        }
-        for pn, qty, price, rate, _ in items
-    ]
+    invoice_items = _invoice_items_payload(items)
 
     # 价税分离
     amount_with_tax = sum(
@@ -175,15 +213,7 @@ def create_purchase_order(db, account_id: int, supplier_name: str,
 
     架构约束（project_memory）：has_invoice 参数已废弃，系统只允许开票订单录入。
     """
-    invoice_items = [
-        {
-            "product_id": PRODUCTS[pn],
-            "quantity": qty,
-            "unit_price": str(price),
-            "tax_rate": str(rate),
-        }
-        for pn, qty, price, rate, _ in items
-    ]
+    invoice_items = _invoice_items_payload(items)
 
     # 价税分离
     amount_with_tax = sum(
@@ -252,6 +282,9 @@ def create_expense(db, account_id: int, category: str, amount: float,
                    functional_category: str = "管理费用",
                    payment_method: str = "company") -> models.Expense:
     """创建费用（房租/水电等）"""
+    advance_fields = {}
+    if payment_method == "private_advance":
+        advance_fields = {"advancer_name": "巧游电子经营者", "advance_date": expense_date}
     with unit_of_work(db):
         result = dispatch(CreateExpense(
             account_id=account_id,
@@ -264,6 +297,7 @@ def create_expense(db, account_id: int, category: str, amount: float,
                 payment_method=payment_method,
                 payment_status="unpaid",
                 description=description,
+                **advance_fields,
             ),
         ), db)
     db.flush()
@@ -308,6 +342,7 @@ def create_bank_fee(db, account_id: int, amount: float, fee_date: date,
             amount=amount,
             transaction_date=fee_date.strftime("%Y-%m-%d"),
             description=description,
+            bank_account_id=BANK_ACCOUNT_ID,
         ), db)
     tx = db.get(models.BankTransaction, result["entity_id"])
     db.flush()
@@ -329,6 +364,7 @@ def create_bank_interest(db, account_id: int, amount: float,
             amount=amount,
             transaction_date=interest_date.strftime("%Y-%m-%d"),
             description="银行利息收入",
+            bank_account_id=BANK_ACCOUNT_ID,
         ), db)
     tx = db.get(models.BankTransaction, result["entity_id"])
     db.flush()

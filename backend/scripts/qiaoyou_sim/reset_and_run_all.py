@@ -15,6 +15,7 @@ from pathlib import Path
 
 from database import SessionLocal, set_maintenance_mode, init_db, DB_PATH
 import models
+from services.taxpayer_history import record_initial_history
 from uow import unit_of_work
 
 
@@ -97,18 +98,12 @@ def create_account_and_admin():
         db.flush()
         print(f"  账本创建: id={acc.id}, code=qiaoyou, taxpayer=small_scale")
 
-        # 写初始纳税人类型历史记录（早于业务起始月，确保回溯查询能命中 small_scale）
-        try:
-            db.add(models.TaxpayerTypeHistory(
-                account_id=acc.id,
-                taxpayer_type_l3="small_scale",
-                effective_period="2025-01",
-                is_initial=True,
-            ))
-            db.flush()
-            print(f"  初始 TaxpayerTypeHistory: small_scale (effective_period=2025-01)")
-        except AttributeError:
-            print("  [警告] TaxpayerTypeHistory 模型不存在，跳过初始历史记录")
+        # 初始纳税人类型历史走身份服务写入（生效日、确认状态、依据由服务统一补齐）
+        record_initial_history(
+            db, acc, taxpayer_type="small_scale",
+            effective_period="2025-01", basis="模拟账套初始身份",
+        )
+        print("  初始 TaxpayerTypeHistory: small_scale (effective_period=2025-01)")
 
         # admin 用户（使用 pbkdf2 哈希，与 auth 模块一致）
         import hashlib, secrets
@@ -140,7 +135,8 @@ def run_simulation():
     set_maintenance_mode(True)
     db = SessionLocal()
     try:
-        from .helpers import setup_basic_data, PRODUCTS, CUSTOMERS, SUPPLIERS, BANK_ACCOUNT_ID
+        from . import helpers
+        from .helpers import setup_basic_data, setup_qualification_facts, PRODUCTS, CUSTOMERS, SUPPLIERS
         from .period_dec_2025 import step2_dec_2025
         from .period_jan_feb_2026 import step3_jan_feb_2026
         from .period_mar_2026 import step4_mar_2026
@@ -154,7 +150,9 @@ def run_simulation():
         print(f"[阶段1] 商品: {len(PRODUCTS)}")
         print(f"[阶段1] 客户: {len(CUSTOMERS)}")
         print(f"[阶段1] 供应商: {len(SUPPLIERS)}")
-        print(f"[阶段1] 银行账户: id={BANK_ACCOUNT_ID}")
+        print(f"[阶段1] 银行账户: id={helpers.BANK_ACCOUNT_ID}")
+        setup_qualification_facts(db, ACCOUNT_ID)
+        print("[阶段1] 小微资格事实: 2025年度 + 2026Q1/Q2 已核实符合")
 
         # 阶段2-7
         step2_dec_2025(db, ACCOUNT_ID)
