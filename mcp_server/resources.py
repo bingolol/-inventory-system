@@ -25,6 +25,14 @@ from utils.period import (parse_quarter, quarter_month_periods, quarter_of_month
 import models_finance
 
 
+def _parse_date(value: str, label: str) -> date:
+    """解析 YYYY-MM-DD；失败时给面向用户的中文提示，不透传解析器原文。"""
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{label} 格式不对，应为 YYYY-MM-DD，例如 2026-06-30。") from None
+
+
 def read_resource(uri: str) -> dict:
     """根据 URI 返回 resource 内容。
 
@@ -32,7 +40,7 @@ def read_resource(uri: str) -> dict:
     urlparse 会把 scheme 后第一段当作 netloc (如 accounting://policy/vat 中 netloc=policy, path=/vat),
     所以这里用 netloc + path 拼接得到完整路径。
 
-    :raises ValueError: URI 不支持或缺少 period 参数
+    :raises ValueError: URI 不支持或参数缺失/格式不对（中文用户提示）
     :raises PolicyExpiredError: 政策已到期
     :raises BusinessError: 未指定 ref_date、或 2022 年及以前的小规模口径未自动支持
     """
@@ -51,7 +59,10 @@ def read_resource(uri: str) -> dict:
     elif full_path == "ledger/accounts":
         return _read_ledger_accounts()
     else:
-        raise ValueError(f"不支持的 resource URI: {uri} (full_path={full_path})")
+        raise ValueError(
+            "不支持这个会计资源地址。可用资源：增值税政策快照、增值税政策适用判断、"
+            "资产负债表、利润表、会计科目表；请按资源模板填写参数。"
+        )
 
 
 def _read_vat_policy(query: dict) -> dict:
@@ -63,7 +74,7 @@ def _read_vat_policy(query: dict) -> dict:
     ref_date_str = query.get("ref_date", [None])[0]
     if not ref_date_str:
         raise BusinessError(code=ErrorCode.VAT_POLICY_REF_DATE_REQUIRED)
-    ref_date = date.fromisoformat(ref_date_str)
+    ref_date = _parse_date(ref_date_str, "参考日期 ref_date")
 
     facts = load_vat_facts(ref_date)
     # legal_rates 的 value 是 PolicyFact 对象, 只取 .value
@@ -104,14 +115,16 @@ def _read_vat_applicable(query: dict) -> dict:
 
     period = query.get("period", [None])[0]
     if not period:
-        raise ValueError("vat/applicable resource 必须提供 period 参数 (YYYY-QQ 或 YYYY-MM)")
+        raise ValueError(
+            "增值税政策适用判断必须提供所属期参数 period，格式为 2026-Q2（季度）或 2026-06（月份）。"
+        )
 
     account_id = require_account_id()
     db = SessionLocal()
     try:
         acc = db.query(models.Account).filter(models.Account.id == account_id).first()
         if not acc:
-            raise ValueError(f"账本 {account_id} 不存在")
+            raise ValueError(f"当前账本不存在（编号 {account_id}）。")
 
         # 先按期间取参考日，再按所属期画像解析身份；
         # 主体类型变更后回溯历史期间时不能沿用当前账本类型。
@@ -202,7 +215,8 @@ def _read_balance_sheet(query: dict) -> dict:
 
     date_str = query.get("date", [None])[0]
     if not date_str:
-        raise ValueError("balance-sheet resource 必须提供 date 参数 (YYYY-MM-DD)")
+        raise ValueError("资产负债表必须提供日期参数 date，格式为 YYYY-MM-DD，例如 2026-06-30。")
+    _parse_date(date_str, "资产负债表日期参数 date")
 
     account_id = require_account_id()
 
@@ -227,7 +241,11 @@ def _read_income_statement(query: dict) -> dict:
     start_str = query.get("start", [None])[0]
     end_str = query.get("end", [None])[0]
     if not start_str or not end_str:
-        raise ValueError("income-statement resource 必须提供 start 和 end 参数 (YYYY-MM-DD)")
+        raise ValueError(
+            "利润表必须提供开始日期参数 start 和结束日期参数 end，格式为 YYYY-MM-DD，例如 2026-06-01。"
+        )
+    _parse_date(start_str, "利润表开始日期参数 start")
+    _parse_date(end_str, "利润表结束日期参数 end")
 
     account_id = require_account_id()
 
@@ -257,7 +275,7 @@ def _read_ledger_accounts() -> dict:
             models.Account.id == account_id
         ).first()
         if not account:
-            raise ValueError(f"账本 {account_id} 不存在")
+            raise ValueError(f"当前账本不存在（编号 {account_id}）。")
 
         ledger = db.query(models_finance.Ledger).filter(
             models_finance.Ledger.code == account.code

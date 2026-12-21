@@ -29,7 +29,7 @@ import models
 POLICY_PERIOD_UNCONFIRMED = (
     "未确认所属期：增值税政策按所属期分档，系统不用当前日期猜历史属期的政策。"
     "先向用户确认目标期间（小规模 YYYY-QQ / 一般纳税人 YYYY-MM），"
-    "再读 accounting://policy/vat?ref_date=YYYY-MM-DD 取该所属期口径。"
+    "再用 read_accounting_resource 读 accounting://policy/vat?ref_date=YYYY-MM-DD 取该所属期口径。"
 )
 
 
@@ -162,7 +162,7 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
    改口或暂缓不执行旧请求；结果不明先查，不要换键重录。
 5. **已月结期间不能补录**; 已入账的数据不改不删, 更正走红冲。
 6. **会计口径由后端决定**: 金额税额推导、科目、税率、月结链路不自己手算一套再对账。
-7. **政策口径按所属期取**: 读 accounting://policy/vat?ref_date=YYYY-MM-DD 或
+7. **政策口径按所属期取**: 用 read_accounting_resource 读 accounting://policy/vat?ref_date=YYYY-MM-DD 或
    accounting://policy/vat/applicable?period=..., 不背税率和起征点。
 
 ## 用户问题
@@ -241,7 +241,7 @@ def _explain_report(ctx: dict, arguments: dict) -> dict:
 目标字段: {field or '未指定 (用户问整体)'}
 
 讲解流程:
-1. **先用 resource 查报表 trace** — 读取 accounting://report/balance-sheet?date={{date}}
+1. **先用 resource 查报表 trace** — 用 read_accounting_resource 读取 accounting://report/balance-sheet?date={{date}}
    (或 income-statement) 拿到字段的 contributions 追溯链
 
 2. **从追溯链定位数据来源**:
@@ -314,7 +314,7 @@ def _guide_purchase(ctx: dict, arguments: dict) -> dict:
 铁律:
 - 发票是外部输入, 系统不重复计算税额
 - 征收率与进项税能否抵扣按业务日期所属期的政策和纳税人身份取
-  (accounting://policy/vat?ref_date=YYYY-MM-DD), 不背税率数字
+  (用 read_accounting_resource 读 accounting://policy/vat?ref_date=YYYY-MM-DD), 不背税率数字
 - 实物商品 (track_inventory=True) 入库, 服务类商品 (track_inventory=False) 入费用
 
 用户参数:
