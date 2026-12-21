@@ -65,8 +65,8 @@ test.describe('税务报表', () => {
   test.describe('增值税报表', () => {
     test('增值税报表筛选区域正确展示', async ({ page }) => {
       const vatSection = visibleSection(page);
-      await expect(vatSection.locator('text=按季度')).toBeVisible();
-      await expect(vatSection.locator('text=按月份')).toBeVisible();
+      await expect(vatSection.locator('.el-radio-button:has-text("按季度")')).toBeVisible();
+      await expect(vatSection.locator('.el-radio-button:has-text("按月份")')).toBeVisible();
     });
 
     test('默认按季度模式展示', async ({ page }) => {
@@ -94,7 +94,8 @@ test.describe('税务报表', () => {
 
       const reportCard = vatSection.locator('.vat-report');
       await expect(reportCard).toBeVisible();
-      await expect(reportCard.locator('.vat-report-title')).toContainText(`${year}年第`);
+      await expect(reportCard.locator('.vat-report-title')).toContainText('增值税报表');
+      await expect(reportCard.locator('.vat-period')).toContainText(`${year}-`);
       await expect(reportCard.locator('.el-table')).toBeVisible();
     });
 
@@ -127,8 +128,8 @@ test.describe('税务报表', () => {
 
       const reportCard = vatSection.locator('.vat-report');
       await expect(reportCard).toBeVisible();
-      await expect(reportCard.locator('.vat-report-title')).toContainText(`${year}年`);
-      await expect(reportCard.locator('.vat-report-title')).toContainText('月增值税报表');
+      await expect(reportCard.locator('.vat-report-title')).toContainText('增值税报表');
+      await expect(reportCard.locator('.vat-period')).toContainText(`${year}-`);
     });
 
     test('报表内容区域正确展示', async ({ page }) => {
@@ -139,7 +140,7 @@ test.describe('税务报表', () => {
 
       const reportCard = vatSection.locator('.vat-report');
       await expect(reportCard).toBeVisible();
-      await expect(reportCard.locator('.vat-report-title')).toContainText(`${year}年第`);
+      await expect(reportCard.locator('.vat-period')).toContainText(`${year}-`);
       await expect(reportCard.locator('.el-table')).toBeVisible();
     });
   });
@@ -170,7 +171,7 @@ test.describe('税务报表', () => {
 
       const reportCard = incomeSection.locator('.it-page');
       await expect(reportCard).toBeVisible();
-      await expect(reportCard.locator('.it-period')).toContainText(`${year}年第`);
+      await expect(reportCard.locator('.it-period')).toContainText(`${year} 年第`);
       await expect(reportCard.locator('.it-waterfall')).toBeVisible();
     });
 
