@@ -533,7 +533,8 @@ def decide_warning(db: Session, account_id: int, data, operator: str) -> dict:
         'evidence_refs': [ref.model_dump(mode='json') for ref in data.evidence_refs],
         'rule_ids': data.rule_ids,
         'explanation_draft_id': data.explanation_draft_id,
-        'decided_at': (data.decided_at or datetime.now()).isoformat(),
+        'decided_at': ((datetime.combine(data.decided_at, datetime.min.time())
+                        if data.decided_at else datetime.now()).isoformat()),
     }
     decision_row = append_decision(
         db, account_id, task_key, data.expected_revision, row.fingerprint, payload, operator,

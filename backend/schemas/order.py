@@ -3,7 +3,7 @@ from typing import Optional, List
 from datetime import datetime
 from decimal import Decimal
 
-from .common import PaginatedResponse
+from .common import BusinessDate, PaginatedResponse
 from .mappers import FieldMap, SchemaMapper
 from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_PATTERN,
                            INVENTORY_ACCOUNT_PATTERN)
@@ -138,7 +138,7 @@ class NoInvoicePurchaseCreate(BaseModel):
     这几种值出现就是伪造成本，故直接在入口层拒绝。
     """
     supplier_id: int = Field(..., gt=0, description="供应商 ID（必须属于当前账本）")
-    business_date: datetime = Field(..., description="实际采购日期 YYYY-MM-DD")
+    business_date: BusinessDate = Field(..., description="实际采购日期 YYYY-MM-DD")
     payment_method: str = Field(
         ..., pattern=PAYMENT_METHOD_PATTERN,
         description="company=挂应付账款 2202；private_advance=个人垫付 2241")
@@ -176,7 +176,7 @@ class NoInvoiceSaleCreate(BaseModel):
     """
     customer_id: Optional[int] = Field(
         None, gt=0, description="客户 ID（可空=散客）；填了必须属于当前账本")
-    business_date: datetime = Field(..., description="实际销售日期 YYYY-MM-DD")
+    business_date: BusinessDate = Field(..., description="实际销售日期 YYYY-MM-DD")
     payment_status: str = Field(
         ..., pattern=PAYMENT_STATUS_PATTERN,
         json_schema_extra={"enum": list(NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES)},

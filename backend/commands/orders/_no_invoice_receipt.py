@@ -21,7 +21,7 @@ from utils.dataclass_compat import dataclass
 
 from ._no_invoice_sale import (
     CreateNoInvoiceSale, _find_existing, _normalize_idempotency_key,
-    _request_fingerprint, _require_customer,
+    _request_fingerprint, _require_customer, request_date_text,
 )
 
 _OPERATION = "record_atomic_receipt_request"
@@ -33,7 +33,7 @@ _APPROVAL_SHOWN_ITEMS = 3
 def _fingerprint(data):
     canonical = json.dumps([
         _request_fingerprint(data.sale),
-        data.receipt_date.isoformat(),
+        request_date_text(data.receipt_date),
         data.bank_account_id,
         format(data.amount, ".2f"),
         PaymentMethod.COMPANY,
@@ -193,11 +193,11 @@ class CreateNoInvoiceSaleWithReceipt(Command):
 
     @property
     def sale_day(self):
-        return self.data.sale.business_date.date()
+        return self.data.sale.business_date
 
     @property
     def receipt_day(self):
-        return self.data.receipt_date.date()
+        return self.data.receipt_date
 
     @property
     def approval_amount(self):

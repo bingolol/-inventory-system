@@ -56,6 +56,8 @@ def build_payment(payload: dict) -> PaymentCreate:
     _reject_illegal_values(payload)
     try:
         return PaymentCreate(**payload)
+    except BusinessError as exc:
+        raise _translate_business_date_error(exc, payload, "payment_date", "付款日期") from None
     except ValueError as exc:
         raise _translate_model_error(exc, payload) from None
 
@@ -75,6 +77,8 @@ def build_receipt(payload: dict) -> ReceiptCreate:
     _reject_illegal_values(payload)
     try:
         return ReceiptCreate(**payload)
+    except BusinessError as exc:
+        raise _translate_business_date_error(exc, payload, "receipt_date", "收款日期") from None
     except ValueError as exc:
         raise _translate_model_error(exc, payload) from None
 
@@ -133,7 +137,10 @@ def _translate_model_error(exc: ValueError, payload: dict) -> BusinessError:
         if field in problems:
             return BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"{label}无法解析，需要 YYYY-MM-DD：{payload.get(field)}"},
+                data={"field": field,
+                      "details": f"{label}无法解析，需要 YYYY-MM-DD：{payload.get(field)}"},
+                ai_instruction=("STOP_RETRYING. 请按原凭据核对日期，用 YYYY-MM-DD 公历日期；"
+                                "不要把数字当时间戳，也不要猜成今天。"),
             )
     fields = sorted(problems)
     return BusinessError(
@@ -142,3 +149,17 @@ def _translate_model_error(exc: ValueError, payload: dict) -> BusinessError:
               "fields": fields},
         ai_instruction="STOP_RETRYING. 按字段名核对输入类型与格式后重新提交。",
     )
+
+
+def _translate_business_date_error(exc: BusinessError, payload: dict, field: str, label: str) -> BusinessError:
+    """业务日期校验抛出的 BusinessError 补上字段名与可执行提示。"""
+    details = exc.data.get("details", "") if isinstance(exc.data, dict) else ""
+    if exc.code == ErrorCode.VALIDATION_ERROR and "业务日期" in details:
+        return BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"field": field,
+                  "details": f"{label}无法解析，需要 YYYY-MM-DD：{payload.get(field)}"},
+            ai_instruction=("STOP_RETRYING. 请按原凭据核对日期，用 YYYY-MM-DD 公历日期；"
+                            "不要把数字当时间戳，也不要猜成今天。"),
+        )
+    return exc

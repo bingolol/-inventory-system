@@ -1,11 +1,11 @@
 """无票销售和一笔公司全额收款的原始事实。"""
-from datetime import datetime
 from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from enums import PaymentStatus
 from schemas.order import NoInvoiceSaleCreate, NoInvoiceSaleItem
+from .common import BusinessDate
 
 
 class _SaleItem(NoInvoiceSaleItem):
@@ -35,7 +35,7 @@ class _UnpaidSale(NoInvoiceSaleCreate):
 class NoInvoiceSaleWithReceiptCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     sale: _UnpaidSale
-    receipt_date: datetime = Field(description="实际银行到账日期")
+    receipt_date: BusinessDate = Field(description="实际银行到账日期")
     bank_account_id: int = Field(gt=0, description="已核实的本账本公司到账账户 ID")
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2,
                             description="实际到账全款，必须与含税销售合计一致")

@@ -2,7 +2,7 @@
 import asyncio
 import json
 from copy import deepcopy
-from datetime import datetime
+from datetime import date
 from unittest.mock import patch
 
 from mcp_server import server, tools
@@ -69,11 +69,11 @@ def test_bad_days_and_missing_fields_reported_together():
 
 def test_business_clock_keeps_original_request():
     for raw, expected in (
-        ("20261215", datetime(2026, 12, 15)),
-        ("2026-12-15", datetime(2026, 12, 15)),
-        ("2026-12-15 17:01:02", datetime(2026, 12, 15, 17, 1, 2)),
-        ("2026-12-15T23:30:00+08:00", datetime(2026, 12, 15, 23, 30)),
-        ("2026-12-15T16:05:01Z", datetime(2026, 12, 16, 0, 5, 1)),
+        ("20261215", date(2026, 12, 15)),
+        ("2026-12-15", date(2026, 12, 15)),
+        ("2026-12-15 17:01:02", date(2026, 12, 15)),
+        ("2026-12-15T23:30:00+08:00", date(2026, 12, 15)),
+        ("2026-12-15T16:05:01Z", date(2026, 12, 16)),
     ):
         req = _receipt()
         req["sale"]["business_date"] = req["receipt_date"] = raw

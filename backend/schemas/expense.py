@@ -3,7 +3,7 @@ from typing import Optional
 from datetime import datetime, date
 from decimal import Decimal
 
-from .common import PaginatedResponse, validate_cny_currency
+from .common import BusinessDate, PaginatedResponse, validate_cny_currency
 
 
 # ── Expense ──
@@ -12,7 +12,7 @@ class ExpenseBase(BaseModel):
     category: str
     functional_category: str
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
-    expense_date: datetime
+    expense_date: BusinessDate
     payment_method: str
     description: str = ""
     image_url: str = ""
@@ -74,6 +74,8 @@ EXPENSE_ACCOUNTING_FIELDS = {
 
 class ExpenseOut(ExpenseBase):
     """费用输出契约：比输入多出付款状态（由业务事实派生，只读）。"""
+    # 回显是库里的时间戳，不套输入的日历日期契约
+    expense_date: datetime
     payment_status: str
     id: int
     account_id: int

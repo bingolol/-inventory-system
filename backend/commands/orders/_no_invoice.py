@@ -179,7 +179,7 @@ def _matching_order(db: Any, cmd, key: str):
     requested = sorted((line.product_id, line.quantity, line.unit_price) for line in data.items)
     if (order.source_type != OrderSourceKind.NO_INVOICE
             or order.supplier_id != data.supplier_id
-            or order.purchase_date_l1.date() != data.business_date.date()
+            or order.purchase_date_l1.date() != data.business_date
             or order.inventory_account_code_l3 != resolve_inventory_account_code(data.purpose)
             or order.payment_method != data.payment_method
             or (order.evidence or "").strip() != (data.evidence or "").strip()

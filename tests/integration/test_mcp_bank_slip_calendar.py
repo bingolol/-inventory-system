@@ -5,6 +5,8 @@ import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
 
+from engine_bank import BankEngine
+from enums import FlowBusinessKind
 from helpers import get_account_id, make_headers
 from tests.integration.test_mcp_bank_recognition_context import _bank_id, bank_session, snapshot
 
@@ -61,7 +63,7 @@ def test_slip_mcp_http_timezone_and_changed_fact(client, db, tmp_path):
                 assert snapshot(db) == after
             assert checks == ["DUPLICATE_ENTRY", "DUPLICATE_ENTRY"]
             assert preview["transaction_date"] == "2026-10-01"
-            assert posted["result"]["transaction_date"].startswith("2026-10-01T00:04:01")
+            assert posted["result"]["transaction_date"] == "2026-10-01T00:00:00"
             old = await call(TOOL, **facts, dry_run=True)
             assert old["existing_transaction_id"] == row_id and old["transaction_date"] == "2026-10-01"
             assert (await call("list_bank_transactions", date_from="2026-09-30", date_to="2026-09-30"))["bank_transactions"] == []
@@ -71,7 +73,7 @@ def test_slip_mcp_http_timezone_and_changed_fact(client, db, tmp_path):
             assert snapshot(db) == after
         # 第二笔独立事实由网页接口写，非重复上一笔。
         another = web(client, slip(b, when, "distinct-http"))
-        assert another.status_code == 200 and another.json()["transaction_date"].startswith("2026-10-01T00:04:01")
+        assert another.status_code == 200 and another.json()["transaction_date"] == "2026-10-01T00:00:00"
         assert snapshot(db)[0][0][2] == Decimal("114.32")
     asyncio.run(test())
 
@@ -85,10 +87,15 @@ def test_slip_legacy_days_read_only(client, db, tmp_path):
             for n, (old_day, request_day) in enumerate([
                 (epoch_day, "20260930"), ("2026-09-30T16:04:01", "2026-09-30T16:04:01Z"),
             ]):
-                # Historical committed state via explicit, ordinary bank-local ISO date.
-                historic = web(client, slip(bank, old_day, f"history-{n}"))
-                assert historic.status_code == 200
-                saved = historic.json()["id"]
+                # 旧版按完整挂钟时刻落库：直接走引擎写入旧形状，模拟升级前的存量流水。
+                tx = BankEngine(db, get_account_id()).record_transaction(
+                    bank_account_id=bank, transaction_type="inflow", amount=Decimal("57.16"),
+                    transaction_date=datetime.fromisoformat(old_day), description="虚构对账单流入",
+                    business_kind=FlowBusinessKind.PAYMENT_RECEIPT,
+                    client_request_id_l1=f"history-{n}",
+                )
+                db.commit()
+                saved = tx.id
                 before = snapshot(db)
                 request = slip(bank, request_day, f"history-{n}")
                 seen = await call(TOOL, **request, dry_run=True)

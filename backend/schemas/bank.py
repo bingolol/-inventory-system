@@ -2,11 +2,11 @@
 
 from pydantic import BaseModel, Field, ConfigDict, PrivateAttr, field_validator, model_validator
 from typing import Optional, List
-from datetime import datetime
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 
 from enums import BANK_BALANCE_STATUS_PATTERN, TRANSACTION_TYPE_PATTERN
-from .common import PaginatedResponse, validate_cny_currency
+from .common import BusinessDate, PaginatedResponse, validate_cny_currency
 
 
 class BankAccountBase(BaseModel):
@@ -74,9 +74,47 @@ class BankTransactionBase(BaseModel):
         return (value or "").strip() or None
 
 
+def _legacy_parse(source) -> tuple[Optional[datetime], bool]:
+    """按旧版 datetime 解析口径复算原始输入的挂钟时刻（只用于旧流水查重）。
+
+    纯数字与数字按 Unix 秒（UTC）解释；ISO 文本保留文本自身时区下的挂钟时刻。
+    返回 (naive 挂钟时刻, 旧解析是否带时区)。
+    """
+    if isinstance(source, datetime):
+        return source.replace(tzinfo=None), source.tzinfo is not None
+    if isinstance(source, date):
+        return datetime.combine(source, time.min), False
+    if isinstance(source, bool):
+        return None, False
+    if isinstance(source, (int, float, Decimal)):
+        try:
+            return datetime.fromtimestamp(float(source), timezone.utc).replace(tzinfo=None), True
+        except (OverflowError, OSError, ValueError):
+            return None, False
+    if isinstance(source, str):
+        text = source.strip()
+        if text and text.isascii() and text.isdigit():
+            try:
+                return datetime.fromtimestamp(float(text), timezone.utc).replace(tzinfo=None), True
+            except (OverflowError, OSError, ValueError):
+                return None, False
+        try:
+            if len(text) == 10:
+                return datetime.combine(date.fromisoformat(text), time.min), False
+            parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+            return parsed.replace(tzinfo=None), parsed.tzinfo is not None
+        except ValueError:
+            return None, False
+    return None, False
+
+
 class BankTransactionCreate(BankTransactionBase):
+    # 输入契约只声明日期；回显（BankTransactionOut）仍是库里的时间戳类型
+    transaction_date: BusinessDate = Field(..., description="交易日期")
     # 保留原解析只为旧请求号查重。日期格式的内部判据不作为 API 可写字段。
     _calendar_input: bool = PrivateAttr(default=True)
+    _legacy_wall: Optional[datetime] = PrivateAttr(default=None)
+    _legacy_aware: bool = PrivateAttr(default=False)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -87,11 +125,20 @@ class BankTransactionCreate(BankTransactionBase):
             if isinstance(source, (int, float, Decimal, str)):
                 text = source.strip() if isinstance(source, str) else ""
                 parsed._calendar_input = len(text) >= 10 and text[4] == "-" and text[7] == "-"
+            parsed._legacy_wall, parsed._legacy_aware = _legacy_parse(source)
         return parsed
 
     @property
     def calendar_input(self) -> bool:
         return self._calendar_input
+
+    @property
+    def legacy_wall(self) -> Optional[datetime]:
+        return self._legacy_wall
+
+    @property
+    def legacy_aware(self) -> bool:
+        return self._legacy_aware
 
 
 class BankBalanceBasis(BaseModel):
