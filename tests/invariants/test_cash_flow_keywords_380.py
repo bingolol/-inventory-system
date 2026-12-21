@@ -1,13 +1,12 @@
-"""#380 — 银行流水与现金流水共用同一套 CF 分类规则。
+"""银行流水与现金流水共用同一套 CF 分类规则。
 
-修复前两份关键词表各写一份：同一句「营业收入」，银行给 CF01、现金给 CF02。
-现在关键词、默认档、方向规则只在 `cash_flow_classifier.LEGACY_KEYWORD_RULES`
+关键词、默认档、方向规则只在 `cash_flow_classifier.LEGACY_KEYWORD_RULES`
 声明一处，本文件钉四件事：
 
 1. 同描述、同方向、同活动分类且无显式来源时，银行与现金得到同一项目码（parity）；
 2. 显式来源/对方科目/手工项目码的分流是具名规则，优先级高于关键词；
 3. confirmed_only 路径继续「不确定不猜」，不因统一规则扩大推断范围；
-4. 分类关键词只许出现在共享表里——现金侧恢复独立关键词表即红（护栏）。
+4. 分类关键词只许出现在共享表里——现金侧另写一份关键词表即红（护栏）。
 """
 import ast
 from pathlib import Path
@@ -23,6 +22,7 @@ from crud.finance.cash_flow_classifier import (
     legacy_keyword_code,
 )
 from enums import FlowCategory
+from operation_result import EntityType
 
 CLASSIFIER = Path(__file__).resolve().parents[2] / 'backend' / 'crud' / 'finance' / 'cash_flow_classifier.py'
 
@@ -49,15 +49,19 @@ def _cash(description, direction, category=FlowCategory.OPERATING, **kwargs):
 @pytest.mark.parametrize(
     'description,direction,expected',
     [
-        # #380 的原始复现：同一句「营业收入」必须同为 CF01
+        # 同一句「营业收入」在银行与现金两侧都必须归 CF01
         ('营业收入', 'inflow', 'CF01'),
         ('销售商品收款', 'inflow', 'CF01'),
         ('收到货款', 'inflow', 'CF01'),
         ('收到往来款', 'inflow', 'CF02'),
         ('银行结息', 'inflow', 'CF02'),
+        ('利息收入', 'inflow', 'CF02'),
+        ('存款利息收入', 'inflow', 'CF02'),
         ('', 'inflow', 'CF02'),
         ('发放工资', 'outflow', 'CF04'),
+        ('工资税费', 'outflow', 'CF04'),
         ('缴纳税费', 'outflow', 'CF05'),
+        ('个人所得税', 'outflow', 'CF05'),
         ('支付采购款', 'outflow', 'CF03'),
         ('银行手续费', 'outflow', 'CF06'),
         ('', 'outflow', 'CF06'),
@@ -84,6 +88,48 @@ def test_direction_rules_are_shared(db):
     for description in ('销售', '营业收入'):
         assert classify_bank_transaction(db, _bank(description, 'outflow')) == 'CF06'
         assert classify_cash_flow_transaction(_cash(description, 'outflow')) == 'CF06'
+
+
+def _seed_source_records(db):
+    """显式来源分类要回查的付款单与收款单。"""
+    from datetime import datetime
+    from decimal import Decimal
+
+    from models import Account, BankAccount, Payment, Receipt
+
+    db.add(Account(id=1, name="共享分类测试账本", type="company", code="cf380",
+                   taxpayer_type_l3="small_scale", urban_tax_rate_tier_l3="city"))
+    db.add(BankAccount(id=1, account_id=1, bank_name="测试银行",
+                       account_number="CF380-1", balance_l4=Decimal("0")))
+    db.flush()
+    db.add_all([
+        Payment(id=1, account_id=1, payment_type="purchase",
+                settled_entity_type=EntityType.PURCHASE_ORDER.value, settled_entity_id=1,
+                amount_l1=Decimal("100"), withholding_tax_amount_l1=Decimal("0"),
+                payment_method="company", payment_date_l1=datetime(2026, 7, 1)),
+        Payment(id=2, account_id=1, payment_type="salary",
+                amount_l1=Decimal("100"), withholding_tax_amount_l1=Decimal("0"),
+                payment_method="company", payment_date_l1=datetime(2026, 7, 1)),
+        Receipt(id=1, account_id=1, receipt_type="sale", amount_l1=Decimal("100"),
+                receipt_method="company", receipt_date_l1=datetime(2026, 7, 1)),
+        Receipt(id=2, account_id=1, receipt_type="other", amount_l1=Decimal("100"),
+                receipt_method="company", receipt_date_l1=datetime(2026, 7, 1)),
+    ])
+    db.commit()
+
+
+def test_explicit_source_wins_over_keywords(db):
+    """摘要含销售/利息等关键词时，银行流水仍按显式来源单据给码。"""
+    _seed_source_records(db)
+    cases = [
+        ('销售货款到账', EntityType.PAYMENT.value, 1, 'CF03'),
+        ('利息收入', EntityType.PAYMENT.value, 2, 'CF04'),
+        ('缴纳税费', EntityType.RECEIPT.value, 1, 'CF01'),
+        ('销售货款到账', EntityType.RECEIPT.value, 2, 'CF02'),
+    ]
+    for description, source_type, source_id, expected in cases:
+        bank = _bank(description, 'inflow', source_type=source_type, source_id=source_id)
+        assert classify_bank_transaction(db, bank) == expected, (description, source_type, source_id)
 
 
 def test_manual_item_code_wins_over_keywords(db):
