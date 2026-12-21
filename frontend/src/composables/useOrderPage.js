@@ -1,6 +1,6 @@
 import { ref, computed } from 'vue'
-import { ElMessage } from 'element-plus'
 import productsApi from '../api/products'
+import { handleError } from '../utils/errorHandler'
 import { useList } from './useList'
 import { useOrderForm } from './useOrderForm'
 import { useAccountAwareData } from './useAccountAwareData'
@@ -60,7 +60,7 @@ export function useOrderPage(config) {
       ])
       products.value = pRes.items || pRes
       partners.value = partRes.items || partRes
-    } catch (e) { ElMessage.warning('产品/伙伴列表加载失败，部分下拉选项不可用，请刷新重试') }
+    } catch (e) { handleError(e, { defaultMsg: '产品/伙伴列表加载失败，部分下拉选项不可用，请刷新重试' }) }
   }
 
   useAccountAwareData(loadData)

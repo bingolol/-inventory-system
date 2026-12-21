@@ -1,6 +1,6 @@
 import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
 import bankAccountsApi from '../api/bankAccounts'
+import { handleError } from '../utils/errorHandler'
 
 /**
  * 银行账户下拉引用加载（统一入口）
@@ -22,7 +22,7 @@ export function useBankAccounts(options = {}) {
       bankAccounts.value = r?.items || r || []
     } catch (e) {
       bankAccounts.value = []
-      if (!silent) ElMessage.warning('银行账户列表加载失败，部分选项不可用')
+      if (!silent) handleError(e, { defaultMsg: '银行账户列表加载失败，部分选项不可用' })
     }
   }
 

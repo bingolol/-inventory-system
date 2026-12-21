@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import FundTransactions from '../../src/views/FundTransactions.vue'
 
 vi.mock('../../src/api/payments', () => ({
@@ -436,6 +437,30 @@ describe('收款参考的待收集合（#179 续收）', () => {
     expect(related).toContain('未支付')
     expect(related).not.toContain('partial')
     expect(related).not.toContain('unpaid')
+    wrapper.unmount()
+  })
+})
+
+describe('资金流水参考数据加载提示（#433）', () => {
+  it('关联单据请求被取消时不提示失败', async () => {
+    const errorSpy = vi.spyOn(ElMessage, 'error').mockImplementation(() => {})
+    const warningSpy = vi.spyOn(ElMessage, 'warning').mockImplementation(() => {})
+    ordersApi.getPurchases.mockRejectedValue({ code: 'ERR_CANCELED', name: 'CanceledError', message: 'canceled', config: {} })
+    const wrapper = await openPaymentDialog()
+    expect(errorSpy).not.toHaveBeenCalled()
+    expect(warningSpy).not.toHaveBeenCalled()
+    errorSpy.mockRestore()
+    warningSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('关联单据真的加载失败时经统一错误处理提示一次', async () => {
+    const errorSpy = vi.spyOn(ElMessage, 'error').mockImplementation(() => {})
+    ordersApi.getPurchases.mockRejectedValue({ config: { url: '/api/purchases' }, message: 'Network Error' })
+    const wrapper = await openPaymentDialog()
+    expect(errorSpy).toHaveBeenCalledTimes(1)
+    expect(errorSpy).toHaveBeenCalledWith('网络连接失败，请检查网络')
+    errorSpy.mockRestore()
     wrapper.unmount()
   })
 })

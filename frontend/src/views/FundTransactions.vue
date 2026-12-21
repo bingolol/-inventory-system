@@ -455,7 +455,7 @@ const loadReferences = async () => {
       purchaseReferences.value = (poR?.items || []).filter(o => o.payment_status !== 'paid').map(o => ({ id: o.id, key: `purchase-${o.id}`, label: `${o.order_no} - ¥${o.total_price}` }))
       expenseReferences.value = (expR?.items || []).filter(e => e.payment_status !== 'paid').map(e => ({ id: e.id, key: `expense-${e.id}`, label: `${e.category} - ¥${e.amount}` }))
     }
-  } catch (e) { ElMessage.warning('关联单据加载失败，部分参考选项不可用') }
+  } catch (e) { handleError(e, { defaultMsg: '关联单据加载失败，部分参考选项不可用' }) }
   loadBankAccounts()
 }
 

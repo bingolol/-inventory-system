@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { describe, expect, it, vi } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import { ElMessage } from 'element-plus'
 import ReportFillList from '../../src/components/ReportFillList.vue'
+import { copyText } from '../../src/utils/reportFill'
+
+vi.mock('../../src/utils/reportFill', async (importOriginal) => {
+  const actual = await importOriginal()
+  return { ...actual, copyText: vi.fn() }
+})
 
 const ElTableStub = {
   name: 'ElTableStub',
@@ -56,6 +63,23 @@ describe('照填清单待确认值', () => {
     const text = valueColumn.text()
     expect((text.match(/待确认/g) || []).length).toBe(1)
     expect(text).toContain('待确认')
+    wrapper.unmount()
+  })
+})
+
+describe('照填清单复制失败提示（#433）', () => {
+  it('复制失败只弹一次错误，不再在统一报错后重复提示', async () => {
+    copyText.mockRejectedValueOnce(new Error(''))
+    const errorSpy = vi.spyOn(ElMessage, 'error').mockImplementation(() => {})
+    const wrapper = mount(ReportFillList, {
+      props: { fill },
+      global: { stubs },
+    })
+    await wrapper.findAll('button').find(btn => btn.text().includes('复制清单')).trigger('click')
+    await flushPromises()
+    expect(errorSpy).toHaveBeenCalledTimes(1)
+    expect(errorSpy).toHaveBeenCalledWith('复制失败，请手动选择表格内容')
+    errorSpy.mockRestore()
     wrapper.unmount()
   })
 })

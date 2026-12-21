@@ -202,6 +202,7 @@ const handleTaxCheck = async () => {
   } catch (e) {
     if (version !== requestVersion) return
     const info = handleError(e, { defaultMsg: '税务核对失败', feedback: 'silent' })
+    if (info.cancelled) return
     const fields = Array.isArray(info.data?.fields) ? info.data.fields : []
     const known = fields.filter(key => taxCheckFieldLabels[key])
     const unknown = fields.filter(key => !taxCheckFieldLabels[key])

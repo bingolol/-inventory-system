@@ -153,7 +153,7 @@ async function copyList() {
     await copyText(fillRowsToTsv(filteredRows.value, props.fill))
     ElMessage.success(`已复制 ${filteredRows.value.length} 行清单，可直接粘贴到表格`)
   } catch (error) {
-    ElMessage.error(handleError(error, { defaultMsg: '复制失败，请手动选择表格内容' }).message)
+    handleError(error, { defaultMsg: '复制失败，请手动选择表格内容' })
   }
 }
 
