@@ -46,6 +46,7 @@
     ],
     "win": {
       "target": "nsis",
+      "executableName": "进销存",
       "icon": "public/favicon.ico"
     },
     "nsis": {

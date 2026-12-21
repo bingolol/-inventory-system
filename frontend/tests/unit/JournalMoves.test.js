@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import JournalMoves from '../../src/views/JournalMoves.vue'
+import ReadFeedback from '../../src/components/ReadFeedback.vue'
 import { getJournalMove, getJournalMoves } from '../../src/api/finance'
 import { handleError } from '../../src/api/index'
 
@@ -93,18 +94,51 @@ describe('凭证深链错误处理', () => {
     wrapper.unmount()
   })
 
-  it('非 404 保留既有统一错误处理，关闭抽屉后按原逻辑清参数', async () => {
-    const error = { response: { status: 500, data: { detail: '服务器错误' } } }
-    getJournalMove.mockRejectedValue(error)
-
+  it('服务暂不可用时不展示上一张，可重试当前凭证；正常关闭后才清参数', async () => {
+    getJournalMove.mockResolvedValueOnce({ id: 1, name: '上一次凭证', lines: [] })
     const { wrapper, router } = await renderMove('1')
+    expect(wrapper.get('[data-testid="journal-detail-review"]').text()).toContain('上一次凭证')
 
-    expect(handleError).toHaveBeenCalledWith(error, {
-      defaultMsg: '加载凭证详情失败，请检查凭证是否存在',
-    })
+    getJournalMove.mockRejectedValueOnce({ response: { status: 503, data: { detail: '服务器错误' } } })
+    await router.push({ path: '/finance/books', query: { tab: 'journal', move_id: '2' } })
+    await flushPromises()
+
+    expect(wrapper.find('.drawer-stub').exists()).toBe(true)
+    expect(wrapper.text()).toContain('未展示旧凭证，请重试')
+    expect(wrapper.text()).not.toContain('上一次凭证')
+    expect(router.currentRoute.value.query.move_id).toBe('2')
+
+    getJournalMove.mockResolvedValueOnce({ id: 2, name: '重试后的凭证', lines: [] })
+    wrapper.getComponent(ReadFeedback).vm.$emit('retry')
+    await flushPromises()
+    expect(getJournalMove).toHaveBeenLastCalledWith(2)
+    expect(wrapper.get('[data-testid="journal-detail-review"]').text()).toContain('重试后的凭证')
+
+    await wrapper.get('.close-drawer').trigger('click')
+    await flushPromises()
     expect(router.currentRoute.value.query.move_id).toBeUndefined()
     expect(router.currentRoute.value.query.tab).toBe('journal')
     expect(wrapper.find('.drawer-stub').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('先读失败、重试才确定凭证不存在时，同样清入口并给统一提示', async () => {
+    getJournalMove.mockRejectedValueOnce({ response: { status: 503 } })
+    const { wrapper, router } = await renderMove('1')
+    expect(wrapper.getComponent(ReadFeedback).exists()).toBe(true)
+    getJournalMove.mockRejectedValueOnce({ response: { status: 404 } })
+    wrapper.getComponent(ReadFeedback).vm.$emit('retry')
+    await flushPromises()
+
+    expect(getJournalMove.mock.calls).toEqual([[1], [1]])
+    expect(handleError).toHaveBeenCalledOnce()
+    expect(handleError).toHaveBeenCalledWith(
+      { response: { status: 404 } },
+      { defaultMsg: '凭证不存在或不属于当前账本' },
+    )
+    expect(wrapper.find('.drawer-stub').exists()).toBe(false)
+    expect(router.currentRoute.value.query.move_id).toBeUndefined()
+    expect(router.currentRoute.value.query.tab).toBe('journal')
     wrapper.unmount()
   })
 

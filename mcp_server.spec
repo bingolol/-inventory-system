@@ -12,8 +12,6 @@ import os
 import sys
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
-block_cipher = None
-
 # 项目根目录
 ROOT = os.path.abspath('.')
 
@@ -72,7 +70,7 @@ hidden_imports += collect_submodules('schemas')
 
 # mcp/server/fastmcp/__init__.py 调 importlib.metadata.version("mcp")，需要包元数据。
 datas = [
-    (os.path.join(BACKEND, 'data', 'knowledge_rules'), 'backend/data/knowledge_rules'),
+    (os.path.join(BACKEND, 'data', 'knowledge_rules', '*.yaml'), 'backend/data/knowledge_rules'),
 ]
 datas += copy_metadata('mcp')
 
@@ -100,11 +98,10 @@ a = Analysis(
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
-    cipher=block_cipher,
     noarchive=False,
 )
 
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+pyz = PYZ(a.pure)
 
 exe = EXE(
     pyz,
