@@ -6,7 +6,7 @@ SurchargeDeclaration: 用户录入实际附加税（L1 外部输入），录入�
 import logging
 import re
 from utils.dataclass_compat import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -31,6 +31,15 @@ logger = logging.getLogger("inventory")
 from utils.period import period_hash
 from account_codes import TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION
 from operation_result import EntityType
+
+
+def _as_datetime(value):
+    """输入契约为日期；库里时间列按北京时间零点存，回显保持时间戳格式。"""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime.combine(value, time.min)
+    return value
 
 
 # ── 覆盖前报差异（VAT / 所得税共用） ──
@@ -307,7 +316,7 @@ class DeclareVATHandler(CommandHandler):
             carry_forward_l1=carry_forward_l1.quantize(Q2, rounding=ROUND_HALF_UP),
             period_start=resolved["period_start"],
             period_end=resolved["period_end"],
-            declared_at=cmd.declared_at,
+            declared_at=_as_datetime(cmd.declared_at),
             source_evidence=cmd.source_evidence,
             form_version=form_version,
             verification_status="verified" if cmd.declared_vat_l1 is not None else "pending",
@@ -683,7 +692,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
             source_evidence=cmd.source_evidence,
             notes=cmd.notes,
             # 申报日期缺证留空：历史快照的真实申报日不可考时不写「今天」
-            declared_at=cmd.declared_at,
+            declared_at=_as_datetime(cmd.declared_at),
             snapshot_at=datetime.now(),
         )
         db.add(declaration)
@@ -815,7 +824,7 @@ class DeclareSurchargeHandler(CommandHandler):
             # 已有 → 冲红旧凭证 + 重建（BR-REV: 替代旧 delta 模式，避免凭证累计叠加）
             # 证据字段（declared_at/来源/待核）随本次申报全量更新，与金额是否变化无关——
             # 存量订正（金额不变、只补申报事实）也走这里；前端订正弹窗负责预填旧证据。
-            existing.declared_at = cmd.declared_at
+            existing.declared_at = _as_datetime(cmd.declared_at)
             existing.source_evidence = cmd.source_evidence
             if cmd.notes:
                 existing.notes = cmd.notes
@@ -825,7 +834,7 @@ class DeclareSurchargeHandler(CommandHandler):
             if delta == 0:
                 log_op(db, cmd.account_id, "update", "surcharge_declaration", existing.id,
                      f"附加税证据订正(金额不变): 期间={cmd.period}, "
-                     f"申报日={cmd.declared_at.isoformat() if cmd.declared_at else '未提供'}, "
+                     f"申报日={_as_datetime(cmd.declared_at).isoformat() if cmd.declared_at else '未提供'}, "
                      f"核实状态={existing.verification_status}", operator=cmd.operator)
                 return {
                     "id": existing.id,
@@ -875,7 +884,7 @@ class DeclareSurchargeHandler(CommandHandler):
             education_surcharge_l1=cmd.education_surcharge_l1,
             local_education_surcharge_l1=cmd.local_education_surcharge_l1,
             total_l1=total,
-            declared_at=cmd.declared_at,
+            declared_at=_as_datetime(cmd.declared_at),
             source_evidence=cmd.source_evidence,
             verification_status="verified" if cmd.declared_at else "pending",
             notes=cmd.notes,

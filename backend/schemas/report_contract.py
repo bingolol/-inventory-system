@@ -6,7 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from enums import SOURCE_REF_TYPE_PATTERN
-from .common import CalendarDate
+from .common import BusinessDate
 
 ReportType = Literal['monthly', 'quarterly', 'annual']
 WarningSource = Literal['external_tax_page', 'internal_check', 'user_note']
@@ -111,7 +111,7 @@ class ReportWarningDecisionInput(BaseModel):
         description='引用的知识规则编号；没有就留空。')
     explanation_draft_id: int | None = Field(None, gt=0,
         description='关联的说明草稿编号（可选），取自 save_explanation_draft 返回的 id。')
-    decided_at: CalendarDate | None = Field(None,
+    decided_at: BusinessDate | None = Field(None,
         description='决定日期（可选）YYYY-MM-DD；给了带时区的时刻按北京时间换算，不传由系统记录当前时间。')
 
 

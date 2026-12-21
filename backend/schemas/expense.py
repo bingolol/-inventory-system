@@ -3,7 +3,7 @@ from typing import Optional
 from datetime import datetime, date
 from decimal import Decimal
 
-from .common import CalendarDate, PaginatedResponse, validate_cny_currency
+from .common import BusinessDate, PaginatedResponse, validate_cny_currency
 
 
 # ── Expense ──
@@ -12,7 +12,7 @@ class ExpenseBase(BaseModel):
     category: str
     functional_category: str
     amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
-    expense_date: CalendarDate
+    expense_date: BusinessDate
     payment_method: str
     description: str = ""
     image_url: str = ""

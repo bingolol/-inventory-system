@@ -1,5 +1,5 @@
 """Exact calendar dates and safe replays for AI payment; HTTP keeps old behavior."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -22,21 +22,41 @@ def test_ambiguous_and_non_calendar_values_cannot_create_payment(db, scenario, v
     assert _snapshot(db, *banks) == before
 
 
+def test_timezone_timestamp_maps_to_beijing_date_across_http_and_mcp(client, db, scenario):
+    facts, banks = scenario
+    facts.update(payment_date="2026-09-10T16:05:00Z", bank_account_id=banks[1])
+    old = client.post("/api/payments", headers=HEADERS, json=facts)
+    assert old.status_code == 200, old.text
+    original = get_entity_id(old.json())
+    assert db.get(models.Payment, original).payment_date_l1.date() == date(2026, 9, 11)
+    before = _snapshot(db, *banks)
+    for dry_run in (True, False):
+        reply = _invoke(**facts, dry_run=dry_run)
+        if dry_run:
+            assert reply["status"] == "already_recorded" and reply["payment_id"] == original
+            assert reply["payment_date"].startswith("2026-09-11")
+        else:
+            assert reply["result"]["_idempotent"] and reply["result"]["entity_id"] == original
+        assert _snapshot(db, *banks) == before
+
+
 @pytest.mark.parametrize(("date_value", "old_day"), [
     ("2026-09-10T16:05:00Z", "2026-09-10"),
     (_LEGACY_UNIX_SECONDS, "2026-09-10"),
 ])
-def test_old_mcp_style_request_replays_original_http_date_without_rewriting(client, db, scenario, date_value, old_day):
+def test_legacy_mcp_style_request_replays_original_http_date_without_rewriting(
+        client, db, scenario, date_value, old_day):
     facts, banks = scenario
-    facts.update(payment_date=date_value, bank_account_id=banks[1])
-    # HTTP entry is unchanged. Confirm persisted legacy mapping, not just response wording.
-    old = client.post("/api/payments", headers=HEADERS, json=facts)
+    # 旧版 HTTP 按挂钟日期落库：先按该日期造一笔原账，再验证旧形状的 MCP 请求只读回读。
+    legacy_facts = {**facts, "payment_date": f"{old_day}T12:00:00", "bank_account_id": banks[1]}
+    old = client.post("/api/payments", headers=HEADERS, json=legacy_facts)
     assert old.status_code == 200, old.text
     original = get_entity_id(old.json())
     assert db.get(models.Payment, original).payment_date_l1.date().isoformat() == old_day
     before = _snapshot(db, *banks)
+    request = {**facts, "payment_date": date_value, "bank_account_id": banks[1]}
     for dry_run in (True, False):
-        reply = _invoke(**facts, dry_run=dry_run)
+        reply = _invoke(**request, dry_run=dry_run)
         assert f"原账记录的付款日期为 {old_day}" in reply["accounting_hint"]
         if dry_run:
             assert reply["status"] == "already_recorded" and reply["payment_id"] == original
@@ -49,17 +69,18 @@ def test_old_mcp_style_request_replays_original_http_date_without_rewriting(clie
 def test_beijing_calendar_date_is_preserved_from_preview_through_bank_and_receipt(db, scenario):
     facts, banks = scenario
     facts.update(payment_date="2026-09-10T16:05:00Z", bank_account_id=banks[1])
-    local = "2026-09-11T00:05:00"
+    local_day = "2026-09-11"
+    stored = "2026-09-11T00:00:00"
     before = _snapshot(db, *banks)
     preview = _invoke(**facts, dry_run=True)
-    assert preview["payment_date"] == local and _snapshot(db, *banks) == before
+    assert preview["payment_date"] == local_day and _snapshot(db, *banks) == before
 
     payment = _invoke(**facts)["result"]
-    assert payment["data"]["payment_date"] == local
+    assert payment["data"]["payment_date"] == stored
     flow = db.get(models.BankTransaction, payment["data"]["bank_transaction_id"])
-    assert flow.transaction_date_l1.isoformat() == local
+    assert flow.transaction_date_l1.isoformat() == stored
     after = _snapshot(db, *banks)
-    replay = _invoke(**{**facts, "payment_date": local})
+    replay = _invoke(**{**facts, "payment_date": local_day})
     assert replay["result"]["_idempotent"] and replay["result"]["entity_id"] == payment["entity_id"]
     assert _snapshot(db, *banks) == after
 

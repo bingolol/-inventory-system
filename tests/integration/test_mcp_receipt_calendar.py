@@ -1,5 +1,5 @@
 """只约束 MCP 直收：原日期指纹优先回读，不能把数字当秒或在跨日时重复入账。"""
-from datetime import datetime
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -19,20 +19,32 @@ def _facts(client, setup, explicit):
     return facts
 
 
+def _legacy_wall(raw):
+    """旧版 datetime 解析口径的挂钟时刻（历史存量按它落库、按它的日期算幂等键）。"""
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return datetime.fromtimestamp(float(raw.strip()), timezone.utc).replace(tzinfo=None)
+    text = str(raw).strip()
+    if len(text) == 10:
+        return datetime.combine(date.fromisoformat(text), datetime.min.time())
+    parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+    return parsed.replace(tzinfo=None)
+
+
 def _history(db, facts, *, reversed_row=False, missing_key=False):
-    # 固定旧版存量形状；不依赖 HTTP 今后是否继续接受数字日期。
-    data = ReceiptCreate(**facts)
+    # 固定旧版存量形状：按旧解析的挂钟日期建行，幂等键也按该日期算。
+    wall = _legacy_wall(facts["receipt_date"])
+    legacy = ReceiptCreate(**{**facts, "receipt_date": wall.date().isoformat()})
     values = dict(
         account_id=get_account_id(), receipt_type="sale", settled_entity_type="sale_order",
-        settled_entity_id=data.sale_order_id, receipt_method="company", bank_account_id=data.bank_account_id,
-        receipt_date_l1=data.receipt_date.replace(tzinfo=None),
+        settled_entity_id=legacy.sale_order_id, receipt_method="company", bank_account_id=legacy.bank_account_id,
+        receipt_date_l1=wall,
     )
-    key = None if missing_key else _receipt_idempotency_key(data)
-    row = models.Receipt(**values, amount_l1=data.amount, idempotency_key=key)
+    key = None if missing_key else _receipt_idempotency_key(legacy)
+    row = models.Receipt(**values, amount_l1=legacy.amount, idempotency_key=key)
     db.add(row)
     db.flush()
     if reversed_row:
-        db.add(models.Receipt(**values, amount_l1=-data.amount, description=f"冲销收款 #{row.id}"))
+        db.add(models.Receipt(**values, amount_l1=-legacy.amount, description=f"冲销收款 #{row.id}"))
     receipt_id = row.id
     db.commit()
     return receipt_id
@@ -75,10 +87,10 @@ def test_legacy_date_replays_are_readonly(client, db, setup, explicit, raw):
 def test_clock_crosses_beijing_midnight_once(client, db, setup, explicit):
     facts = dict(_facts(client, setup, explicit), receipt_date="2026-06-05T17:05:01Z")
     before = _sizes(db)
-    assert _receipt_call(facts, True)["receipt_date"] == "2026-06-06T01:05:01"
+    assert _receipt_call(facts, True)["receipt_date"] == "2026-06-06"
     assert _sizes(db) == before
     first = _receipt_call(facts, False)["result"]["entity_id"]
-    assert db.get(models.Receipt, first).receipt_date_l1 == datetime(2026, 6, 6, 1, 5, 1)
+    assert db.get(models.Receipt, first).receipt_date_l1 == datetime(2026, 6, 6)
     after = _sizes(db)
     assert after[1:3] == tuple(n + 1 for n in before[1:3])
     assert _receipt_call(facts, False)["result"]["entity_id"] == first
@@ -103,7 +115,7 @@ def test_recheck_legacy_receipt_committed_after_initial_lookup(client, db, setup
     _, headers, _ = setup
     facts = dict(_facts(client, setup, explicit), receipt_date="2026-06-05T17:05:01Z")
     prepared = tools._receipt_prepare(facts)
-    assert prepared["data"].receipt_date == datetime(2026, 6, 6, 1, 5, 1)
+    assert prepared["data"].receipt_date == date(2026, 6, 6)
 
     def interleave(cls, **kwargs):
         assert cls is CreateReceipt

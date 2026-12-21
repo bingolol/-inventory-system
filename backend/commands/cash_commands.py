@@ -5,7 +5,7 @@ routers 只负责解析请求并 dispatch。后续业务规则校验只需在 Ha
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -119,7 +119,7 @@ def _already_applied_expense(db, account_id, expense, *, check_saved_facts=False
 
     before_day = existing.expense_date_l1.date() if existing.expense_date_l1 else None
     if (existing.amount_l1 != expense.amount
-            or before_day != expense.expense_date.date()
+            or before_day != expense.expense_date
             or existing.category != expense.category
             or existing.functional_category != expense.functional_category
             or existing.payment_method != expense.payment_method
@@ -174,7 +174,7 @@ class CreateExpense(Command):
             Expense.category == expense.category,
             Expense.functional_category == expense.functional_category,
             Expense.amount_l1 == expense.amount,
-            Expense.expense_date_l1 == expense.expense_date,
+            Expense.expense_date_l1 == datetime.combine(expense.expense_date, time.min),
             Expense.payment_method == expense.payment_method,
             Expense.description == expense.description,
             Expense.created_at >= datetime.now() - timedelta(
@@ -516,7 +516,7 @@ class CreatePayment(Command):
     # 仅 create_payment MCP 设置；不是 HTTP 入参，也不改变已存在的键规则。
     verify_ai_funding: bool = False
     # AI 收到跨北京日的显式时区时，保留原解析用于历史键只读比对。
-    legacy_payment_date: Optional[datetime] = None
+    legacy_payment_date: Optional[date] = None
 
     business_date_field = "data.payment_date"
 
@@ -1412,7 +1412,7 @@ def replay_receipt_calendar(db, account_id: int, data: ReceiptCreate, normalized
         stop()
 
     # 旧数据可能无键或曾用另一个请求号。跨日时同原单有可混淆的记录，先查清。
-    days = {data.receipt_date.date(), normalized.receipt_date.date()}
+    days = {_business_date(data.receipt_date), _business_date(normalized.receipt_date)}
     rows = db.query(Receipt).filter(
         Receipt.account_id == account_id,
         Receipt.settled_entity_type == data.related_entity_type,
@@ -1431,7 +1431,7 @@ class CreateReceipt(Command):
     data: Optional[ReceiptCreate] = None
     # 仅 create_receipt MCP 包装设置；不属于 ReceiptCreate 入参或旧业务事实。
     verify_ai_invoice_link: bool = False
-    legacy_receipt_date: Optional[datetime] = None  # 仅显式时区跨北京日保留旧日期
+    legacy_receipt_date: Optional[date] = None  # 仅显式时区跨北京日保留旧日期
 
     business_date_field = "data.receipt_date"
 

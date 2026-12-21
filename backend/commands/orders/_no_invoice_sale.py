@@ -45,11 +45,16 @@ _REQUEST_HISTORY = "record_request"
 _REQUEST_SOURCE = "no_invoice_sale_request_v1"
 
 
+def request_date_text(value) -> str:
+    """幂等摘要沿用旧版时间戳形状，历史同键请求才能继续回读。"""
+    return f"{value.isoformat()}T00:00:00"
+
+
 def _request_fingerprint(data: NoInvoiceSaleCreate) -> str:
     """保留用户确认的原请求事实摘要，不用之后可变的收款状态推测原请求。"""
     facts = {
         "customer_id": data.customer_id,
-        "business_date": data.business_date.isoformat(),
+        "business_date": request_date_text(data.business_date),
         "payment_status": data.payment_status,
         "items": sorted(
             (row.product_id, row.quantity, format(row.gross_unit_price.normalize(), "f"))
@@ -167,7 +172,7 @@ def needs_explicit_sale_rate(db, account, business_date):
 
 def _resolve_tax_rate(db: Any, account: models.Account, business_date,
                       explicit_rate: Optional[Decimal]) -> Decimal:
-    # 业务日期是 datetime；身份与政策取档都按 date 比较。
+    # 身份与政策取档都按 date 比较。
     ref_date = business_date.date() if hasattr(business_date, "date") else business_date
     if not needs_explicit_sale_rate(db, account, ref_date):
         # 小规模纳税人含税销售额 ÷ (1 + 征收率)；减按征收的优惠按业务日期取档。

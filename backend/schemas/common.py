@@ -5,13 +5,12 @@ try:
     from typing import Annotated
 except ImportError:  # Python 3.8
     from typing_extensions import Annotated
-from datetime import date, datetime
-from pydantic import BaseModel, BeforeValidator, AfterValidator, ConfigDict
-from pydantic.json_schema import WithJsonSchema
+from datetime import date
+from pydantic import BaseModel, BeforeValidator, ConfigDict
 from decimal import Decimal
 
 from errors import BusinessError, ErrorCode
-from policy.business_date import as_business_date, as_local_datetime
+from policy.business_date import as_business_date
 
 T = TypeVar("T")
 
@@ -103,13 +102,3 @@ AssetCategoryInput = Annotated[Optional[str], BeforeValidator(blank_to_none)]
 # 用 BeforeValidator 而不是 AfterValidator：pydantic 自带的 date 解析只认纯日期，
 # 带时间的字符串会在进校验之前就被拒（与「带时区按北京时间换算」相悖）。
 BusinessDate = Annotated[date, BeforeValidator(as_business_date)]
-# 输入模型里的时间字段：带时区的换成北京时间并去掉时区，与库里不带时区的时间列一致
-LocalDatetime = Annotated[datetime, AfterValidator(as_local_datetime)]
-# 输入模型里的日历日期字段：对外 JSON 契约只声明 format: date（YYYY-MM-DD），
-# 助手与按 format 校验的客户端因此只会看到日期；带时区的时刻仍按北京时间归一化，
-# 那是入口兼容，不是注释里的契约承诺，契约只说日期。
-CalendarDate = Annotated[
-    datetime,
-    AfterValidator(as_local_datetime),
-    WithJsonSchema({"type": "string", "format": "date"}),
-]

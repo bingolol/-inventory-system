@@ -62,6 +62,17 @@ def build_expense(payload: dict) -> ExpenseCreate:
 
     try:
         return ExpenseCreate(**payload)
+    except BusinessError as exc:
+        details = exc.data.get("details", "") if isinstance(exc.data, dict) else ""
+        if exc.code == ErrorCode.VALIDATION_ERROR and "业务日期" in details:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"field": "expense_date",
+                      "details": f"费用日期无法解析，需要 YYYY-MM-DD：{payload.get('expense_date')}"},
+                ai_instruction=("STOP_RETRYING. 请按原凭据核对日期，用 YYYY-MM-DD 公历日期；"
+                                "不要把数字当时间戳，也不要猜成今天。"),
+            ) from None
+        raise
     except ValueError as exc:
         raise _translate_model_error(exc, payload) from None
 
@@ -264,7 +275,7 @@ def validate_expense_entry(db: Any, account_id: int,
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "个人垫付费用须填写实际垫付人及垫付日期"},
             ai_instruction="STOP_RETRYING. 请确认垫付人和实际垫付日期，不得猜测。")
-    if private_advance and expense.advance_date != expense.expense_date.date():
+    if private_advance and expense.advance_date != expense.expense_date:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "费用日期与垫付日期不同，请先登记公司应付费用，再按实际日期登记个人垫付款"},

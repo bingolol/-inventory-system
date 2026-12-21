@@ -7,7 +7,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-from .common import CalendarDate
+from .common import BusinessDate
 
 
 class ReconciliationConfirmation(BaseModel):
@@ -22,7 +22,7 @@ class ReconciliationConfirmation(BaseModel):
         description='固定为 confirm，表示逐笔确认核销')
     confirmed_by: str = Field(..., min_length=1, max_length=50,
         description='逐笔确认人姓名')
-    confirmed_at: CalendarDate = Field(...,
+    confirmed_at: BusinessDate = Field(...,
         description='逐笔确认日期 YYYY-MM-DD；核销记录按这一天判定所属期间')
     evidence: str = Field(..., min_length=1, max_length=500,
         description='可回查的确认依据，不能只写「已确认」')

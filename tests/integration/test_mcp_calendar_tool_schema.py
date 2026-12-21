@@ -5,7 +5,7 @@
 不写在 schema 里。这里跑真实 stdio 服务，防止派生自 Pydantic 的 schema 回潮。
 """
 import asyncio
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 import sys
 
@@ -109,9 +109,9 @@ def test_no_tool_declares_date_time(tmp_path):
     ("value", "expected"),
     [
         (None, None),
-        ("2024-02-29", datetime(2024, 2, 29)),
+        ("2024-02-29", date(2024, 2, 29)),
         # 入口归一化仍在：带时区的时刻按北京时间取日期
-        ("2026-06-05T17:05:01Z", datetime(2026, 6, 6, 1, 5, 1)),
+        ("2026-06-05T17:05:01Z", date(2026, 6, 6)),
     ],
 )
 def test_vat_calendar_and_empty(value, expected):

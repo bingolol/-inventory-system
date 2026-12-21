@@ -5,7 +5,7 @@
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -31,7 +31,6 @@ from schemas.bank import (
     BankAccountOut,
     BankTransactionOut,
 )
-from policy.business_date import as_local_datetime
 from services.bank_balance import transaction_payload
 from utils import _d
 from utils.price import ROUND_HALF_UP
@@ -242,13 +241,14 @@ def _already_recorded_bank_txn(db: Any, account_id: int, data: Optional[BankTran
     ).first()
 
 
-def _bank_txn_payload_matches(transaction: BankTransaction, data: BankTransactionCreate) -> bool:
+def _bank_txn_payload_matches(transaction: BankTransaction, data: BankTransactionCreate, *,
+                              day=None) -> bool:
     """同键重放只放行同一笔流水；键撞到不同内容按重复提交拒绝（照 Payment 口径）。
 
     日期按日历日比较（照 cash_commands._business_date）；reference_no 引擎侧
     strip 后落库，比较前同样 strip。
     """
-    data_date = data.transaction_date.date() if hasattr(data.transaction_date, "date") else data.transaction_date
+    data_date = day if day is not None else data.transaction_date
     tx_date = (transaction.transaction_date_l1.date()
                if transaction.transaction_date_l1 and hasattr(transaction.transaction_date_l1, "date")
                else transaction.transaction_date_l1)
@@ -273,16 +273,16 @@ def resolve_bank_slip(db: Any, account_id: int, data: BankTransactionCreate):
                 ai_instruction="STOP_RETRYING. 先核对原流水；别把纯数字当时间戳，别换号补录。",
             )
         return None
-    when = data.transaction_date
-    local = as_local_datetime(when) if data.calendar_input else when
-    requested = data.model_copy(update={"transaction_date": local})
+    legacy_wall = data.legacy_wall
     # 旧版本直接丢掉时区；跨日时只有历史落库时间也相同才按原请求回读。
     old_exact = (
-        when.tzinfo is not None and existing.transaction_date_l1 == when.replace(tzinfo=None)
-        and _bank_txn_payload_matches(existing, data)
+        data.legacy_aware and legacy_wall is not None
+        and existing.transaction_date_l1 == legacy_wall
+        and _bank_txn_payload_matches(existing, data, day=legacy_wall.date())
     )
     # 紧凑文本若按旧解析，不同的 YYYYMMDD 可能仅差一秒，不能只比错误日期的年月日。
-    date_match = data.calendar_input and _bank_txn_payload_matches(existing, requested)
+    date_match = data.calendar_input and _bank_txn_payload_matches(
+        existing, data, day=data.transaction_date)
     if not old_exact and not date_match:
         raise BusinessError(
             code=ErrorCode.DUPLICATE_ENTRY,
@@ -328,7 +328,7 @@ class CreateBankTransactionHandler(CommandHandler):
             bank_account_id=data.bank_account_id,
             transaction_type=data.transaction_type,
             amount=data.amount,
-            transaction_date=as_local_datetime(data.transaction_date),
+            transaction_date=datetime.combine(data.transaction_date, time.min),
             description=data.description,
             reference_no=data.reference_no,
             # 手动银行流水（无关联单据、无对方科目）按经营收付口径派生（#216）；

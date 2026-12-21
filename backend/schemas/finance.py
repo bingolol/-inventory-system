@@ -6,7 +6,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from schemas.invoice import InvoiceOut
-from .common import AssetCategoryInput, CalendarDate, PaginatedResponse
+from .common import AssetCategoryInput, BusinessDate, PaginatedResponse
 from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN,
                    INTANGIBLE_ASSET_CATEGORY_PATTERN,
                    INTANGIBLE_ASSET_STATUS_PATTERN, PAYMENT_METHOD_PATTERN,
@@ -518,7 +518,7 @@ class VATDeclarationCreate(BaseModel):
     taxpayer_type: str = ""
     declared_vat_l1: Optional[Decimal] = Field(
         None, description="实际申报应缴数（申报表口径）；不传=缺证，缴款基准回落计算建议值 vat_payable_l1")
-    declared_at: Optional[CalendarDate] = Field(
+    declared_at: Optional[BusinessDate] = Field(
         None, description="实际申报日期 YYYY-MM-DD；不传=缺证待核")
     source_evidence: str = Field(default="", description="申报查询页/回执等来源证据")
 
@@ -568,7 +568,7 @@ class SurchargeDeclarationCreate(BaseModel):
     education_surcharge_l1: Decimal
     local_education_surcharge_l1: Decimal
     notes: str = ""
-    declared_at: Optional[CalendarDate] = Field(
+    declared_at: Optional[BusinessDate] = Field(
         None, description="实际申报日期 YYYY-MM-DD；不传=缺证，declared_at 留空并标待核")
     source_evidence: str = Field(default="", description="申报查询页/回执等来源证据")
 
@@ -612,7 +612,7 @@ class IncomeTaxDeclarationCreate(BaseModel):
     form_version: str = Field(default="", description="申报表版本/表单编号")
     source_evidence: str = Field(default="", description="申报表/回执等来源证据")
     notes: str = ""
-    declared_at: Optional[CalendarDate] = Field(
+    declared_at: Optional[BusinessDate] = Field(
         None, description="实际申报日期 YYYY-MM-DD；不传=缺证待核")
 
 

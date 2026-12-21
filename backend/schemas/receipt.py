@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from enums import PAYMENT_METHOD_PATTERN
 from operation_result import EntityType
-from .common import CalendarDate
+from .common import BusinessDate
 
 
 class ReceiptBase(BaseModel):
@@ -16,7 +16,7 @@ class ReceiptBase(BaseModel):
     sale_order_id: Optional[int] = Field(None, description="销售单ID捷径字段，自动填充以上三字段")
     amount: Decimal = Field(..., max_digits=12, decimal_places=2, description="收款金额（冲红可为负）")
     receipt_method: str = Field(description="收款方式: company/private_advance")
-    receipt_date: CalendarDate = Field(..., description="收款日期")
+    receipt_date: BusinessDate = Field(..., description="收款日期")
     bank_account_id: Optional[int] = Field(None, description="银行账户ID")
     description: str = Field(default="", description="描述")
     idempotency_key: Optional[str] = Field(

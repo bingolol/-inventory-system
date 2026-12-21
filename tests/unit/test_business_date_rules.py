@@ -103,8 +103,7 @@ class Test输入模型用同一套口径:
     def test_申报日期带时区换算成北京时间(self):
         declared = VATDeclarationCreate(period="2026-07",
                                         declared_at="2026-12-07T16:30:00Z")
-        assert declared.declared_at == datetime(2026, 12, 8, 0, 30)
-        assert declared.declared_at.tzinfo is None
+        assert declared.declared_at == date(2026, 12, 8)
 
     def test_附加税申报日期同一口径(self):
         declared = SurchargeDeclarationCreate(
@@ -114,14 +113,14 @@ class Test输入模型用同一套口径:
             local_education_surcharge_l1="2.00",
             declared_at="2026-12-07T20:00:00-05:00",
         )
-        assert declared.declared_at == datetime(2026, 12, 8, 9, 0)
+        assert declared.declared_at == date(2026, 12, 8)
 
     def test_报表警告决定时间同一口径(self):
         decided = ReportWarningDecisionInput(
             warning_id=1, expected_revision=0, expected_fingerprint="a" * 64,
             decision="verify", reason="数值待与税局页面核对",
             decided_at="2026-12-07T16:30:00Z")
-        assert decided.decided_at == datetime(2026, 12, 8, 0, 30)
+        assert decided.decided_at == date(2026, 12, 8)
 
     def test_申报日期字段描述写明日期格式(self):
         """契约描述与实际一致：说 YYYY-MM-DD 就真的按日期收。"""

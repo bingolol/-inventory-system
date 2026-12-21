@@ -573,28 +573,52 @@ def _create_no_invoice_purchase_write(payload: dict) -> dict:
             "result": tool_spec.serialize(result)}
 
 
-def _sale_mcp_datetime(value) -> datetime:
-    """MCP 日期不是 Unix 秒。按项目口径转北京时间，不改变用户传入的请求。"""
-    from policy.business_date import as_local_datetime
+def _sale_mcp_date(value) -> date:
+    """MCP 日期不是 Unix 秒。按项目口径取北京日期，允许 8 位紧凑日期。"""
+    from policy.business_date import as_business_date
 
-    if isinstance(value, datetime):
-        return as_local_datetime(value)
-    if isinstance(value, date):
-        return datetime.combine(value, datetime.min.time())
-    if not isinstance(value, str):
-        raise ValueError("需要日期文本")
-    text = value.strip()
-    if len(text) == 8 and text.isascii() and text.isdigit():
-        text = f"{text[:4]}-{text[4:6]}-{text[6:]}"
-    if len(text) < 10 or text[4] != "-" or text[7] != "-":
-        raise ValueError("需要公历日期")
-    if len(text) == 10:
-        return datetime.combine(as_business_date(text), datetime.min.time())
-    if text[10] not in "Tt ":
-        raise ValueError("需要 ISO 日期时间")
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
-    return as_local_datetime(datetime.fromisoformat(text))
+    if isinstance(value, str):
+        text = value.strip()
+        if len(text) == 8 and text.isascii() and text.isdigit():
+            text = f"{text[:4]}-{text[4:6]}-{text[6:]}"
+        return as_business_date(text)
+    return as_business_date(value)
+
+
+def _legacy_calendar_date(raw):
+    """按旧版 datetime 解析口径取原始输入的挂钟日期（只用于旧请求号只读回查）。
+
+    纯数字与数字按 Unix 秒（UTC）解释；ISO 文本保留文本自身时区下的日期。
+    """
+    from datetime import timezone
+    from decimal import Decimal
+
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float, Decimal)):
+        try:
+            return datetime.fromtimestamp(float(raw), timezone.utc).date()
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text and text.isascii() and text.isdigit():
+            try:
+                return datetime.fromtimestamp(float(text), timezone.utc).date()
+            except (OverflowError, OSError, ValueError):
+                return None
+        try:
+            if len(text) == 10:
+                return date.fromisoformat(text)
+            parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+            return parsed.date()
+        except ValueError:
+            return None
+    return None
 
 
 def _sale_mcp_input(model, request: dict, *, with_receipt: bool):
@@ -609,9 +633,10 @@ def _sale_mcp_input(model, request: dict, *, with_receipt: bool):
         if key not in values:
             return
         try:
-            values[key] = _sale_mcp_datetime(values[key])
+            values[key] = _sale_mcp_date(values[key])
         except (BusinessError, ValueError, OverflowError):
             errors[prefix + key] = "invalid_calendar_date"
+            values.pop(key, None)
 
     payload = dict(request)
     if with_receipt:
@@ -637,10 +662,12 @@ def _sale_mcp_input(model, request: dict, *, with_receipt: bool):
     try:
         data = _no_invoice_input(model, payload)
     except BusinessError as error:
-        if error.code != ErrorCode.VALIDATION_ERROR or not error.data.get("fields"):
+        if error.code == ErrorCode.VALIDATION_ERROR and error.data.get("fields"):
+            for issue in error.data["fields"]:
+                errors.setdefault(issue["field"], issue["type"])
+        elif not (error.code == ErrorCode.VALIDATION_ERROR and errors):
             raise
-        for issue in error.data["fields"]:
-            errors.setdefault(issue["field"], issue["type"])
+        data = None
     if errors:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
@@ -2323,22 +2350,19 @@ def _receipt_call_preserving_original_key(call, *args, **kwargs):
         ) from error
 
 
-def _receipt_calendar(data, raw, aid):
+def _receipt_calendar(data, raw, aid, legacy_day):
     """先识别历史原日期键；非日历输入和北京跨日不能静默变成新收款。"""
     from commands.cash_commands import replay_receipt_calendar
 
-    try:
-        # 旧收款模型把纯数字（包括 8 位文本）当时间戳。不能替旧请求改日期、改自动键。
-        local = None if isinstance(raw, str) and raw.strip().isdigit() else _sale_mcp_datetime(raw)
-    except (BusinessError, ValueError, OverflowError):
-        local = None
-    normalized = data.model_copy(update={"receipt_date": local}) if local is not None else None
-    if local is not None and data.receipt_date.date() == local.date():
+    # 旧收款模型把纯数字（包括 8 位文本）当时间戳。不能替旧请求改日期、改自动键。
+    raw_is_digit = isinstance(raw, str) and raw.strip().isdigit()
+    normalized = None if raw_is_digit else data
+    if normalized is not None and (legacy_day is None or legacy_day == data.receipt_date):
         return normalized, None
-
+    legacy_model = data.model_copy(update={"receipt_date": legacy_day}) if legacy_day is not None else data
     original = tool_dispatcher.run_readonly(
-        lambda db, account_id: replay_receipt_calendar(db, account_id, data, normalized), account_id=aid)
-    return (data, original) if original is not None else (normalized, None)
+        lambda db, account_id: replay_receipt_calendar(db, account_id, legacy_model, normalized), account_id=aid)
+    return (legacy_model, original) if original is not None else (normalized, None)
 
 
 def _receipt_prepare(arguments: dict) -> dict:
@@ -2347,14 +2371,15 @@ def _receipt_prepare(arguments: dict) -> dict:
     _check_receipt_aliases(arguments)
     data = build_receipt({key: value for key, value in arguments.items() if key != "dry_run"})
     aid = account_context.require_account_id()
-    raw_day = data.receipt_date
-    data, previous = _receipt_calendar(data, arguments.get("receipt_date"), aid)
+    raw_day = arguments.get("receipt_date")
+    legacy_day = _legacy_calendar_date(raw_day)
+    data, previous = _receipt_calendar(data, raw_day, aid, legacy_day)
     if previous is not None:
         return {"data": data, "account_id": aid, "legacy_replay": previous, "check_saved_date": True}
     key = "sale_order_id" if arguments.get("sale_order_id") is not None else "related_entity_id"
     blocked = _receipt_ai_block(data, arguments.get("bank_account_id"), arguments.get(key))
     if blocked is None:
-        legacy_date = raw_day if raw_day.date() != data.receipt_date.date() else None
+        legacy_date = legacy_day if legacy_day is not None and legacy_day != data.receipt_date else None
         return {"data": data, "account_id": aid, "legacy_replay": None, "legacy_receipt_date": legacy_date}
 
     from commands.base import _assert_period_open
@@ -2472,26 +2497,24 @@ def create_receipt(arguments: dict) -> dict:
 # ══════════════════════════════════════════════════════════════
 # 9b. 付款: create_payment (付给供应商/发工资/缴税)
 # ══════════════════════════════════════════════════════════════
-def _payment_local_datetime(value) -> datetime:
+def _payment_calendar_date(value) -> date:
     """MCP 付款日必须是日历日期，不把数字文本传给 Unix 时间戳解析。"""
-    from policy.business_date import as_local_datetime
+    from policy.business_date import as_business_date
 
-    if isinstance(value, datetime):
-        return as_local_datetime(value)
-    if isinstance(value, date):
-        return datetime.combine(value, datetime.min.time())
+    if isinstance(value, (datetime, date)):
+        return as_business_date(value)
     if not isinstance(value, str):
         raise ValueError("需要公历日期")
     text = value.strip()
     if len(text) < 10 or text[4] != "-" or text[7] != "-":
         raise ValueError("需要 YYYY-MM-DD")
     if len(text) == 10:
-        return datetime.combine(as_business_date(text), datetime.min.time())
+        return as_business_date(text)
     if text[10] not in "Tt ":
         raise ValueError("需要 ISO 日期时间")
     if text.endswith(("Z", "z")):
         text = text[:-1] + "+00:00"
-    return as_local_datetime(datetime.fromisoformat(text))
+    return as_business_date(datetime.fromisoformat(text))
 
 
 def _payment_prepare(arguments: dict) -> dict:
@@ -2506,13 +2529,27 @@ def _payment_prepare(arguments: dict) -> dict:
             data={"field": "bank_account_id"},
             ai_instruction="STOP_RETRYING. 不要把布尔值、字符串或小数当作银行编号。" + AI_PAYMENT_FUNDING_CHECK,
         )
-    data = build_payment({key: value for key, value in arguments.items() if key != "dry_run"})
+    payload = {key: value for key, value in arguments.items() if key != "dry_run"}
+    if payload.get("payment_date") is None or payload.get("payment_date") == "":
+        build_payment(payload)
     aid = account_context.require_account_id()
+    raw_date = payload.get("payment_date")
     try:
-        local_date = _payment_local_datetime(arguments.get("payment_date"))
+        calendar_date = _payment_calendar_date(raw_date)
     except (ValueError, OverflowError, BusinessError):
         # 旧接口可能把全数字误当 Unix 时间；只许按原解析回读，不再以该值写库。
-        command = CreatePayment(account_id=aid, operator="ai", data=data, verify_ai_funding=True)
+        legacy_day = _legacy_calendar_date(raw_date)
+        if legacy_day is None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                message="本次未新增付款；请按原付款凭据核对日期，用 YYYY-MM-DD 公历日期。",
+                data={"field": "payment_date"},
+                ai_instruction=("STOP_RETRYING. 不能把数字或紧凑日期当时间戳，不能猜成今天，"
+                                "也不能断言旧付款一定没入账。先回查原付款与流水，再核对日期。"
+                                + AI_PAYMENT_FUNDING_CHECK),
+            ) from None
+        legacy_data = build_payment({**payload, "payment_date": legacy_day.isoformat()})
+        command = CreatePayment(account_id=aid, operator="ai", data=legacy_data, verify_ai_funding=True)
         original = tool_dispatcher.run_readonly(
             lambda db, _aid: command.replay_if_already_applied(db), account_id=aid)
         if original is None:
@@ -2525,11 +2562,12 @@ def _payment_prepare(arguments: dict) -> dict:
                                 + AI_PAYMENT_FUNDING_CHECK),
             ) from None
         original["_legacy_date_replay"] = True
-        return {"data": data, "account_id": aid, "legacy_replay": original, "legacy_date": None}
+        return {"data": legacy_data, "account_id": aid, "legacy_replay": original, "legacy_date": None}
 
-    legacy_date = data.payment_date if data.payment_date.date() != local_date.date() else None
-    return {"data": data.model_copy(update={"payment_date": local_date}), "account_id": aid,
-            "legacy_replay": None, "legacy_date": legacy_date}
+    data = build_payment({**payload, "payment_date": calendar_date})
+    legacy_day = _legacy_calendar_date(raw_date)
+    legacy_date = legacy_day if legacy_day is not None and legacy_day != data.payment_date else None
+    return {"data": data, "account_id": aid, "legacy_replay": None, "legacy_date": legacy_date}
 
 
 def _payment_bank_label(bank) -> str | None:
@@ -2557,7 +2595,10 @@ def _payment_write_hint(result: dict, _payload: dict) -> str:
             funding = "原记录为个人垫付，不扣公司银行账户"
         date_note = ""
         if result.get("_legacy_date_replay"):
-            date_note = f"原账记录的付款日期为 {saved['payment_date'].date().isoformat()}，未按新日期改写；"
+            saved_day = saved["payment_date"]
+            date_note = (f"原账记录的付款日期为 "
+                         f"{(saved_day.date() if hasattr(saved_day, 'date') else saved_day).isoformat()}，"
+                         "未按新日期改写；")
         return (f"已找到原付款 #{result['entity_id']}，{funding}；{date_note}本次未新增付款、流水或凭证。"
                 + AI_PAYMENT_FUNDING_CHECK)
     if saved["payment_method"] == PaymentMethod.PRIVATE_ADVANCE:
@@ -6243,7 +6284,6 @@ def _create_bank_transaction_prepare(arguments: dict) -> dict:
 def _create_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
     from commands.bank_commands import resolve_bank_slip
     from engine_bank import BankEngine
-    from policy.business_date import as_local_datetime
 
     data = payload["data"]
 
@@ -6251,11 +6291,11 @@ def _create_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
         existing = resolve_bank_slip(db, aid, data)
         if existing is None:
             BankEngine(db, aid).require_account(data.bank_account_id)
-        when = existing.transaction_date_l1 if existing is not None else as_local_datetime(data.transaction_date)
+        day = existing.transaction_date_l1.date() if existing is not None else data.transaction_date
         fields = {
             "bank_account_id": data.bank_account_id,
             "transaction_type": data.transaction_type,
-            "transaction_date": when.date().isoformat(),
+            "transaction_date": day.isoformat(),
             "existing_transaction_id": existing.id if existing is not None else None,
         }
         if existing is not None:
@@ -6269,11 +6309,8 @@ def _create_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
 
 
 def _bank_slip_hint(result, payload: dict) -> str:
-    from policy.business_date import as_local_datetime
-
     data = payload["data"]
-    if (not data.calendar_input
-            or result.transaction_date.date() != as_local_datetime(data.transaction_date).date()):
+    if not data.calendar_input or result.transaction_date.date() != data.transaction_date:
         return "回读了旧流水，未新增、未更改日期。请核对原登记日和回单，不要换号重记。"
     return CREATE_BANK_TRANSACTION_HINT
 
