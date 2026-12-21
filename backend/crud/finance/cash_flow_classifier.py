@@ -2,7 +2,8 @@
 
 把 BankTransaction / CashFlowTransaction 按税务申报模板（会小企03表）归到项目码。
 项目码、行次、官方名称的唯一真相源是 `reports/cash_flow_lines.py`：本模块只
-决定「这笔流水归哪个码」，不维护第二份行次表。
+决定「这笔流水归哪个码」，不维护第二份行次表。银行流水与现金流水的 legacy
+关键词、默认档和方向规则只在本模块 `LEGACY_KEYWORD_RULES` 声明一处。
 """
 
 from __future__ import annotations
@@ -18,6 +19,34 @@ from reports.cash_flow_lines import CF_CLASSIFIABLE_CODES, CF_LINE_MAP  # noqa: 
 
 # 分类器的合法返回值：可分类项目码（计算行不在其中）。
 CF_CODES = CF_CLASSIFIABLE_CODES
+
+# ── legacy 关键词规则：唯一来源，银行流水与现金流水共用 ──
+# 顺序就是优先级，更具体的词在前：「工资」早于「税」，否则「发放工资代扣个税」
+# 会被归成缴税；「销售/货款/收入」只用于流入，「采购/货款」只用于流出。
+# 每个方向最后一项是默认档（关键词为空元组），永远兜住经营活动里认不出的流水。
+# 只服务 legacy 推断；显式来源、手工指定项目码、确认分类都不查这张表。
+LEGACY_KEYWORD_RULES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
+    "inflow": (
+        ("CF01", ("销售", "货款", "收入")),
+        ("CF02", ()),
+    ),
+    "outflow": (
+        ("CF04", ("工资", "薪")),
+        ("CF05", ("税",)),
+        ("CF03", ("采购", "货款")),
+        ("CF06", ()),
+    ),
+}
+
+
+def legacy_keyword_code(direction: str, description: str | None) -> str:
+    """legacy 推断：按共享关键词表给经营活动流水贴项目码。"""
+    desc = (description or "").lower()
+    *rules, (default_code, _) = LEGACY_KEYWORD_RULES[direction]
+    for code, keywords in rules:
+        if any(word in desc for word in keywords):
+            return code
+    return default_code
 
 
 def _is_reversal_tx(tx):
@@ -98,8 +127,9 @@ def classify_bank_transaction(
 
     if snapshot is not None:
         codes = snapshot.source_account_codes(EntityType.BANK_ENTRY.value, tx.id)
-        if codes == {BANK_DEPOSITS, FINANCIAL_EXPENSES}:
-            return 'CF02' if is_inflow else 'CF06'
+        by_counter_account = _counter_account_rule(codes, is_inflow)
+        if by_counter_account is not None:
+            return by_counter_account
 
     if confirmed_only:
         return None
@@ -114,20 +144,8 @@ def classify_bank_transaction(
             return "CF14"  # 借款收到（无法细分时统归入此）
         return "CF16"      # 偿还本金（无法细分时统归入此）
 
-    # 经营活动中无法识别的流水：利息收入/手续费等
-    desc = (tx.description or "").lower()
-    if is_inflow:
-        if "利息" in desc:
-            return "CF02"  # 银行利息收入放经营其他
-        return "CF01" if ("销售" in desc or "货款" in desc or "收入" in desc) else "CF02"
-    else:
-        if "税费" in desc or "税款" in desc:
-            return "CF05"
-        if "工资" in desc or "薪" in desc:
-            return "CF04"
-        if "采购" in desc or "货款" in desc:
-            return "CF03"
-        return "CF06"
+    # 经营活动里认不出的流水（利息收入、手续费等）与现金流水共用同一张关键词表
+    return legacy_keyword_code("inflow" if is_inflow else "outflow", tx.description)
 
 
 @reads(models.CashFlowTransaction.cash_flow_item_code_l2)
@@ -144,19 +162,19 @@ def classify_cash_flow_transaction(tx) -> str:
     if category == FlowCategory.FINANCING:
         return "CF14" if is_inflow else "CF16"
 
-    desc = (tx.description or "").lower()
-    if is_inflow:
-        if "销售" in desc or "货款" in desc:
-            return "CF01"
-        return "CF02"
-    else:
-        if "工资" in desc or "薪" in desc:
-            return "CF04"
-        if "税" in desc:
-            return "CF05"
-        if "采购" in desc or "货款" in desc:
-            return "CF03"
-        return "CF06"
+    # 与银行流水共用同一张关键词表：同描述、同方向、同活动分类必须得到同一项目码
+    return legacy_keyword_code("inflow" if is_inflow else "outflow", tx.description)
+
+
+def _counter_account_rule(source_codes: set[str], is_inflow: bool) -> str | None:
+    """按对方科目确认的银行分流：只有银行存款与财务费用时归经营其他。
+
+    这是具名的对方科目规则，不是关键词推断：银行利息/手续费在凭证上的对方科目
+    就是财务费用，命中即定档。只有银行流水带来源快照，现金流水不走这条。
+    """
+    if source_codes == {BANK_DEPOSITS, FINANCIAL_EXPENSES}:
+        return "CF02" if is_inflow else "CF06"
+    return None
 
 
 def _confirmed_code_from_accounts(snapshot, source_type: str, source_id: int,
