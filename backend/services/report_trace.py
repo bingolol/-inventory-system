@@ -291,7 +291,7 @@ def _expense_detail_amounts(db: Session, sn: LedgerSnapshot, codes, categories,
 
 
 def _interest_net_amounts(db: Session, sn: LedgerSnapshot, start, end) -> dict:
-    from crud.finance.income_statement_credibility import bank_financial_details
+    from crud.finance import bank_financial_details
     return bank_financial_details(db, sn.account_id, sn.ledger, start, end)["interest_lines"]
 
 

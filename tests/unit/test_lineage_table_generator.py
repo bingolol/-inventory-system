@@ -76,6 +76,13 @@ def test_collect_all_structure_and_completeness():
         assert "未在 DSL 定义" not in row["formula"], f"未知 DSL 键: {row}"
         assert not any("（子科目/未建账）" in s for s in row["subjects"]), f"未命名科目: {row}"
 
+    funds = next(r for r in fin["balance_sheet"] if "monetary_funds" in r["dsl_keys"])
+    for key in ("beginning_cash", "ending_cash"):
+        row = next(r for r in fin["cash_flow"] if key in r["dsl_keys"])
+        assert funds["subjects"] and set(funds["subjects"]) <= set(row["subjects"])
+        assert set(funds["tables_fields"]) <= set(row["tables_fields"])
+        assert "OpeningBalance.monetary_funds" not in row["formula"]
+
     # 4. 2027 新版增值税主表与 vat_form_2027 同源
     from policy.vat_form_2027 import COLUMN_GENERAL, KNOWN_GAPS, MAIN_FORM_ROWS
     assert [r["row_no"] for r in tax["vat_2027"]] == list(MAIN_FORM_ROWS)

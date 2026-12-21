@@ -569,7 +569,7 @@ class ReportEngine:
 
     def _resolve_bank_financial(self, source: Source, snapshot) -> tuple:
         """利息金额和下钻行共享同一份确认分类与冲红来源。"""
-        from crud.finance.income_statement_credibility import bank_financial_details
+        from crud.finance import bank_financial_details
 
         start, end = snapshot.window_start, snapshot.window_end
         if not source.codes or start is None or end is None:

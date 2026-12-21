@@ -73,7 +73,7 @@ BUCKET_LABELS = {
 # 按编码长度降序匹配，先精确后前缀
 SUBJECT_ORIGIN_MAP: list[tuple[str, str, str]] = [
     ("1001", "AccountMoveLine.debit_l2/credit_l2 + OpeningBalance.cash_balance_l1", "现金收付款（Receipt/Payment）及期初现金"),
-    ("1002", "AccountMoveLine.debit_l2/credit_l2 + BankTransaction.amount_l1", "银行收付款、银行流水（BankEngine.record_transaction）及期初银行余额"),
+    ("1002", "AccountMoveLine.debit_l2/credit_l2 + BankTransaction.amount_l1 + OpeningBalance.bank_balance_l1", "银行收付款、银行流水（BankEngine.record_transaction）及期初银行余额"),
     ("1122", "AccountMoveLine.debit_l2/credit_l2 + SaleOrder.total_price_l1 + Receipt.amount_l1", "销售单过账（record_sale）借方、收款单（CreateReceipt）贷方"),
     ("1123", "AccountMoveLine.debit_l2/credit_l2 + Payment.amount_l1", "预付账款/应付借方重分类（采购预付）"),
     ("1221", "AccountMoveLine.debit_l2/credit_l2", "其他应收款手工凭证/往来挂账"),
@@ -515,6 +515,13 @@ def collect_financial_reports() -> dict[str, Any]:
             formula_text = f"{formula_cn}（项目码 {', '.join(cf_codes)}）"
             tables_fields.append("BankTransaction.amount_l1 + BankTransaction.cash_flow_item_code_l2 + BankTransactionClassification + CashFlowTransaction.amount_l1")
             origins.append("银行流水自动分类 / 人工认领分类（#384）/ 现金收付款流水")
+        elif fname == "OPENING" and src.key == "monetary_funds":
+            # 跨表时重新开始追踪，现金流量表与资产负债表的 ending_cash 含义不同。
+            funds = explain_field(bs_map, src.key)
+            formula_text = f"期初资产负债表货币资金（{src.key}）"
+            codes.extend(funds["codes"])
+            tables_fields.extend(funds["tables_fields"])
+            origins.extend(funds["origins"])
         elif fname == "OPENING":
             formula_text = f"{formula_cn}（OpeningBalance.{src.key}）"
             tables_fields.append(f"OpeningBalance.{src.key}_l1")
