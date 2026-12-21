@@ -58,7 +58,30 @@ def test_unsupported_uri_is_validation_error():
         tools.read_accounting_resource({"uri": "accounting://not-a-resource"})
 
     assert caught.value.code is ErrorCode.VALIDATION_ERROR
-    assert "不支持的 resource URI" in caught.value.message
+    assert "不支持这个会计资源地址" in caught.value.message
+
+
+@pytest.mark.parametrize("uri", [
+    "accounting://not-a-resource",
+    "accounting://policy/vat?ref_date=abc",
+    "accounting://policy/vat/applicable",
+    "accounting://report/balance-sheet",
+    "accounting://report/balance-sheet?date=abc",
+    "accounting://report/income-statement?start=abc&end=2026-06-30",
+    "accounting://report/income-statement?start=2026-06-01",
+])
+def test_validation_errors_are_chinese_without_raw_exception_text(uri):
+    from mcp_server import tools
+
+    with pytest.raises(BusinessError) as caught:
+        tools.read_accounting_resource({"uri": uri})
+
+    assert caught.value.code is ErrorCode.VALIDATION_ERROR
+    message = caught.value.message
+    for raw in ("Invalid", "isoformat", "must be", "full_path", "resource URI",
+                "balance-sheet resource", "vat/applicable resource", "income-statement resource"):
+        assert raw not in message, (uri, message)
+    assert any(word in message for word in ("不支持", "必须提供", "格式不对")), (uri, message)
 
 
 @pytest.mark.parametrize("arguments", [{}, {"uri": "   "}, {"uri": 123}])
