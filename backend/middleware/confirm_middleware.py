@@ -1,18 +1,24 @@
 """
-危险操作确认中间件
+危险操作确认中间件（仅 X-Operator: ai）
 
-拦截 AI 发出的 DELETE 和特定 PUT 请求，生成确认 token，
+拦截 AI 发出的 DELETE 和危险路径的 PUT/POST 请求，生成确认 token，
 返回 202 Accepted，等待用户在前端确认后才真正执行。
 
 触发条件：
   - 请求头 X-Operator == "ai"
-  - 请求方法为 DELETE，或 PUT 且路径匹配危险操作白名单
+  - DELETE 一律；PUT 路径含 /cancel、/void、/confirm；
+    POST 路径含 /reverse、/cancel、/dispose、/return
+  - 跳过 /api/confirm、/api/upload、/api/backup、/api/health、/api/enums、/api/accounts 前缀
 
 流程：
-  1. AI 发起 DELETE/PUT → 中间件拦截 → 存储请求 → 返回 202 + confirm_token
+  1. AI 发起危险请求 → 中间件拦截 → 存储请求 → 返回 202 + confirm_token
   2. 前端轮询 /api/confirm/pending → 获取待确认列表 → 弹出确认对话框
   3. 用户点确认 → POST /api/confirm/{token} → 中间件重放原始请求 → 返回实际结果
   4. 用户点取消 → DELETE /api/confirm/{token} → 丢弃请求 → 返回 200
+
+说明：AI 侧 HTTP 写通道已关闭（AIGatewayMiddleware 先返回 403），本中间件经 HTTP
+不再被触发；现行不可逆操作确认闸在命令层 commands/confirmation.py（dispatch 对
+声明 confirmation 的命令落待确认记录，带 confirm_token 重试才执行）。
 """
 
 from __future__ import annotations
