@@ -90,6 +90,7 @@ FLOWS: list[tuple[str, str, list[str]]] = [
         "add_qualification_fact", "update_qualification_fact", "delete_qualification_fact",
     ]),
     ("报表：取数、固版、填报、说明、追溯", "报表从生成到说明的整条链", [
+        "read_accounting_resource",
         "get_balance_sheet", "get_income_statement", "get_financial_report",
         "save_report_version", "get_report_version", "preview_report_version_export",
         "export_report_version", "attach_report_evidence", "review_report_evidence",
@@ -212,6 +213,8 @@ PROSE = """\
 
 ## 底层词汇层：每次都要用，但不是业务动作
 
+- `read_accounting_resource`：按 URI 读增值税政策快照/适用判断、报表追溯链与会计科目表。
+  引导词里的 accounting:// 资源都从这里读；URI 按资源模板填齐参数，缺参数会被拒绝。
 - `get_enums`：全部合法值与中文标签，与网页下拉同源。用户的说法不在清单里，把清单给用户
   挑，不要自己选一个最像的。
 - `list_*`：改之前查真实编号。**不要凭记忆填 id**——填错就是一条查不到来源的记录。

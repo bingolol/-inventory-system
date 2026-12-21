@@ -8,13 +8,13 @@
 """
 from __future__ import annotations
 
-TOOL_COUNT = 143
+TOOL_COUNT = 144
 WRITE_COUNT = 92
 
 TOOL_INVENTORY = """\
 ## 全量工具按动线归组
 
-共 143 个工具：写 92 / 读 51。这里只给名字和归组——按顺序看，同一步该用哪几个就在一起。参数、合法值、返回结构以运行时契约为准，不在这张图上。
+共 144 个工具：写 92 / 读 52。这里只给名字和归组——按顺序看，同一步该用哪几个就在一起。参数、合法值、返回结构以运行时契约为准，不在这张图上。
 
 **开工：上下文与合法值**（8）
 
@@ -118,17 +118,17 @@ TOOL_INVENTORY = """\
 `switch_taxpayer_type` · `record_historical_tax_evidence` · `add_qualification_fact`
 `update_qualification_fact` · `delete_qualification_fact`
 
-**报表：取数、固版、填报、说明、追溯**（19）
+**报表：取数、固版、填报、说明、追溯**（20）
 
 报表从生成到说明的整条链。
 
-`get_balance_sheet` · `get_income_statement` · `get_financial_report`
-`save_report_version` · `get_report_version` · `preview_report_version_export`
-`export_report_version` · `attach_report_evidence` · `review_report_evidence`
-`declare_report_submission` · `list_report_warnings` · `get_report_fill_list`
-`decide_report_warning` · `save_report_baseline` · `save_explanation_draft`
-`confirm_explanation_draft` · `get_business_todos` · `save_todo_decision`
-`get_number_trace`
+`read_accounting_resource` · `get_balance_sheet` · `get_income_statement`
+`get_financial_report` · `save_report_version` · `get_report_version`
+`preview_report_version_export` · `export_report_version` · `attach_report_evidence`
+`review_report_evidence` · `declare_report_submission` · `list_report_warnings`
+`get_report_fill_list` · `decide_report_warning` · `save_report_baseline`
+`save_explanation_draft` · `confirm_explanation_draft` · `get_business_todos`
+`save_todo_decision` · `get_number_trace`
 
 **准则与撤销**（4）
 

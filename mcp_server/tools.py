@@ -7727,6 +7727,40 @@ def get_tool_map(arguments: dict) -> dict:
     return {"ok": True, "tool_map": render()}
 
 
+def read_accounting_resource(arguments: dict) -> dict:
+    """只读：按 URI 读取会计资源正文（政策快照、报表追溯链、会计科目表）。
+
+    引导词和工具地图里让你读的 accounting:// URI 都走这里。客户端的资源列表只列
+    具体资源、不列参数化模板，按模板拼出来的 URI 没有 resources/read 入口；本工具
+    与 resources.read_resource 共用同一实现，不另写一份取数。
+    """
+    from . import resources as resources_mod
+
+    uri = arguments.get("uri")
+    if not isinstance(uri, str) or not uri.strip():
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "uri 必填：按资源模板填好参数再传，"
+                       "如 accounting://policy/vat?ref_date=2026-06-30",
+        })
+    uri = uri.strip()
+    try:
+        content = resources_mod.read_resource(uri)
+    except ValueError as error:
+        # URI 不支持、参数格式不对是调用方能改的输入错误，给 VALIDATION_ERROR，
+        # 不落到 INTERNAL_ERROR 让助手以为系统坏了
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": str(error),
+        }) from error
+    return {"ok": True, "uri": uri, "resource": content}
+
+
+def _resource_template_catalog() -> str:
+    """资源模板清单文本：URI 模板的唯一真相源是 resources.RESOURCE_TEMPLATES。"""
+    from .resources import RESOURCE_TEMPLATES
+
+    return "；".join(f"{t['uriTemplate']}（{t['name']}）" for t in RESOURCE_TEMPLATES)
+
+
 def _window(arguments: dict):
     """列表工具的业务日期窗口（与网页 DateRange 同口径：起日零点、止日当天末刻）。"""
     start = arguments.get("date_from")
@@ -10509,6 +10543,31 @@ TOOL_TEMPLATES += [
 
 TOOL_TEMPLATES += [
     {
+        'name': 'read_accounting_resource',
+        'description': (
+            "只读：按 URI 读取会计资源正文——增值税政策快照/适用判断、"
+            "资产负债表与利润表追溯链、会计科目表。引导词里让你读 accounting:// 资源时都用本工具："
+            "客户端只列具体资源、不列参数化模板，模板 URI 只能经本工具读取。"
+            "URI 必须按模板填齐参数，缺参数会被拒绝。可用模板："
+            + _resource_template_catalog()
+        ),
+        'inputSchema': {
+            'type': 'object',
+            'properties': {
+                'uri': {
+                    'type': 'string',
+                    'description': (
+                        '完整资源 URI：按资源模板把 {参数} 换成实际值，'
+                        '如 accounting://policy/vat?ref_date=2026-06-30、'
+                        'accounting://report/balance-sheet?date=2026-12-31'
+                    ),
+                },
+            },
+            'required': ['uri'],
+            'additionalProperties': False,
+        },
+    },
+    {
         'name': 'get_tool_map',
         'description': (
             "只读：返回工具地图——主流程动线、岔路口判据、全量工具按动线归组、已知缺口。"
@@ -10955,4 +11014,5 @@ TOOL_HANDLERS = {
     "list_partner_balances": list_partner_balances,
     "get_enums": get_enums,
     "get_tool_map": get_tool_map,
+    "read_accounting_resource": read_accounting_resource,
 }
