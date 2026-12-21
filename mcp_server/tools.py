@@ -8028,23 +8028,10 @@ def _payment_input_schema() -> dict:
     )
 
 
-def _calendar_input_schema(schema: dict, field: str, *, nullable: bool = False) -> dict:
-    """Expose calendar dates and timezone-bearing timestamps to strict MCP clients."""
-    prop = schema["properties"][field]
-    alternatives = [{"type": "string", "format": fmt} for fmt in ("date", "date-time")]
-    if nullable:
-        alternatives.append({"type": "null"})
-    schema["properties"][field] = {
-        **{key: value for key, value in prop.items() if key not in {"type", "format", "anyOf"}},
-        "anyOf": alternatives,
-    }
-    return schema
-
-
 def _receipt_input_schema() -> dict:
     from schemas.receipt import ReceiptCreate
 
-    schema = _cash_input_schema(
+    return _cash_input_schema(
         ReceiptCreate,
         enum_sources={"receipt_method": PAYMENT_METHOD_VALUES},
         notes={
@@ -8063,7 +8050,6 @@ def _receipt_input_schema() -> dict:
             {"required": ["receipt_type", "related_entity_type", "related_entity_id"]},
         ],
     )
-    return _calendar_input_schema(schema, "receipt_date")
 
 
 def _finance_input_schema(model, *, notes: dict, enum_sources: dict | None = None,
@@ -8107,7 +8093,7 @@ def _month_end_input_schema() -> dict:
 def _vat_input_schema() -> dict:
     from schemas.finance import VATDeclarationCreate
 
-    schema = _finance_input_schema(
+    return _finance_input_schema(
         VATDeclarationCreate,
         enum_sources={"taxpayer_type": VAT_FILING_TAXPAYER_TYPES},
         notes={
@@ -8122,7 +8108,6 @@ def _vat_input_schema() -> dict:
                       "description": "覆盖已存在的 VAT 申报快照"},
         },
     )
-    return _calendar_input_schema(schema, "declared_at", nullable=True)
 
 
 def _surcharge_input_schema() -> dict:
@@ -10063,7 +10048,7 @@ TOOL_TEMPLATES += [
             "利息/手续费要生成凭证用 recognize_bank_transaction，不要用本工具重复记账。"
             "传 dry_run=true 只预演本次动作：回显参数与会计影响、不写库；确认后再传 dry_run=false 正式执行。"
         ),
-        'inputSchema': _calendar_input_schema(_project_input_schema(
+        'inputSchema': _project_input_schema(
             _project_model_from("schemas.bank", "BankTransactionCreate"),
             notes={
                 "bank_account_id": "银行账户 ID，必须是当前账本真实存在的账户（用 list_bank_accounts 查）",
@@ -10076,7 +10061,7 @@ TOOL_TEMPLATES += [
             },
             description="参数定义来自后端银行流水输入模型；缺必填字段明确拒绝，不补默认值。",
             dry_run=True,
-        ), "transaction_date"),
+        ),
     },
     {
         'name': 'recognize_bank_transaction',

@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from enums import BANK_BALANCE_STATUS_PATTERN, TRANSACTION_TYPE_PATTERN
-from .common import PaginatedResponse, validate_cny_currency
+from .common import CalendarDate, PaginatedResponse, validate_cny_currency
 
 
 class BankAccountBase(BaseModel):
@@ -75,6 +75,8 @@ class BankTransactionBase(BaseModel):
 
 
 class BankTransactionCreate(BankTransactionBase):
+    # 输入契约只声明日期；回显（BankTransactionOut）仍是库里的时间戳类型
+    transaction_date: CalendarDate = Field(..., description="交易日期")
     # 保留原解析只为旧请求号查重。日期格式的内部判据不作为 API 可写字段。
     _calendar_input: bool = PrivateAttr(default=True)
 
