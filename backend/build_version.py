@@ -6,12 +6,12 @@
 
 BUILD_INFO = {
     "major": '0',
-    "build": '403',
-    "commit": '6e033036',
-    "commit_full": '6e0330364e6d2253215bff0b40b184da47e669f9',
-    "date": '20261213',
-    "built_at": '2026-12-13T23:42:51',
-    "dirty": True,
+    "build": '2122',
+    "commit": 'ee8fdb87',
+    "commit_full": 'ee8fdb87e51ab4320763923e4250187784466c65',
+    "date": '20261220',
+    "built_at": '2026-12-20T00:53:44',
+    "dirty": False,
 }
 
 
