@@ -502,3 +502,29 @@ class TestDryRunStillChecked:
         assert caught.value.code is ErrorCode.PERIOD_CLOSED, caught.value.message
         really_closed_june.expire_all()
         assert really_closed_june.query(Expense).count() == 0, "预演本身不得写库"
+
+
+class TestGateOnlyAtDispatch:
+    """写拦截只在 dispatch 一处：Handler 内不再重复判月结（#439）。"""
+
+    def test_direct_handler_write_through_closed_period_dispatch_rejects(self, db):
+        from commands.base import dispatch
+        from commands.cash_commands import CreateExpense, CreateExpenseHandler
+        from schemas.expense import ExpenseCreate
+
+        _close_via_period_table(db, month="2026-02")
+        assert is_period_closed(db, 1, date(2026, 2, 10)) is True
+
+        payload = ExpenseCreate(**_expense_payload(
+            "2026-02-10", amount="123.45", description="虚构直调Handler月结期"))
+        created = CreateExpenseHandler().handle(
+            CreateExpense(account_id=1, operator="user", expense=payload), db)
+        db.commit()
+        assert created["entity_id"] is not None, "直接调 Handler 不经派发闸门，不应被月结拦"
+
+        with pytest.raises(BusinessError) as caught:
+            dispatch(CreateExpense(
+                account_id=1, operator="user",
+                expense=ExpenseCreate(**_expense_payload(
+                    "2026-02-10", amount="234.56", description="虚构dispatch月结期"))), db)
+        assert caught.value.code is ErrorCode.PERIOD_CLOSED, caught.value.message
