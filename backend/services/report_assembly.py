@@ -702,12 +702,11 @@ def assemble_other_payable(facts: FactBundle, start, end) -> list[dict]:
                             group_by_source=True)
 
 def assemble_inventory(facts: FactBundle, start, end) -> list[dict]:
-    """存货：正式科目凭证优先，没有凭证行时回退库存流水，仍为空挂期初存货。"""
+    """已有存货凭证时，借贷抵消后没有组成项也表示真实结清。"""
     lines = require_fact(facts, 'inventory_lines')
     if lines:
-        components = group_components(lines, 'debit')
-    else:
-        components = stock_components(require_fact(facts, 'stock_facts'))
+        return group_components(lines, 'debit')
+    components = stock_components(require_fact(facts, 'stock_facts'))
     if not components:
         opening = require_fact(facts, 'opening_facts').get('inventory_value_l1')
         if opening is not None:
@@ -732,18 +731,10 @@ def assemble_tax_payable(facts: FactBundle, start, end) -> list[dict]:
 
 
 def assemble_retained(facts: FactBundle, start, end) -> list[dict]:
-    """未分配利润：期初留存 + 本年结转凭证；本年利润为 0 时拆当期损益。"""
-    components = []
-    opening = require_fact(facts, 'opening_facts').get('retained_earnings_l1')
-    if opening is not None:
-        components.append(opening_component(opening, '期初留存收益'))
-    year_lines = require_fact(facts, 'retained_year_lines')
-    current_year_profit = sum((signed_by_side(line.debit, line.credit, 'credit')
-                               for line in year_lines), Decimal('0'))
-    components.extend(group_components(year_lines, 'credit'))
-    if current_year_profit == 0:
-        fallback = require_fact(facts, 'pl_fallback_lines')
-        components.extend(pl_fallback_components(fallback.revenue_lines, fallback.expense_lines))
+    """期初留存已在利润分配凭证中。损益按含结转的净额取，结清的科目自然抵消。"""
+    components = group_components(require_fact(facts, 'retained_year_lines'), 'credit')
+    pnl = require_fact(facts, 'pl_fallback_lines')
+    components.extend(pl_fallback_components(pnl.revenue_lines, pnl.expense_lines))
     return components
 
 

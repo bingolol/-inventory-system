@@ -114,3 +114,24 @@ class TestEmptyLedgerReport284:
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body.get("balanced") is True, body.get("balanced")
+
+    @pytest.mark.parametrize("trace", ["false", "true"])
+    def test_unposted_opening_names_missing_entry_instead_of_returning_zero(self, client, trace):
+        from datetime import date
+        from decimal import Decimal
+        from factories import ensure_default_account
+
+        with _SessionLocal() as db:
+            account = ensure_default_account(db)
+            db.add(models.OpeningBalance(
+                account_id=account.id, date_l1=date(2026, 1, 1),
+                accounts_receivable_l1=Decimal("100"), paid_in_capital_l1=Decimal("100"),
+            ))
+            db.commit()
+
+        response = client.get(
+            f"/api/financial-reports/balance-sheet?date={TODAY}&trace={trace}", headers=HEADERS)
+        assert response.status_code == 422, response.text
+        error = response.json()["error"]
+        assert error["code"] == "TRUTH_SOURCE_FIELD_MISSING"
+        assert all(text in error["message"] for text in ("2026-01-01", "期初", "应收账款", "实收资本"))

@@ -2,7 +2,7 @@
 from reports.dsl import (
     Field, Part, Bucket, Check,
     LEDGER_BALANCE, LEDGER_CREDIT, LEDGER_COMPOSITE,
-    SUM_FIELDS, OPENING,
+    SUM_FIELDS,
     PositivePart, NegativePart, Negate,
 )
 from utils.price import MONEY_TOLERANCE
@@ -328,13 +328,9 @@ BALANCE_SHEET = [
         ),
     visible=True),
 
-    # 留存收益 = 期初留存 + 本年利润 + 利润分配
-    Field("_opening_retained", None,
-        source=OPENING("retained_earnings"),
-    visible=True),
+    # 期初未分配利润已过账至利润分配科目，只计一次。
     Field("retained_earnings", "留存收益",
-        source=SUM_FIELDS(["_opening_retained", "current_year_profit",
-                           "retained_earnings_prev"]),
+        source=SUM_FIELDS(["current_year_profit", "retained_earnings_prev"]),
     visible=True),
 
     Field("total_equity", "所有者权益合计",

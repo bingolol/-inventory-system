@@ -45,13 +45,14 @@ from typing import Dict, FrozenSet, List, Set, Tuple
 from sqlalchemy.orm import Session
 
 import models
+from account_codes import ACCOUNT_NAME_BY_CODE
 from domain.ledger_sign import signed_by_side
 from utils import _d
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 
-from .opening_balances import get_latest_opening_balance
+from .opening_balances import OPENING_CREDITS, OPENING_DEBITS, get_latest_opening_balance
 from ._ledger_helpers import PNL_CLOSE_MODELS, INTERNAL_TRANSFER_MODELS
 
 
@@ -656,6 +657,32 @@ class LedgerSnapshot:
         return result
 
     # ── 期初余额 ──
+    def require_posted_opening(self) -> None:
+        """非零期初必须有同一单据、同一天、对应方向的已过账分录。"""
+        opening = self.opening_balance
+        if opening is None:
+            return
+        missing = []
+        for fields, side in ((OPENING_DEBITS, "debit_l2"), (OPENING_CREDITS, "credit_l2")):
+            for code, field in fields:
+                amount = getattr(opening, f"{field}_l1")
+                if amount is None or amount == 0:
+                    continue
+                if not any(
+                    row.source_type == EntityType.OPENING_BALANCE.value
+                    and row.source_id == opening.id and row.date_l1 == opening.date_l1
+                    and getattr(row, side) > 0
+                    for row in self._trace_rows_by_code.get(code, ())
+                ):
+                    missing.append(f"{ACCOUNT_NAME_BY_CODE[code]}（{code}）")
+        if missing:
+            raise BusinessError(
+                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                data={"field": "opening_balance.posted_lines",
+                      "field_label": f"{opening.date_l1} 期初余额中{'、'.join(missing)}的已过账分录",
+                      "opening_balance_id": opening.id},
+            )
+
     @property
     def opening_balance(self):
         return self._opening_balance

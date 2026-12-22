@@ -581,11 +581,13 @@ class TestCashFlowRollingBalanceRows:
 
     def test_midyear_report_with_opening_bank_has_no_cash_balance_must_fix(self, db, ledger):
         # 固定年中日期复现“默认日期取今天”的场景：期初银行余额在上一属期已存在。
-        db.add(models.OpeningBalance(
-            account_id=1, date_l1=date(2026, 1, 1),
-            bank_balance_l1=Decimal('1.00'), paid_in_capital_l1=Decimal('1.00'),
-        ))
-        db.flush()
+        from commands.base import dispatch
+        from commands.finance_commands import CreateOpeningBalance
+
+        dispatch(CreateOpeningBalance(
+            account_id=1, operator="user", date="2026-01-01",
+            bank_balance=Decimal("1.00"), paid_in_capital=Decimal("1.00"),
+        ), db)
         report = current_report(db, 1, 'monthly', '2026-10-31')
         assert report['precheck']['ready'] is True
         anchor = f"{report['report_type']}:{report['period_start']}:{report['period_end']}"

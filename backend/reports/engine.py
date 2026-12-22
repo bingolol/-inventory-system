@@ -36,6 +36,11 @@ class ReportEngine:
         source_mode 取 ReportSourceMode 成员值：INVOICE 走 DualSource.primary、
         LEDGER 走 secondary、BOTH 以 primary 为主并返回嵌套读数附 verification。
         """
+        # 读累计余额或期初数前，先区分缺少过账分录和真实零余额。
+        if any(f.source.formula in (Formula.CUM_BALANCE, Formula.CUM_CREDIT, Formula.OPENING)
+               for f in fields):
+            snapshot.require_posted_opening()
+
         # ── 预扫描：如定义中有 CLASSIFIED_SUM，填充分类缓存 ──
         has_classified = any(
             f.source.formula == Formula.CLASSIFIED_SUM
@@ -268,14 +273,10 @@ class ReportEngine:
             return compute_cumulative_profit(
                 snapshot, snapshot.window_start, snapshot.window_end), [], None
         elif source.formula == Formula.OPENING:
-            if source.key == "monetary_funds":
-                from reports.definitions.balance_sheet import BALANCE_SHEET
+            from reports.definitions.balance_sheet import BALANCE_SHEET
 
-                funds = ReportEngine().execute(BALANCE_SHEET, snapshot.opening_view)["monetary_funds"]
-                return _d(funds), [], {}
-            ob = snapshot.opening_balance
-            val = getattr(ob, source.key, Decimal("0")) if ob else Decimal("0")
-            return _d(val), [], {}
+            opening = ReportEngine().execute(BALANCE_SHEET, snapshot.opening_view)
+            return _d(opening[source.key]), [], {}
         elif source.formula == Formula.INVOICE_TAX_NET:
             return self._normalize_resolved(snapshot, self._resolve_invoice_tax_net(snapshot))
         elif source.formula == Formula.STOCK_MOVES:

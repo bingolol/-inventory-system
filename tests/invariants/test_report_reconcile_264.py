@@ -250,10 +250,10 @@ class TestReconcileSemantics:
 
         # 跳过项分类与原因可辨
         assert _field(res, "total_assets").skip_reason == "aggregation"
-        # label=None 的内部辅助字段不进对账结果（_vat_net / _opening_retained 都是）
         assert all(f.label for f in res.fields), "对账结果不应出现 label 为空的字段"
-        absent = {"_vat_net", "_opening_retained"} - {f.key for f in res.fields}
-        assert absent == {"_vat_net", "_opening_retained"}, "label=None 字段应全部不进对账"
+        internal = {f.key for f in BALANCE_SHEET if f.label is None}
+        assert "_vat_net" in internal
+        assert internal.isdisjoint(f.key for f in res.fields), "label=None 字段应全部不进对账"
         # 跳过的字段数与报表定义里 SUM_FIELDS 行数一致，不能漏比；
         # 现金/银行/存货已是普通总账取数，走独立 SQL 第二路径，不再跳过
         assert res.skipped_count == sum(
