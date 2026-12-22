@@ -203,7 +203,7 @@ def CASH_TXNS() -> Source:
 
 
 def OPENING(key: str) -> Source:
-    """期初余额字段"""
+    """从期初时点的资产负债表按字段键取数。"""
     return Source(formula=Formula.OPENING, key=key, bucket=Bucket.PNL_EXCLUDED, codes=[], deps=[], parts=[], ref=[], signs={}, source_models=[], subaccount_codes=[])
 
 

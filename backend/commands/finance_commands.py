@@ -19,8 +19,11 @@ from enums import derive_flow_category, flow_business_kind_for_counter_account
 from lineage import writes
 from utils import to_decimal
 from utils.price import ROUND_HALF_UP
-from account_codes import CHART_OF_ACCOUNTS, account_code_exists, ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ASSET_DISPOSAL_GAINS, BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS, INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, PAID_IN_CAPITAL, PROFIT_DISTRIBUTION, SELLING_EXPENSES, SHORT_TERM_LOANS, TAXES_PAYABLE
-from reports.definitions.balance_sheet import TAX_PAYABLE_FIELD
+from account_codes import (
+    CHART_OF_ACCOUNTS, account_code_exists, ACCOUNTS_PAYABLE, ASSET_DISPOSAL_GAINS,
+    FIXED_ASSETS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, SELLING_EXPENSES, SHORT_TERM_LOANS,
+)
+from crud.finance.opening_balances import OPENING_CREDITS, OPENING_DEBITS
 from operation_result import EntityType
 from services.manual_cash_policy import require_manual_cash_writes_enabled
 from models import BankAccount, CashFlowTransaction, OpeningBalance
@@ -222,17 +225,12 @@ class CreateOpeningBalanceHandler(CommandHandler):
 
         # 4. 过账到总账
         lines = []
-        for code, field in [(CASH_ON_HAND, "cash_balance"), (BANK_DEPOSITS, "bank_balance"),
-                            (ACCOUNTS_RECEIVABLE, "accounts_receivable"), (INVENTORY_GOODS, "inventory_value"),
-                            (FIXED_ASSETS, "fixed_assets_original"), (INTANGIBLE_ASSETS, "intangible_assets_original")]:
-            val = to_decimal(getattr(cmd, field, 0))
+        for code, field in OPENING_DEBITS:
+            val = to_decimal(getattr(cmd, field))
             if val > 0:
                 lines.append({"account_code": code, "debit": val, "credit": Decimal("0")})
-        for code, field in [(ACCUMULATED_DEPRECIATION, "accumulated_depreciation"), (ACCUMULATED_AMORTIZATION, "accumulated_amortization"),
-                            (ACCOUNTS_PAYABLE, "accounts_payable"), (TAXES_PAYABLE, TAX_PAYABLE_FIELD),
-                            (LONG_TERM_LOANS, "long_term_borrowings"), (PAID_IN_CAPITAL, "paid_in_capital"),
-                            (PROFIT_DISTRIBUTION, "retained_earnings")]:
-            val = to_decimal(getattr(cmd, field, 0))
+        for code, field in OPENING_CREDITS:
+            val = to_decimal(getattr(cmd, field))
             if val > 0:
                 lines.append({"account_code": code, "debit": Decimal("0"), "credit": val})
         from finance_integration import post_journal

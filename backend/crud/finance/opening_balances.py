@@ -4,6 +4,28 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 import models
 from utils import get_or_404
+from account_codes import (
+    ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION,
+    ACCUMULATED_DEPRECIATION, BANK_DEPOSITS, CASH_ON_HAND, FIXED_ASSETS,
+    INTANGIBLE_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS, PAID_IN_CAPITAL,
+    PROFIT_DISTRIBUTION, TAXES_PAYABLE,
+)
+from reports.definitions.balance_sheet import TAX_PAYABLE_FIELD
+
+
+# 期初过账与报表核对共用这份字段、科目和方向。报表金额只从总账取。
+OPENING_DEBITS = (
+    (CASH_ON_HAND, "cash_balance"), (BANK_DEPOSITS, "bank_balance"),
+    (ACCOUNTS_RECEIVABLE, "accounts_receivable"), (INVENTORY_GOODS, "inventory_value"),
+    (FIXED_ASSETS, "fixed_assets_original"), (INTANGIBLE_ASSETS, "intangible_assets_original"),
+)
+OPENING_CREDITS = (
+    (ACCUMULATED_DEPRECIATION, "accumulated_depreciation"),
+    (ACCUMULATED_AMORTIZATION, "accumulated_amortization"),
+    (ACCOUNTS_PAYABLE, "accounts_payable"), (TAXES_PAYABLE, TAX_PAYABLE_FIELD),
+    (LONG_TERM_LOANS, "long_term_borrowings"), (PAID_IN_CAPITAL, "paid_in_capital"),
+    (PROFIT_DISTRIBUTION, "retained_earnings"),
+)
 
 
 def get_opening_balance(db: Session, account_id: int, opening_balance_id: int):

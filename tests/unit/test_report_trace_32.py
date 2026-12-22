@@ -5,6 +5,8 @@ from decimal import Decimal
 import pytest
 
 import models
+from errors import BusinessError, ErrorCode
+from services.report_statements import read_balance_sheet, read_cash_flow_statement
 from finance_integration import EXPENSE_ACCOUNT_CODE_MAP  # noqa: F401 保证图表初始化同一入口
 from knowledge.report_rows import TEMPLATE_EXTRA_KEYS, TEMPLATE_REPORT_ROWS
 from operation_result import EntityType
@@ -39,10 +41,10 @@ def _la(db, code):
 
 
 def _move(db, lines, move_date=date(2026, 9, 10), name='测试凭证',
-          source_type=None, source_id=None):
+          source_type=None, source_id=None, state='posted'):
     ledger = db.query(Ledger).filter(Ledger.code == 'test').one()
     move = AccountMove(ledger_id=ledger.id, name=name, move_type='manual',
-                       date_l1=move_date, state='posted',
+                       date_l1=move_date, state=state,
                        source_type=source_type, source_id=source_id)
     db.add(move)
     db.flush()
@@ -177,20 +179,130 @@ def test_zero_amount_key_row_is_drillable_and_not_reported_as_zero_source(db):
     assert any(item['code'] == 'no_components' for item in trace['unknowns']), trace
 
 
-def test_opening_balance_row_alone_is_not_a_report_source(db):
-    """期初回退已删除：只有 OpeningBalance 行、没有过账凭证时，报表按总账取 0。"""
+def _receivable_opening(db):
     _ledger(db)
-    db.add(models.OpeningBalance(
+    opening = models.OpeningBalance(
         account_id=_account_id(db), date_l1=date(2026, 1, 1),
-        accounts_receivable_l1=Decimal('100.00'),
-        paid_in_capital_l1=Decimal('100.00'),
-    ))
+        accounts_receivable_l1=Decimal('100.00'), paid_in_capital_l1=Decimal('100.00'),
+    )
+    db.add(opening)
     db.flush()
-    current_report(db, _account_id(db), 'monthly', '2026-09-30')
-    trace = _trace(db, 'balance_sheet', 4)
-    assert trace['amount'] == '0.00'
-    assert trace['components'] == []
-    assert trace['coverage_status'] == 'unknown'
+    return opening
+
+
+@pytest.mark.parametrize("read", [
+    pytest.param(lambda db, aid: read_balance_sheet(db, aid, "2026-09-30"), id="balance-sheet"),
+    pytest.param(lambda db, aid: current_report(db, aid, "monthly", "2026-09-30"), id="worksheet"),
+    pytest.param(lambda db, aid: _trace(db, "balance_sheet", 4), id="drilldown"),
+])
+def test_unposted_opening_is_a_gap_not_zero(db, read):
+    opening = _receivable_opening(db)
+    with pytest.raises(BusinessError) as exc:
+        read(db, opening.account_id)
+    assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+    assert "应收账款" in str(exc.value)
+    assert "2026-01-01" in str(exc.value)
+
+
+@pytest.mark.parametrize("case", [
+    "other-source", "other-id", "wrong-date", "missing-debit", "missing-credit", "wrong-side", "draft",
+])
+def test_only_matching_posted_opening_lines_count(db, case):
+    opening = _receivable_opening(db)
+    debit = "1002" if case == "missing-debit" else "1122"
+    credit = "2202" if case == "missing-credit" else "3001"
+    if case == "wrong-side":
+        debit, credit = credit, debit
+    _move(db, [
+        (debit, Decimal("100"), Decimal("0")),
+        (credit, Decimal("0"), Decimal("100")),
+    ], move_date=date(2026, 1, 2) if case == "wrong-date" else opening.date_l1,
+        source_type="manual" if case == "other-source" else EntityType.OPENING_BALANCE.value,
+        source_id=opening.id + 1 if case == "other-id" else opening.id,
+        state="draft" if case == "draft" else "posted")
+    with pytest.raises(BusinessError) as exc:
+        read_balance_sheet(db, opening.account_id, "2026-09-30")
+    assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+    assert ("应收账款" in str(exc.value)) == (case != "missing-credit")
+    assert ("实收资本" in str(exc.value)) == (case != "missing-debit")
+
+
+def test_posted_opening_retained_earnings_count_once(db):
+    from commands.base import dispatch
+    from commands.finance_commands import CreateOpeningBalance
+
+    _ledger(db)
+    aid = _account_id(db)
+    dispatch(CreateOpeningBalance(
+        account_id=aid, operator="user", date="2026-01-01",
+        bank_balance=Decimal("100"), retained_earnings=Decimal("100"),
+    ), db)
+    sheet = read_balance_sheet(db, aid, "2026-09-30")
+    assert sheet["retained_earnings"] == sheet["total_equity"] == 100
+    assert sheet["monetary_funds"] == 100
+    trace = _trace(db, "balance_sheet", 51)
+    assert trace["amount"] == "100.00"
+    assert _component_total(trace) == Decimal("100.00"), trace["components"]
+    assert trace["coverage_status"] == "complete"
+    source = trace["components"][0]["sources"][0]
+    assert source["source_type"] == "account_move"
+    move = db.get(AccountMove, int(source["source_id"]))
+    assert move.source_type == EntityType.OPENING_BALANCE.value
+    assert move.source_id == db.query(models.OpeningBalance).filter_by(account_id=aid).one().id
+
+    _move(db, [("1002", Decimal("20"), Decimal("0")), ("6001", Decimal("0"), Decimal("20"))])
+    before = _trace(db, "balance_sheet", 51)
+    _move(db, [("6001", Decimal("20"), Decimal("0")), ("4103", Decimal("0"), Decimal("20"))],
+          move_date=date(2026, 9, 30), source_type="period_close")
+    after = _trace(db, "balance_sheet", 51)
+    for result in (before, after):
+        assert result["amount"] == "120.00"
+        assert _component_total(result) == Decimal("120.00")
+        assert result["coverage_status"] == "complete"
+
+
+def test_posted_opening_can_be_settled_to_a_true_zero(db):
+    opening = _receivable_opening(db)
+    _move(db, [("1122", Decimal("100"), Decimal("0")), ("3001", Decimal("0"), Decimal("100"))],
+          move_date=opening.date_l1, source_type=EntityType.OPENING_BALANCE.value, source_id=opening.id)
+    assert read_balance_sheet(db, opening.account_id, "2026-01-01")["accounts_receivable"] == 100
+    _move(db, [("1002", Decimal("100"), Decimal("0")), ("1122", Decimal("0"), Decimal("100"))])
+    assert read_balance_sheet(db, opening.account_id, "2026-09-30")["accounts_receivable"] == 0
+    assert _trace(db, "balance_sheet", 4)["amount"] == "0.00"
+
+
+def test_zero_future_and_reversed_openings_do_not_block_reports(db):
+    _ledger(db)
+    aid = _account_id(db)
+    db.add_all([
+        models.OpeningBalance(account_id=aid, date_l1=date(2026, 1, 1)),
+        models.OpeningBalance(account_id=aid, date_l1=date(2026, 2, 1),
+                              bank_balance_l1=Decimal("40"), is_reversed=True),
+        models.OpeningBalance(account_id=aid, date_l1=date(2026, 10, 1),
+                              bank_balance_l1=Decimal("40"), paid_in_capital_l1=Decimal("40")),
+    ])
+    db.flush()
+    assert read_balance_sheet(db, aid, "2026-09-30")["monetary_funds"] == 0
+    with pytest.raises(BusinessError) as exc:
+        read_cash_flow_statement(db, aid, "2026-10-01", "2026-10-31")
+    assert exc.value.code == ErrorCode.TRUTH_SOURCE_FIELD_MISSING
+    assert "银行存款" in str(exc.value)
+
+
+def test_settled_inventory_does_not_reintroduce_opening_stock(db):
+    from commands.base import dispatch
+    from commands.finance_commands import CreateOpeningBalance
+
+    _ledger(db)
+    dispatch(CreateOpeningBalance(
+        account_id=_account_id(db), operator="user", date="2026-01-01",
+        inventory_value=Decimal("100"), paid_in_capital=Decimal("100"),
+    ), db)
+    assert _component_total(_trace(db, "balance_sheet", 9)) == Decimal("100")
+    _move(db, [("6401", Decimal("100"), Decimal("0")), ("1405", Decimal("0"), Decimal("100"))])
+    trace = _trace(db, "balance_sheet", 9)
+    assert trace["amount"] == "0.00"
+    assert trace["components"] == []
 
 
 def test_inventory_drilldown_components_include_work_in_progress(db):
@@ -900,14 +1012,15 @@ def test_case_judgement_manual_when_other_tax_detail_is_uncovered(db):
 def test_case_judgement_manual_when_tax_balance_sits_on_total_account(db):
     """期初把应交税费过账到 2221 总科目时，BS-36 明细汇总为 0 也不能判无税。"""
     _ledger(db)
-    db.add(models.OpeningBalance(
+    opening = models.OpeningBalance(
         account_id=_account_id(db), date_l1=date(2026, 1, 1),
         cash_balance_l1=Decimal('100.00'), tax_payable_l1=Decimal('100.00'),
-    ))
+    )
+    db.add(opening)
     db.flush()
     _move(db, [('1001', Decimal('100.00'), Decimal('0')),
                ('2221', Decimal('0'), Decimal('100.00'))],
-          move_date=date(2026, 1, 1), name='期初余额', source_type='opening_balance')
+          move_date=date(2026, 1, 1), name='期初余额', source_type='opening_balance', source_id=opening.id)
     current_report(db, _account_id(db), 'monthly', '2026-09-30')
     _knowledge_rule(db, 'ACC-BS-036', [('report_line', 'balance_sheet:36')])
     trace = _trace(db, 'balance_sheet', 36)

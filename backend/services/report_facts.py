@@ -183,7 +183,8 @@ def plan_request(report: dict, statement: str, row: dict, column: str,
         for key in keys:
             if key in _BUCKET_KEYS:
                 flags[_BUCKET_KEYS[key]] = True
-        opening_keys = [key for key in ('inventory_value_l1', 'retained_earnings_l1')]
+        if flags['want_inventory']:
+            opening_keys.append('inventory_value_l1')
     elif statement == 'income_statement':
         # 组合行（营业利润/利润总额/净利润）要它的全部子键：装配按子键合并，
         # 所以子键的金额必须一起取回来——不取就会在装配时缺料。

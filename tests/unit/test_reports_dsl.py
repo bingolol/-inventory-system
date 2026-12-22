@@ -110,6 +110,6 @@ def test_formula_values():
 
 
 def test_opening_source():
-    s = OPENING("cash_balance")
+    s = OPENING("monetary_funds")
     assert s.formula == Formula.OPENING
-    assert s.key == "cash_balance"
+    assert s.key == "monetary_funds"

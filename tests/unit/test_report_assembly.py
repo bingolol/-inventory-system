@@ -111,12 +111,15 @@ def test_balance_sheet_retained_keeps_opening_and_year_moves():
     source = DictFactSource(
         opening_facts={'retained_earnings_l1': OpeningFacts(
             amount=Decimal('113.00'), date='2026-01-01', ref_id=7)},
-        retained_year_lines=[_line(3, '4103', credit='6650')],
+        retained_year_lines=[
+            _line(2, '4104', credit='113', source_type='opening_balance', move_id=17),
+            _line(3, '4103', credit='6650'),
+        ],
     )
     components = _assemble('balance_sheet', 51, source, Decimal('6763.00'))
-    assert components[0]['label'] == '期初留存收益'
-    assert components[0]['sources'][0]['source_type'] == 'opening_balance'
-    assert [item['account_code'] for item in components[1:]] == ['4103']
+    assert [item['account_code'] for item in components] == ['4104', '4103']
+    assert components[0]['sources'][0]['source_type'] == 'account_move'
+    assert str(components[0]['sources'][0]['source_id']) == '17'
     difference, coverage = _assert_equation(Decimal('6763.00'), components)
     assert difference == 0 and coverage == 'complete'
 
