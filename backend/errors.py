@@ -126,6 +126,8 @@ class ErrorCode(str, Enum):
     OPENING_BALANCE_HAS_POSTED_MOVES = "OPENING_BALANCE_HAS_POSTED_MOVES"
     OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED = "OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED"
     OPENING_BALANCE_LATE_CONFIRM_REQUIRED = "OPENING_BALANCE_LATE_CONFIRM_REQUIRED"
+    OPENING_BALANCE_REBUILD_BLOCKED = "OPENING_BALANCE_REBUILD_BLOCKED"
+    OPENING_BALANCE_REBUILD_CHECK_FAILED = "OPENING_BALANCE_REBUILD_CHECK_FAILED"
     INCOME_STATEMENT_INVALID = "INCOME_STATEMENT_INVALID"
     TAX_CHECK_PARAMETERS_INVALID = 'TAX_CHECK_PARAMETERS_INVALID'
     PERIOD_CLOSED = 'PERIOD_CLOSED'
@@ -769,15 +771,27 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED: (
         409, ActionType.USER_CONFIRM,
-        "新建期初 {date} 会遮蔽原期初 #{previous_id}（{previous_date}）：报表期初改按新期初重算，"
-        "原期初口径下的挂账跟着换基；请用户明确确认后重传 force=True",
-        "STOP_RETRYING. 遮蔽原期初不可自行确认，必须先向用户说明换基影响并取得明确同意。"
+        "新建期初 {date} 会冲红旧期初 #{previous_id}（{previous_date}）并按新数字重建："
+        "旧期初凭证与库存流水将被冲红，原记录保留为历史；请用户明确确认后重传 force=True",
+        "STOP_RETRYING. 冲红旧期初并重建不可自行确认，必须先向用户说明重建影响并取得明确同意。"
     ),
     ErrorCode.OPENING_BALANCE_LATE_CONFIRM_REQUIRED: (
         409, ActionType.USER_CONFIRM,
         "账套已有 {move_count} 张已过账业务凭证，此时新建期初 {date} 会晚于业务发生，"
         "报表期初与已入账凭证重复计入；请用户明确确认后重传 force=True",
         "STOP_RETRYING. 期初晚于业务会造成重复计入，不可自行确认；先向用户核对建账套顺序。"
+    ),
+    ErrorCode.OPENING_BALANCE_REBUILD_BLOCKED: (
+        409, ActionType.NONE,
+        "旧期初 #{previous_id}（{previous_date}）已影响后续业务，不能自动替换：{impact_summary}。"
+        "本次未改动库存、资金和凭证；请先处理相关业务或走期初更正流程",
+        "STOP_RETRYING. 旧期初已影响后续业务，不得用 force 覆盖；先向用户展示影响范围，"
+        "按原单处理后再重建或走期初更正流程。"
+    ),
+    ErrorCode.OPENING_BALANCE_REBUILD_CHECK_FAILED: (
+        409, ActionType.NONE,
+        "期初重建核对未通过：{details}。本次未改动库存、资金和凭证",
+        "STOP_RETRYING. 重建前后核对不一致，不得跳过；先核对总账、逐户银行与逐商品库存差异。"
     ),
     ErrorCode.INCOME_STATEMENT_INVALID: (
         422, ActionType.USER_CONFIRM,

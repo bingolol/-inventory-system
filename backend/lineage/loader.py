@@ -86,6 +86,7 @@ DECLARATION_MODULES: tuple[str, ...] = (
     "routers.export",
     "routers.fixed_assets",
     "routers.inventory",
+    "routers.opening_balances",
     "routers.products",
     "policy.entity_profile",
     # MCP 侧（仓库根同级包，需要 REPO_ROOT 在 sys.path 上）

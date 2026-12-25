@@ -2,17 +2,44 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from database import get_db
+import models
+from models_finance import AccountMove
+from services.finance_reads import existing_ledger_id
 from account_dep import get_account_id, get_operator
 import schemas, crud
 from commands.base import dispatch_safe
 from commands.finance_commands import CreateOpeningBalance
 from errors import BusinessError, ErrorCode
+from lineage import reads
 from operation_result import OperationResult, EntityType, OperationType
+from utils import to_decimal
+from utils.price import ROUND_HALF_UP
 
 router = APIRouter()
 
 
-def _build_ob_out(opening_balance):
+def _journal_move_ids(db: Session, account_id: int, opening_ids) -> dict:
+    """期初记录 → 原期初凭证 id（已过账、非冲红）。查不到的不出现，不编造链接。"""
+    ids = [opening_id for opening_id in opening_ids if opening_id]
+    if not ids:
+        return {}
+    ledger_id = existing_ledger_id(db, account_id)
+    if ledger_id is None:
+        return {}
+    rows = db.query(AccountMove.source_id, AccountMove.id).filter(
+        AccountMove.ledger_id == ledger_id,
+        AccountMove.source_type == EntityType.OPENING_BALANCE.value,
+        AccountMove.source_id.in_(ids),
+        AccountMove.state == "posted",
+        AccountMove.is_reversal == False,
+    ).order_by(AccountMove.id.asc()).all()
+    mapping = {}
+    for source_id, move_id in rows:
+        mapping.setdefault(source_id, move_id)
+    return mapping
+
+
+def _build_ob_out(opening_balance, journal_move_id=None):
     """OpeningBalance ORM 对象 → 响应字典"""
     return {
         "id": opening_balance.id,
@@ -31,9 +58,45 @@ def _build_ob_out(opening_balance):
         "long_term_borrowings": opening_balance.long_term_borrowings_l1,
         "paid_in_capital": opening_balance.paid_in_capital_l1,
         "retained_earnings": opening_balance.retained_earnings_l1,
+        "journal_move_id": journal_move_id,
         "created_at": opening_balance.created_at.isoformat() if opening_balance.created_at else None,
         "updated_at": opening_balance.updated_at.isoformat() if opening_balance.updated_at else None
     }
+
+
+@router.post("/preview")
+@reads(models.BankAccount.balance_l4)
+def preview_opening_balance(data: schemas.OpeningBalancePreviewRequest, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
+    """期初更正前后影响预览（只读）：不落库、不写日志；判断与 POST 提交共用同一入口。"""
+    from services.opening_balance_rebuild import preview_opening_correction
+    cmd = CreateOpeningBalance(
+        account_id=account_id,
+        operator=operator,
+        date=data.date,
+        cash_balance=data.cash_balance,
+        bank_balance=data.bank_balance,
+        accounts_receivable=data.accounts_receivable,
+        inventory_value=data.inventory_value,
+        fixed_assets_original=data.fixed_assets_original,
+        accumulated_depreciation=data.accumulated_depreciation,
+        intangible_assets_original=data.intangible_assets_original,
+        accumulated_amortization=data.accumulated_amortization,
+        accounts_payable=data.accounts_payable,
+        tax_payable=data.tax_payable,
+        long_term_borrowings=data.long_term_borrowings,
+        paid_in_capital=data.paid_in_capital,
+        retained_earnings=data.retained_earnings,
+        force=False,
+        items=data.items,
+    )
+    bank_accounts = db.query(models.BankAccount).filter(
+        models.BankAccount.account_id == account_id,
+    ).order_by(models.BankAccount.id.asc()).all()
+    pre_bank_balances = {
+        row.id: to_decimal(row.balance_l4).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        for row in bank_accounts
+    }
+    return preview_opening_correction(db, account_id, cmd, bank_accounts, pre_bank_balances)
 
 
 @router.post("")
@@ -75,7 +138,8 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
     )
     opening_balance = dispatch_safe(cmd, db, "创建期初余额失败，请检查输入数据")
     db.refresh(opening_balance)
-    
+    move_ids = _journal_move_ids(db, account_id, [opening_balance.id])
+
     # 返回 OperationResult 格式
     result = OperationResult(
         operation=OperationType.CREATE,
@@ -83,7 +147,7 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
         entity_id=opening_balance.id,
         summary=f"期初余额创建成功，日期 {opening_balance.date_l1}",
         ai_hint="期初余额已创建。可以开始录入业务数据。",
-        data=_build_ob_out(opening_balance),
+        data=_build_ob_out(opening_balance, move_ids.get(opening_balance.id)),
     changes={}, success=True)
     return result.to_dict()
 
@@ -92,10 +156,8 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
 def list_opening_balances(account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     """获取所有期初余额"""
     balances = crud.list_opening_balances(db, account_id)
-    result = []
-    for balance in balances:
-        result.append(_build_ob_out(balance))
-    return result
+    move_ids = _journal_move_ids(db, account_id, [balance.id for balance in balances])
+    return [_build_ob_out(balance, move_ids.get(balance.id)) for balance in balances]
 
 
 @router.get("/latest")
@@ -104,14 +166,16 @@ def get_latest_opening_balance(date: str = None, account_id: int = Depends(get_a
     opening_balance = crud.get_latest_opening_balance(db, account_id, date)
     if not opening_balance:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "期初余额", "order_id": 0})
-    return _build_ob_out(opening_balance)
+    move_ids = _journal_move_ids(db, account_id, [opening_balance.id])
+    return _build_ob_out(opening_balance, move_ids.get(opening_balance.id))
 
 
 @router.get("/{opening_balance_id}")
 def get_opening_balance(opening_balance_id: int, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
     """获取指定期初余额"""
     opening_balance = crud.get_opening_balance(db, account_id, opening_balance_id)
-    return _build_ob_out(opening_balance)
+    move_ids = _journal_move_ids(db, account_id, [opening_balance.id])
+    return _build_ob_out(opening_balance, move_ids.get(opening_balance.id))
 
 
 @router.put("/{opening_balance_id}")

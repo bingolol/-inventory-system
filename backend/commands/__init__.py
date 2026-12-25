@@ -43,6 +43,7 @@ from .personal_commands import (
 )
 from .month_end import (
     MonthEndClose,
+    ReopenPeriod,
 )
 from .bank_reconcile import (
     ImportBankStatement,
@@ -138,6 +139,7 @@ __all__ = [
     "CreateOpeningBalance",
     # Month-end close
     "MonthEndClose",
+    "ReopenPeriod",
     # Bank reconciliation
     "ImportBankStatement",
     "ReconcileBank",

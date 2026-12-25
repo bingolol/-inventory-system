@@ -318,7 +318,6 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
 })
 KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('DELETE', '/api/bank-accounts/{}'),
-    ('DELETE', '/api/opening-balances/{}'),
     ('DELETE', '/api/products/{}'),
     ('GET', '/api/accounts/{}/taxpayer-identities'),
     ('GET', '/api/backup/list'),
@@ -393,6 +392,9 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/invoices/{}/certify'),
     ('POST', '/api/invoices/{}/reverse'),
     ('POST', '/api/opening-balances'),
+    # 期初更正影响预览（#478）：只读预览响应由 integration test_opening_correction_478
+    # 与 frontend openingCorrection478.test.js 逐键钉住
+    ('POST', '/api/opening-balances/preview'),
     ('POST', '/api/personal-advances/{}/repay'),
     ('POST', '/api/personal-advances/{}/repayments/{}/reverse'),
     ('POST', '/api/personal-advances/{}/reverse'),
@@ -425,7 +427,6 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/report-warnings/translate'),
     ('POST', '/api/report-warnings/{}/decision'),
     ('PUT', '/api/invoices/{}'),
-    ('PUT', '/api/opening-balances/{}'),
     ('PUT', '/api/products/{}'),
 })
 

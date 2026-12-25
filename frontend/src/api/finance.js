@@ -20,11 +20,10 @@ export const monthClose = (period, { requireConfirm = true } = {}) =>
   api.post('/finance/month-close', { period, require_confirm: requireConfirm })
 // 月结预检（只读）：阻断项/已月结状态/银行对账状态/待核事项，执行前先读它
 export const monthClosePreview = (period) => api.get('/finance/month-close/preview', { params: { period } })
-// Opening Balance
+// Opening Balance（历史记录只读：PUT/DELETE 被后端只读保护拦截，更正走预览 + 正式创建接口）
 export const getOpeningBalances = () => api.get('/opening-balances')
 export const createOpeningBalance = (data) => api.post('/opening-balances', data)
-export const updateOpeningBalance = (id, data) => api.put(`/opening-balances/${id}`, data)
-export const deleteOpeningBalance = (id) => api.delete(`/opening-balances/${id}`)
+export const previewOpeningCorrection = (data) => api.post('/opening-balances/preview', data)
 // Finance Query (财务查询 API - Phase 3)
 export const getTrialBalance = (params) => api.get('/finance/reports/trial-balance', { params })
 export const getJournalMoves = (params) => api.get('/finance/journal/moves', { params })
@@ -34,7 +33,7 @@ export default {
   getOverview, getTrend,
   getBalanceSheet, getIncomeStatement, getFinancialSummary, getCWBBXQYKJZZ,
   getCashFlowStatement, getCashFlowTransactions, createCashFlowTransaction,
-  getOpeningBalances, createOpeningBalance, updateOpeningBalance, deleteOpeningBalance,
+  getOpeningBalances, createOpeningBalance, previewOpeningCorrection,
   getTrialBalance, getJournalMoves, getJournalMove, getPartnerReceivable,
   reverseCashFlowTransaction, monthClose, monthClosePreview,
 }

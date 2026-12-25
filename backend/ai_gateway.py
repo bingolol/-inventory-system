@@ -167,7 +167,7 @@ AI_CAPABILITIES: list[Capability] = [
                canonical=True, params_hint="project_id,transfer_date,entry_ids?(缺省结转全部未结转行，空列表拒绝),expected_amount?(提供则写库前逐分勾稽)", replaces=[]),
     Capability("POST",   "/api/projects/transfers/reverse", "红冲一次结转批次：归集行重新未结转，原凭证与明细保留",
                canonical=True, params_hint="transfer_id,reversal_date?,notes?", replaces=[]),
-    Capability("POST",   "/api/opening-balances",    "创建期初余额", params_hint="date(YYYY-MM-DD),cash_balance,bank_balance,accounts_receivable,inventory_value,fixed_assets_original,accumulated_depreciation,intangible_assets_original,accumulated_amortization,accounts_payable,tax_payable,long_term_borrowings,paid_in_capital,retained_earnings(可为负表示累计亏损，记借方 4104；其余金额均>=0),force(账套已有凭证时新建期初会遮蔽原期初，须显式确认)", canonical=True, replaces=[]),
+    Capability("POST",   "/api/opening-balances",    "创建期初余额", params_hint="date(YYYY-MM-DD),cash_balance,bank_balance,accounts_receivable,inventory_value,fixed_assets_original,accumulated_depreciation,intangible_assets_original,accumulated_amortization,accounts_payable,tax_payable,long_term_borrowings,paid_in_capital,retained_earnings(可为负表示累计亏损，记借方 4104；其余金额均>=0),force(已有未冲红期初或已过账凭证时须显式确认；旧期初已影响后续业务时拒绝自动替换)", canonical=True, replaces=[]),
     # ── 小微资格期间事实（所属期资格资料；取数入口 GET /api/accounts/{account_id}/qualification?ref_date=YYYY-MM-DD，接口/前端/助手共用，不再各自判优惠）──
     Capability("POST",   "/api/accounts/{account_id}/qualification-facts",
                "新增所属期小微资格事实行（同口径同所属期唯一，重复录入 409；资产值+单位成对传入，万元自动换算成元落库并保留原表表述；缺项留空标待核，不用 0 顶替）",
