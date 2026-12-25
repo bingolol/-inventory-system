@@ -323,6 +323,9 @@ class MonthEndCloseHandler(CommandHandler):
         # force=True 时冲红旧 period_close/year_close 凭证后重做(用于补录附加税后重算)
         close_result = orch.close_period(cmd.period, force=cmd.force)
         result["period_close"] = close_result
+        # 执行响应与预览共用同一份月结状态读数（无损益月份也会关闭期间）
+        from commands.month_end_preview import read_closed_state
+        result["closed_state"] = read_closed_state(db, cmd.account_id, cmd.period)
 
         # ── 月结后自动税务核对（必须在日志 flush 前执行）──
         check_engine = TaxCheckEngine(db, cmd.account_id)

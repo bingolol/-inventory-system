@@ -78,7 +78,8 @@ def _guard_manual_status_write(order, amount_status):
 
 @dataclass(kw_only=True)
 class CreateOrder(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = "business_date"
+    period_closed_action = "新增订单"
     order_type: str  # "sale" | "purchase"
     # sale fields
     customer_id: Optional[int] = None
