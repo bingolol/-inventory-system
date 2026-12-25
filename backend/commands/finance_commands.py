@@ -23,7 +23,7 @@ from account_codes import (
     CHART_OF_ACCOUNTS, account_code_exists, ACCOUNTS_PAYABLE, ASSET_DISPOSAL_GAINS,
     FIXED_ASSETS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, SELLING_EXPENSES, SHORT_TERM_LOANS,
 )
-from crud.finance.opening_balances import OPENING_CREDITS, OPENING_DEBITS
+from crud.finance.opening_balances import opening_ledger_entries
 from operation_result import EntityType
 from services.manual_cash_policy import require_manual_cash_writes_enabled
 from models import BankAccount, CashFlowTransaction, OpeningBalance
@@ -223,16 +223,15 @@ class CreateOpeningBalanceHandler(CommandHandler):
         db.add(opening_balance)
         db.flush()
 
-        # 4. 过账到总账
-        lines = []
-        for code, field in OPENING_DEBITS:
-            val = to_decimal(getattr(cmd, field))
-            if val > 0:
-                lines.append({"account_code": code, "debit": val, "credit": Decimal("0")})
-        for code, field in OPENING_CREDITS:
-            val = to_decimal(getattr(cmd, field))
-            if val > 0:
-                lines.append({"account_code": code, "debit": Decimal("0"), "credit": val})
+        # 4. 过账到总账：方向由金额正负号决定（负数未分配利润记借方 4104）
+        lines = [
+            {
+                "account_code": entry["account_code"],
+                "debit": entry["amount"] if entry["side"] == "debit" else Decimal("0"),
+                "credit": entry["amount"] if entry["side"] == "credit" else Decimal("0"),
+            }
+            for entry in opening_ledger_entries(cmd)
+        ]
         from finance_integration import post_journal
         post_journal(db, cmd.account_id, EntityType.OPENING_BALANCE.value, {
             "lines": lines,
