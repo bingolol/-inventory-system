@@ -21,6 +21,14 @@ router = APIRouter()
 @reads(BankAccount.balance_l4)
 def independent_reconciliation(
     as_of: Optional[date] = Query(default=None, description="截止日期 YYYY-MM-DD；不传按当前全量核对"),
+    start_date: Optional[date] = Query(
+        default=None,
+        description="现金流核对开始日期 YYYY-MM-DD；仅作用于现金流分项，不传从最早业务日期起",
+    ),
+    end_date: Optional[date] = Query(
+        default=None,
+        description="现金流核对结束日期 YYYY-MM-DD；仅作用于现金流分项，不传按截止日或当天",
+    ),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
@@ -28,6 +36,7 @@ def independent_reconciliation(
 
     出口层读取库存明细与银行账户的 L4 缓存快照后交给服务层，服务层不直接读 L4 列。
     按截止日期核对时缓存是当前值，不参与历史口径比较。
+    start_date/end_date 只限定现金流分项的核对期间，其余分项仍按 as_of/全量核对。
     """
     inventory_snapshot = None
     bank_balance_snapshot = None
@@ -47,4 +56,6 @@ def independent_reconciliation(
         db, account_id, as_of=as_of,
         inventory_snapshot=inventory_snapshot,
         bank_balance_snapshot=bank_balance_snapshot,
+        cash_flow_start=start_date,
+        cash_flow_end=end_date,
     )
