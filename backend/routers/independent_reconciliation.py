@@ -9,6 +9,7 @@ from account_dep import get_account_id
 from database import get_db
 from lineage import reads
 from models import BankAccount, Inventory
+from services.history_replay import replay_history
 from services.independent_reconciliation import reconcile
 
 router = APIRouter()
@@ -58,4 +59,30 @@ def independent_reconciliation(
         bank_balance_snapshot=bank_balance_snapshot,
         cash_flow_start=start_date,
         cash_flow_end=end_date,
+    )
+
+
+@router.get("/history-replay")
+def history_replay(
+    start_month: Optional[str] = Query(
+        default=None,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
+        description="回放开始月份 YYYY-MM；不传从最早业务月份起",
+    ),
+    end_month: Optional[str] = Query(
+        default=None,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
+        description="回放结束月份 YYYY-MM；不传到最晚业务月份",
+    ),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """历史只读清单（按月份回放）。
+
+    从最早业务月份起逐月以当月末为截止日重放独立核对，输出可限定起止月份；
+    差异按原单定位首次异常并区分当期新增、历史结转与已更正；
+    每月比较期初、发生额与期末，不把后续月份退款或更正倒算到上月；清单只读。
+    """
+    return replay_history(
+        db, account_id, start_month=start_month, end_month=end_month,
     )
