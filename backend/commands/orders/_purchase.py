@@ -27,6 +27,7 @@ from services.purchase_pool_guard import (
     ensure_purchase_cancel_pool_can_absorb,
     ensure_purchase_return_line_can_absorb,
 )
+from services.order_cancel_guard import ensure_order_cancel_allowed
 from operation_result import EntityType
 
 _accounting = AccountingEngine()
@@ -223,8 +224,21 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
 
-    if items:
-        reject_duplicate_products(items)
+    if status == OrderStatus.CANCELLED and order.status != OrderStatus.CANCELLED:
+        ensure_order_cancel_allowed(db, account_id, order, "purchase")
+
+    if len(items) == 0:
+        # 整单作废形态：已发生业务的单据禁止硬删除（唯一性约束口径 4），
+        # 走 canonical 取消路径（与 CancelOrder 同一条事件链），冲销统一由
+        # purchase_order.cancelled 事件驱动；不在此直连 orchestrator reverse——
+        # 事件侧还会再冲一次，一次作废会写出两条 purchase_order_reversal 反向流水（R2b/B-3）。
+        OrderLifecycle.cancel_or_delete_purchase_order(
+            db=db, account_id=account_id, operator=operator,
+            order_id=order_id, delete=False,
+        )
+        return None
+
+    reject_duplicate_products(items)
 
     if any(item.tax_amount_l1 is not None or item.amount_with_tax_l1 is not None for item in order.items):
         if order.source_type == OrderSourceKind.NO_INVOICE:
@@ -249,17 +263,6 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
             data={"details": "采购明细更新不接受行税额字段；行税额由发票行同步，不能在此填写。"},
             ai_instruction="STOP_RETRYING. 采购明细编辑不写入行税额；行税额只能来自发票行。",
         )
-
-    if len(items) == 0:
-        # 整单作废形态：已发生业务的单据禁止硬删除（唯一性约束口径 4），
-        # 走 canonical 取消路径（与 CancelOrder 同一条事件链），冲销统一由
-        # purchase_order.cancelled 事件驱动；不在此直连 orchestrator reverse——
-        # 事件侧还会再冲一次，一次作废会写出两条 purchase_order_reversal 反向流水（R2b/B-3）。
-        OrderLifecycle.cancel_or_delete_purchase_order(
-            db=db, account_id=account_id, operator=operator,
-            order_id=order_id, delete=False,
-        )
-        return None
 
     from finance_orchestrator import FinanceOrchestrator
     orch = FinanceOrchestrator(db, account_id)
@@ -329,6 +332,8 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
 
     old_status = order.status
     requested_status = fields.get('status')
+    if requested_status == OrderStatus.CANCELLED and old_status != OrderStatus.CANCELLED:
+        ensure_order_cancel_allowed(db, account_id, order, "purchase")
     if requested_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
         from policy.business_date import require_business_date_reached
         require_business_date_reached(order.purchase_date_l1)

@@ -54,6 +54,8 @@ class ErrorCode(str, Enum):
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
     # 已发生业务的单据禁止硬删除，必须作废/红冲
     ORDER_HAS_BUSINESS_RECORDS = "ORDER_HAS_BUSINESS_RECORDS"
+    # 仍有有效收付款的销售/采购单不能直接取消：先逐笔冲销收付款再取消
+    ORDER_HAS_ACTIVE_CASH_RECORDS = "ORDER_HAS_ACTIVE_CASH_RECORDS"
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
     UNIT_PRICE_ZERO_UNSUPPORTED = "UNIT_PRICE_ZERO_UNSUPPORTED"
     PURCHASE_LINE_TAX_DETAIL_REQUIRED = "PURCHASE_LINE_TAX_DETAIL_REQUIRED"
@@ -467,6 +469,14 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.USER_CONFIRM,
         "单据 {order_no} 已有业务记录（{details}），不能硬删除；请改用作废或红冲",
         "STOP_RETRYING. 已发生业务的单据禁止删除，保留审计轨迹；改走作废/红冲流程。"
+    ),
+    ErrorCode.ORDER_HAS_ACTIVE_CASH_RECORDS: (
+        409, ActionType.USER_INPUT,
+        "{order_type} {order_no} 还有 {count} 笔有效{kind_label}，不能直接取消：{related_summary}。"
+        "请先逐笔冲销关联{kind_label}，确认银行和往来回到预期后再取消本单。",
+        "STOP_RETRYING. 带有效收款/付款的单据不能直接取消；先按提示逐笔冲销关联收付款"
+        "（网页：资金流水页 → 对应收款/付款记录 → 冲销；助手：reverse_receipt 或 reverse_payment），"
+        "确认银行与往来回到预期后再取消；不要重试或绕过。"
     ),
     ErrorCode.ORDER_EMPTY_ITEMS: (
         422, ActionType.USER_INPUT,

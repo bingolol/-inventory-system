@@ -22,6 +22,7 @@ from engine_inventory import InventoryEngine
 from services.receivable_status import (
     received_amount, snapshot as receivable_snapshot,
 )
+from services.order_cancel_guard import ensure_order_cancel_allowed
 from schemas.order import NoInvoiceSaleItem
 from ._no_invoice_sale import needs_explicit_sale_rate, prepare_sale_lines
 from services.return_allocation import new_return_source, allocate_return
@@ -609,6 +610,8 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         )
         return None
 
+    if status == OrderStatus.CANCELLED and order.status != OrderStatus.CANCELLED:
+        ensure_order_cancel_allowed(db, account_id, order, "sale")
     _guard_sale_edit(db, order, total_price, status)
     lines, tax = _prepare_replacement(db, account_id, order, items)
     gross = with_tax_from(sum(line["net_amount"] for line in lines), tax)
@@ -636,6 +639,8 @@ def update_sale_fields(db, account_id, operator, order_id, **fields):
     # 与采购侧 update_purchase_fields 同款拦截：转 completed 前业务日期必须已到。
     old_status = order.status
     requested_status = fields.get('status')
+    if requested_status == OrderStatus.CANCELLED and old_status != OrderStatus.CANCELLED:
+        ensure_order_cancel_allowed(db, account_id, order, "sale")
     if requested_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
         from policy.business_date import require_business_date_reached
         require_business_date_reached(order.sale_date_l1)

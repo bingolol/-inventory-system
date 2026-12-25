@@ -214,9 +214,9 @@ L1 发票 (Invoice/PurchaseOrder)
 依据: 《会计基础工作规范》第五十一条 — 错误更正使用红字冲销法
 系统实现: `commands/reversal_ops.py`（含 `reverse_receipts`、`reverse_payments`、`reverse_single_receipt`、`reverse_single_payment`、`reverse_bank_transaction`）
 
-**已知不对称**: 批量冲销（取消整单时级联触发）不逐笔冲红收款/付款凭证（`call_reverse_journal=False`），
-因上层调用方（`reversal_ops.py`）集中通过 `FinanceEngine.reverse_sale/reverse_purchase` 冲红销售/采购凭证，
-收款/付款凭证的冲红在整体订单凭证冲红中间接体现。单笔红冲（API 直接调用）会独立冲红对应凭证（`call_reverse_journal=True`）。
+**整单取消与收付款**: 仍有有效收付款（未冲销的收款/付款）的销售单或采购单，直接取消一律拒绝，
+提示列出关联款项与处理入口；须先逐笔单独冲销关联收付款（各自冲红对应凭证），确认银行和往来回到预期后再取消。
+已冲销的收付款不会在取消时重复冲销。守卫见 `services/order_cancel_guard.py`。
 
 ### BR-7:库存真相源是 StockMove 流水
 
