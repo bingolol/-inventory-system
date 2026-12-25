@@ -211,6 +211,7 @@ def _read_vat_applicable(query: dict) -> dict:
 def _read_balance_sheet(query: dict) -> dict:
     """资产负债表 (默认带 trace 追溯链)，与报表页共用统一读取入口。"""
     from .account_context import require_account_id
+    from commands.reconciliation_summary import build_reconciliation_summary
     from services.report_statements import read_balance_sheet
 
     date_str = query.get("date", [None])[0]
@@ -228,6 +229,8 @@ def _read_balance_sheet(query: dict) -> dict:
             "date": date_str,
             "account_id": account_id,
             "balance_sheet": result,
+            # 与报表页、月结预览同一份核对结果（四行分项，只读）
+            "checks": build_reconciliation_summary(db, account_id, as_of_date=date_str),
         }
     finally:
         db.close()

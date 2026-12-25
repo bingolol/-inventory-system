@@ -77,6 +77,7 @@ DECLARATION_MODULES: tuple[str, ...] = (
     "services.report_statements",
     "services.accounts",
     "commands.pre_commit_snapshot",
+    "commands.reconciliation_summary",
     "services.expense_payment_allocations",
     "services.personal_advance_link",
     "services.taxpayer_history",

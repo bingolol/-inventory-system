@@ -8,6 +8,8 @@ export const getIncomeStatement = (startDate, endDate, { trace } = {}) => api.ge
 export const getFinancialSummary = (date) => api.get('/financial-reports/financial-summary', { params: { date } })
 export const getCWBBXQYKJZZ = (reportType, date, { reconcile } = {}) => api.get('/financial-reports/cwbb-xqykjzz', { params: { report_type: reportType, date, ...(reconcile ? { reconcile: true } : {}) } })
 // Cash Flows
+// 核对结果（只读）：报表页、月结预览与助手共用同一份（四行分项）
+export const getReconciliationSummary = (date) => api.get('/accounting/reconciliation-summary', { params: date ? { date } : {} })
 export const getCashFlowStatement = (startDate, endDate) => api.get('/cash-flows/statement', { params: { start_date: startDate, end_date: endDate } })
 export const getCashFlowTransactions = (params) => api.get('/cash-flows/transactions', { params })
 export const createCashFlowTransaction = (data) => api.post('/cash-flows/transactions', data)
@@ -33,6 +35,7 @@ export const getPartnerReceivable = (partnerId, params) => api.get(`/finance/rec
 export default {
   getOverview, getTrend,
   getBalanceSheet, getIncomeStatement, getFinancialSummary, getCWBBXQYKJZZ,
+  getReconciliationSummary,
   getCashFlowStatement, getCashFlowTransactions, createCashFlowTransaction,
   getOpeningBalances, createOpeningBalance, updateOpeningBalance, deleteOpeningBalance,
   getTrialBalance, getJournalMoves, getJournalMove, getPartnerReceivable,

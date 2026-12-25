@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from account_dep import get_account_id
+from commands.reconciliation_summary import build_reconciliation_summary
 from database import get_db
 from lineage import reads
 from models import BankAccount, Inventory
@@ -60,6 +61,28 @@ def independent_reconciliation(
         cash_flow_start=start_date,
         cash_flow_end=end_date,
     )
+
+
+@router.get("/reconciliation-summary")
+def reconciliation_summary(
+    date: Optional[date] = Query(
+        default=None, description="核对截止日期 YYYY-MM-DD；不传按当前全量核对"),
+    period: Optional[str] = Query(
+        default=None,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
+        description="月结核对所属期 YYYY-MM；不传按截止日期所在月",
+    ),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """核对结果（只读）：报表页、月结预览与助手共用同一份。
+
+    四行分项：资产负债表等式（保留原判断与接口字段，有边界说明，self_evident
+    不计入独立验证）、业务核对（四态：本次已核范围相符/有差异/待核/未运行，
+    有差异与待核可同时存在，带覆盖范围与跳过原因）、银行对账（未建调节表显示
+    未对账）、月结（能否结账与阻断原因）。只用于说明、定位和阻断，不改报表原值。
+    """
+    return build_reconciliation_summary(db, account_id, as_of_date=date, period=period)
 
 
 @router.get("/history-replay")

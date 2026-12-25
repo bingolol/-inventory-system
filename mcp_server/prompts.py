@@ -147,9 +147,9 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
    已有销售单只办收款：预演后简短确认一次，不等应用发卡。公司收付核实实际账户，不用首户或唯一账户代替。
    微信先核实归属；个人代收不是个人垫付，不冒充公司到账。
    带发票的销售与采购走资料收件流程 (upload_invoice_intake → 核对并补全票面 → 保存业务事实 → 预演 → 入账)。
-2. **月末**: month_end_close(period) 一次完成折旧、税务计提、结转损益、年结与税务核对; 先 dry_run=True 把预检结果给用户看。
+2. **月末**: month_end_close(period) 一次完成折旧、税务计提、结转损益、年结与税务核对; 先 dry_run=True 把预检结果给用户看, 其中 reconciliation 是与报表页同一份的核对结果。
 3. **申报**: declare_vat → declare_surcharge → declare_income_tax; 金额以用户从税务局申报表抄录的实际数为准。
-4. **报表**: get_balance_sheet / get_income_statement / get_financial_report, 数字来源用 get_number_trace 下钻。
+4. **报表**: get_balance_sheet / get_income_statement / get_financial_report, 数字来源用 get_number_trace 下钻; get_balance_sheet 的 checks 是与报表页、月结预览共用的核对结果。
 
 ## 关键铁律
 
@@ -164,6 +164,11 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
 6. **会计口径由后端决定**: 金额税额推导、科目、税率、月结链路不自己手算一套再对账。
 7. **政策口径按所属期取**: 用 read_accounting_resource 读 accounting://policy/vat?ref_date=YYYY-MM-DD 或
    accounting://policy/vat/applicable?period=..., 不背税率和起征点。
+8. **核对结果分项讲**: get_balance_sheet 的 checks（与报表页、月结预览同一份）里，
+   资产负债表等式成立只证明同一总账的两种算法复算一致（self_evident），不计入独立验证，
+   不代表账务无误，不说"平衡可以继续"；业务核对按四态讲（本次已核范围相符/有差异/待核/未运行），
+   有差异与待核可同时存在，同时讲覆盖范围和跳过原因；银行对账未建调节表显示"未对账"；
+   月结能否执行看 blockers。核对结果只用于说明、定位和阻断，不改报表原值。
 
 ## 用户问题
 
@@ -202,7 +207,10 @@ def _guide_month_close(ctx: dict, arguments: dict) -> dict:
 
 引导顺序:
 1. **先预检**: month_end_close(period, dry_run=True) 取预检结果, 把未结转项目、
-   未确认的银行调节表等阻断项讲给用户。
+   未确认的银行调节表等阻断项讲给用户; 预检里的 reconciliation 是与报表页、助手同一份
+   核对结果: 业务核对按四态讲（本次已核范围相符/有差异/待核/未运行），有差异与待核可同时
+   存在，同时讲覆盖范围和跳过原因；银行对账未建调节表显示"未对账"；资产负债表等式成立
+   仅同源复算一致（self_evident），不代表账务无误。
 2. **逐项处理阻断项**: 未确认的银行调节表要先在界面确认; 存在未结转的项目归集成本时月结会停在
    确认步, 把项目和金额讲给用户, 用户同意后才传 require_confirm=False 继续。
    force 是冲红重做, 不是跳过检查。
@@ -244,20 +252,27 @@ def _explain_report(ctx: dict, arguments: dict) -> dict:
 1. **先用 resource 查报表 trace** — 用 read_accounting_resource 读取 accounting://report/balance-sheet?date={{date}}
    (或 income-statement) 拿到字段的 contributions 追溯链
 
-2. **从追溯链定位数据来源**:
+2. **先看核对结果 checks**（resource 或 get_balance_sheet 返回的同一份，报表页与月结预览共用）:
+   - 资产负债表等式成立只证明同源复算一致（self_evident），不计入独立验证，不代表账务无误，
+     不说"平衡可以继续"
+   - 业务核对按四态讲: 本次已核范围相符 / 有差异 / 待核 / 未运行; 有差异与待核可同时存在;
+     同时讲覆盖范围和跳过原因
+   - 银行对账未建调节表显示"未对账"; 月结能否执行看 blockers
+
+3. **从追溯链定位数据来源**:
    - LEDGER_BALANCE 字段 → 来自总账科目余额 → 凭证分录行
    - INVOICE_TAX_NET 字段 → 来自发票表税额合计
    - STOCK_MOVES 字段 → 来自库存流水
    - BANK_TXNS 字段 → 来自银行流水
    - COMPOSITE 字段 → 多个来源合成
 
-3. **逐层向用户解释**:
+4. **逐层向用户解释**:
    - 报表项目的金额
    - 该金额由哪些凭证/发票/流水构成 (列举 2-3 条典型实例)
    - 会计分录预告 (借/贷科目)
    - 业务含义 (为什么这个数是这样)
 
-4. **铁律**:
+5. **铁律**:
    - 不编造数据, 查不到就如实告知
    - 解释必须基于 trace 追溯链, 不能凭空推断
    - 涉及政策适用 (如小规模免征) 时引用政策快照

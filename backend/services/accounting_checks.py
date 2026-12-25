@@ -228,7 +228,9 @@ def balance_sheet_check(db, account_id: int, report_date: str) -> dict:
                 f"{total_assets} = {total_liabilities} + {total_equity}",
                 "资产负债表平衡"
             ],
-            "ai_instruction": "资产负债表平衡，可以继续。"
+            "ai_instruction": "资产负债表等式成立（同一总账的两种算法复算一致，标 self_evident，"
+                              "不计入独立验证，不代表账务无误）；"
+                              "能否继续以业务核对、银行对账和月结结论为准。"
         }
     except AccountingError:
         raise  # 会计错误冒泡到全局 handler
