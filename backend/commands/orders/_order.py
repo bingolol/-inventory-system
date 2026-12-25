@@ -11,7 +11,7 @@ from typing import Any, List, Optional
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.orders import get_purchase_order, get_sale_order
-from enums import OrderStatus, ORDER_STATUS_VALUES
+from enums import OrderCancelCashHandling, OrderStatus, ORDER_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
 from lineage import reads, writes
 
@@ -148,6 +148,15 @@ class CancelOrder(Command):
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     order_type: str
     order_id: int = 0
+    # 关联有效收付款的处理口径（#476 / BR-6）：不传=默认拒绝；refund=已确认实际退款，取消同时逐笔冲销
+    cash_handling: Optional[str] = None
+
+    @property
+    def cash_handling_label(self) -> str:
+        """待确认摘要里的口径提示：默认口径不改变原摘要文案。"""
+        if self.cash_handling == OrderCancelCashHandling.REFUND:
+            return "（已实际退款：同时逐笔冲销关联收付款）"
+        return ""
 
 
 @register(CancelOrder)
@@ -157,12 +166,12 @@ class CancelOrderHandler(CommandHandler):
         if cmd.order_type == "sale":
             return OrderLifecycle.cancel_or_delete_sale_order(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
-                order_id=cmd.order_id, delete=False,
+                order_id=cmd.order_id, delete=False, cash_handling=cmd.cash_handling,
             )
         elif cmd.order_type == "purchase":
             return OrderLifecycle.cancel_or_delete_purchase_order(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
-                order_id=cmd.order_id, delete=False,
+                order_id=cmd.order_id, delete=False, cash_handling=cmd.cash_handling,
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -280,6 +289,7 @@ class UpdateOrderItems(Command):
     payment_method: Optional[str] = None
     notes: Optional[str] = None
     status: Optional[str] = None
+    cash_handling: Optional[str] = None
 
 
 @register(UpdateOrderItems)
@@ -305,14 +315,15 @@ class UpdateOrderItemsHandler(CommandHandler):
         if cmd.order_type == "sale":
             return _sale.update_sale_items(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
-                order_id=cmd.order_id, items=cmd.items, total_price=cmd.total_price, status=cmd.status,
+                order_id=cmd.order_id, items=cmd.items, total_price=cmd.total_price,
+                status=cmd.status, cash_handling=cmd.cash_handling,
             )
         elif cmd.order_type == "purchase":
             return _purchase.update_purchase_items(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id, items=cmd.items,
                 supplier_id=cmd.supplier_id, payment_method=cmd.payment_method,
-                notes=cmd.notes, status=cmd.status,
+                notes=cmd.notes, status=cmd.status, cash_handling=cmd.cash_handling,
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -339,6 +350,7 @@ class UpdateOrderFields(Command):
     notes: Optional[str] = None
     image_url: Optional[str] = None
     status: Optional[str] = None
+    cash_handling: Optional[str] = None
 
 
 @register(UpdateOrderFields)
@@ -354,6 +366,7 @@ class UpdateOrderFieldsHandler(CommandHandler):
                 order_id=cmd.order_id,
                 customer_id=cmd.customer_id, payment_status=cmd.payment_status,
                 notes=cmd.notes, image_url=cmd.image_url, status=cmd.status,
+                cash_handling=cmd.cash_handling,
             )
         elif cmd.order_type == "purchase":
             return _purchase.update_purchase_fields(
@@ -363,6 +376,7 @@ class UpdateOrderFieldsHandler(CommandHandler):
                 inventory_account_code=cmd.inventory_account_code,
                 payment_status=cmd.payment_status,
                 notes=cmd.notes, image_url=cmd.image_url, status=cmd.status,
+                cash_handling=cmd.cash_handling,
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,

@@ -10,11 +10,11 @@ import models
 from crud.invoices import get_active_invoice_by_no
 from crud.orders import get_purchase_order, get_sale_order
 from account_codes import INVENTORY_ACCOUNT_CODES
-from enums import EntityType, OrderStatus
+from enums import EntityType, OrderCancelCashHandling, OrderStatus
 from errors import BusinessError, ErrorCode, legal_values_text
 from events import emit
 from lineage import reads, writes
-from services.order_cancel_guard import ensure_order_cancel_allowed
+from services.order_cancel_guard import apply_order_cancel_cash
 
 from ._intake import OrderIntake, SaleIntakeAdapter, PurchaseIntakeAdapter
 from models import Account, Product, PurchaseItem, PurchaseOrder, SaleItem, SaleOrder
@@ -245,8 +245,9 @@ class OrderLifecycle:
         operator: str,
         order_id: int,
         delete: bool = False,
+        cash_handling: str = OrderCancelCashHandling.REJECT,
     ) -> Any:
-        """取消或删除销售单。"""
+        """取消或删除销售单；cash_handling 口径见 services.order_cancel_guard（#476 / BR-6）。"""
         order = get_sale_order(db, account_id, order_id)
         if not order:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
@@ -265,7 +266,7 @@ class OrderLifecycle:
                 raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                     data={"details": f"销售单校验失败: {'; '.join(violations)}"})
             domain.transition_to(OrderStatus.CANCELLED)
-            ensure_order_cancel_allowed(db, account_id, order, "sale")
+            apply_order_cancel_cash(db, account_id, order, "sale", cash_handling)
             order.status = domain.status
 
         event_name = "sale_order.deleted" if delete else "sale_order.cancelled"
@@ -295,8 +296,9 @@ class OrderLifecycle:
         operator: str,
         order_id: int,
         delete: bool = False,
+        cash_handling: str = OrderCancelCashHandling.REJECT,
     ) -> Any:
-        """取消或删除采购单。"""
+        """取消或删除采购单；cash_handling 口径见 services.order_cancel_guard（#476 / BR-6）。"""
         order = get_purchase_order(db, account_id, order_id)
         if not order:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
@@ -310,7 +312,7 @@ class OrderLifecycle:
                                 data={"status": order.status, "action": "取消"})
 
         if not delete:
-            ensure_order_cancel_allowed(db, account_id, order, "purchase")
+            apply_order_cancel_cash(db, account_id, order, "purchase", cash_handling)
 
         old_status = order.status
         if not delete:

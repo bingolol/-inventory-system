@@ -473,10 +473,12 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.ORDER_HAS_ACTIVE_CASH_RECORDS: (
         409, ActionType.USER_INPUT,
         "{order_type} {order_no} 还有 {count} 笔有效{kind_label}，不能直接取消：{related_summary}。"
-        "请先逐笔冲销关联{kind_label}，确认银行和往来回到预期后再取消本单。",
+        "请先逐笔冲销关联{kind_label}，确认银行和往来回到预期后再取消本单；"
+        "若钱已实际退回，可在取消时显式选择「已实际退款」，由系统同时冲销关联{kind_label}。",
         "STOP_RETRYING. 带有效收款/付款的单据不能直接取消；先按提示逐笔冲销关联收付款"
         "（网页：资金流水页 → 对应收款/付款记录 → 冲销；助手：reverse_receipt 或 reverse_payment），"
-        "确认银行与往来回到预期后再取消；不要重试或绕过。"
+        "确认银行与往来回到预期后再取消；只有用户明确确认钱已实际退回时，才可带 "
+        "cash_handling='refund' 重新取消，由系统同时冲销关联收付款；不要自行推断退款。"
     ),
     ErrorCode.ORDER_EMPTY_ITEMS: (
         422, ActionType.USER_INPUT,

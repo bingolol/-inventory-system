@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import models
 from domain.line_tax import resolve_line_tax
-from enums import OrderStatus, InvoiceDirection, OrderSourceKind
+from enums import OrderCancelCashHandling, OrderStatus, InvoiceDirection, OrderSourceKind
 from events import emit
 from commands.orders._invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle
@@ -27,7 +27,7 @@ from services.purchase_pool_guard import (
     ensure_purchase_cancel_pool_can_absorb,
     ensure_purchase_return_line_can_absorb,
 )
-from services.order_cancel_guard import ensure_order_cancel_allowed
+from services.order_cancel_guard import apply_order_cancel_cash
 from operation_result import EntityType
 
 _accounting = AccountingEngine()
@@ -218,14 +218,12 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
 @writes(models.PurchaseItem.tax_rate_l1)
 @writes(models.PurchaseItem.total_price_l1)
 @writes(models.PurchaseOrder.total_price_l1)
-def update_purchase_items(db, account_id, operator, order_id, items, supplier_id=None, payment_method=None, notes=None, status=None):
+def update_purchase_items(db, account_id, operator, order_id, items, supplier_id=None, payment_method=None, notes=None, status=None,
+                          cash_handling=OrderCancelCashHandling.REJECT):
     """更新采购单明细 — 提取自 UpdatePurchaseOrderItemsHandler"""
     order = get_purchase_order(db, account_id, order_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
-
-    if status == OrderStatus.CANCELLED and order.status != OrderStatus.CANCELLED:
-        ensure_order_cancel_allowed(db, account_id, order, "purchase")
 
     if len(items) == 0:
         # 整单作废形态：已发生业务的单据禁止硬删除（唯一性约束口径 4），
@@ -234,9 +232,12 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
         # 事件侧还会再冲一次，一次作废会写出两条 purchase_order_reversal 反向流水（R2b/B-3）。
         OrderLifecycle.cancel_or_delete_purchase_order(
             db=db, account_id=account_id, operator=operator,
-            order_id=order_id, delete=False,
+            order_id=order_id, delete=False, cash_handling=cash_handling,
         )
         return None
+
+    if status == OrderStatus.CANCELLED and order.status != OrderStatus.CANCELLED:
+        apply_order_cancel_cash(db, account_id, order, "purchase", cash_handling)
 
     reject_duplicate_products(items)
 
@@ -324,7 +325,7 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
 
 
 @writes(models.PurchaseOrder.inventory_account_code_l3)
-def update_purchase_fields(db, account_id, operator, order_id, **fields):
+def update_purchase_fields(db, account_id, operator, order_id, cash_handling=OrderCancelCashHandling.REJECT, **fields):
     """更新采购单字段 — 提取自 UpdatePurchaseOrderFieldsHandler"""
     order = get_purchase_order(db, account_id, order_id)
     if not order:
@@ -333,7 +334,7 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
     old_status = order.status
     requested_status = fields.get('status')
     if requested_status == OrderStatus.CANCELLED and old_status != OrderStatus.CANCELLED:
-        ensure_order_cancel_allowed(db, account_id, order, "purchase")
+        apply_order_cancel_cash(db, account_id, order, "purchase", cash_handling)
     if requested_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
         from policy.business_date import require_business_date_reached
         require_business_date_reached(order.purchase_date_l1)

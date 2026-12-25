@@ -16,7 +16,10 @@ from commands.orders import (
     ConfirmSuspendedOrder,
     CreateNoInvoicePurchase, audit_rejected_no_invoice,
 )
-from enums import OrderStatus, OrderSourceKind, OrderType, PURCHASE_DEDUCTION_NOT_DEDUCTIBLE
+from enums import (
+    OrderCancelCashHandling, OrderStatus, OrderSourceKind, OrderType,
+    PURCHASE_DEDUCTION_NOT_DEDUCTIBLE,
+)
 from operation_result import OperationResult, EntityType, OperationType
 from crud.invoice_linkage import has_invoice as linkage_has_invoice, bulk_has_invoice
 
@@ -153,6 +156,7 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
                     payment_method=data.payment_method,
                     notes=data.notes,
                     status=data.status,
+                    cash_handling=data.cash_handling or OrderCancelCashHandling.REJECT,
                 )
                 order = dispatch(cmd, db)
                 if order is None:
@@ -167,7 +171,10 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
                 if not current:
                     raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
                 if data.status == OrderStatus.CANCELLED and current.status != OrderStatus.CANCELLED:
-                    dispatch(CancelOrder(order_type="purchase", account_id=account_id, operator=operator, order_id=purchase_id), db)
+                    dispatch(CancelOrder(
+                        order_type="purchase", account_id=account_id, operator=operator, order_id=purchase_id,
+                        cash_handling=data.cash_handling or OrderCancelCashHandling.REJECT,
+                    ), db)
 
             # 3) 普通字段 → UpdatePurchaseOrderFields
             field_kwargs = {}
@@ -186,6 +193,7 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
                     account_id=account_id,
                     operator=operator,
                     order_id=purchase_id,
+                    cash_handling=data.cash_handling or OrderCancelCashHandling.REJECT,
                     **field_kwargs
                 ), db)
 
@@ -214,6 +222,7 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
 @router.post("/{purchase_id}/cancel")
 def cancel_purchase(
     purchase_id: int,
+    cash_handling: str | None = None,
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
@@ -222,13 +231,16 @@ def cancel_purchase(
 
     取代 DELETE /api/purchases/{id}，避免直接删除已完成订单导致总账/库存不一致。
     内部调用 CancelPurchaseOrder 命令。
+    cash_handling：默认 reject（有有效付款时拒绝）；用户明确确认已实际退款时传 refund。
     """
+    handling = cash_handling or OrderCancelCashHandling.REJECT
     try:
         order = dispatch(CancelOrder(
             order_type="purchase",
             account_id=account_id,
             operator=operator,
             order_id=purchase_id,
+            cash_handling=handling,
         ), db)
     except ValueError as e:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "取消采购单失败，请检查状态"})
@@ -237,11 +249,12 @@ def cancel_purchase(
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
     db.refresh(order)
 
+    refund_note = "；关联付款已按已实际退款逐笔冲销" if handling == OrderCancelCashHandling.REFUND else ""
     result = OperationResult(
         operation=OperationType.UPDATE,
         entity_type=EntityType.PURCHASE_ORDER,
         entity_id=order.id,
-        summary=f"采购单 {order.order_no} 已取消（冲红凭证+回退库存）",
+        summary=f"采购单 {order.order_no} 已取消（冲红凭证+回退库存{refund_note}）",
         ai_hint="采购单已取消，关联凭证和库存已冲红/回退，记录保留以备审计。",
         data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
     changes={}, success=True)

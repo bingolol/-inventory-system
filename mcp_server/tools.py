@@ -21,6 +21,7 @@ from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES,
                    INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, KNOWLEDGE_TARGET_TYPE_VALUES,
                    NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES,
+                   ORDER_CANCEL_CASH_HANDLING_VALUES,
                    PAYMENT_METHOD_VALUES, PAYMENT_RELATED_ENTITY_TYPES, PAYMENT_STATUS_VALUES,
                    PAYMENT_TAX_TYPE_VALUES,
                    PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
@@ -894,25 +895,31 @@ def _order_after_write(order_type: str, order_id: int):
 CANCEL_PURCHASE_ORDER_HINT = (
     "采购单已取消：原单保留为 cancelled（不物理删除，审计轨迹留着）；"
     "已入账的采购凭证被冲红、库存按原入库数量退回。"
-    "采购单仍有有效付款时取消会被拒绝，须先逐笔冲销付款（reverse_payment）再取消。"
+    "采购单仍有有效付款时默认会被拒绝，须先逐笔冲销付款（reverse_payment）再取消；"
+    "只有用户明确确认钱已实际退回供应商时，才传 cash_handling='refund'，"
+    "取消同时按单笔冲销规则红冲关联付款（负数付款+反向银行流水+冲红原付款凭证）。"
 )
 
 
 def _cancel_purchase_order_prepare(arguments: dict) -> dict:
+    from services.order_cancel_guard import resolve_order_cancel_cash_handling
     return {"arguments": arguments,
-            "order_id": _order_id_argument(arguments, "采购单")}
+            "order_id": _order_id_argument(arguments, "采购单"),
+            "cash_handling": resolve_order_cancel_cash_handling(arguments.get("cash_handling"))}
 
 
 def _cancel_purchase_order_execute(payload: dict):
     from commands.orders import CancelOrder
     return tool_dispatcher.execute_command(
-        CancelOrder, order_type="purchase", order_id=payload["order_id"])
+        CancelOrder, order_type="purchase", order_id=payload["order_id"],
+        cash_handling=payload["cash_handling"])
 
 
 def _cancel_purchase_order_shape(result, payload: dict) -> dict:
     order_id = payload["order_id"]
     return {"ok": True, "operation": "cancel_purchase_order",
             "order_id": order_id,
+            "cash_handling": payload["cash_handling"],
             "order": _order_after_write("purchase", order_id),
             "result": tool_spec.serialize(result)}
 
@@ -935,25 +942,31 @@ def cancel_purchase_order(arguments: dict) -> dict:
 CANCEL_SALE_ORDER_HINT = (
     "销售单已取消：原单保留为 cancelled（不物理删除，审计轨迹留着）；"
     "已入账的销售凭证被冲红、库存按原出库数量回补。"
-    "销售单仍有有效收款时取消会被拒绝，须先逐笔冲销收款（reverse_receipt）再取消。"
+    "销售单仍有有效收款时默认会被拒绝，须先逐笔冲销收款（reverse_receipt）再取消；"
+    "只有用户明确确认钱已实际退给客户时，才传 cash_handling='refund'，"
+    "取消同时按单笔冲销规则红冲关联收款（负数收款+反向银行流水+冲红原收款凭证）。"
 )
 
 
 def _cancel_sale_order_prepare(arguments: dict) -> dict:
+    from services.order_cancel_guard import resolve_order_cancel_cash_handling
     return {"arguments": arguments,
-            "order_id": _order_id_argument(arguments, "销售单")}
+            "order_id": _order_id_argument(arguments, "销售单"),
+            "cash_handling": resolve_order_cancel_cash_handling(arguments.get("cash_handling"))}
 
 
 def _cancel_sale_order_execute(payload: dict):
     from commands.orders import CancelOrder
     return tool_dispatcher.execute_command(
-        CancelOrder, order_type="sale", order_id=payload["order_id"])
+        CancelOrder, order_type="sale", order_id=payload["order_id"],
+        cash_handling=payload["cash_handling"])
 
 
 def _cancel_sale_order_shape(result, payload: dict) -> dict:
     order_id = payload["order_id"]
     return {"ok": True, "operation": "cancel_sale_order",
             "order_id": order_id,
+            "cash_handling": payload["cash_handling"],
             "order": _order_after_write("sale", order_id),
             "result": tool_spec.serialize(result)}
 
@@ -8288,7 +8301,7 @@ def _no_invoice_sale_input_schema() -> dict:
 
 
 def _order_cancel_input_schema(label: str) -> dict:
-    """取消工具参数：只有单据 ID，业务后果写在工具描述里。"""
+    """取消工具参数：单据 ID + 可选的收付款处理口径，业务后果写在工具描述里。"""
     return {
         "type": "object",
         "properties": {
@@ -8297,10 +8310,19 @@ def _order_cancel_input_schema(label: str) -> dict:
                 "minimum": 1,
                 "description": f"{label} ID，必须是当前账本里真实存在的单号；用 get_purchase_order / get_sale_order 查到的真实 ID，不要编造",
             },
+            "cash_handling": {
+                "type": "string",
+                "enum": list(ORDER_CANCEL_CASH_HANDLING_VALUES),
+                "description": (
+                    "关联有效收付款的处理口径：不传=reject（默认，仍有有效收付款时拒绝取消）；"
+                    "refund=用户已明确确认钱已实际退回，取消同时逐笔冲销关联收付款。"
+                    "系统不因取消推断钱已退回，用户没确认实际退款时不要传 refund。"
+                ),
+            },
         },
         "required": ["order_id"],
         "additionalProperties": False,
-        "description": "只有单据 ID 一个参数；缺值明确拒绝，不猜单号。",
+        "description": "order_id 必填，cash_handling 可选；缺值明确拒绝，不猜单号。",
     }
 
 
@@ -9597,7 +9619,10 @@ TOOL_TEMPLATES += [
             "（状态置 cancelled，不物理删除），留审计轨迹。"
             "与网页 POST /api/purchases/{id}/cancel 是同一个命令入口。"
             "取消不可逆，本工具没有确认闸，也没有对应的恢复工具：调用前必须先把单号、金额与用户核对并取得明确同意。"
-            "采购单仍有有效付款时会拒绝取消并列出关联付款，须先逐笔冲销付款（reverse_payment）再取消。"
+            "采购单仍有有效付款时默认会拒绝取消并列出关联付款，须先逐笔冲销付款（reverse_payment）再取消；"
+            "只有用户明确确认钱已实际退回供应商时，才可传 cash_handling='refund'，"
+            "由系统在取消同时逐笔冲销关联付款（结果与先逐笔冲销再取消一致）；系统不因取消推断钱已退回，"
+            "也不把付款自动转为预付，不要自行推断退款。"
             "命令层按既有规则拒绝时（例如仍有有效付款、库存价值池不够吸收、垫付明细有未冲红偿还、已取消的单重复取消），"
             "不要重试或换单号重试，把拒绝原因原样告诉用户。"
         ),
@@ -9623,7 +9648,10 @@ TOOL_TEMPLATES += [
             "与网页 POST /api/sales/{id}/cancel 是同一个命令入口。"
             "取消不可逆，须先向用户核对单号、金额并取得明确同意。工具先返回待确认令牌；"
             "用户还须在界面批准，再带原令牌重试才执行；无恢复工具。"
-            "销售单仍有有效收款时会拒绝取消并列出关联收款，须先逐笔冲销收款（reverse_receipt）再取消。"
+            "销售单仍有有效收款时默认会拒绝取消并列出关联收款，须先逐笔冲销收款（reverse_receipt）再取消；"
+            "只有用户明确确认钱已实际退给客户时，才可传 cash_handling='refund'，"
+            "由系统在取消同时逐笔冲销关联收款（结果与先逐笔冲销再取消一致）；系统不因取消推断钱已退回，"
+            "也不把收款自动转为预收，不要自行推断退款。"
             "命令层按既有规则拒绝时（例如仍有有效收款、库存回补不足、已取消的单重复取消），不要重试或换单号重试，把拒绝原因原样告诉用户。"
         ),
         'inputSchema': _order_cancel_input_schema("销售单"),

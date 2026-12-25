@@ -147,6 +147,18 @@ class OrderStatus:
     SUSPENDED = "suspended"
 
 
+class OrderCancelCashHandling:
+    """整单取消时对关联有效收付款的处理口径（#476 / BR-6）。
+
+    reject = 默认：仍有有效收付款时拒绝取消，须先单笔冲销再取消；
+    refund = 用户明确确认已实际退款：取消同时复用单笔红冲逐笔冲销关联收付款，
+             结果与「先逐笔冲销再取消」一致。系统不因取消推断钱已退回，
+             也不自动把款项转为预收/预付。
+    """
+    REJECT = "reject"
+    REFUND = "refund"
+
+
 class PaymentStatus:
     PAID = "paid"
     UNPAID = "unpaid"
@@ -538,6 +550,7 @@ def _enum_pattern(values) -> str:
 
 
 ORDER_STATUS_VALUES = _enum_values(OrderStatus)
+ORDER_CANCEL_CASH_HANDLING_VALUES = _enum_values(OrderCancelCashHandling)
 PAYMENT_STATUS_VALUES = _enum_values(PaymentStatus)
 # 无票销售创建只登记应收；有真实收款以后由收款记录派生已收/部分收。
 NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES = (PaymentStatus.UNPAID, PaymentStatus.PENDING)
@@ -750,6 +763,7 @@ SOURCE_REF_TYPE_PATTERN = _enum_pattern(SOURCE_REF_TYPE_VALUES)
 BUSINESS_FACT_SUBJECT_PATTERN = _enum_pattern(BUSINESS_FACT_SUBJECT_VALUES)
 
 ORDER_STATUS_PATTERN = _enum_pattern(ORDER_STATUS_VALUES)
+ORDER_CANCEL_CASH_HANDLING_PATTERN = _enum_pattern(ORDER_CANCEL_CASH_HANDLING_VALUES)
 PAYMENT_STATUS_PATTERN = _enum_pattern(PAYMENT_STATUS_VALUES)
 PAYMENT_METHOD_PATTERN = _enum_pattern(PAYMENT_METHOD_VALUES)
 INVOICE_DIRECTION_PATTERN = _enum_pattern(INVOICE_DIRECTION_VALUES)
@@ -1188,6 +1202,10 @@ ENUM_LABELS = {
     "order_type": {
         OrderType.RETAIL: "零售",
     },
+    "order_cancel_cash_handling": {
+        OrderCancelCashHandling.REJECT: "仍拒绝（默认）",
+        OrderCancelCashHandling.REFUND: "已实际退款（同时冲销关联收付款）",
+    },
     "personal_transaction_type": {
         "income": "收入",
         EntityType.EXPENSE.value: "支出",
@@ -1271,6 +1289,7 @@ ALL_ENUMS = {
     "personal_expense_categories": PERSONAL_EXPENSE_CATEGORIES,
     "personal_income_categories": PERSONAL_INCOME_CATEGORIES,
     "order_status": ORDER_STATUS_VALUES,
+    "order_cancel_cash_handling": ORDER_CANCEL_CASH_HANDLING_VALUES,
     "payment_status": PAYMENT_STATUS_VALUES,
     "no_invoice_sale_initial_payment_statuses": NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES,
     # 待收子集（未收款 + 部分收款）：前端收款参考取这里拼查询参数，不在界面抄字面量

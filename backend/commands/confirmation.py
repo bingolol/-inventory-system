@@ -98,7 +98,7 @@ IRREVERSIBLE_COMMANDS: dict[str, str] = {
     "ReverseDepreciation": "红冲折旧 #{depreciation_id}",
     "ReverseAssetDisposal": "红冲资产处置 #{asset_id}",
     # 取消/退货类
-    "CancelOrder": "取消{order_type}单 #{order_id}",
+    "CancelOrder": "取消{order_type}单 #{order_id}{cash_handling_label}",
     "ReturnOrder": "退货{order_type}单 #{order_id}",
     "DisposeFixedAsset": "处置固定资产 #{asset_id}",
     # 库存盘点类：盘点既改库存数量又出凭证，且「盘亏转管理费用、盘盈转营业外收入」
