@@ -28,7 +28,7 @@
                 <el-input-number
                   v-model="form[f.key]"
                   :precision="2"
-                  :min="0"
+                  :min="f.allowNegative ? -Infinity : 0"
                   controls-position="right"
                   style="width:100%"
                   size="small"
@@ -166,7 +166,8 @@ const groups = [
   ]},
   { label: '权益', color: 'var(--primary)', bg: 'var(--primary-light)', fields: [
     { key: 'paid_in_capital', label: '实收资本' },
-    { key: 'retained_earnings', label: '未分配利润' },
+    // 累计亏损时未分配利润为负（记借方 4104），输入框不设 0 下限
+    { key: 'retained_earnings', label: '未分配利润', allowNegative: true },
   ]},
 ]
 

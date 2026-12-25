@@ -52,7 +52,7 @@ from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 
-from .opening_balances import OPENING_CREDITS, OPENING_DEBITS, get_latest_opening_balance
+from .opening_balances import get_latest_opening_balance, opening_ledger_entries
 from ._ledger_helpers import PNL_CLOSE_MODELS, INTERNAL_TRANSFER_MODELS
 
 
@@ -663,18 +663,16 @@ class LedgerSnapshot:
         if opening is None:
             return
         missing = []
-        for fields, side in ((OPENING_DEBITS, "debit_l2"), (OPENING_CREDITS, "credit_l2")):
-            for code, field in fields:
-                amount = getattr(opening, f"{field}_l1")
-                if amount is None or amount == 0:
-                    continue
-                if not any(
-                    row.source_type == EntityType.OPENING_BALANCE.value
-                    and row.source_id == opening.id and row.date_l1 == opening.date_l1
-                    and getattr(row, side) > 0
-                    for row in self._trace_rows_by_code.get(code, ())
-                ):
-                    missing.append(f"{ACCOUNT_NAME_BY_CODE[code]}（{code}）")
+        for entry in opening_ledger_entries(opening, "_l1"):
+            code = entry["account_code"]
+            side = f"{entry['side']}_l2"
+            if not any(
+                row.source_type == EntityType.OPENING_BALANCE.value
+                and row.source_id == opening.id and row.date_l1 == opening.date_l1
+                and getattr(row, side) > 0
+                for row in self._trace_rows_by_code.get(code, ())
+            ):
+                missing.append(f"{ACCOUNT_NAME_BY_CODE[code]}（{code}）")
         if missing:
             raise BusinessError(
                 code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
