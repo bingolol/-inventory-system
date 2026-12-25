@@ -236,4 +236,130 @@ describe('资产负债表', () => {
     expect(wrapper.html()).toContain('核对接口不可用')
     wrapper.unmount()
   })
+
+  it('观察期显式标注试运行，已证实错误、分类待确认、历史错误与放行条件分开显示', async () => {
+    const observationPayload = JSON.parse(JSON.stringify(summaryPayload))
+    observationPayload.observation = {
+      state: 'trial_run',
+      state_label: '试运行',
+      report_only: true,
+      blocking_enabled: false,
+      full_pass: false,
+      note: '观察期（试运行）：每条规则先只报告，不显示全量通过；影响当前余额的历史错误持续显示。',
+      rules: [
+        { key: 'orders', label: '销售、采购、退货', observation_label: '试运行' },
+        { key: 'inventory_cost', label: '库存成本', observation_label: '试运行' },
+        { key: 'funds_counterparties', label: '资金与往来', observation_label: '试运行' },
+        { key: 'cash_flow', label: '现金流', observation_label: '试运行' },
+        { key: 'opening_report', label: '期初与报表', observation_label: '试运行' },
+      ],
+    }
+    observationPayload.release_conditions = {
+      observation_state: 'trial_run',
+      observation_label: '试运行',
+      report_only: true,
+      blocking_enabled: false,
+      ready: false,
+      would_block_month_end: true,
+      blockers: [{
+        condition: 'confirmed_missed_reversal',
+        condition_label: '已证实漏冲',
+        message: '已证实漏冲：收款 #5 收款已冲销但原凭证仍生效；请按原单处理后重新核对。',
+        enforced: false,
+      }],
+      confirmed_error_count: 1,
+      pending_classification_count: 1,
+      pending_classification_separated: true,
+      bank: { state: 'not_started', state_label: '未对账', unreconciled: true, blocking: false },
+      summary_note: '发现 1 项放行阻断条件：已证实漏冲；观察期只报告，不显示全量通过。',
+      note: '观察期（试运行）：规则只报告，不显示全量通过。',
+    }
+    observationPayload.checks[1] = {
+      ...observationPayload.checks[1],
+      trial_run: true,
+      observation_label: '试运行',
+      full_pass: false,
+      confirmed_errors: [{
+        ...observationPayload.checks[1].items[0],
+        blocking_condition: 'confirmed_missed_reversal',
+        blocking_condition_label: '已证实漏冲',
+      }],
+      pending_classification: [{
+        key: 'p1', status: 'pending_review', category: 'opening_amount_only',
+        category_label: '仅有金额的期初', root_cause_label: '数量未提供', source_document: null,
+        expected_value: '300.00', actual_value: null, actual_display: '未找到',
+      }],
+      confirmed_error_count: 1,
+      pending_classification_count: 1,
+      history_errors: [{
+        key: 'h1', category: 'receipt_voucher', category_label: '收款生效凭证金额',
+        root_cause_label: '收款已冲销，但原收款凭证仍生效',
+        blocking_condition_label: '已证实漏冲',
+        source_document: { route: '/funds/transactions', route_label: '收款 #5' },
+        first_anomaly_month: '2026-06', last_seen_month: '2026-07', carried_over: true,
+        difference_amount: '202.00',
+        baseline_note: '影响当前余额的历史错误持续显示；不把初次扫描得到的错误余额当作正确基准，已更正前不消失。',
+      }],
+      history_error_count: 1,
+      history_note: '影响当前余额的历史错误 1 项持续显示；不把初次扫描得到的错误余额当作正确基准，已更正前不消失。',
+    }
+    financeApi.getReconciliationSummary.mockResolvedValue(observationPayload)
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="observation-trial-run"]').text()).toContain('试运行')
+    expect(wrapper.find('[data-testid="observation-note"]').text()).toContain('不显示全量通过')
+    const rules = wrapper.find('[data-testid="observation-rules"]')
+    expect(rules.text()).toContain('销售、采购、退货：试运行')
+    expect(rules.text()).toContain('期初与报表：试运行')
+    expect(wrapper.find('[data-testid="row-trial-run"]').text()).toContain('试运行·只报告')
+
+    const confirmed = wrapper.find('[data-testid="confirmed-errors"]')
+    expect(confirmed.text()).toContain('已证实账务错误（1）')
+    expect(confirmed.text()).toContain('已证实漏冲')
+    expect(confirmed.text()).toContain('销售单 XS-5')
+    const pending = wrapper.find('[data-testid="pending-classification"]')
+    expect(pending.text()).toContain('分类待确认（1）——不计入已证实错误')
+    expect(pending.text()).toContain('仅有金额的期初')
+    expect(pending.text()).toContain('待核')
+
+    const history = wrapper.find('[data-testid="history-errors"]')
+    expect(history.text()).toContain('影响当前余额的历史错误（持续显示，共 1 项）')
+    expect(history.text()).toContain('首次异常 2026-06')
+    expect(history.text()).toContain('历史结转')
+    expect(history.text()).toContain('不把初次扫描得到的错误余额当作正确基准')
+
+    const release = wrapper.find('[data-testid="release-conditions"]')
+    expect(release.text()).toContain('试运行·只报告')
+    expect(release.text()).toContain('发现 1 项放行阻断条件')
+    expect(release.find('[data-testid="release-blockers"]').text()).toContain('已证实漏冲')
+    expect(release.text()).toContain('收款 #5 收款已冲销但原凭证仍生效')
+    expect(release.find('[data-testid="release-bank"]').text()).toContain('未对账')
+    expect(release.find('[data-testid="release-bank"]').text()).toContain('不阻断')
+    expect(release.text()).toContain('分类待确认 1 项')
+    expect(wrapper.html()).not.toContain('>全量通过<')
+    wrapper.unmount()
+  })
+
+  it('历史回放读取失败时明确提示，不冒充没有历史错误', async () => {
+    const historyErrorPayload = JSON.parse(JSON.stringify(summaryPayload))
+    historyErrorPayload.checks[1] = {
+      ...historyErrorPayload.checks[1],
+      trial_run: true,
+      history_errors: [],
+      history_error: '历史回放未运行：数据读取失败',
+      history_error_count: null,
+      history_note: '历史回放未运行：数据读取失败',
+    }
+    financeApi.getReconciliationSummary.mockResolvedValue(historyErrorPayload)
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="history-errors"]').exists()).toBe(false)
+    const error = wrapper.find('[data-testid="history-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('历史回放未运行')
+    expect(error.text()).toContain('数据读取失败')
+    wrapper.unmount()
+  })
 })

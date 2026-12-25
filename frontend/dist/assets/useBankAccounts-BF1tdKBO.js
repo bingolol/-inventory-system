@@ -1,1 +1,0 @@
-import{b as o}from"./bankAccounts-BTn5Tr1W.js";import{x as e,r}from"./index-vVaBMovP.js";function f(a={}){const{silent:s=!1}=a,t=r([]);async function c(){try{const n=await o.getBankAccounts();t.value=(n==null?void 0:n.items)||n||[]}catch(n){t.value=[],s||e(n,{defaultMsg:"银行账户列表加载失败，部分选项不可用"})}}return{bankAccounts:t,loadBankAccounts:c}}export{f as u};

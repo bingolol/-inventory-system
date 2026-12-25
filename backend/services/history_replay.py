@@ -48,6 +48,7 @@ from services.independent_reconciliation import (
     STATUS_PASSED,
     reconcile,
 )
+from services.observation_period import observation_brief
 from utils import Q2, to_decimal
 from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 
@@ -869,6 +870,7 @@ def replay_history(
         "check_label": CHECK_LABEL,
         "read_only": True,
         "writes": [],
+        **observation_brief(),
         "status": overall_status,
         "ledger": ledger_view,
         "period": period,
@@ -892,7 +894,8 @@ def replay_history(
             ),
         },
         "ai_instruction": (
-            "清单只读，不自动修改业务数据。status=passed 表示本次回放范围各月相符；"
+            "观察期（试运行）只报告，不显示全量通过；清单只读，不自动修改业务数据。"
+            "status=passed 只表示本次回放范围各月相符；"
             "differences_found 表示历史月份存在已证实差异或本月存在更正影响；"
             "needs_review 表示只有待核事项。按 anomalies 的原单入口定位首次异常，"
             "lifecycle=new 为当期新增、carried_over 为历史结转、corrected 为已更正；"

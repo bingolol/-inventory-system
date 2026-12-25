@@ -60,6 +60,12 @@ from models_finance import (
     SaleReturnItem,
 )
 from operation_result import EntityType
+from services.observation_period import (
+    SKIP_KIND_HISTORICAL_CUTOFF,
+    SKIP_KIND_KEY_FACT_MISSING,
+    SKIP_KIND_READ_FAILURE,
+    observation_brief,
+)
 from reports.cash_flow_credibility import cash_flow_credibility
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.definitions.cash_flow import CASH_FLOW
@@ -757,6 +763,7 @@ def _build_orders(ctx: _Context) -> dict:
                 skipped.append({
                     "object": f"{order_label} {order_no} 商品 #{row.product_id}",
                     "reason": "商品档案缺失，跳过出入库数量核对",
+                    "kind": SKIP_KIND_KEY_FACT_MISSING,
                 })
                 continue
             if not product.track_inventory_l3:
@@ -1663,10 +1670,18 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
         if gl_item is not None:
             items.append(gl_item)
     else:
-        skipped.append({"object": "总账存货余额", "reason": "本账本尚未建总账"})
+        skipped.append({
+            "object": "总账存货余额",
+            "reason": "本账本尚未建总账",
+            "kind": SKIP_KIND_KEY_FACT_MISSING,
+        })
 
     if ctx.inventory_snapshot is None:
-        skipped.append({"object": "库存明细剩余价值", "reason": "未提供库存缓存快照（按截止日期核对时跳过当前缓存）"})
+        skipped.append({
+            "object": "库存明细剩余价值",
+            "reason": "未提供库存缓存快照（按截止日期核对时跳过当前缓存）",
+            "kind": SKIP_KIND_HISTORICAL_CUTOFF,
+        })
 
     return {
         "key": SECTION_INVENTORY,
@@ -2017,6 +2032,12 @@ def _build_funds(ctx: _Context) -> dict:
         if ctx.ledger_id is not None:
             expected_voucher = _ZERO if flow.is_reversed else amount
             actual_voucher = ctx.effective_debit_total(EntityType.CASH_FLOW.value, flow.id)
+            if flow.is_reversed:
+                flow_root_cause = "cash_flow_voucher_active_after_reversal"
+                flow_root_cause_label = "现金流水已冲红（存在红冲记录），但原凭证仍生效"
+            else:
+                flow_root_cause = "cash_flow_voucher_mismatch"
+                flow_root_cause_label = "按现金流水金额与冲红状态推导的生效凭证金额，与实际分录不一致"
             flow_item = _difference_item(
                 kind="money", expected=expected_voucher,
                 actual=actual_voucher,
@@ -2024,8 +2045,8 @@ def _build_funds(ctx: _Context) -> dict:
                 section=SECTION_FUNDS,
                 category="cash_flow_voucher",
                 category_label="现金流水生效凭证金额",
-                root_cause="cash_flow_voucher_mismatch",
-                root_cause_label="按现金流水金额与冲红状态推导的生效凭证金额，与实际分录不一致",
+                root_cause=flow_root_cause,
+                root_cause_label=flow_root_cause_label,
                 ledger=ctx.ledger_view,
                 earliest_date=flow_doc["date"],
                 source_document=flow_doc,
@@ -2091,6 +2112,7 @@ def _build_funds(ctx: _Context) -> dict:
         skipped.append({
             "object": "银行账户余额",
             "reason": "未提供银行账户余额快照（按截止日期核对时跳过当前缓存）",
+            "kind": SKIP_KIND_HISTORICAL_CUTOFF,
         })
 
     # ── 总账资金：总账无分户依据，只确认汇总层级 ──
@@ -2164,7 +2186,11 @@ def _build_funds(ctx: _Context) -> dict:
         if gl_cash_item is not None:
             items.append(gl_cash_item)
     else:
-        skipped.append({"object": "总账资金余额", "reason": "本账本尚未建总账"})
+        skipped.append({
+            "object": "总账资金余额",
+            "reason": "本账本尚未建总账",
+            "kind": SKIP_KIND_KEY_FACT_MISSING,
+        })
 
     # ── 往来对象：先逐单净额与状态，再比同范围总账 ──
     _check_receivables(ctx, items, skipped)
@@ -2274,7 +2300,11 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
             ))
 
     if ctx.ledger_id is None:
-        skipped.append({"object": "应收账款总账核对", "reason": "本账本尚未建总账"})
+        skipped.append({
+            "object": "应收账款总账核对",
+            "reason": "本账本尚未建总账",
+            "kind": SKIP_KIND_KEY_FACT_MISSING,
+        })
         return
     ar_lines = ctx.ar_gl_lines()
     known_sources = {
@@ -2485,7 +2515,11 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
             ))
 
     if ctx.ledger_id is None:
-        skipped.append({"object": "应付账款总账核对", "reason": "本账本尚未建总账"})
+        skipped.append({
+            "object": "应付账款总账核对",
+            "reason": "本账本尚未建总账",
+            "kind": SKIP_KIND_KEY_FACT_MISSING,
+        })
         return
     ap_lines = ctx.ap_gl_lines()
     known_sources = {
@@ -2993,7 +3027,11 @@ def _build_cash_flow(
     start, end = _cash_flow_period(ctx, start_date, end_date)
     period = {"start": start.isoformat(), "end": end.isoformat()}
     if ctx.ledger_id is None:
-        skipped.append({"object": "现金流核对", "reason": "本账本尚未建总账"})
+        skipped.append({
+            "object": "现金流核对",
+            "reason": "本账本尚未建总账",
+            "kind": SKIP_KIND_KEY_FACT_MISSING,
+        })
         return _cash_flow_section(
             items=items, unclassified=unclassified, balance_diff=None,
             scanned=scanned, skipped=skipped, notes=notes, period=period,
@@ -3018,6 +3056,7 @@ def _build_cash_flow(
         skipped.append({
             "object": "现金流量表差额",
             "reason": f"现金流量表取数未通过：{exc.message}",
+            "kind": SKIP_KIND_READ_FAILURE,
         })
 
     originals_by_key: dict = defaultdict(list)
@@ -3748,6 +3787,7 @@ def reconcile(
         "check_label": CHECK_LABEL,
         "read_only": True,
         "writes": [],
+        **observation_brief(),
         "status": _overall_status(all_items),
         "ledger": ctx.ledger_view,
         "as_of": as_of.isoformat() if as_of else None,
@@ -3776,8 +3816,8 @@ def reconcile(
             ),
         },
         "ai_instruction": (
-            "核对只读，不自动修改业务数据或报表原值。"
-            "status=passed 表示本次已核范围相符；differences_found 表示存在已证实的差异，"
+            "观察期（试运行）只报告，不显示全量通过；核对只读，不自动修改业务数据或报表原值。"
+            "status=passed 只表示本次已核范围相符；differences_found 表示存在已证实的差异，"
             "需从对应原单入口核实后按正式业务接口更正；needs_review 表示存在待核事项（如仅有金额的期初、"
             "未分类流水、无法解释的现金流差额），不按已证实错账处理。总账无分户依据时只确认汇总层级。"
         ),

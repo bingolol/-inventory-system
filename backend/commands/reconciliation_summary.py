@@ -7,6 +7,11 @@
   有差异与待核可同时存在，并带出覆盖范围与跳过原因；未运行不冒充通过。
 - 银行对账：未建调节表显示「未对账」，读取失败不冒充已对账。
 - 月结：展示该属期能否结账与阻断原因；月结阻断口径仍归月结预检，不在这里另判。
+- 观察期与放行条件：每条规则只报告并显式标注「试运行」，不显示全量通过；
+  已证实账务错误与分类待确认分开显示；影响当前余额的历史错误持续显示；
+  放行阻断条件（已证实漏冲、重复入账、对象错配、无法解释的内部差异、关键事实
+  缺失或读取失败）逐项写明原因，仅缺外部调节表显示「未对账」不阻断，已有调节表
+  未确认仍阻断。
 
 L4 快照（库存明细与银行账户余额）在本模块（出口层）读取后交给服务层；
 按截止日期核对且截止日早于今天时，缓存是当前值，不参与历史口径比较。
@@ -22,6 +27,17 @@ from lineage import reads
 from models import BankAccount, Inventory
 from services.accounting_checks import balance_sheet_check
 from services.independent_reconciliation import reconcile
+from services.observation_period import (
+    CONDITION_LABELS,
+    CONDITION_UNEXPLAINED_DIFFERENCE,
+    OBSERVATION_LABEL,
+    OBSERVATION_STATE,
+    classify_item_condition,
+    collect_current_balance_history_errors,
+    evaluate_release_conditions,
+    history_errors_note,
+    observation_view,
+)
 
 BUSINESS_STATE_VERIFIED_IN_SCOPE = "verified_in_scope"
 BUSINESS_STATE_DIFFERENCES = "differences_found"
@@ -41,7 +57,8 @@ EQUATION_BOUNDARY = (
 )
 
 SUMMARY_SCOPE = (
-    "核对结果只用于说明、定位和阻断，不改报表原值；报表页、月结预览和助手读同一份。"
+    "核对结果只用于说明、定位和阻断，不改报表原值；报表页、月结预览和助手读同一份；"
+    "观察期（试运行）只报告，不显示全量通过。"
 )
 
 SUMMARY_AI_INSTRUCTION = (
@@ -50,11 +67,18 @@ SUMMARY_AI_INSTRUCTION = (
     "业务核对四态：verified_in_scope 本次已核范围相符、differences_found 有差异、"
     "needs_review 待核、not_run 未运行；有差异与待核可同时存在，须同时给出覆盖范围与跳过"
     "原因。银行对账 not_started 显示未对账，不能读作已对账；月结能否执行以 blockers 为准。"
+    "观察期（试运行）每条规则只报告，不显示全量通过；confirmed_errors 为已证实账务错误，"
+    "pending_classification 为分类待确认（不等于已证实错账），两者分开显示；history_errors "
+    "为影响当前余额的历史错误，持续显示，不把初次扫描得到的错误余额当作正确基准；"
+    "release_conditions.ready=false 时按 blockers 写明放行阻断原因，已有调节表未确认仍阻断，"
+    "仅缺外部调节表显示未对账。"
 )
 
 SUMMARY_SOURCES = [
     "services.accounting_checks.balance_sheet_check",
     "services.independent_reconciliation.reconcile",
+    "services.history_replay.replay_history",
+    "services.observation_period.evaluate_release_conditions",
     "commands.month_end.read_bank_reconciliation_status",
     "commands.month_end_preview.preview_month_close",
 ]
@@ -101,9 +125,36 @@ def equation_check_view(check_result: dict) -> dict:
     }
 
 
+def _enrich_confirmed(item: dict) -> dict:
+    condition = classify_item_condition(item) or CONDITION_UNEXPLAINED_DIFFERENCE
+    enriched = dict(item)
+    enriched["blocking_condition"] = condition
+    enriched["blocking_condition_label"] = CONDITION_LABELS[condition]
+    return enriched
+
+
+def _enrich_history(rows: Optional[list]) -> list:
+    enriched_rows = []
+    for row in rows or []:
+        enriched = dict(row)
+        if not enriched.get("blocking_condition"):
+            condition = classify_item_condition(
+                {**enriched, "status": "difference"}) or CONDITION_UNEXPLAINED_DIFFERENCE
+            enriched["blocking_condition"] = condition
+            enriched["blocking_condition_label"] = CONDITION_LABELS[condition]
+        enriched_rows.append(enriched)
+    return enriched_rows
+
+
 def business_check_view(reconcile_result: Optional[dict], *,
-                        error: Optional[str] = None) -> dict:
-    """业务核对行：四态展示，有差异与待核可同时存在，带出覆盖范围与跳过原因。"""
+                        error: Optional[str] = None,
+                        history_errors: Optional[list] = None,
+                        history_error: Optional[str] = None) -> dict:
+    """业务核对行：四态展示，有差异与待核可同时存在，带出覆盖范围与跳过原因。
+
+    观察期（试运行）只报告、不显示全量通过；已证实账务错误（confirmed_errors）与
+    分类待确认（pending_classification）分开显示；影响当前余额的历史错误持续显示。
+    """
     if reconcile_result is None:
         reason = error or "业务核对未运行"
         return {
@@ -116,6 +167,10 @@ def business_check_view(reconcile_result: Optional[dict], *,
             "has_differences": False,
             "has_pending": False,
             "run": False,
+            "trial_run": True,
+            "observation_state": OBSERVATION_STATE,
+            "observation_label": OBSERVATION_LABEL,
+            "full_pass": False,
             "summary": {
                 "total": None,
                 "differences": None,
@@ -135,6 +190,14 @@ def business_check_view(reconcile_result: Optional[dict], *,
                 "note": "业务核对未运行，不产生独立验证计数。",
             },
             "items": [],
+            "confirmed_errors": [],
+            "pending_classification": [],
+            "confirmed_error_count": None,
+            "pending_classification_count": None,
+            "history_errors": [],
+            "history_error": None,
+            "history_error_count": None,
+            "history_note": None,
             "status": None,
             "reason": reason,
             "note": reason,
@@ -148,6 +211,24 @@ def business_check_view(reconcile_result: Optional[dict], *,
     differences = sum(1 for item in items if item.get("status") == "difference")
     pending = sum(1 for item in items if item.get("status") == "pending_review")
     summary = dict(reconcile_result.get("summary") or {})
+
+    confirmed_errors = [
+        _enrich_confirmed(item) for item in items
+        if item.get("status") == "difference"
+    ]
+    pending_classification = [
+        item for item in items if item.get("status") == "pending_review"
+    ]
+    history_rows = _enrich_history(history_errors)
+    if history_error:
+        history_count = None
+        history_note = (
+            history_error if "历史回放未运行" in history_error
+            else f"历史回放未运行：{history_error}"
+        )
+    else:
+        history_count = len(history_rows)
+        history_note = history_errors_note(history_count)
 
     states = []
     if differences:
@@ -171,13 +252,33 @@ def business_check_view(reconcile_result: Optional[dict], *,
     skipped = list(coverage.get("skipped") or [])
 
     if differences and pending:
-        note = f"有差异 {differences} 项、待核 {pending} 项；两类同时存在，均须逐项处理。"
+        note = (
+            f"已证实账务错误 {differences} 项、分类待确认 {pending} 项；"
+            "两类分开显示，分类待确认不等于已证实错账，均须逐项处理。"
+        )
     elif differences:
-        note = f"有差异 {differences} 项；仅表示本次已核范围内发现差异，未覆盖范围见跳过原因。"
+        note = (
+            f"已证实账务错误 {differences} 项；仅表示本次已核范围内发现差异，"
+            "未覆盖范围见跳过原因。"
+        )
     elif pending:
-        note = f"待核 {pending} 项；资料待核不等于已证实差异，未覆盖范围见跳过原因。"
+        note = (
+            f"分类待确认 {pending} 项；分类待确认不等于已证实错账，"
+            "未覆盖范围见跳过原因。"
+        )
     else:
-        note = "本次已核范围相符；未覆盖范围见跳过原因，不代表全账无误。"
+        note = (
+            "观察期（试运行）：本次已核范围相符，不显示全量通过，不代表全账无误；"
+            "未覆盖范围见跳过原因。"
+        )
+
+    base_instruction = reconcile_result.get("ai_instruction") or ""
+    ai_instruction = (
+        base_instruction
+        + " 观察期（试运行）只报告，不显示全量通过；confirmed_errors 为已证实账务错误，"
+          "pending_classification 为分类待确认（不等于已证实错账），两者分开显示；"
+          "history_errors 为影响当前余额的历史错误，持续显示。"
+    )
 
     return {
         "key": "business_reconciliation",
@@ -189,6 +290,10 @@ def business_check_view(reconcile_result: Optional[dict], *,
         "has_differences": differences > 0,
         "has_pending": pending > 0,
         "run": True,
+        "trial_run": True,
+        "observation_state": OBSERVATION_STATE,
+        "observation_label": OBSERVATION_LABEL,
+        "full_pass": False,
         "summary": summary,
         "coverage": {
             "sections": sections,
@@ -205,10 +310,18 @@ def business_check_view(reconcile_result: Optional[dict], *,
             ),
         },
         "items": items,
+        "confirmed_errors": confirmed_errors,
+        "pending_classification": pending_classification,
+        "confirmed_error_count": len(confirmed_errors),
+        "pending_classification_count": len(pending_classification),
+        "history_errors": history_rows,
+        "history_error": history_error,
+        "history_error_count": history_count,
+        "history_note": history_note,
         "status": reconcile_result.get("status"),
         "reason": None,
         "note": note,
-        "ai_instruction": reconcile_result.get("ai_instruction") or "",
+        "ai_instruction": ai_instruction,
     }
 
 
@@ -305,7 +418,8 @@ def _unavailable_month_end(period: Optional[str], reason: str) -> dict:
 
 def _assemble_summary(*, period: Optional[str], as_of: str, full_check: bool,
                       equation: dict, business: dict, bank: dict,
-                      month_end: dict) -> dict:
+                      month_end: dict, observation: dict,
+                      release_conditions: dict) -> dict:
     return {
         "check": "reconciliation_summary",
         "check_label": "核对结果",
@@ -314,6 +428,8 @@ def _assemble_summary(*, period: Optional[str], as_of: str, full_check: bool,
         "period": period,
         "full_check": full_check,
         "scope": SUMMARY_SCOPE,
+        "observation": observation,
+        "release_conditions": release_conditions,
         "checks": [equation, business, bank, month_end],
         "verification": {
             "self_evident": ["balance_sheet_equation"],
@@ -340,9 +456,14 @@ def degraded_reconciliation_summary(period: Optional[str], reason: str) -> dict:
     business = business_check_view(None, error=reason)
     bank = bank_reconciliation_view(None, error=reason)
     month_end = _unavailable_month_end(period, reason)
+    observation = observation_view()
+    release_conditions = evaluate_release_conditions(
+        business=business, bank=bank, include_bank=True,
+    )
     return _assemble_summary(
         period=period, as_of=None, full_check=False,
         equation=equation, business=business, bank=bank, month_end=month_end,
+        observation=observation, release_conditions=release_conditions,
     )
 
 
@@ -361,12 +482,25 @@ def _resolve_as_of(as_of_date: Any) -> tuple[Optional[date_cls], date_cls]:
     return day, day
 
 
+def _history_check(db: Any, account_id: int, period: str) -> tuple[list, Optional[str]]:
+    """回放截至 period 的历史错误：只取影响当前余额的活跃差异，不把错误余额当基准。"""
+    try:
+        from services.history_replay import replay_history
+        history = replay_history(
+            db, account_id, start_month=period, end_month=period)
+    except BusinessError as error:
+        return [], f"历史回放未运行：{error.message}"
+    except Exception:  # noqa: BLE001 - 异常原文不进核对结果（Error-AP1）
+        return [], "历史回放未运行：数据读取失败"
+    return collect_current_balance_history_errors(history), None
+
+
 @reads(Inventory.quantity_l4)
 @reads(Inventory.average_cost_l4)
 @reads(Inventory.total_value_l4)
 @reads(BankAccount.balance_l4)
 def _business_check(db: Any, account_id: int, as_of: Optional[date_cls],
-                    as_of_day: date_cls) -> dict:
+                    as_of_day: date_cls, period: str) -> dict:
     inventory_snapshot = None
     bank_balance_snapshot = None
     if as_of is None or as_of_day >= date_cls.today():
@@ -394,7 +528,9 @@ def _business_check(db: Any, account_id: int, as_of: Optional[date_cls],
         return business_check_view(None, error=f"业务核对未运行：{error.message}")
     except Exception:  # noqa: BLE001 - 异常原文不进核对结果（Error-AP1）
         return business_check_view(None, error="业务核对未运行：数据读取失败")
-    return business_check_view(result)
+    history_errors, history_error = _history_check(db, account_id, period)
+    return business_check_view(
+        result, history_errors=history_errors, history_error=history_error)
 
 
 def build_reconciliation_summary(
@@ -433,7 +569,7 @@ def build_reconciliation_summary(
         }
     equation = equation_check_view(raw_equation)
 
-    business = _business_check(db, account_id, as_of, as_of_day)
+    business = _business_check(db, account_id, as_of, as_of_day, period)
 
     preview_core = month_end_preview
     month_end_error = None
@@ -453,7 +589,16 @@ def build_reconciliation_summary(
         bank = bank_reconciliation_view(None, error=month_end_error)
         month_end = _unavailable_month_end(period, month_end_error)
 
+    observation = observation_view()
+    release_conditions = evaluate_release_conditions(
+        business=business,
+        bank=bank,
+        history_error=business.get("history_error"),
+        include_bank=True,
+    )
+
     return _assemble_summary(
         period=period, as_of=as_of_str, full_check=as_of is None,
         equation=equation, business=business, bank=bank, month_end=month_end,
+        observation=observation, release_conditions=release_conditions,
     )
