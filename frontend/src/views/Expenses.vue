@@ -491,8 +491,23 @@ const {
 })
 
 const handleReverse = async (row) => {
-  try { await expensesApi.reverseExpense(row.id); ElMessage.success('费用已冲红'); reloadAll() }
-  catch (e) { handleError(e, { defaultMsg:'冲红失败' }) }
+  try {
+    const res = await expensesApi.reverseExpense(row.id)
+    const data = res?.data || {}
+    const pending = data.pending_payments || []
+    if (pending.length) {
+      const detail = data.pending_summary || pending
+        .map(item => `付款 #${item.id}（${item.amount} 元）`).join('、')
+      ElMessage.warning({
+        message: `费用已冲红，但已付款 ${data.pending_funds} 元仍需处理：${detail}。`
+          + '请在资金流水页冲红对应付款，或按实际退款登记。',
+        duration: 8000
+      })
+    } else {
+      ElMessage.success('费用已冲红')
+    }
+    reloadAll()
+  } catch (e) { handleError(e, { defaultMsg:'冲红失败' }) }
 }
 
 const openPaymentDialog = async (row) => {

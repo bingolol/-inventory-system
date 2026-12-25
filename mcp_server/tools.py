@@ -4298,6 +4298,19 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             }
             if already_reversed:
                 warnings.append(f"费用 id={entity_id} 已红冲过, 重复红冲无效。")
+            else:
+                from services.payable_status import active_payments_for_expense
+                pending = active_payments_for_expense(db, aid, entity_id)
+                if pending:
+                    pending_text = "、".join(
+                        f"付款 #{item['id']}（{item['date']}，{item['amount']} 元）"
+                        for item in pending)
+                    pending_total = sum(
+                        (Decimal(item["amount"]) for item in pending), Decimal("0.00"))
+                    warnings.append(
+                        f"该费用仍有未冲销的有效付款 {pending_text}，合计 {pending_total:.2f} 元；"
+                        "红冲费用不会自动冲红付款或退款，请在红冲后核对并冲红对应付款"
+                        "（reverse_payment），或按实际退款事实登记。")
 
         elif entity_type in (EntityType.RECEIPT.value, EntityType.PAYMENT.value):
             from services.reversal_status import payment_is_reversed, receipt_is_reversed
@@ -4461,7 +4474,9 @@ REVERSE_EXPENSE = tool_spec.WriteTool(
     extra=lambda result, payload: {"expense_id": payload["expense_id"],
                                    "reason": payload["arguments"].get("reason", "")},
     warnings=lambda result, payload: payload["status"]["warnings"],
-    hint="费用冲红: expense.is_reversed=True, 生成反向凭证冲红原 6601/2202 分录。",
+    hint=("费用冲红: expense.is_reversed=True, 生成反向凭证冲红原 6601/2202 分录。"
+          "不会自动冲红已付款；结果里的 pending_payments 列出仍需处理的付款，"
+          "需另行 reverse_payment 或按实际退款事实登记。"),
 )
 
 
@@ -9132,7 +9147,8 @@ TOOL_TEMPLATES = [
         "description": (
             "用户说「那笔费用录错了」「红冲费用」「费用作废」时用本 tool。"
             "已过账费用禁止直接删除, 必须通过本 tool 冲红。"
-            "已红冲过的费用会被拒绝, 重复红冲无效。"
+            "已红冲过的费用会被拒绝, 重复红冲无效；已冲红费用也不能再付款。"
+            "红冲不会自动冲红已付款，结果会列出仍需处理的付款，需另行 reverse_payment 或登记实际退款。"
             "支持 dry_run 预查。"
         ),
         "inputSchema": {
