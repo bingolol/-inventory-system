@@ -83,6 +83,7 @@ DECLARATION_MODULES: tuple[str, ...] = (
     "services.bank_balance",
     # 路由与政策层
     "routers.bank_reconcile",
+    "routers.independent_reconciliation",
     "routers.export",
     "routers.fixed_assets",
     "routers.inventory",
