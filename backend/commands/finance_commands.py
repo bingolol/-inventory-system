@@ -36,7 +36,9 @@ from models import BankAccount, CashFlowTransaction, OpeningBalance
 
 @dataclass
 class CreateOpeningBalance(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    # 期初凭证记在 date 当天：补期初（含 force 确认遮蔽原期初）不得写入已月结月份
+    business_date_field = "date"
+    period_closed_action = "补记期初余额"
     date: str = ""                          # YYYY-MM-DD
     cash_balance: Any = None                # Decimal
     bank_balance: Any = None                # Decimal
