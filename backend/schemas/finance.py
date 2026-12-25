@@ -62,6 +62,11 @@ class OpeningBalanceCreate(OpeningBalanceBase):
     items: Optional[List[OpeningInventoryItem]] = None
 
 
+class OpeningBalancePreviewRequest(OpeningBalanceBase):
+    """期初更正影响预览请求：与新建期初同一组金额与明细字段，不带 force（预览不改账）。"""
+    items: Optional[List[OpeningInventoryItem]] = None
+
+
 class OpeningBalanceUpdate(BaseModel):
     date: Optional[str] = None
     cash_balance: Optional[Decimal] = Field(default=None, ge=0, max_digits=12, decimal_places=2)

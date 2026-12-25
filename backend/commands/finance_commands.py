@@ -148,88 +148,10 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 data={"assets": total_assets, "liabilities": total_liabilities + total_equity}
             )
 
-        # 2.5 期初存货明细：先算出明细合计，与 inventory_value 配对
-        #     单位成本取 6 位、行金额按 2 位舍入后再求和，避免逐行截断累积出分差。
-        #     差额只能是舍入尾差（<= 0.01×行数），对不上就是漏了或错填了商品。
-        item_plan: list[tuple[int, int, Decimal]] = []
-        if cmd.items:
-            seen: set[int] = set()
-            items_total = Decimal("0")
-            for raw in cmd.items:
-                get = (lambda key: raw.get(key)) if isinstance(raw, dict) else (lambda key: getattr(raw, key))
-                product_id = int(get("product_id"))
-                quantity = int(get("quantity"))
-                unit_cost = to_decimal(get("unit_cost"))
-                if product_id <= 0 or quantity <= 0:
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        data={"details": f"期初存货明细有非法行：product_id={product_id}, quantity={quantity}"},
-                        ai_instruction="STOP_RETRYING. 期初明细的数量必须大于 0，商品 ID 必须真实存在。",
-                    )
-                if product_id in seen:
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        data={"details": f"期初存货明细里商品 {product_id} 出现了多次，请合并成一行"},
-                        ai_instruction="STOP_RETRYING. 同一商品只能有一行期初明细。",
-                    )
-                seen.add(product_id)
-                product = db.query(models.Product).filter(
-                    models.Product.id == product_id,
-                    models.Product.account_id == cmd.account_id,
-                ).first()
-                if product is None:
-                    raise BusinessError(
-                        code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id},
-                        ai_instruction="STOP_RETRYING. 期初明细里的商品不在当前账本，先建商品再建期初。",
-                    )
-                if not product.track_inventory_l3:
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        data={"details": f"商品 {product.name} 不跟踪库存，不能进期初存货明细"},
-                        ai_instruction="STOP_RETRYING. 只有跟踪库存的商品才能有期初数量。",
-                    )
-                # 0 成本期初入库会让这批库存没有成本基础（出库成本、毛利都算不出来），
-                # 与盘盈入库的零成本拦截同口径：先给出真实单价，或改走采购入库。
-                if unit_cost <= 0:
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        data={"details": (
-                            f"期初存货明细里商品 {product.name} 的单位成本是 {unit_cost}："
-                            "按 0 成本建期初会让这批库存没有成本基础，后续出库成本与毛利都无法计算。"
-                        )},
-                        ai_instruction=(
-                            "STOP_RETRYING. 期初存货需要非零成本：填真实的进货单价（unit_cost>0）；"
-                            "拿不到单价的存货先不要进期初，等采购入库时再建立成本。"
-                        ),
-                    )
-                line_amount = (Decimal(quantity) * unit_cost).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP)
-                items_total += line_amount
-                item_plan.append((product_id, quantity, unit_cost))
-
-            items_total = items_total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            inventory_value = to_decimal(cmd.inventory_value).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP)
-            diff = (items_total - inventory_value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            if diff != Decimal("0"):
-                raise BusinessError(
-                    code=ErrorCode.BALANCE_SHEET_UNBALANCED,
-                    data={
-                        "items_total": str(items_total),
-                        "inventory_value": str(inventory_value),
-                        "difference": str(diff),
-                        "details": (
-                            f"期初存货明细合计 {items_total} 与存货总额 inventory_value "
-                            f"{inventory_value} 不一致，差额 {diff}。"
-                            "两处描述的是同一批存货，必须对上；差额只能来自舍入尾差。"
-                        ),
-                    },
-                    ai_instruction=(
-                        "STOP_RETRYING. 期初存货明细与存货总额不平：先核对每个商品的数量与单价，"
-                        "或修正 inventory_value，不要用默认值把差额抹平。"
-                    ),
-                )
-        elif to_decimal(cmd.inventory_value) > 0:
+        # 2.5 期初存货明细：校验并与 inventory_value 配对（命令与更正预览共用同一入口）
+        from services.opening_balance_rebuild import resolve_opening_items
+        item_plan = resolve_opening_items(db, cmd.account_id, cmd.items, cmd.inventory_value)
+        if not cmd.items and to_decimal(cmd.inventory_value) > 0:
             # 只有总额没有明细：明细库存仍是空的，采购/销售做不了，届时一定有人
             # 想去用盘盈补——那是把业主自有存货记成白得的货。这里留下日志便于追。
             import logging
@@ -241,7 +163,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
 
         # 2.8 重建前核对与快照：旧期初未影响后续业务时才允许冲红重建；
         #     先核对旧期初凭证与逐商品库存，并记下重建前银行账户余额、总账净额与库存聚合，
-        #     供重建后复核与失败回滚使用。
+        #     供重建后复核与失败回滚使用（与更正预览共用 collect_rebuild_state）。
         rebuild_mode = bool(active_openings)
         old_bank_sum = Decimal("0")
         old_inventory_sum = Decimal("0")
@@ -250,51 +172,18 @@ class CreateOpeningBalanceHandler(CommandHandler):
         pre_bank_balances: dict[int, Decimal] = {}
         bank_accounts: list[models.BankAccount] = []
         if rebuild_mode:
-            from services.opening_balance_rebuild import (
-                ledger_net_for_code, stock_aggregates, verify_openings_before_rebuild,
-            )
-            mismatches = verify_openings_before_rebuild(db, cmd.account_id, active_openings)
-            old_bank_sum = sum(
-                (to_decimal(opening.bank_balance_l1) for opening in active_openings),
-                Decimal("0"),
-            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            old_inventory_sum = sum(
-                (to_decimal(opening.inventory_value_l1) for opening in active_openings),
-                Decimal("0"),
-            ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            from services.opening_balance_rebuild import collect_rebuild_state
             bank_accounts = db.query(models.BankAccount).filter(
                 models.BankAccount.account_id == cmd.account_id,
             ).order_by(models.BankAccount.id.asc()).all()
-            ledger_1002 = ledger_net_for_code(db, cmd.account_id, BANK_DEPOSITS)
-            if bank_accounts:
-                for account_row in bank_accounts:
-                    pre_bank_balances[account_row.id] = to_decimal(
-                        account_row.balance_l4).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                bank_total = sum(pre_bank_balances.values(), Decimal("0")).quantize(
+            pre_bank_balances = {
+                account_row.id: to_decimal(account_row.balance_l4).quantize(
                     Decimal("0.01"), rounding=ROUND_HALF_UP)
-                if bank_total != ledger_1002:
-                    mismatches.append({
-                        "kind": "bank",
-                        "message": (
-                            f"逐户银行核对不一致：银行账户余额合计 {bank_total} 与总账 {BANK_DEPOSITS} "
-                            f"净额 {ledger_1002} 不一致（"
-                            + "、".join(f"#{row.id}={pre_bank_balances[row.id]}" for row in bank_accounts)
-                            + "）"),
-                    })
-                if old_bank_sum > 0 and pre_bank_balances[bank_accounts[0].id] < old_bank_sum:
-                    mismatches.append({
-                        "kind": "bank",
-                        "message": (
-                            f"逐户银行核对不一致：主账户 #{bank_accounts[0].id} 余额 "
-                            f"{pre_bank_balances[bank_accounts[0].id]} 不足以冲回旧期初银行余额 {old_bank_sum}"),
-                    })
-            elif old_bank_sum > 0 and ledger_1002 != old_bank_sum:
-                mismatches.append({
-                    "kind": "bank",
-                    "message": (
-                        f"逐户银行核对不一致：账套没有银行账户，但总账 {BANK_DEPOSITS} 净额 {ledger_1002} "
-                        f"与旧期初银行余额 {old_bank_sum} 不一致"),
-                })
+                for account_row in bank_accounts
+            }
+            state = collect_rebuild_state(
+                db, cmd.account_id, active_openings, bank_accounts, pre_bank_balances)
+            mismatches = state["mismatches"]
             if mismatches:
                 raise BusinessError(
                     code=ErrorCode.OPENING_BALANCE_REBUILD_CHECK_FAILED,
@@ -303,11 +192,15 @@ class CreateOpeningBalanceHandler(CommandHandler):
                         "mismatches": mismatches,
                     },
                 )
+            old_bank_sum = state["old_bank_sum"]
+            old_inventory_sum = state["old_inventory_sum"]
+            bank_accounts = state["bank_accounts"]
+            pre_bank_balances = state["pre_bank_balances"]
             pre_ledger_nets = {
-                BANK_DEPOSITS: ledger_1002,
-                INVENTORY_GOODS: ledger_net_for_code(db, cmd.account_id, INVENTORY_GOODS),
+                BANK_DEPOSITS: state["ledger_1002"],
+                INVENTORY_GOODS: state["ledger_1405"],
             }
-            pre_stock = stock_aggregates(db, cmd.account_id)
+            pre_stock = state["pre_stock"]
 
         # 3. 重建旧期初：冲红旧期初凭证与逐商品库存流水，冲回银行缓存；旧记录保留为历史
         reversal_move_ids: dict[int, int] = {}
@@ -419,7 +312,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
 
         # 6. 重建后复核：总账、逐户银行、逐商品库存任一不一致都拒绝落库（事务回滚）
         if rebuild_mode:
-            from services.opening_balance_rebuild import verify_rebuild_result
+            from services.opening_balance_rebuild import ledger_net_for_code, verify_rebuild_result
             new_bank = to_decimal(cmd.bank_balance).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             new_inventory = to_decimal(cmd.inventory_value).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -468,25 +361,33 @@ class CreateOpeningBalanceHandler(CommandHandler):
                     },
                 )
 
-        # 7. 日志（重建保留更正审计：逐条记录旧期初冲红，再记录新期初）
+        # 7. 日志（更正保留审计：逐条记录旧期初冲红与更正前后对照，再记录新期初）
         summary = f"创建期初余额: {cmd.date}"
         if rebuild_mode:
+            from services.opening_balance_rebuild import affected_periods, opening_total_assets
+            period_labels = affected_periods(active_openings, ob_date)
+            period_text = (f"{period_labels[0]}~{period_labels[-1]}"
+                           if len(period_labels) > 1 else period_labels[0])
             old_descriptions = []
             for old in active_openings:
                 old_descriptions.append(
                     f"#{old.id} {old.date_l1}（银行 {old.bank_balance_l1} → "
-                    f"{opening_balance.bank_balance_l1}，现金 {old.cash_balance_l1} → "
-                    f"{opening_balance.cash_balance_l1}）")
+                    f"{opening_balance.bank_balance_l1}，存货 {old.inventory_value_l1} → "
+                    f"{opening_balance.inventory_value_l1}）")
                 log_op(
                     db, cmd.account_id, "reverse", EntityType.OPENING_BALANCE.value, old.id,
-                    f"重建期初冲红旧期初 #{old.id}（{old.date_l1}）：原凭证冲红为凭证 "
+                    f"更正期初：冲红旧期初 #{old.id}（{old.date_l1}）：原凭证冲红为凭证 "
                     f"#{reversal_move_ids.get(old.id)}；原银行期初 {old.bank_balance_l1}、"
                     f"原存货期初 {old.inventory_value_l1} 已冲回，由新期初 #{opening_balance.id} 替换",
                     operator=cmd.operator,
                 )
+            old_total_assets = opening_total_assets(active_openings)
+            new_total_assets = opening_total_assets([opening_balance])
             summary += (
-                "（冲红旧期初 " + "、".join(old_descriptions)
-                + "；核对总账、逐户银行、逐商品库存通过）")
+                "（更正旧期初：冲红旧期初 " + "、".join(old_descriptions)
+                + f"；总资产 {old_total_assets} → {new_total_assets}"
+                + f"；影响期间 {period_text}"
+                + "；核对总账、逐户银行、逐商品库存通过；影响期间期末余额复核通过）")
         elif business_moves:
             summary += f"（确认账套 {business_moves} 张已过账业务凭证仍按原口径挂账）"
         log_op(db, cmd.account_id, "create", EntityType.OPENING_BALANCE.value, opening_balance.id,

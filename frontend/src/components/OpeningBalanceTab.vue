@@ -10,7 +10,7 @@
       <FlowGuidance data-testid="opening-balance-next" title="先对齐启用日和期初凭据" check>
         这里保存已有资金、欠款和资产的期初，不是登记新收款。资产负债平衡只表示算式对，仍需核对来源。
       </FlowGuidance>
-      <el-form :model="form" :rules="rules" ref="formRef">
+      <el-form :model="form" :rules="rules" ref="formRef" class="ob-main-form">
         <div class="ob-date">
           <span class="ob-date-label">期初日期</span>
           <el-date-picker v-model="form.date" type="date" placeholder="选择日期" format="YYYY-MM-DD" value-format="YYYY-MM-DD" style="width:200px" />
@@ -91,51 +91,162 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="recordDialogVisible" :title="recordDialogTitle" width="min(640px, calc(100vw - 32px))"
+    <el-dialog v-model="recordDialogVisible" :title="recordDialogTitle" width="min(720px, calc(100vw - 32px))"
       data-testid="opening-record-dialog">
       <div v-if="activeRecord" class="ob-record">
-        <el-alert v-if="recordDialogMode === 'correct'" type="warning" :closable="false" show-icon
-          data-testid="opening-correction-readonly"
-          title="期初记录只读：不能直接编辑、删除或重建"
-          description="更正须按更正流程另行办理：保留原记录和原凭证，经确认后通过正式业务接口生效。" />
         <dl class="ob-record-facts">
           <div><dt>记录编号</dt><dd data-testid="opening-record-id">#{{ activeRecord.id }}</dd></div>
           <div><dt>期初日期</dt><dd>{{ activeRecord.date }}</dd></div>
           <div><dt>创建时间</dt><dd>{{ formatDateTime(activeRecord.created_at) }}</dd></div>
         </dl>
-        <div class="ob-record-groups">
-          <div v-for="(g, gi) in groups" :key="gi" class="ob-record-group">
-            <div class="ob-record-group-label">{{ g.label }}</div>
-            <div v-for="f in g.fields" :key="f.key" class="ob-record-field">
-              <span>{{ f.label }}</span>
-              <span class="money">¥{{ formatMoney(activeRecord[f.key]) }}</span>
-            </div>
-          </div>
-        </div>
-        <div class="ob-record-totals">
-          <span>资产 ¥{{ formatMoney(calculateTotalAssets(activeRecord)) }}</span>
-          <span>负债 ¥{{ formatMoney(calculateTotalLiabilities(activeRecord)) }}</span>
-          <span>权益 ¥{{ formatMoney(calculateTotalEquity(activeRecord)) }}</span>
-          <span :class="recordBalanced ? 'ob-record-ok' : 'ob-record-err'">{{ recordBalanced ? '资产负债平衡' : '资产负债不平衡' }}</span>
-        </div>
         <div class="ob-record-voucher">
           <span>原凭证：</span>
           <a v-if="journalHref(activeRecord)" :href="journalHref(activeRecord)" target="_blank" rel="noopener"
             data-testid="opening-original-voucher">查看原凭证 #{{ activeRecord.journal_move_id }} ↗</a>
           <span v-else data-testid="opening-original-voucher-missing">未找到对应凭证</span>
         </div>
-        <p v-if="recordDialogMode === 'correct'" class="ob-record-guidance" data-testid="opening-correction-guidance">
-          办理更正时请引用记录编号 #{{ activeRecord.id }}<template v-if="activeRecord.journal_move_id"> 和原凭证 #{{ activeRecord.journal_move_id }}</template>，便于追溯。本页不提供直接修改、删除或重建。
-        </p>
-        <p v-else class="ob-record-guidance">期初记录只读，不能直接编辑或删除；如需更正请走「更正」入口。</p>
+
+        <template v-if="recordDialogMode === 'view'">
+          <div class="ob-record-groups">
+            <div v-for="(g, gi) in groups" :key="gi" class="ob-record-group">
+              <div class="ob-record-group-label">{{ g.label }}</div>
+              <div v-for="f in g.fields" :key="f.key" class="ob-record-field">
+                <span>{{ f.label }}</span>
+                <span class="money">¥{{ formatMoney(activeRecord[f.key]) }}</span>
+              </div>
+            </div>
+          </div>
+          <div class="ob-record-totals">
+            <span>资产 ¥{{ formatMoney(calculateTotalAssets(activeRecord)) }}</span>
+            <span>负债 ¥{{ formatMoney(calculateTotalLiabilities(activeRecord)) }}</span>
+            <span>权益 ¥{{ formatMoney(calculateTotalEquity(activeRecord)) }}</span>
+            <span :class="recordBalanced ? 'ob-record-ok' : 'ob-record-err'">{{ recordBalanced ? '资产负债平衡' : '资产负债不平衡' }}</span>
+          </div>
+          <p class="ob-record-guidance">期初记录只读，不能直接编辑或删除；如需更正请走「更正」入口。</p>
+        </template>
+
+        <template v-else>
+          <el-alert type="warning" :closable="false" show-icon
+            data-testid="opening-correction-readonly"
+            title="期初记录只读：不能直接编辑、删除或重建"
+            description="更正按更正流程办理：先预览更正前后影响，确认后保留原记录和原凭证为历史，新期初只生效一次。" />
+          <p class="ob-record-guidance" data-testid="opening-correction-guidance">
+            办理更正时请引用记录编号 #{{ activeRecord.id }}<template v-if="activeRecord.journal_move_id"> 和原凭证 #{{ activeRecord.journal_move_id }}</template>，便于追溯。
+          </p>
+
+          <el-form :model="correctionForm" :rules="rules" ref="correctionFormRef" class="ob-correction-form">
+            <div class="ob-date ob-date-compact">
+              <span class="ob-date-label">新期初日期</span>
+              <el-date-picker v-model="correctionForm.date" type="date" placeholder="选择日期" format="YYYY-MM-DD" value-format="YYYY-MM-DD" style="width:200px" />
+            </div>
+            <div class="ob-groups">
+              <div v-for="(g, gi) in groups" :key="gi" class="ob-group" :style="{ borderLeftColor: g.color }">
+                <div class="ob-group-header">
+                  <span class="ob-group-tag" :style="{ background: g.bg, color: g.color }">{{ g.label }}</span>
+                </div>
+                <div class="ob-group-body">
+                  <div v-for="f in g.fields" :key="f.key" class="ob-field">
+                    <span class="ob-field-label">{{ f.label }}</span>
+                    <el-input-number v-model="correctionForm[f.key]" :precision="2" :min="0"
+                      controls-position="right" style="width:100%" size="small" />
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="ob-bar" :class="correctionBalanced ? 'ob-bar-ok' : 'ob-bar-err'">
+              <div class="ob-bar-left">
+                <span class="ob-bar-icon">{{ correctionBalanced ? '✓' : '✗' }}</span>
+                <span>{{ correctionBalanced ? '资产负债平衡' : '资产负债不平衡' }}</span>
+              </div>
+              <div class="ob-bar-right">
+                <span>资产 {{ formatMoney(correctionTotalAssets) }}</span>
+                <span class="ob-bar-vs">{{ correctionBalanced ? '=' : '≠' }}</span>
+                <span>负债 {{ formatMoney(correctionTotalLiabilities) }}</span>
+                <span class="ob-bar-vs">+</span>
+                <span>权益 {{ formatMoney(correctionTotalEquity) }}</span>
+              </div>
+            </div>
+          </el-form>
+
+          <div v-if="correctionPreview" class="ob-preview" data-testid="opening-correction-preview">
+            <el-alert v-if="correctionPreview.can_apply" type="success" :closable="false" show-icon
+              data-testid="opening-correction-applyable"
+              title="可以更正：确认后旧期初冲红，新期初只生效一次"
+              :description="previewApplyDescription" />
+            <el-alert v-else type="error" :closable="false" show-icon
+              data-testid="opening-correction-blocked"
+              title="不能自动更正：本次未改动库存、资金和凭证"
+              :description="previewBlockedDescription" />
+            <table v-if="correctionPreview.before" class="ob-preview-table" data-testid="opening-preview-table">
+              <thead>
+                <tr><th>项目</th><th>更正前（当前生效期初）</th><th>更正后（新期初）</th><th>变化</th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>期初日期</td>
+                  <td>{{ previewBeforeDates }}</td>
+                  <td>{{ correctionPreview.after.date }}</td>
+                  <td>—</td>
+                </tr>
+                <tr>
+                  <td>银行存款</td>
+                  <td>¥{{ formatMoney(correctionPreview.before.opening_bank_balance) }}</td>
+                  <td>¥{{ formatMoney(correctionPreview.after.bank_balance) }}</td>
+                  <td>{{ signedMoney(correctionPreview.changes.bank_balance) }}</td>
+                </tr>
+                <tr>
+                  <td>存货价值</td>
+                  <td>¥{{ formatMoney(correctionPreview.before.opening_inventory_value) }}</td>
+                  <td>¥{{ formatMoney(correctionPreview.after.inventory_value) }}</td>
+                  <td>{{ signedMoney(correctionPreview.changes.inventory_value) }}</td>
+                </tr>
+                <tr>
+                  <td>库存数量</td>
+                  <td>{{ formatQuantity(correctionPreview.before.inventory_quantity) }}</td>
+                  <td>{{ formatQuantity(correctionPreview.after.inventory_quantity) }}</td>
+                  <td>{{ signedQuantity(correctionPreview.changes.inventory_quantity) }}</td>
+                </tr>
+                <tr>
+                  <td>总资产</td>
+                  <td>¥{{ formatMoney(correctionPreview.before.opening_total_assets) }}</td>
+                  <td>¥{{ formatMoney(correctionPreview.after.total_assets) }}</td>
+                  <td>{{ signedMoney(correctionPreview.changes.total_assets) }}</td>
+                </tr>
+                <tr>
+                  <td>负债合计</td>
+                  <td>¥{{ formatMoney(correctionPreview.before.opening_total_liabilities) }}</td>
+                  <td>¥{{ formatMoney(correctionPreview.after.total_liabilities) }}</td>
+                  <td>{{ signedMoney(correctionPreview.changes.total_liabilities) }}</td>
+                </tr>
+                <tr>
+                  <td>权益合计</td>
+                  <td>¥{{ formatMoney(correctionPreview.before.opening_total_equity) }}</td>
+                  <td>¥{{ formatMoney(correctionPreview.after.total_equity) }}</td>
+                  <td>{{ signedMoney(correctionPreview.changes.total_equity) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="correctionPreview.affected_periods?.length" class="ob-record-guidance"
+              data-testid="opening-preview-periods">
+              影响期间：{{ correctionPreview.affected_periods[0] }}<template v-if="correctionPreview.affected_periods.length > 1"> 至 {{ correctionPreview.affected_periods[correctionPreview.affected_periods.length - 1] }}</template>
+            </p>
+          </div>
+        </template>
       </div>
+      <template v-if="recordDialogMode === 'correct'" #footer>
+        <el-button @click="recordDialogVisible = false">取消</el-button>
+        <el-button :loading="previewing" data-testid="opening-correction-preview-btn"
+          @click="previewCorrection">预览更正影响</el-button>
+        <el-button type="warning" :loading="correcting" :disabled="!canConfirmCorrection"
+          data-testid="opening-correction-confirm-btn" @click="confirmCorrection">确认更正</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
 import FlowGuidance from './FlowGuidance.vue'
-import { ref, computed } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import financeApi from '../api/finance'
@@ -202,39 +313,39 @@ const groups = [
   ]},
 ]
 
-const totalAssets = computed(() =>
-  Number(form.value.cash_balance || 0) + Number(form.value.bank_balance || 0) +
-  Number(form.value.accounts_receivable || 0) + Number(form.value.inventory_value || 0) +
-  Number(form.value.fixed_assets_original || 0) - Number(form.value.accumulated_depreciation || 0) +
-  Number(form.value.intangible_assets_original || 0) - Number(form.value.accumulated_amortization || 0)
-)
-const totalLiabilities = computed(() =>
-  Number(form.value.accounts_payable || 0) + Number(form.value.tax_payable || 0) +
-  Number(form.value.long_term_borrowings || 0)
-)
-const totalEquity = computed(() =>
-  Number(form.value.paid_in_capital || 0) + Number(form.value.retained_earnings || 0)
-)
+const OPENING_FIELDS = groups.flatMap(g => g.fields.map(f => f.key))
+
+function totalsOf(r) {
+  const assets = Number(r.cash_balance || 0) + Number(r.bank_balance || 0) +
+    Number(r.accounts_receivable || 0) + Number(r.inventory_value || 0) +
+    Number(r.fixed_assets_original || 0) - Number(r.accumulated_depreciation || 0) +
+    Number(r.intangible_assets_original || 0) - Number(r.accumulated_amortization || 0)
+  const liabilities = Number(r.accounts_payable || 0) + Number(r.tax_payable || 0) +
+    Number(r.long_term_borrowings || 0)
+  const equity = Number(r.paid_in_capital || 0) + Number(r.retained_earnings || 0)
+  return { assets, liabilities, equity }
+}
+
+const totalAssets = computed(() => totalsOf(form.value).assets)
+const totalLiabilities = computed(() => totalsOf(form.value).liabilities)
+const totalEquity = computed(() => totalsOf(form.value).equity)
 const isBalanced = computed(() => Math.abs(totalAssets.value - (totalLiabilities.value + totalEquity.value)) < 0.01)
 
-function calculateTotalAssets(r) {
-  return Number(r.cash_balance || 0) + Number(r.bank_balance || 0) + Number(r.accounts_receivable || 0) +
-    Number(r.inventory_value || 0) + Number(r.fixed_assets_original || 0) - Number(r.accumulated_depreciation || 0) +
-    Number(r.intangible_assets_original || 0) - Number(r.accumulated_amortization || 0)
-}
-function calculateTotalLiabilities(r) {
-  return Number(r.accounts_payable || 0) + Number(r.tax_payable || 0) + Number(r.long_term_borrowings || 0)
-}
-function calculateTotalEquity(r) {
-  return Number(r.paid_in_capital || 0) + Number(r.retained_earnings || 0)
-}
+function calculateTotalAssets(r) { return totalsOf(r).assets }
+function calculateTotalLiabilities(r) { return totalsOf(r).liabilities }
+function calculateTotalEquity(r) { return totalsOf(r).equity }
 
 const recordDialogVisible = ref(false)
 const recordDialogMode = ref('view')
 const activeRecord = ref(null)
+const correctionFormRef = ref(null)
+const correctionForm = ref(defaultForm())
+const correctionPreview = ref(null)
+const previewing = ref(false)
+const correcting = ref(false)
 
 const recordDialogTitle = computed(() => (
-  recordDialogMode.value === 'correct' ? '期初更正入口（只读）' : '期初记录详情（只读）'
+  recordDialogMode.value === 'correct' ? '期初更正' : '期初记录详情（只读）'
 ))
 const recordBalanced = computed(() => {
   if (!activeRecord.value) return false
@@ -242,13 +353,117 @@ const recordBalanced = computed(() => {
   return Math.abs(calculateTotalAssets(r) - (calculateTotalLiabilities(r) + calculateTotalEquity(r))) < 0.01
 })
 
-function openRecord(row, mode) {
+const correctionTotals = computed(() => totalsOf(correctionForm.value))
+const correctionTotalAssets = computed(() => correctionTotals.value.assets)
+const correctionTotalLiabilities = computed(() => correctionTotals.value.liabilities)
+const correctionTotalEquity = computed(() => correctionTotals.value.equity)
+const correctionBalanced = computed(() =>
+  Math.abs(correctionTotalAssets.value - (correctionTotalLiabilities.value + correctionTotalEquity.value)) < 0.01)
+const canConfirmCorrection = computed(() =>
+  correctionPreview.value?.can_apply === true && correctionPreview.value?.requires_confirm === true)
+
+const previewBeforeDates = computed(() => {
+  const rows = correctionPreview.value?.existing_openings || []
+  return rows.length ? rows.map(row => row.date).join('、') : '—'
+})
+const previewApplyDescription = computed(() => {
+  const p = correctionPreview.value
+  if (!p) return ''
+  const periods = p.affected_periods || []
+  const periodText = periods.length > 1 ? `${periods[0]} 至 ${periods[periods.length - 1]}` : (periods[0] || '')
+  return periodText
+    ? `确认后旧期初冲红、新期初只生效一次；将复核影响期间 ${periodText} 的期末余额。`
+    : '确认后旧期初冲红、新期初只生效一次。'
+})
+const previewBlockedDescription = computed(() => {
+  const p = correctionPreview.value
+  if (!p) return ''
+  const parts = []
+  for (const reason of p.blocked_reasons || []) parts.push(reason.message)
+  for (const failure of p.check_failures || []) parts.push(failure.message)
+  return parts.length ? parts.join('\n') : '当前输入不能执行更正，请检查后重试。'
+})
+
+function formatQuantity(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const num = Number(value)
+  if (Number.isNaN(num)) return '—'
+  return Number.isInteger(num)
+    ? String(num)
+    : num.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+}
+function signedMoney(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const num = Number(value)
+  if (Number.isNaN(num)) return '—'
+  const prefix = num > 0 ? '+' : (num < 0 ? '-' : '')
+  return `${prefix}¥${formatMoney(Math.abs(num))}`
+}
+function signedQuantity(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  const num = Number(value)
+  if (Number.isNaN(num)) return '—'
+  const prefix = num > 0 ? '+' : (num < 0 ? '-' : '')
+  return `${prefix}${formatQuantity(Math.abs(num))}`
+}
+
+function openDetail(row) {
   activeRecord.value = row
-  recordDialogMode.value = mode
+  recordDialogMode.value = 'view'
   recordDialogVisible.value = true
 }
-function openDetail(row) { openRecord(row, 'view') }
-function openCorrection(row) { openRecord(row, 'correct') }
+function openCorrection(row) {
+  activeRecord.value = row
+  recordDialogMode.value = 'correct'
+  correctionPreview.value = null
+  const nextForm = { date: row.date }
+  for (const field of OPENING_FIELDS) nextForm[field] = Number(row[field] ?? 0)
+  correctionForm.value = nextForm
+  recordDialogVisible.value = true
+  nextTick(() => correctionFormRef.value?.clearValidate?.())
+}
+
+watch(correctionForm, () => { correctionPreview.value = null }, { deep: true })
+
+async function previewCorrection() {
+  if (!correctionFormRef.value) return
+  const valid = await correctionFormRef.value.validate().catch(() => false)
+  if (!valid) return
+  previewing.value = true
+  correctionPreview.value = null
+  try {
+    correctionPreview.value = await financeApi.previewOpeningCorrection({ ...correctionForm.value })
+  } catch (e) {
+    handleError(e, { defaultMsg: '期初更正预览失败，请稍后重试' })
+  } finally {
+    previewing.value = false
+  }
+}
+
+async function confirmCorrection() {
+  if (!canConfirmCorrection.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确认按预览结果更正期初？原期初 #${activeRecord.value.id} 与原凭证保留为历史，新期初只生效一次。`,
+      '确认更正期初',
+      { confirmButtonText: '确认更正', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  correcting.value = true
+  try {
+    await financeApi.createOpeningBalance({ ...correctionForm.value, force: true })
+    ElMessage.success('期初更正成功')
+    recordDialogVisible.value = false
+    resetForm()
+    loadData()
+  } catch (e) {
+    handleError(e, { defaultMsg: '期初更正失败，请检查输入数据是否正确' })
+  } finally {
+    correcting.value = false
+  }
+}
 
 // 原凭证深链：复用账簿页凭证查询（受当前账本权限限制），查不到凭证时不发假链接。
 function journalHref(row) {
@@ -285,7 +500,19 @@ async function handleSave() {
       await financeApi.createOpeningBalance({ ...form.value, force: false })
       ElMessage.success('保存成功')
     } catch (e) {
-      const code = e?.response?.data?.error?.code
+      const errorInfo = e?.response?.data?.error
+      const code = errorInfo?.code
+      if (code === 'OPENING_BALANCE_REBUILD_BLOCKED') {
+        await ElMessageBox.alert(
+          [
+            errorInfo.message || '旧期初已影响后续业务，不能自动替换',
+            '如需更正，请在下方历史记录中点击对应记录的「更正」入口先预览影响范围。',
+          ].join('\n'),
+          '旧期初已影响后续业务，不能自动替换',
+          { confirmButtonText: '知道了' }
+        ).catch(() => {})
+        return
+      }
       if (!FORCE_CONFIRM_CODES.includes(code)) throw e
       await ElMessageBox.alert(
         [
@@ -460,4 +687,16 @@ useAccountAwareData(loadData)
 .ob-record-voucher { margin-top: 12px; font-size: 13px; }
 .ob-record-voucher a { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
 .ob-record-guidance { margin: 10px 0 0; font-size: 13px; line-height: 1.6; color: var(--text-secondary); }
+.ob-date-compact { margin-bottom: 14px; padding-bottom: 12px; }
+.ob-correction-form { margin-top: 14px; }
+.ob-preview { margin-top: 16px; display: flex; flex-direction: column; gap: 10px; }
+.ob-preview-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ob-preview-table th, .ob-preview-table td {
+  border-bottom: 1px solid var(--border-lighter);
+  padding: 8px 10px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ob-preview-table th:first-child, .ob-preview-table td:first-child { text-align: left; }
+.ob-preview-table th { color: var(--text-secondary); font-weight: 600; }
 </style>

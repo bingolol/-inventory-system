@@ -11,6 +11,7 @@ vi.mock('../../src/api/finance', () => ({
   default: {
     getOpeningBalances: vi.fn(),
     createOpeningBalance: vi.fn(),
+    previewOpeningCorrection: vi.fn(),
   },
 }))
 
@@ -130,17 +131,23 @@ describe('#474 期初历史只读与可追溯更正入口', () => {
     wrapper.unmount()
   })
 
-  it('更正入口：只读说明 + 原记录与原凭证可追溯，不提供直接重建', async () => {
+  it('更正入口：只读说明 + 原记录与原凭证可追溯，更正须先预览再确认', async () => {
     const wrapper = await mountTab()
     await rowButtons(wrapper).find(b => b.text() === '更正').trigger('click')
     const dialog = wrapper.find('.stub-dialog')
     expect(dialog.exists()).toBe(true)
+    expect(dialog.text()).toContain('期初更正')
     expect(dialog.text()).toContain('不能直接编辑、删除或重建')
     expect(dialog.text()).toContain('保留原记录和原凭证')
     expect(dialog.text()).toContain('#12')
     expect(dialog.find('[data-testid="opening-original-voucher"]').exists()).toBe(true)
-    expect(dialog.text()).toContain('本页不提供直接修改、删除或重建')
-    expect(dialog.findAll('button').map(b => b.text())).not.toContain('确认重建')
+    expect(dialog.text()).toContain('办理更正时请引用记录编号')
+    const labels = dialog.findAll('button').map(b => b.text())
+    expect(labels).toContain('预览更正影响')
+    expect(labels).toContain('确认更正')
+    expect(labels).not.toContain('确认重建')
+    const confirmBtn = dialog.find('[data-testid="opening-correction-confirm-btn"]')
+    expect(confirmBtn.attributes('disabled')).toBeDefined()
     expect(financeApi.createOpeningBalance).not.toHaveBeenCalled()
     wrapper.unmount()
   })

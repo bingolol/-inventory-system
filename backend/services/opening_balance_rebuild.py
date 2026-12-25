@@ -9,7 +9,7 @@
 
 旧期初记录保留为历史（is_reversed=True），原凭证、原库存流水与冲红记录都保留。
 """
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Optional
 
@@ -19,7 +19,7 @@ import models
 from account_codes import BANK_DEPOSITS, INVENTORY_GOODS
 from crud.finance.opening_balances import OPENING_CREDITS, OPENING_DEBITS
 from enums import SOURCE_REF_TYPE_LABELS
-from errors import BusinessError
+from errors import BusinessError, ErrorCode
 from models import OpeningBalance, StockMove
 from models_finance import AccountMove, AccountMoveLine, AccountPeriod, LedgerAccount
 from operation_result import EntityType
@@ -59,6 +59,110 @@ def _month_starts(start: date, end: date):
             cursor = cursor.replace(year=cursor.year + 1, month=1, day=1)
         else:
             cursor = cursor.replace(month=cursor.month + 1, day=1)
+
+
+def _month_end(month_start: date) -> date:
+    if month_start.month == 12:
+        next_start = month_start.replace(year=month_start.year + 1, month=1, day=1)
+    else:
+        next_start = month_start.replace(month=month_start.month + 1, day=1)
+    return next_start - timedelta(days=1)
+
+
+def affected_periods(old_openings: list[OpeningBalance], new_date: date) -> list[str]:
+    """更正会影响到的月份：旧期初最早日期到新期初日期之间逐月列出。"""
+    dates = [opening.date_l1 for opening in old_openings] + [new_date]
+    start = min(dates).replace(day=1)
+    end = max(dates)
+    return [month.strftime("%Y-%m") for month in _month_starts(start, end)]
+
+
+_OPENING_AMOUNT_FIELDS = tuple(
+    field for _code, field in (*OPENING_DEBITS, *OPENING_CREDITS))
+
+
+def _money_text(value) -> Optional[str]:
+    if value is None:
+        return None
+    return format(_q2(value), "f")
+
+
+def _qty_text(value) -> Optional[str]:
+    if value is None:
+        return None
+    return format(_q2(value), "f")
+
+
+def _values_from_cmd(cmd) -> dict:
+    return {field: getattr(cmd, field) for field in _OPENING_AMOUNT_FIELDS}
+
+
+def _values_from_opening(opening: OpeningBalance) -> dict:
+    return {field: getattr(opening, f"{field}_l1") for field in _OPENING_AMOUNT_FIELDS}
+
+
+def _totals_from_values(values: dict) -> dict:
+    cash = to_decimal(values["cash_balance"])
+    bank = to_decimal(values["bank_balance"])
+    receivable = to_decimal(values["accounts_receivable"])
+    inventory = to_decimal(values["inventory_value"])
+    fixed_assets = to_decimal(values["fixed_assets_original"])
+    depreciation = to_decimal(values["accumulated_depreciation"])
+    intangible = to_decimal(values["intangible_assets_original"])
+    amortization = to_decimal(values["accumulated_amortization"])
+    payable = to_decimal(values["accounts_payable"])
+    tax = to_decimal(values["tax_payable"])
+    long_term = to_decimal(values["long_term_borrowings"])
+    capital = to_decimal(values["paid_in_capital"])
+    retained = to_decimal(values["retained_earnings"])
+    total_assets = (cash + bank + receivable + inventory + fixed_assets - depreciation
+                    + intangible - amortization)
+    total_liabilities = payable + tax + long_term
+    total_equity = capital + retained
+    return {
+        "total_assets": total_assets,
+        "total_liabilities": total_liabilities,
+        "total_equity": total_equity,
+    }
+
+
+def opening_total_assets(openings: list[OpeningBalance]) -> Decimal:
+    total = Decimal("0")
+    for opening in openings:
+        total += _totals_from_values(_values_from_opening(opening))["total_assets"]
+    return _q2(total)
+
+
+def _opening_summary(opening: OpeningBalance) -> dict:
+    totals = _totals_from_values(_values_from_opening(opening))
+    return {
+        "id": opening.id,
+        "date": opening.date_l1.isoformat(),
+        "bank_balance": _money_text(opening.bank_balance_l1),
+        "inventory_value": _money_text(opening.inventory_value_l1),
+        "total_assets": _money_text(totals["total_assets"]),
+        "total_liabilities": _money_text(totals["total_liabilities"]),
+        "total_equity": _money_text(totals["total_equity"]),
+    }
+
+
+def _stock_totals(aggregates: dict) -> tuple[Decimal, Decimal]:
+    quantity = sum((qty for qty, _value in aggregates.values()), Decimal("0"))
+    value = sum((value for _qty, value in aggregates.values()), Decimal("0"))
+    return _q2(quantity), _q2(value)
+
+
+def _old_opening_stock_totals(db, account_id: int,
+                              active_openings: list[OpeningBalance]) -> tuple[Decimal, Decimal]:
+    opening_ids = [opening.id for opening in active_openings]
+    moves = db.query(StockMove).filter(
+        StockMove.account_id == account_id,
+        StockMove.source_type == EntityType.PRODUCT_OPENING.value,
+        StockMove.source_id.in_(opening_ids),
+    ).all()
+    quantity = sum((to_decimal(move.quantity_l1) for move in moves), Decimal("0"))
+    value = sum((to_decimal(move.total_cost_l2) for move in moves), Decimal("0"))
+    return _q2(quantity), _q2(value)
 
 
 def list_active_opening_balances(db, account_id: int) -> list[OpeningBalance]:
@@ -370,6 +474,151 @@ def verify_openings_before_rebuild(db, account_id: int,
     return mismatches
 
 
+def resolve_opening_items(db, account_id: int, items, inventory_value) -> list[tuple[int, int, Decimal]]:
+    """校验期初存货明细并与存货总额配对，返回 (product_id, quantity, unit_cost) 清单。
+
+    期初创建与更正预览共用同一入口：预览列出的问题就是正式提交时会遇到的问题。
+    """
+    item_plan: list[tuple[int, int, Decimal]] = []
+    if not items:
+        return item_plan
+    seen: set[int] = set()
+    items_total = Decimal("0")
+    for raw in items:
+        get = (lambda key: raw.get(key)) if isinstance(raw, dict) else (lambda key: getattr(raw, key))
+        product_id = int(get("product_id"))
+        quantity = int(get("quantity"))
+        unit_cost = to_decimal(get("unit_cost"))
+        if product_id <= 0 or quantity <= 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"期初存货明细有非法行：product_id={product_id}, quantity={quantity}"},
+                ai_instruction="STOP_RETRYING. 期初明细的数量必须大于 0，商品 ID 必须真实存在。",
+            )
+        if product_id in seen:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"期初存货明细里商品 {product_id} 出现了多次，请合并成一行"},
+                ai_instruction="STOP_RETRYING. 同一商品只能有一行期初明细。",
+            )
+        seen.add(product_id)
+        product = db.query(models.Product).filter(
+            models.Product.id == product_id,
+            models.Product.account_id == account_id,
+        ).first()
+        if product is None:
+            raise BusinessError(
+                code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id},
+                ai_instruction="STOP_RETRYING. 期初明细里的商品不在当前账本，先建商品再建期初。",
+            )
+        if not product.track_inventory_l3:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"商品 {product.name} 不跟踪库存，不能进期初存货明细"},
+                ai_instruction="STOP_RETRYING. 只有跟踪库存的商品才能有期初数量。",
+            )
+        # 0 成本期初入库会让这批库存没有成本基础（出库成本、毛利都算不出来），
+        # 与盘盈入库的零成本拦截同口径：先给出真实单价，或改走采购入库。
+        if unit_cost <= 0:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": (
+                    f"期初存货明细里商品 {product.name} 的单位成本是 {unit_cost}："
+                    "按 0 成本建期初会让这批库存没有成本基础，后续出库成本与毛利都无法计算。"
+                )},
+                ai_instruction=(
+                    "STOP_RETRYING. 期初存货需要非零成本：填真实的进货单价（unit_cost>0）；"
+                    "拿不到单价的存货先不要进期初，等采购入库时再建立成本。"
+                ),
+            )
+        line_amount = (Decimal(quantity) * unit_cost).quantize(Q2, rounding=ROUND_HALF_UP)
+        items_total += line_amount
+        item_plan.append((product_id, quantity, unit_cost))
+
+    items_total = items_total.quantize(Q2, rounding=ROUND_HALF_UP)
+    inventory_quantized = to_decimal(inventory_value).quantize(Q2, rounding=ROUND_HALF_UP)
+    diff = (items_total - inventory_quantized).quantize(Q2, rounding=ROUND_HALF_UP)
+    if diff != Decimal("0"):
+        raise BusinessError(
+            code=ErrorCode.BALANCE_SHEET_UNBALANCED,
+            data={
+                "items_total": str(items_total),
+                "inventory_value": str(inventory_quantized),
+                "difference": str(diff),
+                "details": (
+                    f"期初存货明细合计 {items_total} 与存货总额 inventory_value "
+                    f"{inventory_quantized} 不一致，差额 {diff}。"
+                    "两处描述的是同一批存货，必须对上；差额只能来自舍入尾差。"
+                ),
+            },
+            ai_instruction=(
+                "STOP_RETRYING. 期初存货明细与存货总额不平：先核对每个商品的数量与单价，"
+                "或修正 inventory_value，不要用默认值把差额抹平。"
+            ),
+        )
+    return item_plan
+
+
+def collect_rebuild_state(db, account_id: int, active_openings: list[OpeningBalance],
+                          bank_accounts: list, pre_bank_balances: dict[int, Decimal]) -> dict:
+    """重建前快照与核对：旧期初凭证/库存、逐户银行与总账是否对得上。
+
+    bank_accounts 与 pre_bank_balances 由出口层（命令/路由，L4 读取声明所在处）传入，
+    服务层不直接读 BankAccount.balance_l4。
+    """
+    from finance_integration import get_existing_ledger_id
+
+    mismatches = verify_openings_before_rebuild(db, account_id, active_openings)
+    old_bank_sum = sum(
+        (to_decimal(opening.bank_balance_l1) for opening in active_openings),
+        Decimal("0"),
+    ).quantize(Q2, rounding=ROUND_HALF_UP)
+    old_inventory_sum = sum(
+        (to_decimal(opening.inventory_value_l1) for opening in active_openings),
+        Decimal("0"),
+    ).quantize(Q2, rounding=ROUND_HALF_UP)
+    ledger_initialized = get_existing_ledger_id(db, account_id) is not None
+    ledger_1002 = ledger_net_for_code(db, account_id, BANK_DEPOSITS)
+    ledger_1405 = ledger_net_for_code(db, account_id, INVENTORY_GOODS)
+    if bank_accounts:
+        bank_total = sum(pre_bank_balances.values(), Decimal("0")).quantize(
+            Q2, rounding=ROUND_HALF_UP)
+        if bank_total != ledger_1002:
+            mismatches.append({
+                "kind": "bank",
+                "message": (
+                    f"逐户银行核对不一致：银行账户余额合计 {bank_total} 与总账 {BANK_DEPOSITS} "
+                    f"净额 {ledger_1002} 不一致（"
+                    + "、".join(f"#{row.id}={pre_bank_balances[row.id]}" for row in bank_accounts)
+                    + "）"),
+            })
+        if old_bank_sum > 0 and pre_bank_balances[bank_accounts[0].id] < old_bank_sum:
+            mismatches.append({
+                "kind": "bank",
+                "message": (
+                    f"逐户银行核对不一致：主账户 #{bank_accounts[0].id} 余额 "
+                    f"{pre_bank_balances[bank_accounts[0].id]} 不足以冲回旧期初银行余额 {old_bank_sum}"),
+            })
+    elif old_bank_sum > 0 and ledger_1002 != old_bank_sum:
+        mismatches.append({
+            "kind": "bank",
+            "message": (
+                f"逐户银行核对不一致：账套没有银行账户，但总账 {BANK_DEPOSITS} 净额 {ledger_1002} "
+                f"与旧期初银行余额 {old_bank_sum} 不一致"),
+        })
+    return {
+        "mismatches": mismatches,
+        "old_bank_sum": old_bank_sum,
+        "old_inventory_sum": old_inventory_sum,
+        "bank_accounts": bank_accounts,
+        "pre_bank_balances": pre_bank_balances,
+        "ledger_initialized": ledger_initialized,
+        "ledger_1002": ledger_1002,
+        "ledger_1405": ledger_1405,
+        "pre_stock": stock_aggregates(db, account_id),
+    }
+
+
 def ledger_net_for_code(db, account_id: int, code: str) -> Decimal:
     """账套某科目全部已过账分录的净额（借 - 贷）。"""
     from finance_integration import get_existing_ledger_id
@@ -653,4 +902,298 @@ def verify_rebuild_result(db, account_id: int, old_openings: list[OpeningBalance
                 f"总账 {INVENTORY_GOODS} 净额 {actual_1405} 与逐商品库存估值合计 "
                 f"{post_stock_value} 不一致"),
         })
+
+    # 6. 更正后复核受影响的后续月份：每月期末期初类凭证累计净额只等于新期初一次
+    mismatches.extend(verify_affected_months(db, account_id, old_openings, new_opening))
     return mismatches
+
+
+def _opening_source_net_until(db, ledger_id: int, code: str, month_end: date) -> Decimal:
+    debit_sum, credit_sum = db.query(
+        func.coalesce(func.sum(AccountMoveLine.debit_l2), 0),
+        func.coalesce(func.sum(AccountMoveLine.credit_l2), 0),
+    ).join(
+        AccountMove, AccountMove.id == AccountMoveLine.move_id,
+    ).join(
+        LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+    ).filter(
+        AccountMove.ledger_id == ledger_id,
+        AccountMove.state == "posted",
+        AccountMove.source_type == EntityType.OPENING_BALANCE.value,
+        AccountMove.date_l1 <= month_end,
+        LedgerAccount.code == code,
+    ).first()
+    return _q2(debit_sum) - _q2(credit_sum)
+
+
+def verify_affected_months(db, account_id: int, old_openings: list[OpeningBalance],
+                           new_opening: OpeningBalance) -> list[dict]:
+    """更正后逐月复核：旧期初与原冲红凭证相互抵消，新期初从生效月起只计一次。"""
+    from finance_integration import get_existing_ledger_id
+
+    ledger_id = get_existing_ledger_id(db, account_id)
+    if ledger_id is None:
+        return []
+    dates = [opening.date_l1 for opening in old_openings] + [new_opening.date_l1]
+    start = min(dates).replace(day=1)
+    end = max(dates)
+    new_date = _as_date(new_opening.date_l1)
+    new_bank = _q2(new_opening.bank_balance_l1)
+    new_inventory = _q2(new_opening.inventory_value_l1)
+    mismatches = []
+    for month_start in _month_starts(start, end):
+        month_end = _month_end(month_start)
+        for code, new_amount in ((BANK_DEPOSITS, new_bank), (INVENTORY_GOODS, new_inventory)):
+            expected = new_amount if month_end >= new_date else Decimal("0.00")
+            actual = _opening_source_net_until(db, ledger_id, code, month_end)
+            if actual != expected:
+                mismatches.append({
+                    "kind": "ledger",
+                    "opening_id": new_opening.id,
+                    "message": (
+                        f"期初更正后复核 {month_start.strftime('%Y-%m')} 期末：总账 {code} "
+                        f"期初类累计净额预期 {expected}，实际 {actual}"),
+                })
+    return mismatches
+
+
+def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
+                               pre_bank_balances: dict[int, Decimal]) -> dict:
+    """期初更正前后影响预览（只读）：不落库、不写日志，判断与正式提交共用同一入口。
+
+    bank_accounts 与 pre_bank_balances 由路由（L4 读取声明所在处）传入。
+    """
+    from finance_integration import get_existing_ledger_id
+    from services.accounting_periods import is_period_closed, period_label
+    from services.opening_balance_lock import posted_business_move_count
+
+    try:
+        ob_date = datetime.strptime(cmd.date, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"期初日期格式错误：{cmd.date}，应为 YYYY-MM-DD"},
+        )
+
+    blocked_reasons: list[dict] = []
+    check_failures: list[dict] = []
+    values = _values_from_cmd(cmd)
+    totals = _totals_from_values(values)
+    new_bank = _q2(cmd.bank_balance)
+    new_inventory = _q2(cmd.inventory_value)
+
+    if all(_q2(values[field]) == Decimal("0") for field in _OPENING_AMOUNT_FIELDS):
+        blocked_reasons.append({
+            "kind": "validation",
+            "code": ErrorCode.VALIDATION_ERROR.value,
+            "message": "期初余额全部为 0，本次未登记。若新账确实从零开始，跳过期初，直接记第一笔实际业务。",
+        })
+
+    balanced = totals["total_assets"] == totals["total_liabilities"] + totals["total_equity"]
+    if not balanced:
+        blocked_reasons.append({
+            "kind": "validation",
+            "code": ErrorCode.BALANCE_SHEET_UNBALANCED.value,
+            "message": (
+                f"资产负债表不平衡：资产 {_q2(totals['total_assets'])} ≠ "
+                f"负债 {_q2(totals['total_liabilities'])} + 权益 {_q2(totals['total_equity'])}"),
+        })
+
+    item_plan: list[tuple[int, int, Decimal]] = []
+    try:
+        item_plan = resolve_opening_items(db, account_id, cmd.items, cmd.inventory_value)
+    except BusinessError as exc:
+        blocked_reasons.append({
+            "kind": "validation",
+            "code": exc.code.value,
+            "message": exc.data.get("details") or exc.message,
+        })
+
+    if is_period_closed(db, account_id, ob_date):
+        label = period_label(ob_date)
+        blocked_reasons.append({
+            "kind": "period",
+            "code": ErrorCode.PERIOD_CLOSED.value,
+            "message": (
+                f"期间 {label} 已月结，历史期间只读，不能向已月结月份写入期初；"
+                "需先按反月结流程处理"),
+        })
+
+    active_openings = list_active_opening_balances(db, account_id)
+    ledger_initialized = get_existing_ledger_id(db, account_id) is not None
+    ledger_1002 = ledger_net_for_code(db, account_id, BANK_DEPOSITS) if ledger_initialized else None
+    ledger_1405 = ledger_net_for_code(db, account_id, INVENTORY_GOODS) if ledger_initialized else None
+    pre_stock = stock_aggregates(db, account_id)
+    stock_qty, stock_value = _stock_totals(pre_stock)
+    if bank_accounts:
+        bank_accounts_total = sum(
+            pre_bank_balances.values(), Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
+    else:
+        bank_accounts_total = None
+
+    items_view = []
+    item_amount_total = Decimal("0")
+    for product_id, quantity, unit_cost in item_plan:
+        line_amount = _q2(Decimal(quantity) * to_decimal(unit_cost))
+        item_amount_total += line_amount
+        product = db.query(models.Product).filter(
+            models.Product.id == product_id,
+            models.Product.account_id == account_id,
+        ).first()
+        items_view.append({
+            "product_id": product_id,
+            "product_name": product.name if product is not None else None,
+            "quantity": quantity,
+            "unit_cost": format(to_decimal(unit_cost), "f"),
+            "amount": _money_text(line_amount),
+        })
+    item_amount_total = _q2(item_amount_total)
+    if item_plan:
+        new_quantity = _q2(Decimal(sum(quantity for _pid, quantity, _cost in item_plan)))
+    elif new_inventory == Decimal("0"):
+        new_quantity = Decimal("0")
+    else:
+        new_quantity = None
+
+    impact = None
+    impact_summary = None
+    existing_openings = []
+    before = None
+    changes = None
+    requires_confirm = False
+    if active_openings:
+        existing_openings = [_opening_summary(opening) for opening in active_openings]
+        impact = analyze_opening_impact(db, account_id, active_openings, ob_date)
+        if impact is not None:
+            impact_summary = impact["impact_summary"]
+            blocked_reasons.append({
+                "kind": "impact",
+                "code": ErrorCode.OPENING_BALANCE_REBUILD_BLOCKED.value,
+                "message": f"旧期初已影响后续业务，不能自动替换：{impact_summary}",
+            })
+        state = collect_rebuild_state(
+            db, account_id, active_openings, bank_accounts, pre_bank_balances)
+        check_failures.extend(state["mismatches"])
+        if new_inventory != Decimal("0") and not item_plan:
+            check_failures.append({
+                "kind": "inventory",
+                "message": (
+                    f"新期初存货 {new_inventory} 没有逐商品明细，"
+                    "重建后总账 1405 与逐商品库存对不上"),
+            })
+        old_stock_qty, old_stock_value = _old_opening_stock_totals(
+            db, account_id, active_openings)
+        before_values = {field: Decimal("0") for field in _OPENING_AMOUNT_FIELDS}
+        before_totals = {
+            "total_assets": Decimal("0"),
+            "total_liabilities": Decimal("0"),
+            "total_equity": Decimal("0"),
+        }
+        for opening in active_openings:
+            opening_values = _values_from_opening(opening)
+            for field in _OPENING_AMOUNT_FIELDS:
+                before_values[field] += to_decimal(opening_values[field])
+            opening_totals = _totals_from_values(opening_values)
+            for key in before_totals:
+                before_totals[key] += opening_totals[key]
+        before = {
+            "opening_bank_balance": _money_text(before_values["bank_balance"]),
+            "opening_inventory_value": _money_text(before_values["inventory_value"]),
+            "opening_total_assets": _money_text(before_totals["total_assets"]),
+            "opening_total_liabilities": _money_text(before_totals["total_liabilities"]),
+            "opening_total_equity": _money_text(before_totals["total_equity"]),
+            "bank_accounts_total": _money_text(bank_accounts_total),
+            "inventory_quantity": _qty_text(stock_qty),
+            "inventory_stock_value": _money_text(stock_value),
+            "ledger_1002": _money_text(ledger_1002),
+            "ledger_1405": _money_text(ledger_1405),
+        }
+        if bank_accounts_total is None:
+            after_bank_total = None
+        else:
+            after_bank_total = _q2(
+                bank_accounts_total - state["old_bank_sum"] + new_bank)
+        after_stock_qty = (
+            _q2(stock_qty - old_stock_qty + new_quantity)
+            if new_quantity is not None else None)
+        after_stock_value = _q2(stock_value - old_stock_value + item_amount_total)
+        after_ledger_1002 = (
+            _q2(ledger_1002 - state["old_bank_sum"] + new_bank)
+            if ledger_initialized else None)
+        after_ledger_1405 = (
+            _q2(ledger_1405 - state["old_inventory_sum"] + new_inventory)
+            if ledger_initialized else None)
+        requires_confirm = True
+        changes = {
+            "bank_balance": _money_text(_q2(new_bank - before_values["bank_balance"])),
+            "inventory_value": _money_text(
+                _q2(new_inventory - before_values["inventory_value"])),
+            "inventory_quantity": (
+                _qty_text(_q2(after_stock_qty - stock_qty))
+                if after_stock_qty is not None else None),
+            "inventory_stock_value": _money_text(_q2(after_stock_value - stock_value)),
+            "total_assets": _money_text(
+                _q2(totals["total_assets"] - before_totals["total_assets"])),
+            "total_liabilities": _money_text(
+                _q2(totals["total_liabilities"] - before_totals["total_liabilities"])),
+            "total_equity": _money_text(
+                _q2(totals["total_equity"] - before_totals["total_equity"])),
+        }
+    else:
+        business_moves = posted_business_move_count(db, account_id)
+        requires_confirm = bool(business_moves)
+        if bank_accounts_total is None:
+            after_bank_total = None
+        else:
+            after_bank_total = _q2(bank_accounts_total + new_bank)
+        after_stock_qty = (
+            _q2(stock_qty + new_quantity) if new_quantity is not None else None)
+        after_stock_value = _q2(stock_value + item_amount_total)
+        after_ledger_1002 = (
+            _q2(ledger_1002 + new_bank) if ledger_initialized else None)
+        after_ledger_1405 = (
+            _q2(ledger_1405 + new_inventory) if ledger_initialized else None)
+
+    can_apply = not blocked_reasons and not check_failures
+    if not can_apply:
+        action = "blocked"
+    elif active_openings:
+        action = "replace"
+    else:
+        action = "create"
+    periods = (affected_periods(active_openings, ob_date) if active_openings
+               else [ob_date.strftime("%Y-%m")])
+    after = {
+        "date": ob_date.isoformat(),
+        "bank_balance": _money_text(new_bank),
+        "inventory_value": _money_text(new_inventory),
+        "total_assets": _money_text(totals["total_assets"]),
+        "total_liabilities": _money_text(totals["total_liabilities"]),
+        "total_equity": _money_text(totals["total_equity"]),
+        "bank_accounts_total": _money_text(after_bank_total),
+        "inventory_quantity": _qty_text(after_stock_qty),
+        "inventory_stock_value": _money_text(after_stock_value),
+        "ledger_1002": _money_text(after_ledger_1002),
+        "ledger_1405": _money_text(after_ledger_1405),
+    }
+    return {
+        "date": ob_date.isoformat(),
+        "action": action,
+        "can_apply": can_apply,
+        "requires_confirm": requires_confirm,
+        "balanced": balanced,
+        "has_existing": bool(active_openings),
+        "total_assets": _money_text(totals["total_assets"]),
+        "total_liabilities": _money_text(totals["total_liabilities"]),
+        "total_equity": _money_text(totals["total_equity"]),
+        "existing_openings": existing_openings,
+        "before": before,
+        "after": after,
+        "changes": changes,
+        "impact": impact,
+        "impact_summary": impact_summary,
+        "blocked_reasons": blocked_reasons,
+        "check_failures": check_failures,
+        "affected_periods": periods,
+        "items": items_view,
+    }
