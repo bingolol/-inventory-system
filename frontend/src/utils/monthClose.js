@@ -35,6 +35,22 @@ function projectCostMessage(data) {
 }
 
 /**
+ * 月结执行结果提示：只有后端确认期间已关闭才说完成，
+ * 执行成功但期间未关闭（或响应缺少状态）一律提示核对预检，不再出现"成功但未月结"。
+ */
+export function monthCloseResultMessage(period, data) {
+  const state = data?.closed_state
+  if (state?.closed === true) {
+    return { type: 'success', text: `${period} 月结完成（${state.label || '已月结'}）` }
+  }
+  const label = state?.label || '期间状态未返回'
+  return {
+    type: 'warning',
+    text: `${period} 月结已执行，但期间未关闭（${label}），请核对预检后再操作`,
+  }
+}
+
+/**
  * 执行月结：第一次显式带 require_confirm=true，不吃后端默认值。
  * 后端因未结转项目成本返回 409 MONTH_END_CONFIRM_REQUIRED 时，展示金额与利润影响，
  * 用户针对该项确认后才用 require_confirm=false 重发一次；其它错误原样抛给调用方走 handleError。

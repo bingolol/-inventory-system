@@ -184,6 +184,7 @@ class PeriodCloseEngine:
             "total_revenue_l1": float(total_revenue_l1),
             "total_expense": float(total_expense),
             "net_profit": float(net_profit),
+            "voucher_posted": bool(lines),
             "year_close": year_close_result,
         }
 

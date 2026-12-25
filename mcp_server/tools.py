@@ -3794,6 +3794,7 @@ def get_balance_sheet(arguments: dict) -> dict:
         date: str  报表日期 (YYYY-MM-DD)
         reconcile: bool  是否返回双路径对账结果 (默认 true)
     """
+    from commands.reconciliation_summary import build_reconciliation_summary
     from crud.finance._snapshot import LedgerSnapshot
     from reports.engine import ReportEngine
     from reports.definitions.balance_sheet import BALANCE_SHEET
@@ -3831,6 +3832,8 @@ def get_balance_sheet(arguments: dict) -> dict:
             out["reconciliation"] = recon.reconcile(
                 BALANCE_SHEET, recon_values, source_mode=EntityType.INVOICE.value
             ).to_dict()
+        # 与报表页、月结预览同一份核对结果（四行分项，只读）
+        out["checks"] = build_reconciliation_summary(db, aid, as_of_date=date_str)
         return out
 
     return tool_dispatcher.run_readonly(_read, account_id=account_id)
@@ -9044,7 +9047,13 @@ TOOL_TEMPLATES = [
         "description": (
             "查询资产负债表 (会小企01表), 默认带 trace 追溯链和对账结果。"
             "字段的 contributions 会列出构成来源 (凭证/发票/库存流水)。"
-            "只读, 不修改数据。"
+            "checks 是与报表页、月结预览共用的核对结果: 资产负债表等式(成立仅同源复算一致"
+            "self_evident, 不计入独立验证, 不代表账务无误)、业务核对(本次已核范围相符/有差异/"
+            "待核/未运行, 有差异与待核可同时存在, 附覆盖范围与跳过原因)、银行对账(未建调节表"
+            "显示未对账)、月结(能否结账与阻断原因)。观察期(试运行)不显示全量通过; "
+            "放行条件已接入月结阻断, 月结预览/执行/强制重算共用同一核对; "
+            "已证实账务错误与分类待确认分开显示; 历史错误持续显示; release_conditions 给放行"
+            "阻断条件与原因, ready=false 时月结被拦下并写明原因。只读, 不修改数据。"
         ),
         "inputSchema": {
             "type": "object",

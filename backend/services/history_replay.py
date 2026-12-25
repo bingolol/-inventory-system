@@ -1,0 +1,904 @@
+"""历史只读清单：按月份回放，区分当期新增、历史结转和已更正。
+
+口径：
+- 从最早业务月份起逐月以当月末为截止日重放跨单据独立核对，输出可限定起止月份；
+- 每月按截止日当时有效的数据重放，不把后续月份的退款或更正倒算到上月；
+- 差异按原单定位首次异常，按相对上月的变化区分当期新增、历史结转与已更正；
+- 每月比较期初、发生额与期末：总账实际数对比独立依据推导的应有数，期初承接上月末；
+- 清单只读，不修改任何业务数据与报表原值。
+"""
+from __future__ import annotations
+
+import calendar
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from typing import Any, Optional
+
+from sqlalchemy.orm import Session
+
+import models
+from account_codes import (
+    ACCOUNTS_PAYABLE,
+    ACCOUNTS_RECEIVABLE,
+    BANK_DEPOSITS,
+    CASH_ON_HAND,
+    INVENTORY_GOODS,
+    RAW_MATERIALS,
+)
+from domain.ledger_sign import signed_by_side
+from errors import BusinessError, ErrorCode
+from models_finance import (
+    AccountMove,
+    AccountMoveLine,
+    Ledger,
+    LedgerAccount,
+    PurchaseReturn,
+    SaleReturn,
+)
+from services.independent_reconciliation import (
+    DIRECTION_LABELS,
+    DIRECTION_OVERSTATED,
+    DIRECTION_UNDERSTATED,
+    ITEM_DIFFERENCE,
+    ITEM_PENDING,
+    SECTION_KEYS,
+    SECTION_LABELS,
+    STATUS_DIFFERENCES,
+    STATUS_NEEDS_REVIEW,
+    STATUS_PASSED,
+    reconcile,
+)
+from services.observation_period import observation_brief
+from utils import Q2, to_decimal
+from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
+
+CHECK_NAME = "history_replay"
+CHECK_LABEL = "历史只读清单（按月份回放）"
+
+MAX_REPLAY_MONTHS = 60
+
+LIFECYCLE_NEW = "new"
+LIFECYCLE_CARRIED_OVER = "carried_over"
+LIFECYCLE_CORRECTED = "corrected"
+LIFECYCLE_LABELS = {
+    LIFECYCLE_NEW: "当期新增",
+    LIFECYCLE_CARRIED_OVER: "历史结转",
+    LIFECYCLE_CORRECTED: "已更正",
+}
+
+_ZERO = Decimal("0")
+
+BALANCE_GROUPS = (
+    {
+        "key": "cash",
+        "label": "库存现金",
+        "codes": (CASH_ON_HAND,),
+        "normal_credit": False,
+        "category": "gl_cash_balance",
+        "skip_object": "总账资金余额",
+    },
+    {
+        "key": "bank",
+        "label": "银行存款",
+        "codes": (BANK_DEPOSITS,),
+        "normal_credit": False,
+        "category": "gl_bank_balance",
+        "skip_object": "总账资金余额",
+    },
+    {
+        "key": "inventory",
+        "label": "存货",
+        "codes": (RAW_MATERIALS, INVENTORY_GOODS),
+        "normal_credit": False,
+        "category": "inventory_gl_value",
+        "skip_object": "总账存货余额",
+    },
+    {
+        "key": "receivable",
+        "label": "应收账款",
+        "codes": (ACCOUNTS_RECEIVABLE,),
+        "normal_credit": False,
+        "category": "gl_receivable_balance",
+        "skip_object": "应收账款总账核对",
+    },
+    {
+        "key": "payable",
+        "label": "应付账款",
+        "codes": (ACCOUNTS_PAYABLE,),
+        "normal_credit": True,
+        "category": "gl_payable_balance",
+        "skip_object": "应付账款总账核对",
+    },
+)
+_BALANCE_CATEGORIES = frozenset(group["category"] for group in BALANCE_GROUPS)
+
+
+def _money(value) -> Decimal:
+    return to_decimal(value).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def _fmt_money(value) -> Optional[str]:
+    if value is None:
+        return None
+    return str(_money(value))
+
+
+def _date_of(value) -> Optional[date]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return None
+
+
+def _parse_month(value: str) -> tuple:
+    if not isinstance(value, str) or len(value) != 7 or value[4] != "-":
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "月份格式应为 YYYY-MM"},
+        )
+    year_text, month_text = value.split("-", 1)
+    if not year_text.isdigit() or not month_text.isdigit():
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "月份格式应为 YYYY-MM"},
+        )
+    year = int(year_text)
+    month = int(month_text)
+    if month < 1 or month > 12:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "月份格式应为 YYYY-MM"},
+        )
+    return year, month
+
+
+def _month_key(year: int, month: int) -> str:
+    return f"{year:04d}-{month:02d}"
+
+
+def _add_months(year: int, month: int, delta: int) -> tuple:
+    total = year * 12 + (month - 1) + delta
+    return total // 12, total % 12 + 1
+
+
+def _month_bounds(year: int, month: int) -> tuple:
+    last_day = calendar.monthrange(year, month)[1]
+    return date(year, month, 1), date(year, month, last_day)
+
+
+def _month_range(start: tuple, end: tuple) -> list:
+    months = []
+    current = start
+    while current <= end:
+        months.append(current)
+        current = _add_months(current[0], current[1], 1)
+    return months
+
+
+def _lifecycle_sets(current_keys, previous_keys) -> dict:
+    current = set(current_keys)
+    previous = set(previous_keys)
+    return {
+        "new": sorted(current - previous),
+        "carried_over": sorted(current & previous),
+        "corrected": sorted(previous - current),
+    }
+
+
+def _first_anomaly_date(item: dict) -> Optional[str]:
+    earliest_date = item.get("earliest_date")
+    if earliest_date is not None:
+        return earliest_date
+    source_document = item.get("source_document")
+    if source_document is None:
+        return None
+    return source_document.get("date")
+
+
+def _normal_net(group: dict, debit: Decimal, credit: Decimal) -> Decimal:
+    side = "credit_net" if group["normal_credit"] else "net"
+    return _money(signed_by_side(debit, credit, side))
+
+
+def _closing_of(group: dict, totals: dict) -> Decimal:
+    opening = _normal_net(group, totals["opening_debit"], totals["opening_credit"])
+    movement = _normal_net(group, totals["debit"], totals["credit"])
+    return _money(opening + movement)
+
+
+def _balance_row(
+    group: dict,
+    totals: dict,
+    expected_opening_info: dict,
+    expected_closing_info: dict,
+    previous_closing: Decimal,
+) -> dict:
+    opening = _normal_net(group, totals["opening_debit"], totals["opening_credit"])
+    debit = _money(totals["debit"])
+    credit = _money(totals["credit"])
+    movement = _normal_net(group, totals["debit"], totals["credit"])
+    closing = _money(opening + movement)
+    checked = bool(
+        expected_opening_info["checked"] and expected_closing_info["checked"]
+    )
+    row = {
+        "key": group["key"],
+        "label": group["label"],
+        "account_codes": list(group["codes"]),
+        "opening": _fmt_money(opening),
+        "debit": _fmt_money(debit),
+        "credit": _fmt_money(credit),
+        "movement": _fmt_money(movement),
+        "closing": _fmt_money(closing),
+        "expected_opening": None,
+        "expected_movement": None,
+        "expected_closing": None,
+        "opening_difference": None,
+        "movement_difference": None,
+        "closing_difference": None,
+        "has_difference": False,
+        "difference_direction": None,
+        "difference_direction_label": None,
+        "checked": checked,
+        "check_skipped_reason": None,
+        "evidence_identity": "independent" if checked else "not_checked",
+        "continuity": {
+            "previous_closing": _fmt_money(previous_closing),
+            "opening_equals_previous_closing": (
+                abs(opening - previous_closing) <= MONEY_TOLERANCE
+            ),
+            "closing_equals_opening_plus_movement": (
+                abs(closing - (opening + movement)) <= MONEY_TOLERANCE
+            ),
+            "evidence_identity": "self_evident",
+        },
+    }
+    if not checked:
+        reason = expected_opening_info.get("reason")
+        if reason is None:
+            reason = expected_closing_info.get("reason")
+        row["check_skipped_reason"] = reason
+        return row
+    expected_opening = _money(expected_opening_info["expected"])
+    expected_closing = _money(expected_closing_info["expected"])
+    expected_movement = _money(expected_closing - expected_opening)
+    opening_difference = _money(opening - expected_opening)
+    movement_difference = _money(movement - expected_movement)
+    closing_difference = _money(closing - expected_closing)
+    row["expected_opening"] = _fmt_money(expected_opening)
+    row["expected_movement"] = _fmt_money(expected_movement)
+    row["expected_closing"] = _fmt_money(expected_closing)
+    row["opening_difference"] = _fmt_money(opening_difference)
+    row["movement_difference"] = _fmt_money(movement_difference)
+    row["closing_difference"] = _fmt_money(closing_difference)
+    candidates = (closing_difference, movement_difference, opening_difference)
+    has_difference = any(
+        abs(diff) > MONEY_TOLERANCE for diff in candidates
+    )
+    row["has_difference"] = has_difference
+    if has_difference:
+        for diff in candidates:
+            if abs(diff) > MONEY_TOLERANCE:
+                direction = (
+                    DIRECTION_OVERSTATED if diff > _ZERO else DIRECTION_UNDERSTATED
+                )
+                row["difference_direction"] = direction
+                row["difference_direction_label"] = DIRECTION_LABELS[direction]
+                break
+    return row
+
+
+def _skipped_reason(result: dict, object_name: str) -> Optional[str]:
+    coverage = result.get("coverage")
+    if coverage is None:
+        return None
+    skipped = coverage.get("skipped")
+    if skipped is None:
+        return None
+    for row in skipped:
+        if row.get("object") == object_name:
+            return row.get("reason")
+    return None
+
+
+def _expected_balances(result: dict, gl_closing: dict) -> dict:
+    """从独立核对结果取各科目组的应有期末；核对被跳过时标未核，不补零。"""
+    items_by_category = {}
+    for item in result.get("items", []):
+        category = item.get("category")
+        if category in _BALANCE_CATEGORIES:
+            items_by_category[category] = item
+    expected = {}
+    for group in BALANCE_GROUPS:
+        item = items_by_category.get(group["category"])
+        if item is not None:
+            expected_value = item.get("expected_value")
+            if expected_value is None:
+                expected[group["key"]] = {
+                    "checked": False,
+                    "expected": None,
+                    "reason": "差异项缺少应有值，无法比较",
+                }
+            else:
+                expected[group["key"]] = {
+                    "checked": True,
+                    "expected": to_decimal(expected_value),
+                    "reason": None,
+                }
+            continue
+        reason = _skipped_reason(result, group["skip_object"])
+        if reason is not None:
+            expected[group["key"]] = {
+                "checked": False,
+                "expected": None,
+                "reason": reason,
+            }
+        else:
+            expected[group["key"]] = {
+                "checked": True,
+                "expected": gl_closing[group["key"]],
+                "reason": None,
+            }
+    return expected
+
+
+def _account_ledger(db: Session, account_id: int) -> tuple:
+    account = db.query(models.Account).filter(
+        models.Account.id == account_id).first()
+    if account is None:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
+    ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
+    return account, ledger
+
+
+def _business_day_bounds(
+    db: Session, account_id: int, ledger_id: Optional[int]
+) -> tuple:
+    days = []
+
+    def add_dates(query, column) -> None:
+        for (value,) in query.with_entities(column).all():
+            day = _date_of(value)
+            if day is not None:
+                days.append(day)
+
+    add_dates(
+        db.query(models.OpeningBalance).filter(
+            models.OpeningBalance.account_id == account_id),
+        models.OpeningBalance.date_l1,
+    )
+    add_dates(
+        db.query(models.BankTransaction).filter(
+            models.BankTransaction.account_id == account_id),
+        models.BankTransaction.transaction_date_l1,
+    )
+    add_dates(
+        db.query(models.CashFlowTransaction).filter(
+            models.CashFlowTransaction.account_id == account_id),
+        models.CashFlowTransaction.transaction_date_l1,
+    )
+    add_dates(
+        db.query(models.Receipt).filter(models.Receipt.account_id == account_id),
+        models.Receipt.receipt_date_l1,
+    )
+    add_dates(
+        db.query(models.Payment).filter(models.Payment.account_id == account_id),
+        models.Payment.payment_date_l1,
+    )
+    add_dates(
+        db.query(models.SaleOrder).filter(models.SaleOrder.account_id == account_id),
+        models.SaleOrder.sale_date_l1,
+    )
+    add_dates(
+        db.query(models.PurchaseOrder).filter(
+            models.PurchaseOrder.account_id == account_id),
+        models.PurchaseOrder.purchase_date_l1,
+    )
+    add_dates(
+        db.query(models.StockMove).filter(models.StockMove.account_id == account_id),
+        models.StockMove.move_date_l1,
+    )
+    add_dates(
+        db.query(models.ReturnAllocation).filter(
+            models.ReturnAllocation.account_id == account_id),
+        models.ReturnAllocation.return_date,
+    )
+    add_dates(
+        db.query(models.Invoice).filter(models.Invoice.account_id == account_id),
+        models.Invoice.issue_date_l1,
+    )
+    if ledger_id is not None:
+        add_dates(
+            db.query(AccountMove).filter(
+                AccountMove.ledger_id == ledger_id,
+                AccountMove.state == "posted",
+            ),
+            AccountMove.date_l1,
+        )
+        add_dates(
+            db.query(SaleReturn).filter(SaleReturn.ledger_id == ledger_id),
+            SaleReturn.return_date_l1,
+        )
+        add_dates(
+            db.query(PurchaseReturn).filter(PurchaseReturn.ledger_id == ledger_id),
+            PurchaseReturn.return_date_l1,
+        )
+    if not days:
+        return None, None
+    return min(days), max(days)
+
+
+def _gl_posted_rows(db: Session, ledger_id: Optional[int], end_date: date) -> list:
+    if ledger_id is None:
+        return []
+    rows = db.query(
+        AccountMove.date_l1,
+        LedgerAccount.code,
+        AccountMoveLine.debit_l2,
+        AccountMoveLine.credit_l2,
+    ).join(
+        AccountMoveLine, AccountMoveLine.move_id == AccountMove.id
+    ).join(
+        LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id
+    ).filter(
+        AccountMove.ledger_id == ledger_id,
+        AccountMove.state == "posted",
+        AccountMove.date_l1 <= end_date,
+        LedgerAccount.ledger_id == ledger_id,
+    ).all()
+    result = []
+    for day_value, code, debit, credit in rows:
+        day = _date_of(day_value)
+        if day is None or code is None:
+            continue
+        result.append((day, code, to_decimal(debit), to_decimal(credit)))
+    return result
+
+
+def _group_rows(gl_rows: list, group: dict) -> list:
+    prefixes = group["codes"]
+    matched = [
+        (day, debit, credit)
+        for day, code, debit, credit in gl_rows
+        if any(code == prefix or code.startswith(prefix) for prefix in prefixes)
+    ]
+    matched.sort(key=lambda row: row[0])
+    return matched
+
+
+def _month_totals(gl_rows: list, groups: tuple, bounds_list: list) -> tuple:
+    """按月汇总各科目组期初/发生额借贷；返回 (每月汇总, 基线期末余额)。"""
+    group_series = []
+    baseline = {}
+    first_start = bounds_list[0][0]
+    for group in groups:
+        rows = _group_rows(gl_rows, group)
+        index = 0
+        opening_debit = _ZERO
+        opening_credit = _ZERO
+        while index < len(rows) and rows[index][0] < first_start:
+            opening_debit += rows[index][1]
+            opening_credit += rows[index][2]
+            index += 1
+        baseline[group["key"]] = _normal_net(group, opening_debit, opening_credit)
+        monthly = []
+        for _month_start, month_end in bounds_list:
+            month_debit = _ZERO
+            month_credit = _ZERO
+            while index < len(rows) and rows[index][0] <= month_end:
+                month_debit += rows[index][1]
+                month_credit += rows[index][2]
+                index += 1
+            monthly.append({
+                "opening_debit": opening_debit,
+                "opening_credit": opening_credit,
+                "debit": month_debit,
+                "credit": month_credit,
+            })
+            opening_debit += month_debit
+            opening_credit += month_credit
+        group_series.append(monthly)
+    per_month = []
+    for month_index in range(len(bounds_list)):
+        per_month.append({
+            group["key"]: group_series[group_index][month_index]
+            for group_index, group in enumerate(groups)
+        })
+    return per_month, baseline
+
+
+def _merge_anomaly(
+    store: dict,
+    item: dict,
+    month_key: str,
+    lifecycle: str,
+    anomaly_meta: dict,
+) -> None:
+    key = item["key"]
+    if key not in store:
+        meta = anomaly_meta.get(key)
+        first_item = item
+        first_month = None
+        if meta is not None:
+            first_item = meta["first_item"]
+            first_month = meta["first_anomaly_month"]
+        source_document = first_item.get("source_document")
+        if source_document is None:
+            source_document = {}
+        section = first_item.get("section")
+        store[key] = {
+            "key": key,
+            "section": section,
+            "section_label": SECTION_LABELS.get(section, section),
+            "category": first_item.get("category"),
+            "category_label": first_item.get("category_label"),
+            "root_cause": first_item.get("root_cause"),
+            "root_cause_label": first_item.get("root_cause_label"),
+            "source_document": source_document,
+            "first_anomaly_month": first_month,
+            "first_anomaly_date": _first_anomaly_date(first_item),
+            "first_anomaly": {
+                "expected_value": first_item.get("expected_value"),
+                "actual_value": first_item.get("actual_value"),
+                "actual_display": first_item.get("actual_display"),
+                "missing_actual": first_item.get("missing_actual"),
+                "difference_amount": first_item.get("difference_amount"),
+                "difference_direction": first_item.get("difference_direction"),
+                "difference_direction_label": first_item.get("difference_direction_label"),
+                "earliest_date": first_item.get("earliest_date"),
+                "basis": first_item.get("basis"),
+                "related_transactions": list(first_item.get("related_transactions", [])),
+                "related_vouchers": list(first_item.get("related_vouchers", [])),
+                "handling_entry": first_item.get("handling_entry"),
+            },
+            "status": "active",
+            "corrected_in_month": None,
+            "months": [],
+            "evidence_identity": first_item.get("evidence_identity", "independent"),
+        }
+    store[key]["months"].append({
+        "month": month_key,
+        "lifecycle": lifecycle,
+        "lifecycle_label": LIFECYCLE_LABELS.get(lifecycle, lifecycle),
+        "difference_amount": item.get("difference_amount"),
+        "difference_direction": item.get("difference_direction"),
+    })
+
+
+def replay_history(
+    db: Session,
+    account_id: int,
+    *,
+    start_month: Optional[str] = None,
+    end_month: Optional[str] = None,
+) -> dict[str, Any]:
+    """按月份回放历史账本，输出只读差异清单与每月期初/发生额/期末比较。"""
+    account, ledger = _account_ledger(db, account_id)
+    ledger_id = ledger.id if ledger is not None else None
+    earliest_day, latest_day = _business_day_bounds(db, account_id, ledger_id)
+    today = date.today()
+
+    if start_month is not None:
+        start = _parse_month(start_month)
+    elif earliest_day is not None:
+        start = (earliest_day.year, earliest_day.month)
+    else:
+        start = (today.year, today.month)
+    if end_month is not None:
+        end = _parse_month(end_month)
+    elif latest_day is not None:
+        end = (latest_day.year, latest_day.month)
+    else:
+        end = (today.year, today.month)
+    if start > end:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "开始月份不能晚于结束月份"},
+        )
+
+    earliest_month = (
+        (earliest_day.year, earliest_day.month)
+        if earliest_day is not None else start
+    )
+    internal_start = min(start, earliest_month)
+    internal_range = _month_range(internal_start, end)
+    if len(internal_range) > MAX_REPLAY_MONTHS:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={
+                "details": (
+                    f"回放月份范围过大（{len(internal_range)} 个月，"
+                    f"最多 {MAX_REPLAY_MONTHS} 个月），请缩短结束月份"
+                ),
+            },
+        )
+    output_start_key = _month_key(start[0], start[1])
+    ledger_view = {
+        "account_id": account.id,
+        "account_name": account.name,
+        "account_code": account.code,
+    }
+
+    bounds_list = [_month_bounds(year, month) for year, month in internal_range]
+    baseline_day = bounds_list[0][0] - timedelta(days=1)
+    baseline_result = reconcile(db, account_id, as_of=baseline_day)
+    gl_rows = _gl_posted_rows(db, ledger_id, bounds_list[-1][1])
+    per_month_totals, baseline_gl = _month_totals(gl_rows, BALANCE_GROUPS, bounds_list)
+
+    prev_expected = _expected_balances(baseline_result, baseline_gl)
+    prev_items_by_key = {
+        item["key"]: item for item in baseline_result["items"]
+        if item["status"] == ITEM_DIFFERENCE
+    }
+    prev_closing = baseline_gl
+
+    anomaly_meta: dict = {}
+    pending_first_seen: dict = {}
+    all_records = []
+
+    for index, (year, month) in enumerate(internal_range):
+        month_key = _month_key(year, month)
+        month_start, month_end = bounds_list[index]
+        result = reconcile(db, account_id, as_of=month_end)
+        all_items = result["items"]
+        diff_items = [
+            item for item in all_items if item["status"] == ITEM_DIFFERENCE
+        ]
+        pending_items = [
+            item for item in all_items if item["status"] == ITEM_PENDING
+        ]
+        current_by_key = {item["key"]: item for item in diff_items}
+        sets = _lifecycle_sets(current_by_key.keys(), prev_items_by_key.keys())
+
+        for key in sets["new"]:
+            if key not in anomaly_meta:
+                anomaly_meta[key] = {
+                    "first_anomaly_month": month_key,
+                    "first_item": current_by_key[key],
+                }
+        for key in sets["carried_over"]:
+            if key not in anomaly_meta:
+                anomaly_meta[key] = {
+                    "first_anomaly_month": None,
+                    "first_item": prev_items_by_key[key],
+                }
+        for key in sets["corrected"]:
+            if key not in anomaly_meta:
+                anomaly_meta[key] = {
+                    "first_anomaly_month": None,
+                    "first_item": prev_items_by_key[key],
+                }
+
+        month_active_items = []
+        for item in diff_items:
+            key = item["key"]
+            lifecycle = (
+                LIFECYCLE_NEW if key in sets["new"] else LIFECYCLE_CARRIED_OVER
+            )
+            meta = anomaly_meta[key]
+            previous_item = prev_items_by_key.get(key)
+            previous_amount = None
+            if previous_item is not None:
+                previous_amount = previous_item.get("difference_amount")
+            entry = dict(item)
+            entry["lifecycle"] = lifecycle
+            entry["lifecycle_label"] = LIFECYCLE_LABELS[lifecycle]
+            entry["first_anomaly_month"] = meta["first_anomaly_month"]
+            entry["first_anomaly_date"] = _first_anomaly_date(meta["first_item"])
+            entry["previous_difference_amount"] = (
+                previous_amount if lifecycle == LIFECYCLE_CARRIED_OVER else None
+            )
+            entry["difference_changed"] = bool(
+                lifecycle == LIFECYCLE_CARRIED_OVER
+                and previous_item is not None
+                and previous_amount != item.get("difference_amount")
+            )
+            month_active_items.append(entry)
+
+        previous_month_key = _month_key(*_add_months(year, month, -1))
+        month_corrected_items = []
+        for key in sets["corrected"]:
+            previous_item = prev_items_by_key[key]
+            meta = anomaly_meta[key]
+            entry = dict(previous_item)
+            entry["lifecycle"] = LIFECYCLE_CORRECTED
+            entry["lifecycle_label"] = LIFECYCLE_LABELS[LIFECYCLE_CORRECTED]
+            entry["first_anomaly_month"] = meta["first_anomaly_month"]
+            entry["first_anomaly_date"] = _first_anomaly_date(meta["first_item"])
+            entry["last_seen_month"] = previous_month_key
+            entry["corrected_in_month"] = month_key
+            month_corrected_items.append(entry)
+
+        month_pending_items = []
+        for item in pending_items:
+            key = item["key"]
+            if key not in pending_first_seen:
+                pending_first_seen[key] = month_key
+            entry = dict(item)
+            entry["first_seen_month"] = pending_first_seen[key]
+            month_pending_items.append(entry)
+
+        gl_closing = {
+            group["key"]: _closing_of(group, per_month_totals[index][group["key"]])
+            for group in BALANCE_GROUPS
+        }
+        expected_close = _expected_balances(result, gl_closing)
+        balance_rows = [
+            _balance_row(
+                group,
+                per_month_totals[index][group["key"]],
+                prev_expected[group["key"]],
+                expected_close[group["key"]],
+                prev_closing[group["key"]],
+            )
+            for group in BALANCE_GROUPS
+        ]
+        balance_differences = sum(
+            1 for row in balance_rows if row["has_difference"]
+        )
+        active_count = len(month_active_items)
+        pending_count = len(month_pending_items)
+        if active_count > 0 or balance_differences > 0:
+            month_status = STATUS_DIFFERENCES
+        elif pending_count > 0:
+            month_status = STATUS_NEEDS_REVIEW
+        else:
+            month_status = STATUS_PASSED
+
+        all_records.append({
+            "month": month_key,
+            "period": {
+                "start": month_start.isoformat(),
+                "end": month_end.isoformat(),
+            },
+            "status": month_status,
+            "summary": {
+                "new": len(sets["new"]),
+                "carried_over": len(sets["carried_over"]),
+                "corrected": len(sets["corrected"]),
+                "active_differences": active_count,
+                "balance_differences": balance_differences,
+                "pending": pending_count,
+            },
+            "balances": balance_rows,
+            "items": month_active_items,
+            "corrected_items": month_corrected_items,
+            "pending_items": month_pending_items,
+            "coverage": {
+                "sections": result["coverage"]["sections"],
+                "skipped": result["coverage"]["skipped"],
+            },
+        })
+
+        prev_items_by_key = current_by_key
+        prev_expected = expected_close
+        prev_closing = gl_closing
+
+    output_records = [
+        record for record in all_records if record["month"] >= output_start_key
+    ]
+
+    anomalies_by_key: dict = {}
+    for record in output_records:
+        for item in record["items"]:
+            _merge_anomaly(
+                anomalies_by_key, item, record["month"], item["lifecycle"], anomaly_meta)
+        for item in record["corrected_items"]:
+            _merge_anomaly(
+                anomalies_by_key, item, record["month"], LIFECYCLE_CORRECTED, anomaly_meta)
+    anomalies = list(anomalies_by_key.values())
+    for anomaly in anomalies:
+        last_row = anomaly["months"][-1]
+        if last_row["lifecycle"] == LIFECYCLE_CORRECTED:
+            anomaly["status"] = "corrected"
+            anomaly["corrected_in_month"] = last_row["month"]
+        else:
+            anomaly["status"] = "active"
+            anomaly["corrected_in_month"] = None
+
+    by_section = {}
+    for section_key in SECTION_KEYS:
+        section_anomalies = [
+            anomaly for anomaly in anomalies if anomaly["section"] == section_key
+        ]
+        by_section[section_key] = {
+            "label": SECTION_LABELS[section_key],
+            "anomalies": len(section_anomalies),
+            "active": sum(
+                1 for anomaly in section_anomalies
+                if anomaly["status"] == "active"
+            ),
+            "corrected": sum(
+                1 for anomaly in section_anomalies
+                if anomaly["status"] == "corrected"
+            ),
+        }
+    by_direction = {DIRECTION_OVERSTATED: 0, DIRECTION_UNDERSTATED: 0}
+    for anomaly in anomalies:
+        direction = anomaly["first_anomaly"].get("difference_direction")
+        if direction in by_direction:
+            by_direction[direction] += 1
+
+    if anomalies or any(
+        record["status"] == STATUS_DIFFERENCES for record in output_records
+    ):
+        overall_status = STATUS_DIFFERENCES
+    elif any(
+        record["status"] == STATUS_NEEDS_REVIEW for record in output_records
+    ):
+        overall_status = STATUS_NEEDS_REVIEW
+    else:
+        overall_status = STATUS_PASSED
+
+    summary = {
+        "months": len(output_records),
+        "months_with_differences": sum(
+            1 for record in output_records
+            if record["status"] == STATUS_DIFFERENCES
+        ),
+        "months_with_pending": sum(
+            1 for record in output_records
+            if record["summary"]["pending"] > 0
+        ),
+        "new": sum(record["summary"]["new"] for record in output_records),
+        "carried_over": sum(
+            record["summary"]["carried_over"] for record in output_records),
+        "corrected": sum(
+            record["summary"]["corrected"] for record in output_records),
+        "anomalies": len(anomalies),
+        "active_anomalies": sum(
+            1 for anomaly in anomalies if anomaly["status"] == "active"),
+        "corrected_anomalies": sum(
+            1 for anomaly in anomalies if anomaly["status"] == "corrected"),
+        "by_section": by_section,
+        "by_direction": by_direction,
+    }
+
+    period = {
+        "start_month": output_records[0]["month"] if output_records else None,
+        "end_month": output_records[-1]["month"] if output_records else None,
+        "months": [record["month"] for record in output_records],
+        "replayed_from_month": all_records[0]["month"] if all_records else None,
+        "replayed_through_month": all_records[-1]["month"] if all_records else None,
+    }
+
+    return {
+        "check": CHECK_NAME,
+        "check_label": CHECK_LABEL,
+        "read_only": True,
+        "writes": [],
+        **observation_brief(),
+        "status": overall_status,
+        "ledger": ledger_view,
+        "period": period,
+        "scope": (
+            "按月份回放历史账本：每月以当月末为截止日重放跨单据独立核对，"
+            "按原单定位首次异常并区分当期新增、历史结转与已更正；"
+            "还原当时有效的记录，不把后续月份的退款或更正倒算到上月；"
+            "每月比较期初、发生额与期末；清单只读，不改业务数据与报表原值。"
+        ),
+        "summary": summary,
+        "months": output_records,
+        "anomalies": anomalies,
+        "coverage": {
+            "months_scanned": len(all_records),
+            "months_output": len(output_records),
+            "note": (
+                "从最早业务月份起逐月重放，输出可限定起止月份；"
+                "每月期初承接上月末，期末 = 期初 + 发生额；"
+                "总账实际数对比独立依据推导的应有数，期初与发生额差异同样列出；"
+                "期初承接与期末加总校验同源，标 self_evident，不计入独立验证。"
+            ),
+        },
+        "ai_instruction": (
+            "观察期（试运行）只报告，不显示全量通过；清单只读，不自动修改业务数据。"
+            "status=passed 只表示本次回放范围各月相符；"
+            "differences_found 表示历史月份存在已证实差异或本月存在更正影响；"
+            "needs_review 表示只有待核事项。按 anomalies 的原单入口定位首次异常，"
+            "lifecycle=new 为当期新增、carried_over 为历史结转、corrected 为已更正；"
+            "已更正的差异只在后续月份消失，不回改此前月份；真实更正走正式业务接口。"
+        ),
+    }

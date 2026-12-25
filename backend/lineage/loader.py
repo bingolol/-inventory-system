@@ -76,6 +76,8 @@ DECLARATION_MODULES: tuple[str, ...] = (
     "crud.finance.tax_declarations",
     "services.report_statements",
     "services.accounts",
+    "commands.pre_commit_snapshot",
+    "commands.reconciliation_summary",
     "services.expense_payment_allocations",
     "services.personal_advance_link",
     "services.taxpayer_history",
@@ -83,6 +85,7 @@ DECLARATION_MODULES: tuple[str, ...] = (
     "services.bank_balance",
     # 路由与政策层
     "routers.bank_reconcile",
+    "routers.independent_reconciliation",
     "routers.export",
     "routers.fixed_assets",
     "routers.inventory",

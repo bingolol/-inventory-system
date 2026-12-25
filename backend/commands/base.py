@@ -16,6 +16,7 @@ from typing import Any, ClassVar, Dict, Optional, Type
 from errors import BusinessError, ErrorCode
 
 from .contract import assert_declared, write_audit
+import commands.pre_commit_guard  # noqa: F401 - 导入即向 uow 注册提交前检查
 
 _logger = logging.getLogger("inventory")
 

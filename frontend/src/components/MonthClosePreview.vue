@@ -46,6 +46,9 @@
         </ul>
       </div>
 
+      <!-- 与报表页、助手同一份核对结果（四行分项，只读） -->
+      <ReconciliationChecks :summary="preview.reconciliation" />
+
       <div v-if="qualificationNote" class="mcp-section">
         <div class="mcp-section-title">所得税资格</div>
         <div class="mcp-hint">{{ qualificationNote }}</div>
@@ -97,6 +100,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import financeApi from '../api/finance'
 import { useEnumsStore } from '../stores/enums'
+import ReconciliationChecks from './ReconciliationChecks.vue'
 
 const props = defineProps({
   period: { type: String, default: '' },

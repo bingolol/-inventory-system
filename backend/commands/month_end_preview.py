@@ -36,9 +36,16 @@ from errors import BusinessError, ErrorCode
 from commands.month_end import (
     BANK_RECONCILIATION_SOURCE,
     collect_unclosed_project_costs,
+    evaluate_month_end_release,
     read_bank_reconciliation_status,
 )
 from commands.month_end_pending import collect_pending_items
+from commands.reconciliation_summary import (
+    build_business_check,
+    build_reconciliation_summary,
+    degraded_reconciliation_summary,
+)
+from utils.period import period_end_date
 
 SOURCE_UNCLOSED = "commands.month_end.collect_unclosed_project_costs"
 SOURCE_TAX_ENGINE = "engine_income_tax.IncomeTaxEngine.calculate"
@@ -46,6 +53,9 @@ SOURCE_PNL_BALANCES = "engine_period_close.PeriodCloseEngine.list_subaccount_bal
 SOURCE_BANK_REC = BANK_RECONCILIATION_SOURCE
 SOURCE_CLOSED_STATE = "services.accounting_periods.is_period_closed（月结状态唯一判据）"
 SOURCE_PENDING = "commands.month_end_pending.collect_pending_items"
+SOURCE_RECONCILIATION = "commands.reconciliation_summary.build_reconciliation_summary"
+SOURCE_RELEASE_CHECK = (
+    "commands.month_end.evaluate_month_end_release（与执行、强制重算共用放行核对）")
 
 # 阻断项 code 用现有错误码语义组织，不在预检引入新错误码
 _BLOCKER_BANK_UNCONFIRMED = ErrorCode.VALIDATION_ERROR
@@ -109,6 +119,11 @@ def _closed_state(db: Any, account_id: int, period: str) -> dict:
                  if closed else "本属期尚未月结"),
         "source": SOURCE_CLOSED_STATE,
     }
+
+
+def read_closed_state(db: Any, account_id: int, period: str) -> dict:
+    """执行响应与只读预检共用的月结状态读数（同一形状、同一判据来源）。"""
+    return _closed_state(db, account_id, period)
 
 
 def _projected_income_tax(db: Any, account_id: int, period: str):
@@ -319,7 +334,8 @@ def preview_month_close(db: Any, account_id: int, period: str,
 
     返回 dict 键：period / account_id / readonly / can_close / blockers /
     qualification / projected_income_tax / projected_pnl_carry /
-    unclosed_projects / bank_reconciliation / sources。
+    unclosed_projects / bank_reconciliation / reconciliation / sources。
+    reconciliation 与报表页、助手读同一份核对结果（commands.reconciliation_summary）。
     can_close 仅在没有任何阻断项时为 True；待核/阻断一律 False，不伪装通过。
 
     数据库本身异常（无表/锁定等 OperationalError）也返回阻断包而不是抛异常，
@@ -368,7 +384,9 @@ def preview_month_close(db: Any, account_id: int, period: str,
                 "amount_known_total": None, "amount_unknown_count": None,
                 "coverage_gaps": [], "note": message,
             },
-            "sources": ["database（异常账态降级：各块读数不可用）"],
+            "reconciliation": degraded_reconciliation_summary(period, message),
+            "sources": ["database（异常账态降级：各块读数不可用）",
+                        SOURCE_RECONCILIATION],
         }
 
 
@@ -393,8 +411,18 @@ def _build_preview(db: Any, account_id: int, period: str,
     closed_state = _closed_state(db, account_id, period)
     pending = collect_pending_items(db, account_id, period, bank_info)
 
-    blockers = bank_blockers + tax_blockers + pnl_blockers + unclosed_blockers
-    return {
+    # 放行核对（与执行、强制重算共用同一判断）：业务核对只算一次，再传给
+    # 报表页共用的核对结果，避免同一请求重复核对；银行对账由 bank_blockers
+    # 按 BR-12 既有门禁表达，不在放行核对里重复列同一原因。
+    business = build_business_check(
+        db, account_id, as_of_date=period_end_date(period), period=period)
+    release = evaluate_month_end_release(
+        db, account_id, period, business=business)
+    release_blockers = release["blockers"]
+
+    blockers = (bank_blockers + tax_blockers + pnl_blockers + unclosed_blockers
+                + release_blockers)
+    preview = {
         "period": period,
         "account_id": account_id,
         "readonly": True,
@@ -416,5 +444,14 @@ def _build_preview(db: Any, account_id: int, period: str,
             SOURCE_BANK_REC,
             SOURCE_CLOSED_STATE,
             SOURCE_PENDING,
+            SOURCE_RECONCILIATION + "（与报表页、助手共用的核对结果）",
+            SOURCE_RELEASE_CHECK,
         ],
     }
+    # 核对结果与报表页、助手同源：传入本预检包与已算好的业务核对，避免重复计算与递归。
+    preview["reconciliation"] = build_reconciliation_summary(
+        db, account_id, as_of_date=period_end_date(period), period=period,
+        month_end_preview=preview,
+        precomputed_business=business,
+    )
+    return preview

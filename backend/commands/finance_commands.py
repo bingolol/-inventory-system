@@ -603,9 +603,50 @@ class DeleteCashFlowTransactionHandler(CommandHandler):
 # 6. ReverseJournal — 通用凭证冲红命令（统一入口）
 # ═══════════════════════════════════════════════════════════
 
+def _reverse_journal_date(cmd, db):
+    """凭证冲红的实际入账日期：默认按原凭证日期纳入月结闸门。
+
+    已冲红或找不到可冲原凭证时返回 None（原样重试由 Handler 幂等返回，不因后来
+    月结被拒）；显式 reversal_date 时以它为准；force 语义与 reverse_journal 一致。
+    """
+    if cmd.reversal_date:
+        return cmd.reversal_date
+    from services.accounting_periods import get_ledger
+    from models_finance import AccountMove
+    ledger = get_ledger(db, cmd.account_id)
+    if ledger is None:
+        return None
+    existing_reversal = db.query(AccountMove).filter(
+        AccountMove.ledger_id == ledger.id,
+        AccountMove.source_type == cmd.source_type,
+        AccountMove.source_id == cmd.source_id,
+        AccountMove.is_reversal == True,
+    ).order_by(AccountMove.id.desc()).first()
+    orig_query = db.query(AccountMove).filter(
+        AccountMove.ledger_id == ledger.id,
+        AccountMove.source_type == cmd.source_type,
+        AccountMove.source_id == cmd.source_id,
+        AccountMove.is_reversal == False,
+    )
+    if cmd.force:
+        original = orig_query.order_by(AccountMove.id.desc()).first()
+        if original is None:
+            return None
+        if existing_reversal is not None and existing_reversal.id > original.id:
+            return None
+        return original.date_l1
+    if existing_reversal is not None:
+        return None
+    original = orig_query.first()
+    if original is None:
+        return None
+    return original.date_l1
+
+
 @dataclass
 class ReverseJournal(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _reverse_journal_date  # 按原凭证日期过月结闸门，已结账月份不直接回写
+    period_closed_action = "红冲凭证"
     """通用凭证冲红命令
 
     包装 finance_integration.reverse_journal 为统一 Command 入口。

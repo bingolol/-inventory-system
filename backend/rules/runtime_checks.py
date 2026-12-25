@@ -20,7 +20,7 @@ context 字段说明(按规则):
     AS-06: invoice_id(校验红字发票金额为负)
     AS-07: asset_id(校验处置凭证用了6301/6701)
 """
-from typing import List, Any
+from typing import List, Any, Optional
 from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy.orm import Session
 from .dsl import RuleViolation
@@ -772,6 +772,72 @@ RUNTIME_CHECKS = {
     "AS-15": check_as15,
 }
 
+# 写入提交前检查（#481）：不新增 AS-XX 规则编号，复用同一入口与违规结构；
+# 只核对本次事务受影响对象及关联记录，不加入 RUNTIME_CHECKS（那 8 条是会计规则全集）。
+PRE_COMMIT_RULE_ID = "PRE_COMMIT"
+
+
+def check_pre_commit(db: Session, context: dict) -> List[RuleViolation]:
+    """写入提交前检查：按受影响对象做局部核对，返回违规列表。
+
+    context:
+    - affected: 本次事务受影响对象范围（services.pre_commit_checks.build_affected）
+    检查自身异常按违规返回（宁可回滚，不放行未核完的写入）。
+    """
+    affected = context.get("affected")
+    if not affected:
+        return []
+    snapshot = context.get("snapshot")
+    if snapshot is None:
+        return [_make_violation(
+            PRE_COMMIT_RULE_ID,
+            "提交前检查缺少受影响对象 L4 快照，无法核对库存与银行余额",
+            fix_hint="提交前检查由 commands/pre_commit_guard.py 读取受影响对象 L4 快照后传入",
+            detail={"error": "MissingSnapshot"},
+        )]
+    try:
+        from services.pre_commit_checks import collect_violations
+        return collect_violations(db, affected, snapshot=snapshot)
+    except Exception as e:
+        return [_make_violation(
+            PRE_COMMIT_RULE_ID,
+            f"提交前检查执行失败，无法确认写入结果: {e}",
+            fix_hint=f"检查 services.pre_commit_checks 实现: {type(e).__name__}",
+            detail={"error": type(e).__name__},
+        )]
+
+
+def enforce_pre_commit(db: Session, affected: dict, snapshot: Optional[dict] = None) -> None:
+    """写入提交前检查拦截入口：有违规抛 BusinessError(RULE_VIOLATION)。
+
+    由 uow 最外层在 commit 前调用；抛错后由 uow 整笔回滚并记录拒绝原因。
+    """
+    violations = validate_rules_runtime(
+        db, PRE_COMMIT_RULE_ID, {"affected": affected, "snapshot": snapshot})
+    if not violations:
+        return
+    summary = "; ".join(f"[{v.rule_id}] {v.message}" for v in violations)
+    raise BusinessError(
+        ErrorCode.RULE_VIOLATION,
+        data={
+            "details": f"写入提交前检查未通过，整笔回滚：{summary}",
+            "violations": [
+                {
+                    "rule_id": v.rule_id,
+                    "rule_name": v.rule_name,
+                    "severity": v.severity,
+                    "message": v.message,
+                    "fix_hint": v.fix_hint,
+                    "field": v.field,
+                    "detail": v.detail,
+                }
+                for v in violations
+            ],
+            "stage": "pre_commit",
+            "affected_scope": affected,
+        },
+    )
+
 
 def validate_rules_runtime(db: Session, rule_id: str, context: dict) -> List[RuleViolation]:
     """运行时校验指定规则
@@ -792,6 +858,8 @@ def validate_rules_runtime(db: Session, rule_id: str, context: dict) -> List[Rul
         # 校验发票三段平衡
         vs = validate_rules_runtime(db, "AS-02", {"invoice_id": 456})
     """
+    if rule_id == PRE_COMMIT_RULE_ID:
+        return check_pre_commit(db, context)
     check_fn = RUNTIME_CHECKS.get(rule_id)
     if not check_fn:
         return [RuleViolation(

@@ -32,7 +32,7 @@ from commands.orders import CreateInvoice, ReturnOrder, ReverseInvoice
 from services.report_statements import read_income_statement
 from errors import BusinessError
 from factories import make_product
-from models import Account, Invoice, InvoiceItem, PurchaseItem, PurchaseOrder, SaleOrder, StockMove
+from models import Account, Invoice, InvoiceItem, PurchaseItem, PurchaseOrder, SaleOrder, StockMove, Supplier
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from services.taxpayer_history import record_type_change
 from utils import Q2
@@ -228,6 +228,9 @@ def _build_book(db):
                       sale_price=Decimal("20"))
     p3 = make_product(db, account_id=ACCOUNT_ID, purchase_price=Decimal("10"),
                       sale_price=Decimal("20"))
+    # 供应商主数据与发票对方名称一致：月结放行核对按供应商核对分户应付余额，
+    # 无供应商主数据时采购单无供应商归属、总账应付分户挂在 #0 上会被判为未解释差异。
+    db.add(Supplier(account_id=ACCOUNT_ID, name="测试供应商"))
     db.commit()
 
     # ── 2026-01 一般纳税人 ──
