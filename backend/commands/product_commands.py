@@ -17,8 +17,8 @@ from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.base import log_op, get_or_create_inventory
 from errors import BusinessError, ErrorCode, legal_values_text
-from utils import normalize_business_key
-from utils.price import line_amount_from
+from utils import Q2, normalize_business_key
+from utils.price import ROUND_HALF_UP, line_amount_from
 from engine_inventory import InventoryEngine
 from lineage import writes, reads
 from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_CODES, NON_OPERATING_EXPENSES,
@@ -407,6 +407,7 @@ class AdjustInventoryHandler(CommandHandler):
                     operator=cmd.operator,
                     move_date=move_date,
                 )
+                value = line_amount_from(abs(delta), unit_cost)
             else:
                 engine.outbound(
                     account_id=cmd.account_id, product_id=cmd.product_id,
@@ -414,9 +415,21 @@ class AdjustInventoryHandler(CommandHandler):
                     source_id=adj_id, operator=cmd.operator,
                     move_date=move_date,
                 )
+                # 盘亏凭证金额取盘亏出库流水锁定的结转成本（清空库存时为剩余可结转成本）
+                loss_move = db.query(models.StockMove).filter(
+                    models.StockMove.account_id == cmd.account_id,
+                    models.StockMove.product_id == cmd.product_id,
+                    models.StockMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
+                    models.StockMove.source_id == adj_id,
+                ).order_by(models.StockMove.id.desc()).first()
+                if loss_move is None or loss_move.total_cost_l2 is None:
+                    raise BusinessError(
+                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                        data={"field": "StockMove.total_cost_l2", "field_label": "盘亏出库结转成本"},
+                    )
+                value = Decimal(str(loss_move.total_cost_l2)).quantize(Q2, rounding=ROUND_HALF_UP)
 
             # 3a. 过账：未审批先挂 1901 待处理财产损溢（#72）
-            value = line_amount_from(abs(delta), unit_cost)
             if value > 0:
                 from finance_integration import post_journal
                 journal_date = cmd.adjust_date
