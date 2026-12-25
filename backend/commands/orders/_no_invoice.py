@@ -17,7 +17,7 @@ from typing import Any, List, Optional
 
 import models
 from commands import idempotency
-from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.base import Command, CommandHandler, register
 from commands.contract import CommandContract, IdempotencyDecl
 from crud.base import log_op
 from crud.products import get_product
@@ -135,7 +135,8 @@ def _require_separate_company_payment(data: NoInvoicePurchaseCreate) -> None:
 
 @dataclass(kw_only=True)
 class CreateNoInvoicePurchase(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = "data.business_date"
+    period_closed_action = "新增采购"
     data: NoInvoicePurchaseCreate = None
 
     contract = CommandContract(

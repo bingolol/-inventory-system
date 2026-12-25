@@ -117,6 +117,11 @@ def _closed_state(db: Any, account_id: int, period: str) -> dict:
     }
 
 
+def read_closed_state(db: Any, account_id: int, period: str) -> dict:
+    """执行响应与只读预检共用的月结状态读数（同一形状、同一判据来源）。"""
+    return _closed_state(db, account_id, period)
+
+
 def _projected_income_tax(db: Any, account_id: int, period: str):
     """资格状态 + 预计计提：全部取自 IncomeTaxEngine.calculate，不另判优惠。
 

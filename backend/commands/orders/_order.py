@@ -35,6 +35,14 @@ def _load_order(db, account_id, order_type, order_id):
     return order, label
 
 
+def _order_business_date(cmd, db):
+    """订单取消/恢复/到期确认的实际入账日期：取原单业务日期（冲销与入账都记回原月）。"""
+    if cmd.order_type not in ("sale", "purchase"):
+        return None
+    order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+    return order.sale_date_l1 if cmd.order_type == "sale" else order.purchase_date_l1
+
+
 def _guard_manual_status_write(order, amount_status):
     """#83：挂起状态只能由系统按未来业务日期判定，恢复只能走到期确认命令。
 
@@ -70,7 +78,8 @@ def _guard_manual_status_write(order, amount_status):
 
 @dataclass(kw_only=True)
 class CreateOrder(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = "business_date"
+    period_closed_action = "新增订单"
     order_type: str  # "sale" | "purchase"
     # sale fields
     customer_id: Optional[int] = None
@@ -145,7 +154,8 @@ class CreateOrderHandler(CommandHandler):
 
 @dataclass
 class CancelOrder(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _order_business_date
+    period_closed_action = "取消订单"
     order_type: str
     order_id: int = 0
 
@@ -260,17 +270,18 @@ class DeleteOrderHandler(CommandHandler):
 # 5. UpdateOrderItems — 更新订单明细（全量替换）
 # ═══════════════════════════════════════════════════════════
 
-def _sale_edit_date(cmd, db):
-    if cmd.order_type == "sale" and cmd.items:
-        order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
-        return order.sale_date_l1
-    return None
+def _order_edit_date(cmd, db):
+    """改明细（含空明细作废形态）与采购状态变更都会冲销/重记原月凭证，按原单日期受期间锁管。"""
+    if cmd.order_type not in ("sale", "purchase"):
+        return None
+    order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+    return order.sale_date_l1 if cmd.order_type == "sale" else order.purchase_date_l1
 
 
 @dataclass(kw_only=True)
 class UpdateOrderItems(Command):
-    business_date_field = _sale_edit_date
-    period_closed_action = "修改销售单明细"
+    business_date_field = _order_edit_date
+    period_closed_action = "修改订单明细"
     order_type: str
     order_id: int = 0
     items: List[dict]
@@ -323,9 +334,22 @@ class UpdateOrderItemsHandler(CommandHandler):
 # 6. UpdateOrderFields — 更新订单普通字段
 # ═══════════════════════════════════════════════════════════
 
+def _order_fields_date(cmd, db):
+    """采购单状态变更会补记或冲销原月凭证；只改备注等不写账的字段不受期间锁约束。"""
+    if cmd.order_type != "purchase" or not cmd.status:
+        return None
+    order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+    if cmd.status == order.status:
+        return None
+    if order.status == OrderStatus.COMPLETED or cmd.status == OrderStatus.COMPLETED:
+        return order.purchase_date_l1
+    return None
+
+
 @dataclass
 class UpdateOrderFields(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _order_fields_date
+    period_closed_action = "修改采购单状态"
     order_type: str
     order_id: int = 0
     # sale fields
@@ -375,7 +399,8 @@ class UpdateOrderFieldsHandler(CommandHandler):
 
 @dataclass
 class RestoreOrder(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _order_business_date
+    period_closed_action = "恢复订单"
     order_type: str
     order_id: int = 0
 
@@ -414,7 +439,8 @@ class RestoreOrderHandler(CommandHandler):
 
 @dataclass
 class ConfirmSuspendedOrder(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _order_business_date
+    period_closed_action = "确认挂起订单"
     order_type: str
     order_id: int = 0
 

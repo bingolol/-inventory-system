@@ -8,6 +8,8 @@ from utils.price import ROUND_HALF_UP
 from typing import Any, Optional
 
 from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from .confirmation import ConfirmationDecl
+from .contract import AuditRecord, CommandContract, ValidationCheck
 from crud.base import log_op
 from engine_period_close import PeriodCloseEngine
 from engine_tax import TaxAccrualEngine
@@ -321,6 +323,9 @@ class MonthEndCloseHandler(CommandHandler):
         # force=True 时冲红旧 period_close/year_close 凭证后重做(用于补录附加税后重算)
         close_result = orch.close_period(cmd.period, force=cmd.force)
         result["period_close"] = close_result
+        # 执行响应与预览共用同一份月结状态读数（无损益月份也会关闭期间）
+        from commands.month_end_preview import read_closed_state
+        result["closed_state"] = read_closed_state(db, cmd.account_id, cmd.period)
 
         # ── 月结后自动税务核对（必须在日志 flush 前执行）──
         check_engine = TaxCheckEngine(db, cmd.account_id)
@@ -336,4 +341,72 @@ class MonthEndCloseHandler(CommandHandler):
              operator=cmd.operator)
         db.flush()
 
+        return result
+
+
+# ═══════════════════════════════════════════════════════════
+# 反月结 — 有审计记录的期间重开
+# ═══════════════════════════════════════════════════════════
+
+def _require_reopen_period(cmd: "ReopenPeriod", db: Any) -> None:
+    from utils.period import validate_period
+    validate_period(cmd.period)
+
+
+def _require_reopen_reason(cmd: "ReopenPeriod", db: Any) -> None:
+    if not (cmd.reason or "").strip():
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "反月结必须填写原因（审计会记录谁在何时为何反月结）",
+                  "field": "reason"},
+            ai_instruction="STOP_RETRYING. 先问用户为什么要反月结，再带原因重试。",
+        )
+
+
+def _reopen_audit(cmd: "ReopenPeriod", db: Any, result: dict) -> tuple:
+    reversed_text = "、".join(
+        f"#{item['reversal_id']}（冲原 #{item['original_id']}）"
+        for item in result["reversed_vouchers"]
+    ) or "无"
+    reason = cmd.reason.strip()
+    return (AuditRecord(
+        operation="reopen",
+        entity_type="accounting_period",
+        entity_id=result["account_period_id"],
+        detail=f"反月结 {cmd.period}：原因={reason}；冲红结转凭证={reversed_text}",
+        business_source={
+            "period": cmd.period,
+            "reason": reason,
+            "reversed_vouchers": result["reversed_vouchers"],
+        },
+    ),)
+
+
+@dataclass(kw_only=True)
+class ReopenPeriod(Command):
+    """反月结：冲红本期结转/年结凭证并恢复未月结，必须写明原因并留审计记录。
+
+    普通更正（取消、红冲、补期初）在已月结月份由 dispatch 月结闸门拒绝；
+    需要回写原月时只能先走本命令重开期间，更正后再重新月结。
+    """
+    business_date_field = NO_BUSINESS_DATE  # 期间状态操作自身，与 MonthEndClose 同口径
+    period: str = ""      # YYYY-MM
+    reason: str = ""      # 反月结原因（必填，写入审计）
+
+    contract = CommandContract(
+        validation=(
+            ValidationCheck("period_format", _require_reopen_period),
+            ValidationCheck("reason_required", _require_reopen_reason),
+        ),
+        audit=_reopen_audit,
+        confirmation=ConfirmationDecl(summary="反月结 {period}（原因：{reason}）"),
+    )
+
+
+@register(ReopenPeriod)
+class ReopenPeriodHandler(CommandHandler):
+    def handle(self, cmd: ReopenPeriod, db: Any) -> Any:
+        from services.accounting_periods import reopen_period
+        result = reopen_period(db, cmd.account_id, cmd.period)
+        result["reason"] = cmd.reason.strip()
         return result

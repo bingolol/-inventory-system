@@ -386,9 +386,24 @@ def _reject_accounting_field_update(update_data: dict) -> None:
         )
 
 
+def _expense_business_date(cmd, db):
+    """费用红冲的实际入账日期：冲红凭证记回原费用日期所在月。
+
+    费用不存在或已冲红时不取日期（闸门放行，由 Handler 报各自的明确错误，不写账）。
+    """
+    expense = db.query(Expense).filter(
+        Expense.id == cmd.expense_id,
+        Expense.account_id == cmd.account_id,
+    ).first()
+    if expense is None or getattr(expense, "is_reversed", False):
+        return None
+    return expense.expense_date_l1
+
+
 @dataclass
 class ReverseExpense(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _expense_business_date
+    period_closed_action = "红冲费用"
     expense_id: Optional[int] = None
 
 
@@ -1349,9 +1364,25 @@ class CreatePaymentHandler(CommandHandler):
             changes=changes,success=True).to_dict()
 
 
+def _payment_reverse_date(cmd, db):
+    """付款红冲的实际入账日期：冲红记录记回原付款日期所在月。
+
+    找不到原付款或已冲红时不取日期：原样重试返回首次冲红结果，不因后来月结被拒。
+    """
+    payment = db.query(Payment).filter(
+        Payment.id == cmd.payment_id,
+        Payment.account_id == cmd.account_id,
+    ).first()
+    if (payment is None or to_decimal(payment.amount_l1) <= 0
+            or payment_is_reversed(db, payment)):
+        return None
+    return payment.payment_date_l1
+
+
 @dataclass
 class ReversePayment(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _payment_reverse_date
+    period_closed_action = "红冲付款"
     payment_id: Optional[int] = None
 
 
@@ -1626,9 +1657,25 @@ class CreateReceiptHandler(CommandHandler):
             changes={"cash": {"amount": f"+{data.amount}"}},success=True).to_dict()
 
 
+def _receipt_reverse_date(cmd, db):
+    """收款红冲的实际入账日期：冲红记录记回原收款日期所在月。
+
+    找不到原收款或已冲红时不取日期：原样重试返回首次冲红结果，不因后来月结被拒。
+    """
+    receipt = db.query(Receipt).filter(
+        Receipt.id == cmd.receipt_id,
+        Receipt.account_id == cmd.account_id,
+    ).first()
+    if (receipt is None or to_decimal(receipt.amount_l1) <= 0
+            or receipt_is_reversed(db, receipt)):
+        return None
+    return receipt.receipt_date_l1
+
+
 @dataclass
 class ReverseReceipt(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _receipt_reverse_date
+    period_closed_action = "红冲收款"
     receipt_id: Optional[int] = None
 
 

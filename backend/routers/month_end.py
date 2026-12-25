@@ -1,4 +1,4 @@
-"""月结 API — POST /api/finance/month-close（执行）+ GET /api/finance/month-close/preview（只读预检）"""
+"""月结 API — POST /api/finance/month-close（执行）+ POST /api/finance/month-close/reopen（反月结）+ GET /api/finance/month-close/preview（只读预检）"""
 
 from fastapi import APIRouter, Body, Depends, Query
 from fastapi.exceptions import RequestValidationError
@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from account_dep import get_account_id, get_operator
 from commands.base import dispatch
-from commands.month_end import MonthEndClose
+from commands.month_end import MonthEndClose, ReopenPeriod
 from commands.month_end_preview import preview_month_close
 from services.finance_entry import build_month_end
 
@@ -31,6 +31,27 @@ def month_end_close(
         require_confirm=request.require_confirm,
     ), db)
     return result
+
+
+class MonthReopenBody(BaseModel):
+    """反月结请求：属期格式与原因必填由命令契约校验，报错口径与命令层一致。"""
+    period: str
+    reason: str = ""
+
+
+@router.post("/month-close/reopen")
+def month_end_reopen(
+    body: MonthReopenBody = Body(...),
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    return dispatch(ReopenPeriod(
+        account_id=account_id,
+        operator=operator,
+        period=body.period,
+        reason=body.reason,
+    ), db)
 
 
 class MonthEndPreviewQuery(BaseModel):
