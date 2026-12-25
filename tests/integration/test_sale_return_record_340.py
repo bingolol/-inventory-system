@@ -187,28 +187,25 @@ def _stock_qty(db, product):
         Inventory.product_id == product).one().quantity_l4
 
 
-def test_同一销售单先退货再整单取消两条反向流水都写出(client, db):
-    """退货与整单取消共用 sale_order_reversal 族，幂等键不能互相吃掉对方。"""
+def test_同一销售单先退货后整单取消被拒且退货反向流水保留(client, db):
+    """#466：已有有效退货的单据不得整单取消，退货那条反向流水与库存保持原样。"""
     _switch_to_general(client)
     product, order_id = _make_sale_order(client)
     _return(client, order_id, product, 1, '先退货')
     cancelled = client.post(f'/api/sales/{order_id}/cancel', headers=_headers())
-    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.status_code == 409, cancelled.text
+    assert cancelled.json()['error']['code'] == 'ORDER_CANCEL_HAS_PARTIAL_RETURNS'
 
     db.expire_all()
     reversals = _reversals(db, product)
-    assert len(reversals) == 2, (
-        f"退货与整单取消应各写一条反向流水，实际 {len(reversals)} 条："
+    assert len(reversals) == 1, (
+        f"被拒的整单取消不应写反向流水，实际 {len(reversals)} 条："
         f"{[(m.source_id, str(m.quantity_l1)) for m in reversals]}")
-    by_qty = {int(m.quantity_l1): m for m in reversals}
-    assert set(by_qty) == {1, 3}, by_qty.keys()
-    # 退货那条带冲红起因来源；取消没有独立起因单据，两列都为空
-    assert by_qty[1].cause_source_type == 'sale_return'
-    assert by_qty[1].cause_source_id is not None
-    assert by_qty[3].cause_source_type is None
-    assert by_qty[3].cause_source_id is None
-    # 两条都真的回补了库存：期初 100 − 出库 3 + 退货 1 + 取消 3
-    assert _stock_qty(db, product) == 101
+    assert int(reversals[0].quantity_l1) == 1
+    assert reversals[0].cause_source_type == 'sale_return'
+    assert reversals[0].cause_source_id is not None
+    # 期初 100 − 出库 3 + 退货 1，整单取消被拒不回补
+    assert _stock_qty(db, product) == 98
 
 
 def test_取消一张单后另一张单退货的反向流水不被静默跳过(client, db):

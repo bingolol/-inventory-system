@@ -152,6 +152,8 @@ class PaymentStatus:
     UNPAID = "unpaid"
     PENDING = "pending"
     PARTIAL = "partial"
+    # 存在退货但退货金额无法核对（#477）：不按原单总额继续付款或催款
+    NEEDS_REVIEW = "needs_review"
 
 
 class PaymentMethod:
@@ -1129,6 +1131,7 @@ ENUM_LABELS = {
         PaymentStatus.UNPAID: "未支付",
         PaymentStatus.PENDING: "待确认",
         PaymentStatus.PARTIAL: "部分支付",
+        PaymentStatus.NEEDS_REVIEW: "待核",
     },
     "payment_method": {
         PaymentMethod.COMPANY: "公司",

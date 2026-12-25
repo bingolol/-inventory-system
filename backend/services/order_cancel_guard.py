@@ -1,0 +1,332 @@
+"""带有效收付款或有效退货的单据取消守卫（#462 / #466 / BR-6）。
+
+整单取消会按原单数量回退库存并冲红订单凭证，但不会逐笔冲红收款/付款凭证，
+也不会扣除已经过账的退货。取消前先做只读检查：
+- 销售单还有未冲销的有效收款、采购单还有未冲销的有效付款：拒绝取消，列出关联款项与冲销入口；
+- 单据已有有效退货（部分或全部，含退货单与红字发票实物退货）：拒绝取消；部分退货提示
+  未退部分按退货流程处理，全部退货提示不能再整单取消。
+
+有效收付款的判据与 reversal_ops.reverse_single_receipt / reverse_single_payment 的
+幂等键一致：正向金额行存在，且没有同账本、金额为负、描述为「冲销收款/付款 #id」的冲销行。
+
+有效退货的判据（任一成立即视为已有退货）：
+- 本单关联的退货单（销售 SaleReturn / 采购 PurchaseReturn）；
+- 本单的退货分摊记录 ReturnAllocation（覆盖退货单、红字发票按行退货与无行部分冲红）；
+- 本单关联的部分冲回库存流水（ref_source_id 指向本单；覆盖无分摊记录的历史数据）。
+"""
+
+from collections import defaultdict
+from decimal import Decimal
+
+from sqlalchemy.orm import selectinload
+
+import models
+from enums import InvoiceDirection
+from errors import BusinessError, ErrorCode
+from operation_result import EntityType
+from services.accounting_periods import get_ledger
+from utils import Q2, to_decimal
+from utils.price import ROUND_HALF_UP
+
+_RECEIPT_REVERSAL_PREFIX = "冲销收款 #"
+_PAYMENT_REVERSAL_PREFIX = "冲销付款 #"
+
+
+def _is_reversed(db, model, account_id: int, original_id: int, prefix: str) -> bool:
+    return db.query(model.id).filter(
+        model.account_id == account_id,
+        model.amount_l1 < 0,
+        model.description == f"{prefix}{original_id}",
+    ).first() is not None
+
+
+def active_receipts_for_sale(db, account_id: int, sale_order_id: int):
+    """销售单当前仍有效的收款：直接挂订单的 + 经关联销项发票挂进来的。"""
+    direct = db.query(models.Receipt).filter(
+        models.Receipt.account_id == account_id,
+        models.Receipt.settled_entity_type == EntityType.SALE_ORDER.value,
+        models.Receipt.settled_entity_id == sale_order_id,
+        models.Receipt.amount_l1 > 0,
+    ).order_by(models.Receipt.id).all()
+
+    invoice_ids = [row[0] for row in db.query(models.Invoice.id).filter(
+        models.Invoice.account_id == account_id,
+        models.Invoice.related_order_type == EntityType.SALE_ORDER.value,
+        models.Invoice.related_order_id == sale_order_id,
+        models.Invoice.direction == InvoiceDirection.OUT,
+    ).all()]
+    via_invoice = []
+    if invoice_ids:
+        via_invoice = db.query(models.Receipt).filter(
+            models.Receipt.account_id == account_id,
+            models.Receipt.settled_entity_type == EntityType.INVOICE.value,
+            models.Receipt.settled_entity_id.in_(invoice_ids),
+            models.Receipt.amount_l1 > 0,
+        ).order_by(models.Receipt.id).all()
+
+    return [
+        receipt for receipt in [*direct, *via_invoice]
+        if not _is_reversed(db, models.Receipt, account_id, receipt.id, _RECEIPT_REVERSAL_PREFIX)
+    ]
+
+
+def active_payments_for_purchase(db, account_id: int, purchase_order_id: int):
+    """采购单当前仍有效的付款（排除已冲销的原付款行）。"""
+    rows = db.query(models.Payment).filter(
+        models.Payment.account_id == account_id,
+        models.Payment.settled_entity_type == EntityType.PURCHASE_ORDER.value,
+        models.Payment.settled_entity_id == purchase_order_id,
+        models.Payment.amount_l1 > 0,
+    ).order_by(models.Payment.id).all()
+    return [
+        payment for payment in rows
+        if not _is_reversed(db, models.Payment, account_id, payment.id, _PAYMENT_REVERSAL_PREFIX)
+    ]
+
+
+def _money(value) -> str:
+    return str(to_decimal(value).quantize(Q2, rounding=ROUND_HALF_UP))
+
+
+def _day(value) -> str:
+    return value.strftime("%Y-%m-%d") if value is not None else "日期未知"
+
+
+def _receipt_related(receipt) -> dict:
+    return {
+        "kind": "receipt",
+        "kind_label": "收款",
+        "id": receipt.id,
+        "amount": _money(receipt.amount_l1),
+        "date": _day(receipt.receipt_date_l1),
+        "bank_account_id": receipt.bank_account_id,
+        "ui_entry": "资金流水页 → 收款记录 → 冲销",
+        "mcp_tool": "reverse_receipt",
+    }
+
+
+def _payment_related(payment) -> dict:
+    return {
+        "kind": "payment",
+        "kind_label": "付款",
+        "id": payment.id,
+        "amount": _money(payment.amount_l1),
+        "date": _day(payment.payment_date_l1),
+        "bank_account_id": payment.bank_account_id,
+        "ui_entry": "资金流水页 → 付款记录 → 冲销",
+        "mcp_tool": "reverse_payment",
+    }
+
+
+def _related_text(item: dict) -> str:
+    return (
+        f"{item['kind_label']} #{item['id']}（{item['date']}，{item['amount']} 元，"
+        f"处理入口：{item['ui_entry']}，或助手 {item['mcp_tool']}）"
+    )
+
+
+def _raise_cancel_blocked(order, order_type: str, kind_label: str, related: list) -> None:
+    raise BusinessError(
+        code=ErrorCode.ORDER_HAS_ACTIVE_CASH_RECORDS,
+        data={
+            "order_type": order_type,
+            "order_id": order.id,
+            "order_no": order.order_no,
+            "kind_label": kind_label,
+            "count": len(related),
+            "related": related,
+            "related_summary": "、".join(_related_text(item) for item in related),
+        },
+        action_data={"related": related},
+    )
+
+
+_RETURN_ENTRY = {
+    "sale": "助手 return_sale_order；已开票可在网页：发票管理 → 红字发票 → 实物退货",
+    "purchase": "助手 return_purchase_order；已开票可在网页：发票管理 → 红字发票 → 实物退货",
+}
+_RETURN_TOOL = {"sale": "return_sale_order", "purchase": "return_purchase_order"}
+
+
+def _load_return_evidence(db, account_id: int, order, order_kind: str):
+    """读取本单的有效退货证据：退货单、退货分摊记录、部分冲回库存流水。"""
+    order_type = (EntityType.SALE_ORDER.value if order_kind == "sale"
+                  else EntityType.PURCHASE_ORDER.value)
+    allocations = db.query(models.ReturnAllocation).filter(
+        models.ReturnAllocation.account_id == account_id,
+        models.ReturnAllocation.order_type == order_type,
+        models.ReturnAllocation.order_id == order.id,
+    ).order_by(models.ReturnAllocation.id).all()
+    reversal_moves = db.query(models.StockMove).filter(
+        models.StockMove.account_id == account_id,
+        models.StockMove.source_type == f"{order_type}_reversal",
+        models.StockMove.ref_source_id == order.id,
+    ).order_by(models.StockMove.id).all()
+    ledger = get_ledger(db, account_id)
+    documents = []
+    if ledger is not None:
+        if order_kind == "sale":
+            documents = db.query(models.SaleReturn).options(
+                selectinload(models.SaleReturn.items)
+            ).filter_by(
+                ledger_id=ledger.id, original_order_id=order.id
+            ).order_by(models.SaleReturn.id).all()
+        else:
+            documents = db.query(models.PurchaseReturn).filter_by(
+                ledger_id=ledger.id, original_order_id=order.id
+            ).order_by(models.PurchaseReturn.id).all()
+    return documents, allocations, reversal_moves
+
+
+def _return_totals(order, order_kind: str, documents, allocations, reversal_moves):
+    """按原单明细汇总原数量与累计已退数量；每个商品只取一种口径，避免重复计数。"""
+    by_product = defaultdict(Decimal)
+    for row in allocations:
+        by_product[row.product_id] += to_decimal(row.quantity)
+    move_by_product = defaultdict(Decimal)
+    for row in reversal_moves:
+        move_by_product[row.product_id] += abs(to_decimal(row.quantity_l1))
+    doc_by_product = defaultdict(Decimal)
+    if order_kind == "sale":
+        for doc in documents:
+            for item in doc.items:
+                doc_by_product[item.product_id] += to_decimal(item.quantity_l1)
+
+    original = defaultdict(Decimal)
+    for item in order.items:
+        original[item.product_id] += to_decimal(item.quantity_l1)
+
+    returned_total = Decimal("0")
+    for product_id in original:
+        if by_product[product_id] > 0:
+            returned_total += by_product[product_id]
+        elif move_by_product[product_id] > 0:
+            returned_total += move_by_product[product_id]
+        else:
+            returned_total += doc_by_product[product_id]
+    return sum(original.values(), Decimal("0")), returned_total
+
+
+def _return_records(db, order_kind: str, documents, allocations, reversal_moves):
+    """把退货证据整理成可回查的记录列表（类型、主键、单号、日期、数量、金额）。"""
+    records = []
+    if order_kind == "sale":
+        for doc in documents:
+            quantity = sum((to_decimal(item.quantity_l1) for item in doc.items), Decimal("0"))
+            records.append({
+                "kind": EntityType.SALE_RETURN.value,
+                "kind_label": "销售退货单",
+                "id": doc.id,
+                "no": doc.return_no,
+                "date": _day(doc.return_date_l1),
+                "quantity": int(quantity),
+                "amount": _money(doc.total_with_tax_l1),
+            })
+    else:
+        qty_by_return = defaultdict(Decimal)
+        for row in allocations:
+            if row.return_type == EntityType.PURCHASE_RETURN.value:
+                qty_by_return[row.return_id] += to_decimal(row.quantity)
+        for doc in documents:
+            records.append({
+                "kind": EntityType.PURCHASE_RETURN.value,
+                "kind_label": "采购退货单",
+                "id": doc.id,
+                "no": doc.return_no,
+                "date": _day(doc.return_date_l1),
+                "quantity": int(qty_by_return[doc.id]),
+                "amount": _money(doc.total_with_tax_l1),
+            })
+    invoice_qty = defaultdict(Decimal)
+    for row in allocations:
+        if row.return_type == EntityType.INVOICE.value:
+            invoice_qty[row.return_id] += to_decimal(row.quantity)
+    for invoice_id in sorted(invoice_qty):
+        invoice = db.get(models.Invoice, invoice_id)
+        records.append({
+            "kind": EntityType.INVOICE.value,
+            "kind_label": "红字发票",
+            "id": invoice_id,
+            "no": invoice.invoice_no if invoice is not None else "",
+            "date": _day((invoice.booked_date_l1 or invoice.issue_date_l1)
+                         if invoice is not None else None),
+            "quantity": int(invoice_qty[invoice_id]),
+            "amount": None,
+        })
+    if not records and allocations:
+        records.append({
+            "kind": "return_allocation",
+            "kind_label": "退货分摊记录",
+            "id": allocations[0].id,
+            "no": "",
+            "date": _day(allocations[0].return_date),
+            "quantity": int(sum((to_decimal(row.quantity) for row in allocations), Decimal("0"))),
+            "amount": None,
+        })
+    if not records and reversal_moves:
+        records.append({
+            "kind": "stock_reversal",
+            "kind_label": "历史退货冲回流水",
+            "id": reversal_moves[0].id,
+            "no": "",
+            "date": _day(reversal_moves[0].move_date_l1),
+            "quantity": int(sum((abs(to_decimal(row.quantity_l1)) for row in reversal_moves),
+                                Decimal("0"))),
+            "amount": None,
+        })
+    return records
+
+
+def _return_record_text(record: dict) -> str:
+    name = (f"{record['kind_label']} {record['no']}" if record["no"]
+            else f"{record['kind_label']} #{record['id']}")
+    detail = [record["date"], f"{record['quantity']} 件"]
+    if record["amount"] is not None:
+        detail.append(f"{record['amount']} 元")
+    return f"{name}（{'，'.join(detail)}）"
+
+
+def _ensure_no_returns(db, account_id: int, order, order_kind: str) -> None:
+    documents, allocations, reversal_moves = _load_return_evidence(
+        db, account_id, order, order_kind)
+    if not documents and not allocations and not reversal_moves:
+        return
+    original_total, returned_total = _return_totals(
+        order, order_kind, documents, allocations, reversal_moves)
+    remaining_total = original_total - returned_total
+    records = _return_records(db, order_kind, documents, allocations, reversal_moves)
+    data = {
+        "order_type": "销售单" if order_kind == "sale" else "采购单",
+        "order_id": order.id,
+        "order_no": order.order_no,
+        "original_quantity": int(original_total),
+        "returned_quantity": int(returned_total),
+        "remaining_quantity": int(remaining_total),
+        "return_summary": "、".join(_return_record_text(record) for record in records),
+        "return_entry": _RETURN_ENTRY[order_kind],
+        "mcp_tool": _RETURN_TOOL[order_kind],
+        "returns": records,
+    }
+    code = (ErrorCode.ORDER_CANCEL_FULLY_RETURNED if remaining_total <= 0
+            else ErrorCode.ORDER_CANCEL_HAS_PARTIAL_RETURNS)
+    raise BusinessError(code=code, data=data, action_data={"returns": records})
+
+
+def ensure_order_cancel_allowed(db, account_id: int, order, order_kind: str) -> None:
+    """取消前检查：仍有有效收付款或有效退货时拒绝，并给出处理入口。
+
+    order_kind: "sale" | "purchase"。只读检查，不写库；拒绝时调用方事务整体回滚。
+    """
+    if order_kind == "sale":
+        receipts = active_receipts_for_sale(db, account_id, order.id)
+        if receipts:
+            _raise_cancel_blocked(
+                order, "销售单", "收款", [_receipt_related(row) for row in receipts])
+    elif order_kind == "purchase":
+        payments = active_payments_for_purchase(db, account_id, order.id)
+        if payments:
+            _raise_cancel_blocked(
+                order, "采购单", "付款", [_payment_related(row) for row in payments])
+    else:
+        raise ValueError(f"未知订单类型: {order_kind}")
+    _ensure_no_returns(db, account_id, order, order_kind)

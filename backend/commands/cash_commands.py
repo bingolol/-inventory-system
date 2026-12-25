@@ -1631,10 +1631,16 @@ class CreateReceiptHandler(CommandHandler):
         db.flush()
         receipt_log_note = f"创建收款: {data.receipt_type} {data.amount}"
         if receipt_snapshot:
-            receipt_log_note += (
-                f"（销售单 #{receipt_snapshot['order_id']} 累计已收 {receipt_snapshot['received']}，"
-                f"剩余应收 {receipt_snapshot['remaining']}）"
-            )
+            if receipt_snapshot.get("needs_review"):
+                receipt_log_note += (
+                    f"（销售单 #{receipt_snapshot['order_id']} 存在退货但退货金额无法核对，"
+                    f"累计已收 {receipt_snapshot['received']}，收款状态待核）"
+                )
+            else:
+                receipt_log_note += (
+                    f"（销售单 #{receipt_snapshot['order_id']} 累计已收 {receipt_snapshot['received']}，"
+                    f"剩余应收 {receipt_snapshot['remaining']}）"
+                )
         log_op(db, account_id, "create", EntityType.RECEIPT.value, receipt.id,
              receipt_log_note, operator=cmd.operator)
         db.refresh(receipt)
@@ -1642,17 +1648,24 @@ class CreateReceiptHandler(CommandHandler):
         ai_hint = "收款已完成，银行余额已增加。"
         if receipt_snapshot:
             received = receipt_snapshot["received"]
-            total = receipt_snapshot["total"]
-            ai_hint += (
-                f"销售单 #{receipt_snapshot['order_id']} 累计已收 {received}，"
-                f"应收合计 {total}，剩余应收 {receipt_snapshot['remaining']}，"
-                f"收款状态：{ENUM_LABELS['payment_status'][receipt_snapshot['status']]}。"
-            )
-            if received > total:
-                ai_hint += (f"本次多收 {received - total}，按预收保留在应收科目，"
-                            "不会冲抵其他单据；请按应收核销计划继续处理。")
-            elif receipt_snapshot["remaining"] > 0:
-                ai_hint += "本单仍有剩余应收，后续收款继续挂同一销售单。"
+            if receipt_snapshot.get("needs_review"):
+                ai_hint += (
+                    f"销售单 #{receipt_snapshot['order_id']} 存在退货记录但退货金额无法核对"
+                    f"（{receipt_snapshot['review_reason']}），累计已收 {received}，收款状态待核；"
+                    "请先核对退货单、红字发票和库存冲回流水，不要按原单总额催收。"
+                )
+            else:
+                total = receipt_snapshot["total"]
+                ai_hint += (
+                    f"销售单 #{receipt_snapshot['order_id']} 累计已收 {received}，"
+                    f"应收合计 {total}，剩余应收 {receipt_snapshot['remaining']}，"
+                    f"收款状态：{ENUM_LABELS['payment_status'][receipt_snapshot['status']]}。"
+                )
+                if received > total:
+                    ai_hint += (f"本次多收 {received - total}，按预收保留在应收科目，"
+                                "不会冲抵其他单据；请按应收核销计划继续处理。")
+                elif receipt_snapshot["remaining"] > 0:
+                    ai_hint += "本单仍有剩余应收，后续收款继续挂同一销售单。"
 
         return OperationResult(
             operation=OperationType.CREATE,

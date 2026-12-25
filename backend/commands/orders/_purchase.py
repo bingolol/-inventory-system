@@ -23,13 +23,16 @@ from utils.price import with_tax_from, ROUND_HALF_UP
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
 from lineage import writes
-from services.payable_status import snapshot as payable_snapshot
+from services.payable_status import (
+    recalculate_payment_status, snapshot as payable_snapshot,
+)
 from services.return_allocation import new_return_source, prepare_return
 from utils.sequencer import next_order_no
 from services.purchase_pool_guard import (
     ensure_purchase_cancel_pool_can_absorb,
     ensure_purchase_return_line_can_absorb,
 )
+from services.order_cancel_guard import ensure_order_cancel_allowed
 from operation_result import EntityType
 
 _accounting = AccountingEngine()
@@ -273,6 +276,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
          operator=operator, return_amount=total_with_tax_ret,
          log_action="return",
          log_detail=f"采购退货 {order.order_no}: 退货金额={total_with_tax_ret}, 原因={reason or '未提供'}")
+    recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
     db.flush()
     return order
 
@@ -320,11 +324,24 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
 
+    if status == OrderStatus.CANCELLED and order.status != OrderStatus.CANCELLED:
+        ensure_order_cancel_allowed(db, account_id, order, "purchase")
+
     if items:
         _ensure_supplier_change_allowed(db, order, supplier_id)
 
-    if items:
-        reject_duplicate_products(items)
+    if len(items) == 0:
+        # 整单作废形态：已发生业务的单据禁止硬删除（唯一性约束口径 4），
+        # 走 canonical 取消路径（与 CancelOrder 同一条事件链），冲销统一由
+        # purchase_order.cancelled 事件驱动；不在此直连 orchestrator reverse——
+        # 事件侧还会再冲一次，一次作废会写出两条 purchase_order_reversal 反向流水（R2b/B-3）。
+        OrderLifecycle.cancel_or_delete_purchase_order(
+            db=db, account_id=account_id, operator=operator,
+            order_id=order_id, delete=False,
+        )
+        return None
+
+    reject_duplicate_products(items)
 
     if any(item.tax_amount_l1 is not None or item.amount_with_tax_l1 is not None for item in order.items):
         if order.source_type == OrderSourceKind.NO_INVOICE:
@@ -349,17 +366,6 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
             data={"details": "采购明细更新不接受行税额字段；行税额由发票行同步，不能在此填写。"},
             ai_instruction="STOP_RETRYING. 采购明细编辑不写入行税额；行税额只能来自发票行。",
         )
-
-    if len(items) == 0:
-        # 整单作废形态：已发生业务的单据禁止硬删除（唯一性约束口径 4），
-        # 走 canonical 取消路径（与 CancelOrder 同一条事件链），冲销统一由
-        # purchase_order.cancelled 事件驱动；不在此直连 orchestrator reverse——
-        # 事件侧还会再冲一次，一次作废会写出两条 purchase_order_reversal 反向流水（R2b/B-3）。
-        OrderLifecycle.cancel_or_delete_purchase_order(
-            db=db, account_id=account_id, operator=operator,
-            order_id=order_id, delete=False,
-        )
-        return None
 
     from finance_orchestrator import FinanceOrchestrator
     orch = FinanceOrchestrator(db, account_id)
@@ -431,6 +437,8 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
 
     old_status = order.status
     requested_status = fields.get('status')
+    if requested_status == OrderStatus.CANCELLED and old_status != OrderStatus.CANCELLED:
+        ensure_order_cancel_allowed(db, account_id, order, "purchase")
     if requested_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
         from policy.business_date import require_business_date_reached
         require_business_date_reached(order.purchase_date_l1)
@@ -458,11 +466,18 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
     if requested_payment_status is not None:
         snap = payable_snapshot(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
         if snap and requested_payment_status != snap["status"]:
+            if snap.get("needs_review"):
+                details = (f"采购单存在退货记录但退货金额无法核对（{snap['review_reason']}），"
+                           f"付款状态待核，不能手工修改；请先核对退货单、红字发票和库存冲回流水")
+            else:
+                details = (f"采购单付款状态由累计付款自动计算（当前 {snap['status']}，剩余应付 {snap['remaining']} 元），"
+                           f"不能手工修改；请通过付款或冲红调整")
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"采购单付款状态由累计付款自动计算（当前 {snap['status']}，剩余应付 {snap['remaining']} 元），不能手工修改；请通过付款或冲红调整",
+                data={"details": details,
                       "order_id": order.id, "payment_status": snap["status"],
-                      "remaining": str(snap["remaining"])},
+                      "remaining": str(snap["remaining"]) if snap["remaining"] is not None else None,
+                      "needs_review": bool(snap.get("needs_review"))},
                 ai_instruction="STOP_RETRYING. 不要手工改付款状态；付款走 create_payment，冲红走 reverse_payment。",
             )
     inventory_code = fields.get('inventory_account_code')

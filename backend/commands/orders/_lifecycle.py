@@ -14,6 +14,7 @@ from enums import EntityType, OrderStatus
 from errors import BusinessError, ErrorCode, legal_values_text
 from events import emit
 from lineage import reads, writes
+from services.order_cancel_guard import ensure_order_cancel_allowed
 
 from ._intake import OrderIntake, SaleIntakeAdapter, PurchaseIntakeAdapter
 from models import Account, Product, PurchaseItem, PurchaseOrder, SaleItem, SaleOrder
@@ -264,6 +265,7 @@ class OrderLifecycle:
                 raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                     data={"details": f"销售单校验失败: {'; '.join(violations)}"})
             domain.transition_to(OrderStatus.CANCELLED)
+            ensure_order_cancel_allowed(db, account_id, order, "sale")
             order.status = domain.status
 
         event_name = "sale_order.deleted" if delete else "sale_order.cancelled"
@@ -306,6 +308,9 @@ class OrderLifecycle:
         if not delete and order.status == OrderStatus.CANCELLED:
             raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
                                 data={"status": order.status, "action": "取消"})
+
+        if not delete:
+            ensure_order_cancel_allowed(db, account_id, order, "purchase")
 
         old_status = order.status
         if not delete:

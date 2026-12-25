@@ -13,10 +13,12 @@
 call_reverse_journal 参数说明：
 - 单笔红冲（call_reverse_journal=True）：同时冲红收款/付款凭证
 - 批量红冲（call_reverse_journal=False）：跳过凭证冲红，由上层调用方统一处理
-  例如 order_lifecycle 取消销售单时：先逐笔反向收款/银行流水，再集中调
-  FinanceEngine.reverse_sale() 冲红销售凭证。收款凭证本身不在此流程中被冲红
-  —— 这是已知不对称（与 BR-6 一致），批量场景的收款/付款凭证冲红在整体订单
-  凭证冲红中间接体现，不单独逐笔 reverse_journal。
+  （如红字发票级联冲红场景）。
+
+整单取消与收付款（BR-6）：仍有有效收付款的销售/采购单直接取消一律拒绝
+（services.order_cancel_guard），须先单笔冲销收付款（各自冲红凭证）再取消；
+取消事件处理器只会遇到已冲销的收付款，reverse_single_* 幂等返回原冲销行，
+不重复冲销。
 """
 
 from datetime import datetime
@@ -24,7 +26,7 @@ from typing import Optional
 
 import models
 from engine_bank import BankEngine
-from enums import PaymentMethod, PaymentStatus, TransactionType
+from enums import PaymentMethod, TransactionType
 from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
 from lineage import reads, writes
@@ -327,7 +329,8 @@ def reverse_payments(db, account_id: int, purchase_order_id: int) -> None:
         models.PurchaseOrder.account_id == account_id,
     ).first()
     if purchase_order:
-        purchase_order.payment_status = PaymentStatus.UNPAID
+        # 与单笔冲红同一套派生规则：按有效退货净额与累计净付款重算状态
+        recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, purchase_order.id)
 
     db.flush()
 

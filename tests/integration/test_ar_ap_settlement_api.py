@@ -14,11 +14,16 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import func
 
-from helpers import make_headers, PAID_IN_FULL_HINT, field
+from helpers import make_headers, PAID_IN_FULL_HINT, field, get_account_id
 from factories import api_create_customer, api_create_product, api_create_supplier
+from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
+from enums import OrderStatus
+from engine_finance import FinanceEngine
 from engine_journal import JournalEngine
 from engine_receivable import ReceivableEngine
-from models import BankTransaction, OperationLog, Payment, Receipt
+from models import (
+    BankTransaction, OperationLog, Payment, PurchaseOrder, Receipt, SaleOrder,
+)
 from models_finance import (
     AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount,
 )
@@ -145,6 +150,24 @@ def _bank_account(client, opening="5000.00"):
     }, headers=USER_HEADERS)
     assert resp.status_code in (200, 201), resp.text
     return bank_id
+
+
+def _legacy_cancel_sale(db, sale_id, receipt_id):
+    """构造历史遗留形态（新规则已禁止带有效收款取消）：收款记录与销售单已冲回，收款凭证未冲红。"""
+    account_id = get_account_id()
+    reverse_single_receipt(db, account_id, receipt_id, call_reverse_journal=False)
+    FinanceEngine(db, account_id).reverse_sale(sale_id, force=True)
+    db.get(SaleOrder, sale_id).status = OrderStatus.CANCELLED
+    db.commit()
+
+
+def _legacy_cancel_purchase(db, purchase_id, payment_id):
+    """构造历史遗留形态（新规则已禁止带有效付款取消）：付款记录与采购单已冲回，付款凭证未冲红。"""
+    account_id = get_account_id()
+    reverse_single_payment(db, account_id, payment_id, call_reverse_journal=False)
+    FinanceEngine(db, account_id).reverse_purchase(purchase_id, force=True)
+    db.get(PurchaseOrder, purchase_id).status = OrderStatus.CANCELLED
+    db.commit()
 
 
 def _receivable_line(db, source_type, source_id):
@@ -433,20 +456,20 @@ class TestCustomerAging:
         assert _bucket(before_invoice, "0-30") == Decimal("-101.00")
         assert _sum_aging(before_invoice) == Decimal("-101.00")
 
-    def test_receipt_first_then_backfilled_invoice(self, client):
+    def test_receipt_first_then_backfilled_invoice(self, client, db):
         """先录 5/20 收款（关联已取消的临时单），再补录 3/14 销售。
 
         新口径：收款已关联其他销售单（即使已取消）时不得自动改冲新单，
         只能保留为未分摊预收，等待人工确认归属。
+        新规则禁止带有效收款取消，这里直接构造历史遗留状态验证账龄。
         """
         cid, name = _customer(client, "先收后卖")
         pid = _service(client, "先收后卖")
 
         # 业务接口要求收款必须关联销售单：先建 6/15 销售并撤销，留下 5/20 预收
         temporary = _sale(client, name, pid, issue_date="2026-06-15")
-        _receipt(client, temporary, "101.00", "2026-05-20")
-        resp = client.post(f"/api/sales/{temporary}/cancel", headers=HEADERS)
-        assert resp.status_code in (200, 201), resp.text
+        receipt_id = _receipt(client, temporary, "101.00", "2026-05-20")
+        _legacy_cancel_sale(db, temporary, receipt_id)
 
         _sale(client, name, pid, issue_date="2026-03-14")
 
@@ -632,20 +655,20 @@ class TestSupplierAging:
         assert Decimal(str(after["balance"])) == ZERO
         assert _sum_aging(after) == ZERO
 
-    def test_payment_first_then_backfilled_purchase(self, client):
+    def test_payment_first_then_backfilled_purchase(self, client, db):
         """先录 5/20 付款（关联已取消的临时单），再补录 3/14 采购。
 
         新口径：付款已关联其他采购单（即使已取消）时不得自动改冲新单，
         只能保留为未分摊预付，等待人工确认归属。
+        新规则禁止带有效付款取消，这里直接构造历史遗留状态验证账龄。
         """
         sid, name = _supplier(client, "先付后买")
         pid = _service(client, "采购先付后买")
         bank = _bank_account(client)
 
         temporary = _purchase(client, name, pid, issue_date="2026-06-15")
-        _payment(client, temporary, "101.00", "2026-05-20", bank_account_id=bank)
-        resp = client.post(f"/api/purchases/{temporary}/cancel", headers=HEADERS)
-        assert resp.status_code in (200, 201), resp.text
+        payment_id = _payment(client, temporary, "101.00", "2026-05-20", bank_account_id=bank)
+        _legacy_cancel_purchase(db, temporary, payment_id)
 
         _purchase(client, name, pid, issue_date="2026-03-14")
 
