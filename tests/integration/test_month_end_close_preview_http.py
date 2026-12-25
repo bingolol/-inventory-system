@@ -297,10 +297,19 @@ class TestP12ConfirmedCloseKeepsTwoGates:
         fact = _labor_fact(db, entry_id)
         assert fact.value == PENDING
 
-        # 两套校验分离：待核行人工结转仍被拒（与月结确认无关）
+        # 月结后向已月结月份结转被期间锁拒绝（#464）
         moves_before = db.query(AccountMove).count()
-        transfer = client.post('/api/projects/transfers', json={
+        locked = client.post('/api/projects/transfers', json={
             'project_id': project_id, 'transfer_date': '2026-06-30',
+        }, headers=HEADERS)
+        assert locked.status_code == 409, locked.text
+        assert _error(locked)['code'] == 'PERIOD_CLOSED'
+        db.expire_all()
+        assert db.query(AccountMove).count() == moves_before
+
+        # 两套校验分离：未月结月份待核行人工结转仍被拒（与月结确认无关）
+        transfer = client.post('/api/projects/transfers', json={
+            'project_id': project_id, 'transfer_date': '2026-07-01',
         }, headers=HEADERS)
         assert transfer.status_code == 422, transfer.text
         assert _error(transfer)['code'] == 'PROJECT_LABOR_ENGAGEMENT_PENDING'
