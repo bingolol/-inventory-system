@@ -76,6 +76,7 @@ DECLARATION_MODULES: tuple[str, ...] = (
     "crud.finance.tax_declarations",
     "services.report_statements",
     "services.accounts",
+    "commands.pre_commit_snapshot",
     "services.expense_payment_allocations",
     "services.personal_advance_link",
     "services.taxpayer_history",

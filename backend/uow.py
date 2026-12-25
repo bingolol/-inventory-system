@@ -3,13 +3,20 @@
 写操作的事务边界默认由 dispatch() 开启：一次 dispatch 一个事务，成功提交、
 失败回滚。直接调本上下文的调用方（脚本、main、测试、路由的复合写入作用域）
 自行负责提交。CRUD 函数只做 db.flush()，不调 commit()/rollback()。
+
+最外层提交前调用已注册的提交前检查（命令层接线注册）：本次事务内 flush 过的
+受影响单据、库存、资金、往来与凭证核对通过才提交；不通过整笔回滚并单独记录
+拒绝原因。嵌套作用域沿用最外层提交点，只在最外层检查完整结果。
 """
 
 from contextlib import contextmanager
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 import contextvars
 import logging
+
+from errors import BusinessError
+from domain.pre_commit_scope import TOUCHED_KEY, note_flush
 
 logger = logging.getLogger("inventory")
 
@@ -19,6 +26,18 @@ logger = logging.getLogger("inventory")
 # 会被复用，token 级 reset 保证不跨请求泄漏。
 _in_uow = contextvars.ContextVar("in_unit_of_work", default=False)
 _ROLLBACK_ONLY = "_uow_rollback_only_error"
+
+# 提交前检查由上层（命令层）注册，uow 不依赖 services/rules/crud/commands。
+_commit_guard = None
+_rejection_recorder = None
+
+
+def register_commit_guard(guard, rejection_recorder=None) -> None:
+    """注册最外层提交前检查与拒绝留痕回调（命令层接线时调用）。"""
+    global _commit_guard, _rejection_recorder
+    _commit_guard = guard
+    if rejection_recorder is not None:
+        _rejection_recorder = rejection_recorder
 
 
 def mark_rollback_only(db: Session, error: Exception) -> None:
@@ -50,6 +69,12 @@ def begin_immediate(db: Session) -> None:
     db.execute(text("BEGIN IMMEDIATE"))
 
 
+@event.listens_for(Session, "after_flush")
+def _note_touched_objects(session, flush_context):
+    """事务内受管写入对象登记；只有最外层 uow 开启收集时生效。"""
+    note_flush(session)
+
+
 @contextmanager
 def unit_of_work(db: Session):
     """写操作上下文：with 块内所有操作原子生效，全部成功或全部回滚
@@ -62,22 +87,41 @@ def unit_of_work(db: Session):
     4. handler 内的 db.refresh() 合法：refresh 重读本事务 flush 后的状态；
        路由层在 dispatch 返回后再读 ORM 对象，拿到的是已提交状态
     5. 可重入：嵌套调用（复合写入在外层作用域内多次 dispatch）沿用最外层
-       提交点，内层不 commit 也不 rollback
+       提交点，内层不 commit 也不 rollback，也不做提交前检查
+    6. 最外层提交前核对受影响对象（提交前检查）；失败整笔回滚并记录拒绝原因
     """
     if _in_uow.get():
         _raise_if_rollback_only(db)
         yield db
         return
     token = _in_uow.set(True)
+    db.info[TOUCHED_KEY] = {}
     try:
         yield db
         # 外层即使捕获了须终止事务的错误，也不能把随后的操作另开事务后提交。
         _raise_if_rollback_only(db)
+        db.flush()
+        guard = _commit_guard
+        if guard is not None:
+            try:
+                guard(db, db.info.get(TOUCHED_KEY) or {})
+            except BusinessError as error:
+                if error.data.get("stage") == "pre_commit":
+                    db.rollback()
+                    recorder = _rejection_recorder
+                    if recorder is not None:
+                        try:
+                            recorder(db, error)
+                        except Exception:  # noqa: BLE001 - 拒绝留痕失败不得掩盖原始业务错误
+                            db.rollback()
+                            logger.exception("写入提交前检查拒绝审计写入失败")
+                raise
         db.commit()
     except Exception:
         db.rollback()
         raise
     finally:
+        db.info.pop(TOUCHED_KEY, None)
         db.info.pop(_ROLLBACK_ONLY, None)
         _in_uow.reset(token)
 
