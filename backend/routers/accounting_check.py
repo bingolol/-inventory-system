@@ -15,6 +15,7 @@ from services.accounting_checks import (
     amortization_check, balance_sheet_check, cash_flow_check, depreciation_check,
     income_statement_check, income_tax_check, vat_check,
 )
+from services.missed_reversal_check import missed_reversal_check
 
 router = APIRouter()
 
@@ -56,6 +57,15 @@ def check_balance_sheet(
 ):
     """检查资产负债表是否平衡"""
     return balance_sheet_check(db, account_id, date)
+
+
+@router.get("/missed-reversals")
+def check_missed_reversals(
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """漏冲只读检查：定位已取消/已冲销但原凭证仍生效的差异（只读，不修改任何数据）"""
+    return missed_reversal_check(db, account_id)
 
 
 @router.get("/vat")
