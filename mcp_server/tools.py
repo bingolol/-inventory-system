@@ -5942,7 +5942,8 @@ def _ledger_payload(model, arguments: dict, path_params: tuple, label: str):
 CREATE_OPENING_BALANCE_HINT = (
     "期初余额是账套起点的事实，不是当期业务；只落期初与科目余额，不产生采购/销售单据。"
     "带 items 时同步建立各商品的库存明细，明细金额合计必须与 inventory_value 相等。"
-    "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
+    "账套已有未冲红期初或已过账业务凭证时必须由用户显式确认后才传 force=true；"
+    "旧期初已影响后续出库、成本或已结月份时会被拒绝，force 不能绕过。"
 )
 
 
@@ -9964,7 +9965,8 @@ TOOL_TEMPLATES += [
             "创建期初余额（账套起点的事实）。与网页 POST /api/opening-balances 是同一个命令入口。"
             "十三个余额字段全部必填且金额 >= 0；retained_earnings 允许为负。"
             "全零会被拒绝。已确认新账从零开始时跳过本操作，直接记第一笔实际业务，不要虚填非零金额。"
-            "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
+            "账套已有未冲红期初或已过账业务凭证时必须由用户显式确认后才传 force=true；"
+            "旧期初已影响后续出库、成本或已结月份时会被拒绝，force 不能绕过。"
             "期初只落起点余额与期初凭证，不产生采购/销售单据。"
             "【建期初存货必须带 items】items 每行 {product_id, quantity, unit_cost}；"
             "明细金额合计必须等于 inventory_value，对不上会被拒绝（差额只能是舍入尾差）。"
@@ -9988,7 +9990,8 @@ TOOL_TEMPLATES += [
                 "long_term_borrowings": "长期借款余额（>=0）",
                 "paid_in_capital": "实收资本（>=0）",
                 "retained_earnings": "未分配利润（允许为负，反映累计亏损）",
-                "force": "账套已有业务凭证时新建期初会遮蔽原期初；必须由用户明确同意后才传 true",
+                "force": "账套已有未冲红期初或已过账业务凭证时必须由用户明确同意后才传 true；"
+                         "旧期初已影响后续业务时会被拒绝，force 不能绕过",
                 "items": "期初存货明细[{product_id, quantity, unit_cost}]；与 inventory_value 配对校验，"
                          "商品必须真实存在且跟踪库存，同一商品只能一行",
             },
