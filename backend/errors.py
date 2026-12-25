@@ -50,6 +50,7 @@ class ErrorCode(str, Enum):
     SALE_BELOW_RECEIVED = "SALE_BELOW_RECEIVED"
     SALE_CUSTOMER_LOCKED = "SALE_CUSTOMER_LOCKED"
     SALE_TOTAL_LOCK_UNSUPPORTED = "SALE_TOTAL_LOCK_UNSUPPORTED"
+    PURCHASE_SUPPLIER_LOCKED = "PURCHASE_SUPPLIER_LOCKED"
     ORDER_INVALID_STATE = "ORDER_INVALID_STATE"
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
     # 已发生业务的单据禁止硬删除，必须作废/红冲
@@ -457,6 +458,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "销售单不能锁定总额，请核对商品明细。无票销售请逐行填写含税成交单价。",
         "STOP_RETRYING. 不要提交自定义总额。",
+    ),
+    ErrorCode.PURCHASE_SUPPLIER_LOCKED: (
+        422, ActionType.USER_INPUT,
+        "采购单 {order_no} 已入账或存在关联业务，不能直接更换供应商，请核对原单和往来记录。",
+        "STOP_RETRYING. 请保留原供应商及关联记录。",
     ),
     ErrorCode.ORDER_INVALID_STATE: (
         409, ActionType.USER_SELECT,

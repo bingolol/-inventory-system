@@ -11,6 +11,9 @@ from commands.orders._invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle
 from crud.products import get_product
 from crud.orders import get_purchase_order, get_first_purchase_stock_move
+from crud.invoice_linkage import has_invoice
+from models_finance import AccountMove
+from services.accounting_periods import get_ledger
 from accounting_engine import AccountingEngine
 from utils import _d
 from errors import BusinessError, ErrorCode, legal_values_text
@@ -274,6 +277,38 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     return order
 
 
+def _supplier_locked(db, order):
+    """已入账或存在关联业务的采购单锁定供应商。
+
+    总账应付分录的往来对象取入账当时供应商，对账单按订单当前供应商归集；
+    事后单边改供应商会让两套口径指向不同的人，因此与销售单换客户同口径锁定：
+    已入账、有发票、有付款/垫付、有退货或已有凭证（含取消后的冲红凭证）都不可直接换。
+    """
+    kind = EntityType.PURCHASE_ORDER.value
+    if order.status == OrderStatus.COMPLETED or has_invoice(db, order.account_id, kind, order.id):
+        return True
+    if db.query(models.Payment.id).filter_by(
+            account_id=order.account_id, settled_entity_type=kind, settled_entity_id=order.id).first():
+        return True
+    if db.query(models.PersonalAdvance.id).filter_by(
+            account_id=order.account_id, settled_entity_type=kind, settled_entity_id=order.id).first():
+        return True
+    ledger = get_ledger(db, order.account_id)
+    if ledger is None:
+        return False
+    if db.query(models.PurchaseReturn.id).filter_by(
+            ledger_id=ledger.id, original_order_id=order.id).first():
+        return True
+    return db.query(AccountMove.id).filter_by(
+        ledger_id=ledger.id, source_type=kind, source_id=order.id).first() is not None
+
+
+def _ensure_supplier_change_allowed(db, order, supplier_id):
+    if supplier_id is not None and supplier_id != order.supplier_id and _supplier_locked(db, order):
+        raise BusinessError(code=ErrorCode.PURCHASE_SUPPLIER_LOCKED,
+                            data={"order_no": order.order_no})
+
+
 @writes(models.PurchaseItem.quantity_l1)
 @writes(models.PurchaseItem.unit_price_l1)
 @writes(models.PurchaseItem.tax_rate_l1)
@@ -284,6 +319,9 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
     order = get_purchase_order(db, account_id, order_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
+
+    if items:
+        _ensure_supplier_change_allowed(db, order, supplier_id)
 
     if items:
         reject_duplicate_products(items)
@@ -388,6 +426,8 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
     order = get_purchase_order(db, account_id, order_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
+
+    _ensure_supplier_change_allowed(db, order, fields.get('supplier_id'))
 
     old_status = order.status
     requested_status = fields.get('status')
