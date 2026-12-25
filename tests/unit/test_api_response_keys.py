@@ -318,7 +318,6 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
 })
 KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('DELETE', '/api/bank-accounts/{}'),
-    ('DELETE', '/api/opening-balances/{}'),
     ('DELETE', '/api/products/{}'),
     ('GET', '/api/accounts/{}/taxpayer-identities'),
     ('GET', '/api/backup/list'),
@@ -425,7 +424,6 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/report-warnings/translate'),
     ('POST', '/api/report-warnings/{}/decision'),
     ('PUT', '/api/invoices/{}'),
-    ('PUT', '/api/opening-balances/{}'),
     ('PUT', '/api/products/{}'),
 })
 
