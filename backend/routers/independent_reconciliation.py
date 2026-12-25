@@ -10,6 +10,11 @@ from commands.reconciliation_summary import build_reconciliation_summary
 from database import get_db
 from lineage import reads
 from models import BankAccount, Inventory
+from services.correction_flow import (
+    build_correction_list,
+    preview_correction,
+    recheck_correction,
+)
 from services.history_replay import replay_history
 from services.independent_reconciliation import reconcile
 
@@ -108,4 +113,88 @@ def history_replay(
     """
     return replay_history(
         db, account_id, start_month=start_month, end_month=end_month,
+    )
+
+
+@router.get("/correction-list")
+def correction_list(
+    start_month: Optional[str] = Query(
+        default=None,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
+        description="清单开始月份 YYYY-MM；不传从最早业务月份起",
+    ),
+    end_month: Optional[str] = Query(
+        default=None,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
+        description="清单结束月份 YYYY-MM；不传到最晚业务月份",
+    ),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """更正只读清单：逐项可追溯到原单、行、流水与凭证，并登记正式业务接口。
+
+    清单只读，不自动更正；缺失记录明确标未找到、不发假链接。
+    """
+    return build_correction_list(
+        db, account_id, start_month=start_month, end_month=end_month,
+    )
+
+
+@router.get("/correction-preview")
+def correction_preview(
+    anomaly_key: str = Query(min_length=1, description="更正清单中的差异项 key"),
+    correction_date: Optional[date] = Query(
+        default=None,
+        description="计划更正日期 YYYY-MM-DD；原单日期入账的接口可不传，系统不自动改日期",
+    ),
+    end_month: Optional[str] = Query(
+        default=None,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
+        description="影响预览截止月份 YYYY-MM；不传到最晚业务月份",
+    ),
+    formal_kind: Optional[str] = Query(
+        default=None,
+        description="指定预览的正式接口类型（清单 formal_interfaces[].kind）；不传按首个可用接口",
+    ),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """更正前后影响预览（只读）。
+
+    只预览本差异项归零与受影响月份范围，不模拟写入；已结账月份不直接回写，
+    不自动改日期、不自动添加平账分录；真实更正经用户确认后走登记的正式业务接口。
+    """
+    return preview_correction(
+        db, account_id, anomaly_key=anomaly_key,
+        correction_date=correction_date, end_month=end_month,
+        formal_kind=formal_kind,
+    )
+
+
+@router.get("/correction-recheck")
+def correction_recheck(
+    anomaly_key: str = Query(min_length=1, description="更正清单中的差异项 key"),
+    correction_month: Optional[str] = Query(
+        default=None,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
+        description="更正入账月份 YYYY-MM；不传按已更正月份或首次异常月份",
+    ),
+    start_month: Optional[str] = Query(
+        default=None,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
+        description="回放开始月份 YYYY-MM；不传从最早业务月份起",
+    ),
+    end_month: Optional[str] = Query(
+        default=None,
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
+        description="复核截止月份 YYYY-MM；不传到最晚业务月份",
+    ),
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
+):
+    """更正后复核受影响的后续月份（只读）：列出清除情况与剩余差异。"""
+    return recheck_correction(
+        db, account_id, anomaly_key=anomaly_key,
+        correction_month=correction_month, start_month=start_month,
+        end_month=end_month,
     )

@@ -436,6 +436,7 @@ app.include_router(projects.router, prefix="/api/projects", tags=["项目成本�
 app.include_router(opening_balances.router, prefix="/api/opening-balances", tags=["期初余额"])
 app.include_router(financial_reports.router, prefix="/api/financial-reports", tags=["财务报表"])
 app.include_router(cash_flows.router, prefix="/api/cash-flows", tags=["现金流量"])
+from routers import journal_reversal
 from routers import report_versions
 from routers import business_todos
 from routers import tax_evidence
@@ -460,6 +461,7 @@ app.include_router(accounting_check.router, prefix="/api/accounting", tags=["会
 app.include_router(independent_reconciliation.router, prefix="/api/accounting", tags=["跨单据独立核对"])
 app.include_router(ui_context.router, prefix="/api/ui-context", tags=["界面上下文"])
 app.include_router(finance.router, prefix="/api/finance", tags=["财务管理查询"])
+app.include_router(journal_reversal.router, prefix="/api/finance", tags=["凭证冲红"])
 app.include_router(receivable_reconciliation.router, prefix="/api/finance/receivable-reconciliation", tags=["应收核销"])
 app.include_router(month_end.router, prefix="/api/finance", tags=["月末结账"])
 app.include_router(tax_check.router, prefix="/api/tax", tags=["税务核对"])

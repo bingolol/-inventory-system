@@ -1,0 +1,1101 @@
+"""更正流程（只读）：更正清单、更正前后影响预览、更正后复核。
+
+边界：
+- 清单与预览、复核全部只读，不写任何业务数据、不派发写命令（writes 恒为 []）；
+- 真实更正经用户确认后走正式业务接口（按原单类型登记，见 FORMAL 接口映射），
+  保留原凭证和更正记录；本模块不提供直接改写数据的入口；
+- 已结账月份不直接回写：入账日期落在已月结期间时预览阻断，正式接口命令层
+  按原凭证日期同样受月结闸门拦截；系统不自动改日期、不自动添加平账分录；
+- 更正后复核受影响的后续月份：按回放重新核对，列出清除情况与剩余差异。
+
+单一真相源：差异与余额一律取自 services.history_replay.replay_history；
+是否已月结只取 services.accounting_periods.is_period_closed；收付款是否已冲销
+只取 services.reversal_status。
+"""
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any, Optional
+
+from errors import BusinessError, ErrorCode
+from models import BankTransaction, Payment, Receipt
+from models_finance import AccountMove
+from operation_result import EntityType
+from services.accounting_periods import get_ledger, is_period_closed, period_label
+from services.history_replay import replay_history
+from services.reversal_status import payment_is_reversed, receipt_is_reversed
+
+CHECK_CORRECTION_LIST = "correction_list"
+CHECK_CORRECTION_PREVIEW = "correction_preview"
+CHECK_CORRECTION_RECHECK = "correction_recheck"
+
+DATE_RULE_ORIGINAL = "original_document"
+DATE_RULE_USER = "user_selected"
+DATE_RULE_LABELS = {
+    DATE_RULE_ORIGINAL: "按原单日期入账",
+    DATE_RULE_USER: "由用户明确选择日期",
+}
+DATE_SOURCE_LABELS = {
+    DATE_RULE_ORIGINAL: "原单日期",
+    DATE_RULE_USER: "用户指定日期",
+}
+
+ANOMALY_STATUS_ABSENT = "absent"
+ANOMALY_STATUS_LABELS = {
+    "active": "仍存在",
+    "corrected": "已更正",
+    ANOMALY_STATUS_ABSENT: "未再出现",
+}
+
+RECHECK_CLEARED = "cleared"
+RECHECK_CLEARED_WITH_REMAINING = "cleared_with_remaining"
+RECHECK_STILL_ACTIVE = "still_active"
+RECHECK_STATUS_LABELS = {
+    RECHECK_CLEARED: "已清除",
+    RECHECK_CLEARED_WITH_REMAINING: "已清除但仍有其他差异",
+    RECHECK_STILL_ACTIVE: "差异仍存在",
+}
+
+MISSING_STATUS = "未找到"
+TRACE_ROUTES = {
+    "stock_move": ("/inventory-goods?tab=inventory", "库存流水"),
+    "bank_transaction": ("/bank-accounts", "银行流水"),
+    "cash_flow_transaction": ("/cash-flows", "现金流水"),
+    EntityType.RECEIPT.value: ("/funds/transactions", "收款记录"),
+    EntityType.PAYMENT.value: ("/funds/transactions", "付款记录"),
+}
+_LINE_DOC_KINDS = frozenset({
+    EntityType.SALE_ORDER.value,
+    EntityType.PURCHASE_ORDER.value,
+    EntityType.SALE_RETURN.value,
+    EntityType.PURCHASE_RETURN.value,
+})
+_AGGREGATE_DOC_KINDS = frozenset({
+    "ledger",
+    "bank_account",
+    EntityType.CUSTOMER.value,
+    EntityType.SUPPLIER.value,
+})
+_INTERFACE_BASE = {
+    "requires_confirmation": True,
+    "preserves_original": True,
+    "audit_logged": True,
+}
+INTERFACE_NOTE = (
+    "真实更正经用户确认后走该正式业务接口：保留原凭证和更正记录并写入审计日志；"
+    "已结账月份不直接回写，不自动改日期、不自动添加平账分录。"
+)
+SCOPE_NOTE = (
+    "清单只读：不修改任何业务数据，不自动更正；请从原单入口核实后按正式业务接口处理。"
+)
+PREVIEW_NOTE = (
+    "预览只读：不模拟写入，不自动改日期、不自动添加平账分录；"
+    "更正后请用更正后复核接口复核受影响的后续月份。"
+)
+RECHECK_NOTE = (
+    "复核只读：重新回放核对受影响的后续月份；更早月份不回改，不把后续更正倒算到此前月份。"
+)
+AI_INSTRUCTION = (
+    "更正清单与更正前后影响预览只读，不代表已更正。真实更正经用户确认后走正式业务接口，"
+    "保留原凭证和更正记录；已结账月份不直接回写，不自动改日期、不自动添加平账分录；"
+    "更正后复核受影响的后续月份，以复核结果为准。"
+)
+
+
+# ── 月份工具 ──────────────────────────────────────────────────────────────
+
+
+def _month_start(month_key: str) -> date:
+    try:
+        year, month = (int(part) for part in month_key.split("-"))
+        return date(year, month, 1)
+    except (AttributeError, TypeError, ValueError):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"月份格式错误: {month_key}，应为 YYYY-MM"},
+        )
+
+
+def _month_range_keys(start_month: str, end_month: str) -> list[str]:
+    start = _month_start(start_month)
+    end = _month_start(end_month)
+    if start > end:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "开始月份不能晚于结束月份"},
+        )
+    keys: list[str] = []
+    cursor = start
+    while cursor <= end:
+        keys.append(cursor.strftime("%Y-%m"))
+        if cursor.month == 12:
+            cursor = date(cursor.year + 1, 1, 1)
+        else:
+            cursor = date(cursor.year, cursor.month + 1, 1)
+    return keys
+
+
+def _iso_date(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value)[:10]
+
+
+# ── 追溯视图：原单、行、流水与凭证 ────────────────────────────────────────
+
+
+def _missing_entry(kind: str, label: str, note: str) -> dict:
+    return {"kind": kind, "label": label, "status": MISSING_STATUS, "note": note}
+
+
+def _normalize_source_document(raw: Optional[dict]) -> dict:
+    if not raw:
+        return {
+            "kind": None,
+            "kind_label": "原单",
+            "id": None,
+            "no": None,
+            "found": False,
+            "date": None,
+            "status": None,
+            "status_label": None,
+            "route": None,
+            "route_label": MISSING_STATUS,
+            "lines": [],
+        }
+    doc = dict(raw)
+    if doc.get("found") is not True or doc.get("id") is None:
+        doc["found"] = False
+        doc["route"] = None
+        doc["route_label"] = MISSING_STATUS
+    return doc
+
+
+def _normalize_lines(doc: dict) -> dict:
+    lines = list(doc.get("lines") or [])
+    if lines:
+        items = []
+        for index, line in enumerate(lines, start=1):
+            row = dict(line)
+            row["line_no"] = index
+            items.append(row)
+        return {"items": items, "status": "found"}
+    if doc.get("kind") in _LINE_DOC_KINDS:
+        return {"items": [], "status": "missing"}
+    return {"items": [], "status": "not_applicable"}
+
+
+def _normalize_transaction(entry: dict) -> dict:
+    row = dict(entry)
+    kind = row.get("kind")
+    route_pair = TRACE_ROUTES.get(kind)
+    row["found"] = row.get("found") is not False and row.get("id") is not None
+    if row["found"] and route_pair is not None:
+        row["route"] = route_pair[0]
+        row["route_label"] = f"{route_pair[1]} #{row.get('id')}"
+    else:
+        row["route"] = None
+        row["route_label"] = None if row["found"] else MISSING_STATUS
+    return row
+
+
+def _normalize_voucher(entry: dict) -> dict:
+    row = dict(entry)
+    found = row.get("id") is not None
+    row["found"] = found
+    if found:
+        row["route"] = f"/finance/books?tab=journal&move_id={row['id']}"
+        name = row.get("name")
+        row["route_label"] = f"凭证 #{row['id']}（{name}）" if name else f"凭证 #{row['id']}"
+    else:
+        row["route"] = None
+        row["route_label"] = MISSING_STATUS
+    return row
+
+
+def _missing_actual_kind(anomaly: dict) -> str:
+    text = f"{anomaly.get('category') or ''} {anomaly.get('root_cause') or ''}".lower()
+    if "voucher" in text:
+        return "voucher"
+    if "flow" in text or "bank" in text or "cash" in text:
+        return "transaction"
+    return "actual_record"
+
+
+def _normalize_trace(anomaly: dict) -> dict:
+    first = anomaly.get("first_anomaly") or {}
+    doc = _normalize_source_document(anomaly.get("source_document"))
+    lines = _normalize_lines(doc)
+    transactions = [_normalize_transaction(row) for row in first.get("related_transactions") or []]
+    vouchers = [_normalize_voucher(row) for row in first.get("related_vouchers") or []]
+    missing_actual = first.get("missing_actual") is True
+
+    missing: list[dict] = []
+    if doc.get("found") is not True:
+        missing.append(_missing_entry(
+            "source_document", "原单", "原单未找到，不补零、不发假链接"))
+    if lines["status"] == "missing":
+        missing.append(_missing_entry(
+            "lines", "原单明细行", "原单明细行未找到，不发假链接"))
+
+    if vouchers:
+        vouchers_block = {"items": vouchers, "status": "found"}
+    elif missing_actual and _missing_actual_kind(anomaly) == "voucher":
+        vouchers_block = {"items": [], "status": "missing"}
+        missing.append(_missing_entry(
+            "voucher", "应有凭证", "差异项应有凭证未找到，不补零、不发假链接"))
+    else:
+        vouchers_block = {"items": [], "status": "not_recorded"}
+
+    if transactions:
+        transactions_block = {"items": transactions, "status": "found"}
+    elif missing_actual and _missing_actual_kind(anomaly) == "transaction":
+        transactions_block = {"items": [], "status": "missing"}
+        missing.append(_missing_entry(
+            "transaction", "应有流水", "差异项应有流水未找到，不补零、不发假链接"))
+    else:
+        transactions_block = {"items": [], "status": "not_recorded"}
+
+    if missing_actual and _missing_actual_kind(anomaly) == "actual_record":
+        missing.append(_missing_entry(
+            "actual_record", "应有记录", "差异项应有记录未找到，不补零、不发假链接"))
+
+    return {
+        "source_document": doc,
+        "lines": lines,
+        "transactions": transactions_block,
+        "vouchers": vouchers_block,
+        "missing": missing,
+        "complete": not missing and doc.get("found") is True,
+    }
+
+
+# ── 正式业务接口映射 ──────────────────────────────────────────────────────
+
+
+def _interface(kind: str, *, label: str, method: str, path: str,
+               resolved_path: str, target: dict, date_rule: str,
+               note: str = INTERFACE_NOTE) -> dict:
+    return {
+        "kind": kind,
+        "available": True,
+        "label": label,
+        "method": method,
+        "path": path,
+        "resolved_path": resolved_path,
+        "target": target,
+        "date_rule": date_rule,
+        "date_rule_label": DATE_RULE_LABELS[date_rule],
+        "note": note,
+        "reason": None,
+        **_INTERFACE_BASE,
+    }
+
+
+def _unavailable(reason: str, *, kind: str = "unavailable") -> dict:
+    return {
+        "kind": kind,
+        "available": False,
+        "label": "正式业务接口未登记",
+        "method": None,
+        "path": None,
+        "resolved_path": None,
+        "target": None,
+        "date_rule": None,
+        "date_rule_label": None,
+        "note": "不自动更正、不自动添加平账分录；请从原单入口核实后按对应正式流程处理。",
+        "reason": reason,
+        **_INTERFACE_BASE,
+    }
+
+
+def _voucher_reversal_interfaces(voucher_targets: list[dict]) -> list[dict]:
+    interfaces = []
+    for target in voucher_targets:
+        move_id = target["move_id"]
+        name = target.get("name")
+        label = f"凭证 #{move_id}（{name}）" if name else f"凭证 #{move_id}"
+        interfaces.append(_interface(
+            "voucher_reversal",
+            label="凭证冲红（补冲原凭证）",
+            method="POST",
+            path="/api/finance/journal/moves/{move_id}/reverse",
+            resolved_path=f"/api/finance/journal/moves/{move_id}/reverse",
+            target={"kind": "voucher", "id": move_id, "label": label},
+            date_rule=DATE_RULE_ORIGINAL,
+            note=(
+                "原单已冲销但原凭证仍生效：走通用凭证冲红正式接口，保留原凭证并生成"
+                "冲红凭证与审计记录；已结账月份不直接回写，不自动改日期、不自动添加平账分录。"
+            ),
+        ))
+    return interfaces
+
+
+def _formal_interfaces_for(
+    anomaly: dict,
+    *,
+    already_reversed: bool = False,
+    voucher_targets: Optional[list[dict]] = None,
+    bank_tx_is_mirror: bool = False,
+) -> list[dict]:
+    """按原单类型登记正式业务接口；每条都要求确认、保留原凭证、写审计。"""
+    doc = _normalize_source_document(anomaly.get("source_document"))
+    if doc.get("found") is not True:
+        return [_unavailable("原单未找到，无法定位正式业务接口；请从账本流水与凭证核实。")]
+
+    kind = doc.get("kind")
+    doc_id = doc.get("id")
+    label = doc.get("kind_label") or kind
+    target = {"kind": kind, "id": doc_id, "label": doc.get("no") or f"{label} #{doc_id}"}
+    root_cause = anomaly.get("root_cause")
+
+    if kind in (EntityType.RECEIPT.value, EntityType.PAYMENT.value):
+        noun = "收款" if kind == EntityType.RECEIPT.value else "付款"
+        if already_reversed:
+            if voucher_targets:
+                return _voucher_reversal_interfaces(voucher_targets)
+            return [_unavailable(
+                f"原{noun}已冲销但未定位到仍生效的原凭证，请从凭证入口核对后处理。")]
+        if kind == EntityType.RECEIPT.value:
+            return [_interface(
+                "receipt_reverse", label=f"红冲{noun}", method="POST",
+                path="/api/receipts/{receipt_id}/reverse",
+                resolved_path=f"/api/receipts/{doc_id}/reverse",
+                target=target, date_rule=DATE_RULE_ORIGINAL,
+            )]
+        return [_interface(
+            "payment_reverse", label=f"红冲{noun}", method="POST",
+            path="/api/payments/{payment_id}/reverse",
+            resolved_path=f"/api/payments/{doc_id}/reverse",
+            target=target, date_rule=DATE_RULE_ORIGINAL,
+        )]
+
+    if kind == EntityType.EXPENSE.value:
+        return [_interface(
+            "expense_reverse", label="红冲费用", method="POST",
+            path="/api/expenses/{expense_id}/reverse",
+            resolved_path=f"/api/expenses/{doc_id}/reverse",
+            target=target, date_rule=DATE_RULE_ORIGINAL,
+        )]
+    if kind == EntityType.INVOICE.value:
+        return [_interface(
+            "invoice_reverse", label="红冲发票", method="POST",
+            path="/api/invoices/{invoice_id}/reverse",
+            resolved_path=f"/api/invoices/{doc_id}/reverse",
+            target=target, date_rule=DATE_RULE_ORIGINAL,
+        )]
+    if kind in (EntityType.SALE_ORDER.value, EntityType.PURCHASE_ORDER.value):
+        prefix = "sales" if kind == EntityType.SALE_ORDER.value else "purchases"
+        noun = "销售单" if kind == EntityType.SALE_ORDER.value else "采购单"
+        param = "sale_id" if kind == EntityType.SALE_ORDER.value else "purchase_id"
+        return [
+            _interface(
+                f"{prefix}_cancel", label=f"取消{noun}", method="POST",
+                path=f"/api/{prefix}/{{{param}}}/cancel",
+                resolved_path=f"/api/{prefix}/{doc_id}/cancel",
+                target=target, date_rule=DATE_RULE_ORIGINAL,
+            ),
+            _interface(
+                f"{prefix}_return", label=f"{noun}退货", method="POST",
+                path=f"/api/{prefix}/{{{param}}}/return",
+                resolved_path=f"/api/{prefix}/{doc_id}/return",
+                target=target, date_rule=DATE_RULE_USER,
+            ),
+        ]
+    if kind in (EntityType.SALE_RETURN.value, EntityType.PURCHASE_RETURN.value):
+        return [_unavailable(
+            "退货单本身即冲红记录，不提供二次冲红；如退货有误请核对原单并按对应正式流程处理。")]
+    if kind == EntityType.BANK_ENTRY.value:
+        if root_cause == "cash_flow_voucher_missing":
+            if voucher_targets:
+                return _voucher_reversal_interfaces(voucher_targets)
+            if bank_tx_is_mirror:
+                return [_unavailable(
+                    "原单为冲红镜像流水，但未定位到仍生效的原凭证；请从凭证入口核对后处理。")]
+            return [_interface(
+                "bank_recognize", label="确认利息/手续费并生成凭证", method="POST",
+                path="/api/bank-transactions/{bank_transaction_id}/recognize",
+                resolved_path=f"/api/bank-transactions/{doc_id}/recognize",
+                target=target, date_rule=DATE_RULE_ORIGINAL,
+                note=(
+                    "仅利息收入或银行手续费适用；其他流水请核对原单是否应通过收款/付款/发票等"
+                    "正式单据入账，不以平账分录补记。保留原流水与凭证并写入审计日志。"
+                ),
+            )]
+        return [_interface(
+            "bank_reverse", label="红冲银行流水", method="POST",
+            path="/api/bank-transactions/{bank_transaction_id}/reverse",
+            resolved_path=f"/api/bank-transactions/{doc_id}/reverse",
+            target=target, date_rule=DATE_RULE_ORIGINAL,
+        )]
+    if kind == EntityType.CASH_FLOW.value:
+        return [_interface(
+            "cash_flow_reverse", label="红冲现金流水", method="POST",
+            path="/api/cash-flows/transactions/{transaction_id}/reverse",
+            resolved_path=f"/api/cash-flows/transactions/{doc_id}/reverse",
+            target=target, date_rule=DATE_RULE_ORIGINAL,
+        )]
+    if kind == EntityType.OPENING_BALANCE.value:
+        return [_interface(
+            "opening_balance_new", label="新建期初余额更正（按所选日期）", method="POST",
+            path="/api/opening-balances",
+            resolved_path="/api/opening-balances",
+            target=target, date_rule=DATE_RULE_USER,
+        )]
+    if kind == EntityType.PRODUCT.value:
+        return [_interface(
+            "inventory_adjust", label="库存盘点调整（按所选日期）", method="PUT",
+            path="/api/inventory/{product_id}",
+            resolved_path=f"/api/inventory/{doc_id}",
+            target=target, date_rule=DATE_RULE_USER,
+        )]
+    if kind in _AGGREGATE_DOC_KINDS:
+        reason = (
+            "总账汇总差异不对应单一原单，请按清单中同期的原单差异项逐项走正式接口更正，"
+            "不直接改写凭证。"
+            if kind == "ledger" else
+            "该差异为账户/往来汇总层级，不对应单一可冲红原单；请按清单中的原单差异项走对应正式接口更正。"
+        )
+        return [_unavailable(reason)]
+    return [_unavailable(f"未登记原单类型 {kind} 的正式业务接口；请从原单入口核实后按对应流程处理。")]
+
+
+# ── 数据库侧解析：已冲销状态与可冲红原凭证 ────────────────────────────────
+
+
+def _active_voucher_targets(db: Any, ledger_id: int, source_type: str,
+                            source_id: int) -> list[dict]:
+    moves = db.query(AccountMove).filter(
+        AccountMove.ledger_id == ledger_id,
+        AccountMove.source_type == source_type,
+        AccountMove.source_id == source_id,
+        AccountMove.is_reversal == False,
+    ).order_by(AccountMove.id).all()
+    if not moves:
+        return []
+    reversed_ids = {
+        row[0] for row in db.query(AccountMove.reversed_entry_id).filter(
+            AccountMove.ledger_id == ledger_id,
+            AccountMove.is_reversal == True,
+            AccountMove.reversed_entry_id.isnot(None),
+        ).all()
+    }
+    return [
+        {"move_id": move.id, "name": move.name}
+        for move in moves if move.id not in reversed_ids
+    ]
+
+
+def _mirror_voucher_targets(db: Any, account_id: int, anomaly: dict) -> tuple[list[dict], bool]:
+    """镜像银行流水缺凭证 → 定位原收付款仍生效的原凭证。返回 (目标, 是否镜像流水)。"""
+    doc = _normalize_source_document(anomaly.get("source_document"))
+    if doc.get("kind") != EntityType.BANK_ENTRY.value:
+        return [], False
+    tx = db.query(BankTransaction).filter(
+        BankTransaction.id == doc.get("id"),
+        BankTransaction.account_id == account_id,
+    ).first()
+    if tx is None or tx.source_type not in (
+            EntityType.RECEIPT.value, EntityType.PAYMENT.value):
+        return [], False
+    ledger = get_ledger(db, account_id)
+    if ledger is None:
+        return [], True
+    if tx.source_type == EntityType.RECEIPT.value:
+        mirror = db.query(Receipt).filter(
+            Receipt.id == tx.source_id, Receipt.account_id == account_id).first()
+        prefix = "冲销收款 #"
+    else:
+        mirror = db.query(Payment).filter(
+            Payment.id == tx.source_id, Payment.account_id == account_id).first()
+        prefix = "冲销付款 #"
+    if mirror is None or mirror.amount_l1 is None or mirror.amount_l1 >= 0:
+        return [], True
+    description = mirror.description or ""
+    if not description.startswith(prefix):
+        return [], True
+    try:
+        original_id = int(description.split("#", 1)[1].strip())
+    except (IndexError, ValueError):
+        return [], True
+    return _active_voucher_targets(
+        db, ledger.id, tx.source_type, original_id), True
+
+
+def _resolve_formal_interfaces(db: Any, account_id: int, anomaly: dict) -> list[dict]:
+    doc = _normalize_source_document(anomaly.get("source_document"))
+    kind = doc.get("kind")
+    doc_id = doc.get("id")
+    already_reversed = False
+    voucher_targets: Optional[list[dict]] = None
+    bank_tx_is_mirror = False
+
+    if doc.get("found") is True and kind in (
+            EntityType.RECEIPT.value, EntityType.PAYMENT.value):
+        model = Receipt if kind == EntityType.RECEIPT.value else Payment
+        record = db.query(model).filter(
+            model.id == doc_id, model.account_id == account_id).first()
+        if record is not None:
+            already_reversed = (
+                receipt_is_reversed(db, record) if kind == EntityType.RECEIPT.value
+                else payment_is_reversed(db, record)
+            )
+        if already_reversed:
+            ledger = get_ledger(db, account_id)
+            if ledger is not None:
+                voucher_targets = _active_voucher_targets(
+                    db, ledger.id, kind, doc_id) or None
+    elif doc.get("found") is True and kind == EntityType.BANK_ENTRY.value \
+            and anomaly.get("root_cause") == "cash_flow_voucher_missing":
+        targets, bank_tx_is_mirror = _mirror_voucher_targets(db, account_id, anomaly)
+        voucher_targets = targets or None
+
+    return _formal_interfaces_for(
+        anomaly,
+        already_reversed=already_reversed,
+        voucher_targets=voucher_targets,
+        bank_tx_is_mirror=bank_tx_is_mirror,
+    )
+
+
+def _interface_posting_date(db: Any, iface: dict, anomaly: dict) -> Optional[str]:
+    """正式接口的实际入账日期：凭证冲红取原凭证日期，其余按原单日期。"""
+    if iface.get("available") is not True:
+        return None
+    if iface.get("date_rule") != DATE_RULE_ORIGINAL:
+        return None
+    if iface.get("kind") == "voucher_reversal":
+        move_id = iface["target"]["id"]
+        move = db.query(AccountMove).filter(AccountMove.id == move_id).first()
+        if move is None:
+            return None
+        return _iso_date(move.date_l1)
+    doc = _normalize_source_document(anomaly.get("source_document"))
+    doc_date = doc.get("date")
+    if doc_date is not None:
+        return doc_date
+    first = anomaly.get("first_anomaly") or {}
+    return first.get("earliest_date")
+
+
+# ── 清单 ──────────────────────────────────────────────────────────────────
+
+
+def _month_closed(db: Any, account_id: int, month_key: Optional[str]) -> Optional[bool]:
+    if not month_key:
+        return None
+    return bool(is_period_closed(db, account_id, _month_start(month_key)))
+
+
+def _correction_item(db: Any, account_id: int, anomaly: dict) -> dict:
+    first = anomaly.get("first_anomaly") or {}
+    interfaces = _resolve_formal_interfaces(db, account_id, anomaly)
+    return {
+        "key": anomaly.get("key"),
+        "section": anomaly.get("section"),
+        "section_label": anomaly.get("section_label"),
+        "category": anomaly.get("category"),
+        "category_label": anomaly.get("category_label"),
+        "root_cause": anomaly.get("root_cause"),
+        "root_cause_label": anomaly.get("root_cause_label"),
+        "status": anomaly.get("status"),
+        "first_anomaly_month": anomaly.get("first_anomaly_month"),
+        "first_anomaly_date": anomaly.get("first_anomaly_date"),
+        "corrected_in_month": anomaly.get("corrected_in_month"),
+        "first_anomaly_month_closed": _month_closed(
+            db, account_id, anomaly.get("first_anomaly_month")),
+        "difference_amount": first.get("difference_amount"),
+        "difference_direction": first.get("difference_direction"),
+        "difference_direction_label": first.get("difference_direction_label"),
+        "expected_value": first.get("expected_value"),
+        "actual_value": first.get("actual_value"),
+        "actual_display": first.get("actual_display"),
+        "missing_actual": first.get("missing_actual"),
+        "basis": first.get("basis"),
+        "source_document": _normalize_source_document(anomaly.get("source_document")),
+        "trace": _normalize_trace(anomaly),
+        "handling_entry": first.get("handling_entry"),
+        "formal_interfaces": interfaces,
+        "months": list(anomaly.get("months") or []),
+    }
+
+
+def build_correction_list(db: Any, account_id: int, *,
+                          start_month: Optional[str] = None,
+                          end_month: Optional[str] = None) -> dict:
+    """只读更正清单：逐项可追溯到原单、行、流水与凭证，并登记正式接口。"""
+    replay = replay_history(db, account_id, start_month=start_month, end_month=end_month)
+    items = [
+        _correction_item(db, account_id, anomaly)
+        for anomaly in replay.get("anomalies") or []
+    ]
+    active = sum(1 for item in items if item["status"] == "active")
+    corrected = sum(1 for item in items if item["status"] == "corrected")
+    return {
+        "check": CHECK_CORRECTION_LIST,
+        "check_label": "更正只读清单",
+        "read_only": True,
+        "writes": [],
+        "status": replay.get("status"),
+        "ledger": replay.get("ledger"),
+        "period": replay.get("period"),
+        "summary": {
+            "total": len(items),
+            "active": active,
+            "corrected": corrected,
+            "by_section": replay.get("summary", {}).get("by_section"),
+            "by_direction": replay.get("summary", {}).get("by_direction"),
+        },
+        "items": items,
+        "coverage": replay.get("coverage"),
+        "note": SCOPE_NOTE,
+        "ai_instruction": AI_INSTRUCTION,
+    }
+
+
+# ── 预览 ──────────────────────────────────────────────────────────────────
+
+
+def _find_anomaly(replay: dict, anomaly_key: str) -> dict:
+    for anomaly in replay.get("anomalies") or []:
+        if anomaly.get("key") == anomaly_key:
+            return anomaly
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={"details": (
+            f"未找到差异项（anomaly_key={anomaly_key}），请刷新更正只读清单后再试"
+        )},
+    )
+
+
+def _difference_balances(month_record: dict) -> list[dict]:
+    rows = []
+    for row in month_record.get("balances") or []:
+        if row.get("has_difference") is not True:
+            continue
+        rows.append({
+            "key": row.get("key"),
+            "label": row.get("label"),
+            "opening": row.get("opening"),
+            "movement": row.get("movement"),
+            "closing": row.get("closing"),
+            "expected_closing": row.get("expected_closing"),
+            "closing_difference": row.get("closing_difference"),
+            "difference_direction": row.get("difference_direction"),
+            "difference_direction_label": row.get("difference_direction_label"),
+        })
+    return rows
+
+
+def _month_anomaly_state(month_record: dict, anomaly_key: str) -> tuple[str, Optional[str]]:
+    for item in month_record.get("items") or []:
+        if item.get("key") == anomaly_key:
+            return "active", item.get("lifecycle")
+    for item in month_record.get("corrected_items") or []:
+        if item.get("key") == anomaly_key:
+            return "corrected", "corrected"
+    return ANOMALY_STATUS_ABSENT, None
+
+
+def _blocker(code: ErrorCode, message: str, source: str) -> dict:
+    return {"code": code.value, "message": message, "source": source}
+
+
+def preview_correction(db: Any, account_id: int, *,
+                       anomaly_key: str,
+                       correction_date: Optional[date] = None,
+                       end_month: Optional[str] = None,
+                       formal_kind: Optional[str] = None) -> dict:
+    """更正前后影响预览（只读）：不改日期、不加平账分录、已结账月份不直接回写。"""
+    replay = replay_history(db, account_id, end_month=end_month)
+    anomaly = _find_anomaly(replay, anomaly_key)
+    first = anomaly.get("first_anomaly") or {}
+    interfaces = _resolve_formal_interfaces(db, account_id, anomaly)
+    available = [row for row in interfaces if row.get("available") is True]
+    if formal_kind is not None:
+        matched = [row for row in available if row.get("kind") == formal_kind]
+        if not matched:
+            names = "、".join(row.get("kind") for row in available) or "无"
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": (
+                    f"未登记该正式接口或当前不可用：{formal_kind}；可用接口：{names}"
+                )},
+            )
+        primary = matched[0]
+    else:
+        primary = available[0] if available else None
+
+    first_anomaly_month = anomaly.get("first_anomaly_month")
+    first_anomaly_date = anomaly.get("first_anomaly_date")
+    output_months = [row["month"] for row in replay.get("months") or []]
+    if end_month and first_anomaly_month and end_month < first_anomaly_month:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "结束月份不能早于首次异常月份"},
+        )
+    affected_months = [
+        month for month in output_months
+        if first_anomaly_month is None or month >= first_anomaly_month
+    ]
+
+    blockers: list[dict] = []
+    if anomaly.get("status") == "corrected":
+        blockers.append(_blocker(
+            ErrorCode.VALIDATION_ERROR,
+            f"该差异已更正（更正月份 {anomaly.get('corrected_in_month')}），无需重复处理",
+            "services.history_replay.replay_history",
+        ))
+    if primary is None:
+        reason = interfaces[0].get("reason") if interfaces else "未登记正式业务接口"
+        blockers.append(_blocker(
+            ErrorCode.VALIDATION_ERROR,
+            f"正式业务接口不可用：{reason}",
+            "services.correction_flow.formal_interfaces",
+        ))
+
+    posting: Optional[date] = None
+    date_source: Optional[str] = None
+    if primary is not None:
+        date_rule = primary.get("date_rule")
+        date_source = date_rule
+        if date_rule == DATE_RULE_USER:
+            if correction_date is None:
+                raise BusinessError(
+                    code=ErrorCode.VALIDATION_ERROR,
+                    data={"details": (
+                        "该正式接口需要明确指定更正日期（correction_date），"
+                        "系统不自动选日期"
+                    )},
+                )
+            posting = correction_date
+        else:
+            raw_posting = _interface_posting_date(db, primary, anomaly)
+            if raw_posting is None:
+                blockers.append(_blocker(
+                    ErrorCode.VALIDATION_ERROR,
+                    "原单缺少业务日期，无法判断是否已月结；系统不自动改日期",
+                    "services.correction_flow.interface_posting_date",
+                ))
+            else:
+                posting = date.fromisoformat(raw_posting)
+                if correction_date is not None and correction_date != posting:
+                    blockers.append(_blocker(
+                        ErrorCode.VALIDATION_ERROR,
+                        f"正式接口按原单日期 {posting.isoformat()} 入账，"
+                        f"与传入更正日期 {correction_date.isoformat()} 不一致；"
+                        "系统不自动改日期，请按原单日期预览或选择支持指定日期的正式流程",
+                        "services.correction_flow.interface_posting_date",
+                    ))
+        if posting is not None and first_anomaly_date:
+            if posting < date.fromisoformat(first_anomaly_date):
+                blockers.append(_blocker(
+                    ErrorCode.VALIDATION_ERROR,
+                    f"更正日期 {posting.isoformat()} 早于首次异常日期 {first_anomaly_date}，"
+                    "不能倒算到异常发生前；系统不自动改日期",
+                    "services.history_replay.replay_history",
+                ))
+        if posting is not None and is_period_closed(db, account_id, posting):
+            label = period_label(posting)
+            blockers.append(_blocker(
+                ErrorCode.PERIOD_CLOSED,
+                f"期间 {label} 已月结，已结账月份不直接回写；系统不自动改日期、"
+                "不自动添加平账分录；请先反月结或按正式流程处理",
+                "services.accounting_periods.is_period_closed",
+            ))
+
+    allowed = not blockers
+    posting_iso = posting.isoformat() if posting is not None else None
+    posting_month = posting.strftime("%Y-%m") if posting is not None else None
+
+    months_by_key = {row["month"]: row for row in replay.get("months") or []}
+    closed_months = [
+        month for month in affected_months
+        if _month_closed(db, account_id, month) is True
+    ]
+
+    before_months = []
+    after_months = []
+    for month in affected_months:
+        record = months_by_key[month]
+        state, lifecycle = _month_anomaly_state(record, anomaly_key)
+        closed = month in closed_months
+        before_months.append({
+            "month": month,
+            "closed": closed,
+            "status": record.get("status"),
+            "anomaly_state": state,
+            "lifecycle": lifecycle,
+            "active_differences": len(record.get("items") or []),
+            "balance_differences": len(_difference_balances(record)),
+            "pending": len(record.get("pending_items") or []),
+            "difference_balances": _difference_balances(record),
+        })
+        if posting_month is None:
+            after_months.append({
+                "month": month,
+                "closed": closed,
+                "changed": None,
+                "needs_recheck": None,
+                "anomaly_state_after": state,
+                "note": "无法确定入账日期，不能给出更正后影响",
+            })
+        elif month < posting_month:
+            after_months.append({
+                "month": month,
+                "closed": closed,
+                "changed": False,
+                "needs_recheck": False,
+                "anomaly_state_after": state,
+                "note": f"更正记入 {posting_month}，不回改此前月份",
+            })
+        else:
+            after_months.append({
+                "month": month,
+                "closed": closed,
+                "changed": True,
+                "needs_recheck": True,
+                "anomaly_state_after": "cleared",
+                "note": (
+                    f"更正记入 {posting_month}；本差异项按正式接口更正后归零，"
+                    "科目余额与月份状态以复核结果为准（预览不模拟写入）"
+                ),
+            })
+
+    recheck_months = [
+        month for month in affected_months
+        if posting_month is not None and month >= posting_month
+    ]
+
+    expected_value = first.get("expected_value")
+    if expected_value is not None and primary is not None:
+        anomaly_resolved = True
+        projected_difference = "0.00"
+        projected_actual = expected_value
+        projected_note = "按正式接口更正后，本差异项实际值回到应有值，差额归零"
+    elif expected_value is None:
+        anomaly_resolved = None
+        projected_difference = None
+        projected_actual = None
+        projected_note = "本差异项未登记应有值，更正后是否归零以复核结果为准"
+    else:
+        anomaly_resolved = None
+        projected_difference = None
+        projected_actual = None
+        projected_note = "未登记可用正式业务接口，不能给出更正后归零预览"
+
+    difference_before = first.get("difference_amount")
+    return {
+        "check": CHECK_CORRECTION_PREVIEW,
+        "check_label": "更正前后影响预览",
+        "read_only": True,
+        "writes": [],
+        "ledger": replay.get("ledger"),
+        "period": replay.get("period"),
+        "anomaly_key": anomaly_key,
+        "formal_kind": primary.get("kind") if primary is not None else None,
+        "allowed": allowed,
+        "blocked": not allowed,
+        "blockers": blockers,
+        "requires_confirmation": True,
+        "date_adjusted": False,
+        "auto_balancing_entry": False,
+        "correction_date": correction_date.isoformat() if correction_date else None,
+        "posting_date": posting_iso,
+        "posting_month": posting_month,
+        "date_source": date_source,
+        "date_source_label": DATE_SOURCE_LABELS.get(date_source) if date_source else None,
+        "formal_interfaces": interfaces,
+        "source_document": _normalize_source_document(anomaly.get("source_document")),
+        "trace": _normalize_trace(anomaly),
+        "before": {
+            "anomaly": {
+                "key": anomaly.get("key"),
+                "section": anomaly.get("section"),
+                "section_label": anomaly.get("section_label"),
+                "category": anomaly.get("category"),
+                "category_label": anomaly.get("category_label"),
+                "root_cause": anomaly.get("root_cause"),
+                "root_cause_label": anomaly.get("root_cause_label"),
+                "status": anomaly.get("status"),
+                "first_anomaly_month": first_anomaly_month,
+                "first_anomaly_date": first_anomaly_date,
+                "corrected_in_month": anomaly.get("corrected_in_month"),
+                "expected_value": expected_value,
+                "actual_value": first.get("actual_value"),
+                "actual_display": first.get("actual_display"),
+                "missing_actual": first.get("missing_actual"),
+                "difference_amount": difference_before,
+                "difference_direction": first.get("difference_direction"),
+                "difference_direction_label": first.get("difference_direction_label"),
+                "basis": first.get("basis"),
+            },
+            "months": before_months,
+        },
+        "after": {
+            "applicable": allowed,
+            "anomaly_resolved": anomaly_resolved,
+            "expected_value": expected_value,
+            "actual_value_after": projected_actual,
+            "difference_amount": projected_difference,
+            "difference_direction": None,
+            "difference_direction_label": None,
+            "projection_note": projected_note,
+            "months": after_months,
+            "note": PREVIEW_NOTE,
+        },
+        "affected_months": affected_months,
+        "recheck_months": recheck_months,
+        "closed_months": closed_months,
+        "recheck": {
+            "endpoint": "/api/accounting/correction-recheck",
+            "params": {
+                "anomaly_key": anomaly_key,
+                "correction_month": posting_month,
+                "end_month": end_month,
+            },
+        },
+        "note": PREVIEW_NOTE,
+        "ai_instruction": AI_INSTRUCTION,
+    }
+
+
+# ── 更正后复核 ────────────────────────────────────────────────────────────
+
+
+def recheck_correction(db: Any, account_id: int, *,
+                       anomaly_key: str,
+                       correction_month: Optional[str] = None,
+                       start_month: Optional[str] = None,
+                       end_month: Optional[str] = None) -> dict:
+    """更正后复核受影响的后续月份（只读）。"""
+    replay = replay_history(db, account_id, start_month=start_month, end_month=end_month)
+    anomalies = {row["key"]: row for row in replay.get("anomalies") or []}
+    anomaly = anomalies.get(anomaly_key)
+    output_months = [row["month"] for row in replay.get("months") or []]
+
+    if anomaly is None:
+        anomaly_status = ANOMALY_STATUS_ABSENT
+        cleared_in_month = correction_month
+    else:
+        anomaly_status = anomaly.get("status")
+        cleared_in_month = (
+            anomaly.get("corrected_in_month") if anomaly_status == "corrected" else None
+        )
+
+    if correction_month is not None:
+        _month_start(correction_month)
+        recheck_start = correction_month
+    elif cleared_in_month is not None:
+        recheck_start = cleared_in_month
+    elif anomaly is not None and anomaly.get("first_anomaly_month"):
+        recheck_start = anomaly.get("first_anomaly_month")
+    elif start_month is not None:
+        recheck_start = start_month
+    else:
+        recheck_start = output_months[0] if output_months else None
+
+    if recheck_start is not None and output_months and recheck_start > output_months[-1]:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "复核起始月份晚于复核结束月份"},
+        )
+
+    recheck_rows = []
+    for record in replay.get("months") or []:
+        month = record["month"]
+        if recheck_start is not None and month < recheck_start:
+            continue
+        state, lifecycle = _month_anomaly_state(record, anomaly_key)
+        closing_diffs = sum(
+            1 for row in record.get("balances") or []
+            if row.get("closing_difference") not in (None, "0.00")
+        )
+        recheck_rows.append({
+            "month": month,
+            "closed": bool(_month_closed(db, account_id, month)),
+            "status": record.get("status"),
+            "anomaly_state": state,
+            "lifecycle": lifecycle,
+            "active_differences": len(record.get("items") or []),
+            "balance_differences": len(_difference_balances(record)),
+            "closing_balance_differences": closing_diffs,
+            "pending": len(record.get("pending_items") or []),
+            "active_keys": [item.get("key") for item in record.get("items") or []],
+            "needs_recheck": True,
+        })
+
+    if recheck_rows:
+        latest_record = {
+            row["month"]: row for row in replay.get("months") or []
+        }[recheck_rows[-1]["month"]]
+        remaining = {
+            "month": recheck_rows[-1]["month"],
+            "active_differences": len(latest_record.get("items") or []),
+            "closing_balance_differences": recheck_rows[-1]["closing_balance_differences"],
+            "pending": len(latest_record.get("pending_items") or []),
+            "active_keys": [
+                item.get("key") for item in latest_record.get("items") or []
+            ],
+        }
+    else:
+        remaining = {
+            "month": None,
+            "active_differences": None,
+            "closing_balance_differences": None,
+            "pending": None,
+            "active_keys": [],
+        }
+
+    active_in_recheck = any(row["anomaly_state"] == "active" for row in recheck_rows)
+    anomaly_cleared = anomaly_status in ("corrected", ANOMALY_STATUS_ABSENT) \
+        and not active_in_recheck
+    if not anomaly_cleared:
+        status = RECHECK_STILL_ACTIVE
+    elif (
+        remaining["active_differences"] == 0
+        and remaining["closing_balance_differences"] == 0
+        and remaining["pending"] == 0
+    ):
+        status = RECHECK_CLEARED
+    else:
+        status = RECHECK_CLEARED_WITH_REMAINING
+
+    if anomaly_status == "corrected":
+        note = (
+            f"原差异已在 {cleared_in_month} 更正；复核只覆盖受影响的后续月份，"
+            "更早月份不回改。"
+        )
+    elif anomaly_status == ANOMALY_STATUS_ABSENT:
+        note = (
+            "复核月份内未再出现该差异（原差异已消除或未达异常条件）；更早月份不回改；"
+            "若差异键名有误，请以更正只读清单为准。"
+        )
+    else:
+        note = "该差异在复核月份内仍存在；请按正式业务接口更正后重新复核。"
+
+    return {
+        "check": CHECK_CORRECTION_RECHECK,
+        "check_label": "更正后复核",
+        "read_only": True,
+        "writes": [],
+        "ledger": replay.get("ledger"),
+        "period": replay.get("period"),
+        "anomaly_key": anomaly_key,
+        "anomaly_status": anomaly_status,
+        "anomaly_status_label": ANOMALY_STATUS_LABELS[anomaly_status],
+        "anomaly_cleared": anomaly_cleared,
+        "cleared_in_month": cleared_in_month,
+        "correction_month": correction_month,
+        "recheck_start_month": recheck_start,
+        "recheck_months": recheck_rows,
+        "remaining": remaining,
+        "status": status,
+        "status_label": RECHECK_STATUS_LABELS[status],
+        "note": note,
+        "ai_instruction": AI_INSTRUCTION,
+    }
