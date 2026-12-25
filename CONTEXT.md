@@ -233,6 +233,7 @@ L1 发票 (Invoice/PurchaseOrder)
 - StockMove 一旦生成**严禁修改或删除**，错误修正通过红冲调整单实现
 - 期初存货只走期初余额（`create_opening_balance` 的 `items`）：明细与存货总额配对校验（`Σ 数量×单价 = inventory_value`，差额只能是舍入尾差），流水 `source_type = product_opening`、日期取期初日期，总账 1405 与库存明细同一事务、同一 `source_id`。商品建档不再接受期初库存（`initial_stock > 0` 直接拒绝，只写库存流水会造成有货无账）；非期初的库存通过采购单/调整单创建
 - **COGS 真相源**: 所有涉及销售成本的查询/报表必须读 `SaleItem.unit_cost_l2`（出库时锁定的移动加权平均成本），禁止读 `Product.purchase_price_l3`。见 [docs/架构/单一真相源原则.md](docs/架构/单一真相源原则.md)
+- **出库尾差**: 出库使库存数量归零时，最后一笔按账面剩余可结转成本结转（余值归零，消除分批出库累计的舍入尾差），其 `unit_cost_l2` 由锁定结转金额按数量反算（6 位小数），舍入依据写入 `StockMove.cost_basis_json`（原均价、按均价计算额、剩余余值、实结金额、尾差、舍入规则）；销售成本、盘亏凭证与退货分摊沿用该锁定成本。未清空但按均价计算额超过账面余值时，以账面余值为上限结转，库存余值不为负；账面价值为负时拒绝出库
 - 系统实现: `backend/engine_inventory.py`（写入 StockMove），`backend/cost_engine.py`（加权平均 L2 计算真相源）
 
 ### BR-8:会计凭证/折旧流水同样是真相源

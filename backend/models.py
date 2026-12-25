@@ -496,6 +496,7 @@ class StockMove(Base):
     cause_source_type = Column(String(30), nullable=True, comment="冲红起因单据类型（EntityType 成员值），与 cause_source_id 成对；整单取消等无独立起因单据时为空")
     cause_source_id = Column(Integer, nullable=True, index=True, comment="冲红起因单据ID（与 cause_source_type 成对，必须查得回原表）")
     move_date_l1 = Column(DateTime, nullable=True, comment="[L1-外部] 业务日期（取自源单据）", info={"source":"external"})
+    cost_basis_json = Column(JSON, nullable=True, comment="出库成本舍入依据：清空按剩余可结转成本结转时的原均价、计算额、余值、尾差")
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
 
 
