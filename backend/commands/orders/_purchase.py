@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import models
 from domain.line_tax import resolve_line_tax
-from enums import OrderStatus, InvoiceDirection, OrderSourceKind
+from enums import ENUM_LABELS, OrderStatus, InvoiceDirection, OrderSourceKind
 from events import emit
 from commands.orders._invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle
@@ -30,6 +30,68 @@ from services.purchase_pool_guard import (
 from operation_result import EntityType
 
 _accounting = AccountingEngine()
+
+# 采购单允许的状态转换（#468，与销售单 domain/sale_order.py 同口径）：
+# 已完成单已入账库存与应付，只能走向已取消；退回待处理会让已入账记录继续生效，
+# 再次置完成又会重复入库、重复确认应付。
+_PURCHASE_STATUS_TRANSITIONS = {
+    OrderStatus.PENDING: frozenset({OrderStatus.COMPLETED, OrderStatus.CANCELLED}),
+    OrderStatus.COMPLETED: frozenset({OrderStatus.CANCELLED}),
+    OrderStatus.CANCELLED: frozenset({OrderStatus.COMPLETED}),
+    OrderStatus.SUSPENDED: frozenset({OrderStatus.COMPLETED, OrderStatus.CANCELLED}),
+}
+
+
+def _has_active_purchase_journal(db, order) -> bool:
+    """该采购单是否已有生效的正向凭证（最新一张不是冲红凭证）。"""
+    from finance_integration import get_existing_ledger_id
+    from models_finance import AccountMove
+    ledger_id = get_existing_ledger_id(db, order.account_id)
+    if ledger_id is None:
+        return False
+    latest = db.query(AccountMove.is_reversal).filter(
+        AccountMove.ledger_id == ledger_id,
+        AccountMove.source_type == EntityType.PURCHASE_ORDER.value,
+        AccountMove.source_id == order.id,
+    ).order_by(AccountMove.id.desc()).first()
+    return latest is not None and not latest[0]
+
+
+def ensure_purchase_status_transition(order, target_status, db=None) -> None:
+    """校验采购单状态转换（#468）：非法转换在写库前拒绝，拒绝不留半笔记录。"""
+    if target_status is None or target_status == order.status:
+        return
+    if target_status in _PURCHASE_STATUS_TRANSITIONS.get(order.status, frozenset()):
+        if (db is not None and order.status == OrderStatus.PENDING
+                and target_status == OrderStatus.COMPLETED
+                and _has_active_purchase_journal(db, order)):
+            raise BusinessError(
+                code=ErrorCode.ORDER_INVALID_STATE,
+                data={
+                    "status": order.status,
+                    "action": "重复完成入账",
+                    "order_id": order.id,
+                    "details": "采购单仍为待处理，但已有生效的采购凭证与入库记录（历史状态不一致）；"
+                               "再次置完成会重复入库、重复确认应付，请先核对原单",
+                },
+                ai_instruction="STOP_RETRYING. 该采购单已有生效凭证与入库，不能再次完成入账；请核对原单后处理。",
+            )
+        return
+    label = ENUM_LABELS["order_status"].get(target_status, target_status)
+    action = "退回待处理" if target_status == OrderStatus.PENDING else f"改为{label}"
+    raise BusinessError(
+        code=ErrorCode.ORDER_INVALID_STATE,
+        data={
+            "status": order.status,
+            "action": action,
+            "order_id": order.id,
+            "requested_status": target_status,
+        },
+        ai_instruction=(
+            "STOP_RETRYING. 采购单状态转换不被允许：已完成的采购单不能退回待处理；"
+            "如需更正，请先取消冲红后重新录入，或恢复已取消的采购单。"
+        ),
+    )
 
 
 def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items):
