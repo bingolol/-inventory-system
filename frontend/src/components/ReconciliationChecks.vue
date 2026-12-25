@@ -128,7 +128,11 @@
     <div v-if="releaseConditions" class="rc-release" data-testid="release-conditions">
       <div class="rc-release-head">
         <span class="rc-label">放行条件</span>
-        <span class="rc-trial-inline">{{ releaseConditions.observation_label || '试运行' }}·只报告</span>
+        <span class="rc-trial-inline" data-testid="release-blocking-mode">{{
+          releaseConditions.blocking_enabled
+            ? '月结阻断已启用'
+            : ((releaseConditions.observation_label || '试运行') + '·只报告')
+        }}</span>
         <span class="rc-state" :class="releaseReady ? 'ok' : 'bad'">
           {{ releaseReady ? '未发现放行阻断条件' : `发现 ${releaseBlockers.length} 项放行阻断条件` }}
         </span>

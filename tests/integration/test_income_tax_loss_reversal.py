@@ -57,9 +57,11 @@ def _seed_profit(db, day, revenue="0", cost="0"):
             ("6001", Decimal("0"), Decimal(revenue)),
         ], day)
     if Decimal(cost) != 0:
+        # 贷记 2241 其他应付款而不是 1405 存货：月结放行核对会把「总账存货
+        # 与库存独立重算不一致」列为已证实差异并阻断，测试夹具本身不制造错账。
         post_manual_move(db, ledger.id, [
             ("6401", Decimal(cost), Decimal("0")),
-            ("1405", Decimal("0"), Decimal(cost)),
+            ("2241", Decimal("0"), Decimal(cost)),
         ], day)
 
 

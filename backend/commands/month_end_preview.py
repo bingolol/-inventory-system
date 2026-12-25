@@ -36,10 +36,12 @@ from errors import BusinessError, ErrorCode
 from commands.month_end import (
     BANK_RECONCILIATION_SOURCE,
     collect_unclosed_project_costs,
+    evaluate_month_end_release,
     read_bank_reconciliation_status,
 )
 from commands.month_end_pending import collect_pending_items
 from commands.reconciliation_summary import (
+    build_business_check,
     build_reconciliation_summary,
     degraded_reconciliation_summary,
 )
@@ -52,6 +54,8 @@ SOURCE_BANK_REC = BANK_RECONCILIATION_SOURCE
 SOURCE_CLOSED_STATE = "services.accounting_periods.is_period_closed（月结状态唯一判据）"
 SOURCE_PENDING = "commands.month_end_pending.collect_pending_items"
 SOURCE_RECONCILIATION = "commands.reconciliation_summary.build_reconciliation_summary"
+SOURCE_RELEASE_CHECK = (
+    "commands.month_end.evaluate_month_end_release（与执行、强制重算共用放行核对）")
 
 # 阻断项 code 用现有错误码语义组织，不在预检引入新错误码
 _BLOCKER_BANK_UNCONFIRMED = ErrorCode.VALIDATION_ERROR
@@ -407,7 +411,17 @@ def _build_preview(db: Any, account_id: int, period: str,
     closed_state = _closed_state(db, account_id, period)
     pending = collect_pending_items(db, account_id, period, bank_info)
 
-    blockers = bank_blockers + tax_blockers + pnl_blockers + unclosed_blockers
+    # 放行核对（与执行、强制重算共用同一判断）：业务核对只算一次，再传给
+    # 报表页共用的核对结果，避免同一请求重复核对；银行对账由 bank_blockers
+    # 按 BR-12 既有门禁表达，不在放行核对里重复列同一原因。
+    business = build_business_check(
+        db, account_id, as_of_date=period_end_date(period), period=period)
+    release = evaluate_month_end_release(
+        db, account_id, period, business=business)
+    release_blockers = release["blockers"]
+
+    blockers = (bank_blockers + tax_blockers + pnl_blockers + unclosed_blockers
+                + release_blockers)
     preview = {
         "period": period,
         "account_id": account_id,
@@ -431,11 +445,13 @@ def _build_preview(db: Any, account_id: int, period: str,
             SOURCE_CLOSED_STATE,
             SOURCE_PENDING,
             SOURCE_RECONCILIATION + "（与报表页、助手共用的核对结果）",
+            SOURCE_RELEASE_CHECK,
         ],
     }
-    # 核对结果与报表页、助手同源：传入本预检包，避免重复计算与递归。
+    # 核对结果与报表页、助手同源：传入本预检包与已算好的业务核对，避免重复计算与递归。
     preview["reconciliation"] = build_reconciliation_summary(
         db, account_id, as_of_date=period_end_date(period), period=period,
         month_end_preview=preview,
+        precomputed_business=business,
     )
     return preview

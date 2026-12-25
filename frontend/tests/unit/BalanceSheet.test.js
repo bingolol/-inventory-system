@@ -341,6 +341,40 @@ describe('资产负债表', () => {
     wrapper.unmount()
   })
 
+  it('放行条件接入月结阻断后显示月结阻断已启用，规则行仍标试运行', async () => {
+    const enforcedPayload = JSON.parse(JSON.stringify(summaryPayload))
+    enforcedPayload.release_conditions = {
+      observation_state: 'trial_run',
+      observation_label: '试运行',
+      report_only: false,
+      blocking_enabled: true,
+      ready: false,
+      would_block_month_end: true,
+      blockers: [{
+        condition: 'confirmed_missed_reversal',
+        condition_label: '已证实漏冲',
+        message: '已证实漏冲：收款 #5 收款已冲销但原凭证仍生效；请按原单处理后重新核对。',
+        enforced: true,
+      }],
+      confirmed_error_count: 1,
+      pending_classification_count: 0,
+      pending_classification_separated: true,
+      bank: { state: 'not_started', state_label: '未对账', unreconciled: true, blocking: false },
+      summary_note: '发现 1 项放行阻断条件：已证实漏冲；月结预览与执行均会拦下并写明原因。',
+      note: '观察期（试运行）不显示全量通过。放行条件已接入月结阻断。',
+    }
+    financeApi.getReconciliationSummary.mockResolvedValue(enforcedPayload)
+    const wrapper = render()
+    await flushPromises()
+
+    const release = wrapper.find('[data-testid="release-conditions"]')
+    expect(wrapper.find('[data-testid="release-blocking-mode"]').text()).toContain('月结阻断已启用')
+    expect(release.text()).toContain('发现 1 项放行阻断条件')
+    expect(release.text()).toContain('已证实漏冲')
+    expect(release.text()).not.toContain('只报告')
+    wrapper.unmount()
+  })
+
   it('历史回放读取失败时明确提示，不冒充没有历史错误', async () => {
     const historyErrorPayload = JSON.parse(JSON.stringify(summaryPayload))
     historyErrorPayload.checks[1] = {

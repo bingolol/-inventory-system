@@ -315,8 +315,9 @@ class TestCleanSampleObservation:
         release = data["release_conditions"]
         assert release["observation_state"] == "trial_run"
         assert release["observation_label"] == "试运行"
-        assert release["report_only"] is True
-        assert release["blocking_enabled"] is False
+        # #485 起放行条件接入月结阻断：不再标只报告，但观察期仍不显示全量通过
+        assert release["report_only"] is False
+        assert release["blocking_enabled"] is True
         assert release["ready"] is True
         assert release["would_block_month_end"] is False
         assert release["blockers"] == []
@@ -360,7 +361,7 @@ class TestConfirmedConditions:
         release = data["release_conditions"]
         assert release["ready"] is False
         assert release["would_block_month_end"] is True
-        assert release["blocking_enabled"] is False
+        assert release["blocking_enabled"] is True
         missed = [b for b in release["blockers"]
                   if b["condition"] == CONDITION_MISSED_REVERSAL]
         assert len(missed) == 1, release["blockers"]

@@ -58,7 +58,7 @@ EQUATION_BOUNDARY = (
 
 SUMMARY_SCOPE = (
     "核对结果只用于说明、定位和阻断，不改报表原值；报表页、月结预览和助手读同一份；"
-    "观察期（试运行）只报告，不显示全量通过。"
+    "观察期（试运行）不显示全量通过；放行条件已接入月结阻断。"
 )
 
 SUMMARY_AI_INSTRUCTION = (
@@ -67,10 +67,11 @@ SUMMARY_AI_INSTRUCTION = (
     "业务核对四态：verified_in_scope 本次已核范围相符、differences_found 有差异、"
     "needs_review 待核、not_run 未运行；有差异与待核可同时存在，须同时给出覆盖范围与跳过"
     "原因。银行对账 not_started 显示未对账，不能读作已对账；月结能否执行以 blockers 为准。"
-    "观察期（试运行）每条规则只报告，不显示全量通过；confirmed_errors 为已证实账务错误，"
-    "pending_classification 为分类待确认（不等于已证实错账），两者分开显示；history_errors "
-    "为影响当前余额的历史错误，持续显示，不把初次扫描得到的错误余额当作正确基准；"
-    "release_conditions.ready=false 时按 blockers 写明放行阻断原因，已有调节表未确认仍阻断，"
+    "观察期（试运行）不显示全量通过；放行条件已接入月结预览与执行："
+    "release_conditions.ready=false 时月结被拦下并按 blockers 写明原因；"
+    "confirmed_errors 为已证实账务错误，pending_classification 为分类待确认"
+    "（不等于已证实错账），两者分开显示；history_errors 为影响当前余额的历史错误，"
+    "持续显示，不把初次扫描得到的错误余额当作正确基准；已有调节表未确认仍阻断，"
     "仅缺外部调节表显示未对账。"
 )
 
@@ -275,7 +276,8 @@ def business_check_view(reconcile_result: Optional[dict], *,
     base_instruction = reconcile_result.get("ai_instruction") or ""
     ai_instruction = (
         base_instruction
-        + " 观察期（试运行）只报告，不显示全量通过；confirmed_errors 为已证实账务错误，"
+        + " 观察期（试运行）不显示全量通过；放行条件已接入月结阻断；"
+          "confirmed_errors 为已证实账务错误，"
           "pending_classification 为分类待确认（不等于已证实错账），两者分开显示；"
           "history_errors 为影响当前余额的历史错误，持续显示。"
     )
@@ -458,7 +460,7 @@ def degraded_reconciliation_summary(period: Optional[str], reason: str) -> dict:
     month_end = _unavailable_month_end(period, reason)
     observation = observation_view()
     release_conditions = evaluate_release_conditions(
-        business=business, bank=bank, include_bank=True,
+        business=business, bank=bank, include_bank=True, enforce=True,
     )
     return _assemble_summary(
         period=period, as_of=None, full_check=False,
@@ -533,6 +535,23 @@ def _business_check(db: Any, account_id: int, as_of: Optional[date_cls],
         result, history_errors=history_errors, history_error=history_error)
 
 
+def build_business_check(
+    db: Any,
+    account_id: int,
+    as_of_date: Any = None,
+    *,
+    period: Optional[str] = None,
+) -> dict:
+    """业务核对行（独立核对 + 当前余额历史错误）：报表页与月结放行核对共用。
+
+    as_of_date / period 口径与 build_reconciliation_summary 一致；月结预检与执行
+    传入属期末日与属期，保证预览、执行和报表页读同一份业务核对结果。
+    """
+    as_of, as_of_day = _resolve_as_of(as_of_date)
+    period = period or as_of_day.strftime("%Y-%m")
+    return _business_check(db, account_id, as_of, as_of_day, period)
+
+
 def build_reconciliation_summary(
     db: Any,
     account_id: int,
@@ -540,12 +559,14 @@ def build_reconciliation_summary(
     *,
     period: Optional[str] = None,
     month_end_preview: Optional[dict] = None,
+    precomputed_business: Optional[dict] = None,
 ) -> dict:
     """核对结果唯一入口：报表页、月结预览和助手共用同一份。
 
     as_of_date 不传按当前全量核对（含 L4 缓存快照）；传日期按截止日核对，
     截止日早于今天时不把当前缓存当历史值。period 不传按基准日所在月。
-    month_end_preview 由月结预检传入自己已算好的预检包，避免重复计算与递归。
+    month_end_preview 由月结预检传入自己已算好的预检包，避免重复计算与递归；
+    precomputed_business 由月结预检传入已算好的业务核对行，避免同一请求重复核对。
     """
     as_of, as_of_day = _resolve_as_of(as_of_date)
     as_of_str = as_of_day.isoformat()
@@ -569,7 +590,11 @@ def build_reconciliation_summary(
         }
     equation = equation_check_view(raw_equation)
 
-    business = _business_check(db, account_id, as_of, as_of_day, period)
+    business = (
+        precomputed_business
+        if precomputed_business is not None
+        else _business_check(db, account_id, as_of, as_of_day, period)
+    )
 
     preview_core = month_end_preview
     month_end_error = None
@@ -595,6 +620,7 @@ def build_reconciliation_summary(
         bank=bank,
         history_error=business.get("history_error"),
         include_bank=True,
+        enforce=True,
     )
 
     return _assemble_summary(

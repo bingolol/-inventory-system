@@ -99,11 +99,24 @@ RELEASE_NOTE = (
     "均列为月结阻断原因；已有调节表未确认仍阻断；仅缺外部调节表沿用现有规则显示「未对账」；"
     "分类待确认与已证实账务错误分开显示，不当作已证实错账。"
 )
+RELEASE_NOTE_ENFORCED = (
+    "观察期（试运行）不显示全量通过。放行条件已接入月结阻断：已证实的漏冲、重复入账、"
+    "对象错配、无法解释的内部差异，以及执行必查项所需的关键事实缺失或读取失败，"
+    "均阻断月结并写明原因；已有调节表未确认仍阻断；仅缺外部调节表沿用现有规则显示「未对账」；"
+    "分类待确认与已证实账务错误分开显示，不当作已证实错账。"
+)
 RELEASE_AI_INSTRUCTION = (
     "观察期（试运行）只报告，不显示全量通过，不得把本次已核范围相符说成全账无误。"
     "confirmed_errors 为已证实账务错误，pending_classification 为分类待确认"
     "（不等于已证实错账），两者分开显示；release_conditions.ready=false 时按 blockers "
     "写明月结阻断原因；已有调节表未确认仍阻断，仅缺外部调节表显示未对账；"
+    "影响当前余额的历史错误持续显示，不把初次扫描得到的错误余额当作正确基准。"
+)
+RELEASE_AI_INSTRUCTION_ENFORCED = (
+    "观察期（试运行）不显示全量通过，不得把本次已核范围相符说成全账无误。"
+    "放行条件已接入月结预览与执行：ready=false 时按 blockers 写明月结阻断原因并拦下月结。"
+    "confirmed_errors 为已证实账务错误，pending_classification 为分类待确认"
+    "（不等于已证实错账），两者分开显示；已有调节表未确认仍阻断，仅缺外部调节表显示未对账；"
     "影响当前余额的历史错误持续显示，不把初次扫描得到的错误余额当作正确基准。"
 )
 RELEASE_SOURCE = "services.observation_period.evaluate_release_conditions"
@@ -345,14 +358,18 @@ def evaluate_release_conditions(
     history_error: Optional[str] = None,
     extra_read_errors: Optional[list] = None,
     include_bank: bool = True,
+    enforce: bool = False,
 ) -> dict:
     """评估月结放行条件（只读）。
 
     business 为 commands.reconciliation_summary.business_check_view 的输出（含
     confirmed_errors / pending_classification / history_errors / coverage.skipped）。
     返回 ready（放行条件是否全部满足）、blockers（每项写明条件与原因）等。
-    观察期只报告：blocking_enabled=False，不显示全量通过；已有调节表未确认沿用
-    现有规则直接阻断（enforced=True）。
+
+    enforce=False 为观察期展示模式：只报告、blocking_enabled=False，不显示全量通过；
+    enforce=True 为月结放行阻断模式（月结预览、执行与强制重算共用）：已证实错误与
+    关键事实缺失/读取失败全部 enforced=True，blocking_enabled=True，仍不显示全量通过。
+    已有调节表未确认沿用现有规则直接阻断（enforced=True）。
     """
     blockers: list = []
     confirmed_errors: list = []
@@ -439,7 +456,7 @@ def evaluate_release_conditions(
             condition=condition,
             message=_confirmed_message(condition, rows),
             detail_kind="confirmed_error",
-            enforced=False,
+            enforced=enforce,
             item_keys=[row.get("key") for row in rows],
             items=[_blocker_item(row) for row in rows],
         ))
@@ -466,27 +483,43 @@ def evaluate_release_conditions(
                 + "；".join(key_fact_parts)
             ),
             detail_kind=detail_kind,
-            enforced=False,
+            enforced=enforce,
             item_keys=[],
             items=missing_facts + [{"reason": text} for text in read_failures],
         ))
 
     ready = not blockers
-    if blockers:
-        labels = "、".join(
-            CONDITION_LABELS[blocker["condition"]] for blocker in blockers
-        )
-        summary_note = (
-            f"发现 {len(blockers)} 项放行阻断条件：{labels}；"
-            "观察期只报告，不显示全量通过。"
-        )
+    if enforce:
+        if blockers:
+            labels = "、".join(
+                CONDITION_LABELS[blocker["condition"]] for blocker in blockers
+            )
+            summary_note = (
+                f"发现 {len(blockers)} 项放行阻断条件：{labels}；"
+                "月结预览与执行均会拦下并写明原因。"
+            )
+        else:
+            summary_note = "未发现放行阻断条件；观察期不显示全量通过。"
+        note = RELEASE_NOTE_ENFORCED
+        ai_instruction = RELEASE_AI_INSTRUCTION_ENFORCED
     else:
-        summary_note = "未发现放行阻断条件；观察期只报告，不显示全量通过。"
+        if blockers:
+            labels = "、".join(
+                CONDITION_LABELS[blocker["condition"]] for blocker in blockers
+            )
+            summary_note = (
+                f"发现 {len(blockers)} 项放行阻断条件：{labels}；"
+                "观察期只报告，不显示全量通过。"
+            )
+        else:
+            summary_note = "未发现放行阻断条件；观察期只报告，不显示全量通过。"
+        note = RELEASE_NOTE
+        ai_instruction = RELEASE_AI_INSTRUCTION
     return {
         "observation_state": OBSERVATION_STATE,
         "observation_label": OBSERVATION_LABEL,
-        "report_only": True,
-        "blocking_enabled": False,
+        "report_only": not enforce,
+        "blocking_enabled": enforce,
         "ready": ready,
         "would_block_month_end": not ready,
         "blockers": blockers,
@@ -498,8 +531,8 @@ def evaluate_release_conditions(
         "pending_classification_separated": True,
         "bank": bank_summary,
         "summary_note": summary_note,
-        "note": RELEASE_NOTE,
-        "ai_instruction": RELEASE_AI_INSTRUCTION,
+        "note": note,
+        "ai_instruction": ai_instruction,
         "sources": [
             RELEASE_SOURCE,
             "commands.reconciliation_summary.business_check_view",
