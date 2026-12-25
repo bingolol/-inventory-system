@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import models
-from enums import ENUM_LABELS, OrderSourceKind, OrderStatus
+from enums import ENUM_LABELS, OrderCancelCashHandling, OrderSourceKind, OrderStatus
 from events import emit
 from domain.sale_order import SaleOrderDomain
 from commands.orders._invoice_lines import reject_duplicate_products
@@ -594,7 +594,8 @@ def _prepare_replacement(db, account_id, order, items):
 @writes(models.SaleItem.total_price_l1)
 @writes(models.SaleOrder.total_price_l1)
 @writes(models.SaleOrder.tax_amount_l1)
-def update_sale_items(db, account_id, operator, order_id, items, total_price=None, status=None):
+def update_sale_items(db, account_id, operator, order_id, items, total_price=None, status=None,
+                      cash_handling=OrderCancelCashHandling.REJECT):
     """空列表表示作废；非空列表全量替换未关联发票的无票销售明细。"""
     order = get_sale_order(db, account_id, order_id)
     if not order:
@@ -607,12 +608,12 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         # 事件侧还会再冲一次，一次作废会写出两条 sale_order_reversal 反向流水。
         OrderLifecycle.cancel_or_delete_sale_order(
             db=db, account_id=account_id, operator=operator,
-            order_id=order_id, delete=False,
+            order_id=order_id, delete=False, cash_handling=cash_handling,
         )
         return None
 
     if status == OrderStatus.CANCELLED and order.status != OrderStatus.CANCELLED:
-        ensure_order_cancel_allowed(db, account_id, order, "sale")
+        ensure_order_cancel_allowed(db, account_id, order, "sale", cash_handling)
     _guard_sale_edit(db, order, total_price, status)
     lines, tax = _prepare_replacement(db, account_id, order, items)
     gross = with_tax_from(sum(line["net_amount"] for line in lines), tax)
@@ -627,7 +628,7 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
     return order
 
 
-def update_sale_fields(db, account_id, operator, order_id, **fields):
+def update_sale_fields(db, account_id, operator, order_id, cash_handling=OrderCancelCashHandling.REJECT, **fields):
     """更新销售单字段 — 提取自 UpdateSaleOrderFieldsHandler"""
     order = get_sale_order(db, account_id, order_id)
     if not order:
@@ -641,7 +642,11 @@ def update_sale_fields(db, account_id, operator, order_id, **fields):
     old_status = order.status
     requested_status = fields.get('status')
     if requested_status == OrderStatus.CANCELLED and old_status != OrderStatus.CANCELLED:
-        ensure_order_cancel_allowed(db, account_id, order, "sale")
+        # 普通改状态与专用取消入口走同一条取消链（库存/凭证冲销 + 收付款口径，BR-6）
+        return OrderLifecycle.cancel_or_delete_sale_order(
+            db=db, account_id=account_id, operator=operator,
+            order_id=order_id, delete=False, cash_handling=cash_handling,
+        )
     if requested_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
         from policy.business_date import require_business_date_reached
         require_business_date_reached(order.sale_date_l1)

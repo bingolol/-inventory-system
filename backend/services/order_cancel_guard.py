@@ -1,8 +1,12 @@
-"""带有效收付款或有效退货的单据取消守卫（#462 / #466 / BR-6）。
+"""带有效收付款或有效退货的单据取消守卫与收付款处理（#462 / #466 / #476 / #477 / BR-6）。
 
 整单取消会按原单数量回退库存并冲红订单凭证，但不会逐笔冲红收款/付款凭证，
 也不会扣除已经过账的退货。取消前先做只读检查：
-- 销售单还有未冲销的有效收款、采购单还有未冲销的有效付款：拒绝取消，列出关联款项与冲销入口；
+- 销售单还有未冲销的有效收款、采购单还有未冲销的有效付款：默认（reject）拒绝取消，
+  列出关联款项与冲销入口，用户须先单独冲销再取消；用户显式确认已实际退款（refund）时，
+  取消时复用单笔红冲逐笔冲销关联收付款（负数收付款 + 反向银行流水 + 冲红原收付款凭证
+  + 释放核销），结果与「先逐笔冲销再取消」一致，已冲销的不重冲；系统不因取消推断钱已
+  退回，也不自动把款项转预收/预付；
 - 单据已有有效退货（部分或全部，含退货单与红字发票实物退货）：拒绝取消；部分退货提示
   未退部分按退货流程处理，全部退货提示不能再整单取消。
 
@@ -21,8 +25,8 @@ from decimal import Decimal
 from sqlalchemy.orm import selectinload
 
 import models
-from enums import InvoiceDirection
-from errors import BusinessError, ErrorCode
+from enums import InvoiceDirection, OrderCancelCashHandling, ORDER_CANCEL_CASH_HANDLING_VALUES
+from errors import BusinessError, ErrorCode, legal_values_text
 from operation_result import EntityType
 from services.accounting_periods import get_ledger
 from utils import Q2, to_decimal
@@ -312,21 +316,69 @@ def _ensure_no_returns(db, account_id: int, order, order_kind: str) -> None:
     raise BusinessError(code=code, data=data, action_data={"returns": records})
 
 
-def ensure_order_cancel_allowed(db, account_id: int, order, order_kind: str) -> None:
-    """取消前检查：仍有有效收付款或有效退货时拒绝，并给出处理入口。
+def resolve_order_cancel_cash_handling(value) -> str:
+    """规范化并校验取消时的收付款处理口径；None/空串按默认 reject 处理。"""
+    if value is None or value == "":
+        return OrderCancelCashHandling.REJECT
+    if value not in ORDER_CANCEL_CASH_HANDLING_VALUES:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": (
+                f"未知的取消收付款处理方式: {value}，合法值："
+                f"{legal_values_text(ORDER_CANCEL_CASH_HANDLING_VALUES)}"
+            )},
+        )
+    return value
+
+
+def _active_cash_records(db, account_id: int, order, order_kind: str):
+    if order_kind == "sale":
+        return active_receipts_for_sale(db, account_id, order.id)
+    if order_kind == "purchase":
+        return active_payments_for_purchase(db, account_id, order.id)
+    raise ValueError(f"未知订单类型: {order_kind}")
+
+
+def ensure_order_cancel_allowed(
+    db, account_id: int, order, order_kind: str,
+    cash_handling: str = OrderCancelCashHandling.REJECT,
+) -> None:
+    """取消前检查：reject 口径下仍有有效收付款时拒绝并列出关联款项与处理入口；
+    已有有效退货时一律拒绝整单取消（refund 口径不豁免退货限制）。
 
     order_kind: "sale" | "purchase"。只读检查，不写库；拒绝时调用方事务整体回滚。
+    refund 口径显式表示用户已确认实际退款，由 apply_order_cancel_cash 在取消时逐笔冲销。
     """
-    if order_kind == "sale":
-        receipts = active_receipts_for_sale(db, account_id, order.id)
-        if receipts:
-            _raise_cancel_blocked(
-                order, "销售单", "收款", [_receipt_related(row) for row in receipts])
-    elif order_kind == "purchase":
-        payments = active_payments_for_purchase(db, account_id, order.id)
-        if payments:
-            _raise_cancel_blocked(
-                order, "采购单", "付款", [_payment_related(row) for row in payments])
-    else:
-        raise ValueError(f"未知订单类型: {order_kind}")
+    handling = resolve_order_cancel_cash_handling(cash_handling)
+    if handling != OrderCancelCashHandling.REFUND:
+        records = _active_cash_records(db, account_id, order, order_kind)
+        if records:
+            if order_kind == "sale":
+                _raise_cancel_blocked(
+                    order, "销售单", "收款", [_receipt_related(row) for row in records])
+            else:
+                _raise_cancel_blocked(
+                    order, "采购单", "付款", [_payment_related(row) for row in records])
     _ensure_no_returns(db, account_id, order, order_kind)
+
+
+def apply_order_cancel_cash(
+    db, account_id: int, order, order_kind: str,
+    cash_handling: str = OrderCancelCashHandling.REJECT,
+) -> int:
+    """取消执行时的收付款处理：reject 拒绝；refund 逐笔冲销有效收付款。
+
+    返回本次涉及的关联收付款笔数（refund 时为冲销前仍有效的笔数）。
+    与取消本身同事务：后续任一步失败整体回滚，不留半笔记录。
+    """
+    handling = resolve_order_cancel_cash_handling(cash_handling)
+    ensure_order_cancel_allowed(db, account_id, order, order_kind, handling)
+    active_count = len(_active_cash_records(db, account_id, order, order_kind))
+    if handling != OrderCancelCashHandling.REFUND or active_count == 0:
+        return active_count
+    from commands.reversal_ops import reverse_payments, reverse_receipts
+    if order_kind == "sale":
+        reverse_receipts(db, account_id, order.id)
+    else:
+        reverse_payments(db, account_id, order.id)
+    return active_count

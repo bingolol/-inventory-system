@@ -96,15 +96,10 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
 
     # ── 级联冲红关联收款 ──
     # project_memory 约束：reverse_invoice must check associated receipts。
-    # 若有未冲红收款，自动级联冲红（与销售凭证/库存自动冲红风格一致）。
-    # Receipt 无 is_reversed 字段，冲红后 amount_l1 为负数，用 amount_l1 > 0 筛选未冲红收款。
+    # 若有未冲红收款（直接挂销售单的 + 经销项发票挂进来的），自动级联冲红并逐笔冲红收款凭证。
     if sale_order:
-        unreversed_receipts = db.query(models.Receipt).filter(
-            models.Receipt.account_id == account_id,
-            models.Receipt.settled_entity_type == EntityType.SALE_ORDER,
-            models.Receipt.settled_entity_id == sale_order.id,
-            models.Receipt.amount_l1 > 0,
-        ).all()
+        from services.order_cancel_guard import active_receipts_for_sale
+        unreversed_receipts = active_receipts_for_sale(db, account_id, sale_order.id)
         if unreversed_receipts:
             from commands.reversal_ops import reverse_receipts
             reverse_receipts(db, account_id, sale_order.id)

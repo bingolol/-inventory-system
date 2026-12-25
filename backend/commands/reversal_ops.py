@@ -10,15 +10,14 @@
 - 银行余额同步回滚
 - 重置关联订单的付款状态
 
-call_reverse_journal 参数说明：
-- 单笔红冲（call_reverse_journal=True）：同时冲红收款/付款凭证
-- 批量红冲（call_reverse_journal=False）：跳过凭证冲红，由上层调用方统一处理
-  （如红字发票级联冲红场景）。
+凭证冲红口径（#476）：单笔与批量冲销都逐笔冲红原收款/付款凭证，不再跳过——
+红字发票级联、整单取消（含显式已实际退款）都走同一条路径；已冲销的收付款由
+reverse_single_* 的幂等键识别并返回原冲销行，不重复生成反向凭证。
+call_reverse_journal=False 仅供测试构造历史遗留形态（收付款已冲、凭证未冲）使用。
 
-整单取消与收付款（BR-6）：仍有有效收付款的销售/采购单直接取消一律拒绝
-（services.order_cancel_guard），须先单笔冲销收付款（各自冲红凭证）再取消；
-取消事件处理器只会遇到已冲销的收付款，reverse_single_* 幂等返回原冲销行，
-不重复冲销。
+整单取消与收付款（BR-6）：默认拒绝带有效收付款的取消（services.order_cancel_guard），
+须先单笔冲销收付款再取消；用户显式确认已实际退款时，取消流程复用这里的
+reverse_receipts / reverse_payments 逐笔冲销，与逐笔冲销后取消结果一致。
 """
 
 from datetime import datetime
@@ -72,10 +71,10 @@ def _inherited_flow_category(db, account_id: int, original_tx_id):
 @writes(models.Receipt.amount_l1)
 @writes(models.Receipt.receipt_date_l1)
 def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_journal: bool = True, date: Optional[datetime] = None):
-    """红冲单笔收款：生成反向收款 + 反向银行流水 + 回滚余额 + 可选冲红凭证。
+    """红冲单笔收款：生成反向收款 + 反向银行流水 + 回滚余额 + 冲红凭证。
 
     幂等性：通过 description 匹配 "冲销收款 #{原id}" 判断是否已被红冲过。
-    call_reverse_journal=False 用于批量场景（order_lifecycle 统一处理凭证冲红）。
+    call_reverse_journal=False 仅供测试构造历史遗留形态，业务路径一律冲红凭证。
 
     date: 冲销业务日期，默认取原始收款的 receipt_date_l1（BR-21：禁止用 datetime.now() 回退）。
     """
@@ -161,10 +160,10 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
 @writes(models.Payment.payment_date_l1)
 @writes(models.Payment.withholding_tax_amount_l1)
 def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_journal: bool = True, date: Optional[datetime] = None):
-    """红冲单笔付款：生成反向付款 + 反向银行流水 + 回滚余额 + 可选冲红凭证。
+    """红冲单笔付款：生成反向付款 + 反向银行流水 + 回滚余额 + 冲红凭证。
 
     幂等性：通过 description 匹配 "冲销付款 #{原id}" 判断是否已被红冲过。
-    call_reverse_journal=False 用于批量场景（order_lifecycle 统一处理凭证冲红）。
+    call_reverse_journal=False 仅供测试构造历史遗留形态，业务路径一律冲红凭证。
 
     date: 冲销业务日期，默认取原始付款的 payment_date_l1（BR-21：禁止用 datetime.now() 回退）。
     """
@@ -287,18 +286,14 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
 
 
 def reverse_receipts(db, account_id: int, sale_order_id: int) -> None:
-    """冲销销售单关联的所有收款记录，委托 reverse_single_receipt 逐笔处理。"""
+    """冲销销售单关联的所有有效收款（直接挂订单的 + 经销项发票挂进来的），
+    委托 reverse_single_receipt 逐笔冲红凭证；已冲销的不重冲。"""
 
-    receipts = db.query(models.Receipt).filter(
-        models.Receipt.account_id == account_id,
-        models.Receipt.settled_entity_type == EntityType.SALE_ORDER,
-        models.Receipt.settled_entity_id == sale_order_id,
-    ).all()
+    from services.order_cancel_guard import active_receipts_for_sale
 
+    receipts = active_receipts_for_sale(db, account_id, sale_order_id)
     for receipt in receipts:
-        if _d(receipt.amount_l1) < 0:
-            continue
-        reverse_single_receipt(db, account_id, receipt.id, call_reverse_journal=False)
+        reverse_single_receipt(db, account_id, receipt.id)
 
     sale_order = db.query(models.SaleOrder).filter(
         models.SaleOrder.id == sale_order_id,
@@ -310,19 +305,16 @@ def reverse_receipts(db, account_id: int, sale_order_id: int) -> None:
 
     db.flush()
 
+
 def reverse_payments(db, account_id: int, purchase_order_id: int) -> None:
-    """冲销采购单关联的所有付款记录，委托 reverse_single_payment 逐笔处理。"""
+    """冲销采购单关联的所有有效付款，委托 reverse_single_payment 逐笔冲红凭证；
+    已冲销的不重冲。"""
 
-    payments = db.query(models.Payment).filter(
-        models.Payment.account_id == account_id,
-        models.Payment.settled_entity_type == EntityType.PURCHASE_ORDER,
-        models.Payment.settled_entity_id == purchase_order_id,
-    ).all()
+    from services.order_cancel_guard import active_payments_for_purchase
 
+    payments = active_payments_for_purchase(db, account_id, purchase_order_id)
     for payment in payments:
-        if _d(payment.amount_l1) < 0:
-            continue
-        reverse_single_payment(db, account_id, payment.id, call_reverse_journal=False)
+        reverse_single_payment(db, account_id, payment.id)
 
     purchase_order = db.query(models.PurchaseOrder).filter(
         models.PurchaseOrder.id == purchase_order_id,

@@ -84,8 +84,8 @@ AI_CAPABILITIES: list[Capability] = [
                            "items[{product_id,quantity,unit_price}],idempotency_key(必填); 可选 evidence,notes。"
                            "只收实物商品（track_inventory=True），服务类走费用或项目归集；不带任何票面税额字段",
                canonical=True, replaces=[]),
-    Capability("PUT",    "/api/purchases/{id}",      "更新采购单（含付款状态）", canonical=True, replaces=[]),
-    Capability("POST",   "/api/purchases/{id}/cancel", "取消采购单（冲红凭证+回退库存，保留审计轨迹）", canonical=True, replaces=[]),
+    Capability("PUT",    "/api/purchases/{id}",      "更新采购单（含付款状态）", params_hint="status=cancelled 时可选 cash_handling(reject/refund)；refund=已确认实际退款，取消同时逐笔冲销关联付款", canonical=True, replaces=[]),
+    Capability("POST",   "/api/purchases/{id}/cancel", "取消采购单（冲红凭证+回退库存，保留审计轨迹）", params_hint="可选 cash_handling(reject/refund，默认 reject 拒绝带有效付款的单；refund=已确认实际退款，取消同时逐笔冲销关联付款)", canonical=True, replaces=[]),
     Capability("POST",   "/api/purchases/{id}/return", "采购退货（部分冲红+库存退回，支持多次部分退货）", params_hint="return_date,reason,items[{product_id,quantity}]", canonical=True, replaces=[]),
     Capability("POST",   "/api/sales/no-invoice",
                "无票销售（个体户/小规模常见）：按实际成交含税金额确认收入并价税分离，不生成发票、不写票号；"
@@ -95,8 +95,8 @@ AI_CAPABILITIES: list[Capability] = [
                            "可选 customer_id(空=散客),tax_rate(小规模不填，按政策征收率；一般纳税人必填),evidence,notes。"
                            "gross_unit_price 是顾客实付的含税单价；不带 invoice_no/tax_amount 字段",
                canonical=True, replaces=[]),
-    Capability("PUT",    "/api/sales/{id}",          "更新销售单（含付款状态）", canonical=True, replaces=[]),
-    Capability("POST",   "/api/sales/{id}/cancel",   "取消销售单（冲红凭证+回退库存，保留审计轨迹）", canonical=True, replaces=[]),
+    Capability("PUT",    "/api/sales/{id}",          "更新销售单（含付款状态）", params_hint="status=cancelled 时可选 cash_handling(reject/refund)；refund=已确认实际退款，取消同时逐笔冲销关联收款", canonical=True, replaces=[]),
+    Capability("POST",   "/api/sales/{id}/cancel",   "取消销售单（冲红凭证+回退库存，保留审计轨迹）", params_hint="可选 cash_handling(reject/refund，默认 reject 拒绝带有效收款的销售单；refund=已确认实际退款，取消同时逐笔冲销关联收款)", canonical=True, replaces=[]),
     Capability("POST",   "/api/sales/{id}/return",   "销售退货（部分冲红+库存回补，支持多次部分退货）", params_hint="return_date,reason,items[{product_id,quantity}]", canonical=True, replaces=[]),
     # ── 发票（创建对 AI 只走 /quick，变体已合并）──
     Capability(
