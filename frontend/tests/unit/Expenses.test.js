@@ -18,6 +18,7 @@ vi.mock('../../src/api/common', () => {
   return { default: { getEnums }, getEnums }
 })
 
+import { ElMessage } from 'element-plus'
 import expensesApi from '../../src/api/expenses'
 import commonApi from '../../src/api/common'
 
@@ -170,6 +171,76 @@ describe('费用页付款状态', () => {
     await flushPromises()
 
     expect(paymentStatusCell(wrapper)?.text()).toContain('未支付')
+    wrapper.unmount()
+  })
+})
+
+const ReverseActionStub = {
+  name: 'ActionColumn',
+  props: ['actions'],
+  emits: ['click'],
+  template: '<button class="reverse-action-stub" @click="$emit(\'click\', \'reverse\')">冲红</button>'
+}
+
+async function mountExpensesWithReverseAction() {
+  const { pinia, router } = createWrapper()
+  await router.push('/expense-outlay')
+  return mount(Expenses, {
+    global: {
+      plugins: [pinia, router],
+      stubs: { ...stubs, ActionColumn: ReverseActionStub },
+      directives: { loading: {} }
+    }
+  })
+}
+
+describe('费用页冲红提示仍需处理的资金', () => {
+  it('已付费用冲红成功后用警告显示仍需处理的付款，不静默吞掉', async () => {
+    expensesApi.getExpenses.mockResolvedValue({ total: 1, items: [expense('paid')] })
+    expensesApi.reverseExpense.mockResolvedValue({
+      data: {
+        expense_id: 1,
+        is_reversed: true,
+        pending_funds: '100.00',
+        pending_payments: [{ id: 9, amount: '100.00', date: '2026-10-05' }],
+        pending_summary: '付款 #9（2026-10-05，100.00 元，处理入口：资金流水页 → 付款记录 → 冲销，或助手 reverse_payment）'
+      }
+    })
+    const warningSpy = vi.spyOn(ElMessage, 'warning').mockImplementation(() => {})
+    const successSpy = vi.spyOn(ElMessage, 'success').mockImplementation(() => {})
+    const wrapper = await mountExpensesWithReverseAction()
+    await flushPromises()
+
+    await wrapper.find('.reverse-action-stub').trigger('click')
+    await flushPromises()
+
+    expect(expensesApi.reverseExpense).toHaveBeenCalledWith(1)
+    expect(warningSpy).toHaveBeenCalledTimes(1)
+    expect(successSpy).not.toHaveBeenCalled()
+    const payload = warningSpy.mock.calls[0][0]
+    const text = typeof payload === 'string' ? payload : payload.message
+    expect(text).toContain('100.00')
+    expect(text).toContain('仍需处理')
+    expect(text).toContain('付款 #9')
+    expect(text).toContain('冲红对应付款')
+    wrapper.unmount()
+  })
+
+  it('未付款费用冲红保持普通成功提示，不误报待处理资金', async () => {
+    expensesApi.getExpenses.mockResolvedValue({ total: 1, items: [expense('unpaid')] })
+    expensesApi.reverseExpense.mockResolvedValue({
+      data: { expense_id: 1, is_reversed: true }
+    })
+    const warningSpy = vi.spyOn(ElMessage, 'warning').mockImplementation(() => {})
+    const successSpy = vi.spyOn(ElMessage, 'success').mockImplementation(() => {})
+    const wrapper = await mountExpensesWithReverseAction()
+    await flushPromises()
+
+    await wrapper.find('.reverse-action-stub').trigger('click')
+    await flushPromises()
+
+    expect(warningSpy).not.toHaveBeenCalled()
+    expect(successSpy).toHaveBeenCalledWith('费用已冲红')
     wrapper.unmount()
   })
 })

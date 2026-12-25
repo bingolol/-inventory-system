@@ -16,6 +16,7 @@ const TODO_COPY = {
   historical_difference: ['历史记录', n => `有 ${n} 项历史金额需要核对`, '查看两边金额及差额来源。', '查看差额'],
   missing_depreciation: ['固定资产', n => `有 ${n} 项资产折旧需要处理`, '核对资产情况后，再进行折旧计提。', '去处理'],
   taxpayer_identity: ['办税资料', n => `有 ${n} 项纳税身份资料需要补充`, '按实际生效日期补充资料。', '继续填写'],
+  reversed_expense_payment: ['费用付款', n => `有 ${n} 笔已冲红费用的付款需要核对`, '费用已冲红但付款仍有效，请核对后冲红付款或登记实际退款。', '核对付款'],
 }
 
 export function groupWorkbenchTodos(items) {

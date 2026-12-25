@@ -40,7 +40,12 @@ from schemas.receipt import ReceiptCreate, ReceiptOut
 from services.personal_advance_link import create_linked_advance, create_linked_expense_advance, get_linked_advance, get_linked_expense_advance
 from services.expense_payment_allocations import allocation_rows, create_payment_allocations
 from services.expense_entry import resolve_payment_status, validate_expense_entry
-from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
+from services.payable_status import (
+    active_payments_for_expense,
+    ensure_expense_payable,
+    ensure_payment_within_remaining,
+    recalculate_payment_status,
+)
 from services.receivable_status import invoice_linked_customer_sale, recalculate_sale_order_status
 from services.reversal_status import payment_is_reversed, receipt_is_reversed
 from utils import to_decimal, Q2
@@ -442,16 +447,52 @@ class ReverseExpenseHandler(CommandHandler):
         expense.is_reversed = True
         expense.reversed_at = datetime.now()
 
+        pending_payments = active_payments_for_expense(db, account_id, expense_id)
+        data = {"expense_id": expense_id, "is_reversed": True}
+        summary = f"费用 #{expense_id} 已红冲"
+        ai_hint = "费用凭证已冲红，原费用记录保留（审计可追溯）。"
+        detail = f"红冲费用: {expense.category} {expense.amount_l1}"
+        if pending_payments:
+            pending_total = sum(
+                (to_decimal(item["amount"]) for item in pending_payments), Decimal("0.00")
+            ).quantize(Q2, rounding=ROUND_HALF_UP)
+            pending_summary = "、".join(
+                f"付款 #{item['id']}（{item['date']}，{item['amount']} 元，"
+                f"处理入口：{item['ui_entry']}，或助手 {item['mcp_tool']}）"
+                for item in pending_payments
+            )
+            pending_ids = "、".join(f"#{item['id']}" for item in pending_payments)
+            data.update({
+                "pending_payments": pending_payments,
+                "pending_funds": f"{pending_total:.2f}",
+                "pending_summary": pending_summary,
+                "pending_handling": (
+                    "已付款项仍有效，账上形成应付账款借方余额（性质待核）；"
+                    "若为录错，请在资金流水页冲红对应付款（reverse_payment）；"
+                    "若已实际退款，请按实际退款事实登记。"
+                ),
+            })
+            summary = (f"费用 #{expense_id} 已红冲；已付款 {pending_total:.2f} 元仍需处理"
+                       f"（{pending_summary}）")
+            ai_hint = (
+                "费用凭证已冲红，原费用记录保留（审计可追溯）。"
+                f"该费用此前已付款 {pending_total:.2f} 元，对应{pending_summary}仍有效，"
+                "账上形成应付账款借方余额（性质待核）；"
+                "若为录错，请调用 reverse_payment 冲红对应付款；"
+                "若已实际退款，请按实际退款事实登记，不要静默保留。"
+            )
+            detail += f"（已付款 {pending_total:.2f} 元仍需处理：付款 {pending_ids}）"
+
         log_op(db, account_id, "reverse", EntityType.EXPENSE.value, expense_id,
-             f"红冲费用: {expense.category} {expense.amount_l1}", operator=cmd.operator)
+             detail, operator=cmd.operator)
 
         return OperationResult(
             operation=OperationType.UPDATE,
             entity_type=EntityType.EXPENSE,
             entity_id=expense_id,
-            summary=f"费用 #{expense_id} 已红冲",
-            ai_hint="费用凭证已冲红，原费用记录保留（审计可追溯）。",
-            data={"expense_id": expense_id, "is_reversed": True},changes={}, success=True).to_dict()
+            summary=summary,
+            ai_hint=ai_hint,
+            data=data,changes={}, success=True).to_dict()
 
 
 @dataclass
@@ -917,13 +958,7 @@ def _expense_allocation_plan(db: Any, account_id: int, data: PaymentCreate):
     plan = []
     for item in sorted(items, key=lambda row: row.expense_id):
         expense = by_id[item.expense_id]
-        if getattr(expense, "is_reversed", False):
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"费用 #{expense.id} 已冲红，不能分摊付款",
-                      "expense_id": expense.id},
-                ai_instruction="STOP_RETRYING. 请核对费用是否应重新登记后再付款。",
-            )
+        ensure_expense_payable(expense)
         if expense.payment_method == "private_advance" or expense.category == "工资":
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -1108,6 +1143,9 @@ def prepare_payment(db: Any, account_id: int, data: PaymentCreate, *, verify_ai_
             )
 
     allocation_plan = _expense_allocation_plan(db, account_id, data)
+    if expense is not None and not allocation_plan:
+        # 普通付款与分摊付款共用同一费用有效性检查；分摊路径已在分摊计划里逐张检查
+        ensure_expense_payable(expense)
     if data.payment_type == EntityType.EXPENSE.value:
         if not expense:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
