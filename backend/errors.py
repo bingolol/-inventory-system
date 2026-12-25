@@ -56,6 +56,9 @@ class ErrorCode(str, Enum):
     ORDER_HAS_BUSINESS_RECORDS = "ORDER_HAS_BUSINESS_RECORDS"
     # 仍有有效收付款的销售/采购单不能直接取消：先逐笔冲销收付款再取消
     ORDER_HAS_ACTIVE_CASH_RECORDS = "ORDER_HAS_ACTIVE_CASH_RECORDS"
+    # 已有有效退货的销售/采购单不能整单取消：整单取消会按原单数量重复冲回
+    ORDER_CANCEL_HAS_PARTIAL_RETURNS = "ORDER_CANCEL_HAS_PARTIAL_RETURNS"
+    ORDER_CANCEL_FULLY_RETURNED = "ORDER_CANCEL_FULLY_RETURNED"
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
     UNIT_PRICE_ZERO_UNSUPPORTED = "UNIT_PRICE_ZERO_UNSUPPORTED"
     PURCHASE_LINE_TAX_DETAIL_REQUIRED = "PURCHASE_LINE_TAX_DETAIL_REQUIRED"
@@ -477,6 +480,24 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "STOP_RETRYING. 带有效收款/付款的单据不能直接取消；先按提示逐笔冲销关联收付款"
         "（网页：资金流水页 → 对应收款/付款记录 → 冲销；助手：reverse_receipt 或 reverse_payment），"
         "确认银行与往来回到预期后再取消；不要重试或绕过。"
+    ),
+    ErrorCode.ORDER_CANCEL_HAS_PARTIAL_RETURNS: (
+        409, ActionType.USER_INPUT,
+        "{order_type} {order_no} 已有部分退货（累计已退 {returned_quantity} 件，未退 {remaining_quantity} 件，"
+        "原单 {original_quantity} 件；{return_summary}），不能整单取消。"
+        "未退部分请按退货流程处理（{return_entry}），有明确业务依据后再处理；"
+        "整单取消会按原单全部数量再次冲回库存、往来和凭证。",
+        "STOP_RETRYING. 该单据已有有效退货，整单取消会把已退部分重复冲回库存、往来和凭证；"
+        "未退部分只能按退货流程处理并需有明确业务依据，不要重试取消或绕过。"
+    ),
+    ErrorCode.ORDER_CANCEL_FULLY_RETURNED: (
+        409, ActionType.USER_INPUT,
+        "{order_type} {order_no} 已全部退货（累计已退 {returned_quantity} 件，原单 {original_quantity} 件；"
+        "{return_summary}），不能整单取消。"
+        "整单取消会按原单全部数量再次冲回库存、往来和凭证；如需更正退货，请按退货流程核对原退货单"
+        "（{return_entry}）。",
+        "STOP_RETRYING. 该单据已全部退货，再整单取消会重复冲回库存、往来和凭证；"
+        "不要重试取消，如需更正请按退货流程核对原退货单。"
     ),
     ErrorCode.ORDER_EMPTY_ITEMS: (
         422, ActionType.USER_INPUT,
