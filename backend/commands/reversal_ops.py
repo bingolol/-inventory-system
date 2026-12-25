@@ -26,7 +26,7 @@ from typing import Optional
 
 import models
 from engine_bank import BankEngine
-from enums import PaymentMethod, PaymentStatus, TransactionType
+from enums import PaymentMethod, TransactionType
 from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
 from lineage import reads, writes
@@ -329,7 +329,8 @@ def reverse_payments(db, account_id: int, purchase_order_id: int) -> None:
         models.PurchaseOrder.account_id == account_id,
     ).first()
     if purchase_order:
-        purchase_order.payment_status = PaymentStatus.UNPAID
+        # 与单笔冲红同一套派生规则：按有效退货净额与累计净付款重算状态
+        recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, purchase_order.id)
 
     db.flush()
 

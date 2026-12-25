@@ -1,8 +1,8 @@
-"""销售单的累计收款与收款状态（#179）。
+"""销售单的累计收款与收款状态（#179；#477 接入有效退货净额）。
 
-收款状态一律由「该单累计净收款 vs 单据价税合计」派生，禁止按单笔收款直接标记已结清。
-与付款侧 services/payable_status.py 同构：那边是累计净付款 vs 单据金额，
-这边是累计净收款 vs SaleOrder.total_price_l1。
+收款状态一律由「该单累计净收款 vs 扣除有效退货后的应结总额」派生，禁止按单笔收款直接标记已结清。
+与付款侧 services/payable_status.py 同构：状态与剩余金额统一走
+services/settlement_status.py 的共享纯函数。
 
 净收款 = receipts 表按 related_entity_type=sale_order + related_entity_id 的 amount_l1 合计；
 红冲收款（reversal_ops 生成的负数行）沿用同一 related_entity_id，天然抵消，
@@ -23,9 +23,11 @@ from typing import Optional
 from sqlalchemy import func
 
 import models
-from enums import InvoiceDirection, OrderStatus, PaymentStatus
+from enums import InvoiceDirection, OrderStatus
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
+from services.return_netting import effective_order_total
+from services.settlement_status import derive_settlement
 from utils import Q2, to_decimal
 from utils.price import ROUND_HALF_UP
 
@@ -111,34 +113,37 @@ def received_amount(db, account_id: int, sale_order_id: int, through=None) -> De
     return to_decimal(booked).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
-def _status_for(total: Decimal, received: Decimal) -> str:
-    if received <= 0:
-        return PaymentStatus.UNPAID
-    if received < total:
-        return PaymentStatus.PARTIAL
-    return PaymentStatus.PAID
-
-
 def snapshot(db, account_id: int, sale_order_id: int) -> Optional[dict]:
-    """(应收 / 已收 / 剩余 / 状态) 四件套；单据不存在返回 None。"""
+    """(应收 / 已收 / 剩余 / 状态) 四件套；单据不存在返回 None。
+
+    应收先按有效退货冲减原单价税合计（#477），再与累计净收款比对；
+    退货证据无法核对时状态为待核，不按原单总额继续催收。
+    """
     order = get_sale_order(db, account_id, sale_order_id)
     if order is None:
         return None
-    total = total_amount(order)
+    original_total = total_amount(order)
     received = received_amount(db, account_id, sale_order_id)
-    remaining = max(total - received, Decimal("0.00")).quantize(Q2, rounding=ROUND_HALF_UP)
+    net = effective_order_total(db, account_id, order, purchase=False,
+                                gross_total=original_total)
+    derived = derive_settlement(net["effective_total"], received,
+                                needs_review=net["needs_review"])
     return {
         "order_id": order.id,
         "order_no": order.order_no,
-        "total": total,
+        "total": derived["total"],
+        "original_total": original_total,
+        "returned_amount": net["returned_amount"],
         "received": received,
-        "remaining": remaining,
-        "status": _status_for(total, received),
+        "remaining": derived["remaining"],
+        "status": derived["status"],
+        "needs_review": net["needs_review"],
+        "review_reason": net["review_reason"],
     }
 
 
 def recalculate_sale_order_status(db, account_id: int, sale_order_id: int) -> Optional[dict]:
-    """按累计净收款回写 payment_status（unpaid/partial/paid）并返回快照。"""
+    """按有效退货净额与累计净收款回写 payment_status（unpaid/partial/paid/needs_review）并返回快照。"""
     snap = snapshot(db, account_id, sale_order_id)
     if snap is None:
         return None

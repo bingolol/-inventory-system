@@ -20,7 +20,9 @@ from utils.price import with_tax_from, ROUND_HALF_UP
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
 from lineage import writes
-from services.payable_status import snapshot as payable_snapshot
+from services.payable_status import (
+    recalculate_payment_status, snapshot as payable_snapshot,
+)
 from services.return_allocation import new_return_source, prepare_return
 from utils.sequencer import next_order_no
 from services.purchase_pool_guard import (
@@ -209,6 +211,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
          operator=operator, return_amount=total_with_tax_ret,
          log_action="return",
          log_detail=f"采购退货 {order.order_no}: 退货金额={total_with_tax_ret}, 原因={reason or '未提供'}")
+    recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
     db.flush()
     return order
 
@@ -361,11 +364,18 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
     if requested_payment_status is not None:
         snap = payable_snapshot(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
         if snap and requested_payment_status != snap["status"]:
+            if snap.get("needs_review"):
+                details = (f"采购单存在退货记录但退货金额无法核对（{snap['review_reason']}），"
+                           f"付款状态待核，不能手工修改；请先核对退货单、红字发票和库存冲回流水")
+            else:
+                details = (f"采购单付款状态由累计付款自动计算（当前 {snap['status']}，剩余应付 {snap['remaining']} 元），"
+                           f"不能手工修改；请通过付款或冲红调整")
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"采购单付款状态由累计付款自动计算（当前 {snap['status']}，剩余应付 {snap['remaining']} 元），不能手工修改；请通过付款或冲红调整",
+                data={"details": details,
                       "order_id": order.id, "payment_status": snap["status"],
-                      "remaining": str(snap["remaining"])},
+                      "remaining": str(snap["remaining"]) if snap["remaining"] is not None else None,
+                      "needs_review": bool(snap.get("needs_review"))},
                 ai_instruction="STOP_RETRYING. 不要手工改付款状态；付款走 create_payment，冲红走 reverse_payment。",
             )
     inventory_code = fields.get('inventory_account_code')

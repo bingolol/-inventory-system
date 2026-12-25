@@ -59,6 +59,8 @@ class ErrorCode(str, Enum):
     # 已有有效退货的销售/采购单不能整单取消：整单取消会按原单数量重复冲回
     ORDER_CANCEL_HAS_PARTIAL_RETURNS = "ORDER_CANCEL_HAS_PARTIAL_RETURNS"
     ORDER_CANCEL_FULLY_RETURNED = "ORDER_CANCEL_FULLY_RETURNED"
+    # 存在退货但退货金额无法核对：结算状态待核，禁止按原单总额继续付款
+    ORDER_SETTLEMENT_NEEDS_REVIEW = "ORDER_SETTLEMENT_NEEDS_REVIEW"
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
     UNIT_PRICE_ZERO_UNSUPPORTED = "UNIT_PRICE_ZERO_UNSUPPORTED"
     PURCHASE_LINE_TAX_DETAIL_REQUIRED = "PURCHASE_LINE_TAX_DETAIL_REQUIRED"
@@ -498,6 +500,14 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "（{return_entry}）。",
         "STOP_RETRYING. 该单据已全部退货，再整单取消会重复冲回库存、往来和凭证；"
         "不要重试取消，如需更正请按退货流程核对原退货单。"
+    ),
+    ErrorCode.ORDER_SETTLEMENT_NEEDS_REVIEW: (
+        409, ActionType.USER_INPUT,
+        "{order_type} {order_no} 存在退货记录，但退货金额无法核对（{review_reason}），"
+        "剩余{settlement_label}待核，不能按原单总额 {original_total} 元继续{action}。"
+        "请先核对退货单、红字发票和库存冲回流水。",
+        "STOP_RETRYING. 该单据存在无法核对的退货证据，不能按原单总额继续付款或催收；"
+        "请先核对退货单、红字发票和库存冲回流水，补齐可追溯退货依据。"
     ),
     ErrorCode.ORDER_EMPTY_ITEMS: (
         422, ActionType.USER_INPUT,
