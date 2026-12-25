@@ -35,11 +35,12 @@ def _load_order(db, account_id, order_type, order_id):
     return order, label
 
 
-def _guard_manual_status_write(order, amount_status):
+def _guard_manual_status_write(order, amount_status, db=None):
     """#83：挂起状态只能由系统按未来业务日期判定，恢复只能走到期确认命令。
 
     - 不能手工把单据标成 suspended；
-    - 挂起单据不能通过普通字段更新/明细更新改成别的状态，避免绕过库存与凭证联动。
+    - 挂起单据不能通过普通字段更新/明细更新改成别的状态，避免绕过库存与凭证联动；
+    - 采购单状态转换按状态表校验（#468）：已过账单据不能退回待处理。
     """
     if amount_status is None:
         return
@@ -62,6 +63,8 @@ def _guard_manual_status_write(order, amount_status):
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"未知订单状态: {amount_status}，合法值：{legal_values_text(ORDER_STATUS_VALUES)}"},
         )
+    if isinstance(order, PurchaseOrder):
+        _purchase.ensure_purchase_status_transition(order, amount_status, db=db)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -301,7 +304,7 @@ class UpdateOrderItemsHandler(CommandHandler):
     def handle(self, cmd: UpdateOrderItems, db: Any) -> Any:
         order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
         if cmd.order_type != "sale" or cmd.status != order.status:
-            _guard_manual_status_write(order, cmd.status)
+            _guard_manual_status_write(order, cmd.status, db=db)
         if cmd.order_type == "sale":
             return _sale.update_sale_items(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
@@ -347,7 +350,7 @@ class UpdateOrderFieldsHandler(CommandHandler):
     @writes(PurchaseOrder.inventory_account_code_l3)
     def handle(self, cmd: UpdateOrderFields, db: Any) -> Any:
         order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
-        _guard_manual_status_write(order, cmd.status)
+        _guard_manual_status_write(order, cmd.status, db=db)
         if cmd.order_type == "sale":
             return _sale.update_sale_fields(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
