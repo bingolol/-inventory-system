@@ -136,13 +136,25 @@ def observation_brief() -> dict:
     }
 
 
-def observation_view() -> dict:
-    """观察期视图：每条规则只报告、显式标注「试运行」。"""
+def observation_view(enforce: bool = False) -> dict:
+    """观察期视图：每条规则只报告、显式标注「试运行」。
+
+    观察期规则本身不阻断月结；月结阻断由放行条件（enforce=True 时启用）负责。
+    两个口径分开写明，避免界面把「观察期规则只报告」误读成「月结不阻断」。
+    """
+    scope_note = (
+        "观察期规则只报告、不参与月结阻断；月结阻断由下方放行条件判定，当前已启用月结阻断。"
+        if enforce else
+        "观察期规则只报告、不参与月结阻断；放行条件当前未启用阻断，也只报告。"
+    )
     return {
         "state": OBSERVATION_STATE,
         "state_label": OBSERVATION_LABEL,
         "report_only": True,
         "blocking_enabled": False,
+        "blocking_scope": "observation_rules",
+        "release_blocking_enabled": enforce,
+        "scope_note": scope_note,
         "full_pass": False,
         "note": OBSERVATION_NOTE,
         "criteria": list(OBSERVATION_CRITERIA),

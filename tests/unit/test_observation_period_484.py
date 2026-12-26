@@ -113,7 +113,18 @@ class TestObservationPeriodRules:
         assert view["state_label"] == OBSERVATION_LABEL == "试运行"
         assert view["report_only"] is True
         assert view["blocking_enabled"] is False
+        assert view["blocking_scope"] == "observation_rules"
+        assert view["release_blocking_enabled"] is False
+        assert "不参与月结阻断" in view["scope_note"]
         assert view["full_pass"] is False
+
+    def test_放行条件启用时观察期规则与月结阻断分开口径(self):
+        view = observation_view(enforce=True)
+
+        assert view["report_only"] is True and view["blocking_enabled"] is False
+        assert view["blocking_scope"] == "observation_rules"
+        assert view["release_blocking_enabled"] is True
+        assert "当前已启用月结阻断" in view["scope_note"]
         assert "试运行" in view["note"]
         assert "不显示全量通过" in view["note"]
         assert "不能把初次扫描得到的错误余额定为正确基准" in view["note"]

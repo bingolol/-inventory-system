@@ -283,6 +283,9 @@ class TestCleanSampleObservation:
         assert observation["report_only"] is True
         assert observation["full_pass"] is False
         assert observation["blocking_enabled"] is False
+        assert observation["blocking_scope"] == "observation_rules"
+        assert observation["release_blocking_enabled"] is True
+        assert "不参与月结阻断" in observation["scope_note"]
         assert len(observation["rules"]) == 5
         for rule in observation["rules"]:
             assert rule["observation_label"] == "试运行"

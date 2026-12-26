@@ -474,7 +474,7 @@ def degraded_reconciliation_summary(period: Optional[str], reason: str) -> dict:
     business = business_check_view(None, error=reason)
     bank = bank_reconciliation_view(None, error=reason)
     month_end = _unavailable_month_end(period, reason)
-    observation = observation_view()
+    observation = observation_view(enforce=True)
     release_conditions = evaluate_release_conditions(
         business=business, bank=bank, include_bank=True, enforce=True,
     )
@@ -630,7 +630,7 @@ def build_reconciliation_summary(
         bank = bank_reconciliation_view(None, error=month_end_error)
         month_end = _unavailable_month_end(period, month_end_error)
 
-    observation = observation_view()
+    observation = observation_view(enforce=True)
     release_conditions = evaluate_release_conditions(
         business=business,
         bank=bank,

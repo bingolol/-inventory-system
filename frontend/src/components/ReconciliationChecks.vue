@@ -3,11 +3,14 @@
     <div class="rc-head">
       <span class="rc-title">核对结果</span>
       <span v-if="observation" class="rc-trial" data-testid="observation-trial-run">
-        {{ observation.state_label || '试运行' }}（只报告）
+        {{ observation.state_label || '试运行' }}（观察期规则只报告，不阻断月结）
       </span>
       <span class="rc-sub">{{ summary.scope }}</span>
     </div>
     <div v-if="observation" class="rc-observation" data-testid="observation-note">{{ observation.note }}</div>
+    <div v-if="observation && observation.scope_note" class="rc-meta" data-testid="observation-scope">
+      {{ observation.scope_note }}
+    </div>
     <ul v-if="observationRules.length" class="rc-rules" data-testid="observation-rules">
       <li v-for="rule in observationRules" :key="rule.key">
         {{ rule.label }}：{{ rule.observation_label }}（只报告，不显示全量通过）
@@ -180,7 +183,6 @@ const pendingCountText = computed(() => {
 const stateTone = computed(() => enums.getValues('reconciliation_state_tone') || {})
 const goodStates = computed(() => new Set(stateTone.value.good || []))
 const badStates = computed(() => new Set(stateTone.value.bad || []))
-const itemGroups = computed(() => enums.getValues('reconciliation_item_groups') || {})
 
 function stateText(row) {
   if (row.key === 'business_reconciliation' && Array.isArray(row.state_labels) && row.state_labels.length > 1) {
@@ -212,16 +214,13 @@ function verificationNote(row) {
   return row.verification?.note || ''
 }
 
+// 已证实错误与分类待确认由后端按状态分好数组（reconciliation_summary.py），界面不再按 status 字面量过滤
 function confirmedErrors(row) {
-  if (Array.isArray(row.confirmed_errors)) return row.confirmed_errors
-  const statuses = itemGroups.value.confirmed_errors || []
-  return (row.items || []).filter(item => statuses.includes(item.status))
+  return Array.isArray(row.confirmed_errors) ? row.confirmed_errors : []
 }
 
 function pendingClassification(row) {
-  if (Array.isArray(row.pending_classification)) return row.pending_classification
-  const statuses = itemGroups.value.pending_classification || []
-  return (row.items || []).filter(item => statuses.includes(item.status))
+  return Array.isArray(row.pending_classification) ? row.pending_classification : []
 }
 
 function historyErrors(row) {

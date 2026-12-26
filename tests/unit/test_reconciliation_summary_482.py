@@ -137,10 +137,7 @@ class TestEnumTruthSource:
             "balanced", "verified_in_scope", "confirmed", "ready", "closed"}
         assert set(enums.RECONCILIATION_STATE_TONE_VALUES["bad"]) == {
             "unbalanced", "differences_found", "unconfirmed", "blocked", "unavailable"}
-        assert enums.RECONCILIATION_ITEM_GROUP_VALUES == {
-            "confirmed_errors": ["difference"],
-            "pending_classification": ["pending_review"],
-        }
+        assert "reconciliation_item_groups" not in enums.ALL_ENUMS
 
     def test_未标注证据身份不计入独立验证(self):
         item = _item("difference")

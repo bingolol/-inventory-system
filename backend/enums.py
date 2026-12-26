@@ -1061,11 +1061,7 @@ RECONCILIATION_STATE_TONE_VALUES = {
     ],
 }
 
-# 明细项状态分组（前端回退按 items 过滤时用，不手写 difference / pending_review）
-RECONCILIATION_ITEM_GROUP_VALUES = {
-    "confirmed_errors": [ReconciliationItemStatus.DIFFERENCE],
-    "pending_classification": [ReconciliationItemStatus.PENDING_REVIEW],
-}
+
 
 # ── 增值税及附加税费申报表业务信息表（公告 2026 年第 24 号，2027-01-01 起）──
 #
@@ -1484,7 +1480,6 @@ ALL_ENUMS = {
     "business_reconciliation_state": BUSINESS_RECONCILIATION_STATE_VALUES,
     "reconciliation_row_state": RECONCILIATION_ROW_STATE_VALUES,
     "reconciliation_state_tone": RECONCILIATION_STATE_TONE_VALUES,
-    "reconciliation_item_groups": RECONCILIATION_ITEM_GROUP_VALUES,
     # 周期费用计划：金额性质与逐月判定状态（前端下拉与状态词只从这里取）
     "recurring_amount_kind": RECURRING_AMOUNT_KIND_VALUES,
     "recurring_period_state": RECURRING_PERIOD_STATE_VALUES,
