@@ -13,6 +13,7 @@ import pytest
 
 from account_codes import OTHER_PAYABLES
 from commands.reversal_ops import reverse_single_receipt
+from test_support.journal_bypass import suppress_cash_journal_reversal
 from factories import (
     api_create_bank_account,
     api_create_customer,
@@ -223,7 +224,8 @@ def _setup_202_error(client, db):
     sale_id = _no_invoice_sale(
         client, pid, 1, "202.00", date_str="2026-06-10", customer_id=customer_id)
     receipt_id = _receipt(client, sale_id, bank_id, "202.00", date_str="2026-06-20")
-    reverse_single_receipt(db, get_account_id(), receipt_id, call_reverse_journal=False)
+    with suppress_cash_journal_reversal():
+        reverse_single_receipt(db, get_account_id(), receipt_id)
     db.commit()
     db.expire_all()
     reversal = db.query(Receipt).filter(

@@ -17,6 +17,7 @@ import pytest
 
 from account_codes import OTHER_PAYABLES
 from commands.reversal_ops import reverse_single_receipt
+from test_support.journal_bypass import suppress_cash_journal_reversal
 from factories import (
     api_create_bank_account,
     api_create_customer,
@@ -232,9 +233,9 @@ class TestMissingVoucherFoundPerFlow:
         sale_id = _no_invoice_sale(client, pid, 1, "202.00")
         receipt_id = _receipt(client, sale_id, bank_id, "202.00")
 
-        # 202 元错例：只冲银行流水、不反向原收款凭证
-        reverse_single_receipt(db, get_account_id(), receipt_id,
-                               call_reverse_journal=False)
+        # 202 元错例：只冲银行流水、不反向原收款凭证（测试旁路）
+        with suppress_cash_journal_reversal():
+            reverse_single_receipt(db, get_account_id(), receipt_id)
         db.commit()
 
         db.expire_all()

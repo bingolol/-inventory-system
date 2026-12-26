@@ -10,10 +10,11 @@
 - 银行余额同步回滚
 - 重置关联订单的付款状态
 
-凭证冲红口径（#476）：单笔与批量冲销都逐笔冲红原收款/付款凭证，不再跳过——
+凭证冲红口径（#476）：单笔与批量冲销都逐笔冲红原收款/付款凭证，不设测试开关——
 红字发票级联、整单取消（含显式已实际退款）都走同一条路径；已冲销的收付款由
 reverse_single_* 的幂等键识别并返回原冲销行，不重复生成反向凭证。
-call_reverse_journal=False 仅供测试构造历史遗留形态（收付款已冲、凭证未冲）使用。
+测试构造历史遗留形态（收付款已冲、凭证未冲）用 test_support 里的上下文旁路，
+不改生产函数签名。
 
 整单取消与收付款（BR-6）：默认拒绝带有效收付款的取消（services.order_cancel_guard），
 须先单笔冲销收付款再取消；用户显式确认已实际退款时，取消流程复用这里的
@@ -70,11 +71,11 @@ def _inherited_flow_category(db, account_id: int, original_tx_id):
 @reads(models.Receipt.receipt_date_l1)
 @writes(models.Receipt.amount_l1)
 @writes(models.Receipt.receipt_date_l1)
-def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_journal: bool = True, date: Optional[datetime] = None):
+def reverse_single_receipt(db, account_id: int, receipt_id: int, date: Optional[datetime] = None):
     """红冲单笔收款：生成反向收款 + 反向银行流水 + 回滚余额 + 冲红凭证。
 
     幂等性：通过 description 匹配 "冲销收款 #{原id}" 判断是否已被红冲过。
-    call_reverse_journal=False 仅供测试构造历史遗留形态，业务路径一律冲红凭证。
+    业务路径一律冲红凭证，无跳过开关。
 
     date: 冲销业务日期，默认取原始收款的 receipt_date_l1（BR-21：禁止用 datetime.now() 回退）。
     """
@@ -130,9 +131,8 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
         )
         reversal.bank_transaction_id = reversal_tx.id
 
-    if call_reverse_journal:
-        # 无论是否走银行（现金收款也过账），红冲都必须反向原凭证
-        reverse_journal(db, account_id, EntityType.RECEIPT, receipt.id)
+    # 无论是否走银行（现金收款也过账），红冲都必须反向原凭证
+    reverse_journal(db, account_id, EntityType.RECEIPT, receipt.id)
 
     if receipt.settled_entity_type == EntityType.SALE_ORDER:
         # #179：撤销一笔收款后按剩余累计净收款回退状态（分期收满后撤一笔应回到部分收款），
@@ -159,11 +159,11 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, call_reverse_jo
 @writes(models.Payment.amount_l1)
 @writes(models.Payment.payment_date_l1)
 @writes(models.Payment.withholding_tax_amount_l1)
-def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_journal: bool = True, date: Optional[datetime] = None):
+def reverse_single_payment(db, account_id: int, payment_id: int, date: Optional[datetime] = None):
     """红冲单笔付款：生成反向付款 + 反向银行流水 + 回滚余额 + 冲红凭证。
 
     幂等性：通过 description 匹配 "冲销付款 #{原id}" 判断是否已被红冲过。
-    call_reverse_journal=False 仅供测试构造历史遗留形态，业务路径一律冲红凭证。
+    业务路径一律冲红凭证，无跳过开关。
 
     date: 冲销业务日期，默认取原始付款的 payment_date_l1（BR-21：禁止用 datetime.now() 回退）。
     """
@@ -259,8 +259,7 @@ def reverse_single_payment(db, account_id: int, payment_id: int, call_reverse_jo
 
     # 无银行账户的公司现金付款、个人垫付付款同样有付款凭证，必须冲红总账；
     # 只在有银行流水时才冲账会把 2241/1001 的凭证留在账上。
-    if call_reverse_journal:
-        reverse_journal(db, account_id, EntityType.PAYMENT, payment.id)
+    reverse_journal(db, account_id, EntityType.PAYMENT, payment.id)
 
     if linked_advance and not linked_advance.is_reversed:
         linked_advance.is_reversed = True

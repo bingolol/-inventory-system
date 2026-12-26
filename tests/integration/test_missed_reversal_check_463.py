@@ -20,6 +20,7 @@ from account_codes import (
     ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, BANK_DEPOSITS, INVENTORY_GOODS,
 )
 from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
+from test_support.journal_bypass import suppress_cash_journal_reversal
 from services.order_cancel_guard import active_payments_for_purchase, active_receipts_for_sale
 from engine_finance import FinanceEngine
 from enums import OrderStatus
@@ -150,12 +151,13 @@ def _make_historical_missed_reversal_sale(db, sale_id: int):
     """复现历史缺陷态：批量冲销收款不冲红原收款凭证，销售单取消（销售凭证正常冲红）。
 
     直接调内部原语而不是走取消接口：取消接口在 #462 守卫落地后会拒绝带有效收款的取消，
-    业务路径的批量冲销在 #476 后一律逐笔冲红凭证；这里用单笔原语的
-    call_reverse_journal=False（仅供测试构造历史遗留形态）留下旧代码产生的数据。
+    业务路径的批量冲销在 #476 后一律逐笔冲红凭证；这里用测试旁路
+    suppress_cash_journal_reversal 留下旧代码产生的数据（生产签名不设跳过开关）。
     """
     account_id = get_account_id()
-    for receipt in active_receipts_for_sale(db, account_id, sale_id):
-        reverse_single_receipt(db, account_id, receipt.id, call_reverse_journal=False)
+    with suppress_cash_journal_reversal():
+        for receipt in active_receipts_for_sale(db, account_id, sale_id):
+            reverse_single_receipt(db, account_id, receipt.id)
     FinanceEngine(db, account_id).reverse_sale(sale_id, force=True)
     order = db.get(models.SaleOrder, sale_id)
     order.status = OrderStatus.CANCELLED
@@ -166,8 +168,9 @@ def _make_historical_missed_reversal_sale(db, sale_id: int):
 def _make_historical_missed_reversal_purchase(db, purchase_id: int):
     """复现历史缺陷态：批量冲销付款不冲红原付款凭证，采购单取消（采购凭证正常冲红）。"""
     account_id = get_account_id()
-    for payment in active_payments_for_purchase(db, account_id, purchase_id):
-        reverse_single_payment(db, account_id, payment.id, call_reverse_journal=False)
+    with suppress_cash_journal_reversal():
+        for payment in active_payments_for_purchase(db, account_id, purchase_id):
+            reverse_single_payment(db, account_id, payment.id)
     FinanceEngine(db, account_id).reverse_purchase(purchase_id, force=True)
     order = db.get(models.PurchaseOrder, purchase_id)
     order.status = OrderStatus.CANCELLED

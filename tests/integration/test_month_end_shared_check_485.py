@@ -13,6 +13,7 @@ import pytest
 
 import commands.month_end as month_end_mod
 from commands.reversal_ops import reverse_single_receipt
+from test_support.journal_bypass import suppress_cash_journal_reversal
 from factories import (
     api_create_bank_account,
     api_create_customer,
@@ -154,9 +155,9 @@ class TestReReadAndRollback:
         assert preview["can_close"] is True, preview["blockers"]
         assert preview["blockers"] == []
 
-        # 预览之后新增错账：收款冲销只冲流水不冲原收款凭证
-        reverse_single_receipt(
-            db, get_account_id(), ctx["receipt_id"], call_reverse_journal=False)
+        # 预览之后新增错账：收款冲销只冲流水不冲原收款凭证（测试旁路）
+        with suppress_cash_journal_reversal():
+            reverse_single_receipt(db, get_account_id(), ctx["receipt_id"])
         db.commit()
         db.expire_all()
 
