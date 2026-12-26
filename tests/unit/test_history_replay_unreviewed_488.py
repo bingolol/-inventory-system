@@ -3,44 +3,9 @@ from datetime import date
 
 from services import history_replay as replay_mod
 from services.history_replay import _unreviewed_skip_reason, replay_history
+from test_support.history_replay_fixtures import replay_item as _item
+from test_support.history_replay_fixtures import replay_result as _result
 from tests.unit.test_report_trace_32 import _account_id, _ledger
-
-
-def _item(key, category="payable_by_supplier", amount="100.00"):
-    return {
-        "key": key,
-        "section": "funds",
-        "category": category,
-        "category_label": "分供应商应付账款余额",
-        "root_cause": "payable_by_supplier_mismatch",
-        "root_cause_label": "按该供应商采购单、退货与付款推导的应付余额，与总账分户余额不一致",
-        "status": "difference",
-        "is_difference": True,
-        "earliest_date": None,
-        "source_document": {
-            "kind": "supplier", "id": 2, "no": "虚构供应商乙",
-            "route_label": "供应商 虚构供应商乙", "date": None,
-        },
-        "expected_value": amount,
-        "actual_value": "0.00",
-        "difference_amount": amount,
-        "difference_direction": "understated",
-        "difference_direction_label": "少计",
-        "basis": "按供应商汇总有效采购单、采购退货与订单挂账付款净额，与总账应付分户余额比较",
-        "handling_entry": None,
-        "related_transactions": [],
-        "related_vouchers": [],
-        "evidence_identity": "independent",
-    }
-
-
-def _result(items, skipped):
-    return {
-        "status": "differences_found" if items else "passed",
-        "items": items,
-        "summary": {"total": len(items), "differences": len(items), "pending": 0},
-        "coverage": {"sections": ["资金与往来"], "skipped": skipped, "note": ""},
-    }
 
 
 def _run(monkeypatch, db, june_result, july_result):

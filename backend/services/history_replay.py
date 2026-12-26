@@ -626,16 +626,6 @@ def replay_history(
     )
     internal_start = min(start, earliest_month)
     internal_range = _month_range(internal_start, end)
-    if len(internal_range) > MAX_REPLAY_MONTHS:
-        raise BusinessError(
-            code=ErrorCode.HISTORY_REPLAY_INVALID,
-            data={
-                "details": (
-                    f"回放月份范围过大（{len(internal_range)} 个月，"
-                    f"最多 {MAX_REPLAY_MONTHS} 个月），请缩短结束月份"
-                ),
-            },
-        )
     output_start_key = _month_key(start[0], start[1])
     ledger_view = {
         "account_id": account.id,
@@ -643,24 +633,34 @@ def replay_history(
         "account_code": account.code,
     }
 
-    bounds_list = [_month_bounds(year, month) for year, month in internal_range]
-    baseline_day = bounds_list[0][0] - timedelta(days=1)
-    baseline_result = reconcile(db, account_id, as_of=baseline_day)
-    gl_rows = _gl_posted_rows(db, ledger_id, bounds_list[-1][1])
-    per_month_totals, baseline_gl = _month_totals(gl_rows, BALANCE_GROUPS, bounds_list)
-
-    prev_expected = _expected_balances(baseline_result, baseline_gl)
-    prev_items_by_key = {
-        item["key"]: item for item in baseline_result["items"]
-        if item["status"] == ITEM_DIFFERENCE
-    }
-    prev_closing = baseline_gl
-
+    gl_rows = _gl_posted_rows(db, ledger_id, _month_bounds(*internal_range[-1])[1])
+    prev_expected = None
+    prev_items_by_key = None
+    prev_closing = None
     anomaly_meta: dict = {}
     pending_first_seen: dict = {}
     all_records = []
+    bounds_list = []
+    per_month_totals = []
 
-    for index, (year, month) in enumerate(internal_range):
+    # 按月分段计算（每段最多 MAX_REPLAY_MONTHS 个月），段间承接上月末差异与余额基线，
+    # 结果与连续回放一致；单月月结不受账本总跨度限制（#492）。
+    for position, (year, month) in enumerate(internal_range):
+        index = position % MAX_REPLAY_MONTHS
+        if index == 0:
+            segment_range = internal_range[position:position + MAX_REPLAY_MONTHS]
+            bounds_list = [_month_bounds(y, m) for y, m in segment_range]
+            per_month_totals, baseline_gl = _month_totals(
+                gl_rows, BALANCE_GROUPS, bounds_list)
+            if prev_items_by_key is None:
+                baseline_day = bounds_list[0][0] - timedelta(days=1)
+                baseline_result = reconcile(db, account_id, as_of=baseline_day)
+                prev_expected = _expected_balances(baseline_result, baseline_gl)
+                prev_items_by_key = {
+                    item["key"]: item for item in baseline_result["items"]
+                    if item["status"] == ITEM_DIFFERENCE
+                }
+                prev_closing = baseline_gl
         month_key = _month_key(year, month)
         month_start, month_end = bounds_list[index]
         result = reconcile(db, account_id, as_of=month_end)
