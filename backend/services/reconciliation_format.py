@@ -114,6 +114,25 @@ def _handling(label: str, entries: list) -> dict:
     }
 
 
+def _object_key(
+    section: str,
+    category: str,
+    source_kind,
+    source_id,
+    key_suffix: str = "",
+) -> str:
+    """核对对象的稳定查找键：分项、分类、来源种类、来源标识与明细后缀。"""
+    return ":".join(
+        part for part in (
+            section,
+            category,
+            str(source_kind),
+            str(source_id),
+            key_suffix,
+        ) if part
+    )
+
+
 def _make_item(
     *,
     section: str,
@@ -141,17 +160,13 @@ def _make_item(
 ) -> ReconciliationItem:
     if actual_display is None:
         actual_display = actual_value if actual_value is not None else "未找到"
-    key = ":".join(
-        part for part in (
-            section,
-            category,
-            str(source_document.get("kind")),
-            str(source_document.get("id")),
-            key_suffix,
-        ) if part
+    key = _object_key(
+        section, category,
+        source_document.get("kind"), source_document.get("id"), key_suffix,
     )
     return {
         "key": key,
+        "key_suffix": key_suffix or "",
         "section": section,
         "category": category,
         "category_label": category_label,

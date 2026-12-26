@@ -146,20 +146,27 @@ class TestCustomerMispostingAcrossMonths:
                 assert all(row["difference_amount"] == "202.00"
                            for row in last["items"])
             else:
-                assert reconcile["status"] == "passed", reconcile["items"]
+                # 挂票收款经发票追溯到丙客户后不再整体跳过：甲乙错挂与逐单错挂继续查出
+                assert reconcile["status"] == "differences_found", reconcile["items"]
+                assert not any(
+                    row["category"] == "receivable_by_customer"
+                    and (row.get("source_document") or {}).get("kind") == "customer"
+                    and (row.get("source_document") or {}).get("id") == july_customer_id
+                    for row in reconcile["items"]
+                ), reconcile["items"]
                 assert last["items"], last
                 for row in last["items"]:
                     assert row["category"] == "receivable_by_customer"
-                    assert row["lifecycle"] == "unreviewed"
+                    assert row["lifecycle"] == "carried_over"
                     assert row["first_anomaly_month"] == "2026-06"
-                    assert row["last_confirmed_month"] == "2026-06"
+                    assert row["last_confirmed_month"] == month
                     assert row["last_confirmed_amount"] == "202.00"
-                    assert row["current_difference_amount"] is None
+                    assert row["current_difference_amount"] == "202.00"
                     assert row["last_seen_month"] == month
                     assert row["difference_amount"] == "202.00"
                 assert last["corrected_items"] == []
                 assert last["summary"]["corrected"] == 0
-                assert last["summary"]["unreviewed"] >= 2
+                assert last["summary"]["carried_over"] >= 2
                 assert history["summary"]["active_anomalies"] >= 2
                 assert history["summary"]["corrected_anomalies"] == 0
 

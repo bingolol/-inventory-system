@@ -29,6 +29,26 @@ class ReconciliationItem(TypedDict, total=False):
     evidence_identity: str
 
 
+class ObjectEvidence(TypedDict, total=False):
+    """单次核对针对一个对象的内部结果（#496）：身份、本次结论与来源。"""
+    key: str
+    account_id: int
+    ledger_id: Optional[int]
+    section: str
+    category: str
+    source_kind: Optional[str]
+    source_id: Any
+    key_suffix: str
+    as_of: Optional[str]
+    scope: str
+    outcome: str
+    expected: Any
+    actual: Any
+    evidence_identity: str
+    source_refs: list[dict]
+    reason: Optional[str]
+
+
 class Blocker(TypedDict, total=False):
     code: str
     message: str

@@ -17,6 +17,7 @@ services/settlement_status.py 的共享纯函数。
 本模块只负责派生状态，received 超过 total 时状态即 paid，remaining 归零不出现负数。
 """
 
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Optional
 
@@ -28,7 +29,7 @@ from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from services.return_netting import effective_order_total
 from services.settlement_status import derive_settlement
-from utils import Q2, to_decimal
+from utils import Q2, end_of_day, to_decimal
 from utils.price import ROUND_HALF_UP
 
 SALE_ORDER = EntityType.SALE_ORDER.value
@@ -42,10 +43,14 @@ def get_sale_order(db, account_id: int, sale_order_id: int) -> Optional[models.S
     ).first()
 
 
-def invoice_linked_customer_sales(db, account_ids, invoice_ids):
-    """Resolve a live sales invoice by explicit relationship, not by customer name."""
+def invoice_linked_customer_sales(db, account_ids, invoice_ids, *, as_of: Optional[date] = None):
+    """Resolve a live sales invoice by explicit relationship, not by customer name.
+
+    `as_of` 给出时只认开票日期不晚于该截止日的有效发票：历史月份不能用
+    今天才开出的发票去归属当时已收到的款。
+    """
     invoice, sale, customer = models.Invoice, models.SaleOrder, models.Customer
-    return db.query(invoice.account_id, invoice.id, sale).join(
+    query = db.query(invoice.account_id, invoice.id, sale).join(
         sale, (sale.id == invoice.related_order_id) & (sale.account_id == invoice.account_id),
     ).join(
         customer, (customer.id == sale.customer_id) & (customer.account_id == sale.account_id),
@@ -55,10 +60,18 @@ def invoice_linked_customer_sales(db, account_ids, invoice_ids):
         invoice.is_red_invoice.is_(False), invoice.related_order_type == SALE_ORDER,
         sale.status != OrderStatus.CANCELLED,
     )
+    if as_of is not None:
+        cutoff_dt = end_of_day(datetime.combine(as_of, time.min))
+        query = query.filter(
+            invoice.issue_date_l1 <= cutoff_dt,
+            sale.sale_date_l1 <= cutoff_dt,
+        )
+    return query
 
 
-def invoice_linked_customer_sale(db, account_id: int, invoice_id: int):
-    row = invoice_linked_customer_sales(db, (account_id,), (invoice_id,)).one_or_none()
+def invoice_linked_customer_sale(db, account_id: int, invoice_id: int, *, as_of: Optional[date] = None):
+    row = invoice_linked_customer_sales(
+        db, (account_id,), (invoice_id,), as_of=as_of).one_or_none()
     return row[2] if row is not None else None
 
 

@@ -4,6 +4,7 @@ from datetime import date
 
 from services import history_replay as replay_mod
 from services.history_replay import replay_history
+from test_support.history_replay_fixtures import replay_evidence as _evidence
 from test_support.history_replay_fixtures import replay_item as _item
 from test_support.history_replay_fixtures import replay_result as _result
 from tests.unit.test_report_trace_32 import _account_id, _ledger
@@ -24,7 +25,8 @@ def _build_results(key):
     results = {date(2021, 5, 31): _result([], [])}
     for year, month, month_end in _month_ends(2021, 6, 2026, 6):
         if (year, month) == (2026, 6):
-            results[month_end] = _result([], [])
+            results[month_end] = _result(
+                [], [], evidence=[_evidence(key, as_of="2026-06-30")])
         else:
             results[month_end] = _result([_item(key)], [])
     return results
@@ -60,10 +62,46 @@ def test_跨段更正与连续回放结果一致(monkeypatch, db):
     assert len(corrected) == 1, last["corrected_items"]
     assert corrected[0]["lifecycle"] == "corrected"
     assert corrected[0]["first_anomaly_month"] == "2021-06"
+    assert corrected[0]["resolution_evidence"]["as_of"] == "2026-06-30"
     anomaly = segmented["anomalies"][0]
     assert anomaly["status"] == "corrected"
     assert anomaly["corrected_in_month"] == "2026-06"
     assert anomaly["first_anomaly_month"] == "2021-06"
+
+
+def test_跨段未复核持续保留旧差异(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    skip = [{
+        "object": "应付账款分供应商核对",
+        "reason": "存在无法归属的付款，分供应商口径无法独立归属",
+        "categories": ["payable_by_supplier"],
+    }]
+    results = {date(2021, 5, 31): _result([], [])}
+    for year, month, month_end in _month_ends(2021, 6, 2026, 6):
+        if (year, month) == (2021, 6):
+            results[month_end] = _result([_item(key)], [])
+        else:
+            results[month_end] = _result([], skip)
+
+    segmented = _run(monkeypatch, db, results, max_months=60)
+    continuous = _run(monkeypatch, db, results, max_months=120)
+    assert segmented["months"] == continuous["months"]
+    assert segmented["anomalies"] == continuous["anomalies"]
+
+    boundary = segmented["months"][60]
+    assert boundary["month"] == "2026-06"
+    item = boundary["items"][0]
+    assert item["lifecycle"] == "unreviewed"
+    assert item["unreviewed_kind"] == "skipped"
+    assert item["first_anomaly_month"] == "2021-06"
+    assert item["last_confirmed_month"] == "2021-06"
+    assert item["last_confirmed_amount"] == "100.00"
+    assert item["current_difference_amount"] is None
+    assert item["last_seen_month"] == "2026-06"
+    assert boundary["corrected_items"] == []
+    anomaly = segmented["anomalies"][0]
+    assert anomaly["status"] == "active"
+    assert [row["lifecycle"] for row in anomaly["months"]] == ["new"] + ["unreviewed"] * 60
 
 
 def test_跨段持续差异保持历史结转(monkeypatch, db):

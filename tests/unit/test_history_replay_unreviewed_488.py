@@ -3,6 +3,7 @@ from datetime import date
 
 from services import history_replay as replay_mod
 from services.history_replay import _unreviewed_skip_reason, replay_history
+from test_support.history_replay_fixtures import replay_evidence as _evidence
 from test_support.history_replay_fixtures import replay_item as _item
 from test_support.history_replay_fixtures import replay_result as _result
 from tests.unit.test_report_trace_32 import _account_id, _ledger
@@ -78,7 +79,7 @@ def test_同范围核对正常执行差异消失仍标已更正(monkeypatch, db)
     data = _run(
         monkeypatch, db,
         _result([_item(key)], []),
-        _result([], []),
+        _result([], [], evidence=[_evidence(key)]),
     )
     june, july = data["months"]
     assert june["items"][0]["lifecycle"] == "new"
@@ -87,12 +88,119 @@ def test_同范围核对正常执行差异消失仍标已更正(monkeypatch, db)
     assert corrected["key"] == key
     assert corrected["lifecycle"] == "corrected"
     assert corrected["lifecycle_label"] == "已更正"
+    assert corrected["last_confirmed_month"] == "2026-06"
+    assert corrected["last_confirmed_amount"] == "100.00"
+    assert corrected["current_difference_amount"] is None
+    evidence = corrected["resolution_evidence"]
+    assert evidence["checked_month"] == "2026-07"
+    assert evidence["as_of"] == "2026-07-31"
+    assert evidence["evidence_identity"] == "independent"
+    assert evidence["basis"] == "object_evidence"
+    assert evidence["object"]["key"] == key
+    assert evidence["source_refs"]
     assert july["summary"]["unreviewed"] == 0
     assert july["summary"]["corrected"] == 1
     anom = data["anomalies"][0]
     assert anom["status"] == "corrected"
     assert anom["corrected_in_month"] == "2026-07"
     assert data["summary"]["corrected_anomalies"] == 1
+
+
+def test_空结果不能解除旧差异标未复核(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    data = _run(
+        monkeypatch, db,
+        _result([_item(key)], []),
+        _result([], []),
+    )
+    june, july = data["months"]
+    assert june["items"][0]["lifecycle"] == "new"
+    assert july["items"][0]["lifecycle"] == "unreviewed"
+    assert july["corrected_items"] == []
+    assert july["summary"]["corrected"] == 0
+    assert july["summary"]["unreviewed"] == 1
+    anom = data["anomalies"][0]
+    assert anom["status"] == "active"
+    assert anom["unreviewed_kind"] == "no_evidence"
+    assert "相符证据" in anom["unreviewed_reason"]
+    assert [row["lifecycle"] for row in anom["months"]] == ["new", "unreviewed"]
+
+
+def test_同源自证或对象不符的证据不能解除(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    cases = [
+        _evidence(key, evidence_identity="self_evident"),
+        _evidence("funds:payable_by_supplier:supplier:9"),
+        _evidence(key, as_of="2026-06-30"),
+        _evidence(key, scope=""),
+        _evidence(key, expected=None, actual=None),
+    ]
+    for evidence in cases:
+        data = _run(
+            monkeypatch, db,
+            _result([_item(key)], []),
+            _result([], [], evidence=[evidence]),
+        )
+        july = data["months"][1]
+        assert july["corrected_items"] == [], evidence
+        assert july["items"][0]["lifecycle"] == "unreviewed", evidence
+        assert july["items"][0]["current_difference_amount"] is None
+        assert july["items"][0]["last_confirmed_month"] == "2026-06"
+
+
+def test_同对象证据冲突或未覆盖不能解除(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    conflict = [
+        _evidence(key, outcome="matched"),
+        _evidence(key, outcome="uncovered", reason="总账应付有未挂供应商行"),
+    ]
+    data = _run(
+        monkeypatch, db,
+        _result([_item(key)], []),
+        _result([], [], evidence=conflict),
+    )
+    july_item = data["months"][1]["items"][0]
+    assert july_item["lifecycle"] == "unreviewed"
+    assert july_item["unreviewed_kind"] == "conflict"
+    assert "矛盾" in july_item["unreviewed_reason"]
+
+    uncovered = [_evidence(key, outcome="uncovered", reason="总账应付有 1 行未挂供应商主数据")]
+    data = _run(
+        monkeypatch, db,
+        _result([_item(key)], []),
+        _result([], [], evidence=uncovered),
+    )
+    july_item = data["months"][1]["items"][0]
+    assert july_item["lifecycle"] == "unreviewed"
+    assert july_item["unreviewed_kind"] == "uncovered"
+    assert "未挂供应商主数据" in july_item["unreviewed_reason"]
+
+
+def test_既有可验证路径的类别未声明已执行不能解除(monkeypatch, db):
+    key = "funds_counterparties:receipt_voucher:receipt:5"
+    item = _item(key, category="receipt_voucher", amount="50.00")
+    item["section"] = "funds_counterparties"
+    item["source_document"] = {"kind": "receipt", "id": 5, "no": "收款 #5"}
+    data = _run(
+        monkeypatch, db,
+        _result([item], []),
+        _result([], []),
+    )
+    july_item = data["months"][1]["items"][0]
+    assert july_item["lifecycle"] == "unreviewed"
+    assert july_item["unreviewed_kind"] == "no_evidence"
+    assert "未声明该类别已执行" in july_item["unreviewed_reason"]
+    assert data["months"][1]["corrected_items"] == []
+
+    data = _run(
+        monkeypatch, db,
+        _result([item], []),
+        _result([], [], checked_categories=["receipt_voucher"]),
+    )
+    corrected = data["months"][1]["corrected_items"][0]
+    assert corrected["lifecycle"] == "corrected"
+    assert corrected["resolution_evidence"]["coverage_boundary"] == "verified_path"
+    assert data["anomalies"][0]["status"] == "corrected"
 
 
 def test_连续跳过两个月仍保留旧差异且最后确认时间不变(monkeypatch, db):
