@@ -6,7 +6,8 @@
 2. 旧期初已影响后续业务（出库/业务凭证）时预览给出影响范围并标记不可执行，提交同样被拒；
 3. 旧期初所在期间已月结、或新期初日期落在已月结期间时，预览标明历史期间只读且不可执行；
 4. 不平、明细与总额不符、新期初有存货无明细、银行缓存对不上总账时预览列出原因且不落库；
-5. 没有原期初时预览按新建口径返回，不落库。
+5. 没有原期初时预览按新建口径返回，不落库；
+6. 同日期更正：预览标可替换，确认按替换口径冲红旧期初、新期初同日生效。
 """
 from datetime import date
 from decimal import Decimal
@@ -244,6 +245,76 @@ def test_preview_before_after_without_writing_then_correction_applies_once(clien
     assert "总资产 400.00 → 800.00" in create_log.detail
     assert "2026-01~2026-07" in create_log.detail
     assert "核对总账、逐户银行、逐商品库存通过" in create_log.detail
+
+
+def test_same_date_correction_preview_and_confirm_agree(client, db):
+    """同日期更正：预览说可替换，确认走正式接口按替换口径生效，不再报 409。"""
+    bank_id, product_id = _setup_product_and_bank(client, "same-date")
+    old_id = _seed_january(client, product_id)
+    db.expire_all()
+    before_state = _state_snapshot(client, db, bank_id, product_id)
+
+    payload = _opening_payload(
+        "2026-01-01", bank="150.00", inventory="450.00", paid="600.00",
+        items=[{"product_id": product_id, "quantity": 15, "unit_cost": "30.00"}],
+    )
+    preview = _preview(client, payload)
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body["action"] == "replace"
+    assert body["can_apply"] is True
+    assert body["requires_confirm"] is True
+    assert body["has_existing"] is True
+    assert body["blocked_reasons"] == []
+    assert body["check_failures"] == []
+    assert body["impact"] is None
+    assert body["existing_openings"][0]["id"] == old_id
+    assert body["existing_openings"][0]["date"] == "2026-01-01"
+    assert body["after"]["date"] == "2026-01-01"
+    assert Decimal(str(body["changes"]["bank_balance"])) == Decimal("50.00")
+    assert Decimal(str(body["changes"]["inventory_value"])) == Decimal("150.00")
+    assert Decimal(str(body["changes"]["total_assets"])) == Decimal("200.00")
+    assert body["affected_periods"] == ["2026-01"]
+
+    # 预览只读
+    assert _state_snapshot(client, db, bank_id, product_id) == before_state
+
+    # 确认：同日期替换成功，旧期初保留为历史，新期初同日生效且只计一次
+    confirmed_payload = {**payload, "force": True}
+    accepted = _post_opening(client, confirmed_payload)
+    assert accepted.status_code == 200, accepted.text
+    new_id = accepted.json()["data"]["id"]
+    assert new_id != old_id
+
+    active = client.get("/api/opening-balances", headers=HEADERS).json()
+    assert len(active) == 1 and active[0]["id"] == new_id and active[0]["date"] == "2026-01-01"
+    db.expire_all()
+    assert db.get(OpeningBalance, old_id).is_reversed is True
+    assert Decimal(str(_bank_row(db, bank_id).balance_l4)) == Decimal("150.00")
+    inv = _inventory_row(db, product_id)
+    assert Decimal(str(inv.quantity_l4)) == Decimal("15")
+    assert Decimal(str(inv.total_value_l4)) == Decimal("450.00")
+    assert _ledger_net(db, "1002") == Decimal("150.00")
+    assert _ledger_net(db, "1405") == Decimal("450.00")
+
+    bs = client.get("/api/financial-reports/balance-sheet",
+                    params={"date": "2026-01-01"}, headers=HEADERS)
+    assert bs.status_code == 200, bs.text
+    report = bs.json()
+    assert Decimal(str(report["monetary_funds"])) == Decimal("150.00")
+    assert Decimal(str(report["inventory"])) == Decimal("450.00")
+    assert Decimal(str(report["total_assets"])) == Decimal("600.00")
+    assert Decimal(str(report["total_equity"])) == Decimal("600.00")
+
+    create_log = db.query(models.OperationLog).filter(
+        models.OperationLog.account_id == 1,
+        models.OperationLog.entity_type == "opening_balance",
+        models.OperationLog.operation == "create",
+        models.OperationLog.entity_id == new_id,
+    ).one()
+    assert "更正旧期初" in create_log.detail
+    assert "冲红旧期初" in create_log.detail
+    assert "2026-01" in create_log.detail
 
 
 def test_preview_blocked_when_old_opening_has_downstream_business(client, db):

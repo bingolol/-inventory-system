@@ -78,15 +78,10 @@ class CreateOpeningBalanceHandler(CommandHandler):
     def handle(self, cmd: CreateOpeningBalance, db: Any) -> Any:
         if to_decimal(cmd.cash_balance):
             require_manual_cash_writes_enabled()
-        # 1. 校验：日期不能重复
+        # 1. 同日期的生效期初不再直接拒绝：与跨日期一样按替换口径处理——
+        #    先过下方 1.5 档1 门禁（旧期初已影响后续业务则拒绝，未影响则需 force 确认），
+        #    确认后冲红旧期初保留历史，新期初同日生效，与更正预览口径一致。
         ob_date = datetime.strptime(cmd.date, "%Y-%m-%d").date()
-        existing = db.query(models.OpeningBalance).filter(
-            models.OpeningBalance.account_id == cmd.account_id,
-            models.OpeningBalance.date_l1 == ob_date,
-            models.OpeningBalance.is_reversed == False,
-        ).first()
-        if existing:
-            raise BusinessError(code=ErrorCode.BALANCE_ALREADY_EXISTS, data={"date": cmd.date})
 
         # 1.5 门禁分两档，各自独立判定：
         # 档1 旧期初替换（与有没有业务凭证无关）：旧期初已影响后续业务时直接拒绝自动替换
