@@ -28,11 +28,15 @@ from factories import (
 )
 from finance_integration import post_journal
 from helpers import field, get_account_id, make_headers
+from enums import PaymentStatus
 from models import (
     BankAccount,
     Inventory,
     OpeningBalance,
+    PurchaseOrder,
     Receipt,
+    ReturnAllocation,
+    SaleOrder,
     StockMove,
 )
 from models_finance import AccountMove, AccountMoveLine, Ledger
@@ -591,3 +595,130 @@ class TestReversedReceiptVoucherStillActive:
         assert item["expected_value"] == "0.00"
         assert item["actual_value"] == "113.00"
         assert item["difference_direction"] == "overstated"
+
+
+def _needs_review_allocation(*, order_type: str, order_id: int, product_id: int,
+                             return_type: str):
+    return ReturnAllocation(
+        account_id=get_account_id(), order_type=order_type, order_id=order_id,
+        product_id=product_id, return_type=return_type, return_id=999999,
+        return_date=date(2026, 6, 25),
+        quantity=Decimal("1"), original_quantity=Decimal("2"),
+        cumulative_quantity=Decimal("1"), original_cost=Decimal("50"),
+        prior_cost=Decimal("0"), current_cost=Decimal("50"),
+        original_tax=Decimal("0"), prior_tax=Decimal("0"), current_tax=Decimal("0"),
+        basis_json={"source": "legacy_unknown"},
+    )
+
+
+class TestPaymentStatusNeedsReviewAndReturnNetting:
+    """#486 审查 P1：待核状态落待核事项不报已证实差异；结算状态按有效退货净额推导。"""
+
+    def test_待核销售单列待核事项_不报已证实差异且不露英文枚举值(self, client, db):
+        h = _h()
+        pid, _ = api_create_product(client, h)
+        supplier_id, _ = api_create_supplier(client, h)
+        customer_id, _ = api_create_customer(client, h)
+        bank_id, _ = api_create_bank_account(client, h)
+        _opening(client, bank="1000", inventory="500", capital="1500",
+                 items=[(pid, 10, "50")])
+        _no_invoice_purchase(client, supplier_id, pid, 2, "50")
+        sale_id = _no_invoice_sale(client, pid, 2, "101.00", customer_id=customer_id)
+        db.add(_needs_review_allocation(
+            order_type="sale_order", order_id=sale_id, product_id=pid,
+            return_type="sale_return"))
+        db.commit()
+        _receipt(client, sale_id, bank_id, "50.00", date_str="2026-06-26")
+        db.expire_all()
+        assert db.get(SaleOrder, sale_id).payment_status == PaymentStatus.NEEDS_REVIEW
+
+        data = _recon(client)
+        funds = data["sections"]["funds_counterparties"]
+        rows = [item for item in funds["items"]
+                if item["category"] == "sale_order_payment_status"]
+        assert len(rows) == 1, funds["items"]
+        item = rows[0]
+        assert item["status"] == "pending_review"
+        assert item["is_difference"] is False
+        assert item["actual_value"] == "待核"
+        assert item["expected_value"] is None
+        assert item["difference_direction"] is None
+        assert item["difference_amount"] is None
+        visible = " ".join(str(item[key]) for key in (
+            "category_label", "root_cause_label", "expected_value", "actual_value",
+            "actual_display", "basis", "notes"))
+        assert "needs_review" not in visible
+        assert data["summary"]["differences"] == 0
+
+    def test_待核采购单列待核事项_不按原单总额判状态一致(self, client, db):
+        h = _h()
+        pid, _ = api_create_product(client, h)
+        supplier_id, _ = api_create_supplier(client, h)
+        bank_id, _ = api_create_bank_account(client, h)
+        _opening(client, bank="1000", inventory="500", capital="1500",
+                 items=[(pid, 10, "50")])
+        purchase_id = _no_invoice_purchase(client, supplier_id, pid, 2, "50")
+        db.add(_needs_review_allocation(
+            order_type="purchase_order", order_id=purchase_id, product_id=pid,
+            return_type="purchase_return"))
+        db.commit()
+
+        data = _recon(client)
+        funds = data["sections"]["funds_counterparties"]
+        rows = [item for item in funds["items"]
+                if item["category"] == "purchase_order_payment_status"]
+        assert len(rows) == 1, funds["items"]
+        item = rows[0]
+        assert item["status"] == "pending_review"
+        assert item["is_difference"] is False
+        assert item["actual_value"] == "未支付"
+        assert item["expected_value"] is None
+        visible = " ".join(str(item[key]) for key in (
+            "category_label", "root_cause_label", "expected_value", "actual_value",
+            "actual_display", "basis", "notes"))
+        assert "needs_review" not in visible
+        assert data["summary"]["differences"] == 0
+
+    def test_销售退货后按净额结清不报付款状态差异(self, client, db):
+        h = _h()
+        pid, _ = api_create_product(client, h)
+        supplier_id, _ = api_create_supplier(client, h)
+        customer_id, _ = api_create_customer(client, h)
+        bank_id, _ = api_create_bank_account(client, h)
+        _opening(client, bank="1000", inventory="500", capital="1500",
+                 items=[(pid, 10, "50")])
+        _no_invoice_purchase(client, supplier_id, pid, 2, "50")
+        sale_id = _no_invoice_sale(client, pid, 2, "101.00", customer_id=customer_id)
+        _sale_return(client, sale_id, pid, 1, date_str="2026-06-15")
+        _receipt(client, sale_id, bank_id, "101.00", date_str="2026-06-20")
+        db.expire_all()
+        assert db.get(SaleOrder, sale_id).payment_status == PaymentStatus.PAID
+
+        data = _recon(client)
+        funds = data["sections"]["funds_counterparties"]
+        assert [item for item in funds["items"]
+                if item["category"] == "sale_order_payment_status"] == []
+        assert data["status"] == "passed", data["summary"]
+
+    def test_采购退货后按净额结清不报付款状态差异(self, client, db):
+        h = _h()
+        pid, _ = api_create_product(client, h)
+        supplier_id, _ = api_create_supplier(client, h)
+        bank_id, _ = api_create_bank_account(client, h)
+        _opening(client, bank="1000", inventory="500", capital="1500",
+                 items=[(pid, 10, "50")])
+        purchase_id = _no_invoice_purchase(client, supplier_id, pid, 2, "50")
+        resp = client.post(f"/api/purchases/{purchase_id}/return", headers=h, json={
+            "return_date": "2026-06-15", "reason": "测试退货",
+            "items": [{"product_id": pid, "quantity": 1}],
+        })
+        assert resp.status_code == 200, resp.text
+        _payment(client, purchase_id, bank_id, "50.00", date_str="2026-06-20")
+        db.expire_all()
+        assert db.get(PurchaseOrder, purchase_id).payment_status == PaymentStatus.PAID
+
+        data = _recon(client)
+        funds = data["sections"]["funds_counterparties"]
+        assert [item for item in funds["items"]
+                if item["category"] == "purchase_order_payment_status"] == []
+        assert data["status"] == "passed", data["summary"]

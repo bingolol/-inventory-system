@@ -48,7 +48,14 @@ from crud.finance.cash_flow_classifier import (
     classify_confirmed_cash_flow,
 )
 from crud.finance.opening_balances import OPENING_CREDITS, OPENING_DEBITS
-from enums import OrderStatus, PaymentMethod, PaymentStatus, ReportSourceMode, TransactionType
+from enums import (
+    ENUM_LABELS,
+    OrderStatus,
+    PaymentMethod,
+    PaymentStatus,
+    ReportSourceMode,
+    TransactionType,
+)
 from errors import BusinessError, ErrorCode
 from models_finance import (
     AccountMove,
@@ -66,6 +73,8 @@ from services.observation_period import (
     SKIP_KIND_READ_FAILURE,
     observation_brief,
 )
+from services.return_netting import effective_order_total
+from services.settlement_status import derive_settlement
 from reports.cash_flow_credibility import cash_flow_credibility
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.definitions.cash_flow import CASH_FLOW
@@ -112,12 +121,8 @@ ORDER_STATUS_LABELS = {
     OrderStatus.CANCELLED: "已取消",
     OrderStatus.SUSPENDED: "已挂起",
 }
-PAYMENT_STATUS_LABELS = {
-    PaymentStatus.PAID: "已收付",
-    PaymentStatus.UNPAID: "未收付",
-    PaymentStatus.PENDING: "待确认",
-    PaymentStatus.PARTIAL: "部分收付",
-}
+# 状态标签唯一入口在 enums.ENUM_LABELS，不在这里另抄一份（含「待核」needs_review）
+PAYMENT_STATUS_LABELS = ENUM_LABELS["payment_status"]
 PAYMENT_STATUS_RANK = {
     PaymentStatus.UNPAID: 0,
     PaymentStatus.PENDING: 0,
@@ -2231,8 +2236,130 @@ def _build_funds(ctx: _Context) -> dict:
     }
 
 
+def _payment_status_item(
+    *,
+    ctx: _Context,
+    order,
+    purchase: bool,
+    settled: Decimal,
+    actual_status: str,
+    category: str,
+    category_label: str,
+    root_cause: str,
+    root_cause_label: str,
+    doc: dict,
+    related_transactions: list,
+    entry: dict,
+    earliest_date: Optional[str],
+) -> Optional[dict]:
+    """逐单结算状态核对项：按有效退货净额与累计收付款推导应有状态。
+
+    应有状态统一走 services.settlement_status.derive_settlement（与单据状态写入口同源），
+    标签取 enums.ENUM_LABELS["payment_status"]。退货金额无法核对（#477）或单据状态为
+    待核时落待核事项（pending_review），不判成已证实差异；状态取值无法识别也不当作未结清。
+    """
+    total = to_decimal(order.total_price_l1)
+    net = effective_order_total(
+        ctx.db, ctx.account_id, order, purchase=purchase, gross_total=total)
+    settled_label = "有效付款净额" if purchase else "有效收款净额"
+    total_label = "采购单价税合计" if purchase else "订单价税合计"
+    actual_label = PAYMENT_STATUS_LABELS.get(actual_status)
+    common = {
+        "section": SECTION_FUNDS,
+        "category": category,
+        "category_label": category_label,
+        "ledger": ctx.ledger_view,
+        "earliest_date": earliest_date,
+        "source_document": doc,
+        "related_transactions": related_transactions,
+        "related_vouchers": [],
+        "difference_amount": None,
+        "handling_entry": entry,
+    }
+    if net["needs_review"]:
+        return _make_item(
+            **common,
+            root_cause=f"{category}_needs_review",
+            root_cause_label="退货金额无法核对，应结总额未知，结算状态待核",
+            expected_value=None,
+            actual_value=actual_label,
+            actual_display=actual_label or "无法识别的状态值",
+            direction=None,
+            basis=(
+                f"{settled_label} {_fmt_money(settled)} 元；存在无法核对的退货证据"
+                f"（{net['review_reason']}），应结总额未知，不推导应有状态"
+            ),
+            status=ITEM_PENDING,
+            notes=["分类待确认：退货金额无法核对，不按原单总额判断结算状态是否一致。"],
+        )
+    expected_status = derive_settlement(net["effective_total"], settled)["status"]
+    if actual_status == PaymentStatus.NEEDS_REVIEW:
+        return _make_item(
+            **common,
+            root_cause=f"{category}_needs_review",
+            root_cause_label="单据结算状态为待核，按当前证据可推导应有状态",
+            expected_value=PAYMENT_STATUS_LABELS[expected_status],
+            actual_value=actual_label,
+            direction=None,
+            basis=(
+                f"{settled_label} {_fmt_money(settled)} 元 与{total_label} "
+                f"{_fmt_money(total)} 元扣除有效退货 {_fmt_money(net['returned_amount'])} 元后的"
+                f"应结总额 {_fmt_money(net['effective_total'])} 元比较，可推导状态为"
+                f"{PAYMENT_STATUS_LABELS[expected_status]}"
+            ),
+            status=ITEM_PENDING,
+            notes=["分类待确认：单据状态为待核，按当前退货与收付款证据可推导应有状态，请核实后重算结算状态。"],
+        )
+    if actual_status not in PAYMENT_STATUS_RANK or actual_label is None:
+        return _make_item(
+            **common,
+            root_cause=f"{category}_unrecognized_status",
+            root_cause_label="单据结算状态取值无法识别，不能确认状态是否一致",
+            expected_value=PAYMENT_STATUS_LABELS[expected_status],
+            actual_value=None,
+            actual_display="无法识别的状态值",
+            missing_actual=True,
+            direction=None,
+            basis=(
+                f"{settled_label} {_fmt_money(settled)} 元 与{total_label} "
+                f"{_fmt_money(total)} 元比较推导状态为 {PAYMENT_STATUS_LABELS[expected_status]}；"
+                "单据状态取值不在已知范围内"
+            ),
+            status=ITEM_PENDING,
+            notes=["分类待确认：单据结算状态取值无法识别，请核实数据。"],
+        )
+    if actual_status == expected_status:
+        return None
+    if net["returned_amount"] > 0:
+        basis = (
+            f"{settled_label} {_fmt_money(settled)} 元 与{total_label} {_fmt_money(total)} 元"
+            f"扣除有效退货 {_fmt_money(net['returned_amount'])} 元后的应结总额 "
+            f"{_fmt_money(net['effective_total'])} 元比较推导状态"
+        )
+    else:
+        basis = (
+            f"{settled_label} {_fmt_money(settled)} 元 与{total_label} "
+            f"{_fmt_money(total)} 元比较推导状态"
+        )
+    if not purchase:
+        basis += "；超收部分按预收挂账，不视为差异"
+    expected_rank = PAYMENT_STATUS_RANK[expected_status]
+    actual_rank = PAYMENT_STATUS_RANK[actual_status]
+    return _make_item(
+        **common,
+        root_cause=root_cause,
+        root_cause_label=root_cause_label,
+        expected_value=PAYMENT_STATUS_LABELS[expected_status],
+        actual_value=actual_label,
+        direction=(
+            DIRECTION_OVERSTATED if actual_rank > expected_rank else DIRECTION_UNDERSTATED
+        ),
+        basis=basis,
+    )
+
+
 def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
-    # 逐单收款状态：按有效收款净额推导，超收（预收）与跨期不误拦
+    # 逐单收款状态：按有效退货净额与有效收款推导，超收（预收）与跨期不误拦
     receipts_by_order = defaultdict(list)
     for receipt in ctx.receipts:
         if receipt.settled_entity_type == EntityType.SALE_ORDER.value and receipt.settled_entity_id:
@@ -2250,26 +2377,9 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
         for order in ctx.sale_orders:
             if order.status != OrderStatus.COMPLETED:
                 continue
+            order_receipts = receipts_by_order.get(order.id, [])
             net_received = sum(
-                (to_decimal(r.amount_l1) for r in receipts_by_order.get(order.id, [])), _ZERO)
-            total = to_decimal(order.total_price_l1)
-            if net_received <= 0:
-                expected_status = PaymentStatus.UNPAID
-            elif net_received < total - MONEY_TOLERANCE:
-                expected_status = PaymentStatus.PARTIAL
-            else:
-                expected_status = PaymentStatus.PAID
-            actual_status = order.payment_status
-            if actual_status == expected_status:
-                continue
-            if order.id in invoice_linked_orders:
-                skipped.append({
-                    "object": f"销售单 {order.order_no} 收款状态",
-                    "reason": "存在挂发票收款，逐单收款状态由发票链路派生，不在本次独立推导范围",
-                })
-                continue
-            expected_rank = PAYMENT_STATUS_RANK.get(expected_status, 0)
-            actual_rank = PAYMENT_STATUS_RANK.get(actual_status, 0)
+                (to_decimal(r.amount_l1) for r in order_receipts), _ZERO)
             doc = _order_doc(
                 order, kind=EntityType.SALE_ORDER.value, kind_label="销售单",
                 date_value=order.sale_date_l1,
@@ -2280,36 +2390,34 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
                 {"label": f"查看销售单 {order.order_no}", "route": f"/sales-customers?order_id={order.id}"},
                 {"label": "查看收款流水", "route": "/funds/transactions"},
             ])
-            items.append(_make_item(
-                section=SECTION_FUNDS,
+            item = _payment_status_item(
+                ctx=ctx, order=order, purchase=False,
+                settled=net_received, actual_status=order.payment_status,
                 category="sale_order_payment_status",
                 category_label="销售单收款状态",
                 root_cause="sale_order_payment_status_mismatch",
                 root_cause_label="按有效收款净额推导的收款状态，与单据记录状态不一致",
-                ledger=ctx.ledger_view,
-                earliest_date=_iso_date(order.sale_date_l1),
-                source_document=doc,
+                doc=doc,
                 related_transactions=[
                     {
                         "kind": "receipt", "id": r.id,
                         "date": _iso_date(r.receipt_date_l1),
                         "amount": _fmt_money(r.amount_l1),
                     }
-                    for r in receipts_by_order.get(order.id, [])
+                    for r in order_receipts
                 ],
-                related_vouchers=[],
-                expected_value=PAYMENT_STATUS_LABELS.get(expected_status, expected_status),
-                actual_value=PAYMENT_STATUS_LABELS.get(actual_status, actual_status),
-                difference_amount=None,
-                direction=(
-                    DIRECTION_OVERSTATED if actual_rank > expected_rank else DIRECTION_UNDERSTATED
-                ),
-                basis=(
-                    f"有效收款净额 {_fmt_money(net_received)} 元 与订单价税合计 "
-                    f"{_fmt_money(total)} 元比较推导状态；超收部分按预收挂账，不视为差异"
-                ),
-                handling_entry=entry,
-            ))
+                entry=entry,
+                earliest_date=_iso_date(order.sale_date_l1),
+            )
+            if item is None:
+                continue
+            if item["status"] == ITEM_DIFFERENCE and order.id in invoice_linked_orders:
+                skipped.append({
+                    "object": f"销售单 {order.order_no} 收款状态",
+                    "reason": "存在挂发票收款，逐单收款状态由发票链路派生，不在本次独立推导范围",
+                })
+                continue
+            items.append(item)
 
     if ctx.ledger_id is None:
         skipped.append({
@@ -2473,23 +2581,11 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
                 continue
             if order.payment_method == PaymentMethod.PRIVATE_ADVANCE:
                 continue
-            paid = sum(
-                (to_decimal(p.amount_l1) for p in payments_by_order.get(order.id, [])
-                 if p.payment_type == PAYMENT_TYPE_PURCHASE),
-                _ZERO,
-            )
-            total = to_decimal(order.total_price_l1)
-            if paid <= 0:
-                expected_status = PaymentStatus.UNPAID
-            elif paid < total - MONEY_TOLERANCE:
-                expected_status = PaymentStatus.PARTIAL
-            else:
-                expected_status = PaymentStatus.PAID
-            actual_status = order.payment_status
-            if actual_status == expected_status:
-                continue
-            expected_rank = PAYMENT_STATUS_RANK.get(expected_status, 0)
-            actual_rank = PAYMENT_STATUS_RANK.get(actual_status, 0)
+            order_payments = [
+                p for p in payments_by_order.get(order.id, [])
+                if p.payment_type == PAYMENT_TYPE_PURCHASE
+            ]
+            paid = sum((to_decimal(p.amount_l1) for p in order_payments), _ZERO)
             doc = _order_doc(
                 order, kind=EntityType.PURCHASE_ORDER.value, kind_label="采购单",
                 date_value=order.purchase_date_l1,
@@ -2500,35 +2596,27 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
                 {"label": f"查看采购单 {order.order_no}", "route": f"/supply-chain?order_id={order.id}"},
                 {"label": "查看付款流水", "route": "/funds/transactions"},
             ])
-            items.append(_make_item(
-                section=SECTION_FUNDS,
+            item = _payment_status_item(
+                ctx=ctx, order=order, purchase=True,
+                settled=paid, actual_status=order.payment_status,
                 category="purchase_order_payment_status",
                 category_label="采购单付款状态",
                 root_cause="purchase_order_payment_status_mismatch",
                 root_cause_label="按有效付款净额推导的付款状态，与单据记录状态不一致",
-                ledger=ctx.ledger_view,
-                earliest_date=_iso_date(order.purchase_date_l1),
-                source_document=doc,
+                doc=doc,
                 related_transactions=[
                     {
                         "kind": "payment", "id": p.id,
                         "date": _iso_date(p.payment_date_l1),
                         "amount": _fmt_money(p.amount_l1),
                     }
-                    for p in payments_by_order.get(order.id, [])
+                    for p in order_payments
                 ],
-                related_vouchers=[],
-                expected_value=PAYMENT_STATUS_LABELS.get(expected_status, expected_status),
-                actual_value=PAYMENT_STATUS_LABELS.get(actual_status, actual_status),
-                difference_amount=None,
-                direction=(
-                    DIRECTION_OVERSTATED if actual_rank > expected_rank else DIRECTION_UNDERSTATED
-                ),
-                basis=(
-                    f"有效付款净额 {_fmt_money(paid)} 元 与采购单价税合计 {_fmt_money(total)} 元比较推导状态"
-                ),
-                handling_entry=entry,
-            ))
+                entry=entry,
+                earliest_date=_iso_date(order.purchase_date_l1),
+            )
+            if item is not None:
+                items.append(item)
 
     if ctx.ledger_id is None:
         skipped.append({
