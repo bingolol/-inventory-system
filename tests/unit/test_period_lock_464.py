@@ -184,14 +184,14 @@ class TestReopenPeriod:
         with pytest.raises(BusinessError) as caught:
             dispatch(_reopen_cmd(reason="   "), db)
 
-        assert caught.value.code == ErrorCode.VALIDATION_ERROR
+        assert caught.value.code == ErrorCode.REOPEN_REASON_REQUIRED
         assert is_period_closed(db, 1, date(2026, 6, 15)) is True
 
     def test_reopen_rejects_unclosed_period(self, db, ledger):
         with pytest.raises(BusinessError) as caught:
             dispatch(_reopen_cmd(), db)
 
-        assert caught.value.code == ErrorCode.VALIDATION_ERROR
+        assert caught.value.code == ErrorCode.PERIOD_NOT_CLOSED
         assert "未月结" in str(caught.value)
 
     def test_reopen_rejects_invalid_period_format(self, db, ledger):

@@ -351,7 +351,7 @@ def _blocker_item(row: dict) -> dict:
 def _blocker(*, condition: str, message: str, detail_kind: str,
              enforced: bool, item_keys: list, items: list) -> dict:
     return {
-        "code": ErrorCode.VALIDATION_ERROR.value,
+        "code": ErrorCode.OBSERVATION_BLOCKED.value,
         "condition": condition,
         "condition_label": CONDITION_LABELS[condition],
         "message": message,

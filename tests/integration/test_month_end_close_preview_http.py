@@ -448,7 +448,7 @@ class TestBankGateUnchangedByDisplayFix:
 
         assert response.status_code == 422, response.text
         assert "银行对账未完成" in response.text
-        assert _error(response)["code"] == "VALIDATION_ERROR"
+        assert _error(response)["code"] == "MONTH_END_PRECHECK_FAILED"
         db.expire_all()
         assert db.query(AccountMove).count() == 0, "被拒绝的月结不得留下任何凭证"
 

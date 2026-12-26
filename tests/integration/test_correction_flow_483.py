@@ -530,7 +530,7 @@ class TestCorrectionPreview:
         )
         assert resp.status_code == 422, resp.text
         err = resp.json()["error"]
-        assert err["code"] == "VALIDATION_ERROR"
+        assert err["code"] == "CORRECTION_REQUEST_INVALID"
         assert "未找到差异项" in err["data"]["details"]
 
     def test_用户指定日期接口按所选日期预览_缺日期报校验错误(self, client, db):
@@ -587,7 +587,7 @@ class TestCorrectionPreview:
         )
         assert missing_date.status_code == 422, missing_date.text
         err = missing_date.json()["error"]
-        assert err["code"] == "VALIDATION_ERROR"
+        assert err["code"] == "CORRECTION_REQUEST_INVALID"
         assert "系统不自动选日期" in err["data"]["details"]
 
         unknown_kind = client.get(
@@ -836,7 +836,7 @@ class TestFormalCorrectionAndRecheck:
             headers=_h(),
         )
         assert reversal_again.status_code == 422, reversal_again.text
-        assert reversal_again.json()["error"]["code"] == "VALIDATION_ERROR"
+        assert reversal_again.json()["error"]["code"] == "JOURNAL_REVERSAL_INVALID"
 
         missing_move = client.post(
             "/api/finance/journal/moves/999999/reverse", headers=_h())

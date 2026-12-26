@@ -121,7 +121,7 @@ def _require_separate_company_payment(data: NoInvoicePurchaseCreate) -> None:
     """新公司无票入库只立应付；付款事实必须由真实付款/核销入口处理。"""
     if data.payment_status == PaymentStatus.NEEDS_REVIEW:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.ORDER_STATUS_MANUAL_FORBIDDEN,
             data={"details": "「待核」是退货金额无法核对时由系统派生的结算状态，不能手工指定。本次未登记。"},
             ai_instruction="STOP_RETRYING. 不要手工指定待核状态；无票采购只能先登记未支付。",
         )

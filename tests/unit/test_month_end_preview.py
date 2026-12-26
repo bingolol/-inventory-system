@@ -107,10 +107,10 @@ class TestReadOnlyContract:
         result = preview_month_close(db, 99, PERIOD)  # account 99 不存在
         assert result["can_close"] is False
         codes = [b["code"] for b in result["blockers"]]
-        # 三个阻断项都是 VALIDATION_ERROR：所得税预计、损益结转、月结放行核对
+        # 所得税预计与损益结转沿用 VALIDATION_ERROR；月结放行核对阻断用专用码 OBSERVATION_BLOCKED
         # （#485 起放行核对把业务核对读取失败列为阻断并写明原因）
         assert codes == [
-            "VALIDATION_ERROR", "VALIDATION_ERROR", "VALIDATION_ERROR"], codes
+            "VALIDATION_ERROR", "VALIDATION_ERROR", "OBSERVATION_BLOCKED"], codes
         messages = "；".join(b["message"] for b in result["blockers"])
         assert "总账未初始化" in messages
         release_blocker = next(
@@ -323,7 +323,7 @@ class TestBankReconciliationBlocker:
             MonthEndCloseHandler().handle(
                 MonthEndClose(account_id=1, operator="user", period=PERIOD,
                               require_confirm=False), db)
-        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+        assert failure.value.code is ErrorCode.MONTH_END_PRECHECK_FAILED
         assert "银行对账未完成" in failure.value.data["details"]
 
     def test_no_reconciliation_row_is_not_started_not_confirmed(self, db, ledger):

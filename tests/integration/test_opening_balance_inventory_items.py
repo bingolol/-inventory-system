@@ -172,7 +172,7 @@ def test_期初明细零成本被拒(client, db):
                            {"product_id": free, "quantity": 5, "unit_cost": "0"}])
     assert resp.status_code == 422, resp.text
     err = resp.json()["error"]
-    assert err["code"] == "VALIDATION_ERROR"
+    assert err["code"] == "OPENING_BALANCE_ITEM_INVALID"
     assert "成本" in str(err["data"]["details"])
 
     db.rollback()

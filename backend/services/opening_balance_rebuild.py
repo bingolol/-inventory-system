@@ -489,13 +489,13 @@ def resolve_opening_items(db, account_id: int, items, inventory_value) -> list[t
         unit_cost = to_decimal(get("unit_cost"))
         if product_id <= 0 or quantity <= 0:
             raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
+                code=ErrorCode.OPENING_BALANCE_ITEM_INVALID,
                 data={"details": f"期初存货明细有非法行：product_id={product_id}, quantity={quantity}"},
                 ai_instruction="STOP_RETRYING. 期初明细的数量必须大于 0，商品 ID 必须真实存在。",
             )
         if product_id in seen:
             raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
+                code=ErrorCode.OPENING_BALANCE_ITEM_INVALID,
                 data={"details": f"期初存货明细里商品 {product_id} 出现了多次，请合并成一行"},
                 ai_instruction="STOP_RETRYING. 同一商品只能有一行期初明细。",
             )
@@ -511,7 +511,7 @@ def resolve_opening_items(db, account_id: int, items, inventory_value) -> list[t
             )
         if not product.track_inventory_l3:
             raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
+                code=ErrorCode.OPENING_BALANCE_ITEM_INVALID,
                 data={"details": f"商品 {product.name} 不跟踪库存，不能进期初存货明细"},
                 ai_instruction="STOP_RETRYING. 只有跟踪库存的商品才能有期初数量。",
             )
@@ -519,7 +519,7 @@ def resolve_opening_items(db, account_id: int, items, inventory_value) -> list[t
         # 与盘盈入库的零成本拦截同口径：先给出真实单价，或改走采购入库。
         if unit_cost <= 0:
             raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
+                code=ErrorCode.OPENING_BALANCE_ITEM_INVALID,
                 data={"details": (
                     f"期初存货明细里商品 {product.name} 的单位成本是 {unit_cost}："
                     "按 0 成本建期初会让这批库存没有成本基础，后续出库成本与毛利都无法计算。"
@@ -969,7 +969,7 @@ def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
         ob_date = datetime.strptime(cmd.date, "%Y-%m-%d").date()
     except (TypeError, ValueError):
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.OPENING_BALANCE_REQUEST_INVALID,
             data={"details": f"期初日期格式错误：{cmd.date}，应为 YYYY-MM-DD"},
         )
 
@@ -983,7 +983,7 @@ def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
     if all(_q2(values[field]) == Decimal("0") for field in _OPENING_AMOUNT_FIELDS):
         blocked_reasons.append({
             "kind": "validation",
-            "code": ErrorCode.VALIDATION_ERROR.value,
+            "code": ErrorCode.OPENING_BALANCE_REQUEST_INVALID.value,
             "message": "期初余额全部为 0，本次未登记。若新账确实从零开始，跳过期初，直接记第一笔实际业务。",
         })
 

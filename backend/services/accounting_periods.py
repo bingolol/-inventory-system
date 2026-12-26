@@ -147,7 +147,7 @@ def reopen_period(db: Session, account_id: int, period: str) -> dict:
     end_exclusive = next_month_start(start_date)
     if not is_period_closed(db, account_id, start_date):
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.PERIOD_NOT_CLOSED,
             data={"details": f"期间 {period} 未月结，无需反月结", "period": period},
         )
 

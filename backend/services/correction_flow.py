@@ -112,7 +112,7 @@ def _month_start(month_key: str) -> date:
         return date(year, month, 1)
     except (AttributeError, TypeError, ValueError):
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.CORRECTION_REQUEST_INVALID,
             data={"details": f"月份格式错误: {month_key}，应为 YYYY-MM"},
         )
 
@@ -122,7 +122,7 @@ def _month_range_keys(start_month: str, end_month: str) -> list[str]:
     end = _month_start(end_month)
     if start > end:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.CORRECTION_REQUEST_INVALID,
             data={"details": "开始月份不能晚于结束月份"},
         )
     keys: list[str] = []
@@ -666,7 +666,7 @@ def _find_anomaly(replay: dict, anomaly_key: str) -> dict:
         if anomaly.get("key") == anomaly_key:
             return anomaly
     raise BusinessError(
-        code=ErrorCode.VALIDATION_ERROR,
+        code=ErrorCode.CORRECTION_REQUEST_INVALID,
         data={"details": (
             f"未找到差异项（anomaly_key={anomaly_key}），请刷新更正只读清单后再试"
         )},
@@ -722,7 +722,7 @@ def preview_correction(db: Any, account_id: int, *,
         if not matched:
             names = "、".join(row.get("kind") for row in available) or "无"
             raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
+                code=ErrorCode.CORRECTION_REQUEST_INVALID,
                 data={"details": (
                     f"未登记该正式接口或当前不可用：{formal_kind}；可用接口：{names}"
                 )},
@@ -736,7 +736,7 @@ def preview_correction(db: Any, account_id: int, *,
     output_months = [row["month"] for row in replay.get("months") or []]
     if end_month and first_anomaly_month and end_month < first_anomaly_month:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.CORRECTION_REQUEST_INVALID,
             data={"details": "结束月份不能早于首次异常月份"},
         )
     affected_months = [
@@ -747,14 +747,14 @@ def preview_correction(db: Any, account_id: int, *,
     blockers: list[dict] = []
     if anomaly.get("status") == "corrected":
         blockers.append(_blocker(
-            ErrorCode.VALIDATION_ERROR,
+            ErrorCode.CORRECTION_BLOCKED,
             f"该差异已更正（更正月份 {anomaly.get('corrected_in_month')}），无需重复处理",
             "services.history_replay.replay_history",
         ))
     if primary is None:
         reason = interfaces[0].get("reason") if interfaces else "未登记正式业务接口"
         blockers.append(_blocker(
-            ErrorCode.VALIDATION_ERROR,
+            ErrorCode.CORRECTION_BLOCKED,
             f"正式业务接口不可用：{reason}",
             "services.correction_flow.formal_interfaces",
         ))
@@ -767,7 +767,7 @@ def preview_correction(db: Any, account_id: int, *,
         if date_rule == DATE_RULE_USER:
             if correction_date is None:
                 raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
+                    code=ErrorCode.CORRECTION_REQUEST_INVALID,
                     data={"details": (
                         "该正式接口需要明确指定更正日期（correction_date），"
                         "系统不自动选日期"
@@ -778,7 +778,7 @@ def preview_correction(db: Any, account_id: int, *,
             raw_posting = _interface_posting_date(db, primary, anomaly)
             if raw_posting is None:
                 blockers.append(_blocker(
-                    ErrorCode.VALIDATION_ERROR,
+                    ErrorCode.CORRECTION_BLOCKED,
                     "原单缺少业务日期，无法判断是否已月结；系统不自动改日期",
                     "services.correction_flow.interface_posting_date",
                 ))
@@ -786,7 +786,7 @@ def preview_correction(db: Any, account_id: int, *,
                 posting = date.fromisoformat(raw_posting)
                 if correction_date is not None and correction_date != posting:
                     blockers.append(_blocker(
-                        ErrorCode.VALIDATION_ERROR,
+                        ErrorCode.CORRECTION_BLOCKED,
                         f"正式接口按原单日期 {posting.isoformat()} 入账，"
                         f"与传入更正日期 {correction_date.isoformat()} 不一致；"
                         "系统不自动改日期，请按原单日期预览或选择支持指定日期的正式流程",
@@ -795,7 +795,7 @@ def preview_correction(db: Any, account_id: int, *,
         if posting is not None and first_anomaly_date:
             if posting < date.fromisoformat(first_anomaly_date):
                 blockers.append(_blocker(
-                    ErrorCode.VALIDATION_ERROR,
+                    ErrorCode.CORRECTION_BLOCKED,
                     f"更正日期 {posting.isoformat()} 早于首次异常日期 {first_anomaly_date}，"
                     "不能倒算到异常发生前；系统不自动改日期",
                     "services.history_replay.replay_history",
@@ -1002,7 +1002,7 @@ def recheck_correction(db: Any, account_id: int, *,
 
     if recheck_start is not None and output_months and recheck_start > output_months[-1]:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.CORRECTION_REQUEST_INVALID,
             data={"details": "复核起始月份晚于复核结束月份"},
         )
 

@@ -44,7 +44,7 @@ def test_月份解析与边界():
 def test_非法月份格式报校验错误():
     with pytest.raises(BusinessError) as exc:
         _parse_month("2026-13")
-    assert exc.value.code.value == "VALIDATION_ERROR"
+    assert exc.value.code.value == "HISTORY_REPLAY_INVALID"
     assert "YYYY-MM" in exc.value.data["details"]
 
 

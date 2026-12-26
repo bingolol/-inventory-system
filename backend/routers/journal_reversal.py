@@ -40,7 +40,7 @@ def reverse_journal_move(
             code=ErrorCode.JOURNAL_MOVE_NOT_FOUND, data={"move_id": move_id})
     if move.is_reversal:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.JOURNAL_REVERSAL_INVALID,
             data={"details": (
                 f"凭证 #{move_id} 是冲红凭证，冲红凭证不能再冲红；"
                 "请冲红原凭证或按原单正式流程处理"
@@ -48,7 +48,7 @@ def reverse_journal_move(
         )
     if move.state != "posted":
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.JOURNAL_REVERSAL_INVALID,
             data={"details": f"凭证 #{move_id} 当前状态为 {move.state}，未过账凭证不能冲红"},
         )
     existing = db.query(AccountMove).filter(
@@ -69,7 +69,7 @@ def reverse_journal_move(
     ).order_by(AccountMove.id.desc()).first()
     if latest_original is None or latest_original.id != move.id:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.JOURNAL_REVERSAL_INVALID,
             data={"details": (
                 f"凭证 #{move_id} 不是来源 {move.source_type}#{move.source_id} "
                 "当前有效的原凭证；请核对凭证链后处理"
@@ -94,7 +94,7 @@ def reverse_journal_move(
     reversal_move_id = result.get("reversal_move_id")
     if reversal_move_id is None:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.JOURNAL_REVERSAL_INVALID,
             data={"details": "未生成冲红凭证：原凭证可能已冲红或不可冲红，请核对凭证链"},
         )
     return {

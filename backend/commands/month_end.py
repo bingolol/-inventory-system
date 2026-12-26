@@ -126,7 +126,7 @@ def assert_bank_reconciliation_ready(db: Any, account_id: int, period: str) -> N
     except Exception as error:  # noqa: BLE001 - 读取失败要阻断并留日志，不落到 500
         logger.exception("银行对账状态读取失败，账户=%s 属期=%s", account_id, period)
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.MONTH_END_PRECHECK_FAILED,
             data={
                 "details": "银行对账状态读取失败，无法判断本属期是否已对账",
                 "period": period,
@@ -135,7 +135,7 @@ def assert_bank_reconciliation_ready(db: Any, account_id: int, period: str) -> N
         ) from error
     if blockers:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.MONTH_END_PRECHECK_FAILED,
             data={"details": blockers[0]["message"]},
         )
 
@@ -454,7 +454,7 @@ def _require_reopen_period(cmd: "ReopenPeriod", db: Any) -> None:
 def _require_reopen_reason(cmd: "ReopenPeriod", db: Any) -> None:
     if not (cmd.reason or "").strip():
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.REOPEN_REASON_REQUIRED,
             data={"details": "反月结必须填写原因（审计会记录谁在何时为何反月结）",
                   "field": "reason"},
             ai_instruction="STOP_RETRYING. 先问用户为什么要反月结，再带原因重试。",

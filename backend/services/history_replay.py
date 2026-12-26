@@ -136,20 +136,20 @@ def _date_of(value) -> Optional[date]:
 def _parse_month(value: str) -> tuple:
     if not isinstance(value, str) or len(value) != 7 or value[4] != "-":
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.HISTORY_REPLAY_INVALID,
             data={"details": "月份格式应为 YYYY-MM"},
         )
     year_text, month_text = value.split("-", 1)
     if not year_text.isdigit() or not month_text.isdigit():
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.HISTORY_REPLAY_INVALID,
             data={"details": "月份格式应为 YYYY-MM"},
         )
     year = int(year_text)
     month = int(month_text)
     if month < 1 or month > 12:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.HISTORY_REPLAY_INVALID,
             data={"details": "月份格式应为 YYYY-MM"},
         )
     return year, month
@@ -595,7 +595,7 @@ def replay_history(
         end = (today.year, today.month)
     if start > end:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.HISTORY_REPLAY_INVALID,
             data={"details": "开始月份不能晚于结束月份"},
         )
 
@@ -607,7 +607,7 @@ def replay_history(
     internal_range = _month_range(internal_start, end)
     if len(internal_range) > MAX_REPLAY_MONTHS:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.HISTORY_REPLAY_INVALID,
             data={
                 "details": (
                     f"回放月份范围过大（{len(internal_range)} 个月，"

@@ -301,6 +301,20 @@ class ErrorCode(str, Enum):
 
     # 通用 (9xxx)
     VALIDATION_ERROR = "VALIDATION_ERROR"
+    # 月结/反月结/订单/库存成本/冲红/更正/回放/核对/期初的专用语义码（Error-AP3：不共用 VALIDATION_ERROR）
+    MONTH_END_PRECHECK_FAILED = "MONTH_END_PRECHECK_FAILED"
+    REOPEN_REASON_REQUIRED = "REOPEN_REASON_REQUIRED"
+    ORDER_STATUS_MANUAL_FORBIDDEN = "ORDER_STATUS_MANUAL_FORBIDDEN"
+    INVENTORY_COST_BASIS_INVALID = "INVENTORY_COST_BASIS_INVALID"
+    JOURNAL_REVERSAL_INVALID = "JOURNAL_REVERSAL_INVALID"
+    PERIOD_NOT_CLOSED = "PERIOD_NOT_CLOSED"
+    CORRECTION_REQUEST_INVALID = "CORRECTION_REQUEST_INVALID"
+    CORRECTION_BLOCKED = "CORRECTION_BLOCKED"
+    HISTORY_REPLAY_INVALID = "HISTORY_REPLAY_INVALID"
+    RECONCILIATION_QUERY_INVALID = "RECONCILIATION_QUERY_INVALID"
+    OBSERVATION_BLOCKED = "OBSERVATION_BLOCKED"
+    OPENING_BALANCE_ITEM_INVALID = "OPENING_BALANCE_ITEM_INVALID"
+    OPENING_BALANCE_REQUEST_INVALID = "OPENING_BALANCE_REQUEST_INVALID"
     # 兜底分支禁令（G-40）：缺值不得用另一字段、静态主数据或推算值顶替
     TRUTH_SOURCE_FIELD_MISSING = "TRUTH_SOURCE_FIELD_MISSING"
     DUPLICATE_ENTRY = "DUPLICATE_ENTRY"
@@ -1229,6 +1243,71 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "字段验证失败: {details}",
         "STOP_RETRYING. 数据验证失败，请检查输入数据并修正后重试。"
+    ),
+    ErrorCode.MONTH_END_PRECHECK_FAILED: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 月结预检未通过：按阻断项写明的原因处理后重新预检，不要跳过阻断项。"
+    ),
+    ErrorCode.REOPEN_REASON_REQUIRED: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 先问用户为什么要反月结，再带原因重试。"
+    ),
+    ErrorCode.ORDER_STATUS_MANUAL_FORBIDDEN: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 不要手工指定待核状态；按无票采购允许的状态登记后重试。"
+    ),
+    ErrorCode.INVENTORY_COST_BASIS_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 库存账面价值缺失或为负，不能计算出库成本；先核对历史出库尾差或成本调整。"
+    ),
+    ErrorCode.JOURNAL_REVERSAL_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 该凭证不能直接冲红；按提示核对凭证链，或改走原单正式更正流程。"
+    ),
+    ErrorCode.PERIOD_NOT_CLOSED: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 该期间未月结，无需反月结；先核对期间状态。"
+    ),
+    ErrorCode.CORRECTION_REQUEST_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 更正请求参数或目标无效；按提示修正月份/日期/差异项后再试。"
+    ),
+    ErrorCode.CORRECTION_BLOCKED: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 该差异当前不能按此正式接口更正；按阻断原因处理后重新预览。"
+    ),
+    ErrorCode.HISTORY_REPLAY_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 历史回放参数无效；按提示修正月份范围后重试。"
+    ),
+    ErrorCode.RECONCILIATION_QUERY_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 核对查询日期范围无效；修正开始/结束日期后重试。"
+    ),
+    ErrorCode.OBSERVATION_BLOCKED: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 放行条件未通过；按阻断项原因处理后重新核对，不要跳过。"
+    ),
+    ErrorCode.OPENING_BALANCE_ITEM_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 期初存货明细不合法；按提示修正商品、数量与单位成本后重试。"
+    ),
+    ErrorCode.OPENING_BALANCE_REQUEST_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 期初请求无效；按提示修正日期或金额后重试。"
     ),
     ErrorCode.CONFIRMATION_CARD_MISMATCH: (
         409, ActionType.USER_INPUT, '这个确认不能用于本次请求。本次未入账，也未生成新卡。',

@@ -3120,7 +3120,7 @@ def _cash_flow_period(
             end = max(days)
     if ctx.as_of is not None and end > ctx.as_of:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.RECONCILIATION_QUERY_INVALID,
             data={"details": "现金流核对截止日不能晚于 as_of"},
         )
     if start_date is not None:
@@ -3130,7 +3130,7 @@ def _cash_flow_period(
         start = min(days) if days else end
     if start > end:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.RECONCILIATION_QUERY_INVALID,
             data={"details": "现金流核对开始日期不能晚于结束日期"},
         )
     return start, end

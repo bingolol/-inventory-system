@@ -307,7 +307,7 @@ class InventoryEngine:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": f"商品 {product.name} 库存平均成本未初始化，无法计算出库成本"})
         if inv.total_value_l4 is None:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+            raise BusinessError(code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
                                 data={"details": f"商品 {product.name} 库存账面价值未初始化，无法计算出库成本"})
         unit_cost = inv.average_cost_l4
         out_qty = Decimal(str(quantity))
@@ -315,7 +315,7 @@ class InventoryEngine:
         book_value = Decimal(str(inv.total_value_l4)).quantize(Q2, rounding=ROUND_HALF_UP)
         if book_value < 0:
             raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
+                code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
                 data={"details": f"商品 {product.name} 库存账面价值为负({book_value})，无法计算出库成本，请先核对历史出库尾差/成本调整"},
             )
         remaining_qty = inv.quantity_l4 - quantity

@@ -102,7 +102,7 @@ class TestPreviewSharedCheck:
         assert len(missed) == 1, result["blockers"]
         blocker = missed[0]
         assert blocker["enforced"] is True
-        assert blocker["code"] == "VALIDATION_ERROR"
+        assert blocker["code"] == "OBSERVATION_BLOCKED"
         assert "已证实漏冲" in blocker["message"]
         assert "收款 #1" in blocker["message"]
         assert blocker["source"] == "services.observation_period.evaluate_release_conditions"

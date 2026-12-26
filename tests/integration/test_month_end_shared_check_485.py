@@ -112,7 +112,7 @@ class Test202ErrorBlockedByPreviewAndExecution:
         assert f"收款 #{ctx['receipt_id']}" in message
         assert "原收款凭证仍生效" in message
         assert missed[0]["enforced"] is True
-        assert missed[0]["code"] == "VALIDATION_ERROR"
+        assert missed[0]["code"] == "OBSERVATION_BLOCKED"
         assert "evaluate_release_conditions" in missed[0]["source"]
         assert preview["closed_state"]["closed"] is False
 
@@ -233,7 +233,7 @@ class TestReReadAndRollback:
                 return {
                     "release_conditions": {"ready": False, "blockers": []},
                     "blockers": [{
-                        "code": "VALIDATION_ERROR",
+                        "code": "OBSERVATION_BLOCKED",
                         "message": (
                             f"已证实漏冲：销售单 #{ctx['sale_id']} "
                             "收款冲销后原收款凭证仍生效（模拟提交前复核发现差异）"
@@ -376,7 +376,7 @@ class TestForceRecomputeSharedCheck:
                 return {
                     "release_conditions": {"ready": False, "blockers": []},
                     "blockers": [{
-                        "code": "VALIDATION_ERROR",
+                        "code": "OBSERVATION_BLOCKED",
                         "message": "无法解释的内部差异：模拟强制重算提交前复核失败",
                         "source": "services.observation_period.evaluate_release_conditions",
                         "condition": CONDITION_UNEXPLAINED_DIFFERENCE,
@@ -484,7 +484,7 @@ class TestNoPnlAndBankGate:
         response = _post_close(client)
         assert response.status_code == 422, response.text
         error = _error(response)
-        assert error["code"] == "VALIDATION_ERROR"
+        assert error["code"] == "MONTH_END_PRECHECK_FAILED"
         assert "银行对账未完成" in error["data"]["details"]
 
         assert _fingerprint(db) == before

@@ -665,5 +665,5 @@ class TestValidation:
                           headers=_h())
         assert resp.status_code == 422, resp.text
         err = resp.json()["error"]
-        assert err["code"] == "VALIDATION_ERROR"
+        assert err["code"] == "HISTORY_REPLAY_INVALID"
         assert "开始月份不能晚于结束月份" in err["data"]["details"]

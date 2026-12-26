@@ -293,7 +293,7 @@ class TestReleaseConditions:
         assert release["missing_key_fact_count"] == 1
         assert release["read_failure_count"] == 1
         for blocker in release["blockers"]:
-            assert blocker["code"] == "VALIDATION_ERROR"
+            assert blocker["code"] == "OBSERVATION_BLOCKED"
             assert blocker["source"] == "services.observation_period.evaluate_release_conditions"
             assert blocker["enforced"] is False
 

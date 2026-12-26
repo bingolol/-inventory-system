@@ -376,7 +376,7 @@ class TestReopenPeriodWithAudit:
         no_reason = client.post("/api/finance/month-close/reopen", headers=_h(),
                                 json={"period": "2026-06", "reason": "   "})
         assert no_reason.status_code == 422, no_reason.text
-        assert _error(no_reason)["code"] == "VALIDATION_ERROR"
+        assert _error(no_reason)["code"] == "REOPEN_REASON_REQUIRED"
 
         bad_period = client.post("/api/finance/month-close/reopen", headers=_h(),
                                  json={"period": "2026-6", "reason": "更正"})
