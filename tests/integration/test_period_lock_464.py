@@ -229,7 +229,7 @@ class TestClosedMonthBypassRoutes:
         db.commit()
         completed = client.put(f"/api/purchases/{order_id}", headers=_h(),
                                json={"status": "completed"})
-        _assert_closed_rejected(completed, "修改采购单状态")
+        _assert_closed_rejected(completed, "修改订单状态")
         db.expire_all()
         assert db.get(PurchaseOrder, order_id).status == "pending"
         assert db.query(AccountMove).filter_by(source_type="purchase_order").count() == 1
