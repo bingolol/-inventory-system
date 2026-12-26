@@ -148,7 +148,11 @@ def test_提交前检查自身异常按违规返回(db, monkeypatch):
         db, {"affected": {"products": [1]}, "snapshot": {}})
     assert len(violations) == 1
     assert violations[0].rule_id == PRE_COMMIT_RULE_ID
-    assert "检查器故障" in violations[0].message
+    assert "提交前检查执行失败" in violations[0].message
+    # Error-AP1：异常原文只进日志，不得出现在用户可见文案与修复提示里
+    assert "检查器故障" not in violations[0].message
+    assert "RuntimeError" not in violations[0].fix_hint
+    assert "RuntimeError" not in violations[0].message
 
 
 def test_缺少L4快照按违规返回(db):

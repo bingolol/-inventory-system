@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from utils.dataclass_compat import dataclass
 from decimal import Decimal
 from utils.price import ROUND_HALF_UP
@@ -15,6 +16,8 @@ from engine_period_close import PeriodCloseEngine
 from engine_tax import TaxAccrualEngine
 from engine_tax_check import TaxCheckEngine
 from errors import BusinessError, ErrorCode
+
+logger = logging.getLogger("inventory")
 
 # 银行对账读法的来源标识：预检阻断项与执行前置报同一个出处，便于回查
 BANK_RECONCILIATION_SOURCE = (
@@ -120,11 +123,12 @@ def assert_bank_reconciliation_ready(db: Any, account_id: int, period: str) -> N
         _info, blockers = read_bank_reconciliation_status(db, account_id, period)
     except BusinessError:
         raise
-    except Exception as error:  # noqa: BLE001 - 读取失败要写明原因并阻断，不落到 500
+    except Exception as error:  # noqa: BLE001 - 读取失败要阻断并留日志，不落到 500
+        logger.exception("银行对账状态读取失败，账户=%s 属期=%s", account_id, period)
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={
-                "details": f"银行对账状态读取失败，无法判断本属期是否已对账：{error}",
+                "details": "银行对账状态读取失败，无法判断本属期是否已对账",
                 "period": period,
                 "stage": "pre_check",
             },

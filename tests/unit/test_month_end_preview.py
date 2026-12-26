@@ -154,6 +154,9 @@ class TestReadOnlyContract:
         assert {"period", "account_id", "blockers", "qualification",
                 "projected_income_tax", "projected_pnl_carry",
                 "unclosed_projects", "bank_reconciliation", "sources"} <= set(result)
+        # Error-AP1：降级说明只写中文原因，不把 SQLAlchemy/SQLite 英文异常带进用户文案
+        assert all("no such table" not in b["message"] for b in result["blockers"])
+        assert all("OperationalError" not in b["message"] for b in result["blockers"])
 
 
 class TestQualificationAndProjectedTax:
@@ -408,6 +411,27 @@ class TestBankReconciliationBlocker:
         assert bank["items"] == []
         assert result["can_close"] is False
         assert any("银行对账状态读取失败" in b["message"] for b in result["blockers"])
+        # Error-AP1：异常原文只进日志，不进用户可见的说明与阻断文案
+        assert "模拟调节表读取失败" not in bank["note"]
+        assert all("模拟调节表读取失败" not in b["message"] for b in result["blockers"])
+
+    def test_月结执行前置读取失败不暴露异常原文(self, db, ledger, monkeypatch):
+        """assert_bank_reconciliation_ready 读取失败：阻断并给中文原因，异常原文只进日志。"""
+        import commands.month_end as month_end_mod
+        from commands.month_end import assert_bank_reconciliation_ready
+        from errors import BusinessError
+
+        def boom(db_, account_id, period):
+            raise RuntimeError("内部异常细节 boom")
+
+        monkeypatch.setattr(month_end_mod, "read_bank_reconciliation_status", boom)
+
+        with pytest.raises(BusinessError) as exc:
+            assert_bank_reconciliation_ready(db, 1, PERIOD)
+        details = exc.value.data["details"]
+        assert "银行对账状态读取失败" in details
+        assert "内部异常细节 boom" not in details
+        assert "RuntimeError" not in details
 
 
 class TestUnclosedProjectsBlocker:

@@ -20,6 +20,7 @@ context 字段说明(按规则):
     AS-06: invoice_id(校验红字发票金额为负)
     AS-07: asset_id(校验处置凭证用了6301/6701)
 """
+import logging
 from typing import List, Any, Optional
 from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy.orm import Session
@@ -35,6 +36,8 @@ from account_codes import ASSET_DISPOSAL_GAINS, MAIN_BUSINESS_INCOME, TAX_LATE_F
 from operation_result import EntityType
 
 TOLERANCE = MONEY_TOLERANCE  # 误差容忍，分档真相源见 utils/price.py
+
+logger = logging.getLogger("inventory")
 
 def _make_violation(rule_id: str, message: str, fix_hint: str = "", field: str = None, detail: Any = None) -> RuleViolation:
     """构造违规结果"""
@@ -798,12 +801,13 @@ def check_pre_commit(db: Session, context: dict) -> List[RuleViolation]:
     try:
         from services.pre_commit_checks import collect_violations
         return collect_violations(db, affected, snapshot=snapshot)
-    except Exception as e:
+    except Exception:  # noqa: BLE001 - 检查失败要阻断并留日志，不落到 500
+        logger.exception("提交前检查执行失败，受影响对象：%s", affected)
         return [_make_violation(
             PRE_COMMIT_RULE_ID,
-            f"提交前检查执行失败，无法确认写入结果: {e}",
-            fix_hint=f"检查 services.pre_commit_checks 实现: {type(e).__name__}",
-            detail={"error": type(e).__name__},
+            "提交前检查执行失败，无法确认写入结果，已阻断本次提交",
+            fix_hint="请查看服务端日志中的提交前检查异常记录，定位 services.pre_commit_checks 实现",
+            detail={"stage": "pre_commit"},
         )]
 
 

@@ -26,6 +26,7 @@
     回显文本，也不在预检里另判优惠口径。
 """
 
+import logging
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -46,6 +47,8 @@ from commands.reconciliation_summary import (
     degraded_reconciliation_summary,
 )
 from utils.period import period_end_date
+
+logger = logging.getLogger("inventory")
 
 SOURCE_UNCLOSED = "commands.month_end.collect_unclosed_project_costs"
 SOURCE_TAX_ENGINE = "engine_income_tax.IncomeTaxEngine.calculate"
@@ -81,8 +84,9 @@ def _bank_reconciliation_status(db: Any, account_id: int, period: str):
         return read_bank_reconciliation_status(db, account_id, period)
     except BusinessError:
         raise
-    except Exception as error:
-        message = f"银行对账状态读取失败，无法判断本属期是否已对账：{error}"
+    except Exception:  # noqa: BLE001 - 异常原文不进用户文案（Error-AP1），只进日志
+        logger.exception("银行对账状态读取失败，账户=%s 属期=%s", account_id, period)
+        message = "银行对账状态读取失败，无法判断本属期是否已对账"
         return {
             "state": BankReconciliationState.UNAVAILABLE,
             "all_confirmed": False,
@@ -343,8 +347,9 @@ def preview_month_close(db: Any, account_id: int, period: str,
     """
     try:
         return _build_preview(db, account_id, period, require_confirm)
-    except OperationalError as error:
-        message = f"数据库无法读取（异常账态，预检降级为阻断包）：{error}"
+    except OperationalError:  # noqa: BLE001 - 异常原文不进用户文案（Error-AP1），只进日志
+        logger.exception("月结预检数据库读取失败，账户=%s 属期=%s", account_id, period)
+        message = "数据库无法读取（异常账态，预检降级为阻断包）"
         return {
             "period": period,
             "account_id": account_id,
