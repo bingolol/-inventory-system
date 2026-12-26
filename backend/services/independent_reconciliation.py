@@ -2526,15 +2526,29 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
             if order is not None and order.customer_id:
                 expected_by_customer[order.customer_id] -= to_decimal(receipt.amount_l1)
     actual_by_customer = defaultdict(lambda: _ZERO)
+    unassigned_ar_count = 0
+    unassigned_ar_net = _ZERO
     for _move, line in ar_lines:
         if line.partner_type != EntityType.CUSTOMER.value:
             continue
-        # partner_id 为 None/0 表示凭证未挂客户主数据（如仅有往来名称文本的快速单据），
-        # 无对象余额不参与分客户核对，由汇总层级总账应收核对覆盖。
+        # partner_id 为 None/0 表示凭证未挂客户主数据（如仅有往来名称文本的快速单据）：
+        # 不能静默跳过，计入显式缺口（行数与净额），分客户口径未覆盖部分只由汇总层级核对兜底。
         if not line.partner_id:
+            unassigned_ar_count += 1
+            unassigned_ar_net += signed_by_side(
+                to_decimal(line.debit_l2), to_decimal(line.credit_l2), "net")
             continue
         actual_by_customer[line.partner_id] += signed_by_side(
             to_decimal(line.debit_l2), to_decimal(line.credit_l2), "net")
+    if unassigned_ar_count:
+        skipped.append({
+            "object": "应收账款分客户核对",
+            "reason": (
+                f"总账应收有 {unassigned_ar_count} 行未挂客户主数据（partner_id 为空/0），"
+                f"净额 {_fmt_money(unassigned_ar_net)} 元未纳入分客户比对，"
+                "仅由总账汇总层级核对；需分客户核对时请补挂客户"
+            ),
+        })
     customer_ids = sorted(set(expected_by_customer) | set(actual_by_customer))
     for customer_id in customer_ids:
         expected = expected_by_customer[customer_id] if customer_id in expected_by_customer else _ZERO
@@ -2737,16 +2751,31 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
             if order is not None and order.supplier_id:
                 expected_by_supplier[order.supplier_id] -= to_decimal(payment.amount_l1)
     actual_by_supplier = defaultdict(lambda: _ZERO)
+    unassigned_ap_count = 0
+    unassigned_ap_net = _ZERO
     for _move, line in ap_lines:
         if line.partner_type != EntityType.SUPPLIER.value:
             continue
-        # partner_id 为 None/0 表示凭证未挂供应商主数据（如仅有往来名称文本的快速单据），
-        # 无对象余额不参与分供应商核对，由汇总层级总账应付核对覆盖。
+        # partner_id 为 None/0 表示凭证未挂供应商主数据（如仅有往来名称文本的快速单据）：
+        # 不能静默跳过，计入显式缺口（行数与净额），分供应商口径未覆盖部分只由汇总层级核对兜底。
         if not line.partner_id:
+            unassigned_ap_count += 1
+            # 应付为贷方余额：credit - debit
+            unassigned_ap_net += signed_by_side(
+                to_decimal(line.debit_l2), to_decimal(line.credit_l2), "credit_net")
             continue
         # 应付为贷方余额：credit - debit
         actual_by_supplier[line.partner_id] += signed_by_side(
             to_decimal(line.debit_l2), to_decimal(line.credit_l2), "credit_net")
+    if unassigned_ap_count:
+        skipped.append({
+            "object": "应付账款分供应商核对",
+            "reason": (
+                f"总账应付有 {unassigned_ap_count} 行未挂供应商主数据（partner_id 为空/0），"
+                f"净额 {_fmt_money(unassigned_ap_net)} 元未纳入分供应商比对，"
+                "仅由总账汇总层级核对；需分供应商核对时请补挂供应商"
+            ),
+        })
     supplier_ids = sorted(set(expected_by_supplier) | set(actual_by_supplier))
     for supplier_id in supplier_ids:
         expected = expected_by_supplier[supplier_id] if supplier_id in expected_by_supplier else _ZERO
