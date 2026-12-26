@@ -23,6 +23,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 from errors import ErrorCode
+from services.reconciliation_types import Blocker
 from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 
 OBSERVATION_STATE = "trial_run"
@@ -349,7 +350,7 @@ def _blocker_item(row: dict) -> dict:
 
 
 def _blocker(*, condition: str, message: str, detail_kind: str,
-             enforced: bool, item_keys: list, items: list) -> dict:
+             enforced: bool, item_keys: list, items: list) -> Blocker:
     return {
         "code": ErrorCode.OBSERVATION_BLOCKED.value,
         "condition": condition,

@@ -78,6 +78,7 @@ from services.observation_period import (
     SKIP_KIND_READ_FAILURE,
     observation_brief,
 )
+from services.reconciliation_types import ReconciliationItem
 from services.return_netting import effective_order_total
 from services.settlement_status import derive_settlement
 from reports.cash_flow_credibility import cash_flow_credibility
@@ -242,7 +243,7 @@ def _make_item(
     notes: Optional[list] = None,
     actual_display: Optional[str] = None,
     evidence_identity: str,
-) -> dict:
+) -> ReconciliationItem:
     if actual_display is None:
         actual_display = actual_value if actual_value is not None else "未找到"
     key = ":".join(
@@ -282,7 +283,7 @@ def _make_item(
     }
 
 
-def _independent_item(**kwargs) -> dict:
+def _independent_item(**kwargs) -> ReconciliationItem:
     """本模块产出的明细项是跨源独立证据（独立核对）；其他证据身份必须显式声明。"""
     return _make_item(evidence_identity="independent", **kwargs)
 
@@ -294,7 +295,7 @@ def _difference_item(
     actual: Optional[Decimal],
     higher_is_overstated: bool,
     **kwargs,
-) -> Optional[dict]:
+) -> Optional[ReconciliationItem]:
     """按容差生成差异项：相等返回 None；actual=None 表示应有记录未找到，不补零。"""
     fmt = _format_money if kind == "money" else _fmt_qty
     tol = MONEY_TOLERANCE if kind == "money" else _ZERO

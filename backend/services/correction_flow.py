@@ -24,6 +24,7 @@ from models_finance import AccountMove
 from operation_result import EntityType
 from services.accounting_periods import get_ledger, is_period_closed, period_label
 from services.history_replay import replay_history
+from services.reconciliation_types import Blocker
 from services.reversal_status import payment_is_reversed, receipt_is_reversed
 
 CHECK_CORRECTION_LIST = "correction_list"
@@ -702,7 +703,7 @@ def _month_anomaly_state(month_record: dict, anomaly_key: str) -> tuple[str, Opt
     return ANOMALY_STATUS_ABSENT, None
 
 
-def _blocker(code: ErrorCode, message: str, source: str) -> dict:
+def _blocker(code: ErrorCode, message: str, source: str) -> Blocker:
     return {"code": code.value, "message": message, "source": source}
 
 
