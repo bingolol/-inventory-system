@@ -25,7 +25,7 @@ from factories import (
     api_create_supplier,
 )
 from helpers import field, get_account_id, make_headers
-from models_finance import AccountMove, LedgerAccount
+from test_support.reconciliation_fixtures import business_snapshot as _snapshot
 
 H = make_headers(operator="user", account_id=get_account_id())
 
@@ -119,54 +119,6 @@ def _setup_paid_purchase(client):
         "purchase_id": purchase_id, "payment_id": payment_id,
         "product_id": product_id, "supplier_id": supplier_id, "bank_id": bank_id,
     }
-
-
-def _snapshot(db):
-    """业务状态全量快照：拒绝前后应逐项相等。"""
-    db.expire_all()
-    moves = db.query(AccountMove).filter_by(state="posted").order_by(AccountMove.id).all()
-    codes = {row.id: row.code for row in db.query(LedgerAccount)}
-    balances = {}
-    for move in moves:
-        for line in move.line_ids:
-            code = codes[line.ledger_account_id]
-            balances[code] = balances.get(code, Decimal("0")) + line.debit_l2 - line.credit_l2
-    return {
-        "stock": [
-            (row.quantity_l4, Decimal(str(row.total_value_l4)))
-            for row in db.query(models.Inventory).order_by(models.Inventory.id)
-        ],
-        "bank": [
-            Decimal(str(row.balance_l4))
-            for row in db.query(models.BankAccount).order_by(models.BankAccount.id)
-        ],
-        "journal": [
-            (move.source_type, bool(move.is_reversal), move.source_id) for move in moves
-        ],
-        "net": {code: value for code, value in balances.items() if value != 0},
-        "sales": [
-            (row.id, row.status, row.payment_status)
-            for row in db.query(models.SaleOrder).order_by(models.SaleOrder.id)
-        ],
-        "purchases": [
-            (row.id, row.status, row.payment_status)
-            for row in db.query(models.PurchaseOrder).order_by(models.PurchaseOrder.id)
-        ],
-        "receipts": [
-            (row.id, Decimal(str(row.amount_l1)), row.settled_entity_type,
-             row.settled_entity_id, row.description)
-            for row in db.query(models.Receipt).order_by(models.Receipt.id)
-        ],
-        "payments": [
-            (row.id, Decimal(str(row.amount_l1)), row.settled_entity_type,
-             row.settled_entity_id, row.description)
-            for row in db.query(models.Payment).order_by(models.Payment.id)
-        ],
-        "stock_moves": db.query(models.StockMove).count(),
-        "bank_txs": db.query(models.BankTransaction).count(),
-    }
-
-
 def _assert_error_payload(error, *, kind_label, related_id, amount, ui_entry, mcp_tool):
     assert error["code"] == "ORDER_HAS_ACTIVE_CASH_RECORDS"
     message = error["message"]

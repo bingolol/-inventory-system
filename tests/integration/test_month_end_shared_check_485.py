@@ -27,14 +27,16 @@ from services.observation_period import (
     CONDITION_MISSED_REVERSAL,
     CONDITION_UNEXPLAINED_DIFFERENCE,
 )
+from test_support.reconciliation_fixtures import (
+    dup_move as _dup_move,
+    setup_202_error as _setup_202_error,
+)
 from tests.integration.test_observation_period_484 import (
     _by_key,
-    _dup_move,
     _fingerprint,
     _no_invoice_sale,
     _opening,
     _receipt,
-    _setup_202_error,
     _summary,
 )
 

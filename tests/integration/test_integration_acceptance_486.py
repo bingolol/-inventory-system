@@ -38,11 +38,15 @@ from services.observation_period import (
     CONDITION_OBJECT_MISMATCH,
     classify_item_condition,
 )
+from test_support.reconciliation_fixtures import (
+    business_snapshot as _snapshot,
+    dup_move as _dup_move,
+    setup_202_error as _setup_202_error,
+)
 from tests.integration.test_cancel_cash_guard_462 import (
     _assert_error_payload,
     _setup_paid_purchase,
     _setup_paid_sale,
-    _snapshot,
 )
 from tests.integration.test_cancel_cash_refund_476 import (
     _assert_balanced_sheet,
@@ -58,7 +62,6 @@ from tests.integration.test_month_end_shared_check_485 import (
 )
 from tests.integration.test_observation_period_484 import (
     _by_key,
-    _dup_move,
     _fingerprint,
     _no_invoice_purchase,
     _no_invoice_sale,
@@ -66,7 +69,6 @@ from tests.integration.test_observation_period_484 import (
     _payment,
     _receipt,
     _sale_return,
-    _setup_202_error,
     _summary,
 )
 

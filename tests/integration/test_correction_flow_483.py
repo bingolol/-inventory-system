@@ -12,11 +12,8 @@ from datetime import date, timedelta
 
 import pytest
 
-from commands.reversal_ops import reverse_single_receipt
-from test_support.journal_bypass import suppress_cash_journal_reversal
 from factories import (
     api_create_bank_account,
-    api_create_customer,
     api_create_product,
     api_create_supplier,
 )
@@ -37,6 +34,9 @@ from models_finance import AccountMove, AccountMoveLine, AccountPeriod, Ledger
 from operation_result import EntityType
 
 pytestmark = pytest.mark.integration
+
+from test_support.reconciliation_fixtures import dup_move as _dup_move
+from test_support.reconciliation_fixtures import setup_202_error as _setup_202_error
 
 
 @pytest.fixture(autouse=True)
@@ -111,41 +111,6 @@ def _no_invoice_purchase(client, supplier_id, product_id, qty, unit_price,
     }, headers=_h())
     assert resp.status_code == 200, resp.text
     return resp.json()["data"]["purchase_id"]
-
-
-def _dup_move(db, orig_move, *, name_suffix="DUP"):
-    lines = db.query(AccountMoveLine).filter(
-        AccountMoveLine.move_id == orig_move.id).all()
-    dup = AccountMove(
-        ledger_id=orig_move.ledger_id,
-        journal_id=orig_move.journal_id,
-        name=f"{orig_move.name or 'M'}-{name_suffix}-{uuid.uuid4().hex[:4]}",
-        move_type=orig_move.move_type,
-        date_l1=orig_move.date_l1,
-        state="posted",
-        ref=orig_move.ref,
-        source_type=orig_move.source_type,
-        source_id=orig_move.source_id,
-        amount_total_l2=float(orig_move.amount_total_l2),
-        amount_untaxed_l2=float(orig_move.amount_untaxed_l2),
-        amount_tax_l2=float(orig_move.amount_tax_l2),
-        is_reversal=False,
-    )
-    db.add(dup)
-    db.flush()
-    for line in lines:
-        db.add(AccountMoveLine(
-            move_id=dup.id,
-            ledger_account_id=line.ledger_account_id,
-            debit_l2=float(line.debit_l2),
-            credit_l2=float(line.credit_l2),
-            name=line.name,
-            partner_id=line.partner_id,
-            partner_type=line.partner_type,
-        ))
-    return dup
-
-
 def _receipt(client, sale_id, bank_id, amount, date_str="2026-06-20"):
     resp = client.post("/api/receipts", json={
         "receipt_type": "sale",
@@ -179,48 +144,6 @@ def _classify(client, tx_id, code, basis="测试依据"):
         headers=_h(),
     )
     assert resp.status_code == 200, resp.text
-
-
-def _setup_202_error(client, db):
-    """已知错例：202 元收款后冲销，只冲流水不冲原收款凭证。"""
-    h = _h()
-    pid, _ = api_create_product(client, h)
-    customer_id, _ = api_create_customer(client, h)
-    bank_id, _ = api_create_bank_account(client, h)
-    _opening(client, inventory="100", capital="100", items=[(pid, 20, "5")])
-    sale_id = _no_invoice_sale(
-        client, pid, 1, "202.00", date_str="2026-06-10", customer_id=customer_id)
-    receipt_id = _receipt(client, sale_id, bank_id, "202.00", date_str="2026-06-20")
-    with suppress_cash_journal_reversal():
-        reverse_single_receipt(db, get_account_id(), receipt_id)
-    db.commit()
-    db.expire_all()
-    reversal = db.query(Receipt).filter(
-        Receipt.description == f"冲销收款 #{receipt_id}").one()
-    mirror_tx = db.query(BankTransaction).filter(
-        BankTransaction.source_type == EntityType.RECEIPT.value,
-        BankTransaction.source_id == reversal.id,
-    ).one()
-    original_voucher = db.query(AccountMove).filter(
-        AccountMove.source_type == EntityType.RECEIPT.value,
-        AccountMove.source_id == receipt_id,
-        AccountMove.is_reversal == False,
-    ).order_by(AccountMove.id).first()
-    assert original_voucher is not None
-    return {
-        "pid": pid,
-        "customer_id": customer_id,
-        "bank_id": bank_id,
-        "sale_id": sale_id,
-        "receipt_id": receipt_id,
-        "reversal_id": reversal.id,
-        "mirror_tx_id": mirror_tx.id,
-        "voucher_id": original_voucher.id,
-        "voucher_name": original_voucher.name,
-        "voucher_date": _iso(original_voucher.date_l1),
-    }
-
-
 def _close_month(db, month_key):
     account = db.query(Account).filter(Account.id == get_account_id()).one()
     ledger = db.query(Ledger).filter(Ledger.code == account.code).one()

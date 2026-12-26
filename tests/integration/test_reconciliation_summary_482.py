@@ -24,6 +24,8 @@ from operation_result import EntityType
 
 pytestmark = pytest.mark.integration
 
+from test_support.reconciliation_fixtures import dup_move as _dup_move
+
 
 @pytest.fixture(autouse=True)
 def _fresh_each_test(fresh_tables):
@@ -158,41 +160,6 @@ def _fingerprint(db):
             for row in db.query(BankAccount).order_by(BankAccount.id).all()
         ],
     }
-
-
-def _dup_move(db, orig_move, *, name_suffix="DUP"):
-    lines = db.query(AccountMoveLine).filter(
-        AccountMoveLine.move_id == orig_move.id).all()
-    dup = AccountMove(
-        ledger_id=orig_move.ledger_id,
-        journal_id=orig_move.journal_id,
-        name=f"{orig_move.name or 'M'}-{name_suffix}-{uuid.uuid4().hex[:4]}",
-        move_type=orig_move.move_type,
-        date_l1=orig_move.date_l1,
-        state="posted",
-        ref=orig_move.ref,
-        source_type=orig_move.source_type,
-        source_id=orig_move.source_id,
-        amount_total_l2=float(orig_move.amount_total_l2),
-        amount_untaxed_l2=float(orig_move.amount_untaxed_l2),
-        amount_tax_l2=float(orig_move.amount_tax_l2),
-        is_reversal=False,
-    )
-    db.add(dup)
-    db.flush()
-    for line in lines:
-        db.add(AccountMoveLine(
-            move_id=dup.id,
-            ledger_account_id=line.ledger_account_id,
-            debit_l2=float(line.debit_l2),
-            credit_l2=float(line.credit_l2),
-            name=line.name,
-            partner_id=line.partner_id,
-            partner_type=line.partner_type,
-        ))
-    return dup
-
-
 class TestFourRowsAndBoundedEquation:
     def test_四行分项齐全且等式提示有边界(self, client, db):
         h = _h()

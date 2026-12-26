@@ -26,7 +26,8 @@ from factories import (
     api_create_supplier,
 )
 from helpers import field, get_account_id, make_headers
-from models_finance import AccountMove, LedgerAccount
+from models_finance import AccountMove
+from test_support.reconciliation_fixtures import business_snapshot as _snapshot
 
 H = make_headers(operator="user", account_id=get_account_id())
 
@@ -112,54 +113,6 @@ def _new_paid_purchase(client, *, product_id, supplier_id, bank_id, quantity=2, 
     }, headers=H)
     assert payment.status_code in (200, 201), payment.text
     return purchase_id, field(payment.json(), "entity_id"), amount
-
-
-def _snapshot(db):
-    """业务状态全量快照：拒绝/失败前后应逐项相等。"""
-    db.expire_all()
-    moves = db.query(AccountMove).filter_by(state="posted").order_by(AccountMove.id).all()
-    codes = {row.id: row.code for row in db.query(LedgerAccount)}
-    balances = {}
-    for move in moves:
-        for line in move.line_ids:
-            code = codes[line.ledger_account_id]
-            balances[code] = balances.get(code, Decimal("0")) + line.debit_l2 - line.credit_l2
-    return {
-        "stock": [
-            (row.quantity_l4, Decimal(str(row.total_value_l4)))
-            for row in db.query(models.Inventory).order_by(models.Inventory.id)
-        ],
-        "bank": [
-            Decimal(str(row.balance_l4))
-            for row in db.query(models.BankAccount).order_by(models.BankAccount.id)
-        ],
-        "journal": [
-            (move.source_type, bool(move.is_reversal), move.source_id) for move in moves
-        ],
-        "net": {code: value for code, value in balances.items() if value != 0},
-        "sales": [
-            (row.id, row.status, row.payment_status)
-            for row in db.query(models.SaleOrder).order_by(models.SaleOrder.id)
-        ],
-        "purchases": [
-            (row.id, row.status, row.payment_status)
-            for row in db.query(models.PurchaseOrder).order_by(models.PurchaseOrder.id)
-        ],
-        "receipts": [
-            (row.id, Decimal(str(row.amount_l1)), row.settled_entity_type,
-             row.settled_entity_id, row.description)
-            for row in db.query(models.Receipt).order_by(models.Receipt.id)
-        ],
-        "payments": [
-            (row.id, Decimal(str(row.amount_l1)), row.settled_entity_type,
-             row.settled_entity_id, row.description)
-            for row in db.query(models.Payment).order_by(models.Payment.id)
-        ],
-        "stock_moves": db.query(models.StockMove).count(),
-        "bank_txs": db.query(models.BankTransaction).count(),
-    }
-
-
 def _cash_signature(db, *, order_id, cash_id, kind):
     """单张单据两条取消路径的可比签名（把各自 ID 归一化后逐项相等）。"""
     db.expire_all()

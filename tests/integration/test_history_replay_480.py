@@ -12,8 +12,6 @@ from decimal import Decimal
 import pytest
 
 from account_codes import OTHER_PAYABLES
-from commands.reversal_ops import reverse_single_receipt
-from test_support.journal_bypass import suppress_cash_journal_reversal
 from factories import (
     api_create_bank_account,
     api_create_customer,
@@ -36,6 +34,8 @@ from models_finance import AccountMove, AccountMoveLine
 from operation_result import EntityType
 
 pytestmark = pytest.mark.integration
+
+from test_support.reconciliation_fixtures import setup_202_error as _setup_202_error
 
 
 @pytest.fixture(autouse=True)
@@ -212,39 +212,6 @@ def _anomaly_by_key(anomalies, key):
     matched = [item for item in anomalies if item["key"] == key]
     assert len(matched) == 1, anomalies
     return matched[0]
-
-
-def _setup_202_error(client, db):
-    """已知错例：202 元收款后冲销，只冲流水不冲原收款凭证。"""
-    h = _h()
-    pid, _ = api_create_product(client, h)
-    customer_id, _ = api_create_customer(client, h)
-    bank_id, _ = api_create_bank_account(client, h)
-    _opening(client, inventory="100", capital="100", items=[(pid, 20, "5")])
-    sale_id = _no_invoice_sale(
-        client, pid, 1, "202.00", date_str="2026-06-10", customer_id=customer_id)
-    receipt_id = _receipt(client, sale_id, bank_id, "202.00", date_str="2026-06-20")
-    with suppress_cash_journal_reversal():
-        reverse_single_receipt(db, get_account_id(), receipt_id)
-    db.commit()
-    db.expire_all()
-    reversal = db.query(Receipt).filter(
-        Receipt.description == f"冲销收款 #{receipt_id}").one()
-    mirror_tx = db.query(BankTransaction).filter(
-        BankTransaction.source_type == EntityType.RECEIPT.value,
-        BankTransaction.source_id == reversal.id,
-    ).one()
-    return {
-        "pid": pid,
-        "customer_id": customer_id,
-        "bank_id": bank_id,
-        "sale_id": sale_id,
-        "receipt_id": receipt_id,
-        "reversal_id": reversal.id,
-        "mirror_tx_id": mirror_tx.id,
-    }
-
-
 class TestMonthlyReplayDetectsKnownError:
     def test_202收款后取消按月回放检出并定位原单且只读(self, client, db):
         ctx = _setup_202_error(client, db)
