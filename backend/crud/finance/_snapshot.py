@@ -172,6 +172,7 @@ class LedgerSnapshot:
         period_start: datetime = None,
         period_end: datetime = None,
         opening_at: datetime = None,
+        only_source_types=None,
     ):
         self._db = db
         self._account_id = account_id
@@ -179,6 +180,10 @@ class LedgerSnapshot:
         self._period_start = period_start
         self._period_end = period_end
         self._opening_at = opening_at
+        # 只保留指定来源的凭证（如报表解释期初只认期初源凭证，不含期初日前其他业务）
+        self._only_source_types = (
+            frozenset(only_source_types) if only_source_types else None
+        )
 
         acct = db.query(models.Account).filter(models.Account.id == account_id).first()
         if not acct:
@@ -242,12 +247,14 @@ class LedgerSnapshot:
         ).all()
 
         for code, sm, date_raw, debit_raw, credit_raw, aml_id, move_id, move_name, source_id in rows:
+            sm_norm = (sm or "").strip()
+            if self._only_source_types is not None and sm_norm not in self._only_source_types:
+                continue
             # 年初余额包含当日正式期初凭证，排除当日及之后的日常业务。
             if self._opening_at and self._date_ge(date_raw, self._opening_at) and sm != 'opening_balance':
                 continue
             d = _d(debit_raw)
             c = _d(credit_raw)
-            sm_norm = (sm or "").strip()
             row = (code, sm_norm, date_raw, d, c)
 
             self._rows[code].append(row)

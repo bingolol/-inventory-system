@@ -17,7 +17,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 import models
-from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, OTHER_PAYABLES
 from domain.pre_commit_scope import (  # noqa: F401 - re-export 给测试与上层使用
     TOUCHED_KEY,
     TRACKED_TABLES,
@@ -396,22 +396,24 @@ def _effective_originals(moves: list) -> list:
 
 
 def _account_side_sum(db: Session, ledger_id: int, moves: list,
-                      code: str, side: str) -> Decimal:
+                      codes, side: str) -> Decimal:
+    """结算侧科目合计；codes 可为单个科目代码或科目代码集合（如应付+个人垫款）。"""
     if not moves:
         return _ZERO
+    code_list = [codes] if isinstance(codes, str) else list(codes)
     column = AccountMoveLine.credit_l2 if side == "credit" else AccountMoveLine.debit_l2
     rows = db.query(column).join(
         LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
     ).filter(
         AccountMoveLine.move_id.in_([move.id for move in moves]),
         LedgerAccount.ledger_id == ledger_id,
-        LedgerAccount.code == code,
+        LedgerAccount.code.in_(code_list),
     ).all()
     return sum((to_decimal(row[0]) for row in rows), _ZERO)
 
 
 def _effective_settlement(db: Session, ledger_id: Optional[int], source_type: str,
-                          source_id: int, code: str, side: str) -> Optional[Decimal]:
+                          source_id: int, codes, side: str) -> Optional[Decimal]:
     """按来源生效凭证的结算侧金额；无凭证返回 None（未找到），全被冲红返回 0。"""
     moves = _source_moves(db, ledger_id, source_type, source_id)
     if not moves:
@@ -422,7 +424,7 @@ def _effective_settlement(db: Session, ledger_id: Optional[int], source_type: st
     effective = _effective_originals(moves)
     if not effective:
         return _ZERO
-    return _account_side_sum(db, ledger_id, effective, code, side)
+    return _account_side_sum(db, ledger_id, effective, codes, side)
 
 
 def _effective_debit_total(db: Session, ledger_id: Optional[int], source_type: str,
@@ -601,13 +603,20 @@ def _check_fund_bank_flow(db: Session, doc, *, account_id: int, source_kind: str
     violations = []
     if doc.bank_account_id is None:
         if doc.bank_transaction_id is not None:
-            violations.append(_violation(
-                f"{label} #{doc.id} 未填银行账户却关联银行流水 #{doc.bank_transaction_id}",
-                category="bank_flow",
-                object_type=source_kind,
-                object_id=doc.id,
-                detail={"bank_transaction_id": doc.bank_transaction_id},
-            ))
+            # 历史遗留形态：旧版个人垫款付款生成了银行流水但未回填银行账户；
+            # 流水存在且来源指向本单据时视为可更正的旧数据（冲红时回填账户），不阻断。
+            tx = db.query(models.BankTransaction).filter(
+                models.BankTransaction.id == doc.bank_transaction_id,
+                models.BankTransaction.account_id == account_id,
+            ).first()
+            if tx is None or tx.source_type != source_kind or tx.source_id != doc.id:
+                violations.append(_violation(
+                    f"{label} #{doc.id} 未填银行账户却关联银行流水 #{doc.bank_transaction_id}",
+                    category="bank_flow",
+                    object_type=source_kind,
+                    object_id=doc.id,
+                    detail={"bank_transaction_id": doc.bank_transaction_id},
+                ))
         return violations
     if doc.bank_transaction_id is None:
         violations.append(_violation(
@@ -779,7 +788,21 @@ def _is_cascade_order(db: Session, account_id: int, order, order_kind: str) -> b
         models.Invoice.related_order_type == order_kind,
         models.Invoice.related_order_id == order.id,
     ).first()
-    return red_invoice is not None
+    if red_invoice is not None:
+        return True
+    # 无行红票只填 related_original_invoice_id 时不带订单关联：沿原票回溯到本单，
+    # 红票冲了挂在本单的原票即属级联冲红（原单状态保留，凭证与库存由级联冲回）。
+    red_original_ids = db.query(models.Invoice.related_original_invoice_id).filter(
+        models.Invoice.account_id == account_id,
+        models.Invoice.is_red_invoice == True,  # noqa: E712
+        models.Invoice.related_original_invoice_id.isnot(None),
+    )
+    return db.query(models.Invoice.id).filter(
+        models.Invoice.account_id == account_id,
+        models.Invoice.id.in_(red_original_ids),
+        models.Invoice.related_order_type == order_kind,
+        models.Invoice.related_order_id == order.id,
+    ).first() is not None
 
 
 def _product_map(db: Session, product_ids) -> dict:
@@ -794,7 +817,7 @@ def _product_map(db: Session, product_ids) -> dict:
 
 def _check_order(db: Session, account_id: int, ledger_id: Optional[int], order, *,
                  order_kind: str, order_label: str, items: list, sign: int,
-                 amount_code: str, amount_side: str) -> list:
+                 amount_codes, amount_side: str) -> list:
     violations = []
     if _is_cascade_order(db, account_id, order, order_kind):
         return violations
@@ -844,7 +867,7 @@ def _check_order(db: Session, account_id: int, ledger_id: Optional[int], order, 
     if ledger_id is not None:
         expected_amount = to_decimal(order.total_price_l1) if active else _ZERO
         actual_amount = _effective_settlement(
-            db, ledger_id, order_kind, order.id, amount_code, amount_side)
+            db, ledger_id, order_kind, order.id, amount_codes, amount_side)
         _compare_amount(
             violations, actual=actual_amount, expected=expected_amount,
             category="order_voucher_amount", object_type=order_kind,
@@ -872,7 +895,7 @@ def _check_sale_orders(db: Session, account_id: Optional[int], ledger_id: Option
             db, account_id, ledger_id, order,
             order_kind=EntityType.SALE_ORDER.value, order_label="销售单",
             items=items, sign=-1,
-            amount_code=ACCOUNTS_RECEIVABLE, amount_side="debit",
+            amount_codes=ACCOUNTS_RECEIVABLE, amount_side="debit",
         ))
     return violations
 
@@ -894,7 +917,7 @@ def _check_purchase_orders(db: Session, account_id: Optional[int],
             db, account_id, ledger_id, order,
             order_kind=EntityType.PURCHASE_ORDER.value, order_label="采购单",
             items=items, sign=1,
-            amount_code=ACCOUNTS_PAYABLE, amount_side="credit",
+            amount_codes=(ACCOUNTS_PAYABLE, OTHER_PAYABLES), amount_side="credit",
         ))
     return violations
 

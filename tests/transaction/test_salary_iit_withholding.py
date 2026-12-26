@@ -341,6 +341,8 @@ class TestSalaryIITJournalEntries:
         """验证:计提+发放后,2211 余额=0,222108 余额=5000,1002 减少 25000"""
         from models import Expense, Payment, BankAccount
         from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+        from enums import FlowBusinessKind
+        from engine_bank import BankEngine
         from finance_integration import post_journal, get_or_create_ledger_id
         from uow import unit_of_work
 
@@ -387,10 +389,15 @@ class TestSalaryIITJournalEntries:
             db.add(payment)
             db.flush()
 
-            # 银行余额更新
-            bank = db.query(BankAccount).filter(BankAccount.id == 1).with_for_update().first()
-            new_balance = bank.balance_l4 - Decimal("25000")
-            bank.balance_l4 = new_balance
+            # 银行流水：有银行账户的付款须有对应流水（record_transaction 同步更新账户余额）
+            tx = BankEngine(db, 1).record_transaction(
+                bank_account_id=1, transaction_type="outflow", amount=Decimal("25000"),
+                transaction_date=datetime(2026, 7, 2), source_type="payment",
+                source_id=payment.id,
+                business_kind=FlowBusinessKind.PAYMENT_RECEIPT,
+                description="IIT测试发放",
+            )
+            payment.bank_transaction_id = tx.id
 
             # 过账
             post_journal(db, 1, "payment", {
@@ -459,9 +466,12 @@ class TestSalaryIITReversal:
     """冲红工资付款应正确冲回 222108"""
 
     def test_冲红工资付款_222108被冲回(self, db, bootstrap_db):
-        from models import Expense, Payment, BankAccount
+        from models import Expense, Payment
         from models_finance import AccountMove, AccountMoveLine, LedgerAccount
-        from finance_integration import post_journal, reverse_journal
+        from commands.reversal_ops import reverse_single_payment
+        from enums import FlowBusinessKind
+        from engine_bank import BankEngine
+        from finance_integration import post_journal
         from uow import unit_of_work
 
         # 1. 计提+发放(同上)
@@ -494,8 +504,14 @@ class TestSalaryIITReversal:
             )
             db.add(payment)
             db.flush()
-            bank = db.query(BankAccount).filter(BankAccount.id == 1).with_for_update().first()
-            bank.balance_l4 = bank.balance_l4 - Decimal("16000")
+            tx = BankEngine(db, 1).record_transaction(
+                bank_account_id=1, transaction_type="outflow", amount=Decimal("16000"),
+                transaction_date=datetime(2026, 8, 2), source_type="payment",
+                source_id=payment.id,
+                business_kind=FlowBusinessKind.PAYMENT_RECEIPT,
+                description="冲红测试发放",
+            )
+            payment.bank_transaction_id = tx.id
             post_journal(db, 1, "payment", {
                 "amount": Decimal("16000"), "withholding_tax_amount": Decimal("4000"),
                 "date": "2026-08-02", "debit_account_code": "2211",
@@ -505,9 +521,9 @@ class TestSalaryIITReversal:
             })
         db.commit()
 
-        # 2. 冲红付款凭证
+        # 2. 走业务冲销原语：生成镜像付款与反向流水，并冲红原付款凭证
         with unit_of_work(db):
-            reversal = reverse_journal(db, 1, "payment", payment.id)
+            reversal = reverse_single_payment(db, 1, payment.id)
             assert reversal is not None, "冲红失败"
         db.commit()
 

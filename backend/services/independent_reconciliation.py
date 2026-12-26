@@ -2124,8 +2124,19 @@ def _build_funds(ctx: _Context) -> dict:
                 continue
             amount = to_decimal(flow.amount_l1)
             cash_flow_net += amount if flow.type == TransactionType.INFLOW else -amount
+        # 银行对账生成的手续费/利息凭证（bank_fee_entry）来自对账单，没有系统银行流水；
+        # 它已计入总账 1002，按来源凭证净额（原凭证与冲红凭证同源）作为解释项。
+        bank_fee_net = _ZERO
+        for move in ctx.ledger_moves:
+            if move.source_type != EntityType.BANK_FEE_ENTRY.value:
+                continue
+            for line in ctx.lines_by_move.get(move.id, ()):
+                if ctx.account_codes.get(line.ledger_account_id) == BANK_DEPOSITS:
+                    bank_fee_net += signed_by_side(
+                        to_decimal(line.debit_l2), to_decimal(line.credit_l2), "net")
         expected_gl_bank = (
-            opening_bank_total + sum(tx_net_by_account.values(), _ZERO) + cash_flow_net
+            opening_bank_total + sum(tx_net_by_account.values(), _ZERO)
+            + cash_flow_net + bank_fee_net
         )
         gl_bank_item = _difference_item(
             kind="money", expected=expected_gl_bank, actual=gl_bank,
@@ -2144,7 +2155,8 @@ def _build_funds(ctx: _Context) -> dict:
                 "总账无银行分户明细，仅确认汇总层级：期初银行余额 "
                 f"{_fmt_money(opening_bank_total)} + 银行流水净额 "
                 f"{_fmt_money(sum(tx_net_by_account.values(), _ZERO))} + 有效现金流水净额 "
-                f"{_fmt_money(cash_flow_net)} = {_fmt_money(expected_gl_bank)} 元"
+                f"{_fmt_money(cash_flow_net)} + 银行手续费/利息凭证净额 "
+                f"{_fmt_money(bank_fee_net)} = {_fmt_money(expected_gl_bank)} 元"
             ),
             handling_entry=_handling("总账银行存款", [
                 {"label": "查看总账凭证", "route": "/finance/books"},
@@ -2396,7 +2408,11 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
                 expected_by_customer[order.customer_id] -= to_decimal(receipt.amount_l1)
     actual_by_customer = defaultdict(lambda: _ZERO)
     for _move, line in ar_lines:
-        if line.partner_type != EntityType.CUSTOMER.value or line.partner_id is None:
+        if line.partner_type != EntityType.CUSTOMER.value:
+            continue
+        # partner_id 为 None/0 表示凭证未挂客户主数据（如仅有往来名称文本的快速单据），
+        # 无对象余额不参与分客户核对，由汇总层级总账应收核对覆盖。
+        if not line.partner_id:
             continue
         actual_by_customer[line.partner_id] += signed_by_side(
             to_decimal(line.debit_l2), to_decimal(line.credit_l2), "net")
@@ -2623,7 +2639,11 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
                 expected_by_supplier[order.supplier_id] -= to_decimal(payment.amount_l1)
     actual_by_supplier = defaultdict(lambda: _ZERO)
     for _move, line in ap_lines:
-        if line.partner_type != EntityType.SUPPLIER.value or line.partner_id is None:
+        if line.partner_type != EntityType.SUPPLIER.value:
+            continue
+        # partner_id 为 None/0 表示凭证未挂供应商主数据（如仅有往来名称文本的快速单据），
+        # 无对象余额不参与分供应商核对，由汇总层级总账应付核对覆盖。
+        if not line.partner_id:
             continue
         # 应付为贷方余额：credit - debit
         actual_by_supplier[line.partner_id] += signed_by_side(
@@ -2695,13 +2715,17 @@ def _opening_expected_lines(opening) -> dict:
 
 
 def _opening_report_values(ctx: _Context, opening) -> dict:
-    """报表解释口径：只含期初生效凭证、不含起始日及其后日常业务。"""
+    """报表解释口径：只含期初生效凭证、不含起始日及其后日常业务。
+
+    只认 opening_balance 源凭证：期初日期之前的其他业务凭证（如 12 月购置固定资产）
+    属于期初日前的日常业务，不应被算进「期初只计一次」的解释里。
+    """
     start = datetime.combine(opening.date_l1, time.min)
-    snapshot = LedgerSnapshot(
+    view = LedgerSnapshot(
         ctx.db, ctx.account_id,
-        period_start=start, period_end=end_of_day(start),
+        bs_cutoff=start, opening_at=start,
+        only_source_types=(EntityType.OPENING_BALANCE.value,),
     )
-    view = snapshot.opening_view
     expected_assets = (
         to_decimal(opening.cash_balance_l1)
         + to_decimal(opening.bank_balance_l1)
