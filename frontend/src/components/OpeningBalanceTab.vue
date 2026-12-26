@@ -252,6 +252,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import financeApi from '../api/finance'
 import { formatMoney, formatDateTime } from '../utils/format'
+import { MONEY_TOLERANCE, amountOrNull } from '../constants/money'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { httpReadResource } from '../composables/readAdapters'
 import { decodeList } from '../composables/readResource'
@@ -331,7 +332,7 @@ function totalsOf(r) {
 const totalAssets = computed(() => totalsOf(form.value).assets)
 const totalLiabilities = computed(() => totalsOf(form.value).liabilities)
 const totalEquity = computed(() => totalsOf(form.value).equity)
-const isBalanced = computed(() => Math.abs(totalAssets.value - (totalLiabilities.value + totalEquity.value)) < 0.01)
+const isBalanced = computed(() => Math.abs(totalAssets.value - (totalLiabilities.value + totalEquity.value)) < MONEY_TOLERANCE)
 
 function calculateTotalAssets(r) { return totalsOf(r).assets }
 function calculateTotalLiabilities(r) { return totalsOf(r).liabilities }
@@ -352,7 +353,7 @@ const recordDialogTitle = computed(() => (
 const recordBalanced = computed(() => {
   if (!activeRecord.value) return false
   const r = activeRecord.value
-  return Math.abs(calculateTotalAssets(r) - (calculateTotalLiabilities(r) + calculateTotalEquity(r))) < 0.01
+  return Math.abs(calculateTotalAssets(r) - (calculateTotalLiabilities(r) + calculateTotalEquity(r))) < MONEY_TOLERANCE
 })
 
 const correctionTotals = computed(() => totalsOf(correctionForm.value))
@@ -360,7 +361,7 @@ const correctionTotalAssets = computed(() => correctionTotals.value.assets)
 const correctionTotalLiabilities = computed(() => correctionTotals.value.liabilities)
 const correctionTotalEquity = computed(() => correctionTotals.value.equity)
 const correctionBalanced = computed(() =>
-  Math.abs(correctionTotalAssets.value - (correctionTotalLiabilities.value + correctionTotalEquity.value)) < 0.01)
+  Math.abs(correctionTotalAssets.value - (correctionTotalLiabilities.value + correctionTotalEquity.value)) < MONEY_TOLERANCE)
 const canConfirmCorrection = computed(() =>
   correctionPreview.value?.can_apply === true && correctionPreview.value?.requires_confirm === true)
 
@@ -419,7 +420,8 @@ function openCorrection(row) {
   recordDialogMode.value = 'correct'
   correctionPreview.value = null
   const nextForm = { date: row.date }
-  for (const field of OPENING_FIELDS) nextForm[field] = Number(row[field] ?? 0)
+  // 金额字段缺失保持 null（不静默当 0），由用户显式补齐后再预览更正
+  for (const field of OPENING_FIELDS) nextForm[field] = amountOrNull(row[field])
   correctionForm.value = nextForm
   recordDialogVisible.value = true
   nextTick(() => correctionFormRef.value?.clearValidate?.())

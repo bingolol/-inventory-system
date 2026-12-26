@@ -30,6 +30,17 @@ class TestTierValues:
         # 差值超过一分即真实口径差
         assert MONEY_TOLERANCE == Q2
 
+    def test_前端金额容差常量与后端同值(self):
+        """frontend/src/constants/money.js 的 MONEY_TOLERANCE 必须与后端 MONEY_TOLERANCE 一致。"""
+        import re
+        from pathlib import Path
+
+        text = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "constants" / "money.js").read_text(
+            encoding="utf-8")
+        match = re.search(r"export const MONEY_TOLERANCE = ([0-9.]+)", text)
+        assert match, "money.js 缺少 MONEY_TOLERANCE 常量"
+        assert Decimal(match.group(1)) == MONEY_TOLERANCE
+
     def test_reconcile_tolerance_is_two_cents_not_converged(self):
         assert RECONCILE_TOLERANCE == Decimal("0.02")
         # 大报表对账刻意保留二分带宽，不得收敛成一档
