@@ -55,15 +55,17 @@ from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 CHECK_NAME = "history_replay"
 CHECK_LABEL = "历史只读清单（按月份回放）"
 
-MAX_REPLAY_MONTHS = 60
+REPLAY_SEGMENT_MONTHS = 60
 
 LIFECYCLE_NEW = "new"
 LIFECYCLE_CARRIED_OVER = "carried_over"
 LIFECYCLE_CORRECTED = "corrected"
+LIFECYCLE_UNREVIEWED = "unreviewed"
 LIFECYCLE_LABELS = {
     LIFECYCLE_NEW: "当期新增",
     LIFECYCLE_CARRIED_OVER: "历史结转",
     LIFECYCLE_CORRECTED: "已更正",
+    LIFECYCLE_UNREVIEWED: "未复核",
 }
 
 _ZERO = Decimal("0")
@@ -186,6 +188,25 @@ def _lifecycle_sets(current_keys, previous_keys) -> dict:
         "carried_over": sorted(current & previous),
         "corrected": sorted(previous - current),
     }
+
+
+def _unreviewed_skip_reason(item: dict, skipped_rows: list) -> Optional[str]:
+    """上期差异项当月是否因该项核对被跳过而「未复核」；返回跳过原因，无则 None。
+
+    覆盖不足（coverage.skipped 带 categories 声明）时保留上期异常与最后证据，
+    标「未复核」，不按已更正消除（#488）；同范围核对正常执行且差异消失才算已更正。
+    """
+    category = item.get("category")
+    source_document = item.get("source_document") or {}
+    source_id = source_document.get("id")
+    for row in skipped_rows or []:
+        if category not in (row.get("categories") or []):
+            continue
+        source_ids = row.get("source_ids")
+        if source_ids and source_id not in source_ids:
+            continue
+        return row.get("reason") or "该项核对本次跳过，未复核"
+    return None
 
 
 def _first_anomaly_date(item: dict) -> Optional[str]:
@@ -605,16 +626,6 @@ def replay_history(
     )
     internal_start = min(start, earliest_month)
     internal_range = _month_range(internal_start, end)
-    if len(internal_range) > MAX_REPLAY_MONTHS:
-        raise BusinessError(
-            code=ErrorCode.HISTORY_REPLAY_INVALID,
-            data={
-                "details": (
-                    f"回放月份范围过大（{len(internal_range)} 个月，"
-                    f"最多 {MAX_REPLAY_MONTHS} 个月），请缩短结束月份"
-                ),
-            },
-        )
     output_start_key = _month_key(start[0], start[1])
     ledger_view = {
         "account_id": account.id,
@@ -622,24 +633,34 @@ def replay_history(
         "account_code": account.code,
     }
 
-    bounds_list = [_month_bounds(year, month) for year, month in internal_range]
-    baseline_day = bounds_list[0][0] - timedelta(days=1)
-    baseline_result = reconcile(db, account_id, as_of=baseline_day)
-    gl_rows = _gl_posted_rows(db, ledger_id, bounds_list[-1][1])
-    per_month_totals, baseline_gl = _month_totals(gl_rows, BALANCE_GROUPS, bounds_list)
-
-    prev_expected = _expected_balances(baseline_result, baseline_gl)
-    prev_items_by_key = {
-        item["key"]: item for item in baseline_result["items"]
-        if item["status"] == ITEM_DIFFERENCE
-    }
-    prev_closing = baseline_gl
-
+    gl_rows = _gl_posted_rows(db, ledger_id, _month_bounds(*internal_range[-1])[1])
+    prev_expected = None
+    prev_items_by_key = None
+    prev_closing = None
     anomaly_meta: dict = {}
     pending_first_seen: dict = {}
     all_records = []
+    bounds_list = []
+    per_month_totals = []
 
-    for index, (year, month) in enumerate(internal_range):
+    # 按月分段计算（每段最多 REPLAY_SEGMENT_MONTHS 个月），段间承接上月末差异与余额基线，
+    # 结果与连续回放一致；单月月结不受账本总跨度限制（#492）。
+    for position, (year, month) in enumerate(internal_range):
+        index = position % REPLAY_SEGMENT_MONTHS
+        if index == 0:
+            segment_range = internal_range[position:position + REPLAY_SEGMENT_MONTHS]
+            bounds_list = [_month_bounds(y, m) for y, m in segment_range]
+            per_month_totals, baseline_gl = _month_totals(
+                gl_rows, BALANCE_GROUPS, bounds_list)
+            if prev_items_by_key is None:
+                baseline_day = bounds_list[0][0] - timedelta(days=1)
+                baseline_result = reconcile(db, account_id, as_of=baseline_day)
+                prev_expected = _expected_balances(baseline_result, baseline_gl)
+                prev_items_by_key = {
+                    item["key"]: item for item in baseline_result["items"]
+                    if item["status"] == ITEM_DIFFERENCE
+                }
+                prev_closing = baseline_gl
         month_key = _month_key(year, month)
         month_start, month_end = bounds_list[index]
         result = reconcile(db, account_id, as_of=month_end)
@@ -652,6 +673,15 @@ def replay_history(
         ]
         current_by_key = {item["key"]: item for item in diff_items}
         sets = _lifecycle_sets(current_by_key.keys(), prev_items_by_key.keys())
+        skipped_rows = result.get("coverage", {}).get("skipped", [])
+        unreviewed_reasons = {}
+        corrected_keys = []
+        for key in sets["corrected"]:
+            reason = _unreviewed_skip_reason(prev_items_by_key[key], skipped_rows)
+            if reason is None:
+                corrected_keys.append(key)
+            else:
+                unreviewed_reasons[key] = reason
 
         for key in sets["new"]:
             if key not in anomaly_meta:
@@ -699,8 +729,21 @@ def replay_history(
             month_active_items.append(entry)
 
         previous_month_key = _month_key(*_add_months(year, month, -1))
+        for key, reason in unreviewed_reasons.items():
+            previous_item = prev_items_by_key[key]
+            meta = anomaly_meta[key]
+            entry = dict(previous_item)
+            entry["lifecycle"] = LIFECYCLE_UNREVIEWED
+            entry["lifecycle_label"] = LIFECYCLE_LABELS[LIFECYCLE_UNREVIEWED]
+            entry["first_anomaly_month"] = meta["first_anomaly_month"]
+            entry["first_anomaly_date"] = _first_anomaly_date(meta["first_item"])
+            entry["previous_difference_amount"] = previous_item.get("difference_amount")
+            entry["difference_changed"] = False
+            entry["unreviewed_reason"] = reason
+            month_active_items.append(entry)
+
         month_corrected_items = []
-        for key in sets["corrected"]:
+        for key in corrected_keys:
             previous_item = prev_items_by_key[key]
             meta = anomaly_meta[key]
             entry = dict(previous_item)
@@ -758,7 +801,8 @@ def replay_history(
             "summary": {
                 "new": len(sets["new"]),
                 "carried_over": len(sets["carried_over"]),
-                "corrected": len(sets["corrected"]),
+                "corrected": len(corrected_keys),
+                "unreviewed": len(unreviewed_reasons),
                 "active_differences": active_count,
                 "balance_differences": balance_differences,
                 "pending": pending_count,
@@ -848,6 +892,8 @@ def replay_history(
             record["summary"]["carried_over"] for record in output_records),
         "corrected": sum(
             record["summary"]["corrected"] for record in output_records),
+        "unreviewed": sum(
+            record["summary"]["unreviewed"] for record in output_records),
         "anomalies": len(anomalies),
         "active_anomalies": sum(
             1 for anomaly in anomalies if anomaly["status"] == "active"),
@@ -876,7 +922,7 @@ def replay_history(
         "period": period,
         "scope": (
             "按月份回放历史账本：每月以当月末为截止日重放跨单据独立核对，"
-            "按原单定位首次异常并区分当期新增、历史结转与已更正；"
+            "按原单定位首次异常并区分当期新增、历史结转、已更正与未复核；"
             "还原当时有效的记录，不把后续月份的退款或更正倒算到上月；"
             "每月比较期初、发生额与期末；清单只读，不改业务数据与报表原值。"
         ),
@@ -896,9 +942,10 @@ def replay_history(
         "ai_instruction": (
             "观察期（试运行）只报告，不显示全量通过；清单只读，不自动修改业务数据。"
             "status=passed 只表示本次回放范围各月相符；"
-            "differences_found 表示历史月份存在已证实差异或本月存在更正影响；"
+            "differences_found 表示历史月份存在已证实差异、本月存在更正影响或存在未复核事项；"
             "needs_review 表示只有待核事项。按 anomalies 的原单入口定位首次异常，"
-            "lifecycle=new 为当期新增、carried_over 为历史结转、corrected 为已更正；"
+            "lifecycle=new 为当期新增、carried_over 为历史结转、corrected 为已更正、"
+            "unreviewed 为未复核（本期核对覆盖不足，保留上期异常不消除）；"
             "已更正的差异只在后续月份消失，不回改此前月份；真实更正走正式业务接口。"
         ),
     }

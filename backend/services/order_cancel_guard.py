@@ -33,7 +33,7 @@ from enums import (
 )
 from errors import BusinessError, ErrorCode, legal_values_text
 from operation_result import EntityType
-from services.accounting_periods import get_ledger
+from services.accounting_periods import get_ledger, is_period_closed, period_label
 from utils import Q2, to_decimal
 from utils.price import ROUND_HALF_UP
 
@@ -354,19 +354,72 @@ def _active_cash_records(db, account_id: int, order, order_kind: str):
     raise ValueError(f"未知订单类型: {order_kind}")
 
 
+def _ensure_write_period_open(
+    db, account_id: int, date_value, action: str, *, order_id: int | None = None,
+) -> None:
+    """实际写入月份已月结时整单拒绝（#487 / #464 期间锁）。
+
+    业务日期是真相源字段，缺失即数据异常，显式报错不静默放行。
+    """
+    if date_value is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "business_date", "action": action,
+                  "details": f"{action}缺少业务日期，无法核对写入月份是否已月结"},
+        )
+    if not is_period_closed(db, account_id, date_value):
+        return
+    label = period_label(date_value)
+    data = {"period": label, "action": action, "business_date": label}
+    if order_id is not None:
+        data["order_id"] = order_id
+    raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data=data)
+
+
+def _ensure_cancel_write_periods_open(
+    db, account_id: int, order, order_kind: str, records,
+) -> None:
+    """refund 口径的实际写入月份核对（#487 / #464 期间锁）。
+
+    取消按原单日期冲红订单、按原收付款日期逐笔冲红收付款；命令闸门只按声明的订单日期
+    核对，收付款所在月份已月结时仍会被改写。执行前核对全部实际写入月份
+    （订单原月 + 每笔将被冲销收付款的原日期所在月），任一已月结即整单拒绝。
+    """
+    order_date = order.sale_date_l1 if order_kind == "sale" else order.purchase_date_l1
+    cash_action = "取消订单时红冲收款" if order_kind == "sale" else "取消订单时红冲付款"
+    _ensure_write_period_open(db, account_id, order_date, "取消订单", order_id=order.id)
+    for record in records:
+        date_value = record.receipt_date_l1 if order_kind == "sale" else record.payment_date_l1
+        _ensure_write_period_open(db, account_id, date_value, cash_action, order_id=order.id)
+
+
+def ensure_cash_reversal_periods_open(
+    db, account_id: int, records, label: str, date_attr: str,
+) -> None:
+    """批量冲销逐笔按原收付款日期入账：任一原日期所在月份已月结即整批拒绝（#487）。
+
+    取消与红票级联都走批量逐笔冲销；命令闸门只核对各自声明的日期，
+    这里在写入前核对每笔收付款的实际入账月份，避免改写已月结月份。
+    """
+    for record in records:
+        date_value = getattr(record, date_attr)
+        _ensure_write_period_open(db, account_id, date_value, f"红冲{label}")
+
+
 def ensure_order_cancel_allowed(
     db, account_id: int, order, order_kind: str,
     cash_handling: str = OrderCancelCashHandling.REJECT,
 ) -> None:
     """取消前检查：reject 口径下仍有有效收付款时拒绝并列出关联款项与处理入口；
-    已有有效退货时一律拒绝整单取消（refund 口径不豁免退货限制）。
+    已有有效退货时一律拒绝整单取消（refund 口径不豁免退货限制）；
+    refund 口径核对全部实际写入月份，任一已月结即整单拒绝（#487）。
 
     order_kind: "sale" | "purchase"。只读检查，不写库；拒绝时调用方事务整体回滚。
     refund 口径显式表示用户已确认实际退款，由 apply_order_cancel_cash 在取消时逐笔冲销。
     """
     handling = require_order_cancel_cash_handling(cash_handling)
+    records = _active_cash_records(db, account_id, order, order_kind)
     if handling != OrderCancelCashHandling.REFUND:
-        records = _active_cash_records(db, account_id, order, order_kind)
         if records:
             if order_kind == "sale":
                 _raise_cancel_blocked(
@@ -375,6 +428,8 @@ def ensure_order_cancel_allowed(
                 _raise_cancel_blocked(
                     order, "采购单", "付款", [_payment_related(row) for row in records])
     _ensure_no_returns(db, account_id, order, order_kind)
+    if handling == OrderCancelCashHandling.REFUND:
+        _ensure_cancel_write_periods_open(db, account_id, order, order_kind, records)
 
 
 def apply_order_cancel_cash(

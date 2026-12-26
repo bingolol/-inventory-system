@@ -288,9 +288,13 @@ def reverse_receipts(db, account_id: int, sale_order_id: int) -> None:
     """冲销销售单关联的所有有效收款（直接挂订单的 + 经销项发票挂进来的），
     委托 reverse_single_receipt 逐笔冲红凭证；已冲销的不重冲。"""
 
-    from services.order_cancel_guard import active_receipts_for_sale
+    from services.order_cancel_guard import (
+        active_receipts_for_sale,
+        ensure_cash_reversal_periods_open,
+    )
 
     receipts = active_receipts_for_sale(db, account_id, sale_order_id)
+    ensure_cash_reversal_periods_open(db, account_id, receipts, "收款", "receipt_date_l1")
     for receipt in receipts:
         reverse_single_receipt(db, account_id, receipt.id)
 
@@ -309,9 +313,13 @@ def reverse_payments(db, account_id: int, purchase_order_id: int) -> None:
     """冲销采购单关联的所有有效付款，委托 reverse_single_payment 逐笔冲红凭证；
     已冲销的不重冲。"""
 
-    from services.order_cancel_guard import active_payments_for_purchase
+    from services.order_cancel_guard import (
+        active_payments_for_purchase,
+        ensure_cash_reversal_periods_open,
+    )
 
     payments = active_payments_for_purchase(db, account_id, purchase_order_id)
+    ensure_cash_reversal_periods_open(db, account_id, payments, "付款", "payment_date_l1")
     for payment in payments:
         reverse_single_payment(db, account_id, payment.id)
 
