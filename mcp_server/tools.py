@@ -902,10 +902,10 @@ CANCEL_PURCHASE_ORDER_HINT = (
 
 
 def _cancel_purchase_order_prepare(arguments: dict) -> dict:
-    from services.order_cancel_guard import resolve_order_cancel_cash_handling
+    from services.order_cancel_guard import require_order_cancel_cash_handling
     return {"arguments": arguments,
             "order_id": _order_id_argument(arguments, "采购单"),
-            "cash_handling": resolve_order_cancel_cash_handling(arguments.get("cash_handling"))}
+            "cash_handling": require_order_cancel_cash_handling(arguments.get("cash_handling"))}
 
 
 def _cancel_purchase_order_execute(payload: dict):
@@ -949,10 +949,10 @@ CANCEL_SALE_ORDER_HINT = (
 
 
 def _cancel_sale_order_prepare(arguments: dict) -> dict:
-    from services.order_cancel_guard import resolve_order_cancel_cash_handling
+    from services.order_cancel_guard import require_order_cancel_cash_handling
     return {"arguments": arguments,
             "order_id": _order_id_argument(arguments, "销售单"),
-            "cash_handling": resolve_order_cancel_cash_handling(arguments.get("cash_handling"))}
+            "cash_handling": require_order_cancel_cash_handling(arguments.get("cash_handling"))}
 
 
 def _cancel_sale_order_execute(payload: dict):

@@ -485,7 +485,7 @@ def degraded_reconciliation_summary(period: Optional[str], reason: str) -> dict:
     )
 
 
-def _resolve_as_of(as_of_date: Any) -> tuple[Optional[date_cls], date_cls]:
+def _resolve_as_of_and_day(as_of_date: Any) -> tuple[Optional[date_cls], date_cls]:
     """返回 (传给独立核对的截止日期, 报表基准日)。不传截止日期按当前全量核对。"""
     if as_of_date is None:
         return None, date_cls.today()
@@ -563,7 +563,7 @@ def build_business_check(
     as_of_date / period 口径与 build_reconciliation_summary 一致；月结预检与执行
     传入属期末日与属期，保证预览、执行和报表页读同一份业务核对结果。
     """
-    as_of, as_of_day = _resolve_as_of(as_of_date)
+    as_of, as_of_day = _resolve_as_of_and_day(as_of_date)
     period = period or as_of_day.strftime("%Y-%m")
     return _business_check(db, account_id, as_of, as_of_day, period)
 
@@ -584,7 +584,7 @@ def build_reconciliation_summary(
     month_end_preview 由月结预检传入自己已算好的预检包，避免重复计算与递归；
     precomputed_business 由月结预检传入已算好的业务核对行，避免同一请求重复核对。
     """
-    as_of, as_of_day = _resolve_as_of(as_of_date)
+    as_of, as_of_day = _resolve_as_of_and_day(as_of_date)
     as_of_str = as_of_day.isoformat()
     period = period or as_of_day.strftime("%Y-%m")
 

@@ -10,7 +10,7 @@ from services.independent_reconciliation import (
     ITEM_DIFFERENCE,
     _difference_item,
     _expected_inbound_cost,
-    _fmt_money,
+    _format_money,
     _fmt_qty,
     _opening_expected_lines,
     _signed_move_value,
@@ -146,6 +146,6 @@ def test_库存流水带方向价值():
 
 
 def test_数值格式化():
-    assert _fmt_money(Decimal("100.005")) == "100.01"
+    assert _format_money(Decimal("100.005")) == "100.01"
     assert _fmt_qty(Decimal("2.0")) == "2"
     assert _fmt_qty(Decimal("-2")) == "-2"

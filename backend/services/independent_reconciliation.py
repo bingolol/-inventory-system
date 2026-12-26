@@ -138,7 +138,7 @@ _QTY_QUANT = Decimal("1")
 PAYMENT_TYPE_PURCHASE = "purchase"
 
 
-def _money(value) -> Decimal:
+def _parse_money(value) -> Decimal:
     return to_decimal(value).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
@@ -146,10 +146,10 @@ def _qty(value) -> Decimal:
     return to_decimal(value).quantize(_QTY_QUANT, rounding=ROUND_HALF_UP)
 
 
-def _fmt_money(value) -> Optional[str]:
+def _format_money(value) -> Optional[str]:
     if value is None:
         return None
-    return str(_money(value))
+    return str(_parse_money(value))
 
 
 def _fmt_qty(value) -> Optional[str]:
@@ -296,7 +296,7 @@ def _difference_item(
     **kwargs,
 ) -> Optional[dict]:
     """按容差生成差异项：相等返回 None；actual=None 表示应有记录未找到，不补零。"""
-    fmt = _fmt_money if kind == "money" else _fmt_qty
+    fmt = _format_money if kind == "money" else _fmt_qty
     tol = MONEY_TOLERANCE if kind == "money" else _ZERO
     if actual is None:
         if expected == 0:
@@ -470,8 +470,8 @@ def _voucher_view(move, lines: list, account_codes: dict) -> dict:
         "is_reversal": bool(move.is_reversal),
         "source_type": move.source_type,
         "source_id": move.source_id,
-        "debit_total": _fmt_money(debit),
-        "credit_total": _fmt_money(credit),
+        "debit_total": _format_money(debit),
+        "credit_total": _format_money(credit),
         "account_codes": sorted({
             account_codes.get(line.ledger_account_id, "")
             for line in lines if account_codes.get(line.ledger_account_id)
@@ -732,8 +732,8 @@ def _order_lines_view(items, products) -> list:
             "product_id": item.product_id,
             "product_name": product.name if product else None,
             "quantity": _fmt_qty(item.quantity_l1),
-            "unit_price": _fmt_money(item.unit_price_l1),
-            "total_price": _fmt_money(item.total_price_l1),
+            "unit_price": _format_money(item.unit_price_l1),
+            "total_price": _format_money(item.total_price_l1),
         })
     return lines
 
@@ -889,7 +889,7 @@ def _build_orders(ctx: _Context) -> dict:
                 related_transactions=[],
                 related_vouchers=ctx.voucher_views(ctx.originals_by_source.get((order_kind, order.id), [])),
                 basis=(
-                    f"依据{order_label} {order_no} 价税合计 {_fmt_money(order.total_price_l1)} 元与状态"
+                    f"依据{order_label} {order_no} 价税合计 {_format_money(order.total_price_l1)} 元与状态"
                     f"（{ORDER_STATUS_LABELS.get(status, status)}）推导应生效金额，"
                     f"与该单已过账且未被冲红的分录（科目 {code} {side_label}）比较"
                 ),
@@ -958,7 +958,7 @@ def _check_sale_returns(ctx: _Context, items: list, skipped: list) -> None:
                     "product_id": row.product_id,
                     "product_name": ctx.products[row.product_id].name if row.product_id in ctx.products else None,
                     "quantity": _fmt_qty(row.quantity_l1),
-                    "total_price": _fmt_money(row.total_price_l1),
+                    "total_price": _format_money(row.total_price_l1),
                 }
                 for row in rows
             ],
@@ -1078,7 +1078,7 @@ def _check_sale_returns(ctx: _Context, items: list, skipped: list) -> None:
                 related_transactions=[],
                 related_vouchers=ctx.voucher_views(ctx.originals_by_source.get(
                     (EntityType.SALE_RETURN.value, ret.id), [])),
-                basis=f"依据销售退货单 {ret.return_no} 价税合计 {_fmt_money(expected_amount)} 元，与应收贷方分录比较",
+                basis=f"依据销售退货单 {ret.return_no} 价税合计 {_format_money(expected_amount)} 元，与应收贷方分录比较",
                 handling_entry=entry,
             )
             if voucher_item is not None:
@@ -1128,9 +1128,9 @@ def _check_sale_returns(ctx: _Context, items: list, skipped: list) -> None:
                         source_document=doc,
                         related_transactions=[],
                         related_vouchers=[],
-                        expected_value=_fmt_money(orig_amount),
-                        actual_value=_fmt_money(cum_amount),
-                        difference_amount=_fmt_money(cum_amount - orig_amount),
+                        expected_value=_format_money(orig_amount),
+                        actual_value=_format_money(cum_amount),
+                        difference_amount=_format_money(cum_amount - orig_amount),
                         direction=DIRECTION_OVERSTATED,
                         basis=f"依据销售单 {order.order_no} 原行不含税金额与各批有效退货累计比较",
                         handling_entry=entry,
@@ -1159,7 +1159,7 @@ def _check_purchase_returns(ctx: _Context, items: list, skipped: list) -> None:
                     "product_id": a.product_id,
                     "product_name": ctx.products[a.product_id].name if a.product_id in ctx.products else None,
                     "quantity": _fmt_qty(a.quantity),
-                    "total_price": _fmt_money(a.current_cost),
+                    "total_price": _format_money(a.current_cost),
                 }
                 for a in allocations
             ],
@@ -1253,7 +1253,7 @@ def _check_purchase_returns(ctx: _Context, items: list, skipped: list) -> None:
                 related_transactions=[],
                 related_vouchers=ctx.voucher_views(ctx.originals_by_source.get(
                     (EntityType.PURCHASE_RETURN.value, ret.id), [])),
-                basis=f"依据采购退货单 {ret.return_no} 价税合计 {_fmt_money(expected_amount)} 元，与应付借方分录比较",
+                basis=f"依据采购退货单 {ret.return_no} 价税合计 {_format_money(expected_amount)} 元，与应付借方分录比较",
                 handling_entry=entry,
             )
             if voucher_item is not None:
@@ -1387,7 +1387,7 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
                         "kind": RelatedDocumentKind.STOCK_MOVE, "id": m.id,
                         "date": _iso_date(m.move_date_l1),
                         "quantity": _fmt_qty(m.quantity_l1),
-                        "total_cost": _fmt_money(m.total_cost_l2),
+                        "total_cost": _format_money(m.total_cost_l2),
                         "source_type": m.source_type, "source_id": m.source_id,
                     }
                     for m in purchase_base_moves[order.id][row.product_id]
@@ -1508,9 +1508,9 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
                             "product_name": product.name,
                             "sale_order_id": order.id,
                             "sale_order_no": order.order_no,
-                            "locked_cost": _fmt_money(expected_cost),
-                            "cleared_cost": _fmt_money(actual_cost),
-                            "residual": _fmt_money(actual_cost - expected_cost),
+                            "locked_cost": _format_money(expected_cost),
+                            "cleared_cost": _format_money(actual_cost),
+                            "residual": _format_money(actual_cost - expected_cost),
                             "basis": "最后一笔出库按剩余可结转成本结转，差额为移动加权平均舍入尾差",
                         })
                     break
@@ -1546,7 +1546,7 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
                         "kind": RelatedDocumentKind.STOCK_MOVE, "id": m.id,
                         "date": _iso_date(m.move_date_l1),
                         "quantity": _fmt_qty(m.quantity_l1),
-                        "total_cost": _fmt_money(m.total_cost_l2),
+                        "total_cost": _format_money(m.total_cost_l2),
                     }
                     for m in moves
                 ],
@@ -1587,12 +1587,12 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
         expected_remaining[product_id] = expected_value
         product = ctx.products.get(product_id)
         breakdown = (
-            f"期初 {_fmt_money(opening_by_product[product_id])} + 采购入库 "
-            f"{_fmt_money(inbound_expected[product_id])} + 成本调整 "
-            f"{_fmt_money(adjustments_by_product[product_id])} + 销售退货 "
-            f"{_fmt_money(sale_return_expected[product_id])} - 采购退货 "
-            f"{_fmt_money(purchase_return_expected[product_id])} + 其他流水 "
-            f"{_fmt_money(other_recorded[product_id])} = 应有剩余 {_fmt_money(expected_value)}"
+            f"期初 {_format_money(opening_by_product[product_id])} + 采购入库 "
+            f"{_format_money(inbound_expected[product_id])} + 成本调整 "
+            f"{_format_money(adjustments_by_product[product_id])} + 销售退货 "
+            f"{_format_money(sale_return_expected[product_id])} - 采购退货 "
+            f"{_format_money(purchase_return_expected[product_id])} + 其他流水 "
+            f"{_format_money(other_recorded[product_id])} = 应有剩余 {_format_money(expected_value)}"
         )
         if ctx.inventory_snapshot is None:
             continue
@@ -1674,8 +1674,8 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
             related_transactions=[],
             related_vouchers=[],
             basis=(
-                f"按商品重算的应有剩余价值合计 {_fmt_money(sum(expected_remaining.values(), _ZERO))} 元"
-                + (f" + 未分摊到商品的期初金额 {_fmt_money(unallocated)} 元" if unallocated != 0 else "")
+                f"按商品重算的应有剩余价值合计 {_format_money(sum(expected_remaining.values(), _ZERO))} 元"
+                + (f" + 未分摊到商品的期初金额 {_format_money(unallocated)} 元" if unallocated != 0 else "")
                 + f"，与总账存货科目（{RAW_MATERIALS}/{INVENTORY_GOODS}）余额比较"
             ),
             handling_entry=_handling("总账存货", [
@@ -1749,13 +1749,13 @@ def _check_bank_flow(ctx: _Context, *, doc, expected_type: str, expected_amount:
                 related_transactions=[{
                     "kind": RelatedDocumentKind.BANK_TRANSACTION, "id": tx_id,
                     "found": tx is not None,
-                    "amount": _fmt_money(tx.amount_l1) if tx else None,
+                    "amount": _format_money(tx.amount_l1) if tx else None,
                 }],
                 related_vouchers=[],
                 expected_value=None,
-                actual_value=_fmt_money(tx.amount_l1) if tx else None,
+                actual_value=_format_money(tx.amount_l1) if tx else None,
                 actual_display=(
-                    f"{tx.transaction_type} {_fmt_money(tx.amount_l1)}" if tx else "未找到"
+                    f"{tx.transaction_type} {_format_money(tx.amount_l1)}" if tx else "未找到"
                 ),
                 difference_amount=None,
                 direction=DIRECTION_OVERSTATED,
@@ -1775,7 +1775,7 @@ def _check_bank_flow(ctx: _Context, *, doc, expected_type: str, expected_amount:
             source_document=doc_view,
             related_transactions=[],
             related_vouchers=[],
-            expected_value=f"{expected_type} {_fmt_money(expected_amount)}",
+            expected_value=f"{expected_type} {_format_money(expected_amount)}",
             actual_value=None,
             actual_display="未找到",
             missing_actual=True,
@@ -1798,7 +1798,7 @@ def _check_bank_flow(ctx: _Context, *, doc, expected_type: str, expected_amount:
             source_document=doc_view,
             related_transactions=[],
             related_vouchers=[],
-            expected_value=f"{expected_type} {_fmt_money(expected_amount)}",
+            expected_value=f"{expected_type} {_format_money(expected_amount)}",
             actual_value=None,
             actual_display="未找到",
             missing_actual=True,
@@ -1837,15 +1837,15 @@ def _check_bank_flow(ctx: _Context, *, doc, expected_type: str, expected_amount:
             "id": tx.id,
             "date": _iso_date(tx.transaction_date_l1),
             "transaction_type": tx.transaction_type,
-            "amount": _fmt_money(tx.amount_l1),
+            "amount": _format_money(tx.amount_l1),
             "bank_account_id": tx.bank_account_id,
             "source_type": tx.source_type,
             "source_id": tx.source_id,
         }],
         related_vouchers=[],
-        expected_value=f"{expected_type} {_fmt_money(expected_amount)}",
-        actual_value=f"{tx.transaction_type} {_fmt_money(tx.amount_l1)}",
-        difference_amount=_fmt_money(abs(actual_amount - expected_amount)),
+        expected_value=f"{expected_type} {_format_money(expected_amount)}",
+        actual_value=f"{tx.transaction_type} {_format_money(tx.amount_l1)}",
+        difference_amount=_format_money(abs(actual_amount - expected_amount)),
         direction=direction,
         basis=basis,
         handling_entry=entry,
@@ -1888,7 +1888,7 @@ def _build_funds(ctx: _Context) -> dict:
                 root_cause = "receipt_voucher_active_after_reversal"
                 root_cause_label = "收款已冲销（存在红冲记录），但原收款凭证仍生效"
                 basis = (
-                    f"收款 #{receipt.id} 存在红冲记录（金额 {_fmt_money(receipt.amount_l1)} 元），"
+                    f"收款 #{receipt.id} 存在红冲记录（金额 {_format_money(receipt.amount_l1)} 元），"
                     "原凭证应已被反向，应收贷方生效金额应为 0"
                 )
             elif is_mirror:
@@ -1899,7 +1899,7 @@ def _build_funds(ctx: _Context) -> dict:
                 root_cause = "receipt_voucher_amount_mismatch"
                 root_cause_label = "按收款金额推导的生效凭证金额，与应收贷方分录不一致"
                 basis = (
-                    f"依据收款 #{receipt.id} 金额 {_fmt_money(amount)} 元，"
+                    f"依据收款 #{receipt.id} 金额 {_format_money(amount)} 元，"
                     "与按来源生效的收款凭证（应收贷方）比较"
                 )
             voucher_item = _difference_item(
@@ -1937,7 +1937,7 @@ def _build_funds(ctx: _Context) -> dict:
             root_cause="receipt_bank_flow_mismatch",
             root_cause_label="按收款记录推导的资金流水方向/金额/账户，与实际银行流水不一致",
             entry=entry, items=items,
-            basis=f"依据收款 #{receipt.id}（金额 {_fmt_money(amount)} 元）核对对应银行流水的账户、方向、金额与来源指向",
+            basis=f"依据收款 #{receipt.id}（金额 {_format_money(amount)} 元）核对对应银行流水的账户、方向、金额与来源指向",
         )
 
     # ── 付款逐笔：凭证 + 银行流水 ──
@@ -1983,8 +1983,8 @@ def _build_funds(ctx: _Context) -> dict:
                 root_cause = "payment_voucher_amount_mismatch"
                 root_cause_label = "按付款金额与代扣个税推导的生效凭证金额，与借方分录不一致"
                 basis = (
-                    f"依据付款 #{payment.id} 金额 {_fmt_money(amount)} 元"
-                    + (f" + 代扣个税 {_fmt_money(withholding)} 元" if withholding != 0 else "")
+                    f"依据付款 #{payment.id} 金额 {_format_money(amount)} 元"
+                    + (f" + 代扣个税 {_format_money(withholding)} 元" if withholding != 0 else "")
                     + "，与按来源生效的付款凭证借方合计比较"
                 )
             voucher_item = _difference_item(
@@ -2022,7 +2022,7 @@ def _build_funds(ctx: _Context) -> dict:
             root_cause="payment_bank_flow_mismatch",
             root_cause_label="按付款记录推导的资金流水方向/金额/账户，与实际银行流水不一致",
             entry=entry, items=items,
-            basis=f"依据付款 #{payment.id}（金额 {_fmt_money(amount)} 元）核对对应银行流水的账户、方向、金额与来源指向",
+            basis=f"依据付款 #{payment.id}（金额 {_format_money(amount)} 元）核对对应银行流水的账户、方向、金额与来源指向",
         )
 
     # ── 现金流水逐笔凭证 ──
@@ -2070,7 +2070,7 @@ def _build_funds(ctx: _Context) -> dict:
                 related_vouchers=ctx.voucher_views(
                     ctx.originals_by_source.get((EntityType.CASH_FLOW.value, flow.id), [])),
                 basis=(
-                    f"依据现金流水 #{flow.id} 金额 {_fmt_money(amount)} 元"
+                    f"依据现金流水 #{flow.id} 金额 {_format_money(amount)} 元"
                     f"（{'已冲红' if flow.is_reversed else '有效'}），与按来源生效的凭证借方合计比较"
                 ),
                 handling_entry=entry,
@@ -2116,9 +2116,9 @@ def _build_funds(ctx: _Context) -> dict:
                 related_transactions=[],
                 related_vouchers=[],
                 basis=(
-                    f"期初银行余额 {_fmt_money(opening_part)} 元 + 本账户流水净额 "
-                    f"{_fmt_money(tx_net_by_account[bank_account.id])} 元 = 应有余额 "
-                    f"{_fmt_money(expected_balance)} 元"
+                    f"期初银行余额 {_format_money(opening_part)} 元 + 本账户流水净额 "
+                    f"{_format_money(tx_net_by_account[bank_account.id])} 元 = 应有余额 "
+                    f"{_format_money(expected_balance)} 元"
                 ),
                 handling_entry=entry,
             )
@@ -2169,10 +2169,10 @@ def _build_funds(ctx: _Context) -> dict:
             related_vouchers=[],
             basis=(
                 "总账无银行分户明细，仅确认汇总层级：期初银行余额 "
-                f"{_fmt_money(opening_bank_total)} + 银行流水净额 "
-                f"{_fmt_money(sum(tx_net_by_account.values(), _ZERO))} + 有效现金流水净额 "
-                f"{_fmt_money(cash_flow_net)} + 银行手续费/利息凭证净额 "
-                f"{_fmt_money(bank_fee_net)} = {_fmt_money(expected_gl_bank)} 元"
+                f"{_format_money(opening_bank_total)} + 银行流水净额 "
+                f"{_format_money(sum(tx_net_by_account.values(), _ZERO))} + 有效现金流水净额 "
+                f"{_format_money(cash_flow_net)} + 银行手续费/利息凭证净额 "
+                f"{_format_money(bank_fee_net)} = {_format_money(expected_gl_bank)} 元"
             ),
             handling_entry=_handling("总账银行存款", [
                 {"label": "查看总账凭证", "route": "/finance/books"},
@@ -2204,8 +2204,8 @@ def _build_funds(ctx: _Context) -> dict:
             related_transactions=[],
             related_vouchers=[],
             basis=(
-                f"期初现金余额 {_fmt_money(opening_cash_total)} 元 + 无银行账户收付款净额 = "
-                f"{_fmt_money(expected_cash)} 元，与总账库存现金科目余额比较"
+                f"期初现金余额 {_format_money(opening_cash_total)} 元 + 无银行账户收付款净额 = "
+                f"{_format_money(expected_cash)} 元，与总账库存现金科目余额比较"
             ),
             handling_entry=_handling("总账库存现金", [
                 {"label": "查看总账凭证", "route": "/finance/books"},
@@ -2297,7 +2297,7 @@ def _payment_status_item(
             actual_display=actual_label or "无法识别的状态值",
             direction=None,
             basis=(
-                f"{settled_label} {_fmt_money(settled)} 元；存在无法核对的退货证据"
+                f"{settled_label} {_format_money(settled)} 元；存在无法核对的退货证据"
                 f"（{net['review_reason']}），应结总额未知，不推导应有状态"
             ),
             status=ITEM_PENDING,
@@ -2313,9 +2313,9 @@ def _payment_status_item(
             actual_value=actual_label,
             direction=None,
             basis=(
-                f"{settled_label} {_fmt_money(settled)} 元 与{total_label} "
-                f"{_fmt_money(total)} 元扣除有效退货 {_fmt_money(net['returned_amount'])} 元后的"
-                f"应结总额 {_fmt_money(net['effective_total'])} 元比较，可推导状态为"
+                f"{settled_label} {_format_money(settled)} 元 与{total_label} "
+                f"{_format_money(total)} 元扣除有效退货 {_format_money(net['returned_amount'])} 元后的"
+                f"应结总额 {_format_money(net['effective_total'])} 元比较，可推导状态为"
                 f"{PAYMENT_STATUS_LABELS[expected_status]}"
             ),
             status=ITEM_PENDING,
@@ -2332,8 +2332,8 @@ def _payment_status_item(
             missing_actual=True,
             direction=None,
             basis=(
-                f"{settled_label} {_fmt_money(settled)} 元 与{total_label} "
-                f"{_fmt_money(total)} 元比较推导状态为 {PAYMENT_STATUS_LABELS[expected_status]}；"
+                f"{settled_label} {_format_money(settled)} 元 与{total_label} "
+                f"{_format_money(total)} 元比较推导状态为 {PAYMENT_STATUS_LABELS[expected_status]}；"
                 "单据状态取值不在已知范围内"
             ),
             status=ITEM_PENDING,
@@ -2343,14 +2343,14 @@ def _payment_status_item(
         return None
     if net["returned_amount"] > 0:
         basis = (
-            f"{settled_label} {_fmt_money(settled)} 元 与{total_label} {_fmt_money(total)} 元"
-            f"扣除有效退货 {_fmt_money(net['returned_amount'])} 元后的应结总额 "
-            f"{_fmt_money(net['effective_total'])} 元比较推导状态"
+            f"{settled_label} {_format_money(settled)} 元 与{total_label} {_format_money(total)} 元"
+            f"扣除有效退货 {_format_money(net['returned_amount'])} 元后的应结总额 "
+            f"{_format_money(net['effective_total'])} 元比较推导状态"
         )
     else:
         basis = (
-            f"{settled_label} {_fmt_money(settled)} 元 与{total_label} "
-            f"{_fmt_money(total)} 元比较推导状态"
+            f"{settled_label} {_format_money(settled)} 元 与{total_label} "
+            f"{_format_money(total)} 元比较推导状态"
         )
     if not purchase:
         basis += "；超收部分按预收挂账，不视为差异"
@@ -2413,7 +2413,7 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
                     {
                         "kind": EntityType.RECEIPT.value, "id": r.id,
                         "date": _iso_date(r.receipt_date_l1),
-                        "amount": _fmt_money(r.amount_l1),
+                        "amount": _format_money(r.amount_l1),
                     }
                     for r in order_receipts
                 ],
@@ -2484,9 +2484,9 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
         related_transactions=[],
         related_vouchers=[],
         basis=(
-            f"期初应收 {_fmt_money(opening_ar)} + 有效销售单价税合计 {_fmt_money(orders_total)} "
-            f"- 有效销售退货 {_fmt_money(returns_total)} - 收款净额 {_fmt_money(receipts_total)} "
-            f"= {_fmt_money(expected_ar)} 元，与总账应收科目余额比较"
+            f"期初应收 {_format_money(opening_ar)} + 有效销售单价税合计 {_format_money(orders_total)} "
+            f"- 有效销售退货 {_format_money(returns_total)} - 收款净额 {_format_money(receipts_total)} "
+            f"= {_format_money(expected_ar)} 元，与总账应收科目余额比较"
         ),
         handling_entry=_handling("总账应收账款", [
             {"label": "查看总账凭证", "route": "/finance/books"},
@@ -2545,7 +2545,7 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
             "object": "应收账款分客户核对",
             "reason": (
                 f"总账应收有 {unassigned_ar_count} 行未挂客户主数据（partner_id 为空/0），"
-                f"净额 {_fmt_money(unassigned_ar_net)} 元未纳入分客户比对，"
+                f"净额 {_format_money(unassigned_ar_net)} 元未纳入分客户比对，"
                 "仅由总账汇总层级核对；需分客户核对时请补挂客户"
             ),
         })
@@ -2582,9 +2582,9 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
             source_document=doc,
             related_transactions=[],
             related_vouchers=[],
-            expected_value=_fmt_money(expected),
-            actual_value=_fmt_money(actual),
-            difference_amount=_fmt_money(abs(actual - expected)),
+            expected_value=_format_money(expected),
+            actual_value=_format_money(actual),
+            difference_amount=_format_money(abs(actual - expected)),
             direction=_direction(expected, actual, higher_is_overstated=True),
             basis="按客户汇总有效销售单、销售退货与订单挂账收款净额，与总账应收分户余额比较；负余额为超收挂预收",
             handling_entry=_handling("分客户应收", [
@@ -2633,7 +2633,7 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
                     {
                         "kind": EntityType.PAYMENT.value, "id": p.id,
                         "date": _iso_date(p.payment_date_l1),
-                        "amount": _fmt_money(p.amount_l1),
+                        "amount": _format_money(p.amount_l1),
                     }
                     for p in order_payments
                 ],
@@ -2706,9 +2706,9 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
         related_transactions=[],
         related_vouchers=[],
         basis=(
-            f"期初应付 {_fmt_money(opening_ap)} + 有效采购单价税合计 {_fmt_money(orders_total)} "
-            f"- 有效采购退货 {_fmt_money(returns_total)} - 付款净额 {_fmt_money(payments_total)} "
-            f"= {_fmt_money(expected_ap)} 元，与总账应付科目贷方余额比较"
+            f"期初应付 {_format_money(opening_ap)} + 有效采购单价税合计 {_format_money(orders_total)} "
+            f"- 有效采购退货 {_format_money(returns_total)} - 付款净额 {_format_money(payments_total)} "
+            f"= {_format_money(expected_ap)} 元，与总账应付科目贷方余额比较"
         ),
         handling_entry=_handling("总账应付账款", [
             {"label": "查看总账凭证", "route": "/finance/books"},
@@ -2772,7 +2772,7 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
             "object": "应付账款分供应商核对",
             "reason": (
                 f"总账应付有 {unassigned_ap_count} 行未挂供应商主数据（partner_id 为空/0），"
-                f"净额 {_fmt_money(unassigned_ap_net)} 元未纳入分供应商比对，"
+                f"净额 {_format_money(unassigned_ap_net)} 元未纳入分供应商比对，"
                 "仅由总账汇总层级核对；需分供应商核对时请补挂供应商"
             ),
         })
@@ -2809,9 +2809,9 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
             source_document=doc,
             related_transactions=[],
             related_vouchers=[],
-            expected_value=_fmt_money(expected),
-            actual_value=_fmt_money(actual),
-            difference_amount=_fmt_money(abs(actual - expected)),
+            expected_value=_format_money(expected),
+            actual_value=_format_money(actual),
+            difference_amount=_format_money(abs(actual - expected)),
             direction=_direction(expected, actual, higher_is_overstated=True),
             basis="按供应商汇总有效采购单、采购退货与订单挂账付款净额，与总账应付分户余额比较",
             handling_entry=_handling("分供应商应付", [
@@ -2901,16 +2901,16 @@ def _opening_report_values(ctx: _Context, opening) -> dict:
         "opening_balance_id": opening.id,
         "opening_date": _iso_date(opening.date_l1),
         "expected": {
-            "total_assets": _money(expected_assets),
-            "total_liabilities": _money(expected_liabilities),
-            "total_equity": _money(expected_equity),
-            "retained_earnings": _money(to_decimal(opening.retained_earnings_l1)),
+            "total_assets": _parse_money(expected_assets),
+            "total_liabilities": _parse_money(expected_liabilities),
+            "total_equity": _parse_money(expected_equity),
+            "retained_earnings": _parse_money(to_decimal(opening.retained_earnings_l1)),
         },
         "actual": {
-            "total_assets": _money(actual_assets),
-            "total_liabilities": _money(actual_liabilities),
-            "total_equity": _money(actual_equity),
-            "retained_earnings": _money(actual_retained),
+            "total_assets": _parse_money(actual_assets),
+            "total_liabilities": _parse_money(actual_liabilities),
+            "total_equity": _parse_money(actual_equity),
+            "retained_earnings": _parse_money(actual_retained),
         },
     }
 
@@ -2942,8 +2942,8 @@ def _flow_voucher_expectation(*, kind: str, signed_amount: Decimal, is_reversed:
 
 def _diff_breakdown(diff: Decimal, components: list) -> tuple:
     explained = sum((to_decimal(row["amount"]) for row in components), _ZERO)
-    residual = _money(to_decimal(diff) - explained)
-    return _money(explained), residual, abs(residual) <= MONEY_TOLERANCE
+    residual = _parse_money(to_decimal(diff) - explained)
+    return _parse_money(explained), residual, abs(residual) <= MONEY_TOLERANCE
 
 
 def _date_of(value) -> Optional[date]:
@@ -3300,8 +3300,8 @@ def _build_cash_flow(
             "found": True,
             "date": flow_date,
             "direction": direction,
-            "amount": _fmt_money(amount),
-            "signed_amount": _fmt_money(signed),
+            "amount": _format_money(amount),
+            "signed_amount": _format_money(signed),
             "description": description,
             "bank_account_id": bank_account_id,
         }
@@ -3326,8 +3326,8 @@ def _build_cash_flow(
                 "id": flow.id,
                 "date": flow_date,
                 "direction": direction,
-                "amount": _fmt_money(amount),
-                "signed_amount": _fmt_money(signed),
+                "amount": _format_money(amount),
+                "signed_amount": _format_money(signed),
                 "description": description,
                 "bank_account_id": bank_account_id,
                 "has_voucher": len(moves) > 0,
@@ -3345,14 +3345,14 @@ def _build_cash_flow(
                 source_document=doc,
                 related_transactions=[txn_view],
                 related_vouchers=ctx.voucher_views(moves),
-                expected_value=_fmt_money(signed),
+                expected_value=_format_money(signed),
                 actual_value=None,
                 actual_display="未确认分类",
                 missing_actual=True,
                 difference_amount=None,
                 direction=None,
                 basis=(
-                    f"流水 #{flow.id}（{flow_date}，{direction} {_fmt_money(amount)} 元）"
+                    f"流水 #{flow.id}（{flow_date}，{direction} {_format_money(amount)} 元）"
                     "未找到确认分类依据，不当作已确认分类"
                 ),
                 handling_entry=entry,
@@ -3375,16 +3375,16 @@ def _build_cash_flow(
                 source_document=doc,
                 related_transactions=[txn_view],
                 related_vouchers=[],
-                expected_value=_fmt_money(expected),
+                expected_value=_format_money(expected),
                 actual_value=None,
                 actual_display="未找到",
                 missing_actual=True,
                 difference_amount=None,
                 direction=_direction(expected, _ZERO, higher_is_overstated=True),
                 basis=(
-                    f"依据流水 #{flow.id}（{flow_date}，{direction} {_fmt_money(amount)} 元，"
+                    f"依据流水 #{flow.id}（{flow_date}，{direction} {_format_money(amount)} 元，"
                     f"确认分类 {code}）核对对应凭证的货币资金科目净影响，"
-                    f"应有 {_fmt_money(expected)} 元，未找到已过账凭证"
+                    f"应有 {_format_money(expected)} 元，未找到已过账凭证"
                 ),
                 handling_entry=entry,
                 key_suffix=f"{kind}:{flow.id}",
@@ -3403,14 +3403,14 @@ def _build_cash_flow(
                 source_document=doc,
                 related_transactions=[txn_view],
                 related_vouchers=ctx.voucher_views(moves),
-                expected_value=_fmt_money(expected),
-                actual_value=_fmt_money(voucher_effect),
-                difference_amount=_fmt_money(abs(delta)),
+                expected_value=_format_money(expected),
+                actual_value=_format_money(voucher_effect),
+                difference_amount=_format_money(abs(delta)),
                 direction=_direction(expected, voucher_effect, higher_is_overstated=True),
                 basis=(
-                    f"依据流水 #{flow.id}（{flow_date}，{direction} {_fmt_money(amount)} 元，"
+                    f"依据流水 #{flow.id}（{flow_date}，{direction} {_format_money(amount)} 元，"
                     f"确认分类 {code}）核对对应凭证的货币资金科目净影响："
-                    f"流水应有 {_fmt_money(expected)} 元，凭证实际 {_fmt_money(voucher_effect)} 元"
+                    f"流水应有 {_format_money(expected)} 元，凭证实际 {_format_money(voucher_effect)} 元"
                 ),
                 handling_entry=entry,
                 key_suffix=f"{kind}:{flow.id}",
@@ -3418,7 +3418,7 @@ def _build_cash_flow(
 
     balance_diff = None
     if credibility is not None and statement_values is not None:
-        diff = _money(credibility["cash_balance_diff"])
+        diff = _parse_money(credibility["cash_balance_diff"])
         classified_diff = sum(
             (row["expected"] - row["voucher_effect"]
              for row in flow_records if row["code"] is not None),
@@ -3451,39 +3451,39 @@ def _build_cash_flow(
             {
                 "code": "cash_on_hand",
                 "label": "库存现金收付（无银行流水）",
-                "amount": _fmt_money(-cash_on_hand_net),
+                "amount": _format_money(-cash_on_hand_net),
                 "note": "现金收付款计入总账货币资金，但现金流量表只统计银行流水与现金流水",
             },
             {
                 "code": "opening_balance",
                 "label": "期初货币资金（期间内新增）",
-                "amount": _fmt_money(-opening_in_period),
+                "amount": _format_money(-opening_in_period),
                 "note": "期初余额不是当期现金流，落在核对期间内时形成差额",
             },
             {
                 "code": "flow_voucher_differences",
                 "label": "已确认分类流水的凭证差异",
-                "amount": _fmt_money(classified_diff),
+                "amount": _format_money(classified_diff),
                 "note": "流水金额与对应凭证货币资金净影响的差额，已在逐笔明细列出",
             },
             {
                 "code": "unclassified_flows",
                 "label": "未分类流水对应的凭证",
-                "amount": _fmt_money(-unclassified_effect),
+                "amount": _format_money(-unclassified_effect),
                 "note": "未确认分类流水不进现金流量表金额，其已过账凭证仍影响总账货币资金",
             },
         ]
         explained, residual, explained_ok = _diff_breakdown(diff, components)
         ending_cash = to_decimal(statement_values["ending_cash"])
         balance_diff = {
-            "cash_balance_diff": _fmt_money(diff),
-            "beginning_cash": _fmt_money(to_decimal(statement_values["beginning_cash"])),
-            "ending_cash": _fmt_money(ending_cash),
-            "ledger_ending": _fmt_money(ending_cash - diff),
-            "net_cash_flow": _fmt_money(to_decimal(statement_values["net_cash_flow"])),
+            "cash_balance_diff": _format_money(diff),
+            "beginning_cash": _format_money(to_decimal(statement_values["beginning_cash"])),
+            "ending_cash": _format_money(ending_cash),
+            "ledger_ending": _format_money(ending_cash - diff),
+            "net_cash_flow": _format_money(to_decimal(statement_values["net_cash_flow"])),
             "explained": explained_ok,
-            "explained_amount": _fmt_money(explained),
-            "unexplained_amount": _fmt_money(residual),
+            "explained_amount": _format_money(explained),
+            "unexplained_amount": _format_money(residual),
             "components": components,
             "note": (
                 "差额=现金流量表期末现金-总账货币资金；非零只作查找线索，"
@@ -3502,14 +3502,14 @@ def _build_cash_flow(
                 source_document=_ledger_doc(ctx.ledger_id, ctx.account),
                 related_transactions=[],
                 related_vouchers=[],
-                expected_value=_fmt_money(diff),
-                actual_value=_fmt_money(explained),
-                difference_amount=_fmt_money(abs(residual)),
+                expected_value=_format_money(diff),
+                actual_value=_format_money(explained),
+                difference_amount=_format_money(abs(residual)),
                 direction=DIRECTION_OVERSTATED if residual > 0 else DIRECTION_UNDERSTATED,
                 basis=(
-                    f"现金流量表差额 {_fmt_money(diff)} 元，逐笔凭证差异、未分类流水凭证、"
-                    f"库存现金收付与期间内期初合计可解释 {_fmt_money(explained)} 元，"
-                    f"剩余 {_fmt_money(residual)} 元未能由已列事项解释"
+                    f"现金流量表差额 {_format_money(diff)} 元，逐笔凭证差异、未分类流水凭证、"
+                    f"库存现金收付与期间内期初合计可解释 {_format_money(explained)} 元，"
+                    f"剩余 {_format_money(residual)} 元未能由已列事项解释"
                 ),
                 handling_entry=_handling("现金流差额", [
                     {"label": "查看现金流量表", "route": "/financial-reports"},
@@ -3605,9 +3605,9 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
                     diff_amount = None
                     direction = DIRECTION_UNDERSTATED
                 else:
-                    actual_value = _fmt_money(act_net)
+                    actual_value = _format_money(act_net)
                     missing = False
-                    diff_amount = _fmt_money(abs(act_net - exp_net))
+                    diff_amount = _format_money(abs(act_net - exp_net))
                     direction = (
                         DIRECTION_OVERSTATED if act_net > exp_net else DIRECTION_UNDERSTATED
                     )
@@ -3623,7 +3623,7 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
                     related_transactions=[],
                     related_vouchers=ctx.voucher_views(
                         ctx.originals_by_source.get((EntityType.OPENING_BALANCE.value, opening.id), [])),
-                    expected_value=_fmt_money(exp_net),
+                    expected_value=_format_money(exp_net),
                     actual_value=actual_value,
                     actual_display=actual_value if actual_value is not None else "未找到",
                     missing_actual=missing,
@@ -3631,7 +3631,7 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
                     direction=direction,
                     basis=(
                         f"按期初 #{opening.id} 字段推导科目 {code} 应为"
-                        f"借 {_fmt_money(exp_debit)} / 贷 {_fmt_money(exp_credit)}（净额 {_fmt_money(exp_net)}），"
+                        f"借 {_format_money(exp_debit)} / 贷 {_format_money(exp_credit)}（净额 {_format_money(exp_net)}），"
                         "与生效期初凭证比较；负值按反方向落行"
                     ),
                     handling_entry=entry,
@@ -3659,7 +3659,7 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
                 source_document=doc,
                 related_transactions=[],
                 related_vouchers=[],
-                expected_value=_fmt_money(declared_inventory),
+                expected_value=_format_money(declared_inventory),
                 actual_value=None,
                 actual_display="未找到",
                 missing_actual=True,
@@ -3670,13 +3670,13 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
                 status=ITEM_PENDING,
                 notes=[
                     "仅有金额的期初：不假定数量为零，库存数量不做核对。",
-                    f"该金额 {_fmt_money(declared_inventory)} 元未分摊到商品，单独计入总账存货核对。",
+                    f"该金额 {_format_money(declared_inventory)} 元未分摊到商品，单独计入总账存货核对。",
                 ],
             ))
             unallocated_total += declared_inventory
         elif abs(item_value - declared_inventory) > MONEY_TOLERANCE:
             diff = declared_inventory - item_value
-            actual_value = _fmt_money(item_value) if item_moves else None
+            actual_value = _format_money(item_value) if item_moves else None
             items.append(_independent_item(
                 section=SECTION_OPENING,
                 category="opening_inventory_items",
@@ -3688,15 +3688,15 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
                 source_document=doc,
                 related_transactions=[],
                 related_vouchers=[],
-                expected_value=_fmt_money(declared_inventory),
+                expected_value=_format_money(declared_inventory),
                 actual_value=actual_value,
                 actual_display=actual_value if actual_value is not None else "未找到",
                 missing_actual=actual_value is None,
-                difference_amount=_fmt_money(abs(diff)),
+                difference_amount=_format_money(abs(diff)),
                 direction=DIRECTION_OVERSTATED if diff < 0 else DIRECTION_UNDERSTATED,
                 basis="依据已确认期初版本的库存金额，与期初入库明细（商品数量×成本）合计比较",
                 handling_entry=entry,
-                notes=[f"期初 #{opening.id} 库存金额 {_fmt_money(declared_inventory)} 元，明细合计 {_fmt_money(item_value)} 元"],
+                notes=[f"期初 #{opening.id} 库存金额 {_format_money(declared_inventory)} 元，明细合计 {_format_money(item_value)} 元"],
             ))
             unallocated_total += diff
 
@@ -3713,7 +3713,7 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
                 source_document=doc,
                 related_transactions=[],
                 related_vouchers=[],
-                expected_value=_fmt_money(opening.bank_balance_l1),
+                expected_value=_format_money(opening.bank_balance_l1),
                 actual_value=None,
                 actual_display="未找到",
                 missing_actual=True,
@@ -3736,15 +3736,15 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
             "mode": explanation["mode"],
             "opening_balance_id": opening.id,
             "opening_date": explanation["opening_date"],
-            "total_assets": _fmt_money(explanation["actual"]["total_assets"]),
-            "total_liabilities": _fmt_money(explanation["actual"]["total_liabilities"]),
-            "total_equity": _fmt_money(explanation["actual"]["total_equity"]),
-            "retained_earnings": _fmt_money(explanation["actual"]["retained_earnings"]),
+            "total_assets": _format_money(explanation["actual"]["total_assets"]),
+            "total_liabilities": _format_money(explanation["actual"]["total_liabilities"]),
+            "total_equity": _format_money(explanation["actual"]["total_equity"]),
+            "retained_earnings": _format_money(explanation["actual"]["retained_earnings"]),
             "expected": {
-                key: _fmt_money(value) for key, value in explanation["expected"].items()
+                key: _format_money(value) for key, value in explanation["expected"].items()
             },
             "actual": {
-                key: _fmt_money(value) for key, value in explanation["actual"].items()
+                key: _format_money(value) for key, value in explanation["actual"].items()
             },
         }
         doc = _opening_doc(opening)
@@ -3779,8 +3779,8 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
                     ctx.originals_by_source.get((EntityType.OPENING_BALANCE.value, opening.id), [])),
                 basis=(
                     f"报表解释口径只含期初当日生效凭证（{explanation['mode']}）："
-                    f"按期初 #{opening.id} 字段推导应为 {_fmt_money(expected_value)} 元，"
-                    f"实际报表解释为 {_fmt_money(actual_value)} 元"
+                    f"按期初 #{opening.id} 字段推导应为 {_format_money(expected_value)} 元，"
+                    f"实际报表解释为 {_format_money(actual_value)} 元"
                 ),
                 handling_entry=entry,
                 key_suffix=field_key,
@@ -3800,11 +3800,11 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
             current_bank = sum(
                 (to_decimal(v) for v in ctx.bank_balance_snapshot.values()), _ZERO)
         rollforward = {
-            "opening_inventory_items_value": _fmt_money(opening_items_total),
-            "opening_inventory_unallocated_value": _fmt_money(unallocated_total),
-            "opening_bank_balance": _fmt_money(opening_bank_total),
-            "current_inventory_value": _fmt_money(current_inventory) if current_inventory is not None else None,
-            "current_bank_balance": _fmt_money(current_bank) if current_bank is not None else None,
+            "opening_inventory_items_value": _format_money(opening_items_total),
+            "opening_inventory_unallocated_value": _format_money(unallocated_total),
+            "opening_bank_balance": _format_money(opening_bank_total),
+            "current_inventory_value": _format_money(current_inventory) if current_inventory is not None else None,
+            "current_bank_balance": _format_money(current_bank) if current_bank is not None else None,
             "note": "期初叠加后续业务的逐项核对见库存成本与资金往来分项",
         }
 

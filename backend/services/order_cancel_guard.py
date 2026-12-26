@@ -331,7 +331,7 @@ def _ensure_no_returns(db, account_id: int, order, order_kind: str) -> None:
     raise BusinessError(code=code, data=data, action_data={"returns": records})
 
 
-def resolve_order_cancel_cash_handling(value) -> str:
+def require_order_cancel_cash_handling(value) -> str:
     """规范化并校验取消时的收付款处理口径；None/空串按默认 reject 处理。"""
     if value is None or value == "":
         return OrderCancelCashHandling.REJECT
@@ -364,7 +364,7 @@ def ensure_order_cancel_allowed(
     order_kind: "sale" | "purchase"。只读检查，不写库；拒绝时调用方事务整体回滚。
     refund 口径显式表示用户已确认实际退款，由 apply_order_cancel_cash 在取消时逐笔冲销。
     """
-    handling = resolve_order_cancel_cash_handling(cash_handling)
+    handling = require_order_cancel_cash_handling(cash_handling)
     if handling != OrderCancelCashHandling.REFUND:
         records = _active_cash_records(db, account_id, order, order_kind)
         if records:
@@ -386,7 +386,7 @@ def apply_order_cancel_cash(
     返回本次涉及的关联收付款笔数（refund 时为冲销前仍有效的笔数）。
     与取消本身同事务：后续任一步失败整体回滚，不留半笔记录。
     """
-    handling = resolve_order_cancel_cash_handling(cash_handling)
+    handling = require_order_cancel_cash_handling(cash_handling)
     ensure_order_cancel_allowed(db, account_id, order, order_kind, handling)
     active_count = len(_active_cash_records(db, account_id, order, order_kind))
     if handling != OrderCancelCashHandling.REFUND or active_count == 0:
