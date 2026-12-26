@@ -29,10 +29,8 @@ from enums import InvoiceDirection, OrderStatus, TransactionType
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from services.finance_reads import existing_ledger_id
-
-_Q2 = Decimal("0.01")
-_Q3 = Decimal("0.001")
-_Q6 = Decimal("0.000001")
+from utils import Q2
+from utils.price import MONEY_QUANT, quantum
 
 _RECEIPT_REVERSAL_RE = re.compile(r"^冲销收款 #(\d+)$")
 _PAYMENT_REVERSAL_RE = re.compile(r"^冲销付款 #(\d+)$")
@@ -96,11 +94,11 @@ _HANDLING_NOTE = (
 
 
 def _money_text(value) -> str:
-    return format(Decimal(str(value)).quantize(_Q2, rounding=ROUND_HALF_UP), "f")
+    return format(Decimal(str(value)).quantize(Q2, rounding=ROUND_HALF_UP), "f")
 
 
 def _price_text(value) -> str:
-    d = Decimal(str(value)).quantize(_Q6, rounding=ROUND_HALF_UP)
+    d = Decimal(str(value)).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
     text = format(d, "f")
     if "." not in text:
         return text + ".00"
@@ -112,7 +110,7 @@ def _price_text(value) -> str:
 
 
 def _rate_text(value) -> str:
-    d = Decimal(str(value)).quantize(_Q3, rounding=ROUND_HALF_UP)
+    d = Decimal(str(value)).quantize(quantum(3), rounding=ROUND_HALF_UP)
     text = format(d, "f")
     if "." not in text:
         return text

@@ -23,10 +23,8 @@ from errors import BusinessError, ErrorCode
 from models import OpeningBalance, StockMove
 from models_finance import AccountMove, AccountMoveLine, AccountPeriod, LedgerAccount
 from operation_result import EntityType
-from utils import to_decimal
+from utils import Q2, to_decimal
 from utils.price import ROUND_HALF_UP
-
-Q2 = Decimal("0.01")
 
 # 期初自身凭证、期末结转/年度结转凭证不算「后续业务凭证」：
 # 期初重建要冲红的是期初自己；结转凭证的影响由「已月结期间」单独判定。

@@ -17,7 +17,7 @@ import errors
 from errors import BusinessError, ErrorCode
 from enums import derive_flow_category, flow_business_kind_for_counter_account
 from lineage import writes
-from utils import to_decimal
+from utils import Q2, to_decimal
 from utils.price import ROUND_HALF_UP
 from account_codes import (
     BANK_DEPOSITS, CHART_OF_ACCOUNTS, account_code_exists, ACCOUNTS_PAYABLE,
@@ -173,7 +173,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
             ).order_by(models.BankAccount.id.asc()).all()
             pre_bank_balances = {
                 account_row.id: to_decimal(account_row.balance_l4).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    Q2, rounding=ROUND_HALF_UP)
                 for account_row in bank_accounts
             }
             state = collect_rebuild_state(
@@ -224,7 +224,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
                     main_bank = bank_accounts[0]
                     main_bank.balance_l4 = (
                         to_decimal(main_bank.balance_l4) - to_decimal(old.bank_balance_l1)
-                    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    ).quantize(Q2, rounding=ROUND_HALF_UP)
                 old.is_reversed = True
                 db.flush()
 
@@ -294,7 +294,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 models.BankAccount.account_id == cmd.account_id,
             ).order_by(models.BankAccount.id.asc()).first()
             if bank_account:
-                bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) + bank_balance_val).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) + bank_balance_val).quantize(Q2, rounding=ROUND_HALF_UP)
             else:
                 # 没有银行账户时记录日志（不影响期初余额过账本身）
                 import logging
@@ -307,9 +307,9 @@ class CreateOpeningBalanceHandler(CommandHandler):
         # 6. 重建后复核：总账、逐户银行、逐商品库存任一不一致都拒绝落库（事务回滚）
         if rebuild_mode:
             from services.opening_balance_rebuild import ledger_net_for_code, verify_rebuild_result
-            new_bank = to_decimal(cmd.bank_balance).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            new_bank = to_decimal(cmd.bank_balance).quantize(Q2, rounding=ROUND_HALF_UP)
             new_inventory = to_decimal(cmd.inventory_value).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP)
+                Q2, rounding=ROUND_HALF_UP)
             mismatches = verify_rebuild_result(
                 db, cmd.account_id, active_openings, opening_balance, item_plan,
                 pre_stock, pre_ledger_nets, old_bank_sum, new_bank,
@@ -318,10 +318,10 @@ class CreateOpeningBalanceHandler(CommandHandler):
             if bank_accounts:
                 expected_first = (
                     pre_bank_balances[bank_accounts[0].id] - old_bank_sum + new_bank
-                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                ).quantize(Q2, rounding=ROUND_HALF_UP)
                 for account_row in bank_accounts:
                     actual_balance = to_decimal(account_row.balance_l4).quantize(
-                        Decimal("0.01"), rounding=ROUND_HALF_UP)
+                        Q2, rounding=ROUND_HALF_UP)
                     expected_balance = (
                         expected_first if account_row.id == bank_accounts[0].id
                         else pre_bank_balances[account_row.id]
@@ -336,9 +336,9 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 ledger_1002 = ledger_net_for_code(db, cmd.account_id, BANK_DEPOSITS)
                 bank_total = sum(
                     (to_decimal(account_row.balance_l4).quantize(
-                        Decimal("0.01"), rounding=ROUND_HALF_UP) for account_row in bank_accounts),
+                        Q2, rounding=ROUND_HALF_UP) for account_row in bank_accounts),
                     Decimal("0"),
-                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                ).quantize(Q2, rounding=ROUND_HALF_UP)
                 if bank_total != ledger_1002:
                     mismatches.append({
                         "kind": "bank",

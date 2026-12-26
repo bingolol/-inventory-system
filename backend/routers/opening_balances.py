@@ -12,7 +12,7 @@ from commands.finance_commands import CreateOpeningBalance
 from errors import BusinessError, ErrorCode
 from lineage import reads
 from operation_result import OperationResult, EntityType, OperationType
-from utils import to_decimal
+from utils import Q2, to_decimal
 from utils.price import ROUND_HALF_UP
 
 router = APIRouter()
@@ -93,7 +93,7 @@ def preview_opening_balance(data: schemas.OpeningBalancePreviewRequest, account_
         models.BankAccount.account_id == account_id,
     ).order_by(models.BankAccount.id.asc()).all()
     pre_bank_balances = {
-        row.id: to_decimal(row.balance_l4).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        row.id: to_decimal(row.balance_l4).quantize(Q2, rounding=ROUND_HALF_UP)
         for row in bank_accounts
     }
     return preview_opening_correction(db, account_id, cmd, bank_accounts, pre_bank_balances)
