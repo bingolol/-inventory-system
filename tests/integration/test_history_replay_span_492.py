@@ -45,7 +45,7 @@ class TestReplayMonthSpan:
             data = _replay(client, month, month)
             assert len(data["months"]) == 1, month
             assert data["months"][0]["month"] == month
-            assert data["months"][0]["status"] in ("passed", "needs_review")
+            assert data["months"][0]["status"] == "needs_review", data["months"][0]["status"]
             assert data["months"][0]["summary"]["active_differences"] == 0
             assert data["months"][0]["summary"]["balance_differences"] == 0
 

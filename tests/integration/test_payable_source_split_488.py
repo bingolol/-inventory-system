@@ -161,7 +161,8 @@ class TestPayableSourceSplit:
         assert preview.json()["can_close"] is False
         closed = client.post("/api/finance/month-close", headers=_h(),
                              json={"period": "2026-07", "require_confirm": True})
-        assert closed.status_code in (400, 409, 422), closed.text
+        assert closed.status_code == 422, closed.text
+        assert "VALIDATION_ERROR" in closed.text
         assert expense_id is not None
 
     def test_费用付款也按其他来源列出且采购核对照常(self, client, db):

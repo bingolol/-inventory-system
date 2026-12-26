@@ -77,7 +77,7 @@ class TestPrivateAdvanceOrderVoucher:
         voucher = _voucher_items(data)
         assert len(voucher) == 1, voucher
         assert Decimal(voucher[0]["expected_value"]) == Decimal("100.00")
-        assert Decimal(voucher[0]["actual_value"] or "0") == Decimal("0.00")
+        assert voucher[0]["actual_value"] == "0.00", voucher[0]["actual_value"]
         assert Decimal(voucher[0]["difference_amount"]) == Decimal("100.00")
         assert "2241" in voucher[0]["basis"], voucher[0]["basis"]
         assert data["status"] == "differences_found"
@@ -91,7 +91,7 @@ class TestPrivateAdvanceOrderVoucher:
         voucher = _voucher_items(data)
         assert len(voucher) == 1, voucher
         assert Decimal(voucher[0]["expected_value"]) == Decimal("100.00")
-        assert Decimal(voucher[0]["actual_value"] or "0") == Decimal("0.00")
+        assert voucher[0]["actual_value"] == "0.00", voucher[0]["actual_value"]
         assert "2202" in voucher[0]["basis"], voucher[0]["basis"]
 
     def test_公司付款采购回归正常(self, client, db):
