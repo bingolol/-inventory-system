@@ -446,6 +446,8 @@ def _build_orders(ctx: _Context) -> dict:
                     "object": f"{order_label} {order_no} 商品 #{row.product_id}",
                     "reason": "商品档案缺失，跳过出入库数量核对",
                     "kind": SKIP_KIND_KEY_FACT_MISSING,
+                    "categories": ["purchase_quantity" if sign > 0 else "sale_quantity"],
+                    "source_ids": [order.id],
                 })
                 continue
             if not product.track_inventory_l3:
@@ -535,7 +537,7 @@ def _build_orders(ctx: _Context) -> dict:
             else:
                 # 付款方式决定结算侧科目：个人垫付记 2241 其他应付款（往来对象为垫付人），
                 # 公司付款记 2202 应付账款（#491 / BR-24）。
-                if getattr(order, "payment_method", None) == "private_advance":
+                if order.payment_method == PaymentMethod.PRIVATE_ADVANCE:
                     side_label = "其他应付款贷方"
                     code = OTHER_PAYABLES
                 else:
@@ -2046,7 +2048,8 @@ def _payment_status_item(
     """
     total = to_decimal(order.total_price_l1)
     net = effective_order_total(
-        ctx.db, ctx.account_id, order, purchase=purchase, gross_total=total)
+        ctx.db, ctx.account_id, order, purchase=purchase, gross_total=total,
+        as_of=ctx.as_of)
     settled_label = "有效付款净额" if purchase else "有效收款净额"
     total_label = "采购单价税合计" if purchase else "订单价税合计"
     actual_label = PAYMENT_STATUS_LABELS.get(actual_status)
@@ -2399,6 +2402,8 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
         actual_by_customer[line.partner_id] += signed_by_side(
             to_decimal(line.debit_l2), to_decimal(line.credit_l2), "net")
     if unassigned_ar_count:
+        # 部分缺口：已挂客户的应收仍逐户比对，这里不声明 categories，
+        # 避免把其他客户已复核的差异一并标成未复核
         skipped.append({
             "object": "应收账款分客户核对",
             "reason": (
@@ -2458,6 +2463,7 @@ _AP_OTHER_SOURCE_LABELS = {
     "payment:expense": "费用付款",
     "payment:salary": "工资付款",
     "payment:tax": "缴税付款",
+    "payment:unknown": "付款（付款记录缺失或不在截止日范围内）",
 }
 
 
@@ -2544,8 +2550,7 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
         EntityType.OPENING_BALANCE.value,
         EntityType.REVERSE_ENTRY.value,
     }
-    # 按来源分项：采购、退货与采购付款来源独立核对；费用/资产等其他来源单列跳过清单，
-    # 不再因为存在其他来源整段跳过采购来源核对（#488）。
+    # 按来源分项：采购、退货与采购付款来源独立核对；费用/资产等其他来源单列跳过清单（#488）。
     purchase_ap_lines = []
     other_sources = defaultdict(lambda: _ZERO)
     for move, line in ap_lines:
@@ -2555,7 +2560,10 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
             source_type = original.source_type if original is not None else source_type
         if source_type == EntityType.PAYMENT.value:
             payment = ctx.payments_by_id.get(move.source_id)
-            if payment is not None and payment.payment_type != PAYMENT_TYPE_PURCHASE:
+            if payment is None:
+                # 付款记录缺失或不在截止日范围内：来源无法确认，不并入采购来源
+                source_type = "payment:unknown"
+            elif payment.payment_type != PAYMENT_TYPE_PURCHASE:
                 source_type = f"payment:{payment.payment_type}"
         if source_type in purchase_sources:
             purchase_ap_lines.append((move, line))
@@ -2673,6 +2681,8 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
         actual_by_supplier[line.partner_id] += signed_by_side(
             to_decimal(line.debit_l2), to_decimal(line.credit_l2), "credit_net")
     if unassigned_ap_count:
+        # 部分缺口：已挂供应商的应付仍逐户比对，这里不声明 categories，
+        # 避免把其他供应商已复核的差异一并标成未复核
         skipped.append({
             "object": "应付账款分供应商核对",
             "reason": (

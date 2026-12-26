@@ -7,13 +7,16 @@
 只有退货分摊记录、库存冲回流水，却找不到可追溯的退货单或红票时，
 退货金额无法核对：返回 needs_review=True，不按原单总额兜底。
 """
+from datetime import datetime, time
 from decimal import Decimal
+
+from sqlalchemy import or_
 
 import models
 from enums import InvoiceDirection
 from operation_result import EntityType
 from services.accounting_periods import get_ledger
-from utils import Q2, to_decimal
+from utils import Q2, end_of_day, to_decimal
 from utils.price import ROUND_HALF_UP
 
 
@@ -40,10 +43,12 @@ def _result(gross: Decimal, returned: Decimal, reasons: list, *, needs_review: b
 
 
 def effective_order_total(db, account_id: int, order, *, purchase: bool,
-                          gross_total: Decimal) -> dict:
+                          gross_total: Decimal, as_of=None) -> dict:
     """返回订单扣除有效退货后的应结总额；退货证据不完整时标记待核。
 
     gross_total 由调用方按各自真相源口径取原单价税合计，这里不重复兜底。
+    as_of 非空时只计截止日（含）之前的退货单、退货分摊与库存冲回流水，
+    与独立核对按截止日回看的口径一致；为 None 时按当前全量退货计算。
     """
     order_type = (EntityType.PURCHASE_ORDER.value if purchase
                   else EntityType.SALE_ORDER.value)
@@ -52,24 +57,37 @@ def effective_order_total(db, account_id: int, order, *, purchase: bool,
     doc_model = models.PurchaseReturn if purchase else models.SaleReturn
     red_direction = InvoiceDirection.IN if purchase else InvoiceDirection.OUT
     gross = _q(gross_total)
+    cutoff_dt = end_of_day(datetime.combine(as_of, time.min)) if as_of else None
 
     ledger = get_ledger(db, account_id)
     documents = []
     if ledger is not None:
-        documents = db.query(doc_model).filter(
+        doc_query = db.query(doc_model).filter(
             doc_model.ledger_id == ledger.id,
             doc_model.original_order_id == order.id,
-        ).order_by(doc_model.id).all()
-    allocations = db.query(models.ReturnAllocation).filter(
+        )
+        if cutoff_dt is not None:
+            doc_query = doc_query.filter(doc_model.return_date_l1 <= cutoff_dt)
+        documents = doc_query.order_by(doc_model.id).all()
+    alloc_query = db.query(models.ReturnAllocation).filter(
         models.ReturnAllocation.account_id == account_id,
         models.ReturnAllocation.order_type == order_type,
         models.ReturnAllocation.order_id == order.id,
-    ).order_by(models.ReturnAllocation.id).all()
-    reversal_moves = db.query(models.StockMove).filter(
+    )
+    if as_of is not None:
+        alloc_query = alloc_query.filter(models.ReturnAllocation.return_date <= as_of)
+    allocations = alloc_query.order_by(models.ReturnAllocation.id).all()
+    move_query = db.query(models.StockMove).filter(
         models.StockMove.account_id == account_id,
         models.StockMove.source_type == f"{order_type}_reversal",
         models.StockMove.ref_source_id == order.id,
-    ).order_by(models.StockMove.id).all()
+    )
+    if cutoff_dt is not None:
+        move_query = move_query.filter(or_(
+            models.StockMove.move_date_l1.is_(None),
+            models.StockMove.move_date_l1 <= cutoff_dt,
+        ))
+    reversal_moves = move_query.order_by(models.StockMove.id).all()
 
     if not documents and not allocations and not reversal_moves:
         return _result(gross, Decimal("0.00"), [], needs_review=False)

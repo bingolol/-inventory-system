@@ -95,9 +95,9 @@ def _sale(client, customer_id, product_id):
     return resp.json()["data"]["sale_id"]
 
 
-def _receipt(client, sale_id, bank_id, date_str="2026-06-20"):
+def _receipt(client, sale_id, bank_id, date_str="2026-06-20", amount="202.00"):
     resp = client.post("/api/receipts", json={
-        "sale_order_id": sale_id, "amount": "202.00",
+        "sale_order_id": sale_id, "amount": amount,
         "receipt_date": date_str, "receipt_method": "company",
         "bank_account_id": bank_id, "description": "虚构收款",
     }, headers=H)
@@ -173,7 +173,7 @@ class TestCutoffSettlementStatus:
 
         data = _reconcile(client, "2026-06-30")
         assert _status_items(data, "sale_order_payment_status") == []
-        assert data["status"] != "differences_found", data["status"]
+        assert data["status"] == "passed", data["status"]
         skip = next(
             row for row in data["coverage"]["skipped"]
             if "收款状态" in row["object"])
@@ -194,10 +194,35 @@ class TestCutoffSettlementStatus:
 
         data = _reconcile(client, "2026-06-30")
         assert _status_items(data, "purchase_order_payment_status") == []
-        assert data["status"] != "differences_found", data["status"]
+        assert data["status"] == "passed", data["status"]
         skip = next(
             row for row in data["coverage"]["skipped"]
             if "付款状态" in row["object"])
         assert "截止日后" in skip["reason"]
         assert skip["categories"] == ["purchase_order_payment_status"]
         assert skip["source_ids"] == [purchase_id]
+
+    def test_截止日后退货不得计入截止日应结总额(self, client, db):
+        bank_id, _ = api_create_bank_account(client, H)
+        _opening(client)
+        customer_id, _ = api_create_customer(client, H)
+        product_id = _seed_stock(client)
+        sale_id = _sale(client, customer_id, product_id)
+        _receipt(client, sale_id, bank_id, "2026-06-20", "101.00")
+        returned = client.post(f"/api/sales/{sale_id}/return", headers=H, json={
+            "return_date": "2026-07-10", "reason": "虚构退货",
+            "items": [{"product_id": product_id, "quantity": 1}],
+        })
+        assert returned.status_code == 200, returned.text
+
+        data = _reconcile(client, "2026-06-30")
+        # 截止日 6-30 应结 202、已收 101 → 应为部分收款，与当前状态不一致；
+        # 但截止日后有退货，无法还原 → 列跳过清单说明原因，不得静默显示相符
+        assert _status_items(data, "sale_order_payment_status") == []
+        skip = next(
+            row for row in data["coverage"]["skipped"]
+            if "收款状态" in row["object"])
+        assert "截止日后" in skip["reason"]
+        assert skip["categories"] == ["sale_order_payment_status"]
+        assert skip["source_ids"] == [sale_id]
+        assert data["status"] == "passed", data["status"]
