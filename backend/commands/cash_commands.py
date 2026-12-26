@@ -1402,19 +1402,25 @@ class CreatePaymentHandler(CommandHandler):
             changes=changes,success=True).to_dict()
 
 
-def _payment_reverse_date(cmd, db):
-    """付款红冲的实际入账日期：冲红记录记回原付款日期所在月。
+def _reversal_business_date(cmd, db, *, model, id_attr, date_attr, is_reversed):
+    """红冲命令的入账日期：记回原单日期所在月。
 
-    找不到原付款或已冲红时不取日期：原样重试返回首次冲红结果，不因后来月结被拒。
+    找不到原单或已冲红时不取日期：原样重试返回首次冲红结果，不因后来月结被拒。
     """
-    payment = db.query(Payment).filter(
-        Payment.id == cmd.payment_id,
-        Payment.account_id == cmd.account_id,
+    record = db.query(model).filter(
+        model.id == getattr(cmd, id_attr),
+        model.account_id == cmd.account_id,
     ).first()
-    if (payment is None or to_decimal(payment.amount_l1) <= 0
-            or payment_is_reversed(db, payment)):
+    if record is None or to_decimal(record.amount_l1) <= 0 or is_reversed(db, record):
         return None
-    return payment.payment_date_l1
+    return getattr(record, date_attr)
+
+
+def _payment_reverse_date(cmd, db):
+    return _reversal_business_date(
+        cmd, db, model=Payment, id_attr="payment_id",
+        date_attr="payment_date_l1", is_reversed=payment_is_reversed,
+    )
 
 
 @dataclass
@@ -1709,18 +1715,10 @@ class CreateReceiptHandler(CommandHandler):
 
 
 def _receipt_reverse_date(cmd, db):
-    """收款红冲的实际入账日期：冲红记录记回原收款日期所在月。
-
-    找不到原收款或已冲红时不取日期：原样重试返回首次冲红结果，不因后来月结被拒。
-    """
-    receipt = db.query(Receipt).filter(
-        Receipt.id == cmd.receipt_id,
-        Receipt.account_id == cmd.account_id,
-    ).first()
-    if (receipt is None or to_decimal(receipt.amount_l1) <= 0
-            or receipt_is_reversed(db, receipt)):
-        return None
-    return receipt.receipt_date_l1
+    return _reversal_business_date(
+        cmd, db, model=Receipt, id_attr="receipt_id",
+        date_attr="receipt_date_l1", is_reversed=receipt_is_reversed,
+    )
 
 
 @dataclass
