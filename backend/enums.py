@@ -517,6 +517,44 @@ class ReportSourceMode:
     BOTH = "both"
 
 
+class ReconciliationCheckStatus:
+    """跨单据独立核对单节结论（独立核对 / 报表页 / 月结 / 助手共用词表）。"""
+    PASSED = "passed"
+    NEEDS_REVIEW = "needs_review"
+    DIFFERENCES = "differences_found"
+
+
+class ReconciliationItemStatus:
+    """核对明细项状态：已证实差异（已证实账务错误） / 分类待确认（待核）。"""
+    DIFFERENCE = "difference"
+    PENDING_REVIEW = "pending_review"
+
+
+class ReconciliationDirection:
+    """核对差异方向：多计 / 少计。"""
+    OVERSTATED = "overstated"
+    UNDERSTATED = "understated"
+
+
+class BusinessReconciliationState:
+    """报表页/月结/助手展示的业务核对四态（有差异与待核可同时存在）。"""
+    VERIFIED_IN_SCOPE = "verified_in_scope"
+    DIFFERENCES = "differences_found"
+    NEEDS_REVIEW = "needs_review"
+    NOT_RUN = "not_run"
+
+
+class ReconciliationRowState:
+    """报表页「核对结果」其余行状态（资产负债表等式 / 月结 / 读取失败）。"""
+    BALANCED = "balanced"
+    UNBALANCED = "unbalanced"
+    INDETERMINATE = "indeterminate"
+    CLOSED = "closed"
+    READY = "ready"
+    BLOCKED = "blocked"
+    UNAVAILABLE = "unavailable"
+
+
 class EvidenceSourceType:
     """证据的录入方式：这条事实/余额是怎么录进来的，不是「来自哪张单」。
 
@@ -707,6 +745,11 @@ LABOR_ENGAGEMENT_VALUES = _enum_values(LaborEngagement)
 REPORT_SOURCE_KIND_VALUES = _enum_values(ReportSourceKind)
 RELATED_DOCUMENT_KIND_VALUES = _enum_values(RelatedDocumentKind)
 REPORT_SOURCE_MODE_VALUES = _enum_values(ReportSourceMode)
+RECONCILIATION_CHECK_STATUS_VALUES = _enum_values(ReconciliationCheckStatus)
+RECONCILIATION_ITEM_STATUS_VALUES = _enum_values(ReconciliationItemStatus)
+RECONCILIATION_DIRECTION_VALUES = _enum_values(ReconciliationDirection)
+BUSINESS_RECONCILIATION_STATE_VALUES = _enum_values(BusinessReconciliationState)
+RECONCILIATION_ROW_STATE_VALUES = _enum_values(ReconciliationRowState)
 SOURCE_REF_DOCUMENT_VALUES = tuple(item.value for item in EntityType)
 SOURCE_REF_TYPE_VALUES = SOURCE_REF_DOCUMENT_VALUES + REPORT_SOURCE_KIND_VALUES
 
@@ -964,6 +1007,64 @@ BANK_RECONCILIATION_STATE_LABELS = {
     BankReconciliationState.UNCONFIRMED: "有调节表未确认",
     BankReconciliationState.CONFIRMED: "已对账",
     BankReconciliationState.UNAVAILABLE: "读取失败",
+}
+
+# 报表页「核对结果」与独立核对的状态词表（/api/enums 下发；前端与助手只从这里取）
+RECONCILIATION_CHECK_STATUS_LABELS = {
+    ReconciliationCheckStatus.PASSED: "本次已核范围相符",
+    ReconciliationCheckStatus.NEEDS_REVIEW: "待核",
+    ReconciliationCheckStatus.DIFFERENCES: "有差异",
+}
+
+RECONCILIATION_ITEM_STATUS_LABELS = {
+    ReconciliationItemStatus.DIFFERENCE: "已证实账务错误",
+    ReconciliationItemStatus.PENDING_REVIEW: "分类待确认",
+}
+
+RECONCILIATION_DIRECTION_LABELS = {
+    ReconciliationDirection.OVERSTATED: "多计",
+    ReconciliationDirection.UNDERSTATED: "少计",
+}
+
+BUSINESS_RECONCILIATION_STATE_LABELS = {
+    BusinessReconciliationState.VERIFIED_IN_SCOPE: "本次已核范围相符",
+    BusinessReconciliationState.DIFFERENCES: "有差异",
+    BusinessReconciliationState.NEEDS_REVIEW: "待核",
+    BusinessReconciliationState.NOT_RUN: "未运行",
+}
+
+RECONCILIATION_ROW_STATE_LABELS = {
+    ReconciliationRowState.BALANCED: "平衡",
+    ReconciliationRowState.UNBALANCED: "不平衡",
+    ReconciliationRowState.INDETERMINATE: "无法判定",
+    ReconciliationRowState.CLOSED: "已月结",
+    ReconciliationRowState.READY: "可结账",
+    ReconciliationRowState.BLOCKED: "暂不能结账",
+    ReconciliationRowState.UNAVAILABLE: "读取失败",
+}
+
+# 核对结果行的配色分组（前端 stateClass 只按这里取，不在界面另写集合）
+RECONCILIATION_STATE_TONE_VALUES = {
+    "good": [
+        ReconciliationRowState.BALANCED,
+        BusinessReconciliationState.VERIFIED_IN_SCOPE,
+        BankReconciliationState.CONFIRMED,
+        ReconciliationRowState.READY,
+        ReconciliationRowState.CLOSED,
+    ],
+    "bad": [
+        ReconciliationRowState.UNBALANCED,
+        BusinessReconciliationState.DIFFERENCES,
+        BankReconciliationState.UNCONFIRMED,
+        ReconciliationRowState.BLOCKED,
+        ReconciliationRowState.UNAVAILABLE,
+    ],
+}
+
+# 明细项状态分组（前端回退按 items 过滤时用，不手写 difference / pending_review）
+RECONCILIATION_ITEM_GROUP_VALUES = {
+    "confirmed_errors": [ReconciliationItemStatus.DIFFERENCE],
+    "pending_classification": [ReconciliationItemStatus.PENDING_REVIEW],
 }
 
 # ── 增值税及附加税费申报表业务信息表（公告 2026 年第 24 号，2027-01-01 起）──
@@ -1281,6 +1382,11 @@ ENUM_LABELS = {
     "source_ref_types": SOURCE_REF_TYPE_LABELS,
     # 银行对账聚合状态（月结预检下发）：前端只按值取标签，不抄第二份状态清单
     "bank_reconciliation_state": BANK_RECONCILIATION_STATE_LABELS,
+    "reconciliation_check_status": RECONCILIATION_CHECK_STATUS_LABELS,
+    "reconciliation_item_status": RECONCILIATION_ITEM_STATUS_LABELS,
+    "reconciliation_direction": RECONCILIATION_DIRECTION_LABELS,
+    "business_reconciliation_state": BUSINESS_RECONCILIATION_STATE_LABELS,
+    "reconciliation_row_state": RECONCILIATION_ROW_STATE_LABELS,
     "recurring_amount_kind": RECURRING_AMOUNT_KIND_LABELS,
     "recurring_period_state": RECURRING_PERIOD_STATE_LABELS,
     "evidence_source_type": EVIDENCE_SOURCE_TYPE_LABELS,
@@ -1371,6 +1477,14 @@ ALL_ENUMS = {
         kind: list(values) for kind, values in INTAKE_SETTLEMENT_BY_BUSINESS_KIND.items()},
     # 银行对账聚合状态（月结预检下发）：前端只按值取标签，不抄第二份状态清单
     "bank_reconciliation_state": BANK_RECONCILIATION_STATE_VALUES,
+    # 核对结果状态词表（独立核对/报表页/月结/助手共用）：值与标签只从这里取
+    "reconciliation_check_status": RECONCILIATION_CHECK_STATUS_VALUES,
+    "reconciliation_item_status": RECONCILIATION_ITEM_STATUS_VALUES,
+    "reconciliation_direction": RECONCILIATION_DIRECTION_VALUES,
+    "business_reconciliation_state": BUSINESS_RECONCILIATION_STATE_VALUES,
+    "reconciliation_row_state": RECONCILIATION_ROW_STATE_VALUES,
+    "reconciliation_state_tone": RECONCILIATION_STATE_TONE_VALUES,
+    "reconciliation_item_groups": RECONCILIATION_ITEM_GROUP_VALUES,
     # 周期费用计划：金额性质与逐月判定状态（前端下拉与状态词只从这里取）
     "recurring_amount_kind": RECURRING_AMOUNT_KIND_VALUES,
     "recurring_period_state": RECURRING_PERIOD_STATE_VALUES,

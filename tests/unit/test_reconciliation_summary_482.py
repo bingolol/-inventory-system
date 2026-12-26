@@ -121,6 +121,28 @@ class TestBusinessCheckFourStates:
         }
 
 
+class TestEnumTruthSource:
+    def test_核对状态词表登记在enums并随枚举下发(self):
+        import enums
+
+        assert enums.ALL_ENUMS["reconciliation_check_status"] == (
+            enums.RECONCILIATION_CHECK_STATUS_VALUES)
+        assert enums.ALL_ENUMS["reconciliation_item_status"] == (
+            enums.RECONCILIATION_ITEM_STATUS_VALUES)
+        assert enums.ALL_ENUMS["business_reconciliation_state"] == (
+            enums.BUSINESS_RECONCILIATION_STATE_VALUES)
+        assert enums.ENUM_LABELS["reconciliation_item_status"] == (
+            enums.RECONCILIATION_ITEM_STATUS_LABELS)
+        assert set(enums.RECONCILIATION_STATE_TONE_VALUES["good"]) == {
+            "balanced", "verified_in_scope", "confirmed", "ready", "closed"}
+        assert set(enums.RECONCILIATION_STATE_TONE_VALUES["bad"]) == {
+            "unbalanced", "differences_found", "unconfirmed", "blocked", "unavailable"}
+        assert enums.RECONCILIATION_ITEM_GROUP_VALUES == {
+            "confirmed_errors": ["difference"],
+            "pending_classification": ["pending_review"],
+        }
+
+
 class TestCoverageAndIdentity:
     def test_覆盖范围与跳过原因原样带出(self):
         skipped = [{"section": "inventory_cost", "object": "库存明细剩余价值",

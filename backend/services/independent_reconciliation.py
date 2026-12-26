@@ -53,6 +53,10 @@ from enums import (
     OrderStatus,
     PaymentMethod,
     PaymentStatus,
+    RECONCILIATION_DIRECTION_LABELS,
+    ReconciliationCheckStatus,
+    ReconciliationDirection,
+    ReconciliationItemStatus,
     RelatedDocumentKind,
     ReportSourceMode,
     TransactionType,
@@ -102,19 +106,17 @@ SECTION_LABELS = {
     SECTION_OPENING: "期初与报表",
 }
 
-STATUS_PASSED = "passed"
-STATUS_NEEDS_REVIEW = "needs_review"
-STATUS_DIFFERENCES = "differences_found"
+# 状态/方向词表唯一入口在 enums.py（经 /api/enums 下发），这里只做别名引用
+STATUS_PASSED = ReconciliationCheckStatus.PASSED
+STATUS_NEEDS_REVIEW = ReconciliationCheckStatus.NEEDS_REVIEW
+STATUS_DIFFERENCES = ReconciliationCheckStatus.DIFFERENCES
 
-ITEM_DIFFERENCE = "difference"
-ITEM_PENDING = "pending_review"
+ITEM_DIFFERENCE = ReconciliationItemStatus.DIFFERENCE
+ITEM_PENDING = ReconciliationItemStatus.PENDING_REVIEW
 
-DIRECTION_OVERSTATED = "overstated"
-DIRECTION_UNDERSTATED = "understated"
-DIRECTION_LABELS = {
-    DIRECTION_OVERSTATED: "多计",
-    DIRECTION_UNDERSTATED: "少计",
-}
+DIRECTION_OVERSTATED = ReconciliationDirection.OVERSTATED
+DIRECTION_UNDERSTATED = ReconciliationDirection.UNDERSTATED
+DIRECTION_LABELS = RECONCILIATION_DIRECTION_LABELS
 
 ORDER_STATUS_LABELS = {
     OrderStatus.PENDING: "待处理",

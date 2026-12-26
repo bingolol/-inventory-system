@@ -157,12 +157,14 @@
 <script setup>
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
+import { useEnumsStore } from '../stores/enums'
 
 const props = defineProps({
   summary: { type: Object, default: null },
 })
 
 const router = useRouter()
+const enums = useEnumsStore()
 const checks = computed(() => (props.summary?.checks || []))
 const observation = computed(() => props.summary?.observation || null)
 const observationRules = computed(() => observation.value?.rules || [])
@@ -174,8 +176,11 @@ const pendingCountText = computed(() => {
   return count === null || count === undefined ? '未读取' : count
 })
 
-const GOOD_STATES = new Set(['balanced', 'verified_in_scope', 'confirmed', 'ready', 'closed'])
-const BAD_STATES = new Set(['unbalanced', 'differences_found', 'unconfirmed', 'blocked', 'unavailable'])
+// 状态词表与配色分组唯一出处 backend/enums.py（经 /api/enums 下发），界面不抄第二份清单
+const stateTone = computed(() => enums.getValues('reconciliation_state_tone') || {})
+const goodStates = computed(() => new Set(stateTone.value.good || []))
+const badStates = computed(() => new Set(stateTone.value.bad || []))
+const itemGroups = computed(() => enums.getValues('reconciliation_item_groups') || {})
 
 function stateText(row) {
   if (row.key === 'business_reconciliation' && Array.isArray(row.state_labels) && row.state_labels.length > 1) {
@@ -185,8 +190,8 @@ function stateText(row) {
 }
 
 function stateClass(row) {
-  if (GOOD_STATES.has(row.state)) return 'ok'
-  if (BAD_STATES.has(row.state)) return 'bad'
+  if (goodStates.value.has(row.state)) return 'ok'
+  if (badStates.value.has(row.state)) return 'bad'
   return 'warn'
 }
 
@@ -209,12 +214,14 @@ function verificationNote(row) {
 
 function confirmedErrors(row) {
   if (Array.isArray(row.confirmed_errors)) return row.confirmed_errors
-  return (row.items || []).filter(item => item.status === 'difference')
+  const statuses = itemGroups.value.confirmed_errors || []
+  return (row.items || []).filter(item => statuses.includes(item.status))
 }
 
 function pendingClassification(row) {
   if (Array.isArray(row.pending_classification)) return row.pending_classification
-  return (row.items || []).filter(item => item.status === 'pending_review')
+  const statuses = itemGroups.value.pending_classification || []
+  return (row.items || []).filter(item => statuses.includes(item.status))
 }
 
 function historyErrors(row) {

@@ -21,7 +21,15 @@ from __future__ import annotations
 from datetime import date as date_cls, datetime
 from typing import Any, Optional
 
-from enums import BANK_RECONCILIATION_STATE_LABELS, BankReconciliationState
+from enums import (
+    BANK_RECONCILIATION_STATE_LABELS,
+    BUSINESS_RECONCILIATION_STATE_LABELS,
+    RECONCILIATION_ROW_STATE_LABELS,
+    BankReconciliationState,
+    BusinessReconciliationState,
+    ReconciliationItemStatus,
+    ReconciliationRowState,
+)
 from errors import BusinessError
 from lineage import reads
 from models import BankAccount, Inventory
@@ -39,17 +47,13 @@ from services.observation_period import (
     observation_view,
 )
 
-BUSINESS_STATE_VERIFIED_IN_SCOPE = "verified_in_scope"
-BUSINESS_STATE_DIFFERENCES = "differences_found"
-BUSINESS_STATE_NEEDS_REVIEW = "needs_review"
-BUSINESS_STATE_NOT_RUN = "not_run"
+# 业务核对四态词表唯一入口在 enums.py（经 /api/enums 下发），这里只做别名引用
+BUSINESS_STATE_VERIFIED_IN_SCOPE = BusinessReconciliationState.VERIFIED_IN_SCOPE
+BUSINESS_STATE_DIFFERENCES = BusinessReconciliationState.DIFFERENCES
+BUSINESS_STATE_NEEDS_REVIEW = BusinessReconciliationState.NEEDS_REVIEW
+BUSINESS_STATE_NOT_RUN = BusinessReconciliationState.NOT_RUN
 
-BUSINESS_STATE_LABELS = {
-    BUSINESS_STATE_VERIFIED_IN_SCOPE: "本次已核范围相符",
-    BUSINESS_STATE_DIFFERENCES: "有差异",
-    BUSINESS_STATE_NEEDS_REVIEW: "待核",
-    BUSINESS_STATE_NOT_RUN: "未运行",
-}
+BUSINESS_STATE_LABELS = BUSINESS_RECONCILIATION_STATE_LABELS
 
 EQUATION_BOUNDARY = (
     "资产负债表等式成立只证明同一总账的两种算法复算一致，标 self_evident，"
@@ -90,13 +94,14 @@ def equation_check_view(check_result: dict) -> dict:
     valid = check_result.get("valid")
     missing_fields = list(check_result.get("missing_fields") or [])
     if valid is True:
-        state, state_label = "balanced", "平衡"
+        state = ReconciliationRowState.BALANCED
     elif valid is False and missing_fields:
-        state, state_label = "indeterminate", "无法判定"
+        state = ReconciliationRowState.INDETERMINATE
     elif valid is False:
-        state, state_label = "unbalanced", "不平衡"
+        state = ReconciliationRowState.UNBALANCED
     else:
-        state, state_label = "unavailable", "读取失败"
+        state = ReconciliationRowState.UNAVAILABLE
+    state_label = RECONCILIATION_ROW_STATE_LABELS[state]
 
     ai_instruction = check_result.get("ai_instruction")
     if valid is True:
@@ -140,7 +145,8 @@ def _enrich_history(rows: Optional[list]) -> list:
         enriched = dict(row)
         if not enriched.get("blocking_condition"):
             condition = classify_item_condition(
-                {**enriched, "status": "difference"}) or CONDITION_UNEXPLAINED_DIFFERENCE
+                {**enriched, "status": ReconciliationItemStatus.DIFFERENCE}
+            ) or CONDITION_UNEXPLAINED_DIFFERENCE
             enriched["blocking_condition"] = condition
             enriched["blocking_condition_label"] = CONDITION_LABELS[condition]
         enriched_rows.append(enriched)
@@ -209,16 +215,21 @@ def business_check_view(reconcile_result: Optional[dict], *,
         }
 
     items = list(reconcile_result.get("items") or [])
-    differences = sum(1 for item in items if item.get("status") == "difference")
-    pending = sum(1 for item in items if item.get("status") == "pending_review")
+    differences = sum(
+        1 for item in items
+        if item.get("status") == ReconciliationItemStatus.DIFFERENCE)
+    pending = sum(
+        1 for item in items
+        if item.get("status") == ReconciliationItemStatus.PENDING_REVIEW)
     summary = dict(reconcile_result.get("summary") or {})
 
     confirmed_errors = [
         _enrich_confirmed(item) for item in items
-        if item.get("status") == "difference"
+        if item.get("status") == ReconciliationItemStatus.DIFFERENCE
     ]
     pending_classification = [
-        item for item in items if item.get("status") == "pending_review"
+        item for item in items
+        if item.get("status") == ReconciliationItemStatus.PENDING_REVIEW
     ]
     history_rows = _enrich_history(history_errors)
     if history_error:
@@ -374,11 +385,12 @@ def month_end_view(preview_core: dict) -> dict:
     can_close = bool(preview_core.get("can_close"))
     blockers = list(preview_core.get("blockers") or [])
     if closed:
-        state, state_label = "closed", "已月结"
+        state = ReconciliationRowState.CLOSED
     elif can_close:
-        state, state_label = "ready", "可结账"
+        state = ReconciliationRowState.READY
     else:
-        state, state_label = "blocked", "暂不能结账"
+        state = ReconciliationRowState.BLOCKED
+    state_label = RECONCILIATION_ROW_STATE_LABELS[state]
     messages = [str(b.get("message")) for b in blockers if b.get("message")]
     note = "；".join(messages) if messages else (closed_state.get("note") or "")
     return {
@@ -405,8 +417,8 @@ def _unavailable_month_end(period: Optional[str], reason: str) -> dict:
     return {
         "key": "month_end",
         "label": "月结",
-        "state": "unavailable",
-        "state_label": "读取失败",
+        "state": ReconciliationRowState.UNAVAILABLE,
+        "state_label": RECONCILIATION_ROW_STATE_LABELS[ReconciliationRowState.UNAVAILABLE],
         "period": period,
         "can_close": None,
         "closed": None,

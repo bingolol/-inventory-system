@@ -27,6 +27,7 @@ import models
 import models_finance as mf
 from enums import InvoiceDirection, OrderStatus, TransactionType
 from errors import BusinessError, ErrorCode
+from enums import RECONCILIATION_DIRECTION_LABELS, ReconciliationDirection
 from operation_result import EntityType
 from services.finance_reads import existing_ledger_id
 from utils import Q2
@@ -40,17 +41,14 @@ ROOT_REVERSED_PAYMENT = "reversed_payment_voucher_active"
 ROOT_CANCELLED_SALE_ORDER = "cancelled_sale_order_voucher_active"
 ROOT_CANCELLED_PURCHASE_ORDER = "cancelled_purchase_order_voucher_active"
 
-DIRECTION_OVERSTATED = "overstated"
-DIRECTION_UNDERSTATED = "understated"
+DIRECTION_OVERSTATED = ReconciliationDirection.OVERSTATED
+DIRECTION_UNDERSTATED = ReconciliationDirection.UNDERSTATED
 
 _DIRECTION_LABELS = {
     DIRECTION_OVERSTATED: "总账多计",
     DIRECTION_UNDERSTATED: "总账少计",
 }
-_EFFECT_LABELS = {
-    DIRECTION_OVERSTATED: "多计",
-    DIRECTION_UNDERSTATED: "少计",
-}
+_EFFECT_LABELS = RECONCILIATION_DIRECTION_LABELS
 _ROOT_CAUSE_LABELS = {
     ROOT_REVERSED_RECEIPT: "收款已冲销，原收款凭证仍生效",
     ROOT_REVERSED_PAYMENT: "付款已冲销，原付款凭证仍生效",
