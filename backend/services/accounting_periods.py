@@ -36,7 +36,7 @@ def _month_range(value: date) -> Tuple[date, date]:
 
 
 def get_ledger(db: Session, account_id: int):
-    account = db.get(models.Account, account_id)
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
     if not account:
         return None
     return db.query(Ledger).filter(Ledger.code == account.code).first()
@@ -133,7 +133,7 @@ def reopen_period(db: Session, account_id: int, period: str) -> dict:
     from finance_integration import reverse_journal
 
     validate_period(period)
-    account = db.get(models.Account, account_id)
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
     if account is None:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={"account_id": account_id})
     ledger = get_ledger(db, account_id)

@@ -101,7 +101,10 @@ def effective_order_total(db, account_id: int, order, *, purchase: bool,
             if alloc.return_id in red_ids:
                 continue
             red_ids.add(alloc.return_id)
-            invoice = db.get(models.Invoice, alloc.return_id)
+            invoice = db.query(models.Invoice).filter(
+                models.Invoice.id == alloc.return_id,
+                models.Invoice.account_id == account_id,
+            ).first()
             if (invoice is None or not invoice.is_red_invoice
                     or invoice.direction != red_direction
                     or invoice.amount_with_tax_l1 is None):

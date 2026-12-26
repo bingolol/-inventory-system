@@ -216,7 +216,7 @@ def _return_totals(order, order_kind: str, documents, allocations, reversal_move
     return sum(original.values(), Decimal("0")), returned_total
 
 
-def _return_records(db, order_kind: str, documents, allocations, reversal_moves):
+def _return_records(db, account_id: int, order_kind: str, documents, allocations, reversal_moves):
     """把退货证据整理成可回查的记录列表（类型、主键、单号、日期、数量、金额）。"""
     records = []
     if order_kind == "sale":
@@ -251,17 +251,24 @@ def _return_records(db, order_kind: str, documents, allocations, reversal_moves)
         if row.return_type == EntityType.INVOICE.value:
             invoice_qty[row.return_id] += to_decimal(row.quantity)
     for invoice_id in sorted(invoice_qty):
-        invoice = db.get(models.Invoice, invoice_id)
-        records.append({
+        invoice = db.query(models.Invoice).filter(
+            models.Invoice.id == invoice_id,
+            models.Invoice.account_id == account_id,
+        ).first()
+        record = {
             "kind": EntityType.INVOICE.value,
             "kind_label": "红字发票",
             "id": invoice_id,
-            "no": invoice.invoice_no if invoice is not None else "",
-            "date": _day((invoice.booked_date_l1 or invoice.issue_date_l1)
-                         if invoice is not None else None),
+            # 红字发票日期只取入账日期（记账真相源），缺值保持 None，不换用开票日期顶替
+            "no": invoice.invoice_no if invoice is not None else None,
+            "date": _day(invoice.booked_date_l1) if invoice is not None else None,
             "quantity": int(invoice_qty[invoice_id]),
             "amount": None,
-        })
+        }
+        if invoice is None:
+            record["missing"] = True
+            record["missing_reason"] = f"红字发票 #{invoice_id} 不存在或不属于当前账本"
+        records.append(record)
     if not records and allocations:
         records.append({
             "kind": RelatedDocumentKind.RETURN_ALLOCATION,
@@ -289,7 +296,9 @@ def _return_records(db, order_kind: str, documents, allocations, reversal_moves)
 def _return_record_text(record: dict) -> str:
     name = (f"{record['kind_label']} {record['no']}" if record["no"]
             else f"{record['kind_label']} #{record['id']}")
-    detail = [record["date"], f"{record['quantity']} 件"]
+    if record.get("missing"):
+        name = f"{name}（缺失）"
+    detail = [record["date"] or "日期未知", f"{record['quantity']} 件"]
     if record["amount"] is not None:
         detail.append(f"{record['amount']} 元")
     return f"{name}（{'，'.join(detail)}）"
@@ -303,7 +312,8 @@ def _ensure_no_returns(db, account_id: int, order, order_kind: str) -> None:
     original_total, returned_total = _return_totals(
         order, order_kind, documents, allocations, reversal_moves)
     remaining_total = original_total - returned_total
-    records = _return_records(db, order_kind, documents, allocations, reversal_moves)
+    records = _return_records(
+        db, account_id, order_kind, documents, allocations, reversal_moves)
     data = {
         "order_type": "销售单" if order_kind == "sale" else "采购单",
         "order_id": order.id,

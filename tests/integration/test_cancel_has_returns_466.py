@@ -319,7 +319,29 @@ class TestSaleCancelWithReturns:
         assert record["no"] == red_no
         assert record["quantity"] == 2
         assert "红字发票" in error["message"]
+        db.expire_all()
+        red_invoice = db.get(models.Invoice, red_id)
+        # 日期取红冲实际记账日期（booked_date_l1），不换用开票日期顶替
+        assert record["date"] == red_invoice.booked_date_l1.strftime("%Y-%m-%d")
+        assert record.get("missing") is not True
         assert _snapshot(db) == before
+
+    def test_红字发票缺失时落显式缺口不输出空单号(self, db):
+        from services.order_cancel_guard import _return_records, _return_record_text
+
+        class _Alloc:
+            return_type = "invoice"
+            return_id = 999999
+            quantity = 2
+
+        records = _return_records(db, get_account_id(), "sale", [], [_Alloc()], [])
+        assert records[0]["kind"] == "invoice"
+        assert records[0]["no"] is None
+        assert records[0]["missing"] is True
+        assert "红字发票 #999999" in records[0]["missing_reason"]
+        assert records[0]["date"] is None
+        text = _return_record_text(records[0])
+        assert "（缺失）" in text and "日期未知" in text
 
 
 class TestPurchaseCancelWithReturns:

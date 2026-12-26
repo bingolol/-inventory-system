@@ -335,13 +335,16 @@ def _cash_record_view(record, kind: str, reversal, original_tx, reversal_tx) -> 
     return view
 
 
-def _sale_lines(db, order_id: int) -> list:
+def _sale_lines(db, account_id: int, order_id: int) -> list:
     rows = db.query(models.SaleItem).filter(
         models.SaleItem.order_id == order_id,
     ).order_by(models.SaleItem.id).all()
     lines = []
     for item in rows:
-        product = db.get(models.Product, item.product_id)
+        product = db.query(models.Product).filter(
+            models.Product.id == item.product_id,
+            models.Product.account_id == account_id,
+        ).first()
         lines.append({
             "id": item.id,
             "product_id": item.product_id,
@@ -358,13 +361,16 @@ def _sale_lines(db, order_id: int) -> list:
     return lines
 
 
-def _purchase_lines(db, order_id: int) -> list:
+def _purchase_lines(db, account_id: int, order_id: int) -> list:
     rows = db.query(models.PurchaseItem).filter(
         models.PurchaseItem.order_id == order_id,
     ).order_by(models.PurchaseItem.id).all()
     lines = []
     for item in rows:
-        product = db.get(models.Product, item.product_id)
+        product = db.query(models.Product).filter(
+            models.Product.id == item.product_id,
+            models.Product.account_id == account_id,
+        ).first()
         lines.append({
             "id": item.id,
             "product_id": item.product_id,
@@ -395,7 +401,7 @@ def _order_document_view(db, order, kind: str) -> dict:
             "status": order.status,
             "status_label": "已取消" if order.status == OrderStatus.CANCELLED else order.status,
             "found": True,
-            "lines": _sale_lines(db, order.id),
+            "lines": _sale_lines(db, order.account_id, order.id),
             "route": "/sales-customers",
             "route_label": "销售开单 → 销售记录",
         }
@@ -408,7 +414,7 @@ def _order_document_view(db, order, kind: str) -> dict:
         "status": order.status,
         "status_label": "已取消" if order.status == OrderStatus.CANCELLED else order.status,
         "found": True,
-        "lines": _purchase_lines(db, order.id),
+        "lines": _purchase_lines(db, order.account_id, order.id),
         "route": f"/supply-chain?tab=purchases&order={order.id}",
         "route_label": f"采购入库 → 采购记录 → 采购单 #{order.id}",
     }
@@ -440,25 +446,31 @@ def _cash_self_document_view(record, kind: str) -> dict:
 def _resolve_order_for_receipt(db, account_id: int, receipt):
     """收款 → 原销售单（直挂订单，或经挂票的 related_order_type=sale_order）。"""
     if receipt.settled_entity_type == EntityType.SALE_ORDER.value and receipt.settled_entity_id:
-        order = db.get(models.SaleOrder, receipt.settled_entity_id)
-        if order is not None and order.account_id == account_id:
-            return order
+        return db.query(models.SaleOrder).filter(
+            models.SaleOrder.id == receipt.settled_entity_id,
+            models.SaleOrder.account_id == account_id,
+        ).first()
     if receipt.settled_entity_type == EntityType.INVOICE.value and receipt.settled_entity_id:
-        invoice = db.get(models.Invoice, receipt.settled_entity_id)
-        if (invoice is not None and invoice.account_id == account_id
+        invoice = db.query(models.Invoice).filter(
+            models.Invoice.id == receipt.settled_entity_id,
+            models.Invoice.account_id == account_id,
+        ).first()
+        if (invoice is not None
                 and invoice.related_order_type == EntityType.SALE_ORDER.value
                 and invoice.related_order_id):
-            order = db.get(models.SaleOrder, invoice.related_order_id)
-            if order is not None and order.account_id == account_id:
-                return order
+            return db.query(models.SaleOrder).filter(
+                models.SaleOrder.id == invoice.related_order_id,
+                models.SaleOrder.account_id == account_id,
+            ).first()
     return None
 
 
 def _resolve_order_for_payment(db, account_id: int, payment):
     if payment.settled_entity_type == EntityType.PURCHASE_ORDER.value and payment.settled_entity_id:
-        order = db.get(models.PurchaseOrder, payment.settled_entity_id)
-        if order is not None and order.account_id == account_id:
-            return order
+        return db.query(models.PurchaseOrder).filter(
+            models.PurchaseOrder.id == payment.settled_entity_id,
+            models.PurchaseOrder.account_id == account_id,
+        ).first()
     return None
 
 
@@ -665,10 +677,10 @@ def _parse_original_id(description: Optional[str], pattern) -> Optional[int]:
 def _bank_tx_by_id(db, account_id: int, tx_id: Optional[int]):
     if not tx_id:
         return None
-    row = db.get(models.BankTransaction, tx_id)
-    if row is None or row.account_id != account_id:
-        return None
-    return row
+    return db.query(models.BankTransaction).filter(
+        models.BankTransaction.id == tx_id,
+        models.BankTransaction.account_id == account_id,
+    ).first()
 
 
 def _reversal_for_record(record, mirrors_by_original: dict):
@@ -703,7 +715,7 @@ def _cash_views_for_record(db, account_id: int, record, kind: str, mirrors_by_or
 def missed_reversal_check(db: Session, account_id: int) -> dict:
     """漏冲只读检查入口（GET /api/accounting/missed-reversals 与月结共用）。"""
     ledger_id = existing_ledger_id(db, account_id)
-    account = db.get(models.Account, account_id)
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
     ledger_view = {
         "account_id": account_id,
         "account_name": account.name if account is not None else None,
