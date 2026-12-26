@@ -48,6 +48,25 @@ def test_third_writing_of_source_types_is_gone_from_the_vocabulary():
     assert SourceRef.of(ReportSourceKind.ACCOUNT_MOVE, 1) is not None
 
 
+def test_related_document_kinds_are_registered_but_stay_out_of_source_ref_vocabulary():
+    """核对/更正结果里的关联对象摘要种类登记在 enums，但不并入来源引用词汇表。"""
+    from enums import RELATED_DOCUMENT_KIND_VALUES, RelatedDocumentKind
+
+    assert set(RELATED_DOCUMENT_KIND_VALUES) == {
+        'ledger', 'voucher', 'bank_account', 'bank_transaction',
+        'stock_move', 'cash_flow_transaction', 'return_allocation', 'stock_reversal',
+    }
+    assert set(RELATED_DOCUMENT_KIND_VALUES) == {
+        RelatedDocumentKind.LEDGER, RelatedDocumentKind.VOUCHER,
+        RelatedDocumentKind.BANK_ACCOUNT, RelatedDocumentKind.BANK_TRANSACTION,
+        RelatedDocumentKind.STOCK_MOVE, RelatedDocumentKind.CASH_FLOW_TRANSACTION,
+        RelatedDocumentKind.RETURN_ALLOCATION, RelatedDocumentKind.STOCK_REVERSAL,
+    }
+    assert not set(RELATED_DOCUMENT_KIND_VALUES) & set(SOURCE_REF_TYPE_VALUES)
+    for kind in RELATED_DOCUMENT_KIND_VALUES:
+        assert SourceRef.of(kind, 1) is None
+
+
 def test_source_type_labels_have_one_owner():
     """标签只有一张表：后端函数、/api/enums 下发的是 enums 里同一对象，抄本即红。"""
     from services.report_labels import source_type_label

@@ -53,6 +53,7 @@ from enums import (
     OrderStatus,
     PaymentMethod,
     PaymentStatus,
+    RelatedDocumentKind,
     ReportSourceMode,
     TransactionType,
 )
@@ -417,7 +418,7 @@ def _opening_doc(opening) -> dict:
 
 def _bank_account_doc(bank_account) -> dict:
     return {
-        "kind": "bank_account",
+        "kind": RelatedDocumentKind.BANK_ACCOUNT,
         "kind_label": "银行账户",
         "id": bank_account.id,
         "no": bank_account.bank_name,
@@ -433,7 +434,7 @@ def _bank_account_doc(bank_account) -> dict:
 
 def _ledger_doc(ledger_id: int, account) -> dict:
     return {
-        "kind": "ledger",
+        "kind": RelatedDocumentKind.LEDGER,
         "kind_label": "总账",
         "id": ledger_id,
         "no": account.name,
@@ -451,7 +452,8 @@ def _voucher_view(move, lines: list, account_codes: dict) -> dict:
     debit = sum((to_decimal(line.debit_l2) for line in lines), _ZERO)
     credit = sum((to_decimal(line.credit_l2) for line in lines), _ZERO)
     return {
-        "kind": EntityType.INVOICE.value if move.source_type == EntityType.INVOICE.value else "voucher",
+        "kind": (EntityType.INVOICE.value if move.source_type == EntityType.INVOICE.value
+                 else RelatedDocumentKind.VOUCHER),
         "id": move.id,
         "name": move.name,
         "date": _iso_date(move.date_l1),
@@ -803,7 +805,7 @@ def _build_orders(ctx: _Context) -> dict:
             moves = actual_moves_by_product.get(product_id, [])
             related = [
                 {
-                    "kind": "stock_move",
+                    "kind": RelatedDocumentKind.STOCK_MOVE,
                     "id": move.id,
                     "date": _iso_date(move.move_date_l1),
                     "quantity": _fmt_qty(move.quantity_l1),
@@ -1373,7 +1375,7 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
                 source_document=doc,
                 related_transactions=[
                     {
-                        "kind": "stock_move", "id": m.id,
+                        "kind": RelatedDocumentKind.STOCK_MOVE, "id": m.id,
                         "date": _iso_date(m.move_date_l1),
                         "quantity": _fmt_qty(m.quantity_l1),
                         "total_cost": _fmt_money(m.total_cost_l2),
@@ -1532,7 +1534,7 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
                 source_document=doc,
                 related_transactions=[
                     {
-                        "kind": "stock_move", "id": m.id,
+                        "kind": RelatedDocumentKind.STOCK_MOVE, "id": m.id,
                         "date": _iso_date(m.move_date_l1),
                         "quantity": _fmt_qty(m.quantity_l1),
                         "total_cost": _fmt_money(m.total_cost_l2),
@@ -1736,7 +1738,7 @@ def _check_bank_flow(ctx: _Context, *, doc, expected_type: str, expected_amount:
                 earliest_date=doc_view["date"],
                 source_document=doc_view,
                 related_transactions=[{
-                    "kind": "bank_transaction", "id": tx_id,
+                    "kind": RelatedDocumentKind.BANK_TRANSACTION, "id": tx_id,
                     "found": tx is not None,
                     "amount": _fmt_money(tx.amount_l1) if tx else None,
                 }],
@@ -1822,7 +1824,7 @@ def _check_bank_flow(ctx: _Context, *, doc, expected_type: str, expected_amount:
         earliest_date=doc_view["date"],
         source_document=doc_view,
         related_transactions=[{
-            "kind": "bank_transaction",
+            "kind": RelatedDocumentKind.BANK_TRANSACTION,
             "id": tx.id,
             "date": _iso_date(tx.transaction_date_l1),
             "transaction_type": tx.transaction_type,
@@ -2400,7 +2402,7 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
                 doc=doc,
                 related_transactions=[
                     {
-                        "kind": "receipt", "id": r.id,
+                        "kind": EntityType.RECEIPT.value, "id": r.id,
                         "date": _iso_date(r.receipt_date_l1),
                         "amount": _fmt_money(r.amount_l1),
                     }
@@ -2606,7 +2608,7 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
                 doc=doc,
                 related_transactions=[
                     {
-                        "kind": "payment", "id": p.id,
+                        "kind": EntityType.PAYMENT.value, "id": p.id,
                         "date": _iso_date(p.payment_date_l1),
                         "amount": _fmt_money(p.amount_l1),
                     }
@@ -3220,7 +3222,7 @@ def _build_cash_flow(
             voucher_effect = sum((_move_monetary_effect(ctx, m) for m in moves), _ZERO)
             expected = _flow_voucher_expectation(
                 kind=kind, signed_amount=signed, is_reversed=bool(flow.is_reversed))
-            txn_kind = "bank_transaction"
+            txn_kind = RelatedDocumentKind.BANK_TRANSACTION
             description = flow.description or ""
             bank_account_id = flow.bank_account_id
         else:
@@ -3250,7 +3252,7 @@ def _build_cash_flow(
                 voucher_effect = sum((_move_monetary_effect(ctx, m) for m in moves), _ZERO)
             expected = _flow_voucher_expectation(
                 kind=kind, signed_amount=signed, is_reversed=bool(flow.is_reversed))
-            txn_kind = "cash_flow_transaction"
+            txn_kind = RelatedDocumentKind.CASH_FLOW_TRANSACTION
             description = flow.description or ""
             bank_account_id = None
 

@@ -25,7 +25,12 @@ from decimal import Decimal
 from sqlalchemy.orm import selectinload
 
 import models
-from enums import InvoiceDirection, OrderCancelCashHandling, ORDER_CANCEL_CASH_HANDLING_VALUES
+from enums import (
+    InvoiceDirection,
+    OrderCancelCashHandling,
+    ORDER_CANCEL_CASH_HANDLING_VALUES,
+    RelatedDocumentKind,
+)
 from errors import BusinessError, ErrorCode, legal_values_text
 from operation_result import EntityType
 from services.accounting_periods import get_ledger
@@ -98,7 +103,7 @@ def _day(value) -> str:
 
 def _receipt_related(receipt) -> dict:
     return {
-        "kind": "receipt",
+        "kind": EntityType.RECEIPT.value,
         "kind_label": "收款",
         "id": receipt.id,
         "amount": _money(receipt.amount_l1),
@@ -111,7 +116,7 @@ def _receipt_related(receipt) -> dict:
 
 def _payment_related(payment) -> dict:
     return {
-        "kind": "payment",
+        "kind": EntityType.PAYMENT.value,
         "kind_label": "付款",
         "id": payment.id,
         "amount": _money(payment.amount_l1),
@@ -259,7 +264,7 @@ def _return_records(db, order_kind: str, documents, allocations, reversal_moves)
         })
     if not records and allocations:
         records.append({
-            "kind": "return_allocation",
+            "kind": RelatedDocumentKind.RETURN_ALLOCATION,
             "kind_label": "退货分摊记录",
             "id": allocations[0].id,
             "no": "",
@@ -269,7 +274,7 @@ def _return_records(db, order_kind: str, documents, allocations, reversal_moves)
         })
     if not records and reversal_moves:
         records.append({
-            "kind": "stock_reversal",
+            "kind": RelatedDocumentKind.STOCK_REVERSAL,
             "kind_label": "历史退货冲回流水",
             "id": reversal_moves[0].id,
             "no": "",

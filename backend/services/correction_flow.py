@@ -17,6 +17,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, Optional
 
+from enums import RelatedDocumentKind
 from errors import BusinessError, ErrorCode
 from models import BankTransaction, Payment, Receipt
 from models_finance import AccountMove
@@ -58,9 +59,9 @@ RECHECK_STATUS_LABELS = {
 
 MISSING_STATUS = "未找到"
 TRACE_ROUTES = {
-    "stock_move": ("/inventory-goods?tab=inventory", "库存流水"),
-    "bank_transaction": ("/bank-accounts", "银行流水"),
-    "cash_flow_transaction": ("/cash-flows", "现金流水"),
+    RelatedDocumentKind.STOCK_MOVE: ("/inventory-goods?tab=inventory", "库存流水"),
+    RelatedDocumentKind.BANK_TRANSACTION: ("/bank-accounts", "银行流水"),
+    RelatedDocumentKind.CASH_FLOW_TRANSACTION: ("/cash-flows", "现金流水"),
     EntityType.RECEIPT.value: ("/funds/transactions", "收款记录"),
     EntityType.PAYMENT.value: ("/funds/transactions", "付款记录"),
 }
@@ -71,8 +72,8 @@ _LINE_DOC_KINDS = frozenset({
     EntityType.PURCHASE_RETURN.value,
 })
 _AGGREGATE_DOC_KINDS = frozenset({
-    "ledger",
-    "bank_account",
+    RelatedDocumentKind.LEDGER,
+    RelatedDocumentKind.BANK_ACCOUNT,
     EntityType.CUSTOMER.value,
     EntityType.SUPPLIER.value,
 })
@@ -325,7 +326,7 @@ def _voucher_reversal_interfaces(voucher_targets: list[dict]) -> list[dict]:
             method="POST",
             path="/api/finance/journal/moves/{move_id}/reverse",
             resolved_path=f"/api/finance/journal/moves/{move_id}/reverse",
-            target={"kind": "voucher", "id": move_id, "label": label},
+            target={"kind": RelatedDocumentKind.VOUCHER, "id": move_id, "label": label},
             date_rule=DATE_RULE_ORIGINAL,
             note=(
                 "原单已冲销但原凭证仍生效：走通用凭证冲红正式接口，保留原凭证并生成"
@@ -457,7 +458,7 @@ def _formal_interfaces_for(
         reason = (
             "总账汇总差异不对应单一原单，请按清单中同期的原单差异项逐项走正式接口更正，"
             "不直接改写凭证。"
-            if kind == "ledger" else
+            if kind == RelatedDocumentKind.LEDGER else
             "该差异为账户/往来汇总层级，不对应单一可冲红原单；请按清单中的原单差异项走对应正式接口更正。"
         )
         return [_unavailable(reason)]

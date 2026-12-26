@@ -488,6 +488,25 @@ class ReportSourceKind:
     RULE = "rule"                            # 知识规则编号
 
 
+class RelatedDocumentKind:
+    """核对/更正结果里的关联对象摘要种类（展示用）：不是来源引用词汇。
+
+    source_document.kind、related_transactions[].kind、更正接口 target.kind、
+    退货证据 records[].kind 描述的是结果里附带的关联对象摘要（总账、凭证、流水等），
+    与「来自哪张单」的来源引用（EntityType 单据族 / ReportSourceKind 报表族）分属
+    两个命名空间：不并入 SOURCE_REF_TYPE_VALUES，也不进 /api/enums 的
+    source_ref_types 清单。各服务只引用本类成员，不在调用点自拼字面量。
+    """
+    LEDGER = "ledger"                                # 总账（账簿汇总）
+    VOUCHER = "voucher"                              # 记账凭证
+    BANK_ACCOUNT = "bank_account"                    # 银行账户
+    BANK_TRANSACTION = "bank_transaction"            # 银行流水
+    STOCK_MOVE = "stock_move"                        # 库存流水
+    CASH_FLOW_TRANSACTION = "cash_flow_transaction"  # 现金流水
+    RETURN_ALLOCATION = "return_allocation"          # 退货分摊记录
+    STOCK_REVERSAL = "stock_reversal"                # 历史退货冲回流水
+
+
 class ReportSourceMode:
     """报表取数口径：决定 DualSource 用哪一侧，以及正文是否为嵌套读数。
 
@@ -686,6 +705,7 @@ LABOR_ENGAGEMENT_VALUES = _enum_values(LaborEngagement)
 # 来源引用两族：单据族由 EntityType 全成员派生，报表族由 ReportSourceKind 派生。
 # 「新增一种来源」只改真相源本身，不在消费方补写清单（#203 用户故事 12）。
 REPORT_SOURCE_KIND_VALUES = _enum_values(ReportSourceKind)
+RELATED_DOCUMENT_KIND_VALUES = _enum_values(RelatedDocumentKind)
 REPORT_SOURCE_MODE_VALUES = _enum_values(ReportSourceMode)
 SOURCE_REF_DOCUMENT_VALUES = tuple(item.value for item in EntityType)
 SOURCE_REF_TYPE_VALUES = SOURCE_REF_DOCUMENT_VALUES + REPORT_SOURCE_KIND_VALUES
