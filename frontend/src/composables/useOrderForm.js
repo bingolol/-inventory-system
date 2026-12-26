@@ -99,9 +99,10 @@ export function useOrderForm(config) {
   const { addItem: addEditItem, removeItem: removeEditItem, onItemProductChange: onEditItemProductChange } = createItemActions(editForm)
 
   // ── 状态变更 ──
-  const changeStatus = async (id, status) => {
+  // payload 用于附带取消口径等字段（如 { cash_handling: 'refund' }），默认不传
+  const changeStatus = async (id, status, payload = {}) => {
     try {
-      await api.update(id, { status })
+      await api.update(id, { status, ...payload })
       ElMessage.success('状态已更新')
       onSuccess?.()
     } catch (e) {

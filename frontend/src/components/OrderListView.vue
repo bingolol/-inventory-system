@@ -115,11 +115,11 @@
             </el-popconfirm>
             <el-dropdown v-if="row.status==='pending'" style="margin-left:4px">
               <el-button size="small" link type="primary">状态<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
-              <template #dropdown><el-dropdown-menu><el-dropdown-item @click="orderForm.changeStatus(row.id,'completed')">完成</el-dropdown-item><el-dropdown-item v-if="!onCancel" @click="orderForm.changeStatus(row.id,'cancelled')">取消</el-dropdown-item></el-dropdown-menu></template>
+              <template #dropdown><el-dropdown-menu><el-dropdown-item @click="orderForm.changeStatus(row.id,'completed')">完成</el-dropdown-item><el-dropdown-item v-if="!onCancel" @click="orderForm.changeStatus(row.id,'cancelled')">取消</el-dropdown-item><el-dropdown-item v-if="!onCancel" @click="handleRefundCancel(row)">取消(已实际退款)</el-dropdown-item></el-dropdown-menu></template>
             </el-dropdown>
             <el-dropdown v-else-if="row.status==='completed' && !onCancel" style="margin-left:4px">
               <el-button size="small" link type="primary">状态<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
-              <template #dropdown><el-dropdown-menu><el-dropdown-item @click="orderForm.changeStatus(row.id,'cancelled')">取消(退回库存)</el-dropdown-item></el-dropdown-menu></template>
+              <template #dropdown><el-dropdown-menu><el-dropdown-item @click="orderForm.changeStatus(row.id,'cancelled')">取消(退回库存)</el-dropdown-item><el-dropdown-item @click="handleRefundCancel(row)">取消(已实际退款)</el-dropdown-item></el-dropdown-menu></template>
             </el-dropdown>
             <el-popconfirm v-if="row.status==='completed' && onCancel" title="确定取消此订单？（库存和凭证将自动回退）" @confirm="onCancel(row)">
               <template #reference><el-button size="small" link type="warning" style="margin-left:4px">取消</el-button></template>
@@ -213,7 +213,7 @@
 
 <script setup>
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import partnersApi from '../api/partners'
 import ordersApi from '../api/orders'
 import invoicesApi from '../api/invoices'
@@ -314,6 +314,26 @@ async function handleConfirmSuspension(row) {
   } catch (error) {
     handleError(error, { defaultMsg: '确认生效失败，请检查业务日期是否已到' })
   }
+}
+
+// 取消时显式声明「已实际退款」：仅用户确认钱已实际退回后，才带 cash_handling=refund
+// 让后端同时逐笔冲销关联收付款（BR-6）；默认取消仍走 reject 口径，不替用户推断退款。
+async function handleRefundCancel(row) {
+  const cashLabel = props.orderType === 'sale' ? '收款' : '付款'
+  try {
+    await ElMessageBox.confirm(
+      `仅当该单关联的${cashLabel}已实际退回到位时才选择。确认后系统将取消 ${row.order_no}，同时逐笔冲销关联${cashLabel}、回退库存与凭证，并保留审计轨迹。`,
+      '确认已实际退款并取消',
+      {
+        confirmButtonText: '已实际退款，取消订单',
+        cancelButtonText: '返回核对',
+        type: 'warning',
+      }
+    )
+  } catch {
+    return
+  }
+  await orderForm.changeStatus(row.id, 'cancelled', { cash_handling: 'refund' })
 }
 
 const {
