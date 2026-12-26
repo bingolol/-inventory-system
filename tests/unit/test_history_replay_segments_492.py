@@ -33,7 +33,7 @@ def _build_results(key):
 def _run(monkeypatch, db, results, *, max_months):
     _ledger(db)
     account_id = _account_id(db)
-    monkeypatch.setattr(replay_mod, "MAX_REPLAY_MONTHS", max_months)
+    monkeypatch.setattr(replay_mod, "REPLAY_SEGMENT_MONTHS", max_months)
     monkeypatch.setattr(
         replay_mod, "reconcile",
         lambda db_, account_id_, *, as_of=None, **kwargs: results[as_of],

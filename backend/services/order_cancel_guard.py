@@ -354,6 +354,28 @@ def _active_cash_records(db, account_id: int, order, order_kind: str):
     raise ValueError(f"未知订单类型: {order_kind}")
 
 
+def _ensure_write_period_open(
+    db, account_id: int, date_value, action: str, *, order_id: int | None = None,
+) -> None:
+    """实际写入月份已月结时整单拒绝（#487 / #464 期间锁）。
+
+    业务日期是真相源字段，缺失即数据异常，显式报错不静默放行。
+    """
+    if date_value is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "business_date", "action": action,
+                  "details": f"{action}缺少业务日期，无法核对写入月份是否已月结"},
+        )
+    if not is_period_closed(db, account_id, date_value):
+        return
+    label = period_label(date_value)
+    data = {"period": label, "action": action, "business_date": label}
+    if order_id is not None:
+        data["order_id"] = order_id
+    raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data=data)
+
+
 def _ensure_cancel_write_periods_open(
     db, account_id: int, order, order_kind: str, records,
 ) -> None:
@@ -365,23 +387,10 @@ def _ensure_cancel_write_periods_open(
     """
     order_date = order.sale_date_l1 if order_kind == "sale" else order.purchase_date_l1
     cash_action = "取消订单时红冲收款" if order_kind == "sale" else "取消订单时红冲付款"
-    targets = [(order_date, "取消订单")]
+    _ensure_write_period_open(db, account_id, order_date, "取消订单", order_id=order.id)
     for record in records:
         date_value = record.receipt_date_l1 if order_kind == "sale" else record.payment_date_l1
-        targets.append((date_value, cash_action))
-    for date_value, action in targets:
-        if date_value is None or not is_period_closed(db, account_id, date_value):
-            continue
-        label = period_label(date_value)
-        raise BusinessError(
-            code=ErrorCode.PERIOD_CLOSED,
-            data={
-                "period": label,
-                "action": action,
-                "business_date": label,
-                "order_id": order.id,
-            },
-        )
+        _ensure_write_period_open(db, account_id, date_value, cash_action, order_id=order.id)
 
 
 def ensure_cash_reversal_periods_open(
@@ -393,14 +402,8 @@ def ensure_cash_reversal_periods_open(
     这里在写入前核对每笔收付款的实际入账月份，避免改写已月结月份。
     """
     for record in records:
-        date_value = getattr(record, date_attr, None)
-        if date_value is None or not is_period_closed(db, account_id, date_value):
-            continue
-        period = period_label(date_value)
-        raise BusinessError(
-            code=ErrorCode.PERIOD_CLOSED,
-            data={"period": period, "action": f"红冲{label}", "business_date": period},
-        )
+        date_value = getattr(record, date_attr)
+        _ensure_write_period_open(db, account_id, date_value, f"红冲{label}")
 
 
 def ensure_order_cancel_allowed(

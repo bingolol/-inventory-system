@@ -55,7 +55,7 @@ from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 CHECK_NAME = "history_replay"
 CHECK_LABEL = "历史只读清单（按月份回放）"
 
-MAX_REPLAY_MONTHS = 60
+REPLAY_SEGMENT_MONTHS = 60
 
 LIFECYCLE_NEW = "new"
 LIFECYCLE_CARRIED_OVER = "carried_over"
@@ -643,12 +643,12 @@ def replay_history(
     bounds_list = []
     per_month_totals = []
 
-    # 按月分段计算（每段最多 MAX_REPLAY_MONTHS 个月），段间承接上月末差异与余额基线，
+    # 按月分段计算（每段最多 REPLAY_SEGMENT_MONTHS 个月），段间承接上月末差异与余额基线，
     # 结果与连续回放一致；单月月结不受账本总跨度限制（#492）。
     for position, (year, month) in enumerate(internal_range):
-        index = position % MAX_REPLAY_MONTHS
+        index = position % REPLAY_SEGMENT_MONTHS
         if index == 0:
-            segment_range = internal_range[position:position + MAX_REPLAY_MONTHS]
+            segment_range = internal_range[position:position + REPLAY_SEGMENT_MONTHS]
             bounds_list = [_month_bounds(y, m) for y, m in segment_range]
             per_month_totals, baseline_gl = _month_totals(
                 gl_rows, BALANCE_GROUPS, bounds_list)
@@ -922,7 +922,7 @@ def replay_history(
         "period": period,
         "scope": (
             "按月份回放历史账本：每月以当月末为截止日重放跨单据独立核对，"
-            "按原单定位首次异常并区分当期新增、历史结转与已更正；"
+            "按原单定位首次异常并区分当期新增、历史结转、已更正与未复核；"
             "还原当时有效的记录，不把后续月份的退款或更正倒算到上月；"
             "每月比较期初、发生额与期末；清单只读，不改业务数据与报表原值。"
         ),
@@ -942,9 +942,10 @@ def replay_history(
         "ai_instruction": (
             "观察期（试运行）只报告，不显示全量通过；清单只读，不自动修改业务数据。"
             "status=passed 只表示本次回放范围各月相符；"
-            "differences_found 表示历史月份存在已证实差异或本月存在更正影响；"
+            "differences_found 表示历史月份存在已证实差异、本月存在更正影响或存在未复核事项；"
             "needs_review 表示只有待核事项。按 anomalies 的原单入口定位首次异常，"
-            "lifecycle=new 为当期新增、carried_over 为历史结转、corrected 为已更正；"
+            "lifecycle=new 为当期新增、carried_over 为历史结转、corrected 为已更正、"
+            "unreviewed 为未复核（本期核对覆盖不足，保留上期异常不消除）；"
             "已更正的差异只在后续月份消失，不回改此前月份；真实更正走正式业务接口。"
         ),
     }

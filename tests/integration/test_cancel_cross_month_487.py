@@ -262,7 +262,8 @@ class TestOpenMonthRefundCancelStillWorks:
 
         retry = client.post(f"/api/purchases/{purchase_id}/cancel?cash_handling=refund",
                             headers=H)
-        assert retry.status_code in (409, 422), retry.text
+        assert retry.status_code == 409, retry.text
+        assert "ORDER_INVALID_STATE" in retry.text
         db.expire_all()
         assert _snapshot(db) == after_first
 
