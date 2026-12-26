@@ -37,6 +37,7 @@ from models_finance import (
     SaleReturnItem,
 )
 from operation_result import EntityType
+from services.voucher_derivation import effective_originals, is_cascade_order
 from utils import Q2, to_decimal
 from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 
@@ -384,15 +385,7 @@ def _source_moves(db: Session, ledger_id: Optional[int], source_type: str,
 
 
 def _effective_originals(moves: list) -> list:
-    reversed_ids = {
-        move.reversed_entry_id
-        for move in moves
-        if move.is_reversal and move.reversed_entry_id
-    }
-    return [
-        move for move in moves
-        if not move.is_reversal and move.id not in reversed_ids
-    ]
+    return effective_originals(moves)
 
 
 def _account_side_sum(db: Session, ledger_id: int, moves: list,
@@ -773,36 +766,7 @@ def _check_cash_flows(db: Session, account_id: Optional[int], ledger_id: Optiona
 
 
 def _is_cascade_order(db: Session, account_id: int, order, order_kind: str) -> bool:
-    reverse_type = f"{order_kind}_reversal"
-    move = db.query(models.StockMove.id).filter(
-        models.StockMove.account_id == account_id,
-        models.StockMove.source_type == reverse_type,
-        models.StockMove.ref_source_id == order.id,
-        models.StockMove.cause_source_type == EntityType.INVOICE.value,
-    ).first()
-    if move is not None:
-        return True
-    red_invoice = db.query(models.Invoice.id).filter(
-        models.Invoice.account_id == account_id,
-        models.Invoice.is_red_invoice == True,  # noqa: E712
-        models.Invoice.related_order_type == order_kind,
-        models.Invoice.related_order_id == order.id,
-    ).first()
-    if red_invoice is not None:
-        return True
-    # 无行红票只填 related_original_invoice_id 时不带订单关联：沿原票回溯到本单，
-    # 红票冲了挂在本单的原票即属级联冲红（原单状态保留，凭证与库存由级联冲回）。
-    red_original_ids = db.query(models.Invoice.related_original_invoice_id).filter(
-        models.Invoice.account_id == account_id,
-        models.Invoice.is_red_invoice == True,  # noqa: E712
-        models.Invoice.related_original_invoice_id.isnot(None),
-    )
-    return db.query(models.Invoice.id).filter(
-        models.Invoice.account_id == account_id,
-        models.Invoice.id.in_(red_original_ids),
-        models.Invoice.related_order_type == order_kind,
-        models.Invoice.related_order_id == order.id,
-    ).first() is not None
+    return is_cascade_order(db, account_id, order.id, order_kind)
 
 
 def _product_map(db: Session, product_ids) -> dict:

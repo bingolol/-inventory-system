@@ -80,6 +80,7 @@ from services.observation_period import (
 )
 from services.reconciliation_types import ReconciliationItem
 from services.return_netting import effective_order_total
+from services.voucher_derivation import detect_cascade_order_keys, effective_originals
 from services.settlement_status import derive_settlement
 from reports.cash_flow_credibility import cash_flow_credibility
 from reports.definitions.balance_sheet import BALANCE_SHEET
@@ -635,29 +636,12 @@ class _Context:
         return grouped
 
     def _detect_cascade_orders(self) -> set:
-        keys = set()
-        for move in self.stock_moves:
-            if move.cause_source_type != EntityType.INVOICE.value or not move.ref_source_id:
-                continue
-            if move.source_type == f"{EntityType.SALE_ORDER.value}_reversal":
-                keys.add((EntityType.SALE_ORDER.value, move.ref_source_id))
-            elif move.source_type == f"{EntityType.PURCHASE_ORDER.value}_reversal":
-                keys.add((EntityType.PURCHASE_ORDER.value, move.ref_source_id))
-        if self.account_id:
-            red_invoices = self.db.query(models.Invoice).filter(
-                models.Invoice.account_id == self.account_id,
-                models.Invoice.is_red_invoice == True,  # noqa: E712
-            ).all()
-            for invoice in red_invoices:
-                if invoice.related_order_type in (
-                    EntityType.SALE_ORDER.value, EntityType.PURCHASE_ORDER.value
-                ) and invoice.related_order_id:
-                    keys.add((invoice.related_order_type, invoice.related_order_id))
-        return keys
+        return detect_cascade_order_keys(
+            self.db, self.account_id, self.stock_moves)
 
     def effective_originals(self, source_type: str, source_id: int) -> list:
         rows = self.originals_by_source.get((source_type, source_id), [])
-        return [m for m in rows if m.id not in self.reversed_ids]
+        return effective_originals(rows, self.reversed_ids)
 
     def effective_settlement(self, source_type: str, source_id: int, code: str, side: str):
         """按来源生效凭证的结算侧金额：无凭证返回 None（未找到），有凭证但全被冲红返回 0。"""
