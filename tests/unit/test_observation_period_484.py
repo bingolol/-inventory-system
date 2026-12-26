@@ -190,6 +190,11 @@ class TestConditionClassification:
             notes=["流水来源未指向本单据"])
         assert classify_item_condition(wrong_source) == CONDITION_OBJECT_MISMATCH
 
+        wrong_partner = _item(
+            "order_voucher_partner", root_cause="order_voucher_partner_mismatch",
+            expected_value="垫付人", actual_value="供应商 #1")
+        assert classify_item_condition(wrong_partner) == CONDITION_OBJECT_MISMATCH
+
     def test_金额不一致归无法解释的内部差异(self):
         amount_only = _item(
             "receipt_bank_flow", root_cause="receipt_bank_flow_mismatch",

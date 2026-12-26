@@ -153,8 +153,22 @@ PAYMENT_STATUS_RANK = {
 }
 
 PAYMENT_TYPE_PURCHASE = "purchase"
+# 个人垫付凭证分录的往来对象类型，与 engine_journal 写入的 partner_type 同口径（#491）
+ADVANCER_PARTNER_TYPE = "advancer"
+PARTNER_TYPE_LABELS = {
+    ADVANCER_PARTNER_TYPE: "垫付人",
+    EntityType.SUPPLIER.value: "供应商",
+    EntityType.CUSTOMER.value: "客户",
+}
 
 
+def _partner_label(partner_type: Optional[str], partner_id) -> str:
+    if not partner_type:
+        return "未挂往来对象"
+    label = PARTNER_TYPE_LABELS.get(partner_type, partner_type)
+    if partner_id:
+        return f"{label} #{partner_id}"
+    return label
 
 
 # ── 核对上下文 ──────────────────────────────────────────────
@@ -327,6 +341,18 @@ class _Context:
         if self.originals_by_source.get((source_type, source_id)):
             return _ZERO
         return None
+
+    def effective_settlement_lines(self, source_type: str, source_id: int, code: str, side: str) -> list:
+        """按来源生效凭证在结算侧科目上的非零金额分录行。"""
+        rows = []
+        for move in self.effective_originals(source_type, source_id):
+            for line in self.lines_by_move.get(move.id, []):
+                if self.account_codes.get(line.ledger_account_id) != code:
+                    continue
+                amount = to_decimal(line.credit_l2 if side == "credit" else line.debit_l2)
+                if amount != _ZERO:
+                    rows.append(line)
+        return rows
 
     def effective_debit_total(self, source_type: str, source_id: int):
         effective = self.effective_originals(source_type, source_id)
@@ -530,16 +556,18 @@ def _build_orders(ctx: _Context) -> dict:
         # 单笔凭证金额：结算侧科目（销售看应收借方，采购看应付贷方）与源单价税合计
         if has_ledger:
             expected_amount = to_decimal(order.total_price_l1) if active else _ZERO
+            expected_partner_type = None
             if order_kind == EntityType.SALE_ORDER.value:
                 side_label = "应收借方"
                 code = ACCOUNTS_RECEIVABLE
                 actual_value = ctx.effective_settlement(order_kind, order.id, code, "debit")
             else:
-                # 付款方式决定结算侧科目：个人垫付记 2241 其他应付款（往来对象为垫付人），
-                # 公司付款记 2202 应付账款（#491 / BR-24）。
+                # 付款方式决定结算侧科目与往来对象：个人垫付记 2241 其他应付款（往来对象为
+                # 垫付人），公司付款记 2202 应付账款（往来对象为供应商）（#491 / BR-24）。
                 if order.payment_method == PaymentMethod.PRIVATE_ADVANCE:
                     side_label = "其他应付款贷方"
                     code = OTHER_PAYABLES
+                    expected_partner_type = ADVANCER_PARTNER_TYPE
                 else:
                     side_label = "应付贷方"
                     code = ACCOUNTS_PAYABLE
@@ -571,6 +599,45 @@ def _build_orders(ctx: _Context) -> dict:
             )
             if voucher_item is not None:
                 items.append(voucher_item)
+            if expected_partner_type is not None:
+                wrong_partner = [
+                    line for line in ctx.effective_settlement_lines(order_kind, order.id, code, "credit")
+                    if line.partner_type != expected_partner_type
+                ]
+                if wrong_partner:
+                    expected_partner = _partner_label(expected_partner_type, None)
+                    actual_partners = "、".join(sorted({
+                        _partner_label(line.partner_type, line.partner_id)
+                        for line in wrong_partner
+                    }))
+                    items.append(_independent_item(
+                        section=SECTION_ORDERS,
+                        category="order_voucher_partner",
+                        category_label="单据生效凭证往来对象",
+                        root_cause="order_voucher_partner_mismatch",
+                        root_cause_label=(
+                            f"按{order_label}付款方式推导的结算往来对象，"
+                            "与生效凭证分录挂的往来对象不一致"
+                        ),
+                        ledger=ctx.ledger_view,
+                        earliest_date=_iso_date(date_value),
+                        source_document=doc,
+                        related_transactions=[],
+                        related_vouchers=ctx.voucher_views(
+                            ctx.effective_originals(order_kind, order.id)),
+                        expected_value=expected_partner,
+                        actual_value=actual_partners,
+                        difference_amount=None,
+                        direction=None,
+                        basis=(
+                            f"依据{order_label} {order_no} 付款方式"
+                            f"（{ENUM_LABELS['payment_method'].get(order.payment_method, order.payment_method)}）"
+                            f"推导结算往来对象为{expected_partner}，"
+                            f"与该单已过账且未被冲红的分录（科目 {code} {side_label}）"
+                            f"所挂往来对象比较：实际为{actual_partners}"
+                        ),
+                        handling_entry=entry,
+                    ))
 
     for order in ctx.sale_orders:
         check_order(
