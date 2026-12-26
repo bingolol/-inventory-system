@@ -275,6 +275,7 @@ def collect_current_balance_history_errors(history: dict) -> list:
         condition = classify_item_condition(condition_item) or CONDITION_UNEXPLAINED_DIFFERENCE
         rows.append({
             "key": anomaly.get("key"),
+            "round": anomaly.get("round", 1),
             "section": anomaly.get("section"),
             "section_label": anomaly.get("section_label"),
             "category": anomaly.get("category"),
@@ -284,9 +285,18 @@ def collect_current_balance_history_errors(history: dict) -> list:
             "source_document": source_document,
             "first_anomaly_month": first_month,
             "first_anomaly_date": anomaly.get("first_anomaly_date"),
-            "last_seen_month": latest_month,
+            "last_confirmed_month": anomaly.get("last_confirmed_month") or last_row.get("last_confirmed_month"),
+            "last_confirmed_amount": (
+                anomaly.get("last_confirmed_amount")
+                if anomaly.get("last_confirmed_amount") is not None
+                else last_row.get("last_confirmed_amount")
+            ),
+            "current_difference_amount": anomaly.get("current_difference_amount"),
+            "last_seen_month": anomaly.get("last_seen_month") or latest_month,
             "lifecycle": last_row.get("lifecycle"),
             "lifecycle_label": last_row.get("lifecycle_label"),
+            "unreviewed_reason": anomaly.get("unreviewed_reason"),
+            "unreviewed_kind": anomaly.get("unreviewed_kind"),
             "carried_over": first_month != latest_month,
             "difference_amount": last_row.get("difference_amount"),
             "difference_direction": last_row.get("difference_direction"),
@@ -344,6 +354,13 @@ def _blocker_item(row: dict) -> dict:
         "root_cause_label": row.get("root_cause_label"),
         "difference_amount": row.get("difference_amount"),
         "difference_direction": row.get("difference_direction"),
+        "first_anomaly_month": row.get("first_anomaly_month"),
+        "last_confirmed_month": row.get("last_confirmed_month"),
+        "last_confirmed_amount": row.get("last_confirmed_amount"),
+        "current_difference_amount": row.get("current_difference_amount"),
+        "last_seen_month": row.get("last_seen_month"),
+        "lifecycle": row.get("lifecycle"),
+        "unreviewed_reason": row.get("unreviewed_reason"),
         "source_document": source_document,
         "blocking_condition": row.get("blocking_condition"),
         "blocking_condition_label": row.get("blocking_condition_label"),

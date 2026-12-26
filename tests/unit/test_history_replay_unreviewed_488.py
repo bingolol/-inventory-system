@@ -24,6 +24,17 @@ def _run(monkeypatch, db, june_result, july_result):
         db, account_id, start_month="2026-06", end_month="2026-07")
 
 
+def _run_span(monkeypatch, db, results, *, start_month="2026-06", end_month="2026-08"):
+    _ledger(db)
+    account_id = _account_id(db)
+    monkeypatch.setattr(
+        replay_mod, "reconcile",
+        lambda db_, account_id_, *, as_of=None, **kwargs: results[as_of],
+    )
+    return replay_history(
+        db, account_id, start_month=start_month, end_month=end_month)
+
+
 def test_核对被跳过时保留上期异常标未复核(monkeypatch, db):
     key = "funds:payable_by_supplier:supplier:2"
     skip_reason = "期初应付账款无供应商分户依据，只确认总账汇总层级"
@@ -82,6 +93,173 @@ def test_同范围核对正常执行差异消失仍标已更正(monkeypatch, db)
     assert anom["status"] == "corrected"
     assert anom["corrected_in_month"] == "2026-07"
     assert data["summary"]["corrected_anomalies"] == 1
+
+
+def test_连续跳过两个月仍保留旧差异且最后确认时间不变(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    skip = [{
+        "object": "应付账款分供应商核对",
+        "reason": "期初应付账款无供应商分户依据，只确认总账汇总层级",
+        "categories": ["payable_by_supplier"],
+    }]
+    results = {
+        date(2026, 5, 31): _result([], []),
+        date(2026, 6, 30): _result([_item(key)], []),
+        date(2026, 7, 31): _result([], skip),
+        date(2026, 8, 31): _result([], skip),
+    }
+    data = _run_span(monkeypatch, db, results)
+    june, july, august = data["months"]
+    assert june["items"][0]["lifecycle"] == "new"
+    assert july["items"][0]["lifecycle"] == "unreviewed"
+    august_item = august["items"][0]
+    assert august_item["key"] == key
+    assert august_item["lifecycle"] == "unreviewed"
+    assert august_item["lifecycle_label"] == "未复核"
+    assert august_item["first_anomaly_month"] == "2026-06"
+    assert august_item["last_confirmed_month"] == "2026-06"
+    assert august_item["last_confirmed_amount"] == "100.00"
+    assert august_item["current_difference_amount"] is None
+    assert august_item["last_seen_month"] == "2026-08"
+    assert august_item["difference_amount"] == "100.00"
+    assert august_item["unreviewed_reason"] == skip[0]["reason"]
+    assert august_item["unreviewed_kind"] == "skipped"
+    assert august["corrected_items"] == []
+    assert august["summary"]["unreviewed"] == 1
+    assert august["summary"]["corrected"] == 0
+    assert august["status"] == "differences_found"
+
+    anom = data["anomalies"][0]
+    assert anom["status"] == "active"
+    assert anom["corrected_in_month"] is None
+    assert [row["lifecycle"] for row in anom["months"]] == ["new", "unreviewed", "unreviewed"]
+    assert anom["last_confirmed_month"] == "2026-06"
+    assert anom["last_confirmed_amount"] == "100.00"
+    assert anom["current_difference_amount"] is None
+    assert anom["last_seen_month"] == "2026-08"
+
+
+def test_同项转为待核时保留旧差异标未复核不当作已更正(monkeypatch, db):
+    key = "inventory_cost:inventory_gl_value:ledger:1"
+    june_item = _item(key, category="inventory_gl_value", amount="20.00")
+    june_item["section"] = "inventory_cost"
+    pending = dict(june_item)
+    pending.update({
+        "status": "pending_review",
+        "is_difference": False,
+        "expected_value": None,
+        "difference_amount": None,
+        "root_cause": "inventory_gl_pending_review",
+        "root_cause_label": "存在入库成本待核的采购单，总账存货应有余额无法确定",
+    })
+    results = {
+        date(2026, 5, 31): _result([], []),
+        date(2026, 6, 30): _result([june_item], []),
+        date(2026, 7, 31): _result([pending], []),
+    }
+    data = _run_span(monkeypatch, db, results, end_month="2026-07")
+    june, july = data["months"]
+    assert june["items"][0]["lifecycle"] == "new"
+    july_item = july["items"][0]
+    assert july_item["key"] == key
+    assert july_item["lifecycle"] == "unreviewed"
+    assert july_item["unreviewed_kind"] == "pending"
+    assert "入库成本待核" in july_item["unreviewed_reason"]
+    assert july_item["difference_amount"] == "20.00"
+    assert july_item["last_confirmed_month"] == "2026-06"
+    assert july_item["last_confirmed_amount"] == "20.00"
+    assert july_item["current_difference_amount"] is None
+    assert july_item["last_seen_month"] == "2026-07"
+    assert july["corrected_items"] == []
+    assert july["summary"]["corrected"] == 0
+    assert july["summary"]["unreviewed"] == 1
+    # 普通待核仍单列，不因未复核项而消失
+    assert len(july["pending_items"]) == 1
+    anom = data["anomalies"][0]
+    assert anom["status"] == "active"
+    assert [row["lifecycle"] for row in anom["months"]] == ["new", "unreviewed"]
+
+
+def test_未复核后恢复核对仍有差异标历史结转(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    skip = [{
+        "object": "应付账款分供应商核对",
+        "reason": "期初应付账款无供应商分户依据，只确认总账汇总层级",
+        "categories": ["payable_by_supplier"],
+    }]
+    results = {
+        date(2026, 5, 31): _result([], []),
+        date(2026, 6, 30): _result([_item(key, amount="100.00")], []),
+        date(2026, 7, 31): _result([], skip),
+        date(2026, 8, 31): _result([_item(key, amount="80.00")], []),
+    }
+    data = _run_span(monkeypatch, db, results)
+    august = data["months"][2]
+    item = august["items"][0]
+    assert item["lifecycle"] == "carried_over"
+    assert item["first_anomaly_month"] == "2026-06"
+    assert item["previous_difference_amount"] == "100.00"
+    assert item["difference_amount"] == "80.00"
+    assert item["difference_changed"] is True
+    assert item["last_confirmed_month"] == "2026-08"
+    assert item["last_confirmed_amount"] == "80.00"
+    assert item["current_difference_amount"] == "80.00"
+    assert item["last_seen_month"] == "2026-08"
+    assert item["unreviewed_reason"] is None
+    assert august["corrected_items"] == []
+    anom = data["anomalies"][0]
+    assert anom["status"] == "active"
+    assert anom["last_confirmed_amount"] == "80.00"
+    assert anom["current_difference_amount"] == "80.00"
+
+
+def test_单月查询与连续回放月末未结项一致(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    skip = [{
+        "object": "应付账款分供应商核对",
+        "reason": "期初应付账款无供应商分户依据，只确认总账汇总层级",
+        "categories": ["payable_by_supplier"],
+    }]
+    results = {
+        date(2026, 5, 31): _result([], []),
+        date(2026, 6, 30): _result([_item(key)], []),
+        date(2026, 7, 31): _result([], skip),
+        date(2026, 8, 31): _result([], skip),
+    }
+    full = _run_span(monkeypatch, db, results)
+    account_id = _account_id(db)
+    db.add(replay_mod.models.OpeningBalance(account_id=account_id, date_l1=date(2026, 6, 1)))
+    db.flush()
+    single = _run_span(monkeypatch, db, results, start_month="2026-08", end_month="2026-08")
+
+    def snapshot(data):
+        last = data["months"][-1]
+        return {
+            "items": [
+                {
+                    field: item.get(field)
+                    for field in (
+                        "key", "lifecycle", "first_anomaly_month", "last_confirmed_month",
+                        "last_confirmed_amount", "current_difference_amount",
+                        "last_seen_month", "unreviewed_reason", "difference_amount",
+                    )
+                }
+                for item in last["items"]
+            ],
+            "anomalies": [
+                {
+                    field: anomaly.get(field)
+                    for field in (
+                        "key", "status", "first_anomaly_month", "last_confirmed_month",
+                        "last_confirmed_amount", "current_difference_amount", "last_seen_month",
+                    )
+                }
+                for anomaly in data["anomalies"]
+            ],
+        }
+
+    assert snapshot(single) == snapshot(full)
+    assert single["months"][0]["items"][0]["lifecycle"] == "unreviewed"
 
 
 def test_跳过项按原单限定不误伤其他原单():
