@@ -30,7 +30,7 @@ class ReconciliationItem(TypedDict, total=False):
 
 
 class ObjectEvidence(TypedDict, total=False):
-    """单次核对针对一个对象的内部结果（#496）：身份、本次结论与来源。"""
+    """单次核对针对一个对象的内部结果：身份、本次结论与来源。"""
     key: str
     account_id: int
     ledger_id: Optional[int]

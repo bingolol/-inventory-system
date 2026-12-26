@@ -1,13 +1,13 @@
-"""核对检查清单：登记每类检查的身份、覆盖范围与解除方式（#496）。
+"""核对检查清单：登记每类检查的身份、覆盖范围与解除方式。
 
 历史回放判断旧差异能否解除时只认这里登记的规则：
 - object_evidence：必须拿到同对象、同截止日、独立、范围完整的相符证据才解除；
 - verified_path：该类别既有核对路径在本次正常执行（声明已核对且未被整类跳过），
   且差异未再出现，才解除；空结果或未声明执行都不能解除。
 
-首批严格逐项解除接入：分客户应收 receivable_by_customer、总账存货 inventory_gl_value，
+严格逐项解除接入：分客户应收 receivable_by_customer、总账存货 inventory_gl_value，
 以及同构且已有逐对象独立汇总证据的分供应商应付 payable_by_supplier；
-收款凭证与现金流缺凭证两项的冲红复核在 correction_flow 按 #498 单独取证。
+收款凭证与现金流缺凭证两项的冲红复核在 correction_flow 按原凭证冲红单独取证。
 其余检查保留既有可验证路径，覆盖边界在此登记，不宣称已完成全系统逐笔验证。
 """
 from __future__ import annotations
@@ -130,7 +130,7 @@ OBJECT_EVIDENCE_CATEGORIES = frozenset(
     if mode == RELEASE_OBJECT_EVIDENCE
 )
 
-# 更正后复核（#498）按冲红证据单独取证的两项
+# 更正后复核按原凭证冲红证据单独取证的两项
 REVERSAL_RECHECK_CATEGORIES = frozenset({"receipt_voucher", "cash_flow_voucher_missing"})
 
 

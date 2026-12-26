@@ -362,6 +362,12 @@ def _evaluate_object_evidence(item: dict, result: dict, month_end: str) -> tuple
                 "相符证据缺少比较金额，未复核",
                 None,
             )
+        if str(row.get("expected")) != str(row.get("actual")):
+            return (
+                UNREVIEWED_KIND_CONFLICT,
+                "相符证据的应有值与实际值不一致，未复核",
+                None,
+            )
         return ("matched", None, row)
     reason = row.get("reason") or _EVIDENCE_UNREVIEWED_REASONS.get(
         outcome, "本次核对未给出相符结论，未复核")
@@ -405,6 +411,8 @@ def _matched_balance_evidence(
         and row.get("evidence_identity") == "independent"
         and (row.get("scope") or "").strip()
         and row.get("expected") is not None
+        and row.get("actual") is not None
+        and str(row.get("expected")) == str(row.get("actual"))
     ]
     if month_end is not None:
         rows = [row for row in rows if row.get("as_of") == month_end]

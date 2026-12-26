@@ -1,6 +1,8 @@
 """#492 历史回放按月分段：分段结果与连续回放一致，跨段更正正确衔接。"""
 import calendar
-from datetime import date
+from datetime import date, timedelta
+
+from sqlalchemy import event
 
 from services import history_replay as replay_mod
 from services.history_replay import replay_history
@@ -119,3 +121,47 @@ def test_跨段持续差异保持历史结转(monkeypatch, db):
     assert item["first_anomaly_month"] == "2021-06"
     assert boundary["summary"]["new"] == 0
     assert data["anomalies"][0]["status"] == "active"
+
+
+def _results_for(start_year, start_month, end_year, end_month, keys):
+    months = _month_ends(start_year, start_month, end_year, end_month)
+    baseline = date(months[0][0], months[0][1], 1) - timedelta(days=1)
+    results = {baseline: _result([], [])}
+    for _year, _month, month_end in months:
+        results[month_end] = _result([_item(key) for key in keys], [])
+    return results
+
+
+def test_回放查询次数不随月份跨度与同月旧错条数增长(monkeypatch, db):
+    _ledger(db)
+    account_id = _account_id(db)
+    engine = db.get_bind()
+
+    def measure(results, start_month, end_month):
+        monkeypatch.setattr(replay_mod, "REPLAY_SEGMENT_MONTHS", 120)
+        monkeypatch.setattr(
+            replay_mod, "reconcile",
+            lambda db_, account_id_, *, as_of=None, **kwargs: results[as_of],
+        )
+        counter = {"count": 0}
+
+        def _count(conn, cursor, statement, parameters, context, executemany):
+            counter["count"] += 1
+
+        event.listen(engine, "before_cursor_execute", _count)
+        try:
+            replay_history(
+                db, account_id, start_month=start_month, end_month=end_month)
+        finally:
+            event.remove(engine, "before_cursor_execute", _count)
+        return counter["count"]
+
+    key = "funds:payable_by_supplier:supplier:2"
+    keys_12 = [f"funds:payable_by_supplier:supplier:{index}" for index in range(1, 13)]
+    queries_12_one = measure(
+        _results_for(2025, 7, 2026, 6, [key]), "2025-07", "2026-06")
+    queries_61_one = measure(
+        _results_for(2021, 6, 2026, 6, [key]), "2021-06", "2026-06")
+    queries_12_many = measure(
+        _results_for(2025, 7, 2026, 6, keys_12), "2025-07", "2026-06")
+    assert queries_12_one == queries_61_one == queries_12_many

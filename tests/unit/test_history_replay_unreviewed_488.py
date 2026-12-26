@@ -134,6 +134,7 @@ def test_同源自证或对象不符的证据不能解除(monkeypatch, db):
         _evidence(key, as_of="2026-06-30"),
         _evidence(key, scope=""),
         _evidence(key, expected=None, actual=None),
+        _evidence(key, expected="100.00", actual="95.00"),
     ]
     for evidence in cases:
         data = _run(

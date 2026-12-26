@@ -103,6 +103,31 @@ def _manual_overstatement(db, day, amount=20):
     return move.id
 
 
+def _manual_inventory_credit(db, day, amount=15):
+    """在指定日期注入一张存货减记、权益同步减记的手工凭证（模拟部分更正）。"""
+    account = db.query(Account).filter(Account.id == get_account_id()).one()
+    ledger = db.query(Ledger).filter(Ledger.code == account.code).one()
+    journal = db.query(AccountJournal).filter(
+        AccountJournal.ledger_id == ledger.id).first()
+    move = AccountMove(
+        ledger_id=ledger.id,
+        journal_id=journal.id if journal is not None else None,
+        name="TEST-C-CREDIT", move_type="entry", date_l1=day,
+        state="posted", source_type="manual", source_id=49702,
+        amount_total_l2=amount, amount_untaxed_l2=amount, amount_tax_l2=0,
+        is_reversal=False,
+    )
+    db.add(move)
+    db.flush()
+    for code, debit, credit in ((PAID_IN_CAPITAL, amount, 0), (INVENTORY_GOODS, 0, amount)):
+        row = db.query(LedgerAccount).filter_by(
+            ledger_id=ledger.id, code=code).one()
+        db.add(AccountMoveLine(
+            move_id=move.id, ledger_account_id=row.id,
+            debit_l2=debit, credit_l2=credit, name="测试部分更正"))
+    db.commit()
+
+
 def _reverse_manual_move(db, move_id, day):
     """构造手工凭证的正式冲红分录（日期为 day），原凭证保留。"""
     move = db.get(AccountMove, move_id)
@@ -375,6 +400,94 @@ class TestRepeatedClickIdempotent:
         periods = shared485._period_rows(db)
         assert len(periods) == 1 and periods[0].state == "closed"
         assert shared485._preview(client, "2026-06")["closed_state"]["closed"] is True
+
+
+class TestCleanLinkedReceipt:
+    def test_无错对照_正常挂票收款月结通过且无历史错账(self, client, db):
+        order_id, _customer_id = linked._sale(
+            client, "虚构正常挂票客户" + uuid.uuid4().hex[:5])
+        invoice_id = linked._out_invoice_id(db, order_id)
+        receipt = linked._receipt(
+            client, amount="101.00", related_entity_type="invoice",
+            related_entity_id=invoice_id)
+        assert receipt.status_code == 200, receipt.text
+        db.rollback()
+
+        reconcile = _reconcile(client, "2026-07-31")
+        assert reconcile["status"] == "passed", reconcile["items"]
+        assert not any(
+            "receivable_by_customer" in (row.get("categories") or [])
+            for row in reconcile["coverage"]["skipped"]
+        )
+        evidence = [
+            row for row in reconcile["object_results"]
+            if row["category"] == "receivable_by_customer"
+            and row["outcome"] == "matched"
+        ]
+        assert evidence, reconcile["object_results"]
+        history = _replay(client, "2026-07")
+        assert history["summary"]["active_anomalies"] == 0
+        summary = _summary(client, "2026-07-31")
+        business = _by_key(summary)["business_reconciliation"]
+        assert business["history_error_count"] == 0
+        assert business["history_errors"] == []
+        preview = shared485._preview(client, "2026-07")
+        assert preview["can_close"] is True, preview["blockers"]
+        close = shared485._post_close(client, period="2026-07")
+        assert close.status_code == 200, close.text
+        assert close.json()["closed_state"]["closed"] is True
+
+
+class TestPartialCorrection:
+    def test_部分更正剩5元_继续阻断并更新确认金额_正式冲红后解除(self, client, db):
+        sale._seed_stock(client, 2)
+        _inject_inventory_overstatement(db, 20)
+        _manual_inventory_credit(db, date(2026, 7, 10), 15)
+
+        july = _replay(client, "2026-07")
+        item = next(
+            row for row in july["months"][-1]["items"]
+            if row["category"] == "inventory_gl_value")
+        assert item["lifecycle"] == "carried_over"
+        assert item["first_anomaly_month"] == "2026-06"
+        assert item["last_confirmed_month"] == "2026-07"
+        assert item["last_confirmed_amount"] == "5.00"
+        assert item["current_difference_amount"] == "5.00"
+        assert item["difference_amount"] == "5.00"
+
+        preview = shared485._preview(client, "2026-07")
+        assert preview["can_close"] is False
+        blocker = next(
+            row for row in preview["blockers"]
+            if row.get("detail_kind") == "confirmed_error")
+        assert blocker["items"][0]["last_confirmed_amount"] == "5.00"
+        assert blocker["items"][0]["current_difference_amount"] == "5.00"
+        assert shared485._post_close(client, period="2026-07").status_code == 422
+
+        # 8 月正式冲红两张手工凭证：旧错解除并留下独立依据
+        db.expire_all()
+        moves = db.query(AccountMove).filter(
+            AccountMove.source_type == "manual",
+            AccountMove.is_reversal == False,  # noqa: E712
+        ).order_by(AccountMove.id.asc()).all()
+        assert len(moves) == 2
+        for move in moves:
+            _reverse_manual_move(db, move.id, date(2026, 8, 5))
+
+        august = _replay(client, "2026-08")
+        record = august["months"][-1]
+        assert record["items"] == []
+        corrected = next(
+            row for row in record["corrected_items"]
+            if row["category"] == "inventory_gl_value")
+        assert corrected["lifecycle"] == "corrected"
+        assert corrected["resolution_evidence"]["evidence_identity"] == "independent"
+        assert corrected["resolution_evidence"]["basis"] == "object_evidence"
+        summary = _summary(client, "2026-08-31")
+        business = _by_key(summary)["business_reconciliation"]
+        assert business["history_error_count"] == 0
+        assert business["history_resolved_count"] == 1
+        assert shared485._preview(client, "2026-08")["can_close"] is True
 
 
 class TestNoPnlAndForceRecompute:

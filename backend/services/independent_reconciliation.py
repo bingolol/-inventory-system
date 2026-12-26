@@ -181,7 +181,7 @@ KNOWN_INVENTORY_SOURCES = frozenset({
     EntityType.OPENING_BALANCE.value,
 })
 
-# 内部对象级核对结论（#496）：相符 / 差异 / 待核 / 未覆盖 / 冲突 / 读取失败
+# 内部对象级核对结论：相符 / 差异 / 待核 / 未覆盖 / 冲突 / 读取失败
 EVIDENCE_MATCHED = "matched"
 EVIDENCE_DIFFERENCE = "difference"
 EVIDENCE_PENDING = "pending"
@@ -249,7 +249,7 @@ class _Context:
         if self.account is None:
             raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
         self.account_id = account_id
-        # 单次核对的内部对象级结果：差异项之外，相等分支也要留下相符证明（#496）
+        # 单次核对的内部对象级结果：差异项之外，相等分支也要留下相符证明
         self.object_results: list = []
         self._customer_cache: dict = {}
         self.ledger = db.query(Ledger).filter(Ledger.code == self.account.code).first()
@@ -2496,7 +2496,7 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
     orders_by_id = {o.id: o for o in ctx.sale_orders}
 
     # 收款归属：直接挂销售单；或挂有效销项发票，经发票→销售单→客户追溯（带截止日约束）。
-    # 无法归属的收款单列，不按客户名称、金额接近、日期相同或备注猜测归属（#496）。
+    # 无法归属的收款单列，不按客户名称、金额接近、日期相同或备注猜测归属。
     receipts_by_order = defaultdict(list)
     invoice_linked_by_order = defaultdict(list)
     unattributable_receipts = []
@@ -2751,7 +2751,7 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
             ),
         })
 
-    # 逐单检查原始销售客户与生效应收凭证客户标识，禁止用分户净额抵消原错（#496）
+    # 逐单检查原始销售客户与生效应收凭证客户标识，禁止用分户净额抵消原错
     order_customer_scope = "逐单比较销售单原始客户与该单生效应收凭证行的往来对象，不按分户净额抵消"
     order_mismatches = []
     for order in ctx.sale_orders:
