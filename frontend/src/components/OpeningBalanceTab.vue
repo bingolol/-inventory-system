@@ -147,7 +147,8 @@
                 <div class="ob-group-body">
                   <div v-for="f in g.fields" :key="f.key" class="ob-field">
                     <span class="ob-field-label">{{ f.label }}</span>
-                    <el-input-number v-model="correctionForm[f.key]" :precision="2" :min="0"
+                    <el-input-number v-model="correctionForm[f.key]" :precision="2"
+                      :min="f.allowNegative ? -Infinity : 0"
                       controls-position="right" style="width:100%" size="small" />
                   </div>
                 </div>

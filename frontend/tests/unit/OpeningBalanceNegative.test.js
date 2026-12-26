@@ -45,6 +45,14 @@ const stubs = {
   'el-table-column': elTableColumnStub,
   'el-empty': { props: ['description'], template: '<div>{{ description }}</div>' },
   'el-popconfirm': { template: '<div><slot name="reference" /></div>' },
+  'el-dialog': {
+    props: ['modelValue', 'title'],
+    template: '<div v-if="modelValue" class="stub-dialog"><h3 class="dialog-title">{{ title }}</h3><slot /><slot name="footer" /></div>',
+  },
+  'el-alert': {
+    props: ['title', 'description'],
+    template: '<div class="stub-alert"><strong>{{ title }}</strong><span>{{ description }}</span><slot /></div>',
+  },
 }
 
 async function mountPage() {
@@ -83,6 +91,33 @@ describe('#472 期初亏损：未分配利润允许负数', () => {
       const input = fieldBlock(wrapper, label).findComponent(NumberInputStub)
       expect(input.props('min'), label).toBe(0)
     }
+    wrapper.unmount()
+  })
+
+  it('更正弹窗里未分配利润同样允许负数，其余余额字段下限仍为 0', async () => {
+    financeApi.getOpeningBalances.mockResolvedValue([{
+      id: 5, date: '2026-01-01', cash_balance: 0, bank_balance: '90.00',
+      accounts_receivable: 0, inventory_value: 0, fixed_assets_original: 0,
+      accumulated_depreciation: 0, intangible_assets_original: 0, accumulated_amortization: 0,
+      accounts_payable: 0, tax_payable: 0, long_term_borrowings: 0,
+      paid_in_capital: '100.00', retained_earnings: '-10.00', journal_move_id: 88,
+    }])
+    const wrapper = await mountPage()
+    const button = wrapper.findAll('.stub-row button').find(b => b.text() === '更正')
+    expect(button, '找不到历史记录的更正入口').toBeTruthy()
+    await button.trigger('click')
+    await flushPromises()
+
+    const correctionFields = wrapper.findAll('.ob-correction-form .ob-field')
+    expect(correctionFields.length).toBeGreaterThan(0)
+    const retained = correctionFields.find(item => item.text().includes('未分配利润'))
+    expect(retained, '更正弹窗找不到未分配利润字段').toBeTruthy()
+    expect(retained.findComponent(NumberInputStub).props('min')).toBe(-Infinity)
+    for (const label of ['银行存款', '实收资本', '库存价值', '应付账款']) {
+      const block = correctionFields.find(item => item.text().includes(label))
+      expect(block.findComponent(NumberInputStub).props('min'), label).toBe(0)
+    }
+    expect(wrapper.vm.$.setupState.correctionForm.retained_earnings).toBe(-10)
     wrapper.unmount()
   })
 
