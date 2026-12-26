@@ -418,6 +418,11 @@ def _build_orders(ctx: _Context) -> dict:
             skipped.append({
                 "object": f"{order_label} {order_no}",
                 "reason": "存在红字发票级联冲红，按红票明细分摊核对不在本次范围",
+                "categories": [
+                    "sale_quantity", "purchase_quantity", "order_voucher_amount",
+                    "inbound_cost", "outbound_cost",
+                ],
+                "source_ids": [order.id],
             })
             return
         status = order.status or OrderStatus.COMPLETED
@@ -1350,6 +1355,7 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
             "object": "总账存货余额",
             "reason": "本账本尚未建总账",
             "kind": SKIP_KIND_KEY_FACT_MISSING,
+            "categories": ["inventory_gl_value"],
         })
 
     if ctx.inventory_snapshot is None:
@@ -1357,6 +1363,7 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
             "object": "库存明细剩余价值",
             "reason": "未提供库存缓存快照（按截止日期核对时跳过当前缓存）",
             "kind": SKIP_KIND_HISTORICAL_CUTOFF,
+            "categories": ["inventory_cache_value"],
         })
 
     return {
@@ -1789,6 +1796,7 @@ def _build_funds(ctx: _Context) -> dict:
             "object": "银行账户余额",
             "reason": "未提供银行账户余额快照（按截止日期核对时跳过当前缓存）",
             "kind": SKIP_KIND_HISTORICAL_CUTOFF,
+            "categories": ["bank_account_balance"],
         })
 
     # ── 总账资金：总账无分户依据，只确认汇总层级 ──
@@ -1878,6 +1886,7 @@ def _build_funds(ctx: _Context) -> dict:
             "object": "总账资金余额",
             "reason": "本账本尚未建总账",
             "kind": SKIP_KIND_KEY_FACT_MISSING,
+            "categories": ["gl_bank_balance", "gl_cash_balance"],
         })
 
     # ── 往来对象：先逐单净额与状态，再比同范围总账 ──
@@ -2086,6 +2095,8 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
                 skipped.append({
                     "object": f"销售单 {order.order_no} 收款状态",
                     "reason": "存在挂发票收款，逐单收款状态由发票链路派生，不在本次独立推导范围",
+                    "categories": ["sale_order_payment_status"],
+                    "source_ids": [order.id],
                 })
                 continue
             items.append(item)
@@ -2095,6 +2106,7 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
             "object": "应收账款总账核对",
             "reason": "本账本尚未建总账",
             "kind": SKIP_KIND_KEY_FACT_MISSING,
+            "categories": ["gl_receivable_balance"],
         })
         return
     ar_lines = ctx.ar_gl_lines()
@@ -2117,6 +2129,7 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
         skipped.append({
             "object": "应收账款总账核对",
             "reason": f"总账应收存在其他来源（{'、'.join(sorted(str(x) for x in unknown))}），本次只核对订单、退货与收款的明细一致性",
+            "categories": ["gl_receivable_balance"],
         })
         return
 
@@ -2165,12 +2178,14 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
         skipped.append({
             "object": "应收账款分客户核对",
             "reason": "期初应收账款无客户分户依据，只确认总账汇总层级",
+            "categories": ["receivable_by_customer"],
         })
         return
     if unlinked_receipts:
         skipped.append({
             "object": "应收账款分客户核对",
             "reason": "存在未直接挂销售单的收款（如挂发票/预收），分客户口径无法独立归属，只确认总账汇总层级",
+            "categories": ["receivable_by_customer"],
         })
         return
     expected_by_customer = defaultdict(lambda: _ZERO)
@@ -2254,6 +2269,19 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
         ))
 
 
+_AP_OTHER_SOURCE_LABELS = {
+    EntityType.EXPENSE.value: "费用单",
+    EntityType.FIXED_ASSET.value: "固定资产",
+    "payment:expense": "费用付款",
+    "payment:salary": "工资付款",
+    "payment:tax": "缴税付款",
+}
+
+
+def _ap_source_label(source: str) -> str:
+    return _AP_OTHER_SOURCE_LABELS.get(source, source)
+
+
 def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
     payments_by_order = defaultdict(list)
     for payment in ctx.payments:
@@ -2308,10 +2336,11 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
             "object": "应付账款总账核对",
             "reason": "本账本尚未建总账",
             "kind": SKIP_KIND_KEY_FACT_MISSING,
+            "categories": ["gl_payable_balance"],
         })
         return
     ap_lines = ctx.ap_gl_lines()
-    known_sources = {
+    purchase_sources = {
         EntityType.PURCHASE_ORDER.value,
         EntityType.PURCHASE_RETURN.value,
         EntityType.PURCHASE_INVOICE_SUPPLEMENT.value,
@@ -2319,24 +2348,36 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
         EntityType.OPENING_BALANCE.value,
         EntityType.REVERSE_ENTRY.value,
     }
-    unknown = set()
-    for move, _line in ap_lines:
+    # 按来源分项：采购、退货与采购付款来源独立核对；费用/资产等其他来源单列跳过清单，
+    # 不再因为存在其他来源整段跳过采购来源核对（#488）。
+    purchase_ap_lines = []
+    other_sources = defaultdict(lambda: _ZERO)
+    for move, line in ap_lines:
         source_type = move.source_type
         if source_type == EntityType.REVERSE_ENTRY.value and move.reversed_entry_id:
             original = ctx.moves_by_id.get(move.reversed_entry_id)
             source_type = original.source_type if original is not None else source_type
-        if source_type not in known_sources:
-            unknown.add(source_type)
-    has_expense_payments = any(
-        p.settled_entity_type in (EntityType.EXPENSE.value, EntityType.FIXED_ASSET.value)
-        for p in ctx.payments
-    )
-    if unknown or has_expense_payments:
+        if source_type == EntityType.PAYMENT.value:
+            payment = ctx.payments_by_id.get(move.source_id)
+            if payment is not None and payment.payment_type != PAYMENT_TYPE_PURCHASE:
+                source_type = f"payment:{payment.payment_type}"
+        if source_type in purchase_sources:
+            purchase_ap_lines.append((move, line))
+        else:
+            other_sources[source_type] += signed_by_side(
+                to_decimal(line.debit_l2), to_decimal(line.credit_l2), "credit_net")
+    if other_sources:
+        detail = "、".join(
+            f"{_ap_source_label(source)} {_format_money(balance)} 元"
+            for source, balance in sorted(other_sources.items())
+        )
         skipped.append({
-            "object": "应付账款总账核对",
-            "reason": "总账应付存在费用/资产等其他来源，本次只核对采购、退货与付款的明细一致性",
+            "object": "应付账款其他来源核对",
+            "reason": (
+                f"总账应付存在费用/资产等其他来源（{detail}），"
+                "未纳入采购来源核对；采购、退货与付款来源继续独立核对"
+            ),
         })
-        return
 
     opening_ap = sum((to_decimal(ob.accounts_payable_l1) for ob in ctx.opening_balances), _ZERO)
     orders_total = sum(
@@ -2349,8 +2390,12 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
         (to_decimal(p.amount_l1) for p in ctx.payments
          if p.payment_type == PAYMENT_TYPE_PURCHASE
          and p.payment_method != PaymentMethod.PRIVATE_ADVANCE), _ZERO)
-    # 总账应付余额为贷方余额：credit - debit
-    gl_ap = -ctx.gl_balances[ACCOUNTS_PAYABLE]
+    # 总账应付余额为贷方余额：credit - debit；只取采购来源，与应有数同口径
+    gl_ap = sum(
+        (signed_by_side(to_decimal(line.debit_l2), to_decimal(line.credit_l2), "credit_net")
+         for _move, line in purchase_ap_lines),
+        _ZERO,
+    )
     expected_ap = opening_ap + orders_total - returns_total - payments_total
     ap_item = _difference_item(
         kind="money", expected=expected_ap, actual=gl_ap,
@@ -2368,7 +2413,8 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
         basis=(
             f"期初应付 {_format_money(opening_ap)} + 有效采购单价税合计 {_format_money(orders_total)} "
             f"- 有效采购退货 {_format_money(returns_total)} - 付款净额 {_format_money(payments_total)} "
-            f"= {_format_money(expected_ap)} 元，与总账应付科目贷方余额比较"
+            f"= {_format_money(expected_ap)} 元，与总账应付科目"
+            f"{'采购来源' if other_sources else ''}贷方余额比较"
         ),
         handling_entry=_handling("总账应付账款", [
             {"label": "查看总账凭证", "route": "/finance/books"},
@@ -2380,18 +2426,21 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
 
     unlinked_payments = [
         p for p in ctx.payments
-        if p.settled_entity_type not in (None, EntityType.PURCHASE_ORDER.value)
+        if p.payment_type == PAYMENT_TYPE_PURCHASE
+        and p.settled_entity_type not in (None, EntityType.PURCHASE_ORDER.value)
     ]
     if opening_ap != 0:
         skipped.append({
             "object": "应付账款分供应商核对",
             "reason": "期初应付账款无供应商分户依据，只确认总账汇总层级",
+            "categories": ["payable_by_supplier"],
         })
         return
     if unlinked_payments:
         skipped.append({
             "object": "应付账款分供应商核对",
             "reason": "存在未直接挂采购单的付款，分供应商口径无法独立归属，只确认总账汇总层级",
+            "categories": ["payable_by_supplier"],
         })
         return
     expected_by_supplier = defaultdict(lambda: _ZERO)
@@ -2413,7 +2462,7 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
     actual_by_supplier = defaultdict(lambda: _ZERO)
     unassigned_ap_count = 0
     unassigned_ap_net = _ZERO
-    for _move, line in ap_lines:
+    for _move, line in purchase_ap_lines:
         if line.partner_type != EntityType.SUPPLIER.value:
             continue
         # partner_id 为 None/0 表示凭证未挂供应商主数据（如仅有往来名称文本的快速单据）：
@@ -2843,6 +2892,10 @@ def _build_cash_flow(
             "object": "现金流核对",
             "reason": "本账本尚未建总账",
             "kind": SKIP_KIND_KEY_FACT_MISSING,
+            "categories": [
+                "cash_flow_unclassified", "cash_flow_voucher_missing",
+                "cash_flow_voucher_mismatch", "cash_balance_diff_unexplained",
+            ],
         })
         return _cash_flow_section(
             items=items, unclassified=unclassified, balance_diff=None,
@@ -2869,6 +2922,7 @@ def _build_cash_flow(
             "object": "现金流量表差额",
             "reason": f"现金流量表取数未通过：{exc.message}",
             "kind": SKIP_KIND_READ_FAILURE,
+            "categories": ["cash_balance_diff_unexplained"],
         })
 
     originals_by_key: dict = defaultdict(list)

@@ -60,10 +60,12 @@ MAX_REPLAY_MONTHS = 60
 LIFECYCLE_NEW = "new"
 LIFECYCLE_CARRIED_OVER = "carried_over"
 LIFECYCLE_CORRECTED = "corrected"
+LIFECYCLE_UNREVIEWED = "unreviewed"
 LIFECYCLE_LABELS = {
     LIFECYCLE_NEW: "当期新增",
     LIFECYCLE_CARRIED_OVER: "历史结转",
     LIFECYCLE_CORRECTED: "已更正",
+    LIFECYCLE_UNREVIEWED: "未复核",
 }
 
 _ZERO = Decimal("0")
@@ -186,6 +188,25 @@ def _lifecycle_sets(current_keys, previous_keys) -> dict:
         "carried_over": sorted(current & previous),
         "corrected": sorted(previous - current),
     }
+
+
+def _unreviewed_skip_reason(item: dict, skipped_rows: list) -> Optional[str]:
+    """上期差异项当月是否因该项核对被跳过而「未复核」；返回跳过原因，无则 None。
+
+    覆盖不足（coverage.skipped 带 categories 声明）时保留上期异常与最后证据，
+    标「未复核」，不按已更正消除（#488）；同范围核对正常执行且差异消失才算已更正。
+    """
+    category = item.get("category")
+    source_document = item.get("source_document") or {}
+    source_id = source_document.get("id")
+    for row in skipped_rows or []:
+        if category not in (row.get("categories") or []):
+            continue
+        source_ids = row.get("source_ids")
+        if source_ids and source_id not in source_ids:
+            continue
+        return row.get("reason") or "该项核对本次跳过，未复核"
+    return None
 
 
 def _first_anomaly_date(item: dict) -> Optional[str]:
@@ -652,6 +673,15 @@ def replay_history(
         ]
         current_by_key = {item["key"]: item for item in diff_items}
         sets = _lifecycle_sets(current_by_key.keys(), prev_items_by_key.keys())
+        skipped_rows = result.get("coverage", {}).get("skipped", [])
+        unreviewed_reasons = {}
+        corrected_keys = []
+        for key in sets["corrected"]:
+            reason = _unreviewed_skip_reason(prev_items_by_key[key], skipped_rows)
+            if reason is None:
+                corrected_keys.append(key)
+            else:
+                unreviewed_reasons[key] = reason
 
         for key in sets["new"]:
             if key not in anomaly_meta:
@@ -699,8 +729,21 @@ def replay_history(
             month_active_items.append(entry)
 
         previous_month_key = _month_key(*_add_months(year, month, -1))
+        for key, reason in unreviewed_reasons.items():
+            previous_item = prev_items_by_key[key]
+            meta = anomaly_meta[key]
+            entry = dict(previous_item)
+            entry["lifecycle"] = LIFECYCLE_UNREVIEWED
+            entry["lifecycle_label"] = LIFECYCLE_LABELS[LIFECYCLE_UNREVIEWED]
+            entry["first_anomaly_month"] = meta["first_anomaly_month"]
+            entry["first_anomaly_date"] = _first_anomaly_date(meta["first_item"])
+            entry["previous_difference_amount"] = previous_item.get("difference_amount")
+            entry["difference_changed"] = False
+            entry["unreviewed_reason"] = reason
+            month_active_items.append(entry)
+
         month_corrected_items = []
-        for key in sets["corrected"]:
+        for key in corrected_keys:
             previous_item = prev_items_by_key[key]
             meta = anomaly_meta[key]
             entry = dict(previous_item)
@@ -758,7 +801,8 @@ def replay_history(
             "summary": {
                 "new": len(sets["new"]),
                 "carried_over": len(sets["carried_over"]),
-                "corrected": len(sets["corrected"]),
+                "corrected": len(corrected_keys),
+                "unreviewed": len(unreviewed_reasons),
                 "active_differences": active_count,
                 "balance_differences": balance_differences,
                 "pending": pending_count,
@@ -848,6 +892,8 @@ def replay_history(
             record["summary"]["carried_over"] for record in output_records),
         "corrected": sum(
             record["summary"]["corrected"] for record in output_records),
+        "unreviewed": sum(
+            record["summary"]["unreviewed"] for record in output_records),
         "anomalies": len(anomalies),
         "active_anomalies": sum(
             1 for anomaly in anomalies if anomaly["status"] == "active"),
