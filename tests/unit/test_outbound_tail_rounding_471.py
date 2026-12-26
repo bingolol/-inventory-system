@@ -119,7 +119,7 @@ def test_negative_book_value_outbound_rejected_without_move(db):
             source_type="sale_order", source_id=1, operator="user",
             move_date=datetime(2026, 6, 20),
         )
-    assert exc.value.code == ErrorCode.VALIDATION_ERROR
+    assert exc.value.code == ErrorCode.INVENTORY_COST_BASIS_INVALID
     db.rollback()
     assert db.query(StockMove).filter(StockMove.quantity_l1 < 0).count() == 0
     inv = db.query(Inventory).one()
