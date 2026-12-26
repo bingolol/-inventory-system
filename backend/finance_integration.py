@@ -178,25 +178,15 @@ def post_journal(
         )
 
 
-def reverse_journal(
-    db: Session,
-    account_id: int,
-    source_type: str,
-    source_id: int,
-    reversal_date: Optional[date] = None,
+def find_reversible_original_move(
+    db: Session, ledger_id: int, source_type: str, source_id: int, *,
     force: bool = False,
 ) -> Optional[AccountMove]:
-    """冲红原凭证（带幂等防御）
-
-    查找相同 source_model + source_id 的原凭证，借贷互换生成冲红凭证。
-    已冲红过 → 返回 None；无原凭证 → 返回 None。
+    """找出当前可被冲红的正向原凭证；已冲红/无可冲凭证返回 None。
 
     force=True 时允许冲红重建后的最新正向凭证；若最近一条仍是冲红凭证，
     说明没有新的正向凭证可冲，返回 None，避免重复冲红同一张原凭证。
-
-    原凭证含库存现金分录时拒绝（手工现金写入未开放）。
     """
-    ledger_id = get_or_create_ledger_id(db, account_id)
     existing_reversal = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
         AccountMove.source_type == source_type,
@@ -217,8 +207,31 @@ def reverse_journal(
         if original is not None and existing_reversal is not None \
                 and existing_reversal.id > original.id:
             return None
-    else:
-        original = orig_query.first()
+        return original
+    return orig_query.first()
+
+
+def reverse_journal(
+    db: Session,
+    account_id: int,
+    source_type: str,
+    source_id: int,
+    reversal_date: Optional[date] = None,
+    force: bool = False,
+) -> Optional[AccountMove]:
+    """冲红原凭证（带幂等防御）
+
+    查找相同 source_model + source_id 的原凭证，借贷互换生成冲红凭证。
+    已冲红过 → 返回 None；无原凭证 → 返回 None。
+
+    force=True 时允许冲红重建后的最新正向凭证；若最近一条仍是冲红凭证，
+    说明没有新的正向凭证可冲，返回 None，避免重复冲红同一张原凭证。
+
+    原凭证含库存现金分录时拒绝（手工现金写入未开放）。
+    """
+    ledger_id = get_or_create_ledger_id(db, account_id)
+    original = find_reversible_original_move(
+        db, ledger_id, source_type, source_id, force=force)
     if not original:
         return None
     # 手工现金写入未开放：原凭证含库存现金分录时，在撤销核销等任何写入之前拒绝。

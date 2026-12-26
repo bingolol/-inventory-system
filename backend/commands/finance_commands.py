@@ -606,36 +606,14 @@ def _reverse_journal_date(cmd, db):
     """
     if cmd.reversal_date:
         return cmd.reversal_date
+    from finance_integration import find_reversible_original_move
     from services.accounting_periods import get_ledger
-    from models_finance import AccountMove
     ledger = get_ledger(db, cmd.account_id)
     if ledger is None:
         return None
-    existing_reversal = db.query(AccountMove).filter(
-        AccountMove.ledger_id == ledger.id,
-        AccountMove.source_type == cmd.source_type,
-        AccountMove.source_id == cmd.source_id,
-        AccountMove.is_reversal == True,
-    ).order_by(AccountMove.id.desc()).first()
-    orig_query = db.query(AccountMove).filter(
-        AccountMove.ledger_id == ledger.id,
-        AccountMove.source_type == cmd.source_type,
-        AccountMove.source_id == cmd.source_id,
-        AccountMove.is_reversal == False,
-    )
-    if cmd.force:
-        original = orig_query.order_by(AccountMove.id.desc()).first()
-        if original is None:
-            return None
-        if existing_reversal is not None and existing_reversal.id > original.id:
-            return None
-        return original.date_l1
-    if existing_reversal is not None:
-        return None
-    original = orig_query.first()
-    if original is None:
-        return None
-    return original.date_l1
+    original = find_reversible_original_move(
+        db, ledger.id, cmd.source_type, cmd.source_id, force=cmd.force)
+    return original.date_l1 if original is not None else None
 
 
 @dataclass
