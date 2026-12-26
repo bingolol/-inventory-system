@@ -142,6 +142,22 @@ class TestEnumTruthSource:
             "pending_classification": ["pending_review"],
         }
 
+    def test_未标注证据身份不计入独立验证(self):
+        item = _item("difference")
+        item.pop("evidence_identity")
+        view = business_check_view(_reconcile_result([item]))
+        assert view["verification"]["independent_items"] == 0
+        assert view["verification"]["self_evident_items"] == 0
+        assert view["verification"]["unclassified_items"] == 1
+        assert view["verification"]["self_evident_counted_as_independent"] is False
+
+    def test_明细项构建器必须显式声明证据身份(self):
+        import inspect
+        from services.independent_reconciliation import _make_item
+
+        param = inspect.signature(_make_item).parameters["evidence_identity"]
+        assert param.default is inspect.Parameter.empty
+
 
 class TestCoverageAndIdentity:
     def test_覆盖范围与跳过原因原样带出(self):

@@ -280,7 +280,7 @@ def collect_current_balance_history_errors(history: dict) -> list:
             "status": "active",
             "basis": first_anomaly.get("basis"),
             "handling_entry": first_anomaly.get("handling_entry"),
-            "evidence_identity": anomaly.get("evidence_identity", "independent"),
+            "evidence_identity": anomaly.get("evidence_identity"),
             "blocking_condition": condition,
             "blocking_condition_label": CONDITION_LABELS[condition],
             "baseline_note": HISTORY_BASELINE_NOTE,

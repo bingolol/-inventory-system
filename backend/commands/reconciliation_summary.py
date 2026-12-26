@@ -193,6 +193,7 @@ def business_check_view(reconcile_result: Optional[dict], *,
             "verification": {
                 "independent_items": None,
                 "self_evident_items": None,
+                "unclassified_items": None,
                 "self_evident_counted_as_independent": False,
                 "note": "业务核对未运行，不产生独立验证计数。",
             },
@@ -251,13 +252,14 @@ def business_check_view(reconcile_result: Optional[dict], *,
         states.append(BUSINESS_STATE_VERIFIED_IN_SCOPE)
     state_labels = [BUSINESS_STATE_LABELS[state] for state in states]
 
+    # 证据身份只认显式标注：缺标/未知值计入 unclassified，绝不静默算成独立验证
     independent_items = sum(
-        1 for item in items
-        if (item.get("evidence_identity") or "independent") == "independent"
+        1 for item in items if item.get("evidence_identity") == "independent"
     )
     self_evident_items = sum(
         1 for item in items if item.get("evidence_identity") == "self_evident"
     )
+    unclassified_items = len(items) - independent_items - self_evident_items
 
     coverage = reconcile_result.get("coverage") or {}
     sections = list(coverage.get("sections") or [])
@@ -316,9 +318,11 @@ def business_check_view(reconcile_result: Optional[dict], *,
         "verification": {
             "independent_items": independent_items,
             "self_evident_items": self_evident_items,
+            "unclassified_items": unclassified_items,
             "self_evident_counted_as_independent": False,
             "note": (
                 "同源复算（self_evident）只证明复算一致，不计入独立验证；"
+                "未标注证据身份的项计入 unclassified，不静默算成独立验证；"
                 "本次已核范围相符只表示已核范围内未发现差异，未覆盖范围见跳过原因。"
             ),
         },

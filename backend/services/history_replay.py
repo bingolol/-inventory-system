@@ -557,7 +557,7 @@ def _merge_anomaly(
             "status": "active",
             "corrected_in_month": None,
             "months": [],
-            "evidence_identity": first_item.get("evidence_identity", "independent"),
+            "evidence_identity": first_item.get("evidence_identity"),
         }
     store[key]["months"].append({
         "month": month_key,

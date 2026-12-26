@@ -241,7 +241,7 @@ def _make_item(
     missing_actual: bool = False,
     notes: Optional[list] = None,
     actual_display: Optional[str] = None,
-    evidence_identity: str = "independent",
+    evidence_identity: str,
 ) -> dict:
     if actual_display is None:
         actual_display = actual_value if actual_value is not None else "未找到"
@@ -282,6 +282,11 @@ def _make_item(
     }
 
 
+def _independent_item(**kwargs) -> dict:
+    """本模块产出的明细项是跨源独立证据（独立核对）；其他证据身份必须显式声明。"""
+    return _make_item(evidence_identity="independent", **kwargs)
+
+
 def _difference_item(
     *,
     kind: str,
@@ -303,6 +308,7 @@ def _difference_item(
             missing_actual=True,
             difference_amount=None,
             direction=DIRECTION_UNDERSTATED,
+            evidence_identity="independent",
             **kwargs,
         )
     if abs(actual - expected) <= tol:
@@ -313,6 +319,7 @@ def _difference_item(
         actual_value=fmt(actual),
         difference_amount=fmt(abs(delta)),
         direction=_direction(expected, actual, higher_is_overstated=higher_is_overstated),
+        evidence_identity="independent",
         **kwargs,
     )
 
@@ -1004,7 +1011,7 @@ def _check_sale_returns(ctx: _Context, items: list, skipped: list) -> None:
 
             allocation = allocations.get(product_id)
             if allocation is None:
-                items.append(_make_item(
+                items.append(_independent_item(
                     section=SECTION_ORDERS,
                     category="return_allocation_missing",
                     category_label="退货分摊依据缺失",
@@ -1086,7 +1093,7 @@ def _check_sale_returns(ctx: _Context, items: list, skipped: list) -> None:
                 orig_qty = original_qty[key] if key in original_qty else _ZERO
                 if cum_qty > orig_qty:
                     product = ctx.products.get(row.product_id)
-                    items.append(_make_item(
+                    items.append(_independent_item(
                         section=SECTION_ORDERS,
                         category="return_exceeds_order",
                         category_label="累计退货数量超过原单",
@@ -1110,7 +1117,7 @@ def _check_sale_returns(ctx: _Context, items: list, skipped: list) -> None:
                 orig_amount = original_amount[key] if key in original_amount else _ZERO
                 if cum_amount > orig_amount + MONEY_TOLERANCE:
                     product = ctx.products.get(row.product_id)
-                    items.append(_make_item(
+                    items.append(_independent_item(
                         section=SECTION_ORDERS,
                         category="return_exceeds_order_amount",
                         category_label="累计退货金额超过原单",
@@ -1258,7 +1265,7 @@ def _check_purchase_returns(ctx: _Context, items: list, skipped: list) -> None:
             orig_qty = original_qty[key] if key in original_qty else _ZERO
             if cum_qty > orig_qty:
                 product = ctx.products.get(allocation.product_id)
-                items.append(_make_item(
+                items.append(_independent_item(
                     section=SECTION_ORDERS,
                     category="return_exceeds_order",
                     category_label="累计退货数量超过原单",
@@ -1730,7 +1737,7 @@ def _check_bank_flow(ctx: _Context, *, doc, expected_type: str, expected_amount:
     if bank_account_id is None:
         if tx_id is not None:
             tx = ctx.bank_tx_by_id.get(tx_id)
-            items.append(_make_item(
+            items.append(_independent_item(
                 section=SECTION_FUNDS,
                 category=category,
                 category_label=category_label,
@@ -1757,7 +1764,7 @@ def _check_bank_flow(ctx: _Context, *, doc, expected_type: str, expected_amount:
             ))
         return
     if tx_id is None:
-        items.append(_make_item(
+        items.append(_independent_item(
             section=SECTION_FUNDS,
             category=category,
             category_label=category_label,
@@ -1780,7 +1787,7 @@ def _check_bank_flow(ctx: _Context, *, doc, expected_type: str, expected_amount:
         return
     tx = ctx.bank_tx_by_id.get(tx_id)
     if tx is None:
-        items.append(_make_item(
+        items.append(_independent_item(
             section=SECTION_FUNDS,
             category=category,
             category_label=category_label,
@@ -1816,7 +1823,7 @@ def _check_bank_flow(ctx: _Context, *, doc, expected_type: str, expected_amount:
     direction = (
         DIRECTION_OVERSTATED if actual_amount >= expected_amount else DIRECTION_UNDERSTATED
     )
-    items.append(_make_item(
+    items.append(_independent_item(
         section=SECTION_FUNDS,
         category=category,
         category_label=category_label,
@@ -2281,7 +2288,7 @@ def _payment_status_item(
         "handling_entry": entry,
     }
     if net["needs_review"]:
-        return _make_item(
+        return _independent_item(
             **common,
             root_cause=f"{category}_needs_review",
             root_cause_label="退货金额无法核对，应结总额未知，结算状态待核",
@@ -2298,7 +2305,7 @@ def _payment_status_item(
         )
     expected_status = derive_settlement(net["effective_total"], settled)["status"]
     if actual_status == PaymentStatus.NEEDS_REVIEW:
-        return _make_item(
+        return _independent_item(
             **common,
             root_cause=f"{category}_needs_review",
             root_cause_label="单据结算状态为待核，按当前证据可推导应有状态",
@@ -2315,7 +2322,7 @@ def _payment_status_item(
             notes=["分类待确认：单据状态为待核，按当前退货与收付款证据可推导应有状态，请核实后重算结算状态。"],
         )
     if actual_status not in PAYMENT_STATUS_RANK or actual_label is None:
-        return _make_item(
+        return _independent_item(
             **common,
             root_cause=f"{category}_unrecognized_status",
             root_cause_label="单据结算状态取值无法识别，不能确认状态是否一致",
@@ -2349,7 +2356,7 @@ def _payment_status_item(
         basis += "；超收部分按预收挂账，不视为差异"
     expected_rank = PAYMENT_STATUS_RANK[expected_status]
     actual_rank = PAYMENT_STATUS_RANK[actual_status]
-    return _make_item(
+    return _independent_item(
         **common,
         root_cause=root_cause,
         root_cause_label=root_cause_label,
@@ -2550,7 +2557,7 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
             "route_label": f"客户 {customer.name if customer else '#' + str(customer_id)}",
             "lines": [],
         }
-        items.append(_make_item(
+        items.append(_independent_item(
             section=SECTION_FUNDS,
             category="receivable_by_customer",
             category_label="分客户应收账款余额",
@@ -2762,7 +2769,7 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
             "route_label": f"供应商 {supplier.name if supplier else '#' + str(supplier_id)}",
             "lines": [],
         }
-        items.append(_make_item(
+        items.append(_independent_item(
             section=SECTION_FUNDS,
             category="payable_by_supplier",
             category_label="分供应商应付账款余额",
@@ -3298,7 +3305,7 @@ def _build_cash_flow(
                 "source_document": doc,
                 "reason": "未找到确认分类依据（关联单据、对方科目或人工认领），不当作已确认分类",
             })
-            items.append(_make_item(
+            items.append(_independent_item(
                 section=SECTION_CASH_FLOW,
                 category="cash_flow_unclassified",
                 category_label="未分类流水",
@@ -3328,7 +3335,7 @@ def _build_cash_flow(
 
         scanned["classified_flows"] += 1
         if missing:
-            items.append(_make_item(
+            items.append(_independent_item(
                 section=SECTION_CASH_FLOW,
                 category="cash_flow_voucher_missing",
                 category_label="现金流缺凭证",
@@ -3356,7 +3363,7 @@ def _build_cash_flow(
             continue
         if abs(voucher_effect - expected) > MONEY_TOLERANCE:
             delta = voucher_effect - expected
-            items.append(_make_item(
+            items.append(_independent_item(
                 section=SECTION_CASH_FLOW,
                 category="cash_flow_voucher_mismatch",
                 category_label="现金流凭证金额不符",
@@ -3455,7 +3462,7 @@ def _build_cash_flow(
             ),
         }
         if not explained_ok:
-            items.append(_make_item(
+            items.append(_independent_item(
                 section=SECTION_CASH_FLOW,
                 category="cash_balance_diff_unexplained",
                 category_label="现金流差额待核",
@@ -3503,7 +3510,7 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
     if len(obs) > 1:
         latest = obs[-1]
         doc = _opening_doc(latest)
-        items.append(_make_item(
+        items.append(_independent_item(
             section=SECTION_OPENING,
             category="opening_multiple_active",
             category_label="存在多份未冲红期初",
@@ -3575,7 +3582,7 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
                     direction = (
                         DIRECTION_OVERSTATED if act_net > exp_net else DIRECTION_UNDERSTATED
                     )
-                items.append(_make_item(
+                items.append(_independent_item(
                     section=SECTION_OPENING,
                     category="opening_voucher_line",
                     category_label="期初生效凭证科目金额",
@@ -3612,7 +3619,7 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
         opening_items_total += item_value
         declared_inventory = to_decimal(opening.inventory_value_l1)
         if declared_inventory > 0 and not item_moves:
-            items.append(_make_item(
+            items.append(_independent_item(
                 section=SECTION_OPENING,
                 category="opening_amount_only",
                 category_label="仅有金额的期初",
@@ -3641,7 +3648,7 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
         elif abs(item_value - declared_inventory) > MONEY_TOLERANCE:
             diff = declared_inventory - item_value
             actual_value = _fmt_money(item_value) if item_moves else None
-            items.append(_make_item(
+            items.append(_independent_item(
                 section=SECTION_OPENING,
                 category="opening_inventory_items",
                 category_label="期初库存明细金额",
@@ -3666,7 +3673,7 @@ def _build_opening(ctx: _Context, unallocated_ref: list) -> dict:
 
         # 3) 期初银行余额未落账户
         if to_decimal(opening.bank_balance_l1) > 0 and not ctx.bank_accounts:
-            items.append(_make_item(
+            items.append(_independent_item(
                 section=SECTION_OPENING,
                 category="opening_bank_unallocated",
                 category_label="期初银行余额未落账户",
