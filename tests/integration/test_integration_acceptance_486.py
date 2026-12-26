@@ -7,11 +7,19 @@
    完成后独立核对与月结预览放行；
 4. 禁止自动撤销场景：拒绝前后业务记录一致，错误指向原单与处理入口；
 5. 每条规则主动制造一个错误能检出，正常样例不误拦；
-6. 网页与助手入口失败提示都指向原单（脚本层接口断言；真实层见 e2e）。
+6. 网页与助手入口失败提示都指向原单：网页走 e2e 驱动；助手走真实 MCP stdio 进程验收
+   （子进程启动 mcp_server.server，经 JSON-RPC 调工具），助手聊天界面本身未人工操作。
 """
+import asyncio
+import json
+import sys
+from contextlib import asynccontextmanager
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 import models
 from factories import (
@@ -242,6 +250,99 @@ class TestWebAndAssistantLocateSource:
         data = caught.value.to_dict()["error"]["data"]
         assert data["stage"] == "pre_check"
         assert data["blockers"][0]["items"][0]["source_document"]["id"] == receipt_id
+
+
+@asynccontextmanager
+async def _mcp_stdio_session(db, tmp_path):
+    """启动真实 MCP stdio 子进程，指向本用例隔离数据库。"""
+    path = db.get_bind().url.database
+    assert Path(path).name.startswith("test_integration_")
+    boot = (
+        "import asyncio, sys; sys.path.insert(0, 'backend'); import workspace; "
+        "workspace.get_db_path = lambda: sys.argv[1]; "
+        "from mcp_server import server; asyncio.run(server.main())"
+    )
+    params = StdioServerParameters(
+        command=sys.executable, args=["-B", "-c", boot, path],
+        cwd=str(Path(__file__).resolve().parents[2]),
+        env={"INVENTORY_WORKSPACE": str(tmp_path), "PYTHONUTF8": "1"},
+    )
+    async with stdio_client(params) as (reader, writer):
+        async with ClientSession(reader, writer) as session:
+            await session.initialize()
+
+            async def call(tool_name, **arguments):
+                reply = await session.call_tool(tool_name, arguments)
+                body = json.loads(reply.content[0].text)
+                return reply, body
+
+            yield call
+
+
+class TestAssistantRealStdioProcess:
+    def test_真实MCP进程_读同一份核对结果_月结失败指向原收款(self, client, db, tmp_path):
+        ctx = _setup_202_error(client, db)
+        receipt_id = ctx["receipt_id"]
+        receipt_label = f"收款 #{receipt_id}"
+        web = _summary(client)
+        before = _fingerprint(db)
+
+        async def scenario():
+            async with _mcp_stdio_session(db, tmp_path) as call:
+                reply, context = await call("get_connection_context")
+                assert reply.isError is False
+                identity = context["identity"]
+
+                reply, selected = await call(
+                    "set_current_account",
+                    account_id=get_account_id(), instance_id=identity["instance_id"])
+                assert reply.isError is False and "error" not in selected
+
+                # 助手读到的核对结果与网页同一份，已证实错误指向原收款单
+                reply, assistant = await call(
+                    "get_balance_sheet",
+                    date="2026-06-30", reconcile=False, summary_only=True)
+                assert reply.isError is False and assistant["ok"] is True
+                assert assistant["checks"] == web
+                business = _by_key(assistant["checks"])["business_reconciliation"]
+                confirmed = [row for row in business["confirmed_errors"]
+                             if row["category"] == "receipt_voucher"]
+                assert len(confirmed) == 1
+                assert confirmed[0]["source_document"]["id"] == receipt_id
+                assert confirmed[0]["source_document"]["no"] == receipt_label
+                assert confirmed[0]["source_document"]["route"] == "/funds/transactions"
+
+                # 月结预演：阻断项与网页月结预览同源
+                reply, preview = await call(
+                    "month_end_close", period="2026-06", dry_run=True)
+                assert reply.isError is False and preview["dry_run"] is True
+                assert preview["preview"]["can_close"] is False
+                assert preview["preview"]["reconciliation"] == web
+                preview_blocker = next(
+                    b for b in preview["preview"]["blockers"]
+                    if b.get("condition") == CONDITION_MISSED_REVERSAL)
+                assert receipt_label in preview_blocker["message"]
+                assert preview_blocker["items"][0]["source_document"]["id"] == receipt_id
+
+                # 正式执行：真实 MCP 调用被同一放行闸拦下，错误指向原收款单与处理入口
+                reply, error_body = await call(
+                    "month_end_close", period="2026-06",
+                    require_confirm=False, dry_run=False)
+                assert reply.isError is True
+                assert error_body["ok"] is False
+                err = error_body["error"]
+                assert err["code"] == "VALIDATION_ERROR"
+                assert receipt_label in err["message"]
+                assert err["data"]["stage"] == "pre_check"
+                blocker = next(
+                    b for b in err["data"]["blockers"]
+                    if b.get("condition") == CONDITION_MISSED_REVERSAL)
+                assert blocker["items"][0]["source_document"]["id"] == receipt_id
+                assert blocker["items"][0]["source_document"]["no"] == receipt_label
+                assert blocker["items"][0]["source_document"]["route"] == "/funds/transactions"
+
+        asyncio.run(scenario())
+        assert _fingerprint(db) == before
 
 
 class TestAllowedAutoReversalPathsAgreeEndToEnd:

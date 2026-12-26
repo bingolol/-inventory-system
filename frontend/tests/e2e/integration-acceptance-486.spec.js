@@ -17,6 +17,9 @@ function entityId(body) {
   return null
 }
 
+// 覆盖范围：本 e2e 只驱动网页；助手真实层由
+// tests/integration/test_integration_acceptance_486.py::TestAssistantRealStdioProcess
+// 走真实 MCP stdio 进程验收，助手聊天界面本身未人工操作。
 test('486 集成验收：取消失败提示指向原单与处理入口，报表页放行条件已启用月结阻断', async ({ page }) => {
   const api = await createIsolatedApi(runtime, '486 集成验收')
   const accountName = '486 集成验收账本'
