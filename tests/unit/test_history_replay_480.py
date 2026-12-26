@@ -152,18 +152,74 @@ def test_应有余额取差异项应有值_核对被跳过时标未核():
             {"category": "gl_bank_balance", "expected_value": "0.00"},
             {"category": "gl_payable_balance", "expected_value": None},
         ],
+        "object_results": [{
+            "category": "inventory_gl_value",
+            "outcome": "matched",
+            "evidence_identity": "independent",
+            "scope": "按商品独立重算的库存剩余价值合计，与总账存货余额比较",
+            "expected": "100.00",
+            "actual": "100.00",
+            "as_of": "2026-06-30",
+        }],
         "coverage": {
             "skipped": [{"object": "应收账款总账核对", "reason": reason}],
         },
     }
-    expected = _expected_balances(result, gl_closing)
-    assert expected["bank"] == {"checked": True, "expected": Decimal("0.00"), "reason": None}
-    assert expected["cash"] == {"checked": True, "expected": Decimal("0"), "reason": None}
-    assert expected["inventory"] == {"checked": True, "expected": Decimal("0"), "reason": None}
-    assert expected["receivable"] == {"checked": False, "expected": None, "reason": reason}
+    expected = _expected_balances(result, gl_closing, month_end="2026-06-30")
+    assert expected["bank"] == {
+        "checked": True, "expected": Decimal("0.00"), "reason": None,
+        "evidence_identity": "independent",
+    }
+    # 尚未接通独立应有数的科目组保留原展示语义，但标同源自证
+    assert expected["cash"] == {
+        "checked": True, "expected": Decimal("0"), "reason": None,
+        "evidence_identity": "self_evident",
+    }
+    assert expected["inventory"] == {
+        "checked": True, "expected": Decimal("100.00"), "reason": None,
+        "evidence_identity": "independent",
+    }
+    assert expected["receivable"] == {
+        "checked": False, "expected": None, "reason": reason,
+        "evidence_identity": "not_checked",
+    }
     assert expected["payable"] == {
         "checked": False, "expected": None, "reason": "差异项缺少应有值，无法比较",
+        "evidence_identity": "not_checked",
     }
+
+
+def test_总账存货无独立相符证据时不按实际总账自证():
+    gl_closing = {
+        "cash": Decimal("0"), "bank": Decimal("0"), "inventory": Decimal("120.00"),
+        "receivable": Decimal("0"), "payable": Decimal("0"),
+    }
+    base_evidence = {
+        "category": "inventory_gl_value",
+        "outcome": "matched",
+        "evidence_identity": "independent",
+        "scope": "按商品独立重算的库存剩余价值合计，与总账存货余额比较",
+        "expected": "100.00",
+        "actual": "100.00",
+        "as_of": "2026-06-30",
+    }
+    for evidence in (
+        None,
+        {**base_evidence, "evidence_identity": "self_evident"},
+        {**base_evidence, "as_of": "2026-05-31"},
+        {**base_evidence, "scope": ""},
+        {**base_evidence, "expected": None},
+    ):
+        result = {
+            "items": [],
+            "object_results": [evidence] if evidence is not None else [],
+            "coverage": {"skipped": []},
+        }
+        expected = _expected_balances(result, gl_closing, month_end="2026-06-30")
+        assert expected["inventory"]["checked"] is False, evidence
+        assert expected["inventory"]["expected"] is None
+        assert expected["inventory"]["evidence_identity"] == "not_checked"
+        assert "独立相符证据" in expected["inventory"]["reason"]
 
 
 def test_核对被跳过不补零且标未核():

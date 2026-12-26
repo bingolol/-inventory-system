@@ -27,6 +27,7 @@ from account_codes import (
 )
 from domain.ledger_sign import signed_by_side
 from errors import BusinessError, ErrorCode
+from source_ref import SourceRef
 from models_finance import (
     AccountMove,
     AccountMoveLine,
@@ -49,6 +50,10 @@ from services.independent_reconciliation import (
     reconcile,
 )
 from services.observation_period import observation_brief
+from services.reconciliation_manifest import (
+    coverage_boundary,
+    is_object_evidence_category,
+)
 from utils import Q2, to_decimal
 from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP
 
@@ -67,6 +72,16 @@ LIFECYCLE_LABELS = {
     LIFECYCLE_CORRECTED: "已更正",
     LIFECYCLE_UNREVIEWED: "未复核",
 }
+
+# 未复核原因分类：同项转待核 / 该项核对跳过 / 缺少同对象相符证据 / 证据冲突等
+UNREVIEWED_KIND_PENDING = "pending"
+UNREVIEWED_KIND_SKIPPED = "skipped"
+UNREVIEWED_KIND_NO_EVIDENCE = "no_evidence"
+UNREVIEWED_KIND_CONFLICT = "conflict"
+UNREVIEWED_KIND_UNCOVERED = "uncovered"
+UNREVIEWED_KIND_READ_FAILURE = "read_failure"
+
+EVIDENCE_OUTCOME_MATCHED = "matched"
 
 _ZERO = Decimal("0")
 
@@ -209,6 +224,201 @@ def _unreviewed_skip_reason(item: dict, skipped_rows: list) -> Optional[str]:
     return None
 
 
+def _pending_unreviewed_reason(pending_item: dict) -> str:
+    """同对象本月转为待核时的原因：保留待核项自己写明的关键事实缺口。"""
+    label = pending_item.get("root_cause_label")
+    if label:
+        return label
+    basis = pending_item.get("basis")
+    if basis:
+        return basis
+    return "同项核对本月转为待核，未复核"
+
+
+def _source_refs(item: dict) -> list:
+    """从已有来源信息构建可回查的来源引用；缺失或类型不在词汇表内不发假标识。"""
+    refs = []
+    seen = set()
+    source_document = item.get("source_document") or {}
+    candidates = [(source_document.get("kind"), source_document.get("id"))]
+    for voucher in item.get("related_vouchers") or []:
+        candidates.append((voucher.get("source_type"), voucher.get("source_id")))
+    for source_type, source_id in candidates:
+        ref = SourceRef.of(source_type, source_id)
+        if ref is None:
+            continue
+        marker = (ref.source_type, ref.source_id)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        refs.append(ref.to_dict())
+    return refs
+
+
+def _resolution_evidence(
+    item: dict,
+    month_key: str,
+    result: dict,
+    *,
+    kind: str,
+    conclusion: str,
+) -> dict:
+    """已核清依据：核对日期、对象、适用范围、独立来源与结论。"""
+    source_document = item.get("source_document") or {}
+    return {
+        "checked_month": month_key,
+        "as_of": result.get("as_of"),
+        "scope": result.get("scope"),
+        "object": {
+            "key": item.get("key"),
+            "section": item.get("section"),
+            "category": item.get("category"),
+            "source_kind": source_document.get("kind"),
+            "source_id": source_document.get("id"),
+        },
+        "evidence_identity": "independent",
+        "conclusion": conclusion,
+        "basis": kind,
+        "source_refs": _source_refs(item),
+    }
+
+
+_EVIDENCE_UNREVIEWED_REASONS = {
+    "pending": "同项本次核对仍为待核，未复核",
+    "uncovered": "本次核对该对象范围不完整，未复核",
+    "conflict": "同一对象本次核对存在相互矛盾的结论，未复核",
+    "read_failure": "本次核对该对象读取失败，未复核",
+    "difference": "本次核对证据显示仍有差异但未列入差异清单，未复核",
+}
+
+
+def _evaluate_object_evidence(item: dict, result: dict, month_end: str) -> tuple:
+    """判断本次核对是否为旧项提供同对象、同截止日、独立且完整的相符证据。
+
+    空结果、缺对象、同源自证、范围缺失、身份不符或结论冲突都不能解除旧错。
+    返回 (unreviewed_kind, reason, matched_row)；matched_row 非空才允许解除。
+    """
+    key = item.get("key")
+    rows = [
+        row for row in (result.get("object_results") or [])
+        if row.get("key") == key
+    ]
+    if not rows:
+        return (
+            UNREVIEWED_KIND_NO_EVIDENCE,
+            "本次核对未提供该对象的相符证据，未复核",
+            None,
+        )
+    conclusions = {
+        (row.get("outcome"), row.get("expected"), row.get("actual"))
+        for row in rows
+    }
+    if len(conclusions) > 1:
+        return (
+            UNREVIEWED_KIND_CONFLICT,
+            "同一对象本次核对存在多条相互矛盾的结论，未复核",
+            None,
+        )
+    row = rows[0]
+    source_document = item.get("source_document") or {}
+    identity_ok = (
+        row.get("account_id") is not None
+        and row.get("ledger_id") is not None
+        and row.get("section") == item.get("section")
+        and row.get("category") == item.get("category")
+        and row.get("source_kind") == source_document.get("kind")
+        and str(row.get("source_id")) == str(source_document.get("id"))
+        and (row.get("key_suffix") or "") == (item.get("key_suffix") or "")
+    )
+    if not identity_ok:
+        return (
+            UNREVIEWED_KIND_CONFLICT,
+            "本次核对证据的对象身份与旧项不一致，未复核",
+            None,
+        )
+    if row.get("as_of") != month_end:
+        return (
+            UNREVIEWED_KIND_NO_EVIDENCE,
+            "本次核对证据的截止日与本月不一致，未复核",
+            None,
+        )
+    if not (row.get("scope") or "").strip():
+        return (
+            UNREVIEWED_KIND_NO_EVIDENCE,
+            "本次核对证据缺少适用范围，未复核",
+            None,
+        )
+    if row.get("evidence_identity") != "independent":
+        return (
+            UNREVIEWED_KIND_NO_EVIDENCE,
+            "同源自证或非独立证据不能作为相符依据，未复核",
+            None,
+        )
+    outcome = row.get("outcome")
+    if outcome == EVIDENCE_OUTCOME_MATCHED:
+        if row.get("expected") is None or row.get("actual") is None:
+            return (
+                UNREVIEWED_KIND_NO_EVIDENCE,
+                "相符证据缺少比较金额，未复核",
+                None,
+            )
+        if str(row.get("expected")) != str(row.get("actual")):
+            return (
+                UNREVIEWED_KIND_CONFLICT,
+                "相符证据的应有值与实际值不一致，未复核",
+                None,
+            )
+        return ("matched", None, row)
+    reason = row.get("reason") or _EVIDENCE_UNREVIEWED_REASONS.get(
+        outcome, "本次核对未给出相符结论，未复核")
+    kind = outcome if outcome in (
+        UNREVIEWED_KIND_PENDING, UNREVIEWED_KIND_UNCOVERED,
+        UNREVIEWED_KIND_CONFLICT, UNREVIEWED_KIND_READ_FAILURE,
+    ) else UNREVIEWED_KIND_NO_EVIDENCE
+    return (kind, reason, None)
+
+
+def _resolution_evidence_from_object(item: dict, matched: dict, month_key: str) -> dict:
+    """以同对象独立相符证据解除旧错时的依据。"""
+    source_document = item.get("source_document") or {}
+    return {
+        "checked_month": month_key,
+        "as_of": matched.get("as_of"),
+        "scope": matched.get("scope"),
+        "object": {
+            "key": item.get("key"),
+            "section": item.get("section"),
+            "category": item.get("category"),
+            "source_kind": source_document.get("kind"),
+            "source_id": source_document.get("id"),
+        },
+        "evidence_identity": matched.get("evidence_identity") or "independent",
+        "expected": matched.get("expected"),
+        "actual": matched.get("actual"),
+        "conclusion": matched.get("reason") or "同对象独立核对相符",
+        "basis": "object_evidence",
+        "source_refs": list(matched.get("source_refs") or []),
+    }
+
+
+def _matched_balance_evidence(
+    result: dict, category: str, month_end: Optional[str],
+) -> Optional[dict]:
+    rows = [
+        row for row in (result.get("object_results") or [])
+        if row.get("category") == category
+        and row.get("outcome") == EVIDENCE_OUTCOME_MATCHED
+        and row.get("evidence_identity") == "independent"
+        and (row.get("scope") or "").strip()
+        and row.get("expected") is not None
+        and row.get("actual") is not None
+        and str(row.get("expected")) == str(row.get("actual"))
+    ]
+    if month_end is not None:
+        rows = [row for row in rows if row.get("as_of") == month_end]
+    return rows[0] if rows else None
+
+
 def _first_anomaly_date(item: dict) -> Optional[str]:
     earliest_date = item.get("earliest_date")
     if earliest_date is not None:
@@ -265,7 +475,10 @@ def _balance_row(
         "difference_direction_label": None,
         "checked": checked,
         "check_skipped_reason": None,
-        "evidence_identity": "independent" if checked else "not_checked",
+        "evidence_identity": (
+            expected_closing_info.get("evidence_identity")
+            or ("independent" if checked else "not_checked")
+        ),
         "continuity": {
             "previous_closing": _fmt_money(previous_closing),
             "opening_equals_previous_closing": (
@@ -325,8 +538,14 @@ def _skipped_reason(result: dict, object_name: str) -> Optional[str]:
     return None
 
 
-def _expected_balances(result: dict, gl_closing: dict) -> dict:
-    """从独立核对结果取各科目组的应有期末；核对被跳过时标未核，不补零。"""
+def _expected_balances(
+    result: dict, gl_closing: dict, *, month_end: Optional[str] = None,
+) -> dict:
+    """从独立核对结果取各科目组的应有期末；核对被跳过时标未核，不补零。
+
+    已接入独立应有数的科目组（总账存货）必须读到同对象独立相符证据；
+    尚未接通的科目组保留原展示语义，但明确标同源自证，不计入独立验证。
+    """
     items_by_category = {}
     for item in result.get("items", []):
         category = item.get("category")
@@ -334,7 +553,8 @@ def _expected_balances(result: dict, gl_closing: dict) -> dict:
             items_by_category[category] = item
     expected = {}
     for group in BALANCE_GROUPS:
-        item = items_by_category.get(group["category"])
+        category = group["category"]
+        item = items_by_category.get(category)
         if item is not None:
             expected_value = item.get("expected_value")
             if expected_value is None:
@@ -342,12 +562,14 @@ def _expected_balances(result: dict, gl_closing: dict) -> dict:
                     "checked": False,
                     "expected": None,
                     "reason": "差异项缺少应有值，无法比较",
+                    "evidence_identity": "not_checked",
                 }
             else:
                 expected[group["key"]] = {
                     "checked": True,
                     "expected": to_decimal(expected_value),
                     "reason": None,
+                    "evidence_identity": item.get("evidence_identity") or "independent",
                 }
             continue
         reason = _skipped_reason(result, group["skip_object"])
@@ -356,13 +578,32 @@ def _expected_balances(result: dict, gl_closing: dict) -> dict:
                 "checked": False,
                 "expected": None,
                 "reason": reason,
+                "evidence_identity": "not_checked",
             }
-        else:
-            expected[group["key"]] = {
-                "checked": True,
-                "expected": gl_closing[group["key"]],
-                "reason": None,
-            }
+            continue
+        if is_object_evidence_category(category):
+            matched = _matched_balance_evidence(result, category, month_end)
+            if matched is None:
+                expected[group["key"]] = {
+                    "checked": False,
+                    "expected": None,
+                    "reason": "本次核对未提供该科目组的独立相符证据",
+                    "evidence_identity": "not_checked",
+                }
+            else:
+                expected[group["key"]] = {
+                    "checked": True,
+                    "expected": to_decimal(matched["expected"]),
+                    "reason": None,
+                    "evidence_identity": matched.get("evidence_identity") or "independent",
+                }
+            continue
+        expected[group["key"]] = {
+            "checked": True,
+            "expected": gl_closing[group["key"]],
+            "reason": None,
+            "evidence_identity": "self_evident",
+        }
     return expected
 
 
@@ -539,19 +780,19 @@ def _merge_anomaly(
     anomaly_meta: dict,
 ) -> None:
     key = item["key"]
-    if key not in store:
-        meta = anomaly_meta.get(key)
-        first_item = item
-        first_month = None
-        if meta is not None:
-            first_item = meta["first_item"]
-            first_month = meta["first_anomaly_month"]
+    round_no = item.get("round", 1)
+    meta = anomaly_meta.get((key, round_no)) or {}
+    store_key = (key, round_no)
+    if store_key not in store:
+        first_item = meta.get("first_item") or item
+        first_month = meta.get("first_anomaly_month")
         source_document = first_item.get("source_document")
         if source_document is None:
             source_document = {}
         section = first_item.get("section")
-        store[key] = {
+        store[store_key] = {
             "key": key,
+            "round": round_no,
             "section": section,
             "section_label": SECTION_LABELS.get(section, section),
             "category": first_item.get("category"),
@@ -580,12 +821,30 @@ def _merge_anomaly(
             "months": [],
             "evidence_identity": first_item.get("evidence_identity"),
         }
-    store[key]["months"].append({
+    anomaly = store[store_key]
+    anomaly.update({
+        "lifecycle": lifecycle,
+        "lifecycle_label": LIFECYCLE_LABELS.get(lifecycle, lifecycle),
+        "last_confirmed_month": item.get("last_confirmed_month"),
+        "last_confirmed_amount": item.get("last_confirmed_amount"),
+        "current_difference_amount": item.get("current_difference_amount"),
+        "last_seen_month": item.get("last_seen_month"),
+        "unreviewed_reason": item.get("unreviewed_reason"),
+        "unreviewed_kind": item.get("unreviewed_kind"),
+        "resolution_evidence": item.get("resolution_evidence"),
+    })
+    anomaly["months"].append({
         "month": month_key,
         "lifecycle": lifecycle,
         "lifecycle_label": LIFECYCLE_LABELS.get(lifecycle, lifecycle),
         "difference_amount": item.get("difference_amount"),
         "difference_direction": item.get("difference_direction"),
+        "last_confirmed_month": item.get("last_confirmed_month"),
+        "last_confirmed_amount": item.get("last_confirmed_amount"),
+        "current_difference_amount": item.get("current_difference_amount"),
+        "last_seen_month": item.get("last_seen_month"),
+        "unreviewed_reason": item.get("unreviewed_reason"),
+        "resolution_evidence": item.get("resolution_evidence"),
     })
 
 
@@ -595,12 +854,23 @@ def replay_history(
     *,
     start_month: Optional[str] = None,
     end_month: Optional[str] = None,
+    cutoff_date: Optional[date] = None,
 ) -> dict[str, Any]:
-    """按月份回放历史账本，输出只读差异清单与每月期初/发生额/期末比较。"""
+    """按月份回放历史账本，输出只读差异清单与每月期初/发生额/期末比较。
+
+    cutoff_date 给出时，最后一个月的核对截止日取该日期（不晚于当月末），
+    日报与更正后复核不能借用截止日之后的更正或凭证。
+    """
     account, ledger = _account_ledger(db, account_id)
     ledger_id = ledger.id if ledger is not None else None
     earliest_day, latest_day = _business_day_bounds(db, account_id, ledger_id)
     today = date.today()
+    if cutoff_date is not None:
+        if earliest_day is not None and earliest_day > cutoff_date:
+            earliest_day = None
+            latest_day = None
+        elif latest_day is not None and latest_day > cutoff_date:
+            latest_day = cutoff_date
 
     if start_month is not None:
         start = _parse_month(start_month)
@@ -614,6 +884,8 @@ def replay_history(
         end = (latest_day.year, latest_day.month)
     else:
         end = (today.year, today.month)
+    if cutoff_date is not None and end > (cutoff_date.year, cutoff_date.month):
+        end = (cutoff_date.year, cutoff_date.month)
     if start > end:
         raise BusinessError(
             code=ErrorCode.HISTORY_REPLAY_INVALID,
@@ -633,11 +905,15 @@ def replay_history(
         "account_code": account.code,
     }
 
-    gl_rows = _gl_posted_rows(db, ledger_id, _month_bounds(*internal_range[-1])[1])
+    gl_end = _month_bounds(*internal_range[-1])[1]
+    if cutoff_date is not None and cutoff_date < gl_end:
+        gl_end = cutoff_date
+    gl_rows = _gl_posted_rows(db, ledger_id, gl_end)
     prev_expected = None
     prev_items_by_key = None
     prev_closing = None
     anomaly_meta: dict = {}
+    current_round: dict = {}
     pending_first_seen: dict = {}
     all_records = []
     bounds_list = []
@@ -655,7 +931,10 @@ def replay_history(
             if prev_items_by_key is None:
                 baseline_day = bounds_list[0][0] - timedelta(days=1)
                 baseline_result = reconcile(db, account_id, as_of=baseline_day)
-                prev_expected = _expected_balances(baseline_result, baseline_gl)
+                prev_expected = _expected_balances(
+                    baseline_result, baseline_gl,
+                    month_end=baseline_day.isoformat(),
+                )
                 prev_items_by_key = {
                     item["key"]: item for item in baseline_result["items"]
                     if item["status"] == ITEM_DIFFERENCE
@@ -663,6 +942,9 @@ def replay_history(
                 prev_closing = baseline_gl
         month_key = _month_key(year, month)
         month_start, month_end = bounds_list[index]
+        if (cutoff_date is not None and (year, month) == end
+                and month_end > cutoff_date):
+            month_end = cutoff_date
         result = reconcile(db, account_id, as_of=month_end)
         all_items = result["items"]
         diff_items = [
@@ -672,35 +954,84 @@ def replay_history(
             item for item in all_items if item["status"] == ITEM_PENDING
         ]
         current_by_key = {item["key"]: item for item in diff_items}
+        pending_by_key: dict = {}
+        for item in pending_items:
+            pending_by_key.setdefault(item["key"], item)
         sets = _lifecycle_sets(current_by_key.keys(), prev_items_by_key.keys())
         skipped_rows = result.get("coverage", {}).get("skipped", [])
-        unreviewed_reasons = {}
+        unreviewed_reasons: dict = {}
         corrected_keys = []
+        corrected_evidence: dict = {}
+        month_end_text = month_end.isoformat()
+        checked_categories = set(
+            (result.get("coverage") or {}).get("checked_categories") or [])
         for key in sets["corrected"]:
-            reason = _unreviewed_skip_reason(prev_items_by_key[key], skipped_rows)
-            if reason is None:
+            if key in pending_by_key:
+                unreviewed_reasons[key] = (
+                    UNREVIEWED_KIND_PENDING,
+                    _pending_unreviewed_reason(pending_by_key[key]),
+                )
+                continue
+            previous_item = prev_items_by_key[key]
+            reason = _unreviewed_skip_reason(previous_item, skipped_rows)
+            if reason is not None:
+                unreviewed_reasons[key] = (UNREVIEWED_KIND_SKIPPED, reason)
+                continue
+            category = previous_item.get("category")
+            if is_object_evidence_category(category):
+                kind, evidence_reason, matched = _evaluate_object_evidence(
+                    previous_item, result, month_end_text)
+                if matched is None:
+                    unreviewed_reasons[key] = (kind, evidence_reason)
+                    continue
                 corrected_keys.append(key)
+                corrected_evidence[key] = _resolution_evidence_from_object(
+                    previous_item, matched, month_key)
             else:
-                unreviewed_reasons[key] = reason
+                if category not in checked_categories:
+                    unreviewed_reasons[key] = (
+                        UNREVIEWED_KIND_NO_EVIDENCE,
+                        "本次核对未声明该类别已执行，未复核",
+                    )
+                    continue
+                corrected_keys.append(key)
+                corrected_evidence[key] = {
+                    **_resolution_evidence(
+                        previous_item, month_key, result,
+                        kind="existing_verifiable_path",
+                        conclusion="该类别既有核对路径正常执行，差异未再出现",
+                    ),
+                    "coverage_boundary": "verified_path",
+                }
 
         for key in sets["new"]:
-            if key not in anomaly_meta:
-                anomaly_meta[key] = {
-                    "first_anomaly_month": month_key,
-                    "first_item": current_by_key[key],
-                }
+            state = current_round.get(key)
+            if state is None:
+                round_no = 1
+            elif state.get("closed"):
+                # 解除后再次出现：开启新一轮，保留前一轮的解除记录
+                round_no = state.get("round", 1) + 1
+            else:
+                round_no = state.get("round", 1)
+            current_round[key] = {"round": round_no, "closed": False}
+            anomaly_meta.setdefault((key, round_no), {
+                "first_anomaly_month": month_key,
+                "first_item": current_by_key[key],
+            })
         for key in sets["carried_over"]:
-            if key not in anomaly_meta:
-                anomaly_meta[key] = {
+            if key not in current_round:
+                current_round[key] = {"round": 1, "closed": False}
+                anomaly_meta.setdefault((key, 1), {
                     "first_anomaly_month": None,
                     "first_item": prev_items_by_key[key],
-                }
+                })
         for key in sets["corrected"]:
-            if key not in anomaly_meta:
-                anomaly_meta[key] = {
+            if key not in current_round:
+                current_round[key] = {"round": 1, "closed": False}
+                anomaly_meta.setdefault((key, 1), {
                     "first_anomaly_month": None,
                     "first_item": prev_items_by_key[key],
-                }
+                })
 
         month_active_items = []
         for item in diff_items:
@@ -708,7 +1039,8 @@ def replay_history(
             lifecycle = (
                 LIFECYCLE_NEW if key in sets["new"] else LIFECYCLE_CARRIED_OVER
             )
-            meta = anomaly_meta[key]
+            round_no = current_round[key]["round"]
+            meta = anomaly_meta[(key, round_no)]
             previous_item = prev_items_by_key.get(key)
             previous_amount = None
             if previous_item is not None:
@@ -716,6 +1048,7 @@ def replay_history(
             entry = dict(item)
             entry["lifecycle"] = lifecycle
             entry["lifecycle_label"] = LIFECYCLE_LABELS[lifecycle]
+            entry["round"] = round_no
             entry["first_anomaly_month"] = meta["first_anomaly_month"]
             entry["first_anomaly_date"] = _first_anomaly_date(meta["first_item"])
             entry["previous_difference_amount"] = (
@@ -726,34 +1059,70 @@ def replay_history(
                 and previous_item is not None
                 and previous_amount != item.get("difference_amount")
             )
+            entry["last_confirmed_month"] = month_key
+            entry["last_confirmed_amount"] = item.get("difference_amount")
+            entry["current_difference_amount"] = item.get("difference_amount")
+            entry["last_seen_month"] = month_key
+            entry["unreviewed_reason"] = None
+            entry["unreviewed_kind"] = None
+            entry["resolution_evidence"] = None
             month_active_items.append(entry)
 
         previous_month_key = _month_key(*_add_months(year, month, -1))
-        for key, reason in unreviewed_reasons.items():
+        for key, (unreviewed_kind, reason) in unreviewed_reasons.items():
             previous_item = prev_items_by_key[key]
-            meta = anomaly_meta[key]
+            round_no = current_round[key]["round"]
+            meta = anomaly_meta[(key, round_no)]
             entry = dict(previous_item)
             entry["lifecycle"] = LIFECYCLE_UNREVIEWED
             entry["lifecycle_label"] = LIFECYCLE_LABELS[LIFECYCLE_UNREVIEWED]
+            entry["round"] = round_no
             entry["first_anomaly_month"] = meta["first_anomaly_month"]
             entry["first_anomaly_date"] = _first_anomaly_date(meta["first_item"])
             entry["previous_difference_amount"] = previous_item.get("difference_amount")
             entry["difference_changed"] = False
+            entry["last_confirmed_month"] = (
+                previous_item.get("last_confirmed_month") or previous_month_key
+            )
+            entry["last_confirmed_amount"] = (
+                previous_item.get("last_confirmed_amount")
+                if previous_item.get("last_confirmed_amount") is not None
+                else previous_item.get("difference_amount")
+            )
+            entry["current_difference_amount"] = None
+            entry["last_seen_month"] = month_key
             entry["unreviewed_reason"] = reason
+            entry["unreviewed_kind"] = unreviewed_kind
+            entry["resolution_evidence"] = None
             month_active_items.append(entry)
 
         month_corrected_items = []
         for key in corrected_keys:
             previous_item = prev_items_by_key[key]
-            meta = anomaly_meta[key]
+            round_no = current_round[key]["round"]
+            meta = anomaly_meta[(key, round_no)]
             entry = dict(previous_item)
             entry["lifecycle"] = LIFECYCLE_CORRECTED
             entry["lifecycle_label"] = LIFECYCLE_LABELS[LIFECYCLE_CORRECTED]
+            entry["round"] = round_no
             entry["first_anomaly_month"] = meta["first_anomaly_month"]
             entry["first_anomaly_date"] = _first_anomaly_date(meta["first_item"])
+            entry["last_confirmed_month"] = (
+                previous_item.get("last_confirmed_month") or previous_month_key
+            )
+            entry["last_confirmed_amount"] = (
+                previous_item.get("last_confirmed_amount")
+                if previous_item.get("last_confirmed_amount") is not None
+                else previous_item.get("difference_amount")
+            )
+            entry["current_difference_amount"] = None
             entry["last_seen_month"] = previous_month_key
             entry["corrected_in_month"] = month_key
+            entry["unreviewed_reason"] = None
+            entry["unreviewed_kind"] = None
+            entry["resolution_evidence"] = corrected_evidence[key]
             month_corrected_items.append(entry)
+            current_round[key]["closed"] = True
 
         month_pending_items = []
         for item in pending_items:
@@ -768,7 +1137,8 @@ def replay_history(
             group["key"]: _closing_of(group, per_month_totals[index][group["key"]])
             for group in BALANCE_GROUPS
         }
-        expected_close = _expected_balances(result, gl_closing)
+        expected_close = _expected_balances(
+            result, gl_closing, month_end=month_end_text)
         balance_rows = [
             _balance_row(
                 group,
@@ -817,7 +1187,11 @@ def replay_history(
             },
         })
 
-        prev_items_by_key = current_by_key
+        # 本月未结项（新发现 + 继续存在 + 未复核）全部结转下月；
+        # 未复核项必须带着旧证据继续走，不能因为本月没测到就当作已消除。
+        prev_items_by_key = {
+            entry["key"]: entry for entry in month_active_items
+        }
         prev_expected = expected_close
         prev_closing = gl_closing
 
@@ -929,6 +1303,7 @@ def replay_history(
         "summary": summary,
         "months": output_records,
         "anomalies": anomalies,
+        "release_policy": coverage_boundary(),
         "coverage": {
             "months_scanned": len(all_records),
             "months_output": len(output_records),
@@ -936,7 +1311,9 @@ def replay_history(
                 "从最早业务月份起逐月重放，输出可限定起止月份；"
                 "每月期初承接上月末，期末 = 期初 + 发生额；"
                 "总账实际数对比独立依据推导的应有数，期初与发生额差异同样列出；"
-                "期初承接与期末加总校验同源，标 self_evident，不计入独立验证。"
+                "期初承接与期末加总校验同源，标 self_evident，不计入独立验证；"
+                "解除旧错只认同对象独立相符证据或已登记既有核对路径的本次执行声明，"
+                "空结果、同源自证、范围不全与冲突证据都保留为未复核。"
             ),
         },
         "ai_instruction": (

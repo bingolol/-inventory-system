@@ -63,7 +63,7 @@
       <el-alert v-if="checksError" data-testid="reconciliation-checks-error" type="warning" show-icon :closable="false" style="margin-top:12px;">
         <template #title>核对结果读取失败：{{ checksError }}；不能当作核对通过</template>
       </el-alert>
-      <ReconciliationChecks v-else :summary="reconciliation" />
+      <ReconciliationChecks v-else :summary="reconciliation" @refresh="loadBalanceSheet" />
     </div>
     <el-alert v-else-if="sheetResource.status.value === 'error'" data-testid="balance-sheet-error"
               type="error" show-icon :closable="false" style="margin-top:16px;">

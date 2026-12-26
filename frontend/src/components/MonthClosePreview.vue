@@ -47,7 +47,7 @@
       </div>
 
       <!-- 与报表页、助手同一份核对结果（四行分项，只读） -->
-      <ReconciliationChecks :summary="preview.reconciliation" />
+      <ReconciliationChecks :summary="preview.reconciliation" @refresh="load" />
 
       <div v-if="qualificationNote" class="mcp-section">
         <div class="mcp-section-title">所得税资格</div>

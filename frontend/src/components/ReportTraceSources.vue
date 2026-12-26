@@ -3,10 +3,12 @@
     <table class="source-table">
       <thead><tr><th scope="col">原始记录</th><th scope="col">来源日期</th><th scope="col">金额</th></tr></thead>
       <tbody>
-        <tr v-for="(source, index) in shown" :key="source.source_type + '-' + source.source_id + '-' + index">
+        <tr v-for="(source, index) in shown" :key="source.source_type + '-' + source.source_id + '-' + index"
+          data-testid="trace-source-row">
           <th scope="row">
             <span class="source-kind">{{ sourceRefLabel(source.source_type, enums) }}</span>
-            <a v-if="journalHref(source)" :href="journalHref(source)" target="_blank" rel="noopener"
+            <span v-if="sourceIsGap(source)" class="source-gap" data-testid="trace-source-gap">{{ sourceGapText(source) }}</span>
+            <a v-else-if="journalHref(source)" :href="journalHref(source)" target="_blank" rel="noopener"
               :aria-label="`查看凭证 ${sourceRefDisplay(source).text}（新窗口）`">{{ sourceRefDisplay(source).text }} ↗</a>
             <span v-else>{{ sourceRefDisplay(source).text }}</span>
           </th>
@@ -37,9 +39,20 @@ const showAll = ref(false)
 const router = useRouter()
 const shown = computed(() => showAll.value ? props.sources : props.sources.slice(0, previewLimit))
 
+function sourceIsGap(source) {
+  return sourceRefDisplay(source).gap || source?.found === false
+}
+
+function sourceGapText(source) {
+  const display = sourceRefDisplay(source)
+  if (source?.found === false) return `来源缺口：${display.text || '未找到原记录'}`
+  return `来源缺口：${display.text}`
+}
+
 function journalHref(source) {
   const id = Number(source.source_id)
-  if (source.source_type !== 'account_move' || !Number.isSafeInteger(id) || id <= 0 || sourceRefDisplay(source).gap) return ''
+  if (source.source_type !== 'account_move' || !Number.isSafeInteger(id) || id <= 0
+    || sourceRefDisplay(source).gap || source?.found === false) return ''
   // 复用账簿现有、受当前账本权限限制的凭证入口；不新开取数或改账接口。
   return router?.resolve({ path: '/finance/books', query: { tab: 'journal', move_id: id } }).href || ''
 }
@@ -55,6 +68,7 @@ function journalHref(source) {
 .source-table th:last-child, .source-table td:last-child { text-align: right; }
 .source-kind { display: inline-block; margin-right: 6px; font-size: 12px; color: var(--el-text-color-secondary); }
 .source-money { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.source-gap { color: var(--warning); font-size: 12px; }
 .source-table a, .source-more { color: var(--el-color-primary); text-decoration: underline; text-underline-offset: 3px; }
 .source-more {
   border: 0; background: none; padding: 6px 5px; margin: 5px 0 0;

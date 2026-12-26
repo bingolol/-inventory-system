@@ -27,6 +27,7 @@
 """
 
 import logging
+from datetime import date
 from decimal import Decimal
 from typing import Any, Optional
 
@@ -333,7 +334,8 @@ def _projected_pnl_carry(db: Any, account_id: int, period: str):
 
 
 def preview_month_close(db: Any, account_id: int, period: str,
-                        *, require_confirm: bool = True) -> dict:
+                        *, require_confirm: bool = True,
+                        cutoff_date: Optional[date] = None) -> dict:
     """月结预检入口：纯读函数，一个调用返回整包预检结果。
 
     返回 dict 键：period / account_id / readonly / can_close / blockers /
@@ -341,12 +343,14 @@ def preview_month_close(db: Any, account_id: int, period: str,
     unclosed_projects / bank_reconciliation / reconciliation / sources。
     reconciliation 与报表页、助手读同一份核对结果（commands.reconciliation_summary）。
     can_close 仅在没有任何阻断项时为 True；待核/阻断一律 False，不伪装通过。
+    cutoff_date 给出且早于属期末日时，放行核对按该截止日取数（日报不借未来更正）。
 
     数据库本身异常（无表/锁定等 OperationalError）也返回阻断包而不是抛异常，
     让预检在异常账态下仍可读。
     """
     try:
-        return _build_preview(db, account_id, period, require_confirm)
+        return _build_preview(db, account_id, period, require_confirm,
+                              cutoff_date=cutoff_date)
     except OperationalError:  # noqa: BLE001 - 异常原文不进用户文案（Error-AP1），只进日志
         logger.exception("月结预检数据库读取失败，账户=%s 属期=%s", account_id, period)
         message = "数据库无法读取（异常账态，预检降级为阻断包）"
@@ -396,7 +400,11 @@ def preview_month_close(db: Any, account_id: int, period: str,
 
 
 def _build_preview(db: Any, account_id: int, period: str,
-                   require_confirm: bool) -> dict:
+                   require_confirm: bool,
+                   *, cutoff_date: Optional[date] = None) -> dict:
+    effective_date = period_end_date(period)
+    if cutoff_date is not None and cutoff_date < effective_date:
+        effective_date = cutoff_date
     bank_info, bank_blockers = _bank_reconciliation_status(db, account_id, period)
     qualification, projected_tax, tax_blockers = _projected_income_tax(
         db, account_id, period)
@@ -420,7 +428,7 @@ def _build_preview(db: Any, account_id: int, period: str,
     # 报表页共用的核对结果，避免同一请求重复核对；银行对账由 bank_blockers
     # 按 BR-12 既有门禁表达，不在放行核对里重复列同一原因。
     business = build_business_check(
-        db, account_id, as_of_date=period_end_date(period), period=period)
+        db, account_id, as_of_date=effective_date, period=period)
     release = evaluate_month_end_release(
         db, account_id, period, business=business)
     release_blockers = release["blockers"]
@@ -455,7 +463,7 @@ def _build_preview(db: Any, account_id: int, period: str,
     }
     # 核对结果与报表页、助手同源：传入本预检包与已算好的业务核对，避免重复计算与递归。
     preview["reconciliation"] = build_reconciliation_summary(
-        db, account_id, as_of_date=period_end_date(period), period=period,
+        db, account_id, as_of_date=effective_date, period=period,
         month_end_preview=preview,
         precomputed_business=business,
     )
