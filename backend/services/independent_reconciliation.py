@@ -33,6 +33,7 @@ from account_codes import (
     INTANGIBLE_ASSETS,
     INVENTORY_GOODS,
     LONG_TERM_LOANS,
+    OTHER_PAYABLES,
     PAID_IN_CAPITAL,
     PROFIT_DISTRIBUTION,
     PROFIT_FOR_YEAR,
@@ -532,8 +533,14 @@ def _build_orders(ctx: _Context) -> dict:
                 code = ACCOUNTS_RECEIVABLE
                 actual_value = ctx.effective_settlement(order_kind, order.id, code, "debit")
             else:
-                side_label = "应付贷方"
-                code = ACCOUNTS_PAYABLE
+                # 付款方式决定结算侧科目：个人垫付记 2241 其他应付款（往来对象为垫付人），
+                # 公司付款记 2202 应付账款（#491 / BR-24）。
+                if getattr(order, "payment_method", None) == "private_advance":
+                    side_label = "其他应付款贷方"
+                    code = OTHER_PAYABLES
+                else:
+                    side_label = "应付贷方"
+                    code = ACCOUNTS_PAYABLE
                 actual_value = ctx.effective_settlement(order_kind, order.id, code, "credit")
             voucher_item = _difference_item(
                 kind="money",
