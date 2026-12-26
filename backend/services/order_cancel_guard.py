@@ -384,6 +384,25 @@ def _ensure_cancel_write_periods_open(
         )
 
 
+def ensure_cash_reversal_periods_open(
+    db, account_id: int, records, label: str, date_attr: str,
+) -> None:
+    """批量冲销逐笔按原收付款日期入账：任一原日期所在月份已月结即整批拒绝（#487）。
+
+    取消与红票级联都走批量逐笔冲销；命令闸门只核对各自声明的日期，
+    这里在写入前核对每笔收付款的实际入账月份，避免改写已月结月份。
+    """
+    for record in records:
+        date_value = getattr(record, date_attr, None)
+        if date_value is None or not is_period_closed(db, account_id, date_value):
+            continue
+        period = period_label(date_value)
+        raise BusinessError(
+            code=ErrorCode.PERIOD_CLOSED,
+            data={"period": period, "action": f"红冲{label}", "business_date": period},
+        )
+
+
 def ensure_order_cancel_allowed(
     db, account_id: int, order, order_kind: str,
     cash_handling: str = OrderCancelCashHandling.REJECT,
