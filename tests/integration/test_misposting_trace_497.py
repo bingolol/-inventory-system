@@ -323,6 +323,13 @@ class TestDailyCutoff:
         end_business = _by_key(end)["business_reconciliation"]
         assert end_business["history_error_count"] == 0
         assert end_business["history_errors"] == []
+        assert end_business["history_resolved_count"] == 1
+        resolved = end_business["history_resolved"][0]
+        assert resolved["category"] == "inventory_gl_value"
+        assert resolved["cleared_in_month"] == "2026-07"
+        assert resolved["resolution_evidence"]["basis"] == "object_evidence"
+        assert resolved["resolution_evidence"]["evidence_identity"] == "independent"
+        assert resolved["resolution_evidence"]["object"]["key"] == resolved["key"]
         assert end["release_conditions"]["ready"] is True
         assert _by_key(end)["month_end"]["state"] == "ready"
         preview = shared485._preview(client, "2026-07")
@@ -330,6 +337,7 @@ class TestDailyCutoff:
         preview_business = _by_key(preview["reconciliation"])[
             "business_reconciliation"]
         assert preview_business["history_error_count"] == 0
+        assert preview_business["history_resolved_count"] == 1
         assert preview_business["confirmed_errors"] == []
 
         july_history = _replay(client, "2026-07")

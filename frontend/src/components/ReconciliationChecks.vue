@@ -56,6 +56,7 @@
                       @click="go(item.source_document.route)">
                       {{ item.source_document.route_label || item.source_document.no || '查看原单' }}
                     </el-button>
+                    <span v-else class="rc-gap" data-testid="item-source-gap">{{ sourceGapText(item) }}</span>
                   </div>
                   <div class="rc-item-values">{{ valuesText(item) }}</div>
                   <div v-if="item.basis" class="rc-item-basis">{{ item.basis }}</div>
@@ -80,6 +81,7 @@
                       @click="go(item.source_document.route)">
                       {{ item.source_document.route_label || item.source_document.no || '查看原单' }}
                     </el-button>
+                    <span v-else class="rc-gap" data-testid="item-source-gap">{{ sourceGapText(item) }}</span>
                   </div>
                   <div class="rc-item-values">{{ valuesText(item) }}</div>
                   <div v-if="item.basis" class="rc-item-basis">{{ item.basis }}</div>
@@ -96,7 +98,8 @@
               影响当前余额的历史错误（持续显示，共 {{ historyErrors(row).length }} 项）
             </div>
             <ul class="rc-items">
-              <li v-for="(item, index) in historyErrors(row)" :key="item.key || index" class="rc-item">
+              <li v-for="(item, index) in historyErrors(row)" :key="item.key || index" class="rc-item"
+                data-testid="history-error-item">
                 <div class="rc-item-head">
                   <span class="rc-item-tag bad">历史错误</span>
                   <span v-if="item.blocking_condition_label" class="rc-item-tag cond">
@@ -105,17 +108,60 @@
                   <span class="rc-item-title">{{ item.category_label || item.category }}</span>
                   <span v-if="item.root_cause_label" class="rc-item-cause">{{ item.root_cause_label }}</span>
                   <span v-if="item.first_anomaly_month" class="rc-item-cause">
-                    首次异常 {{ item.first_anomaly_month }}<template v-if="item.carried_over">（历史结转）</template>
+                    首次异常 {{ item.first_anomaly_month }}<template v-if="isCarriedOver(item)">（历史结转）</template>
+                  </span>
+                </div>
+                <div class="rc-item-values" data-testid="history-last-confirmed">{{ historyLastConfirmed(item) }}</div>
+                <div class="rc-item-values" data-testid="history-current">{{ historyCurrent(item) }}</div>
+                <div v-if="item.unreviewed_reason" class="rc-item-basis" data-testid="history-unreviewed-reason">
+                  未复核原因：{{ item.unreviewed_reason }}
+                </div>
+                <div class="rc-item-actions" data-testid="history-actions">
+                  <span v-if="historyBlocked" class="rc-item-tag bad" data-testid="history-month-end-blocked">
+                    本次月结已拦下
                   </span>
                   <el-button v-if="item.source_document && item.source_document.route" link type="primary" size="small"
-                    @click="go(item.source_document.route)">
-                    {{ item.source_document.route_label || item.source_document.no || '查看原单' }}
+                    data-testid="history-source-link" @click="go(item.source_document.route)">
+                    {{ sourceActionLabel(item) }}
                   </el-button>
-                </div>
-                <div class="rc-item-values">
-                  差额：{{ historyAmount(item) }}；截至 {{ item.last_seen_month }}
+                  <span v-else class="rc-gap" data-testid="history-source-gap">{{ sourceGapText(item) }}</span>
+                  <el-button v-for="(entry, entryIndex) in historyEntries(item)" :key="entryIndex"
+                    link type="primary" size="small" @click="go(entry.route)">{{ entry.label }}</el-button>
+                  <el-button link type="primary" size="small" data-testid="history-recheck"
+                    @click="$emit('refresh')">重新核对</el-button>
                 </div>
                 <div v-if="item.baseline_note" class="rc-item-basis">{{ item.baseline_note }}</div>
+              </li>
+            </ul>
+          </div>
+          <div v-if="resolvedHistory(row).length" class="rc-resolved" data-testid="history-resolved">
+            <div class="rc-items-title">
+              已核清的历史差异（{{ resolvedHistory(row).length }} 项，可查看解除依据与对象）
+            </div>
+            <ul class="rc-items">
+              <li v-for="(item, index) in resolvedHistory(row)"
+                :key="`${item.key}-${item.round || 1}-${index}`" class="rc-item" data-testid="history-resolved-item">
+                <div class="rc-item-head">
+                  <span class="rc-item-tag ok">已核清</span>
+                  <span class="rc-item-title">{{ item.category_label || item.category }}</span>
+                  <span v-if="item.root_cause_label" class="rc-item-cause">{{ item.root_cause_label }}</span>
+                  <span class="rc-item-cause" data-testid="resolved-cleared-month">
+                    解除月份 {{ item.cleared_in_month || item.corrected_in_month || '未记录' }}
+                  </span>
+                </div>
+                <div class="rc-item-values" data-testid="resolved-evidence">
+                  解除依据：{{ resolvedEvidenceText(item) }}
+                </div>
+                <div class="rc-item-values" data-testid="resolved-objects">
+                  受影响对象：{{ resolvedObjectsText(item) }}
+                </div>
+                <div class="rc-item-links">
+                  <el-button v-if="item.source_document && item.source_document.route" link type="primary" size="small"
+                    data-testid="resolved-source-link" @click="go(item.source_document.route)">
+                    {{ sourceActionLabel(item) }}
+                  </el-button>
+                  <span v-else class="rc-gap" data-testid="resolved-source-gap">{{ sourceGapText(item) }}</span>
+                </div>
               </li>
             </ul>
           </div>
@@ -165,6 +211,7 @@ import { useEnumsStore } from '../stores/enums'
 const props = defineProps({
   summary: { type: Object, default: null },
 })
+defineEmits(['refresh'])
 
 const router = useRouter()
 const enums = useEnumsStore()
@@ -174,6 +221,11 @@ const observationRules = computed(() => observation.value?.rules || [])
 const releaseConditions = computed(() => props.summary?.release_conditions || null)
 const releaseReady = computed(() => releaseConditions.value?.ready === true)
 const releaseBlockers = computed(() => releaseConditions.value?.blockers || [])
+const historyBlocked = computed(() => (
+  releaseConditions.value !== null
+  && releaseConditions.value.blocking_enabled !== false
+  && releaseReady.value === false
+))
 const pendingCountText = computed(() => {
   const count = releaseConditions.value?.pending_classification_count
   return count === null || count === undefined ? '未读取' : count
@@ -227,9 +279,91 @@ function historyErrors(row) {
   return row.history_errors || []
 }
 
-function historyAmount(item) {
-  const amount = item.difference_amount
-  return amount === null || amount === undefined ? '未找到' : amount
+function resolvedHistory(row) {
+  return Array.isArray(row.history_resolved) ? row.history_resolved : []
+}
+
+function isCarriedOver(item) {
+  return item.carried_over === true
+    || item.lifecycle === 'carried_over'
+    || item.lifecycle === 'unreviewed'
+}
+
+function amountOrUnknown(value) {
+  if (value === null || value === undefined || String(value).trim() === '') return '未确认金额'
+  return `${value} 元`
+}
+
+// 三行分开说清：上次确认金额、本期核对结果（未知不写 0）、处理入口
+function historyLastConfirmed(item) {
+  const month = item.last_confirmed_month || item.first_anomaly_month || '月份未记录'
+  const amount = item.last_confirmed_amount !== undefined && item.last_confirmed_amount !== null
+    ? item.last_confirmed_amount
+    : item.difference_amount
+  return `上次确认：${month} 差额 ${amountOrUnknown(amount)}`
+}
+
+function historyCurrent(item) {
+  const month = item.last_seen_month || item.first_anomaly_month || '本月'
+  if (item.current_difference_amount === null || item.current_difference_amount === undefined) {
+    const reason = item.unreviewed_reason || '本期未能重新测得差额'
+    return `本期核对：${month} 差额未知（${reason}）`
+  }
+  return `本期核对：${month} 差额 ${item.current_difference_amount} 元`
+}
+
+function historyEntries(item) {
+  const entries = item.handling_entry?.entries
+    || item.first_anomaly?.handling_entry?.entries
+    || []
+  const sourceRoute = item.source_document?.route
+  return entries.filter(entry => entry.route && entry.route !== sourceRoute)
+}
+
+function sourceActionLabel(item) {
+  const doc = item.source_document || {}
+  if (!doc.route) return ''
+  if (doc.kind === 'ledger' || doc.kind === 'account_move') return '查看原凭证'
+  return doc.route_label || doc.no || '查看原单'
+}
+
+function sourceGapText(item) {
+  const doc = item.source_document || {}
+  if (doc.found === false) {
+    return `来源缺口：${doc.kind_label || '原单'}未找到，不能打开详情`
+  }
+  return '来源缺口：没有可回查的原单'
+}
+
+function resolvedEvidenceText(item) {
+  const ev = item.resolution_evidence || {}
+  const parts = []
+  if (ev.conclusion) parts.push(ev.conclusion)
+  const basisLabels = {
+    object_evidence: '同对象独立核对相符',
+    reversal_recheck: '原凭证冲红复核',
+    existing_verifiable_path: '既有可验证核对路径',
+  }
+  if (ev.basis) parts.push(`依据：${basisLabels[ev.basis] || ev.basis}`)
+  if (ev.expected !== undefined && ev.expected !== null) parts.push(`应有 ${ev.expected}`)
+  if (ev.actual !== undefined && ev.actual !== null) parts.push(`实际 ${ev.actual}`)
+  if (ev.as_of) parts.push(`核对截止 ${ev.as_of}`)
+  if (ev.scope) parts.push(`范围：${ev.scope}`)
+  if (ev.evidence_identity === 'independent') parts.push('独立证据')
+  return parts.length ? parts.join('；') : '依据未记录'
+}
+
+function resolvedObjectsText(item) {
+  const ev = item.resolution_evidence || {}
+  const obj = ev.object || {}
+  const parts = []
+  if (obj.key) parts.push(obj.key)
+  if (item.source_document?.no) parts.push(item.source_document.no)
+  const months = Array.isArray(ev.affected_months) && ev.affected_months.length
+    ? ev.affected_months
+    : (item.months || []).map(row => row.month).filter(Boolean)
+  if (months.length) parts.push(`影响月份 ${months.join('、')}`)
+  return parts.length ? parts.join('；') : '未记录对象'
 }
 
 function valuesText(item) {
@@ -280,12 +414,16 @@ function go(route) {
 .rc-item-tag.bad { color: var(--danger); background: rgba(245, 108, 108, 0.12); }
 .rc-item-tag.warn { color: var(--warning); background: rgba(230, 162, 60, 0.12); }
 .rc-item-tag.cond { color: var(--danger); background: rgba(245, 108, 108, 0.06); border: 1px solid rgba(245, 108, 108, 0.25); }
+.rc-item-tag.ok { color: var(--success); background: rgba(103, 194, 58, 0.12); }
 .rc-item-title { font-size: 12px; font-weight: 600; color: var(--text-primary); }
 .rc-item-cause { font-size: 12px; color: var(--text-secondary); }
 .rc-item-values { font-size: 12px; color: var(--text-regular); line-height: 1.6; margin-top: 2px; }
 .rc-item-basis { font-size: 11px; color: var(--text-secondary); line-height: 1.5; margin-top: 2px; }
 .rc-item-links { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
+.rc-item-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+.rc-gap { font-size: 12px; color: var(--warning); line-height: 1.5; }
 .rc-history { margin-top: 8px; }
+.rc-resolved { margin-top: 8px; }
 .rc-history-error { font-size: 12px; color: var(--danger); line-height: 1.6; margin-top: 6px; }
 .rc-release { border-top: 1px solid var(--border-lighter); margin-top: 12px; padding-top: 10px; }
 .rc-release-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
