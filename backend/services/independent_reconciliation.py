@@ -53,10 +53,7 @@ from enums import (
     OrderStatus,
     PaymentMethod,
     PaymentStatus,
-    RECONCILIATION_DIRECTION_LABELS,
     ReconciliationCheckStatus,
-    ReconciliationDirection,
-    ReconciliationItemStatus,
     RelatedDocumentKind,
     ReportSourceMode,
     TransactionType,
@@ -78,7 +75,6 @@ from services.observation_period import (
     SKIP_KIND_READ_FAILURE,
     observation_brief,
 )
-from services.reconciliation_types import ReconciliationItem
 from services.return_netting import effective_order_total
 from services.voucher_derivation import detect_cascade_order_keys, effective_originals
 from services.settlement_status import derive_settlement
@@ -86,8 +82,8 @@ from reports.cash_flow_credibility import cash_flow_credibility
 from reports.definitions.balance_sheet import BALANCE_SHEET
 from reports.definitions.cash_flow import CASH_FLOW
 from reports.engine import ReportEngine
-from utils import Q2, end_of_day, to_decimal
-from utils.price import MONEY_TOLERANCE, ROUND_HALF_UP, line_amount_from
+from utils import end_of_day, to_decimal
+from utils.price import MONEY_TOLERANCE, line_amount_from
 
 CHECK_NAME = "independent_reconciliation"
 CHECK_LABEL = "跨单据独立核对"
@@ -113,19 +109,39 @@ STATUS_PASSED = ReconciliationCheckStatus.PASSED
 STATUS_NEEDS_REVIEW = ReconciliationCheckStatus.NEEDS_REVIEW
 STATUS_DIFFERENCES = ReconciliationCheckStatus.DIFFERENCES
 
-ITEM_DIFFERENCE = ReconciliationItemStatus.DIFFERENCE
-ITEM_PENDING = ReconciliationItemStatus.PENDING_REVIEW
-
-DIRECTION_OVERSTATED = ReconciliationDirection.OVERSTATED
-DIRECTION_UNDERSTATED = ReconciliationDirection.UNDERSTATED
-DIRECTION_LABELS = RECONCILIATION_DIRECTION_LABELS
-
-ORDER_STATUS_LABELS = {
-    OrderStatus.PENDING: "待处理",
-    OrderStatus.COMPLETED: "已完成",
-    OrderStatus.CANCELLED: "已取消",
-    OrderStatus.SUSPENDED: "已挂起",
-}
+from services.reconciliation_format import (  # noqa: F401 - 统一从本模块对外暴露
+    DIRECTION_LABELS,
+    DIRECTION_OVERSTATED,
+    DIRECTION_UNDERSTATED,
+    ITEM_DIFFERENCE,
+    ITEM_PENDING,
+    ORDER_STATUS_LABELS,
+    _ZERO,
+    _QTY_QUANT,
+    _as_datetime,
+    _bank_account_doc,
+    _difference_item,
+    _direction,
+    _fmt_qty,
+    _format_money,
+    _handling,
+    _independent_item,
+    _iso_date,
+    _ledger_doc,
+    _ledger_view,
+    _make_item,
+    _move_abs_cost,
+    _opening_doc,
+    _order_doc,
+    _parse_money,
+    _payment_doc,
+    _product_doc,
+    _qty,
+    _receipt_doc,
+    _return_doc,
+    _signed_move_value,
+    _voucher_view,
+)
 # 状态标签唯一入口在 enums.ENUM_LABELS，不在这里另抄一份（含「待核」needs_review）
 PAYMENT_STATUS_LABELS = ENUM_LABELS["payment_status"]
 PAYMENT_STATUS_RANK = {
@@ -135,350 +151,9 @@ PAYMENT_STATUS_RANK = {
     PaymentStatus.PAID: 2,
 }
 
-_ZERO = Decimal("0")
-_QTY_QUANT = Decimal("1")
 PAYMENT_TYPE_PURCHASE = "purchase"
 
 
-def _parse_money(value) -> Decimal:
-    return to_decimal(value).quantize(Q2, rounding=ROUND_HALF_UP)
-
-
-def _qty(value) -> Decimal:
-    return to_decimal(value).quantize(_QTY_QUANT, rounding=ROUND_HALF_UP)
-
-
-def _format_money(value) -> Optional[str]:
-    if value is None:
-        return None
-    return str(_parse_money(value))
-
-
-def _fmt_qty(value) -> Optional[str]:
-    if value is None:
-        return None
-    q = _qty(value)
-    if q == q.to_integral_value():
-        return str(int(q))
-    return str(q)
-
-
-def _iso_date(value) -> Optional[str]:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.date().isoformat()
-    if isinstance(value, date):
-        return value.isoformat()
-    return str(value)[:10]
-
-
-def _as_datetime(value) -> Optional[datetime]:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, date):
-        return datetime.combine(value, time.min)
-    return value
-
-
-def _signed_move_value(move) -> Decimal:
-    """库存流水带方向价值：数量非零时方向由数量符号表达，纯价值调整（数量为 0）按带符号成本。"""
-    quantity = to_decimal(move.quantity_l1)
-    cost = to_decimal(move.total_cost_l2)
-    if quantity > 0:
-        return cost
-    if quantity < 0:
-        return -cost
-    return cost
-
-
-def _move_abs_cost(move) -> Decimal:
-    return abs(to_decimal(move.total_cost_l2))
-
-
-def _direction(expected: Decimal, actual: Decimal, *, higher_is_overstated: bool) -> str:
-    delta = actual - expected
-    overstated = delta > 0 if higher_is_overstated else delta < 0
-    return DIRECTION_OVERSTATED if overstated else DIRECTION_UNDERSTATED
-
-
-def _ledger_view(account) -> dict:
-    return {
-        "account_id": account.id,
-        "account_name": account.name,
-        "account_code": account.code,
-    }
-
-
-def _handling(label: str, entries: list) -> dict:
-    return {
-        "label": label,
-        "note": "只读核对不自动更正；请从原单入口核实后按正式业务接口处理。",
-        "entries": entries,
-    }
-
-
-def _make_item(
-    *,
-    section: str,
-    category: str,
-    category_label: str,
-    root_cause: str,
-    root_cause_label: str,
-    ledger: dict,
-    earliest_date: Optional[str],
-    source_document: dict,
-    related_transactions: list,
-    related_vouchers: list,
-    expected_value: Optional[str],
-    actual_value: Optional[str],
-    difference_amount: Optional[str],
-    direction: Optional[str],
-    basis: str,
-    handling_entry: dict,
-    key_suffix: str = "",
-    status: str = ITEM_DIFFERENCE,
-    missing_actual: bool = False,
-    notes: Optional[list] = None,
-    actual_display: Optional[str] = None,
-    evidence_identity: str,
-) -> ReconciliationItem:
-    if actual_display is None:
-        actual_display = actual_value if actual_value is not None else "未找到"
-    key = ":".join(
-        part for part in (
-            section,
-            category,
-            str(source_document.get("kind")),
-            str(source_document.get("id")),
-            key_suffix,
-        ) if part
-    )
-    return {
-        "key": key,
-        "section": section,
-        "category": category,
-        "category_label": category_label,
-        "root_cause": root_cause,
-        "root_cause_label": root_cause_label,
-        "status": status,
-        "is_difference": status == ITEM_DIFFERENCE,
-        "ledger": ledger,
-        "earliest_date": earliest_date,
-        "source_document": source_document,
-        "related_transactions": related_transactions,
-        "related_vouchers": related_vouchers,
-        "expected_value": expected_value,
-        "actual_value": actual_value,
-        "actual_display": actual_display,
-        "missing_actual": missing_actual,
-        "difference_amount": difference_amount,
-        "difference_direction": direction,
-        "difference_direction_label": DIRECTION_LABELS.get(direction) if direction else None,
-        "basis": basis,
-        "handling_entry": handling_entry,
-        "notes": list(notes or []),
-        "evidence_identity": evidence_identity,
-    }
-
-
-def _independent_item(**kwargs) -> ReconciliationItem:
-    """本模块产出的明细项是跨源独立证据（独立核对）；其他证据身份必须显式声明。"""
-    return _make_item(evidence_identity="independent", **kwargs)
-
-
-def _difference_item(
-    *,
-    kind: str,
-    expected: Decimal,
-    actual: Optional[Decimal],
-    higher_is_overstated: bool,
-    **kwargs,
-) -> Optional[ReconciliationItem]:
-    """按容差生成差异项：相等返回 None；actual=None 表示应有记录未找到，不补零。"""
-    fmt = _format_money if kind == "money" else _fmt_qty
-    tol = MONEY_TOLERANCE if kind == "money" else _ZERO
-    if actual is None:
-        if expected == 0:
-            return None
-        return _make_item(
-            expected_value=fmt(expected),
-            actual_value=None,
-            actual_display="未找到",
-            missing_actual=True,
-            difference_amount=None,
-            direction=DIRECTION_UNDERSTATED,
-            evidence_identity="independent",
-            **kwargs,
-        )
-    if abs(actual - expected) <= tol:
-        return None
-    delta = actual - expected
-    return _make_item(
-        expected_value=fmt(expected),
-        actual_value=fmt(actual),
-        difference_amount=fmt(abs(delta)),
-        direction=_direction(expected, actual, higher_is_overstated=higher_is_overstated),
-        evidence_identity="independent",
-        **kwargs,
-    )
-
-
-# ── 来源单据视图 ──────────────────────────────────────────────
-
-
-def _product_doc(product) -> dict:
-    return {
-        "kind": EntityType.PRODUCT.value,
-        "kind_label": "商品",
-        "id": product.id,
-        "no": product.sku or product.name,
-        "found": True,
-        "name": product.name,
-        "date": None,
-        "status": None,
-        "status_label": None,
-        "route": "/inventory-goods?tab=inventory",
-        "route_label": f"商品 {product.name}",
-        "lines": [],
-    }
-
-
-def _order_doc(order, *, kind: str, kind_label: str, date_value, lines: list, route: str) -> dict:
-    status = order.status
-    return {
-        "kind": kind,
-        "kind_label": kind_label,
-        "id": order.id,
-        "no": order.order_no,
-        "found": True,
-        "date": _iso_date(date_value),
-        "status": status,
-        "status_label": ORDER_STATUS_LABELS.get(status, status),
-        "route": route,
-        "route_label": f"{kind_label} {order.order_no}",
-        "lines": lines,
-    }
-
-
-def _return_doc(doc, *, kind: str, kind_label: str, date_value, lines: list, route: str) -> dict:
-    return {
-        "kind": kind,
-        "kind_label": kind_label,
-        "id": doc.id,
-        "no": doc.return_no,
-        "found": True,
-        "date": _iso_date(date_value),
-        "status": doc.status,
-        "status_label": doc.status,
-        "route": route,
-        "route_label": f"{kind_label} {doc.return_no}",
-        "lines": lines,
-    }
-
-
-def _receipt_doc(receipt) -> dict:
-    return {
-        "kind": EntityType.RECEIPT.value,
-        "kind_label": "收款记录",
-        "id": receipt.id,
-        "no": f"收款 #{receipt.id}",
-        "found": True,
-        "date": _iso_date(receipt.receipt_date_l1),
-        "status": None,
-        "status_label": None,
-        "route": "/funds/transactions",
-        "route_label": f"收款 #{receipt.id}",
-        "lines": [],
-    }
-
-
-def _payment_doc(payment) -> dict:
-    return {
-        "kind": EntityType.PAYMENT.value,
-        "kind_label": "付款记录",
-        "id": payment.id,
-        "no": f"付款 #{payment.id}",
-        "found": True,
-        "date": _iso_date(payment.payment_date_l1),
-        "status": None,
-        "status_label": None,
-        "route": "/funds/transactions",
-        "route_label": f"付款 #{payment.id}",
-        "lines": [],
-    }
-
-
-def _opening_doc(opening) -> dict:
-    return {
-        "kind": EntityType.OPENING_BALANCE.value,
-        "kind_label": "期初余额",
-        "id": opening.id,
-        "no": f"期初 {_iso_date(opening.date_l1)}",
-        "found": True,
-        "date": _iso_date(opening.date_l1),
-        "status": None,
-        "status_label": None,
-        "route": "/financial-reports",
-        "route_label": f"期初余额 {_iso_date(opening.date_l1)}",
-        "lines": [],
-    }
-
-
-def _bank_account_doc(bank_account) -> dict:
-    return {
-        "kind": RelatedDocumentKind.BANK_ACCOUNT,
-        "kind_label": "银行账户",
-        "id": bank_account.id,
-        "no": bank_account.bank_name,
-        "found": True,
-        "date": None,
-        "status": None,
-        "status_label": None,
-        "route": "/bank-accounts",
-        "route_label": f"银行账户 {bank_account.bank_name}",
-        "lines": [],
-    }
-
-
-def _ledger_doc(ledger_id: int, account) -> dict:
-    return {
-        "kind": RelatedDocumentKind.LEDGER,
-        "kind_label": "总账",
-        "id": ledger_id,
-        "no": account.name,
-        "found": True,
-        "date": None,
-        "status": None,
-        "status_label": None,
-        "route": "/finance/books",
-        "route_label": "总账凭证",
-        "lines": [],
-    }
-
-
-def _voucher_view(move, lines: list, account_codes: dict) -> dict:
-    debit = sum((to_decimal(line.debit_l2) for line in lines), _ZERO)
-    credit = sum((to_decimal(line.credit_l2) for line in lines), _ZERO)
-    return {
-        "kind": (EntityType.INVOICE.value if move.source_type == EntityType.INVOICE.value
-                 else RelatedDocumentKind.VOUCHER),
-        "id": move.id,
-        "name": move.name,
-        "date": _iso_date(move.date_l1),
-        "state": move.state,
-        "is_reversal": bool(move.is_reversal),
-        "source_type": move.source_type,
-        "source_id": move.source_id,
-        "debit_total": _format_money(debit),
-        "credit_total": _format_money(credit),
-        "account_codes": sorted({
-            account_codes.get(line.ledger_account_id, "")
-            for line in lines if account_codes.get(line.ledger_account_id)
-        }),
-    }
 
 
 # ── 核对上下文 ──────────────────────────────────────────────
