@@ -96,6 +96,25 @@ class TestClosedMonthRejectsCorrections:
         assert bs_before["inventory"] == bs_after["inventory"] == 9900.0
         assert _preview(client, "2026-06")["closed"] is True
 
+    def test_closed_sale_status_change_via_command_layer_rejected(self, client, db):
+        """H1：命令层直调 UpdateOrderFields 改销售单状态也受期间锁约束，不能绕开专用取消入口。"""
+        from commands.base import dispatch
+        from commands.orders._order import UpdateOrderFields
+
+        order_id, _, _ = _create(client)
+        _close(client, "2026-06")
+        before = _snapshot(db)
+
+        with pytest.raises(BusinessError) as caught:
+            dispatch(UpdateOrderFields(
+                account_id=get_account_id(), operator=TEST_ADMIN_USERNAME,
+                order_type="sale", order_id=order_id, status="cancelled",
+            ), db)
+        assert caught.value.code == ErrorCode.PERIOD_CLOSED
+        db.expire_all()
+        assert _snapshot(db) == before
+        assert db.get(SaleOrder, order_id).status == "completed"
+
     def test_closed_purchase_cancel_rejected_and_state_unchanged(self, client, db):
         _seed_stock(client)
         db.expire_all()

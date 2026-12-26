@@ -349,21 +349,24 @@ class UpdateOrderItemsHandler(CommandHandler):
 # ═══════════════════════════════════════════════════════════
 
 def _order_fields_date(cmd, db):
-    """采购单状态变更会补记或冲销原月凭证；只改备注等不写账的字段不受期间锁约束。"""
-    if cmd.order_type != "purchase" or not cmd.status:
+    """订单状态变更会补记或冲销原月凭证；只改备注等不写账的字段不受期间锁约束。
+
+    销售单与采购单同受期间锁约束：命令层直调 UpdateOrderFields 改状态也不能绕过月结闸门。
+    """
+    if cmd.order_type not in ("sale", "purchase") or not cmd.status:
         return None
     order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
     if cmd.status == order.status:
         return None
     if order.status == OrderStatus.COMPLETED or cmd.status == OrderStatus.COMPLETED:
-        return order.purchase_date_l1
+        return order.sale_date_l1 if cmd.order_type == "sale" else order.purchase_date_l1
     return None
 
 
 @dataclass
 class UpdateOrderFields(Command):
     business_date_field = _order_fields_date
-    period_closed_action = "修改采购单状态"
+    period_closed_action = "修改订单状态"
     order_type: str
     order_id: int = 0
     # sale fields
