@@ -10,7 +10,9 @@ vi.mock('../../src/api/finance', () => ({
 
 import { ElMessageBox } from 'element-plus'
 import financeApi from '../../src/api/finance'
-import { runMonthClose, MONTH_CLOSE_CANCELLED } from '../../src/utils/monthClose'
+import {
+  runMonthClose, monthCloseResultMessage, MONTH_CLOSE_CANCELLED,
+} from '../../src/utils/monthClose'
 
 function confirmRequired(overrides = {}) {
   const unclosed_projects = {
@@ -122,5 +124,36 @@ describe('月结未结转项目成本确认链', () => {
     const text = confirmText()
     expect(text).toContain('金额未提供')
     expect(text).not.toContain('合计未结转：¥0.00')
+  })
+})
+
+describe('月结执行结果提示与期间状态一致', () => {
+  it('响应确认期间已关闭才提示月结完成', () => {
+    const notice = monthCloseResultMessage('2026-06', {
+      status: 'ok',
+      closed_state: { closed: true, label: '已月结' },
+    })
+
+    expect(notice.type).toBe('success')
+    expect(notice.text).toContain('2026-06 月结完成')
+    expect(notice.text).toContain('已月结')
+  })
+
+  it('执行成功但期间未关闭时不得提示完成', () => {
+    const notice = monthCloseResultMessage('2026-06', {
+      status: 'ok',
+      closed_state: { closed: false, label: '未月结' },
+    })
+
+    expect(notice.type).toBe('warning')
+    expect(notice.text).not.toContain('月结完成')
+    expect(notice.text).toContain('未月结')
+  })
+
+  it('响应缺少期间状态时也不得冒充完成', () => {
+    const notice = monthCloseResultMessage('2026-06', { status: 'ok' })
+
+    expect(notice.type).toBe('warning')
+    expect(notice.text).not.toContain('月结完成')
   })
 })

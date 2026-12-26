@@ -282,6 +282,10 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     # 契约由 frontend/tests/unit/readResource.test.js（缺键/非数组/迟到响应）与
     # readResourceAdoption.test.js（各页失败态落 error、不渲染空态）钉住。
     'frontend/src/components/BalanceSheet.vue#request#getBalanceSheet -> GET /api/financial-reports/balance-sheet',
+    # #482 核对结果：请求闭包只发请求，读键发生在 decode 里（校验 checks 为数组、
+    # 组件按四行分项消费）；契约由 BalanceSheet.test.js 与
+    # tests/integration/test_reconciliation_summary_482.py 钉住。
+    'frontend/src/components/BalanceSheet.vue#request#getReconciliationSummary -> GET /api/accounting/reconciliation-summary',
     'frontend/src/components/FinancialSummary.vue#request#getFinancialSummary -> GET /api/financial-reports/financial-summary',
     'frontend/src/components/FixedAssetsTab.vue#request#getFixedAssets -> GET /api/fixed-assets',
     'frontend/src/components/IncomeStatement.vue#request#getIncomeStatement -> GET /api/financial-reports/income-statement',
@@ -317,8 +321,11 @@ KNOWN_UNRESOLVED_CALLS: frozenset[str] = frozenset({
     'frontend/src/views/TrialBalance.vue#request#getTrialBalance -> GET /api/finance/reports/trial-balance',
 })
 KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
+    # #482 核对结果：四行分项动态读数包（等式/业务四态/银行五态/月结阻断随账态变化），
+    # 直接返回 dict 无固定 response_model；契约由 tests/unit/test_reconciliation_summary_482.py
+    # 与 tests/integration/test_reconciliation_summary_482.py 钉住。
+    ('GET', '/api/accounting/reconciliation-summary'),
     ('DELETE', '/api/bank-accounts/{}'),
-    ('DELETE', '/api/opening-balances/{}'),
     ('DELETE', '/api/products/{}'),
     ('GET', '/api/accounts/{}/taxpayer-identities'),
     ('GET', '/api/backup/list'),
@@ -393,6 +400,9 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/invoices/{}/certify'),
     ('POST', '/api/invoices/{}/reverse'),
     ('POST', '/api/opening-balances'),
+    # 期初更正影响预览（#478）：只读预览响应由 integration test_opening_correction_478
+    # 与 frontend openingCorrection478.test.js 逐键钉住
+    ('POST', '/api/opening-balances/preview'),
     ('POST', '/api/personal-advances/{}/repay'),
     ('POST', '/api/personal-advances/{}/repayments/{}/reverse'),
     ('POST', '/api/personal-advances/{}/reverse'),
@@ -425,7 +435,6 @@ KNOWN_UNRESOLVED_ENDPOINTS: frozenset[tuple[str, str]] = frozenset({
     ('POST', '/api/report-warnings/translate'),
     ('POST', '/api/report-warnings/{}/decision'),
     ('PUT', '/api/invoices/{}'),
-    ('PUT', '/api/opening-balances/{}'),
     ('PUT', '/api/products/{}'),
 })
 

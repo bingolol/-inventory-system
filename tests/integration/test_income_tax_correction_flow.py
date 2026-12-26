@@ -94,9 +94,11 @@ def _seed_profit(db, day, revenue="0", cost="0"):
             ("6001", Decimal("0"), Decimal(revenue)),
         ], day)
     if Decimal(cost) != 0:
+        # 贷记 2241 其他应付款而不是 1405 存货：月结放行核对会把「总账存货
+        # 与库存独立重算不一致」列为已证实差异并阻断，测试夹具本身不制造错账。
         post_manual_move(db, ledger.id, [
             ("6401", Decimal(cost), Decimal("0")),
-            ("1405", Decimal("0"), Decimal(cost)),
+            ("2241", Decimal("0"), Decimal(cost)),
         ], day)
 
 
@@ -321,36 +323,63 @@ class TestCrossYearCorrectionFlow:
 
         # ── 外部事实布置（回归 #7）：申报快照 87.84 / 实缴 87.76 / 垫付 / 银行流水 ──
         bank = models.BankAccount(account_id=1, bank_name="测试银行",
-                                  account_number="TEST-0001", balance_l4=0)
+                                  account_number="TEST-0001",
+                                  balance_l4=Decimal("4912.24"))
         db.add(bank)
+        db.flush()
+        # 流水与单据互相指向（BankTransaction 不可改，先建单据再建流水）：
+        # 月结放行核对会逐笔核对收付款与银行流水的方向、金额、账户与来源指向
+        payment = models.Payment(
+            account_id=1, payment_type="tax", source_type=None,
+            source_id=None, amount_l1=Decimal("87.76"),
+            withholding_tax_amount_l1=Decimal("0"), payment_method="company",
+            payment_date_l1=datetime(2026, 1, 15), tax_type="income_tax",
+            tax_period="2025", bank_account_id=bank.id,
+            bank_transaction_id=None, description="缴 2025 年度所得税")
+        db.add(payment)
         db.flush()
         txn_out = models.BankTransaction(
             account_id=1, bank_account_id=bank.id, transaction_type="outflow",
             amount_l1=Decimal("87.76"), balance_after_l4=0,
             transaction_date_l1=datetime(2026, 1, 15),
             description="缴 2025 年度所得税", reference_no="BK-2026-0115-001",
-            flow_category_l2="operating", is_reversed=False)
+            flow_category_l2="operating", is_reversed=False,
+            source_type=EntityType.PAYMENT.value, source_id=payment.id)
+        receipt = models.Receipt(
+            account_id=1, receipt_type="sale", receipt_method="company",
+            amount_l1=Decimal("5000"), receipt_date_l1=datetime(2026, 1, 10),
+            bank_account_id=bank.id, description="收到货款")
+        db.add_all([txn_out, receipt])
+        db.flush()
+        payment.source_type = "bank_entry"
+        payment.source_id = txn_out.id
+        payment.bank_transaction_id = txn_out.id
         txn_in = models.BankTransaction(
             account_id=1, bank_account_id=bank.id, transaction_type="inflow",
             amount_l1=Decimal("5000"), balance_after_l4=5000,
             transaction_date_l1=datetime(2026, 1, 10),
             description="收到货款", reference_no="BK-2026-0110-001",
-            flow_category_l2="operating", is_reversed=False)
-        db.add_all([txn_out, txn_in])
+            flow_category_l2="operating", is_reversed=False,
+            source_type=EntityType.RECEIPT.value, source_id=receipt.id)
+        db.add(txn_in)
         db.flush()
-        payment = models.Payment(
-            account_id=1, payment_type="tax", source_type="bank_entry",
-            source_id=txn_out.id, amount_l1=Decimal("87.76"),
-            withholding_tax_amount_l1=Decimal("0"), payment_method="company",
-            payment_date_l1=datetime(2026, 1, 15), tax_type="income_tax",
-            tax_period="2025", bank_account_id=bank.id,
-            bank_transaction_id=txn_out.id, description="缴 2025 年度所得税")
-        db.add(payment)
-        db.flush()
+        receipt.source_type = "bank_entry"
+        receipt.source_id = txn_in.id
+        receipt.bank_transaction_id = txn_in.id
+        from finance_integration import post_journal
+        # 收到货款 5000 的收款凭证（借 1002 / 贷 1122）：银行流水、总账银行
+        # 存款与应收在放行核对下自洽（不制造假差异）
+        post_journal(db, 1, EntityType.RECEIPT.value, {
+            "amount": Decimal("5000"),
+            "receipt_method": "company",
+            "bank_account_id": bank.id,
+            "date": datetime(2026, 1, 10),
+            "source_model": EntityType.RECEIPT.value,
+            "source_id": receipt.id,
+        })
         # 实缴凭证（缴款清负债）：借 222105 / 贷 1002，source_type=payment
         # —— IncomeTaxEngine 已计提口径排除 payment 来源（#295），布置它以验证
         #    更正期间差额计算不被缴款借方干扰
-        from finance_integration import post_journal
         payment_move = post_journal(db, 1, EntityType.PAYMENT.value, {
             "amount": Decimal("87.76"),
             "payment_method": "company",

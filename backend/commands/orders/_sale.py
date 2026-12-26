@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import models
-from enums import ENUM_LABELS, OrderSourceKind, OrderStatus
+from enums import ENUM_LABELS, OrderCancelCashHandling, OrderSourceKind, OrderStatus
 from events import emit
 from domain.sale_order import SaleOrderDomain
 from commands.orders._invoice_lines import reject_duplicate_products
@@ -20,8 +20,9 @@ from utils.sequencer import next_order_no
 from errors import BusinessError, ErrorCode
 from engine_inventory import InventoryEngine
 from services.receivable_status import (
-    received_amount, snapshot as receivable_snapshot,
+    received_amount, recalculate_sale_order_status, snapshot as receivable_snapshot,
 )
+from services.order_cancel_guard import ensure_order_cancel_allowed
 from schemas.order import NoInvoiceSaleItem
 from ._no_invoice_sale import needs_explicit_sale_rate, prepare_sale_lines
 from services.return_allocation import new_return_source, allocate_return
@@ -480,6 +481,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
              f"预计税额={expected_tax}, 实际红票税额={actual_tax}, "
              f"差异={tax_difference}, 原因={reason or '未提供'}"
          ))
+    recalculate_sale_order_status(db, account_id, order.id)
     db.flush()
     return order
 
@@ -592,7 +594,8 @@ def _prepare_replacement(db, account_id, order, items):
 @writes(models.SaleItem.total_price_l1)
 @writes(models.SaleOrder.total_price_l1)
 @writes(models.SaleOrder.tax_amount_l1)
-def update_sale_items(db, account_id, operator, order_id, items, total_price=None, status=None):
+def update_sale_items(db, account_id, operator, order_id, items, total_price=None, status=None,
+                      cash_handling=OrderCancelCashHandling.REJECT):
     """空列表表示作废；非空列表全量替换未关联发票的无票销售明细。"""
     order = get_sale_order(db, account_id, order_id)
     if not order:
@@ -605,10 +608,12 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
         # 事件侧还会再冲一次，一次作废会写出两条 sale_order_reversal 反向流水。
         OrderLifecycle.cancel_or_delete_sale_order(
             db=db, account_id=account_id, operator=operator,
-            order_id=order_id, delete=False,
+            order_id=order_id, delete=False, cash_handling=cash_handling,
         )
         return None
 
+    if status == OrderStatus.CANCELLED and order.status != OrderStatus.CANCELLED:
+        ensure_order_cancel_allowed(db, account_id, order, "sale", cash_handling)
     _guard_sale_edit(db, order, total_price, status)
     lines, tax = _prepare_replacement(db, account_id, order, items)
     gross = with_tax_from(sum(line["net_amount"] for line in lines), tax)
@@ -623,7 +628,7 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
     return order
 
 
-def update_sale_fields(db, account_id, operator, order_id, **fields):
+def update_sale_fields(db, account_id, operator, order_id, cash_handling=OrderCancelCashHandling.REJECT, **fields):
     """更新销售单字段 — 提取自 UpdateSaleOrderFieldsHandler"""
     order = get_sale_order(db, account_id, order_id)
     if not order:
@@ -636,6 +641,12 @@ def update_sale_fields(db, account_id, operator, order_id, **fields):
     # 与采购侧 update_purchase_fields 同款拦截：转 completed 前业务日期必须已到。
     old_status = order.status
     requested_status = fields.get('status')
+    if requested_status == OrderStatus.CANCELLED and old_status != OrderStatus.CANCELLED:
+        # 普通改状态与专用取消入口走同一条取消链（库存/凭证冲销 + 收付款口径，BR-6）
+        return OrderLifecycle.cancel_or_delete_sale_order(
+            db=db, account_id=account_id, operator=operator,
+            order_id=order_id, delete=False, cash_handling=cash_handling,
+        )
     if requested_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
         from policy.business_date import require_business_date_reached
         require_business_date_reached(order.sale_date_l1)
@@ -646,13 +657,19 @@ def update_sale_fields(db, account_id, operator, order_id, **fields):
         # （采购侧同一护栏见 commands/orders/_purchase.py）。
         snap = receivable_snapshot(db, account_id, order.id)
         if snap and requested_payment_status != snap["status"]:
+            if snap.get("needs_review"):
+                details = (f"销售单存在退货记录但退货金额无法核对（{snap['review_reason']}），"
+                           f"收款状态待核，不能手工修改；请先核对退货单、红字发票和库存冲回流水")
+            else:
+                details = (f"销售单收款状态由累计收款自动计算"
+                           f"（当前「{ENUM_LABELS['payment_status'][snap['status']]}」，"
+                           f"剩余应收 {snap['remaining']} 元），不能手工修改；请通过收款或冲红收款调整")
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"销售单收款状态由累计收款自动计算"
-                                 f"（当前「{ENUM_LABELS['payment_status'][snap['status']]}」，"
-                                 f"剩余应收 {snap['remaining']} 元），不能手工修改；请通过收款或冲红收款调整",
+                data={"details": details,
                       "order_id": order.id, "payment_status": snap["status"],
-                      "remaining": str(snap["remaining"])},
+                      "remaining": str(snap["remaining"]) if snap["remaining"] is not None else None,
+                      "needs_review": bool(snap.get("needs_review"))},
                 ai_instruction="STOP_RETRYING. 不要手工改收款状态；收款走 create_receipt，"
                                "冲红走 reverse_receipt。",
             )

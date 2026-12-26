@@ -21,6 +21,7 @@ from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES,
                    INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, KNOWLEDGE_TARGET_TYPE_VALUES,
                    NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES,
+                   ORDER_CANCEL_CASH_HANDLING_VALUES,
                    PAYMENT_METHOD_VALUES, PAYMENT_RELATED_ENTITY_TYPES, PAYMENT_STATUS_VALUES,
                    PAYMENT_TAX_TYPE_VALUES,
                    PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
@@ -893,26 +894,32 @@ def _order_after_write(order_type: str, order_id: int):
 
 CANCEL_PURCHASE_ORDER_HINT = (
     "采购单已取消：原单保留为 cancelled（不物理删除，审计轨迹留着）；"
-    "已入账的采购凭证被冲红、库存按原入库数量退回；"
-    "关联付款记录一并红冲，这是账务冲销，不等于钱已经退给对方。"
+    "已入账的采购凭证被冲红、库存按原入库数量退回。"
+    "采购单仍有有效付款时默认会被拒绝，须先逐笔冲销付款（reverse_payment）再取消；"
+    "只有用户明确确认钱已实际退回供应商时，才传 cash_handling='refund'，"
+    "取消同时按单笔冲销规则红冲关联付款（负数付款+反向银行流水+冲红原付款凭证）。"
 )
 
 
 def _cancel_purchase_order_prepare(arguments: dict) -> dict:
+    from services.order_cancel_guard import require_order_cancel_cash_handling
     return {"arguments": arguments,
-            "order_id": _order_id_argument(arguments, "采购单")}
+            "order_id": _order_id_argument(arguments, "采购单"),
+            "cash_handling": require_order_cancel_cash_handling(arguments.get("cash_handling"))}
 
 
 def _cancel_purchase_order_execute(payload: dict):
     from commands.orders import CancelOrder
     return tool_dispatcher.execute_command(
-        CancelOrder, order_type="purchase", order_id=payload["order_id"])
+        CancelOrder, order_type="purchase", order_id=payload["order_id"],
+        cash_handling=payload["cash_handling"])
 
 
 def _cancel_purchase_order_shape(result, payload: dict) -> dict:
     order_id = payload["order_id"]
     return {"ok": True, "operation": "cancel_purchase_order",
             "order_id": order_id,
+            "cash_handling": payload["cash_handling"],
             "order": _order_after_write("purchase", order_id),
             "result": tool_spec.serialize(result)}
 
@@ -934,26 +941,32 @@ def cancel_purchase_order(arguments: dict) -> dict:
 
 CANCEL_SALE_ORDER_HINT = (
     "销售单已取消：原单保留为 cancelled（不物理删除，审计轨迹留着）；"
-    "已入账的销售凭证被冲红、库存按原出库数量回补；"
-    "关联收款记录一并红冲，这是账务冲销，不等于钱已经退给客户。"
+    "已入账的销售凭证被冲红、库存按原出库数量回补。"
+    "销售单仍有有效收款时默认会被拒绝，须先逐笔冲销收款（reverse_receipt）再取消；"
+    "只有用户明确确认钱已实际退给客户时，才传 cash_handling='refund'，"
+    "取消同时按单笔冲销规则红冲关联收款（负数收款+反向银行流水+冲红原收款凭证）。"
 )
 
 
 def _cancel_sale_order_prepare(arguments: dict) -> dict:
+    from services.order_cancel_guard import require_order_cancel_cash_handling
     return {"arguments": arguments,
-            "order_id": _order_id_argument(arguments, "销售单")}
+            "order_id": _order_id_argument(arguments, "销售单"),
+            "cash_handling": require_order_cancel_cash_handling(arguments.get("cash_handling"))}
 
 
 def _cancel_sale_order_execute(payload: dict):
     from commands.orders import CancelOrder
     return tool_dispatcher.execute_command(
-        CancelOrder, order_type="sale", order_id=payload["order_id"])
+        CancelOrder, order_type="sale", order_id=payload["order_id"],
+        cash_handling=payload["cash_handling"])
 
 
 def _cancel_sale_order_shape(result, payload: dict) -> dict:
     order_id = payload["order_id"]
     return {"ok": True, "operation": "cancel_sale_order",
             "order_id": order_id,
+            "cash_handling": payload["cash_handling"],
             "order": _order_after_write("sale", order_id),
             "result": tool_spec.serialize(result)}
 
@@ -3781,6 +3794,7 @@ def get_balance_sheet(arguments: dict) -> dict:
         date: str  报表日期 (YYYY-MM-DD)
         reconcile: bool  是否返回双路径对账结果 (默认 true)
     """
+    from commands.reconciliation_summary import build_reconciliation_summary
     from crud.finance._snapshot import LedgerSnapshot
     from reports.engine import ReportEngine
     from reports.definitions.balance_sheet import BALANCE_SHEET
@@ -3818,6 +3832,8 @@ def get_balance_sheet(arguments: dict) -> dict:
             out["reconciliation"] = recon.reconcile(
                 BALANCE_SHEET, recon_values, source_mode=EntityType.INVOICE.value
             ).to_dict()
+        # 与报表页、月结预览同一份核对结果（四行分项，只读）
+        out["checks"] = build_reconciliation_summary(db, aid, as_of_date=date_str)
         return out
 
     return tool_dispatcher.run_readonly(_read, account_id=account_id)
@@ -4298,6 +4314,19 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             }
             if already_reversed:
                 warnings.append(f"费用 id={entity_id} 已红冲过, 重复红冲无效。")
+            else:
+                from services.payable_status import active_payments_for_expense
+                pending = active_payments_for_expense(db, aid, entity_id)
+                if pending:
+                    pending_text = "、".join(
+                        f"付款 #{item['id']}（{item['date']}，{item['amount']} 元）"
+                        for item in pending)
+                    pending_total = sum(
+                        (Decimal(item["amount"]) for item in pending), Decimal("0.00"))
+                    warnings.append(
+                        f"该费用仍有未冲销的有效付款 {pending_text}，合计 {pending_total:.2f} 元；"
+                        "红冲费用不会自动冲红付款或退款，请在红冲后核对并冲红对应付款"
+                        "（reverse_payment），或按实际退款事实登记。")
 
         elif entity_type in (EntityType.RECEIPT.value, EntityType.PAYMENT.value):
             from services.reversal_status import payment_is_reversed, receipt_is_reversed
@@ -4461,7 +4490,9 @@ REVERSE_EXPENSE = tool_spec.WriteTool(
     extra=lambda result, payload: {"expense_id": payload["expense_id"],
                                    "reason": payload["arguments"].get("reason", "")},
     warnings=lambda result, payload: payload["status"]["warnings"],
-    hint="费用冲红: expense.is_reversed=True, 生成反向凭证冲红原 6601/2202 分录。",
+    hint=("费用冲红: expense.is_reversed=True, 生成反向凭证冲红原 6601/2202 分录。"
+          "不会自动冲红已付款；结果里的 pending_payments 列出仍需处理的付款，"
+          "需另行 reverse_payment 或按实际退款事实登记。"),
 )
 
 
@@ -5942,7 +5973,8 @@ def _ledger_payload(model, arguments: dict, path_params: tuple, label: str):
 CREATE_OPENING_BALANCE_HINT = (
     "期初余额是账套起点的事实，不是当期业务；只落期初与科目余额，不产生采购/销售单据。"
     "带 items 时同步建立各商品的库存明细，明细金额合计必须与 inventory_value 相等。"
-    "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
+    "账套已有未冲红期初或已过账业务凭证时必须由用户显式确认后才传 force=true；"
+    "旧期初已影响后续出库、成本或已结月份时会被拒绝，force 不能绕过。"
 )
 
 
@@ -8288,7 +8320,7 @@ def _no_invoice_sale_input_schema() -> dict:
 
 
 def _order_cancel_input_schema(label: str) -> dict:
-    """取消工具参数：只有单据 ID，业务后果写在工具描述里。"""
+    """取消工具参数：单据 ID + 可选的收付款处理口径，业务后果写在工具描述里。"""
     return {
         "type": "object",
         "properties": {
@@ -8297,10 +8329,19 @@ def _order_cancel_input_schema(label: str) -> dict:
                 "minimum": 1,
                 "description": f"{label} ID，必须是当前账本里真实存在的单号；用 get_purchase_order / get_sale_order 查到的真实 ID，不要编造",
             },
+            "cash_handling": {
+                "type": "string",
+                "enum": list(ORDER_CANCEL_CASH_HANDLING_VALUES),
+                "description": (
+                    "关联有效收付款的处理口径：不传=reject（默认，仍有有效收付款时拒绝取消）；"
+                    "refund=用户已明确确认钱已实际退回，取消同时逐笔冲销关联收付款。"
+                    "系统不因取消推断钱已退回，用户没确认实际退款时不要传 refund。"
+                ),
+            },
         },
         "required": ["order_id"],
         "additionalProperties": False,
-        "description": "只有单据 ID 一个参数；缺值明确拒绝，不猜单号。",
+        "description": "order_id 必填，cash_handling 可选；缺值明确拒绝，不猜单号。",
     }
 
 
@@ -9006,7 +9047,13 @@ TOOL_TEMPLATES = [
         "description": (
             "查询资产负债表 (会小企01表), 默认带 trace 追溯链和对账结果。"
             "字段的 contributions 会列出构成来源 (凭证/发票/库存流水)。"
-            "只读, 不修改数据。"
+            "checks 是与报表页、月结预览共用的核对结果: 资产负债表等式(成立仅同源复算一致"
+            "self_evident, 不计入独立验证, 不代表账务无误)、业务核对(本次已核范围相符/有差异/"
+            "待核/未运行, 有差异与待核可同时存在, 附覆盖范围与跳过原因)、银行对账(未建调节表"
+            "显示未对账)、月结(能否结账与阻断原因)。观察期(试运行)不显示全量通过; "
+            "放行条件已接入月结阻断, 月结预览/执行/强制重算共用同一核对; "
+            "已证实账务错误与分类待确认分开显示; 历史错误持续显示; release_conditions 给放行"
+            "阻断条件与原因, ready=false 时月结被拦下并写明原因。只读, 不修改数据。"
         ),
         "inputSchema": {
             "type": "object",
@@ -9132,7 +9179,8 @@ TOOL_TEMPLATES = [
         "description": (
             "用户说「那笔费用录错了」「红冲费用」「费用作废」时用本 tool。"
             "已过账费用禁止直接删除, 必须通过本 tool 冲红。"
-            "已红冲过的费用会被拒绝, 重复红冲无效。"
+            "已红冲过的费用会被拒绝, 重复红冲无效；已冲红费用也不能再付款。"
+            "红冲不会自动冲红已付款，结果会列出仍需处理的付款，需另行 reverse_payment 或登记实际退款。"
             "支持 dry_run 预查。"
         ),
         "inputSchema": {
@@ -9597,8 +9645,11 @@ TOOL_TEMPLATES += [
             "（状态置 cancelled，不物理删除），留审计轨迹。"
             "与网页 POST /api/purchases/{id}/cancel 是同一个命令入口。"
             "取消不可逆，本工具没有确认闸，也没有对应的恢复工具：调用前必须先把单号、金额与用户核对并取得明确同意。"
-            "关联的付款记录会一并红冲，那是账务冲销，不等于钱已经退给对方。"
-            "命令层按既有规则拒绝时（例如库存价值池不够吸收、垫付明细有未冲红偿还、已取消的单重复取消），"
+            "采购单仍有有效付款时默认会拒绝取消并列出关联付款，须先逐笔冲销付款（reverse_payment）再取消；"
+            "只有用户明确确认钱已实际退回供应商时，才可传 cash_handling='refund'，"
+            "由系统在取消同时逐笔冲销关联付款（结果与先逐笔冲销再取消一致）；系统不因取消推断钱已退回，"
+            "也不把付款自动转为预付，不要自行推断退款。"
+            "命令层按既有规则拒绝时（例如仍有有效付款、库存价值池不够吸收、垫付明细有未冲红偿还、已取消的单重复取消），"
             "不要重试或换单号重试，把拒绝原因原样告诉用户。"
         ),
         'inputSchema': _order_cancel_input_schema("采购单"),
@@ -9623,8 +9674,11 @@ TOOL_TEMPLATES += [
             "与网页 POST /api/sales/{id}/cancel 是同一个命令入口。"
             "取消不可逆，须先向用户核对单号、金额并取得明确同意。工具先返回待确认令牌；"
             "用户还须在界面批准，再带原令牌重试才执行；无恢复工具。"
-            "关联的收款记录会一并红冲，那是账务冲销，不等于钱已经退给客户。"
-            "命令层按既有规则拒绝时（例如库存回补不足、已取消的单重复取消），不要重试或换单号重试，把拒绝原因原样告诉用户。"
+            "销售单仍有有效收款时默认会拒绝取消并列出关联收款，须先逐笔冲销收款（reverse_receipt）再取消；"
+            "只有用户明确确认钱已实际退给客户时，才可传 cash_handling='refund'，"
+            "由系统在取消同时逐笔冲销关联收款（结果与先逐笔冲销再取消一致）；系统不因取消推断钱已退回，"
+            "也不把收款自动转为预收，不要自行推断退款。"
+            "命令层按既有规则拒绝时（例如仍有有效收款、库存回补不足、已取消的单重复取消），不要重试或换单号重试，把拒绝原因原样告诉用户。"
         ),
         'inputSchema': _order_cancel_input_schema("销售单"),
     },
@@ -9964,7 +10018,8 @@ TOOL_TEMPLATES += [
             "创建期初余额（账套起点的事实）。与网页 POST /api/opening-balances 是同一个命令入口。"
             "十三个余额字段全部必填且金额 >= 0；retained_earnings 允许为负。"
             "全零会被拒绝。已确认新账从零开始时跳过本操作，直接记第一笔实际业务，不要虚填非零金额。"
-            "账套已有业务凭证时新建期初会遮蔽原期初，必须由用户显式确认后才传 force=true。"
+            "账套已有未冲红期初或已过账业务凭证时必须由用户显式确认后才传 force=true；"
+            "旧期初已影响后续出库、成本或已结月份时会被拒绝，force 不能绕过。"
             "期初只落起点余额与期初凭证，不产生采购/销售单据。"
             "【建期初存货必须带 items】items 每行 {product_id, quantity, unit_cost}；"
             "明细金额合计必须等于 inventory_value，对不上会被拒绝（差额只能是舍入尾差）。"
@@ -9988,7 +10043,8 @@ TOOL_TEMPLATES += [
                 "long_term_borrowings": "长期借款余额（>=0）",
                 "paid_in_capital": "实收资本（>=0）",
                 "retained_earnings": "未分配利润（允许为负，反映累计亏损）",
-                "force": "账套已有业务凭证时新建期初会遮蔽原期初；必须由用户明确同意后才传 true",
+                "force": "账套已有未冲红期初或已过账业务凭证时必须由用户明确同意后才传 true；"
+                         "旧期初已影响后续业务时会被拒绝，force 不能绕过",
                 "items": "期初存货明细[{product_id, quantity, unit_cost}]；与 inventory_value 配对校验，"
                          "商品必须真实存在且跟踪库存，同一商品只能一行",
             },

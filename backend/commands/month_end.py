@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 from utils.dataclass_compat import dataclass
 from decimal import Decimal
 from utils.price import ROUND_HALF_UP
 from typing import Any, Optional
 
 from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from .confirmation import ConfirmationDecl
+from .contract import AuditRecord, CommandContract, ValidationCheck
 from crud.base import log_op
 from engine_period_close import PeriodCloseEngine
 from engine_tax import TaxAccrualEngine
 from engine_tax_check import TaxCheckEngine
 from errors import BusinessError, ErrorCode
+
+logger = logging.getLogger("inventory")
 
 # 银行对账读法的来源标识：预检阻断项与执行前置报同一个出处，便于回查
 BANK_RECONCILIATION_SOURCE = (
@@ -114,12 +119,96 @@ def read_bank_reconciliation_status(db: Any, account_id: int, period: str) -> di
 
 def assert_bank_reconciliation_ready(db: Any, account_id: int, period: str) -> None:
     """月结执行前置：有调节表且未确认即拒绝（与预检共用同一读法）。"""
-    _info, blockers = read_bank_reconciliation_status(db, account_id, period)
+    try:
+        _info, blockers = read_bank_reconciliation_status(db, account_id, period)
+    except BusinessError:
+        raise
+    except Exception as error:  # noqa: BLE001 - 读取失败要阻断并留日志，不落到 500
+        logger.exception("银行对账状态读取失败，账户=%s 属期=%s", account_id, period)
+        raise BusinessError(
+            code=ErrorCode.MONTH_END_PRECHECK_FAILED,
+            data={
+                "details": "银行对账状态读取失败，无法判断本属期是否已对账",
+                "period": period,
+                "stage": "pre_check",
+            },
+        ) from error
     if blockers:
         raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
+            code=ErrorCode.MONTH_END_PRECHECK_FAILED,
             data={"details": blockers[0]["message"]},
         )
+
+
+def evaluate_month_end_release(db: Any, account_id: int, period: str, *,
+                               business: Optional[dict] = None) -> dict:
+    """月结放行核对（只读）：预览、执行与强制重算共用同一判断。
+
+    与报表页共用同一份业务核对（commands.reconciliation_summary.build_business_check：
+    独立核对 + 当前余额历史错误），按属期末日与属期取数，经
+    services.observation_period.evaluate_release_conditions(enforce=True) 生成
+    放行阻断项并写明原因。银行对账沿用 BR-12 既有门禁
+    （read_bank_reconciliation_status），不在此重复列阻断，避免同一原因重复出现。
+    """
+    from commands.reconciliation_summary import build_business_check
+    from services.observation_period import evaluate_release_conditions
+    from utils.period import period_end_date
+
+    if business is None:
+        business = build_business_check(
+            db, account_id, as_of_date=period_end_date(period), period=period)
+    release = evaluate_release_conditions(
+        business=business,
+        history_error=business.get("history_error"),
+        include_bank=False,
+        enforce=True,
+    )
+    blockers = []
+    for blocker in release["blockers"]:
+        blockers.append({
+            "code": blocker["code"],
+            "message": blocker["message"],
+            "source": blocker["source"],
+            "condition": blocker["condition"],
+            "condition_label": blocker["condition_label"],
+            "detail_kind": blocker.get("detail_kind"),
+            "enforced": blocker.get("enforced", True),
+            "item_keys": list(blocker.get("item_keys") or []),
+            "items": list(blocker.get("items") or []),
+        })
+    return {
+        "release_conditions": release,
+        "blockers": blockers,
+        "business": business,
+    }
+
+
+def assert_month_end_releasable(db: Any, account_id: int, period: str, *,
+                                stage: str = "pre_check") -> dict:
+    """月结执行放行闸：重新读取当前数据执行同一核对，有阻断项即拒绝并写明原因。
+
+    stage=pre_check 在计提/结转之前核对；stage=pre_commit 在计提/结转完成后、
+    提交之前再核对本次变动，失败由 dispatch 事务整体回滚。
+    """
+    result = evaluate_month_end_release(db, account_id, period)
+    blockers = result["blockers"]
+    if not blockers:
+        return result
+    messages = "；".join(blocker["message"] for blocker in blockers)
+    prefix = "提交前复核失败" if stage == "pre_commit" else "月结放行核对未通过"
+    raise BusinessError(
+        code=ErrorCode.VALIDATION_ERROR,
+        data={
+            "details": f"{prefix}：{messages}",
+            "period": period,
+            "stage": stage,
+            "blockers": blockers,
+        },
+        ai_instruction=(
+            "STOP_RETRYING. 按 blockers 逐项写明的原因处理（补冲红、更正或补齐关键事实）"
+            "后重新核对月结，不要跳过阻断项。"
+        ),
+    )
 
 
 def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Optional[dict]:
@@ -302,6 +391,11 @@ class MonthEndCloseHandler(CommandHandler):
         assert_income_tax_postable(
             IncomeTaxEngine(db).calculate(cmd.account_id, cmd.period), cmd.period)
 
+        # ── 前置: 月结放行核对（与预览共用同一判断，重新读取当前数据）──
+        # 不信任旧预览：预览之后新增的错账、重复入账、对象错配、无法解释差异、
+        # 关键事实缺失或读取失败都在这里重新核对并拦下，写明原因。
+        assert_month_end_releasable(db, cmd.account_id, cmd.period, stage="pre_check")
+
         # ── 折旧/摊销计提（影响利润 → 影响所得税）──
         depreciations = orch.batch_depreciate(cmd.period)
         amortizations = orch.batch_amortize(cmd.period)
@@ -322,6 +416,15 @@ class MonthEndCloseHandler(CommandHandler):
         close_result = orch.close_period(cmd.period, force=cmd.force)
         result["period_close"] = close_result
 
+        # ── 提交前复核：完成计提、结转后重新读取本次变动，失败整体回滚 ──
+        # 与预览、执行前置共用同一放行核对；此处失败由 dispatch 事务回滚，
+        # 折旧/摊销/计提/结转/期间关闭状态与操作日志全部不落库。
+        assert_month_end_releasable(db, cmd.account_id, cmd.period, stage="pre_commit")
+
+        # 执行响应与预览共用同一份月结状态读数（无损益月份也会关闭期间）
+        from commands.month_end_preview import read_closed_state
+        result["closed_state"] = read_closed_state(db, cmd.account_id, cmd.period)
+
         # ── 月结后自动税务核对（必须在日志 flush 前执行）──
         check_engine = TaxCheckEngine(db, cmd.account_id)
         check_result = check_engine.execute(cmd.period)
@@ -336,4 +439,72 @@ class MonthEndCloseHandler(CommandHandler):
              operator=cmd.operator)
         db.flush()
 
+        return result
+
+
+# ═══════════════════════════════════════════════════════════
+# 反月结 — 有审计记录的期间重开
+# ═══════════════════════════════════════════════════════════
+
+def _require_reopen_period(cmd: "ReopenPeriod", db: Any) -> None:
+    from utils.period import validate_period
+    validate_period(cmd.period)
+
+
+def _require_reopen_reason(cmd: "ReopenPeriod", db: Any) -> None:
+    if not (cmd.reason or "").strip():
+        raise BusinessError(
+            code=ErrorCode.REOPEN_REASON_REQUIRED,
+            data={"details": "反月结必须填写原因（审计会记录谁在何时为何反月结）",
+                  "field": "reason"},
+            ai_instruction="STOP_RETRYING. 先问用户为什么要反月结，再带原因重试。",
+        )
+
+
+def _reopen_audit(cmd: "ReopenPeriod", db: Any, result: dict) -> tuple:
+    reversed_text = "、".join(
+        f"#{item['reversal_id']}（冲原 #{item['original_id']}）"
+        for item in result["reversed_vouchers"]
+    ) or "无"
+    reason = cmd.reason.strip()
+    return (AuditRecord(
+        operation="reopen",
+        entity_type="accounting_period",
+        entity_id=result["account_period_id"],
+        detail=f"反月结 {cmd.period}：原因={reason}；冲红结转凭证={reversed_text}",
+        business_source={
+            "period": cmd.period,
+            "reason": reason,
+            "reversed_vouchers": result["reversed_vouchers"],
+        },
+    ),)
+
+
+@dataclass(kw_only=True)
+class ReopenPeriod(Command):
+    """反月结：冲红本期结转/年结凭证并恢复未月结，必须写明原因并留审计记录。
+
+    普通更正（取消、红冲、补期初）在已月结月份由 dispatch 月结闸门拒绝；
+    需要回写原月时只能先走本命令重开期间，更正后再重新月结。
+    """
+    business_date_field = NO_BUSINESS_DATE  # 期间状态操作自身，与 MonthEndClose 同口径
+    period: str = ""      # YYYY-MM
+    reason: str = ""      # 反月结原因（必填，写入审计）
+
+    contract = CommandContract(
+        validation=(
+            ValidationCheck("period_format", _require_reopen_period),
+            ValidationCheck("reason_required", _require_reopen_reason),
+        ),
+        audit=_reopen_audit,
+        confirmation=ConfirmationDecl(summary="反月结 {period}（原因：{reason}）"),
+    )
+
+
+@register(ReopenPeriod)
+class ReopenPeriodHandler(CommandHandler):
+    def handle(self, cmd: ReopenPeriod, db: Any) -> Any:
+        from services.accounting_periods import reopen_period
+        result = reopen_period(db, cmd.account_id, cmd.period)
+        result["reason"] = cmd.reason.strip()
         return result

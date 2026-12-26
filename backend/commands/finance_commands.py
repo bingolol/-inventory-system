@@ -17,13 +17,14 @@ import errors
 from errors import BusinessError, ErrorCode
 from enums import derive_flow_category, flow_business_kind_for_counter_account
 from lineage import writes
-from utils import to_decimal
+from utils import Q2, to_decimal
 from utils.price import ROUND_HALF_UP
 from account_codes import (
-    CHART_OF_ACCOUNTS, account_code_exists, ACCOUNTS_PAYABLE, ASSET_DISPOSAL_GAINS,
-    FIXED_ASSETS, LONG_TERM_LOANS, MAIN_BUSINESS_INCOME, SELLING_EXPENSES, SHORT_TERM_LOANS,
+    BANK_DEPOSITS, CHART_OF_ACCOUNTS, account_code_exists, ACCOUNTS_PAYABLE,
+    ASSET_DISPOSAL_GAINS, FIXED_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS,
+    MAIN_BUSINESS_INCOME, SELLING_EXPENSES, SHORT_TERM_LOANS,
 )
-from crud.finance.opening_balances import OPENING_CREDITS, OPENING_DEBITS
+from crud.finance.opening_balances import opening_ledger_entries
 from operation_result import EntityType
 from services.manual_cash_policy import require_manual_cash_writes_enabled
 from models import BankAccount, CashFlowTransaction, OpeningBalance
@@ -35,7 +36,9 @@ from models import BankAccount, CashFlowTransaction, OpeningBalance
 
 @dataclass
 class CreateOpeningBalance(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    # 期初凭证记在 date 当天：补期初（含 force 确认遮蔽原期初）不得写入已月结月份
+    business_date_field = "date"
+    period_closed_action = "补记期初余额"
     date: str = ""                          # YYYY-MM-DD
     cash_balance: Any = None                # Decimal
     bank_balance: Any = None                # Decimal
@@ -50,7 +53,7 @@ class CreateOpeningBalance(Command):
     long_term_borrowings: Any = None        # Decimal (非流动负债)
     paid_in_capital: Any = None             # Decimal
     retained_earnings: Any = None           # Decimal
-    force: bool = False                     # 用户已确认新期初遮蔽原期初
+    force: bool = False                     # 用户已确认冲红旧期初重建，或确认期初晚于业务仍挂账
     # 期初存货明细：[{product_id, quantity, unit_cost}]；给了明细就与 inventory_value 配对
     items: Any = None
 
@@ -75,28 +78,57 @@ class CreateOpeningBalanceHandler(CommandHandler):
     def handle(self, cmd: CreateOpeningBalance, db: Any) -> Any:
         if to_decimal(cmd.cash_balance):
             require_manual_cash_writes_enabled()
-        # 1. 校验：日期不能重复
+        # 1. 同日期的生效期初不再直接拒绝：与跨日期一样按替换口径处理——
+        #    先过下方 1.5 档1 门禁（旧期初已影响后续业务则拒绝，未影响则需 force 确认），
+        #    确认后冲红旧期初保留历史，新期初同日生效，与更正预览口径一致。
         ob_date = datetime.strptime(cmd.date, "%Y-%m-%d").date()
-        existing = db.query(models.OpeningBalance).filter(
-            models.OpeningBalance.account_id == cmd.account_id,
-            models.OpeningBalance.date_l1 == ob_date,
-            models.OpeningBalance.is_reversed == False,
-        ).first()
-        if existing:
-            raise BusinessError(code=ErrorCode.BALANCE_ALREADY_EXISTS, data={"date": cmd.date})
 
-        # 1.5 门禁分两档，各自独立判定，都要显式确认才落库：
-        # 档1 遮蔽原期初（与有没有业务凭证无关）；档2 无原期初但已有过账业务凭证
-        from services.opening_balance_lock import (
-            opening_balance_shadow_problem, posted_business_move_count, shadowable_opening_balance,
+        # 1.5 门禁分两档，各自独立判定：
+        # 档1 旧期初替换（与有没有业务凭证无关）：旧期初已影响后续业务时直接拒绝自动替换
+        #     并带出影响范围；没有影响才走显式确认后的冲红重建。
+        # 档2 无原期初但已有过账业务凭证：同样要显式确认。
+        from services.opening_balance_lock import posted_business_move_count
+        from services.opening_balance_rebuild import (
+            analyze_opening_impact, list_active_opening_balances,
         )
-        problem = opening_balance_shadow_problem(db, cmd.account_id, ob_date)
-        if problem is not None and not cmd.force:
-            raise BusinessError(code=problem.code, data=problem.data)
-        shadowed_ob = shadowable_opening_balance(db, cmd.account_id, ob_date)
-        if shadowed_ob is not None and to_decimal(shadowed_ob.cash_balance_l1):
-            require_manual_cash_writes_enabled()
-        business_moves = posted_business_move_count(db, cmd.account_id)
+        active_openings = list_active_opening_balances(db, cmd.account_id)
+        previous_opening = active_openings[-1] if active_openings else None
+        business_moves = 0
+        if active_openings:
+            impact = analyze_opening_impact(db, cmd.account_id, active_openings, ob_date)
+            if impact is not None:
+                raise BusinessError(
+                    code=ErrorCode.OPENING_BALANCE_REBUILD_BLOCKED,
+                    data={
+                        **impact,
+                        "date": cmd.date,
+                        "previous_id": previous_opening.id,
+                        "previous_date": previous_opening.date_l1.isoformat(),
+                    },
+                )
+            if not cmd.force:
+                raise BusinessError(
+                    code=ErrorCode.OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED,
+                    data={
+                        "date": cmd.date,
+                        "previous_date": previous_opening.date_l1.isoformat(),
+                        "previous_id": previous_opening.id,
+                        "require_confirm": True,
+                    },
+                )
+            if any(to_decimal(opening.cash_balance_l1) for opening in active_openings):
+                require_manual_cash_writes_enabled()
+        else:
+            business_moves = posted_business_move_count(db, cmd.account_id)
+            if business_moves and not cmd.force:
+                raise BusinessError(
+                    code=ErrorCode.OPENING_BALANCE_LATE_CONFIRM_REQUIRED,
+                    data={
+                        "date": cmd.date,
+                        "move_count": business_moves,
+                        "require_confirm": True,
+                    },
+                )
 
         # 2. 校验：资产 = 负债 + 权益（含非流动资产/负债）
         total_assets = (to_decimal(cmd.cash_balance) + to_decimal(cmd.bank_balance)
@@ -111,88 +143,10 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 data={"assets": total_assets, "liabilities": total_liabilities + total_equity}
             )
 
-        # 2.5 期初存货明细：先算出明细合计，与 inventory_value 配对
-        #     单位成本取 6 位、行金额按 2 位舍入后再求和，避免逐行截断累积出分差。
-        #     差额只能是舍入尾差（<= 0.01×行数），对不上就是漏了或错填了商品。
-        item_plan: list[tuple[int, int, Decimal]] = []
-        if cmd.items:
-            seen: set[int] = set()
-            items_total = Decimal("0")
-            for raw in cmd.items:
-                get = (lambda key: raw.get(key)) if isinstance(raw, dict) else (lambda key: getattr(raw, key))
-                product_id = int(get("product_id"))
-                quantity = int(get("quantity"))
-                unit_cost = to_decimal(get("unit_cost"))
-                if product_id <= 0 or quantity <= 0:
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        data={"details": f"期初存货明细有非法行：product_id={product_id}, quantity={quantity}"},
-                        ai_instruction="STOP_RETRYING. 期初明细的数量必须大于 0，商品 ID 必须真实存在。",
-                    )
-                if product_id in seen:
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        data={"details": f"期初存货明细里商品 {product_id} 出现了多次，请合并成一行"},
-                        ai_instruction="STOP_RETRYING. 同一商品只能有一行期初明细。",
-                    )
-                seen.add(product_id)
-                product = db.query(models.Product).filter(
-                    models.Product.id == product_id,
-                    models.Product.account_id == cmd.account_id,
-                ).first()
-                if product is None:
-                    raise BusinessError(
-                        code=ErrorCode.PRODUCT_NOT_FOUND, data={"product_id": product_id},
-                        ai_instruction="STOP_RETRYING. 期初明细里的商品不在当前账本，先建商品再建期初。",
-                    )
-                if not product.track_inventory_l3:
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        data={"details": f"商品 {product.name} 不跟踪库存，不能进期初存货明细"},
-                        ai_instruction="STOP_RETRYING. 只有跟踪库存的商品才能有期初数量。",
-                    )
-                # 0 成本期初入库会让这批库存没有成本基础（出库成本、毛利都算不出来），
-                # 与盘盈入库的零成本拦截同口径：先给出真实单价，或改走采购入库。
-                if unit_cost <= 0:
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        data={"details": (
-                            f"期初存货明细里商品 {product.name} 的单位成本是 {unit_cost}："
-                            "按 0 成本建期初会让这批库存没有成本基础，后续出库成本与毛利都无法计算。"
-                        )},
-                        ai_instruction=(
-                            "STOP_RETRYING. 期初存货需要非零成本：填真实的进货单价（unit_cost>0）；"
-                            "拿不到单价的存货先不要进期初，等采购入库时再建立成本。"
-                        ),
-                    )
-                line_amount = (Decimal(quantity) * unit_cost).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP)
-                items_total += line_amount
-                item_plan.append((product_id, quantity, unit_cost))
-
-            items_total = items_total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            inventory_value = to_decimal(cmd.inventory_value).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP)
-            diff = (items_total - inventory_value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            if diff != Decimal("0"):
-                raise BusinessError(
-                    code=ErrorCode.BALANCE_SHEET_UNBALANCED,
-                    data={
-                        "items_total": str(items_total),
-                        "inventory_value": str(inventory_value),
-                        "difference": str(diff),
-                        "details": (
-                            f"期初存货明细合计 {items_total} 与存货总额 inventory_value "
-                            f"{inventory_value} 不一致，差额 {diff}。"
-                            "两处描述的是同一批存货，必须对上；差额只能来自舍入尾差。"
-                        ),
-                    },
-                    ai_instruction=(
-                        "STOP_RETRYING. 期初存货明细与存货总额不平：先核对每个商品的数量与单价，"
-                        "或修正 inventory_value，不要用默认值把差额抹平。"
-                    ),
-                )
-        elif to_decimal(cmd.inventory_value) > 0:
+        # 2.5 期初存货明细：校验并与 inventory_value 配对（命令与更正预览共用同一入口）
+        from services.opening_balance_rebuild import resolve_opening_items
+        item_plan = resolve_opening_items(db, cmd.account_id, cmd.items, cmd.inventory_value)
+        if not cmd.items and to_decimal(cmd.inventory_value) > 0:
             # 只有总额没有明细：明细库存仍是空的，采购/销售做不了，届时一定有人
             # 想去用盘盈补——那是把业主自有存货记成白得的货。这里留下日志便于追。
             import logging
@@ -202,7 +156,79 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 cmd.account_id, cmd.inventory_value,
             )
 
-        # 3. 创建 ORM 对象
+        # 2.8 重建前核对与快照：旧期初未影响后续业务时才允许冲红重建；
+        #     先核对旧期初凭证与逐商品库存，并记下重建前银行账户余额、总账净额与库存聚合，
+        #     供重建后复核与失败回滚使用（与更正预览共用 collect_rebuild_state）。
+        rebuild_mode = bool(active_openings)
+        old_bank_sum = Decimal("0")
+        old_inventory_sum = Decimal("0")
+        pre_ledger_nets: dict[str, Decimal] = {}
+        pre_stock: dict[int, tuple[Decimal, Decimal]] = {}
+        pre_bank_balances: dict[int, Decimal] = {}
+        bank_accounts: list[models.BankAccount] = []
+        if rebuild_mode:
+            from services.opening_balance_rebuild import collect_rebuild_state
+            bank_accounts = db.query(models.BankAccount).filter(
+                models.BankAccount.account_id == cmd.account_id,
+            ).order_by(models.BankAccount.id.asc()).all()
+            pre_bank_balances = {
+                account_row.id: to_decimal(account_row.balance_l4).quantize(
+                    Q2, rounding=ROUND_HALF_UP)
+                for account_row in bank_accounts
+            }
+            state = collect_rebuild_state(
+                db, cmd.account_id, active_openings, bank_accounts, pre_bank_balances)
+            mismatches = state["mismatches"]
+            if mismatches:
+                raise BusinessError(
+                    code=ErrorCode.OPENING_BALANCE_REBUILD_CHECK_FAILED,
+                    data={
+                        "details": "；".join(item["message"] for item in mismatches),
+                        "mismatches": mismatches,
+                    },
+                )
+            old_bank_sum = state["old_bank_sum"]
+            old_inventory_sum = state["old_inventory_sum"]
+            bank_accounts = state["bank_accounts"]
+            pre_bank_balances = state["pre_bank_balances"]
+            pre_ledger_nets = {
+                BANK_DEPOSITS: state["ledger_1002"],
+                INVENTORY_GOODS: state["ledger_1405"],
+            }
+            pre_stock = state["pre_stock"]
+
+        # 3. 重建旧期初：冲红旧期初凭证与逐商品库存流水，冲回银行缓存；旧记录保留为历史
+        reversal_move_ids: dict[int, int] = {}
+        if rebuild_mode:
+            from finance_integration import reverse_journal
+            from services.opening_balance_rebuild import reverse_opening_stock_moves
+            for old in active_openings:
+                reversed_move = reverse_journal(
+                    db, cmd.account_id, EntityType.OPENING_BALANCE.value, old.id,
+                    reversal_date=old.date_l1,
+                )
+                if reversed_move is None:
+                    raise BusinessError(
+                        code=ErrorCode.OPENING_BALANCE_REBUILD_CHECK_FAILED,
+                        data={
+                            "details": f"旧期初 #{old.id} 冲红凭证生成失败",
+                            "mismatches": [{
+                                "kind": "ledger", "opening_id": old.id,
+                                "message": f"旧期初 #{old.id} 冲红凭证生成失败",
+                            }],
+                        },
+                    )
+                reversal_move_ids[old.id] = reversed_move.id
+                reverse_opening_stock_moves(db, cmd.account_id, old, operator=cmd.operator)
+                if old_bank_sum > 0 and bank_accounts:
+                    main_bank = bank_accounts[0]
+                    main_bank.balance_l4 = (
+                        to_decimal(main_bank.balance_l4) - to_decimal(old.bank_balance_l1)
+                    ).quantize(Q2, rounding=ROUND_HALF_UP)
+                old.is_reversed = True
+                db.flush()
+
+        # 4. 创建 ORM 对象
         opening_balance = models.OpeningBalance(
             account_id=cmd.account_id,
             date_l1=ob_date,
@@ -223,16 +249,15 @@ class CreateOpeningBalanceHandler(CommandHandler):
         db.add(opening_balance)
         db.flush()
 
-        # 4. 过账到总账
-        lines = []
-        for code, field in OPENING_DEBITS:
-            val = to_decimal(getattr(cmd, field))
-            if val > 0:
-                lines.append({"account_code": code, "debit": val, "credit": Decimal("0")})
-        for code, field in OPENING_CREDITS:
-            val = to_decimal(getattr(cmd, field))
-            if val > 0:
-                lines.append({"account_code": code, "debit": Decimal("0"), "credit": val})
+        # 4. 过账到总账：方向由金额正负号决定（负数未分配利润记借方 4104）
+        lines = [
+            {
+                "account_code": entry["account_code"],
+                "debit": entry["amount"] if entry["side"] == "debit" else Decimal("0"),
+                "credit": entry["amount"] if entry["side"] == "credit" else Decimal("0"),
+            }
+            for entry in opening_ledger_entries(cmd)
+        ]
         from finance_integration import post_journal
         post_journal(db, cmd.account_id, EntityType.OPENING_BALANCE.value, {
             "lines": lines,
@@ -269,7 +294,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 models.BankAccount.account_id == cmd.account_id,
             ).order_by(models.BankAccount.id.asc()).first()
             if bank_account:
-                bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) + bank_balance_val).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) + bank_balance_val).quantize(Q2, rounding=ROUND_HALF_UP)
             else:
                 # 没有银行账户时记录日志（不影响期初余额过账本身）
                 import logging
@@ -279,18 +304,86 @@ class CreateOpeningBalanceHandler(CommandHandler):
                     cmd.account_id, bank_balance_val,
                 )
 
-        # 5. 日志（带确认的问题要留下审计：前后值、影响范围、操作人）
+        # 6. 重建后复核：总账、逐户银行、逐商品库存任一不一致都拒绝落库（事务回滚）
+        if rebuild_mode:
+            from services.opening_balance_rebuild import ledger_net_for_code, verify_rebuild_result
+            new_bank = to_decimal(cmd.bank_balance).quantize(Q2, rounding=ROUND_HALF_UP)
+            new_inventory = to_decimal(cmd.inventory_value).quantize(
+                Q2, rounding=ROUND_HALF_UP)
+            mismatches = verify_rebuild_result(
+                db, cmd.account_id, active_openings, opening_balance, item_plan,
+                pre_stock, pre_ledger_nets, old_bank_sum, new_bank,
+                old_inventory_sum, new_inventory,
+            )
+            if bank_accounts:
+                expected_first = (
+                    pre_bank_balances[bank_accounts[0].id] - old_bank_sum + new_bank
+                ).quantize(Q2, rounding=ROUND_HALF_UP)
+                for account_row in bank_accounts:
+                    actual_balance = to_decimal(account_row.balance_l4).quantize(
+                        Q2, rounding=ROUND_HALF_UP)
+                    expected_balance = (
+                        expected_first if account_row.id == bank_accounts[0].id
+                        else pre_bank_balances[account_row.id]
+                    )
+                    if actual_balance != expected_balance:
+                        mismatches.append({
+                            "kind": "bank",
+                            "message": (
+                                f"逐户银行核对不一致：账户 #{account_row.id} 余额预期 "
+                                f"{expected_balance}，实际 {actual_balance}"),
+                        })
+                ledger_1002 = ledger_net_for_code(db, cmd.account_id, BANK_DEPOSITS)
+                bank_total = sum(
+                    (to_decimal(account_row.balance_l4).quantize(
+                        Q2, rounding=ROUND_HALF_UP) for account_row in bank_accounts),
+                    Decimal("0"),
+                ).quantize(Q2, rounding=ROUND_HALF_UP)
+                if bank_total != ledger_1002:
+                    mismatches.append({
+                        "kind": "bank",
+                        "message": (
+                            f"逐户银行核对不一致：重建后银行账户余额合计 {bank_total} "
+                            f"与总账 {BANK_DEPOSITS} 净额 {ledger_1002} 不一致"),
+                    })
+            if mismatches:
+                raise BusinessError(
+                    code=ErrorCode.OPENING_BALANCE_REBUILD_CHECK_FAILED,
+                    data={
+                        "details": "；".join(item["message"] for item in mismatches),
+                        "mismatches": mismatches,
+                    },
+                )
+
+        # 7. 日志（更正保留审计：逐条记录旧期初冲红与更正前后对照，再记录新期初）
         summary = f"创建期初余额: {cmd.date}"
-        if problem is not None:
-            impacts = []
-            if shadowed_ob is not None:
-                impacts.append(
-                    f"遮蔽原期初 #{shadowed_ob.id} {shadowed_ob.date_l1}"
-                    f"（银行期初 {shadowed_ob.bank_balance_l1} → {opening_balance.bank_balance_l1}，"
-                    f"现金期初 {shadowed_ob.cash_balance_l1} → {opening_balance.cash_balance_l1}）")
-            if business_moves:
-                impacts.append(f"账套 {business_moves} 张已过账业务凭证仍按原口径挂账")
-            summary += "（确认" + "；".join(impacts) + "）"
+        if rebuild_mode:
+            from services.opening_balance_rebuild import affected_periods, opening_total_assets
+            period_labels = affected_periods(active_openings, ob_date)
+            period_text = (f"{period_labels[0]}~{period_labels[-1]}"
+                           if len(period_labels) > 1 else period_labels[0])
+            old_descriptions = []
+            for old in active_openings:
+                old_descriptions.append(
+                    f"#{old.id} {old.date_l1}（银行 {old.bank_balance_l1} → "
+                    f"{opening_balance.bank_balance_l1}，存货 {old.inventory_value_l1} → "
+                    f"{opening_balance.inventory_value_l1}）")
+                log_op(
+                    db, cmd.account_id, "reverse", EntityType.OPENING_BALANCE.value, old.id,
+                    f"更正期初：冲红旧期初 #{old.id}（{old.date_l1}）：原凭证冲红为凭证 "
+                    f"#{reversal_move_ids.get(old.id)}；原银行期初 {old.bank_balance_l1}、"
+                    f"原存货期初 {old.inventory_value_l1} 已冲回，由新期初 #{opening_balance.id} 替换",
+                    operator=cmd.operator,
+                )
+            old_total_assets = opening_total_assets(active_openings)
+            new_total_assets = opening_total_assets([opening_balance])
+            summary += (
+                "（更正旧期初：冲红旧期初 " + "、".join(old_descriptions)
+                + f"；总资产 {old_total_assets} → {new_total_assets}"
+                + f"；影响期间 {period_text}"
+                + "；核对总账、逐户银行、逐商品库存通过；影响期间期末余额复核通过）")
+        elif business_moves:
+            summary += f"（确认账套 {business_moves} 张已过账业务凭证仍按原口径挂账）"
         log_op(db, cmd.account_id, "create", EntityType.OPENING_BALANCE.value, opening_balance.id,
              summary, operator=cmd.operator)
         db.flush()
@@ -505,9 +598,28 @@ class DeleteCashFlowTransactionHandler(CommandHandler):
 # 6. ReverseJournal — 通用凭证冲红命令（统一入口）
 # ═══════════════════════════════════════════════════════════
 
+def _reverse_journal_date(cmd, db):
+    """凭证冲红的实际入账日期：默认按原凭证日期纳入月结闸门。
+
+    已冲红或找不到可冲原凭证时返回 None（原样重试由 Handler 幂等返回，不因后来
+    月结被拒）；显式 reversal_date 时以它为准；force 语义与 reverse_journal 一致。
+    """
+    if cmd.reversal_date:
+        return cmd.reversal_date
+    from finance_integration import find_reversible_original_move
+    from services.accounting_periods import get_ledger
+    ledger = get_ledger(db, cmd.account_id)
+    if ledger is None:
+        return None
+    original = find_reversible_original_move(
+        db, ledger.id, cmd.source_type, cmd.source_id, force=cmd.force)
+    return original.date_l1 if original is not None else None
+
+
 @dataclass
 class ReverseJournal(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _reverse_journal_date  # 按原凭证日期过月结闸门，已结账月份不直接回写
+    period_closed_action = "红冲凭证"
     """通用凭证冲红命令
 
     包装 finance_integration.reverse_journal 为统一 Command 入口。

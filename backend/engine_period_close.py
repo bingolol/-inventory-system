@@ -35,7 +35,8 @@ from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from finance_integration import post_journal, reverse_journal
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
-from utils.period import parse_period, period_hash
+from utils.period import next_month_start, parse_period, period_hash
+from services.accounting_periods import effective_close_moves, mark_period_closed
 from account_codes import ADMINISTRATIVE_EXPENSES, FINANCIAL_EXPENSES, INCOME_TAX_EXPENSE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, PROFIT_DISTRIBUTION, PROFIT_FOR_YEAR, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE
 from operation_result import EntityType
 
@@ -85,14 +86,12 @@ class PeriodCloseEngine:
         if not ledger:
             return {"status": "error", "msg": "总账未初始化"}
 
-        # ── 第 1 步：幂等检查 ──
+        # ── 第 1 步：幂等检查（已被反月结冲红的结转凭证不算仍生效）──
         if not force:
-            existing = self.db.query(AccountMove).filter(
-                AccountMove.ledger_id == ledger.id,
-                AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
-                AccountMove.date_l1 >= period_start,
-                AccountMove.date_l1 <= close_dt,
-            ).first()
+            existing = effective_close_moves(
+                self.db, ledger.id, period_start.date(),
+                next_month_start(period_start.date()),
+            )
             if existing:
                 return {"status": "skipped", "period": period,
                         "msg": "已结转过，使用 force=True 重跑"}
@@ -156,13 +155,15 @@ class PeriodCloseEngine:
                               "credit": Decimal("0")})
 
         # ── 第 5 步：过账 period_close ──
+        # 走到这里说明期间未结转过，或旧凭证已被冲红（反月结 / force 重跑）；
+        # 必须 force 重建，否则 post_journal 会把已冲红的旧凭证当幂等命中返回。
         if lines:
             post_journal(self.db, account_id, EntityType.PERIOD_CLOSE.value, {
                 "lines": lines,
                 "date": close_dt,
                 "source_model": EntityType.PERIOD_CLOSE.value,
                 "source_id": period_hash(period, EntityType.PERIOD_CLOSE.value),
-            }, force=force)
+            }, force=True)
             logger.info(f"损益结转 {period}: 收入={total_revenue_l1:.2f} 费用={total_expense:.2f} 净利润={net_profit:.2f}")
 
         # ── 第 6 步：12月额外 year_close ──
@@ -172,12 +173,18 @@ class PeriodCloseEngine:
                 ledger, account_id, period, close_dt, force
             )
 
+        # ── 第 7 步：写入期间关闭状态 ──
+        # 没有损益可结转的月份不会生成 period_close 凭证，关闭状态必须由期间表表达；
+        # 不制造零金额凭证，预览与写拦截都从 is_period_closed 读取这条状态。
+        mark_period_closed(self.db, ledger.id, period)
+
         return {
             "status": "ok",
             "period": period,
             "total_revenue_l1": float(total_revenue_l1),
             "total_expense": float(total_expense),
             "net_profit": float(net_profit),
+            "voucher_posted": bool(lines),
             "year_close": year_close_result,
         }
 
@@ -186,6 +193,7 @@ class PeriodCloseEngine:
                             force: bool) -> Dict:
         # 注意：year_close 的冲红已在 execute() Step 2 中完成（force 模式下）
         # 此处只需读取 4103 余额并过账新的 year_close
+        period_start, _ = parse_period(period)
 
         # 4103 无子科目，但用 list_subaccount_balances 保持口径一致
         # 取列表第一项（4103 自身）；列表为空表示无 4103 科目
@@ -215,12 +223,16 @@ class PeriodCloseEngine:
                  "credit": bal},
             ]
 
+        effective = effective_close_moves(
+            self.db, ledger.id, period_start.date(),
+            next_month_start(period_start.date()), EntityType.YEAR_CLOSE.value,
+        )
         post_journal(self.db, account_id, EntityType.YEAR_CLOSE.value, {
             "lines": year_lines,
             "date": close_dt,
             "source_model": EntityType.YEAR_CLOSE.value,
             "source_id": period_hash(period, EntityType.YEAR_CLOSE.value),
-        }, force=force)
+        }, force=force or not effective)
 
         logger.info(f"年结 {period}: 4103→4104 结转 {balance_4103:.2f}")
         return {

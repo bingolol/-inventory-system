@@ -49,17 +49,22 @@ def _error(response):
 
 
 def _seed(db, stock_quantity=10):
+    from engine_finance import FinanceEngine
+
     product = make_product(db, 1, purchase_price=Decimal("999"),
                            sale_price=Decimal("888"))
+    total = (Decimal(str(stock_quantity)) * Decimal("10")).quantize(Decimal("0.01"))
     order = PurchaseOrder(
         account_id=1,
         order_no=make_order_no(),
         inventory_account_code_l3=RAW_MATERIALS,
         status=OrderStatus.COMPLETED,
         purchase_date_l1=datetime(2026, 6, 1),
-    order_type='retail',
-    payment_method='company',
-    payment_status='unpaid',
+        order_type='retail',
+        payment_method='company',
+        payment_status='unpaid',
+        total_price_l1=total,
+        tax_amount_l1=Decimal("0"),
     )
     db.add(order)
     db.flush()
@@ -68,14 +73,18 @@ def _seed(db, stock_quantity=10):
         product_id=product.id,
         quantity_l1=stock_quantity,
         unit_price_l1=Decimal("10"),
-        tax_rate_l1=Decimal("0.13"),
-        total_price_l1=(Decimal(str(stock_quantity)) * Decimal("10")).quantize(Decimal("0.01")),
+        tax_rate_l1=Decimal("0"),
+        total_price_l1=total,
+        tax_amount_l1=Decimal("0"),
+        amount_with_tax_l1=total,
     ))
     db.flush()
+    # 入库流水指向本采购单，并生成采购凭证，保证月结放行核对（库存与凭证）一致
     InventoryEngine(db).inbound(
-        1, product.id, stock_quantity, Decimal("10"), "purchase", 101,
+        1, product.id, stock_quantity, Decimal("10"), EntityType.PURCHASE_ORDER.value, order.id,
         move_date=datetime(2026, 6, 1),
     )
+    FinanceEngine(db, 1).record_purchase(order)
     project = Project(
         account_id=1,
         name=f"项目-{uuid.uuid4().hex[:8]}",

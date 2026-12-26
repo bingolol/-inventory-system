@@ -1,14 +1,16 @@
 """#193 期初余额写入门禁
 
-两档独立判定，都要显式确认（force=True）才落库：
-档1 遮蔽——已有未冲红期初且新期初日期不早于它，与有没有业务凭证无关；
-档2 补建——没有原期初但账套已有已过账业务凭证，期初晚于业务会重复计入。
+两档独立判定：
+档1 旧期初替换——已有未冲红期初时，旧期初未影响后续业务也要显式确认（force=True）
+后才冲红旧期初并按新数字重建；旧期初已影响后续业务时直接拒绝自动替换。
+档2 补建——没有原期初但账套已有已过账业务凭证，期初晚于业务会重复计入，需显式确认。
 PUT/DELETE 由 readonly 中间件无条件 403（期初只支持重开，不提供改删命令入口）。
 """
 from commands.base import dispatch
 from commands.finance_commands import (
     CreateOpeningBalance,
 )
+from datetime import date
 from decimal import Decimal
 from models import OperationLog, OpeningBalance
 from tests.helpers import headers
@@ -71,25 +73,39 @@ class TestShadowTier:
 
         assert error["code"] == SHADOW_CODE
         assert error["action"] == "user_confirm"
-        assert "遮蔽原期初" in error["message"]
+        assert "冲红旧期初" in error["message"]
         assert error["data"]["previous_date"] == "2026-01-01"
         assert error["data"]["previous_id"] >= 1
-        assert "无" not in error["message"], "文案不得出现『遮蔽原期初 无』这种自相矛盾"
+        assert "无" not in error["message"], "文案不得出现『冲红旧期初 无』这种自相矛盾"
         assert len(openings(db)) == 1, "未确认的期初不得落库"
 
     def test_03_confirmed_opening_persists_and_is_audited(self, client, db):
         accepted = post_opening(client, SECOND_OPENING, force=True)
         assert accepted.status_code == 200, accepted.text
-        assert len(openings(db)) == 2
+        active = openings(db)
+        assert len(active) == 1, "新期初只生效一次，旧期初冲红后不再有效"
+        assert active[0].date_l1.isoformat() == "2026-07-01"
+        old = db.query(OpeningBalance).filter(
+            OpeningBalance.account_id == 1,
+            OpeningBalance.date_l1 == date(2026, 1, 1),
+        ).first()
+        assert old is not None and old.is_reversed is True, "旧期初记录保留为历史"
 
         audit = db.query(OperationLog).filter(
             OperationLog.account_id == 1,
             OperationLog.entity_type == "opening_balance",
             OperationLog.operation == "create",
         ).order_by(OperationLog.id.desc()).first()
-        assert "遮蔽原期初" in audit.detail
+        assert "冲红旧期初" in audit.detail
         assert "100000" in audit.detail and "200000" in audit.detail
         assert audit.operator, "审计必须记下操作人"
+        reverse_audit = db.query(OperationLog).filter(
+            OperationLog.account_id == 1,
+            OperationLog.entity_type == "opening_balance",
+            OperationLog.operation == "reverse",
+            OperationLog.entity_id == old.id,
+        ).first()
+        assert reverse_audit is not None, "冲红旧期初必须留下更正审计"
 
     def test_04_shadow_tier_wins_over_late_tier(self, client, db):
         """既有原期初又有业务凭证时报档1，且不谎称"无原期初"。"""
@@ -120,7 +136,7 @@ class TestShadowAuditRecordsOperator:
             OperationLog.operator == "bigboss",
         ).order_by(OperationLog.id.desc()).first()
         assert audit is not None, "带确认落库必须留下审计"
-        assert "遮蔽原期初" in audit.detail
+        assert "冲红旧期初" in audit.detail
 
 
 class TestLateTierRejection:
@@ -153,7 +169,7 @@ class TestLateTierConfirmation:
             OperationLog.operation == "create",
         ).order_by(OperationLog.id.desc()).first()
         assert "1 张已过账业务凭证" in audit.detail
-        assert "遮蔽原期初" not in audit.detail
+        assert "冲红旧期初" not in audit.detail
 
 
 class TestHttpPutDeleteStillBlocked:

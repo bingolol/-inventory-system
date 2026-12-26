@@ -1,5 +1,6 @@
 """银行流水号/期初日期：未冲红唯一，冲红后同号同日期可重录。"""
 import uuid
+from datetime import date
 
 import models
 from helpers import get_entity_id
@@ -85,33 +86,32 @@ def test_bank_reference_conflicts_until_reversed_then_allows_reentry(client, db)
     assert sum(1 for row in rows if not row.is_reversed) == 2
 
 
-def test_opening_balance_same_date_conflicts_until_reversed(client, db):
+def test_opening_balance_same_date_requires_confirm_then_replaces(client, db):
+    """同日期再提交按替换口径：先要求确认，确认后冲红旧期初、新期初同日生效。"""
     account_id = _account(db)
     headers = _headers(account_id)
 
     first = client.post("/api/opening-balances", headers=headers,
                         json=_opening_payload("2026-01-01"))
     assert first.status_code == 200, first.text
+    first_id = get_entity_id(first.json())
 
     duplicate = client.post("/api/opening-balances", headers=headers,
                             json=_opening_payload("2026-01-01"))
     assert duplicate.status_code == 409, duplicate.text
-    assert duplicate.json()["error"]["code"] == "BALANCE_ALREADY_EXISTS"
+    assert duplicate.json()["error"]["code"] == "OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED"
 
-    # 冲红（标记 is_reversed=1）后同日期可重录
-    old = db.query(models.OpeningBalance).filter(
-        models.OpeningBalance.account_id == account_id,
-        models.OpeningBalance.is_reversed == False,
-    ).one()
-    old.is_reversed = True
-    db.commit()
-
-    again = client.post("/api/opening-balances", headers=headers,
-                        json=_opening_payload("2026-01-01"))
+    payload = _opening_payload("2026-01-01")
+    payload["force"] = True
+    again = client.post("/api/opening-balances", headers=headers, json=payload)
     assert again.status_code == 200, again.text
+    new_id = get_entity_id(again.json())
+    assert new_id != first_id
 
     active = db.query(models.OpeningBalance).filter(
         models.OpeningBalance.account_id == account_id,
         models.OpeningBalance.is_reversed == False,
     ).all()
-    assert len(active) == 1
+    assert len(active) == 1 and active[0].id == new_id
+    assert active[0].date_l1 == date(2026, 1, 1)
+    assert db.get(models.OpeningBalance, first_id).is_reversed is True

@@ -50,10 +50,18 @@ class ErrorCode(str, Enum):
     SALE_BELOW_RECEIVED = "SALE_BELOW_RECEIVED"
     SALE_CUSTOMER_LOCKED = "SALE_CUSTOMER_LOCKED"
     SALE_TOTAL_LOCK_UNSUPPORTED = "SALE_TOTAL_LOCK_UNSUPPORTED"
+    PURCHASE_SUPPLIER_LOCKED = "PURCHASE_SUPPLIER_LOCKED"
     ORDER_INVALID_STATE = "ORDER_INVALID_STATE"
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
     # 已发生业务的单据禁止硬删除，必须作废/红冲
     ORDER_HAS_BUSINESS_RECORDS = "ORDER_HAS_BUSINESS_RECORDS"
+    # 仍有有效收付款的销售/采购单不能直接取消：先逐笔冲销收付款再取消
+    ORDER_HAS_ACTIVE_CASH_RECORDS = "ORDER_HAS_ACTIVE_CASH_RECORDS"
+    # 已有有效退货的销售/采购单不能整单取消：整单取消会按原单数量重复冲回
+    ORDER_CANCEL_HAS_PARTIAL_RETURNS = "ORDER_CANCEL_HAS_PARTIAL_RETURNS"
+    ORDER_CANCEL_FULLY_RETURNED = "ORDER_CANCEL_FULLY_RETURNED"
+    # 存在退货但退货金额无法核对：结算状态待核，禁止按原单总额继续付款
+    ORDER_SETTLEMENT_NEEDS_REVIEW = "ORDER_SETTLEMENT_NEEDS_REVIEW"
     ORDER_DUPLICATE_PRODUCT = "ORDER_DUPLICATE_PRODUCT"
     UNIT_PRICE_ZERO_UNSUPPORTED = "UNIT_PRICE_ZERO_UNSUPPORTED"
     PURCHASE_LINE_TAX_DETAIL_REQUIRED = "PURCHASE_LINE_TAX_DETAIL_REQUIRED"
@@ -118,6 +126,8 @@ class ErrorCode(str, Enum):
     OPENING_BALANCE_HAS_POSTED_MOVES = "OPENING_BALANCE_HAS_POSTED_MOVES"
     OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED = "OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED"
     OPENING_BALANCE_LATE_CONFIRM_REQUIRED = "OPENING_BALANCE_LATE_CONFIRM_REQUIRED"
+    OPENING_BALANCE_REBUILD_BLOCKED = "OPENING_BALANCE_REBUILD_BLOCKED"
+    OPENING_BALANCE_REBUILD_CHECK_FAILED = "OPENING_BALANCE_REBUILD_CHECK_FAILED"
     INCOME_STATEMENT_INVALID = "INCOME_STATEMENT_INVALID"
     TAX_CHECK_PARAMETERS_INVALID = 'TAX_CHECK_PARAMETERS_INVALID'
     PERIOD_CLOSED = 'PERIOD_CLOSED'
@@ -291,6 +301,20 @@ class ErrorCode(str, Enum):
 
     # 通用 (9xxx)
     VALIDATION_ERROR = "VALIDATION_ERROR"
+    # 月结/反月结/订单/库存成本/冲红/更正/回放/核对/期初的专用语义码（Error-AP3：不共用 VALIDATION_ERROR）
+    MONTH_END_PRECHECK_FAILED = "MONTH_END_PRECHECK_FAILED"
+    REOPEN_REASON_REQUIRED = "REOPEN_REASON_REQUIRED"
+    ORDER_STATUS_MANUAL_FORBIDDEN = "ORDER_STATUS_MANUAL_FORBIDDEN"
+    INVENTORY_COST_BASIS_INVALID = "INVENTORY_COST_BASIS_INVALID"
+    JOURNAL_REVERSAL_INVALID = "JOURNAL_REVERSAL_INVALID"
+    PERIOD_NOT_CLOSED = "PERIOD_NOT_CLOSED"
+    CORRECTION_REQUEST_INVALID = "CORRECTION_REQUEST_INVALID"
+    CORRECTION_BLOCKED = "CORRECTION_BLOCKED"
+    HISTORY_REPLAY_INVALID = "HISTORY_REPLAY_INVALID"
+    RECONCILIATION_QUERY_INVALID = "RECONCILIATION_QUERY_INVALID"
+    OBSERVATION_BLOCKED = "OBSERVATION_BLOCKED"
+    OPENING_BALANCE_ITEM_INVALID = "OPENING_BALANCE_ITEM_INVALID"
+    OPENING_BALANCE_REQUEST_INVALID = "OPENING_BALANCE_REQUEST_INVALID"
     # 兜底分支禁令（G-40）：缺值不得用另一字段、静态主数据或推算值顶替
     TRUTH_SOURCE_FIELD_MISSING = "TRUTH_SOURCE_FIELD_MISSING"
     DUPLICATE_ENTRY = "DUPLICATE_ENTRY"
@@ -458,6 +482,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         "销售单不能锁定总额，请核对商品明细。无票销售请逐行填写含税成交单价。",
         "STOP_RETRYING. 不要提交自定义总额。",
     ),
+    ErrorCode.PURCHASE_SUPPLIER_LOCKED: (
+        422, ActionType.USER_INPUT,
+        "采购单 {order_no} 已入账或存在关联业务，不能直接更换供应商，请核对原单和往来记录。",
+        "STOP_RETRYING. 请保留原供应商及关联记录。",
+    ),
     ErrorCode.ORDER_INVALID_STATE: (
         409, ActionType.USER_SELECT,
         "当前状态 {status} 不允许 {action}",
@@ -467,6 +496,42 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         409, ActionType.USER_CONFIRM,
         "单据 {order_no} 已有业务记录（{details}），不能硬删除；请改用作废或红冲",
         "STOP_RETRYING. 已发生业务的单据禁止删除，保留审计轨迹；改走作废/红冲流程。"
+    ),
+    ErrorCode.ORDER_HAS_ACTIVE_CASH_RECORDS: (
+        409, ActionType.USER_INPUT,
+        "{order_type} {order_no} 还有 {count} 笔有效{kind_label}，不能直接取消：{related_summary}。"
+        "请先逐笔冲销关联{kind_label}，确认银行和往来回到预期后再取消本单；"
+        "若钱已实际退回，可在取消时显式选择「已实际退款」，由系统同时冲销关联{kind_label}。",
+        "STOP_RETRYING. 带有效收款/付款的单据不能直接取消；先按提示逐笔冲销关联收付款"
+        "（网页：资金流水页 → 对应收款/付款记录 → 冲销；助手：reverse_receipt 或 reverse_payment），"
+        "确认银行与往来回到预期后再取消；只有用户明确确认钱已实际退回时，才可带 "
+        "cash_handling='refund' 重新取消，由系统同时冲销关联收付款；不要自行推断退款。"
+    ),
+    ErrorCode.ORDER_CANCEL_HAS_PARTIAL_RETURNS: (
+        409, ActionType.USER_INPUT,
+        "{order_type} {order_no} 已有部分退货（累计已退 {returned_quantity} 件，未退 {remaining_quantity} 件，"
+        "原单 {original_quantity} 件；{return_summary}），不能整单取消。"
+        "未退部分请按退货流程处理（{return_entry}），有明确业务依据后再处理；"
+        "整单取消会按原单全部数量再次冲回库存、往来和凭证。",
+        "STOP_RETRYING. 该单据已有有效退货，整单取消会把已退部分重复冲回库存、往来和凭证；"
+        "未退部分只能按退货流程处理并需有明确业务依据，不要重试取消或绕过。"
+    ),
+    ErrorCode.ORDER_CANCEL_FULLY_RETURNED: (
+        409, ActionType.USER_INPUT,
+        "{order_type} {order_no} 已全部退货（累计已退 {returned_quantity} 件，原单 {original_quantity} 件；"
+        "{return_summary}），不能整单取消。"
+        "整单取消会按原单全部数量再次冲回库存、往来和凭证；如需更正退货，请按退货流程核对原退货单"
+        "（{return_entry}）。",
+        "STOP_RETRYING. 该单据已全部退货，再整单取消会重复冲回库存、往来和凭证；"
+        "不要重试取消，如需更正请按退货流程核对原退货单。"
+    ),
+    ErrorCode.ORDER_SETTLEMENT_NEEDS_REVIEW: (
+        409, ActionType.USER_INPUT,
+        "{order_type} {order_no} 存在退货记录，但退货金额无法核对（{review_reason}），"
+        "剩余{settlement_label}待核，不能按原单总额 {original_total} 元继续{action}。"
+        "请先核对退货单、红字发票和库存冲回流水。",
+        "STOP_RETRYING. 该单据存在无法核对的退货证据，不能按原单总额继续付款或催收；"
+        "请先核对退货单、红字发票和库存冲回流水，补齐可追溯退货依据。"
     ),
     ErrorCode.ORDER_EMPTY_ITEMS: (
         422, ActionType.USER_INPUT,
@@ -720,15 +785,27 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED: (
         409, ActionType.USER_CONFIRM,
-        "新建期初 {date} 会遮蔽原期初 #{previous_id}（{previous_date}）：报表期初改按新期初重算，"
-        "原期初口径下的挂账跟着换基；请用户明确确认后重传 force=True",
-        "STOP_RETRYING. 遮蔽原期初不可自行确认，必须先向用户说明换基影响并取得明确同意。"
+        "新建期初 {date} 会冲红旧期初 #{previous_id}（{previous_date}）并按新数字重建："
+        "旧期初凭证与库存流水将被冲红，原记录保留为历史；请用户明确确认后重传 force=True",
+        "STOP_RETRYING. 冲红旧期初并重建不可自行确认，必须先向用户说明重建影响并取得明确同意。"
     ),
     ErrorCode.OPENING_BALANCE_LATE_CONFIRM_REQUIRED: (
         409, ActionType.USER_CONFIRM,
         "账套已有 {move_count} 张已过账业务凭证，此时新建期初 {date} 会晚于业务发生，"
         "报表期初与已入账凭证重复计入；请用户明确确认后重传 force=True",
         "STOP_RETRYING. 期初晚于业务会造成重复计入，不可自行确认；先向用户核对建账套顺序。"
+    ),
+    ErrorCode.OPENING_BALANCE_REBUILD_BLOCKED: (
+        409, ActionType.NONE,
+        "旧期初 #{previous_id}（{previous_date}）已影响后续业务，不能自动替换：{impact_summary}。"
+        "本次未改动库存、资金和凭证；请先处理相关业务或走期初更正流程",
+        "STOP_RETRYING. 旧期初已影响后续业务，不得用 force 覆盖；先向用户展示影响范围，"
+        "按原单处理后再重建或走期初更正流程。"
+    ),
+    ErrorCode.OPENING_BALANCE_REBUILD_CHECK_FAILED: (
+        409, ActionType.NONE,
+        "期初重建核对未通过：{details}。本次未改动库存、资金和凭证",
+        "STOP_RETRYING. 重建前后核对不一致，不得跳过；先核对总账、逐户银行与逐商品库存差异。"
     ),
     ErrorCode.INCOME_STATEMENT_INVALID: (
         422, ActionType.USER_CONFIRM,
@@ -1166,6 +1243,71 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
         422, ActionType.USER_INPUT,
         "字段验证失败: {details}",
         "STOP_RETRYING. 数据验证失败，请检查输入数据并修正后重试。"
+    ),
+    ErrorCode.MONTH_END_PRECHECK_FAILED: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 月结预检未通过：按阻断项写明的原因处理后重新预检，不要跳过阻断项。"
+    ),
+    ErrorCode.REOPEN_REASON_REQUIRED: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 先问用户为什么要反月结，再带原因重试。"
+    ),
+    ErrorCode.ORDER_STATUS_MANUAL_FORBIDDEN: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 不要手工指定待核状态；按无票采购允许的状态登记后重试。"
+    ),
+    ErrorCode.INVENTORY_COST_BASIS_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 库存账面价值缺失或为负，不能计算出库成本；先核对历史出库尾差或成本调整。"
+    ),
+    ErrorCode.JOURNAL_REVERSAL_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 该凭证不能直接冲红；按提示核对凭证链，或改走原单正式更正流程。"
+    ),
+    ErrorCode.PERIOD_NOT_CLOSED: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 该期间未月结，无需反月结；先核对期间状态。"
+    ),
+    ErrorCode.CORRECTION_REQUEST_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 更正请求参数或目标无效；按提示修正月份/日期/差异项后再试。"
+    ),
+    ErrorCode.CORRECTION_BLOCKED: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 该差异当前不能按此正式接口更正；按阻断原因处理后重新预览。"
+    ),
+    ErrorCode.HISTORY_REPLAY_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 历史回放参数无效；按提示修正月份范围后重试。"
+    ),
+    ErrorCode.RECONCILIATION_QUERY_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 核对查询日期范围无效；修正开始/结束日期后重试。"
+    ),
+    ErrorCode.OBSERVATION_BLOCKED: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 放行条件未通过；按阻断项原因处理后重新核对，不要跳过。"
+    ),
+    ErrorCode.OPENING_BALANCE_ITEM_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 期初存货明细不合法；按提示修正商品、数量与单位成本后重试。"
+    ),
+    ErrorCode.OPENING_BALANCE_REQUEST_INVALID: (
+        422, ActionType.USER_INPUT,
+        "{details}",
+        "STOP_RETRYING. 期初请求无效；按提示修正日期或金额后重试。"
     ),
     ErrorCode.CONFIRMATION_CARD_MISMATCH: (
         409, ActionType.USER_INPUT, '这个确认不能用于本次请求。本次未入账，也未生成新卡。',

@@ -107,11 +107,17 @@ class TestReadOnlyContract:
         result = preview_month_close(db, 99, PERIOD)  # account 99 不存在
         assert result["can_close"] is False
         codes = [b["code"] for b in result["blockers"]]
-        # 实测两个阻断项都是 VALIDATION_ERROR；原来宽容二选一，
-        # 分不出「总账未初始化」与「真相源字段缺失」两条不同分支
-        assert codes == ["VALIDATION_ERROR", "VALIDATION_ERROR"], codes
+        # 所得税预计与损益结转沿用 VALIDATION_ERROR；月结放行核对阻断用专用码 OBSERVATION_BLOCKED
+        # （#485 起放行核对把业务核对读取失败列为阻断并写明原因）
+        assert codes == [
+            "VALIDATION_ERROR", "VALIDATION_ERROR", "OBSERVATION_BLOCKED"], codes
         messages = "；".join(b["message"] for b in result["blockers"])
         assert "总账未初始化" in messages
+        release_blocker = next(
+            b for b in result["blockers"]
+            if b.get("condition") == "key_fact_missing_or_read_failure")
+        assert release_blocker["enforced"] is True
+        assert "读取失败" in release_blocker["message"]
         assert result["projected_pnl_carry"]["items"] == []
         assert result["projected_income_tax"]["postable"] is False
 
@@ -148,6 +154,9 @@ class TestReadOnlyContract:
         assert {"period", "account_id", "blockers", "qualification",
                 "projected_income_tax", "projected_pnl_carry",
                 "unclosed_projects", "bank_reconciliation", "sources"} <= set(result)
+        # Error-AP1：降级说明只写中文原因，不把 SQLAlchemy/SQLite 英文异常带进用户文案
+        assert all("no such table" not in b["message"] for b in result["blockers"])
+        assert all("OperationalError" not in b["message"] for b in result["blockers"])
 
 
 class TestQualificationAndProjectedTax:
@@ -314,7 +323,7 @@ class TestBankReconciliationBlocker:
             MonthEndCloseHandler().handle(
                 MonthEndClose(account_id=1, operator="user", period=PERIOD,
                               require_confirm=False), db)
-        assert failure.value.code is ErrorCode.VALIDATION_ERROR
+        assert failure.value.code is ErrorCode.MONTH_END_PRECHECK_FAILED
         assert "银行对账未完成" in failure.value.data["details"]
 
     def test_no_reconciliation_row_is_not_started_not_confirmed(self, db, ledger):
@@ -402,6 +411,27 @@ class TestBankReconciliationBlocker:
         assert bank["items"] == []
         assert result["can_close"] is False
         assert any("银行对账状态读取失败" in b["message"] for b in result["blockers"])
+        # Error-AP1：异常原文只进日志，不进用户可见的说明与阻断文案
+        assert "模拟调节表读取失败" not in bank["note"]
+        assert all("模拟调节表读取失败" not in b["message"] for b in result["blockers"])
+
+    def test_月结执行前置读取失败不暴露异常原文(self, db, ledger, monkeypatch):
+        """assert_bank_reconciliation_ready 读取失败：阻断并给中文原因，异常原文只进日志。"""
+        import commands.month_end as month_end_mod
+        from commands.month_end import assert_bank_reconciliation_ready
+        from errors import BusinessError
+
+        def boom(db_, account_id, period):
+            raise RuntimeError("内部异常细节 boom")
+
+        monkeypatch.setattr(month_end_mod, "read_bank_reconciliation_status", boom)
+
+        with pytest.raises(BusinessError) as exc:
+            assert_bank_reconciliation_ready(db, 1, PERIOD)
+        details = exc.value.data["details"]
+        assert "银行对账状态读取失败" in details
+        assert "内部异常细节 boom" not in details
+        assert "RuntimeError" not in details
 
 
 class TestUnclosedProjectsBlocker:

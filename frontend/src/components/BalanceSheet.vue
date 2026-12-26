@@ -58,7 +58,12 @@
           </div>
         </div>
       </div>
-      <el-alert :title="d.balanced ? '✓ 资产负债表平衡' : '⚠ 资产负债表不平衡'" :type="d.balanced ? 'success' : 'error'" show-icon :closable="false" style="margin-top:16px;" />
+      <el-alert :title="d.balanced ? '✓ 资产负债表等式成立（仅同源复算一致，不代表账务无误）' : '⚠ 资产负债表不平衡'"
+                :type="d.balanced ? 'success' : 'error'" show-icon :closable="false" style="margin-top:16px;" />
+      <el-alert v-if="checksError" data-testid="reconciliation-checks-error" type="warning" show-icon :closable="false" style="margin-top:12px;">
+        <template #title>核对结果读取失败：{{ checksError }}；不能当作核对通过</template>
+      </el-alert>
+      <ReconciliationChecks v-else :summary="reconciliation" />
     </div>
     <el-alert v-else-if="sheetResource.status.value === 'error'" data-testid="balance-sheet-error"
               type="error" show-icon :closable="false" style="margin-top:16px;">
@@ -83,6 +88,7 @@ import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 import { today } from '../utils/date'
 import ReportFieldDrill from './ReportFieldDrill.vue'
+import ReconciliationChecks from './ReconciliationChecks.vue'
 
 // 行次与标签的唯一清单：明细行可下钻，合计/总计与表头行不可下钻（合计是派生数，
 // 组成项与明细行重复，不在这里再造一遍）。
@@ -146,6 +152,25 @@ const sheetResource = httpReadResource({
   key: () => `${accountStore.currentAccountId}|${reportDate.value}`,
   label: '资产负债表',
 })
+// 核对结果：与月结预览、助手同一份（四行分项，只读，不改报表原值）
+const checksResource = httpReadResource({
+  request: async () => {
+    const date = reportDate.value
+    return { raw: await financeApi.getReconciliationSummary(date), date }
+  },
+  decode: ({ raw, date }) => {
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.checks)) {
+      throw new DecodeError('核对结果响应缺少 checks')
+    }
+    return { raw, date }
+  },
+  key: () => `${accountStore.currentAccountId}|${reportDate.value}`,
+  label: '核对结果',
+})
+const reconciliation = computed(() =>
+  checksResource.status.value === RESOURCE_SUCCESS ? checksResource.data.value.raw : null)
+const checksError = computed(() =>
+  checksResource.status.value === 'error' ? checksResource.errorMessage.value : '')
 const loading = computed(() => sheetResource.status.value === 'loading')
 const reading = computed(() => sheetResource.status.value === RESOURCE_SUCCESS ? sheetResource.data.value : null)
 const d = computed(() => reading.value?.values)
@@ -159,7 +184,7 @@ watch(() => props.date, (v) => { reportDate.value = v; loadBalanceSheet() })
 
 const loadBalanceSheet = async () => {
   openRow.value = ''
-  await sheetResource.reload()
+  await Promise.all([sheetResource.reload(), checksResource.reload()])
   if (sheetResource.status.value === 'error') {
     handleError(sheetResource.error.value, { defaultMsg: '加载资产负债表失败，请检查期初余额是否已设置' })
   }

@@ -223,6 +223,8 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
             )
         close_purchase_advance(db, account_id, order)
         lines.append("个人垫付明细已随采购整单冲红关账")
+    from services.payable_status import recalculate_payment_status
+    recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
     return lines or ["红字采购行无金额"]
 
 
@@ -326,6 +328,8 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice):
             "source_id": red_invoice.id,
             "date": posting_dt,
         })
+    from services.receivable_status import recalculate_sale_order_status
+    recalculate_sale_order_status(db, account_id, order.id)
     return lines or ["红字销售行无金额"]
 
 

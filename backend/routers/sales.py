@@ -25,7 +25,7 @@ from commands.orders import (
     CreateNoInvoiceSale, audit_rejected_no_invoice_sale,
 )
 from crud.invoice_linkage import has_invoice as linkage_has_invoice, bulk_has_invoice
-from enums import OrderStatus, OrderType
+from enums import OrderCancelCashHandling, OrderStatus, OrderType
 from operation_result import OperationResult, EntityType, OperationType
 
 router = APIRouter()
@@ -195,6 +195,7 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
                     items=items_dicts,
                     status=data.status if items_dicts else None,
                     total_price=data.total_price,
+                    cash_handling=data.cash_handling or OrderCancelCashHandling.REJECT,
                 )
                 order = dispatch(cmd, db)
                 if order is None:
@@ -209,7 +210,10 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
                 if not current:
                     raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": sale_id})
                 if data.status == OrderStatus.CANCELLED and current.status != OrderStatus.CANCELLED:
-                    dispatch(CancelOrder(order_type="sale", account_id=account_id, operator=operator, order_id=sale_id), db)
+                    dispatch(CancelOrder(
+                        order_type="sale", account_id=account_id, operator=operator, order_id=sale_id,
+                        cash_handling=data.cash_handling or OrderCancelCashHandling.REJECT,
+                    ), db)
                 elif data.status == OrderStatus.COMPLETED and current.status == OrderStatus.CANCELLED:
                     dispatch(RestoreOrder(order_type="sale", account_id=account_id, operator=operator, order_id=sale_id), db)
 
@@ -252,6 +256,7 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
 @router.post("/{sale_id}/cancel")
 def cancel_sale(
     sale_id: int,
+    cash_handling: str | None = None,
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
@@ -260,13 +265,16 @@ def cancel_sale(
 
     取代 DELETE /api/sales/{id}，避免直接删除已完成订单导致总账/库存不一致。
     内部调用 CancelSaleOrder 命令，与 PUT /{id} (status=cancelled) 走同一逻辑。
+    cash_handling：默认 reject（有有效收款时拒绝）；用户明确确认已实际退款时传 refund。
     """
+    handling = cash_handling or OrderCancelCashHandling.REJECT
     try:
         order = dispatch(CancelOrder(
             order_type="sale",
             account_id=account_id,
             operator=operator,
             order_id=sale_id,
+            cash_handling=handling,
         ), db)
     except ValueError as e:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "取消销售单失败，请检查状态"})
@@ -275,11 +283,12 @@ def cancel_sale(
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": sale_id})
     db.refresh(order)
 
+    refund_note = "；关联收款已按已实际退款逐笔冲销" if handling == OrderCancelCashHandling.REFUND else ""
     result = OperationResult(
         operation=OperationType.UPDATE,
         entity_type=EntityType.SALE_ORDER,
         entity_id=order.id,
-        summary=f"销售单 {order.order_no} 已取消（冲红凭证+回退库存）",
+        summary=f"销售单 {order.order_no} 已取消（冲红凭证+回退库存{refund_note}）",
         ai_hint="销售单已取消，关联凭证和库存已冲红/回退，记录保留以备审计。",
         data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump(),
     changes={}, success=True)

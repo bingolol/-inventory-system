@@ -402,12 +402,47 @@ def taxpayer_identity(db, account_id, period_end):
             'source': f"{label} {record['effective_period']}"}
 
 
+def _reversed_expense_payments(db, account_id, as_of):
+    """已冲红费用仍有未冲销付款：付款资金仍有效，登记待核，避免静默保留。
+
+    冲红费用不会自动冲红付款或退款；付款被冲红后该项自动消除。
+    """
+    from services.payable_status import active_payments_for_expense
+    tasks = []
+    expenses = db.query(models.Expense).filter(
+        models.Expense.account_id == account_id,
+        models.Expense.is_reversed == True,  # noqa: E712 - 与列默认值比较，语义是「已冲红」
+    ).order_by(models.Expense.id).all()
+    for expense in expenses:
+        raw_day = expense.expense_date_l1
+        day = raw_day.date() if isinstance(raw_day, datetime) else raw_day
+        if day is not None and day > as_of:
+            continue
+        pending = active_payments_for_expense(db, account_id, expense.id)
+        if not pending:
+            continue
+        total = sum((Decimal(item["amount"]) for item in pending), Decimal("0.00")).quantize(
+            Q2, rounding=ROUND_HALF_UP)
+        payment_ids = [item["id"] for item in pending]
+        tasks.append(_task(
+            f"expense_pending_payment:{expense.id}", "reversed_expense_payment",
+            f"费用 #{expense.id} 已冲红 · 仍有付款 {total:.2f} 元待处理",
+            f"该费用已冲红，但付款 {'、'.join(f'#{pid}' for pid in payment_ids)} 仍有效"
+            f"（合计 {total:.2f} 元）；若为录错，请在资金流水页冲红对应付款；"
+            "若已实际退款，请按实际退款事实登记，不要静默保留",
+            "/funds/transactions?tab=payment",
+            {"expense_id": expense.id, "payment_ids": payment_ids,
+             "amount": f"{total:.2f}"},
+            day, day))
+    return tasks
+
+
 def list_business_todos(db, account_id, as_of):
     """任何来源失败时整体明确失败，避免把部分清单冒充全部完成。"""
     try:
         tasks = [task for reader in (_identity, _intakes, _depreciation, _settlements, _invoices,
                                      _declared_unpaid, _suspicious_inventory, _suspended_orders,
-                                     _discrepancies, _reports)
+                                     _discrepancies, _reversed_expense_payments, _reports)
                  for task in reader(db, account_id, as_of)]
         decisions = db.query(TodoDecision).filter_by(account_id=account_id).order_by(TodoDecision.id).all()
         by_key = {}

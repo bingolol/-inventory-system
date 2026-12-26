@@ -345,38 +345,49 @@ def _judge_retained_earnings(context: CaseContext, rule_id: str) -> dict:
             rule_id,
             f'本行有金额 {_money(context.amount)} 元但没有逐笔组成项，缺少留存收益明细来源，需人工判断。',
         )
-    if (current_year_profit != 0 or distribution != 0) and pl_net != 0:
-        return _manual(
-            rule_id,
-            '组成项同时包含本年利润/利润分配科目与损益类科目，'
-            '无法确认是否重复计算，需人工判断。',
-        )
-    expected = (opening_retained + current_year_profit + distribution + pl_net).quantize(Q2, rounding=ROUND_HALF_UP)
+    # 与主表第 51 行同一归属：期初留存收益已过账在利润分配（4104），随利润分配只计一次。
+    expected = (current_year_profit + distribution + pl_net).quantize(Q2, rounding=ROUND_HALF_UP)
     if total != context.amount or expected != context.amount:
         return _manual(
             rule_id,
-            f'未分配利润核对不一致（期初 {_money(opening_retained)} + 本年利润 '
-            f'{_money(current_year_profit)} + 利润分配 {_money(distribution)} + 损益类 '
-            f'{_money(pl_net)} = {_money(expected)}，行金额 {_money(context.amount)}），'
-            '未解释差异需人工判断。',
+            f'未分配利润核对不一致（本年利润 {_money(current_year_profit)} + 利润分配 '
+            f'{_money(distribution)} + 损益类 {_money(pl_net)} = {_money(expected)}，'
+            f'行金额 {_money(context.amount)}），未解释差异需人工判断。',
         )
     facts = [
-        _fact('期初留存收益', opening_retained),
+        _fact('期初留存收益（已含在利润分配）', opening_retained),
         _fact('本年利润（4103）', current_year_profit),
-        _fact('利润分配（4104/3004）', distribution),
+        _fact('利润分配（4104/3004，含期初留存收益）', distribution),
         _fact('损益类净额', pl_net),
         _fact('组成项合计', total),
         _fact('报表行金额', context.amount),
         _fact('差额', context.amount - total),
     ]
-    if pl_net != 0:
-        basis = ('未结转状态下，本行由期初留存收益加损益类净额构成，'
-                 '未重复计入 4103/4104，合计与行金额一致。')
-    elif current_year_profit or distribution:
-        basis = ('本行由期初留存收益加本年利润/利润分配科目构成（已结转），'
-                 '未再叠加损益类，合计与行金额一致。')
+    if pl_net != 0 and current_year_profit != 0:
+        basis = ('部分期间已结转、部分未结转：本行由本年利润（4103）、利润分配'
+                 '（4104/3004，含期初留存收益）与未结转损益类净额构成，'
+                 '期初留存收益只计一次，合计与行金额一致。')
+    elif pl_net != 0:
+        if distribution != 0:
+            basis = ('未结转状态下，本行由利润分配（4104/3004，含期初留存收益）与'
+                     '损益类净额构成，未重复计入 4103，期初留存收益只计一次，'
+                     '合计与行金额一致。')
+        else:
+            basis = ('未结转状态下，本行由损益类净额构成，未计入 4103/4104，'
+                     '合计与行金额一致。')
+    elif current_year_profit != 0:
+        if distribution != 0:
+            basis = ('已结转状态下，本行由本年利润（4103）与利润分配（4104/3004，'
+                     '含期初留存收益）构成，损益类已结平，期初留存收益只计一次，'
+                     '合计与行金额一致。')
+        else:
+            basis = ('已结转状态下，本行由本年利润（4103）构成，损益类已结平，'
+                     '合计与行金额一致。')
+    elif distribution != 0:
+        basis = ('本行金额与利润分配（4104/3004，含期初留存收益）余额一致，'
+                 '无本期利润或损益类余额，期初留存收益只计一次。')
     else:
-        basis = '本行金额与期初留存收益一致，无本期利润或利润分配组成项。'
+        basis = '本行无本期利润、利润分配或损益类余额，按 0.00 列示。'
     return _result(rule_id, APPLICABLE, basis, facts)
 
 

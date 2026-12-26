@@ -50,7 +50,7 @@ def _seed_inspection_data(client):
     assert invoice.status_code == 200, invoice.text
     expense = client.post("/api/expenses", json={
         "functional_category": "管理费用", "payment_status": "unpaid",
-        "category": "房租", "amount": f"{100 + uuid.uuid4().int % 900}.00",
+        "category": "房租", "amount": f"{100 + uuid.uuid4().int % 90000 / 100:.2f}",
         "expense_date": "2026-06-20", "payment_method": "company",
         "request_id": f"acc-chk-{uuid.uuid4().hex[:8]}",
     }, headers=HEADERS)

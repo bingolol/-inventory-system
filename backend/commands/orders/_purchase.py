@@ -5,12 +5,15 @@ from decimal import Decimal
 
 import models
 from domain.line_tax import resolve_line_tax
-from enums import OrderStatus, InvoiceDirection, OrderSourceKind
+from enums import ENUM_LABELS, OrderCancelCashHandling, OrderStatus, InvoiceDirection, OrderSourceKind
 from events import emit
 from commands.orders._invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle
 from crud.products import get_product
 from crud.orders import get_purchase_order, get_first_purchase_stock_move
+from crud.invoice_linkage import has_invoice
+from models_finance import AccountMove
+from services.accounting_periods import get_ledger
 from accounting_engine import AccountingEngine
 from utils import _d
 from errors import BusinessError, ErrorCode, legal_values_text
@@ -20,16 +23,81 @@ from utils.price import with_tax_from, ROUND_HALF_UP
 from engine_inventory import InventoryEngine
 from engine_finance import FinanceEngine
 from lineage import writes
-from services.payable_status import snapshot as payable_snapshot
+from services.payable_status import (
+    recalculate_payment_status, snapshot as payable_snapshot,
+)
 from services.return_allocation import new_return_source, prepare_return
 from utils.sequencer import next_order_no
 from services.purchase_pool_guard import (
     ensure_purchase_cancel_pool_can_absorb,
     ensure_purchase_return_line_can_absorb,
 )
+from services.order_cancel_guard import apply_order_cancel_cash
 from operation_result import EntityType
 
 _accounting = AccountingEngine()
+
+# 采购单允许的状态转换（#468，与销售单 domain/sale_order.py 同口径）：
+# 已完成单已入账库存与应付，只能走向已取消；退回待处理会让已入账记录继续生效，
+# 再次置完成又会重复入库、重复确认应付。
+_PURCHASE_STATUS_TRANSITIONS = {
+    OrderStatus.PENDING: frozenset({OrderStatus.COMPLETED, OrderStatus.CANCELLED}),
+    OrderStatus.COMPLETED: frozenset({OrderStatus.CANCELLED}),
+    OrderStatus.CANCELLED: frozenset({OrderStatus.COMPLETED}),
+    OrderStatus.SUSPENDED: frozenset({OrderStatus.COMPLETED, OrderStatus.CANCELLED}),
+}
+
+
+def _has_active_purchase_journal(db, order) -> bool:
+    """该采购单是否已有生效的正向凭证（最新一张不是冲红凭证）。"""
+    from finance_integration import get_existing_ledger_id
+    from models_finance import AccountMove
+    ledger_id = get_existing_ledger_id(db, order.account_id)
+    if ledger_id is None:
+        return False
+    latest = db.query(AccountMove.is_reversal).filter(
+        AccountMove.ledger_id == ledger_id,
+        AccountMove.source_type == EntityType.PURCHASE_ORDER.value,
+        AccountMove.source_id == order.id,
+    ).order_by(AccountMove.id.desc()).first()
+    return latest is not None and not latest[0]
+
+
+def ensure_purchase_status_transition(order, target_status, db=None) -> None:
+    """校验采购单状态转换（#468）：非法转换在写库前拒绝，拒绝不留半笔记录。"""
+    if target_status is None or target_status == order.status:
+        return
+    if target_status in _PURCHASE_STATUS_TRANSITIONS.get(order.status, frozenset()):
+        if (db is not None and order.status == OrderStatus.PENDING
+                and target_status == OrderStatus.COMPLETED
+                and _has_active_purchase_journal(db, order)):
+            raise BusinessError(
+                code=ErrorCode.ORDER_INVALID_STATE,
+                data={
+                    "status": order.status,
+                    "action": "重复完成入账",
+                    "order_id": order.id,
+                    "details": "采购单仍为待处理，但已有生效的采购凭证与入库记录（历史状态不一致）；"
+                               "再次置完成会重复入库、重复确认应付，请先核对原单",
+                },
+                ai_instruction="STOP_RETRYING. 该采购单已有生效凭证与入库，不能再次完成入账；请核对原单后处理。",
+            )
+        return
+    label = ENUM_LABELS["order_status"].get(target_status, target_status)
+    action = "退回待处理" if target_status == OrderStatus.PENDING else f"改为{label}"
+    raise BusinessError(
+        code=ErrorCode.ORDER_INVALID_STATE,
+        data={
+            "status": order.status,
+            "action": action,
+            "order_id": order.id,
+            "requested_status": target_status,
+        },
+        ai_instruction=(
+            "STOP_RETRYING. 采购单状态转换不被允许：已完成的采购单不能退回待处理；"
+            "如需更正，请先取消冲红后重新录入，或恢复已取消的采购单。"
+        ),
+    )
 
 
 def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items):
@@ -208,8 +276,41 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
          operator=operator, return_amount=total_with_tax_ret,
          log_action="return",
          log_detail=f"采购退货 {order.order_no}: 退货金额={total_with_tax_ret}, 原因={reason or '未提供'}")
+    recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
     db.flush()
     return order
+
+
+def _supplier_locked(db, order):
+    """已入账或存在关联业务的采购单锁定供应商。
+
+    总账应付分录的往来对象取入账当时供应商，对账单按订单当前供应商归集；
+    事后单边改供应商会让两套口径指向不同的人，因此与销售单换客户同口径锁定：
+    已入账、有发票、有付款/垫付、有退货或已有凭证（含取消后的冲红凭证）都不可直接换。
+    """
+    kind = EntityType.PURCHASE_ORDER.value
+    if order.status == OrderStatus.COMPLETED or has_invoice(db, order.account_id, kind, order.id):
+        return True
+    if db.query(models.Payment.id).filter_by(
+            account_id=order.account_id, settled_entity_type=kind, settled_entity_id=order.id).first():
+        return True
+    if db.query(models.PersonalAdvance.id).filter_by(
+            account_id=order.account_id, settled_entity_type=kind, settled_entity_id=order.id).first():
+        return True
+    ledger = get_ledger(db, order.account_id)
+    if ledger is None:
+        return False
+    if db.query(models.PurchaseReturn.id).filter_by(
+            ledger_id=ledger.id, original_order_id=order.id).first():
+        return True
+    return db.query(AccountMove.id).filter_by(
+        ledger_id=ledger.id, source_type=kind, source_id=order.id).first() is not None
+
+
+def _ensure_supplier_change_allowed(db, order, supplier_id):
+    if supplier_id is not None and supplier_id != order.supplier_id and _supplier_locked(db, order):
+        raise BusinessError(code=ErrorCode.PURCHASE_SUPPLIER_LOCKED,
+                            data={"order_no": order.order_no})
 
 
 @writes(models.PurchaseItem.quantity_l1)
@@ -217,14 +318,31 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
 @writes(models.PurchaseItem.tax_rate_l1)
 @writes(models.PurchaseItem.total_price_l1)
 @writes(models.PurchaseOrder.total_price_l1)
-def update_purchase_items(db, account_id, operator, order_id, items, supplier_id=None, payment_method=None, notes=None, status=None):
+def update_purchase_items(db, account_id, operator, order_id, items, supplier_id=None, payment_method=None, notes=None, status=None,
+                          cash_handling=OrderCancelCashHandling.REJECT):
     """更新采购单明细 — 提取自 UpdatePurchaseOrderItemsHandler"""
     order = get_purchase_order(db, account_id, order_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
 
     if items:
-        reject_duplicate_products(items)
+        _ensure_supplier_change_allowed(db, order, supplier_id)
+
+    if len(items) == 0:
+        # 整单作废形态：已发生业务的单据禁止硬删除（唯一性约束口径 4），
+        # 走 canonical 取消路径（与 CancelOrder 同一条事件链），冲销统一由
+        # purchase_order.cancelled 事件驱动；不在此直连 orchestrator reverse——
+        # 事件侧还会再冲一次，一次作废会写出两条 purchase_order_reversal 反向流水（R2b/B-3）。
+        OrderLifecycle.cancel_or_delete_purchase_order(
+            db=db, account_id=account_id, operator=operator,
+            order_id=order_id, delete=False, cash_handling=cash_handling,
+        )
+        return None
+
+    if status == OrderStatus.CANCELLED and order.status != OrderStatus.CANCELLED:
+        apply_order_cancel_cash(db, account_id, order, "purchase", cash_handling)
+
+    reject_duplicate_products(items)
 
     if any(item.tax_amount_l1 is not None or item.amount_with_tax_l1 is not None for item in order.items):
         if order.source_type == OrderSourceKind.NO_INVOICE:
@@ -249,17 +367,6 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
             data={"details": "采购明细更新不接受行税额字段；行税额由发票行同步，不能在此填写。"},
             ai_instruction="STOP_RETRYING. 采购明细编辑不写入行税额；行税额只能来自发票行。",
         )
-
-    if len(items) == 0:
-        # 整单作废形态：已发生业务的单据禁止硬删除（唯一性约束口径 4），
-        # 走 canonical 取消路径（与 CancelOrder 同一条事件链），冲销统一由
-        # purchase_order.cancelled 事件驱动；不在此直连 orchestrator reverse——
-        # 事件侧还会再冲一次，一次作废会写出两条 purchase_order_reversal 反向流水（R2b/B-3）。
-        OrderLifecycle.cancel_or_delete_purchase_order(
-            db=db, account_id=account_id, operator=operator,
-            order_id=order_id, delete=False,
-        )
-        return None
 
     from finance_orchestrator import FinanceOrchestrator
     orch = FinanceOrchestrator(db, account_id)
@@ -321,14 +428,18 @@ def update_purchase_items(db, account_id, operator, order_id, items, supplier_id
 
 
 @writes(models.PurchaseOrder.inventory_account_code_l3)
-def update_purchase_fields(db, account_id, operator, order_id, **fields):
+def update_purchase_fields(db, account_id, operator, order_id, cash_handling=OrderCancelCashHandling.REJECT, **fields):
     """更新采购单字段 — 提取自 UpdatePurchaseOrderFieldsHandler"""
     order = get_purchase_order(db, account_id, order_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": order_id})
 
+    _ensure_supplier_change_allowed(db, order, fields.get('supplier_id'))
+
     old_status = order.status
     requested_status = fields.get('status')
+    if requested_status == OrderStatus.CANCELLED and old_status != OrderStatus.CANCELLED:
+        apply_order_cancel_cash(db, account_id, order, "purchase", cash_handling)
     if requested_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
         from policy.business_date import require_business_date_reached
         require_business_date_reached(order.purchase_date_l1)
@@ -356,11 +467,18 @@ def update_purchase_fields(db, account_id, operator, order_id, **fields):
     if requested_payment_status is not None:
         snap = payable_snapshot(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
         if snap and requested_payment_status != snap["status"]:
+            if snap.get("needs_review"):
+                details = (f"采购单存在退货记录但退货金额无法核对（{snap['review_reason']}），"
+                           f"付款状态待核，不能手工修改；请先核对退货单、红字发票和库存冲回流水")
+            else:
+                details = (f"采购单付款状态由累计付款自动计算（当前 {snap['status']}，剩余应付 {snap['remaining']} 元），"
+                           f"不能手工修改；请通过付款或冲红调整")
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"采购单付款状态由累计付款自动计算（当前 {snap['status']}，剩余应付 {snap['remaining']} 元），不能手工修改；请通过付款或冲红调整",
+                data={"details": details,
                       "order_id": order.id, "payment_status": snap["status"],
-                      "remaining": str(snap["remaining"])},
+                      "remaining": str(snap["remaining"]) if snap["remaining"] is not None else None,
+                      "needs_review": bool(snap.get("needs_review"))},
                 ai_instruction="STOP_RETRYING. 不要手工改付款状态；付款走 create_payment，冲红走 reverse_payment。",
             )
     inventory_code = fields.get('inventory_account_code')

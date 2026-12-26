@@ -304,7 +304,10 @@ class TestAnnualIncomeTaxDeclaration:
         }, headers=HEADERS)
         if response.status_code == 409:
             # 同类前序用例已建同日期期初余额，银行余额已就位，直接复用
-            assert response.json()["error"]["code"] == "BALANCE_ALREADY_EXISTS", response.text
+            assert response.json()["error"]["code"] in (
+                "OPENING_BALANCE_SHADOW_CONFIRM_REQUIRED",
+                "OPENING_BALANCE_REBUILD_BLOCKED",
+            ), response.text
             # 余额在前序用例建的账户上，回有钱的那个账户
             funded = [row for row in client.get("/api/bank-accounts", headers=HEADERS).json()["items"]
                       if row["account_number"] == "6222600000000101"]

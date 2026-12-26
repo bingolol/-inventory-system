@@ -40,7 +40,12 @@ from schemas.receipt import ReceiptCreate, ReceiptOut
 from services.personal_advance_link import create_linked_advance, create_linked_expense_advance, get_linked_advance, get_linked_expense_advance
 from services.expense_payment_allocations import allocation_rows, create_payment_allocations
 from services.expense_entry import resolve_payment_status, validate_expense_entry
-from services.payable_status import ensure_payment_within_remaining, recalculate_payment_status
+from services.payable_status import (
+    active_payments_for_expense,
+    ensure_expense_payable,
+    ensure_payment_within_remaining,
+    recalculate_payment_status,
+)
 from services.receivable_status import invoice_linked_customer_sale, recalculate_sale_order_status
 from services.reversal_status import payment_is_reversed, receipt_is_reversed
 from utils import to_decimal, Q2
@@ -386,9 +391,24 @@ def _reject_accounting_field_update(update_data: dict) -> None:
         )
 
 
+def _expense_business_date(cmd, db):
+    """费用红冲的实际入账日期：冲红凭证记回原费用日期所在月。
+
+    费用不存在或已冲红时不取日期（闸门放行，由 Handler 报各自的明确错误，不写账）。
+    """
+    expense = db.query(Expense).filter(
+        Expense.id == cmd.expense_id,
+        Expense.account_id == cmd.account_id,
+    ).first()
+    if expense is None or getattr(expense, "is_reversed", False):
+        return None
+    return expense.expense_date_l1
+
+
 @dataclass
 class ReverseExpense(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _expense_business_date
+    period_closed_action = "红冲费用"
     expense_id: Optional[int] = None
 
 
@@ -442,16 +462,52 @@ class ReverseExpenseHandler(CommandHandler):
         expense.is_reversed = True
         expense.reversed_at = datetime.now()
 
+        pending_payments = active_payments_for_expense(db, account_id, expense_id)
+        data = {"expense_id": expense_id, "is_reversed": True}
+        summary = f"费用 #{expense_id} 已红冲"
+        ai_hint = "费用凭证已冲红，原费用记录保留（审计可追溯）。"
+        detail = f"红冲费用: {expense.category} {expense.amount_l1}"
+        if pending_payments:
+            pending_total = sum(
+                (to_decimal(item["amount"]) for item in pending_payments), Decimal("0.00")
+            ).quantize(Q2, rounding=ROUND_HALF_UP)
+            pending_summary = "、".join(
+                f"付款 #{item['id']}（{item['date']}，{item['amount']} 元，"
+                f"处理入口：{item['ui_entry']}，或助手 {item['mcp_tool']}）"
+                for item in pending_payments
+            )
+            pending_ids = "、".join(f"#{item['id']}" for item in pending_payments)
+            data.update({
+                "pending_payments": pending_payments,
+                "pending_funds": f"{pending_total:.2f}",
+                "pending_summary": pending_summary,
+                "pending_handling": (
+                    "已付款项仍有效，账上形成应付账款借方余额（性质待核）；"
+                    "若为录错，请在资金流水页冲红对应付款（reverse_payment）；"
+                    "若已实际退款，请按实际退款事实登记。"
+                ),
+            })
+            summary = (f"费用 #{expense_id} 已红冲；已付款 {pending_total:.2f} 元仍需处理"
+                       f"（{pending_summary}）")
+            ai_hint = (
+                "费用凭证已冲红，原费用记录保留（审计可追溯）。"
+                f"该费用此前已付款 {pending_total:.2f} 元，对应{pending_summary}仍有效，"
+                "账上形成应付账款借方余额（性质待核）；"
+                "若为录错，请调用 reverse_payment 冲红对应付款；"
+                "若已实际退款，请按实际退款事实登记，不要静默保留。"
+            )
+            detail += f"（已付款 {pending_total:.2f} 元仍需处理：付款 {pending_ids}）"
+
         log_op(db, account_id, "reverse", EntityType.EXPENSE.value, expense_id,
-             f"红冲费用: {expense.category} {expense.amount_l1}", operator=cmd.operator)
+             detail, operator=cmd.operator)
 
         return OperationResult(
             operation=OperationType.UPDATE,
             entity_type=EntityType.EXPENSE,
             entity_id=expense_id,
-            summary=f"费用 #{expense_id} 已红冲",
-            ai_hint="费用凭证已冲红，原费用记录保留（审计可追溯）。",
-            data={"expense_id": expense_id, "is_reversed": True},changes={}, success=True).to_dict()
+            summary=summary,
+            ai_hint=ai_hint,
+            data=data,changes={}, success=True).to_dict()
 
 
 @dataclass
@@ -917,13 +973,7 @@ def _expense_allocation_plan(db: Any, account_id: int, data: PaymentCreate):
     plan = []
     for item in sorted(items, key=lambda row: row.expense_id):
         expense = by_id[item.expense_id]
-        if getattr(expense, "is_reversed", False):
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"费用 #{expense.id} 已冲红，不能分摊付款",
-                      "expense_id": expense.id},
-                ai_instruction="STOP_RETRYING. 请核对费用是否应重新登记后再付款。",
-            )
+        ensure_expense_payable(expense)
         if expense.payment_method == "private_advance" or expense.category == "工资":
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -1108,6 +1158,9 @@ def prepare_payment(db: Any, account_id: int, data: PaymentCreate, *, verify_ai_
             )
 
     allocation_plan = _expense_allocation_plan(db, account_id, data)
+    if expense is not None and not allocation_plan:
+        # 普通付款与分摊付款共用同一费用有效性检查；分摊路径已在分摊计划里逐张检查
+        ensure_expense_payable(expense)
     if data.payment_type == EntityType.EXPENSE.value:
         if not expense:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
@@ -1349,9 +1402,31 @@ class CreatePaymentHandler(CommandHandler):
             changes=changes,success=True).to_dict()
 
 
+def _reversal_business_date(cmd, db, *, model, id_attr, date_attr, is_reversed):
+    """红冲命令的入账日期：记回原单日期所在月。
+
+    找不到原单或已冲红时不取日期：原样重试返回首次冲红结果，不因后来月结被拒。
+    """
+    record = db.query(model).filter(
+        model.id == getattr(cmd, id_attr),
+        model.account_id == cmd.account_id,
+    ).first()
+    if record is None or to_decimal(record.amount_l1) <= 0 or is_reversed(db, record):
+        return None
+    return getattr(record, date_attr)
+
+
+def _payment_reverse_date(cmd, db):
+    return _reversal_business_date(
+        cmd, db, model=Payment, id_attr="payment_id",
+        date_attr="payment_date_l1", is_reversed=payment_is_reversed,
+    )
+
+
 @dataclass
 class ReversePayment(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _payment_reverse_date
+    period_closed_action = "红冲付款"
     payment_id: Optional[int] = None
 
 
@@ -1593,10 +1668,16 @@ class CreateReceiptHandler(CommandHandler):
         db.flush()
         receipt_log_note = f"创建收款: {data.receipt_type} {data.amount}"
         if receipt_snapshot:
-            receipt_log_note += (
-                f"（销售单 #{receipt_snapshot['order_id']} 累计已收 {receipt_snapshot['received']}，"
-                f"剩余应收 {receipt_snapshot['remaining']}）"
-            )
+            if receipt_snapshot.get("needs_review"):
+                receipt_log_note += (
+                    f"（销售单 #{receipt_snapshot['order_id']} 存在退货但退货金额无法核对，"
+                    f"累计已收 {receipt_snapshot['received']}，收款状态待核）"
+                )
+            else:
+                receipt_log_note += (
+                    f"（销售单 #{receipt_snapshot['order_id']} 累计已收 {receipt_snapshot['received']}，"
+                    f"剩余应收 {receipt_snapshot['remaining']}）"
+                )
         log_op(db, account_id, "create", EntityType.RECEIPT.value, receipt.id,
              receipt_log_note, operator=cmd.operator)
         db.refresh(receipt)
@@ -1604,17 +1685,24 @@ class CreateReceiptHandler(CommandHandler):
         ai_hint = "收款已完成，银行余额已增加。"
         if receipt_snapshot:
             received = receipt_snapshot["received"]
-            total = receipt_snapshot["total"]
-            ai_hint += (
-                f"销售单 #{receipt_snapshot['order_id']} 累计已收 {received}，"
-                f"应收合计 {total}，剩余应收 {receipt_snapshot['remaining']}，"
-                f"收款状态：{ENUM_LABELS['payment_status'][receipt_snapshot['status']]}。"
-            )
-            if received > total:
-                ai_hint += (f"本次多收 {received - total}，按预收保留在应收科目，"
-                            "不会冲抵其他单据；请按应收核销计划继续处理。")
-            elif receipt_snapshot["remaining"] > 0:
-                ai_hint += "本单仍有剩余应收，后续收款继续挂同一销售单。"
+            if receipt_snapshot.get("needs_review"):
+                ai_hint += (
+                    f"销售单 #{receipt_snapshot['order_id']} 存在退货记录但退货金额无法核对"
+                    f"（{receipt_snapshot['review_reason']}），累计已收 {received}，收款状态待核；"
+                    "请先核对退货单、红字发票和库存冲回流水，不要按原单总额催收。"
+                )
+            else:
+                total = receipt_snapshot["total"]
+                ai_hint += (
+                    f"销售单 #{receipt_snapshot['order_id']} 累计已收 {received}，"
+                    f"应收合计 {total}，剩余应收 {receipt_snapshot['remaining']}，"
+                    f"收款状态：{ENUM_LABELS['payment_status'][receipt_snapshot['status']]}。"
+                )
+                if received > total:
+                    ai_hint += (f"本次多收 {received - total}，按预收保留在应收科目，"
+                                "不会冲抵其他单据；请按应收核销计划继续处理。")
+                elif receipt_snapshot["remaining"] > 0:
+                    ai_hint += "本单仍有剩余应收，后续收款继续挂同一销售单。"
 
         return OperationResult(
             operation=OperationType.CREATE,
@@ -1626,9 +1714,17 @@ class CreateReceiptHandler(CommandHandler):
             changes={"cash": {"amount": f"+{data.amount}"}},success=True).to_dict()
 
 
+def _receipt_reverse_date(cmd, db):
+    return _reversal_business_date(
+        cmd, db, model=Receipt, id_attr="receipt_id",
+        date_attr="receipt_date_l1", is_reversed=receipt_is_reversed,
+    )
+
+
 @dataclass
 class ReverseReceipt(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _receipt_reverse_date
+    period_closed_action = "红冲收款"
     receipt_id: Optional[int] = None
 
 

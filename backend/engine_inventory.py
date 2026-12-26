@@ -306,9 +306,42 @@ class InventoryEngine:
         if inv.average_cost_l4 is None:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": f"商品 {product.name} 库存平均成本未初始化，无法计算出库成本"})
+        if inv.total_value_l4 is None:
+            raise BusinessError(code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
+                                data={"details": f"商品 {product.name} 库存账面价值未初始化，无法计算出库成本"})
         unit_cost = inv.average_cost_l4
         out_qty = Decimal(str(quantity))
-        out_cost = line_amount_from(out_qty, unit_cost)
+        computed_cost = line_amount_from(out_qty, unit_cost)
+        book_value = Decimal(str(inv.total_value_l4)).quantize(Q2, rounding=ROUND_HALF_UP)
+        if book_value < 0:
+            raise BusinessError(
+                code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
+                data={"details": f"商品 {product.name} 库存账面价值为负({book_value})，无法计算出库成本，请先核对历史出库尾差/成本调整"},
+            )
+        remaining_qty = inv.quantity_l4 - quantity
+        # 清空库存时按剩余可结转成本结转，消除分批出库累计的舍入尾差；
+        # 未清空但按均价计算的金额已超过账面余值时，以账面余值为上限，库存余值不为负。
+        if remaining_qty == 0:
+            out_cost = book_value
+            rule = "last_outbound_remaining_value"
+        else:
+            out_cost = min(computed_cost, book_value)
+            rule = "remaining_value_cap"
+        cost_basis = None
+        if out_cost != computed_cost:
+            cost_basis = {
+                "rule": rule,
+                "quantity": str(out_qty),
+                "average_cost": str(unit_cost),
+                "computed_cost": str(computed_cost),
+                "remaining_value": str(book_value),
+                "booked_cost": str(out_cost),
+                "rounding_tail": str((out_cost - computed_cost).quantize(Q2, rounding=ROUND_HALF_UP)),
+                "rounding": "ROUND_HALF_UP/0.01",
+            }
+            # 单价由锁定后的结转金额反算（6 位小数），销售成本与退货依据沿同一单价
+            if out_qty > 0:
+                unit_cost = (out_cost / out_qty).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
 
         move = models.StockMove(
             product_id=product_id,
@@ -319,13 +352,16 @@ class InventoryEngine:
             source_type=source_type,
             source_id=source_id,
             move_date_l1=move_date or self._get_move_date(source_type, source_id),
+            cost_basis_json=cost_basis,
         )
         self.db.add(move)
 
         inv.quantity_l4 -= quantity
-        inv.total_value_l4 = (Decimal(str(inv.total_value_l4)) - out_cost).quantize(Q2, rounding=ROUND_HALF_UP)
-        if inv.quantity_l4 <= 0:
+        if remaining_qty == 0:
+            inv.total_value_l4 = Decimal("0.00")
             inv.average_cost_l4 = Decimal("0")
+        else:
+            inv.total_value_l4 = (book_value - out_cost).quantize(Q2, rounding=ROUND_HALF_UP)
         self.db.flush()
 
         # AS-03 库存账面价值一致性校验(Inventory.total_value == Σ StockMove.total_cost)

@@ -169,6 +169,59 @@ describe('月结预检面板', () => {
     wrapper.unmount()
   })
 
+  it('预检内嵌的核对结果按四态分项展示，与报表页同一份', async () => {
+    financeApi.monthClosePreview.mockResolvedValue(basePreview({
+      reconciliation: {
+        check: 'reconciliation_summary',
+        check_label: '核对结果',
+        read_only: true,
+        scope: '核对结果只用于说明、定位和阻断，不改报表原值；报表页、月结预览和助手读同一份。',
+        checks: [
+          {
+            key: 'balance_sheet_equation', label: '资产负债表等式', state: 'balanced', state_label: '平衡',
+            valid: true, identity: 'self_evident', independent: false,
+            boundary: '资产负债表等式成立只证明同一总账的两种算法复算一致，标 self_evident，不计入独立验证，不代表账务无误；能否继续以业务核对、银行对账和月结结论为准。',
+            route: '/financial-reports?tab=balance-sheet', route_label: '查看对应科目明细',
+          },
+          {
+            key: 'business_reconciliation', label: '业务核对', state: 'differences_found', state_label: '有差异',
+            states: ['differences_found', 'needs_review'], state_labels: ['有差异', '待核'],
+            has_differences: true, has_pending: true, run: true,
+            coverage: {
+              sections: ['销售、采购、退货', '期初与报表'],
+              skipped: [{ section: 'inventory_cost', object: '库存明细剩余价值', reason: '未提供库存缓存快照（按截止日期核对时跳过当前缓存）' }],
+              note: '',
+            },
+            verification: { note: '同源复算（self_evident）只证明复算一致，不计入独立验证。' },
+            items: [], note: '有差异 1 项、待核 1 项；两类同时存在，均须逐项处理。',
+          },
+          {
+            key: 'bank_reconciliation', label: '银行对账', state: 'not_started', state_label: '未对账',
+            all_confirmed: false, blocking: false, note: '未对账：银行对账未开始',
+            route: '/bank-reconcile', route_label: '查看对应银行账户的调节表',
+          },
+          {
+            key: 'month_end', label: '月结', state: 'blocked', state_label: '暂不能结账',
+            period: '2026-06', can_close: false, blockers: [], note: '存在未结转项目成本',
+            route: '/period-end-tax?tab=close', route_label: '查看差异，按原单处理后重新核对',
+          },
+        ],
+      },
+    }))
+    const wrapper = render()
+    await flushPromises()
+
+    const panel = wrapper.find('[data-testid="reconciliation-checks"]')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('有差异、待核')
+    expect(panel.text()).toContain('覆盖范围：销售、采购、退货、期初与报表')
+    expect(panel.text()).toContain('未提供库存缓存快照')
+    expect(panel.text()).toContain('不计入独立验证')
+    expect(panel.text()).toContain('暂不能结账')
+    expect(panel.text()).not.toContain('可以继续')
+    wrapper.unmount()
+  })
+
   it('预检读取失败时明确报错，不显示成"没有问题"', async () => {
     financeApi.monthClosePreview.mockRejectedValue(new Error('网络不可用'))
     const wrapper = render()

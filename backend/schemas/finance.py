@@ -55,9 +55,15 @@ class OpeningInventoryItem(BaseModel):
 
 
 class OpeningBalanceCreate(OpeningBalanceBase):
-    # 账套已有业务凭证时，新建期初会遮蔽原期初，必须显式确认后才落库
+    # 账套已有未冲红期初或已过账业务凭证时，必须显式确认后才落库；
+    # 旧期初已影响后续业务时直接拒绝自动替换，force 不能绕过
     force: bool
     # 期初存货明细：给了明细就与 inventory_value 配对校验，合不上直接拒
+    items: Optional[List[OpeningInventoryItem]] = None
+
+
+class OpeningBalancePreviewRequest(OpeningBalanceBase):
+    """期初更正影响预览请求：与新建期初同一组金额与明细字段，不带 force（预览不改账）。"""
     items: Optional[List[OpeningInventoryItem]] = None
 
 

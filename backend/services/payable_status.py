@@ -1,6 +1,7 @@
 """费用/采购单的累计应付余额与付款状态。
 
-付款状态由已过账的付款记录和关联垫付明细共同决定，禁止按单笔付款直接标记已付清。
+付款状态由已过账的付款记录和关联垫付明细共同决定，禁止按单笔付款直接标记已付清；
+采购单先按有效退货冲减原单总额（#477），状态与剩余金额统一走 services/settlement_status.py。
 """
 from decimal import Decimal
 from typing import Optional
@@ -8,9 +9,12 @@ from typing import Optional
 from sqlalchemy import func
 
 import models
-from enums import PaymentMethod, PaymentStatus
+from enums import PaymentMethod
 from errors import BusinessError, ErrorCode
 from services import expense_payment_allocations
+from services.reversal_status import reversed_ids
+from services.return_netting import effective_order_total
+from services.settlement_status import derive_settlement
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
 from operation_result import EntityType
@@ -101,23 +105,33 @@ def paid_amount(db, account_id: int, entity_type: str, entity_id: int, through=N
 
 
 def snapshot(db, account_id: int, entity_type: str, entity_id: int) -> Optional[dict]:
+    """应付快照：采购单先按有效退货冲减原单总额，再与累计已付比对（#477）。"""
     entity = get_entity(db, account_id, entity_type, entity_id)
     if entity is None:
         return None
-    total = total_amount(entity, entity_type)
+    original_total = total_amount(entity, entity_type)
     paid = paid_amount(db, account_id, entity_type, entity_id)
-    remaining = max(total - paid, Decimal("0.00")).quantize(Q2, rounding=ROUND_HALF_UP)
-    if paid <= 0:
-        status = PaymentStatus.UNPAID
-    elif paid < total:
-        status = PaymentStatus.PARTIAL
-    else:
-        status = PaymentStatus.PAID
+    returned = Decimal("0.00")
+    needs_review = False
+    review_reason = None
+    effective_total = original_total
+    if entity_type == PURCHASE_ORDER:
+        net = effective_order_total(db, account_id, entity, purchase=True,
+                                    gross_total=original_total)
+        returned = net["returned_amount"]
+        needs_review = net["needs_review"]
+        review_reason = net["review_reason"]
+        effective_total = net["effective_total"]
+    derived = derive_settlement(effective_total, paid, needs_review=needs_review)
     return {
-        "total": total,
+        "total": derived["total"],
+        "original_total": original_total,
+        "returned_amount": returned,
         "paid": paid,
-        "remaining": remaining,
-        "status": status,
+        "remaining": derived["remaining"],
+        "status": derived["status"],
+        "needs_review": needs_review,
+        "review_reason": review_reason,
     }
 
 
@@ -193,6 +207,82 @@ def active_advance_for_entity(db, account_id: int, entity_type: str, entity_id: 
     ).order_by(models.PersonalAdvance.id.desc()).first()
 
 
+def ensure_expense_payable(expense) -> None:
+    """费用付款前的有效性检查（普通付款与分摊付款共用同一判据与文案）。
+
+    已冲红费用不能再产生任何付款；拒绝必须发生在写付款/流水/凭证之前。
+    """
+    if getattr(expense, "is_reversed", False):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"费用 #{expense.id} 已冲红，不能付款（含分摊付款）",
+                  "expense_id": expense.id},
+            ai_instruction="STOP_RETRYING. 已冲红的费用不能再付款；请核对是否应重新登记费用。",
+        )
+
+
+def _pending_payment_item(payment, amount: Decimal) -> dict:
+    return {
+        "kind": "payment",
+        "kind_label": "付款",
+        "id": payment.id,
+        "amount": str(_d(amount).quantize(Q2, rounding=ROUND_HALF_UP)),
+        "date": (payment.payment_date_l1.strftime("%Y-%m-%d")
+                 if payment.payment_date_l1 is not None else "日期未知"),
+        "bank_account_id": payment.bank_account_id,
+        "ui_entry": "资金流水页 → 付款记录 → 冲销",
+        "mcp_tool": "reverse_payment",
+    }
+
+
+def active_payments_for_expense(db, account_id: int, expense_id: int) -> list[dict]:
+    """该费用当前仍有效的付款（直接付款 + 分摊付款），返回仍需处理的资金清单。
+
+    有效 = 正向金额行存在且没有冲销反向行；分摊付款按计入本费用的分摊行金额计。
+    """
+    direct_rows = db.query(models.Payment).filter(
+        models.Payment.account_id == account_id,
+        models.Payment.payment_type == _PAYMENT_TYPES[EXPENSE],
+        models.Payment.settled_entity_type == EXPENSE,
+        models.Payment.settled_entity_id == expense_id,
+        models.Payment.amount_l1 > 0,
+        ~models.Payment.id.in_(
+            expense_payment_allocations.payment_ids_with_allocations(account_id)),
+    ).order_by(models.Payment.id).all()
+    allocation_rows = db.query(models.ExpensePaymentAllocation).filter(
+        models.ExpensePaymentAllocation.account_id == account_id,
+        models.ExpensePaymentAllocation.expense_id == expense_id,
+        models.ExpensePaymentAllocation.amount_l1 > 0,
+    ).order_by(models.ExpensePaymentAllocation.id).all()
+    allocation_payment_ids = [row.payment_id for row in allocation_rows]
+    allocation_payments = {}
+    if allocation_payment_ids:
+        allocation_payments = {
+            payment.id: payment for payment in db.query(models.Payment).filter(
+                models.Payment.account_id == account_id,
+                models.Payment.id.in_(allocation_payment_ids),
+                models.Payment.amount_l1 > 0,
+            ).all()
+        }
+    all_ids = [row.id for row in direct_rows] + list(allocation_payments)
+    reversed_payment_ids = reversed_ids(db, models.Payment, account_id, all_ids)
+    rows = []
+    for payment in direct_rows:
+        if payment.id not in reversed_payment_ids:
+            rows.append((payment.payment_date_l1, payment.id,
+                         payment, _d(payment.amount_l1)))
+    for row in allocation_rows:
+        payment = allocation_payments.get(row.payment_id)
+        if payment is None or payment.id in reversed_payment_ids:
+            continue
+        rows.append((payment.payment_date_l1, payment.id, payment, _d(row.amount_l1)))
+    rows.sort(key=lambda item: (item[0] is None,
+                                item[0].isoformat() if item[0] is not None else "",
+                                item[1]))
+    return [_pending_payment_item(payment, amount)
+            for _date, _id, payment, amount in rows]
+
+
 def ensure_payment_within_remaining(db, account_id: int, entity_type: str, entity_id: int,
                                     amount, entity=None) -> dict:
     """付款前核对累计剩余应付；已付清或超额时阻断，避免重复凭证和 2241 虚增。"""
@@ -201,6 +291,23 @@ def ensure_payment_within_remaining(db, account_id: int, entity_type: str, entit
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                             data={"order_type": entity_type, "order_id": entity_id})
     entity = entity or get_entity(db, account_id, entity_type, entity_id)
+    if snap.get("needs_review"):
+        raise BusinessError(
+            code=ErrorCode.ORDER_SETTLEMENT_NEEDS_REVIEW,
+            data={
+                "order_type": "采购单" if entity_type == PURCHASE_ORDER else "费用单",
+                "order_no": getattr(entity, "order_no", None) or f"#{entity_id}",
+                "review_reason": snap.get("review_reason") or "退货证据不完整",
+                "settlement_label": "应付",
+                "original_total": str(snap["original_total"]),
+                "action": "付款",
+                "entity_type": entity_type, "entity_id": entity_id,
+                "paid": str(snap["paid"]),
+                "amount": str(_d(amount).quantize(Q2, rounding=ROUND_HALF_UP)),
+            },
+            ai_instruction="STOP_RETRYING. 该单据存在无法核对的退货证据，不能按原单总额继续付款；"
+                           "请先核对退货单、红字发票和库存冲回流水，补齐可追溯退货依据。",
+        )
     advance = active_advance_for_entity(db, account_id, entity_type, entity_id)
     if (getattr(entity, "payment_method", None) == PaymentMethod.PRIVATE_ADVANCE
             and not advance and snap["remaining"] > 0):
@@ -218,6 +325,8 @@ def ensure_payment_within_remaining(db, account_id: int, entity_type: str, entit
             data={"details": f"该单据已付清，剩余应付 0 元{hint}",
                   "entity_type": entity_type, "entity_id": entity_id,
                   "total": str(snap["total"]), "paid": str(snap["paid"]),
+                  "original_total": str(snap["original_total"]),
+                  "returned_amount": str(snap["returned_amount"]),
                   "remaining": "0.00", "amount": str(_d(amount).quantize(Q2, rounding=ROUND_HALF_UP)),
                   **({"advance_id": advance.id} if advance else {})},
             ai_instruction=("STOP_RETRYING. 该单据已无应付；如为偿还个人垫付，请通过垫付明细偿还接口处理，不要再生成采购/费用付款。"
@@ -229,6 +338,8 @@ def ensure_payment_within_remaining(db, account_id: int, entity_type: str, entit
             data={"details": f"付款金额 {_d(amount).quantize(Q2, rounding=ROUND_HALF_UP)} 超过剩余应付 {snap['remaining']} 元；请先核实是否属于其他单据、预付款或重复付款",
                   "entity_type": entity_type, "entity_id": entity_id,
                   "total": str(snap["total"]), "paid": str(snap["paid"]),
+                  "original_total": str(snap["original_total"]),
+                  "returned_amount": str(snap["returned_amount"]),
                   "remaining": str(snap["remaining"]), "amount": str(_d(amount).quantize(Q2, rounding=ROUND_HALF_UP))},
             ai_instruction="STOP_RETRYING. 不得把其他单据、预付款或重复付款直接挂到本单据；先与用户核实归属。",
         )

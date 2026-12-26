@@ -8,8 +8,8 @@ from .mappers import FieldMap, SchemaMapper
 from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_PATTERN,
                            INVENTORY_ACCOUNT_PATTERN)
 from enums import (
-    NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES, ORDER_STATUS_PATTERN,
-    PAYMENT_METHOD_PATTERN, PAYMENT_STATUS_PATTERN,
+    NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES, ORDER_CANCEL_CASH_HANDLING_PATTERN,
+    ORDER_STATUS_PATTERN, PAYMENT_METHOD_PATTERN, PAYMENT_STATUS_PATTERN,
 )
 
 
@@ -86,6 +86,8 @@ class PurchaseOrderUpdate(BaseModel):
     payment_method: Optional[str] = Field(None, pattern=PAYMENT_METHOD_PATTERN)
     payment_status: Optional[str] = Field(None, pattern=PAYMENT_STATUS_PATTERN)
     status: Optional[str] = Field(None, pattern=ORDER_STATUS_PATTERN)
+    # 取消时的收付款处理口径（#476 / BR-6）：不传=reject（默认拒绝）；refund=已确认实际退款
+    cash_handling: Optional[str] = Field(None, pattern=ORDER_CANCEL_CASH_HANDLING_PATTERN)
     inventory_account_code: Optional[str] = Field(None, pattern=INVENTORY_ACCOUNT_PATTERN,
                                                   description="补齐历史采购单的存货科目（1403/1405）")
     notes: Optional[str] = None
@@ -272,6 +274,8 @@ class SaleOrderUpdate(BaseModel):
     customer_id: Optional[int] = None
     payment_status: Optional[str] = Field(None, pattern=PAYMENT_STATUS_PATTERN)
     status: Optional[str] = Field(None, pattern=ORDER_STATUS_PATTERN)
+    # 取消时的收付款处理口径（#476 / BR-6）：不传=reject（默认拒绝）；refund=已确认实际退款
+    cash_handling: Optional[str] = Field(None, pattern=ORDER_CANCEL_CASH_HANDLING_PATTERN)
     notes: Optional[str] = None
     image_url: Optional[str] = None
     total_price: Optional[Decimal] = None

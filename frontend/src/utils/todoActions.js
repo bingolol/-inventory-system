@@ -15,6 +15,7 @@ export const TODO_ACTION_LABELS = {
   suspended_order: '确认单据',
   invoice_discrepancy: '处理差额',
   taxpayer_identity: '补录身份',
+  reversed_expense_payment: '核对付款',
 }
 
 export function todoActionLabel(kind) {

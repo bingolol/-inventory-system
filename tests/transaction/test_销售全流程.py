@@ -431,8 +431,8 @@ class Test取消恢复销售单:
             "invoice_no": uniq("INV-OUT-CNL1"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
-            "issue_date": "2026-01-15", "sale_order_action": "auto_create",
-            "business_date": "2026-01-15",
+            "issue_date": "2026-04-15", "sale_order_action": "auto_create",
+            "business_date": "2026-04-15",
             "items": [{"product_id": ids["pid"], "quantity": 5, "unit_price": "20", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code == 200, f"销售创建失败: {resp.text}"
@@ -464,8 +464,8 @@ class Test取消恢复销售单:
             "invoice_no": uniq("INV-OUT-CNL2"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "60", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
-            "issue_date": "2026-01-15", "sale_order_action": "auto_create",
-            "business_date": "2026-01-15",
+            "issue_date": "2026-04-15", "sale_order_action": "auto_create",
+            "business_date": "2026-04-15",
             "items": [{"product_id": ids["pid"], "quantity": 3, "unit_price": "20", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code == 200
@@ -500,8 +500,8 @@ class Test取消恢复销售单:
             "invoice_no": uniq("INV-OUT-CNL3"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "100", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
-            "issue_date": "2026-01-15", "sale_order_action": "auto_create",
-            "business_date": "2026-01-15",
+            "issue_date": "2026-04-15", "sale_order_action": "auto_create",
+            "business_date": "2026-04-15",
             "items": [{"product_id": ids["pid"], "quantity": 5, "unit_price": "20", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code == 200
@@ -548,8 +548,8 @@ class Test取消恢复销售单:
             "invoice_no": uniq("INV-OUT-REV"), "direction": "out", "invoice_type": "ordinary",
             "amount_with_tax": "200", "tax_rate": "0", "tax_amount": "0",
             "counterparty_name": "测试客户", "seller_name": "本公司", "buyer_name": "测试客户",
-            "issue_date": "2026-02-01", "sale_order_action": "auto_create",
-            "business_date": "2026-02-01",
+            "issue_date": "2026-04-01", "sale_order_action": "auto_create",
+            "business_date": "2026-04-01",
             "items": [{"product_id": ids["pid"], "quantity": 10, "unit_price": "20.00", "tax_rate": "0"}],
         }, headers=HEADERS)
         assert resp.status_code == 200, f"销售失败: {resp.text}"

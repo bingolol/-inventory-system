@@ -17,7 +17,7 @@ from typing import Any, List, Optional
 
 import models
 from commands import idempotency
-from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.base import Command, CommandHandler, register
 from commands.contract import CommandContract, IdempotencyDecl
 from crud.base import log_op
 from crud.products import get_product
@@ -119,6 +119,12 @@ def _order_payload(order: models.PurchaseOrder, *, replay: bool) -> dict:
 
 def _require_separate_company_payment(data: NoInvoicePurchaseCreate) -> None:
     """新公司无票入库只立应付；付款事实必须由真实付款/核销入口处理。"""
+    if data.payment_status == PaymentStatus.NEEDS_REVIEW:
+        raise BusinessError(
+            code=ErrorCode.ORDER_STATUS_MANUAL_FORBIDDEN,
+            data={"details": "「待核」是退货金额无法核对时由系统派生的结算状态，不能手工指定。本次未登记。"},
+            ai_instruction="STOP_RETRYING. 不要手工指定待核状态；无票采购只能先登记未支付。",
+        )
     if data.payment_method == PaymentMethod.COMPANY and data.payment_status != PaymentStatus.UNPAID:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
@@ -135,7 +141,8 @@ def _require_separate_company_payment(data: NoInvoicePurchaseCreate) -> None:
 
 @dataclass(kw_only=True)
 class CreateNoInvoicePurchase(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = "data.business_date"
+    period_closed_action = "新增采购"
     data: NoInvoicePurchaseCreate = None
 
     contract = CommandContract(

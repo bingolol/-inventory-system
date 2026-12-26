@@ -8,6 +8,8 @@ export const getIncomeStatement = (startDate, endDate, { trace } = {}) => api.ge
 export const getFinancialSummary = (date) => api.get('/financial-reports/financial-summary', { params: { date } })
 export const getCWBBXQYKJZZ = (reportType, date, { reconcile } = {}) => api.get('/financial-reports/cwbb-xqykjzz', { params: { report_type: reportType, date, ...(reconcile ? { reconcile: true } : {}) } })
 // Cash Flows
+// 核对结果（只读）：报表页、月结预览与助手共用同一份（四行分项）
+export const getReconciliationSummary = (date) => api.get('/accounting/reconciliation-summary', { params: date ? { date } : {} })
 export const getCashFlowStatement = (startDate, endDate) => api.get('/cash-flows/statement', { params: { start_date: startDate, end_date: endDate } })
 export const getCashFlowTransactions = (params) => api.get('/cash-flows/transactions', { params })
 export const createCashFlowTransaction = (data) => api.post('/cash-flows/transactions', data)
@@ -20,11 +22,10 @@ export const monthClose = (period, { requireConfirm = true } = {}) =>
   api.post('/finance/month-close', { period, require_confirm: requireConfirm })
 // 月结预检（只读）：阻断项/已月结状态/银行对账状态/待核事项，执行前先读它
 export const monthClosePreview = (period) => api.get('/finance/month-close/preview', { params: { period } })
-// Opening Balance
+// Opening Balance（历史记录只读：PUT/DELETE 被后端只读保护拦截，更正走预览 + 正式创建接口）
 export const getOpeningBalances = () => api.get('/opening-balances')
 export const createOpeningBalance = (data) => api.post('/opening-balances', data)
-export const updateOpeningBalance = (id, data) => api.put(`/opening-balances/${id}`, data)
-export const deleteOpeningBalance = (id) => api.delete(`/opening-balances/${id}`)
+export const previewOpeningCorrection = (data) => api.post('/opening-balances/preview', data)
 // Finance Query (财务查询 API - Phase 3)
 export const getTrialBalance = (params) => api.get('/finance/reports/trial-balance', { params })
 export const getJournalMoves = (params) => api.get('/finance/journal/moves', { params })
@@ -33,8 +34,9 @@ export const getPartnerReceivable = (partnerId, params) => api.get(`/finance/rec
 export default {
   getOverview, getTrend,
   getBalanceSheet, getIncomeStatement, getFinancialSummary, getCWBBXQYKJZZ,
+  getReconciliationSummary,
   getCashFlowStatement, getCashFlowTransactions, createCashFlowTransaction,
-  getOpeningBalances, createOpeningBalance, updateOpeningBalance, deleteOpeningBalance,
+  getOpeningBalances, createOpeningBalance, previewOpeningCorrection,
   getTrialBalance, getJournalMoves, getJournalMove, getPartnerReceivable,
   reverseCashFlowTransaction, monthClose, monthClosePreview,
 }

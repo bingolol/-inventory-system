@@ -11,7 +11,7 @@ from typing import Any, List, Optional
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from crud.orders import get_purchase_order, get_sale_order
-from enums import OrderStatus, ORDER_STATUS_VALUES
+from enums import OrderCancelCashHandling, OrderStatus, ORDER_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
 from lineage import reads, writes
 
@@ -35,11 +35,20 @@ def _load_order(db, account_id, order_type, order_id):
     return order, label
 
 
-def _guard_manual_status_write(order, amount_status):
+def _order_business_date(cmd, db):
+    """订单取消/恢复/到期确认的实际入账日期：取原单业务日期（冲销与入账都记回原月）。"""
+    if cmd.order_type not in ("sale", "purchase"):
+        return None
+    order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+    return order.sale_date_l1 if cmd.order_type == "sale" else order.purchase_date_l1
+
+
+def _guard_manual_status_write(order, amount_status, db=None):
     """#83：挂起状态只能由系统按未来业务日期判定，恢复只能走到期确认命令。
 
     - 不能手工把单据标成 suspended；
-    - 挂起单据不能通过普通字段更新/明细更新改成别的状态，避免绕过库存与凭证联动。
+    - 挂起单据不能通过普通字段更新/明细更新改成别的状态，避免绕过库存与凭证联动；
+    - 采购单状态转换按状态表校验（#468）：已过账单据不能退回待处理。
     """
     if amount_status is None:
         return
@@ -62,6 +71,8 @@ def _guard_manual_status_write(order, amount_status):
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"未知订单状态: {amount_status}，合法值：{legal_values_text(ORDER_STATUS_VALUES)}"},
         )
+    if isinstance(order, PurchaseOrder):
+        _purchase.ensure_purchase_status_transition(order, amount_status, db=db)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -70,7 +81,8 @@ def _guard_manual_status_write(order, amount_status):
 
 @dataclass(kw_only=True)
 class CreateOrder(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = "business_date"
+    period_closed_action = "新增订单"
     order_type: str  # "sale" | "purchase"
     # sale fields
     customer_id: Optional[int] = None
@@ -145,9 +157,19 @@ class CreateOrderHandler(CommandHandler):
 
 @dataclass
 class CancelOrder(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _order_business_date
+    period_closed_action = "取消订单"
     order_type: str
     order_id: int = 0
+    # 关联有效收付款的处理口径（#476 / BR-6）：不传=默认拒绝；refund=已确认实际退款，取消同时逐笔冲销
+    cash_handling: Optional[str] = None
+
+    @property
+    def cash_handling_label(self) -> str:
+        """待确认摘要里的口径提示：默认口径不改变原摘要文案。"""
+        if self.cash_handling == OrderCancelCashHandling.REFUND:
+            return "（已实际退款：同时逐笔冲销关联收付款）"
+        return ""
 
 
 @register(CancelOrder)
@@ -157,12 +179,12 @@ class CancelOrderHandler(CommandHandler):
         if cmd.order_type == "sale":
             return OrderLifecycle.cancel_or_delete_sale_order(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
-                order_id=cmd.order_id, delete=False,
+                order_id=cmd.order_id, delete=False, cash_handling=cmd.cash_handling,
             )
         elif cmd.order_type == "purchase":
             return OrderLifecycle.cancel_or_delete_purchase_order(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
-                order_id=cmd.order_id, delete=False,
+                order_id=cmd.order_id, delete=False, cash_handling=cmd.cash_handling,
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -260,17 +282,18 @@ class DeleteOrderHandler(CommandHandler):
 # 5. UpdateOrderItems — 更新订单明细（全量替换）
 # ═══════════════════════════════════════════════════════════
 
-def _sale_edit_date(cmd, db):
-    if cmd.order_type == "sale" and cmd.items:
-        order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
-        return order.sale_date_l1
-    return None
+def _order_edit_date(cmd, db):
+    """改明细（含空明细作废形态）与采购状态变更都会冲销/重记原月凭证，按原单日期受期间锁管。"""
+    if cmd.order_type not in ("sale", "purchase"):
+        return None
+    order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+    return order.sale_date_l1 if cmd.order_type == "sale" else order.purchase_date_l1
 
 
 @dataclass(kw_only=True)
 class UpdateOrderItems(Command):
-    business_date_field = _sale_edit_date
-    period_closed_action = "修改销售单明细"
+    business_date_field = _order_edit_date
+    period_closed_action = "修改订单明细"
     order_type: str
     order_id: int = 0
     items: List[dict]
@@ -280,6 +303,7 @@ class UpdateOrderItems(Command):
     payment_method: Optional[str] = None
     notes: Optional[str] = None
     status: Optional[str] = None
+    cash_handling: Optional[str] = None
 
 
 @register(UpdateOrderItems)
@@ -301,18 +325,19 @@ class UpdateOrderItemsHandler(CommandHandler):
     def handle(self, cmd: UpdateOrderItems, db: Any) -> Any:
         order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
         if cmd.order_type != "sale" or cmd.status != order.status:
-            _guard_manual_status_write(order, cmd.status)
+            _guard_manual_status_write(order, cmd.status, db=db)
         if cmd.order_type == "sale":
             return _sale.update_sale_items(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
-                order_id=cmd.order_id, items=cmd.items, total_price=cmd.total_price, status=cmd.status,
+                order_id=cmd.order_id, items=cmd.items, total_price=cmd.total_price,
+                status=cmd.status, cash_handling=cmd.cash_handling,
             )
         elif cmd.order_type == "purchase":
             return _purchase.update_purchase_items(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id, items=cmd.items,
                 supplier_id=cmd.supplier_id, payment_method=cmd.payment_method,
-                notes=cmd.notes, status=cmd.status,
+                notes=cmd.notes, status=cmd.status, cash_handling=cmd.cash_handling,
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -323,9 +348,25 @@ class UpdateOrderItemsHandler(CommandHandler):
 # 6. UpdateOrderFields — 更新订单普通字段
 # ═══════════════════════════════════════════════════════════
 
+def _order_fields_date(cmd, db):
+    """订单状态变更会补记或冲销原月凭证；只改备注等不写账的字段不受期间锁约束。
+
+    销售单与采购单同受期间锁约束：命令层直调 UpdateOrderFields 改状态也不能绕过月结闸门。
+    """
+    if cmd.order_type not in ("sale", "purchase") or not cmd.status:
+        return None
+    order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
+    if cmd.status == order.status:
+        return None
+    if order.status == OrderStatus.COMPLETED or cmd.status == OrderStatus.COMPLETED:
+        return order.sale_date_l1 if cmd.order_type == "sale" else order.purchase_date_l1
+    return None
+
+
 @dataclass
 class UpdateOrderFields(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _order_fields_date
+    period_closed_action = "修改订单状态"
     order_type: str
     order_id: int = 0
     # sale fields
@@ -339,6 +380,7 @@ class UpdateOrderFields(Command):
     notes: Optional[str] = None
     image_url: Optional[str] = None
     status: Optional[str] = None
+    cash_handling: Optional[str] = None
 
 
 @register(UpdateOrderFields)
@@ -347,13 +389,14 @@ class UpdateOrderFieldsHandler(CommandHandler):
     @writes(PurchaseOrder.inventory_account_code_l3)
     def handle(self, cmd: UpdateOrderFields, db: Any) -> Any:
         order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
-        _guard_manual_status_write(order, cmd.status)
+        _guard_manual_status_write(order, cmd.status, db=db)
         if cmd.order_type == "sale":
             return _sale.update_sale_fields(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id,
                 customer_id=cmd.customer_id, payment_status=cmd.payment_status,
                 notes=cmd.notes, image_url=cmd.image_url, status=cmd.status,
+                cash_handling=cmd.cash_handling,
             )
         elif cmd.order_type == "purchase":
             return _purchase.update_purchase_fields(
@@ -363,6 +406,7 @@ class UpdateOrderFieldsHandler(CommandHandler):
                 inventory_account_code=cmd.inventory_account_code,
                 payment_status=cmd.payment_status,
                 notes=cmd.notes, image_url=cmd.image_url, status=cmd.status,
+                cash_handling=cmd.cash_handling,
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -375,7 +419,8 @@ class UpdateOrderFieldsHandler(CommandHandler):
 
 @dataclass
 class RestoreOrder(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _order_business_date
+    period_closed_action = "恢复订单"
     order_type: str
     order_id: int = 0
 
@@ -414,7 +459,8 @@ class RestoreOrderHandler(CommandHandler):
 
 @dataclass
 class ConfirmSuspendedOrder(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _order_business_date
+    period_closed_action = "确认挂起订单"
     order_type: str
     order_id: int = 0
 

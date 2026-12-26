@@ -56,7 +56,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import StatCards from '../components/StatCards.vue'
 import PageHeader from '../components/PageHeader.vue'
 import MonthClosePreview from '../components/MonthClosePreview.vue'
-import { runMonthClose, MONTH_CLOSE_CANCELLED } from '../utils/monthClose'
+import {
+  runMonthClose, monthCloseResultMessage, MONTH_CLOSE_CANCELLED,
+} from '../utils/monthClose'
 import { formatMoney } from '../utils/format'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
@@ -116,7 +118,9 @@ async function handleMonthClose() {
     if (res === MONTH_CLOSE_CANCELLED) return
     // 前端带 X-Operator: user，不走 AI 网关信封，响应就是扁平结果 dict
     const data = res ?? {}
-    ElMessage.success(`${period.value} 月结完成`)
+    const notice = monthCloseResultMessage(period.value, data)
+    if (notice.type === 'success') ElMessage.success(notice.text)
+    else ElMessage.warning(notice.text)
     lastResult.value = data
     lastPeriod.value = period.value
     let msg = ''
