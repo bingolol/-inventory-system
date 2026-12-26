@@ -2144,6 +2144,71 @@ def _payment_status_item(
     )
 
 
+def _has_post_cutoff_activity(ctx: _Context, order_kind: str, order_id: int) -> bool:
+    """截止日之后是否还有该单的收付款、退货或核销记录（#493）。
+
+    单据的结算状态是当前值，不能拿今天的状态回填历史；截止日后仍有收付款或退货时，
+    当前状态无法还原为截止日状态，只能列入跳过清单标未复核，不静默跳过也不误判差异。
+    """
+    if ctx.as_of is None:
+        return False
+    db = ctx.db
+    cutoff_dt = end_of_day(datetime.combine(ctx.as_of, time.min))
+    if order_kind == "sale":
+        direct = db.query(models.Receipt.id).filter(
+            models.Receipt.account_id == ctx.account_id,
+            models.Receipt.settled_entity_type == EntityType.SALE_ORDER.value,
+            models.Receipt.settled_entity_id == order_id,
+            models.Receipt.receipt_date_l1 > cutoff_dt,
+        ).first()
+        if direct is not None:
+            return True
+        invoice_ids = [
+            row[0] for row in db.query(models.Invoice.id).filter(
+                models.Invoice.account_id == ctx.account_id,
+                models.Invoice.related_order_type == EntityType.SALE_ORDER.value,
+                models.Invoice.related_order_id == order_id,
+            ).all()
+        ]
+        if invoice_ids:
+            via_invoice = db.query(models.Receipt.id).filter(
+                models.Receipt.account_id == ctx.account_id,
+                models.Receipt.settled_entity_type == EntityType.INVOICE.value,
+                models.Receipt.settled_entity_id.in_(invoice_ids),
+                models.Receipt.receipt_date_l1 > cutoff_dt,
+            ).first()
+            if via_invoice is not None:
+                return True
+        order_type = EntityType.SALE_ORDER.value
+    else:
+        later_payment = db.query(models.Payment.id).filter(
+            models.Payment.account_id == ctx.account_id,
+            models.Payment.settled_entity_type == EntityType.PURCHASE_ORDER.value,
+            models.Payment.settled_entity_id == order_id,
+            models.Payment.payment_date_l1 > cutoff_dt,
+        ).first()
+        if later_payment is not None:
+            return True
+        order_type = EntityType.PURCHASE_ORDER.value
+    allocation = db.query(models.ReturnAllocation.id).filter(
+        models.ReturnAllocation.account_id == ctx.account_id,
+        models.ReturnAllocation.order_type == order_type,
+        models.ReturnAllocation.order_id == order_id,
+        models.ReturnAllocation.return_date > ctx.as_of,
+    ).first()
+    if allocation is not None:
+        return True
+    if ctx.ledger_id is None:
+        return False
+    return_model = PurchaseReturn if order_kind == "purchase" else SaleReturn
+    later_return = db.query(return_model.id).filter(
+        return_model.ledger_id == ctx.ledger_id,
+        return_model.original_order_id == order_id,
+        return_model.return_date_l1 > cutoff_dt,
+    ).first()
+    return later_return is not None
+
+
 def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
     # 逐单收款状态：按有效退货净额与有效收款推导，超收（预收）与跨期不误拦
     receipts_by_order = defaultdict(list)
@@ -2159,53 +2224,65 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
             ).first()
             if invoice is not None and invoice.related_order_type == EntityType.SALE_ORDER.value:
                 invoice_linked_orders.add(invoice.related_order_id)
-    if ctx.as_of is None:
-        for order in ctx.sale_orders:
-            if order.status != OrderStatus.COMPLETED:
-                continue
-            order_receipts = receipts_by_order.get(order.id, [])
-            net_received = sum(
-                (to_decimal(r.amount_l1) for r in order_receipts), _ZERO)
-            doc = _order_doc(
-                order, kind=EntityType.SALE_ORDER.value, kind_label="销售单",
-                date_value=order.sale_date_l1,
-                lines=_order_lines_view(ctx.sale_items.get(order.id, []), ctx.products),
-                route=f"/sales-customers?order_id={order.id}",
-            )
-            entry = _handling("销售单", [
-                {"label": f"查看销售单 {order.order_no}", "route": f"/sales-customers?order_id={order.id}"},
-                {"label": "查看收款流水", "route": "/funds/transactions"},
-            ])
-            item = _payment_status_item(
-                ctx=ctx, order=order, purchase=False,
-                settled=net_received, actual_status=order.payment_status,
-                category="sale_order_payment_status",
-                category_label="销售单收款状态",
-                root_cause="sale_order_payment_status_mismatch",
-                root_cause_label="按有效收款净额推导的收款状态，与单据记录状态不一致",
-                doc=doc,
-                related_transactions=[
-                    {
-                        "kind": EntityType.RECEIPT.value, "id": r.id,
-                        "date": _iso_date(r.receipt_date_l1),
-                        "amount": _format_money(r.amount_l1),
-                    }
-                    for r in order_receipts
-                ],
-                entry=entry,
-                earliest_date=_iso_date(order.sale_date_l1),
-            )
-            if item is None:
-                continue
-            if item["status"] == ITEM_DIFFERENCE and order.id in invoice_linked_orders:
-                skipped.append({
-                    "object": f"销售单 {order.order_no} 收款状态",
-                    "reason": "存在挂发票收款，逐单收款状态由发票链路派生，不在本次独立推导范围",
-                    "categories": ["sale_order_payment_status"],
-                    "source_ids": [order.id],
-                })
-                continue
-            items.append(item)
+    # 指定截止日也核对能复核的收款状态：按截止日前有效收款重算应有状态（#493）
+    for order in ctx.sale_orders:
+        if order.status != OrderStatus.COMPLETED:
+            continue
+        order_receipts = receipts_by_order.get(order.id, [])
+        net_received = sum(
+            (to_decimal(r.amount_l1) for r in order_receipts), _ZERO)
+        doc = _order_doc(
+            order, kind=EntityType.SALE_ORDER.value, kind_label="销售单",
+            date_value=order.sale_date_l1,
+            lines=_order_lines_view(ctx.sale_items.get(order.id, []), ctx.products),
+            route=f"/sales-customers?order_id={order.id}",
+        )
+        entry = _handling("销售单", [
+            {"label": f"查看销售单 {order.order_no}", "route": f"/sales-customers?order_id={order.id}"},
+            {"label": "查看收款流水", "route": "/funds/transactions"},
+        ])
+        item = _payment_status_item(
+            ctx=ctx, order=order, purchase=False,
+            settled=net_received, actual_status=order.payment_status,
+            category="sale_order_payment_status",
+            category_label="销售单收款状态",
+            root_cause="sale_order_payment_status_mismatch",
+            root_cause_label="按有效收款净额推导的收款状态，与单据记录状态不一致",
+            doc=doc,
+            related_transactions=[
+                {
+                    "kind": EntityType.RECEIPT.value, "id": r.id,
+                    "date": _iso_date(r.receipt_date_l1),
+                    "amount": _format_money(r.amount_l1),
+                }
+                for r in order_receipts
+            ],
+            entry=entry,
+            earliest_date=_iso_date(order.sale_date_l1),
+        )
+        if item is None:
+            continue
+        if item["status"] == ITEM_DIFFERENCE and order.id in invoice_linked_orders:
+            skipped.append({
+                "object": f"销售单 {order.order_no} 收款状态",
+                "reason": "存在挂发票收款，逐单收款状态由发票链路派生，不在本次独立推导范围",
+                "categories": ["sale_order_payment_status"],
+                "source_ids": [order.id],
+            })
+            continue
+        if (item["status"] == ITEM_DIFFERENCE and ctx.as_of is not None
+                and _has_post_cutoff_activity(ctx, "sale", order.id)):
+            skipped.append({
+                "object": f"销售单 {order.order_no} 收款状态",
+                "reason": (
+                    "截止日后仍有收退款或退货记录，当前单据收款状态无法还原为截止日状态，"
+                    "未复核"
+                ),
+                "categories": ["sale_order_payment_status"],
+                "source_ids": [order.id],
+            })
+            continue
+        items.append(item)
 
     if ctx.ledger_id is None:
         skipped.append({
@@ -2394,48 +2471,61 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
         if payment.settled_entity_type == EntityType.PURCHASE_ORDER.value and payment.settled_entity_id:
             payments_by_order[payment.settled_entity_id].append(payment)
 
-    if ctx.as_of is None:
-        for order in ctx.purchase_orders:
-            if order.status != OrderStatus.COMPLETED:
-                continue
-            if order.payment_method == PaymentMethod.PRIVATE_ADVANCE:
-                continue
-            order_payments = [
-                p for p in payments_by_order.get(order.id, [])
-                if p.payment_type == PAYMENT_TYPE_PURCHASE
-            ]
-            paid = sum((to_decimal(p.amount_l1) for p in order_payments), _ZERO)
-            doc = _order_doc(
-                order, kind=EntityType.PURCHASE_ORDER.value, kind_label="采购单",
-                date_value=order.purchase_date_l1,
-                lines=_order_lines_view(ctx.purchase_items.get(order.id, []), ctx.products),
-                route=f"/supply-chain?order_id={order.id}",
-            )
-            entry = _handling("采购单", [
-                {"label": f"查看采购单 {order.order_no}", "route": f"/supply-chain?order_id={order.id}"},
-                {"label": "查看付款流水", "route": "/funds/transactions"},
-            ])
-            item = _payment_status_item(
-                ctx=ctx, order=order, purchase=True,
-                settled=paid, actual_status=order.payment_status,
-                category="purchase_order_payment_status",
-                category_label="采购单付款状态",
-                root_cause="purchase_order_payment_status_mismatch",
-                root_cause_label="按有效付款净额推导的付款状态，与单据记录状态不一致",
-                doc=doc,
-                related_transactions=[
-                    {
-                        "kind": EntityType.PAYMENT.value, "id": p.id,
-                        "date": _iso_date(p.payment_date_l1),
-                        "amount": _format_money(p.amount_l1),
-                    }
-                    for p in order_payments
-                ],
-                entry=entry,
-                earliest_date=_iso_date(order.purchase_date_l1),
-            )
-            if item is not None:
-                items.append(item)
+    # 指定截止日也核对能复核的付款状态：按截止日前有效付款重算应有状态（#493）
+    for order in ctx.purchase_orders:
+        if order.status != OrderStatus.COMPLETED:
+            continue
+        if order.payment_method == PaymentMethod.PRIVATE_ADVANCE:
+            continue
+        order_payments = [
+            p for p in payments_by_order.get(order.id, [])
+            if p.payment_type == PAYMENT_TYPE_PURCHASE
+        ]
+        paid = sum((to_decimal(p.amount_l1) for p in order_payments), _ZERO)
+        doc = _order_doc(
+            order, kind=EntityType.PURCHASE_ORDER.value, kind_label="采购单",
+            date_value=order.purchase_date_l1,
+            lines=_order_lines_view(ctx.purchase_items.get(order.id, []), ctx.products),
+            route=f"/supply-chain?order_id={order.id}",
+        )
+        entry = _handling("采购单", [
+            {"label": f"查看采购单 {order.order_no}", "route": f"/supply-chain?order_id={order.id}"},
+            {"label": "查看付款流水", "route": "/funds/transactions"},
+        ])
+        item = _payment_status_item(
+            ctx=ctx, order=order, purchase=True,
+            settled=paid, actual_status=order.payment_status,
+            category="purchase_order_payment_status",
+            category_label="采购单付款状态",
+            root_cause="purchase_order_payment_status_mismatch",
+            root_cause_label="按有效付款净额推导的付款状态，与单据记录状态不一致",
+            doc=doc,
+            related_transactions=[
+                {
+                    "kind": EntityType.PAYMENT.value, "id": p.id,
+                    "date": _iso_date(p.payment_date_l1),
+                    "amount": _format_money(p.amount_l1),
+                }
+                for p in order_payments
+            ],
+            entry=entry,
+            earliest_date=_iso_date(order.purchase_date_l1),
+        )
+        if item is None:
+            continue
+        if (item["status"] == ITEM_DIFFERENCE and ctx.as_of is not None
+                and _has_post_cutoff_activity(ctx, "purchase", order.id)):
+            skipped.append({
+                "object": f"采购单 {order.order_no} 付款状态",
+                "reason": (
+                    "截止日后仍有收付款或退货记录，当前单据付款状态无法还原为截止日状态，"
+                    "未复核"
+                ),
+                "categories": ["purchase_order_payment_status"],
+                "source_ids": [order.id],
+            })
+            continue
+        items.append(item)
 
     if ctx.ledger_id is None:
         skipped.append({
