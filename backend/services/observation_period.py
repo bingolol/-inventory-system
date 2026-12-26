@@ -348,6 +348,7 @@ def _blocker_item(row: dict) -> dict:
         }
     return {
         "key": row.get("key"),
+        "round": row.get("round"),
         "category": row.get("category"),
         "category_label": row.get("category_label"),
         "root_cause": row.get("root_cause"),
@@ -361,6 +362,7 @@ def _blocker_item(row: dict) -> dict:
         "last_seen_month": row.get("last_seen_month"),
         "lifecycle": row.get("lifecycle"),
         "unreviewed_reason": row.get("unreviewed_reason"),
+        "unreviewed_kind": row.get("unreviewed_kind"),
         "source_document": source_document,
         "blocking_condition": row.get("blocking_condition"),
         "blocking_condition_label": row.get("blocking_condition_label"),
@@ -414,16 +416,41 @@ def evaluate_release_conditions(
         reason = business.get("reason") or "原因未知"
         read_failures.append(f"业务核对未运行：{reason}")
     else:
-        confirmed_errors = list(business.get("confirmed_errors") or [])
         pending = list(business.get("pending_classification") or [])
-        seen_keys = {row.get("key") for row in confirmed_errors if row.get("key")}
-        for row in business.get("history_errors") or []:
+        history_rows = list(business.get("history_errors") or [])
+        history_by_key = {}
+        for row in history_rows:
             key = row.get("key")
-            if key and key in seen_keys:
+            if key and key not in history_by_key:
+                history_by_key[key] = row
+        merged_history_keys = set()
+        confirmed_errors = []
+        for row in business.get("confirmed_errors") or []:
+            merged = dict(row)
+            key = merged.get("key")
+            history_row = history_by_key.get(key) if key else None
+            if history_row is not None and key not in merged_history_keys:
+                # 本期差异与历史旧错是同一对象：按对象去重，并带上首次/最后确认进度
+                merged_history_keys.add(key)
+                merged.update({
+                    "round": history_row.get("round"),
+                    "first_anomaly_month": history_row.get("first_anomaly_month"),
+                    "first_anomaly_date": history_row.get("first_anomaly_date"),
+                    "last_confirmed_month": history_row.get("last_confirmed_month"),
+                    "last_confirmed_amount": history_row.get("last_confirmed_amount"),
+                    "current_difference_amount": history_row.get("current_difference_amount"),
+                    "last_seen_month": history_row.get("last_seen_month"),
+                    "lifecycle": history_row.get("lifecycle"),
+                    "lifecycle_label": history_row.get("lifecycle_label"),
+                    "unreviewed_reason": history_row.get("unreviewed_reason"),
+                    "unreviewed_kind": history_row.get("unreviewed_kind"),
+                })
+            confirmed_errors.append(merged)
+        for row in history_rows:
+            key = row.get("key")
+            if key and key in merged_history_keys:
                 continue
             confirmed_errors.append(row)
-            if key:
-                seen_keys.add(key)
         coverage = business.get("coverage") or {}
         for skip in coverage.get("skipped") or []:
             kind = skip.get("kind")

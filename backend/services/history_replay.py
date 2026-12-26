@@ -846,12 +846,23 @@ def replay_history(
     *,
     start_month: Optional[str] = None,
     end_month: Optional[str] = None,
+    cutoff_date: Optional[date] = None,
 ) -> dict[str, Any]:
-    """按月份回放历史账本，输出只读差异清单与每月期初/发生额/期末比较。"""
+    """按月份回放历史账本，输出只读差异清单与每月期初/发生额/期末比较。
+
+    cutoff_date 给出时，最后一个月的核对截止日取该日期（不晚于当月末），
+    日报与更正后复核不能借用截止日之后的更正或凭证。
+    """
     account, ledger = _account_ledger(db, account_id)
     ledger_id = ledger.id if ledger is not None else None
     earliest_day, latest_day = _business_day_bounds(db, account_id, ledger_id)
     today = date.today()
+    if cutoff_date is not None:
+        if earliest_day is not None and earliest_day > cutoff_date:
+            earliest_day = None
+            latest_day = None
+        elif latest_day is not None and latest_day > cutoff_date:
+            latest_day = cutoff_date
 
     if start_month is not None:
         start = _parse_month(start_month)
@@ -865,6 +876,8 @@ def replay_history(
         end = (latest_day.year, latest_day.month)
     else:
         end = (today.year, today.month)
+    if cutoff_date is not None and end > (cutoff_date.year, cutoff_date.month):
+        end = (cutoff_date.year, cutoff_date.month)
     if start > end:
         raise BusinessError(
             code=ErrorCode.HISTORY_REPLAY_INVALID,
@@ -884,7 +897,10 @@ def replay_history(
         "account_code": account.code,
     }
 
-    gl_rows = _gl_posted_rows(db, ledger_id, _month_bounds(*internal_range[-1])[1])
+    gl_end = _month_bounds(*internal_range[-1])[1]
+    if cutoff_date is not None and cutoff_date < gl_end:
+        gl_end = cutoff_date
+    gl_rows = _gl_posted_rows(db, ledger_id, gl_end)
     prev_expected = None
     prev_items_by_key = None
     prev_closing = None
@@ -918,6 +934,9 @@ def replay_history(
                 prev_closing = baseline_gl
         month_key = _month_key(year, month)
         month_start, month_end = bounds_list[index]
+        if (cutoff_date is not None and (year, month) == end
+                and month_end > cutoff_date):
+            month_end = cutoff_date
         result = reconcile(db, account_id, as_of=month_end)
         all_items = result["items"]
         diff_items = [

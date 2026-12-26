@@ -156,7 +156,8 @@ def _enrich_history(rows: Optional[list]) -> list:
 def business_check_view(reconcile_result: Optional[dict], *,
                         error: Optional[str] = None,
                         history_errors: Optional[list] = None,
-                        history_error: Optional[str] = None) -> dict:
+                        history_error: Optional[str] = None,
+                        release_policy: Optional[dict] = None) -> dict:
     """业务核对行：四态展示，有差异与待核可同时存在，带出覆盖范围与跳过原因。
 
     观察期（试运行）只报告、不显示全量通过；已证实账务错误（confirmed_errors）与
@@ -206,6 +207,7 @@ def business_check_view(reconcile_result: Optional[dict], *,
             "history_error": None,
             "history_error_count": None,
             "history_note": None,
+            "release_policy": release_policy,
             "status": None,
             "reason": reason,
             "note": reason,
@@ -335,6 +337,7 @@ def business_check_view(reconcile_result: Optional[dict], *,
         "history_error": history_error,
         "history_error_count": history_count,
         "history_note": history_note,
+        "release_policy": release_policy,
         "status": reconcile_result.get("status"),
         "reason": None,
         "note": note,
@@ -500,17 +503,28 @@ def _resolve_as_of_and_day(as_of_date: Any) -> tuple[Optional[date_cls], date_cl
     return day, day
 
 
-def _history_check(db: Any, account_id: int, period: str) -> tuple[list, Optional[str]]:
-    """回放截至 period 的历史错误：只取影响当前余额的活跃差异，不把错误余额当基准。"""
+def _history_check(
+    db: Any, account_id: int, period: str, as_of_day: date_cls,
+) -> tuple[list, Optional[str], Optional[dict]]:
+    """回放截至 period 的历史错误：只取影响当前余额的活跃差异，不把错误余额当基准。
+
+    传入 as_of_day 作为回放截止日：日报与更正后复核不借用截止日之后的更正。
+    """
     try:
         from services.history_replay import replay_history
         history = replay_history(
-            db, account_id, start_month=period, end_month=period)
+            db, account_id, start_month=period, end_month=period,
+            cutoff_date=as_of_day,
+        )
     except BusinessError as error:
-        return [], f"历史回放未运行：{error.message}"
+        return [], f"历史回放未运行：{error.message}", None
     except Exception:  # noqa: BLE001 - 异常原文不进核对结果（Error-AP1）
-        return [], "历史回放未运行：数据读取失败"
-    return collect_current_balance_history_errors(history), None
+        return [], "历史回放未运行：数据读取失败", None
+    return (
+        collect_current_balance_history_errors(history),
+        None,
+        history.get("release_policy"),
+    )
 
 
 @reads(Inventory.quantity_l4)
@@ -546,9 +560,11 @@ def _business_check(db: Any, account_id: int, as_of: Optional[date_cls],
         return business_check_view(None, error=f"业务核对未运行：{error.message}")
     except Exception:  # noqa: BLE001 - 异常原文不进核对结果（Error-AP1）
         return business_check_view(None, error="业务核对未运行：数据读取失败")
-    history_errors, history_error = _history_check(db, account_id, period)
+    history_errors, history_error, release_policy = _history_check(
+        db, account_id, period, as_of_day)
     return business_check_view(
-        result, history_errors=history_errors, history_error=history_error)
+        result, history_errors=history_errors, history_error=history_error,
+        release_policy=release_policy)
 
 
 def build_business_check(
@@ -617,7 +633,8 @@ def build_reconciliation_summary(
     if preview_core is None:
         try:
             from commands.month_end_preview import preview_month_close
-            preview_core = preview_month_close(db, account_id, period)
+            preview_core = preview_month_close(
+                db, account_id, period, cutoff_date=as_of_day)
         except BusinessError as error:
             month_end_error = f"月结预检读取失败：{error.message}"
         except Exception:  # noqa: BLE001 - 异常原文不进核对结果（Error-AP1）
