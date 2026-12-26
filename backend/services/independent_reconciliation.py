@@ -1167,12 +1167,17 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
             if product is None or not product.track_inventory_l3:
                 continue
             expected_cost = line_amount_from(to_decimal(row.quantity_l1), to_decimal(row.unit_cost_l2))
+            # 生效出库链净影响：正向出库与明细更新/恢复产生的冲红（起因单据为空）配对抵消；
+            # 正常退货与红票级联冲红的起因单据非空、按各自来源核对，不混入本单出库成本（#490）。
             moves = [
                 m for m in ctx.stock_moves
-                if m.source_type == EntityType.SALE_ORDER.value
-                and m.source_id == order.id and m.product_id == row.product_id
+                if m.source_id == order.id and m.product_id == row.product_id
+                and (
+                    m.source_type == EntityType.SALE_ORDER.value
+                    or (m.source_type == sale_reverse and m.cause_source_type is None)
+                )
             ]
-            actual_cost = sum((_move_abs_cost(m) for m in moves), _ZERO)
+            actual_cost = -sum((_signed_move_value(m) for m in moves), _ZERO)
             if abs(actual_cost - expected_cost) <= MONEY_TOLERANCE:
                 continue
             # 最后一批出清：按剩余可结转成本处理，保留舍入依据
@@ -1180,6 +1185,7 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
             running_value = opening_by_product[row.product_id] + inbound_actual[row.product_id] \
                 + adjustments_by_product[row.product_id]
             residual_cleared = False
+            move_ids = {m.id for m in moves}
             for move in ctx.stock_moves:
                 if move.product_id != row.product_id:
                     continue
@@ -1193,11 +1199,12 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
                 elif move.source_type == purchase_reverse and move.cause_source_type is None:
                     running_qty += to_decimal(move.quantity_l1)
                     running_value += _signed_move_value(move)
-                elif move.id in {m.id for m in moves}:
+                elif move.id in move_ids:
                     before_value = running_value
                     running_qty += to_decimal(move.quantity_l1)
-                    running_value -= _move_abs_cost(move)
-                    if running_qty == 0 and abs(_move_abs_cost(move) - before_value) <= MONEY_TOLERANCE:
+                    running_value += _signed_move_value(move)
+                    if (to_decimal(move.quantity_l1) < 0 and running_qty == 0
+                            and abs(_move_abs_cost(move) - before_value) <= MONEY_TOLERANCE):
                         residual_cleared = True
                         rounding_notes.append({
                             "product_id": row.product_id,
