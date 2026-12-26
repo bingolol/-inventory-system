@@ -110,28 +110,40 @@ def test_销售方向多出库为多计():
     assert item["difference_amount"] == "1"
 
 
-def test_入库成本按抵扣状态取口径():
+def test_入库成本按抵扣状态取唯一口径():
     item = SimpleNamespace(total_price_l1=Decimal("100"), amount_with_tax_l1=Decimal("113"))
     order = SimpleNamespace(input_tax_deducted_l1=True, total_price_l1=Decimal("113"))
-    primary, candidates, _basis = _expected_inbound_cost(order, item, [item])
-    assert primary == Decimal("100")
-    assert candidates == [Decimal("100")]
+    expected, pending, _basis = _expected_inbound_cost(order, item, [item])
+    assert expected == Decimal("100")
+    assert pending is None
 
     order = SimpleNamespace(input_tax_deducted_l1=False, total_price_l1=Decimal("113"))
-    primary, candidates, _basis = _expected_inbound_cost(order, item, [item])
-    assert primary == Decimal("113")
+    expected, pending, _basis = _expected_inbound_cost(order, item, [item])
+    assert expected == Decimal("113")
+    assert pending is None
 
+    # 抵扣状态未登记：明示待核，不返回候选列表让调用方拿实际值反选（#489）
     order = SimpleNamespace(input_tax_deducted_l1=None, total_price_l1=Decimal("113"))
-    primary, candidates, _basis = _expected_inbound_cost(order, item, [item])
-    assert primary == Decimal("100")
-    assert candidates == [Decimal("100"), Decimal("113")]
+    expected, pending, _basis = _expected_inbound_cost(order, item, [item])
+    assert expected is None
+    assert "抵扣状态未登记" in pending
 
 
 def test_入库成本单行无含税字段按订单价税合计():
     item = SimpleNamespace(total_price_l1=Decimal("100"), amount_with_tax_l1=None)
     order = SimpleNamespace(input_tax_deducted_l1=False, total_price_l1=Decimal("113"))
-    primary, _candidates, _basis = _expected_inbound_cost(order, item, [item])
-    assert primary == Decimal("113")
+    expected, pending, _basis = _expected_inbound_cost(order, item, [item])
+    assert expected == Decimal("113")
+    assert pending is None
+
+
+def test_入库成本多行缺含税金额明示待核():
+    item = SimpleNamespace(total_price_l1=Decimal("100"), amount_with_tax_l1=None)
+    other = SimpleNamespace(total_price_l1=Decimal("50"), amount_with_tax_l1=None)
+    order = SimpleNamespace(input_tax_deducted_l1=False, total_price_l1=Decimal("150"))
+    expected, pending, _basis = _expected_inbound_cost(order, item, [item, other])
+    assert expected is None
+    assert "含税金额" in pending
 
 
 def test_库存流水带方向价值():

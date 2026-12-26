@@ -956,7 +956,13 @@ def _check_purchase_returns(ctx: _Context, items: list, skipped: list) -> None:
 
 
 def _expected_inbound_cost(order, item, order_items):
-    """按采购单声明的进项抵扣状态给出应计入存货的成本。返回 (primary, candidates, basis)。"""
+    """按采购单声明的进项抵扣状态给出唯一应计入存货的成本（#489）。
+
+    返回 (expected, pending_reason, basis)：
+    - 进项已抵扣：不含税金额；
+    - 进项未抵扣：含税金额，缺含税资料时 expected=None 并给出待核原因；
+    - 抵扣状态未登记：expected=None，明示待核，不拿实际值反选预期。
+    """
     net = to_decimal(item.total_price_l1)
     gross = None
     if item.amount_with_tax_l1 is not None:
@@ -964,15 +970,16 @@ def _expected_inbound_cost(order, item, order_items):
     elif len(order_items) == 1:
         gross = to_decimal(order.total_price_l1)
     if order.input_tax_deducted_l1 is True:
-        return net, [net], "进项已抵扣，按不含税成本"
+        return net, None, "进项已抵扣，按不含税成本"
     if order.input_tax_deducted_l1 is False:
-        primary = gross if gross is not None else net
-        candidates = [primary] if gross is None else [primary, net]
-        return primary, candidates, "进项未抵扣，按含税成本"
-    candidates = [net]
-    if gross is not None and gross != net:
-        candidates.append(gross)
-    return net, candidates, "进项抵扣状态未登记，按不含税或含税成本口径核对"
+        if gross is None:
+            return (
+                None,
+                "进项未抵扣但缺少含税金额资料，无法确定应有入库成本",
+                "进项未抵扣，按含税成本",
+            )
+        return gross, None, "进项未抵扣，按含税成本"
+    return None, "进项抵扣状态未登记，无法确定按不含税还是含税成本", "进项抵扣状态未登记"
 
 
 def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
@@ -1002,6 +1009,7 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
         if is_base:
             purchase_base_moves[move.source_id][move.product_id].append(move)
 
+    pending_inbound_products = set()
     for order in ctx.purchase_orders:
         key = (EntityType.PURCHASE_ORDER.value, order.id)
         if key in ctx.cascade_order_keys:
@@ -1018,13 +1026,8 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
                 _ZERO,
             )
             inbound_actual[row.product_id] += actual_cost
-            primary, candidates, basis_note = _expected_inbound_cost(order, row, order_items)
-            expected_cost = primary
-            for candidate in candidates:
-                if abs(candidate - actual_cost) <= MONEY_TOLERANCE:
-                    expected_cost = candidate
-                    break
-            inbound_expected[row.product_id] += expected_cost
+            expected_cost, pending_reason, basis_note = _expected_inbound_cost(
+                order, row, order_items)
             doc = _order_doc(
                 order, kind=EntityType.PURCHASE_ORDER.value, kind_label="采购单",
                 date_value=order.purchase_date_l1,
@@ -1036,6 +1039,44 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
                 {"label": "查看库存明细", "route": "/inventory-goods?tab=inventory"},
                 {"label": "查看总账凭证", "route": "/finance/books"},
             ])
+            related_transactions = [
+                {
+                    "kind": RelatedDocumentKind.STOCK_MOVE, "id": m.id,
+                    "date": _iso_date(m.move_date_l1),
+                    "quantity": _fmt_qty(m.quantity_l1),
+                    "total_cost": _format_money(m.total_cost_l2),
+                    "source_type": m.source_type, "source_id": m.source_id,
+                }
+                for m in purchase_base_moves[order.id][row.product_id]
+            ]
+            related_vouchers = ctx.voucher_views(
+                ctx.effective_originals(EntityType.PURCHASE_ORDER.value, order.id))
+            if expected_cost is None:
+                # 关键事实不足时明示待核，不用实际成本反选预期（#489）
+                pending_inbound_products.add(row.product_id)
+                items.append(_independent_item(
+                    section=SECTION_INVENTORY,
+                    category="inbound_cost",
+                    category_label="采购入库成本",
+                    root_cause="inbound_cost_pending_review",
+                    root_cause_label="采购单缺少确定入库成本口径的关键事实，入库成本待核",
+                    ledger=ctx.ledger_view,
+                    earliest_date=_iso_date(order.purchase_date_l1),
+                    source_document=doc,
+                    related_transactions=related_transactions,
+                    related_vouchers=related_vouchers,
+                    expected_value=None,
+                    actual_value=_format_money(actual_cost),
+                    difference_amount=None,
+                    direction=None,
+                    basis=f"{basis_note}：{pending_reason}；依据采购单 {order.order_no} 明细",
+                    handling_entry=entry,
+                    key_suffix=f"product:{row.product_id}",
+                    status=ITEM_PENDING,
+                    notes=[f"商品：{product.name}", pending_reason],
+                ))
+                continue
+            inbound_expected[row.product_id] += expected_cost
             cost_item = _difference_item(
                 kind="money", expected=expected_cost, actual=actual_cost,
                 higher_is_overstated=True,
@@ -1047,18 +1088,8 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
                 ledger=ctx.ledger_view,
                 earliest_date=_iso_date(order.purchase_date_l1),
                 source_document=doc,
-                related_transactions=[
-                    {
-                        "kind": RelatedDocumentKind.STOCK_MOVE, "id": m.id,
-                        "date": _iso_date(m.move_date_l1),
-                        "quantity": _fmt_qty(m.quantity_l1),
-                        "total_cost": _format_money(m.total_cost_l2),
-                        "source_type": m.source_type, "source_id": m.source_id,
-                    }
-                    for m in purchase_base_moves[order.id][row.product_id]
-                ],
-                related_vouchers=ctx.voucher_views(
-                    ctx.effective_originals(EntityType.PURCHASE_ORDER.value, order.id)),
+                related_transactions=related_transactions,
+                related_vouchers=related_vouchers,
                 basis=f"{basis_note}；依据采购单 {order.order_no} 明细，与入库流水成本比较",
                 handling_entry=entry,
                 key_suffix=f"product:{row.product_id}",
@@ -1241,6 +1272,39 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
 
     expected_remaining = {}
     for product_id in sorted(product_ids):
+        product = ctx.products.get(product_id)
+        if product_id in pending_inbound_products:
+            items.append(_independent_item(
+                section=SECTION_INVENTORY,
+                category="inventory_cache_value",
+                category_label="库存明细剩余价值",
+                root_cause="inventory_cache_pending_review",
+                root_cause_label="存在入库成本待核的采购单，库存剩余价值无法确定",
+                ledger=ctx.ledger_view,
+                earliest_date=None,
+                source_document=_product_doc(product) if product else {
+                    "kind": EntityType.PRODUCT.value, "kind_label": "商品",
+                    "id": product_id, "no": f"#{product_id}", "found": False,
+                    "name": None, "route": "/inventory-goods?tab=inventory",
+                    "route_label": f"商品 #{product_id}", "lines": [],
+                },
+                related_transactions=[],
+                related_vouchers=[],
+                expected_value=None,
+                actual_value=None,
+                actual_display="待核",
+                difference_amount=None,
+                direction=None,
+                basis="该商品存在入库成本待核的采购单（抵扣状态未登记或缺含税金额资料），"
+                      "不按实际数反推应有剩余价值",
+                handling_entry=_handling("库存明细", [
+                    {"label": "查看库存明细", "route": "/inventory-goods?tab=inventory"},
+                    {"label": "查看总账凭证", "route": "/finance/books"},
+                ]),
+                status=ITEM_PENDING,
+                notes=["入库成本待核"],
+            ))
+            continue
         expected_value = (
             opening_by_product[product_id]
             + inbound_expected[product_id]
@@ -1322,7 +1386,35 @@ def _build_inventory(ctx: _Context, orders_section: dict) -> dict:
 
     # 总账存货余额（1403/1405）与应有剩余 + 未分摊期初金额比较
     unallocated = to_decimal(orders_section.get("_unallocated_opening_value", _ZERO))
-    if ctx.ledger_id is not None:
+    if ctx.ledger_id is not None and pending_inbound_products:
+        gl_inventory_text = _format_money(
+            ctx.gl_balance_prefix((RAW_MATERIALS, INVENTORY_GOODS)))
+        items.append(_independent_item(
+            section=SECTION_INVENTORY,
+            category="inventory_gl_value",
+            category_label="总账存货余额",
+            root_cause="inventory_gl_pending_review",
+            root_cause_label="存在入库成本待核的采购单，总账存货应有余额无法确定",
+            ledger=ctx.ledger_view,
+            earliest_date=None,
+            source_document=_ledger_doc(ctx.ledger_id, ctx.account),
+            related_transactions=[],
+            related_vouchers=[],
+            expected_value=None,
+            actual_value=gl_inventory_text,
+            actual_display=gl_inventory_text,
+            difference_amount=None,
+            direction=None,
+            basis="存在入库成本待核的采购单（抵扣状态未登记或缺含税金额资料），"
+                  "不按实际数反推总账存货应有余额",
+            handling_entry=_handling("总账存货", [
+                {"label": "查看总账凭证", "route": "/finance/books"},
+                {"label": "查看库存明细", "route": "/inventory-goods?tab=inventory"},
+            ]),
+            status=ITEM_PENDING,
+            notes=["入库成本待核"],
+        ))
+    elif ctx.ledger_id is not None:
         gl_inventory = ctx.gl_balance_prefix((RAW_MATERIALS, INVENTORY_GOODS))
         expected_gl = sum(expected_remaining.values(), _ZERO) + unallocated
         gl_item = _difference_item(
