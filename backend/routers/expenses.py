@@ -104,16 +104,7 @@ async def update_expense(
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator)
 ):
-    """更新费用：只允许改不进凭证的字段（说明、图片）。
-
-    进凭证的字段（金额、类别、功能分类、业务日期、付款方式）一旦真的改值就拒绝，
-    这类更正必须走「冲红原费用 + 按正确值重新登记」。
-
-    前端编辑弹窗提交的是**全量表单**（`frontend/src/views/Expenses.vue` 的
-    beforeSubmit 在编辑态也回传所有字段），所以这里先把与现值相同的进凭证字段
-    剔掉，只把真正的变更交给契约层——否则「只改一句说明」也会被当成改金额而 422。
-    适配层查库只做载荷收敛，业务拒绝（真的改值）仍发生在 dispatch 之前。
-    """
+    """兼容旧客户端，保留字段错误提示，由命令层统一拒绝改写。"""
     body = _drop_unchanged_accounting_fields(db, account_id, expense_id, body)
     expense_update = build_expense_update(body)
 
@@ -195,12 +186,14 @@ def _as_date(value):
 @router.post("/{expense_id}/reverse")
 async def reverse_expense(
     expense_id: int,
+    cash_handling: Optional[str] = None,
     db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator)
 ):
     """红冲费用：冲红总账凭证 + 标记费用为已冲红（不物理删除，保留审计轨迹）"""
-    result = dispatch(ReverseExpense(account_id=account_id, operator=operator, expense_id=expense_id), db)
+    result = dispatch(ReverseExpense(account_id=account_id, operator=operator, expense_id=expense_id,
+                                     cash_handling=cash_handling), db)
     return result
 
 

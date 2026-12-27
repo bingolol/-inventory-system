@@ -128,8 +128,13 @@ def test_update_small_scale_special_to_6pct_rejected(client, db):
     invoice = db.query(models.Invoice).filter(
         models.Invoice.invoice_no == invoice_no).one()
 
-    response = client.put(f"/api/invoices/{invoice.id}",
-                          json={"tax_rate": "0.06"}, headers=headers())
+    url = f"/api/invoices/{invoice.id}"
+    locked = client.put(url, json={"tax_rate": "0.06"}, headers=headers())
+    assert locked.status_code == 409, locked.text
+    assert locked.json()["error"]["code"] == "INVOICE_LINE_EDIT_LOCKED"
+    # 未挂单的存量票仍要独立验证专票税率。
+    db.load_history((invoice, {"related_order_id": None, "related_order_type": None}))
+    response = client.put(url, json={"tax_rate": "0.06"}, headers=headers())
 
     assert response.status_code == 422, response.text
     assert response.json()["error"]["code"] == "VAT_INVOICE_RATE_UNSUPPORTED"

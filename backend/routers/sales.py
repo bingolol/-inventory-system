@@ -18,6 +18,7 @@ import schemas, crud
 from commands.base import dispatch
 from routers._commands import write_transaction
 from commands.orders import (
+    DeleteOrder, can_edit_order,
     CancelOrder, RestoreOrder,
     UpdateOrderItems, sale_edit_options,
     UpdateOrderFields, ReturnOrder,
@@ -31,7 +32,7 @@ from operation_result import OperationResult, EntityType, OperationType
 router = APIRouter()
 
 
-def _build_sale_out(order, invoiced: bool = False):
+def _build_sale_out(db, order, invoiced: bool = False):
     items = []
     for item in order.items:
         items.append(schemas.SaleItemOut(
@@ -47,6 +48,7 @@ def _build_sale_out(order, invoiced: bool = False):
         ))
     return schemas.SaleOrderOut(
         id=order.id,
+        can_edit=can_edit_order(db, order),
         order_no=order.order_no,
         customer_id=order.customer_id,
         customer_name=order.customer.name if order.customer else "散客",
@@ -76,7 +78,7 @@ def list_sales(pag: Pagination = Depends(), date_range: DateRange = Depends(), s
     invoiced_ids = bulk_has_invoice(db, account_id, EntityType.SALE_ORDER.value, [o.id for o in orders])
     result = []
     for order in orders:
-        result.append(_build_sale_out(order, invoiced=(order.id in invoiced_ids)))
+        result.append(_build_sale_out(db, order, invoiced=(order.id in invoiced_ids)))
     return schemas.SaleOrderListResponse(
         total=total, items=result,
         summary=schemas.OrderListSummary(total_price=total_price_sum.quantize(Q2, rounding=ROUND_HALF_UP)),
@@ -162,7 +164,7 @@ def get_sale(sale_id: int, account_id: int = Depends(get_account_id), db: Sessio
     order = crud.get_sale_order(db, account_id, sale_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": sale_id})
-    return _build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id))
+    return _build_sale_out(db, order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id))
 
 
 @router.get("/{sale_id}/edit", response_model=schemas.SaleOrderEditOut)
@@ -171,7 +173,7 @@ def get_sale_for_edit(sale_id: int, account_id: int = Depends(get_account_id), d
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": sale_id})
     invoiced = linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)
-    return {**_build_sale_out(order, invoiced=invoiced).model_dump(), **sale_edit_options(db, order)}
+    return {**_build_sale_out(db, order, invoiced=invoiced).model_dump(), **sale_edit_options(db, order)}
 
 
 @router.put("/{sale_id}")
@@ -180,6 +182,10 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
         try:
             order = None
             has_items = data.items is not None
+            if (data.items == [] or data.status == OrderStatus.CANCELLED) and data.model_dump(
+                    exclude_none=True, exclude={"status", "items", "cash_handling"}):
+                raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
+                                    data={"status": "删除", "action": "同时修改单据"})
 
             if not has_items and data.total_price is not None:
                 raise BusinessError(code=ErrorCode.SALE_TOTAL_LOCK_UNSUPPORTED)
@@ -193,7 +199,7 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
                     operator=operator,
                     order_id=sale_id,
                     items=items_dicts,
-                    status=data.status if items_dicts else None,
+                    status=data.status,
                     total_price=data.total_price,
                     cash_handling=data.cash_handling or OrderCancelCashHandling.REJECT,
                 )
@@ -217,12 +223,14 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
                 elif data.status == OrderStatus.COMPLETED and current.status == OrderStatus.CANCELLED:
                     dispatch(RestoreOrder(order_type="sale", account_id=account_id, operator=operator, order_id=sale_id), db)
 
-            # 普通字段不处理状态切换。
+            # 变更草稿状态也必须经过命令层。
             field_kwargs = {}
             for k in ('customer_id', 'payment_status', 'notes', 'image_url'):
                 v = getattr(data, k, None)
                 if v is not None:
                     field_kwargs[k] = v
+            if not has_items and data.status is not None and data.status != OrderStatus.CANCELLED:
+                field_kwargs["status"] = data.status
             if field_kwargs:
                 dispatch(UpdateOrderFields(
                     order_type="sale",
@@ -248,7 +256,7 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
         entity_id=order.id,
         summary=f"销售单 {order.order_no} 更新成功",
         ai_hint="销售单已更新。",
-        data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump(),
+        data=_build_sale_out(db, order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump(),
     changes={}, success=True)
     return result.to_dict()
 
@@ -290,8 +298,9 @@ def cancel_sale(
         entity_id=order.id,
         summary=f"销售单 {order.order_no} 已取消（冲红凭证+回退库存{refund_note}）",
         ai_hint="销售单已取消，关联凭证和库存已冲红/回退，记录保留以备审计。",
-        data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump(),
-    changes={}, success=True)
+        data=_build_sale_out(db, order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump(),
+        changes={}, success=True,
+    )
     return result.to_dict()
 
 
@@ -324,7 +333,7 @@ def confirm_suspended_sale(
         entity_id=order.id,
         summary=f"销售单 {order.order_no} 挂起到期确认完成",
         ai_hint="挂起单据已按原业务日期入账；库存与销售凭证已补记。",
-        data=_build_sale_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump(),
+        data=_build_sale_out(db, order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)).model_dump(),
     changes={}, success=True)
     return result.to_dict()
 
@@ -364,7 +373,7 @@ def return_sale(
 
     tax_info = getattr(order, "return_tax_info", {})
     data = _build_sale_out(
-        order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)
+        db, order, invoiced=linkage_has_invoice(db, account_id, EntityType.SALE_ORDER.value, order.id)
     ).model_dump()
     data["return_tax_info"] = tax_info
     pending_hint = (
@@ -387,14 +396,17 @@ def return_sale(
 
 @router.delete("/{sale_id}")
 def delete_sale(sale_id: int, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    """销售单不允许物理删除：取消走 POST /api/sales/{id}/cancel（保留审计轨迹+冲红凭证库存）。
-
-    本路由平时被只读中间件拦下（READONLY_DATA 403），函数体不执行；
-    这条引导性 raise 是中间件被绕过时的兜底，不静默删账。
-    """
-    raise BusinessError(
-        code=ErrorCode.VALIDATION_ERROR,
-        data={"details": "销售单不支持物理删除，请使用 POST /api/sales/{sale_id}/cancel 取消"
-                         "（保留审计轨迹+冲红凭证库存）"},
-        ai_instruction="STOP_RETRYING. 销售单不允许物理删除，请使用取消接口。",
-    )
+    """只删除没有任何业务记录的草稿。其他单据保留历史。"""
+    order = crud.get_sale_order(db, account_id, sale_id)
+    if order is None or order.status != OrderStatus.PENDING:
+        raise BusinessError(
+            code=ErrorCode.READONLY_DATA,
+            data={"details": "只允许直接删除未入账草稿。已生效销售单请通过取消操作删除并保留原单。"},
+            ai_instruction="STOP_RETRYING. 不能物理删除此单，已生效单据请走取消入口。",
+        )
+    dispatch(DeleteOrder(order_type="sale", account_id=account_id, operator=operator,
+                         order_id=sale_id), db)
+    return OperationResult(
+        operation=OperationType.DELETE, entity_type=EntityType.SALE_ORDER, entity_id=sale_id,
+        summary="销售草稿已删除", ai_hint="未发生业务的销售草稿已删除。", data={}, changes={}, success=True,
+    ).to_dict()

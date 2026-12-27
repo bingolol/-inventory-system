@@ -134,13 +134,14 @@ def _related_text(item: dict) -> str:
     )
 
 
-def _raise_cancel_blocked(order, order_type: str, kind_label: str, related: list) -> None:
+def _raise_cancel_blocked(order, order_type: str, kind_label: str, related: list,
+                          *, order_no: str | None = None) -> None:
     raise BusinessError(
         code=ErrorCode.ORDER_HAS_ACTIVE_CASH_RECORDS,
         data={
             "order_type": order_type,
             "order_id": order.id,
-            "order_no": order.order_no,
+            "order_no": order.order_no if order_no is None else order_no,
             "kind_label": kind_label,
             "count": len(related),
             "related": related,
@@ -344,6 +345,33 @@ def require_order_cancel_cash_handling(value) -> str:
             )},
         )
     return value
+
+
+def reverse_expense_payments(db, account_id: int, expense, cash_handling: str) -> list[int]:
+    """仅联动直接付款。调用方已拦截涉及其他费用的分摊付款。"""
+    from commands.reversal_ops import reverse_single_payment
+    from services.payable_status import active_payments_for_expense
+
+    handling = require_order_cancel_cash_handling(cash_handling)
+    related = active_payments_for_expense(db, account_id, expense.id)
+    if not related:
+        return []
+    if handling != OrderCancelCashHandling.REFUND:
+        _raise_cancel_blocked(expense, "费用单", "付款", related, order_no=f"#{expense.id}")
+
+    ids = [item["id"] for item in related]
+    payments = db.query(models.Payment).filter(
+        models.Payment.account_id == account_id, models.Payment.id.in_(ids),
+    ).all()
+    ensure_cash_reversal_periods_open(db, account_id, payments, "付款", "payment_date_l1")
+    if len(payments) != len(ids):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "关联付款已变化，请刷新费用列表后重新操作"})
+    for payment_id in ids:
+        if reverse_single_payment(db, account_id, payment_id) is None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": f"付款 #{payment_id} 无法冲销，费用未删除"})
+    return ids
 
 
 def _active_cash_records(db, account_id: int, order, order_kind: str):

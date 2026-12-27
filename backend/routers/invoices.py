@@ -127,8 +127,11 @@ if not os.path.exists(PDF_DIR):
 def _invoice_to_out(inv: Invoice, db: Session = None) -> InvoiceOut:
     """Invoice ORM 对象 → InvoiceOut 响应模型"""
     summary = invoice_red_summary(db, inv) if db is not None else {}
+    from crud.invoice_linkage import invoice_edit_available
     return InvoiceOut(
         id=inv.id,
+        can_edit=invoice_edit_available(db, inv),
+        is_reversed=inv.is_reversed,
         invoice_no=inv.invoice_no,
         invoice_code=inv.invoice_code or "",
         direction=inv.direction,

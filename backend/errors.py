@@ -51,6 +51,7 @@ class ErrorCode(str, Enum):
     SALE_CUSTOMER_LOCKED = "SALE_CUSTOMER_LOCKED"
     SALE_TOTAL_LOCK_UNSUPPORTED = "SALE_TOTAL_LOCK_UNSUPPORTED"
     PURCHASE_SUPPLIER_LOCKED = "PURCHASE_SUPPLIER_LOCKED"
+    ORDER_NOT_EDITABLE = "ORDER_NOT_EDITABLE"
     ORDER_INVALID_STATE = "ORDER_INVALID_STATE"
     ORDER_EMPTY_ITEMS = "ORDER_EMPTY_ITEMS"
     # 已发生业务的单据禁止硬删除，必须作废/红冲
@@ -459,7 +460,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.SALE_EDIT_STATUS_CONFLICT: (
         422, ActionType.USER_INPUT,
-        "销售单 {order_no} 修改明细时不能同时切换订单状态，请单独取消或恢复。",
+        "销售单 {order_no} 修改明细时不能同时切换订单状态，请单独删除，录错后重新录入。",
         "STOP_RETRYING. 明细和状态必须分别操作。",
     ),
     ErrorCode.SALE_EDIT_HAS_RETURNS: (
@@ -474,7 +475,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.SALE_CUSTOMER_LOCKED: (
         422, ActionType.USER_INPUT,
-        "销售单 {order_no} 已入账或存在关联业务，不能直接更换客户，请核对原单和往来记录。",
+        "销售单 {order_no} 已入账或存在关联业务，不能直接更换客户，如录错请删除后重新录入。",
         "STOP_RETRYING. 请保留原客户及关联记录。",
     ),
     ErrorCode.SALE_TOTAL_LOCK_UNSUPPORTED: (
@@ -484,8 +485,13 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.PURCHASE_SUPPLIER_LOCKED: (
         422, ActionType.USER_INPUT,
-        "采购单 {order_no} 已入账或存在关联业务，不能直接更换供应商，请核对原单和往来记录。",
+        "采购单 {order_no} 已入账或存在关联业务，不能直接更换供应商，如录错请删除后重新录入。",
         "STOP_RETRYING. 请保留原供应商及关联记录。",
+    ),
+    ErrorCode.ORDER_NOT_EDITABLE: (
+        409, ActionType.USER_INPUT,
+        "单据 {order_no} 已锁定，仅无关联的草稿允许修改。录入有误请删除后重新录入，已删除的单据只能查看。",
+        "STOP_RETRYING. 禁止修改或恢复原单，需由用户确认删除后重新录入。"
     ),
     ErrorCode.ORDER_INVALID_STATE: (
         409, ActionType.USER_SELECT,
@@ -604,8 +610,8 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ),
     ErrorCode.INVOICE_LINE_EDIT_LOCKED: (
         409, ActionType.USER_INPUT,
-        "发票 {invoice_no} 已入账或已冲红，行明细不可直接更正；请先冲红原发票后重新录入。",
-        "STOP_RETRYING. 不允许改写已过账或已冲红发票的行金额；保留审计轨迹，先冲红再重录。"
+        "发票 {invoice_no} 已确认，不能改写票面、关联单据或明细。请按冲红流程更正后重新录入。",
+        "STOP_RETRYING. 已确认发票只读，保留审计记录，按冲红流程更正。"
     ),
     ErrorCode.RED_INVOICE_LINE_LINK_REQUIRED: (
         422, ActionType.USER_INPUT,

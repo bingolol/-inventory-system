@@ -99,17 +99,6 @@ class FixedAssetEngine(BaseAssetEngine):
         raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND,
                             data={"asset_id": asset_id})
 
-    def _clear_invoice_links(self, asset_id: int) -> None:
-        """清空关联发票对本资产的引用（related_order_id/type 置空，发票保留）"""
-        invoices = self.db.query(models.Invoice).filter(
-            models.Invoice.related_order_id == asset_id,
-            models.Invoice.related_order_type == EntityType.FIXED_ASSET.value,
-            models.Invoice.account_id == self.account_id,
-        ).all()
-        for inv in invoices:
-            inv.related_order_id = None
-            inv.related_order_type = None
-
     # 折旧起始期间由资产启用日期决定
     @reads(FixedAsset.start_date_l1)
     def _date_rule_ok(self, asset, period: str) -> bool:
@@ -162,10 +151,7 @@ class FixedAssetEngine(BaseAssetEngine):
         asset.status = "报废"
         self.db.flush()
 
-        # 处置即清开发票关联：资产退出后原引用悬空，引用清空、发票保留可查。
-        # 处置是资产退出的唯一入口，清关联只在这里发生。
-        self._clear_invoice_links(asset_id)
-
+        # 处置保留原始购入发票的资产关联，历史仍可按原单回查。
         original = Decimal(str(asset.original_value_l1))
         accumulated = Decimal(str(asset.accumulated_depreciation_l4))
         net_value = original - accumulated

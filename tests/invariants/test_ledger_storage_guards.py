@@ -12,6 +12,7 @@ from migrations.immutable_triggers import (
     _immutable_delete_triggers, _immutable_update_triggers, _row_constraint_triggers,
 )
 from migrations.immutable_triggers import run as run_immutable_triggers
+from posted_document_guards import posted_document_triggers
 
 
 @pytest.fixture(scope="function")
@@ -212,7 +213,7 @@ class TestGuardCompleteness:
     钉的是「声明了什么就必须装上什么」——声明变更（增删触发器）而安装没跟上时这里红。
     它不负责拦「测试或脚本里把触发器摘掉」：安装是幂等的 DROP+CREATE，重装会把集合补回，
     所以摘防线不会让本用例变红。摘防线的静态拦截由 G-51 判据负责（射程 tests/ 与 scripts/，
-    要求摘除在同一函数内配对恢复）。期望集取自声明（三个 builder），不写数量字面量。
+    要求摘除在同一函数内配对恢复）。期望集取自声明（各个 builder），不写数量字面量。
     """
 
     def _installed_names(self, db):
@@ -222,7 +223,8 @@ class TestGuardCompleteness:
     def test_installed_trigger_set_matches_declaration(self, db):
         run_immutable_triggers(db.bind)
         declared = {name for name, _ in (
-            _immutable_update_triggers() + _immutable_delete_triggers() + _row_constraint_triggers())}
+            _immutable_update_triggers() + _immutable_delete_triggers() + _row_constraint_triggers()
+            + list(posted_document_triggers()))}
         assert declared == self._installed_names(db)
 
     def test_declaration_is_not_empty(self, db):
@@ -230,6 +232,7 @@ class TestGuardCompleteness:
         assert len(_immutable_update_triggers()) > 0
         assert len(_immutable_delete_triggers()) > 0
         assert len(_row_constraint_triggers()) > 0
+        assert list(posted_document_triggers())
 
     @pytest.mark.parametrize("dropped", [
         pytest.param("trg_immutable_stock_moves", id="摘 UPDATE 族成员"),
@@ -244,7 +247,7 @@ class TestGuardCompleteness:
         run_immutable_triggers(db.bind)
         declared = {name for name, _ in (
             _immutable_update_triggers() + _immutable_delete_triggers()
-            + _row_constraint_triggers())}
+            + _row_constraint_triggers() + list(posted_document_triggers()))}
 
         db.execute(text(f"DROP TRIGGER IF EXISTS {dropped}"))
         after_drop = self._installed_names(db)

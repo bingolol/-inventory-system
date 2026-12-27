@@ -160,8 +160,8 @@ class Test删除个人流水预演:
             models.PersonalTransaction.id == tx_id).first() is not None, "预演不得删除"
 
 
-class Test费用更新只改说明与图片:
-    def test_只改说明成功(self, mcp):
+class Test已入账费用只读:
+    def test_只改说明也被拒(self, mcp):
         tools, db = mcp
         created = tools.create_expense({
             "category": "办公用品", "functional_category": "管理费用",
@@ -171,14 +171,15 @@ class Test费用更新只改说明与图片:
         })
         expense_id = created["result"]["entity_id"]
 
-        updated = tools.update_expense({
-            "expense_id": expense_id, "description": "虚构：改后的说明",
-        })
-        assert updated["ok"] is True, updated
+        with pytest.raises(BusinessError) as blocked:
+            tools.update_expense({
+                "expense_id": expense_id, "description": "虚构：改后的说明",
+            })
+        assert blocked.value.code == ErrorCode.READONLY_DATA
 
         db.expire_all()
         row = db.query(models.Expense).filter(models.Expense.id == expense_id).first()
-        assert row.description == "虚构：改后的说明"
+        assert row.description == "虚构：原说明"
 
     def test_改金额被拒绝(self, mcp):
         """金额已进凭证，原地改会让台账与总账分家：必须拒绝。"""
@@ -196,7 +197,7 @@ class Test费用更新只改说明与图片:
         # 契约层 extra=forbid 直接拒绝未知字段
         assert blocked.value.code == ErrorCode.VALIDATION_ERROR
 
-    def test_原样回传未改的进凭证字段不算修改(self, mcp):
+    def test_全量回传改说明被拒(self, mcp):
         """网页编辑弹窗会回传全量表单：与现值相同的进凭证字段必须被剔掉。"""
         tools, _ = mcp
         created = tools.create_expense({
@@ -207,16 +208,17 @@ class Test费用更新只改说明与图片:
         })
         expense_id = created["result"]["entity_id"]
 
-        updated = tools.update_expense({
-            "expense_id": expense_id,
-            "description": "虚构：只改说明",
-            "amount": "50.00",
-            "category": "办公用品",
-            "functional_category": "管理费用",
-            "expense_date": "2026-06-22",
-            "payment_method": "company",
-        })
-        assert updated["ok"] is True, updated
+        with pytest.raises(BusinessError) as blocked:
+            tools.update_expense({
+                "expense_id": expense_id,
+                "description": "虚构：只改说明",
+                "amount": "50.00",
+                "category": "办公用品",
+                "functional_category": "管理费用",
+                "expense_date": "2026-06-22",
+                "payment_method": "company",
+            })
+        assert blocked.value.code == ErrorCode.READONLY_DATA
 
 
 class Test固定资产:

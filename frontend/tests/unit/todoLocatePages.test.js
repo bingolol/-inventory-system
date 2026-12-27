@@ -213,6 +213,38 @@ describe('发票待办定位（?invoice_no=&direction=in）', () => {
 })
 
 describe('固定资产待办定位（?asset=&period=）', () => {
+  it('处置和已冲红资产只读，编辑资产资料不能覆盖入账字段', async () => {
+    fixedAssetsApi.getFixedAssets.mockResolvedValue({
+      items: [assetRow(), assetRow({ id: 2, status: '报废' }), assetRow({ id: 3, status: '已冲红' })],
+      total: 3,
+    })
+    const wrapper = await mountWithRoute(FixedAssetsTab, {
+      query: { asset: '1' },
+      stubs: { AccountingTip: true },
+    })
+    await flushPromises()
+    const rows = wrapper.findAll('.el-table__row')
+    expect(rows).toHaveLength(3)
+    expect(rows[1].text()).not.toMatch(/处置|编辑|计提折旧/)
+    expect(rows[2].text()).not.toMatch(/处置|编辑|计提折旧/)
+    await rows[0].findAll('button').find(btn => btn.text() === '编辑').trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('.el-dialog')
+    expect(dialog.text()).not.toContain('付款方式')
+    for (const field of ['原值', '开始折旧日', '累计折旧', '状态']) {
+      const block = dialog.findAll('.fa-field').find(item => item.get('.fa-label').text() === field)
+      expect(block.get('input').element.disabled).toBe(true)
+    }
+    await dialog.get('input[placeholder="如 办公电脑"]').setValue('电脑设备')
+    await dialog.findAll('button').find(btn => btn.text().replace(/\s/g, '') === '保存').trigger('click')
+    await flushPromises()
+    expect(fixedAssetsApi.updateFixedAsset).toHaveBeenCalledWith(1, {
+      asset_code: 'FA-001', name: '电脑设备', category: '电子设备',
+      salvage_rate: 0.05, useful_life: 36, depreciation_method: '年限平均法',
+    })
+    wrapper.unmount()
+  })
+
   it('period 预选折旧期间，命中的资产行加 row-focus 高亮', async () => {
     fixedAssetsApi.getFixedAssets.mockResolvedValue({
       items: [

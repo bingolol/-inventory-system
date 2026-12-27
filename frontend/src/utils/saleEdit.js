@@ -30,7 +30,7 @@ export function saleEditPatch(form) {
     if (form[key] !== original[key]) patch[key] = form[key]
   }
   if (form.lockReason) return patch
-  if (!items.length) throw new Error('请保留至少一行商品。整单作废请使用取消操作。')
+  if (!items.length) throw new Error('请保留至少一行商品。整单作废请回到列表选择删除。')
   const changed = items.length !== original.items.length || items.some((row, index) =>
     ['product_id', 'quantity', 'gross_unit_price'].some(key => row[key] !== original.items[index][key]))
   if (!changed && form.tax_rate == null) return patch

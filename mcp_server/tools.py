@@ -6994,10 +6994,7 @@ def update_customer(arguments: dict) -> dict:
     return tool_spec.run(UPDATE_CUSTOMER, arguments)
 
 
-UPDATE_EXPENSE_HINT = (
-    "只有说明与图片可改：金额/类别/功能分类/业务日期/付款方式已进总账凭证，"
-    "改这些必须「冲红原费用 + 按正确值重新登记」，不能原地改。"
-)
+UPDATE_EXPENSE_HINT = "费用单已入账，说明、图片与原始字段均只读。录错请用 reverse_expense 冲红后重新登记。"
 
 
 def _update_expense_prepare(arguments: dict) -> dict:
@@ -7036,7 +7033,7 @@ UPDATE_EXPENSE = tool_spec.WriteTool(
 
 
 def update_expense(arguments: dict) -> dict:
-    """更新费用：只允许改不进凭证的字段（说明、图片）。"""
+    """费用单只读，更新请求由命令层拒绝。"""
     return tool_spec.run(UPDATE_EXPENSE, arguments)
 
 
@@ -7157,10 +7154,7 @@ def delete_customer(arguments: dict) -> dict:
     return tool_spec.run(DELETE_CUSTOMER, arguments)
 
 
-DELETE_EXPENSE_HINT = (
-    "已过账的费用不能直接删除，必须用 reverse_expense 冲红（保留审计轨迹）；"
-    "本工具只适用于尚未过账的误录入。"
-)
+DELETE_EXPENSE_HINT = "费用单和冲红记录不能物理删除。录错请用 reverse_expense 冲红后重新登记。"
 
 
 def _delete_expense_prepare(arguments: dict) -> dict:
@@ -7240,7 +7234,7 @@ def delete_personal_txn(arguments: dict) -> dict:
 
 
 UPDATE_FIXED_ASSET_HINT = (
-    "更新资产卡片：原值/寿命/残值率/折旧方法改动只影响后续月份计提，"
+    "资产原值、启用日期和处置状态只读。寿命、残值率、折旧方法改动只影响后续月份计提，"
     "已计提月份的折旧不追溯重算。累计折旧是派生字段，不能手改——"
     "要改历史折旧先红冲该月折旧再重新计提。"
     "类别按「与存量不同才判」校验，历史自由文本可原样送回。"
@@ -10480,11 +10474,7 @@ TOOL_TEMPLATES += [
     {
         'name': 'update_expense',
         'description': (
-            "更新费用单：只允许改不进凭证的字段（说明、图片）。"
-            "与网页 PUT /api/expenses/{id} 是同一个命令入口。"
-            "金额、类别、功能分类、业务日期、付款方式一旦真的改值就拒绝——"
-            "这些字段已进总账凭证，更正必须走「reverse_expense 冲红原费用 + 按正确值重新登记」。"
-            "原样回传未改动的进凭证字段不会被当成修改（与网页编辑弹窗同口径）。"
+            UPDATE_EXPENSE_HINT
         ),
         'inputSchema': _project_input_schema(
             _project_model_from("schemas.expense", "ExpenseUpdate"),
@@ -10526,9 +10516,7 @@ TOOL_TEMPLATES += [
     {
         'name': 'delete_expense',
         'description': (
-            "删除费用单。与网页 DELETE /api/expenses/{id} 是同一个命令入口。"
-            "已过账的费用不能直接删除，必须用 reverse_expense 冲红（保留审计轨迹）；"
-            "本工具只适用于尚未过账的误录入。本工具没有确认闸，调用前必须与用户核对。"
+            DELETE_EXPENSE_HINT
         ),
         'inputSchema': _advance_id_only_schema(("expense_id", "费用单")),
     },
@@ -10546,7 +10534,7 @@ TOOL_TEMPLATES += [
         'name': 'update_fixed_asset',
         'description': (
             "更新固定资产卡片。与网页 PUT /api/fixed-assets/{id} 是同一个命令入口。"
-            "原值/使用寿命/残值率改动会改变后续折旧计算，已计提月份的折旧不追溯重算。"
+            "原值和启用日期只读。使用寿命和残值率改动会改变后续折旧计算，已计提月份的折旧不追溯重算。"
             "类别按「与存量不同才判」校验，历史自由文本可原样送回。"
             "固定资产不允许物理删除，退出走 dispose_fixed_asset。"
         ),
@@ -10557,13 +10545,13 @@ TOOL_TEMPLATES += [
                 "asset_code": "资产编码；不传沿用原值",
                 "name": "资产名称；不传沿用原值",
                 "category": "资产类别；不传沿用原值（历史自由文本可原样送回）",
-                "original_value": "原值；改动会改变后续折旧计算",
+                "original_value": "购入原值只读",
                 "salvage_rate": "残值率（0-1）；改动会改变后续折旧计算",
                 "useful_life": "使用寿命（月）；改动会改变后续折旧计算",
                 "depreciation_method": "折旧方法（合法值取自 enums 真相源）",
-                "start_date": "开始折旧日期 YYYY-MM-DD",
+                "start_date": "开始折旧日期只读",
                 "accumulated_depreciation": "累计折旧（已计提月份的结果，不要手改）",
-                "status": "资产状态（合法值取自 enums 真相源）",
+                "status": "资产状态只读，退出走 dispose_fixed_asset",
             },
             description="参数定义来自后端固定资产更新模型；asset_id 是 HTTP 路径参数。",
         ),

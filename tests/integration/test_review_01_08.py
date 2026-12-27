@@ -62,18 +62,18 @@ def test_undeducted_asset_repeated_and_changed_invoice_updates_preserve_tax_trea
     assert executed['status'] == 'executed', executed
     asset_id = executed['result']['business_id']
     endpoint = f'/api/fixed-assets/{asset_id}/with-invoice'
-    for total, tax, move_count in [('113.00', '13.00', 1), ('226.00', '26.00', 3)]:
+    for total, tax in [('113.00', '13.00'), ('226.00', '26.00')]:
         response = client.put(endpoint, json={'original_value': total, 'tax_amount': tax}, headers=headers())
-        assert response.status_code == 200, response.text
-        assert Decimal(str(response.json()['asset']['original_value'])) == Decimal(total)
+        assert response.status_code == 403, response.text
+        assert response.json()["error"]["code"] == "READONLY_DATA"
         moves = client.get('/api/finance/journal/moves', headers=headers()).json()['items']
         asset_moves = [row for row in moves if row['source_model'] == 'fixed_asset_purchase' and row['source_id'] == asset_id]
-        assert len(asset_moves) == move_count
+        assert len(asset_moves) == 1
         latest = max((row for row in asset_moves if not row['is_reversal']), key=lambda row: row['id'])
         voucher = client.get(f"/api/finance/journal/moves/{latest['id']}", headers=headers()).json()
         assert voucher['date'][:10] == '2026-09-28'
         amounts = {line['account_code']: Decimal(str(line['debit'])) for line in voucher['lines']}
-        assert amounts['1601'] == Decimal(total)
+        assert amounts['1601'] == Decimal('113.00')
         assert '222102' not in amounts
 
 

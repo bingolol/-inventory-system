@@ -136,8 +136,7 @@ def _mispost_june_order(db, client):
     order_id, _product_id, original_customer = sale._create(client)
     order = db.get(SaleOrder, order_id)
     other_customer_id, _ = api_create_customer(client, _h())
-    order.customer_id = other_customer_id
-    db.commit()
+    db.load_history((order, {"customer_id": other_customer_id}))
     return order_id, original_customer, other_customer_id
 
 
@@ -153,12 +152,13 @@ def _july_sale_and_invoice_receipt(client, db, *, amount="1.00",
     if issue_date is not None or invalidate:
         db.expire_all()
         invoice = db.get(Invoice, invoice_id)
+        facts = {}
         if issue_date is not None:
-            invoice.issue_date_l1 = datetime.combine(
+            facts["issue_date_l1"] = datetime.combine(
                 date.fromisoformat(issue_date), datetime.min.time())
         if invalidate:
-            invoice.is_reversed = True
-        db.commit()
+            facts["is_reversed"] = True
+        db.load_history((invoice, facts))
     return order_id, customer_id, invoice_id
 
 
@@ -438,8 +438,7 @@ class TestInventoryTrace:
         order_id = result["business_id"]
         db.expire_all()
         order = db.get(PurchaseOrder, order_id)
-        order.input_tax_deducted_l1 = None
-        db.commit()
+        db.load_history((order, {"input_tax_deducted_l1": None}))
 
         june = _replay(client, "2026-06")
         june_item = next(
@@ -463,8 +462,7 @@ class TestInventoryTrace:
         # 但旧错仍在 → 历史结转并更新最后确认
         db.expire_all()
         order = db.get(PurchaseOrder, order_id)
-        order.input_tax_deducted_l1 = False
-        db.commit()
+        db.load_history((order, {"input_tax_deducted_l1": False}))
         august = _replay(client, "2026-08")
         august_item = next(
             row for row in august["months"][-1]["items"]
@@ -576,8 +574,7 @@ class TestInventoryTrace:
         result = _run_intake_business(client, intake_id, facts)
         db.expire_all()
         order = db.get(PurchaseOrder, result["business_id"])
-        order.input_tax_deducted_l1 = False
-        db.commit()
+        db.load_history((order, {"input_tax_deducted_l1": False}))
         # 无关手工凭证：借实收资本、贷存货 -20，使总账存货 200 与应有数 200 相符
         template = db.query(AccountMove).filter_by(source_type="purchase_order").first()
         move = AccountMove(

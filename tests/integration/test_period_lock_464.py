@@ -191,7 +191,7 @@ class TestClosedMonthRejectsCorrections:
 
 
 class TestClosedMonthBypassRoutes:
-    def test_closed_sale_empty_items_cancel_form_rejected_notes_allowed(self, client, db):
+    def test_closed_sale_empty_items_and_notes_rejected(self, client, db):
         order_id, _, _ = _create(client)
         _close(client, "2026-06")
         before = _snapshot(db)
@@ -204,7 +204,9 @@ class TestClosedMonthBypassRoutes:
         assert db.get(SaleOrder, order_id).status == "completed"
 
         notes = client.put(f"/api/sales/{order_id}", headers=_h(), json={"notes": "只改备注"})
-        assert notes.status_code == 200, notes.text
+        _assert_closed_rejected(notes, "修改订单状态")
+        db.expire_all()
+        assert _snapshot(db) == before
 
     def test_closed_purchase_edit_and_status_change_rejected(self, client, db):
         _seed_stock(client)
@@ -225,8 +227,7 @@ class TestClosedMonthBypassRoutes:
         assert _snapshot(db) == before
 
         order = db.get(PurchaseOrder, order_id)
-        order.status = "pending"
-        db.commit()
+        db.load_history((order, {"status": "pending"}))
         completed = client.put(f"/api/purchases/{order_id}", headers=_h(),
                                json={"status": "completed"})
         _assert_closed_rejected(completed, "修改订单状态")

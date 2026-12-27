@@ -120,12 +120,14 @@ class TestPurchaseStatusRoundTrip:
             ), db)
         db.rollback()
 
-        # 同状态更新是合法无操作：不能再入库、再过账
-        dispatch(UpdateOrderFields(
-            order_type="purchase", account_id=1, operator="user",
-            order_id=order.id, status="completed",
-        ), db)
-        db.commit()
+        # 状态重放也被拒绝，不得再入库或再次确认应付。
+        with pytest.raises(BusinessError) as exc:
+            dispatch(UpdateOrderFields(
+                order_type="purchase", account_id=1, operator="user",
+                order_id=order.id, status="completed",
+            ), db)
+        assert exc.value.code == ErrorCode.ORDER_NOT_EDITABLE
+        db.rollback()
         fresh = _assert_single_set(db, order, product)
         assert fresh.status == "completed"
 
@@ -155,7 +157,7 @@ class TestPurchaseStatusRoundTrip:
         ).count() == 0
 
     def test_cancelled_cannot_revert_to_pending(self, db):
-        """已取消单只能恢复为已完成，不能回到待处理。"""
+        """已删除单据不能回到待处理。"""
         product = make_product(db, 1, track_inventory=True, purchase_price=Decimal("50"))
         supplier = make_supplier(db, 1)
         order = _make_purchase(db, product, supplier)
@@ -178,8 +180,8 @@ class TestPurchaseStatusRoundTrip:
             forwards=1, reversals=1, payable=Decimal("0.00"))
         assert fresh.status == "cancelled"
 
-    def test_restore_keeps_single_active_set(self, db):
-        """合法往返 completed → cancelled → completed 只保留一套有效入库和应付。"""
+    def test_restore_blocked_after_reversal(self, db):
+        """已删除单据不可恢复，库存与应付保持冲回状态。"""
         product = make_product(db, 1, track_inventory=True, purchase_price=Decimal("50"))
         supplier = make_supplier(db, 1)
         order = _make_purchase(db, product, supplier)
@@ -193,13 +195,16 @@ class TestPurchaseStatusRoundTrip:
             db, order, product, qty=0, value=Decimal("0.00"),
             forwards=1, reversals=1, payable=Decimal("0.00"))
 
-        dispatch(RestoreOrder(
-            order_type="purchase", account_id=1, operator="user", order_id=order.id,
-        ), db)
-        db.commit()
+        with pytest.raises(BusinessError) as exc:
+            dispatch(RestoreOrder(
+                order_type="purchase", account_id=1, operator="user", order_id=order.id,
+            ), db)
+        assert exc.value.code == ErrorCode.ORDER_NOT_EDITABLE
+        db.rollback()
         fresh = _assert_single_set(
-            db, order, product, forwards=2, reversals=1, payable=Decimal("100.00"))
-        assert fresh.status == "completed"
+            db, order, product, qty=0, value=Decimal("0.00"),
+            forwards=1, reversals=1, payable=Decimal("0.00"))
+        assert fresh.status == "cancelled"
 
     def test_pending_order_can_still_complete_once(self, db):
         """反向用例：未过账的待处理单仍可置完成，且只入账一次。"""
@@ -235,11 +240,29 @@ class TestPurchaseStatusRoundTrip:
         """历史遗留：状态停在待处理但已有生效凭证的单，再置完成必须拒绝，不得二次入账。"""
         product = make_product(db, 1, track_inventory=True, purchase_price=Decimal("50"))
         supplier = make_supplier(db, 1)
-        order = _make_purchase(db, product, supplier)
+        from finance_orchestrator import FinanceOrchestrator
+
+        # 直接构造历史待处理单及其已生效的库存和凭证，保持已入账原单不可改写。
+        order = PurchaseOrder(
+            account_id=1, order_no="CG-468-PENDING-2", supplier_id=supplier.id,
+            purchase_date_l1=datetime(2026, 6, 18), total_price_l1=Decimal("100"),
+            tax_amount_l1=Decimal("0"), status="pending", order_type="retail",
+            payment_method="company", payment_status="unpaid", inventory_account_code_l3="1405",
+            items=[PurchaseItem(product_id=product.id, quantity_l1=2, unit_price_l1=Decimal("50"),
+                                tax_rate_l1=Decimal("0"), total_price_l1=Decimal("100"))],
+        )
+        db.add(order)
+        db.flush()
+        FinanceOrchestrator(db, 1).record_purchase_order_completed(order, "user")
         db.commit()
-        # 模拟旧缺陷留下的现场：库存与凭证仍生效，状态却被改回 pending
-        order.status = "pending"
-        db.commit()
+
+        with pytest.raises(BusinessError) as locked:
+            dispatch(UpdateOrderFields(
+                order_type="purchase", account_id=1, operator="user",
+                order_id=order.id, notes="尝试覆盖",
+            ), db)
+        assert locked.value.code == ErrorCode.ORDER_NOT_EDITABLE
+        db.rollback()
 
         with pytest.raises(BusinessError) as exc:
             dispatch(UpdateOrderFields(

@@ -14,6 +14,7 @@ from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.contract import AuditRecord, CommandContract, ValidationCheck
 from crud.base import log_op
 from engine_fixed_asset import FixedAssetEngine
+from enums import CLOSED_ASSET_STATUSES
 from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
 from lineage import derives, reads, writes
@@ -393,8 +394,7 @@ CARD_FIELD_COLUMNS = {
 DERIVED_FIELDS = {"accumulated_depreciation"}
 
 # 改这些字段会影响后续月份折旧额；已提月份不追溯重算
-DEPRECIATION_PARAMS = {"original_value", "salvage_rate", "useful_life",
-                       "depreciation_method", "start_date"}
+DEPRECIATION_PARAMS = {"salvage_rate", "useful_life", "depreciation_method"}
 
 
 def _require_known_card_fields(cmd: "UpdateFixedAsset", db: Any) -> None:
@@ -523,11 +523,9 @@ class UpdateFixedAsset(Command):
 class UpdateFixedAssetHandler(CommandHandler):
     # 只声明带层级后缀的真相源字段；asset_code/name/category/status 是没有层级
     # 后缀的描述性列，lineage 不接受声明（写它们不改变任何数字的来源）。
-    @writes(models.FixedAsset.original_value_l1)
     @writes(models.FixedAsset.salvage_rate_l3)
     @writes(models.FixedAsset.useful_life_l3)
     @writes(models.FixedAsset.depreciation_method_l3)
-    @writes(models.FixedAsset.start_date_l1)
     def handle(self, cmd: UpdateFixedAsset, db: Any) -> Any:
         changes = dict(cmd.changes or {})
         asset = db.query(models.FixedAsset).filter(
@@ -535,15 +533,16 @@ class UpdateFixedAssetHandler(CommandHandler):
             models.FixedAsset.account_id == cmd.account_id,
         ).one()
 
-        parsed_changes = dict(changes)
-        raw_start = parsed_changes.get("start_date")
-        if raw_start and not isinstance(raw_start, date):
-            parsed_changes["start_date"] = datetime.strptime(
-                str(raw_start), "%Y-%m-%d").date()
+        if set(changes) & {"original_value", "start_date", "status"} or asset.status in CLOSED_ASSET_STATUSES:
+            raise BusinessError(
+                code=ErrorCode.READONLY_DATA,
+                data={"details": "资产已入账，不能修改购入原值、启用日期或手改处置状态。退出请走处置流程。"},
+                ai_instruction="STOP_RETRYING. 原始购入事实和已退出资产不可改写。",
+            )
 
         # 记下改了什么（旧值 → 新值）；审计记录是这张卡变更的唯一痕迹
         notes = []
-        for field_name, value in parsed_changes.items():
+        for field_name, value in changes.items():
             column = CARD_FIELD_COLUMNS[field_name]
             before = getattr(asset, column)
             if str(before) == str(value):

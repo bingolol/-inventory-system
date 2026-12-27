@@ -157,8 +157,7 @@ class TestContinuousMonthsConsistency:
         order = db.get(SaleOrder, order_id)
         assert order is not None
         other_customer_id, _ = api_create_customer(client, _h())
-        order.customer_id = other_customer_id
-        db.commit()
+        db.load_history((order, {"customer_id": other_customer_id}))
 
         july_order_id, july_customer_id = linked._sale(
             client, "虚构七月客户" + uuid.uuid4().hex[:5])

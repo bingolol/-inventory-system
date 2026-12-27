@@ -68,13 +68,11 @@
         </el-table-column>
         <el-table-column label="操作" width="220" align="center">
           <template #default="{ row }">
-            <ActionColumn :actions="[
-              { key: 'edit', label: '编辑', type: 'primary' },
+            <ActionColumn v-if="!row.is_reversed" :actions="[
               { key: 'pay', label: '付款', type: 'danger', show: row.payment_status !== 'paid' },
-              { key: 'reverse', label: '冲红', type: 'danger', confirm: '确定冲红此费用？' }
+              { key: 'reverse', label: '删除（冲红）', type: 'danger', confirm: '确定删除这笔费用？系统会冲红凭证，原单保留在历史中。' }
             ]" @click="(key) => {
-              if (key === 'edit') editExpense(row)
-              else if (key === 'pay') openPaymentDialog(row)
+              if (key === 'pay') openPaymentDialog(row)
               else if (key === 'reverse') handleReverse(row)
             }" />
           </template>
@@ -94,10 +92,9 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="currentExpenseId?'编辑费用':'新增费用'" width="500px">
-      <FlowGuidance :title="currentExpenseId ? '更正这条费用' : '先核对费用事实'" check>
-        {{ currentExpenseId ? '核对日期、用途和金额。若要登记实际付款，请回到费用列表找到这条记录。'
-          : '公司账户方式先登记费用和应付，不从银行扣款；若实际由个人垫付，请填写真实垫付人。' }}
+    <el-dialog v-model="dialogVisible" title="新增费用" width="500px">
+      <FlowGuidance title="先核对费用事实" check>
+        公司账户方式先登记费用和应付，不从银行扣款；若实际由个人垫付，请填写真实垫付人。保存后不能修改，录错请冲红后重新录入。
       </FlowGuidance>
       <el-form :model="expenseForm" :rules="expenseRules" ref="expenseFormRef" label-width="0">
         <FormGroup title="费用信息" color="primary">
@@ -118,7 +115,7 @@
           <FormField label="描述"><el-input v-model="expenseForm.description" type="textarea" :rows="2" /></FormField>
         </FormGroup>
       </el-form>
-      <template #footer><el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" :loading="expenseSubmitting" @click="saveExpense">{{ currentExpenseId?'更新':'保存' }}</el-button></template>
+      <template #footer><el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" :loading="expenseSubmitting" @click="saveExpense">保存</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="paymentDialogVisible" title="费用付款" width="460px">
@@ -426,17 +423,15 @@ async function createExpenseWithConfirm(data) {
 
 const {
   dialogVisible,
-  editingId: currentExpenseId,
   form: expenseForm,
   formRef: expenseFormRef,
   submitting: expenseSubmitting,
   rules: expenseRules,
   openCreate: openCreateDialog,
-  openEdit: editExpense,
   save: saveExpense
 } = useCrudDialog({
   // 费用重复提交的确认出口：409 时让用户看过提示后带 confirm_duplicate_expense_id 重试
-  api: { create: createExpenseWithConfirm, update: expensesApi.updateExpense },
+  api: { create: createExpenseWithConfirm },
   createEmptyForm: () => ({
     category:'', functional_category:'管理费用', amount:0, expense_date:'', description:'',
     // payment_method / payment_status 自 T4 起必填。公司账户=贷 2202 应付，个人垫付=贷 2241
@@ -450,7 +445,7 @@ const {
     return {
       // 新建时生成幂等键：每次提交一个 request_id，后端同键只建一单；
       // 重复点击由 submitting 拦截，跨请求重试由 60 秒窗口与 409 确认出口兜底
-      ...(currentExpenseId.value ? {} : { request_id: newRequestId() }),
+      request_id: newRequestId(),
       category: f.category,
       functional_category: f.functional_category,
       amount: f.amount,
@@ -479,20 +474,29 @@ const {
       trigger: 'blur'
     }]
   },
-  mapEdit: (e) => ({
-    category:e.category, functional_category:e.functional_category||'管理费用', amount:e.amount,
-    expense_date:e.expense_date, description:e.description||'',
-    // 垫付费用创建即已付、不允许再改，能走到编辑的只有公司账户未付单
-    payment_method: e.payment_method || 'company', advancer_name: '', advance_date: ''
-  }),
   createText: '创建成功',
-  editText: '更新成功',
   onSuccess: () => reloadAll()
 })
 
 const handleReverse = async (row) => {
   try {
-    const res = await expensesApi.reverseExpense(row.id)
+    const accountId = accountStore.currentAccountId
+    const needsRefund = row.payment_method !== 'private_advance'
+      && (row.payment_status === 'paid' || row.payment_status === 'partial')
+    if (needsRefund) {
+      try {
+        await ElMessageBox.confirm(
+          `费用 #${row.id} 有付款记录。只有全部款项已实际退回，才能一并冲销。此操作不会向银行发起退款。`,
+          '确认退款情况',
+          { confirmButtonText: '已实际退款，一并冲销', cancelButtonText: '取消', type: 'warning' }
+        )
+      } catch (e) {
+        if (e === 'cancel' || e === 'close') return
+        throw e
+      }
+      if (accountId !== accountStore.currentAccountId) return
+    }
+    const res = await expensesApi.reverseExpense(row.id, needsRefund ? 'refund' : 'reject')
     const data = res?.data || {}
     const pending = data.pending_payments || []
     if (pending.length) {
@@ -504,7 +508,9 @@ const handleReverse = async (row) => {
         duration: 8000
       })
     } else {
-      ElMessage.success('费用已冲红')
+      ElMessage.success(data.reversed_payment_ids?.length
+        ? `费用已冲红，已一并冲销 ${data.reversed_payment_ids.length} 笔付款`
+        : '费用已冲红')
     }
     reloadAll()
   } catch (e) { handleError(e, { defaultMsg:'冲红失败' }) }

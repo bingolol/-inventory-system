@@ -117,19 +117,14 @@ test('删除期间资格资料按所属期与来源拆行，保留后仍读到�
   }
 })
 
-test('已在账发票的编辑不是红冲入口，选项维持真实金额输入模式', async ({ page }) => {
+test('已在账发票不能改写票面，开红票必须进入专用弹窗', async ({ page }) => {
   await page.goto('/invoices')
   const invoice = page.getByRole('row').filter({ hasText: /E2E-PAGE-OUT-/ }).first()
   await expect(invoice).toBeVisible()
-  const direct = invoice.getByRole('button', { name: '编辑', exact: true })
-  if (!await direct.count()) {
-    await invoice.getByRole('button', { name: '更多操作', exact: true }).click()
-    await page.getByRole('menuitem', { name: '编辑', exact: true }).click()
-  } else {
-    await direct.click()
-  }
-  const edit = page.getByRole('dialog', { name: '编辑发票', exact: true })
-  await expect(edit.getByTestId('invoice-data-next')).toContainText('专用红字入口')
-  await expect(edit.getByText('金额录入方式', { exact: true })).toBeVisible()
-  await expect(edit.getByRole('button', { name: '保存', exact: true })).toBeVisible()
+  await expect(invoice.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0)
+  await invoice.getByRole('button', { name: '开红票', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '红字发票录入', exact: true })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.red-summary')).toContainText('已入账红冲')
+  await expect(dialog.getByRole('button', { name: '保存红票', exact: true })).toBeVisible()
 })

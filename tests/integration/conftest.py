@@ -106,10 +106,52 @@ def _confirmed_by_default():
 def db():
     """返回当前测试的隔离数据库 session"""
     session = database.SessionLocal()
-    try:
-        yield session
-    finally:
-        session.close()
+    with contextlib.ExitStack() as snapshots:
+        def load_history(*documents):
+            """在另一份全新测试库中导入指定历史行，正式安装约束后才能交给业务接口。
+
+            只复制已提交的测试基线。历史错单作为初始数据插入，原库及其触发器始终不变。
+            """
+            from test_support.db_builder import make_temp_file_db
+            from sqlalchemy import inspect
+
+            assert database.SessionLocal is _TempSessionLocal
+            assert not (session.new or session.dirty or session.deleted)
+            changes = {}
+            for row, fields in documents:
+                table = row.__table__
+                assert fields is None or fields.keys() <= set(table.columns.keys())
+                changes[table.name, inspect(row).identity[0]] = fields
+            session.rollback()
+            target, _, cleanup = make_temp_file_db("legacy_documents_")
+            snapshots.callback(cleanup)
+            with session.bind.connect() as src, target.begin() as dest:
+                for table in Base.metadata.tables.values():
+                    rows = []
+                    for source in src.execute(table.select()).mappings():
+                        record = dict(source)
+                        key = table.name, record.get("id")
+                        if key in changes:
+                            values = changes.pop(key)
+                            if values is None:
+                                continue  # 本份历史账本从未包含该行
+                            record.update(values)
+                        rows.append(record)
+                    if rows:
+                        dest.execute(table.insert(), rows)
+            assert not changes, changes
+            database.run_schema_migrations(target)
+            database.verify_schema_matches_models(target)
+            _TempSessionLocal.configure(bind=target)
+            snapshots.callback(_TempSessionLocal.configure, bind=session.bind)
+            session.bind = target
+            session.expire_all()
+
+        session.load_history = load_history
+        try:
+            yield session
+        finally:
+            session.close()
 
 
 @pytest.fixture

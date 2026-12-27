@@ -13,7 +13,7 @@ from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_gen
 
 
 def _create_manual_invoice(client, *, tax_rate='0.13', net='100.00',
-                           tax='13.00', gross='113.00'):
+                           tax='13.00', gross='113.00', invoice_no=None):
     """造一张存量无订单蓝票供更新用例使用。
 
     # 建票 API 不再接受无订单的蓝字发票，而这几条用例验证的是存量数据的
@@ -25,7 +25,7 @@ def _create_manual_invoice(client, *, tax_rate='0.13', net='100.00',
     try:
         invoice = Invoice(
             account_id=get_account_id(),
-            invoice_no=f'UPD-{uuid.uuid4().hex[:10]}',
+            invoice_no=invoice_no if invoice_no is not None else f'UPD-{uuid.uuid4().hex[:10]}',
             direction='in', invoice_type='ordinary',
             tax_rate_l1=Decimal(tax_rate) if tax_rate else None,
             amount_without_tax_l1=Decimal(net),

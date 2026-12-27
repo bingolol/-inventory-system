@@ -6,6 +6,14 @@ import { buildOrderPayload } from '../../src/constants/terminology'
 const items = [{ product_id: 1, quantity: 12, unit_price: 100, tax_rate: 0.13 }]
 const form = { has_invoice: true, notes: '', payment_status: 'unpaid' }
 
+it('采购草稿只提交允许修改的字段，税率保留在明细行', () => {
+  const payload = buildOrderPayload({
+    orderType: 'purchase', includeDate: false, partnerId: 2, items,
+    form: { ...form, tax_rate: 0.03, payment_method: 'company' },
+  })
+  expect(payload).toEqual({ supplier_id: 2, payment_method: 'company', notes: '', items })
+})
+
 describe('销售单编辑的自定义金额', () => {
   it('未填写自定义金额：请求体不含 total_price（自动计算）', () => {
     const payload = buildOrderPayload({

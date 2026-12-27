@@ -330,9 +330,7 @@ def test_revenue_invoice_facts_cover_red_voucher_lines(client, db):
 
     # 生产红票创建不带订单关联（related_order_* 为空，不进 facts 查询集合）；
     # 本用例钉覆盖定位的反查键，补上关联模拟带关联的红票。
-    red.related_order_type = 'sale_order'
-    red.related_order_id = order_id
-    db.commit()
+    db.load_history((red, {"related_order_type": "sale_order", "related_order_id": order_id}))
     db.expire_all()
 
     from crud.finance._snapshot import LedgerSnapshot

@@ -103,8 +103,7 @@ def _july_purchase_missing_deduction(client, db):
     order_id = result["business_id"]
     db.expire_all()
     order = db.get(PurchaseOrder, order_id)
-    order.input_tax_deducted_l1 = None
-    db.commit()
+    db.load_history((order, {"input_tax_deducted_l1": None}))
 
 
 class TestCustomerMispostingAcrossMonths:
@@ -114,8 +113,7 @@ class TestCustomerMispostingAcrossMonths:
         assert order is not None
         # 仅模拟历史错单：订单改挂客户乙，6 月凭证仍挂客户甲。
         other_customer_id, _ = api_create_customer(client, _h())
-        order.customer_id = other_customer_id
-        db.commit()
+        db.load_history((order, {"customer_id": other_customer_id}))
 
         # 7 月丙客户另一笔销售，收款 1 元挂在该笔销项发票上。
         july_order_id, july_customer_id = linked._sale(

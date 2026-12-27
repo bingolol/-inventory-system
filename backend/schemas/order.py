@@ -82,6 +82,8 @@ class PurchaseOrderCreate(BaseModel):
 
 
 class PurchaseOrderUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
     supplier_id: Optional[int] = None
     payment_method: Optional[str] = Field(None, pattern=PAYMENT_METHOD_PATTERN)
     payment_status: Optional[str] = Field(None, pattern=PAYMENT_STATUS_PATTERN)
@@ -97,6 +99,7 @@ class PurchaseOrderUpdate(BaseModel):
 
 class PurchaseOrderOut(BaseModel):
     id: int
+    can_edit: bool
     order_no: Optional[str] = None
     supplier_id: Optional[int] = None
     supplier_name: Optional[str] = None
@@ -271,6 +274,8 @@ class SaleOrderCreate(BaseModel):
 
 
 class SaleOrderUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
     customer_id: Optional[int] = None
     payment_status: Optional[str] = Field(None, pattern=PAYMENT_STATUS_PATTERN)
     status: Optional[str] = Field(None, pattern=ORDER_STATUS_PATTERN)
@@ -284,6 +289,7 @@ class SaleOrderUpdate(BaseModel):
 
 class SaleOrderOut(BaseModel):
     id: int
+    can_edit: bool
     order_no: Optional[str] = None
     customer_id: Optional[int] = None
     customer_name: Optional[str] = None

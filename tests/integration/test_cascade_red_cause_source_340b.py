@@ -64,7 +64,7 @@ def _make_completed_sale_order(db, order_id, quantity=10):
     sale_order = SaleOrder(
         id=order_id, account_id=ACCOUNT_ID, order_no=f"SO-340B-{order_id}",
         customer_id=1, order_type=OrderType.RETAIL,
-        payment_status=PaymentStatus.UNPAID, status=OrderStatus.COMPLETED,
+        payment_status=PaymentStatus.UNPAID, status=OrderStatus.PENDING,
         total_price_l1=Decimal("2020"), tax_amount_l1=Decimal("20"),
         sale_date_l1=datetime(2026, 6, 15),
     )
@@ -77,6 +77,8 @@ def _make_completed_sale_order(db, order_id, quantity=10):
     )
     sale_item.set_calculated_cost(Decimal("100"))
     db.add(sale_item)
+    db.flush()
+    sale_order.status = OrderStatus.COMPLETED
     db.commit()
 
     FinanceEngine(db, account_id=ACCOUNT_ID).record_sale(sale_order)
@@ -85,8 +87,7 @@ def _make_completed_sale_order(db, order_id, quantity=10):
         source_type="sale_order", source_id=order_id,
         move_date=datetime(2026, 6, 15),
     )
-    sale_item.set_calculated_cost(unit_cost)
-    db.flush()
+    assert sale_item.unit_cost_l2 == unit_cost
     return sale_order
 
 

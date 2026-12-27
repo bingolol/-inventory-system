@@ -305,23 +305,13 @@ class TestClosedPeriodSupplementGuard:
 
 
 class TestUpdatePathSupplierGuard:
-    """round2 P2/发现6：update 路径的供应商一致守卫按「变化才重核」。
-
-    修复前的两种错误：供应商主数据改名后，已合法关联发票携带 related_order_id 的任何
-    PUT 都被 422 误拒；已 link 发票单独 PUT 改 counterparty_name 完全绕开重核，
-    错配关系可经 PATCH 建立。
-    """
+    """已关联发票不允许覆盖原值或改挂其他单据。"""
 
     @pytest.mark.parametrize("rename_first, note", [
         pytest.param(False, "改名前对照更新", id="改名前"),
         pytest.param(True, "改名后更新", id="改名后"),
     ])
-    def test_put_with_same_link_passes(self, client, db, rename_first, note):
-        """PUT(related_order_id 同值) 放行：同值重传不是关联变更。
-
-        两种场景只差「先不给供应商改名」这一步：改名后发票侧名称未变，
-        也不该重核供应商一致。合并后两种情况都做回读校验。
-        """
+    def test_same_link_cannot_unlock_invoice_notes(self, client, db, rename_first, note):
         supplier_id, supplier_name = _supplier(client)
         product_id = _product(client)
         order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
@@ -344,17 +334,16 @@ class TestUpdatePathSupplierGuard:
             "related_order_id": order_id, "related_order_type": "purchase_order",
             "notes": note,
         }, headers=_headers())
-        assert put.status_code == 200, put.text
+        assert put.status_code == 409, put.text
+        assert _error_code(put) == "INVOICE_LINE_EDIT_LOCKED"
 
         db.expire_all()
         invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
         assert invoice.related_order_id == order_id
         assert invoice.counterparty_name == supplier_name
-        assert invoice.notes == note
+        assert invoice.notes != note
 
     def test_put_counterparty_change_on_linked_invoice_rejected(self, client, db):
-        """已 link 发票单独 PUT 改 counterparty_name 被拒：名称变了必须重核，
-        错配关系不能经 PATCH 建立。"""
         supplier_id, supplier_name = _supplier(client)
         _, other_name = _supplier(client)
         product_id = _product(client)
@@ -369,8 +358,8 @@ class TestUpdatePathSupplierGuard:
         put = client.put(f"/api/invoices/{invoice_id}", json={
             "counterparty_name": other_name,
         }, headers=_headers())
-        assert put.status_code == 422, put.text
-        assert _error_code(put) == "INVOICE_LINK_SUPPLIER_MISMATCH"
+        assert put.status_code == 409, put.text
+        assert _error_code(put) == "INVOICE_LINE_EDIT_LOCKED"
 
         # 拒绝整事务回滚：发票侧名称保持原值，关联不动
         db.expire_all()
@@ -380,14 +369,7 @@ class TestUpdatePathSupplierGuard:
 
 
 class TestUpdatePathTypeFlipGuard:
-    """update 重核判据补 related_order_type。
-
-    修复前 type-only PUT（不传 related_order_id）绕开供应商一致门：sale_order 翻成
-    purchase_order、id 沿用旧值撞号，错配采购关联零门建立（round3 A 档复现，
-    脚本 .scratch/verify-round3/verify_r3_1_type_only.py）。收进 validate_link_target
-    单一入口后，关联目标 = related_order_type + related_order_id 成对，type 翻转
-    同属关联目标变化，必须重核供应商一致。
-    """
+    """已关联发票不允许覆盖原值或改挂其他单据。"""
 
     def _bare_in_invoice(self, client, supplier_name):
         """不带关联的裸进项发票（round3 复现脚本同形态）。"""
@@ -406,8 +388,6 @@ class TestUpdatePathTypeFlipGuard:
         db.commit()
 
     def test_type_only_flip_to_mismatched_purchase_rejected(self, client, db):
-        """只改 related_order_type 翻成采购单：关联目标变化必须重核供应商一致，
-        错配（发票侧 S ≠ 采购单供应商 P）422 拒绝，事务回滚关联不变。"""
         supplier_p_id, supplier_p_name = _supplier(client)
         _, supplier_s_name = _supplier(client)
         product_id = _product(client)
@@ -420,8 +400,8 @@ class TestUpdatePathTypeFlipGuard:
         put = client.put(f"/api/invoices/{invoice_id}", json={
             "related_order_type": "purchase_order",
         }, headers=_headers())
-        assert put.status_code == 422, put.text
-        assert _error_code(put) == "INVOICE_LINK_SUPPLIER_MISMATCH"
+        assert put.status_code == 409, put.text
+        assert _error_code(put) == "INVOICE_LINE_EDIT_LOCKED"
 
         # 拒绝整事务回滚：type 翻转不落库，关联保持 sale_order 形状
         db.expire_all()
@@ -429,8 +409,7 @@ class TestUpdatePathTypeFlipGuard:
         assert invoice.related_order_type == "sale_order"
         assert invoice.related_order_id == order_id
 
-    def test_type_only_flip_with_matching_supplier_passes(self, client, db):
-        """type 翻转本身不是错：发票侧名称与采购单供应商一致时，翻转放行。"""
+    def test_type_only_flip_even_with_matching_supplier_rejected(self, client, db):
         supplier_id, supplier_name = _supplier(client)
         product_id = _product(client)
         order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
@@ -442,16 +421,14 @@ class TestUpdatePathTypeFlipGuard:
         put = client.put(f"/api/invoices/{invoice_id}", json={
             "related_order_type": "purchase_order",
         }, headers=_headers())
-        assert put.status_code == 200, put.text
+        assert put.status_code == 409, put.text
+        assert _error_code(put) == "INVOICE_LINE_EDIT_LOCKED"
         db.expire_all()
         invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
-        assert invoice.related_order_type == "purchase_order"
+        assert invoice.related_order_type == "sale_order"
         assert invoice.related_order_id == order_id
 
     def test_same_id_type_flip_to_mismatched_purchase_rejected(self, client, db):
-        """同族变体（round3 源码推演 → 本钉子行为级钉死）：PUT 带同值 related_order_id
-        + 新 related_order_type（sale_order/1 → purchase_order/1）——旧判据只比 id、
-        id 同值不重核供应商一致；关联目标成对判据下 type 变化即重核，错配 422。"""
         supplier_p_id, supplier_p_name = _supplier(client)
         _, supplier_s_name = _supplier(client)
         product_id = _product(client)
@@ -465,8 +442,8 @@ class TestUpdatePathTypeFlipGuard:
             "related_order_id": order_id,
             "related_order_type": "purchase_order",
         }, headers=_headers())
-        assert put.status_code == 422, put.text
-        assert _error_code(put) == "INVOICE_LINK_SUPPLIER_MISMATCH"
+        assert put.status_code == 409, put.text
+        assert _error_code(put) == "INVOICE_LINE_EDIT_LOCKED"
 
         # 拒绝整事务回滚：关联保持 sale_order 形状
         db.expire_all()
@@ -474,9 +451,7 @@ class TestUpdatePathTypeFlipGuard:
         assert invoice.related_order_type == "sale_order"
         assert invoice.related_order_id == order_id
 
-    def test_type_only_flip_without_id_collision_blocked_by_target_check(self, client, db):
-        """不撞号时（合成对指向不存在的采购单）先被目标存在性校验拦下：
-        type-only 并非无条件畅通，撞号才是绕到供应商门的前提（round3 对照）。"""
+    def test_type_only_flip_without_id_collision_rejected(self, client, db):
         supplier_p_id, _ = _supplier(client)
         _, supplier_s_name = _supplier(client)
         product_id = _product(client)
@@ -490,19 +465,15 @@ class TestUpdatePathTypeFlipGuard:
         put = client.put(f"/api/invoices/{invoice_id}", json={
             "related_order_type": "purchase_order",
         }, headers=_headers())
-        assert put.status_code == 404, put.text
-        assert _error_code(put) == "ORDER_NOT_FOUND"
+        assert put.status_code == 409, put.text
+        assert _error_code(put) == "INVOICE_LINE_EDIT_LOCKED"
         db.expire_all()
         invoice = db.query(models.Invoice).filter(models.Invoice.id == invoice_id).one()
         assert invoice.related_order_type == "sale_order"
 
 
 class TestUpdatePathTypeFlipSupplementGate:
-    """round4 发现1（A 档复现）：type 翻转即新建采购关联，单次补账门与差额登记
-    必须与供应商一致门同跑——purchase_gates 只认 related_order_id 时，type-only
-    PUT 绕开两道门：已补账采购单可被第二张补票关联（违背 F2 口径）、金额不一致
-    不登记差额。修复后 purchase_gates 并入 related_target_changed。
-    """
+    """已关联发票不允许覆盖原值或改挂其他单据。"""
 
     def _sale_linked_bare_invoice(self, db, client, supplier_name, order_id):
         """不带关联的裸进项发票，ORM 直设 sale_order 关联到与采购单撞号的 id
@@ -518,8 +489,6 @@ class TestUpdatePathTypeFlipSupplementGate:
         return invoice_id
 
     def test_type_only_flip_onto_supplemented_purchase_rejected(self, client, db):
-        """type-only 翻转撞单次补账门：采购单已被首张票认证补账，第二张补票的
-        关联（哪怕只翻 type 不带 id）422 PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED。"""
         supplier_id, supplier_name = _supplier(client)
         product_id = _product(client)
         order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
@@ -536,12 +505,10 @@ class TestUpdatePathTypeFlipSupplementGate:
         put = client.put(f"/api/invoices/{invoice_id}", json={
             "related_order_type": "purchase_order",
         }, headers=_headers())
-        assert put.status_code == 422, put.text
-        assert _error_code(put) == "PURCHASE_ORDER_SUPPLEMENT_ALREADY_POSTED"
+        assert put.status_code == 409, put.text
+        assert _error_code(put) == "INVOICE_LINE_EDIT_LOCKED"
 
-    def test_type_only_flip_amount_mismatch_registers_discrepancy(self, client, db):
-        """type-only 翻转且采购单未补账：门跑差额登记——发票 101 vs 采购 1000，
-        pending 差额行必须落库（修复前 purchase_gates 被跳过，0 行）。"""
+    def test_rejected_flip_does_not_register_discrepancy(self, client, db):
         supplier_id, supplier_name = _supplier(client)
         product_id = _product(client)
         order_id = _no_invoice_purchase(db, client, supplier_id=supplier_id,
@@ -551,14 +518,14 @@ class TestUpdatePathTypeFlipSupplementGate:
         put = client.put(f"/api/invoices/{invoice_id}", json={
             "related_order_type": "purchase_order",
         }, headers=_headers())
-        assert put.status_code == 200, put.text
+        assert put.status_code == 409, put.text
+        assert _error_code(put) == "INVOICE_LINE_EDIT_LOCKED"
         db.expire_all()
-        row = db.query(models.PurchaseInvoiceDiscrepancy).filter(
+        assert db.query(models.PurchaseInvoiceDiscrepancy).filter(
             models.PurchaseInvoiceDiscrepancy.invoice_id == invoice_id,
             models.PurchaseInvoiceDiscrepancy.purchase_order_id == order_id,
-        ).one()
-        assert row.status == "pending"
-        assert row.difference_l1 == Decimal("-899.00")
+        ).count() == 0
+        assert db.get(models.Invoice, invoice_id).related_order_type == "sale_order"
 
 
 class TestSupplierMatchViaPartnerId:

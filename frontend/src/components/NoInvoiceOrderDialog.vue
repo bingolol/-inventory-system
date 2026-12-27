@@ -6,14 +6,14 @@
     destroy-on-close
     @update:model-value="$emit('update:visible', $event)"
   >
-    <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px">
+    <el-alert v-if="!resultSummary" type="info" :closable="false" show-icon style="margin-bottom:12px">
       <template #title>
         <span v-if="orderType === 'sale'">无票销售不开发票：单价填<b>含税成交单价</b>（顾客实付），不含税收入与销项税由系统按身份征收率分离。先保存销售单；已实际收款的，请关联该销售单另行登记收款，并明确选择收款账户。</span>
         <span v-else>无票采购不取得发票：单价填<b>实际成交单价</b>（直接进存货成本），不产生进项税。</span>
       </template>
     </el-alert>
 
-    <el-form label-width="100px">
+    <el-form v-if="!resultSummary" label-width="100px">
       <el-form-item :label="partnerLabel" :required="orderType === 'purchase'">
         <el-select v-model="form.partner_id" filterable clearable style="width:100%" :placeholder="partnerPlaceholder">
           <el-option v-for="p in partners" :key="p.id" :label="p.name" :value="p.id" />
@@ -67,7 +67,7 @@
       </el-form-item>
     </el-form>
 
-    <div class="items-block">
+    <div v-if="!resultSummary" class="items-block">
       <div class="items-title">明细（{{ priceColumnLabel }}）</div>
       <el-table :data="form.items" size="small" border style="width:100%">
         <el-table-column label="商品" min-width="180">
@@ -126,7 +126,7 @@
         <span class="page-action-hint">核对业务日期、单据金额和{{ paymentStatusLabel }}；提交成功即入账，不是草稿。</span>
       </div>
       <el-button @click="$emit('update:visible', false)">关闭</el-button>
-      <el-button type="primary" :loading="submitting" @click="submit">提交</el-button>
+      <el-button v-if="!resultSummary" type="primary" :loading="submitting" @click="submit">提交</el-button>
     </template>
   </el-dialog>
 </template>
@@ -244,6 +244,7 @@ function validItems() {
 }
 
 async function submit() {
+  if (submitting.value || resultSummary.value) return
   if (isSale.value) {
     if (!paymentStatusOptions.value.length) {
       ElMessage.warning('无票销售收款状态暂不可用，请刷新后重试')
@@ -287,8 +288,7 @@ async function submit() {
     const summary = summarizeNoInvoiceResult({ orderType: props.orderType, response })
     resultSummary.value = summary
     if (summary.idempotentReplay) {
-      // 幂等命中：这笔单本来就已经在账上，键保持不变——再点一次仍然返回同一张单，
-      // 不会因为换键把同一笔业务记成第二笔。
+      // 幂等命中只显示原单回执，重开表单后才能录入下一笔。
       ElMessage.warning('该单已存在，沿用原单')
     } else {
       ElMessage.success(isSale.value ? '无票销售已入账' : '无票采购已入账')

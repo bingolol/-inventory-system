@@ -19,6 +19,7 @@ DEPRECIATION_METHODS = ["年限平均法", "双倍余额递减法", "年数总�
 
 # 固定资产状态
 ASSET_STATUS = ["在用", "停用", "报废", "已冲红"]
+CLOSED_ASSET_STATUSES = ("报废", "已冲红")
 
 # 无形资产状态
 INTANGIBLE_ASSET_STATUS = ["使用中", "已报废"]

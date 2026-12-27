@@ -555,10 +555,9 @@ class TestCancelledOrderVoucher:
         sale_move = _original_move(db, "sale_order", sale_id)
         assert sale_move is not None
         assert _reversal_moves(db, sale_move.id) == []
-        # 直接改状态模拟历史遗留：订单已取消，但原销售凭证没有冲红
+        # 导入历史遗留数据：订单已取消，但原销售凭证没有冲红
         order = db.get(models.SaleOrder, sale_id)
-        order.status = OrderStatus.CANCELLED
-        db.commit()
+        db.load_history((order, {"status": OrderStatus.CANCELLED}))
 
         data = _get_check(client)
         assert data["status"] == "differences_found"
@@ -590,8 +589,7 @@ class TestCancelledOrderVoucher:
         assert purchase_move is not None
         assert _reversal_moves(db, purchase_move.id) == []
         order = db.get(models.PurchaseOrder, purchase_id)
-        order.status = OrderStatus.CANCELLED
-        db.commit()
+        db.load_history((order, {"status": OrderStatus.CANCELLED}))
 
         data = _get_check(client)
         assert data["status"] == "differences_found"

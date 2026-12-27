@@ -50,25 +50,29 @@ def _seed_stock(client, quantity=200, unit_price="50.00"):
     return product_id
 
 
-def _create_sale(client):
+def _create_sale(client, qty):
     product_id = _seed_stock(client)
     customer_id, _ = api_create_customer(client, H)
     created = client.post("/api/sales/no-invoice", json={
         "business_date": "2026-06-05", "payment_status": "unpaid",
         "customer_id": customer_id,
-        "items": [{"product_id": product_id, "quantity": 2, "gross_unit_price": "101.00"}],
+        "items": [{"product_id": product_id, "quantity": qty, "gross_unit_price": "101.00"}],
         "idempotency_key": uuid.uuid4().hex,
     }, headers=H)
     assert created.status_code == 200, created.text
     return created.json()["data"]["sale_id"], product_id, customer_id
 
 
-def _edit_quantity(client, order_id, product_id, qty):
-    resp = client.put(f"/api/sales/{order_id}", headers=H, json={
-        "items": [{"product_id": product_id, "quantity": qty,
-                   "gross_unit_price": "101.00"}],
-    })
-    assert resp.status_code == 200, resp.text
+def _add_historical_correction(db, order_id, product_id, quantity):
+    """在旧账中，同一张单的旧出库及其冲回成对存在，净影响为零。"""
+    effective = db.query(StockMove).filter_by(source_type="sale_order",
+                                               source_id=order_id, product_id=product_id).first()
+    for kind, qty in (("sale_order", -quantity), ("sale_order_reversal", quantity)):
+        db.add(StockMove(account_id=effective.account_id, product_id=product_id,
+                         quantity_l1=qty, unit_cost_l2=effective.unit_cost_l2,
+                         total_cost_l2=effective.unit_cost_l2 * quantity,
+                         source_type=kind, source_id=order_id, move_date_l1=effective.move_date_l1))
+    db.commit()
 
 
 def _reconcile(client):
@@ -84,24 +88,24 @@ def _outbound_items(data):
 
 class TestSaleOutboundNetCost:
     def test_改数量后按生效流水净影响核对通过(self, client, db):
-        order_id, product_id, _customer = _create_sale(client)
+        order_id, product_id, _customer = _create_sale(client, qty=3)
         clean = _reconcile(client)
         assert _outbound_items(clean) == []
         assert clean["status"] == "passed", clean["summary"]
 
-        _edit_quantity(client, order_id, product_id, 3)
-        after_3 = _reconcile(client)
-        assert _outbound_items(after_3) == [], _outbound_items(after_3)
-        assert after_3["status"] == "passed", after_3["summary"]
+        _add_historical_correction(db, order_id, product_id, 2)
+        one_correction = _reconcile(client)
+        assert _outbound_items(one_correction) == [], _outbound_items(one_correction)
+        assert one_correction["status"] == "passed", one_correction["summary"]
 
-        _edit_quantity(client, order_id, product_id, 4)
-        after_4 = _reconcile(client)
-        assert _outbound_items(after_4) == [], _outbound_items(after_4)
-        assert after_4["status"] == "passed", after_4["summary"]
+        _add_historical_correction(db, order_id, product_id, 1)
+        two_corrections = _reconcile(client)
+        assert _outbound_items(two_corrections) == [], _outbound_items(two_corrections)
+        assert two_corrections["status"] == "passed", two_corrections["summary"]
 
     def test_改数量后再退货组合核对仍通过(self, client, db):
-        order_id, product_id, _customer = _create_sale(client)
-        _edit_quantity(client, order_id, product_id, 3)
+        order_id, product_id, _customer = _create_sale(client, qty=3)
+        _add_historical_correction(db, order_id, product_id, 2)
         returned = client.post(f"/api/sales/{order_id}/return", headers=H, json={
             "return_date": "2026-06-20", "reason": "虚构退货",
             "items": [{"product_id": product_id, "quantity": 1}],
@@ -111,13 +115,13 @@ class TestSaleOutboundNetCost:
         assert _outbound_items(data) == [], _outbound_items(data)
 
     def test_真实重复入账仍被检出(self, client, db):
-        order_id, product_id, _customer = _create_sale(client)
-        _edit_quantity(client, order_id, product_id, 3)
+        order_id, product_id, _customer = _create_sale(client, qty=3)
+        _add_historical_correction(db, order_id, product_id, 2)
         orig = db.query(StockMove).filter(
             StockMove.source_type == "sale_order",
             StockMove.source_id == order_id,
             StockMove.product_id == product_id,
-        ).order_by(StockMove.id.desc()).first()
+        ).order_by(StockMove.id).first()
         assert orig is not None
         _dup_stock_move(db, orig)
         db.commit()

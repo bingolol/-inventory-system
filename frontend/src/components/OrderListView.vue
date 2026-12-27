@@ -91,7 +91,7 @@
         <el-table-column v-if="!paymentBesideTotal" key="standard-payment-position" prop="payment_status" :label="term.paymentStatusLabel" min-width="100" align="center"><template #default="{ row }"><StatusTag :status="row.payment_status" type="payment_status" size="small" /></template></el-table-column>
         <el-table-column prop="status" label="状态" min-width="190">
           <template #default="{ row }">
-            <StatusTag :status="row.status" type="order" size="small" :label="paymentBesideTotal ? enumsStore.getLabel('order_status', row.status) : undefined" />
+            <StatusTag :status="row.status" type="order" size="small" :label="enumsStore.getLabel('order_status', row.status)" />
             <span v-if="row.status==='suspended'" class="suspended-hint">
               业务日期 {{ formatDate(row.business_date) }} 未到，届时确认生效
             </span>
@@ -107,35 +107,30 @@
         </el-table-column>
         <el-table-column label="操作" width="200" :fixed="compactDesktopOrders ? false : 'right'">
           <template #default="{ row }">
-            <el-button size="small" link type="primary" @click="showEdit(row)">编辑</el-button>
+            <el-button v-if="isDraft(row)" size="small" link type="primary" @click="showEdit(row)">编辑</el-button>
             <el-popconfirm v-if="row.status==='suspended' && props.api.confirmSuspension"
               :title="suspensionReview(row)" :width="308" popper-class="decision-review-popper"
               confirm-button-text="确认到期单" cancel-button-text="返回核对" @confirm="handleConfirmSuspension(row)">
               <template #reference><el-button size="small" link type="primary" style="margin-left:4px">到期确认</el-button></template>
             </el-popconfirm>
-            <el-dropdown v-if="row.status==='pending'" style="margin-left:4px">
-              <el-button size="small" link type="primary">状态<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
-              <template #dropdown><el-dropdown-menu><el-dropdown-item @click="orderForm.changeStatus(row.id,'completed')">完成</el-dropdown-item><el-dropdown-item v-if="!onCancel" @click="orderForm.changeStatus(row.id,'cancelled')">取消</el-dropdown-item><el-dropdown-item v-if="!onCancel" @click="handleRefundCancel(row)">取消(已实际退款)</el-dropdown-item></el-dropdown-menu></template>
-            </el-dropdown>
-            <el-dropdown v-else-if="row.status==='completed' && !onCancel" style="margin-left:4px">
-              <el-button size="small" link type="primary">状态<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
-              <template #dropdown><el-dropdown-menu><el-dropdown-item @click="orderForm.changeStatus(row.id,'cancelled')">取消(退回库存)</el-dropdown-item><el-dropdown-item @click="handleRefundCancel(row)">取消(已实际退款)</el-dropdown-item></el-dropdown-menu></template>
-            </el-dropdown>
-            <el-popconfirm v-if="row.status==='completed' && onCancel" title="确定取消此订单？（库存和凭证将自动回退）" @confirm="onCancel(row)">
-              <template #reference><el-button size="small" link type="warning" style="margin-left:4px">取消</el-button></template>
+            <el-popconfirm v-if="isDraft(row)" title="确认入账后不能再修改，录错请删除后重新录入。"
+              confirm-button-text="确认入账" cancel-button-text="保留草稿" @confirm="orderForm.completeDraft(row.id)">
+              <template #reference><el-button size="small" link type="primary">确认入账</el-button></template>
             </el-popconfirm>
             <el-popconfirm v-if="row.status==='completed' && onReturn" title="确定退货？（按商品数量部分退回）" @confirm="onReturn(row)">
               <template #reference><el-button size="small" link type="warning" style="margin-left:4px">退货</el-button></template>
             </el-popconfirm>
             <template v-for="ra in rowActions" :key="ra.label">
-              <el-popconfirm v-if="ra.condition(row) && ra.confirm" :title="ra.confirm" @confirm="ra.handler(row)">
+              <el-popconfirm v-if="row.status !== 'cancelled' && ra.condition(row) && ra.confirm" :title="ra.confirm" @confirm="ra.handler(row)">
                 <template #reference><el-button size="small" link :type="ra.type||'primary'" style="margin-left:4px">{{ ra.label }}</el-button></template>
               </el-popconfirm>
-              <el-button v-else-if="ra.condition(row)" size="small" link :type="ra.type||'primary'" style="margin-left:4px" @click="ra.handler(row)">{{ ra.label }}</el-button>
+              <el-button v-else-if="row.status !== 'cancelled' && ra.condition(row)" size="small" link :type="ra.type||'primary'" style="margin-left:4px" @click="ra.handler(row)">{{ ra.label }}</el-button>
             </template>
-            <el-popconfirm v-if="!isDeleteBlocked(row)"
+            <el-button v-if="row.status === 'completed' || (row.status === 'pending' && row.can_edit === false)"
+              size="small" link type="danger" @click="askDelete(row)">删除</el-button>
+            <el-popconfirm v-else-if="isDraft(row) || row.status === 'suspended'"
               :title="deletionReview(row)" :width="308" popper-class="decision-review-popper"
-              confirm-button-text="删除此单" cancel-button-text="保留单据" @confirm="orderForm.handleDelete(row.id)">
+              confirm-button-text="删除此单" cancel-button-text="保留单据" @confirm="isDraft(row) ? orderForm.deleteDraft(row.id) : cancelOrder(row)">
               <template #reference><el-button size="small" link type="danger" style="margin-left:4px">删除</el-button></template>
             </el-popconfirm>
           </template>
@@ -145,6 +140,22 @@
         <el-pagination v-model:current-page="pagination.page.value" v-model:page-size="pagination.pageSize.value" :total="pagination.total.value" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next" @current-change="loadData" @size-change="pagination.onSizeChange" />
       </div>
     </el-card>
+
+    <el-dialog v-model="deleteVisible" :title="'删除' + term.orderLabel + '？'" width="min(440px, calc(100vw - 32px))"
+      :close-on-click-modal="false" :close-on-press-escape="!deleting" :show-close="!deleting" destroy-on-close>
+      <template v-if="deletingRow">
+        <p>{{ deletingRow.order_no }}</p>
+        <p>系统将撤销这张单的库存变动和记账凭证，保留原单供查询。删除后不能恢复，录错请重新录入。</p>
+        <template v-if="deletingRow.payment_status !== 'unpaid'">
+          <el-checkbox v-model="refunded" :disabled="deleting">关联{{ cashLabel }}已实际退回，同意一并冲销</el-checkbox>
+          <p>款项尚未退回时请勿勾选。若未勾选且仍有有效{{ cashLabel }}，系统会阻止删除。</p>
+        </template>
+      </template>
+      <template #footer>
+        <el-button :disabled="deleting" @click="deleteVisible = false">保留单据</el-button>
+        <el-button type="danger" :loading="deleting" @click="cancelOrder(deletingRow)">删除此单</el-button>
+      </template>
+    </el-dialog>
 
     <OrderFormDialog
       ref="createDialogRef"
@@ -213,7 +224,7 @@
 
 <script setup>
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import partnersApi from '../api/partners'
 import ordersApi from '../api/orders'
 import invoicesApi from '../api/invoices'
@@ -252,7 +263,6 @@ const props = defineProps({
   showKeywordSearch: { type: Boolean, default: false },
   defaultForm: { type: Object, default: () => ({}) },
   autoFillPrice: { type: Boolean, default: null },
-  onCancel: { type: Function, default: null },
   onReturn: { type: Function, default: null },
   onCustomAction: { type: Function, default: null },
   rowActions: { type: Array, default: () => [] },
@@ -260,12 +270,7 @@ const props = defineProps({
   focusOrderId: { type: Number, default: null }
 })
 
-const isDeleteBlocked = (row) => {
-  if (props.orderType === 'sale' || props.orderType === 'purchase') {
-    return row.status === 'completed' || row.status === 'cancelled'
-  }
-  return false
-}
+const isDraft = (row) => row.status === 'pending' && row.can_edit === true
 
 const term = computed(() => getOrderTerminology(props.orderType))
 function suspensionReview(row) {
@@ -277,7 +282,7 @@ function suspensionReview(row) {
 }
 function deletionReview(row) {
   return [
-    props.deleteConfirmText,
+    row.status === 'suspended' ? '删除后，这张挂起单不再入账，保留原单供查询。' : props.deleteConfirmText,
     `${term.value.orderLabel}：${row.order_no}`,
     '点「保留单据」退出，不做修改。',
   ].join('\n')
@@ -316,24 +321,41 @@ async function handleConfirmSuspension(row) {
   }
 }
 
-// 取消时显式声明「已实际退款」：仅用户确认钱已实际退回后，才带 cash_handling=refund
-// 让后端同时逐笔冲销关联收付款（BR-6）；默认取消仍走 reject 口径，不替用户推断退款。
-async function handleRefundCancel(row) {
-  const cashLabel = props.orderType === 'sale' ? '收款' : '付款'
+const deleteVisible = ref(false)
+const deletingRow = ref(null)
+const deleting = ref(false)
+const refunded = ref(false)
+const cashLabel = computed(() => props.orderType === 'sale' ? '收款' : '付款')
+
+function askDelete(row) {
+  deletingRow.value = row
+  refunded.value = false
+  deleteVisible.value = true
+}
+
+watch(() => accountStore.currentAccountId, () => {
+  deleteVisible.value = false
+  deletingRow.value = null
+  refunded.value = false
+  orderForm.editDialogVisible.value = false
+})
+
+// 默认让后端拒绝仍有有效收付款的订单。仅本次明确勾选才同时冲销资金。
+async function cancelOrder(row) {
+  if (!row || deleting.value) return
+  const withRefund = deleteVisible.value && row === deletingRow.value && refunded.value
+  deleting.value = true
   try {
-    await ElMessageBox.confirm(
-      `仅当该单关联的${cashLabel}已实际退回到位时才选择。确认后系统将取消 ${row.order_no}，同时逐笔冲销关联${cashLabel}、回退库存与凭证，并保留审计轨迹。`,
-      '确认已实际退款并取消',
-      {
-        confirmButtonText: '已实际退款，取消订单',
-        cancelButtonText: '返回核对',
-        type: 'warning',
-      }
-    )
-  } catch {
-    return
+    await props.api.cancel(row.id, withRefund ? { cash_handling: 'refund' } : {})
+    ElMessage.success('已删除，原单保留在已取消记录中')
+    loadData()
+  } catch (error) {
+    handleError(error, { defaultMsg: '删除失败，请查看单据状态和关联记录' })
+  } finally {
+    deleting.value = false
+    deleteVisible.value = false
+    refunded.value = false
   }
-  await orderForm.changeStatus(row.id, 'cancelled', { cash_handling: 'refund' })
 }
 
 const {
@@ -391,11 +413,17 @@ function onNoInvoiceSaved() {
 }
 
 async function showEdit(row) {
+  if (!isDraft(row)) return
   if (props.orderType === 'sale') {
     const account = accountStore.currentAccountId
     try {
       const detail = await ordersApi.getSaleForEdit(row.id)
       if (account !== accountStore.currentAccountId) return
+      if (!detail || !isDraft(detail)) {
+        ElMessage.warning('本单已锁定，请刷新后查看原单。')
+        loadData()
+        return
+      }
       if (detail.id !== row.id || !Array.isArray(detail.items) ||
           typeof detail.customer_locked !== 'boolean' ||
           (!detail.line_lock_reason && typeof detail.requires_tax_rate !== 'boolean')) {
@@ -582,6 +610,10 @@ async function saveSaleEdit() {
 async function handleEditSave() {
   if (props.orderType === 'sale') return saveSaleEdit()
   const validItems = orderForm.editForm.value.items.filter(i => i.product_id && i.quantity > 0)
+  if (!validItems.length) {
+    ElMessage.warning('请保留至少一行商品。要删除草稿，请回到列表选择删除。')
+    return
+  }
   try {
     const f = orderForm.editForm.value
     const items = validItems.map(i => ({
@@ -600,7 +632,7 @@ async function handleEditSave() {
       includeDate: false
     }))
 
-    ElMessage.success(validItems.length === 0 ? `${term.value.orderLabel}已删除（商品行数归零）` : `${term.value.orderLabel}修改成功`)
+    ElMessage.success(`${term.value.orderLabel}修改成功`)
     orderForm.editDialogVisible.value = false
     loadData()
   } catch (e) { handleError(e, { defaultMsg: term.value.feedback.editError }) }

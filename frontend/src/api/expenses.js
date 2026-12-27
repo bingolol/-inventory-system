@@ -2,8 +2,8 @@ import api from './index'
 // Expenses
 export const getExpenses = (params) => api.get('/expenses', { params })
 export const createExpense = (data) => api.post('/expenses', data)
-export const updateExpense = (id, data) => api.put(`/expenses/${id}`, data)
-export const reverseExpense = (id) => api.post(`/expenses/${id}/reverse`)
+export const reverseExpense = (id, cashHandling = 'reject') =>
+  api.post(`/expenses/${id}/reverse`, null, { params: { cash_handling: cashHandling } })
 // 周期费用计划（防漏录）：计划只是用户声明，不自动生成费用或付款
 export const getRecurringPlans = () => api.get('/recurring-expense-plans')
 export const createRecurringPlan = (data) => api.post('/recurring-expense-plans', data)
@@ -13,7 +13,7 @@ export const markRecurringPeriod = (data) => api.post('/recurring-expense-plans/
 export const linkPlanExpense = (data) => api.post('/recurring-expense-plans/links', data)
 export const unlinkPlanPeriod = (data) => api.post('/recurring-expense-plans/links/cancel', data)
 export default {
-  getExpenses, createExpense, updateExpense,
+  getExpenses, createExpense,
   reverseExpense,
   getRecurringPlans, createRecurringPlan, getRecurringGaps, markRecurringPeriod,
   linkPlanExpense, unlinkPlanPeriod,

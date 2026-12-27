@@ -152,7 +152,7 @@ def test_purchase_inventory_account_can_be_filled_before_completion(db):
             order_type="purchase", account_id=account_id, operator="user",
             order_id=completed.id, inventory_account_code="1403",
         ), db)
-    assert "已完成入账" in caught.value.message
+    assert caught.value.code == ErrorCode.ORDER_NOT_EDITABLE
 
     from commands.orders import RestoreOrder
     with pytest.raises(BusinessError) as restore:
@@ -160,7 +160,7 @@ def test_purchase_inventory_account_can_be_filled_before_completion(db):
             order_type="purchase", account_id=account_id, operator="user",
             order_id=pending.id,
         ), db)
-    assert "只有已取消" in restore.value.message
+    assert restore.value.code == ErrorCode.ORDER_NOT_EDITABLE
 
 
 def test_pending_purchase_completed_posts_journal_with_filled_account(db):
@@ -207,8 +207,8 @@ def test_pending_purchase_completed_posts_journal_with_filled_account(db):
         (code, Decimal(str(debit))) for code, debit in rows]
 
 
-def test_cancelled_purchase_restore_generates_new_positive_entry(db):
-    """真实链路：完成入账→取消冲红→恢复必须新增正向凭证，不能被幂等挡住。"""
+def test_cancelled_purchase_restore_cannot_generate_entry(db):
+    """完成入账后删除并冲红，恢复请求不能新增正向凭证。"""
     import models_finance
     from commands.orders import CancelOrder, CreateOrder, RestoreOrder
     from factories import make_product, make_supplier
@@ -238,18 +238,20 @@ def test_cancelled_purchase_restore_generates_new_positive_entry(db):
     db.commit()
     assert any(m.is_reversal for m in moves())
 
-    dispatch(RestoreOrder(
-        order_type="purchase", account_id=account_id, operator="user", order_id=order.id,
-    ), db)
-    db.commit()
+    with pytest.raises(BusinessError) as caught:
+        dispatch(RestoreOrder(
+            order_type="purchase", account_id=account_id, operator="user", order_id=order.id,
+        ), db)
+    assert caught.value.code == ErrorCode.ORDER_NOT_EDITABLE
+    db.rollback()
 
     positives = [m for m in moves() if not m.is_reversal]
-    assert len(positives) == 2, [
+    assert len(positives) == 1, [
         (m.id, m.is_reversal, m.state) for m in moves()]
 
 
-def test_restore_purchase_order_rebuilds_completed_entry(db):
-    """RestoreOrder 支持采购单：取消后恢复会重新入账。"""
+def test_cancelled_unposted_purchase_cannot_be_activated(db):
+    """从未入账的采购草稿删除后同样不能恢复。"""
     import models
     import models_finance
     from commands.orders import RestoreOrder
@@ -261,7 +263,7 @@ def test_restore_purchase_order_rebuilds_completed_entry(db):
     order = models.PurchaseOrder(
         account_id=account_id, order_no="CG-RESTORE-1",
         purchase_date_l1=datetime(2026, 11, 1), total_price_l1=Decimal("100.00"),
-        tax_amount_l1=Decimal("0"), status=OrderStatus.CANCELLED,
+        tax_amount_l1=Decimal("0"), status=OrderStatus.PENDING,
         inventory_account_code_l3="1405",
     order_type='retail',
     payment_method='company',
@@ -274,17 +276,21 @@ def test_restore_purchase_order_rebuilds_completed_entry(db):
         unit_price_l1=Decimal("100.00"), tax_rate_l1=Decimal("0"),
         total_price_l1=Decimal("100.00"),
     ))
+    db.flush()
+    order.status = OrderStatus.CANCELLED
     db.commit()
 
-    dispatch(RestoreOrder(
-        order_type="purchase", account_id=account_id, operator="user", order_id=order.id,
-    ), db)
-    db.commit()
+    with pytest.raises(BusinessError) as caught:
+        dispatch(RestoreOrder(
+            order_type="purchase", account_id=account_id, operator="user", order_id=order.id,
+        ), db)
+    assert caught.value.code == ErrorCode.ORDER_NOT_EDITABLE
+    db.rollback()
     db.refresh(order)
 
-    assert order.status == OrderStatus.COMPLETED
+    assert order.status == OrderStatus.CANCELLED
     assert db.query(models_finance.AccountMove).filter_by(
-        source_type="purchase_order", source_id=order.id).count() == 1
+        source_type="purchase_order", source_id=order.id).count() == 0
 
 
 def test_invoice_update_rejects_half_related_link(db):

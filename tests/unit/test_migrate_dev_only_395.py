@@ -32,6 +32,8 @@ def drifted_engine():
 @pytest.fixture
 def pristine_engine():
     engine, _session, cleanup = make_temp_file_db("mig395ok_", models_modules=ALL_MODEL_MODULES)
+    from migrations.immutable_triggers import run as install_guards
+    install_guards(engine)
     yield engine
     cleanup()
 
@@ -91,6 +93,20 @@ class TestReleaseModeNeverMigrates:
             database.init_db()
 
         assert called == []
+
+    def test_release_requires_document_guards(self, monkeypatch):
+        engine, _, cleanup = make_temp_file_db("missing_guards_", models_modules=ALL_MODEL_MODULES)
+        try:
+            _use_engine(monkeypatch, engine)
+            monkeypatch.setattr(workspace, "is_frozen", lambda: True)
+            with pytest.raises(SchemaMismatchError, match="trg_posted_sale_orders_update"):
+                database.init_db()
+            with engine.connect() as conn:
+                assert not conn.execute(text(
+                    "SELECT 1 FROM sqlite_master WHERE name='trg_posted_sale_orders_update'"
+                )).first()
+        finally:
+            cleanup()
 
     def test_matching_schema_passes_without_touching_structure(self, pristine_engine, monkeypatch):
         _use_engine(monkeypatch, pristine_engine)

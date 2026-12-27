@@ -8,7 +8,6 @@ import uuid
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import text
 
 from factories import api_create_product, api_create_supplier
 from helpers import get_account_id, make_headers
@@ -56,15 +55,11 @@ def _voucher_items(data):
 def _set_payment_method(db, order_id, method):
     db.expire_all()
     order = db.get(PurchaseOrder, order_id)
-    order.payment_method = method
-    db.commit()
+    db.load_history((order, {"payment_method": method}))
 
 
 def _set_2241_partner(db, order_id, partner_type, partner_id=None):
-    """模拟历史脏数据：临时摘掉分录行不可变触发器，直接改 2241 贷方行的往来对象。"""
-    import database
-    from migrations import immutable_triggers
-
+    """用历史快照复现 2241 贷方行缺失或错挂往来对象。"""
     move = db.query(AccountMove).filter(
         AccountMove.source_type == "purchase_order",
         AccountMove.source_id == order_id,
@@ -77,17 +72,7 @@ def _set_2241_partner(db, order_id, partner_type, partner_id=None):
         LedgerAccount.code == "2241",
         AccountMoveLine.credit_l2 > 0,
     ).one()
-    try:
-        db.execute(text("DROP TRIGGER IF EXISTS trg_immutable_account_move_lines"))
-        db.execute(
-            text("UPDATE account_move_lines SET partner_type = :partner_type, "
-                 "partner_id = :partner_id WHERE id = :line_id"),
-            {"partner_type": partner_type, "partner_id": partner_id, "line_id": line.id},
-        )
-        db.commit()
-    finally:
-        immutable_triggers.run(database._engine)
-    db.expire_all()
+    db.load_history((line, {"partner_type": partner_type, "partner_id": partner_id}))
 
 
 def _partner_items(data):

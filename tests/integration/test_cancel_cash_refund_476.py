@@ -420,7 +420,7 @@ class Test全部入口支持显式退款:
         assert order.status == OrderStatus.CANCELLED
         assert_refunded(purchase_id, payment_id)
 
-        # 6) 批量入口 items 非空同时改状态取消：无票单明细编辑本身被拒 → 整事务回滚，不留半笔
+        # 6) 修改明细与删除不能同时提交，已确认退款也不得留下半笔记录。
         purchase_id, payment_id, _ = _new_paid_purchase(
             client, product_id=product_id, supplier_id=supplier_id, bank_id=bank_id)
         before_rejected = _snapshot(db)
@@ -429,8 +429,8 @@ class Test全部入口支持显式退款:
                        "unit_price": "50.00", "tax_rate": "0"}],
             "status": "cancelled", "cash_handling": "refund",
         })
-        assert resp.status_code == 422, resp.text
-        assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["error"]["code"] == "ORDER_INVALID_STATE"
         after_rejected = _snapshot(db)
         assert after_rejected == before_rejected
         assert len([row for row in after_rejected["payments"] if row[1] < 0]) == \

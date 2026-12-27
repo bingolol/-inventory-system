@@ -16,7 +16,7 @@ from errors import BusinessError, ErrorCode
 VALID_TRANSITIONS: dict[str, set[str]] = {
     OrderStatus.PENDING:   {OrderStatus.COMPLETED, OrderStatus.CANCELLED},
     OrderStatus.COMPLETED: {OrderStatus.CANCELLED},
-    OrderStatus.CANCELLED: {OrderStatus.COMPLETED},  # 恢复操作：cancelled → completed
+    OrderStatus.CANCELLED: set(),
     # #83：未来日期挂起单据到期确认后 completes，或到期前放弃（取消）。
     OrderStatus.SUSPENDED: {OrderStatus.COMPLETED, OrderStatus.CANCELLED},
 }
@@ -75,8 +75,8 @@ class SaleOrderDomain(DomainModel["SaleOrder"]):
     # ── 业务规则 ───────────────────────────────────────────
 
     def can_delete(self) -> bool:
-        """判断当前状态是否可删除。已完成或已取消状态均可删除。"""
-        return self.status in (OrderStatus.COMPLETED, OrderStatus.CANCELLED)
+        """仅草稿允许物理删除，关联业务还须由生命周期服务检查。"""
+        return self.status == OrderStatus.PENDING
 
     # ── 不变量校验 ─────────────────────────────────────────
 

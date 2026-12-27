@@ -200,6 +200,15 @@ describe('NoInvoiceOrderDialog 幂等键', () => {
 
     await wrapper.vm.submit()
     expect(wrapper.vm.idempotencyKey).not.toBe(keyBefore)
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.findAll('button').map(button => button.text())).toEqual(['关闭'])
+    await wrapper.vm.submit()
+    expect(createNoInvoiceSale).toHaveBeenCalledTimes(1)
+
+    await wrapper.setProps({ visible: false })
+    await wrapper.setProps({ visible: true })
+    expect(wrapper.find('form').exists()).toBe(true)
+    expect(wrapper.vm.form.items[0].product_id).toBeNull()
   })
 
   it('幂等命中时提示沿用原单，且不换键（该单本来就已存在）', async () => {
@@ -246,6 +255,9 @@ describe('NoInvoiceOrderDialog 幂等键', () => {
     expect(payload).not.toHaveProperty('tax_rate')
     expect(payload.items[0].unit_price).toBe(25)
     expect(wrapper.text()).toContain('1403')
+    expect(wrapper.find('form').exists()).toBe(false)
+    await wrapper.vm.submit()
+    expect(createNoInvoicePurchase).toHaveBeenCalledTimes(1)
   })
 
   it('小规模账本不显示税率输入（后端按政策征收率分离）', async () => {

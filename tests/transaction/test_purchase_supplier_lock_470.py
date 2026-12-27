@@ -111,18 +111,21 @@ class TestPostedPurchaseSupplierLocked:
         assert _moves_count(db, order.id) == moves_before
         assert _ap_lines(db, order.id) == ap_before
 
-    def test_same_supplier_and_notes_update_still_allowed(self, db):
-        """原样回传当前供应商或只改备注不触发锁定。"""
+    def test_same_supplier_does_not_allow_notes_update(self, db):
+        """原样回传当前供应商时也不能改备注。"""
         s1 = make_supplier(db, 1)
         order, _ = _make_purchase(db, s1.id)
         moves_before = _moves_count(db, order.id)
 
-        result = dispatch(UpdateOrderFields(
-            order_type="purchase", account_id=1, operator="user",
-            order_id=order.id, supplier_id=s1.id, notes="补充备注",
-        ), db)
-        assert result.supplier_id == s1.id
-        assert result.notes == "补充备注"
+        db.commit()
+        with pytest.raises(BusinessError) as exc:
+            dispatch(UpdateOrderFields(
+                order_type="purchase", account_id=1, operator="user",
+                order_id=order.id, supplier_id=s1.id, notes="补充备注",
+            ), db)
+        assert exc.value.code == ErrorCode.ORDER_NOT_EDITABLE
+        db.expire_all()
+        assert order.supplier_id == s1.id and order.notes != "补充备注"
         assert _moves_count(db, order.id) == moves_before
 
     def test_cancelled_posted_purchase_still_locked(self, db):
@@ -145,9 +148,9 @@ class TestPostedPurchaseSupplierLocked:
         assert db.get(PurchaseOrder, order.id).supplier_id == s1.id
 
 
-class TestUnpostedPurchaseSupplierEditable:
-    def test_suspended_purchase_can_change_supplier(self, db):
-        """未入账的挂起采购单（未来业务日期，无凭证/无发票）仍可改供应商。"""
+class TestSuspendedPurchaseSupplierLocked:
+    def test_suspended_purchase_cannot_change_supplier(self, db):
+        """挂起单据只能到期确认或删除，不允许变更供应商。"""
         s1 = make_supplier(db, 1)
         s2 = make_supplier(db, 1)
         future = datetime.now() + timedelta(days=40)
@@ -156,10 +159,12 @@ class TestUnpostedPurchaseSupplierEditable:
         assert db.get(PurchaseOrder, order.id).status == "suspended"
         assert _moves_count(db, order.id) == 0
 
-        result = dispatch(UpdateOrderFields(
-            order_type="purchase", account_id=1, operator="user",
-            order_id=order.id, supplier_id=s2.id,
-        ), db)
-        assert result.supplier_id == s2.id
+        db.commit()
+        with pytest.raises(BusinessError) as exc:
+            dispatch(UpdateOrderFields(
+                order_type="purchase", account_id=1, operator="user",
+                order_id=order.id, supplier_id=s2.id,
+            ), db)
+        assert exc.value.code == ErrorCode.PURCHASE_SUPPLIER_LOCKED
         db.expire_all()
-        assert db.get(PurchaseOrder, order.id).supplier_id == s2.id
+        assert db.get(PurchaseOrder, order.id).supplier_id == s1.id

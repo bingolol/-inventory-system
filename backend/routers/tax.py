@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from datetime import date, datetime, timedelta
 
 from database import get_db
+from crud.invoice_linkage import invoice_edit_available
 from schemas import TaxReport, TaxReportMonth, InvoiceOut, InvoiceDisplaySummary
 from account_dep import get_account_id
 from decimal import Decimal
@@ -44,6 +45,8 @@ def _calculate_tax_data(db: Session, account_id: int, start_date: datetime, end_
     for invoice in agg["out_invoices"] + agg["in_invoices"]:
         invoice_out = InvoiceOut(
             id=invoice.id,
+            can_edit=invoice_edit_available(db, invoice),
+            is_reversed=invoice.is_reversed,
             invoice_no=invoice.invoice_no,
             direction=invoice.direction,
             invoice_type=invoice.invoice_type,

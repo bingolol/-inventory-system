@@ -183,7 +183,7 @@ class TestCancelPurchase:
 class TestDeletePurchase:
     def test_delete_not_found(self, client):
         resp = client.delete("/api/purchases/99999", headers=HEADERS)
-        assert resp.status_code == 403
+        assert resp.status_code == 404 and "ORDER_NOT_FOUND" in resp.text
 
     def test_delete_with_items_blocked(self, client):
         sid, sjson = api_create_supplier(client, HEADERS)

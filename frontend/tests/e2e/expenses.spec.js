@@ -171,21 +171,11 @@ test.describe('费用管理', () => {
     });
   });
 
-  // ========== 编辑费用 ==========
-  test.describe('编辑费用', () => {
-    test('打开编辑对话框', async ({ page }) => {
-      await rows(page).first().locator('button:has-text("编辑")').click();
-      await expect(page.locator('.el-dialog')).toBeVisible();
-      await expect(page.locator('.el-dialog__title')).toContainText('编辑费用');
-    });
-
-    test('关闭编辑对话框', async ({ page }) => {
-      await rows(page).first().locator('button:has-text("编辑")').click();
-      await expect(page.locator('.el-dialog')).toBeVisible();
-
-      await page.locator('.el-dialog__footer button:has-text("取消")').click();
-      await expect(page.locator('.el-dialog')).not.toBeVisible();
-    });
+  test('费用入账后原单只读，保留冲红和后续付款', async ({ page }) => {
+    const unpaid = rows(page).filter({ has: page.getByTestId('action-pay') }).first();
+    await expect(unpaid).toBeVisible();
+    await expect(unpaid.getByTestId('action-reverse')).toBeVisible();
+    await expect(rows(page).getByTestId('action-edit')).toHaveCount(0);
   });
 
   // ========== 付款 ==========

@@ -18,7 +18,7 @@ from domain.purchase_purpose import resolve_inventory_account_code
 from enums import (CertificationStatus, InvoiceChangeType, InvoiceDirection, InvoiceReviewStatus,
                    InvoiceType, OrderSourceKind, OrderStatus, PaymentMethod, TaxpayerType)
 from utils import to_decimal, Q2
-from utils.price import quantize, without_tax_from, line_amount_from, ROUND_HALF_UP
+from utils.price import quantize, line_amount_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from schemas.invoice import (normalize_invoice_code, normalize_invoice_no,
                              require_blue_invoice_order_action,
@@ -26,7 +26,8 @@ from schemas.invoice import (normalize_invoice_code, normalize_invoice_no,
 from services.personal_advance_link import create_linked_purchase_advance
 from services.purchase_invoice_supplement import post_supplement_adjustment
 from services.payable_status import recalculate_payment_status
-from services.asset_category import ensure_fixed_asset_category_change
+from posted_document_guards import can_edit_invoice
+from services.accounting_periods import is_period_closed, period_label
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.contract import CommandContract
@@ -420,16 +421,14 @@ class CreateInvoiceHandler(CommandHandler):
             image_url=cmd.image_url,
             certification_status_l3=cmd.certification_status,
             certification_date_l3=cmd.certification_date,
-            related_order_id=cmd.related_order_id,
-            related_order_type=cmd.related_order_type,
             related_original_invoice_id=cmd.related_original_invoice_id,
             is_red_invoice=is_red,
             change_type_l1=('normal' if not is_red else red_prepared['change_type']),
             original_business_date_l1=(None if not is_red
                                        else red_prepared['original_business_date']),
             change_date_l1=(None if not is_red else red_prepared['change_date']),
-            review_status_l1=('not_required' if not is_red
-                              else red_prepared['review_status']),
+            review_status_l1=(InvoiceReviewStatus.PENDING if is_red
+                              else InvoiceReviewStatus.NOT_REQUIRED),
             review_reason_l1=('' if not is_red else red_prepared['review_reason']),
             notes=cmd.notes,
         )
@@ -467,6 +466,11 @@ class CreateInvoiceHandler(CommandHandler):
             db.add(inv_item)
         db.flush()
 
+        # 全部明细落库后才写关联、确认红票，防止锁定后仍能增加明细。
+        db_invoice.related_order_id = cmd.related_order_id
+        db_invoice.related_order_type = cmd.related_order_type
+        if is_red:
+            db_invoice.review_status_l1 = red_prepared['review_status']
         if cmd.direction == InvoiceDirection.OUT:
             if cmd.sale_order_action == "link_existing":
                 if not cmd.related_order_id:
@@ -561,9 +565,15 @@ class CreateInvoiceHandler(CommandHandler):
 # 2. UpdateInvoice — 更新发票
 # ═══════════════════════════════════════════════════════════
 
+def _invoice_edit_date(cmd, db):
+    invoice = db.query(models.Invoice).filter_by(id=cmd.invoice_id, account_id=cmd.account_id).first()
+    return invoice.issue_date_l1 if invoice is not None else None
+
+
 @dataclass
 class UpdateInvoice(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _invoice_edit_date
+    period_closed_action = "修改发票"
     invoice_id: int = 0
     invoice_no: Optional[str] = None
     invoice_code: Optional[str] = None
@@ -593,26 +603,6 @@ class UpdateInvoice(Command):
 
 def _invoice_is_red(invoice) -> bool:
     return invoice.is_red_invoice
-
-
-def _require_invoice_line_edit_allowed(invoice):
-    if invoice.is_reversed or invoice.booked_date_l1 is not None:
-        raise BusinessError(
-            code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
-            data={"invoice_no": invoice.invoice_no},
-        )
-    if _invoice_is_red(invoice):
-        if invoice.review_status_l1 == "pending" and invoice.related_original_invoice_id:
-            return
-        raise BusinessError(
-            code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
-            data={"invoice_no": invoice.invoice_no},
-        )
-    if invoice.related_order_id is not None or invoice.related_original_invoice_id is not None:
-        raise BusinessError(
-            code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
-            data={"invoice_no": invoice.invoice_no},
-        )
 
 
 def _line_audit_text(rows):
@@ -666,6 +656,19 @@ class UpdateInvoiceHandler(CommandHandler):
                 code=ErrorCode.INVOICE_NOT_FOUND,
                 data={"invoice_id": cmd.invoice_id}
             )
+        if not can_edit_invoice(invoice):
+            raise BusinessError(
+                code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
+                data={"invoice_no": invoice.invoice_no},
+            )
+        if invoice.issue_date_l1 is None:
+            raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                                data={"field": "issue_date_l1", "field_label": "原发票日期"})
+        for day in (cmd.issue_date, cmd.certification_date):
+            if day is not None and is_period_closed(db, cmd.account_id, _as_date(day)):
+                label = period_label(day)
+                raise BusinessError(code=ErrorCode.PERIOD_CLOSED,
+                                    data={"period": label, "business_date": label, "action": "修改发票"})
         new_no = (normalize_invoice_no(cmd.invoice_no)
                   if cmd.invoice_no is not None else invoice.invoice_no)
         new_code = (normalize_invoice_code(cmd.invoice_code) or ""
@@ -683,7 +686,6 @@ class UpdateInvoiceHandler(CommandHandler):
         red_prepared = None
         before_lines = []
         if cmd.items is not None:
-            _require_invoice_line_edit_allowed(invoice)
             header_net = (cmd.amount_without_tax
                           if cmd.amount_without_tax is not None
                           else invoice.amount_without_tax_l1)
@@ -835,10 +837,11 @@ class UpdateInvoiceHandler(CommandHandler):
             invoice.change_type_l1 = red_prepared['change_type']
             invoice.original_business_date_l1 = red_prepared['original_business_date']
             invoice.change_date_l1 = red_prepared['change_date']
-            invoice.review_status_l1 = red_prepared['review_status']
             invoice.review_reason_l1 = red_prepared['review_reason']
         if normalized_lines is not None:
             _replace_invoice_items(db, invoice, cmd.items, normalized_lines)
+            if red_prepared is not None:
+                invoice.review_status_l1 = red_prepared['review_status']
             enforce_rules(db, ["AS-02"], {"invoice_id": invoice.id})
             after_lines = [{
                 'product_id': source['product_id'],
@@ -884,7 +887,8 @@ class UpdateInvoiceHandler(CommandHandler):
 
 @dataclass
 class CertifyInvoice(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = "certification_date"
+    period_closed_action = "认证发票"
     invoice_id: int = 0
     certification_date: Any = None
 
@@ -930,7 +934,19 @@ class CertifyInvoiceHandler(CommandHandler):
                     code=ErrorCode.INVOICE_INVALID_DATE,
                     data={"date": cmd.certification_date}
                 )
-        invoice.certification_status_l3 = "certified"
+        if invoice.is_reversed or invoice.booked_date_l1 is not None:
+            raise BusinessError(code=ErrorCode.INVOICE_LINE_EDIT_LOCKED,
+                                data={"invoice_no": invoice.invoice_no})
+        if invoice.certification_date_l3 is not None:
+            if (invoice.certification_status_l3 == CertificationStatus.CERTIFIED
+                    and _as_date(invoice.certification_date_l3) == _as_date(issue_date)):
+                return invoice
+            raise BusinessError(
+                code=ErrorCode.READONLY_DATA,
+                data={"details": "发票已认证，认证日期不可改写。"},
+                ai_instruction="STOP_RETRYING. 保留已确认的认证记录。",
+            )
+        invoice.certification_status_l3 = CertificationStatus.CERTIFIED
         invoice.certification_date_l3 = issue_date
         log_op(db, cmd.account_id, "update", EntityType.INVOICE.value, cmd.invoice_id,
              f"认证发票: {invoice.invoice_no}", operator=cmd.operator)
@@ -1127,8 +1143,8 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
             certification_date_l3=certification['certification_date_l3'],
             change_type_l1=(InvoiceChangeType.NORMAL if not cmd.is_red_invoice
                             else red_prepared['change_type']),
-            review_status_l1=(InvoiceReviewStatus.NOT_REQUIRED if not cmd.is_red_invoice
-                              else red_prepared['review_status']),
+            review_status_l1=(InvoiceReviewStatus.PENDING if cmd.is_red_invoice
+                              else InvoiceReviewStatus.NOT_REQUIRED),
             related_original_invoice_id=cmd.related_original_invoice_id,
             is_red_invoice=cmd.is_red_invoice,
             **red_fields,
@@ -1183,6 +1199,8 @@ class CreateInvoiceWithFixedAssetHandler(CommandHandler):
         db.flush()
 
         db_invoice.related_order_id = db_asset.id
+        if cmd.is_red_invoice:
+            db_invoice.review_status_l1 = red_prepared["review_status"]
         db.flush()
 
         enforce_rules(db, ["AS-02"], {"invoice_id": db_invoice.id})
@@ -1386,12 +1404,6 @@ class UpdateAssetWithInvoice(Command):
 
 @register(UpdateAssetWithInvoice)
 class UpdateAssetWithInvoiceHandler(CommandHandler):
-    @writes(FixedAsset.salvage_rate_l3)
-    @writes(FixedAsset.useful_life_l3)
-    @writes(FixedAsset.depreciation_method_l3)
-    # 资产原值订正与启用日期变更：原值随抵扣口径重算并冲红重记采购凭证
-    @writes(FixedAsset.original_value_l1)
-    @writes(FixedAsset.start_date_l1)
     def handle(self, cmd: UpdateAssetWithInvoice, db: Any) -> Any:
         asset = db.query(models.FixedAsset).filter(
             models.FixedAsset.id == cmd.asset_id,
@@ -1410,96 +1422,26 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                                 data={'field': 'tax_amount', 'asset_id': asset.id, 'invoice_id': invoice.id},
                                 action_data={'fields': ['tax_amount']})
 
-        if cmd.original_value is not None:
-            original_value = to_decimal(cmd.original_value)
-            if not invoice:
-                asset.original_value_l1 = original_value
-            if invoice:
-                # 税额必须显式输入；旧复合接口仍按明确输入同步票面并冲红重记。
-                amount_with_tax = original_value
-                tax_amount = to_decimal(cmd.tax_amount)
-                amount_without_tax = without_tax_from(amount_with_tax, tax_amount)
-                old_tax_amount = to_decimal(invoice.tax_amount_l1)
-                old_amount_with_tax = to_decimal(invoice.amount_with_tax_l1)
-                _engine.validate_invoice_amounts(
-                    amount_without_tax=amount_without_tax,
-                    tax_amount=tax_amount,
-                    amount_with_tax=amount_with_tax,
-                )
-                invoice.amount_without_tax_l1 = amount_without_tax
-                invoice.tax_amount_l1 = tax_amount
-                invoice.amount_with_tax_l1 = amount_with_tax
-                from finance_integration import post_journal
-                from engine_finance import FinanceEngine
-                fe = FinanceEngine(db, cmd.account_id)
-                confirmed = db.query(models.IntakeBusiness).join(
-                    models.InvoiceIntake, models.InvoiceIntake.id == models.IntakeBusiness.intake_id
-                ).filter(models.InvoiceIntake.account_id == cmd.account_id,
-                         models.InvoiceIntake.invoice_id == invoice.id,
-                         models.IntakeBusiness.status == 'executed').first()
-                business_date = (confirmed.facts['actual_date']
-                                 if confirmed is not None else invoice.issue_date_l1)
-                acct_conf = fe._account_config(business_date)
-                enable_vat_deduction = acct_conf["enable_vat_deduction"] and invoice.invoice_type == InvoiceType.SPECIAL
-                if confirmed is not None and confirmed.facts.get('input_tax_deducted') is not None:
-                    enable_vat_deduction = enable_vat_deduction and confirmed.facts['input_tax_deducted']
-                acct_conf["enable_vat_deduction"] = enable_vat_deduction
-                new_asset_value = amount_with_tax if not enable_vat_deduction else amount_without_tax
-                asset.original_value_l1 = new_asset_value
-                if amount_with_tax != old_amount_with_tax or tax_amount != old_tax_amount:
-                    from finance_integration import reverse_fixed_asset_purchase_journal
-                    # 原凭证可能是直接路由（fixed_asset）来源，逐一尝试冲红
-                    reverse_fixed_asset_purchase_journal(db, cmd.account_id, asset.id, force=True)
-                    supplier_id = None
-                    if invoice.counterparty_name:
-                        supplier = db.query(models.Supplier).filter(
-                            models.Supplier.account_id == cmd.account_id,
-                            models.Supplier.name == invoice.counterparty_name,
-                        ).first()
-                        if supplier:
-                            supplier_id = supplier.id
-                    asset_journal = {
-                        "original_value": new_asset_value,
-                        "tax_amount": tax_amount if enable_vat_deduction else Decimal("0"),
-                        "amount_with_tax": amount_with_tax,
-                        "asset_id": asset.id,
-                        "partner_id": supplier_id,
-                        "date": _date_iso(business_date),
-                        "source_model": EntityType.FIXED_ASSET_PURCHASE.value,
-                        "source_id": asset.id,
-                        "account_config": acct_conf,
-                        # 同上：固定资产发票路径的付款方式由「个人垫付在此路径被拒」确定
-                        "payment_method": PaymentMethod.COMPANY,
-                    }
-                    if supplier_id is None:
-                        asset_journal["partner_id"] = asset.id
-                        asset_journal["partner_type"] = EntityType.FIXED_ASSET.value
-                    else:
-                        asset_journal["partner_type"] = EntityType.SUPPLIER.value
-                    post_journal(db, cmd.account_id, EntityType.FIXED_ASSET_PURCHASE.value, asset_journal, force=True)
+        # 两个卡片入口共用相同字段、值域与权限，发票始终只读。
+        from commands.fixed_asset_commands import UpdateFixedAsset, UpdateFixedAssetHandler
 
-        if cmd.name is not None:
-            asset.name = cmd.name
-        if cmd.category is not None:
-            ensure_fixed_asset_category_change(stored_category=asset.category,
-                                               incoming_category=cmd.category)
-            asset.category = cmd.category
-        if cmd.salvage_rate is not None:
-            asset.salvage_rate_l3 = to_decimal(cmd.salvage_rate)
-        if cmd.useful_life is not None:
-            asset.useful_life_l3 = cmd.useful_life
-        if cmd.depreciation_method is not None:
-            asset.depreciation_method_l3 = cmd.depreciation_method
-        if cmd.start_date is not None:
-            asset.start_date_l1 = datetime.strptime(cmd.start_date, "%Y-%m-%d").date()
-        if cmd.status is not None:
-            asset.status = cmd.status
-
-        db.flush()
+        changes = {key: value for key, value in (
+            ("original_value", cmd.original_value), ("start_date", cmd.start_date),
+            ("status", cmd.status), ("name", cmd.name), ("category", cmd.category),
+            ("salvage_rate", cmd.salvage_rate), ("useful_life", cmd.useful_life),
+            ("depreciation_method", cmd.depreciation_method),
+        ) if value is not None}
+        if cmd.tax_amount is not None:
+            raise BusinessError(
+                code=ErrorCode.READONLY_DATA,
+                data={"details": "固定资产已入账，原值和发票税额不可改写。"},
+                ai_instruction="STOP_RETRYING. 请保留原始购入记录。",
+            )
+        card = UpdateFixedAsset(account_id=cmd.account_id, operator=cmd.operator,
+                                asset_id=asset.id, changes=changes)
+        for check in card.contract.validation:
+            check.run(card, db)
+        result = UpdateFixedAssetHandler().handle(card, db)
         log_op(db, cmd.account_id, "update", EntityType.FIXED_ASSET.value, asset.id,
-             f"更新资产: {asset.name}", operator=cmd.operator)
-        if invoice:
-            log_op(db, cmd.account_id, "update", EntityType.INVOICE.value, invoice.id,
-                 f"联动更新发票: {invoice.invoice_no}", operator=cmd.operator)
+               result["audit_detail"], operator=cmd.operator)
         return {"asset": asset, EntityType.INVOICE.value: invoice}
-

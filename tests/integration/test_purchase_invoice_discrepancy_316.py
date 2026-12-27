@@ -205,7 +205,8 @@ class TestRegistrationIdempotent:
         # 再次应用同一关联（UpdateInvoice 的 related_order_id 应用点）
         update = client.put(f"/api/invoices/{invoice_id}",
                             json={"related_order_id": order_id}, headers=_headers())
-        assert update.status_code == 200, update.text
+        assert update.status_code == 409, update.text
+        assert update.json()["error"]["code"] == "INVOICE_LINE_EDIT_LOCKED"
 
         db.expire_all()
         rows = _discrepancy_rows(db)
@@ -213,13 +214,8 @@ class TestRegistrationIdempotent:
         assert rows[0].difference_l1 == Decimal("212.00")
 
 class TestUpdatePathRegisters:
-    def test_relink_via_update_registers_new_row(self, client, db):
-        """验收补充：更新路径（PUT related_order_id）也是登记触发点。
-
-        发票先关联采购单 A（登记 pair(invoice,A)），PUT 改关联到采购单 B——
-        更新路径必须登记 pair(invoice,B)；摘掉更新路径触发点时本用例红
-        （只剩创建路径的那一行）。
-        """
+    def test_relink_via_update_cannot_change_original_discrepancy(self, client, db):
+        """已确认发票禁止改挂另一张采购单，保留原单差异，不能生成第二条差异。"""
         supplier_id, supplier_name = _supplier(client)
         product_id = _product(client)
         resp_a = _post_no_invoice(
@@ -248,12 +244,12 @@ class TestUpdatePathRegisters:
 
         update = client.put(f"/api/invoices/{invoice_id}",
                             json={"related_order_id": order_b}, headers=_headers())
-        assert update.status_code == 200, update.text
+        assert update.status_code == 409, update.text
+        assert update.json()["error"]["code"] == "INVOICE_LINE_EDIT_LOCKED"
 
         db.expire_all()
         rows = _discrepancy_rows(db)
-        assert sorted(r.purchase_order_id for r in rows) == sorted([order_a, order_b]), \
-            "更新路径改关联后必须登记 pair(invoice,B)"
+        assert [r.purchase_order_id for r in rows] == [order_a]
         assert all(r.invoice_id == invoice_id for r in rows)
         assert all(r.difference_l1 == Decimal("212.00") for r in rows)
 

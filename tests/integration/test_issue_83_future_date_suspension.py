@@ -220,8 +220,8 @@ class TestFutureBusinessDateSuspension:
         finally:
             db.close()
 
-    def test_cancelled_future_sale_restore_requires_business_date(self, client, monkeypatch):
-        """取消未来日期销售单后恢复：到期前拒绝，到期后按原日期补记库存与凭证。"""
+    def test_cancelled_future_sale_cannot_reopen_even_when_due(self, client, monkeypatch):
+        """销售挂起单据一经删除，到期前后均不可恢复。"""
         aid = get_account_id()
         future = _future_date(70)
         pid = ensure_test_product(aid)
@@ -234,8 +234,7 @@ class TestFutureBusinessDateSuspension:
 
         restore = client.put(f"/api/sales/{order_id}", json={"status": "completed"},
                              headers=headers())
-        assert restore.status_code == 422, restore.text
-        assert "尚未到期" in restore.text
+        assert restore.status_code == 409 and "ORDER_NOT_EDITABLE" in restore.text, restore.text
 
         db = SessionLocal()
         try:
@@ -249,18 +248,14 @@ class TestFutureBusinessDateSuspension:
         monkeypatch.setattr(business_date_policy, "_today", lambda: future + timedelta(days=1))
         restore = client.put(f"/api/sales/{order_id}", json={"status": "completed"},
                              headers=headers())
-        assert restore.status_code == 200, restore.text
+        assert restore.status_code == 409 and "ORDER_NOT_EDITABLE" in restore.text, restore.text
 
         db = SessionLocal()
         try:
             order = _order_by_id(db, models.SaleOrder, order_id)
-            assert order.status == OrderStatus.COMPLETED
-            moves = _moves_for(db, "sale_order", order_id)
-            assert len(moves) == 1
-            assert moves[0].move_date_l1.date() == future
-            vouchers = _vouchers(db, "sale_order", order_id)
-            assert len(vouchers) == 1
-            assert vouchers[0].date_l1 == future
+            assert order.status == OrderStatus.CANCELLED
+            assert _moves_count(db, "sale_order", order_id) == 0
+            assert _vouchers(db, "sale_order", order_id) == []
         finally:
             db.close()
 
@@ -318,8 +313,8 @@ class TestFutureBusinessDateSuspension:
         assert "ORDER_ITEMS_FOLLOW_INVOICE" in put.text
         assert "尚未到期" not in put.text
 
-    def test_cancelled_future_purchase_restore_requires_business_date(self, client, monkeypatch):
-        """取消未来日期采购单后恢复：到期前拒绝，到期后按原日期补记入库与凭证。"""
+    def test_cancelled_future_purchase_cannot_reopen_even_when_due(self, client, monkeypatch):
+        """采购挂起单据一经删除，到期前后均不可恢复。"""
         aid = get_account_id()
         future = _future_date(75)
         pid = ensure_test_product(aid)
@@ -332,8 +327,7 @@ class TestFutureBusinessDateSuspension:
 
         restore = client.put(f"/api/purchases/{order_id}", json={"status": "completed"},
                              headers=headers())
-        assert restore.status_code == 422, restore.text
-        assert "尚未到期" in restore.text
+        assert restore.status_code == 409 and "ORDER_INVALID_STATE" in restore.text, restore.text
 
         db = SessionLocal()
         try:
@@ -347,18 +341,14 @@ class TestFutureBusinessDateSuspension:
         monkeypatch.setattr(business_date_policy, "_today", lambda: future + timedelta(days=1))
         restore = client.put(f"/api/purchases/{order_id}", json={"status": "completed"},
                              headers=headers())
-        assert restore.status_code == 200, restore.text
+        assert restore.status_code == 409 and "ORDER_INVALID_STATE" in restore.text, restore.text
 
         db = SessionLocal()
         try:
             order = _order_by_id(db, models.PurchaseOrder, order_id)
-            assert order.status == OrderStatus.COMPLETED
-            moves = _moves_for(db, "purchase_order", order_id)
-            assert len(moves) == 1
-            assert moves[0].move_date_l1.date() == future
-            vouchers = _vouchers(db, "purchase_order", order_id)
-            assert len(vouchers) == 1
-            assert vouchers[0].date_l1 == future
+            assert order.status == OrderStatus.CANCELLED
+            assert _moves_count(db, "purchase_order", order_id) == 0
+            assert _vouchers(db, "purchase_order", order_id) == []
         finally:
             db.close()
 

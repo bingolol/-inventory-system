@@ -540,18 +540,23 @@ class Test进凭证字段在操作之前就被拦:
         assert Decimal(str(row["amount"])) == Decimal("100.0"), row
         assert row["functional_category"] == "管理费用", row
 
-    def test_描述等不进凭证的字段可以改(self, client, db):
+    def test_描述等不进凭证的字段也锁定(self, client, db):
         created = client.post("/api/expenses", headers=make_headers(),
                               json=_distinct_body())
         assert created.status_code == 200, created.text
         expense_id = field(created.json(), "entity_id")
+        original = db.get(Expense, expense_id)
+        before = (original.description, original.image_url)
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
                               json={"description": "新描述"})
-        assert response.status_code == 200, response.text
+        assert response.status_code == 403, response.text
+        assert response.json()["error"]["code"] == "READONLY_DATA"
+        db.expire_all()
+        assert (original.description, original.image_url) == before
         rows = client.get("/api/expenses?page=1&page_size=50",
                           headers=make_headers()).json()["items"]
         row = next(item for item in rows if item["id"] == expense_id)
-        assert row["description"] == "新描述", row
+        assert row["description"] == before[0], row
 
     # ── 前端全量载荷：编辑弹窗按 beforeSubmit 回传所有字段，不是只回变化字段 ──
 
@@ -581,25 +586,25 @@ class Test进凭证字段在操作之前就被拦:
         pytest.param({"image_url": "http://example.test/receipt.png"}, "image_url",
                      "http://example.test/receipt.png", id="改图片"),
     ])
-    def test_前端全量载荷只改不进凭证字段能保存(self, client, db, override, field, expected):
-        """网页「编辑 → 改一个不进凭证的字段 → 保存」必须成功。
-
-        进凭证字段虽然也在载荷里，但值与现值相同，适配层剔掉后只剩被改的那个字段，
-        所以不该被「不能原地改凭证字段」误伤。两档只有「改哪个字段」不同。
-        """
+    def test_前端全量载荷只改不进凭证字段也被拒(self, client, db, override, field, expected):
         created = client.post("/api/expenses", headers=make_headers(),
                               json=_distinct_body())
         assert created.status_code == 200, created.text
         expense_id = _entity(created)["entity_id"]
 
+        original = db.get(Expense, expense_id)
+        before = (original.description, original.image_url)
         response = client.put(f"/api/expenses/{expense_id}", headers=make_headers(),
                               json=self._frontend_full_payload(**override))
-        assert response.status_code == 200, response.text
+        assert response.status_code == 403, response.text
+        assert response.json()["error"]["code"] == "READONLY_DATA"
+        db.expire_all()
+        assert (original.description, original.image_url) == before
 
         rows = client.get("/api/expenses?page=1&page_size=50",
                           headers=make_headers()).json()["items"]
         row = next(item for item in rows if item["id"] == expense_id)
-        assert row[field] == expected, row
+        assert row[field] != expected, row
         # 进凭证的金额不得被这次保存顺手改掉
         assert Decimal(str(row["amount"])) == Decimal("100.0"), row
 

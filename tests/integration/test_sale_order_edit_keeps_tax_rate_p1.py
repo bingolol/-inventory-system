@@ -1,5 +1,6 @@
 """销售单编辑的税率、含税单价和发票关联。"""
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
 from factories import ensure_test_product
@@ -28,15 +29,23 @@ def _seed_stock(product_id, quantity=100, unit_cost='50.00'):
 
 
 def _sale_order(client, db, *, quantity=3, price="101.00", rate=None):
+    """从未入账的销售草稿走真实明细保存接口，覆盖含税金额与税率沿用。"""
+    from helpers import get_account_id
+
     product = ensure_test_product()
     _seed_stock(product)
-    response = client.post('/api/sales/no-invoice', json={
-        "business_date": "2026-06-15", "payment_status": "unpaid",
-        "items": [{"product_id": product, "quantity": quantity, "gross_unit_price": price}], "tax_rate": rate,
-        "idempotency_key": uuid.uuid4().hex,
+    draft = SaleOrder(account_id=get_account_id(), order_no="DRAFT-RATE", status="pending",
+                      order_type="retail", has_invoice_l1=False, source_type="no_invoice",
+                      payment_status="unpaid", sale_date_l1=datetime(2026, 6, 15))
+    db.add(draft)
+    db.commit()
+    response = client.put(f'/api/sales/{draft.id}', json={
+        "items": [{"product_id": product, "quantity": quantity, "gross_unit_price": price,
+                   "tax_rate": rate}],
     }, headers=_headers())
     assert response.status_code == 200, response.text
-    return response.json()["data"]["sale_id"], product
+    assert response.json()["data"]["status"] == "pending"
+    return draft.id, product
 
 
 def test_sale_edit_without_tax_rate_keeps_original_rate(client, db):

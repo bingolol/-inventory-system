@@ -1,17 +1,4 @@
-"""B-1（R2b）：改状态取消必须过取消池守卫——明细更新路线的取消形态
-
-R1 的池守卫挂在取消事件处理器 handle_purchase_order_cancel_inventory；
-R2b 事实核查：HTTP 纯 `PUT {"status":"cancelled"}` 走 CancelOrder → 取消事件
-→ 已被 R1 守卫罩住（HTTP pin 见 integration/test_purchases_router.py）。
-真正绕过守卫的是明细更新路线：update_purchase_items 对已过账单先
-orch.reverse_purchase_order(force=True)（不经事件），请求 status=cancelled
-时这是一次实质取消——修复前池不足也放行，把 Inventory.total_value_l4 冲成
-负数。本文件在命令层钉住：取消形态的冲回必须先过共享池守卫。
-
-可达性说明：发票驱动采购单的明细编辑被「票面行税额」校验拦下，本路线只对
-无行税额的历史单据/夹具单可达——守卫修的是代码里真实存在的洞，不是 HTTP
-主路径。
-"""
+"""采购单删除须核验库存，禁止删除时同时改写商品行。"""
 import pytest
 from datetime import datetime
 from decimal import Decimal
@@ -19,7 +6,7 @@ from decimal import Decimal
 pytestmark = pytest.mark.usefixtures("bootstrap_db")
 
 from commands.base import dispatch
-from commands.orders import CreateOrder, UpdateOrderItems
+from commands.orders import CancelOrder, CreateOrder, UpdateOrderItems
 from errors import BusinessError, ErrorCode
 from models import Inventory, PurchaseOrder, StockMove
 from tests.factories import make_product, make_supplier
@@ -104,8 +91,8 @@ class TestCancelShapeReversalGuard:
         pool = _pool(db, product.id)
         assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, 30.00)
 
-    def test_items_with_cancel_status_pool_sufficient_succeeds(self, db):
-        """反向用例：池充足时取消形态照常成功（守卫只拦穿底）"""
+    def test_pool_sufficient_allows_only_pure_cancel(self, db):
+        """库存充足时允许单独删除，明细混改仍被拒绝。"""
         product = make_product(db, 1, track_inventory=True, purchase_price=Decimal("10"))
         supplier = make_supplier(db, 1)
         purchase_a = _make_purchase(db, [
@@ -115,12 +102,21 @@ class TestCancelShapeReversalGuard:
         pool = _pool(db, product.id)
         assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, 50.00)
 
-        order = dispatch(UpdateOrderItems(
-            order_type="purchase", account_id=1, operator="user",
-            order_id=purchase_a.id,
-            items=[{"product_id": product.id, "quantity_l1": 5,
-                    "unit_price_l1": 10, "tax_rate_l1": 0}],
-            status="cancelled",
+        db.commit()
+        with pytest.raises(BusinessError) as exc:
+            dispatch(UpdateOrderItems(
+                order_type="purchase", account_id=1, operator="user",
+                order_id=purchase_a.id,
+                items=[{"product_id": product.id, "quantity_l1": 5,
+                        "unit_price_l1": 10, "tax_rate_l1": 0}],
+                status="cancelled",
+            ), db)
+        assert exc.value.code == ErrorCode.ORDER_INVALID_STATE
+        db.rollback()
+        pool = _pool(db, product.id)
+        assert (pool.quantity_l4, Decimal(str(pool.total_value_l4))) == (5, 50.00)
+        order = dispatch(CancelOrder(
+            order_type="purchase", account_id=1, operator="user", order_id=purchase_a.id,
         ), db)
         db.flush()
         assert order.status == "cancelled"

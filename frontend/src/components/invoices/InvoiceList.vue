@@ -112,7 +112,6 @@ const emit = defineEmits([
   'edit',
   'reverse',
   'certify',
-  'uncertify',
   'create-red',
   'view-original',
   'retry'
@@ -176,12 +175,12 @@ function buildActions(row) {
   return [
     { key: 'preview', label: '预览', type: 'info', show: !!row.pdf_path },
     { key: 'image', label: '图片', type: 'info', show: !!row.image_url },
-    { key: 'edit', label: '编辑', type: 'primary', show: !isRedRow(row) },
+    { key: 'edit', label: '编辑', type: 'primary', show: row.can_edit === true },
     {
       key: 'red',
       label: '开红票',
       type: 'danger',
-      show: !isRedRow(row) && row.red_status !== 'full' && (row.items || []).length > 0
+      show: !isRedRow(row) && !row.is_reversed && row.red_status !== 'full' && (row.items || []).length > 0
     },
     {
       key: 'original',
@@ -193,13 +192,8 @@ function buildActions(row) {
       key: 'certify',
       label: '认证',
       type: 'success',
-      show: row.direction === 'in' && row.invoice_type === 'special' && row.certification_status !== 'certified'
-    },
-    {
-      key: 'uncertify',
-      label: '取消认证',
-      type: 'warning',
-      show: row.direction === 'in' && row.invoice_type === 'special' && row.certification_status === 'certified'
+      show: !isRedRow(row) && !row.is_reversed && row.red_status !== 'full' &&
+        row.direction === 'in' && row.invoice_type === 'special' && row.certification_status !== 'certified'
     }
   ]
 }
@@ -223,9 +217,6 @@ function handleAction(key, row) {
       break
     case 'certify':
       emit('certify', row)
-      break
-    case 'uncertify':
-      emit('uncertify', row)
       break
   }
 }

@@ -363,9 +363,9 @@ class TestPartialSaleReturn:
 
 
 class TestCancelAndRestore:
-    """场景 5：取消回补库存并冲红凭证；恢复后重新扣减一次。"""
+    """场景 5：删除回补库存并冲红凭证，原单不可恢复。"""
 
-    def test_cancel_restores_stock_and_restore_deducts_again_once(self, client, db):
+    def test_cancel_restores_stock_and_never_deducts_again(self, client, db):
         product_id = _tracked_product(client)
         customer_id, customer_name = _customer(client)
 
@@ -395,18 +395,18 @@ class TestCancelAndRestore:
 
         restored = client.put(f"/api/sales/{order_id}", json={"status": "completed"},
                               headers=H)
-        assert restored.status_code == 200, restored.text
+        assert restored.status_code == 409 and "ORDER_NOT_EDITABLE" in restored.text, restored.text
         db.expire_all()
-        assert _order(client, order_id)["status"] == "completed"
-        # 恢复：重新扣减一次库存（原出库 + 恢复出库两条），冲销流水不重记
-        assert _stock(db, product_id) == Decimal("8")
+        assert _order(client, order_id)["status"] == "cancelled"
+        # 拒绝恢复，库存与冲销流水不变
+        assert _stock(db, product_id) == Decimal("10")
         outbound = _moves(db, "sale_order", order_id)
-        assert len(outbound) == 2, outbound
+        assert len(outbound) == 1, outbound
         assert all(Decimal(str(m.quantity_l1)) == Decimal("-2") for m in outbound)
         assert all(Decimal(str(m.total_cost_l2)) == Decimal("20.00") for m in outbound)
         assert len(_moves(db, "sale_order_reversal", order_id)) == 1
-        # 恢复后重建的销售凭证与原凭证各一份，COGS 都按 20 记
+        # 只有原销售凭证，成本按 20 记
         positive = [v for v in _vouchers(db, "sale_order", order_id) if not v.is_reversal]
-        assert len(positive) == 2, positive
+        assert len(positive) == 1, positive
         assert all(_lines(db, v)["6401"] == (Decimal("20.00"), ZERO) for v in positive)
-        assert _receivable(client, customer_id) == Decimal("200.00")
+        assert _receivable(client, customer_id) == ZERO

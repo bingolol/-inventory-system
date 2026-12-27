@@ -9,6 +9,7 @@
   - 已月结属期照常可关联（不声明 business_date_field，只写提醒元数据）。
 """
 import json
+import pytest
 from datetime import datetime
 from decimal import Decimal
 
@@ -94,17 +95,11 @@ def _gap_item(client, plan_id, period=PERIOD):
     return next(i for i in gaps["items"] if i["plan_id"] == plan_id)
 
 
+@pytest.mark.usefixtures("fresh_tables")
 class TestRecurringExpenseLinkHttp:
-    """类内共用一个库（class 级重置），每条用例先清掉计划与判定，断言只看本条布置的账态。"""
-
-    def _clean(self, db):
-        db.query(models.RecurringExpensePlanPeriod).delete()
-        db.query(models.RecurringExpensePlan).delete()
-        db.query(models.Expense).delete()
-        db.commit()
+    """每条用例独立建账，保留历史单据保护。"""
 
     def test_link_and_cancel_contract(self, db, client):
-        self._clean(db)
         plan = _create_plan(client)
         expense = _insert_expense(db)
 
@@ -150,7 +145,6 @@ class TestRecurringExpenseLinkHttp:
 
     def test_reversed_linked_expense_reopens_gap(self, db, client):
         """关联后费用被冲红：已落实失效，缺口回到 pending，不带原费用/凭证。"""
-        self._clean(db)
         plan = _create_plan(client)
         expense = _insert_expense(db)
         linked = _link(client, plan_id=plan["id"], expense_id=expense.id)
@@ -167,7 +161,6 @@ class TestRecurringExpenseLinkHttp:
         assert "原关联费用已冲红或不存在" in item["impact"]
 
     def test_link_http_idempotent_replay(self, db, client):
-        self._clean(db)
         plan = _create_plan(client)
         expense = _insert_expense(db)
         payload = _link_payload(plan_id=plan["id"], expense_id=expense.id)
@@ -194,7 +187,6 @@ class TestRecurringExpenseLinkHttp:
         assert all(row.decided_by == decided_by_first for row in rows)
 
     def test_link_http_conflict_payload_409(self, db, client):
-        self._clean(db)
         plan = _create_plan(client)
         expense = _insert_expense(db)
         first = _link(client, plan_id=plan["id"], expense_id=expense.id)
@@ -212,7 +204,6 @@ class TestRecurringExpenseLinkHttp:
 
     def test_link_http_body_byte_difference_conflict(self, db, client):
         """业务字段相同但请求体字节不同，同号复用一律拒绝，不静默重放。"""
-        self._clean(db)
         plan = _create_plan(client)
         expense = _insert_expense(db)
         payload = _link_payload(plan_id=plan["id"], expense_id=expense.id)
@@ -238,7 +229,6 @@ class TestRecurringExpenseLinkHttp:
                 .filter_by(plan_id=plan["id"]).count()) == 10
 
     def test_link_http_sum_mismatch_422(self, db, client):
-        self._clean(db)
         plan = _create_plan(client)
         expense = _insert_expense(db)
         items = _items("120.00")
@@ -255,7 +245,6 @@ class TestRecurringExpenseLinkHttp:
                 .filter_by(plan_id=plan["id"]).count()) == 0
 
     def test_link_http_category_mismatch_422(self, db, client):
-        self._clean(db)
         plan = _create_plan(client)
         expense = _insert_expense(db, category="房租")
         rejected = _link(client, plan_id=plan["id"], expense_id=expense.id)
@@ -263,7 +252,6 @@ class TestRecurringExpenseLinkHttp:
         assert "类别" in rejected.text
 
     def test_cancel_missing_row_404(self, db, client):
-        self._clean(db)
         plan = _create_plan(client)
         rejected = _cancel(client, plan["id"], PERIOD)
         assert rejected.status_code == 404, rejected.text
@@ -271,7 +259,6 @@ class TestRecurringExpenseLinkHttp:
 
     def test_gaps_auto_detection_fields_over_http(self, db, client):
         """自动检测命中：link_source=auto、无 cancellable；pending 带指引文案。"""
-        self._clean(db)
         plan = _create_plan(client)
         _insert_expense(db, amount=Decimal("120.00"),
                         expense_date=datetime(2026, 6, 5))
@@ -281,7 +268,6 @@ class TestRecurringExpenseLinkHttp:
         assert item["link_source"] == "auto"
         assert "cancellable" not in item
 
-        self._clean(db)
         plan2 = _create_plan(client)
         item = _gap_item(client, plan2["id"])
         assert item["state"] == "pending"
@@ -290,7 +276,6 @@ class TestRecurringExpenseLinkHttp:
 
     def test_gaps_voucher_from_real_posted_expense(self, db, client):
         """真实入账费用（走 POST /api/expenses）→ gaps voucher 指向生成的凭证。"""
-        self._clean(db)
         plan = _create_plan(client)
         posted = client.post('/api/expenses', json={
             "category": "水电", "functional_category": "管理费用",
@@ -318,7 +303,6 @@ class TestRecurringExpenseLinkHttp:
 
     def test_closed_period_still_linkable(self, db, client):
         """已月结属期照常可关联：本功能只写提醒元数据，不声明业务日期。"""
-        self._clean(db)
         _create_plan(client)
         # 空账本月结不产生结转凭证、期间不会锁；先布一笔收入让结转真实发生
         from account_codes import MAIN_BUSINESS_INCOME
@@ -350,7 +334,6 @@ class TestRecurringExpenseLinkHttp:
 
 
     def test_new_request_cannot_reallocate_whole_expense(self, db, client):
-        self._clean(db)
         plan = _create_plan(client, period_end="2026-10")
         expense = _insert_expense(db)
         october = _insert_expense(db, amount=Decimal("120"),

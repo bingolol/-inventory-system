@@ -737,8 +737,7 @@ class TestEachRuleCatchesErrorCleanPasses:
         # 制造对象错配：把销售单客户改成另一个客户，业务对象与凭证挂账对象不一致
         db.expire_all()
         order = db.query(models.SaleOrder).filter(models.SaleOrder.id == sale_id).one()
-        order.customer_id = customer_b
-        db.commit()
+        db.load_history((order, {"customer_id": customer_b}))
 
         data = _summary(client)
         business = _by_key(data)["business_reconciliation"]

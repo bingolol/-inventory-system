@@ -98,26 +98,23 @@ export function useOrderForm(config) {
   const { addItem, removeItem, onItemProductChange } = createItemActions(form)
   const { addItem: addEditItem, removeItem: removeEditItem, onItemProductChange: onEditItemProductChange } = createItemActions(editForm)
 
-  // ── 状态变更 ──
-  // payload 用于附带取消口径等字段（如 { cash_handling: 'refund' }），默认不传
-  const changeStatus = async (id, status, payload = {}) => {
+  const completeDraft = async (id) => {
     try {
-      await api.update(id, { status, ...payload })
-      ElMessage.success('状态已更新')
+      await api.update(id, { status: 'completed' })
+      ElMessage.success('已确认入账')
       onSuccess?.()
     } catch (e) {
-      handleError(e, { defaultMsg: '更新失败' })
+      handleError(e, { defaultMsg: '确认入账失败' })
     }
   }
 
-  // ── 删除 ──
-  const handleDelete = async (id) => {
+  const deleteDraft = async (id) => {
     try {
       await api.delete(id)
-      ElMessage.success('已删除')
+      ElMessage.success('草稿已删除')
       onSuccess?.()
     } catch (e) {
-      handleError(e, { defaultMsg: '删除失败' })
+      handleError(e, { defaultMsg: '删除草稿失败' })
     }
   }
 
@@ -173,7 +170,7 @@ export function useOrderForm(config) {
     onEditItemProductChange,
     setEditForm,
     // 通用操作
-    changeStatus,
-    handleDelete
+    completeDraft,
+    deleteDraft
   }
 }

@@ -34,7 +34,6 @@ EVENT_LOG_RULES = [
     ("sale_order.created",        "create", EntityType.SALE_ORDER.value,     "销售单创建"),
     ("sale_order.cancelled",      "update", EntityType.SALE_ORDER.value,     "销售单取消"),
     ("sale_order.returned",       "return", EntityType.SALE_ORDER.value,     "销售退货"),
-    ("sale_order.restored",       "update", EntityType.SALE_ORDER.value,     "销售单恢复"),
     ("sale_order.deleted",        "delete", EntityType.SALE_ORDER.value,     "销售单删除"),
     ("sale_order.items_updated",  "update", EntityType.SALE_ORDER.value,     "更新销售单明细"),
     ("sale_order.fields_updated", "update", EntityType.SALE_ORDER.value,     "更新销售单字段"),

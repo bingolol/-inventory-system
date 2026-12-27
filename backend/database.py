@@ -80,6 +80,11 @@ def _make_engine(db_url: str):
         "check_same_thread": False,
         "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
     })
+    @event.listens_for(e, "connect")
+    def _protect_replacement(connection, _record):
+        # 冲突替换隐含 DELETE，必须同样触发所有历史保护。
+        connection.execute("PRAGMA recursive_triggers=ON")
+
     event.listen(e, 'before_execute', _guard_execute)
     return e
 
@@ -238,6 +243,13 @@ def verify_schema_matches_models(engine):
     # ensure_view 用同一判据（_is_current）。
     with engine.connect() as connection:
         installed_view = signed_ledger_view._installed_sql(connection)
+        from posted_document_guards import posted_document_triggers
+        installed = dict(connection.execute(text(
+            "SELECT name, sql FROM sqlite_master WHERE type='trigger'"
+        )).all())
+        for name, definition in posted_document_triggers():
+            if installed.get(name) != definition:
+                problems.append(f"单据写保护缺失或过期 {name}")
     if installed_view is None:
         problems.append(f"缺视图 {signed_ledger_view.VIEW_NAME}")
     elif not signed_ledger_view._is_current(installed_view):

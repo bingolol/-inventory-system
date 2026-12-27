@@ -422,7 +422,7 @@ class Test取消恢复销售单:
     """取消 + 恢复 + 库存回补"""
 
     def test_cancel_completed_order(self, client, db, ids):
-        """取消已完成销售单 → CANCELLED，恢复 → COMPLETED"""
+        """取消已完成销售单后只读，不可重新入账"""
         _purchase_stock(client, ids)
         resp = client.post("/api/invoices/quick", json={
 
@@ -446,10 +446,10 @@ class Test取消恢复销售单:
         assert order.status == OrderStatus.CANCELLED
 
         resp = client.put(f"/api/sales/{sale_id}", json={"status": "completed"}, headers=HEADERS)
-        assert resp.status_code == 200, f"恢复失败: {resp.text}"
+        assert resp.status_code == 409 and "ORDER_NOT_EDITABLE" in resp.text, resp.text
         db.expire_all()
         order = db.query(SaleOrder).filter(SaleOrder.id == sale_id).first()
-        assert order.status == OrderStatus.COMPLETED
+        assert order.status == OrderStatus.CANCELLED
 
     def test_repeat_cancel_is_idempotent(self, client, db, ids):
         """重复 PUT cancelled 幂等返回 200（changes 空），且不二次回补库存
@@ -486,7 +486,7 @@ class Test取消恢复销售单:
         assert stock_after == stock_before, "重复取消不应二次回补库存"
 
     def test_cancel_restores_inventory(self, client, db, ids):
-        """取消→库存回补，恢复→重新扣减"""
+        """取消后库存回补，恢复请求不会二次出库"""
         _purchase_stock(client, ids, qty=100)
         inv_before = db.query(Inventory).filter(
             Inventory.product_id == ids["pid"], Inventory.account_id == 1
@@ -521,12 +521,12 @@ class Test取消恢复销售单:
         assert inv_after_cancel.quantity_l4 == qty_before
 
         resp = client.put(f"/api/sales/{sale_id}", json={"status": "completed"}, headers=HEADERS)
-        assert resp.status_code == 200
+        assert resp.status_code == 409 and "ORDER_NOT_EDITABLE" in resp.text
         db.expire_all()
         inv_after_restore = db.query(Inventory).filter(
             Inventory.product_id == ids["pid"], Inventory.account_id == 1
         ).first()
-        assert inv_after_restore.quantity_l4 == qty_before - 5
+        assert inv_after_restore.quantity_l4 == qty_before
 
     def test_t3_reversal_keeps_consistency(self, client, db, ids):
         """红冲后 StockMove 与 Inventory 一致"""

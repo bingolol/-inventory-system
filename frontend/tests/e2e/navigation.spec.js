@@ -165,15 +165,15 @@ test('电脑销售单显示枚举提供的中文订单状态，不混淆收款�
   await page.setViewportSize({ width: 740, height: 900 })
   const narrowHeadings = async () => (await table.locator('.el-table__header-wrapper th').allTextContents()).map(label => label.trim())
   await expect.poll(async () => (await narrowHeadings()).indexOf('收款状态')).toBeGreaterThan(headings.indexOf('收款状态'))
-  await expect(first.locator('td').nth((await narrowHeadings()).indexOf('状态'))).toHaveText('completed')
+  await expect(first.locator('td').nth((await narrowHeadings()).indexOf('状态'))).toHaveText('已完成')
 })
 
 for (const width of [768, 960, 1024]) {
-  test(`高缩放桌面采购 ${width}：金额和付款状态完整，横滚后编辑仍可用`, async ({ page }) => {
+  test(`高缩放桌面采购 ${width}：金额和付款状态完整，横滚后可删除重录`, async ({ page }) => {
     await page.setViewportSize({ width, height: 640 })
     await page.goto('/supply-chain')
     const table = page.locator('.app-body .el-table:visible').first()
-    const row = table.locator('.el-table__body tr.el-table__row').first()
+    const row = table.locator('.el-table__body tr.el-table__row').filter({ hasText: '已完成' }).first()
     const money = row.locator('.money').first()
     await expect(money).toHaveText('¥101.00')
     await row.scrollIntoViewIfNeeded()
@@ -189,7 +189,8 @@ for (const width of [768, 960, 1024]) {
     const rect = await scroller.boundingBox()
     await page.mouse.move(rect.x + 100, Math.min(604, rect.y + 32))
     await page.mouse.wheel(1800, 0)
-    await expect(row.getByRole('button', { name: '编辑', exact: true })).toBeInViewport()
+    await expect(row.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0)
+    await expect(row.getByRole('button', { name: '删除', exact: true })).toBeInViewport()
   })
 }
 

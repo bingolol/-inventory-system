@@ -72,6 +72,8 @@ def handle_sale_order_created_finance(*, db, account_id, order, force=False, **k
     """首次入账或改行冲销后生成销售凭证。"""
     if order.status != OrderStatus.COMPLETED:
         return
+    # 先写出库成本快照，第一张凭证生成后明细即不可改写。
+    db.flush()
     FinanceEngine(db, account_id).record_sale(order, force=force)
 
 
@@ -223,36 +225,3 @@ def handle_purchase_order_cancel_finance(*, db, account_id, order, old_status, *
     if old_status != OrderStatus.COMPLETED:
         return
     FinanceEngine(db, account_id).reverse_purchase(order.id, force=True)
-
-
-# ═══════════════════════════════════════════════════════════
-# 销售单恢复
-# ═══════════════════════════════════════════════════════════
-
-@on("sale_order.restored", priority=PRIORITY_INVENTORY)
-def handle_sale_order_restored_inventory(
-    *, db, account_id, operator, order, **kwargs
-):
-    """恢复销售单：重新出库"""
-    eng = InventoryEngine(db)
-    for item in order.items:
-        product = get_product(db, account_id, item.product_id)
-        if product and product.track_inventory_l3:
-            unit_cost = eng.force_outbound(
-                account_id=account_id,
-                product_id=item.product_id,
-                quantity=item.quantity_l1,
-                source_type=EntityType.SALE_ORDER.value,
-                source_id=order.id,
-                operator=operator,
-                move_date=order.sale_date_l1,
-            )
-            item.set_calculated_cost(unit_cost)
-        else:
-            item.set_calculated_cost(Decimal("0"))
-
-
-@on("sale_order.restored", priority=PRIORITY_FINANCE)
-def handle_sale_order_restored_finance(*, db, account_id, order, **kwargs):
-    """恢复销售单：重建销售凭证"""
-    FinanceEngine(db, account_id).record_sale(order, force=True)

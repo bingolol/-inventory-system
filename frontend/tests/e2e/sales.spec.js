@@ -62,12 +62,11 @@ test.describe('销售记录', () => {
       expect(rowText?.trim().length).toBeGreaterThan(5);
     });
 
-    test('每行显示操作按钮', async ({ page }) => {
-      const row = page.locator('.el-tab-pane:visible .el-table__row').first();
-      await expect(row.locator('button:has-text("编辑")')).toBeVisible();
-      // 删除按钮可能因完成/取消状态被隐藏，至少保证编辑可见
-      const deleteBtn = row.locator('button:has-text("删除")');
-      expect(await deleteBtn.count()).toBeGreaterThanOrEqual(0);
+    test('已完成单据只能删除重录', async ({ page }) => {
+      const row = page.locator('.el-tab-pane:visible .el-table__row').filter({ hasText: '已完成' }).first();
+      await expect(row).toBeVisible();
+      await expect(row.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0);
+      await expect(row.getByRole('button', { name: '删除', exact: true })).toBeVisible();
     });
 
     test('订单单号分两行显示', async ({ page }) => {

@@ -123,9 +123,9 @@ class TestPurchaseStatusRoundTripHttp:
         assert _journal_counts(db, order_id) == (1, 0)
         assert _payable_credit(db, order_id) == Decimal("100.00")
 
-        # 再置完成是无操作，不得二次入库/二次确认应付
+        # 重复确认被拒绝，不能二次入库或确认应付
         resp2 = client.put(f"/api/purchases/{order_id}", json={"status": "completed"}, headers=HEADERS)
-        assert resp2.status_code == 200, resp2.text
+        assert resp2.status_code == 409 and "ORDER_NOT_EDITABLE" in resp2.text, resp2.text
         db.expire_all()
         assert client.get(f"/api/purchases/{order_id}", headers=HEADERS).json()["status"] == "completed"
         pool = _pool(db, pid)

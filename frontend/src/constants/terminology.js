@@ -103,7 +103,7 @@ export function buildOrderPayload({ orderType, form, items, partnerId, includeDa
   // 操作者所选税率原样落进每一行（不推导、不改写）。
   const itemsWithTax = (items || []).map(i => ({ ...i, tax_rate: i.tax_rate ?? form.tax_rate }))
   const base = {
-    has_invoice: form.has_invoice,
+    ...(includeDate ? { has_invoice: form.has_invoice } : {}),
     notes: form.notes,
     items: itemsWithTax,
   }
@@ -123,7 +123,7 @@ export function buildOrderPayload({ orderType, form, items, partnerId, includeDa
   return {
     ...base,
     supplier_id: partnerId,
-    tax_rate: form.tax_rate,
+    ...(includeDate ? { tax_rate: form.tax_rate } : {}),
     payment_method: form.payment_method,
     ...(includeDate ? { business_date: form[t.dateFormField] } : {}),
   }

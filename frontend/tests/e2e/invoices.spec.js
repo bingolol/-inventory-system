@@ -280,29 +280,10 @@ test.describe('发票管理', () => {
     });
   });
 
-  // ========== 编辑发票 ==========
-  test.describe('编辑发票', () => {
-    test('编辑第一行发票回显数据', async ({ page }) => {
-      const firstRow = tableRows(page).first();
-      // 发票由 global-setup 的分页预置生成（11 采购 + 11 销售各带一张）；
-      // 列表空掉说明预置失效，必须红而不是跳过
-      await expect(firstRow).toBeVisible();
-
-      await firstRow.locator('.action-column button:has-text("编辑")').click();
-
-      const dialog = page.locator('.el-dialog').filter({ hasText: '编辑发票' }).first();
-      await expect(dialog).toBeVisible();
-      await expect(dialog.locator('.el-form-item:has-text("发票号码") input')).not.toHaveValue('');
-    });
-  });
-
-  // ========== 操作列 ==========
-  test.describe('操作列', () => {
-    test('操作列至少包含编辑按钮', async ({ page }) => {
-      const firstRow = tableRows(page).first();
-      await expect(firstRow).toBeVisible();
-
-      await expect(firstRow.locator('.action-column button:has-text("编辑")')).toBeVisible();
-    });
+  test('已生成订单的发票不再显示编辑，保留红字入口', async ({ page }) => {
+    const linked = tableRows(page).filter({ hasText: /E2E-PAGE-(OUT|IN)-/ }).first();
+    await expect(linked).toBeVisible();
+    await expect(linked.getByTestId('action-edit')).toHaveCount(0);
+    await expect(linked.getByTestId('action-red')).toBeVisible();
   });
 });

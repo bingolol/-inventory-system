@@ -275,6 +275,8 @@ class InvoiceItemOut(BaseModel):
 
 class InvoiceOut(InvoiceBase):
     id: int
+    can_edit: bool
+    is_reversed: bool
     created_at: datetime
     booked_date: Optional[datetime] = None
     original_invoice_no: Optional[str] = None

@@ -83,11 +83,10 @@ def test_legacy_multi_line_taxed_return_is_rejected_atomically(client, db):
         items=[{'product_id': pid, 'quantity': 1, 'unit_price': '100.00', 'tax_rate': '0.00'}
                for pid in (a, b)])
     order = db.query(PurchaseOrder).filter(PurchaseOrder.id == data['related_order_id']).one()
-    for item in order.items:
-        item.tax_amount_l1 = None
-        item.amount_with_tax_l1 = None
-    order.tax_amount_l1 = Decimal('14.00')
-    db.commit()
+    db.load_history(
+        (order, {"tax_amount_l1": Decimal("14.00")}),
+        *((item, {"tax_amount_l1": None, "amount_with_tax_l1": None}) for item in order.items),
+    )
     before = _snapshot(client, ('/api/inventory', '/api/finance/journal/moves'))
     response = client.post(f"/api/purchases/{order.id}/return", headers=_headers(),
         json={'return_date': '2026-06-20', 'reason': '虚构退货',

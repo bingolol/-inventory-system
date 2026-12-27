@@ -122,8 +122,8 @@ def test_items_put_with_supplier_change_rejected_without_repost(client, db):
     assert _ap_lines(db, order_id) == ap_before
 
 
-def test_notes_only_edit_still_allowed(client, db):
-    """只改备注（含原样回传当前供应商）不触发锁定。"""
+def test_notes_only_edit_forbidden(client, db):
+    """已确认单据的备注不可变更。"""
     s1, _ = api_create_supplier(client, _h(), name="虚构锁定供应商甲")
     product_id, _ = api_create_product(client, _h())
     order_id = _create_purchase(client, s1, product_id)
@@ -132,9 +132,10 @@ def test_notes_only_edit_still_allowed(client, db):
     response = client.put(f"/api/purchases/{order_id}", json={
         "notes": "补充备注", "supplier_id": s1,
     }, headers=_h())
-    assert response.status_code == 200, response.text
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "ORDER_NOT_EDITABLE"
     after = _purchase(client, order_id)
-    assert after["notes"] == "补充备注"
+    assert after["notes"] != "补充备注"
     assert after["supplier_id"] == s1
     assert _moves_count(db, order_id) == moves_before
 
@@ -166,8 +167,8 @@ def test_suspended_invoice_purchase_supplier_locked(client, db):
     assert _purchase(client, order_id)["supplier_id"] == before["supplier_id"]
 
 
-def test_suspended_no_invoice_purchase_can_change_supplier(client, db):
-    """未入账、无发票的挂起无票采购仍可改供应商（未产生总账/对账单影响）。"""
+def test_suspended_no_invoice_purchase_locks_supplier(client, db):
+    """未来业务日期的挂起单据不能改写供应商。"""
     future = (date.today() + timedelta(days=40)).isoformat()
     s1, _ = api_create_supplier(client, _h(), name="虚构锁定供应商甲")
     s2, _ = api_create_supplier(client, _h(), name="虚构锁定供应商乙")
@@ -176,5 +177,6 @@ def test_suspended_no_invoice_purchase_can_change_supplier(client, db):
     assert _purchase(client, order_id)["status"] == "suspended"
 
     response = client.put(f"/api/purchases/{order_id}", json={"supplier_id": s2}, headers=_h())
-    assert response.status_code == 200, response.text
-    assert _purchase(client, order_id)["supplier_id"] == s2
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "PURCHASE_SUPPLIER_LOCKED"
+    assert _purchase(client, order_id)["supplier_id"] == s1

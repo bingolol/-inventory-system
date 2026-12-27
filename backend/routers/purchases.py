@@ -10,6 +10,7 @@ import schemas, crud
 from commands.base import dispatch
 from routers._commands import write_transaction
 from commands.orders import (
+    DeleteOrder, can_edit_order,
     CancelOrder,
     UpdateOrderItems,
     UpdateOrderFields, ReturnOrder,
@@ -26,7 +27,7 @@ from crud.invoice_linkage import has_invoice as linkage_has_invoice, bulk_has_in
 router = APIRouter()
 
 
-def _build_purchase_out(order, invoiced: bool = False):
+def _build_purchase_out(db, order, invoiced: bool = False):
     items = []
     for item in order.items:
         items.append(schemas.PurchaseItemOut(
@@ -43,6 +44,7 @@ def _build_purchase_out(order, invoiced: bool = False):
         ))
     return schemas.PurchaseOrderOut(
         id=order.id,
+        can_edit=can_edit_order(db, order),
         order_no=order.order_no,
         supplier_id=order.supplier_id,
         supplier_name=order.supplier.name if order.supplier else None,
@@ -76,7 +78,7 @@ def list_purchases(pag: Pagination = Depends(), date_range: DateRange = Depends(
     invoiced_ids = bulk_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, [o.id for o in orders])
     result = []
     for order in orders:
-        result.append(_build_purchase_out(order, invoiced=(order.id in invoiced_ids)))
+        result.append(_build_purchase_out(db, order, invoiced=(order.id in invoiced_ids)))
     return schemas.PurchaseOrderListResponse(
         total=total, items=result,
         summary=schemas.OrderListSummary(total_price=total_price_sum.quantize(Q2, rounding=ROUND_HALF_UP)),
@@ -133,7 +135,7 @@ def get_purchase(purchase_id: int, account_id: int = Depends(get_account_id), db
     order = crud.get_purchase_order(db, account_id, purchase_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "采购单", "order_id": purchase_id})
-    return _build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id))
+    return _build_purchase_out(db, order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id))
 
 
 @router.put("/{purchase_id}")
@@ -142,6 +144,10 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
         try:
             order = None
             has_items = data.items is not None
+            if (data.items == [] or data.status == OrderStatus.CANCELLED) and data.model_dump(
+                    exclude_none=True, exclude={"status", "items", "cash_handling"}):
+                raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
+                                    data={"status": "删除", "action": "同时修改单据"})
 
             # 1) items 全量替换 → UpdatePurchaseOrderItems
             if has_items:
@@ -214,7 +220,7 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
         entity_id=order.id,
         summary=f"采购单 {order.order_no} 更新成功",
         ai_hint="采购单已更新。",
-        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
+        data=_build_purchase_out(db, order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
     changes={}, success=True)
     return result.to_dict()
 
@@ -256,8 +262,9 @@ def cancel_purchase(
         entity_id=order.id,
         summary=f"采购单 {order.order_no} 已取消（冲红凭证+回退库存{refund_note}）",
         ai_hint="采购单已取消，关联凭证和库存已冲红/回退，记录保留以备审计。",
-        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
-    changes={}, success=True)
+        data=_build_purchase_out(db, order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
+        changes={}, success=True,
+    )
     return result.to_dict()
 
 
@@ -290,7 +297,7 @@ def confirm_suspended_purchase(
         entity_id=order.id,
         summary=f"采购单 {order.order_no} 挂起到期确认完成",
         ai_hint="挂起单据已按原业务日期入账；入库与采购凭证已补记。",
-        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
+        data=_build_purchase_out(db, order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
     changes={}, success=True)
     return result.to_dict()
 
@@ -332,21 +339,24 @@ def return_purchase(
         entity_id=order.id,
         summary=f"采购单 {order.order_no} 部分退货 {len(items)} 项",
         ai_hint="采购退货已记账，原单状态保留。库存退回 + 应付冲减 + 进项税额转出已生成。",
-        data=_build_purchase_out(order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
+        data=_build_purchase_out(db, order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
     changes={}, success=True)
     return result.to_dict()
 
 
 @router.delete("/{purchase_id}")
 def delete_purchase(purchase_id: int, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    """采购单不允许物理删除：取消走 POST /api/purchases/{id}/cancel（保留审计轨迹+冲红凭证库存）。
-
-    本路由平时被只读中间件拦下（READONLY_DATA 403），函数体不执行；
-    这条引导性 raise 是中间件被绕过时的兜底，不静默删账。
-    """
-    raise BusinessError(
-        code=ErrorCode.VALIDATION_ERROR,
-        data={"details": "采购单不支持物理删除，请使用 POST /api/purchases/{purchase_id}/cancel 取消"
-                         "（保留审计轨迹+冲红凭证库存）"},
-        ai_instruction="STOP_RETRYING. 采购单不允许物理删除，请使用取消接口。",
-    )
+    """只删除没有任何业务记录的草稿。其他单据保留历史。"""
+    order = crud.get_purchase_order(db, account_id, purchase_id)
+    if order is None or order.status != OrderStatus.PENDING:
+        raise BusinessError(
+            code=ErrorCode.READONLY_DATA,
+            data={"details": "只允许直接删除未入账草稿。已生效采购单请通过取消操作删除并保留原单。"},
+            ai_instruction="STOP_RETRYING. 不能物理删除此单，已生效单据请走取消入口。",
+        )
+    dispatch(DeleteOrder(order_type="purchase", account_id=account_id, operator=operator,
+                         order_id=purchase_id), db)
+    return OperationResult(
+        operation=OperationType.DELETE, entity_type=EntityType.PURCHASE_ORDER, entity_id=purchase_id,
+        summary="采购草稿已删除", ai_hint="未发生业务的采购草稿已删除。", data={}, changes={}, success=True,
+    ).to_dict()

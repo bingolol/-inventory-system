@@ -57,7 +57,20 @@ def test_migrates_old_invoice_items_table():
     os.remove(path)
 
 
-def test_backfill_only_marks_legacy_red_invoices(db):
+def test_backfill_only_marks_legacy_red_invoices():
+    from test_support.db_builder import make_temp_file_db
+
+    engine, session, cleanup = make_temp_file_db("legacy_red_")
+    try:
+        with session() as db:
+            old, draft = _legacy_red_booked_dates(db)
+            assert old == datetime(2026, 1, 10).date()
+            assert draft is None
+    finally:
+        cleanup()
+
+
+def _legacy_red_booked_dates(db):
     from models import Invoice
 
     account_id = 1
@@ -86,5 +99,4 @@ def test_backfill_only_marks_legacy_red_invoices(db):
 
     run_backfill(db.get_bind(), None)
     db.expire_all()
-    assert db.get(Invoice, old.id).booked_date_l1 is not None
-    assert db.get(Invoice, new_draft.id).booked_date_l1 is None
+    return db.get(Invoice, old.id).booked_date_l1, db.get(Invoice, new_draft.id).booked_date_l1

@@ -4,12 +4,14 @@ export const getPurchases = (params) => api.get('/purchases', { params })
 export const createPurchase = (data) => api.post('/purchases', data)
 export const updatePurchase = (id, data) => api.put(`/purchases/${id}`, data)
 export const deletePurchase = (id) => api.delete(`/purchases/${id}`)
+export const cancelPurchase = (id, params) => api.post(`/purchases/${id}/cancel`, null, { params })
 // Sales
 export const getSales = (params) => api.get('/sales', { params })
 export const createSale = (data) => api.post('/sales', data)
 export const getSaleForEdit = (id) => api.get(`/sales/${id}/edit`)
 export const updateSale = (id, data) => api.put(`/sales/${id}`, data)
 export const deleteSale = (id) => api.delete(`/sales/${id}`)
+export const cancelSale = (id, params) => api.post(`/sales/${id}/cancel`, null, { params })
 // 无票通道（有票仍走发票驱动 /api/invoices/quick；POST /api/purchases 与 /api/sales 已停用）
 export const createNoInvoicePurchase = (data) => api.post('/purchases/no-invoice', data)
 export const createNoInvoiceSale = (data) => api.post('/sales/no-invoice', data)
@@ -17,8 +19,8 @@ export const createNoInvoiceSale = (data) => api.post('/sales/no-invoice', data)
 export const confirmSuspendedPurchase = (id) => api.post(`/purchases/${id}/confirm-suspension`)
 export const confirmSuspendedSale = (id) => api.post(`/sales/${id}/confirm-suspension`)
 export default {
-  getPurchases, createPurchase, updatePurchase, deletePurchase,
-  getSales, getSaleForEdit, createSale, updateSale, deleteSale,
+  getPurchases, createPurchase, updatePurchase, deletePurchase, cancelPurchase,
+  getSales, getSaleForEdit, createSale, updateSale, deleteSale, cancelSale,
   createNoInvoicePurchase, createNoInvoiceSale,
   confirmSuspendedPurchase, confirmSuspendedSale,
 }

@@ -337,6 +337,5 @@ def test_invoice_receipt_reconciles_only_verified_customer_and_order(client, db,
 
     # Missing actual invoice -> order provenance must still block verification.
     invoice = db.get(Invoice, invoice_id)
-    invoice.related_order_id = invoice.related_order_type = None
-    db.commit()
+    db.load_history((invoice, {"related_order_type": None, "related_order_id": None}))
     assert period_for(other_cid)["reason"] == "unattributed_control_account"

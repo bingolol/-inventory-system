@@ -215,13 +215,12 @@ def test_purchase_advance_backfill_without_duplicate_voucher(client, db):
     product, _ = api_create_product(client, H, name="补录商品")
     _create_advance_purchase(client, product, invoice_no="FICT-PURCHASE-BACKFILL")
     purchase = client.get("/api/purchases", headers=H).json()["items"][0]
-    # 模拟旧数据：垫付明细缺失（删除自动生成的明细，保留旧凭证）
+    # 历史样本有原始凭证，缺少配套的垫付明细。
     linked = db.query(models.PersonalAdvance).filter(
         models.PersonalAdvance.settled_entity_type == "purchase_order",
         models.PersonalAdvance.settled_entity_id == purchase["id"],
     ).first()
-    db.delete(linked)
-    db.commit()
+    db.load_history((linked, None))
     assert client.get("/api/personal-advances", headers=H).json()["total"] == 0
     response = client.post("/api/personal-advances", json={
         "debit_account_code": '6601',

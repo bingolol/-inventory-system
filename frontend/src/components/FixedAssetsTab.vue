@@ -20,9 +20,7 @@
       </template>
       <FilterBar hint="找某项资产先用状态筛选。表头计提折旧按所选月份，行内操作只针对该资产。" @search="loadData" @reset="resetFilters">
         <el-select v-model="statusFilter" placeholder="状态筛选" clearable style="width:120px" @change="loadData">
-          <el-option label="在用" value="在用" />
-          <el-option label="停用" value="停用" />
-          <el-option label="报废" value="报废" />
+          <el-option v-for="status in enumsStore.getValues('asset_status')" :key="status" :label="status" :value="status" />
         </el-select>
       </FilterBar>
       <el-table :data="list" stripe style="width:100%" v-loading="loading" :row-class-name="assetRowClass">
@@ -50,9 +48,9 @@
         <el-table-column prop="status" label="状态" min-width="80" align="center"><template #default="{ row }"><span class="status-badge" :class="statusType(row.status)">{{ row.status }}</span></template></el-table-column>
         <el-table-column label="操作" width="260" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="row.status !== '报废'" size="small" link type="primary" @click="showEdit(row)">编辑</el-button>
+            <el-button v-if="isActiveAsset(row)" size="small" link type="primary" @click="showEdit(row)">编辑</el-button>
             <el-button v-if="row.status==='在用'" size="small" link type="success" @click="handleDepreciate(row)">计提折旧</el-button>
-            <el-button v-if="row.status !== '报废'" size="small" link type="warning" @click="showDispose(row)">处置</el-button>
+            <el-button v-if="isActiveAsset(row)" size="small" link type="warning" @click="showDispose(row)">处置</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -60,7 +58,7 @@
 
     <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑固定资产' : '新增固定资产'" :width="desktopVisuals ? 'min(850px, calc(100vw - 48px))' : '680px'" destroy-on-close>
       <FlowGuidance data-testid="fixed-asset-next" :title="isEdit ? '更正资产资料' : '确认入账前核对原值与折旧起点'" check>
-        {{ isEdit ? '核对这条资产档案。已发生处置请回到资产列表走处置入口。'
+        {{ isEdit ? '可修改资产档案与后续折旧参数。原值和开始折旧日已锁定。已发生处置请回到资产列表选择处置。'
           : '使用寿命以月计；公司方式先登记应付，不直接扣银行款。实际个人垫付请填写真实垫付人。' }}
       </FlowGuidance>
       <el-form :model="form" label-width="0" class="asset-entry-form">
@@ -79,13 +77,13 @@
             <span class="fa-group-tag" style="background:var(--warning-light);color:var(--warning);">财务参数</span>
           </div>
           <div class="fa-group-body">
-            <div class="fa-field"><span class="fa-label" style="min-width:100px;">原值</span><el-input-number v-model="form.original_value" :min="0" :precision="2" style="width:100%" controls-position="right" /></div>
+            <div class="fa-field"><span class="fa-label" style="min-width:100px;">原值</span><el-input v-if="isEdit" :model-value="form.original_value" disabled /><el-input-number v-else v-model="form.original_value" :min="0" :precision="2" style="width:100%" controls-position="right" /></div>
             <div class="fa-field"><span class="fa-label" style="min-width:100px;">残值率</span><el-input-number v-model="form.salvage_rate" :min="0" :max="1" :precision="2" :step="0.01" style="width:100%" controls-position="right" /></div>
             <div class="fa-field"><span class="fa-label" style="min-width:100px;">使用寿命（月）</span><el-input-number v-model="form.useful_life" aria-label="使用寿命（月）" :min="1" style="width:100%" controls-position="right" /></div>
             <div class="fa-field"><span class="fa-label" style="min-width:100px;">折旧方法</span><el-select v-model="form.depreciation_method" style="width:100%"><el-option label="年限平均法" value="年限平均法" /></el-select></div>
-            <div class="fa-field"><span class="fa-label" style="min-width:100px;">增值税率</span><el-input-number v-model="form.tax_rate" :min="0" :max="1" :precision="2" :step="0.01" style="width:100%" controls-position="right" /></div>
-            <div class="fa-field"><span class="fa-label" style="min-width:100px;">付款方式</span><el-select v-model="form.payment_method" style="width:100%"><el-option label="登记公司应付（不扣银行款）" value="company" /><el-option label="个人垫付（贷 2241 其他应付）" value="private_advance" /></el-select></div>
-            <div class="fa-field" v-if="form.payment_method === 'private_advance'"><span class="fa-label" style="min-width:100px;">实际垫付人</span><el-input v-model="form.advancer_name" placeholder="必须填写真实垫付人姓名" /></div>
+            <div v-if="!isEdit" class="fa-field"><span class="fa-label" style="min-width:100px;">增值税率</span><el-input-number v-model="form.tax_rate" :min="0" :max="1" :precision="2" :step="0.01" style="width:100%" controls-position="right" /></div>
+            <div v-if="!isEdit" class="fa-field"><span class="fa-label" style="min-width:100px;">付款方式</span><el-select v-model="form.payment_method" style="width:100%"><el-option label="登记公司应付（不扣银行款）" value="company" /><el-option label="个人垫付（贷 2241 其他应付）" value="private_advance" /></el-select></div>
+            <div class="fa-field" v-if="!isEdit && form.payment_method === 'private_advance'"><span class="fa-label" style="min-width:100px;">实际垫付人</span><el-input v-model="form.advancer_name" placeholder="必须填写真实垫付人姓名" /></div>
           </div>
         </div>
         <div class="fa-group" style="border-left-color:var(--success);">
@@ -93,9 +91,9 @@
             <span class="fa-group-tag" style="background:var(--success-light);color:var(--success);">时间状态</span>
           </div>
           <div class="fa-group-body">
-            <div class="fa-field"><span class="fa-label" style="min-width:100px;">开始折旧日</span><el-date-picker v-model="form.start_date" type="date" placeholder="选择日期" value-format="YYYY-MM-DD" style="width:100%" /></div>
-            <div class="fa-field"><span class="fa-label" style="min-width:100px;">累计折旧</span><el-input-number v-model="form.accumulated_depreciation" :min="0" :precision="2" style="width:100%" controls-position="right" /></div>
-            <div class="fa-field"><span class="fa-label" style="min-width:100px;">状态</span><el-select v-model="form.status" style="width:100%"><el-option label="在用" value="在用" /><el-option label="停用" value="停用" /><el-option label="报废" value="报废" /></el-select></div>
+            <div class="fa-field"><span class="fa-label" style="min-width:100px;">开始折旧日</span><el-input v-if="isEdit" :model-value="form.start_date" disabled /><el-date-picker v-else v-model="form.start_date" type="date" placeholder="选择日期" value-format="YYYY-MM-DD" style="width:100%" /></div>
+            <div class="fa-field"><span class="fa-label" style="min-width:100px;">累计折旧</span><el-input v-if="isEdit" :model-value="form.accumulated_depreciation" disabled /><el-input-number v-else v-model="form.accumulated_depreciation" :min="0" :precision="2" style="width:100%" controls-position="right" /></div>
+            <div class="fa-field"><span class="fa-label" style="min-width:100px;">状态</span><el-input v-if="isEdit" :model-value="form.status" disabled /><el-select v-else v-model="form.status" style="width:100%"><el-option v-for="status in initialStatuses" :key="status" :label="status" :value="status" /></el-select></div>
           </div>
         </div>
       </el-form>
@@ -263,33 +261,38 @@ function showCreate() {
   dialogVisible.value = true
 }
 
+const initialStatuses = computed(() => enumsStore.getValues('asset_status').filter(status => isActiveAsset({ status })))
+
+function isActiveAsset(row) {
+  return row.status === '在用' || row.status === '停用'
+}
+
 function showEdit(row) {
+  if (!isActiveAsset(row)) return
   isEdit.value = true
   editingId.value = row.id
-  // 列表契约不含 tax_rate/payment_method（入账时定，改动要走冲红重录），
-  // 用默认值兜住输入框显示，避免空白项被误读成"要清空"
-  form.value = { ...defaultForm(), ...row }
+  form.value = { ...row }
   dialogVisible.value = true
 }
 
 async function handleSave() {
-  if (form.value.payment_method === 'private_advance' && !String(form.value.advancer_name || '').trim()) {
-    ElMessage.warning('个人垫付须填写实际垫付人')
-    return
-  }
-  // advancer_name 只在个人垫付下有值；公司付款显式给 null，不留空串冒充姓名（T4 口径）
-  const payload = {
-    ...form.value,
-    advancer_name: form.value.payment_method === 'private_advance'
-      ? String(form.value.advancer_name).trim()
-      : null,
-  }
   try {
     if (isEdit.value) {
-      await fixedAssetsApi.updateFixedAsset(editingId.value, payload)
+      const { asset_code, name, category, salvage_rate, useful_life, depreciation_method } = form.value
+      await fixedAssetsApi.updateFixedAsset(editingId.value, {
+        asset_code, name, category, salvage_rate, useful_life, depreciation_method,
+      })
       ElMessage.success('更新成功')
     } else {
-      await fixedAssetsApi.createFixedAsset(payload)
+      const isAdvance = form.value.payment_method === 'private_advance'
+      if (isAdvance && !String(form.value.advancer_name || '').trim()) {
+        ElMessage.warning('个人垫付须填写实际垫付人')
+        return
+      }
+      await fixedAssetsApi.createFixedAsset({
+        ...form.value,
+        advancer_name: isAdvance ? String(form.value.advancer_name).trim() : null,
+      })
       ElMessage.success('创建成功')
     }
     dialogVisible.value = false

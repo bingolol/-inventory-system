@@ -6,13 +6,11 @@ from decimal import Decimal
 import models
 from enums import ENUM_LABELS, OrderCancelCashHandling, OrderSourceKind, OrderStatus
 from events import emit
-from domain.sale_order import SaleOrderDomain
 from commands.orders._invoice_lines import reject_duplicate_products
-from ._lifecycle import OrderLifecycle
+from ._lifecycle import OrderLifecycle, can_edit_order, require_order_draft
 from crud.products import get_product
 from crud.orders import get_sale_order
 from crud.invoice_linkage import has_invoice
-from models_finance import AccountMove
 from services.accounting_periods import get_ledger, is_period_closed, period_label
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP, minus, with_tax_from
@@ -267,7 +265,6 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     if not isinstance(return_dt, datetime):
         return_dt = datetime.combine(return_dt, datetime.min.time())
     total_revenue_ret = Decimal("0")
-    allocations = []
     # 退货单要等金额齐备才能建（total_with_tax_l1 不许占位），所以循环拆两遍：
     # 第一遍只做校验与金额归集，把需要冲库存的行记进 reverse_plan；
     # 第二遍在 SaleReturn 落库拿到真实 id 之后再写分摊与反向流水。
@@ -431,9 +428,8 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
             original_tax=Decimal("0"),
             basis={"source": "return_sale_order",
                    "original_move_id": plan["original_move_id"],
-                   "cost_source": "locked_sale_cost"},
+                   "cost_source": "locked_sale_cost", **tax_info},
         )
-        allocations.append(allocation)
         eng.reverse(
             account_id=account_id,
             product_id=plan["product_id"],
@@ -450,11 +446,6 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         )
         cost_return += allocation.current_cost
 
-    for allocation in allocations:
-        allocation.basis_json = {
-            **(allocation.basis_json or {}),
-            **tax_info,
-        }
     order.return_tax_info = tax_info
     cost_return = cost_return.quantize(Q2, rounding=ROUND_HALF_UP)
 
@@ -486,49 +477,10 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     return order
 
 
-def restore_sale_order(db, account_id, operator, order_id):
-    """恢复销售单 — 提取自 RestoreSaleOrderHandler"""
-    order = get_sale_order(db, account_id, order_id)
-    if not order:
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": order_id})
-    if order.status != OrderStatus.CANCELLED:
-        raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE, data={"status": order.status, "action": "恢复"})
-
-    from policy.business_date import require_business_date_reached
-    require_business_date_reached(order.sale_date_l1)
-
-    old_status = order.status
-    domain = SaleOrderDomain.from_orm(order)
-    violations = domain.validate()
-    if violations:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"销售单校验失败: {'; '.join(violations)}"})
-    domain.transition_to(OrderStatus.COMPLETED)
-    order.status = domain.status
-
-    emit("sale_order.restored", db=db, account_id=account_id, order=order,
-         operator=operator, old_status=old_status,
-         log_action="update",
-         log_detail=f"恢复销售单 {order.order_no}: 状态={old_status}->completed")
-    db.flush()
-    return order
-
-
 def _has_returns(db, order):
     ledger = get_ledger(db, order.account_id)
     return ledger is not None and db.query(models.SaleReturn.id).filter_by(
         ledger_id=ledger.id, original_order_id=order.id).first() is not None
-
-
-def _customer_locked(db, order):
-    kind = EntityType.SALE_ORDER.value
-    if order.status == OrderStatus.COMPLETED or has_invoice(db, order.account_id, kind, order.id):
-        return True
-    if db.query(models.Receipt.id).filter_by(
-            account_id=order.account_id, settled_entity_type=kind, settled_entity_id=order.id).first():
-        return True
-    ledger = get_ledger(db, order.account_id)
-    return _has_returns(db, order) or (ledger is not None and db.query(AccountMove.id).filter_by(
-        ledger_id=ledger.id, source_type=kind, source_id=order.id).first() is not None)
 
 
 def _guard_sale_edit(db, order, total_price=None, status=None):
@@ -547,17 +499,18 @@ def _guard_sale_edit(db, order, total_price=None, status=None):
 
 def sale_edit_options(db, order):
     """预览仅用于表单，写入时仍重新检查当时的关联、期间和税率。"""
-    options = {"customer_locked": _customer_locked(db, order),
+    options = {"customer_locked": not can_edit_order(db, order),
                "line_lock_reason": None, "requires_tax_rate": None}
     try:
         _guard_sale_edit(db, order)
         if is_period_closed(db, order.account_id, order.sale_date_l1):
             raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={
                 "period": period_label(order.sale_date_l1), "action": "修改销售单明细"})
+        require_order_draft(db, order)
         account = db.get(models.Account, order.account_id)
         options["requires_tax_rate"] = needs_explicit_sale_rate(db, account, order.sale_date_l1)
     except BusinessError as error:
-        if error.code not in (ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE, ErrorCode.SALE_SOURCE_UNVERIFIED,
+        if error.code not in (ErrorCode.ORDER_NOT_EDITABLE, ErrorCode.ORDER_ITEMS_FOLLOW_INVOICE, ErrorCode.SALE_SOURCE_UNVERIFIED,
                               ErrorCode.SALE_EDIT_HAS_RETURNS, ErrorCode.PERIOD_CLOSED,
                               ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED):
             raise
@@ -596,7 +549,7 @@ def _prepare_replacement(db, account_id, order, items):
 @writes(models.SaleOrder.tax_amount_l1)
 def update_sale_items(db, account_id, operator, order_id, items, total_price=None, status=None,
                       cash_handling=OrderCancelCashHandling.REJECT):
-    """空列表表示作废；非空列表全量替换未关联发票的无票销售明细。"""
+    """空列表表示作废；非空列表只允许替换无票销售草稿明细。"""
     order = get_sale_order(db, account_id, order_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": order_id})
@@ -615,6 +568,7 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
     if status == OrderStatus.CANCELLED and order.status != OrderStatus.CANCELLED:
         ensure_order_cancel_allowed(db, account_id, order, "sale", cash_handling)
     _guard_sale_edit(db, order, total_price, status)
+    require_order_draft(db, order)
     lines, tax = _prepare_replacement(db, account_id, order, items)
     gross = with_tax_from(sum(line["net_amount"] for line in lines), tax)
     received = received_amount(db, account_id, order.id)
@@ -628,29 +582,15 @@ def update_sale_items(db, account_id, operator, order_id, items, total_price=Non
     return order
 
 
-def update_sale_fields(db, account_id, operator, order_id, cash_handling=OrderCancelCashHandling.REJECT, **fields):
+def update_sale_fields(db, account_id, operator, order_id, **fields):
     """更新销售单字段 — 提取自 UpdateSaleOrderFieldsHandler"""
     order = get_sale_order(db, account_id, order_id)
     if not order:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "销售单", "order_id": order_id})
 
     customer_id = fields.get("customer_id")
-    if customer_id is not None and customer_id != order.customer_id and _customer_locked(db, order):
+    if customer_id is not None and customer_id != order.customer_id and not can_edit_order(db, order):
         raise BusinessError(code=ErrorCode.SALE_CUSTOMER_LOCKED, data={"order_no": order.order_no})
-    # 审查 H1：字段更新直写 status 会绕过挂起恢复的到期门禁（#83），
-    # 与采购侧 update_purchase_fields 同款拦截：转 completed 前业务日期必须已到。
-    old_status = order.status
-    requested_status = fields.get('status')
-    if requested_status == OrderStatus.CANCELLED and old_status != OrderStatus.CANCELLED:
-        # 普通改状态与专用取消入口走同一条取消链（库存/凭证冲销 + 收付款口径，BR-6）
-        return OrderLifecycle.cancel_or_delete_sale_order(
-            db=db, account_id=account_id, operator=operator,
-            order_id=order_id, delete=False, cash_handling=cash_handling,
-        )
-    if requested_status == OrderStatus.COMPLETED and old_status != OrderStatus.COMPLETED:
-        from policy.business_date import require_business_date_reached
-        require_business_date_reached(order.sale_date_l1)
-
     requested_payment_status = fields.get('payment_status')
     if requested_payment_status is not None:
         # #179 同类：收款状态只能由累计净收款派生，手工写入会把部分收款伪造成已结清
@@ -674,12 +614,12 @@ def update_sale_fields(db, account_id, operator, order_id, cash_handling=OrderCa
                                "冲红走 reverse_receipt。",
             )
 
+    require_order_draft(db, order)
     field_map = {
         'customer_id': fields.get('customer_id'),
         'payment_status': fields.get('payment_status'),
         'notes': fields.get('notes'),
         'image_url': fields.get('image_url'),
-        'status': fields.get('status'),
     }
     for k, v in field_map.items():
         if v is not None:

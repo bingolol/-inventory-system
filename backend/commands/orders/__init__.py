@@ -28,6 +28,7 @@ from ._no_invoice import CreateNoInvoicePurchase, audit_rejected_no_invoice
 from ._no_invoice_sale import CreateNoInvoiceSale, audit_rejected_no_invoice_sale
 
 from ._sale import sale_edit_options
+from ._lifecycle import can_edit_order
 
 # 发票专有命令
 from ._invoice import (
@@ -47,6 +48,7 @@ __all__ = [
     "DeleteOrder",
     "UpdateOrderItems",
     "sale_edit_options",
+    "can_edit_order",
     "UpdateOrderFields",
     "RestoreOrder",
     "ConfirmSuspendedOrder",

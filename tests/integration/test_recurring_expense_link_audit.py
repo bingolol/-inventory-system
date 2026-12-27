@@ -48,18 +48,9 @@ def _logs(db, entity_type, entity_id):
             .order_by(models.OperationLog.id).all())
 
 
+@pytest.mark.usefixtures("fresh_tables")
 class TestRecurringExpenseLinkAudit:
     """路由走 dispatch + unit_of_work 之后，写操作的可回查性与原子性。"""
-
-    def _clean(self, db):
-        db.query(models.RecurringExpensePlanPeriod).delete()
-        db.query(models.RecurringExpensePlan).delete()
-        db.query(models.Expense).delete()
-        db.query(models.OperationLog).filter(
-            models.OperationLog.entity_type.in_(
-                ['recurring_expense_plan', 'recurring_expense_plan_period'])
-        ).delete(synchronize_session=False)
-        db.commit()
 
     def _create_plan(self, client, payload=None):
         response = client.post('/api/recurring-expense-plans',
@@ -86,7 +77,6 @@ class TestRecurringExpenseLinkAudit:
 
     def test_link_and_unlink_leave_audit_trail(self, db, client):
         """关联留一条、撤销留一条；重复撤销不重复留痕。"""
-        self._clean(db)
         plan_id = self._create_plan(client)
         expense = self._insert_expense(db)
 
@@ -120,7 +110,6 @@ class TestRecurringExpenseLinkAudit:
 
     def test_idempotent_replay_does_not_duplicate_audit(self, db, client):
         """同号同载荷重放返回首次结果，不产生第二条操作日志。"""
-        self._clean(db)
         plan_id = self._create_plan(client)
         expense = self._insert_expense(db)
 
@@ -138,7 +127,6 @@ class TestRecurringExpenseLinkAudit:
 
     def test_failed_link_inside_unit_of_work_rolls_back(self, db, client):
         """Σ 不符被拒：属期行与操作日志都不落库。"""
-        self._clean(db)
         plan_id = self._create_plan(client)
         expense = self._insert_expense(db)
         db.expire_all()
@@ -159,7 +147,6 @@ class TestRecurringExpenseLinkAudit:
 
     def test_direct_dispatch_conflict_rolls_back_business_and_log(self, db):
         """同号换载荷冲突：unit_of_work 内业务行与日志一起回滚。"""
-        self._clean(db)
         expense = self._insert_expense(db)
         rows_before = db.query(models.RecurringExpensePlanPeriod).count()
         logs_before = db.query(models.OperationLog).count()

@@ -29,7 +29,6 @@ from finance_integration import (
     post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP, get_or_create_ledger_id,
     resolve_payment_debit_account,
 )
-from image_utils import delete_old_image
 from lineage import reads, writes
 from models import Expense, FixedAsset, Invoice, Payment, PurchaseOrder, Receipt, SaleOrder
 from models_finance import AccountMove, SurchargeDeclaration, VATDeclaration
@@ -304,14 +303,6 @@ class UpdateExpense(Command):
     business_date_field = "expense_update.expense_date"
 
 
-# 更新入参字段 → 模型列名。对外字段名保持不变，库内列带 L1 后缀；
-# 这里必须显式映射，裸 setattr 会「返回成功但账没变」。
-_EXPENSE_UPDATE_COLUMNS = {
-    "description": "description",
-    "image_url": "image_url",
-}
-
-
 @register(UpdateExpense)
 class UpdateExpenseHandler(CommandHandler):
     def handle(self, cmd: UpdateExpense, db: Any) -> Any:
@@ -340,29 +331,11 @@ class UpdateExpenseHandler(CommandHandler):
         # 这里再守一道：命令层可能被其他入口直接 dispatch，不能只靠入口自觉。
         _reject_accounting_field_update(update_data)
 
-        for field_name, value in update_data.items():
-            column = _EXPENSE_UPDATE_COLUMNS.get(field_name)
-            if column is None:
-                # 对不上模型列的字段不许静默丢弃：那样接口返回成功而账没变
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"费用不支持修改字段：{field_name}",
-                          "field": field_name},
-                    ai_instruction="STOP_RETRYING. 该字段不可修改；需要更正请冲红后重新登记。",
-                )
-            setattr(expense, column, value)
-
-        log_op(db, account_id, "update", EntityType.EXPENSE.value, expense.id,
-             f"更新费用:{expense.category} {expense.amount_l1}", operator=cmd.operator)
-        db.refresh(expense)
-
-        return OperationResult(
-            operation=OperationType.UPDATE,
-            entity_type=EntityType.EXPENSE,
-            entity_id=expense.id,
-            summary=f"费用更新成功，类别：{expense.category}，金额 {expense.amount_l1}",
-            ai_hint="费用已更新。",
-            data={"id": expense.id, "category": expense.category, "amount": float(expense.amount_l1)},changes={}, success=True).to_dict()
+        raise BusinessError(
+            code=ErrorCode.READONLY_DATA,
+            data={"details": "已入账费用只读，录错请冲红后重新登记。"},
+            ai_instruction="STOP_RETRYING. 请保留原费用单，按冲红流程更正。",
+        )
 
 
 def _reject_accounting_field_update(update_data: dict) -> None:
@@ -409,6 +382,7 @@ def _expense_business_date(cmd, db):
 class ReverseExpense(Command):
     business_date_field = _expense_business_date
     period_closed_action = "红冲费用"
+    cash_handling: Optional[str] = None
     expense_id: Optional[int] = None
 
 
@@ -455,7 +429,16 @@ class ReverseExpenseHandler(CommandHandler):
                     data={"details": "该费用关联的垫付明细存在未冲红偿还，请先冲红偿还记录"},
                     ai_instruction=f"STOP_RETRYING. 请先冲红垫付明细 #{advance.id} 的全部偿还记录。")
 
-        reverse_journal(db, account_id, EntityType.EXPENSE.value, expense_id)
+        # 录错删除时，先核查所有直接付款。独立的费用冲红仍须列明未退资金。
+        reversed_ids = []
+        if cmd.cash_handling is not None:
+            from services.order_cancel_guard import reverse_expense_payments
+            reversed_ids = reverse_expense_payments(db, account_id, expense, cmd.cash_handling)
+
+        reversal = reverse_journal(db, account_id, EntityType.EXPENSE.value, expense_id)
+        if reversal is None:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": f"费用 #{expense_id} 没有可冲红的原凭证，操作已取消"})
         if advance:
             advance.is_reversed = True
             advance.reversed_at = datetime.now()
@@ -467,6 +450,14 @@ class ReverseExpenseHandler(CommandHandler):
         summary = f"费用 #{expense_id} 已红冲"
         ai_hint = "费用凭证已冲红，原费用记录保留（审计可追溯）。"
         detail = f"红冲费用: {expense.category} {expense.amount_l1}"
+        if cmd.cash_handling is not None:
+            if pending_payments:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                    data={"details": "仍有关联付款未冲销，费用与付款均未删除"})
+            data["reversed_payment_ids"] = reversed_ids
+            if reversed_ids:
+                detail += f"；一并冲销付款 {reversed_ids}"
+                summary += f"，一并冲销 {len(reversed_ids)} 笔付款"
         if pending_payments:
             pending_total = sum(
                 (to_decimal(item["amount"]) for item in pending_payments), Decimal("0.00")
@@ -529,31 +520,11 @@ class DeleteExpenseHandler(CommandHandler):
         if not expense:
             raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={"expense_id": expense_id})
 
-        # BR-REV: 财务安全原则 — 已过账凭证不得物理删除。
-        # 未冲红费用（is_reversed=False）已有 AccountMove 关联，直接 db.delete 会留下 dangling 凭证，
-        # 导致 BS 不平。必须先调 ReverseExpense 冲红凭证，再调用 DeleteExpense 清理记录。
-        if not expense.is_reversed:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                
-                ai_instruction="STOP_RETRYING. 财务安全规则：已过账凭证必须先冲红再删除，不得直接物理删除。",
-                data={**{"expense_id": expense_id, "is_reversed": False}, "details": f"费用 #{expense_id} 已过账未冲红，禁止物理删除。请先调用 ReverseExpense 冲红凭证，再删除。"},
-            )
-
-        if expense.image_url:
-            delete_old_image(expense.image_url)
-
-        db.delete(expense)
-        log_op(db, account_id, "delete", EntityType.EXPENSE.value, expense.id,
-             f"删除费用:{expense.category} {expense.amount_l1}", operator=cmd.operator)
-
-        return OperationResult(
-            operation=OperationType.DELETE,
-            entity_type=EntityType.EXPENSE,
-            entity_id=expense_id,
-            summary=f"费用删除成功，类别：{expense.category}，金额 {expense.amount_l1}",
-            ai_hint="费用已删除（已冲红记录清理）。",
-            data={"expense_id": expense_id, "category": expense.category},changes={}, success=True).to_dict()
+        raise BusinessError(
+            code=ErrorCode.READONLY_DATA,
+            data={"details": "费用单和冲红历史不能物理删除。录错请冲红后重新登记。"},
+            ai_instruction="STOP_RETRYING. 保留费用记录与附件。",
+        )
 
 
 # ═══════════════════════════════════════════════════════════

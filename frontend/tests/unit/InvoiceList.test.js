@@ -87,6 +87,7 @@ describe('InvoiceList', () => {
   it('操作按钮按行状态生成：未认证进项专票显示认证', () => {
     const wrapper = createWrapper()
     const actions = wrapper.vm.buildActions({
+      can_edit: true,
       pdf_path: '/x.pdf',
       image_url: '/x.jpg',
       direction: 'in',
@@ -105,6 +106,27 @@ describe('InvoiceList', () => {
     expect(keys).not.toContain('reverse')
     expect(keys).toContain('certify')
     expect(keys).not.toContain('uncertify')
+  })
+
+  it.each([false, undefined])('未明确允许编辑的蓝票隐藏编辑，保留认证和开红票（%s）', can_edit => {
+    const wrapper = createWrapper()
+    const actions = wrapper.vm.buildActions({
+      can_edit, direction: 'in', invoice_type: 'special', certification_status: 'pending',
+      is_red_invoice: false, items: [{ id: 1 }],
+    })
+    const keys = actions.filter(action => action.show !== false).map(action => action.key)
+    expect(keys).not.toContain('edit')
+    expect(keys).toContain('certify')
+    expect(keys).toContain('red')
+  })
+
+  it('已冲红的进项专票保留预览，不能认证或再次开红票', () => {
+    const wrapper = createWrapper()
+    const actions = wrapper.vm.buildActions({
+      can_edit: false, direction: 'in', invoice_type: 'special', certification_status: 'pending',
+      is_reversed: true, is_red_invoice: false, pdf_path: '/a.pdf', items: [{ id: 1 }],
+    })
+    expect(actions.filter(action => action.show !== false).map(action => action.key)).toEqual(['preview'])
   })
 
   it('红冲状态按累计结果展示，草稿单独标记', () => {
@@ -136,7 +158,7 @@ describe('InvoiceList', () => {
     expect(keys).not.toContain('reverse')
   })
 
-  it('已认证进项专票显示取消认证', () => {
+  it('已认证进项专票不能反复认证或直接重置状态', () => {
     const wrapper = createWrapper()
     const actions = wrapper.vm.buildActions({
       direction: 'in',
@@ -146,7 +168,7 @@ describe('InvoiceList', () => {
     })
     const visible = actions.filter(a => a.show !== false)
     const keys = visible.map(a => a.key)
-    expect(keys).toContain('uncertify')
+    expect(keys).not.toContain('uncertify')
     expect(keys).not.toContain('certify')
   })
 })

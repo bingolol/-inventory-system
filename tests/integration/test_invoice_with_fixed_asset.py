@@ -514,11 +514,11 @@ def test_reverse_invoice_keeps_asset(client):
     assert any(a["id"] == asset_id for a in assets)
 
 
-# ── Behavior 8: 更新资产原值 → 发票金额自动同步（Medium）──
+# ── Behavior 8: 已入账资产与原发票均锁定──
 
 @pytest.mark.golden
-def test_update_asset_syncs_invoice_amount(client):
-    """更新资产原值时，关联发票的含税金额自动同步"""
+def test_update_asset_rejected_keeps_invoice_amount(client):
+    """拒绝改写原值时保留原始票面和卡片"""
     pid = _create_product(client)
     body = {
 
@@ -554,15 +554,16 @@ def test_update_asset_syncs_invoice_amount(client):
     update_resp = client.put(f"/api/fixed-assets/{asset_id}/with-invoice", json={
         "original_value": 22600, "tax_amount": 2600
     }, headers={"X-Account-ID": "1"})
-    assert update_resp.status_code == 200
-
-    asset = update_resp.json()["asset"]
-    assert asset["original_value"] == 22600.0
-
-    inv = update_resp.json()["invoice"]
-    assert inv["amount_with_tax"] == 22600.0
-    assert inv["amount_without_tax"] == 20000.0
-    assert inv["tax_amount"] == 2600.0
+    assert update_resp.status_code == 403, update_resp.text
+    assert update_resp.json()["error"]["code"] == "READONLY_DATA"
+    assets = client.get("/api/fixed-assets", headers={"X-Account-ID": "1"}).json()["items"]
+    asset = next(row for row in assets if row["id"] == asset_id)
+    assert float(asset["original_value"]) == 11300.0
+    invoice_id = get_entity_id(create_resp.json())
+    inv = client.get(f"/api/invoices/{invoice_id}", headers={"X-Account-ID": "1"}).json()
+    assert float(inv["amount_with_tax"]) == 11300.0
+    assert float(inv["amount_without_tax"]) == 10000.0
+    assert float(inv["tax_amount"]) == 1300.0
 
 
 # ── Behavior 9: 删除资产 → 关联发票清空（Low）──
@@ -626,15 +627,11 @@ def test_delete_asset_rejected_with_guidance(client):
 
 
 # ═══════════════════════════════════════════════════════════
-# Behavior 9b: 处置资产 → 关联发票引用清空（R2c）
+# Behavior 9b: 处置资产后保留购入发票引用
 # ═══════════════════════════════════════════════════════════
 
-def test_dispose_asset_clears_invoice_association(client):
-    """处置固定资产即清开发票关联：资产退出后原引用悬空，引用清空、发票保留可查。
-
-    清关联逻辑在 FixedAssetEngine.record_disposal（处置是资产退出的唯一入口，
-    物理删除已停用）；本测试走 HTTP 处置端点，钉处置回执路径上的联动。
-    """
+def test_dispose_asset_preserves_invoice_association(client):
+    """处置保留卡片与原始发票的关联。"""
     pid = _create_product(client)
     body = {
         "certification_status": 'n_a',
@@ -655,7 +652,7 @@ def test_dispose_asset_clears_invoice_association(client):
         "fixed_asset": {
             "depreciation_method": '年限平均法', "accumulated_depreciation": 0, "status": '在用', "tax_rate": 0, "payment_method": 'company',
             "asset_code": "FA-DISPOSE",
-            "asset_name": "处置清关联设备",
+            "asset_name": "处置留痕设备",
             "salvage_rate": 0.05,
             "useful_life": 60,
             "start_date": "2026-06-19"
@@ -677,10 +674,8 @@ def test_dispose_asset_clears_invoice_association(client):
     invoices = invoice_resp.json()["items"]
     inv = next((i for i in invoices if i["id"] == invoice_id), None)
     assert inv is not None, "处置后发票应保留可查"
-    assert inv["related_order_id"] is None, \
-        f"处置后发票关联应清空，实际 related_order_id={inv['related_order_id']}"
-    assert inv["related_order_type"] is None, \
-        f"处置后发票关联类型应清空，实际 related_order_type={inv['related_order_type']}"
+    assert inv["related_order_id"] == asset_id
+    assert inv["related_order_type"] == "fixed_asset"
 
 
 # ═══════════════════════════════════════════════════════════

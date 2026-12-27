@@ -74,8 +74,7 @@ def _items_by_category(data, category):
 def _set_deducted(db, order_id, value):
     db.expire_all()
     order = db.get(PurchaseOrder, order_id)
-    order.input_tax_deducted_l1 = value
-    db.commit()
+    db.load_history((order, {"input_tax_deducted_l1": value}))
 
 
 class TestInboundCostNoCandidateMatching:

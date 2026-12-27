@@ -172,9 +172,9 @@ def test_manual_payment_status_write_is_rejected_on_sale_order(client, db):
     assert "不能手工修改" in response.text, response.text
     assert _order(client, order_id)["payment_status"] == "partial"
 
-    # 与累计事实一致的写入不报错（幂等沿用，不阻断正常 PATCH）
+    # 即使回传同一状态，也不再开放已入账单据的修改入口
     same = client.put(f"/api/sales/{order_id}", json={"payment_status": "partial"}, headers=H)
-    assert same.status_code == 200, same.text
+    assert same.status_code == 409 and "ORDER_NOT_EDITABLE" in same.text, same.text
     assert _order(client, order_id)["payment_status"] == "partial"
 
 

@@ -101,26 +101,17 @@ test('486 集成验收：取消失败提示指向原单与处理入口，报表�
     const pane = page.locator('.el-tab-pane:visible')
 
     async function chooseCancel(row) {
-      await row.getByRole('button', { name: '状态' }).hover()
-      const item = page.locator('.el-dropdown-menu__item:visible', { hasText: '取消(退回库存)' }).last()
-      await expect(item).toBeVisible()
-      // 下拉菜单 hover 打开带过渡动画，等动画结束再点击菜单项
-      await page.waitForFunction(() => {
-        const nodes = [...document.querySelectorAll('.el-dropdown-menu__item')]
-          .filter(el => el.offsetParent !== null && el.textContent.includes('取消(退回库存)'))
-        const el = nodes[nodes.length - 1]
-        if (!el) return false
-        const root = el.closest('.el-popper') || el
-        return root.getAnimations({ subtree: true }).every(a => a.playState !== 'running')
-      })
-      await item.click()
+      await row.getByRole('button', { name: '删除', exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: '删除销售单？' })
+      await expect(dialog).toContainText('保留原单')
+      await dialog.getByRole('button', { name: '删除此单' }).click()
     }
 
     // 网页取消单据 A：失败提示指向收款原单与处理入口
     const rowA = pane.locator('.el-table__row').filter({ hasText: rowKeyA }).first()
     await expect(rowA).toBeVisible()
     const pendingA = page.waitForResponse(response =>
-      response.url().includes(`/api/sales/${saleAId}`) && response.request().method() === 'PUT')
+      response.url().endsWith(`/api/sales/${saleAId}/cancel`) && response.request().method() === 'POST')
     await chooseCancel(rowA)
     const rejectedA = await pendingA
     expect(rejectedA.status()).toBe(409)
@@ -134,7 +125,7 @@ test('486 集成验收：取消失败提示指向原单与处理入口，报表�
     const rowB = pane.locator('.el-table__row').filter({ hasText: rowKeyB }).first()
     await expect(rowB).toBeVisible()
     const pendingB = page.waitForResponse(response =>
-      response.url().includes(`/api/sales/${saleBId}`) && response.request().method() === 'PUT')
+      response.url().endsWith(`/api/sales/${saleBId}/cancel`) && response.request().method() === 'POST')
     await chooseCancel(rowB)
     const rejectedB = await pendingB
     expect(rejectedB.status()).toBe(409)

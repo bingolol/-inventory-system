@@ -16,7 +16,7 @@ def _headers():
     return make_headers(operator="user", account_id=get_account_id())
 
 
-def _invoice(db, *, is_red=False):
+def _invoice(db, *, is_red=False, original=None):
     invoice = Invoice(
         account_id=get_account_id(),
         invoice_no=f"BLUE-UQ-{uuid.uuid4().hex[:10].upper()}",
@@ -30,7 +30,8 @@ def _invoice(db, *, is_red=False):
         is_red_invoice=is_red,
         certification_status_l3="n_a",
         change_type_l1="normal",
-        review_status_l1="not_required",
+        review_status_l1="pending" if is_red else "not_required",
+        related_original_invoice_id=original,
     )
     db.add(invoice)
     db.flush()
@@ -137,7 +138,7 @@ def test_red_lines_same_product_against_distinct_originals_allowed(db):
     original_a = _item(db, blue_a, product_id)
     original_b = _item(db, blue_b, product_id)
 
-    red = _invoice(db, is_red=True)
+    red = _invoice(db, is_red=True, original=blue_a.id)
     red_a = _item(db, red, product_id, original_invoice_item_id=original_a.id)
     red_b = _item(db, red, product_id, original_invoice_item_id=original_b.id)
     db.commit()

@@ -19,6 +19,8 @@ from sqlalchemy import exists as sa_exists
 
 import models
 from enums import INVOICE_LINK_ORDER_TYPE_VALUES
+from posted_document_guards import can_edit_invoice
+from services.accounting_periods import is_period_closed
 from errors import BusinessError, ErrorCode, legal_values_text
 from lineage import writes
 from operation_result import EntityType
@@ -26,6 +28,13 @@ from services.purchase_invoice_supplement import (
     build_second_supplement_error, supplement_voucher_invoice,
 )
 from utils.price import quantize
+
+
+def invoice_edit_available(db, invoice):
+    """页面入口和写入命令使用相同的原单锁定及期间规则。"""
+    return (can_edit_invoice(invoice) and invoice.issue_date_l1 is not None
+            and not is_period_closed(db, invoice.account_id, invoice.issue_date_l1))
+
 
 # 与 schema pattern、422 合法值提示共用同一真相源集合，避免两套清单漂移
 VALID_ORDER_TYPES = tuple(EntityType(value) for value in INVOICE_LINK_ORDER_TYPE_VALUES)

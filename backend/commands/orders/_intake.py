@@ -179,7 +179,7 @@ class PurchaseIntakeAdapter(OrderIntakeAdapter):
     order_model = models.PurchaseOrder
     item_model = models.PurchaseItem
     date_field = "purchase_date_l1"
-    initial_status = OrderStatus.COMPLETED
+    initial_status = OrderStatus.PENDING
 
     def build_order_kwargs(self, *, partner_id, date_value, notes, image_url, **kwargs):
         source_type = kwargs.get("source_type")
@@ -206,8 +206,7 @@ class PurchaseIntakeAdapter(OrderIntakeAdapter):
         }
 
     def apply_status_transition(self, order):
-        # 采购单创建即完成，无需状态机转换
-        pass
+        order.status = OrderStatus.COMPLETED
 
     def emit_created_event(self, *, db, account_id, order, operator, deduct_inventory,
                            log_action, log_detail):
@@ -307,8 +306,7 @@ class OrderIntake:
                 source_type=source_type,
                 idempotency_key=idempotency_key,
                 evidence=evidence,
-                initial_status=(OrderStatus.SUSPENDED if suspended
-                                else self.adapter.initial_status),
+                initial_status=self.adapter.initial_status,
                 **type_kwargs,
             ),
         )
@@ -318,6 +316,8 @@ class OrderIntake:
         self.save_lines(db, account_id, order, items, tax_amount, total_price)
 
         if suspended:
+            order.status = OrderStatus.SUSPENDED
+            db.flush()
             # 挂起单据不转完成态：库存/凭证 handler 会据 status 早退，
             # 后置准则校验也不执行（本期没有该单据的凭证，执行会误报）。
             origin_label = (f"无票{self.adapter.order_type_label}" if allow_no_invoice

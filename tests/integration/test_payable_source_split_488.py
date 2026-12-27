@@ -62,14 +62,13 @@ def _purchase(client, supplier_id, product_id, qty=2, unit_price="50.00",
 def _inject_supplier_mismatch(db, purchase_id, wrong_supplier_id):
     """模拟旧数据：采购单改挂另一供应商，应付凭证分户仍留在原供应商名下。
 
-    分录行受不可变触发器保护，不直接改凭证；改原单归属得到同样的分户错配形状
+    在独立的历史快照中模拟原单归属与凭证不一致
     （订单推导应有余额归 A，总账实际余额仍在 B）。
     """
     db.expire_all()
     order = db.get(PurchaseOrder, purchase_id)
     assert order is not None
-    order.supplier_id = wrong_supplier_id
-    db.commit()
+    db.load_history((order, {"supplier_id": wrong_supplier_id}))
 
 
 def _expense(client, amount="30.00", date_str="2026-07-15"):

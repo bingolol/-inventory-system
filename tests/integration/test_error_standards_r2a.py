@@ -150,16 +150,20 @@ class TestDeadDeleteEndpoints:
 
     @pytest.mark.parametrize("method,path", [
         ("DELETE", "/api/invoices/999999"),
-        ("DELETE", "/api/sales/999999"),
-        ("DELETE", "/api/purchases/999999"),
         ("DELETE", "/api/fixed-assets/999999"),
         ("PUT", "/api/opening-balances/999999"),
         ("DELETE", "/api/opening-balances/999999"),
     ])
-    def test_middleware_blocks_before_handler(self, client, method, path):
+    def test_protected_endpoint_blocks_hard_delete_or_update(self, client, method, path):
         resp = client.request(method, path, headers=HEADERS)
         assert resp.status_code == 403, resp.text
         assert resp.json()["error"]["code"] == ErrorCode.READONLY_DATA.value
+
+    @pytest.mark.parametrize("kind", ["sales", "purchases"])
+    def test_missing_draft_cannot_be_deleted(self, client, kind):
+        resp = client.delete(f"/api/{kind}/999999", headers=HEADERS)
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["error"]["code"] == ErrorCode.ORDER_NOT_FOUND.value
 
     def _assert_guiding_raise(self, caught, keyword):
         err = caught.value
@@ -167,17 +171,17 @@ class TestDeadDeleteEndpoints:
         assert keyword in err.data["details"], err.data
         assert "STOP_RETRYING" in err.ai_instruction
 
-    def test_delete_sale_body_is_guiding_raise_only(self, db):
+    def test_delete_sale_without_draft_rejected(self, db):
         from routers.sales import delete_sale
         with pytest.raises(BusinessError) as caught:
             delete_sale(999999, account_id=1, operator="user", db=db)
-        self._assert_guiding_raise(caught, "取消")
+        assert caught.value.code == ErrorCode.ORDER_NOT_FOUND
 
-    def test_delete_purchase_body_is_guiding_raise_only(self, db):
+    def test_delete_purchase_without_draft_rejected(self, db):
         from routers.purchases import delete_purchase
         with pytest.raises(BusinessError) as caught:
             delete_purchase(999999, account_id=1, operator="user", db=db)
-        self._assert_guiding_raise(caught, "取消")
+        assert caught.value.code == ErrorCode.ORDER_NOT_FOUND
 
     # fixed_assets 的 DELETE 同为死端点，但 test_invoice_with_fixed_asset.py 以
     # disable_readonly_middleware fixture 绕过中间件并断言旧函数体的 200 行为，

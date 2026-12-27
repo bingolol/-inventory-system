@@ -5,7 +5,10 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import Expenses from '../../src/views/Expenses.vue'
 
 vi.mock('../../src/api/expenses', () => ({
-  default: { getExpenses: vi.fn(), createExpense: vi.fn(), updateExpense: vi.fn(), reverseExpense: vi.fn() }
+  default: { getExpenses: vi.fn(), createExpense: vi.fn(), reverseExpense: vi.fn() }
+}))
+vi.mock('../../src/api/finance', () => ({
+  default: { getIncomeStatement: vi.fn().mockResolvedValue({ total_operating_expenses: '100.00' }) }
 }))
 vi.mock('../../src/api/payments', () => ({
   default: { createPayment: vi.fn() }
@@ -18,7 +21,7 @@ vi.mock('../../src/api/common', () => {
   return { default: { getEnums }, getEnums }
 })
 
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import expensesApi from '../../src/api/expenses'
 import commonApi from '../../src/api/common'
 
@@ -40,6 +43,7 @@ const ElTableColumnStub = {
 
 const stubs = {
   StatCards: true,
+  RecurringExpenseGaps: true,
   PageHeader: { template: '<div><slot name="actions" /></div>' },
   FilterBar: { template: '<div><slot /><slot name="extra-actions" /></div>' },
   FormGroup: { template: '<div><slot /></div>' },
@@ -94,6 +98,7 @@ const expense = payment_status => ({
 })
 
 beforeEach(() => {
+  vi.restoreAllMocks()
   vi.clearAllMocks()
   expensesApi.getExpenses.mockResolvedValue({ items: [], total: 0 })
   commonApi.getEnums.mockResolvedValue({
@@ -195,7 +200,54 @@ async function mountExpensesWithReverseAction() {
 }
 
 describe('费用页冲红提示仍需处理的资金', () => {
+  it('费用只允许付款或冲红，已冲红的原单只读', async () => {
+    expensesApi.getExpenses.mockResolvedValue({
+      total: 2,
+      items: [expense('unpaid'), { ...expense('unpaid'), id: 2, is_reversed: true }]
+    })
+    const wrapper = await mountExpensesWithReverseAction()
+    await flushPromises()
+    const actions = wrapper.findAllComponents(ReverseActionStub)
+    expect(actions).toHaveLength(1)
+    expect(actions[0].props('actions').map(action => action.key)).toEqual(['pay', 'reverse'])
+    wrapper.unmount()
+  })
+
+  it('部分付款尚未退回，取消时不发送删除请求', async () => {
+    expensesApi.getExpenses.mockResolvedValue({ total: 1, items: [expense('partial')] })
+    vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue('cancel')
+    const wrapper = await mountExpensesWithReverseAction()
+    await flushPromises()
+    await wrapper.find('.reverse-action-stub').trigger('click')
+    await flushPromises()
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(expensesApi.reverseExpense).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('确认退款后整笔冲销，个人直接垫付不当作银行退款', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm')
+    const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => {})
+    for (const [method, mode] of [['company', 'refund'], ['private_advance', 'reject']]) {
+      expensesApi.getExpenses.mockResolvedValue({
+        total: 1, items: [{ ...expense('paid'), payment_method: method }]
+      })
+      expensesApi.reverseExpense.mockResolvedValue({
+        data: { is_reversed: true, reversed_payment_ids: mode === 'refund' ? [1, 2] : [] }
+      })
+      const wrapper = await mountExpensesWithReverseAction()
+      await flushPromises()
+      await wrapper.find('.reverse-action-stub').trigger('click')
+      await flushPromises()
+      expect(expensesApi.reverseExpense).toHaveBeenLastCalledWith(1, mode)
+      wrapper.unmount()
+    }
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(success).toHaveBeenCalledWith('费用已冲红，已一并冲销 2 笔付款')
+  })
+
   it('已付费用冲红成功后用警告显示仍需处理的付款，不静默吞掉', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm')
     expensesApi.getExpenses.mockResolvedValue({ total: 1, items: [expense('paid')] })
     expensesApi.reverseExpense.mockResolvedValue({
       data: {
@@ -214,7 +266,7 @@ describe('费用页冲红提示仍需处理的资金', () => {
     await wrapper.find('.reverse-action-stub').trigger('click')
     await flushPromises()
 
-    expect(expensesApi.reverseExpense).toHaveBeenCalledWith(1)
+    expect(expensesApi.reverseExpense).toHaveBeenCalledWith(1, 'refund')
     expect(warningSpy).toHaveBeenCalledTimes(1)
     expect(successSpy).not.toHaveBeenCalled()
     const payload = warningSpy.mock.calls[0][0]
@@ -239,6 +291,7 @@ describe('费用页冲红提示仍需处理的资金', () => {
     await wrapper.find('.reverse-action-stub').trigger('click')
     await flushPromises()
 
+    expect(expensesApi.reverseExpense).toHaveBeenCalledWith(1, 'reject')
     expect(warningSpy).not.toHaveBeenCalled()
     expect(successSpy).toHaveBeenCalledWith('费用已冲红')
     wrapper.unmount()

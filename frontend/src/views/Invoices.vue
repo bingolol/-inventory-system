@@ -60,7 +60,6 @@
         @create-red="openRedDialog"
         @view-original="openOriginal"
         @certify="handleCertify"
-        @uncertify="handleUncertify"
         @retry="loadInvoices"
       />
 
@@ -269,6 +268,7 @@ const dialogVisible = ref(false)
 const editingInvoice = ref(null)
 
 function openEditDialog(row) {
+  if (row.can_edit !== true) return
   editingInvoice.value = row
   dialogVisible.value = true
 }
@@ -337,26 +337,6 @@ async function handleCertify(row) {
   } catch (error) {
     if (error !== 'cancel') {
       handleError(error, { defaultMsg: '认证发票失败，请检查发票认证状态' })
-    }
-  }
-}
-
-async function handleUncertify(row) {
-  try {
-    await ElMessageBox.confirm(
-      [
-        `发票号码：${row.invoice_no}`,
-        '目标状态：待认证。这里不撤销平台上的操作，也不红冲或删除发票。',
-      ].join('\n'),
-      '取消这张票的认证记录？',
-      { type: 'warning', confirmButtonText: '恢复待认证', cancelButtonText: '保留已认证' },
-    )
-    await invoicesApi.updateInvoice(row.id, { certification_status: 'pending' })
-    ElMessage.success('已取消认证')
-    loadInvoices()
-  } catch (error) {
-    if (error !== 'cancel') {
-      handleError(error, { defaultMsg: '取消认证失败' })
     }
   }
 }

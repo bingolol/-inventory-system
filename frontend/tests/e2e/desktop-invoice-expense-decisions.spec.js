@@ -22,7 +22,7 @@ async function read(response) {
   return response.json()
 }
 
-test('发票图片真实加载，日期和取消认证各说明本地后果，取消不提交', async ({ page }) => {
+test('发票图片真实加载，认证前可退出，认证后不允许覆盖或重置', async ({ page }) => {
   const api = await createIsolatedApi(runtime, '合成发票的图片与确认')
   try {
     const invoiceNo = 'DESK-TRACE-' + randomUUID().slice(0, 8).toUpperCase()
@@ -98,12 +98,9 @@ test('发票图片真实加载，日期和取消认证各说明本地后果，�
     await read(await api.post(`/api/invoices/${invoice.id}/certify`, { headers, data: { certification_date: date } }))
     await page.reload()
     await expect(row).toContainText('已认证')
-    await openRowAction(page, row, '取消认证')
-    const undo = page.getByRole('dialog', { name: '取消这张票的认证记录？' })
-    await expect(undo).toContainText(invoiceNo)
-    await expect(undo).toContainText('不撤销平台上的操作')
-    await undo.getByRole('button', { name: '保留已认证' }).click()
-    await expect(undo).toBeHidden()
+    await expect(row.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0)
+    await expect(row.getByRole('button', { name: '取消认证', exact: true })).toHaveCount(0)
+    await expect(row.getByRole('button', { name: '认证', exact: true })).toHaveCount(0)
     expect(writes).toEqual([])
     const unchanged = await read(await api.get(`/api/invoices/${invoice.id}`, { headers }))
     expect(unchanged.certification_status).toBe('certified')

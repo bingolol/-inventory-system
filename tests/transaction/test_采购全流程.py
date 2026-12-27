@@ -142,27 +142,32 @@ class Test更新采购单:
         assert kept is not None, "已发生业务的采购单禁止硬删除"
         assert kept.status == "cancelled"
 
-    def test_update_success(self, db):
+    def test_posted_lines_locked(self, db):
         p1 = make_product(db, 1, track_inventory=False, purchase_price=Decimal("10"))
         p2 = make_product(db, 1, track_inventory=False, purchase_price=Decimal("20"))
         s = make_supplier(db, 1)
         items = [{"product_id": p1.id, "quantity_l1": 2, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
         new_items = [{"product_id": p2.id, "quantity_l1": 3, "unit_price_l1": 20, "tax_rate_l1": 0.13}]
-        result = dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="user", order_id=order.id, items=new_items), db)
-        assert result is not None
-        assert result.total_price_l1 == Decimal("60.00")
-        assert len(result.items) == 1
-        assert result.items[0].product_id == p2.id
+        db.commit()
+        with pytest.raises(BusinessError) as exc:
+            dispatch(UpdateOrderItems(order_type="purchase", account_id=1, operator="user",
+                                      order_id=order.id, items=new_items), db)
+        assert exc.value.code == "ORDER_NOT_EDITABLE"
+        db.expire_all()
+        assert len(order.items) == 1 and order.items[0].product_id == p1.id
+        assert order.items[0].quantity_l1 == 2
 
     def test_update_fields(self, db):
         p = make_product(db, 1, track_inventory=False)
         s = make_supplier(db, 1)
         items = [{"product_id": p.id, "quantity_l1": 1, "unit_price_l1": 10, "tax_rate_l1": 0.13}]
         order = make_purchase_order(db, items, supplier_id=s.id)
-        result = dispatch(UpdateOrderFields(order_type="purchase", 
-            account_id=1, operator="user", order_id=order.id,
-            notes="更新备注",
-        ), db)
-        assert result.notes == "更新备注"
-        assert result.payment_status == "unpaid"
+        db.commit()
+        with pytest.raises(BusinessError) as exc:
+            dispatch(UpdateOrderFields(order_type="purchase", account_id=1,
+                                       operator="user", order_id=order.id, notes="更新备注"), db)
+        assert exc.value.code == "ORDER_NOT_EDITABLE"
+        db.expire_all()
+        assert order.notes != "更新备注"
+        assert order.payment_status == "unpaid"

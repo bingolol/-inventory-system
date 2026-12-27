@@ -174,10 +174,8 @@ class TestManualInvoiceNoBlank:
 
     def test_manual_update_rejects_blank_invoice_no(self, client):
         invoice_no = _uniq("UPD-BASE")
-        created = client.post("/api/invoices", json=_manual_payload(invoice_no),
-                              headers=_headers())
-        assert created.status_code == 200, created.text
-        invoice_id = created.json()["data"]["id"]
+        from tests.integration.test_invoice_update import _create_manual_invoice
+        invoice_id = _create_manual_invoice(client, invoice_no=invoice_no)
 
         for blank in ("", "   "):
             response = client.put(f"/api/invoices/{invoice_id}",
@@ -202,10 +200,8 @@ class TestManualInvoiceNoBlank:
         验证缺省字段不被改写（PATCH 语义）。
         """
         invoice_no = _uniq("UPD-BASE")
-        created = client.post("/api/invoices", json=_manual_payload(invoice_no),
-                              headers=_headers())
-        assert created.status_code == 200, created.text
-        invoice_id = created.json()["data"]["id"]
+        from tests.integration.test_invoice_update import _create_manual_invoice
+        invoice_id = _create_manual_invoice(client, invoice_no=invoice_no)
 
         if expect_renamed:
             renamed = _uniq("UPD-TRIM")
@@ -286,10 +282,8 @@ class TestQuickInvoiceNoSentinel:
     def test_manual_update_rejects_sentinel_invoice_no(self, client):
         """PUT 把票号改成「无票」被拒绝，原票号保持不变。"""
         invoice_no = _uniq("UPD-SENT")
-        created = client.post("/api/invoices", json=_manual_payload(invoice_no),
-                              headers=_headers())
-        assert created.status_code == 200, created.text
-        invoice_id = created.json()["data"]["id"]
+        from tests.integration.test_invoice_update import _create_manual_invoice
+        invoice_id = _create_manual_invoice(client, invoice_no=invoice_no)
 
         response = client.put(f"/api/invoices/{invoice_id}",
                               json={"invoice_no": "无票"}, headers=_headers())
