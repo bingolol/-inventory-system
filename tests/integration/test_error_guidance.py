@@ -132,12 +132,13 @@ def test_invoice_update_returns_operation_result(client):
     assert refused.status_code == 409, refused.text
     assert refused.json()["error"]["code"] == "INVOICE_LINE_EDIT_LOCKED"
     invoice_id = _create_manual_invoice(client)
+    assert invoice_id != posted_id
 
     response = client.put(f"/api/invoices/{invoice_id}", json={
         "notes": "更新备注"
     }, headers={"X-Account-ID": "1"})
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     data = response.json()
     assert data["success"] is True
     assert data["operation"] == "update"

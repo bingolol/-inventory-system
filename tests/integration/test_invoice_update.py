@@ -5,10 +5,9 @@ from decimal import Decimal
 
 import pytest
 
-from database import SessionLocal
+import database
 from factories import api_create_product
-from helpers import get_account_id
-from models import Invoice, OperationLog
+from models import Account, Invoice, OperationLog
 from tests.integration.test_purchase_invoice_vat import _headers, _switch_to_general
 
 
@@ -21,10 +20,10 @@ def _create_manual_invoice(client, *, tax_rate='0.13', net='100.00',
     行更正本身也被锁（INVOICE_LINE_EDIT_LOCKED），所以直接落库造这张没订单、
     未入账的存量票，不经过建票 API。
     """
-    db = SessionLocal()
+    db = database.SessionLocal()
     try:
         invoice = Invoice(
-            account_id=get_account_id(),
+            account_id=db.query(Account).one().id,
             invoice_no=invoice_no if invoice_no is not None else f'UPD-{uuid.uuid4().hex[:10].upper()}',
             direction='in', invoice_type='ordinary',
             tax_rate_l1=Decimal(tax_rate) if tax_rate else None,

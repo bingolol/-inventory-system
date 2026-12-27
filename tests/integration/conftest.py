@@ -173,12 +173,15 @@ def fresh_tables():
     yield
 
 
-@pytest.fixture(scope="module")
-def client():
-    # 模块客户端启动早于类级 _reset_db。旧账样本只属于创建它的测试，
-    # 下一模块启动时从空表迁移，避免把上一模块的历史样本带入新会话。
+@pytest.fixture(scope="module", autouse=True)
+def _fresh_module_schema():
+    """在类级账本初始化前隔离上一模块的旧账，首次请求客户端时保留本类数据。"""
     Base.metadata.drop_all(bind=_temp_engine)
     Base.metadata.create_all(bind=_temp_engine)
+
+
+@pytest.fixture(scope="module")
+def client(_fresh_module_schema):
     with IsolatedTestClient(app, token_provider=test_auth_headers) as c:
         c.headers.update({"X-Operator": "user"})
         yield c
