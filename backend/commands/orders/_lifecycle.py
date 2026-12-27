@@ -8,89 +8,25 @@ from typing import Any
 
 import models
 from crud.invoices import get_active_invoice_by_no
-from crud.orders import get_purchase_order, get_sale_order
+from crud.orders import can_edit_order as can_edit_order, draft_blockers, get_purchase_order, get_sale_order
 from account_codes import INVENTORY_ACCOUNT_CODES
-from enums import EntityType, OrderCancelCashHandling, OrderStatus
+from enums import OrderCancelCashHandling, OrderStatus
 from errors import BusinessError, ErrorCode, legal_values_text
 from events import emit
 from lineage import reads, writes
 from services.order_cancel_guard import apply_order_cancel_cash
-from services.accounting_periods import get_ledger, is_period_closed
 
 from ._intake import OrderIntake, SaleIntakeAdapter, PurchaseIntakeAdapter
 from models import Account, Product, PurchaseItem, PurchaseOrder, SaleItem, SaleOrder
-from models_finance import AccountMove
-
-
-def _draft_blockers(db, order):
-    """编辑和物理删除使用相同边界。历史待处理单也可能已有入账或关联记录。"""
-    if order.status != OrderStatus.PENDING:
-        return [f"状态={order.status}"]
-    if order.auto_generated_from:
-        return ["由发票生成"]
-    blockers = []
-    account_id = order.account_id
-    sale = isinstance(order, SaleOrder)
-    order_type = EntityType.SALE_ORDER.value if sale else EntityType.PURCHASE_ORDER.value
-    invoice_count = db.query(models.Invoice).filter(
-        models.Invoice.account_id == account_id,
-        models.Invoice.related_order_type == order_type,
-        models.Invoice.related_order_id == order.id,
-    ).count()
-    if invoice_count:
-        blockers.append(f"已关联 {invoice_count} 张发票")
-    move_count = db.query(models.StockMove).filter(
-        models.StockMove.account_id == account_id,
-        models.StockMove.source_type == order_type,
-        models.StockMove.source_id == order.id,
-    ).count()
-    if move_count:
-        blockers.append(f"已有 {move_count} 条库存流水")
-    ledger = get_ledger(db, account_id)
-    if ledger is not None:
-        journal_count = db.query(AccountMove).filter_by(
-            ledger_id=ledger.id, source_type=order_type, source_id=order.id).count()
-        if journal_count:
-            blockers.append(f"已有 {journal_count} 张记账凭证")
-        returns = models.SaleReturn if sale else models.PurchaseReturn
-        if db.query(returns.id).filter_by(ledger_id=ledger.id, original_order_id=order.id).first():
-            blockers.append("已有退货记录")
-    if order_type == EntityType.SALE_ORDER.value:
-        receipt_count = db.query(models.Receipt).filter(
-            models.Receipt.account_id == account_id,
-            models.Receipt.settled_entity_type == order_type,
-            models.Receipt.settled_entity_id == order.id,
-        ).count()
-        if receipt_count:
-            blockers.append(f"已有 {receipt_count} 条收款记录")
-    else:
-        payment_count = db.query(models.Payment).filter(
-            models.Payment.account_id == account_id,
-            models.Payment.settled_entity_type == order_type,
-            models.Payment.settled_entity_id == order.id,
-        ).count()
-        if payment_count:
-            blockers.append(f"已有 {payment_count} 条付款记录")
-        if db.query(models.PersonalAdvance.id).filter_by(
-                account_id=account_id, settled_entity_type=order_type, settled_entity_id=order.id).first():
-            blockers.append("已有垫付记录")
-    return blockers
-
-
-def can_edit_order(db, order):
-    if _draft_blockers(db, order):
-        return False
-    day = order.sale_date_l1 if isinstance(order, SaleOrder) else order.purchase_date_l1
-    return not is_period_closed(db, order.account_id, day)
 
 
 def require_order_draft(db, order):
-    if not can_edit_order(db, order):
+    if draft_blockers(db, order):
         raise BusinessError(code=ErrorCode.ORDER_NOT_EDITABLE, data={"order_no": order.order_no})
 
 
 def _assert_order_deletable(db, order):
-    blockers = _draft_blockers(db, order)
+    blockers = draft_blockers(db, order)
     if blockers:
         raise BusinessError(
             code=ErrorCode.ORDER_HAS_BUSINESS_RECORDS,

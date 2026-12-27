@@ -55,7 +55,7 @@ class Command(ABC):
     #    闸门改动 dataclass 结构；值须是 date/datetime，字符串日期（如退货的
     #    return_date）由期间判据 _as_date 统一解析。
     # 2. callable(cmd, db) -> date | datetime | str | None：日期要从已加载实体取
-    #    （红冲按原票/变更日期分叉）或按命令内分支取时用；返回 None 即跳过闸门。
+    #    或按命令内分支取时使用。多日期业务可返回日期元组，由同一闸门逐个校验。
     # 3. NO_BUSINESS_DATE：显式声明本命令不受月结闸门管（见常量处的两类说明），
     #    声明行必须带理由注释。
     # 用 ClassVar 声明，dataclass 不会把它当字段，也不受字段默认值顺序约束。
@@ -117,7 +117,7 @@ def register(cmd_type: Type[Command]):
 def _declared_business_date(cmd: Command, db: Any):
     """按声明取业务日期：点号路径逐层取，或调用 callable(cmd, db)。
 
-    只取声明的那一条来源，不反射推断、不猜同义字段（G-40 口径）。
+    只取声明的来源，复合写入可显式返回多个日期，不从其他字段猜测。
     任一层缺失或 callable 返回 None 都返回 None（闸门跳过，缺值由命令
     自己的必填校验报）。
     """
@@ -150,29 +150,33 @@ def _assert_period_open(cmd: Command, db: Any) -> None:
         )
     if declared is NO_BUSINESS_DATE:
         return
-    value = _declared_business_date(cmd, db)
-    if value is None:
+    declared_value = _declared_business_date(cmd, db)
+    if declared_value is None:
         return
 
     from services.accounting_periods import is_period_closed, period_label
-    try:
-        label = period_label(value)
-    except (TypeError, ValueError):
-        # 日期解析失败不在闸门报错：闸门不代替各命令自己的入参校验，由它们报
-        # TRUTH_SOURCE_FIELD_MISSING / VALIDATION_ERROR。这里放行是为了不让
-        # 闸门成为一个新的、口径不同的入参校验点。
-        return
-    if not is_period_closed(db, cmd.account_id, value):
-        return
-    raise BusinessError(
-        code=ErrorCode.PERIOD_CLOSED,
-        data={
-            "period": label,
-            "action": getattr(type(cmd), "period_closed_action", "直接补录"),
-            "business_date": label,
-            "command": type(cmd).__name__,
-        },
-    )
+    days = declared_value if isinstance(declared_value, tuple) else (declared_value,)
+    for value in days:
+        if value is None:
+            continue
+        try:
+            label = period_label(value)
+        except (TypeError, ValueError):
+            # 日期解析失败不在闸门报错：闸门不代替各命令自己的入参校验，由它们报
+            # TRUTH_SOURCE_FIELD_MISSING / VALIDATION_ERROR。这里放行是为了不让
+            # 闸门成为一个新的、口径不同的入参校验点。
+            continue
+        if not is_period_closed(db, cmd.account_id, value):
+            continue
+        raise BusinessError(
+            code=ErrorCode.PERIOD_CLOSED,
+            data={
+                "period": label,
+                "action": getattr(type(cmd), "period_closed_action", "直接补录"),
+                "business_date": label,
+                "command": type(cmd).__name__,
+            },
+        )
 
 
 def _run_validation(cmd: Command, db: Any, contract) -> None:

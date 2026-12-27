@@ -27,7 +27,6 @@ from services.personal_advance_link import create_linked_purchase_advance
 from services.purchase_invoice_supplement import post_supplement_adjustment
 from services.payable_status import recalculate_payment_status
 from posted_document_guards import can_edit_invoice
-from services.accounting_periods import is_period_closed, period_label
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, dispatch, register
 from commands.contract import CommandContract
@@ -467,11 +466,14 @@ class CreateInvoiceHandler(CommandHandler):
         db.flush()
 
         # 全部明细落库后才写关联、确认红票，防止锁定后仍能增加明细。
-        db_invoice.related_order_id = cmd.related_order_id
-        db_invoice.related_order_type = cmd.related_order_type
+        # 采购差额登记会刷新会话。关联目标通过校验后，类型和编号必须成对落库。
+        if is_red or (cmd.purchase_order_action != "link_existing" and cmd.sale_order_action != "link_existing"):
+            db_invoice.related_order_id = cmd.related_order_id
+            db_invoice.related_order_type = cmd.related_order_type
         if is_red:
+            # 红票冲回原单，复用开票表单也不能再生成正向业务。
             db_invoice.review_status_l1 = red_prepared['review_status']
-        if cmd.direction == InvoiceDirection.OUT:
+        elif cmd.direction == InvoiceDirection.OUT:
             if cmd.sale_order_action == "link_existing":
                 if not cmd.related_order_id:
                     raise BusinessError(
@@ -489,7 +491,7 @@ class CreateInvoiceHandler(CommandHandler):
                 db_invoice.related_order_type = EntityType.SALE_ORDER.value
                 db_invoice.related_order_id = sale_order.id
 
-        if cmd.direction == InvoiceDirection.IN:
+        elif cmd.direction == InvoiceDirection.IN:
             if cmd.purchase_order_action == "link_existing":
                 if not cmd.related_order_id:
                     raise BusinessError(
@@ -567,7 +569,9 @@ class CreateInvoiceHandler(CommandHandler):
 
 def _invoice_edit_date(cmd, db):
     invoice = db.query(models.Invoice).filter_by(id=cmd.invoice_id, account_id=cmd.account_id).first()
-    return invoice.issue_date_l1 if invoice is not None else None
+    if invoice is None:
+        return None
+    return invoice.issue_date_l1, _as_date(cmd.issue_date), _as_date(cmd.certification_date)
 
 
 @dataclass
@@ -664,11 +668,6 @@ class UpdateInvoiceHandler(CommandHandler):
         if invoice.issue_date_l1 is None:
             raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
                                 data={"field": "issue_date_l1", "field_label": "原发票日期"})
-        for day in (cmd.issue_date, cmd.certification_date):
-            if day is not None and is_period_closed(db, cmd.account_id, _as_date(day)):
-                label = period_label(day)
-                raise BusinessError(code=ErrorCode.PERIOD_CLOSED,
-                                    data={"period": label, "business_date": label, "action": "修改发票"})
         new_no = (normalize_invoice_no(cmd.invoice_no)
                   if cmd.invoice_no is not None else invoice.invoice_no)
         new_code = (normalize_invoice_code(cmd.invoice_code) or ""
