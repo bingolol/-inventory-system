@@ -442,9 +442,6 @@ class InventoryEngine:
             )
 
         product = self._get_product(account_id, product_id)
-        if not product.track_inventory_l3:
-            return
-
         rev_source_type = f"{source_type}_reversal"
         actual_sid = source_id_override if source_id_override is not None else source_id
         existing = self.db.query(models.StockMove).filter(
@@ -461,6 +458,7 @@ class InventoryEngine:
         # 同时判断原始方向：正数=入库(采购)，负数=出库(销售)
         # force 模式下取最近一条正向流水（"冲红+重建"后有多条，需冲红最近一条）
         orig_query = self.db.query(models.StockMove).filter(
+            models.StockMove.account_id == account_id,
             models.StockMove.source_type == source_type,
             models.StockMove.source_id == source_id,
             models.StockMove.product_id == product_id,
@@ -469,6 +467,9 @@ class InventoryEngine:
             original = orig_query.order_by(models.StockMove.id.desc()).first()
         else:
             original = orig_query.first()
+        # 有原流水就按原流水冲回，不能用今天的商品设置抹掉历史出入库。
+        if original is None and not product.track_inventory_l3:
+            return
         # ⚠️ 反向冲销用原流水的实际单价（total_cost / |quantity|），
         # 不用派生的 unit_cost（移动加权平均）——避免采购退货借贷不同源。
         # 采购入库：total_cost/|qty| = 发票不含税单价（真相源）
@@ -522,7 +523,6 @@ class InventoryEngine:
         ).with_for_update().first()
         if not inv:
             # 追踪商品的正常序列里 reverse 之前必有缓存行（inbound 建行，缺则建）；
-            # 不追踪库存商品已在 track_inventory 早退分支返回，走不到这里。
             # 缓存行缺失 = 数据不一致：静默 return 会留下已写入的冲红流水、
             # 缓存不更新、AS-03 被跳过（明细与总账从此背离），显式拒绝（R2b/P-8）。
             raise BusinessError(

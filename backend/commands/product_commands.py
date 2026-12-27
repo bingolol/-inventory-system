@@ -198,6 +198,16 @@ class UpdateProductHandler(CommandHandler):
         if not product:
             return None
 
+        if cmd.track_inventory is not None and cmd.track_inventory != product.track_inventory_l3:
+            recorded = db.query(models.StockMove.id).filter_by(
+                account_id=cmd.account_id, product_id=product.id).first()
+            if recorded:
+                raise BusinessError(
+                    code=ErrorCode.ORDER_INVALID_STATE,
+                    data={"status": "商品已有库存流水", "action": "更改库存跟踪方式"},
+                    ai_instruction="STOP_RETRYING. 保留原商品及出入库记录，新业务请另建商品。",
+                )
+
         # 2. 部分更新（SKU 归一化 + 账本内唯一预检；名称重名只提示）
         if cmd.sku is not None:
             sku = _normalize_required_sku(cmd.sku)

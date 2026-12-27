@@ -116,6 +116,7 @@ function assetRow(overrides = {}) {
     start_date: '2025-09-01',
     accumulated_depreciation: '100.00',
     status: '在用',
+    can_edit: true,
     ...overrides,
   }
 }
@@ -215,7 +216,7 @@ describe('发票待办定位（?invoice_no=&direction=in）', () => {
 describe('固定资产待办定位（?asset=&period=）', () => {
   it('处置和已冲红资产只读，编辑资产资料不能覆盖入账字段', async () => {
     fixedAssetsApi.getFixedAssets.mockResolvedValue({
-      items: [assetRow(), assetRow({ id: 2, status: '报废' }), assetRow({ id: 3, status: '已冲红' })],
+      items: [assetRow(), assetRow({ id: 2, status: '报废', can_edit: false }), assetRow({ id: 3, status: '已冲红', can_edit: false })],
       total: 3,
     })
     const wrapper = await mountWithRoute(FixedAssetsTab, {

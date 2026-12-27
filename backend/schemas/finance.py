@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from schemas.invoice import InvoiceOut
 from .common import AssetCategoryInput, BusinessDate, PaginatedResponse
-from enums import (ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN,
+from enums import (ACTIVE_ASSET_STATUSES, ASSET_CATEGORY_PATTERN, ASSET_STATUS_PATTERN, DEPRECIATION_METHOD_PATTERN,
                    INTANGIBLE_ASSET_CATEGORY_PATTERN,
                    INTANGIBLE_ASSET_STATUS_PATTERN, PAYMENT_METHOD_PATTERN,
                    PAYMENT_TAX_TYPE_PATTERN, TRANSACTION_TYPE_PATTERN)
@@ -163,6 +163,11 @@ class FixedAssetWithInvoiceUpdate(BaseModel):
 
 
 class FixedAssetOut(FixedAssetBase):
+    @computed_field
+    @property
+    def can_edit(self) -> bool:
+        return self.status in ACTIVE_ASSET_STATUSES
+
     id: int
     account_id: int
     created_at: datetime

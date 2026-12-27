@@ -481,8 +481,7 @@ const {
 const handleReverse = async (row) => {
   try {
     const accountId = accountStore.currentAccountId
-    const needsRefund = row.payment_method !== 'private_advance'
-      && (row.payment_status === 'paid' || row.payment_status === 'partial')
+    const needsRefund = row.has_active_payment === true
     if (needsRefund) {
       try {
         await ElMessageBox.confirm(

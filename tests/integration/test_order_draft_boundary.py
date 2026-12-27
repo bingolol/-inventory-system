@@ -85,6 +85,18 @@ def test_never_overwrite_or_reopen_posted_document(client, db, kind):
 
 @pytest.mark.parametrize("kind", ["sales", "purchases"])
 def test_draft_edits_do_not_post_and_confirmation_posts_once(client, db, kind):
+    from crud.finance.tax_declarations import aggregate_vat_invoices
+    from crud.inventory_classification import inventory_classification_state
+
+    def check_reports(confirmed):
+        if kind == "sales":
+            totals = aggregate_vat_invoices(db, get_account_id(), datetime(2026, 6, 1), datetime(2026, 7, 1))
+            assert totals["uninvoiced_revenue"] == (300 if confirmed else 0)
+        else:
+            codes, _ = inventory_classification_state(db, get_account_id(), [pid])
+            # _seed_stock 已有一张已入账采购单，编辑草稿不应新增分类来源。
+            assert codes[pid] == (["1405", "1405"] if confirmed else ["1405"])
+
     pid = _seed_stock(client)
     draft = _draft(db, kind)
     url = f"/api/{kind}/{draft.id}"
@@ -110,6 +122,7 @@ def test_draft_edits_do_not_post_and_confirmation_posts_once(client, db, kind):
         assert db.query(Inventory).filter_by(product_id=pid).one().quantity_l4 == 200
         assert db.query(AccountMove).count() == 1
 
+    check_reports(False)
     confirmed = client.put(url, headers=_h(), json={"status": "completed"})
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["data"]["can_edit"] is False
@@ -121,6 +134,7 @@ def test_draft_edits_do_not_post_and_confirmation_posts_once(client, db, kind):
     assert draft.total_price_l1 == expected_gross
     assert db.query(Inventory).filter_by(product_id=pid).one().quantity_l4 == expected_stock
     assert db.query(AccountMove).count() == 2
+    check_reports(True)
 
 
 @pytest.mark.parametrize("kind", ["sales", "purchases"])

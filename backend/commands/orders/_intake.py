@@ -310,6 +310,8 @@ class OrderIntake:
                 **type_kwargs,
             ),
         )
+        # 来源票号与确认状态一起写入。持久化来源后，原单和明细不能继续变动。
+        order.auto_generated_from = None
         db.add(order)
         db.flush()
 
@@ -317,6 +319,7 @@ class OrderIntake:
 
         if suspended:
             order.status = OrderStatus.SUSPENDED
+            order.auto_generated_from = auto_generated_from
             db.flush()
             # 挂起单据不转完成态：库存/凭证 handler 会据 status 早退，
             # 后置准则校验也不执行（本期没有该单据的凭证，执行会误报）。
@@ -329,6 +332,8 @@ class OrderIntake:
             )
         else:
             self.adapter.apply_status_transition(order)
+            # 销售状态校验会读取明细，启用自动刷新的会话可能在查询前写库。
+            order.auto_generated_from = auto_generated_from
             db.flush()
             order_label = (f"无票{self.adapter.order_type_label}" if allow_no_invoice
                            else self.adapter.order_type_label)

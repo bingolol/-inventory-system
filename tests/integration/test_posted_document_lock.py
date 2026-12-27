@@ -204,3 +204,79 @@ def test_unique_invoice_number_does_not_allow_replace(fresh_tables, client, db):
                                f"SELECT {columns} FROM invoices WHERE id=?", (identity,))
         connection.rollback()
     assert db.get(Invoice, identity) is not None
+
+
+@pytest.mark.parametrize("kind", ["sales", "purchases"])
+def test_no_settlement_against_unconfirmed_draft(fresh_tables, client, db, kind):
+    from tests.integration.test_order_draft_boundary import _draft
+    from models import Payment, Receipt
+
+    bank = _seed_opening(client)
+    draft = _draft(db, kind)
+    pid, _ = api_create_product(client, H)
+    common = {"product_id": pid, "quantity": 1}
+    if kind == "sales":
+        customer, _ = api_create_customer(client, H)
+        patch = {"customer_id": customer, "items": [dict(common, gross_unit_price="101.00")]}
+        cash = {"sale_order_id": draft.id, "receipt_date": "2026-06-06",
+                "receipt_method": "company"}
+        endpoint, model = "receipts", Receipt
+    else:
+        supplier, _ = api_create_supplier(client, H)
+        patch = {"supplier_id": supplier, "inventory_account_code": "1405",
+                 "items": [dict(common, unit_price="50.00", tax_rate="0")]}
+        cash = {"payment_method": "company", "withholding_tax_amount": 0,
+                "payment_type": "purchase", "related_entity_type": "purchase_order",
+                "related_entity_id": draft.id, "payment_date": "2026-06-06"}
+        endpoint, model = "payments", Payment
+    url = f"/api/{kind}/{draft.id}"
+    response = client.put(url, headers=H, json=patch)
+    assert response.status_code == 200, response.text
+    response = client.post(f"/api/{endpoint}", headers=H,
+                           json=dict(cash, bank_account_id=bank, amount="20.00", description="测试草稿"))
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "ORDER_INVALID_STATE"
+    assert db.query(model).count() == 0
+    assert client.delete(url, headers=H).status_code == 200
+
+
+def test_inventory_tracking_cannot_hide_prior_stock(fresh_tables, client, db):
+    from models import Inventory, Product
+
+    product, _ = api_create_product(client, H)
+    customer, _ = api_create_customer(client, H)
+    supplier, _ = api_create_supplier(client, H)
+    bank = _seed_opening(client)
+    purchase, _, _ = _new_paid_purchase(
+        client, product_id=product, supplier_id=supplier, bank_id=bank, quantity=6)
+    sale, _, _ = _new_paid_sale(client, product_id=product, customer_id=customer, bank_id=bank)
+    response = client.put(f"/api/products/{product}", json={"track_inventory": False}, headers=H)
+    assert response.status_code == 409, response.text
+    assert db.get(Product, product).track_inventory_l3 is True
+
+    # 存量账本可能在登记后改过商品设置，撤销必须沿原库存流水还原。
+    db.load_history((db.get(Product, product), {"track_inventory_l3": False}))
+    for kind, identity, qty in (("sales", sale, 6), ("purchases", purchase, 0)):
+        response = client.post(f"/api/{kind}/{identity}/cancel?cash_handling=refund", headers=H)
+        assert response.status_code == 200, response.text
+        db.expire_all()
+        row = db.query(Inventory).filter_by(product_id=product).one()
+        assert row.quantity_l4 == qty
+        assert row.total_value_l4 == 50 * qty
+
+
+def test_pending_with_invoice_not_a_blank_draft(fresh_tables, db, client):
+    from models import Invoice
+    from tests.integration.test_invoice_update import _create_manual_invoice
+    from tests.integration.test_order_draft_boundary import _draft
+
+    order = _draft(db, "sales")
+    identity = _create_manual_invoice(client)
+    invoice = db.get(Invoice, identity)
+    invoice.related_order_type = "sale_order"
+    invoice.related_order_id = order.id
+    db.commit()
+    assert client.get(f"/api/sales/{order.id}", headers=H).json()["can_edit"] is False
+    _blocked(db, "UPDATE sale_orders SET notes='改写' WHERE id=:id", order.id)
+    _blocked(db, "DELETE FROM sale_orders WHERE id=:id", order.id)
+    assert db.get(Invoice, identity).related_order_id == order.id

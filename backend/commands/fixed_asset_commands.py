@@ -14,7 +14,7 @@ from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.contract import AuditRecord, CommandContract, ValidationCheck
 from crud.base import log_op
 from engine_fixed_asset import FixedAssetEngine
-from enums import CLOSED_ASSET_STATUSES
+from enums import ACTIVE_ASSET_STATUSES
 from errors import BusinessError, ErrorCode
 from finance_integration import reverse_journal
 from lineage import derives, reads, writes
@@ -533,7 +533,7 @@ class UpdateFixedAssetHandler(CommandHandler):
             models.FixedAsset.account_id == cmd.account_id,
         ).one()
 
-        if set(changes) & {"original_value", "start_date", "status"} or asset.status in CLOSED_ASSET_STATUSES:
+        if set(changes) & {"original_value", "start_date", "status"} or asset.status not in ACTIVE_ASSET_STATUSES:
             raise BusinessError(
                 code=ErrorCode.READONLY_DATA,
                 data={"details": "资产已入账，不能修改购入原值、启用日期或手改处置状态。退出请走处置流程。"},

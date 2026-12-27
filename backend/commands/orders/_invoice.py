@@ -29,7 +29,7 @@ from services.payable_status import recalculate_payment_status
 from posted_document_guards import can_edit_invoice
 from services.accounting_periods import is_period_closed, period_label
 
-from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, dispatch, register
 from commands.contract import CommandContract
 from commands.orders._invoice_lines import (
     reject_duplicate_original_lines, reject_duplicate_products,
@@ -1423,7 +1423,7 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
                                 action_data={'fields': ['tax_amount']})
 
         # 两个卡片入口共用相同字段、值域与权限，发票始终只读。
-        from commands.fixed_asset_commands import UpdateFixedAsset, UpdateFixedAssetHandler
+        from commands.fixed_asset_commands import UpdateFixedAsset
 
         changes = {key: value for key, value in (
             ("original_value", cmd.original_value), ("start_date", cmd.start_date),
@@ -1439,9 +1439,5 @@ class UpdateAssetWithInvoiceHandler(CommandHandler):
             )
         card = UpdateFixedAsset(account_id=cmd.account_id, operator=cmd.operator,
                                 asset_id=asset.id, changes=changes)
-        for check in card.contract.validation:
-            check.run(card, db)
-        result = UpdateFixedAssetHandler().handle(card, db)
-        log_op(db, cmd.account_id, "update", EntityType.FIXED_ASSET.value, asset.id,
-               result["audit_detail"], operator=cmd.operator)
+        dispatch(card, db)
         return {"asset": asset, EntityType.INVOICE.value: invoice}

@@ -21,7 +21,7 @@ from commands.orders import (
     DeleteOrder, can_edit_order,
     CancelOrder, RestoreOrder,
     UpdateOrderItems, sale_edit_options,
-    UpdateOrderFields, ReturnOrder,
+    UpdateOrderFields, ReturnOrder, validate_order_update,
     ConfirmSuspendedOrder,
     CreateNoInvoiceSale, audit_rejected_no_invoice_sale,
 )
@@ -182,10 +182,7 @@ def update_sale(sale_id: int, data: schemas.SaleOrderUpdate, account_id: int = D
         try:
             order = None
             has_items = data.items is not None
-            if (data.items == [] or data.status == OrderStatus.CANCELLED) and data.model_dump(
-                    exclude_none=True, exclude={"status", "items", "cash_handling"}):
-                raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
-                                    data={"status": "删除", "action": "同时修改单据"})
+            validate_order_update(data)
 
             if not has_items and data.total_price is not None:
                 raise BusinessError(code=ErrorCode.SALE_TOTAL_LOCK_UNSUPPORTED)

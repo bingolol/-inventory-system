@@ -13,7 +13,7 @@ from commands.orders import (
     DeleteOrder, can_edit_order,
     CancelOrder,
     UpdateOrderItems,
-    UpdateOrderFields, ReturnOrder,
+    UpdateOrderFields, ReturnOrder, validate_order_update,
     ConfirmSuspendedOrder,
     CreateNoInvoicePurchase, audit_rejected_no_invoice,
 )
@@ -144,10 +144,7 @@ def update_purchase(purchase_id: int, data: schemas.PurchaseOrderUpdate, account
         try:
             order = None
             has_items = data.items is not None
-            if (data.items == [] or data.status == OrderStatus.CANCELLED) and data.model_dump(
-                    exclude_none=True, exclude={"status", "items", "cash_handling"}):
-                raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
-                                    data={"status": "删除", "action": "同时修改单据"})
+            validate_order_update(data)
 
             # 1) items 全量替换 → UpdatePurchaseOrderItems
             if has_items:

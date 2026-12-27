@@ -94,6 +94,7 @@ const expense = payment_status => ({
   functional_category: '管理费用',
   amount: '100.00',
   payment_status,
+  has_active_payment: payment_status !== 'unpaid',
   description: '深链样例'
 })
 
@@ -230,7 +231,7 @@ describe('费用页冲红提示仍需处理的资金', () => {
     const success = vi.spyOn(ElMessage, 'success').mockImplementation(() => {})
     for (const [method, mode] of [['company', 'refund'], ['private_advance', 'reject']]) {
       expensesApi.getExpenses.mockResolvedValue({
-        total: 1, items: [{ ...expense('paid'), payment_method: method }]
+        total: 1, items: [{ ...expense('paid'), payment_method: method, has_active_payment: method === 'company' }]
       })
       expensesApi.reverseExpense.mockResolvedValue({
         data: { is_reversed: true, reversed_payment_ids: mode === 'refund' ? [1, 2] : [] }

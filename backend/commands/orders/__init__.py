@@ -13,6 +13,7 @@ from . import _event_handlers  # noqa: F401
 
 # 参数化订单命令（通过 order_type 区分 sale/purchase）
 from ._order import (
+    validate_order_update,
     CreateOrder,
     CancelOrder,
     ReturnOrder,
@@ -49,6 +50,7 @@ __all__ = [
     "UpdateOrderItems",
     "sale_edit_options",
     "can_edit_order",
+    "validate_order_update",
     "UpdateOrderFields",
     "RestoreOrder",
     "ConfirmSuspendedOrder",

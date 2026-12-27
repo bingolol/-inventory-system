@@ -20,6 +20,14 @@ from . import _sale, _purchase
 from models import Account, Product, PurchaseItem, PurchaseOrder, SaleItem, SaleOrder, TaxpayerTypeHistory
 
 
+def validate_order_update(data):
+    """删除请求只处理单据和相关资金，拒绝夹带原单字段更改。"""
+    if (data.items == [] or data.status == OrderStatus.CANCELLED) and data.model_dump(
+            exclude_none=True, exclude={"status", "items", "cash_handling"}):
+        raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
+                            data={"status": "删除", "action": "同时修改单据"})
+
+
 def _load_order(db, account_id, order_type, order_id):
     """按订单类型取单据；不存在时抛 ORDER_NOT_FOUND（比价 guard 共用）。"""
     if order_type == "sale":

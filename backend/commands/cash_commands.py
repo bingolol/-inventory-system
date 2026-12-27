@@ -320,9 +320,9 @@ class UpdateExpenseHandler(CommandHandler):
         if expense.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "已付款费用禁止修改；部分付款费用同样禁止修改，请先冲红付款后再调整",
+                data={"details": "已付款费用禁止修改；部分付款费用同样禁止修改，录错请冲红后重新登记",
                       "payment_status": expense.payment_status},
-                ai_instruction="STOP_RETRYING. 该费用已有付款凭证，禁止直接改金额或类别；先冲红付款。",
+                ai_instruction="STOP_RETRYING. 该费用已有付款凭证，录错请按实际收付款情况冲红后重新登记。",
             )
 
         update_data = expense_update.model_dump(exclude_unset=True)
@@ -1062,11 +1062,11 @@ def prepare_payment(db: Any, account_id: int, data: PaymentCreate, *, verify_ai_
             PurchaseOrder.id == data.related_entity_id,
             PurchaseOrder.account_id == account_id,
         ).first()
-        if purchase_order and purchase_order.status == OrderStatus.CANCELLED:
+        if purchase_order and purchase_order.status != OrderStatus.COMPLETED:
             raise BusinessError(
                 code=ErrorCode.ORDER_INVALID_STATE,
-                data={"status": "已取消", "action": "付款"},
-                ai_instruction="STOP_RETRYING. 已取消的采购单不能付款；请确认对应的有效采购单。",
+                data={"status": ENUM_LABELS["order_status"].get(purchase_order.status, "未确认"), "action": "付款"},
+                ai_instruction="STOP_RETRYING. 仅可对已确认入账的采购单付款。",
             )
     elif data.related_entity_type == EntityType.FIXED_ASSET.value:
         if data.payment_type != "purchase":
@@ -1540,11 +1540,11 @@ def prepare_receipt(db: Any, account_id: int, data: ReceiptCreate):
         if sale_order is None:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
                                 data={"order_type": "销售单", "order_id": data.related_entity_id})
-        if sale_order.status == OrderStatus.CANCELLED:
+        if sale_order.status != OrderStatus.COMPLETED:
             raise BusinessError(
                 code=ErrorCode.ORDER_INVALID_STATE,
-                data={"status": "已取消", "action": "收款"},
-                ai_instruction="STOP_RETRYING. 已取消的销售单不能收款；请确认对应的有效销售单或作为预收处理。",
+                data={"status": ENUM_LABELS["order_status"].get(sale_order.status, "未确认"), "action": "收款"},
+                ai_instruction="STOP_RETRYING. 仅可对已确认入账的销售单收款，提前到账请按预收处理。",
             )
     if data.receipt_method != PaymentMethod.COMPANY or data.bank_account_id is None:
         raise BusinessError(

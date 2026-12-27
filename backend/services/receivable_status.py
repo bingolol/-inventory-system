@@ -58,7 +58,7 @@ def invoice_linked_customer_sales(db, account_ids, invoice_ids, *, as_of: Option
         invoice.account_id.in_(account_ids), invoice.id.in_(invoice_ids),
         invoice.direction == InvoiceDirection.OUT, invoice.is_reversed.is_(False),
         invoice.is_red_invoice.is_(False), invoice.related_order_type == SALE_ORDER,
-        sale.status != OrderStatus.CANCELLED,
+        sale.status == OrderStatus.COMPLETED,
     )
     if as_of is not None:
         cutoff_dt = end_of_day(datetime.combine(as_of, time.min))

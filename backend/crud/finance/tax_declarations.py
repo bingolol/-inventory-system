@@ -215,7 +215,7 @@ def _aggregate_identity(db: Session, account_id: int, start_date: datetime,
     no_invoice_sales = db.query(models.SaleOrder).filter(
         models.SaleOrder.account_id == account_id,
         models.SaleOrder.source_type == OrderSourceKind.NO_INVOICE,
-        models.SaleOrder.status.notin_([OrderStatus.CANCELLED, OrderStatus.SUSPENDED]),
+        models.SaleOrder.status == OrderStatus.COMPLETED,
         models.SaleOrder.sale_date_l1 >= start_date,
         models.SaleOrder.sale_date_l1 < end_date_exclusive,
     ).all()

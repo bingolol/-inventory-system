@@ -4,13 +4,14 @@ from __future__ import annotations
 from decimal import Decimal
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+from enums import OrderStatus
 from models import PurchaseOrder, PurchaseItem, StockMove
 
 
 def inventory_classification_state(db: Session, account_id: int, product_ids: list[int]) -> tuple[dict[int, list[str | None]], dict[int, Decimal]]:
     """查询采购分类与带正负方向的库存流水合计，缓存不参与准入。"""
     rows = db.query(PurchaseItem.product_id, PurchaseOrder.inventory_account_code_l3).join(PurchaseOrder).filter(
-        PurchaseOrder.account_id == account_id, PurchaseOrder.status != 'cancelled',
+        PurchaseOrder.account_id == account_id, PurchaseOrder.status == OrderStatus.COMPLETED,
         PurchaseItem.product_id.in_(product_ids)).all()
     codes = {product_id: [] for product_id in product_ids}
     for product_id, code in rows:

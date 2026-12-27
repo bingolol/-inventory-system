@@ -27,6 +27,7 @@ def purchase_reversal_cost(db, order, product_id, quantity):
     无原始流水时返回 None，交给引擎的「找不到原始库存流水」报错。
     """
     original = db.query(models.StockMove).filter(
+        models.StockMove.account_id == order.account_id,
         models.StockMove.source_type == EntityType.PURCHASE_ORDER.value,
         models.StockMove.source_id == order.id,
         models.StockMove.product_id == product_id,
@@ -77,8 +78,6 @@ def ensure_purchase_cancel_pool_can_absorb(db, account_id, order):
     available = {}
     for item in order.items:
         product = db.get(models.Product, item.product_id)
-        if not (product and product.track_inventory_l3):
-            continue
         reversal_cost = purchase_reversal_cost(db, order, item.product_id, item.quantity_l1)
         if reversal_cost is None:
             continue

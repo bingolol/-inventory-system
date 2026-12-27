@@ -100,7 +100,7 @@ def _issue_inventory_account_code(db: Any, account_id: int, product_id: int) -> 
         ).filter(
             models.PurchaseOrder.account_id == account_id,
             models.PurchaseItem.product_id == product_id,
-            models.PurchaseOrder.status != OrderStatus.CANCELLED,
+            models.PurchaseOrder.status == OrderStatus.COMPLETED,
             models.PurchaseOrder.inventory_account_code_l3.isnot(None),
         ).distinct().all()
     }

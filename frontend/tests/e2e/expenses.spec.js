@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { formatMoney } from '../../src/utils/format.js';
 import { waitForListResponse } from '../support/list-waits.js';
-import { ensureExpense } from '../support/fund-seed.js';
+import { ensureExpense, ensureBankReverseTargets } from '../support/fund-seed.js';
 import { loadIsolatedRuntime } from '../support/isolated-runtime.js';
 import { createIsolatedApi } from '../support/isolated-api.js';
 
@@ -589,4 +589,60 @@ test.describe('周期费用跨期关联', () => {
     // el-drawer 关闭后 DOM 仍保留，断言不显示而不是不渲染
     await expect(page.locator('.el-drawer')).not.toBeVisible()
   })
+});
+
+
+test('已付款费用只有明确确认退款才能整笔删除，原单留在历史中', async ({ page }) => {
+  const { account, balanceBefore } = await ensureBankReverseTargets();
+  const api = await createIsolatedApi(loadIsolatedRuntime(), '费用删除与退款');
+  const description = '模拟已付费用-' + Date.now();
+  const today = new Date();
+  const day = [today.getFullYear(), today.getMonth() + 1, today.getDate()]
+    .map(value => String(value).padStart(2, '0')).join('-');
+  try {
+    const created = await api.post('/api/expenses', { data: {
+      category: '办公用品', functional_category: '管理费用', amount: '31.00',
+      expense_date: day, payment_method: 'company', payment_status: 'unpaid', description,
+    } });
+    expect(created.ok(), await created.text()).toBeTruthy();
+    const id = (await created.json()).entity_id;
+    const paid = await api.post('/api/payments', { data: {
+      payment_type: 'expense', related_entity_type: 'expense', related_entity_id: id,
+      amount: '31.00', payment_method: 'company', payment_date: day, description,
+      bank_account_id: account.id, withholding_tax_amount: '0.00',
+    } });
+    expect(paid.ok(), await paid.text()).toBeTruthy();
+    const paymentId = (await paid.json()).entity_id;
+    const balance = async () => {
+      const response = await api.get('/api/bank-accounts');
+      expect(response.ok(), await response.text()).toBeTruthy();
+      return Number((await response.json()).items.find(bank => bank.id === account.id).balance);
+    };
+    await page.goto('/expenses');
+    const row = page.locator('.el-table__row').filter({ hasText: description });
+    const dialog = page.locator('.el-message-box:visible');
+    const askDelete = async () => {
+      await row.getByTestId('action-reverse').click();
+      await page.locator('.el-popconfirm:visible .el-button--primary').click();
+      await expect(dialog).toContainText('此操作不会向银行发起退款');
+    };
+    await askDelete();
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await expect(dialog).toBeHidden();
+    expect(await balance()).toBe(balanceBefore - 31);
+    await askDelete();
+    const submitted = page.waitForResponse(r => r.request().method() === 'POST'
+      && new URL(r.url()).pathname === '/api/expenses/' + id + '/reverse');
+    await dialog.getByRole('button', { name: '已实际退款，一并冲销' }).click();
+    const response = await submitted;
+    expect(response.ok(), await response.text()).toBeTruthy();
+    expect(new URL(response.url()).searchParams.get('cash_handling')).toBe('refund');
+    expect((await response.json()).data.reversed_payment_ids).toEqual([paymentId]);
+    await expect(row).toContainText('已冲红');
+    await expect(row).toContainText('31.00');
+    await expect(row.getByTestId('action-reverse')).toHaveCount(0);
+    expect(await balance()).toBe(balanceBefore);
+  } finally {
+    await api.dispose();
+  }
 });

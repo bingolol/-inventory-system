@@ -261,10 +261,10 @@ function showCreate() {
   dialogVisible.value = true
 }
 
-const initialStatuses = computed(() => enumsStore.getValues('asset_status').filter(status => isActiveAsset({ status })))
+const initialStatuses = computed(() => enumsStore.getValues('active_asset_status'))
 
 function isActiveAsset(row) {
-  return row.status === '在用' || row.status === '停用'
+  return row.can_edit === true
 }
 
 function showEdit(row) {

@@ -104,8 +104,25 @@ def _active_journal(kind):
 def _orders(order, line, kind):
     pending, completed = OrderStatus.PENDING, OrderStatus.COMPLETED
     cancelled, suspended = OrderStatus.CANCELLED, OrderStatus.SUSPENDED
-    # 历史待处理单已有凭证时也不能按空白草稿改写。
-    sealed = f"OLD.status IS NOT '{pending}' OR {_journal(kind, 'OLD.id')}"
+    # 待处理的历史单据也可能已有下游记录，与业务层的草稿边界一致。
+    sale = kind == EntityType.SALE_ORDER
+    cash = "receipts" if sale else "payments"
+    returns = "sale_returns" if sale else "purchase_returns"
+    references = [
+        ("invoices", "related_order_type", "related_order_id"),
+        ("stock_moves", "source_type", "source_id"),
+        (cash, "settled_entity_type", "settled_entity_id"),
+    ]
+    if not sale:
+        references.append(("personal_advances", "settled_entity_type", "settled_entity_id"))
+    sealed = " OR ".join([
+        f"OLD.status IS NOT '{pending}'", "OLD.auto_generated_from IS NOT NULL",
+        _journal(kind, "OLD.id"),
+        f"EXISTS (SELECT 1 FROM {returns} WHERE original_order_id=OLD.id)",
+        *(f"EXISTS (SELECT 1 FROM {table} WHERE account_id=OLD.account_id "
+          f"AND {source}='{kind.value}' AND {identity}=OLD.id)"
+          for table, source, identity in references),
+    ])
     # 删除标记最后写。尚有原凭证未冲销时禁止单独改状态。
     active = _active_journal(kind)
     invalid_transition = (

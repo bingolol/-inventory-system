@@ -68,6 +68,7 @@ async def get_expenses(
             "has_invoice": (expense.id in invoiced_ids),
             "payment_method": expense.payment_method,
             "payment_status": expense.payment_status,
+            "has_active_payment": expense.payment_id is not None,
             "is_reversed": bool(expense.is_reversed),
             "description": expense.description,
             "image_url": expense.image_url or "",

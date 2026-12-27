@@ -12,7 +12,6 @@ handler 优先级约定：
 
 from decimal import Decimal
 
-import models
 from commands.reversal_ops import reverse_payments, reverse_receipts
 from crud.products import get_product
 from engine_finance import FinanceEngine
@@ -184,18 +183,16 @@ def handle_purchase_order_cancel_inventory(
     ensure_purchase_cancel_pool_can_absorb(db, account_id, order)
     eng = InventoryEngine(db)
     for item in order.items:
-        product = db.get(models.Product, item.product_id)
-        if product and product.track_inventory_l3:
-            eng.reverse(
-                account_id=account_id,
-                product_id=item.product_id,
-                quantity=item.quantity_l1,
-                unit_cost=Decimal("0"),
-                source_type=EntityType.PURCHASE_ORDER.value,
-                source_id=order.id,
-                operator=operator,
-                force=True,
-            )
+        eng.reverse(
+            account_id=account_id,
+            product_id=item.product_id,
+            quantity=item.quantity_l1,
+            unit_cost=Decimal("0"),
+            source_type=EntityType.PURCHASE_ORDER.value,
+            source_id=order.id,
+            operator=operator,
+            force=True,
+        )
 
 
 @on("purchase_order.cancelled", priority=PRIORITY_RECEIPT)
