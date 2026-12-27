@@ -738,14 +738,6 @@ DECLARED_EXCEPTIONS: tuple[DeclaredException, ...] = (
         "冲红付款时按原分摊行镜像负数行，列注释逐字写明",
         "口径变了或改成显式录入后，删掉本条"),
     DeclaredException(
-        "FixedAsset", "original_value_l1", "handle", 1, "docs 已声明取数来源",
-        "docs/架构/数据因果链.md:84「`fixed_asset` 分支…普票或小规模时原值取价税合计」"
-        "与 :79「可抵扣条件：一般纳税人 + 专用发票 + `input_tax_deducted_l1` 不为假」；"
-        "docs/业务/业务因果链.md:306「一般纳税人专票:按不含税额计入固定资产原值,进项税抵扣」、"
-        ":311「固定资产原值确认(因:发票不含税额或价税合计)」",
-        "资产原值按可否抵扣在不含税额/价税合计之间取值，docs 写明了来源与条件",
-        "口径改成显式录入后，删掉本条"),
-    DeclaredException(
         "PersonalAdvanceRepayment", "amount_l1", "handle", 1, CATEGORY_TRUTH_SOURCE_READ,
         "docs/架构/单一真相源原则.md:167「直接取真相源字段（无入参）…"
         "逐处仍需登记可核验声明」",

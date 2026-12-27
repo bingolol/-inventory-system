@@ -58,7 +58,7 @@ def _seed(db, stock_quantity=10):
         account_id=1,
         order_no=make_order_no(),
         inventory_account_code_l3=RAW_MATERIALS,
-        status=OrderStatus.COMPLETED,
+        status=OrderStatus.PENDING,
         purchase_date_l1=datetime(2026, 6, 1),
         order_type='retail',
         payment_method='company',
@@ -78,6 +78,8 @@ def _seed(db, stock_quantity=10):
         tax_amount_l1=Decimal("0"),
         amount_with_tax_l1=total,
     ))
+    db.flush()
+    order.status = OrderStatus.COMPLETED
     db.flush()
     # 入库流水指向本采购单，并生成采购凭证，保证月结放行核对（库存与凭证）一致
     InventoryEngine(db).inbound(

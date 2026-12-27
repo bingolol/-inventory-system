@@ -101,7 +101,7 @@ def _seed_product_with_stock(db, quantity=10):
         account_id=1,
         order_no=make_order_no(),
         inventory_account_code_l3=RAW_MATERIALS,
-        status=OrderStatus.COMPLETED,
+        status=OrderStatus.PENDING,
         purchase_date_l1=datetime(2026, 6, 1),
     order_type='retail',
     payment_method='company',
@@ -114,6 +114,8 @@ def _seed_product_with_stock(db, quantity=10):
         unit_price_l1=Decimal("10"), tax_rate_l1=Decimal("0.13"),
         total_price_l1=(Decimal(str(quantity)) * Decimal("10")).quantize(Decimal("0.01")),
     ))
+    db.flush()
+    order.status = OrderStatus.COMPLETED
     db.flush()
     InventoryEngine(db).inbound(
         1, product.id, quantity, Decimal("10"), "purchase", 101,

@@ -220,7 +220,7 @@ class TestBusinessDateDeclarationMandatory:
 class TestMissingDeclaredDate:
     """声明了业务日期但取值为 None：闸门不拦，缺值由命令自己报。"""
 
-    def test_update_without_expense_date_is_not_blocked(self, client, db):
+    def test_update_without_expense_date_cannot_override_posted_record(self, client, db):
         created = client.post('/api/expenses', json=_expense_payload("2026-08-10"),
                               headers=HEADERS)
         assert created.status_code == 200, created.text
@@ -229,12 +229,13 @@ class TestMissingDeclaredDate:
         _close_via_period_table(db, month="2026-08")
         assert is_period_closed(db, 1, date(2026, 8, 10)) is True
 
-        # 不带 expense_date 的更新：声明了但值为 None，闸门不拦
+        before = db.get(Expense, expense_id).description
         updated = client.put(f'/api/expenses/{expense_id}',
                              json={"description": "只改说明"}, headers=HEADERS)
-        assert updated.status_code == 200, updated.text
+        assert updated.status_code == 403, updated.text
+        assert updated.json()["error"]["code"] == "READONLY_DATA"
         db.expire_all()
-        assert db.get(Expense, expense_id).description == "只改说明"
+        assert db.get(Expense, expense_id).description == before
 
     def test_update_with_closed_period_date_is_blocked(self, client, db):
         """改业务日期先被「进凭证字段不可改」拦住（比月结更早、更根本）。

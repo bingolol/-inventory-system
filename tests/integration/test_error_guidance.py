@@ -121,13 +121,18 @@ def test_invoice_create_returns_operation_result(client):
 # ═══════════════════════════════════════════════════════════
 
 def test_invoice_update_returns_operation_result(client):
-    """发票更新时，返回 OperationResult 格式"""
-    # 先创建
-    create_resp = client.post("/api/invoices", json=_invoice_payload("INV-UPD-001"),
-                              headers={"X-Account-ID": "1"})
-    invoice_id = create_resp.json()["data"]["id"]
+    """已挂单发票拒绝更新，可编辑的未挂单蓝票返回统一操作结果。"""
+    from tests.integration.test_invoice_update import _create_manual_invoice
+    created = client.post("/api/invoices", json=_invoice_payload("INV-UPD-001"),
+                          headers={"X-Account-ID": "1"})
+    assert created.status_code == 200, created.text
+    posted_id = created.json()["data"]["id"]
+    refused = client.put(f"/api/invoices/{posted_id}", json={"notes": "更新备注"},
+                         headers={"X-Account-ID": "1"})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["code"] == "INVOICE_LINE_EDIT_LOCKED"
+    invoice_id = _create_manual_invoice(client)
 
-    # 更新
     response = client.put(f"/api/invoices/{invoice_id}", json={
         "notes": "更新备注"
     }, headers={"X-Account-ID": "1"})

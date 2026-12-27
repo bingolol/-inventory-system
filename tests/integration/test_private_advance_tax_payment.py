@@ -607,7 +607,6 @@ class TestLegacyPrivateAdvancePaymentReversal:
             # _inherited_flow_category 继承这笔流水的分类
             business_kind=FlowBusinessKind.PAYMENT_RECEIPT,
         )
-        payment.bank_transaction_id = transaction.id
         post_journal(db, 1, "payment", {
             "amount": Decimal("1"), "date": "2026-10-15",
             "debit_account_code": "222103", "bank_account_id": bank_id,
@@ -616,6 +615,7 @@ class TestLegacyPrivateAdvancePaymentReversal:
             "source_model": "payment", "source_id": payment.id,
         })
         db.commit()
+        db.load_history((payment, {"bank_transaction_id": transaction.id}))
         assert _bank_balance(client, bank_id) == Decimal("199.00")
 
         backfill = client.post("/api/personal-advances", json={

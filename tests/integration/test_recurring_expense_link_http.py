@@ -258,7 +258,7 @@ class TestRecurringExpenseLinkHttp:
         assert _error(rejected)["code"] == "ORDER_NOT_FOUND"
 
     def test_gaps_auto_detection_fields_over_http(self, db, client):
-        """自动检测命中：link_source=auto、无 cancellable；pending 带指引文案。"""
+        """自动检测命中时标记为 auto，不能取消关联。"""
         plan = _create_plan(client)
         _insert_expense(db, amount=Decimal("120.00"),
                         expense_date=datetime(2026, 6, 5))
@@ -268,6 +268,8 @@ class TestRecurringExpenseLinkHttp:
         assert item["link_source"] == "auto"
         assert "cancellable" not in item
 
+    def test_gaps_pending_without_expense_over_http(self, db, client):
+        assert db.query(models.Expense).count() == 0
         plan2 = _create_plan(client)
         item = _gap_item(client, plan2["id"])
         assert item["state"] == "pending"

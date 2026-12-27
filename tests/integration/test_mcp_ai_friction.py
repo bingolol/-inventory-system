@@ -150,7 +150,7 @@ def test_unknown_tool_suggests_close_names(mcp):
     assert mcp.suggest_tool_names("完全不相干的名字") == []
 
 
-def test_recent_operations_order_by_time_not_cross_table_id(mcp):
+def test_recent_operations_order_by_time_not_cross_table_id(mcp, db):
     """「撤销刚才那笔」按发生时间选，不按跨表 id 大小选。
 
     三笔费用（id 1→3）之后再录一笔收款（id 1）：旧排序按 id 会把费用 #3
@@ -163,22 +163,17 @@ def test_recent_operations_order_by_time_not_cross_table_id(mcp):
     # 创建时间显式写死，不靠 sleep 拉开先后。
     from datetime import datetime, timedelta
 
-    import database
     import models
 
     now = datetime.now()
-    db = database.SessionLocal()
-    try:
-        for offset, expense_id in enumerate((1, 2, 3)):
-            expense = db.get(models.Expense, expense_id)
-            expense.created_at = now - timedelta(seconds=10 - offset)
-        db.add(models.Receipt(account_id=get_account_id(), receipt_type="sale",
-                              amount_l1=500, receipt_method="company",
-                              receipt_date_l1=datetime(2026, 12, 2),
-                              created_at=now))
-        db.commit()
-    finally:
-        db.close()
+    db.load_history(*[
+        (db.get(models.Expense, expense_id), {"created_at": now - timedelta(seconds=10 - offset)})
+        for offset, expense_id in enumerate((1, 2, 3))
+    ])
+    db.add(models.Receipt(account_id=get_account_id(), receipt_type="sale",
+                          amount_l1=500, receipt_method="company",
+                          receipt_date_l1=datetime(2026, 12, 2), created_at=now))
+    db.commit()
 
     operations = tools.list_recent_operations({"limit": 2})["operations"]
     assert operations[0]["type"] == "receipt"

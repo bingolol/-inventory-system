@@ -675,8 +675,7 @@ def test_undo_refuses_ambiguous_creation_time(mcp):
     _create_expense(tools)
     tools.create_expense(_expense_args(amount=33))
     rows = db.query(models.Expense).all()
-    rows[1].created_at = rows[0].created_at
-    db.commit()
+    db.load_history((rows[1], {"created_at": rows[0].created_at}))
     result = _call("undo_last_operation", {"dry_run": True})
     assert result.isError
     assert "list_recent_operations" in _payload(result)["error"]["message"]

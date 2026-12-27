@@ -120,6 +120,7 @@ class Test红冲不被零单价拒绝误伤:
         # 红字行的单价仍是正数原值，不是 0——gt=0 不会拦死红冲路径
         red_inv = db.query(Invoice).filter(Invoice.id == red_id).first()
         assert red_inv is not None
+        assert db.query(SaleOrder).count() == 1
         assert Decimal(str(red_inv.items[0].unit_price_l1)) == Decimal("100.00"), \
             "红字行单价被改写成 0，gt=0 会拦死红冲路径"
 
