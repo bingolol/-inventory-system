@@ -3,7 +3,6 @@ import uuid
 from decimal import Decimal
 
 import models
-from commands.reversal_ops import reverse_single_receipt
 from factories import (
     api_create_bank_account,
     api_create_customer,
@@ -13,7 +12,7 @@ from helpers import field, get_account_id, make_headers
 from models import BankTransaction, Receipt
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
-from test_support.journal_bypass import suppress_cash_journal_reversal
+from test_support.journal_bypass import seed_unposted_cash_reversal
 
 
 def _h():
@@ -84,7 +83,7 @@ def dup_move(db, orig_move, *, name_suffix="DUP"):
         name=f"{orig_move.name or 'M'}-{name_suffix}-{uuid.uuid4().hex[:4]}",
         move_type=orig_move.move_type,
         date_l1=orig_move.date_l1,
-        state="posted",
+        state="draft",
         ref=orig_move.ref,
         source_type=orig_move.source_type,
         source_id=orig_move.source_id,
@@ -105,6 +104,9 @@ def dup_move(db, orig_move, *, name_suffix="DUP"):
             partner_id=line.partner_id,
             partner_type=line.partner_type,
         ))
+    db.flush()
+    dup.state = "posted"
+    db.flush()
     return dup
 
 
@@ -118,8 +120,7 @@ def setup_202_error(client, db):
     sale_id = _no_invoice_sale(
         client, pid, 1, "202.00", date_str="2026-06-10", customer_id=customer_id)
     receipt_id = _receipt(client, sale_id, bank_id, "202.00", date_str="2026-06-20")
-    with suppress_cash_journal_reversal():
-        reverse_single_receipt(db, get_account_id(), receipt_id)
+    seed_unposted_cash_reversal(db, get_account_id(), receipt_id)
     db.commit()
     db.expire_all()
     reversal = db.query(Receipt).filter(

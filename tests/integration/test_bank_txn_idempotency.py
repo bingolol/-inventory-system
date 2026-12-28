@@ -138,12 +138,9 @@ class TestBankTransactionIdempotency:
         assert rows[0].id == first_id
 
     def test_unique_index_blocks_duplicate_row(self, db):
-        """DB 层兜底：同账本同请求号第二行落库被部分唯一索引拦下。
+        """同账本同请求号不可替换，另核实唯一索引覆盖非空请求号。"""
+        from sqlalchemy import inspect
 
-        外键依赖先建齐（银行账户行 flush 成功），让第二行的 flush 唯一可能
-        异常就是唯一索引违规；断言收窄到 IntegrityError 且消息含 UNIQUE，
-        不用裸 Exception——否则索引被摘掉时外键违规照样把用例喂绿（伪钉）。
-        """
         db.add(BankAccount(id=990001, account_id=1, bank_name="索引兜底银行",
                            account_number="UQ-IDX-990001", balance_l4=Decimal("0.00")))
         db.flush()
@@ -163,5 +160,9 @@ class TestBankTransactionIdempotency:
         db.add(BankTransaction(client_request_id_l1="idx-txn-001", **base))
         with pytest.raises(IntegrityError) as exc_info:
             db.flush()
-        assert "UNIQUE" in str(exc_info.value), str(exc_info.value)
+        assert "已确认单据禁止改写或物理删除：bank_transactions" in str(exc_info.value)
         db.rollback()
+        indexes = {idx["name"]: idx for idx in inspect(db.bind).get_indexes("bank_transactions")}
+        index = indexes["uq_bank_transactions_account_client_request_l1"]
+        assert index["unique"] and index["column_names"] == ["account_id", "client_request_id_l1"]
+        assert str(index["dialect_options"]["sqlite_where"]) == "client_request_id_l1 IS NOT NULL"

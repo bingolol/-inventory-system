@@ -279,3 +279,42 @@ def test_line_edit_rejects_posted_invoice(client, db):
     after = [(item.tax_amount_l1, item.amount_with_tax_l1)
              for item in sorted(db.get(Invoice, invoice_id).items, key=lambda it: it.id)]
     assert after == before
+
+
+def test_unlinked_invoice_code_is_saved_and_zero_target_is_rejected(client, db):
+    invoice_id = _create_manual_invoice(client)
+    url = f"/api/invoices/{invoice_id}"
+    saved = client.put(url, json={"invoice_code": "1234567890"}, headers=_headers())
+    assert saved.status_code == 200, saved.text
+    db.expire_all()
+    assert db.get(Invoice, invoice_id).invoice_code == "1234567890"
+    invalid = client.put(url, json={"related_order_type": "expense", "related_order_id": 0},
+                         headers=_headers())
+    assert invalid.status_code == 404, invalid.text
+    assert invalid.json()["error"]["code"] == "ORDER_NOT_FOUND"
+    db.expire_all()
+    row = db.get(Invoice, invoice_id)
+    assert (row.related_order_type, row.related_order_id) == (None, None)
+
+
+def test_invoice_lines_and_first_link_are_saved_together_before_lock(client, db):
+    from tests.integration.test_payable_source_split_488 import _expense
+
+    product, _ = api_create_product(client, _headers())
+    expense = _expense(client, amount="113.00", date_str="2026-06-15")
+    invoice_id = _create_manual_invoice(client)
+    url = f"/api/invoices/{invoice_id}"
+    payload = {
+        "related_order_type": "expense", "related_order_id": expense,
+        "items": [{"product_id": product, "quantity": 1, "unit_price": "100.00",
+                   "tax_rate": "0.13", "tax_amount": "13.00", "amount_with_tax": "113.00"}],
+    }
+    saved = client.put(url, json=payload, headers=_headers())
+    assert saved.status_code == 200, saved.text
+    again = client.put(url, json={"notes": "改写"}, headers=_headers())
+    assert again.status_code == 409, again.text
+    db.expire_all()
+    row = db.get(Invoice, invoice_id)
+    assert (row.related_order_type, row.related_order_id) == ("expense", expense)
+    assert [(it.product_id, it.amount_with_tax_l1) for it in row.items] == [(product, Decimal("113.00"))]
+    assert row.notes != "改写"

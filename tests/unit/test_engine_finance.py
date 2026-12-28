@@ -8,6 +8,7 @@ from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,
 )
 from engine_finance import FinanceEngine
+from tests.factories import seed_sale_outbound
 from enums import (CertificationStatus, InvoiceDirection, InvoiceType,
                    OrderStatus, PaymentMethod)
 from tests.factories import ensure_identity_baseline
@@ -256,6 +257,7 @@ class TestRecordSale:
         db.commit()
 
         fin = FinanceEngine(db, account_id=1)
+        seed_sale_outbound(db, so, si, Decimal("10.00"))
         fin.record_sale(so)
         db.flush()
 
@@ -362,6 +364,7 @@ class TestReverse:
         db.commit()
 
         fin = FinanceEngine(db, account_id=1)
+        seed_sale_outbound(db, so, si, Decimal("10.00"))
         fin.record_sale(so)
         db.flush()
         fin.reverse_sale(so.id)

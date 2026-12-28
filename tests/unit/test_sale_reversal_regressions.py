@@ -17,7 +17,7 @@ from models import (
 from models_finance import (
     Ledger, LedgerAccount, AccountMove, AccountMoveLine,
 )
-from tests.factories import ensure_identity_baseline
+from tests.factories import ensure_identity_baseline, seed_sale_outbound
 from engine_finance import FinanceEngine
 from engine_inventory import InventoryEngine
 from finance_integration import CHART_OF_ACCOUNTS
@@ -183,6 +183,7 @@ class TestFix10RecordSaleTaxRate:
         )
 
         fin = FinanceEngine(db, account_id=1)
+        seed_sale_outbound(db, so, so.items[0], Decimal("100"))
         fin.record_sale(so)
         db.flush()
 
@@ -241,6 +242,7 @@ class TestFix10RecordSaleTaxRate:
         db.commit()
 
         fin = FinanceEngine(db, account_id=2)
+        seed_sale_outbound(db, so, so.items[0], Decimal("100"))
         fin.record_sale(so)
         db.flush()
 
@@ -365,9 +367,6 @@ class TestFix12RedInvoiceNoDoubleReverse:
             unit_price=Decimal("200"), quantity=10,
         )
         fin = FinanceEngine(db, account_id=1)
-        fin.record_sale(so)
-        db.flush()
-
         eng_inv = InventoryEngine(db)
         for item in so.items:
             uc = eng_inv.outbound(
@@ -376,6 +375,8 @@ class TestFix12RedInvoiceNoDoubleReverse:
                 source_type="sale_order", source_id=so.id,
             )
             item.set_calculated_cost(uc)
+        db.flush()
+        fin.record_sale(so)
         db.flush()
 
         # 2. 部分退货 3 件
@@ -485,9 +486,6 @@ class TestFix12RedInvoiceNoDoubleReverse:
             unit_price=Decimal("200"), quantity=10,
         )
         fin = FinanceEngine(db, account_id=1)
-        fin.record_sale(so)
-        db.flush()
-
         eng_inv = InventoryEngine(db)
         for item in so.items:
             uc = eng_inv.outbound(
@@ -496,6 +494,8 @@ class TestFix12RedInvoiceNoDoubleReverse:
                 source_type="sale_order", source_id=so.id,
             )
             item.set_calculated_cost(uc)
+        db.flush()
+        fin.record_sale(so)
         db.flush()
 
         # 2. 创建发票
@@ -586,8 +586,6 @@ class TestReverseInvoiceIdentity:
             db, order_id=3, tax_rate=Decimal("0.01"),
             unit_price=Decimal("200"), quantity=10,
         )
-        FinanceEngine(db, account_id=1).record_sale(so)
-        db.flush()
         eng_inv = InventoryEngine(db)
         for item in so.items:
             uc = eng_inv.outbound(
@@ -596,6 +594,8 @@ class TestReverseInvoiceIdentity:
                 source_type="sale_order", source_id=so.id,
             )
             item.set_calculated_cost(uc)
+        db.flush()
+        FinanceEngine(db, account_id=1).record_sale(so)
         db.flush()
 
         # 2. 先部分退货 3 件（6/18，仍为小规模）

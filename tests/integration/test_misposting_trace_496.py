@@ -69,7 +69,7 @@ def _inject_manual_inventory(db, amount, *, source_id, day=None):
     move = AccountMove(
         ledger_id=template.ledger_id, journal_id=template.journal_id,
         name=f"TEST-{source_id}", move_type="entry",
-        date_l1=day or template.date_l1, state="posted",
+        date_l1=day or template.date_l1, state="draft",
         source_type="manual", source_id=source_id,
         amount_total_l2=amount, amount_untaxed_l2=amount, amount_tax_l2=0,
         is_reversal=False,
@@ -83,13 +83,15 @@ def _inject_manual_inventory(db, amount, *, source_id, day=None):
             move_id=move.id, ledger_account_id=account.id,
             debit_l2=debit, credit_l2=credit, name="测试错账"))
     db.flush()
+    move.state = "posted"
+    db.flush()
     return move
 
 
 def _reverse_move(db, move, day, *, source_id):
     reversal = AccountMove(
         ledger_id=move.ledger_id, journal_id=move.journal_id,
-        name=f"REV-{source_id}", move_type="entry", date_l1=day, state="posted",
+        name=f"REV-{source_id}", move_type="entry", date_l1=day, state="draft",
         source_type="reverse_entry", source_id=source_id,
         amount_total_l2=move.amount_total_l2, amount_untaxed_l2=move.amount_untaxed_l2,
         amount_tax_l2=move.amount_tax_l2, is_reversal=True,
@@ -104,6 +106,8 @@ def _reverse_move(db, move, day, *, source_id):
             partner_type=line.partner_type, partner_id=line.partner_id,
             name=f"冲红：{line.name}"))
     db.flush()
+    reversal.state = "posted"
+    db.flush()
     return reversal
 
 
@@ -111,7 +115,7 @@ def _repost_sale_voucher(db, template, day, *, partner_type, partner_id, source_
     """按原单重新过账一张更正的应收凭证（沿用原来源，保留原凭证与冲红记录）。"""
     new = AccountMove(
         ledger_id=template.ledger_id, journal_id=template.journal_id,
-        name=f"FIX-{source_id}", move_type="entry", date_l1=day, state="posted",
+        name=f"FIX-{source_id}", move_type="entry", date_l1=day, state="draft",
         source_type=template.source_type, source_id=template.source_id,
         amount_total_l2=template.amount_total_l2,
         amount_untaxed_l2=template.amount_untaxed_l2,
@@ -128,6 +132,8 @@ def _repost_sale_voucher(db, template, day, *, partner_type, partner_id, source_
             partner_id=(partner_id if line.partner_type == "customer"
                         else line.partner_id),
             name=f"更正：{line.name}"))
+    db.flush()
+    new.state = "posted"
     db.flush()
     return new
 
@@ -580,7 +586,7 @@ class TestInventoryTrace:
         move = AccountMove(
             ledger_id=template.ledger_id, journal_id=template.journal_id,
             name="TEST-OFFSET", move_type="entry", date_l1=date(2026, 8, 31),
-            state="posted", source_type="manual", source_id=3600,
+            state="draft", source_type="manual", source_id=3600,
             amount_total_l2=20, amount_untaxed_l2=20, amount_tax_l2=0,
             is_reversal=False,
         )
@@ -592,6 +598,8 @@ class TestInventoryTrace:
             db.add(AccountMoveLine(
                 move_id=move.id, ledger_account_id=account.id,
                 debit_l2=debit, credit_l2=credit, name="无关反向分录"))
+        db.flush()
+        move.state = "posted"
         db.commit()
 
         reconcile = _reconcile(client, "2026-08-31")

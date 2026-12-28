@@ -9,7 +9,23 @@ from decimal import Decimal
 from datetime import datetime
 
 import models
+from account_codes import ACCOUNTS_PAYABLE
+from finance_integration import post_journal
+from models_finance import AccountMove
 from commands.reversal_ops import reverse_receipts, reverse_payments, reverse_single_receipt
+
+
+def _post_cash(db, row, kind, when):
+    source = {
+        "source_model": kind, "source_id": row.id, "amount": row.amount_l1,
+        "date": when, "bank_account_id": row.bank_account_id,
+    }
+    if kind == "payment":
+        source.update(payment_method=row.payment_method, debit_account_code=ACCOUNTS_PAYABLE,
+                      withholding_tax_amount=row.withholding_tax_amount_l1)
+    original = post_journal(db, row.account_id, kind, source)
+    assert original.state == "posted"
+    return original.id
 
 
 @pytest.fixture
@@ -31,7 +47,8 @@ def seed_sale_with_receipt(db):
     db.add(bank_tx)
 
     db.flush()
-    return {"account_id": 1, "sale_id": 100, "receipt_id": 1, "bank_account_id": 1, "bank_tx_id": 1}
+    move_id = _post_cash(db, receipt, "receipt", receipt.receipt_date_l1)
+    return {"account_id": 1, "move_id": move_id, "sale_id": 100, "receipt_id": 1, "bank_account_id": 1, "bank_tx_id": 1}
 
 
 @pytest.fixture
@@ -53,7 +70,8 @@ def seed_purchase_with_payment(db):
     db.add(bank_tx)
 
     db.flush()
-    return {"account_id": 1, "purchase_id": 200, "payment_id": 1, "bank_account_id": 1, "bank_tx_id": 2}
+    move_id = _post_cash(db, payment, "payment", payment.payment_date_l1)
+    return {"account_id": 1, "move_id": move_id, "purchase_id": 200, "payment_id": 1, "bank_account_id": 1, "bank_tx_id": 2}
 
 
 class TestReverseReceipts:
@@ -61,6 +79,8 @@ class TestReverseReceipts:
         """冲销收款：生成反向收款记录"""
         account_id = seed_sale_with_receipt["account_id"]
         reverse_receipts(db, account_id, 100)
+        assert db.query(AccountMove).filter_by(
+            reversed_entry_id=seed_sale_with_receipt["move_id"], state="posted").count() == 1
         receipts = db.query(models.Receipt).filter(
             models.Receipt.account_id == account_id,
             models.Receipt.settled_entity_type == "sale_order",
@@ -100,7 +120,10 @@ class TestReverseReceipts:
         db.add(models.BankTransaction(is_reversed=False, id=1, account_id=account_id, bank_account_id=1, transaction_type="inflow", amount_l1=Decimal("50000"), balance_after_l4=Decimal("50000"), transaction_date_l1=datetime(2026, 1, 16), description="借款流入", source_type="receipt", source_id=1, flow_category_l2="financing"))
         db.flush()
 
+        receipt = db.get(models.Receipt, 1)
+        move_id = _post_cash(db, receipt, "receipt", receipt.receipt_date_l1)
         reverse_single_receipt(db, account_id, 1)
+        assert db.query(AccountMove).filter_by(reversed_entry_id=move_id, state="posted").count() == 1
         reversal = db.query(models.BankTransaction).filter(
             models.BankTransaction.account_id == account_id,
             models.BankTransaction.source_type == "receipt",
@@ -127,6 +150,8 @@ class TestReversePayments:
         """冲销付款：生成反向付款记录"""
         account_id = seed_purchase_with_payment["account_id"]
         reverse_payments(db, account_id, 200)
+        assert db.query(AccountMove).filter_by(
+            reversed_entry_id=seed_purchase_with_payment["move_id"], state="posted").count() == 1
         payments = db.query(models.Payment).filter(
             models.Payment.account_id == account_id,
             models.Payment.settled_entity_type == "purchase_order",

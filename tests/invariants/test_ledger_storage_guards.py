@@ -256,3 +256,60 @@ class TestGuardCompleteness:
 
         run_immutable_triggers(db.bind)
         assert declared == self._installed_names(db), "重装后未恢复声明表"
+
+
+@pytest.mark.parametrize("table", [
+    "stock_moves", "account_moves", "account_move_lines", "bank_transactions",
+    "fixed_asset_depreciations", "intangible_asset_amortizations",
+])
+def test_original_ids_and_replacement_are_blocked_even_on_default_connection(guarded_session, table):
+    import sqlite3
+    from contextlib import closing
+
+    # 独立连接使用 SQLite 缺省配置，模拟其他工具打开同一份临时库。
+    with closing(sqlite3.connect(guarded_session.bind.url.database)) as conn:
+        original = conn.execute(f"SELECT * FROM {table} WHERE id=1").fetchall()
+        assert len(original) == 1
+        with pytest.raises(sqlite3.IntegrityError, match="禁止"):
+            conn.execute(f"UPDATE {table} SET id=901 WHERE id=1")
+        with pytest.raises(sqlite3.IntegrityError, match="禁止"):
+            conn.execute(f"INSERT OR REPLACE INTO {table} SELECT * FROM {table} WHERE id=1")
+        assert conn.execute(f"SELECT * FROM {table} WHERE id=1").fetchall() == original
+
+
+def test_posted_move_cannot_gain_balanced_partner_lines(guarded_session):
+    db = guarded_session
+    db.execute(text("INSERT INTO account_moves (id, ledger_id, move_type, date_l1, state, amount_total_l2) "
+                    "VALUES (2, 1, 'manual', '2026-01-01', 'draft', 202)"))
+    add = ("INSERT INTO account_move_lines (move_id, ledger_account_id, debit_l2, credit_l2, partner_id) "
+           "VALUES ")
+    db.execute(text(add + "(2, 1, 202, 0, 10), (2, 2, 0, 202, NULL)"))
+    db.execute(text("UPDATE account_moves SET state='posted' WHERE id=2"))
+    db.commit()
+    with pytest.raises(IntegrityError, match="禁止"):
+        db.execute(text(add + "(2, 1, 0, 202, 10), (2, 1, 202, 0, 20)"))
+    db.rollback()
+    assert db.execute(text("SELECT partner_id, debit_l2, credit_l2 FROM account_move_lines "
+                           "WHERE move_id=2 ORDER BY id")).all() == [(10, 202, 0), (None, 0, 202)]
+    with pytest.raises(IntegrityError, match="禁止"):
+        db.execute(text("UPDATE account_moves SET state='draft' WHERE id=2"))
+
+
+def test_bank_replace_cannot_overwrite_active_reference_or_request_id(guarded_session):
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(guarded_session.bind.url.database)) as conn:
+        insert = ("INTO bank_transactions(account_id, bank_account_id, transaction_type, amount_l1, "
+                  "balance_after_l4, transaction_date_l1, flow_category_l2, is_reversed, "
+                  "reference_no, client_request_id_l1) VALUES "
+                  "(1, 1, 'inflow', ?, 300, '2026-01-01', 'operating', 0, ?, ?)")
+        conn.execute("INSERT " + insert, (202, "ref", "req"))
+        for ref, req in [("ref", "other"), ("other", "req")]:
+            with pytest.raises(sqlite3.IntegrityError, match="禁止"):
+                conn.execute("INSERT OR REPLACE " + insert, (303, ref, req))
+        assert conn.execute("SELECT amount_l1 FROM bank_transactions WHERE reference_no='ref'").fetchall() == [(202,)]
+        conn.execute("UPDATE bank_transactions SET is_reversed=1 WHERE reference_no='ref'")
+        conn.execute("INSERT " + insert, (404, "ref", "new"))
+        assert conn.execute("SELECT amount_l1, is_reversed FROM bank_transactions "
+                            "WHERE reference_no='ref' ORDER BY id").fetchall() == [(202, 1), (404, 0)]

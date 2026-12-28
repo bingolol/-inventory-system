@@ -81,13 +81,13 @@ def _make_completed_sale_order(db, order_id, quantity=10):
     sale_order.status = OrderStatus.COMPLETED
     db.commit()
 
-    FinanceEngine(db, account_id=ACCOUNT_ID).record_sale(sale_order)
     unit_cost = InventoryEngine(db).outbound(
         account_id=ACCOUNT_ID, product_id=PRODUCT_ID, quantity=quantity,
         source_type="sale_order", source_id=order_id,
         move_date=datetime(2026, 6, 15),
     )
     assert sale_item.unit_cost_l2 == unit_cost
+    FinanceEngine(db, account_id=ACCOUNT_ID).record_sale(sale_order)
     return sale_order
 
 

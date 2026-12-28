@@ -19,8 +19,7 @@ from decimal import Decimal
 import pytest
 
 from account_codes import BANK_DEPOSITS, PAID_IN_CAPITAL, PROFIT_DISTRIBUTION
-from commands.reversal_ops import reverse_single_receipt
-from test_support.journal_bypass import suppress_cash_journal_reversal
+from test_support.journal_bypass import seed_unposted_cash_reversal
 from factories import (
     api_create_bank_account,
     api_create_customer,
@@ -338,7 +337,7 @@ class TestOppositeDifferencesNetZeroStillReported:
             name=f"{orig_b.name}-REV-{uuid.uuid4().hex[:4]}",
             move_type="reverse_entry",
             date_l1=orig_b.date_l1,
-            state="posted",
+            state="draft",
             ref=orig_b.ref,
             source_type=EntityType.REVERSE_ENTRY.value,
             source_id=orig_b.source_id,
@@ -360,6 +359,8 @@ class TestOppositeDifferencesNetZeroStillReported:
                 partner_id=line.partner_id,
                 partner_type=line.partner_type,
             ))
+        db.flush()
+        reversal_b.state = "posted"
         db.commit()
 
         data = _recon(client)
@@ -549,8 +550,7 @@ class TestReversedReceiptVoucherStillActive:
         receipt_id = _receipt(client, sale_id, bank_id, "113.00")
 
         # 模拟只冲银行流水、不反向原收款凭证（测试旁路，不改生产签名）
-        with suppress_cash_journal_reversal():
-            reverse_single_receipt(db, get_account_id(), receipt_id)
+        seed_unposted_cash_reversal(db, get_account_id(), receipt_id)
         db.commit()
 
         data = _recon(client)
