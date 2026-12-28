@@ -232,7 +232,7 @@ def validate_link_target(db: Session, account_id: int, order_type: str, order_id
     """校验关联目标存在(防孤儿引用)，采购目标按需执行关联三道门（#331 单一入口）。
 
     创建(link_existing)与更新两条关联路径共用：先校验目标存在且属于本账本
-    （order_type 为 None/空时跳过，允许无关联发票）。目标为采购单且提供 invoice
+    （类型与编号均空时允许无关联发票）。目标为采购单且提供 invoice
     上下文时依次执行——
     - 供应商一致门（supplier_recheck=True）：新建关联，或对方名称/关联目标相对库内
       现值变化时执行，错配 422 拒绝；
@@ -241,7 +241,7 @@ def validate_link_target(db: Session, account_id: int, order_type: str, order_id
       补票关联、金额不一致显式登记差额。
     只传位置参数的调用保持原行为：仅目标校验。
     """
-    if not order_type or not order_id:
+    if order_type is None and order_id is None:
         return
     if order_type not in VALID_ORDER_TYPES:
         raise BusinessError(
@@ -258,10 +258,10 @@ def validate_link_target(db: Session, account_id: int, order_type: str, order_id
         model_cls.id == order_id,
         model_cls.account_id == account_id,
     ).first()
-    if not found:
+    if not found or order_id <= 0:
         raise BusinessError(
             code=ErrorCode.ORDER_NOT_FOUND,
-            message=f"关联目标不存在: {order_type} #{order_id}",
+            message=f"关联目标不存在: {_TARGET_LABEL[order_type]} #{order_id}",
             data={"order_type": order_type, "order_id": order_id},
         )
 

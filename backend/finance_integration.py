@@ -187,21 +187,19 @@ def find_reversible_original_move(
     force=True 时允许冲红重建后的最新正向凭证；若最近一条仍是冲红凭证，
     说明没有新的正向凭证可冲，返回 None，避免重复冲红同一张原凭证。
     """
-    existing_reversal = db.query(AccountMove).filter(
+    posted = db.query(AccountMove).filter(
+        AccountMove.state == "posted",
         AccountMove.ledger_id == ledger_id,
         AccountMove.source_type == source_type,
         AccountMove.source_id == source_id,
+    )
+    existing_reversal = posted.filter(
         AccountMove.is_reversal == True,
     ).order_by(AccountMove.id.desc()).first()
     if existing_reversal and not force:
         return None
 
-    orig_query = db.query(AccountMove).filter(
-        AccountMove.ledger_id == ledger_id,
-        AccountMove.source_type == source_type,
-        AccountMove.source_id == source_id,
-        AccountMove.is_reversal == False,
-    )
+    orig_query = posted.filter(AccountMove.is_reversal == False)
     if force:
         original = orig_query.order_by(AccountMove.id.desc()).first()
         if original is not None and existing_reversal is not None \
@@ -268,6 +266,17 @@ def reverse_journal(
     # 使 @writes 声明覆盖全部凭证路径，并复用 post 内部的 AS-01 校验与余额更新。
     move = engine.post(original.ledger_id, EntityType.REVERSE_ENTRY.value, source)
     enforce_rules(db, ["AS-15"], {"move_id": move.id})
+    return move
+
+
+def require_reversal_move(move, label: str, identity: int):
+    """冲销必须找到已过账的原凭证，整单冲销还必须产生反向凭证。"""
+    if move is None:
+        raise BusinessError(
+            code=ErrorCode.JOURNAL_REVERSAL_INVALID,
+            data={"details": f"{label} #{identity} 没有可冲销的原凭证，本次操作已取消，请检查原单的凭证关联。",
+                  "entity_id": identity},
+        )
     return move
 
 

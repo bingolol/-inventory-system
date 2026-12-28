@@ -559,7 +559,7 @@ async def update_invoice(
     """更新发票"""
     try:
         update_kwargs = {}
-        for k in ('invoice_no', 'direction', 'invoice_type',
+        for k in ('invoice_no', 'invoice_code', 'direction', 'invoice_type',
                   'amount_without_tax', 'tax_amount', 'amount_with_tax',
                   'counterparty_name', 'issue_date', 'pdf_path',
                   'certification_status', 'certification_date',
