@@ -67,6 +67,7 @@ OBJECT_MISMATCH_CATEGORIES = frozenset({
     "bank_account_balance",
     "order_voucher_partner",
     "settlement_target",
+    "settlement_voucher_partner",
 })
 OBJECT_MISMATCH_NOTES = (
     "银行账户不一致",

@@ -64,6 +64,8 @@ CHECKS = (
     # 资金与往来
     ("settlement_target", SECTION_FUNDS, RELEASE_OBJECT_EVIDENCE,
      "按收付款指定订单与有效核销行对应的原单逐笔比较，挂票收款按截止日追溯销售单"),
+    ("settlement_voucher_partner", SECTION_FUNDS, RELEASE_OBJECT_EVIDENCE,
+     "按原单客商和生效收付款凭证逐行核对，并按原凭证的往来对象核对冲红是否完整"),
     ("receipt_voucher", SECTION_FUNDS, RELEASE_VERIFIED_PATH,
      "收款单金额与按来源生效的收款凭证分录比较；冲红复核另见更正复核"),
     ("receipt_bank_flow", SECTION_FUNDS, RELEASE_VERIFIED_PATH,

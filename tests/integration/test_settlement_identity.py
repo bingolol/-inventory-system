@@ -144,6 +144,12 @@ def test_invoice_receipt_source_and_order_are_traceable(client, db):
     refs = {(r["source_type"], r["source_id"]) for r in rows[0]["source_refs"]}
     assert {("invoice", str(invoice)), ("sale_order", str(order)),
             ("receipt", str(rows[0]["source_id"]))} <= refs
+    party, = [r for r in _reconcile(client, "2026-07-31")["object_results"]
+              if r["category"] == "settlement_voucher_partner"]
+    assert party["outcome"] == "matched"
+    assert {("invoice", str(invoice)), ("sale_order", str(order)),
+            ("receipt", str(rows[0]["source_id"]))} <= {
+                (r["source_type"], r["source_id"]) for r in party["source_refs"]}
 
 
 def test_only_confirmed_split_after_original_is_settled_is_allowed(client, db):
@@ -158,6 +164,9 @@ def test_only_confirmed_split_after_original_is_settled_is_allowed(client, db):
     ar._make_historic_unreconciled(db, receipt)
     before = _targets(client, ar.AS_OF)
     assert [(r["outcome"], r["actual"]) for r in before] == [("uncovered", None)]
+    party_before, = [r for r in _reconcile(client, ar.AS_OF)["object_results"]
+                     if r["category"] == "settlement_voucher_partner"]
+    assert (party_before["outcome"], party_before["actual"]) == ("matched", "150.00")
     plan = ar._plan_payload(client)
     row, = [r for r in plan["receipts"] if r["receipt_id"] == receipt]
     assert [a["sale_order_id"] for a in row["allocations"]] == [sale, other]
@@ -170,6 +179,9 @@ def test_only_confirmed_split_after_original_is_settled_is_allowed(client, db):
     assert applied.status_code == 200, applied.text
     after = _targets(client, ar.AS_OF)
     assert [(r["outcome"], r["actual"]) for r in after] == [("matched", "150.00")]
+    party_after, = [r for r in _reconcile(client, ar.AS_OF)["object_results"]
+                    if r["category"] == "settlement_voucher_partner"]
+    assert (party_after["outcome"], party_after["actual"]) == ("matched", "150.00")
     assert not [item for item in _reconcile(client, ar.AS_OF)["items"]
                 if item["category"] == "settlement_target"]
     links = db.query(AccountPartialReconcile).order_by(AccountPartialReconcile.id).all()
