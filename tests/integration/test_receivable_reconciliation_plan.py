@@ -85,7 +85,7 @@ def _add_sale(db, env, *, key, day, amount, customer_id=1,
     db.flush()
     move = AccountMove(
         ledger_id=ledger.id, move_type="sale_order", name=f"SALE-{key}",
-        date_l1=day, state="posted", source_type="sale_order",
+        date_l1=day, state="draft", source_type="sale_order",
         source_id=sale_order.id, amount_total_l2=Decimal(str(amount)),
     )
     db.add(move)
@@ -97,6 +97,8 @@ def _add_sale(db, env, *, key, day, amount, customer_id=1,
         amount_residual_l2=Decimal(str(amount)),
     )
     db.add(line)
+    db.flush()
+    move.state = "posted"
     db.flush()
     return sale_order, invoice, move, line
 
@@ -115,7 +117,7 @@ def _add_receipt(db, env, *, key, day, amount, sale_order_id=0,
     db.flush()
     move = AccountMove(
         ledger_id=ledger.id, move_type="receipt", name=f"BNK-{key}",
-        date_l1=day, state="posted", source_type="receipt",
+        date_l1=day, state="draft", source_type="receipt",
         source_id=receipt.id, amount_total_l2=Decimal(str(amount)),
         is_reversal=is_reversal,
     )
@@ -130,6 +132,8 @@ def _add_receipt(db, env, *, key, day, amount, sale_order_id=0,
         amount_residual_l2=abs(Decimal(str(amount))),
     )
     db.add(line)
+    db.flush()
+    move.state = "posted"
     db.flush()
     return receipt, move, line
 

@@ -353,7 +353,7 @@ def _ledger_line(db, code, day, debit=None, credit=None):
         ledger_id=ledger.id, code=code).one()
     move = models_finance.AccountMove(
         ledger_id=ledger.id, name=f"TEST-157-{day.isoformat()}-{code}",
-        move_type="test", date_l1=day, state="posted",
+        move_type="test", date_l1=day, state="draft",
     )
     db.add(move)
     db.flush()
@@ -362,6 +362,8 @@ def _ledger_line(db, code, day, debit=None, credit=None):
         debit_l2=debit or Decimal("0"), credit_l2=credit or Decimal("0"),
         amount_residual_l2=debit or credit or Decimal("0"),
     ))
+    db.flush()
+    move.state = "posted"
     db.commit()
 
 

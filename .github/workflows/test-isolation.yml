@@ -92,6 +92,8 @@ jobs:
           retention-days: 7
       - name: 验证审计修正的收款、库存回滚和日期
         run: python -m pytest tests/integration/test_audit_business_correctness.py tests/integration/test_mcp_ai_receipt_scope.py tests/integration/test_mcp_ai_payment_funding.py -q --maxfail=1
+      - name: 验证收付款凭证往来对象、核销与历史月结
+        run: python -m pytest tests/integration/test_cash_voucher_counterparty.py tests/integration/test_settlement_identity.py -q --maxfail=1
       - name: 验证真实业务待办和完整虚构案例
         run: python -m pytest tests/integration/test_business_todos.py tests/integration/test_product_acceptance.py -q --maxfail=1
       - name: 验证待办失败、切账本与跨事项确认

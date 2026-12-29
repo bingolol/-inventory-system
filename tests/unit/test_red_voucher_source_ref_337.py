@@ -38,6 +38,7 @@ def _db(tmp_path, *, include_retained=True, include_blocker=False):
                                     operator_id integer, posted_at text,
                                     reversed_entry_id integer,
                                     is_reversal integer default 0);
+        create table account_move_lines (id integer primary key, move_id integer);
         create table invoices (id integer primary key, invoice_no text,
                                direction text, is_red_invoice integer,
                                account_id integer, booked_date_l1 text, amount_with_tax_l1 numeric);

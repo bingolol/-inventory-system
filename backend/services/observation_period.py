@@ -66,6 +66,8 @@ OBJECT_MISMATCH_CATEGORIES = frozenset({
     "payable_by_supplier",
     "bank_account_balance",
     "order_voucher_partner",
+    "settlement_target",
+    "settlement_voucher_partner",
 })
 OBJECT_MISMATCH_NOTES = (
     "银行账户不一致",
@@ -225,10 +227,11 @@ def classify_item_condition(item: dict) -> Optional[str]:
         return None
     if item.get("root_cause") in MISSED_REVERSAL_ROOT_CAUSES:
         return CONDITION_MISSED_REVERSAL
-    if _is_duplicate_entry(item):
-        return CONDITION_DUPLICATE_ENTRY
+    # 对象错配有直接依据。核销两端各有一张凭证，凭证数量不能推翻该结论。
     if _is_object_mismatch(item):
         return CONDITION_OBJECT_MISMATCH
+    if _is_duplicate_entry(item):
+        return CONDITION_DUPLICATE_ENTRY
     return CONDITION_UNEXPLAINED_DIFFERENCE
 
 

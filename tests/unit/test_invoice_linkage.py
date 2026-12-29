@@ -156,6 +156,12 @@ class TestValidateLinkTarget:
         assert "销售订单、采购订单、费用记录、固定资产" in exc.value.message
         assert "[" not in exc.value.message
 
-    def test_none_type_skips(self, db, seed_data):
+    def test_only_an_absent_pair_means_no_link(self, db, seed_data):
         assert validate_link_target(db, 1, None, None) is None
-        assert validate_link_target(db, 1, "", 100) is None
+        for invalid in ("", None):
+            with pytest.raises(BusinessError) as exc:
+                validate_link_target(db, 1, invalid, 100)
+            assert exc.value.code.name == "INVOICE_LINK_ORDER_TYPE_INVALID"
+        with pytest.raises(BusinessError) as exc:
+            validate_link_target(db, 1, "sale_order", 0)
+        assert exc.value.code.name == "ORDER_NOT_FOUND"

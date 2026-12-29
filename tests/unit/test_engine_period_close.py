@@ -21,7 +21,7 @@ from tests.factories import ensure_default_account
 def post_manual_move(db, ledger_id, lines, move_date, move_type="test"):
     """直写一条已过账凭证作为期初损益数据（绕过 JournalEngine，仅用于布置场景）"""
     move = AccountMove(ledger_id=ledger_id, move_type=move_type,
-                       date_l1=move_date, state="posted")
+                       date_l1=move_date, state="draft")
     db.add(move)
     db.flush()
     for code, debit, credit in lines:
@@ -34,6 +34,8 @@ def post_manual_move(db, ledger_id, lines, move_date, move_type="test"):
             debit_l2=debit, credit_l2=credit,
             amount_residual_l2=debit or credit,
         ))
+    db.flush()
+    move.state = "posted"
     db.commit()
     return move
 

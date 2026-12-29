@@ -18,7 +18,7 @@ from utils.price import MONEY_QUANT, line_amount_from
 # price tools moved to command layer — engines read pre-computed amounts
 from lineage import writes, derives, reads
 from rules import enforce_rules
-from cost_engine import weighted_average
+from cost_engine import stock_reversal_cost, weighted_average
 
 
 class InventoryEngine:
@@ -354,7 +354,7 @@ class InventoryEngine:
                 "rounding_tail": str((out_cost - computed_cost).quantize(Q2, rounding=ROUND_HALF_UP)),
                 "rounding": "ROUND_HALF_UP/0.01",
             }
-            # 单价由锁定后的结转金额反算（6 位小数），销售成本与退货依据沿同一单价
+            # 单价保留六位，销售凭证和整行冲回都取实际结转金额。
             if out_qty > 0:
                 unit_cost = (out_cost / out_qty).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
 
@@ -485,32 +485,13 @@ class InventoryEngine:
         # 有原流水就按原流水冲回，不能用今天的商品设置抹掉历史出入库。
         if original is None and not product.track_inventory_l3:
             return
-        # ⚠️ 反向冲销用原流水的实际单价（total_cost / |quantity|），
-        # 不用派生的 unit_cost（移动加权平均）——避免采购退货借贷不同源。
-        # 采购入库：total_cost/|qty| = 发票不含税单价（真相源）
-        # 销售出库：total_cost/|qty| = avg_cost（与 unit_cost 等价，无副作用）
-        # 分母取绝对值：total_cost_l2 恒为金额绝对值，方向只由 quantity_l1 表达（#162）。
-        if original:
-            orig_qty = Decimal(str(original.quantity_l1))
-            orig_total_cost = Decimal(str(original.total_cost_l2))
-            if orig_qty != 0:
-                effective_unit_cost = (orig_total_cost / abs(orig_qty)).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
-            else:
-                effective_unit_cost = Decimal(str(unit_cost))
-        else:
-            effective_unit_cost = Decimal(str(unit_cost))
-        rev_qty = Decimal(str(quantity))
-        rev_cost = line_amount_from(rev_qty, effective_unit_cost)
-
-        # 反转方向：原始正→冲销负，原始负→冲销正
-        # 修复 #6：original 为 None 时抛异常，而非默认按入库红冲
-        # 原代码 is_inbound = original is None or original.quantity > 0
-        # 在 original 缺失时默认按入库方向处理，可能导致方向反转错误。
         if original is None:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"找不到原始库存流水: source_type={source_type}, source_id={source_id}, product_id={product_id}"},
             )
+        rev_qty = Decimal(str(quantity))
+        effective_unit_cost, rev_cost = stock_reversal_cost(original, rev_qty)
         is_inbound = original.quantity_l1 > 0
         sign = Decimal("-1") if is_inbound else Decimal("1")
         if total_cost_override is not None:

@@ -13,6 +13,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 
 import models
@@ -646,11 +647,13 @@ class TestSupplementPurchaseRefDBGuard:
         db.add(ghost)
         with pytest.raises(IntegrityError) as exc:
             db.flush()
-        # SQLite 部分唯一索引报错不带索引名，按冲突列定位到本索引
-        assert "UNIQUE constraint failed" in str(exc.value)
-        assert ("account_moves.source_type, account_moves.purchase_order_ref"
-                in str(exc.value))
+        # 写保护在唯一索引之前拒绝冲突，索引仍须按指定列和条件独立生效。
+        assert "已确认单据禁止改写或物理删除：account_moves" in str(exc.value)
         db.rollback()
+        indexes = {idx["name"]: idx for idx in inspect(db.bind).get_indexes("account_moves")}
+        index = indexes["uq_account_moves_supplement_purchase"]
+        assert index["unique"] and index["column_names"] == ["source_type", "purchase_order_ref"]
+        assert str(index["dialect_options"]["sqlite_where"]) == "purchase_order_ref IS NOT NULL"
         db.expire_all()
         assert len(_supplement_vouchers(db, order_id)) == 1
 

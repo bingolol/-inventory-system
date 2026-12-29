@@ -63,13 +63,15 @@ def test_confirmed_two_orders_against_one_existing_receipt(client,db,setup,proof
                       business_kind=FlowBusinessKind.PAYMENT_RECEIPT,source_type='receipt',source_id=r.id)
             r.bank_transaction_id=flow.id
             move=AccountMove(ledger_id=lid,move_type='receipt',name='EXISTING-SYNTHETIC-SPLIT',
-                       date_l1=date(2026,9,15),state='posted',source_type='receipt',source_id=r.id,amount_total_l2=D(170))
+                       date_l1=date(2026,9,15),state="draft",source_type='receipt',source_id=r.id,amount_total_l2=D(170))
             db.add(move)
             db.flush()
             bank_line=AccountMoveLine(move_id=move.id,ledger_account_id=accounts['1002'].id,debit_l2=D(170),credit_l2=D(0))
             credit=AccountMoveLine(move_id=move.id,ledger_account_id=accounts['1122'].id,debit_l2=D(0),credit_l2=D(170),
                     amount_residual_l2=D(170),partner_id=base['sale']['customer_id'],partner_type='customer')
             db.add_all([bank_line,credit])
+            db.flush()
+            move.state = "posted"
             db.commit()
             def nonmatch():
                 db.expire_all()

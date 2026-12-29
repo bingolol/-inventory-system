@@ -38,9 +38,10 @@ INSERT INTO ledger_accounts (id, ledger_id, code, name, account_type, is_leaf, i
   VALUES (11, 1, '222110', '城建税', 'liability', 1, 1);
 INSERT INTO account_moves (id, ledger_id, name, move_type, date_l1, state, source_type,
   source_id, amount_total_l2)
-  VALUES (100, 1, 'seed', 'manual', '2026-01-01', 'posted', 'test_282_seed', 1, 300);
+  VALUES (100, 1, 'seed', 'manual', '2026-01-01', 'draft', 'test_282_seed', 1, 300);
 INSERT INTO account_move_lines (id, move_id, ledger_account_id, debit_l2, credit_l2)
   VALUES (200, 100, 10, 0, 300);
+UPDATE account_moves SET state='posted' WHERE id=100;
 """
 
 # 申报快照旧口径 100，属期内销项发票票面税额 120 → plan 判 diff（proposed=120）。

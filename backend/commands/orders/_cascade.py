@@ -12,9 +12,11 @@ from accounting_engine import AccountingEngine
 from crud.orders import get_first_purchase_stock_move
 from domain.line_tax import resolve_line_tax
 from enums import OrderStatus
+from finance_integration import find_reversible_original_move, get_existing_ledger_id, require_reversal_move
+from services.red_invoice import related_order
 from operation_result import EntityType
 from utils import to_decimal, Q2
-from utils.price import line_amount_from, with_tax_from, ROUND_HALF_UP
+from utils.price import with_tax_from, ROUND_HALF_UP
 from errors import BusinessError, ErrorCode
 from services.return_allocation import allocate_return
 from services.purchase_pool_guard import (
@@ -65,11 +67,24 @@ def resolve_reversal(db, account_id, operator, invoice, red_invoice, reason) -> 
     related_type = invoice.related_order_type
     related_id = invoice.related_order_id
 
-    if (related_type in (EntityType.SALE_ORDER.value, EntityType.PURCHASE_ORDER.value)
-            and red_invoice.items):
-        from ._red_cascade import cascade_red_lines
-        return cascade_red_lines(
-            db, account_id, operator, invoice, red_invoice, reason)
+    if related_type in (EntityType.SALE_ORDER.value, EntityType.PURCHASE_ORDER.value):
+        label = "采购单" if related_type == EntityType.PURCHASE_ORDER.value else "销售单"
+        order = related_order(db, account_id, invoice)
+        if not order:
+            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                                data={"order_type": label, "order_id": related_id})
+        if order.status == OrderStatus.CANCELLED:
+            return [f"{label}已取消（凭证库存已冲红，跳过）"]
+        if order.status != OrderStatus.COMPLETED:
+            raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
+                                data={"status": f"{label}未入账", "action": "冲红"})
+        # 按行退货和部分冲红另记凭证，也必须存在可追溯的原单凭证。
+        original = find_reversible_original_move(
+            db, get_existing_ledger_id(db, account_id), related_type, order.id, force=True)
+        require_reversal_move(original, label, order.id)
+        if red_invoice.items:
+            from ._red_cascade import cascade_red_lines
+            return cascade_red_lines(db, account_id, operator, invoice, red_invoice, order)
 
     if related_type and related_id and related_type in _reversal_strategies:
         return _reversal_strategies[related_type](
@@ -130,7 +145,8 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                 remaining_items.append((item, remaining_qty))
 
         if not remaining_items:
-            FinanceEngine(db, account_id).reverse_sale(sale_order.id)
+            require_reversal_move(
+                FinanceEngine(db, account_id).reverse_sale(sale_order.id, force=True), "销售单", sale_order.id)
             lines.append("冲红销售凭证（库存已全部退货）")
         else:
             has_partial_return = any(v > 0 for v in reversed_qty_map.values())
@@ -155,15 +171,27 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                         # 校验放在 reverse() 之前，避免报错时已写入反向流水
                         uc = locked_reverse_cost(move, EntityType.SALE_ORDER.value, sale_order.id,
                                                  item.product_id)
+                        # 余量全部冲回时须扣除之前已经分摊的成本，不能再用舍入单价反算。
+                        allocation = allocate_return(
+                            db, account_id=account_id, order_type=EntityType.SALE_ORDER.value,
+                            order_id=sale_order.id, product_id=item.product_id,
+                            return_type=EntityType.INVOICE.value, return_id=red_invoice.id,
+                            return_date=red_invoice.booked_date_l1, quantity=rem_qty,
+                            original_quantity=item.quantity_l1, original_cost=move.total_cost_l2,
+                            original_tax=Decimal("0"),
+                            basis={"source": "red_invoice", "original_move_id": move.id,
+                                   "red_invoice_no": red_invoice.invoice_no, "tax_source": "red_invoice"},
+                        )
                         eng_inv.reverse(
                             account_id=account_id, product_id=item.product_id,
                             quantity=rem_qty, unit_cost=uc,
+                            total_cost_override=allocation.current_cost,
                             source_type=EntityType.SALE_ORDER.value, source_id=sale_order.id,
                             operator=operator, source_id_override=red_invoice.id,
                             cause_source_type=EntityType.INVOICE.value,
                             cause_source_id=red_invoice.id,
                         )
-                        cost_ret += line_amount_from(rem_qty, uc)
+                        cost_ret += allocation.current_cost
                 # 冲减金额唯一真相源：无行红票票面三金额。
                 # 不能用 SaleItem.total_price_l1 推算——那是行不含税额，不是价税合计；
                 # 也不能拿含税订单总额当分摊分母（分子不含税、分母含税会少冲一个税额）。
@@ -186,7 +214,8 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, reason) -> Lis
                 })
                 lines.append(f"冲红剩余销售部分({len(remaining_items)}项，已扣减部分退货)")
             else:
-                FinanceEngine(db, account_id).reverse_sale(sale_order.id)
+                require_reversal_move(
+                    FinanceEngine(db, account_id).reverse_sale(sale_order.id, force=True), "销售单", sale_order.id)
                 lines.append("冲红销售凭证")
                 eng_inv = InventoryEngine(db)
                 for item in sale_order.items:
@@ -258,7 +287,8 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
 
         if not remaining_items:
             # 已全部退货：直接冲红采购凭证
-            FinanceEngine(db, account_id).reverse_purchase(purchase_order.id)
+            require_reversal_move(
+                FinanceEngine(db, account_id).reverse_purchase(purchase_order.id, force=True), "采购单", purchase_order.id)
             close_purchase_advance(db, account_id, purchase_order)
             lines.append("冲红采购凭证（库存已全部退货）")
         else:
@@ -369,7 +399,8 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, reason) ->
                 lines.append(f"冲红剩余采购部分({len(remaining_items)}项，已扣减部分退货)")
             else:
                 # 无部分退货：全额冲红
-                FinanceEngine(db, account_id).reverse_purchase(purchase_order.id)
+                require_reversal_move(
+                    FinanceEngine(db, account_id).reverse_purchase(purchase_order.id, force=True), "采购单", purchase_order.id)
                 close_purchase_advance(db, account_id, purchase_order)
                 lines.append("冲红采购凭证")
                 # 全额库存冲回同样过池吸收守卫（金额取数与整单取消守卫同源，
@@ -407,7 +438,9 @@ def _cascade_fixed_asset(db, account_id, operator, invoice, red_invoice, reason)
             lines.append("资产卡片已冲红，跳过")
         else:
             # 原凭证可能是直接路由（fixed_asset）来源，逐一尝试冲红
-            reverse_fixed_asset_purchase_journal(db, account_id, asset_id, force=True)
+            require_reversal_move(
+                reverse_fixed_asset_purchase_journal(db, account_id, asset_id, force=True),
+                "固定资产", asset_id)
             asset.status = "已冲红"
             lines.append(f"冲红固定资产凭证 + 资产卡片 #{asset_id} 标记已冲红")
     else:
@@ -434,7 +467,9 @@ def _cascade_expense(db, account_id, operator, invoice, red_invoice, reason) -> 
         if expense.is_reversed:
             lines.append(f"费用 #{expense_id} 已冲红，跳过")
         else:
-            reverse_journal(db, account_id, EntityType.EXPENSE.value, expense_id, force=True)
+            require_reversal_move(
+                reverse_journal(db, account_id, EntityType.EXPENSE.value, expense_id, force=True),
+                "费用", expense_id)
             expense.is_reversed = True
             expense.reversed_at = datetime.now()
             lines.append(f"冲红费用凭证 + Expense #{expense_id} 标记已冲红")

@@ -314,7 +314,6 @@ class FinanceEngine:
                     "product_id": item.product_id,
                     "quantity": item.quantity_l1,
                     "unit_price": str(item.unit_price_l1),
-                    "unit_cost": str(item.unit_cost_l2) if item.unit_cost_l2 else "0",
                     # 布尔真相源：主数据查不到该商品行即拒，不默认按「追踪库存」处理
                     # （缺值与显式 True 不可区分，且它决定进不进 COGS 取数路径）
                     "track_inventory": _require_tracked(tracked, item.product_id),

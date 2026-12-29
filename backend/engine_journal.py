@@ -201,7 +201,7 @@ class JournalEngine:
             name=name,
             move_type=move_type,
             date_l1=move_date,
-            state="posted",
+            state="draft",
             source_type=source_model,
             source_id=source.get("source_id"),
             # 补账凭证携带采购单引用（#331），供部分唯一索引在 DB 层拦「一单一补账」；
@@ -233,6 +233,10 @@ class JournalEngine:
             # 不依赖行已落库（engine_ledger.update_balance），逐行 flush 改为循环后一次
             self.ledger_engine.update_balance(line)
 
+        self.db.flush()
+
+        # 封存前先写完明细，封存后只允许推进核销状态。整个过程共用调用方事务。
+        move.state = "posted"
         self.db.flush()
 
         # AS-01 借贷平衡后写校验(纵深防御:即使 _validate 漏检,DB 层兜底)
@@ -349,14 +353,13 @@ class JournalEngine:
                     "数量必须显式给出，缺值当 0 会把成本算成 0")
             quantity = Decimal(str(item["quantity"]))
             unit_cost = item.get("unit_cost")
-            # 单一真相源：unit_cost 为空时从 StockMove 获取实际出库成本，
-            # 禁止用 Product.purchase_price 兜底（主数据静态字段，不反映实际采购成本）
+            # 正式销售按出库流水结转整行金额。六位单价无法还原清仓时分摊的尾差。
             if unit_cost is None or Decimal(str(unit_cost)) == 0:
                 move = self.db.query(StockMove).filter(
                     StockMove.source_type == EntityType.SALE_ORDER.value,
-                    StockMove.source_id == source.get("source_id", 0),
+                    StockMove.source_id == source.get("source_id"),
                     StockMove.product_id == item["product_id"],
-                ).first()
+                ).order_by(StockMove.id.desc()).first()
                 if move is not None:
                     # 流水即出库成本的真相源，取它自己的值（含合法 0 成本，如零成本库存）
                     if move.unit_cost_l2 is None:
@@ -369,7 +372,21 @@ class JournalEngine:
                                   "product_id": item["product_id"],
                                   "source_id": source.get("source_id", 0)},
                         )
-                    unit_cost = move.unit_cost_l2
+                    if move.total_cost_l2 is None:
+                        raise BusinessError(
+                            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "StockMove.total_cost_l2",
+                                  "field_label": "销售出库流水总成本",
+                                  "product_id": item["product_id"],
+                                  "source_id": source.get("source_id")},
+                        )
+                    if move.quantity_l1 != -quantity:
+                        raise BusinessError(
+                            code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": f"销售单商品 #{item['product_id']} 的出库数量与明细不一致，不能结转成本"},
+                        )
+                    total_cost += move.total_cost_l2
+                    continue
                 else:
                     tracked = item.get("track_inventory")
                     if tracked is None:
@@ -392,8 +409,7 @@ class JournalEngine:
                         )
                     # 非追踪库存商品（track_inventory=False）本就没有流水，成本 0
                     unit_cost = Decimal("0")
-            # 与 engine_inventory 出库成本同一实现：逐行数量×单位成本 HALF_UP 到分再累加。
-            # 直乘累加后整体取整会按行数线性偏离库存流水（平均成本 3 位以上小数时更明显）
+            # 独立凭证模板显式传入单位成本时逐行取整。
             total_cost += line_amount_from(quantity, unit_cost)
 
         if total_cost > 0:
@@ -920,6 +936,7 @@ class JournalEngine:
         original_id = source["original_move_id"]
         original = self.db.query(AccountMove).filter(
             AccountMove.id == original_id,
+            AccountMove.state == "posted",
             AccountMove.is_reversal == False,
         ).first()
         if not original:

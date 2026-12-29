@@ -485,7 +485,7 @@ def test_rebuild_rejects_extra_opening_move_in_affected_month(client, db):
         LedgerAccount.ledger_id == ledger_id, LedgerAccount.code == PAID_IN_CAPITAL).one()
     extra_move = AccountMove(
         ledger_id=ledger_id, name="TEST-478-EXTRA", move_type="general",
-        date_l1=date(2026, 2, 15), state="posted",
+        date_l1=date(2026, 2, 15), state="draft",
         source_type="opening_balance", is_reversal=False,
     )
     db.add(extra_move)
@@ -498,6 +498,8 @@ def test_rebuild_rejects_extra_opening_move_in_affected_month(client, db):
         debit_l2=Decimal("0.00"), credit_l2=Decimal("50.00")))
     bank_row = _bank_row(db, bank_id)
     bank_row.balance_l4 = Decimal("150.00")
+    db.flush()
+    extra_move.state = "posted"
     db.commit()
     db.expire_all()
     moves_before = db.query(AccountMove).filter(AccountMove.source_type == "opening_balance").count()

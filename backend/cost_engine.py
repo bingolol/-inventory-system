@@ -7,7 +7,26 @@
 """
 from decimal import Decimal
 
-from utils.price import quantize, quantize_to
+from errors import BusinessError, ErrorCode
+from utils.price import line_amount_from, quantize, quantize_to
+
+
+def stock_reversal_cost(move, quantity):
+    """整行按原流水总成本冲回。只有部分数量才按折算后的单价分摊。"""
+    if move.quantity_l1 is None or move.total_cost_l2 is None:
+        missing = "quantity_l1" if move.quantity_l1 is None else "total_cost_l2"
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": f"StockMove.{missing}", "field_label": "原始库存流水的数量或金额"},
+        )
+    original_qty = abs(Decimal(str(move.quantity_l1)))
+    if original_qty == 0:
+        raise BusinessError(code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
+                            data={"details": f"库存流水 #{move.id} 的数量为零，不能按数量冲回"})
+    original_cost = Decimal(str(move.total_cost_l2))
+    unit_cost = weighted_average(original_qty, original_cost)
+    amount = original_cost if quantity == original_qty else line_amount_from(quantity, unit_cost)
+    return unit_cost, amount
 
 
 def weighted_average(total_qty: Decimal, total_value: Decimal, precision: int = 6) -> Decimal:

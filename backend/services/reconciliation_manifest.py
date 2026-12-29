@@ -6,7 +6,7 @@
   且差异未再出现，才解除；空结果或未声明执行都不能解除。
 
 严格逐项解除接入：分客户应收 receivable_by_customer、总账存货 inventory_gl_value，
-以及同构且已有逐对象独立汇总证据的分供应商应付 payable_by_supplier；
+采购凭证往来对象 order_voucher_partner、分供应商应付 payable_by_supplier、收付款核销对象 settlement_target；
 收款凭证与现金流缺凭证两项的冲红复核在 correction_flow 按原凭证冲红单独取证。
 其余检查保留既有可验证路径，覆盖边界在此登记，不宣称已完成全系统逐笔验证。
 """
@@ -34,8 +34,8 @@ CHECKS = (
      "按销售原单明细与有效退货推导净出库数量，与出入库流水逐单逐商品比较"),
     ("order_voucher_amount", SECTION_ORDERS, RELEASE_VERIFIED_PATH,
      "按原单价税合计与状态推导生效凭证结算侧金额，与按来源生效的分录比较"),
-    ("order_voucher_partner", SECTION_ORDERS, RELEASE_VERIFIED_PATH,
-     "按原单付款方式推导结算往来对象，与生效凭证分录所挂往来对象比较"),
+    ("order_voucher_partner", SECTION_ORDERS, RELEASE_OBJECT_EVIDENCE,
+     "按采购单逐张核对公司采购的供应商编号或个人垫付的往来对象类型，与生效凭证分录比较"),
     ("sale_return_quantity", SECTION_ORDERS, RELEASE_VERIFIED_PATH,
      "销售退货单明细与来源退货入库流水逐单逐商品比较"),
     ("return_allocation_missing", SECTION_ORDERS, RELEASE_VERIFIED_PATH,
@@ -62,6 +62,10 @@ CHECKS = (
     ("inventory_gl_value", SECTION_INVENTORY, RELEASE_OBJECT_EVIDENCE,
      "按商品独立重算的库存剩余价值合计加未分摊期初，与总账存货科目（1403/1405）余额比较"),
     # 资金与往来
+    ("settlement_target", SECTION_FUNDS, RELEASE_OBJECT_EVIDENCE,
+     "按收付款指定订单与有效核销行对应的原单逐笔比较，挂票收款按截止日追溯销售单"),
+    ("settlement_voucher_partner", SECTION_FUNDS, RELEASE_OBJECT_EVIDENCE,
+     "按原单客商和生效收付款凭证逐行核对，并按原凭证的往来对象核对冲红是否完整"),
     ("receipt_voucher", SECTION_FUNDS, RELEASE_VERIFIED_PATH,
      "收款单金额与按来源生效的收款凭证分录比较；冲红复核另见更正复核"),
     ("receipt_bank_flow", SECTION_FUNDS, RELEASE_VERIFIED_PATH,
@@ -162,7 +166,7 @@ def coverage_boundary() -> dict:
             for spec in CATEGORY_SPECS.values()
         ],
         "note": (
-            "严格逐项解除首批接入分客户应收、总账存货、分供应商应付；"
+            "分客户应收、总账存货、采购凭证往来对象、分供应商应付、收付款核销对象按同一对象逐项解除；"
             "收款凭证与现金流缺凭证的冲红复核在更正后复核单独取证；"
             "其余检查保留既有可验证路径，不宣称已完成全系统逐笔验证。"
         ),

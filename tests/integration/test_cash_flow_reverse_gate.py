@@ -42,7 +42,7 @@ def _legacy_cash_voucher(db, tx):
 
     move = AccountMove(ledger_id=ledger_id, name=f"虚构历史现金凭证#{tx.id}",
                        move_type=EntityType.CASH_FLOW.value, date_l1=date(2026, 6, 1),
-                       state="posted", source_type=EntityType.CASH_FLOW.value,
+                       state="draft", source_type=EntityType.CASH_FLOW.value,
                        source_id=tx.id)
     db.add(move)
     db.flush()
@@ -51,6 +51,8 @@ def _legacy_cash_voucher(db, tx):
         db.add(AccountMoveLine(move_id=move.id, ledger_account_id=account(code).id,
                                debit_l2=debit, credit_l2=credit,
                                amount_residual_l2=debit or credit))
+    db.flush()
+    move.state = "posted"
     db.commit()
     return move
 

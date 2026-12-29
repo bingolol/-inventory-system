@@ -20,6 +20,7 @@ from errors import BusinessError, ErrorCode, legal_values_text
 from utils import Q2, normalize_business_key
 from utils.price import ROUND_HALF_UP, line_amount_from
 from engine_inventory import InventoryEngine
+from enums import OrderStatus
 from lineage import writes, reads
 from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_CODES, NON_OPERATING_EXPENSES,
                            OTHER_RECEIVABLES, PENDING_PROPERTY_GAINS_LOSSES)
@@ -201,10 +202,19 @@ class UpdateProductHandler(CommandHandler):
         if cmd.track_inventory is not None and cmd.track_inventory != product.track_inventory_l3:
             recorded = db.query(models.StockMove.id).filter_by(
                 account_id=cmd.account_id, product_id=product.id).first()
-            if recorded:
+            # 服务商品没有库存流水，但切换后原单将无法按原口径冲销。
+            used = recorded or any(
+                db.query(item.id).join(order, item.order_id == order.id).filter(
+                    order.account_id == cmd.account_id, order.status != OrderStatus.PENDING,
+                    item.product_id == product.id,
+                ).first()
+                for order, item in ((models.SaleOrder, models.SaleItem),
+                                    (models.PurchaseOrder, models.PurchaseItem))
+            )
+            if used:
                 raise BusinessError(
                     code=ErrorCode.ORDER_INVALID_STATE,
-                    data={"status": "商品已有库存流水", "action": "更改库存跟踪方式"},
+                    data={"status": "商品已有库存流水或非草稿订单", "action": "更改库存跟踪方式"},
                     ai_instruction="STOP_RETRYING. 保留原商品及出入库记录，新业务请另建商品。",
                 )
 

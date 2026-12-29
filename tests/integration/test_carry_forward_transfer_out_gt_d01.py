@@ -27,7 +27,7 @@ def _la(db, ledger_id, code):
 
 def _move(db, ledger_id, when, name, lines):
     move = models_finance.AccountMove(
-        ledger_id=ledger_id, name=name, move_type="manual", date_l1=when, state="posted")
+        ledger_id=ledger_id, name=name, move_type="manual", date_l1=when, state="draft")
     db.add(move)
     db.flush()
     db.add_all([
@@ -36,6 +36,8 @@ def _move(db, ledger_id, when, name, lines):
             debit_l2=Decimal(debit), credit_l2=Decimal(credit))
         for code, debit, credit in lines
     ])
+    db.flush()
+    move.state = "posted"
     db.flush()
 
 

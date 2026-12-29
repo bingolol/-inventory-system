@@ -23,7 +23,7 @@ def _move(db, day, lines, name):
     ledger = _ledger(db)
     move = models_finance.AccountMove(
         ledger_id=ledger.id, name=name, move_type="manual",
-        date_l1=day, state="posted")
+        date_l1=day, state="draft")
     db.add(move)
     db.flush()
     for code, debit, credit in lines:
@@ -33,6 +33,8 @@ def _move(db, day, lines, name):
         db.add(models_finance.AccountMoveLine(
             move_id=move.id, ledger_account_id=la.id,
             debit_l2=Decimal(debit), credit_l2=Decimal(credit)))
+    db.flush()
+    move.state = "posted"
     db.commit()
 
 

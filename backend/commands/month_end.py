@@ -16,6 +16,7 @@ from engine_period_close import PeriodCloseEngine
 from engine_tax import TaxAccrualEngine
 from engine_tax_check import TaxCheckEngine
 from errors import BusinessError, ErrorCode
+from uow import begin_immediate
 
 logger = logging.getLogger("inventory")
 
@@ -357,6 +358,8 @@ class MonthEndClose(Command):
 @register(MonthEndClose)
 class MonthEndCloseHandler(CommandHandler):
     def handle(self, cmd: MonthEndClose, db: Any) -> Any:
+        # 月结本身不经过业务日期检查。先排队再读取期间与凭证，避免并发重复计提或取号。
+        begin_immediate(db)
         # ── 前置: 有调节表且未确认 → 拒绝（与只读预检共用 read_bank_reconciliation_status）──
         # 本属期还没有调节表的账户不拦：执行规则允许先月结后补对账，
         # 但"未开始对账"不得在展示层冒充"已对账"。
@@ -505,6 +508,7 @@ class ReopenPeriod(Command):
 class ReopenPeriodHandler(CommandHandler):
     def handle(self, cmd: ReopenPeriod, db: Any) -> Any:
         from services.accounting_periods import reopen_period
+        begin_immediate(db)
         result = reopen_period(db, cmd.account_id, cmd.period)
         result["reason"] = cmd.reason.strip()
         return result

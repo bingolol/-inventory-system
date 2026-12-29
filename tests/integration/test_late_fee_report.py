@@ -14,7 +14,7 @@ def _manual_move(db, lines, move_date=date(2026, 6, 26), source_type=None,
     account = db.query(models.Account).filter(models.Account.id == get_account_id()).one()
     ledger = db.query(Ledger).filter(Ledger.code == account.code).one()
     move = AccountMove(ledger_id=ledger.id, name="手工测试凭证", move_type="manual",
-                       date_l1=move_date, state="posted", source_type=source_type,
+                       date_l1=move_date, state="draft", source_type=source_type,
                        is_reversal=is_reversal, reversed_entry_id=reversed_entry_id)
     db.add(move)
     db.flush()
@@ -24,6 +24,7 @@ def _manual_move(db, lines, move_date=date(2026, 6, 26), source_type=None,
         db.add(AccountMoveLine(move_id=move.id, ledger_account_id=la.id,
                                debit_l2=Decimal(debit), credit_l2=Decimal(credit)))
     db.flush()
+    move.state = "posted"
     db.commit()
     return move
 

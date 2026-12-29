@@ -14,6 +14,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 
 import models
@@ -479,8 +480,13 @@ def test_unique_index_blocks_duplicate_journal_row(client, db):
     db.add(dup)
     with pytest.raises(IntegrityError) as exc:
         db.flush()
-    assert "UNIQUE constraint failed" in str(exc.value)
+    # 写保护在唯一索引之前拒绝冲突，索引仍须按指定列和条件独立生效。
+    assert "已确认单据禁止改写或物理删除：account_moves" in str(exc.value)
     db.rollback()
+    indexes = {idx["name"]: idx for idx in inspect(db.bind).get_indexes("account_moves")}
+    index = indexes["uq_account_moves_bank_entry_active"]
+    assert index["unique"] and index["column_names"] == ["source_type", "source_id"]
+    assert str(index["dialect_options"]["sqlite_where"]) == "source_type = 'bank_entry' AND is_reversal = 0"
 
 
 def test_ai_recognize_is_whitelisted(client, db):

@@ -121,6 +121,79 @@ python scripts/smoke_portable_windows.py .\dist-portable\进销存.exe
 
 > 若 PyInstaller 报 `missing module`，在虚拟环境中安装缺失包，或将其加入 `inventory.spec` 的 `hiddenimports`。
 
+### 已有账库的升级与回退（含免安装版）
+
+**仅更换 EXE 不会迁移原账库。** 打包版启动时会校验表、列、视图和单据写保护触发器；结构不匹配就拒绝启动，不会悄悄补齐。新版空模板只用于首次建库，不得覆盖有业务记录的旧库。
+
+1. 先用仍能正常运行的旧版生成并下载热备份，记录余额、往来及凭证等核对依据；保留旧程序和备份。随后关闭旧应用和使用同一工作区的 MCP/后台服务，确认没有其他进程写入该账库。最终备份之后不得再办理新业务；如果还有写入，必须重新制作包含最后一笔业务的最终备份。
+2. 在另一个目录解出备份（例如 `D:\升级副本\进销存账库`），确保其中已有 `inventory.db`，并保留相应的 `uploads`、`pdfs` 等附件目录。若改用停机后的工作区整体副本，必须保留数据库及尚存在的 WAL 等伴随文件，不能只拷贝仍在使用的数据库主文件。原工作区和旧版备份保持原样。
+3. 在已安装 Python 3.11 和 `backend/requirements.txt` 依赖的**目标版本源码目录**中，对刚创建的升级副本运行下面的命令。它调用项目已有的源码模式初始化/迁移入口 `backend/database.py: init_db()`，不启动业务服务、不需要修改打包版的校验政策。示例路径必须换成自己的**副本**；绝不要指向现用、默认工作区或空目录。
+
+```powershell
+# 从目标版本的项目根目录运行；先亲自确认这里是升级副本，不是现用账库。
+$copy = (Resolve-Path -LiteralPath 'D:\升级副本\进销存账库').Path
+if (-not (Test-Path -LiteralPath (Join-Path $copy 'inventory.db') -PathType Leaf)) {
+    throw '升级副本没有 inventory.db，停止'
+}
+$defaultSource = (Resolve-Path -LiteralPath '.\\backend').Path
+$defaultPackaged = Join-Path $env:APPDATA '进销存管理系统'
+if ($copy -eq $defaultSource -or $copy -eq $defaultPackaged) {
+    throw '不能迁移默认工作区；请选择另外建立的副本'
+}
+if ($env:INVENTORY_WORKSPACE -and (Test-Path -LiteralPath $env:INVENTORY_WORKSPACE)) {
+    if ($copy -eq (Resolve-Path -LiteralPath $env:INVENTORY_WORKSPACE).Path) {
+        throw '不能把当前指定工作区当升级副本，请另建目录'
+    }
+}
+$previousWorkspace = $env:INVENTORY_WORKSPACE
+try {
+    $env:INVENTORY_WORKSPACE = $copy
+    Push-Location -LiteralPath .\backend
+    try {
+        @'
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+expected = Path(os.environ["INVENTORY_WORKSPACE"]).resolve() / "inventory.db"
+if not expected.is_file():
+    raise RuntimeError("升级副本数据库不存在")
+import workspace
+if workspace.is_frozen() or Path(workspace.get_db_path()).resolve() != expected:
+    raise RuntimeError("不是指定的源码模式升级副本")
+import database
+
+try:
+    workspace.ensure_workspace()
+    database.init_db()
+    database.verify_schema_matches_models(database.get_engine())
+finally:
+    database.get_engine().dispose()
+
+with closing(sqlite3.connect(expected.as_uri() + "?mode=ro", uri=True)) as db:
+    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+        raise RuntimeError("数据库完整性校验未通过")
+    if db.execute("PRAGMA foreign_key_check").fetchall():
+        raise RuntimeError("数据库外键校验未通过")
+print("升级副本通过新版结构、完整性和外键校验")
+'@ | python -B -
+        if ($LASTEXITCODE -ne 0) { throw '升级检查失败，不要切换账库' }
+    } finally {
+        Pop-Location
+    }
+} finally {
+    $env:INVENTORY_WORKSPACE = $previousWorkspace
+}
+```
+
+4. 校验成功后仍须用目标版本在**副本**中核对原单、库存、银行余额、往来款、已过账凭证及附件。只有读回结果符合原业务事实、能正常建立新版备份，才可决定切换工作区。启动新版应用及其 MCP 时都明确绑定这份已迁移的副本（同一个 `INVENTORY_WORKSPACE`）；上面一次性迁移命令不会自动更改后续启动配置。
+5. 若迁移、启动或核对失败，停止切换，使用保留的旧程序和旧工作区/旧备份继续原流程。不要用旧程序写入已迁移的数据，也不要拿空模板替换旧数据。若新版已经发生后续业务写入，不能简单用旧备份覆盖丢掉这些记录，应先核对并安排回退。
+
+兼容性边界：旧版备份可以是完整的 SQLite 快照，但只要缺少新版要求的结构或触发器，就不能作为新版的合格备份，也不能直接交给新版 EXE 启动。应先按上面方法迁移副本再校验；旧备份仍保留作旧版本回退依据。源码目录附带的 `更新系统.bat` 通过运行 `python main.py` 走源码自动迁移，但不会为用户挑选升级副本，不应不经确认直接运行它来迁移实际工作区。
+
+本轮迁移验证范围：从此前 `3a481f61` 版本的空模板及该版本正常业务接口生成的合成账库热备份，分别迁移到新增写保护的结构；后一份已核对所有表的行数、收付款/库存/凭证/核销明细、余额和完整性，旧备份保持原样。验证了源码迁移和打包模式所调用的结构检查，不是实际打包 EXE 的完整安装验证，也不代表所有更早版本或所有真实历史账库均已覆盖。真实升级必须逐账复核。
+
 ---
 
 ## 🤖 AI Agent 使用手册

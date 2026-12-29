@@ -12,6 +12,7 @@ from models import Account, Product, Invoice
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from tests.factories import ensure_identity_baseline, seed_qualification_fact
 from engine_finance import FinanceEngine
+from tests.factories import seed_sale_outbound
 from engine_tax import TaxAccrualEngine
 from finance_integration import CHART_OF_ACCOUNTS
 from enums import InvoiceDirection, InvoiceType, OrderType, PaymentStatus, OrderStatus
@@ -97,6 +98,7 @@ def _make_sale_order(db, account_id=1, customer_id=1, order_id=1,
     )
     si.set_calculated_cost(unit_cost)
     db.add(si)
+    seed_sale_outbound(db, so, si, unit_cost)
     db.commit()
     return so
 
@@ -147,6 +149,7 @@ class TestFix1MonthlyCloseSupplement:
         )
         si2.set_calculated_cost(Decimal("100"))
         db.add(si2)
+        seed_sale_outbound(db, so2, si2, Decimal("100"))
         db.commit()
         fin.record_sale(so2)
         db.flush()
