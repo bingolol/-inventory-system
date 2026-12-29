@@ -214,8 +214,12 @@ def _unreviewed_skip_reason(item: dict, skipped_rows: list) -> Optional[str]:
     category = item.get("category")
     source_document = item.get("source_document") or {}
     source_id = source_document.get("id")
+    source_kind = source_document.get("kind")
     for row in skipped_rows or []:
         if category not in (row.get("categories") or []):
+            continue
+        source_kinds = row.get("source_kinds")
+        if source_kinds and source_kind and source_kind not in source_kinds:
             continue
         source_ids = row.get("source_ids")
         if source_ids and source_id not in source_ids:

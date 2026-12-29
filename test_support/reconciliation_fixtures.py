@@ -24,10 +24,10 @@ def _key(prefix="fix"):
 
 
 def _opening(client, *, date_str="2026-01-01", bank="0", inventory="0",
-             capital="0", items=None):
+             capital="0", ar="0", items=None):
     payload = {
         "date": date_str,
-        "cash_balance": "0", "bank_balance": bank, "accounts_receivable": "0",
+        "cash_balance": "0", "bank_balance": bank, "accounts_receivable": ar,
         "inventory_value": inventory,
         "fixed_assets_original": "0", "accumulated_depreciation": "0",
         "intangible_assets_original": "0", "accumulated_amortization": "0",
