@@ -37,10 +37,37 @@ test(reverseBeforeRetry ? 'rechecking a reversed receipt does not post again'
     const field = label => dialog.locator('.ff').filter({ has: page.locator('.fl', { hasText: label }) }).first()
     const option = text => page.getByRole('option').filter({ hasText: text })
     const save = () => dialog.getByRole('button', { name: '保存', exact: true })
+    // Hold the first real pending-order read to exercise the disabled control deterministically.
+    let markFirstSalesRead, releaseFirstSalesRead
+    const firstSalesRequested = new Promise(resolve => { markFirstSalesRead = resolve })
+    const firstSalesAllowed = new Promise(resolve => { releaseFirstSalesRead = resolve })
+    let firstSalesPending = true
+    await page.route(url => url.pathname === '/api/sales' && url.searchParams.get('include_receivable') === 'true', async route => {
+      if (route.request().method() === 'GET' && firstSalesPending) {
+        firstSalesPending = false
+        markFirstSalesRead()
+        await firstSalesAllowed
+      }
+      await route.continue()
+    })
+    let firstOpen = true
     async function openReceipt() {
       await page.getByRole('button', { name: '新增收款', exact: true }).click()
       await field('收款金额').locator('input').fill('100')
+      const saleSelect = field('关联单据').getByRole('combobox')
+      if (firstOpen) {
+        firstOpen = false
+        try {
+          await firstSalesRequested
+          await expect(saleSelect).toBeDisabled()
+        } finally {
+          releaseFirstSalesRead()
+        }
+      }
+      // The outer .el-select div is still clickable during loading; wait on the real combobox.
+      await expect(saleSelect).toBeEnabled()
       await field('关联单据').locator('.el-select').click()
+      await expect(saleSelect).toHaveAttribute('aria-expanded', 'true')
       await option(order.order_no).click()
       await field('银行账户').locator('.el-select').click()
       await option(bank.bank_name).click()
