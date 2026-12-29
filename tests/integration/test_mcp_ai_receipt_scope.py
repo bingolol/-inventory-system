@@ -2,6 +2,7 @@
 import asyncio
 from datetime import datetime
 from decimal import Decimal
+from uuid import uuid4
 import json
 
 import pytest
@@ -75,7 +76,7 @@ def test_bank_mismatch_on_legacy_same_key_conflicts_without_a_new_write(client, 
 
 def _new_invoice(db, aid, **overrides):
     data = {
-        "account_id": aid, "invoice_no": uniq("RECEIPT-PROOF-INVOICE"), "direction": "out",
+        "account_id": aid, "invoice_no": f"RECEIPT-PROOF-{uuid4().hex}", "direction": "out",
         "invoice_type": "ordinary", "counterparty_name": "模拟发票客户",
         "issue_date_l1": datetime(2026, 6, 3), "amount_without_tax_l1": Decimal("226"),
         "tax_amount_l1": Decimal("0"), "amount_with_tax_l1": Decimal("226"),
