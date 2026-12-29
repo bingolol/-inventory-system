@@ -6,7 +6,7 @@
           <el-button v-if="!desktopVisuals" size="small" type="primary" @click="showCreateDialog">新增流水</el-button>
         </template>
       </PageHeader>
-      <FilterBar hint="修改日期后点查询，结果旁显示实际取数的期间。" @search="load" @reset="resetDates">
+      <FilterBar hint="修改日期后点查询，结果旁显示实际取数的期间。" @search="loadFirstPage" @reset="resetDates">
         <el-date-picker v-model="q.startDate" type="date" placeholder="开始日期" value-format="YYYY-MM-DD" style="width:150px;" />
         <span style="color:var(--text-placeholder);line-height:32px;">至</span>
         <el-date-picker v-model="q.endDate" type="date" placeholder="结束日期" value-format="YYYY-MM-DD" style="width:150px;" />
@@ -57,7 +57,10 @@
       <ReadFeedback v-else :status="txResource.status.value" :empty="txResource.empty.value"
         :data-testid="txResource.status.value === RESOURCE_ERROR ? 'cash-flow-tx-error' : txResource.empty.value ? 'cash-flow-tx-empty' : undefined"
         :error-text="`流水读取失败：${txResource.errorMessage.value}`" empty-text="暂无流水记录"
-        retry-text="重新读取" @retry="load" />
+        retry-text="重新读取" @retry="loadHistory" />
+      <el-pagination v-if="historyTotal > historyPageSize" v-model:current-page="historyPage"
+         :page-size="historyPageSize" :total="historyTotal" layout="total, prev, pager, next"
+         @current-change="loadHistory" />
     </div>
 
     <el-dialog v-model="dialogVisible" title="新增现金流水" width="500px">
@@ -77,7 +80,7 @@
 </template>
 
 <script setup>
-import { computed, reactive } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import financeApi from '../api/finance'
 import { formatMoney, formatDate } from '../utils/format'
@@ -100,11 +103,15 @@ const enumsStore = useEnumsStore()
 const accountStore = useAccountStore()
 
 const q = reactive({ startDate: yearStart(), endDate: today() })
+const requested = reactive({ startDate: q.startDate, endDate: q.endDate })
+const historyPage = ref(1)
+const historyTotal = ref(0)
+const historyPageSize = 20
 const desktopVisuals = useDesktopVisuals()
-const statementKey = () => `${accountStore.currentAccountId}|${q.startDate}~${q.endDate}`
+const statementKey = () => `${accountStore.currentAccountId}|${requested.startDate}~${requested.endDate}`
 const statement = httpReadResource({
   request: async () => {
-    const start = q.startDate, end = q.endDate
+    const start = requested.startDate, end = requested.endDate
     const raw = await financeApi.getCashFlowStatement(start, end)
     return { raw, start, end }
   },
@@ -128,7 +135,9 @@ const loading = computed(() => statement.status.value === RESOURCE_LOADING)
 
 // 现金流水列表：读取走取数资源。原先这里是 `catch (_) { tx.value = [] }`——
 // 请求失败被静默吞掉，页面显示「暂无流水记录」，正是本票要根治的形态。
-const txParams = () => ({ start_date: q.startDate, end_date: q.endDate, limit: 100 })
+const txParams = () => ({
+  start_date: requested.startDate, end_date: requested.endDate, page: historyPage.value, page_size: historyPageSize,
+})
 const txResource = httpReadResource({
   request: () => financeApi.getCashFlowTransactions(txParams()),
   decode: (raw) => decodePage(raw, { label: '现金流水' }),
@@ -171,9 +180,14 @@ const {
   onSuccess: () => load()
 })
 
+const loadHistory = async () => {
+  await txResource.reload()
+  if (txResource.status.value === RESOURCE_SUCCESS) historyTotal.value = txResource.data.value.total
+}
+
 const load = async () => {
   // 两个查询都发布各自状态。历史记录成功不能掩盖报表失败，反之亦然。
-  await Promise.all([statement.reload(), txResource.reload()])
+  await Promise.all([statement.reload(), loadHistory()])
   if (statement.status.value === RESOURCE_ERROR) {
     handleError(statement.error.value, { defaultMsg: '获取现金流量表失败', feedback: 'silent' })
   }
@@ -182,10 +196,18 @@ const load = async () => {
   }
 }
 
+const loadFirstPage = () => {
+  requested.startDate = q.startDate
+  requested.endDate = q.endDate
+  historyPage.value = 1
+  historyTotal.value = 0
+  return load()
+}
+
 const resetDates = () => {
   q.startDate = yearStart()
   q.endDate = today()
-  load()
+  return loadFirstPage()
 }
 
 const handleReverse = async (row) => {
@@ -196,7 +218,7 @@ const handleReverse = async (row) => {
   } catch (e) { handleError(e, { defaultMsg:'冲红失败' }) }
 }
 
-useAccountAwareData(load)
+useAccountAwareData(loadFirstPage)
 </script>
 
 <style scoped>

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from commands.confirmation import ConfirmationRequired
 from commands.orders._no_invoice_receipt import (
     CreateNoInvoiceSaleWithReceipt, preview_no_invoice_sale_with_receipt,
@@ -28,11 +28,12 @@ from commands.orders import (
 from crud.invoice_linkage import has_invoice as linkage_has_invoice, bulk_has_invoice
 from enums import OrderCancelCashHandling, OrderStatus, OrderType
 from operation_result import OperationResult, EntityType, OperationType
+from services.receivable_status import snapshot_for_order
 
 router = APIRouter()
 
 
-def _build_sale_out(db, order, invoiced: bool = False):
+def _build_sale_out(db, order, invoiced: bool = False, remaining_receivable=None):
     items = []
     for item in order.items:
         items.append(schemas.SaleItemOut(
@@ -52,6 +53,7 @@ def _build_sale_out(db, order, invoiced: bool = False):
         order_no=order.order_no,
         customer_id=order.customer_id,
         customer_name=order.customer.name if order.customer else "散客",
+        remaining_receivable=remaining_receivable,
         order_type=order.order_type if order.order_type is not None else OrderType.RETAIL,
         total_price=order.total_price_l1,
         has_invoice=invoiced,
@@ -68,17 +70,28 @@ def _build_sale_out(db, order, invoiced: bool = False):
 
 
 @router.get("", response_model=schemas.SaleOrderListResponse)
-def list_sales(pag: Pagination = Depends(), date_range: DateRange = Depends(), status: str = None, order_type: str = None, customer_name: str = None, payment_status: str = None, account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
-    total, orders = crud.list_sale_orders(db, account_id, skip=pag.skip, limit=pag.limit, start_date=date_range.start, end_date=date_range.end, status=status, order_type=order_type, customer_name=customer_name, payment_status=payment_status)
+def list_sales(pag: Pagination = Depends(), date_range: DateRange = Depends(), status: str = None,
+               order_type: str = None, customer_name: str = None, payment_status: str = None,
+               customer_id: int | None = Query(None, gt=0), include_receivable: bool = False,
+               account_id: int = Depends(get_account_id), db: Session = Depends(get_db)):
+    filters = dict(start_date=date_range.start, end_date=date_range.end, status=status,
+                   order_type=order_type, customer_name=customer_name,
+                   payment_status=payment_status, customer_id=customer_id)
+    total, orders = crud.list_sale_orders(db, account_id, skip=pag.skip, limit=pag.limit, **filters)
     # 合计由查询侧聚合整个筛选集（#180）：前端不得再对 items（当前页）求和
     total_price_sum = crud.sum_sale_order_total_price(
-        db, account_id, start_date=date_range.start, end_date=date_range.end,
-        status=status, order_type=order_type, customer_name=customer_name, payment_status=payment_status)
+        db, account_id, **filters)
     # 批量派生查询:哪些销售单有发票关联(单一真相源)
     invoiced_ids = bulk_has_invoice(db, account_id, EntityType.SALE_ORDER.value, [o.id for o in orders])
     result = []
     for order in orders:
-        result.append(_build_sale_out(db, order, invoiced=(order.id in invoiced_ids)))
+        remaining = None
+        if include_receivable and order.status == OrderStatus.COMPLETED:
+            snap = snapshot_for_order(db, account_id, order)
+            if not snap["needs_review"]:
+                remaining = snap["remaining"]
+        result.append(_build_sale_out(db, order, invoiced=(order.id in invoiced_ids),
+                                     remaining_receivable=remaining))
     return schemas.SaleOrderListResponse(
         total=total, items=result,
         summary=schemas.OrderListSummary(total_price=total_price_sum.quantize(Q2, rounding=ROUND_HALF_UP)),

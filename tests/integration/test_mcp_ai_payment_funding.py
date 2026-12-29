@@ -121,6 +121,10 @@ def test_original_http_payment_can_still_be_read_without_a_new_write(client, db,
     assert preview["bank_account_id"] == saved_bank
     assert "确认无误后" not in preview["message"]
     assert _invoke(**facts)["result"]["data"]["id"] == original_id
+    rejected = client.post("/api/payments", headers=HEADERS,
+                           json={**facts, "bank_account_id": bank_ids[1]})
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["error"]["data"]["field"] == "bank_account_id"
     assert _snapshot(db, *bank_ids) == before
 
 

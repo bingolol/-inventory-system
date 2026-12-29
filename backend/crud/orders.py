@@ -274,7 +274,7 @@ def list_purchase_orders(db: Session, account_id: int, skip: int = 0, limit: int
     q = _purchase_order_query(db, account_id, start_date=start_date, end_date=end_date,
                               status=status, keyword=keyword, order_type=order_type)
     total = q.count()
-    items = q.order_by(models.PurchaseOrder.purchase_date_l1.desc()).offset(skip).limit(limit).all()
+    items = q.order_by(models.PurchaseOrder.purchase_date_l1.desc(), models.PurchaseOrder.id.desc()).offset(skip).limit(limit).all()
     return total, items
 
 
@@ -295,7 +295,7 @@ def get_purchase_order(db: Session, account_id: int, order_id: int):
 
 def _sale_order_query(db: Session, account_id: int, start_date: str = None, end_date: str = None,
                       status: str = None, order_type: str = None, customer_name: str = None,
-                      payment_status: str = None):
+                      payment_status: str = None, customer_id: int = None):
     """销售单筛选的唯一入口：列表分页与合计聚合同用一套条件（#180，防口径漂移）。"""
     q = db.query(models.SaleOrder).filter(models.SaleOrder.account_id == account_id)
     if order_type:
@@ -306,10 +306,13 @@ def _sale_order_query(db: Session, account_id: int, start_date: str = None, end_
         q = q.filter(models.SaleOrder.sale_date_l1 <= end_date)
     if status:
         q = q.filter(models.SaleOrder.status == status)
+    if customer_id is not None:
+        q = q.filter(models.SaleOrder.customer_id == customer_id)
     if customer_name:
-        # 收款找单场景：散客单（customer_id 为空）在按名称过滤时自然排除
+        # 保留原列表的模糊搜索；不用于在收款时确认客户身份。
         q = q.join(models.Customer, models.SaleOrder.customer_id == models.Customer.id).filter(
-            models.Customer.name.contains(customer_name)
+            models.Customer.account_id == account_id,
+            models.Customer.name.contains(customer_name),
         )
     if payment_status:
         # 收款状态筛选：单值保持既有精确匹配；逗号分隔的多值（如待收子集
@@ -320,21 +323,23 @@ def _sale_order_query(db: Session, account_id: int, start_date: str = None, end_
     return q
 
 
-def list_sale_orders(db: Session, account_id: int, skip: int = 0, limit: int = 100, start_date: str = None, end_date: str = None, status: str = None, order_type: str = None, customer_name: str = None, payment_status: str = None):
+def list_sale_orders(db: Session, account_id: int, skip: int = 0, limit: int = 100, start_date: str = None, end_date: str = None, status: str = None, order_type: str = None, customer_name: str = None, payment_status: str = None, customer_id: int = None):
     q = _sale_order_query(db, account_id, start_date=start_date, end_date=end_date, status=status,
-                          order_type=order_type, customer_name=customer_name, payment_status=payment_status)
+                          order_type=order_type, customer_name=customer_name,
+                          payment_status=payment_status, customer_id=customer_id)
     total = q.count()
-    items = q.order_by(models.SaleOrder.sale_date_l1.desc()).offset(skip).limit(limit).all()
+    items = q.order_by(models.SaleOrder.sale_date_l1.desc(), models.SaleOrder.id.desc()).offset(skip).limit(limit).all()
     return total, items
 
 
 def sum_sale_order_total_price(db: Session, account_id: int, start_date: str = None, end_date: str = None,
                                status: str = None, order_type: str = None, customer_name: str = None,
-                               payment_status: str = None) -> Decimal:
+                               payment_status: str = None, customer_id: int = None) -> Decimal:
     """整个筛选集的订单总额（含税）合计；SQL 聚合，不取分页切片（#180）。"""
     from sqlalchemy import func as sqlfunc
     q = _sale_order_query(db, account_id, start_date=start_date, end_date=end_date, status=status,
-                          order_type=order_type, customer_name=customer_name, payment_status=payment_status)
+                          order_type=order_type, customer_name=customer_name,
+                          payment_status=payment_status, customer_id=customer_id)
     return to_decimal(q.with_entities(sqlfunc.coalesce(sqlfunc.sum(models.SaleOrder.total_price_l1), 0)).scalar())
 
 

@@ -141,6 +141,7 @@ class InventoryEngine:
         old_qty = Decimal(str(inv.quantity_l4))
         old_value = Decimal(str(inv.total_value_l4))
 
+        self._require_absorbable_empty_pool(product, old_qty, old_value, "入库")
         avg_cost = weighted_average(old_qty + new_qty, old_value + total_cost)
 
         move = models.StockMove(
@@ -249,6 +250,20 @@ class InventoryEngine:
         # AS-03：缓存价值必须等于 Σ 带方向 StockMove（零数量流水按带符号成本参与）
         enforce_rules(self.db, ["AS-03"], {"product_id": product_id})
         return delta_value
+
+    @staticmethod
+    def _require_absorbable_empty_pool(product, quantity, value, action):
+        residual = value.quantize(Q2, rounding=ROUND_HALF_UP)
+        if quantity == 0 and residual:
+            raise BusinessError(
+                code=ErrorCode.INVENTORY_COST_BASIS_INVALID,
+                data={
+                    "product_id": product.id,
+                    "residual_value": residual,
+                    "details": f"商品 {product.name} 存在零数量、账面余值 {residual} 的库存成本；"
+                               f"本次未{action}，请先核对原单和库存成本，不会转入新库存。",
+                },
+            )
 
     @reads(Product.track_inventory_l3)
     def outbound(self, account_id: int, product_id: int, quantity: int,
@@ -515,7 +530,6 @@ class InventoryEngine:
             cause_source_id=cause_source_id,
             move_date_l1=move_date or self._get_move_date(source_type, source_id),
         )
-        self.db.add(move)
 
         inv = self.db.query(models.Inventory).filter(
             models.Inventory.account_id == account_id,
@@ -542,9 +556,14 @@ class InventoryEngine:
                     message=f"库存不足，无法退货。商品: {product.name}，当前库存: {old_qty}，退货数量: {rev_qty}",
                     data={"required": float(rev_qty), "current": float(old_qty)},
                 )
+            self._require_absorbable_empty_pool(
+                product, old_qty - rev_qty, old_value - rev_cost, "冲回采购库存",
+            )
             inv.quantity_l4 -= quantity
         else:
+            self._require_absorbable_empty_pool(product, old_qty, old_value, "冲回销售出库")
             inv.quantity_l4 += quantity
+        self.db.add(move)
         # rev_cost 为金额绝对值，账面价值的增减同样用 sign（与 quantity_l1 同向）表达
         inv.total_value_l4 = (old_value + rev_cost * sign).quantize(Q2, rounding=ROUND_HALF_UP)
         new_qty = Decimal(str(inv.quantity_l4))

@@ -50,7 +50,7 @@ jobs:
         run: python -m pytest tests/isolation/test_bootstrap_probe.py tests/unit/test_ai_gateway.py tests/transaction/test_security_middleware.py -q --maxfail=1
       - name: 验证网页连接与请求目标
         working-directory: frontend
-        run: npm test -- tests/unit/instanceConnection.test.js
+        run: npm test -- tests/unit/instanceConnection.test.js tests/unit/readAllPages.test.js
       - name: 验证提取、业务确认及既有凭证模板兼容
         run: python -m pytest tests/integration/test_intake_extraction.py tests/integration/test_intake_inbox.py tests/integration/test_intake_business.py tests/integration/test_engine_journal.py tests/integration/test_tax_check.py tests/integration/test_report_details.py tests/integration/test_report_template.py tests/integration/test_report_versions.py tests/integration/test_report_evidence.py -q --maxfail=1
       - name: 验证审查修正的库存真相源及缺失税额
@@ -62,7 +62,7 @@ jobs:
         run: |
           # python 非零退出不能让脚本中断，否则下面的现场拷贝不会执行
           $PSNativeCommandUseErrorActionPreference = $false
-          python scripts/run_isolated_browser_tests.py intake-extraction.spec.js intake.spec.js intake-business.spec.js tax-check.spec.js report-template.spec.js report-versions.spec.js report-evidence.spec.js business-todos.spec.js
+          python scripts/run_isolated_browser_tests.py intake-extraction.spec.js intake.spec.js intake-business.spec.js tax-check.spec.js report-template.spec.js report-versions.spec.js report-evidence.spec.js business-todos.spec.js audit-business-correctness.spec.js
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             # 隔离工作区建在 %TEMP%，随 runner 销毁；失败时先拷进工作区再交给上传步骤
@@ -90,6 +90,8 @@ jobs:
           path: e2e-artifacts/**
           if-no-files-found: ignore
           retention-days: 7
+      - name: 验证审计修正的收款、库存回滚和日期
+        run: python -m pytest tests/integration/test_audit_business_correctness.py tests/integration/test_mcp_ai_receipt_scope.py tests/integration/test_mcp_ai_payment_funding.py -q --maxfail=1
       - name: 验证真实业务待办和完整虚构案例
         run: python -m pytest tests/integration/test_business_todos.py tests/integration/test_product_acceptance.py -q --maxfail=1
       - name: 验证待办失败、切账本与跨事项确认

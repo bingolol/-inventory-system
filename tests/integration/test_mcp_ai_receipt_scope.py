@@ -45,7 +45,7 @@ def test_receipt_tool_blocks_default_bank_and_private_collection_before_new_writ
     assert _sizes(db) == before
 
 
-def test_bank_mismatch_on_legacy_same_key_returns_original_account_and_no_new_write(client, db, setup):
+def test_bank_mismatch_on_legacy_same_key_conflicts_without_a_new_write(client, db, setup):
     payload, headers, another_bank = setup
     facts = _sale_receipt_input(client, setup)
     # Static legacy record, never invoke the stopped new-receipt path.
@@ -61,12 +61,15 @@ def test_bank_mismatch_on_legacy_same_key_returns_original_account_and_no_new_wr
     receipt_id, original_bank = original.id, original.bank_account_id
     before = _sizes(db)
     request = {**facts, "receipt_method": "private_advance", "bank_account_id": another_bank}
-    preview = _receipt_call(request, True)
-    assert preview["receipt_id"] == receipt_id and preview["bank_account_id"] == original_bank
-    assert "没有登记到这个账户" in preview["message"]
-    repeat = _receipt_call(request, False)
-    assert repeat["result"]["data"]["bank_account_id"] == original_bank
-    assert "没有登记到这个账户" in repeat["accounting_hint"]
+    for dry_run in (True, False):
+        rejected = _receipt_call(request, dry_run)["error"]
+        assert rejected["code"] == "DUPLICATE_ENTRY"
+        assert rejected["data"]["field"] == "bank_account_id"
+        assert rejected["data"]["receipt_id"] == receipt_id
+        assert rejected["data"]["original_bank_account_id"] == original_bank
+    same = {**request, "bank_account_id": original_bank}
+    assert _receipt_call(same, True)["receipt_id"] == receipt_id
+    assert _receipt_call(same, False)["result"]["_idempotent"]
     assert _sizes(db) == before
 
 

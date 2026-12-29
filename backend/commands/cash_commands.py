@@ -700,7 +700,7 @@ def _duplicate_payment_result(db: Any, account_id: int, payment: Payment, data: 
                               verify_ai_funding: bool = False):
     matches = _payment_payload_matches(db, account_id, payment, data)
     changed_bank = data.bank_account_id is not None and data.bank_account_id != payment.bank_account_id
-    if verify_ai_funding and (not matches or changed_bank):
+    if changed_bank or (verify_ai_funding and not matches):
         field = "bank_account_id" if changed_bank else "idempotency_key"
         details = "付款账户与原付款不同" if changed_bank else "本次事实与原付款不同"
         raise BusinessError(
@@ -770,7 +770,23 @@ def _replay_payment_across_local_date(db, account_id, data, raw_date, current_re
     return None
 
 
+def _assert_receipt_replay_bank(receipt: Receipt, data: ReceiptCreate) -> None:
+    # An old request may have omitted the account. An explicit change is never a replay.
+    if data.bank_account_id is not None and data.bank_account_id != receipt.bank_account_id:
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={
+                "field": "bank_account_id",
+                "receipt_id": receipt.id,
+                "original_bank_account_id": receipt.bank_account_id,
+                "details": f"本次指定的到账账户与原收款 #{receipt.id} 不同；未新增或改动记录。",
+            },
+            ai_instruction="STOP_RETRYING. 请核对原收款与到账凭据，不要换键重录同一笔。",
+        )
+
+
 def _duplicate_receipt_result(receipt: Receipt, data: ReceiptCreate):
+    _assert_receipt_replay_bank(receipt, data)
     if not _receipt_payload_matches(receipt, data):
         raise BusinessError(
             code=ErrorCode.DUPLICATE_ENTRY,
@@ -1444,6 +1460,7 @@ def replay_receipt_calendar(db, account_id: int, data: ReceiptCreate, normalized
             if resolved != key:
                 stop()
             continue
+        _assert_receipt_replay_bank(row, candidate)
         if row.receipt_date_l1 is None or row.amount_l1 is None:
             stop()
         fact = next((v for v in variants if _receipt_payload_matches(row, v)), None)

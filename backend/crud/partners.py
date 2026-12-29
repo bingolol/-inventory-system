@@ -16,7 +16,7 @@ def list_suppliers(db: Session, account_id: int, skip: int = 0, limit: int = 100
     if search:
         q = q.filter(models.Supplier.name.contains(search))
     total = q.count()
-    items = q.offset(skip).limit(limit).all()
+    items = q.order_by(models.Supplier.id.asc()).offset(skip).limit(limit).all()
     return total, items
 
 
@@ -31,7 +31,7 @@ def list_customers(db: Session, account_id: int, skip: int = 0, limit: int = 100
     if search:
         q = q.filter(models.Customer.name.contains(search))
     total = q.count()
-    items = q.offset(skip).limit(limit).all()
+    items = q.order_by(models.Customer.id.asc()).offset(skip).limit(limit).all()
     return total, items
 
 
