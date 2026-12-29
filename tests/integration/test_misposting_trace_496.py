@@ -3,7 +3,7 @@
 覆盖：
 - 挂票收款经有效销项发票→销售单→客户归属（带截止日约束），与直挂订单结论一致；
 - 逐单比较销售单原始客户与生效应收凭证往来对象，净额相符不能抵消原错；
-- 无法归属的收款保留缺口，连续 12 个月都保留旧错并阻断月结；
+- 无法归属的收款不影响逐单复核，未解决的旧差异跨回放段仍阻断月结；
 - 存货独立应有数、同项待核恢复后仍有差异、正式冲红后按证据解除、解除后再犯开启新一轮；
 - 无关反向分录抵消总账余额时不能解除旧错；
 - 后续月份才开出的发票不能倒算归属上月收款；
@@ -14,12 +14,12 @@ from datetime import date, datetime
 
 import pytest
 
-from account_codes import INVENTORY_GOODS, PAID_IN_CAPITAL
+from account_codes import ACCOUNTS_RECEIVABLE, INVENTORY_GOODS, PAID_IN_CAPITAL
 from factories import api_create_customer, api_create_product, api_create_supplier
 from models import Invoice, PurchaseOrder, SaleOrder
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from services.receivable_status import invoice_linked_customer_sales
-from test_support.reconciliation_fixtures import _h
+from test_support.reconciliation_fixtures import _h, _no_invoice_sale, _opening
 from tests.integration import test_invoice_linked_receipt_order_received_r3 as linked
 from tests.integration import test_sale_items_edit as sale
 from tests.integration.test_voucher_taxpayer_identity import (
@@ -62,26 +62,28 @@ def _close(client, month):
                        json={"period": month, "require_confirm": True})
 
 
-def _inject_manual_inventory(db, amount, *, source_id, day=None):
-    """构造无库存实物流的手工凭证：借存货、贷实收资本，借贷相等。"""
+def _inject_manual_debit(db, amount, *, source_id, debit_code=INVENTORY_GOODS, day=None):
+    """构造无对应业务流水的借贷平衡手工凭证。"""
     template = db.query(AccountMove).filter_by(source_type="purchase_order").first()
     assert template is not None
     move = AccountMove(
         ledger_id=template.ledger_id, journal_id=template.journal_id,
         name=f"TEST-{source_id}", move_type="entry",
-        date_l1=day or template.date_l1, state="posted",
+        date_l1=day or template.date_l1, state="draft",
         source_type="manual", source_id=source_id,
         amount_total_l2=amount, amount_untaxed_l2=amount, amount_tax_l2=0,
         is_reversal=False,
     )
     db.add(move)
     db.flush()
-    for code, debit, credit in ((INVENTORY_GOODS, amount, 0), (PAID_IN_CAPITAL, 0, amount)):
+    for code, debit, credit in ((debit_code, amount, 0), (PAID_IN_CAPITAL, 0, amount)):
         account = db.query(LedgerAccount).filter_by(
             ledger_id=template.ledger_id, code=code).one()
         db.add(AccountMoveLine(
             move_id=move.id, ledger_account_id=account.id,
             debit_l2=debit, credit_l2=credit, name="测试错账"))
+    db.flush()
+    move.state = "posted"
     db.flush()
     return move
 
@@ -89,7 +91,7 @@ def _inject_manual_inventory(db, amount, *, source_id, day=None):
 def _reverse_move(db, move, day, *, source_id):
     reversal = AccountMove(
         ledger_id=move.ledger_id, journal_id=move.journal_id,
-        name=f"REV-{source_id}", move_type="entry", date_l1=day, state="posted",
+        name=f"REV-{source_id}", move_type="entry", date_l1=day, state="draft",
         source_type="reverse_entry", source_id=source_id,
         amount_total_l2=move.amount_total_l2, amount_untaxed_l2=move.amount_untaxed_l2,
         amount_tax_l2=move.amount_tax_l2, is_reversal=True,
@@ -104,6 +106,8 @@ def _reverse_move(db, move, day, *, source_id):
             partner_type=line.partner_type, partner_id=line.partner_id,
             name=f"冲红：{line.name}"))
     db.flush()
+    reversal.state = "posted"
+    db.flush()
     return reversal
 
 
@@ -111,7 +115,7 @@ def _repost_sale_voucher(db, template, day, *, partner_type, partner_id, source_
     """按原单重新过账一张更正的应收凭证（沿用原来源，保留原凭证与冲红记录）。"""
     new = AccountMove(
         ledger_id=template.ledger_id, journal_id=template.journal_id,
-        name=f"FIX-{source_id}", move_type="entry", date_l1=day, state="posted",
+        name=f"FIX-{source_id}", move_type="entry", date_l1=day, state="draft",
         source_type=template.source_type, source_id=template.source_id,
         amount_total_l2=template.amount_total_l2,
         amount_untaxed_l2=template.amount_untaxed_l2,
@@ -129,7 +133,18 @@ def _repost_sale_voucher(db, template, day, *, partner_type, partner_id, source_
                         else line.partner_id),
             name=f"更正：{line.name}"))
     db.flush()
+    new.state = "posted"
+    db.flush()
     return new
+
+
+def _correct_sale_customer(db, order_id, customer_id, day):
+    """冲红原应收凭证后按销售单客户重新过账。"""
+    template = db.query(AccountMove).filter_by(
+        source_type="sale_order", source_id=order_id).one()
+    _reverse_move(db, template, day, source_id=template.id)
+    _repost_sale_voucher(db, template, day, partner_type="customer",
+                         partner_id=customer_id, source_id=template.id)
 
 
 def _mispost_june_order(db, client):
@@ -179,6 +194,78 @@ def _order_items(items):
 
 
 class TestCustomerTrace:
+    @pytest.mark.parametrize("wrong_count", [0, 1, 2], ids=["clean", "single", "swap"])
+    def test_期初应收无法分户仍按原单与凭证客户判定月结(self, client, db, wrong_count):
+        _opening(client, ar="1", capital="1")
+        first, product_id, customer_a = sale._create(client)
+        customer_b, _ = api_create_customer(client, _h())
+        second = _no_invoice_sale(client, product_id, 2, "101.00", customer_id=customer_b)
+
+        # 两张等额销售单互换客户，分户余额与应收总额均不变。
+        if wrong_count:
+            db.load_history(*[
+                (db.get(SaleOrder, first), {"customer_id": customer_b}),
+                (db.get(SaleOrder, second), {"customer_id": customer_a}),
+            ][:wrong_count])
+        report = client.get("/api/financial-reports/balance-sheet", headers=_h(),
+                            params={"date": "2026-06-30"})
+        assert report.status_code == 200, report.text
+        assert report.json()["balanced"] is True
+        result = _reconcile(client, "2026-06-30")
+        assert any("期初应收" in row["reason"] for row in result["coverage"]["skipped"])
+        assert _customer_items(result["items"]) == []
+        orders = _order_items(result["items"])
+        preview = _preview(client, "2026-06")
+        close = _close(client, "2026-06")
+        actual = (len(orders), preview["can_close"], close.status_code)
+        assert actual == (wrong_count, wrong_count == 0, 422 if wrong_count else 200)
+        assert {row["source_document"]["id"] for row in orders} == set(
+            [first, second][:wrong_count])
+        assert all(row["difference_amount"] == "202.00" and row["related_vouchers"]
+                   for row in orders)
+        assert _preview(client, "2026-06")["closed_state"]["closed"] is (wrong_count == 0)
+
+        # 按原单更正所有错挂，分户资料仍不齐，但已不存在待处理的原单差异。
+        for order_id, customer_id in [(first, customer_b), (second, customer_a)][:wrong_count]:
+            _correct_sale_customer(db, order_id, customer_id, date(2026, 7, 31))
+        db.commit()
+        july = _replay(client, "2026-07")["months"][-1]
+        assert july["items"] == []
+        assert {row["key"] for row in july["corrected_items"]} == {row["key"] for row in orders}
+        assert _preview(client, "2026-07")["can_close"] is True
+        assert _close(client, "2026-07").status_code == 200
+
+    def test_无法归属的收款不遮住同月首次出现的其他销售单错挂(self, client, db):
+        product = sale._seed_stock(client)
+        customer_a, _ = api_create_customer(client, _h())
+        customer_b, _ = api_create_customer(client, _h())
+        order_id = _no_invoice_sale(
+            client, product, 2, "101.00", date_str="2026-07-05", customer_id=customer_a)
+        _july_sale_and_invoice_receipt(client, db, invalidate=True)
+        db.load_history((db.get(SaleOrder, order_id), {"customer_id": customer_b}))
+
+        result = _reconcile(client, "2026-07-31")
+        assert any("无法归属到客户" in row["reason"] for row in result["coverage"]["skipped"])
+        assert _customer_items(result["items"]) == []
+        record = _replay(client, "2026-07")["months"][-1]
+        assert [(row["source_document"]["id"], row["lifecycle"])
+                for row in _order_items(record["items"])] == [(order_id, "new")]
+        assert _preview(client, "2026-07")["can_close"] is False
+        assert _close(client, "2026-07").status_code == 422
+
+    def test_总账含其他来源时仍核对销售单对应的应收客户(self, client, db):
+        order_id, _, _ = _mispost_june_order(db, client)
+        _inject_manual_debit(db, 1, source_id=3510, debit_code=ACCOUNTS_RECEIVABLE)
+        db.commit()
+
+        result = _reconcile(client, "2026-06-30")
+        assert any("总账应收存在其他来源" in row["reason"]
+                   for row in result["coverage"]["skipped"])
+        assert _customer_items(result["items"]) == []
+        assert [row["source_document"]["id"] for row in _order_items(result["items"])] == [order_id]
+        assert _preview(client, "2026-06")["can_close"] is False
+        assert _close(client, "2026-06").status_code == 422
+
     def test_逐单查出客户错挂且挂票收款归属丙客户(self, client, db):
         order_id, original_customer, other_customer = _mispost_june_order(db, client)
         july_order, july_customer, invoice_id = _july_sale_and_invoice_receipt(
@@ -242,12 +329,7 @@ class TestCustomerTrace:
 
         # 正式更正：8 月冲红 6 月错挂凭证并按原单重挂正确客户
         db.expire_all()
-        template = db.query(AccountMove).filter_by(
-            source_type="sale_order", source_id=order_id).one()
-        _reverse_move(db, template, date(2026, 8, 31), source_id=9001)
-        _repost_sale_voucher(
-            db, template, date(2026, 8, 31),
-            partner_type="customer", partner_id=other_customer, source_id=9002)
+        _correct_sale_customer(db, order_id, other_customer, date(2026, 8, 31))
         db.commit()
 
         august = _replay(client, "2026-08")
@@ -324,7 +406,13 @@ class TestCustomerTrace:
         assert _preview(client, "2026-07")["can_close"] is False
         assert _close(client, "2026-07").status_code == 422
 
-    def test_无法归属的收款连续12个月保留旧错并阻断(self, client, db):
+    @pytest.mark.parametrize("end_month,unreviewed_months", [
+        ("2027-05", 11),
+        ("2027-06", 12),  # 首次确认后，连续 12 个月无法核清分户余额
+        ("2031-06", 60),  # 从首次确认算起，第 61 个月进入下一回放段
+    ])
+    def test_无法归属的收款跨月保留旧错并阻断(
+            self, client, db, end_month, unreviewed_months):
         _mispost_june_order(db, client)
         _july_sale_and_invoice_receipt(client, db, amount="1.00", invalidate=True)
 
@@ -335,21 +423,34 @@ class TestCustomerTrace:
         ]
         assert len(skipped) == 1
         assert "无法归属到客户的收款" in skipped[0]["reason"]
+        assert skipped[0]["source_kinds"] == ["customer"]
 
         full = client.get("/api/accounting/history-replay", headers=_h(), params={
-            "start_month": "2026-06", "end_month": "2027-05",
+            "start_month": "2026-06", "end_month": end_month,
         })
         assert full.status_code == 200, full.text
         data = full.json()
-        assert len(data["months"]) == 12
+        assert len(data["months"]) == 1 + unreviewed_months
+        assert data["months"][-1]["month"] == end_month
         june = data["months"][0]
         assert all(row["lifecycle"] == "new" for row in june["items"])
         for record in data["months"][1:]:
             assert record["items"], record["month"]
             assert record["corrected_items"] == []
             assert record["summary"]["corrected"] == 0
-            for row in record["items"]:
-                assert row["category"] == "receivable_by_customer"
+            orders = _order_items(record["items"])
+            customers = _customer_items(record["items"])
+            assert len(record["items"]) == 3
+            assert len(orders) == 1
+            assert len(customers) == 2
+            order = orders[0]
+            assert order["lifecycle"] == "carried_over"
+            assert order["first_anomaly_month"] == "2026-06"
+            assert order["last_confirmed_month"] == record["month"]
+            assert order["last_confirmed_amount"] == "202.00"
+            assert order["current_difference_amount"] == "202.00"
+            assert order["last_seen_month"] == record["month"]
+            for row in customers:
                 assert row["lifecycle"] == "unreviewed"
                 assert row["unreviewed_kind"] == "skipped"
                 assert "无法归属" in row["unreviewed_reason"]
@@ -362,7 +463,7 @@ class TestCustomerTrace:
         assert data["summary"]["corrected_anomalies"] == 0
 
         # 单月查询与连续回放得到相同月末未结项
-        single = _replay(client, "2027-05")
+        single = _replay(client, end_month)
         keys = (
             "key", "lifecycle", "first_anomaly_month", "last_confirmed_month",
             "last_confirmed_amount", "current_difference_amount", "last_seen_month",
@@ -371,13 +472,32 @@ class TestCustomerTrace:
         assert [{k: row.get(k) for k in keys} for row in single["months"][-1]["items"]] == [
             {k: row.get(k) for k in keys} for row in data["months"][-1]["items"]]
 
-        preview = _preview(client, "2027-05")
+        preview = _preview(client, end_month)
         assert preview["can_close"] is False
         assert any(
             blocker.get("condition") == "object_mismatch"
             for blocker in preview.get("blockers") or []
         ), preview.get("blockers")
-        assert _close(client, "2027-05").status_code == 422
+        assert _close(client, end_month).status_code == 422
+
+    def test_分户仍缺依据时逐单更正只能解除原单差异(self, client, db):
+        order_id, _, customer = _mispost_june_order(db, client)
+        _july_sale_and_invoice_receipt(client, db, invalidate=True)
+        _correct_sale_customer(db, order_id, customer, date(2026, 8, 31))
+        db.commit()
+
+        record = _replay(client, "2026-08")["months"][-1]
+        corrected = record["corrected_items"]
+        assert len(corrected) == 1
+        assert corrected[0]["source_document"]["kind"] == "sale_order"
+        assert corrected[0]["source_document"]["id"] == order_id
+        assert corrected[0]["last_confirmed_month"] == "2026-07"
+        assert corrected[0]["resolution_evidence"]["as_of"] == "2026-08-31"
+        assert len(record["items"]) == 2
+        assert len(_customer_items(record["items"])) == 2
+        assert all(row["lifecycle"] == "unreviewed" for row in record["items"])
+        assert _preview(client, "2026-08")["can_close"] is False
+        assert _close(client, "2026-08").status_code == 422
 
     def test_后续月份才开出的发票不能归属上月收款(self, client, db):
         _mispost_june_order(db, client)
@@ -386,7 +506,9 @@ class TestCustomerTrace:
 
         july = _replay(client, "2026-07")
         july_record = july["months"][-1]
-        assert all(row["lifecycle"] == "unreviewed" for row in july_record["items"])
+        assert [row["lifecycle"] for row in _order_items(july_record["items"])] == ["carried_over"]
+        assert [row["lifecycle"] for row in _customer_items(july_record["items"])] == [
+            "unreviewed", "unreviewed"]
         assert july_record["corrected_items"] == []
         assert july["anomalies"][0]["status"] == "active"
 
@@ -398,6 +520,7 @@ class TestCustomerTrace:
 
         august = _replay(client, "2026-08")
         august_record = august["months"][-1]
+        assert len(august_record["items"]) == 3
         assert all(row["lifecycle"] == "carried_over" for row in august_record["items"])
         assert august_record["corrected_items"] == []
         reconcile_august = _reconcile(client, "2026-08-31")
@@ -416,7 +539,7 @@ class TestCustomerTrace:
 class TestInventoryTrace:
     def test_待核恢复后仍有差异_正式冲红后解除_再犯开新一轮(self, client, db):
         sale._seed_stock(client, 2)
-        june_move = _inject_manual_inventory(db, 20, source_id=3506)
+        june_move = _inject_manual_debit(db, 20, source_id=3506)
         db.commit()
         other_product, _ = api_create_product(client, _h())
         vendor_name = "虚构供应商-" + uuid.uuid4().hex[:6]
@@ -521,7 +644,7 @@ class TestInventoryTrace:
         assert sep_evidence[0]["actual"] == "201.00"
 
         # 10 月再犯：同一对象开启新一轮，前一轮解除记录保留
-        _inject_manual_inventory(db, 3, source_id=3507, day=date(2026, 10, 31))
+        _inject_manual_debit(db, 3, source_id=3507, day=date(2026, 10, 31))
         db.commit()
         october = _replay(client, "2026-10")
         october_record = october["months"][-1]
@@ -552,7 +675,7 @@ class TestInventoryTrace:
 
     def test_无关反向分录抵消总账余额不能解除旧错(self, client, db):
         sale._seed_stock(client, 2)
-        _inject_manual_inventory(db, 20, source_id=3506)
+        _inject_manual_debit(db, 20, source_id=3506)
         db.commit()
         # 7 月补齐另一商品采购（原待核），8 月再塞一笔无关手工 -20 把总账余额抵消平
         other_product, _ = api_create_product(client, _h())
@@ -580,7 +703,7 @@ class TestInventoryTrace:
         move = AccountMove(
             ledger_id=template.ledger_id, journal_id=template.journal_id,
             name="TEST-OFFSET", move_type="entry", date_l1=date(2026, 8, 31),
-            state="posted", source_type="manual", source_id=3600,
+            state="draft", source_type="manual", source_id=3600,
             amount_total_l2=20, amount_untaxed_l2=20, amount_tax_l2=0,
             is_reversal=False,
         )
@@ -592,6 +715,8 @@ class TestInventoryTrace:
             db.add(AccountMoveLine(
                 move_id=move.id, ledger_account_id=account.id,
                 debit_l2=debit, credit_l2=credit, name="无关反向分录"))
+        db.flush()
+        move.state = "posted"
         db.commit()
 
         reconcile = _reconcile(client, "2026-08-31")

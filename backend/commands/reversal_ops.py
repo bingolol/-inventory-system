@@ -28,7 +28,7 @@ import models
 from engine_bank import BankEngine
 from enums import PaymentMethod, TransactionType
 from errors import BusinessError, ErrorCode
-from finance_integration import reverse_journal
+from finance_integration import require_reversal_move, reverse_journal
 from lineage import reads, writes
 from operation_result import EntityType
 from services.expense_payment_allocations import (
@@ -132,7 +132,8 @@ def reverse_single_receipt(db, account_id: int, receipt_id: int, date: Optional[
         reversal.bank_transaction_id = reversal_tx.id
 
     # 无论是否走银行（现金收款也过账），红冲都必须反向原凭证
-    reverse_journal(db, account_id, EntityType.RECEIPT, receipt.id)
+    require_reversal_move(
+        reverse_journal(db, account_id, EntityType.RECEIPT, receipt.id), "收款单", receipt.id)
 
     if receipt.settled_entity_type == EntityType.SALE_ORDER:
         # #179：撤销一笔收款后按剩余累计净收款回退状态（分期收满后撤一笔应回到部分收款），
@@ -259,7 +260,8 @@ def reverse_single_payment(db, account_id: int, payment_id: int, date: Optional[
 
     # 无银行账户的公司现金付款、个人垫付付款同样有付款凭证，必须冲红总账；
     # 只在有银行流水时才冲账会把 2241/1001 的凭证留在账上。
-    reverse_journal(db, account_id, EntityType.PAYMENT, payment.id)
+    require_reversal_move(
+        reverse_journal(db, account_id, EntityType.PAYMENT, payment.id), "付款单", payment.id)
 
     if linked_advance and not linked_advance.is_reversed:
         linked_advance.is_reversed = True

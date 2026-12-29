@@ -87,7 +87,7 @@ def _manual_overstatement(db, day, amount=20):
         ledger_id=ledger.id,
         journal_id=journal.id if journal is not None else None,
         name="TEST-C-20", move_type="entry", date_l1=day,
-        state="posted", source_type="manual", source_id=49701,
+        state="draft", source_type="manual", source_id=49701,
         amount_total_l2=amount, amount_untaxed_l2=amount, amount_tax_l2=0,
         is_reversal=False,
     )
@@ -99,6 +99,8 @@ def _manual_overstatement(db, day, amount=20):
         db.add(AccountMoveLine(
             move_id=move.id, ledger_account_id=row.id,
             debit_l2=debit, credit_l2=credit, name="测试错账"))
+    db.flush()
+    move.state = "posted"
     db.commit()
     return move.id
 
@@ -113,7 +115,7 @@ def _manual_inventory_credit(db, day, amount=15):
         ledger_id=ledger.id,
         journal_id=journal.id if journal is not None else None,
         name="TEST-C-CREDIT", move_type="entry", date_l1=day,
-        state="posted", source_type="manual", source_id=49702,
+        state="draft", source_type="manual", source_id=49702,
         amount_total_l2=amount, amount_untaxed_l2=amount, amount_tax_l2=0,
         is_reversal=False,
     )
@@ -125,6 +127,8 @@ def _manual_inventory_credit(db, day, amount=15):
         db.add(AccountMoveLine(
             move_id=move.id, ledger_account_id=row.id,
             debit_l2=debit, credit_l2=credit, name="测试部分更正"))
+    db.flush()
+    move.state = "posted"
     db.commit()
 
 
@@ -135,7 +139,7 @@ def _reverse_manual_move(db, move_id, day):
     reversal = AccountMove(
         ledger_id=move.ledger_id, journal_id=move.journal_id,
         name="TEST-C-REV", move_type="entry", date_l1=day,
-        state="posted", source_type="manual", source_id=move.source_id + 1,
+        state="draft", source_type="manual", source_id=move.source_id + 1,
         amount_total_l2=move.amount_total_l2,
         amount_untaxed_l2=move.amount_untaxed_l2,
         amount_tax_l2=move.amount_tax_l2,
@@ -147,6 +151,8 @@ def _reverse_manual_move(db, move_id, day):
         db.add(AccountMoveLine(
             move_id=reversal.id, ledger_account_id=line.ledger_account_id,
             debit_l2=line.credit_l2, credit_l2=line.debit_l2, name="测试冲红"))
+    db.flush()
+    reversal.state = "posted"
     db.commit()
 
 

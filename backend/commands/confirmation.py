@@ -35,7 +35,7 @@ import contextvars
 import json
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from operation_result import EntityType
@@ -124,25 +124,22 @@ IRREVERSIBLE_COMMANDS: dict[str, str] = {
 }
 
 
-def declaration_for(cmd: Any) -> Optional[ConfirmationDecl]:
-    """取命令的确认声明：先看契约，再看登记表；都没有就是不需要确认。
-
-    两条来源的摘要都走同一套占位符替换：契约里可以写「删除 #{fact_id}」，
-    不必因为走哪条路径而决定摘要能不能带 ID。
-    """
+def confirmation_template(cmd: Any) -> Optional[ConfirmationDecl]:
+    """只取确认要求。客户、金额等展示内容在业务校验之后才能生成。"""
     contract = getattr(type(cmd), "contract", None)
-    declared = getattr(contract, "confirmation", None) if contract is not None else None
+    declared = getattr(contract, "confirmation", None)
     if declared is not None:
-        return ConfirmationDecl(
-            summary=_render_summary(declared.summary, cmd),
-            reversible=declared.reversible,
-            require_all_operators=declared.require_all_operators,
-            reuse_exact_pending=declared.reuse_exact_pending)
-
+        return declared
     template = IRREVERSIBLE_COMMANDS.get(type(cmd).__name__)
-    if template is None:
+    return ConfirmationDecl(summary=template) if template is not None else None
+
+
+def declaration_for(cmd: Any) -> Optional[ConfirmationDecl]:
+    """按已核验的命令内容生成确认摘要。"""
+    declaration = confirmation_template(cmd)
+    if declaration is None:
         return None
-    return ConfirmationDecl(summary=_render_summary(template, cmd), reversible=False)
+    return replace(declaration, summary=_render_summary(declaration.summary, cmd))
 
 
 _VALUE_LABELS = {

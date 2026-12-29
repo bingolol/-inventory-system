@@ -46,7 +46,7 @@ def _move(db, lines, move_date, source_type=None):
     db.rollback()
     ledger_id = get_or_create_ledger_id(db, get_account_id())
     move = AccountMove(ledger_id=ledger_id, name='测试凭证', move_type='manual',
-                       date_l1=move_date, state='posted', source_type=source_type)
+                       date_l1=move_date, state="draft", source_type=source_type)
     db.add(move)
     db.flush()
     for code, debit, credit in lines:
@@ -55,6 +55,8 @@ def _move(db, lines, move_date, source_type=None):
         db.add(AccountMoveLine(move_id=move.id, ledger_account_id=la.id,
                                debit_l2=debit, credit_l2=credit,
                                amount_residual_l2=debit or credit))
+    db.flush()
+    move.state = "posted"
     db.commit()
     return move
 

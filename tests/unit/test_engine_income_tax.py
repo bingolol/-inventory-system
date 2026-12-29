@@ -19,7 +19,7 @@ from tests.factories import ensure_default_account
 
 def post_manual_move(db, ledger_id, lines, move_date, source_type=None):
     move = AccountMove(ledger_id=ledger_id, move_type="test",
-                       date_l1=move_date, state="posted", source_type=source_type)
+                       date_l1=move_date, state="draft", source_type=source_type)
     db.add(move)
     db.flush()
     for code, debit, credit in lines:
@@ -32,6 +32,8 @@ def post_manual_move(db, ledger_id, lines, move_date, source_type=None):
             debit_l2=debit, credit_l2=credit,
             amount_residual_l2=debit or credit,
         ))
+    db.flush()
+    move.state = "posted"
     db.commit()
     return move
 

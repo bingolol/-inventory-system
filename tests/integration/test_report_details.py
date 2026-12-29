@@ -210,7 +210,7 @@ def _given_historical_cash(db, day, amount, *, direction, category, item_code,
         ledger = get_or_create_ledger_id(db, account_id)
         move = AccountMove(
             ledger_id=ledger, move_type=EntityType.CASH_FLOW.value,
-            date_l1=when.date(), state='posted',
+            date_l1=when.date(), state="draft",
             source_type=EntityType.CASH_FLOW.value, source_id=row_id,
             amount_total_l2=amount, is_reversal=False,
         )
@@ -224,6 +224,8 @@ def _given_historical_cash(db, day, amount, *, direction, category, item_code,
             db.add(AccountMoveLine(move_id=move.id, ledger_account_id=account.id,
                                    debit_l2=debit, credit_l2=credit,
                                    amount_residual_l2=amount))
+        db.flush()
+        move.state = "posted"
     db.commit()
     return row_id
 

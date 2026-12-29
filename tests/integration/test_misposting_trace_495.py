@@ -66,7 +66,7 @@ def _inject_inventory_overstatement(db, amount=20):
     move = AccountMove(
         ledger_id=purchase_voucher.ledger_id, journal_id=purchase_voucher.journal_id,
         name="TEST-20", move_type="entry", date_l1=purchase_voucher.date_l1,
-        state="posted", source_type="manual", source_id=3506,
+        state="draft", source_type="manual", source_id=3506,
         amount_total_l2=amount, amount_untaxed_l2=amount, amount_tax_l2=0,
         is_reversal=False,
     )
@@ -78,6 +78,8 @@ def _inject_inventory_overstatement(db, amount=20):
         db.add(AccountMoveLine(
             move_id=move.id, ledger_account_id=account.id,
             debit_l2=debit, credit_l2=credit, name="测试错账"))
+    db.flush()
+    move.state = "posted"
     db.commit()
 
 

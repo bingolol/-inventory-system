@@ -313,7 +313,16 @@ class CreateInvoiceHandler(CommandHandler):
                 )
         else:
             reject_duplicate_original_lines(cmd.items)
-        validate_link_target(db, cmd.account_id, cmd.related_order_type, cmd.related_order_id)
+        target_type = cmd.related_order_type
+        if not is_red:
+            if cmd.direction == InvoiceDirection.OUT and cmd.sale_order_action == "link_existing":
+                target_type = EntityType.SALE_ORDER.value
+            elif cmd.direction == InvoiceDirection.IN and cmd.purchase_order_action == "link_existing":
+                target_type = EntityType.PURCHASE_ORDER.value
+            if cmd.related_order_type is not None and cmd.related_order_type != target_type:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                    data={"details": "关联单据类型与发票指定的建单动作不一致"})
+        validate_link_target(db, cmd.account_id, target_type, cmd.related_order_id)
         _engine.validate_invoice_amounts(
             amount_without_tax=cmd.amount_without_tax,
             tax_amount=cmd.tax_amount,
@@ -764,6 +773,10 @@ class UpdateInvoiceHandler(CommandHandler):
             if target_type is not None and target_id is not None:
                 validate_link_target(db, cmd.account_id, target_type, target_id)
 
+        # 关联目标和确认状态会锁定整票。先在当前事务内写完明细，再一次性封存。
+        if normalized_lines is not None:
+            _replace_invoice_items(db, invoice, cmd.items, normalized_lines)
+
         original_counterparty_name = invoice.counterparty_name
         original_related_order_id = invoice.related_order_id
         original_related_order_type = invoice.related_order_type
@@ -838,7 +851,6 @@ class UpdateInvoiceHandler(CommandHandler):
             invoice.change_date_l1 = red_prepared['change_date']
             invoice.review_reason_l1 = red_prepared['review_reason']
         if normalized_lines is not None:
-            _replace_invoice_items(db, invoice, cmd.items, normalized_lines)
             if red_prepared is not None:
                 invoice.review_status_l1 = red_prepared['review_status']
             enforce_rules(db, ["AS-02"], {"invoice_id": invoice.id})

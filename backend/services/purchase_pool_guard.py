@@ -12,18 +12,19 @@
 - 采购退货路线（_purchase.return_purchase_order 与红字级联
   _red_cascade._cascade_purchase / _cascade._cascade_purchase）
 """
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 
 import models
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
-from utils.price import MONEY_QUANT, MONEY_TOLERANCE, line_amount_from
+from cost_engine import stock_reversal_cost
+from utils.price import MONEY_TOLERANCE
 
 
 def purchase_reversal_cost(db, order, product_id, quantity):
     """取消/整单冲回时该行将冲回的金额，与 engine_inventory.reverse(force=True) 的
     取数与折算同源：取该单该商品最近一条正向入库 StockMove 的 total_cost_l2，
-    单价 = total_cost/|数量|（MONEY_QUANT 舍入），冲回金额 = line_amount_from(冲回数量, 单价)。
+    整行按原总成本冲回，与库存引擎使用同一金额。
     无原始流水时返回 None，交给引擎的「找不到原始库存流水」报错。
     """
     original = db.query(models.StockMove).filter(
@@ -34,13 +35,8 @@ def purchase_reversal_cost(db, order, product_id, quantity):
     ).order_by(models.StockMove.id.desc()).first()
     if original is None:
         return None
-    orig_qty = abs(Decimal(str(original.quantity_l1)))
-    orig_total_cost = Decimal(str(original.total_cost_l2))
-    if orig_qty == 0:
-        return Decimal("0")
-    effective_unit_cost = (orig_total_cost / orig_qty).quantize(
-        MONEY_QUANT, rounding=ROUND_HALF_UP)
-    return line_amount_from(Decimal(str(quantity)), effective_unit_cost)
+    _, amount = stock_reversal_cost(original, Decimal(str(quantity)))
+    return amount
 
 
 def _remaining_pool_value(db, account_id, product_id):

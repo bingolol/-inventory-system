@@ -99,12 +99,42 @@ class TestReleaseModeNeverMigrates:
         try:
             _use_engine(monkeypatch, engine)
             monkeypatch.setattr(workspace, "is_frozen", lambda: True)
-            with pytest.raises(SchemaMismatchError, match="trg_posted_sale_orders_update"):
+            with pytest.raises(SchemaMismatchError, match="trg_posted_sale_orders_update") as excinfo:
                 database.init_db()
+            assert "trg_immutable_stock_moves" in str(excinfo.value)
+            assert "trg_check_account_move_lines_INSERT" in str(excinfo.value)
             with engine.connect() as conn:
                 assert not conn.execute(text(
                     "SELECT 1 FROM sqlite_master WHERE name='trg_posted_sale_orders_update'"
                 )).first()
+        finally:
+            cleanup()
+
+    @pytest.mark.parametrize("stale", [False, True])
+    def test_release_detects_one_missing_or_stale_stock_guard(self, monkeypatch, stale):
+        from posted_document_guards import declared_triggers
+
+        engine, _, cleanup = make_temp_file_db("stock_guard_", models_modules=ALL_MODEL_MODULES)
+        name = "trg_immutable_stock_moves"
+        try:
+            with engine.begin() as conn:
+                for key, sql in declared_triggers():
+                    if key == name:
+                        if not stale:
+                            continue
+                        sql = sql.replace("BEFORE UPDATE ON", "BEFORE UPDATE OF quantity_l1 ON")
+                    conn.exec_driver_sql(sql)
+                before = dict(conn.exec_driver_sql(
+                    "SELECT name, sql FROM sqlite_master WHERE type='trigger'").all())
+            assert (name in before) == stale
+            _use_engine(monkeypatch, engine)
+            monkeypatch.setattr(workspace, "is_frozen", lambda: True)
+            with pytest.raises(SchemaMismatchError, match=name) as excinfo:
+                database.init_db()
+            assert str(excinfo.value).count("单据写保护缺失或过期") == 1
+            with engine.connect() as conn:
+                assert dict(conn.exec_driver_sql(
+                    "SELECT name, sql FROM sqlite_master WHERE type='trigger'").all()) == before
         finally:
             cleanup()
 

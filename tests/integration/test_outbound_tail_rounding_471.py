@@ -114,3 +114,54 @@ def test_tail_sale_partial_return_then_resell_keeps_total_cost(client, db):
     body = _bs(client)
     assert Decimal(str(body["inventory"])) == Decimal("0")
     assert body["balanced"] is True
+
+
+def test_full_cancellation_restores_exact_total_with_rounded_unit_cost(client, db):
+    """两批进货合计 20000.01，清空后取消必须恢复原流水金额，不能拿舍入单价反算。"""
+    supplier_id, _ = api_create_supplier(client, _h())
+    customer_id, _ = api_create_customer(client, _h())
+    product_id, _ = api_create_product(client, _h())
+    _buy(client, supplier_id, product_id, [(19999, "1.00"), (1, "1.01")])
+    sale_id = _sell(client, customer_id, product_id, [(20000, "2.02")])
+    original = db.query(StockMove).filter_by(
+        product_id=product_id, source_type="sale_order", source_id=sale_id).one()
+    assert original.total_cost_l2 == Decimal("20000.01")
+    booked_cost = _net(db, MAIN_BUSINESS_COST)
+    response = client.post(f"/api/sales/{sale_id}/cancel", headers=_h())
+    assert response.status_code == 200, response.text
+
+    db.expire_all()
+    restored = db.query(StockMove).filter_by(
+        product_id=product_id, source_type="sale_order_reversal", source_id=sale_id).one()
+    pool = db.query(Inventory).filter_by(product_id=product_id).one()
+    assert restored.quantity_l1 == -original.quantity_l1 == pool.quantity_l4 == 20000
+    assert (booked_cost, restored.total_cost_l2, pool.total_value_l4) == (original.total_cost_l2,) * 3
+    assert _net(db, MAIN_BUSINESS_COST) == Decimal("0")
+    assert _net(db, INVENTORY_GOODS) == pool.total_value_l4
+    assert Decimal(str(_bs(client)["inventory"])) == pool.total_value_l4
+
+
+def test_final_red_after_partial_return_restores_locked_total(client, db):
+    from tests.integration.test_sale_red_cascade_partial_return import (
+        _no_line_red_correction, _partial_return, _quick_sale_multi_line, _reverse, _switch_to_general,
+    )
+
+    _switch_to_general(client)
+    supplier, _ = api_create_supplier(client, _h())
+    product, _ = api_create_product(client, _h())
+    _buy(client, supplier, product, [(19999, "1.00"), (1, "1.01")])
+    blue, order = _quick_sale_multi_line(client, db, [(product, 20000, "2.00", "0.13")])
+    _partial_return(client, order, [(product, 1)])
+    red = _no_line_red_correction(
+        client, db, blue, net=Decimal("39998.00"), tax=Decimal("5199.74"), gross=Decimal("45197.74"))
+    result = _reverse(client, blue.id, red.id)
+    assert result.status_code == 200, result.text
+    db.expire_all()
+    pool = db.query(Inventory).filter_by(product_id=product).one()
+    assert pool.quantity_l4 == 20000
+    assert pool.total_value_l4 == Decimal("20000.01")
+    assert _net(db, INVENTORY_GOODS) == pool.total_value_l4
+    assert _net(db, MAIN_BUSINESS_COST) == Decimal("0")
+    allocations = db.query(ReturnAllocation).filter_by(order_type="sale_order", order_id=order).all()
+    assert sum(row.quantity for row in allocations) == 20000
+    assert sum(row.current_cost for row in allocations) == pool.total_value_l4

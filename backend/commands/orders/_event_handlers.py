@@ -19,6 +19,7 @@ from engine_inventory import InventoryEngine
 from enums import OrderStatus
 from errors import BusinessError, ErrorCode
 from events import on
+from finance_integration import require_reversal_move
 from operation_result import EntityType
 from services.purchase_pool_guard import ensure_purchase_cancel_pool_can_absorb
 
@@ -164,7 +165,8 @@ def handle_sale_order_cancel_finance(*, db, account_id, order, old_status, **kwa
     """销售单取消/删除：冲红销售凭证"""
     if old_status != OrderStatus.COMPLETED:
         return
-    FinanceEngine(db, account_id).reverse_sale(order.id, force=True)
+    require_reversal_move(
+        FinanceEngine(db, account_id).reverse_sale(order.id, force=True), "销售单", order.id)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -221,4 +223,5 @@ def handle_purchase_order_cancel_finance(*, db, account_id, order, old_status, *
     """采购单取消/删除：冲红采购凭证"""
     if old_status != OrderStatus.COMPLETED:
         return
-    FinanceEngine(db, account_id).reverse_purchase(order.id, force=True)
+    require_reversal_move(
+        FinanceEngine(db, account_id).reverse_purchase(order.id, force=True), "采购单", order.id)

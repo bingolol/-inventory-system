@@ -21,7 +21,7 @@ from migrations.uq_move_supplement_purchase import (
 )
 from migrations.unique_constraints_common import ConstraintConflict
 from models import Invoice
-from models_finance import AccountMove
+from models_finance import AccountMove, AccountMoveLine
 
 # 旧形状 account_moves：purchase_order_ref 与本迁移索引都不存在（迁移前的真实库形状）
 _LEGACY_MOVES_SQL = """
@@ -284,6 +284,7 @@ class TestImmutableTriggerRefWhitelist:
         rollback(engine, dry_run=False)  # 摘唯一索引，隔离触发器行为本身
         # 只装 account_moves 触发器本体（SQL 取自声明源，不手抄 WHEN 副本）；
         # 全量 run_triggers 需要 stock_moves 等全套真相源表，本类用不到
+        AccountMoveLine.__table__.create(bind=engine)
         declared = dict(_immutable_update_triggers())
         with engine.begin() as conn:
             conn.execute(text(declared["trg_immutable_account_moves"]))

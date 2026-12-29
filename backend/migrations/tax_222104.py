@@ -118,7 +118,7 @@ def apply_222104_migration(db, ledger_id: int, urban: Decimal = Decimal("0"),
         name=f"222104迁移-{move_date or date.today()}",
         move_type="manual",
         date_l1=move_date or date.today(),
-        state="posted",
+        state="draft",
         source_type=SOURCE_MODEL,
         source_id=source_id,
         amount_total_l2=balance,
@@ -155,6 +155,7 @@ def apply_222104_migration(db, ledger_id: int, urban: Decimal = Decimal("0"),
         db.flush()
         ledger_engine.update_balance(line)
 
+    move.state = "posted"
     account.is_active = False
     db.flush()
     return {"status": "migrated", "audit": result, "move_id": move.id, "parts": parts,

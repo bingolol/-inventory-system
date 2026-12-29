@@ -451,12 +451,14 @@ class TestCarryForwardAtSwitch:
                             (date(2026, 6, 17), Decimal("50.00"))):
             move = models_finance.AccountMove(
                 ledger_id=ledger.id, name=f"TEST-CF-{day.isoformat()}",
-                move_type="test", date_l1=day, state="posted")
+                move_type="test", date_l1=day, state="draft")
             db.add(move)
             db.flush()
             db.add(models_finance.AccountMoveLine(
                 move_id=move.id, ledger_account_id=input_account.id,
                 debit_l2=amount, credit_l2=Decimal("0"), amount_residual_l2=amount))
+            db.flush()
+            move.state = "posted"
         db.commit()
 
         june = client.post("/api/tax/declare", json={"period": "2026-06"}, headers=HEADERS)
@@ -477,12 +479,15 @@ class TestDraftTaxMoveNotDeclared:
                                    (date(2026, 6, 16), Decimal("100.00"), "posted")):
             move = models_finance.AccountMove(
                 ledger_id=ledger.id, name=f"TEST-CF-{state}-{day.isoformat()}",
-                move_type="test", date_l1=day, state=state)
+                move_type="test", date_l1=day, state="draft")
             db.add(move)
             db.flush()
             db.add(models_finance.AccountMoveLine(
                 move_id=move.id, ledger_account_id=input_account.id,
                 debit_l2=amount, credit_l2=Decimal("0"), amount_residual_l2=amount))
+            db.flush()
+            if state == "posted":
+                move.state = "posted"
         db.commit()
 
         june = client.post("/api/tax/declare", json={"period": "2026-06"}, headers=HEADERS)

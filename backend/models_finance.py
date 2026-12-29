@@ -716,7 +716,14 @@ class EntityQualificationFact(Base):
 
 @event.listens_for(AccountMove, 'before_update')
 def prevent_account_move_update(mapper, connection, target):
+    from sqlalchemy import inspect
     from errors import BusinessError, ErrorCode
+
+    attrs = inspect(target).attrs
+    changed = {attr.key for attr in attrs if attr.history.has_changes()}
+    if (changed == {"state"} and attrs.state.history.deleted == ["draft"]
+            and target.state == "posted"):
+        return
     raise BusinessError(
         code=ErrorCode.DATA_INTEGRITY_ERROR,
         data={"details": "AccountMove 是会计凭证真相源，一经生成严禁修改"}

@@ -64,14 +64,7 @@ def _sale_original_cost(db, account_id, order, item):
     )
 
 
-def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
-    order = db.query(models.PurchaseOrder).filter(
-        models.PurchaseOrder.id == invoice.related_order_id,
-        models.PurchaseOrder.account_id == account_id,
-    ).first()
-    if not order:
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
-                            data={"order_type": "采购单", "order_id": invoice.related_order_id})
+def _cascade_purchase(db, account_id, operator, invoice, red_invoice, order):
     from services.personal_advance_link import (
         close_purchase_advance,
         ensure_purchase_advance_can_reverse,
@@ -228,14 +221,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice):
     return lines or ["红字采购行无金额"]
 
 
-def _cascade_sale(db, account_id, operator, invoice, red_invoice):
-    order = db.query(models.SaleOrder).filter(
-        models.SaleOrder.id == invoice.related_order_id,
-        models.SaleOrder.account_id == account_id,
-    ).first()
-    if not order:
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
-                            data={"order_type": "销售单", "order_id": invoice.related_order_id})
+def _cascade_sale(db, account_id, operator, invoice, red_invoice, order):
     posting_dt = _dt(red_invoice.booked_date_l1)
     account = db.get(models.Account, account_id)
     taxpayer_type = resolve_identity_record(db, account, posting_dt)["taxpayer_type_l3"]
@@ -333,9 +319,7 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice):
     return lines or ["红字销售行无金额"]
 
 
-def cascade_red_lines(db, account_id, operator, invoice, red_invoice, reason="") -> List[str]:
-    if invoice.related_order_type == EntityType.PURCHASE_ORDER.value:
-        return _cascade_purchase(db, account_id, operator, invoice, red_invoice)
-    if invoice.related_order_type == EntityType.SALE_ORDER.value:
-        return _cascade_sale(db, account_id, operator, invoice, red_invoice)
-    return []
+def cascade_red_lines(db, account_id, operator, invoice, red_invoice, order) -> List[str]:
+    purchase = invoice.related_order_type == EntityType.PURCHASE_ORDER.value
+    cascade = _cascade_purchase if purchase else _cascade_sale
+    return cascade(db, account_id, operator, invoice, red_invoice, order)

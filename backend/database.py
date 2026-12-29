@@ -243,11 +243,11 @@ def verify_schema_matches_models(engine):
     # ensure_view 用同一判据（_is_current）。
     with engine.connect() as connection:
         installed_view = signed_ledger_view._installed_sql(connection)
-        from posted_document_guards import posted_document_triggers
+        from posted_document_guards import declared_triggers
         installed = dict(connection.execute(text(
             "SELECT name, sql FROM sqlite_master WHERE type='trigger'"
         )).all())
-        for name, definition in posted_document_triggers():
+        for name, definition in declared_triggers():
             if installed.get(name) != definition:
                 problems.append(f"单据写保护缺失或过期 {name}")
     if installed_view is None:

@@ -230,6 +230,20 @@ def clear_qualification_facts(db, account_id=None):
     db.commit()
 
 
+def seed_sale_outbound(db, order, item, unit_cost):
+    """仅测试财务引擎时，提供与指定销售行配对的已出库流水。"""
+    from models import StockMove
+    from utils.price import line_amount_from
+
+    db.add(StockMove(
+        account_id=order.account_id, product_id=item.product_id,
+        source_type="sale_order", source_id=order.id, move_date_l1=order.sale_date_l1,
+        quantity_l1=-item.quantity_l1, unit_cost_l2=unit_cost,
+        total_cost_l2=line_amount_from(item.quantity_l1, unit_cost),
+    ))
+    db.flush()
+
+
 def make_product(db, account_id, name=None, track_inventory=True, purchase_price=Decimal("10"), sale_price=Decimal("20")):
     from models import Product
     tag = uuid.uuid4().hex[:8]
