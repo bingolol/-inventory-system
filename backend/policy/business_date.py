@@ -71,6 +71,19 @@ def as_local_datetime(value):
     return value
 
 
+def require_return_not_before_order(value, order_date, order_no) -> None:
+    # 与月结守卫使用同一北京时间口径，不按服务器日期推断。
+    day, original = as_business_date(value), as_business_date(order_date)
+    if day < original:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"field": "return_date", "return_date": day.isoformat(),
+                  "original_business_date": original.isoformat(),
+                  "details": f"退货日期 {day} 早于原单 {order_no} 的业务日期 {original}；本次退货未入账。"},
+            ai_instruction="STOP_RETRYING. 核对原单和实际退货日期，不要自行改日期。",
+        )
+
+
 def is_future_business_date(value, *, today: date = None) -> bool:
     """业务日期晚于今天＝未来日期。"""
     return as_business_date(value) > (today or _today())

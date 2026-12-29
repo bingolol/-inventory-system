@@ -74,8 +74,12 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="`新增${mode==='receipt'?'收款':'付款'}`" width="500px">
-      <el-form class="fund-visual-form" :model="form" :rules="rules" ref="formRef" label-width="0">
+    <el-dialog v-model="dialogVisible" :title="`新增${mode==='receipt'?'收款':'付款'}`" width="500px"
+      :close-on-click-modal="!submitting && !uncertainReceipt" :close-on-press-escape="!submitting" :show-close="!submitting">
+      <el-alert v-if="uncertainReceipt" type="warning" :closable="false" show-icon
+        title="没有收到收款结果，银行与原单可能已登记。可核对原次请求，不要另开窗口重复登记。" />
+      <el-form class="fund-visual-form" :model="form" :rules="rules" ref="formRef" label-width="0"
+        :disabled="submitting || !!uncertainReceipt">
         <FormGroup :title="`${mode==='receipt'?'收款':'付款'}信息`" :color="mode==='receipt'?'success':'danger'">
           <FormField :label="`${mode==='receipt'?'收款':'付款'}日期`" label-width="80px" prop="date"><el-date-picker v-model="form.date" type="date" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%;" /></FormField>
           <FormField :label="`${mode==='receipt'?'收款':'付款'}金额`" label-width="80px" prop="amount"><el-input v-model.number="form.amount" :readonly="mode==='payment' && form.entity_type==='tax'" /></FormField>
@@ -84,10 +88,13 @@
           </el-select></FormField>
           <FormField v-if="mode==='receipt'" label="客户（筛选）" label-width="80px">
             <el-select v-model="customerFilter" filterable clearable style="width:100%" placeholder="选客户后只显示其待收销售单（未收款与部分收款）" @change="onCustomerFilterChange">
-              <el-option v-for="c in customers" :key="c.id" :label="c.name" :value="c.name" />
+              <el-option v-for="c in customers" :key="c.id" :label="`${c.name}（#${c.id}）`" :value="c.id" />
             </el-select>
           </FormField>
-          <FormField label="关联单据" label-width="80px" prop="related_entity_id" v-if="showRelatedSelect"><el-select v-model="form.related_entity_id" filterable style="width:100%" :placeholder="`选择${relatedLabel}`"><el-option v-for="ref in references" :key="ref.key" :label="ref.label" :value="ref.id" /></el-select></FormField>
+          <FormField label="关联单据" label-width="80px" prop="related_entity_id" v-if="showRelatedSelect"><el-select v-model="form.related_entity_id" filterable style="width:100%" :loading="mode === 'receipt' && salesLoading" :disabled="mode === 'receipt' && salesLoading" :placeholder="`选择${relatedLabel}`"><el-option v-for="ref in references" :key="ref.key" :label="ref.label" :value="ref.id" /></el-select></FormField>
+          <el-alert v-if="mode === 'receipt' && salesError" :title="salesError" type="warning" :closable="false" show-icon>
+            <el-button link @click="onCustomerFilterChange(customerFilter)">重新读取</el-button>
+          </el-alert>
           <template v-if="mode==='payment' && form.entity_type==='tax'">
             <FormField label="缴款税种" label-width="80px">
               <el-select v-model="form.tax_type" style="width:100%">
@@ -156,7 +163,7 @@
         </FormGroup>
       </el-form>
       <template #footer>
-        <div v-if="desktopVisuals" class="fund-review" data-testid="fund-save-review">
+        <div v-if="desktopVisuals || mode === 'receipt'" class="fund-review" data-testid="fund-save-review">
           <strong>保存前核对{{ mode === 'receipt' ? '已实际到账' : '已实际付款' }}的信息</strong>
           <dl class="fund-review-facts">
             <div v-for="fact in fundReview" :key="fact.label" :class="{ 'fund-review-source': fact.long }">
@@ -165,7 +172,8 @@
           </dl>
           <p class="fund-review-effect">保存会正式登记这笔流水。银行账单请到「银行对账」核对。</p>
         </div>
-        <el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" :loading="submitting" @click="save">保存</el-button>
+        <el-button :disabled="submitting" @click="dialogVisible=false">{{ uncertainReceipt ? '关闭，稍后查原记录' : '取消' }}</el-button>
+        <el-button type="primary" :loading="submitting" @click="save">{{ uncertainReceipt ? '核对原次登记' : '保存' }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -202,13 +210,23 @@ import { httpReadResource } from '../composables/readAdapters'
 import { decodePage } from '../composables/readResource'
 import { useBankAccounts } from '../composables/useBankAccounts'
 import { useEnumsStore } from '../stores/enums'
-import { handleError } from '../utils/errorHandler'
+import { handleError, isResultUnknown, parseError } from '../utils/errorHandler'
 import { nowLocal } from '../utils/date'
+import { useAccountStore } from '../stores/account'
+import { readAllPages } from '../composables/readAllPages'
 
 const route = useRoute()
 const enumsStore = useEnumsStore()
 const mode = ref(route.query.tab === 'payment' ? 'payment' : 'receipt')
 const paymentRequestId = ref('')
+const receiptRequestId = ref('')
+const uncertainReceipt = ref(null)
+let dialogAccountId
+const accountStore = useAccountStore()
+let refVersion = 0
+let salesVersion = 0
+const salesLoading = ref(false)
+const salesError = ref('')
 const saleReferences = ref([])
 const purchaseReferences = ref([])
 const expenseReferences = ref([])
@@ -442,56 +460,86 @@ const loadItems = async () => {
 // 分页状态统一走 usePagination：翻页/改页大小后自动重新加载，onSizeChange 会先重置页码
 const { page, pageSize, total, onCurrentChange, onSizeChange, resetPage, setTotal } = usePagination({ defaultPageSize: 20, onPageChange: loadItems })
 
+async function readPurchaseReferencePage(params) {
+  const purchasePageResponse = await ordersApi.getPurchases(params)
+  return { items: purchasePageResponse.items, total: purchasePageResponse.total }
+}
+
 const loadReferences = async () => {
-  try {
-    if (mode.value === 'receipt') {
-      await loadSaleReferences()
-      loadCustomers()
-    } else {
-      const [poR, expR] = await Promise.all([
-        ordersApi.getPurchases({ limit: 200, status: 'completed' }),
-        expensesApi.getExpenses({ limit: 200 })
-      ])
-      purchaseReferences.value = (poR?.items || []).filter(o => o.payment_status !== 'paid').map(o => ({ id: o.id, key: `purchase-${o.id}`, label: `${o.order_no} - ¥${o.total_price}` }))
-      expenseReferences.value = (expR?.items || []).filter(e => e.payment_status !== 'paid').map(e => ({ id: e.id, key: `expense-${e.id}`, label: `${e.category} - ¥${e.amount}` }))
-    }
-  } catch (e) { handleError(e, { defaultMsg: '关联单据加载失败，部分参考选项不可用' }) }
+  const version = ++refVersion
+  const accountId = accountStore.currentAccountId
+  const requestedMode = mode.value
+  const isCurrent = () => version === refVersion && accountId === accountStore.currentAccountId
+    && requestedMode === mode.value && dialogVisible.value
   loadBankAccounts()
+  try {
+    if (requestedMode === 'receipt') {
+      customers.value = []
+      const customerLoad = readAllPages(partnersApi.getCustomers, {}, isCurrent)
+      await Promise.all([
+        loadSaleReferences(customerFilter.value),
+        customerLoad.then(rows => { if (isCurrent()) customers.value = rows }),
+      ])
+    } else {
+      purchaseReferences.value = []
+      expenseReferences.value = []
+      const [purchases, expenses] = await Promise.all([
+        readAllPages(readPurchaseReferencePage, { status: 'completed' }, isCurrent),
+        readAllPages(expensesApi.getExpenses, {}, isCurrent),
+      ])
+      if (!isCurrent()) return
+      purchaseReferences.value = purchases.filter(o => o.payment_status !== 'paid').map(o => ({ id: o.id, key: `purchase-${o.id}`, label: `${o.order_no} - ¥${o.total_price}` }))
+      expenseReferences.value = expenses.filter(e => e.payment_status !== 'paid' && !e.is_reversed).map(e => ({ id: e.id, key: `expense-${e.id}`, label: `${e.category} - ¥${e.amount}（#${e.id}）` }))
+    }
+  } catch (e) {
+    if (isCurrent()) handleError(e, { defaultMsg: '关联单据加载失败，请重新打开后再试' })
+  }
 }
 
 // #179 待收子集（未收款 + 部分收款）：取值经 /api/enums 来自 enums.py 真相源，
 // 这里不散写状态字面量清单（护栏 G-33 的判据正好会拦住注释里的抄本）。
 const pendingReceiptStatuses = computed(() => enumsStore.getValues('pending_receipt_payment_status'))
 
-// A3 收款找单：选客户后由后端过滤其待收销售单（未收 + 部分收款，避免 200 条截断漏单）
-async function loadSaleReferences(customerName) {
-  if (!pendingReceiptStatuses.value.length) await enumsStore.fetchEnums()
-  const statuses = pendingReceiptStatuses.value.join(',')
-  const params = customerName
-    ? { limit: 200, status: 'completed', customer_name: customerName, payment_status: statuses }
-    : { limit: 200, status: 'completed' }
-  const r = await ordersApi.getSales(params)
-  saleReferences.value = (r?.items || []).filter(o => pendingReceiptStatuses.value.includes(o.payment_status))
-    .map(o => ({
-      id: o.id,
-      key: `sale-${o.id}`,
-      // 状态只显示中文标签（ENUM_LABELS.payment_status）：partial 不外泄成英文内部标识
-      label: `${o.order_no} - ¥${o.total_price}（${enumsStore.getLabel('payment_status', o.payment_status)}）`
-    }))
+async function loadSaleReferences(customerId) {
+  const version = ++salesVersion
+  const accountId = accountStore.currentAccountId
+  const isCurrent = () => version === salesVersion && accountId === accountStore.currentAccountId
+    && (customerFilter.value || null) === customerId && mode.value === 'receipt' && dialogVisible.value
+  saleReferences.value = []
+  salesError.value = ''
+  salesLoading.value = true
+  try {
+    if (!pendingReceiptStatuses.value.length) await enumsStore.fetchEnums()
+    if (!isCurrent()) return
+    const statuses = pendingReceiptStatuses.value
+    if (!statuses.length) throw new Error('未取得待收状态')
+    const params = { status: 'completed', payment_status: statuses.join(','), include_receivable: true }
+    if (customerId != null) params.customer_id = customerId
+    const orders = await readAllPages(ordersApi.getSales, params, isCurrent)
+    if (!isCurrent()) return
+    saleReferences.value = orders.filter(o => statuses.includes(o.payment_status)
+      && (customerId == null || o.customer_id === customerId))
+      .map(o => {
+        const customer = o.customer_id == null ? '散客' : `${o.customer_name || '客户'}（#${o.customer_id}）`
+        const remaining = o.remaining_receivable == null ? '待核对' : `¥${formatMoney(o.remaining_receivable)}`
+        return {
+          id: o.id, key: `sale-${o.id}`, customerId: o.customer_id, customer, remaining,
+          label: `${o.order_no} · ${customer} · 原单 ¥${formatMoney(o.total_price)} · 剩余 ${remaining}（${enumsStore.getLabel('payment_status', o.payment_status)}）`
+        }
+      })
+  } catch (error) {
+    if (isCurrent()) {
+      salesError.value = '待收销售单读取失败，请重新读取后选择。'
+      handleError(error, { defaultMsg: salesError.value, feedback: 'silent' })
+    }
+  } finally {
+    if (isCurrent()) salesLoading.value = false
+  }
 }
 
-async function onCustomerFilterChange(name) {
+function onCustomerFilterChange(customerId) {
   form.value.related_entity_id = null
-  try {
-    await loadSaleReferences(name || null)
-  } catch (e) { handleError(e, { defaultMsg: '按客户查询销售单失败', feedback: 'silent' }) }
-}
-
-async function loadCustomers() {
-  try {
-    const r = await partnersApi.getCustomers({ page: 1, page_size: 1000 })
-    customers.value = r?.items || r || []
-  } catch (e) { customers.value = [] }
+  return loadSaleReferences(customerId || null)
 }
 
 // 原 save 的 payload 组装原样保留：字段名按收款/付款模式映射后端契约
@@ -502,6 +550,7 @@ const fundReview = computed(() => {
     { label: '金额', value: form.value.amount > 0 ? `¥${formatMoney(form.value.amount)}` : '未填金额', money: true },
     { label: '日期', value: form.value.date ? formatDate(form.value.date) : '未填日期' },
   ]
+  if (mode.value === 'receipt') facts.push({ label: '客户', value: selectedOrder?.customer || '未选销售单', long: true })
   if (showRelatedSelect.value) facts.push({ label: '原单', value: selectedOrder?.label || '未选关联单据', long: true })
   if (form.value.method === 'company') {
     facts.push({ label: '银行账户', value: selectedBank?.bank_name || '未选银行账户', long: true })
@@ -511,7 +560,15 @@ const fundReview = computed(() => {
   return facts
 })
 
+const validReceiptReference = id => !salesLoading.value && saleReferences.value.some(row => (
+  row.id === id && (!customerFilter.value || row.customerId === customerFilter.value)
+))
+
 const buildPayload = (f) => {
+  if (!dialogVisible.value || accountStore.currentAccountId !== dialogAccountId) {
+    throw new Error('账本已切换，请重新打开登记窗口')
+  }
+  if (mode.value === 'receipt' && uncertainReceipt.value) return uncertainReceipt.value
   const payload = {
     [dateField.value]: f.date,
     amount: f.amount,
@@ -521,6 +578,10 @@ const buildPayload = (f) => {
     description: f.description,
   }
   if (mode.value === 'receipt') {
+    if (!receiptRequestId.value || !validReceiptReference(f.related_entity_id)) {
+      throw new Error('请选择本账本当前客户的待收销售单')
+    }
+    payload.idempotency_key = receiptRequestId.value
     payload.related_entity_type = 'sale_order'
     payload.related_entity_id = f.related_entity_id
   } else {
@@ -550,9 +611,25 @@ const buildPayload = (f) => {
 }
 
 // 新增弹窗统一走 useCrudDialog：create 按当前 mode 分发到 createReceipt / createPayment
-const createFundRecord = (payload) => (
-  mode.value === 'receipt' ? receiptsApi.createReceipt(payload) : paymentsApi.createPayment(payload)
-)
+async function createFundRecord(payload) {
+  if (mode.value !== 'receipt') return paymentsApi.createPayment(payload)
+  try {
+    const result = await receiptsApi.createReceipt(payload)
+    uncertainReceipt.value = null
+    return result
+  } catch (error) {
+    const sameDialog = dialogVisible.value && dialogAccountId === accountStore.currentAccountId
+      && payload.idempotency_key === receiptRequestId.value
+    if (sameDialog && parseError(error).data.status === 'reversed') {
+      uncertainReceipt.value = null
+      dialogVisible.value = false
+      loadItems()
+    } else if (sameDialog && error?.config && isResultUnknown(error)) {
+      uncertainReceipt.value = payload
+    }
+    throw error
+  }
+}
 
 const {
   dialogVisible,
@@ -589,7 +666,8 @@ const {
     ],
     related_entity_id: [{
       validator: (r, v, cb) => {
-        if (mode.value === 'payment' && ['purchase', 'expense'].includes(form.value.entity_type) && !v) cb(new Error('请选择关联单据'))
+        if (mode.value === 'receipt' && !validReceiptReference(v)) cb(new Error('请选择当前客户的待收销售单'))
+        else if (mode.value === 'payment' && ['purchase', 'expense'].includes(form.value.entity_type) && !v) cb(new Error('请选择关联单据'))
         else cb()
       },
       trigger: 'change'
@@ -615,7 +693,8 @@ const {
     }]
   },
   beforeSubmit: buildPayload,
-  createText: '创建成功',
+  createText: result => result?._idempotent ? '已返回原登记，未重复记账' : '创建成功',
+  onError: error => !!uncertainReceipt.value && isResultUnknown(error),
   onSuccess: () => loadItems()
 })
 
@@ -658,7 +737,12 @@ const onModeChange = () => {
 }
 
 const openCreateDialog = () => {
+  if (submitting.value) return
   openCreate()
+  uncertainReceipt.value = null
+  dialogAccountId = accountStore.currentAccountId
+  // This key never becomes a fresh write by retrying, even if the original has been reversed.
+  receiptRequestId.value = mode.value === 'receipt' ? `fund-transactions.receipt-intent.v1:${newRequestId()}` : ''
   paymentRequestId.value = newRequestId()
   customerFilter.value = null
   resetDeclarationStatus()
@@ -677,7 +761,12 @@ const handleReverse = async (row) => {
   } catch (e) { handleError(e, { defaultMsg: '冲红失败' }) }
 }
 
-useAccountAwareData(() => { loadItems() })
+useAccountAwareData(() => {
+  refVersion++
+  salesVersion++
+  if (dialogVisible.value) dialogVisible.value = false
+  if (accountStore.currentAccountId) loadItems()
+})
 </script>
 
 <style scoped>

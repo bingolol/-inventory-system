@@ -293,6 +293,7 @@ class SaleOrderOut(BaseModel):
     order_no: Optional[str] = None
     customer_id: Optional[int] = None
     customer_name: Optional[str] = None
+    remaining_receivable: Optional[Decimal] = None
     order_type: str = "retail"
     total_price: Decimal
     payment_status: str

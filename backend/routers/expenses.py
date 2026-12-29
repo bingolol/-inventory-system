@@ -50,7 +50,7 @@ async def get_expenses(
     amount_total = _d(db.query(
         sqlfunc.coalesce(sqlfunc.sum(Expense.amount_l1), 0)
     ).filter(*filters, Expense.is_reversed == False).scalar())
-    expenses = query.offset(pag.skip).limit(pag.limit).all()
+    expenses = query.order_by(Expense.id.asc()).offset(pag.skip).limit(pag.limit).all()
     
     # 批量派生查询:哪些费用有发票关联(单一真相源,取代 ORM has_invoice 列)
     invoiced_ids = bulk_has_invoice(db, account_id, EntityType.EXPENSE.value, [e.id for e in expenses])

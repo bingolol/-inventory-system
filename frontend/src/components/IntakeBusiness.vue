@@ -80,6 +80,7 @@ import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../api/index'
 import { isResultUnknown } from '../utils/errorHandler'
 import { useDesktopVisuals } from '../composables/useDesktopVisuals'
+import { readAllPages } from '../composables/readAllPages'
 
 const desktopVisuals = useDesktopVisuals()
 
@@ -228,30 +229,29 @@ function applySuggestions() {
     suggestionApplied.value = true
   }
 }
-async function allRecords(fetcher) {
-  const result = []
-  for (let skip = 0; ; skip += 100) {
-    const response = await fetcher({ skip, limit: 100 })
-    if (Array.isArray(response)) return response
-    const items = response.items || []
-    result.push(...items)
-    if (result.length >= response.total || !items.length) return result
-  }
-}
+let loadVersion = 0
 async function load() {
+  const version = ++loadVersion
+  const accountId = accountStore.currentAccountId
+  const intakeId = props.intake.id
+  const isCurrent = () => active && version === loadVersion
+    && accountStore.currentAccountId === accountId && props.intake.id === intakeId
   loading.value = true
   loadError.value = ''
   try {
-    const [data, ps, ss, cs, bs] = await Promise.all([intakeApi.getBusiness(props.intake.id),
-      allRecords(productApi.getProducts), allRecords(partnerApi.getSuppliers), allRecords(partnerApi.getCustomers), bankApi.getBankAccounts()])
-    if (!active) return
+    const [data, ps, ss, cs, bs] = await Promise.all([intakeApi.getBusiness(intakeId),
+      readAllPages(productApi.getProducts, {}, isCurrent),
+      readAllPages(partnerApi.getSuppliers, {}, isCurrent),
+      readAllPages(partnerApi.getCustomers, {}, isCurrent), bankApi.getBankAccounts()])
+    if (!isCurrent()) return
     products.value = ps; suppliers.value = ss; customers.value = cs; banks.value = bs.items || bs
     apply(data)
     applySuggestions()
   } catch (error) {
+    if (!isCurrent()) return
     loadError.value = '读取确认事实或基础资料失败，请重新读取后继续。'
     handleError(error, { defaultMsg: loadError.value })
-  } finally { loading.value = false }
+  } finally { if (isCurrent()) loading.value = false }
 }
 async function perform(action, request, { onResultUnknown } = {}) {
   busy.value = action

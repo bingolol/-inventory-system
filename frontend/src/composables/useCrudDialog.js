@@ -15,7 +15,7 @@ import { handleError } from '../utils/errorHandler'
  * @param {Object} [config.rules={}] - el-form 校验规则
  * @param {Function} [config.mapEdit] - (row) => 表单对象；缺省为 {...createEmptyForm(), ...row}
  * @param {Function} [config.beforeSubmit] - (form) => payload 提交前变换（如类型转换）
- * @param {string} [config.createText='保存成功'] / [config.editText='修改成功']
+ * @param {string|Function} [config.createText='保存成功'] / [config.editText='修改成功']
  * @param {Function} [config.onSuccess] - 保存成功回调，(editingId, payload) => void
  */
 export function useCrudDialog(config) {
@@ -27,6 +27,7 @@ export function useCrudDialog(config) {
     beforeSubmit,
     createText = '保存成功',
     editText = '修改成功',
+    onError,
     onSuccess
   } = config
 
@@ -54,22 +55,19 @@ export function useCrudDialog(config) {
     if (submitting.value) return
     if (formRef.value) {
       const valid = await formRef.value.validate().then(() => true).catch(() => false)
-      if (!valid) return
+      if (!valid || submitting.value) return
     }
     submitting.value = true
     try {
       const payload = beforeSubmit ? beforeSubmit(form.value) : form.value
-      if (editingId.value) {
-        await api.update(editingId.value, payload)
-      } else {
-        await api.create(payload)
-      }
-      ElMessage.success(editingId.value ? editText : createText)
+      const editing = editingId.value
+      const result = editing ? await api.update(editing, payload) : await api.create(payload)
+      ElMessage.success(editing ? editText : (typeof createText === 'function' ? createText(result) : createText))
       dialogVisible.value = false
       onSuccess?.(editingId.value, payload)
     } catch (e) {
       // 用户在重名确认框点取消：静默返回，不把取消当成错误提示
-      if (e?.cancelled) return
+      if (e?.cancelled || onError?.(e)) return
       handleError(e, { defaultMsg: '保存失败' })
     } finally {
       submitting.value = false

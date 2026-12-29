@@ -189,6 +189,9 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "退货日期不能为空，请提供业务发生日期"},
                             ai_instruction="STOP_RETRYING. return_date 字段必填。")
+    from policy.business_date import as_local_datetime, require_return_not_before_order
+
+    require_return_not_before_order(return_date, order.sale_date_l1, order.order_no)
     # 退货日期的已月结拦截由派发闸门按声明拦（ReturnOrder.business_date_field）
     if not items:
         raise BusinessError(code=ErrorCode.ORDER_EMPTY_ITEMS,
@@ -264,6 +267,7 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
                  if isinstance(return_date, str) else return_date)
     if not isinstance(return_dt, datetime):
         return_dt = datetime.combine(return_dt, datetime.min.time())
+    return_dt = as_local_datetime(return_dt)
     total_revenue_ret = Decimal("0")
     # 退货单要等金额齐备才能建（total_with_tax_l1 不许占位），所以循环拆两遍：
     # 第一遍只做校验与金额归集，把需要冲库存的行记进 reverse_plan；

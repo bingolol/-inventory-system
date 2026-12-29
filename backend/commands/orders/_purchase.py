@@ -112,6 +112,9 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "退货日期不能为空，请提供业务发生日期"},
                             ai_instruction="STOP_RETRYING. return_date 字段必填。")
+    from policy.business_date import as_local_datetime, require_return_not_before_order
+
+    require_return_not_before_order(return_date, order.purchase_date_l1, order.order_no)
     # 退货日期的已月结拦截由派发闸门按声明拦（ReturnOrder.business_date_field）
     if not items:
         raise BusinessError(code=ErrorCode.ORDER_EMPTY_ITEMS,
@@ -152,6 +155,7 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
                  if isinstance(return_date, str) else return_date)
     if not isinstance(return_dt, datetime):
         return_dt = datetime.combine(return_dt, datetime.min.time())
+    return_dt = as_local_datetime(return_dt)
 
     if enable_vat_deduction and not original_invoice:
         raise BusinessError(

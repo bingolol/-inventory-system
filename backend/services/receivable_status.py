@@ -133,10 +133,13 @@ def snapshot(db, account_id: int, sale_order_id: int) -> Optional[dict]:
     退货证据无法核对时状态为待核，不按原单总额继续催收。
     """
     order = get_sale_order(db, account_id, sale_order_id)
-    if order is None:
-        return None
+    return snapshot_for_order(db, account_id, order) if order is not None else None
+
+
+def snapshot_for_order(db, account_id: int, order: models.SaleOrder) -> dict:
+    # Reuse the exact read-only settlement calculation without reloading the list row.
     original_total = total_amount(order)
-    received = received_amount(db, account_id, sale_order_id)
+    received = received_amount(db, account_id, order.id)
     net = effective_order_total(db, account_id, order, purchase=False,
                                 gross_total=original_total)
     derived = derive_settlement(net["effective_total"], received,

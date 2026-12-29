@@ -2351,7 +2351,9 @@ def _receipt_call_preserving_original_key(call, *args, **kwargs):
     try:
         return call(*args, **kwargs)
     except BusinessError as error:
-        if error.code != ErrorCode.DUPLICATE_ENTRY:
+        if error.code != ErrorCode.DUPLICATE_ENTRY or (
+            error.data.get("field") == "bank_account_id" or error.data.get("status") == "reversed"
+        ):
             raise
         raise BusinessError(
             code=error.code,
@@ -2479,15 +2481,11 @@ def _receipt_write_hint(result: dict, payload: dict) -> str:
     if not result.get("_idempotent"):
         return "客户收款: 借:1002 银行存款 贷:1122 应收账款。"
     saved_bank = result["data"]["bank_account_id"]
-    selected_bank = payload["data"].bank_account_id
     actual = f"#{saved_bank}" if saved_bank is not None else "未记录"
     hint = f"原收款 #{result['entity_id']} 记录的银行账户：{actual}。{_RECEIPT_LEGACY_REPLAY_HINT}"
     if payload.get("check_saved_date") or payload.get("legacy_receipt_date") is not None:
         recorded = str(result["data"]["receipt_date"])[:10]
         hint += f"原记录日期 {recorded}，请核对实际到账日；本次未改日期、未新增，勿换键重录。"
-    if selected_bank is not None and selected_bank != saved_bank:
-        hint += (f"本次指定的账户 #{selected_bank} 与原记录不同，没有登记到这个账户；"
-                 "先核对原凭据和收款，不要换键重录。")
     return hint
 
 
