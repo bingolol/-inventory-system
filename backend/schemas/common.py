@@ -6,7 +6,7 @@ try:
 except ImportError:  # Python 3.8
     from typing_extensions import Annotated
 from datetime import date
-from pydantic import BaseModel, BeforeValidator, ConfigDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from decimal import Decimal
 
 from errors import BusinessError, ErrorCode
@@ -51,11 +51,8 @@ class OperationResultOut(BaseModel):
     八个键显式声明成契约，`data` 保留为开放字典：它的内容随业务实体变化
     （付款/收款字段由各自的 *Out 模型与用例钉住）。
 
-    `extra="allow"` 是必须的：handler 还会在信封上补下划线开头的业务标记
-    （`_idempotent` 表示「这是原单重放、没有新增」，`_legacy_date_replay`
-    表示「按旧日期格式找回的原单」）。它们是业务语义而不是调试残留——
-    裁掉之后调用方读不到「这是重放」，会把重放当新建。契约的作用是钉住
-    固定键、不是禁止扩展，所以这里放行额外键。
+    `_idempotent` 是已声明的可选业务标记：「返回原单、没有新增」；正常写入省略该键。
+    `extra="allow"` 仍保留，例如 `_legacy_date_replay` 标记按旧日期找回的回执。
     """
     model_config = ConfigDict(extra="allow")
 
@@ -67,6 +64,8 @@ class OperationResultOut(BaseModel):
     changes: dict = {}
     ai_hint: str = ""
     data: dict = {}
+    idempotent_replay: bool = Field(False, alias="_idempotent", description="返回原记录，未新增")
+
 
 def validate_cny_currency(value):
     """多币种未实现：只接受 CNY；外币输入必须明确 422，不静默忽略。"""

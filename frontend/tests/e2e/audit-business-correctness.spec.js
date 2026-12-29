@@ -11,7 +11,9 @@ async function payload(response) {
   return response.json()
 }
 
-test('two equal receipts are distinct; lost response checks the same original registration', async ({ page }) => {
+for (const reverseBeforeRetry of [false, true]) {
+test(reverseBeforeRetry ? 'rechecking a reversed receipt does not post again'
+  : 'two equal receipts are distinct; lost response checks the same original registration', async ({ page }) => {
   const api = await createIsolatedApi(runtime, '同日分笔及回执重试，仅合成数据')
   const tag = randomUUID().slice(0, 8)
   try {
@@ -66,7 +68,23 @@ test('two equal receipts are distinct; lost response checks the same original re
     const original = await firstResponse
     await expect(dialog.getByText('没有收到收款结果', { exact: false })).toBeVisible()
     await expect(field('收款金额').locator('input')).toBeDisabled()
-    await dialog.getByRole('button', { name: '核对原次登记', exact: true }).click()
+    const check = dialog.getByRole('button', { name: '核对原次登记', exact: true })
+    if (reverseBeforeRetry) {
+      await payload(await api.post('/api/receipts/' + original.entity_id + '/reverse'))
+      const retried = page.waitForResponse(res => receiptPath(new URL(res.url())) && res.request().method() === 'POST')
+      await check.click()
+      const rejected = await retried
+      expect(rejected.status()).toBe(409)
+      expect((await rejected.json()).error.data.status).toBe('reversed')
+      await expect(dialog).toBeHidden()
+      await expect(page.getByText(/原收款.*本次核对没有新增收款/)).toBeVisible()
+      expect(seen).toEqual([seen[0], seen[0]])
+      const bankRows = await payload(await api.get('/api/bank-transactions', { params: { bank_account_id: bank.id } }))
+      expect(bankRows.total).toBe(2) // Only the initial receipt and its inverse.
+      expect((await payload(await api.get('/api/sales/' + orderId))).payment_status).toBe('unpaid')
+      return
+    }
+    await check.click()
     await expect(page.getByText('已返回原登记，未重复记账', { exact: true })).toBeVisible()
     await expect(dialog).toBeHidden()
     expect(seen[1]).toEqual(seen[0])
@@ -84,6 +102,7 @@ test('two equal receipts are distinct; lost response checks the same original re
     await api.dispose()
   }
 })
+}
 
 test('historical cash pagination reads the next slice and does not post', async ({ page }) => {
   const seen = []

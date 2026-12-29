@@ -88,7 +88,7 @@ def get_payment_by_id(
     )
 
 
-@router.post("", response_model=OperationResultOut)
+@router.post("", response_model=OperationResultOut, response_model_exclude_unset=True)
 def create_payment(
     body: dict = Body(...),
     db: Session = Depends(get_db),

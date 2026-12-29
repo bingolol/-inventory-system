@@ -57,7 +57,7 @@ def get_receipt_by_id(
     return ReceiptOut.model_validate(get_receipt(db, account_id, receipt_id))
 
 
-@router.post("", response_model=OperationResultOut)
+@router.post("", response_model=OperationResultOut, response_model_exclude_unset=True)
 def create_receipt(
     body: dict = Body(...),
     db: Session = Depends(get_db),

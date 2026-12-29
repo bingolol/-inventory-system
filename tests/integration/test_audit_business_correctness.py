@@ -80,46 +80,71 @@ def test_exact_customer_and_remaining_share_list_and_totals(client, setup):
         assert Decimal(matching[0]["remaining_receivable"]) == Decimal("200")
 
 
-@pytest.mark.parametrize("path", ["return", "cancel", "linked-invoice"])
-def test_reject_zero_quantity_residual_atomically(client, db, path):
-    supplier = extract_data(api_create_supplier(client, HEADERS)[1])["name"]
+
+def _seed_mixed_cost(client, db, *, invoice):
+    supplier_id, supplier_json = api_create_supplier(client, HEADERS)
+    supplier = extract_data(supplier_json)["name"]
     product, _ = api_create_product(client, HEADERS)
-    # No-invoice procurement can cancel; linked purchase uses the red-invoice correction route.
-    if path == "cancel":
+    if invoice:
+        low_cost = _purchase(client, supplier, product, 5, "10.00")
+    else:
         order = client.post("/api/purchases/no-invoice", headers=HEADERS, json={
-            "supplier_id": db.query(models.Supplier.id).filter_by(name=supplier).one()[0],
-            "business_date": "2026-06-01", "payment_method": "company", "payment_status": "unpaid",
+            "supplier_id": supplier_id, "business_date": "2026-06-01",
+            "payment_method": "company", "payment_status": "unpaid",
             "purpose": "resale", "evidence": "虚构签收单", "idempotency_key": uniq("residual"),
             "items": [{"product_id": product, "quantity": 5, "unit_price": "10.00"}],
         })
         assert order.status_code == 200, order.text
-        low = order.json()["data"]["purchase_id"]
-    else:
-        low = _purchase(client, supplier, product, 5, "10.00")
+        low_cost = order.json()["data"]["purchase_id"]
     _purchase(client, supplier, product, 5, "100.00")
     _sale(client, product, 5, "100.00")
-    if path == "linked-invoice":
-        invoice = db.query(models.Invoice).filter_by(related_order_id=low, direction="in", is_red_invoice=False).one()
-        rows = _red_items(invoice, [(0, 5, "-50.00", "0.00", "-50.00")])
-        draft = _post_red(client, invoice, rows)
-        assert draft.status_code == 200, draft.text
-        red_id = extract_data(draft.json())["id"]
-    before = _ledger(db)
+    db.expire_all()
     assert (_pool(db, product).quantity_l4, _pool(db, product).total_value_l4) == (5, Decimal("275"))
-    if path == "linked-invoice":
-        response = _reverse(client, invoice.id, red_id)
-    else:
-        response = client.post(f"/api/purchases/{low}/{path}", headers=HEADERS,
-                               json={"return_date": "2026-06-20", "reason": "虚构退货",
-                                     "items": [{"product_id": product, "quantity": 5}]} if path == "return" else None)
+    return low_cost, product
+
+
+def _assert_no_residual_return(response, db, low, product, before):
     assert response.status_code == 422, response.text
     error = response.json()["error"]
     assert error["code"] == "INVENTORY_COST_BASIS_INVALID" and error["data"]["residual_value"] == 225
     assert _ledger(db) == before
     assert (_pool(db, product).quantity_l4, _pool(db, product).total_value_l4) == (5, Decimal("275"))
     assert db.get(models.PurchaseOrder, low).status == "completed"
-    if path == "linked-invoice":
-        assert not db.get(models.Invoice, invoice.id).is_reversed
+
+
+def test_purchase_return_cannot_leave_zero_quantity_with_residual(client, db):
+    low, product = _seed_mixed_cost(client, db, invoice=True)
+    before = _ledger(db)
+    response = client.post(f"/api/purchases/{low}/return", headers=HEADERS, json={
+        "return_date": "2026-06-20", "reason": "虚构退货",
+        "items": [{"product_id": product, "quantity": 5}],
+    })
+    _assert_no_residual_return(response, db, low, product, before)
+    assert db.query(models.PurchaseReturn).filter_by(original_order_id=low).count() == 0
+
+
+def test_purchase_cancel_cannot_leave_zero_quantity_with_residual(client, db):
+    low, product = _seed_mixed_cost(client, db, invoice=False)
+    before = _ledger(db)
+    response = client.post(f"/api/purchases/{low}/cancel", headers=HEADERS)
+    _assert_no_residual_return(response, db, low, product, before)
+    original = client.get(f"/api/purchases/{low}", headers=HEADERS)
+    assert original.status_code == 200 and original.json()["status"] == "completed"
+
+
+def test_linked_purchase_invoice_correction_cannot_leave_residual(client, db):
+    low, product = _seed_mixed_cost(client, db, invoice=True)
+    invoice = db.query(models.Invoice).filter_by(related_order_id=low, direction="in", is_red_invoice=False).one()
+    invoice_id = invoice.id
+    rows = _red_items(invoice, [(0, 5, "-50.00", "0.00", "-50.00")])
+    draft = _post_red(client, invoice, rows)
+    assert draft.status_code == 200, draft.text
+    red_id = extract_data(draft.json())["id"]
+    before = _ledger(db)
+    response = _reverse(client, invoice_id, red_id)
+    _assert_no_residual_return(response, db, low, product, before)
+    assert not db.get(models.Invoice, invoice_id).is_reversed
+    assert db.get(models.Invoice, red_id).related_original_invoice_id == invoice_id
 
 
 @pytest.mark.parametrize("kind, same_day", [("purchases", "2026-06-01"), ("sales", "2026-06-15")])
@@ -160,3 +185,27 @@ def test_historical_cash_read_can_page_without_writes(client, db):
     assert first["total"] == second["total"] == 21
     assert [len(first["items"]), len(second["items"])] == [20, 1]
     assert len({row["id"] for row in [*first["items"], *second["items"]]}) == 21
+
+def test_same_dialog_key_cannot_rebook_after_original_is_reversed(client, db, setup):
+    payload, headers, _ = setup
+    facts = {
+        **_sale_receipt_input(client, setup),
+        "bank_account_id": payload["bank_account_id"],
+        "idempotency_key": "fund-transactions.receipt-intent.v1:" + uniq("lost-response"),
+    }
+    created = client.post("/api/receipts", json=facts, headers=headers)
+    assert created.status_code == 200, created.text
+    receipt_id = created.json()["entity_id"]
+    reverse = client.post(f"/api/receipts/{receipt_id}/reverse", headers=headers)
+    assert reverse.status_code == 200, reverse.text
+    before = _ledger(db)
+    retry = client.post("/api/receipts", json=facts, headers=headers)
+    assert retry.status_code == 409, retry.text
+    assert retry.json()["error"]["data"]["status"] == "reversed"
+    assert _ledger(db) == before
+
+    second = client.post("/api/receipts", json={
+        **facts, "idempotency_key": "fund-transactions.receipt-intent.v1:" + uniq("distinct-proved-receipt"),
+    }, headers=headers)
+    assert second.status_code == 200, second.text
+    assert second.json()["entity_id"] != receipt_id

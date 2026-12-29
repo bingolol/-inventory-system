@@ -79,7 +79,7 @@
       <el-alert v-if="uncertainReceipt" type="warning" :closable="false" show-icon
         title="没有收到收款结果，银行与原单可能已登记。可核对原次请求，不要另开窗口重复登记。" />
       <el-form class="fund-visual-form" :model="form" :rules="rules" ref="formRef" label-width="0"
-        :disabled="!!uncertainReceipt">
+        :disabled="submitting || !!uncertainReceipt">
         <FormGroup :title="`${mode==='receipt'?'收款':'付款'}信息`" :color="mode==='receipt'?'success':'danger'">
           <FormField :label="`${mode==='receipt'?'收款':'付款'}日期`" label-width="80px" prop="date"><el-date-picker v-model="form.date" type="date" value-format="YYYY-MM-DDTHH:mm:ss" style="width:100%;" /></FormField>
           <FormField :label="`${mode==='receipt'?'收款':'付款'}金额`" label-width="80px" prop="amount"><el-input v-model.number="form.amount" :readonly="mode==='payment' && form.entity_type==='tax'" /></FormField>
@@ -210,7 +210,7 @@ import { httpReadResource } from '../composables/readAdapters'
 import { decodePage } from '../composables/readResource'
 import { useBankAccounts } from '../composables/useBankAccounts'
 import { useEnumsStore } from '../stores/enums'
-import { handleError, isResultUnknown } from '../utils/errorHandler'
+import { handleError, isResultUnknown, parseError } from '../utils/errorHandler'
 import { nowLocal } from '../utils/date'
 import { useAccountStore } from '../stores/account'
 import { readAllPages } from '../composables/readAllPages'
@@ -460,6 +460,11 @@ const loadItems = async () => {
 // 分页状态统一走 usePagination：翻页/改页大小后自动重新加载，onSizeChange 会先重置页码
 const { page, pageSize, total, onCurrentChange, onSizeChange, resetPage, setTotal } = usePagination({ defaultPageSize: 20, onPageChange: loadItems })
 
+async function readPurchaseReferencePage(params) {
+  const purchasePageResponse = await ordersApi.getPurchases(params)
+  return { items: purchasePageResponse.items, total: purchasePageResponse.total }
+}
+
 const loadReferences = async () => {
   const version = ++refVersion
   const accountId = accountStore.currentAccountId
@@ -479,7 +484,7 @@ const loadReferences = async () => {
       purchaseReferences.value = []
       expenseReferences.value = []
       const [purchases, expenses] = await Promise.all([
-        readAllPages(ordersApi.getPurchases, { status: 'completed' }, isCurrent),
+        readAllPages(readPurchaseReferencePage, { status: 'completed' }, isCurrent),
         readAllPages(expensesApi.getExpenses, {}, isCurrent),
       ])
       if (!isCurrent()) return
@@ -613,8 +618,13 @@ async function createFundRecord(payload) {
     uncertainReceipt.value = null
     return result
   } catch (error) {
-    if (isResultUnknown(error) && error?.config && dialogVisible.value
-      && dialogAccountId === accountStore.currentAccountId && payload.idempotency_key === receiptRequestId.value) {
+    const sameDialog = dialogVisible.value && dialogAccountId === accountStore.currentAccountId
+      && payload.idempotency_key === receiptRequestId.value
+    if (sameDialog && parseError(error).data.status === 'reversed') {
+      uncertainReceipt.value = null
+      dialogVisible.value = false
+      loadItems()
+    } else if (sameDialog && error?.config && isResultUnknown(error)) {
       uncertainReceipt.value = payload
     }
     throw error
@@ -731,7 +741,8 @@ const openCreateDialog = () => {
   openCreate()
   uncertainReceipt.value = null
   dialogAccountId = accountStore.currentAccountId
-  receiptRequestId.value = mode.value === 'receipt' ? newRequestId() : ''
+  // This key never becomes a fresh write by retrying, even if the original has been reversed.
+  receiptRequestId.value = mode.value === 'receipt' ? `fund-transactions.receipt-intent.v1:${newRequestId()}` : ''
   paymentRequestId.value = newRequestId()
   customerFilter.value = null
   resetDeclarationStatus()

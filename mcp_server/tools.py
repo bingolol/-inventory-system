@@ -2351,7 +2351,9 @@ def _receipt_call_preserving_original_key(call, *args, **kwargs):
     try:
         return call(*args, **kwargs)
     except BusinessError as error:
-        if error.code != ErrorCode.DUPLICATE_ENTRY or error.data.get("field") == "bank_account_id":
+        if error.code != ErrorCode.DUPLICATE_ENTRY or (
+            error.data.get("field") == "bank_account_id" or error.data.get("status") == "reversed"
+        ):
             raise
         raise BusinessError(
             code=error.code,

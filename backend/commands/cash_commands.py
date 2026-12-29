@@ -690,9 +690,26 @@ def _resolve_payment_idempotency(db: Any, account_id: int, data: PaymentCreate):
         is_reversed=lambda row: payment_is_reversed(db, row))
 
 
+_FUND_RECEIPT_DIALOG_KEY_PREFIX = "key:fund-transactions.receipt-intent.v1:"
+
+
 def _resolve_receipt_idempotency(db: Any, account_id: int, data: ReceiptCreate):
+    key = _receipt_idempotency_key(data)
+    if key.startswith(_FUND_RECEIPT_DIALOG_KEY_PREFIX):
+        # A dialog key identifies one particular receipt, even after the receipt is reversed.
+        # Older key families keep their re-registration contract; the browser gives new facts a new key.
+        existing = idempotency.find_by_key(db, Receipt, account_id, key)
+        if existing is not None and receipt_is_reversed(db, existing):
+            _assert_receipt_replay_bank(existing, data)
+            raise BusinessError(
+                code=ErrorCode.DUPLICATE_ENTRY,
+                data={"field": "idempotency_key", "status": "reversed", "receipt_id": existing.id,
+                      "details": f"原收款 #{existing.id} 已冲红，本次核对没有新增收款。"},
+                ai_instruction="STOP_RETRYING. 原收款已冲红。核对原流水，不要用原登记重新记账。",
+            )
+        return existing, key
     return idempotency.resolve_key_family(
-        db, Receipt, account_id, _receipt_idempotency_key(data),
+        db, Receipt, account_id, key,
         is_reversed=lambda row: receipt_is_reversed(db, row))
 
 
