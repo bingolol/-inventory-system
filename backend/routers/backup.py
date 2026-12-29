@@ -1,16 +1,22 @@
 import os
+import re
 import sqlite3
 import shutil
 import zipfile
+from contextlib import closing
 from datetime import datetime
-from fastapi import APIRouter, Depends, Header, HTTPException
+from tempfile import TemporaryDirectory
+from threading import Lock
+from uuid import uuid4
+from pathlib import Path
+from fastapi import APIRouter, Depends, Header
 from fastapi.responses import FileResponse
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
-from database import get_db
+from database import SchemaMismatchError, get_db, verify_schema_matches_models
 from dependencies import get_user_from_token
 from enums import UserRole
 from errors import BusinessError, ErrorCode
-from pathlib import Path
 
 import workspace
 
@@ -43,81 +49,85 @@ def require_admin(authorization: str = Header("", alias="Authorization"),
     return user.username
 
 
+def _open_readonly(db_path):
+    return sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
+
+
 def _backup_db(db_path: str, backup_path: str):
-    """使用 SQLite 内置 backup API，保证在线一致性"""
-    src = sqlite3.connect(db_path)
-    dst = sqlite3.connect(backup_path)
-    src.backup(dst)
-    dst.close()
-    src.close()
+    """只读打开现有账库，源文件不存在时禁止自动新建。"""
+    with closing(_open_readonly(db_path)) as src, closing(sqlite3.connect(backup_path)) as dst:
+        src.backup(dst)
 
 
 def _verify_db(db_path: str) -> bool:
-    """验证备份文件完整性"""
-    conn = sqlite3.connect(db_path)
-    result = conn.execute("PRAGMA integrity_check").fetchone()
-    conn.close()
-    return result[0] == "ok"
+    """快照必须能通过正式启动时的表、列、视图和写保护检查。"""
+    engine = create_engine("sqlite://", creator=lambda: _open_readonly(db_path))
+    try:
+        with engine.connect() as connection:
+            if connection.exec_driver_sql("PRAGMA integrity_check").all() != [("ok",)]:
+                return False
+        verify_schema_matches_models(engine)
+        return True
+    except SchemaMismatchError:
+        return False
+    finally:
+        engine.dispose()
+
+
+# 兼容按周命名的历史备份。清理只识别本系统生成的压缩包。
+_BACKUP_NAME = re.compile(r"\d{4}-W\d{2}_(?:\d{6}|\d{8}_\d{6}_[a-f0-9]{32})\.zip")
+_publish_lock = Lock()
+
+
+def _archives():
+    return sorted(Path(BACKUP_ROOT).glob("*.zip"),
+                  key=lambda z: (z.stat().st_mtime_ns, z.name), reverse=True)
 
 
 @router.post("/hot")
 def hot_backup(operator: str = Depends(require_admin)):
-    """执行一次热备份：SQLite backup API + 图片 + PDF → zip"""
-    os.makedirs(BACKUP_ROOT, exist_ok=True)
-
-    now = datetime.now()
-    week_label = now.strftime("%Y-W%W_%H%M%S")  # 如 2026-W17_122800
-    backup_dir = os.path.join(BACKUP_ROOT, f"temp_{week_label}")
-    os.makedirs(backup_dir, exist_ok=True)
-
+    """快照与压缩包均在独立临时目录生成，校验完整后再发布。"""
     try:
-        # 1. SQLite backup API 导出数据库
-        db_backup = os.path.join(backup_dir, "inventory.db")
-        _backup_db(DB_PATH, db_backup)
+        root = Path(BACKUP_ROOT)
+        root.mkdir(parents=True, exist_ok=True)
+        label = datetime.now().strftime("%Y-W%W_%Y%m%d_%H%M%S")
+        target = root / f"{label}_{uuid4().hex}.zip"
+        with TemporaryDirectory(dir=root) as temp:
+            snapshot = Path(temp) / "snapshot"
+            snapshot.mkdir()
+            # 校验 SQLite 时可能产生临时日志，归档只取独立快照主文件。
+            db_backup = Path(temp) / "inventory.db"
+            _backup_db(DB_PATH, str(db_backup))
+            if not _verify_db(str(db_backup)):
+                raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message="备份验证失败，数据库完整性检查未通过")
+            for folder, name in ((UPLOADS_DIR, "uploads"), (PDFS_DIR, "pdfs")):
+                if os.path.exists(folder):
+                    shutil.copytree(folder, snapshot / name)
 
-        # 2. 验证完整性
-        if not _verify_db(db_backup):
-            shutil.rmtree(backup_dir, ignore_errors=True)
-            raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message="备份验证失败，数据库完整性检查未通过")
-
-        # 3. 复制图片
-        if os.path.exists(UPLOADS_DIR):
-            shutil.copytree(UPLOADS_DIR, os.path.join(backup_dir, "uploads"), dirs_exist_ok=True)
-
-        # 4. 复制 PDF
-        if os.path.exists(PDFS_DIR):
-            shutil.copytree(PDFS_DIR, os.path.join(backup_dir, "pdfs"), dirs_exist_ok=True)
-
-        # 5. 压缩成 zip
-        zip_path = os.path.join(BACKUP_ROOT, f"{week_label}.zip")
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for root, dirs, files in os.walk(backup_dir):
-                for f in files:
-                    file_path = os.path.join(root, f)
-                    arcname = os.path.relpath(file_path, backup_dir)
-                    zf.write(file_path, arcname)
-
-        # 6. 删除临时目录
-        shutil.rmtree(backup_dir, ignore_errors=True)
-
-        # 7. 清理旧备份（保留最近 MAX_BACKUPS 个）
-        zips = sorted(Path(BACKUP_ROOT).glob("*.zip"))
-        for old_zip in zips[:-MAX_BACKUPS]:
-            old_zip.unlink()
-
-        zip_size = os.path.getsize(zip_path) / 1024
+            staged = Path(temp) / "archive.zip"
+            with zipfile.ZipFile(staged, "x", zipfile.ZIP_DEFLATED) as archive:
+                archive.write(db_backup, "inventory.db")
+                for path in snapshot.rglob("*"):
+                    if path.is_file():
+                        archive.write(path, path.relative_to(snapshot))
+            with zipfile.ZipFile(staged) as archive:
+                if archive.testzip() is not None:
+                    raise zipfile.BadZipFile("备份内容校验未通过")
+            zip_size = staged.stat().st_size / 1024
+            with _publish_lock:
+                previous = [z for z in _archives() if _BACKUP_NAME.fullmatch(z.name)]
+                staged.replace(target)
+                for old_zip in previous[MAX_BACKUPS - 1:]:
+                    old_zip.unlink(missing_ok=True)
         return {
             "status": "ok",
-            "backup_file": f"{week_label}.zip",
+            "backup_file": target.name,
             "size_kb": round(zip_size, 1),
-            "message": f"热备份完成: {week_label}.zip ({zip_size:.1f}KB)"
+            "message": f"热备份完成: {target.name} ({zip_size:.1f}KB)"
         }
-
-    except HTTPException:
+    except BusinessError:
         raise
     except Exception:
-        shutil.rmtree(backup_dir, ignore_errors=True)
-        # 异常原文不进响应（Error-AP1），话术与 R2a 语义化出口同形状
         raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message="热备份失败")
 
 
@@ -125,15 +135,16 @@ def hot_backup(operator: str = Depends(require_admin)):
 def list_backups(operator: str = Depends(require_admin)):
     """列出所有已有备份"""
     os.makedirs(BACKUP_ROOT, exist_ok=True)
-    zips = sorted(Path(BACKUP_ROOT).glob("*.zip"), reverse=True)
-    return [
-        {
-            "filename": z.name,
-            "size_kb": round(z.stat().st_size / 1024, 1),
-            "created_at": datetime.fromtimestamp(z.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
-        }
-        for z in zips
-    ]
+    with _publish_lock:
+        zips = _archives()
+        return [
+            {
+                "filename": z.name,
+                "size_kb": round(z.stat().st_size / 1024, 1),
+                "created_at": datetime.fromtimestamp(z.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            }
+            for z in zips
+        ]
 
 
 @router.get("/download/{filename}")
