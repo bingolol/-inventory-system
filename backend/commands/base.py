@@ -191,7 +191,19 @@ def _run_validation(cmd: Command, db: Any, contract) -> None:
         check.run(cmd, db)
 
 
-def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
+def _required_confirmation(cmd: Command):
+    """返回需要通过独立连接申请或消费的确认声明。"""
+    from .confirmation import confirmation_template, is_auto_confirmed
+
+    declaration = confirmation_template(cmd)
+    if declaration is None or is_auto_confirmed():
+        return None
+    if not declaration.require_all_operators and cmd.operator != "ai":
+        return None
+    return declaration
+
+
+def _assert_confirmed(cmd: Command, db: Any, declaration) -> None:
     """不可逆操作的确认闸：没确认就先落待确认记录并拦下。
 
     位置在月结闸门与校验之后、执行业务之前：先让入参和期间该报的错报完，
@@ -210,21 +222,9 @@ def _assert_confirmed(cmd: Command, db: Any, contract) -> None:
     'ai'），与 HTTP 中间件按 `X-Operator: ai` 判定的口径一致。
     """
     from .confirmation import (
-        ConfirmationRequired, PendingCommand, TOKEN_TTL, declaration_for,
-        is_auto_confirmed, new_token, pending_command_store, pending_summary,
+        ConfirmationRequired, PendingCommand, TOKEN_TTL, new_token, pending_command_store, pending_summary,
         serialize_command,
     )
-
-    declaration = declaration_for(cmd)
-    if declaration is None:
-        return
-
-    if not declaration.require_all_operators and (getattr(cmd, "operator", "") or "") != "ai":
-        return
-
-    # 测试与内部编排可在作用域内声明「用户已确认」；生产路径没有开关可开
-    if is_auto_confirmed():
-        return
 
     token = getattr(cmd, "confirm_token", None)
     if declaration.reuse_exact_pending:
@@ -294,18 +294,35 @@ def dispatch(cmd: Command, db: Any) -> Any:
     # 设置审计上下文（供 SQLAlchemy 事件监听器使用）
     from utils.audit import set_audit_context
     set_audit_context(db, account_id=cmd.account_id, operator=cmd.operator)
-    from uow import unit_of_work
+    from .confirmation import declaration_for
+    from uow import begin_immediate, unit_of_work
     with unit_of_work(db):
-        # 幂等重放优先于月结闸门：重试一笔已成功的写入不该因为期间后来月结而报错。
-        # 先短路再判闸门，闸门位置仍只在 dispatch 这一处，不后移到各 Handler。
-        replayed = cmd.replay_if_already_applied(db)
-        if replayed is not None:
-            return replayed
-        # 月结防线收在派发这一个 seam 上：HTTP、MCP、脚本都从这里过
-        _assert_period_open(cmd, db)
-        _run_validation(cmd, db, contract)
-        # 不可逆操作的确认闸：同样只挂在派发这一个 seam 上
-        _assert_confirmed(cmd, db, contract)
+        dated = cmd_type.business_date_field is not NO_BUSINESS_DATE
+        confirmation = _required_confirmation(cmd)
+        approved_summary = None
+        # 待确认记录使用独立连接。先只读预检，确认通过后在写锁内按最新数据
+        # 重做判定；确认只消费一次。无需确认的日期命令直接在写锁内检查。
+        while True:
+            if dated and confirmation is None:
+                begin_immediate(db)
+            # 重试已成功的写入，即使期间后来月结仍返回原结果。
+            replayed = cmd.replay_if_already_applied(db)
+            if replayed is not None:
+                return replayed
+            _assert_period_open(cmd, db)
+            _run_validation(cmd, db, contract)
+            if confirmation is None:
+                if approved_summary is not None and declaration_for(cmd).summary != approved_summary:
+                    raise BusinessError(code=ErrorCode.CONFIRMATION_SUMMARY_CHANGED, data={"state": "approved"})
+                break
+            rendered = declaration_for(cmd)
+            _assert_confirmed(cmd, db, rendered)
+            if confirmation.reuse_exact_pending:
+                approved_summary = rendered.summary
+            if not dated:
+                break
+            confirmation = None
+
         result = handler_cls().handle(cmd, db)
         write_audit(cmd, db, contract, result)
         return result

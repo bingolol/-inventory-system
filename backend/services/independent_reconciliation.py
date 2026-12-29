@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -63,6 +64,7 @@ from errors import BusinessError, ErrorCode
 from models_finance import (
     AccountMove,
     AccountMoveLine,
+    AccountPartialReconcile,
     Ledger,
     LedgerAccount,
     PurchaseReturn,
@@ -76,6 +78,7 @@ from services.observation_period import (
     SKIP_KIND_READ_FAILURE,
     observation_brief,
 )
+from services.receivable_reconciliation_plan import BASIS_BUSINESS_DATE_FIFO, BASIS_LINKED_SALE_ORDER
 from services.receivable_status import invoice_linked_customer_sales
 from services.return_netting import effective_order_total
 from services.voucher_derivation import detect_cascade_order_keys, effective_originals
@@ -377,7 +380,77 @@ class _Context:
                 else:
                     self.originals_by_source[(move.source_type, move.source_id)].append(move)
 
+        self.cash_matches = self._cash_matches()
         self.cascade_order_keys = self._detect_cascade_orders()
+
+    def _confirmed_receipt_splits(self, multi: set) -> dict:
+        """只认正式补核销留下的逐行确认，同一方案必须包含指定原单和顺延行。"""
+        if not multi:
+            return {}
+        logs = self.db.query(models.OperationLog).filter_by(
+            account_id=self.account_id, operation="reconcile", entity_type=EntityType.RECEIPT.value,
+        ).filter(models.OperationLog.entity_id.in_(multi))
+        evidence = {}
+        for log in logs:
+            source = log.business_source
+            if not isinstance(source, dict) or source.get("source") != "receivable_reconciliation":
+                continue
+            try:
+                data = json.loads(log.detail)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(data, dict) or data.get("receipt_id") != log.entity_id:
+                continue
+            plan = data.get("plan_hash")
+            confirmation = data.get("confirmation")
+            if not isinstance(plan, str) or not plan or plan != source.get("plan_hash"):
+                continue
+            if not isinstance(confirmation, dict):
+                continue
+            if not all(confirmation.get(k) for k in ("confirmed_by", "confirmed_at", "evidence")):
+                continue
+            record_id = data.get("reconcile_record_id")
+            if isinstance(record_id, int):
+                evidence[record_id] = data
+        return evidence
+
+    def _cash_matches(self) -> dict:
+        """核销两端都须属于本账本、在截止日内且未被冲红。一次索引，避免逐笔查库。"""
+        matches = defaultdict(list)
+        if self.ledger_id is None or not (self.receipts or self.payments):
+            return matches
+        by_line = {
+            line.id: move
+            for move in self.ledger_moves
+            if not move.is_reversal and move.id not in self.reversed_ids
+            for line in self.lines_by_move[move.id]
+        }
+        links = self.db.query(
+            AccountPartialReconcile.id, AccountPartialReconcile.debit_move_id,
+            AccountPartialReconcile.credit_move_id, AccountPartialReconcile.amount_l2,
+        ).filter(AccountPartialReconcile.ledger_id == self.ledger_id)
+        receipt_links = defaultdict(list)
+        for ident, debit, credit, amount in links:
+            left, right = by_line.get(debit), by_line.get(credit)
+            if left is None or right is None:
+                continue
+            if left.source_type == EntityType.PAYMENT.value:
+                matches[debit].append((right, to_decimal(amount), None))
+            if right.source_type == EntityType.RECEIPT.value:
+                receipt_links[right.source_id].append((ident, debit, credit, left, to_decimal(amount)))
+
+        evidence = self._confirmed_receipt_splits({rid for rid, rows in receipt_links.items() if len(rows) > 1})
+        for rid, rows in receipt_links.items():
+            for ident, debit, credit, move, amount in rows:
+                log = evidence.get(ident)
+                confirmed = None
+                if (log and move.source_type == EntityType.SALE_ORDER.value
+                        and log.get("receipt_id") == rid and log.get("receipt_line_id") == credit
+                        and log.get("candidate_line_id") == debit and log.get("candidate_move_id") == move.id
+                        and log.get("sale_order_id") == move.source_id and log.get("amount") == str(amount)):
+                    confirmed = (log["plan_hash"], log.get("basis"))
+                matches[credit].append((move, amount, confirmed))
+        return matches
 
     def clear_object_results(self, section: str) -> None:
         """分项重算前清掉该分项上一轮的对象级结果，只保留最终采纳的一轮。"""
@@ -676,6 +749,7 @@ def _build_orders(ctx: _Context) -> dict:
         if has_ledger:
             expected_amount = to_decimal(order.total_price_l1) if active else _ZERO
             expected_partner_type = None
+            expected_partner_id = None
             if order_kind == EntityType.SALE_ORDER.value:
                 side_label = "应收借方"
                 code = ACCOUNTS_RECEIVABLE
@@ -690,6 +764,8 @@ def _build_orders(ctx: _Context) -> dict:
                 else:
                     side_label = "应付贷方"
                     code = ACCOUNTS_PAYABLE
+                    expected_partner_type = EntityType.SUPPLIER.value
+                    expected_partner_id = order.supplier_id
                 actual_value = ctx.effective_settlement(order_kind, order.id, code, "credit")
             voucher_item = _difference_item(
                 kind="money",
@@ -719,12 +795,30 @@ def _build_orders(ctx: _Context) -> dict:
             if voucher_item is not None:
                 items.append(voucher_item)
             if expected_partner_type is not None:
+                lines = ctx.effective_settlement_lines(order_kind, order.id, code, "credit")
                 wrong_partner = [
-                    line for line in ctx.effective_settlement_lines(order_kind, order.id, code, "credit")
+                    line for line in lines
                     if line.partner_type != expected_partner_type
+                    or (expected_partner_id is not None and line.partner_id != expected_partner_id)
                 ]
+                misplaced = sum((to_decimal(line.credit_l2) for line in wrong_partner), _ZERO)
                 if wrong_partner:
-                    expected_partner = _partner_label(expected_partner_type, None)
+                    outcome, reason = EVIDENCE_DIFFERENCE, "采购凭证的结算往来对象与原单不一致"
+                elif (actual_value != expected_amount or
+                      (active and expected_partner_type == EntityType.SUPPLIER.value
+                       and expected_partner_id is None)):
+                    outcome, reason = EVIDENCE_UNCOVERED, "有效金额或供应商依据不足以确认往来对象"
+                else:
+                    outcome, reason = EVIDENCE_MATCHED, "采购结算侧有效金额与往来对象均符合原单及状态"
+                ctx.record_object_result(
+                    section=SECTION_ORDERS, category="order_voucher_partner", source_document=doc,
+                    outcome=outcome, expected=expected_amount,
+                    actual=actual_value - misplaced if actual_value is not None else None,
+                    source_refs=_source_ref_dicts([key, (expected_partner_type, expected_partner_id)]),
+                    reason=reason, scope="逐单核对公司采购的供应商编号或个人垫付的往来类型及生效金额",
+                )
+                if wrong_partner:
+                    expected_partner = _partner_label(expected_partner_type, expected_partner_id)
                     actual_partners = "、".join(sorted({
                         _partner_label(line.partner_type, line.partner_id)
                         for line in wrong_partner
@@ -735,7 +829,7 @@ def _build_orders(ctx: _Context) -> dict:
                         category_label="单据生效凭证往来对象",
                         root_cause="order_voucher_partner_mismatch",
                         root_cause_label=(
-                            f"按{order_label}付款方式推导的结算往来对象，"
+                            f"按{order_label}原单及付款方式确定的结算往来对象，"
                             "与生效凭证分录挂的往来对象不一致"
                         ),
                         ledger=ctx.ledger_view,
@@ -746,7 +840,7 @@ def _build_orders(ctx: _Context) -> dict:
                             ctx.effective_originals(order_kind, order.id)),
                         expected_value=expected_partner,
                         actual_value=actual_partners,
-                        difference_amount=None,
+                        difference_amount=_format_money(misplaced),
                         direction=None,
                         basis=(
                             f"依据{order_label} {order_no} 付款方式"
@@ -1900,6 +1994,87 @@ def _check_bank_flow(ctx: _Context, *, doc, expected_type: str, expected_amount:
     ))
 
 
+def _check_settlement_target(ctx: _Context, items: list, *, order, cash, receipt: bool) -> None:
+    """比较指定单据与实际核销的对方凭证。未分配的预收、预付不推定为错单。"""
+    if ctx.ledger_id is None or to_decimal(cash.amount_l1) <= _ZERO:
+        return
+    if receipt:
+        doc = _receipt_doc(cash)
+        code, side = ACCOUNTS_RECEIVABLE, "credit"
+        order_kind, label = EntityType.SALE_ORDER.value, "销售单"
+        expected = to_decimal(cash.amount_l1)
+    else:
+        doc = _payment_doc(cash)
+        code, side = ACCOUNTS_PAYABLE, "debit"
+        order_kind, label = EntityType.PURCHASE_ORDER.value, "采购单"
+        expected = to_decimal(cash.amount_l1) + to_decimal(cash.withholding_tax_amount_l1)
+    cash_kind = doc["kind"]
+    target = (order_kind, order.id)
+    cash_moves = ctx.effective_originals(cash_kind, cash.id)
+    pairs = [(cash_kind, cash.id), target]
+    if receipt and cash.settled_entity_type == EntityType.INVOICE.value:
+        pairs.append((EntityType.INVOICE.value, cash.settled_entity_id))
+    refs = {move.id: move for move in cash_moves}
+    allocated = _ZERO
+    misplaced = _ZERO
+    wrong = set()
+    links = [
+        link for line in ctx.effective_settlement_lines(cash_kind, cash.id, code, side)
+        for link in ctx.cash_matches.get(line.id, ())
+    ]
+    plans = {
+        confirmation[0] for move, amount, confirmation in links
+        if confirmation and confirmation[1] == BASIS_LINKED_SALE_ORDER
+        and (move.source_type, move.source_id) == target
+    }
+    for move, amount, confirmation in links:
+        allocated += amount
+        refs[move.id] = move
+        source = (move.source_type, move.source_id)
+        pairs.append(source)
+        authorized = (confirmation and confirmation[0] in plans
+                      and confirmation[1] == BASIS_BUSINESS_DATE_FIFO)
+        if source != target and not authorized:
+            misplaced += amount
+            wrong.add(source)
+
+    scope = f"按本账本截止日内的生效凭证及核销行，逐笔比较指定{label}与实际核销来源"
+    if wrong:
+        outcome = EVIDENCE_DIFFERENCE
+        reason = f"{doc['kind_label']}指定的{label}与实际核销来源不一致"
+        actual = "、".join(sorted(
+            "凭证来源不完整" if not kind or ident is None else
+            f"{label} #{ident}" if kind == order_kind else f"凭证来源 {kind} #{ident}"
+            for kind, ident in wrong
+        ))
+        intended = f"{label} #{order.id}"
+        items.append(_independent_item(
+            section=SECTION_FUNDS, category="settlement_target",
+            category_label="收付款核销对象", root_cause="settlement_target_mismatch",
+            root_cause_label=reason, ledger=ctx.ledger_view, earliest_date=doc["date"],
+            source_document=doc, related_transactions=[],
+            related_vouchers=ctx.voucher_views(list(refs.values())),
+            expected_value=intended, actual_value=actual,
+            difference_amount=_format_money(misplaced), direction=None,
+            basis=(f"{doc['no']} 指定{intended}，其中 {_format_money(misplaced)} 元实际核销到"
+                   f"{actual}。按凭证分录与核销记录逐笔追溯，不按往来余额抵消。"),
+            handling_entry=_handling(doc["kind_label"], [
+                {"label": doc["route_label"], "route": doc["route"]},
+                {"label": "查看总账凭证", "route": "/finance/books"},
+            ]),
+        ))
+    elif allocated == expected:
+        outcome, reason = EVIDENCE_MATCHED, "全部核销金额均指向指定原单或同一方案逐笔确认的顺延订单"
+    else:
+        outcome, reason = EVIDENCE_UNCOVERED, "核销记录不足以确认整笔款项的对应关系"
+
+    ctx.record_object_result(
+        section=SECTION_FUNDS, category="settlement_target", source_document=doc,
+        outcome=outcome, expected=expected, actual=allocated - misplaced if allocated > _ZERO else None,
+        source_refs=_source_ref_dicts(pairs), reason=reason, scope=scope,
+    )
+
+
 def _build_funds(ctx: _Context) -> dict:
     items = []
     skipped = []
@@ -2289,7 +2464,7 @@ def _build_funds(ctx: _Context) -> dict:
             },
             "skipped": skipped,
             "checked_categories": [
-                "receipt_voucher", "receipt_bank_flow", "payment_voucher",
+                "settlement_target", "receipt_voucher", "receipt_bank_flow", "payment_voucher",
                 "payment_bank_flow", "cash_flow_voucher", "bank_account_balance",
                 "gl_bank_balance", "gl_cash_balance", "sale_order_payment_status",
                 "gl_receivable_balance", "receivable_by_customer",
@@ -2690,6 +2865,8 @@ def _check_receivables(ctx: _Context, items: list, skipped: list) -> None:
         order_receipts = (
             receipts_by_order.get(order.id, []) + invoice_linked_by_order.get(order.id, [])
         )
+        for receipt in order_receipts:
+            _check_settlement_target(ctx, items, order=order, cash=receipt, receipt=True)
         net_received = sum(
             (to_decimal(r.amount_l1) for r in order_receipts), _ZERO)
         doc = _order_doc(
@@ -3029,6 +3206,8 @@ def _check_payables(ctx: _Context, items: list, skipped: list) -> None:
             p for p in payments_by_order.get(order.id, [])
             if p.payment_type == PAYMENT_TYPE_PURCHASE
         ]
+        for payment in order_payments:
+            _check_settlement_target(ctx, items, order=order, cash=payment, receipt=False)
         paid = sum((to_decimal(p.amount_l1) for p in order_payments), _ZERO)
         doc = _order_doc(
             order, kind=EntityType.PURCHASE_ORDER.value, kind_label="采购单",
