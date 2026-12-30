@@ -654,6 +654,20 @@ class ReverseJournalHandler(CommandHandler):
                     data={"details": f"reversal_date 格式错误: {cmd.reversal_date}，应为 YYYY-MM-DD"},
                 )
 
+        if cmd.source_type in (EntityType.BANK_ENTRY.value, EntityType.RECEIPT.value,
+                                EntityType.PAYMENT.value):
+            from finance_integration import find_reversible_original_move
+            from services.accounting_periods import get_ledger
+            from services.bank_source import require_bank_voucher_reversal_evidence
+
+            ledger = get_ledger(db, cmd.account_id)
+            original = find_reversible_original_move(
+                db, ledger.id, cmd.source_type, cmd.source_id, force=cmd.force
+            ) if ledger is not None else None
+            require_bank_voucher_reversal_evidence(
+                db, cmd.account_id, cmd.source_type, cmd.source_id, original, reversal_date,
+            )
+
         move = reverse_journal(
             db, cmd.account_id, cmd.source_type, cmd.source_id,
             reversal_date=reversal_date, force=cmd.force,
@@ -681,9 +695,20 @@ class ReverseJournalHandler(CommandHandler):
 # 7. ReverseBankTransaction — 银行流水冲红命令
 # ═══════════════════════════════════════════════════════════
 
+def _reverse_bank_transaction_date(cmd, db):
+    from services.bank_source import get_bank_transaction, original_bank_move
+
+    tx = get_bank_transaction(db, cmd.account_id, cmd.bank_transaction_id)
+    if tx is None or tx.is_reversed:
+        return None  # already completed reversal can be read again
+    move = original_bank_move(db, tx)
+    return tx.transaction_date_l1, move.date_l1 if move is not None else None
+
+
 @dataclass
 class ReverseBankTransaction(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _reverse_bank_transaction_date
+    period_closed_action = "红冲银行流水"
     """银行流水冲红命令
 
     包装 reversal_ops.reverse_bank_transaction 为统一 Command 入口。
@@ -708,6 +733,14 @@ class ReverseBankTransactionHandler(CommandHandler):
                 code=ErrorCode.CASH_FLOW_NOT_FOUND,
                 data={"transaction_id": cmd.bank_transaction_id},
             )
+
+        from services.bank_source import has_business_source, reject_linked
+        if tx.source_type == EntityType.REVERSAL.value:
+            raise BusinessError(code=ErrorCode.BANK_TRANSACTION_REVERSED,
+                                message="冲红镜像流水不能再次冲红，请核对原流水及业务单据。",
+                                data={"bank_transaction_id": tx.id})
+        if has_business_source(db, tx):
+            reject_linked(tx)
 
         if getattr(tx, "is_reversed", False):
             # 幂等：重复冲红不报错、不再生成第二条镜像流水

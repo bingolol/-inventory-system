@@ -27,6 +27,8 @@ from schemas import (
     UnallocatedRepaymentCreate,
 )
 from services.personal_advance_link import link_existing_payment
+from services.bank_source import (active_repayment, assert_unreversed, get_bank_transaction,
+                                  has_business_source, original_bank_move, reject_linked)
 from services.payable_status import recalculate_payment_status
 from source_ref import SourceRef
 from utils import _d, Q2
@@ -401,7 +403,7 @@ def replay_personal_advance_repayment(db, account_id, advance_id, data):
 
 @dataclass
 class RepayPersonalAdvance(Command):
-    business_date_field = NO_BUSINESS_DATE  # 保持原期间口径，本批只限制新偿还资金来源并保护已给号的重试
+    business_date_field = "data.repayment_date"  # 直接偿还生成新银行流水、凭证；幂等重放早于闸门
     advance_id: int = 0
     data: Optional[PersonalAdvanceRepaymentCreate] = None
 
@@ -661,9 +663,27 @@ class ReversePersonalAdvanceHandler(CommandHandler):
 # 4. ReversePersonalAdvanceRepayment — 红冲单笔偿还
 # ═══════════════════════════════════════════════════════════
 
+def _repayment_reverse_date(cmd, db):
+    repayment = db.query(PersonalAdvanceRepayment).filter_by(
+        account_id=cmd.account_id, id=cmd.repayment_id).first()
+    if repayment is None:
+        return None
+    tx = get_bank_transaction(db, cmd.account_id, repayment.bank_transaction_id)
+    from finance_integration import find_reversible_original_move
+    from services.accounting_periods import get_ledger
+
+    ledger = get_ledger(db, cmd.account_id)
+    move = find_reversible_original_move(
+        db, ledger.id, EntityType.PERSONAL_ADVANCE_REPAY.value, repayment.id
+    ) if ledger is not None else None
+    return (repayment.repayment_date_l1, tx.transaction_date_l1 if tx is not None else None,
+            move.date_l1 if move is not None else None)
+
+
 @dataclass
 class ReversePersonalAdvanceRepayment(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _repayment_reverse_date
+    period_closed_action = "红冲个人垫付偿还"
     advance_id: int = 0
     repayment_id: int = 0
 
@@ -778,9 +798,20 @@ def _unallocated_result(repayment, summary: str, ai_hint: str) -> dict:
     ).to_dict()
 
 
+def _unallocated_repayment_date(cmd, db):
+    tx = get_bank_transaction(db, cmd.account_id, cmd.data.bank_transaction_id) if cmd.data else None
+    if tx is None:
+        return None
+    existing = active_repayment(db, tx)
+    if existing is not None and existing.advance_id is None:
+        return None  # exact original association replay
+    return tx.transaction_date_l1
+
+
 @dataclass
 class CreateUnallocatedRepayment(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _unallocated_repayment_date
+    period_closed_action = "确认银行流水偿还凭证"
     """关联一条已登记的支出流水生成待分配偿还凭证（借 2241 / 贷 1002）。
 
     流水是已发生的银行事实：只补总账侧凭证，不新建 BankTransaction，也不回填流水的
@@ -821,21 +852,9 @@ class CreateUnallocatedRepaymentHandler(CommandHandler):
                 ai_hint="该流水已关联待分配偿还凭证，未重复记账、未新建银行支出。",
             )
 
-        if tx.source_type is not None:
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_ALREADY_LINKED,
-                data={"bank_transaction_id": tx_id},
-            )
-        # 流水表无 is_reversed 列：冲红以「存在指向本流水的镜像行」为判据（reversal_ops 同口径）
-        if db.query(models.BankTransaction.id).filter(
-            models.BankTransaction.account_id == account_id,
-            models.BankTransaction.source_type == EntityType.REVERSAL,
-            models.BankTransaction.source_id == tx_id,
-        ).first():
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_REVERSED,
-                data={"bank_transaction_id": tx_id},
-            )
+        assert_unreversed(db, tx)
+        if has_business_source(db, tx) or original_bank_move(db, tx):
+            reject_linked(tx)
         if tx.transaction_type != TransactionType.OUTFLOW:
             raise BusinessError(
                 code=ErrorCode.BANK_TRANSACTION_NOT_OUTFLOW,
@@ -888,7 +907,8 @@ class CreateUnallocatedRepaymentHandler(CommandHandler):
 
 @dataclass
 class ReverseUnallocatedRepayment(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _repayment_reverse_date
+    period_closed_action = "红冲待分配偿还凭证"
     """红冲待分配偿还凭证：只冲凭证，不镜像银行流水。
 
     银行钱确实出去了，撤销的只是「这笔支出是偿还垫付」这个账务认定；流水原样保留，
