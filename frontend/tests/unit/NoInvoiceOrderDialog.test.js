@@ -17,6 +17,8 @@ vi.mock('../../src/api/orders', () => ({
 import NoInvoiceOrderDialog from '../../src/components/NoInvoiceOrderDialog.vue'
 import { useEnumsStore } from '../../src/stores/enums'
 import { useAccountStore } from '../../src/stores/account'
+import { useAuthStore } from '../../src/stores/auth'
+import { noInvoiceAttemptScope } from '../../src/utils/noInvoiceAttempt'
 import {
   createIdempotencyKey,
   buildNoInvoiceSalePayload,
@@ -30,6 +32,11 @@ beforeEach(() => {
     payment_status: ['unpaid', 'pending', 'partial', 'paid'],
     no_invoice_sale_initial_payment_statuses: ['unpaid', 'pending'],
   } }
+  sessionStorage.clear()
+  const accounts = useAccountStore()
+  accounts.instanceId = 'instance-test-a'
+  accounts.currentAccountId = '1'
+  useAuthStore().username = 'test-admin'
   createNoInvoiceSale.mockReset()
   createNoInvoicePurchase.mockReset()
 })
@@ -40,7 +47,7 @@ const stubs = {
     emits: ['update:modelValue'],
     template: '<div><h3 class="dialog-title">{{ title }}</h3><slot /><slot name="footer" /></div>',
   },
-  'el-alert': { props: ['title'], template: '<div class="alert"><slot name="title" /><slot /></div>' },
+  'el-alert': { props: ['title'], template: '<div class="alert">{{ title }}<slot name="title" /><slot /></div>' },
   'el-form': { template: '<form><slot /></form>' },
   'el-form-item': { props: ['label'], template: '<div class="form-item"><slot /></div>' },
   'el-select': { props: ['modelValue'], template: '<div class="select"><slot /></div>' },
@@ -187,9 +194,68 @@ describe('NoInvoiceOrderDialog 幂等键', () => {
     expect(createNoInvoiceSale.mock.calls[0][0].idempotency_key).toBe(keyBefore)
     expect(wrapper.vm.idempotencyKey).toBe(keyBefore)
 
-    createNoInvoiceSale.mockResolvedValueOnce(okResponse())
     await wrapper.vm.submit()
+    expect(createNoInvoiceSale).toHaveBeenCalledTimes(1)
+    createNoInvoiceSale.mockResolvedValueOnce(okResponse())
+    await wrapper.vm.retryOriginal()
+    expect(createNoInvoiceSale.mock.calls[1][0]).toEqual(createNoInvoiceSale.mock.calls[0][0])
     expect(createNoInvoiceSale.mock.calls[1][0].idempotency_key).toBe(keyBefore)
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('5xx 不清原次，重建界面后只能按同账号、实例、账本、入口核对', async () => {
+    createNoInvoiceSale.mockRejectedValueOnce({ response: { status: 500, data: { error: { code: 'VALIDATION_ERROR' } } } })
+    const initial = mountDialog()
+    fillSaleRow(initial)
+    await initial.vm.submit()
+    const [original, bindings] = createNoInvoiceSale.mock.calls[0]
+    initial.unmount()
+
+    const restored = mountDialog()
+    expect(restored.get('[data-testid="no-invoice-recovery"]').text()).toContain('明确结果')
+    expect(restored.find('form').exists()).toBe(false)
+    const accounts = useAccountStore()
+    accounts.currentAccountId = '2'
+    await restored.vm.$nextTick()
+    expect(restored.find('[data-testid="no-invoice-recovery"]').exists()).toBe(false)
+    await restored.vm.retryOriginal()
+    expect(createNoInvoiceSale).toHaveBeenCalledTimes(1)
+    accounts.currentAccountId = '1'
+    accounts.instanceId = 'instance-test-b'
+    await restored.vm.$nextTick()
+    expect(restored.find('[data-testid="no-invoice-recovery"]').exists()).toBe(false)
+    accounts.instanceId = 'instance-test-a'
+    useAuthStore().username = 'another-user'
+    await restored.vm.$nextTick()
+    expect(restored.find('[data-testid="no-invoice-recovery"]').exists()).toBe(false)
+    const purchase = mountDialog({ orderType: 'purchase' })
+    expect(purchase.find('[data-testid="no-invoice-recovery"]').exists()).toBe(false)
+    useAuthStore().username = 'test-admin'
+    await restored.vm.$nextTick()
+    expect(restored.find('[data-testid="no-invoice-recovery"]').exists()).toBe(true)
+    expect(purchase.find('[data-testid="no-invoice-recovery"]').exists()).toBe(false)
+    createNoInvoiceSale.mockResolvedValueOnce(okResponse({ idempotent_replay: true }))
+    await restored.vm.retryOriginal()
+    expect(createNoInvoiceSale.mock.calls[1]).toEqual([original, bindings])
+    expect(bindings).toEqual({
+      _boundInstanceId: 'instance-test-a', _boundAccountId: '1', _boundNoInvoiceUsername: 'test-admin',
+    })
+  })
+
+  it('首次明确拒绝允许纠正；原次结果存不住时不能发写入请求', async () => {
+    const wrapper = mountDialog()
+    fillSaleRow(wrapper)
+    createNoInvoiceSale.mockRejectedValueOnce({ response: {
+      status: 422, data: { error: { code: 'VALIDATION_ERROR', message: '原请求未登记' } },
+    } })
+    await wrapper.vm.submit()
+    expect(sessionStorage.length).toBe(0)
+    expect(wrapper.find('form').exists()).toBe(true)
+    const slot = noInvoiceAttemptScope('instance-test-a', '1', 'sale', 'test-admin').key
+    sessionStorage.setItem(slot, 'broken persisted attempt')
+    await wrapper.vm.submit()
+    expect(createNoInvoiceSale).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('无法安全保存或恢复')
   })
 
   it('提交成功后换新键，避免下一次误用旧键建单', async () => {

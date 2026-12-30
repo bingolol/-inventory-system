@@ -190,3 +190,30 @@ describe('软件连接与账本选择', () => {
     expect(requests.filter(request => request.method === 'post')).toHaveLength(0)
   })
 })
+
+describe('无票单原次请求的身份绑定', () => {
+  it('页面准备后服务实例切换，不实际发送旧无票单', async () => {
+    await api.get('/accounts')
+    useAuthStore().username = '同一个用户'
+    useAccountStore().setCurrentAccount(11)
+    _resetIdentityCacheForTests()
+    axios.defaults.adapter = async config => ({
+      status: 200, config, headers: {},
+      data: { status: 'ok', identity: { ...identity, instance_id: 'c'.repeat(64) } },
+    })
+    await expect(api.post('/sales/no-invoice', { idempotency_key: 'old-key' }, {
+      _boundInstanceId: identity.instance_id, _boundAccountId: '11', _boundNoInvoiceUsername: '同一个用户',
+    })).rejects.toThrow('原请求所属实例已切换')
+    expect(requests.some(r => r.url === '/sales/no-invoice')).toBe(false)
+  })
+
+  it('登录人变化且仍能操作同一账本，不实际发送旧无票单', async () => {
+    await api.get('/accounts')
+    useAuthStore().username = '另一位用户'
+    useAccountStore().setCurrentAccount(11)
+    await expect(api.post('/purchases/no-invoice', { idempotency_key: 'old-key' }, {
+      _boundInstanceId: identity.instance_id, _boundAccountId: '11', _boundNoInvoiceUsername: '原登录人',
+    })).rejects.toThrow('原请求所属登入账号已切换')
+    expect(requests.some(r => r.url === '/purchases/no-invoice')).toBe(false)
+  })
+})
