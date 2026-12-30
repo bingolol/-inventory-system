@@ -30,7 +30,14 @@ from enums import OrderCancelCashHandling, OrderStatus, OrderType
 from operation_result import OperationResult, EntityType, OperationType
 from services.receivable_status import snapshot_for_order
 
+import models
+from routers.no_invoice_attempts import build_no_invoice_attempt_router
+
 router = APIRouter()
+router.include_router(build_no_invoice_attempt_router(
+    entry="sale", command=CreateNoInvoiceSale, schema=schemas.NoInvoiceSaleCreate,
+    order_model=models.SaleOrder, audit_rejection=audit_rejected_no_invoice_sale,
+))
 
 
 def _build_sale_out(db, order, invoiced: bool = False, remaining_receivable=None):

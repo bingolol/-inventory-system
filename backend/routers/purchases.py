@@ -24,7 +24,14 @@ from enums import (
 from operation_result import OperationResult, EntityType, OperationType
 from crud.invoice_linkage import has_invoice as linkage_has_invoice, bulk_has_invoice
 
+import models
+from routers.no_invoice_attempts import build_no_invoice_attempt_router
+
 router = APIRouter()
+router.include_router(build_no_invoice_attempt_router(
+    entry="purchase", command=CreateNoInvoicePurchase, schema=schemas.NoInvoicePurchaseCreate,
+    order_model=models.PurchaseOrder, audit_rejection=audit_rejected_no_invoice,
+))
 
 
 def _build_purchase_out(db, order, invoiced: bool = False):
