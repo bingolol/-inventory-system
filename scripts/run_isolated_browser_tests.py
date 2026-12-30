@@ -32,7 +32,8 @@ KEEP_ALIVE_TIMEOUT_SECONDS = 75
 E2E_MODULES = [
     ('基础数据', ['products.spec', 'inventory.spec', 'suppliers.spec', 'customers.spec']),
     ('业务单据', ['purchases.spec', 'sales.spec', 'sale-edit.spec', 'invoices.spec',
-                  'desktop-invoice-expense-decisions.spec', 'desktop-order-decision-density.spec']),
+                  'desktop-invoice-expense-decisions.spec', 'desktop-order-decision-density.spec',
+                  'no-invoice-recovery.spec', 'no-invoice-persistent-restart.spec']),
     ('资金费用', ['expenses.spec', 'cashflow.spec', 'bank-transactions.spec',
                   'bank-reconciliation-read-states.spec', 'w4-named-confirmation.spec',
                   'audit-business-correctness.spec']),

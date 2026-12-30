@@ -107,6 +107,15 @@ def delete_account(db: Session, account_id: int, operator: str = "system") -> bo
     if not account:
         return False
 
+    # 原次在生成业务单之前即需恢复；不能因账本仍为空而孤立此记录。
+    from models_facts import PendingNoInvoiceAttempt
+
+    unresolved = db.query(PendingNoInvoiceAttempt).filter_by(
+        account_id=account_id, ledger_uid=account.ledger_uid).count()
+    if unresolved:
+        raise BusinessError(code=ErrorCode.ACCOUNT_HAS_BUSINESS_DATA,
+                            data={"count": unresolved, "label": "待核对无票原次"})
+
     # 检查各关联表是否还有数据
     # 注意：OperationLog 是元数据（delete_account 自身会写日志），必须放最后检查，
     # 否则会先于 BankAccount 等真实业务表触发，导致错误消息与实际阻塞原因不符。

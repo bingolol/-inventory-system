@@ -90,6 +90,9 @@ api.interceptors.request.use(async config => {
     accountStore.connectionError = failure.message || '连接核对失败，请检查启动的项目。'
     throw failure
   }
+    if (config._boundNoInvoiceUsername && config._boundNoInvoiceUsername !== useAuthStore().username) {
+    throw new Error('原请求所属登入账号已切换，本次请求已取消。')
+  }
   if (config._boundInstanceId && config._boundInstanceId !== identity.instance_id) {
     throw new Error('原请求所属实例已切换，本次请求已取消，请在正确实例重新操作。')
   }

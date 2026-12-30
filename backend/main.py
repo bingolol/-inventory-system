@@ -21,7 +21,7 @@ from instance_identity import get_runtime_identity
 from database import get_db, init_db, SchemaMismatchError
 from account_dep import get_operator
 from dependencies import get_user_from_token
-from uow import unit_of_work
+from uow import begin_immediate, unit_of_work
 import models, schemas, crud
 from image_utils import BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, generate_filename, save_image_file, delete_old_image
 from enums import ALL_ENUMS, ENUM_LABELS, FIELD_ENUM_ALIASES, UNIT_PRICE_VALID_VALUES_TEXT
@@ -863,6 +863,8 @@ def delete_account(account_id: int, db: Session = Depends(get_db),
                    _password_ok: None = Depends(_require_password_changed)):
     try:
         with unit_of_work(db):
+            # 删除与原次保留使用同一 SQLite 写锁；不能删掉检查时尚未入账的恢复原次。
+            begin_immediate(db)
             # 该账本仍被用户设为默认账本时禁止删除：否则 users.account_id 悬空，
             # 下次启动回填会给该用户补一条指向不存在账本的成员行，之后全部请求 403。
             in_use = db.query(models.User.id).filter(
