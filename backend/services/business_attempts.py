@@ -65,10 +65,27 @@ def source_scope(row,scope):
     if not all((row.instance_id,row.restore_epoch,row.session_uid,row.lifecycle_revision,
                 row.request_fingerprint,row.business_date)):
         return "unknown"
-    if (row.instance_id!=scope.instance_id or row.restore_epoch!=scope.restore_epoch
-            or row.lifecycle_revision!=scope.lifecycle_revision):
+    if row.instance_id!=scope.instance_id or row.restore_epoch!=scope.restore_epoch:
         return "unknown"
+    if type(row.lifecycle_revision) is not int or not 0<row.lifecycle_revision<=scope.lifecycle_revision:
+        return "unknown"
+    if row.lifecycle_revision<scope.lifecycle_revision:
+        # Same durable owner and restore generation, but the old write authority
+        # is no longer valid. Only explicitly reviewed control resolution is allowed.
+        return "lifecycle_changed"
     return "current" if row.session_uid==scope.session_uid else "session_changed"
+
+
+def review_fingerprint(row,scope):
+    if source_scope(row,scope)!="lifecycle_changed":
+        return row.request_fingerprint
+    # Do not let a confirmation displayed before disable/re-enable authorize a
+    # disposal in the new generation. Bind review to actual current authority.
+    facts=("resolve_stale_lifecycle_attempt",row.attempt_id,row.request_fingerprint,
+           row.lifecycle_revision,scope.account_id,scope.ledger_uid,scope.workspace_id,
+           scope.instance_id,scope.restore_epoch,scope.authenticated_user_id,
+           scope.session_uid,scope.lifecycle_revision,scope.membership_generation)
+    return hashlib.sha256(json.dumps(facts,separators=(",",":")).encode()).hexdigest()
 
 
 def child_spec(entry):
@@ -202,12 +219,33 @@ def verify_committed(db,scope,row):
     return result
 
 
+def require_unrecorded(db,scope,row):
+    """Prove that only the control row was prepared, never a real posting.
+
+    The original child and its voucher/stock/payment evidence commit atomically.
+    Check the actual keyed source *and* the successful parent audit; partial or
+    contradictory evidence is not a license to discard.
+    """
+    from models import OperationLog
+
+    stored_request(row)
+    if row.result_entity_id is not None or row.result_fingerprint is not None:
+        raise invalid("原次存在部分成功回执，不能当作未登记放弃")
+    if source_receipt(db,scope,row) is not None:
+        raise invalid("真实原单已经存在，不得以放弃未登记来清理")
+    if db.query(OperationLog.id).filter(
+            OperationLog.account_id==scope.account_id,
+            OperationLog.operation=="execute_business_attempt",
+            OperationLog.business_source["attempt_id"].as_string()==row.attempt_id).first():
+        raise invalid("已有成功原次审计，不得以放弃未登记来清理")
+
+
 def describe_attempt(db,scope,row):
     if row is None:return None
     state_scope=source_scope(row,scope)
     base={"attempt_id":row.attempt_id,"entry":row.entry,"scope_state":state_scope,
-          "requires_reauthorization":state_scope=="session_changed",
-          "review_fingerprint":row.request_fingerprint}
+          "requires_reauthorization":state_scope in ("session_changed","lifecycle_changed"),
+          "review_fingerprint":review_fingerprint(row,scope)}
     if row.result_order_id is not None:
         result=verify_committed(db,scope,row)
         return {**base,"state":"committed" if result[2] else "needs_review",
@@ -238,6 +276,15 @@ def describe_attempt(db,scope,row):
             review["items"]=[dict(item,product_name=products.get(item["product_id"]),
                                   original_quantity=original.get(item["product_id"])) for item in review.get("items",[])]
         review["reason"]=data.get("reason")
+    if state_scope=="lifecycle_changed":
+        try:
+            require_unrecorded(db,scope,row)
+        except BusinessError:
+            # A contradiction may require human reconciliation, never old execution.
+            return {**base,"state":"needs_review","review":review,
+                    "original_facts_available":True,"can_discard_not_recorded":False}
+        return {**base,"state":"reserved","review":review,
+                "original_facts_available":True,"can_discard_not_recorded":True}
     return {**base,"state":"reserved" if state_scope!="unknown" else "needs_review","review":review,
             "original_facts_available":state_scope!="unknown"}
 

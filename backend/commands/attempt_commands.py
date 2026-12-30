@@ -71,7 +71,15 @@ def _audit_execute(cmd,db,result):
 
 
 def _audit_resolve(cmd,db,result):
-    return _audit("resolve_business_attempt",cmd,result)
+    evidence=cmd.resolution_evidence
+    disposition=("明确放弃经核实未入账原次" if cmd.disposition=="discard_not_recorded"
+                 else "明确核对已登记原次")
+    detail=(f"{disposition} {cmd.attempt_id}；业务日期 {evidence['business_date']}；"
+            f"账套版本 {evidence['source_lifecycle_revision']}→{evidence['reviewed_lifecycle_revision']}；"
+            "保留真实原单与凭证")
+    return (AuditRecord("resolve_business_attempt","account",cmd.account_id,detail,
+                        business_source={"kind":"business_attempt_control","attempt_id":cmd.attempt_id,
+                                         "entry":cmd.entry,**evidence}),)
 
 
 def _prepare_plan(cmd,db,scope):
@@ -102,10 +110,15 @@ def _committed(cmd,db,scope):
     return _result(row,scope,db,replay=True)
 
 
-def _require_writable_attempt(cmd,scope,row):
+def _require_writable_attempt(cmd,scope,row,*,resolving=False):
     state=attempts.source_scope(row,scope)
     if state=="unknown":
         raise attempts.invalid("历史原次缺恢复代或明确请求摘要；只读待核，不自动重录或销毁")
+    if state=="lifecycle_changed":
+        if not resolving:
+            raise attempts.invalid("账套停启前原次的旧执行批准已失效，不能重试原次；请重新核对后处理控制记录")
+        if not (cmd.reconfirm_original and cmd.review_fingerprint==attempts.review_fingerprint(row,scope)):
+            raise attempts.invalid("账套生命周期已变化，请重新核对该原次，明确确认本次处理")
     if state=="session_changed" and not (
             cmd.reconfirm_original and cmd.review_fingerprint==row.request_fingerprint):
         raise attempts.invalid("会话已变化，请重新核对完整原次与摘要并明确重新授权，再沿用原键")
@@ -139,7 +152,7 @@ def _execute_plan(cmd,db,scope):
 
 def _resolve_plan(cmd,db,scope):
     row=attempts.load_slot(db,scope,cmd.entry,cmd.attempt_id)
-    _require_writable_attempt(cmd,scope,row)
+    _require_writable_attempt(cmd,scope,row,resolving=True)
     if cmd.disposition=="acknowledge_recorded":
         if row.result_order_id is None:
             raise attempts.invalid("原次尚未成功，不得当作已记账确认")
@@ -147,9 +160,7 @@ def _resolve_plan(cmd,db,scope):
         if not result[2] or result[3]["current"]["posting_status"]=="needs_review":
             raise attempts.invalid("原次回执当前待核，不得清理该控制记录")
     elif cmd.disposition=="discard_not_recorded":
-        attempts.stored_request(row)
-        if attempts.source_receipt(db,scope,row) is not None:
-            raise attempts.invalid("真实原单已经存在，不得以放弃未登记来清理")
+        attempts.require_unrecorded(db,scope,row)
     else:
         raise attempts.invalid("明确选择已核对的原次，或放弃确实未登记的原次")
     ref=_attempt_ref(row)
@@ -297,6 +308,7 @@ class ResolveBusinessAttempt(Command):
     disposition:str
     reconfirm_original:bool=False
     review_fingerprint:str=""
+    resolution_evidence:dict|None=None
     contract=CommandContract(validation=(ValidationCheck("真实原次处理类型",_validate),),
                              audit=_audit_resolve,impact=RESOLVE_IMPACT)
 
@@ -308,5 +320,18 @@ class _Resolve(CommandHandler):
         row=attempts.load_slot(db,scope,cmd.entry,cmd.attempt_id)
         # The same database facts were validated by the declared plan under the
         # serialized authorized write lock. Delete only the existing control row.
+        cmd.resolution_evidence={
+            "disposition":cmd.disposition,
+            "scope_state":attempts.source_scope(row,scope),
+            "source_user_id":row.user_id,
+            "request_key":row.request_key,
+            "request_fingerprint":row.request_fingerprint,
+            "business_date":str(row.business_date),
+            "source_lifecycle_revision":row.lifecycle_revision,
+            "reviewed_lifecycle_revision":scope.lifecycle_revision,
+            "result_order_id":row.result_order_id,
+            "result_entity_id":row.result_entity_id,
+            "unrecorded_verified":cmd.disposition=="discard_not_recorded",
+        }
         db.delete(row);db.flush()
         return {"resolved":True,"attempt_id":cmd.attempt_id}
