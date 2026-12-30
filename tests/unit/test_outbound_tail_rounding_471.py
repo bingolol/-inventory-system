@@ -124,3 +124,27 @@ def test_negative_book_value_outbound_rejected_without_move(db):
     assert db.query(StockMove).filter(StockMove.quantity_l1 < 0).count() == 0
     inv = db.query(Inventory).one()
     assert (inv.quantity_l4, Decimal(str(inv.total_value_l4))) == (2, Decimal("-0.01"))
+
+
+def test_actual_movement_amount_cannot_be_replaced_by_inconsistent_cache_average(db):
+    _seed(db, 2, Decimal("999.000000"), Decimal("20.01"))
+    db.commit()
+    with pytest.raises(BusinessError) as exc:
+        InventoryEngine(db).outbound(account_id=1,product_id=1,quantity=1,
+            source_type="sale_order",source_id=1,operator="user",
+            move_date=datetime(2026, 6, 20))
+    assert exc.value.code == ErrorCode.INVENTORY_COST_BASIS_INVALID
+    db.rollback()
+    assert db.query(StockMove).count() == 1
+    inv = db.query(Inventory).one()
+    assert (inv.quantity_l4, inv.total_value_l4, inv.average_cost_l4) == (
+        2, Decimal("20.01"), Decimal("999.000000"))
+
+
+def test_fractional_outbound_never_truncates_physical_integer_quantity(db):
+    product = _seed(db, 2, Decimal("10.005000"), Decimal("20.01"))
+    with pytest.raises(BusinessError) as exc:
+        InventoryEngine(db).prepare_outbound_cost(1, product, Decimal("0.5"))
+    assert exc.value.code == ErrorCode.INVENTORY_COST_BASIS_INVALID
+    assert db.query(StockMove).count() == 1
+    assert db.query(Inventory).one().quantity_l4 == 2

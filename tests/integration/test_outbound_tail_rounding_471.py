@@ -90,10 +90,17 @@ def test_tail_sale_partial_return_then_resell_keeps_total_cost(client, db):
         _sell(client, customer_id, product_id, [(1, "101.00")])
     tail_order_id = _sell(client, customer_id, product_id, [(3, "101.00")])
 
-    response = client.post(f"/api/sales/{tail_order_id}/return", headers=_h(), json={
-        "return_date": "2026-06-25", "reason": "部分退货",
-        "items": [{"product_id": product_id, "quantity": 1}],
-    })
+    path = f"/api/sales/{tail_order_id}/return"
+    facts = {"return_date": "2026-06-25", "reason": "部分退货",
+             "items": [{"product_id": product_id, "quantity": 1}]}
+    # Existing new architecture requires one stable actual-intent key. Preserve
+    # a negative check that the old unkeyed route cannot insert a return.
+    refused = client.post(path, headers=_h(), json=facts)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["data"]["field"] == "idempotency_key"
+    assert db.query(ReturnAllocation).filter_by(order_id=tail_order_id,product_id=product_id).count() == 0
+    body = {**facts, "idempotency_key": "tail-partial-" + uuid.uuid4().hex}
+    response = client.post(path, headers=_h(), json=body)
     assert response.status_code == 200, response.text
 
     db.expire_all()
