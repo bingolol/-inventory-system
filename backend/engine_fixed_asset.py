@@ -212,6 +212,7 @@ class FixedAssetEngine(BaseAssetEngine):
     def current_depreciation_basis(self, asset, as_of=None):
         """Actual depreciation chain and related posted journal, never card cache."""
         from rules.runtime_checks import require_fixed_asset_cache_matches
+        from domain.ledger_sign import signed_by_side
         from utils.period import period_end_date
         from datetime import date
         ledger_id = get_existing_ledger_id(self.db, self.account_id)
@@ -244,9 +245,9 @@ class FixedAssetEngine(BaseAssetEngine):
                 AccountMoveLine.move_id == move.id, LedgerAccount.ledger_id == ledger_id).all()
             if (len(lines) != len(move.line_ids) or not lines
                     or any(line.debit_l2 is None or line.credit_l2 is None for line,_ in lines)
-                    or sum(line.credit_l2-line.debit_l2 for line,account in lines
+                    or sum(signed_by_side(line.debit_l2,line.credit_l2,"credit_net") for line,account in lines
                            if account.code == self.contra_account_code) != row.amount_l2
-                    or sum(line.debit_l2-line.credit_l2 for line,_ in lines) != 0):
+                    or sum(signed_by_side(line.debit_l2,line.credit_l2,"net") for line,_ in lines) != 0):
                 raise bad()
             accumulated = row.accumulated_after_l2
         require_fixed_asset_cache_matches(asset, accumulated)
