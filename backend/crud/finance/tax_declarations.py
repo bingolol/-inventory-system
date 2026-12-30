@@ -20,6 +20,9 @@ from accounting_engine import AccountingEngine
 from policy.entity_profile import load_account_with_profile, load_profile, build_profile
 from services.taxpayer_history import resolve_identity_for_period_by_account
 from policy.policy_engine import calculate_income_tax as policy_income_tax
+from policy.taxpayer_context import vat_declaration_period_of, vat_filing_cycle_for_type
+from enums import VatFilingCycle
+from utils.period import month_period_of, next_month_start, quarter_period_of
 from policy.qualification import resolve_filing_qualification
 from policy.vat_facts import resolve_small_scale_vat_policy, validate_small_scale_invoice_rate
 from models_finance import (
@@ -78,7 +81,7 @@ def opening_vat_credit(snapshot, start):
     return max(credit, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
-def calculate_vat_segment(db, account, start, segment):
+def calculate_vat_segment(db, account, start, segment, *, threshold_basis_l1=None):
     """按所属段身份和起始日取留抵、选政策。申报单一属期传入整段汇总。"""
     from policy.policy_engine import calculate_vat
 
@@ -91,6 +94,8 @@ def calculate_vat_segment(db, account, start, segment):
         special_revenue_1pct=segment["special_revenue_1pct"],
         special_revenue_3pct=segment["special_revenue_3pct"],
         carry_forward_l1=carry, ref_date=start.date(),
+        filing_cycle=vat_filing_cycle_for_type(account, profile.vat_type),
+        threshold_basis_l1=threshold_basis_l1,
     )
     return carry, result
 
@@ -100,11 +105,50 @@ def vat_segments(db, account, agg):
     segments = []
     payable = Decimal("0")
     credit = Decimal("0")
+    from services.vat_periods import resolve_vat_period
+    monthly_seen = set()
+    quarterly_basis = {}
     for segment in agg["segments"]:
-        carry, result = calculate_vat_segment(db, account, segment["start"], segment)
-        payable += result.tax_payable
-        credit += carry
-        segments.append((segment, result))
+        profile = segment["profile"]
+        cycle = vat_filing_cycle_for_type(account, profile.vat_type)
+        # 季度展示是月报纳税人的三个月度口径合计；同月相邻相同身份只算一次，
+        # 原有一般纳税人/季度小规模不改变其既有汇总路径。
+        if (profile.vat_type == TaxpayerType.SMALL_SCALE
+                and cycle == VatFilingCycle.MONTHLY):
+            cursor = segment["start"]
+            end = segment["end_exclusive"]
+            parts = []
+            while cursor < end:
+                label = month_period_of(cursor.date())
+                resolved = resolve_vat_period(db, account.id, label, taxpayer_type=profile.vat_type)
+                boundary = min(end, datetime.combine(next_month_start(cursor.date()), datetime.min.time()))
+                if label not in monthly_seen:
+                    part = aggregate_vat_invoices(
+                        db, account.id, resolved["start_at"], resolved["end_at"],
+                        account=account, profile=profile)
+                    parts.extend(part["segments"])
+                    monthly_seen.add(label)
+                cursor = boundary
+        else:
+            parts = [segment]
+        for part in parts:
+            basis = None
+            if (profile.vat_type == TaxpayerType.SMALL_SCALE
+                    and cycle == VatFilingCycle.QUARTERLY):
+                label = quarter_period_of(part["start"].date())
+                resolved = resolve_vat_period(db, account.id, label, taxpayer_type=profile.vat_type)
+                if (part["start"], part["end_exclusive"]) != (resolved["start_at"], resolved["end_at"]):
+                    if label not in quarterly_basis:
+                        full = aggregate_vat_invoices(
+                            db, account.id, resolved["start_at"], resolved["end_at"],
+                            account=account, profile=profile)
+                        quarterly_basis[label] = full["output_total"]
+                    basis = quarterly_basis[label]
+            carry, result = calculate_vat_segment(db, account, part["start"], part,
+                                                  threshold_basis_l1=basis)
+            payable += result.tax_payable
+            credit += carry
+            segments.append((part, result))
     return payable, credit, segments
 
 
@@ -377,7 +421,8 @@ def resolve_declaration_periods(db: Session, account_id: int, period: str):
     income_period = month_period_to_quarter(period)
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     identity = resolve_identity_record(db, account, period_end_date(period))
-    vat_period = period if identity["taxpayer_type_l3"] == TaxpayerType.GENERAL else income_period
+    vat_period = vat_declaration_period_of(account, period_end_date(period),
+                                         taxpayer_type=identity["taxpayer_type_l3"])
     return vat_period, income_period
 
 

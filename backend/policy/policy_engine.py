@@ -12,6 +12,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
 
 from policy.vat_facts import resolve_small_scale_vat_policy
+from enums import VatFilingCycle
 from policy.income_tax_facts import load_income_tax_facts
 from policy.entity_profile import EntityProfile, refine_small_micro, small_micro_disqualifier
 from policy.qualification import (
@@ -81,6 +82,8 @@ def calculate_vat(
     special_revenue_3pct: Decimal = Decimal("0"),
     carry_forward_l1: Decimal = Decimal("0"),
     ref_date: Optional[date] = None,
+    filing_cycle: str = VatFilingCycle.QUARTERLY,
+    threshold_basis_l1: Optional[Decimal] = None,
 ) -> VATResult:
     total_revenue_l1 = _d(total_revenue_l1)
     input_tax_l1 = _d(input_tax_l1)
@@ -129,7 +132,10 @@ def calculate_vat(
             "total": str(total_revenue_l1),
         })
 
-    at_or_above = policy.is_at_or_above_threshold(total_revenue_l1)
+    # 月份展示属于季度申报小规模时，门槛来自完整实际申报期，金额仍是
+    # 所选窗口的交易贡献；实际申报、月度累计算税默认同一总额。
+    basis = total_revenue_l1 if threshold_basis_l1 is None else _d(threshold_basis_l1)
+    at_or_above = policy.is_at_or_above_threshold(basis, filing_cycle)
     ordinary_exempt = not at_or_above
     if ordinary_exempt:
         ordinary_tax = Decimal("0")
@@ -141,17 +147,18 @@ def calculate_vat(
     tax_payable = (ordinary_tax + special_tax_1pct + special_tax_3pct).quantize(Q2, rounding=ROUND_HALF_UP)
     tax_reduction = (tax_payable_gross - tax_payable).quantize(Q2, rounding=ROUND_HALF_UP)
 
-    boundary = policy.threshold_rule_text()
+    boundary = policy.threshold_rule_text(filing_cycle)
+    filing_unit = "月度" if filing_cycle == VatFilingCycle.MONTHLY else "季度"
     special_rule = policy.special_invoice_rule_text()
     reduced_pct = int(policy.reduced_rate * 100)
     if at_or_above:
         reduction_item = (
-            f"小规模纳税人{boundary}；本季度已达到起征点，全部销售额计税"
+            f"小规模纳税人{boundary}；本{filing_unit}已达到起征点，全部销售额计税"
             f"（符合条件减按 {reduced_pct}%）；{special_rule}"
         )
     else:
         reduction_item = (
-            f"小规模纳税人{boundary}；本季度未达到起征点，普票免征增值税；{special_rule}"
+            f"小规模纳税人{boundary}；本{filing_unit}未达到起征点，普票免征增值税；{special_rule}"
         )
 
     return VATResult(
@@ -163,7 +170,7 @@ def calculate_vat(
         reduction_item=reduction_item,
         reduction_amount=tax_reduction,
         policy_period=policy.key,
-        threshold_amount=policy.quarterly_threshold,
+        threshold_amount=policy.threshold_for_cycle(filing_cycle),
         threshold_inclusive=policy.exemption_includes_threshold,
         is_at_or_above_threshold=at_or_above,
         ordinary_tax=ordinary_tax,

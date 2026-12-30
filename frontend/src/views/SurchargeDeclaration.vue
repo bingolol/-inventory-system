@@ -7,6 +7,12 @@
       { label: '全部期间', value: tableData.length, color: 'primary' }
     ]" />
 
+    <el-alert v-if="legacyRows.length" title="旧申报原记录保留，属期或身份待核，不重新申报" type="warning" :closable="false">
+      <div v-for="row in legacyRows" :key="row.period">
+        {{ row.period }}（{{ row.period_start }} 至 {{ row.period_end }}）
+        原建议 {{ surchargeMoney(row.vat_suggested) }}，原实际 {{ surchargeMoney(row.vat_declared) }}
+      </div>
+    </el-alert>
     <el-card shadow="never">
       <template #header>
         <PageHeader title="附加税申报" description="按实际所属期与申报依据核对；系统测算不是已申报或已缴款。">
@@ -33,11 +39,12 @@
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag :type="row.status_tag" size="small">{{ row.status_label }}</el-tag>
+            <div v-if="row.status === 'cycle_conflict'">原属期：{{ row.cycle_conflict_periods.join('、') }}，请核对原始依据。</div>
           </template>
         </el-table-column>
         <el-table-column label="增值税（建议/实际）" width="170" align="right">
           <template #default="{ row }">
-            <template v-if="row.status !== 'pending'">
+            <template v-if="row.status !== 'pending' && row.status !== 'cycle_conflict'">
               <div>建议 {{ formatMoney(row.vat_suggested) }}</div>
               <div v-if="row.vat_declared != null">
                 实际 {{ formatMoney(row.vat_declared) }}
@@ -69,10 +76,13 @@
         </el-table-column>
         <el-table-column label="操作" width="240" align="center">
           <template #default="{ row }">
+            <template v-if="row.status !== 'cycle_conflict'">
             <el-button v-if="row.status === 'pending'" size="small" type="primary" plain @click="openVatDeclare(row)">申报增值税</el-button>
             <el-button v-else size="small" plain @click="openVatDeclare(row)">增值税订正</el-button>
             <el-button v-if="row.status === 'surcharge_declared'" size="small" plain @click="openEdit(row)">附加税订正</el-button>
             <el-button v-else size="small" type="primary" plain @click="openEdit(row)">录入附加税</el-button>
+            </template>
+            <span v-else>待核，不重新申报</span>
           </template>
         </el-table-column>
       </el-table>
@@ -208,6 +218,7 @@ function surchargeMoney(value) {
   return value == null ? '—' : formatMoney(value)
 }
 
+const legacyRows = computed(() => declared.value.filter(row => row.legacy_period === true))
 const pendingCount = computed(() => pending.value.filter(p => !p.surcharge_declared).length)
 const declaredCount = computed(() => pending.value.filter(p => p.surcharge_declared).length)
 
@@ -218,7 +229,8 @@ const tableData = computed(() => {
     const d = map[p.period]
     let status_tag = 'danger'
     let status_label = '待申报增值税'
-    if (p.status === 'vat_declared') { status_label = '待录入附加税'; status_tag = 'warning' }
+    if (p.status === 'cycle_conflict') { status_label = '周期待核'; status_tag = 'warning' }
+    else if (p.status === 'vat_declared') { status_label = '待录入附加税'; status_tag = 'warning' }
     else if (p.status === 'surcharge_declared') { status_label = '已申报'; status_tag = 'success' }
     else { status_label = '待申报增值税'; status_tag = 'danger' }
     // 增值税双轨：vat_suggested=系统建议，vat_declared=实际申报数。
@@ -232,6 +244,7 @@ const tableData = computed(() => {
       period: p.period,
       period_range: `${(p.period_start || '').slice(0, 10)} ~ ${(p.period_end || '').slice(0, 10)}`,
       status: p.status, status_label, status_tag,
+      cycle_conflict_periods: p.cycle_conflict_periods || [],
       vat_suggested,
       vat_declared,
       // 只有两个数都取到才给差额：缺一项算差额等于用 0 顶替未知

@@ -37,6 +37,30 @@ def _missing_change_fields(effective_date, basis) -> list[str]:
     return missing
 
 
+def _require_cycle_initial_only(db: Session, account, value: str | None) -> None:
+    """单列无生效日期历史，只允许无业务、无申报证据时明确建立配置。"""
+    if value is None or value == account.vat_filing_cycle_l3:
+        return
+    from models_finance import (AccountMove, AccountPeriod, Ledger,
+                                VATDeclaration, SurchargeDeclaration, TaxPaymentRegistration)
+    from models_tax_evidence import HistoricalTaxEvidence
+    ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
+    has_ledger_history = ledger is not None and (
+        db.query(AccountMove.id).filter(AccountMove.ledger_id == ledger.id).first()
+        or db.query(AccountPeriod.id).filter(AccountPeriod.ledger_id == ledger.id).first())
+    has_source_history = any(db.query(model.id).filter(model.account_id == account.id).first()
+                             for model in (models.Invoice, models.SaleOrder, models.PurchaseOrder,
+                                           models.Payment, models.OpeningBalance, VATDeclaration,
+                                           SurchargeDeclaration, TaxPaymentRegistration, HistoricalTaxEvidence))
+    if has_ledger_history or has_source_history:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "已有账务或税务历史；当前单列配置不能记录周期变更生效日。"
+                       "请核对税务机关确认证据，不允许覆盖历史周期。",
+            "field": "vat_filing_cycle",
+        })
+
+
+@writes(models.Account.vat_filing_cycle_l3)
 @writes(models.Account.urban_tax_rate_tier_l3)
 @writes(models.Account.employee_count_l3)
 @writes(models.Account.total_assets_l3)
@@ -87,6 +111,8 @@ def update_account_profile(db: Session, account_id: int, name: str,
                       "legal_values": list(legal_values),
                       "field": field},
             )
+
+    _require_cycle_initial_only(db, account, vat_filing_cycle)
 
     if taxpayer_type is not None and taxpayer_type != account.taxpayer_type_l3:
         missing = _missing_change_fields(effective_date, basis)

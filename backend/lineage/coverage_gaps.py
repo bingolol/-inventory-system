@@ -92,9 +92,6 @@ GAP_ROWS: tuple[GapRow, ...] = (
                     "经营所得征收方式是 L3 政策配置文本（deemed/audit/unset），"
                     "只在建账/账本设置写入、/api/accounts 回显；不是数值真相源，"
                     "不参与金额推导"),
-    _exit_not_truth("Account.vat_filing_cycle_l3",
-                    "增值税申报周期是 L3 政策配置文本（monthly/quarterly），"
-                    "只在建账/账本设置写入、/api/accounts 回显；不是数值真相源"),
     _exit_not_truth("Invoice.change_type_l1",
                     "变更类型是枚举文本，取值集合由 enums 管，不是数值真相源"
                     "（backend/commands/orders/_invoice.py UpdateInvoiceHandler）"),

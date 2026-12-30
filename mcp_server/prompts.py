@@ -83,6 +83,7 @@ def _load_context(account_id: int, ref_date: Optional[date] = None) -> dict:
                 "small_scale_threshold_inclusive": facts.small_scale_threshold_inclusive,
                 "small_scale_reduced_rate": str(facts.small_scale_reduced_rate),
                 "quarterly_exemption": str(facts.small_scale_quarterly_exemption),
+                "monthly_exemption": str(facts.small_scale_monthly_exemption),
                 "general_default_rate": str(facts.general_default_rate),
                 "policy_description": describe_small_scale_vat_policy(ref_date),
             }
@@ -404,7 +405,7 @@ def _guide_tax_declaration(ctx: dict, arguments: dict) -> dict:
 铁律:
 - 重复申报会被拒绝, 拒绝载荷列出旧值、新值与差额; 先把差异报给用户, 用户明确确认后才 force=True 覆盖
 - 发票是增值税数据真相源, 总账仅为镜像
-- 申报期间格式必须匹配该属期的纳税人身份 (小规模按季, 一般纳税人按月)
+- 申报期间格式必须匹配该属期的纳税人身份 (小规模按已核定月/季，一般纳税人按月)
 
 用户目标期间: {period or '未指定'}
 用户问题: {user_question or '无'}
@@ -456,7 +457,7 @@ def _guide_surcharge_declaration(ctx: dict, arguments: dict) -> dict:
 
 ## 期间格式
 
-- 小规模: YYYY-QQ (按季度, 如 2026-Q2)
+- 小规模: 按核定周期 YYYY-MM 或 YYYY-Qn
 - 一般纳税人: YYYY-MM (按月, 如 2026-06)
 
 ## 用户参数
@@ -531,7 +532,7 @@ PROMPT_TEMPLATES = [
         "name": "guide_tax_declaration",
         "description": (
             "税务申报引导 (VAT + 附加税): 月结→VAT 申报→附加税申报→税务核对。"
-            "根据纳税人类型自动确定期间格式 (小规模按季 / 一般纳税人按月)；"
+            "根据所属期申报状态和已核定周期确定期间格式 (小规模按已核定月/季 / 一般纳税人按月)；"
             "政策要点按 period 所属期取档, 缺 period 时不注入政策口径。"
         ),
         "arguments": [

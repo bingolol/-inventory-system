@@ -433,8 +433,33 @@ def _build_preview(db: Any, account_id: int, period: str,
         db, account_id, period, business=business)
     release_blockers = release["blockers"]
 
+    from services.vat_periods import conflicting_cycle_declarations, declaration_periods_for_window
+    from utils.period import period_bounds, next_month_start
+    from enums import ACCOUNT_KIND_INDIVIDUAL_BUSINESS, TaxpayerType
+    from models import Account
+    start, _ = period_bounds(period)
+    conflicts = conflicting_cycle_declarations(db, account_id, start, next_month_start(start))
+    cycle_blockers = [{
+        "code": "VALIDATION_ERROR",
+        "message": f"当前增值税申报周期与既存申报 {', '.join(conflicts)} 冲突；请核对原始依据",
+        "source": "services.vat_periods.conflicting_cycle_declarations",
+    }] if conflicts else []
+    account = db.get(Account, account_id)
+    if account is not None and account.type == ACCOUNT_KIND_INDIVIDUAL_BUSINESS and not conflicts:
+        from commands.tax_declaration_commands import compute_vat_declaration_facts
+        for item in declaration_periods_for_window(db, account_id, start, next_month_start(start)):
+            if item["taxpayer_type"] != TaxpayerType.SMALL_SCALE or item["is_quarter"]:
+                continue
+            try:
+                compute_vat_declaration_facts(db, account_id, item["period"], item)
+            except BusinessError as error:
+                cycle_blockers.append({
+                    "code": error.code.value,
+                    "message": error.message,
+                    "source": "services.vat_periods.check_monthly_exemption_history",
+                })
     blockers = (bank_blockers + tax_blockers + pnl_blockers + unclosed_blockers
-                + release_blockers)
+                + release_blockers + cycle_blockers)
     preview = {
         "period": period,
         "account_id": account_id,

@@ -161,6 +161,19 @@ def compute_vat_declaration_facts(db: Any, account_id: int, period: str,
         })
     carry_forward_l1, vat_result = calculate_vat_segment(db, account, period_start, agg)
 
+    # 已关期的月报旧账若减免凭证与月度实际税额不吻合，不把新的测算冒充历史已核实；
+    # 保留原账、原凭证和已有申报，要求先核定依据。未结的正常申报仍可先记录后月结。
+    from enums import TaxpayerType
+    if taxpayer_type == TaxpayerType.SMALL_SCALE and not resolved["is_quarter"]:
+        from policy.vat_facts import ordinary_exemption_transfer_amount, resolve_small_scale_vat_policy
+        from services.vat_periods import check_monthly_exemption_history
+        target = ordinary_exemption_transfer_amount(
+            resolve_small_scale_vat_policy(period_start.date()),
+            agg["ordinary_revenue"], agg["ordinary_tax_l1"],
+            ordinary_exempt=vat_result.ordinary_exempt)
+        check_monthly_exemption_history(db, account_id, period, period_start.date(),
+                                        period_end_exclusive.date(), target)
+
     # 2027 版新表：属期 ≥ 2027-01-01 时额外产出新表结构（含缺口清单）。
     # 旧表路径完全不变——新表结构是**附加**返回，不改动既有六列的语义。
     form_2027 = None
@@ -239,10 +252,11 @@ def prepare_vat_declaration(db: Any, account_id: int, period: str,
 
     重复且未要求覆盖时，拒绝载荷里带上旧快照与本次会写入的值的逐项差异。
     """
-    from services.vat_periods import resolve_vat_period
+    from services.vat_periods import resolve_vat_period, require_cycle_evidence
 
     resolved = resolve_vat_period(
         db, account_id, period, taxpayer_type=taxpayer_type or None)
+    require_cycle_evidence(db, account_id, resolved["period_start"], resolved["end_at"].date())
     existing = db.query(VATDeclaration).filter(
         VATDeclaration.account_id == account_id,
         VATDeclaration.period == period,
@@ -771,6 +785,8 @@ def prepare_surcharge_declaration(db: Any, account_id: int, period: str):
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"期间 {period} 的 VAT 尚未申报，请先提交 VAT 申报"},
         )
+    from services.vat_periods import require_cycle_evidence
+    require_cycle_evidence(db, account_id, vat_decl.period_start, vat_decl.period_end + timedelta(days=1))
     existing = db.query(SurchargeDeclaration).filter(
         SurchargeDeclaration.account_id == account_id,
         SurchargeDeclaration.period == period,

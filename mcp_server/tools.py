@@ -25,7 +25,7 @@ from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES,
                    PAYMENT_METHOD_VALUES, PAYMENT_RELATED_ENTITY_TYPES, PAYMENT_STATUS_VALUES,
                    PAYMENT_TAX_TYPE_VALUES,
                    PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
-                   PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES)
+                   PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES, VatFilingCycle)
 from domain.purchase_purpose import resolve_inventory_account_code
 from domain.line_tax import summary_tax_rate
 from finance_integration import (
@@ -34,10 +34,10 @@ from finance_integration import (
 )
 from operation_result import EntityType
 from policy.business_date import as_business_date
-from policy.surcharge_facts import (EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt,
+from policy.surcharge_facts import (edu_surcharge_threshold, is_edu_surcharge_exempt,
                                     load_surcharge_facts)
 from utils import Q2
-from utils.period import (month_period_to_quarter, parse_quarter,
+from utils.period import (parse_quarter,
                           quarter_start_date, validate_period)
 from utils.price import MONEY_TOLERANCE, line_amount_from
 
@@ -67,13 +67,12 @@ def _parse_date(d):
 
 
 def _validate_period_by_taxpayer(period: str, tool_name: str = "") -> str:
-    """校验 period 格式，并返回期间对应的申报类型。
+    """校验 period 格式并返回月/季节奏（旧工具内部辅助函数，不由格式推断身份）。
 
-    小规模按季度: YYYY-QQ (如 2026-Q2)
-    一般纳税人按月: YYYY-MM (如 2026-06)
+    月度 YYYY-MM；季度 YYYY-Qn。小规模按核定周期。
     月结 period 总是 YYYY-MM (与纳税人类型无关)
 
-    申报类型由期间格式决定：季度=小规模，月度=一般纳税人。
+    格式只表示节奏，不表示纳税人身份。
     历史期间的纳税人身份由命令层按属期画像校验，不读取当前账本类型。
     """
     if not period:
@@ -91,7 +90,7 @@ def _validate_period_by_taxpayer(period: str, tool_name: str = "") -> str:
                       and period[5:7].isdigit() and 1 <= int(period[5:7]) <= 12)
         if not is_quarterly and not is_monthly:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'{tool_name}: period 格式必须是 YYYY-QQ 或 YYYY-MM, 收到: {period}'})
-        return "small_scale" if is_quarterly else "general"
+        return VatFilingCycle.QUARTERLY if is_quarterly else VatFilingCycle.MONTHLY
     return ""
 
 
@@ -3348,8 +3347,8 @@ DECLARE_VAT = tool_spec.WriteTool(
     extra=lambda result, payload: {"period": payload["request"].period},
     hint=(
         "VAT 申报: 发票是销项税真相源 (BR-1, BR-27), 申报金额由系统按政策计算, 不是 agent 自己算。"
-        "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
-        "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
+        "小规模按确认的月/季全部销售额判断起征点: 2023—2025 年月10万/季30万(含本数)免征; "
+        "2026—2027 年未达到对应起征点免征、达到即全额计税; "
         "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
         "增值税申报覆盖前必须先把 dry_run 返回的 override 差异报给用户，用户确认后再传 force=True，"
         "由命令层冲红旧转账凭证并保留审计。"
@@ -3396,7 +3395,6 @@ def _declare_surcharge_prepare(arguments: dict) -> dict:
 
 def _calc_surcharge_suggested(db, aid, period: str) -> dict:
     """按已申报的 VAT 与账本画像算三项参考金额；缺真相源字段直接报缺，不补 0。"""
-    from models_finance import VATDeclaration
     from policy.entity_profile import load_profile
 
     if "Q" in period:
@@ -3408,35 +3406,31 @@ def _calc_surcharge_suggested(db, aid, period: str) -> dict:
     profile = load_profile(db, aid, ref_date=ref_date)
     from crud.finance import get_vat_declaration
     vat = get_vat_declaration(db, aid, period)
-    if vat.vat_payable_l1 is None:
+    # 使用原快照的真实属期与身份；不把月报小规模换算成季度并凭空读 0。
+    taxpayer_type = vat.taxpayer_type
+    cycle = VatFilingCycle.QUARTERLY if "-Q" in period else VatFilingCycle.MONTHLY
+    # 仅月报小规模采用真实申报应纳数优先，与现有实际附加税入账依据相同；没有
+    # 已核实数才使用系统建议值。既有一般/季度参考路径在本票保持兼容。
+    applied_actual = (taxpayer_type == "small_scale" and cycle == VatFilingCycle.MONTHLY
+                      and vat.declared_vat_l1 is not None)
+    base_value = vat.declared_vat_l1 if applied_actual else vat.vat_payable_l1
+    if base_value is None:
         raise BusinessError(
             code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
             data={"field": "vat_payable_l1", "field_label": "增值税应纳税额"},
         )
-    vat_payable_l1 = Decimal(str(vat.vat_payable_l1))
+    vat_payable_l1 = Decimal(str(base_value))
     if vat_payable_l1 <= 0:
         return {"urban": 0, "edu": 0, "local_edu": 0,
                 "vat_payable_l1": float(vat_payable_l1),
+                "base_source": "实际申报" if applied_actual else "系统建议",
                 "note": "VAT 应纳为 0 或负数 (留抵), 无附加税可计提。"}
-    taxpayer_type = profile.vat_type
-    q_periods = ([period] if "Q" in period else
-                 ([month_period_to_quarter(period)]
-                  if taxpayer_type == "small_scale" else [period]))
-    q_vats = db.query(VATDeclaration).filter(
-        VATDeclaration.account_id == aid,
-        VATDeclaration.period.in_(q_periods),
-    ).all()
-    for row in q_vats:
-        if row.total_revenue_l1 is None:
-            raise BusinessError(
-                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                data={"field": "total_revenue_l1", "field_label": "增值税申报销售额",
-                      "details": f"期间 {row.period} 的申报缺销售额"},
-            )
-    quarterly_revenue = sum(
-        (Decimal(str(row.total_revenue_l1)) for row in q_vats), Decimal("0"))
+    if vat.total_revenue_l1 is None:
+        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={
+            "field": "total_revenue_l1", "field_label": "增值税申报销售额"})
+    period_revenue = Decimal(str(vat.total_revenue_l1))
     edu_exempt = (taxpayer_type == "small_scale"
-                  and is_edu_surcharge_exempt(quarterly_revenue))
+                  and is_edu_surcharge_exempt(period_revenue, cycle))
     amounts = _surcharge_suggested_amounts(
         vat_payable_l1, ref_date, bool(profile.surcharge_halved_l3),
         edu_exempt, profile.urban_tax_rate_tier)
@@ -3445,9 +3439,14 @@ def _calc_surcharge_suggested(db, aid, period: str) -> dict:
         "edu": float(amounts["edu"]),
         "local_edu": float(amounts["local_edu"]),
         "vat_payable_l1": float(vat_payable_l1),
-        "quarterly_revenue": float(quarterly_revenue),
+        "quarterly_revenue": (float(period_revenue) if taxpayer_type != "small_scale"
+                              or cycle == VatFilingCycle.QUARTERLY else None),
+        "filing_period_revenue": float(period_revenue),
+        "filing_cycle": cycle,
+        "base_source": "实际申报" if applied_actual else "系统建议",
         "edu_exempt": edu_exempt,
-        "edu_exempt_threshold": float(EDU_SURCHARGE_QUARTERLY_EXEMPTION.value),
+        "edu_exempt_threshold": float(edu_surcharge_threshold(
+            cycle if taxpayer_type == "small_scale" else VatFilingCycle.QUARTERLY)),
         "surcharge_halved_l3": bool(profile.surcharge_halved_l3),
         "note": "公式参考值, 实际金额以税务局申报表为准。",
     }
@@ -4274,11 +4273,14 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             # 检查是否已申报 VAT
             issue_period = None
             if inv.issue_date_l1:
-                # 推算申报 period：身份→申报期频率唯一映射（小规模按季，其余按月）。
+                # 推算申报 period：历史身份及明确的核定申报周期。
                 # 直读 Account.taxpayer_type_l3 另写判断会被 G-36 拦截（审查 M7）。
                 from policy.taxpayer_context import vat_declaration_period_of
                 acc = db.query(models.Account).filter(models.Account.id == aid).first()
-                issue_period = vat_declaration_period_of(acc, inv.issue_date_l1)
+                from services.taxpayer_history import resolve_identity_record
+                identity = resolve_identity_record(db, acc, inv.issue_date_l1)
+                issue_period = vat_declaration_period_of(
+                    acc, inv.issue_date_l1, taxpayer_type=identity["taxpayer_type_l3"])
             if issue_period:
                 vat_decl = db.query(VATDeclaration).filter(
                     VATDeclaration.account_id == aid,
@@ -8192,7 +8194,7 @@ def _vat_input_schema() -> dict:
         VATDeclarationCreate,
         enum_sources={"taxpayer_type": VAT_FILING_TAXPAYER_TYPES},
         notes={
-            "period": "小规模 YYYY-Qn / 一般纳税人 YYYY-MM，按身份历史解析",
+            "period": "小规模按核定周期 YYYY-Qn 或 YYYY-MM；一般纳税人 YYYY-MM，按身份历史解析",
             "taxpayer_type": "可空；提供时用于校验与身份历史解析结果一致",
             "declared_vat_l1": "实际申报应缴数；不传保持为空，不用测算值顶替",
             "declared_at": "实际申报日期 YYYY-MM-DD；不传保持为空；给了带时区的时刻按北京时间取日期",
@@ -8986,12 +8988,12 @@ TOOL_TEMPLATES = [
         "description": (
             "用户说「申报增值税」「报税」「交 VAT」时用本 tool。"
             "申报金额由系统按政策计算 (发票是销项税真相源), 不是 agent 自己算。"
-            "期间格式: 小规模 YYYY-QQ (按季, 如 2026-Q2) / 一般纳税人 YYYY-MM (按月, 如 2026-06)。"
+            "期间格式: 依据申报状态与已核定的周期；小规模 YYYY-Qn 或 YYYY-MM，一般纳税人 YYYY-MM。"
             "重复申报会被拒绝，拒绝载荷的 changes 列出旧值/新值/差额，先把差异报给用户；"
             "用户明确确认后才可 force=True 覆盖重建（会删除旧快照并冲红该属期转出未交增值税凭证）。"
             "支持 dry_run 预演（返回 existing_declaration 与 override 差异）。"
-            "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
-            "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
+            "小规模按确认的月/季全部销售额判断起征点: 2023—2025 年月10万/季30万(含本数)免征; "
+            "2026—2027 年未达到对应起征点免征、达到即全额计税; "
             "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
         ),
         "inputSchema": _vat_input_schema(),
