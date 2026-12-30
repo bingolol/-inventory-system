@@ -256,8 +256,19 @@ class TestSaleCancelWithReturns:
         order_id, _ = api_create_sale(
             client, H, product_id, customer_id, qty=2,
             unit_price="100.00", tax_rate=0, business_date="2026-06-15")
-        resp = _return_sale(client, order_id, product_id, 1)
+        before_return = _snapshot(db)
+        invalid = _return_sale(client, order_id, product_id, 1, date="2026-06-09")
+        assert invalid.status_code == 422, invalid.text
+        error = invalid.json()["error"]
+        assert error["code"] == "VALIDATION_ERROR"
+        assert error["data"]["field"] == "return_date"
+        assert error["data"]["return_date"] == "2026-06-09"
+        assert error["data"]["original_business_date"] == "2026-06-15"
+        assert _snapshot(db) == before_return
+
+        resp = _return_sale(client, order_id, product_id, 1, date="2026-06-16")
         assert resp.status_code == 200, resp.text
+        assert db.query(models.SaleReturn).count() == before_return["sale_returns"] + 1
         before = _snapshot(db)
 
         error = _assert_error(
