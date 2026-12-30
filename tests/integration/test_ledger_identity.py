@@ -276,3 +276,27 @@ def test_real_mcp_session_rejects_stale_selection_and_reads_new_selected_book(cl
             assert (await call("list_products"))["products"] == []
 
     asyncio.run(run())
+
+
+def test_numeric_only_client_cannot_read_or_approve_even_a_valid_card(client):
+    book = _default(client)
+    token = "synthetic-numeric-only-read-approval"
+    summary = "synthetic current card detail"
+    pending_command_store.put(PendingCommand(
+        token=token, command_name="current test card", summary=summary,
+        account_id=book["id"], operator="ai", payload={"_ledger_uid": book["ledger_uid"]},
+    ))
+    headers = {"X-Account-ID": str(book["id"])}
+    for method, path in (
+        ("GET", "/api/products"),
+        ("GET", "/api/confirm/pending"),
+        ("GET", f"/api/confirm/{token}/status"),
+        ("POST", f"/api/confirm/{token}"),
+    ):
+        blocked = client.request(method, path, headers=headers, bind_ledger=False)
+        _error(blocked)
+        assert summary not in blocked.text
+    assert not pending_command_store.get(token).approved
+    valid = _scoped(client, "GET", f"/api/confirm/{token}/status", book)
+    assert valid.status_code == 200
+    assert valid.json()["status"] == "pending" and valid.json()["summary"] == summary

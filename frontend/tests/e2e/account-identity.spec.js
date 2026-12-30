@@ -56,7 +56,7 @@ test.describe('纳税人身份三态显示', () => {
     expect((await updated.json()).taxpayer_type).toBe('general');
 
     // 确认链不受影响：身份历史两条记录都可查且已确认
-    const identities = await page.request.get(`${runtime.backend_url}/api/accounts/${account.id}/taxpayer-identities`, { headers });
+    const identities = await page.request.get(`${runtime.backend_url}/api/accounts/${account.id}/taxpayer-identities`, { headers: scoped });
     expect(identities.status()).toBe(200);
     const records = await identities.json();
     expect(records).toHaveLength(2);
