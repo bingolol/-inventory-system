@@ -496,13 +496,16 @@ def test_original_evidence_import_remains_open_closed_posting_and_replay(client,
     recid = reconciled.json()["id"]
     from models_bank import ReconciliationItem
 
-    assert (
-        db.query(ReconciliationItem.id)
-        .filter_by(reconciliation_id=recid, action="generate_entry", resolved=False)
-        .first()
-    )
+    items=db.query(ReconciliationItem).filter_by(reconciliation_id=recid,resolved=False).all()
+    assert items and all(item.action is None and item.fee_kind is None for item in items)
+    for item in items:
+        if not item.item_type.startswith("bank_"):continue
+        confirmed=post(client,aid,f"/bank/reconciliation/{recid}/items/{item.id}/confirm-fee",
+            statement_line_id=item.source_ids[0],fee_kind="interest_income" if item.direction=="in" else "bank_fee",
+            basis="合成原件确切性质")
+        assert confirmed.status_code==409,confirmed.text
     generated = post(client, aid, f"/bank/reconciliation/{recid}/generate-entry")
-    assert generated.status_code == 409, generated.text
+    assert generated.status_code == 200 and generated.json()["generated"]==0, generated.text
     assert before == snapshot(client, db, aid, b)
 
     # New month remains writable and earlier closed month remains closed.

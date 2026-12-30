@@ -44,6 +44,7 @@
       </el-select>
       <el-button type="primary" :disabled="!writable || !bankAccounts.length || writeBusy" @click="showImportDialog">导入对账单</el-button>
       <el-button @click="handleReconcile" :disabled="!reconcileAllowed || writeBusy">执行对账</el-button>
+      <el-button v-if="canRevise" type="warning" :disabled="writeBusy" @click="handleRevise">更正重算（保留原表）</el-button>
       <el-button @click="handleGenerateEntry" :disabled="!canGenerate || writeBusy">生成补录凭证</el-button>
       <el-button type="success" @click="handleConfirm" :disabled="!canConfirm || writeBusy">确认调节表</el-button>
       <el-button size="small" :disabled="!writable || !selectedBank || writeBusy" @click="showBankEntryDialog">银行手续费/利息</el-button>
@@ -55,7 +56,7 @@
     <el-alert v-else-if="bankAccounts.length > 1 && !selectedBank" title="有多个银行账户，请明确选择要对账的账户；系统不会默认第一户" type="info" :closable="false" />
     <el-alert v-if="queryId('item') && (!selectedBank || !selectedStatementId)" title="待办的调节项目需先明确真实银行账户和原件，系统不会自动在其他账户查找" type="info" :closable="false" />
     <el-alert v-if="originalStatements.length && !authorityReady" data-testid="reconcile-authority-pending" title="后端未核实原件资格及该户账载事实，先核对，不得执行或猜选" type="warning" :closable="false" />
-    <el-alert v-else-if="snapshot?.raw.legacy_pending" data-testid="reconcile-legacy-pending" title="历史调节表缺确切的原件或该户账载依据，先核对，不能用全账余额冒充这一户" type="warning" :closable="false" />
+    <el-alert v-else-if="snapshot?.raw.legacy_pending" data-testid="reconcile-legacy-pending"  :title="snapshot.raw.reason_code === 'bank_book_source_changed' ? '账载已变化：请核对补录业务后明确更正重算，原调节表保留只读。' : '历史调节表缺确切的原件或该户账载依据，先核对，不能用全账余额冒充这一户'" type="warning" :closable="false" />
     <el-alert v-else-if="snapshot?.raw.requires_statement_selection && !selectedStatementId" data-testid="reconcile-choose-statement" title="有多个不同的合格原件，请明确选择本次对账依据；系统不会任取第一份" type="info" :closable="false" />
     <el-alert v-else-if="snapshot?.raw.book_balance_scope === 'unknown'" title="该银行账户的账载余额未核实，不能把总账1002或其他账户余额当作这户的余额" type="warning" :closable="false" />
     <el-alert v-else-if="snapshot?.raw.reason_code && !reconcileAllowed && !reconciliation?.id" :title="reasonLabel(snapshot.raw.reason_code)" type="warning" :closable="false" />
@@ -75,6 +76,7 @@
       <div class="bh"><span class="bt">调节表摘要</span><span v-if="reconciliation.statement_id">已保留原件 #{{ reconciliation.statement_id }}</span></div>
       <table class="tbl">
         <tr><th>项目</th><th>金额</th></tr>
+        <tr v-if="reconciliation.supersedes_id"><td>更正版本</td><td>保留原表 #{{reconciliation.supersedes_id}}；{{reconciliation.correction_reason}}</td></tr>
         <tr><td>银行对账单余额</td><td style="font-weight:600;">{{ amountText(reconciliation.statement_id ? reconciliation.statement_balance : null) }}</td></tr>
         <tr><td>{{ bookBalanceLabel }}</td><td style="font-weight:600;">{{ amountText(reconciliation.book_balance_scope === 'bank_account' ? reconciliation.book_balance : null) }}</td></tr>
         <tr><td>调整后银行余额</td><td>{{ amountText(reconciliation.statement_id && reconciliation.book_balance_scope === 'bank_account' ? reconciliation.adjusted_statement : null) }}</td></tr>
@@ -85,15 +87,32 @@
     <div v-if="!writeBusy && reconciliation?.items?.length" class="box">
       <div class="bh"><span class="bt">调节项目 ({{ reconciliation.items.length }})</span></div>
       <table class="tbl">
-        <tr><th>类型</th><th>金额</th><th>方向</th><th>状态</th><th>备注</th></tr>
+        <tr><th>类型</th><th>金额</th><th>方向</th><th>状态</th><th>原件与性质</th><th>备注</th></tr>
         <tr v-for="item in reconciliation.items" :key="item.id" :class="{ 'row-focus': item.id === highlightItemId }">
           <td>{{ item.item_type }}</td>
           <td style="font-weight:600;">¥{{ formatMoney(item.amount) }}</td>
           <td><span class="bg" :class="item.direction==='in'?'bs':'bd'">{{ item.direction==='in'?'加':'减' }}</span></td>
           <td><StatusTag :status="item.resolved?'resolved':'pending'" :color="item.resolved?'success':'warning'" :label="item.resolved?'已处理':'待处理'" /></td>
+          <td>
+            <div v-if="item.statement_line_id">原件行 #{{ item.statement_line_id }} · {{ item.statement_line_date }} · {{ item.statement_line_description || '无摘要' }}</div>
+            <div v-if="item.fee_kind">已人工确认 {{ item.fee_kind==='bank_fee'?'银行手续费':'银行利息' }}，依据：{{item.fee_basis}}</div>
+            <div v-else-if="item.legacy_fee_unverified">历史自动标记，不是已确认性质；{{item.generated_move_id ? "旧凭证 #"+item.generated_move_id+" 保留，需核对" : "须按原件重新人工确认"}}</div>
+            <div v-else-if="item.fee_suggestion">摘要提示：可能为{{item.fee_suggestion==='bank_fee'?'银行手续费':'银行利息'}}，不是入账依据。</div>
+            <el-button v-if="writable && validAuthority && item.can_confirm_fee" size="small" :disabled="writeBusy" @click="handleConfirmFee(item)">逐行确认{{item.direction==='out'?'银行手续费':'银行利息'}}</el-button>
+          </td>
           <td style="color:var(--text-secondary);">{{ item.notes||'-' }}</td>
         </tr>
       </table>
+    </div>
+
+    <div v-if="snapshot?.raw.history?.length" class="box" style="margin:16px 0">
+      <div class="bh"><span class="bt">调节表历史版本（只读）</span></div>
+      <details v-for="old in snapshot.raw.history" :key="old.id">
+        <summary>原表 #{{old.id}} · 原状态 {{old.status}} · 后续版本 #{{old.superseded_by_id}}</summary>
+        <div>原账载 {{amountText(old.book_balance)}} / 原对账单 {{amountText(old.statement_balance)}}，调节后 {{amountText(old.adjusted_book)}} / {{amountText(old.adjusted_statement)}}</div>
+        <div>原匹配：{{old.archived_matches?.map(m => '#'+m.line_id+' → '+(m.matched_tx_ids?.join(',')||'未匹配')).join('；')||'无明细'}}</div>
+        <div v-for="item in old.items" :key="item.id">原项 #{{item.id}} · {{item.item_type}} · ¥{{formatMoney(item.amount)}} · {{item.resolved?'已处理':'未处理'}}</div>
+      </details>
     </div>
 
     <el-dialog v-model="importDialogVisible" title="导入银行对账单" width="560px">
@@ -160,7 +179,7 @@
 import FlowGuidance from '../components/FlowGuidance.vue'
 import { ref, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import StatCards from '../components/StatCards.vue'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
@@ -281,6 +300,7 @@ const validAuthority = computed(() => authorityReady.value && selectedEligible.v
   rawFact.value.book_balance_scope === 'bank_account' && rawFact.value.legacy_pending !== true)
 const writable=computed(()=>accountStore.currentLedgerWritable)
 const reconcileAllowed = computed(() => writable.value && validAuthority.value && rawFact.value.can_reconcile === true)
+const canRevise = computed(() => writable.value && authorityReady.value && selectedEligible.value && Boolean(reconciliation.value?.id) && rawFact.value.can_revise === true)
 const canGenerate = computed(() => writable.value && validAuthority.value && Boolean(reconciliation.value?.id) && rawFact.value.can_generate === true)
 const canConfirm = computed(() => writable.value && validAuthority.value && Boolean(reconciliation.value?.id) && rawFact.value.can_confirm === true)
 const bookBalanceLabel = computed(() => reconciliation.value?.book_balance_scope === 'bank_account'
@@ -460,6 +480,32 @@ const handleReconcile = () => {
     current, request:()=>bankReconcileApi.reconcileBank(month,bank,statement,current.api), successText:'对账完成',
     verify:()=>reconciliation.value?.statement_id===statement && reconciliation.value?.bank_account_id===bank,
   })
+}
+const handleRevise = async () => {
+  if (!canRevise.value || writeBusy.value) return
+  const current=binding(), prev=reconciliation.value.id, key=readKey()
+  let reason
+  try {
+    const result=await ElMessageBox.prompt('说明账载为何变化或为何需要更正。原调节表及匹配证据将保留，不改动银行流水、凭证。', '明确更正调节表', {inputType:'textarea',inputValidator:v=>Boolean(v?.trim())||'请输入更正原因'})
+    reason=result.value.trim()
+  } catch { return }
+  if (key!==readKey() || current.key!==ledgerKey() || reconciliation.value?.id!==prev || !canRevise.value) return
+  return writeThenRead({current,request:()=>bankReconcileApi.reviseReconciliation(prev,reason,current.api),
+    successText:'已生成更正版本，原表历史留存',verify:()=>reconciliation.value?.supersedes_id===prev})
+}
+const handleConfirmFee = async item => {
+  if (!writable.value || !validAuthority.value || !item.can_confirm_fee || writeBusy.value) return
+  const current=binding(), key=readKey(), id=reconciliation.value.id, itemId=item.id, lineId=item.statement_line_id
+  const kind=item.direction==='out'?'bank_fee':'interest_income'
+  let basis
+  try {
+    const result=await ElMessageBox.prompt(`核对银行原件行 #${lineId}（${item.statement_line_date} / ¥${formatMoney(item.amount)} / ${item.statement_line_description||'无摘要'}）。只有明确是银行自身手续费或结息才确认；普通消费、物业费不得确认。请输入原件证据（不能只凭摘要关键词）。`,'人工逐行确认性质',{inputType:'textarea',inputValidator:v=>Boolean(v?.trim())||'请输入实际核实依据'})
+    basis=result.value.trim()
+  } catch {return}
+  if (key!==readKey() || current.key!==ledgerKey() || reconciliation.value?.id!==id
+      || !reconciliation.value?.items?.some(i=>i.id===itemId && i.statement_line_id===lineId && i.can_confirm_fee)) return
+  return writeThenRead({current,request:()=>bankReconcileApi.confirmReconciliationFee(id,itemId,{statement_line_id:lineId,fee_kind:kind,basis},current.api),
+    successText:'原件性质已人工确认，尚未入账',verify:()=>reconciliation.value?.items?.some(i=>i.id===itemId&&i.fee_kind===kind)})
 }
 const handleGenerateEntry = () => {
   if (!canGenerate.value || writeBusy.value) return

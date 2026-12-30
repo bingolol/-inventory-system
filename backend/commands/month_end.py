@@ -48,6 +48,7 @@ def read_bank_reconciliation_status(db: Any, account_id: int, period: str) -> di
     import models_bank
     from enums import BankReconciliationState
     from commands.bank_reconcile import assert_reconciliation_source_current
+    from engine_bank_reconcile import active_reconciliations
 
     bank_accounts = db.query(models.BankAccount).filter(
         models.BankAccount.account_id == account_id,
@@ -58,13 +59,10 @@ def read_bank_reconciliation_status(db: Any, account_id: int, period: str) -> di
     unconfirmed_count = 0
     started_count = 0
     for ba in bank_accounts:
-        rec = db.query(models_bank.BankReconciliation).filter(
-            models_bank.BankReconciliation.bank_account_id == ba.id,
-            models_bank.BankReconciliation.account_id == account_id,
-            models_bank.BankReconciliation.period == period,
-        ).first()
-        confirmed = bool(rec) and rec.status == "confirmed"
-        evidence_reason = None
+        active=active_reconciliations(db,account_id,ba.id,period)
+        rec=active[0] if active else None
+        confirmed=len(active)==1 and rec.status=="confirmed"
+        evidence_reason="reconciliation_history_conflict" if len(active)>1 else None
         if confirmed:
             try:
                 assert_reconciliation_source_current(db, rec)

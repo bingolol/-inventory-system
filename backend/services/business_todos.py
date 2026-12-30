@@ -224,7 +224,7 @@ def _settlements(db, account_id, as_of):
                 {'statement_id': statement.id, 'bank_account_id': statement.bank_account_id, 'line_id': row.id,
                     'amount': str(row.amount_l1), 'description': row.description}, row.transaction_date_l1, row.transaction_date_l1))
     for row, rec in db.query(ReconciliationItem, BankReconciliation).join(BankReconciliation).filter(
-            BankReconciliation.account_id == account_id, ReconciliationItem.resolved == False):
+            BankReconciliation.account_id == account_id, BankReconciliation.superseded_by_id.is_(None), ReconciliationItem.resolved == False):
         if rec.period <= as_of.strftime('%Y-%m'):
             tasks.append(_task(f'bank-difference:{row.id}', 'unreconciled', f'银行对账差异 #{row.id}',
                 '对账差异尚未解决，需核对来源与处理依据',

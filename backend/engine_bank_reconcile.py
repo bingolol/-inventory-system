@@ -19,7 +19,55 @@ from models import OpeningBalanceBankAllocation
 
 logger = logging.getLogger("inventory")
 
-FEE_KEYWORDS = ["手续费", "管理费", "service charge", "fee", "利息", "interest", "结息"]
+@reads(BankStatementLine.amount_l1)
+def fee_suggestion(line):
+    """Only a read-side hint, never authorization or a posting classification."""
+    import re
+    text = (line.description or "").lower()
+    if line.amount_l1 < 0 and ("手续费" in text or re.search(r"\b(?:bank fee|transfer fee|service charge|fee)\b", text)):
+        return "bank_fee"
+    if line.amount_l1 > 0 and ("结息" in text or "利息" in text or re.search(r"\binterest\b", text)):
+        return "interest_income"
+    return None
+
+
+def active_reconciliations(db, account_id, bank_account_id, period):
+    return db.query(BankReconciliation).filter_by(account_id=account_id,
+        bank_account_id=bank_account_id, period=period, superseded_by_id=None).all()
+
+
+def reconciliation_lines_snapshot(lines):
+    return [{"line_id": line.id, "matched_tx_ids": list(line.matched_tx_ids or []),
+             "match_group_id": line.match_group_id, "is_fee": bool(line.is_fee)}
+            for line in sorted(lines, key=lambda row: row.id)]
+
+
+def plan_revision_matches(bank_txns, stmt_lines):
+    """Retain previously established same-source matches only when actual sides still prove them.
+    A correction does not silently overwrite a prior manual or fee-generated match."""
+    tx_by_id = {tx.id: tx for tx in bank_txns}
+    groups = {}
+    for line in stmt_lines:
+        ids = tuple(line.matched_tx_ids or ())
+        if ids:
+            if len(set(ids)) != len(ids) or any(i not in tx_by_id for i in ids):
+                raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原匹配的真实资金来源已不可核，请人工处理，不覆盖原证据"})
+            groups.setdefault(tuple(sorted(ids)), []).append(line)
+    used = set()
+    kept = {}
+    for ids, lines in groups.items():
+        if used.intersection(ids):
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原匹配存在重复资金来源"})
+        bank = [Decimal(str(line.amount_l1)) for line in lines]
+        book = [Decimal(str(tx_by_id[i].amount_l1)) * (1 if tx_by_id[i].transaction_type=="inflow" else -1) for i in ids]
+        if len({x>0 for x in bank+book if x})>1 or abs(sum(bank)-sum(book))>MONEY_TOLERANCE:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原匹配方向或金额已不一致，不能重算覆盖"})
+        used.update(ids)
+        for line in lines:
+            kept[line.id]=tuple(line.matched_tx_ids)
+    kept.update(plan_statement_matches([tx for tx in bank_txns if tx.id not in used],
+        [line for line in stmt_lines if line.id not in kept]))
+    return kept
 
 
 def _seed_direction(seed_item: Dict) -> str:
@@ -111,7 +159,7 @@ class BankReconcileEngine:
     # create_reconciliation — 创建调节表 + seed
     # ═══════════════════════════════════════════════════
 
-    def reconciliation_inputs(self, seed: List[Dict]):
+    def reconciliation_inputs(self, seed: List[Dict], replaces_id=None, reason=None):
         from services.bank_statement_source import require_statement
         mb = self._models_bank
         statement = require_statement(self.db, self.account_id, self.bank_account_id,
@@ -123,10 +171,25 @@ class BankReconcileEngine:
             seed, sort_keys=True, ensure_ascii=False, default=str,
             separators=(",", ":"),
         ).encode()).hexdigest()
-        existing = self.db.query(mb.BankReconciliation).filter_by(
-            bank_account_id=self.bank_account_id, account_id=self.account_id,
-            period=self.period,
-        ).all()
+        existing = active_reconciliations(self.db, self.account_id, self.bank_account_id, self.period)
+        if replaces_id is not None:
+            from services.accounting_periods import is_period_closed
+            old = self.db.get(mb.BankReconciliation, replaces_id)
+            if (old is None or old.account_id != self.account_id or old.bank_account_id != self.bank_account_id
+                    or old.period != self.period or old.statement_id != statement.id or not (reason or "").strip()):
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"更正必须指定同银行、同月、同原件的原调节表及原因"})
+            if old.superseded_by_id:
+                successor = self.db.get(mb.BankReconciliation, old.superseded_by_id)
+                if (len(existing)==1 and successor is not None and existing[0].id==successor.id
+                        and successor.supersedes_id==old.id and successor.correction_reason==reason.strip()
+                        and successor.seed_fingerprint==seed_fingerprint):
+                    return statement, book_balance, seed_fingerprint, successor
+                raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY,data={"details":"原调节表已更正；请读取当前版本，不重复或改变原因"})
+            if len(existing)!=1 or existing[0].id!=old.id or old.seed_fingerprint!=seed_fingerprint:
+                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"原调节表或种子事实不唯一，不能覆盖"})
+            if is_period_closed(self.db, self.account_id, self.period_end):
+                raise BusinessError(code=ErrorCode.PERIOD_CLOSED,data={"period":self.period,"action":"更正银行调节表"})
+            return statement, book_balance, seed_fingerprint, None
         if existing:
             if len(existing) == 1 and existing[0].statement_id == statement.id:
                 if existing[0].seed_fingerprint != seed_fingerprint:
@@ -141,21 +204,29 @@ class BankReconcileEngine:
 
     @writes(BankReconciliation.statement_balance_l1)
     @writes(ReconciliationItem.amount_l2)
-    def create_reconciliation(self, seed: List[Dict]):
+    def create_reconciliation(self, seed: List[Dict], replaces_id=None, reason=None, operator=None):
         mb = self._models_bank
-        statement, book_balance, seed_fingerprint, prior = self.reconciliation_inputs(seed)
+        statement, book_balance, seed_fingerprint, prior = self.reconciliation_inputs(seed, replaces_id, reason)
         self.created_new_reconciliation = False
         if prior is not None:
             return prior
         rec = mb.BankReconciliation(
             bank_account_id=self.bank_account_id, account_id=self.account_id,
-            period=self.period, statement_id=statement.id, seed_fingerprint=seed_fingerprint,
+            period=self.period, statement_id=statement.id, seed_fingerprint=seed_fingerprint, seed_payload=seed,
+            supersedes_id=replaces_id, correction_reason=reason.strip() if replaces_id else None,
+            correction_operator=operator if replaces_id else None,
             book_balance_l4=book_balance, statement_balance_l1=statement.closing_balance_l1,
             adjusted_book_l4=book_balance, adjusted_statement_l4=statement.closing_balance_l1,
             balanced=False, status="matching" if seed else "draft",
         )
         self.db.add(rec)
         self.db.flush()
+        if replaces_id:
+            old = self.db.get(mb.BankReconciliation,replaces_id)
+            lines = self.db.query(mb.BankStatementLine).filter_by(statement_id=statement.id).all()
+            old.archived_matches = reconciliation_lines_snapshot(lines)
+            old.superseded_by_id = rec.id
+            self.db.flush()
         self.created_new_reconciliation = True
         for s in seed:
             self.db.add(mb.ReconciliationItem(
@@ -201,6 +272,7 @@ class BankReconcileEngine:
             mb.BankReconciliation.account_id == self.account_id,
             mb.BankReconciliation.period == self.period,
             mb.BankReconciliation.statement_id == stmt.id,
+            mb.BankReconciliation.superseded_by_id.is_(None),
         ).one_or_none()
         if not rec or not self.created_new_reconciliation:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -208,13 +280,16 @@ class BankReconcileEngine:
 
         rec.statement_balance_l1 = stmt.closing_balance_l1
 
-        proposed = plan_statement_matches(bank_txns, stmt_lines)
+        proposed = plan_revision_matches(bank_txns, stmt_lines) if rec.supersedes_id else plan_statement_matches(bank_txns, stmt_lines)
+        self._match_group_counter = max((sl.match_group_id or 0 for sl in stmt_lines), default=0)
         matched_tx_ids = {tx_id for ids in proposed.values() for tx_id in ids}
         matched_stmt_ids = set(proposed)
         for sl in stmt_lines:
             if sl.id not in proposed:
                 continue
             ids = proposed[sl.id]
+            if tuple(sl.matched_tx_ids or ()) == tuple(ids):
+                continue
             sl.matched_tx_ids = list(ids)
             if len(ids) > 1:
                 self._match_group_counter += 1
@@ -227,8 +302,7 @@ class BankReconcileEngine:
         self._create_unmatched_items(rec, stmt_lines, matched_stmt_ids, bank_txns, matched_tx_ids)
         self.db.flush()
 
-        # ── 费用扫描 ----
-        self._scan_fees(rec, stmt_lines, matched_stmt_ids)
+        # 摘要提示仅在读侧显示，不修改原件、不产生会计授权。
 
         # Prior confirmed evidence stays immutable. Unknown cross-period
         # matches require explicit verified source reconciliation, not FIFO.
@@ -277,25 +351,6 @@ class BankReconcileEngine:
                 direction="in" if tx.transaction_type == "inflow" else "out",
                 source_ids=[tx.id], source_dates=[tx.transaction_date_l1.isoformat()],
             ))
-
-    def _scan_fees(self, rec, stmt_lines, matched_stmt_ids):
-        mb = self._models_bank
-        items = self.db.query(mb.ReconciliationItem).filter(
-            mb.ReconciliationItem.reconciliation_id == rec.id,
-            mb.ReconciliationItem.item_type.in_(["bank_paid_not_book", "bank_received_not_book"]),
-        ).all()
-        for it in items:
-            if not it.source_ids:
-                continue
-            sl = self.db.query(mb.BankStatementLine).filter(
-                mb.BankStatementLine.id == it.source_ids[0],
-                mb.BankStatementLine.statement_id == rec.statement_id,
-            ).first()
-            if sl:
-                desc = (sl.description or "").lower()
-                if any(kw.lower() in desc for kw in FEE_KEYWORDS):
-                    sl.is_fee = True
-                    it.action = "generate_entry"
 
     # ── 调节后余额 ──
 
@@ -353,7 +408,7 @@ class BankReconcileEngine:
         rec = self.db.query(mb.BankReconciliation).filter_by(
             id=rec_id, account_id=self.account_id, bank_account_id=self.bank_account_id,
         ).one_or_none()
-        if rec is None or rec.status == "confirmed":
+        if rec is None or rec.status == "confirmed" or rec.superseded_by_id:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": "调节表不存在或已确认；不能重写匹配"})
         statement = require_reconciliation_statement(self.db, rec)
@@ -432,6 +487,8 @@ class BankReconcileEngine:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "调节表不存在"})
         from services.bank_statement_source import require_reconciliation_statement
         require_reconciliation_statement(self.db, rec)
+        if rec.superseded_by_id:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"历史调节表只读"})
         if rec.status == "confirmed":
             return
         if not rec.balanced:
@@ -443,6 +500,7 @@ class BankReconcileEngine:
             mb.ReconciliationItem.reconciliation_id == rec_id,
             mb.ReconciliationItem.resolved == False,
             mb.ReconciliationItem.action == "generate_entry",
+            mb.ReconciliationItem.fee_kind.is_not(None),
         ).all()
         if pending:
             item_ids = [it.id for it in pending]

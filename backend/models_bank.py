@@ -54,6 +54,12 @@ class BankReconciliation(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
     # 新生成调节表永久绑定其银行原件。旧库NULL未核实，不填最近或第一条。
     statement_id = Column(Integer, ForeignKey("bank_statements.id"), nullable=True, index=True)
+    supersedes_id = Column(Integer, nullable=True, comment="更正前的调节表ID")
+    superseded_by_id = Column(Integer, nullable=True, comment="取代本历史表的新版本ID")
+    correction_reason = Column(Text, nullable=True)
+    correction_operator = Column(String(50), nullable=True)
+    archived_matches = Column(JSON, nullable=True, comment="冻结原版本逐行匹配证据")
+    seed_payload = Column(JSON, nullable=True, comment="原次明确未达种子完整请求；历史NULL未知")
     seed_fingerprint = Column(String(64), nullable=True, comment="原次未达种子请求事实摘要；历史NULL未知")
     period = Column(String(7), nullable=False)  # YYYY-MM
     book_balance_l4 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"derived"},
@@ -88,5 +94,8 @@ class ReconciliationItem(Base):
     resolved = Column(Boolean, default=False)
     resolved_in = Column(String(7), nullable=True)
     generated_move_id = Column(Integer, nullable=True)
+    fee_kind = Column(String(30), nullable=True, comment="人工逐条确认的银行手续费/利息性质；旧关键词无证据")
+    fee_basis = Column(Text, nullable=True, comment="人工确认逐条银行原件的依据")
+    fee_confirmed_by = Column(String(50), nullable=True)
     action = Column(String(20), nullable=True)
     notes = Column(Text, nullable=True)

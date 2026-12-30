@@ -94,7 +94,14 @@ class TestGolden007:
         rec = rec_data if "id" in rec_data else rec_data.get("entity", rec_data)
         s["rec_id"] = rec["id"]
 
-        # Step 3: 生成入账凭证
+        # Step 3: 先人工核实逐行银行原文性质，不按摘要直接过账。
+        r=c.get("/api/bank/reconciliation",params={"period":"2026-01","bank_account_id":s["bank_id"],"statement_id":s["stmt_id"]},headers=H)
+        assert r.status_code==200,r.text
+        item,=r.json()["items"]
+        r=c.post(f"/api/bank/reconciliation/{s['rec_id']}/items/{item['id']}/confirm-fee",
+            json={"statement_line_id":item["statement_line_id"],"fee_kind":"bank_fee","basis":"Golden 007 原件明确为银行自身手续费"},headers=H)
+        assert r.status_code==200,r.text
+        # 生成入账凭证
         r = c.post(f"/api/bank/reconciliation/{s['rec_id']}/generate-entry", headers=H)
         assert r.status_code == 200, r.text
         gen_data = r.json()

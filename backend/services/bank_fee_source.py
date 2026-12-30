@@ -26,13 +26,13 @@ def actual_fee_source(db, account_id, item_id):
         _reject("手续费缺少唯一同账调节原项与银行原件行")
     stmt=require_reconciliation_statement(db,rec)
     line=db.get(BankStatementLine,item.source_ids[0])
-    if not line or line.statement_id!=stmt.id or line.transaction_date_l1 is None or not line.is_fee:
+    if not line or line.statement_id!=stmt.id or line.transaction_date_l1 is None:
         _reject("手续费银行原件行、实际日期或类型待核")
     day=line.transaction_date_l1
     amount=abs(line.amount_l1); direction="out" if line.amount_l1<0 else "in"
-    text=(line.description or "").lower()
-    types=("手续费","管理费","service charge","fee") if direction=="out" else ("利息","interest","结息")
-    if (amount<=0 or not any(label in text for label in types) or item.amount_l2!=amount
+    expected_kind="bank_fee" if direction=="out" else "interest_income"
+    if (amount<=0 or item.fee_kind!=expected_kind or not (item.fee_basis or "").strip()
+            or not (item.fee_confirmed_by or "").strip() or item.amount_l2!=amount
             or item.direction!=direction or item.action!="generate_entry"
             or item.item_type!=("bank_paid_not_book" if direction=="out" else "bank_received_not_book")
             or not stmt.period_start<=day<=stmt.period_end):
@@ -45,13 +45,18 @@ def fee_receipt(db, account_id, item_id):
     ledger=get_ledger(db,account_id)
     vouchers=db.query(AccountMove).filter_by(ledger_id=ledger.id,source_type=KIND,source_id=item.id).all() if ledger else []
     flows=db.query(BankTransaction).filter_by(account_id=account_id,source_type=KIND,source_id=item.id).all()
-    if not vouchers and not flows and not item.resolved and not item.generated_move_id and not line.matched_tx_ids:
+    matches=line.matched_tx_ids
+    if rec.superseded_by_id:
+        archived=[r for r in (rec.archived_matches or []) if r.get("line_id")==line.id]
+        if len(archived)!=1:_reject("历史手续费原匹配快照缺失")
+        matches=archived[0].get("matched_tx_ids")
+    if not vouchers and not flows and not item.resolved and not item.generated_move_id and not matches:
         return None
     if len(vouchers)!=1 or len(flows)!=1:
         _reject("存在旧手续费凭证或资金流水但完整原件关系未核实，不能重复过账或补造")
     voucher,tx=vouchers[0],flows[0]
     if (voucher.state!="posted" or voucher.is_reversal or voucher.date_l1!=day or item.generated_move_id!=voucher.id
-            or not item.resolved or line.matched_tx_ids!=[tx.id] or tx.is_reversed
+            or not item.resolved or matches!=[tx.id] or tx.is_reversed
             or tx.transaction_date_l1.date()!=day or tx.amount_l1!=amount or tx.bank_account_id!=rec.bank_account_id
             or tx.transaction_type!=("outflow" if direction=="out" else "inflow")
             or db.query(AccountMove.id).filter_by(ledger_id=ledger.id,reversed_entry_id=voucher.id,state="posted").first()):
@@ -64,7 +69,7 @@ def require_unposted_fee(db,account_id,item_id):
     item,rec,line,day,amount,direction=facts
     if fee_receipt(db,account_id,item_id) is not None:
         _reject("原件手续费已登记")
-    if rec.status=="confirmed": _reject("原调节表已确认，不在历史原件补写")
+    if rec.status=="confirmed" or rec.superseded_by_id: _reject("原调节表已确认或已更正，不在历史原件补写")
     if is_period_closed(db,account_id,day):
         raise BusinessError(code=ErrorCode.PERIOD_CLOSED,data={"period":day.strftime('%Y-%m'),"action":"生成真实银行原件手续费凭证"})
     # Direction and amount alone cannot establish ownership. Potential existing

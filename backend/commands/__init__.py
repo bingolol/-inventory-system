@@ -52,6 +52,7 @@ from .bank_reconcile import (
     ReconcileBank,
     ForceMatchBankReconciliation,
     ConfirmBankReconciliation,
+    ConfirmReconciliationFee,
 )
 from .cash_commands import (
     CreateExpense,
@@ -147,6 +148,7 @@ __all__ = [
     "ReconcileBank",
     "ForceMatchBankReconciliation",
     "ConfirmBankReconciliation",
+    "ConfirmReconciliationFee",
     # Cash commands
     "CreateExpense",
     "UpdateExpense",

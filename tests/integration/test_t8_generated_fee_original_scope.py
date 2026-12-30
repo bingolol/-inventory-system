@@ -23,6 +23,12 @@ def _real_fee(client,db):
         'basis_source_type':'system_query','basis_source_detail':'本地合成完整银行原件','basis_confirmed':True,
         'lines':[{'transaction_date':'2026-03-10','amount':'7.00','description':'银行利息结息'}]})
     rec=_post(client,headers,'/api/bank/reconcile',params={'period':'2026-03','bank_account_id':bank,'statement_id':statement['id']})
+    read=client.get("/api/bank/reconciliation",headers=headers,params={"period":"2026-03","bank_account_id":bank,"statement_id":statement["id"]})
+    assert read.status_code==200,read.text
+    item,=read.json()["items"]
+    assert item["fee_kind"] is None and item["fee_suggestion"]=="interest_income" and not read.json()["can_generate"]
+    _post(client,headers,f"/api/bank/reconciliation/{rec['id']}/items/{item['id']}/confirm-fee",
+          {"statement_line_id":item["statement_line_id"],"fee_kind":"interest_income","basis":"合成银行原件确认结息"})
     _post(client,headers,f"/api/bank/reconciliation/{rec['id']}/generate-entry")
     db.expire_all()
     item=db.query(ReconciliationItem).filter_by(reconciliation_id=rec['id'],action='generate_entry').one()

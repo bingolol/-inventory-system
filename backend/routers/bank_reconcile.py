@@ -13,7 +13,7 @@ from account_dep import get_account_id, get_operator
 from commands.base import dispatch
 from commands.bank_reconcile import (
     ImportBankStatement, ReconcileBank, ForceMatchBankReconciliation,
-    ConfirmBankReconciliation, GenerateReconciliationEntry,
+    ConfirmBankReconciliation, GenerateReconciliationEntry, ConfirmReconciliationFee,
 )
 from errors import BusinessError, ErrorCode, semantic_details_error
 from commands.bank_commands import CreateBankEntry
@@ -165,6 +165,8 @@ def get_reconciliation(
     db: Session = Depends(get_db),
 ):
     from services.bank_statement_source import resolve_bank_scope, list_statement_candidates
+    from engine_bank_reconcile import fee_suggestion
+    import hashlib
     from services.bank_book_balance import read_bank_book_balances
     from services.accounting_periods import is_period_closed
 
@@ -181,7 +183,7 @@ def get_reconciliation(
         "book_balance_scope": "unknown", "book_balance": None, "statement_balance": None,
         "adjusted_book": None, "adjusted_statement": None, "balanced": False,
         "legacy_pending": False, "can_reconcile": False, "can_confirm": False,
-        "can_generate": False, "can_force_match": False, "items": [],
+        "can_generate": False, "can_force_match": False, "can_revise": False, "history": [], "items": [],
     }
     if not ba:
         return {**empty, "reason_code": "bank_account_required"}
@@ -196,10 +198,21 @@ def get_reconciliation(
     out = {**empty, "statement_ids": [item["statement_id"] for item in candidates],
            "eligible_statement_ids": eligible, "statement_candidates": candidates,
            "statement_imported": bool(eligible), "actual_book_balance": float(current) if current is not None else None}
-    if len(records) > 1:
+    history=[r for r in records if r.superseded_by_id is not None]
+    active=[r for r in records if r.superseded_by_id is None]
+    money=lambda value: float(value) if value is not None else None
+    out["history"]=[{"id":r.id,"status":r.status,"statement_id":r.statement_id,"superseded_by_id":r.superseded_by_id,
+        "supersedes_id":r.supersedes_id,"correction_reason":r.correction_reason,"correction_operator":r.correction_operator,
+        "archived_matches":r.archived_matches,"book_balance":money(r.book_balance_l4),
+        "statement_balance":money(r.statement_balance_l1),"adjusted_book":money(r.adjusted_book_l4),
+        "adjusted_statement":money(r.adjusted_statement_l4),"balanced":bool(r.balanced),"items":[{"id":i.id,"item_type":i.item_type,"amount":float(i.amount_l2),
+            "direction":i.direction,"source_ids":i.source_ids,"resolved":i.resolved,"action":i.action,"generated_move_id":i.generated_move_id,
+            "fee_kind":i.fee_kind,"fee_basis":i.fee_basis,"fee_confirmed_by":i.fee_confirmed_by,"notes":i.notes} for i in
+            db.query(ReconciliationItem).filter_by(reconciliation_id=r.id).all()]} for r in history]
+    if len(active) > 1 or (records and not active):
         return {**out, "exists": True, "legacy_pending": True, "reconciliation_ids": [r.id for r in records],
                 "reason_code": "reconciliation_history_conflict"}
-    rec = records[0] if records else None
+    rec = active[0] if active else None
     if rec is not None and rec.statement_id is None:
         # 原记录只读可追溯，但旧全账账载/原件未知不能宣称分户平账。
         return {**out, "exists": True, "id": rec.id, "period": rec.period,
@@ -230,12 +243,29 @@ def get_reconciliation(
     if rec is None:
         return out
     items = db.query(ReconciliationItem).filter_by(reconciliation_id=rec.id).all()
-    pending_generate = any(not item.resolved and item.action == "generate_entry" for item in items)
+    pending_generate = any(not item.resolved and item.action == "generate_entry" and item.fee_kind is not None for item in items)
     safe = reason is None
     closed = is_period_closed(db, account_id, period_end)
+    rows={line.id:line for line in db.query(BankStatementLine).filter_by(statement_id=rec.statement_id)}
+    def item_payload(i):
+        line=rows.get(i.source_ids[0]) if i.item_type in ("bank_paid_not_book","bank_received_not_book") and i.source_ids and len(i.source_ids)==1 else None
+        eligible=bool(safe and not closed and rec.status!="confirmed" and line and not line.matched_tx_ids
+                      and not i.resolved and not i.generated_move_id and not i.fee_kind and line.amount_l1
+                      and i.amount_l2==abs(line.amount_l1) and i.direction==("out" if line.amount_l1<0 else "in"))
+        return {"id":i.id,"item_type":i.item_type,"amount":float(i.amount_l2),"direction":i.direction,"resolved":i.resolved,
+            "action":i.action if i.fee_kind else None,"notes":i.notes,"fee_kind":i.fee_kind,"fee_basis":i.fee_basis,
+            "fee_confirmed_by":i.fee_confirmed_by,"generated_move_id":i.generated_move_id,
+            "legacy_fee_unverified":bool(i.action=="generate_entry" and not i.fee_kind),
+            "statement_line_id":line.id if line else None,
+            "statement_line_date":line.transaction_date_l1.isoformat() if line else None,
+            "statement_line_description":line.description if line else None,
+            "fee_suggestion":fee_suggestion(line) if line else None,"can_confirm_fee":eligible}
     out.update(
         exists=True, id=rec.id, period=rec.period, status=rec.status if safe else "pending_review",
-        legacy_pending=not safe, saved_statement_id=rec.statement_id,
+        legacy_pending=not safe, saved_statement_id=rec.statement_id, supersedes_id=rec.supersedes_id,
+        correction_reason=rec.correction_reason,
+        can_revise=bool(not closed and rec.seed_fingerprint and (rec.seed_payload is not None or rec.seed_fingerprint==hashlib.sha256(b"[]").hexdigest()) and selected==rec.statement_id and current is not None
+                        and selected in eligible and reason in (None,"bank_book_source_changed")),
         book_balance=float(rec.book_balance_l4) if safe else None,
         statement_balance=float(rec.statement_balance_l1) if safe else None,
         adjusted_book=float(rec.adjusted_book_l4) if safe else None,
@@ -244,10 +274,45 @@ def get_reconciliation(
         can_confirm=bool(safe and rec.status!="confirmed" and rec.balanced and not pending_generate),
         can_generate=bool(safe and rec.status!="confirmed" and pending_generate and not closed),
         can_force_match=bool(safe and rec.status!="confirmed"),
-        items=[{"id": i.id, "item_type": i.item_type, "amount": float(i.amount_l2),
-                "direction": i.direction, "resolved": i.resolved, "action": i.action, "notes": i.notes} for i in items],
+        items=[item_payload(i) for i in items],
     )
     return out
+
+class ReviseBankReconciliationBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=2000)
+    seed: Optional[List[dict]] = None
+
+
+@router.post("/bank/reconciliation/{rec_id}/revise")
+def revise_reconciliation(rec_id:int, body:ReviseBankReconciliationBody,
+    account_id:int=Depends(get_account_id), operator:str=Depends(get_operator), db:Session=Depends(get_db)):
+    import hashlib
+    rec=get_or_404(db,BankReconciliation,rec_id,account_id)
+    seed=body.seed
+    if seed is None:
+        if rec.seed_payload is not None:
+            seed=rec.seed_payload
+        elif rec.seed_fingerprint==hashlib.sha256(b"[]").hexdigest():
+            seed=[]
+        else:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"历史未达种子原请求未保存，请提供确切原次种子，不猜填"})
+    return dispatch(ReconcileBank(account_id=account_id,operator=operator,period=rec.period,
+        bank_account_id=rec.bank_account_id,statement_id=rec.statement_id,seed=seed,
+        replaces_id=rec.id,correction_reason=body.reason),db)
+
+
+class ConfirmFeeKindBody(BaseModel):
+    statement_line_id:int = Field(...,gt=0)
+    fee_kind:Literal[BankEntryKind.BANK_FEE,BankEntryKind.INTEREST_INCOME]
+    basis:str = Field(...,min_length=1,max_length=2000)
+
+
+@router.post("/bank/reconciliation/{rec_id}/items/{item_id}/confirm-fee")
+def confirm_fee_kind(rec_id:int,item_id:int,body:ConfirmFeeKindBody,
+    account_id:int=Depends(get_account_id),operator:str=Depends(get_operator),db:Session=Depends(get_db)):
+    return dispatch(ConfirmReconciliationFee(account_id=account_id,operator=operator,reconciliation_id=rec_id,
+        item_id=item_id,statement_line_id=body.statement_line_id,fee_kind=body.fee_kind,basis=body.basis),db)
+
 
 class ForceMatchBody(BaseModel):
     stmt_line_ids: List[int]

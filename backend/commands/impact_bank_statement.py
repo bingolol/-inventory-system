@@ -3,7 +3,8 @@ from collections import Counter
 
 from commands.impact_contract import (ImpactDecl, ImpactKind, ImpactPlan, ImpactViolation,
     ObservedWrite, Operation, ResultProof, RowRef, WritePermit, WriteRole)
-from models_bank import BankStatement, BankStatementLine
+from models_bank import BankStatement, BankStatementLine, BankReconciliation
+from lineage import reads
 
 _REASON = "只登记明确银行原件及逐行原始证据，不改变任何账务或银行账载余额"
 
@@ -92,7 +93,7 @@ def reconciliation_source(cmd, db):
             raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={"field": "bank_account_id", "field_label": "当前账本明确银行账户（多户不得默认）"})
         stmt = require_statement(db, cmd.account_id, bank.id, cmd.period, cmd.statement_id)
         engine = BankReconcileEngine(db, cmd.account_id, bank.id, cmd.period, stmt.id)
-        stmt, _balance, _fingerprint, rec = engine.reconciliation_inputs(cmd.seed or [])
+        stmt, _balance, _fingerprint, rec = engine.reconciliation_inputs(cmd.seed or [],cmd.replaces_id,cmd.correction_reason)
         if rec is not None:
             assert_reconciliation_source_current(db, rec)
         return engine, stmt, rec
@@ -106,7 +107,7 @@ def reconciliation_source(cmd, db):
 def _reconciliation_plan(cmd, db, scope):
     from datetime import datetime, timedelta
     from decimal import Decimal
-    from engine_bank_reconcile import plan_statement_matches, _seed_direction
+    from engine_bank_reconcile import plan_statement_matches, plan_revision_matches, reconciliation_lines_snapshot, _seed_direction
     from models import BankTransaction
     from models_bank import ReconciliationItem
     from errors import BusinessError, ErrorCode
@@ -128,14 +129,23 @@ def _reconciliation_plan(cmd, db, scope):
             BankTransaction.bank_account_id==stmt.bank_account_id,
             BankTransaction.transaction_date_l1>=datetime.combine(engine.period_start,datetime.min.time()),
             BankTransaction.transaction_date_l1<datetime.combine(engine.period_end+timedelta(days=1),datetime.min.time())).all()
-        pairs = plan_statement_matches(txs, lines)
-        if any(line.matched_tx_ids or line.is_fee or line.match_group_id for line in lines):
+        pairs = plan_revision_matches(txs, lines) if cmd.replaces_id else plan_statement_matches(txs, lines)
+        if not cmd.replaces_id and any(line.matched_tx_ids or line.is_fee or line.match_group_id for line in lines):
             raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原件已有无可核实归属的匹配，等待正式核对"})
+        attrs=(("seed_payload",cmd.seed or []),)
+        if cmd.replaces_id:
+            old_ref=RowRef("bank_reconciliations",cmd.replaces_id)
+            attrs+=(("supersedes_id",cmd.replaces_id),("correction_reason",cmd.correction_reason.strip()),("correction_operator",cmd.operator))
+            permits.append(WritePermit("archive_previous","bank_reconciliations",Operation.UPDATE,WriteRole.EVIDENCE,
+                row_refs=frozenset({old_ref}),relation_slots=("reconciliation",),
+                fields=frozenset({"archived_matches","superseded_by_id"}),
+                expected_attrs=(("archived_matches",reconciliation_lines_snapshot(lines)),),min_count=1,max_count=1))
         permits.append(WritePermit("reconciliation", "bank_reconciliations",Operation.INSERT,WriteRole.EVIDENCE,
-            result_slot="reconciliation",relation_refs=frozenset({stmt_ref}),min_count=1,max_count=1))
+            result_slot="reconciliation",relation_refs=frozenset({stmt_ref}),expected_attrs=attrs,min_count=1,max_count=1))
         permits.append(WritePermit("calculation", "bank_reconciliations",Operation.UPDATE,WriteRole.EVIDENCE,
             row_slot="reconciliation",relation_refs=frozenset({stmt_ref}),fields=frozenset({"statement_balance_l1","adjusted_book_l4","adjusted_statement_l4","balanced","status"}),max_count=1))
         for sid, ids in pairs.items():
+            if tuple(next(line for line in lines if line.id==sid).matched_tx_ids or ())==tuple(ids):continue
             permits.append(WritePermit(f"match_{sid}","bank_statement_lines",Operation.UPDATE,WriteRole.EVIDENCE,
                 row_refs=frozenset({RowRef("bank_statement_lines",sid)}), relation_refs=frozenset({stmt_ref,*[RowRef("bank_transactions",i) for i in ids]}),
                 expected_attrs=(("matched_tx_ids",tuple(ids)),),fields=frozenset({"matched_tx_ids","match_group_id"}),min_count=1,max_count=1))
@@ -143,18 +153,12 @@ def _reconciliation_plan(cmd, db, scope):
             permits.append(WritePermit(f"seed_{i}","reconciliation_items",Operation.INSERT,WriteRole.EVIDENCE,
                 relation_slots=("reconciliation",),expected_attrs=(("item_type",item_type),("amount",amount),("direction",direction),("source_ids",())),min_count=count,max_count=count))
         matched_tx={i for ids in pairs.values() for i in ids}
-        from engine_bank_reconcile import FEE_KEYWORDS
         for line in lines:
             if line.id in pairs: continue
             ref=RowRef("bank_statement_lines",line.id); direction="in" if line.amount_l1>=0 else "out"
             typ="bank_received_not_book" if direction=="in" else "bank_paid_not_book"
             permits.append(WritePermit(f"unmatched_statement_{line.id}","reconciliation_items",Operation.INSERT,WriteRole.EVIDENCE,
                 relation_slots=("reconciliation",),relation_refs=frozenset({ref}),expected_attrs=(("item_type",typ),("amount",abs(line.amount_l1)),("direction",direction),("source_ids",(line.id,))),min_count=1,max_count=1))
-            if any(key.lower() in (line.description or "").lower() for key in FEE_KEYWORDS):
-                permits.extend((WritePermit(f"fee_{line.id}","bank_statement_lines",Operation.UPDATE,WriteRole.EVIDENCE,
-                    row_refs=frozenset({ref}),fields=frozenset({"is_fee"}),expected_attrs=(("is_fee",True),),min_count=1,max_count=1),
-                    WritePermit(f"fee_item_{line.id}","reconciliation_items",Operation.UPDATE,WriteRole.EVIDENCE,
-                    relation_refs=frozenset({ref}),relation_slots=("reconciliation",),fields=frozenset({"action"}),expected_attrs=(("action","generate_entry"),),min_count=1,max_count=1)))
         for tx in txs:
             if tx.id in matched_tx: continue
             ref=RowRef("bank_transactions",tx.id); direction="in" if tx.transaction_type=="inflow" else "out"
@@ -189,6 +193,9 @@ def _reconciliation_plan(cmd, db, scope):
     return ImpactPlan(name,scope,ImpactKind.EVIDENCE,frozenset(),tuple(permits),slots,no_financial_effect_reason=RECON_REASON)
 
 
+@reads(BankReconciliation.book_balance_l4)
+@reads(BankReconciliation.adjusted_book_l4)
+@reads(BankReconciliation.adjusted_statement_l4)
 def verify_actual_reconciliation_values(db,rec):
     from services.bank_statement_source import require_reconciliation_statement
     from services.bank_book_balance import require_bank_book_balance
@@ -207,6 +214,11 @@ def _reconciliation_result(cmd,db,result,scope):
         row=db.get(BankReconciliation,result["id"])
         valid=bool(row and row.account_id==scope.account_id and row.period==cmd.period
                    and row.statement_id==result["statement_id"] and row.bank_account_id==result["bank_account_id"])
+        if valid and cmd.replaces_id:
+            old=db.get(BankReconciliation,cmd.replaces_id)
+            valid=bool(old and row.supersedes_id==old.id and old.superseded_by_id==row.id
+                       and row.correction_reason==cmd.correction_reason.strip() and row.correction_operator==cmd.operator
+                       and old.archived_matches is not None)
     else:
         row=db.get(BankReconciliation,cmd.reconciliation_id)
         valid=bool(row and row.account_id==scope.account_id and (type(cmd).__name__!="ConfirmBankReconciliation" or row.status=="confirmed"))
@@ -226,12 +238,20 @@ def _observe_reconciliation(db,records,scope):
         row=RowRef(table,rid); after=record.get("after",{}); related=set(); attrs={}; role=WriteRole.EVIDENCE; rec=None
         if table=="bank_reconciliations":
             rec=db.get(BankReconciliation,rid); attrs["status"]=after.get("status")
-            if rec: related.add(RowRef("bank_statements",rec.statement_id))
+            attrs.update((name, after.get(name)) for name in ("seed_payload","supersedes_id","superseded_by_id","correction_reason","correction_operator","archived_matches"))
+            if rec:
+                related.add(RowRef("bank_statements",rec.statement_id))
+                if after.get("superseded_by_id"):
+                    successor=db.get(BankReconciliation,after["superseded_by_id"])
+                    if (not successor or successor.account_id!=scope.account_id or successor.statement_id!=rec.statement_id
+                            or successor.supersedes_id!=rec.id):
+                        errors.append(ImpactViolation("WRONG_LEDGER_OR_IDENTITY",table,row))
+                    else: related.add(RowRef("bank_reconciliations",successor.id))
         elif table=="bank_statement_lines" and op=="update":
             line=db.get(BankStatementLine,rid)
             if line:
                 stmt=db.get(BankStatement,line.statement_id)
-                rec=db.query(BankReconciliation).filter_by(account_id=scope.account_id,statement_id=line.statement_id).one_or_none()
+                rec=db.query(BankReconciliation).filter_by(account_id=scope.account_id,statement_id=line.statement_id,superseded_by_id=None).one_or_none()
                 related.add(RowRef("bank_statements",line.statement_id)); ids=tuple(after.get("matched_tx_ids") or ())
                 for identity in ids:
                     tx=db.get(BankTransaction,identity)
@@ -255,7 +275,7 @@ def _observe_reconciliation(db,records,scope):
                         related.add(RowRef("bank_transactions",identity))
                     else:
                         errors.append(ImpactViolation("UNDECLARED_OR_AMBIGUOUS_EFFECT",table,row)); break
-                attrs.update(item_type=after.get("item_type"),amount=after.get("amount_l2"),direction=after.get("direction"),source_ids=ids,action=after.get("action"),resolved=after.get("resolved"))
+                attrs.update(item_type=after.get("item_type"),amount=after.get("amount_l2"),direction=after.get("direction"),source_ids=ids,action=after.get("action"),resolved=after.get("resolved"),fee_kind=after.get("fee_kind"),fee_basis=after.get("fee_basis"),fee_confirmed_by=after.get("fee_confirmed_by"))
         elif table=="operation_logs" and after.get("entity_type")=="bank_reconciliation" and op=="insert":
             rec=db.get(BankReconciliation,after.get("entity_id")); role=WriteRole.AUDIT
         if not rec or rec.account_id!=scope.account_id or not rec.statement_id:
@@ -266,3 +286,34 @@ def _observe_reconciliation(db,records,scope):
 
 
 RECONCILIATION_EVIDENCE_IMPACT=ImpactDecl(_reconciliation_plan,_reconciliation_result,_observe_reconciliation)
+
+
+def _fee_kind_plan(cmd,db,scope):
+    from commands.bank_reconcile import fee_confirmation_facts
+    rec,item,line,replay=fee_confirmation_facts(cmd,db)
+    ref=RowRef("bank_reconciliations",rec.id);itemref=RowRef("reconciliation_items",item.id);slots=frozenset({"reconciliation"})
+    if replay:
+        return ImpactPlan(type(cmd).__name__,scope,ImpactKind.EVIDENCE,frozenset(),(),slots,
+            no_financial_effect_reason=RECON_REASON,proven_replay_refs=(("reconciliation",ref),))
+    permits=(WritePermit("confirmed_original_kind","reconciliation_items",Operation.UPDATE,WriteRole.EVIDENCE,
+        row_refs=frozenset({itemref}),relation_refs=frozenset({ref,RowRef("bank_statement_lines",line.id)}),
+        fields=frozenset({"fee_kind","fee_basis","fee_confirmed_by","action"}),
+        expected_attrs=(("fee_kind",cmd.fee_kind),("fee_basis",cmd.basis.strip()),("fee_confirmed_by",cmd.operator),("action","generate_entry")),min_count=1,max_count=1),
+        WritePermit("confirmation_audit","operation_logs",Operation.INSERT,WriteRole.AUDIT,
+        relation_slots=("reconciliation",),min_count=1,max_count=1))
+    return ImpactPlan(type(cmd).__name__,scope,ImpactKind.EVIDENCE,frozenset(),permits,slots,
+        no_financial_effect_reason=RECON_REASON)
+
+
+def _fee_kind_result(cmd,db,result,scope):
+    from models_bank import ReconciliationItem
+    row=db.get(BankReconciliation,cmd.reconciliation_id);item=db.get(ReconciliationItem,cmd.item_id)
+    valid=bool(row and item and row.account_id==scope.account_id and item.reconciliation_id==row.id
+        and item.source_ids==[cmd.statement_line_id] and item.fee_kind==cmd.fee_kind
+        and item.fee_basis==cmd.basis.strip() and item.fee_confirmed_by==cmd.operator
+        and result["item_id"]==item.id and result["statement_line_id"]==cmd.statement_line_id
+        and result["fee_kind"]==item.fee_kind)
+    return (ResultProof("reconciliation",RowRef("bank_reconciliations",cmd.reconciliation_id),scope,True,verified=valid),)
+
+
+CONFIRM_FEE_KIND_IMPACT=ImpactDecl(_fee_kind_plan,_fee_kind_result,_observe_reconciliation)
