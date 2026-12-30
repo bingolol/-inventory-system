@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 export const useAccountStore = defineStore('account', {
   state: () => ({
     currentAccountId: localStorage.getItem('currentAccountId') || '',
+    currentLedgerUid: localStorage.getItem('currentLedgerUid') || '',
     instanceId: localStorage.getItem('currentAccountInstanceId') || '',
     connectionError: '',
     accounts: [],
@@ -12,7 +13,8 @@ export const useAccountStore = defineStore('account', {
 
   getters: {
     currentAccount: (state) => {
-      return state.accounts.find(a => String(a.id) === state.currentAccountId) || { id: state.currentAccountId }
+      return state.accounts.find(a => String(a.id) === state.currentAccountId && a.ledger_uid === state.currentLedgerUid)
+        || { id: state.currentAccountId }
     }
   },
 
@@ -26,12 +28,16 @@ export const useAccountStore = defineStore('account', {
       }
     },
     setCurrentAccount(id) {
-      const sid = String(id)
-      this.currentAccountId = sid
-      localStorage.setItem('currentAccountId', sid)
+      const account = this.accounts.find(item => String(item.id) === String(id))
+      const uid = account?.ledger_uid || ''
+      this.currentAccountId = uid ? String(account.id) : ''
+      this.currentLedgerUid = uid
+      localStorage.setItem('currentAccountId', this.currentAccountId)
+      localStorage.setItem('currentLedgerUid', uid)
     },
     setAccounts(list) {
       this.accounts = list
+      if (!this.currentAccount.ledger_uid) this.setCurrentAccount('')
     },
     requestAccountSettings() {
       this.settingsRequested += 1

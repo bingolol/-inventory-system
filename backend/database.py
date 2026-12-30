@@ -4,6 +4,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker, Session, DeclarativeBase
 from sqlalchemy.sql.dml import Update, Delete, Insert
 from errors import BusinessError, ErrorCode
+from ledger_identity import current_ledger_write_binding
 import signed_ledger_view
 import workspace
 
@@ -75,6 +76,38 @@ def _guard_execute(conn, clauseelement, multiparams, params, execution_options):
 SQLITE_BUSY_TIMEOUT_SECONDS = 30
 
 
+_LEDGER_WRITE_CHECK = "ledger_write_check"
+_WITH_DML = re.compile(r"\b(?:insert|update|delete|replace)\b", re.IGNORECASE)
+
+
+def _guard_ledger_write(conn, cursor, statement, _parameters, context, _executemany):
+    """实际写入连接取锁后核验账本，避免在入口预检通过后被并发删除。"""
+    binding = current_ledger_write_binding()
+    if binding is None or _maintenance_mode:
+        return
+    sql = statement.lstrip()
+    method = sql.split(maxsplit=1)[0].lower() if sql else ""
+    if not (context.isinsert or context.isupdate or context.isdelete
+            or method in _DML_KEYWORDS or (method == "with" and _WITH_DML.search(sql))):
+        return
+
+    root_transaction = conn.get_transaction()
+    checked = conn.info.get(_LEDGER_WRITE_CHECK)
+    if cursor.connection.in_transaction:
+        if checked == (root_transaction, binding):
+            return
+    else:
+        # SQLite 默认 SELECT 不拿事务锁。先取得写锁，校验和业务 DML 再共用它。
+        # 如命令已经持锁（含 SAVEPOINT），保留其事务所有权，不另开或提交。
+        cursor.execute("BEGIN IMMEDIATE")
+
+    account_id, ledger_uid = binding
+    row = cursor.execute("SELECT ledger_uid FROM accounts WHERE id = ?", (account_id,)).fetchone()
+    if row is None or row[0] != ledger_uid:
+        raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
+    conn.info[_LEDGER_WRITE_CHECK] = (root_transaction, binding)
+
+
 def _make_engine(db_url: str):
     e = create_engine(db_url, connect_args={
         "check_same_thread": False,
@@ -86,6 +119,7 @@ def _make_engine(db_url: str):
         connection.execute("PRAGMA recursive_triggers=ON")
 
     event.listen(e, 'before_execute', _guard_execute)
+    event.listen(e, 'before_cursor_execute', _guard_ledger_write)
     return e
 
 
@@ -177,7 +211,7 @@ def run_schema_migrations(engine):
     from migrations import (
         auto_migrate, bank_flow_classification, idempotency_alias, idempotency_keys,
         immutable_triggers,
-        invoice_line_tax, invoice_red_backfill, invoice_red_lines,
+        invoice_line_tax, invoice_red_backfill, invoice_red_lines, ledger_identity,
         knowledge_rules_v2, payment_idempotency, pending_confirms,
         repayment_allocations, repayment_unallocated, return_sources, user_accounts,
         uq_bank_reference_opening,
@@ -194,6 +228,7 @@ def run_schema_migrations(engine):
         invoice_red_lines.run(engine, Base)
         uq_invoice_blue_product.run(engine, Base)
         return_sources.run(engine, Base)
+        ledger_identity.run(engine)
         auto_migrate.run(engine, Base)
         uq_products_sku.run(engine, Base)
         uq_partner_tax_id.run(engine, Base)
@@ -247,6 +282,9 @@ def verify_schema_matches_models(engine):
         installed = dict(connection.execute(text(
             "SELECT name, sql FROM sqlite_master WHERE type='trigger'"
         )).all())
+        from ledger_identity import schema_problems as ledger_identity_problems
+        if not problems:
+            problems.extend(ledger_identity_problems(connection))
         for name, definition in declared_triggers():
             if installed.get(name) != definition:
                 problems.append(f"单据写保护缺失或过期 {name}")
@@ -267,10 +305,11 @@ def verify_schema_matches_models(engine):
 
 
 def init_db():
-    _enable_wal(_engine)
     _import_model_modules()
     if workspace.is_frozen():
         verify_schema_matches_models(_engine)
+        _enable_wal(_engine)
     else:
+        _enable_wal(_engine)
         run_schema_migrations(_engine)
 

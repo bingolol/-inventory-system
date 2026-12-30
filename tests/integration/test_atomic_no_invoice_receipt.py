@@ -23,8 +23,10 @@ _LEDGER_MODELS = (models.SaleOrder, models.Receipt, models.BankTransaction, Acco
 def setup(client, monkeypatch):
     headers = make_headers(account_id=get_account_id())
     monkeypatch.setattr(account_context, "_current_account_id", 0)
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(), "instance_id": identity["instance_id"]})
+    ctx = tools.get_connection_context({})
+    aid = get_account_id()
+    uid = next(book["ledger_uid"] for book in ctx["accounts"] if book["id"] == aid)
+    tools.set_current_account({"account_id": aid, "instance_id": ctx["identity"]["instance_id"], "ledger_uid": uid})
     product_id, _ = api_create_product(client, headers, track_inventory=False, category="服务")
     customer_id, _ = api_create_customer(client, headers)
     bank = tools.add_bank_account(
@@ -147,7 +149,13 @@ def test_mcp_preview_native_http_approval_and_retry(client, db, setup):
     assert bank.account_number not in card["summary"]
 
     # 仅改为另一本账的请求上下文就不可见/不可批；旧会计路径不变。
-    wrong_book = make_headers(account_id=int(get_account_id()) + 1000)
+    other_account = client.post("/api/accounts", json={
+        "name": "另一合成账本", "code": "other-confirmation-ledger", "type": "company",
+        "taxpayer_type": "small_scale", "urban_tax_rate_tier": "county",
+    })
+    assert other_account.status_code == 200, other_account.text
+    other_account = other_account.json()
+    wrong_book = {**make_headers(account_id=other_account["id"]), "X-Ledger-UID": other_account["ledger_uid"]}
     other = client.get("/api/confirm/pending", headers=wrong_book)
     assert other.status_code == 200 and token not in other.text, other.text
     invisible = client.get(f"/api/confirm/{token}/status", headers=wrong_book)
@@ -395,9 +403,11 @@ def test_stdio_reconnect_recovers_committed_pair_without_original_receipt(client
                 assert "confirm_token" not in advertised["required"]
                 assert "公司到账必须带本账本的 bank_account_id" in contracts["create_receipt"].description
                 context = await session.call_tool("get_connection_context", {})
-                identity = json.loads(context.content[0].text)["identity"]
+                context = json.loads(context.content[0].text)
+                aid = get_account_id()
+                ledger_uid = next(book["ledger_uid"] for book in context["accounts"] if book["id"] == aid)
                 bound = await session.call_tool("set_current_account", {
-                    "account_id": get_account_id(), "instance_id": identity["instance_id"],
+                    "account_id": aid, "instance_id": context["identity"]["instance_id"], "ledger_uid": ledger_uid,
                 })
                 assert not bound.isError, bound.content
                 return await call(session)

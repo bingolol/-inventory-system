@@ -20,6 +20,7 @@ from services.taxpayer_history import (INITIAL_IDENTITY_BASELINE_DATE,
 
 class AccountOut(BaseModel):
     id: int
+    ledger_uid: str
     name: str
     type: str
     code: str

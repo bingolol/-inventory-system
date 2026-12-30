@@ -209,8 +209,9 @@ class TestAccountMembersB4:
         member = ensure_test_user(db, username="b4-404", password="b4-pass-1",
                                   role="user")
         missing_account = client.get("/api/accounts/999999/members")
-        assert missing_account.status_code == 404
-        assert missing_account.json()["error"]["code"] == "ACCOUNT_NOT_FOUND"
+        # 只有代际核实后的请求可以查成员；数字路径不能被当成当前账本。
+        assert missing_account.status_code == 409
+        assert missing_account.json()["error"]["code"] == "LEDGER_IDENTITY_MISMATCH"
 
         missing_user = client.post(
             f"/api/accounts/{member.account_id}/members", json={"user_id": 999999})

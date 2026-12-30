@@ -1618,7 +1618,8 @@ def get_ui_context(arguments: dict) -> dict:
     identity = get_runtime_identity()
     context = ui_context.load(identity["instance_id"])
     view = ui_context.describe(context)
-    selected = account_context.get_current_account_id() or None
+    selected_account = account_context.get_connection_context()["current_account"]
+    selected = selected_account["id"] if selected_account else None
     visible = view.get("account_id")
     # 页面只是最近一次上报，不能改变本会话的账本；并列两个来源，避免误读错账。
     if not visible:
@@ -1643,7 +1644,7 @@ def set_current_account(arguments: dict) -> dict:
     if not account_id or not isinstance(account_id, int):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "参数 account_id 必填且为整数"})
 
-    account_context.set_current_account_id(account_id, arguments.get("instance_id"))
+    account_context.set_current_account_id(account_id, arguments.get("instance_id"), arguments.get("ledger_uid"))
     return {"ok": True, "current_account_id": account_id, **account_context.get_connection_context()}
 
 
@@ -1654,9 +1655,14 @@ def get_pending_confirmations(arguments: dict) -> dict:
     """
     from commands.confirmation import TOKEN_TTL, pending_command_store
 
-    account_id = account_context.require_account_id()
+    from database import SessionLocal
+    with SessionLocal() as db:
+        account_id, ledger_uid = account_context.require_selected_account(db)
     now = datetime.now().timestamp()
-    rows = [row for row in pending_command_store.list_pending() if row["account_id"] == account_id]
+    rows = [
+        row for row in pending_command_store.list_pending()
+        if row["account_id"] == account_id and row["ledger_uid"] == ledger_uid
+    ]
     return {
         "ok": True,
         "pending": [
@@ -8667,15 +8673,16 @@ TOOL_TEMPLATES = [
     {
         "name": "set_current_account",
         "description": (
-            "核对实例后明确选择当前账本。首次操作或切换账本时调用；先用 get_connection_context 读取并核对实例身份。"
+            "核对实例后明确选择当前账本。首次操作或切换账本时调用；先用 get_connection_context 核对实例并取得目标账本的 ledger_uid。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "account_id": {"type": "integer", "description": "目标账本 ID"},
                 "instance_id": {"type": "string", "description": "与软件核对过的完整实例标识"},
+                "ledger_uid": {"type": "string", "description": "发现结果中该账本的不可变代际"},
             },
-            "required": ["account_id", "instance_id"],
+            "required": ["account_id", "instance_id", "ledger_uid"],
         },
     },
     # ── 2. 基础数据 ──

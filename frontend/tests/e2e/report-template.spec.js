@@ -49,8 +49,8 @@ test('模板预检通过后被未处理警告阻断，记录豁免理由后导�
     headers: requestHeaders, data: { name: '报表模板专用测试公司', code: 'REPORT-TEMPLATE-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' },
   })
   expect(created.status()).toBe(200)
-  const accountId = (await created.json()).id
-  const headers = { ...requestHeaders, 'X-Account-ID': String(accountId) }
+  const { id: accountId, ledger_uid: ledgerUid } = await created.json()
+  const headers = { ...requestHeaders, 'X-Account-ID': String(accountId), 'X-Ledger-UID': ledgerUid }
   const opening = await page.request.post(`${runtime.backend_url}/api/opening-balances`, {
     headers, data: {
       date: '2026-01-01',
@@ -136,9 +136,9 @@ test('历史存货缺少分类时显示待确认，模板结构通过也不能�
     headers: requestHeaders, data: { name: '报表待确认专用公司', code: 'REPORT-PENDING-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' },
   })
   expect(created.status()).toBe(200)
-  const accountId = (await created.json()).id
+  const { id: accountId, ledger_uid: ledgerUid } = await created.json()
   const opening = await page.request.post(`${runtime.backend_url}/api/opening-balances`, {
-    headers: { ...requestHeaders, 'X-Account-ID': String(accountId) },
+    headers: { ...requestHeaders, 'X-Account-ID': String(accountId), 'X-Ledger-UID': ledgerUid },
     data: {
       date: '2026-01-01',
       cash_balance: 0, bank_balance: 0, accounts_receivable: 0, inventory_value: '113.00',

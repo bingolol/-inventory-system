@@ -229,6 +229,10 @@ import RecurringExpenseGaps from '../components/RecurringExpenseGaps.vue'
 
 const enumsStore = useEnumsStore()
 const accountStore = useAccountStore()
+const expenseFormScope = {
+  _boundAccountId: accountStore.currentAccountId,
+  _boundLedgerUid: accountStore.currentLedgerUid,
+}
 // 枚举未就绪时不渲染原始 payment_status（unpaid 等英文），避免列表先返回时闪一下
 const enumsReady = computed(() => enumsStore.loaded && !!enumsStore.enums)
 const years = ref([])
@@ -392,7 +396,7 @@ const resetFilter = () => { filterForm.value = { year: '' }; pagination.resetPag
 
 async function createExpenseWithConfirm(data) {
   try {
-    return await expensesApi.createExpense(data)
+    return await expensesApi.createExpense(data, expenseFormScope)
   } catch (e) {
     const error = e?.response?.data?.error
     if (error?.code !== 'EXPENSE_DUPLICATE_SUSPECTED') throw e
@@ -417,7 +421,7 @@ async function createExpenseWithConfirm(data) {
       ...data,
       request_id: newRequestId(),
       confirm_duplicate_expense_id: duplicateId,
-    })
+    }, expenseFormScope)
   }
 }
 

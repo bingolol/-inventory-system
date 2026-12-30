@@ -123,17 +123,20 @@ app.add_middleware(
 #   1. InstanceBindingMiddleware：拒绝缺少实例身份或目标错配的请求
 #   2. AuthGuardMiddleware：认证边界（Bearer 令牌）
 #   3. AIGatewayMiddleware：写请求硬拦截，仅放行 X-Operator: user
-#   4. WritePermissionMiddleware：给已放行的写请求设 SecureSession 写权限上下文
-#   5. ReadonlyMiddleware：只读拦截，阻止 DELETE/PUT 历史数据
-#   6. ConfirmMiddleware：仅拦截 X-Operator: ai 的危险路径（AI HTTP 写已关闭，经 HTTP 不再到达）
+#   4. LedgerBindingMiddleware：账本读写必须来自同一本已明确核对的账本代际
+#   5. WritePermissionMiddleware：给已放行的写请求设 SecureSession 写权限上下文
+#   6. ReadonlyMiddleware：只读拦截，阻止 DELETE/PUT 历史数据
+#   7. ConfirmMiddleware：仅拦截 X-Operator: ai 的危险路径（AI HTTP 写已关闭，经 HTTP 不再到达）
 #     现行不可逆操作确认闸在命令层 commands/confirmation.py（dispatch 落待确认记录）
 from middleware.confirm_middleware import ConfirmMiddleware
 from middleware.write_permission import WritePermissionMiddleware
 from middleware.readonly_middleware import ReadonlyMiddleware
+from middleware.ledger_binding import LedgerBindingMiddleware
 from ai_gateway import AIGatewayMiddleware
 app.add_middleware(ConfirmMiddleware)              # 最内层
 app.add_middleware(ReadonlyMiddleware)             # 只读拦截：阻止 DELETE 历史数据
 app.add_middleware(WritePermissionMiddleware)      # 中间层
+app.add_middleware(LedgerBindingMiddleware)       # 在业务与待确认入口前核对账本代际
 app.add_middleware(AIGatewayMiddleware)            # 外一层
 from middleware.auth_guard import AuthGuardMiddleware
 app.add_middleware(AuthGuardMiddleware)            # 认证边界：AIGateway 之外、InstanceBinding 之内
@@ -883,6 +886,7 @@ def delete_account(account_id: int, db: Session = Depends(get_db),
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "identity": app.state.instance_identity,
+            "ledger_binding_version": 1,
             "version": version_payload(),
             "test_run_id": workspace.get_test_run_id()}
 

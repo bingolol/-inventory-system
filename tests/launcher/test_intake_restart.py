@@ -30,9 +30,8 @@ client = TestClient(app)
 identity = client.get('/api/health').json()['identity']
 headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user', **test_auth_headers()}
 from mcp_server import tools
-accounts = tools.get_connection_context({})['accounts']
-aid = accounts[0]['id']
-headers['X-Account-ID'] = str(aid)
+book = tools.get_connection_context({})['accounts'][0]
+headers.update({'X-Account-ID': str(book['id']), 'X-Ledger-UID': book['ledger_uid']})
 response = client.post('/api/intakes/upload', files={'file': ('restart.pdf', b'%PDF-fictional-restart', 'application/pdf')}, headers=headers)
 assert response.status_code == 200, response.text
 intake_id = response.json()['id']
@@ -46,10 +45,11 @@ from main import app
 from mcp_server import tools
 from test_support.auth import test_auth_headers
 context = tools.get_connection_context({})
-aid = context['accounts'][0]['id']
-tools.set_current_account({'account_id': aid, 'instance_id': context['identity']['instance_id']})
+book = context['accounts'][0]
+aid = book['id']
+tools.set_current_account({'account_id': aid, 'instance_id': context['identity']['instance_id'], 'ledger_uid': book['ledger_uid']})
 client = TestClient(app)
-headers = {'X-Instance-ID': context['identity']['instance_id'], 'X-Account-ID': str(aid), 'X-Operator': 'user', **test_auth_headers()}
+headers = {'X-Instance-ID': context['identity']['instance_id'], 'X-Account-ID': str(aid), 'X-Ledger-UID': book['ledger_uid'], 'X-Operator': 'user', **test_auth_headers()}
 intake_id = client.get('/api/intakes', headers=headers).json()['items'][0]['id']
 web = client.get(f'/api/intakes/{intake_id}/business', headers=headers).json()
 assistant = tools.TOOL_HANDLERS['get_intake_business']({'intake_id': intake_id})

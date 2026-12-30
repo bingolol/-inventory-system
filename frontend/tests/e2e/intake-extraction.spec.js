@@ -56,7 +56,7 @@ test('批量资料逐份显示候选或手动原因，核对后填入并修正�
   await expect(dialog).toContainText('19.00')
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
   const response = await page.request.get(`${runtime.backend_url}/api/intakes`, { headers: {
-    'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id), Authorization: `Bearer ${token}`,
+    'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id), 'X-Ledger-UID': runtime.ledger_uid, Authorization: `Bearer ${token}`,
   } })
   const record = (await response.json()).items.find(row => row.original_filename === '文字发票.pdf')
   expect(record.status).toBe('pending')

@@ -12,7 +12,7 @@ test('浏览器与独立助手共享测试账本，原件上传后可以回读',
   await expect(page.locator('.el-tab-pane:visible .el-table__row').filter({ hasText: '助手隔离样例' }).first()).toBeVisible()
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
   const headers = { 'X-Instance-ID': runtime.identity.instance_id,
-    'X-Account-ID': String(runtime.account_id), 'X-Operator': 'user', Authorization: `Bearer ${token}` }
+    'X-Account-ID': String(runtime.account_id), 'X-Ledger-UID': runtime.ledger_uid, 'X-Operator': 'user', Authorization: `Bearer ${token}` }
   const original = Buffer.from('%PDF-1.4\n% isolated fixture\n%%EOF\n')
   // #396 片②：上传只落文件并返回路径，建票单独走 /api/invoices（蓝票必须给建单动作）
   const upload = await page.request.post(`${runtime.backend_url}/api/invoices/upload`, {

@@ -208,14 +208,17 @@ def main():
                 'type': kind, 'code': kind + '-' + runtime.run_id,
                 'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city',
             }, headers=headers)
-            manifest['account_id' if kind == 'company' else 'personal_account_id'] = account['id']
+            prefix = '' if kind == 'company' else 'personal_'
+            manifest[prefix + 'account_id'] = account['id']
+            manifest[prefix + 'ledger_uid'] = account['ledger_uid']
         manifest_file.write_text(json.dumps(manifest), encoding='utf-8')
         agent = subprocess.run([sys.executable, '-c', '''
 import json, os
 from mcp_server import tools
 manifest = json.load(open(os.environ['INVENTORY_E2E_MANIFEST'], encoding='utf-8'))
 assert tools.get_connection_context({})['identity'] == manifest['identity']
-tools.set_current_account({'account_id': manifest['account_id'], 'instance_id': manifest['identity']['instance_id']})
+tools.set_current_account({'account_id': manifest['account_id'], 'instance_id': manifest['identity']['instance_id'],
+                           'ledger_uid': manifest['ledger_uid']})
 tools.setup_basic_data({'products': [
     {'name': '助手隔离样例', 'sku': 'ISOLATION-AGENT', 'category': '商品', 'unit': '个',
      'track_inventory': True}]})

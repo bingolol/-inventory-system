@@ -61,6 +61,9 @@ import api from '../api/index'
 import { useAccountStore } from '../stores/account'
 import { handleError } from '../utils/errorHandler'
 
+const accountStore = useAccountStore()
+const ledgerUid = accountStore.currentLedgerUid
+const scope = { _boundLedgerUid: ledgerUid }
 const visible = ref(false)
 const pendingItems = ref([])
 const approvalCards = computed(() => pendingItems.value.map(item => ({ item, copy: confirmationCardCopy(item) })))
@@ -73,10 +76,9 @@ let pollTimer = null
 
 // 轮询获取待确认列表
 const pollPending = async () => {
-  const accountStore = useAccountStore()
-  if (!accountStore.currentAccountId && accountStore.accounts.length === 0) return
+  if (!ledgerUid || ledgerUid !== accountStore.currentLedgerUid) return
   try {
-    const res = await api.get('/confirm/pending')
+    const res = await api.get('/confirm/pending', scope)
     const items = res.pending || []
     // 合并：保留已有的 _loading 状态
     const loadingMap = {}
@@ -100,7 +102,7 @@ const pollPending = async () => {
 const handleConfirm = async (item) => {
   item._loading = true
   try {
-    await api.post(`/confirm/${item.confirm_token}`)
+    await api.post(`/confirm/${item.confirm_token}`, undefined, scope)
     if (item.kind === 'command') {
       // 命令形状：这一步只代表「用户允许」，真正的执行由 AI 带令牌重试触发
       ElMessage.success('已允许，尚未入账。请回到助手对话继续。')
@@ -120,7 +122,7 @@ const handleConfirm = async (item) => {
 // 取消单个
 const handleCancel = async (item) => {
   try {
-    await api.delete(`/confirm/${item.confirm_token}`)
+    await api.delete(`/confirm/${item.confirm_token}`, scope)
     ElMessage.info('已取消本次请求')
     pendingItems.value = pendingItems.value.filter(i => i.confirm_token !== item.confirm_token)
     visible.value = pendingItems.value.length > 0
@@ -134,7 +136,7 @@ const handleCancelAll = async () => {
   const tokens = pendingItems.value.map(i => i.confirm_token)
   for (const token of tokens) {
     try {
-      await api.delete(`/confirm/${token}`)
+      await api.delete(`/confirm/${token}`, scope)
     } catch (e) { /* ignore */ }
   }
   pendingItems.value = []

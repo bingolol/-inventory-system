@@ -11,8 +11,8 @@ test('保存固定口径后账面变化，网页保留原版本并展示差额',
     headers: baseHeaders, data: { name: '版本网页专用公司', code: 'REPORT-VERSION-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' },
   })
   expect(created.status()).toBe(200)
-  const accountId = (await created.json()).id
-  const headers = { ...baseHeaders, 'X-Account-ID': String(accountId) }
+  const { id: accountId, ledger_uid: ledgerUid } = await created.json()
+  const headers = { ...baseHeaders, 'X-Account-ID': String(accountId), 'X-Ledger-UID': ledgerUid }
   const opening = await page.request.post(`${runtime.backend_url}/api/opening-balances`, {
     headers, data: {
       date: '2026-01-01',

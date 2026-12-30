@@ -226,11 +226,17 @@ def _assert_confirmed(cmd: Command, db: Any, declaration) -> None:
         serialize_command,
     )
 
+    from ledger_identity import read_ledger_uid, valid_ledger_uid
+
+    uid = read_ledger_uid(db, cmd.account_id)
+    if not valid_ledger_uid(uid):
+        raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
+    payload = {**serialize_command(cmd), "_ledger_uid": uid}
     token = getattr(cmd, "confirm_token", None)
     if declaration.reuse_exact_pending:
         proposed = PendingCommand(
             token=new_token(), command_name=type(cmd).__name__,
-            summary=pending_summary(cmd, db, declaration), payload=serialize_command(cmd),
+            summary=pending_summary(cmd, db, declaration), payload=payload,
             account_id=cmd.account_id, operator=getattr(cmd, "operator", "") or "",
         )
         record = pending_command_store.resolve_scoped(proposed, token or None)
@@ -243,13 +249,15 @@ def _assert_confirmed(cmd: Command, db: Any, declaration) -> None:
 
     if token:
         record = pending_command_store.get(token)
+        if record is not None and record.payload.get("_ledger_uid") != uid:
+            raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
         # 令牌要同时对得上命令、账本与参数：用户切了账本再重试，等于拿 A 账本的确认
         # 去放行 B 账本的同名命令；参数变了则是另一笔操作（确认的是 1 号卡改成
         # 2400，不能拿去改 2 号卡）。任一项对不上就不沿用该记录，按新操作重新排队。
         if (record is not None
                 and record.command_name == type(cmd).__name__
                 and record.account_id == cmd.account_id
-                and record.payload == serialize_command(cmd)):
+                and record.payload == payload):
             if record.approved:
                 # 令牌有效、就是这条命令、且用户已确认：消费掉，放行
                 pending_command_store.remove(token)
@@ -264,7 +272,7 @@ def _assert_confirmed(cmd: Command, db: Any, declaration) -> None:
         token=fresh,
         command_name=type(cmd).__name__,
         summary=pending_summary(cmd, db, declaration),
-        payload=serialize_command(cmd),
+        payload=payload,
         account_id=cmd.account_id,
         operator=getattr(cmd, "operator", "") or "",
     )

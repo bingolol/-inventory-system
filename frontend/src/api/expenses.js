@@ -1,7 +1,7 @@
 import api from './index'
 // Expenses
 export const getExpenses = (params) => api.get('/expenses', { params })
-export const createExpense = (data) => api.post('/expenses', data)
+export const createExpense = (data, scope) => api.post('/expenses', data, scope)
 export const reverseExpense = (id, cashHandling = 'reject') =>
   api.post(`/expenses/${id}/reverse`, null, { params: { cash_handling: cashHandling } })
 // 周期费用计划（防漏录）：计划只是用户声明，不自动生成费用或付款

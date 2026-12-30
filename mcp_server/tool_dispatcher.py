@@ -29,6 +29,7 @@ import database
 from database import _request_write_perm
 from commands.base import dispatch
 from errors import BusinessError, ErrorCode
+from ledger_identity import ledger_write_scope
 
 # 「调用方没传 account_id」与「显式传 None」是两件事：前者要求已选账本，
 # 后者是知识规则这类允许无账本的查询。用哨兵值区分，不靠真值判断。
@@ -90,6 +91,8 @@ def execute_command(cmd_cls, **kwargs) -> Any:
     :raises ConfirmationRequired: 不可逆操作尚未确认
     :raises Exception: 其他异常透传
     """
+    from .account_context import require_selected_account
+
     cmd = _build_command(cmd_cls, kwargs)
 
     db = _open_session()
@@ -101,7 +104,9 @@ def execute_command(cmd_cls, **kwargs) -> Any:
     try:
         # 事务由 dispatch 自带（一次 dispatch 一个事务，成功提交失败回滚），
         # 这里不再自管 commit/rollback。
-        return dispatch(cmd, db)
+        binding = require_selected_account(db, cmd.account_id)
+        with ledger_write_scope(binding):
+            return dispatch(cmd, db)
     finally:
         _request_write_perm.reset(token)
         db.close()
@@ -121,9 +126,8 @@ def run_commands(fn, *, preview=None) -> Any:
     :param preview: 仅限无外部副作用的命令，在回滚前提取普通数据，禁止返回临时单号或数据库对象。
     :return: 正式结果或预演摘要
     """
-    from .account_context import require_account_id
+    from .account_context import require_selected_account
 
-    require_account_id()
     db = _open_session()
     db.expire_on_commit = False
     token = _request_write_perm.set(True)
@@ -131,9 +135,12 @@ def run_commands(fn, *, preview=None) -> Any:
         from uow import unit_of_work
 
         def step(cmd_cls, **kwargs):
-            return dispatch(_build_command(cmd_cls, kwargs), db)
+            cmd = _build_command(cmd_cls, kwargs)
+            require_selected_account(db, cmd.account_id)
+            return dispatch(cmd, db)
 
-        with unit_of_work(db):
+        binding = require_selected_account(db)
+        with ledger_write_scope(binding), unit_of_work(db):
             if preview is None:
                 return fn(step)
             with db.begin_nested() as trial:
@@ -158,17 +165,17 @@ def run_write(fn, *args, expire_on_commit: bool = True, account_id=_ACCOUNT_UNSE
         SQLAlchemy 默认一致; 调用方 commit 后还要序列化 ORM 对象时传 False
         (否则对象属性已过期, 序列化拿到空 dict)
     """
-    from .account_context import require_account_id
+    from .account_context import require_selected_account
 
-    if account_id is _ACCOUNT_UNSET:
-        account_id = require_account_id()
     db = _open_session()
     db.expire_on_commit = expire_on_commit
     token = _request_write_perm.set(True)
     try:
         from uow import unit_of_work
-        with unit_of_work(db):
-            return fn(db, account_id, *args, **kwargs)
+        wanted = None if account_id is _ACCOUNT_UNSET else account_id
+        binding = require_selected_account(db, wanted)
+        with ledger_write_scope(binding), unit_of_work(db):
+            return fn(db, binding[0], *args, **kwargs)
     finally:
         _request_write_perm.reset(token)
         db.close()
@@ -181,12 +188,13 @@ def run_readonly(fn, *args, account_id=_ACCOUNT_UNSET, **kwargs) -> Any:
     :param account_id: 不传则要求已选账本; 显式传 None 表示本次查询允许无账本
         (知识规则按 global 规则解析时就是这种形态)
     """
-    from .account_context import require_account_id
+    from .account_context import require_selected_account
 
-    if account_id is _ACCOUNT_UNSET:
-        account_id = require_account_id()
     db = _open_session()
     try:
+        if account_id is not None:
+            expected = None if account_id is _ACCOUNT_UNSET else account_id
+            account_id = require_selected_account(db, expected)[0]
         return fn(db, account_id, *args, **kwargs)
     finally:
         db.close()

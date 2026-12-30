@@ -6,6 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import xlrd
+from test_support.ledger_binding import discovered_test_selection
 from helpers import make_headers, get_account_id, get_entity_id
 from factories import api_create_product, api_create_supplier, api_create_customer
 from tests.fixtures.invoice_text_pdf import make_pdf
@@ -38,7 +39,7 @@ def test_full_fictional_invoice_to_report_and_external_results(client, tmp_path)
     bad = client.post('/api/intakes/upload', headers={**h, 'X-Instance-ID': 'fictional-wrong-instance'},
         files={'file': ('错误实例.pdf', b'%PDF-fictional', 'application/pdf')})
     assert bad.status_code == 409, bad.text
-    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
     assert tools.get_connection_context({})['identity'] == identity
     record('A01', '比较网页与助手身份，并以错误实例标识上传', '错实例拒绝写入，助手与网页同一实例', {'wrong_status': bad.status_code, 'code': bad.json()['error']['code']})
     bank = request('POST', '/api/bank-accounts', json={"balance": 0, 'bank_name': '虚构验收银行', 'account_number': 'FICTIONAL-ACCEPTANCE-BANK'})

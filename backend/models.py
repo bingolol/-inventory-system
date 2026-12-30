@@ -4,6 +4,7 @@ from decimal import Decimal
 from utils.price import ROUND_HALF_UP
 from datetime import datetime
 from database import Base
+from ledger_identity import new_ledger_uid
 from enums import OrderStatus
 from policy.defaults import DEFAULT_SALVAGE_RATE, DEFAULT_SURCHARGE_HALVED_L3
 from models_reporting import ReportVersion, ReportEvidence, ReportEvidenceReview, ReportReceiptClaim  # noqa: F401  注册独立报表记录
@@ -86,6 +87,7 @@ class Account(Base):
     __tablename__ = "accounts"
 
     id = Column(Integer, primary_key=True, index=True)
+    ledger_uid = Column(String(32), nullable=False, default=new_ledger_uid)
     name = Column(String(100), nullable=False, comment="账本名")
     type = Column(String(20), nullable=False, comment="类型: company/personal/individual_business")
     code = Column(String(50), unique=True, nullable=False, comment="代码标识: riyun=日运办公, qiaoyou=巧游电子, personal=个人")
@@ -103,6 +105,32 @@ class Account(Base):
     income_tax_method_l3 = Column(String(20), nullable=True, comment="[L3-政策] 经营所得征收方式: deemed(核定) / audit(查账) / unset(未定)；仅个体工商户账本有值", info={"source":"policy"})
     vat_filing_cycle_l3 = Column(String(20), nullable=True, comment="[L3-政策] 增值税申报周期: monthly(按月) / quarterly(按季)；仅个体工商户账本有值", info={"source":"policy"})
     created_at = Column(DateTime, default=datetime.now)
+
+
+class AccountIdHighWater(Base):
+    """永久保留已提交的最高账本编号。删除账本不回收编号。"""
+
+    __tablename__ = "account_id_high_water"
+
+    id = Column(Integer, primary_key=True)
+    max_account_id = Column(Integer, nullable=False)
+
+
+@event.listens_for(Account, "before_insert")
+def _allocate_account_id(mapper, connection, target):
+    # 单条 UPSERT 是 SQLite 写操作；同一事务拿号并建账，跨进程不会分到同一编号。
+    # 业务入口不接收显式编号；内部建库/迁库保留既有显式编号及外键。
+    explicit = target.id
+    allocated = connection.execute(text(
+        "INSERT INTO account_id_high_water (id, max_account_id) "
+        "VALUES (1, MAX(COALESCE(:explicit, 0), "
+        "COALESCE((SELECT MAX(id) FROM accounts), 0) + 1)) "
+        "ON CONFLICT (id) DO UPDATE SET max_account_id = "
+        "MAX(account_id_high_water.max_account_id + CASE WHEN :explicit IS NULL THEN 1 ELSE 0 END, "
+        "excluded.max_account_id) RETURNING max_account_id"
+    ), {"explicit": explicit}).scalar_one()
+    if explicit is None:
+        target.id = allocated
 
 
 class DocumentSequence(Base):

@@ -31,8 +31,10 @@ db = database.SessionLocal()
 from tests.factories import ensure_default_account  # noqa: E402
 from test_support.auth import ensure_test_admin, test_auth_headers  # noqa: E402
 
-ensure_default_account(db)
-ensure_test_admin(db, account_id=1)
+book = ensure_default_account(db)
+ACCOUNT_ID = book.id
+LEDGER_UID = book.ledger_uid
+ensure_test_admin(db, account_id=ACCOUNT_ID)
 db.close()
 # 认证启用后列表接口要带真实令牌；这里按测试夹具同一路径签发，不走登录限流
 AUTH_HEADERS = test_auth_headers()
@@ -55,7 +57,8 @@ def main() -> int:
     try:
         with TestClient(app) as client:
             for ep in ENDPOINTS:
-                r = client.get(ep, headers={"X-Account-ID": "1", "X-Operator": "user", **AUTH_HEADERS})
+                r = client.get(ep, headers={"X-Account-ID": str(ACCOUNT_ID), "X-Ledger-UID": LEDGER_UID,
+                                            "X-Operator": "user", **AUTH_HEADERS})
                 passed = r.status_code == 200
                 ok += passed
                 print(f"{'OK ' if passed else '!!!'} {r.status_code} {ep}")

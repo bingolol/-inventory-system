@@ -484,9 +484,10 @@ class PendingCommandStore:
             rows = conn.execute(text(
                 "SELECT token, summary, payload, created_at, approved_at, operator FROM " + self.TABLE
                 + " WHERE command_name = :name AND account_id = :account_id AND created_at >= :cutoff"
+                " AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$._ledger_uid') END = :ledger_uid"
                 " ORDER BY (approved_at > 0) DESC, created_at ASC, token ASC"
             ), {"name": candidate.command_name, "account_id": candidate.account_id,
-                "cutoff": now - TOKEN_TTL}).fetchall()
+                "ledger_uid": candidate.payload.get("_ledger_uid"), "cutoff": now - TOKEN_TTL}).fetchall()
 
             exact = []
             conflicts = set()
@@ -621,7 +622,7 @@ class PendingCommandStore:
         with self._engine_connect() as conn:
             rows = conn.execute(text(
                 "SELECT token, command_name, summary, account_id, operator, "
-                "       created_at, approved_at "
+                "       created_at, approved_at, CASE WHEN json_valid(payload) THEN json_extract(payload, '$._ledger_uid') END "
                 "FROM " + self.TABLE + " ORDER BY created_at DESC"
             )).fetchall()
         return [
@@ -638,6 +639,7 @@ class PendingCommandStore:
                 "created_at": row[5],
                 "expires_at": row[5] + TOKEN_TTL,
                 "approved": bool(row[6]),
+                "ledger_uid": row[7],
             }
             for row in rows
             if now - row[5] <= TOKEN_TTL
