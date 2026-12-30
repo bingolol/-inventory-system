@@ -80,19 +80,55 @@ _IMPACT_SEQUENCE_PENDING_KEY = "_uow_impact_sequence_pending"
 _IMPACT_ACCOUNT_ID_PENDING_KEY = "_uow_impact_account_id_pending"
 
 
-def observe_before_flush(session) -> None:
-    """Capture actual persisted column history before SQLAlchemy clears it.
+def _physical_identity(state, *, before=False):
+    """Mapped primary key, including server-generated keys after SQL."""
+    from sqlalchemy.orm.attributes import NO_VALUE
+    if before and state.identity is not None:
+        return state.identity
+    values = tuple(state.attrs[state.mapper.get_property_by_column(column).key].loaded_value
+                   for column in state.mapper.primary_key)
+    return values if values and all(v is not NO_VALUE and v is not None for v in values) else None
 
-    Only identity/date/relation fields are retained; changed columns are
-    named, not copied. Missing old values are explicit uncertainty, not
-    presumed to equal current values.
+
+def mapped_row_values(connection, state, keys, *, identity=None):
+    """Read actual same-transaction columns without the ORM identity map.
+
+    Expected values, unflushed objects and caller requests are never a source.
+    Only mapped real columns selected by the observation/physical audit caller
+    are read; relationships or computed adapter attributes are not copied.
+    """
+    from sqlalchemy import select
+    identity = _physical_identity(state) if identity is None else identity
+    if identity is None:
+        return None
+    mapper = state.mapper
+    columns = [mapper.column_attrs[key].columns[0].label(key)
+               for key in sorted(set(keys).intersection(mapper.column_attrs.keys()))]
+    if not columns:
+        return None
+    row = connection.execute(select(*columns).where(*(
+        column == value for column, value in zip(mapper.primary_key, identity)
+    ))).mappings().one_or_none()
+    return dict(row) if row is not None else None
+
+
+def _permit_observation_keys(frame, table, operation):
+    """Only names from the server's current plan; never permit expected values."""
+    return frozenset(key for permit in getattr(getattr(frame, "plan", None), "permits", ())
+                     if permit.table == table and permit.operation.value == operation
+                     for key in (*permit.fields, *(name for name, _ in permit.expected_attrs)))
+
+
+def observe_before_flush(session) -> None:
+    """Capture actual pre-SQL row values and the bounded observation shape.
+
+    Identity/date/relation fields and declared physical permit columns suffice
+    for adapters. Missing old values are explicit uncertainty, not guessed.
     """
     frame = session.info.get(IMPACT_FRAME_KEY) or session.info.get(IMPACT_ENVELOPE_KEY)
     if frame is None:
         return
     from sqlalchemy import inspect
-    from sqlalchemy.orm.attributes import NO_VALUE
-
     pending = session.info.setdefault(_IMPACT_PENDING_KEY, [])
     transaction = session.get_nested_transaction() or session.get_transaction()
     for collection, operation in ((session.new, "insert"), (session.dirty, "update"), (session.deleted, "delete")):
@@ -102,6 +138,7 @@ def observe_before_flush(session) -> None:
             changed = frozenset(key for key in columns if state.attrs[key].history.has_changes())
             if operation == "update" and not changed:
                 continue
+            table = state.mapper.local_table.name
             keys = frozenset(key for key in columns if (
                 key == "id" or key.endswith(("_id", "_uid", "_date", "_date_l1", "_type"))
                 or key in {"source_type", "state", "status", "is_reversal", "is_reversed",
@@ -118,7 +155,7 @@ def observe_before_flush(session) -> None:
             if state.mapper.local_table.name in {"accounts", "mcp_device_grants", "user_view_contexts", "user_accounts"}:
                 keys |= frozenset(key for key in columns if key in {"lifecycle_state", "lifecycle_revision", "revoked_at", "membership_generation", "restore_epoch"})
             if state.mapper.local_table.name in {"bank_statements", "bank_statement_lines", "bank_reconciliations", "reconciliation_items"}:
-                keys |= frozenset(key for key in columns if key in {"matched_tx_ids", "is_fee", "item_type", "direction", "source_ids", "source_dates", "action", "resolved", "resolved_in"})
+                keys |= frozenset(key for key in columns if key in {"matched_tx_ids", "is_fee", "item_type", "direction", "source_ids", "source_dates", "action", "resolved", "resolved_in", "match_group_id"})
             if state.mapper.local_table.name in {"invoices", "invoice_items", "purchase_invoice_discrepancies"}:
                 keys |= frozenset(key for key in columns if key in {"invoice_no", "invoice_code", "direction", "invoice_type", "is_red_invoice", "certification_date_l3", "certification_status_l3", "is_reversed", "invoice_total_l1", "purchase_total_l1", "difference_l1"})
             if state.mapper.local_table.name in {"personal_advances", "personal_advance_repayments", "personal_advance_repayment_allocations"}:
@@ -152,18 +189,20 @@ def observe_before_flush(session) -> None:
                 keys |= frozenset({'accumulated_depreciation_l4','accumulated_amortization_l4'}.intersection(columns))
             if state.mapper.local_table.name == 'account_periods':
                 keys |= frozenset({'name','date_start','date_end','state','cost_closed','profit_closed','depreciation_done','estimate_reversed'}.intersection(columns))
+            keys |= frozenset(columns).intersection(_permit_observation_keys(frame, table, operation))
             before = {}
             missing_before = set()
+            prior_identity = _physical_identity(state, before=True)
             if operation != "insert":
-                for key in keys:
-                    attr = state.attrs[key]
-                    if attr.history.deleted:
-                        before[key] = attr.history.deleted[0]
-                    elif not attr.history.has_changes() and attr.loaded_value is not NO_VALUE:
-                        before[key] = attr.loaded_value
-                    else:
-                        missing_before.add(key)
+                connection = session.connection(bind_arguments={"mapper": state.mapper})
+                actual = mapped_row_values(connection, state, keys, identity=prior_identity)
+                if actual is None:
+                    missing_before.update(keys)
+                else:
+                    before = actual
+                    missing_before.update(keys - before.keys())
             pending.append((frame, transaction, obj, operation, keys, before, missing_before, changed))
+
 
 
 def observe_after_flush(session) -> None:
@@ -187,10 +226,15 @@ def observe_after_flush(session) -> None:
                         "operation": "unresolved_dml", "reason": "orm_physical_count_mismatch"})
     for frame, transaction, obj, operation, keys, before, missing_before, changed in pending:
         state = inspect(obj)
-        after = {} if operation == "delete" else {
-            key: state.attrs[key].loaded_value for key in keys if state.attrs[key].loaded_value is not NO_VALUE
-        }
         table = state.mapper.local_table.name
+        connection = session.connection(bind_arguments={"mapper": state.mapper})
+        actual = mapped_row_values(connection, state, keys)
+        after = actual or {} if operation != "delete" else {}
+        if ((operation == "insert" and actual is None)
+                or (operation == "update" and (actual is None or missing_before))
+                or (operation == "delete" and (actual is not None or missing_before))):
+            records.append({"frame": frame, "transaction": transaction, "table": table,
+                            "operation": "unresolved_dml", "reason": "physical_row_snapshot_unverified"})
         row_id = getattr(obj, "id", None)
         if table in {"pending_no_invoice_attempts", "mcp_device_grants", "user_view_contexts", "deleted_ledger_identities", "business_pdf_originals"}:
             identity = state.identity

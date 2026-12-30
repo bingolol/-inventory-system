@@ -15,7 +15,7 @@ import json
 from datetime import datetime, date
 from decimal import Decimal
 from threading import Lock
-from sqlalchemy import event, insert
+from sqlalchemy import event, insert, inspect
 from sqlalchemy.orm import Session
 from errors import BusinessError, ErrorCode
 from models import (
@@ -30,22 +30,23 @@ _AUDIT_ENTITIES = [
 ]
 
 
-def _to_dict(obj) -> dict:
-    """ORM → JSON 兼容 dict"""
-    if obj is None:
-        return {}
+def _snapshot(connection, obj) -> dict:
+    """Actual DB row on the same physical transaction, not the cached ORM object."""
+    from domain.pre_commit_scope import mapped_row_values
+    state = inspect(obj)
+    actual = mapped_row_values(connection, state, state.mapper.column_attrs.keys())
+    if actual is None:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={
+            "details": "审计对象的实际数据库原行无法核实，禁止缺少变更前后快照"})
     d = {}
-    for col in obj.__table__.columns:
-        v = getattr(obj, col.name)
-        if isinstance(v, datetime):
-            v = v.isoformat()
-        elif isinstance(v, date):
+    for key, v in actual.items():
+        if isinstance(v, (datetime, date)):
             v = v.isoformat()
         elif isinstance(v, Decimal):
             v = float(v)
         elif v is not None and not isinstance(v, (int, float, str, bool, list, dict)):
             v = str(v)
-        d[col.name] = v
+        d[key] = v
     return d
 
 
@@ -112,21 +113,15 @@ def _register_listeners_once():
 
         @event.listens_for(model, 'after_insert')
         def on_insert(mapper, connection, target, _m=model, _t=tbl):
-            try:
-                db = Session.object_session(target)
-                if db is None: return
-                _write_via_conn(connection, db, "create", _t, target.id, after=_to_dict(target))
-            except Exception:
-                pass
+            db = Session.object_session(target)
+            if db is None: return
+            _write_via_conn(connection, db, "create", _t, target.id, after=_snapshot(connection, target))
 
         @event.listens_for(model, 'before_delete')
         def on_delete(mapper, connection, target, _m=model, _t=tbl):
-            try:
-                db = Session.object_session(target)
-                if db is None: return
-                _write_via_conn(connection, db, "delete", _t, target.id, before=_to_dict(target))
-            except Exception:
-                pass
+            db = Session.object_session(target)
+            if db is None: return
+            _write_via_conn(connection, db, "delete", _t, target.id, before=_snapshot(connection, target))
 
     # before_update：在 UPDATE SQL 执行前触发，此时 DB 仍是旧值
     # 我们结合 before_flush 捕获待更新对象的 DB 快照
@@ -137,13 +132,11 @@ def _register_listeners_once():
         for obj in session.dirty:
             if not any(isinstance(obj, e) for e in _AUDIT_ENTITIES):
                 continue
-            # 重新查询 DB 获取即将被覆盖的值
-            try:
-                old = session.query(type(obj)).filter(type(obj).id == obj.id).with_for_update().first()
-                if old:
-                    olds[id(obj)] = _to_dict(old)
-            except Exception:
-                pass
+            if not session.is_modified(obj, include_collections=False):
+                continue
+            # ORM 查询会从 identity map 返回已被改过的对象，不能作为旧值。
+            connection = session.connection(bind_arguments={"mapper": inspect(obj).mapper})
+            olds[id(obj)] = _snapshot(connection, obj)
         session.info["_audit_old"] = olds
 
     @event.listens_for(Session, 'after_flush')
@@ -152,14 +145,14 @@ def _register_listeners_once():
         olds = session.info.pop("_audit_old", {})
         if not olds:
             return
-        conn = session.connection()
         for obj in session.dirty:
             if id(obj) not in olds:
                 continue
             if not any(isinstance(obj, e) for e in _AUDIT_ENTITIES):
                 continue
             before = olds[id(obj)]
-            after = _to_dict(obj)
+            conn = session.connection(bind_arguments={"mapper": inspect(obj).mapper})
+            after = _snapshot(conn, obj)
             if before != after:
                 _write_via_conn(conn, session, "update", type(obj).__tablename__, obj.id,
                                before=before, after=after)
