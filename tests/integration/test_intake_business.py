@@ -1,6 +1,7 @@
 """从网页业务入口验证共享事实与实际执行，不操作真实工作区。"""
 from decimal import Decimal
 
+from test_support.ledger_binding import discovered_test_selection
 import pytest
 
 from helpers import make_headers, get_account_id, get_entity_id
@@ -11,7 +12,7 @@ from factories import api_create_product, api_create_supplier, api_create_custom
 def _assistant_status(intake_id):
     from mcp_server import tools
     identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(), "instance_id": identity["instance_id"]})
+    tools.set_current_account(discovered_test_selection(tools, {"account_id": get_account_id(), "instance_id": identity["instance_id"]}))
     return tools.get_recording_status({"intake_id": intake_id})
 
 
@@ -261,7 +262,7 @@ class TestAssistantBusinessFacts:
         from mcp_server import tools
         intake_id, _ = complete_purchase(client, '助手共同确认.pdf')
         identity = tools.get_connection_context({})['identity']
-        tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+        tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
         shared = tools.TOOL_HANDLERS['get_intake_business']({'intake_id': intake_id})
         assert shared['facts']['advancer_name'] == '虚构垫付人'
         assert not shared['missing_fields']
@@ -290,7 +291,7 @@ class TestAssistantBusinessFacts:
         from errors import BusinessError
         intake_id, _ = complete_purchase(client, '助手参数约束.pdf')
         identity = tools.get_connection_context({})['identity']
-        tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+        tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
         with pytest.raises(BusinessError) as failure:
             tools.TOOL_HANDLERS['preview_intake_business']({'intake_id': intake_id, 'operator': 'user'})
         assert failure.value.code.value == 'INTAKE_PARAMETERS_INVALID'
@@ -701,7 +702,7 @@ class TestBusinessOwnership:
             response = client.request(method, path, json=body, headers=other_headers)
             assert response.status_code == 404, response.text
         identity = tools.get_connection_context({})['identity']
-        tools.set_current_account({'account_id': other_id, 'instance_id': identity['instance_id']})
+        tools.set_current_account(discovered_test_selection(tools, {'account_id': other_id, 'instance_id': identity['instance_id']}))
         try:
             for name, extra in [
                 ('get_intake_business', {}), ('save_intake_business_facts', {'expected_revision': 0, 'changes': {}}),
@@ -711,7 +712,7 @@ class TestBusinessOwnership:
                     tools.TOOL_HANDLERS[name]({'intake_id': intake_id, **extra})
                 assert failure.value.code.value == 'INTAKE_NOT_FOUND'
         finally:
-            tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+            tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
 
 
 def test_status_missing_tax_rate_matches_business_preview(client):

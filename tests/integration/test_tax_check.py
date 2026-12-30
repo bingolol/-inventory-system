@@ -2,6 +2,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
+from test_support.ledger_binding import discovered_test_selection
 from helpers import add_order_action, make_headers, get_account_id
 from tests.helpers import headers
 import pytest
@@ -51,7 +52,7 @@ def test_invalid_amount_period_or_misspelled_field_is_actionable(client, params)
 def test_assistant_and_software_return_identical_readonly_results(client):
     from mcp_server import tools
     identity = tools.get_connection_context({})['identity']
-    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
     args = {'period': '2026-09', 'sales': '0', 'surcharge': '10.51', 'vat_payable_l1': '0'}
     result = tools.TOOL_HANDLERS['check_tax'](args)
     web = client.get('/api/tax/check', params=args, headers=headers())
@@ -91,13 +92,24 @@ def test_other_account_without_ledger_is_missing_and_assistant_cannot_override_a
     original = client.get('/api/tax/check', params=args, headers=headers()).json()
     assert next(row for row in original['checks'] if row['key'] == 'income_tax')['status'] == 'ok'
     identity = tools.get_connection_context({})['identity']
-    tools.set_current_account({'account_id': other_id, 'instance_id': identity['instance_id']})
+    tools.set_current_account(discovered_test_selection(tools, {'account_id': other_id, 'instance_id': identity['instance_id']}))
     assert tools.TOOL_HANDLERS['check_tax'](args) == result
     with pytest.raises(BusinessError) as failure:
         tools.TOOL_HANDLERS['check_tax']({**args, 'account_id': get_account_id()})
     assert failure.value.code.value == 'TAX_CHECK_PARAMETERS_INVALID'
-    invalid = client.get('/api/tax/check', params=args, headers=make_headers(operator='user', account_id=999999))
-    assert invalid.status_code == 404, invalid.text
+    # 有权查看的真实账本已在上面断言“缺少会计账簿”，不能与无效绑定混淆。
+    # 缺 UID 的现有账本和不存在的数字号统一拒绝，不泄露该数字号是否存在。
+    invalid = []
+    for aid in (other_id, 999999):
+        response = client.request('GET', '/api/tax/check', params=args,
+                                  headers=make_headers(operator='user', account_id=aid),
+                                  bind_ledger=False)
+        assert response.status_code == 409, response.text
+        error = response.json()['error']
+        assert error['code'] == 'LEDGER_IDENTITY_MISMATCH'
+        assert error['data'] == {}
+        invalid.append(error)
+    assert invalid[0] == invalid[1]
 
 
 def test_nonzero_book_profit_month_scope_and_readonly_query(client):

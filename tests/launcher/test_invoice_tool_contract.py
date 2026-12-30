@@ -29,8 +29,9 @@ client = TestClient(app)
 identity = client.get('/api/health').json()['identity']
 headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user', **test_auth_headers()}
 from mcp_server import tools
-accounts = tools.get_connection_context({})['accounts']
-tools.set_current_account({'account_id': accounts[0]['id'], 'instance_id': identity['instance_id']})
+book = tools.get_connection_context({})['accounts'][0]
+headers.update({'X-Account-ID': str(book['id']), 'X-Ledger-UID': book['ledger_uid']})
+tools.set_current_account({'account_id': book['id'], 'instance_id': identity['instance_id'], 'ledger_uid': book['ledger_uid']})
 tools.setup_basic_data({
     'products': [
         # 主数据与布尔真相源必须显式给：MCP 不再替助手猜「商品」「个」「追踪库存」（#242）

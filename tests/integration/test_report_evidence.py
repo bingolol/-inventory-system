@@ -1,4 +1,5 @@
 """公开资料入口验证版本关联、原件回读与外部结果，不操作真实税务。"""
+from test_support.ledger_binding import discovered_test_selection
 from helpers import make_headers, get_account_id
 from tests.factories import create_version, headers, review_body, upload
 from tests.fixtures.invoice_text_pdf import make_pdf
@@ -149,7 +150,7 @@ def test_assistant_and_software_share_evidence_reviews_and_version_export(client
     from mcp_server import tools
     version = create_version(client)
     identity = tools.get_connection_context({})['identity']
-    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
     original = Path(os.environ['INVENTORY_WORKSPACE']) / '虚构报表原件.pdf'
     original.write_bytes(make_pdf(['利润表', '金额单位：元', '管理费用 14 12.34 12.34']))
     evidence = tools.TOOL_HANDLERS['attach_report_evidence']({'version_id': version['id'],

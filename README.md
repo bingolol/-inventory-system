@@ -200,7 +200,7 @@ print("升级副本通过新版结构、完整性和外键校验")
 
 本系统为 AI Agent（Claude / GPT / GLM 等）提供**完整的 REST API 操作能力**。所有记账操作都应通过 API 完成，禁止用文本/表格/笔记替代。
 
-操作铁律、必填请求头（`X-Account-ID` / `X-Operator`）、默认账本、curl 快速入门、模板参数、危险操作确认与错误应对，全部见 **[docs/操作/模板/README.md](docs/操作/模板/README.md)**。
+账本数据 HTTP 读写须从经授权的账本列表核对数字号与不可变代际，并携带 `X-Account-ID`、`X-Ledger-UID`；网页写入另带实例、登录凭证及 `X-Operator: user`。MCP 先用 `get_connection_context` 发现目标，再在 `set_current_account` 传 `account_id`、`instance_id`、`ledger_uid`。缺代际或错配时先核对旧请求，不自动补头重试。详见 [账本身份与离线升级](docs/规范/账本身份与离线升级.md)。
 
 ### 文档导航
 

@@ -30,7 +30,8 @@ try:
     db.close()
 finally:
     database.set_maintenance_mode(False)
-headers['X-Account-ID'] = '1'
+book = tools.get_connection_context({})['accounts'][0]
+headers.update({'X-Account-ID': str(book['id']), 'X-Ledger-UID': book['ledger_uid']})
 headers.update(test_auth_headers())
 assert client.post('/api/intakes/upload', files={'file': ('虚构重启.pdf', b'%PDF-fictional-todo-restart', 'application/pdf')}, headers=headers).status_code == 200
 task = client.get('/api/business-todos?as_of=2026-10-24', headers=headers).json()['items'][0]
@@ -41,10 +42,11 @@ assert result.status_code == 200, result.text
         second = '''
 from test_support.auth import test_auth_headers
 context = tools.get_connection_context({})
-aid = context['accounts'][0]['id']
-headers['X-Account-ID'] = str(aid)
+book = context['accounts'][0]
+aid = book['id']
+headers.update({'X-Account-ID': str(aid), 'X-Ledger-UID': book['ledger_uid']})
 headers.update(test_auth_headers())
-tools.set_current_account({'account_id': aid, 'instance_id': identity['instance_id']})
+tools.set_current_account({'account_id': aid, 'instance_id': identity['instance_id'], 'ledger_uid': book['ledger_uid']})
 web = client.get('/api/business-todos?as_of=2026-10-24', headers=headers).json()
 assert tools.TOOL_HANDLERS['get_business_todos']({'as_of': '2026-10-24'}) == web
 assert web['items'][0]['status'] == 'deferred'

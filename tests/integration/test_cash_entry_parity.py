@@ -8,6 +8,7 @@ from factories import api_create_customer, api_create_product, api_create_sale
 from helpers import get_entity_id, make_headers
 from mcp_server import tools
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
+from test_support.ledger_binding import discovered_test_selection
 
 HEADERS = make_headers(operator="user")
 BUSINESS_DATE = "2026-09-10"
@@ -21,10 +22,10 @@ def _clean_db(fresh_tables):
 
 def _set_account():
     identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({
+    tools.set_current_account(discovered_test_selection(tools, {
         "account_id": 1,
         "instance_id": identity["instance_id"],
-    })
+    }))
 
 
 def _tag():

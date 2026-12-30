@@ -11,7 +11,7 @@ test('税务核对预填账面值，清空字段按未知处理并显示真实�
     data: { name: '税务核对专用测试公司', code: 'TAX-CHECK-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' },
   })
   expect(created.status()).toBe(200)
-  const accountId = (await created.json()).id
+  const { id: accountId, ledger_uid: ledgerUid } = await created.json()
   await page.reload()
   await page.locator('.side-acct .el-select').click()
   await page.getByRole('option', { name: '税务核对专用测试公司', exact: true }).click()
@@ -48,7 +48,7 @@ test('税务核对预填账面值，清空字段按未知处理并显示真实�
   await dialog.getByRole('button', { name: '核对', exact: true }).click()
   await expect(dialog).toContainText('缺少会计账簿')
   const opening = await page.request.post(`${runtime.backend_url}/api/opening-balances`, {
-    headers: { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(accountId), 'X-Operator': 'user', Authorization: `Bearer ${token}` },
+    headers: { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(accountId), 'X-Ledger-UID': ledgerUid, 'X-Operator': 'user', Authorization: `Bearer ${token}` },
     data: {
       date: '2026-01-01',
       cash_balance: 0, bank_balance: '1.00', accounts_receivable: 0, inventory_value: 0,
