@@ -2,6 +2,7 @@
 from datetime import datetime
 from decimal import Decimal
 
+from test_support.ledger_binding import discovered_test_selection
 from helpers import make_headers, get_account_id
 from operation_result import EntityType
 from tests.helpers import headers
@@ -179,7 +180,7 @@ def test_year_opening_includes_opening_journal_but_not_first_day_business_or_dup
 def test_assistant_reads_same_report_and_pending_issues_as_software(client):
     from mcp_server import tools
     identity = tools.get_connection_context({})['identity']
-    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
     args = {'report_type': 'quarterly', 'date': '2026-09-30'}
     result = tools.TOOL_HANDLERS['get_financial_report'](args)
     response = client.get('/api/financial-reports/cwbb-xqykjzz', params=args, headers=headers())

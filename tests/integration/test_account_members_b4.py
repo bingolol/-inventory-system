@@ -169,7 +169,7 @@ class TestAccountMembersB4:
             for other in others:
                 _set_active(db, other.id, True)
 
-    def test_revoke_default_account_moves_default_and_revokes_tokens(self, client, db):
+    def test_revoke_default_account_keeps_other_books_in_same_login(self, client, db):
         member = ensure_test_user(db, username="b4-default", password="b4-pass-1",
                                   role="user")
         second = _make_account(db, "default")
@@ -198,19 +198,22 @@ class TestAccountMembersB4:
         refreshed = db.query(models.User).filter(models.User.id == member.id).one()
         assert refreshed.account_id == second.id
 
+        original = db.get(models.Account, original_account_id)
         with IsolatedTestClient(app, token_provider=False) as raw:
-            stale = raw.get("/api/products", headers={
-                "Authorization": f"Bearer {old_token}",
-                "X-Account-ID": str(second.id)})
-        assert stale.status_code == 401, stale.text
-        assert stale.json()["error"]["code"] == "AUTH_TOKEN_INVALID"
+            blocked = raw.get("/api/products", headers={"Authorization": f"Bearer {old_token}",
+                "X-Account-ID": str(original_account_id), "X-Ledger-UID": original.ledger_uid})
+            retained = raw.get("/api/products", headers={"Authorization": f"Bearer {old_token}",
+                "X-Account-ID": str(second.id), "X-Ledger-UID": second.ledger_uid})
+        assert blocked.status_code == 403 and blocked.json()["error"]["code"] == "ACCOUNT_ACCESS_DENIED"
+        assert retained.status_code == 200, retained.text
 
     def test_not_found_paths_use_envelope(self, client, db):
         member = ensure_test_user(db, username="b4-404", password="b4-pass-1",
                                   role="user")
         missing_account = client.get("/api/accounts/999999/members")
-        assert missing_account.status_code == 404
-        assert missing_account.json()["error"]["code"] == "ACCOUNT_NOT_FOUND"
+        # 只有代际核实后的请求可以查成员；数字路径不能被当成当前账本。
+        assert missing_account.status_code == 409
+        assert missing_account.json()["error"]["code"] == "LEDGER_IDENTITY_MISMATCH"
 
         missing_user = client.post(
             f"/api/accounts/{member.account_id}/members", json={"user_id": 999999})

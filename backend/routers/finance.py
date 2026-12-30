@@ -47,6 +47,14 @@ class AccountMoveSummary(BaseModel):
     # 对外字段名保持 source_model，列已统一为 source_type（#211）
     source_model: Optional[str] = Field(None, validation_alias="source_type")
     source_id: Optional[int] = None
+    tax_declaration_id: Optional[int] = None
+    tax_declaration_kind: Optional[str] = None
+    tax_source_status: Optional[str] = None
+    tax_declaration_period: Optional[str] = None
+    account_period_id: Optional[int] = None
+    accounting_period: Optional[str] = None
+    period_source_status: Optional[str] = None
+    accounting_tax_kind: Optional[str] = None
     is_reversal: bool = False
     created_at: Optional[datetime] = None
 
@@ -156,9 +164,10 @@ def get_journal_moves(
         AccountMove.date_l1.desc(), AccountMove.id.desc()
     ).offset(pag.skip).limit(pag.limit).all()
 
+    from services.tax_voucher_source import describe_tax_voucher_reference
     return PaginatedResponse(
         total=total,
-        items=[AccountMoveSummary.model_validate(m) for m in moves],
+        items=[AccountMoveSummary.model_validate(m).model_copy(update=describe_tax_voucher_reference(db,account_id,m)) for m in moves],
     )
 
 
@@ -210,6 +219,7 @@ def get_journal_move(
         for line in move.line_ids
     ]
 
+    from services.tax_voucher_source import describe_tax_voucher_reference
     return AccountMoveDetail(
         id=move.id,
         name=move.name,
@@ -221,6 +231,7 @@ def get_journal_move(
         source_id=move.source_id,
         is_reversal=move.is_reversal,
         created_at=move.created_at,
+        **describe_tax_voucher_reference(db,account_id,move),
         lines=lines,
     )
 

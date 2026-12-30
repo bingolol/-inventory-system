@@ -39,9 +39,12 @@ vi.mock('../../src/api/fixedAssets', () => ({
   },
 }))
 
+vi.mock('../../src/api/bankAccounts', () => ({default:{getBankAccounts:vi.fn()}}))
+
 vi.mock('../../src/api/bankReconcile', () => ({
   default: {
     getReconciliation: vi.fn(),
+    getBankStatement: vi.fn(),
     importBankStatement: vi.fn(),
     reconcileBank: vi.fn(),
     generateReconciliationEntry: vi.fn(),
@@ -69,6 +72,7 @@ import invoicesApi from '../../src/api/invoices'
 import commonApi from '../../src/api/common'
 import fixedAssetsApi from '../../src/api/fixedAssets'
 import bankReconcileApi from '../../src/api/bankReconcile'
+import bankAccountsApi from '../../src/api/bankAccounts'
 import productsApi from '../../src/api/products'
 import { listReportVersions, getReportVersion } from '../../src/api/reportVersions'
 
@@ -291,13 +295,24 @@ describe('固定资产待办定位（?asset=&period=）', () => {
 })
 
 describe('银行对账待办定位（?period=&line=|&item=）', () => {
+  beforeEach(() => {
+    bankAccountsApi.getBankAccounts.mockResolvedValue({items:[{id:8,bank_name:'真实夹具银行',account_number:'0008'}]})
+    bankReconcileApi.getBankStatement.mockResolvedValue({id:33,bank_account_id:8,period_start:'2025-10-01',
+      period_end:'2025-10-31',opening_balance:0,closing_balance:1000,basis_confirmed:true,basis_source_detail:'独立合成原件'})
+  })
   function reconciliationPayload(items) {
     return {
       exists: true,
       statement_imported: true,
       statement_ids: [33],
       bank_account_id: 8,
-      book_balance_scope: 'ledger_bank_deposits',
+      eligible_statement_ids:[33],
+      statement_candidates:[{statement_id:33,eligible:true}],
+      statement_id:33,
+      requires_statement_selection:false,
+      legacy_pending:false,
+      can_reconcile:true, can_generate:true, can_confirm:false,
+      book_balance_scope: 'bank_account',
       id: 9,
       period: '2025-10',
       status: 'pending',
@@ -333,7 +348,7 @@ describe('银行对账待办定位（?period=&line=|&item=）', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('待核对的原始流水 #33 属于 2025-10 对账单')
-    expect(bankReconcileApi.getReconciliation).toHaveBeenCalledWith('2025-10')
+    expect(bankReconcileApi.getReconciliation).toHaveBeenCalledWith('2025-10',8,33,expect.any(Object))
     const focusRows = wrapper.findAll('tr').filter(tr => tr.classes().includes('row-focus'))
     expect(focusRows).toHaveLength(1)
     expect(focusRows[0].text()).toContain('利息未入账')

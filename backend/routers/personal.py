@@ -3,10 +3,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from account_dep import get_account_id, get_operator
 from dependencies import Pagination, DateRange
-from models import PersonalTransaction
 from errors import BusinessError, ErrorCode
-from utils import get_or_404
-from image_utils import delete_old_image
 import schemas, crud
 from commands import dispatch, CreatePersonalTransaction, UpdatePersonalTransaction, DeletePersonalTransaction
 
@@ -96,11 +93,7 @@ def update_transaction(tx_id: int, data: schemas.PersonalTransactionUpdate, acco
 
 @router.delete("/{tx_id}")
 def delete_transaction(tx_id: int, account_id: int = Depends(get_account_id), operator: str = Depends(get_operator), db: Session = Depends(get_db)):
-    # 先查记录获取image_url
-    tx = get_or_404(db, PersonalTransaction, tx_id, account_id)
-    # 删除关联图片文件
-    if tx.image_url:
-        delete_old_image(tx.image_url)
+    # 软作废保留历史原件；改正后的有效记录可能仍引用同一份附件。
     if not dispatch(DeletePersonalTransaction(
         account_id=account_id,
         operator=operator,

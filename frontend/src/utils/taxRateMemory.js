@@ -1,46 +1,17 @@
-/**
- * 税率记忆（A4）：按"账本+往来方"记住上次使用的税率。
- *
- * 部署形态为本地单机（CONTEXT.md DS-1），localStorage 即可，无后端依赖。
- * 仅作预填建议，用户始终可覆盖；不作为任何计算输入。
- */
-
-const keyFor = (accountId) => `taxRateMemory:${accountId}`
-
-function readStore(accountId) {
-  try {
-    const raw = localStorage.getItem(keyFor(accountId))
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
+// Temporary suggestions only, not an accounting source. Never persist names or tax facts
+// into browser storage. Actual caller scope includes instance, ledger UID, authorization and login.
+const memory=new Map()
+function isValidRate(rate){return typeof rate==='number'&&Number.isFinite(rate)&&rate>=0&&rate<=1}
+export function getTaxRate(scope,partnerName){
+ if(!scope||!partnerName)return null
+ const value=memory.get(scope)?.get(partnerName)
+ return isValidRate(value)?value:null
 }
-
-function writeStore(accountId, store) {
-  try {
-    localStorage.setItem(keyFor(accountId), JSON.stringify(store))
-  } catch {
-    // 存储不可用时静默降级：记忆只是便利功能
-  }
+export function setTaxRate(scope,partnerName,rate){
+ if(!scope||!partnerName||rate==null||rate==='')return
+ const value=Number(rate)
+ if(!isValidRate(value))return
+ if(!memory.has(scope))memory.set(scope,new Map())
+ memory.get(scope).set(partnerName,value)
 }
-
-function isValidRate(rate) {
-  return Number.isFinite(rate) && rate >= 0 && rate <= 1
-}
-
-export function getTaxRate(accountId, partnerName) {
-  if (!accountId || !partnerName) return null
-  const rate = Number(readStore(accountId)[partnerName])
-  return isValidRate(rate) ? rate : null
-}
-
-export function setTaxRate(accountId, partnerName, rate) {
-  if (!accountId || !partnerName) return
-  const value = Number(rate)
-  if (!isValidRate(value)) return
-  const store = readStore(accountId)
-  store[partnerName] = value
-  writeStore(accountId, store)
-}
+export function clearTaxRateMemory(){memory.clear()}

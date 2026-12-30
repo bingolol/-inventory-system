@@ -1,8 +1,7 @@
 """从已过账的原业务定位应付往来；不以订单编号充当交易方编号。"""
 from decimal import Decimal
 
-import models
-from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 from errors import BusinessError, ErrorCode
 from account_codes import ACCOUNTS_PAYABLE, OTHER_PAYABLES
@@ -23,10 +22,11 @@ def payable_partner(db, account_id, entity_type, entity_id):
     if not source_models:
         raise BusinessError(code=ErrorCode.SOURCE_PAYABLE_NOT_FOUND,
                             data={'entity_type': entity_type, 'entity_id': entity_id})
-    account = db.get(models.Account, account_id)
-    line = db.query(AccountMoveLine).join(AccountMove).join(Ledger, Ledger.id == AccountMove.ledger_id).join(
+    from finance_integration import get_existing_ledger_id
+    ledger_id = get_existing_ledger_id(db, account_id)
+    line = db.query(AccountMoveLine).join(AccountMove).join(
         LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id).filter(
-        Ledger.code == account.code, AccountMove.source_type.in_(source_models),
+        AccountMove.ledger_id == ledger_id, AccountMove.source_type.in_(source_models),
         AccountMove.source_id == entity_id, AccountMove.state == 'posted',
         AccountMove.is_reversal == False, LedgerAccount.code == ACCOUNTS_PAYABLE, AccountMoveLine.credit_l2 > 0).first()
     if line is None:
@@ -40,13 +40,13 @@ def fixed_asset_purchase_payable(db, account_id, asset_id):
     返回 (公司应付 2202 贷方合计, 个人垫付 2241 贷方合计)；
     冲红凭证按借贷互换等额扣减，口径与余额表一致。
     """
-    account = db.get(models.Account, account_id)
+    from finance_integration import get_existing_ledger_id
+    ledger_id = get_existing_ledger_id(db, account_id)
     rows = db.query(LedgerAccount.code, AccountMoveLine.credit_l2, AccountMoveLine.debit_l2,
                     AccountMove.is_reversal).join(
         AccountMove, AccountMove.id == AccountMoveLine.move_id).join(
-        LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id).join(
-        Ledger, Ledger.id == AccountMove.ledger_id).filter(
-        Ledger.code == account.code, AccountMove.source_type.in_(_FIXED_ASSET_SOURCES),
+        LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id).filter(
+        AccountMove.ledger_id == ledger_id, AccountMove.source_type.in_(_FIXED_ASSET_SOURCES),
         AccountMove.source_id == asset_id, AccountMove.state == 'posted',
         LedgerAccount.code.in_((ACCOUNTS_PAYABLE, OTHER_PAYABLES))).all()
     company = private = Decimal("0")

@@ -24,9 +24,10 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, load_only
 
 from engine_receivable import ReceivableEngine
-from models import Customer, Invoice, Receipt, SaleOrder
+from models import Account, Customer, Invoice, Receipt, SaleOrder
+from errors import BusinessError, ErrorCode
 from models_finance import (
-    AccountMove, AccountMoveLine, AccountPartialReconcile, LedgerAccount,
+    AccountMove, AccountMoveLine, AccountPartialReconcile, Ledger, LedgerAccount,
 )
 from utils import Q2
 from utils.price import ROUND_HALF_UP, zero_if_absent
@@ -286,14 +287,14 @@ def _linked_target(db: Session, receipt: Receipt):
     return sale_order, invoice
 
 
-def _candidate_identity(db: Session, move: AccountMove, cache: dict):
+def _candidate_identity(db: Session, move: AccountMove, cache: dict, account_id: int):
     key = (move.source_type, move.source_id)
     if key in cache:
         return cache[key]
     sale_order = None
     invoice = None
     if move.source_type == EntityType.SALE_ORDER.value and move.source_id is not None:
-        sale_order = db.get(SaleOrder, move.source_id)
+        sale_order = db.query(SaleOrder).filter_by(id=move.source_id, account_id=account_id).one_or_none()
         if sale_order is not None:
             invoice = db.query(Invoice).filter(
                 Invoice.account_id == sale_order.account_id,
@@ -307,7 +308,7 @@ def _candidate_identity(db: Session, move: AccountMove, cache: dict):
 
 def _candidate_views(db: Session, engine: ReceivableEngine, move: AccountMove,
                      line: AccountMoveLine, account_type: str, as_of: date,
-                     cache: dict) -> tuple[list[CandidateView], Optional[tuple]]:
+                     cache: dict, account_id: int) -> tuple[list[CandidateView], Optional[tuple]]:
     rows = engine.candidate_lines(move, line, account_type)
     rows = [
         (candidate, candidate_date) for candidate, candidate_date in rows
@@ -322,7 +323,12 @@ def _candidate_views(db: Session, engine: ReceivableEngine, move: AccountMove,
         candidate_move = candidate.move
         if candidate_move.source_type != EntityType.SALE_ORDER.value:
             continue
-        sale_order, invoice = _candidate_identity(db, candidate_move, cache)
+        if candidate_move.state != "posted" or candidate_move.is_reversal:
+            continue
+        sale_order, invoice = _candidate_identity(db, candidate_move, cache, account_id)
+        if sale_order is None or sale_order.customer_id != line.partner_id:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                                data={"details": "候选销售凭证缺同账同客户的实际销售原单，须先核对。"})
         views.append(CandidateView(
             move_id=candidate_move.id,
             line_id=candidate.id,
@@ -525,7 +531,7 @@ def _apply_confirmations(item: ReceiptPlan, decisions: list[dict],
 
 def _plan_for_move(db: Session, engine: ReceivableEngine, move: AccountMove,
                    as_of: date, decisions: list[dict], plan_notes: list[str],
-                   identity_cache: dict) -> ReceiptPlan:
+                   identity_cache: dict, account_id: int) -> ReceiptPlan:
     receipt = None
     if move.source_id is not None:
         receipt = db.query(Receipt).options(load_only(
@@ -535,7 +541,7 @@ def _plan_for_move(db: Session, engine: ReceivableEngine, move: AccountMove,
             Receipt.settled_entity_id,
             Receipt.amount_l1,
             Receipt.receipt_date_l1,
-        )).filter(Receipt.id == move.source_id).first()
+        )).filter(Receipt.id == move.source_id, Receipt.account_id == account_id).first()
     receipt_amount = _money(receipt.amount_l1) if receipt else Decimal("0.00")
     item = ReceiptPlan(
         receipt_id=receipt.id if receipt else 0,
@@ -612,7 +618,7 @@ def _plan_for_move(db: Session, engine: ReceivableEngine, move: AccountMove,
         if existing:
             item.flags.append(f"已有核销记录 {existing} 条")
         candidates, new_key = _candidate_views(
-            db, engine, move, line, "asset_receivable", as_of, identity_cache,
+            db, engine, move, line, "asset_receivable", as_of, identity_cache, account_id,
         )
         item.candidates.extend(candidates)
         allocations, remaining, status, notes = _allocate_line(
@@ -625,7 +631,7 @@ def _plan_for_move(db: Session, engine: ReceivableEngine, move: AccountMove,
 
     item.receipt_residual = total_residual
     if item.partner_id is not None and item.partner_type == "customer":
-        customer = db.get(Customer, item.partner_id)
+        customer = db.query(Customer).filter_by(id=item.partner_id, account_id=account_id).one_or_none()
         if customer is not None and customer.account_id == receipt.account_id:
             item.partner_name = customer.name
     receivable_credit = sum(
@@ -697,6 +703,11 @@ def build_receipt_reconciliation_plan(
 ) -> ReconciliationPlan:
     """生成只读补核销建议；不写核销记录、不改分录剩余额。"""
     as_of = as_of or _latest_move_date(db, ledger_id)
+    ledger = db.get(Ledger, ledger_id)
+    account = (db.query(Account).filter_by(ledger_uid=ledger.account_uid, gl_ownership_verified=True).one_or_none()
+               if ledger and ledger.account_uid else None)
+    if account is None:
+        raise BusinessError(code=ErrorCode.LEDGER_OWNERSHIP_UNRESOLVED)
     decisions_by_receipt, plan_notes = _index_confirmations(confirmations)
     plan_notes.append(
         "只读预演：建议不等于已核实凭证；执行前必须逐笔确认并保留确认人、时间、依据"
@@ -713,7 +724,7 @@ def build_receipt_reconciliation_plan(
         _plan_for_move(
             db, engine, move, as_of,
             decisions_by_receipt.get(move.source_id or 0, []),
-            plan_notes, identity_cache,
+            plan_notes, identity_cache, account.id,
         )
         for move in moves
     ]

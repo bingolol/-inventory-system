@@ -181,7 +181,7 @@ _q2 = quantize
 @writes(models.PurchaseInvoiceDiscrepancy.invoice_total_l1)
 @writes(models.PurchaseInvoiceDiscrepancy.purchase_total_l1)
 @writes(models.PurchaseInvoiceDiscrepancy.difference_l1)
-def _register_purchase_invoice_discrepancy(db, account_id: int, invoice, purchase_order):
+def _register_purchase_invoice_discrepancy(db, account_id: int, invoice, purchase_order, *, operator):
     """后补发票与采购单金额不一致时显式登记差额（#316）。
 
     link_existing 只建立关联不做账务；发票价税合计与采购单价税合计的差额
@@ -205,6 +205,7 @@ def _register_purchase_invoice_discrepancy(db, account_id: int, invoice, purchas
     ).first()
     if existing is not None:
         return existing
+    if not operator:raise BusinessError(ErrorCode.OPERATOR_NOT_IDENTIFIED)
     row = models.PurchaseInvoiceDiscrepancy(
         account_id=account_id,
         invoice_id=invoice.id,
@@ -220,7 +221,7 @@ def _register_purchase_invoice_discrepancy(db, account_id: int, invoice, purchas
     log_op(db, account_id, "create", "purchase_invoice_discrepancy", row.id,
            f"后补发票差额登记: 发票 {invoice.invoice_no} 含税 {invoice_total} 元与"
            f"采购单 #{purchase_order.id}（{purchase_order.order_no}）含税 {purchase_total} 元"
-           f"差 {row.difference_l1} 元，待人工处理")
+           f"差 {row.difference_l1} 元，待人工处理",operator=operator)
     db.flush()
     return row
 
@@ -228,7 +229,7 @@ def _register_purchase_invoice_discrepancy(db, account_id: int, invoice, purchas
 def validate_link_target(db: Session, account_id: int, order_type: str, order_id: int, *,
                          invoice=None, counterparty_name=None, confirmed_business=None,
                          exclude_invoice_id=None, supplier_recheck: bool = False,
-                         purchase_gates: bool = False) -> None:
+                         purchase_gates: bool = False, operator: str | None = None) -> None:
     """校验关联目标存在(防孤儿引用)，采购目标按需执行关联三道门（#331 单一入口）。
 
     创建(link_existing)与更新两条关联路径共用：先校验目标存在且属于本账本
@@ -277,4 +278,4 @@ def validate_link_target(db: Session, account_id: int, order_type: str, order_id
     if purchase_gates:
         _reject_second_supplement_link(db, account_id, purchase_order,
                                        exclude_invoice_id=exclude_invoice_id)
-        _register_purchase_invoice_discrepancy(db, account_id, invoice, purchase_order)
+        _register_purchase_invoice_discrepancy(db, account_id, invoice, purchase_order,operator=operator)

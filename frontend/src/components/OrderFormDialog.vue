@@ -99,7 +99,9 @@
 
       <!-- 附件图片 -->
       <el-form-item label="附件图片">
-        <ImageUpload v-model="form.image_url" :business-type="businessType" :record-id="form.id||0" :update-api="data => updateApi(form.id, data)" />
+        <ImageUpload v-if="form.id" :business-type="businessType" :record-id="form.id" :active="visible" />
+        <DraftAttachmentPicker v-else :business-type="businessType" :active="visible" :model-value="draftAttachment"
+          @update:model-value="$emit('update:draftAttachment',$event)" @busy="draftAttachmentBusy=$event" />
       </el-form-item>
     </el-form>
 
@@ -146,8 +148,8 @@
 
     <template #footer>
       <el-button @click="$emit('update:visible', false)">取消</el-button>
-      <el-button v-if="!isEdit" type="success" plain @click="$emit('save-and-new')">保存并新增</el-button>
-      <el-button type="primary" @click="$emit('save')">{{ isEdit ? '保存修改' : confirmText }}</el-button>
+      <el-button v-if="!isEdit" type="success" plain :disabled="draftAttachmentBusy" @click="$emit('save-and-new')">保存并新增</el-button>
+      <el-button type="primary" :disabled="draftAttachmentBusy" @click="$emit('save')">{{ isEdit ? '保存修改' : confirmText }}</el-button>
     </template>
   </el-dialog>
 </template>
@@ -156,15 +158,18 @@
 import FlowGuidance from './FlowGuidance.vue'
 import { computed, ref } from 'vue'
 import ImageUpload from './ImageUpload.vue'
+import DraftAttachmentPicker from './DraftAttachmentPicker.vue'
 import OrderItemEditor from './OrderItemEditor.vue'
 import { useEnumsStore } from '../stores/enums'
 import { TAX_RATE_OPTIONS } from '../constants/taxRates'
 import { getOrderTerminology } from '../constants/terminology'
 
 const enumsStore = useEnumsStore()
+const draftAttachmentBusy=ref(false)
 
 const props = defineProps({
   visible: Boolean,
+  draftAttachment:{type:Object,default:null},
   isEdit: Boolean,
   form: { type: Object, required: true },
   products: { type: Array, default: () => [] },
@@ -189,8 +194,7 @@ const props = defineProps({
   hidePaymentStatus: { type: Boolean, default: false },
   businessType: { type: String, default: 'purchase' },
   itemsTitle: { type: String, default: '' },
-  confirmText: { type: String, default: '确认' },
-  updateApi: { type: Function, default: () => {} }
+  confirmText: { type: String, default: '确认' }
 })
 
 const saleEdit = computed(() => props.isEdit && props.orderType === 'sale')
@@ -242,7 +246,7 @@ async function validate() {
 
 defineExpose({ validate, rules })
 
-defineEmits(['update:visible', 'save', 'save-and-new', 'partner-change', 'clear-feedback'])
+defineEmits(['update:visible', 'update:draftAttachment', 'save', 'save-and-new', 'partner-change', 'clear-feedback'])
 </script>
 
 <style scoped></style>

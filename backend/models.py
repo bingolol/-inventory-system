@@ -1,9 +1,10 @@
-from sqlalchemy import Column, Integer, String, Numeric, DateTime, ForeignKey, Boolean, Text, UniqueConstraint, CheckConstraint, Date, event, JSON, Index, text
+from sqlalchemy import Column, Integer, String, Float, Numeric, DateTime, ForeignKey, Boolean, Text, UniqueConstraint, CheckConstraint, Date, event, JSON, Index, text
 from sqlalchemy.orm import relationship
 from decimal import Decimal
 from utils.price import ROUND_HALF_UP
 from datetime import datetime
 from database import Base
+from ledger_identity import new_ledger_uid
 from enums import OrderStatus
 from policy.defaults import DEFAULT_SALVAGE_RATE, DEFAULT_SURCHARGE_HALVED_L3
 from models_reporting import ReportVersion, ReportEvidence, ReportEvidenceReview, ReportReceiptClaim  # noqa: F401  注册独立报表记录
@@ -40,11 +41,59 @@ class UserToken(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    session_uid = Column(String(32), nullable=True, unique=True)
+    restore_epoch = Column(String(32), nullable=True)
     access_token_hash = Column(String(64), nullable=False, index=True, comment="访问令牌哈希")
     refresh_token_hash = Column(String(64), nullable=False, index=True, comment="刷新令牌哈希")
     access_expires_at = Column(DateTime, nullable=False, comment="访问令牌过期时间")
     refresh_expires_at = Column(DateTime, nullable=False, comment="刷新令牌过期时间")
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
+
+
+class UserViewContext(Base):
+    """非账务页面提示：仅保存实际登录会话，不迁移旧的工作区共用行。"""
+
+    __tablename__ = "user_view_contexts"
+    session_uid = Column(String(32), primary_key=True)
+    authenticated_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    workspace_id = Column(String(64), nullable=False)
+    restore_epoch = Column(String(32), nullable=False)
+    # 页面提示不是业务数据，不占账套删除的关联；删除后当前真实账套权限立即查不到。
+    viewed_account_id = Column(Integer, nullable=False)
+    ledger_uid = Column(String(32), nullable=False)
+    lifecycle_revision = Column(Integer, nullable=False)
+    membership_generation = Column(String(32), nullable=False)
+    route = Column(String(300), nullable=False)
+    page_title = Column(String(200), nullable=False)
+    period = Column(String(20), nullable=False)
+    updated_at = Column(Float, nullable=False)
+
+
+class McpDeviceGrant(Base):
+    """外部MCP设备的本地授权：不保存设备秘密或短期令牌明文。"""
+
+    __tablename__ = "mcp_device_grants"
+    id = Column(String(32), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    parent_session_uid = Column(String(32), nullable=False)
+    workspace_id = Column(String(64), nullable=False)
+    restore_epoch = Column(String(32), nullable=False)
+    # 授权不是业务原记录，不阻止空账删除；每次访问用永久主体复查。
+    scoped_account_id = Column(Integer, nullable=False)
+    ledger_uid = Column(String(32), nullable=False)
+    lifecycle_revision = Column(Integer, nullable=False)
+    membership_generation = Column(String(32), nullable=False)
+    client_name = Column(String(80), nullable=False)
+    mode = Column(String(12), nullable=False)
+    device_hash = Column(String(64), nullable=False)
+    code_hash = Column(String(64), nullable=True)
+    attempts = Column(Integer, nullable=False)
+    code_expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    approved_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+    access_hash = Column(String(64), nullable=True, unique=True)
+    access_expires_at = Column(DateTime, nullable=True)
 
 
 # 账本成员：非管理员只能访问自己被授予的账本；管理员不受此表限制。
@@ -55,11 +104,14 @@ class UserAccount(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    grant_uid = Column(String(32), nullable=True, default=new_ledger_uid)
+    must_prove_grant = Column(Boolean, nullable=False, default=False, server_default=text("0"))
     granted_by = Column(String(50), nullable=True,
                         comment="授予人用户名；system:* 表示系统回填或建号自动授予")
     created_at = Column(DateTime, default=datetime.now)
 
     __table_args__ = (
+        Index("uq_user_accounts_grant_uid", "grant_uid", unique=True),
         UniqueConstraint("user_id", "account_id",
                          name="uq_user_accounts_user_id_account_id"),
     )
@@ -86,6 +138,10 @@ class Account(Base):
     __tablename__ = "accounts"
 
     id = Column(Integer, primary_key=True, index=True)
+    ledger_uid = Column(String(32), nullable=False, default=new_ledger_uid)
+    gl_ownership_verified = Column(Boolean, nullable=False, default=True)
+    lifecycle_state = Column(String(12), nullable=False, default="active")
+    lifecycle_revision = Column(Integer, nullable=False, default=1)
     name = Column(String(100), nullable=False, comment="账本名")
     type = Column(String(20), nullable=False, comment="类型: company/personal/individual_business")
     code = Column(String(50), unique=True, nullable=False, comment="代码标识: riyun=日运办公, qiaoyou=巧游电子, personal=个人")
@@ -103,6 +159,49 @@ class Account(Base):
     income_tax_method_l3 = Column(String(20), nullable=True, comment="[L3-政策] 经营所得征收方式: deemed(核定) / audit(查账) / unset(未定)；仅个体工商户账本有值", info={"source":"policy"})
     vat_filing_cycle_l3 = Column(String(20), nullable=True, comment="[L3-政策] 增值税申报周期: monthly(按月) / quarterly(按季)；仅个体工商户账本有值", info={"source":"policy"})
     created_at = Column(DateTime, default=datetime.now)
+
+
+class DeletedLedgerIdentity(Base):
+    """已删除账套保留身份和数字关系编号，不保留业务载荷或登录信息。"""
+
+    __tablename__ = "deleted_ledger_identities"
+
+    ledger_uid = Column(String(32), primary_key=True)
+    account_id = Column(Integer, nullable=False, unique=True)
+    deleted_at = Column(DateTime, nullable=False)
+
+
+class AccountIdHighWater(Base):
+    """永久保留已提交的最高账本编号。删除账本不回收编号。"""
+
+    __tablename__ = "account_id_high_water"
+
+    id = Column(Integer, primary_key=True)
+    max_account_id = Column(Integer, nullable=False)
+
+
+@event.listens_for(Account, "before_insert")
+def _allocate_account_id(mapper, connection, target):
+    # 单条 UPSERT 是 SQLite 写操作；同一事务拿号并建账，跨进程不会分到同一编号。
+    # 业务入口不接收显式编号；内部建库/迁库保留既有显式编号及外键。
+    from sqlalchemy import func, select
+    from sqlalchemy.dialects.sqlite import insert
+    from domain.pre_commit_scope import begin_core_account_id, complete_core_account_id
+    explicit = target.id
+    table = AccountIdHighWater.__table__
+    previous = connection.execute(select(table.c.max_account_id).where(table.c.id == 1)).scalar_one_or_none()
+    current_max = int(connection.execute(select(func.coalesce(func.max(Account.__table__.c.id), 0))).scalar_one())
+    observed = begin_core_account_id(connection, previous=previous, current_max=current_max, explicit=explicit)
+    initial = max(explicit or 0, current_max + 1)
+    statement = insert(table).values(id=1, max_account_id=initial)
+    statement = statement.on_conflict_do_update(index_elements=[table.c.id], set_={
+        "max_account_id": func.max(table.c.max_account_id + (1 if explicit is None else 0), statement.excluded.max_account_id)
+    }).returning(table.c.max_account_id)
+    allocated = connection.execute(statement).scalar_one()
+    if observed is not None:
+        complete_core_account_id(observed, allocated)
+    if explicit is None:
+        target.id = allocated
 
 
 class DocumentSequence(Base):
@@ -174,6 +273,10 @@ class OpeningBalance(Base):
     paid_in_capital_l1 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L1-外部] 实收资本", info={"source":"external"})
     retained_earnings_l1 = Column(Numeric(12, 2), default=Decimal('0'), comment="[L1-外部] 未分配利润", info={"source":"external"})
     
+    # 新期初明确标明银行分配状态；旧库新增可空列，NULL 表示未核实历史归属。
+    bank_allocation_status = Column(String(20), nullable=True,
+                                    comment="pending/allocated/not_applicable；旧NULL待核，不猜分户")
+
     is_reversed = Column(Boolean, default=False, comment="是否已冲红/作废")
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
@@ -185,6 +288,23 @@ class OpeningBalance(Base):
     )
 
     account = relationship("Account", backref="opening_balances")
+
+
+class OpeningBalanceBankAllocation(Base):
+    """同一已登记银行期初总额的逐户实际分配事实，不产生第二笔凭证。"""
+    __tablename__ = "opening_balance_bank_allocations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    opening_balance_id = Column(Integer, ForeignKey("opening_balances.id"), nullable=False, index=True)
+    bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=False, index=True)
+    amount_l1 = Column(Numeric(12, 2), nullable=False, info={"source": "external"},
+                       comment="[L1-外部] 期初银行实际分配额，所有分配的合计必须等于原期初银行总额")
+    created_at = Column(DateTime, default=datetime.now)
+    __table_args__ = (
+        UniqueConstraint("opening_balance_id", "bank_account_id", name="uq_opening_bank_allocation"),
+        CheckConstraint("amount_l1 > 0", name="ck_opening_bank_allocation_positive"),
+    )
 
 
 # 固定资产表
@@ -368,6 +488,7 @@ class PurchaseOrder(Base):
     payment_status = Column(String(20), nullable=False, comment="付款状态: unpaid/partial/paid")
     status = Column(String(20), default=OrderStatus.COMPLETED, comment="状态: pending/completed/cancelled")
     auto_generated_from = Column(String(50), nullable=True, default=None, comment="关联发票号 (发票驱动创建订单时填入)")
+    source_invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=True, comment="真实初次驱动发票ID，历史NULL仅待核，不按票号补猜")
     # 单据来源形态（invoice=发票驱动 / no_invoice=无票采购）：说「这张单有没有票」，
     # 不是「来自哪张单」，所以不配 source_id，也不属于来源引用词汇表（§2.11）；旧行 NULL=未知，不猜。
     source_type = Column(String(30), nullable=True, comment="单据来源形态：invoice 发票驱动 / no_invoice 无票采购；旧行 NULL=未知")
@@ -380,6 +501,8 @@ class PurchaseOrder(Base):
 
     supplier = relationship("Supplier", back_populates="purchase_orders")
     items = relationship("PurchaseItem", back_populates="order", cascade="all, delete-orphan")
+    __table_args__ = (Index("uq_purchase_orders_source_invoice","account_id","source_invoice_id",
+        unique=True,sqlite_where=text("source_invoice_id IS NOT NULL")),)
 
 
 class PurchaseItem(Base):
@@ -419,6 +542,7 @@ class SaleOrder(Base):
     payment_status = Column(String(20), nullable=False, comment="支付状态: paid / unpaid")
     status = Column(String(20), default=OrderStatus.COMPLETED, comment="状态: pending/completed/cancelled")
     auto_generated_from = Column(String(50), nullable=True, default=None, comment="关联发票号 (发票驱动创建订单时填入)")
+    source_invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=True, comment="真实初次驱动发票ID，历史NULL仅待核，不按票号补猜")
     # 单据来源形态（invoice=发票驱动 / no_invoice=无票销售）：说「这张单有没有票」，
     # 不是「来自哪张单」，所以不配 source_id，也不属于来源引用词汇表（§2.11）；旧行 NULL=未知，不猜。
     source_type = Column(String(30), nullable=True, comment="单据来源形态：invoice 发票驱动 / no_invoice 无票销售；旧行 NULL=未知")
@@ -431,6 +555,8 @@ class SaleOrder(Base):
 
     customer = relationship("Customer", back_populates="sale_orders")
     items = relationship("SaleItem", back_populates="order", cascade="all, delete-orphan")
+    __table_args__ = (Index("uq_sale_orders_source_invoice","account_id","source_invoice_id",
+        unique=True,sqlite_where=text("source_invoice_id IS NOT NULL")),)
 
 
 class SaleItem(Base):
@@ -497,6 +623,12 @@ class StockMove(Base):
     cause_source_id = Column(Integer, nullable=True, index=True, comment="冲红起因单据ID（与 cause_source_type 成对，必须查得回原表）")
     move_date_l1 = Column(DateTime, nullable=True, comment="[L1-外部] 业务日期（取自源单据）", info={"source":"external"})
     cost_basis_json = Column(JSON, nullable=True, comment="出库成本舍入依据：清空按剩余可结转成本结转时的原均价、计算额、余值、尾差")
+    adjustment_request_key = Column(String(128), nullable=True, comment="仅盘点首次不可变请求键；历史NULL不猜")
+    adjustment_request_fingerprint = Column(String(64), nullable=True, comment="仅盘点首次原请求摘要")
+    adjustment_target_quantity = Column(Numeric(12,0), nullable=True, comment="盘点实际观察后的目标数量")
+    adjustment_approved_requested = Column(Boolean,nullable=True,comment="首次盘点是否明确同时审批，不由后来状态推断")
+    __table_args__ = (Index("uq_stock_moves_account_adjustment_request", "account_id", "adjustment_request_key",
+                            unique=True, sqlite_where=text("adjustment_request_key IS NOT NULL")),)
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
 
 
@@ -836,6 +968,7 @@ class IntakeBusiness(Base):
     status = Column(String(20), nullable=False)
     preview_token = Column(String(64), nullable=True)
     preview_fingerprint = Column(String(64), nullable=True)
+    preview_authority = Column(String(64), nullable=True)
     preview = Column(JSON, nullable=True)
     result = Column(JSON, nullable=True)
     last_error = Column(JSON, nullable=True)
@@ -1030,6 +1163,7 @@ class Payment(Base):
     payment_date_l1 = Column(DateTime, nullable=False, comment="[L1-外部] 付款日期", info={"source":"external"})
     tax_type = Column(String(20), nullable=True, comment="[L1-外部] 缴款税种: vat/surcharge/income_tax/iit；历史缴款为空表示未归属", info={"source":"external"})
     tax_period = Column(String(10), nullable=True, comment="[L1-外部] 缴款属期: YYYY-MM 或 YYYY-Qn 或 YYYY(所得税年度)，与申报快照一致", info={"source":"external"})
+    tax_declaration_id = Column(Integer, nullable=True, comment="原缴款所据申报版本真实ID；由tax_type区分申报表，旧NULL待核，不按属期猜")
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=True, comment="银行账户")
     bank_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), nullable=True, comment="银行流水")
     description = Column(String(500), default="", comment="描述")

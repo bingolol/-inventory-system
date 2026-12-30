@@ -1,8 +1,6 @@
 """已确认业务的写入编排，由收件命令调用，事务由外层统一管理。"""
 from datetime import datetime
 from sqlalchemy.orm import Session
-from events import emit
-from crud.base import log_op
 from errors import BusinessError, ErrorCode
 import models
 from commands.base import dispatch
@@ -16,8 +14,7 @@ from schemas.personal_advance import PersonalAdvanceCreate
 from domain.line_tax import resolve_line_tax
 from services.intake_business import (booking_facts, intake_tax_rate, validate_business,
                                       last_move_id, voucher_summary)
-from services.payable_status import recalculate_payment_status
-from services.receivable_status import recalculate_sale_order_status
+from services.attachments import intake_invoice_original
 from utils import Q2
 from utils.price import MONEY_QUANT, line_amount_from, zero_if_absent, ROUND_HALF_UP
 from account_codes import ACCOUNTS_PAYABLE
@@ -26,6 +23,10 @@ from operation_result import EntityType
 def run_business(db: Session, account_id: int, operator: str, intake: models.InvoiceIntake,
                  facts: dict, *, preview: bool = False) -> dict:
     """使用用户确认事实派发业务及结算命令，预演也走同一条路径。"""
+    def dispatch_invoice(command, session):
+        with intake_invoice_original(db, intake):
+            return dispatch(command, session)
+
     f = validate_business(db, account_id, intake, facts)
     confirmed = booking_facts(facts, f)
     before_move = last_move_id(db, account_id)
@@ -50,11 +51,11 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
         order, kind, invoice = db.get(models.Expense, created['entity_id']), EntityType.EXPENSE.value, None
         if f.has_invoice:
             # 同上：费用票的垫付结算由 settlement 分支独立承载，票面按公司账套口径记账
-            invoice = dispatch(CreateInvoice(**common_invoice, amount_without_tax=intake.amount_without_tax,
+            invoice = dispatch_invoice(CreateInvoice(**common_invoice, amount_without_tax=intake.amount_without_tax,
                 issue_date=intake.issue_date.date(), related_order_type=kind, related_order_id=order.id,
                 certification_status='pending' if intake.invoice_type == 'special' else 'n_a', items=[], payment_method='company'), db)
     elif f.business_kind == EntityType.FIXED_ASSET.value:
-        created = dispatch(CreateInvoiceWithFixedAsset(**common_invoice,
+        created = dispatch_invoice(CreateInvoiceWithFixedAsset(**common_invoice,
             issue_date=intake.issue_date.date().isoformat(), confirmed_business=confirmed,
             asset_code=f.asset_code, asset_name=f.asset_name, start_date=f.asset_start_date.isoformat(),
             useful_life=f.useful_life, salvage_rate=f.salvage_rate, items=[],
@@ -89,7 +90,7 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
                 'tax_amount': str(line_tax),
                 'amount_with_tax': str(line_gross),
             })
-        invoice = dispatch(CreateInvoice(**common_invoice,
+        invoice = dispatch_invoice(CreateInvoice(**common_invoice,
         amount_without_tax=intake.amount_without_tax, issue_date=intake.issue_date.date(),
         business_date=f.actual_date, items=items,
         purchase_order_action='auto_create' if f.business_kind == 'purchase' else None,
@@ -129,25 +130,8 @@ def run_business(db: Session, account_id: int, operator: str, intake: models.Inv
                     payment_date=when, payment_method='company', withholding_tax_amount=zero_if_absent(None),
                     **common)), db)
             refs['payment_id'] = result['entity_id']
-    if f.settlement != 'unpaid' and kind in (EntityType.PURCHASE_ORDER.value, EntityType.EXPENSE.value):
-        snap = recalculate_payment_status(db, account_id, kind, order.id)
-        order.payment_status = snap['status']
-        db.flush()
-        detail = f'资料收件#{intake.id}确认结算状态：{order.payment_status}'
-        log_op(db, account_id, 'update', kind, order.id, detail, operator=operator)
-    elif f.settlement != 'unpaid' and kind == EntityType.SALE_ORDER.value:
-        # 状态一律按该单**累计净收款**派生（#179 唯一判据）。上面 company 分支的
-        # CreateReceipt 已经在 cash_commands 里派生过一次，这里绝不能再拿
-        # "本次结算额 vs 票面含税额"覆盖：分两期收款时第二笔收满也会被写回 partial，
-        # 与同文件采购/费用分支（:110 用累计快照）自相矛盾。
-        # personal + 销售这条不产生收款事实，派生结果就是 unpaid —— 这是真话；
-        # 该组合本身是否该允许，另票处理，不在这里用状态字段替它圆场。
-        recalculate_sale_order_status(db, account_id, order.id)
-        db.flush()
-        detail = f'资料收件#{intake.id}确认结算状态：{order.payment_status}'
-        event = 'sale_order.fields_updated'
-        emit(event, db=db, account_id=account_id, order=order, operator=operator, log_detail=detail)
-
+    # 收付款/垫付的实际子命令已经用同一事实源派生状态与审计；
+    # 收件父命令不再直接重写订单或重复制造结算日志。
     db.flush()
     # 采购引擎已生成库存流水，预演和实际执行读取同一结果。
     stock_moves = db.query(models.StockMove).filter_by(account_id=account_id,

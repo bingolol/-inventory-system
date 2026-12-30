@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from main import app
 import database
 from tests.factories import ensure_default_account
-from test_support.auth import ensure_test_admin, test_auth_headers
+from test_support.auth import ensure_test_admin, login_test_mcp_host
 database.set_maintenance_mode(True)
 database.Base.metadata.create_all(database.get_engine())
 try:
@@ -28,11 +28,10 @@ finally:
     database.set_maintenance_mode(False)
 client = TestClient(app)
 identity = client.get('/api/health').json()['identity']
-headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user', **test_auth_headers()}
+headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user', **login_test_mcp_host(client, identity['instance_id'])}
 from mcp_server import tools
-accounts = tools.get_connection_context({})['accounts']
-aid = accounts[0]['id']
-headers['X-Account-ID'] = str(aid)
+book = tools.get_connection_context({})['accounts'][0]
+headers.update({'X-Account-ID': str(book['id']), 'X-Ledger-UID': book['ledger_uid']})
 response = client.post('/api/intakes/upload', files={'file': ('restart.pdf', b'%PDF-fictional-restart', 'application/pdf')}, headers=headers)
 assert response.status_code == 200, response.text
 intake_id = response.json()['id']
@@ -44,12 +43,15 @@ assert response.status_code == 200, response.text
 from fastapi.testclient import TestClient
 from main import app
 from mcp_server import tools
-from test_support.auth import test_auth_headers
-context = tools.get_connection_context({})
-aid = context['accounts'][0]['id']
-tools.set_current_account({'account_id': aid, 'instance_id': context['identity']['instance_id']})
+from test_support.auth import login_test_mcp_host
 client = TestClient(app)
-headers = {'X-Instance-ID': context['identity']['instance_id'], 'X-Account-ID': str(aid), 'X-Operator': 'user', **test_auth_headers()}
+identity = client.get('/api/health').json()['identity']
+authorization = login_test_mcp_host(client, identity['instance_id'])
+context = tools.get_connection_context({})
+book = context['accounts'][0]
+aid = book['id']
+tools.set_current_account({'account_id': aid, 'instance_id': context['identity']['instance_id'], 'ledger_uid': book['ledger_uid']})
+headers = {'X-Instance-ID': identity['instance_id'], 'X-Account-ID': str(aid), 'X-Ledger-UID': book['ledger_uid'], 'X-Operator': 'user', **authorization}
 intake_id = client.get('/api/intakes', headers=headers).json()['items'][0]['id']
 web = client.get(f'/api/intakes/{intake_id}/business', headers=headers).json()
 assistant = tools.TOOL_HANDLERS['get_intake_business']({'intake_id': intake_id})

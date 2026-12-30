@@ -23,10 +23,15 @@ def business_out(db, account_id, row):
     缺失项里的「进项税是否已经抵扣」取决于账本身份与票种，事实行上没有这一列，
     在这里判定后随行带进输出模型；没有事实行时业务类型未定，按不可能抵扣算。
     """
-    from services.intake_business import input_tax_deductible
+    from services.intake_business import authorized_preview_stamp, input_tax_deductible
 
     intake = require_intake(db, account_id, row.intake_id)
-    values = {name: getattr(row, name) for name in IntakeBusiness.__table__.columns.keys()}
+    values = {name: getattr(row, name) for name in IntakeBusiness.__table__.columns.keys() if name != "preview_authority"}
+    if row.preview_token and row.preview_authority != authorized_preview_stamp(db, account_id):
+        values["preview_token"] = None
+        if row.status == "previewed":
+            values["status"] = "draft"
+            values["preview"] = None
     return BusinessOut.model_validate(
         {**values, 'input_tax_deductible': input_tax_deductible(db, account_id, intake, row.facts or {})})
 

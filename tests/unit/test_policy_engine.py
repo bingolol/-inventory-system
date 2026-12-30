@@ -225,3 +225,44 @@ def test_general_profile_within_threshold_uses_small_micro():
     assert result.reduction_amount == Decimal('3362.56')
     assert result.applied_income_type == "small_micro"
     assert "小型微利企业" in result.reduction_item
+
+
+@pytest.mark.parametrize("year,cycle,revenue,threshold,tax", [
+    (2025, "monthly", "100000", "100000", "0.00"),
+    (2025, "monthly", "100000.01", "100000", "1000.00"),
+    (2026, "monthly", "99999.99", "100000", "0.00"),
+    (2026, "monthly", "100000", "100000", "1000.00"),
+    (2026, "monthly", "100000.01", "100000", "1000.00"),
+    (2025, "quarterly", "300000", "300000", "0.00"),
+    (2026, "quarterly", "299999.99", "300000", "0.00"),
+    (2026, "quarterly", "300000", "300000", "3000.00"),
+    (2026, "quarterly", "300000.01", "300000", "3000.00"),
+])
+def test_vat_cycle_thresholds_and_historical_boundaries(year, cycle, revenue, threshold, tax):
+    result = calculate_vat(
+        profile=_small_scale_profile(), total_revenue_l1=Decimal(revenue),
+        ref_date=date(year, 6, 30), filing_cycle=cycle)
+    assert result.threshold_amount == Decimal(threshold)
+    assert result.tax_payable == Decimal(tax)
+    assert result.ordinary_exempt == (Decimal(tax) == 0)
+
+
+def test_monthly_small_scale_special_invoices_still_taxed():
+    result = calculate_vat(
+        profile=_small_scale_profile(), total_revenue_l1=Decimal("90000"),
+        ordinary_revenue=Decimal("75000"), special_revenue_1pct=Decimal("10000"),
+        special_revenue_3pct=Decimal("5000"), ref_date=date(2026, 4, 30),
+        filing_cycle="monthly")
+    assert result.ordinary_exempt
+    assert result.ordinary_tax == 0
+    assert result.special_tax_1pct == Decimal("100")
+    assert result.special_tax_3pct == Decimal("150")
+    assert result.tax_payable == Decimal("250")
+
+
+def test_general_vat_does_not_inherit_monthly_small_scale_exemption():
+    result = calculate_vat(profile=_general_profile(), total_revenue_l1=Decimal("100000"),
+                           input_tax_l1=Decimal("8000"), output_tax_l1=Decimal("13000"),
+                           ref_date=date(2026, 4, 30), filing_cycle="monthly")
+    assert result.tax_payable == Decimal("5000")
+    assert result.policy_period == "general"

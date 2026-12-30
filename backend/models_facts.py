@@ -4,7 +4,7 @@
 或用户明确更正时写入。两者冲突时显示「待核对」，不自动合并。
 """
 from datetime import datetime
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Date, Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from database import Base
 
 
@@ -30,3 +30,33 @@ class BusinessFactRecord(Base):
     operator = Column(String(50), nullable=False, comment='操作者；由调用方带入')
     created_at = Column(DateTime, nullable=False, default=datetime.now)
     updated_at = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
+
+class PendingNoInvoiceAttempt(Base):
+    """用户手工无票原次；隔离、原键和回执是控制记录，不是会计分录。"""
+
+    __tablename__ = "pending_no_invoice_attempts"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "ledger_uid", "user_id", "entry",
+                         name="uq_no_invoice_attempt_scope"),
+    )
+    attempt_id = Column(String(32), primary_key=True)
+    workspace_id = Column(String(64), nullable=False)
+    ledger_uid = Column(String(32), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    entry = Column(String(24), nullable=False)
+    request_key = Column(String(128), nullable=False, unique=True)
+    # 原快照只供服务端选定命令恢复；成功后仅存原订单 ID 以便查回执，不再保留原文字事实。
+    request_json = Column(Text, nullable=True)
+    result_order_id = Column(Integer, nullable=True)
+    # Additive original scope/evidence. Historical NULL means unverified;
+    # restore/session changes never silently recover an old business intent.
+    instance_id = Column(String(64), nullable=True)
+    restore_epoch = Column(String(64), nullable=True)
+    session_uid = Column(String(128), nullable=True)
+    lifecycle_revision = Column(Integer, nullable=True)
+    request_fingerprint = Column(String(64), nullable=True)
+    business_date = Column(Date, nullable=True)
+    result_entity_id = Column(Integer, nullable=True)
+    result_fingerprint = Column(String(64), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.now)

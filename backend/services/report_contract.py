@@ -235,7 +235,15 @@ def add_source_links(db: Session, account_id: int, target_type: str, target_key:
     """写入来源链接：类型与标识必须构成可回查的来源引用，空标识当场拒绝。"""
     rows = []
     for ref in refs or []:
-        link = SourceRef(ref.source_type, ref.source_id)
+        if target_type in ("warning","baseline","explanation"):
+            from services.report_input_source import validate_input_source
+            link = validate_input_source(db,account_id,ref)
+        elif target_type == "report_line":
+            # Internal saved-version source chain is independently generated and
+            # covered by its real report evidence contract, not a public target.
+            link = SourceRef(ref.source_type, ref.source_id)
+        else:
+            raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,data={"details":"未知报表来源目标类型"})
         amount = normalize_amount(ref.amount, '元') if getattr(ref, 'amount', None) is not None else None
         row = ReportSourceLink(
             account_id=account_id,
@@ -309,6 +317,14 @@ def _suggestion(row: ReportWarning, has_confirmed: bool) -> tuple[str, str]:
                             row.category, has_confirmed)
 
 
+def warning_decision_fingerprint(row):
+    payload={"identity":row.fingerprint,"current":format_amount(row.current_value,row.unit),
+        "expected":format_amount(row.expected_value,row.unit),"version_id":row.version_id,
+        "source_text":row.source_text,"source_url":row.source_url,"source_date":row.source_date,
+        "status":row.status,"category":row.category}
+    return hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+
+
 def serialize_warning(db: Session, row: ReportWarning, decision: dict | None = None,
                       decision_revision: int = 0, has_confirmed: bool = False,
                       source_links=_UNSET) -> dict:
@@ -328,7 +344,7 @@ def serialize_warning(db: Session, row: ReportWarning, decision: dict | None = N
         'expected_value': format_amount(row.expected_value, row.unit),
         'unit': row.unit, 'source_text': row.source_text, 'source_url': row.source_url,
         'source_date': row.source_date, 'category': row.category, 'status': row.status,
-        'fingerprint': row.fingerprint, 'import_batch_id': row.import_batch_id,
+        'fingerprint': warning_decision_fingerprint(row), 'import_batch_id': row.import_batch_id,
         'seen_count': row.seen_count,
         'last_seen_at': row.last_seen_at.isoformat() if row.last_seen_at else None,
         'created_at': row.created_at.isoformat() if row.created_at else None,
@@ -429,7 +445,7 @@ def upsert_internal_warning(db: Session, account_id: int, *, anchor: str, report
     return row, True
 
 
-def import_warnings(db: Session, account_id: int, data, operator: str) -> dict:
+def prepare_warning_import(db: Session, account_id: int, data):
     version = None
     if data.version_id is not None:
         version = load_version(db, account_id, data.version_id)
@@ -450,10 +466,8 @@ def import_warnings(db: Session, account_id: int, data, operator: str) -> dict:
             raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,
                                 data={'details': 'anchor_key 与报表类型/属期不一致'})
 
-    batch_id = uuid.uuid4().hex
-    now = datetime.now()
-    created, duplicates, invalid = [], [], []
-
+    from services.report_input_source import validate_input_source
+    prepared,invalid=[],[]
     for index, item in enumerate(data.items):
         try:
             current_value = normalize_amount(item.current_value, item.unit)
@@ -462,6 +476,23 @@ def import_warnings(db: Session, account_id: int, data, operator: str) -> dict:
                 account_id, anchor, data.report_type, item.row_code, item.column_code,
                 data.source, current_value, expected_value, item.unit,
             )
+            for ref in item.source_links:
+                validate_input_source(db,account_id,ref)
+                if getattr(ref,"amount",None) is not None:
+                    normalize_amount(ref.amount,"元")
+            prepared.append((index,item,current_value,expected_value,fingerprint))
+        except (BusinessError,ValueError,TypeError) as error:
+            invalid.append({"index":index,"reason":str(error)})
+    return version,anchor,prepared,invalid
+
+
+def import_warnings(db: Session, account_id: int, data, operator: str) -> dict:
+    version, anchor, prepared, invalid = prepare_warning_import(db,account_id,data)
+    batch_id=uuid.uuid4().hex
+    now=datetime.now()
+    created,duplicates=[],[]
+    for index,item,current_value,expected_value,fingerprint in prepared:
+        with db.begin_nested():
             existing = db.query(ReportWarning).filter_by(
                 account_id=account_id, anchor_key=anchor, fingerprint=fingerprint,
             ).first()
@@ -493,11 +524,6 @@ def import_warnings(db: Session, account_id: int, data, operator: str) -> dict:
             db.flush()
             add_source_links(db, account_id, 'warning', f'warning:{row.id}', item.source_links)
             created.append(row.id)
-        except BusinessError as error:
-            invalid.append({'index': index, 'reason': str(error)})
-        except (ValueError, TypeError) as error:
-            invalid.append({'index': index, 'reason': str(error)})
-
     return {'batch_id': batch_id, 'created': created, 'duplicates': duplicates, 'invalid': invalid}
 
 
@@ -516,18 +542,24 @@ def list_warnings(db: Session, account_id: int, version_id: int | None = None,
 
 def decide_warning(db: Session, account_id: int, data, operator: str) -> dict:
     row = load_warning(db, account_id, data.warning_id)
-    if row.fingerprint != data.expected_fingerprint:
+    if warning_decision_fingerprint(row) != data.expected_fingerprint:
         raise BusinessError(code=ErrorCode.TODO_STALE)
     task_key = warning_task_key(row.id)
     revision = current_revision(db, account_id, task_key)
     if revision != data.expected_revision:
         raise BusinessError(code=ErrorCode.TODO_STALE)
     policy = warning_difference_policy(row)
-    if (row.source != 'internal_check' and policy['level'] == 'must_fix'
-            and data.decision in ('explainable', 'waive')):
+    actual_mandatory = policy["level"]=="must_fix" or (
+        row.source=="internal_check" and row.category=="must_fix" and row.status!="resolved")
+    if (actual_mandatory and (data.decision in ("explainable","waive") or
+            row.source=="internal_check" and data.decision=="resolve")):
         raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID, data={
             'details': f"差额 {policy.get('difference') or '未知'} 必须修正：{policy['reason']}；"
                        '不能按可解释或豁免处理'})
+    if data.explanation_draft_id is not None:
+        draft = _load_explanation(db,account_id,data.explanation_draft_id)
+        if draft.anchor_key!=row.anchor_key or draft.warning_id!=row.id:
+            raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,data={"details":"说明草稿与实际警告来源不同"})
     payload = {
         'decision': data.decision, 'reason': data.reason,
         'evidence_refs': [ref.model_dump(mode='json') for ref in data.evidence_refs],
@@ -537,7 +569,7 @@ def decide_warning(db: Session, account_id: int, data, operator: str) -> dict:
                         if data.decided_at else datetime.now()).isoformat()),
     }
     decision_row = append_decision(
-        db, account_id, task_key, data.expected_revision, row.fingerprint, payload, operator,
+        db, account_id, task_key, data.expected_revision, data.expected_fingerprint, payload, operator,
     )
     row.status = 'resolved' if data.decision == 'resolve' else (
         'waived' if data.decision == 'waive' else 'decided')
@@ -567,6 +599,10 @@ def create_baseline(db: Session, account_id: int, data, operator: str) -> dict:
     revision = 1
     if data.supersedes_id is not None:
         old = _load_baseline(db, account_id, data.supersedes_id)
+        old_version=load_version(db,account_id,old.baseline_version_id)
+        if (old.status!="active" or old.scope!=data.scope or (old_version.report_type,old_version.period_start,old_version.period_end)
+                !=(version.report_type,version.period_start,version.period_end)):
+            raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,data={"details":"旧基准必须为同一报表属期及范围的有效决定"})
         revision = old.revision + 1
         old.status = 'superseded'
     row = ReportBaselineDecision(
@@ -656,7 +692,7 @@ def _report_for_explanation(db: Session, account_id: int, anchor: str,
     return report
 
 
-def create_explanation(db: Session, account_id: int, data, operator: str) -> dict:
+def prepare_explanation(db: Session, account_id: int, data):
     warning = load_warning(db, account_id, data.warning_id) if data.warning_id else None
     baseline = _load_baseline(db, account_id, data.baseline_decision_id) if data.baseline_decision_id else None
     if warning:
@@ -698,11 +734,21 @@ def create_explanation(db: Session, account_id: int, data, operator: str) -> dic
     target_key = _target_key_for(report, data.target_key, warning=warning)
 
     revision = 1
+    old = None
     if data.supersedes_id is not None:
         old = _load_explanation(db, account_id, data.supersedes_id)
-        if old.status == 'draft':
-            old.status = 'archived'
+        if (old.anchor_key!=anchor or old.target_key!=target_key or old.warning_id!=data.warning_id
+                or old.baseline_decision_id!=data.baseline_decision_id or old.status=="archived"):
+            raise BusinessError(code=ErrorCode.REPORT_CONTRACT_INVALID,data={"details":"说明修订必须承接同一实际原对象和锚点"})
         revision = old.revision + 1
+
+    return anchor,version_id,target_key,revision,old
+
+
+def create_explanation(db: Session, account_id: int, data, operator: str) -> dict:
+    anchor,version_id,target_key,revision,old=prepare_explanation(db,account_id,data)
+    if old is not None and old.status=="draft":
+        old.status="archived"
 
     row = ReportExplanationDraft(
         account_id=account_id, anchor_key=anchor, version_id=version_id,
@@ -765,9 +811,10 @@ def confirm_explanation(db: Session, account_id: int, explanation_id: int,
 
 def archive_explanation(db: Session, account_id: int, explanation_id: int) -> dict:
     row = _load_explanation(db, account_id, explanation_id)
+    changed = row.status != "archived"
     row.status = 'archived'
     db.flush()
-    return serialize_explanation(db, row)
+    return serialize_explanation(db, row) | {"changed":changed}
 
 
 def list_explanations(db: Session, account_id: int, version_id: int | None = None,

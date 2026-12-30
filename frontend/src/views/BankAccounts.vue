@@ -7,10 +7,10 @@
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
       <el-select v-model="currentAccountId" placeholder="选择银行账户" style="width:240px;" @change="onAccountChange">
         <el-option v-for="acc in accounts" :key="acc.id" :label="`${acc.bank_name} (${maskAccount(acc.account_number)})`" :value="acc.id">
-          <div style="display:flex;justify-content:space-between;align-items:center;width:100%;"><span>{{ acc.bank_name }}</span><span style="font-weight:600;color:var(--primary);">{{ formatMoney(acc.balance) }}</span></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;width:100%;"><span>{{ acc.bank_name }}</span><span style="font-weight:600;color:var(--primary);">{{ moneyText(moneyReady ? acc.balance : null) }}</span></div>
         </el-option>
       </el-select>
-      <el-button size="small" @click="showManageAccounts=true">管理账户</el-button>
+      <el-button size="small" :disabled="!moneyReady || writeBusy" @click="showManageAccounts=true">管理账户</el-button>
     </div>
 
     <div v-if="currentAccount" style="margin-bottom:16px;">
@@ -22,9 +22,9 @@
     </div>
     <div class="box">
       <div class="bh"><span class="bt">银行流水</span><span style="font-size:11px;color:var(--text-placeholder);">由业务自动生成<span v-if="txTotal != null && txTotal > transactions.length">；列表仅显示最近 {{ transactions.length }} 条（共 {{ txTotal }} 条），上方合计按全部流水计算</span></span></div>
-      <div v-if="tx.status.value === 'error'" data-testid="bank-tx-load-error" style="display:flex;align-items:center;gap:8px;padding:10px 12px;margin-bottom:10px;background:var(--danger-light);border-radius:6px;font-size:12px;color:var(--danger);">
-        <span style="flex:1;">流水读取失败：{{ tx.errorMessage.value }}</span>
-        <el-button size="small" @click="loadTransactions">重新读取</el-button>
+      <div v-if="refreshPending" data-testid="bank-tx-load-error" style="display:flex;align-items:center;gap:8px;padding:10px 12px;margin-bottom:10px;background:var(--danger-light);border-radius:6px;font-size:12px;color:var(--danger);">
+        <span style="flex:1;">账户余额、银行流水与汇总待刷新：{{ bankPage.errorMessage.value || '后端取数缺必要字段，暂不可使用余额或办理业务' }}</span>
+        <el-button size="small" :disabled="writeBusy || loading" @click="refreshBankPage">重新读取</el-button>
       </div>
       <div v-if="balanceOrderBasis" style="padding:10px 12px;margin-bottom:10px;background:var(--bg-elevated);border-radius:6px;font-size:12px;color:var(--text-secondary);line-height:1.8;">
         <div>余额口径：{{ balanceOrderBasis }}</div>
@@ -43,17 +43,20 @@
             <span v-else data-testid="bank-balance-computed">{{ formatMoney(t.balance_after) }}</span>
           </td>
           <td style="color:var(--text-secondary);">{{ t.description||'-' }}</td>
-          <td><ActionColumn :actions="[
-            { key: 'classify', label: '认领现金流分类', show: !t.is_reversed },
-            { key: 'recognize', label: '确认性质', show: !t.related_entity_type && !t.is_reversed },
-            { key: 'repayment', label: '生成偿还凭证', show: t.transaction_type==='outflow' && !t.related_entity_type },
-            { key: 'reverse', label: '冲红', type: 'danger', confirm: `红冲 银行流水 #${t.id}？` }
-          ]" @click="(key) => { if (key === 'reverse') handleReverseTx(t); else if (key === 'repayment') openRepaymentDialog(t); else if (key === 'recognize') openRecognizeDialog(t); else if (key === 'classify') openClassifyDialog(t) }" /></td>
+          <td>
+            <div data-testid="bank-source-status">{{ sourceStatus(t) }}</div>
+            <small v-if="sourceReason(t)" class="bank-source-reason">{{ sourceReason(t) }}</small>
+            <div v-for="link in sourceLinks(t, sourceLinkBinding())" :key="link.key" class="bank-source-link">
+              <router-link v-if="link.to" :to="link.to">去原单：{{ link.label }}</router-link>
+              <span v-else>{{ link.label }}（按原单编号核对）</span>
+            </div>
+            <ActionColumn :actions="rowActions(t)" @click="(key) => handleAction(key, t)" />
+          </td>
         </tr>
       </table>
       <!-- 只有「成功且确实为空」才说暂无流水；读取失败时只留错误条与重试入口 -->
-      <div v-else-if="tx.status.value === 'error'" data-testid="bank-tx-error-placeholder" style="padding:24px 0;text-align:center;color:var(--danger);font-size:13px;">流水读取失败，数据未取到，不代表没有流水</div>
-      <div v-else-if="tx.status.value === 'loading'" style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">取数中…</div>
+      <div v-else-if="refreshPending" data-testid="bank-tx-error-placeholder" style="padding:24px 0;text-align:center;color:var(--danger);font-size:13px;">流水读取失败，数据未取到，不代表没有流水</div>
+      <div v-else-if="loading" style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">取数中…</div>
       <div v-else data-testid="bank-tx-empty" style="padding:24px 0;text-align:center;color:var(--text-placeholder);font-size:13px;">暂无流水记录</div>
     </div>
 
@@ -64,7 +67,7 @@
       <div style="display:flex;flex-direction:column;gap:8px;">
         <div v-for="acc in accounts" :key="acc.id" style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-elevated);border-radius:6px;">
           <div style="flex:1;"><div style="font-size:14px;font-weight:600;color:var(--text-primary);">{{ acc.bank_name }}</div><div style="font-size:12px;color:var(--text-secondary);">{{ maskAccount(acc.account_number) }}</div></div>
-          <div style="font-size:16px;font-weight:700;">{{ formatMoney(acc.balance) }}</div>
+          <div style="font-size:16px;font-weight:700;">{{ moneyText(moneyReady ? acc.balance : null) }}</div>
           <ActionColumn :actions="[
             { key: 'edit', label: '编辑' },
             { key: 'delete', label: '删除', type: 'danger', confirm: '确定删除？' }
@@ -107,7 +110,7 @@
         </div>
         <FormField label="说明" label-width="50px"><el-input v-model="repaymentDescription" type="textarea" :rows="2" maxlength="500" placeholder="选填，例如转账回单待核" /></FormField>
       </div>
-      <template #footer><el-button @click="repaymentDialogVisible=false">取消</el-button><el-button type="primary" :loading="repaymentSubmitting" data-testid="submit-unallocated-repayment" @click="submitRepayment">生成凭证</el-button></template>
+      <template #footer><el-button @click="repaymentDialogVisible=false">取消</el-button><el-button type="primary" :loading="repaymentSubmitting" data-testid="submit-unallocated-repayment" :disabled="!liveAction(repaymentTx, 'create_unallocated_repayment')" @click="submitRepayment">生成凭证</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="recognizeDialogVisible" title="确认流水性质并生成凭证" width="520px">
@@ -123,8 +126,8 @@
         </div>
         <FormField label="业务性质" label-width="70px">
           <el-radio-group v-model="recognizeKind">
-            <el-radio value="interest_income">利息收入（流入流水）</el-radio>
-            <el-radio value="bank_fee">手续费（流出流水）</el-radio>
+            <el-radio value="interest_income" :disabled="!liveAction(recognizeTx, 'recognize_interest')">利息收入（流入流水）</el-radio>
+            <el-radio value="bank_fee" :disabled="!liveAction(recognizeTx, 'recognize_fee')">手续费（流出流水）</el-radio>
           </el-radio-group>
         </FormField>
         <div style="font-size:12px;color:var(--text-secondary);line-height:1.8;">
@@ -134,7 +137,7 @@
         <FormField label="确认依据" label-width="70px"><el-input v-model="recognizeBasis" type="textarea" :rows="2" maxlength="500" placeholder="选填，例如银行扣费短信截图、对账单说明" /></FormField>
         <FormField label="说明" label-width="50px"><el-input v-model="recognizeNote" maxlength="500" placeholder="选填" /></FormField>
       </div>
-      <template #footer><el-button @click="recognizeDialogVisible=false">取消</el-button><el-button type="primary" :loading="recognizeSubmitting" data-testid="submit-recognize-voucher" @click="submitRecognize">生成凭证</el-button></template>
+      <template #footer><el-button @click="recognizeDialogVisible=false">取消</el-button><el-button type="primary" :loading="recognizeSubmitting" data-testid="submit-recognize-voucher" :disabled="!liveAction(recognizeTx, recognizeKind === 'interest_income' ? 'recognize_interest' : 'recognize_fee')" @click="submitRecognize">生成凭证</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="classifyDialogVisible" title="认领现金流量表分类" width="560px">
@@ -164,8 +167,8 @@
       </div>
       <template #footer>
         <el-button @click="classifyDialogVisible=false">取消</el-button>
-        <el-button v-if="classifyHasClaim" :loading="classifySubmitting" data-testid="revoke-classification" @click="submitRevokeClassify">撤销认领</el-button>
-        <el-button type="primary" :loading="classifySubmitting" :disabled="!classifyCode" data-testid="submit-classification" @click="submitClassify">确认认领</el-button>
+        <el-button v-if="liveAction(classifyTx, 'revoke_classification')" :loading="classifySubmitting" data-testid="revoke-classification" @click="submitRevokeClassify">撤销认领</el-button>
+        <el-button type="primary" :loading="classifySubmitting" :disabled="!classifyCode || !liveAction(classifyTx, 'classify')" data-testid="submit-classification" @click="submitClassify">确认认领</el-button>
       </template>
     </el-dialog>
   </div>
@@ -173,69 +176,149 @@
 
 <script setup>
 import FlowGuidance from '../components/FlowGuidance.vue'
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import bankAccountsApi from '../api/bankAccounts'
 import bankTxApi from '../api/bankTransactions'
 import personalAdvancesApi from '../api/personalAdvances'
 import { formatMoney, formatDate } from '../utils/format'
-import { useAccountAwareData } from '../composables/useAccountAwareData'
+import { useAccountStore } from '../stores/account'
+import { useAuthStore } from '../stores/auth'
+import { bankActionAllowed, sourceStatus, sourceReason, sourceLinks } from '../utils/bankSourceAuthority'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { httpReadResource } from '../composables/readAdapters'
-import { decodePage } from '../composables/readResource'
-import { handleError } from '../utils/errorHandler'
+import { DecodeError, decodeFields, decodePage } from '../composables/readResource'
+import { handleError, isResultUnknown } from '../utils/errorHandler'
 import FormGroup from '../components/FormGroup.vue'
 import FormField from '../components/FormField.vue'
 import ActionColumn from '../components/ActionColumn.vue'
 import StatCards from '../components/StatCards.vue'
 import { useEnumsStore } from '../stores/enums'
 
-const loading = ref(false)
-const accounts = ref([])
+const accountStore = useAccountStore()
+const authStore = useAuthStore()
 const currentAccountId = ref(null)
 const showManageAccounts = ref(false)
 const enumsStore = useEnumsStore()
-
-const currentAccount = computed(() => accounts.value.find(a => a.id === currentAccountId.value))
-// #180：流入/流出合计读后端对整个账户聚合的 summary，不是已加载流水之和；
-// 前端不得 filter+reduce 当前页流水冒充"期间合计"
-const txSummary = computed(() => tx.data.value?.raw?.summary ?? null)
-const txTotal = computed(() => tx.data.value?.total ?? null)
-function moneyText(value) {
-  if (value === null || value === undefined || value === '') return '—'
-  const numeric = Number(value)
-  return Number.isNaN(numeric) ? '—' : formatMoney(numeric)
+const writeBusy = ref(false)
+const amountKnown = value => value != null && value !== '' && Number.isFinite(Number(value))
+const ledgerKey = () => JSON.stringify([accountStore.instanceId, accountStore.currentAccountId,
+  accountStore.currentAccount?.ledger_uid, authStore.username, authStore.sessionRevision])
+const readKey = () => JSON.stringify([ledgerKey(), currentAccountId.value])
+function sourceLinkBinding() {
+  return {
+    source_account: String(accountStore.currentAccountId),
+    source_instance: accountStore.instanceId,
+    source_ledger: accountStore.currentAccount?.ledger_uid || '',
+    source_session: String(authStore.sessionRevision ?? ''),
+  }
 }
+
+// 同一代请求仅在账户列表、所选账户流水、后端全量汇总都取回后发布。
+// 任何一步失败都不允许以前一代余额当作当前余额。切账途中不读取上一账银行ID。
+const bankPage = httpReadResource({
+  key: readKey,
+  label: '银行账户、流水及汇总',
+  async request() {
+    const key = readKey()
+    const requestLedger = ledgerKey()
+    const selectedBefore = currentAccountId.value
+    const result = await bankAccountsApi.getBankAccounts()
+    const { items } = decodeFields(result, {items:'array'}, {label:'银行账户'})
+    if (readKey() !== key) throw new DecodeError('银行账户读取期间账本或选择已变化')
+    const selected = selectedBefore == null ? items[0]?.id ?? null
+      : items.find(a => a.id === selectedBefore)?.id ?? null
+    if (selected === null) return { accounts: items, selected, txPage: null, ledger: requestLedger }
+    const txRaw = await bankTxApi.getBankTransactions(selected, {page_size:100})
+    return {accounts:items, selected, txPage:decodePage(txRaw, {label:'银行流水'}), ledger:requestLedger}
+  },
+  decode: snapshot => snapshot
+})
+const snapshot = computed(() => bankPage.status.value === 'success' &&
+  bankPage.data.value?.ledger === ledgerKey() ? bankPage.data.value : null)
+const accounts = computed(() => snapshot.value?.accounts || [])
+const currentAccount = computed(() => accounts.value.find(a => a.id === snapshot.value?.selected))
+const txSummary = computed(() => snapshot.value?.txPage?.raw?.summary ?? null)
+const txTotal = computed(() => snapshot.value?.txPage?.total ?? null)
+const loading = computed(() => bankPage.status.value === 'loading')
+const moneyReady = computed(() => Boolean(snapshot.value) && (!currentAccount.value ||
+  (amountKnown(currentAccount.value.balance) && amountKnown(txSummary.value?.inflow_total)
+    && amountKnown(txSummary.value?.outflow_total))))
+const refreshPending = computed(() => bankPage.status.value === 'error'
+  || (bankPage.status.value === 'success' && !moneyReady.value))
+const transactions = computed(() => moneyReady.value ? snapshot.value?.txPage?.items || [] : [])
+function moneyText(value) { return amountKnown(value) ? formatMoney(value) : '—' }
 const statItems = computed(() => currentAccount.value ? [
-  { label: currentAccount.value.bank_name, value: formatMoney(currentAccount.value.balance), subtitle: '当前余额' },
-  { label: '累计收入', value: moneyText(txSummary.value && txSummary.value.inflow_total), color: 'success', subtitle: '该账户全部流水收入合计' },
-  { label: '累计支出', value: moneyText(txSummary.value && txSummary.value.outflow_total), color: 'danger', subtitle: '该账户全部流水支出合计' }
+  { label: currentAccount.value.bank_name, value: moneyText(moneyReady.value ? currentAccount.value.balance : null), subtitle: '当前余额' },
+  { label: '累计收入', value: moneyText(moneyReady.value ? txSummary.value?.inflow_total : null), color: 'success', subtitle: '该账户全部流水收入合计' },
+  { label: '累计支出', value: moneyText(moneyReady.value ? txSummary.value?.outflow_total : null), color: 'danger', subtitle: '该账户全部流水支出合计' }
 ] : [])
-const maskAccount = (num) => {
+const maskAccount = num => {
   const s = String(num ?? '')
   return s.length > 4 ? '****' + s.slice(-4) : s
 }
 
-// 流水读取走取数资源：失败与空严格分开，失败时不发布数据（不留旧数字冒充当前结果）
-const tx = httpReadResource({
-  request: () => (
-    currentAccountId.value
-      // 旧参数名 limit 后端不识别（契约是 page_size），实际一直只加载了默认 20 条（#180 顺带修正）
-      ? bankTxApi.getBankTransactions(currentAccountId.value, { page_size: 100 })
-      : Promise.resolve({ items: [], total: 0 })
-  ),
-  decode: (raw) => decodePage(raw, { label: '银行流水' }),
-  isEmpty: (page) => page.items.length === 0,
-  key: () => currentAccountId.value,
-  label: '银行流水',
-})
-const transactions = computed(() => (tx.status.value === 'success' ? tx.data.value.items : []))
+// 实际操作以读回的权威对象为准，不以旧相关单据字段或交易方向自行判断权限。
+function liveAction(row, key) {
+  if (!row || !moneyReady.value || writeBusy.value) return false
+  const current = transactions.value.find(item => item === row)
+  return bankActionAllowed(current, key)
+}
+const rowActions = row => [
+  { key:'classify', label:'认领现金流分类', show:liveAction(row, 'classify') || liveAction(row, 'revoke_classification') },
+  { key:'recognize', label:'确认性质', show:liveAction(row, 'recognize_interest') || liveAction(row, 'recognize_fee') },
+  { key:'repayment', label:'生成偿还凭证', show:liveAction(row, 'create_unallocated_repayment') },
+  { key:'reverse', label:'冲红', type:'danger', show:liveAction(row, 'reverse'), confirm:'红冲 银行流水 #' + row.id + '？' }
+]
+function handleAction(key, row) {
+  if (key === 'reverse' && liveAction(row, 'reverse')) handleReverseTx(row)
+  else if (key === 'repayment' && liveAction(row, 'create_unallocated_repayment')) openRepaymentDialog(row)
+  else if (key === 'recognize' && (liveAction(row,'recognize_interest') || liveAction(row,'recognize_fee'))) openRecognizeDialog(row)
+  else if (key === 'classify' && (liveAction(row,'classify') || liveAction(row,'revoke_classification'))) openClassifyDialog(row)
+}
+const refreshBankPage = async () => {
+  const key = readKey()
+  await bankPage.reload()
+  if (key !== readKey()) return false
+  if (snapshot.value) currentAccountId.value = snapshot.value.selected
+  if (bankPage.status.value === 'error') {
+    handleError({response:{data:{error:{...bankPage.error.value}}}}, {defaultMsg:'账户和流水读取失败，余额待刷新'})
+  }
+  return moneyReady.value
+}
+const onAccountChange = () => { resetBankDialogs(); bankPage.invalidate(); refreshBankPage() }
+
+async function performBankWrite(row, action, request, successText, close) {
+  if (!liveAction(row, action)) return
+  const key = readKey()
+  writeBusy.value = true
+  try {
+    await request()
+    if (readKey() !== key) return
+    close?.()
+    const complete = await refreshBankPage()
+    if (readKey() !== key) return
+    if (complete) ElMessage.success(successText)
+    else ElMessage.warning('本次操作已完成，账户余额、流水和汇总待刷新。请重新读取，勿重复提交。')
+  } catch (error) {
+    if (readKey() === key) {
+      handleError(error, {defaultMsg:'未收到明确结果，请核对原流水，勿重复操作'})
+      // 即使丢了写响应，也只重读权威状态，绝不自动重发写请求。
+      if (isResultUnknown(error)) close?.()
+      await refreshBankPage()
+    }
+  } finally { writeBusy.value = false }
+}
 
 // 余额口径与来源由后端随每条流水发出（整账户一致），前端只展示，不另算一份
 const balanceBasis = computed(() => transactions.value.find(t => t.balance_basis)?.balance_basis || null)
 const balanceOrderBasis = computed(() => transactions.value[0]?.balance_order_basis || '')
 const balanceStatusLabel = (status) => enumsStore.getLabel('bank_balance_status', status)
 
+let accountFormLedger = null
+const assertBankAccountForm = () => {
+  if (accountFormLedger !== ledgerKey() || !moneyReady.value) throw new Error('原银行账户表单所属账本已切换或余额待刷新，请重新打开原表单')
+}
 const {
   dialogVisible: accountDialogVisible,
   editingId: editingAccountId,
@@ -243,11 +326,14 @@ const {
   formRef: accountFormRef,
   submitting: accountSubmitting,
   rules: accountRules,
-  openCreate: openCreateAccount,
-  openEdit: editAccount,
+  openCreate: crudOpenCreateAccount,
+  openEdit: crudEditAccount,
   save: saveAccount
 } = useCrudDialog({
-  api: { create: bankAccountsApi.createBankAccount, update: bankAccountsApi.updateBankAccount },
+  api: {
+    create: (data,scope) => { assertBankAccountForm(); return bankAccountsApi.createBankAccount(data,scope) },
+    update: (id,data,scope) => { assertBankAccountForm(); return bankAccountsApi.updateBankAccount(id,data,scope) },
+  },
   createEmptyForm: () => ({ bank_name: '', account_number: '', balance: 0, description: '' }),
   rules: {
     bank_name: [{ required: true, message: '请输入银行名称', trigger: 'blur' }],
@@ -256,34 +342,32 @@ const {
   mapEdit: (acc) => ({ bank_name: acc.bank_name, account_number: acc.account_number, balance: acc.balance, description: acc.description || '' }),
   createText: '创建成功',
   editText: '更新成功',
-  onSuccess: () => loadAccounts()
+  onSuccess: () => refreshBankPage()
 })
-
-const loadAccounts = async () => {
-  try { const r = await bankAccountsApi.getBankAccounts(); accounts.value = r.items||[]; if (!currentAccountId.value && accounts.value.length) currentAccountId.value = accounts.value[0].id }
-  catch (e) { handleError(e, { defaultMsg:'加载银行账户失败' }) }
+const openCreateAccount = () => {
+  if (moneyReady.value) { accountFormLedger=ledgerKey(); crudOpenCreateAccount() }
 }
-const loadTransactions = async () => {
-  loading.value = true
+const editAccount = row => {
+  if (moneyReady.value && accounts.value.includes(row)) { accountFormLedger=ledgerKey(); crudEditAccount(row) }
+}
+
+const deleteAccount = async id => {
+  if (!moneyReady.value || writeBusy.value) return
+  const key = readKey()
+  writeBusy.value = true
   try {
-    await tx.reload()
-    // 读取失败要让用户看到统一错误提示；数据不发布由资源保证
-    if (tx.status.value === 'error') {
-      handleError({ response: { data: { error: { ...tx.error.value } } } }, { defaultMsg: '加载流水失败' })
+    await bankAccountsApi.deleteBankAccount(id)
+    if (readKey() === key) {
+      currentAccountId.value = null
+      const complete = await refreshBankPage()
+      if (complete) ElMessage.success('已删除')
+      else ElMessage.warning('账户已删除，页面待刷新；勿重复提交')
     }
-  } finally { loading.value = false }
+  } catch (error) { handleError(error, {defaultMsg:'删除失败'}) }
+  finally { writeBusy.value = false }
 }
-const onAccountChange = () => { tx.invalidate(); loadTransactions() }
-
-const deleteAccount = async (id) => {
-  try { await bankAccountsApi.deleteBankAccount(id); ElMessage.success('已删除'); loadAccounts() }
-  catch (e) { handleError(e, { defaultMsg:'删除失败' }) }
-}
-
-const handleReverseTx = async (row) => {
-  try { await bankTxApi.reverseBankTransaction(row.id); ElMessage.success('流水已冲红'); loadTransactions() }
-  catch (e) { handleError(e, { defaultMsg:'冲红失败' }) }
-}
+const handleReverseTx = row => performBankWrite(row, 'reverse',
+  () => bankTxApi.reverseBankTransaction(row.id), '流水已冲红')
 
 const repaymentDialogVisible = ref(false)
 const repaymentSubmitting = ref(false)
@@ -297,20 +381,15 @@ const openRepaymentDialog = (row) => {
 }
 
 const submitRepayment = async () => {
-  if (!repaymentTx.value) return
+  const row = repaymentTx.value
+  if (!liveAction(row,'create_unallocated_repayment')) return
   repaymentSubmitting.value = true
   try {
-    // 只传流水ID与说明：金额、日期、银行账户由后端取流水真相源
-    await personalAdvancesApi.createUnallocatedRepayment({
-      bank_transaction_id: repaymentTx.value.id,
-      description: repaymentDescription.value,
-    })
-    ElMessage.success('待分配偿还凭证已生成，未新建银行支出')
-    repaymentDialogVisible.value = false
-    loadTransactions()
-  }
-  catch (e) { handleError(e, { defaultMsg:'生成偿还凭证失败' }) }
-  finally { repaymentSubmitting.value = false }
+    await performBankWrite(row, 'create_unallocated_repayment',
+      () => personalAdvancesApi.createUnallocatedRepayment({
+        bank_transaction_id: row.id, description: repaymentDescription.value
+      }), '待分配偿还凭证已生成，未新建银行支出', ()=>{repaymentDialogVisible.value=false})
+  } finally { repaymentSubmitting.value = false }
 }
 
 const recognizeDialogVisible = ref(false)
@@ -328,7 +407,6 @@ const classifySubmitting = ref(false)
 const classifyTx = ref(null)
 const classifyCode = ref('')
 const classifyBasis = ref('')
-const classifyHasClaim = ref(false)
 
 const classifyOptions = computed(() => [
   { code: 'CF01', label: '销售产成品、商品、提供劳务收到的现金' },
@@ -353,68 +431,67 @@ const openClassifyDialog = (row) => {
   classifyTx.value = row
   classifyCode.value = row.cash_flow_item_code || ''
   classifyBasis.value = ''
-  classifyHasClaim.value = Boolean(row.cash_flow_item_code)
   classifyDialogVisible.value = true
 }
 
 const submitClassify = async () => {
-  if (!classifyTx.value || !classifyCode.value) return
+  const row = classifyTx.value
+  if (!classifyCode.value || !liveAction(row,'classify')) return
   classifySubmitting.value = true
   try {
-    await bankTxApi.classifyBankTransaction(classifyTx.value.id, {
-      cash_flow_item_code: classifyCode.value,
-      basis: classifyBasis.value,
-    })
-    ElMessage.success('已认领：该流水从此有明确依据，不再出现在待确认清单')
-    classifyDialogVisible.value = false
-    loadTransactions()
-  } catch (e) {
-    handleError(e, { defaultMsg: '认领现金流分类失败' })
-  } finally { classifySubmitting.value = false }
+    await performBankWrite(row, 'classify', () => bankTxApi.classifyBankTransaction(row.id, {
+      cash_flow_item_code: classifyCode.value, basis: classifyBasis.value
+    }), '已认领：该流水有明确现金流分类依据', ()=>{classifyDialogVisible.value=false})
+  } finally { classifySubmitting.value=false }
 }
-
 const submitRevokeClassify = async () => {
-  if (!classifyTx.value) return
-  classifySubmitting.value = true
+  const row = classifyTx.value
+  if (!liveAction(row,'revoke_classification')) return
+  classifySubmitting.value=true
   try {
-    await bankTxApi.revokeBankTransactionClassification(classifyTx.value.id, '用户在界面上撤销')
-    ElMessage.success('已撤销认领：该流水重新回到待确认')
-    classifyDialogVisible.value = false
-    loadTransactions()
-  } catch (e) {
-    handleError(e, { defaultMsg: '撤销分类认领失败' })
-  } finally { classifySubmitting.value = false }
+    await performBankWrite(row,'revoke_classification',
+      ()=>bankTxApi.revokeBankTransactionClassification(row.id,'用户在界面上撤销'),
+      '已撤销认领：该流水重新回到待确认', ()=>{classifyDialogVisible.value=false})
+  } finally { classifySubmitting.value=false }
 }
 
 const openRecognizeDialog = (row) => {
   recognizeTx.value = row
-  // 性质按流水方向预选，用户可改选；改错方向由后端拒绝（方向一致性守卫）
-  recognizeKind.value = row.transaction_type === 'inflow' ? 'interest_income' : 'bank_fee'
+  recognizeKind.value = liveAction(row,'recognize_interest') ? 'interest_income' : 'bank_fee'
   recognizeBasis.value = ''
   recognizeNote.value = ''
   recognizeDialogVisible.value = true
 }
 
 const submitRecognize = async () => {
-  if (!recognizeTx.value) return
-  recognizeSubmitting.value = true
+  const row=recognizeTx.value
+  const action=recognizeKind.value==='interest_income' ? 'recognize_interest' : 'recognize_fee'
+  if (!liveAction(row,action)) return
+  recognizeSubmitting.value=true
   try {
-    // 只传性质与依据说明：金额、日期、账户、方向由后端取流水真相源
-    await bankTxApi.recognizeBankTransaction(recognizeTx.value.id, {
-      entry_type: recognizeKind.value,
-      basis: recognizeBasis.value,
-      note: recognizeNote.value,
-    })
-    ElMessage.success('凭证已生成：关联已有流水，仅生成凭证，银行余额未动')
-    recognizeDialogVisible.value = false
-    loadTransactions()
-  }
-  catch (e) { handleError(e, { defaultMsg:'生成凭证失败' }) }
-  finally { recognizeSubmitting.value = false }
+    await performBankWrite(row,action,()=>bankTxApi.recognizeBankTransaction(row.id, {
+      entry_type:recognizeKind.value, basis:recognizeBasis.value, note:recognizeNote.value
+    }), '凭证已生成：关联已有流水，仅生成凭证，银行余额未动', ()=>{recognizeDialogVisible.value=false})
+  } finally { recognizeSubmitting.value=false }
 }
-
+function resetBankDialogs() {
+  accountFormLedger=null
+  showManageAccounts.value=false
+  accountDialogVisible.value=false
+  repaymentDialogVisible.value=false
+  recognizeDialogVisible.value=false
+  classifyDialogVisible.value=false
+  repaymentTx.value=null
+  recognizeTx.value=null
+  classifyTx.value=null
+}
 enumsStore.fetchEnums()
-useAccountAwareData(async () => { await loadAccounts(); if (currentAccountId.value) await loadTransactions() })
+watch(ledgerKey, () => {
+  bankPage.invalidate()
+  currentAccountId.value=null
+  resetBankDialogs()
+  refreshBankPage()
+}, {immediate:true})
 </script>
 
 <style scoped>
@@ -432,4 +509,6 @@ useAccountAwareData(async () => { await loadAccounts(); if (currentAccountId.val
 .bs { background:var(--success-light); color:var(--success); }
 .bd { background:var(--danger-light); color:var(--danger); }
 .page-title-row { margin-bottom: 16px; }
+.bank-source-reason { display:block; color:var(--text-secondary); font-size:11px; }
+.bank-source-link { font-size:11px; padding-top:3px; }
 </style>

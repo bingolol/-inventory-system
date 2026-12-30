@@ -24,7 +24,14 @@ from enums import (
 from operation_result import OperationResult, EntityType, OperationType
 from crud.invoice_linkage import has_invoice as linkage_has_invoice, bulk_has_invoice
 
+import models
+from routers.no_invoice_attempts import build_no_invoice_attempt_router
+
 router = APIRouter()
+router.include_router(build_no_invoice_attempt_router(
+    entry="purchase", command=CreateNoInvoicePurchase, schema=schemas.NoInvoicePurchaseCreate,
+    order_model=models.PurchaseOrder, audit_rejection=audit_rejected_no_invoice,
+))
 
 
 def _build_purchase_out(db, order, invoiced: bool = False):
@@ -321,7 +328,7 @@ def return_purchase(
         account_id=account_id,
         operator=operator,
         order_id=purchase_id,
-        return_date=data.return_date,
+        return_date=data.return_date, idempotency_key=data.idempotency_key or "",
         reason=data.reason,
         items=items,
     ), db)
@@ -338,7 +345,10 @@ def return_purchase(
         ai_hint="采购退货已记账，原单状态保留。库存退回 + 应付冲减 + 进项税额转出已生成。",
         data=_build_purchase_out(db, order, invoiced=linkage_has_invoice(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)).model_dump(),
     changes={}, success=True)
-    return result.to_dict()
+    payload = result.to_dict()
+    payload["data"]["return_receipt"] = order.return_receipt
+    payload["data"]["idempotent_replay"] = bool(order.idempotent_replay)
+    return payload
 
 
 @router.delete("/{purchase_id}")

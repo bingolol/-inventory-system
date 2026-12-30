@@ -1,4 +1,5 @@
 import { ElMessageBox } from 'element-plus'
+import {createLedgerScope} from './ledgerScope'
 
 /** 用户在重名确认框点「取消」时抛出的取消标记，由调用方静默处理。 */
 export class PartnerCreateCancelled extends Error {
@@ -15,9 +16,11 @@ export class PartnerCreateCancelled extends Error {
  * 后端对该名称返回 409 PARTNER_NAME_SUSPECTED_DUPLICATE 时弹确认框，
  * 用户确认后再带 true 重试。取消则抛 PartnerCreateCancelled。
  */
-export async function createPartnerWithConfirm(createFn, data, label = '记录') {
+export async function createPartnerWithConfirm(createFn, data, label = '记录',binding) {
+  const authority=createLedgerScope(),scope=binding||authority.capture()
+  if(!scope.verified||!scope.writable||!authority.same(scope))throw new PartnerCreateCancelled()
   try {
-    return await createFn({ ...data, confirm_duplicate_name: false })
+    return await createFn({ ...data, confirm_duplicate_name: false },scope.api)
   } catch (e) {
     const error = e?.response?.data?.error
     if (error?.code !== 'PARTNER_NAME_SUSPECTED_DUPLICATE') throw e
@@ -30,6 +33,7 @@ export async function createPartnerWithConfirm(createFn, data, label = '记录')
     } catch {
       throw new PartnerCreateCancelled()
     }
-    return createFn({ ...data, confirm_duplicate_name: true })
+    if(!authority.same(scope))throw new PartnerCreateCancelled()
+    return createFn({ ...data, confirm_duplicate_name: true },scope.api)
   }
 }

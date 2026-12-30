@@ -73,46 +73,91 @@ def resolve_payment_debit_account(payment_type: str, *, has_allocations: bool = 
     return PAYMENT_TYPE_DEBIT_ACCOUNT_MAP.get(payment_type, PAYMENT_DEBIT_ACCOUNT_DEFAULT)
 
 
+def _bound_general_ledger(db: Session, account: Account):
+    """正式总账只按永久身份查。旧代码只能拦下未核对的历史，不提供归属证明。"""
+    if not account.gl_ownership_verified:
+        raise BusinessError(code=ErrorCode.LEDGER_OWNERSHIP_UNRESOLVED)
+    ledger = db.query(Ledger).filter(Ledger.account_uid == account.ledger_uid).one_or_none()
+    if ledger is None and db.query(Ledger.id).filter(Ledger.code == account.code).first() is not None:
+        raise BusinessError(code=ErrorCode.LEDGER_OWNERSHIP_UNRESOLVED)
+    return ledger
+
+
+def get_existing_ledger(db: Session, account_id: int) -> Ledger | None:
+    """各读路径使用的对象形式，不落库、不按别名认领旧总账。"""
+    account = get_account(db, account_id)
+    return _bound_general_ledger(db, account) if account is not None else None
+
+
 @reads(Account.taxpayer_type_l3)
 @writes(Ledger.taxpayer_type_l3)
-def get_or_create_ledger_id(db: Session, account_id: int) -> int:
-    """获取 account_id 对应的 ledger_id，不存在则自动创建"""
-    account = get_account(db, account_id)
-    if not account:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"账本不存在: account_id={account_id}"},
-        )
-    ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
-    if not ledger:
-        if not account.type:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                data={"details": "账本类型(account.type)未配置"})
-        if not account.taxpayer_type_l3:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                data={"details": "纳税人类型(account.taxpayer_type_l3)未配置"})
-        ledger = Ledger(
-            name=account.name,
-            type=account.type,
-            code=account.code,
-            taxpayer_type_l3=account.taxpayer_type_l3,
-        )
+def _initialize_empty_ledger_chart(db: Session, account: Account) -> int:
+    """Canonical empty chart writer, only reached by an explicit authorized initializer."""
+    if not account.type or not account.taxpayer_type_l3:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "账本类型和纳税人身份必须明确"})
+    ledger = _bound_general_ledger(db, account)
+    if ledger is None:
+        ledger = Ledger(name=account.name, type=account.type, code=account.code,
+                        account_uid=account.ledger_uid, taxpayer_type_l3=account.taxpayer_type_l3)
         db.add(ledger)
         db.flush()
-        for code, name, atype in CHART_OF_ACCOUNTS:
+    existing_codes = {la.code for la in db.query(LedgerAccount.code).filter(LedgerAccount.ledger_id == ledger.id)}
+    for code, name, atype in CHART_OF_ACCOUNTS:
+        if code not in existing_codes:
             la = LedgerAccount(ledger_id=ledger.id, code=code, name=name, account_type=atype, is_leaf=True)
             db.add(la)
             db.flush()
             db.add(LedgerAccountBalance(ledger_account_id=la.id, balance_l4=0, debit_total_l4=0, credit_total_l4=0))
-    else:
-        # 如果 ledger 已存在但缺少 LedgerAccount，自动补齐（科目表扩展后同步）
-        existing_codes = {la.code for la in db.query(LedgerAccount.code).filter(LedgerAccount.ledger_id == ledger.id)}
-        for code, name, atype in CHART_OF_ACCOUNTS:
-            if code not in existing_codes:
-                la = LedgerAccount(ledger_id=ledger.id, code=code, name=name, account_type=atype, is_leaf=True)
-                db.add(la)
-                db.flush()
-                db.add(LedgerAccountBalance(ledger_account_id=la.id, balance_l4=0, debit_total_l4=0, credit_total_l4=0))
+    return ledger.id
+
+
+def initialize_new_ledger(db: Session, account_id: int) -> int:
+    """New-account command has real workspace authority and an actual effect frame."""
+    from commands.impact_contract import WorkspaceScope
+    from domain.pre_commit_scope import IMPACT_FRAME_KEY
+    from ledger_authority import require_authorized_workspace
+    frame = db.info.get(IMPACT_FRAME_KEY)
+    require_authorized_workspace(db, write=True, admin_only=True)
+    if frame is None or frame.plan.command_name != "CreateAccount" or not isinstance(frame.plan.scope, WorkspaceScope):
+        raise BusinessError(code=ErrorCode.SECURITY_VIOLATION, data={"details":"总账只能由明确新账套初始化命令建立"})
+    account = get_account(db, account_id)
+    if account is None:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={"account_id":account_id})
+    return _initialize_empty_ledger_chart(db, account)
+
+
+def initialize_bootstrap_ledger(db: Session, account_id: int) -> int:
+    """Unique first-run empty workspace bootstrap, before an administrator exists."""
+    from models import User
+    from uow import begin_immediate
+    begin_immediate(db)
+    rows = db.query(Account).all()
+    if db.query(User.id).first() is not None or len(rows) != 1 or rows[0].id != account_id:
+        raise BusinessError(code=ErrorCode.BOOTSTRAP_ALREADY_INITIALIZED)
+    return _initialize_empty_ledger_chart(db, rows[0])
+
+
+def get_or_create_ledger_id(db: Session, account_id: int) -> int:
+    """Legacy function name, normal requests now strictly require the existing complete GL.
+
+    No query or ordinary first posting establishes unknown ownership or silently
+    creates missing chart rows. Only explicit initialization/offline maintenance can do so.
+    """
+    account = get_account(db, account_id)
+    if account is None:
+        raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND, data={"account_id":account_id})
+    ledger = _bound_general_ledger(db, account)
+    existing = {row.code for row in db.query(LedgerAccount.code).filter_by(ledger_id=ledger.id)} if ledger else set()
+    required = {code for code, _, _ in CHART_OF_ACCOUNTS}
+    if ledger is None or not required <= existing:
+        # Existing controlled developer/maintenance fixture boundary only; the
+        # authenticated HTTP/MCP normal runtime can never reach it by input.
+        from database import _maintenance_mode
+        if _maintenance_mode:
+            return _initialize_empty_ledger_chart(db, account)
+        raise BusinessError(code=ErrorCode.LEDGER_NOT_INITIALIZED,
+                            data={"account_name":account.name,"account_id":account.id,
+                                  "details":"原总账或标准科目缺失；必须通过明确合法初始化/离线修复，不在业务或查询中自动创建"})
     return ledger.id
 
 
@@ -131,8 +176,8 @@ def get_existing_ledger_id(db: Session, account_id: int) -> Optional[int]:
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"账本不存在: account_id={account_id}"},
         )
-    row = db.query(Ledger.id).filter(Ledger.code == account.code).first()
-    return row[0] if row else None
+    ledger = _bound_general_ledger(db, account)
+    return ledger.id if ledger is not None else None
 
 
 @writes(AccountMove.date_l1)
@@ -216,6 +261,8 @@ def reverse_journal(
     source_id: int,
     reversal_date: Optional[date] = None,
     force: bool = False,
+    *, tax_declaration_id: Optional[int] = None, exact_original_move_id: Optional[int] = None,
+    account_period_id: Optional[int] = None,
 ) -> Optional[AccountMove]:
     """冲红原凭证（带幂等防御）
 
@@ -230,8 +277,26 @@ def reverse_journal(
     ledger_id = get_or_create_ledger_id(db, account_id)
     original = find_reversible_original_move(
         db, ledger_id, source_type, source_id, force=force)
+    if account_period_id is not None:
+        from services.period_voucher_source import require_period_voucher_source,invalid
+        if tax_declaration_id is not None or exact_original_move_id is None or original is None or original.id!=exact_original_move_id:
+            raise invalid("反月结必须使用明确同一原券，不能按最近编号重试")
+        require_period_voucher_source(db,ledger_id,source_type,source_id,account_period_id,
+            reversal_date or original.date_l1,original_id=original.id)
     if not original:
         return None
+    if original.account_period_id is not None and account_period_id is None and not (
+            source_type==EntityType.VAT_TRANSFER_OUT.value and tax_declaration_id is not None and exact_original_move_id==original.id):
+        raise BusinessError(code=ErrorCode.RULE_VIOLATION,data={"details":"明确会计期间原券仅能由正式反结/重算或明确VAT原版本正式订正冲正"})
+    from services.tax_voucher_source import TAX_VOUCHER_SOURCES, require_tax_voucher_source, require_tax_original_ancestor
+    if source_type in TAX_VOUCHER_SOURCES:
+        if tax_declaration_id is None or exact_original_move_id != original.id:
+            raise BusinessError(code=ErrorCode.RULE_VIOLATION, data={"details": "税申报凭证须由明确更正版本与精确原凭证共同控制，不能通用冲红。"})
+        revision = require_tax_voucher_source(db, ledger_id, source_type, source_id, tax_declaration_id, reversal_date or original.date_l1)
+        require_tax_original_ancestor(db, revision, original)
+    elif tax_declaration_id is not None or (exact_original_move_id is not None and account_period_id is None):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "税申报版本参数只适用于明确税种凭证。"})
+
     # 手工现金写入未开放：原凭证含库存现金分录时，在撤销核销等任何写入之前拒绝。
     # 现金流水记录级的新建/编辑/删除/冲红入口闸在命令层，本函数只按分录是否碰库存现金兜底
     cash_line = db.query(AccountMoveLine.id).join(
@@ -260,6 +325,8 @@ def reverse_journal(
         "source_id": source_id,
         "is_reversal": True,
         "reversed_entry_id": original.id,
+        "tax_declaration_id": tax_declaration_id,
+        "account_period_id":account_period_id,
         "move_name": f"冲红-{original.name}",
     }
     # 通过 JournalEngine.post 统一 seam 生成冲红凭证，

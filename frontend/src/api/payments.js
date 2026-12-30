@@ -1,7 +1,8 @@
 import api from './index'
-export const getPayments = (params) => api.get('/payments', { params })
-export const createPayment = (data) => api.post('/payments', data)
-export const reversePayment = (id) => api.post(`/payments/${id}/reverse`)
+export const getPayments = (params, scope) => api.get('/payments', { ...scope,params })
+export const getPayment = (id) => api.get('/payments/' + id)
+export const createPayment = (data, scope) => api.post('/payments', data, scope)
+export const reversePayment = (id, scope) => api.post(`/payments/${id}/reverse`, null, scope)
 export default {
-  getPayments, createPayment, reversePayment,
+  getPayments, getPayment, createPayment, reversePayment,
 }

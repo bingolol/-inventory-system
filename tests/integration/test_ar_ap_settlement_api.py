@@ -1013,6 +1013,18 @@ class TestReconciliationApplyApi:
         assert db.query(OperationLog).count() == before_logs + 1
         assert _book_snapshot(db) == before_books
 
+        forbidden_hash = ("a" if plan["plan_hash"][0] != "a" else "b") + plan["plan_hash"][1:]
+        wrong_original = client.post("/api/finance/receivable-reconciliation/revert", json={
+            "record_ids": [record_id], "reason": "合成：原次指纹不匹配", "plan_hash": forbidden_hash,
+        }, headers=HEADERS)
+        assert 400 <= wrong_original.status_code < 500, wrong_original.text
+        missing_original = client.post("/api/finance/receivable-reconciliation/revert", json={
+            "record_ids": [record_id], "reason": "合成：只给内部编号",
+        }, headers=HEADERS)
+        assert missing_original.status_code == 422, missing_original.text
+        assert db.query(AccountPartialReconcile).filter_by(id=record_id).count() == 1
+        assert _book_snapshot(db) == before_books
+
         reverted = client.post("/api/finance/receivable-reconciliation/revert", json={
             "record_ids": [record_id],
             "reason": "虚构回归：回退核销",
@@ -1037,6 +1049,12 @@ class TestReconciliationApplyApi:
         replay_revert_entity, replay_revert_idempotent = _response_entity(replayed_revert)
         assert replay_revert_idempotent is True
         assert replay_revert_entity["data"]["reverted_count"] == 0
+
+        old_plan_replay = client.post("/api/finance/receivable-reconciliation/apply", json=payload, headers=HEADERS)
+        assert 400 <= old_plan_replay.status_code < 500, old_plan_replay.text
+        assert db.query(AccountPartialReconcile).filter_by(id=record_id).count() == 0
+        assert _book_snapshot(db) == before_books
+
 
         sale_line = db.query(AccountMoveLine).join(AccountMove).join(
             LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,

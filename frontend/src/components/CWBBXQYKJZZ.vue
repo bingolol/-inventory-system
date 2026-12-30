@@ -155,6 +155,7 @@ import ReportTraceDrawer from './ReportTraceDrawer.vue'
 import SmallBusinessBalanceSheet from './SmallBusinessBalanceSheet.vue'
 import { buildTraceParams, COLUMN_LABELS } from '../utils/reportFill'
 import { reconcileStatementStatus, reconcileText, reconcileTone } from '../utils/reportStatus'
+import {createLedgerScope} from '../utils/ledgerScope'
 import { today } from '../utils/date'
 
 const props = defineProps({ date: { type: String, default: () => today() } })
@@ -202,6 +203,9 @@ const reconcileSummary = computed(() => {
 const traceAnchor = computed(() => data.value
   ? `${data.value.report_type}:${data.value.period_start}:${data.value.period_end}` : '')
 let requestVersion = 0
+const authority=createLedgerScope()
+let templateScope=null
+watch(authority.key,()=>{invalidate();templateScope=null;templateFile.value=null;data.value=null},{flush:'sync'})
 
 function traceAria(statement, row, column) {
   return `下钻 ${row.name} 第${row.line_no}行 ${COLUMN_LABELS[column] || column}`
@@ -216,6 +220,7 @@ function openTrace(statement, row, column) {
 function invalidate() {
   requestVersion++
   templatePreview.value = null
+  templateScope=null
   loadError.value = ''
   loading.value = false
   previewing.value = false
@@ -230,16 +235,16 @@ onBeforeUnmount(invalidate)
 
 const loadData = async () => {
   invalidate()
-  const version = requestVersion
+  const version = requestVersion,scope=authority.capture()
   data.value = null
-  if (!reportDate.value) {
+  if (!scope.verified||!reportDate.value) {
     loadError.value = '请先选择报表日期。'
     return
   }
   loading.value = true
   try {
-    const result = await financeApi.getCWBBXQYKJZZ(reportType.value, reportDate.value, { reconcile: true })
-    if (version === requestVersion) data.value = result
+    const result = await financeApi.getCWBBXQYKJZZ(reportType.value, reportDate.value, { reconcile: true },scope.api)
+    if (version === requestVersion&&authority.same(scope)) data.value = result
   } catch (e) {
     if (version !== requestVersion) return
     loadError.value = '报表读取失败，尚未得到可用结果，请检查日期和连接后重新查询。'
@@ -258,12 +263,13 @@ const selectTemplate = event => {
 const previewTemplate = async () => {
   if (!templateFile.value || !data.value || previewing.value) return
   invalidate()
-  const version = requestVersion
+  const version = requestVersion,scope=authority.capture()
+  if(!scope.verified)return
   previewing.value = true
   try {
-    const result = await exportApi.previewCWBBTemplate(reportType.value, reportDate.value, templateFile.value)
-    if (version !== requestVersion) return
-    templatePreview.value = result
+    const result = await exportApi.previewCWBBTemplate(reportType.value, reportDate.value, templateFile.value,scope.api)
+    if (version !== requestVersion||!authority.same(scope)) return
+    templateScope=scope;templatePreview.value = result
     data.value = result.report
   } catch (e) {
     if (version !== requestVersion) return
@@ -272,14 +278,14 @@ const previewTemplate = async () => {
 }
 
 const exportXls = async () => {
-  if (!templatePreview.value?.ready || exporting.value) return
-  const version = requestVersion
+  if (!templatePreview.value?.ready || exporting.value||!authority.same(templateScope)) return
+  const version = requestVersion,scope=templateScope
   const type = reportType.value
   const date = reportDate.value
   exporting.value = true
   try {
-    const response = await exportApi.exportCWBBXQYKJZZ(type, date, templateFile.value, templatePreview.value.fingerprint)
-    if (version !== requestVersion) return
+    const response = await exportApi.exportCWBBXQYKJZZ(type, date, templateFile.value, templatePreview.value.fingerprint,scope.api)
+    if (version !== requestVersion||!authority.same(scope)) return
     downloadBlob(response.data, `财务报表_${type}_${date}.xls`, 'excel', response.headers['content-disposition'])
     ElMessage.success('文件已导出并回读核对，尚未报送')
   } catch (e) {

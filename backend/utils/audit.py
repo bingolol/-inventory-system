@@ -14,6 +14,7 @@
 import json
 from datetime import datetime, date
 from decimal import Decimal
+from threading import Lock
 from sqlalchemy import event, insert
 from sqlalchemy.orm import Session
 from errors import BusinessError, ErrorCode
@@ -58,7 +59,12 @@ def _write_via_conn(connection, db, action, entity_type, entity_id, before=None,
     ctx = _ctx(db)
     changed = [k for k in (before or {}) if before.get(k) != (after or {}).get(k)] if before and after else None
     account_id = ctx["account_id"] or (after or before or {}).get("account_id")
-    connection.execute(insert(AuditLog.__table__).values(
+    if entity_type == "accounts" and action == "create":
+        account_id = entity_id  # actual new identity instead of fake prior account
+    from domain.pre_commit_scope import begin_core_audit, complete_core_audit
+    observed = begin_core_audit(db, account_id=account_id, entity_type=entity_type,
+                                entity_id=entity_id, action=action)
+    result = connection.execute(insert(AuditLog.__table__).values(
         account_id=account_id,
         operator=ctx["operator"],
         action=action,
@@ -69,6 +75,8 @@ def _write_via_conn(connection, db, action, entity_type, entity_id, before=None,
         changed_fields=json.dumps(changed, ensure_ascii=False) if changed else None,
         created_at=datetime.now(),
     ))
+    if observed:
+        complete_core_audit(db, result.inserted_primary_key[0])
 
 
 # ── 公共入口 ───────────────────────────────────────────────
@@ -84,9 +92,21 @@ def set_audit_context(db: Session, account_id: int = None, operator: str = None)
     db.info.setdefault("audit", {}).update(account_id=account_id, operator=operator)
 
 
-def register_listeners():
-    """启动时调用：注册所有事件监听。"""
+_registration_lock = Lock()
+_listeners_registered = False
 
+
+def register_listeners():
+    """One process-wide registration for both HTTP and MCP startup/restart."""
+    global _listeners_registered
+    with _registration_lock:
+        if _listeners_registered:
+            return
+        _register_listeners_once()
+        _listeners_registered = True
+
+
+def _register_listeners_once():
     for model in _AUDIT_ENTITIES:
         tbl = model.__tablename__
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from services.tax_declaration_versions import active_version
+
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from sqlalchemy.orm import Session
@@ -20,10 +22,13 @@ from accounting_engine import AccountingEngine
 from policy.entity_profile import load_account_with_profile, load_profile, build_profile
 from services.taxpayer_history import resolve_identity_for_period_by_account
 from policy.policy_engine import calculate_income_tax as policy_income_tax
+from policy.taxpayer_context import vat_declaration_period_of, vat_filing_cycle_for_type
+from enums import VatFilingCycle
+from utils.period import month_period_of, next_month_start, quarter_period_of
 from policy.qualification import resolve_filing_qualification
 from policy.vat_facts import resolve_small_scale_vat_policy, validate_small_scale_invoice_rate
 from models_finance import (
-    Ledger, LedgerAccount, AccountMove, AccountMoveLine,
+    LedgerAccount, AccountMove, AccountMoveLine,
     VATDeclaration, SurchargeDeclaration, IncomeTaxDeclaration,
 )
 from lineage import reads
@@ -78,7 +83,7 @@ def opening_vat_credit(snapshot, start):
     return max(credit, Decimal("0")).quantize(Q2, rounding=ROUND_HALF_UP)
 
 
-def calculate_vat_segment(db, account, start, segment):
+def calculate_vat_segment(db, account, start, segment, *, threshold_basis_l1=None):
     """按所属段身份和起始日取留抵、选政策。申报单一属期传入整段汇总。"""
     from policy.policy_engine import calculate_vat
 
@@ -91,6 +96,8 @@ def calculate_vat_segment(db, account, start, segment):
         special_revenue_1pct=segment["special_revenue_1pct"],
         special_revenue_3pct=segment["special_revenue_3pct"],
         carry_forward_l1=carry, ref_date=start.date(),
+        filing_cycle=vat_filing_cycle_for_type(account, profile.vat_type),
+        threshold_basis_l1=threshold_basis_l1,
     )
     return carry, result
 
@@ -100,11 +107,50 @@ def vat_segments(db, account, agg):
     segments = []
     payable = Decimal("0")
     credit = Decimal("0")
+    from services.vat_periods import resolve_vat_period
+    monthly_seen = set()
+    quarterly_basis = {}
     for segment in agg["segments"]:
-        carry, result = calculate_vat_segment(db, account, segment["start"], segment)
-        payable += result.tax_payable
-        credit += carry
-        segments.append((segment, result))
+        profile = segment["profile"]
+        cycle = vat_filing_cycle_for_type(account, profile.vat_type)
+        # 季度展示是月报纳税人的三个月度口径合计；同月相邻相同身份只算一次，
+        # 原有一般纳税人/季度小规模不改变其既有汇总路径。
+        if (profile.vat_type == TaxpayerType.SMALL_SCALE
+                and cycle == VatFilingCycle.MONTHLY):
+            cursor = segment["start"]
+            end = segment["end_exclusive"]
+            parts = []
+            while cursor < end:
+                label = month_period_of(cursor.date())
+                resolved = resolve_vat_period(db, account.id, label, taxpayer_type=profile.vat_type)
+                boundary = min(end, datetime.combine(next_month_start(cursor.date()), datetime.min.time()))
+                if label not in monthly_seen:
+                    part = aggregate_vat_invoices(
+                        db, account.id, resolved["start_at"], resolved["end_at"],
+                        account=account, profile=profile)
+                    parts.extend(part["segments"])
+                    monthly_seen.add(label)
+                cursor = boundary
+        else:
+            parts = [segment]
+        for part in parts:
+            basis = None
+            if (profile.vat_type == TaxpayerType.SMALL_SCALE
+                    and cycle == VatFilingCycle.QUARTERLY):
+                label = quarter_period_of(part["start"].date())
+                resolved = resolve_vat_period(db, account.id, label, taxpayer_type=profile.vat_type)
+                if (part["start"], part["end_exclusive"]) != (resolved["start_at"], resolved["end_at"]):
+                    if label not in quarterly_basis:
+                        full = aggregate_vat_invoices(
+                            db, account.id, resolved["start_at"], resolved["end_at"],
+                            account=account, profile=profile)
+                        quarterly_basis[label] = full["output_total"]
+                    basis = quarterly_basis[label]
+            carry, result = calculate_vat_segment(db, account, part["start"], part,
+                                                  threshold_basis_l1=basis)
+            payable += result.tax_payable
+            credit += carry
+            segments.append((part, result))
     return payable, credit, segments
 
 
@@ -114,7 +160,8 @@ def compute_vat_transfer_out_ytd(db, account_id, year, quarter):
     account = db.get(models.Account, account_id)
     if account is None:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
-    ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
+    from finance_integration import get_existing_ledger
+    ledger = get_existing_ledger(db, account_id)
     if ledger is None:
         raise BusinessError(
             code=ErrorCode.LEDGER_NOT_INITIALIZED,
@@ -377,7 +424,8 @@ def resolve_declaration_periods(db: Session, account_id: int, period: str):
     income_period = month_period_to_quarter(period)
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     identity = resolve_identity_record(db, account, period_end_date(period))
-    vat_period = period if identity["taxpayer_type_l3"] == TaxpayerType.GENERAL else income_period
+    vat_period = vat_declaration_period_of(account, period_end_date(period),
+                                         taxpayer_type=identity["taxpayer_type_l3"])
     return vat_period, income_period
 
 
@@ -414,7 +462,7 @@ def load_declared_values_for(db: Session, account_id: int,
     """
     declared = {}
 
-    vat = db.query(VATDeclaration).filter(
+    vat = db.query(VATDeclaration).filter(active_version(VATDeclaration),
         VATDeclaration.account_id == account_id,
         VATDeclaration.period == vat_period,
     ).first()
@@ -434,14 +482,14 @@ def load_declared_values_for(db: Session, account_id: int,
         declared["unpaid_vat"] = payable
         declared["vat_payable_l1"] = payable
 
-    surcharge = db.query(SurchargeDeclaration).filter(
+    surcharge = db.query(SurchargeDeclaration).filter(active_version(SurchargeDeclaration),
         SurchargeDeclaration.account_id == account_id,
         SurchargeDeclaration.period == vat_period,
     ).first()
     if surcharge:
         declared["surcharge"] = _d(surcharge.total_l1)
 
-    income = db.query(IncomeTaxDeclaration).filter(
+    income = db.query(IncomeTaxDeclaration).filter(active_version(IncomeTaxDeclaration),
         IncomeTaxDeclaration.account_id == account_id,
         IncomeTaxDeclaration.period == income_period,
     ).first()
@@ -466,7 +514,7 @@ def declared_amount_for(db: Session, account_id: int, tax_type: str, period: str
     缺证回落计算建议 vat_payable_l1，行为与引入前一致。
     """
     if tax_type == "vat":
-        row = db.query(VATDeclaration).filter(
+        row = db.query(VATDeclaration).filter(active_version(VATDeclaration),
             VATDeclaration.account_id == account_id,
             VATDeclaration.period == period,
         ).first()
@@ -476,13 +524,13 @@ def declared_amount_for(db: Session, account_id: int, tax_type: str, period: str
             return (row.id, _d(row.declared_vat_l1))
         return (row.id, _d(row.vat_payable_l1))
     if tax_type == "surcharge":
-        row = db.query(SurchargeDeclaration).filter(
+        row = db.query(SurchargeDeclaration).filter(active_version(SurchargeDeclaration),
             SurchargeDeclaration.account_id == account_id,
             SurchargeDeclaration.period == period,
         ).first()
         return (row.id, _d(row.total_l1)) if row else (None, None)
     if tax_type == "income_tax":
-        row = db.query(IncomeTaxDeclaration).filter(
+        row = db.query(IncomeTaxDeclaration).filter(active_version(IncomeTaxDeclaration),
             IncomeTaxDeclaration.account_id == account_id,
             IncomeTaxDeclaration.period == period,
         ).first()
@@ -515,14 +563,14 @@ def _tax_debit_lines(db: Session, account_id: int, tax_type: str, period: str,
     from services.tax_payment_lines import derive_tax_debit_lines
 
     if tax_type == "vat":
-        vat = db.query(VATDeclaration).filter(
+        vat = db.query(VATDeclaration).filter(active_version(VATDeclaration),
             VATDeclaration.account_id == account_id,
             VATDeclaration.period == period,
         ).first()
         vat_type = vat.taxpayer_type if vat else load_profile(db, account_id).vat_type
         return derive_tax_debit_lines("vat", declared, vat_type=vat_type)
     if tax_type == "surcharge":
-        row = db.query(SurchargeDeclaration).filter(
+        row = db.query(SurchargeDeclaration).filter(active_version(SurchargeDeclaration),
             SurchargeDeclaration.account_id == account_id,
             SurchargeDeclaration.period == period,
         ).first()
@@ -551,7 +599,7 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
     snapshot_id, declared = declared_amount_for(db, account_id, tax_type, period)
     suggested = None
     if tax_type == "vat" and snapshot_id is not None:
-        row = db.query(VATDeclaration).filter(
+        row = db.query(VATDeclaration).filter(active_version(VATDeclaration),
             VATDeclaration.account_id == account_id,
             VATDeclaration.period == period,
         ).first()
@@ -574,6 +622,22 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
         else:
             status = "已申报未缴"
 
+    # Recorded funds stay recorded, but a subsequent declaration cannot make
+    # the older basis automatically current. Existing legacy payment registrations
+    # lack an exact declaration-version pointer; report uncertainty instead of
+    # marking them paid against a different revision.
+    from services.tax_declaration_versions import DECLARATION_MODELS, active_declaration, payment_version_evidence
+    active = active_declaration(db, DECLARATION_MODELS[tax_type], account_id, period)
+    linked_basis_changed = False
+    if tax_type == 'surcharge' and active is not None:
+        vat = active_declaration(db, VATDeclaration, account_id, period)
+        linked_basis_changed = vat is None or active.vat_declaration_id != vat.id
+    version_evidence = payment_version_evidence(db, account_id, tax_type, period, active)
+    prior_payment_review = active is not None and version_evidence['review_required']
+    if linked_basis_changed or prior_payment_review:
+        status = '申报版本待核'
+        remaining = None
+
     unattributed = db.query(
         sqlfunc.count(models.Payment.id),
         sqlfunc.coalesce(sqlfunc.sum(models.Payment.amount_l1), 0),
@@ -592,9 +656,13 @@ def derive_tax_status(db: Session, account_id: int, tax_type: str, period: str) 
         "paid_amount": paid,
         "remaining_amount": remaining,
         "snapshot_id": snapshot_id,
+        "basis_review_required": linked_basis_changed or prior_payment_review,
+        "basis_review_reason": ('vat_declaration_version_changed' if linked_basis_changed else
+                                ('payment_original_declaration_review_required' if prior_payment_review else None)),
+        "payment_version_evidence": version_evidence,
         "debit_lines": (
             _tax_debit_lines(db, account_id, tax_type, period, declared)
-            if snapshot_id is not None and declared is not None else []
+            if snapshot_id is not None and declared is not None and not (linked_basis_changed or prior_payment_review) else []
         ),
         "unattributed_payment_count": int(unattributed[0] or 0),
         "unattributed_payment_amount": _d(unattributed[1]).quantize(Q2, rounding=ROUND_HALF_UP),
@@ -664,7 +732,7 @@ def generate_income_tax_prepayment(db: Session, account_id: int, year: int, quar
     # 年度属期的推定窗口含 Q1–Q4 全部季度申报（YYYY 年度行字典序 < "YYYY-Q1"，天然排除）。
     prior_upper_exclusive = quarter_period(year, quarter) if quarter is not None else f"{year}-Q5"
     prepaid_tax = Decimal('0')
-    prior_decls = db.query(IncomeTaxDeclaration).filter(
+    prior_decls = db.query(IncomeTaxDeclaration).filter(active_version(IncomeTaxDeclaration),
         IncomeTaxDeclaration.account_id == account_id,
         IncomeTaxDeclaration.period >= quarter_period(year, 1),
         IncomeTaxDeclaration.period < prior_upper_exclusive,
@@ -814,7 +882,7 @@ def generate_asset_depreciation_detail(db: Session, account_id: int, year: int, 
 
 def get_vat_declaration(db: Session, account_id: int, period: str):
     """按账本 + 属期取 VAT 声明快照，无则返回 None"""
-    return db.query(VATDeclaration).filter(
+    return db.query(VATDeclaration).filter(active_version(VATDeclaration),
         VATDeclaration.account_id == account_id,
         VATDeclaration.period == period,
     ).first()
@@ -822,7 +890,7 @@ def get_vat_declaration(db: Session, account_id: int, period: str):
 
 def get_surcharge_declaration(db: Session, account_id: int, period: str):
     """按账本 + 属期取附加税声明，无则返回 None"""
-    return db.query(SurchargeDeclaration).filter(
+    return db.query(SurchargeDeclaration).filter(active_version(SurchargeDeclaration),
         SurchargeDeclaration.account_id == account_id,
         SurchargeDeclaration.period == period,
     ).first()
@@ -830,7 +898,7 @@ def get_surcharge_declaration(db: Session, account_id: int, period: str):
 
 def list_vat_declarations(db: Session, account_id: int):
     """按 id 倒序列出账本内全部 VAT 声明"""
-    return db.query(VATDeclaration).filter(
+    return db.query(VATDeclaration).filter(active_version(VATDeclaration),
         VATDeclaration.account_id == account_id,
     ).order_by(VATDeclaration.id.desc()).all()
 
@@ -845,13 +913,13 @@ def declarations_by_period(db: Session, account_id: int, periods: list) -> dict:
     result = {p: (None, None) for p in periods}
     if not periods:
         return result
-    for v in db.query(VATDeclaration).filter(
+    for v in db.query(VATDeclaration).filter(active_version(VATDeclaration),
         VATDeclaration.account_id == account_id,
         VATDeclaration.period.in_(periods),
     ).order_by(VATDeclaration.id).all():
         if result[v.period][0] is None:
             result[v.period] = (v, result[v.period][1])
-    for s in db.query(SurchargeDeclaration).filter(
+    for s in db.query(SurchargeDeclaration).filter(active_version(SurchargeDeclaration),
         SurchargeDeclaration.account_id == account_id,
         SurchargeDeclaration.period.in_(periods),
     ).order_by(SurchargeDeclaration.id).all():

@@ -25,6 +25,7 @@ import models
 from account_codes import MAIN_BUSINESS_COST, PRODUCTION_COST
 from commands.base import Command, CommandHandler, register
 from commands.contract import CommandContract, IdempotencyDecl
+from commands.impact_project_transfer import PROJECT_TRANSFER_IMPACT, validate_entry_sources
 from crud.base import log_op
 from domain.project_cost import needs_pending_details, with_pending_details_caveat
 from enums import LaborEngagement, ProjectCostEntryType, ProjectCostTransferStatus
@@ -207,6 +208,7 @@ class TransferProjectCost(Command):
     business_date_field = "data.transfer_date"
 
     contract = CommandContract(
+        impact=PROJECT_TRANSFER_IMPACT,
         validation_waiver=(
             "结转校验（项目在办、还有未结转行、选中批次归属本账本项目、批次金额与明细"
             "逐分勾稽）依赖 handler 已加载的归集行与批次，且在写库前一次完成。"),
@@ -405,6 +407,7 @@ class TransferProjectCostHandler(CommandHandler):
 
         _check_material_dates(db, cmd.account_id, entries, data.transfer_date)
         _check_payable_service_dates(db, cmd.account_id, entries, data.transfer_date)
+        validate_entry_sources(db, cmd.account_id, entries, data.transfer_date)
         return _TransferSelection(project, entries, ledger_amount)
 
     @reads(ProjectCostEntry.amount_l1)
@@ -514,6 +517,7 @@ class ReverseProjectCostTransfer(Command):
     business_date_field = _reversal_gate_date
 
     contract = CommandContract(
+        impact=PROJECT_TRANSFER_IMPACT,
         validation_waiver=(
             "红冲校验（批次存在、未红冲过、凭证可定位）依赖 handler 已加载的批次行，"
             "且在写库前一次完成。"),
@@ -562,10 +566,13 @@ class ReverseProjectCostTransferHandler(CommandHandler):
         # 取 reversal_date，缺省沿用原结转日期）；这里只算本函数要用的日期。
         reversal_date = data.reversal_date or batch.transfer_date
 
-        reverse_journal(
+        actual_reversal = reverse_journal(
             db, cmd.account_id, EntityType.PROJECT_TRANSFER.value, batch.id,
             reversal_date=data.reversal_date,
         )
+        if actual_reversal is None:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                data={"details":"原结转没有真实冲回凭证，本次不得恢复未结转状态"})
         batch.status = ProjectCostTransferStatus.REVERSED
 
         log_op(

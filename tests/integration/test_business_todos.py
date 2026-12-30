@@ -2,6 +2,7 @@
 import uuid
 from datetime import date, timedelta
 
+from test_support.ledger_binding import discovered_test_selection
 import pytest
 
 from factories import api_create_product, api_create_supplier, ensure_test_product
@@ -145,7 +146,7 @@ def test_assistant_shares_todos_and_rejects_account_override(client):
     from mcp_server import tools
     create_intake(client, '助手待办.pdf')
     identity = tools.get_connection_context({})['identity']
-    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
     result = tools.TOOL_HANDLERS['get_business_todos']({'as_of': '2026-10-24'})
     assert result == listing(client)
     task = result['items'][0]
@@ -263,9 +264,9 @@ def test_historical_identity_is_resolved_by_period_not_current_type(client):
     from tests.integration.test_report_versions import create_version
     from tests.integration.test_report_evidence import upload, review_body
     identity = tools.get_connection_context({})['identity']
-    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
-    assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_date': '2026-01-01'})['ok']
-    assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_date': '2026-10-01'})['ok']
+    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
+    assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_date': '2026-01-01', 'basis': '合成主管机关身份通知'})['ok']
+    assert tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_date': '2026-10-01', 'basis': '合成主管机关身份通知'})['ok']
     version = create_version(client)
     evidence, _ = upload(client, version)
     reviewed = client.post('/api/report-versions/evidence/review', headers=headers(), json=review_body(version, evidence,
@@ -380,9 +381,9 @@ def test_quarter_asset_todo_disappears_when_current_books_match_external(client)
 def test_certification_period_is_unknown_until_explicit_evidence_confirmed(client):
     from mcp_server import tools
     identity = tools.get_connection_context({})['identity']
-    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
-    tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_date': '2026-01-01'})
-    tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_date': '2026-10-01'})
+    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
+    tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'small_scale', 'effective_date': '2026-01-01', 'basis': '合成主管机关身份通知'})
+    tools.TOOL_HANDLERS['switch_taxpayer_type']({'taxpayer_type': 'general', 'effective_date': '2026-10-01', 'basis': '合成主管机关身份通知'})
     invoice = client.post('/api/invoices', json=add_order_action({
         "certification_status": 'n_a', "is_red_invoice": False,
         'invoice_no': 'FICTIONAL-JULY-OCT', 'direction': 'in',

@@ -9,7 +9,8 @@ from decimal import Decimal
 from typing import Any, List, Optional
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
-from commands.contract import CommandContract, IdempotencyDecl
+from commands.contract import CommandContract, IdempotencyDecl, AuditRecord, ValidationCheck
+from commands.impact_recurring_plan import RECURRING_PLAN_IMPACT
 from commands.recurring_expense_commands import (
     PERIOD_STATE_LABELS,
     create_plan,
@@ -30,6 +31,7 @@ class CreateRecurringPlan(Command):
     """
 
     contract = CommandContract(
+        impact=RECURRING_PLAN_IMPACT,
         validation_waiver=(
             "计划登记校验（类别与功能分类合法值、属期格式与先后、金额性质）在 "
             "recurring_expense_commands.create_plan 里一次做完，且顺序排在重放判定"
@@ -99,6 +101,19 @@ class MarkRecurringPlanPeriod(Command):
     period: str
     state: str
     notes: str = ""
+    contract = CommandContract(
+        impact=RECURRING_PLAN_IMPACT,
+        validation=(ValidationCheck("decision", lambda cmd, db: _validate_decision(cmd, db)),),
+        audit=lambda cmd, db, result: (AuditRecord(
+            operation="update", entity_type="recurring_expense_plan_period",
+            entity_id=cmd.plan_id, detail=(f"逐月判定：计划 {cmd.plan_id} 属期 {cmd.period} → "
+                f"{PERIOD_STATE_LABELS.get(cmd.state, cmd.state)}（{cmd.state}）；依据：{cmd.notes or '未填'}")),),
+    )
+
+
+def _validate_decision(cmd, db):
+    from commands.recurring_expense_commands import check_plan_period_decision
+    check_plan_period_decision(db, cmd.account_id, plan_id=cmd.plan_id, period=cmd.period, state=cmd.state)
 
 
 @register(MarkRecurringPlanPeriod)
@@ -109,15 +124,6 @@ class MarkRecurringPlanPeriodHandler(CommandHandler):
             plan_id=cmd.plan_id, period=cmd.period,
             state=cmd.state, notes=cmd.notes,
         )
-        # 每次表态（含改判）都单独留痕：created_by 只是首次写入人，
-        # 不能代替逐月判定变更的审计轨迹。
-        import handlers  # noqa: F401  确保独立进程也注册日志事件订阅者
-        emit("recurring_plan_period.decided", db=db, account_id=cmd.account_id,
-             operator=cmd.operator, entity_id=cmd.plan_id,
-             log_action="update",
-             log_detail=(f"逐月判定：计划 {cmd.plan_id} 属期 {cmd.period} → "
-                         f"{PERIOD_STATE_LABELS.get(cmd.state, cmd.state)}（{cmd.state}）；"
-                         f"依据：{cmd.notes or '未填'}"))
         return result
 
 
@@ -131,6 +137,7 @@ class LinkRecurringPlanExpense(Command):
     """
 
     contract = CommandContract(
+        impact=RECURRING_PLAN_IMPACT,
         validation_waiver=(
             "关联校验（计划存在且未暂停、属期合法且不重复、整张费用单跨计划跨属期的"
             "有效分摊加本次金额等于费用单总额）在 link_plan_expense 里一次做完，且排在"
@@ -198,6 +205,19 @@ class UnlinkRecurringPlanPeriod(Command):
     plan_id: int
     period: str
     notes: str = ""
+    contract = CommandContract(
+        impact=RECURRING_PLAN_IMPACT,
+        validation=(ValidationCheck("unlink_target", lambda cmd, db: _validate_unlink(cmd, db)),),
+        audit=lambda cmd, db, result: () if result.get("already_cancelled") else (AuditRecord(
+            operation="update", entity_type="recurring_expense_plan_period", entity_id=cmd.plan_id,
+            detail=(f"撤销费用关联：计划 {cmd.plan_id} 属期 {cmd.period}"
+                    f"（原费用单 {result.get('expense_id')}）；依据：{cmd.notes or '未填'}")),),
+    )
+
+
+def _validate_unlink(cmd, db):
+    from commands.recurring_expense_commands import require_unlinkable_period
+    require_unlinkable_period(db, cmd.account_id, cmd.plan_id, cmd.period)
 
 
 @register(UnlinkRecurringPlanPeriod)
@@ -207,13 +227,4 @@ class UnlinkRecurringPlanPeriodHandler(CommandHandler):
             db, cmd.account_id, cmd.operator,
             plan_id=cmd.plan_id, period=cmd.period, notes=cmd.notes,
         )
-        # 已撤销的重复请求原样返回，不重复留痕：撤销没有发生第二次。
-        if result.get("already_cancelled"):
-            return result
-        import handlers  # noqa: F401  确保独立进程也注册日志事件订阅者
-        emit("recurring_plan_expense.unlinked", db=db, account_id=cmd.account_id,
-             operator=cmd.operator, entity_id=cmd.plan_id,
-             log_action="update",
-             log_detail=(f"撤销费用关联：计划 {cmd.plan_id} 属期 {cmd.period}"
-                         f"（原费用单 {result.get('expense_id')}）；依据：{cmd.notes or '未填'}"))
         return result

@@ -1,7 +1,7 @@
 """银行账户/流水 Schema"""
 
 from pydantic import BaseModel, Field, ConfigDict, PrivateAttr, field_validator, model_validator
-from typing import Optional, List
+from typing import Optional, List, Literal
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 
@@ -17,6 +17,7 @@ class BankAccountBase(BaseModel):
 
 
 class BankAccountCreate(BankAccountBase):
+    opening_balance_id: Optional[int] = Field(None, gt=0, description="兼容旧联动参数：开户不接受绑定；请先零开户再明确绑定原期初")
     currency: Optional[str] = Field(None, description="币种；仅支持 CNY")
 
     @field_validator("currency")
@@ -152,6 +153,39 @@ class BankBalanceBasis(BaseModel):
     source_detail: str = Field(..., description="依据正文：原件路径与指纹、观察时点")
 
 
+class BankAuthoritySourceRef(BaseModel):
+    entity_type: str
+    entity_id: int = Field(gt=0)
+
+
+class BankAuthorityAction(BaseModel):
+    allowed: bool
+    reason_code: Optional[str]
+    source_ref: Optional[BankAuthoritySourceRef]
+    period: Optional[str]
+
+
+class BankAuthorityActions(BaseModel):
+    recognize_interest: BankAuthorityAction
+    recognize_fee: BankAuthorityAction
+    create_unallocated_repayment: BankAuthorityAction
+    reverse: BankAuthorityAction
+    classify: BankAuthorityAction
+    revoke_classification: BankAuthorityAction
+
+
+class BankSourceAuthority(BaseModel):
+    """Only the server resolves source facts and action eligibility."""
+    status: Literal["unclaimed", "bank_entry", "linked_document", "unallocated_repayment",
+                    "reversed", "reversal", "conflict", "unknown"]
+    source_refs: List[BankAuthoritySourceRef]
+    voucher_id: Optional[int]
+    original_transaction_id: Optional[int]
+    reversal_transaction_id: Optional[int]
+    repayment_allocation_status: Optional[str]
+    actions: BankAuthorityActions
+
+
 class BankTransactionOut(BankTransactionBase):
     id: int
     account_id: int
@@ -173,6 +207,7 @@ class BankTransactionOut(BankTransactionBase):
     related_entity_id: Optional[int] = Field(None, validation_alias="source_id")
     # 已冲红流水不再提供「确认性质」入口（前端按此列隐藏操作，冲红镜像行天然带来源列）
     is_reversed: bool = Field(default=False, description="是否已冲红")
+    source_authority: BankSourceAuthority = Field(..., description="已核对的当前来源与允许的动作，不由客户端猜测")
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)

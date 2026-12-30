@@ -405,20 +405,12 @@ async def quick_create_invoice(
 @router.post("/upload")
 async def upload_pdf(
     file: UploadFile = File(...),
-    account_id: int = Depends(get_account_id)
+    account_id: int = Depends(get_account_id),
+    db: Session = Depends(get_db),
 ):
-    """上传发票 PDF，只落文件并返回路径；建票统一走 /quick。
-
-    这条入口没有明细行，蓝票无法驱动建单；保留「上传即建票」会留下无订单蓝票。
-    """
-    # 保存PDF文件（.pdf 扩展名校验）
-    if not file.filename.endswith('.pdf'):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "只支持PDF文件"})
-    safe_filename = os.path.basename(file.filename)
-    file_path = os.path.join(PDF_DIR, f"{account_id}_{safe_filename}")
-    with open(file_path, "wb") as buffer:
-        buffer.write(await file.read())
-    return {"pdf_path": file_path}
+    """只私有暂存PDF原件；实际建票的事务内核验并绑定原件。"""
+    from services.attachments import MAX_PDF, save_pending_pdf
+    return save_pending_pdf(db, account_id, await file.read(MAX_PDF + 1))
 
 
 @router.get("/{invoice_id}", response_model=InvoiceOut)
@@ -452,10 +444,15 @@ async def get_invoice_pdf(
     if not invoice:
         raise BusinessError(code=ErrorCode.INVOICE_NOT_FOUND)
 
-    if not invoice.pdf_path or not os.path.exists(invoice.pdf_path):
-        raise BusinessError(code=ErrorCode.INVOICE_PDF_NOT_FOUND)
-    
-    return FileResponse(invoice.pdf_path, media_type="application/pdf")
+    from services.attachments import invoice_original_path
+    try:
+        original = invoice_original_path(db, account_id, invoice)
+    except BusinessError as error:
+        if error.code != ErrorCode.ORDER_NOT_FOUND:
+            raise
+        raise BusinessError(code=ErrorCode.INVOICE_PDF_NOT_FOUND) from error
+    return FileResponse(original, media_type="application/pdf",
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/{invoice_id}/certify")
@@ -523,7 +520,7 @@ async def reverse_invoice(
         operator=operator,
         original_invoice_id=invoice_id,
         red_invoice_id=red_invoice_id,
-        reason=reason,
+        reason=reason,cash_handling=body.get("cash_handling"),
     ), db)
 
     original = result["original_invoice"]

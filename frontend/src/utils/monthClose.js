@@ -56,11 +56,14 @@ export function monthCloseResultMessage(period, data) {
  * 用户针对该项确认后才用 require_confirm=false 重发一次；其它错误原样抛给调用方走 handleError。
  * 重发只改确认位，不传 force，资格闸等硬阻断由后端重新校验。
  */
-export async function runMonthClose(period) {
+export async function runMonthClose(period,options=null) {
+  const current=()=>!options||options.isCurrent()
+  if(!current())return MONTH_CLOSE_CANCELLED
   let result
   try {
-    result = await financeApi.monthClose(period)
+    result=await (options?financeApi.monthClose(period,{...options,requireConfirm:true}):financeApi.monthClose(period))
   } catch (error) {
+    if(!current())return MONTH_CLOSE_CANCELLED
     const info = parseError(error)
     if (info.code !== CONFIRM_REQUIRED || info.data?.require_confirm !== true) throw error
     try {
@@ -76,7 +79,8 @@ export async function runMonthClose(period) {
     } catch {
       return MONTH_CLOSE_CANCELLED
     }
-    result = await financeApi.monthClose(period, { requireConfirm: false })
+    if(!current())return MONTH_CLOSE_CANCELLED
+    result=await financeApi.monthClose(period,{...options,requireConfirm:false})
   }
   return result
 }

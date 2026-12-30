@@ -58,10 +58,15 @@ def _preview(client, period="2026-06"):
     return resp.json()
 
 
-def _post_close(client, *, period="2026-06", force=None):
+def _post_close(client, *, period="2026-06", force=None, force_review=None):
     payload = {"period": period, "require_confirm": False}
     if force is not None:
         payload["force"] = force
+    if force:
+        review = force_review if force_review is not None else _preview(client, period)["force_review"]
+        payload.update({"reason": "合成旧期间原结转核对后明确授权重算",
+                        "expected_period_id": review["account_period_id"],
+                        "expected_close_move_ids": review["original_move_ids"]})
     return client.post("/api/finance/month-close", json=payload, headers=_h())
 
 
@@ -367,6 +372,8 @@ class TestForceRecomputeSharedCheck:
             AccountMove.is_reversal == False,  # noqa: E712
         ).all()
         assert len(active_before) == 1
+        review = _preview(client)["force_review"]
+        assert review["can_force"] is True
         original = month_end_mod.evaluate_month_end_release
         calls = {"count": 0}
 
@@ -391,7 +398,7 @@ class TestForceRecomputeSharedCheck:
 
         monkeypatch.setattr(month_end_mod, "evaluate_month_end_release", flaky)
 
-        response = _post_close(client, force=True)
+        response = _post_close(client, force=True, force_review=review)
         assert response.status_code == 422, response.text
         error = _error(response)
         assert error["data"]["stage"] == "pre_commit"

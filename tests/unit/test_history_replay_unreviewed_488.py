@@ -78,7 +78,8 @@ def test_同范围核对正常执行差异消失仍标已更正(monkeypatch, db)
     key = "funds:payable_by_supplier:supplier:2"
     data = _run(
         monkeypatch, db,
-        _result([_item(key)], []),
+        _result([_item(key)], [], evidence=[_evidence(
+            key, outcome="difference", expected="100.00", actual="0.00", as_of="2026-06-30")]),
         _result([], [], evidence=[_evidence(key)]),
     )
     june, july = data["months"]
@@ -201,6 +202,7 @@ def test_既有可验证路径的类别未声明已执行不能解除(monkeypatc
     corrected = data["months"][1]["corrected_items"][0]
     assert corrected["lifecycle"] == "corrected"
     assert corrected["resolution_evidence"]["coverage_boundary"] == "verified_path"
+    assert corrected["resolution_evidence"]["evidence_identity"] == "verified_path"
     assert data["anomalies"][0]["status"] == "corrected"
 
 
@@ -382,3 +384,65 @@ def test_跳过项按原单限定不误伤其他原单():
     assert _unreviewed_skip_reason(item, [skip]) is None
     skip["source_ids"] = [9]
     assert _unreviewed_skip_reason(item, [skip]) == skip["reason"]
+
+
+def test_wrong_account_or_ledger_cannot_clear_same_source_key(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    for row in (
+        _evidence(key, account_id=999999),
+        _evidence(key, ledger_id=999999),
+    ):
+        data = _run(monkeypatch, db, _result([_item(key)], []), _result([], [], evidence=[row]))
+        june, july = data["months"]
+        assert june["items"][0]["key"] == key
+        assert july["corrected_items"] == []
+        assert july["items"][0]["lifecycle"] == "unreviewed"
+        assert july["items"][0]["last_confirmed_amount"] == "100.00"
+
+
+def test_duplicate_match_with_other_owner_is_not_independent(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    rows = [_evidence(key), _evidence(key, account_id=999999)]
+    data = _run(monkeypatch, db, _result([_item(key)], []), _result([], [], evidence=rows))
+    july = data["months"][1]
+    assert july["corrected_items"] == []
+    assert july["items"][0]["lifecycle"] == "unreviewed"
+
+
+def test_changed_coverage_cannot_clear_previous_source_evidence(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    previous = _evidence(key, outcome="difference", expected="100.00", actual="0.00",
+                         as_of="2026-06-30", scope="原采购与应付分户完整比较")
+    narrowed = _evidence(key, scope="仅查当前已挂供应商行，未查旧凭证")
+    data = _run(monkeypatch, db, _result([_item(key)], [], evidence=[previous]),
+                _result([], [], evidence=[narrowed]))
+    july = data["months"][1]
+    assert july["corrected_items"] == []
+    assert july["items"][0]["lifecycle"] == "unreviewed"
+
+
+def test_missing_original_scope_cannot_be_inferred_from_current_match(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    data = _run(monkeypatch, db, _result([_item(key)], []),
+                _result([], [], evidence=[_evidence(key)]))
+    july = data["months"][1]
+    assert july["corrected_items"] == []
+    assert july["items"][0]["lifecycle"] == "unreviewed"
+    assert "首次异常" in july["items"][0]["unreviewed_reason"]
+
+
+def test_conflicting_original_scope_cannot_be_repaired_by_later_match_alone(monkeypatch, db):
+    key = "funds:payable_by_supplier:supplier:2"
+    prior = _evidence(key, outcome="difference", expected="100.00", actual="0.00",
+                      as_of="2026-06-30")
+    for conflicting in (
+        {**prior, "account_id": 999999},
+        {**prior, "outcome": "matched", "expected": "0.00"},
+        {**prior, "expected": "90.00"},
+    ):
+        data = _run(monkeypatch, db, _result([_item(key)], [], evidence=[prior, conflicting]),
+                    _result([], [], evidence=[_evidence(key)]))
+        july = data["months"][1]
+        assert july["corrected_items"] == []
+        assert july["items"][0]["lifecycle"] == "unreviewed"
+        assert july["items"][0]["last_confirmed_amount"] == "100.00"

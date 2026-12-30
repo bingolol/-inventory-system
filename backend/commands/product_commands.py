@@ -7,20 +7,24 @@
 from utils.dataclass_compat import dataclass
 from datetime import datetime
 from decimal import Decimal
-import time
 from typing import Any, Optional
 
 import models
 from sqlalchemy import func
 from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 
-from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
-from crud.base import log_op, get_or_create_inventory
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, dispatch, register
+from .contract import AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck
+from .confirmation import ConfirmationDecl
+from .impact_master_data import MASTER_DATA_IMPACT
+from .impact_inventory_adjustment import (ADJUST_IMPACT,APPROVE_IMPACT,POST_APPROVAL_IMPACT,REVERSE_IMPACT,REVERSE_VOUCHER_IMPACT,
+    validate_adjust,validate_approve,validate_reverse,validate_approval_child,validate_reversal_child,reverse_day)
+from services import inventory_adjustment_source as adjustment_source
+from crud.base import log_op
 from errors import BusinessError, ErrorCode, legal_values_text
-from utils import Q2, normalize_business_key
-from utils.price import ROUND_HALF_UP, line_amount_from
+from utils import normalize_business_key
 from engine_inventory import InventoryEngine
-from enums import OrderStatus
+from enums import OrderStatus,INVENTORY_DISPOSITIONS_BY_DIRECTION
 from lineage import writes, reads
 from account_codes import (ADMINISTRATIVE_EXPENSES, GAIN_ACCOUNT_CODES, NON_OPERATING_EXPENSES,
                            OTHER_RECEIVABLES, PENDING_PROPERTY_GAINS_LOSSES)
@@ -92,9 +96,52 @@ def _name_duplicate_warning(db: Any, account_id: int, name: str,
 # 1. CreateProduct — 创建商品（含初始库存）
 # ═══════════════════════════════════════════════════════════
 
+def _validate_create_product(cmd, db):
+    from schemas.common import reject_blank_name
+    from uow import begin_immediate
+
+    begin_immediate(db)
+    if not isinstance(cmd.name, str):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "商品名称必须是文本"})
+    reject_blank_name(cmd.name)
+    # 期初库存不再由商品建档建立：这条路径过去只写 StockMove/Inventory、
+    # 不写凭证，结果是库存明细有值而总账 1405 为 0（有货无账）。期初存货统一走
+    # CreateOpeningBalance 的 items —— 总账与明细同一事务、同一 source_id。
+    # 字段保留只为兼容旧调用方（前端表单仍会带 initial_stock: 0）。
+    if Decimal(str(cmd.initial_stock or 0)) != 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": (
+                "创建商品不接受期初库存（initial_stock）：期初入库只记库存流水、"
+                "不记总账，会让账实不符。期初存货请在期初余额（create_opening_balance）"
+                "的 items 里与存货总额一起建；已开账的存货请走采购单入库。"
+            )},
+            ai_instruction=(
+                "STOP_RETRYING. 期初库存要用期初余额的 items 建，不要用商品建档带库存；"
+                "已有业务的补货走采购入库。"
+            ),
+        )
+
+    # 1. 创建商品（SKU 先归一化并预检账本内唯一；名称重名只提示不拦截）
+    sku = _normalize_required_sku(cmd.sku)
+    existing = _find_product_by_sku(db, cmd.account_id, sku)
+    if existing:
+        _raise_sku_duplicate(cmd.account_id, sku, existing)
+    cmd._validated_sku = sku
+
+
+def _audit_create_product(cmd, db, product):
+    return (AuditRecord("create", EntityType.PRODUCT.value, product.id,
+                        f"创建商品: {product.name} (SKU:{product.sku})"),)
+
+
 @dataclass(kw_only=True)
 class CreateProduct(Command):
-    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
+    business_date_field = NO_BUSINESS_DATE  # 仅商品主数据，不允许库存或凭证写入
+    contract = CommandContract(
+        validation=(ValidationCheck("当前真实商品名、零库存建档、SKU账本内唯一", _validate_create_product),),
+        audit=_audit_create_product, impact=MASTER_DATA_IMPACT,
+    )
     name: str = ""
     sku: str = ""
     category: str = ""
@@ -117,29 +164,7 @@ class CreateProductHandler(CommandHandler):
     @writes(Product.min_stock_l3)
     @writes(Product.track_inventory_l3)
     def handle(self, cmd: CreateProduct, db: Any) -> Any:
-        # 期初库存不再由商品建档建立：这条路径过去只写 StockMove/Inventory、
-        # 不写凭证，结果是库存明细有值而总账 1405 为 0（有货无账）。期初存货统一走
-        # CreateOpeningBalance 的 items —— 总账与明细同一事务、同一 source_id。
-        # 字段保留只为兼容旧调用方（前端表单仍会带 initial_stock: 0）。
-        if cmd.initial_stock > 0:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": (
-                    "创建商品不接受期初库存（initial_stock）：期初入库只记库存流水、"
-                    "不记总账，会让账实不符。期初存货请在期初余额（create_opening_balance）"
-                    "的 items 里与存货总额一起建；已开账的存货请走采购单入库。"
-                )},
-                ai_instruction=(
-                    "STOP_RETRYING. 期初库存要用期初余额的 items 建，不要用商品建档带库存；"
-                    "已有业务的补货走采购入库。"
-                ),
-            )
-
-        # 1. 创建商品（SKU 先归一化并预检账本内唯一；名称重名只提示不拦截）
-        sku = _normalize_required_sku(cmd.sku)
-        existing = _find_product_by_sku(db, cmd.account_id, sku)
-        if existing:
-            _raise_sku_duplicate(cmd.account_id, sku, existing)
+        sku = cmd._validated_sku
         product = models.Product(
             account_id=cmd.account_id,
             name=cmd.name,
@@ -158,10 +183,6 @@ class CreateProductHandler(CommandHandler):
         if warning:
             product.duplicate_name_warning = warning
 
-        # 2. 日志
-        log_op(db, cmd.account_id, "create", EntityType.PRODUCT.value, product.id,
-             f"创建商品: {product.name} (SKU:{product.sku})", operator=cmd.operator)
-        db.flush()
         return product
 
 
@@ -169,8 +190,24 @@ class CreateProductHandler(CommandHandler):
 # 2. UpdateProduct — 更新商品信息
 # ═══════════════════════════════════════════════════════════
 
+def _validate_product_master_identity(cmd, db):
+    if getattr(cmd, "name", None) is not None and not cmd.name.strip():
+        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "name", "field_label": "实际商品名称"})
+
+
+def _audit_product_master_update(cmd, db, product):
+    return (AuditRecord("update", EntityType.PRODUCT.value, product.id, f"更新商品: {product.name}"),) if product else ()
+
+
+def _audit_product_master_delete(cmd, db, result):
+    return (AuditRecord("delete", EntityType.PRODUCT.value, cmd.product_id, "删除无历史业务的空商品"),) if result else ()
+
+
 @dataclass
 class UpdateProduct(Command):
+    contract = CommandContract(validation=(ValidationCheck("真实商品名称", _validate_product_master_identity),),
+                               audit=_audit_product_master_update, impact=MASTER_DATA_IMPACT)
     business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     product_id: int = 0
     name: Optional[str] = None
@@ -244,8 +281,6 @@ class UpdateProductHandler(CommandHandler):
             product.duplicate_name_warning = warning
 
         # 3. 日志
-        log_op(db, cmd.account_id, "update", EntityType.PRODUCT.value, product.id,
-             f"更新商品: {product.name}", operator=cmd.operator)
         db.flush()
         return product
 
@@ -256,14 +291,22 @@ class UpdateProductHandler(CommandHandler):
 
 @dataclass
 class DeleteProduct(Command):
+    contract = CommandContract(validation=(ValidationCheck("真实商品主键归属及历史保护", _validate_product_master_identity),),
+                               audit=_audit_product_master_delete, impact=MASTER_DATA_IMPACT)
     business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     product_id: int = 0
 
 
 @register(DeleteProduct)
 class DeleteProductHandler(CommandHandler):
+    @reads(models.Inventory.quantity_l4)  # 附加否定守卫，不用缓存推算历史
+    @reads(models.Inventory.total_value_l4)
     def handle(self, cmd: DeleteProduct, db: Any) -> bool:
-        # 1. 查询商品
+        from models_finance import PurchaseEstimateItem, SaleReturnItem
+        from uow import begin_immediate
+
+        # 与入库/出库同一写事务内核实，避免检查后再出现真实引用。
+        begin_immediate(db)
         product = db.query(models.Product).filter(
             models.Product.account_id == cmd.account_id,
             models.Product.id == cmd.product_id,
@@ -283,15 +326,45 @@ class DeleteProductHandler(CommandHandler):
         if purchase_count > 0 or sale_count > 0:
             raise BusinessError(code=ErrorCode.PRODUCT_HAS_TRANSACTIONS, data={"purchase_count": purchase_count, "sale_count": sale_count})
 
-        # 3. 删除关联库存
-        db.query(models.Inventory).filter(
-            models.Inventory.account_id == cmd.account_id,
-            models.Inventory.product_id == cmd.product_id,
-        ).delete()
+        # 期初、盘点调整和项目领用可生成流水而没有购销单；库存结清
+        # 或冲红后也须保留原商品标识。按全库商品主键查实际来源，历史
+        # 错属亦不可通过删商品丢失证据，且不披露他账单据。
+        source_models = (
+            models.PurchaseItem, models.SaleItem, models.StockMove, models.InvoiceItem,
+            models.ReturnAllocation, SaleReturnItem, PurchaseEstimateItem, AccountMoveLine,
+        )
+        if any(db.query(model.id).filter(model.product_id == product.id).first() is not None
+               for model in source_models):
+            raise BusinessError(
+                code=ErrorCode.PRODUCT_HAS_TRANSACTIONS,
+                message="该商品存在库存流水、发票、退货、暂估或凭证等历史业务引用，无法删除",
+                data={"purchase_count": purchase_count, "sale_count": sale_count,
+                      "details": "必须保留原商品和历史业务来源；当前库存为零也不代表从未使用。"},
+            )
+
+        # 真正未使用的空商品可删。非零或归属/数量/金额未知的库存不能
+        # 当空档删掉；此为附加守卫，不以派生缓存代替历史引用核对。
+        inventories = db.query(models.Inventory).filter(
+            models.Inventory.product_id == product.id,
+        ).all()
+        if any(inv.account_id != cmd.account_id
+               or inv.quantity_l4 is None or inv.total_value_l4 is None
+               or inv.quantity_l4 != 0 or inv.total_value_l4 != 0
+               for inv in inventories):
+            raise BusinessError(
+                code=ErrorCode.PRODUCT_HAS_TRANSACTIONS,
+                message="该商品仍有库存、库存价值或未核实的库存归属，无法删除",
+                data={"purchase_count": purchase_count, "sale_count": sale_count,
+                      "details": "先核对库存流水及总账，不能通过删除商品消除库存价值。"},
+            )
+
+        # 未使用的零库存缓存由 ORM/UoW 观察真实删除行，不用 bulk DML。
+        for inv in inventories:
+            db.delete(inv)
+        if inventories:
+            db.flush()
 
         # 4. 删除商品
-        log_op(db, cmd.account_id, "delete", EntityType.PRODUCT.value, product.id,
-             f"删除商品: {product.name}", operator=cmd.operator)
         db.delete(product)
         db.flush()
         return True
@@ -303,7 +376,7 @@ class DeleteProductHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class AdjustInventory(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = "adjust_date"
     product_id: int = 0
     quantity: float = 0.0
     adjust_date: str = ""  # 必填，YYYY-MM-DD
@@ -316,180 +389,49 @@ class AdjustInventory(Command):
     approved: bool = False
     disposition: Optional[str] = None  # 省略时盘亏按 management、盘盈按 gain
     gain_account_code: str
+    idempotency_key: str = ""
+    contract=CommandContract(impact=ADJUST_IMPACT,validation=(ValidationCheck("盘点实际原次及日期",validate_adjust),),
+        idempotency=IdempotencyDecl(key="idempotency_key",source="同账原盘点库存流水不可变请求键及实际摘要"),
+        audit=lambda cmd,db,result:(),confirmation=ConfirmationDecl(summary="{approval_summary}"))
+
+    def replay_if_already_applied(self,db):
+        return adjustment_source.replay(db,self)
 
 
 @register(AdjustInventory)
 class AdjustInventoryHandler(CommandHandler):
     @reads(Product.track_inventory_l3)
     def handle(self, cmd: AdjustInventory, db: Any) -> Any:
-        # 1. 校验：库存数量不能为负
-        if cmd.quantity < 0:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"库存数量不能为负: {cmd.quantity}"},
-                ai_instruction="STOP_RETRYING. 库存数量不能为负，请检查输入。"
-            )
-
-        # 2. 获取或创建库存记录
-        inv = get_or_create_inventory(db, cmd.account_id, cmd.product_id)
-        product = db.query(models.Product).filter(
-            models.Product.id == cmd.product_id,
-            models.Product.account_id == cmd.account_id,
-        ).first()
-        old_qty = inv.quantity_l4
-        new_qty = Decimal(str(cmd.quantity))
-        delta = new_qty - old_qty
-
-        # 2a. 库存调整（无论增加或减少）必须填写原因
-        if delta != 0 and not cmd.reason:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "库存调整必须填写原因，例如：盘盈、盘亏、损坏、过期、丢失、纠错等"},
-                ai_instruction="STOP_RETRYING. 库存调整时 reason 字段必填，请补充调整原因。"
-            )
-
-        # 3. 通过 InventoryEngine 创建 StockMove（BR-7 合规）
-        if delta != 0 and product and product.track_inventory_l3:
-            adj_id = int(time.time() * 1000)
-            # 供调用方拿到调整单号，随后调审批转销端点（#72）
-            inv.adjustment_id = adj_id
-            engine = InventoryEngine(db)
-            # 盘盈/盘亏的成本取值必须遵循移动加权平均法：
-            # - 盘盈入库（delta>0）：需估值成本，优先显式 unit_cost > average_cost > purchase_price（兜底估值）
-            # - 盘亏出库（delta<0）：必须按账面 average_cost 结转，禁止用 purchase_price 兜底
-            #   原因：StockMove.total_cost_l2 由 _record_outbound 按 average_cost 计算（engine_inventory.py），
-            #   若此处 journal 用 purchase_price，会造成明细账与总账背离、inventory.total_value_l4 穿负。
-            if delta > 0:
-                if cmd.unit_cost is not None and cmd.unit_cost > 0:
-                    unit_cost = Decimal(str(cmd.unit_cost))
-                elif inv.average_cost_l4 and inv.average_cost_l4 > 0:
-                    unit_cost = inv.average_cost_l4
-                else:
-                    # B 类（§2.9）：purchase_price_l3 的 NULL 是「不知道」，缺值当 0 会静默改写盘盈成本
-                    if product.purchase_price_l3 is None:
-                        raise BusinessError(
-                            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                            data={"field": "purchase_price_l3", "field_label": "商品采购价"},
-                        )
-                    unit_cost = Decimal(str(product.purchase_price_l3))
-
-                # 实物商品盘盈入库（delta>0）零成本拦截
-                # 服务类商品（track_inventory=False）不走此分支，不受影响
-                if unit_cost <= Decimal("0"):
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        
-                        ai_instruction=(
-                            "STOP_RETRYING. 实物商品盘盈入库需要非零成本。"
-                            "（1）先创建采购单建立商品成本；或"
-                            "（2）在 adjust-inventory 接口显式提供 unit_cost 参数。"
-                            "服务类商品请将 track_inventory 设为 False 后再调整。"
-                        ),
-                        data={**{"product_id": cmd.product_id, "product_name": product.name, "delta": float(delta)}, "details": f"实物商品盘盈入库需要指定成本：商品 {product.name} 的 average_cost 和 purchase_price 均为 0。"
-                            f"请先通过采购单建立商品成本，或在 adjust-inventory 接口提供 unit_cost 参数。"}
-                    )
-            else:
-                # 盘亏出库：只能用账面平均成本（移动加权平均法下的结转成本）
-                # B 类（§2.9）：average_cost_l4 的 NULL 是「不知道」，缺值当 0 会静默改写结转成本
-                if inv.average_cost_l4 is None:
-                    raise BusinessError(
-                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                        data={"field": "average_cost_l4", "field_label": "商品账面平均成本"},
-                    )
-                unit_cost = inv.average_cost_l4
-                if unit_cost <= Decimal("0"):
-                    # average_cost=0 表示库存无有效账面价值（通常因未通过采购建立成本）。
-                    # 此处拦截而非兜底 purchase_price，避免明细账/总账背离与 total_value 穿负。
-                    raise BusinessError(
-                        code=ErrorCode.VALIDATION_ERROR,
-                        
-                        ai_instruction=(
-                            "STOP_RETRYING. 盘亏出库需要非零的账面平均成本（移动加权平均法）。"
-                            "average_cost 为 0 表示库存无成本基础，请先采购入库建立成本后再调整。"
-                        ),
-                        data={**{
-                            "product_id": cmd.product_id,
-                            "product_name": product.name,
-                            "delta": float(delta),
-                            "average_cost": float(unit_cost),
-                        }, "details": f"盘亏出库需要有效账面成本：商品 {product.name} 的 average_cost 为 0，"
-                            f"库存无有效账面价值。请先通过采购单建立商品成本，或核对库存数据后再调整。"},
-                    )
-            if not cmd.adjust_date:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                                    data={"details": "库存调整日期(adjust_date)必填，格式 YYYY-MM-DD"})
-            move_date = datetime.strptime(cmd.adjust_date, "%Y-%m-%d")
-            if delta > 0:
-                engine.inbound(
-                    account_id=cmd.account_id, product_id=cmd.product_id,
-                    quantity=int(delta), unit_price=unit_cost,
-                    source_type=EntityType.INVENTORY_ADJUSTMENT.value, source_id=adj_id,
-                    operator=cmd.operator,
-                    move_date=move_date,
-                )
-                value = line_amount_from(abs(delta), unit_cost)
-            else:
-                engine.outbound(
-                    account_id=cmd.account_id, product_id=cmd.product_id,
-                    quantity=int(-delta), source_type=EntityType.INVENTORY_ADJUSTMENT.value,
-                    source_id=adj_id, operator=cmd.operator,
-                    move_date=move_date,
-                )
-                # 盘亏凭证金额取盘亏出库流水锁定的结转成本（清空库存时为剩余可结转成本）
-                loss_move = db.query(models.StockMove).filter(
-                    models.StockMove.account_id == cmd.account_id,
-                    models.StockMove.product_id == cmd.product_id,
-                    models.StockMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
-                    models.StockMove.source_id == adj_id,
-                ).order_by(models.StockMove.id.desc()).first()
-                if loss_move is None or loss_move.total_cost_l2 is None:
-                    raise BusinessError(
-                        code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                        data={"field": "StockMove.total_cost_l2", "field_label": "盘亏出库结转成本"},
-                    )
-                value = Decimal(str(loss_move.total_cost_l2)).quantize(Q2, rounding=ROUND_HALF_UP)
-
-            # 3a. 过账：未审批先挂 1901 待处理财产损溢（#72）
-            if value > 0:
-                from finance_integration import post_journal
-                journal_date = cmd.adjust_date
-                move_type = EntityType.INVENTORY_LOSS.value if delta < 0 else EntityType.INVENTORY_GAIN.value
-                post_journal(db, cmd.account_id, move_type, {
-                    "date": journal_date,
-                    "amount": value,
-                    # BR-REV: 补 source_model/source_id，使 ReverseInventoryAdjustment 能定位原凭证冲红
-                    "source_model": EntityType.INVENTORY_ADJUSTMENT.value,
-                    "source_id": adj_id,
-                })
-                if cmd.approved:
-                    default_disposition = "management" if delta < 0 else "gain"
-                    _post_approval_voucher(
-                        db, cmd.account_id,
-                        adj_id=adj_id,
-                        direction="loss" if delta < 0 else "gain",
-                        amount=value,
-                        disposition=cmd.disposition or default_disposition,
-                        approve_date=cmd.adjust_date,
-                        gain_account_code=cmd.gain_account_code,
-                    )
+        from finance_integration import post_journal,get_existing_ledger_id
+        ledger=get_existing_ledger_id(db,cmd.account_id)
+        if not ledger:raise adjustment_source.invalid("账套永久总账归属未核")
+        product,inv,target,delta,day,unit,amount,adj_id,identity=adjustment_source.adjust_facts(db,cmd,ledger)
+        engine=InventoryEngine(db); move_date=datetime.combine(day,datetime.min.time())
+        if delta>0:
+            engine.inbound(account_id=cmd.account_id,product_id=product.id,quantity=int(delta),unit_price=unit,
+               source_type=adjustment_source.SOURCE,source_id=adj_id,operator=cmd.operator,move_date=move_date,
+               adjustment_identity=identity)
         else:
-            inv.quantity_l4 = new_qty
-
-        # 4. 日志（记录调整原因）
-        log_detail = f"库存盘点: {old_qty}->{cmd.quantity}（原因: {cmd.reason}）"
-        if delta != 0 and product and product.track_inventory_l3:
-            business_source = {
-                'model': EntityType.INVENTORY_ADJUSTMENT.value, 'status': 'posted',
-                'id': adj_id, 'date': move_date.date().isoformat(),
-            }
-        elif '测试' in (cmd.reason or ''):
-            # 新的无流水操作与历史上缺来源的日志不同，不应冒充未核实库存来源。
-            business_source = {'model': EntityType.INVENTORY_ADJUSTMENT.value, 'status': 'no_ledger_movement'}
-        else:
-            business_source = None
-        log_op(db, cmd.account_id, "adjust", "inventory", cmd.product_id,
-             log_detail, operator=cmd.operator, business_source=business_source)
+            engine.outbound(account_id=cmd.account_id,product_id=product.id,quantity=int(-delta),
+                source_type=adjustment_source.SOURCE,source_id=adj_id,operator=cmd.operator,move_date=move_date,
+                adjustment_identity=identity)
+        stock=adjustment_source.original(db,cmd.account_id,product.id,adj_id)
+        if stock.total_cost_l2!=amount:
+            raise adjustment_source.invalid("真实盘点库存流水金额与原成本引擎准备事实不同")
+        post_journal(db,cmd.account_id,EntityType.INVENTORY_GAIN if delta>0 else EntityType.INVENTORY_LOSS,
+                {"date":cmd.adjust_date,"amount":stock.total_cost_l2,"source_model":adjustment_source.SOURCE,"source_id":adj_id})
+        if cmd.approved:
+            dispatch(PostInventoryApproval(account_id=cmd.account_id,operator=cmd.operator,product_id=product.id,
+                adj_id=adj_id,disposition=cmd.disposition or ("gain" if delta>0 else "management"),
+                approve_date=cmd.adjust_date,gain_account_code=cmd.gain_account_code),db)
+        log_op(db,cmd.account_id,"adjust","inventory",product.id,
+            f"库存盘点: {target-delta}->{target}（原因: {cmd.reason}）",operator=cmd.operator,
+            business_source={"model":adjustment_source.SOURCE,"status":"posted","id":adj_id,"date":day.isoformat()})
         db.flush()
+        inv=db.query(models.Inventory).filter_by(account_id=cmd.account_id,product_id=product.id).one()
+        inv.adjustment_id=adj_id
+        inv.adjustment_receipt=adjustment_source.receipt(db,cmd.account_id,ledger,stock)
+        inv.idempotent_replay=False
         return inv
 
 
@@ -504,25 +446,22 @@ LOSS_DISPOSITION_ACCOUNTS = {
     "abnormal": NON_OPERATING_EXPENSES,
 }
 # 盘盈转销默认冲减管理费用，也可按性质计入营业外收入（6301）；可选项集合在 account_codes
-GAIN_DISPOSITION = "gain"
+GAIN_DISPOSITION = INVENTORY_DISPOSITIONS_BY_DIRECTION["gain"][0]
 
 APPROVAL_SOURCE_MODEL = EntityType.INVENTORY_ADJUSTMENT_APPROVAL.value
 
 
 def _ledger_id_for(db: Any, account_id: int) -> int:
-    from finance_integration import get_or_create_ledger_id
-    return get_or_create_ledger_id(db, account_id)
+    from finance_integration import get_existing_ledger_id
+    ledger=get_existing_ledger_id(db,account_id)
+    if not ledger:raise adjustment_source.invalid("账套永久总账归属未核")
+    return ledger
 
 
 def _adjustment_move(db: Any, account_id: int, adj_id: int) -> Optional[AccountMove]:
     """查找盘点调整的过渡凭证（source_model=inventory_adjustment）。"""
     ledger_id = _ledger_id_for(db, account_id)
-    return db.query(AccountMove).filter(
-        AccountMove.ledger_id == ledger_id,
-        AccountMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
-        AccountMove.source_id == adj_id,
-        AccountMove.is_reversal == False,
-    ).order_by(AccountMove.id.desc()).first()
+    return adjustment_source.voucher(db,ledger_id,adj_id,adjustment_source.SOURCE,required=False)
 
 
 def _adjustment_direction_amount(db: Any, move: AccountMove) -> tuple:
@@ -532,17 +471,12 @@ def _adjustment_direction_amount(db: Any, move: AccountMove) -> tuple:
     ).join(
         LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
     ).filter(AccountMoveLine.move_id == move.id).all()
-    for code, debit, credit in rows:
-        if code != PENDING_PROPERTY_GAINS_LOSSES:
-            continue
-        if (debit or Decimal("0")) > 0:
-            return "loss", Decimal(str(debit))
-        if (credit or Decimal("0")) > 0:
-            return "gain", Decimal(str(credit))
-    raise BusinessError(
-        code=ErrorCode.VALIDATION_ERROR,
-        data={"details": f"调整凭证 {move.name} 没有 1901 待处理财产损溢分录，无法审批"},
-    )
+    rows=[(debit,credit) for code,debit,credit in rows if code==PENDING_PROPERTY_GAINS_LOSSES]
+    if len(rows)==1:
+        debit,credit=rows[0]
+        if (debit or Decimal(0))>0 and not credit:return "loss",Decimal(str(debit))
+        if (credit or Decimal(0))>0 and not debit:return "gain",Decimal(str(credit))
+    raise adjustment_source.invalid(f"调整凭证 {move.name} 的唯一1901行方向/金额未核")
 
 
 def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
@@ -578,6 +512,11 @@ def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
             data={"adj_id": adj_id},
         )
 
+    move_type,source=_approval_payload(adj_id,direction,amount,disposition,approve_date,gain_account_code)
+    return post_journal(db,account_id,move_type,source)
+
+
+def _approval_payload(adj_id,direction,amount,disposition,approve_date,gain_account_code):
     source = {
         "amount": amount,
         "date": approve_date,
@@ -613,95 +552,56 @@ def _post_approval_voucher(db: Any, account_id: int, *, adj_id: int,
             data={"details": f"未知盘点方向: {direction}"},
         )
 
-    return post_journal(db, account_id, move_type, source)
+    return move_type,source
 
 
 @dataclass(kw_only=True)
 class ApproveInventoryAdjustment(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = "approve_date"
     product_id: int = 0
     adj_id: int = 0
     disposition: str = ""       # loss: management/compensation/abnormal；gain: gain
     approve_date: str = ""      # 必填，YYYY-MM-DD
     gain_account_code: str  # 仅盘盈生效：6601 或 6301
+    contract=CommandContract(impact=APPROVE_IMPACT,validation=(ValidationCheck("真实盘点原流水及审批日期",validate_approve),),audit=lambda cmd,db,result:(),confirmation=ConfirmationDecl(summary="{approval_summary}"))
 
 
 @register(ApproveInventoryAdjustment)
 class ApproveInventoryAdjustmentHandler(CommandHandler):
     def handle(self, cmd: ApproveInventoryAdjustment, db: Any) -> Any:
-        if cmd.adj_id <= 0:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "审批必须提供有效的调整单号 adj_id"},
-            )
-        if cmd.disposition not in (*LOSS_DISPOSITION_ACCOUNTS, GAIN_DISPOSITION):
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "disposition 必须是 management/compensation/abnormal/gain"},
-            )
-
-        product = db.query(models.Product).filter(
-            models.Product.id == cmd.product_id,
-            models.Product.account_id == cmd.account_id,
-        ).first()
-        if not product:
-            raise BusinessError(
-                code=ErrorCode.PRODUCT_NOT_FOUND,
-                data={"product_id": cmd.product_id},
-            )
-
-        move = _adjustment_move(db, cmd.account_id, cmd.adj_id)
-        if not move:
-            raise BusinessError(
-                code=ErrorCode.INVENTORY_ADJUSTMENT_NOT_FOUND,
-                data={"adj_id": cmd.adj_id},
-            )
-        # 调整必须属于该商品，避免跨商品审批
-        stock_move = db.query(models.StockMove).filter(
-            models.StockMove.account_id == cmd.account_id,
-            models.StockMove.product_id == cmd.product_id,
-            models.StockMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
-            models.StockMove.source_id == cmd.adj_id,
-        ).first()
-        if not stock_move:
-            raise BusinessError(
-                code=ErrorCode.INVENTORY_ADJUSTMENT_NOT_FOUND,
-                data={"adj_id": cmd.adj_id},
-            )
-        reversed_move = db.query(AccountMove).filter(
-            AccountMove.ledger_id == move.ledger_id,
-            AccountMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
-            AccountMove.source_id == cmd.adj_id,
-            AccountMove.is_reversal == True,
-        ).first()
-        if reversed_move:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "该库存调整已冲红，不能审批"},
-            )
-
-        direction, amount = _adjustment_direction_amount(db, move)
-        approval = _post_approval_voucher(
-            db, cmd.account_id,
-            adj_id=cmd.adj_id, direction=direction, amount=amount,
-            disposition=cmd.disposition, approve_date=cmd.approve_date,
-            gain_account_code=cmd.gain_account_code,
-        )
-
-        log_op(db, cmd.account_id, "approve", EntityType.INVENTORY_ADJUSTMENT.value, cmd.adj_id,
-               f"库存调整审批: 商品#{cmd.product_id} adj_id={cmd.adj_id} "
-               f"{direction} {amount}（{cmd.disposition}）",
-               operator=cmd.operator)
+        result=dispatch(PostInventoryApproval(account_id=cmd.account_id,operator=cmd.operator,product_id=cmd.product_id,
+            adj_id=cmd.adj_id,disposition=cmd.disposition,approve_date=cmd.approve_date,gain_account_code=cmd.gain_account_code),db)
+        log_op(db,cmd.account_id,"approve",adjustment_source.SOURCE,cmd.adj_id,
+               f"库存调整审批: 商品#{cmd.product_id} 调整#{cmd.adj_id} {result['direction']} {result['amount']}（{cmd.disposition}）",operator=cmd.operator)
         db.flush()
-        return {
-            "message": "库存调整审批转销成功",
-            "product_id": cmd.product_id,
-            "adj_id": cmd.adj_id,
-            "move_id": approval.id,
-            "move_type": approval.move_type,
-            "direction": direction,
-            "amount": float(amount),
-        }
+        return result
+
+
+@dataclass(kw_only=True)
+class PostInventoryApproval(Command):
+    """Only the actual explicitly approved inventory parent may post this voucher."""
+    business_date_field="approve_date"
+    product_id: int
+    adj_id: int
+    disposition: str
+    approve_date: str
+    gain_account_code: str
+    contract=CommandContract(impact=POST_APPROVAL_IMPACT,validation=(ValidationCheck("真实批准的父命令及原盘点来源",validate_approval_child),),
+        audit=lambda cmd,db,result:(AuditRecord(operation="post_approval",entity_type=adjustment_source.SOURCE,entity_id=cmd.adj_id,
+            detail=f"实际库存原调整#{cmd.adj_id}审批凭证#{result['move_id']}",
+            business_source={"model":adjustment_source.SOURCE,"id":cmd.adj_id,"voucher_id":result["move_id"]}),))
+
+
+@register(PostInventoryApproval)
+class PostInventoryApprovalHandler(CommandHandler):
+    def handle(self,cmd,db):
+        ledger=_ledger_id_for(db,cmd.account_id)
+        stock=adjustment_source.original(db,cmd.account_id,cmd.product_id,cmd.adj_id)
+        _,direction,amount=adjustment_source.transition(db,ledger,stock)
+        move=_post_approval_voucher(db,cmd.account_id,adj_id=stock.source_id,direction=direction,
+              amount=amount,disposition=cmd.disposition,approve_date=cmd.approve_date,gain_account_code=cmd.gain_account_code)
+        return {"message":"库存调整审批转销成功","product_id":stock.product_id,"adj_id":stock.source_id,
+                "move_id":move.id,"move_type":move.move_type,"direction":direction,"amount":str(amount)}
 
 
 # ═══════════════════════════════════════════════════════════
@@ -710,7 +610,7 @@ class ApproveInventoryAdjustmentHandler(CommandHandler):
 
 @dataclass
 class ReverseInventoryAdjustment(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = reverse_day
     """冲红库存盘点调整（盘盈/盘亏）
 
     安全约束：
@@ -719,72 +619,50 @@ class ReverseInventoryAdjustment(Command):
     - 通过 reverse_journal 冲红 1901/1405 凭证
     """
     product_id: int = 0
-    adj_id: int = 0              # 原调整的 source_id（AdjustInventoryHandler 内 adj_id = int(time.time() * 1000)）
+    adj_id: int = 0
+    reason: str = ""
+    contract=CommandContract(impact=REVERSE_IMPACT,validation=(ValidationCheck("真实原商品、盘点库存及每张原凭证",validate_reverse),),audit=lambda cmd,db,result:(),confirmation=ConfirmationDecl(summary="{approval_summary}"))
 
 
 @register(ReverseInventoryAdjustment)
 class ReverseInventoryAdjustmentHandler(CommandHandler):
     def handle(self, cmd: ReverseInventoryAdjustment, db: Any) -> Any:
-        account_id = cmd.account_id
+        ledger=_ledger_id_for(db,cmd.account_id)
+        stock=adjustment_source.original(db,cmd.account_id,cmd.product_id,cmd.adj_id)
+        orig,_,_=adjustment_source.transition(db,ledger,stock)
+        approval=adjustment_source.voucher(db,ledger,stock.source_id,adjustment_source.APPROVAL,required=False)
+        InventoryEngine(db).reverse(account_id=cmd.account_id,product_id=stock.product_id,
+            quantity=abs(int(stock.quantity_l1)),unit_cost=stock.unit_cost_l2,source_type=adjustment_source.SOURCE,
+            source_id=stock.source_id,operator=cmd.operator,move_date=stock.move_date_l1,total_cost_override=stock.total_cost_l2)
+        for move in ([approval,orig] if approval else [orig]):
+            dispatch(ReverseInventoryVoucher(account_id=cmd.account_id,operator=cmd.operator,
+                product_id=stock.product_id,adj_id=stock.source_id,original_move_id=move.id),db)
+        log_op(db,cmd.account_id,"reverse",adjustment_source.SOURCE,stock.source_id,
+               f"冲红库存调整: 商品#{stock.product_id} 原调整#{stock.source_id}；原因 {cmd.reason}",operator=cmd.operator)
+        db.flush()
+        return {"message":"库存调整冲红成功","product_id":stock.product_id,"adj_id":stock.source_id,
+                "journal_reversed":True,"approval_reversed":approval is not None}
 
-        # 1. 校验原 StockMove 存在
-        orig_move = db.query(models.StockMove).filter(
-            models.StockMove.account_id == account_id,
-            models.StockMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
-            models.StockMove.source_id == cmd.adj_id,
-        ).first()
-        if not orig_move:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                
-                data={**{"product_id": cmd.product_id, "adj_id": cmd.adj_id}, "details": f"未找到库存调整记录 adj_id={cmd.adj_id}"},
-            )
 
-        # 已冲红过就不再重复冲库存和凭证，避免同一调整被二次冲红。
-        ledger_id = _ledger_id_for(db, account_id)
-        existing_reversal = db.query(AccountMove).filter(
-            AccountMove.ledger_id == ledger_id,
-            AccountMove.source_type == EntityType.INVENTORY_ADJUSTMENT.value,
-            AccountMove.source_id == cmd.adj_id,
-            AccountMove.is_reversal == True,
-        ).first()
-        if existing_reversal:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "该盘点调整已冲红，不能重复冲红"},
-            )
+@dataclass(kw_only=True)
+class ReverseInventoryVoucher(Command):
+    """Only reverse the exact original inventory or approval voucher named by the real parent."""
+    business_date_field=reverse_day
+    product_id: int
+    adj_id: int
+    original_move_id: int
+    contract=CommandContract(impact=REVERSE_VOUCHER_IMPACT,validation=(ValidationCheck("真实父命令指定的唯一原凭证",validate_reversal_child),),
+        audit=lambda cmd,db,result:(AuditRecord(operation="reverse_voucher",entity_type=adjustment_source.SOURCE,entity_id=cmd.adj_id,
+            detail=f"实际原盘点#{cmd.adj_id}原凭证#{cmd.original_move_id}冲红至#{result['move_id']}",
+            business_source={"model":adjustment_source.SOURCE,"id":cmd.adj_id,"voucher_id":result["move_id"],"original_move_id":cmd.original_move_id}),))
 
-        # 2. 冲红 StockMove（InventoryEngine.reverse 自动按原流水方向反转）
-        engine = InventoryEngine(db)
-        reverse_qty = abs(int(orig_move.quantity_l1))
-        # B 类（§2.9）：原流水单位成本的 NULL 是「不知道」，缺值当 0 会静默改写冲红成本
-        if orig_move.unit_cost_l2 is None:
-            raise BusinessError(
-                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                data={"field": "unit_cost_l2", "field_label": "库存调整流水单位成本"},
-            )
-        unit_cost = orig_move.unit_cost_l2
-        engine.reverse(
-            account_id=account_id, product_id=cmd.product_id,
-            quantity=reverse_qty, unit_cost=unit_cost,
-            source_type=EntityType.INVENTORY_ADJUSTMENT.value, source_id=cmd.adj_id,
-            operator=cmd.operator, force=True,
-        )
 
-        # 3. 若已审批，先冲红审批转销凭证，再冲红 1901/1405 过渡凭证
+@register(ReverseInventoryVoucher)
+class ReverseInventoryVoucherHandler(CommandHandler):
+    def handle(self,cmd,db):
         from finance_integration import reverse_journal
-        approval_move = reverse_journal(
-            db, account_id, APPROVAL_SOURCE_MODEL, cmd.adj_id, force=True)
-        move = reverse_journal(db, account_id, EntityType.INVENTORY_ADJUSTMENT.value, cmd.adj_id, force=True)
-
-        log_op(db, account_id, "reverse", EntityType.INVENTORY_ADJUSTMENT.value, cmd.adj_id,
-               f"冲红库存调整: 商品#{cmd.product_id} adj_id={cmd.adj_id}",
-               operator=cmd.operator)
-
-        return {
-            "message": "库存调整冲红成功",
-            "product_id": cmd.product_id,
-            "adj_id": cmd.adj_id,
-            "journal_reversed": move is not None,
-            "approval_reversed": approval_move is not None,
-        }
+        move=db.get(AccountMove,cmd.original_move_id)
+        result=reverse_journal(db,cmd.account_id,move.source_type,cmd.adj_id)
+        if result is None or result.reversed_entry_id!=move.id:
+            raise adjustment_source.invalid("未实际冲红指定库存原凭证")
+        return {"move_id":result.id,"original_move_id":move.id}

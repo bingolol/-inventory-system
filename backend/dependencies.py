@@ -8,6 +8,7 @@ from fastapi.params import Query as _QueryParam
 from sqlalchemy.orm import Session
 
 import models
+from instance_identity import get_restore_epoch
 
 
 class Pagination:
@@ -53,6 +54,8 @@ def get_user_from_token(token: str, db: Session) -> models.User | None:
     row = db.query(models.UserToken).filter(
         models.UserToken.access_token_hash == token_hash,
         models.UserToken.access_expires_at > now,
+        models.UserToken.restore_epoch == get_restore_epoch(),
+        models.UserToken.session_uid.is_not(None),
     ).first()
     if row is None:
         return None

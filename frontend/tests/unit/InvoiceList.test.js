@@ -89,6 +89,7 @@ describe('InvoiceList', () => {
     const actions = wrapper.vm.buildActions({
       can_edit: true,
       pdf_path: '/x.pdf',
+      id: 17,
       image_url: '/x.jpg',
       direction: 'in',
       invoice_type: 'special',

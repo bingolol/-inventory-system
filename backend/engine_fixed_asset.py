@@ -13,14 +13,16 @@ from typing import Optional, List
 import models
 from models import FixedAsset, FixedAssetDepreciation
 from errors import BusinessError, ErrorCode
-from enums import FlowBusinessKind
-from finance_integration import post_journal
+from enums import ACTIVE_ASSET_STATUSES, FlowBusinessKind, TransactionType
+from finance_integration import get_existing_ledger_id, post_journal
+from domain.fixed_asset_disposal import parse_disposal_date, validate_disposal_funding
 from cost_engine import straight_line_depreciation
 from utils.price import quantize
 from lineage import writes, derives, reads
 from rules import enforce_rules
 from engine_asset_base import BaseAssetEngine
-from account_codes import ACCUMULATED_DEPRECIATION, FIXED_ASSETS
+from account_codes import ACCUMULATED_DEPRECIATION, BANK_DEPOSITS, FIXED_ASSETS
+from models_finance import AccountMove, AccountMoveLine, LedgerAccount
 from operation_result import EntityType
 
 
@@ -109,16 +111,135 @@ class FixedAssetEngine(BaseAssetEngine):
             dep_year == asset.start_date_l1.year and dep_month <= asset.start_date_l1.month
         ))
 
+    @reads(AccountMoveLine.debit_l2)
+    @reads(AccountMoveLine.credit_l2)
+    @reads(models.BankTransaction.amount_l1)
+    @reads(models.BankTransaction.transaction_date_l1)
+    def _existing_disposal_receipt(self, asset_id, amount, disposal_date, bank_account_id):
+        ledger_id = get_existing_ledger_id(self.db, self.account_id)
+        if ledger_id is None:
+            return None
+        moves = self.db.query(AccountMove).filter(
+            AccountMove.ledger_id == ledger_id,
+            AccountMove.source_type == EntityType.FIXED_ASSET_DISPOSAL.value,
+            AccountMove.source_id == asset_id,
+            AccountMove.is_reversal.is_(False), AccountMove.state == "posted",
+        ).all()
+        if len(moves) != 1 or moves[0].date_l1 != disposal_date:
+            return None
+        move = moves[0]
+        if self.db.query(AccountMove.id).filter(
+            AccountMove.ledger_id == ledger_id, AccountMove.reversed_entry_id == move.id,
+            AccountMove.is_reversal.is_(True), AccountMove.state == "posted",
+        ).first() is not None:
+            return None
+        lines = self.db.query(AccountMoveLine).join(
+            LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
+        ).filter(AccountMoveLine.move_id == move.id, LedgerAccount.ledger_id == ledger_id,
+                 LedgerAccount.code == BANK_DEPOSITS).all()
+        if sum((row.debit_l2 - row.credit_l2 for row in lines), Decimal("0")) != amount:
+            return None
+        txs = self.db.query(models.BankTransaction).filter(
+            models.BankTransaction.account_id == self.account_id,
+            models.BankTransaction.source_type == EntityType.FIXED_ASSET_DISPOSAL.value,
+            models.BankTransaction.source_id == asset_id,
+            models.BankTransaction.is_reversed.is_(False),
+        ).all()
+        if amount == 0:
+            if txs:
+                return None
+            bank_tx_id = None
+        else:
+            if not (len(txs) == 1 and txs[0].bank_account_id == bank_account_id
+                    and txs[0].transaction_type == TransactionType.INFLOW
+                    and txs[0].amount_l1 == amount
+                    and txs[0].transaction_date_l1.date() == disposal_date):
+                return None
+            bank_tx_id = txs[0].id
+        return {"asset_id": asset_id, "voucher_id": move.id,
+                "bank_transaction_id": bank_tx_id, "replayed": True}
+
+    def prepare_disposal(self, asset_id, disposal_price, disposal_date, bank_account_id, *, lock=False):
+        """One canonical precondition and original-source check; preview has no writes."""
+        disposal_date = parse_disposal_date(disposal_date)
+        disposal_price = validate_disposal_funding(disposal_price, bank_account_id)
+        asset = self.db.query(models.FixedAsset).filter(
+            models.FixedAsset.id == asset_id,
+            models.FixedAsset.account_id == self.account_id,
+        ).first()
+        if not asset:
+            raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND,
+                                data={"asset_id": asset_id})
+        if asset.start_date_l1 is None:
+            raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                                data={"field_label": "固定资产启用日期"})
+        if disposal_date < asset.start_date_l1:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": "处置日期不得早于固定资产启用日期"})
+        from engine_bank import BankEngine
+        if disposal_price > 0:
+            BankEngine(self.db, self.account_id).require_account(bank_account_id, lock=lock)
+        if asset.status == "报废":
+            previous = self._existing_disposal_receipt(asset_id, disposal_price, disposal_date, bank_account_id)
+            if previous is not None:
+                return asset, disposal_price, disposal_date, previous
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": "固定资产已处置，原日期、金额或到账账户不一致或原凭证待核；请查询原凭证。"})
+        if asset.status not in ACTIVE_ASSET_STATUSES:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": "固定资产当前状态不允许处置，请核对原资产。"})
+        # 卡片仍在用却有处置历史：不能让旧凭证幂等回执和新银行款混成一笔。
+        ledger_id = get_existing_ledger_id(self.db, self.account_id)
+        if ledger_id is None:
+            raise BusinessError(code=ErrorCode.LEDGER_OWNERSHIP_UNRESOLVED)
+        if (self.db.query(AccountMove.id).filter(
+                AccountMove.ledger_id == ledger_id,
+                AccountMove.source_type == EntityType.FIXED_ASSET_DISPOSAL.value,
+                AccountMove.source_id == asset_id,
+            ).first() is not None
+            or self.db.query(models.BankTransaction.id).filter(
+                models.BankTransaction.account_id == self.account_id,
+                models.BankTransaction.source_type == EntityType.FIXED_ASSET_DISPOSAL.value,
+                models.BankTransaction.source_id == asset_id,
+            ).first() is not None):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": "资产状态与已有处置来源不一致或存在待核的冲红历史，请先核对原处置记录。"})
+        return asset, disposal_price, disposal_date, None
+
+    @staticmethod
+    def disposal_source(asset, disposal_price, disposal_date):
+        """Same journal source facts for planning and actual posting."""
+        original = Decimal(str(asset.original_value_l1))
+        accumulated = Decimal(str(asset.accumulated_depreciation_l4))
+        net_value = original - accumulated
+        disposal_price = Decimal(str(disposal_price))
+        diff = disposal_price - net_value
+
+        return {
+            "original_value": original,
+            "accumulated_depreciation": accumulated,
+            "net_value": net_value,
+            "disposal_price": disposal_price,
+            "diff": diff,
+            "source_model": EntityType.FIXED_ASSET_DISPOSAL.value,
+            "source_id": asset.id,
+            "date": disposal_date,
+            "description": f"固定资产处置: {asset.name}",
+            # 原值科目与备抵科目按被处置资产类型传入（固定资产 1601/1602），不在凭证层猜
+            "asset_account_code": FIXED_ASSETS,
+            "contra_account_code": ACCUMULATED_DEPRECIATION,
+        }
+
     @derives(FixedAsset.accumulated_depreciation_l4, from_fields=[FixedAssetDepreciation.amount_l2])
     def record_disposal(self, asset_id: int, disposal_price: Optional[Decimal] = None,
                         disposal_date: Optional[date] = None,
-                        bank_account_id: Optional[int] = None) -> None:
+                        bank_account_id: Optional[int] = None) -> dict:
         """处置（报废/出售）固定资产
 
         1. 更新资产状态为"报废"
         2. 生成处置凭证（冲销账面价值 + 处置损益）
-        3. 清空关联发票对本资产的引用（发票本身保留可查）
-        4. 处置价格 > 0 且提供 bank_account_id 时：
+        3. 保留关联原购入发票及历史凭证
+        4. 处置价格 > 0 必须提供实际到账 bank_account_id：
            - 创建 BankTransaction（inflow，投资活动现金流）
            - 同步银行账户余额（与 1002 总账科目保持一致）
 
@@ -133,66 +254,27 @@ class FixedAssetEngine(BaseAssetEngine):
         disposal_price 必填：省略不等于 0。无偿处置/报废请显式传 Decimal("0")。
         缺值当 0 会让 diff = 0 - net_value，整笔资产按全损记账（G-54）。
         """
-        if disposal_price is None:
-            raise BusinessError(
-                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                data={"field_label": "固定资产处置价格（无偿处置请显式传 0）"},
-            )
-        asset = self.db.query(models.FixedAsset).filter(
-            models.FixedAsset.id == asset_id,
-            models.FixedAsset.account_id == self.account_id,
-        ).first()
-        if not asset:
-            raise BusinessError(code=ErrorCode.FIXED_ASSET_NOT_FOUND,
-                                data={"asset_id": asset_id})
-        if asset.status == "报废":
-            return
-
+        asset, disposal_price, disposal_date, previous = self.prepare_disposal(
+            asset_id, disposal_price, disposal_date, bank_account_id, lock=True)
+        if previous is not None:
+            return previous
+        from engine_bank import BankEngine
         asset.status = "报废"
         self.db.flush()
 
         # 处置保留原始购入发票的资产关联，历史仍可按原单回查。
-        original = Decimal(str(asset.original_value_l1))
-        accumulated = Decimal(str(asset.accumulated_depreciation_l4))
-        net_value = original - accumulated
-        disposal_price = Decimal(str(disposal_price))
-        diff = disposal_price - net_value
-
-        # 修复 #7：强制要求 disposal_date，避免跨月补录时凭证日期为 today
-        # 原代码 disposal_date or date.today() 导致跨月处置时 BS 不平。
-        # 与 sale_date/return_date 一致，要求显式传入业务日期。
-        if disposal_date is None:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "处置日期不能为空，请提供业务发生日期"},
-                ai_instruction="STOP_RETRYING. disposal_date 必填，请提供处置业务日期（如 2025-06-28）。"
-            )
-        source = {
-            "original_value": original,
-            "accumulated_depreciation": accumulated,
-            "net_value": net_value,
-            "disposal_price": disposal_price,
-            "diff": diff,
-            "source_model": EntityType.FIXED_ASSET_DISPOSAL.value,
-            "source_id": asset_id,
-            "date": disposal_date,
-            "description": f"固定资产处置: {asset.name}",
-            # 原值科目与备抵科目按被处置资产类型传入（固定资产 1601/1602），不在凭证层猜
-            "asset_account_code": FIXED_ASSETS,
-            "contra_account_code": ACCUMULATED_DEPRECIATION,
-        }
-        post_journal(self.db, self.account_id, EntityType.ASSET_DISPOSAL.value, source)
+        source = self.disposal_source(asset, disposal_price, disposal_date)
+        move = post_journal(self.db, self.account_id, EntityType.ASSET_DISPOSAL.value, source)
 
         # AS-07 处置凭证科目校验(必须用 6301/6701 营业外收支；禁止 6111；6711 仅用于税收滞纳金)
         enforce_rules(self.db, ["AS-07"], {"asset_id": asset_id})
 
-        # 处置价格 > 0 → 银行收到处置款，同步创建银行流水（与 1002 总账科目保持一致）
-        # 未提供 bank_account_id 时按原逻辑仅更新总账（向后兼容）
-        if disposal_price > 0 and bank_account_id is not None:
-            from engine_bank import BankEngine
+        # 正价只代表已核实实际到账，银行流水与处置凭证同一事务。
+        bank_tx_id = None
+        if disposal_price > 0:
             # 经 BankEngine.record_transaction 统一入口写入
             # 处置固定资产属于投资活动现金流（CAS 31），分类由引擎按业务事实派生（#216）
-            BankEngine(self.db, self.account_id).record_transaction(
+            bank_tx = BankEngine(self.db, self.account_id).record_transaction(
                 bank_account_id=bank_account_id,
                 transaction_type="inflow",
                 amount=disposal_price,
@@ -202,3 +284,6 @@ class FixedAssetEngine(BaseAssetEngine):
                 source_type=EntityType.FIXED_ASSET_DISPOSAL.value,
                 source_id=asset_id,
             )
+            bank_tx_id = bank_tx.id
+        return {"asset_id": asset_id, "voucher_id": move.id,
+                "bank_transaction_id": bank_tx_id, "replayed": False}

@@ -40,11 +40,11 @@ describe('销售单明细编辑', () => {
     form.notes = '签收'
     expect(saleEditPatch(form)).toEqual({ notes: '签收' })
   })
-  it.each(['已关联发票', '来源未核实', '已有退货', '期间已月结'])('锁单只提交变化的附件 %s', reason => {
+  it.each(['已关联发票', '来源未核实', '已有退货', '期间已月结'])('锁单拒绝用业务单编辑接口写附件 %s', reason => {
     const form = edit({ ...sale, line_lock_reason: reason }).editForm.value
     expect(form.lockReason).toBe(reason)
     form.items[0].quantity = 6
     form.image_url = 'a.jpg'
-    expect(saleEditPatch(form)).toEqual({ image_url: 'a.jpg' })
+    expect(saleEditPatch(form)).toEqual({})
   })
 })

@@ -262,7 +262,7 @@ AI_CAPABILITIES: list[Capability] = [
     Capability("POST",   "/api/tax/surcharge-declaration",
                "申报附加税（城建税/教育费附加/地方教育附加）；所得税资格待核且差额非零时级联修正同闸阻断",
                params_hint="period,urban_construction_tax_l1,education_surcharge_l1,local_education_surcharge_l1", canonical=True, replaces=[]),
-    Capability("POST",   "/api/tax/declare",               "增值税申报（小规模按季，一般纳税人按月）", params_hint="period,taxpayer_type", canonical=True, replaces=[]),
+    Capability("POST",   "/api/tax/declare",               "增值税申报（小规模按核定月/季，一般纳税人按月）", params_hint="period,taxpayer_type", canonical=True, replaces=[]),
     Capability("POST",   "/api/tax/income-tax-declaration",
                "企业所得税申报快照（本地官方申报事实：季度预缴 A200000 / 年度汇算清缴 A100000，不报送税务机关、不生成凭证）：官方金额字段传入即按官方事实原样保存，不传保持为空并标缺项待核（不由账本测算顶替）；官方实际应纳、累计已预缴、应补退齐全时按官方字段自洽核验应补公式（应补=累计实际应纳−累计已预缴−特定业务预缴，年度按第36行−第37行），矛盾即拒；系统测算只在响应 system_estimate 单列返回，差异保留不凑平；已存在同属期快照返回 409，覆盖须用户明确确认后传 force=true（删旧留审计）；不为匹配缴款修改历史数值",
                params_hint="period(YYYY-Qn 季度预缴/YYYY 年度汇算清缴),special_business_prepaid,"

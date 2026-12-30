@@ -9,7 +9,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional
 
-from enums import UrbanTaxRateTier
+from enums import UrbanTaxRateTier, VatFilingCycle
 from errors import BusinessError, ErrorCode
 from policy.vat_facts import PolicyFact, PolicyExpiredError
 
@@ -74,13 +74,27 @@ EDU_SURCHARGE_QUARTERLY_EXEMPTION = PolicyFact(
 )
 
 
-def is_edu_surcharge_exempt(quarterly_sales: Decimal) -> bool:
-    """教育费附加/地方教育附加季度免征判断（财税〔2016〕12 号，含本数）。
+EDU_SURCHARGE_MONTHLY_EXEMPTION = PolicyFact(
+    value=Decimal("100000"),
+    effective_from=date(2016, 2, 1),
+    effective_to=date(2099, 12, 31),
+    legal_basis="财税〔2016〕12 号",
+    note="按月纳税：月销售额或营业额不超过10万元（含本数）免征教育费附加、地方教育附加",
+)
 
-    注意：本函数不能替换为增值税起征点函数。2026 年起增值税“正好 30 万元”
-    属于达到起征点、全额计税；但教育费附加的“不超过 30 万元”仍含本数。
-    """
-    return Decimal(str(quarterly_sales)) <= EDU_SURCHARGE_QUARTERLY_EXEMPTION.value
+
+def edu_surcharge_threshold(filing_cycle: str = VatFilingCycle.QUARTERLY) -> Decimal:
+    if filing_cycle == VatFilingCycle.MONTHLY:
+        return EDU_SURCHARGE_MONTHLY_EXEMPTION.value
+    if filing_cycle == VatFilingCycle.QUARTERLY:
+        return EDU_SURCHARGE_QUARTERLY_EXEMPTION.value
+    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "无效附加税申报周期"})
+
+
+def is_edu_surcharge_exempt(quarterly_sales: Decimal,
+                            filing_cycle: str = VatFilingCycle.QUARTERLY) -> bool:
+    """财税〔2016〕12号：教育费附加门槛始终含本数，与VAT起征点不同。"""
+    return Decimal(str(quarterly_sales)) <= edu_surcharge_threshold(filing_cycle)
 
 
 # ═══════════════ 六税两费减半 ═══════════════

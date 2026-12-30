@@ -52,6 +52,9 @@ class BankReconciliation(Base):
     id = Column(Integer, primary_key=True, index=True)
     bank_account_id = Column(Integer, ForeignKey("bank_accounts.id"), nullable=False)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    # 新生成调节表永久绑定其银行原件。旧库NULL未核实，不填最近或第一条。
+    statement_id = Column(Integer, ForeignKey("bank_statements.id"), nullable=True, index=True)
+    seed_fingerprint = Column(String(64), nullable=True, comment="原次未达种子请求事实摘要；历史NULL未知")
     period = Column(String(7), nullable=False)  # YYYY-MM
     book_balance_l4 = Column(Numeric(14, 2), default=Decimal("0"), info={"source":"derived"},
                              comment="[L4-派生] 账载余额：_read_book_balance 按截止时点汇总总账银行存款科目")

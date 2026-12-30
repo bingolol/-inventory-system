@@ -96,7 +96,8 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed,ref,watch,onBeforeUnmount } from 'vue'
+import {createLedgerScope} from '../utils/ledgerScope'
 import { useRouter } from 'vue-router'
 import financeApi from '../api/finance'
 import { useEnumsStore } from '../stores/enums'
@@ -113,7 +114,9 @@ const preview = ref(null)
 const loading = ref(false)
 const error = ref('')
 // 防串期：每次请求递增序号，晚到的旧响应直接丢弃，不覆盖新期间的读数
-let requestSeq = 0
+let requestSeq=0
+const authority=createLedgerScope()
+onBeforeUnmount(()=>{requestSeq++})
 
 const enumsStore = useEnumsStore()
 
@@ -134,7 +137,7 @@ const SOURCE_LABELS = {
 const bank = computed(() => preview.value?.bank_reconciliation || {})
 const pending = computed(() => preview.value?.pending_items || {})
 const pendingItems = computed(() => pending.value.items || [])
-const pendingTotal = computed(() => pending.value.total ?? 0)
+const pendingTotal=computed(()=>pending.value.total??null)
 const bankItems = computed(() => bank.value.items || [])
 
 const closedLabel = computed(() => preview.value?.closed_state?.label || '月结状态未知')
@@ -151,7 +154,7 @@ const bankClass = computed(() => {
   return 'warn'
 })
 
-const pendingLabel = computed(() => `${pendingTotal.value} 项`)
+const pendingLabel=computed(()=>pendingTotal.value===null?'待核':`${pendingTotal.value} 项`)
 const qualificationNote = computed(() => preview.value?.qualification?.note || '')
 
 function bankItemLabel(item) {
@@ -173,29 +176,33 @@ function go(route) {
 }
 
 async function load() {
-  if (!props.period) {
-    preview.value = null
-    error.value = ''
-    return
+  if(!props.period){
+    ++requestSeq;preview.value=null;loading.value=false;error.value='';emit('loaded',null)
+    return null
   }
-  const seq = ++requestSeq
-  loading.value = true
+  const seq=++requestSeq,scope=authority.capture(),period=props.period
+  preview.value=null;emit('loaded',null)
+  if(!scope.verified){loading.value=false;error.value='当前账本授权待核，不能读取月结';return null}
+  loading.value=true
   try {
-    const data = await financeApi.monthClosePreview(props.period)
-    if (seq !== requestSeq) return  // 旧请求晚到：丢弃
-    preview.value = data ?? null
+    const data = await financeApi.monthClosePreview(period,scope.api)
+    if(seq!==requestSeq||!authority.same(scope)||props.period!==period)return  // 旧请求晚到：丢弃
+    if(!data||data.period!==period||String(data.account_id)!==scope.api._boundAccountId)throw Error('月结预检与实际所选账套或属期不匹配')
+    preview.value=data
     error.value = ''
-    emit('loaded', preview.value)
+    emit('loaded',preview.value)
+    return preview.value
   } catch (e) {
-    if (seq !== requestSeq) return
+    if(seq!==requestSeq||!authority.same(scope)||props.period!==period)return
     preview.value = null
+    emit('loaded',null)
     error.value = e?.response?.data?.error?.message || e?.message || '月结预检读取失败'
   } finally {
-    if (seq === requestSeq) loading.value = false
+    if(seq===requestSeq&&authority.same(scope))loading.value=false
   }
 }
 
-watch(() => props.period, load, { immediate: true })
+watch([()=>props.period,authority.key],load,{immediate:true,flush:'sync'})
 
 defineExpose({ refresh: load })
 </script>

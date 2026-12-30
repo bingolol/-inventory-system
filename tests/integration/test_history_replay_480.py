@@ -285,7 +285,10 @@ class TestMonthlyReplayDetectsKnownError:
         assert bank["difference_direction_label"] == "多计"
         assert bank["checked"] is True
         assert bank["check_skipped_reason"] is None
-        assert bank["evidence_identity"] == "independent"
+        assert bank["evidence_identity"] == "mixed"
+        assert bank["evidence_by_measure"] == {
+            "opening": "self_evident", "closing": "independent", "movement": "mixed",
+        }
         assert bank["continuity"] == {
             "previous_closing": "0.00",
             "opening_equals_previous_closing": True,

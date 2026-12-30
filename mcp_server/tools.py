@@ -17,7 +17,7 @@ from account_codes import ACCOUNT_NAME_BY_CODE, TAX_LATE_FEE_EXPENSE
 from errors import BusinessError, ErrorCode, invoice_input_error
 from lineage import reads
 from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES, EXPENSE_FUNCTIONAL_CATEGORIES,
-                   INTAKE_UPLOAD_SUFFIXES, OrderStatus, PaymentMethod,
+                   OrderStatus, PaymentMethod,
                    INVOICE_DIRECTION_VALUES,
                    INVOICE_TYPE_VALUES, KNOWLEDGE_TARGET_TYPE_VALUES,
                    NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES,
@@ -25,7 +25,7 @@ from enums import (ASSET_CATEGORIES, BANK_ENTRY_KIND_VALUES, EXPENSE_CATEGORIES,
                    PAYMENT_METHOD_VALUES, PAYMENT_RELATED_ENTITY_TYPES, PAYMENT_STATUS_VALUES,
                    PAYMENT_TAX_TYPE_VALUES,
                    PERSONAL_ADVANCE_DEBIT_ACCOUNTS,
-                   PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES)
+                   PURCHASE_PURPOSE_VALUES, VAT_FILING_TAXPAYER_TYPES, VatFilingCycle)
 from domain.purchase_purpose import resolve_inventory_account_code
 from domain.line_tax import summary_tax_rate
 from finance_integration import (
@@ -34,17 +34,17 @@ from finance_integration import (
 )
 from operation_result import EntityType
 from policy.business_date import as_business_date
-from policy.surcharge_facts import (EDU_SURCHARGE_QUARTERLY_EXEMPTION, is_edu_surcharge_exempt,
+from policy.surcharge_facts import (edu_surcharge_threshold, is_edu_surcharge_exempt,
                                     load_surcharge_facts)
 from utils import Q2
-from utils.period import (month_period_to_quarter, parse_quarter,
+from utils.period import (parse_quarter,
                           quarter_start_date, validate_period)
 from utils.price import MONEY_TOLERANCE, line_amount_from
 
 from . import tool_dispatcher
 from . import tool_spec
 from . import account_context
-from models import Product, ProjectCostEntry
+from models import Product
 from services.reversal_status import reversed_ids
 
 logger = logging.getLogger("mcp_server.tools")
@@ -67,13 +67,12 @@ def _parse_date(d):
 
 
 def _validate_period_by_taxpayer(period: str, tool_name: str = "") -> str:
-    """校验 period 格式，并返回期间对应的申报类型。
+    """校验 period 格式并返回月/季节奏（旧工具内部辅助函数，不由格式推断身份）。
 
-    小规模按季度: YYYY-QQ (如 2026-Q2)
-    一般纳税人按月: YYYY-MM (如 2026-06)
+    月度 YYYY-MM；季度 YYYY-Qn。小规模按核定周期。
     月结 period 总是 YYYY-MM (与纳税人类型无关)
 
-    申报类型由期间格式决定：季度=小规模，月度=一般纳税人。
+    格式只表示节奏，不表示纳税人身份。
     历史期间的纳税人身份由命令层按属期画像校验，不读取当前账本类型。
     """
     if not period:
@@ -91,7 +90,7 @@ def _validate_period_by_taxpayer(period: str, tool_name: str = "") -> str:
                       and period[5:7].isdigit() and 1 <= int(period[5:7]) <= 12)
         if not is_quarterly and not is_monthly:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': f'{tool_name}: period 格式必须是 YYYY-QQ 或 YYYY-MM, 收到: {period}'})
-        return "small_scale" if is_quarterly else "general"
+        return VatFilingCycle.QUARTERLY if is_quarterly else VatFilingCycle.MONTHLY
     return ""
 
 
@@ -427,24 +426,10 @@ def _intake_payload(intake, duplicate: bool) -> dict:
 
 
 def _upload_invoice_intake_write(arguments: dict) -> dict:
-    """把用户明确指定的本机原件登记成收件草稿，并跑一次本机提取。
-
-    与 POST /api/intakes/upload 走同一组命令（CreateInvoiceIntake +
-    ExtractInvoiceIntake），只是入参从 multipart 换成本机文件路径：
-    读文件、按 sha256 查重、落盘、两条命令同事务。写盘不属于真相源写入，
-    会话、事务与写权限仍由 run_write 提供。
-    """
-    import hashlib
-    import os
-    import uuid
-
-    from commands.base import dispatch
-    from commands.intake_commands import CreateInvoiceIntake, ExtractInvoiceIntake
-    from crud.intake import find_by_file_sha
-    from enums import IntakeSource
+    """明确已选账套后读取用户指定文件，与 HTTP 共用锁内登记及失败清理。"""
+    from commands.intake_commands import register_uploaded_original
+    from services.attachments import IntakeUpload
     from services.report_local_file import read_selected_file
-    from sqlalchemy.exc import IntegrityError
-    from workspace import get_pdfs_dir
 
     file_path = arguments.get('file_path')
     if not isinstance(file_path, str) or not file_path.strip():
@@ -452,46 +437,21 @@ def _upload_invoice_intake_write(arguments: dict) -> dict:
             code=ErrorCode.VALIDATION_ERROR,
             data={'details': 'file_path 必填：请传用户明确指定的本机原件路径'},
         )
-    content, filename = read_selected_file(file_path)
-    suffix = os.path.splitext(filename)[1].lower()
-    if suffix not in INTAKE_UPLOAD_SUFFIXES:
-        raise BusinessError(code=ErrorCode.INTAKE_UNSUPPORTED_FORMAT, data={'filename': filename})
-    digest = hashlib.sha256(content).hexdigest()
-    account_id = account_context.require_account_id()
+    original = None
 
     def _store(db, aid):
-        existing = find_by_file_sha(db, aid, digest)
-        if existing is not None:
-            return _intake_payload(existing, duplicate=True)
+        nonlocal original
+        content, filename = read_selected_file(file_path)
+        original = IntakeUpload(filename, content)
+        intake, duplicate = register_uploaded_original(db, aid, "ai", original)
+        return _intake_payload(intake, duplicate)
 
-        pdf_dir = get_pdfs_dir()
-        os.makedirs(pdf_dir, exist_ok=True)
-        stored_path = os.path.join(pdf_dir, f"intake_{aid}_{uuid.uuid4().hex}{suffix}")
-        with open(stored_path, "wb") as buffer:
-            buffer.write(content)
-        try:
-            intake = dispatch(CreateInvoiceIntake(
-                account_id=aid, operator="ai", source=IntakeSource.UPLOAD,
-                file_path=stored_path, original_filename=filename,
-                file_sha256=digest, changes={}), db)
-            dispatch(ExtractInvoiceIntake(account_id=aid, operator="ai",
-                                          intake_id=intake.id), db)
-        except IntegrityError:
-            # 并发上传同一文件时由唯一约束兜底，返回已存在记录
-            db.rollback()
-            if os.path.exists(stored_path):
-                os.remove(stored_path)
-            existing = find_by_file_sha(db, aid, digest)
-            if existing is None:
-                raise
-            return _intake_payload(existing, duplicate=True)
-        except Exception:
-            if os.path.exists(stored_path):
-                os.remove(stored_path)
-            raise
-        return _intake_payload(intake, duplicate=False)
-
-    return tool_dispatcher.run_write(_store, account_id=account_id)
+    try:
+        return tool_dispatcher.run_write(_store, expire_on_commit=False)
+    except Exception:
+        if original is not None:
+            original.discard_uncommitted()
+        raise
 
 
 UPLOAD_INVOICE_INTAKE_HINT = "只登记收件草稿并跑一次提取，不自动记账、不创建正式发票。"
@@ -1007,13 +967,15 @@ def _return_purchase_order_execute(payload: dict):
     data = payload["data"]
     return tool_dispatcher.execute_command(
         ReturnOrder, order_type="purchase", order_id=payload["order_id"],
-        return_date=data.return_date, reason=data.reason, items=payload["items"])
+        return_date=data.return_date, idempotency_key=data.idempotency_key or "", reason=data.reason, items=payload["items"])
 
 
 def _return_purchase_order_shape(result, payload: dict) -> dict:
     order_id = payload["order_id"]
     return {"ok": True, "operation": "return_purchase_order",
             "order_id": order_id,
+            "return_receipt": tool_spec.serialize(getattr(result,"return_receipt",None)),
+            "idempotent_replay": bool(getattr(result,"idempotent_replay",False)),
             "returned_items": payload["items"],
             "order": _order_after_write("purchase", order_id),
             "result": tool_spec.serialize(result)}
@@ -1056,7 +1018,7 @@ def _return_sale_order_execute(payload: dict):
     data = payload["data"]
     return tool_dispatcher.execute_command(
         ReturnOrder, order_type="sale", order_id=payload["order_id"],
-        return_date=data.return_date, reason=data.reason, items=payload["items"],
+        return_date=data.return_date, idempotency_key=data.idempotency_key or "", reason=data.reason, items=payload["items"],
         red_invoice_id=data.red_invoice_id)
 
 
@@ -1064,6 +1026,8 @@ def _return_sale_order_shape(result, payload: dict) -> dict:
     order_id = payload["order_id"]
     return {"ok": True, "operation": "return_sale_order",
             "order_id": order_id,
+            "return_receipt": tool_spec.serialize(getattr(result,"return_receipt",None)),
+            "idempotent_replay": bool(getattr(result,"idempotent_replay",False)),
             "returned_items": payload["items"],
             "order": _order_after_write("sale", order_id),
             "return_tax_info": tool_spec.serialize(getattr(result, "return_tax_info", {})),
@@ -1154,6 +1118,18 @@ def _inventory_after_adjust(product_id: int):
     return tool_spec.serialize(tool_dispatcher.run_readonly(_read))
 
 
+def get_inventory_adjustment(arguments:dict):
+    from services.inventory_adjustment_source import read_by_reference,invalid
+    from finance_integration import get_existing_ledger_id
+    product_id=_product_id_argument(arguments)
+    def _read(db,account_id):
+        ledger=get_existing_ledger_id(db,account_id)
+        if not ledger:raise invalid("当前账本永久总账归属未核")
+        return read_by_reference(db,account_id,ledger,product_id,adj_id=arguments.get("adj_id"),
+                                 idempotency_key=arguments.get("idempotency_key"))
+    return tool_spec.serialize(tool_dispatcher.run_readonly(_read))
+
+
 _INVENTORY_DRY_RUN = (
     "dry_run=true 只预演，不改库存、不入账、不发确认卡。"
     "核实原意和盘点事实后，dry_run=false 先申请确认；"
@@ -1196,6 +1172,7 @@ def _adjust_inventory_execute(payload: dict):
         AdjustInventory,
         product_id=payload["product_id"],
         quantity=data.quantity,
+        idempotency_key=data.idempotency_key,
         adjust_date=data.adjust_date,
         reason=data.reason,
         unit_cost=data.unit_cost,
@@ -1215,6 +1192,8 @@ def _adjust_inventory_shape(result, payload: dict) -> dict:
     return {"ok": True, "operation": "adjust_inventory",
             "product_id": product_id,
             "adjustment_id": getattr(result, "adjustment_id", None),
+            "original_and_current":getattr(result,"adjustment_receipt",None),
+            "idempotent_replay":bool(getattr(result,"idempotent_replay",False)),
             "inventory": _inventory_after_adjust(product_id)}
 
 
@@ -1281,6 +1260,33 @@ APPROVE_INVENTORY_ADJUSTMENT = tool_spec.WriteTool(
 def approve_inventory_adjustment(arguments: dict) -> dict:
     """盘盈盘亏审批转销：与 HTTP 同一个 ApproveInventoryAdjustment 命令入口。"""
     return tool_spec.run(APPROVE_INVENTORY_ADJUSTMENT, arguments)
+
+
+def _reverse_inventory_prepare(arguments):
+    from schemas.order import InventoryReverse
+    product_id=_product_id_argument(arguments)
+    adj_id=_require_argument(arguments,"adj_id","原盘点调整编号")
+    if type(adj_id) is not int or adj_id<=0:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"必须明确真实原盘点编号"})
+    data=_inventory_input(InventoryReverse,arguments,"库存盘点冲红")
+    return {"arguments":arguments,"product_id":product_id,"adj_id":adj_id,"data":data}
+
+
+def _reverse_inventory_execute(payload):
+    from commands.product_commands import ReverseInventoryAdjustment
+    return tool_dispatcher.execute_command(ReverseInventoryAdjustment,product_id=payload["product_id"],
+        adj_id=payload["adj_id"],reason=payload["data"].reason,confirm_token=payload["arguments"].get("confirm_token"))
+
+
+REVERSE_INVENTORY_ADJUSTMENT=tool_spec.WriteTool(operation="reverse_inventory_adjustment",
+    prepare=_reverse_inventory_prepare,preview=_inventory_preview("只预演，按原盘点及原审批真实记账期间反向；任一原期已关闭拒绝，不推断日期。"),
+    execute=_reverse_inventory_execute,extra=lambda result,payload:{"original_and_current":get_inventory_adjustment(
+       {"product_id":payload["product_id"],"adj_id":payload["adj_id"]})},
+    hint="仅实际原盘点及其明确原审批凭证反向，原流水保留。")
+
+
+def reverse_inventory_adjustment(arguments):
+    return tool_spec.run(REVERSE_INVENTORY_ADJUSTMENT,arguments)
 
 
 def _save_report_version_write(arguments: dict) -> dict:
@@ -1613,12 +1619,18 @@ def get_ui_context(arguments: dict) -> dict:
     页面与期间只是默认值，不参与任何账务计算。
     """
     import ui_context
-    from instance_identity import get_runtime_identity
+    if account_context.paired_host():
+        with account_context.paired_ledger_read_snapshot() as (db, scope):
+            view = ui_context.describe(ui_context.load_paired(db, scope))
+        selected = account_context.get_current_account_id() or None
+        alignment = ("not_reported" if not view.get("available") else
+                     "same" if selected == scope.account_id else "unselected")
+        return {"ok": True, **view, "mcp_account_id": selected, "account_alignment": alignment}
 
-    identity = get_runtime_identity()
-    context = ui_context.load(identity["instance_id"])
-    view = ui_context.describe(context)
-    selected = account_context.get_current_account_id() or None
+    with account_context.authenticated_workspace_snapshot() as (db, scope):
+        view = ui_context.describe(ui_context.load(db, scope))
+    selected_account = account_context.get_connection_context()["current_account"]
+    selected = selected_account["id"] if selected_account else None
     visible = view.get("account_id")
     # 页面只是最近一次上报，不能改变本会话的账本；并列两个来源，避免误读错账。
     if not visible:
@@ -1643,7 +1655,7 @@ def set_current_account(arguments: dict) -> dict:
     if not account_id or not isinstance(account_id, int):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "参数 account_id 必填且为整数"})
 
-    account_context.set_current_account_id(account_id, arguments.get("instance_id"))
+    account_context.set_current_account_id(account_id, arguments.get("instance_id"), arguments.get("ledger_uid"))
     return {"ok": True, "current_account_id": account_id, **account_context.get_connection_context()}
 
 
@@ -1654,9 +1666,12 @@ def get_pending_confirmations(arguments: dict) -> dict:
     """
     from commands.confirmation import TOKEN_TTL, pending_command_store
 
-    account_id = account_context.require_account_id()
+    from ledger_authority import require_authorized_ledger
+
+    with tool_dispatcher.authorized_read_session() as (db, account_id):
+        scope = require_authorized_ledger(db, account_id=account_id)
+        rows = pending_command_store.list_pending(connection=db.connection(), scope=scope, requestor_only=True)
     now = datetime.now().timestamp()
-    rows = [row for row in pending_command_store.list_pending() if row["account_id"] == account_id]
     return {
         "ok": True,
         "pending": [
@@ -1696,121 +1711,90 @@ def _bank_registration_data(arguments: dict):
     values["description"] = arguments.get("description", "")
     if "currency" in arguments:
         values["currency"] = arguments["currency"]
+    if "opening_balance_id" in arguments:
+        values["opening_balance_id"] = arguments["opening_balance_id"]
     return _ledger_payload(BankAccountCreate, values, (), "建立银行账户")
 
 
-def _bank_registration_preview(payload, *, batch: bool):
-    from commands.bank_commands import check_bank_registration
+def _master_data_preview(write, hint):
+    """实际派发现有主数据命令，回滚预演；不返回任何临时业务/主数据 ID。"""
+    def preview(payload):
+        arguments = _strip_envelope(payload["arguments"])
+        write(arguments, preview=True)
+        return tool_spec.Preview(
+            accounting_hint=hint,
+            extra={"request": tool_spec.serialize(arguments),
+                   "preview_scope": "master_data",
+                   "message": "已按正式命令校验主数据和来源，全批预演回滚，未建档、未入账。"},
+        )
+    return preview
 
-    args = payload["arguments"]
-    bank = args.get("bank_account") if batch else args
-    if not batch or "bank_account" in args:
-        def _check(db, aid):
-            check_bank_registration(db, aid, _bank_registration_data(bank), check_repeat=True)
-        tool_dispatcher.run_readonly(_check)
-    return _impact_preview(SETUP_BASIC_DATA_HINT if batch else ADD_BANK_ACCOUNT_HINT)(payload)
+
+def _product_create_arguments(arguments):
+    """只整理工具入参，不重复领域唯一性/重名/来源校验。"""
+    name = arguments.get("name")
+    if not name:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "name 必填"})
+    return {
+        "name": name,
+        "sku": _require_argument(arguments, "sku", "商品编码"),
+        "category": _require_argument(arguments, "category", "商品类别"),
+        "unit": _require_argument(arguments, "unit", "计量单位"),
+        "track_inventory": _require_argument(arguments, "track_inventory", "是否追踪库存"),
+    }
 
 
-def _setup_basic_data_write(arguments: dict) -> dict:
-    """建立基础数据 (商品/客户/供应商/银行账户)。
+def _setup_basic_data_write(arguments: dict, *, preview: bool = False) -> dict:
+    """商品/伙伴/银行账户共用既有正式命令，整批一个 UoW。"""
+    from commands.bank_commands import CreateBankAccount
+    from commands.partner_commands import CreatePartner
+    from commands.product_commands import CreateProduct
 
-    对应 sim helpers.setup_basic_data。
-    与 sim 一致: 商品通过 ORM 创建, track_inventory_l3 决定会计科目。
-    """
-    account_id = account_context.require_account_id()
-
+    aid = account_context.require_account_id()
     products = arguments.get("products", [])
     customers = arguments.get("customers", [])
     suppliers = arguments.get("suppliers", [])
     bank_account = arguments.get("bank_account")
-
     if not products and not customers and not suppliers and "bank_account" not in arguments:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': '至少需要提供一项基础数据 (products/customers/suppliers/bank_account)'})
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "至少需要提供一项基础数据 (products/customers/suppliers/bank_account)"})
 
-    def _create(db, _aid):
-        import models
-        from sqlalchemy import func
+    def chain(step):
         confirm_duplicate_name = bool(arguments.get("confirm_duplicate_name", False))
         result = {"products": [], "customers": [], "suppliers": [], "bank_account": None,
                   "warnings": []}
-        # 商品 (与 sim 一致: track_inventory_l3 决定 1405 库存 / 6601 费用)
         for p in products:
-            payload = {
-                "name": p["name"],
-                # SKU 必填且同账本唯一；缺值即拒，不再按名称猜一个可能撞车的编码
-                "sku": _require_argument(p, "sku", "商品编码"),
-                # 主数据与布尔真相源一律由调用方显式给：缺值就拒，不替用户猜
-                # 「商品」「个」或「追踪库存」（§2.9；猜出来的值直接进主数据与 COGS 路径）
-                "category": _require_argument(p, "category", "商品类别"),
-                "unit": _require_argument(p, "unit", "计量单位"),
-                "track_inventory_l3": _require_argument(p, "track_inventory", "是否追踪库存"),
-            }
-            result["warnings"].extend(_product_before_add(db, account_id, payload))
-            obj = models.Product(account_id=account_id, **payload)
-            db.add(obj)
-            db.flush()
-            result["products"].append({"id": obj.id, "name": obj.name, "track_inventory": obj.track_inventory_l3})
-        # 客户（名称允许重名，但必须显式确认）
-        for name in customers:
-            if not confirm_duplicate_name:
-                conflict = db.query(models.Customer).filter(
-                    models.Customer.account_id == account_id,
-                    func.trim(models.Customer.name) == name.strip(),
-                ).first()
-                if conflict:
-                    raise BusinessError(
-                        code=ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE,
-                        data={"field": "name", "label": "客户", "name": name.strip(),
-                              "partner_id": conflict.id, "account_id": account_id},
-                    )
-            c = models.Customer(account_id=account_id, name=name)
-            db.add(c)
-            db.flush()
-            result["customers"].append({"id": c.id, "name": c.name})
-        # 供应商（名称允许重名，但必须显式确认）
-        for name in suppliers:
-            if not confirm_duplicate_name:
-                conflict = db.query(models.Supplier).filter(
-                    models.Supplier.account_id == account_id,
-                    func.trim(models.Supplier.name) == name.strip(),
-                ).first()
-                if conflict:
-                    raise BusinessError(
-                        code=ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE,
-                        data={"field": "name", "label": "供应商", "name": name.strip(),
-                              "partner_id": conflict.id, "account_id": account_id},
-                    )
-            s = models.Supplier(account_id=account_id, name=name)
-            db.add(s)
-            db.flush()
-            result["suppliers"].append({"id": s.id, "name": s.name})
-        # 银行账户
+            product = step(CreateProduct, account_id=aid, **_product_create_arguments(p))
+            warning = getattr(product, "duplicate_name_warning", None)
+            if warning:
+                result["warnings"].append(warning)
+            result["products"].append({
+                "id": product.id, "name": product.name, "track_inventory": product.track_inventory_l3,
+            })
+        for partner_type, names, key in (
+            ("customer", customers, "customers"), ("supplier", suppliers, "suppliers"),
+        ):
+            for name in names:
+                partner = step(CreatePartner, account_id=aid, partner_type=partner_type,
+                               name=name, confirm_duplicate_name=confirm_duplicate_name)
+                result[key].append({"id": partner.id, "name": partner.name})
         if "bank_account" in arguments:
-            # 与单独开户共用同一命令，沿用本批最外层事务和提交点。
-            from commands.base import dispatch
-            from commands.bank_commands import CreateBankAccount
-
-            ba = dispatch(CreateBankAccount(
-                account_id=account_id, operator="ai", data=_bank_registration_data(bank_account)
-            ), db)
-            result["bank_account"] = {"id": ba.id, "bank_name": ba.bank_name,
-                                      "account_number": ba.account_number}
+            bank = step(CreateBankAccount, account_id=aid, data=_bank_registration_data(bank_account))
+            result["bank_account"] = {"id": bank.id, "bank_name": bank.bank_name,
+                                      "account_number": bank.account_number}
         return result
 
-    # 商品/客户/供应商仍由主数据入口建立；银行走同一事务的开户命令，
-    # 走 run_write 自带事务与写权限。账本已在上面解析过，显式传入避免重复解析。
-    return tool_dispatcher.run_write(_create, account_id=account_id)
-
+    # 预演仍调用同一套命令，其临时结果全部回滚，不向调用方返回临时 ID。
+    return tool_dispatcher.run_commands(chain, preview=(lambda _: {}) if preview else None)
 
 SETUP_BASIC_DATA_HINT = (
     "只建立商品/客户/供应商/银行账户主数据，不生成会计凭证。"
-    "若另建银行账户，账内初始值不是实际银行余额；未核实不能报零，期初存款另走期初余额。"
+    "若另建银行账户，开户只零值，待分配原期初另用 bind_opening_bank_allocations 明确绑定；未核实不能报实际零余额。"
 )
 
 SETUP_BASIC_DATA = tool_spec.WriteTool(
     operation="setup_basic_data",
     prepare=_passthrough_prepare,
-    preview=lambda payload: _bank_registration_preview(payload, batch=True),
+    preview=_master_data_preview(_setup_basic_data_write, SETUP_BASIC_DATA_HINT),
     execute=lambda payload: _setup_basic_data_write(_strip_envelope(payload["arguments"])),
     hint=SETUP_BASIC_DATA_HINT,
 )
@@ -3279,6 +3263,20 @@ def batch_depreciate(arguments: dict) -> dict:
 # ══════════════════════════════════════════════════════════════
 # 14-15. 税务申报: declare_vat / declare_surcharge
 # ══════════════════════════════════════════════════════════════
+def get_tax_declaration_versions(arguments: dict) -> dict:
+    """Read the selected account's original and subsequent immutable declaration versions."""
+    from enums import DECLARATION_TAX_TYPE_VALUES
+    from services.tax_declaration_versions import revision_history
+    from utils.period import parse_period_bounds
+    tax_type = arguments.get('tax_type')
+    period = arguments.get('period')
+    if tax_type not in DECLARATION_TAX_TYPE_VALUES or not isinstance(period, str):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': '须明确税种和所属期。'})
+    parse_period_bounds(period)
+    return tool_dispatcher.run_readonly(lambda db, aid: {'tax_type': tax_type, 'period': period,
+                                                          'versions': revision_history(db, tax_type, aid, period)})
+
+
 def _declaration_request(arguments: dict, builder, skip: tuple = ("dry_run",)):
     return builder({key: value for key, value in arguments.items() if key not in skip})
 
@@ -3321,7 +3319,7 @@ def _declare_vat_preview(payload: dict) -> tool_spec.Preview:
 
     return tool_spec.Preview(
         extra=tool_dispatcher.run_readonly(_read, account_id=payload["account_id"]),
-        accounting_hint="VAT 申报会生成应交税费凭证；force=True 才覆盖已有快照。",
+        accounting_hint="原申报保留；force=True 更正须明确原版ID及真实依据，实际凭证变化必须开放期。",
     )
 
 
@@ -3336,6 +3334,8 @@ def _declare_vat_execute(payload: dict):
         declared_vat_l1=request.declared_vat_l1,
         declared_at=request.declared_at,
         source_evidence=request.source_evidence,
+        expected_current_id=request.expected_current_id,
+        revision_reason=request.revision_reason,
         force=payload["force"],
     )
 
@@ -3348,11 +3348,11 @@ DECLARE_VAT = tool_spec.WriteTool(
     extra=lambda result, payload: {"period": payload["request"].period},
     hint=(
         "VAT 申报: 发票是销项税真相源 (BR-1, BR-27), 申报金额由系统按政策计算, 不是 agent 自己算。"
-        "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
-        "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
+        "小规模按确认的月/季全部销售额判断起征点: 2023—2025 年月10万/季30万(含本数)免征; "
+        "2026—2027 年未达到对应起征点免征、达到即全额计税; "
         "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
-        "增值税申报覆盖前必须先把 dry_run 返回的 override 差异报给用户，用户确认后再传 force=True，"
-        "由命令层冲红旧转账凭证并保留审计。"
+        "增值税更正前先查原版本与 dry_run 的逐项差异，用户确认原版ID、真实更正原因及回执后传 force=True，"
+        "新增版本保留原件；实际转出金额变化只在开放期冲红重建。"
     ),
 )
 
@@ -3396,7 +3396,6 @@ def _declare_surcharge_prepare(arguments: dict) -> dict:
 
 def _calc_surcharge_suggested(db, aid, period: str) -> dict:
     """按已申报的 VAT 与账本画像算三项参考金额；缺真相源字段直接报缺，不补 0。"""
-    from models_finance import VATDeclaration
     from policy.entity_profile import load_profile
 
     if "Q" in period:
@@ -3408,35 +3407,31 @@ def _calc_surcharge_suggested(db, aid, period: str) -> dict:
     profile = load_profile(db, aid, ref_date=ref_date)
     from crud.finance import get_vat_declaration
     vat = get_vat_declaration(db, aid, period)
-    if vat.vat_payable_l1 is None:
+    # 使用原快照的真实属期与身份；不把月报小规模换算成季度并凭空读 0。
+    taxpayer_type = vat.taxpayer_type
+    cycle = VatFilingCycle.QUARTERLY if "-Q" in period else VatFilingCycle.MONTHLY
+    # 仅月报小规模采用真实申报应纳数优先，与现有实际附加税入账依据相同；没有
+    # 已核实数才使用系统建议值。既有一般/季度参考路径在本票保持兼容。
+    applied_actual = (taxpayer_type == "small_scale" and cycle == VatFilingCycle.MONTHLY
+                      and vat.declared_vat_l1 is not None)
+    base_value = vat.declared_vat_l1 if applied_actual else vat.vat_payable_l1
+    if base_value is None:
         raise BusinessError(
             code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
             data={"field": "vat_payable_l1", "field_label": "增值税应纳税额"},
         )
-    vat_payable_l1 = Decimal(str(vat.vat_payable_l1))
+    vat_payable_l1 = Decimal(str(base_value))
     if vat_payable_l1 <= 0:
         return {"urban": 0, "edu": 0, "local_edu": 0,
                 "vat_payable_l1": float(vat_payable_l1),
+                "base_source": "实际申报" if applied_actual else "系统建议",
                 "note": "VAT 应纳为 0 或负数 (留抵), 无附加税可计提。"}
-    taxpayer_type = profile.vat_type
-    q_periods = ([period] if "Q" in period else
-                 ([month_period_to_quarter(period)]
-                  if taxpayer_type == "small_scale" else [period]))
-    q_vats = db.query(VATDeclaration).filter(
-        VATDeclaration.account_id == aid,
-        VATDeclaration.period.in_(q_periods),
-    ).all()
-    for row in q_vats:
-        if row.total_revenue_l1 is None:
-            raise BusinessError(
-                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                data={"field": "total_revenue_l1", "field_label": "增值税申报销售额",
-                      "details": f"期间 {row.period} 的申报缺销售额"},
-            )
-    quarterly_revenue = sum(
-        (Decimal(str(row.total_revenue_l1)) for row in q_vats), Decimal("0"))
+    if vat.total_revenue_l1 is None:
+        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={
+            "field": "total_revenue_l1", "field_label": "增值税申报销售额"})
+    period_revenue = Decimal(str(vat.total_revenue_l1))
     edu_exempt = (taxpayer_type == "small_scale"
-                  and is_edu_surcharge_exempt(quarterly_revenue))
+                  and is_edu_surcharge_exempt(period_revenue, cycle))
     amounts = _surcharge_suggested_amounts(
         vat_payable_l1, ref_date, bool(profile.surcharge_halved_l3),
         edu_exempt, profile.urban_tax_rate_tier)
@@ -3445,9 +3440,14 @@ def _calc_surcharge_suggested(db, aid, period: str) -> dict:
         "edu": float(amounts["edu"]),
         "local_edu": float(amounts["local_edu"]),
         "vat_payable_l1": float(vat_payable_l1),
-        "quarterly_revenue": float(quarterly_revenue),
+        "quarterly_revenue": (float(period_revenue) if taxpayer_type != "small_scale"
+                              or cycle == VatFilingCycle.QUARTERLY else None),
+        "filing_period_revenue": float(period_revenue),
+        "filing_cycle": cycle,
+        "base_source": "实际申报" if applied_actual else "系统建议",
         "edu_exempt": edu_exempt,
-        "edu_exempt_threshold": float(EDU_SURCHARGE_QUARTERLY_EXEMPTION.value),
+        "edu_exempt_threshold": float(edu_surcharge_threshold(
+            cycle if taxpayer_type == "small_scale" else VatFilingCycle.QUARTERLY)),
         "surcharge_halved_l3": bool(profile.surcharge_halved_l3),
         "note": "公式参考值, 实际金额以税务局申报表为准。",
     }
@@ -3459,7 +3459,7 @@ def _declare_surcharge_preview(payload: dict) -> tool_spec.Preview:
     request = payload["request"]
 
     def _read(db, aid):
-        _vat, existing = prepare_surcharge_declaration(db, aid, request.period)
+        _vat, existing = prepare_surcharge_declaration(db, aid, request.period, request.vat_declaration_id)
         return {
             "period": request.period,
             "user_input": {
@@ -3493,6 +3493,9 @@ def _declare_surcharge_execute(payload: dict):
         urban_construction_tax_l1=request.urban_construction_tax_l1,
         education_surcharge_l1=request.education_surcharge_l1,
         local_education_surcharge_l1=request.local_education_surcharge_l1,
+        expected_current_id=request.expected_current_id,
+        revision_reason=request.revision_reason,
+        vat_declaration_id=request.vat_declaration_id,
         notes=request.notes,
         declared_at=request.declared_at,
         source_evidence=request.source_evidence,
@@ -3508,7 +3511,7 @@ DECLARE_SURCHARGE = tool_spec.WriteTool(
     hint=(
         "附加税申报 (L1 用户输入): 借:640302/640303/640304 税金及附加 贷:222110/222111/222112 应交税费。"
         "金额来自用户根据增值税报表实际申报得出后录入, 不是系统派生, 系统不做自动计算。"
-        "系统职责: 过账凭证 + 级联重算所得税与期间损益结转 + 报表动态反映。"
+        "只做开放期明确附加凭证；所得税与损益由另行明确授权的月结命令处理。关期只留历史税证据，不自动重结。"
     ),
 )
 
@@ -3614,6 +3617,8 @@ def _declare_income_tax_execute(payload: dict):
         DeclareIncomeTax,
         period=request.period,
         force=payload["force"],
+        expected_current_id=request.expected_current_id,
+        revision_reason=request.revision_reason,
         declared_prepaid_cumulative=request.declared_prepaid_cumulative,
         tax_supplement=request.tax_supplement,
         actual_tax_payable=request.actual_tax_payable,
@@ -3635,7 +3640,7 @@ DECLARE_INCOME_TAX = tool_spec.WriteTool(
     after_result=lambda result, payload: {"system_estimate": payload["estimate"]},
     hint=(
         "所得税申报只记录外部事实；计提凭证由月结生成，缴款时按 tax_type=income_tax 关联本快照。"
-        "覆盖已有申报前必须先把 dry_run 返回的 override 差异报给用户，用户确认后再传 force=True。"
+        "更正前向用户展示原版本、逐项差异，明确 expected_current_id、revision_reason 和真实回执后 force=True 新增版本。"
     ),
 )
 
@@ -3673,7 +3678,7 @@ def _month_end_preview(payload: dict) -> tool_spec.Preview:
             "preview": preview,
         },
         accounting_hint=(
-            "月结 5 步: (1) 折旧/摊销 (2) 增值税+附加税+所得税计提 "
+            "月结 5 步: (1) 折旧/摊销 (2) 增值税结转及所得税计提（附加税实际另登记） "
             "(3) 损益结转 4103 (4) 12月年结 4103→4104 (5) 税务核对 8 项。"
         ),
     )
@@ -3688,6 +3693,9 @@ def _month_end_execute(payload: dict):
         period=request.period,
         force=request.force,
         require_confirm=request.require_confirm,
+        reason=request.reason,
+        expected_period_id=request.expected_period_id,
+        expected_close_move_ids=request.expected_close_move_ids,
     )
 
 
@@ -3698,7 +3706,7 @@ MONTH_END_CLOSE = tool_spec.WriteTool(
     execute=_month_end_execute,
     extra=lambda result, payload: {"period": payload["request"].period},
     hint=(
-        "月结 5 步: (1) 折旧/摊销计提 (2) 增值税+附加税+所得税计提 "
+        "月结 5 步: (1) 折旧/摊销计提 (2) 增值税结转及所得税计提（附加税实际另登记） "
         "(3) 损益结转到 4103 本年利润 (4) 12月年结 4103→4104 未分配利润 "
         "(5) 税务核对 8 项。"
         "铁律: 已过账凭证禁止删除, 错误必须走红冲流程。"
@@ -4187,6 +4195,7 @@ def list_journal_entries(arguments: dict) -> dict:
             for acct in db.query(LedgerAccount).filter(LedgerAccount.id.in_(account_ids)).all():
                 acct_map[acct.id] = acct
 
+        from services.tax_voucher_source import describe_tax_voucher_reference
         for m in moves:
             lines = lines_by_move[m.id]
             out.append({
@@ -4195,6 +4204,7 @@ def list_journal_entries(arguments: dict) -> dict:
                 "move_type": m.move_type,
                 "source_model": m.source_type,
                 "source_id": m.source_id,
+                **describe_tax_voucher_reference(db,aid,m),
                 "state": m.state,
                 "is_reversal": getattr(m, "is_reversal", False),
                 "lines": [{
@@ -4274,11 +4284,14 @@ def _check_reverse_status(entity_type: str, entity_id: int) -> dict:
             # 检查是否已申报 VAT
             issue_period = None
             if inv.issue_date_l1:
-                # 推算申报 period：身份→申报期频率唯一映射（小规模按季，其余按月）。
+                # 推算申报 period：历史身份及明确的核定申报周期。
                 # 直读 Account.taxpayer_type_l3 另写判断会被 G-36 拦截（审查 M7）。
                 from policy.taxpayer_context import vat_declaration_period_of
                 acc = db.query(models.Account).filter(models.Account.id == aid).first()
-                issue_period = vat_declaration_period_of(acc, inv.issue_date_l1)
+                from services.taxpayer_history import resolve_identity_record
+                identity = resolve_identity_record(db, acc, inv.issue_date_l1)
+                issue_period = vat_declaration_period_of(
+                    acc, inv.issue_date_l1, taxpayer_type=identity["taxpayer_type_l3"])
             if issue_period:
                 vat_decl = db.query(VATDeclaration).filter(
                     VATDeclaration.account_id == aid,
@@ -4628,228 +4641,105 @@ def reverse_payment(arguments: dict) -> dict:
 
 # 27-30. 主数据细粒度创建 (P3, 替代粗粒度 setup_basic_data)
 # ══════════════════════════════════════════════════════════════
-def _add_single_entity(model_cls, arguments: dict, field_name: str, build_dict_fn,
-                       before_add=None, *, audit_create_detail: str | None = None) -> dict:
-    """通用单条主数据创建 (开写权限, operator='ai')。
-
-    before_add(db, account_id, payload) 在落库前执行，用于唯一键预检并返回提示列表。
-    audit_create_detail 只启用既有操作日志，不存业务字段；日志和实体在同一事务提交。
-    """
-    account_id = account_context.require_account_id()
-
-    def _create(db, aid):
-        payload = build_dict_fn(arguments)
-        warnings = before_add(db, aid, payload) if before_add else []
-        obj = model_cls(account_id=aid, **payload)
-        db.add(obj)
-        db.flush()
-        if audit_create_detail is not None:
-            from crud.base import log_op
-
-            log_op(db, aid, "create", field_name, obj.id, audit_create_detail, operator="ai")
-        result = {"ok": True, field_name: tool_spec.serialize(obj)}
-        if warnings:
-            result["warnings"] = warnings
-        return result
-
-    # commit 后还要序列化 obj 拿 id：关掉 expire_on_commit，否则属性已过期
-    return tool_dispatcher.run_write(_create, expire_on_commit=False,
-                                     account_id=account_id)
-
-
-def _product_before_add(db, account_id: int, payload: dict):
-    """商品落库前：SKU 同账本唯一预检；名称重名只返回提示。"""
-    import models
-    from sqlalchemy import func
-    from utils import normalize_business_key
-
-    sku = normalize_business_key(payload.get("sku"))
-    if not sku:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"field": "sku", "details": "商品编码(sku)不能为空"},
-            ai_instruction="STOP_RETRYING. 商品编码在账本内必填且唯一，纯空格不是有效编码。",
+def _run_master_command(command, kwargs, *, preview: bool):
+    if preview:
+        return tool_dispatcher.run_commands(
+            lambda step: step(command, **kwargs), preview=lambda _: {},
         )
-    payload["sku"] = sku
-    existing = db.query(models.Product).filter(
-        models.Product.account_id == account_id,
-        models.Product.sku == sku,
-    ).first()
-    if existing:
-        raise BusinessError(
-            code=ErrorCode.PRODUCT_SKU_DUPLICATE,
-            data={"field": "sku", "sku": sku, "product_id": existing.id,
-                  "name": existing.name, "account_id": account_id},
-        )
-    warnings = []
-    name = (payload.get("name") or "").strip()
-    if name:
-        same_name = db.query(models.Product).filter(
-            models.Product.account_id == account_id,
-            func.trim(models.Product.name) == name,
-        ).first()
-        if same_name:
-            warnings.append({
-                "code": "PRODUCT_NAME_DUPLICATE_WARNING",
-                "field": "name",
-                "message": f"商品名称「{name}」已存在（ID={same_name.id}），名称不唯一，已按新商品创建",
-                "product_id": same_name.id,
-            })
-    return warnings
+    return tool_dispatcher.execute_command(command, **kwargs)
 
 
+def _add_product_write(arguments: dict, *, preview: bool = False) -> dict:
+    """商品唯一性、重名提示和同事务创建审计均由 CreateProduct 承担。"""
+    from commands.product_commands import CreateProduct
 
-def _partner_before_add(db, account_id: int, payload: dict, arguments: dict,
-                        model, label: str):
-    """伙伴落库前：税号同账本唯一；重名创建必须显式确认。"""
-    from sqlalchemy import func
-    from utils import normalize_business_key
-
-    tax_id = normalize_business_key(payload.get("tax_id"))
-    payload["tax_id"] = tax_id
-    if tax_id:
-        conflict = db.query(model).filter(
-            model.account_id == account_id,
-            model.tax_id == tax_id,
-        ).first()
-        if conflict:
-            raise BusinessError(
-                code=ErrorCode.PARTNER_TAX_ID_DUPLICATE,
-                data={"field": "tax_id", "tax_id": tax_id, "label": label,
-                      "partner_id": conflict.id, "name": conflict.name,
-                      "account_id": account_id},
-            )
-    if not arguments.get("confirm_duplicate_name", False):
-        name = (payload.get("name") or "").strip()
-        if name:
-            conflict = db.query(model).filter(
-                model.account_id == account_id,
-                func.trim(model.name) == name,
-            ).first()
-            if conflict:
-                raise BusinessError(
-                    code=ErrorCode.PARTNER_NAME_SUSPECTED_DUPLICATE,
-                    data={"field": "name", "label": label, "name": name,
-                          "partner_id": conflict.id, "account_id": account_id},
-                )
-
-
-def _add_product_write(arguments: dict) -> dict:
-    """新增单个商品 (写操作)。
-
-    参数:
-        name: str  商品名称
-        sku: str  SKU（必填；同账本内唯一，写入前归一化）
-        category: str  类别（必填，不设默认值：缺值即拒，须向用户确认）
-        unit: str  单位（必填，同上）
-        track_inventory: bool  是否跟踪库存（必填，不设默认值：缺值与显式 False 必须可区分；
-                               True→1405 库存, False→6601 费用）
-    """
-    import models
-    name = arguments.get("name")
-    if not name:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-
-    def _build(args):
-        return {
-            "name": name,
-            "sku": _require_argument(args, "sku", "商品编码"),
-            "category": _require_argument(args, "category", "商品类别"),
-            "unit": _require_argument(args, "unit", "计量单位"),
-            "track_inventory_l3": _require_argument(args, "track_inventory", "是否追踪库存"),
-        }
-    return _add_single_entity(models.Product, arguments, EntityType.PRODUCT.value, _build,
-                              before_add=_product_before_add, audit_create_detail="创建商品")
+    product = _run_master_command(CreateProduct, _product_create_arguments(arguments),
+                                  preview=preview)
+    if preview:
+        return {}
+    data = tool_spec.serialize(product)
+    warning = data.pop("duplicate_name_warning", None)
+    result = {"ok": True, "product": data}
+    if warning:
+        result["warnings"] = [warning]
+    return result
 
 
 ADD_PRODUCT_HINT = "只建立商品主数据，不生成凭证、不动库存。"
 
-ADD_PRODUCT = _direct_write("add_product", ADD_PRODUCT_HINT, _add_product_write)
+ADD_PRODUCT = _direct_write(
+    "add_product", ADD_PRODUCT_HINT, _add_product_write,
+    preview=_master_data_preview(_add_product_write, ADD_PRODUCT_HINT),
+)
 
 
 def add_product(arguments: dict) -> dict:
     return tool_spec.run(ADD_PRODUCT, arguments)
 
 
-def _add_customer_write(arguments: dict) -> dict:
-    """新增单个客户 (写操作)。
+def _add_partner_write(arguments: dict, partner_type: str, *, preview: bool = False) -> dict:
+    """客户/供应商重名确认、税号归一和审计使用与网页相同的 CreatePartner。"""
+    from commands.partner_commands import CreatePartner
 
-    参数:
-        name: str  客户名称（允许重名，但需 confirm_duplicate_name=true）
-        tax_id: str  税号（选填；填了同账本唯一）
-    """
-    import models
     name = arguments.get("name")
     if not name:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "name 必填"})
+    partner = _run_master_command(CreatePartner, {
+        "partner_type": partner_type, "name": name, "tax_id": arguments.get("tax_id", ""),
+        "confirm_duplicate_name": bool(arguments.get("confirm_duplicate_name", False)),
+    }, preview=preview)
+    return {} if preview else {"ok": True, partner_type: tool_spec.serialize(partner)}
 
-    def _build(args):
-        return {"name": name, "tax_id": args.get("tax_id", "")}
 
-    def _check(db, account_id, payload):
-        return _partner_before_add(db, account_id, payload, arguments,
-                                   models.Customer, "客户")
-    return _add_single_entity(models.Customer, arguments, EntityType.CUSTOMER.value,
-                              _build, before_add=_check)
+def _add_customer_write(arguments: dict, *, preview: bool = False) -> dict:
+    return _add_partner_write(arguments, "customer", preview=preview)
 
 
 ADD_CUSTOMER_HINT = "只建立客户主数据，不生成凭证。"
 
-ADD_CUSTOMER = _direct_write("add_customer", ADD_CUSTOMER_HINT, _add_customer_write)
+ADD_CUSTOMER = _direct_write(
+    "add_customer", ADD_CUSTOMER_HINT, _add_customer_write,
+    preview=_master_data_preview(_add_customer_write, ADD_CUSTOMER_HINT),
+)
 
 
 def add_customer(arguments: dict) -> dict:
     return tool_spec.run(ADD_CUSTOMER, arguments)
 
 
-def _add_supplier_write(arguments: dict) -> dict:
-    """新增单个供应商 (写操作)。
-
-    参数:
-        name: str  供应商名称（允许重名，但需 confirm_duplicate_name=true）
-        tax_id: str  税号（选填；填了同账本唯一）
-    """
-    import models
-    name = arguments.get("name")
-    if not name:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': 'name 必填'})
-
-    def _build(args):
-        return {"name": name, "tax_id": args.get("tax_id", "")}
-
-    def _check(db, account_id, payload):
-        return _partner_before_add(db, account_id, payload, arguments,
-                                   models.Supplier, "供应商")
-    return _add_single_entity(models.Supplier, arguments, EntityType.SUPPLIER.value,
-                              _build, before_add=_check, audit_create_detail="创建供应商")
+def _add_supplier_write(arguments: dict, *, preview: bool = False) -> dict:
+    return _add_partner_write(arguments, "supplier", preview=preview)
 
 
 ADD_SUPPLIER_HINT = "只建立供应商主数据，不生成凭证。"
 
-ADD_SUPPLIER = _direct_write("add_supplier", ADD_SUPPLIER_HINT, _add_supplier_write)
+ADD_SUPPLIER = _direct_write(
+    "add_supplier", ADD_SUPPLIER_HINT, _add_supplier_write,
+    preview=_master_data_preview(_add_supplier_write, ADD_SUPPLIER_HINT),
+)
 
 
 def add_supplier(arguments: dict) -> dict:
     return tool_spec.run(ADD_SUPPLIER, arguments)
 
 
-def _add_bank_account_write(arguments: dict) -> dict:
+def _add_bank_account_write(arguments: dict, *, preview: bool = False) -> dict:
     from commands.bank_commands import CreateBankAccount
 
-    data = _bank_registration_data(arguments)
-    result = tool_dispatcher.execute_command(CreateBankAccount, data=data)
-    return {"ok": True, "bank_account": tool_spec.serialize(result)}
-
+    result = _run_master_command(
+        CreateBankAccount, {"data": _bank_registration_data(arguments)}, preview=preview,
+    )
+    return {} if preview else {"ok": True, "bank_account": tool_spec.serialize(result)}
 
 ADD_BANK_ACCOUNT_HINT = (
-    "只建立银行账户；期初存款另走期初余额。首户可能带入已登记的期初，未登记时账内从零起，"
+    "只建立银行账户；期初存款另走期初余额或明确原期初分配。开户只零值，实际分配另用 bind_opening_bank_allocations 明确绑定，"
     "实际银行余额未核实，不能当作银行余额为零。"
 )
 
 ADD_BANK_ACCOUNT = tool_spec.WriteTool(
     operation="add_bank_account",
     prepare=_passthrough_prepare,
-    preview=lambda payload: _bank_registration_preview(payload, batch=False),
+    preview=_master_data_preview(_add_bank_account_write, ADD_BANK_ACCOUNT_HINT),
     execute=lambda payload: _add_bank_account_write(_strip_envelope(payload["arguments"])),
     shape=lambda result, payload: result,
     hint=ADD_BANK_ACCOUNT_HINT,
@@ -4986,7 +4876,10 @@ def list_recent_operations(arguments: dict) -> dict:
         # 排到晚录的费用前面，「撤销刚才那笔」就会选错对象；created_at 缺失
         # （历史数据）的排最后，同时间再按 id 兜底。
         results.sort(key=lambda x: (x.get("created_at") or "", x["id"]), reverse=True)
-        return results[:limit]
+        if operation_type:
+            return results[:limit]
+        from services.recent_operation_source import recent_operation_candidates
+        return recent_operation_candidates(db, aid, results, limit)
 
     return {"ok": True, "operations": tool_dispatcher.run_readonly(_query)}
 
@@ -4997,7 +4890,10 @@ def _undo_prepare(arguments: dict) -> dict:
     if not ops or not ops[0]["can_undo"]:
         raise BusinessError(code=ErrorCode.UNDO_NOT_AVAILABLE,
                             data={"target": ops[0] if ops else None})
-    if not ops[0]["created_at"] or (len(ops) > 1 and ops[0]["created_at"] == ops[1]["created_at"]):
+    if (not ops[0]["created_at"] or not ops[0].get("operation_id")
+            or (len(ops) > 1 and (ops[0]["created_at"] == ops[1]["created_at"]
+                or (ops[0].get("record_created_at") and
+                    ops[0].get("record_created_at") == ops[1].get("record_created_at"))))):
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
             "details": "无法按创建时间确定最近一笔。请先查 list_recent_operations，核对后按具体单号冲红。",
         })
@@ -5018,14 +4914,13 @@ def _undo_preview(payload: dict) -> tool_spec.Preview:
 
 
 def _undo_execute(payload: dict) -> dict:
-    target = payload["target"]
-    undo_tool = target["undo_tool"]
-    undo_param = target["undo_param"]
-    handler = TOOL_HANDLERS.get(undo_tool)
-    if not handler:
-        raise BusinessError(code=ErrorCode.INTERNAL_ERROR, data={'undo_tool': undo_tool, 'details': f'找不到撤销工具: {undo_tool}'})
-
-    return handler({undo_param: target["id"], "reason": "undo_last_operation 自动撤销"})
+    # A later generic 'undo last' call cannot safely reuse the object inferred
+    # in the earlier preview. The explicit reverse command's approval binds
+    # exact original ID, real ledger/session/revision and validated facts.
+    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+        "details": "撤销最近操作只支持定位预演；请使用预演的 next_action 明确原单编号并等待正式确认，不能重新自动选择。",
+        "target": payload["target"],
+    })
 
 
 UNDO_LAST_OPERATION = tool_spec.WriteTool(
@@ -5185,12 +5080,18 @@ def _repay_personal_advance_prepare(arguments: dict) -> dict:
     data = _advance_payload(PersonalAdvanceRepaymentCreate, arguments, ("advance_id",))
     details = {}
     if tool_spec.wants_dry_run(arguments):
-        from commands.personal_advance_commands import require_repayment_bank, replay_personal_advance_repayment
+        from commands.base import _assert_period_open
+        from commands.personal_advance_commands import (
+            RepayPersonalAdvance, require_repayment_bank, replay_personal_advance_repayment,
+        )
 
         def read(db, account_id):
             replay = replay_personal_advance_repayment(db, account_id, advance_id, data)
             if replay is not None:
                 return {"existing_repayment": replay["data"]["repayment"]}
+            _assert_period_open(RepayPersonalAdvance(
+                account_id=account_id, operator="ai", advance_id=advance_id, data=data,
+            ), db)
             return {"bank_name": require_repayment_bank(db, account_id, data.bank_account_id).bank_name}
 
         details = tool_dispatcher.run_readonly(read)
@@ -5876,72 +5777,14 @@ def reverse_project_transfer(arguments: dict) -> dict:
     return tool_spec.run(REVERSE_PROJECT_TRANSFER, arguments)
 
 
-@reads(ProjectCostEntry.amount_l1)
-def _project_collectable_advances(db, account_id):
-    """可关联到项目的硬件垫付单候选（只读）：与网页 GET /api/projects/collectable-advances 同口径。"""
-    import models
-    from account_codes import PRODUCTION_COST
-    from models_finance import AccountMove
-    from operation_result import EntityType
-    from services.finance_reads import ensure_ledger_id
-    from utils import Q2, _d
-    from utils.price import ROUND_HALF_UP
-
-    ledger_id = ensure_ledger_id(db, account_id)
-    collected = {
-        row.source_id: row.id for row in db.query(
-            models.ProjectCostEntry.source_id, models.ProjectCostEntry.id).filter(
-            models.ProjectCostEntry.account_id == account_id,
-            models.ProjectCostEntry.source_type == EntityType.PERSONAL_ADVANCE.value,
-        ).all()
-    }
-    advances = db.query(models.PersonalAdvance).filter(
-        models.PersonalAdvance.account_id == account_id,
-        models.PersonalAdvance.debit_account_code == PRODUCTION_COST,
-        models.PersonalAdvance.is_reversed == False,  # noqa: E712 - 冲红的垫付单凭证不再生效
-    ).order_by(models.PersonalAdvance.id).all()
-    vouchers = {
-        row.source_id: row.id for row in db.query(AccountMove).filter(
-            AccountMove.ledger_id == ledger_id,
-            AccountMove.source_type == EntityType.PERSONAL_ADVANCE.value,
-            AccountMove.is_reversal == False,  # noqa: E712 - 只认正向垫付凭证
-        ).all()
-    }
-
-    items = []
-    for advance in advances:
-        if advance.amount_l1 is None:
-            raise BusinessError(
-                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                data={"field": "personal_advance.amount_l1",
-                      "field_label": f"个人垫付单 {advance.advance_no} 的垫付金额"},
-            )
-        items.append({
-            "id": advance.id,
-            "advance_no": advance.advance_no,
-            "advancer_name": advance.advancer_name,
-            "amount": float(_d(advance.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)),
-            "advance_date": (advance.advance_date_l1.isoformat()
-                             if advance.advance_date_l1 else None),
-            "description": advance.description or "",
-            "voucher_ref": vouchers.get(advance.id),
-            "collected_entry_id": collected.get(advance.id),
-            "collectable": advance.id not in collected and advance.id in vouchers,
-        })
-    return {
-        "total": len(items),
-        "items": items,
-        "note": (f"只列借方为 {PRODUCTION_COST} 生产成本、未冲红、有已过账凭证的垫付单；"
-                 "已关联过的不再可选（一张垫付单按原额只归集一次）"),
-    }
-
-
 def list_collectable_advances(arguments: dict) -> dict:
     """可关联到项目的硬件垫付单候选（只读，与网页同一读入口）。"""
+    from services.project_reads import collectable_advances
+
     return {
         "ok": True,
         "operation": "list_collectable_advances",
-        "result": tool_spec.serialize(tool_dispatcher.run_readonly(_project_collectable_advances)),
+        "result": tool_spec.serialize(tool_dispatcher.run_readonly(collectable_advances)),
     }
 
 
@@ -6021,6 +5864,7 @@ def _create_opening_balance_execute(payload: dict):
         force=data.force,
         # 明细与总额在同一事务落库；month 命令自己校验配对，这里只做透传
         items=[item.model_dump() for item in data.items] if data.items else None,
+        bank_items=[item.model_dump() for item in data.bank_items] if data.bank_items else None,
     )
 
 
@@ -6070,6 +5914,41 @@ def record_historical_tax_evidence(arguments: dict) -> dict:
 
 
 CREATE_CASH_FLOW_HINT = "手工现金新建的正式与预演均停用；可查历史，不自动改到银行。"
+
+
+def _bind_opening_bank_prepare(arguments: dict):
+    from schemas.finance import OpeningBankBindRequest
+    opening_id = _require_argument(arguments, "opening_id", "有效待分配期初ID")
+    request = _ledger_payload(OpeningBankBindRequest, arguments, (), "绑定期初银行分配")
+    return {"opening_id": opening_id, "bank_items": [item.model_dump() for item in request.bank_items]}
+
+
+def _bind_opening_bank_preview(payload):
+    from commands.finance_commands import preview_opening_bank_binding
+    result = tool_dispatcher.run_readonly(
+        lambda db, aid: preview_opening_bank_binding(db, aid, payload["opening_id"], payload["bank_items"]),
+    )
+    return tool_spec.Preview(
+        accounting_hint="绑定原期初到银行账户，不生成第二张凭证、不新增真实资金",
+        extra={"preview_scope": "opening_bank_binding", "allocation": tool_spec.serialize(result)},
+    )
+
+
+def _bind_opening_bank_execute(payload):
+    from commands.finance_commands import BindOpeningBankAllocations
+    return tool_dispatcher.execute_command(BindOpeningBankAllocations, **payload)
+
+
+BIND_OPENING_BANK_ALLOCATIONS = tool_spec.WriteTool(
+    operation="bind_opening_bank_allocations",
+    prepare=_bind_opening_bank_prepare, preview=_bind_opening_bank_preview,
+    execute=_bind_opening_bank_execute,
+    hint="仅把有效未分配的原银行期初按明确银行分户绑定，不重复总账过账；已绑定变化走正式更正。",
+)
+
+
+def bind_opening_bank_allocations(arguments: dict):
+    return tool_spec.run(BIND_OPENING_BANK_ALLOCATIONS, arguments)
 
 
 def _create_cash_flow_prepare(arguments: dict) -> dict:
@@ -6312,7 +6191,8 @@ def _create_bank_transaction_prepare(arguments: dict) -> dict:
 
 
 def _create_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
-    from commands.bank_commands import resolve_bank_slip
+    from commands.bank_commands import CreateBankTransaction, resolve_bank_slip
+    from commands.base import _assert_period_open
     from engine_bank import BankEngine
 
     data = payload["data"]
@@ -6320,6 +6200,7 @@ def _create_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
     def _read(db, aid):
         existing = resolve_bank_slip(db, aid, data)
         if existing is None:
+            _assert_period_open(CreateBankTransaction(account_id=aid, operator="ai", data=data), db)
             BankEngine(db, aid).require_account(data.bank_account_id)
         day = existing.transaction_date_l1.date() if existing is not None else data.transaction_date
         fields = {
@@ -6388,6 +6269,7 @@ def _bank_reference_suffix(tx):
 
 def _recognize_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
     from commands.bank_commands import RecognizeBankTransaction, RecognizeBankTransactionHandler
+    from commands.base import _assert_period_open
 
     def _read(db, account_id):
         command = RecognizeBankTransaction(
@@ -6395,6 +6277,8 @@ def _recognize_bank_transaction_preview(payload: dict) -> tool_spec.Preview:
             bank_transaction_id=payload["bank_transaction_id"], data=payload["data"],
         )
         tx, bank, move = RecognizeBankTransactionHandler.resolve(command, db, lock=False)
+        if move is None:
+            _assert_period_open(command, db)
         fields = {
             "bank_transaction_id": tx.id,
             "entry_type": command.data.entry_type,
@@ -6776,7 +6660,8 @@ def delete_qualification_fact(arguments: dict) -> dict:
 
 APPLY_RECEIVABLE_RECONCILIATION_HINT = (
     "每笔核销都必须带 confirmed_by、confirmed_at 与 evidence（可回查依据）；"
-    "重复执行不重复核销。核销方案由 GET /api/finance/receivable-reconciliation/plan 生成，"
+    "正式执行须在前端批准本次实际收款、销售单与金额，按原确认令牌重试；不会重复核销。"
+    "核销方案由 GET /api/finance/receivable-reconciliation/plan 生成，"
     "plan_hash 必须与方案一致。"
 )
 
@@ -6795,13 +6680,44 @@ def _apply_receivable_reconciliation_execute(payload: dict):
         as_of=data.as_of,
         expected_plan_hash=data.plan_hash,
         confirmations=[item.model_dump(mode="json") for item in data.confirmations],
+        confirm_token=payload["arguments"].get("confirm_token"),
     )
+
+
+def _preview_receivable_reconciliation(payload, *, revert=False):
+    from commands.receivable_reconciliation_commands import (
+        ApplyReceiptReconciliation, RevertReceiptReconciliation, apply_replay, apply_work, revert_work,
+    )
+    from ledger_authority import require_authorized_ledger
+
+    def actual(db, account_id):
+        scope = require_authorized_ledger(db, account_id=account_id)
+        data = payload["data"]
+        if revert:
+            command = RevertReceiptReconciliation(account_id=account_id, operator="ai",
+                          record_ids=data.record_ids, reason=data.reason, plan_hash=data.plan_hash)
+            work, known = revert_work(db, command, scope)
+            rows = [(pair, record.amount_l2, record.id) for record, pair in work]
+        else:
+            command = ApplyReceiptReconciliation(account_id=account_id, operator="ai", as_of=data.as_of,
+                expected_plan_hash=data.plan_hash, confirmations=[line.model_dump(mode="json") for line in data.confirmations])
+            known = apply_replay(db, command, scope)
+            rows = [] if known else [(pair, item.amount, None) for item, pair in apply_work(db, command, scope)]
+        state_key = "original_already_reverted" if revert else "original_already_applied"
+        return {state_key: bool(known), "actual_pairs": [
+            {"receipt_id": pair.receipt_id, "sale_order_id": pair.sale_id, "amount": str(amount),
+             "reconciliation_record_id": record_id, "voucher_dates": sorted(day.isoformat() for day in pair.source_dates)}
+            for pair, amount, record_id in rows]}
+
+    preview = tool_dispatcher.run_readonly(actual)
+    return tool_spec.Preview(accounting_hint="只读核对原核销双方、额度与归属期；尚未登记或回退。",
+                             extra=preview)
 
 
 APPLY_RECEIVABLE_RECONCILIATION = tool_spec.WriteTool(
     operation="apply_receivable_reconciliation",
     prepare=_apply_receivable_reconciliation_prepare,
-    preview=_impact_preview(APPLY_RECEIVABLE_RECONCILIATION_HINT),
+    preview=_preview_receivable_reconciliation,
     execute=_apply_receivable_reconciliation_execute,
     hint=APPLY_RECEIVABLE_RECONCILIATION_HINT,
 )
@@ -6813,8 +6729,8 @@ def apply_receivable_reconciliation(arguments: dict) -> dict:
 
 
 REVERT_RECEIVABLE_RECONCILIATION_HINT = (
-    "只删核销记录并恢复剩余额；reason 必填（写明为什么回退）。"
-    "本工具没有确认闸：调用前必须与用户核对 record_ids 并取得明确同意。"
+    "只回退同账本同原方案的核销关系并恢复原分录剩余额；不冲销凭证或资金。"
+    "必须提供原方案指纹和原因，在前端批准实际目标后持原确认令牌重试。"
 )
 
 
@@ -6831,7 +6747,7 @@ def _revert_receivable_reconciliation_execute(payload: dict):
         RevertReceiptReconciliation,
         record_ids=data.record_ids,
         reason=data.reason,
-        plan_hash=data.plan_hash or "",
+        plan_hash=data.plan_hash,
         confirm_token=payload["arguments"].get("confirm_token"),
     )
 
@@ -6839,7 +6755,7 @@ def _revert_receivable_reconciliation_execute(payload: dict):
 REVERT_RECEIVABLE_RECONCILIATION = tool_spec.WriteTool(
     operation="revert_receivable_reconciliation",
     prepare=_revert_receivable_reconciliation_prepare,
-    preview=_impact_preview(REVERT_RECEIVABLE_RECONCILIATION_HINT),
+    preview=lambda payload: _preview_receivable_reconciliation(payload, revert=True),
     execute=_revert_receivable_reconciliation_execute,
     hint=REVERT_RECEIVABLE_RECONCILIATION_HINT,
 )
@@ -7307,18 +7223,23 @@ def depreciate_fixed_asset(arguments: dict) -> dict:
 DISPOSE_FIXED_ASSET_HINT = (
     "处置走固定资产清理：结转原值与累计折旧，处置价与账面净值的差额进损益。"
     "无偿处置/报废必须显式传 disposal_price=0——省略不等于 0，缺值会按全损记账。"
-    "处置不可逆；本工具没有确认闸，调用前必须与用户核对并取得明确同意。"
+    "正价只适用于已实际到账，必须明确本账套银行账户；未到账暂不支持此入口。处置须核对用户意图。"
 )
 
 
 def _dispose_fixed_asset_prepare(arguments: dict) -> dict:
-    from decimal import Decimal as _Decimal
+    from domain.fixed_asset_disposal import parse_disposal_date, validate_disposal_funding
 
+    bank_account_id = arguments.get("bank_account_id")
+    disposal_price = validate_disposal_funding(
+        _require_argument(arguments, "disposal_price", "处置价格"), bank_account_id)
+    disposal_date = parse_disposal_date(
+        _require_argument(arguments, "disposal_date", "处置日期（YYYY-MM-DD）"))
     return {"arguments": arguments,
             "asset_id": _advance_id_argument(arguments, "asset_id", "固定资产"),
-            "disposal_price": _Decimal(str(_require_argument(arguments, "disposal_price", "处置价格"))),
-            "disposal_date": _require_argument(arguments, "disposal_date", "处置日期（YYYY-MM-DD）"),
-            "bank_account_id": arguments.get("bank_account_id")}
+            "disposal_price": disposal_price,
+            "disposal_date": disposal_date.isoformat(),
+            "bank_account_id": bank_account_id}
 
 
 def _dispose_fixed_asset_execute(payload: dict):
@@ -7484,18 +7405,34 @@ def _switch_taxpayer_prepare(arguments: dict) -> dict:
     else:
         effective = _parse_date(raw_effective_date)
 
+    basis = arguments.get("basis")
+    if not isinstance(basis, str) or not basis.strip():
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "必须提供用户明确的纳税人身份生效依据（如主管税务机关登记通知或确认记录），不能由助手代造",
+            "field": "basis"})
     return {"arguments": arguments, "taxpayer_type": taxpayer_type,
-            "effective": effective, "labels": type_labels}
+            "effective": effective, "labels": type_labels, "basis": basis.strip()}
 
 
 def _switch_taxpayer_preview(payload: dict) -> tool_spec.Preview:
+    from .account_context import get_current_account_id
     labels = payload["labels"]
     effective = payload["effective"]
+    checked = False
+    if get_current_account_id():
+        def read(db, account_id):
+            from models import Account
+            from services.taxpayer_history import validate_identity_change
+            account = db.query(Account).filter_by(id=account_id).one()
+            validate_identity_change(db, account, payload["taxpayer_type"], effective, payload["basis"])
+        tool_dispatcher.run_readonly(read)
+        checked = True
     return tool_spec.Preview(
-        extra={"taxpayer_type": payload["taxpayer_type"], "effective_date": effective.isoformat()},
+        extra={"taxpayer_type": payload["taxpayer_type"], "effective_date": effective.isoformat(),
+               "basis": payload["basis"], "history_checked": checked},
         accounting_hint=(
-            f"纳税人类型切换为{labels[payload['taxpayer_type']]}，"
-            f"自 {effective.isoformat()} 起生效。"),
+            f"纳税人类型申请切换为{labels[payload['taxpayer_type']]}，自 {effective.isoformat()} 起生效。"
+            + ("已核所选账本申报/结账属期；正式执行再次确认。" if checked else "尚未选定账本；仅参数预演，未核实际历史，不能据此认定允许执行。")),
     )
 
 
@@ -7510,7 +7447,7 @@ def _switch_taxpayer_execute(payload: dict) -> dict:
         SwitchTaxpayerType,
         taxpayer_type=payload["taxpayer_type"],
         effective_date=effective.isoformat(),
-        basis=f"助手切换纳税人类型（生效日期 {effective.isoformat()}）",
+        basis=payload["basis"],
         confirm_token=payload["arguments"].get("confirm_token"),
     )
 
@@ -7536,6 +7473,7 @@ def switch_taxpayer_type(arguments: dict) -> dict:
     参数:
         taxpayer_type: str  目标类型 (small_scale / general)
         effective_date: str  生效日期 (YYYY-MM-DD，必须具体到日)
+        basis: str  用户实际提供的主管机关/身份生效依据
     """
     return tool_spec.run(SWITCH_TAXPAYER_TYPE, arguments)
 
@@ -7700,6 +7638,18 @@ list_projects = _listing(
     filter_by=_equals("status", "status"),
 )
 
+def _include_bank_source_authority(db, account_id, page):
+    from models import BankTransaction
+    from services.bank_source import resolve_bank_sources
+
+    ids = [row["id"] for row in page]
+    records = db.query(BankTransaction).filter(
+        BankTransaction.account_id == account_id, BankTransaction.id.in_(ids)).all()
+    authorities = resolve_bank_sources(db, account_id, records)
+    for row in page:
+        row["source_authority"] = authorities.get(row["id"])
+
+
 list_bank_transactions = _listing(
     "list_bank_transactions", "BankTransaction", "transaction_date_l1", "bank_transactions",
     lambda row: {"id": row.id, "bank_account_id": row.bank_account_id, "transaction_type": row.transaction_type,
@@ -7708,6 +7658,7 @@ list_bank_transactions = _listing(
                  "source_id": row.source_id, "description": row.description,
                  "reference_suffix": _bank_reference_suffix(row)},
     filter_by=_equals("bank_account_id", "bank_account_id"),
+    enrich_page=_include_bank_source_authority,
 )
 
 list_invoice_intakes = _listing(
@@ -8179,7 +8130,10 @@ def _month_end_input_schema() -> dict:
         MonthEndCloseRequest,
         notes={
             "period": "目标月份 YYYY-MM，月份必须为 01-12",
-            "force": "强制重跑：冲红旧结转凭证后按当前事实重做",
+            "force": "真实已关且未形成申报历史时，须管理员明确原期间ID、全原券及理由后正式重开再关；普通已关重试只读",
+            "reason": "强制重算用户真实原因，不能代填",
+            "expected_period_id": "预检 force_review.account_period_id，旧状态null不猜",
+            "expected_close_move_ids": "预检 force_review.original_move_ids 完整列表，无原券明确[]",
             "require_confirm": "存在未结转项目时先阻断在确认步；确认后传 False 继续",
         },
     )
@@ -8192,7 +8146,7 @@ def _vat_input_schema() -> dict:
         VATDeclarationCreate,
         enum_sources={"taxpayer_type": VAT_FILING_TAXPAYER_TYPES},
         notes={
-            "period": "小规模 YYYY-Qn / 一般纳税人 YYYY-MM，按身份历史解析",
+            "period": "小规模按核定周期 YYYY-Qn 或 YYYY-MM；一般纳税人 YYYY-MM，按身份历史解析",
             "taxpayer_type": "可空；提供时用于校验与身份历史解析结果一致",
             "declared_vat_l1": "实际申报应缴数；不传保持为空，不用测算值顶替",
             "declared_at": "实际申报日期 YYYY-MM-DD；不传保持为空；给了带时区的时刻按北京时间取日期",
@@ -8200,7 +8154,7 @@ def _vat_input_schema() -> dict:
         },
         extra_properties={
             "force": {"type": "boolean", "default": False,
-                      "description": "覆盖已存在的 VAT 申报快照"},
+                      "description": "更正已存在VAT申报，另填已核对原版ID/真实原因及来源，不删除原件"},
         },
     )
 
@@ -8240,7 +8194,7 @@ def _income_tax_input_schema() -> dict:
         },
         extra_properties={
             "force": {"type": "boolean", "default": False,
-                      "description": "覆盖已存在的所得税申报快照"},
+                      "description": "更正已存在所得税申报，另填已核对原版ID/真实原因及来源，不删除原件"},
         },
     )
 
@@ -8562,6 +8516,15 @@ def _project_input_schema(model, *, notes: dict, description: str,
     )
 
 
+def _receivable_confirmation_schema(model, *, notes: dict, description: str) -> dict:
+    schema = _project_input_schema(model, notes=notes, description=description, dry_run=True)
+    schema["properties"]["confirm_token"] = {
+        "type": "string",
+        "description": "首次预演或提交确认不传；用户在应用批准后，携原请求和同一令牌重试。",
+    }
+    return schema
+
+
 def _repay_personal_advance_input_schema() -> dict:
     from schemas.personal_advance import PersonalAdvanceRepaymentCreate
 
@@ -8667,15 +8630,16 @@ TOOL_TEMPLATES = [
     {
         "name": "set_current_account",
         "description": (
-            "核对实例后明确选择当前账本。首次操作或切换账本时调用；先用 get_connection_context 读取并核对实例身份。"
+            "核对实例后明确选择当前账本。首次操作或切换账本时调用；先用 get_connection_context 核对实例并取得目标账本的 ledger_uid。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "account_id": {"type": "integer", "description": "目标账本 ID"},
                 "instance_id": {"type": "string", "description": "与软件核对过的完整实例标识"},
+                "ledger_uid": {"type": "string", "description": "发现结果中该账本的不可变代际"},
             },
-            "required": ["account_id", "instance_id"],
+            "required": ["account_id", "instance_id", "ledger_uid"],
         },
     },
     # ── 2. 基础数据 ──
@@ -8716,6 +8680,7 @@ TOOL_TEMPLATES = [
                     "required": ["bank_name", "account_number"],
                     "properties": {
                         "bank_name": {"type": "string", "description": "开户银行名称"},
+                        "opening_balance_id": {"type": "integer", "minimum": 1, "description": "兼容旧参数：开户不接受绑定；请先零开户再明确绑定原期初"},
                         "account_number": {"type": "string", "description": "银行账号"},
                     },
                 },
@@ -8982,16 +8947,21 @@ TOOL_TEMPLATES = [
     },
     # ── 8. 税务申报 ──
     {
+        "name": "get_tax_declaration_versions",
+        "description": "只读当前所选账套真实税种属期原申报与所有版本；is_current区分现行使用版本，supersedes_id指原版本。历史原件不覆盖，未知不补值。更正前先核原版本；读回旧回执不等于新申报成功。",
+        "inputSchema": {"type":"object", "properties": {"tax_type":{"type":"string","enum":["vat","surcharge","income_tax"]}, "period":{"type":"string","description":"确切所属期 YYYY-MM/YYYY-Qn 或所得税年度 YYYY"}}, "required":["tax_type","period"], "additionalProperties":False},
+    },
+    {
         "name": "declare_vat",
         "description": (
-            "用户说「申报增值税」「报税」「交 VAT」时用本 tool。"
+            "本工具仅本地登记已核实的增值税申报事实，不向税局申报、缴款或代用户实际申报。"
             "申报金额由系统按政策计算 (发票是销项税真相源), 不是 agent 自己算。"
-            "期间格式: 小规模 YYYY-QQ (按季, 如 2026-Q2) / 一般纳税人 YYYY-MM (按月, 如 2026-06)。"
+            "期间格式: 依据申报状态与已核定的周期；小规模 YYYY-Qn 或 YYYY-MM，一般纳税人 YYYY-MM。"
             "重复申报会被拒绝，拒绝载荷的 changes 列出旧值/新值/差额，先把差异报给用户；"
-            "用户明确确认后才可 force=True 覆盖重建（会删除旧快照并冲红该属期转出未交增值税凭证）。"
+            "用户确认当前版本ID、真实更正原因与回执后，force=True 新增版本，不销毁原件；实际凭证变化须开放期。"
             "支持 dry_run 预演（返回 existing_declaration 与 override 差异）。"
-            "小规模先按季度全部销售额判断起征点: 2023—2025 年不超过 30 万元(含本数)免征; "
-            "2026—2027 年未达到 30 万元免征、正好 30 万元全额计税; "
+            "小规模按确认的月/季全部销售额判断起征点: 2023—2025 年月10万/季30万(含本数)免征; "
+            "2026—2027 年未达到对应起征点免征、达到即全额计税; "
             "未达到时普票免征, 专票按交易选择 1% 或放弃减税按 3%。"
         ),
         "inputSchema": _vat_input_schema(),
@@ -8999,23 +8969,23 @@ TOOL_TEMPLATES = [
     {
         "name": "declare_surcharge",
         "description": (
-            "用户说「申报附加税」「城建税怎么交」「教育费附加」时用本 tool。"
+            "本工具仅本地登记已核实附加税事实；不是实际向税局申报或缴款。"
             "重要: 附加税是 L1 用户输入, 三个金额必须由用户从税务局申报表抄录, 不是系统派生!"
             "建议先 dry_run=True 拿 suggested_amounts (公式参考值) 给用户看, 用户确认后再正式申报。"
-            "重复申报按正式命令层规则冲红重建，不另设 MCP 拒绝。"
+            "已有附加更正明确 expected_current_id、revision_reason、来源证据和VAT版本；分项不变不重过账，保留原件。"
         ),
         "inputSchema": _surcharge_input_schema(),
     },
     {
         "name": "declare_income_tax",
         "description": (
-            "用户说「申报企业所得税」「所得税预缴」「A200000」时用本 tool。"
+            "本工具仅本地登记已核实企业所得税申报事实；不向税局申报或缴款。"
             "只记录外部申报事实, 不生成计提凭证; 计提仍由月结完成。"
             "第30行 declared_prepaid_cumulative = 本年累计已预缴所得税额; "
             "第32行 tax_supplement = 本期应补（退）所得税额。"
             "两项不填时保持为空并标缺项待核，不用系统测算值顶替；填了则校验官方字段公式。"
             "重复申报拒绝，拒绝载荷的 changes 列出旧值/新值/差额，先把差异报给用户，"
-            "用户明确确认后才可 force=True 覆盖。支持 dry_run 返回系统测算参考与 override 差异。"
+            "用户确认后填原活动版本ID、真实更正原因及回执，force=True 新增版本；支持 dry_run 查看差异。"
         ),
         "inputSchema": _income_tax_input_schema(),
     },
@@ -9278,6 +9248,7 @@ TOOL_TEMPLATES = [
             "type": "object",
             "properties": {
                 "bank_name": {"type": "string", "description": "开户银行名称（必填，向用户确认全称）"},
+                "opening_balance_id": {"type": "integer", "minimum": 1, "description": "兼容旧参数：开户不接受绑定；请先零开户再明确绑定原期初"},
                 "account_number": {"type": "string", "description": "银行账号（必填，按提供的准确账号填写）"},
             },
             "required": ["bank_name", "account_number"],
@@ -9288,8 +9259,8 @@ TOOL_TEMPLATES = [
         "name": "list_recent_operations",
         "description": (
             "用户说「刚才那笔」「最近录了什么」「撤销上一步」时用本 tool。"
-            "按创建时间倒序列出发票、收款、付款和费用。can_undo 仅表示可尝试快捷冲红，仍须通过业务校验和人工确认。"
-            "可按 operation_type 筛选，不包含其他类型的写操作。"
+            "从同账本真实提交日志列出最近业务操作，包含未知和不支持的类型。can_undo 仅表示可尝试快捷冲红，仍须通过业务校验和人工确认。"
+            "可按 operation_type 查指定原单类型；不筛选时覆盖全部提交日志。"
         ),
         "inputSchema": {
             "type": "object",
@@ -9307,17 +9278,17 @@ TOOL_TEMPLATES = [
         "name": "undo_last_operation",
         "description": (
             "用户说「撤销刚才那笔」「录错了想撤销」时用本 tool。"
-            "仅针对最近的费用或收付款。发票、已冲红或时间并列时停止，不自动找更早的单据。"
+            "只允许预演定位实际最近一笔；不支持、发票、已冲红或来源不明时停止，不自动找更早的单据。"
             "先传 dry_run=true 核对目标，再按回复中的工具名和编号发起冲红。"
-            "危险: 不可逆, 会生成红字凭证。"
+            "本工具不写入；明确编号的反向命令才会生成红字凭证。"
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "dry_run": {
                     "type": "boolean",
-                    "default": False,
-                    "description": "True 时只返回 target 不实际撤销",
+                    "default": True,
+                    "description": "必须为 true，定位后通过明确编号反向工具确认",
                 },
             },
         },
@@ -9376,8 +9347,8 @@ TOOL_TEMPLATES = [
         "name": "switch_taxpayer_type",
         "description": (
             "切换纳税人类型（小规模纳税人/一般纳税人）。"
-            "必须提供具体生效日期（YYYY-MM-DD），不接受仅月份。"
-            "切换后增值税税率和申报周期变化，同时记录变更历史供税务稽查。"
+            "必须提供具体生效日期（YYYY-MM-DD），不接受仅月份，以及用户真实明确的身份生效依据。"
+            "已申报、已结期间不允许倒改身份；税率和申报周期按实际身份/法定周期计算，不覆盖历史。"
             "危险: 不可逆，切换后一般纳税人转为小规模受限。"
         ),
         "inputSchema": {
@@ -9392,10 +9363,11 @@ TOOL_TEMPLATES = [
                     "type": "string",
                     "description": "生效日期 YYYY-MM-DD，必须具体到日；不接受仅月份，也不按 1 号推断",
                 },
+                "basis": {"type": "string", "minLength": 1, "description": "用户提供的主管机关通知、登记信息或真实确认依据；不得由助手虚构"},
                 "dry_run": {"type": "boolean", "default": False,
                             "description": "True 仅预检切换影响, 不写库"},
             },
-            "required": ["taxpayer_type", "effective_date"],
+            "required": ["taxpayer_type", "effective_date", "basis"],
         },
     },
 ]
@@ -9652,7 +9624,7 @@ TOOL_TEMPLATES += [
             "采购退货：对已完成的采购单做部分冲红，库存按原采购成本退回、应付冲减、进项税额转出；"
             "原单保留原状态（不会变成 cancelled），支持多次部分退货，每次调用只冲本次退的数量。"
             "与网页 POST /api/purchases/{id}/return 是同一个命令入口。"
-            "退货不可逆，本工具没有确认闸：调用前必须先与用户核对退货商品、数量与退货日期。"
+            "退货不可逆：核对原单、实际退货日期和数量，固定该次稳定键，应用待确认卡批准后写入；断响应沿用原键，不换键。"
             "付款不自动冲销，需要退款时另走 reverse_payment，不能因为退货成功就报告已退款。"
             "累计退货数量超过原采购数量会被拒绝，这时要核对已退货记录，不要改小数量硬试。"
         ),
@@ -9680,7 +9652,7 @@ TOOL_TEMPLATES += [
             "销售退货：对已完成的销售单做部分冲红，库存回补、收入与成本冲红；"
             "原单保留原状态（不会变成 cancelled），支持多次部分退货，每次调用只冲本次退的数量。"
             "与网页 POST /api/sales/{id}/return 是同一个命令入口。"
-            "退货不可逆，本工具没有确认闸：调用前必须先与用户核对退货商品、数量与退货日期。"
+            "退货不可逆：核对原单、实际退货日期和数量，固定该次稳定键，应用待确认卡批准后写入；断响应沿用原键，不换键。"
             "没传 red_invoice_id 时本次税额是预计数、红票待取得，不能报告成已开红票；"
             "传了则以红票行税额为准，且红票行数量必须与本次退货数量一致。"
             "收款不自动冲销；实际退款不由本工具执行或记录，不能因为退货成功就报告已退款。"
@@ -9693,6 +9665,10 @@ TOOL_TEMPLATES += [
 # 库存调整与盘盈盘亏审批转销：与 HTTP 侧同一组命令（AdjustInventory /
 # ApproveInventoryAdjustment），业务逻辑不另写一份。
 TOOL_TEMPLATES += [
+    {"name":"get_inventory_adjustment","description":"只读核实同账原盘点库存流水、过渡/审批原凭证及当前状态。明确商品和原调整号或原首次稳定键其一；未知不猜。",
+     "inputSchema":{"type":"object","properties":{"product_id":{"type":"integer","minimum":1},
+                    "adj_id":{"type":"integer","minimum":1},"idempotency_key":{"type":"string","minLength":1,"maxLength":128}},
+                    "required":["product_id"],"additionalProperties":False,"oneOf":[{"required":["adj_id"]},{"required":["idempotency_key"]}]}},
     {
         'name': 'adjust_inventory',
         'description': (
@@ -9707,6 +9683,7 @@ TOOL_TEMPLATES += [
             "approved=true 时在同一事务内完成 1901 → 损益/应收转销。"
             "本工具已纳入确认闸：调用后返回 pending_confirmation，用户在前端点确认后，"
             "带 confirm_token 重试才真正落地。"
+            "真实首次盘点先固定 idempotency_key，同业务断响应原键查询/重放，不得换键重录。返回原次与当前读回分别展示。"
             "返回的 adjustment_id 是后续审批转销（approve_inventory_adjustment）的唯一凭据，必须原样保留。"
             "命令层按既有规则拒绝时（数量为负、缺原因、缺日期、盘盈无成本、盘亏无账面平均成本），"
             "不要改小数量或换商品硬试，把拒绝原因原样告诉用户。"
@@ -9714,11 +9691,16 @@ TOOL_TEMPLATES += [
         'inputSchema': _inventory_adjust_input_schema(),
     },
     {
+        'name':'reverse_inventory_adjustment',
+        'description':"按明确原商品及原盘点编号冲红实际原盘点和审批原凭证，真实原期已关闭拒绝；不可猜编号或将冲红改作今天。必须实际原因和应用确认。先 get_inventory_adjustment 核对。",
+        'inputSchema':{"type":"object","properties":{"product_id":{"type":"integer","minimum":1},"adj_id":{"type":"integer","minimum":1},"reason":{"type":"string","minLength":1,"maxLength":500}},"required":["product_id","adj_id","reason"],"additionalProperties":False},
+    },
+    {
         'name': 'approve_inventory_adjustment',
         'description': (
             "库存盘盈盘亏审批转销：把先前挂在 1901 待处理财产损溢的盘点调整转到损益/应收科目。"
             "与网页 POST /api/inventory/{product_id}/approve 是同一个命令入口。"
-            "审批转销不可逆，也没有对应的撤销工具；本工具已纳入确认闸："
+            "审批转销只能通过整次真实原盘点及审批原凭证冲红处理；本工具已纳入确认闸："
             "调用后返回 pending_confirmation，用户在前端点确认后带 confirm_token 重试才落地，"
             "拿到 pending_confirmation 不等于已执行。"
             "adj_id 必须取自 adjust_inventory 返回的 adjustment_id，同一 adj_id 只能审批一次，重复审批会被拒绝；"
@@ -10024,6 +10006,7 @@ TOOL_TEMPLATES += [
                 "date": "期初日期 YYYY-MM-DD（账套起点）；先问用户，不要用今天顶替",
                 "cash_balance": "库存现金余额（>=0）",
                 "bank_balance": "银行存款余额（>=0）",
+                "bank_items": "逐户银行期初分配[{bank_account_id, amount}]，严格等于银行总额；有多个账户须明确，没银行可留待分配",
                 "accounts_receivable": "应收账款余额（>=0）",
                 "inventory_value": "存货价值（>=0）；带 items 时必须等于明细金额合计",
                 "fixed_assets_original": "固定资产原值（>=0）",
@@ -10367,9 +10350,9 @@ TOOL_TEMPLATES += [
             "与网页 POST /api/finance/receivable-reconciliation/apply 是同一个命令入口。"
             "每笔核销都必须带 confirmed_by、confirmed_at 与 evidence（可回查依据），系统不替用户确认。"
             "as_of 与 plan_hash 必须与 GET /api/finance/receivable-reconciliation/plan 生成的方案一致。"
-            "重复执行不重复核销。"
+            "实际目标须在前端批准；带原确认令牌重试，原结果不会重复核销。"
         ),
-        'inputSchema': _project_input_schema(
+        'inputSchema': _receivable_confirmation_schema(
             _project_model_from("schemas.receivable_reconciliation", "ReceivableReconciliationApply"),
             notes={
                 "as_of": "核销基准日 YYYY-MM-DD",
@@ -10386,14 +10369,14 @@ TOOL_TEMPLATES += [
             "按核销记录 ID 定向回退应收核销。"
             "与网页 POST /api/finance/receivable-reconciliation/revert 是同一个命令入口。"
             "只删核销记录并恢复剩余额；reason 必填，写明为什么回退。"
-            "本工具没有确认闸：调用前必须与用户核对 record_ids 并取得明确同意。"
+            "实际原目标须在前端批准；带原确认令牌重试。"
         ),
-        'inputSchema': _project_input_schema(
+        'inputSchema': _receivable_confirmation_schema(
             _project_model_from("schemas.receivable_reconciliation", "ReceivableReconciliationRevert"),
             notes={
                 "record_ids": "要回退的核销记录 ID 列表（至少一个）",
                 "reason": "回退原因（必填，写明为什么回退）",
-                "plan_hash": "核销方案指纹（可选）；提供时须与方案一致",
+                "plan_hash": "必须是该核销记录执行时已保存的原方案指纹；不能猜测。",
             },
             description="参数定义来自后端核销回退输入模型；缺必填字段明确拒绝，不补默认值。",
         ),
@@ -10579,14 +10562,14 @@ TOOL_TEMPLATES += [
             "与网页 POST /api/fixed-assets/{id}/dispose 是同一个命令入口。"
             "处置走固定资产清理：结转原值与累计折旧，处置价与账面净值的差额进损益。"
             "无偿处置/报废必须显式传 disposal_price=0——省略不等于 0，缺值会按全损记账。"
-            "处置不可逆；本工具没有确认闸，调用前必须与用户核对并取得明确同意。"
+            "正价只适用于已实际到账，必须明确本账套银行账户；未到账暂不支持此入口。处置须核对用户意图。"
         ),
         'inputSchema': {
             'type': 'object',
             'properties': {
                 'asset_id': _advance_path_id_schema("固定资产"),
                 'disposal_price': {
-                    'type': 'number',
+                    'type': 'number', 'minimum': 0,
                     'description': '处置价格（必填）；无偿处置/报废请显式传 0，省略不等于 0',
                 },
                 'disposal_date': {
@@ -10596,7 +10579,7 @@ TOOL_TEMPLATES += [
                 'bank_account_id': {
                     'type': 'integer',
                     'minimum': 1,
-                    'description': '收款银行账户 ID（处置价格 > 0 时建议提供，同步银行流水和余额）',
+                    'description': '处置款实际到账的本账套银行账户 ID（处置价格 > 0 时必填；未到账不可用本入口）',
                 },
             },
             'required': ['asset_id', 'disposal_price', 'disposal_date'],
@@ -10859,6 +10842,18 @@ TOOL_TEMPLATES += [
 ]
 
 # 写工具统一预演口径：schema 属性与工具描述同一句话，避免两份说法漂移。
+TOOL_TEMPLATES += [{
+    "name": "bind_opening_bank_allocations",
+    "description": "明确绑定尚未分配的原银行期初总额到实际银行账户，不重复过账；历史未知不能猜。先核实期初ID与逐户金额。",
+    "inputSchema": {"type":"object","properties":{
+        "opening_id":{"type":"integer","minimum":1},
+        "bank_items":{"type":"array","items":{"type":"object","properties":{
+            "bank_account_id":{"type":"integer","minimum":1},
+            "amount":{"type":"number","exclusiveMinimum":0},
+        },"required":["bank_account_id","amount"]}},
+    },"required":["opening_id","bank_items"]},
+}]
+
 _WRITE_OPERATIONS = {value.operation for value in globals().values()
                      if isinstance(value, tool_spec.WriteTool)}
 
@@ -10925,6 +10920,7 @@ def validate_write_arguments(name: str, arguments: dict):
 
 # Tool 名 → 实现函数映射
 TOOL_HANDLERS = {
+    "bind_opening_bank_allocations": bind_opening_bank_allocations,
     'get_recording_status': get_recording_status,
     'upload_invoice_intake': upload_invoice_intake,
     'create_no_invoice_purchase': create_no_invoice_purchase,
@@ -10935,7 +10931,9 @@ TOOL_HANDLERS = {
     'cancel_sale_order': cancel_sale_order,
     'return_sale_order': return_sale_order,
     'adjust_inventory': adjust_inventory,
+    'get_inventory_adjustment':get_inventory_adjustment,
     'approve_inventory_adjustment': approve_inventory_adjustment,
+    'reverse_inventory_adjustment':reverse_inventory_adjustment,
     'attach_report_evidence': attach_report_evidence,
     'review_report_evidence': review_report_evidence,
     'declare_report_submission': declare_report_submission,
@@ -10981,6 +10979,7 @@ TOOL_HANDLERS = {
     "create_bank_entry": create_bank_entry,
     "create_fixed_asset": create_fixed_asset,
     "batch_depreciate": batch_depreciate,
+    "get_tax_declaration_versions": get_tax_declaration_versions,
     "declare_vat": declare_vat,
     "declare_surcharge": declare_surcharge,
     "declare_income_tax": declare_income_tax,

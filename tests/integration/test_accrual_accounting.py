@@ -96,8 +96,8 @@ def client():
 # ═══════════════════════════════════════════════════════════
 
 def _setup_opening_balance(client, bank_balance=100000):
-    """Helper: set up opening balance and create bank account (picks up balance from opening balance)"""
-    client.post("/api/opening-balances", json={
+    """合法先登记期初总额、开户零值、明确分配同一原期初。"""
+    ob = client.post("/api/opening-balances", json={
         "cash_balance": 0, "accounts_receivable": 0, "inventory_value": 0, "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "accounts_payable": 0, "tax_payable": 0, "long_term_borrowings": 0, "paid_in_capital": 0, "force": False,
         "date": "2026-01-01",
         "bank_balance": bank_balance,
@@ -108,6 +108,14 @@ def _setup_opening_balance(client, bank_balance=100000):
         "bank_name": "工商银行",
         "account_number": "6222021234567890123",
     }, headers={"X-Account-ID": "1"})
+    assert ob.status_code == 200 and resp.status_code == 200
+    opening_id = get_entity_id(ob.json())
+    bank_id = get_entity_id(resp.json())
+    bound = client.post(f"/api/opening-balances/{opening_id}/bind-banks",
+                        headers={"X-Account-ID": "1"}, json={
+                            "bank_items": [{"bank_account_id": bank_id, "amount": bank_balance}],
+                        })
+    assert bound.status_code == 200, bound.text
     return resp
 
 
@@ -1018,7 +1026,7 @@ def test_full_business_flow(client):
     """完整业务流程：期初余额→采购→销售→费用→付款→报表"""
     
     # ── 1. 设置期初余额 ──
-    client.post("/api/opening-balances", json={
+    ob = client.post("/api/opening-balances", json={
         "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "long_term_borrowings": 0, "force": False,
         "date": "2026-01-01",
         "cash_balance": 0,
@@ -1039,6 +1047,11 @@ def test_full_business_flow(client):
     }, headers={"X-Account-ID": "1"})
     assert bank_resp.status_code == 200
     bank_account_id = bank_resp.json()["id"]
+    assert ob.status_code == 200
+    bound = client.post(f"/api/opening-balances/{get_entity_id(ob.json())}/bind-banks",
+                        headers={"X-Account-ID": "1"},
+                        json={"bank_items": [{"bank_account_id": bank_account_id, "amount": 200000}]})
+    assert bound.status_code == 200, bound.text
 
     # ── 3. 创建供应商和客户 ──
     supplier_resp = client.post("/api/suppliers", json={"confirm_duplicate_name": False,
@@ -1220,7 +1233,7 @@ def test_full_business_flow(client):
 def test_balance_sheet_monetary_funds_with_bank_accounts(client):
     """资产负债表货币资金应包含银行账户余额"""
     # 1. 设置期初余额（银行余额=100000）
-    client.post("/api/opening-balances", json={
+    ob = client.post("/api/opening-balances", json={
         "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "long_term_borrowings": 0, "force": False,
         "date": "2026-01-01",
         "cash_balance": 0,
@@ -1234,11 +1247,17 @@ def test_balance_sheet_monetary_funds_with_bank_accounts(client):
     }, headers={"X-Account-ID": "1"})
 
     # 2. 创建银行账户（balance 通过期初余额同步）
-    client.post("/api/bank-accounts", json={
+    bank = client.post("/api/bank-accounts", json={
         "balance": 0,
         "bank_name": "测试银行",
         "account_number": "TEST-001",
     }, headers={"X-Account-ID": "1"})
+    assert ob.status_code == bank.status_code == 200
+    bound = client.post(f"/api/opening-balances/{get_entity_id(ob.json())}/bind-banks",
+                        headers={"X-Account-ID": "1"},
+                        json={"bank_items": [{"bank_account_id": get_entity_id(bank.json()), "amount": 100000}]})
+    assert bound.status_code == 200, bound.text
+
 
     # 3. 查询资产负债表
     response = client.get("/api/financial-reports/balance-sheet?date=2026-06-30", headers={"X-Account-ID": "1"})
@@ -1252,7 +1271,7 @@ def test_balance_sheet_monetary_funds_with_bank_accounts(client):
 def test_balance_sheet_monetary_funds_reflects_payments(client):
     """资产负债表货币资金应反映付款变化"""
     # 1. 设置期初余额（资产=负债+权益：100000 = 0 + 100000）
-    client.post("/api/opening-balances", json={
+    ob = client.post("/api/opening-balances", json={
         "fixed_assets_original": 0, "accumulated_depreciation": 0, "intangible_assets_original": 0, "accumulated_amortization": 0, "long_term_borrowings": 0, "force": False,
         "date": "2026-01-01",
         "cash_balance": 0,
@@ -1266,11 +1285,17 @@ def test_balance_sheet_monetary_funds_reflects_payments(client):
     }, headers={"X-Account-ID": "1"})
 
     # 2. 创建银行账户（balance 通过期初余额同步）──
-    client.post("/api/bank-accounts", json={
+    bank = client.post("/api/bank-accounts", json={
         "balance": 0,
         "bank_name": "测试银行",
         "account_number": "TEST-001",
     }, headers={"X-Account-ID": "1"})
+    assert ob.status_code == bank.status_code == 200
+    bound = client.post(f"/api/opening-balances/{get_entity_id(ob.json())}/bind-banks",
+                        headers={"X-Account-ID": "1"},
+                        json={"bank_items": [{"bank_account_id": get_entity_id(bank.json()), "amount": 100000}]})
+    assert bound.status_code == 200, bound.text
+
 
     # 3. 创建费用（已付款，从银行扣款）
     client.post("/api/expenses", json={

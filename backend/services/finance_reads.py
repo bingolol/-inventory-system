@@ -57,8 +57,8 @@ def partner_balance_aging(db, account_id: int, partner_id: int, partner_type: st
 def ensure_ledger_id(db, account_id: int):
     """建账入口：确保账本存在并返回 ledger_id（幂等）。
 
-    与 existing_ledger_id 的区别是它**会落库**（首次建账时创建 Ledger 与科目表）。
-    展示层不得直调 finance_integration 的写原语，建账经本出口；命令层可直调原语。
+    正常业务只读检查已有永久GL和标准科目，不再隐式建账。
+    显式新账套命令或严格离线维护负责初始化。
     """
     from finance_integration import get_or_create_ledger_id
 

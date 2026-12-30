@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from .dsl import RuleViolation
-from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, PRODUCTION_COST, RAW_MATERIALS, RETAINED_EARNINGS, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER
+from account_codes import ACCOUNTS_PAYABLE, ACCOUNTS_RECEIVABLE, ACCUMULATED_AMORTIZATION, ACCUMULATED_DEPRECIATION, ADMINISTRATIVE_EXPENSES, BANK_DEPOSITS, CASH_ON_HAND, CITY_CONSTRUCTION_TAX_PAYABLE, EDUCATION_SURCHARGE_PAYABLE, FINANCIAL_EXPENSES, FIXED_ASSETS, INCOME_TAX_EXPENSE, INCOME_TAX_PAYABLE, INTANGIBLE_ASSETS, INVENTORY_GOODS, LOCAL_EDUCATION_SURCHARGE_PAYABLE, MAIN_BUSINESS_COST, MAIN_BUSINESS_INCOME, NON_OPERATING_EXPENSES, NON_OPERATING_INCOME, OTHER_BUSINESS_INCOME, OTHER_PAYABLES, OTHER_RECEIVABLES, PAYROLL_PAYABLE, PENDING_PROPERTY_GAINS_LOSSES, PRIOR_YEAR_INCOME_TAX_ADJUSTMENT, PRODUCTION_COST, RAW_MATERIALS, RETAINED_EARNINGS, SELLING_EXPENSES, TAXES_AND_SURCHARGES_EXPENSE, TAX_LATE_FEE_EXPENSE, VAT_INPUT, VAT_OUTPUT, VAT_SMALL_SCALE, VAT_UNPAID, VAT_UNPAID_TRANSFER
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -201,6 +201,13 @@ def enforce_journal_rules(db, move_id: int) -> None:
     """
     from errors import BusinessError, ErrorCode
 
+    from models_finance import AccountMove
+    move = db.get(AccountMove, move_id)
+    if move is not None and move.move_type == "purchase_return":
+        # Unlike the generic prefix-pattern check, this binds the actual
+        # posted lines to the exact original order/voucher and return allocation.
+        from services.purchase_return_source import verify_posted_purchase_return_layout
+        verify_posted_purchase_return_layout(db, move)
     violations = check_journal_rule(db, move_id)
     if violations:
         summary = "; ".join(f"[{v.rule_id}] {v.message}" for v in violations)
@@ -286,12 +293,12 @@ def _register_default_rules():
         move_type=ET.PURCHASE_RETURN, name="采购退货",
         patterns=[
             AccountPattern(
-                must_have_debit=[ACCOUNTS_PAYABLE],  # 红字应付
-                must_have_credit=[INVENTORY_GOODS],  # 红字库存
-                condition="采购退货",
+                must_have_debit=[ACCOUNTS_PAYABLE, OTHER_PAYABLES],
+                must_have_credit=[RAW_MATERIALS, INVENTORY_GOODS, ADMINISTRATIVE_EXPENSES, VAT_INPUT],
+                condition="采购退货：模板已核验实际原凭证及分摊",
             must_not_have=[]),
         ],
-        description="采购退货必须借应付(2202)、贷库存(1405)",
+        description="采购退货借实际原应付责任，贷实际原成本或进项税科目",
     ))
 
     # 收款：借银行/现金 贷应收

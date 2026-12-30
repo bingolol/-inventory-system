@@ -65,7 +65,9 @@ OBJECT_MISMATCH_CATEGORIES = frozenset({
     "receivable_by_customer",
     "payable_by_supplier",
     "bank_account_balance",
+    "bank_fee_source",
     "order_voucher_partner",
+    "return_voucher_partner",
     "settlement_target",
     "settlement_voucher_partner",
 })

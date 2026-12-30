@@ -36,9 +36,10 @@ def seam(client, db):
     finally:
         database.set_maintenance_mode(False)
 
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(),
-                               "instance_id": identity["instance_id"]})
+    context = tools.get_connection_context({})
+    selected = next(row for row in context["accounts"] if row["id"] == get_account_id())
+    tools.set_current_account({"account_id": selected["id"], "ledger_uid": selected["ledger_uid"],
+                               "instance_id": context["identity"]["instance_id"]})
     try:
         yield db
     finally:
@@ -169,7 +170,7 @@ class Test写工具仍以ai身份写审计:
         from mcp_server import tools
 
         tools.switch_taxpayer_type({"taxpayer_type": "general",
-                                    "effective_date": "2026-06-17"})
+                                    "effective_date": "2026-06-17", "basis": "合成身份通知"})
 
         rows = seam.query(models.TaxpayerTypeHistory).filter(
             models.TaxpayerTypeHistory.account_id == ACCOUNT_ID).all()
@@ -178,7 +179,7 @@ class Test写工具仍以ai身份写审计:
         assert rows[-1].confirmation_status == "confirmed"
 
     def test_指定主数据写入恰好记一条ai创建日志(self, seam):
-        """仅 add_product/add_supplier 新增同事务 OperationLog；批量铺底保持既有口径。"""
+        """统一主数据写命令：单条与批量共用同事务审计，每个真实实体恰好一条。"""
         from helpers import uniq
         from mcp_server import tools
 
@@ -209,7 +210,11 @@ class Test写工具仍以ai身份写审计:
         customer_id = setup["result"]["customers"][0]["id"]
         assert seam.query(models.Customer).filter_by(
             account_id=ACCOUNT_ID, id=customer_id, name=customer_name).count() == 1
-        assert seam.query(log).count() == before_setup
+        assert seam.query(log).count() == before_setup + 1
+        latest = seam.query(log).order_by(log.id.desc()).first()
+        assert (latest.account_id, latest.entity_type, latest.entity_id, latest.operation, latest.operator) == (
+            ACCOUNT_ID, "customer", customer_id, "create", "ai")
+
 
 
 # ══════════════════════════════════════════════════════════════

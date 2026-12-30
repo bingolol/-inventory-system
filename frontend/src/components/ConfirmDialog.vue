@@ -6,8 +6,8 @@
     width="min(640px, calc(100vw - 28px))"
     align-center
     :close-on-click-modal="false"
-    :close-on-press-escape="false"
-    :show-close="false"
+    :close-on-press-escape="!canApprove"
+    :show-close="!canApprove"
     destroy-on-close
   >
     <div class="confirm-body">
@@ -39,7 +39,8 @@
             <p><strong>不允许：</strong>取消本次请求。</p>
           </template>
         </div>
-        <div class="detail-actions">
+        <el-alert v-if="!canApprove" title="账本只读或确认所属代际已变化，旧批准不可继续使用" type="warning" :closable="false" />
+        <div v-else class="detail-actions">
           <el-button @click="handleCancel(item)">不允许</el-button>
           <el-button :type="item.kind === 'command' ? 'primary' : 'danger'" @click="handleConfirm(item)" :loading="item._loading">
             {{ item.kind === 'command' ? '允许助手继续' : '确认执行' }}
@@ -47,7 +48,7 @@
         </div>
       </section>
     </div>
-    <template v-if="pendingItems.length > 1" #footer>
+    <template v-if="pendingItems.length > 1 && canApprove" #footer>
       <el-button @click="handleCancelAll">全部取消</el-button>
     </template>
   </el-dialog>
@@ -59,8 +60,22 @@ import { confirmationCardCopy } from '../utils/confirmationCardCopy'
 import { ElMessage } from 'element-plus'
 import api from '../api/index'
 import { useAccountStore } from '../stores/account'
+import {useAuthStore} from '../stores/auth'
 import { handleError } from '../utils/errorHandler'
 
+const accountStore = useAccountStore()
+const ledgerUid=accountStore.currentLedgerUid
+const revision=accountStore.currentLedgerRevision
+const grant=accountStore.currentLedgerGrant
+const selection=accountStore.selectionRevision
+const auth=useAuthStore()
+const session=auth.sessionRevision
+const instance=accountStore.instanceId
+const scope={_boundLedgerUid:ledgerUid,_boundLedgerRevision:revision,_boundLedgerGrant:grant,_boundInstanceId:instance,_boundAuthSession:session}
+let alive=true
+const sameScope=()=>alive&&ledgerUid===accountStore.currentLedgerUid&&revision===accountStore.currentLedgerRevision&&grant===accountStore.currentLedgerGrant&&selection===accountStore.selectionRevision&&
+  session===auth.sessionRevision&&instance===accountStore.instanceId
+const canApprove=computed(()=>sameScope()&&accountStore.currentLedgerWritable)
 const visible = ref(false)
 const pendingItems = ref([])
 const approvalCards = computed(() => pendingItems.value.map(item => ({ item, copy: confirmationCardCopy(item) })))
@@ -73,10 +88,10 @@ let pollTimer = null
 
 // 轮询获取待确认列表
 const pollPending = async () => {
-  const accountStore = useAccountStore()
-  if (!accountStore.currentAccountId && accountStore.accounts.length === 0) return
+  if(!ledgerUid||!sameScope())return
   try {
-    const res = await api.get('/confirm/pending')
+    const res = await api.get('/confirm/pending', scope)
+    if(!sameScope())return
     const items = res.pending || []
     // 合并：保留已有的 _loading 状态
     const loadingMap = {}
@@ -98,9 +113,11 @@ const pollPending = async () => {
 
 // 确认执行
 const handleConfirm = async (item) => {
+  if(!canApprove.value)return
   item._loading = true
   try {
-    await api.post(`/confirm/${item.confirm_token}`)
+    await api.post(`/confirm/${item.confirm_token}`, undefined, scope)
+    if(!sameScope())return
     if (item.kind === 'command') {
       // 命令形状：这一步只代表「用户允许」，真正的执行由 AI 带令牌重试触发
       ElMessage.success('已允许，尚未入账。请回到助手对话继续。')
@@ -119,8 +136,10 @@ const handleConfirm = async (item) => {
 
 // 取消单个
 const handleCancel = async (item) => {
+  if(!canApprove.value)return
   try {
-    await api.delete(`/confirm/${item.confirm_token}`)
+    await api.delete(`/confirm/${item.confirm_token}`, scope)
+    if(!sameScope())return
     ElMessage.info('已取消本次请求')
     pendingItems.value = pendingItems.value.filter(i => i.confirm_token !== item.confirm_token)
     visible.value = pendingItems.value.length > 0
@@ -131,15 +150,16 @@ const handleCancel = async (item) => {
 
 // 全部取消
 const handleCancelAll = async () => {
+  if(!canApprove.value)return
   const tokens = pendingItems.value.map(i => i.confirm_token)
   for (const token of tokens) {
+    if(!canApprove.value)return
     try {
-      await api.delete(`/confirm/${token}`)
+      await api.delete(`/confirm/${token}`, scope)
     } catch (e) { /* ignore */ }
   }
-  pendingItems.value = []
-  visible.value = false
-  ElMessage.info('已取消全部待确认操作')
+  if(!sameScope())return
+  await pollPending()
 }
 
 // 暴露给外部：收到 202 时手动触发轮询
@@ -158,6 +178,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  alive=false
   if (pollTimer) clearInterval(pollTimer)
   window.__confirmDialogPoll = null
 })

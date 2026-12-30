@@ -18,13 +18,16 @@ def mcp(client, db):
     """选中默认账本，返回 (tools 模块, 集成层 db 会话)。"""
     from mcp_server import account_context, tools
 
-    identity = tools.get_connection_context({})["identity"]
-    tools.set_current_account({"account_id": get_account_id(),
-                               "instance_id": identity["instance_id"]})
+    context = tools.get_connection_context({})
+    account_id = get_account_id()
+    uid = next(book["ledger_uid"] for book in context["accounts"] if book["id"] == account_id)
+    tools.set_current_account({"account_id": account_id,
+                               "instance_id": context["identity"]["instance_id"], "ledger_uid": uid})
     try:
         yield tools, db
     finally:
         account_context._current_account_id = 0
+        account_context._current_ledger_uid = None
 
 
 def _supplier_id(tools, name):
@@ -351,7 +354,9 @@ def test_no_invoice_sale_replay_matches_original_facts_even_after_receipt(mcp):
     record = db.query(models.OperationLog).filter_by(
         entity_type="sale_order", entity_id=sale_id, operation="record_request",
     ).one()
-    assert set(record.business_source) == {"model", "kind", "fingerprint"}
+    assert set(record.business_source) == {"model", "kind", "fingerprint", "original_receipt"}
+    assert record.business_source["original_receipt"]["order_id"] == sale_id
+    assert record.business_source["original_receipt"]["total_price"] == "240.00"
     assert record.business_source["model"] == "sale_order"
     assert len(record.business_source["fingerprint"]) == 64
     assert all(ch in "0123456789abcdef" for ch in record.business_source["fingerprint"])

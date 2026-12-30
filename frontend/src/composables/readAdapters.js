@@ -1,4 +1,7 @@
 import { createReadResource, DecodeError } from './readResource'
+import {getActivePinia} from 'pinia'
+import {watch,getCurrentScope,onScopeDispose} from 'vue'
+import {createLedgerScope} from '../utils/ledgerScope'
 
 /**
  * 取数资源的两个 Adapter（同一个 Interface）
@@ -10,7 +13,16 @@ import { createReadResource, DecodeError } from './readResource'
  *   所以「失败不等于空」「迟到响应丢弃」这类不变量在两种 Adapter 上被测的是同一段代码。
  */
 export function httpReadResource({ request, decode, key, isEmpty, label }) {
-  return createReadResource({ load: request, decode, key, isEmpty, label })
+  // All actual HTTP resources follow the proven view identity; standalone pure fixture
+  // adapters have no active store and keep the same interface without a transport.
+  const scope=getActivePinia()?createLedgerScope():null
+  const resource=createReadResource({load:()=>{const binding=scope?.capture();if(scope&&!binding.verified)throw new DecodeError('当前账本与授权待核，不能读取业务');return request(binding?.api)},decode,
+    key:()=>JSON.stringify([scope?.key()??null,key?key():null]),isEmpty,label})
+  if(scope&&getCurrentScope()){
+    const stop=watch(scope.key,()=>resource.invalidate(),{flush:'sync'})
+    onScopeDispose(()=>{stop();resource.invalidate()})
+  }
+  return resource
 }
 
 /**

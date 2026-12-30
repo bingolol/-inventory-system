@@ -2,7 +2,7 @@
 from datetime import date
 from decimal import Decimal
 import pytest
-from models import FixedAsset, Account
+from models import FixedAsset, Account, BankAccount, BankTransaction
 from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
 from engine_fixed_asset import FixedAssetEngine
 from operation_result import EntityType
@@ -18,7 +18,7 @@ def account(db):
 
 @pytest.fixture
 def ledger(db, account):
-    l = Ledger(id=1, name="测试账本", type="company", code="test")
+    l = Ledger(id=1, name="测试账本", type="company", code="test", account_uid=account.ledger_uid)
     db.add(l)
     db.commit()
     return l
@@ -201,9 +201,17 @@ class TestRecordDisposal:
         """处置（四态，净值均 20000）后置报废并过账营业外收支"""
         kwargs = {"asset_code": asset_code} if asset_code else {}
         asset = _create_asset(db, accumulated_depreciation_l4=Decimal("100000"), **kwargs)
+        bank = BankAccount(account_id=1, bank_name="合成银行", account_number="SYNTH-ASSET", balance_l4=Decimal("0"))
+        db.add(bank)
+        db.flush()
         eng = FixedAssetEngine(db, account_id=1)
         eng.record_disposal(asset.id, disposal_price=Decimal(disposal_price),
-                            disposal_date=date(2025, 6, 30))
+                            disposal_date=date(2025, 6, 30),
+                            bank_account_id=bank.id if Decimal(disposal_price) > 0 else None)
+        entries = db.query(BankTransaction).filter_by(account_id=1,
+            source_type=EntityType.FIXED_ASSET_DISPOSAL.value, source_id=asset.id).all()
+        assert sum((row.amount_l1 for row in entries), Decimal("0")) == Decimal(bank_debit)
+        assert bank.balance_l4 == Decimal(bank_debit)
         db.refresh(asset)
         assert asset.status == "报废"
 

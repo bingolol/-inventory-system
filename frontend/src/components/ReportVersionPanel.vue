@@ -46,6 +46,7 @@ import FormField from './FormField.vue'
 import ReportEvidencePanel from './ReportEvidencePanel.vue'
 import { listReportVersions, getReportVersion, saveReportVersion } from '../api/reportVersions'
 import { summarizeStatusChain } from '../utils/reportStatus'
+import {createLedgerScope} from '../utils/ledgerScope'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { handleError } from '../utils/errorHandler'
 
@@ -66,7 +67,9 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const statusSummary = computed(() => summarizeStatusChain(detail.value?.status_chain || []))
-let epoch = 0
+let epoch=0
+const authority=createLedgerScope()
+watch(authority.key,()=>{invalidate();versions.value=[];basisNote.value=''},{flush:'sync'})
 const columnLabel = column => ({ period_amount: '本期', cumulative_amount: '本年累计', prior_amount: '上年', end_amount: '期末', start_amount: '年初' })[column] || column
 function invalidate() {
   epoch++
@@ -78,11 +81,12 @@ function invalidate() {
 }
 async function load() {
   invalidate()
-  const version = epoch
+  const version=epoch,scope=authority.capture()
+  if(!scope.verified)return
   versions.value = []
   loading.value = true
   try {
-    const result = await listReportVersions()
+    const result = await listReportVersions(scope.api)
     if (version === epoch) versions.value = result.items
   } catch (e) {
     if (version === epoch) error.value = handleError(e, { defaultMsg: '读取报表版本失败，请重试' }).message
@@ -108,28 +112,27 @@ async function applyPendingVersion() {
 watch(versions, () => { if (!loading.value) applyPendingVersion() })
 
 async function save() {
-  const version = epoch
-  if (saving.value || !basisNote.value.trim()) return
+  const version=epoch,scope=authority.capture()
+  if (!scope.verified||!scope.writable||saving.value || !basisNote.value.trim()) return
   saving.value = true
   error.value = ''
   try {
-    const result = await saveReportVersion({ report_type: props.reportType, date: props.date, basis_note: basisNote.value, expected_fingerprint: props.fingerprint })
+    const result = await saveReportVersion({ report_type: props.reportType, date: props.date, basis_note: basisNote.value, expected_fingerprint: props.fingerprint },scope.api)
     if (version !== epoch) return
     pendingVersionId.value = null
-    versions.value = [result, ...versions.value]
-    selectedId.value = result.id
-    detail.value = result
-    ElMessage.success('已保存本地版本，尚未报送')
+    selectedId.value=result.id
+    try{const actual=await getReportVersion(result.id,scope.api);if(version!==epoch||!authority.same(scope))return;if(actual?.id!==result.id)throw new Error('版本未核实');detail.value=actual;versions.value=[actual,...versions.value];ElMessage.success('已读回保存的本地版本，尚未报送')}catch{if(version===epoch&&authority.same(scope))error.value='保存结果已返回，实际版本待核。请重新读取，不重复保存。'}
   } catch (e) {
     if (version === epoch) error.value = handleError(e, { defaultMsg: '保存报表版本失败' }).message
   } finally { if (version === epoch) saving.value = false }
 }
 async function readSelected() {
-  const version = ++epoch
+  const version=++epoch,scope=authority.capture()
+  if(!scope.verified)return
   detail.value = null
   error.value = ''
   try {
-    const result = await getReportVersion(selectedId.value)
+    const result = await getReportVersion(selectedId.value,scope.api)
     if (version === epoch) detail.value = result
   } catch (e) {
     if (version === epoch) error.value = handleError(e, { defaultMsg: '读取固定版本失败' }).message
@@ -142,10 +145,11 @@ function onSelectChange() {
   readSelected()
 }
 async function refreshDetail() {
-  const version = epoch
+  const version=epoch,scope=authority.capture()
+  if(!scope.verified)return
   const id = selectedId.value
   try {
-    const result = await getReportVersion(id)
+    const result = await getReportVersion(id,scope.api)
     if (version === epoch && id === selectedId.value) detail.value = result
   } catch (e) {
     if (version === epoch) error.value = handleError(e, { defaultMsg: '资料已保存，刷新版本失败，请重新读取' }).message

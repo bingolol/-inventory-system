@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from services.tax_declaration_versions import active_version
+
 from datetime import date, timedelta
 from typing import List
 from fastapi import APIRouter, Body, Depends, Query
@@ -11,7 +13,7 @@ from database import get_db
 from account_dep import get_account_id, get_operator
 from enums import (
     DECLARATION_TAX_TYPE_PATTERN, DECLARATION_TAX_TYPE_VALUES,
-    PAYMENT_TAX_TYPE_PATTERN, TaxpayerType,
+    PAYMENT_TAX_TYPE_PATTERN,
 )
 from errors import BusinessError, ErrorCode, legal_values_text
 from commands.base import dispatch
@@ -25,11 +27,10 @@ from crud.finance import (
     declarations_by_period,
 )
 from crud.finance.tax_declarations import derive_tax_status
-from services.taxpayer_history import identity_segments
-from services.vat_periods import declaration_periods_for_window, is_legacy_period
+from services.vat_periods import (annotate_cycle_status, conflicting_cycle_declarations,
+                                  declaration_periods_for_window, is_legacy_period)
 from utils.period import (
-    month_period_of, month_period_to_quarter, month_start, next_month_start,
-    next_quarter_start, parse_period_bounds, quarter_period_of, quarter_start,
+    month_period_to_quarter, parse_period_bounds,
 )
 from models_finance import IncomeTaxDeclaration, SurchargeDeclaration, TaxPaymentRegistration
 from schemas.finance import (
@@ -55,10 +56,10 @@ def declare_vat(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    """提交 VAT 申报声明（锁定快照）
+    """本地登记用户提交的实际VAT申报事实（固定版本）；不是联网报税
 
     declared_vat_l1/declared_at/source_evidence 可选：实际申报数 + 证据来源 + 实际申报日期；
-    不传=缺证（declared_vat_l1 留空标待核），缴款基准回落计算建议值。传 force 覆盖重建。
+    不传=缺证（declared_vat_l1 留空标待核），缴款基准回落计算建议值。传 force 须明确原活动版本及真实更正证据，不删除原件。
     """
     request = build_vat_declaration(body)
     # 覆盖删除与凭证冲红都在命令层：路由只 dispatch，不直调冲红原语
@@ -71,6 +72,8 @@ def declare_vat(
         declared_at=request.declared_at,
         source_evidence=request.source_evidence,
         force=force,
+        expected_current_id=request.expected_current_id,
+        revision_reason=request.revision_reason,
     ), db)
     return {"ok": True, "data": result}
 
@@ -82,7 +85,7 @@ def declare_surcharge(
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
 ):
-    """录入附加税声明（录入即过账 + 级联修正）
+    """录入附加税原件事实；开放期实际变动才过账，不隐式调整所得税或月结
 
     declared_at 可选：实际申报日期；不传=缺证，declared_at 留空并标待核。
     """
@@ -94,6 +97,9 @@ def declare_surcharge(
         urban_construction_tax_l1=request.urban_construction_tax_l1,
         education_surcharge_l1=request.education_surcharge_l1,
         local_education_surcharge_l1=request.local_education_surcharge_l1,
+        expected_current_id=request.expected_current_id,
+        revision_reason=request.revision_reason,
+        vat_declaration_id=request.vat_declaration_id,
         notes=request.notes,
         declared_at=request.declared_at,
         source_evidence=request.source_evidence,
@@ -107,7 +113,7 @@ def list_surcharge_declarations(
     db: Session = Depends(get_db),
 ):
     """列出附加税申报声明（declared_at=实际申报日可空，created_at=录入时间）"""
-    rows = db.query(SurchargeDeclaration).filter(
+    rows = db.query(SurchargeDeclaration).filter(active_version(SurchargeDeclaration),
         SurchargeDeclaration.account_id == account_id,
     ).order_by(SurchargeDeclaration.id.desc()).all()
     return [SurchargeDeclarationOut.model_validate(row) for row in rows]
@@ -126,7 +132,7 @@ def declare_income_tax(
     官方金额字段（实际应纳/累计已预缴/减免/应补退/特定业务预缴）传入即原样保存为
     外部申报事实；不传保持为空并标缺项待核，不由账本测算顶替。官方字段齐全时按
     官方字段自洽核验应补公式，矛盾即拒；系统测算只在响应 system_estimate 单列。
-    已存在同属期快照返回 409，覆盖须用户明确确认后传 force=true（删旧留审计）；
+    已存在同属期快照返回 409，更正须明确当前版本、真实原因和来源证据，force=true 新增版本不删除原件；
     不为匹配缴款修改历史数值。
     """
     request = build_income_tax_declaration(body)
@@ -135,6 +141,8 @@ def declare_income_tax(
         operator=operator,
         period=request.period,
         force=force,
+        expected_current_id=request.expected_current_id,
+        revision_reason=request.revision_reason,
         declared_prepaid_cumulative=request.declared_prepaid_cumulative,
         tax_supplement=request.tax_supplement,
         actual_tax_payable=request.actual_tax_payable,
@@ -148,13 +156,24 @@ def declare_income_tax(
     return {"ok": True, "data": result}
 
 
+@router.get("/declaration-versions", response_model=list[dict])
+def list_declaration_versions(
+    period: str = Query(...), tax_type: str = Query(..., pattern=DECLARATION_TAX_TYPE_PATTERN),
+    account_id: int = Depends(get_account_id), db: Session = Depends(get_db),
+):
+    """Read original and subsequent declaration versions for the selected account only."""
+    from services.tax_declaration_versions import revision_history
+    parse_period_bounds(period)
+    return revision_history(db, tax_type, account_id, period)
+
+
 @router.get("/income-tax-declarations", response_model=List[IncomeTaxDeclarationOut])
 def list_income_tax_declarations(
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
     """列出企业所得税预缴申报快照"""
-    rows = db.query(IncomeTaxDeclaration).filter(
+    rows = db.query(IncomeTaxDeclaration).filter(active_version(IncomeTaxDeclaration),
         IncomeTaxDeclaration.account_id == account_id,
     ).order_by(IncomeTaxDeclaration.period.desc()).all()
     return [IncomeTaxDeclarationOut.model_validate(row) for row in rows]
@@ -177,7 +196,7 @@ def _declaration_periods_for_window(db: Session, account_id: int,
                                     start: date, end_exclusive: date):
     """列出查询窗口内身份段适用的申报属期（与核对引擎共用同一套段切分）。
 
-    小规模段按季度、一般纳税人段按月；区间取完整属期（不是窗口交集），
+    按身份与明确的申报周期分段；区间取完整属期（不是窗口交集），
     例如查询 2026-06 时 Q2 小规模仍是 4/1–6/16。段切分唯一入口在
     services.vat_periods.declaration_periods_for_window，这里只做薄封装。
     """
@@ -191,7 +210,8 @@ def _status_row(db: Session, account_id: int, tax_type: str, declaration: dict):
         "period_end": declaration["period_end"],
         "taxpayer_type": declaration["taxpayer_type"],
     })
-    return row
+    return (annotate_cycle_status(db, account_id, row, declaration)
+            if tax_type in ("vat", "surcharge") else row)
 
 
 @router.get("/declaration-status", response_model=List[TaxDeclarationStatusOut])
@@ -240,7 +260,7 @@ def get_declaration_status(
 def _year_periods(db: Session, account_id: int, today: date):
     """按身份历史生成 [年初, 今天] 内已开始的申报属期。
 
-    小规模段按季度、一般纳税人段按月；区间按身份边界截断，
+    按身份与明确的申报周期分段；区间按身份边界截断，
     同类型相邻记录合并后再切，避免同一属期被拆成两段。
     """
     account = get_account(db, account_id)
@@ -248,41 +268,11 @@ def _year_periods(db: Session, account_id: int, today: date):
         return []
     year_start = date(today.year, 1, 1)
     year_end = date(today.year + 1, 1, 1)
-    merged = []
-    for segment_start, segment_end, taxpayer_type, _record in identity_segments(
-            db, account, year_start, year_end):
-        if merged and merged[-1][2] == taxpayer_type and merged[-1][1] == segment_start:
-            merged[-1] = (merged[-1][0], segment_end, taxpayer_type)
-        else:
-            merged.append((segment_start, segment_end, taxpayer_type))
-
-    periods = {}
-    for segment_start, segment_end, taxpayer_type in merged:
-        is_small = taxpayer_type == TaxpayerType.SMALL_SCALE
-        cursor = quarter_start(segment_start) if is_small else month_start(segment_start)
-        advance = next_quarter_start if is_small else next_month_start
-        while cursor < segment_end:
-            boundary = advance(cursor)
-            overlap_start = max(segment_start, cursor)
-            overlap_end = min(segment_end, boundary)
-            if overlap_start < overlap_end and overlap_start <= today:
-                label = (quarter_period_of(cursor) if is_small else month_period_of(cursor))
-                item = {
-                    "period": label,
-                    "period_start": overlap_start,
-                    "period_end": overlap_end - timedelta(days=1),
-                    "calendar_end": boundary - timedelta(days=1),
-                    "taxpayer_type": taxpayer_type,
-                }
-                existing = periods.get(label)
-                if existing and (
-                        existing["period_start"], existing["period_end"]) != (
-                        item["period_start"], item["period_end"]):
-                    raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": (
-                        f"属期 {label} 内身份多次切换，无法生成唯一申报区间；请核对身份历史")})
-                periods[label] = item
-            cursor = boundary
-    return sorted(periods.values(), key=lambda item: item["period_start"])
+    return [
+        {**item, "calendar_end": parse_period_bounds(item["period"])[1]}
+        for item in declaration_periods_for_window(db, account_id, year_start, year_end)
+        if item["period_start"] <= today
+    ]
 
 
 @router.get("/pending-declarations", response_model=list)
@@ -311,7 +301,11 @@ def get_pending_declarations(
 
         vat_decl, sur_decl = decl_map[item["period"]]
         status = "pending"
-        if sur_decl:
+        conflicts = conflicting_cycle_declarations(
+            db, account_id, item["period_start"], item["period_end"] + timedelta(days=1))
+        if conflicts:
+            status = "cycle_conflict"
+        elif sur_decl:
             status = "surcharge_declared"
         elif vat_decl:
             status = "vat_declared"
@@ -325,6 +319,7 @@ def get_pending_declarations(
             "vat_declared": vat_decl is not None,
             "surcharge_declared": sur_decl is not None,
             "status": status,
+            "cycle_conflict_periods": conflicts,
         })
 
     return pending
@@ -358,6 +353,10 @@ def list_declarations(
             "total_revenue_l1": float(d.total_revenue_l1),
             "snapshot_at": d.snapshot_at.isoformat() if d.snapshot_at else None,
             "surcharge_declared": sur is not None,
+            "vat_declaration_id": d.id,
+            "surcharge_declaration_id": sur.id if sur else None,
+            "surcharge_vat_declaration_id": sur.vat_declaration_id if sur else None,
+            "surcharge_basis_review_required": bool(sur and sur.vat_declaration_id != d.id),
             "surcharge_total": float(sur.total_l1) if sur else 0,
             "urban_construction_tax_l1": float(sur.urban_construction_tax_l1) if sur else 0,
             "education_surcharge_l1": float(sur.education_surcharge_l1) if sur else 0,
@@ -389,6 +388,7 @@ def create_payment_registration(
         operator=operator,
         tax_type=body.tax_type,
         tax_period=body.tax_period,
+        declaration_id=body.declaration_id,
         amount_l1=body.amount_l1,
         declared_amount_l1=body.declared_amount_l1,
         tax_office_query_date_l1=body.tax_office_query_date_l1,

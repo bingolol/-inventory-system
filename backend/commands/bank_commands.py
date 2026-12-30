@@ -13,14 +13,15 @@ from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.contract import (
     AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck,
 )
-from crud.base import log_op
+from commands.impact_bank import BANK_REGISTRATION_IMPACT, BANK_POSTING_IMPACT
+from commands.impact_master_data import MASTER_DATA_IMPACT
+from commands.impact_bank_classification import BANK_CLASSIFICATION_IMPACT, replay_claim
 from engine_bank import BankEngine
 from errors import BusinessError, ErrorCode, legal_values_text
 from enums import BANK_ENTRY_KIND_VALUES, BankEntryKind, FlowBusinessKind, TransactionType
 from finance_integration import post_bank_fee_journal
-from lineage import writes
+from lineage import reads, writes
 from models import BankAccount, BankTransaction, BankTransactionClassification
-from models_finance import AccountMove
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.bank import (
     BankAccountCreate,
@@ -32,23 +33,53 @@ from schemas.bank import (
     BankTransactionOut,
 )
 from services.bank_balance import transaction_payload
+from services.bank_source import (get_bank_transaction, original_bank_move,
+                                  require_bank_source_status, reject_linked)
 from utils import _d
-from utils.price import ROUND_HALF_UP
 
 
 # ═══════════════════════════════════════════════════════════
 # BankAccount Commands
 # ═══════════════════════════════════════════════════════════
 
+def _validate_create_bank_account(cmd, db):
+    from uow import begin_immediate
+    begin_immediate(db)
+    check_bank_registration(db, cmd.account_id, cmd.data)
+
+
+def _audit_create_bank_account(cmd, db, bank):
+    return (AuditRecord("create", "bank_account", bank.id, f"创建银行账户: {bank.bank_name} {bank.account_number}"),)
+
+
 @dataclass
 class CreateBankAccount(Command):
-    business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
+    business_date_field = NO_BUSINESS_DATE  # 零开户，只主数据；实际分配另走Bind命令，不夹带入账
+    contract = CommandContract(
+        validation=(ValidationCheck("明确零开户、真实银行标识及账户核对", _validate_create_bank_account),),
+        audit=_audit_create_bank_account, impact=MASTER_DATA_IMPACT,
+    )
     data: Optional[BankAccountCreate] = None
 
 
-def check_bank_registration(db, account_id, data, *, check_repeat: bool):
-    """预演只查已选账本；正式创建时再核，原网页开户流程不增加重名限制。"""
-    if data.balance is not None and data.balance > 0:
+def check_bank_registration(db, account_id, data):
+    """HTTP/MCP共用实际银行身份核验；不同账号可同名，相同名称与账号不重录。"""
+    from sqlalchemy import func
+
+    if data is None:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "开户资料缺失"})
+    if not isinstance(data.bank_name, str) or not data.bank_name.strip():
+        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "bank_name", "field_label": "实际开户银行名称"})
+    if not isinstance(data.account_number, str) or not data.account_number.strip():
+        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "account_number", "field_label": "实际银行账号"})
+    if data.opening_balance_id is not None:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "开户只登记零值银行账户。待分配原期初请先创建明确银行，再使用绑定期初银行分配功能，不重复过账。"},
+        )
+    if data.balance is None or _d(data.balance) != 0:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "开户时不支持直接录入期初余额。请先创建银行账户（余额为0），"
@@ -56,63 +87,68 @@ def check_bank_registration(db, account_id, data, *, check_repeat: bool):
             ai_instruction="STOP_RETRYING. 期初余额必须走 OpeningBalance 流程，不能在开户时直接录入。"
         )
 
-    if check_repeat:
-        match = db.query(BankAccount.id).filter(
-            BankAccount.account_id == account_id,
-            BankAccount.bank_name == data.bank_name,
-            BankAccount.account_number == data.account_number,
-        ).order_by(BankAccount.id).limit(2).all()
-        if match:
-            message = ("当前账本已有同银行同账号的账户，请先核对已有账户，不要重复建档。"
-                       if len(match) == 1 else "当前账本有多个相同银行账户，请先核对；不自动选择。")
-            raise BusinessError(
-                code=ErrorCode.DUPLICATE_ENTRY,
-                data={"details": message, "bank_account_id": match[0].id if len(match) == 1 else None},
-                ai_instruction="STOP_RETRYING. 用 list_bank_accounts 只读核对，不重发建档；若是批量，本次整批未新增。",
-            )
-
+    match = db.query(BankAccount.id).filter(
+        BankAccount.account_id == account_id,
+        func.trim(BankAccount.bank_name) == data.bank_name.strip(),
+        func.trim(BankAccount.account_number) == data.account_number.strip(),
+    ).order_by(BankAccount.id).limit(2).all()
+    if match:
+        message = ("当前账本已有同银行同账号的账户，请先核对已有账户，不要重复建档。"
+                   if len(match) == 1 else "当前账本有多个相同银行账户，请先核对；不自动选择。")
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": message, "bank_account_id": match[0].id if len(match) == 1 else None},
+            ai_instruction="STOP_RETRYING. 用 list_bank_accounts 只读核对，不重发建档；若是批量，本次整批未新增。",
+        )
 
 @register(CreateBankAccount)
 class CreateBankAccountHandler(CommandHandler):
     @writes(BankAccount.balance_l4)
     def handle(self, cmd: CreateBankAccount, db: Any) -> Any:
-        import models as _models
-
         data = cmd.data
-        if cmd.operator == "ai":
-            # 同一明确账户被单独或随批量建档重发时，在原主数据事务内复核。
-            from uow import begin_immediate
-            begin_immediate(db)
-        check_bank_registration(db, cmd.account_id, data, check_repeat=cmd.operator == "ai")
-
-        # 期初银行余额只归属首个银行账户：开户前先数一次，第二个及以后的账户从 0 起
-        is_first_bank_account = db.query(BankAccount).filter(
-            BankAccount.account_id == cmd.account_id,
-        ).count() == 0
-
         bank_account = BankAccount(
-            account_id=cmd.account_id,
-            bank_name=data.bank_name,
-            account_number=data.account_number,
-            balance_l4=Decimal('0'),
-            description=data.description
+            account_id=cmd.account_id, bank_name=data.bank_name,
+            account_number=data.account_number, balance_l4=Decimal("0.00"),
+            description=data.description,
         )
         db.add(bank_account)
         db.flush()
-
-        # 反向同步：若账本已有期初余额中的 bank_balance 但此前无银行账户导致未同步。
-        # 已有账户时不能再同步一次，否则同一笔期初被记进两个账户，账户子账合计翻倍。
-        latest_ob = None if not is_first_bank_account else db.query(_models.OpeningBalance).filter(
-            _models.OpeningBalance.account_id == cmd.account_id,
-        ).order_by(_models.OpeningBalance.date_l1.desc()).first()
-        if latest_ob and latest_ob.bank_balance_l1 and latest_ob.bank_balance_l1 > 0:
-            bank_account.balance_l4 = Decimal(str(latest_ob.bank_balance_l1)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-        log_op(db, cmd.account_id, "create", "bank_account", bank_account.id,
-               f"创建银行账户: {data.bank_name} {data.account_number}", operator=cmd.operator)
-
+        # 开户不承接未明确分配的期初。单独绑定原期初时由Bind命令
+        # 对实际原单、期间及总额明确授权并一次分配，不生成第二张凭证。
         db.refresh(bank_account)
         return BankAccountOut.model_validate(bank_account)
+
+
+def _owned_bank_master(cmd, db):
+    bank = db.query(BankAccount).filter_by(id=cmd.bank_account_id,
+                                          account_id=cmd.account_id).first()
+    if bank is None:
+        raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
+                            data={"bank_account_id": cmd.bank_account_id})
+    return bank
+
+
+def _validate_bank_master_update(cmd, db):
+    bank = _owned_bank_master(cmd, db)
+    new_name = bank.bank_name if cmd.data.bank_name is None else cmd.data.bank_name
+    new_number = bank.account_number if cmd.data.account_number is None else cmd.data.account_number
+    if (new_name, new_number) != (bank.bank_name, bank.account_number):
+        duplicate = db.query(BankAccount.id).filter(
+            BankAccount.account_id == cmd.account_id, BankAccount.id != bank.id,
+            BankAccount.bank_name == new_name, BankAccount.account_number == new_number,
+        ).first()
+        if duplicate is not None:
+            raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY,
+                                data={"details": "当前账本已有同银行同账号的账户；请核对原始账户，不重复归属"})
+
+
+def _audit_bank_master_update(cmd, db, result):
+    return (AuditRecord("update", "bank_account", result.id, f"更新银行账户: {result.bank_name}"),)
+
+
+def _audit_bank_master_delete(cmd, db, result):
+    return (AuditRecord("delete", "bank_account", cmd.bank_account_id,
+                        f"删除银行账户 #{cmd.bank_account_id}：原始引用、历史期初及余额保护均已通过"),)
 
 
 @dataclass
@@ -120,19 +156,18 @@ class UpdateBankAccount(Command):
     business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     bank_account_id: int = 0
     data: Optional[BankAccountUpdate] = None
+    contract = CommandContract(
+        validation=(ValidationCheck("owned_bank_master_update", _validate_bank_master_update),),
+        audit=_audit_bank_master_update, impact=MASTER_DATA_IMPACT,
+    )
 
 
 @register(UpdateBankAccount)
 class UpdateBankAccountHandler(CommandHandler):
     def handle(self, cmd: UpdateBankAccount, db: Any) -> Any:
         data = cmd.data
-        bank_account = db.query(BankAccount).filter(
-            BankAccount.id == cmd.bank_account_id,
-            BankAccount.account_id == cmd.account_id,
-        ).first()
-        if not bank_account:
-            raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                                data={"bank_account_id": cmd.bank_account_id})
+        _validate_bank_master_update(cmd, db)
+        bank_account = _owned_bank_master(cmd, db)
 
         if data.bank_name is not None:
             bank_account.bank_name = data.bank_name
@@ -142,8 +177,6 @@ class UpdateBankAccountHandler(CommandHandler):
             bank_account.description = data.description
 
         db.flush()
-        log_op(db, cmd.account_id, "update", "bank_account", bank_account.id,
-               f"更新银行账户: {bank_account.bank_name}", operator=cmd.operator)
 
         db.refresh(bank_account)
         return BankAccountOut.model_validate(bank_account)
@@ -153,66 +186,146 @@ class UpdateBankAccountHandler(CommandHandler):
 class DeleteBankAccount(Command):
     business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     bank_account_id: int = 0
+    contract = CommandContract(
+        validation=(ValidationCheck("historical_bank_account_removability",
+                                    lambda cmd, db: _validate_bank_master_delete(cmd, db)),),
+        audit=_audit_bank_master_delete, impact=MASTER_DATA_IMPACT,
+    )
+
+
+@reads(BankAccount.balance_l4)  # 附加否定守卫：不计算、不回写余额
+def _validate_bank_master_delete(cmd, db):
+    import models as _models
+    from models_bank import BankReconciliation, BankStatement
+    from uow import begin_immediate
+
+    # 来源核查与物理删除在同一个写事务，拒绝检查后新增业务引用。
+    begin_immediate(db)
+    bank_account = db.query(BankAccount).filter(
+        BankAccount.id == cmd.bank_account_id,
+        BankAccount.account_id == cmd.account_id,
+    ).first()
+    if not bank_account:
+        raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
+                            data={"bank_account_id": cmd.bank_account_id})
+
+    transactions_count = db.query(BankTransaction).filter(
+        BankTransaction.bank_account_id == cmd.bank_account_id
+    ).count()
+    payments_count = db.query(_models.Payment).filter(
+        _models.Payment.bank_account_id == cmd.bank_account_id
+    ).count()
+    receipts_count = db.query(_models.Receipt).filter(
+        _models.Receipt.bank_account_id == cmd.bank_account_id
+    ).count()
+
+    if transactions_count + payments_count + receipts_count > 0:
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": f"该银行账户存在关联的银行流水({transactions_count})、付款({payments_count})、收款({receipts_count})记录，无法删除"},
+            ai_instruction="STOP_RETRYING. 该银行账户已有业务历史，保留原记录，不要先清理流水或单据再删除。"
+        )
+
+    # 即使账面为零，对账原件、调节历史或偿还记录仍是该账户的来源。
+    # 按银行账户主键查全部引用；历史错属亦拒删，不披露他账明细。
+    evidence_models = (_models.PersonalAdvanceRepayment, _models.OpeningBalanceBankAllocation, BankStatement, BankReconciliation)
+    if any(db.query(model.id).filter(model.bank_account_id == bank_account.id).first() is not None
+           for model in evidence_models):
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": "该银行账户存在对账或偿还历史依据，无法删除"},
+            ai_instruction="STOP_RETRYING. 保留历史来源及银行账户；如需更正，请核对原始依据。"
+        )
+
+    # 既有期初口径将银行余额归于首户，但未记录逐户 opening_id。
+    # 首户无流水也可能承载期初；不能把当前零余额当作未曾承接历史
+    # 期初的证据。对无法排除的历史归属应保留、不能猜测。
+    first_id = db.query(BankAccount.id).filter(
+        BankAccount.account_id == cmd.account_id,
+    ).order_by(BankAccount.id.asc()).first()
+    if first_id is not None and first_id[0] == bank_account.id:
+        openings = db.query(_models.OpeningBalance).filter(
+            _models.OpeningBalance.account_id == cmd.account_id,
+            _models.OpeningBalance.bank_balance_l1 != 0,
+        ).all()
+        from services.opening_bank_allocations import ALLOCATED, PENDING, read_allocations
+        # 只有具有可信分户来源/明确待分配状态的新期初，才可排除该无引用空户。
+        # 旧NULL保留既有历史风险守卫，不能猜分户。
+        ambiguous = []
+        for ob in openings:
+            allocations = read_allocations(db, ob)
+            if ob.bank_allocation_status == ALLOCATED and allocations:
+                continue
+            if ob.bank_allocation_status == PENDING and not allocations:
+                continue
+            ambiguous.append(ob)
+        if any(ob.is_reversed is not True
+               or bank_account.created_at is None
+               or ob.updated_at is None
+               or bank_account.created_at <= ob.updated_at
+               for ob in ambiguous):
+            raise BusinessError(
+                code=ErrorCode.DUPLICATE_ENTRY,
+                data={"details": "该首个银行账户承载或可能承载既有银行期初余额历史，无法删除"},
+                ai_instruction="STOP_RETRYING. 核对账本期初余额及逐户来源；通过正式期初更正处理，不删除历史账户。"
+            )
+
+
+    # 独立保护有缺失来源的非零/未知派生余额，不以它替代上述历史检查。
+    if bank_account.balance_l4 is None or _d(bank_account.balance_l4) != 0:
+        raise BusinessError(
+            code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": "该银行账户余额非零或余额未知，无法删除"},
+            ai_instruction="STOP_RETRYING. 先核对银行余额来源和总账；不通过删除记录消除余额。"
+        )
+
+    return bank_account
 
 
 @register(DeleteBankAccount)
 class DeleteBankAccountHandler(CommandHandler):
     def handle(self, cmd: DeleteBankAccount, db: Any) -> Any:
-        import models as _models
-
-        bank_account = db.query(BankAccount).filter(
-            BankAccount.id == cmd.bank_account_id,
-            BankAccount.account_id == cmd.account_id,
-        ).first()
-        if not bank_account:
-            raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                                data={"bank_account_id": cmd.bank_account_id})
-
-        transactions_count = db.query(BankTransaction).filter(
-            BankTransaction.bank_account_id == cmd.bank_account_id
-        ).count()
-        payments_count = db.query(_models.Payment).filter(
-            _models.Payment.bank_account_id == cmd.bank_account_id
-        ).count()
-        receipts_count = db.query(_models.Receipt).filter(
-            _models.Receipt.bank_account_id == cmd.bank_account_id
-        ).count()
-
-        if transactions_count + payments_count + receipts_count > 0:
-            raise BusinessError(
-                code=ErrorCode.DUPLICATE_ENTRY,
-                data={"details": f"该银行账户存在关联的银行流水({transactions_count})、付款({payments_count})、收款({receipts_count})记录，无法删除"},
-                ai_instruction="STOP_RETRYING. 该银行账户有关联数据，无法删除。如需删除，请先清理关联的银行流水、付款、收款记录。"
-            )
-
-        log_op(db, cmd.account_id, "delete", "bank_account", bank_account.id,
-               f"删除银行账户: {bank_account.bank_name}", operator=cmd.operator)
+        bank_account = _validate_bank_master_delete(cmd, db)
         db.delete(bank_account)
         db.flush()
         return {"message": "银行账户已删除"}
-
 
 # ═══════════════════════════════════════════════════════════
 # BankTransaction Commands
 # ═══════════════════════════════════════════════════════════
 
+def _validate_bank_registration(cmd, db):
+    if cmd.data is None:
+        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "data", "field_label": "实际银行回单事实"})
+    BankEngine(db, cmd.account_id).require_account(cmd.data.bank_account_id, lock=True)
+    resolve_bank_slip(db, cmd.account_id, cmd.data)
+
+
+def _audit_bank_registration(cmd, db, result):
+    return (AuditRecord("create", "bank_transaction", result.id,
+                        f"录入银行流水: {result.transaction_type} {result.amount}"),)
+
+
+def _audit_bank_registration_replay(cmd, db, result):
+    return (AuditRecord("create", "bank_transaction", result.id,
+                        f"银行流水 #{result.id} 幂等重放：同请求号已落流水，返回首次结果，未重复落库"),)
+
+
 @dataclass
 class CreateBankTransaction(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不动拦截面
+    business_date_field = "data.transaction_date"  # 手录流水改变账内银行余额；对账原件导入另走 ImportBankStatement
     data: Optional[BankTransactionCreate] = None
 
     contract = CommandContract(
-        validation_waiver=(
-            "流水入参的合法性（账户归属、日期、金额）由 BankEngine.record_transaction "
-            "在写入时统一判定，重复一次会多查一遍账户；迁移方向是把引擎里的账户归属"
-            "校验提成具名步骤。"),
+        impact=BANK_REGISTRATION_IMPACT,
+        validation=(ValidationCheck("owned_bank_registration", _validate_bank_registration),),
         idempotency=IdempotencyDecl(
             key="data.client_request_id_l1",
             source="银行流水输入契约的 client_request_id_l1：同账本同号只落一笔，"
                    "同号换内容按重复提交拒绝"),
-        audit_waiver=(
-            "本批只立契约与幂等；流水的 log_op 仍在 handler 与重放装配里，"
-            "文案迁移随审计一族另批进行。"),
+        audit=_audit_bank_registration,
+        replay_audit=_audit_bank_registration_replay,
     )
 
     def replay_if_already_applied(self, db: Any) -> Any:
@@ -297,13 +410,10 @@ def resolve_bank_slip(db: Any, account_id: int, data: BankTransactionCreate):
 
 def _replay_bank_txn(db: Any, account_id: int, data: Optional[BankTransactionCreate],
                      operator: str = "") -> Any:
-    """预演与正式共用同一组核验，只有正式重放才写原有审计记录。"""
+    """只读原次回执；统一 dispatcher 负责正式重放的审计。"""
     existing = resolve_bank_slip(db, account_id, data) if data is not None else None
     if existing is None:
         return None
-    log_op(db, account_id, "create", "bank_transaction", existing.id,
-           f"银行流水 #{existing.id} 幂等重放：同请求号已落流水，返回首次结果，未重复落库",
-           operator=operator)
     # 重放响应与首次创建走同一个读侧装配入口（#333）：余额四字段不在 ORM 行上，
     # 直接 model_validate 行对象会缺 balance_after/balance_status 等必填字段；
     # 同键重放也必须与首次创建逐字节一致（同幂等键两次响应相同）。
@@ -337,17 +447,38 @@ class CreateBankTransactionHandler(CommandHandler):
             client_request_id_l1=(data.client_request_id_l1 or "").strip() or None,
         )
 
-        log_op(db, cmd.account_id, "create", "bank_transaction", transaction.id,
-               f"录入银行流水: {data.transaction_type} {transaction.amount_l1}", operator=cmd.operator)
 
         db.refresh(transaction)
         return BankTransactionOut.model_validate(
             transaction_payload(db, cmd.account_id, transaction))
 
 
+def _recognition_date(cmd, db):
+    tx, _, existing_move = RecognizeBankTransactionHandler.resolve(cmd, db, lock=False)
+    # 已确认的原凭证重读并不重新过账，即使之后月结也可读取。
+    return tx.transaction_date_l1 if existing_move is None else None
+
+
+def _validate_recognized_bank_source(cmd, db):
+    RecognizeBankTransactionHandler.resolve(cmd, db, lock=True)
+
+
+def _audit_bank_recognition(cmd, db, result):
+    data = result["data"]
+    detail = result["summary"]
+    if data["basis"]:
+        detail += f"；依据: {data['basis']}"
+    if data["note"]:
+        detail += f"；说明: {data['note']}"
+    return (AuditRecord("create", EntityType.BANK_FEE_ENTRY.value, data["move_id"], detail,
+                        business_source={"model": EntityType.BANK_ENTRY.value,
+                                         "source_id": data["bank_transaction_id"]}),)
+
+
 @dataclass
 class RecognizeBankTransaction(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _recognition_date
+    period_closed_action = "确认银行流水凭证"
     """确认已有银行流水的业务性质并生成利息/手续费凭证。
 
     流水是已发生的银行事实：只补总账侧凭证（post_bank_fee_journal），不新建流水、
@@ -359,6 +490,12 @@ class RecognizeBankTransaction(Command):
     """
     bank_transaction_id: int = 0
     data: Optional[BankTransactionRecognize] = None
+
+    contract = CommandContract(
+        validation=(ValidationCheck("canonical_bank_source", _validate_recognized_bank_source),),
+        audit=_audit_bank_recognition,
+        impact=BANK_POSTING_IMPACT,
+    )
 
 
 @register(RecognizeBankTransaction)
@@ -378,34 +515,13 @@ class RecognizeBankTransactionHandler(CommandHandler):
                       "valid_values_text": legal_values_text(BANK_ENTRY_KIND_VALUES)},
             )
 
-        query = db.query(BankTransaction).filter(
-            BankTransaction.id == cmd.bank_transaction_id,
-            BankTransaction.account_id == cmd.account_id,
-        )
-        if lock:
-            query = query.with_for_update()
-        tx = query.first()
+        tx = get_bank_transaction(db, cmd.account_id, cmd.bank_transaction_id, lock=lock)
         if not tx:
             raise BusinessError(
                 code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
                 data={"bank_transaction_id": cmd.bank_transaction_id},
             )
-
-        if tx.is_reversed:
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_REVERSED,
-                data={"bank_transaction_id": tx.id},
-            )
-        # 冲红以「存在指向本流水的镜像行」复核（reversal_ops 同口径，宁可多拒）
-        if db.query(BankTransaction.id).filter(
-            BankTransaction.account_id == cmd.account_id,
-            BankTransaction.source_type == EntityType.REVERSAL.value,
-            BankTransaction.source_id == tx.id,
-        ).first():
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_REVERSED,
-                data={"bank_transaction_id": tx.id},
-            )
+        authority = require_bank_source_status(db, tx, {"unclaimed", "bank_entry"})
 
         # 方向一致性：利息收入只配流入、手续费只配流出（金额/方向从流水读取，不可倒选）
         is_interest = kind == BankEntryKind.INTEREST_INCOME
@@ -421,22 +537,6 @@ class RecognizeBankTransactionHandler(CommandHandler):
                 },
             )
 
-        if tx.source_type is not None:
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_ALREADY_LINKED,
-                data={"bank_transaction_id": tx.id},
-            )
-        # 待分配偿还不写流水来源两列（流水行不可 UPDATE），按「存在未冲销偿还关联」单查
-        if db.query(_models.PersonalAdvanceRepayment.id).filter(
-            _models.PersonalAdvanceRepayment.account_id == cmd.account_id,
-            _models.PersonalAdvanceRepayment.bank_transaction_id == tx.id,
-            _models.PersonalAdvanceRepayment.is_reversed == False,
-        ).first():
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_ALREADY_LINKED,
-                data={"bank_transaction_id": tx.id},
-            )
-
         bank_account = db.query(_models.BankAccount).filter(
             _models.BankAccount.id == tx.bank_account_id,
             _models.BankAccount.account_id == cmd.account_id,
@@ -448,11 +548,10 @@ class RecognizeBankTransactionHandler(CommandHandler):
             )
 
         # 同键已有正向凭证（recognize 重复请求 / CreateBankEntry 已落凭证）→ 幂等返回
-        existing_move = db.query(AccountMove).filter(
-            AccountMove.source_type == EntityType.BANK_ENTRY.value,
-            AccountMove.source_id == tx.id,
-            AccountMove.is_reversal == False,
-        ).first()
+        existing_move = original_bank_move(db, tx)
+        if ((authority["status"] == "bank_entry") != (existing_move is not None)
+                or (existing_move is not None and authority["voucher_id"] != existing_move.id)):
+            reject_linked(tx)
 
         return tx, bank_account, existing_move
 
@@ -466,10 +565,12 @@ class RecognizeBankTransactionHandler(CommandHandler):
 
         # 只生成凭证：不得再调 BankEngine.record_transaction（会重复增加银行收支）。
         # post_journal 内置同键幂等（已有正向凭证直接返回），唯一索引兜并发窗口。
-        move = post_bank_fee_journal(
-            db, cmd.account_id, amount, direction, move_date,
-            EntityType.BANK_ENTRY.value, tx.id,
-        )
+        move = existing_move
+        if move is None:
+            move = post_bank_fee_journal(
+                db, cmd.account_id, amount, direction, move_date,
+                EntityType.BANK_ENTRY.value, tx.id,
+            )
 
         kind_label = "利息收入" if is_interest else "手续费"
         summary = f"银行流水 #{tx.id} 已确认{kind_label}并生成凭证 {move.name}"
@@ -477,13 +578,6 @@ class RecognizeBankTransactionHandler(CommandHandler):
             summary += "（幂等返回原凭证，未重复记账）"
         basis = cmd.data.basis if cmd.data else ""
         note = cmd.data.note if cmd.data else ""
-        audit_summary = summary
-        if basis:
-            audit_summary += f"；依据: {basis}"
-        if note:
-            audit_summary += f"；说明: {note}"
-        log_op(db, cmd.account_id, "create", EntityType.BANK_FEE_ENTRY.value, move.id,
-               audit_summary, operator=cmd.operator)
 
         return OperationResult(
             operation=OperationType.CREATE,
@@ -512,6 +606,27 @@ class RecognizeBankTransactionHandler(CommandHandler):
 # Bank Entry Commands（利息收入 / 手续费）
 # ═══════════════════════════════════════════════════════════
 
+def _validate_new_bank_entry(cmd, db):
+    if cmd.entry_type not in BANK_ENTRY_KIND_VALUES:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"无效 entry_type: {cmd.entry_type}，仅支持 interest_income / bank_fee"},
+        )
+    if cmd.bank_account_id is None:
+        raise BusinessError(
+            code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+            data={"field": "bank_account_id", "field_label": "实际银行账户"},
+            ai_instruction="STOP_RETRYING. 先核对原回单，不自动选取首户或记作现金。",
+        )
+    BankEngine(db, cmd.account_id).require_account(cmd.bank_account_id, lock=True)
+
+
+def _audit_new_bank_entry(cmd, db, result):
+    label = "利息收入" if cmd.entry_type == BankEntryKind.INTEREST_INCOME else "手续费"
+    return (AuditRecord("create", EntityType.BANK_ENTRY.value, result["entity_id"],
+                        f"{label}: {cmd.amount}", business_source={"model": EntityType.BANK_ENTRY.value}),)
+
+
 @dataclass
 class CreateBankEntry(Command):
     business_date_field = "transaction_date"
@@ -520,6 +635,12 @@ class CreateBankEntry(Command):
     transaction_date: str = ""     # YYYY-MM-DD
     description: str = ""
     bank_account_id: Optional[int] = None  # Must be explicitly provided for a new bank entry.
+
+    contract = CommandContract(
+        validation=(ValidationCheck("explicit_bank_entry_source", _validate_new_bank_entry),),
+        audit=_audit_new_bank_entry,
+        impact=BANK_POSTING_IMPACT,
+    )
 
 
 @register(CreateBankEntry)
@@ -563,8 +684,6 @@ class CreateBankEntryHandler(CommandHandler):
         )
 
         entry_label = "利息收入" if cmd.entry_type == "interest_income" else "手续费"
-        log_op(db, cmd.account_id, "create", EntityType.BANK_ENTRY.value, tx.id,
-               f"{entry_label}: {cmd.amount}", operator=cmd.operator)
 
         changes = {"cash": {"amount": f"+{cmd.amount}" if direction == "in" else f"-{cmd.amount}"}}
 
@@ -615,11 +734,20 @@ def _require_classifiable_transaction(cmd, db) -> None:
             code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
             data={"bank_transaction_id": cmd.bank_transaction_id},
         )
-    if tx.is_reversed:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "已冲红的流水不再接受分类认领"},
-        )
+    require_bank_source_status(db, tx, {"unclaimed", "bank_entry", "linked_document", "unallocated_repayment"})
+
+
+def _classification_date(cmd, db):
+    tx = get_bank_transaction(db, cmd.account_id, cmd.bank_transaction_id)
+    if tx is None:
+        return None
+    if isinstance(cmd, ClassifyBankTransaction):
+        active = db.query(BankTransactionClassification).filter_by(
+            account_id=cmd.account_id, bank_transaction_id=tx.id,
+            cash_flow_item_code_l1=_classify_item_code(cmd), basis_l1=(cmd.data.basis or "").strip(), is_active=True).first()
+        if active is not None:
+            return None  # no change when claiming the very same code again
+    return tx.transaction_date_l1
 
 
 @dataclass
@@ -634,11 +762,17 @@ class ClassifyBankTransaction(Command):
     有不可变触发器保护；「归哪一行」是判断不是事实，需要能改判并留审计轨迹。
     同一笔流水同时只有一条有效认领，改判时旧行置失效（不删，留痕）。
     """
-    business_date_field = NO_BUSINESS_DATE
+    business_date_field = _classification_date
+    period_closed_action = "修改现金流量分类"
     bank_transaction_id: int = 0
     data: Optional[BankTransactionClassify] = None
 
+    def replay_if_already_applied(self, db):
+        return replay_claim(self, db)
+
     contract = CommandContract(
+        idempotency=IdempotencyDecl(key="bank_transaction_id", source="实际当前流水分类代码与原依据完全相同"),
+        impact=BANK_CLASSIFICATION_IMPACT,
         validation=(
             ValidationCheck("cash_flow_item_code_legal", _require_legal_cash_flow_item),
             ValidationCheck("target_exists_and_not_reversed",
@@ -674,15 +808,6 @@ class ClassifyBankTransactionHandler(CommandHandler):
             BankTransactionClassification.is_active == True,  # noqa: E712  SQL 布尔列
         ).all()
         for old in previous:
-            if old.cash_flow_item_code_l1 == code:
-                # 重复认领同一行：幂等返回，不产生第二条记录
-                return OperationResult(
-                    operation=OperationType.UPDATE,
-                    entity_type=EntityType.BANK_ENTRY,
-                    entity_id=tx.id,
-                    summary=f"该流水已认领为 {code}，无需重复认领",
-                    ai_hint="分类未变化。",
-                    changes={}, data={"cash_flow_item_code": code}, success=True).to_dict()
             old.is_active = False
             old.revoked_at = datetime.now()
             old.revoked_reason = f"改判为 {code}"
@@ -705,7 +830,7 @@ class ClassifyBankTransactionHandler(CommandHandler):
             summary=f"已认领为现金流量表 {code}",
             ai_hint="分类已生效，该流水从此有明确依据，不再出现在待确认清单。",
             changes={"cash_flow_item_code": code},
-            data={"cash_flow_item_code": code}, success=True).to_dict()
+            data={"cash_flow_item_code": code, "classification_id": claim.id}, success=True).to_dict()
 
 
 def _load_active_classification(db: Any, account_id: int, tx_id: int):
@@ -724,6 +849,7 @@ def _require_active_classification(cmd, db) -> None:
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": "该流水当前没有生效的分类认领，无需撤销"},
         )
+    _require_classifiable_transaction(cmd, db)
 
 
 @dataclass
@@ -733,11 +859,13 @@ class RevokeBankTransactionClassification(Command):
     撤销不删记录（留痕），只是把有效标记置假并记原因。撤销后该流水若没有
     其他明确依据，会重新出现在待确认清单里。
     """
-    business_date_field = NO_BUSINESS_DATE
+    business_date_field = _classification_date
+    period_closed_action = "撤销现金流量分类"
     bank_transaction_id: int = 0
     reason: str = ""
 
     contract = CommandContract(
+        impact=BANK_CLASSIFICATION_IMPACT,
         validation=(
             ValidationCheck("active_claim_exists", _require_active_classification),
         ),
@@ -771,4 +899,4 @@ class RevokeBankTransactionClassificationHandler(CommandHandler):
             entity_id=cmd.bank_transaction_id,
             summary="已撤销分类认领",
             ai_hint="该流水重新回到待确认，需要重新认领才会进报表。",
-            changes={}, data={}, success=True).to_dict()
+            changes={}, data={"classification_id": claim.id}, success=True).to_dict()

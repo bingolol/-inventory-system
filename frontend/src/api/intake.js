@@ -5,17 +5,17 @@ export const INTAKE_CHANGED_EVENT = 'intake-changed'
 const notifyIntakeChanged = () => window.dispatchEvent(new CustomEvent(INTAKE_CHANGED_EVENT))
 const withNotify = (promise) => promise.then((value) => { notifyIntakeChanged(); return value })
 
-export const listIntakes = (params) => api.get('/intakes', { params })
-export const uploadIntake = (formData) => withNotify(api.post('/intakes/upload', formData))
-export const updateIntake = (id, data) => withNotify(api.patch(`/intakes/${id}`, data))
-export const updateIntakeNotes = (id, data) => withNotify(api.patch(`/intakes/${id}/notes`, data))
-export const extractIntake = (id) => withNotify(api.post(`/intakes/${id}/extract`))
-export const deleteIntake = (id) => withNotify(api.delete(`/intakes/${id}`))
-export const fetchIntakeFile = (id) => api.get(`/intakes/${id}/file`, { responseType: 'blob' })
-export const getBusiness = (id) => api.get(`/intakes/${id}/business`)
-export const saveBusinessFacts = (id, data) => withNotify(api.patch(`/intakes/${id}/business/facts`, data))
-export const previewBusiness = (id) => api.post(`/intakes/${id}/business/preview`)
-export const executeBusiness = (id, previewToken) => withNotify(api.post(`/intakes/${id}/business/execute`, { preview_token: previewToken }))
+export const listIntakes = (params,scope) => api.get('/intakes', {...scope,params})
+export const uploadIntake = (formData,scope) => withNotify(api.post('/intakes/upload',formData,scope))
+export const updateIntake = (id,data,scope) => withNotify(api.patch(`/intakes/${id}`,data,scope))
+export const updateIntakeNotes = (id,data,scope) => withNotify(api.patch(`/intakes/${id}/notes`,data,scope))
+export const extractIntake = (id,scope) => withNotify(api.post(`/intakes/${id}/extract`,null,scope))
+export const deleteIntake = (id,scope) => withNotify(api.delete(`/intakes/${id}`,scope))
+export const fetchIntakeFile = (id, scope) => api.get(`/intakes/${id}/file`, { ...scope, responseType: 'blob' })
+export const getBusiness = (id,scope) => api.get(`/intakes/${id}/business`,scope)
+export const saveBusinessFacts = (id,data,scope) => withNotify(api.patch(`/intakes/${id}/business/facts`,data,scope))
+export const previewBusiness = (id,scope) => api.post(`/intakes/${id}/business/preview`,null,scope)
+export const executeBusiness = (id,previewToken,scope) => withNotify(api.post(`/intakes/${id}/business/execute`,{preview_token:previewToken},scope))
 export default {
   listIntakes,
   uploadIntake,

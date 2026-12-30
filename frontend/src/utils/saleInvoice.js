@@ -22,7 +22,7 @@ const toNum = (result) => ({
   amount_with_tax: Number(result.amount_with_tax),
 })
 
-async function buildAmounts(form, items) {
+async function buildAmounts(form, items,scope) {
   const rawRate = form.tax_rate
   const hasDefaultRate = rawRate !== null && rawRate !== undefined && rawRate !== '' && Number.isFinite(Number(rawRate))
   const defaultRate = hasDefaultRate ? Number(rawRate) : null
@@ -43,7 +43,7 @@ async function buildAmounts(form, items) {
 
   // 行税额与行含税：批量走后端唯一真相源
   const { results: lineDerived } = await deriveAmounts(
-    prepared.map((p) => ({ mode: '不含税金额', amount_without_tax: p.lineAmount, tax_rate: p.rate }))
+    prepared.map((p) => ({ mode: '不含税金额', amount_without_tax: p.lineAmount, tax_rate: p.rate })),scope
   )
 
   let amountWithoutTax = 0
@@ -67,7 +67,7 @@ async function buildAmounts(form, items) {
   taxAmount = round2(taxAmount)
   const { results: compose } = await deriveAmounts([
     { mode: '含税合成', amount_without_tax: amountWithoutTax, tax_amount: taxAmount },
-  ])
+  ],scope)
   const amountWithTax = Number(compose[0].amount_with_tax)
 
   const rates = [...new Set(invoiceItems.map(it => it.tax_rate))]
@@ -82,8 +82,8 @@ async function buildAmounts(form, items) {
   }
 }
 
-export async function buildSaleInvoicePayload({ form, accountName, items }) {
-  const { summaryRate, amountWithoutTax, taxAmount, amountWithTax, invoiceItems } = await buildAmounts(form, items)
+export async function buildSaleInvoicePayload({ form, accountName, items,scope }) {
+  const { summaryRate, amountWithoutTax, taxAmount, amountWithTax, invoiceItems } = await buildAmounts(form, items,scope)
   return {
     invoice_no: form.invoice_no,
     direction: 'out',
@@ -93,6 +93,7 @@ export async function buildSaleInvoicePayload({ form, accountName, items }) {
     tax_amount: taxAmount,
     tax_rate: summaryRate,
     counterparty_name: form.customer_name,
+    partner_id: form.customer_id,
     seller_name: accountName || '',
     buyer_name: form.customer_name,
     issue_date: form.business_date,
@@ -104,8 +105,8 @@ export async function buildSaleInvoicePayload({ form, accountName, items }) {
   }
 }
 
-export async function buildPurchaseInvoicePayload({ form, accountName, supplierName, items }) {
-  const { summaryRate, amountWithoutTax, taxAmount, amountWithTax, invoiceItems } = await buildAmounts(form, items)
+export async function buildPurchaseInvoicePayload({ form, accountName, supplierName, items,scope }) {
+  const { summaryRate, amountWithoutTax, taxAmount, amountWithTax, invoiceItems } = await buildAmounts(form, items,scope)
   return {
     invoice_no: form.invoice_no,
     direction: 'in',
@@ -115,6 +116,7 @@ export async function buildPurchaseInvoicePayload({ form, accountName, supplierN
     tax_amount: taxAmount,
     tax_rate: summaryRate,
     counterparty_name: supplierName || '',
+    partner_id: form.supplier_id,
     seller_name: supplierName || '',
     buyer_name: accountName || '',
     issue_date: form.business_date,

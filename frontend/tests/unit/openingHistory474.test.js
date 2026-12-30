@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { useAccountStore } from '../../src/stores/account'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 vi.mock('element-plus', () => ({
   ElMessage: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
   ElMessageBox: { alert: vi.fn(), confirm: vi.fn() },
 }))
+vi.mock('../../src/api/bankAccounts', () => ({default:{getBankAccounts:vi.fn()}}))
+
 vi.mock('../../src/api/finance', () => ({
   default: {
     getOpeningBalances: vi.fn(),
@@ -17,6 +20,7 @@ vi.mock('../../src/api/finance', () => ({
 
 import { ElMessageBox } from 'element-plus'
 import financeApi from '../../src/api/finance'
+import bankAccountsApi from '../../src/api/bankAccounts'
 import OpeningBalanceTab from '../../src/components/OpeningBalanceTab.vue'
 import { elTableStub, elTableColumnStub } from '../support/elTableStub'
 
@@ -79,6 +83,7 @@ async function mountTab(rows = [ROW]) {
   financeApi.getOpeningBalances.mockResolvedValue(rows)
   const pinia = createPinia()
   setActivePinia(pinia)
+  const acct=useAccountStore();acct.setAccounts([{id:1,ledger_uid:'a'.repeat(32),lifecycle_state:'active',lifecycle_revision:1}]);acct.setCurrentAccount(1)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -100,6 +105,7 @@ function rowButtons(wrapper) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[{id:1,bank_name:'已明确的合成银行',account_number:'0001'}]})
   ElMessageBox.alert.mockResolvedValue('confirm')
 })
 
@@ -168,6 +174,7 @@ describe('#474 期初历史只读与可追溯更正入口', () => {
     })
     const state = wrapper.vm.$.setupState
     state.form.bank_balance = 200
+    state.formBankItems = [{bank_account_id:1,amount:200}]
     state.form.paid_in_capital = 200
     state.form.date = '2026-01-02'
     await flushPromises()
@@ -175,7 +182,7 @@ describe('#474 期初历史只读与可追溯更正入口', () => {
     await flushPromises()
 
     expect(financeApi.createOpeningBalance).toHaveBeenCalledTimes(1)
-    expect(financeApi.createOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({ force: false }))
+    expect(financeApi.createOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({ force: false }), expect.any(Object))
     expect(financeApi.createOpeningBalance.mock.calls.some(c => c[0]?.force === true)).toBe(false)
     expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     expect(ElMessageBox.alert).toHaveBeenCalledTimes(1)

@@ -4,12 +4,8 @@ from decimal import Decimal
 from typing import List
 
 import models
-from accounting_engine import AccountingEngine
-from crud.orders import get_first_purchase_stock_move
-from engine_finance import FinanceEngine
 from engine_inventory import InventoryEngine
 from errors import BusinessError, ErrorCode
-from domain.line_tax import resolve_line_tax
 from finance_integration import post_journal
 from services.return_allocation import allocate_return
 from services.purchase_pool_guard import ensure_purchase_return_line_can_absorb
@@ -18,7 +14,6 @@ from utils import Q2
 from utils.price import HALF_CENT_THRESHOLD, MONEY_TOLERANCE, with_tax_from, ROUND_HALF_UP
 from operation_result import EntityType
 
-_accounting = AccountingEngine()
 
 
 def _d(value) -> Decimal:
@@ -66,15 +61,15 @@ def _sale_original_cost(db, account_id, order, item):
 
 def _cascade_purchase(db, account_id, operator, invoice, red_invoice, order):
     from services.personal_advance_link import (
-        close_purchase_advance,
         ensure_purchase_advance_can_reverse,
         get_linked_purchase_advance,
     )
     linked_advance = get_linked_purchase_advance(db, account_id, order.id)
     if linked_advance and not linked_advance.is_reversed:
         ensure_purchase_advance_can_reverse(db, account_id, order)
-    finance = FinanceEngine(db, account_id)
-    enable_vat = finance.input_vat_deductible(order)
+    from services.purchase_effective_basis import effective_purchase_basis
+    effective=effective_purchase_basis(db,account_id,order,as_of=red_invoice.booked_date_l1)
+    enable_vat=effective["vat"]
     posting_dt = _dt(red_invoice.booked_date_l1)
     eng = InventoryEngine(db)
     total_cost = Decimal("0")
@@ -126,26 +121,10 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, order):
                 code=ErrorCode.VALIDATION_ERROR,
                 data={"details": f"采购退货行数量必须大于 0: 商品 {red_item.product_id}"},
             )
-        original_move = get_first_purchase_stock_move(
-            db, account_id, order.id, order_item.product_id)
-        original_cost = _accounting.purchase_original_line_cost(
-            movement_cost=(original_move.total_cost_l2 if original_move else None),
-            movement_present=original_move is not None,
-            line_net=order_item.total_price_l1,
-            line_gross=order_item.amount_with_tax_l1,
-            header_gross=order.total_price_l1,
-            line_count=len(order.items),
-            enable_vat_deduction=enable_vat,
-            product_id=order_item.product_id,
-        )
-        original_tax = (abs(resolve_line_tax(
-            original_item.tax_amount_l1,
-            line_count=len(invoice.items),
-            header_tax=invoice.tax_amount_l1,
-            missing_code=ErrorCode.PURCHASE_LINE_TAX_DETAIL_REQUIRED,
-            missing_data={"field": "InvoiceItem.tax_amount_l1",
-                          "product_id": red_item.product_id},
-        )) if enable_vat else Decimal("0"))
+        actual_line=effective["lines"][order_item.product_id]
+        original_move=actual_line["stock"]
+        original_cost=actual_line["cost"]
+        original_tax=actual_line["tax"]
         allocation = allocate_return(
             db,
             account_id=account_id,
@@ -160,12 +139,14 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, order):
             original_cost=original_cost,
             original_tax=original_tax,
             basis={"source": "red_invoice", "red_invoice_no": red_invoice.invoice_no,
-                   "original_invoice_item_id": original_item.id},
+                   "original_invoice_item_id": original_item.id,
+                   "original_move_id":original_move.id if original_move else None,
+                   "supplement_voucher_id":effective["supplement"].id if effective["supplement"] else None},
         )
         cost = allocation.current_cost
         tax = red_tax if enable_vat else Decimal("0")
         gross = with_tax_from(cost, tax)
-        if (gross - red_gross).copy_abs() > MONEY_TOLERANCE:
+        if gross!=red_gross:
             raise BusinessError(
                 code=ErrorCode.RED_INVOICE_AMOUNT_MISMATCH,
                 data={"invoice_no": red_invoice.invoice_no,
@@ -195,6 +176,9 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, order):
 
     if total_gross > 0:
         post_journal(db, account_id, EntityType.PURCHASE_RETURN.value, {
+            # 一次性真实来源：不要默认把材料或个人垫付退货记到商品/供应商应付。
+            "source_account_id": account_id,
+            "original_purchase_id": order.id,
             "partner_id": order.supplier_id or 0,
             "total_with_tax": total_gross.quantize(Q2, rounding=ROUND_HALF_UP),
             "inventory_cost_return": total_cost.quantize(Q2, rounding=ROUND_HALF_UP),
@@ -205,17 +189,7 @@ def _cascade_purchase(db, account_id, operator, invoice, red_invoice, order):
             "date": posting_dt,
         })
     if linked_advance and not linked_advance.is_reversed:
-        from services.red_invoice import red_covers_original
-        if not red_covers_original(db, invoice):
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"采购单 #{order.id} 存在个人垫付明细 {linked_advance.advance_no}，"
-                      f"部分退货的垫付冲减需整单处理：请先冲红偿还记录，再整单冲红采购后重录",
-                      "purchase_order_id": order.id, "advance_id": linked_advance.id},
-                ai_instruction="STOP_RETRYING. 个人垫付采购暂不支持部分退货冲减，请整单冲红后重新录入。",
-            )
-        close_purchase_advance(db, account_id, order)
-        lines.append("个人垫付明细已随采购整单冲红关账")
+        raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"按行红票不能关闭整笔实际垫付，需正式完整原凭证反向或明确责任更正"})
     from services.payable_status import recalculate_payment_status
     recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
     return lines or ["红字采购行无金额"]
@@ -320,6 +294,10 @@ def _cascade_sale(db, account_id, operator, invoice, red_invoice, order):
 
 
 def cascade_red_lines(db, account_id, operator, invoice, red_invoice, order) -> List[str]:
+    from domain.pre_commit_scope import IMPACT_FRAME_KEY
+    frame=db.info.get(IMPACT_FRAME_KEY)
+    if frame is None or frame.plan.command_name!="PostRedInvoiceAdjustment" or frame.cmd.red_invoice_id!=red_invoice.id or frame.cmd.original_invoice_id!=invoice.id:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"按行红票须由实际正式原票反向子命令执行"})
     purchase = invoice.related_order_type == EntityType.PURCHASE_ORDER.value
     cascade = _cascade_purchase if purchase else _cascade_sale
     return cascade(db, account_id, operator, invoice, red_invoice, order)

@@ -1,4 +1,4 @@
-"""不连接数据库、不创建文件的本地实例身份接口。"""
+"""不连接业务数据库、不创建文件的本地实例及恢复身份接口。"""
 
 import hashlib
 import json
@@ -34,14 +34,47 @@ def build_identity(project_root, workspace_root):
 
     project_root 保留在签名里供调用方兼容，但不参与身份计算。
     """
+    workspace_id = workspace_id_for(workspace_root)
+    if __package__:
+        from .workspace_seal import restore_identity_epoch
+    else:
+        from workspace_seal import restore_identity_epoch
+
+    epoch = restore_identity_epoch(Path(workspace_root))
+    if epoch is None:
+        epoch = _owned_test_epoch(Path(workspace_root))
+    if epoch is None:
+        # 旧未迁库只保持可识别，不在读取身份时建库或授予写权。
+        return {"protocol_version": 1, "instance_id": workspace_id, "workspace_id": workspace_id}
+    instance_id = hashlib.sha256(f"{workspace_id}:{epoch}".encode("ascii")).hexdigest()
+    return {"protocol_version": 2, "instance_id": instance_id, "workspace_id": workspace_id,
+            "restore_epoch": epoch}
+
+
+def workspace_id_for(workspace_root) -> str:
+    """工作区位置权威短标识；可用于离线比对，不读取或初始化该工作区。"""
     workspace = os.path.normcase(str(Path(workspace_root).resolve()))
-    workspace_id = hashlib.sha256(workspace.encode("utf-8")).hexdigest()
-    return {
-        "protocol_version": 1,
-        # 实例号与工作区号同源：同一份数据 = 同一个实例，换程序位置不改变身份
-        "instance_id": workspace_id,
-        "workspace_id": workspace_id,
-    }
+    return hashlib.sha256(workspace.encode("utf-8")).hexdigest()
+
+
+def _owned_test_epoch(root: Path) -> str | None:
+    # 测试进程可使用已有的独立工作区所有权标记；生产启动还需真实的控制租约和数据库封印。
+    # 从同一测试清单推导，不把没有标记的旧库或任何用户传入的数字号升级为权限。
+    try:
+        marker = json.loads((root / ".inventory-test-workspace.json").read_text(encoding="utf-8"))
+        run_id = marker.get("run_id")
+        if marker.get("root") != str(root.resolve()) or not isinstance(run_id, str) or not run_id:
+            return None
+    except (OSError, ValueError, AttributeError):
+        return None
+    return hashlib.sha256(("isolated-workspace:" + run_id).encode()).hexdigest()[:32]
+
+
+def get_restore_epoch() -> str:
+    epoch = get_runtime_identity().get("restore_epoch")
+    if not epoch:
+        raise InstanceMismatchError("当前工作区尚未核实恢复代际，不能登录或刷新旧会话。")
+    return epoch
 
 
 def require_matching_identity(expected, response):

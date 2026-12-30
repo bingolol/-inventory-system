@@ -15,11 +15,13 @@ import models
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.confirmation import ConfirmationDecl
 from commands.contract import AuditRecord, CommandContract, ValidationCheck
+from commands.impact_qualification import QUALIFICATION_IMPACT
 from crud.finance.qualification import (
     create_qualification_fact,
     delete_qualification_fact,
     get_qualification_fact,
     update_qualification_fact,
+    require_unsealed_qualification_period,
 )
 from errors import BusinessError, ErrorCode
 from utils.dataclass_compat import dataclass
@@ -43,7 +45,7 @@ _COMPARE_FIELDS = (
     "caliber", "year", "quarter", "employee_count", "total_assets_yuan",
     "industry_restricted", "small_micro_declared", "verify_status",
     "verify_note", "industry_source", "source_file", "source_location",
-    "asset_input_text",
+    "asset_input_text", "asset_input_unit",
 )
 
 
@@ -113,6 +115,20 @@ def _require_fact_exists(cmd, db):
     get_qualification_fact(db, cmd.account_id, cmd.fact_id)
 
 
+def _require_open_qualification_fact(cmd,db):
+    if not isinstance(cmd,CreateQualificationFact):
+        row=get_qualification_fact(db,cmd.account_id,cmd.fact_id)
+        require_unsealed_qualification_period(db,cmd.account_id,row.caliber,row.year,row.quarter)
+    if not isinstance(cmd,DeleteQualificationFact):
+        data=_schema_payload(cmd)
+        require_unsealed_qualification_period(db,cmd.account_id,data.caliber,data.year,data.quarter)
+
+
+def _audit_values(row):
+    return {key:(str(value) if key=='total_assets_yuan' and value is not None else value)
+            for key in _COMPARE_FIELDS for value in (getattr(row,key),)}
+
+
 # ── 新增 ──
 
 @dataclass
@@ -121,10 +137,12 @@ class CreateQualificationFact(Command):
     changes: dict = field(default_factory=dict)
 
     contract = CommandContract(
+        impact=QUALIFICATION_IMPACT,
         validation=(
             ValidationCheck("fact_fields_known", _require_fields_known),
             ValidationCheck("fact_fields_legal", _require_fields_legal),
             ValidationCheck("account_exists", _require_account_exists),
+            ValidationCheck("actual_qualification_period_unsealed", _require_open_qualification_fact),
         ),
         audit=lambda cmd, db, result: (
             AuditRecord(
@@ -164,11 +182,13 @@ class UpdateQualificationFact(Command):
     changes: dict = field(default_factory=dict)
 
     contract = CommandContract(
+        impact=QUALIFICATION_IMPACT,
         validation=(
             ValidationCheck("fact_fields_known", _require_fields_known),
             ValidationCheck("fact_fields_legal", _require_fields_legal),
             ValidationCheck("account_exists", _require_account_exists),
             ValidationCheck("fact_exists", _require_fact_exists),
+            ValidationCheck("actual_qualification_period_unsealed", _require_open_qualification_fact),
         ),
         audit=lambda cmd, db, result: (
             AuditRecord(
@@ -176,6 +196,7 @@ class UpdateQualificationFact(Command):
                 entity_type=LOG_ENTITY_TYPE,
                 entity_id=result["fact_id"],
                 detail=result["audit_detail"],
+                business_source=result["audit_evidence"],
             ),
         ),
     )
@@ -188,6 +209,7 @@ class UpdateQualificationFactHandler(CommandHandler):
         before = get_qualification_fact(db, cmd.account_id, cmd.fact_id)
         old_period = _period_text(before.year, before.quarter)
         old_values = {name: getattr(before, name) for name in _COMPARE_FIELDS}
+        original_evidence=_audit_values(before)
         row = update_qualification_fact(db, cmd.account_id, cmd.fact_id, payload)
         changed = [name for name in _COMPARE_FIELDS
                    if old_values[name] != getattr(row, name)]
@@ -200,6 +222,7 @@ class UpdateQualificationFactHandler(CommandHandler):
             "total_assets_yuan": _yuan(row.total_assets_yuan),
             "asset_input_text": row.asset_input_text,
             "changed_fields": changed,
+            "audit_evidence": {"before":original_evidence,"after":_audit_values(row)},
             # 审计在命令现场组装：口径/年度换了要把旧属期一起记下，
             # 否则事后只看到「更新了某行」，不知道它原来属于哪个期间
             "audit_detail": (
@@ -217,9 +240,11 @@ class DeleteQualificationFact(Command):
     fact_id: int = 0
 
     contract = CommandContract(
+        impact=QUALIFICATION_IMPACT,
         validation=(
             ValidationCheck("account_exists", _require_account_exists),
             ValidationCheck("fact_exists", _require_fact_exists),
+            ValidationCheck("actual_qualification_period_unsealed", _require_open_qualification_fact),
         ),
         # 删行不可逆：AI 发起时必须由人在前端点确认
         confirmation=ConfirmationDecl(
@@ -230,6 +255,7 @@ class DeleteQualificationFact(Command):
                 entity_type=LOG_ENTITY_TYPE,
                 entity_id=result["deleted_fact_id"],
                 detail=result["audit_detail"],
+                business_source=result["audit_evidence"],
             ),
         ),
     )
@@ -243,10 +269,12 @@ class DeleteQualificationFactHandler(CommandHandler):
         detail = (f"删除资格事实行: ID={row.id}, {_period_text(row.year, row.quarter)}, "
                   f"核实状态={row.verify_status}, 员工数={row.employee_count}, "
                   f"资产={row.asset_input_text or row.total_assets_yuan}")
+        original_evidence=_audit_values(row)
         delete_qualification_fact(db, cmd.account_id, cmd.fact_id)
         return {
             "deleted_fact_id": cmd.fact_id,
             "period": _period_text(row.year, row.quarter),
             "verify_status": row.verify_status,
             "audit_detail": detail,
+            "audit_evidence": {"original":original_evidence},
         }

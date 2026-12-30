@@ -282,7 +282,7 @@ def check_as04(db: Session, context: dict) -> List[RuleViolation]:
     if not (account_id and start_date and end_date):
         return violations
 
-    from models_finance import AccountMove, AccountMoveLine, LedgerAccount, Ledger
+    from models_finance import AccountMove, AccountMoveLine, LedgerAccount
     from sqlalchemy import func
     from models import Account, SaleOrder
 
@@ -292,7 +292,8 @@ def check_as04(db: Session, context: dict) -> List[RuleViolation]:
     if not account:
         return violations
 
-    ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
+    from finance_integration import get_existing_ledger
+    ledger = get_existing_ledger(db, account.id)
     if not ledger:
         return violations
 

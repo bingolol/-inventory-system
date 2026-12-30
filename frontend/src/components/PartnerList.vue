@@ -104,8 +104,8 @@ const {
 } = useCrudDialog({
   api: {
     // 重名走「409 提示 + 用户确认后二次提交」，confirm_duplicate_name 由包装层显式传值
-    create: (data) => createPartnerWithConfirm(props.api.create, data, props.partnerLabel),
-    update: (id, data) => props.api.update(id, data)
+    create: (data,config,snapshot) => createPartnerWithConfirm(props.api.create, data, props.partnerLabel,snapshot),
+    update: (id, data,scope) => props.api.update(id, data,scope)
   },
   createEmptyForm: () => ({ name: '', contact: '', phone: '', address: '', notes: '' }),
   rules: { name: [{ required: true, message: '请输入名称', trigger: 'blur' }] },

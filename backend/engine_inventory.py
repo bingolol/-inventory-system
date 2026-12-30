@@ -94,7 +94,7 @@ class InventoryEngine:
                 unit_price: Decimal, source_type: str, source_id: int,
                 operator: str = "user",
                 move_date: datetime = None,
-                force: bool = False) -> dict:
+                force: bool = False, adjustment_identity=None) -> dict:
         """采购入库/调整入库
 
         unit_price 由调用方保证已做价税分离（命令层负责）。
@@ -120,6 +120,7 @@ class InventoryEngine:
         tax_amount = Decimal("0")
 
         existing = self.db.query(models.StockMove).filter(
+            models.StockMove.account_id == account_id,
             models.StockMove.source_type == source_type,
             models.StockMove.source_id == source_id,
             models.StockMove.product_id == product_id,
@@ -153,6 +154,7 @@ class InventoryEngine:
             source_type=source_type,
             source_id=source_id,
             move_date_l1=move_date or self._get_move_date(source_type, source_id),
+            **self._adjustment_identity_fields(source_type,adjustment_identity),
         )
         self.db.add(move)
 
@@ -269,7 +271,7 @@ class InventoryEngine:
     def outbound(self, account_id: int, product_id: int, quantity: int,
                  source_type: str, source_id: int,
                  operator: str = "user",
-                 move_date: datetime = None) -> Decimal:
+                 move_date: datetime = None, adjustment_identity=None) -> Decimal:
         """销售出库/调整出库
 
         1. 校验库存充足
@@ -282,6 +284,7 @@ class InventoryEngine:
             return Decimal("0")
 
         existing = self.db.query(models.StockMove).filter(
+            models.StockMove.account_id == account_id,
             models.StockMove.source_type == source_type,
             models.StockMove.source_id == source_id,
             models.StockMove.product_id == product_id,
@@ -290,7 +293,7 @@ class InventoryEngine:
             return existing.unit_cost_l2
 
         return self._record_outbound(account_id, product_id, quantity,
-                                      source_type, source_id, operator, move_date)
+                                      source_type, source_id, operator, move_date, adjustment_identity)
 
     @writes(StockMove.quantity_l1)
     @writes(StockMove.unit_cost_l2)
@@ -301,12 +304,58 @@ class InventoryEngine:
     def _record_outbound(self, account_id: int, product_id: int, quantity: int,
                          source_type: str, source_id: int,
                          operator: str = "user",
-                         move_date: datetime = None) -> Decimal:
+                         move_date: datetime = None, adjustment_identity=None) -> Decimal:
         """执行出库写操作（无幂等检查，被 outbound / force_outbound 共用）"""
         product = self._get_product(account_id, product_id)
         if not product.track_inventory_l3:
             return Decimal("0")
 
+        inv, unit_cost, out_qty, out_cost, book_value, remaining_qty, cost_basis = self.prepare_outbound_cost(
+            account_id, product, quantity)
+
+        move = models.StockMove(
+            product_id=product_id,
+            account_id=account_id,
+            quantity_l1=-out_qty,
+            unit_cost_l2=unit_cost,
+            total_cost_l2=out_cost,
+            source_type=source_type,
+            source_id=source_id,
+            move_date_l1=move_date or self._get_move_date(source_type, source_id),
+            cost_basis_json=cost_basis,
+            **self._adjustment_identity_fields(source_type,adjustment_identity),
+        )
+        self.db.add(move)
+
+        inv.quantity_l4 -= quantity
+        if remaining_qty == 0:
+            inv.total_value_l4 = Decimal("0.00")
+            inv.average_cost_l4 = Decimal("0")
+        else:
+            inv.total_value_l4 = (book_value - out_cost).quantize(Q2, rounding=ROUND_HALF_UP)
+        self.db.flush()
+
+        # AS-03 库存账面价值一致性校验(Inventory.total_value == Σ StockMove.total_cost)
+        enforce_rules(self.db, ["AS-03"], {"product_id": product_id})
+
+        return unit_cost
+
+    @staticmethod
+    def _adjustment_identity_fields(source_type,identity):
+        if identity is None:
+            return {}
+        if source_type!="inventory_adjustment":
+            raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"盘点原次不能绑定其他库存来源"})
+        key,fingerprint,target,approved=identity
+        return {"adjustment_request_key":key,"adjustment_request_fingerprint":fingerprint,
+                "adjustment_target_quantity":target,"adjustment_approved_requested":approved}
+
+    @reads(Inventory.average_cost_l4)
+    @reads(Inventory.total_value_l4)
+    @reads(Inventory.quantity_l4)
+    def prepare_outbound_cost(self, account_id, product, quantity):
+        """The same cost evidence is read before impact planning and actual outbound."""
+        product_id = product.id
         inv = self.db.query(models.Inventory).filter(
             models.Inventory.account_id == account_id,
             models.Inventory.product_id == product_id,
@@ -358,31 +407,7 @@ class InventoryEngine:
             if out_qty > 0:
                 unit_cost = (out_cost / out_qty).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
 
-        move = models.StockMove(
-            product_id=product_id,
-            account_id=account_id,
-            quantity_l1=-out_qty,
-            unit_cost_l2=unit_cost,
-            total_cost_l2=out_cost,
-            source_type=source_type,
-            source_id=source_id,
-            move_date_l1=move_date or self._get_move_date(source_type, source_id),
-            cost_basis_json=cost_basis,
-        )
-        self.db.add(move)
-
-        inv.quantity_l4 -= quantity
-        if remaining_qty == 0:
-            inv.total_value_l4 = Decimal("0.00")
-            inv.average_cost_l4 = Decimal("0")
-        else:
-            inv.total_value_l4 = (book_value - out_cost).quantize(Q2, rounding=ROUND_HALF_UP)
-        self.db.flush()
-
-        # AS-03 库存账面价值一致性校验(Inventory.total_value == Σ StockMove.total_cost)
-        enforce_rules(self.db, ["AS-03"], {"product_id": product_id})
-
-        return unit_cost
+        return inv, unit_cost, out_qty, out_cost, book_value, remaining_qty, cost_basis
 
     def force_outbound(self, account_id: int, product_id: int, quantity: int,
                        source_type: str, source_id: int,
@@ -460,6 +485,7 @@ class InventoryEngine:
         rev_source_type = f"{source_type}_reversal"
         actual_sid = source_id_override if source_id_override is not None else source_id
         existing = self.db.query(models.StockMove).filter(
+            models.StockMove.account_id == account_id,
             models.StockMove.source_type == rev_source_type,
             models.StockMove.source_id == actual_sid,
             models.StockMove.product_id == product_id,

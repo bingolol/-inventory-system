@@ -48,7 +48,7 @@ import models
 from account_codes import ACCOUNT_NAME_BY_CODE
 from domain.ledger_sign import signed_by_side
 from utils import _d
-from models_finance import Ledger, LedgerAccount, AccountMove, AccountMoveLine
+from models_finance import LedgerAccount, AccountMove, AccountMoveLine
 from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 
@@ -189,7 +189,8 @@ class LedgerSnapshot:
         if not acct:
             raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
-        ledger = db.query(Ledger).filter(Ledger.code == acct.code).first()
+        from finance_integration import get_existing_ledger
+        ledger = get_existing_ledger(db, acct.id)
         self._ledger = ledger
 
         # ── 确定最大日期以加载全部会计数据 ──

@@ -30,7 +30,6 @@ from typing import Dict, List, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import func as sqlfunc
 
-import models
 from models_finance import AccountMove, AccountMoveLine, Ledger, LedgerAccount
 from finance_integration import post_journal, reverse_journal
 from utils import _d, Q2
@@ -72,6 +71,8 @@ class PeriodCloseEngine:
             AccountMove, AccountMoveLine.move_id == AccountMove.id
         ).filter(
             LedgerAccount.ledger_id == ledger.id,
+            AccountMove.ledger_id == ledger.id,
+            AccountMove.state == "posted",
             LedgerAccount.code.like(pattern),
             AccountMove.date_l1 <= close_dt
         ).group_by(LedgerAccount.code).all()
@@ -79,9 +80,8 @@ class PeriodCloseEngine:
 
     def execute(self, account_id: int, period: str, force: bool = False) -> Dict:
         period_start, close_dt = parse_period(period)
-        ledger = self.db.query(Ledger).join(
-            models.Account, Ledger.code == models.Account.code
-        ).filter(models.Account.id == account_id).first()
+        from finance_integration import get_existing_ledger
+        ledger = get_existing_ledger(self.db, account_id)
 
         if not ledger:
             return {"status": "error", "msg": "总账未初始化"}
@@ -109,6 +109,33 @@ class PeriodCloseEngine:
                             period_hash(period, EntityType.PERIOD_CLOSE.value),
                             reversal_date=close_dt, force=True)
 
+        plan=self.prepare_profit(ledger,period)
+        if plan['effects']:
+            effect=plan['effects'][0]
+            post_journal(self.db,account_id,effect['source_type'],effect['source'],force=effect['force'])
+
+        # ── 第 6 步：12月额外 year_close ──
+        year_close_result = None
+        if period_start.month == 12:
+            year_close_result = self._execute_year_close(
+                ledger, account_id, period, close_dt, force
+            )
+
+        # ── 第 7 步：写入期间关闭状态 ──
+        # 没有损益可结转的月份不会生成 period_close 凭证，关闭状态必须由期间表表达；
+        # 不制造零金额凭证，预览与写拦截都从 is_period_closed 读取这条状态。
+        mark_period_closed(self.db, ledger.id, period)
+
+        return {
+            "status": "ok",
+            "period": period,
+            **{key:value for key,value in plan.items() if key!='effects'},
+            "year_close": year_close_result,
+        }
+
+    def prepare_profit(self,ledger,period:str)->dict:
+        """Same balance-to-lines formula, only actual posted rows; no write."""
+        _,close_dt=parse_period(period)
         # ── 第 3 步：取损益科目余额（按子科目分别列出）──
         lines = []
         total_revenue_l1 = Decimal("0")
@@ -154,43 +181,24 @@ class PeriodCloseEngine:
                               "debit": abs(net_profit).quantize(Q2, rounding=ROUND_HALF_UP),
                               "credit": Decimal("0")})
 
-        # ── 第 5 步：过账 period_close ──
-        # 走到这里说明期间未结转过，或旧凭证已被冲红（反月结 / force 重跑）；
-        # 必须 force 重建，否则 post_journal 会把已冲红的旧凭证当幂等命中返回。
-        if lines:
-            post_journal(self.db, account_id, EntityType.PERIOD_CLOSE.value, {
-                "lines": lines,
-                "date": close_dt,
-                "source_model": EntityType.PERIOD_CLOSE.value,
-                "source_id": period_hash(period, EntityType.PERIOD_CLOSE.value),
-            }, force=True)
-            logger.info(f"损益结转 {period}: 收入={total_revenue_l1:.2f} 费用={total_expense:.2f} 净利润={net_profit:.2f}")
-
-        # ── 第 6 步：12月额外 year_close ──
-        year_close_result = None
-        if period_start.month == 12:
-            year_close_result = self._execute_year_close(
-                ledger, account_id, period, close_dt, force
-            )
-
-        # ── 第 7 步：写入期间关闭状态 ──
-        # 没有损益可结转的月份不会生成 period_close 凭证，关闭状态必须由期间表表达；
-        # 不制造零金额凭证，预览与写拦截都从 is_period_closed 读取这条状态。
-        mark_period_closed(self.db, ledger.id, period)
-
-        return {
-            "status": "ok",
-            "period": period,
-            "total_revenue_l1": float(total_revenue_l1),
-            "total_expense": float(total_expense),
-            "net_profit": float(net_profit),
-            "voucher_posted": bool(lines),
-            "year_close": year_close_result,
-        }
+        effects=[{'source_type':EntityType.PERIOD_CLOSE.value,'source':{'lines':lines,'date':close_dt,
+                  'source_model':EntityType.PERIOD_CLOSE.value,'source_id':period_hash(period,EntityType.PERIOD_CLOSE.value)},
+                  'force':True}] if lines else []
+        return {'total_revenue_l1':float(total_revenue_l1),'total_expense':float(total_expense),
+                'net_profit':float(net_profit),'voucher_posted':bool(lines),'effects':effects}
 
     def _execute_year_close(self, ledger: Ledger, account_id: int,
                             period: str, close_dt: datetime,
                             force: bool) -> Dict:
+        plan=self.prepare_year(ledger,period)
+        if plan['effects']:
+            effect=plan['effects'][0]
+            post_journal(self.db,account_id,effect['source_type'],effect['source'],force=effect['force'])
+        return {key:value for key,value in plan.items() if key!='effects'}
+
+    def prepare_year(self,ledger,period:str)->dict:
+        """Same December profit transfer, after actual profit child has posted."""
+        _start,close_dt=parse_period(period)
         # 注意：year_close 的冲红已在 execute() Step 2 中完成（force 模式下）
         # 此处只需读取 4103 余额并过账新的 year_close
         period_start, _ = parse_period(period)
@@ -205,7 +213,7 @@ class PeriodCloseEngine:
         balance_4103 = (c - d).quantize(Q2, rounding=ROUND_HALF_UP)
 
         if balance_4103 == Decimal("0"):
-            return {"status": "skipped", "reason": "4103 余额为 0"}
+            return {"status": "skipped", "reason": "4103 余额为 0","effects":[]}
 
         if balance_4103 > 0:
             year_lines = [
@@ -223,19 +231,10 @@ class PeriodCloseEngine:
                  "credit": bal},
             ]
 
-        effective = effective_close_moves(
-            self.db, ledger.id, period_start.date(),
-            next_month_start(period_start.date()), EntityType.YEAR_CLOSE.value,
-        )
-        post_journal(self.db, account_id, EntityType.YEAR_CLOSE.value, {
-            "lines": year_lines,
-            "date": close_dt,
-            "source_model": EntityType.YEAR_CLOSE.value,
-            "source_id": period_hash(period, EntityType.YEAR_CLOSE.value),
-        }, force=force or not effective)
-
-        logger.info(f"年结 {period}: 4103→4104 结转 {balance_4103:.2f}")
-        return {
-            "status": "ok",
-            "transferred": float(balance_4103),
-        }
+        effective=effective_close_moves(self.db,ledger.id,period_start.date(),
+                                      next_month_start(period_start.date()),EntityType.YEAR_CLOSE.value)
+        if effective:
+            return {'status':'skipped','reason':'年结原券仍有效','effects':[]}
+        return {'status':'ok','transferred':float(balance_4103),'effects':[{'source_type':EntityType.YEAR_CLOSE.value,
+                    'source':{'lines':year_lines,'date':close_dt,'source_model':EntityType.YEAR_CLOSE.value,
+                              'source_id':period_hash(period,EntityType.YEAR_CLOSE.value)},'force':True}]}

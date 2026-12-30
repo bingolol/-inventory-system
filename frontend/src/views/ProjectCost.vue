@@ -81,11 +81,15 @@
       <FlowGuidance title="先找到已过账的垫付单" check>
         建立项目归属，不重复新增付款或成本凭证。没有原始垫付单就先返回核实。
       </FlowGuidance>
+      <el-alert v-if="hardwareCandidateState==='not_initialized'||hardwareCandidateState==='error'"
+      :title="hardwareCandidateNote" type="warning" :closable="false" show-icon />
+      <el-alert v-else-if="hardwareCandidateState==='loading'" title="正在核实已过账垫付单" type="info" :closable="false"/>
+      <el-alert v-else-if="hardwareCandidateState==='ready' && collectableAdvances.length===0" title="已核实暂时没有符合归集条件的垫付单" type="info" :closable="false"/>
       <el-form :model="hardwareForm" :rules="hardwareRules" ref="hardwareFormRef" label-width="0">
         <FormGroup title="选择垫付单" color="warning">
           <FormField label="垫付单" label-width="90px" prop="personal_advance_id">
             <el-select v-model="hardwareForm.personal_advance_id" style="width:100%"
-              placeholder="选择已由个人垫付、借方为生产成本的垫付单" filterable>
+              placeholder="选择已由个人垫付、借方为生产成本的垫付单" :disabled="hardwareCandidateState!=='ready'" filterable>
               <el-option v-for="item in collectableAdvances" :key="item.id"
                 :label="`${item.advance_no}｜${item.advancer_name}｜${formatMoney(item.amount)}`"
                 :value="item.id" :disabled="!item.collectable" />
@@ -117,7 +121,7 @@
       </div>
       <template #footer>
         <el-button @click="hardwareDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="hardwareSubmitting" @click="saveHardware">建立关联</el-button>
+        <el-button type="primary" :loading="hardwareSubmitting" :disabled="hardwareCandidateState!=='ready'||!hardwareSelected?.collectable" @click="saveHardware">建立关联</el-button>
       </template>
     </el-dialog>
 
@@ -308,7 +312,7 @@
 
 <script setup>
 import FlowGuidance from '../components/FlowGuidance.vue'
-import { computed, ref } from 'vue'
+import { computed, ref, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import StatCards from '../components/StatCards.vue'
@@ -325,6 +329,7 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { httpReadResource } from '../composables/readAdapters'
 import { decodePage } from '../composables/readResource'
 import { useAccountStore } from '../stores/account'
+import { useAuthStore } from '../stores/auth'
 import { useEnumsStore } from '../stores/enums'
 
 const enumsStore = useEnumsStore()
@@ -346,7 +351,8 @@ const projects = computed(() => (listResource.status.value === 'success' ? listR
 const loading = computed(() => listResource.status.value === 'loading')
 
 const loadList = async () => {
-  await listResource.reload()
+  const current=await listResource.reload()
+  if(!current&&listResource.status.value!=='error')return false
   if (listResource.status.value === 'error') {
     handleError(listResource.error.value, { defaultMsg: '获取项目列表失败' })
     totals.value = { collected_total: 0, transferred_total: 0, unclosed_total: 0 }
@@ -393,6 +399,17 @@ const hardwareSubmitting = ref(false)
 const hardwareFormRef = ref(null)
 const hardwareTarget = ref(null)
 const collectableAdvances = ref([])
+const hardwareCandidateState=ref('loading'),hardwareCandidateNote=ref('')
+const hardwareAuth=useAuthStore()
+let hardwareReadId=0,alive=true
+onUnmounted(()=>{alive=false;hardwareReadId++})
+const hardwareKey=()=>JSON.stringify([accountStore.currentAccountId,accountStore.currentLedgerUid,
+  accountStore.currentLedgerRevision,accountStore.currentLedgerGrant,accountStore.selectionRevision,accountStore.instanceId,hardwareAuth.sessionRevision])
+const hardwareBinding=()=>({_boundAccountId:accountStore.currentAccountId,_boundLedgerUid:accountStore.currentLedgerUid,
+  _boundLedgerRevision:accountStore.currentLedgerRevision,_boundLedgerGrant:accountStore.currentLedgerGrant,_boundInstanceId:accountStore.instanceId,_boundAuthSession:hardwareAuth.sessionRevision})
+let hardwareScope=null
+const sameHardware=scope=>alive&&scope===hardwareScope&&scope?.key===hardwareKey()&&hardwareDialogVisible.value
+
 const hardwareForm = ref({ personal_advance_id: null, entry_date: '', notes: '' })
 const hardwareRules = {
   personal_advance_id: [{ required: true, message: '请选择要关联的垫付单', trigger: 'change' }],
@@ -409,20 +426,32 @@ const hardwareSelected = computed(() => {
 // 默认说明：只填口径事实，不替用户断言设备台数或供应商（那是待核项）
 const HARDWARE_DEFAULT_NOTES = '设备名称为暂称（「一批」是金额汇总，不代表已核实台数）；日期为暂估记账日；明细、型号、供应商及票据待核'
 
-const loadCollectableAdvances = async () => {
-  try {
-    // 变量名按响应区分：同一文件里多个加载函数都用 data 时，静态读键分析会把
-    // 别处读的键算到这条响应头上（本响应只给 items/total/note，没有 totals）
-    const collectable = await projectsApi.getCollectableAdvances()
-    collectableAdvances.value = collectable?.items || []
-  } catch (e) {
-    handleError(e, { defaultMsg: '获取可关联的垫付单失败' })
-    collectableAdvances.value = []
+const loadCollectableAdvances=async()=>{
+  const run=++hardwareReadId,scope=hardwareScope
+  hardwareCandidateState.value='loading';hardwareCandidateNote.value='';collectableAdvances.value=[]
+  hardwareForm.value.personal_advance_id=null
+  try{
+    const collectable=await projectsApi.getCollectableAdvances(scope.binding)
+    if(run!==hardwareReadId||!sameHardware(scope))return
+    if(collectable?.ledger_state==='not_initialized'){
+      hardwareCandidateState.value='not_initialized'
+      hardwareCandidateNote.value=collectable.note||'总账尚未初始化，垫付候选待核；不能认定没有垫付。'
+    }else if(collectable?.ledger_state==='ready'&&Array.isArray(collectable.items)){
+      hardwareCandidateState.value='ready';collectableAdvances.value=collectable.items
+    }else{
+      hardwareCandidateState.value='error';hardwareCandidateNote.value='没有拿到已核实的总账候选，暂不能建立关联。'
+    }
+  }catch(e){
+    if(run!==hardwareReadId||!sameHardware(scope))return
+    hardwareCandidateState.value='error'
+    hardwareCandidateNote.value='无法核实垫付候选，不能当作没有垫付。请重新打开并读取。'
+    handleError(e,{defaultMsg:'获取可关联的垫付单失败'})
   }
 }
 
 const openHardwareDialog = async (row) => {
   hardwareTarget.value = row
+  hardwareScope={key:hardwareKey(),binding:hardwareBinding()}
   hardwareForm.value = { personal_advance_id: null, entry_date: today(), notes: HARDWARE_DEFAULT_NOTES }
   hardwareFormRef.value?.clearValidate?.()
   hardwareDialogVisible.value = true
@@ -430,9 +459,11 @@ const openHardwareDialog = async (row) => {
 }
 
 const saveHardware = async () => {
+  const scope=hardwareScope
+  if(!sameHardware(scope)||hardwareCandidateState.value!=='ready'||!hardwareSelected.value?.collectable)return
   if (!hardwareTarget.value) { ElMessage.warning('请先选择项目'); return }
   const valid = await hardwareFormRef.value.validate().then(() => true).catch(() => false)
-  if (!valid) return
+  if (!valid||!sameHardware(scope)||!hardwareSelected.value?.collectable) return
   if (hardwareSubmitting.value) return
   hardwareSubmitting.value = true
   try {
@@ -444,7 +475,8 @@ const saveHardware = async () => {
       entry_date: hardwareForm.value.entry_date,
       withholding_tax_amount: '0.00',
       notes: hardwareForm.value.notes,
-    })
+    },scope.binding)
+    if(!sameHardware(scope))return
     ElMessage.success('已建立关联，未新增付款、应付款或第二张生产成本凭证')
     hardwareDialogVisible.value = false
     await loadList()
@@ -452,7 +484,7 @@ const saveHardware = async () => {
       await loadLedger(hardwareTarget.value.id)
     }
   } catch (e) {
-    handleError(e, { defaultMsg: '建立关联失败' })
+    if(sameHardware(scope)){handleError(e, { defaultMsg: '建立关联失败，请核对原单' });await loadCollectableAdvances()}
   } finally { hardwareSubmitting.value = false }
 }
 

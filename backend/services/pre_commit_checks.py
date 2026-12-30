@@ -30,7 +30,6 @@ from models import Inventory
 from models_finance import (
     AccountMove,
     AccountMoveLine,
-    Ledger,
     LedgerAccount,
     PurchaseReturn,
     SaleReturn,
@@ -368,7 +367,8 @@ def _resolve_ledger_id(db: Session, account_id: Optional[int]) -> Optional[int]:
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     if account is None:
         return None
-    ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
+    from finance_integration import get_existing_ledger
+    ledger = get_existing_ledger(db, account.id)
     return ledger.id if ledger is not None else None
 
 
@@ -1052,6 +1052,10 @@ def _check_purchase_returns(db: Session, account_id: Optional[int],
     for ret in returns:
         if ret.status != "posted":
             continue
+        from services.purchase_return_source import resolve_original_purchase_accounts
+        # Exact original source liability (supplier 2202 or evidenced advancer
+        # 2241) instead of one fixed code or sum of unrelated accounts.
+        liability_code, _, _, _ = resolve_original_purchase_accounts(db, account_id, ret.original_order_id)
         allocations = db.query(models.ReturnAllocation).filter(
             models.ReturnAllocation.account_id == account_id,
             models.ReturnAllocation.return_type == EntityType.PURCHASE_RETURN.value,
@@ -1060,6 +1064,11 @@ def _check_purchase_returns(db: Session, account_id: Optional[int],
         expected_qty = defaultdict(lambda: _ZERO)
         expected_cost = defaultdict(lambda: _ZERO)
         for row in allocations:
+            product = db.query(models.Product).filter_by(account_id=account_id, id=row.product_id).one_or_none()
+            if product is not None and product.track_inventory_l3 is False:
+                # Service cost is an expense return, not a physical stock move;
+                # exact expense account and allocation are checked by the JR source guard.
+                continue
             expected_qty[row.product_id] -= to_decimal(row.quantity)
             expected_cost[row.product_id] += to_decimal(row.current_cost)
         moves = db.query(models.StockMove).filter(
@@ -1109,7 +1118,7 @@ def _check_purchase_returns(db: Session, account_id: Optional[int],
             expected_amount = to_decimal(ret.total_with_tax_l1)
             actual_amount = _effective_settlement(
                 db, ledger_id, EntityType.PURCHASE_RETURN.value, ret.id,
-                ACCOUNTS_PAYABLE, "debit",
+                liability_code, "debit",
             )
             _compare_amount(
                 violations, actual=actual_amount, expected=expected_amount,

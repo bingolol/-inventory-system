@@ -2,7 +2,7 @@
 # 所有公共 schema 类从此处导出，确保 from schemas import XXX 向后兼容
 
 from .account import (
-    AccountOut, AccountUpdate, AccountCreate, TaxpayerIdentityCorrectionCreate,
+    AccountOut, AccountUpdate, AccountCreate, TaxpayerIdentityCorrectionCreate, TaxpayerIdentityConfirmCreate,
 )
 
 from .common import (
@@ -55,7 +55,7 @@ from .personal_advance import (
 from .project import ProjectIssueCreate, ProjectCostEntryCreate
 
 from .finance import (
-    OpeningBalanceBase, OpeningBalanceCreate, OpeningBalancePreviewRequest,
+    OpeningBalanceBase, OpeningBalanceCreate, OpeningBalancePreviewRequest, OpeningBankBindRequest,
     OpeningBalanceUpdate, OpeningBalanceOut,
     OpeningInventoryItem,
     FixedAssetBase, FixedAssetCreate, FixedAssetUpdate, FixedAssetOut,
@@ -85,7 +85,7 @@ from .qualification import (
 __all__ = [
     # account
     "AccountOut", "AccountUpdate", "AccountCreate",
-    "TaxpayerIdentityCorrectionCreate",
+    "TaxpayerIdentityCorrectionCreate", "TaxpayerIdentityConfirmCreate",
     # common
     "ReportOverview", "PaginatedResponse", "PersonalSummary", "OperationResultOut",
     # product
@@ -125,7 +125,7 @@ __all__ = [
     "PersonalAdvanceSummary",
     "RepaymentAllocationCreate", "RepaymentAllocationOut",
     # finance
-    "OpeningBalanceBase", "OpeningBalanceCreate", "OpeningBalancePreviewRequest",
+    "OpeningBalanceBase", "OpeningBalanceCreate", "OpeningBalancePreviewRequest", "OpeningBankBindRequest",
     "OpeningBalanceUpdate", "OpeningBalanceOut",
     "OpeningInventoryItem",
     "FixedAssetBase", "FixedAssetCreate", "FixedAssetUpdate", "FixedAssetOut",
@@ -149,3 +149,4 @@ __all__ = [
     "QualificationFactCreate", "QualificationFactUpdate", "QualificationFactOut",
     "QualificationAssessmentOut", "QualificationSourceOut",
 ]
+from .account import AccountLifecycleChange, AccountRetirementRequest  # noqa: F401  对外统一 schema

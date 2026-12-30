@@ -46,7 +46,7 @@ class Test切换落库与留痕:
         account_id = get_account_id()
         result = dispatch(SwitchTaxpayerType(
             account_id=account_id, operator="user",
-            taxpayer_type="general", effective_date="2026-06-17"), db)
+            taxpayer_type="general", effective_date="2026-06-17", basis="合成主管机关身份通知"), db)
         db.commit()
 
         assert result["changed"] is True
@@ -69,7 +69,7 @@ class Test切换落库与留痕:
         before = len(_history(db, account_id))
         result = dispatch(SwitchTaxpayerType(
             account_id=account_id, operator="user",
-            taxpayer_type="small_scale", effective_date="2026-06-17"), db)
+            taxpayer_type="small_scale", effective_date="2026-06-17", basis="合成主管机关身份通知"), db)
         assert result["changed"] is False
         assert len(_history(db, account_id)) == before
 
@@ -81,10 +81,10 @@ class Test切换落库与留痕:
         account_id = get_account_id()
         dispatch(SwitchTaxpayerType(account_id=account_id, operator="user",
                                     taxpayer_type="general",
-                                    effective_date="2026-06-17"), db)
+                                    effective_date="2026-06-17", basis="合成主管机关身份通知"), db)
         dispatch(SwitchTaxpayerType(account_id=account_id, operator="user",
                                     taxpayer_type="small_scale",
-                                    effective_date="2026-11-01"), db)
+                                    effective_date="2026-11-01", basis="合成主管机关身份通知"), db)
         db.commit()
 
         rows = _history(db, account_id)
@@ -102,7 +102,7 @@ class Test已申报期间不许挪:
         with pytest.raises(BusinessError) as failure:
             dispatch(SwitchTaxpayerType(
                 account_id=get_account_id(), operator="user",
-                taxpayer_type="general", effective_date="2026-08-15"), db)
+                taxpayer_type="general", effective_date="2026-08-15", basis="合成主管机关身份通知"), db)
         assert failure.value.code.value == "VALIDATION_ERROR"
         assert "已申报" in failure.value.message
         assert failure.value.data["latest_declared_period_end"] == "2026-09-30"
@@ -119,7 +119,7 @@ class Test已申报期间不许挪:
         with pytest.raises(BusinessError) as failure:
             dispatch(SwitchTaxpayerType(
                 account_id=get_account_id(), operator="user",
-                taxpayer_type="general", effective_date="2026-09-30"), db)
+                taxpayer_type="general", effective_date="2026-09-30", basis="合成主管机关身份通知"), db)
         assert "不晚于已申报属期末日" in failure.value.message
 
     def test_生效日晚于已申报属期允许(self, client, db):
@@ -129,7 +129,7 @@ class Test已申报期间不许挪:
         _declare_vat(client, "2026-Q3")
         result = dispatch(SwitchTaxpayerType(
             account_id=get_account_id(), operator="user",
-            taxpayer_type="general", effective_date="2026-10-01"), db)
+            taxpayer_type="general", effective_date="2026-10-01", basis="合成主管机关身份通知"), db)
         db.commit()
         assert result["changed"] is True
 
@@ -148,9 +148,10 @@ class TestAI切换要人确认:
     def _tools(self):
         from mcp_server import tools
 
-        identity = tools.get_connection_context({})["identity"]
-        tools.set_current_account({"account_id": get_account_id(),
-                                   "instance_id": identity["instance_id"]})
+        context = tools.get_connection_context({})
+        selected = next(row for row in context["accounts"] if row["id"] == get_account_id())
+        tools.set_current_account({"account_id": selected["id"], "ledger_uid": selected["ledger_uid"],
+                                   "instance_id": context["identity"]["instance_id"]})
         return tools
 
     def test_未确认时不改身份(self, client, db):
@@ -159,8 +160,9 @@ class TestAI切换要人确认:
         tools = self._tools()
         with pytest.raises(ConfirmationRequired) as pending:
             tools.switch_taxpayer_type({"taxpayer_type": "general",
-                                        "effective_date": "2026-06-17"})
+                                        "effective_date": "2026-06-17", "basis": "合成主管机关身份通知"})
         assert "一般纳税人" in pending.value.summary or "纳税人身份" in pending.value.summary
+        assert "合成主管机关身份通知" in pending.value.summary
 
         db.rollback()
         before = len(_history(db, get_account_id()))
@@ -168,7 +170,7 @@ class TestAI切换要人确认:
 
         pending_command_store.approve(pending.value.token)
         result = tools.switch_taxpayer_type({
-            "taxpayer_type": "general", "effective_date": "2026-06-17",
+            "taxpayer_type": "general", "effective_date": "2026-06-17", "basis": "合成主管机关身份通知",
             "confirm_token": pending.value.token,
         })
         assert result["ok"] is True
@@ -182,13 +184,26 @@ class TestAI切换要人确认:
         tools = self._tools()
         with pytest.raises(ConfirmationRequired) as pending:
             tools.switch_taxpayer_type({"taxpayer_type": "general",
-                                        "effective_date": "2026-06-17"})
+                                        "effective_date": "2026-06-17", "basis": "合成主管机关身份通知"})
         pending_command_store.approve(pending.value.token)
 
         with pytest.raises(ConfirmationRequired):
             tools.switch_taxpayer_type({"taxpayer_type": "general",
-                                        "effective_date": "2026-11-01",
+                                        "effective_date": "2026-11-01", "basis": "合成主管机关身份通知",
                                         "confirm_token": pending.value.token})
         db.rollback()
         assert all(row.effective_date != date(2026, 11, 1)
                    for row in _history(db, get_account_id()))
+
+
+    def test_审批后换依据不能消费旧批准(self, client, db):
+        from commands.confirmation import ConfirmationRequired, pending_command_store
+        tools = self._tools()
+        with pytest.raises(ConfirmationRequired) as requested:
+            tools.switch_taxpayer_type({"taxpayer_type": "general", "effective_date": "2026-06-17",
+                                        "basis": "合成通知A"})
+        pending_command_store.approve(requested.value.token)
+        with pytest.raises(ConfirmationRequired):
+            tools.switch_taxpayer_type({"taxpayer_type": "general", "effective_date": "2026-06-17",
+                                        "basis": "合成通知B", "confirm_token": requested.value.token})
+        assert all(row.taxpayer_type_l3 != "general" for row in _history(db, get_account_id()))

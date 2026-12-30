@@ -10,7 +10,8 @@ export function lastKnownVersion() {
 
 export function verifyConnection(payload) {
   const identity = payload?.identity
-  if (payload?.status !== 'ok' || identity?.protocol_version !== 1
+  if (payload?.status !== 'ok' || ![1, 2].includes(identity?.protocol_version)
+      || (identity.protocol_version === 2 && !/^[0-9a-f]{32}$/.test(identity.restore_epoch || ''))
     || !/^[a-f0-9]{64}$/.test(identity.instance_id)
     || !/^[a-f0-9]{64}$/.test(identity.workspace_id)) {
     throw new Error('服务没有提供有效实例身份，请检查启动的项目。')

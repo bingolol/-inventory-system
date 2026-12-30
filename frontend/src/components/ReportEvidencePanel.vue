@@ -66,7 +66,7 @@
   </section>
 </template>
 <script setup>
-import { ref, reactive, computed, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch,onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import FormField from './FormField.vue'
 import ReportEvidenceReview from './ReportEvidenceReview.vue'
@@ -75,6 +75,7 @@ import { attachReportEvidence, reviewReportEvidence, declareReportSubmission, re
 import { downloadBlob } from '../api/export'
 import { handleError } from '../utils/errorHandler'
 import { chainItemDetail, chainItemText, chainTone } from '../utils/reportStatus'
+import {createLedgerScope} from '../utils/ledgerScope'
 import { useEnumsStore } from '../stores/enums'
 const enumsStore = useEnumsStore()
 const props = defineProps({ version: { type: Object, required: true } })
@@ -85,46 +86,52 @@ const declaration = reactive({ submission_kind: 'financial_report', submitted_on
 const archiveForm = reactive({ storage_location: '', archived_on: '', verification_result: '', note: '' })
 const selected = computed(() => props.version.evidence.find(row => row.id === selectedId.value))
 const statusChain = computed(() => props.version.status_chain || [])
-let alive = true
+let alive=true
+const authority=createLedgerScope(),mountedScope=authority.capture()
+const valid=(id)=>alive&&mountedScope.verified&&authority.same(mountedScope)&&props.version.id===id
+let previewVersion=null
+watch([authority.key,()=>props.version.id],()=>{file.value=null;template.value=null;preview.value=null;previewVersion=null;selectedId.value=null},{flush:'sync'})
 onBeforeUnmount(() => { alive = false })
 const statusText = { no_evidence: '暂无凭证', documents_only: '仅有资料待核对', user_declared: '用户声明已报送，待回执核实', receipt_confirmed: '成功回执已核对', receipt_failed: '失败回执已核对', receipt_conflict: '同日回执结果冲突，须核对实际报送次序', payment_proof_confirmed: '已有缴款证明，须核对是否缴清', payment_failed: '缴款失败凭证已核对' }
 const kindNames = { historical_report: '历史报表', submission_receipt: '报送回执', payment_receipt: '缴款凭证', user_declaration: '用户报送声明', export_file: '导出文件', archive_record: '归档记录' }
 const reviewable = row => ['historical_report', 'submission_receipt', 'payment_receipt'].includes(row.kind)
-async function run(action) {
-  if (busy.value) return
+async function run(action,write=true) {
+  const id=props.version.id
+  if (busy.value||!valid(id)||(write&&!mountedScope.writable)) return
   busy.value = true; error.value = ''
-  try { await action() } catch (e) {
-    if (alive) error.value = handleError(e, { defaultMsg: '资料处理失败，请核对输入后重试' }).message
+  try { await action(id,mountedScope.api) } catch (e) {
+    if (valid(id)) error.value = handleError(e, { defaultMsg: '资料处理失败，请核对输入后重试' }).message
   } finally { if (alive) busy.value = false }
 }
-const upload = () => run(async () => {
-  const result = await attachReportEvidence(props.version.id, kind.value, file.value)
-  if (alive) { selectedId.value = result.id; emit('changed'); ElMessage.success('原件已保存，外部结果仍需核对') }
+const upload = () => run(async (id,scope) => {
+  const result = await attachReportEvidence(id,kind.value,file.value,scope)
+  if (valid(id)) { selectedId.value = result.id; emit('changed'); ElMessage.success('原件已保存，外部结果仍需核对') }
 })
-const review = data => run(async () => {
-  await reviewReportEvidence(data)
-  if (alive) { emit('changed'); ElMessage.success('已追加核对记录，保留旧记录') }
+const review = data => run(async (id,scope) => {
+  await reviewReportEvidence(data,scope)
+  if (valid(id)) { emit('changed'); ElMessage.success('已追加核对记录，保留旧记录') }
 })
-const declare = () => run(async () => {
-  await declareReportSubmission({ version_id: props.version.id, ...declaration })
-  if (alive) { emit('changed'); ElMessage.success('已记录用户声明，尚无成功回执证明') }
+const declare = () => run(async (id,scope) => {
+  await declareReportSubmission({version_id:id,...declaration},scope)
+  if (valid(id)) { emit('changed'); ElMessage.success('已记录用户声明，尚无成功回执证明') }
 })
-const archive = () => run(async () => {
-  await recordReportArchive(props.version.id, { ...archiveForm })
-  if (alive) { emit('changed'); ElMessage.success('已登记归档证据，不改变申报或缴款状态') }
+const archive = () => run(async (id,scope) => {
+  await recordReportArchive(id,{...archiveForm},scope)
+  if (valid(id)) { emit('changed'); ElMessage.success('已登记归档证据，不改变申报或缴款状态') }
 })
-const download = row => run(async () => {
-  const result = await downloadReportEvidence(props.version.id, row.id)
-  if (alive) downloadBlob(result.data, row.filename, '', result.headers['content-disposition'])
-})
-function chooseTemplate(event) { template.value = event.target.files[0] || null; preview.value = null }
-const previewExport = () => run(async () => {
-  const result = await previewVersionExport(props.version.id, template.value)
-  if (alive) preview.value = result
-})
-const exportSaved = () => run(async () => {
-  const result = await exportVersion(props.version.id, template.value, preview.value.fingerprint)
-  if (alive) { downloadBlob(result.data, `财务报表_版本${props.version.id}.xls`, '', result.headers['content-disposition']); emit('changed'); ElMessage.success('文件已回读并关联本版本，尚未报送') }
+const download = row => run(async (id,scope) => {
+  const result = await downloadReportEvidence(id,row.id,scope)
+  if (valid(id)) downloadBlob(result.data, row.filename, '', result.headers['content-disposition'])
+},false)
+function chooseTemplate(event) { template.value = event.target.files[0] || null; preview.value = null;previewVersion=null }
+const previewExport = () => run(async (id,scope) => {
+  const result = await previewVersionExport(id,template.value,scope)
+  if (valid(id)){previewVersion=id;preview.value=result}
+},false)
+const exportSaved = () => run(async (id,scope) => {
+  if(previewVersion!==id||!preview.value?.ready)return
+  const result = await exportVersion(id,template.value,preview.value.fingerprint,scope)
+  if (valid(id)) { downloadBlob(result.data, `财务报表_版本${props.version.id}.xls`, '', result.headers['content-disposition']); emit('changed'); ElMessage.success('文件已回读并关联本版本，尚未报送') }
 })
 </script>
 <style scoped>

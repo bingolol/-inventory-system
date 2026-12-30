@@ -58,6 +58,12 @@ describe('附加税字段适配器', () => {
     })
   })
 
+  it('明确原当前版本、修订事实及实际VAT原件ID进入同一请求，缺省不猜ID',()=>{
+    expect(toSurchargePayload({period:'2026-Q2',expected_current_id:8,revision_reason:'真实更正原因',vat_declaration_id:7,
+      urban_construction_tax:0,education_surcharge:0,local_education_surcharge:0,source_evidence:'真实回执'}))
+      .toMatchObject({expected_current_id:8,revision_reason:'真实更正原因',vat_declaration_id:7,source_evidence:'真实回执',
+        urban_construction_tax_l1:0,education_surcharge_l1:0,local_education_surcharge_l1:0})
+  })
   it('写侧保留空值，让后端显式拒绝，不在前端猜 0', () => {
     expect(toSurchargePayload({
       period: '2026-Q2',

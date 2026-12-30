@@ -33,6 +33,7 @@
         <span class="vat-period">已查询：{{ taxReport.period_start }} ~ {{ taxReport.period_end }}</span>
       </div>
 
+      <p v-if="taxReport.tax_payable_basis" class="vat-period">{{ taxReport.tax_payable_basis }}</p>
       <el-table :data="tableData" style="width:100%" :show-header="false">
         <el-table-column prop="item" label="项目" min-width="300">
           <template #default="scope">

@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ElMessage } from 'element-plus'
 import commonApi from '../api/common'
-import { useAccountStore } from './account'
+import {createLedgerScope} from '../utils/ledgerScope'
 import { decodeEnumsEnvelope, decodeEnumDomain, toReadError } from '../composables/readResource'
 
 /**
@@ -39,7 +39,7 @@ export const useEnumsStore = defineStore('enums', {
     enums: null,  // { values: {...}, labels: {...} }；未加载或解码失败时为 null
     status: ENUMS_LOADING,
     error: null,
-    loadedAccountId: '',  // 记录当前枚举对应的账本ID
+    loadedAccountId: '',  // 实际实例及页面授权 scope
     fetchGeneration: 0
   }),
 
@@ -151,21 +151,21 @@ export const useEnumsStore = defineStore('enums', {
     },
 
     async fetchEnums(force = false) {
-      const accountStore = useAccountStore()
-      const currentId = accountStore.currentAccountId
+      const authority=createLedgerScope(),currentId=authority.key()
       if (!force && this.status === ENUMS_SUCCESS && this.loadedAccountId === currentId) return
       const requestGeneration = ++this.fetchGeneration
       this.status = ENUMS_LOADING
+      this.enums=null
       this.error = null
       try {
         const data = await commonApi.getEnums()
-        if (requestGeneration !== this.fetchGeneration || accountStore.currentAccountId !== currentId) return
+        if (requestGeneration !== this.fetchGeneration || authority.key()!==currentId) return
         // 结构解码：缺 values、域不是数组/字典、标签键集漂移都落错误
         this.enums = decodeEnumsEnvelope(data)
         this.status = ENUMS_SUCCESS
         this.loadedAccountId = currentId
       } catch (e) {
-        if (requestGeneration !== this.fetchGeneration || accountStore.currentAccountId !== currentId) return
+        if (requestGeneration !== this.fetchGeneration || authority.key()!==currentId) return
         this.enums = null
         this.error = toReadError(e, '系统选项')
         this.status = ENUMS_ERROR

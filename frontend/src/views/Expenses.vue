@@ -66,6 +66,9 @@
         <el-table-column prop="description" label="描述" min-width="160">
           <template #default="{ row }">{{ row.description || '-' }}</template>
         </el-table-column>
+        <el-table-column label="附件" width="76" align="center">
+          <template #default="{row}"><RecordAttachmentButton business-type="expense" :record-id="row.id" /></template>
+        </el-table-column>
         <el-table-column label="操作" width="220" align="center">
           <template #default="{ row }">
             <ActionColumn v-if="!row.is_reversed" :actions="[
@@ -113,9 +116,10 @@
             <FormField label="垫付日期"><el-date-picker v-model="expenseForm.advance_date" type="date" value-format="YYYY-MM-DD" style="width:100%" placeholder="默认等于费用日期，须与费用日期同日" /></FormField>
           </template>
           <FormField label="描述"><el-input v-model="expenseForm.description" type="textarea" :rows="2" /></FormField>
+          <FormField label="附件"><DraftAttachmentPicker business-type="expense" :active="dialogVisible" v-model="expenseDraftAttachment" @busy="expenseDraftBusy=$event" /></FormField>
         </FormGroup>
       </el-form>
-      <template #footer><el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" :loading="expenseSubmitting" @click="saveExpense">保存</el-button></template>
+      <template #footer><el-button @click="dialogVisible=false">取消</el-button><el-button type="primary" :loading="expenseSubmitting" :disabled="expenseDraftBusy" @click="saveExpense">保存</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="paymentDialogVisible" title="费用付款" width="460px">
@@ -200,6 +204,11 @@
 
 <script setup>
 import FlowGuidance from '../components/FlowGuidance.vue'
+import RecordAttachmentButton from '../components/RecordAttachmentButton.vue'
+import DraftAttachmentPicker from '../components/DraftAttachmentPicker.vue'
+import {useAttachmentScope} from '../composables/useLedgerBoundBlob'
+import {createLedgerScope} from '../utils/ledgerScope'
+import {bindDraftAfterSave} from '../utils/draftAttachment'
 import { ref, computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
@@ -229,6 +238,7 @@ import RecurringExpenseGaps from '../components/RecurringExpenseGaps.vue'
 
 const enumsStore = useEnumsStore()
 const accountStore = useAccountStore()
+const expenseFormScope=createLedgerScope().capture().api
 // 枚举未就绪时不渲染原始 payment_status（unpaid 等英文），避免列表先返回时闪一下
 const enumsReady = computed(() => enumsStore.loaded && !!enumsStore.enums)
 const years = ref([])
@@ -374,7 +384,8 @@ const expenses = computed(() => (listResource.status.value === 'success' ? listR
 const loading = computed(() => listResource.status.value === 'loading')
 
 const getExpenses = async () => {
-  await listResource.reload()
+  const current=await listResource.reload()
+  if(!current&&listResource.status.value!=='error')return false
   if (listResource.status.value === 'error') {
     handleError(listResource.error.value, { defaultMsg: '获取费用列表失败' })
     pagination.setTotal(0)
@@ -392,7 +403,7 @@ const resetFilter = () => { filterForm.value = { year: '' }; pagination.resetPag
 
 async function createExpenseWithConfirm(data) {
   try {
-    return await expensesApi.createExpense(data)
+    return await expensesApi.createExpense(data, expenseFormScope)
   } catch (e) {
     const error = e?.response?.data?.error
     if (error?.code !== 'EXPENSE_DUPLICATE_SUSPECTED') throw e
@@ -417,8 +428,20 @@ async function createExpenseWithConfirm(data) {
       ...data,
       request_id: newRequestId(),
       confirm_duplicate_expense_id: duplicateId,
-    })
+    }, expenseFormScope)
   }
+}
+
+const expenseDraftAttachment=ref(null)
+const expenseDraftBusy=ref(false)
+const attachmentScope=useAttachmentScope()
+async function createExpenseWithAttachment(payload){
+  const attachment=expenseDraftAttachment.value,current=attachmentScope.capture()
+  const result=await createExpenseWithConfirm(payload)
+  const id=result?.entity_type==='expense'?result.entity_id:null
+  if(attachment)await bindDraftAfterSave(attachment,'expense',id,attachmentScope,current)
+  if(attachmentScope.same(current))expenseDraftAttachment.value=null
+  return result
 }
 
 const {
@@ -431,7 +454,7 @@ const {
   save: saveExpense
 } = useCrudDialog({
   // 费用重复提交的确认出口：409 时让用户看过提示后带 confirm_duplicate_expense_id 重试
-  api: { create: createExpenseWithConfirm },
+  api: { create: createExpenseWithAttachment },
   createEmptyForm: () => ({
     category:'', functional_category:'管理费用', amount:0, expense_date:'', description:'',
     // payment_method / payment_status 自 T4 起必填。公司账户=贷 2202 应付，个人垫付=贷 2241

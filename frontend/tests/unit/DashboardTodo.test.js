@@ -17,7 +17,8 @@ beforeEach(() => {
 function render(props = {}, slots = {}) {
   const pinia = createPinia()
   const store = useAccountStore(pinia)
-  store.setAccounts([{ id: 1, name: '虚构甲' }, { id: 2, name: '虚构乙' }])
+  store.setAccounts([{ id: 1, name: '虚构甲', ledger_uid: 'a'.repeat(32) },
+    { id: 2, name: '虚构乙', ledger_uid: 'b'.repeat(32) }])
   store.setCurrentAccount(1)
   return { store, wrapper: mount(DashboardTodo, { props, slots, global: { plugins: [pinia], directives: { loading: () => {} }, stubs: { 'el-button': { template: '<button><slot /></button>' } } } }) }
 }

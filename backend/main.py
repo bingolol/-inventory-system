@@ -11,7 +11,6 @@ from fastapi import FastAPI, Request, Depends, Header
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -23,7 +22,6 @@ from account_dep import get_operator
 from dependencies import get_user_from_token
 from uow import unit_of_work
 import models, schemas, crud
-from image_utils import BUSINESS_TYPES, ALLOWED_TYPES, MAX_SIZE, generate_filename, save_image_file, delete_old_image
 from enums import ALL_ENUMS, ENUM_LABELS, FIELD_ENUM_ALIASES, UNIT_PRICE_VALID_VALUES_TEXT
 from errors import (
     BusinessError, ErrorCode, ERROR_REGISTRY, ERROR_STATUS_MAP, legal_values_text,
@@ -76,9 +74,6 @@ def _startup():
     import handlers  # noqa: F401  导入即注册事件订阅者
     import commands  # noqa: F401  导入即注册命令注册表
     register_middleware()
-    # ── 审计日志事件监听 ──
-    from utils.audit import register_listeners
-    register_listeners()
     logger.info("进销存管理系统启动完成")
 
 
@@ -94,9 +89,27 @@ def _shutdown():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """FastAPI 生命周期管理（替代 deprecated @app.on_event）"""
-    _startup()
-    yield
-    _shutdown()
+    from contextlib import ExitStack
+    from pathlib import Path
+    from database import configure_runtime_authority
+    from workspace_seal import WorkspaceSealError, acquire_runtime_authority, restore_identity_epoch
+
+    workspace.ensure_workspace()
+    root = Path(workspace.get_workspace_root())
+    with ExitStack() as stack:
+        try:
+            if not workspace.get_test_run_id() or restore_identity_epoch(root) is not None:
+                authority = stack.enter_context(acquire_runtime_authority(root))
+                configure_runtime_authority(authority)
+        except WorkspaceSealError as failure:
+            _record_startup_failure("账务工作区恢复批次未核实，拒绝启动", str(failure))
+            raise
+        app.state.instance_identity.update(get_runtime_identity())
+        _startup()
+        try:
+            yield
+        finally:
+            _shutdown()
 
 
 from build_version import version_payload, version_string
@@ -123,17 +136,20 @@ app.add_middleware(
 #   1. InstanceBindingMiddleware：拒绝缺少实例身份或目标错配的请求
 #   2. AuthGuardMiddleware：认证边界（Bearer 令牌）
 #   3. AIGatewayMiddleware：写请求硬拦截，仅放行 X-Operator: user
-#   4. WritePermissionMiddleware：给已放行的写请求设 SecureSession 写权限上下文
-#   5. ReadonlyMiddleware：只读拦截，阻止 DELETE/PUT 历史数据
-#   6. ConfirmMiddleware：仅拦截 X-Operator: ai 的危险路径（AI HTTP 写已关闭，经 HTTP 不再到达）
+#   4. LedgerBindingMiddleware：账本读写必须来自同一本已明确核对的账本代际
+#   5. WritePermissionMiddleware：给已放行的写请求设 SecureSession 写权限上下文
+#   6. ReadonlyMiddleware：只读拦截，阻止 DELETE/PUT 历史数据
+#   7. ConfirmMiddleware：仅拦截 X-Operator: ai 的危险路径（AI HTTP 写已关闭，经 HTTP 不再到达）
 #     现行不可逆操作确认闸在命令层 commands/confirmation.py（dispatch 落待确认记录）
 from middleware.confirm_middleware import ConfirmMiddleware
 from middleware.write_permission import WritePermissionMiddleware
 from middleware.readonly_middleware import ReadonlyMiddleware
+from middleware.ledger_binding import LedgerBindingMiddleware
 from ai_gateway import AIGatewayMiddleware
 app.add_middleware(ConfirmMiddleware)              # 最内层
 app.add_middleware(ReadonlyMiddleware)             # 只读拦截：阻止 DELETE 历史数据
 app.add_middleware(WritePermissionMiddleware)      # 中间层
+app.add_middleware(LedgerBindingMiddleware)       # 在业务与待确认入口前核对账本代际
 app.add_middleware(AIGatewayMiddleware)            # 外一层
 from middleware.auth_guard import AuthGuardMiddleware
 app.add_middleware(AuthGuardMiddleware)            # 认证边界：AIGateway 之外、InstanceBinding 之内
@@ -425,6 +441,8 @@ app.include_router(products.router, prefix="/api/products", tags=["商品管理"
 app.include_router(suppliers.router, prefix="/api/suppliers", tags=["供应商管理"])
 app.include_router(customers.router, prefix="/api/customers", tags=["客户管理"])
 app.include_router(purchases.router, prefix="/api/purchases", tags=["采购管理"])
+from routers import business_attempts
+app.include_router(business_attempts.router, prefix="/api")
 app.include_router(sales.router, prefix="/api/sales", tags=["销售管理"])
 app.include_router(inventory.router, prefix="/api/inventory", tags=["库存管理"])
 app.include_router(reports.router, prefix="/api/reports", tags=["报表统计"])
@@ -459,6 +477,9 @@ app.include_router(receipts.router, prefix="/api/receipts", tags=["收款管理"
 app.include_router(check.router, prefix="/api/check", tags=["前置条件检查"])
 app.include_router(accounting_check.router, prefix="/api/accounting", tags=["会计准则约束检查"])
 app.include_router(independent_reconciliation.router, prefix="/api/accounting", tags=["跨单据独立核对"])
+from routers import mcp_access
+
+app.include_router(mcp_access.router, prefix="/api/mcp-access", tags=["外部助手授权"])
 app.include_router(ui_context.router, prefix="/api/ui-context", tags=["界面上下文"])
 app.include_router(finance.router, prefix="/api/finance", tags=["财务管理查询"])
 app.include_router(journal_reversal.router, prefix="/api/finance", tags=["凭证冲红"])
@@ -674,74 +695,23 @@ def _run_truth_source_hard_constraints():
 
 # ── 图片上传API ──
 
-from fastapi import UploadFile, File
-from operation_result import EntityType
-
-@app.post("/api/upload/image")
-async def upload_image(
-    file: UploadFile = File(...),
-    business_type: str = EntityType.EXPENSE.value,
-    record_id: int = 0
-):
-    """上传图片，文件名: {business_type}_{record_id}_{6位随机码}.{ext}"""
-    if business_type not in BUSINESS_TYPES:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": f"业务类型只能是: {', '.join(BUSINESS_TYPES)}"})
-    if file.content_type not in ALLOWED_TYPES:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "只支持 JPG/PNG/GIF/WEBP 格式图片"})
-    
-    content = await file.read()
-    if len(content) > MAX_SIZE:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "图片大小不能超过5MB"})
-    
-    ext = ALLOWED_TYPES[file.content_type]
-    filename = generate_filename(business_type, record_id, ext)
-    image_url = save_image_file(content, filename)
-    
-    return {"image_url": image_url, "filename": filename}
-
-
-@app.put("/api/upload/image")
-async def replace_image(
-    file: UploadFile = File(...),
-    business_type: str = EntityType.EXPENSE.value,
-    record_id: int = 0,
-    old_image_url: str = ""
-):
-    """换图：上传新图 → 删旧图 → 返回新URL"""
-    result = await upload_image(file, business_type, record_id)
-    delete_old_image(old_image_url)
-    return result
-
-
-@app.delete("/api/upload/image")
-async def delete_image(image_url: str = ""):
-    """删图：只删文件，不碰订单记录"""
-    if not image_url:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "缺少 image_url 参数"})
-    delete_old_image(image_url)
-    return {"message": "图片已删除"}
-
-
 @app.get("/api/accounts", response_model=List[schemas.AccountOut])
-def list_accounts(db: Session = Depends(get_db),
-                  authorization: str = Header("", alias="Authorization")):
-    """账本列表：管理员看全部；普通用户只看 user_accounts 里被授予的账本。
+def list_accounts(db: Session = Depends(get_db)):
+    """已认证的工作区发现只显示本人确切授权，不擅自选择账套。"""
+    from ledger_authority import require_authorized_workspace, valid_membership_generation
+    from ledger_identity import normal_ledger_filter
 
-    身份在这里自己校验，不依赖中间件：账本列表属于业务数据，
-    无有效令牌一律 401，显式关闭 AuthGuard 也不能把全部账本吐出去。
-    """
-    user = None
-    if authorization.startswith("Bearer "):
-        user = get_user_from_token(authorization[7:], db)
-    if user is None:
-        raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
-    if user.role == "admin":
-        return crud.list_accounts(db)
-    member_ids = db.query(models.UserAccount.account_id).filter(
-        models.UserAccount.user_id == user.id
-    )
-    return db.query(models.Account).filter(models.Account.id.in_(member_ids)).all()
-
+    viewer = require_authorized_workspace(db, admin_only=False, read_snapshot=True)
+    if viewer.role == "admin":
+        return [schemas.AccountOut.model_validate(book).model_copy(update={"membership_generation": "workspace_admin"})
+                for book in crud.list_accounts(db)]
+    visible = db.query(models.Account, models.UserAccount).join(
+        models.UserAccount, models.UserAccount.account_id == models.Account.id).filter(
+        models.UserAccount.user_id == viewer.authenticated_user_id,
+        normal_ledger_filter()).order_by(models.Account.id).all()
+    return [schemas.AccountOut.model_validate(book).model_copy(update={
+                "membership_generation": grant.grant_uid, "membership_header_required": grant.must_prove_grant})
+            for book, grant in visible if valid_membership_generation(grant.grant_uid)]
 
 def _require_password_changed(authorization: str = Header("", alias="Authorization"),
                               db: Session = Depends(get_db)) -> None:
@@ -760,17 +730,12 @@ def _require_password_changed(authorization: str = Header("", alias="Authorizati
 
 @app.post("/api/accounts", response_model=schemas.AccountOut)
 def create_account(body: schemas.AccountCreate, db: Session = Depends(get_db),
+                   operator: str = Depends(get_operator),
                    _password_ok: None = Depends(_require_password_changed)):
+    from commands.account_commands import CreateAccount
+    from commands.base import dispatch
     try:
-        with unit_of_work(db):
-            account = crud.create_account(db, name=body.name, type=body.type, code=body.code,
-                                          taxpayer_type=body.taxpayer_type,
-                                          initial_effective_date=body.initial_effective_date,
-                                          urban_tax_rate_tier=body.urban_tax_rate_tier,
-                                          income_tax_method=body.income_tax_method,
-                                          vat_filing_cycle=body.vat_filing_cycle,
-                                          employee_count=body.employee_count,
-                                          total_assets=body.total_assets)
+        account = dispatch(CreateAccount(account_id=None, operator=operator, **body.model_dump()), db)
     except IntegrityError:
         raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY, data={"details": "账本代码已存在，请使用不同的代码"})
     db.refresh(account)
@@ -779,25 +744,15 @@ def create_account(body: schemas.AccountCreate, db: Session = Depends(get_db),
 
 @app.put("/api/accounts/{account_id}", response_model=schemas.AccountOut)
 def update_account(account_id: int, body: schemas.AccountUpdate, db: Session = Depends(get_db),
-                   _password_ok: None = Depends(_require_password_changed)):
-    from services.accounts import update_account_profile
-    with unit_of_work(db):
-        account = update_account_profile(
-            db, account_id, body.name, taxpayer_type=body.taxpayer_type,
-            effective_date=body.effective_date, basis=body.basis,
-            urban_tax_rate_tier=body.urban_tax_rate_tier,
-            income_tax_method=body.income_tax_method,
-            vat_filing_cycle=body.vat_filing_cycle,
-            employee_count=body.employee_count,
-            total_assets=body.total_assets)
-    db.refresh(account)
-    return account
+                   operator: str = Depends(get_operator), _password_ok: None = Depends(_require_password_changed)):
+    from commands.taxpayer_commands import UpdateAccountTaxProfile
+    from commands import dispatch
+    dispatch(UpdateAccountTaxProfile(account_id=account_id,operator=operator,data=body),db)
+    return db.get(models.Account,account_id)
 
 
-# 身份维护接口的账号作用域策略：本系统为本地单用户部署，路径 {account_id}
-# 即被操作的账本本身，不在路由层校验“调用者身份与路径账本一致”。数据隔离靠
-# 每个服务调用显式传 account_id（查询与写入都带 account_id 过滤）。若将来支持
-# 多用户，跨账号拒绝必须加在这一层，不能只依赖前端传参。
+# Identity history reads use actual selected account authorization; all three
+# tax profile/history writes use the same command authorization and actual effects.
 @app.get("/api/accounts/{account_id}/taxpayer-identities")
 def list_taxpayer_identities(account_id: int, db: Session = Depends(get_db)):
     """列出账本全部身份记录（含未确认与已被更正）。作用域：路径 account_id 即账本。"""
@@ -806,83 +761,45 @@ def list_taxpayer_identities(account_id: int, db: Session = Depends(get_db)):
 
 
 @app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/confirm")
-def confirm_taxpayer_identity(account_id: int, record_id: int,
-                              operator: str = Depends(get_operator),
-                              db: Session = Depends(get_db)):
-    """确认未确认的身份记录，并按今天重算账本当前纳税人类型。作用域：路径 account_id 即账本。"""
-    from services.taxpayer_history import confirm_identity_record
-    with unit_of_work(db):
-        record = confirm_identity_record(db, record_id, account_id=account_id)
-        crud.log_op(db, account_id, "update", "taxpayer_identity_history", record.id,
-                    f"身份记录确认: {record.id}", operator=operator)
-    db.refresh(record)
-    account = db.query(models.Account).filter(models.Account.id == account_id).first()
-    return {
-        "record_id": record.id,
-        "account_id": record.account_id,
-        "taxpayer_type": record.taxpayer_type_l3,
-        "effective_date": record.effective_date.isoformat() if record.effective_date else None,
-        "basis": record.basis,
-        "confirmation_status": record.confirmation_status,
-        "confirmed_at": record.confirmed_at.isoformat() if record.confirmed_at else None,
-        "account_taxpayer_type": account.taxpayer_type_l3 if account else None,
-    }
+def confirm_taxpayer_identity(account_id: int, record_id: int, body: schemas.TaxpayerIdentityConfirmCreate,
+                              operator: str = Depends(get_operator), db: Session = Depends(get_db)):
+    """新追加同身份/生效日的实际已核实依据；保留旧推断。"""
+    from commands import dispatch
+    from commands.taxpayer_commands import ConfirmTaxpayerIdentity
+    return dispatch(ConfirmTaxpayerIdentity(account_id=account_id,operator=operator,record_id=record_id,basis=body.basis),db)
 
 
 @app.post("/api/accounts/{account_id}/taxpayer-identities/{record_id}/correction")
-def correct_taxpayer_identity(account_id: int, record_id: int,
-                              body: schemas.TaxpayerIdentityCorrectionCreate,
-                              operator: str = Depends(get_operator),
-                              db: Session = Depends(get_db)):
-    """更正身份记录：追加已确认记录并标记旧记录被取代，不改旧记录内容。作用域：路径 account_id 即账本。"""
-    from services.taxpayer_history import correct_identity_record
-    with unit_of_work(db):
-        record = correct_identity_record(
-            db, record_id, account_id=account_id,
-            effective_date=body.effective_date, taxpayer_type=body.taxpayer_type,
-            basis=body.basis)
-        crud.log_op(db, account_id, "update", "taxpayer_identity_history", record.id,
-                    f"身份记录更正: {record_id} -> {record.id}", operator=operator)
-    db.refresh(record)
-    return {
-        "correction_id": record.id,
-        "superseded_record_id": record_id,
-        "account_id": record.account_id,
-        "taxpayer_type": record.taxpayer_type_l3,
-        "effective_date": record.effective_date.isoformat(),
-        "basis": record.basis,
-        "confirmation_status": record.confirmation_status,
-    }
+def correct_taxpayer_identity(account_id: int, record_id: int, body: schemas.TaxpayerIdentityCorrectionCreate,
+                              operator: str = Depends(get_operator), db: Session = Depends(get_db)):
+    """追加有真实新依据的新版本；原版本保留，已封存历史不普通更改。"""
+    from commands import dispatch
+    from commands.taxpayer_commands import CorrectTaxpayerIdentity
+    return dispatch(CorrectTaxpayerIdentity(account_id=account_id,operator=operator,record_id=record_id,
+                   effective_date=body.effective_date,taxpayer_type=body.taxpayer_type,basis=body.basis),db)
+
+
+@app.post("/api/accounts/{account_id}/lifecycle", response_model=schemas.AccountOut)
+def set_account_lifecycle(account_id: int, body: schemas.AccountLifecycleChange,
+                          operator: str = Depends(get_operator),
+                          db: Session = Depends(get_db)):
+    from commands import dispatch
+    from commands.account_authority_commands import SetAccountLifecycle
+    return dispatch(SetAccountLifecycle(account_id=account_id, operator=operator, data=body), db)
 
 
 @app.delete("/api/accounts/{account_id}")
-def delete_account(account_id: int, db: Session = Depends(get_db),
-                   _password_ok: None = Depends(_require_password_changed)):
-    try:
-        with unit_of_work(db):
-            # 该账本仍被用户设为默认账本时禁止删除：否则 users.account_id 悬空，
-            # 下次启动回填会给该用户补一条指向不存在账本的成员行，之后全部请求 403。
-            in_use = db.query(models.User.id).filter(
-                models.User.account_id == account_id
-            ).first()
-            if in_use is not None:
-                raise BusinessError(
-                    code=ErrorCode.ACCOUNT_DEFAULT_IN_USE,
-                    data={"account_id": account_id},
-                )
-            db.query(models.UserAccount).filter(
-                models.UserAccount.account_id == account_id
-            ).delete(synchronize_session=False)
-            if not crud.delete_account(db, account_id):
-                raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
-        return {"message": "账本已删除"}
-    except ValueError:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "删除账本失败，请先清理关联数据"})
+def retire_account(account_id: int, body: schemas.AccountRetirementRequest,
+                   operator: str = Depends(get_operator), db: Session = Depends(get_db)):
+    from commands import dispatch
+    from commands.account_authority_commands import RetireEmptyAccount
+    return dispatch(RetireEmptyAccount(account_id=account_id, operator=operator, data=body), db)
 
 
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "identity": app.state.instance_identity,
+            "ledger_binding_version": 1,
             "version": version_payload(),
             "test_run_id": workspace.get_test_run_id()}
 
@@ -892,10 +809,9 @@ def get_enums():
     """返回所有枚举值和中文标签，前端缓存使用"""
     return {"values": ALL_ENUMS, "labels": ENUM_LABELS}
 
-# 图片静态文件（必须在前端dist之前挂载）
-uploads_dir = workspace.get_uploads_root()
-if os.path.exists(uploads_dir):
-    app.mount("/uploads", StaticFiles(directory=uploads_dir), name="uploads")
+# 业务附件只走授权接口；不把工作区文件夹以静态资源方式公开。
+from routers.attachments import router as attachments_router
+app.include_router(attachments_router)
 
 # 前端静态文件（生产环境）
 frontend_dist = workspace.get_frontend_dist_dir()

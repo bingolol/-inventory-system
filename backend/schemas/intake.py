@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional
 
-from pydantic import AliasPath, BaseModel, Field, computed_field
+from pydantic import AliasPath, BaseModel, Field, computed_field, field_serializer
 
 from enums import INVOICE_DIRECTION_PATTERN, INVOICE_TYPE_PATTERN, ORDER_ACTION_PATTERN
 from .common import BusinessDate
@@ -108,6 +108,11 @@ class IntakeOut(BaseModel):
     updated_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
+
+    @field_serializer("file_path")
+    def _authorized_original_url(self, original):
+        """所有HTTP/MCP收件输出只给授权入口，不返回工作区内部原件引用。"""
+        return f"/api/intakes/{self.id}/file" if original else None
 
     @computed_field
     @property

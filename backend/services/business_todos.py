@@ -1,4 +1,5 @@
 """从业务真相源只读生成待办；查询失败不能返回空清单。"""
+from services.tax_declaration_versions import active_version
 import hashlib
 import json
 import logging
@@ -8,7 +9,7 @@ from decimal import Decimal
 import models
 from models_todos import TodoDecision
 from models_reporting import ReportVersion
-from models_finance import (AccountMove, AccountMoveLine, Ledger, LedgerAccount, VATDeclaration,
+from models_finance import (AccountMove, AccountMoveLine, LedgerAccount, VATDeclaration,
     SurchargeDeclaration, IncomeTaxDeclaration)
 from models_bank import BankStatement, BankStatementLine, BankReconciliation, ReconciliationItem
 from schemas.intake_business import missing_fact_fields, FACT_LABELS
@@ -155,14 +156,14 @@ def _declared_unpaid(db, account_id, as_of):
     """已申报未缴由申报快照与归属缴款派生，不只靠缴款凭证反推。"""
     from crud.finance.tax_declarations import derive_tax_status
     declarations = []
-    for row in db.query(VATDeclaration).filter(VATDeclaration.account_id == account_id,
+    for row in db.query(VATDeclaration).filter(active_version(VATDeclaration), VATDeclaration.account_id == account_id,
             VATDeclaration.period_end <= as_of).all():
         declarations.append(('vat', '增值税', row.period, row.period_start, row.period_end, row.snapshot_at))
-    for row in db.query(SurchargeDeclaration).filter(SurchargeDeclaration.account_id == account_id).all():
+    for row in db.query(SurchargeDeclaration).filter(active_version(SurchargeDeclaration), SurchargeDeclaration.account_id == account_id).all():
         start, end = parse_period_bounds(row.period)
         if end <= as_of:
             declarations.append(('surcharge', '附加税', row.period, start, end, row.declared_at))
-    for row in db.query(IncomeTaxDeclaration).filter(IncomeTaxDeclaration.account_id == account_id,
+    for row in db.query(IncomeTaxDeclaration).filter(active_version(IncomeTaxDeclaration), IncomeTaxDeclaration.account_id == account_id,
             IncomeTaxDeclaration.period_end <= as_of).all():
         declarations.append(('income_tax', '企业所得税', row.period, row.period_start, row.period_end, row.declared_at))
     tasks = []
@@ -199,11 +200,12 @@ def _depreciation(db, account_id, as_of):
 
 
 def _settlements(db, account_id, as_of):
+    from finance_integration import get_existing_ledger_id
+    ledger_id = get_existing_ledger_id(db, account_id)
     tasks = []
     for line, move in db.query(AccountMoveLine, AccountMove).join(AccountMove,
-            AccountMoveLine.move_id == AccountMove.id).join(Ledger, AccountMove.ledger_id == Ledger.id).join(
-            models.Account, models.Account.code == Ledger.code).join(LedgerAccount,
-            AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(models.Account.id == account_id,
+            AccountMoveLine.move_id == AccountMove.id).join(LedgerAccount,
+            AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(AccountMove.ledger_id == ledger_id,
             AccountMove.state == 'posted', AccountMove.source_type.in_((EntityType.PAYMENT.value, EntityType.RECEIPT.value)),
             AccountMove.date_l1 <= as_of, AccountMoveLine.reconciled == False,
             AccountMoveLine.amount_residual_l2 > 0, LedgerAccount.code.in_((ACCOUNTS_RECEIVABLE, ACCOUNTS_PAYABLE, OTHER_RECEIVABLES))):
@@ -218,15 +220,18 @@ def _settlements(db, account_id, as_of):
             # 流水行没有对账单期间字段，period 用交易日期自身的年月，是事实推导不是猜值。
             tasks.append(_task(f'bank-line:{row.id}', 'unreconciled', f'银行原始流水 #{row.id} · 待核对',
                 '原始对账单尚未匹配账内流水',
-                f"/bank-reconcile?period={row.transaction_date_l1.strftime('%Y-%m')}&line={row.id}",
-                {'statement_id': statement.id, 'line_id': row.id,
+                f"/bank-reconcile?period={row.transaction_date_l1.strftime('%Y-%m')}&bank_account_id={statement.bank_account_id}&statement_id={statement.id}&line={row.id}",
+                {'statement_id': statement.id, 'bank_account_id': statement.bank_account_id, 'line_id': row.id,
                     'amount': str(row.amount_l1), 'description': row.description}, row.transaction_date_l1, row.transaction_date_l1))
     for row, rec in db.query(ReconciliationItem, BankReconciliation).join(BankReconciliation).filter(
             BankReconciliation.account_id == account_id, ReconciliationItem.resolved == False):
         if rec.period <= as_of.strftime('%Y-%m'):
             tasks.append(_task(f'bank-difference:{row.id}', 'unreconciled', f'银行对账差异 #{row.id}',
-                '对账差异尚未解决，需核对来源与处理依据', f'/bank-reconcile?period={rec.period}&item={row.id}',
-                {'amount': str(row.amount_l2),
+                '对账差异尚未解决，需核对来源与处理依据',
+                f'/bank-reconcile?period={rec.period}&bank_account_id={rec.bank_account_id}&item={row.id}'
+                + (f'&statement_id={rec.statement_id}' if rec.statement_id is not None else ''),
+                {'bank_account_id': rec.bank_account_id, 'statement_id': rec.statement_id,
+                    'amount': str(row.amount_l2),
                     'type': row.item_type, 'notes': row.notes}, rec.period + '-01', rec.period + '-01'))
     return tasks
 

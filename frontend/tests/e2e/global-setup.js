@@ -31,6 +31,7 @@ export default async function globalSetup() {
       inventory_connection_identity: JSON.stringify(runtime.identity),
       currentAccountInstanceId: runtime.identity.instance_id,
       currentAccountId: String(runtime.account_id),
+      currentLedgerUid: runtime.ledger_uid,
     }
     fs.mkdirSync(path.dirname(runtime.auth_state), { recursive: true })
     fs.writeFileSync(runtime.auth_state, JSON.stringify({ cookies: [], origins: [{

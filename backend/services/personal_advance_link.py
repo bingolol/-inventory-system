@@ -136,26 +136,34 @@ def create_linked_advance(db, account_id: int, payment, *, advancer_name: str,
     )
 
 
-def _posted_journal_rows(db, account_id: int, source_type: str, source_id: int):
-    """读取已过账凭证行：(科目编码, 借方, 贷方)。补建/生成明细前核对凭证用。"""
-    from finance_integration import get_or_create_ledger_id
-    ledger_id = get_or_create_ledger_id(db, account_id)
-    move = db.query(AccountMove).filter(
-        AccountMove.ledger_id == ledger_id,
-        AccountMove.source_type == source_type,
-        AccountMove.source_id == source_id,
-        AccountMove.is_reversal == False,
+def posted_original_move(db, account_id: int, source_type: str, source_id: int):
+    """Read only a unique active original in an already existing authorized ledger."""
+    from finance_integration import get_existing_ledger_id
+    ledger_id = get_existing_ledger_id(db, account_id)
+    if ledger_id is None:
+        return None
+    originals = db.query(AccountMove).filter(
+        AccountMove.ledger_id == ledger_id, AccountMove.source_type == source_type,
+        AccountMove.source_id == source_id, AccountMove.is_reversal.is_(False),
         AccountMove.state == "posted",
-    ).order_by(AccountMove.id.desc()).first()
-    if not move:
+    ).all()
+    active = [move for move in originals if db.query(AccountMove.id).filter_by(
+        ledger_id=ledger_id, reversed_entry_id=move.id, is_reversal=True, state="posted").first() is None]
+    if len(active) > 1:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+            data={"details":"原业务存在多个有效原凭证，不得猜测最近一张来补建垫付"})
+    return active[0] if active else None
+
+
+def _posted_journal_rows(db, account_id: int, source_type: str, source_id: int):
+    """读取唯一有效原凭证行，不隐式创建任何账簿。"""
+    move = posted_original_move(db, account_id, source_type, source_id)
+    if move is None:
         return None
     rows = db.query(AccountMoveLine, LedgerAccount).join(
         LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id,
-    ).filter(AccountMoveLine.move_id == move.id).all()
-    return [
-        (account.code, _d(line.debit_l2), _d(line.credit_l2))
-        for line, account in rows
-    ]
+    ).filter(AccountMoveLine.move_id == move.id, LedgerAccount.ledger_id == move.ledger_id).all()
+    return [(account.code, _d(line.debit_l2), _d(line.credit_l2)) for line, account in rows]
 
 
 def _payment_journal_rows(db, account_id: int, payment_id: int):
@@ -170,7 +178,7 @@ def _advance_debit_code(rows) -> Optional[str]:
     return debit_codes[0] if debit_codes else None
 
 
-def link_existing_payment(db, account_id: int, payment, *, advancer_name: str,
+def prepare_existing_payment(db, account_id: int, payment, *, advancer_name: str,
                           amount: Decimal, advance_date: date,
                           description: str = ""):
     if payment.payment_method != "private_advance":
@@ -230,6 +238,21 @@ def link_existing_payment(db, account_id: int, payment, *, advancer_name: str,
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"付款单 #{payment.id} 的凭证没有可识别的借方科目，不能补建垫付明细"},
         )
+    move = posted_original_move(db, account_id, EntityType.PAYMENT.value, payment.id)
+    if move is None or move.date_l1 != advance_date:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details":"付款原始日期与唯一实际凭证不一致"})
+    if get_linked_advance(db, account_id, payment.id) is not None:
+        raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY,data={"details":"该付款已关联垫付明细，不能重复补建"})
+    if not (advancer_name or "").strip():
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":"必须填写实际垫付人姓名"})
+    return debit_code, move
+
+
+def link_existing_payment(db, account_id: int, payment, *, advancer_name: str,
+                          amount: Decimal, advance_date: date,
+                          description: str = ""):
+    debit_code, _ = prepare_existing_payment(db, account_id, payment, advancer_name=advancer_name,
+        amount=amount, advance_date=advance_date, description=description)
     return create_linked_advance(
         db, account_id, payment,
         advancer_name=advancer_name, debit_account_code=debit_code,
@@ -259,13 +282,8 @@ def get_linked_purchase_advance(db, account_id: int, purchase_order_id: int):
 
 @reads(models.PurchaseOrder.total_price_l1)
 @reads(models.PurchaseOrder.purchase_date_l1)
-def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name: str,
+def prepare_linked_purchase_advance(db, account_id: int, order, *, advancer_name: str,
                                    advance_date, description: str = ""):
-    """为个人垫付采购单生成垫付明细。
-
-    明细不单独过账：2241 负债由采购凭证（贷 2241 价税合计）承载，
-    明细只负责按人追溯与偿还台账。生成前核对凭证确已贷记 2241。
-    """
     if getattr(order, "payment_method", None) != PaymentMethod.PRIVATE_ADVANCE:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
@@ -319,6 +337,23 @@ def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name:
             data={"field": "PurchaseOrder.inventory_account_code_l3",
                   "field_label": "采购订单库存科目", "purchase_order_id": order.id},
         )
+    move = posted_original_move(db, account_id, LINKED_PURCHASE_TYPE, order.id)
+    if move is None or move.date_l1 != order_date:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"采购原业务日与唯一正式凭证不一致"})
+    return name, advance_dt, debit_code, move
+
+
+@reads(models.PurchaseOrder.total_price_l1)
+@reads(models.PurchaseOrder.purchase_date_l1)
+def create_linked_purchase_advance(db, account_id: int, order, *, advancer_name: str,
+                                   advance_date, description: str = ""):
+    """为个人垫付采购单生成垫付明细。
+
+    明细不单独过账：2241 负债由采购凭证（贷 2241 价税合计）承载，
+    明细只负责按人追溯与偿还台账。生成前核对凭证确已贷记 2241。
+    """
+    name, advance_dt, debit_code, _ = prepare_linked_purchase_advance(
+        db, account_id, order, advancer_name=advancer_name, advance_date=advance_date, description=description)
     advance = record_linked_advance(
         db, account_id, advancer_name=name,
         amount=order.total_price_l1, advance_date=advance_dt,

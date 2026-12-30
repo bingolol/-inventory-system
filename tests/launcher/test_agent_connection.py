@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from main import app
 import database
 from tests.factories import ensure_default_account
-from test_support.auth import ensure_test_admin, test_auth_headers
+from test_support.auth import ensure_test_admin, login_test_mcp_host
 database.set_maintenance_mode(True)
 database.Base.metadata.create_all(database.get_engine())
 try:
@@ -33,7 +33,7 @@ finally:
     database.set_maintenance_mode(False)
 client = TestClient(app)
 identity = client.get('/api/health').json()['identity']
-headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user', **test_auth_headers()}
+headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user', **login_test_mcp_host(client, identity['instance_id'])}
 from mcp_server import account_context, tools
 """
 
@@ -79,7 +79,7 @@ assert context['identity'] == identity
 assert context['current_account'] is None
 assert len(context['accounts']) == 2
 second = context['accounts'][1]
-selected = tools.set_current_account({'account_id': second['id'], 'instance_id': identity['instance_id']})
+selected = tools.set_current_account({'account_id': second['id'], 'instance_id': identity['instance_id'], 'ledger_uid': second['ledger_uid']})
 assert selected['current_account']['name'] == 'sample-b'
 assert selected['identity'] == identity
 payload = {
@@ -101,9 +101,9 @@ sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
         result = self.run_scenario("""
 context = tools.get_connection_context({})
 first, second = context['accounts']
-tools.set_current_account({'account_id': second['id'], 'instance_id': identity['instance_id']})
+tools.set_current_account({'account_id': second['id'], 'instance_id': identity['instance_id'], 'ledger_uid': second['ledger_uid']})
 try:
-    tools.set_current_account({'account_id': first['id'], 'instance_id': 'wrong-instance'})
+    tools.set_current_account({'account_id': first['id'], 'instance_id': 'wrong-instance', 'ledger_uid': first['ledger_uid']})
 except Exception as error:
     from errors import BusinessError
     assert isinstance(error, BusinessError)
@@ -117,7 +117,7 @@ tools.setup_basic_data({'products': [
     {'name': '隔离样例', 'sku': 'SAMPLE-01', 'category': '商品', 'unit': '个',
      'track_inventory': True}]})
 payload['selected_count'] = len(tools.list_products({})['products'])
-tools.set_current_account({'account_id': first['id'], 'instance_id': identity['instance_id']})
+tools.set_current_account({'account_id': first['id'], 'instance_id': identity['instance_id'], 'ledger_uid': first['ledger_uid']})
 payload['first_count'] = len(tools.list_products({})['products'])
 sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
@@ -165,11 +165,13 @@ sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 import asyncio, json
 from mcp_server.server import call_tool
 account_context.init_default_account()
+book = tools.get_connection_context({})['accounts'][0]
 codes = []
 key_sets = []
 for name, arguments, code in [
     ('list_products', {}, 'ACCOUNT_SELECTION_REQUIRED'),
-    ('set_current_account', {'account_id': 1, 'instance_id': 'wrong-instance'}, 'INSTANCE_MISMATCH'),
+    ('set_current_account', {'account_id': book['id'], 'instance_id': 'wrong-instance', 'ledger_uid': book['ledger_uid']}, 'INSTANCE_MISMATCH'),
+    ('set_current_account', {'account_id': book['id'], 'instance_id': identity['instance_id']}, 'LEDGER_IDENTITY_MISMATCH'),
 ]:
     result = asyncio.run(call_tool(name, arguments))
     assert result.isError, result
@@ -179,7 +181,7 @@ for name, arguments, code in [
     assert set(error) == {'code', 'message', 'action', 'action_data', 'data', 'ai_instruction'}, error
     codes.append(error['code'])
     key_sets.append(sorted(error))
-tools.set_current_account({'account_id': 1, 'instance_id': identity['instance_id']})
+tools.set_current_account({'account_id': book['id'], 'instance_id': identity['instance_id'], 'ledger_uid': book['ledger_uid']})
 result = asyncio.run(call_tool('declare_surcharge', {'period': '2026-Q3'}))
 assert result.isError
 error = json.loads(result.content[0].text)['error']
@@ -189,8 +191,8 @@ payload = {'codes': codes, 'key_sets': key_sets, 'surcharge_code': error['code']
 sys.stdout.write('RESULT:' + json.dumps(payload, ensure_ascii=False) + '\\n')
 """)
         expected_keys = ["action", "action_data", "ai_instruction", "code", "data", "message"]
-        self.assertEqual(result["codes"], ["ACCOUNT_SELECTION_REQUIRED", "INSTANCE_MISMATCH"])
-        self.assertEqual(result["key_sets"], [expected_keys, expected_keys])
+        self.assertEqual(result["codes"], ["ACCOUNT_SELECTION_REQUIRED", "INSTANCE_MISMATCH", "LEDGER_IDENTITY_MISMATCH"])
+        self.assertEqual(result["key_sets"], [expected_keys, expected_keys, expected_keys])
         self.assertEqual(result["surcharge_code"], "TRUTH_SOURCE_FIELD_MISSING")
         self.assertEqual(result["surcharge_keys"], expected_keys)
 

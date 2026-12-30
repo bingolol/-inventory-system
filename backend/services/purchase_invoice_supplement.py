@@ -22,7 +22,7 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 
 import models
-from account_codes import ADMINISTRATIVE_EXPENSES
+from account_codes import ADMINISTRATIVE_EXPENSES,VAT_INPUT
 from enums import CertificationStatus, InvoiceDirection, InvoiceType, OrderSourceKind, OrderStatus, TaxpayerType
 from errors import BusinessError, ErrorCode
 from finance_integration import post_journal
@@ -44,10 +44,16 @@ def supplement_voucher_invoice(db, account_id: int, purchase_order_id: int,
     「该采购单是否已补账」要经关联关系回查——linked 到本采购单的其他发票里只要有一张
     名下存在 purchase_invoice_supplement 凭证，本采购单就算已补账。
     """
+    from finance_integration import get_existing_ledger_id
+    gl=get_existing_ledger_id(db,account_id)
+    if gl is None:raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"当前账套永久总账归属未核"})
     query = db.query(models.Invoice).join(
         models.AccountMove,
         (models.AccountMove.source_type == SOURCE_MODEL)
-        & (models.AccountMove.source_id == models.Invoice.id),
+        & (models.AccountMove.source_id == models.Invoice.id)
+        & (models.AccountMove.ledger_id == gl)
+        & (models.AccountMove.is_reversal == False)
+        & (models.AccountMove.state == "posted"),
     ).filter(
         models.Invoice.account_id == account_id,
         models.Invoice.related_order_type == EntityType.PURCHASE_ORDER.value,
@@ -114,7 +120,7 @@ def _deductible(db, account_id: int, invoice_date) -> bool:
     return context.taxpayer_type == TaxpayerType.GENERAL
 
 
-def post_supplement_adjustment(db, account_id: int, invoice):
+def prepare_supplement_adjustment(db, account_id: int, invoice):
     """给「无票采购 + 已认证专票」补记价税分离凭证与存货价值调整。
 
     返回调整汇票凭证；不满足条件或金额为 0 时返回 None。重复调用不会重复入账。
@@ -135,9 +141,21 @@ def post_supplement_adjustment(db, account_id: int, invoice):
     ).first()
     if purchase_order is None:
         return None
-    # 只处理无票采购：发票驱动的采购单在创建时已按票面抵扣入账，再调一次就是重复记账
-    if purchase_order.source_type != OrderSourceKind.NO_INVOICE:
-        return None
+    # Invoice-driven purchases originally booked before certification may also
+    # need an actual VAT separation. Source shape alone never proves that VAT
+    # has already been posted.
+    if purchase_order.source_type not in (OrderSourceKind.NO_INVOICE,OrderSourceKind.INVOICE):
+        raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"PurchaseOrder.source_type","field_label":"原采购实际票据来源"})
+    if purchase_order.source_type==OrderSourceKind.INVOICE:
+        if purchase_order.source_invoice_id is not None:
+            if purchase_order.source_invoice_id!=invoice.id:raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"认证票不是实际初始采购发票"})
+        elif purchase_order.auto_generated_from:
+            candidates=db.query(models.Invoice.id).filter_by(account_id=account_id,invoice_no=purchase_order.auto_generated_from,
+                related_order_id=purchase_order.id,related_order_type="purchase_order",direction="in",is_red_invoice=False).all()
+            if len(candidates)!=1 or candidates[0][0]!=invoice.id:
+                raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"source_invoice_id","field_label":"实际唯一初始发票关系"})
+        else:raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"source_invoice_id","field_label":"原发票驱动证据"})
+
     if purchase_order.status in (OrderStatus.CANCELLED, OrderStatus.SUSPENDED):
         return None
 
@@ -149,11 +167,23 @@ def post_supplement_adjustment(db, account_id: int, invoice):
             raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
                                 data={"field": f"Invoice.{field}", "field_label": label})
 
-    existing = db.query(models.AccountMove).filter(
+    from finance_integration import get_existing_ledger_id
+    gl=get_existing_ledger_id(db,account_id)
+    if gl is None:raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"当前账套永久总账归属未核"})
+    existing_rows = db.query(models.AccountMove).filter(
+        models.AccountMove.ledger_id == gl,
         models.AccountMove.source_type == SOURCE_MODEL,
         models.AccountMove.source_id == invoice.id,
-    ).first()
-    if existing is not None:
+        models.AccountMove.state=="posted",models.AccountMove.is_reversal==False,
+    ).all()
+    if existing_rows:
+        if len(existing_rows)!=1 or db.query(models.AccountMove.id).filter_by(ledger_id=gl,
+                reversed_entry_id=existing_rows[0].id,is_reversal=True,state="posted").first():
+            raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原补票凭证已反向或多个，需核查，不能再登记"})
+        from services.purchase_effective_basis import effective_purchase_basis
+        basis=effective_purchase_basis(db,account_id,purchase_order)
+        if basis["supplement"] is None or basis["supplement"].id!=existing_rows[0].id:
+            raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原补票实际库存与凭证链未核"})
         return None
 
     invoice_date = invoice.issue_date_l1
@@ -179,8 +209,13 @@ def post_supplement_adjustment(db, account_id: int, invoice):
 
     deductible = _deductible(db, account_id, invoice_date)
 
-    vat_input = (_required_money(invoice.tax_amount_l1, "Invoice.tax_amount_l1", "发票税额")
-                 if deductible else Decimal("0.00"))
+    from services.purchase_return_source import resolve_original_purchase_accounts
+    liability,partner,partner_type,debit_codes=resolve_original_purchase_accounts(db,account_id,purchase_order.id)
+    intended_vat=(_required_money(invoice.tax_amount_l1,"Invoice.tax_amount_l1","发票税额") if deductible else Decimal(0))
+    old_vat=debit_codes.get(VAT_INPUT,Decimal(0))
+    if old_vat and (old_vat!=intended_vat or purchase_order.source_type!=OrderSourceKind.INVOICE):
+        raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"实际原进项税金额/来源与认证证据不一致，不能补记或重记"})
+    vat_input=intended_vat-old_vat
     payable_adjustment = (
         _required_money(invoice.amount_with_tax_l1, "Invoice.amount_with_tax_l1", "发票价税合计")
         - _required_money(purchase_order.total_price_l1,
@@ -189,19 +224,42 @@ def post_supplement_adjustment(db, account_id: int, invoice):
     if vat_input == 0 and payable_adjustment == 0 and inventory_total == 0:
         return None
 
+    if payable_adjustment and liability!="2202":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"原采购不是供应商应付责任，补票实际含税差额须先核对垫付人/责任变化，不凭2202猜负债"})
     # ── 存货/费用分摊：按采购行含税金额占比，尾差给最后一项 ──
-    from engine_inventory import InventoryEngine
-    inventory_engine = InventoryEngine(db)
     po_gross = _required_money(purchase_order.total_price_l1,
                                "PurchaseOrder.total_price_l1", "采购单价税合计")
-    buckets = []  # (排序键, 商品ID或None, 含税金额)
+    if db.query(models.ReturnAllocation.id).filter_by(account_id=account_id,order_type="purchase_order",order_id=purchase_order.id).first():
+        raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"原采购已有真实退货分摊，晚到认证需明确历史成本更正，不能全部塞入当前库存"})
+    buckets = []  # (排序键, 商品ID或None, 原实际未分离成本)
+    original_total=Decimal(0)
     for item in sorted(purchase_order.items or [], key=lambda row: row.id):
-        product = db.query(models.Product).filter(models.Product.id == item.product_id).first()
-        tracked = bool(product and product.track_inventory_l3)
-        buckets.append((item.product_id, item.product_id if tracked else None,
-                        _required_money(item.total_price_l1,
-                                        f"PurchaseOrderItem[{item.id}].total_price_l1",
-                                        "采购明细行含税金额")))
+        product = db.query(models.Product).filter_by(account_id=account_id,id=item.product_id).one_or_none()
+        if product is None:raise BusinessError(ErrorCode.PRODUCT_NOT_FOUND,data={"product_id":item.product_id})
+        tracked = bool(product.track_inventory_l3)
+        if tracked:
+            original_rows=db.query(models.StockMove).filter_by(account_id=account_id,product_id=product.id,
+                                                              source_type="purchase_order",source_id=purchase_order.id).all()
+            if len(original_rows)!=1 or original_rows[0].total_cost_l2 is None or original_rows[0].quantity_l1!=item.quantity_l1:
+                raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"original_stock_move","field_label":"实际原采购唯一库存成本流水"})
+            stock=original_rows[0]
+            from sqlalchemy import or_
+            consumed=db.query(models.StockMove.id).filter(models.StockMove.account_id==account_id,models.StockMove.product_id==product.id,
+                models.StockMove.quantity_l1<0,or_(models.StockMove.id>stock.id,models.StockMove.move_date_l1>stock.move_date_l1)).first()
+            if consumed:
+                raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"原采购后库存已实际出库，晚到认证需要库存与已结转成本的明确分离依据，不能把已耗用成本全塞入当前库存"})
+            base=stock.total_cost_l2
+        else:
+            from accounting_engine import AccountingEngine
+            base=AccountingEngine().purchase_original_line_cost(movement_cost=None,movement_present=False,line_net=item.total_price_l1,
+                line_gross=item.amount_with_tax_l1,header_gross=purchase_order.total_price_l1,line_count=len(purchase_order.items),
+                enable_vat_deduction=bool(old_vat),product_id=product.id)
+        original_total+=base
+        buckets.append((item.product_id,item.product_id if tracked else None,base))
+    expected_cost=po_gross-old_vat
+    if original_total!=expected_cost:
+        raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"补票原实际商品成本与原凭证价税未守恒"})
+    po_gross=expected_cost
     if inventory_total != 0 and (po_gross == 0 or not buckets):
         raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
                             data={"field": "PurchaseOrder.items",
@@ -224,18 +282,10 @@ def post_supplement_adjustment(db, account_id: int, invoice):
                 account_amounts.get(purchase_order.inventory_account_code_l3, Decimal("0")) + amount)
             product_amounts[product_id] = product_amounts.get(product_id, Decimal("0")) + amount
 
-    # 先调存货子账（纯价值流水），再按同一差额过账；同一事务内失败一起回滚
-    for product_id, amount in product_amounts.items():
-        if amount != 0:
-            inventory_engine.adjust_value(
-                account_id=account_id, product_id=product_id,
-                delta_value=-amount,  # 正数=冲减存货 → StockMove 成本为负
-                source_type=SOURCE_MODEL, source_id=invoice.id,
-                operator="system", move_date=invoice_date,
-            )
-
+    if any(code not in debit_codes for code,amount in account_amounts.items() if amount):
+        raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"补票成本科目与原采购实际凭证不同，先核对不能猜"})
     source = {
-        "partner_id": purchase_order.supplier_id,
+        "partner_id": partner if liability=="2202" else purchase_order.supplier_id,
         "vat_input": vat_input,
         "inventory_adjustments": [
             {"account_code": code, "amount": amount}
@@ -249,11 +299,25 @@ def post_supplement_adjustment(db, account_id: int, invoice):
         "purchase_order_ref": purchase_order.id,
         "date": invoice_date,
     }
-    move = post_journal(db, account_id, EntityType.PURCHASE_INVOICE_SUPPLEMENT, source)
+    return purchase_order,product_amounts,source,inventory_total
 
-    from crud.base import log_op
-    log_op(db, account_id, "create", SOURCE_MODEL, invoice.id,
-           f"无票采购补票价税分离入账: 发票 {invoice.invoice_no} 进项税 {vat_input}，"
-           f"存货调整 {inventory_total}，应付调整 {payable_adjustment}"
-           f"（采购单 #{purchase_order.id}）")
-    return move
+
+def post_supplement_adjustment(db,account_id:int,invoice,*,operator):
+    """One actual writer, used only by the canonical child command."""
+    from domain.pre_commit_scope import IMPACT_FRAME_KEY
+    frame=db.info.get(IMPACT_FRAME_KEY)
+    if frame is None or frame.plan.command_name!="PostInvoiceSupplement":
+        raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"补票过账必须通过正式原票子命令"})
+    prepared=prepare_supplement_adjustment(db,account_id,invoice)
+    if prepared is None:return None
+    purchase_order,product_amounts,source,inventory_total=prepared
+    from engine_inventory import InventoryEngine
+    inventory_engine=InventoryEngine(db)
+    for product_id,amount in product_amounts.items():
+        if amount!=0:
+            inventory_engine.adjust_value(account_id=account_id,product_id=product_id,delta_value=-amount,
+                source_type=SOURCE_MODEL,source_id=invoice.id,operator=operator,move_date=source["date"])
+    move=post_journal(db,account_id,EntityType.PURCHASE_INVOICE_SUPPLEMENT,source)
+    return {"move_id":move.id,"invoice_id":invoice.id,"purchase_order_id":purchase_order.id,
+            "inventory_total":str(inventory_total),"vat_input":str(source["vat_input"]),
+            "payable_adjustment":str(source["payable_adjustment"])}

@@ -25,6 +25,19 @@ def run(engine, Base):
             f"WHERE idempotency_key IS NOT NULL"
         )
 
+    for table in ("purchase_orders","sale_orders"):
+        if inspector.has_table(table):
+            columns={c["name"] for c in inspector.get_columns(table)}
+            if "source_invoice_id" in columns:
+                statements.append(f"CREATE UNIQUE INDEX IF NOT EXISTS uq_{table}_source_invoice "
+                                  f"ON {table} (account_id,source_invoice_id) WHERE source_invoice_id IS NOT NULL")
+    if inspector.has_table("stock_moves"):
+        columns = {column["name"] for column in inspector.get_columns("stock_moves")}
+        if "adjustment_request_key" in columns:
+            statements.append("CREATE UNIQUE INDEX IF NOT EXISTS uq_stock_moves_account_adjustment_request "
+                              "ON stock_moves (account_id, adjustment_request_key) "
+                              "WHERE adjustment_request_key IS NOT NULL")
+
     if not statements:
         return
     with engine.connect() as conn:

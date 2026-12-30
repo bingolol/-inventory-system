@@ -1,6 +1,8 @@
 """版本资料的读取与状态；上传原件不等于成功回执或缴款。"""
 from __future__ import annotations
 
+from services.tax_declaration_versions import active_version
+
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -8,7 +10,7 @@ from sqlalchemy.orm import Session
 
 import models
 from models import Payment
-from models_finance import AccountMove, IncomeTaxDeclaration, Ledger, SurchargeDeclaration, VATDeclaration
+from models_finance import AccountMove, IncomeTaxDeclaration, SurchargeDeclaration, VATDeclaration
 from models_reporting import ReportEvidence, ReportEvidenceReview, ReportVersion
 from utils import _d, Q2
 from utils.period import tax_period_bounds
@@ -136,19 +138,22 @@ def tax_due_rows(db: Session, account_id: int, version: ReportVersion) -> list[d
     """只从申报快照取应缴事实，不用账面余额或当前税率倒推。"""
     start, end = _period_bounds(version)
     rows = []
-    for row in db.query(VATDeclaration).filter(VATDeclaration.account_id == account_id,
-            VATDeclaration.vat_payable_l1 > 0).all():
-        if _overlaps(start, end, row.period_start, row.period_end):
-            rows.append({'tax_type': 'vat', 'period': row.period,
-                'amount': str(_d(row.vat_payable_l1).quantize(Q2, rounding=ROUND_HALF_UP)), 'source': 'vat_declaration'})
+    for row in db.query(VATDeclaration).filter(active_version(VATDeclaration), VATDeclaration.account_id == account_id).all():
+        actual=row.declared_vat_l1 is not None
+        amount=row.declared_vat_l1 if actual else row.vat_payable_l1
+        if amount is not None and amount>0 and _overlaps(start, end, row.period_start, row.period_end):
+            rows.append({'tax_type': 'vat', 'period': row.period, 'declaration_id':row.id,
+                'amount': str(_d(amount).quantize(Q2, rounding=ROUND_HALF_UP)), 'source': 'vat_declaration',
+                'basis':'actual_declared' if actual else 'suggested_only'})
     surcharges = db.query(SurchargeDeclaration, VATDeclaration).join(
         VATDeclaration, SurchargeDeclaration.vat_declaration_id == VATDeclaration.id).filter(
-        SurchargeDeclaration.account_id == account_id, SurchargeDeclaration.total_l1 > 0).all()
+        active_version(SurchargeDeclaration), SurchargeDeclaration.account_id == account_id,
+        VATDeclaration.account_id == account_id, SurchargeDeclaration.total_l1 > 0).all()
     for surcharge, vat in surcharges:
         if _overlaps(start, end, vat.period_start, vat.period_end):
             rows.append({'tax_type': 'surcharge', 'period': surcharge.period,
                 'amount': str(_d(surcharge.total_l1).quantize(Q2, rounding=ROUND_HALF_UP)), 'source': 'surcharge_declaration'})
-    for row in db.query(IncomeTaxDeclaration).filter(IncomeTaxDeclaration.account_id == account_id,
+    for row in db.query(IncomeTaxDeclaration).filter(active_version(IncomeTaxDeclaration), IncomeTaxDeclaration.account_id == account_id,
             IncomeTaxDeclaration.tax_supplement_l1 > 0).all():
         if _overlaps(start, end, row.period_start, row.period_end):
             rows.append({'tax_type': 'income_tax', 'period': row.period,
@@ -168,7 +173,8 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
     """已入账只由未冲红税款凭证推导；无凭证待入账，无应缴税款不适用。"""
     start, end = _period_bounds(version)
     account = db.get(models.Account, account_id)
-    ledger = db.query(Ledger).filter(Ledger.code == account.code).first() if account else None
+    from finance_integration import get_existing_ledger
+    ledger = get_existing_ledger(db, account_id) if account else None
     moves = []
     if ledger is not None:
         candidates = db.query(AccountMove).filter(
@@ -205,12 +211,18 @@ def tax_posting(db: Session, account_id: int, version: ReportVersion, confirmed_
             if move.id in reversed_ids:
                 continue
             payment = payments.get(move.id)
+            from services.tax_voucher_source import describe_tax_voucher_reference
+            from services.tax_declaration_versions import describe_payment_declaration_reference
+            tax_ref = describe_payment_declaration_reference(db,account_id,payment) if payment else describe_tax_voucher_reference(db,account_id,move)
             moves.append({'id': move.id, 'name': move.name or f'凭证#{move.id}',
                 'date': move.date_l1.isoformat(), 'source_model': move.source_type,
                 'source_label': POSTING_SOURCE_LABELS[move.source_type],
                 'amount': str(_d(move.amount_total_l2).quantize(Q2, rounding=ROUND_HALF_UP)),
-                'tax_type': payment.tax_type if payment else None,
-                'period': payment.tax_period if payment else None})
+                'tax_type': payment.tax_type if payment else tax_ref.get('accounting_tax_kind') or tax_ref['tax_declaration_kind'],
+                'period': payment.tax_period if payment else tax_ref.get('accounting_period') or tax_ref['tax_declaration_period'],
+                'account_period_id':tax_ref.get('account_period_id'),'period_source_status':tax_ref.get('period_source_status'),
+                'tax_declaration_id': tax_ref['tax_declaration_id'],
+                'tax_source_status': tax_ref['tax_source_status']})
     due = tax_due_rows(db, account_id, version)
     for item in confirmed_payments:
         due.append({'tax_type': item['tax_kind'], 'period': None, 'amount': item['amount'],

@@ -578,35 +578,32 @@ def collect_rebuild_state(db, account_id: int, active_openings: list[OpeningBala
     ledger_initialized = get_existing_ledger_id(db, account_id) is not None
     ledger_1002 = ledger_net_for_code(db, account_id, BANK_DEPOSITS)
     ledger_1405 = ledger_net_for_code(db, account_id, INVENTORY_GOODS)
-    if bank_accounts:
-        bank_total = sum(pre_bank_balances.values(), Decimal("0")).quantize(
-            Q2, rounding=ROUND_HALF_UP)
-        if bank_total != ledger_1002:
-            mismatches.append({
-                "kind": "bank",
-                "message": (
-                    f"逐户银行核对不一致：银行账户余额合计 {bank_total} 与总账 {BANK_DEPOSITS} "
-                    f"净额 {ledger_1002} 不一致（"
-                    + "、".join(f"#{row.id}={pre_bank_balances[row.id]}" for row in bank_accounts)
-                    + "）"),
-            })
-        if old_bank_sum > 0 and pre_bank_balances[bank_accounts[0].id] < old_bank_sum:
-            mismatches.append({
-                "kind": "bank",
-                "message": (
-                    f"逐户银行核对不一致：主账户 #{bank_accounts[0].id} 余额 "
-                    f"{pre_bank_balances[bank_accounts[0].id]} 不足以冲回旧期初银行余额 {old_bank_sum}"),
-            })
-    elif old_bank_sum > 0 and ledger_1002 != old_bank_sum:
+    from services.opening_bank_allocations import allocation_snapshot
+    old_bank_allocations = {}
+    old_bank_pending = Decimal("0.00")
+    try:
+        old_bank_allocations, old_bank_pending = allocation_snapshot(db, active_openings)
+    except BusinessError as exc:
+        mismatches.append({"kind": "bank", "message": exc.data.get("details") or exc.message})
+    bank_total = sum(pre_bank_balances.values(), Decimal("0.00")).quantize(Q2, rounding=ROUND_HALF_UP)
+    if bank_total + old_bank_pending != ledger_1002:
         mismatches.append({
             "kind": "bank",
             "message": (
-                f"逐户银行核对不一致：账套没有银行账户，但总账 {BANK_DEPOSITS} 净额 {ledger_1002} "
-                f"与旧期初银行余额 {old_bank_sum} 不一致"),
+                f"逐户银行核对不一致：账户余额 {bank_total} + 有据待分配期初 {old_bank_pending} "
+                f"与总账 {BANK_DEPOSITS} 净额 {ledger_1002} 不一致"),
         })
+    for bank_id, amount in old_bank_allocations.items():
+        if bank_id not in pre_bank_balances or pre_bank_balances[bank_id] < amount:
+            mismatches.append({
+                "kind": "bank",
+                "message": f"银行账户 #{bank_id} 无法按实际原分配冲回期初 {amount}，请核对来源",
+            })
     return {
         "mismatches": mismatches,
         "old_bank_sum": old_bank_sum,
+        "old_bank_allocations": old_bank_allocations,
+        "old_bank_pending": old_bank_pending,
         "old_inventory_sum": old_inventory_sum,
         "bank_accounts": bank_accounts,
         "pre_bank_balances": pre_bank_balances,
@@ -1007,6 +1004,19 @@ def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
             "message": exc.data.get("details") or exc.message,
         })
 
+    from services.opening_bank_allocations import resolve_bank_items
+    new_bank_plan = ()
+    try:
+        new_bank_plan = resolve_bank_items(db, account_id, cmd.bank_balance,
+                                           getattr(cmd, "bank_items", None),
+                                           allow_unique=True, allow_pending=True)
+    except BusinessError as exc:
+        blocked_reasons.append({
+            "kind": "validation", "code": exc.code.value,
+            "message": exc.data.get("details") or exc.message,
+        })
+    new_bank_allocated = sum((f.amount for f in new_bank_plan), Decimal("0.00"))
+
     if is_period_closed(db, account_id, ob_date):
         label = period_label(ob_date)
         blocked_reasons.append({
@@ -1110,7 +1120,7 @@ def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
             after_bank_total = None
         else:
             after_bank_total = _q2(
-                bank_accounts_total - state["old_bank_sum"] + new_bank)
+                bank_accounts_total - sum(state["old_bank_allocations"].values(), Decimal("0.00")) + new_bank_allocated)
         after_stock_qty = (
             _q2(stock_qty - old_stock_qty + new_quantity)
             if new_quantity is not None else None)
@@ -1143,7 +1153,7 @@ def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
         if bank_accounts_total is None:
             after_bank_total = None
         else:
-            after_bank_total = _q2(bank_accounts_total + new_bank)
+            after_bank_total = _q2(bank_accounts_total + new_bank_allocated)
         after_stock_qty = (
             _q2(stock_qty + new_quantity) if new_quantity is not None else None)
         after_stock_value = _q2(stock_value + item_amount_total)
@@ -1169,6 +1179,9 @@ def preview_opening_correction(db, account_id: int, cmd, bank_accounts: list,
         "total_liabilities": _money_text(totals["total_liabilities"]),
         "total_equity": _money_text(totals["total_equity"]),
         "bank_accounts_total": _money_text(after_bank_total),
+        "bank_pending_amount": _money_text(new_bank - new_bank_allocated),
+        "bank_items": [{"bank_account_id": f.bank_account_id, "amount": _money_text(f.amount)}
+                       for f in new_bank_plan],
         "inventory_quantity": _qty_text(after_stock_qty),
         "inventory_stock_value": _money_text(after_stock_value),
         "ledger_1002": _money_text(after_ledger_1002),

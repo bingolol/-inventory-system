@@ -76,6 +76,7 @@ export function buildNoInvoicePurchasePayload({ form, items, idempotencyKey }) {
     idempotency_key: idempotencyKey,
     notes: form.notes || '',
   }
+  if(form.payment_method==='private_advance'){payload.advancer_name=form.advancer_name?.trim();payload.advance_date=form.advance_date}
   const evidence = _evidence(form.evidence)
   if (evidence) payload.evidence = evidence
   return payload
@@ -100,14 +101,26 @@ export function sourceTypeBadgeClass(sourceType) {
  */
 export function summarizeNoInvoiceResult({ orderType, response }) {
   const data = (response && response.data) || {}
-  const totalPrice = Number(data.total_price ?? 0)
-  const taxAmount = Number(data.tax_amount ?? 0)
+  const amount = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value)
+  const totalPrice = amount(data.total_price)
+  const taxAmount = amount(data.tax_amount)
+  const current = data.current || null
+  const originalAdvance=data.personal_advance??data.original_receipt?.personal_advance??null
+  const personalAdvanceOriginal=originalAdvance&&Number.isInteger(originalAdvance.advance_id)&&originalAdvance.advance_id>0&&originalAdvance.advancer_name&&originalAdvance.advance_date&&amount(originalAdvance.amount)!==null?originalAdvance:null
+  const currentAdvance=current?.personal_advance
+  const personalAdvanceCurrent=personalAdvanceOriginal&&currentAdvance?.advance_id===personalAdvanceOriginal.advance_id&&typeof currentAdvance.is_reversed==='boolean'?currentAdvance:null
+  const originalFactsAvailable = data.original_facts_available === true && totalPrice !== null && taxAmount !== null
+  const canAcknowledge = originalFactsAvailable && current != null &&
+    ['posted', 'reversed', 'not_posted'].includes(current.posting_status)
   return {
     orderType,
     orderNo: data.order_no || '',
     totalPrice,
     taxAmount,
-    netAmount: totalPrice - taxAmount,
+    netAmount: totalPrice === null || taxAmount === null ? null : totalPrice - taxAmount,
+    current,personalAdvanceOriginal,personalAdvanceCurrent,
+    originalFactsAvailable,
+    canAcknowledge,
     inventoryAccountCode: data.inventory_account_code || '',
     paymentStatus: data.payment_status || '',
     idempotentReplay: data.idempotent_replay === true,

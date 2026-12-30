@@ -5,19 +5,24 @@ router 只负责 HTTP 解析 + dispatch。
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha256
 from typing import Any, Optional
 
 import models
-from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
-from commands.contract import CommandContract, IdempotencyDecl
-from crud.base import log_op
+from commands.base import Command, CommandHandler, register
+from commands.contract import AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck
+from commands.impact_repayment import UNALLOCATED_REPAYMENT_IMPACT
+from commands.impact_repayment_lifecycle import (DIRECT_REPAYMENT_IMPACT, ALLOCATION_IMPACT, REVERSE_REPAYMENT_IMPACT,
+    direct_source, allocation_source, allocation_days, reversal_source)
+from commands.impact_linked_advance_close import LINKED_ADVANCE_CLOSE_IMPACT, actual_close
+from commands.impact_advance_create import ADVANCE_CREATE_IMPACT, prepare_advance, advance_journal_source
+from commands.impact_advance_reverse import ADVANCE_REVERSE_IMPACT
 from engine_bank import BankEngine
 from enums import FlowBusinessKind, PersonalAdvanceStatus, RepaymentAllocationStatus, TransactionType
 from errors import BusinessError, ErrorCode
-from finance_integration import post_journal, reverse_journal
+from finance_integration import post_journal, reverse_journal, require_reversal_move
 from lineage import writes
 from operation_result import EntityType, OperationResult, OperationType
 from schemas import (
@@ -27,16 +32,26 @@ from schemas import (
     UnallocatedRepaymentCreate,
 )
 from services.personal_advance_link import link_existing_payment
+from services.bank_source import (active_repayment, get_bank_transaction,
+                                  require_bank_source_status, reject_linked)
 from services.payable_status import recalculate_payment_status
 from source_ref import SourceRef
 from utils import _d, Q2
 from utils.price import ROUND_HALF_UP
-from account_codes import ACCOUNTS_PAYABLE, TAX_LATE_FEE_EXPENSE
+from account_codes import TAX_LATE_FEE_EXPENSE
 from models import (
     PersonalAdvance,
     PersonalAdvanceRepayment,
     PersonalAdvanceRepaymentAllocation,
 )
+
+
+def _repayment_lifecycle_audit(cmd,db,result):
+    identity=result["entity_id"]
+    r=db.query(models.PersonalAdvanceRepayment).filter_by(account_id=cmd.account_id,id=identity).first()
+    if r is None:raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"偿还原次审计来源不存在"})
+    operation="reverse" if type(cmd).__name__.startswith("Reverse") else "create"
+    return (AuditRecord(operation,EntityType.PERSONAL_ADVANCE_REPAYMENT.value,identity,result["summary"]),)
 
 
 def _compute_status(amount: Decimal, paid: Decimal) -> str:
@@ -136,16 +151,65 @@ def _derive_advances(db: Any, account_id: int, advance_ids) -> list:
     return advances
 
 
+def _linked_advance_close_day(cmd, db):
+    row = db.query(PersonalAdvance).filter_by(account_id=cmd.account_id,id=cmd.advance_id).first()
+    return (cmd.effective_date or row.advance_date_l1) if row else None
+
+
+@dataclass
+class CloseLinkedAdvance(Command):
+    """Internal child, never registered as an HTTP/MCP user write action."""
+    business_date_field = _linked_advance_close_day
+    advance_id: int = 0
+    source_kind: str = ""
+    source_id: int = 0
+    effective_date: Optional[date] = None
+    contract = CommandContract(
+        impact=LINKED_ADVANCE_CLOSE_IMPACT,
+        validation=(ValidationCheck("actual_parent_impact_required", lambda cmd, db: _require_close_frame(cmd, db)),),
+        audit=lambda cmd, db, result: (AuditRecord(operation="reverse",entity_type=EntityType.PERSONAL_ADVANCE.value,
+            entity_id=result["advance_id"],detail=f"原业务 {cmd.source_kind} #{cmd.source_id} 同步关闭关联垫付",
+            business_source={"model":cmd.source_kind,"id":cmd.source_id,"voucher_id":result["voucher_id"]}),),
+    )
+
+
+def _require_close_frame(cmd, db):
+    from domain.pre_commit_scope import IMPACT_FRAME_KEY
+    frame = db.info.get(IMPACT_FRAME_KEY)
+    if frame is None or frame.parent is None or frame.plan.command_name != "CloseLinkedAdvance":
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"必须由真实原业务反向命令调用关联垫付关账"})
+
+
+@register(CloseLinkedAdvance)
+class CloseLinkedAdvanceHandler(CommandHandler):
+    def handle(self, cmd: CloseLinkedAdvance, db: Any) -> Any:
+        return actual_close(cmd, db)
+
+
 # ═══════════════════════════════════════════════════════════
 # 1. CreatePersonalAdvance — 创建垫付单
 # ═══════════════════════════════════════════════════════════
 
+def _advance_creation_day(cmd, db):
+    data = cmd.data
+    if data is None or data.payment_id is not None or data.purchase_order_id is not None:
+        return None  # 原源补建不改原会计事实；专属SOURCE_RECONSTRUCTION校验真实日期来源
+    return data.advance_date
+
+
 @dataclass
 class CreatePersonalAdvance(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _advance_creation_day
     data: Optional[PersonalAdvanceCreate] = None
     settled_entity_type: Optional[str] = None
     settled_entity_id: Optional[int] = None
+
+    contract = CommandContract(
+        impact=ADVANCE_CREATE_IMPACT,
+        validation=(ValidationCheck("real_advance_source", prepare_advance),),
+        audit=lambda cmd, db, result: (AuditRecord(operation="create",
+            entity_type=EntityType.PERSONAL_ADVANCE.value,entity_id=result["entity_id"],detail=result["summary"]),),
+    )
 
 
 @register(CreatePersonalAdvance)
@@ -158,6 +222,7 @@ class CreatePersonalAdvanceHandler(CommandHandler):
 
         account_id = cmd.account_id
         data = cmd.data
+        prepared = prepare_advance(cmd, db)
 
         if data.payment_id is not None:
             from schemas import PersonalAdvanceOut
@@ -181,9 +246,6 @@ class CreatePersonalAdvanceHandler(CommandHandler):
             if payment.settled_entity_type in (EntityType.EXPENSE.value, EntityType.PURCHASE_ORDER.value):
                 recalculate_payment_status(
                     db, account_id, payment.settled_entity_type, payment.settled_entity_id)
-            log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE.value, advance.id,
-                   f"补建个人垫付明细 {advance.advance_no} ← 付款单 #{payment.id}",
-                   operator=cmd.operator)
             db.refresh(advance)
             out = PersonalAdvanceOut.model_validate(advance).model_dump()
             return OperationResult(
@@ -222,9 +284,6 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 advance_date=data.advance_date,
                 description=data.description,
             )
-            log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE.value, advance.id,
-                   f"补建个人垫付明细 {advance.advance_no} ← 采购单 #{order.id}",
-                   operator=cmd.operator)
             db.refresh(advance)
             out = PersonalAdvanceOut.model_validate(advance).model_dump()
             return OperationResult(
@@ -248,11 +307,6 @@ class CreatePersonalAdvanceHandler(CommandHandler):
                 data={"details": "税款垫付请通过缴税付款登记税种及所属期，不能直接新增垫付凭证"},
                 ai_instruction="STOP_RETRYING. 请通过 create_payment（付款类型选缴税）登记税款及所属期。")
 
-        debit_partner_id, debit_partner_type = None, 'advancer'
-        if data.debit_account_code == ACCOUNTS_PAYABLE:
-            from crud.business_settlement import payable_partner
-            debit_partner_id, debit_partner_type = payable_partner(db, account_id,
-                cmd.settled_entity_type, cmd.settled_entity_id)
         advance_no = generate_advance_no(db, account_id)
 
         late_fee = data.debit_account_code == TAX_LATE_FEE_EXPENSE and data.business_nature == "tax_late_fee"
@@ -274,25 +328,13 @@ class CreatePersonalAdvanceHandler(CommandHandler):
         db.add(advance)
         db.flush()
 
-        post_journal(db, account_id, EntityType.PERSONAL_ADVANCE.value, {
-            "amount": advance.amount,
-            "debit_account_code": advance.debit_account_code,
-            "date": data.advance_date.isoformat(),
-            "partner_id": None,
-            "partner_type": "advancer",
-            'debit_partner_id': debit_partner_id,
-            'debit_partner_type': debit_partner_type,
-            "source_model": EntityType.PERSONAL_ADVANCE.value,
-            "source_id": advance.id,
-        })
+        post_journal(db, account_id, EntityType.PERSONAL_ADVANCE.value,
+            advance_journal_source(prepared, advance.id))
 
         if advance.settled_entity_type in (EntityType.PURCHASE_ORDER.value, EntityType.EXPENSE.value) and advance.settled_entity_id:
             recalculate_payment_status(
                 db, account_id, advance.settled_entity_type, advance.settled_entity_id)
 
-        log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE.value, advance.id,
-               f"创建个人垫付:{advance.advance_no} {advance.advancer_name} {advance.amount}",
-               operator=cmd.operator)
 
         from schemas import PersonalAdvanceOut
         db.refresh(advance)
@@ -401,15 +443,16 @@ def replay_personal_advance_repayment(db, account_id, advance_id, data):
 
 @dataclass
 class RepayPersonalAdvance(Command):
-    business_date_field = NO_BUSINESS_DATE  # 保持原期间口径，本批只限制新偿还资金来源并保护已给号的重试
+    business_date_field = "data.repayment_date"  # 直接偿还生成新银行流水、凭证；幂等重放早于闸门
     advance_id: int = 0
     data: Optional[PersonalAdvanceRepaymentCreate] = None
 
     contract = CommandContract(
-        validation_waiver="偿还事实、有效银行及剩余金额仍由 RepayPersonalAdvanceHandler 校验。",
+        validation=(ValidationCheck("actual_repayment_source",direct_source),),
         idempotency=IdempotencyDecl(key="data.request_id",
                                     source="本账本银行流水的偿还专属请求号及相符原单"),
-        audit_waiver="既有偿还 log_op 仍随业务事务执行，重放不增加日志。",
+        audit=lambda cmd,db,result:_repayment_lifecycle_audit(cmd,db,result),
+        impact=DIRECT_REPAYMENT_IMPACT,
     )
 
     def replay_if_already_applied(self, db):
@@ -516,9 +559,6 @@ class RepayPersonalAdvanceHandler(CommandHandler):
         derive_advance_ledger(db, advance)
         sync_allocation_status(db, repayment)
 
-        log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE_REPAYMENT.value, repayment.id,
-               f"偿还个人垫付 {advance.advance_no}: {repay_amount}", operator=cmd.operator)
-
         db.refresh(repayment)
         db.refresh(advance)
         return _repayment_result(repayment, advance)
@@ -530,8 +570,108 @@ class RepayPersonalAdvanceHandler(CommandHandler):
 
 @dataclass
 class ReversePersonalAdvance(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _linked_advance_close_day
     advance_id: int = 0
+    contract = CommandContract(
+        impact=ADVANCE_REVERSE_IMPACT,
+        validation=(ValidationCheck("actual_original_advance", lambda cmd, db: validate_advance_reverse(cmd,db)),),
+        audit=lambda cmd, db, result: (AuditRecord(operation="reverse",entity_type=EntityType.PERSONAL_ADVANCE.value,
+            entity_id=cmd.advance_id,detail=result["summary"]),),
+    )
+
+
+def validate_advance_reverse(cmd, db):
+    account_id = cmd.account_id
+    advance_id = cmd.advance_id
+
+    advance = db.query(models.PersonalAdvance).filter(
+        models.PersonalAdvance.id == advance_id,
+        models.PersonalAdvance.account_id == account_id,
+    ).with_for_update().first()
+    if not advance:
+        raise BusinessError(
+            code=ErrorCode.ORDER_NOT_FOUND,
+            data={"order_type": "个人垫付单", "order_id": advance_id},
+        )
+    if advance.is_reversed:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"垫付单 #{advance_id} 已冲红，不可重复操作"},
+            ai_instruction="STOP_RETRYING. 该垫付单已冲红。",
+        )
+    active_repayments = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+        models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+        models.PersonalAdvanceRepaymentAllocation.advance_id == advance_id,
+        models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
+    ).count()
+    if active_repayments > 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"垫付单 #{advance_id} 存在 {active_repayments} 笔未冲红的偿还记录，"
+                f"请先红冲所有偿还记录后再红冲垫付单。"},
+            ai_instruction=(
+                f"STOP_RETRYING. 先调用 "
+                f"reverse_personal_advance_repayment（垫付单 #{advance_id}，偿还记录 {{rid}}）"
+                f"红冲所有偿还记录，再红冲垫付单。"
+            ),
+        )
+    # 项目归集线引用了这张垫付单的凭证（借 4001/贷 2241）时不能直接冲红：
+    # 冲红会把 4001 冲走，归集行却仍计未结转，台账与总账立刻脱节（#167）。
+    from commands.project_commands import find_advance_collections
+
+    collected_entries = find_advance_collections(db, account_id, advance_id)
+    if collected_entries:
+        entry = collected_entries[0]
+        raise BusinessError(
+            code=ErrorCode.PROJECT_ADVANCE_COLLECTED_CANNOT_REVERSE,
+            data={"advance_no": advance.advance_no,
+                  "project_name": entry.project.name,
+                  "entry_id": entry.id},
+        )
+
+    if advance.settled_entity_type == EntityType.PAYMENT.value and advance.settled_entity_id:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"垫付单 {advance.advance_no} 由付款单 #{advance.settled_entity_id} 自动生成，凭证属于付款单；请红冲付款单 #{advance.settled_entity_id}",
+                  "payment_id": advance.settled_entity_id, "advance_id": advance_id},
+            ai_instruction=f"STOP_RETRYING. 请冲红付款单 #{advance.settled_entity_id}，系统会同步标记该垫付明细。",
+        )
+    if advance.amount_l2 is not None and advance.settled_entity_type == EntityType.FIXED_ASSET.value and advance.settled_entity_id:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"垫付单 {advance.advance_no} 由个人垫付建卡的固定资产 #{advance.settled_entity_id} 生成，"
+                  f"2241 负债由资产采购凭证承载，明细无自有凭证；请删除该固定资产同步关账",
+                  "fixed_asset_id": advance.settled_entity_id, "advance_id": advance_id},
+            ai_instruction=f"STOP_RETRYING. 请删除固定资产 #{advance.settled_entity_id}，系统会同步关账该垫付明细。",
+        )
+    if advance.settled_entity_type == "expense_direct" and advance.settled_entity_id:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"该垫付明细属于费用 #{advance.settled_entity_id}，请冲红原费用"},
+            ai_instruction=f"STOP_RETRYING. 请通过 reverse_expense（费用单 #{advance.settled_entity_id}）冲红费用。")
+    if advance.settled_entity_type == EntityType.PURCHASE_ORDER.value and advance.settled_entity_id:
+        source_order = db.query(models.PurchaseOrder).filter(
+            models.PurchaseOrder.id == advance.settled_entity_id,
+            models.PurchaseOrder.account_id == account_id,
+        ).first()
+        # 只有 2241 口径（个人垫付采购）的明细才引导去冲红采购；
+        # 收件入口的公司采购垫付（代付 2202）保留原有的直接红冲行为。
+        if source_order is not None and source_order.payment_method == "private_advance":
+            linked_invoice = db.query(models.Invoice).filter(
+                models.Invoice.account_id == account_id,
+                models.Invoice.related_order_type == EntityType.PURCHASE_ORDER.value,
+                models.Invoice.related_order_id == advance.settled_entity_id,
+                models.Invoice.direction == "in",
+            ).first()
+            invoice_hint = f"（发票 {linked_invoice.invoice_no}）" if linked_invoice else ""
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": f"垫付单 {advance.advance_no} 由个人垫付采购单 #{advance.settled_entity_id} 自动生成，"
+                      f"凭证属于采购单{invoice_hint}；请先录入红字进项发票，再冲红原采购发票或取消采购单",
+                      "purchase_order_id": advance.settled_entity_id, "advance_id": advance_id},
+                ai_instruction="STOP_RETRYING. 请冲红原采购发票或取消采购单，系统会同步标记该垫付明细。",
+            )
+
+    return advance
 
 
 @register(ReversePersonalAdvance)
@@ -539,97 +679,15 @@ class ReversePersonalAdvanceHandler(CommandHandler):
     def handle(self, cmd: ReversePersonalAdvance, db: Any) -> Any:
         from schemas import PersonalAdvanceOut
 
-        account_id = cmd.account_id
-        advance_id = cmd.advance_id
-
-        advance = db.query(models.PersonalAdvance).filter(
-            models.PersonalAdvance.id == advance_id,
-            models.PersonalAdvance.account_id == account_id,
-        ).with_for_update().first()
-        if not advance:
-            raise BusinessError(
-                code=ErrorCode.ORDER_NOT_FOUND,
-                data={"order_type": "个人垫付单", "order_id": advance_id},
-            )
-        if advance.is_reversed:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"垫付单 #{advance_id} 已冲红，不可重复操作"},
-                ai_instruction="STOP_RETRYING. 该垫付单已冲红。",
-            )
-        active_repayments = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
-            models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
-            models.PersonalAdvanceRepaymentAllocation.advance_id == advance_id,
-            models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
-        ).count()
-        if active_repayments > 0:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"垫付单 #{advance_id} 存在 {active_repayments} 笔未冲红的偿还记录，"
-                    f"请先红冲所有偿还记录后再红冲垫付单。"},
-                ai_instruction=(
-                    f"STOP_RETRYING. 先调用 "
-                    f"reverse_personal_advance_repayment（垫付单 #{advance_id}，偿还记录 {{rid}}）"
-                    f"红冲所有偿还记录，再红冲垫付单。"
-                ),
-            )
-        # 项目归集线引用了这张垫付单的凭证（借 4001/贷 2241）时不能直接冲红：
-        # 冲红会把 4001 冲走，归集行却仍计未结转，台账与总账立刻脱节（#167）。
-        from commands.project_commands import find_advance_collections
-
-        collected_entries = find_advance_collections(db, account_id, advance_id)
-        if collected_entries:
-            entry = collected_entries[0]
-            raise BusinessError(
-                code=ErrorCode.PROJECT_ADVANCE_COLLECTED_CANNOT_REVERSE,
-                data={"advance_no": advance.advance_no,
-                      "project_name": entry.project.name,
-                      "entry_id": entry.id},
-            )
-
-        if advance.settled_entity_type == EntityType.PAYMENT.value and advance.settled_entity_id:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"垫付单 {advance.advance_no} 由付款单 #{advance.settled_entity_id} 自动生成，凭证属于付款单；请红冲付款单 #{advance.settled_entity_id}",
-                      "payment_id": advance.settled_entity_id, "advance_id": advance_id},
-                ai_instruction=f"STOP_RETRYING. 请冲红付款单 #{advance.settled_entity_id}，系统会同步标记该垫付明细。",
-            )
-        if advance.settled_entity_type == EntityType.FIXED_ASSET.value and advance.settled_entity_id:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"垫付单 {advance.advance_no} 由个人垫付建卡的固定资产 #{advance.settled_entity_id} 生成，"
-                      f"2241 负债由资产采购凭证承载，明细无自有凭证；请删除该固定资产同步关账",
-                      "fixed_asset_id": advance.settled_entity_id, "advance_id": advance_id},
-                ai_instruction=f"STOP_RETRYING. 请删除固定资产 #{advance.settled_entity_id}，系统会同步关账该垫付明细。",
-            )
-        if advance.settled_entity_type == "expense_direct" and advance.settled_entity_id:
-            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"该垫付明细属于费用 #{advance.settled_entity_id}，请冲红原费用"},
-                ai_instruction=f"STOP_RETRYING. 请通过 reverse_expense（费用单 #{advance.settled_entity_id}）冲红费用。")
-        if advance.settled_entity_type == EntityType.PURCHASE_ORDER.value and advance.settled_entity_id:
-            source_order = db.query(models.PurchaseOrder).filter(
-                models.PurchaseOrder.id == advance.settled_entity_id,
-                models.PurchaseOrder.account_id == account_id,
-            ).first()
-            # 只有 2241 口径（个人垫付采购）的明细才引导去冲红采购；
-            # 收件入口的公司采购垫付（代付 2202）保留原有的直接红冲行为。
-            if source_order is not None and source_order.payment_method == "private_advance":
-                linked_invoice = db.query(models.Invoice).filter(
-                    models.Invoice.account_id == account_id,
-                    models.Invoice.related_order_type == EntityType.PURCHASE_ORDER.value,
-                    models.Invoice.related_order_id == advance.settled_entity_id,
-                    models.Invoice.direction == "in",
-                ).first()
-                invoice_hint = f"（发票 {linked_invoice.invoice_no}）" if linked_invoice else ""
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"垫付单 {advance.advance_no} 由个人垫付采购单 #{advance.settled_entity_id} 自动生成，"
-                          f"凭证属于采购单{invoice_hint}；请先录入红字进项发票，再冲红原采购发票或取消采购单",
-                          "purchase_order_id": advance.settled_entity_id, "advance_id": advance_id},
-                    ai_instruction="STOP_RETRYING. 请冲红原采购发票或取消采购单，系统会同步标记该垫付明细。",
-                )
-
-        reverse_journal(db, account_id, EntityType.PERSONAL_ADVANCE.value, advance_id)
+        account_id,advance_id=cmd.account_id,cmd.advance_id
+        advance=validate_advance_reverse(cmd,db)
+        from services.personal_advance_link import posted_original_move
+        original=posted_original_move(db,account_id,EntityType.PERSONAL_ADVANCE.value,advance_id)
+        if original is None:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原垫付无唯一实际有效凭证，本次不得关闭"})
+        actual_reversal=reverse_journal(db,account_id,EntityType.PERSONAL_ADVANCE.value,advance_id)
+        if actual_reversal is None:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"原垫付凭证未实际冲回，本次不得关闭"})
 
         advance.is_reversed = True
         advance.reversed_at = datetime.now()
@@ -638,8 +696,6 @@ class ReversePersonalAdvanceHandler(CommandHandler):
             recalculate_payment_status(
                 db, account_id, advance.settled_entity_type, advance.settled_entity_id)
 
-        log_op(db, account_id, "reverse", EntityType.PERSONAL_ADVANCE.value, advance_id,
-               f"红冲个人垫付 {advance.advance_no}", operator=cmd.operator)
 
         db.refresh(advance)
         out = PersonalAdvanceOut.model_validate(advance).model_dump()
@@ -654,6 +710,7 @@ class ReversePersonalAdvanceHandler(CommandHandler):
             changes={
                 "other_payable": {"amount": f"-{advance.amount}"},
                 "is_reversed": True,
+                "reversal_voucher_id": actual_reversal.id,
             },success=True).to_dict()
 
 
@@ -661,11 +718,32 @@ class ReversePersonalAdvanceHandler(CommandHandler):
 # 4. ReversePersonalAdvanceRepayment — 红冲单笔偿还
 # ═══════════════════════════════════════════════════════════
 
+def _repayment_reverse_date(cmd, db):
+    repayment = db.query(PersonalAdvanceRepayment).filter_by(
+        account_id=cmd.account_id, id=cmd.repayment_id).first()
+    if repayment is None:
+        return None
+    tx = get_bank_transaction(db, cmd.account_id, repayment.bank_transaction_id)
+    from finance_integration import find_reversible_original_move
+    from services.accounting_periods import get_ledger
+
+    ledger = get_ledger(db, cmd.account_id)
+    move = find_reversible_original_move(
+        db, ledger.id, EntityType.PERSONAL_ADVANCE_REPAY.value, repayment.id
+    ) if ledger is not None else None
+    return (repayment.repayment_date_l1, tx.transaction_date_l1 if tx is not None else None,
+            move.date_l1 if move is not None else None)
+
+
 @dataclass
 class ReversePersonalAdvanceRepayment(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _repayment_reverse_date
+    period_closed_action = "红冲个人垫付偿还"
     advance_id: int = 0
     repayment_id: int = 0
+    contract = CommandContract(validation=(ValidationCheck("actual_original_repayment",reversal_source),),
+        audit=lambda cmd,db,result:_repayment_lifecycle_audit(cmd,db,result),impact=REVERSE_REPAYMENT_IMPACT)
+
 
 
 @register(ReversePersonalAdvanceRepayment)
@@ -718,24 +796,24 @@ class ReversePersonalAdvanceRepaymentHandler(CommandHandler):
                 data={"order_type": "个人垫付单", "order_id": advance_id},
             )
 
+        reversal_source(cmd,db)
         repay_amount = _d(repayment.amount_l1)
 
         if repayment.bank_transaction_id is not None:
             from commands.reversal_ops import reverse_bank_transaction
-            reverse_bank_transaction(db, account_id, repayment.bank_transaction_id)
+            if reverse_bank_transaction(db, account_id, repayment.bank_transaction_id) is None:
+                raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"直接偿还实际资金镜像生成失败"})
 
-        reverse_journal(db, account_id, EntityType.PERSONAL_ADVANCE_REPAY.value, repayment_id)
+        require_reversal_move(reverse_journal(db, account_id, EntityType.PERSONAL_ADVANCE_REPAY.value, repayment_id), "原偿还凭证", repayment_id)
 
         repayment.is_reversed = True
         repayment.reversed_at = datetime.now()
+        db.flush()
 
         # 偿还整笔作废 → 其全部分配明细回滚，受影响垫付单的台账按明细重算（#305）
         rolled = rollback_repayment_allocations(db, repayment)
         _derive_advances(db, account_id, [advance_id] + [row.advance_id for row in rolled])
         sync_allocation_status(db, repayment)
-
-        log_op(db, account_id, "reverse", EntityType.PERSONAL_ADVANCE_REPAYMENT.value, repayment_id,
-               f"红冲偿还记录 #{repayment_id}: {repay_amount}", operator=cmd.operator)
 
         db.refresh(advance)
         db.refresh(repayment)
@@ -778,9 +856,48 @@ def _unallocated_result(repayment, summary: str, ai_hint: str) -> dict:
     ).to_dict()
 
 
+def resolve_unallocated_bank_source(cmd, db):
+    tx_id = cmd.data.bank_transaction_id
+    tx = get_bank_transaction(db, cmd.account_id, tx_id, lock=True)
+    if tx is None:
+        raise BusinessError(code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
+                            data={"bank_transaction_id": tx_id})
+    existing = active_repayment(db, tx)
+    if existing is not None and existing.advance_id is None:
+        authority = require_bank_source_status(db, tx, {"unallocated_repayment"})
+        if {"entity_type": EntityType.PERSONAL_ADVANCE_REPAYMENT.value, "entity_id": existing.id} not in authority["source_refs"]:
+            reject_linked(tx)
+        return tx, existing
+    require_bank_source_status(db, tx, {"unclaimed"})
+    if tx.transaction_type != TransactionType.OUTFLOW:
+        raise BusinessError(code=ErrorCode.BANK_TRANSACTION_NOT_OUTFLOW,
+                            data={"bank_transaction_id": tx_id})
+    return tx, None
+
+
+def _audit_unallocated_bank_repayment(cmd, db, result):
+    if result["data"].get("idempotent"):
+        return ()
+    return (AuditRecord("create", EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
+                        result["entity_id"], result["summary"],
+                        business_source={"model": EntityType.BANK_ENTRY.value,
+                                         "source_id": cmd.data.bank_transaction_id}),)
+
+
+def _unallocated_repayment_date(cmd, db):
+    tx = get_bank_transaction(db, cmd.account_id, cmd.data.bank_transaction_id) if cmd.data else None
+    if tx is None:
+        return None
+    existing = active_repayment(db, tx)
+    if existing is not None and existing.advance_id is None:
+        return None  # exact original association replay
+    return tx.transaction_date_l1
+
+
 @dataclass
 class CreateUnallocatedRepayment(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _unallocated_repayment_date
+    period_closed_action = "确认银行流水偿还凭证"
     """关联一条已登记的支出流水生成待分配偿还凭证（借 2241 / 贷 1002）。
 
     流水是已发生的银行事实：只补总账侧凭证，不新建 BankTransaction，也不回填流水的
@@ -788,6 +905,10 @@ class CreateUnallocatedRepayment(Command):
     垫付台账不推进，未还合计与 2241 总账余额的差额由读侧显式展示为待分配偿还款。
     """
     data: Optional[UnallocatedRepaymentCreate] = None
+    contract = CommandContract(
+        validation=(ValidationCheck("canonical_unallocated_bank_source", resolve_unallocated_bank_source),),
+        audit=_audit_unallocated_bank_repayment, impact=UNALLOCATED_REPAYMENT_IMPACT,
+    )
 
 
 @register(CreateUnallocatedRepayment)
@@ -798,49 +919,15 @@ class CreateUnallocatedRepaymentHandler(CommandHandler):
         account_id = cmd.account_id
         tx_id = cmd.data.bank_transaction_id
 
-        tx = db.query(models.BankTransaction).filter(
-            models.BankTransaction.id == tx_id,
-            models.BankTransaction.account_id == account_id,
-        ).with_for_update().first()
-        if not tx:
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_NOT_FOUND,
-                data={"bank_transaction_id": tx_id},
-            )
-
-        existing = db.query(models.PersonalAdvanceRepayment).filter(
-            models.PersonalAdvanceRepayment.account_id == account_id,
-            models.PersonalAdvanceRepayment.bank_transaction_id == tx_id,
-            models.PersonalAdvanceRepayment.advance_id.is_(None),
-            models.PersonalAdvanceRepayment.is_reversed == False,
-        ).first()
+        tx, existing = resolve_unallocated_bank_source(cmd, db)
         if existing:
-            return _unallocated_result(
+            result = _unallocated_result(
                 existing,
                 summary=f"银行流水 #{tx_id} 已生成待分配偿还凭证，返回原记录",
                 ai_hint="该流水已关联待分配偿还凭证，未重复记账、未新建银行支出。",
             )
-
-        if tx.source_type is not None:
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_ALREADY_LINKED,
-                data={"bank_transaction_id": tx_id},
-            )
-        # 流水表无 is_reversed 列：冲红以「存在指向本流水的镜像行」为判据（reversal_ops 同口径）
-        if db.query(models.BankTransaction.id).filter(
-            models.BankTransaction.account_id == account_id,
-            models.BankTransaction.source_type == EntityType.REVERSAL,
-            models.BankTransaction.source_id == tx_id,
-        ).first():
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_REVERSED,
-                data={"bank_transaction_id": tx_id},
-            )
-        if tx.transaction_type != TransactionType.OUTFLOW:
-            raise BusinessError(
-                code=ErrorCode.BANK_TRANSACTION_NOT_OUTFLOW,
-                data={"bank_transaction_id": tx_id},
-            )
+            result["data"]["idempotent"] = True
+            return result
 
         repay_amount = _d(tx.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)
         repayment = models.PersonalAdvanceRepayment(
@@ -867,10 +954,6 @@ class CreateUnallocatedRepaymentHandler(CommandHandler):
             "source_id": repayment.id,
         })
 
-        log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
-               repayment.id,
-               f"待分配偿还凭证: 关联银行流水 #{tx.id} {repay_amount}", operator=cmd.operator)
-
         db.refresh(repayment)
         return _unallocated_result(
             repayment,
@@ -888,13 +971,17 @@ class CreateUnallocatedRepaymentHandler(CommandHandler):
 
 @dataclass
 class ReverseUnallocatedRepayment(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _repayment_reverse_date
+    period_closed_action = "红冲待分配偿还凭证"
     """红冲待分配偿还凭证：只冲凭证，不镜像银行流水。
 
     银行钱确实出去了，撤销的只是「这笔支出是偿还垫付」这个账务认定；流水原样保留，
     总账与流水模块的差额重新显式存在。指定了垫付单的偿还走 ReversePersonalAdvanceRepayment。
     """
     repayment_id: int = 0
+    contract = CommandContract(validation=(ValidationCheck("actual_original_repayment",reversal_source),),
+        audit=lambda cmd,db,result:_repayment_lifecycle_audit(cmd,db,result),impact=REVERSE_REPAYMENT_IMPACT)
+
 
 
 @register(ReverseUnallocatedRepayment)
@@ -919,22 +1006,18 @@ class ReverseUnallocatedRepaymentHandler(CommandHandler):
                 data={"repayment_id": repayment_id},
             )
 
+        reversal_source(cmd,db)
         repay_amount = _d(repayment.amount_l1)
-        reverse_journal(db, account_id, EntityType.PERSONAL_ADVANCE_REPAY.value, repayment_id)
+        require_reversal_move(reverse_journal(db, account_id, EntityType.PERSONAL_ADVANCE_REPAY.value, repayment_id), "原偿还凭证", repayment_id)
 
         repayment.is_reversed = True
         repayment.reversed_at = datetime.now()
+        db.flush()
 
         # 偿还作废 → 已落地的分配明细一并回滚，受影响垫付单的台账按明细重算（#305）
         rolled = rollback_repayment_allocations(db, repayment)
         _derive_advances(db, account_id, [row.advance_id for row in rolled])
         sync_allocation_status(db, repayment)
-
-        log_op(db, account_id, "reverse", EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
-               repayment_id,
-               f"红冲待分配偿还凭证 #{repayment_id}: {repay_amount}"
-               + (f"（回滚分配 {len(rolled)} 条）" if rolled else ""),
-               operator=cmd.operator)
 
         db.refresh(repayment)
         return OperationResult(
@@ -958,7 +1041,7 @@ class ReverseUnallocatedRepaymentHandler(CommandHandler):
 
 @dataclass
 class AllocateRepayment(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = allocation_days  # 既有偿还及被分配垫付的真实原日期均须开放
     """把一笔偿还的金额拆分分配到多张垫付单，每行可部分金额。
 
     分配是纯归属动作：不产生凭证、不动 2241 总账、不新建银行流水；
@@ -966,6 +1049,9 @@ class AllocateRepayment(Command):
     按明细重算，偿还记录的待分配额随之递减。
     """
     repayment_id: int = 0
+    contract = CommandContract(validation=(ValidationCheck("actual_original_repayment",allocation_source),),
+        audit=lambda cmd,db,result:_repayment_lifecycle_audit(cmd,db,result),impact=ALLOCATION_IMPACT)
+
     data: Optional[RepaymentAllocationCreate] = None
 
 
@@ -1086,12 +1172,6 @@ class AllocateRepaymentHandler(CommandHandler):
         advances = _derive_advances(db, account_id, affected_ids)
         sync_allocation_status(db, repayment)
 
-        log_op(db, account_id, "create", EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
-               repayment_id,
-               f"偿还分配: 偿还 #{repayment_id} 拆 {len(rows)} 行 "
-               f"合计 {requested_total} → 垫付单 {','.join(str(aid) for aid in affected_ids)}",
-               operator=cmd.operator)
-
         db.refresh(repayment)
         unallocated_after = _repayment_unallocated(db, repayment)
         return OperationResult(
@@ -1130,13 +1210,16 @@ class AllocateRepaymentHandler(CommandHandler):
 
 @dataclass
 class ReverseRepaymentAllocation(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = allocation_days  # 既有偿还及被分配垫付的真实原日期均须开放
     """撤销一条分配明细：翻 is_reversed 保留审计轨迹，不物理删行。
 
     分配从未产生凭证，撤销也不动总账；受影响垫付单的台账按明细重算，
     偿还记录的待分配额随之回升（回 pending）。
     """
     repayment_id: int = 0
+    contract = CommandContract(validation=(ValidationCheck("actual_original_repayment",allocation_source),),
+        audit=lambda cmd,db,result:_repayment_lifecycle_audit(cmd,db,result),impact=ALLOCATION_IMPACT)
+
     allocation_id: int = 0
 
 
@@ -1182,12 +1265,6 @@ class ReverseRepaymentAllocationHandler(CommandHandler):
 
         advances = _derive_advances(db, account_id, [allocation.advance_id])
         sync_allocation_status(db, repayment)
-
-        log_op(db, account_id, "reverse", EntityType.PERSONAL_ADVANCE_REPAYMENT.value,
-               repayment_id,
-               f"撤销偿还分配 #{allocation_id}: 偿还 #{repayment_id} 回滚 "
-               f"{_d(allocation.amount_l1).quantize(Q2, rounding=ROUND_HALF_UP)}",
-               operator=cmd.operator)
 
         db.refresh(allocation)
         db.refresh(repayment)

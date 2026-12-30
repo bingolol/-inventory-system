@@ -1,24 +1,24 @@
 """税务声明 Command — 增值税/附加税申报声明的命令
 
 VATDeclaration: 用户提交时锁定 VAT 快照（L1 外部输入）
-SurchargeDeclaration: 用户录入实际附加税（L1 外部输入），录入即过账 + 级联修正
+SurchargeDeclaration: 用户录入实际附加税（L1 外部输入）；开放期实际变化才过账，不隐式月结。
 """
-import logging
 import re
 from utils.dataclass_compat import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Optional
 
-from sqlalchemy.orm import Session
 
-from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
-from crud.base import log_op
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, register, dispatch
+from .contract import AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck
+from .confirmation import ConfirmationDecl
+from .impact_tax_declaration import TAX_DECLARATION_IMPACT, TAX_VOUCHER_CHILD_IMPACT, tax_intent_effects, prepare_tax_child
 from models_finance import (
     IncomeTaxDeclaration, OUTPUT_TAX_SEMANTICS_INVOICE_TAX_TOTAL,
     SurchargeDeclaration, VATDeclaration,
 )
-from finance_integration import post_journal, get_or_create_ledger_id
+from finance_integration import post_journal
 from errors import BusinessError, ErrorCode
 from lineage import reads, writes
 from utils import _d, Q2
@@ -27,10 +27,69 @@ from utils.period import quarter_bounds
 from policy.entity_profile import build_profile
 from services.taxpayer_history import resolve_identity_for_period_by_account
 
-logger = logging.getLogger("inventory")
 from utils.period import period_hash
-from account_codes import TAX_SURCHARGE_CITY_CONSTRUCTION, TAX_SURCHARGE_EDUCATION, TAX_SURCHARGE_LOCAL_EDUCATION
 from operation_result import EntityType
+from services.tax_declaration_versions import (active_declaration, request_digest, revision_target,
+                                                replace_current, version_fields, find_revision_replay)
+from uow import begin_immediate
+
+
+def _validate_revision_source(cmd, db, model, existing, digest):
+    return revision_target(db, model, cmd.account_id, cmd.period, existing,
+                           expected_current_id=cmd.expected_current_id, revision_reason=cmd.revision_reason,
+                           source_evidence=cmd.source_evidence, digest=digest)
+
+
+def _revision_audit(entity_type):
+    def records(cmd, db, result):
+        if result.get('replayed'):
+            return []
+        payload = result.get('declaration', result)
+        action = 'correct' if payload.get('supersedes_id') else 'create'
+        detail = f"{entity_type}: 期间={cmd.period}, 原版本={payload.get('supersedes_id')}, 当前={payload['id']}, 更正原因={cmd.revision_reason or '首次登记'}"
+        return [AuditRecord(action, entity_type, payload['id'], detail,
+                            business_source={'period': cmd.period, 'original_declaration_id': payload.get('supersedes_id'),
+                                             'declaration_id': payload['id']})]
+    return records
+
+
+def _active_vat_transfer(db, account_id, period):
+    """Read exact actual posted original and its two accounting sides, not first row/order."""
+    from finance_integration import find_reversible_original_move
+    from models_finance import AccountMoveLine, LedgerAccount
+    from account_codes import VAT_UNPAID, VAT_UNPAID_TRANSFER
+    from services.tax_voucher_source import active_tax_move
+    original = active_tax_move(db, account_id, EntityType.VAT_TRANSFER_OUT.value, period)
+    if original is None:
+        return None, Decimal(0)
+    source_id = period_hash(period, 'vat_xfer')
+    candidate = find_reversible_original_move(db, original.ledger_id, EntityType.VAT_TRANSFER_OUT.value, source_id, force=True)
+    if candidate is None or candidate.id != original.id:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={'details': 'VAT转出旧凭证冲红来源冲突，不能猜最新编号。'})
+    lines = db.query(AccountMoveLine, LedgerAccount.code).join(LedgerAccount, AccountMoveLine.ledger_account_id == LedgerAccount.id).filter(
+        AccountMoveLine.move_id == original.id, LedgerAccount.ledger_id == original.ledger_id).all()
+    amount = _d(original.amount_total_l2)
+    actual = {(code, _d(line.debit_l2), _d(line.credit_l2)) for line, code in lines}
+    if amount <= 0 or len(lines) != 2 or actual != {(VAT_UNPAID_TRANSFER, amount, Decimal(0)), (VAT_UNPAID, Decimal(0), amount)}:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={'details': 'VAT转出原凭证借贷事实不明或冲突，不能按金额猜。'})
+    return original, amount
+
+
+def _require_open_revision_voucher(db, account_id, period_end):
+    from services.accounting_periods import is_period_closed, period_label
+    if is_period_closed(db, account_id, period_end):
+        label = period_label(period_end)
+        raise BusinessError(code=ErrorCode.PERIOD_CLOSED,
+                            data={"period": label, "action": "税务声明直接新增或改写原期凭证", "business_date": label,
+                                  "evidence_only_entry": "/api/historical-tax-evidence"},
+                            ai_instruction="STOP_RETRYING. 已关期不能直接新过账或重新计算历史凭证；可以按真实税种分项、属期、申报日期及原件位置先记录历史税务证据（record_historical_tax_evidence，不是已申报快照写入或入账）。若实际需要改原期账，必须明确权限、反结或正式更正后再执行。不要换日期、换工具、自动重结。")
+
+
+def _revision_replay(model, row):
+    facts = {column.name: getattr(row, column.name) for column in model.__table__.columns
+             if column.name != 'revision_request_digest'}
+    return {**version_fields(row), 'period': row.period, 'replayed': True,
+            'state': 'current' if row.is_current else 'historical', 'declaration': facts}
 
 
 def _as_datetime(value):
@@ -44,8 +103,8 @@ def _as_datetime(value):
 
 # ── 覆盖前报差异（VAT / 所得税共用） ──
 #
-# 同一属期重复申报不是单纯的「已存在」：覆盖会删掉旧快照、按新口径重建，
-# 旧值从此不可见。因此拒绝时要把「旧值 → 本次会写入的值」逐项交回调用方，
+# 同一属期重复申报不是单纯的「已存在」：更正是独立有依据的新版本，
+# 原值作为历史版本保留。更正前逐项交回新旧事实，
 # 由调用方报给用户、用户确认后才允许带 force=True 重提。
 
 def _q2_or_none(value) -> Optional[Decimal]:
@@ -101,6 +160,12 @@ def _override_payload(period: str, tax_type_label: str, declaration_id: int,
 
 # ── VAT 声明 ──
 
+def _vat_digest(cmd):
+    return request_digest({'period': cmd.period, 'taxpayer_type': cmd.taxpayer_type,
+                           'declared_vat_l1': cmd.declared_vat_l1, 'declared_at': _as_datetime(cmd.declared_at),
+                           'source_evidence': cmd.source_evidence, 'reason': cmd.revision_reason})
+
+
 @dataclass
 class DeclareVAT(Command):
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
@@ -110,9 +175,25 @@ class DeclareVAT(Command):
     declared_vat_l1: Optional[Decimal] = None
     declared_at: Optional[datetime] = None
     source_evidence: str = ""
-    # force=True 覆盖已存在的声明：删除前冲红 vat_transfer_out 凭证，避免 dangling
-    # AccountMove 导致 BS 不平。冲红属写原语，只在命令层调用，路由不得直调。
+    # 兼容 force 意图字段；已有快照须明确原版本、新回执与更正原因。
     force: bool = False
+    expected_current_id: Optional[int] = None
+    revision_reason: str = ""
+
+
+    contract = CommandContract(
+        impact=TAX_DECLARATION_IMPACT,
+        validation=(ValidationCheck("declaration_version_and_actual_source", lambda cmd, db: _validate_vat_intent(cmd, db)),),
+        idempotency=IdempotencyDecl(key="expected_current_id", source="原版本ID + 完整税种属期与更正事实摘要，重复读取对应不可变后继版本；不同事实须重读现版本"),
+        audit=_revision_audit("vat_declaration"),
+        confirmation=ConfirmationDecl(summary="增值税 {period}（原版本 {expected_current_id}），实际申报 {declared_vat_l1}，日期 {declared_at}，依据 {source_evidence}，更正原因 {revision_reason}"),
+    )
+
+    def replay_if_already_applied(self, db):
+        if not self.force or self.expected_current_id is None:
+            return None
+        row = find_revision_replay(db, VATDeclaration, self.account_id, self.period, self.expected_current_id, _vat_digest(self))
+        return _revision_replay(VATDeclaration, row) if row is not None else None
 
 
 # 覆盖差异的比对列：申报快照里业务看得懂的六个金额，属期与身份本身不算金额差异
@@ -126,9 +207,9 @@ _VAT_OVERRIDE_FIELDS = {
 }
 
 _VAT_OVERRIDE_SIDE_EFFECTS = (
-    "删除该属期的旧申报快照及其申报证据（来源证据、申报日期一并丢失）",
-    "冲红该属期已生成的转出未交增值税凭证（vat_transfer_out）",
-    "按本次口径重新生成申报快照与转出未交增值税凭证",
+    "原申报快照与来源证据永久保留；新增明确的活动更正版本，原关联不自动改写",
+    "仅真实转出金额变化才在开放期冲红重建；已闭期间不得普通订正改写凭证",
+    "既有附加税与缴款原来源保留，活动版本关联需另行核实",
 )
 
 
@@ -160,6 +241,19 @@ def compute_vat_declaration_facts(db: Any, account_id: int, period: str,
             "taxpayer_type": profile.vat_type,
         })
     carry_forward_l1, vat_result = calculate_vat_segment(db, account, period_start, agg)
+
+    # 已关期的月报旧账若减免凭证与月度实际税额不吻合，不把新的测算冒充历史已核实；
+    # 保留原账、原凭证和已有申报，要求先核定依据。未结的正常申报仍可先记录后月结。
+    from enums import TaxpayerType
+    if taxpayer_type == TaxpayerType.SMALL_SCALE and not resolved["is_quarter"]:
+        from policy.vat_facts import ordinary_exemption_transfer_amount, resolve_small_scale_vat_policy
+        from services.vat_periods import check_monthly_exemption_history
+        target = ordinary_exemption_transfer_amount(
+            resolve_small_scale_vat_policy(period_start.date()),
+            agg["ordinary_revenue"], agg["ordinary_tax_l1"],
+            ordinary_exempt=vat_result.ordinary_exempt)
+        check_monthly_exemption_history(db, account_id, period, period_start.date(),
+                                        period_end_exclusive.date(), target)
 
     # 2027 版新表：属期 ≥ 2027-01-01 时额外产出新表结构（含缺口清单）。
     # 旧表路径完全不变——新表结构是**附加**返回，不改动既有六列的语义。
@@ -239,14 +333,12 @@ def prepare_vat_declaration(db: Any, account_id: int, period: str,
 
     重复且未要求覆盖时，拒绝载荷里带上旧快照与本次会写入的值的逐项差异。
     """
-    from services.vat_periods import resolve_vat_period
+    from services.vat_periods import resolve_vat_period, require_cycle_evidence
 
     resolved = resolve_vat_period(
         db, account_id, period, taxpayer_type=taxpayer_type or None)
-    existing = db.query(VATDeclaration).filter(
-        VATDeclaration.account_id == account_id,
-        VATDeclaration.period == period,
-    ).first()
+    require_cycle_evidence(db, account_id, resolved["period_start"], resolved["end_at"].date())
+    existing = active_declaration(db, VATDeclaration, account_id, period)
     if existing and not force and not allow_existing:
         raise BusinessError(
             code=ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED,
@@ -254,6 +346,23 @@ def prepare_vat_declaration(db: Any, account_id: int, period: str,
                 db, account_id, period, resolved, existing, declared_vat_l1),
         )
     return resolved, existing
+
+
+def _validate_vat_intent(cmd, db):
+    resolved, existing = prepare_vat_declaration(db, cmd.account_id, cmd.period, cmd.taxpayer_type, cmd.force,
+                                                 declared_vat_l1=cmd.declared_vat_l1)
+    _validate_revision_source(cmd, db, VATDeclaration, existing, _vat_digest(cmd))
+    if existing is not None and (existing.taxpayer_type != resolved['taxpayer_type']
+            or existing.period_start != resolved['period_start'] or existing.period_end != resolved['period_end']):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': '原纳税身份/属期与当前规则不一致，历史待核。'})
+
+    if resolved['taxpayer_type'] != 'small_scale':
+        facts = compute_vat_declaration_facts(db, cmd.account_id, cmd.period, resolved)
+        _move, prior_amount = _active_vat_transfer(db, cmd.account_id, cmd.period)
+        target = max(Decimal(0), facts['vat_result'].tax_payable)
+        if prior_amount != target:
+            _require_open_revision_voucher(db, cmd.account_id, resolved['period_end'])
+    tax_intent_effects(cmd, db)
 
 
 @register(DeclareVAT)
@@ -268,11 +377,21 @@ class DeclareVATHandler(CommandHandler):
     @writes(VATDeclaration.declared_vat_l1)
     @writes(VATDeclaration.carry_forward_l1)
     def handle(self, cmd: DeclareVAT, db: Any) -> Any:
+        begin_immediate(db)
+        already = cmd.replay_if_already_applied(db)
+        if already is not None:
+            return already
+        _validate_vat_intent(cmd, db)
         resolved, existing = prepare_vat_declaration(
             db, cmd.account_id, cmd.period, cmd.taxpayer_type, cmd.force,
             declared_vat_l1=cmd.declared_vat_l1)
-        # 快照先算后删旧行：汇总只读发票与凭证、不读本属期的旧申报行，先后顺序不改变
-        # 结果；先算让「覆盖前报差异」与正式申报共用同一份口径，也避免拒绝路径另算一份。
+        digest = _vat_digest(cmd)
+        replay = revision_target(db, VATDeclaration, cmd.account_id, cmd.period, existing,
+                                 expected_current_id=cmd.expected_current_id, revision_reason=cmd.revision_reason,
+                                 source_evidence=cmd.source_evidence, digest=digest)
+        if replay is not None:
+            return _revision_replay(VATDeclaration, replay)
+        # 新历史版本的建议字段按同一申报事实计算；旧行内容永远保留。
         facts = compute_vat_declaration_facts(db, cmd.account_id, cmd.period, resolved)
         taxpayer_type = facts["taxpayer_type"]
         period_end = resolved["period_end"]
@@ -282,22 +401,9 @@ class DeclareVATHandler(CommandHandler):
         carry_forward_l1 = facts["carry_forward_l1"]
         form_2027 = facts["form_2027"]
 
-        if existing:
-            # BR-REV: 删除前冲红 vat_transfer_out 凭证，避免 dangling AccountMove 导致 BS 不平
-            from finance_integration import reverse_journal
-            # period_hash 已在模块顶部导入；函数内再导入会把它变成局部名，
-            # 同一函数后面（vat_transfer_out 段）的 period_hash 调用就会 UnboundLocalError。
-            reverse_journal(
-                db, cmd.account_id, EntityType.VAT_TRANSFER_OUT.value,
-                period_hash(cmd.period, "vat_xfer"), force=True,
-            )
-            log_op(db, cmd.account_id, "delete", "vat_declaration", existing.id,
-                   f"VAT 申报覆盖删除: 期间={cmd.period}, "
-                   f"旧建议={existing.vat_payable_l1}, "
-                   f"旧实际申报={existing.declared_vat_l1 if existing.declared_vat_l1 is not None else '未提供'}",
-                   operator=cmd.operator)
-            db.delete(existing)
-            db.flush()
+        if existing and (existing.taxpayer_type != taxpayer_type or existing.period_start != resolved["period_start"]
+                         or existing.period_end != period_end):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "历史申报身份或实际周期与当前规则冲突，不能用新口径覆盖原件。"})
 
         declaration = VATDeclaration(
             account_id=cmd.account_id,
@@ -322,39 +428,20 @@ class DeclareVATHandler(CommandHandler):
             verification_status="verified" if cmd.declared_vat_l1 is not None else "pending",
             snapshot_at=datetime.now(),
         )
-        db.add(declaration)
-        db.flush()
-
-        # 一般纳税人：自动执行 vat_transfer_out（幂等）
-        if taxpayer_type != "small_scale" and vat_result.tax_payable > 0:
-            from models_finance import AccountMove as _AM
-            ledger_id = get_or_create_ledger_id(db, cmd.account_id)
-            existing_move = db.query(_AM).filter(
-                _AM.ledger_id == ledger_id,
-                _AM.source_type == EntityType.VAT_TRANSFER_OUT.value,
-                _AM.source_id == period_hash(cmd.period, "vat_xfer"),
-                _AM.is_reversal == False,
-            ).first()
-
-            if not existing_move:
-                post_journal(db, cmd.account_id, EntityType.VAT_TRANSFER_OUT.value, {
-                    "amount": vat_result.tax_payable,
-                    "date": period_end,
-                    "source_model": EntityType.VAT_TRANSFER_OUT.value,
-                    "source_id": period_hash(cmd.period, "vat_xfer"),
-                })
-
-        log_op(db, cmd.account_id, "create", "vat_declaration", declaration.id,
-             f"VAT 申报声明: 期间={cmd.period}, 建议={vat_result.tax_payable.quantize(Q2, rounding=ROUND_HALF_UP)}, "
-             f"实际申报={declaration.declared_vat_l1 if declaration.declared_vat_l1 is not None else '未提供'}, "
-             f"核实状态={declaration.verification_status}", operator=cmd.operator)
-        db.flush()
+        _, prior_move, needs_post, needs_reverse, _, _, _ = tax_intent_effects(cmd, db)
+        replace_current(db, existing, declaration, cmd.revision_reason, digest)
+        if needs_reverse:
+            dispatch(ReverseTaxDeclarationVoucher(account_id=cmd.account_id, operator=cmd.operator,
+                source_type=EntityType.VAT_TRANSFER_OUT.value, declaration_id=declaration.id, original_move_id=prior_move.id), db)
+        if needs_post:
+            dispatch(PostTaxDeclarationVoucher(account_id=cmd.account_id, operator=cmd.operator,
+                source_type=EntityType.VAT_TRANSFER_OUT.value, declaration_id=declaration.id), db)
 
         # 未认证进项发票提示（随快照口径一起算好）：可抵扣但尚未认证的专票
         uncertified = facts["uncertified"]
 
         return {
-            "id": declaration.id,
+            **version_fields(declaration),
             "period": cmd.period,
             "taxpayer_type": taxpayer_type,
             "period_start": resolved["period_start"].isoformat(),
@@ -381,6 +468,8 @@ class DeclareVATHandler(CommandHandler):
             "form_2027": form_2027,
             "verification_status": declaration.verification_status,
             "snapshot_at": declaration.snapshot_at.isoformat(),
+            "posting_effect": ("record_only" if taxpayer_type == "small_scale" else
+                               ("journal_changed" if needs_reverse or needs_post else "unchanged")),
             "uncertified_invoices": uncertified,
         }
 
@@ -497,7 +586,7 @@ _INCOME_OVERRIDE_FIELDS = {
 }
 
 _INCOME_OVERRIDE_SIDE_EFFECTS = (
-    "删除该属期的旧申报快照及其申报证据（来源证据、申报日期一并丢失）",
+    "原申报快照与来源证据永久保留；新增明确的活动更正版本，原关联不自动改写",
     "按系统测算重新生成快照的对照列（收入、成本、实际利润、税率）",
     "不影响已生成的凭证：所得税计提凭证由月结产生，申报快照不改动账面",
 )
@@ -542,10 +631,7 @@ def prepare_income_tax_declaration(db: Any, account_id: int, period: str, force:
     `incoming` 省略时只报旧快照（差异列表为空），不猜本次要写入什么。
     """
     parsed = _parse_quarter_period(period)
-    existing = db.query(IncomeTaxDeclaration).filter(
-        IncomeTaxDeclaration.account_id == account_id,
-        IncomeTaxDeclaration.period == period,
-    ).first()
+    existing = active_declaration(db, IncomeTaxDeclaration, account_id, period)
     if existing and not force and not allow_existing:
         if incoming is None:
             # 拿不到「本次会写入什么」时只报旧快照，并显式标注无法对比；
@@ -565,11 +651,19 @@ def prepare_income_tax_declaration(db: Any, account_id: int, period: str, force:
     return parsed, existing
 
 
+def _income_digest(cmd):
+    return request_digest({**_income_tax_incoming_facts(cmd), 'period': cmd.period, 'form_version': cmd.form_version,
+                           'source_evidence': cmd.source_evidence, 'notes': cmd.notes,
+                           'declared_at': _as_datetime(cmd.declared_at), 'reason': cmd.revision_reason})
+
+
 @dataclass(kw_only=True)
 class DeclareIncomeTax(Command):
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     period: str = ""
     force: bool = False
+    expected_current_id: Optional[int] = None
+    revision_reason: str = ""
     declared_prepaid_cumulative: Optional[Decimal] = None
     tax_supplement: Optional[Decimal] = None
     actual_tax_payable: Optional[Decimal] = None
@@ -579,6 +673,29 @@ class DeclareIncomeTax(Command):
     source_evidence: str = ""
     notes: str = ""
     declared_at: Optional[datetime] = None
+
+
+    contract = CommandContract(
+        impact=TAX_DECLARATION_IMPACT,
+        validation=(ValidationCheck("declaration_version_and_actual_source", lambda cmd, db: _validate_income_intent(cmd, db)),),
+        idempotency=IdempotencyDecl(key="expected_current_id", source="原版本ID + 完整税种属期与更正事实摘要，重复读取对应不可变后继版本；不同事实须重读现版本"),
+        audit=_revision_audit("income_tax_declaration"),
+        confirmation=ConfirmationDecl(summary="所得税 {period}（原版本 {expected_current_id}），实际应纳 {actual_tax_payable}，累计已预缴 {declared_prepaid_cumulative}，应补退 {tax_supplement}，减免 {reduction_amount}，特定业务 {special_business_prepaid}，日期 {declared_at}，依据 {source_evidence}，更正原因 {revision_reason}"),
+    )
+
+    def replay_if_already_applied(self, db):
+        if not self.force or self.expected_current_id is None:
+            return None
+        row = find_revision_replay(db, IncomeTaxDeclaration, self.account_id, self.period, self.expected_current_id, _income_digest(self))
+        return _revision_replay(IncomeTaxDeclaration, row) if row is not None else None
+
+
+def _validate_income_intent(cmd, db):
+    incoming = _income_tax_incoming_facts(cmd)
+    parsed, existing = prepare_income_tax_declaration(db, cmd.account_id, cmd.period, cmd.force, incoming=incoming)
+    _validate_revision_source(cmd, db, IncomeTaxDeclaration, existing, _income_digest(cmd))
+    validate_income_tax_fact_formula(parsed[1], incoming['actual_tax_payable_l1'], incoming['declared_prepaid_cumulative_l1'],
+                                     incoming['tax_supplement_l1'], incoming['special_business_prepaid_l1'])
 
 
 @register(DeclareIncomeTax)
@@ -603,6 +720,11 @@ class DeclareIncomeTaxHandler(CommandHandler):
         import models
         from crud.finance.tax_declarations import generate_income_tax_prepayment
 
+        begin_immediate(db)
+        already = cmd.replay_if_already_applied(db)
+        if already is not None:
+            return already
+        _validate_income_intent(cmd, db)
         incoming = _income_tax_incoming_facts(cmd)
         (year, quarter, period_start, period_end), existing = prepare_income_tax_declaration(
             db, cmd.account_id, cmd.period, cmd.force, incoming=incoming)
@@ -610,17 +732,12 @@ class DeclareIncomeTaxHandler(CommandHandler):
         if not account:
             raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
 
-        if existing:
-            log_op(
-                db, cmd.account_id, "delete", "income_tax_declaration", existing.id,
-                f"所得税申报覆盖删除: 期间={cmd.period}, "
-                f"旧第30行={_fact_display(existing.declared_prepaid_cumulative_l1)}, "
-                f"旧第32行={_fact_display(existing.tax_supplement_l1)}, "
-                f"旧实际应纳={_fact_display(existing.actual_tax_payable_l1)}",
-                operator=cmd.operator,
-            )
-            db.delete(existing)
-            db.flush()
+        digest = _income_digest(cmd)
+        replay = revision_target(db, IncomeTaxDeclaration, cmd.account_id, cmd.period, existing,
+                                 expected_current_id=cmd.expected_current_id, revision_reason=cmd.revision_reason,
+                                 source_evidence=cmd.source_evidence, digest=digest)
+        if replay is not None:
+            return _revision_replay(IncomeTaxDeclaration, replay)
 
         system = generate_income_tax_prepayment(db, cmd.account_id, year, quarter)
         # 预缴口径按所属期画像，主体类型变更后回溯历史季度不失真。
@@ -695,17 +812,15 @@ class DeclareIncomeTaxHandler(CommandHandler):
             declared_at=_as_datetime(cmd.declared_at),
             snapshot_at=datetime.now(),
         )
-        db.add(declaration)
-        db.flush()
+        if existing and (existing.period_start != period_start or existing.period_end != period_end
+                         or existing.income_type != declaration.income_type):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "历史所得税原属期或身份不一致，不能静默重定。"})
+        replace_current(db, existing, declaration, cmd.revision_reason, digest)
 
-        log_op(db, cmd.account_id, "create", "income_tax_declaration", declaration.id,
-               f"所得税申报声明: 期间={cmd.period}, 第32行={_fact_display(tax_supplement)}, "
-               f"官方事实={bool(cmd.actual_tax_payable is not None or cmd.declared_prepaid_cumulative is not None or cmd.reduction_amount is not None or cmd.tax_supplement is not None)}",
-               operator=cmd.operator)
-        db.flush()
+
 
         declaration_data = {
-            "id": declaration.id,
+            **version_fields(declaration),
             "period": cmd.period,
             "period_start": period_start.isoformat(),
             "period_end": period_end.isoformat(),
@@ -732,6 +847,7 @@ class DeclareIncomeTaxHandler(CommandHandler):
         }
         return {
             "declaration": declaration_data,
+            "posting_effect": "record_only",
             "official_fact_check": {
                 "formula_verified": formula_verified,
                 "missing_official_fields": missing_official_fields,
@@ -761,21 +877,31 @@ class DeclareIncomeTaxHandler(CommandHandler):
 
 # ── 附加税声明 ──
 
-def prepare_surcharge_declaration(db: Any, account_id: int, period: str):
-    vat_decl = db.query(VATDeclaration).filter(
-        VATDeclaration.account_id == account_id,
-        VATDeclaration.period == period,
-    ).first()
+def prepare_surcharge_declaration(db: Any, account_id: int, period: str, vat_declaration_id=None):
+    vat_decl = active_declaration(db, VATDeclaration, account_id, period)
     if not vat_decl:
         raise BusinessError(
             code=ErrorCode.VALIDATION_ERROR,
             data={"details": f"期间 {period} 的 VAT 尚未申报，请先提交 VAT 申报"},
         )
-    existing = db.query(SurchargeDeclaration).filter(
-        SurchargeDeclaration.account_id == account_id,
-        SurchargeDeclaration.period == period,
-    ).first()
+    from services.vat_periods import require_cycle_evidence
+    require_cycle_evidence(db, account_id, vat_decl.period_start, vat_decl.period_end + timedelta(days=1))
+    existing = active_declaration(db, SurchargeDeclaration, account_id, period)
+    if vat_declaration_id is not None:
+        selected = db.query(VATDeclaration).filter_by(account_id=account_id, period=period, id=vat_declaration_id).one_or_none()
+        if selected is None or (not selected.is_current and (existing is None or selected.id != existing.vat_declaration_id)):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "申报依据不属于当前属期或既有原申报版本。"})
+        vat_decl = selected
+    elif existing is not None and existing.vat_declaration_id != vat_decl.id:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "增值税活动版本已变；须显式选择原VAT依据或新版本并核对附加税，不自动改归属。", "original_vat_declaration_id": existing.vat_declaration_id, "current_vat_declaration_id": vat_decl.id})
     return vat_decl, existing
+
+
+def _surcharge_digest(cmd):
+    return request_digest({'period': cmd.period, 'vat_declaration_id': cmd.vat_declaration_id,
+                           'components': [cmd.urban_construction_tax_l1, cmd.education_surcharge_l1, cmd.local_education_surcharge_l1],
+                           'notes': cmd.notes, 'declared_at': _as_datetime(cmd.declared_at),
+                           'source_evidence': cmd.source_evidence, 'reason': cmd.revision_reason})
 
 
 @dataclass(kw_only=True)
@@ -785,9 +911,39 @@ class DeclareSurcharge(Command):
     urban_construction_tax_l1: Decimal
     education_surcharge_l1: Decimal
     local_education_surcharge_l1: Decimal
+    expected_current_id: Optional[int] = None
+    revision_reason: str = ""
+    vat_declaration_id: Optional[int] = None
     notes: str = ""
     declared_at: Optional[datetime] = None
     source_evidence: str = ""
+
+
+    contract = CommandContract(
+        impact=TAX_DECLARATION_IMPACT,
+        validation=(ValidationCheck("declaration_version_and_actual_source", lambda cmd, db: _validate_surcharge_intent(cmd, db)),),
+        idempotency=IdempotencyDecl(key="expected_current_id", source="原版本ID + 完整税种属期与更正事实摘要，重复读取对应不可变后继版本；不同事实须重读现版本"),
+        audit=_revision_audit("surcharge_declaration"),
+        confirmation=ConfirmationDecl(summary="附加税 {period}（原版本 {expected_current_id}，VAT依据版本 {vat_declaration_id}），城建 {urban_construction_tax_l1}，教育 {education_surcharge_l1}，地方 {local_education_surcharge_l1}，日期 {declared_at}，依据 {source_evidence}，更正原因 {revision_reason}"),
+    )
+
+    def replay_if_already_applied(self, db):
+        if self.expected_current_id is None:
+            return None
+        row = find_revision_replay(db, SurchargeDeclaration, self.account_id, self.period, self.expected_current_id, _surcharge_digest(self))
+        return _revision_replay(SurchargeDeclaration, row) if row is not None else None
+
+
+def _validate_surcharge_intent(cmd, db):
+    vat, existing = prepare_surcharge_declaration(db, cmd.account_id, cmd.period, cmd.vat_declaration_id)
+    _validate_revision_source(cmd, db, SurchargeDeclaration, existing, _surcharge_digest(cmd))
+    components = (cmd.urban_construction_tax_l1, cmd.education_surcharge_l1, cmd.local_education_surcharge_l1)
+    if any(amount < 0 for amount in components):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={'details': '当前附加税登记没有负数退税凭证流程，不能保存负申报金额并假称已过账；请核对正式更正/退税依据。'})
+    if ((existing is None and any(amount > 0 for amount in components)) or
+            (existing is not None and components != (existing.urban_construction_tax_l1, existing.education_surcharge_l1, existing.local_education_surcharge_l1))):
+        _require_open_revision_voucher(db, cmd.account_id, vat.period_end)
+    tax_intent_effects(cmd, db)
 
 
 @register(DeclareSurcharge)
@@ -804,75 +960,24 @@ class DeclareSurchargeHandler(CommandHandler):
     @writes(SurchargeDeclaration.total_l1)
     def handle(self, cmd: DeclareSurcharge, db: Any) -> Any:
 
-        vat_decl, existing = prepare_surcharge_declaration(
-            db, cmd.account_id, cmd.period)
-
-        # 计税依据双轨：有实际申报数快照实际数，缺证回落建议值（快照列是
-        # Numeric(14,2)，两侧入库前均已 quantize 到分）。
-        surcharge_base = (vat_decl.declared_vat_l1 if vat_decl.declared_vat_l1 is not None
-                          else vat_decl.vat_payable_l1)
-
-        # 查是否已存在（幂等）
-        existing = db.query(SurchargeDeclaration).filter(
-            SurchargeDeclaration.account_id == cmd.account_id,
-            SurchargeDeclaration.period == cmd.period,
-        ).first()
-
-        total = cmd.urban_construction_tax_l1 + cmd.education_surcharge_l1 + cmd.local_education_surcharge_l1
-
-        if existing:
-            # 已有 → 冲红旧凭证 + 重建（BR-REV: 替代旧 delta 模式，避免凭证累计叠加）
-            # 证据字段（declared_at/来源/待核）随本次申报全量更新，与金额是否变化无关——
-            # 存量订正（金额不变、只补申报事实）也走这里；前端订正弹窗负责预填旧证据。
-            existing.declared_at = _as_datetime(cmd.declared_at)
-            existing.source_evidence = cmd.source_evidence
-            if cmd.notes:
-                existing.notes = cmd.notes
-            existing.verification_status = "verified" if cmd.declared_at else "pending"
-            old_total = existing.total_l1
-            delta = total - old_total
-            if delta == 0:
-                log_op(db, cmd.account_id, "update", "surcharge_declaration", existing.id,
-                     f"附加税证据订正(金额不变): 期间={cmd.period}, "
-                     f"申报日={_as_datetime(cmd.declared_at).isoformat() if cmd.declared_at else '未提供'}, "
-                     f"核实状态={existing.verification_status}", operator=cmd.operator)
-                return {
-                    "id": existing.id,
-                    "period": cmd.period,
-                    "total": float(total),
-                    "posted": "no_change",
-                    "declared_at": existing.declared_at.isoformat() if existing.declared_at else None,
-                    "source_evidence": existing.source_evidence,
-                    "verification_status": existing.verification_status,
-                }
-            # 冲红原 tax_surcharge 凭证
-            from finance_integration import reverse_journal
-            reverse_journal(db, cmd.account_id, EntityType.TAX_SURCHARGE.value,
-                            period_hash(cmd.period, "surcharge"), force=True)
-            # 更新声明值
-            existing.urban_construction_tax_l1 = cmd.urban_construction_tax_l1
-            existing.education_surcharge_l1 = cmd.education_surcharge_l1
-            existing.local_education_surcharge_l1 = cmd.local_education_surcharge_l1
-            existing.total_l1 = total
-            existing.vat_payable_l1 = surcharge_base
-            existing.notes = cmd.notes or existing.notes
-            db.flush()
-            # 重新过账（force=True 跳过幂等防御）
-            _post_surcharge_journal(db, cmd.account_id, cmd.period, vat_decl.period_end,
-                                     cmd.urban_construction_tax_l1, cmd.education_surcharge_l1, cmd.local_education_surcharge_l1)
-            _cascade_fix(db, cmd.account_id, cmd.period)
-            log_op(db, cmd.account_id, "update", "surcharge_declaration", existing.id,
-                 f"附加税更新(冲红+重建): 期间={cmd.period}, 金额={total}", operator=cmd.operator)
-            db.flush()
-            return {
-                "id": existing.id,
-                "period": cmd.period,
-                "total": float(total),
-                "posted": "reverse_and_rebuild",
-                "declared_at": existing.declared_at.isoformat() if existing.declared_at else None,
-                "source_evidence": existing.source_evidence,
-                "verification_status": existing.verification_status,
-            }
+        begin_immediate(db)
+        already = cmd.replay_if_already_applied(db)
+        if already is not None:
+            return already
+        _validate_surcharge_intent(cmd, db)
+        vat_decl, existing = prepare_surcharge_declaration(db, cmd.account_id, cmd.period, cmd.vat_declaration_id)
+        surcharge_base = (vat_decl.declared_vat_l1 if vat_decl.declared_vat_l1 is not None else vat_decl.vat_payable_l1)
+        components = (cmd.urban_construction_tax_l1, cmd.education_surcharge_l1, cmd.local_education_surcharge_l1)
+        total = sum(components, Decimal(0))
+        digest = _surcharge_digest(cmd)
+        replay = revision_target(db, SurchargeDeclaration, cmd.account_id, cmd.period, existing,
+                                 expected_current_id=cmd.expected_current_id, revision_reason=cmd.revision_reason,
+                                 source_evidence=cmd.source_evidence, digest=digest)
+        if replay is not None:
+            return _revision_replay(SurchargeDeclaration, replay)
+        money_changed = bool(existing and components != (existing.urban_construction_tax_l1,
+                            existing.education_surcharge_l1, existing.local_education_surcharge_l1))
+        _, prior_move, needs_post, needs_reverse, _, _, _ = tax_intent_effects(cmd, db)
 
         # 新建
         declaration = SurchargeDeclaration(
@@ -888,24 +993,25 @@ class DeclareSurchargeHandler(CommandHandler):
             source_evidence=cmd.source_evidence,
             verification_status="verified" if cmd.declared_at else "pending",
             notes=cmd.notes,
-            status="posted",
+            status="posted" if total > 0 else "not_required",
         )
-        db.add(declaration)
-        db.flush()
+        replace_current(db, existing, declaration, cmd.revision_reason, digest)
+        accounting_changed = needs_post or needs_reverse
+        if needs_reverse:
+            dispatch(ReverseTaxDeclarationVoucher(account_id=cmd.account_id, operator=cmd.operator,
+                source_type=EntityType.TAX_SURCHARGE.value, declaration_id=declaration.id, original_move_id=prior_move.id), db)
+        if needs_post:
+            dispatch(PostTaxDeclarationVoucher(account_id=cmd.account_id, operator=cmd.operator,
+                source_type=EntityType.TAX_SURCHARGE.value, declaration_id=declaration.id), db)
+        # Never close/re-close or adjust income tax from this command. An explicit
+        # authorized MonthEndClose owns that separate actual accounting effect.
+        fix_result = {"period_close_rerun": False, "income_tax_adjusted": 0,
+                      "requires_explicit_month_close": accounting_changed}
 
-        # 过账附加税分录
-        _post_surcharge_journal(db, cmd.account_id, cmd.period, vat_decl.period_end,
-                                 cmd.urban_construction_tax_l1, cmd.education_surcharge_l1, cmd.local_education_surcharge_l1)
 
-        # 级联修正
-        fix_result = _cascade_fix(db, cmd.account_id, cmd.period)
-
-        log_op(db, cmd.account_id, "create", "surcharge_declaration", declaration.id,
-             f"附加税声明: 期间={cmd.period}, 合计={total}, 级联修正={fix_result}", operator=cmd.operator)
-        db.flush()
 
         return {
-            "id": declaration.id,
+            **version_fields(declaration),
             "period": cmd.period,
             "vat_payable_l1": float(declaration.vat_payable_l1),
             "urban_construction_tax_l1": float(cmd.urban_construction_tax_l1),
@@ -915,117 +1021,72 @@ class DeclareSurchargeHandler(CommandHandler):
             "declared_at": declaration.declared_at.isoformat() if declaration.declared_at else None,
             "source_evidence": declaration.source_evidence,
             "verification_status": declaration.verification_status,
-            "posted": "new",
+            "posted": "new" if not existing else ("reverse_and_rebuild" if money_changed else "no_change"),
+            "vat_declaration_id": vat_decl.id,
             "cascade": fix_result,
+            "posting_effect": "record_only" if not money_changed and total == 0 else ("unchanged" if existing and not money_changed else "journal_posted"),
         }
 
 
-def _post_surcharge_journal(db: Session, account_id: int, period: str,
-                             period_end: datetime,
-                             urban: Decimal, education: Decimal, local_education: Decimal):
-    """过账附加税分录（dr 6403xx cr 2221xx）"""
-    taxes = {}
-    if urban > 0:
-        taxes[TAX_SURCHARGE_CITY_CONSTRUCTION] = urban
-    if education > 0:
-        taxes[TAX_SURCHARGE_EDUCATION] = education
-    if local_education > 0:
-        taxes[TAX_SURCHARGE_LOCAL_EDUCATION] = local_education
-    if not taxes:
-        return
 
-    post_journal(db, account_id, EntityType.TAX_SURCHARGE.value, {
-        "taxes": taxes,
-        "date": period_end,
-        "source_model": EntityType.TAX_SURCHARGE.value,
-        "source_id": period_hash(period, "surcharge"),
-    }, force=True)
+def _child_validation(cmd, db):
+    from commands.impact_runtime import actual_auth_scope
+    prepare_tax_child(db, cmd, actual_auth_scope(db, cmd.account_id))
 
 
-def _cascade_fix(db: Session, account_id: int, period: str) -> dict:
-    """级联修正：检测 period_close + income_tax 并重跑/调整
+def _child_audit(cmd, db, result):
+    return [AuditRecord('reverse' if isinstance(cmd, ReverseTaxDeclarationVoucher) else 'create',
+                        'tax_declaration_voucher', result['voucher_id'],
+                        f'明确税源 {cmd.source_type} 申报版本#{cmd.declaration_id} 的单张凭证#{result["voucher_id"]}',
+                        business_source={'declaration_id':cmd.declaration_id,'source_type':cmd.source_type,
+                                         'original_move_id':getattr(cmd,'original_move_id',None)})]
 
-    对于季度 period（如 "2025-Q4"），转换为季度末月度 period（如 "2025-12"），
-    因为 PeriodCloseEngine 和所得税 source_id 都使用月度 period 格式。
-    附加税凭证日期 = 季度末月末日，所以只需重跑季度末月的 period_close。
-    """
-    from models_finance import AccountMove
-    from utils.period import month_period_of, parse_period, parse_quarter, quarter_end_date
 
-    # 季度 period → 月度 period（取季度末月）
-    if "Q" in period:
-        year, q = parse_quarter(period)
-        monthly_period = month_period_of(quarter_end_date(year, q))
-    else:
-        monthly_period = period
-    period_start, close_dt = parse_period(monthly_period)
-    result = {"period_close_rerun": False, "income_tax_adjusted": 0}
+def _child_day(cmd, db):
+    from services.tax_voucher_source import TAX_VOUCHER_SOURCES, declaration_day
+    pair=TAX_VOUCHER_SOURCES.get(cmd.source_type)
+    row=db.get(pair[0],cmd.declaration_id) if pair else None
+    if row is None or row.account_id!=cmd.account_id:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={'details':'税凭证没有明确同账原申报版本。'})
+    return declaration_day(db,pair[0],row)
 
-    # ── 第 1 步：先调整所得税（必须在 period_close 重跑之前）──
-    ledger_id = get_or_create_ledger_id(db, account_id)
-    income_exists = db.query(AccountMove).filter(
-        AccountMove.ledger_id == ledger_id,
-        AccountMove.source_type.in_([EntityType.TAX_INCOME.value, EntityType.TAX_INCOME_REVERSAL.value]),
-        AccountMove.date_l1 >= period_start.date(),
-        AccountMove.date_l1 <= close_dt.date(),
-    ).first()
 
-    if income_exists:
-        try:
-            from accounting_engine import is_prior_year_period
-            from engine_income_tax import IncomeTaxEngine, assert_income_tax_postable
-            from engine_tax import TaxAccrualEngine
-            r = IncomeTaxEngine(db).calculate(account_id, monthly_period)
-            # 资格待核闸门（P0-1）：小微资格未确认且差额非零时不自动过账，
-            # 级联修正整体失败回滚（附加税补录一并中断——不确定不自动入账）。
-            assert_income_tax_postable(r, monthly_period)
-            if r.delta_l2 != 0:
-                if is_prior_year_period(period_start.date()):
-                    TaxAccrualEngine(db)._post_prior_year_income_tax(
-                        account_id, monthly_period, close_dt, abs(r.delta_l2),
-                        target=r.tax_payable_l2, reverse=r.delta_l2 < 0,
-                        ledger_id=ledger_id,
-                    )
-                elif r.delta_l2 > 0:
-                    post_journal(db, account_id, EntityType.TAX_INCOME.value, {
-                        "amount": r.delta_l2, "date": close_dt,
-                        "source_model": EntityType.TAX_INCOME.value,
-                        # 与月结计提共用同一后缀幂等键（G-T4-1）：差额变化出新键，
-                        # 级联修正重复执行靠 delta==0 守卫，不再重复固定键
-                        "source_id": TaxAccrualEngine(db)._current_year_income_source_id(
-                            ledger_id, monthly_period, period_start, close_dt,
-                            target=r.tax_payable_l2, amount=r.delta_l2, reverse=False),
-                    }, force=True)
-                else:
-                    post_journal(db, account_id, EntityType.TAX_INCOME_REVERSAL.value, {
-                        "amount": abs(r.delta_l2), "date": close_dt,
-                        "source_model": EntityType.TAX_INCOME_REVERSAL.value,
-                        "source_id": TaxAccrualEngine(db)._current_year_income_source_id(
-                            ledger_id, monthly_period, period_start, close_dt,
-                            target=r.tax_payable_l2, amount=abs(r.delta_l2), reverse=True),
-                    }, force=True)
-                result["income_tax_adjusted"] = float(r.delta_l2)
-        except BusinessError:
-            raise
-        except Exception:
-            logger.exception("_cascade_fix income_tax adjustment failed for period=%s", period)
-            raise
+@dataclass(kw_only=True)
+class PostTaxDeclarationVoucher(Command):
+    """Internal only: one authorized parent declaration's exact positive voucher."""
+    business_date_field = _child_day
+    source_type: str
+    declaration_id: int
+    contract=CommandContract(validation=(ValidationCheck('tax_parent_and_actual_source',_child_validation),),
+                              audit=_child_audit,impact=TAX_VOUCHER_CHILD_IMPACT)
 
-    # ── 第 2 步：重跑 period_close（将调整后的 6701 余额结转到 4103）──
-    close_exists = db.query(AccountMove).filter(
-        AccountMove.ledger_id == ledger_id,
-        AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
-        AccountMove.date_l1 >= period_start.date(),
-        AccountMove.date_l1 <= close_dt.date(),
-    ).first()
 
-    if close_exists:
-        try:
-            from finance_orchestrator import FinanceOrchestrator
-            FinanceOrchestrator(db, account_id).close_period(monthly_period, force=True)
-            result["period_close_rerun"] = True
-        except Exception:
-            logger.exception("_cascade_fix period_close rerun failed for period=%s", period)
-            raise
+@dataclass(kw_only=True)
+class ReverseTaxDeclarationVoucher(Command):
+    """Internal only: one exact original reversal caused by the new declaration."""
+    business_date_field = _child_day
+    source_type: str
+    declaration_id: int
+    original_move_id: int
+    contract=CommandContract(validation=(ValidationCheck('tax_parent_and_actual_source',_child_validation),),
+                              audit=_child_audit,impact=TAX_VOUCHER_CHILD_IMPACT)
 
-    return result
+
+@register(PostTaxDeclarationVoucher)
+class PostTaxDeclarationVoucherHandler(CommandHandler):
+    def handle(self,cmd,db):
+        from commands.impact_runtime import actual_auth_scope
+        row, day, payload, move_type, original=prepare_tax_child(db,cmd,actual_auth_scope(db,cmd.account_id))
+        move=post_journal(db,cmd.account_id,move_type.value,payload,force=True)
+        return {'voucher_id':move.id,'declaration_id':row.id}
+
+
+@register(ReverseTaxDeclarationVoucher)
+class ReverseTaxDeclarationVoucherHandler(CommandHandler):
+    def handle(self,cmd,db):
+        from commands.impact_runtime import actual_auth_scope
+        from finance_integration import reverse_journal, require_reversal_move
+        row,day,payload,move_type,original=prepare_tax_child(db,cmd,actual_auth_scope(db,cmd.account_id))
+        move=require_reversal_move(reverse_journal(db,cmd.account_id,cmd.source_type,payload['source_id'],force=True,
+                          tax_declaration_id=row.id,exact_original_move_id=original.id), '税申报凭证',original.id)
+        return {'voucher_id':move.id,'declaration_id':row.id}

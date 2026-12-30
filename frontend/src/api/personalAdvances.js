@@ -1,8 +1,8 @@
 import api from './index'
 // 其他应付款/个人垫付
-export const getPersonalAdvances = (params) => api.get('/personal-advances', { params })
+export const getPersonalAdvances = (params, scope) => api.get('/personal-advances', { ...scope,params })
 export const getPersonalAdvanceTotals = () => api.get('/personal-advances/totals')
-export const createPersonalAdvance = (data) => api.post('/personal-advances', data)
+export const createPersonalAdvance = (data, scope) => api.post('/personal-advances', data, scope)
 export const repayPersonalAdvance = (id, data) => api.post(`/personal-advances/${id}/repay`, data)
 export const reversePersonalAdvance = (id) => api.post(`/personal-advances/${id}/reverse`)
 export const listPersonalAdvanceRepayments = (id) => api.get(`/personal-advances/${id}/repayments`)

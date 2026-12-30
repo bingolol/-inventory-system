@@ -152,9 +152,9 @@ def ensure_default_account(db, account_id=1, name="测试账本", code="test",
         add_confirmed_identity_baseline(db, acc.id, taxpayer_type)
     else:
         ensure_identity_baseline(db, acc)
-    ledger = db.query(Ledger).filter(Ledger.code == acc.code).first()
+    ledger = db.query(Ledger).filter(Ledger.account_uid == acc.ledger_uid).one_or_none()
     if not ledger:
-        ledger = Ledger(code=acc.code, name=acc.name, type=acc.type or "company",
+        ledger = Ledger(code=acc.code, name=acc.name, type=acc.type or "company", account_uid=acc.ledger_uid,
                         taxpayer_type_l3=acc.taxpayer_type_l3 or "small_scale")
         db.add(ledger)
         db.flush()

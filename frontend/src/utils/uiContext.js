@@ -1,50 +1,48 @@
 /**
- * 界面上下文上报：把「用户此刻在看什么」写给后端，AI 通过 MCP 读它。
- *
- * 为什么要有：用户说「这个月的报表」时，AI 需要知道「这个月」是哪个月，
- * 否则每轮都要反问一次。上报的只是默认值，不参与任何账务计算；
- * 写失败也不该影响用户操作，所以全程静默。
+ * 界面提示是用户当前会话的默认上下文，不是入账事实或批准。
+ * 仅当前真实已选且启用的账本允许上报；短窗/同名重登不能继承旧上下文。
  */
 import api from '../api'
 import { useAccountStore } from '../stores/account'
+import { useAuthStore } from '../stores/auth'
 
-let lastSent = ''
-let pending = null
-let timer = null
+let lastSent=null,pending=null,latest=null,timer=null
+function binding(){
+  const account=useAccountStore(),auth=useAuthStore()
+  if(!auth.isLoggedIn||!account.currentLedgerWritable||!account.currentLedgerUid||!account.instanceId)return null
+  const headers={_boundAccountId:account.currentAccountId,_boundLedgerUid:account.currentLedgerUid,
+    _boundLedgerRevision:account.currentLedgerRevision,_boundLedgerGrant:account.currentLedgerGrant,_boundInstanceId:account.instanceId,_boundAuthSession:auth.sessionRevision}
+  return {headers,key:JSON.stringify([headers,account.selectionRevision])}
+}
+function clearPending(){if(timer)clearTimeout(timer);timer=null;pending=null}
 
-/**
- * 上报当前界面状态（路由 + 页面标题 + 期间 + 账本）。
- * 同一份状态重复上报会被跳过；短时间内的连续变化合并成一次请求。
- */
-export function reportUiContext({ route, title, period } = {}) {
-  const account = useAccountStore()
-  const payload = {
-    account_id: account.currentAccountId ? Number(account.currentAccountId) : null,
-    route: route || '',
-    page_title: title || '',
-    period: period || ''
-  }
-  const key = JSON.stringify(payload)
-  if (key === lastSent) return
-  pending = payload
-
-  if (timer) clearTimeout(timer)
-  timer = setTimeout(() => {
-    timer = null
-    const body = pending
-    if (!body) return
-    lastSent = JSON.stringify(body)
-    // 静默：界面状态上报失败不影响用户操作，也不弹错误提示
-    api.post('/ui-context', body).catch(() => {})
-  }, 300)
+export function reportUiContext({route,title,period}={}){
+  const scope=binding()
+  if(!scope){clearPending();latest=null;return}
+  const payload={account_id:Number(scope.headers._boundAccountId),route:route||'',page_title:title||'',period:period||''}
+  if(!Number.isInteger(payload.account_id)||payload.account_id<=0){clearPending();return}
+  const next={scope,payload,key:JSON.stringify([scope.key,payload])}
+  latest=next
+  if(next.key===lastSent?.key){clearPending();return}
+  clearPending()
+  pending=next
+  timer=setTimeout(async()=>{
+    timer=null
+    const job=pending;pending=null
+    if(!job||binding()?.key!==job.scope.key)return
+    try{
+      await api.post('/ui-context',job.payload,job.scope.headers)
+      // 迟到成功仅可更新本会话同账本的已发送标记，不跨会话复用。
+      if(binding()?.key===job.scope.key&&latest?.key===job.key)lastSent=job
+    }catch{/* 可选元数据，不影响用户业务，不自动重发 */}
+  },300)
 }
 
-/** 期间变化时单独上报（页面不变、只有月份变了）。 */
-export function reportPeriod(period) {
-  const current = lastSent ? JSON.parse(lastSent) : {}
-  reportUiContext({
-    route: current.route || '',
-    title: current.page_title || '',
-    period: period || ''
-  })
+export function reportPeriod(period){
+  const scope=binding()
+  if(!scope){clearPending();latest=null;return}
+  // 期间变动继承本次选择中已经观测到的页面，不能偷用旧账套/旧会话上报。
+  const current=latest?.scope.key===scope.key?latest.payload:null
+  if(!current?.route)return
+  reportUiContext({route:current.route,title:current.page_title,period:period||''})
 }

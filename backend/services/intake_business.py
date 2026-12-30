@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal
 from sqlalchemy import func
 import models
-from models_finance import AccountMove, AccountPeriod, Ledger, LedgerAccount
+from models_finance import AccountMove, AccountPeriod, LedgerAccount
 from schemas.intake_business import (BusinessFacts, asks_input_tax_deducted,
                                      assert_settlement_matches_kind,
                                      missing_fact_fields, FACT_LABELS)
@@ -172,15 +172,16 @@ def fingerprint(db, account_id, intake, row):
         data['dependencies'][model.__tablename__] = [
             {c.name: getattr(obj, c.name) for c in model.__table__.columns} for obj in query.order_by(model.id)]
     data['last_move'] = last_move_id(db, account_id)
-    account = db.get(models.Account, account_id)
+    from finance_integration import get_existing_ledger_id
+    ledger_id = get_existing_ledger_id(db, account_id)
     data['periods'] = [{c.name: getattr(period, c.name) for c in AccountPeriod.__table__.columns}
-        for period in db.query(AccountPeriod).join(Ledger).filter(Ledger.code == account.code).order_by(AccountPeriod.id)]
+        for period in db.query(AccountPeriod).filter(AccountPeriod.ledger_id == ledger_id).order_by(AccountPeriod.id)]
     return hashlib.sha256(json.dumps(data, default=str, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def account_moves(db, account_id):
-    account = db.get(models.Account, account_id)
-    return db.query(AccountMove).join(Ledger, Ledger.id == AccountMove.ledger_id).filter(Ledger.code == account.code)
+    from finance_integration import get_existing_ledger_id
+    return db.query(AccountMove).filter(AccountMove.ledger_id == get_existing_ledger_id(db, account_id))
 
 
 def last_move_id(db, account_id):
@@ -199,3 +200,16 @@ def voucher_summary(db, account_id, after_id=0, include_ids=False):
             entry.update(id=move.id, name=move.name, source_id=move.source_id)
         result.append(entry)
     return result
+
+
+def authorized_preview_stamp(db, account_id) -> str:
+    """现有资料事实指纹之外，绑定实际调用人、会话、成员授予和恢复批次。"""
+    import hashlib
+    import json
+    from ledger_authority import require_authorized_ledger
+
+    scope = require_authorized_ledger(db, account_id=account_id)
+    identity = (scope.account_id, scope.ledger_uid, scope.workspace_id, scope.instance_id,
+        scope.restore_epoch, scope.lifecycle_revision, scope.authenticated_user_id, scope.session_kind,
+        scope.session_uid, scope.membership_generation)
+    return hashlib.sha256(json.dumps(identity, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()

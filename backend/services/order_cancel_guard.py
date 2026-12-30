@@ -347,9 +347,10 @@ def require_order_cancel_cash_handling(value) -> str:
     return value
 
 
-def reverse_expense_payments(db, account_id: int, expense, cash_handling: str) -> list[int]:
+def reverse_expense_payments(db, account_id: int, expense, cash_handling: str, *, operator: str) -> list[int]:
     """仅联动直接付款。调用方已拦截涉及其他费用的分摊付款。"""
-    from commands.reversal_ops import reverse_single_payment
+    from commands.base import dispatch
+    from commands.cash_commands import ReversePayment
     from services.payable_status import active_payments_for_expense
 
     handling = require_order_cancel_cash_handling(cash_handling)
@@ -368,7 +369,8 @@ def reverse_expense_payments(db, account_id: int, expense, cash_handling: str) -
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                             data={"details": "关联付款已变化，请刷新费用列表后重新操作"})
     for payment_id in ids:
-        if reverse_single_payment(db, account_id, payment_id) is None:
+        result = dispatch(ReversePayment(account_id=account_id,operator=operator,payment_id=payment_id),db)
+        if not result.get("reversal_id"):
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": f"付款 #{payment_id} 无法冲销，费用未删除"})
     return ids
@@ -462,7 +464,7 @@ def ensure_order_cancel_allowed(
 
 def apply_order_cancel_cash(
     db, account_id: int, order, order_kind: str,
-    cash_handling: str = OrderCancelCashHandling.REJECT,
+    cash_handling: str = OrderCancelCashHandling.REJECT, *, operator: str,
 ) -> int:
     """取消执行时的收付款处理：reject 拒绝；refund 逐笔冲销有效收付款。
 
@@ -476,7 +478,7 @@ def apply_order_cancel_cash(
         return active_count
     from commands.reversal_ops import reverse_payments, reverse_receipts
     if order_kind == "sale":
-        reverse_receipts(db, account_id, order.id)
+        reverse_receipts(db, account_id, order.id, operator=operator)
     else:
-        reverse_payments(db, account_id, order.id)
+        reverse_payments(db, account_id, order.id, operator=operator)
     return active_count

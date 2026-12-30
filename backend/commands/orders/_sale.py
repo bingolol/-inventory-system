@@ -172,7 +172,7 @@ def _unbilled_line_return(db, account_id, order, line, order_total, order_tax, t
 
 
 def return_sale_order(db, account_id, operator, order_id, return_date, reason, items,
-                      red_invoice_id=None):
+                      red_invoice_id=None, request_identity=None):
     """销售退货 — 提取自 ReturnSaleOrderHandler"""
     from finance_integration import post_journal, get_or_create_ledger_id
     StockMove = models.StockMove
@@ -404,6 +404,8 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
     # 分摊与反向流水的来源标识都指向 sale_returns.id（可回查原表）。
     sale_return = models.SaleReturn(
         ledger_id=get_or_create_ledger_id(db, account_id),
+        idempotency_key=request_identity[0] if request_identity else None,
+        request_fingerprint=request_identity[1] if request_identity else None,
         return_no=next_order_no(db, account_id, "XT", return_dt),
         original_order_id=order.id,
         customer_id=order.customer_id,
@@ -478,6 +480,9 @@ def return_sale_order(db, account_id, operator, order_id, return_date, reason, i
          ))
     recalculate_sale_order_status(db, account_id, order.id)
     db.flush()
+    from ._return_request import original_return_receipt
+    order.return_receipt = original_return_receipt(sale_return)
+    order.idempotent_replay = False
     return order
 
 

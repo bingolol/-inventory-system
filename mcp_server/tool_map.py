@@ -76,8 +76,8 @@ FLOWS: list[tuple[str, str, list[str]]] = [
     ("资产与存货：固定资产、折旧、盘点、期初", "卡片、折旧、盘盈盘亏与账套起点", [
         "create_fixed_asset", "update_fixed_asset", "depreciate_fixed_asset",
         "batch_depreciate", "dispose_fixed_asset", "list_fixed_assets",
-        "adjust_inventory", "approve_inventory_adjustment", "list_inventory_balances",
-        "create_opening_balance",
+        "adjust_inventory", "get_inventory_adjustment", "approve_inventory_adjustment", "reverse_inventory_adjustment", "list_inventory_balances",
+        "create_opening_balance", "bind_opening_bank_allocations",
     ]),
     ("项目成本：领用、归集、人工确认、结转", "项目主档与完工结转", [
         "create_project", "update_project", "list_projects",
@@ -85,7 +85,7 @@ FLOWS: list[tuple[str, str, list[str]]] = [
         "transfer_project_cost", "reverse_project_transfer", "list_collectable_advances",
     ]),
     ("期末：月结、税务申报与核对", "一个期间的收口", [
-        "month_end_close", "declare_vat", "declare_surcharge", "declare_income_tax",
+        "month_end_close", "get_tax_declaration_versions", "declare_vat", "declare_surcharge", "declare_income_tax",
         "check_tax", "switch_taxpayer_type", "record_historical_tax_evidence",
         "add_qualification_fact", "update_qualification_fact", "delete_qualification_fact",
     ]),
@@ -173,6 +173,8 @@ PROSE = """\
 
 `month_end_close` 月结 → `declare_vat` / `declare_surcharge` / `declare_income_tax` 申报 →
 `check_tax` 核对系统金额与外部金额的差额。申报前必须先月结，否则税额没汇总。
+切换纳税人身份须通过 `switch_taxpayer_type` 提供用户确认的实际日级生效日与真实 `basis`（如主管机关登记通知）；
+已报/已结属期不得倒改，原依据不明则停下核对，未选账本的参数预演不等于历史校验。
 
 ### 7. 报表：从取数到说明
 
@@ -192,10 +194,9 @@ PROSE = """\
 ## 接入口：用户不是从头开始
 
 - **「这笔录错了」** → 先分清阶段：刚录、还没入账，用 `list_recent_operations` 找到它，
-  `undo_last_operation` 撤掉；已是草稿，用对应的 `delete_*`，收件草稿用 `update_invoice_intake`
+  `undo_last_operation` 只定位预演；已是草稿，用对应的 `delete_*`，收件草稿用 `update_invoice_intake`
   更正；已经入账，只能红冲（`reverse_expense` / `reverse_payment` / `reverse_receipt` /
-  `reverse_invoice` …），已入账数据不改不删。`list_recent_operations` 只查发票、费用和收付款，
-  不能代表全部操作；`undo_last_operation` 先预演定位，核对类型、金额、日期和编号，按 next_action
+  `reverse_invoice` …），已入账数据不改不删。`list_recent_operations` 无筛选时按真实提交日志列出所有域，未知来源不允许快捷冲红；`undo_last_operation` 先预演定位，核对类型、金额、日期和编号，按 next_action
   指定的单号发起冲红，候选不唯一先问用户。发票用 `reverse_invoice`，须有独立录入的红字发票和原因。
   不自动跳到更早一笔。
 - **「账对不上」** → 核实账本、对象和期间；同名用原单区分。指定客户或供应商的期间往来先用

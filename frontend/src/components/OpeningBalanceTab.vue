@@ -37,22 +37,29 @@
           </div>
         </div>
 
+        <OpeningBankAllocation v-model="formBankItems" v-model:pending-confirmed="formPendingConfirmed"
+          :total="form.bank_balance" :accounts="bankAccounts" :status="bankStatus" :disabled="writingOpening"
+          :allow-pending="true" @reload="loadData" />
+        <el-alert v-if="openingNeedsReview" data-testid="opening-result-pending" title="上一笔期初操作结果待核对，不能重新登记" type="warning" :closable="false">
+          <el-button size="small" @click="reviewOpening">重新读取并核对</el-button>
+        </el-alert>
+
         <div class="ob-bar" :class="isBalanced ? 'ob-bar-ok' : 'ob-bar-err'">
           <div class="ob-bar-left">
             <span class="ob-bar-icon">{{ isBalanced ? '✓' : '✗' }}</span>
             <span>{{ isBalanced ? '资产负债平衡' : '资产负债不平衡' }}</span>
           </div>
           <div class="ob-bar-right">
-            <span>资产 {{ formatMoney(totalAssets) }}</span>
+            <span>资产 {{ moneyDisplay(totalAssets) }}</span>
             <span class="ob-bar-vs">{{ isBalanced ? '=' : '≠' }}</span>
-            <span>负债 {{ formatMoney(totalLiabilities) }}</span>
+            <span>负债 {{ moneyDisplay(totalLiabilities) }}</span>
             <span class="ob-bar-vs">+</span>
-            <span>权益 {{ formatMoney(totalEquity) }}</span>
+            <span>权益 {{ moneyDisplay(totalEquity) }}</span>
           </div>
         </div>
 
         <div style="display:flex;gap:12px;margin-top:20px;">
-          <el-button type="primary" @click="handleSave" :loading="saving" size="large">保存期初</el-button>
+          <el-button type="primary" @click="handleSave" :loading="saving" :disabled="!formAllocation.valid || !historyReady || writingOpening || openingNeedsReview" size="large">保存期初</el-button>
           <el-button @click="resetForm">重置</el-button>
         </div>
       </el-form>
@@ -73,18 +80,23 @@
         </template>
           <el-table-column prop="date" label="期初日期" min-width="120" />
           <el-table-column label="资产" min-width="120" align="right">
-            <template #default="{ row }"><span class="money">¥{{ formatMoney(calculateTotalAssets(row)) }}</span></template>
+            <template #default="{ row }"><span class="money">{{ moneyDisplay(calculateTotalAssets(row)) }}</span></template>
           </el-table-column>
           <el-table-column label="负债" min-width="120" align="right">
-            <template #default="{ row }"><span class="money">¥{{ formatMoney(calculateTotalLiabilities(row)) }}</span></template>
+            <template #default="{ row }"><span class="money">{{ moneyDisplay(calculateTotalLiabilities(row)) }}</span></template>
           </el-table-column>
           <el-table-column label="权益" min-width="120" align="right">
-            <template #default="{ row }"><span class="money">¥{{ formatMoney(calculateTotalEquity(row)) }}</span></template>
+            <template #default="{ row }"><span class="money">{{ moneyDisplay(calculateTotalEquity(row)) }}</span></template>
           </el-table-column>
-          <el-table-column label="操作" width="150" fixed="right">
+          <el-table-column label="银行分户" min-width="150">
+            <template #default="{row}"><span data-testid="opening-bank-status">{{ allocationStatusLabel(row) }}</span></template>
+          </el-table-column>
+          <el-table-column label="操作" width="230" fixed="right">
             <template #default="{ row }">
               <el-button size="small" link type="primary" @click="openDetail(row)">查看</el-button>
-              <el-button size="small" link type="warning" @click="openCorrection(row)">更正</el-button>
+              <el-button size="small" link type="warning" :disabled="writingOpening || openingNeedsReview" @click="openCorrection(row)">更正</el-button>
+              <el-button v-if="row.can_bind === true && row.bank_allocation_status === 'pending'" size="small" link type="primary"
+                data-testid="opening-bind-banks" :disabled="!bankAccounts.length || writingOpening || openingNeedsReview" @click="openBankBinding(row)">明确分户</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -106,20 +118,37 @@
           <span v-else data-testid="opening-original-voucher-missing">未找到对应凭证</span>
         </div>
 
+        <section data-testid="opening-existing-allocation" class="ob-record-guidance">
+          <strong>{{ allocationStatusLabel(activeRecord) }}</strong>
+          <template v-if="activeRecord.bank_allocation_status === 'allocated'">
+            <p v-for="item in activeRecord.bank_items || []" :key="item.allocation_id ?? item.bank_account_id">
+              {{ bankName(item.bank_account_id) }}：¥{{ formatMoney(item.amount) }}
+            </p>
+          </template>
+          <p v-else-if="activeRecord.bank_allocation_status === 'pending'">总额已登记，实际银行分户待明确。绑定不生成第二张总额凭证。</p>
+          <p v-else-if="activeRecord.bank_allocation_status == null">历史分户缺依据，不能用首个银行账户或当前余额猜测。</p>
+          <p v-if="activeRecord.bank_allocation_status === 'pending' && activeRecord.can_bind !== true">{{ bindReasonLabel(activeRecord.bind_reason_code) }}</p>
+          <p v-if="activeRecord.bank_allocation_status === 'pending' && !bankAccounts.length && bankStatus==='success'">
+            先到 <router-link to="/bank-accounts">银行账户</router-link> 建立实际银行账户，再回来核对绑定。
+          </p>
+          <el-button v-if="activeRecord.can_bind === true && activeRecord.bank_allocation_status === 'pending'"
+            :disabled="!bankAccounts.length || writingOpening || openingNeedsReview" @click="openBankBinding(activeRecord)">明确分户</el-button>
+        </section>
+
         <template v-if="recordDialogMode === 'view'">
           <div class="ob-record-groups">
             <div v-for="(g, gi) in groups" :key="gi" class="ob-record-group">
               <div class="ob-record-group-label">{{ g.label }}</div>
               <div v-for="f in g.fields" :key="f.key" class="ob-record-field">
                 <span>{{ f.label }}</span>
-                <span class="money">¥{{ formatMoney(activeRecord[f.key]) }}</span>
+                <span class="money">{{ moneyDisplay(activeRecord[f.key]) }}</span>
               </div>
             </div>
           </div>
           <div class="ob-record-totals">
-            <span>资产 ¥{{ formatMoney(calculateTotalAssets(activeRecord)) }}</span>
-            <span>负债 ¥{{ formatMoney(calculateTotalLiabilities(activeRecord)) }}</span>
-            <span>权益 ¥{{ formatMoney(calculateTotalEquity(activeRecord)) }}</span>
+            <span>资产 {{ moneyDisplay(calculateTotalAssets(activeRecord)) }}</span>
+            <span>负债 {{ moneyDisplay(calculateTotalLiabilities(activeRecord)) }}</span>
+            <span>权益 {{ moneyDisplay(calculateTotalEquity(activeRecord)) }}</span>
             <span :class="recordBalanced ? 'ob-record-ok' : 'ob-record-err'">{{ recordBalanced ? '资产负债平衡' : '资产负债不平衡' }}</span>
           </div>
           <p class="ob-record-guidance">期初记录只读，不能直接编辑或删除；如需更正请走「更正」入口。</p>
@@ -154,17 +183,21 @@
                 </div>
               </div>
             </div>
+            <OpeningBankAllocation test-id="opening-correction-bank-allocation"
+              v-model="correctionBankItems" v-model:pending-confirmed="correctionPendingConfirmed"
+              :total="correctionForm.bank_balance" :accounts="bankAccounts" :status="bankStatus"
+              :allow-pending="true" :disabled="writingOpening" @reload="loadData" />
             <div class="ob-bar" :class="correctionBalanced ? 'ob-bar-ok' : 'ob-bar-err'">
               <div class="ob-bar-left">
                 <span class="ob-bar-icon">{{ correctionBalanced ? '✓' : '✗' }}</span>
                 <span>{{ correctionBalanced ? '资产负债平衡' : '资产负债不平衡' }}</span>
               </div>
               <div class="ob-bar-right">
-                <span>资产 {{ formatMoney(correctionTotalAssets) }}</span>
+                <span>资产 {{ moneyDisplay(correctionTotalAssets) }}</span>
                 <span class="ob-bar-vs">{{ correctionBalanced ? '=' : '≠' }}</span>
-                <span>负债 {{ formatMoney(correctionTotalLiabilities) }}</span>
+                <span>负债 {{ moneyDisplay(correctionTotalLiabilities) }}</span>
                 <span class="ob-bar-vs">+</span>
-                <span>权益 {{ formatMoney(correctionTotalEquity) }}</span>
+                <span>权益 {{ moneyDisplay(correctionTotalEquity) }}</span>
               </div>
             </div>
           </el-form>
@@ -242,40 +275,84 @@
           data-testid="opening-correction-confirm-btn" @click="confirmCorrection">确认更正</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="bindDialogVisible" title="明确期初银行分户（不重复入账）"
+      width="min(680px, calc(100vw - 32px))" data-testid="opening-bind-dialog">
+      <p v-if="bindRecord">原期初 #{{ bindRecord.id }} · {{ bindRecord.date }} · 银行存款总额 ¥{{ formatMoney(bindRecord.bank_balance) }}</p>
+      <OpeningBankAllocation v-if="bindRecord" test-id="opening-bind-allocation" v-model="bindBankItems"
+        :total="bindRecord.bank_balance" :accounts="bankAccounts" :status="bankStatus"
+        :disabled="writingOpening" @reload="loadData" />
+      <template #footer>
+        <el-button @click="bindDialogVisible=false">取消</el-button>
+        <el-button type="primary" :loading="bindingBank" :disabled="!bindAllocation.valid || !canBindRecord || writingOpening || openingNeedsReview"
+          data-testid="opening-bind-confirm" @click="confirmBinding">确认分户，不重复入账</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import FlowGuidance from './FlowGuidance.vue'
+import OpeningBankAllocation from './OpeningBankAllocation.vue'
 import { ref, computed, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import financeApi from '../api/finance'
+import bankAccountsApi from '../api/bankAccounts'
+import {bankAllocationReview, allocationStatusLabel, bindReasonLabel, moneyCents} from '../utils/openingBankAllocation'
 import { formatMoney, formatDateTime } from '../utils/format'
 import { MONEY_TOLERANCE, amountOrNull } from '../constants/money'
-import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { httpReadResource } from '../composables/readAdapters'
-import { decodeList } from '../composables/readResource'
+import { decodeList, decodeFields } from '../composables/readResource'
 import { useAccountStore } from '../stores/account'
-import { handleError } from '../utils/errorHandler'
+import { useAuthStore } from '../stores/auth'
+import { handleError, isResultUnknown } from '../utils/errorHandler'
 import { today } from '../utils/date'
 
 const formRef = ref(null)
 const saving = ref(false)
 const accountStore = useAccountStore()
+const authStore = useAuthStore()
 const router = useRouter()
+const openingNeedsReview=ref(false)
+function ledgerKey() {
+  return JSON.stringify([accountStore.instanceId,accountStore.currentAccountId,
+    accountStore.currentAccount?.ledger_uid,accountStore.currentLedgerRevision,accountStore.currentLedgerGrant,accountStore.currentLedgerState,accountStore.selectionRevision,authStore.username,authStore.sessionRevision])
+}
+function scopeBinding() {
+  return {key:ledgerKey(),api:{
+    _boundInstanceId:accountStore.instanceId,_boundAccountId:String(accountStore.currentAccountId),
+    _boundLedgerUid:accountStore.currentAccount?.ledger_uid,_boundLedgerRevision:accountStore.currentLedgerRevision,_boundLedgerGrant:accountStore.currentLedgerGrant,_boundAuthSession:authStore.sessionRevision,
+  }}
+}
+function ownScope(binding) {return binding?.key===ledgerKey()}
 
 // 期初余额历史：后端 GET /api/opening-balances 直接返回数组（不是分页信封）。
 // 读取走取数资源：失败与空严格分开，失败不再渲染成「暂无历史记录」。
 const historyResource = httpReadResource({
-  request: () => financeApi.getOpeningBalances(),
-  decode: (raw) => decodeList(raw, { label: '期初余额历史' }),
-  isEmpty: (rows) => rows.length === 0,
-  key: () => accountStore.currentAccountId,
+  async request() {
+    const current=scopeBinding()
+    return {key:current.key,rows:decodeList(await financeApi.getOpeningBalances(current.api),{label:'期初余额历史'})}
+  },
+  decode: value=>value,
+  isEmpty: value=>value.rows.length===0,
+  key: ledgerKey,
   label: '期初余额历史',
 })
-const historyList = computed(() => (historyResource.status.value === 'success' ? historyResource.data.value : []))
+const historyReady = computed(() => historyResource.status.value==='success' && historyResource.data.value?.key===ledgerKey())
+const historyList = computed(() => historyReady.value ? historyResource.data.value.rows : [])
 const historyLoading = computed(() => historyResource.status.value === 'loading')
+const bankResource=httpReadResource({
+  key:ledgerKey,label:'期初分户银行账户',
+  async request(){
+    const key=ledgerKey()
+    const raw=await bankAccountsApi.getBankAccounts()
+    return {key,items:decodeFields(raw,{items:'array'},{label:'银行账户'}).items}
+  },decode:value=>value,
+})
+const bankStatus=computed(()=>bankResource.status.value==='success' && bankResource.data.value?.key!==ledgerKey() ? 'loading' : bankResource.status.value)
+const bankAccounts=computed(()=>bankStatus.value==='success'?bankResource.data.value.items:[])
+function bankName(id){return bankAccounts.value.find(x=>x.id===id)?.bank_name || '银行账户 #' + id}
 
 const defaultForm = () => ({
   date: today(),
@@ -287,6 +364,16 @@ const defaultForm = () => ({
 })
 
 const form = ref(defaultForm())
+const formBankItems=ref([])
+const formPendingConfirmed=ref(false)
+const correctionBankItems=ref([])
+const correctionPendingConfirmed=ref(false)
+const formAllocation=computed(()=>bankAllocationReview(form.value.bank_balance,formBankItems.value,bankAccounts.value,{
+  readReady:bankStatus.value==='success',allowPending:true,pendingConfirmed:formPendingConfirmed.value,
+}))
+const correctionAllocation=computed(()=>bankAllocationReview(correctionForm.value.bank_balance,correctionBankItems.value,bankAccounts.value,{
+  readReady:bankStatus.value==='success',allowPending:true,pendingConfirmed:correctionPendingConfirmed.value,
+}))
 const rules = { date: [{ required: true, message: '请选择期初日期', trigger: 'change' }] }
 
 const groups = [
@@ -318,21 +405,28 @@ const groups = [
 
 const OPENING_FIELDS = groups.flatMap(g => g.fields.map(f => f.key))
 
-function totalsOf(r) {
-  const assets = Number(r.cash_balance || 0) + Number(r.bank_balance || 0) +
-    Number(r.accounts_receivable || 0) + Number(r.inventory_value || 0) +
-    Number(r.fixed_assets_original || 0) - Number(r.accumulated_depreciation || 0) +
-    Number(r.intangible_assets_original || 0) - Number(r.accumulated_amortization || 0)
-  const liabilities = Number(r.accounts_payable || 0) + Number(r.tax_payable || 0) +
-    Number(r.long_term_borrowings || 0)
-  const equity = Number(r.paid_in_capital || 0) + Number(r.retained_earnings || 0)
-  return { assets, liabilities, equity }
+function totalsOf(row) {
+  const values=Object.fromEntries(OPENING_FIELDS.map(key=>[key,amountOrNull(row[key])]))
+  const sum=(keys)=>keys.every(key=>Number.isFinite(values[key])) ? keys.reduce((n,key)=>n+values[key],0) : null
+  const assetsGross=sum(['cash_balance','bank_balance','accounts_receivable','inventory_value','fixed_assets_original','intangible_assets_original'])
+  const contra=sum(['accumulated_depreciation','accumulated_amortization'])
+  return {
+    assets:Number.isFinite(assetsGross)&&Number.isFinite(contra)?assetsGross-contra:null,
+    liabilities:sum(['accounts_payable','tax_payable','long_term_borrowings']),
+    equity:sum(['paid_in_capital','retained_earnings']),
+  }
+}
+function balancedTotals(assets,liabilities,equity) {
+  return [assets,liabilities,equity].every(Number.isFinite) && Math.abs(assets-(liabilities+equity))<MONEY_TOLERANCE
+}
+function moneyDisplay(value) {
+  return value==null || value==='' || !Number.isFinite(Number(value)) ? '待核' : '¥'+formatMoney(value)
 }
 
 const totalAssets = computed(() => totalsOf(form.value).assets)
 const totalLiabilities = computed(() => totalsOf(form.value).liabilities)
 const totalEquity = computed(() => totalsOf(form.value).equity)
-const isBalanced = computed(() => Math.abs(totalAssets.value - (totalLiabilities.value + totalEquity.value)) < MONEY_TOLERANCE)
+const isBalanced = computed(() => balancedTotals(totalAssets.value,totalLiabilities.value,totalEquity.value))
 
 function calculateTotalAssets(r) { return totalsOf(r).assets }
 function calculateTotalLiabilities(r) { return totalsOf(r).liabilities }
@@ -346,6 +440,19 @@ const correctionForm = ref(defaultForm())
 const correctionPreview = ref(null)
 const previewing = ref(false)
 const correcting = ref(false)
+const bindingBank=ref(false)
+const bindDialogVisible=ref(false)
+const bindRecord=ref(null)
+const bindBankItems=ref([])
+let activeBinding=null, bankBinding=null, previewBinding=null
+const writingOpening=computed(()=>!accountStore.currentLedgerWritable || saving.value || correcting.value || bindingBank.value)
+const bindAllocation=computed(()=>bankAllocationReview(bindRecord.value?.bank_balance,bindBankItems.value,bankAccounts.value,{
+  readReady:bankStatus.value==='success',allowPending:false,
+}))
+const canBindRecord=computed(()=>ownScope(bankBinding) && historyReady.value && historyList.value.some(row=>
+  row.id===bindRecord.value?.id && row.bank_allocation_status==='pending' && row.can_bind===true &&
+  moneyCents(row.bank_balance)===moneyCents(bindRecord.value.bank_balance) &&
+  row.journal_move_id===bindRecord.value.journal_move_id))
 
 const recordDialogTitle = computed(() => (
   recordDialogMode.value === 'correct' ? '期初更正' : '期初记录详情（只读）'
@@ -353,7 +460,7 @@ const recordDialogTitle = computed(() => (
 const recordBalanced = computed(() => {
   if (!activeRecord.value) return false
   const r = activeRecord.value
-  return Math.abs(calculateTotalAssets(r) - (calculateTotalLiabilities(r) + calculateTotalEquity(r))) < MONEY_TOLERANCE
+  return balancedTotals(calculateTotalAssets(r),calculateTotalLiabilities(r),calculateTotalEquity(r))
 })
 
 const correctionTotals = computed(() => totalsOf(correctionForm.value))
@@ -361,9 +468,15 @@ const correctionTotalAssets = computed(() => correctionTotals.value.assets)
 const correctionTotalLiabilities = computed(() => correctionTotals.value.liabilities)
 const correctionTotalEquity = computed(() => correctionTotals.value.equity)
 const correctionBalanced = computed(() =>
-  Math.abs(correctionTotalAssets.value - (correctionTotalLiabilities.value + correctionTotalEquity.value)) < MONEY_TOLERANCE)
+  balancedTotals(correctionTotalAssets.value,correctionTotalLiabilities.value,correctionTotalEquity.value))
+function payloadOf(form,allocation,force) {
+  return {...form,bank_items:allocation.payload,force}
+}
 const canConfirmCorrection = computed(() =>
-  correctionPreview.value?.can_apply === true && correctionPreview.value?.requires_confirm === true)
+  correctionPreview.value?.can_apply === true && correctionPreview.value?.requires_confirm === true &&
+  correctionAllocation.value.valid && ownScope(activeBinding) && ownScope(previewBinding) &&
+  previewBinding?.payload === JSON.stringify(payloadOf(correctionForm.value,correctionAllocation.value,true)) &&
+  !writingOpening.value && !openingNeedsReview.value)
 
 const previewBeforeDates = computed(() => {
   const rows = correctionPreview.value?.existing_openings || []
@@ -411,11 +524,15 @@ function signedQuantity(value) {
 }
 
 function openDetail(row) {
+  if(!historyReady.value || !historyList.value.includes(row))return
+  activeBinding=scopeBinding()
   activeRecord.value = row
   recordDialogMode.value = 'view'
   recordDialogVisible.value = true
 }
 function openCorrection(row) {
+  if(!historyReady.value || !historyList.value.includes(row) || writingOpening.value || openingNeedsReview.value)return
+  activeBinding=scopeBinding()
   activeRecord.value = row
   recordDialogMode.value = 'correct'
   correctionPreview.value = null
@@ -423,50 +540,100 @@ function openCorrection(row) {
   // 金额字段缺失保持 null（不静默当 0），由用户显式补齐后再预览更正
   for (const field of OPENING_FIELDS) nextForm[field] = amountOrNull(row[field])
   correctionForm.value = nextForm
+  correctionBankItems.value = row.bank_allocation_status==='allocated' && Array.isArray(row.bank_items)
+    ? row.bank_items.map(item=>({bank_account_id:item.bank_account_id,amount:amountOrNull(item.amount)})) : []
+  correctionPendingConfirmed.value=false
+  previewBinding=null
   recordDialogVisible.value = true
   nextTick(() => correctionFormRef.value?.clearValidate?.())
 }
 
-watch(correctionForm, () => { correctionPreview.value = null }, { deep: true })
+watch([correctionForm,correctionBankItems,correctionPendingConfirmed], () => {correctionPreview.value = null;previewBinding=null}, { deep: true })
 
 async function previewCorrection() {
-  if (!correctionFormRef.value) return
+  if(!correctionFormRef.value || !ownScope(activeBinding) || !correctionAllocation.value.valid || previewing.value || writingOpening.value || openingNeedsReview.value)return
+  const current=activeBinding
   const valid = await correctionFormRef.value.validate().catch(() => false)
-  if (!valid) return
+  if (!valid || !ownScope(current) || !correctionAllocation.value.valid) return
+  const payload=payloadOf(correctionForm.value,correctionAllocation.value,true)
   previewing.value = true
   correctionPreview.value = null
   try {
-    correctionPreview.value = await financeApi.previewOpeningCorrection({ ...correctionForm.value })
+    const {force: _force, ...previewPayload}=payload
+    const result=await financeApi.previewOpeningCorrection(previewPayload,current.api)
+    if(ownScope(current) && JSON.stringify(payloadOf(correctionForm.value,correctionAllocation.value,true))===JSON.stringify(payload)){
+      previewBinding={...current,payload:JSON.stringify(payload)}
+      correctionPreview.value=result
+    }
   } catch (e) {
-    handleError(e, { defaultMsg: '期初更正预览失败，请稍后重试' })
-  } finally {
-    previewing.value = false
-  }
+    if(ownScope(current))handleError(e, { defaultMsg: '期初更正预览失败，请稍后重试' })
+  } finally { previewing.value = false }
 }
 
 async function confirmCorrection() {
   if (!canConfirmCorrection.value) return
+  const current=activeBinding
+  const payload=payloadOf(correctionForm.value,correctionAllocation.value,true)
   try {
     await ElMessageBox.confirm(
       `确认按预览结果更正期初？原期初 #${activeRecord.value.id} 与原凭证保留为历史，新期初只生效一次。`,
       '确认更正期初',
       { confirmButtonText: '确认更正', cancelButtonText: '取消', type: 'warning' }
     )
-  } catch {
-    return
-  }
+  } catch { return }
+  if(!ownScope(current) || !canConfirmCorrection.value || JSON.stringify(payload)!==JSON.stringify(payloadOf(correctionForm.value,correctionAllocation.value,true)))return
   correcting.value = true
   try {
-    await financeApi.createOpeningBalance({ ...correctionForm.value, force: true })
-    ElMessage.success('期初更正成功')
+    const response=await financeApi.createOpeningBalance(payload,current.api)
+    if(!ownScope(current))return
     recordDialogVisible.value = false
     resetForm()
-    loadData()
+    await readCreatedOpening(current,response,payload,'期初更正成功')
   } catch (e) {
-    handleError(e, { defaultMsg: '期初更正失败，请检查输入数据是否正确' })
-  } finally {
-    correcting.value = false
-  }
+    if(ownScope(current))await handleOpeningFailure(e,'期初更正失败，请检查输入数据是否正确')
+  } finally { correcting.value = false }
+}
+
+function openBankBinding(row) {
+  if(!historyReady.value || !historyList.value.some(x=>x.id===row.id && x.can_bind===true && x.bank_allocation_status==='pending'))return
+  if(!bankAccounts.value.length || writingOpening.value || openingNeedsReview.value)return
+  bankBinding=scopeBinding()
+  bindRecord.value=row
+  bindBankItems.value=[]
+  recordDialogVisible.value=false
+  bindDialogVisible.value=true
+}
+function equalAllocation(record,payload) {
+  if(!Array.isArray(record?.bank_items))return false
+  const canonical=rows=>rows.map(x=>[x.bank_account_id,moneyCents(x.amount)]).sort((a,b)=>a[0]-b[0])
+  return JSON.stringify(canonical(record.bank_items))===JSON.stringify(canonical(payload))
+}
+async function confirmBinding(){
+  if(!canBindRecord.value || !bindAllocation.value.valid || writingOpening.value || openingNeedsReview.value)return
+  const current=bankBinding,id=bindRecord.value.id,payload=bindAllocation.value.payload
+  const originalVoucher=bindRecord.value.journal_move_id
+  try{
+    await ElMessageBox.confirm('只将已有期初银行存款总额明确分配给实际银行账户，不新建收款或第二张期初凭证。确认原文依据与各户金额一致？',
+      '确认期初分户',{confirmButtonText:'确认分户',cancelButtonText:'取消',type:'warning'})
+  }catch{return}
+  if(!ownScope(current) || !canBindRecord.value || !bindAllocation.value.valid ||
+     JSON.stringify(payload)!==JSON.stringify(bindAllocation.value.payload))return
+  bindingBank.value=true
+  try{
+    const result=await financeApi.bindOpeningBankAllocations(id,{bank_items:payload},current.api)
+    if(!ownScope(current))return
+    bindDialogVisible.value=false
+    await loadData()
+    if(!ownScope(current))return
+    const reread=await financeApi.getOpeningBalanceById(id,current.api)
+    if(!ownScope(current))return
+    const listRow=historyList.value.find(row=>row.id===id)
+    if(result.opening_id===id && reread.id===id && reread.bank_allocation_status==='allocated' &&
+      equalAllocation(reread,payload) && listRow?.bank_allocation_status==='allocated' && equalAllocation(listRow,payload) && bankStatus.value==='success'){
+      ElMessage.success('已明确分户，原期初仍只生效一次')
+    }else markOpeningReview()
+  }catch(e){if(ownScope(current))await handleOpeningFailure(e,'分户失败，请核对原期初与银行账户')}
+  finally{bindingBank.value=false}
 }
 
 // 原凭证深链：复用账簿页凭证查询（受当前账本权限限制），查不到凭证时不发假链接。
@@ -477,11 +644,43 @@ function journalHref(row) {
 }
 
 async function loadData() {
-  await historyResource.reload()
-  if (historyResource.status.value === 'error') {
-    form.value = {}
-    ElMessage.warning(`期初余额加载失败：${historyResource.errorMessage.value}`)
-  }
+  const key=ledgerKey()
+  await Promise.all([historyResource.reload(),bankResource.reload()])
+  if(key!==ledgerKey())return
+  if(historyResource.status.value==='error')ElMessage.warning(`期初余额加载失败：${historyResource.errorMessage.value}`)
+}
+function markOpeningReview(){
+  openingNeedsReview.value=true
+  ElMessage.warning('已提交期初操作，现有原单及分户读回待核；请重新读取，勿重复登记。')
+}
+async function reviewOpening(){
+  const key=ledgerKey()
+  await loadData()
+  if(key===ledgerKey() && historyReady.value && bankStatus.value==='success')openingNeedsReview.value=false
+}
+async function readCreatedOpening(current,response,payload,message){
+  try{
+    await loadData()
+    if(!ownScope(current))return
+    const id=response?.entity_id
+    if(!Number.isInteger(id) || !historyReady.value || bankStatus.value!=='success'){markOpeningReview();return}
+    const detail=await financeApi.getOpeningBalanceById(id,current.api)
+    if(!ownScope(current))return
+    const found=historyList.value.find(row=>row.id===id)
+    const expected=payload.bank_items.length?'allocated':moneyCents(payload.bank_balance)===0?'not_applicable':'pending'
+    if(detail?.id===id && found?.bank_allocation_status===expected && detail.bank_allocation_status===expected &&
+       detail.date===payload.date && found.date===payload.date &&
+       moneyCents(found.bank_balance)===moneyCents(payload.bank_balance) &&
+       moneyCents(detail.bank_balance)===moneyCents(payload.bank_balance) &&
+       detail.journal_move_id!=null && found.journal_move_id===detail.journal_move_id &&
+       equalAllocation(found,payload.bank_items) && equalAllocation(detail,payload.bank_items))ElMessage.success(message)
+    else markOpeningReview()
+  }catch(e){if(ownScope(current))markOpeningReview()}
+}
+async function handleOpeningFailure(error,defaultMsg){
+  handleError(error,{defaultMsg})
+  if(isResultUnknown(error))openingNeedsReview.value=true
+  await loadData()
 }
 
 // force 自 T4 起必填（无声明层默认）：false = 不遮蔽原期初。
@@ -494,16 +693,20 @@ const FORCE_CONFIRM_CODES = [
 ]
 
 async function handleSave() {
-  if (!formRef.value) return
+  if (!formRef.value || !historyReady.value || !formAllocation.value.valid || writingOpening.value || openingNeedsReview.value) return
+  const current=scopeBinding()
   const valid = await formRef.value.validate().catch(() => false)
-  if (!valid) return
+  if (!valid || !ownScope(current) || !formAllocation.value.valid) return
   if (!isBalanced.value) { ElMessage.error('资产负债不平衡，无法保存'); return }
+  const payload=payloadOf(form.value,formAllocation.value,false)
   saving.value = true
   try {
+    let response
     try {
-      await financeApi.createOpeningBalance({ ...form.value, force: false })
-      ElMessage.success('保存成功')
+      response=await financeApi.createOpeningBalance(payload,current.api)
+      if(!ownScope(current))return
     } catch (e) {
+      if(!ownScope(current))return
       const errorInfo = e?.response?.data?.error
       const code = errorInfo?.code
       if (code === 'OPENING_BALANCE_REBUILD_BLOCKED') {
@@ -528,19 +731,32 @@ async function handleSave() {
       ).catch(() => {})
       return
     }
-    resetForm(); loadData()
+    resetForm()
+    await readCreatedOpening(current,response,payload,'保存成功')
   } catch (e) {
-    handleError(e, { defaultMsg: '保存失败，请检查输入数据是否正确并确保借贷平衡' })
+    if(ownScope(current))await handleOpeningFailure(e,'保存失败，请检查输入数据是否正确并确保借贷平衡')
   }
   finally { saving.value = false }
 }
 
 function resetForm() {
   form.value = defaultForm()
+  formBankItems.value=[]
+  formPendingConfirmed.value=false
   if (formRef.value) formRef.value.clearValidate()
 }
 
-useAccountAwareData(loadData)
+watch(ledgerKey,()=>{
+  historyResource.invalidate()
+  bankResource.invalidate()
+  activeBinding=null; bankBinding=null; previewBinding=null
+  openingNeedsReview.value=false
+  recordDialogVisible.value=false;bindDialogVisible.value=false
+  activeRecord.value=null;bindRecord.value=null
+  bindBankItems.value=[];correctionBankItems.value=[];correctionPendingConfirmed.value=false
+  resetForm()
+  loadData()
+},{immediate:true})
 </script>
 
 <style scoped>

@@ -4,20 +4,17 @@ from datetime import datetime
 from decimal import Decimal
 
 import models
-from domain.line_tax import resolve_line_tax
-from enums import ENUM_LABELS, OrderCancelCashHandling, OrderStatus, InvoiceDirection, OrderSourceKind
+from enums import ENUM_LABELS, OrderCancelCashHandling, OrderStatus, OrderSourceKind
 from events import emit
 from commands.orders._invoice_lines import reject_duplicate_products
 from ._lifecycle import OrderLifecycle, can_edit_order, require_order_draft
 from crud.products import get_product
-from crud.orders import get_purchase_order, get_first_purchase_stock_move
-from accounting_engine import AccountingEngine
+from crud.orders import get_purchase_order
 from errors import BusinessError, ErrorCode, legal_values_text
 from account_codes import INVENTORY_ACCOUNT_CODES
 from utils import Q2
 from utils.price import with_tax_from, ROUND_HALF_UP
 from engine_inventory import InventoryEngine
-from engine_finance import FinanceEngine
 from lineage import writes
 from services.payable_status import (
     recalculate_payment_status, snapshot as payable_snapshot,
@@ -31,7 +28,6 @@ from services.purchase_pool_guard import (
 from services.order_cancel_guard import ensure_order_cancel_allowed
 from operation_result import EntityType
 
-_accounting = AccountingEngine()
 
 # 采购单允许的状态转换（#468，与销售单 domain/sale_order.py 同口径）：
 # 已完成单已入账库存与应付，只能走向已取消；退回待处理会让已入账记录继续生效，
@@ -96,7 +92,7 @@ def ensure_purchase_status_transition(order, target_status, db=None) -> None:
     )
 
 
-def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items):
+def return_purchase_order(db, account_id, operator, order_id, return_date, reason, items, request_identity=None):
     """采购退货 — 提取自 ReturnPurchaseOrderHandler"""
     from finance_integration import get_or_create_ledger_id, post_journal
 
@@ -107,6 +103,16 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
     if order.status != OrderStatus.COMPLETED:
         raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
                             data={"status": order.status, "action": "退货"})
+
+    # 有明确按人垫付明细时，独立退货不能悄悄改变总账而不更正按人欠款。
+    # 正式整单红冲或经核实更正应处理实际垫付、偿还及退款关系，不能自动猜。
+    from services.personal_advance_link import get_linked_purchase_advance
+    linked_advance = get_linked_purchase_advance(db, account_id, order.id)
+    if linked_advance is not None and not linked_advance.is_reversed:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "该采购已有个人垫付明细，独立退货不能同步准确冲减按人债务；请核对偿还后正式更正",
+            "purchase_order_id": order.id, "advance_id": linked_advance.id,
+        })
 
     if not return_date:
         raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -134,35 +140,14 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
                 ai_instruction=f"STOP_RETRYING. 商品 ID={pid} 原采购 {original_qty_map[pid]} 件，退货不能超过此数量。"
             )
 
-    # 先找原始发票（真相源）
-    original_invoice = db.query(models.Invoice).filter(
-        models.Invoice.account_id == account_id,
-        models.Invoice.related_order_type == EntityType.PURCHASE_ORDER.value,
-        models.Invoice.related_order_id == order.id,
-        models.Invoice.direction == InvoiceDirection.IN,
-        models.Invoice.is_reversed == False,
-    ).first()
-
-    # 与采购入账同一口径：普票/小规模/未确认抵扣时不转出进项税
-    enable_vat_deduction = FinanceEngine(db, account_id).input_vat_deductible(order)
-
-    # 退货按原采购行金额冲回；缺少逐行税额的旧订单仍拒绝。
-    FinanceEngine.require_known_line_tax_allocation(order)
-
-    eng = InventoryEngine(db)
-    allocations = []
-    return_dt = (datetime.fromisoformat(return_date)
-                 if isinstance(return_date, str) else return_date)
-    if not isinstance(return_dt, datetime):
-        return_dt = datetime.combine(return_dt, datetime.min.time())
-    return_dt = as_local_datetime(return_dt)
-
-    if enable_vat_deduction and not original_invoice:
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": f"采购退货未找到原始进项发票，无法计算税额。请先为采购单 {order.order_no} 录入进项发票后再退货，或联系管理员处理。"},
-            ai_instruction="STOP_RETRYING. 必须创建进项发票后才能退货（一般纳税人需发票税额做进项转出）。"
-        )
+    eng=InventoryEngine(db)
+    allocations=[]
+    return_dt=datetime.fromisoformat(return_date) if isinstance(return_date,str) else return_date
+    if not isinstance(return_dt,datetime):return_dt=datetime.combine(return_dt,datetime.min.time())
+    return_dt=as_local_datetime(return_dt)
+    from services.purchase_effective_basis import effective_purchase_basis
+    effective=effective_purchase_basis(db,account_id,order,as_of=return_dt.date())
+    enable_vat_deduction=effective["vat"]
 
     total_inventory_cost = Decimal("0")
     total_tax_ret = Decimal("0")
@@ -184,27 +169,10 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                 data={"details": "退货时商品数量为0或负数", "product_id": pid, "quantity": str(orig_qty)})
 
-        original_move = get_first_purchase_stock_move(db, account_id, order.id, pid)
-        original_cost = _accounting.purchase_original_line_cost(
-            movement_cost=(original_move.total_cost_l2 if original_move else None),
-            movement_present=original_move is not None,
-            line_net=orig_item.total_price_l1,
-            line_gross=orig_item.amount_with_tax_l1,
-            header_gross=order.total_price_l1,
-            line_count=len(order.items),
-            enable_vat_deduction=enable_vat_deduction,
-            product_id=pid,
-        )
-
-        if enable_vat_deduction:
-            line_tax = resolve_line_tax(
-                orig_item.tax_amount_l1,
-                line_count=len(order.items),
-                header_tax=order.tax_amount_l1,
-            )
-            original_tax = line_tax.copy_abs()
-        else:
-            original_tax = Decimal("0")
+        actual_line=effective["lines"][pid]
+        original_move=actual_line["stock"]
+        original_cost=actual_line["cost"]
+        original_tax=actual_line["tax"]
 
         allocation = prepare_return(
             db,
@@ -219,7 +187,8 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
             original_cost=original_cost,
             original_tax=original_tax,
             basis={"source": "return_purchase_order",
-                   "original_move_id": original_move.id if original_move else None},
+                   "original_move_id": original_move.id if original_move else None,
+                   "supplement_voucher_id":effective["supplement"].id if effective["supplement"] else None},
         )
         inventory_cost_ret = allocation.current_cost
         tax_ret = allocation.current_tax if enable_vat_deduction else Decimal("0")
@@ -240,6 +209,8 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
 
     doc = models.PurchaseReturn(
         ledger_id=get_or_create_ledger_id(db, account_id),
+        idempotency_key=request_identity[0] if request_identity else None,
+        request_fingerprint=request_identity[1] if request_identity else None,
         return_no=next_order_no(db, account_id, "CT", return_dt),
         original_order_id=order.id, supplier_id=order.supplier_id,
         total_with_tax_l1=total_with_tax_ret, return_date_l1=return_dt, reason=reason,
@@ -260,6 +231,9 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
             )
 
     move = post_journal(db, account_id, EntityType.PURCHASE_RETURN.value, {
+        # 一次性真实来源：不要默认把材料或个人垫付退货记到商品/供应商应付。
+        "source_account_id": account_id,
+        "original_purchase_id": order.id,
         "partner_id": order.supplier_id or 0,
         "total_with_tax": total_with_tax_ret,
         "inventory_cost_return": inventory_cost_ret,
@@ -278,6 +252,9 @@ def return_purchase_order(db, account_id, operator, order_id, return_date, reaso
          log_detail=f"采购退货 {order.order_no}: 退货金额={total_with_tax_ret}, 原因={reason or '未提供'}")
     recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, order.id)
     db.flush()
+    from ._return_request import original_return_receipt
+    order.return_receipt = original_return_receipt(doc)
+    order.idempotent_replay = False
     return order
 
 

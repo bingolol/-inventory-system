@@ -32,7 +32,8 @@ KEEP_ALIVE_TIMEOUT_SECONDS = 75
 E2E_MODULES = [
     ('基础数据', ['products.spec', 'inventory.spec', 'suppliers.spec', 'customers.spec']),
     ('业务单据', ['purchases.spec', 'sales.spec', 'sale-edit.spec', 'invoices.spec',
-                  'desktop-invoice-expense-decisions.spec', 'desktop-order-decision-density.spec']),
+                  'desktop-invoice-expense-decisions.spec', 'desktop-order-decision-density.spec',
+                  'no-invoice-recovery.spec', 'no-invoice-persistent-restart.spec']),
     ('资金费用', ['expenses.spec', 'cashflow.spec', 'bank-transactions.spec',
                   'bank-reconciliation-read-states.spec', 'w4-named-confirmation.spec',
                   'audit-business-correctness.spec']),
@@ -208,19 +209,26 @@ def main():
                 'type': kind, 'code': kind + '-' + runtime.run_id,
                 'taxpayer_type': 'small_scale', 'urban_tax_rate_tier': 'city',
             }, headers=headers)
-            manifest['account_id' if kind == 'company' else 'personal_account_id'] = account['id']
+            prefix = '' if kind == 'company' else 'personal_'
+            manifest[prefix + 'account_id'] = account['id']
+            manifest[prefix + 'ledger_uid'] = account['ledger_uid']
         manifest_file.write_text(json.dumps(manifest), encoding='utf-8')
         agent = subprocess.run([sys.executable, '-c', '''
 import json, os
 from mcp_server import tools
 manifest = json.load(open(os.environ['INVENTORY_E2E_MANIFEST'], encoding='utf-8'))
 assert tools.get_connection_context({})['identity'] == manifest['identity']
-tools.set_current_account({'account_id': manifest['account_id'], 'instance_id': manifest['identity']['instance_id']})
+tools.set_current_account({'account_id': manifest['account_id'], 'instance_id': manifest['identity']['instance_id'],
+                           'ledger_uid': manifest['ledger_uid']})
 tools.setup_basic_data({'products': [
     {'name': '助手隔离样例', 'sku': 'ISOLATION-AGENT', 'category': '商品', 'unit': '个',
      'track_inventory': True}]})
 assert any(product['sku'] == 'ISOLATION-AGENT' for product in tools.list_products({})['products'])
-'''], cwd=ROOT, env={**environment, 'PYTHONPATH': str(ROOT / 'backend')}, capture_output=True, text=True, encoding='utf-8')
+'''], cwd=ROOT, env={**environment, 'PYTHONPATH': str(ROOT / 'backend'),
+            # Only this assistant subprocess receives the real isolated administrator access token.
+            # Never persist it in the shared manifest or inheritable environment.
+            'INVENTORY_MCP_ACCESS_TOKEN': registered['access_token']},
+            capture_output=True, text=True, encoding='utf-8')
         (runtime.root / 'agent-process.log').write_text(agent.stdout + agent.stderr, encoding='utf-8')
         if agent.returncode:
             raise RuntimeError('独立助手测试失败，请查看临时工作区的助手日志。')

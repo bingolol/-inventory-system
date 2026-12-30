@@ -29,8 +29,13 @@ def test_fixed_asset_lifecycle_create_depreciate_dispose(client):
     target = next(a for a in listing if a["id"] == asset_id)
     assert target["status"] == "在用", "折旧后未处置前应保持在用"
 
-    # 处置
-    disp = client.post(f"/api/fixed-assets/{asset_id}/dispose?disposal_date=2026-06-30&disposal_price=1000", headers=None)
+    # 已实际收到处置款：明确本账套银行，避免总账有资金却无银行流水。
+    bank = client.post("/api/bank-accounts", json={
+        "bank_name": "合成资产处置银行", "account_number": "SYNTH-LIFECYCLE-ASSET", "balance": 0,
+    }, headers=None)
+    assert bank.status_code == 200, bank.text
+    bank_id = bank.json()["id"]
+    disp = client.post(f"/api/fixed-assets/{asset_id}/dispose?disposal_date=2026-06-30&disposal_price=1000&bank_account_id={bank_id}", headers=None)
     assert disp.status_code == 200, disp.text
     listing = client.get("/api/fixed-assets", headers=None).json()["items"]
     target = next(a for a in listing if a["id"] == asset_id)

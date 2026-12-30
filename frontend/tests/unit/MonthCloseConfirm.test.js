@@ -82,6 +82,23 @@ describe('月结未结转项目成本确认链', () => {
     expect(financeApi.monthClose).toHaveBeenNthCalledWith(2, '2026-06', { requireConfirm: false })
   })
 
+  it('实际原期、原账scope在二次确认时变化，不重新提交', async () => {
+    let current=true
+    financeApi.monthClose.mockRejectedValueOnce(confirmRequired())
+    ElMessageBox.confirm.mockImplementation(async()=>{current=false;return 'confirm'})
+    const done=await runMonthClose('2026-06',{scope:{_boundLedgerUid:'a'.repeat(32)},isCurrent:()=>current})
+    expect(done).toBe(MONTH_CLOSE_CANCELLED)
+    expect(financeApi.monthClose).toHaveBeenCalledTimes(1)
+  })
+  it('明确强制原结转facts在项目成本二次确认保持原ID，只改变确认位', async () => {
+    financeApi.monthClose.mockRejectedValueOnce(confirmRequired()).mockResolvedValueOnce({status:'ok'})
+    ElMessageBox.confirm.mockResolvedValue('confirm')
+    const options={force:true,reason:'合成真实依据',expectedPeriodId:3,expectedCloseMoveIds:[10,12],scope:{_boundLedgerUid:'a'.repeat(32)},isCurrent:()=>true}
+    await runMonthClose('2026-06',options)
+    expect(financeApi.monthClose).toHaveBeenNthCalledWith(1,'2026-06',{...options,requireConfirm:true})
+    expect(financeApi.monthClose).toHaveBeenNthCalledWith(2,'2026-06',{...options,requireConfirm:false})
+  })
+
   it('用户取消确认时不重发，也不冒充成功', async () => {
     financeApi.monthClose.mockRejectedValueOnce(confirmRequired())
     ElMessageBox.confirm.mockRejectedValue(new Error('cancel'))

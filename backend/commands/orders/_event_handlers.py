@@ -127,7 +127,7 @@ def handle_purchase_order_created_finance(*, db, account_id, order, **kwargs):
 @on("sale_order.cancelled", priority=PRIORITY_INVENTORY)
 @on("sale_order.deleted", priority=PRIORITY_INVENTORY)
 def handle_sale_order_cancel_inventory(
-    *, db, account_id, operator, order, old_status, **kwargs
+    *, db, account_id, operator, order, old_status, reversal_date=None, **kwargs
 ):
     """销售单取消/删除：冲回库存"""
     if old_status != OrderStatus.COMPLETED:
@@ -148,25 +148,25 @@ def handle_sale_order_cancel_inventory(
             source_type=EntityType.SALE_ORDER.value,
             source_id=order.id,
             operator=operator,
-            force=True,
+            force=True,move_date=reversal_date,
         )
 
 
 @on("sale_order.cancelled", priority=PRIORITY_RECEIPT)
 @on("sale_order.deleted", priority=PRIORITY_RECEIPT)
-def handle_sale_order_cancel_receipts(*, db, account_id, order, **kwargs):
+def handle_sale_order_cancel_receipts(*, db, account_id, order, operator, **kwargs):
     """销售单取消/删除：冲回收款"""
-    reverse_receipts(db, account_id, order.id)
+    reverse_receipts(db, account_id, order.id, operator=operator)
 
 
 @on("sale_order.cancelled", priority=PRIORITY_FINANCE)
 @on("sale_order.deleted", priority=PRIORITY_FINANCE)
-def handle_sale_order_cancel_finance(*, db, account_id, order, old_status, **kwargs):
+def handle_sale_order_cancel_finance(*, db, account_id, order, old_status, reversal_date=None, **kwargs):
     """销售单取消/删除：冲红销售凭证"""
     if old_status != OrderStatus.COMPLETED:
         return
     require_reversal_move(
-        FinanceEngine(db, account_id).reverse_sale(order.id, force=True), "销售单", order.id)
+        FinanceEngine(db, account_id).reverse_sale(order.id, force=True,reversal_date=reversal_date), "销售单", order.id)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -176,7 +176,7 @@ def handle_sale_order_cancel_finance(*, db, account_id, order, old_status, **kwa
 @on("purchase_order.cancelled", priority=PRIORITY_INVENTORY)
 @on("purchase_order.deleted", priority=PRIORITY_INVENTORY)
 def handle_purchase_order_cancel_inventory(
-    *, db, account_id, operator, order, old_status, **kwargs
+    *, db, account_id, operator, order, old_status, reversal_date=None, **kwargs
 ):
     """采购单取消/删除：冲回库存"""
     if old_status != OrderStatus.COMPLETED:
@@ -193,35 +193,36 @@ def handle_purchase_order_cancel_inventory(
             source_type=EntityType.PURCHASE_ORDER.value,
             source_id=order.id,
             operator=operator,
-            force=True,
+            force=True,move_date=reversal_date,
         )
 
 
 @on("purchase_order.cancelled", priority=PRIORITY_RECEIPT)
 @on("purchase_order.deleted", priority=PRIORITY_RECEIPT)
-def handle_purchase_order_cancel_payments(*, db, account_id, order, **kwargs):
+def handle_purchase_order_cancel_payments(*, db, account_id, order, operator, **kwargs):
     """采购单取消/删除：冲回付款"""
-    reverse_payments(db, account_id, order.id)
+    reverse_payments(db, account_id, order.id, operator=operator)
 
 
-@on("purchase_order.cancelled", priority=PRIORITY_RECEIPT)
-@on("purchase_order.deleted", priority=PRIORITY_RECEIPT)
-def handle_purchase_order_cancel_advance(*, db, account_id, order, **kwargs):
-    """采购单取消/删除：关账个人垫付明细（有未冲红偿还时阻止）。
-
-    2241 口径（快捷采购）防止双重借记；2202 口径（收件代付）同时红冲其
-    "借 2202 / 贷 2241"凭证，避免 2241 悬挂、按人欠款虚增。
-    """
-    from services.personal_advance_link import close_purchase_advance, ensure_purchase_advance_can_reverse
+@on("purchase_order.cancelled", priority=PRIORITY_FINANCE + 1)
+@on("purchase_order.deleted", priority=PRIORITY_FINANCE + 1)
+def handle_purchase_order_cancel_advance(*, db, account_id, order, operator, reversal_date=None, **kwargs):
+    """在原采购凭证实际冲红后，仅由该父命令同步关账真实关联垫付。"""
+    from commands.base import dispatch
+    from commands.personal_advance_commands import CloseLinkedAdvance
+    from services.personal_advance_link import get_linked_purchase_advance, ensure_purchase_advance_can_reverse
     ensure_purchase_advance_can_reverse(db, account_id, order)
-    close_purchase_advance(db, account_id, order)
+    advance=get_linked_purchase_advance(db,account_id,order.id)
+    if advance and not advance.is_reversed:
+        dispatch(CloseLinkedAdvance(account_id=account_id,operator=operator,advance_id=advance.id,
+                                    source_kind="purchase_order",source_id=order.id,effective_date=reversal_date),db)
 
 
 @on("purchase_order.cancelled", priority=PRIORITY_FINANCE)
 @on("purchase_order.deleted", priority=PRIORITY_FINANCE)
-def handle_purchase_order_cancel_finance(*, db, account_id, order, old_status, **kwargs):
+def handle_purchase_order_cancel_finance(*, db, account_id, order, old_status, reversal_date=None, **kwargs):
     """采购单取消/删除：冲红采购凭证"""
     if old_status != OrderStatus.COMPLETED:
         return
     require_reversal_move(
-        FinanceEngine(db, account_id).reverse_purchase(order.id, force=True), "采购单", order.id)
+        FinanceEngine(db, account_id).reverse_purchase(order.id, force=True,reversal_date=reversal_date), "采购单", order.id)

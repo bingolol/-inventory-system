@@ -89,10 +89,16 @@ function mountWith(component) {
   })
 }
 
+const authoritativeFixture = (status, allowed=[]) => ({
+  status, source_refs: [], voucher_id:null, original_transaction_id:null,
+  reversal_transaction_id:null, repayment_allocation_status:null,
+  actions:Object.fromEntries(['recognize_interest','recognize_fee','create_unallocated_repayment','reverse','classify','revoke_classification']
+    .map(key=>[key,{allowed:allowed.includes(key),reason_code:allowed.includes(key)?null:'BANK_TRANSACTION_ALREADY_LINKED',source_ref:null,period:null}]))
+})
 const TX_ROWS = [
-  { id: 17, transaction_type: 'outflow', amount: '10000.00', balance_after: '27419.38', reference_no: '', description: '转给垫付人', transaction_date: '2026-11-06T00:00:00', related_entity_type: null, related_entity_id: null },
-  { id: 18, transaction_type: 'outflow', amount: '50.00', balance_after: '27369.38', reference_no: '', description: '已挂付款单', transaction_date: '2026-11-07T00:00:00', related_entity_type: 'payment', related_entity_id: 9 },
-  { id: 19, transaction_type: 'inflow', amount: '4.34', balance_after: '27373.72', reference_no: '', description: '利息', transaction_date: '2026-09-21T00:00:00', related_entity_type: null, related_entity_id: null },
+  { id: 17, transaction_type: 'outflow', amount: '10000.00', balance_after: '27419.38', reference_no: '', description: '转给垫付人', source_authority: authoritativeFixture('unclaimed',['create_unallocated_repayment','reverse']), transaction_date: '2026-11-06T00:00:00', related_entity_type: null, related_entity_id: null },
+  { id: 18, transaction_type: 'outflow', amount: '50.00', balance_after: '27369.38', reference_no: '', description: '已挂付款单', source_authority: authoritativeFixture('linked_document'), transaction_date: '2026-11-07T00:00:00', related_entity_type: 'payment', related_entity_id: 9 },
+  { id: 19, transaction_type: 'inflow', amount: '4.34', balance_after: '27373.72', reference_no: '', description: '利息', source_authority: authoritativeFixture('unclaimed',['recognize_interest','reverse']), transaction_date: '2026-09-21T00:00:00', related_entity_type: null, related_entity_id: null },
 ]
 
 beforeEach(() => {

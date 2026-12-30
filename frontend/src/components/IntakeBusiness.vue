@@ -75,7 +75,7 @@ import intakeApi from '../api/intake'
 import partnerApi from '../api/partners'
 import productApi from '../api/products'
 import bankApi from '../api/bankAccounts'
-import { useAccountStore } from '../stores/account'
+import {createLedgerScope} from '../utils/ledgerScope'
 import { useEnumsStore } from '../stores/enums'
 import { handleError } from '../api/index'
 import { isResultUnknown } from '../utils/errorHandler'
@@ -86,14 +86,16 @@ const desktopVisuals = useDesktopVisuals()
 
 const props = defineProps({ intake: { type: Object, required: true } })
 const emit = defineEmits(['changed'])
-const accountStore = useAccountStore()
 const enums = useEnumsStore()
 const record = ref(null), form = reactive({ items: [] })
 const loading = ref(true), busy = ref(''), loadError = ref(''), initial = ref('')
 // 执行入账请求已发出但没拿到业务结论（断网/超时/5xx）：显式「结果待核对」状态
 const resultUnknown = ref(false)
 const products = ref([]), suppliers = ref([]), customers = ref([]), banks = ref([])
-let active = true
+let active=true
+const authority=createLedgerScope(),original=authority.capture(),intakeIdAtOpen=props.intake.id
+const same=()=>active&&original.verified&&authority.same(original)&&props.intake.id===intakeIdAtOpen
+watch(authority.key,()=>{record.value=null;for(const key of Object.keys(form))delete form[key];form.items=[];products.value=[];suppliers.value=[];customers.value=[];banks.value=[];loadError.value='账本或授权已变化，请回收件箱重新选择原件。'},{flush:'sync'})
 onBeforeUnmount(() => { active = false })
 const options = (entries) => entries.map(([value, label]) => ({ value, label }))
 const businessNames = { purchase_order: '采购记录', sale_order: '销售记录', fixed_asset: '固定资产记录', expense: '费用记录' }
@@ -150,7 +152,7 @@ const fields = computed(() => {
   result.push({ key: 'description' })
   return result
 })
-const locked = computed(() => props.intake.status !== 'pending' || record.value?.status === 'executed')
+const locked = computed(() => !same()||!original.writable||props.intake.status !== 'pending' || record.value?.status === 'executed')
 function changes() {
   const result = Object.fromEntries(fields.value.map(({ key }) => [key, form[key] === '' || form[key] == null ? null : form[key]]))
   if (Array.isArray(result.items)) {
@@ -232,18 +234,18 @@ function applySuggestions() {
 let loadVersion = 0
 async function load() {
   const version = ++loadVersion
-  const accountId = accountStore.currentAccountId
   const intakeId = props.intake.id
-  const isCurrent = () => active && version === loadVersion
-    && accountStore.currentAccountId === accountId && props.intake.id === intakeId
+  const isCurrent=()=>same()&&version===loadVersion
+  if(!isCurrent()){loading.value=false;loadError.value='原件授权尚未核实';return}
   loading.value = true
   loadError.value = ''
   try {
-    const [data, ps, ss, cs, bs] = await Promise.all([intakeApi.getBusiness(intakeId),
-      readAllPages(productApi.getProducts, {}, isCurrent),
-      readAllPages(partnerApi.getSuppliers, {}, isCurrent),
-      readAllPages(partnerApi.getCustomers, {}, isCurrent), bankApi.getBankAccounts()])
+    const [data, ps, ss, cs, bs] = await Promise.all([intakeApi.getBusiness(intakeId,original.api),
+      readAllPages(params=>productApi.getProducts(params,original.api),{},isCurrent),
+      readAllPages(params=>partnerApi.getSuppliers(params,original.api),{},isCurrent),
+      readAllPages(params=>partnerApi.getCustomers(params,original.api),{},isCurrent), bankApi.getBankAccounts(original.api)])
     if (!isCurrent()) return
+    if(!Array.isArray(ps)||!Array.isArray(ss)||!Array.isArray(cs)||!Array.isArray(bs.items||bs))throw Error('基础资料尚未核实')
     products.value = ps; suppliers.value = ss; customers.value = cs; banks.value = bs.items || bs
     apply(data)
     applySuggestions()
@@ -254,16 +256,20 @@ async function load() {
   } finally { if (isCurrent()) loading.value = false }
 }
 async function perform(action, request, { onResultUnknown } = {}) {
-  busy.value = action
+  if(!same()||!original.writable||busy.value)return
+  busy.value=action
   try {
     const data = await request()
-    if (!active) return
-    apply(data)
-    emit('changed')
+    if(!same())return
+    if(action==='execute'){
+      try{const actual=await intakeApi.getBusiness(intakeIdAtOpen,original.api);if(!same())return;apply(actual);if(actual.status!=='executed')resultUnknown.value=true}catch{if(same())resultUnknown.value=true}
+    }else apply(data)
+    if(same())emit('changed')
     if (data.status === 'failed') ElMessage.error(data.last_error?.message || '未完成，请核对原因')
   } catch (error) {
     // 入账不可逆，重复提交会产生第二张凭证：请求没拿到业务结论时不能当失败诱导重试，
     // 改为显式「结果待核对」状态，把判断权交回用户（先重新读取核对，再决定是否重新执行）
+    if(!same())return
     if (onResultUnknown && isResultUnknown(error)) onResultUnknown()
     else handleError(error, { defaultMsg: '操作未完成，请重新读取并核对后再继续' })
   }
@@ -275,15 +281,14 @@ function lineTaxError() {
   const index = form.items.findIndex(item => item.tax_amount === '' || item.tax_amount === null || item.tax_amount === undefined)
   return index >= 0 ? `第 ${index + 1} 行缺少票面税额；多行含税票必须逐行填写，单行票可用整票税额。` : ''
 }
-function save() { return perform('save', () => intakeApi.saveBusinessFacts(props.intake.id, { expected_revision: record.value.revision, changes: changes() })) }
+function save() { return perform('save', () => intakeApi.saveBusinessFacts(props.intake.id, { expected_revision: record.value.revision, changes:changes()},original.api)) }
 function preview() {
   const error = lineTaxError()
   if (error) { ElMessage.error(error); return }
-  return perform('preview', () => intakeApi.previewBusiness(props.intake.id))
+  return perform('preview', () => intakeApi.previewBusiness(props.intake.id,original.api))
 }
 async function execute() {
   if (!canExecute.value) return
-  const accountId = accountStore.currentAccountId
   const token = record.value.preview_token
   try {
     await ElMessageBox.confirm([
@@ -294,10 +299,10 @@ async function execute() {
       confirmButtonText: '确认入账', cancelButtonText: '返回核对', type: 'warning',
     })
   } catch { return }
-  if (!active || accountStore.currentAccountId !== accountId || !canExecute.value || record.value.preview_token !== token) return
+  if (!same()||!original.writable||!canExecute.value || record.value.preview_token !== token) return
   // 新一轮请求发出前撤销上一轮的「结果待核对」：只有拿到新结论才恢复该状态
   resultUnknown.value = false
-  await perform('execute', () => intakeApi.executeBusiness(props.intake.id, token), {
+  await perform('execute', () => intakeApi.executeBusiness(props.intake.id,token,original.api), {
     onResultUnknown: () => { resultUnknown.value = true },
   })
 }

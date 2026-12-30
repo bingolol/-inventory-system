@@ -10,7 +10,8 @@ test('原件、人工核对、报送声明、回执与缴款分别关联固定�
   const created = await page.request.post(`${runtime.backend_url}/api/accounts`, { headers: base,
     data: { name: '外部凭证网页测试公司', code: 'REPORT-EVIDENCE-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' } })
   expect(created.status()).toBe(200)
-  const headers = { ...base, 'X-Account-ID': String((await created.json()).id) }
+  const book = await created.json()
+  const headers = { ...base, 'X-Account-ID': String(book.id), 'X-Ledger-UID': book.ledger_uid }
   expect((await page.request.post(`${runtime.backend_url}/api/opening-balances`, { headers,
     data: {
       date: '2026-01-01',

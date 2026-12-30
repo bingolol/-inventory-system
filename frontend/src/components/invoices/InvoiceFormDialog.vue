@@ -66,7 +66,7 @@
         </el-upload>
       </el-form-item>
       <el-form-item label="附件图片">
-        <ImageUpload v-model="invoiceForm.image_url" business-type="invoice" :record-id="recordId" :update-api="invoicesApi.updateInvoice" />
+        <ImageUpload business-type="invoice" :record-id="recordId" :active="modelValue" />
       </el-form-item>
       <el-form-item label="备注">
         <el-input v-model="invoiceForm.notes" type="textarea" placeholder="请输入备注" />
@@ -84,6 +84,7 @@
 <script setup>
 import FlowGuidance from '../FlowGuidance.vue'
 import { ref, computed, watch, onMounted } from 'vue'
+import {createLedgerScope} from '../../utils/ledgerScope'
 import { ElMessage } from 'element-plus'
 import invoicesApi, { deriveAmounts } from '../../api/invoices'
 import api from '../../api/index'
@@ -100,14 +101,22 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue', 'submit'])
 
-const enumsStore = useEnumsStore()
+const enumsStore=useEnumsStore()
+const authority=createLedgerScope()
+let scope=null
+const saving=ref(false)
+const valid=()=>props.modelValue&&scope?.verified&&scope.writable&&authority.same(scope)
+watch(authority.key,()=>{scope=null;emit('update:modelValue',false)},{flush:'sync'})
 
 const isEdit = computed(() => !!props.invoice)
 const recordId = computed(() => props.invoice?.id || 0)
 async function uploadPdf(request) {
+  if(!valid())throw Error('原票授权已变化')
+  const original=scope
   const data = new FormData()
   data.append('file', request.file)
-  const response = await api.post('/invoices/upload', data)
+  const response = await api.post('/invoices/upload',data,original.api)
+  if(!valid()||scope!==original)throw Error('原票授权已变化')
   return response
 }
 
@@ -125,7 +134,6 @@ const defaultForm = () => ({
   issue_date: '',
   certification_status: '',
   pdf_path: '',
-  image_url: '',
   notes: '',
   // is_red_invoice 必填（T4 删了声明层默认）。本弹窗只录蓝字发票，红字走 RedInvoiceDialog；
   // 编辑红票时由 resetForm 带入原值，不在此处臆断。
@@ -159,6 +167,7 @@ onMounted(() => {
 })
 
 function resetForm() {
+  scope=authority.capture()
   if (props.invoice) {
     invoiceForm.value = {
       invoice_no: props.invoice.invoice_no,
@@ -171,7 +180,6 @@ function resetForm() {
       counterparty_name: props.invoice.counterparty_name,
       issue_date: props.invoice.issue_date ? new Date(props.invoice.issue_date) : '',
       pdf_path: props.invoice.pdf_path || '',
-      image_url: props.invoice.image_url || '',
       notes: props.invoice.notes || '',
       certification_status: props.invoice.certification_status,
       is_red_invoice: !!props.invoice.is_red_invoice
@@ -189,15 +197,18 @@ function close() {
 
 async function save() {
   // 金额推导失败（网络/校验）时行内提示并中止，不带着旧值或零值继续提交
+  if(!valid()||saving.value||!isEdit.value)return
+  const original=scope,id=props.invoice?.id
   let payload
+  saving.value=true
   try {
     payload = await buildPayload()
   } catch (e) {
-    handleError(e, { defaultMsg: '金额推导失败，请检查票面金额和税率后重试' })
+    if(valid())handleError(e, { defaultMsg: '金额推导失败，请检查票面金额和税率后重试' })
     return
-  }
-  if (!payload) return
-  emit('submit', { id: props.invoice?.id, payload })
+  }finally{saving.value=false}
+  if(!payload||!valid()||scope!==original||props.invoice?.id!==id)return
+  emit('submit',{id,payload,binding:original})
 }
 
 async function buildPayload() {
@@ -269,6 +280,7 @@ async function calculateMultiRateAmounts(form, mode) {
 }
 
 function handleUploadSuccess(response) {
+  if(!valid())return
   invoiceForm.value.pdf_path = response.pdf_path
 }
 

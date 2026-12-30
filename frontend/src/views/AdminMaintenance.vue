@@ -12,7 +12,9 @@
         <Logs />
       </el-tab-pane>
       <el-tab-pane v-if="isAdmin" label="数据备份" name="backup" lazy><FlowGuidance title="先核对备份时间，再决定是否需要新建或下载">这是数据文件备份，不是财务报表导出或恢复账本。</FlowGuidance><Backup /></el-tab-pane>
+      <el-tab-pane v-if="isAdmin" label="账本成员" name="members" lazy><AccountMembersPanel /></el-tab-pane>
       <el-tab-pane v-if="isAdmin" label="用户管理" name="users" lazy><FlowGuidance title="账户维护与日常业务权限分开">先找现有用户；确需创建或重置时，请按各自的确认提示核对角色与影响。</FlowGuidance><UsersManage /></el-tab-pane>
+      <el-tab-pane label="AI 助手连接" name="assistant" lazy><McpAccessPanel /></el-tab-pane>
       <el-tab-pane label="连接诊断" name="diagnosis" lazy><FlowGuidance title="核对连接到的实例">读取失败或实例有误时，先处理连接，不把空结果误当成空账本。</FlowGuidance><ConnectionStatus detailed /></el-tab-pane>
     </el-tabs>
   </div>
@@ -28,16 +30,18 @@ import KnowledgeRules from './KnowledgeRules.vue'
 import Logs from './Logs.vue'
 import Backup from './Backup.vue'
 import UsersManage from './UsersManage.vue'
+import AccountMembersPanel from '../components/AccountMembersPanel.vue'
 import ConnectionStatus from '../components/ConnectionStatus.vue'
+import McpAccessPanel from '../components/McpAccessPanel.vue'
 
 const route = useRoute(); const router = useRouter(); const auth = useAuthStore()
 const isAdmin = computed(() => auth.role === 'admin')
-const TABS = ['account', 'rules', 'logs', 'backup', 'users', 'diagnosis']
+const TABS = ['account', 'rules', 'logs', 'backup', 'users','members', 'diagnosis', 'assistant']
 const activeTab = ref(TABS.includes(route.query.tab) ? route.query.tab : 'account')
 // 非管理员直达 ?tab=backup 时退回账本设置，不能靠 v-if 留一个空白 tab
 watch(() => route.query.tab, tab => {
   const next = TABS.includes(tab) ? tab : 'account'
-  activeTab.value = (!isAdmin.value && ['backup', 'users'].includes(next)) ? 'account' : next
+  activeTab.value = (!isAdmin.value && ['backup', 'users','members'].includes(next)) ? 'account' : next
 }, { immediate: true })
 function syncQuery(tab) { router.replace({ query: { ...route.query, tab } }) }
 </script>

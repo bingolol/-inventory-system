@@ -115,6 +115,8 @@ class ReconcileSeed(BaseModel):
 def reconcile_bank(
     period: str = Query(...),
     seed: Optional[str] = Query(None),
+    bank_account_id: Optional[int] = Query(None, gt=0),
+    statement_id: Optional[int] = Query(None, gt=0),
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),
@@ -134,7 +136,7 @@ def reconcile_bank(
     try:
         return dispatch(ReconcileBank(
             account_id=account_id, operator=operator,
-            period=period, seed=seeds,
+            period=period, seed=seeds, bank_account_id=bank_account_id, statement_id=statement_id,
         ), db)
     except BusinessError:
         raise
@@ -158,59 +160,94 @@ def reconcile_bank(
 def get_reconciliation(
     period: str = Query(...),
     bank_account_id: Optional[int] = Query(None, gt=0),
+    statement_id: Optional[int] = Query(None, gt=0),
     account_id: int = Depends(get_account_id),
     db: Session = Depends(get_db),
 ):
-    import models_bank, models
+    from services.bank_statement_source import resolve_bank_scope, list_statement_candidates
+    from services.bank_book_balance import read_bank_book_balances
+    from services.accounting_periods import is_period_closed
+
     try:
-        period_start, _period_end = period_bounds(period)
+        _period_start, period_end = period_bounds(period)
     except ValueError as exc:
         raise semantic_details_error(ErrorCode.VALIDATION_ERROR, "对账期间不是有效月份") from exc
-    banks = db.query(models.BankAccount).filter(
-        models.BankAccount.account_id == account_id,
-    )
-    if bank_account_id is not None:
-        banks = banks.filter(models.BankAccount.id == bank_account_id)
-    ba = banks.first()
-    if not ba:
-        if bank_account_id is not None:
-            raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                                data={"bank_account_id": bank_account_id})
-        return {"exists": False, "statement_imported": False, "statement_ids": []}
-
-    # Source references, not inferred balances: the existing statement read endpoint
-    # returns original bank observations for these records including explicit nulls.
-    statements = db.query(BankStatement.id).filter(
-        BankStatement.account_id == account_id,
-        BankStatement.bank_account_id == ba.id,
-        BankStatement.period_start == period_start,
-    ).order_by(BankStatement.id).all()
-    statement_ids = [stmt.id for stmt in statements]
-    rec = db.query(models_bank.BankReconciliation).filter(
-        models_bank.BankReconciliation.bank_account_id == ba.id,
-        models_bank.BankReconciliation.account_id == account_id,
-        models_bank.BankReconciliation.period == period,
-    ).first()
-    if not rec:
-        return {"exists": False, "bank_account_id": ba.id,
-                "statement_imported": bool(statement_ids), "statement_ids": statement_ids}
-
-    items = db.query(models_bank.ReconciliationItem).filter(
-        models_bank.ReconciliationItem.reconciliation_id == rec.id,
-    ).all()
-    return {
-        "exists": True, "bank_account_id": ba.id,
-        "statement_imported": bool(statement_ids), "statement_ids": statement_ids,
-        "book_balance_scope": "ledger_bank_deposits",
-        "id": rec.id, "period": rec.period, "status": rec.status,
-        "book_balance": float(rec.book_balance_l4), "statement_balance": float(rec.statement_balance_l1),
-        "adjusted_book": float(rec.adjusted_book_l4), "adjusted_statement": float(rec.adjusted_statement_l4),
-        "balanced": rec.balanced,
-        "items": [{"id": i.id, "item_type": i.item_type, "amount": float(i.amount_l2),
-                    "direction": i.direction, "resolved": i.resolved,
-                    "action": i.action, "notes": i.notes} for i in items],
+    ba = resolve_bank_scope(db, account_id, bank_account_id)
+    empty = {
+        "exists": False, "bank_account_id": ba.id if ba else None,
+        "statement_id": None, "statement_imported": False, "statement_ids": [],
+        "eligible_statement_ids": [], "statement_candidates": [],
+        "requires_bank_account": ba is None, "requires_statement_selection": False,
+        "book_balance_scope": "unknown", "book_balance": None, "statement_balance": None,
+        "adjusted_book": None, "adjusted_statement": None, "balanced": False,
+        "legacy_pending": False, "can_reconcile": False, "can_confirm": False,
+        "can_generate": False, "can_force_match": False, "items": [],
     }
+    if not ba:
+        return {**empty, "reason_code": "bank_account_required"}
 
+    candidates = list_statement_candidates(db, account_id, ba.id, period)
+    eligible = [item["statement_id"] for item in candidates if item["eligible"]]
+    records = db.query(BankReconciliation).filter_by(
+        bank_account_id=ba.id, account_id=account_id, period=period,
+    ).order_by(BankReconciliation.id).all()
+    book = read_bank_book_balances(db, account_id, period_end)
+    current = book["bank_balances"].get(ba.id) if book["status"] == "known" else None
+    out = {**empty, "statement_ids": [item["statement_id"] for item in candidates],
+           "eligible_statement_ids": eligible, "statement_candidates": candidates,
+           "statement_imported": bool(eligible), "actual_book_balance": float(current) if current is not None else None}
+    if len(records) > 1:
+        return {**out, "exists": True, "legacy_pending": True, "reconciliation_ids": [r.id for r in records],
+                "reason_code": "reconciliation_history_conflict"}
+    rec = records[0] if records else None
+    if rec is not None and rec.statement_id is None:
+        # 原记录只读可追溯，但旧全账账载/原件未知不能宣称分户平账。
+        return {**out, "exists": True, "id": rec.id, "period": rec.period,
+                "legacy_pending": True, "status": "pending_review", "legacy_status": rec.status,
+                "reason_code": "legacy_statement_unknown"}
+    saved_id = rec.statement_id if rec else None
+    selected = statement_id if statement_id is not None else (saved_id or (eligible[0] if len(eligible)==1 else None))
+    if saved_id is not None and selected != saved_id:
+        reason = "reconciliation_statement_conflict"
+    elif selected is not None and selected not in eligible:
+        reason = next((x["reason_code"] for x in candidates if x["statement_id"] == selected), "statement_scope_mismatch")
+    elif selected is None:
+        reason = "statement_selection_required" if len(eligible)>1 else "statement_source_required"
+    elif current is None:
+        reason = book["reason_code"]
+    elif rec is not None and rec.book_balance_l4 != current:
+        reason = "bank_book_source_changed"
+    else:
+        reason = None
+
+    selected_info = next((x for x in candidates if x["statement_id"] == selected and x["eligible"]), None)
+    out.update(statement_id=saved_id, selected_candidate_id=selected,
+               requires_statement_selection=(len(eligible)>1 and selected is None),
+               book_balance_scope="bank_account" if current is not None else "unknown",
+               book_balance=float(current) if current is not None else None,
+               statement_balance=float(selected_info["closing_balance"]) if selected_info else None,
+               can_reconcile=reason is None, reason_code=reason)
+    if rec is None:
+        return out
+    items = db.query(ReconciliationItem).filter_by(reconciliation_id=rec.id).all()
+    pending_generate = any(not item.resolved and item.action == "generate_entry" for item in items)
+    safe = reason is None
+    closed = is_period_closed(db, account_id, period_end)
+    out.update(
+        exists=True, id=rec.id, period=rec.period, status=rec.status if safe else "pending_review",
+        legacy_pending=not safe, saved_statement_id=rec.statement_id,
+        book_balance=float(rec.book_balance_l4) if safe else None,
+        statement_balance=float(rec.statement_balance_l1) if safe else None,
+        adjusted_book=float(rec.adjusted_book_l4) if safe else None,
+        adjusted_statement=float(rec.adjusted_statement_l4) if safe else None,
+        balanced=bool(rec.balanced and safe),
+        can_confirm=bool(safe and rec.status!="confirmed" and rec.balanced and not pending_generate),
+        can_generate=bool(safe and rec.status!="confirmed" and pending_generate and not closed),
+        can_force_match=bool(safe and rec.status!="confirmed"),
+        items=[{"id": i.id, "item_type": i.item_type, "amount": float(i.amount_l2),
+                "direction": i.direction, "resolved": i.resolved, "action": i.action, "notes": i.notes} for i in items],
+    )
+    return out
 
 class ForceMatchBody(BaseModel):
     stmt_line_ids: List[int]

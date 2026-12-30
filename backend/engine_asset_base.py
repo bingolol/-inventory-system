@@ -54,8 +54,8 @@ class BaseAssetEngine:
     def calculate_monthly(self, asset) -> Decimal:
         raise NotImplementedError
 
-    def _record_depreciation(self, asset_id: int, period: str):
-        """计提单个资产的月折旧/摊销"""
+    def prepare_depreciation(self, asset_id: int, period: str):
+        """同一资产资格、原次及金额事实的只读解析。"""
         asset = self.db.query(self.asset_model).filter(
             self.asset_model.id == asset_id,
             self.asset_model.account_id == self.account_id,
@@ -64,19 +64,37 @@ class BaseAssetEngine:
             self._raise_asset_not_found(asset_id)
 
         if not self._is_eligible(asset, period):
-            return None
+            return asset, None, Decimal("0")
 
         if not self._date_rule_ok(asset, period):
-            return None
+            return asset, None, Decimal("0")
 
         existing = self.db.query(self.depreciation_model).filter(
             self.depreciation_model.asset_id == asset_id,
             self.depreciation_model.period == period,
         ).first()
         if existing:
-            return existing
+            return asset, existing, existing.amount_l2
 
         monthly = self.calculate_monthly(asset)
+        if monthly <= 0:
+            return asset, None, Decimal("0")
+
+        return asset, None, monthly
+
+    def depreciation_source(self, asset, period, amount, source_id=None):
+        """同源构建凭证参数；规划时来源ID由实际落库结果槽绑定。"""
+        return {"amount": amount, "expense_account_code": self.expense_account_code,
+                "contra_account_code": self.contra_account_code,
+                "source_model": self.depreciation_source_model, "source_id": source_id,
+                "date": period_end_date(period),
+                "description": f"{self.depreciation_move_name}: {asset.name} {period}"}
+
+    def _record_depreciation(self, asset_id: int, period: str):
+        """计提单个资产的月折旧/摊销"""
+        asset, existing, monthly = self.prepare_depreciation(asset_id, period)
+        if existing is not None:
+            return existing
         if monthly <= 0:
             return None
 
@@ -96,15 +114,7 @@ class BaseAssetEngine:
         setattr(asset, self.accumulated_attr, accumulated_after)
         self.db.flush()
 
-        source = {
-            "amount": monthly,
-            "expense_account_code": self.expense_account_code,
-            "contra_account_code": self.contra_account_code,
-            "source_model": self.depreciation_source_model,
-            "source_id": dep.id,
-            "date": period_end_date(period),
-            "description": f"{self.depreciation_move_name}: {asset.name} {period}",
-        }
+        source = self.depreciation_source(asset, period, monthly, dep.id)
         post_journal(self.db, self.account_id, EntityType.DEPRECIATION.value, source)
 
         enforce_rules(self.db, ["AS-05"], self._rule_param(asset_id))

@@ -187,7 +187,7 @@ def dispose_fixed_asset(
     disposal_price: Decimal = Query(..., description="处置价格（必填）。无偿处置/报废请显式传 0；"
                                                    "省略不等于 0——缺值会让整笔资产按全损记账"),
     disposal_date: str = Query(..., description="处置业务日期 YYYY-MM-DD（必填）"),
-    bank_account_id: Optional[int] = Query(None, description="收款银行账户ID（处置价格>0时推荐提供，同步银行流水和余额）"),
+    bank_account_id: Optional[int] = Query(None, description="处置款实际到账的本账套银行账户ID（正价必填；未到账不使用本入口，零价无须提供）"),
     account_id: int = Depends(get_account_id),
     operator: str = Depends(get_operator),
     db: Session = Depends(get_db),

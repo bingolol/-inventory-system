@@ -9,6 +9,7 @@
             <el-button type="warning" plain style="margin-left:8px" @click="showNoInvoiceCreate">
               <el-icon><Document /></el-icon> {{ noInvoiceLabel }}
             </el-button>
+            <el-button plain size="small" @click="openReturns(null)">退货原次核对</el-button>
             <el-dropdown style="margin-left:8px">
               <el-button><el-icon><Download /></el-icon> 导出</el-button>
               <template #dropdown>
@@ -99,10 +100,9 @@
         </el-table-column>
         <el-table-column prop="business_date" :label="term.dateLabel" min-width="110"><template #default="{ row }">{{ formatDate(row.business_date) }}</template></el-table-column>
         <el-table-column prop="notes" label="备注" min-width="100" />
-        <el-table-column v-if="orderType==='sale'" label="附件" min-width="70" align="center">
+        <el-table-column label="附件" min-width="76" align="center">
           <template #default="{ row }">
-            <el-image v-if="row.image_url" :src="resolveImageUrl(row.image_url)" style="width:36px;height:36px;border-radius:4px" fit="cover" :preview-src-list="[resolveImageUrl(row.image_url)]" preview-teleported />
-            <span v-else style="color:#999;font-size:12px">无</span>
+            <RecordAttachmentButton :business-type="orderType" :record-id="row.id" />
           </template>
         </el-table-column>
         <el-table-column label="操作" width="200" :fixed="compactDesktopOrders ? false : 'right'">
@@ -117,9 +117,7 @@
               confirm-button-text="确认入账" cancel-button-text="保留草稿" @confirm="orderForm.completeDraft(row.id)">
               <template #reference><el-button size="small" link type="primary">确认入账</el-button></template>
             </el-popconfirm>
-            <el-popconfirm v-if="row.status==='completed' && onReturn" title="确定退货？（按商品数量部分退回）" @confirm="onReturn(row)">
-              <template #reference><el-button size="small" link type="warning" style="margin-left:4px">退货</el-button></template>
-            </el-popconfirm>
+            <el-button v-if="row.status==='completed'" :disabled="!accountStore.currentLedgerWritable" size="small" link type="warning" @click="openReturns(row)">退货</el-button>
             <template v-for="ra in rowActions" :key="ra.label">
               <el-popconfirm v-if="row.status !== 'cancelled' && ra.condition(row) && ra.confirm" :title="ra.confirm" @confirm="ra.handler(row)">
                 <template #reference><el-button size="small" link :type="ra.type||'primary'" style="margin-left:4px">{{ ra.label }}</el-button></template>
@@ -161,6 +159,7 @@
       ref="createDialogRef"
       v-model:visible="orderForm.dialogVisible.value"
       :is-edit="false"
+      v-model:draft-attachment="orderDraftAttachment"
       :form="orderForm.form.value"
       :products="products"
       :partners="partners"
@@ -182,12 +181,12 @@
       :hide-payment-status="true"
       :business-type="term.businessType"
       :confirm-text="term.confirmText"
-      :update-api="(id, data) => api.update(id, data)"
       @save="handleSave()"
       @save-and-new="handleSave(true)"
       @partner-change="onPartnerChange"
       @clear-feedback="orderForm.clearFeedback"
     />
+    <ReturnOrderDialog v-model:visible="returnVisible" :order-type="orderType" :order-id="returnOrderId" @saved="loadData" />
     <NoInvoiceOrderDialog
       v-model:visible="noInvoiceDialogVisible"
       :order-type="orderType"
@@ -216,7 +215,6 @@
       :use-enums-for-payment="term.showPaymentMethod"
       :hide-payment-status="orderType === 'sale' || term.showPaymentMethod"
       :business-type="term.businessType"
-      :update-api="(id, data) => api.update(id, data)"
       @save="handleEditSave"
     />
   </div>
@@ -229,19 +227,24 @@ import partnersApi from '../api/partners'
 import ordersApi from '../api/orders'
 import invoicesApi from '../api/invoices'
 import { formatMoney, formatDate, splitOrderNo } from '../utils/format'
-import { resolveImageUrl, handleError } from '../api/index'
+import { handleError } from '../api/index'
+import RecordAttachmentButton from './RecordAttachmentButton.vue'
+import {useAttachmentScope} from '../composables/useLedgerBoundBlob'
+import {bindDraftAfterSave} from '../utils/draftAttachment'
 import { buildSaleInvoicePayload, buildPurchaseInvoicePayload } from '../utils/saleInvoice'
 import { keepHeaderClearItems } from '../utils/orderFormReset'
-import { getTaxRate, setTaxRate } from '../utils/taxRateMemory'
+import { getTaxRate,setTaxRate,clearTaxRateMemory } from '../utils/taxRateMemory'
 import { ensureCustomerId } from '../utils/partnerEnsure'
 import StatusTag from './StatusTag.vue'
 import OrderFormDialog from './OrderFormDialog.vue'
 import NoInvoiceOrderDialog from './NoInvoiceOrderDialog.vue'
+import ReturnOrderDialog from './ReturnOrderDialog.vue'
 import FilterBar from './FilterBar.vue'
 import ReadFeedback from './ReadFeedback.vue'
 import { RESOURCE_ERROR } from '../composables/readResource'
 import { useOrderPage } from '../composables/useOrderPage'
 import { useAccountStore } from '../stores/account'
+import {createLedgerScope} from '../utils/ledgerScope'
 import { getOrderTerminology, buildOrderPayload } from '../constants/terminology'
 import { saleEditPatch } from '../utils/saleEdit'
 import { sourceTypeLabel, sourceTypeBadgeClass } from '../utils/noInvoiceOrder'
@@ -303,22 +306,33 @@ onBeforeUnmount(() => {
 })
 
 const accountStore = useAccountStore()
+const authority=createLedgerScope(),pageScope=authority.capture()
+const authorityCurrent=snapshot=>snapshot?.verified&&snapshot.writable&&authority.same(snapshot)
+let createBinding=null,editBinding=null,deleteBinding=null
+const writing=ref(false)
 const accountName = computed(() => accountStore.currentAccount?.name || '')
 const noInvoiceLabel = computed(() => (props.orderType === 'sale' ? '新建无票销售' : '新建无票采购'))
 const noInvoiceDialogVisible = ref(false)
+const returnVisible=ref(false),returnOrderId=ref(null)
+function openReturns(row){returnOrderId.value=row?.id??null;returnVisible.value=true}
+const orderDraftAttachment=ref(null)
+const attachmentScope=useAttachmentScope()
 // GT-D09：表单字段级校验结果由弹窗暴露的 validate() 返回，失败不再进入提交
 const createDialogRef = ref(null)
 
 // 未来属期挂起单据：属期到达后手动确认转正。不自动生效——自动任务与手动确认并存
 // 容易重复入账；状态机只允许 suspended→completed 一次，重复确认会被后端拒绝。
 async function handleConfirmSuspension(row) {
+  if(!authorityCurrent(pageScope)||writing.value)return
+  writing.value=true
   try {
-    await props.api.confirmSuspension(row.id)
+    await props.api.confirmSuspension(row.id,pageScope.api)
+    if(!authorityCurrent(pageScope))return
     ElMessage.success('已确认生效，库存与凭证只记一次')
     loadData()
   } catch (error) {
-    handleError(error, { defaultMsg: '确认生效失败，请检查业务日期是否已到' })
-  }
+    if(authorityCurrent(pageScope))handleError(error, { defaultMsg: '确认生效失败，请检查业务日期是否已到' })
+  }finally{writing.value=false}
 }
 
 const deleteVisible = ref(false)
@@ -328,12 +342,16 @@ const refunded = ref(false)
 const cashLabel = computed(() => props.orderType === 'sale' ? '收款' : '付款')
 
 function askDelete(row) {
+  deleteBinding=authority.capture()
+  if(!authorityCurrent(deleteBinding))return
   deletingRow.value = row
   refunded.value = false
   deleteVisible.value = true
 }
 
-watch(() => accountStore.currentAccountId, () => {
+watch(authority.key, () => {
+  clearTaxRateMemory()
+  createBinding=null;editBinding=null;deleteBinding=null;orderForm.dialogVisible.value=false;returnVisible.value=false;noInvoiceDialogVisible.value=false
   deleteVisible.value = false
   deletingRow.value = null
   refunded.value = false
@@ -342,15 +360,17 @@ watch(() => accountStore.currentAccountId, () => {
 
 // 默认让后端拒绝仍有有效收付款的订单。仅本次明确勾选才同时冲销资金。
 async function cancelOrder(row) {
-  if (!row || deleting.value) return
+  const scope=deleteBinding
+  if(!row||row!==deletingRow.value||deleting.value||!authorityCurrent(scope))return
   const withRefund = deleteVisible.value && row === deletingRow.value && refunded.value
   deleting.value = true
   try {
-    await props.api.cancel(row.id, withRefund ? { cash_handling: 'refund' } : {})
+    await props.api.cancel(row.id, withRefund ? { cash_handling: 'refund' } : {},scope.api)
+    if(!authorityCurrent(scope))return
     ElMessage.success('已删除，原单保留在已取消记录中')
     loadData()
   } catch (error) {
-    handleError(error, { defaultMsg: '删除失败，请查看单据状态和关联记录' })
+    if(authorityCurrent(scope))handleError(error, { defaultMsg: '删除失败，请查看单据状态和关联记录' })
   } finally {
     deleting.value = false
     deleteVisible.value = false
@@ -398,6 +418,8 @@ async function loadPartnerOptions() {
 }
 
 function showCreate() {
+  createBinding=authority.capture()
+  if(!authorityCurrent(createBinding))return
   orderForm.resetForm({ ...props.defaultForm })
   orderForm.dialogVisible.value = true
   loadPartnerOptions()
@@ -413,12 +435,12 @@ function onNoInvoiceSaved() {
 }
 
 async function showEdit(row) {
-  if (!isDraft(row)) return
+  const scope=authority.capture()
+  if(!authorityCurrent(scope)||!isDraft(row))return
   if (props.orderType === 'sale') {
-    const account = accountStore.currentAccountId
     try {
-      const detail = await ordersApi.getSaleForEdit(row.id)
-      if (account !== accountStore.currentAccountId) return
+      const detail = await ordersApi.getSaleForEdit(row.id,scope.api)
+      if (!authorityCurrent(scope)) return
       if (!detail || !isDraft(detail)) {
         ElMessage.warning('本单已锁定，请刷新后查看原单。')
         loadData()
@@ -439,18 +461,21 @@ async function showEdit(row) {
   const defaults = props.orderType === 'sale' ? {} : {
     supplier_id: row.supplier_id, tax_rate: row.tax_rate != null ? Number(row.tax_rate) : undefined,
     payment_method: row.payment_method, payment_status: row.payment_status,
-    notes: row.notes || '', image_url: row.image_url || '',
+    notes: row.notes || '',
   }
+  if(!authorityCurrent(scope))return
+  editBinding=scope
   orderForm.setEditForm(row, defaults)
   orderForm.editDialogVisible.value = true
   loadPartnerOptions()
 }
 
-async function resolveCustomerId(name) {
+async function resolveCustomerId(name,scope) {
+  if(!authorityCurrent(scope))return null
   if (props.orderType !== 'sale') return null
   if (!name?.trim()) return null
   try {
-    return await ensureCustomerId({ name, partners: partners.value, createFn: partnersApi.createCustomer })
+    return await ensureCustomerId({ name, partners: partners.value, createFn: partnersApi.createCustomer,scope })
   } catch (e) {
     // 用户在重名确认框点取消：不当作错误提示
     if (e?.cancelled) return null
@@ -462,44 +487,36 @@ async function resolveCustomerId(name) {
 function onPartnerChange(name) {
   // A4 税率记忆：选定客户后预填其上次使用的税率（仅预填，可覆盖）
   if (props.orderType !== 'sale' || !name) return
-  const remembered = getTaxRate(accountStore.currentAccountId, name)
+  const remembered = getTaxRate(authority.key(), name)
   if (remembered != null) orderForm.form.value.tax_rate = remembered
 }
 
-function _showCreateFeedback(validItems) {
-  const fb = term.value.feedback
-  // 库存回执按事实分流：商品是否跟踪库存（track_inventory=false 不产生扣减），
-  // 不能对不跟踪库存的商品显示「库存扣减」。商品目录未就绪时查不到商品、
-  // 分不了流，跳过库存细节而不是默认按「跟踪」显示。
-  const productsReady = products.value.length > 0
-  const untrackedCount = productsReady ? validItems.filter((i) => {
-    const product = products.value.find(p => p.id === i.product_id)
-    return product ? product.track_inventory === false : false
-  }).length : 0
-  let inventoryDetail
-  if (!productsReady) {
-    inventoryDetail = null
-  } else if (untrackedCount === 0) {
-    inventoryDetail = { label: fb.inventoryLabel, value: fb.inventoryValue || `${validItems.length} 种` }
-  } else if (untrackedCount === validItems.length) {
-    inventoryDetail = { label: '库存', value: '商品不跟踪库存，无扣减' }
-  } else {
-    inventoryDetail = { label: fb.inventoryLabel, value: `${fb.inventoryValue || '零售出库'}（${untrackedCount} 种商品不跟踪库存）` }
-  }
-  orderForm.operationFeedback.value = {
-    show: true,
-    type: 'success',
-    message: fb.createSuccess,
-    details: [
-      ...(inventoryDetail ? [inventoryDetail] : []),
-      ...(fb.itemCountLabel ? [{ label: fb.itemCountLabel, value: `${validItems.length} 种` }] : []),
-      ...(fb.totalQtyLabel ? [{ label: fb.totalQtyLabel, value: `${validItems.reduce((sum, i) => sum + i.quantity, 0)} 件` }] : [])
-    ]
+function _showCreateFeedback(actual){
+  orderForm.operationFeedback.value={
+    show:true,type:'success',message:'已读回原订单 '+(actual.order_no||'#'+actual.id),
+    details:[{label:'实际单据状态',value:actual.status||'待核'},{label:'库存/凭证',value:'请从该原订单核对真实关联流水；不从表单数量推测已过账'}],
   }
 }
+async function readCreatedOrder(created,scope){
+  if(!authorityCurrent(scope))return null
+  const raw=created?.data,type=props.orderType==='sale'?'sale_order':'purchase_order'
+  const id=raw?.related_order_id
+  if(created?.entity_type!=='invoice'||raw?.related_order_type!==type||!Number.isInteger(id)||id<=0||
+    (props.orderType==='sale'&&created.sale_order_id!==id))return null
+  const actual=await (props.orderType==='sale'?ordersApi.getSale(id,scope.api):ordersApi.getPurchase(id,scope.api))
+  return authorityCurrent(scope)&&actual?.id===id?actual:null
+}
+async function pendingReadback(scope){
+  if(!authorityCurrent(scope))return
+  orderForm.dialogVisible.value=false
+  ElMessage.warning('原次已提交，尚未核实关联订单；请回原单和凭证核对，不要重复提交。')
+  await loadData()
+}
 
-async function _createSaleViaInvoice(keepOpen) {
-  const f = orderForm.form.value
+async function _createSaleViaInvoice(keepOpen,scope) {
+  if(!authorityCurrent(scope))return
+  const attachment=orderDraftAttachment.value,attachmentBinding=attachmentScope.capture()
+  const f = JSON.parse(JSON.stringify(orderForm.form.value))
   if (!f.invoice_no?.trim()) { ElMessage.warning('请输入发票号码'); return }
   if (!f.customer_name?.trim()) { ElMessage.warning('请输入客户/对方名称（发票必填）'); return }
   if (!Number.isFinite(Number(f.tax_rate))) { ElMessage.warning('请选择税率'); return }
@@ -511,19 +528,35 @@ async function _createSaleViaInvoice(keepOpen) {
   // 本地预载命中直接复用，不额外请求。名称统一 trim，避免后端按原文匹配时再建一条。
   if (f.customer_name?.trim()) {
     const customerName = f.customer_name.trim()
-    const customerId = await resolveCustomerId(customerName)
-    if (customerId == null) return
+    const customerId = await resolveCustomerId(customerName,scope)
+    if (customerId == null||!authorityCurrent(scope)) return
     f.customer_name = customerName
+    f.customer_id=customerId
   }
 
-  const payload = await buildSaleInvoicePayload({ form: f, accountName: accountName.value, items: validItems })
-  await invoicesApi.quickCreateInvoice(payload)
+  const payload = await buildSaleInvoicePayload({ form: f, accountName: accountName.value, items: validItems,scope:scope.api })
+  if(!authorityCurrent(scope))return
+  const created=await invoicesApi.quickCreateInvoice(payload,scope.api)
+  if(!authorityCurrent(scope))return
+  let actual;try{actual=await readCreatedOrder(created,scope)}catch{await pendingReadback(scope);return}
+  if(!actual){await pendingReadback(scope);return}
+  if(attachment){
+    // The quick invoice receipt itself supplies the related sale ID; never infer it by invoice number.
+    const id=created?.sale_order_id
+    const related=created?.data
+    const proven=created?.entity_type==='invoice' && related?.related_order_type==='sale_order' && related?.related_order_id===id
+      ? id : null
+    await bindDraftAfterSave(attachment,'sale',proven,attachmentScope,attachmentBinding)
+  }
+  if(attachmentScope.same(attachmentBinding))orderDraftAttachment.value=null
 
+  if(!authorityCurrent(scope))return
   if (f.customer_name?.trim()) {
-    setTaxRate(accountStore.currentAccountId, f.customer_name.trim(), Number(f.tax_rate))
+    setTaxRate(scope.key, f.customer_name.trim(), Number(f.tax_rate))
   }
 
-  _showCreateFeedback(validItems)
+  if(!authorityCurrent(scope))return
+  _showCreateFeedback(actual)
   if (keepOpen) {
     orderForm.form.value = keepHeaderClearItems(f)
   } else {
@@ -533,8 +566,10 @@ async function _createSaleViaInvoice(keepOpen) {
   loadData()
 }
 
-async function _createPurchase(keepOpen) {
-  const f = orderForm.form.value
+async function _createPurchase(keepOpen,scope) {
+  if(!authorityCurrent(scope))return
+  const attachment=orderDraftAttachment.value,attachmentBinding=attachmentScope.capture()
+  const f = JSON.parse(JSON.stringify(orderForm.form.value))
   if (!f.invoice_no?.trim()) { ElMessage.warning('请输入发票号码'); return }
   const supplier = partners.value.find(s => s.id === Number(f.supplier_id))
   if (!supplier?.name) { ElMessage.warning('请选择供应商'); return }
@@ -549,11 +584,22 @@ async function _createPurchase(keepOpen) {
       form: f,
       accountName: accountName.value,
       supplierName: supplier.name,
-      items: validItems,
+      items: validItems,scope:scope.api,
     })
-    await invoicesApi.quickCreateInvoice(payload)
+    if(!authorityCurrent(scope))return
+    const created=await invoicesApi.quickCreateInvoice(payload,scope.api)
+    if(!authorityCurrent(scope))return
+    let actual;try{actual=await readCreatedOrder(created,scope)}catch{await pendingReadback(scope);return}
+    if(!actual){await pendingReadback(scope);return}
+    if(attachment){
+      const related=created?.data
+      const id=created?.entity_type==='invoice' && related?.related_order_type==='purchase_order' ? related.related_order_id : null
+      await bindDraftAfterSave(attachment,'purchase',id,attachmentScope,attachmentBinding)
+    }
+    if(attachmentScope.same(attachmentBinding))orderDraftAttachment.value=null
 
-    _showCreateFeedback(validItems)
+    if(!authorityCurrent(scope))return
+  _showCreateFeedback(actual)
     if (keepOpen) {
       orderForm.form.value = keepHeaderClearItems(f)
     } else {
@@ -561,24 +607,25 @@ async function _createPurchase(keepOpen) {
       orderForm.dialogVisible.value = false
     }
     loadData()
-  } catch (e) { handleError(e, { defaultMsg: term.value.feedback.createError }) }
+  } catch (e) { if(authorityCurrent(scope))handleError(e, { defaultMsg: term.value.feedback.createError }) }
 }
 
 async function handleSave(keepOpen = false) {
+  const scope=createBinding
+  if(writing.value||!authorityCurrent(scope))return
   if (createDialogRef.value) {
     const valid = await createDialogRef.value.validate()
     if (!valid) return
   }
-  if (props.orderType === 'sale') {
-    try {
-      await _createSaleViaInvoice(keepOpen)
-    } catch (e) { handleError(e, { defaultMsg: term.value.feedback.createError }) }
-    return
-  }
-  await _createPurchase(keepOpen)
+  if(writing.value||!authorityCurrent(scope)||createBinding!==scope)return
+  writing.value=true
+  try{if(props.orderType==='sale')await _createSaleViaInvoice(keepOpen,scope);else await _createPurchase(keepOpen,scope)}
+  catch(e){if(authorityCurrent(scope))handleError(e,{defaultMsg:term.value.feedback.createError})}
+  finally{writing.value=false}
 }
 
-async function saveSaleEdit() {
+async function saveSaleEdit(scope) {
+  if(!authorityCurrent(scope))return
   const form = orderForm.editForm.value
   let patch
   try {
@@ -589,7 +636,7 @@ async function saveSaleEdit() {
   }
   try {
     if (!form.customerLocked && form.customer_name !== form.original.customer_name) {
-      const customerId = await resolveCustomerId(form.customer_name)
+      const customerId = await resolveCustomerId(form.customer_name,scope)
       if (!customerId) {
         ElMessage.warning('请确认客户，不能直接清空原客户')
         return
@@ -597,23 +644,28 @@ async function saveSaleEdit() {
       patch.customer_id = customerId
     }
     if (Object.keys(patch).length) {
-      await props.api.update(form.id, patch)
+      if(!authorityCurrent(scope))return
+      await props.api.update(form.id, patch,scope.api)
+      if(!authorityCurrent(scope))return
       ElMessage.success('销售单修改成功')
       loadData()
     }
     orderForm.editDialogVisible.value = false
   } catch (error) {
-    handleError(error, { defaultMsg: term.value.feedback.editError })
+    if(authorityCurrent(scope))handleError(error, { defaultMsg: term.value.feedback.editError })
   }
 }
 
 async function handleEditSave() {
-  if (props.orderType === 'sale') return saveSaleEdit()
+  const scope=editBinding
+  if(!authorityCurrent(scope)||writing.value)return
+  if (props.orderType === 'sale'){writing.value=true;try{return await saveSaleEdit(scope)}finally{writing.value=false}}
   const validItems = orderForm.editForm.value.items.filter(i => i.product_id && i.quantity > 0)
   if (!validItems.length) {
     ElMessage.warning('请保留至少一行商品。要删除草稿，请回到列表选择删除。')
     return
   }
+  writing.value=true
   try {
     const f = orderForm.editForm.value
     const items = validItems.map(i => ({
@@ -630,12 +682,14 @@ async function handleEditSave() {
       items,
       partnerId,
       includeDate: false
-    }))
+    }),scope.api)
+    if(!authorityCurrent(scope))return
 
     ElMessage.success(`${term.value.orderLabel}修改成功`)
     orderForm.editDialogVisible.value = false
     loadData()
-  } catch (e) { handleError(e, { defaultMsg: term.value.feedback.editError }) }
+  } catch (e) { if(authorityCurrent(scope))handleError(e, { defaultMsg: term.value.feedback.editError }) }
+  finally{writing.value=false}
 }
 </script>
 

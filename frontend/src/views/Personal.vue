@@ -88,8 +88,7 @@
         <el-table-column prop="description" label="备注" min-width="150" />
         <el-table-column prop="image_url" label="附件" min-width="70" align="center">
           <template #default="{ row }">
-            <el-image v-if="row.image_url" :src="resolveImageUrl(row.image_url)" style="width:36px;height:36px;" fit="cover" :preview-src-list="[resolveImageUrl(row.image_url)]" />
-            <span v-else>-</span>
+            <RecordAttachmentButton business-type="personal" :record-id="row.id" />
           </template>
         </el-table-column>
         <el-table-column label="操作" width="120" fixed="right">
@@ -139,12 +138,13 @@
           <el-input v-model="form.description" type="textarea" :rows="2" />
         </FormField>
         <FormField label="附件图片" label-width="80px">
-          <ImageUpload v-model="form.image_url" business-type="personal" :record-id="editingId || 0" :update-api="personalApi.updatePersonalTransaction" />
+          <ImageUpload v-if="editingId" business-type="personal" :record-id="editingId" :active="dialogVisible" />
+          <DraftAttachmentPicker v-else business-type="personal" :active="dialogVisible" v-model="personalDraftAttachment" @busy="personalDraftBusy=$event" />
         </FormField>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="save">保存</el-button>
+        <el-button type="primary" :loading="submitting" :disabled="personalDraftBusy" @click="save">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -161,7 +161,11 @@ import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/compon
 import { CanvasRenderer } from 'echarts/renderers'
 import personalApi from '../api/personal'
 import { formatMoney, formatDate } from '../utils/format'
-import { resolveImageUrl, handleError } from '../api/index'
+import { handleError } from '../api/index'
+import RecordAttachmentButton from '../components/RecordAttachmentButton.vue'
+import DraftAttachmentPicker from '../components/DraftAttachmentPicker.vue'
+import {useAttachmentScope} from '../composables/useLedgerBoundBlob'
+import {bindDraftAfterSave} from '../utils/draftAttachment'
 import ImageUpload from '../components/ImageUpload.vue'
 import FormField from '../components/FormField.vue'
 import StatCards from '../components/StatCards.vue'
@@ -277,7 +281,8 @@ const onTypeChange = () => {
 }
 
 const loadData = async () => {
-  await listResource.reload()
+  const current=await listResource.reload()
+  if(!current&&listResource.status.value!=='error')return false
   if (listResource.status.value === 'error') {
     handleError(listResource.error.value, { defaultMsg: '加载个人流水失败，请检查网络连接' })
     pagination.total.value = 0
@@ -308,6 +313,17 @@ const loadMonthlySummary = async () => {
   } catch (e) { handleError(e, { feedback: 'silent' }) }
 }
 
+const personalDraftAttachment=ref(null)
+const personalDraftBusy=ref(false)
+const attachmentScope=useAttachmentScope()
+async function createPersonalWithAttachment(payload,scope){
+  const attachment=personalDraftAttachment.value,current=attachmentScope.capture()
+  const result=await personalApi.createPersonalTransaction(payload,scope)
+  if(attachment)await bindDraftAfterSave(attachment,'personal',result?.id,attachmentScope,current)
+  if(attachmentScope.same(current))personalDraftAttachment.value=null
+  return result
+}
+
 const {
   dialogVisible,
   editingId,
@@ -319,8 +335,8 @@ const {
   openEdit,
   save
 } = useCrudDialog({
-  api: { create: personalApi.createPersonalTransaction, update: personalApi.updatePersonalTransaction },
-  createEmptyForm: () => ({ type: 'expense', amount: 0, category: '', date: today(), description: '', image_url: '' }),
+  api: { create: createPersonalWithAttachment, update: personalApi.updatePersonalTransaction },
+  createEmptyForm: () => ({ type: 'expense', amount: 0, category: '', date: today(), description: '' }),
   rules: {
     type: [{ required: true, message: '请选择类型', trigger: 'change' }],
     amount: [
@@ -336,7 +352,6 @@ const {
     category: row.category || '',
     date: row.date ? formatDate(row.date) : '',
     description: row.description || '',
-    image_url: row.image_url || ''
   }),
   createText: '记录成功',
   editText: '更新成功',

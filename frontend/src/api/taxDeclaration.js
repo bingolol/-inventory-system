@@ -38,6 +38,13 @@ const INCOME_TAX_REPORT_FIELDS = {
 
 // ── 写侧：业务名 → 后端字段名 ──
 
+function revisionFields(data) {
+  return data.expected_current_id != null
+    ? {expected_current_id:data.expected_current_id,revision_reason:data.revision_reason}
+    : {}
+}
+
+
 export function toSurchargePayload(business) {
   return {
     period: business.period,
@@ -45,6 +52,8 @@ export function toSurchargePayload(business) {
     notes: business.notes || '',
     declared_at: business.declared_at || null,
     source_evidence: business.source_evidence || '',
+    ...revisionFields(business),
+    ...(business.vat_declaration_id!=null?{vat_declaration_id:business.vat_declaration_id}:{}),
   }
 }
 
@@ -213,17 +222,19 @@ export function fromIncomeTaxReport(report) {
 
 // ── 端点 ──
 
-export const getPendingDeclarations = () => api.get('/tax/pending-declarations')
-export const getDeclarations = () => api.get('/tax/declarations')
-// VAT 申报/订正（force=true 覆盖重建，用于补录实际申报数；#133）
-export const declareVAT = (period, data, force = false) => api.post('/tax/declare', {
+export const getPendingDeclarations = scope => api.get('/tax/pending-declarations',scope)
+export const getDeclarations = scope => api.get('/tax/declarations',scope)
+// VAT 新事实或明确原活动版本的更正；旧版本保留。
+export const declareVAT = (period, data, force = false,scope) => api.post('/tax/declare', {
   period,
   // 实际申报应缴数（可空=缺证，缴款按系统建议值）+ 申报日期 + 证据来源
   declared_vat_l1: data.vat_declared ?? null,
   declared_at: data.declared_at || null,
   source_evidence: data.source_evidence || '',
-}, { params: { force } })
-export const getIncomeTaxDeclarations = () => api.get('/tax/income-tax-declarations')
+  ...revisionFields(data),
+}, { ...scope,params: { force } })
+export const getIncomeTaxDeclarations = scope => api.get('/tax/income-tax-declarations',scope)
+export const getDeclarationVersions = (taxType,period,scope) => api.get('/tax/declaration-versions',{...scope,params:{tax_type:taxType,period}})
 export const getDeclarationStatus = (period, taxType) => api.get('/tax/declaration-status', {
   params: taxType ? { period, tax_type: taxType } : { period },
 })
@@ -234,23 +245,26 @@ export const createPaymentRegistration = data =>
   api.post('/tax/payment-registrations', toRegistrationPayload(data))
 export const correctPaymentRegistration = (id, changes) =>
   api.patch(`/tax/payment-registrations/${id}`, toRegistrationChanges(changes))
-export const declareSurcharge = (period, data) =>
-  api.post('/tax/surcharge-declaration', toSurchargePayload({ ...data, period }))
-export const declareIncomeTax = (period, data) => api.post('/tax/income-tax-declaration', {
+export const declareSurcharge = (period, data,scope) =>
+  api.post('/tax/surcharge-declaration', toSurchargePayload({ ...data, period }),scope)
+export const declareIncomeTax = (period, data,force=false,scope) => api.post('/tax/income-tax-declaration', {
   period,
   declared_prepaid_cumulative: data.declared_prepaid_cumulative,
   tax_supplement: data.tax_supplement,
   actual_tax_payable: data.actual_tax_payable,
   reduction_amount: data.reduction_amount,
-  special_business_prepaid: data.special_business_prepaid || 0,
+  special_business_prepaid: data.special_business_prepaid,
   form_version: data.form_version || '',
+  declared_at:data.declared_at || null,
   source_evidence: data.source_evidence || '',
   notes: data.notes || '',
-})
+  ...revisionFields(data),
+},{...scope,params:{force}})
 export default {
   getPendingDeclarations,
   getDeclarations,
   getIncomeTaxDeclarations,
+  getDeclarationVersions,
   getDeclarationStatus,
   getPaymentRegistrations,
   getPaymentDifferences,

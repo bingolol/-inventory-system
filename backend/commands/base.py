@@ -9,6 +9,7 @@
 """
 
 import logging
+from contextlib import nullcontext
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Dict, Optional, Type
@@ -61,6 +62,7 @@ class Command(ABC):
     # 用 ClassVar 声明，dataclass 不会把它当字段，也不受字段默认值顺序约束。
     business_date_field: ClassVar[Any] = _UNDECLARED
     period_closed_action: ClassVar[str] = "直接补录"
+    write_lock_scope: ClassVar[Any] = None  # specific server-side context for first physical lock, never request input
 
     # 写命令声明单（commands/contract.py 的 CommandContract）：校验步骤、幂等键、
     # 审计回调。未声明的命令只能在 contract_baseline.LEGACY_COMMANDS 里；新命令
@@ -168,6 +170,9 @@ def _assert_period_open(cmd: Command, db: Any) -> None:
             continue
         if not is_period_closed(db, cmd.account_id, value):
             continue
+        from .impact_runtime import command_frame_open_day
+        if command_frame_open_day(db,cmd,value):
+            continue
         raise BusinessError(
             code=ErrorCode.PERIOD_CLOSED,
             data={
@@ -195,15 +200,18 @@ def _required_confirmation(cmd: Command):
     """返回需要通过独立连接申请或消费的确认声明。"""
     from .confirmation import confirmation_template, is_auto_confirmed
 
+    from ledger_authority import current_ledger_authority
+    authority=current_ledger_authority()
+    device=bool(authority and authority.session_kind=="mcp_device")
     declaration = confirmation_template(cmd)
-    if declaration is None or is_auto_confirmed():
+    if declaration is None or (is_auto_confirmed() and not device):
         return None
-    if not declaration.require_all_operators and cmd.operator != "ai":
+    if not declaration.require_all_operators and cmd.operator != "ai" and not device:
         return None
     return declaration
 
 
-def _assert_confirmed(cmd: Command, db: Any, declaration) -> None:
+def _assert_confirmed(cmd: Command, db: Any, declaration) -> str | None:
     """不可逆操作的确认闸：没确认就先落待确认记录并拦下。
 
     位置在月结闸门与校验之后、执行业务之前：先让入参和期间该报的错报完，
@@ -223,19 +231,37 @@ def _assert_confirmed(cmd: Command, db: Any, declaration) -> None:
     """
     from .confirmation import (
         ConfirmationRequired, PendingCommand, TOKEN_TTL, new_token, pending_command_store, pending_summary,
-        serialize_command,
+        serialize_command, confirmation_target_stamp,
     )
 
+    from ledger_identity import require_authorized_ledger
+
+    scope = require_authorized_ledger(db, account_id=cmd.account_id, authority=None, write=False)
+    uid = scope.ledger_uid
+    # Server-side requestor identity, original session and restore generation;
+    # none of these are accepted from command/operator input.
+    payload = {
+        **serialize_command(cmd), "_ledger_uid": uid,
+        "_restore_epoch": scope.restore_epoch,
+        "_lifecycle_revision": scope.lifecycle_revision,
+        "_requestor_session_uid": scope.session_uid,
+        "_requestor_session_kind": scope.session_kind,
+        "_requestor_membership_generation": scope.membership_generation,
+        "_requestor_user_id": scope.authenticated_user_id,
+    }
+    target_stamp = confirmation_target_stamp(db, cmd)
+    if target_stamp is not None:
+        payload["_confirmation_target_stamp"] = target_stamp
     token = getattr(cmd, "confirm_token", None)
     if declaration.reuse_exact_pending:
         proposed = PendingCommand(
             token=new_token(), command_name=type(cmd).__name__,
-            summary=pending_summary(cmd, db, declaration), payload=serialize_command(cmd),
+            summary=pending_summary(cmd, db, declaration), payload=payload,
             account_id=cmd.account_id, operator=getattr(cmd, "operator", "") or "",
         )
         record = pending_command_store.resolve_scoped(proposed, token or None)
         if record is None:
-            return  # 已按原快照和原操作者原子消费了已批准令牌。
+            return target_stamp  # 已按原快照和原操作者原子消费了已批准令牌。
         if record.approved:
             raise BusinessError(code=ErrorCode.CONFIRMATION_ALREADY_APPROVED)
         raise ConfirmationRequired(token=record.token, summary=record.summary,
@@ -243,17 +269,21 @@ def _assert_confirmed(cmd: Command, db: Any, declaration) -> None:
 
     if token:
         record = pending_command_store.get(token)
+        if record is not None and record.payload.get("_ledger_uid") != uid:
+            raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
         # 令牌要同时对得上命令、账本与参数：用户切了账本再重试，等于拿 A 账本的确认
         # 去放行 B 账本的同名命令；参数变了则是另一笔操作（确认的是 1 号卡改成
         # 2400，不能拿去改 2 号卡）。任一项对不上就不沿用该记录，按新操作重新排队。
         if (record is not None
                 and record.command_name == type(cmd).__name__
                 and record.account_id == cmd.account_id
-                and record.payload == serialize_command(cmd)):
+                and record.payload == payload):
             if record.approved:
                 # 令牌有效、就是这条命令、且用户已确认：消费掉，放行
+                from .confirmation import require_live_approval
+                require_live_approval(db.connection(), record)
                 pending_command_store.remove(token)
-                return
+                return target_stamp
             # 用户还没在前端点确认：沿用手上这张令牌再拦一次，不重复落记录，
             # 免得每次重试都在待确认清单里堆一条同名项。
             raise ConfirmationRequired(token=token, summary=record.summary,
@@ -264,7 +294,7 @@ def _assert_confirmed(cmd: Command, db: Any, declaration) -> None:
         token=fresh,
         command_name=type(cmd).__name__,
         summary=pending_summary(cmd, db, declaration),
-        payload=serialize_command(cmd),
+        payload=payload,
         account_id=cmd.account_id,
         operator=getattr(cmd, "operator", "") or "",
     )
@@ -272,6 +302,27 @@ def _assert_confirmed(cmd: Command, db: Any, declaration) -> None:
     raise ConfirmationRequired(token=record.token, summary=record.summary,
                                expires_at=record.created_at + TOKEN_TTL)
 
+
+
+def _authorize_dispatch(cmd: Command, db: Any, *, write: bool) -> None:
+    """One server-authenticated entry for every effective registered command.
+
+    Only the actual workspace creation command lacks an existing ledger.
+    Do not use a guessed account ID as admin authority.
+    """
+    from commands.account_commands import CreateAccount
+    if type(cmd) is CreateAccount:
+        from ledger_authority import require_authorized_workspace
+        require_authorized_workspace(db, write=write, admin_only=True)
+        return
+    from commands.account_authority_commands import SetAccountLifecycle, RetireEmptyAccount
+    if type(cmd) in (SetAccountLifecycle, RetireEmptyAccount):
+        from ledger_authority import require_account_admin
+        require_account_admin(db, account_id=cmd.account_id, write=write)
+        return
+    from ledger_authority import require_authorized_ledger
+    require_authorized_ledger(db, account_id=cmd.account_id, authority=None, write=write,
+                              check_write_intent=not write)
 
 def dispatch(cmd: Command, db: Any) -> Any:
     """查找已注册的 Handler 并执行 handle()
@@ -294,37 +345,84 @@ def dispatch(cmd: Command, db: Any) -> Any:
     # 设置审计上下文（供 SQLAlchemy 事件监听器使用）
     from utils.audit import set_audit_context
     set_audit_context(db, account_id=cmd.account_id, operator=cmd.operator)
-    from .confirmation import declaration_for
-    from uow import begin_immediate, unit_of_work
+    from .confirmation import declaration_for, confirmation_target_stamp
+    from uow import begin_immediate, in_unit_of_work, unit_of_work
+    from .impact_runtime import (
+        confirm_replay_probe, finish_impact_frame, prepare_impact_frame,
+        reject_unregistered_child,
+    )
+    nested = in_unit_of_work()
+    impact = contract.impact if contract is not None else None
+    frame = None
     with unit_of_work(db):
-        dated = cmd_type.business_date_field is not NO_BUSINESS_DATE
+        _authorize_dispatch(cmd, db, write=False)
+        if impact is None:
+            reject_unregistered_child(db, cmd)
         confirmation = _required_confirmation(cmd)
         approved_summary = None
+        approved_target_stamp = None
+        approval_granted = False
+        if confirmation is not None:
+            from domain.pre_commit_scope import IMPACT_FRAME_KEY
+            parent_frame = db.info.get(IMPACT_FRAME_KEY)
+            if parent_frame is not None:
+                child = type(cmd).__name__; parent = type(parent_frame.cmd).__name__
+                approved_composition = (parent == "CreateNoInvoiceSaleWithReceipt" and child in ("CreateNoInvoiceSale","CreateReceipt")) or (parent == "ReverseInvoice" and child in ("CancelOrder","ReverseExpense"))
+                exact_count=dict(parent_frame.plan.required_child_counts).get(child)==1
+                exact_refs=any(name==child for name,_ in parent_frame.plan.required_child_sources+parent_frame.plan.required_child_source_slots)
+                if parent_frame.approval_granted and approved_composition and exact_count and (exact_refs or parent=="CreateNoInvoiceSaleWithReceipt"):
+                    confirmation=None
+                else:
+                    raise BusinessError(code=ErrorCode.RULE_VIOLATION,data={"details":"该组合子操作没有覆盖于已批准的确切父业务，不能在事务内另行申请或自动批准"})
         # 待确认记录使用独立连接。先只读预检，确认通过后在写锁内按最新数据
         # 重做判定；确认只消费一次。无需确认的日期命令直接在写锁内检查。
         while True:
-            if dated and confirmation is None:
-                begin_immediate(db)
+            # Approval remains a separate preflight, no SQLite write lock while
+            # its independent durable record is pending. Registered contracts
+            # need a truly read-only prior-result probe before any replay write.
+            replay_probe = impact is not None and confirmation is not None
+            prior = confirm_replay_probe(db, cmd, contract) if replay_probe else False
+            if confirmation is None or prior:
+                # All dispatched write commands share serialization and true
+                # current authorization, even when they have no business date.
+                lock_scope = type(cmd).write_lock_scope
+                with (lock_scope(db) if lock_scope is not None else nullcontext()):
+                    begin_immediate(db)
+                    _authorize_dispatch(cmd, db, write=True)
+            if impact is not None and (confirmation is None or prior):
+                frame = prepare_impact_frame(db, cmd, impact, nested=nested)
+                frame.approval_granted=approval_granted
             # 重试已成功的写入，即使期间后来月结仍返回原结果。
-            replayed = cmd.replay_if_already_applied(db)
+            replayed = cmd.replay_if_already_applied(db) if not replay_probe or prior else None
             if replayed is not None:
+                write_audit(cmd, db, contract, replayed, replay=True)
+                if frame is not None:
+                    finish_impact_frame(db, frame, replayed, replay=True)
                 return replayed
+            if prior and frame is not None:
+                # A real read-before-approval prior result disappeared under
+                # lock; do not reinterpret it as authorization for a new write.
+                raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                                    data={"details": "已确认的原次结果无法重新核实"})
             _assert_period_open(cmd, db)
             _run_validation(cmd, db, contract)
             if confirmation is None:
+                if approved_target_stamp is not None and confirmation_target_stamp(db, cmd) != approved_target_stamp:
+                    raise BusinessError(code=ErrorCode.CONFIRMATION_SUMMARY_CHANGED, data={"state": "approved"})
                 if approved_summary is not None and declaration_for(cmd).summary != approved_summary:
                     raise BusinessError(code=ErrorCode.CONFIRMATION_SUMMARY_CHANGED, data={"state": "approved"})
                 break
             rendered = declaration_for(cmd)
-            _assert_confirmed(cmd, db, rendered)
+            approved_target_stamp = _assert_confirmed(cmd, db, rendered)
+            approval_granted = True
             if confirmation.reuse_exact_pending:
                 approved_summary = rendered.summary
-            if not dated:
-                break
             confirmation = None
 
         result = handler_cls().handle(cmd, db)
         write_audit(cmd, db, contract, result)
+        if frame is not None:
+            finish_impact_frame(db, frame, result)
         return result
 
 

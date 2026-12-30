@@ -23,6 +23,8 @@
 """
 from __future__ import annotations
 
+from services.tax_declaration_versions import active_version
+
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -306,8 +308,10 @@ def _source(statement: str, line_no: int, column: str, column_label: str,
 
 def _level_for(level: str, warning: ReportWarning | None) -> str:
     """本次检查已相符时以相符为准；否则已有决定优先。"""
-    if level == 'passed':
-        return 'passed'
+    # Existing user decisions cannot rewrite the outcome of the actual check:
+    # a known inequality remains mandatory, an unknown remains pending.
+    if level in ('passed','must_fix','pending'):
+        return level
     if warning is not None and warning.category in CATEGORY_LEVEL:
         return CATEGORY_LEVEL[warning.category]
     return level
@@ -569,7 +573,7 @@ def _tax_period(report: dict) -> str | None:
 
 
 def _income_tax_declaration(db: Session, account_id: int, report: dict):
-    query = db.query(IncomeTaxDeclaration).filter(IncomeTaxDeclaration.account_id == account_id)
+    query = db.query(IncomeTaxDeclaration).filter(active_version(IncomeTaxDeclaration), IncomeTaxDeclaration.account_id == account_id)
     exact = query.filter(IncomeTaxDeclaration.period_end == report['period_end']).order_by(
         IncomeTaxDeclaration.id.desc()).first()
     if exact is not None:
@@ -767,6 +771,32 @@ def _resolve(db: Session, account_id: int, version_id: int | None, anchor: str |
     return resolve_report_target(db, account_id, version_id=version_id, anchor=anchor)
 
 
+def _group_actual_checks(checks):
+    """Stable warning identity can have multiple independent issues; retain every reason, never sum unlike amounts."""
+    grouped={}
+    levels={"passed":0,"explainable":1,"pending":2,"must_fix":3}
+    for check in checks:
+        key=(check["check_code"],check["line_code"],check["column"])
+        if key not in grouped:
+            grouped[key]=dict(check)
+            continue
+        old=grouped[key]
+        if old==check:
+            continue
+        messages=list(dict.fromkeys([old.get("message",""),check.get("message","")]))
+        level=max((old["level"],check["level"]),key=lambda value:levels[value])
+        old["message"]="；".join(messages)
+        old["level"]=level
+        old["level_label"]=LEVEL_LABELS[level]
+        old["category"]={"must_fix":"must_fix","pending":"pending_confirm","explainable":"explainable","passed":None}[level]
+        for field in ("current_value","expected_value","difference"):
+            if old.get(field)!=check.get(field):
+                old[field]=None
+        if "source_refs" in old or "source_refs" in check:
+            old["source_refs"]=[*old.get("source_refs",[]),*check.get("source_refs",[])]
+    return list(grouped.values())
+
+
 def _all_checks(db: Session, account_id: int, report: dict, anchor: str) -> tuple[dict, list[dict]]:
     warnings = _internal_warnings(db, account_id, anchor)
     if report['report_type'] == 'annual':
@@ -785,7 +815,7 @@ def _all_checks(db: Session, account_id: int, report: dict, anchor: str) -> tupl
     checks.append(_unallocated_profit_check(report, warnings))
     checks.extend(_opening_balance_checks(db, account_id, report, warnings))
     checks.extend(_issue_checks(report, warnings))
-    return prior, checks
+    return prior, _group_actual_checks(checks)
 
 
 def _skip_reason(report: dict) -> str | None:
@@ -804,18 +834,29 @@ def build_precheck(db: Session, account_id: int, *, version_id: int | None = Non
                      skip_reason=_skip_reason(report))
 
 
-def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = None,
-                     anchor: str | None = None) -> dict:
-    """计算预检并把未通过/待确认项写成 internal_check 警告。"""
+def prepare_refresh_precheck(db: Session, account_id: int, *, version_id: int | None = None,
+                     anchor: str | None = None):
+    """Read-only actual report, stable check identities and existing warnings."""
     report, version, resolved_anchor, _fingerprint = _resolve(
         db, account_id, version_id, anchor)
     prior, checks = _all_checks(db, account_id, report, resolved_anchor)
     warnings = _internal_warnings(db, account_id, resolved_anchor)
 
+    return report,version,resolved_anchor,prior,checks,warnings
+
+
+def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = None,
+                     anchor: str | None = None) -> dict:
+    """计算预检并把未通过/待确认项写成 internal_check 警告。"""
+    report,version,resolved_anchor,prior,checks,warnings=prepare_refresh_precheck(
+        db,account_id,version_id=version_id,anchor=anchor)
+
     upserted = []
     current_keys = set()
+    passed_keys = set()
     for check in checks:
         if check['level'] == 'passed':
+            passed_keys.add((check['check_code'],check['line_code'],check['column']))
             continue
         key = (check['check_code'], check['line_code'], check['column'])
         current_keys.add(key)
@@ -825,9 +866,18 @@ def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = N
         if (existing is not None and existing.status in ('resolved', 'waived')
                 and check['level'] != 'pending'):
             existing.status = 'open'
-        category = (existing.category if existing is not None
-                    else check.get('category')
-                    or ('must_fix' if check['level'] == 'must_fix' else 'pending_confirm'))
+        if check["level"]=="must_fix":
+            category="must_fix"
+            if existing is not None:
+                existing.category="must_fix"
+                existing.status="open"
+        elif check["level"]=="pending":
+            category="pending_confirm"
+            if existing is not None and existing.category=="explainable":
+                existing.category=category
+                existing.status="open"
+        else:
+            category=existing.category if existing is not None else check.get("category") or "pending_confirm"
         row, is_created = upsert_internal_warning(
             db, account_id, anchor=resolved_anchor, report_type=report['report_type'],
             period_start=report['period_start'], period_end=report['period_end'],
@@ -842,7 +892,7 @@ def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = N
     closed = []
     now = datetime.now()
     for key, warning in warnings.items():
-        if key in current_keys or warning.status in ('resolved', 'waived'):
+        if key not in passed_keys or warning.status in ('resolved', 'waived'):
             continue
         warning.status = 'resolved'
         warning.source_text = f"预检已相符，系统自动关闭；原提示：{warning.source_text}"
@@ -855,7 +905,7 @@ def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = N
     for check, row, _is_created in upserted:
         check['warning_id'] = row.id
         check['category'] = row.category
-        check['level'] = CATEGORY_LEVEL.get(row.category, check['level'])
+        check['level'] = _level_for(check['level'], row)
         check['level_label'] = LEVEL_LABELS[check['level']]
         warning_ids.append(row.id)
 
@@ -863,7 +913,7 @@ def refresh_precheck(db: Session, account_id: int, *, version_id: int | None = N
                      refreshed=True,
                      refresh={'created': created, 'updated': len(upserted) - created,
                               'closed': len(closed)},
-                     warning_ids=warning_ids, skip_reason=_skip_reason(report))
+                     warning_ids=warning_ids, skip_reason=_skip_reason(report)) | {'closed_warning_ids': closed}
 
 
 def _latest_decision_payloads(db: Session, account_id: int, warning_ids: list[int]) -> dict:

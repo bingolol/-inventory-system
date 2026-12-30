@@ -238,6 +238,7 @@ def reverse_single_payment(db, account_id: int, payment_id: int, date: Optional[
         payment_date_l1=date or payment.payment_date_l1,
         tax_type=payment.tax_type,
         tax_period=payment.tax_period,
+        tax_declaration_id=payment.tax_declaration_id,
         bank_account_id=bank_account_id,
         description=f"冲销付款 #{payment.id}",
     )
@@ -286,7 +287,7 @@ def reverse_single_payment(db, account_id: int, payment_id: int, date: Optional[
     return reversal
 
 
-def reverse_receipts(db, account_id: int, sale_order_id: int) -> None:
+def reverse_receipts(db, account_id: int, sale_order_id: int, *, operator: str) -> None:
     """冲销销售单关联的所有有效收款（直接挂订单的 + 经销项发票挂进来的），
     委托 reverse_single_receipt 逐笔冲红凭证；已冲销的不重冲。"""
 
@@ -297,8 +298,10 @@ def reverse_receipts(db, account_id: int, sale_order_id: int) -> None:
 
     receipts = active_receipts_for_sale(db, account_id, sale_order_id)
     ensure_cash_reversal_periods_open(db, account_id, receipts, "收款", "receipt_date_l1")
+    from commands.base import dispatch
+    from commands.cash_commands import ReverseReceipt
     for receipt in receipts:
-        reverse_single_receipt(db, account_id, receipt.id)
+        dispatch(ReverseReceipt(account_id=account_id,operator=operator,receipt_id=receipt.id),db)
 
     sale_order = db.query(models.SaleOrder).filter(
         models.SaleOrder.id == sale_order_id,
@@ -311,7 +314,7 @@ def reverse_receipts(db, account_id: int, sale_order_id: int) -> None:
     db.flush()
 
 
-def reverse_payments(db, account_id: int, purchase_order_id: int) -> None:
+def reverse_payments(db, account_id: int, purchase_order_id: int, *, operator: str) -> None:
     """冲销采购单关联的所有有效付款，委托 reverse_single_payment 逐笔冲红凭证；
     已冲销的不重冲。"""
 
@@ -322,8 +325,10 @@ def reverse_payments(db, account_id: int, purchase_order_id: int) -> None:
 
     payments = active_payments_for_purchase(db, account_id, purchase_order_id)
     ensure_cash_reversal_periods_open(db, account_id, payments, "付款", "payment_date_l1")
+    from commands.base import dispatch
+    from commands.cash_commands import ReversePayment
     for payment in payments:
-        reverse_single_payment(db, account_id, payment.id)
+        dispatch(ReversePayment(account_id=account_id,operator=operator,payment_id=payment.id),db)
 
     purchase_order = db.query(models.PurchaseOrder).filter(
         models.PurchaseOrder.id == purchase_order_id,
@@ -368,7 +373,12 @@ def reverse_bank_transaction(db, account_id: int, tx_id: int, date: Optional[dat
     if not bank:
         return None
 
-    reverse_journal(db, account_id, EntityType.BANK_ENTRY, tx_id)
+    # A raw bank fact has no journal to reverse. Do not initialize ledger or
+    # Chart of Accounts as a hidden side effect of mirroring documentary funds.
+    from services.bank_source import original_bank_move
+    if original_bank_move(db, tx) is not None:
+        require_reversal_move(reverse_journal(db, account_id, EntityType.BANK_ENTRY, tx_id),
+                              "银行流水", tx_id)
 
     # 原流水标记冲红：部分唯一索引只看 is_reversed=0，冲红后同流水号可重录
     tx.is_reversed = True

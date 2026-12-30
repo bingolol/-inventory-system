@@ -201,6 +201,9 @@ class ErrorCode(str, Enum):
     ACCOUNT_SELECTION_REQUIRED = 'ACCOUNT_SELECTION_REQUIRED'
     ACCOUNT_MISMATCH = 'ACCOUNT_MISMATCH'
     INSTANCE_MISMATCH = 'INSTANCE_MISMATCH'
+    LEDGER_IDENTITY_MISMATCH = 'LEDGER_IDENTITY_MISMATCH'
+    LEDGER_OWNERSHIP_UNRESOLVED = "LEDGER_OWNERSHIP_UNRESOLVED"
+    LEDGER_READ_ONLY = "LEDGER_READ_ONLY"
     # 账套存在但总账未初始化（写链懒建）：读侧显式缺口，不折 0、不 500
     LEDGER_NOT_INITIALIZED = "LEDGER_NOT_INITIALIZED"
 
@@ -398,6 +401,11 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.INSTANCE_MISMATCH: (
         409, ActionType.USER_SELECT, '实例身份缺失或与目标不一致，请核对连接后重试。',
         'STOP_RETRYING. 请重新读取连接信息，核对实例及账本；用户确认前不得继续写入。'
+    ),
+    ErrorCode.LEDGER_IDENTITY_MISMATCH: (
+        409, ActionType.USER_SELECT,
+        '账本身份缺失或已变更，本次没有执行。请刷新或升级客户端，重新选择账本并核对原业务；不要直接重提旧表单。',
+        'STOP_RETRYING. 核对实例和账本身份，保留旧请求供核查；不得自动补代际或改投另一账本。'
     ),
     ErrorCode.ACCOUNT_SELECTION_REQUIRED: (
         409, ActionType.USER_SELECT, '尚未选择账本，请先核对实例并明确选择账本。',
@@ -689,7 +697,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.TAX_CHECK_PARAMETERS_INVALID: (422, ActionType.USER_INPUT, '税务核对参数有误：月份请填有效的YYYY-MM，金额最多两位小数且不超过14位整数；未知金额不填，确认无金额填0，请勿添加未定义字段', 'STOP_RETRYING. 核对字段、月份与金额，不能用0猜测未知金额。'),
     ErrorCode.PERIOD_CLOSED: (409, ActionType.USER_INPUT, '期间 {period} 已月结，禁止{action}；请走调整凭证或反月结流程。', 'STOP_RETRYING. 已月结期间不能直接补录或重复结转；请改用调整凭证，或由用户确认后反月结。'),
     ErrorCode.DUPLICATE_DECLARATION: (409, ActionType.USER_INPUT, '属期 {period} 已存在{tax_type_label}申报记录，禁止重复申报；如需更正请先冲销旧申报。', 'STOP_RETRYING. 不重复申报同一属期；先核对旧申报并走冲销或更正流程。'),
-    ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED: (409, ActionType.USER_CONFIRM, '属期 {period} 已存在{tax_type_label}申报记录，覆盖会替换旧申报；新旧逐项差异见 changes，用户确认后传 force=True 重新执行', 'STOP_RETRYING. 先把 data.changes 里每一项的旧值与新值报给用户，用户明确同意后再带 force=True 重提；用户未确认前不得覆盖——覆盖会删除旧申报及其证据，增值税还会冲红该属期的转出未交增值税凭证。'),
+    ErrorCode.DECLARATION_OVERRIDE_CONFIRM_REQUIRED: (409, ActionType.USER_CONFIRM, '属期 {period} 已存在{tax_type_label}申报记录，覆盖会替换旧申报；新旧逐项差异见 changes，用户确认后传 force=True 重新执行', 'STOP_RETRYING. 先把 data.changes 里每一项的旧值与新值报给用户，用户明确同意后再带 force=True 重提；用户未确认前不得覆盖——更正必须明确 expected_current_id、真实更正原因和来源证据；新增活动版本，旧申报原件永久保留。实际凭证变化须在开放期。'),
     ErrorCode.MONTH_END_CONFIRM_REQUIRED: (409, ActionType.USER_CONFIRM, '月结 {period} 不可逆，会生成凭证并结转损益；请用户明确确认后重传 require_confirm=False。', 'STOP_RETRYING. 月结不可逆，必须先向用户确认；不得自行确认。'),
     ErrorCode.INCOME_TAX_QUALIFICATION_PENDING: (
         409, ActionType.USER_INPUT,
@@ -718,7 +726,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.VAT_POLICY_PERIOD_UNSUPPORTED: (422, ActionType.USER_INPUT, '小规模纳税人 {ref_date} 所属期早于 2023-01-01：系统未自动支持 2022 年及以前口径，请按所属期政策人工确认后再处理。', 'STOP_RETRYING. 不自动回填 2022 及以前；请人工确认所属期政策。'),
     ErrorCode.VAT_POLICY_EXPIRED: (422, ActionType.CONTACT_ADMIN, '政策 {fact_name} 已于 {effective_to} 到期，当前日期 {ref_date} 超出有效期。请更新政策事实或确认是否延续。', 'STOP_RETRYING. 不沿用过期政策；请联系维护者更新政策事实。'),
     ErrorCode.VAT_INVOICE_RATE_UNSUPPORTED: (422, ActionType.USER_INPUT, '小规模纳税人{invoice_type_label} {invoice_no} 税率 {rate} 不在系统自动支持范围（{allowed}）；{hint}，其他税率请按所属期政策人工确认。', 'STOP_RETRYING. 核对发票类型和税率；3% 放弃减税应开专票，其他税率人工确认。'),
-    ErrorCode.VAT_PERIOD_TYPE_MISMATCH: (422, ActionType.USER_INPUT, '属期 {period} 的身份与申报节奏不匹配；小规模按季度（YYYY-Qn）申报，一般纳税人按月（YYYY-MM）申报。', 'STOP_RETRYING. 按所属期身份选择季度或月度期间，不猜测。'),
+    ErrorCode.VAT_PERIOD_TYPE_MISMATCH: (422, ActionType.USER_INPUT, '属期 {period} 的身份与申报节奏不匹配；小规模须按已核定的月（YYYY-MM）或季（YYYY-Qn）申报，一般纳税人按月（YYYY-MM）。', 'STOP_RETRYING. 按所属期身份选择季度或月度期间，不猜测。'),
     ErrorCode.VAT_SALES_SPLIT_MISMATCH: (422, ActionType.USER_INPUT, '小规模销售额拆分合计 {split_total} 与总销售额 {total} 不一致，请检查普票/专票汇总是否漏传。', 'STOP_RETRYING. 核对普票/专票拆分合计。'),
     ErrorCode.TAXPAYER_HISTORY_INCOMPLETE: (409, ActionType.USER_INPUT, '账本 {account_id} 在 {period} 之前缺少初始纳税人身份记录，无法确定当期类型；请先补录身份历史', 'STOP_RETRYING. 不允许用当前身份猜测历史期间；先补录初始身份，再重新核对。'),
     ErrorCode.TAXPAYER_IDENTITY_UNCONFIRMED: (409, ActionType.USER_INPUT, '账本 {account_id} 在 {ref_date} 的纳税人身份无法确定（{reason_label}）；请通过记账助手补录身份记录，或在身份记录维护接口确认后再试', 'STOP_RETRYING. 不允许用当前身份猜测业务日期身份；先补录或确认身份记录，再重新核对。'),
@@ -851,8 +859,18 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     # 账本
     ErrorCode.ACCOUNT_HAS_BUSINESS_DATA: (
         409, ActionType.USER_CONFIRM,
-        "账本存在 {count} 条{label}，无法删除",
-        "STOP_RETRYING. 账本有关联业务数据，无法删除。请先清理关联数据或向用户确认是否停用账本。"
+        "账本存在 {count} 条{label}，不能永久注销",
+        "STOP_RETRYING. 保留原业务、原件和凭证。若不再使用，请选择仍可查询的封存，不要清除记录来注销。"
+    ),
+    ErrorCode.LEDGER_READ_ONLY: (
+        409, ActionType.USER_SELECT,
+        "此账套已停用或封存，只能查看，不能新增或变更记录。",
+        "STOP_RETRYING. 保留历史记录，请先核对原账套。不得自动改写另一账套。"
+    ),
+    ErrorCode.LEDGER_OWNERSHIP_UNRESOLVED: (
+        409, ActionType.USER_CONFIRM,
+        "这套账的旧总账归属尚未核实，不能生成报表或继续入账。请先核对旧库与原凭证。",
+        "STOP_RETRYING. 不得按账本名称、账套代码或编号猜测总账归属，不要重建或重复入账。"
     ),
     ErrorCode.LEDGER_NOT_INITIALIZED: (
         409, ActionType.USER_INPUT,
@@ -1476,7 +1494,7 @@ ERROR_REGISTRY: dict[ErrorCode, tuple[int, ActionType, str, str]] = {
     ErrorCode.ACCOUNT_DEFAULT_IN_USE: (
         409, ActionType.USER_INPUT,
         "该账本仍被用户设为默认账本，请先把这些用户的默认账本改到其他账本。",
-        "STOP_RETRYING. 先调整相关用户的默认账本，再删除该账本。"
+        "STOP_RETRYING. 请先核实相关用户的默认账本和真实成员，再决定是否注销空账。"
     ),
     ErrorCode.ACCOUNT_MEMBER_NOT_FOUND: (
         404, ActionType.USER_INPUT,

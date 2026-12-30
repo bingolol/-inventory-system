@@ -355,8 +355,11 @@ class TestPendingLossPreviewReportsUnconfirmed:
         assert preview["qualification"]["small_micro_unconfirmed"] is True
         assert preview["qualification"]["status"] == "unconfirmed"
         assert preview["qualification"]["qualification_status"] == "pending_review"
-        assert preview["can_close"] is False
-        assert preview["projected_income_tax"]["postable"] is False
+        assert preview["projected_income_tax"]["delta"] == 0
+        assert preview["projected_income_tax"]["postable"] is True
+        assert preview["can_close"] is True
+        assert "待核" in preview["qualification"]["note"]
+        assert not any(b["code"] == "INCOME_TAX_QUALIFICATION_PENDING" for b in preview["blockers"])
 
 
 # ─────────────────────────── 跨年：以前年度路径同样按差额 ───────────────────────────

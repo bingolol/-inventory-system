@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { useAccountStore } from '../../src/stores/account'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 vi.mock('element-plus', () => ({
   ElMessage: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
   ElMessageBox: { alert: vi.fn(), confirm: vi.fn() },
 }))
+vi.mock('../../src/api/bankAccounts', () => ({default:{getBankAccounts:vi.fn()}}))
+
 vi.mock('../../src/api/finance', () => ({
   default: {
     getOpeningBalances: vi.fn(),
+    getOpeningBalanceById:vi.fn(),
     createOpeningBalance: vi.fn(),
     previewOpeningCorrection: vi.fn(),
   },
@@ -17,6 +21,7 @@ vi.mock('../../src/api/finance', () => ({
 
 import { ElMessage, ElMessageBox } from 'element-plus'
 import financeApi from '../../src/api/finance'
+import bankAccountsApi from '../../src/api/bankAccounts'
 import OpeningBalanceTab from '../../src/components/OpeningBalanceTab.vue'
 import { elTableStub, elTableColumnStub } from '../support/elTableStub'
 
@@ -59,6 +64,9 @@ const ROW = {
   date: '2026-01-01',
   cash_balance: 0,
   bank_balance: '100.00',
+  bank_allocation_status:'allocated',
+  bank_items:[{allocation_id:1,bank_account_id:1,amount:'100.00'}],
+  can_bind:false,
   accounts_receivable: 0,
   inventory_value: '300.00',
   fixed_assets_original: 0,
@@ -140,6 +148,7 @@ async function mountTab(rows = [ROW]) {
   financeApi.getOpeningBalances.mockResolvedValue(rows)
   const pinia = createPinia()
   setActivePinia(pinia)
+  const acct=useAccountStore();acct.setAccounts([{id:1,ledger_uid:'a'.repeat(32),lifecycle_state:'active',lifecycle_revision:1}]);acct.setCurrentAccount(1)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -165,12 +174,14 @@ function fillJulyCorrection(wrapper) {
   const state = wrapper.vm.$.setupState
   state.correctionForm.date = '2026-07-01'
   state.correctionForm.bank_balance = 200
+  state.correctionBankItems = [{bank_account_id:1,amount:200}]
   state.correctionForm.inventory_value = 600
   state.correctionForm.paid_in_capital = 800
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[{id:1,bank_name:'已明确的合成银行',account_number:'0001'}]})
   ElMessageBox.alert.mockResolvedValue('confirm')
   ElMessageBox.confirm.mockResolvedValue('confirm')
   financeApi.createOpeningBalance.mockResolvedValue({})
@@ -263,6 +274,11 @@ describe('#478 期初更正：预览、确认、阻断与审计入口', () => {
     await dialog.find('[data-testid="opening-correction-preview-btn"]').trigger('click')
     await flushPromises()
     financeApi.getOpeningBalances.mockClear()
+    const actual={...ROW,id:13,date:'2026-07-01',bank_balance:'200.00',inventory_value:'600.00',
+      paid_in_capital:'800.00',journal_move_id:89,bank_items:[{allocation_id:2,bank_account_id:1,amount:'200.00'}]}
+    financeApi.createOpeningBalance.mockResolvedValueOnce({entity_id:13})
+    financeApi.getOpeningBalances.mockResolvedValue([actual])
+    financeApi.getOpeningBalanceById.mockResolvedValueOnce(actual)
 
     await dialog.find('[data-testid="opening-correction-confirm-btn"]').trigger('click')
     await flushPromises()
@@ -276,7 +292,7 @@ describe('#478 期初更正：预览、确认、阻断与审计入口', () => {
     expect(financeApi.createOpeningBalance).toHaveBeenCalledTimes(1)
     expect(financeApi.createOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({
       date: '2026-07-01', bank_balance: 200, inventory_value: 600, paid_in_capital: 800, force: true,
-    }))
+    }), expect.any(Object))
     expect(ElMessage.success).toHaveBeenCalledWith('期初更正成功')
     expect(wrapper.find('.stub-dialog').exists()).toBe(false)
     expect(financeApi.getOpeningBalances).toHaveBeenCalled()
@@ -313,6 +329,7 @@ describe('#478 期初更正：预览、确认、阻断与审计入口', () => {
     })
     const state = wrapper.vm.$.setupState
     state.form.bank_balance = 200
+    state.formBankItems = [{bank_account_id:1,amount:200}]
     state.form.paid_in_capital = 200
     state.form.date = '2026-07-01'
     await flushPromises()
@@ -325,7 +342,7 @@ describe('#478 期初更正：预览、确认、阻断与审计入口', () => {
     expect(message).toContain('后续出库 1 笔')
     expect(message).toContain('已过账业务凭证 1 张')
     expect(message).toContain('更正')
-    expect(financeApi.createOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({ force: false }))
+    expect(financeApi.createOpeningBalance).toHaveBeenCalledWith(expect.objectContaining({ force: false }), expect.any(Object))
     expect(financeApi.createOpeningBalance.mock.calls.some(c => c[0]?.force === true)).toBe(false)
     wrapper.unmount()
   })

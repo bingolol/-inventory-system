@@ -163,7 +163,6 @@ class ConfirmStore:
                 return None
             # 检查是否过期
             if time.time() - row[6] > TOKEN_TTL:
-                self.remove(token)
                 return None
             # 还原 headers 格式：[(bytes, bytes), ...]
             headers_raw = json.loads(row[5]) if row[5] else []
@@ -192,16 +191,11 @@ class ConfirmStore:
         now = time.time()
         from database import _engine
         from sqlalchemy import text
-        with _bypass_write_guard(), _engine.connect() as conn:
-            # 先清理过期
-            conn.execute(text(
-                "DELETE FROM pending_confirms WHERE :now - created_at > :ttl"
-            ), {"now": now, "ttl": TOKEN_TTL})
-            conn.commit()
+        with _engine.connect() as conn:
             rows = conn.execute(text(
                 "SELECT token, method, path, summary, created_at "
-                "FROM pending_confirms ORDER BY created_at ASC"
-            )).fetchall()
+                "FROM pending_confirms WHERE created_at >= :cutoff ORDER BY created_at ASC"
+            ), {"cutoff": now-TOKEN_TTL}).fetchall()
             return [
                 {
                     "confirm_token": r[0],

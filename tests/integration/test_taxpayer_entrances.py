@@ -362,9 +362,10 @@ class TestIdentityConfirmApi:
 class TestAssistantSwitch:
     def _select_account(self):
         from mcp_server import tools
-        identity = tools.get_connection_context({})['identity']
-        tools.set_current_account({'account_id': get_account_id(),
-                                   'instance_id': identity['instance_id']})
+        context = tools.get_connection_context({})
+        selected = next(row for row in context['accounts'] if row['id'] == get_account_id())
+        tools.set_current_account({'account_id': selected['id'], 'ledger_uid': selected['ledger_uid'],
+                                   'instance_id': context['identity']['instance_id']})
         return tools
 
     def test_legacy_month_argument_is_rejected(self):
@@ -389,16 +390,18 @@ class TestAssistantSwitch:
     def test_dry_run_echoes_full_effective_date(self):
         tools = self._select_account()
         result = tools.TOOL_HANDLERS['switch_taxpayer_type'](
-            {'taxpayer_type': 'general', 'effective_date': '2026-06-17', 'dry_run': True})
+            {'taxpayer_type': 'general', 'effective_date': '2026-06-17', 'basis': '合成身份通知', 'dry_run': True})
         assert result['ok'] is True
         assert result['dry_run'] is True
         assert result['effective_date'] == '2026-06-17'
+        assert result['history_checked'] is True
+        assert result['basis'] == '合成身份通知'
         assert '2026-06-17' in result['accounting_hint']
 
     def test_switch_records_confirmed_change_on_given_day(self, client, db):
         tools = self._select_account()
         result = tools.TOOL_HANDLERS['switch_taxpayer_type'](
-            {'taxpayer_type': 'general', 'effective_date': '2026-06-17'})
+            {'taxpayer_type': 'general', 'effective_date': '2026-06-17', 'basis': '合成身份通知'})
         assert result['ok'] is True, result
         rows = _history(db, get_account_id())
         assert rows[-1].taxpayer_type_l3 == 'general'

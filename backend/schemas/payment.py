@@ -89,6 +89,7 @@ class PaymentOut(PaymentBase):
     withholding_tax_amount: Decimal = Field(default=Decimal("0"), validation_alias="withholding_tax_amount_l1")
     payment_date: datetime = Field(validation_alias="payment_date_l1")
     bank_transaction_id: Optional[int] = None
+    tax_declaration_id: Optional[int] = None
     personal_advance_id: Optional[int] = None
     expense_allocations: list[ExpenseAllocationOut] = Field(default_factory=list)
     created_at: datetime

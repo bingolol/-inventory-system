@@ -37,24 +37,50 @@ def _missing_change_fields(effective_date, basis) -> list[str]:
     return missing
 
 
-@writes(models.Account.urban_tax_rate_tier_l3)
-@writes(models.Account.employee_count_l3)
-@writes(models.Account.total_assets_l3)
-def update_account_profile(db: Session, account_id: int, name: str,
-                           taxpayer_type: Optional[str] = None,
-                           effective_date: Optional[date] = None,
-                           basis: Optional[str] = None,
-                           urban_tax_rate_tier: Optional[str] = None,
-                           income_tax_method: Optional[str] = None,
-                           vat_filing_cycle: Optional[str] = None,
-                           employee_count: Optional[int] = None,
-                           total_assets=None):
-    """更新账本名称、纳税人身份、城建税档次与个体工商户配置；改类型必须提供生效日期和依据。
+def _require_cycle_initial_only(db: Session, account, value: str | None) -> None:
+    """单列无生效日期历史，只允许无业务、无申报证据时明确建立配置。"""
+    if value is None or value == account.vat_filing_cycle_l3:
+        return
+    from models_finance import (AccountMove, AccountPeriod, VATDeclaration, SurchargeDeclaration, TaxPaymentRegistration)
+    from models_tax_evidence import HistoricalTaxEvidence
+    from finance_integration import get_existing_ledger
+    ledger = get_existing_ledger(db, account.id)
+    has_ledger_history = ledger is not None and (
+        db.query(AccountMove.id).filter(AccountMove.ledger_id == ledger.id).first()
+        or db.query(AccountPeriod.id).filter(AccountPeriod.ledger_id == ledger.id).first())
+    has_source_history = any(db.query(model.id).filter(model.account_id == account.id).first()
+                             for model in (models.Invoice, models.SaleOrder, models.PurchaseOrder,
+                                           models.Payment, models.OpeningBalance, VATDeclaration,
+                                           SurchargeDeclaration, TaxPaymentRegistration, HistoricalTaxEvidence))
+    if has_ledger_history or has_source_history:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "已有账务或税务历史；当前单列配置不能记录周期变更生效日。"
+                       "请核对税务机关确认证据，不允许覆盖历史周期。",
+            "field": "vat_filing_cycle",
+        })
 
-    身份记录由 record_type_change 追加，CRUD 只负责持久化。
-    城建税档次是 L3 政策配置，不追溯历史期间，只影响之后读取配置的计算入口。
-    经营所得征收方式与增值税申报周期只在个体工商户账本上可写，其他账本传值即拒。
-    """
+
+def _require_unversioned_tax_config_no_seals(db,account,field,value):
+    column=f'{field}_l3'
+    if value is None or value==getattr(account,column): return
+    from models_finance import VATDeclaration,IncomeTaxDeclaration,SurchargeDeclaration,AccountPeriod,AccountMove
+    from models_tax_evidence import HistoricalTaxEvidence
+    from finance_integration import get_existing_ledger
+    from services.accounting_periods import is_period_closed
+    from operation_result import EntityType
+    has_tax_history=any(db.query(model.id).filter_by(account_id=account.id).first() for model in
+                         (VATDeclaration,IncomeTaxDeclaration,SurchargeDeclaration,HistoricalTaxEvidence))
+    ledger=get_existing_ledger(db,account.id)
+    dates=set()
+    if ledger is not None:
+        dates={row[0] for row in db.query(AccountPeriod.date_end).filter_by(ledger_id=ledger.id).all() if row[0] is not None}
+        dates.update(item[0] for item in db.query(AccountMove.date_l1).filter_by(ledger_id=ledger.id,source_type=EntityType.PERIOD_CLOSE.value,state='posted',is_reversal=False).all() if item[0])
+    if has_tax_history or any(is_period_closed(db,account.id,when) for when in dates):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'已有真实税务或关期历史；此配置尚无有效期版本，不能普通改值重算旧期。未来变更须明确主管依据和生效期正式追加。','field':field})
+
+
+def prepare_account_profile(db,account_id,name,*,taxpayer_type=None,effective_date=None,basis=None,
+                            urban_tax_rate_tier=None,income_tax_method=None,vat_filing_cycle=None,employee_count=None,total_assets=None):
     account = db.query(models.Account).filter(models.Account.id == account_id).first()
     if not account:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND,
@@ -88,6 +114,45 @@ def update_account_profile(db: Session, account_id: int, name: str,
                       "field": field},
             )
 
+    _require_cycle_initial_only(db, account, vat_filing_cycle)
+    _require_unversioned_tax_config_no_seals(db,account,'urban_tax_rate_tier',urban_tax_rate_tier)
+    _require_unversioned_tax_config_no_seals(db,account,'income_tax_method',income_tax_method)
+
+    if taxpayer_type is not None and taxpayer_type != account.taxpayer_type_l3:
+        missing=_missing_change_fields(effective_date,basis)
+        if missing:
+            labels='、'.join(_MISSING_FIELD_LABELS[field] for field in missing)
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':f'修改纳税人类型必须提供生效日期和依据；缺少：{labels}','missing_fields':missing})
+        from services.taxpayer_history import validate_identity_change
+        validate_identity_change(db,account,taxpayer_type,effective_date,basis)
+    return account,provided
+
+
+@writes(models.Account.vat_filing_cycle_l3)
+@writes(models.Account.urban_tax_rate_tier_l3)
+@writes(models.Account.employee_count_l3)
+@writes(models.Account.total_assets_l3)
+def update_account_profile(db: Session, account_id: int, name: str,
+                           taxpayer_type: Optional[str] = None,
+                           effective_date: Optional[date] = None,
+                           basis: Optional[str] = None,
+                           urban_tax_rate_tier: Optional[str] = None,
+                           income_tax_method: Optional[str] = None,
+                           vat_filing_cycle: Optional[str] = None,
+                           employee_count: Optional[int] = None,
+                           total_assets=None):
+    """更新账本名称、纳税人身份、城建税档次与个体工商户配置；改类型必须提供生效日期和依据。
+
+    身份记录由 record_type_change 追加，CRUD 只负责持久化。
+    城建税档次是 L3 政策配置，不追溯历史期间，只影响之后读取配置的计算入口。
+    经营所得征收方式与增值税申报周期只在个体工商户账本上可写，其他账本传值即拒。
+    """
+    # Account policy changes and the actual identity history check share the
+    # same transaction; a concurrent filing or close must not race the decision.
+    from uow import begin_immediate
+    begin_immediate(db)
+    account,provided=prepare_account_profile(db,account_id,name,taxpayer_type=taxpayer_type,effective_date=effective_date,basis=basis,
+        urban_tax_rate_tier=urban_tax_rate_tier,income_tax_method=income_tax_method,vat_filing_cycle=vat_filing_cycle,employee_count=employee_count,total_assets=total_assets)
     if taxpayer_type is not None and taxpayer_type != account.taxpayer_type_l3:
         missing = _missing_change_fields(effective_date, basis)
         if missing:
@@ -135,5 +200,18 @@ def update_account_profile(db: Session, account_id: int, name: str,
         setattr(account, column, value)
         log_op(db, account_id, "update", "account", account_id,
                f"{label}变更: {old_value} -> {value}")
+    db.flush()
+    return account
+
+
+def profile_actual_changes(account,data):
+    values={'name':data.name,'urban_tax_rate_tier_l3':data.urban_tax_rate_tier,'income_tax_method_l3':data.income_tax_method,
+            'vat_filing_cycle_l3':data.vat_filing_cycle,'employee_count_l3':data.employee_count,'total_assets_l3':data.total_assets}
+    return {key:value for key,value in values.items() if value is not None and getattr(account,key)!=value}
+
+
+def apply_profile_configuration(db,account,changes):
+    """Only the parent command's own validated configuration effects; never identity/history or audit itself."""
+    for name,value in changes.items():setattr(account,name,value)
     db.flush()
     return account

@@ -16,7 +16,11 @@ import contextvars
 import logging
 
 from errors import BusinessError
-from domain.pre_commit_scope import TOUCHED_KEY, note_flush
+from domain.pre_commit_scope import (
+    TOUCHED_KEY, note_flush, observe_before_flush, observe_after_flush,
+    discard_rolled_back_observations, clear_impact_observations,
+    IMPACT_ENVELOPE_KEY,
+)
 
 logger = logging.getLogger("inventory")
 
@@ -25,6 +29,7 @@ logger = logging.getLogger("inventory")
 # 用 ContextVar 而不是模块布尔量：sync 路由跑在线程池 worker 里，worker 线程
 # 会被复用，token 级 reset 保证不跨请求泄漏。
 _in_uow = contextvars.ContextVar("in_unit_of_work", default=False)
+_active_session = contextvars.ContextVar("active_unit_of_work_session", default=None)
 _ROLLBACK_ONLY = "_uow_rollback_only_error"
 
 # 提交前检查由上层（命令层）注册，uow 不依赖 services/rules/crud/commands。
@@ -61,7 +66,10 @@ def begin_immediate(db: Session) -> None:
 
     已在事务里（例如同一请求内先做过写操作）则不动。
     """
-    dbapi = db.connection().connection.dbapi_connection
+    connection = db.connection()
+    dbapi = connection.connection.dbapi_connection
+    if _active_session.get() is db:
+        db.info["_uow_physical_connection"] = dbapi
     if dbapi is None or not hasattr(dbapi, "in_transaction"):
         return
     if dbapi.in_transaction:
@@ -69,10 +77,40 @@ def begin_immediate(db: Session) -> None:
     db.execute(text("BEGIN IMMEDIATE"))
 
 
+@event.listens_for(Session, "before_flush")
+def _observe_impact_before_flush(session, flush_context, instances):
+    observe_before_flush(session)
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _discard_rolled_back_impact(session, previous_transaction):
+    discard_rolled_back_observations(session, previous_transaction)
+
+
 @event.listens_for(Session, "after_flush")
 def _note_touched_objects(session, flush_context):
     """事务内受管写入对象登记；只有最外层 uow 开启收集时生效。"""
     note_flush(session)
+    observe_after_flush(session)
+
+
+def in_unit_of_work() -> bool:
+    return _in_uow.get()
+
+
+@contextmanager
+def command_batch_scope(db: Session):
+    """A trusted existing transport batch, not a license for direct writes.
+
+    Must be entered inside the one outer UoW. Leave marker active until outer
+    commit/rollback cleanup so unframed SQL between dispatched children cannot
+    escape observation. Savepoint rollback removes its actual frames/effects.
+    """
+    if not _in_uow.get():
+        raise RuntimeError("command batch must use the existing outer UoW")
+    db.info.setdefault(IMPACT_ENVELOPE_KEY, object())
+    db.info["_uow_physical_connection"] = db.connection().connection.dbapi_connection
+    yield db
 
 
 @contextmanager
@@ -91,10 +129,15 @@ def unit_of_work(db: Session):
     6. 最外层提交前核对受影响对象（提交前检查）；失败整笔回滚并记录拒绝原因
     """
     if _in_uow.get():
+        if _active_session.get() is not db:
+            from errors import ErrorCode
+            raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
+                                data={"message": "嵌套业务命令不得在另外的数据库Session写入"})
         _raise_if_rollback_only(db)
         yield db
         return
     token = _in_uow.set(True)
+    session_token = _active_session.set(db)
     db.info[TOUCHED_KEY] = {}
     try:
         yield db
@@ -108,6 +151,11 @@ def unit_of_work(db: Session):
             except BusinessError as error:
                 if error.data.get("stage") == "pre_commit":
                     db.rollback()
+                    # The rejected financial transaction is gone. Explicit
+                    # refusal audit is the only sanctioned separate write,
+                    # and is not counted as a successful command effect.
+                    clear_impact_observations(db)
+                    db.info.pop("_uow_physical_connection", None)
                     recorder = _rejection_recorder
                     if recorder is not None:
                         try:
@@ -122,7 +170,10 @@ def unit_of_work(db: Session):
         raise
     finally:
         db.info.pop(TOUCHED_KEY, None)
+        clear_impact_observations(db)
         db.info.pop(_ROLLBACK_ONLY, None)
+        db.info.pop("_uow_physical_connection", None)
+        _active_session.reset(session_token)
         _in_uow.reset(token)
 
 
@@ -142,3 +193,28 @@ def read_only(db: Session):
         yield db
     finally:
         db.close()
+
+
+
+def active_impact_session(connection):
+    """Link an actual SQL execution to the same active Session/physical connection."""
+    from domain.pre_commit_scope import IMPACT_FRAME_KEY, IMPACT_ENVELOPE_KEY
+    db = _active_session.get()
+    if db is None or (db.info.get(IMPACT_FRAME_KEY) is None and db.info.get(IMPACT_ENVELOPE_KEY) is None):
+        return None
+    bound = db.info.get("_uow_physical_connection")
+    actual = connection.connection.dbapi_connection
+    return db if bound is not None and bound is actual else None
+
+
+
+def reject_foreign_impact_connection(connection):
+    """Before actual DML: another connection cannot share the active contract."""
+    from domain.pre_commit_scope import IMPACT_FRAME_KEY, IMPACT_ENVELOPE_KEY
+    from errors import ErrorCode
+    db = _active_session.get()
+    if db is None or (db.info.get(IMPACT_FRAME_KEY) is None and db.info.get(IMPACT_ENVELOPE_KEY) is None):
+        return
+    if active_impact_session(connection) is None:
+        raise BusinessError(code=ErrorCode.SECURITY_VIOLATION,
+                            data={"message": "当前命令不能从另一物理连接写账"})

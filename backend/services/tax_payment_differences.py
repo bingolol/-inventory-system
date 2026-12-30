@@ -11,6 +11,8 @@ difference 保持 None，不当作 0。本模块只读：不生成凭证、不�
 """
 from __future__ import annotations
 
+from services.tax_declaration_versions import active_version, active_declaration, payment_version_evidence
+
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
@@ -44,6 +46,7 @@ STATUS_LABELS = {
     'declared_unpaid': '已申报无缴款',
     'payment_without_declaration': '有缴款无申报快照',
     'declaration_incomplete': '申报快照缺应补事实（缺项待核）',
+    'declaration_basis_review': '原申报版本/缴款依据待核（不自动认定实缴匹配）',
 }
 
 DIFFERENCE_NOTES = (
@@ -96,7 +99,7 @@ def _declared_fact(db: Session, account_id: int, tax_type: str, period: str) -> 
         return None
     basis = '申报快照'
     if tax_type == 'vat':
-        row = db.query(VATDeclaration).filter(
+        row = db.query(VATDeclaration).filter(active_version(VATDeclaration),
             VATDeclaration.account_id == account_id,
             VATDeclaration.period == period,
         ).first()
@@ -107,7 +110,7 @@ def _declared_fact(db: Session, account_id: int, tax_type: str, period: str) -> 
     declared_at = None
     table = DECLARATION_TABLES.get(tax_type)
     if table is not None:
-        row = db.query(table).filter(table.account_id == account_id, table.period == period).first()
+        row = active_declaration(db, table, account_id, period)
         declared_at = row.declared_at.date() if row is not None and row.declared_at else None
     return {'snapshot_id': snapshot_id, 'basis': basis, 'declared_date': declared_at,
             'amount': None if declared is None else _q2(declared)}
@@ -120,7 +123,7 @@ def _paid_entries(db: Session, account_id: int, tax_type: str, period: str) -> l
         models.Payment.tax_type == tax_type,
         models.Payment.tax_period == period,
     ).order_by(models.Payment.id).all()
-    return [{'payment_id': row.id, 'payment_date': row.payment_date_l1.date(),
+    return [{'payment_id': row.id, 'declaration_id': row.tax_declaration_id, 'payment_date': row.payment_date_l1.date(),
              'amount': _q2(row.amount_l1)} for row in rows]
 
 
@@ -133,6 +136,7 @@ def _registered_entries(db: Session, account_id: int, tax_type: str, period: str
     ).order_by(TaxPaymentRegistration.id).all()
     return [{
         'registration_id': row.id,
+        'declaration_id': row.declaration_id,
         'amount': _q2(row.amount_l1),
         'tax_office_query_date': row.tax_office_query_date_l1,
         'personal_payment_date': row.personal_payment_date_l1,
@@ -179,8 +183,18 @@ def collect_tax_payment_differences(db: Session, account_id: int) -> list[dict]:
         declared_amount = declared['amount'] if declared is not None else None
         difference = (declared_amount - total_paid).quantize(Q2, rounding=ROUND_HALF_UP) \
             if declared_amount is not None else None
+        model = DECLARATION_TABLES.get(tax_type)
+        active = active_declaration(db, model, account_id, period) if model is not None else None
+        evidence = payment_version_evidence(db, account_id, tax_type, period, active)
+        vat = active_declaration(db, VATDeclaration, account_id, period) if tax_type == 'surcharge' else None
+        basis_changed = bool(active is not None and ((tax_type == 'surcharge' and (vat is None or active.vat_declaration_id != vat.id)) or evidence['review_required']))
+        apparent_difference = difference
+        if basis_changed:
+            difference = None
         if declared is None:
             status = 'payment_without_declaration'
+        elif basis_changed:
+            status = 'declaration_basis_review'
         elif declared_amount is None:
             # 快照存在但官方应补事实缺项：金额未知标缺项待核，不当作 0 参与差额
             status = 'declaration_incomplete'
@@ -191,6 +205,9 @@ def collect_tax_payment_differences(db: Session, account_id: int) -> list[dict]:
         else:
             status = 'unmatched'
         rows.append({
+            'basis_review_required': basis_changed,
+            'payment_version_evidence': evidence,
+            'unverified_arithmetic_difference': apparent_difference if basis_changed else None,
             'tax_type': tax_type,
             'tax_type_label': _tax_type_label(tax_type),
             'period': period,

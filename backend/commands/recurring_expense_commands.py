@@ -564,14 +564,7 @@ def link_payload(rows: list) -> dict:
     }
 
 
-def unlink_plan_period(db: Any, account_id: int, operator: str, *, plan_id: int,
-                       period: str, notes: str = "") -> dict:
-    """撤销某属期的费用关联（软撤销留痕）。
-
-    expense_id / amount_l1 / request_id 保留：撤销本身也是一次显式表态，
-    原关联事实要可回查。已撤销的重复请求返回现有状态并标记 already_cancelled，
-    重试不报错。
-    """
+def require_unlinkable_period(db, account_id, plan_id, period):
     _validate_period(period, "属期")
     row = _load_period_row(db, account_id, plan_id, period)
     if row is None:
@@ -586,6 +579,18 @@ def unlink_plan_period(db: Any, account_id: int, operator: str, *, plan_id: int,
             data={"details": f"属期 {period} 当前状态是 {row.state}，不是已关联费用，"
                              "无可撤销的关联"},
         )
+    return row
+
+
+def unlink_plan_period(db: Any, account_id: int, operator: str, *, plan_id: int,
+                       period: str, notes: str = "") -> dict:
+    """撤销某属期的费用关联（软撤销留痕）。
+
+    expense_id / amount_l1 / request_id 保留：撤销本身也是一次显式表态，
+    原关联事实要可回查。已撤销的重复请求返回现有状态并标记 already_cancelled，
+    重试不报错。
+    """
+    row = require_unlinkable_period(db, account_id, plan_id, period)
     if row.cancelled_at is not None:
         result = {
             "plan_id": plan_id,

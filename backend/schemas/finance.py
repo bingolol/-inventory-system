@@ -54,17 +54,29 @@ class OpeningInventoryItem(BaseModel):
                                description="期初单位成本；合计金额由数量×单价派生")
 
 
+class OpeningBankItem(BaseModel):
+    """外部明确的期初银行逐户金额，非从账户余额或总账猜测。"""
+    bank_account_id: int = Field(..., gt=0)
+    amount: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
+
+
+class OpeningBankBindRequest(BaseModel):
+    bank_items: List[OpeningBankItem]
+
+
 class OpeningBalanceCreate(OpeningBalanceBase):
     # 账套已有未冲红期初或已过账业务凭证时，必须显式确认后才落库；
     # 旧期初已影响后续业务时直接拒绝自动替换，force 不能绕过
     force: bool
     # 期初存货明细：给了明细就与 inventory_value 配对校验，合不上直接拒
     items: Optional[List[OpeningInventoryItem]] = None
+    bank_items: Optional[List[OpeningBankItem]] = None
 
 
 class OpeningBalancePreviewRequest(OpeningBalanceBase):
     """期初更正影响预览请求：与新建期初同一组金额与明细字段，不带 force（预览不改账）。"""
     items: Optional[List[OpeningInventoryItem]] = None
+    bank_items: Optional[List[OpeningBankItem]] = None
 
 
 class OpeningBalanceUpdate(BaseModel):
@@ -265,6 +277,8 @@ class TaxReport(BaseModel):
     period_start: str
     period_end: str
     taxpayer_type: str
+    vat_filing_cycle: str
+    tax_payable_basis: str
     output_total: Decimal
     output_tax_l1: Decimal
     input_total: Decimal
@@ -280,6 +294,8 @@ class TaxReportMonth(BaseModel):
     period_start: str
     period_end: str
     taxpayer_type: str
+    vat_filing_cycle: str
+    tax_payable_basis: str
     output_total: Decimal
     output_tax_l1: Decimal
     input_total: Decimal
@@ -510,9 +526,20 @@ class MonthEndCloseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     period: str = Field(description="目标月份 YYYY-MM")
-    force: bool = Field(False, description="强制重跑：冲红旧结转凭证后按当前事实重做")
+    force: bool = Field(False, description="仅真实已关且未形成申报历史时，管理员明确原事实后标准重开再关")
+    reason: str = Field("",max_length=2000,description="强制重算的用户真实原因（force=true必填；普通月结不填）")
+    expected_period_id: Optional[int] = Field(None,strict=True,gt=0,description="force_review.account_period_id；旧无状态行明确null")
+    expected_close_move_ids: Optional[list[int]] = Field(None,description="force_review.original_move_ids 完整原券ID列表；无原券明确[]，不猜替换")
     require_confirm: bool = Field(
         False, description="存在未结转项目时先阻断在确认步；确认后传 False 继续")
+
+    @field_validator("expected_close_move_ids",mode="before")
+    @classmethod
+    def strict_original_ids(cls,value):
+        if value is not None and (not isinstance(value,list) or any(type(key) is not int or key<=0 for key in value)
+                                  or len(value)!=len(set(value))):
+            raise ValueError("原结转ID必须是明确不重复的正整数列表")
+        return value
 
     @field_validator("period")
     @classmethod
@@ -523,7 +550,12 @@ class MonthEndCloseRequest(BaseModel):
         return value
 
 
-class VATDeclarationCreate(BaseModel):
+class DeclarationRevisionIn(BaseModel):
+    expected_current_id: Optional[int] = Field(None, strict=True, gt=0, description="更正前已核对的当前申报版本ID；不得猜测")
+    revision_reason: str = Field(default="", description="真实更正原因，属期原历史保留")
+
+
+class VATDeclarationCreate(DeclarationRevisionIn):
     period: str                    # "2026-Q2" | "2026-07"
     # 空则按身份历史判定；提供时只用于校验是否与解析结果一致
     taxpayer_type: str = ""
@@ -547,6 +579,9 @@ class VATDeclarationCreate(BaseModel):
 
 class VATDeclarationOut(BaseModel):
     id: int
+    is_current: bool = True
+    supersedes_id: Optional[int] = None
+    revision_reason: Optional[str] = None
     period: str
     taxpayer_type: str
     total_revenue_l1: Decimal = Decimal("0")
@@ -570,11 +605,12 @@ class VATDeclarationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class SurchargeDeclarationCreate(BaseModel):
+class SurchargeDeclarationCreate(DeclarationRevisionIn):
     """附加税申报：未知字段 422，理由同 TaxPaymentRegistrationCreate（防 _l1 写错静默存 0）。"""
     model_config = ConfigDict(extra="forbid")
 
     period: str
+    vat_declaration_id: Optional[int] = Field(None, strict=True, gt=0, description="明确的VAT申报版本ID；已有附加的VAT活动版变化时必须选择")
     urban_construction_tax_l1: Decimal
     education_surcharge_l1: Decimal
     local_education_surcharge_l1: Decimal
@@ -586,7 +622,11 @@ class SurchargeDeclarationCreate(BaseModel):
 
 class SurchargeDeclarationOut(BaseModel):
     id: int
+    is_current: bool = True
+    supersedes_id: Optional[int] = None
+    revision_reason: Optional[str] = None
     period: str
+    vat_declaration_id: Optional[int] = None
     vat_payable_l1: Decimal
     urban_construction_tax_l1: Decimal
     education_surcharge_l1: Decimal
@@ -602,7 +642,7 @@ class SurchargeDeclarationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class IncomeTaxDeclarationCreate(BaseModel):
+class IncomeTaxDeclarationCreate(DeclarationRevisionIn):
     period: str = Field(..., pattern="^(?:\\d{4}|\\d{4}-Q[1-4])$",
                         description="YYYY-Qn 季度预缴 或 YYYY 年度汇算清缴")
     declared_prepaid_cumulative: Optional[Decimal] = Field(
@@ -629,6 +669,9 @@ class IncomeTaxDeclarationCreate(BaseModel):
 
 class IncomeTaxDeclarationOut(BaseModel):
     id: int
+    is_current: bool = True
+    supersedes_id: Optional[int] = None
+    revision_reason: Optional[str] = None
     period: str
     period_start: date
     period_end: date
@@ -778,12 +821,16 @@ class TaxDeclarationStatusOut(BaseModel):
     paid_amount: Decimal = Decimal("0")
     remaining_amount: Optional[Decimal] = None
     snapshot_id: Optional[int] = None
+    basis_review_required: bool = False
+    basis_review_reason: Optional[str] = None
+    payment_version_evidence: dict = Field(default_factory=dict)
     debit_lines: list[TaxDebitLineOut] = []
     unattributed_payment_count: int = 0
     unattributed_payment_amount: Decimal = Decimal("0")
     period_start: Optional[date] = None
     period_end: Optional[date] = None
     taxpayer_type: Optional[str] = None
+    cycle_conflict_periods: list[str] = Field(default_factory=list)
 
 
 class DeclaredPeriodOut(BaseModel):
@@ -813,6 +860,7 @@ class TaxPaymentRegistrationCreate(BaseModel):
                           description="缴款税种: vat/surcharge/income_tax/iit")
     tax_period: str = Field(..., pattern=TAX_PAYMENT_REGISTRATION_PERIOD_PATTERN,
                             description="缴款属期: YYYY-MM / YYYY-Qn / YYYY(所得税年度)")
+    declaration_id: Optional[int] = Field(None, strict=True, gt=0, description="用户明确核实的原税种申报版本ID，未知留空")
     amount_l1: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2,
                                description="实缴金额")
     declared_amount_l1: Optional[Decimal] = Field(
@@ -840,6 +888,7 @@ class TaxPaymentRegistrationUpdate(BaseModel):
     """
     model_config = ConfigDict(extra="forbid")
 
+    declaration_id: Optional[int] = Field(None, strict=True, gt=0, description="旧登记缺关联时按原回执核实后一次性补明确版本，不能换原来源")
     declared_amount_l1: Optional[Decimal] = Field(None, ge=0, max_digits=14, decimal_places=2)
     tax_office_query_date_l1: Optional[date] = None
     personal_payment_date_l1: Optional[date] = None
@@ -865,6 +914,7 @@ class TaxPaymentRegistrationOut(BaseModel):
     id: int
     tax_type: str
     tax_period: str
+    declaration_id: Optional[int] = None
     amount_l1: Decimal
     declared_amount_l1: Optional[Decimal] = None
     tax_office_query_date_l1: Optional[date] = None

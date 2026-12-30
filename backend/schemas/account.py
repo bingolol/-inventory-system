@@ -3,6 +3,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from enums import (
     ACCOUNT_KIND_INDIVIDUAL_BUSINESS,
@@ -20,6 +21,11 @@ from services.taxpayer_history import (INITIAL_IDENTITY_BASELINE_DATE,
 
 class AccountOut(BaseModel):
     id: int
+    ledger_uid: str
+    membership_generation: str | None = None
+    membership_header_required: bool = False
+    lifecycle_state: Literal["active", "disabled", "archived"]
+    lifecycle_revision: int
     name: str
     type: str
     code: str
@@ -33,6 +39,38 @@ class AccountOut(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+
+class AccountLifecycleChange(BaseModel):
+    state: Literal["active", "disabled", "archived"]
+    reason: str = Field(min_length=1, max_length=160)
+    confirm_reenable: bool = False
+
+    @field_validator("reason")
+    @classmethod
+    def nonempty_reason(cls, value):
+        if not value.strip():
+            raise ValueError("请填写停用或封存的实际原因")
+        return value.strip()
+
+
+class AccountRetirementRequest(BaseModel):
+    confirm_retirement: Literal[True]
+    reason: str = Field(min_length=1, max_length=160)
+
+    @field_validator("confirm_retirement", mode="before")
+    @classmethod
+    def confirmed(cls, value):
+        if value is not True:
+            raise ValueError("永久注销空账须明确确认")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def nonempty_reason(cls, value):
+        if not value.strip():
+            raise ValueError("请填写永久注销空账的实际原因")
+        return value.strip()
 
 
 class AccountUpdate(BaseModel):
@@ -106,3 +144,7 @@ class TaxpayerIdentityCorrectionCreate(BaseModel):
     effective_date: date
     taxpayer_type: str
     basis: str
+
+
+class TaxpayerIdentityConfirmCreate(BaseModel):
+    basis: str = Field(min_length=1,description="真实核实依据，不以旧推断说明替代")

@@ -1,235 +1,79 @@
-"""
-确认操作路由
+"""真实账套和恢复批次内的命令确认；旧 HTTP 卡不重放。"""
+from fastapi import APIRouter, Depends
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
-提供接口供前端管理待确认请求：
-- GET  /api/confirm/pending       → 获取所有待确认请求列表
-- POST /api/confirm/{token}       → 确认执行（HTTP 形状重放请求；命令形状只标批准）
-- DELETE /api/confirm/{token}     → 取消（丢弃请求）
-- GET  /api/confirm/{token}/status → 查询单个请求状态
-
-两种形状并存（见 commands/confirmation.py 的说明）：
-- kind="http"    ：旧的 HTTP 请求形状，确认后由本路由重放请求
-- kind="command" ：命令形状（MCP 工具调命令层被拦下产生的），确认后只写
-  `approved_at`，真正的执行由调用方带令牌重试完成——MCP 没有 HTTP 可重放，
-  后端也不需要按 payload 重建命令。
-"""
-
-import logging
-from fastapi import APIRouter, Request
-from middleware.confirm_middleware import confirm_store
+from database import get_db
+from commands.confirmation import TOKEN_TTL, pending_command_store, scoped_card_is_live
 from errors import BusinessError, ErrorCode
+from ledger_authority import current_ledger_authority, require_authorized_ledger
+from uow import unit_of_work
 
-logger = logging.getLogger("inventory")
+
 router = APIRouter()
 
 
-def _command_store():
-    from commands.confirmation import pending_command_store
-    return pending_command_store
+def _not_found():
+    return BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "确认令牌", "order_id": 0})
 
 
-_NAMED_SCOPE_COMMAND = "CreateNoInvoiceSaleWithReceipt"
-
-
-def _confirmed_book_visible(request: Request, command_name: str | None, account_id: int | None) -> bool:
-    # AuthGuard 校验请求者对 X-Account-ID 的成员权限，前端随请求传当前账本。
-    # 新收款批准卡含客户、到账账户名称，只在同账本显示、批准或取消。
-    if command_name != _NAMED_SCOPE_COMMAND:
-        return True
-    return account_id is not None and request.headers.get("x-account-id") == str(account_id)
-
-
-def _require_visible_book(request: Request, record) -> None:
-    if not _confirmed_book_visible(request, record.command_name, record.account_id):
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
-                            data={"order_type": "确认令牌", "order_id": 0})
+def _scope(db, *, write=False):
+    binding = current_ledger_authority()
+    if binding is None:
+        raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
+    return require_authorized_ledger(db, account_id=binding.account_id, write=write)
 
 
 @router.get("/pending")
-def list_pending(request: Request):
-    """获取所有待确认请求列表（两种形状合并）
-
-    命令形状是 AI 经 MCP 触发的：闸落在命令层，HTTP 中间件看不到它，
-    只查旧表会让这些待确认项永远不出现在用户面前。
-    """
-    command_items = [
-        row for row in _command_store().list_pending()
-        if _confirmed_book_visible(request, row.get("command_name"), row.get("account_id"))
-    ]
-    pending = confirm_store.list_pending() + command_items
-    pending.sort(key=lambda row: row.get("created_at") or 0)
+def list_pending(db: Session = Depends(get_db)):
+    scope = _scope(db)
+    pending = pending_command_store.list_pending(connection=db.connection(), scope=scope)
     for row in pending:
-        # 旧形状没有 kind 字段，统一补上，前端按 kind 决定按钮语义
-        row.setdefault("kind", "http")
+        row.pop("ledger_uid", None)
     return {"pending": pending}
 
 
 @router.get("/{token}/status")
-def get_status(token: str, request: Request):
-    """查询单个确认请求状态"""
-    record = _command_store().get(token)
-    if record is not None:
-        if not _confirmed_book_visible(request, record.command_name, record.account_id):
-            return {"status": "not_found", "detail": "确认令牌不存在或已过期"}
-        from commands.confirmation import TOKEN_TTL as COMMAND_TTL
-        return {
-            "status": "approved" if record.approved else "pending",
-            "kind": "command",
-            "confirm_token": token,
-            "command_name": record.command_name,
-            "summary": record.summary,
-            "created_at": record.created_at,
-            "expires_at": record.created_at + COMMAND_TTL,
-        }
-
-    entry = confirm_store.get(token)
-    if entry is None:
+def get_status(token: str, db: Session = Depends(get_db)):
+    scope = _scope(db)
+    record = pending_command_store.get(token, connection=db.connection())
+    if not scoped_card_is_live(db.connection(), record, scope):
         return {"status": "not_found", "detail": "确认令牌不存在或已过期"}
-    from middleware.confirm_middleware import TOKEN_TTL
     return {
-        "status": "pending",
-        "kind": "http",
-        "confirm_token": token,
-        "method": entry["method"],
-        "path": entry["path"],
-        "summary": entry.get("summary", ""),
-        "created_at": entry["created_at"],
-        "expires_at": entry["created_at"] + TOKEN_TTL,
+        "status": "approved" if record.approved else "pending",
+        "kind": "command", "confirm_token": token, "command_name": record.command_name,
+        "summary": record.summary, "created_at": record.created_at,
+        "expires_at": record.created_at + TOKEN_TTL,
     }
 
 
 @router.delete("/{token}")
-def cancel_confirm(token: str, request: Request):
-    """取消待确认请求（用户拒绝执行）"""
-    record = _command_store().get(token)
-    if record is not None:
-        _require_visible_book(request, record)
-        _command_store().remove(token)
-        if record.command_name == _NAMED_SCOPE_COMMAND:
-            logger.info("[Confirm] 用户已拒绝无票到账命令 (account_id=%s)", record.account_id)
-        else:
-            logger.info("[Confirm] 用户已拒绝命令: %s (token=%s)", record.summary, token)
-        return {"message": f"已取消: {record.summary}", "status": "cancelled"}
-
-    entry = confirm_store.get(token)
-    if entry is None:
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "确认令牌", "order_id": 0})
-
-    summary = entry.get("summary", "")
-    confirm_store.remove(token)
-    logger.info("[Confirm] 用户已取消: %s (token=%s)", summary, token)
-    return {"message": f"已取消: {summary}", "status": "cancelled"}
+def cancel_confirm(token: str, db: Session = Depends(get_db)):
+    with unit_of_work(db):
+        scope = _scope(db, write=True)
+        record = pending_command_store.get(token, connection=db.connection())
+        if not scoped_card_is_live(db.connection(), record, scope):
+            raise _not_found()
+        result = db.execute(text(
+            "DELETE FROM pending_command_confirms WHERE account_id = :aid AND token = :token"
+        ), {"aid": scope.account_id, "token": token})
+        if result.rowcount != 1:
+            raise _not_found()
+    return {"message": f"已取消: {record.summary}", "status": "cancelled"}
 
 
 @router.post("/{token}")
-async def confirm_execute(token: str, request: Request):
-    """确认执行
-
-    命令形状：只把记录标成「已批准」，不在这里执行。执行仍由发起方带令牌
-    重试完成，这样工具按自己的入参重建命令，返回结构就是工具原本的回执，
-    不需要从序列化 payload 反推一个可能不等价的命令。
-
-    HTTP 形状（历史遗留）：通过 httpx 将原始请求转发回本服务，绕过中间件再次拦截。
-    """
-    record = _command_store().get(token)
-    if record is not None:
-        _require_visible_book(request, record)
-        hit = _command_store().approve(token)
-        if not hit:
-            # 已被确认过或刚好过期：不重复批准，也不静默当成功
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
-                                data={"order_type": "确认令牌", "order_id": 0})
-        if record.command_name == _NAMED_SCOPE_COMMAND:
-            logger.info("[Confirm] 用户已批准无票到账命令 (account_id=%s)", record.account_id)
-        else:
-            logger.info("[Confirm] 用户已批准命令: %s (token=%s)", record.summary, token)
-        return {
-            "status": "approved",
-            "kind": "command",
-            "confirm_token": token,
-            "command_name": record.command_name,
-            "summary": record.summary,
-            "detail": "已允许执行。发起方带确认令牌重试后才会真正落地。",
-        }
-
-    entry = confirm_store.get(token)
-    if entry is None:
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "确认令牌", "order_id": 0})
-
-    # 先从存储中移除，防止重复确认
-    summary = entry.get("summary", "")
-    confirm_store.remove(token)
-    logger.info("[Confirm] 用户已确认: %s (token=%s)，正在执行...", summary, token)
-
-    # 重放请求：使用 httpx 发送回本地服务，带 X-Operator: user 绕过确认中间件
-    try:
-        import httpx
-        method = entry["method"]
-        path = entry["path"]
-        body = entry.get("body", b"")
-        query_string = entry.get("query_string", b"")
-        original_headers = entry.get("headers", [])
-
-        # 构建请求 URL
-        # 从请求对象获取当前服务的 host:port
-        host = request.headers.get("host", "localhost:8000")
-        scheme = "http"
-        url = f"{scheme}://{host}{path}"
-        if query_string:
-            url += f"?{query_string.decode('latin-1')}"
-
-        # 构建请求头：保留原始头，但将 X-Operator 改为 user 避免再次拦截
-        headers = {}
-        for key, val in original_headers:
-            key_str = key.decode("latin-1")
-            val_str = val.decode("latin-1")
-            if key_str.lower() == "x-operator":
-                headers["X-Operator"] = "confirmed-by-user"
-            elif key_str.lower() in ("host", "content-length", "transfer-encoding"):
-                continue  # httpx 会自动设置
-            else:
-                headers[key_str] = val_str
-
-        # 发送请求：优先使用 ASGI app 直连（测试环境），否则走真实网络
-        try:
-            _app = request.app
-        except AttributeError:
-            _app = None
-
-        # 无论走 ASGI 直连还是真实网络，都要把 query_string 拼回 URL
-        request_url = path
-        if query_string:
-            request_url += f"?{query_string.decode('latin-1')}"
-
-        if _app:
-            from httpx import ASGITransport
-            transport = ASGITransport(app=_app)
-            client_kwargs = {"transport": transport, "base_url": "http://testserver", "timeout": 30.0}
-        else:
-            client_kwargs = {"timeout": 30.0}
-            request_url = url
-
-        async with httpx.AsyncClient(**client_kwargs) as client:
-            response = await client.request(
-                method=method,
-                url=request_url,
-                content=body,
-                headers=headers,
-            )
-
-        logger.info("[Confirm] 执行完成: %s → status=%d", summary, response.status_code)
-
-        # 返回与原始请求相同的状态码和内容
-        from fastapi.responses import Response
-        return Response(
-            content=response.content,
-            status_code=response.status_code,
-            media_type=response.headers.get("content-type", "application/json"),
-        )
-
-    except ImportError:
-        logger.error("[Confirm] httpx 未安装，无法重放请求")
-        raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message="服务器缺少 httpx 依赖，无法执行确认操作")
-    except Exception as e:
-        logger.error("[Confirm] 重放请求失败: %s", e)
-        raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message=f"执行确认操作失败: {e}")
+def confirm_execute(token: str, db: Session = Depends(get_db)):
+    """只标记批准；不在此执行命令，更不重放旧格式的HTTP请求。"""
+    with unit_of_work(db):
+        scope = _scope(db, write=True)
+        record = pending_command_store.get(token, connection=db.connection())
+        if not scoped_card_is_live(db.connection(), record, scope):
+            raise _not_found()
+        if not record.approved and not pending_command_store.approve_verified(db, token, scope):
+            raise _not_found()
+    return {
+        "status": "approved", "kind": "command", "confirm_token": token,
+        "command_name": record.command_name, "summary": record.summary,
+        "detail": "已允许执行。发起方带确认令牌重试后才会真正落地。",
+    }

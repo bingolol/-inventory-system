@@ -40,7 +40,7 @@ async function openEvidence(row) {
 test('待办分层认领：暂缓扛住内容漂移，已确认期限漂移后明确失效', async ({ page }) => {
   await page.goto('/')
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
-  const base = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id),
+  const base = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id), 'X-Ledger-UID': runtime.ledger_uid,
     'X-Operator': 'user', Authorization: `Bearer ${token}` }
   const uploaded = await page.request.post(`${runtime.backend_url}/api/intakes/upload`, { headers: base,
     multipart: { file: { name: '虚构分层认领.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-fictional-claim-layering') } } })
@@ -122,7 +122,8 @@ test('待办支持暂缓、刷新、可信来源展示与查询失败重试', as
   const created = await page.request.post(`${runtime.backend_url}/api/accounts`, { headers: base,
     data: { name: '虚构待办网页公司', code: 'FICTIONAL-TODO-BROWSER', type: 'company', taxpayer_type: 'small_scale', urban_tax_rate_tier: 'city' } })
   expect(created.status()).toBe(200)
-  const headers = { ...base, 'X-Account-ID': String((await created.json()).id) }
+  const book = await created.json()
+  const headers = { ...base, 'X-Account-ID': String(book.id), 'X-Ledger-UID': book.ledger_uid }
   const uploaded = await page.request.post(`${runtime.backend_url}/api/intakes/upload`, { headers,
     multipart: { file: { name: '虚构待补事实.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-fictional-todo-browser') } } })
   expect(uploaded.status()).toBe(200)
@@ -169,7 +170,7 @@ test('待办支持暂缓、刷新、可信来源展示与查询失败重试', as
 test('填写期间内容有变化：先问一次，不确认不落库，确认后才落库', async ({ page }) => {
   await page.goto('/')
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
-  const headers = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id),
+  const headers = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id), 'X-Ledger-UID': runtime.ledger_uid,
     'X-Operator': 'user', Authorization: `Bearer ${token}` }
   const uploaded = await page.request.post(`${runtime.backend_url}/api/intakes/upload`, { headers,
     multipart: { file: { name: '虚构确认闸门.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-fictional-confirm-gate') } } })
@@ -213,7 +214,7 @@ test('填写期间内容有变化：先问一次，不确认不落库，确认�
 test('待办直达：点主按钮打开对应记录而不是列表顶部', async ({ page }) => {
   await page.goto('/')
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
-  const headers = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id),
+  const headers = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id), 'X-Ledger-UID': runtime.ledger_uid,
     'X-Operator': 'user', Authorization: 'Bearer ' + token }
   const uploaded = await page.request.post(`${runtime.backend_url}/api/intakes/upload`, { headers,
     multipart: { file: { name: '虚构直达样例.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-direct-jump') } } })
@@ -234,7 +235,7 @@ test('待办直达：点主按钮打开对应记录而不是列表顶部', async
 test('待办 route 不会落到不存在的页面', async ({ page }) => {
   await page.goto('/')
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
-  const headers = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id),
+  const headers = { 'X-Instance-ID': runtime.identity.instance_id, 'X-Account-ID': String(runtime.account_id), 'X-Ledger-UID': runtime.ledger_uid,
     'X-Operator': 'user', Authorization: 'Bearer ' + token }
   // 先造一条 intake 待办，保证清单非空；再对全量 items 的 route 逐条验前端可达
   const uploaded = await page.request.post(`${runtime.backend_url}/api/intakes/upload`, { headers,

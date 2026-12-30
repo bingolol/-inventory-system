@@ -12,8 +12,8 @@
     <StatCards :items="[
       { label: '对账期间', value: period, color: 'primary' },
       { label: '对账单状态', value: statementLabel, color: 'text-placeholder' },
-      { label: '调节表状态', value: reconciliation?.status || '-', color: statusColor },
-      { label: '是否平衡', value: reconciliation?.balanced === true ? '平衡 ✅' : reconciliation?.balanced === false ? '不平衡 ❌' : '-', color: reconciliation?.balanced === true ? 'success' : reconciliation?.balanced === false ? 'danger' : 'text-placeholder' }
+      { label: '调节表状态', value: writeBusy ? '待刷新' : reconciliation?.status || '-', color: statusColor },
+      { label: '是否平衡', value: writeBusy || !validAuthority ? '—' : reconciliation?.balanced === true ? '平衡 ✅' : reconciliation?.balanced === false ? '不平衡 ❌' : '-', color: writeBusy || !validAuthority ? 'text-placeholder' : reconciliation?.balanced === true ? 'success' : reconciliation?.balanced === false ? 'danger' : 'text-placeholder' }
     ]" />
 
     <!-- 对账结果读取失败：不得显示成「尚未导入对账单」——失败与确实没有数据是两件事 -->
@@ -27,7 +27,7 @@
       style="margin-bottom:16px;"
     >
       <template #default>
-        <el-button size="small" @click="loadReconciliation">重新读取</el-button>
+        <el-button size="small" :disabled="writeBusy" @click="refreshSelection">重新读取</el-button>
       </template>
     </el-alert>
 
@@ -35,26 +35,54 @@
       {{ reconciliation?.id ? '对照银行对账单余额和账面余额；仍有差异先复核。' : '导入的是银行原始依据。没有对账单时不能把本期视作已经对平。' }}
     </FlowGuidance>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
-      <el-date-picker v-model="period" type="month" value-format="YYYY-MM" style="width:160px;" placeholder="选择月份" @change="loadReconciliation" />
-      <el-button type="primary" @click="showImportDialog">导入对账单</el-button>
-      <el-button @click="handleReconcile" :disabled="!statementImported || reconciling || reconciliation?.status === 'confirmed'">执行对账</el-button>
-      <el-button @click="handleGenerateEntry" :disabled="!reconciliation?.id">生成补录凭证</el-button>
-      <el-button type="success" @click="handleConfirm" :disabled="!reconciliation?.id || reconciliation?.status==='confirmed'">确认调节表</el-button>
-      <el-button size="small" @click="showBankEntryDialog">银行手续费/利息</el-button>
+      <el-select v-model="selectedBankId" :disabled="writeBusy" data-testid="reconcile-bank-select" placeholder="选择银行账户" style="width:220px;">
+        <el-option v-for="acc in bankAccounts" :key="acc.id" :label="acc.bank_name + '（' + String(acc.account_number || '').slice(-4) + '）'" :value="acc.id" />
+      </el-select>
+      <el-date-picker v-model="period" :disabled="writeBusy" type="month" value-format="YYYY-MM" style="width:160px;" placeholder="选择月份" />
+      <el-select v-if="originalStatements.length" v-model="selectedStatementId" :disabled="writeBusy" data-testid="reconcile-statement-select" placeholder="选择银行原件" style="min-width:260px;">
+        <el-option v-for="stmt in originalStatements" :key="stmt.id" :label="statementOption(stmt)" :value="stmt.id" :disabled="!statementEligible(stmt.id)" />
+      </el-select>
+      <el-button type="primary" :disabled="!writable || !bankAccounts.length || writeBusy" @click="showImportDialog">导入对账单</el-button>
+      <el-button @click="handleReconcile" :disabled="!reconcileAllowed || writeBusy">执行对账</el-button>
+      <el-button @click="handleGenerateEntry" :disabled="!canGenerate || writeBusy">生成补录凭证</el-button>
+      <el-button type="success" @click="handleConfirm" :disabled="!canConfirm || writeBusy">确认调节表</el-button>
+      <el-button size="small" :disabled="!writable || !selectedBank || writeBusy" @click="showBankEntryDialog">银行手续费/利息</el-button>
     </div>
 
-    <div v-if="reconciliation?.id" class="box" style="margin-bottom:16px;">
-      <div class="bh"><span class="bt">调节表摘要</span></div>
+    <el-alert v-if="bankResource.status.value === 'error'" title="银行账户读取失败，不能使用旧账户或执行对账" type="error" :closable="false">
+      <el-button :disabled="writeBusy" @click="refreshSelection">重新读取银行账户</el-button>
+    </el-alert>
+    <el-alert v-else-if="bankAccounts.length > 1 && !selectedBank" title="有多个银行账户，请明确选择要对账的账户；系统不会默认第一户" type="info" :closable="false" />
+    <el-alert v-if="queryId('item') && (!selectedBank || !selectedStatementId)" title="待办的调节项目需先明确真实银行账户和原件，系统不会自动在其他账户查找" type="info" :closable="false" />
+    <el-alert v-if="originalStatements.length && !authorityReady" data-testid="reconcile-authority-pending" title="后端未核实原件资格及该户账载事实，先核对，不得执行或猜选" type="warning" :closable="false" />
+    <el-alert v-else-if="snapshot?.raw.legacy_pending" data-testid="reconcile-legacy-pending" title="历史调节表缺确切的原件或该户账载依据，先核对，不能用全账余额冒充这一户" type="warning" :closable="false" />
+    <el-alert v-else-if="snapshot?.raw.requires_statement_selection && !selectedStatementId" data-testid="reconcile-choose-statement" title="有多个不同的合格原件，请明确选择本次对账依据；系统不会任取第一份" type="info" :closable="false" />
+    <el-alert v-else-if="snapshot?.raw.book_balance_scope === 'unknown'" title="该银行账户的账载余额未核实，不能把总账1002或其他账户余额当作这户的余额" type="warning" :closable="false" />
+    <el-alert v-else-if="snapshot?.raw.reason_code && !reconcileAllowed && !reconciliation?.id" :title="reasonLabel(snapshot.raw.reason_code)" type="warning" :closable="false" />
+    <div v-if="originalStatements.length" class="box" style="margin-bottom:16px;" data-testid="reconcile-original-evidence">
+      <div class="bh"><span class="bt">该银行对账原件（以原文与后端可办理状态为准）</span></div>
+      <table class="tbl">
+        <tr><th>原件编号</th><th>原件期间</th><th>原件期初 / 期末</th><th>来源与原文依据</th><th>核对状态</th></tr>
+        <tr v-for="stmt in originalStatements" :key="stmt.id" :class="{'statement-focus':stmt.id === selectedStatementId}">
+          <td>#{{ stmt.id }}</td><td>{{ stmt.period_start }} 至 {{ stmt.period_end }}</td>
+          <td>{{ amountText(stmt.opening_balance) }} / {{ amountText(stmt.closing_balance) }}</td>
+          <td>{{ stmt.basis_source_detail || '未登记原依据' }}</td>
+          <td>{{ stmt.basis_confirmed ? '已人工核对' : '未核对' }}；{{ statementEligible(stmt.id) ? '可供选择' : reasonLabel(candidate(stmt.id)?.reason_code) }}</td>
+        </tr>
+      </table>
+    </div>
+    <div v-if="!writeBusy && reconciliation?.id" class="box" style="margin-bottom:16px;">
+      <div class="bh"><span class="bt">调节表摘要</span><span v-if="reconciliation.statement_id">已保留原件 #{{ reconciliation.statement_id }}</span></div>
       <table class="tbl">
         <tr><th>项目</th><th>金额</th></tr>
-        <tr><td>银行对账单余额</td><td style="font-weight:600;">¥{{ formatMoney(reconciliation.statement_balance) }}</td></tr>
-        <tr><td>公司账面余额（总账银行存款）</td><td style="font-weight:600;">¥{{ formatMoney(reconciliation.book_balance) }}</td></tr>
-        <tr><td>调整后银行余额</td><td>¥{{ formatMoney(reconciliation.adjusted_statement) }}</td></tr>
-        <tr><td>调整后账面余额（基于总账）</td><td>¥{{ formatMoney(reconciliation.adjusted_book) }}</td></tr>
+        <tr><td>银行对账单余额</td><td style="font-weight:600;">{{ amountText(reconciliation.statement_id ? reconciliation.statement_balance : null) }}</td></tr>
+        <tr><td>{{ bookBalanceLabel }}</td><td style="font-weight:600;">{{ amountText(reconciliation.book_balance_scope === 'bank_account' ? reconciliation.book_balance : null) }}</td></tr>
+        <tr><td>调整后银行余额</td><td>{{ amountText(reconciliation.statement_id && reconciliation.book_balance_scope === 'bank_account' ? reconciliation.adjusted_statement : null) }}</td></tr>
+        <tr><td>调整后账面余额（基于总账）</td><td>{{ amountText(reconciliation.book_balance_scope === 'bank_account' ? reconciliation.adjusted_book : null) }}</td></tr>
       </table>
     </div>
 
-    <div v-if="reconciliation?.items?.length" class="box">
+    <div v-if="!writeBusy && reconciliation?.items?.length" class="box">
       <div class="bh"><span class="bt">调节项目 ({{ reconciliation.items.length }})</span></div>
       <table class="tbl">
         <tr><th>类型</th><th>金额</th><th>方向</th><th>状态</th><th>备注</th></tr>
@@ -114,6 +142,9 @@
       </FlowGuidance>
       <el-form :model="bankEntryForm" label-width="0">
         <FormGroup title="录入信息" color="warning">
+          <FormField label="银行账户" label-width="80px"><el-select v-model="bankEntryForm.bank_account_id" style="width:100%;">
+            <el-option v-for="acc in bankAccounts" :key="acc.id" :label="acc.bank_name + '（' + String(acc.account_number || '').slice(-4) + '）'" :value="acc.id" />
+          </el-select></FormField>
           <FormField label="类型" label-width="80px"><el-select v-model="bankEntryForm.entry_type" style="width:100%"><el-option label="利息收入" value="interest_income" /><el-option label="银行手续费" value="bank_fee" /></el-select></FormField>
           <FormField label="金额" label-width="80px"><el-input-number v-model="bankEntryForm.amount" :precision="2" style="width:100%;" controls-position="right" /></FormField>
           <FormField label="日期" label-width="80px"><el-date-picker v-model="bankEntryForm.transaction_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></FormField>
@@ -137,13 +168,13 @@ import StatusTag from '../components/StatusTag.vue'
 import bankReconcileApi from '../api/bankReconcile'
 import bankAccountsApi from '../api/bankAccounts'
 import { formatMoney } from '../utils/format'
-import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { httpReadResource } from '../composables/readAdapters'
-import { decodeFields } from '../composables/readResource'
-import { handleError } from '../utils/errorHandler'
+import { decodeFields, DecodeError } from '../composables/readResource'
+import { handleError, isResultUnknown } from '../utils/errorHandler'
 import { currentMonth, today, periodRange } from '../utils/date'
 import { useEnumsStore } from '../stores/enums'
 import { useAccountStore } from '../stores/account'
+import { useAuthStore } from '../stores/auth'
 
 let lineKey = 0
 function newLineKey() { return ++lineKey }
@@ -161,48 +192,116 @@ const importDialogVisible = ref(false)
 const importing = ref(false)
 const bankEntryDialogVisible = ref(false)
 const bankEntering = ref(false)
-const bankAccounts = ref([])
 const enumsStore = useEnumsStore()
 const accountStore = useAccountStore()
+const authStore = useAuthStore()
+const selectedBankId = ref(null)
+const selectedStatementId = ref(null)
+const writeBusy = ref(false)
 
-// 对账结果：读取走取数资源。失败时状态是 error，页面显示错误条与重试，
-// 不再把「读不到」渲染成「尚未导入对账单」。
-const reconciliationResource = httpReadResource({
-  request: () => bankReconcileApi.getReconciliation(period.value),
-  // exists 是后端三态返回的一部分（false = 该期间还没有调节表，不是失败）。
-  // 校验 exists 的类型后原样保留整包：调节项目、余额与状态都由页面消费，
-  // 只声明 exists 会把 items 一起丢掉。
-  decode: (raw) => {
-    decodeFields(raw, { exists: 'boolean', statement_imported: 'boolean' }, { label: '对账结果' })
-    return raw
+function ledgerKey() {
+  return JSON.stringify([accountStore.instanceId, accountStore.currentAccountId,
+    accountStore.currentAccount?.ledger_uid, accountStore.currentLedgerRevision,accountStore.currentLedgerGrant,accountStore.currentLedgerState,accountStore.selectionRevision,authStore.username, authStore.sessionRevision])
+}
+function binding() {
+  return { key: ledgerKey(), api: {
+    _boundInstanceId: accountStore.instanceId, _boundAccountId: String(accountStore.currentAccountId),
+    _boundLedgerUid: accountStore.currentAccount?.ledger_uid,_boundLedgerRevision:accountStore.currentLedgerRevision,_boundLedgerGrant:accountStore.currentLedgerGrant, _boundAuthSession: authStore.sessionRevision,
+  } }
+}
+function readKey() {
+  return JSON.stringify([ledgerKey(), selectedBankId.value, period.value, selectedStatementId.value])
+}
+function amountText(value) {
+  return value == null || value === '' || !Number.isFinite(Number(value)) ? '未核实' : '¥' + formatMoney(value)
+}
+
+const bankResource = httpReadResource({
+  key: ledgerKey, label: '银行账户',
+  async request() {
+    const key = ledgerKey()
+    const result = await bankAccountsApi.getBankAccounts()
+    const { items } = decodeFields(result, {items:'array'}, {label:'银行账户'})
+    return {key, items}
   },
-  isEmpty: (data) => data.exists === false && data.statement_imported === false,
-  key: () => `${accountStore.currentAccountId}|${period.value}`,
-  label: '对账结果',
+  decode: data => data,
 })
-const statementImported = computed(() => reconciliationResource.status.value === 'success'
-  && reconciliationResource.data.value.statement_imported)
-const statementLabel = computed(() => {
-  const status = reconciliationResource.status.value
-  if (status !== 'success') return '-'
-  return statementImported.value ? '已导入' : '未导入'
-})
-const reconciliation = computed(() => {
-  if (reconciliationResource.status.value !== 'success') return null
-  return reconciliationResource.data.value.exists === false ? null : reconciliationResource.data.value
-})
-const loading = computed(() => reconciliationResource.status.value === 'loading')
-// 执行对账是写操作，与读取状态分开：读取状态由资源拥有，写操作只用本页开关
-const reconciling = ref(false)
+const bankAccounts = computed(() => bankResource.status.value === 'success' &&
+  bankResource.data.value?.key === ledgerKey() ? bankResource.data.value.items : [])
+const selectedBank = computed(() => bankAccounts.value.find(row => row.id === selectedBankId.value))
 
-const loadBankAccounts = async () => {
-  try {
-    const r = await bankAccountsApi.getBankAccounts()
-    bankAccounts.value = r.items || []
-  } catch (e) {
-    bankAccounts.value = []
-    handleError(e, { defaultMsg: '加载银行账户失败' })
+const reconciliationResource = httpReadResource({
+  key: readKey, label: '对账原件与调节表',
+  async request() {
+    const key = readKey(), current = binding(), bank = selectedBank.value?.id
+    if (!bank || !period.value) throw new DecodeError('未明确选择银行账户与期间')
+    const raw = await bankReconcileApi.getReconciliation(period.value, bank, selectedStatementId.value, current.api)
+    decodeFields(raw, {exists:'boolean', statement_imported:'boolean',statement_ids:'array'}, {label:'对账结果'})
+    if (raw.bank_account_id !== bank) throw new DecodeError('后端返回的银行账户不等于当前选择')
+    // 只查服务端返回的编号，拒绝来源串户。原件资格不能用前端金额或日期推断。
+    const statements = await Promise.all(raw.statement_ids.map(id => bankReconcileApi.getBankStatement(id, current.api)))
+    if (statements.some((stmt, i) => stmt.id !== raw.statement_ids[i] || stmt.bank_account_id !== bank)) {
+      throw new DecodeError('返回的对账原件编号或归属不符')
+    }
+    return {key,raw,statements}
+  },
+  decode: data => data,
+})
+const snapshot = computed(() => selectedBank.value && reconciliationResource.status.value === 'success' &&
+  reconciliationResource.data.value?.key === readKey() ? reconciliationResource.data.value : null)
+const originalStatements = computed(() => snapshot.value?.statements || [])
+const statementImported = computed(() => snapshot.value?.raw.statement_imported === true)
+const statementLabel = computed(() => !snapshot.value ? '—' : statementImported.value ? '已导入'
+  : originalStatements.value.length ? '已导入，暂无合格原件' : '未导入')
+const rawFact = computed(() => snapshot.value?.raw)
+const reconciliation = computed(() => {
+  const fact = rawFact.value
+  if (!fact?.exists) return null
+  if (fact.legacy_pending && selectedStatementId.value == null) return fact
+  if (!selectedStatementId.value || fact.statement_id !== selectedStatementId.value) return null
+  return fact
+})
+const loading = computed(() => bankResource.status.value === 'loading' ||
+  (selectedBank.value && reconciliationResource.status.value === 'loading'))
+// 后端同时给出候选资格、操作许可、确切分户口径；旧版本缺一个都不猜。
+const authorityReady = computed(() => Boolean(rawFact.value) &&
+  Array.isArray(rawFact.value.statement_candidates) && Array.isArray(rawFact.value.eligible_statement_ids) &&
+  ['bank_account','unknown'].includes(rawFact.value.book_balance_scope) &&
+  ['can_reconcile','can_generate','can_confirm'].every(k => typeof rawFact.value[k] === 'boolean') &&
+  rawFact.value.statement_candidates.every(item => Number.isInteger(item.statement_id)
+    && typeof item.eligible === 'boolean' && originalStatements.value.some(stmt=>stmt.id===item.statement_id)))
+function candidate(id) {
+  return authorityReady.value ? rawFact.value.statement_candidates.find(x=>x.statement_id===id) : null
+}
+function statementEligible(id) {
+  return authorityReady.value && candidate(id)?.eligible === true && rawFact.value.eligible_statement_ids.includes(id)
+}
+const selectedEligible = computed(() => Boolean(selectedStatementId.value && statementEligible(selectedStatementId.value)))
+const validAuthority = computed(() => authorityReady.value && selectedEligible.value &&
+  rawFact.value.book_balance_scope === 'bank_account' && rawFact.value.legacy_pending !== true)
+const writable=computed(()=>accountStore.currentLedgerWritable)
+const reconcileAllowed = computed(() => writable.value && validAuthority.value && rawFact.value.can_reconcile === true)
+const canGenerate = computed(() => writable.value && validAuthority.value && Boolean(reconciliation.value?.id) && rawFact.value.can_generate === true)
+const canConfirm = computed(() => writable.value && validAuthority.value && Boolean(reconciliation.value?.id) && rawFact.value.can_confirm === true)
+const bookBalanceLabel = computed(() => reconciliation.value?.book_balance_scope === 'bank_account'
+  ? '所选银行账户账载余额' : '该户账载余额待核')
+function reasonLabel(code) {
+  const messages = {
+    PERIOD_CLOSED: '该期间已结账',
+    TRUTH_SOURCE_FIELD_MISSING: '原件或账载依据缺失',
+    DATA_INTEGRITY_ERROR: '来源冲突或数据待核对',
+    BANK_ACCOUNT_NOT_FOUND: '找不到该银行账户',
   }
+  return messages[code] || '后端判定暂不可办理，请核对原件和账载依据'
+}
+function statementOption(stmt) {
+  return '#' + stmt.id + ' · ' + stmt.period_start + ' 至 ' + stmt.period_end + ' · 期末 ' + amountText(stmt.closing_balance)
+}
+async function refreshBankAccounts() {
+  const key = ledgerKey()
+  await bankResource.reload()
+  if (ledgerKey() !== key || bankResource.status.value !== 'success') return
+  if (!selectedBank.value) selectedBankId.value = bankAccounts.value.length === 1 ? bankAccounts.value[0].id : null
 }
 
 const stmtForm = ref({
@@ -214,7 +313,7 @@ const stmtForm = ref({
 })
 
 const bankEntryForm = ref({
-  entry_type: 'bank_fee', amount: 0, transaction_date: today(), description: ''
+  bank_account_id: null, entry_type: 'bank_fee', amount: 0, transaction_date: today(), description: ''
 })
 
 const statusColor = computed(() => {
@@ -240,7 +339,6 @@ watch(() => route.query.period, (value) => {
   if (typeof value !== 'string' || !PERIOD_PATTERN.test(value)) return
   period.value = value
   pendingLinePeriod.value = value
-  loadReconciliation()
 })
 
 const highlightItemId = ref(null)
@@ -248,9 +346,9 @@ let locatedItemId = null
 // 触发时机：对账结果每次变化都尝试（含加载失败/该期无对账单——不能只盯 items，
 // 否则失败态 getter 值不变、定位静默未执行）；定位按参数值只消费一次——
 // 重查/确认不重复警告，重新带参进入才重试
-watch([reconciliation, () => route.query.item], () => {
+watch([reconciliation, snapshot, () => route.query.item], () => {
   const id = queryId('item')
-  if (id === null || id === locatedItemId) return
+  if (id === null || id === locatedItemId || !snapshot.value || !selectedBank.value || !selectedEligible.value) return
   locatedItemId = id
   const items = reconciliation.value?.items || []
   const row = items.find(item => item.id === id)
@@ -261,94 +359,162 @@ watch([reconciliation, () => route.query.item], () => {
   highlightItemId.value = id
 })
 
-const loadReconciliation = async () => {
-  if (!period.value) return
+async function loadReconciliation() {
+  if (!period.value || !selectedBank.value) return false
+  const key = readKey()
   await reconciliationResource.reload()
+  if (key !== readKey()) return false
   if (reconciliationResource.status.value === 'error') {
-    // 该账本还没有银行账户不是读取失败，不弹错误提示
-    if (reconciliationResource.error.value?.code !== 'BANK_ACCOUNT_NOT_FOUND') {
-      handleError(reconciliationResource.error.value, { defaultMsg: '获取对账结果失败' })
+    handleError(reconciliationResource.error.value, { defaultMsg: '获取对账结果失败' })
+    return false
+  }
+  // 显式保存过的合格原件是原事实；没有保存来源时，仅唯一合格允许预选。
+  // 多份候选的首尾、金额、创建时间都不是选择依据。
+  if (!selectedStatementId.value && authorityReady.value && rawFact.value.legacy_pending !== true) {
+    const saved = rawFact.value.statement_id
+    const eligible = rawFact.value.eligible_statement_ids.filter(statementEligible)
+    const selected = saved && statementEligible(saved) ? saved : eligible.length === 1 ? eligible[0] : null
+    if (selected) {
+      selectedStatementId.value = selected
+      return false // 新键的 watch 会独立读回，不使未选旧请求授权本次写
     }
-    return
   }
+  return Boolean(snapshot.value)
 }
 
+async function refreshSelection() {
+  const key = ledgerKey()
+  await refreshBankAccounts()
+  if (ledgerKey() !== key || bankResource.status.value !== 'success') return false
+  if (!selectedBank.value) return false
+  return loadReconciliation()
+}
+
+let importBinding = null, entryBinding = null
 const showImportDialog = async () => {
+  if(!writable.value)return
+  const key = ledgerKey()
+  await refreshBankAccounts()
+  if (ledgerKey() !== key || !bankAccounts.value.length) return
   const { start, end } = periodRange(period.value)
-  await loadBankAccounts()
+  importBinding = binding()
   stmtForm.value = {
-    bank_account_id: bankAccounts.value.length === 1 ? bankAccounts.value[0].id : null,
-    period_start: start,
-    period_end: end,
-    opening_balance: null, closing_balance: null,
-    basis_source_type: '', basis_source_detail: '', basis_confirmed: false,
-    lines: []
+    bank_account_id: selectedBank.value?.id ?? null,
+    period_start:start, period_end:end,
+    opening_balance:null, closing_balance:null,
+    basis_source_type:'', basis_source_detail:'', basis_confirmed:false, lines:[]
   }
-  importDialogVisible.value = true
+  importDialogVisible.value=true
 }
 
+// 写入只有一次；随后从同一选定账套/银行/原件重新 GET，不用旧数据冒充成功读回。
+async function writeThenRead({current,request,successText,close,after,verify}) {
+  if (!writable.value || writeBusy.value || current.key !== ledgerKey()) return
+  const original = readKey()
+  writeBusy.value = true
+  try {
+    await request()
+    if (ledgerKey() !== current.key) return
+    if (original !== readKey()) {
+      ElMessage.warning('操作结果属于原银行或原件，请回原选择核对，不要重复提交')
+      return
+    }
+    close?.()
+    after?.()
+    const complete = await refreshSelection()
+    if (ledgerKey() !== current.key) return
+    if (complete && (!verify || verify())) ElMessage.success(successText)
+    else ElMessage.warning('本次请求已收到成功回执，但对应银行、原件及调节表待刷新。请重新读取，勿重复提交。')
+  } catch (error) {
+    if (ledgerKey() === current.key && original === readKey()) {
+      handleError(error, {defaultMsg:'未收到明确业务结果，请核对原操作，勿重复提交'})
+      // 明确校验失败可保留表单纠正；可能已经入账则关旧表单，仅GET读回，不自动重发。
+      if (isResultUnknown(error)) close?.()
+      await refreshSelection()
+    }
+  } finally { writeBusy.value = false }
+}
 const handleImport = async () => {
-  importing.value = true
+  const current = importBinding
+  const data = stmtForm.value
+  if (!current || current.key !== ledgerKey() || !bankAccounts.value.some(a=>a.id===data.bank_account_id) || writeBusy.value) return
+  importing.value=true
   try {
-    await bankReconcileApi.importBankStatement(stmtForm.value)
-    ElMessage.success('对账单导入成功')
-    importDialogVisible.value = false
-    await loadReconciliation()
-  } catch (e) { handleError(e, { defaultMsg: '导入对账单失败' }) }
-  finally { importing.value = false }
+    await writeThenRead({
+      current, request:()=>bankReconcileApi.importBankStatement(data,current.api), successText:'对账单导入成功',
+      close:()=>{importDialogVisible.value=false},
+      after:()=>{
+        selectedBankId.value=data.bank_account_id
+        selectedStatementId.value=null
+        if (typeof data.period_start === 'string' && PERIOD_PATTERN.test(data.period_start.slice(0,7))) {
+          period.value=data.period_start.slice(0,7)
+        }
+      },
+    })
+  } finally { importing.value=false }
 }
-
-const handleReconcile = async () => {
-  if (!statementImported.value || reconciling.value || reconciliation.value?.status === 'confirmed') return
-  reconciling.value = true
-  try {
-    await bankReconcileApi.reconcileBank(period.value)
-    ElMessage.success('对账完成')
-    await loadReconciliation()
-  } catch (e) { handleError(e, { defaultMsg: '执行对账失败' }) }
-  finally { reconciling.value = false }
+const handleReconcile = () => {
+  if (!reconcileAllowed.value || writeBusy.value) return
+  const current=binding(), month=period.value, bank=selectedBankId.value, statement=selectedStatementId.value
+  return writeThenRead({
+    current, request:()=>bankReconcileApi.reconcileBank(month,bank,statement,current.api), successText:'对账完成',
+    verify:()=>reconciliation.value?.statement_id===statement && reconciliation.value?.bank_account_id===bank,
+  })
 }
-
-const handleGenerateEntry = async () => {
-  if (!reconciliation.value?.id) return
-  try {
-    await bankReconcileApi.generateReconciliationEntry(reconciliation.value.id)
-    ElMessage.success('补录凭证已生成')
-    await loadReconciliation()
-  } catch (e) { handleError(e, { defaultMsg: '生成补录凭证失败' }) }
+const handleGenerateEntry = () => {
+  if (!canGenerate.value || writeBusy.value) return
+  const current=binding(), id=reconciliation.value.id
+  return writeThenRead({current,request:()=>bankReconcileApi.generateReconciliationEntry(id,current.api),
+    successText:'补录凭证已生成',verify:()=>reconciliation.value?.id===id})
 }
-
-const handleConfirm = async () => {
-  if (!reconciliation.value?.id) return
-  if (reconciliation.value.status === 'confirmed') { ElMessage.warning('调节表已确认'); return }
-  try {
-    await bankReconcileApi.confirmReconciliation(reconciliation.value.id)
-    ElMessage.success('调节表已确认')
-    await loadReconciliation()
-  } catch (e) { handleError(e, { defaultMsg: '确认调节表失败' }) }
+const handleConfirm = () => {
+  if (!canConfirm.value || writeBusy.value) return
+  const current=binding(), id=reconciliation.value.id
+  return writeThenRead({current,request:()=>bankReconcileApi.confirmReconciliation(id,current.api),
+    successText:'调节表已确认',verify:()=>reconciliation.value?.id===id && reconciliation.value?.status==='confirmed'})
 }
 
 const showBankEntryDialog = () => {
+  if (!writable.value || !selectedBank.value || writeBusy.value) return
+  entryBinding=binding()
   bankEntryForm.value = {
-    entry_type: 'bank_fee', amount: 0,
-    transaction_date: today(), description: ''
+    bank_account_id:selectedBank.value.id, entry_type:'bank_fee', amount:0, transaction_date:today(), description:''
   }
-  bankEntryDialogVisible.value = true
+  bankEntryDialogVisible.value=true
 }
-
 const handleBankEntry = async () => {
-  bankEntering.value = true
+  const current=entryBinding, data=bankEntryForm.value
+  if (!current || current.key !== ledgerKey() || !bankAccounts.value.some(a=>a.id===data.bank_account_id) || writeBusy.value) return
+  bankEntering.value=true
   try {
-    await bankReconcileApi.createBankEntry(bankEntryForm.value)
-    ElMessage.success('录入成功')
-    bankEntryDialogVisible.value = false
-    await loadReconciliation()
-  } catch (e) { handleError(e, { defaultMsg: '录入失败' }) }
-  finally { bankEntering.value = false }
+    await writeThenRead({current,request:()=>bankReconcileApi.createBankEntry(data,current.api),successText:'录入成功',
+      close:()=>{bankEntryDialogVisible.value=false},
+      after:()=>{if(selectedBankId.value!==data.bank_account_id) {
+        selectedBankId.value=data.bank_account_id; selectedStatementId.value=null
+      }}})
+  } finally { bankEntering.value=false }
 }
 
 enumsStore.fetchEnums()
-useAccountAwareData(loadReconciliation)
+watch(ledgerKey, () => {
+  bankResource.invalidate()
+  reconciliationResource.invalidate()
+  selectedBankId.value=null
+  selectedStatementId.value=null
+  importDialogVisible.value=false
+  bankEntryDialogVisible.value=false
+  importBinding=null
+  entryBinding=null
+  refreshBankAccounts()
+}, {immediate:true})
+watch([selectedBankId, period], () => {
+  reconciliationResource.invalidate()
+  selectedStatementId.value=null
+  loadReconciliation()
+})
+watch(selectedStatementId, () => {
+  if (selectedStatementId.value !== null) loadReconciliation()
+})
 </script>
 
 <style scoped>

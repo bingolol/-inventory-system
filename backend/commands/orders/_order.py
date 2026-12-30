@@ -10,6 +10,12 @@ from decimal import Decimal
 from typing import Any, List, Optional
 
 from commands.base import Command, CommandHandler, dispatch, register
+from commands.contract import CommandContract, IdempotencyDecl, ValidationCheck
+from commands.confirmation import ConfirmationDecl
+from ._return_request import return_request_identity, read_return_replay, validate_return_request, record_return_request
+from ._return_impact import RETURN_IMPACT
+from ._invoice_order_impact import INVOICE_ORDER_IMPACT,validate_invoice_order
+from ._lifecycle_impact import CANCEL_IMPACT, DRAFT_IMPACT, CONFIRM_IMPACT, validate_cancel, validate_draft, validate_confirm, _no_audit
 from crud.orders import get_purchase_order, get_sale_order
 from enums import OrderCancelCashHandling, OrderStatus, ORDER_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
@@ -47,6 +53,7 @@ def _order_business_date(cmd, db):
     """订单取消/恢复/到期确认的实际入账日期：取原单业务日期（冲销与入账都记回原月）。"""
     if cmd.order_type not in ("sale", "purchase"):
         return None
+    if type(cmd).__name__=="CancelOrder" and cmd.reversal_date is not None:return cmd.reversal_date
     order, _ = _load_order(db, cmd.account_id, cmd.order_type, cmd.order_id)
     return order.sale_date_l1 if cmd.order_type == "sale" else order.purchase_date_l1
 
@@ -108,7 +115,10 @@ class CreateOrder(Command):
     total_price: Optional[Decimal] = None
     tax_amount: Optional[Decimal] = None
     items: List[dict]
-    auto_generated_from: Optional[str] = None  # 发票驱动路径标识，CreateOrderHandler 据此放行
+    auto_generated_from: Optional[str] = None  # 仅票号显示，不是授权
+    source_invoice_id: Optional[int] = None
+    input_tax_deducted: Optional[bool] = None
+    contract=CommandContract(impact=INVOICE_ORDER_IMPACT,validation=(ValidationCheck("实际同账原发票及真实父",validate_invoice_order),),audit=lambda cmd,db,result:())
 
 
 @register(CreateOrder)
@@ -120,7 +130,7 @@ class CreateOrderHandler(CommandHandler):
         # 销售/采购业务必须走 CreateInvoice(direction='out'/'in', sale_order_action='auto_create') 路径，
         # 由发票驱动自动生成订单，确保发票是唯一真相源、增值税口径与会计口径统一。
         # 仅允许发票驱动路径（auto_generated_from 非空）通过；直接 CreateOrder 抛错。
-        if not cmd.auto_generated_from:
+        if not cmd.auto_generated_from or not cmd.source_invoice_id:
             direction = 'out' if cmd.order_type == 'sale' else 'in'
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -142,7 +152,7 @@ class CreateOrderHandler(CommandHandler):
                 notes=cmd.notes, image_url=cmd.image_url,
                 payment_status=cmd.payment_status,
                 deduct_inventory=cmd.deduct_inventory,
-                auto_generated_from=cmd.auto_generated_from,
+                auto_generated_from=cmd.auto_generated_from,source_invoice_id=cmd.source_invoice_id,
             )
         elif cmd.order_type == "purchase":
             return OrderLifecycle.create_purchase_order(
@@ -152,7 +162,8 @@ class CreateOrderHandler(CommandHandler):
                 tax_amount=cmd.tax_amount, payment_method=cmd.payment_method,
                 inventory_account_code=cmd.inventory_account_code or None,
                 notes=cmd.notes, image_url=cmd.image_url,
-                auto_generated_from=cmd.auto_generated_from,
+                auto_generated_from=cmd.auto_generated_from,source_invoice_id=cmd.source_invoice_id,
+                input_tax_deducted=cmd.input_tax_deducted,
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -171,6 +182,14 @@ class CancelOrder(Command):
     order_id: int = 0
     # 关联有效收付款的处理口径（#476 / BR-6）：不传=默认拒绝；refund=已确认实际退款，取消同时逐笔冲销
     cash_handling: Optional[str] = None
+    reversal_date: Optional[datetime] = None  # 仅真实红票反向父能指定红票实际记账日
+    red_invoice_id: Optional[int] = None
+
+    contract = CommandContract(
+        validation=(ValidationCheck("真实原订单、退款确认及原影响期", validate_cancel),),
+        audit=_no_audit, impact=CANCEL_IMPACT,
+        confirmation=ConfirmationDecl(summary="{approval_summary}"),
+    )
 
     @property
     def cash_handling_label(self) -> str:
@@ -187,12 +206,12 @@ class CancelOrderHandler(CommandHandler):
         if cmd.order_type == "sale":
             return OrderLifecycle.cancel_or_delete_sale_order(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
-                order_id=cmd.order_id, delete=False, cash_handling=cmd.cash_handling,
+                order_id=cmd.order_id, delete=False, cash_handling=cmd.cash_handling,reversal_date=cmd.reversal_date,
             )
         elif cmd.order_type == "purchase":
             return OrderLifecycle.cancel_or_delete_purchase_order(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
-                order_id=cmd.order_id, delete=False, cash_handling=cmd.cash_handling,
+                order_id=cmd.order_id, delete=False, cash_handling=cmd.cash_handling,reversal_date=cmd.reversal_date,
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -212,6 +231,17 @@ class ReturnOrder(Command):
     items: List[dict]
     red_invoice_id: Optional[int] = None
 
+    idempotency_key: str = ""
+    contract = CommandContract(
+        validation=(ValidationCheck("真实首次退货键、原单和实际日期", validate_return_request),),
+        idempotency=IdempotencyDecl(key="idempotency_key", source="同账原退货单持久稳定请求键及原不可变摘要"),
+        audit=record_return_request, impact=RETURN_IMPACT,
+        confirmation=ConfirmationDecl(summary="{approval_summary}"),
+    )
+
+    def replay_if_already_applied(self, db):
+        return read_return_replay(self,db)
+
     # 退货日期是字符串（YYYY-MM-DD），期间判据 _as_date 统一解析；
     # 空串解析失败闸门跳过，由退货流程自己的必填校验报 VALIDATION_ERROR
     business_date_field = "return_date"
@@ -222,18 +252,19 @@ class ReturnOrderHandler(CommandHandler):
     @reads(TaxpayerTypeHistory.taxpayer_type_l3)
     @reads(Product.track_inventory_l3)
     def handle(self, cmd: ReturnOrder, db: Any) -> Any:
+        request_identity = return_request_identity(cmd)
         if cmd.order_type == "sale":
             return _sale.return_sale_order(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id, return_date=cmd.return_date,
                 reason=cmd.reason, items=cmd.items,
-                red_invoice_id=cmd.red_invoice_id,
+                red_invoice_id=cmd.red_invoice_id, request_identity=request_identity,
             )
         elif cmd.order_type == "purchase":
             return _purchase.return_purchase_order(
                 db=db, account_id=cmd.account_id, operator=cmd.operator,
                 order_id=cmd.order_id, return_date=cmd.return_date,
-                reason=cmd.reason, items=cmd.items,
+                reason=cmd.reason, items=cmd.items, request_identity=request_identity,
             )
         else:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
@@ -246,6 +277,8 @@ class ReturnOrderHandler(CommandHandler):
 
 @dataclass
 class DeleteOrder(Command):
+    contract = CommandContract(impact=DRAFT_IMPACT,audit=_no_audit,
+        validation=(ValidationCheck("实际原草稿与可操作状态",validate_draft),))
     business_date_field = _order_business_date
     period_closed_action = "删除草稿"
     order_type: str
@@ -293,6 +326,8 @@ class DeleteOrderHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class UpdateOrderItems(Command):
+    contract = CommandContract(impact=DRAFT_IMPACT,audit=_no_audit,
+        validation=(ValidationCheck("实际原草稿与可操作状态",validate_draft),))
     business_date_field = _order_business_date
     period_closed_action = "修改订单明细"
     order_type: str
@@ -329,6 +364,10 @@ class UpdateOrderItemsHandler(CommandHandler):
                 value is not None for value in (cmd.supplier_id, cmd.payment_method, cmd.notes, cmd.total_price))):
             raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
                                 data={"status": order.status, "action": "删除时同时修改单据"})
+        if not cmd.items:
+            dispatch(CancelOrder(account_id=cmd.account_id,operator=cmd.operator,order_type=cmd.order_type,
+                                 order_id=cmd.order_id,cash_handling=cmd.cash_handling),db)
+            return None
         if cmd.order_type != "sale" or cmd.status != order.status:
             _guard_manual_status_write(order, cmd.status, db=db)
         if cmd.order_type == "sale":
@@ -355,6 +394,8 @@ class UpdateOrderItemsHandler(CommandHandler):
 
 @dataclass
 class UpdateOrderFields(Command):
+    contract = CommandContract(impact=DRAFT_IMPACT,audit=_no_audit,
+        validation=(ValidationCheck("实际原草稿与可操作状态",validate_draft),))
     business_date_field = _order_business_date
     period_closed_action = "修改订单状态"
     order_type: str
@@ -393,7 +434,8 @@ class UpdateOrderFieldsHandler(CommandHandler):
                 if has_fields:
                     from dataclasses import replace
                     dispatch(replace(cmd, status=None), db)
-                return OrderLifecycle.confirm_draft(db, cmd.account_id, cmd.operator, order, cmd.order_type)
+                return dispatch(ConfirmSuspendedOrder(account_id=cmd.account_id,operator=cmd.operator,
+                    order_type=cmd.order_type,order_id=cmd.order_id,expected_state=OrderStatus.PENDING),db)
             raise BusinessError(code=ErrorCode.ORDER_INVALID_STATE,
                                 data={"status": order.status, "action": "切换订单状态"})
         if cmd.order_type == "sale":
@@ -423,6 +465,8 @@ class UpdateOrderFieldsHandler(CommandHandler):
 
 @dataclass
 class RestoreOrder(Command):
+    contract = CommandContract(impact=DRAFT_IMPACT,audit=_no_audit,
+        validation=(ValidationCheck("实际原草稿与可操作状态",validate_draft),))
     business_date_field = _order_business_date
     period_closed_action = "恢复订单"
     order_type: str
@@ -442,16 +486,22 @@ class RestoreOrderHandler(CommandHandler):
 
 @dataclass
 class ConfirmSuspendedOrder(Command):
+    contract = CommandContract(impact=CONFIRM_IMPACT,audit=_no_audit,
+        validation=(ValidationCheck("原单状态、日期与真实发票来源",validate_confirm),))
     business_date_field = _order_business_date
     period_closed_action = "确认挂起订单"
     order_type: str
     order_id: int = 0
+    expected_state: str = OrderStatus.SUSPENDED
 
 
 @register(ConfirmSuspendedOrder)
 class ConfirmSuspendedOrderHandler(CommandHandler):
     @reads(Product.track_inventory_l3)
     def handle(self, cmd: ConfirmSuspendedOrder, db: Any) -> Any:
+        if cmd.expected_state == OrderStatus.PENDING:
+            order,_=_load_order(db,cmd.account_id,cmd.order_type,cmd.order_id)
+            return OrderLifecycle.confirm_draft(db,cmd.account_id,cmd.operator,order,cmd.order_type)
         return OrderLifecycle.confirm_suspended_order(
             db=db, account_id=cmd.account_id, operator=cmd.operator,
             order_id=cmd.order_id, order_type=cmd.order_type,

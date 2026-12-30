@@ -6,7 +6,7 @@ from database import get_db
 from errors import BusinessError, ErrorCode
 from services import auth_audit
 from models import Account, User, UserAccount
-from services.finance_reads import ensure_ledger_id as get_or_create_ledger_id
+from finance_integration import initialize_bootstrap_ledger
 from schemas.user import BootstrapInitRequest
 from services.taxpayer_history import (INITIAL_IDENTITY_BASELINE_DATE,
                                        record_initial_history,
@@ -25,6 +25,8 @@ def bootstrap_init(body: BootstrapInitRequest, request: Request,
     """
     # 只允许在“既无用户也无账本”的空库调用。B2 之后若只判断账本，
     # 已有用户的库仍能从这里再建一个 admin，等于绕过注册的后门。
+    from uow import begin_immediate
+    begin_immediate(db)
     has_user = db.query(User.id).first() is not None
     has_account = db.query(Account.id).first() is not None
     if has_user or has_account:
@@ -41,7 +43,7 @@ def bootstrap_init(body: BootstrapInitRequest, request: Request,
     record_initial_history(db, account, account.taxpayer_type_l3,
                            effective_date=INITIAL_IDENTITY_BASELINE_DATE)
 
-    get_or_create_ledger_id(db, account.id)
+    initialize_bootstrap_ledger(db, account.id)
 
     salt = secrets.token_hex(16)
     initial_password = secrets.token_urlsafe(12)

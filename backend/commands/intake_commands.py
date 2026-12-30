@@ -11,7 +11,7 @@ from typing import Any, List, Optional
 
 import models
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
-from crud.base import log_op
+from commands.impact_intake_evidence import audited_intake, intake_evidence_contract
 from crud.intake import invoice_order_status, matching_numbers
 from enums import INVOICE_DIRECTION_VALUES, INVOICE_TYPE_VALUES, IntakeSource, IntakeStatus, PaymentMethod
 from errors import BusinessError, ErrorCode, invoice_input_error
@@ -228,6 +228,7 @@ def _apply_changes(intake: models.InvoiceIntake, changes: dict) -> None:
 
 @dataclass
 class ExtractInvoiceIntake(Command):
+    contract = intake_evidence_contract()
     business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     intake_id: int = 0
 
@@ -239,15 +240,34 @@ class ExtractInvoiceIntakeHandler(CommandHandler):
         intake = _load_intake(db, cmd.account_id, cmd.intake_id)
         if not intake.file_path:
             raise BusinessError(code=ErrorCode.INTAKE_ORIGINAL_REQUIRED, data={'intake_id': intake.id})
-        result = extract_invoice_text(intake.file_path)
+        from services.attachments import read_intake_original
+        result = extract_invoice_text(str(read_intake_original(db, intake)))
         if intake.extraction is None:
             intake.extraction = models.InvoiceIntakeExtraction(result=result)
         else:
             intake.extraction.result = result
         db.flush()
-        log_op(db, cmd.account_id, 'extract', 'invoice_intake', intake.id,
-               '本机提取资料候选：' + result['status'], operator=cmd.operator)
-        return intake
+        return audited_intake(intake, "extract", intake.id, "本机提取资料候选：" + result["status"])
+
+
+def register_uploaded_original(db, account_id, operator, original):
+    """明确锁住实际账户，再查重、保存原件与提取草稿；提交点归实际 HTTP/MCP 入口。"""
+    from commands.base import dispatch
+    from crud.intake import find_by_file_sha
+    from ledger_authority import require_authorized_ledger
+    from uow import command_batch_scope
+
+    scope = require_authorized_ledger(db, account_id=account_id, write=True)
+    existing = find_by_file_sha(db, account_id, original.digest)
+    if existing is not None:
+        return existing, True
+    file_path = original.store(scope)
+    with command_batch_scope(db):
+        draft = dispatch(CreateInvoiceIntake(account_id=account_id, operator=operator,
+            source=IntakeSource.UPLOAD, original_filename=original.filename, file_path=file_path,
+            file_sha256=original.digest, changes={}), db)
+        dispatch(ExtractInvoiceIntake(account_id=account_id, operator=operator, intake_id=draft.id), db)
+    return draft, False
 
 
 # ═══════════════════════════════════════════════════════════
@@ -256,6 +276,7 @@ class ExtractInvoiceIntakeHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class CreateInvoiceIntake(Command):
+    contract = intake_evidence_contract()
     business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     source: str
     file_path: Optional[str] = None
@@ -267,9 +288,6 @@ class CreateInvoiceIntake(Command):
 @register(CreateInvoiceIntake)
 class CreateInvoiceIntakeHandler(CommandHandler):
     def handle(self, cmd: CreateInvoiceIntake, db: Any) -> models.InvoiceIntake:
-        if cmd.source not in (IntakeSource.UPLOAD, IntakeSource.ASSISTANT, IntakeSource.MANUAL):
-            raise invoice_input_error('source', '未知收件来源', value=cmd.source)
-
         # 同一票号再次登记：数据一致则复用已有收件，字段冲突则明确报错
         incoming_no = _clean_text(cmd.changes.get("invoice_no"))
         if incoming_no:
@@ -300,12 +318,8 @@ class CreateInvoiceIntakeHandler(CommandHandler):
         _resolve_invoice_no(db, cmd.account_id, intake)
         db.flush()
 
-        log_op(
-            db, cmd.account_id, "create", "invoice_intake", intake.id,
-            f"登记资料收件: {intake.original_filename or intake.invoice_no or intake.id}",
-            operator=cmd.operator,
-        )
-        return intake
+        return audited_intake(intake, "create", intake.id,
+                              f"登记资料收件: {intake.original_filename or intake.invoice_no or intake.id}")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -314,6 +328,7 @@ class CreateInvoiceIntakeHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class UpdateInvoiceIntake(Command):
+    contract = intake_evidence_contract()
     business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     intake_id: int = 0
     changes: dict
@@ -335,12 +350,7 @@ class UpdateInvoiceIntakeHandler(CommandHandler):
             _resolve_invoice_no(db, cmd.account_id, intake)
         db.flush()
 
-        log_op(
-            db, cmd.account_id, "update", "invoice_intake", intake.id,
-            f"补全资料收件: {intake.invoice_no or intake.id}",
-            operator=cmd.operator,
-        )
-        return intake
+        return audited_intake(intake, "update", intake.id, f"补全资料收件: {intake.invoice_no or intake.id}")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -349,6 +359,7 @@ class UpdateInvoiceIntakeHandler(CommandHandler):
 
 @dataclass
 class UpdateIntakeNotes(Command):
+    contract = intake_evidence_contract()
     business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     intake_id: int = 0
     notes: str = ""
@@ -378,16 +389,9 @@ class UpdateIntakeNotesHandler(CommandHandler):
         intake.notes = after
         db.flush()
 
-        log_op(
-            db, cmd.account_id, "update_notes", "invoice_intake", intake.id,
+        return audited_intake(intake, "update_notes", intake.id,
             "更正资料收件备注；原因：{}；更正前：{}；更正后：{}".format(
-                reason,
-                json.dumps(before, ensure_ascii=False),
-                json.dumps(after, ensure_ascii=False),
-            ),
-            operator=cmd.operator,
-        )
-        return intake
+                reason, json.dumps(before, ensure_ascii=False), json.dumps(after, ensure_ascii=False)))
 
 
 # ═══════════════════════════════════════════════════════════
@@ -396,6 +400,7 @@ class UpdateIntakeNotesHandler(CommandHandler):
 
 @dataclass(kw_only=True)
 class PostInvoiceIntake(Command):
+    contract = intake_evidence_contract()
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     intake_id: int = 0
     items: List[dict]
@@ -493,12 +498,8 @@ class PostInvoiceIntakeHandler(CommandHandler):
                 intake.status = IntakeStatus.LINKED
                 intake.invoice_id = existing_invoice.id
                 db.flush()
-                log_op(
-                    db, cmd.account_id, "link", "invoice_intake", intake.id,
-                    f"资料收件关联既有发票: {existing_invoice.invoice_no}",
-                    operator=cmd.operator,
-                )
-                return _post_result(db, cmd, intake, existing_invoice, already_posted=True)
+                result = _post_result(db, cmd, intake, existing_invoice, already_posted=True)
+                return audited_intake(result, "link", intake.id, f"资料收件关联既有发票: {existing_invoice.invoice_no}")
 
         missing = missing_posting_fields(intake, line_rates=bool(cmd.items))
         if missing:
@@ -508,47 +509,45 @@ class PostInvoiceIntakeHandler(CommandHandler):
                 action_data={'fields': missing},
             )
 
-        invoice = dispatch(
-            CreateInvoice(
-                account_id=cmd.account_id,
-                operator=cmd.operator,
-                invoice_no=intake.invoice_no,
-                direction=intake.direction,
-                invoice_type=intake.invoice_type,
-                tax_rate=intake.tax_rate,
-                amount_without_tax=intake.amount_without_tax,
-                tax_amount=intake.tax_amount,
-                amount_with_tax=intake.amount_with_tax,
-                counterparty_name=intake.counterparty_name,
-                seller_name=intake.seller_name or "",
-                buyer_name=intake.buyer_name or "",
-                issue_date=intake.issue_date,
-                business_date=intake.business_date,
-                pdf_path=intake.file_path,
-                notes=intake.notes or "",
-                items=cmd.items,
-                sale_order_action=cmd.sale_order_action,
-                purchase_order_action=cmd.purchase_order_action,
-                related_order_id=cmd.related_order_id,
-                payment_method=cmd.payment_method,
-                purpose=cmd.purpose,
-                advancer_name=cmd.advancer_name,
-                advance_date=cmd.advance_date,
-                # 认证状态由票面种类推导：专票待认证、普票不适用（与资料收件执行路径同判据）
-                certification_status=('pending' if intake.invoice_type == 'special' else 'n_a')),
-            db,
-        )
+        from services.attachments import intake_invoice_original
+        with intake_invoice_original(db, intake):
+            invoice = dispatch(
+                CreateInvoice(
+                    account_id=cmd.account_id,
+                    operator=cmd.operator,
+                    invoice_no=intake.invoice_no,
+                    direction=intake.direction,
+                    invoice_type=intake.invoice_type,
+                    tax_rate=intake.tax_rate,
+                    amount_without_tax=intake.amount_without_tax,
+                    tax_amount=intake.tax_amount,
+                    amount_with_tax=intake.amount_with_tax,
+                    counterparty_name=intake.counterparty_name,
+                    seller_name=intake.seller_name or "",
+                    buyer_name=intake.buyer_name or "",
+                    issue_date=intake.issue_date,
+                    business_date=intake.business_date,
+                    pdf_path=intake.file_path,
+                    notes=intake.notes or "",
+                    items=cmd.items,
+                    sale_order_action=cmd.sale_order_action,
+                    purchase_order_action=cmd.purchase_order_action,
+                    related_order_id=cmd.related_order_id,
+                    payment_method=cmd.payment_method,
+                    purpose=cmd.purpose,
+                    advancer_name=cmd.advancer_name,
+                    advance_date=cmd.advance_date,
+                    # 认证状态由票面种类推导：专票待认证、普票不适用（与资料收件执行路径同判据）
+                    certification_status=('pending' if intake.invoice_type == 'special' else 'n_a')),
+                db,
+            )
 
         intake.status = IntakeStatus.POSTED
         intake.invoice_id = invoice.id
         db.flush()
 
-        log_op(
-            db, cmd.account_id, "post", "invoice_intake", intake.id,
-            f"资料收件正式入账: {invoice.invoice_no}",
-            operator=cmd.operator,
-        )
-        return _post_result(db, cmd, intake, invoice, already_posted=False)
+        result = _post_result(db, cmd, intake, invoice, already_posted=False)
+        return audited_intake(result, "post", intake.id, f"资料收件正式入账: {invoice.invoice_no}")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -557,6 +556,7 @@ class PostInvoiceIntakeHandler(CommandHandler):
 
 @dataclass
 class DeleteInvoiceIntake(Command):
+    contract = intake_evidence_contract()
     business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     intake_id: int = 0
 
@@ -572,10 +572,12 @@ class DeleteInvoiceIntakeHandler(CommandHandler):
                 data={"intake_id": intake.id, "status": intake.status},
             )
         file_path = intake.file_path
-        removed_facts = db.query(models.IntakeBusiness).filter_by(intake_id=intake.id).delete()
+        facts = db.query(models.IntakeBusiness).filter_by(intake_id=intake.id).one_or_none()
+        removed_facts = int(facts is not None)
+        if facts is not None:
+            db.delete(facts)
         db.delete(intake)
         db.flush()
-        log_op(db, cmd.account_id, 'delete', 'invoice_intake', cmd.intake_id,
-               f'删除未入账资料收件: {intake.invoice_no or cmd.intake_id}（含事实草稿{removed_facts}条）',
-               operator=cmd.operator)
-        return {'intake_id': cmd.intake_id, 'removed_facts': removed_facts, 'file_path': file_path}
+        result = {'intake_id': cmd.intake_id, 'removed_facts': removed_facts, 'file_path': file_path}
+        return audited_intake(result, "delete", cmd.intake_id,
+            f"删除未入账资料收件: {intake.invoice_no or cmd.intake_id}（含事实草稿{removed_facts}条）")

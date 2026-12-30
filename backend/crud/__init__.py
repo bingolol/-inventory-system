@@ -9,7 +9,7 @@
 
 from .base import (
     log_op,
-    list_accounts, get_account, create_account, delete_account,
+    list_accounts, get_account, create_account, validate_empty_account_retirement,
 )
 from .products import (
     list_products, get_product,
@@ -49,7 +49,7 @@ from .reports import get_overview, get_purchase_report, get_sale_report, get_tre
 __all__ = [
     # base
     "log_op",
-    "list_accounts", "get_account", "create_account", "delete_account",
+    "list_accounts", "get_account", "create_account", "validate_empty_account_retirement",
     # products
     "list_products", "get_product",
     "list_inventory", "get_stock_alerts",

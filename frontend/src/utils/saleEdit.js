@@ -1,4 +1,4 @@
-// 保存备注或附件时不发送明细，避免触发重新出库和记账。
+// 保存备注时不发送明细；附件只通过独立关联接口办理，不能借编辑单据写入。
 export function saleEditFields(row) {
   const items = row.items.map(item => ({
     product_id: item.product_id,
@@ -11,7 +11,6 @@ export function saleEditFields(row) {
     items,
     customer_name: row.customer_name ?? '',
     notes: row.notes ?? '',
-    image_url: row.image_url ?? '',
     tax_rate: null,
   }
   return {
@@ -26,7 +25,7 @@ export function saleEditFields(row) {
 export function saleEditPatch(form) {
   const { original, items } = form
   const patch = {}
-  for (const key of ['notes', 'image_url']) {
+  for (const key of ['notes']) {
     if (form[key] !== original[key]) patch[key] = form[key]
   }
   if (form.lockReason) return patch

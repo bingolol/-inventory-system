@@ -2,8 +2,9 @@ import { computed, ref } from 'vue'
 import { usePagination } from './usePagination'
 import { handleError } from '../utils/errorHandler'
 import { formatMoney } from '../utils/format'
-import { createReadResource, decodePage, readStateText } from './readResource'
-import { useAccountStore } from '../stores/account'
+import { decodePage, readStateText } from './readResource'
+import {httpReadResource} from './readAdapters'
+import {createLedgerScope} from '../utils/ledgerScope'
 
 /**
  * 通用列表数据加载 composable（全站列表页统一入口）
@@ -48,7 +49,7 @@ export function useList(config) {
     emptyText = '暂无数据'
   } = config
 
-  const accountStore = useAccountStore()
+  const authority=createLedgerScope()
   const filters = ref({ ...defaultFilters })
 
   const pagination = usePagination({
@@ -70,9 +71,9 @@ export function useList(config) {
 
   // 列表是取数资源：解码交给 decodePage（items 必须是数组），
   // 调用方的 transform 只做字段归一，不再自己兜 `|| []` / `|| 0`。
-  const resource = createReadResource({
-    key: () => `${accountStore.currentAccountId}|${JSON.stringify(requestParams())}`,
-    load: () => api[method](requestParams()),
+  const resource = httpReadResource({
+    key: () => JSON.stringify(requestParams()),
+    request: scope => api[method](requestParams(),scope),
     decode: (raw) => {
       const page = decodePage(raw, { label: '列表' })
       const normalized = transform ? transform(raw) : {}
@@ -98,21 +99,26 @@ export function useList(config) {
   }
 
   async function loadData() {
-    await resource.reload()
+    const current=await resource.reload()
+    if(!current&&resource.status.value!=='error')return false
     syncPagination()
     if (resource.status.value === 'error') {
       if (onError) onError(resource.error.value)
       else handleError(resource.error.value, { defaultMsg: '加载失败' })
     }
+    return current&&resource.status.value==='success'
   }
 
   async function exportData(format) {
     if (!exportType) return
+    const snapshot=authority.capture(),params=buildBodyParams()
+    if(!snapshot.verified)return
     try {
       const { default: exportApi } = await import('../api/export')
-      await exportApi.exportFile(exportType, format, buildBodyParams())
+      if(!authority.same(snapshot))return
+      await exportApi.exportFile(exportType, format, params,snapshot)
     } catch (e) {
-      handleError(e, { defaultMsg: '导出失败' })
+      if(authority.same(snapshot))handleError(e, { defaultMsg: '导出失败' })
     }
   }
 

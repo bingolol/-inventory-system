@@ -1,15 +1,15 @@
 from utils.dataclass_compat import dataclass
-from typing import Any
-
-import models
+from typing import Any, Optional
+from datetime import date
+from decimal import Decimal
 
 from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
-from .contract import CommandContract, ValidationCheck
+from .contract import AuditRecord, CommandContract, ValidationCheck
+from .impact_create_account import CREATE_ACCOUNT_IMPACT
 from enums import URBAN_TAX_RATE_TIER_VALUES
 from errors import BusinessError, ErrorCode
-from finance_integration import get_or_create_ledger_id
+from finance_integration import initialize_new_ledger
 from lineage import writes
-from services.taxpayer_history import record_initial_history
 from models import Account
 
 
@@ -33,15 +33,18 @@ class CreateAccount(Command):
     code: str = ""
     taxpayer_type: str
     urban_tax_rate_tier: str = ""
+    initial_effective_date: Optional[date] = None
+    income_tax_method: Optional[str] = None
+    vat_filing_cycle: Optional[str] = None
+    employee_count: Optional[int] = None
+    total_assets: Optional[Decimal] = None
 
     contract = CommandContract(
         validation=(
             ValidationCheck("urban_tax_rate_tier_legal", _require_urban_tax_rate_tier),
         ),
-        audit_waiver=(
-            "建账是账本自身的创建：此时还没有可挂审计的账本，OperationLog 的 "
-            "account_id 外键指向正在创建的这一行；身份事实由 taxpayer_history 的"
-            "初始记录承载。"),
+        audit=lambda cmd, db, result: (AuditRecord("create", "account", result.id, "明确创建新账套及标准零余额总账"),),
+        impact=CREATE_ACCOUNT_IMPACT,
     )
 
 
@@ -50,18 +53,12 @@ class CreateAccountHandler(CommandHandler):
     @writes(Account.taxpayer_type_l3)
     @writes(Account.urban_tax_rate_tier_l3)
     def handle(self, cmd: CreateAccount, db: Any) -> Any:
-        # 档次合法性由声明单的 urban_tax_rate_tier_legal 步骤把关
-        code = cmd.code
-        if not code:
-            import time
-            code = f"acc_{int(time.time() * 1000) % 1000000}"
-        account = models.Account(
-            name=cmd.name, type=cmd.type, code=code,
-            taxpayer_type_l3=cmd.taxpayer_type,
-            urban_tax_rate_tier_l3=cmd.urban_tax_rate_tier,
-        )
-        db.add(account)
-        db.flush()
-        get_or_create_ledger_id(db, account.id)
-        record_initial_history(db, account, cmd.taxpayer_type)
+        from crud.base import create_account
+        # Use the existing true input/identity creation exactly once. This
+        # explicit administrator command owns empty GL initialization.
+        account = create_account(db, name=cmd.name, type=cmd.type, code=cmd.code,
+            taxpayer_type=cmd.taxpayer_type, urban_tax_rate_tier=cmd.urban_tax_rate_tier,
+            initial_effective_date=cmd.initial_effective_date, income_tax_method=cmd.income_tax_method,
+            vat_filing_cycle=cmd.vat_filing_cycle, employee_count=cmd.employee_count, total_assets=cmd.total_assets)
+        initialize_new_ledger(db, account.id)
         return account

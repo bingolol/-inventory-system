@@ -11,6 +11,8 @@ from services.pre_commit_checks import build_affected, has_affected_objects
 
 
 def _guard(db, touched) -> None:
+    from commands.impact_runtime import validate_impact_frames
+    validate_impact_frames(db)
     if not touched:
         return
     affected = build_affected(db, touched)

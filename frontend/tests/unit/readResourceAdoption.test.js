@@ -12,6 +12,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import {fixtureLedger} from './ledgerScopeFixture'
 import { createRouter, createMemoryHistory } from 'vue-router'
 
 vi.mock('../../src/api/personalAdvances', () => ({
@@ -147,7 +148,7 @@ const stubs = {
 
 async function mountPage(component, route = '/') {
   const pinia = createPinia()
-  setActivePinia(pinia)
+  localStorage.clear();fixtureLedger(pinia)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:p(.*)*', component: { template: '<div />' } }],

@@ -16,9 +16,11 @@ from errors import BusinessError, ErrorCode
 from operation_result import EntityType
 from schemas.no_invoice_receipt import NoInvoiceSaleWithReceiptCreate
 from schemas.receipt import ReceiptCreate
-from uow import begin_immediate, unit_of_work
+from services.no_invoice_receipt_status import current_atomic_receipt_state
+from uow import begin_immediate, command_batch_scope, unit_of_work
 from utils.dataclass_compat import dataclass
 
+from ._impact import NO_INVOICE_PAIR_IMPACT
 from ._no_invoice_sale import (
     CreateNoInvoiceSale, _find_existing, _normalize_idempotency_key,
     _request_fingerprint, _require_customer, request_date_text,
@@ -51,7 +53,8 @@ def _record_request(cmd, db, result):
         detail="记录无票销售及公司全额收款原始请求摘要",
         business_source={
             "model": EntityType.SALE_ORDER.value, "kind": _KIND,
-            "fingerprint": _fingerprint(cmd.data), "original": result,
+            "fingerprint": _fingerprint(cmd.data),
+            "original": {key: value for key, value in result.items() if key != "current"},
         },
     ),)
 
@@ -180,6 +183,7 @@ class CreateNoInvoiceSaleWithReceipt(Command):
             source="同账本同键且销售、收款原始事实一致才返回同一张销售单及收款单",
         ),
         audit=_record_request,
+        impact=NO_INVOICE_PAIR_IMPACT,
         confirmation=ConfirmationDecl(
             summary="{approval_summary}",
             require_all_operators=True,
@@ -220,7 +224,9 @@ class CreateNoInvoiceSaleWithReceipt(Command):
         if len(sources) != 1 or sources[0].get("fingerprint") != _fingerprint(self.data):
             raise _bad(f"幂等键已对应销售单 #{order.id}，原整笔请求无法核对或事实不一致；请先核对原单，不要换键重录",
                        code=ErrorCode.DUPLICATE_ENTRY)
-        return {**sources[0]["original"], "idempotent_replay": True}
+        original = sources[0]["original"]
+        return {**original, "idempotent_replay": True,
+                "current": current_atomic_receipt_state(db, self.account_id, order, original)}
 
 
 @register(CreateNoInvoiceSaleWithReceipt)
@@ -255,12 +261,14 @@ def _post_pair(cmd, db):
         idempotency_key=key,
         description="无票销售全额到账",
     ), **scope), db)["data"]
-    return {
+    result = {
         "sale_id": sale["sale_id"], "order_no": sale["order_no"],
         "receipt_id": receipt["id"], "bank_transaction_id": receipt["bank_transaction_id"],
         "bank_account_id": data.bank_account_id, "amount": format(data.amount, ".2f"),
         "idempotent_replay": False,
     }
+    order = db.query(models.SaleOrder).filter_by(account_id=cmd.account_id, id=sale["sale_id"]).one()
+    return {**result, "current": current_atomic_receipt_state(db, cmd.account_id, order, result)}
 
 
 def preview_no_invoice_sale_with_receipt(cmd, db):
@@ -274,11 +282,12 @@ def preview_no_invoice_sale_with_receipt(cmd, db):
             return replay
         _assert_period_open(cmd, db)
         _validate(cmd, db)
-        with db.begin_nested() as trial:
-            try:
-                _post_pair(cmd, db)
-            finally:
-                trial.rollback()
+        with command_batch_scope(db):
+            with db.begin_nested() as trial:
+                try:
+                    _post_pair(cmd, db)
+                finally:
+                    trial.rollback()
         return {
             "status": "preview",
             "account_id": cmd.account_id,

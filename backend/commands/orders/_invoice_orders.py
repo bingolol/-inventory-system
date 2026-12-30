@@ -1,102 +1,58 @@
-"""发票自动生单 — 从 _invoice.py 拆分出来的独立模块
-
-职责：根据进项/销项发票自动生成采购单/销售单。
-避免 _invoice.py 同时承载"发票命令"与"订单生成"两种职责。
-"""
-
-from typing import Any, List
-
+"""Canonical actual invoice source to order; no name-guessing or direct writes."""
+from typing import Any,List
 import models
 from domain.purchase_purpose import resolve_inventory_account_code
-from schemas.order import PurchaseItemCreate, SaleItemCreate
-
-from ._lifecycle import OrderLifecycle
-
-
-def _auto_generate_sale_order(db: Any, account_id: int, operator: str,
-                              invoice: models.Invoice, items: List[dict],
-                              business_date: Any = None, confirmed_business=None) -> models.SaleOrder:
-    """根据销项发票自动生成销售单。
-
-    business_date 为确认后的实际销售日期；未提供时沿用开票日期（既有行为）。
-    """
-    # 客户按名称复用/新建：UI 侧（销售单/销售发票）在提交前已走重名确认（P2），
-    # 这里保留按名称兜底，供无 UI 的接口调用与历史导入使用，不再额外弹确认。
-    customer = db.query(models.Customer).filter(
-        models.Customer.account_id == account_id,
-        models.Customer.name == invoice.counterparty_name,
-    ).first()
-    if not customer and invoice.counterparty_name:
-        customer = models.Customer(
-            account_id=account_id, name=invoice.counterparty_name,
-            contact="", phone="",
-        )
-        db.add(customer)
-        db.flush()
-    customer_id = customer.id if customer else None
-    if confirmed_business is not None:
-        customer_id = confirmed_business['partner_id']
-    order_items = [
-        SaleItemCreate(**{k: it[k] for k in ('product_id', 'quantity', 'unit_price', 'tax_rate') if k in it})
-        .to_orm_kwargs()
-        for it in items
-    ]
-    return OrderLifecycle.create_sale_order(
-        db=db, account_id=account_id, operator=operator,
-        items=order_items, sale_date=business_date or invoice.issue_date_l1,
-        customer_id=customer_id,
-        tax_amount=confirmed_business['tax_amount'] if confirmed_business else invoice.tax_amount_l1,
-        has_invoice=True,
-        notes=f"由发票 {invoice.invoice_no} 自动生成",
-        auto_generated_from=invoice.invoice_no,
-    )
+from schemas.order import PurchaseItemCreate,SaleItemCreate
+from errors import BusinessError,ErrorCode
+from commands.base import dispatch
 
 
-def _auto_generate_purchase_order(db: Any, account_id: int, operator: str,
-                                  invoice: models.Invoice, items: List[dict],
-                                  payment_method: str = "company",
-                                  business_date: Any = None, confirmed_business=None,
-                                  purpose: str = None) -> models.PurchaseOrder:
-    """根据进项发票自动生成采购单。
+def resolve_invoice_partner(db,account_id,direction,name,confirmed=None,partner_id=None):
+    model=models.Customer if direction=="out" else models.Supplier
+    chosen=confirmed.get("partner_id") if confirmed is not None else partner_id
+    if confirmed is not None and partner_id is not None and chosen!=partner_id:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"已确认业务和本次明确选择的往来方不同"})
+    query=db.query(model).filter_by(account_id=account_id)
+    if chosen:
+        row=query.filter_by(id=chosen).one_or_none()
+        if row is None:raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"明确选择的往来方不属于当前账本"})
+        if confirmed is None and (row.name or "").strip()!=(name or "").strip():
+            raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"所选实际往来方与票面交易对方不同，请核对真实业务关系"})
+        return row
+    matches=query.filter_by(name=(name or "").strip()).limit(2).all() if (name or "").strip() else []
+    if len(matches)!=1:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"发票自动建单须明确选择同账真实往来方；重名或新客户/供应商请先选择或正式建档，不按名称猜"})
+    return matches[0]
 
-    payment_method: company（公司采购，贷 2202）或 private_advance（个人垫付，贷 2241）。
-    business_date 为确认后的实际采购日期；未提供时沿用开票日期（既有行为）。
-    purpose: 用户确认的采购用途（materials→1403、resale→1405）；收件事实优先。
-    """
-    supplier_id = None
-    supplier = db.query(models.Supplier).filter(
-        models.Supplier.account_id == account_id,
-        models.Supplier.name == invoice.counterparty_name,
-    ).first()
-    if supplier:
-        supplier_id = supplier.id
-    if confirmed_business is not None:
-        supplier_id = confirmed_business['partner_id']
-    inventory_account_code = resolve_inventory_account_code(
-        confirmed_business['purpose'] if confirmed_business is not None else purpose
-    )
-    invoice_items = db.query(models.InvoiceItem).filter(
-        models.InvoiceItem.invoice_id == invoice.id,
-    ).order_by(models.InvoiceItem.id).all()
-    order_items = [
-        PurchaseItemCreate(
-            product_id=item.product_id,
-            quantity=item.quantity_l1,
-            unit_price=item.unit_price_l1,
-            tax_rate=item.tax_rate_l1,
-            tax_amount=item.tax_amount_l1,
-            amount_with_tax=item.amount_with_tax_l1,
-        ).to_orm_kwargs()
-        for item in invoice_items
-    ]
-    return OrderLifecycle.create_purchase_order(
-        db=db, account_id=account_id, operator=operator,
-        items=order_items, purchase_date=business_date or invoice.issue_date_l1,
-        supplier_id=supplier_id,
-        tax_amount=confirmed_business['tax_amount'] if confirmed_business else invoice.tax_amount_l1,
-        inventory_account_code=inventory_account_code,
-        input_tax_deducted=confirmed_business['input_tax_deducted'] if confirmed_business else None,
-        payment_method=payment_method,
-        notes=f"由发票 {invoice.invoice_no} 自动生成",
-        auto_generated_from=invoice.invoice_no,
-    )
+
+def _actual_date(business_date):
+    if business_date is None:raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"business_date","field_label":"实际业务发生日期，不从开票日期猜"})
+    return business_date
+
+
+def _auto_generate_sale_order(db:Any,account_id:int,operator:str,invoice:models.Invoice,items:List[dict],
+                              business_date:Any=None,confirmed_business=None,partner_id=None):
+    from ._order import CreateOrder
+    customer=resolve_invoice_partner(db,account_id,"out",invoice.counterparty_name,confirmed_business,partner_id)
+    order_items=[SaleItemCreate(**{k:it[k] for k in ("product_id","quantity","unit_price","tax_rate") if k in it}).to_orm_kwargs() for it in items]
+    return dispatch(CreateOrder(account_id=account_id,operator=operator,order_type="sale",customer_id=customer.id,
+        items=order_items,business_date=_actual_date(business_date),tax_amount=confirmed_business["tax_amount"] if confirmed_business else invoice.tax_amount_l1,
+        has_invoice=True,notes=f"由发票 {invoice.invoice_no} 自动生成",auto_generated_from=invoice.invoice_no,
+        source_invoice_id=invoice.id,deduct_inventory=True,payment_status="unpaid",payment_method="company"),db)
+
+
+def _auto_generate_purchase_order(db:Any,account_id:int,operator:str,invoice:models.Invoice,items:List[dict],
+    payment_method:str,business_date:Any=None,confirmed_business=None,purpose:str=None,partner_id=None):
+    from ._order import CreateOrder
+    supplier=resolve_invoice_partner(db,account_id,"in",invoice.counterparty_name,confirmed_business,partner_id)
+    actual_purpose=confirmed_business["purpose"] if confirmed_business is not None else purpose
+    if not actual_purpose:raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"purpose","field_label":"采购实际用途，材料/转售商品"})
+    code=resolve_inventory_account_code(actual_purpose)
+    lines=db.query(models.InvoiceItem).filter_by(invoice_id=invoice.id).order_by(models.InvoiceItem.id).all()
+    order_items=[PurchaseItemCreate(product_id=i.product_id,quantity=i.quantity_l1,unit_price=i.unit_price_l1,tax_rate=i.tax_rate_l1,
+        tax_amount=i.tax_amount_l1,amount_with_tax=i.amount_with_tax_l1).to_orm_kwargs() for i in lines]
+    return dispatch(CreateOrder(account_id=account_id,operator=operator,order_type="purchase",supplier_id=supplier.id,
+        items=order_items,business_date=_actual_date(business_date),tax_amount=confirmed_business["tax_amount"] if confirmed_business else invoice.tax_amount_l1,
+        inventory_account_code=code,input_tax_deducted=confirmed_business["input_tax_deducted"] if confirmed_business else None,
+        payment_method=payment_method,payment_status="unpaid",has_invoice=True,deduct_inventory=True,
+        notes=f"由发票 {invoice.invoice_no} 自动生成",auto_generated_from=invoice.invoice_no,source_invoice_id=invoice.id),db)

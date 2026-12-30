@@ -169,16 +169,17 @@ def invoice_red_summary(db: Session, invoice) -> dict:
     }
 
 
-def red_covers_original(db: Session, original_invoice) -> bool:
+def red_covers_original(db: Session, original_invoice, *, include_unbooked_id=None) -> bool:
     """累计红冲是否覆盖原票全部行；无行明细的旧票按整票累计口径判断。"""
     original_items = list(original_invoice.items)
-    if not original_items:
-        return True
+    from sqlalchemy import or_
+    booked=models.Invoice.booked_date_l1.isnot(None)
+    if include_unbooked_id is not None:booked=or_(booked,models.Invoice.id==include_unbooked_id)
     reds = db.query(models.Invoice).filter(
         models.Invoice.account_id == original_invoice.account_id,
         models.Invoice.related_original_invoice_id == original_invoice.id,
         models.Invoice.is_red_invoice == True,
-        models.Invoice.booked_date_l1.isnot(None),
+        booked,
     ).all()
     totals = {}
     item_count = 0

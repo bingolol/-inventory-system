@@ -1,7 +1,8 @@
 import api from './index'
-export const getReceipts = (params) => api.get('/receipts', { params })
-export const createReceipt = (data) => api.post('/receipts', data)
-export const reverseReceipt = (id) => api.post(`/receipts/${id}/reverse`)
+export const getReceipts = (params, scope) => api.get('/receipts', { ...scope,params })
+export const getReceipt = (id) => api.get('/receipts/' + id)
+export const createReceipt = (data, scope) => api.post('/receipts', data, scope)
+export const reverseReceipt = (id, scope) => api.post(`/receipts/${id}/reverse`, null, scope)
 export default {
-  getReceipts, createReceipt, reverseReceipt,
+  getReceipts, getReceipt, createReceipt, reverseReceipt,
 }

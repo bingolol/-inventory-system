@@ -76,22 +76,28 @@ class FinanceEngine:
     def _purchase_invoice(self, order):
         """查找采购单对应的进项发票（票种与税额的真相源）"""
         from enums import InvoiceDirection
+        if order.source_invoice_id is not None:
+            invoice=self.db.query(models.Invoice).filter_by(account_id=self.account_id,id=order.source_invoice_id,
+                direction=InvoiceDirection.IN,is_red_invoice=False,is_reversed=False).one_or_none()
+            if invoice is None or invoice.invoice_no!=order.auto_generated_from or (
+                    invoice.related_order_id is not None and (invoice.related_order_type!=EntityType.PURCHASE_ORDER.value or invoice.related_order_id!=order.id)):
+                raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"采购实际初始发票与原单关系不一致"})
+            return invoice
+        # Legacy exact inverse relation may prove the original; same-number rows
+        # without this relation cannot establish the original accounting source.
+        query=self.db.query(models.Invoice).filter_by(account_id=self.account_id,
+                related_order_type=EntityType.PURCHASE_ORDER.value,related_order_id=order.id,
+                direction=InvoiceDirection.IN,is_red_invoice=False,is_reversed=False)
         if order.auto_generated_from:
-            found = self.db.query(models.Invoice).filter(
-                models.Invoice.account_id == self.account_id,
-                models.Invoice.invoice_no == order.auto_generated_from,
-                models.Invoice.is_reversed == False,
-            ).first()
-            if found:
-                return found
-        return self.db.query(models.Invoice).filter(
-            models.Invoice.account_id == self.account_id,
-            models.Invoice.related_order_type == EntityType.PURCHASE_ORDER.value,
-            models.Invoice.related_order_id == order.id,
-            models.Invoice.direction == InvoiceDirection.IN,
-            models.Invoice.is_red_invoice == False,
-            models.Invoice.is_reversed == False,
-        ).order_by(models.Invoice.id).first()
+            rows=query.filter_by(invoice_no=order.auto_generated_from).all()
+            if len(rows)!=1:raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"source_invoice_id","field_label":"旧采购实际唯一原发票关系"})
+            return rows[0]
+        # The original no-invoice purchase fact was explicitly without deductible
+        # input VAT; later supplementary invoice has its own correction contract.
+        if order.source_type=="no_invoice":return None
+        rows=query.all()
+        if len(rows)>1:raise BusinessError(ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"旧采购原发票归属不唯一"})
+        return rows[0] if rows else None
 
     def input_vat_deductible(self, order, config=None) -> bool:
         """进项税是否可抵扣（决定借 222102 还是并入存货成本）
@@ -212,7 +218,7 @@ class FinanceEngine:
             )
         return costs
 
-    def record_purchase(self, order, *, force=False):
+    def purchase_journal_source(self, order):
         if not order or not order.items:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -282,7 +288,10 @@ class FinanceEngine:
             "payment_method": order.payment_method,
             "inventory_account_code": inventory_account_code,
         }
-        return post_journal(self.db, self.account_id, EntityType.PURCHASE_ORDER, source, force=force)
+        return source
+
+    def record_purchase(self, order, *, force=False):
+        return post_journal(self.db,self.account_id,EntityType.PURCHASE_ORDER,self.purchase_journal_source(order),force=force)
 
     def record_sale(self, order, *, force=False):
         if not order or not order.items:
@@ -340,10 +349,10 @@ class FinanceEngine:
             )
         return order
 
-    def reverse_purchase(self, order_id: int, *, force=False):
+    def reverse_purchase(self, order_id: int, *, force=False,reversal_date=None):
         self._resolve_order(order_id, models.PurchaseOrder)
-        return reverse_journal(self.db, self.account_id, EntityType.PURCHASE_ORDER, order_id, force=force)
+        return reverse_journal(self.db, self.account_id, EntityType.PURCHASE_ORDER, order_id, force=force,reversal_date=reversal_date)
 
-    def reverse_sale(self, order_id: int, *, force=False):
+    def reverse_sale(self, order_id: int, *, force=False,reversal_date=None):
         self._resolve_order(order_id, models.SaleOrder)
-        return reverse_journal(self.db, self.account_id, EntityType.SALE_ORDER, order_id, force=force)
+        return reverse_journal(self.db, self.account_id, EntityType.SALE_ORDER, order_id, force=force,reversal_date=reversal_date)

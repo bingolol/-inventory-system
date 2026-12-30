@@ -1402,6 +1402,16 @@ ENUM_LABELS = {
 }
 
 
+INVENTORY_DISPOSITIONS_BY_DIRECTION = {
+    "gain":("gain",),
+    "loss":("management","compensation","abnormal"),
+}
+INVENTORY_DISPOSITION_LABELS={"gain":"盘盈转销","management":"管理责任/正常损耗",
+    "compensation":"责任人或保险赔偿","abnormal":"非常损失"}
+ENUM_LABELS["inventory_disposition"]=INVENTORY_DISPOSITION_LABELS
+ENUM_LABELS["gain_account_code"]={entry[0]:entry[1] for entry in CHART_OF_ACCOUNTS if entry[0] in GAIN_ACCOUNT_CODES}
+ENUM_LABELS["gain_account_codes"]=ENUM_LABELS["gain_account_code"]
+
 # ── 枚举导出映射（供 /api/enums 使用）──
 ALL_ENUMS = {
     "expense_categories": EXPENSE_CATEGORIES,
@@ -1454,6 +1464,7 @@ ALL_ENUMS = {
     "invoice_link_order_types": INVOICE_LINK_ORDER_TYPE_VALUES,
     "order_action": ORDER_ACTION_VALUES,
     "gain_account_codes": GAIN_ACCOUNT_CODES,
+    "inventory_dispositions_by_direction":INVENTORY_DISPOSITIONS_BY_DIRECTION,
     "inventory_account_codes": INVENTORY_ACCOUNT_CODES,
     # 现金流水的对方科目：全账套科目（分类按它派生，前端下拉同源）
     "cash_flow_counter_accounts": tuple(entry[0] for entry in CHART_OF_ACCOUNTS),

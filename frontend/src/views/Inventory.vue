@@ -4,6 +4,7 @@
       <template #header>
         <PageHeader title="库存管理" description="先找到商品并比较当前库存和预警线；实际数量有差异，再进入这一项盘点。" >
           <template #actions>
+            <el-button @click="openPending">待核盘点原次</el-button>
             <el-dropdown>
               <el-button><el-icon><Download /></el-icon> 导出</el-button>
               <template #dropdown>
@@ -56,7 +57,7 @@
           <template #default="{ row }"><span class="money">¥{{ formatMoney(row.sale_price) }}</span></template>
         </el-table-column>
         <el-table-column label="库存价值" min-width="120" align="right">
-          <template #default="{ row }"><span class="money">¥{{ formatMoney(row.total_value ?? 0) }}</span></template>
+          <template #default="{ row }"><span class="money">¥{{ row.total_value==null?'待核':formatMoney(row.total_value) }}</span></template>
         </el-table-column>
         <el-table-column label="操作" width="100" fixed="right">
           <template #default="{ row }">
@@ -69,54 +70,18 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="adjustVisible" title="库存盘点调整" width="450px" destroy-on-close>
-      <FlowGuidance data-testid="stock-ledger-count-next" title="核对这件商品的实际库存总数" check>
-        填盘点后的数量，不填增减差额。数量差异和原因要同时清楚，确认前不要把盘点当成出入库单。
-      </FlowGuidance>
-      <el-form :model="adjustForm" label-width="80px">
-        <el-form-item label="商品">
-          <span style="font-weight:600;">{{ adjustForm.product_name }}</span>
-        </el-form-item>
-        <el-form-item label="当前库存">
-          <span :class="{ 'negative-stock': adjustForm.current_quantity < 0 }">{{ adjustForm.current_quantity }}</span>
-        </el-form-item>
-        <el-form-item label="新库存量" required>
-          <el-input-number v-model="adjustForm.quantity" style="width:100%" />
-        </el-form-item>
-        <el-form-item label="调整原因" required>
-          <el-input v-model="adjustForm.reason" type="textarea" :rows="2" placeholder="请填写调整原因，如：盘盈、盘亏、损坏、过期、丢失、纠错等" />
-        </el-form-item>
-        <el-alert v-if="adjustForm.quantity < 0" title="注意：将产生负库存" type="warning" :closable="false" show-icon style="margin-top:8px" />
-      </el-form>
-      <template #footer>
-        <p v-if="desktopVisuals" class="page-action-hint">把实物数量和调整原因核对清楚。最终确认后才改变库存。</p>
-        <el-button @click="adjustVisible = false">取消</el-button>
-        <el-popconfirm
-          :title="stockCountDecision(adjustForm)"
-          :width="308"
-          popper-class="decision-review-popper"
-          confirm-button-text="确认盘点"
-          cancel-button-text="继续核对"
-          @confirm="handleAdjust"
-        >
-          <template #reference>
-            <el-button type="primary" :disabled="!adjustForm.reason || adjustForm.quantity === adjustForm.current_quantity">确认调整</el-button>
-          </template>
-        </el-popconfirm>
-      </template>
-    </el-dialog>
+    <InventoryAdjustmentDialog v-model:visible="adjustVisible" :row="adjustRow" @saved="loadData"/>
   </div>
 </template>
 
 <script setup>
-import FlowGuidance from '../components/FlowGuidance.vue'
+import InventoryAdjustmentDialog from '../components/InventoryAdjustmentDialog.vue'
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download, Search } from '@element-plus/icons-vue'
 import productsApi from '../api/products'
 import exportApi from '../api/export'
 import { formatMoney } from '../utils/format'
-import { stockCountDecision } from '../utils/decisionCopy'
 import { handleError } from '../api/index'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCategories } from '../composables/useCategories'
@@ -126,9 +91,6 @@ import StatusTag from '../components/StatusTag.vue'
 import FilterBar from '../components/FilterBar.vue'
 import ReadFeedback from '../components/ReadFeedback.vue'
 import { RESOURCE_ERROR } from '../composables/readResource'
-import { useDesktopVisuals } from '../composables/useDesktopVisuals'
-
-const desktopVisuals = useDesktopVisuals()
 import ActionColumn from '../components/ActionColumn.vue'
 
 // 待办直达：/inventory-goods?tab=inventory&product=<id>，focusProductId 由
@@ -172,27 +134,10 @@ function productRowClass({ row }) {
 
 const { categories, loadCategories } = useCategories()
 const adjustVisible = ref(false)
-const adjustForm = ref({ product_id: null, product_name: '', current_quantity: 0, quantity: 0, reason: '' })
+const adjustRow=ref(null)
 
-const showAdjust = (row) => {
-  adjustForm.value = {
-    product_id: row.product_id,
-    product_name: row.product_name,
-    current_quantity: Number(row.quantity) || 0,
-    quantity: Number(row.quantity) || 0,
-    reason: ''
-  }
-  adjustVisible.value = true
-}
-
-const handleAdjust = async () => {
-  try {
-    await productsApi.adjustInventory(adjustForm.value.product_id, { quantity: adjustForm.value.quantity, reason: adjustForm.value.reason })
-    ElMessage.success('库存已调整')
-    adjustVisible.value = false
-    loadData()
-  } catch (e) { handleError(e, { defaultMsg: '调整失败，请检查输入数量是否正确' }) }
-}
+const showAdjust=(row)=>{adjustRow.value=row;adjustVisible.value=true}
+const openPending=()=>{adjustRow.value=null;adjustVisible.value=true}
 
 const exportData = async (format) => {
   try {

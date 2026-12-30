@@ -98,8 +98,25 @@ def ensure_period_unique(db: Session, account_id: int, caliber: str, year: int,
         )
 
 
+def require_unsealed_qualification_period(db,account_id,caliber,year,quarter):
+    """Use the same actual qualification caliber selector as monthly and filing engines."""
+    from datetime import date
+    from models_finance import IncomeTaxDeclaration
+    from policy.qualification import resolve_caliber_for_date
+    from services.accounting_periods import is_period_closed
+    period=f'{year}' if quarter is None else f'{year}-Q{quarter}'
+    # Any extant original filing snapshot is sealed evidence, even if a newer version exists.
+    if db.query(IncomeTaxDeclaration.id).filter_by(account_id=account_id,period=period).first():
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'该资格来源对应已有所得税申报，不能普通增删改历史依据；先另存真实证明并走正式更正。','period':period})
+    for month in range(1,13):
+        day=date(year,month,1)
+        if resolve_caliber_for_date(day)==(caliber,quarter) and is_period_closed(db,account_id,day):
+            raise BusinessError(code=ErrorCode.PERIOD_CLOSED,data={'period':day.strftime('%Y-%m'),'action':'普通改动历史小微资格依据','business_date':day.isoformat()})
+
+
 def create_qualification_fact(db: Session, account_id: int,
                               data: QualificationFactCreate) -> EntityQualificationFact:
+    require_unsealed_qualification_period(db,account_id,data.caliber,data.year,data.quarter)
     ensure_period_unique(db, account_id, data.caliber, data.year, data.quarter)
     row = EntityQualificationFact(
         account_id=account_id,
@@ -134,6 +151,8 @@ def create_qualification_fact(db: Session, account_id: int,
 def update_qualification_fact(db: Session, account_id: int, fact_id: int,
                               data: QualificationFactUpdate) -> EntityQualificationFact:
     row = get_qualification_fact(db, account_id, fact_id)
+    require_unsealed_qualification_period(db,account_id,row.caliber,row.year,row.quarter)
+    require_unsealed_qualification_period(db,account_id,data.caliber,data.year,data.quarter)
     ensure_period_unique(db, account_id, data.caliber, data.year, data.quarter,
                          exclude_id=fact_id)
     row.caliber = data.caliber
@@ -162,12 +181,8 @@ def update_qualification_fact(db: Session, account_id: int, fact_id: int,
 
 
 def delete_qualification_fact(db: Session, account_id: int, fact_id: int) -> int:
-    get_qualification_fact(db, account_id, fact_id)
-    deleted = db.query(EntityQualificationFact).filter(
-        EntityQualificationFact.account_id == account_id,
-        EntityQualificationFact.id == fact_id,
-    ).delete(synchronize_session="fetch")
-    if not deleted:
-        raise BusinessError(code=ErrorCode.QUALIFICATION_FACT_NOT_FOUND,
-                            data={"fact_id": fact_id})
+    row=get_qualification_fact(db,account_id,fact_id)
+    require_unsealed_qualification_period(db,account_id,row.caliber,row.year,row.quarter)
+    db.delete(row)
+    db.flush()
     return fact_id

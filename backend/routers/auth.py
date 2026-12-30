@@ -35,6 +35,10 @@ from services.passwords import generate_temporary_password as _generate_temporar
 from services.passwords import hash_password as _hash_password
 from services.taxpayer_history import record_initial_history, validate_initial_tax_fields
 
+from instance_identity import get_restore_epoch
+from ledger_identity import new_ledger_uid
+from uow import begin_immediate
+
 router = APIRouter(tags=["认证"])
 
 ACCESS_TOKEN_TTL = timedelta(hours=2)
@@ -90,10 +94,16 @@ def _make_token_pair() -> tuple[str, str, str, str]:
     )
 
 
+def _delete_token_sessions(db: Session, predicate) -> None:
+    """实际注销的登录不保留私有页面提示；同一事务中先清提示再撤令牌。"""
+    sessions = db.query(models.UserToken.session_uid).filter(predicate).statement
+    db.query(models.UserViewContext).filter(
+        models.UserViewContext.session_uid.in_(sessions)).delete(synchronize_session=False)
+    db.query(models.UserToken).filter(predicate).delete(synchronize_session=False)
+
+
 def _purge_expired_tokens(db: Session) -> None:
-    db.query(models.UserToken).filter(
-        models.UserToken.refresh_expires_at <= _now()
-    ).delete(synchronize_session=False)
+    _delete_token_sessions(db, models.UserToken.refresh_expires_at <= _now())
 
 
 def _issue_session(db: Session, user: models.User, request: Request | None = None) -> LoginResponse:
@@ -101,6 +111,8 @@ def _issue_session(db: Session, user: models.User, request: Request | None = Non
     now = _now()
     db.add(models.UserToken(
         user_id=user.id,
+        session_uid=new_ledger_uid(),
+        restore_epoch=get_restore_epoch(),
         access_token_hash=access_hash,
         refresh_token_hash=refresh_hash,
         access_expires_at=now + ACCESS_TOKEN_TTL,
@@ -203,6 +215,7 @@ def register(body: InitialSetupRequest, request: Request,
     一旦存在管理员就永久拒绝，不因账号停用、忘记密码或数据异常而重新开放。
     新增账号只能由管理员在「用户管理」中创建；恢复走本机 scripts/auth_admin.py。
     """
+    begin_immediate(db)
     if _admin_exists(db):
         raise BusinessError(code=ErrorCode.AUTH_REGISTRATION_CLOSED)
 
@@ -238,6 +251,7 @@ def register(body: InitialSetupRequest, request: Request,
 @router.post("/api/auth/login", response_model=LoginResponse)
 def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     _check_login_rate_limit(body.username)
+    begin_immediate(db)
     user = db.query(models.User).filter(models.User.username == body.username).first()
 
     # 未知用户名：仍做一次同等代价的哈希，响应与口令错误一致，不暴露账号是否存在
@@ -279,6 +293,7 @@ def auto_login(body: AutoLoginSetupRequest, request: Request,
     没配该变量即拒绝建号——猜一个口令写进哈希，等于给任何知道这条路径的人留门。
     纳税人类型与城建税档次由请求显式携带，不落默认值。
     已存在管理员时与 register 走同一判据，永久拒绝。"""
+    begin_immediate(db)
     if _admin_exists(db):
         raise BusinessError(code=ErrorCode.AUTH_REGISTRATION_CLOSED)
 
@@ -317,11 +332,14 @@ def auto_login(body: AutoLoginSetupRequest, request: Request,
 @router.post("/api/auth/refresh", response_model=RefreshResponse)
 def refresh_token(body: RefreshRequest, db: Session = Depends(get_db)):
     """刷新令牌：每次使用都轮换，旧 refresh 立即失效。"""
+    begin_immediate(db)
     refresh_hash = hashlib.sha256(body.refresh_token.encode()).hexdigest()
     now = _now()
     row = db.query(models.UserToken).filter(
         models.UserToken.refresh_token_hash == refresh_hash,
         models.UserToken.refresh_expires_at > now,
+        models.UserToken.restore_epoch == get_restore_epoch(),
+        models.UserToken.session_uid.is_not(None),
     ).first()
     if row is None:
         raise BusinessError(code=ErrorCode.AUTH_TOKEN_INVALID)
@@ -350,6 +368,7 @@ def refresh_token(body: RefreshRequest, db: Session = Depends(get_db)):
 def change_password(body: ChangePasswordRequest, request: Request,
                     db: Session = Depends(get_db),
                     authorization: str = Header("", alias="Authorization")):
+    begin_immediate(db)
     user = _resolve_user(authorization, db)
     if user is None:
         raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
@@ -372,7 +391,7 @@ def change_password(body: ChangePasswordRequest, request: Request,
     user.failed_login_count = 0
     user.locked_until = None
     # 使该用户所有 token 失效
-    db.query(models.UserToken).filter(models.UserToken.user_id == user.id).delete(synchronize_session=False)
+    _revoke_user_tokens(db, user.id)
     auth_audit.record(db, auth_audit.PASSWORD_CHANGED, success=True, actor=user,
                       request=request, detail={"username": user.username})
     db.commit()
@@ -389,8 +408,14 @@ def get_me(db: Session = Depends(get_db),
     return UserInfoResponse.model_validate(user)
 
 
-def _require_admin(authorization: str, db: Session) -> models.User:
-    """用户管理（建号/列表/重置/启停/解锁）仅限管理员。"""
+def _require_admin(authorization: str, db: Session, *, writing=False) -> models.User:
+    """用户管理仅限管理员；与实际管理读写共用同一真实事务。"""
+    if writing:
+        begin_immediate(db)
+    else:
+        conn = db.connection()
+        if not conn.connection.dbapi_connection.in_transaction:
+            conn.exec_driver_sql("BEGIN")
     user = _resolve_user(authorization, db)
     if user is None:
         raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
@@ -406,7 +431,7 @@ def create_user(body: CreateUserRequest, request: Request,
                 db: Session = Depends(get_db),
                 authorization: str = Header("", alias="Authorization")):
     """管理员建号：新号挂建号管理员的账本、角色固定 'user'，首次登录必须改密。"""
-    admin = _require_admin(authorization, db)
+    admin = _require_admin(authorization, db, writing=True)
     exists = db.query(models.User).filter(models.User.username == body.username).first()
     if exists is not None:
         raise BusinessError(
@@ -455,7 +480,7 @@ def _get_user_or_404(db: Session, user_id: int) -> models.User:
 
 
 def _revoke_user_tokens(db: Session, user_id: int) -> None:
-    db.query(models.UserToken).filter(models.UserToken.user_id == user_id).delete(synchronize_session=False)
+    _delete_token_sessions(db, models.UserToken.user_id == user_id)
 
 
 @router.post("/api/auth/users/{user_id}/reset-password", response_model=ResetPasswordResponse)
@@ -467,7 +492,7 @@ def admin_reset_password(user_id: int, body: ResetPasswordRequest, request: Requ
     重置后该用户全部会话立即失效，下次登录必须先改密。
     自己的密码请走 /api/auth/change-password，避免误操作把自己锁在外面。
     """
-    admin = _require_admin(authorization, db)
+    admin = _require_admin(authorization, db, writing=True)
     target = _get_user_or_404(db, user_id)
     if target.id == admin.id:
         raise BusinessError(code=ErrorCode.AUTH_CANNOT_RESET_SELF)
@@ -496,7 +521,7 @@ def set_user_status(user_id: int, body: SetUserStatusRequest, request: Request,
                     db: Session = Depends(get_db),
                     authorization: str = Header("", alias="Authorization")):
     """启用/停用账号。停用立即吊销该用户全部会话；不能停用自己或最后一个管理员。"""
-    admin = _require_admin(authorization, db)
+    admin = _require_admin(authorization, db, writing=True)
     target = _get_user_or_404(db, user_id)
     if not body.is_active:
         if target.id == admin.id:
@@ -521,7 +546,7 @@ def set_user_status(user_id: int, body: SetUserStatusRequest, request: Request,
 def unlock_user(user_id: int, request: Request, db: Session = Depends(get_db),
                 authorization: str = Header("", alias="Authorization")):
     """管理员解锁：清空失败计数与锁定截止时间。"""
-    admin = _require_admin(authorization, db)
+    admin = _require_admin(authorization, db, writing=True)
     target = _get_user_or_404(db, user_id)
     target.failed_login_count = 0
     target.locked_until = None
@@ -536,13 +561,15 @@ def unlock_user(user_id: int, request: Request, db: Session = Depends(get_db),
 def logout(request: Request, db: Session = Depends(get_db),
            authorization: str = Header("", alias="Authorization")):
     """退出登录：幂等。令牌已失效（如改密后已吊销）也返回成功，前端不必处理二次报错。"""
+    begin_immediate(db)
     user = _resolve_user(authorization, db)
     if user is None:
         return LogoutResponse(message="已退出登录")
     # 仅清除当前会话 token，不影响其他设备
     token = authorization[7:]
     current_hash = hashlib.sha256(token.encode()).hexdigest()
-    db.query(models.UserToken).filter(models.UserToken.access_token_hash == current_hash).delete()
+    _delete_token_sessions(db, (models.UserToken.access_token_hash == current_hash)
+                           & (models.UserToken.restore_epoch == get_restore_epoch()))
     _purge_expired_tokens(db)
     auth_audit.record(db, auth_audit.LOGOUT, success=True, actor=user,
                       request=request, detail={"username": user.username})

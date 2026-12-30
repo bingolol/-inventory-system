@@ -2,7 +2,7 @@
 
 判据（GT-D10 + 拍板口径）：
 - 待核（属期无资格事实行/事实待核）且测算差额非零 → 计提与冲回两个方向都阻断；
-  以前年度补提（is_prior_year=True）同样阻断；附加税级联修正同闸（不确定不自动过账）。
+  以前年度补提（is_prior_year=True）同样阻断；附加税只记自身业务，显式月结继续守同闸。
 - 待核且差额为 0（已计提额恰等参考值）→ 月结放行并完成损益结转，
   结果仍回显 income_tax_unconfirmed=True。
 - 明确不符合（资格事实行核实为 disqualified）→ 25% 正常口径计提放行，不算待核（GT-D10）。
@@ -450,21 +450,25 @@ class TestQuarterDeclarationWithoutFactsIsPending(_DeclarationPathBase):
         assert "从业人数" in result["small_micro_missing"]
 
 
-class TestCascadeFixGate:
-    """附加税级联修正（_cascade_fix）：待核 → 抛错回滚，不自动过账（拍板口径）。"""
+class TestExplicitCloseAfterSurchargeGate:
+    """Open-period surcharge must not run income-tax accrual before explicit close."""
 
-    def test_cascade_fix_blocks_when_pending(self, db):
-        from commands.tax_declaration_commands import _cascade_fix
+    def test_surcharge_does_not_bypass_pending_qualification_at_explicit_close(self, client, db):
         _make_pending(db)
         _seed_profit(db, "40000", "4000")
-        _accrue_income_tax(db, "1000")          # 有计提凭证 → income_exists 命中
-        moves_before = _move_count(db)
-
-        with pytest.raises(BusinessError) as exc:
-            _cascade_fix(db, 1, PERIOD)
-
-        assert exc.value.code == GATE_CODE
+        _accrue_income_tax(db, "1000")
+        vat = client.post('/api/tax/declare', headers=make_headers('user'), json={'period':'2026-Q2','taxpayer_type':'small_scale'})
+        assert vat.status_code == 200, vat.text
+        surcharge = client.post('/api/tax/surcharge-declaration', headers=make_headers('user'), json={
+            'period':'2026-Q2','urban_construction_tax_l1':'7','education_surcharge_l1':'3','local_education_surcharge_l1':'2'})
+        assert surcharge.status_code == 200, surcharge.text
         db.expire_all()
-        assert _move_count(db) == moves_before
+        assert _moves_of_type(db, EntityType.TAX_INCOME.value) == 1
+        assert _moves_of_type(db, EntityType.TAX_SURCHARGE.value) == 1
+        before = _move_count(db)
+        response = client.post('/api/finance/month-close', headers=make_headers('user'), json={'period': PERIOD,'require_confirm':True})
+        assert response.status_code == 422 and response.json()['error']['code'] == GATE_CODE.value, response.text
+        db.expire_all()
+        assert _move_count(db) == before
         assert _moves_of_type(db, EntityType.TAX_INCOME_REVERSAL.value) == 0
         assert _moves_of_type(db, EntityType.PERIOD_CLOSE.value) == 0

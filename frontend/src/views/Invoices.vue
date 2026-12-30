@@ -58,6 +58,7 @@
         @preview-image="previewImage"
         @edit="openEditDialog"
         @create-red="openRedDialog"
+        @resume-red="openRedDialog"
         @view-original="openOriginal"
         @certify="handleCertify"
         @retry="loadInvoices"
@@ -137,15 +138,18 @@
       <FlowGuidance title="仅查看原始 PDF">
         可对照号码、日期和价税；预览不会认证、修改、红冲或入账。
       </FlowGuidance>
-      <iframe :src="pdfUrl" title="发票 PDF 原件" class="invoice-original-frame" />
+      <iframe v-if="pdfBlob.url.value" :src="pdfBlob.url.value" title="发票 PDF 原件" class="invoice-original-frame" />
+      <p v-else-if="pdfBlob.status.value==='loading'">正在读取当前发票原件…</p>
+      <el-alert v-else :title="pdfBlob.error.value || '未读到可授权的 PDF 原件'" type="warning" :closable="false">
+        <el-button size="small" @click="loadPdf">重新读取</el-button>
+      </el-alert>
     </el-dialog>
 
-    <el-dialog v-model="imagePreviewVisible" title="图片预览" width="min(640px, calc(100vw - 24px))">
-      <FlowGuidance title="核对这张票的原始图片">
-        发票号码：{{ imagePreviewInvoiceNo }}。这里只查看图片，不修改发票。
+    <el-dialog v-model="imagePreviewVisible" title="发票原单附件" width="min(640px, calc(100vw - 24px))" destroy-on-close>
+      <FlowGuidance title="核对这张票的真实附件关联">
+        发票号码：{{ imagePreviewInvoiceNo }}。挂图或移除关联不改变发票的金额、状态和凭证。
       </FlowGuidance>
-      <el-image v-if="imagePreviewUrl" :src="imagePreviewUrl" :alt="`发票 ${imagePreviewInvoiceNo} 的附件`"
-        style="width:100%;" fit="contain" />
+      <ImageUpload v-if="imagePreviewVisible" business-type="invoice" :record-id="imagePreviewId" :active="imagePreviewVisible" />
     </el-dialog>
   </div>
 </template>
@@ -158,9 +162,12 @@ import { validGuidePeriod } from '../utils/taxGuideContext'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import invoicesApi from '../api/invoices'
 import { fromTaxReport } from '../api/invoices'
-import { resolveImageUrl, handleError, baseURL } from '../api/index'
+import { handleError } from '../api/index'
+import ImageUpload from '../components/ImageUpload.vue'
+import {useAttachmentScope,useLedgerBoundBlob} from '../composables/useLedgerBoundBlob'
 import { formatMoney, formatDate } from '../utils/format'
-import { currentYear, currentQuarter, generateYears, today } from '../utils/date'
+import {createLedgerScope} from '../utils/ledgerScope'
+import { currentYear, currentQuarter, generateYears } from '../utils/date'
 import { useEnumsStore } from '../stores/enums'
 import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useList } from '../composables/useList'
@@ -172,6 +179,9 @@ import InvoiceFormDialog from '../components/invoices/InvoiceFormDialog.vue'
 import RedInvoiceDialog from '../components/invoices/RedInvoiceDialog.vue'
 
 const enumsStore = useEnumsStore()
+const authority=createLedgerScope()
+let taxEpoch=0,editScope=null
+const writing=ref(false)
 const route = useRoute()
 const fromGuide = validGuidePeriod(route.query.guidePeriod)
 
@@ -233,10 +243,14 @@ const taxStats = ref({
 })
 
 async function fetchTaxStats() {
+  const scope=authority.capture(),epoch=++taxEpoch
+  taxStats.value={outputTax:null,inputTax:null,taxPayable:null}
+  if(!scope.verified)return
   try {
     const year = filters.value.year || currentYear()
     const quarter = filters.value.quarter || currentQuarter()
-    const res = fromTaxReport(await invoicesApi.getTaxReport(year, quarter))
+    const res = fromTaxReport(await invoicesApi.getTaxReport(year,quarter,scope.api))
+    if(epoch!==taxEpoch||!authority.same(scope))return
     // 缺证一律 null：`|| 0` 会把「没取到」显示成真实 0
     taxStats.value = {
       outputTax: res.output_tax,
@@ -244,13 +258,15 @@ async function fetchTaxStats() {
       taxPayable: res.tax_payable == null ? null : Number(res.tax_payable)
     }
   } catch (e) {
+    if(epoch!==taxEpoch||!authority.same(scope))return
     handleError(e, { defaultMsg: '获取税务统计失败，请检查本期是否有发票数据', feedback: 'silent' })
   }
 }
 
 async function loadInvoices() {
+  const scope=authority.capture()
   await loadData()
-  await fetchTaxStats()
+  if(authority.same(scope))await fetchTaxStats()
 }
 
 function search() {
@@ -267,27 +283,28 @@ function resetFilters() {
 const dialogVisible = ref(false)
 const editingInvoice = ref(null)
 
-function openEditDialog(row) {
-  if (row.can_edit !== true) return
-  editingInvoice.value = row
-  dialogVisible.value = true
+async function openEditDialog(row) {
+  const scope=authority.capture()
+  if(row.can_edit!==true||!scope.verified||!scope.writable)return
+  try{const actual=await invoicesApi.getInvoice(row.id,scope.api);if(!authority.same(scope)||actual?.id!==row.id||actual.can_edit!==true)return;editScope=scope;editingInvoice.value=actual;dialogVisible.value=true}catch(e){if(authority.same(scope))handleError(e,{defaultMsg:'原票编辑权限待核'})}
 }
 
-async function handleSubmit({ id, payload }) {
-  try {
-    await invoicesApi.updateInvoice(id, payload)
-    ElMessage.success('发票已更新')
-    dialogVisible.value = false
-    loadInvoices()
-  } catch (error) {
-    handleError(error, { defaultMsg: '保存发票失败，请检查输入数据是否正确' })
-  }
+async function handleSubmit({id,payload,binding}) {
+  const scope=editScope
+  if(writing.value||!scope?.verified||!scope.writable||!authority.same(scope)||binding?.key!==scope.key||editingInvoice.value?.id!==id)return
+  writing.value=true
+  try{await invoicesApi.updateInvoice(id,payload,scope.api);if(!authority.same(scope))return;dialogVisible.value=false;
+    try{const actual=await invoicesApi.getInvoice(id,scope.api);if(!authority.same(scope))return;if(actual?.id!==id)throw Error('原票不匹配');ElMessage.info('已重新读取原票，请核对实际更正结果。')}catch{if(authority.same(scope))ElMessage.warning('更新请求已返回，原票结果待核，不重复保存。')}
+    if(authority.same(scope))loadInvoices()
+  }catch(e){if(authority.same(scope))handleError(e,{defaultMsg:'保存结果未核实，请先重读原票'})}finally{writing.value=false}
 }
 
 const redDialogVisible = ref(false)
 const redSourceInvoice = ref(null)
 
 function openRedDialog(row = null) {
+  const scope=authority.capture()
+  if(!scope.verified||(!scope.writable&&row?.is_red_invoice!==true))return
   redSourceInvoice.value = row && row.id ? row : null
   redDialogVisible.value = true
 }
@@ -304,16 +321,20 @@ function originalMoney(value, currency = false) {
 }
 
 async function openOriginal(invoiceId) {
-  if (!invoiceId) return
+  const scope=authority.capture()
+  if (!invoiceId||!scope.verified) return
   try {
-    originalInvoice.value = await invoicesApi.getInvoice(invoiceId)
-    originalVisible.value = true
+    const actual=await invoicesApi.getInvoice(invoiceId,scope.api)
+    if(!authority.same(scope)||actual?.id!==invoiceId)return
+    originalInvoice.value=actual;originalVisible.value=true
   } catch (error) {
-    handleError(error, { defaultMsg: '加载原发票详情失败' })
+    if(authority.same(scope))handleError(error, { defaultMsg: '加载原发票详情失败' })
   }
 }
 
 async function handleCertify(row) {
+  const scope=authority.capture()
+  if(!scope.verified||!scope.writable||writing.value)return
   try {
     // GT-D03：认证日期是用户确认的税务事实，必须显式录入，不能由前端留空
     const { value } = await ElMessageBox.prompt(
@@ -326,38 +347,54 @@ async function handleCertify(row) {
       {
         confirmButtonText: '保存认证日期',
         cancelButtonText: '先核对日期',
-        inputValue: today(),
+        inputValue: '',
         inputPattern: /^\d{4}-\d{2}-\d{2}$/,
         inputErrorMessage: '请输入 YYYY-MM-DD 格式的日期'
       }
     )
-    await invoicesApi.certifyInvoice(row.id, value)
-    ElMessage.success('认证成功')
-    loadInvoices()
+    if(!authority.same(scope)||writing.value)return
+    writing.value=true
+    try{await invoicesApi.certifyInvoice(row.id,value,scope.api);if(!authority.same(scope))return;const actual=await invoicesApi.getInvoice(row.id,scope.api);if(!authority.same(scope))return;if(actual?.id===row.id&&String(actual.certification_date||'').slice(0,10)===value&&actual.certification_status==='certified')ElMessage.success('已读回实际认证记录，尚未代办税务平台');else ElMessage.warning('认证结果待核，请重读原票。');loadInvoices()}finally{writing.value=false}
   } catch (error) {
-    if (error !== 'cancel') {
+    if (authority.same(scope)&&error !== 'cancel'&&error!=='close') {
       handleError(error, { defaultMsg: '认证发票失败，请检查发票认证状态' })
     }
   }
 }
 
-const pdfVisible = ref(false)
-const pdfUrl = ref('')
-const imagePreviewVisible = ref(false)
-const imagePreviewUrl = ref('')
-const imagePreviewInvoiceNo = ref('')
-
-function previewPdf(id) {
-  pdfUrl.value = `${baseURL}/invoices/${id}/pdf`
-  pdfVisible.value = true
+const attachmentScope=useAttachmentScope()
+const pdfBlob=useLedgerBoundBlob(attachmentScope)
+const pdfVisible=ref(false)
+const pdfTarget=ref(null)
+const imagePreviewVisible=ref(false)
+const imagePreviewId=ref(null)
+const imagePreviewInvoiceNo=ref('')
+let pdfBinding=null
+async function loadPdf(){
+  const id=pdfTarget.value,current=pdfBinding
+  if(!pdfVisible.value || !attachmentScope.same(current) || !Number.isSafeInteger(id) || id<=0)return
+  await pdfBlob.load(scope=>invoicesApi.fetchInvoicePdf(id,scope),['application/pdf'],current)
 }
-
-function previewImage(row) {
-  imagePreviewInvoiceNo.value = row.invoice_no
-  imagePreviewUrl.value = resolveImageUrl(row.image_url)
-  imagePreviewVisible.value = true
+function previewPdf(id){
+  const current=attachmentScope.capture()
+  if(!current || !Number.isSafeInteger(id) || id<=0)return
+  pdfBlob.clear();pdfBinding=current;pdfTarget.value=id;pdfVisible.value=true
+  return loadPdf()
 }
+function previewImage(row){
+  if(!attachmentScope.capture() || !Number.isSafeInteger(row.id) || row.id<=0)return
+  imagePreviewInvoiceNo.value=row.invoice_no
+  imagePreviewId.value=row.id
+  imagePreviewVisible.value=true
+}
+watch(attachmentScope.key,()=>{
+  pdfVisible.value=false;pdfBlob.clear();pdfBinding=null;pdfTarget.value=null
+  imagePreviewVisible.value=false;imagePreviewId.value=null;imagePreviewInvoiceNo.value=''
+},{flush:'sync'})
+watch(pdfVisible,visible=>{if(!visible){pdfBlob.clear();pdfBinding=null;pdfTarget.value=null}},{flush:'sync'})
+watch(imagePreviewVisible,visible=>{if(!visible){imagePreviewId.value=null;imagePreviewInvoiceNo.value=''}},{flush:'sync'})
 
+watch(authority.key,()=>{++taxEpoch;editScope=null;editingInvoice.value=null;dialogVisible.value=false;redDialogVisible.value=false;redSourceInvoice.value=null;originalVisible.value=false;originalInvoice.value=null;taxStats.value={outputTax:null,inputTax:null,taxPayable:null}},{flush:'sync'})
 useAccountAwareData(loadInvoices)
 onMounted(() => {
   enumsStore.fetchEnums()

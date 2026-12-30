@@ -76,6 +76,19 @@ const ACTION_HANDLERS = {
  * 解析后端错误响应，提取结构化信息
  */
 export function parseError(error) {
+  // 晚到写入不是取消或失败；应用已单独显示原账本核对，不重复弹窗。
+  if (error?.code === 'LEDGER_RESULT_REQUIRES_REVIEW') {
+    return {
+      code: error.code,
+      message: error.message,
+      action: 'none',
+      action_data: {},
+      data: {},
+      status: 0,
+      ai_instruction: 'STOP_RETRYING. 账本已切换，请回到原账本核对本次操作，不要重复提交。',
+    }
+  }
+
   // 主动取消不是失败：静默返回，不能冒充网络错误去诱导用户重试
   if (axios.isCancel(error) || error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError') {
     return {
@@ -179,7 +192,7 @@ export function handleError(error, options = {}) {
   const errorInfo = parseError(error)
 
   // 取消不提示：被取消的请求不是失败
-  if (errorInfo.code === 'CANCELLED') {
+  if (errorInfo.code === 'CANCELLED' || errorInfo.code === 'LEDGER_RESULT_REQUIRES_REVIEW') {
     console.debug('[API Cancelled]', errorInfo)
     return errorInfo
   }

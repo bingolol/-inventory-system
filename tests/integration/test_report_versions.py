@@ -1,4 +1,5 @@
 """从公开业务入口验证报表快照与当前账本的差异，不调整真实数据。"""
+from test_support.ledger_binding import discovered_test_selection
 from helpers import get_account_id
 from tests.factories import create_version, headers
 import pytest
@@ -48,7 +49,7 @@ def test_other_account_cannot_read_saved_version_or_its_differences(client):
 def test_assistant_saves_and_reads_the_same_persistent_version(client):
     from mcp_server import tools
     identity = tools.get_connection_context({})['identity']
-    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
     report = tools.TOOL_HANDLERS['get_financial_report']({'report_type': 'quarterly', 'date': '2026-09-30'})
     saved = tools.TOOL_HANDLERS['save_report_version']({'report_type': 'quarterly', 'date': '2026-09-30',
         'basis_note': '虚构业务口径，经用户明确确认', 'expected_fingerprint': report['prepared_fingerprint']})
@@ -67,7 +68,7 @@ def test_assistant_cannot_override_context_or_guess_missing_basis(client, extra)
     from errors import BusinessError
     from mcp_server import tools
     identity = tools.get_connection_context({})['identity']
-    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
     report = tools.TOOL_HANDLERS['get_financial_report']({'report_type': 'quarterly', 'date': '2026-09-30'})
     with pytest.raises(BusinessError) as error:
         tools.TOOL_HANDLERS['save_report_version']({'report_type': 'quarterly', 'date': '2026-09-30',

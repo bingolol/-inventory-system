@@ -113,6 +113,7 @@ const emit = defineEmits([
   'reverse',
   'certify',
   'create-red',
+  'resume-red',
   'view-original',
   'retry'
 ])
@@ -174,7 +175,7 @@ function certificationText(status) {
 function buildActions(row) {
   return [
     { key: 'preview', label: '预览', type: 'info', show: !!row.pdf_path },
-    { key: 'image', label: '图片', type: 'info', show: !!row.image_url },
+    { key: 'image', label: '附件', type: 'info', show: Number.isSafeInteger(row.id) && row.id>0 },
     { key: 'edit', label: '编辑', type: 'primary', show: row.can_edit === true },
     {
       key: 'red',
@@ -182,6 +183,7 @@ function buildActions(row) {
       type: 'danger',
       show: !isRedRow(row) && !row.is_reversed && row.red_status !== 'full' && (row.items || []).length > 0
     },
+    {key:'resume-red',label:'核对红票',type:'warning',show:isRedRow(row)&&!!row.related_original_invoice_id},
     {
       key: 'original',
       label: '原票',
@@ -211,6 +213,9 @@ function handleAction(key, row) {
       break
     case 'red':
       emit('create-red', row)
+      break
+    case 'resume-red':
+      emit('resume-red',row)
       break
     case 'original':
       emit('view-original', row.related_original_invoice_id)

@@ -44,6 +44,11 @@ describe('fixedAssets API 封装', () => {
     expect(calls[0][3].params).toEqual({ disposal_price: '0', disposal_date: '2026-12-31' })
   })
 
+  it('正价处置只传明确选择的银行与冻结账套代际',async()=>{
+    await disposeFixedAsset(7,100,'2026-06-10',5,{_boundLedgerRevision:3})
+    expect(calls[0]).toEqual(['post','/fixed-assets/7/dispose',null,
+      {_boundLedgerRevision:3,params:{disposal_price:100,disposal_date:'2026-06-10',bank_account_id:5}}])
+  })
   it('depreciateFixedAsset 带 period 查询参数', async () => {
     await depreciateFixedAsset(7, '2026-06')
     expect(calls[0][1]).toBe('/fixed-assets/7/depreciate')

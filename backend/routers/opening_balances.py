@@ -8,7 +8,7 @@ from services.finance_reads import existing_ledger_id
 from account_dep import get_account_id, get_operator
 import schemas, crud
 from commands.base import dispatch_safe
-from commands.finance_commands import CreateOpeningBalance
+from commands.finance_commands import CreateOpeningBalance, BindOpeningBankAllocations
 from errors import BusinessError, ErrorCode
 from lineage import reads
 from operation_result import OperationResult, EntityType, OperationType
@@ -39,14 +39,48 @@ def _journal_move_ids(db: Session, account_id: int, opening_ids) -> dict:
     return mapping
 
 
-def _build_ob_out(opening_balance, journal_move_id=None):
-    """OpeningBalance ORM 对象 → 响应字典"""
+@reads(models.BankAccount.balance_l4)
+def _build_ob_out(db, opening_balance, journal_move_id=None):
+    """保留原始期初和唯一真实银行分配，旧未知不从余额反推。"""
+    from services.opening_bank_allocations import (
+        read_allocations, validate_binding_source, require_zero_unallocated_banks, PENDING,
+    )
+    can_bind = False
+    reason = "not_pending"
+    evidence_status = "known" if opening_balance.bank_allocation_status is not None else "unknown"
+    try:
+        bank_items = [
+            {"allocation_id": row.id, "bank_account_id": row.bank_account_id, "amount": str(row.amount_l1)}
+            for row in read_allocations(db, opening_balance)
+        ]
+    except BusinessError:
+        bank_items = []
+        evidence_status = "conflict"
+        reason = "allocation_evidence_conflict"
+    if evidence_status == "unknown":
+        reason = "historical_source_unknown"
+    elif evidence_status == "known" and opening_balance.bank_allocation_status == PENDING:
+        try:
+            validate_binding_source(db, opening_balance.account_id, opening_balance.id)
+            banks = db.query(models.BankAccount).filter_by(account_id=opening_balance.account_id).all()
+            if banks:
+                require_zero_unallocated_banks([(bank.id, bank.balance_l4) for bank in banks])
+                can_bind, reason = True, None
+            else:
+                reason = "bank_account_required"
+        except BusinessError as error:
+            reason = error.code.value
     return {
         "id": opening_balance.id,
         "account_id": opening_balance.account_id,
         "date": opening_balance.date_l1.isoformat() if opening_balance.date_l1 else None,
         "cash_balance": opening_balance.cash_balance_l1,
         "bank_balance": opening_balance.bank_balance_l1,
+        "bank_allocation_status": opening_balance.bank_allocation_status,
+        "bank_allocation_evidence_status": evidence_status,
+        "bank_items": bank_items,
+        "can_bind": can_bind,
+        "bind_reason_code": reason,
         "accounts_receivable": opening_balance.accounts_receivable_l1,
         "inventory_value": opening_balance.inventory_value_l1,
         "fixed_assets_original": opening_balance.fixed_assets_original_l1,
@@ -88,6 +122,7 @@ def preview_opening_balance(data: schemas.OpeningBalancePreviewRequest, account_
         retained_earnings=data.retained_earnings,
         force=False,
         items=data.items,
+        bank_items=data.bank_items,
     )
     bank_accounts = db.query(models.BankAccount).filter(
         models.BankAccount.account_id == account_id,
@@ -135,6 +170,7 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
         retained_earnings=data.retained_earnings,
         force=data.force,
         items=data.items,
+        bank_items=data.bank_items,
     )
     opening_balance = dispatch_safe(cmd, db, "创建期初余额失败，请检查输入数据")
     db.refresh(opening_balance)
@@ -147,7 +183,7 @@ def create_opening_balance(data: schemas.OpeningBalanceCreate, account_id: int =
         entity_id=opening_balance.id,
         summary=f"期初余额创建成功，日期 {opening_balance.date_l1}",
         ai_hint="期初余额已创建。可以开始录入业务数据。",
-        data=_build_ob_out(opening_balance, move_ids.get(opening_balance.id)),
+        data=_build_ob_out(db, opening_balance, move_ids.get(opening_balance.id)),
     changes={}, success=True)
     return result.to_dict()
 
@@ -157,7 +193,7 @@ def list_opening_balances(account_id: int = Depends(get_account_id), db: Session
     """获取所有期初余额"""
     balances = crud.list_opening_balances(db, account_id)
     move_ids = _journal_move_ids(db, account_id, [balance.id for balance in balances])
-    return [_build_ob_out(balance, move_ids.get(balance.id)) for balance in balances]
+    return [_build_ob_out(db, balance, move_ids.get(balance.id)) for balance in balances]
 
 
 @router.get("/latest")
@@ -167,7 +203,7 @@ def get_latest_opening_balance(date: str = None, account_id: int = Depends(get_a
     if not opening_balance:
         raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "期初余额", "order_id": 0})
     move_ids = _journal_move_ids(db, account_id, [opening_balance.id])
-    return _build_ob_out(opening_balance, move_ids.get(opening_balance.id))
+    return _build_ob_out(db, opening_balance, move_ids.get(opening_balance.id))
 
 
 @router.get("/{opening_balance_id}")
@@ -175,7 +211,21 @@ def get_opening_balance(opening_balance_id: int, account_id: int = Depends(get_a
     """获取指定期初余额"""
     opening_balance = crud.get_opening_balance(db, account_id, opening_balance_id)
     move_ids = _journal_move_ids(db, account_id, [opening_balance.id])
-    return _build_ob_out(opening_balance, move_ids.get(opening_balance.id))
+    return _build_ob_out(db, opening_balance, move_ids.get(opening_balance.id))
+
+
+@router.post("/{opening_balance_id}/bind-banks")
+def bind_opening_bank_allocations(
+    opening_balance_id: int,
+    data: schemas.OpeningBankBindRequest,
+    account_id: int = Depends(get_account_id),
+    operator: str = Depends(get_operator),
+    db: Session = Depends(get_db),
+):
+    return dispatch_safe(BindOpeningBankAllocations(
+        account_id=account_id, operator=operator, opening_id=opening_balance_id,
+        bank_items=data.bank_items,
+    ), db, "绑定期初银行分配失败")
 
 
 @router.put("/{opening_balance_id}")

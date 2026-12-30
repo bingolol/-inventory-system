@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import api from '../api/index'
+import { useAccountStore } from './account'
 
 const STORAGE_KEY_TOKEN = 'auth_access_token'
 const STORAGE_KEY_REFRESH = 'auth_refresh_token'
@@ -22,6 +23,7 @@ export const useAuthStore = defineStore('auth', {
     expiresAt: parseInt(localStorage.getItem(STORAGE_KEY_EXPIRES) || '0'),
     role: localStorage.getItem(STORAGE_KEY_ROLE) || '',
     mustChangePassword: localStorage.getItem(STORAGE_KEY_MUST_CHANGE) === '1',
+    sessionRevision: 0,
   }),
 
   getters: {
@@ -54,6 +56,8 @@ export const useAuthStore = defineStore('auth', {
     },
 
     _applyLoginData(data) {
+      this.sessionRevision += 1
+      useAccountStore().originalLedgerNotice = null
       this.accessToken = data.access_token
       this.refreshToken = data.refresh_token
       this.username = data.username
@@ -89,8 +93,9 @@ export const useAuthStore = defineStore('auth', {
 
     async refresh() {
       if (!this.refreshToken) return false
+      const session = this.sessionRevision
       try {
-        const data = await api.post('/auth/refresh', { refresh_token: this.refreshToken })
+        const data = await api.post('/auth/refresh', { refresh_token: this.refreshToken }, { _boundAuthSession: session })
         this.accessToken = data.access_token
         // 刷新令牌每次轮换：旧值立即作废，必须存下新值
         if (data.refresh_token) this.refreshToken = data.refresh_token
@@ -98,7 +103,7 @@ export const useAuthStore = defineStore('auth', {
         this._persist()
         return true
       } catch {
-        this.logout()
+        if (session === this.sessionRevision) this.logout()
         return false
       }
     },
@@ -128,15 +133,18 @@ export const useAuthStore = defineStore('auth', {
     },
 
     async logout() {
+      const session = this.sessionRevision
       try {
         await api.post('/auth/logout')
       } catch {
         // ignore logout errors
       }
-      this.clearSession()
+      if (session === this.sessionRevision) this.clearSession()
     },
 
     clearSession() {
+      this.sessionRevision += 1
+      useAccountStore().originalLedgerNotice = null
       this.accessToken = ''
       this.refreshToken = ''
       this.username = ''

@@ -24,6 +24,7 @@ from commands.bank_commands import (
 from commands.finance_commands import ReverseBankTransaction
 from operation_result import OperationResult, EntityType, OperationType
 from services.bank_balance import compute_bank_balances, transaction_payload
+from services.bank_source import resolve_bank_sources
 
 router = APIRouter()
 
@@ -58,6 +59,7 @@ def list_bank_transactions(
 
     try:
         view = compute_bank_balances(db, account_id, bank_account_id)
+        authorities = resolve_bank_sources(db, account_id, items)
         summary = BankTransactionListSummary(
             inflow_total=_type_total(TransactionType.INFLOW),
             outflow_total=_type_total(TransactionType.OUTFLOW),
@@ -65,7 +67,7 @@ def list_bank_transactions(
         return BankTransactionListResponse(
             total=total,
             items=[BankTransactionOut.model_validate(
-                transaction_payload(db, account_id, t, view)) for t in items],
+                transaction_payload(db, account_id, t, view, authorities[t.id])) for t in items],
             summary=summary,
         )
     except Exception:

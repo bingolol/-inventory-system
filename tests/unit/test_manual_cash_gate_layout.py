@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 GATE = "require_manual_cash_writes_enabled"
 
 FROZEN_CALL_SITES = (
+    ("backend/commands/finance_commands.py", "_validate_manual_cash_disabled"),
     ("backend/commands/finance_commands.py", "CreateCashFlowTransactionHandler.handle"),
     ("backend/commands/finance_commands.py", "CreateOpeningBalanceHandler.handle"),
     ("backend/commands/finance_commands.py", "CreateOpeningBalanceHandler.handle"),

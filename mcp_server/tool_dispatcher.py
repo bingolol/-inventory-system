@@ -29,6 +29,8 @@ import database
 from database import _request_write_perm
 from commands.base import dispatch
 from errors import BusinessError, ErrorCode
+from ledger_authority import ledger_authority_scope
+from ledger_identity import ledger_write_scope
 
 # 「调用方没传 account_id」与「显式传 None」是两件事：前者要求已选账本，
 # 后者是知识规则这类允许无账本的查询。用哨兵值区分，不靠真值判断。
@@ -90,6 +92,8 @@ def execute_command(cmd_cls, **kwargs) -> Any:
     :raises ConfirmationRequired: 不可逆操作尚未确认
     :raises Exception: 其他异常透传
     """
+    from .account_context import require_selected_authority
+
     cmd = _build_command(cmd_cls, kwargs)
 
     db = _open_session()
@@ -101,7 +105,9 @@ def execute_command(cmd_cls, **kwargs) -> Any:
     try:
         # 事务由 dispatch 自带（一次 dispatch 一个事务，成功提交失败回滚），
         # 这里不再自管 commit/rollback。
-        return dispatch(cmd, db)
+        scope = require_selected_authority(db, cmd.account_id)
+        with ledger_authority_scope(scope), ledger_write_scope((scope.account_id, scope.ledger_uid)):
+            return dispatch(cmd, db)
     finally:
         _request_write_perm.reset(token)
         db.close()
@@ -121,19 +127,22 @@ def run_commands(fn, *, preview=None) -> Any:
     :param preview: 仅限无外部副作用的命令，在回滚前提取普通数据，禁止返回临时单号或数据库对象。
     :return: 正式结果或预演摘要
     """
-    from .account_context import require_account_id
+    from .account_context import require_selected_authority
 
-    require_account_id()
     db = _open_session()
     db.expire_on_commit = False
     token = _request_write_perm.set(True)
     try:
-        from uow import unit_of_work
+        from uow import command_batch_scope, unit_of_work
 
         def step(cmd_cls, **kwargs):
-            return dispatch(_build_command(cmd_cls, kwargs), db)
+            cmd = _build_command(cmd_cls, kwargs)
+            require_selected_authority(db, cmd.account_id)
+            return dispatch(cmd, db)
 
-        with unit_of_work(db):
+        scope = require_selected_authority(db)
+        with (ledger_authority_scope(scope), ledger_write_scope((scope.account_id, scope.ledger_uid)),
+              unit_of_work(db), command_batch_scope(db)):
             if preview is None:
                 return fn(step)
             with db.begin_nested() as trial:
@@ -158,38 +167,44 @@ def run_write(fn, *args, expire_on_commit: bool = True, account_id=_ACCOUNT_UNSE
         SQLAlchemy 默认一致; 调用方 commit 后还要序列化 ORM 对象时传 False
         (否则对象属性已过期, 序列化拿到空 dict)
     """
-    from .account_context import require_account_id
+    from .account_context import require_selected_authority
 
-    if account_id is _ACCOUNT_UNSET:
-        account_id = require_account_id()
     db = _open_session()
     db.expire_on_commit = expire_on_commit
     token = _request_write_perm.set(True)
     try:
         from uow import unit_of_work
-        with unit_of_work(db):
-            return fn(db, account_id, *args, **kwargs)
+        wanted = None if account_id is _ACCOUNT_UNSET else account_id
+        scope = require_selected_authority(db, wanted)
+        with ledger_authority_scope(scope), ledger_write_scope((scope.account_id, scope.ledger_uid)), unit_of_work(db):
+            return fn(db, scope.account_id, *args, **kwargs)
     finally:
         _request_write_perm.reset(token)
         db.close()
 
 
-def run_readonly(fn, *args, account_id=_ACCOUNT_UNSET, **kwargs) -> Any:
-    """执行只读函数 (查询类), 不开写权限。
+@contextmanager
+def authorized_read_session(account_id=_ACCOUNT_UNSET):
+    """已选账套的一次物理只读快照；仅明确公共查阅可传 None。"""
+    from .account_context import require_selected_authority
 
-    :param fn: 接收 db 作为第一个参数的函数
-    :param account_id: 不传则要求已选账本; 显式传 None 表示本次查询允许无账本
-        (知识规则按 global 规则解析时就是这种形态)
-    """
-    from .account_context import require_account_id
-
-    if account_id is _ACCOUNT_UNSET:
-        account_id = require_account_id()
     db = _open_session()
     try:
-        return fn(db, account_id, *args, **kwargs)
+        if account_id is None:
+            yield db, None
+            return
+        expected = None if account_id is _ACCOUNT_UNSET else account_id
+        scope = require_selected_authority(db, expected, read_only=True)
+        with ledger_authority_scope(scope), ledger_write_scope((scope.account_id, scope.ledger_uid)):
+            yield db, scope.account_id
     finally:
         db.close()
+
+
+def run_readonly(fn, *args, account_id=_ACCOUNT_UNSET, **kwargs) -> Any:
+    """与 MCP 资源读共用既定身份及物理只读快照。"""
+    with authorized_read_session(account_id) as (db, selected):
+        return fn(db, selected, *args, **kwargs)
 
 
 def format_business_error(err: BusinessError) -> dict:

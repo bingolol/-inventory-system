@@ -4,9 +4,8 @@
   1. preview 是纯读函数——前后逐表断言无变化（HTTP 层全量回归在
      tests/integration/test_month_end_close_preview_http.py，这里锁命令层）。
   2. 资格待核：small_micro_unconfirmed=True 时 preview 仍可读（不抛异常），
-     但 can_close=False、delta 标注参考值不可过账（postable=False）、
-     缺失字段进阻断原因——资格判定必须来自 IncomeTaxEngine.calculate，
-     不在这里另判优惠。
+     非零 delta 参考值阻断，零 delta 不新增计提/冲回仍显示待核；
+     判定取 IncomeTaxResult.postable，不在这里另判优惠。
   3. 预计损益结转与执行同源：预检 items 与 PeriodCloseEngine.execute 实际
      过账的凭证行一一对应（科目/方向/金额），12 月 year_close 金额一致。
   4. 银行对账状态：与执行前置共用 read_bank_reconciliation_status。未建调节表
@@ -195,6 +194,33 @@ class TestQualificationAndProjectedTax:
                        if b["code"] == "INCOME_TAX_QUALIFICATION_PENDING")
         assert "从业人数" in blocker["message"] or "小微资格" in blocker["message"]
         assert "IncomeTaxEngine" in blocker["source"]
+
+    def test_pending_qualification_zero_delta_uses_engine_postable(self, db, ledger):
+        self._unset_small_micro_facts(db)
+        result = preview_month_close(db, 1, PERIOD)
+        assert result["qualification"]["small_micro_unconfirmed"] is True
+        assert result["qualification"]["status"] == "unconfirmed"
+        assert result["projected_income_tax"]["delta"] == 0
+        assert result["projected_income_tax"]["postable"] is True
+        assert "待核" in result["qualification"]["note"]
+        assert not any(b["code"] == "INCOME_TAX_QUALIFICATION_PENDING" for b in result["blockers"])
+
+    def test_zero_delta_pending_qualification_does_not_bypass_bank_gate(self, db, ledger):
+        self._unset_small_micro_facts(db)
+        bank = models.BankAccount(account_id=1, bank_name="虚构未确认对账银行",
+                                  account_number="QUAL-ZERO-BANK", balance_l4=Decimal("0"))
+        db.add(bank)
+        db.flush()
+        db.add(models_bank.BankReconciliation(bank_account_id=bank.id, account_id=1,
+                                               period=PERIOD, status="matching"))
+        db.commit()
+        result = preview_month_close(db, 1, PERIOD)
+        assert result["qualification"]["status"] == "unconfirmed"
+        assert result["projected_income_tax"]["delta"] == 0
+        assert result["projected_income_tax"]["postable"] is True
+        assert result["can_close"] is False
+        assert result["bank_reconciliation"]["blocking"] is True
+        assert not any(b["code"] == "INCOME_TAX_QUALIFICATION_PENDING" for b in result["blockers"])
 
     def test_confirmed_qualification_does_not_block(self, db, ledger):
         """资格事实齐备（2026 Q2 预缴口径已核实符合）：资格不阻断，delta 可过账。"""

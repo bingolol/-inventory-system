@@ -6,7 +6,7 @@ from sqlalchemy import inspect, text
 
 import models
 from commands.account_commands import CreateAccount, CreateAccountHandler
-from crud.base import create_account, delete_account
+from crud.base import create_account, validate_empty_account_retirement
 from services.accounts import update_account_profile
 from crud.finance.tax_declarations import resolve_declaration_periods
 from database import Base
@@ -169,12 +169,13 @@ class TestInitialHistory:
         assert rows[1].effective_date == date(2026, 2, 10)
         assert rows[1].effective_period == "2026-02"
 
-    def test_delete_account_removes_history(self, db):
+    def test_empty_account_retirement_validation_preserves_initial_history(self, db):
         account = create_account(db, "待删账本", code="delete-history",
                                  urban_tax_rate_tier="city")
-        assert delete_account(db, account.id) is True
-        assert db.query(models.TaxpayerTypeHistory).filter_by(
-            account_id=account.id).count() == 0
+        original = _history(db, account.id)
+        assert len(original) == 1 and original[0].is_initial
+        validate_empty_account_retirement(db, account)
+        assert _history(db, account.id) == original
 
     def test_change_in_creation_month_keeps_initial_and_change(self, db):
         account = _account(db)

@@ -6,25 +6,35 @@
 """
 
 from datetime import datetime
-from sqlalchemy import text
+from sqlalchemy import func, select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 
 def _next_sequence(db: Session, account_id: int, doc_type: str,
                    period_key: str) -> int:
     """原子取下一个序号；并发安全，失败回滚不影响已落库单据。"""
-    row = db.execute(text(
-        """
-        INSERT INTO document_sequences
-            (account_id, doc_type, period_key, last_number, updated_at)
-        VALUES (:account_id, :doc_type, :period_key, 1, CURRENT_TIMESTAMP)
-        ON CONFLICT(account_id, doc_type, period_key)
-        DO UPDATE SET last_number = document_sequences.last_number + 1,
-                      updated_at = CURRENT_TIMESTAMP
-        RETURNING last_number
-        """
-    ), {"account_id": account_id, "doc_type": doc_type, "period_key": period_key})
-    return int(row.scalar())
+    from models import DocumentSequence
+    from domain.pre_commit_scope import begin_core_sequence, complete_core_sequence
+    table = DocumentSequence.__table__
+    previous = db.execute(select(table.c.id, table.c.last_number).where(
+        table.c.account_id == account_id, table.c.doc_type == doc_type,
+        table.c.period_key == period_key,
+    )).first()
+    observed = begin_core_sequence(db, account_id=account_id, doc_type=doc_type,
+                                   period_key=period_key, previous=tuple(previous) if previous else None)
+    statement = insert(table).values(
+        account_id=account_id, doc_type=doc_type, period_key=period_key,
+        last_number=1, updated_at=func.current_timestamp(),
+    ).on_conflict_do_update(
+        index_elements=["account_id", "doc_type", "period_key"],
+        set_={"last_number": table.c.last_number + 1, "updated_at": func.current_timestamp()},
+    ).returning(table.c.id, table.c.last_number)
+    identity, last_number = db.execute(statement).one()
+    if observed:
+        complete_core_sequence(db, identity, last_number)
+    return int(last_number)
+
 
 
 def next_order_no(db: Session, account_id: int, prefix: str,

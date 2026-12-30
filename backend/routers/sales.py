@@ -30,7 +30,14 @@ from enums import OrderCancelCashHandling, OrderStatus, OrderType
 from operation_result import OperationResult, EntityType, OperationType
 from services.receivable_status import snapshot_for_order
 
+import models
+from routers.no_invoice_attempts import build_no_invoice_attempt_router
+
 router = APIRouter()
+router.include_router(build_no_invoice_attempt_router(
+    entry="sale", command=CreateNoInvoiceSale, schema=schemas.NoInvoiceSaleCreate,
+    order_model=models.SaleOrder, audit_rejection=audit_rejected_no_invoice_sale,
+))
 
 
 def _build_sale_out(db, order, invoiced: bool = False, remaining_receivable=None):
@@ -371,7 +378,7 @@ def return_sale(
         account_id=account_id,
         operator=operator,
         order_id=sale_id,
-        return_date=data.return_date,
+        return_date=data.return_date, idempotency_key=data.idempotency_key or "",
         reason=data.reason,
         items=items,
         red_invoice_id=data.red_invoice_id,
@@ -401,7 +408,10 @@ def return_sale(
         ),
         data=data,
     changes={}, success=True)
-    return result.to_dict()
+    payload = result.to_dict()
+    payload["data"]["return_receipt"] = order.return_receipt
+    payload["data"]["idempotent_replay"] = bool(order.idempotent_replay)
+    return payload
 
 
 @router.delete("/{sale_id}")

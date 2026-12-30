@@ -11,16 +11,18 @@ export function readIsolatedAuth(runtime, purpose = '隔离运行') {
   if (!values.auth_access_token || !accountId) {
     throw new Error(`${purpose}登录信息不完整，无法预置数据。`)
   }
-  return { token: values.auth_access_token, accountId }
+  return { token: values.auth_access_token, accountId, ledgerUid: values.currentLedgerUid }
 }
 
 export async function createIsolatedApi(runtime, purpose = '隔离运行') {
-  const { token, accountId } = readIsolatedAuth(runtime, purpose)
+  const { token, accountId, ledgerUid } = readIsolatedAuth(runtime, purpose)
+  if (!ledgerUid) throw new Error(`${purpose}缺少已选账本代际，禁止预置数据。`)
   return request.newContext({
     baseURL: runtime.backend_url,
     extraHTTPHeaders: {
       'X-Instance-ID': runtime.identity.instance_id,
       'X-Account-ID': String(accountId),
+      'X-Ledger-UID': ledgerUid,
       'X-Operator': 'user',
       Authorization: `Bearer ${token}`,
     },

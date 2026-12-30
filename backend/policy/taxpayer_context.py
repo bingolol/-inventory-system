@@ -4,7 +4,7 @@
 订单录入、凭证过账、任何命令都从这里取，不得在各处另写 if/else，
 否则同一张单据在不同链路会算出不同税额（#83）。
 
-申报期频率（小规模按季、其余按月）同样只在这里定义；红冲检查等调用方
+申报期频率（小规模按核定周期、一般纳税人按月）同样只在这里定义；红冲检查等调用方
 不得直读 Account.taxpayer_type_l3 另写判断（G-36，审查 M7）。
 
 注意：`small_micro` 是所得税优惠资格，不是增值税申报身份；它的增值税口径
@@ -15,10 +15,12 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from enums import TaxpayerType
+from enums import ACCOUNT_KIND_INDIVIDUAL_BUSINESS, TaxpayerType, VatFilingCycle, VAT_FILING_CYCLE_VALUES
 from errors import BusinessError, ErrorCode
 from policy.vat_facts import VAT_GENERAL_DEFAULT_RATE, VAT_SMALL_SCALE_SYNDICATED_RATE
 from utils.period import month_period_of, quarter_period_of
+from lineage import reads
+from models import Account
 
 
 @dataclass(frozen=True)
@@ -61,13 +63,30 @@ def context_for_date(db, account, business_date: date) -> TaxpayerContext:
     return context_for_taxpayer_type(identity["taxpayer_type_l3"])
 
 
-def vat_declaration_period_of(account, business_date: date) -> str:
-    """身份 → 增值税申报期频率的唯一映射：小规模按季、其余按月。
+@reads(Account.vat_filing_cycle_l3)
+def vat_filing_cycle_for_type(account, taxpayer_type: str) -> str:
+    """业务所属期身份 + 已明确采集的个体户申报周期，不由收入反推。
 
-    返回业务日期所属的申报属期标签（YYYY-Qn 或 YYYY-MM）。small_micro 是所得税
-    优惠资格，不改变增值税申报节奏，与 general 同按月。account 缺失时沿用调用方
-    既有容错路径按月（与收敛前 `if acc and ...` 的回落一致，审查 M7 行为等价）。
+    公司小规模沿用既有按季度口径；一般纳税人沿用按月。
+    个体户历史缺配置不猜。无具备有效日期的周期历史，已有业务禁止静默修改。
     """
-    if account is not None and account.taxpayer_type_l3 == TaxpayerType.SMALL_SCALE:
+    if taxpayer_type != TaxpayerType.SMALL_SCALE:
+        return VatFilingCycle.MONTHLY
+    if getattr(account, "type", None) != ACCOUNT_KIND_INDIVIDUAL_BUSINESS:
+        return VatFilingCycle.QUARTERLY
+    cycle = account.vat_filing_cycle_l3
+    if cycle not in VAT_FILING_CYCLE_VALUES:
+        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING, data={
+            "field": "Account.vat_filing_cycle_l3", "field_label": "增值税申报周期",
+            "details": "请根据主管税务机关核定的周期确认账本，不能推测周期",
+        })
+    return cycle
+
+
+def vat_declaration_period_of(account, business_date: date, *, taxpayer_type=None) -> str:
+    """所属期申报标签。调用方有历史身份时须显式传入，不从格式猜身份。"""
+    identity = taxpayer_type if taxpayer_type is not None else (
+        account.taxpayer_type_l3 if account is not None else None)
+    if vat_filing_cycle_for_type(account, identity) == VatFilingCycle.QUARTERLY:
         return quarter_period_of(business_date)
     return month_period_of(business_date)

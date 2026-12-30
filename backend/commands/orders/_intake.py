@@ -258,6 +258,7 @@ class OrderIntake:
         image_url: str = "",
         order_no: Optional[str] = None,
         auto_generated_from: Optional[str] = None,
+        source_invoice_id: Optional[int] = None,
         allow_no_invoice: bool = False,
         source_type: Optional[str] = None,
         idempotency_key: Optional[str] = None,
@@ -268,6 +269,13 @@ class OrderIntake:
         # OrderIntake 是订单创建的最终汇聚点，防御任何绕过 CreateOrderHandler 的直接调用。
         # 只放行两种来源事实：发票驱动（auto_generated_from 非空）与显式声明的无票采购
         # （allow_no_invoice=True 且 adapter 支持）。两者互斥，不许同时声称。
+        if auto_generated_from:
+            inv=db.query(models.Invoice).filter_by(account_id=account_id,id=source_invoice_id,invoice_no=auto_generated_from,
+                direction="out" if isinstance(self.adapter,SaleIntakeAdapter) else "in",is_red_invoice=False,is_reversed=False).one_or_none()
+            if inv is None or inv.related_order_id is not None:
+                raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"发票驱动必须来自同账实际未关联原蓝票ID，不接受票号字符串代替业务原次"})
+        elif source_invoice_id is not None:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"非发票驱动订单不能伪挂原发票"})
         if auto_generated_from and allow_no_invoice:
             raise BusinessError(
                 code=ErrorCode.VALIDATION_ERROR,
@@ -320,6 +328,7 @@ class OrderIntake:
         if suspended:
             order.status = OrderStatus.SUSPENDED
             order.auto_generated_from = auto_generated_from
+            order.source_invoice_id = source_invoice_id
             db.flush()
             # 挂起单据不转完成态：库存/凭证 handler 会据 status 早退，
             # 后置准则校验也不执行（本期没有该单据的凭证，执行会误报）。
@@ -334,6 +343,7 @@ class OrderIntake:
             self.adapter.apply_status_transition(order)
             # 销售状态校验会读取明细，启用自动刷新的会话可能在查询前写库。
             order.auto_generated_from = auto_generated_from
+            order.source_invoice_id = source_invoice_id
             db.flush()
             order_label = (f"无票{self.adapter.order_type_label}" if allow_no_invoice
                            else self.adapter.order_type_label)

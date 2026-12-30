@@ -148,7 +148,9 @@ class NoInvoicePurchaseCreate(BaseModel):
         ..., pattern=PAYMENT_METHOD_PATTERN,
         description="company=挂应付账款 2202；private_advance=个人垫付 2241")
     payment_status: str = Field(..., pattern=PAYMENT_STATUS_PATTERN,
-                                description="付款状态：unpaid/partial/paid")
+                                description="公司采购仅unpaid；实际个人已全额代付供应商时paid，个人偿还另核")
+    advancer_name: Optional[str] = Field(None,max_length=100,description="实际个人垫付人，private_advance必填，不默认")
+    advance_date: Optional[BusinessDate] = Field(None,description="实际垫付日期，private_advance必填")
     purpose: str = Field(
         ..., description="采购用途：materials（材料→1403）或 resale（商品→1405）")
     items: List[NoInvoicePurchaseItem] = Field(..., min_length=1,
@@ -335,13 +337,16 @@ class InventoryOut(BaseModel):
     last_updated: Optional[datetime] = None
     is_alert: bool = False
     adjustment_id: Optional[int] = None  # 本次盘点调整单号，用于审批转销（#72）
+    adjustment_receipt: Optional[dict] = None
+    idempotent_replay: bool = False
 
     model_config = {"from_attributes": True}
 
 
 class InventoryAdjust(BaseModel):
     quantity: int
-    adjust_date: Optional[str] = None
+    adjust_date: str = Field(...,description="实际盘点日期 YYYY-MM-DD")
+    idempotency_key: str = Field(...,min_length=1,max_length=128,description="真实首次业务原次稳定键，断响应沿用")
     reason: str = Field(..., description="调整原因（delta != 0 的调整必须写明，AS-13）")
     # 盘盈入库时若商品无 average_cost 且无 purchase_price，必须显式提供 unit_cost
     # 否则零成本入库会污染 StockMove.total_cost_l2 和后续 COGS
@@ -353,6 +358,14 @@ class InventoryAdjust(BaseModel):
         description="盘亏 management/compensation/abnormal；盘盈 gain；省略时按默认处置")
     gain_account_code: str = Field(default=ADMINISTRATIVE_EXPENSES, pattern=GAIN_ACCOUNT_PATTERN,
                                    description="盘盈转销贷方科目")
+
+
+class InventoryReverse(BaseModel):
+    reason: str = Field(...,min_length=1,max_length=500,description="原盘点实际冲红原因")
+
+
+class InventoryAttemptCreate(InventoryAdjust):
+    product_id: int = Field(...,gt=0)
 
 
 class InventoryApprove(BaseModel):
@@ -379,6 +392,10 @@ class SaleReturnCreate(BaseModel):
     """销售退货请求"""
     return_date: str = Field(..., description="退货业务日期 YYYY-MM-DD")
     reason: str = Field(default="", max_length=500, description="退货原因")
+    idempotency_key: Optional[str] = Field(
+        None, min_length=1, max_length=128,
+        description="首次真实退货尝试固定键，断响应沿用；缺键正式退货会明确拒绝，不能随机换键重试",
+    )
     items: List[ReturnItemCreate] = Field(..., min_length=1)
     red_invoice_id: Optional[int] = Field(
         None, description="已取得的红字发票ID；提供时税额以红票行税额为准")
@@ -388,6 +405,10 @@ class PurchaseReturnCreate(BaseModel):
     """采购退货请求"""
     return_date: str = Field(..., description="退货业务日期 YYYY-MM-DD")
     reason: str = Field(default="", max_length=500, description="退货原因")
+    idempotency_key: Optional[str] = Field(
+        None, min_length=1, max_length=128,
+        description="首次真实退货尝试固定键，断响应沿用；缺键正式退货会明确拒绝，不能随机换键重试",
+    )
     items: List[ReturnItemCreate] = Field(..., min_length=1)
 
 

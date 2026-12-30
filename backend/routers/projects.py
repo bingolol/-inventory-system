@@ -40,11 +40,10 @@ from commands.project_transfer_commands import (
 from database import get_db
 from domain.ledger_sign import signed_by_side
 from domain.project_cost import PENDING_DETAILS_LABEL, needs_pending_details
-from services.finance_reads import ensure_ledger_id
+from services.project_reads import collectable_advances, project_vouchers
 from services.period_close_reads import list_subaccount_balances
 from enums import PROJECT_STATUS_VALUES
 from errors import BusinessError, ErrorCode, legal_values_text
-from models_finance import AccountMove, Ledger
 from operation_result import EntityType, OperationResult
 from routers._commands import dispatch_endpoint
 from schemas.project import (
@@ -165,15 +164,6 @@ def _advance_nos(db: Session, account_id: int, entries) -> dict[int, str]:
         models.PersonalAdvance.id.in_(advance_ids),
     ).all()
     return {row.id: row.advance_no for row in rows}
-
-
-def _vouchers(db: Session, entries) -> dict[int, AccountMove]:
-    """归集行引用的凭证对象：日期给跨期台账排序用，来源类型用来分辨「沿用」与「新建」。"""
-    voucher_ids = {entry.voucher_ref for entry in entries if entry.voucher_ref}
-    if not voucher_ids:
-        return {}
-    return {row.id: row for row in db.query(AccountMove).filter(
-        AccountMove.id.in_(voucher_ids)).all()}
 
 
 def _voucher_label(entry, voucher) -> str:
@@ -303,47 +293,7 @@ def list_collectable_advances(
     被引用过的垫付单不再出现在候选里：一张垫付单按原额只能归集一次，重复关联会被
     PROJECT_COST_SOURCE_COLLECTED 拒绝，界面不该把它列成可选项。
     """
-    ledger_id = ensure_ledger_id(db, account_id)
-    collected = {
-        row.source_id: row.id for row in db.query(
-            models.ProjectCostEntry.source_id, models.ProjectCostEntry.id).filter(
-            models.ProjectCostEntry.account_id == account_id,
-            models.ProjectCostEntry.source_type == EntityType.PERSONAL_ADVANCE.value,
-        ).all()
-    }
-    advances = db.query(models.PersonalAdvance).filter(
-        models.PersonalAdvance.account_id == account_id,
-        models.PersonalAdvance.debit_account_code == PRODUCTION_COST,
-        models.PersonalAdvance.is_reversed == False,  # noqa: E712 - 冲红的垫付单凭证不再生效
-    ).order_by(models.PersonalAdvance.id).all()
-    vouchers = {
-        row.source_id: row.id for row in db.query(AccountMove).filter(
-            AccountMove.ledger_id == ledger_id,
-            AccountMove.source_type == EntityType.PERSONAL_ADVANCE.value,
-            AccountMove.is_reversal == False,  # noqa: E712 - 只认正向垫付凭证
-        ).all()
-    }
-
-    items = []
-    for advance in advances:
-        items.append({
-            "id": advance.id,
-            "advance_no": advance.advance_no,
-            "advancer_name": advance.advancer_name,
-            "amount": float(advance.amount.quantize(Q2, rounding=ROUND_HALF_UP)),
-            "advance_date": (advance.advance_date_l1.isoformat()
-                             if advance.advance_date_l1 else None),
-            "description": advance.description or "",
-            "voucher_ref": vouchers.get(advance.id),
-            "collected_entry_id": collected.get(advance.id),
-            "collectable": advance.id not in collected and advance.id in vouchers,
-        })
-    return {
-        "total": len(items),
-        "items": items,
-        "note": (f"只列借方为 {PRODUCTION_COST} 生产成本、未冲红、有已过账凭证的垫付单；"
-                 "已关联过的不再可选（一张垫付单按原额只归集一次）"),
-    }
+    return collectable_advances(db, account_id)
 
 
 @router.get('/{project_id}/cost-entries')
@@ -362,7 +312,7 @@ def list_project_cost_entries(
         entries = [e for e in entries if (e.id in transfer_map) == transferred]
 
     advance_nos = _advance_nos(db, account_id, entries)
-    vouchers = _vouchers(db, entries)
+    vouchers = project_vouchers(db, account_id, entries)
     rows = [_entry_row(entry, project, transfer_map, advance_nos, vouchers)
             for entry in entries]
     collected, transferred_total, unclosed = _project_amounts(db, account_id, project)
@@ -412,9 +362,8 @@ def list_project_transfers(
             "unclosed_amount": float(unclosed),
         })
 
-    ledger = db.query(Ledger).join(
-        models.Account, Ledger.code == models.Account.code
-    ).filter(models.Account.id == account_id).first()
+    from finance_integration import get_existing_ledger
+    ledger = get_existing_ledger(db, account_id)
     if ledger is None:
         production_cost_balance = None
     else:

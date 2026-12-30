@@ -97,6 +97,7 @@ def adjust_inventory(product_id: int, data: schemas.InventoryAdjust, account_id:
         operator=operator,
         product_id=product_id,
         quantity=data.quantity,
+        idempotency_key=data.idempotency_key,
         adjust_date=data.adjust_date,
         reason=data.reason,
         unit_cost=data.unit_cost,
@@ -125,6 +126,8 @@ def adjust_inventory(product_id: int, data: schemas.InventoryAdjust, account_id:
         last_updated=inv.last_updated,
         is_alert=inv.quantity_l4 < (p.min_stock_l3 if p else 0),
         adjustment_id=getattr(inv, "adjustment_id", None),
+        adjustment_receipt=getattr(inv,"adjustment_receipt",None),
+        idempotent_replay=bool(getattr(inv,"idempotent_replay",False)),
     )
 
 
@@ -143,3 +146,32 @@ def approve_inventory_adjustment(product_id: int, data: schemas.InventoryApprove
         approve_date=data.approve_date,
         gain_account_code=data.gain_account_code,
     ), db)
+
+
+@router.get("/{product_id}/adjustments/{adj_id}")
+def get_inventory_adjustment(product_id:int,adj_id:int,account_id:int=Depends(get_account_id),db:Session=Depends(get_db)):
+    from finance_integration import get_existing_ledger_id
+    from services.inventory_adjustment_source import read_by_reference,invalid
+    ledger=get_existing_ledger_id(db,account_id)
+    if not ledger:raise invalid("当前账本永久总账归属未核")
+    return read_by_reference(db,account_id,ledger,product_id,adj_id=adj_id)
+
+
+@router.get("/{product_id}/adjustment-by-key")
+def get_inventory_adjustment_by_key(product_id:int,idempotency_key:str,account_id:int=Depends(get_account_id),db:Session=Depends(get_db)):
+    from finance_integration import get_existing_ledger_id
+    from services.inventory_adjustment_source import read_by_reference,invalid
+    ledger=get_existing_ledger_id(db,account_id)
+    if not ledger:raise invalid("当前账本永久总账归属未核")
+    return read_by_reference(db,account_id,ledger,product_id,idempotency_key=idempotency_key)
+
+
+@router.post("/{product_id}/adjustments/{adj_id}/reverse")
+def reverse_inventory_adjustment(product_id:int,adj_id:int,data:schemas.order.InventoryReverse,
+    account_id:int=Depends(get_account_id),operator:str=Depends(get_operator),db:Session=Depends(get_db)):
+    from commands.product_commands import ReverseInventoryAdjustment
+    from finance_integration import get_existing_ledger_id
+    from services.inventory_adjustment_source import read_by_reference
+    result=dispatch(ReverseInventoryAdjustment(account_id=account_id,operator=operator,product_id=product_id,
+                                                adj_id=adj_id,reason=data.reason),db)
+    return {**result,**read_by_reference(db,account_id,get_existing_ledger_id(db,account_id),product_id,adj_id=adj_id)}

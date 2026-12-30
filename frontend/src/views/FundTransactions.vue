@@ -1,5 +1,20 @@
 <template>
   <div>
+    <el-card v-if="sourceFocusId" shadow="never" data-testid="fund-source-focus" style="margin-bottom:12px;">
+      <template #header><strong v-if="sourceFocusCurrent">原{{ sourceFocusMode === 'receipt' ? '收款' : '付款' }}单 #{{ sourceFocusId }}</strong><strong v-else>原单链接已失效</strong></template>
+      <div v-if="!sourceFocusCurrent">账套或登录会话已变化。请返回当前银行流水重新选择原单，不能把原单编号用于另一个账本。</div>
+      <div v-else-if="sourceFocus.status.value === 'success'">
+        <span>日期：{{ formatDate(sourceFocusMode === 'receipt' ? sourceFocus.data.value.receipt_date : sourceFocus.data.value.payment_date) }}</span>
+        <span style="margin-left:12px;">原业务金额：{{ moneyText(sourceFocus.data.value.amount) }}</span>
+        <p>原单摘要：{{ sourceFocus.data.value.description || '未登记' }}</p>
+        <p>已按当前账套、原单编号读取记录。请核对原流水与对应凭证，不要重复办理资金冲红。</p>
+      </div>
+      <div v-else-if="sourceFocus.status.value === RESOURCE_ERROR">
+        原单读取失败，不代表原单不存在或可重新登记。
+        <el-button size="small" @click="sourceFocus.reload()">重新读取原单</el-button>
+      </div>
+      <div v-else>正在读取对应原单…</div>
+    </el-card>
     <StatCards :items="[
       { label: mode==='receipt'?'本月收款':'本月付款', value: moneyText(monthTotal), color: mode==='receipt'?'success':'danger' },
       { label: mode==='receipt'?'收款合计':'付款合计', value: moneyText(totalAmount), color: 'primary', subtitle: '全账套净额·后端聚合' },
@@ -207,12 +222,13 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { useCrudDialog } from '../composables/useCrudDialog'
 import { usePagination } from '../composables/usePagination'
 import { httpReadResource } from '../composables/readAdapters'
-import { decodePage } from '../composables/readResource'
+import { decodePage, DecodeError } from '../composables/readResource'
 import { useBankAccounts } from '../composables/useBankAccounts'
 import { useEnumsStore } from '../stores/enums'
 import { handleError, isResultUnknown, parseError } from '../utils/errorHandler'
 import { nowLocal } from '../utils/date'
 import { useAccountStore } from '../stores/account'
+import { useAuthStore } from '../stores/auth'
 import { readAllPages } from '../composables/readAllPages'
 
 const route = useRoute()
@@ -223,6 +239,43 @@ const receiptRequestId = ref('')
 const uncertainReceipt = ref(null)
 let dialogAccountId
 const accountStore = useAccountStore()
+const authStore = useAuthStore()
+const sourceFocusMode = computed(() => ['payment','receipt'].includes(route.query.tab) ? route.query.tab : null)
+const sourceFocusId = computed(() => {
+  const value = Number(route.query.source_id)
+  return sourceFocusMode.value && Number.isInteger(value) && value > 0 ? value : null
+})
+const sourceLedger = () => JSON.stringify([accountStore.instanceId, accountStore.currentAccountId,
+  accountStore.currentAccount?.ledger_uid, authStore.username, authStore.sessionRevision])
+const sourceBinding = ref(null)
+const sourceLink = () => JSON.stringify([sourceFocusId.value, sourceFocusMode.value,
+  route.query.source_account, route.query.source_instance, route.query.source_ledger, route.query.source_session])
+const sourceScope = () => JSON.stringify([sourceLedger(), sourceLink()])
+const sourceFocusCurrent = computed(() => sourceBinding.value === sourceScope() &&
+  String(route.query.source_account || '') === String(accountStore.currentAccountId) &&
+  String(route.query.source_instance || '') === accountStore.instanceId &&
+  String(route.query.source_ledger || '') === (accountStore.currentAccount?.ledger_uid || '') &&
+  String(route.query.source_session || '') === String(authStore.sessionRevision ?? ''))
+const sourceFocus = httpReadResource({
+  key:sourceScope, label:'关联资金原单',
+  request:()=>{
+    if (!sourceFocusCurrent.value) throw new DecodeError('原单链接作用域已经变化')
+    return sourceFocusMode.value === 'receipt' ? receiptsApi.getReceipt(sourceFocusId.value) : paymentsApi.getPayment(sourceFocusId.value)
+  },
+  decode:record=>{
+    if (!record || record.id !== sourceFocusId.value || String(record.account_id) !== String(accountStore.currentAccountId)) {
+      throw new DecodeError('返回的资金原单不属于当前核对目标')
+    }
+    return record
+  }
+})
+watch(sourceLink, () => {
+  sourceBinding.value = sourceFocusId.value ? sourceScope() : null
+  sourceFocus.invalidate()
+  if (sourceFocusId.value && sourceFocusCurrent.value) sourceFocus.reload()
+}, {immediate:true})
+watch(sourceLedger, () => { sourceFocus.invalidate() })
+watch(sourceFocusMode, (newMode)=>{if(sourceFocusId.value && mode.value!==newMode){mode.value=newMode; onModeChange()}})
 let refVersion = 0
 let salesVersion = 0
 const salesLoading = ref(false)
@@ -448,7 +501,8 @@ const summary = computed(() => (listResource.status.value === 'success' ? listRe
 const loading = computed(() => listResource.status.value === 'loading')
 
 const loadItems = async () => {
-  await listResource.reload()
+  const current=await listResource.reload()
+  if(!current&&listResource.status.value!=='error')return false
   if (listResource.status.value === 'error') {
     handleError(listResource.error.value, { defaultMsg: `获取${mode.value==='receipt'?'收款':'付款'}列表失败` })
     setTotal(0)
@@ -611,10 +665,10 @@ const buildPayload = (f) => {
 }
 
 // 新增弹窗统一走 useCrudDialog：create 按当前 mode 分发到 createReceipt / createPayment
-async function createFundRecord(payload) {
-  if (mode.value !== 'receipt') return paymentsApi.createPayment(payload)
+async function createFundRecord(payload,scope) {
+  if (mode.value !== 'receipt') return paymentsApi.createPayment(payload,scope)
   try {
-    const result = await receiptsApi.createReceipt(payload)
+    const result = await receiptsApi.createReceipt(payload,scope)
     uncertainReceipt.value = null
     return result
   } catch (error) {
@@ -654,6 +708,7 @@ const {
           if (declarationLoading.value) return cb(new Error('正在读取申报快照，请稍候'))
           const status = declarationStatus.value
           if (!status || status.status === '未申报') return cb(new Error('请先完成该属期申报'))
+          if(status.basis_review_required===true)return cb(new Error('申报版本依据待核，不能认定已缴清或自动缴款'))
           if (status.status === '已缴清') return cb(new Error('该属期已缴清，无需重复缴款'))
           if (Number(status.paid_amount) > 0) return cb(new Error('该属期已有归属缴款，不能重复缴款'))
           const remaining = taxRemaining.value

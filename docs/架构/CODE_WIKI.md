@@ -39,7 +39,7 @@ doc-type: reference
 
 ### 核心特性
 
-- **多账本隔离**：HTTP Header `X-Account-ID` 区分多套账
+- **多账本隔离**：HTTP Header `X-Account-ID` / `X-Ledger-UID` 核对账本及不可变代际
 - **命令模式写操作**：所有写操作经 `commands/base.dispatch` 统一入口
 - **事件总线解耦**：`OrderLifecycle` 只做 entity CRUD，库存/财务/收付款联动经 EventBus 触发
 - **数据分级 L1-L4**：字段后缀强制标注来源层级，禁止 L4 缓存作下游真相源
@@ -65,7 +65,7 @@ doc-type: reference
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │  Frontend (Vue 3 + Element Plus)                                │
-│  └─ Axios → HTTP Header: X-Account-ID / X-Operator              │
+│  └─ Axios → HTTP Header: X-Account-ID + X-Ledger-UID / X-Operator │
 └─────────────────────────────────────────────────────────────────┘
                               ↓
 ┌─────────────────────────────────────────────────────────────────┐

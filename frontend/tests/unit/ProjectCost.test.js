@@ -81,7 +81,8 @@ const stubs = {
     emits: ['update:modelValue'],
     template: '<textarea v-if="type === \'textarea\'" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" /><input v-else :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
   },
-  'el-button': { props: ['loading'], emits: ['click'], template: '<button :disabled="loading" @click="$emit(\'click\')"><slot /></button>' },
+  'el-alert': { props:['title'],template:'<div>{{title}}</div>' },
+  'el-button': { props: ['loading','disabled'], emits: ['click'], template: '<button :disabled="loading||disabled" @click="$emit(\'click\')"><slot /></button>' },
   'el-table': ElTableStub,
   'el-table-column': ElTableColumnStub,
   'el-empty': true,
@@ -122,6 +123,7 @@ const ENTRIES_BODY = {
 
 // 可关联的垫付单候选（#290）：一张可关联、一张已被归集
 const COLLECTABLE_BODY = {
+  ledger_state:'ready',
   total: 2,
   note: '只列借方为 4001 生产成本、未冲红、有已过账凭证的垫付单；已关联过的不再可选',
   items: [{
@@ -245,6 +247,19 @@ describe('ProjectCost 项目成本页', () => {
     expect(wrapper.text()).toContain('「一批」只是金额汇总，不代表已核实台数')
   })
 
+  it('总账未初始化与真实无候选、读取失败必须区分；待核不能建立关联',async()=>{
+    projectsApi.getCollectableAdvances.mockResolvedValueOnce({total:0,items:[],ledger_state:'not_initialized',note:'总账尚未初始化，候选待核；不是已核实没有垫付。'})
+    const wrapper=await mountView()
+    await actionButton(wrapper,'关联已有硬件垫付').trigger('click');await flushPromises()
+    expect(wrapper.text()).toContain('总账尚未初始化')
+    expect(wrapper.text()).not.toContain('已核实暂时没有符合归集条件')
+    await wrapper.vm.saveHardware()
+    expect(projectsApi.createProjectCostEntry).not.toHaveBeenCalled()
+    projectsApi.getCollectableAdvances.mockResolvedValueOnce({total:0,items:[],ledger_state:'ready'})
+    await actionButton(wrapper,'关联已有硬件垫付').trigger('click');await flushPromises()
+    expect(wrapper.text()).toContain('已核实暂时没有符合归集条件')
+    wrapper.unmount()
+  })
   it('「关联已有硬件垫付」入口按垫付单建立关联，金额不由前端另算', async () => {
     const wrapper = await mountView()
     projectsApi.createProjectCostEntry.mockResolvedValue({ entity_id: 11 })

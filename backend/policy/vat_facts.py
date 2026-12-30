@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, Optional
 
 from errors import BusinessError, ErrorCode
+from enums import VatFilingCycle
 
 
 @dataclass(frozen=True)
@@ -74,13 +75,14 @@ class SmallScaleVATPolicy:
     """小规模纳税人某一期间适用的增值税政策事实。
 
     起征点边界必须由 threshold_inclusive 决定，禁止调用方另写 </<=：
-    2023—2025 年季度销售额不超过 30 万元（含本数）免征；
-    2026—2027 年未达到 30 万元免征，正好 30 万元属于达到起征点、全额计税。
+    2023—2025 年月销售额不超过10万元或季度不超过30万元（含本数）免征；
+    2026—2027 年未达到对应门槛免征，正好达到则全额计税。
     """
     key: str
     effective_from: date
     effective_to: date
     quarterly_threshold: Decimal
+    monthly_threshold: Decimal
     # True＝免征含本数（销售额≤阈值免征，“达到起征点”判 >）；False＝未达到才免征（达到含本数，判 >=）。
     exemption_includes_threshold: bool
     standard_rate: Decimal
@@ -97,17 +99,27 @@ class SmallScaleVATPolicy:
     def is_effective(self, ref_date: date) -> bool:
         return self.effective_from <= ref_date <= self.effective_to
 
-    def is_at_or_above_threshold(self, quarterly_sales: Decimal) -> bool:
-        sales = Decimal(str(quarterly_sales))
-        if self.exemption_includes_threshold:
-            return sales > self.quarterly_threshold
-        return sales >= self.quarterly_threshold
+    def threshold_for_cycle(self, filing_cycle: str = VatFilingCycle.QUARTERLY) -> Decimal:
+        if filing_cycle == VatFilingCycle.MONTHLY:
+            return self.monthly_threshold
+        if filing_cycle == VatFilingCycle.QUARTERLY:
+            return self.quarterly_threshold
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "无效增值税申报周期"})
 
-    def threshold_rule_text(self) -> str:
-        threshold = f"{self.quarterly_threshold:,.0f}"
+    def is_at_or_above_threshold(self, quarterly_sales: Decimal,
+                                 filing_cycle: str = VatFilingCycle.QUARTERLY) -> bool:
+        sales = Decimal(str(quarterly_sales))
+        threshold = self.threshold_for_cycle(filing_cycle)
         if self.exemption_includes_threshold:
-            return f"季度销售额不超过 {threshold} 元（含本数）免征"
-        return f"季度销售额未达到 {threshold} 元免征；正好达到 {threshold} 元即全额计税"
+            return sales > threshold
+        return sales >= threshold
+
+    def threshold_rule_text(self, filing_cycle: str = VatFilingCycle.QUARTERLY) -> str:
+        threshold = f"{self.threshold_for_cycle(filing_cycle):,.0f}"
+        unit = "月度" if filing_cycle == VatFilingCycle.MONTHLY else "季度"
+        if self.exemption_includes_threshold:
+            return f"{unit}销售额不超过 {threshold} 元（含本数）免征"
+        return f"{unit}销售额未达到 {threshold} 元免征；正好达到 {threshold} 元即全额计税"
 
     def special_invoice_rule_text(self) -> str:
         reduced = int(self.reduced_rate * 100)
@@ -120,6 +132,7 @@ SMALL_SCALE_VAT_POLICY_2023_2025 = SmallScaleVATPolicy(
     effective_from=date(2023, 1, 1),
     effective_to=date(2025, 12, 31),
     quarterly_threshold=Decimal("300000"),
+    monthly_threshold=Decimal("100000"),
     exemption_includes_threshold=True,
     standard_rate=Decimal("0.03"),
     reduced_rate=Decimal("0.01"),
@@ -129,7 +142,7 @@ SMALL_SCALE_VAT_POLICY_2023_2025 = SmallScaleVATPolicy(
         "https://fgk.chinatax.gov.cn/zcfgk/c102416/c5210457/content.html",
         "https://fgk.chinatax.gov.cn/zcfgk/c100012/c5196798/content.html",
     ),
-    note="季度销售额不超过30万元（含本数）免征；3%减按1%；专票可按交易选择1%或3%",
+    note="月销售额不超过10万元或季度不超过30万元（含本数）免征；3%减按1%；专票可按交易选择1%或3%",
 )
 
 SMALL_SCALE_VAT_POLICY_2026_2027 = SmallScaleVATPolicy(
@@ -137,6 +150,7 @@ SMALL_SCALE_VAT_POLICY_2026_2027 = SmallScaleVATPolicy(
     effective_from=date(2026, 1, 1),
     effective_to=date(2027, 12, 31),
     quarterly_threshold=Decimal("300000"),
+    monthly_threshold=Decimal("100000"),
     exemption_includes_threshold=False,
     standard_rate=Decimal("0.03"),
     reduced_rate=Decimal("0.01"),
@@ -146,7 +160,7 @@ SMALL_SCALE_VAT_POLICY_2026_2027 = SmallScaleVATPolicy(
         "https://fgk.chinatax.gov.cn/zcfgk/c102416/c5247434/content.html",
         "https://fgk.chinatax.gov.cn/zcfgk/c100012/c5247426/content.html",
     ),
-    note="季度销售额未达到30万元免征，正好30万元全额计税；3%减按1%；专票可按交易选择1%或3%",
+    note="月销售额未达到10万元或季度未达到30万元免征，正好达到则全额计税；3%减按1%；专票可按交易选择1%或3%",
 )
 
 
@@ -182,12 +196,13 @@ def is_small_scale_at_or_above_threshold(
     return resolve_small_scale_vat_policy(ref_date).is_at_or_above_threshold(quarterly_sales)
 
 
-def describe_small_scale_vat_policy(ref_date: Optional[date] = None) -> str:
+def describe_small_scale_vat_policy(ref_date: Optional[date] = None,
+                                    filing_cycle: str = VatFilingCycle.QUARTERLY) -> str:
     """生成所属期政策口径说明，供 MCP/会计指引复用。"""
     policy = resolve_small_scale_vat_policy(ref_date)
     reduced = int(policy.reduced_rate * 100)
     return (
-        f"{policy.key}：{policy.threshold_rule_text()}；3% 征收率减按 {reduced}%；"
+        f"{policy.key}：{policy.threshold_rule_text(filing_cycle)}；3% 征收率减按 {reduced}%；"
         f"{policy.special_invoice_rule_text()}。依据：{policy.legal_basis}"
     )
 
@@ -198,6 +213,17 @@ VAT_SMALL_SCALE_ANNUAL_THRESHOLD = PolicyFact(
     legal_basis="财税〔2018〕33 号",
     note="年应征增值税销售额 ≤500 万可认定为小规模纳税人"
 )
+
+
+def ordinary_exemption_transfer_amount(policy: SmallScaleVATPolicy, ordinary_revenue,
+                                      ordinary_tax_booked, *, ordinary_exempt: bool) -> Decimal:
+    """普票实际入账税额与当期减征税率的共同上限；不产生负数减免结转。"""
+    if not ordinary_exempt:
+        return Decimal("0")
+    cent = Decimal("0.01")
+    booked = Decimal(str(ordinary_tax_booked)).quantize(cent, rounding=ROUND_HALF_UP)
+    reduced = (Decimal(str(ordinary_revenue)) * policy.reduced_rate).quantize(cent, rounding=ROUND_HALF_UP)
+    return max(Decimal("0"), min(booked, reduced))
 
 
 # ═══════════════ 一般纳税人 ═══════════════
@@ -317,6 +343,7 @@ class VATFacts:
     small_scale_threshold_inclusive: bool = False
     small_scale_legal_basis: str = ""
     small_scale_official_urls: tuple = ()
+    small_scale_monthly_exemption: Optional[Decimal] = None
 
 
 def load_vat_facts(ref_date: Optional[date] = None) -> VATFacts:
@@ -361,4 +388,5 @@ def load_vat_facts(ref_date: Optional[date] = None) -> VATFacts:
         small_scale_threshold_inclusive=small_scale_policy.exemption_includes_threshold,
         small_scale_legal_basis=small_scale_policy.legal_basis,
         small_scale_official_urls=small_scale_policy.official_urls,
+        small_scale_monthly_exemption=small_scale_policy.monthly_threshold,
     )

@@ -63,8 +63,9 @@ def _init_database():
         with contextlib.redirect_stdout(sys.stderr):
             init_db()
         logger.info("MCP server 数据库初始化完成 (WAL + 迁移 + 触发器)")
-    except Exception as e:
-        logger.warning(f"数据库初始化失败: {e}")
+    except Exception:
+        logger.exception("数据库未通过初始化检查，拒绝启动助手")
+        raise
 
 # 初始化账本上下文
 def _init_context():
@@ -141,7 +142,19 @@ async def call_tool(name: str, arguments: dict):
         # 取走后要从 arguments 里移除：工具契约没有这个字段，留着会被 extra=forbid 拒掉。
         token = arguments.pop("confirm_token", None) if isinstance(arguments, dict) else None
         tools.validate_write_arguments(name, arguments)
-        with tool_dispatcher.confirmation_token(token):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(tool_dispatcher.confirmation_token(token))
+            # 页面提示自行核当前真实主体/会话及其已授权来源；尚未选账也只可获得自己的提示。
+            if name not in {"get_connection_context", "set_current_account", "get_tool_map", "get_enums",
+                            "get_ui_context"}:
+                from database import SessionLocal
+                from ledger_authority import ledger_authority_scope
+                from ledger_identity import ledger_write_scope
+
+                with SessionLocal() as session:
+                    scope = account_context.require_selected_authority(session, read_only=True)
+                stack.enter_context(ledger_authority_scope(scope))
+                stack.enter_context(ledger_write_scope((scope.account_id, scope.ledger_uid)))
             result = handler(arguments)
         return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, default=str))]
     except ConfirmationRequired as pending:
@@ -307,24 +320,34 @@ async def main():
         )
         sys.exit(1)
 
-    _init_database()
-    _init_context()
+    from pathlib import Path
+    import workspace
+    from database import configure_runtime_authority
+    from workspace_seal import acquire_runtime_authority, restore_identity_epoch
 
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream,
-            write_stream,
-            InitializationOptions(
-                server_name="inventory-mcp",
-                server_version="0.1.0",
-                capabilities=ServerCapabilities(
-                    tools=ToolsCapability(),
-                    resources=ResourcesCapability(),
-                    prompts=PromptsCapability(),
-                    logging=None,
-                ),
-            ),
-        )
+    try:
+        root = Path(workspace.get_workspace_root())
+        with contextlib.ExitStack() as stack:
+            if not workspace.get_test_run_id() or restore_identity_epoch(root) is not None:
+                authority = stack.enter_context(acquire_runtime_authority(root))
+                configure_runtime_authority(authority)
+            _init_database()
+            _init_context()
+            async with stdio_server() as (read_stream, write_stream):
+                await server.run(
+                    read_stream,
+                    write_stream,
+                    InitializationOptions(
+                        server_name="inventory-mcp",
+                        server_version="0.1.0",
+                        capabilities=ServerCapabilities(
+                            tools=ToolsCapability(), resources=ResourcesCapability(),
+                            prompts=PromptsCapability(), logging=None,
+                        ),
+                    ),
+                )
+    finally:
+        instance_lock.release()
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ from typing import Any, List, Optional
 import models
 from commands import idempotency
 from commands.base import Command, CommandHandler, register
-from commands.contract import AuditRecord, CommandContract, IdempotencyDecl
+from commands.contract import AuditRecord, CommandContract, IdempotencyDecl,ValidationCheck
 from crud.base import log_op
 from crud.products import get_product
 from enums import NO_INVOICE_SALE_INITIAL_PAYMENT_STATUS_VALUES, OrderSourceKind, TaxpayerType
@@ -30,6 +30,9 @@ from errors import BusinessError, ErrorCode
 from uow import commit_audit_side_record
 from lineage import reads
 from operation_result import EntityType, OperationResult, OperationType
+from services.no_invoice_receipt_status import (
+    current_order_state, make_original_receipt, original_request_history, read_original_receipt,
+)
 from policy.taxpayer_context import context_for_date
 from policy.vat_facts import resolve_small_scale_vat_policy
 from schemas.order import NoInvoiceSaleCreate
@@ -37,6 +40,7 @@ from utils import Q2
 from utils.price import MONEY_QUANT, ROUND_HALF_UP, line_amount_from, split_amounts
 
 from ._lifecycle import OrderLifecycle
+from ._impact import NO_INVOICE_SALE_IMPACT
 
 
 logger = logging.getLogger("inventory")
@@ -81,22 +85,14 @@ def _record_original_request(cmd, _db, result):
             "model": EntityType.SALE_ORDER.value,
             "kind": _REQUEST_SOURCE,
             "fingerprint": _request_fingerprint(cmd.data),
+            "original_receipt": result["data"]["original_receipt"],
         },
     ),)
 
 
 def _require_matching_request(db: Any, cmd, existing: models.SaleOrder) -> None:
-    rows = db.query(models.OperationLog.business_source).filter(
-        models.OperationLog.account_id == cmd.account_id,
-        models.OperationLog.entity_type == EntityType.SALE_ORDER.value,
-        models.OperationLog.entity_id == existing.id,
-        models.OperationLog.operation == _REQUEST_HISTORY,
-    ).all()
-    source = rows[0][0] if len(rows) == 1 else None
-    fingerprint = (
-        source.get("fingerprint")
-        if isinstance(source, dict) and source.get("kind") == _REQUEST_SOURCE else None
-    )
+    source = original_request_history(db, cmd.account_id, EntityType.SALE_ORDER.value, existing.id)
+    fingerprint = source.get("fingerprint") if source else None
     if fingerprint == _request_fingerprint(cmd.data):
         return
     reason = "无法核对原请求事实" if fingerprint is None else "本次请求事实与原单不一致"
@@ -227,7 +223,9 @@ def _build_items(db: Any, account_id: int, rows, tax_rate: Decimal):
     return items, total_tax.quantize(Q2, rounding=ROUND_HALF_UP)
 
 
-def _order_payload(order: models.SaleOrder, *, replay: bool) -> dict:
+def _order_payload(db, order: models.SaleOrder, *, replay: bool) -> dict:
+    kind = EntityType.SALE_ORDER.value
+    original = read_original_receipt(db, order, kind) if replay else make_original_receipt(order, kind)
     return {
         "sale_id": order.id,
         "order_no": order.order_no,
@@ -237,7 +235,19 @@ def _order_payload(order: models.SaleOrder, *, replay: bool) -> dict:
         "tax_amount": order.tax_amount_l1,
         "payment_status": order.payment_status,
         "idempotent_replay": replay,
+        "original_receipt": original,
+        "current": current_order_state(db, order, kind),
     }
+
+
+def validate_no_invoice_sale(cmd,db):
+    data=cmd.data
+    _normalize_idempotency_key(data.idempotency_key)
+    _require_initial_payment_status(data)
+    _require_customer(db,cmd.account_id,data.customer_id)
+    items,tax=prepare_sale_lines(db,cmd.account_id,data.business_date,data.items,data.tax_rate)
+    OrderLifecycle._sale_intake.validate_lines(db,cmd.account_id,items)
+    return items,tax
 
 
 @dataclass(kw_only=True)
@@ -247,14 +257,14 @@ class CreateNoInvoiceSale(Command):
     data: NoInvoiceSaleCreate = None
 
     contract = CommandContract(
-        validation_waiver=(
-            "无票销售校验（客户存在、商品实物、数量为正且库存充足）在 handler 里依赖"
-            "已加载的客户与库存，且在写库前一次完成。"),
+        validation=(ValidationCheck("实际客户、商品、收款状态及销售业务事实",validate_no_invoice_sale),),
         idempotency=IdempotencyDecl(
             key="data.idempotency_key",
             source="无票销售输入契约的 idempotency_key（必填）：同账本同键且原请求事实一致"
                    "才重放，不重复出库与过账"),
         audit=_record_original_request,
+        replay_audit=lambda cmd, db, result: _audit_replay(cmd, db, result),
+        impact=NO_INVOICE_SALE_IMPACT,
     )
 
     def replay_if_already_applied(self, db: Any) -> Any:
@@ -268,26 +278,28 @@ class CreateNoInvoiceSale(Command):
         return _idempotent_replay(db, self, key)
 
 
+def _audit_replay(cmd, db, result):
+    return (AuditRecord(
+        operation="create", entity_type=EntityType.SALE_ORDER.value, entity_id=result["entity_id"],
+        detail=(f"无票销售幂等命中（键 {idempotency.normalize_key(cmd.data.idempotency_key)}）：返回原单 "
+                f"{result['data']['order_no']}，未新增订单/库存/凭证"),
+    ),)
+
+
 def _idempotent_replay(db: Any, cmd, idempotency_key: str):
     """幂等命中装配：钩子与 handler 回退共用同一份实现，不新增任何记录。"""
     existing = _find_existing(db, cmd.account_id, idempotency_key)
     if existing is None:
         return None
     _require_matching_request(db, cmd, existing)
-    log_op(
-        db, cmd.account_id, "create", EntityType.SALE_ORDER.value, existing.id,
-        f"无票销售幂等命中（键 {idempotency_key}）：返回原销售单 {existing.order_no}，"
-        "未新增订单/库存/凭证",
-        operator=cmd.operator,
-    )
     return OperationResult(
         operation=OperationType.CREATE,
         entity_type=EntityType.SALE_ORDER,
         entity_id=existing.id,
         summary=f"无票销售单 {existing.order_no} 已存在（幂等键命中），沿用首次结果",
         ai_hint=("检测到相同 idempotency_key 的无票销售单；本次为重复提交，"
-                 "系统返回原单，未新增订单、库存或凭证。"),
-        data=_order_payload(existing, replay=True),
+                 "旧记录缺原回执则先核对；current 是原单当前状态，可能已冲红。未新增订单、库存或凭证。"),
+        data=_order_payload(db, existing, replay=True),
         changes={"idempotent_replay": True}, success=True).to_dict()
 
 
@@ -304,9 +316,7 @@ class CreateNoInvoiceSaleHandler(CommandHandler):
         if replay is not None:
             return replay
 
-        _require_customer(db, cmd.account_id, data.customer_id)
-        items, total_tax = prepare_sale_lines(
-            db, cmd.account_id, data.business_date, data.items, data.tax_rate)
+        items,total_tax=validate_no_invoice_sale(cmd,db)
 
         order = OrderLifecycle.create_sale_order(
             db=db, account_id=cmd.account_id, operator=cmd.operator,
@@ -333,7 +343,7 @@ class CreateNoInvoiceSaleHandler(CommandHandler):
                      f"其中销项税 {order.tax_amount_l1}"),
             ai_hint=("无票销售按实际成交含税金额价税分离：不含税收入进主营业务收入、"
                      "销项税按身份进应交增值税；不生成发票，申报时该笔销售额需按未开票收入申报。"),
-            data=_order_payload(order, replay=False),
+            data=_order_payload(db, order, replay=False),
             changes={"total_price": f"+{order.total_price_l1}"}, success=True).to_dict()
 
 

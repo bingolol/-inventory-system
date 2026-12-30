@@ -290,24 +290,27 @@ export function createReadResource({
     const requestKey = key()
     const current = ++generation
     status.value = RESOURCE_LOADING
+    data.value=null
     error.value = null
     // 只有最新一代且请求键未变（账本/筛选没换）的响应可以提交状态
     const stillCurrent = () => current === generation && key() === requestKey
     try {
       const raw = await load()
-      if (!stillCurrent()) return
+      if (!stillCurrent()) return false
       data.value = decode(raw)
       status.value = RESOURCE_SUCCESS
+      return true
     } catch (e) {
-      if (!stillCurrent()) return
+      if (!stillCurrent()) return false
       data.value = null
       error.value = toReadError(e, label)
       status.value = RESOURCE_ERROR
+      return false
     }
   }
 
   /** 作废在途请求：换账本/换筛选时先调它，迟到响应就不会再写状态 */
-  const invalidate = () => { generation += 1 }
+  const invalidate = () => { generation += 1;status.value=RESOURCE_LOADING;data.value=null;error.value=null }
 
   return { status, data, error, errorMessage, empty, reload, invalidate }
 }

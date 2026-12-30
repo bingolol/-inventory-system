@@ -179,7 +179,7 @@ class TestLastAdminConcurrency:
                 start.wait(timeout=10)
                 with unit_of_work(session):
                     account_members.revoke_member(
-                        session, account_id, user.id, actor, None)
+                        session, account_id, user.id, actor)
                 out.append(("ok", account_id))
             except BusinessError as exc:
                 session.rollback()

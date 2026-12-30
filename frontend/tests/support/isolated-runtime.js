@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 
 export function loadIsolatedRuntime({ required = true } = {}) {
   const filename = process.env.INVENTORY_E2E_MANIFEST
@@ -16,7 +17,11 @@ export function loadIsolatedRuntime({ required = true } = {}) {
     || marker.run_id !== runtime.run_id || path.resolve(marker.root) !== root
     || !within(filename) || !within(runtime.auth_state) || !within(runtime.output_dir)
     || !/^[a-f0-9]{64}$/.test(runtime.identity?.instance_id)
-    || !/^[a-f0-9]{64}$/.test(runtime.identity?.workspace_id)) {
+    || !/^[a-f0-9]{64}$/.test(runtime.identity?.workspace_id)
+    || ![1,2].includes(runtime.identity?.protocol_version)
+    || (runtime.identity.protocol_version===2 &&
+      (!/^[a-f0-9]{32}$/.test(runtime.identity.restore_epoch||'') ||
+       createHash('sha256').update(runtime.identity.workspace_id+':'+runtime.identity.restore_epoch,'ascii').digest('hex')!==runtime.identity.instance_id))) {
     throw new Error('隔离运行清单与自有测试工作区不匹配，拒绝启动。')
   }
   for (const endpoint of [runtime.backend_url, runtime.frontend_url]) {
@@ -35,7 +40,8 @@ export function assertTestHealth(runtime, payload) {
   if (payload?.status !== 'ok' || payload.test_run_id !== runtime.run_id
     || payload.identity?.instance_id !== runtime.identity.instance_id
     || payload.identity?.workspace_id !== runtime.identity.workspace_id
-    || payload.identity?.protocol_version !== 1) {
+    || payload.identity?.protocol_version !== runtime.identity.protocol_version
+    || payload.identity?.restore_epoch !== runtime.identity.restore_epoch) {
     throw new Error('服务缺少本次隔离身份或实例不匹配，拒绝登录及业务写入。')
   }
 }

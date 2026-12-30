@@ -3,7 +3,7 @@
 覆盖：上传只生成草稿、同文件重传、补全票面、票号关联/冲突、确认入账与幂等。
 """
 
-import os
+from pathlib import Path
 import uuid
 
 import pytest
@@ -130,7 +130,9 @@ class TestIntakeUpload:
             "invoice_no", "direction", "invoice_type", "counterparty_name",
             "issue_date", "amount_with_tax", "tax_amount",
         }, data["missing_fields"]
-        assert os.path.isfile(data["file_path"])
+        assert data["file_path"] == f"/api/intakes/{data['id']}/file"
+        stored = client.get(data["file_path"], headers=_headers())
+        assert stored.status_code == 200 and stored.content.startswith(b"%PDF-")
 
         db = SessionLocal()
         try:
@@ -374,13 +376,19 @@ class TestIntakePosting:
 
 
 class TestDeleteIntake:
-    """删除功能：仅未入账草稿可删，事实草稿与原件文件一并清除，审计日志保留"""
+    """未入账草稿与关联事实可以取消，原件保留用于核对，不再可通过已撤记录读取。"""
 
-    def test_delete_pending_intake_removes_facts_draft_and_original_file(self, client):
-        data = _upload(client).json()
+    def test_delete_pending_intake_removes_facts_draft_but_retains_original(self, client):
+        from workspace import get_pdfs_dir
+
+        data = _upload(client, content=PDF_C).json()
         intake_id = data["id"]
-        file_path = data["file_path"]
-        assert file_path and os.path.exists(file_path)
+        assert client.get(data["file_path"], headers=_headers()).content == PDF_C
+        with SessionLocal() as db:
+            referral = db.get(InvoiceIntake, intake_id).file_path
+        assert referral.startswith("owned-intake:")
+        retained = Path(get_pdfs_dir()) / referral.removeprefix("owned-intake:")
+        assert retained.read_bytes() == PDF_C
         saved = client.patch(f"/api/intakes/{intake_id}/business/facts", headers=_headers(),
             json={"expected_revision": 0, "changes": {"business_kind": "sale"}})
         assert saved.status_code == 200, saved.text
@@ -388,8 +396,9 @@ class TestDeleteIntake:
         response = client.delete(f"/api/intakes/{intake_id}", headers=_headers())
         assert response.status_code == 200, response.text
         body = response.json()
-        assert body == {"intake_id": intake_id, "removed_facts": 1, "original_file_removed": True}
-        assert not os.path.exists(file_path)
+        assert body == {"intake_id": intake_id, "removed_facts": 1, "original_file_removed": False}
+        assert retained.read_bytes() == PDF_C
+        assert client.get(data["file_path"], headers=_headers()).status_code == 404
         assert client.get(f"/api/intakes/{intake_id}", headers=_headers()).status_code == 404
         biz = client.get(f"/api/intakes/{intake_id}/business", headers=_headers())
         assert biz.status_code == 404  # 收件行已删除，业务事实随之不存在

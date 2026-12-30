@@ -9,13 +9,12 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 from uuid import uuid4
 from pathlib import Path
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from database import SchemaMismatchError, get_db, verify_schema_matches_models
-from dependencies import get_user_from_token
-from enums import UserRole
+from ledger_authority import require_authorized_workspace
 from errors import BusinessError, ErrorCode
 
 import workspace
@@ -30,23 +29,9 @@ PDFS_DIR = workspace.get_pdfs_dir()
 MAX_BACKUPS = 12  # 保留最近 12 份（约 3 个月）
 
 
-def require_admin(authorization: str = Header("", alias="Authorization"),
-                  db: Session = Depends(get_db)) -> str:
-    """整库备份含全实例数据库与附件：只允许管理员。
-
-    不依赖 AuthGuard：无令牌 401，非管理员 403 ADMIN_REQUIRED，
-    临时密码未改时拒绝（与写链路同口径）。
-    """
-    user = None
-    if authorization.startswith("Bearer "):
-        user = get_user_from_token(authorization[7:], db)
-    if user is None:
-        raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
-    if user.must_change_password:
-        raise BusinessError(code=ErrorCode.PASSWORD_CHANGE_REQUIRED)
-    if user.role != UserRole.ADMIN:
-        raise BusinessError(code=ErrorCode.ADMIN_REQUIRED)
-    return user.username
+def require_admin(db: Session = Depends(get_db)) -> None:
+    """备份覆盖工作区：不用默认账套，不允许普通账套成员读取整库。"""
+    require_authorized_workspace(db, admin_only=True, check_password=True)
 
 
 def _open_readonly(db_path):
@@ -80,12 +65,24 @@ _publish_lock = Lock()
 
 
 def _archives():
-    return sorted(Path(BACKUP_ROOT).glob("*.zip"),
+    return sorted((item for item in Path(BACKUP_ROOT).glob("*.zip")
+                   if item.is_file() and not item.is_symlink()),
                   key=lambda z: (z.stat().st_mtime_ns, z.name), reverse=True)
 
 
+def _copy_internal_tree(folder, target):
+    source = Path(folder)
+    if source.is_symlink():
+        raise ValueError("备份资料目录不是实际工作区目录")
+    # 保留符号链接为链接而不读取其目标；完整快照拒绝含未确权链接的来源。
+    if source.exists():
+        shutil.copytree(source, target, symlinks=True)
+        if any(item.is_symlink() for item in target.rglob("*")):
+            raise ValueError("备份资料包含未确认的符号链接")
+
+
 @router.post("/hot")
-def hot_backup(operator: str = Depends(require_admin)):
+def hot_backup(_access: None = Depends(require_admin)):
     """快照与压缩包均在独立临时目录生成，校验完整后再发布。"""
     try:
         root = Path(BACKUP_ROOT)
@@ -101,8 +98,7 @@ def hot_backup(operator: str = Depends(require_admin)):
             if not _verify_db(str(db_backup)):
                 raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message="备份验证失败，数据库完整性检查未通过")
             for folder, name in ((UPLOADS_DIR, "uploads"), (PDFS_DIR, "pdfs")):
-                if os.path.exists(folder):
-                    shutil.copytree(folder, snapshot / name)
+                _copy_internal_tree(folder, snapshot / name)
 
             staged = Path(temp) / "archive.zip"
             with zipfile.ZipFile(staged, "x", zipfile.ZIP_DEFLATED) as archive:
@@ -132,7 +128,7 @@ def hot_backup(operator: str = Depends(require_admin)):
 
 
 @router.get("/list")
-def list_backups(operator: str = Depends(require_admin)):
+def list_backups(_access: None = Depends(require_admin)):
     """列出所有已有备份"""
     os.makedirs(BACKUP_ROOT, exist_ok=True)
     with _publish_lock:
@@ -148,12 +144,13 @@ def list_backups(operator: str = Depends(require_admin)):
 
 
 @router.get("/download/{filename}")
-def download_backup(filename: str, operator: str = Depends(require_admin)):
+def download_backup(filename: str, _access: None = Depends(require_admin)):
     """下载指定备份文件"""
-    file_path = os.path.join(BACKUP_ROOT, filename)
-    if not os.path.exists(file_path):
-        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "备份文件", "order_id": filename})
-    # 防路径穿越
-    if not os.path.realpath(file_path).startswith(os.path.realpath(BACKUP_ROOT)):
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={"details": "非法路径"})
-    return FileResponse(file_path, filename=filename, media_type="application/zip")
+    root = Path(BACKUP_ROOT).resolve()
+    candidate = root / filename
+    if (Path(filename).name != filename or not filename.endswith(".zip") or candidate.is_symlink()
+            or candidate.resolve().parent != root or not candidate.is_file()):
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,
+                            data={"order_type": "备份文件", "order_id": filename})
+    return FileResponse(candidate, filename=filename, media_type="application/zip",
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})

@@ -1,9 +1,9 @@
 """删除账本校验回归测试
 
-验证：delete_account 检查所有关联表（含银行/资产/收付款）
+验证：validate_empty_account_retirement 检查所有关联表（含银行/资产/收付款）
 """
 import pytest
-from crud.base import delete_account
+from crud.base import validate_empty_account_retirement
 from errors import BusinessError
 from models import (
     Account, BankAccount, Payment, FixedAsset, IntangibleAsset
@@ -16,14 +16,14 @@ class TestDeleteAccountValidation:
     """删除账本校验"""
 
     def test_delete_empty_account_passes(self, db):
-        """空账本（无关联数据）→ 删除成功"""
+        """空账本校验通过，验证自身不物理删除"""
         # 创建一个空账本
         account = Account(name="测试空账本", type="company", code="test_empty", taxpayer_type_l3='small_scale', urban_tax_rate_tier_l3='city')
         db.add(account)
         db.flush()
 
-        result = delete_account(db, account.id)
-        assert result is True
+        validate_empty_account_retirement(db, account)
+        assert db.get(Account, account.id) is account
 
     def test_account_with_bank_account_blocked(self, db):
         """有银行账户的账本 → 删除失败"""
@@ -41,7 +41,7 @@ class TestDeleteAccountValidation:
         db.flush()
 
         with pytest.raises(BusinessError) as exc_info:
-            delete_account(db, account.id)
+            validate_empty_account_retirement(db, account)
         assert "银行账户" in exc_info.value.data.get("label", "")
 
     def test_account_with_payment_blocked(self, db):
@@ -69,7 +69,7 @@ class TestDeleteAccountValidation:
         db.flush()
 
         with pytest.raises(BusinessError) as exc_info:
-            delete_account(db, account.id)
+            validate_empty_account_retirement(db, account)
         assert exc_info.value.data.get("label") == "付款记录", exc_info.value.data
 
     def test_account_with_fixed_asset_blocked(self, db):
@@ -90,7 +90,7 @@ class TestDeleteAccountValidation:
         db.flush()
 
         with pytest.raises(BusinessError) as exc_info:
-            delete_account(db, account.id)
+            validate_empty_account_retirement(db, account)
         assert "固定资产" in exc_info.value.data.get("label", "")
 
     def test_account_with_intangible_asset_blocked(self, db):
@@ -111,5 +111,5 @@ class TestDeleteAccountValidation:
         db.flush()
 
         with pytest.raises(BusinessError) as exc_info:
-            delete_account(db, account.id)
+            validate_empty_account_retirement(db, account)
         assert "无形资产" in exc_info.value.data.get("label", "")

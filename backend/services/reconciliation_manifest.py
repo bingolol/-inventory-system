@@ -6,7 +6,7 @@
   且差异未再出现，才解除；空结果或未声明执行都不能解除。
 
 严格逐项解除接入：分客户应收 receivable_by_customer、总账存货 inventory_gl_value，
-采购凭证往来对象 order_voucher_partner、分供应商应付 payable_by_supplier、收付款核销对象 settlement_target；
+采购凭证往来对象 order_voucher_partner、分供应商应付 payable_by_supplier、收付款核销对象 settlement_target，采购范围总账应付和销售范围总账应收；
 收款凭证与现金流缺凭证两项的冲红复核在 correction_flow 按原凭证冲红单独取证。
 其余检查保留既有可验证路径，覆盖边界在此登记，不宣称已完成全系统逐笔验证。
 """
@@ -42,8 +42,10 @@ CHECKS = (
      "销售退货商品缺少退货分摊记录时单列"),
     ("sale_return_cost", SECTION_ORDERS, RELEASE_VERIFIED_PATH,
      "销售退货按原单成本口径重算应退成本，与退货出库流水成本比较"),
-    ("return_voucher_amount", SECTION_ORDERS, RELEASE_VERIFIED_PATH,
-     "退货单价税合计与按来源生效的结算凭证金额比较"),
+    ("return_voucher_amount", SECTION_ORDERS, RELEASE_OBJECT_EVIDENCE,
+     "同账同原单退货事实与生效结算凭证独立比较，采购按原责任2202/2241、原分摊及明确凭证引用"),
+    ("return_voucher_partner", SECTION_ORDERS, RELEASE_OBJECT_EVIDENCE,
+     "采购退货原供应商与实际原责任往来逐笔核对，缺编号/原凭证不宣称相符"),
     ("return_exceeds_order", SECTION_ORDERS, RELEASE_VERIFIED_PATH,
      "退货数量不得超过原单已入库/已出库数量"),
     ("return_exceeds_order_amount", SECTION_ORDERS, RELEASE_VERIFIED_PATH,
@@ -78,21 +80,25 @@ CHECKS = (
      "现金流水与按来源生效的凭证分录比较"),
     ("bank_account_balance", SECTION_FUNDS, RELEASE_VERIFIED_PATH,
      "银行账户余额缓存与银行流水逐笔推导余额比较"),
-    ("gl_bank_balance", SECTION_FUNDS, RELEASE_VERIFIED_PATH,
-     "银行流水净额与总账银行存款科目余额比较"),
+    ("bank_fee_source", SECTION_FUNDS, RELEASE_OBJECT_EVIDENCE,
+     "原银行原件费用/利息独立对真实原次银行流水和1002凭证，未知原件或历史GL-only保留待核"),
+    ("bank_account_book_movement", SECTION_FUNDS, RELEASE_OBJECT_EVIDENCE,
+     "同银行原始发生额与实际来源明确的1002凭证净发生额独立比较；未知期初分户不猜"),
+    ("gl_bank_balance", SECTION_FUNDS, RELEASE_OBJECT_EVIDENCE,
+     "明确原始银行来源独立重算与全账1002比较；未核原件费用不拿本身凭证作预期"),
     ("gl_cash_balance", SECTION_FUNDS, RELEASE_VERIFIED_PATH,
      "现金流水净额与总账库存现金科目余额比较"),
     ("sale_order_payment_status", SECTION_FUNDS, RELEASE_VERIFIED_PATH,
      "按有效收款净额与有效退货推导销售单收款状态，与单据记录状态比较"),
-    ("gl_receivable_balance", SECTION_FUNDS, RELEASE_VERIFIED_PATH,
+    ("gl_receivable_balance", SECTION_FUNDS, RELEASE_OBJECT_EVIDENCE,
      "按销售单、销售退货与收款净额推导应收余额，与总账应收科目余额比较"),
     ("receivable_by_customer", SECTION_FUNDS, RELEASE_OBJECT_EVIDENCE,
      "按客户汇总有效销售单、销售退货、直接挂订单收款及经有效销项发票追溯归属的收款净额，"
      "与总账应收分户余额比较；并逐单比较原单客户与该单生效应收凭证往来对象"),
     ("purchase_order_payment_status", SECTION_FUNDS, RELEASE_VERIFIED_PATH,
      "按有效付款净额与有效退货推导采购单付款状态，与单据记录状态比较"),
-    ("gl_payable_balance", SECTION_FUNDS, RELEASE_VERIFIED_PATH,
-     "按采购单、采购退货与采购付款净额推导应付余额，与总账应付科目采购来源余额比较"),
+    ("gl_payable_balance", SECTION_FUNDS, RELEASE_OBJECT_EVIDENCE,
+     "按采购单、采购退货与采购付款净额推导应付余额，与总账应付科目采购来源余额比较；不等同于全科目，其他来源未覆盖时全科目待核"),
     ("payable_by_supplier", SECTION_FUNDS, RELEASE_OBJECT_EVIDENCE,
      "按供应商汇总有效采购单、采购退货与订单挂账付款净额，与总账应付分户余额比较"),
     # 现金流

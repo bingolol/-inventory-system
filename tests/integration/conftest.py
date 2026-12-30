@@ -2,8 +2,8 @@
 
 所有集成测试统一使用独立临时 SQLite 数据库，绝不触碰生产数据库 backend/inventory.db。
 
-关键设计：在模块加载时创建临时库并 monkeypatch database 模块，
-确保所有后续 `from database import SessionLocal` 导入拿到的都是临时库版本。
+应用的实际HTTP/MCP入口使用与真实软件一致的物理引擎和写入观察。
+仅合成初始化、历史样本构造与独立断言使用明确分开的测试工具连接。
 """
 import os
 import sys
@@ -25,17 +25,22 @@ from database import Base, get_db, init_db
 
 # ═══ 模块加载时：创建临时库 + monkeypatch database 模块 ═══
 _TEMP_DB_PATH = os.path.join(tempfile.gettempdir(), f"test_integration_{uuid.uuid4().hex}.db")
-_temp_engine = create_engine(f"sqlite:///{_TEMP_DB_PATH}", connect_args={"check_same_thread": False})
-_TempSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_temp_engine)
+_url = f"sqlite:///{_TEMP_DB_PATH}"
+_temp_engine = database._make_engine(_url)
+_fixture_engine = create_engine(_url, connect_args={"check_same_thread": False})
+_TempSessionLocal = sessionmaker(bind=_temp_engine, class_=database.SecureSession, autoflush=False)
+_FixtureSessionLocal = sessionmaker(bind=_fixture_engine, autoflush=False)
 
 database._engine = _temp_engine
 database.SessionLocal = _TempSessionLocal
 
-Base.metadata.create_all(bind=_temp_engine)
+Base.metadata.create_all(bind=_fixture_engine)
 init_db()
 
 # 测试结束后清理临时库文件
 def _cleanup_temp_db():
+    _temp_engine.dispose()
+    _fixture_engine.dispose()
     with contextlib.suppress(OSError):
         os.unlink(_TEMP_DB_PATH)
 
@@ -57,12 +62,12 @@ def _reset_db():
     不同类/独立函数各得独立 DB。
     """
     # 删除 + 重建所有表（相当于完整的数据库重置）
-    Base.metadata.drop_all(bind=_temp_engine)
-    Base.metadata.create_all(bind=_temp_engine)
+    Base.metadata.drop_all(bind=_fixture_engine)
+    Base.metadata.create_all(bind=_fixture_engine)
     init_db()
 
     # 每个测试类都创建默认账本
-    db = database.SessionLocal()
+    db = _FixtureSessionLocal()
     try:
         ensure_default_account(db)
     finally:
@@ -104,8 +109,8 @@ def _confirmed_by_default():
 
 @pytest.fixture
 def db():
-    """返回当前测试的隔离数据库 session"""
-    session = database.SessionLocal()
+    """合成前置事实或独立读取结果，不得作为实际应用的会话。"""
+    session = _FixtureSessionLocal()
     with contextlib.ExitStack() as snapshots:
         def load_history(*documents):
             """在另一份全新测试库中导入指定历史行，正式安装约束后才能交给业务接口。
@@ -142,8 +147,19 @@ def db():
             assert not changes, changes
             database.run_schema_migrations(target)
             database.verify_schema_matches_models(target)
-            _TempSessionLocal.configure(bind=target)
-            snapshots.callback(_TempSessionLocal.configure, bind=session.bind)
+            guarded = database._make_engine(str(target.url))
+            previous, previous_fixture = database._engine, session.bind
+
+            def restore():
+                _TempSessionLocal.configure(bind=previous)
+                _FixtureSessionLocal.configure(bind=previous_fixture)
+                database._engine = previous
+                guarded.dispose()
+
+            snapshots.callback(restore)
+            _TempSessionLocal.configure(bind=guarded)
+            _FixtureSessionLocal.configure(bind=target)
+            database._engine = guarded
             session.bind = target
             session.expire_all()
 
@@ -162,10 +178,10 @@ def fresh_tables():
     存活（类级 _reset_db 只在类前清一次）；需要「每个用例从干净账本开始」
     的模块显式请求本夹具，在本文件里以 autouse 转发即可全模块生效。
     """
-    Base.metadata.drop_all(bind=_temp_engine)
-    Base.metadata.create_all(bind=_temp_engine)
+    Base.metadata.drop_all(bind=_fixture_engine)
+    Base.metadata.create_all(bind=_fixture_engine)
     init_db()
-    db = database.SessionLocal()
+    db = _FixtureSessionLocal()
     try:
         ensure_default_account(db)
     finally:
@@ -176,12 +192,15 @@ def fresh_tables():
 @pytest.fixture(scope="module", autouse=True)
 def _fresh_module_schema():
     """在类级账本初始化前隔离上一模块的旧账，首次请求客户端时保留本类数据。"""
-    Base.metadata.drop_all(bind=_temp_engine)
-    Base.metadata.create_all(bind=_temp_engine)
+    Base.metadata.drop_all(bind=_fixture_engine)
+    Base.metadata.create_all(bind=_fixture_engine)
 
 
 @pytest.fixture(scope="module")
 def client(_fresh_module_schema):
-    with IsolatedTestClient(app, token_provider=test_auth_headers) as c:
+    def real_test_token(**kwargs):
+        return test_auth_headers(session_factory=_FixtureSessionLocal, **kwargs)
+
+    with IsolatedTestClient(app, token_provider=real_test_token) as c:
         c.headers.update({"X-Operator": "user"})
         yield c

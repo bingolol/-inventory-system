@@ -1,5 +1,6 @@
 """从隔离上传/读取入口验证文字提取，不查询数据库内部。"""
 from tests.fixtures.invoice_text_pdf import make_pdf, SAMPLE_LINES
+from test_support.ledger_binding import discovered_test_selection
 from helpers import make_headers, get_account_id
 from tests.helpers import headers
 import pytest
@@ -74,7 +75,7 @@ class TestLocalExtraction:
         from mcp_server import tools
         data = upload(client, make_pdf(SAMPLE_LINES + ['备注：助手核对样例']))
         identity = tools.get_connection_context({})['identity']
-        tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+        tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
         arguments = {'intake_id': data['id']}
         shared = tools.get_invoice_intake(arguments)
         assert shared['extraction'] == data['extraction']
@@ -108,7 +109,7 @@ class TestLocalExtraction:
         assert other.status_code == 200, other.text
         other_id = other.json()['id']
         identity = tools.get_connection_context({})['identity']
-        tools.set_current_account({'account_id': other_id, 'instance_id': identity['instance_id']})
+        tools.set_current_account(discovered_test_selection(tools, {'account_id': other_id, 'instance_id': identity['instance_id']}))
         try:
             for name in ('get_invoice_intake', 'extract_invoice_intake'):
                 with pytest.raises(BusinessError) as failure:
@@ -117,7 +118,7 @@ class TestLocalExtraction:
             response = client.post(f"/api/intakes/{data['id']}/extract", headers=make_headers(operator='user', account_id=other_id))
             assert response.status_code == 404, response.text
         finally:
-            tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+            tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
 
     def test_incomplete_second_rate_line_never_becomes_single_rate_candidate(self, client):
         lines = [line.replace('*维修服务*检测服务 B2 次 1 100.00 100.00 6% 6.00', '*维修服务*检测服务 100.00 6% 6.00') for line in SAMPLE_LINES]

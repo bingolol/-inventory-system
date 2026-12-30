@@ -30,7 +30,9 @@ def _build_results(key):
             results[month_end] = _result(
                 [], [], evidence=[_evidence(key, as_of="2026-06-30")])
         else:
-            results[month_end] = _result([_item(key)], [])
+            results[month_end] = _result([_item(key)], [], evidence=[_evidence(
+                key, outcome="difference", expected="100.00", actual="0.00",
+                as_of=month_end.isoformat())])
     return results
 
 

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { setActivePinia, createPinia } from 'pinia'
+import {setActivePinia,createPinia} from 'pinia'
+import {fixtureLedger} from './ledgerScopeFixture'
 
 // 状态词走 /api/enums（唯一真相源），测试注入同一份值集与标签
 const BANK_STATE_LABELS = {
@@ -35,7 +36,7 @@ import { useEnumsStore } from '../../src/stores/enums'
 function basePreview(overrides = {}) {
   return {
     period: '2026-06',
-    account_id: 1,
+    account_id: 11,
     readonly: true,
     can_close: true,
     blockers: [],
@@ -79,7 +80,7 @@ function render() {
 
 beforeEach(() => {
   pinia = createPinia()
-  setActivePinia(pinia)
+  localStorage.clear();fixtureLedger(pinia)
   useEnumsStore().$patch(enumsState)
   routerPush.mockReset()
   financeApi.monthClosePreview.mockReset()

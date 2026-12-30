@@ -18,9 +18,10 @@
   展示状态（closed_state / can_close / bank_reconciliation / pending_items）与
   执行权限分开表达：can_close 只由阻断项决定，已月结与资料核清各自独立成字段。
 
-  - 资格待核（small_micro_unconfirmed）时预检仍可读，但 can_close=False，
-    预计计提 delta 明确标注为参考值不可过账（postable=False），缺失字段进
-    阻断原因——绝不伪装"核验通过"。qualification 字段名保持稳定；缺失字段/
+  - 资格待核（small_micro_unconfirmed）时仍明确显示待核。预计计提/冲回是否阻断
+    沿用 IncomeTaxResult.postable：非零 delta 为参考值不可过账，缺失字段进阻断
+    原因；零 delta 不新增计提或冲回，仍须核实资格但不凭空阻断月结。
+    qualification 字段名保持稳定；缺失字段/
     冲突说明由引擎结果结构化携带（IncomeTaxResult.qualification_status /
     qualification_missing_fields / qualification_conflict_notes），预检不再解析
     回显文本，也不在预检里另判优惠口径。
@@ -163,6 +164,8 @@ def _projected_income_tax(db: Any, account_id: int, period: str):
         return qualification, projected, blockers
 
     unconfirmed = bool(result.small_micro_unconfirmed)
+    # 预检与执行共用所得税引擎的实际资格闸判据，不把零差额待核误作硬阻断。
+    postable = result.postable
     # 缺失/冲突字段由引擎结果结构化携带（P0-2 接线），不再解析回显文本；
     # 未接线（None）归一为空清单
     missing_fields = list(result.qualification_missing_fields or [])
@@ -173,8 +176,12 @@ def _projected_income_tax(db: Any, account_id: int, period: str):
     if unconfirmed:
         status = "unconfirmed"
         missing_label = "、".join(missing_fields) if missing_fields else "法定采集字段"
-        note = (f"小微资格待核（{missing_label}待核实）：预计计提 delta 为参考值，"
-                "不可过账；请到账本设置补录后重读预检")
+        if postable:
+            note = (f"小微资格待核（{missing_label}待核实）：本次计提差额为零，无需计提或冲回，"
+                    "该事项不阻断月结；资格仍未确认，请到账本设置补录，实际执行时会重新核对")
+        else:
+            note = (f"小微资格待核（{missing_label}待核实）：预计计提 delta 为参考值，"
+                    "不可过账；请到账本设置补录后重读预检")
     elif income_type == "personal":
         status = "not_applicable"
         note = "个体工商户缴个税，不计提企业所得税；预计计提 delta=0，无需过账"
@@ -197,11 +204,11 @@ def _projected_income_tax(db: Any, account_id: int, period: str):
         "target": _f(result.tax_payable_l2),
         "posted": _f(result.posted_l2),
         "delta": _f(result.delta_l2),
-        "postable": not unconfirmed,
+        "postable": postable,
         "note": note,
     }
     blockers = []
-    if unconfirmed:
+    if not postable:
         blockers.append({
             "code": _BLOCKER_QUALIFICATION_PENDING.value,
             "message": f"所得税小微资格待核（{missing_label}未采集）："
@@ -231,8 +238,7 @@ def _projected_pnl_carry(db: Any, account_id: int, period: str):
     方向与净额映射沿用 execute 的结转规则：收入类贷方余额→借方结转、费用类
     借方余额→贷方结转、差额进 4103（本年利润）；12 月额外 4103→4104（年结）。
     """
-    import models
-    from models_finance import AccountMove, Ledger
+    from models_finance import AccountMove
     from engine_period_close import PeriodCloseEngine
     from operation_result import EntityType
     from utils import Q2
@@ -242,9 +248,8 @@ def _projected_pnl_carry(db: Any, account_id: int, period: str):
 
     period_start, close_dt = parse_period(period)
     engine = PeriodCloseEngine(db)
-    ledger = db.query(Ledger).join(
-        models.Account, Ledger.code == models.Account.code
-    ).filter(models.Account.id == account_id).first()
+    from finance_integration import get_existing_ledger
+    ledger = get_existing_ledger(db, account_id)
 
     if not ledger:
         return {
@@ -342,7 +347,7 @@ def preview_month_close(db: Any, account_id: int, period: str,
     qualification / projected_income_tax / projected_pnl_carry /
     unclosed_projects / bank_reconciliation / reconciliation / sources。
     reconciliation 与报表页、助手读同一份核对结果（commands.reconciliation_summary）。
-    can_close 仅在没有任何阻断项时为 True；待核/阻断一律 False，不伪装通过。
+    can_close 仅在没有任何实际执行阻断项时为 True；待核资料独立显示，不伪装已核清。
     cutoff_date 给出且早于属期末日时，放行核对按该截止日取数（日报不借未来更正）。
 
     数据库本身异常（无表/锁定等 OperationalError）也返回阻断包而不是抛异常，
@@ -378,6 +383,8 @@ def preview_month_close(db: Any, account_id: int, period: str,
             # 读取失败不能冒充"全部已确认"：明确不可用状态 + 空的确认值
             "closed_state": {"period": period, "closed": None, "label": "月结状态不可读",
                              "note": message, "source": SOURCE_CLOSED_STATE},
+            "force_review":{"can_force":False,"reason_code":"read_failure","reason":message,"period":period,
+                            "account_period_id":None,"original_move_ids":[],"original_moves":[]},
             "bank_reconciliation": {
                 "state": BankReconciliationState.UNAVAILABLE,
                 "all_confirmed": False,
@@ -433,8 +440,34 @@ def _build_preview(db: Any, account_id: int, period: str,
         db, account_id, period, business=business)
     release_blockers = release["blockers"]
 
+    from services.vat_periods import conflicting_cycle_declarations, declaration_periods_for_window
+    from utils.period import period_bounds, next_month_start
+    from enums import ACCOUNT_KIND_INDIVIDUAL_BUSINESS, TaxpayerType
+    from models import Account
+    start, _ = period_bounds(period)
+    conflicts = conflicting_cycle_declarations(db, account_id, start, next_month_start(start))
+    cycle_blockers = [{
+        "code": "VALIDATION_ERROR",
+        "message": f"当前增值税申报周期与既存申报 {', '.join(conflicts)} 冲突；请核对原始依据",
+        "source": "services.vat_periods.conflicting_cycle_declarations",
+    }] if conflicts else []
+    account = db.get(Account, account_id)
+    if account is not None and account.type == ACCOUNT_KIND_INDIVIDUAL_BUSINESS and not conflicts:
+        from commands.tax_declaration_commands import compute_vat_declaration_facts
+        for item in declaration_periods_for_window(db, account_id, start, next_month_start(start)):
+            if item["taxpayer_type"] != TaxpayerType.SMALL_SCALE or item["is_quarter"]:
+                continue
+            try:
+                compute_vat_declaration_facts(db, account_id, item["period"], item)
+            except BusinessError as error:
+                cycle_blockers.append({
+                    "code": error.code.value,
+                    "message": error.message,
+                    "source": "services.vat_periods.check_monthly_exemption_history",
+                })
     blockers = (bank_blockers + tax_blockers + pnl_blockers + unclosed_blockers
-                + release_blockers)
+                + release_blockers + cycle_blockers)
+    from services.accounting_periods import force_review
     preview = {
         "period": period,
         "account_id": account_id,
@@ -444,6 +477,7 @@ def _build_preview(db: Any, account_id: int, period: str,
         "blockers": blockers,
         # 展示状态：已月结 / 银行对账 / 待核事项各自独立，互不代替
         "closed_state": closed_state,
+        "force_review":force_review(db,account_id,period),
         "qualification": qualification,
         "projected_income_tax": projected_tax,
         "projected_pnl_carry": pnl,

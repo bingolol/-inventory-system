@@ -192,6 +192,17 @@ class JournalEngine:
                 data={"move_type": move_type},
             )
 
+        declaration_id = source.get("tax_declaration_id")
+        account_period_id=source.get("account_period_id")
+        if account_period_id is not None:
+            from services.period_voucher_source import require_period_voucher_source,invalid
+            if declaration_id is not None:raise invalid("会计期间计提与正式申报凭证不可混用来源")
+            require_period_voucher_source(self.db,ledger_id,source_model,source.get("source_id"),account_period_id,date_val,
+                original_id=source.get("reversed_entry_id") if source.get("is_reversal") else None)
+        if declaration_id is not None:
+            from services.tax_voucher_source import require_tax_voucher_source
+            require_tax_voucher_source(self.db, ledger_id, source_model, source.get("source_id"), declaration_id, date_val)
+
         move_name = source.get("move_name")
         name = move_name if move_name else generate_voucher_number(self.db, ledger_id, journal_code, date_str)
         move_date = date_val if isinstance(date_val, date) else datetime.strptime(date_str, "%Y-%m-%d").date()
@@ -204,6 +215,8 @@ class JournalEngine:
             state="draft",
             source_type=source_model,
             source_id=source.get("source_id"),
+            tax_declaration_id=declaration_id,
+            account_period_id=account_period_id,
             # 补账凭证携带采购单引用（#331），供部分唯一索引在 DB 层拦「一单一补账」；
             # 其他凭证 source 不带该键 → NULL，不受索引约束
             purchase_order_ref=source.get("purchase_order_ref"),
@@ -733,6 +746,11 @@ class JournalEngine:
           private_advance → 贷 2241 其他应付款（partner_type=advancer）
         """
         self._check_required(source, ["original_value", "asset_id"])
+        return self.asset_purchase_layout(source, asset_account_code)
+
+    def asset_purchase_layout(self, source, asset_account_code: str):
+        """Pure account/amount layout. New-source identity is bound in actual posting, not guessed in plans."""
+        self._check_required(source, ["original_value"])
         original = Decimal(str(source["original_value"]))
         # tax_amount 未列进 _check_required：资产采购可能确实无税（小规模全额入成本），
         # 但「无税」必须由调用方显式表达。缺键时下面 total_with_tax 会用 with_tax_from
@@ -879,21 +897,10 @@ class JournalEngine:
         return lines, "SRET", {"balance_check": True}
 
     def _build_purchase_return(self, source):
-        """采购退货部分冲红（与原 purchase_order 借贷互换，按退货比例生成红字凭证）
+        """按原始已过账采购与实际退货分摊冲回其真实借贷科目、原往来身份。
 
-        原采购凭证（一般纳税人）：
-          借 1405 库存商品 (total_without_tax)
-          借 222102 进项税额 (tax_amount)
-          贷 2202 应付账款 (total_with_tax)
-
-        原采购凭证（小规模）：
-          借 1405 库存商品 (total_with_tax)  ← 价税合计进成本
-          贷 2202 应付账款 (total_with_tax)
-
-        退货冲红：
-          借 2202 (total_with_tax_return)   ← 冲减应付
-          贷 1405 (inventory_cost_return)    ← 库存退回
-          贷 222102 (tax_return)              ← 进项税额转出（仅一般纳税人）
+        金额来自退货分摊引擎，原法人/个人责任和各成本科目由确切来源解出；
+        本模板不默认商品、不猜付款人、不自动编退款流水。
         """
         self._check_required(source, ["partner_id", "total_with_tax",
                                        "inventory_cost_return",
@@ -909,13 +916,17 @@ class JournalEngine:
         # 必填的做法自相矛盾（G-54）。
         tax_return = Decimal(str(source["tax_return"]))
 
+        # 同一实际原采购和已过账凭证决定科目、实际往来身份；
+        # 成本金额仍来自正式分摊引擎，本模板不另算退货金额。
+        from services.purchase_return_source import resolve_purchase_return_layout
+        liability, partner_id, partner_type, cost_groups = resolve_purchase_return_layout(
+            self.db, source, inventory_cost_return, tax_return, enable_vat_deduction)
         lines = [
-            # 冲减应付：借 2202
-            {"account_code": ACCOUNTS_PAYABLE, "debit": total_with_tax, "credit": Decimal("0"),
-             "partner_id": source["partner_id"], "partner_type": "supplier"},
-            # 库存退回：贷 1405
-            {"account_code": INVENTORY_GOODS, "debit": Decimal("0"), "credit": inventory_cost_return},
+            {"account_code": liability, "debit": total_with_tax, "credit": Decimal("0"),
+             "partner_id": partner_id, "partner_type": partner_type},
         ]
+        lines.extend({"account_code": account_code, "debit": Decimal("0"), "credit": amount}
+                     for account_code, amount in cost_groups.items() if amount > 0)
         # 进项税额转出（仅一般纳税人）
         if enable_vat_deduction and tax_return > 0:
             lines.append({"account_code": VAT_INPUT, "debit": Decimal("0"), "credit": tax_return})

@@ -5,17 +5,20 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, List, Optional
 
 from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
-from crud.base import log_op
+from .contract import CommandContract, ValidationCheck, IdempotencyDecl, AuditRecord
+from .impact_bank_statement import IMPORT_STATEMENT_IMPACT, RECONCILIATION_EVIDENCE_IMPACT, reconciliation_source
+from .impact_bank_fee import FEE_PARENT_IMPACT, FEE_CHILD_IMPACT
+from services.bank_fee_source import require_unposted_fee
 from engine_bank_reconcile import BankReconcileEngine
-from errors import BusinessError, ErrorCode, NO_BANK_ACCOUNT_MSG, legal_values_text
+from errors import BusinessError, ErrorCode, legal_values_text
 from enums import EVIDENCE_SOURCE_TYPE_LABELS
 from lineage import reads, writes
-from models_bank import BankReconciliation, BankStatement, BankStatementLine
+from models_bank import BankReconciliation, BankStatement, BankStatementLine, ReconciliationItem
 
 
 @dataclass
 class ImportBankStatement(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = NO_BUSINESS_DATE  # 对账单原件证据录入，不改银行账载余额或总账
     bank_account_id: int = 0    # 必填：余额依据只归属显式指定的那个银行账户
     period_start: str = ""      # YYYY-MM-DD
     period_end: str = ""        # YYYY-MM-DD
@@ -25,168 +28,218 @@ class ImportBankStatement(Command):
     basis_source_detail: str = ""   # 依据正文：原件路径与指纹、观察时点、勾稽说明
     basis_confirmed: Optional[bool] = None   # 必须显式声明是否已核对，不给默认
     lines: List[dict] = None    # [{transaction_date, amount, description}]
+    contract = CommandContract(
+        validation=(ValidationCheck("actual_bank_original", lambda cmd,db: prepare_statement_import(cmd,db)),),
+        audit=lambda cmd,db,result: _statement_audit(cmd,db,result),
+        idempotency=IdempotencyDecl(lambda cmd,db: prepare_statement_import(cmd,db)[1:7], "同账户、真实原件元数据和逐行原文完全一致"),
+        impact=IMPORT_STATEMENT_IMPACT,
+    )
 
+    def replay_if_already_applied(self, db):
+        bank, *_facts, prior = prepare_statement_import(self,db)
+        if prior:
+            return {"id": prior.id, "bank_account_id": bank.id, "status": "imported", "idempotent_replay": True}
+        return None
+
+
+
+def _statement_amount(value, label):
+    if value is None:
+        return None
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": f"对账单{label}不是有效金额"}) from exc
+    if (not amount.is_finite() or abs(amount) > Decimal("999999999999.99")
+            or amount != amount.quantize(Decimal("0.01"))):
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": f"对账单{label}必须是有效、精确到分的金额"})
+    return amount.quantize(Decimal("0.01"))
+
+
+def _statement_date(value, label):
+    from datetime import datetime
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except (ValueError, TypeError) as exc:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": f"对账单{label}应为 YYYY-MM-DD"}) from exc
+
+
+def prepare_statement_import(cmd, db):
+    """Actual statement originals and exact replay lookup; no DML."""
+    import models
+    ba = db.query(models.BankAccount).filter_by(
+        id=cmd.bank_account_id, account_id=cmd.account_id).first()
+    if not ba:
+        raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
+                            data={"bank_account_id": cmd.bank_account_id})
+    period_start = _statement_date(cmd.period_start, "期间起点")
+    period_end = _statement_date(cmd.period_end, "期间终点")
+    if period_start > period_end:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": "对账单期间起点不得晚于终点"})
+    opening = _statement_amount(cmd.opening_balance, "期初余额")
+    closing = _statement_amount(cmd.closing_balance, "期末余额")
+    if opening is None and closing is None:
+        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "opening_balance/closing_balance",
+                                  "field_label": "对账单期初余额或期末余额（至少给出银行原文的一端）"})
+    if cmd.basis_source_type not in EVIDENCE_SOURCE_TYPE_LABELS:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                            data={"details": f"余额依据录入方式不合法；合法值：{legal_values_text(EVIDENCE_SOURCE_TYPE_LABELS.values())}"})
+    basis_detail = (cmd.basis_source_detail or "").strip()
+    if not basis_detail:
+        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "basis_source_detail",
+                                  "field_label": "余额依据正文（原件路径与指纹、观察时点）"})
+    if not isinstance(cmd.basis_confirmed, bool):
+        raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                            data={"field": "basis_confirmed",
+                                  "field_label": "余额依据是否已人工核对确认"})
+
+    facts = []
+    for line in cmd.lines or []:
+        raw_date = str(line.get("transaction_date") or "").strip()
+        day = _statement_date(raw_date, "行交易日期 transaction_date")
+        if not period_start <= day <= period_end:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": "对账单行交易日期超出所报对账单起止期间"})
+        raw_amount = line.get("amount")
+        if raw_amount is None or (isinstance(raw_amount, str) and not raw_amount.strip()):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": "对账单行缺少金额 amount，请按银行原文补齐"})
+        facts.append((day, _statement_amount(raw_amount, "行金额"), line.get("description", "")))
+
+    # 只复用同银行、同元数据、同逐行原文的同一次证据。冲突或不同来源
+    # 保留独立原件，不能按相同金额/月份随意覆盖或认领。
+    old = db.query(BankStatement).filter_by(
+        bank_account_id=ba.id, account_id=cmd.account_id,
+        period_start=period_start, period_end=period_end,
+        opening_balance_l1=opening, closing_balance_l1=closing,
+        basis_source_type=cmd.basis_source_type, basis_source_detail=basis_detail,
+        basis_confirmed=cmd.basis_confirmed,
+    ).order_by(BankStatement.id).all()
+    exact = []
+    for row in old:
+        lines = db.query(BankStatementLine).filter_by(statement_id=row.id).order_by(BankStatementLine.id).all()
+        if [(l.transaction_date_l1, l.amount_l1, l.description or "") for l in lines] == facts:
+            exact.append(row)
+    if len(exact) > 1:
+        raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY,
+            data={"details": "已有多份同事实的历史银行原件，请核对原件ID，不能盲选或重复导入"})
+    return ba, period_start, period_end, opening, closing, basis_detail, facts, exact[0] if exact else None
+
+
+def _statement_audit(cmd, db, result):
+    ba, period_start, period_end, opening, closing, _basis, _facts, stmt = prepare_statement_import(cmd, db)
+    if stmt is None or stmt.id != result["id"]:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": "原件审计回读不一致"})
+    return (AuditRecord("import", "bank_statement", stmt.id,
+               f"导入银行原件 #{stmt.id}：银行 #{ba.id} {ba.bank_name} {period_start}~{period_end}"
+               f"；期初 {opening if opening is not None else '未给'}／期末 {closing if closing is not None else '未给'}"
+               f"；已核对确认 {'是' if cmd.basis_confirmed else '否'}",
+               business_source={"statement_id": stmt.id, "bank_account_id": ba.id}),)
 
 @register(ImportBankStatement)
 class ImportBankStatementHandler(CommandHandler):
-    # 对账单期初/期末余额与逐行发生额、交易日期在此录入：银行对账单原文数字，
-    # 是调节表起点与勾对计算的输入真相源，也是读侧逐笔余额计算的锚点。
     @writes(BankStatement.opening_balance_l1)
     @writes(BankStatement.closing_balance_l1)
     @writes(BankStatementLine.amount_l1)
     @writes(BankStatementLine.transaction_date_l1)
     def handle(self, cmd: ImportBankStatement, db: Any):
-        import models, models_bank
-        from datetime import datetime
+        from uow import begin_immediate
 
-        ba = db.query(models.BankAccount).filter(
-            models.BankAccount.id == cmd.bank_account_id,
-            models.BankAccount.account_id == cmd.account_id,
-        ).first()
-        if not ba:
-            raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                                data={"bank_account_id": cmd.bank_account_id})
+        begin_immediate(db)
+        ba, period_start, period_end, opening, closing, basis_detail, facts, exact = prepare_statement_import(cmd, db)
+        if exact is not None:
+            return {"id": exact.id, "bank_account_id": ba.id, "status": "imported", "idempotent_replay": True}
 
-        period_start = datetime.strptime(cmd.period_start, "%Y-%m-%d").date()
-        period_end = datetime.strptime(cmd.period_end, "%Y-%m-%d").date()
-        if period_start > period_end:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"对账单期间起点 {period_start} 晚于终点 {period_end}，"
-                                 "期初/期末余额的生效边界无法确定"},
-            )
-
-        # 两端都空就是没有任何银行余额依据：这条记录不能当锚点，也不许拿 0 顶替
-        if cmd.opening_balance is None and cmd.closing_balance is None:
-            raise BusinessError(
-                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                data={"field": "opening_balance/closing_balance",
-                      "field_label": "对账单期初余额或期末余额（至少给出银行原文的一端）"},
-            )
-        if cmd.basis_source_type not in EVIDENCE_SOURCE_TYPE_LABELS:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"余额依据的录入方式不合法：{cmd.basis_source_type!r}，"
-                                 f"合法值：{legal_values_text(EVIDENCE_SOURCE_TYPE_LABELS.values())}"},
-            )
-        basis_detail = (cmd.basis_source_detail or "").strip()
-        if not basis_detail:
-            raise BusinessError(
-                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                data={"field": "basis_source_detail",
-                      "field_label": "余额依据正文（原件路径与指纹、观察时点）"},
-            )
-        if cmd.basis_confirmed is None:
-            raise BusinessError(
-                code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
-                data={"field": "basis_confirmed",
-                      "field_label": "余额依据是否已人工核对确认"},
-            )
-
-        stmt = models_bank.BankStatement(
+        stmt = BankStatement(
             bank_account_id=ba.id, account_id=cmd.account_id,
             period_start=period_start, period_end=period_end,
-            opening_balance_l1=cmd.opening_balance, closing_balance_l1=cmd.closing_balance,
+            opening_balance_l1=opening, closing_balance_l1=closing,
             basis_source_type=cmd.basis_source_type, basis_source_detail=basis_detail,
             basis_confirmed=cmd.basis_confirmed, operator=cmd.operator,
         )
-        db.add(stmt); db.flush()
-
-        for line in cmd.lines or []:
-            # 交易日期缺失/格式坏是调用方可修正的输入错误：422 + 可读字段名，
-            # 不以 KeyError/ValueError 裸抛成 500
-            raw_date = str(line.get("transaction_date") or "").strip()
-            if not raw_date:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "对账单行缺少交易日期 transaction_date（YYYY-MM-DD），"
-                                     "请按银行对账单原文逐行补齐后重新导入",},
-                )
-            try:
-                transaction_date = datetime.strptime(raw_date, "%Y-%m-%d").date()
-            except ValueError:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"对账单行交易日期 transaction_date「{raw_date}」不是 YYYY-MM-DD 格式，"
-                                     "请按银行对账单原文核对后重新导入",},
-                )
-            # 金额缺失按 0 入账会把「没对上账」伪装成「平账」：0 是金额值不是空值
-            # （AP-7.3），缺金额与缺交易日期同款 422 显式拒绝；0 本身是合法金额
-            raw_amount = line.get("amount")
-            if raw_amount is None or (isinstance(raw_amount, str) and not raw_amount.strip()):
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "对账单行缺少金额 amount，请按银行对账单原文逐行补齐后重新导入",},
-                )
-            try:
-                amount = Decimal(str(raw_amount))
-            except (InvalidOperation, ValueError, TypeError):
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": f"对账单行金额 amount「{raw_amount}」不是有效金额，"
-                                     "请按银行对账单原文核对后重新导入",},
-                )
-            db.add(models_bank.BankStatementLine(
-                statement_id=stmt.id,
-                transaction_date_l1=transaction_date,
-                amount_l1=amount, description=line.get("description", ""),
-            ))
-
-        log_op(db, cmd.account_id, "import", "bank_statement", stmt.id,
-             f"导入对账单 {cmd.period_start}~{cmd.period_end}（银行账户 {ba.bank_name} {ba.account_number}）"
-             f"；期初 {cmd.opening_balance if cmd.opening_balance is not None else '未给'}"
-             f"／期末 {cmd.closing_balance if cmd.closing_balance is not None else '未给'}"
-             f"；依据[{EVIDENCE_SOURCE_TYPE_LABELS[cmd.basis_source_type]}] {basis_detail}"
-             f"；已核对确认 {'是' if cmd.basis_confirmed else '否'}",
-             operator=cmd.operator)
+        db.add(stmt)
         db.flush()
-        return {"id": stmt.id, "bank_account_id": ba.id, "status": "imported"}
+        for day, amount, description in facts:
+            db.add(BankStatementLine(statement_id=stmt.id, transaction_date_l1=day,
+                                     amount_l1=amount, description=description))
+        db.flush()
+        return {"id": stmt.id, "bank_account_id": ba.id, "status": "imported", "idempotent_replay": False}
+
+@reads(BankReconciliation.book_balance_l4)
+def assert_reconciliation_source_current(db, rec):
+    """Real bank original and current posted book side; no action on stale/unknown scope."""
+    from services.bank_statement_source import require_reconciliation_statement
+    from services.bank_book_balance import require_bank_book_balance
+    from utils.period import period_bounds
+
+    statement = require_reconciliation_statement(db, rec)
+    _start, cutoff = period_bounds(rec.period)
+    current = require_bank_book_balance(db, rec.account_id, rec.bank_account_id, cutoff)
+    if rec.book_balance_l4 != current:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "原调节表登记后实际账载来源已经变化；核对并正式更正，不在旧表重复生成或确认",
+            "reason_code": "bank_book_source_changed",
+        })
+    return statement
 
 
 @dataclass
 class ReconcileBank(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
-    period: str = ""            # YYYY-MM
-    seed: List[dict] = None     # 期初未达种子
+    business_date_field = NO_BUSINESS_DATE  # 原件匹配和调节证据，不新增银行/总账业务
+    period: str = ""
+    bank_account_id: Optional[int] = None
+    statement_id: Optional[int] = None
+    seed: List[dict] = None
+    contract = CommandContract(validation=(ValidationCheck("actual_reconciliation_source", lambda cmd,db: reconciliation_source(cmd,db)),),
+        audit=lambda cmd,db,result: _reconciliation_audit(cmd,db,result), impact=RECONCILIATION_EVIDENCE_IMPACT)
+
 
 
 @register(ReconcileBank)
 class ReconcileBankHandler(CommandHandler):
-    # 回执要把引擎算好的三个 L4 展示值读出去：出口层（commands/ 的回执装配）允许
-    # 这样声明，同一个列在引擎层读仍然按 TS02/AS-08 判错（作域分层见 lineage.SCOPES）
     @reads(BankReconciliation.statement_balance_l1)
     @reads(BankReconciliation.book_balance_l4)
     @reads(BankReconciliation.adjusted_book_l4)
     @reads(BankReconciliation.adjusted_statement_l4)
     def handle(self, cmd: ReconcileBank, db: Any):
-        import models
+        from services.bank_statement_source import resolve_bank_scope, require_statement
+        from uow import begin_immediate
+        from utils.period import period_bounds
 
-        ba = db.query(models.BankAccount).filter(
-            models.BankAccount.account_id == cmd.account_id,
-        ).first()
-        if not ba:
-            raise BusinessError(code=ErrorCode.BANK_ACCOUNT_NOT_FOUND,
-                                message=NO_BANK_ACCOUNT_MSG)
-
-        engine = BankReconcileEngine(db, cmd.account_id, ba.id, cmd.period)
+        begin_immediate(db)
+        try:
+            period_bounds(cmd.period)
+        except ValueError as exc:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                                data={"details": "对账期间不是有效月份"}) from exc
+        ba = resolve_bank_scope(db, cmd.account_id, cmd.bank_account_id)
+        if ba is None:
+            raise BusinessError(code=ErrorCode.TRUTH_SOURCE_FIELD_MISSING,
+                                data={"field": "bank_account_id", "field_label": "当前账本明确银行账户（多户不得默认）"})
+        statement = require_statement(db, cmd.account_id, ba.id, cmd.period, cmd.statement_id)
+        engine = BankReconcileEngine(db, cmd.account_id, ba.id, cmd.period, statement.id)
         rec = engine.create_reconciliation(cmd.seed or [])
-        engine.run_matching()
-
-        log_op(db, cmd.account_id, "reconcile", "bank_reconciliation", rec.id,
-             f"银行对账 {cmd.period}", operator=cmd.operator)
-        db.flush()
-
+        replay = not engine.created_new_reconciliation
+        if replay:
+            assert_reconciliation_source_current(db, rec)
+        else:
+            engine.run_matching()
+            db.flush()
         return {
-            "id": rec.id,
-            "period": rec.period,
+            "id": rec.id, "period": rec.period, "bank_account_id": ba.id,
+            "statement_id": statement.id, "book_balance_scope": "bank_account",
             "book_balance": float(rec.book_balance_l4),
             "statement_balance": float(rec.statement_balance_l1),
             "adjusted_book": float(rec.adjusted_book_l4),
             "adjusted_statement": float(rec.adjusted_statement_l4),
-            "balanced": rec.balanced,
-            "status": rec.status,
+            "balanced": rec.balanced, "status": rec.status, "idempotent_replay": replay,
         }
-
 
 @dataclass
 class ForceMatchBankReconciliation(Command):
@@ -195,6 +248,9 @@ class ForceMatchBankReconciliation(Command):
     stmt_line_ids: List[int] = None
     bank_tx_ids: List[int] = None
     reason: str = ""
+    contract = CommandContract(validation=(ValidationCheck("actual_reconciliation_source", lambda cmd,db: reconciliation_source(cmd,db)),),
+        audit=lambda cmd,db,result: _reconciliation_audit(cmd,db,result), impact=RECONCILIATION_EVIDENCE_IMPACT)
+
 
 
 @register(ForceMatchBankReconciliation)
@@ -209,19 +265,21 @@ class ForceMatchBankReconciliationHandler(CommandHandler):
         if not rec:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "调节表", "order_id": cmd.reconciliation_id})
 
-        engine = BankReconcileEngine(db, cmd.account_id, rec.bank_account_id, rec.period)
-        engine.force_match(cmd.reconciliation_id, cmd.stmt_line_ids or [],
-                           cmd.bank_tx_ids or [], cmd.reason)
-        log_op(db, cmd.account_id, "force_match", "bank_reconciliation", cmd.reconciliation_id,
-             f"强制匹配: {cmd.reason}", operator=cmd.operator)
+        assert_reconciliation_source_current(db, rec)
+        engine = BankReconcileEngine(db, cmd.account_id, rec.bank_account_id, rec.period, rec.statement_id)
+        changed = engine.force_match(cmd.reconciliation_id, cmd.stmt_line_ids or [],
+                                     cmd.bank_tx_ids or [], cmd.reason)
         db.flush()
-        return {"status": "matched"}
+        return {"status": "matched", "idempotent_replay": not changed}
 
 
 @dataclass
 class ConfirmBankReconciliation(Command):
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     reconciliation_id: int = 0
+    contract = CommandContract(validation=(ValidationCheck("actual_reconciliation_source", lambda cmd,db: reconciliation_source(cmd,db)),),
+        audit=lambda cmd,db,result: _reconciliation_audit(cmd,db,result), impact=RECONCILIATION_EVIDENCE_IMPACT)
+
 
 
 @register(ConfirmBankReconciliation)
@@ -236,37 +294,120 @@ class ConfirmBankReconciliationHandler(CommandHandler):
         if not rec:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "调节表", "order_id": cmd.reconciliation_id})
 
-        engine = BankReconcileEngine(db, cmd.account_id, rec.bank_account_id, rec.period)
+        assert_reconciliation_source_current(db, rec)
+        if rec.status == "confirmed":
+            return {"status": rec.status, "idempotent_replay": True}
+        engine = BankReconcileEngine(db, cmd.account_id, rec.bank_account_id, rec.period, rec.statement_id)
         engine.confirm(cmd.reconciliation_id, cmd.operator)
 
-        log_op(db, cmd.account_id, "confirm", "bank_reconciliation", cmd.reconciliation_id,
-             f"确认调节表 {rec.period}", operator=cmd.operator)
         db.flush()
         return {"status": rec.status}
 
 
+def _reconciliation_audit(cmd, db, result):
+    if result.get("idempotent_replay"):
+        return ()
+    rec = db.get(BankReconciliation, result["id"] if type(cmd) is ReconcileBank else cmd.reconciliation_id)
+    if type(cmd) is ReconcileBank:
+        return (AuditRecord("reconcile", "bank_reconciliation", rec.id, f"银行 #{rec.bank_account_id} 对账 {rec.period} 原件 #{rec.statement_id}",
+            business_source={"bank_account_id":rec.bank_account_id,"statement_id":rec.statement_id}),)
+    if type(cmd) is ForceMatchBankReconciliation:
+        return (AuditRecord("force_match","bank_reconciliation",rec.id,f"强制匹配: {cmd.reason}",
+            business_source={"statement_id":rec.statement_id,"bank_account_id":rec.bank_account_id,"stmt_line_ids":cmd.stmt_line_ids,"bank_tx_ids":cmd.bank_tx_ids}),)
+    return (AuditRecord("confirm","bank_reconciliation",rec.id,f"确认调节表 {rec.period}"),)
+
+def _fee_parent_sources(cmd,db):
+    from services.bank_fee_source import fee_receipt, require_unposted_fee
+    rec=db.query(BankReconciliation).filter_by(id=cmd.reconciliation_id,account_id=cmd.account_id).first()
+    if rec is None:
+        raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND,data={"order_type":"调节表","order_id":cmd.reconciliation_id})
+    from services.bank_statement_source import require_reconciliation_statement
+    require_reconciliation_statement(db,rec)
+    pending=[]; existing=[]
+    for item in db.query(ReconciliationItem).filter_by(reconciliation_id=rec.id,action="generate_entry").order_by(ReconciliationItem.id):
+        receipt=fee_receipt(db,cmd.account_id,item.id)
+        if receipt:
+            existing.append({"item_id":item.id,"voucher_id":receipt[3].id,"bank_transaction_id":receipt[4].id})
+        else:
+            pending.append(item)
+    if pending:
+        assert_reconciliation_source_current(db,rec)
+        for item in pending: require_unposted_fee(db,cmd.account_id,item.id)
+    return rec,pending,existing
+
+
+def _fee_actual_dates(cmd,db):
+    from services.bank_fee_source import actual_fee_source
+    return actual_fee_source(db,cmd.account_id,cmd.item_id)[3]
+
+
+def _fee_batch_audit(cmd,db,result):
+    if not result["generated"]:return ()
+    return (AuditRecord("generate_entry","bank_reconciliation",cmd.reconciliation_id,
+            f"按真实银行原件生成手续费/利息凭证及资金流水 {result['generated']} 笔"),)
+
+
+def _fee_child_audit(cmd,db,result):
+    from services.bank_fee_source import KIND
+    return (AuditRecord("create",KIND,cmd.item_id,"按唯一明确银行原件登记手续费/利息",
+            business_source={"item_id":cmd.item_id,"voucher_id":result["voucher_id"],"bank_transaction_id":result["bank_transaction_id"]}),)
+
+
+
 @dataclass
 class GenerateReconciliationEntry(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = NO_BUSINESS_DATE # 每个真实原件子命令检查各自实际发生日；父不直接过账
     reconciliation_id: int = 0
+    contract = CommandContract(validation=(ValidationCheck("owned_original_fee_sources", _fee_parent_sources),),
+        audit=_fee_batch_audit, impact=FEE_PARENT_IMPACT)
 
 
 @register(GenerateReconciliationEntry)
 class GenerateReconciliationEntryHandler(CommandHandler):
-    def handle(self, cmd: GenerateReconciliationEntry, db: Any):
-        import models_bank
+    def handle(self,cmd,db):
+        from .base import dispatch
+        from datetime import datetime
+        rec,pending,existing=_fee_parent_sources(cmd,db)
+        generated=[]
+        for item in pending:
+            generated.append(dispatch(PostReconciliationFee(account_id=cmd.account_id,operator=cmd.operator,item_id=item.id),db))
+        if generated:
+            engine=BankReconcileEngine(db,cmd.account_id,rec.bank_account_id,rec.period,rec.statement_id)
+            rec.book_balance_l4=engine._read_book_balance(datetime.combine(engine.period_end,datetime.max.time()))
+            engine._recalc_balances(rec)
+            rec.status="balanced" if rec.balanced else "matching"
+            db.flush()
+        return {"generated":len(generated),"entries":existing+generated}
 
-        rec = db.query(models_bank.BankReconciliation).filter(
-            models_bank.BankReconciliation.id == cmd.reconciliation_id,
-            models_bank.BankReconciliation.account_id == cmd.account_id,
-        ).first()
-        if not rec:
-            raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "调节表", "order_id": cmd.reconciliation_id})
 
-        engine = BankReconcileEngine(db, cmd.account_id, rec.bank_account_id, rec.period)
-        result = engine.generate_entries(cmd.reconciliation_id)
+@dataclass
+class PostReconciliationFee(Command):
+    business_date_field = _fee_actual_dates
+    period_closed_action = "按真实原件登记手续费/利息"
+    item_id:int=0
+    contract=CommandContract(validation=(ValidationCheck("unique_actual_bank_fee_original",lambda cmd,db: require_unposted_fee(db,cmd.account_id,cmd.item_id)),),
+        audit=_fee_child_audit,impact=FEE_CHILD_IMPACT)
 
-        log_op(db, cmd.account_id, "generate_entry", "bank_reconciliation", cmd.reconciliation_id,
-             f"生成手续费凭证 {len(result)}笔", operator=cmd.operator)
+
+@register(PostReconciliationFee)
+class PostReconciliationFeeHandler(CommandHandler):
+    def handle(self,cmd,db):
+        from datetime import datetime
+        from domain.pre_commit_scope import IMPACT_FRAME_KEY
+        from services.bank_fee_source import require_unposted_fee,KIND
+        from engine_bank import BankEngine
+        from enums import FlowBusinessKind
+        from finance_integration import post_bank_fee_journal
+        frame=db.info.get(IMPACT_FRAME_KEY)
+        if frame is None or type(frame.cmd) is not PostReconciliationFee or frame.parent is None or type(frame.parent.cmd) is not GenerateReconciliationEntry:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"手续费只能经正式调节表原件父命令执行"})
+        item,rec,line,day,amount,direction=require_unposted_fee(db,cmd.account_id,cmd.item_id)
+        tx=BankEngine(db,cmd.account_id).record_transaction(rec.bank_account_id,"outflow" if direction=="out" else "inflow",amount,
+            datetime.combine(day,datetime.min.time()),description=line.description or "银行原件手续费/利息",business_kind=FlowBusinessKind.BANK_FEE_INTEREST,
+            source_type=KIND,source_id=item.id)
+        voucher=post_bank_fee_journal(db,cmd.account_id,amount,direction,day.isoformat(),KIND,item.id)
+        if voucher is None:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"未生成实际手续费凭证"})
+        item.resolved=True;item.generated_move_id=voucher.id;line.matched_tx_ids=[tx.id]
         db.flush()
-        return {"generated": len(result)}
+        return {"item_id":item.id,"voucher_id":voucher.id,"bank_transaction_id":tx.id}

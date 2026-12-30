@@ -8,13 +8,13 @@
 """
 from __future__ import annotations
 
-TOOL_COUNT = 144
-WRITE_COUNT = 92
+TOOL_COUNT = 148
+WRITE_COUNT = 94
 
 TOOL_INVENTORY = """\
 ## 全量工具按动线归组
 
-共 144 个工具：写 92 / 读 52。这里只给名字和归组——按顺序看，同一步该用哪几个就在一起。参数、合法值、返回结构以运行时契约为准，不在这张图上。
+共 148 个工具：写 94 / 读 54。这里只给名字和归组——按顺序看，同一步该用哪几个就在一起。参数、合法值、返回结构以运行时契约为准，不在这张图上。
 
 **开工：上下文与合法值**（8）
 
@@ -94,13 +94,14 @@ TOOL_INVENTORY = """\
 `reverse_bank_transaction` · `list_bank_transactions` · `create_cash_flow`
 `reverse_cash_flow` · `list_cash_transactions`
 
-**资产与存货：固定资产、折旧、盘点、期初**（10）
+**资产与存货：固定资产、折旧、盘点、期初**（13）
 
 卡片、折旧、盘盈盘亏与账套起点。
 
 `create_fixed_asset` · `update_fixed_asset` · `depreciate_fixed_asset` · `batch_depreciate`
 `dispose_fixed_asset` · `list_fixed_assets` · `adjust_inventory`
-`approve_inventory_adjustment` · `list_inventory_balances` · `create_opening_balance`
+`get_inventory_adjustment` · `approve_inventory_adjustment` · `reverse_inventory_adjustment`
+`list_inventory_balances` · `create_opening_balance` · `bind_opening_bank_allocations`
 
 **项目成本：领用、归集、人工确认、结转**（9）
 
@@ -110,13 +111,14 @@ TOOL_INVENTORY = """\
 `create_project_cost_entry` · `confirm_project_labor` · `transfer_project_cost`
 `reverse_project_transfer` · `list_collectable_advances`
 
-**期末：月结、税务申报与核对**（10）
+**期末：月结、税务申报与核对**（11）
 
 一个期间的收口。
 
-`month_end_close` · `declare_vat` · `declare_surcharge` · `declare_income_tax` · `check_tax`
-`switch_taxpayer_type` · `record_historical_tax_evidence` · `add_qualification_fact`
-`update_qualification_fact` · `delete_qualification_fact`
+`month_end_close` · `get_tax_declaration_versions` · `declare_vat` · `declare_surcharge`
+`declare_income_tax` · `check_tax` · `switch_taxpayer_type`
+`record_historical_tax_evidence` · `add_qualification_fact` · `update_qualification_fact`
+`delete_qualification_fact`
 
 **报表：取数、固版、填报、说明、追溯**（20）
 

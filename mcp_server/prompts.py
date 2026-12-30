@@ -17,12 +17,11 @@ prompt 清单：
 from datetime import date
 from typing import Any, Optional
 
-from database import SessionLocal
+from .tool_dispatcher import authorized_read_session
 from errors import BusinessError
 from policy.vat_facts import load_vat_facts, describe_small_scale_vat_policy
-from policy.entity_profile import build_profile
+from policy.entity_profile import load_account_with_profile
 from utils.period import parse_period_bounds
-import models
 
 
 # 政策按所属期分档（policy/vat_facts），所属期未确认时不给政策口径，只给取数指引。
@@ -55,19 +54,12 @@ def _load_context(account_id: int, ref_date: Optional[date] = None) -> dict:
     ref_date 为 None 时不注入政策快照：缺少所属期就按今天的日期取档，
     会把 2026—2027 口径灌进历史属期的引导里。
     """
-    db = SessionLocal()
-    try:
-        account = db.query(models.Account).filter(
-            models.Account.id == account_id
-        ).first()
-        if not account:
-            return {"account_id": account_id, "error": "账本不存在"}
-
-        profile = build_profile(account, ref_date)
+    with authorized_read_session(account_id) as (db, account_id):
+        account, profile = load_account_with_profile(db, account_id, ref_date)
         ctx = {
             "account_id": account_id,
             "account_name": account.name,
-            "taxpayer_type": getattr(account, "taxpayer_type_l3", None),
+            "taxpayer_type": profile.vat_type,
             "policy_ref_date": ref_date.isoformat() if ref_date else None,
             "entity_profile": {
                 "vat_type": getattr(profile, "vat_type", None),
@@ -83,12 +75,11 @@ def _load_context(account_id: int, ref_date: Optional[date] = None) -> dict:
                 "small_scale_threshold_inclusive": facts.small_scale_threshold_inclusive,
                 "small_scale_reduced_rate": str(facts.small_scale_reduced_rate),
                 "quarterly_exemption": str(facts.small_scale_quarterly_exemption),
+                "monthly_exemption": str(facts.small_scale_monthly_exemption),
                 "general_default_rate": str(facts.general_default_rate),
                 "policy_description": describe_small_scale_vat_policy(ref_date),
             }
         return ctx
-    finally:
-        db.close()
 
 
 def get_prompt(name: str, arguments: dict) -> dict:
@@ -160,6 +151,7 @@ def _system_overview(ctx: dict, arguments: dict) -> dict:
    pending_confirmation 时还没有执行。告诉用户到界面核对后点确认, 用 get_pending_confirmations
    查到 approved=true 后，只有原意未变、账本和事实一致才带 confirm_token 重新调用原工具。
    改口或暂缓不执行旧请求；结果不明先查，不要换键重录。
+   切换纳税人身份必须核实用户提供的实际生效日与真实 `basis`，不编造通知依据；已报或已结属期不得倒改。
 5. **已月结期间不能补录**; 已入账的数据不改不删, 更正走红冲。
 6. **会计口径由后端决定**: 金额税额推导、科目、税率、月结链路不自己手算一套再对账。
 7. **政策口径按所属期取**: 用 read_accounting_resource 读 accounting://policy/vat?ref_date=YYYY-MM-DD 或
@@ -390,7 +382,7 @@ def _guide_tax_declaration(ctx: dict, arguments: dict) -> dict:
 当前账本: {ctx.get('account_name', '未知')} (纳税人类型: {taxpayer})
 
 申报流程 (必须按顺序):
-1. **先跑月结** — 税务申报前必须完成月结 (month_end_close), 确保发票已汇总到税额
+1. **先核所属期与账务状态** — 已提供真实回执只能本地登记，不是替用户联网申报。若需生成VAT转出或附加凭证，必须有正式开放期；已关期先逐项记录历史税务证据，需账务更正按明确授权反结或正式调整，不换日期。登记附加后由用户明确授权标准月结，不隐式重结。
 2. **提交增值税申报** — 调用 declare_vat 工具
    - 期间格式: {period_format}
    - 申报金额由系统按政策计算 (发票是销项税真相源), 不是 agent 自己算
@@ -402,9 +394,9 @@ def _guide_tax_declaration(ctx: dict, arguments: dict) -> dict:
 {policy_section}
 
 铁律:
-- 重复申报会被拒绝, 拒绝载荷列出旧值、新值与差额; 先把差异报给用户, 用户明确确认后才 force=True 覆盖
+- 已有申报先 get_tax_declaration_versions 查原版，预演逐项差异并由用户明确原版ID、真实更正原因与回执；force=True 是新增更正版本，不删除历史；附加税须明确VAT依据版本，不用合计代替三分项。真实凭证变化须开放期，不以日期绕关期。
 - 发票是增值税数据真相源, 总账仅为镜像
-- 申报期间格式必须匹配该属期的纳税人身份 (小规模按季, 一般纳税人按月)
+- 申报期间格式必须匹配该属期的纳税人身份 (小规模按已核定月/季，一般纳税人按月)
 
 用户目标期间: {period or '未指定'}
 用户问题: {user_question or '无'}
@@ -456,7 +448,7 @@ def _guide_surcharge_declaration(ctx: dict, arguments: dict) -> dict:
 
 ## 期间格式
 
-- 小规模: YYYY-QQ (按季度, 如 2026-Q2)
+- 小规模: 按核定周期 YYYY-MM 或 YYYY-Qn
 - 一般纳税人: YYYY-MM (按月, 如 2026-06)
 
 ## 用户参数
@@ -531,7 +523,7 @@ PROMPT_TEMPLATES = [
         "name": "guide_tax_declaration",
         "description": (
             "税务申报引导 (VAT + 附加税): 月结→VAT 申报→附加税申报→税务核对。"
-            "根据纳税人类型自动确定期间格式 (小规模按季 / 一般纳税人按月)；"
+            "根据所属期申报状态和已核定周期确定期间格式 (小规模按已核定月/季 / 一般纳税人按月)；"
             "政策要点按 period 所属期取档, 缺 period 时不注入政策口径。"
         ),
         "arguments": [

@@ -23,9 +23,14 @@
         </el-select>
         <div class="side-acct-acts">
           <component :is="desktopVisuals ? 'button' : 'span'" class="sa-btn" :type="desktopVisuals ? 'button' : undefined" aria-label="新建账本" title="新建账本" @click="openCreateDialog">＋</component>
-          <component :is="desktopVisuals ? 'button' : 'span'" class="sa-btn" :type="desktopVisuals ? 'button' : undefined" aria-label="重命名账本" title="重命名" @click="openRenameDialog">✎</component>
+          <component :is="desktopVisuals ? 'button' : 'span'" class="sa-btn" :type="desktopVisuals ? 'button' : undefined" aria-label="重命名账本" title="重命名" :disabled="!accountStore.currentLedgerWritable" @click="openRenameDialog">✎</component>
           <component :is="desktopVisuals ? 'button' : 'span'" class="sa-btn" :type="desktopVisuals ? 'button' : undefined" aria-label="期间资格资料（小型微利）" title="期间资格资料（小型微利）" @click="openQualificationFacts">微</component>
-          <component :is="desktopVisuals ? 'button' : 'span'" class="sa-btn" :type="desktopVisuals ? 'button' : undefined" aria-label="删除账本" title="删除" @click="openDeleteConfirm">−</component>
+          <component :is="desktopVisuals ? 'button' : 'span'" class="sa-btn" :type="desktopVisuals ? 'button' : undefined"
+            v-if="authStore.isAdmin" aria-label="永久注销空账" title="永久注销严格空账" :disabled="!accountStore.currentLedgerWritable" @click="openDeleteConfirm">−</component>
+          <button v-if="selectedAccountExists && currentAccount.type !== 'personal'" type="button" class="sa-btn"
+            aria-label="纳税身份历史" title="查询纳税身份、生效日期和依据" @click="taxpayerHistoryVisible=true">税</button>
+          <button v-if="authStore.isAdmin && canManageLifecycle" type="button" class="sa-btn"
+            aria-label="管理账本状态" title="停用、封存或重新启用账本" data-testid="ledger-lifecycle-manage" @click="openLifecycle">状态</button>
         </div>
       </div>
       <nav id="shell-navigation" class="side-nav" aria-label="业务导航">
@@ -76,7 +81,14 @@
       <el-main class="app-body">
         <TaxGuideReturn />
         <SectionNav />
-        <router-view v-if="route.path === '/login' || (selectedAccountExists && !accountStore.connectionError)" :key="currentAccountId" />
+        <el-alert v-if="authStore.isLoggedIn && accountStore.originalLedgerNotice"
+          :title="accountStore.originalLedgerNotice.message" type="warning" show-icon
+          data-testid="original-ledger-notice" @close="accountStore.originalLedgerNotice = null" />
+        <el-alert v-if="authStore.isLoggedIn && selectedAccountExists && !accountStore.currentLedgerWritable"
+          data-testid="ledger-readonly-banner" :title="lifecycleNotice" type="warning" show-icon :closable="false">
+          <el-button size="small" @click="loadAccounts">重新核实账本状态</el-button>
+        </el-alert>
+        <router-view v-if="route.path === '/login' || (selectedAccountExists && !accountStore.connectionError)" :key="ledgerViewKey" />
         <el-alert v-else-if="accountStore.connectionError" :title="accountStore.connectionError" type="error" :closable="false" show-icon />
         <el-empty v-else :description="desktopVisuals ? '请明确选择要操作的账本，选择后再开始处理业务。' : '请在左侧明确选择要操作的账本，选择后再开始处理业务。'" />
       </el-main>
@@ -154,10 +166,36 @@
     </template>
   </el-dialog>
 
-  <ConfirmDialog ref="confirmDialogRef" />
+  <el-dialog v-model="lifecycleVisible" title="管理账本状态" width="min(480px, calc(100vw - 32px))" data-testid="ledger-lifecycle-dialog">
+    <p>账本：{{ lifecycleTarget?.name }}。当前状态：{{ lifecycleLabel(lifecycleTarget?.state) }}。</p>
+    <FlowGuidance title="状态变更不删除历史账" check>
+      停用或封存后只可查询，旧表单和旧批准失效；重新启用只为今后的新操作授权，不恢复旧请求。
+    </FlowGuidance>
+    <el-form label-width="85px">
+      <el-form-item label="新状态">
+        <el-radio-group v-model="lifecycleForm.state" data-testid="ledger-lifecycle-state">
+          <el-radio v-for="state in lifecycleOptions" :key="state" :value="state">{{ lifecycleLabel(state) }}</el-radio>
+        </el-radio-group>
+      </el-form-item>
+      <el-form-item label="变更理由">
+        <el-input v-model="lifecycleForm.reason" type="textarea" data-testid="ledger-lifecycle-reason" placeholder="填写实际原因" />
+      </el-form-item>
+      <el-checkbox v-if="lifecycleForm.state==='active'" v-model="lifecycleForm.confirm_reenable" data-testid="ledger-lifecycle-reenable">
+        明确重新启用，旧操作和旧批准不会恢复
+      </el-checkbox>
+    </el-form>
+    <template #footer>
+      <el-button @click="lifecycleVisible=false">取消</el-button>
+      <el-button type="primary" :loading="lifecycleBusy" :disabled="!lifecycleReady" data-testid="ledger-lifecycle-submit" @click="submitLifecycle">确认变更状态</el-button>
+    </template>
+  </el-dialog>
+
+  <TaxpayerIdentityHistory v-if="taxpayerHistoryVisible" :key="'taxpayer-' + ledgerViewKey"
+    @close="taxpayerHistoryVisible=false" @changed="loadAccounts" />
+  <ConfirmDialog ref="confirmDialogRef" :key="'confirm-' + ledgerViewKey" />
 
   <!-- 期间资格资料（小型微利）：按所属期维护资格事实行，资格状态调共用取数入口展示 -->
-  <QualificationFacts ref="qualificationFactsRef" />
+  <QualificationFacts ref="qualificationFactsRef" :key="'qualification-' + ledgerViewKey" />
 
   <!-- 修改密码对话框：首次登录/管理员重置后的临时密码必须在这里改掉 -->
   <el-dialog
@@ -211,6 +249,7 @@ import { companyMenu, personalMenu, filterMenuByRole, sectionOfPath } from '../c
 import { useAccountManagement } from '../composables/useAccountManagement'
 import { menuIcons } from '../constants/menuIcons'
 import ConfirmDialog from './ConfirmDialog.vue'
+import TaxpayerIdentityHistory from './TaxpayerIdentityHistory.vue'
 import TaxGuideReturn from './TaxGuideReturn.vue'
 import SectionNav from './SectionNav.vue'
 import QualificationFacts from './QualificationFacts.vue'
@@ -340,14 +379,66 @@ const collapsedTitle = (section) => {
 
 const desktopVisuals = useDesktopVisuals()
 const currentDate = ref('')
-const accounts = ref([])
+const accounts = computed(()=>accountStore.accounts)
 
 const currentAccountId = computed({
   get: () => Number(accountStore.currentAccountId) || undefined,
   set: (val) => accountStore.setCurrentAccount(val)
 })
 const currentAccount = computed(() => accountStore.currentAccount)
-const selectedAccountExists = computed(() => accountStore.accounts.some(account => String(account.id) === accountStore.currentAccountId))
+const selectedAccountExists = computed(() => Boolean(accountStore.currentAccount.ledger_uid))
+const ledgerViewKey=computed(()=>JSON.stringify([accountStore.instanceId,accountStore.currentAccountId,authStore.username,accountStore.currentLedgerUid,accountStore.currentLedgerRevision,
+  accountStore.currentLedgerState,accountStore.currentLedgerGrant,accountStore.selectionRevision,authStore.sessionRevision]))
+const lifecycleLabel=state=>({active:'启用',disabled:'停用',archived:'封存'})[state] || '状态待核'
+const lifecycleNotice=computed(()=>!accountStore.currentLedgerGrant?'当前登录的成员授权尚未核实；请重新读取或选择账本，暂不能读取业务或批准。':accountStore.currentLedgerState==='disabled'?'该账本已停用，只能查询，不能入账或批准。'
+  :accountStore.currentLedgerState==='archived'?'该账本已封存，只能查询历史，不能入账或批准。':'账本生命周期尚未核实，可以查询，暂不能写入或批准。')
+const allowedTransitions={active:['disabled','archived'],disabled:['archived','active'],archived:['active']}
+const canManageLifecycle=computed(()=>selectedAccountExists.value && Number.isInteger(accountStore.currentLedgerRevision) &&
+  accountStore.currentLedgerRevision>0 && accountStore.currentLedgerGrant && Boolean(allowedTransitions[accountStore.currentLedgerState]))
+const taxpayerHistoryVisible=ref(false)
+const lifecycleVisible=ref(false),lifecycleBusy=ref(false),lifecycleTarget=ref(null)
+const lifecycleForm=reactive({state:'',reason:'',confirm_reenable:false})
+const lifecycleOptions=computed(()=>allowedTransitions[lifecycleTarget.value?.state]||[])
+const lifecycleReady=computed(()=>authStore.isAdmin&&lifecycleOptions.value.includes(lifecycleForm.state)&&Boolean(lifecycleForm.reason.trim())&&
+  (lifecycleForm.state!=='active'||lifecycleForm.confirm_reenable)&&!lifecycleBusy.value)
+function sameLifecycleTarget(target){
+  return target&&target.uid===accountStore.currentLedgerUid&&target.revision===accountStore.currentLedgerRevision&&target.grant===accountStore.currentLedgerGrant&&
+    target.instance===accountStore.instanceId&&target.session===authStore.sessionRevision
+}
+function openLifecycle(){
+  if(!authStore.isAdmin||!canManageLifecycle.value)return
+  const row=currentAccount.value
+  lifecycleTarget.value={id:row.id,name:row.name,uid:row.ledger_uid,state:row.lifecycle_state,
+    revision:row.lifecycle_revision,grant:row.membership_generation,instance:accountStore.instanceId,session:authStore.sessionRevision}
+  Object.assign(lifecycleForm,{state:'',reason:'',confirm_reenable:false})
+  lifecycleVisible.value=true
+}
+async function submitLifecycle(){
+  const target=lifecycleTarget.value
+  if(!lifecycleReady.value||!sameLifecycleTarget(target))return
+  const state=lifecycleForm.state,args={state,reason:lifecycleForm.reason.trim(),
+    ...(state==='active'?{confirm_reenable:true}:{})}
+  lifecycleBusy.value=true
+  try{
+    await accountsApi.changeLifecycle(target.id,args,{
+      _boundAccountId:String(target.id),_boundLedgerUid:target.uid,_boundLedgerRevision:target.revision,_boundLedgerGrant:target.grant,
+      _boundInstanceId:target.instance,_boundAuthSession:target.session,
+    })
+    if(!sameLifecycleTarget(target))return
+    lifecycleVisible.value=false
+    const refreshed=await loadAccounts()
+    if(authStore.sessionRevision!==target.session || accountStore.instanceId!==target.instance)return
+    const actual=accountStore.accounts.find(row=>row.ledger_uid===target.uid)
+    if(refreshed && actual?.lifecycle_state===state && actual.lifecycle_revision>target.revision){
+      ElMessage.success('账本状态已变更为'+lifecycleLabel(state))
+    }else ElMessage.warning('变更已提交，状态待重新核实；不要重复提交旧操作')
+  }catch(e){
+    if(authStore.sessionRevision===target.session&&accountStore.instanceId===target.instance){handleError(e,{defaultMsg:'状态变更失败，请核对当前账本'});await loadAccounts()}
+  }finally{lifecycleBusy.value=false}
+}
+watch(()=>lifecycleForm.state,()=>{lifecycleForm.confirm_reenable=false})
+watch(ledgerViewKey,()=>{lifecycleVisible.value=false;taxpayerHistoryVisible.value=false;enumsStore.fetchEnums(true)},{flush:'sync'})
+
 const menuItems = computed(() => {
   // 个人流水账只有收支流水；公司账本与个体工商户共用业务菜单（进销存、报表、税务）
   const base = currentAccount.value?.type === 'personal' ? personalMenu : companyMenu
@@ -356,12 +447,16 @@ const menuItems = computed(() => {
 
 const updateDate = () => { currentDate.value = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short' }) }
 
+let accountLoadRevision=0
 const loadAccounts = async () => {
+  if (!authStore.isLoggedIn || route.path === '/login') return false
+  const request=++accountLoadRevision,session=authStore.sessionRevision
   try {
-    accounts.value = await accountsApi.getAccounts()
-    accountStore.setAccounts(accounts.value)
-    if (!accounts.value.some(account => String(account.id) === accountStore.currentAccountId)) accountStore.setCurrentAccount('')
-  } catch (e) { handleError(e, { defaultMsg: '加载账本列表失败，请刷新页面重试' }) }
+    const rows=await accountsApi.getAccounts()
+    if(request!==accountLoadRevision||session!==authStore.sessionRevision||!authStore.isLoggedIn)return false
+    accountStore.setAccounts(rows)
+    return true
+  } catch (e) { handleError(e, { defaultMsg: '加载账本列表失败，请刷新页面重试' });return false }
 }
 
 // P1-2：登录页零鉴权加载；登录成功路由进业务页后再补一次，避免首屏 401 循环
@@ -376,7 +471,7 @@ const ensureLayoutData = () => {
 watch(() => route.path, (path) => {
   if (isLoginPath(path)) {
     layoutDataReady = false
-    accounts.value = []
+    accountStore.setAccounts([])
   } else {
     ensureLayoutData()
   }
@@ -386,13 +481,18 @@ watch(() => route.path, (path) => {
 const handleMenuSelect = (index) => { if (index !== route.path) router.push(index) }
 
 const onAccountChange = (id) => {
-  accountStore.setCurrentAccount(id)
   const acc = accounts.value.find(a => a.id === id)
+  if (acc && !acc.ledger_uid) {
+    ElMessage.error('当前服务无法提供账本身份。请更新软件并重新选择账本。')
+    return
+  }
   if (acc?.type === 'personal' && !route.path.startsWith('/personal') && route.path !== '/logs') router.push('/personal')
   else if (acc?.type !== 'personal' && route.path === '/personal') router.push('/')
 }
 
 const { renameDialogVisible, renameForm, renameLoading, openRenameDialog, handleRename, createDialogVisible, createForm, createLoading, openCreateDialog, handleCreate, openDeleteConfirm } = useAccountManagement({ accounts, accountStore, onAccountsChanged: loadAccounts })
+
+watch(ledgerViewKey,()=>{renameDialogVisible.value=false;createDialogVisible.value=false})
 
 // 期间资格资料（小型微利）：独立面板，不在账本设置里判优惠
 const qualificationFactsRef = ref(null)
@@ -407,6 +507,7 @@ onMounted(() => {
   updateDate(); ensureLayoutData(); dateTimer = setInterval(updateDate, 60000)
   refreshIntakeBadge()
   window.addEventListener(INTAKE_CHANGED_EVENT, refreshIntakeBadge)
+  window.addEventListener('ledger-authority-refresh',loadAccounts)
   // 临时密码（管理员建号/重置）必须先改密才能继续使用
   if (authStore.mustChangePassword) openPasswordDialog(true)
   // 版本在首次健康核对后才有值；挂载时可能还没回来，短暂轮询直到拿到
@@ -429,6 +530,7 @@ onUnmounted(() => {
   clearInterval(dateTimer)
   clearInterval(versionTimer)
   window.removeEventListener(INTAKE_CHANGED_EVENT, refreshIntakeBadge)
+  window.removeEventListener('ledger-authority-refresh',loadAccounts)
 })
 // App.vue 始终挂载 Layout：在 /login 时 Layout 已 mount，登录后 router.push('/')
 // 不会再触发 onMounted，所以必须监听标记翻转来补开弹窗，否则临时密码可绕过强制改密。

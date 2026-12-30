@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { setActivePinia, createPinia } from 'pinia'
+import {setActivePinia,createPinia} from 'pinia'
+import {fixtureLedger} from './ledgerScopeFixture'
+vi.mock('vue-router',()=>({useRouter:()=>({push:vi.fn()})}))
 
 // 月结详情的 ElMessage 第二参数曾被误传为 6000（EP 2.9 第二参数是 appContext），
 // 会抛 TypeError 被错误映射成网络失败。这里锁死调用形状：只传 options 对象。
@@ -20,20 +22,20 @@ vi.mock('../../src/api/finance', () => ({
   default: {
     monthClose: vi.fn().mockResolvedValue({ curr_vat: 100, target_income_tax: 20, depreciation_count: 3 }),
     // 月结页带只读预检面板：执行后要刷新预检，mock 必须提供该调用
-    monthClosePreview: vi.fn().mockResolvedValue({
-      period: '2026-06', can_close: true, blockers: [],
+    monthClosePreview:vi.fn().mockImplementation(async period=>({
+      period,account_id:11,can_close:true, blockers: [],
       closed_state: { closed: false, label: '未月结', note: '' },
       qualification: { note: '' },
       bank_reconciliation: { state: 'not_started', all_confirmed: false, blocking: false, items: [], note: '' },
       pending_items: { items: [], total: 0, by_source: {}, amount_unknown_count: 0, coverage_gaps: [], note: '' },
-    }),
+    })),
   },
 }))
 
 import financeApi from '../../src/api/finance'
 
 beforeEach(() => {
-  setActivePinia(createPinia())
+  localStorage.clear();fixtureLedger()
   vi.clearAllMocks()
 })
 
@@ -54,7 +56,8 @@ describe('月结详情提示', () => {
       },
     })
 
-    await wrapper.find('el-button').trigger('click')
+    await flushPromises()
+    await wrapper.vm.handleMonthClose(false)
     await flushPromises()
     await flushPromises()
 

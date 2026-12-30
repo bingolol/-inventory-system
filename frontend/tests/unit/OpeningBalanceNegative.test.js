@@ -7,8 +7,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { useAccountStore } from '../../src/stores/account'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { nextTick } from 'vue'
+
+vi.mock('../../src/api/bankAccounts', () => ({default:{getBankAccounts:vi.fn()}}))
 
 vi.mock('../../src/api/finance', () => ({
   default: {
@@ -22,6 +25,7 @@ vi.mock('../../src/api/finance', () => ({
 
 import OpeningBalanceTab from '../../src/components/OpeningBalanceTab.vue'
 import financeApi from '../../src/api/finance'
+import bankAccountsApi from '../../src/api/bankAccounts'
 import { elTableStub, elTableColumnStub } from '../support/elTableStub'
 
 const NumberInputStub = {
@@ -58,6 +62,7 @@ const stubs = {
 async function mountPage() {
   const pinia = createPinia()
   setActivePinia(pinia)
+  const acct=useAccountStore();acct.setAccounts([{id:1,ledger_uid:'a'.repeat(32),lifecycle_state:'active',lifecycle_revision:1}]);acct.setCurrentAccount(1)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:p(.*)*', component: { template: '<div />' } }],
@@ -78,6 +83,7 @@ function fieldBlock(wrapper, label) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  bankAccountsApi.getBankAccounts.mockResolvedValue({items:[{id:1,bank_name:'已明确的合成银行',account_number:'0001'}]})
   financeApi.getOpeningBalances.mockResolvedValue([])
   financeApi.createOpeningBalance.mockResolvedValue({})
 })
@@ -125,6 +131,7 @@ describe('#472 期初亏损：未分配利润允许负数', () => {
     const wrapper = await mountPage()
     const state = wrapper.vm.$.setupState
     state.form.bank_balance = 90
+    state.formBankItems = [{bank_account_id:1,amount:90}]
     state.form.paid_in_capital = 100
     state.form.retained_earnings = -10
     await nextTick()

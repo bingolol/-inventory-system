@@ -29,6 +29,9 @@ def month_end_close(
         period=request.period,
         force=request.force,
         require_confirm=request.require_confirm,
+        reason=request.reason,
+        expected_period_id=request.expected_period_id,
+        expected_close_move_ids=request.expected_close_move_ids,
     ), db)
     return result
 

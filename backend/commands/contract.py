@@ -22,6 +22,7 @@ from dataclasses import dataclass, fields, is_dataclass
 from typing import Any, Callable, Iterable, Optional, Tuple, Union
 
 from .confirmation import ConfirmationDecl
+from .impact_contract import ImpactDecl
 
 Validator = Callable[[Any, Any], None]
 """校验回调签名：(cmd, db) -> None；不通过时抛 BusinessError。"""
@@ -103,11 +104,16 @@ class CommandContract:
     validation_waiver: str = ""
     idempotency: Optional[IdempotencyDecl] = None
     audit: Optional[AuditCallback] = None
+    replay_audit: Optional[AuditCallback] = None
     audit_waiver: str = ""
     # 不可逆操作声明：声明后，命令执行前必须有人在前端确认（闸在 dispatch）
     confirmation: Optional["ConfirmationDecl"] = None
+    # Required actual effect declaration for the shared authenticated transaction.
+    impact: Optional[ImpactDecl] = None
 
     def __post_init__(self):
+        if self.impact is not None and not isinstance(self.impact, ImpactDecl):
+            raise RuntimeError("impact 必须是 ImpactDecl")
         if not self.validation and not self.validation_waiver.strip():
             raise RuntimeError(
                 "契约必须声明校验步骤，或写明无需校验的理由——不能默认沉默")
@@ -122,6 +128,8 @@ class CommandContract:
                 "否则「漏写日志」又变回合法运行路径")
         if self.audit is not None and not callable(self.audit):
             raise RuntimeError("审计声明必须是 (cmd, db, result) 回调")
+        if self.replay_audit is not None and (not callable(self.replay_audit) or self.idempotency is None):
+            raise RuntimeError("重放审计必须有明确幂等契约和回调")
 
 
 def declared_contract(cmd_type: type) -> Optional[CommandContract]:
@@ -200,14 +208,15 @@ def assert_declared(cmd_type: type) -> Optional[CommandContract]:
     return contract
 
 
-def write_audit(cmd: Any, db: Any, contract: Optional[CommandContract], result: Any) -> int:
+def write_audit(cmd: Any, db: Any, contract: Optional[CommandContract], result: Any, *, replay=False) -> int:
     """把命令现场组装的审计记录写进唯一 log_op sink；返回落库条数。
 
     审计与业务在同一事务：这里抛错会让整笔写入回滚，不允许「业务成功、日志丢了」。
     """
-    if contract is None or contract.audit is None:
+    callback = None if contract is None else contract.replay_audit if replay else contract.audit
+    if callback is None:
         return 0
-    records = list(contract.audit(cmd, db, result) or ())
+    records = list(callback(cmd, db, result) or ())
     if not records:
         return 0
     from crud.base import log_op
@@ -221,7 +230,18 @@ def write_audit(cmd: Any, db: Any, contract: Optional[CommandContract], result: 
             raise RuntimeError(
                 f"{type(cmd).__name__} 的审计回调必须返回 AuditRecord，"
                 f"收到 {type(record).__name__}")
-        log_op(db, cmd.account_id, record.operation, record.entity_type,
+        account_id = cmd.account_id
+        # Bootstrap account audit belongs to the actual created row; there is
+        # no existing ledger reference before a workspace administrator creates it.
+        from commands.account_commands import CreateAccount
+        if type(cmd) is CreateAccount:
+            from ledger_authority import require_authorized_workspace
+            from models import Account
+            require_authorized_workspace(db, write=True, admin_only=True)
+            account_id = result.id
+            if db.get(Account, account_id) is None or record.entity_type != "account" or record.entity_id != account_id:
+                raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR, data={"details": "建账审计必须绑定实际新账套"})
+        log_op(db, account_id, record.operation, record.entity_type,
                record.entity_id, record.detail, operator=cmd.operator,
                business_source=record.business_source)
     return len(records)

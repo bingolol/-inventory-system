@@ -77,6 +77,7 @@ class OrderLifecycle:
         payment_status: str = "unpaid",
         order_no: str = None,
         auto_generated_from: str = None,
+        source_invoice_id: int = None,
         deduct_inventory: bool = True,
         allow_no_invoice: bool = False,
         source_type: str = None,
@@ -94,7 +95,7 @@ class OrderLifecycle:
             total_price=total_price, tax_amount=tax_amount,
             has_invoice=has_invoice, notes=notes, image_url=image_url,
             payment_status=payment_status, order_no=order_no,
-            auto_generated_from=auto_generated_from,
+            auto_generated_from=auto_generated_from,source_invoice_id=source_invoice_id,
             deduct_inventory=deduct_inventory,
             allow_no_invoice=allow_no_invoice,
             source_type=source_type,
@@ -150,6 +151,7 @@ class OrderLifecycle:
         payment_status: str = "unpaid",
         order_no: str = None,
         auto_generated_from: str = None,
+        source_invoice_id: int = None,
         inventory_account_code: str = None,
         input_tax_deducted: bool = None,
         allow_no_invoice: bool = False,
@@ -181,7 +183,7 @@ class OrderLifecycle:
             notes=notes, image_url=image_url,
             payment_method=payment_method, payment_status=payment_status,
             order_no=order_no,
-            auto_generated_from=auto_generated_from,
+            auto_generated_from=auto_generated_from,source_invoice_id=source_invoice_id,
             allow_no_invoice=allow_no_invoice,
             inventory_account_code=inventory_account_code, input_tax_deducted=input_tax_deducted,
             source_type=source_type, evidence=evidence, idempotency_key=idempotency_key,
@@ -201,6 +203,7 @@ class OrderLifecycle:
         order_id: int,
         delete: bool = False,
         cash_handling: str = OrderCancelCashHandling.REJECT,
+        reversal_date=None,
     ) -> Any:
         """取消或删除销售单；cash_handling 口径见 services.order_cancel_guard（#476 / BR-6）。"""
         order = get_sale_order(db, account_id, order_id)
@@ -223,7 +226,7 @@ class OrderLifecycle:
                 raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                     data={"details": f"销售单校验失败: {'; '.join(violations)}"})
             domain.transition_to(OrderStatus.CANCELLED)
-            apply_order_cancel_cash(db, account_id, order, "sale", cash_handling)
+            apply_order_cancel_cash(db, account_id, order, "sale", cash_handling, operator=operator)
 
         event_name = "sale_order.deleted" if delete else "sale_order.cancelled"
         log_action = "delete" if delete else "update"
@@ -233,7 +236,7 @@ class OrderLifecycle:
             else f"取消销售单 {order.order_no}: 状态={old_status}->cancelled"
         )
         emit(event_name, db=db, account_id=account_id, order=order, operator=operator,
-             old_status=old_status, log_action=log_action, log_detail=log_detail)
+             old_status=old_status, log_action=log_action, log_detail=log_detail,reversal_date=reversal_date)
 
         if delete:
             db.delete(order)
@@ -257,6 +260,7 @@ class OrderLifecycle:
         order_id: int,
         delete: bool = False,
         cash_handling: str = OrderCancelCashHandling.REJECT,
+        reversal_date=None,
     ) -> Any:
         """取消或删除采购单；cash_handling 口径见 services.order_cancel_guard（#476 / BR-6）。"""
         order = get_purchase_order(db, account_id, order_id)
@@ -274,7 +278,7 @@ class OrderLifecycle:
                                 data={"status": order.status, "action": "取消"})
 
         if not delete:
-            apply_order_cancel_cash(db, account_id, order, "purchase", cash_handling)
+            apply_order_cancel_cash(db, account_id, order, "purchase", cash_handling, operator=operator)
 
         old_status = order.status
 
@@ -285,7 +289,7 @@ class OrderLifecycle:
             else f"取消采购单 {order.order_no}: 状态={old_status}->cancelled"
         )
         emit(event_name, db=db, account_id=account_id, order=order, operator=operator,
-             old_status=old_status, log_action="delete" if delete else "update", log_detail=log_detail)
+             old_status=old_status, log_action="delete" if delete else "update", log_detail=log_detail,reversal_date=reversal_date)
 
         if delete:
             db.delete(order)

@@ -24,6 +24,10 @@ from account_codes import ACCOUNTS_PAYABLE, INVENTORY_ACCOUNT_CODES, OTHER_PAYAB
 from commands import idempotency
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from commands.contract import AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck
+from commands.impact_batch4_master import BATCH4_MASTER_IMPACT
+from commands.impact_project_labor import PROJECT_LABOR_IMPACT, actual_labor
+from commands.impact_project_issue import PROJECT_ISSUE_IMPACT
+from commands.impact_project_cost import PROJECT_COST_IMPACT
 from crud.base import log_op
 from domain.project_cost import (
     PENDING_DETAILS_CAVEAT, missing_pending_details, needs_pending_details,
@@ -45,11 +49,11 @@ from enums import (
     ProjectStatus,
 )
 from errors import BusinessError, ErrorCode, legal_values_text
-from finance_integration import get_or_create_ledger_id, post_journal
+from finance_integration import post_journal
 from lineage import reads, writes
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.project import ProjectCostEntryCreate, ProjectCreate, ProjectIssueCreate, ProjectLaborConfirm
-from services.business_facts import record_fact, recorded_value
+from services.business_facts import record_fact
 from utils import Q2, _d
 from utils.price import ROUND_HALF_UP
 from models import AccountMove, PersonalAdvance, ProjectCostEntry, StockMove
@@ -238,29 +242,39 @@ def _replay_idempotent_result(db: Any, entry, project) -> dict:
 # 0. CreateProject — 项目主档创建（#183）
 # ═══════════════════════════════════════════════════════════
 
+def _require_project_name_available(cmd, db):
+    existing = db.query(models.Project).filter(
+        models.Project.account_id == cmd.account_id,
+        models.Project.name == cmd.data.name,
+    ).first()
+    if existing is not None:
+        # 重名明确拒绝（表上 uix_project_account_name）：不静默改名、不加后缀
+        raise BusinessError(
+            code=ErrorCode.PROJECT_NAME_DUPLICATE,
+            data={"project_name": existing.name,
+                  "existing_project_id": existing.id,
+                  "existing_status": existing.status},
+        )
+
+
 @dataclass
 class CreateProject(Command):
     business_date_field = NO_BUSINESS_DATE  # 主数据/配置维护与证据草稿流转，无业务日期
     data: ProjectCreate = None
+    contract = CommandContract(
+        impact=BATCH4_MASTER_IMPACT,
+        validation=(ValidationCheck("project_name_available", _require_project_name_available),),
+        audit=lambda cmd, db, result: (
+            AuditRecord(operation="create", entity_type=EntityType.PROJECT.value,
+                        entity_id=result["data"]["id"],
+                        detail=f"创建项目：「{result['data']['name']}」（状态 {result['data']['status']}）"),),
+    )
 
 
 @register(CreateProject)
 class CreateProjectHandler(CommandHandler):
     def handle(self, cmd: CreateProject, db: Any) -> Any:
         data = cmd.data
-        existing = db.query(models.Project).filter(
-            models.Project.account_id == cmd.account_id,
-            models.Project.name == data.name,
-        ).first()
-        if existing is not None:
-            # 重名明确拒绝（表上 uix_project_account_name）：不静默改名、不加后缀
-            raise BusinessError(
-                code=ErrorCode.PROJECT_NAME_DUPLICATE,
-                data={"project_name": existing.name,
-                      "existing_project_id": existing.id,
-                      "existing_status": existing.status},
-            )
-
         project = models.Project(
             account_id=cmd.account_id,
             name=data.name,
@@ -268,12 +282,6 @@ class CreateProjectHandler(CommandHandler):
         )
         db.add(project)
         db.flush()
-
-        log_op(
-            db, cmd.account_id, "create", EntityType.PROJECT.value, project.id,
-            f"创建项目：「{project.name}」（状态 {project.status}）",
-            operator=cmd.operator,
-        )
 
         return OperationResult(
             operation=OperationType.CREATE,
@@ -307,6 +315,7 @@ class UpdateProject(Command):
     status: Optional[str] = None
 
     contract = CommandContract(
+        impact=BATCH4_MASTER_IMPACT,
         validation=(
             ValidationCheck("target_exists", _require_project_exists),
         ),
@@ -354,12 +363,6 @@ class UpdateProjectHandler(CommandHandler):
             project.status = cmd.status
 
         db.flush()
-        log_op(
-            db, cmd.account_id, "update", EntityType.PROJECT.value, project.id,
-            f"更新项目：「{project.name}」（状态 {project.status}）",
-            operator=cmd.operator,
-        )
-
         return OperationResult(
             operation=OperationType.UPDATE,
             entity_type=EntityType.PROJECT,
@@ -389,6 +392,7 @@ class CreateProjectIssue(Command):
     business_date_field = "data.issue_date"
 
     contract = CommandContract(
+        impact=PROJECT_ISSUE_IMPACT,
         validation_waiver=(
             "领用校验（项目存在且在办、商品实物与库存充足、渠道与来源不被双重结转）"
             "依赖 handler 已加载的项目与库存状态，且在写库前一次完成；"
@@ -572,15 +576,32 @@ def _collect_from_advance(db: Any, account_id: int, advance_id: int,
                   "advance_amount": amount},
         )
 
-    ledger_id = get_or_create_ledger_id(db, account_id)
-    voucher = db.query(AccountMove).filter(
+    from finance_integration import get_existing_ledger_id
+    ledger_id = get_existing_ledger_id(db, account_id)
+    if ledger_id is None:
+        raise _advance_not_collectable(advance.id, "总账真实归属尚未核实")
+    vouchers = db.query(AccountMove).filter(
         AccountMove.ledger_id == ledger_id,
         AccountMove.source_type == EntityType.PERSONAL_ADVANCE.value,
         AccountMove.source_id == advance.id,
-        AccountMove.is_reversal == False,  # noqa: E712 - 沿用原垫付凭证
-    ).first()
-    if voucher is None:
-        raise _advance_not_collectable(advance.id, "该垫付单没有已过账凭证，无法引用")
+        AccountMove.is_reversal.is_(False), AccountMove.state == "posted",
+    ).all()
+    if len(vouchers) != 1:
+        raise _advance_not_collectable(advance.id, "该垫付单缺少唯一正式原凭证，无法引用")
+    voucher = vouchers[0]
+    if db.query(AccountMove.id).filter_by(ledger_id=ledger_id,reversed_entry_id=voucher.id,
+                                         is_reversal=True,state="posted").first() is not None:
+        raise _advance_not_collectable(advance.id, "原垫付凭证已冲红，无法引用")
+    from models_finance import AccountMoveLine, LedgerAccount
+    lines = db.query(AccountMoveLine, LedgerAccount).join(LedgerAccount,
+        LedgerAccount.id == AccountMoveLine.ledger_account_id).filter(
+        AccountMoveLine.move_id == voucher.id, LedgerAccount.ledger_id == ledger_id).all()
+    production = sum((line.debit_l2 - line.credit_l2 for line, account in lines
+                      if account.code == PRODUCTION_COST), Decimal("0"))
+    payable = sum((line.credit_l2 - line.debit_l2 for line, account in lines
+                   if account.code == OTHER_PAYABLES), Decimal("0"))
+    if production != amount or payable != amount:
+        raise _advance_not_collectable(advance.id, "原垫付4001/2241实际凭证金额与原单不一致")
     return advance, amount, voucher.id
 
 
@@ -726,6 +747,7 @@ class CreateProjectCostEntry(Command):
     business_date_field = "data.entry_date"
 
     contract = CommandContract(
+        impact=PROJECT_COST_IMPACT,
         validation_waiver=(
             "归集校验（项目在办、渠道与付款通道一致、代扣个税只在人工、无票硬件只关联"
             "已有垫付、防双重结转的来源检查）依赖 handler 已加载的项目与来源单据，"
@@ -759,6 +781,148 @@ class CreateProjectCostEntry(Command):
         return None
 
 
+def prepare_project_cost(cmd, db):
+    data = cmd.data
+    if data.channel == ProjectCostChannel.CASH:
+        from services.manual_cash_policy import require_manual_cash_writes_enabled
+        require_manual_cash_writes_enabled()
+    project = _get_project(db, cmd.account_id, data.project_id)
+
+    if data.entry_type == ProjectCostEntryType.ISSUE_MATERIALS:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "硬件领用必须走项目领用出库，不能直接挂归集行"},
+        )
+
+    # 无票硬件（#290）：只建立「项目 ↔ 已有垫付单」关联，凭证沿用那张垫付单；
+    # 说明必须在写库前核到要点，缺项拒绝而不是替用户补默认说明。
+    _assert_hardware_entry_shape(data)
+    if needs_pending_details(data.entry_type):
+        _require_hardware_notes(data)
+    _assert_pending_labor_shape(data)
+
+    idempotency_key = _normalize_idempotency_key(data.idempotency_key)
+    advance = None
+    credit_code = None
+    referenced_voucher_id = None
+    if data.personal_advance_id is not None:
+        advance, amount, referenced_voucher_id = _collect_from_advance(
+            db, cmd.account_id, data.personal_advance_id,
+            _d(data.amount).quantize(Q2, rounding=ROUND_HALF_UP) if data.amount is not None else None,
+        )
+    else:
+        credit_code = PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS[data.channel]
+        if data.channel == ProjectCostChannel.BANK and data.bank_account_id is None:
+            raise BusinessError(
+                code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "银行现结通道必须提供 bank_account_id"},
+            )
+        if data.entry_type == ProjectCostEntryType.OUTSOURCE_SERVICES \
+                and data.channel == ProjectCostChannel.PAYROLL:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_COST_CHANNEL_INVALID,
+                data={"credit_account_code": data.channel,
+                      "valid_values_text": legal_values_text(PROJECT_COST_CHANNEL_VALUES)},
+            )
+        amount = _d(data.amount).quantize(Q2, rounding=ROUND_HALF_UP)
+
+    labor_engagement = data.labor_engagement
+    channel_label = data.channel or "个人垫付单"
+    if data.entry_type == ProjectCostEntryType.LABOR:
+        if labor_engagement is None:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_INVALID,
+                data={"labor_engagement": None, "credit_account_code": channel_label,
+                      "valid_values_text": legal_values_text(LABOR_ENGAGEMENT_VALUES)},
+            )
+        is_payroll = data.channel == ProjectCostChannel.PAYROLL
+        if (labor_engagement == LaborEngagement.LONG_TERM) != is_payroll:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_INVALID,
+                data={"labor_engagement": labor_engagement,
+                      "credit_account_code": channel_label,
+                      "valid_values_text": legal_values_text(LABOR_ENGAGEMENT_VALUES)},
+            )
+    else:
+        labor_engagement = None
+
+    withholding = _d(data.withholding_tax_amount).quantize(Q2, rounding=ROUND_HALF_UP)
+    if withholding >= amount or (
+            data.channel == ProjectCostChannel.PAYROLL and withholding > 0):
+        raise BusinessError(
+            code=ErrorCode.PROJECT_LABOR_WITHHOLDING_INVALID,
+            data={"withholding_tax_amount": withholding, "amount": amount},
+        )
+
+    if data.partner_id is not None and not data.partner_type:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "提供 partner_id 时必须同时提供 partner_type"},
+        )
+
+    source_type = data.source_type
+    source_id = data.source_id
+    if advance is not None:
+        voucher = db.get(AccountMove, referenced_voucher_id)
+        if voucher.date_l1 != data.entry_date:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={"details":
+                "沿用垫付凭证的归集日期必须是原凭证业务日期，不能移动到其他期间。"})
+        source_type = EntityType.PERSONAL_ADVANCE.value
+        source_id = advance.id
+
+    # 命令层第二道闸门（#252）：pydantic 校验器只在构造入参模型时触发，直接构命令
+    # 对象就能绕过去，而双计的承重位是下面 `if advance is None: post_journal` 这条
+    # 过账分支——闸门必须落在分支这边。取值只用 enums 那一张表，两处不抄第二份。
+    if advance is None and source_type in PROJECT_COST_SELF_POSTED_SOURCES:
+        raise BusinessError(
+            code=ErrorCode.PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY,
+            data={"source_type": source_type,
+                  "entry_hint": PROJECT_COST_SELF_POSTED_SOURCES[source_type]},
+        )
+
+    if source_type is not None:
+        if source_type in PROJECT_COST_FORBIDDEN_SOURCE_TYPES:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_COST_SOURCE_FORBIDDEN,
+                data={"source_label": _source_label(source_type, source_id)},
+            )
+        existing = db.query(models.ProjectCostEntry).filter(
+            models.ProjectCostEntry.account_id == cmd.account_id,
+            models.ProjectCostEntry.source_type == source_type,
+            models.ProjectCostEntry.source_id == source_id,
+        ).first()
+        if existing is not None:
+            raise BusinessError(
+                code=ErrorCode.PROJECT_COST_SOURCE_COLLECTED,
+                data={
+                    "source_label": _source_label(source_type, source_id),
+                    "project_name": project.name,
+                    "entry_id": existing.id,
+                },
+            )
+
+    return dict(project=project,advance=advance,amount=amount,credit_code=credit_code,
+        referenced_voucher_id=referenced_voucher_id,labor_engagement=labor_engagement,
+        withholding=withholding,source_type=source_type,source_id=source_id,
+        idempotency_key=idempotency_key)
+
+
+def project_cost_journal_source(data, amount, credit_code, withholding, entry_id=None):
+    return {"amount":amount,"credit_account_code":credit_code,"withholding_tax_amount":withholding,
+        "date":data.entry_date.isoformat(),"partner_id":data.partner_id,"partner_type":data.partner_type,
+        "source_model":EntityType.PROJECT_COST_ENTRY.value,"source_id":entry_id}
+
+
+def project_bank_actual_amount(db, source):
+    from engine_journal import JournalEngine
+    from account_codes import BANK_DEPOSITS
+    lines, _, _ = JournalEngine(db)._build(EntityType.PROJECT_COST_ENTRY, source)
+    bank = [line["credit"] - line["debit"] for line in lines if line["account_code"] == BANK_DEPOSITS]
+    if len(bank) != 1 or bank[0] <= 0:
+        raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"项目银行实付无法从唯一原凭证通道核明"})
+    return bank[0]
+
+
 @register(CreateProjectCostEntry)
 class CreateProjectCostEntryHandler(CommandHandler):
     @reads(PersonalAdvance.amount_l1)
@@ -766,125 +930,15 @@ class CreateProjectCostEntryHandler(CommandHandler):
     @writes(ProjectCostEntry.amount_l1)
     def handle(self, cmd: CreateProjectCostEntry, db: Any) -> Any:
         data = cmd.data
-        if data.channel == ProjectCostChannel.CASH:
-            from services.manual_cash_policy import require_manual_cash_writes_enabled
-            require_manual_cash_writes_enabled()
-        project = _get_project(db, cmd.account_id, data.project_id)
-
-        if data.entry_type == ProjectCostEntryType.ISSUE_MATERIALS:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "硬件领用必须走项目领用出库，不能直接挂归集行"},
-            )
-
-        # 无票硬件（#290）：只建立「项目 ↔ 已有垫付单」关联，凭证沿用那张垫付单；
-        # 说明必须在写库前核到要点，缺项拒绝而不是替用户补默认说明。
-        _assert_hardware_entry_shape(data)
-        if needs_pending_details(data.entry_type):
-            _require_hardware_notes(data)
-        _assert_pending_labor_shape(data)
-
-        idempotency_key = _normalize_idempotency_key(data.idempotency_key)
-        existing = _find_idempotent_entry(db, cmd.account_id, idempotency_key)
-        if existing is not None:
-            _verify_unpaid_outsource_replay(db, cmd.account_id, data, existing)
-            return _replay_idempotent_result(db, existing, project)
-
-        advance = None
-        credit_code = None
-        referenced_voucher_id = None
-        if data.personal_advance_id is not None:
-            advance, amount, referenced_voucher_id = _collect_from_advance(
-                db, cmd.account_id, data.personal_advance_id,
-                _d(data.amount).quantize(Q2, rounding=ROUND_HALF_UP) if data.amount is not None else None,
-            )
-        else:
-            credit_code = PROJECT_COST_CHANNEL_CREDIT_ACCOUNTS[data.channel]
-            if data.channel == ProjectCostChannel.BANK and data.bank_account_id is None:
-                raise BusinessError(
-                    code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "银行现结通道必须提供 bank_account_id"},
-                )
-            if data.entry_type == ProjectCostEntryType.OUTSOURCE_SERVICES \
-                    and data.channel == ProjectCostChannel.PAYROLL:
-                raise BusinessError(
-                    code=ErrorCode.PROJECT_COST_CHANNEL_INVALID,
-                    data={"credit_account_code": data.channel,
-                          "valid_values_text": legal_values_text(PROJECT_COST_CHANNEL_VALUES)},
-                )
-            amount = _d(data.amount).quantize(Q2, rounding=ROUND_HALF_UP)
-
-        labor_engagement = data.labor_engagement
-        channel_label = data.channel or "个人垫付单"
-        if data.entry_type == ProjectCostEntryType.LABOR:
-            if labor_engagement is None:
-                raise BusinessError(
-                    code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_INVALID,
-                    data={"labor_engagement": None, "credit_account_code": channel_label,
-                          "valid_values_text": legal_values_text(LABOR_ENGAGEMENT_VALUES)},
-                )
-            is_payroll = data.channel == ProjectCostChannel.PAYROLL
-            if (labor_engagement == LaborEngagement.LONG_TERM) != is_payroll:
-                raise BusinessError(
-                    code=ErrorCode.PROJECT_LABOR_ENGAGEMENT_INVALID,
-                    data={"labor_engagement": labor_engagement,
-                          "credit_account_code": channel_label,
-                          "valid_values_text": legal_values_text(LABOR_ENGAGEMENT_VALUES)},
-                )
-        else:
-            labor_engagement = None
-
-        withholding = _d(data.withholding_tax_amount).quantize(Q2, rounding=ROUND_HALF_UP)
-        if withholding >= amount or (
-                data.channel == ProjectCostChannel.PAYROLL and withholding > 0):
-            raise BusinessError(
-                code=ErrorCode.PROJECT_LABOR_WITHHOLDING_INVALID,
-                data={"withholding_tax_amount": withholding, "amount": amount},
-            )
-
-        if data.partner_id is not None and not data.partner_type:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "提供 partner_id 时必须同时提供 partner_type"},
-            )
-
-        source_type = data.source_type
-        source_id = data.source_id
-        if advance is not None:
-            source_type = EntityType.PERSONAL_ADVANCE.value
-            source_id = advance.id
-
-        # 命令层第二道闸门（#252）：pydantic 校验器只在构造入参模型时触发，直接构命令
-        # 对象就能绕过去，而双计的承重位是下面 `if advance is None: post_journal` 这条
-        # 过账分支——闸门必须落在分支这边。取值只用 enums 那一张表，两处不抄第二份。
-        if advance is None and source_type in PROJECT_COST_SELF_POSTED_SOURCES:
-            raise BusinessError(
-                code=ErrorCode.PROJECT_COST_SOURCE_HAS_DEDICATED_ENTRY,
-                data={"source_type": source_type,
-                      "entry_hint": PROJECT_COST_SELF_POSTED_SOURCES[source_type]},
-            )
-
-        if source_type is not None:
-            if source_type in PROJECT_COST_FORBIDDEN_SOURCE_TYPES:
-                raise BusinessError(
-                    code=ErrorCode.PROJECT_COST_SOURCE_FORBIDDEN,
-                    data={"source_label": _source_label(source_type, source_id)},
-                )
-            existing = db.query(models.ProjectCostEntry).filter(
-                models.ProjectCostEntry.account_id == cmd.account_id,
-                models.ProjectCostEntry.source_type == source_type,
-                models.ProjectCostEntry.source_id == source_id,
-            ).first()
-            if existing is not None:
-                raise BusinessError(
-                    code=ErrorCode.PROJECT_COST_SOURCE_COLLECTED,
-                    data={
-                        "source_label": _source_label(source_type, source_id),
-                        "project_name": project.name,
-                        "entry_id": existing.id,
-                    },
-                )
-
+        replay = cmd.replay_if_already_applied(db)
+        if replay is not None:
+            return replay
+        prepared = prepare_project_cost(cmd, db)
+        project, advance, amount = prepared["project"], prepared["advance"], prepared["amount"]
+        credit_code, referenced_voucher_id = prepared["credit_code"], prepared["referenced_voucher_id"]
+        labor_engagement, withholding = prepared["labor_engagement"], prepared["withholding"]
+        source_type, source_id = prepared["source_type"], prepared["source_id"]
+        idempotency_key = prepared["idempotency_key"]
         entry = models.ProjectCostEntry(
             account_id=cmd.account_id,
             project_id=project.id,
@@ -915,7 +969,7 @@ class CreateProjectCostEntryHandler(CommandHandler):
             BankEngine(db, cmd.account_id).record_transaction(
                 bank_account_id=data.bank_account_id,
                 transaction_type="outflow",
-                amount=amount,
+                amount=project_bank_actual_amount(db, project_cost_journal_source(data, amount, credit_code, withholding, entry.id)),
                 transaction_date=datetime.combine(data.entry_date, time.min),
                 description=f"项目成本归集: {project.name} {data.entry_type}",
                 # 项目归集付款（外包/人工/领用摊回）按业务事实归经营收付（#216）
@@ -925,16 +979,8 @@ class CreateProjectCostEntryHandler(CommandHandler):
             )
 
         if advance is None:
-            voucher = post_journal(db, cmd.account_id, EntityType.PROJECT_COST_ENTRY, {
-                "amount": amount,
-                "credit_account_code": credit_code,
-                "withholding_tax_amount": withholding,
-                "date": data.entry_date.isoformat(),
-                "partner_id": data.partner_id,
-                "partner_type": data.partner_type,
-                "source_model": EntityType.PROJECT_COST_ENTRY.value,
-                "source_id": entry.id,
-            })
+            voucher = post_journal(db, cmd.account_id, EntityType.PROJECT_COST_ENTRY,
+                project_cost_journal_source(data, amount, credit_code, withholding, entry.id))
             entry.voucher_ref = voucher.id
 
         if advance is None:
@@ -1021,27 +1067,21 @@ class ConfirmProjectLaborEngagement(Command):
     """
     entry_id: int
     data: ProjectLaborConfirm
+    contract = CommandContract(
+        impact=PROJECT_LABOR_IMPACT,
+        validation=(ValidationCheck("pending_labor_evidence", actual_labor),),
+        audit=lambda cmd, db, result: () if result["data"].get("idempotent_replay") else (
+            AuditRecord(operation="update", entity_type=EntityType.PROJECT_COST_ENTRY.value,
+                entity_id=cmd.entry_id, detail=(f"用工性质确认：{LaborEngagement.PENDING} → {cmd.data.labor_engagement}；"
+                    f"依据（{cmd.data.labor_evidence_source}）：{cmd.data.labor_evidence_detail}")),),
+    )
 
 
 @register(ConfirmProjectLaborEngagement)
 class ConfirmProjectLaborEngagementHandler(CommandHandler):
     def handle(self, cmd: ConfirmProjectLaborEngagement, db: Any) -> Any:
-        entry = db.query(models.ProjectCostEntry).filter(
-            models.ProjectCostEntry.account_id == cmd.account_id,
-            models.ProjectCostEntry.id == cmd.entry_id,
-        ).first()
-        if entry is None:
-            raise BusinessError(
-                code=ErrorCode.PROJECT_COST_ENTRY_NOT_FOUND,
-                data={"entry_id": cmd.entry_id},
-            )
-        if entry.entry_type != ProjectCostEntryType.LABOR:
-            raise BusinessError(
-                code=ErrorCode.PROJECT_LABOR_CONFIRM_INVALID,
-                data={"details": f"归集行 #{entry.id} 不是人工行，没有用工性质可确认"},
-            )
-        current = recorded_value(db, cmd.account_id, EntityType.PROJECT_COST_ENTRY.value,
-                                 entry.id, "labor_engagement")
+        entry, fact = actual_labor(cmd, db)
+        current = fact.value
         if current == cmd.data.labor_engagement:
             return OperationResult(
                 operation=OperationType.UPDATE,
@@ -1052,12 +1092,6 @@ class ConfirmProjectLaborEngagementHandler(CommandHandler):
                 data={"entry_id": entry.id, "previous_value": current,
                       "labor_engagement": current, "idempotent_replay": True},
                 changes={}, success=True).to_dict()
-        if current != LaborEngagement.PENDING:
-            raise BusinessError(
-                code=ErrorCode.PROJECT_LABOR_CONFIRM_INVALID,
-                data={"details": f"归集行 #{entry.id} 当前用工性质不是待核"
-                                 f"（{current or '无事实记录'}），改判请走业务事实更正入口"},
-            )
         record_fact(
             db, cmd.account_id, cmd.operator,
             subject_type=EntityType.PROJECT_COST_ENTRY.value,
@@ -1067,12 +1101,6 @@ class ConfirmProjectLaborEngagementHandler(CommandHandler):
             source_type=cmd.data.labor_evidence_source,
             source_detail=cmd.data.labor_evidence_detail,
             confirmed=True,
-        )
-        log_op(
-            db, cmd.account_id, "update", EntityType.PROJECT_COST_ENTRY.value, entry.id,
-            f"用工性质确认：{LaborEngagement.PENDING} → {cmd.data.labor_engagement}；"
-            f"依据（{cmd.data.labor_evidence_source}）：{cmd.data.labor_evidence_detail}",
-            operator=cmd.operator,
         )
         db.flush()
         return OperationResult(

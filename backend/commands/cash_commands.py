@@ -4,6 +4,7 @@
 routers 只负责解析请求并 dispatch。后续业务规则校验只需在 Handler 处注入。
 """
 
+from services.tax_declaration_versions import active_version
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -12,9 +13,15 @@ from typing import Any, Optional
 from commands import idempotency
 
 from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.impact_readonly import READONLY_MUTATION_IMPACT
+from commands.impact_expense import EXPENSE_IMPACT
+from commands.impact_expense_reverse import EXPENSE_REVERSE_IMPACT, EXPENSE_REVERSE_SOURCE_IMPACT
 from commands.contract import (
-    CommandContract, IdempotencyDecl,
+    AuditRecord, CommandContract, IdempotencyDecl, ValidationCheck,
 )
+from commands.impact_receipt import RECEIPT_IMPACT
+from commands.impact_cash_reverse import CASH_REVERSE_IMPACT, replay_cash_reverse, validate_cash_reverse
+from commands.impact_payment import PAYMENT_IMPACT
 from crud.base import log_op
 from crud.invoice_linkage import has_invoice as linkage_has_invoice
 from commands.reversal_ops import reverse_single_payment, reverse_single_receipt
@@ -26,7 +33,7 @@ from enums import (
 )
 from errors import BusinessError, ErrorCode
 from finance_integration import (
-    post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP, get_or_create_ledger_id,
+    post_journal, reverse_journal, EXPENSE_ACCOUNT_CODE_MAP,
     resolve_payment_debit_account,
 )
 from lineage import reads, writes
@@ -152,6 +159,7 @@ class CreateExpense(Command):
     business_date_field = "expense.expense_date"
 
     contract = CommandContract(
+        impact=EXPENSE_IMPACT,
         validation_waiver=(
             "费用入参校验的唯一实现在 services.expense_entry.validate_expense_entry"
             "（HTTP 与 MCP 共用），handler 内调用一次；同一份判定再挂到声明单上会"
@@ -214,6 +222,21 @@ class CreateExpense(Command):
         return _expense_result(db, self.account_id, existing, linked, replayed=True)
 
 
+def expense_journal_source(expense, expense_id=None):
+    """Same input fields/settlement mapping for impact planning and actual journal posting."""
+    expense_code = (EXPENSE_ACCOUNT_CODE_MAP.get(expense.category)
+                    or EXPENSE_ACCOUNT_CODE_MAP.get(expense.functional_category)
+                    or ADMINISTRATIVE_EXPENSES)
+    credit_code = (OTHER_PAYABLES if expense.payment_method == "private_advance"
+                   else PAYROLL_PAYABLE if expense.category == "工资" else ACCOUNTS_PAYABLE)
+    payable_key = credit_code == ACCOUNTS_PAYABLE
+    return {"amount": expense.amount, "date": expense.expense_date,
+            "expense_account_code": expense_code, "credit_account_code": credit_code,
+            "bank_account_id": None, "partner_id": expense_id if payable_key else None,
+            "partner_type": EntityType.EXPENSE.value if payable_key else None,
+            "source_model": EntityType.EXPENSE.value, "source_id": expense_id}
+
+
 @register(CreateExpense)
 class CreateExpenseHandler(CommandHandler):
     @writes(Expense.amount_l1)
@@ -258,29 +281,9 @@ class CreateExpenseHandler(CommandHandler):
         db.add(db_expense)
         db.flush()
 
-        import logging
-        _logger = logging.getLogger(__name__)
-        expense_code = (EXPENSE_ACCOUNT_CODE_MAP.get(db_expense.category)
-                        or EXPENSE_ACCOUNT_CODE_MAP.get(db_expense.functional_category))
-        if expense_code is None:
-            _logger.warning("费用类别/功能分类 '%s/%s' 未在映射表中找到，回退到 6601 管理费用。费用ID=%d",
-                            db_expense.category, db_expense.functional_category, db_expense.id)
-            expense_code = ADMINISTRATIVE_EXPENSES
-        credit_code = OTHER_PAYABLES if db_expense.payment_method == "private_advance" else PAYROLL_PAYABLE if db_expense.category == "工资" else ACCOUNTS_PAYABLE
-        # 2202 应付用费用单自身做稳定往来键，付款才能按分摊逐条定向核销；
-        # 2241/2211 由垫付明细、工资流程跟踪，不挂费用往来键。
-        payable_key = credit_code == ACCOUNTS_PAYABLE
-        post_journal(db, account_id, EntityType.EXPENSE.value, {
-            "amount": db_expense.amount_l1,
-            "date": db_expense.expense_date_l1.strftime("%Y-%m-%d") if db_expense.expense_date_l1 else "",
-            "expense_account_code": expense_code,
-            "credit_account_code": credit_code,
-            "bank_account_id": None,
-            "partner_id": db_expense.id if payable_key else None,
-            "partner_type": EntityType.EXPENSE.value if payable_key else None,
-            "source_model": EntityType.EXPENSE.value,
-            "source_id": db_expense.id,
-        })
+        journal_source = expense_journal_source(expense, db_expense.id)
+        post_journal(db, account_id, EntityType.EXPENSE.value, journal_source)
+        expense_code = journal_source["expense_account_code"]
 
         linked_advance = None
         if private_advance:
@@ -301,41 +304,50 @@ class UpdateExpense(Command):
     # 更新也可能改到已月结期间；expense_date 是 Optional[str]，闸门取值后
     # 交给 is_period_closed 内的 _as_date 解析，为 None 时不拦
     business_date_field = "expense_update.expense_date"
+    contract = CommandContract(
+        impact=READONLY_MUTATION_IMPACT,
+        validation=(ValidationCheck("immutable_posted_expense", lambda cmd, db: _reject_expense_update(cmd, db)),),
+        audit=lambda cmd, db, result: (),
+    )
 
 
 @register(UpdateExpense)
 class UpdateExpenseHandler(CommandHandler):
     def handle(self, cmd: UpdateExpense, db: Any) -> Any:
-        account_id = cmd.account_id
-        expense_id = cmd.expense_id
-        expense_update = cmd.expense_update
+        return _reject_expense_update(cmd, db)
 
-        expense = db.query(Expense).filter(
-            Expense.id == expense_id,
-            Expense.account_id == account_id,
-        ).first()
-        if not expense:
-            raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={"expense_id": expense_id})
 
-        if expense.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": "已付款费用禁止修改；部分付款费用同样禁止修改，录错请冲红后重新登记",
-                      "payment_status": expense.payment_status},
-                ai_instruction="STOP_RETRYING. 该费用已有付款凭证，录错请按实际收付款情况冲红后重新登记。",
-            )
+def _reject_expense_update(cmd, db):
+    account_id = cmd.account_id
+    expense_id = cmd.expense_id
+    expense_update = cmd.expense_update
 
-        update_data = expense_update.model_dump(exclude_unset=True)
+    expense = db.query(Expense).filter(
+        Expense.id == expense_id,
+        Expense.account_id == account_id,
+    ).first()
+    if not expense:
+        raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={"expense_id": expense_id})
 
-        # 进凭证的字段在契约层（services.expense_entry.build_expense_update）已拒绝，
-        # 这里再守一道：命令层可能被其他入口直接 dispatch，不能只靠入口自觉。
-        _reject_accounting_field_update(update_data)
-
+    if expense.payment_status in (PaymentStatus.PAID, PaymentStatus.PARTIAL):
         raise BusinessError(
-            code=ErrorCode.READONLY_DATA,
-            data={"details": "已入账费用只读，录错请冲红后重新登记。"},
-            ai_instruction="STOP_RETRYING. 请保留原费用单，按冲红流程更正。",
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": "已付款费用禁止修改；部分付款费用同样禁止修改，录错请冲红后重新登记",
+                  "payment_status": expense.payment_status},
+            ai_instruction="STOP_RETRYING. 该费用已有付款凭证，录错请按实际收付款情况冲红后重新登记。",
         )
+
+    update_data = expense_update.model_dump(exclude_unset=True)
+
+    # 进凭证的字段在契约层（services.expense_entry.build_expense_update）已拒绝，
+    # 这里再守一道：命令层可能被其他入口直接 dispatch，不能只靠入口自觉。
+    _reject_accounting_field_update(update_data)
+
+    raise BusinessError(
+        code=ErrorCode.READONLY_DATA,
+        data={"details": "已入账费用只读，录错请冲红后重新登记。"},
+        ai_instruction="STOP_RETRYING. 请保留原费用单，按冲红流程更正。",
+    )
 
 
 def _reject_accounting_field_update(update_data: dict) -> None:
@@ -375,88 +387,128 @@ def _expense_business_date(cmd, db):
     ).first()
     if expense is None or getattr(expense, "is_reversed", False):
         return None
-    return expense.expense_date_l1
+    return cmd.reversal_date or expense.expense_date_l1
 
 
 @dataclass
 class ReverseExpense(Command):
+    reversal_date: Optional[date] = None  # internal red-invoice child only
     business_date_field = _expense_business_date
     period_closed_action = "红冲费用"
     cash_handling: Optional[str] = None
     expense_id: Optional[int] = None
+    contract = CommandContract(
+        impact=EXPENSE_REVERSE_IMPACT,
+        validation=(ValidationCheck("original_expense", lambda cmd, db: validate_expense_reverse(cmd,db)),),
+        audit=lambda cmd, db, result: (),  # All actual child source operations own their genuine audits.
+    )
+
+
+def validate_expense_reverse(cmd, db):
+    account_id = cmd.account_id
+    expense_id = cmd.expense_id
+
+    expense = db.query(Expense).filter(
+        Expense.id == expense_id,
+        Expense.account_id == account_id,
+    ).first()
+    if not expense:
+        raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={"expense_id": expense_id})
+
+    if getattr(expense, "is_reversed", False):
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"费用 #{expense_id} 已被冲红，不可重复操作"},
+            ai_instruction="STOP_RETRYING. 该费用已冲红。",
+        )
+
+    from services.expense_payment_allocations import allocated_amount
+    if allocated_amount(db, account_id, expense_id) > 0:
+        raise BusinessError(
+            code=ErrorCode.VALIDATION_ERROR,
+            data={"details": f"费用 #{expense_id} 已通过分摊付款结清或部分结清，请先冲红对应付款再冲红费用",
+                  "expense_id": expense_id},
+            ai_instruction="STOP_RETRYING. 该费用的 2202 已被分摊付款核销，先冲红付款再冲费用。",
+        )
+
+    advance = get_linked_expense_advance(db, account_id, expense_id)
+    if advance:
+        import models
+        # 归属真相源是分配明细（#305）：有活跃分配行即视为有未冲红偿还
+        active_repayments = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
+            models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
+            models.PersonalAdvanceRepaymentAllocation.advance_id == advance.id,
+            models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
+        ).count()
+        if active_repayments:
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
+                data={"details": "该费用关联的垫付明细存在未冲红偿还，请先冲红偿还记录"},
+                ai_instruction=f"STOP_RETRYING. 请先冲红垫付明细 #{advance.id} 的全部偿还记录。")
+
+    return expense, advance
 
 
 @register(ReverseExpense)
 class ReverseExpenseHandler(CommandHandler):
     def handle(self, cmd: ReverseExpense, db: Any) -> Any:
-        account_id = cmd.account_id
-        expense_id = cmd.expense_id
-
-        expense = db.query(Expense).filter(
-            Expense.id == expense_id,
-            Expense.account_id == account_id,
-        ).first()
-        if not expense:
-            raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={"expense_id": expense_id})
-
-        if getattr(expense, "is_reversed", False):
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"费用 #{expense_id} 已被冲红，不可重复操作"},
-                ai_instruction="STOP_RETRYING. 该费用已冲红。",
-            )
-
-        from services.expense_payment_allocations import allocated_amount
-        if allocated_amount(db, account_id, expense_id) > 0:
-            raise BusinessError(
-                code=ErrorCode.VALIDATION_ERROR,
-                data={"details": f"费用 #{expense_id} 已通过分摊付款结清或部分结清，请先冲红对应付款再冲红费用",
-                      "expense_id": expense_id},
-                ai_instruction="STOP_RETRYING. 该费用的 2202 已被分摊付款核销，先冲红付款再冲费用。",
-            )
-
-        advance = get_linked_expense_advance(db, account_id, expense_id)
-        if advance:
-            import models
-            # 归属真相源是分配明细（#305）：有活跃分配行即视为有未冲红偿还
-            active_repayments = db.query(models.PersonalAdvanceRepaymentAllocation).filter(
-                models.PersonalAdvanceRepaymentAllocation.account_id == account_id,
-                models.PersonalAdvanceRepaymentAllocation.advance_id == advance.id,
-                models.PersonalAdvanceRepaymentAllocation.is_reversed == False,
-            ).count()
-            if active_repayments:
-                raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                    data={"details": "该费用关联的垫付明细存在未冲红偿还，请先冲红偿还记录"},
-                    ai_instruction=f"STOP_RETRYING. 请先冲红垫付明细 #{advance.id} 的全部偿还记录。")
-
-        # 录错删除时，先核查所有直接付款。独立的费用冲红仍须列明未退资金。
+        from commands.base import dispatch
+        expense, _ = validate_expense_reverse(cmd, db)
         reversed_ids = []
         if cmd.cash_handling is not None:
             from services.order_cancel_guard import reverse_expense_payments
-            reversed_ids = reverse_expense_payments(db, account_id, expense, cmd.cash_handling)
+            reversed_ids = reverse_expense_payments(db, cmd.account_id, expense, cmd.cash_handling, operator=cmd.operator)
+        return dispatch(ReverseExpenseSource(account_id=cmd.account_id,operator=cmd.operator,
+            expense_id=cmd.expense_id,cash_handling=cmd.cash_handling,reversal_date=cmd.reversal_date,reversed_ids=tuple(reversed_ids)),db)
 
-        reversal = reverse_journal(db, account_id, EntityType.EXPENSE.value, expense_id)
+
+@dataclass
+class ReverseExpenseSource(Command):
+    """Internal child after all exact cash reversal children; original expense only."""
+    reversal_date: Optional[date] = None
+    business_date_field = _expense_business_date
+    expense_id: Optional[int] = None
+    cash_handling: Optional[str] = None
+    reversed_ids: tuple = ()
+    contract = CommandContract(
+        impact=EXPENSE_REVERSE_SOURCE_IMPACT,
+        validation=(ValidationCheck("original_expense", validate_expense_reverse),),
+        audit=lambda cmd, db, result: (AuditRecord(operation="reverse",entity_type=EntityType.EXPENSE.value,
+            entity_id=cmd.expense_id,detail=result["summary"]),),
+    )
+
+
+@register(ReverseExpenseSource)
+class ReverseExpenseSourceHandler(CommandHandler):
+    def handle(self, cmd: ReverseExpenseSource, db: Any) -> Any:
+        from commands.base import dispatch
+        from commands.personal_advance_commands import CloseLinkedAdvance
+        from domain.pre_commit_scope import IMPACT_FRAME_KEY
+        frame=db.info.get(IMPACT_FRAME_KEY)
+        if frame is None or frame.parent is None or frame.plan.command_name!="ReverseExpenseSource":
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"禁止绕费用父流程直接冲红原源"})
+        account_id,expense_id=cmd.account_id,cmd.expense_id
+        expense,advance=validate_expense_reverse(cmd,db)
+        reversed_ids=list(cmd.reversed_ids)
+        reversal = reverse_journal(db, account_id, EntityType.EXPENSE.value, expense_id, reversal_date=cmd.reversal_date)
         if reversal is None:
             raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                 data={"details": f"费用 #{expense_id} 没有可冲红的原凭证，操作已取消"})
-        if advance:
-            advance.is_reversed = True
-            advance.reversed_at = datetime.now()
+        if advance and not advance.is_reversed:
+            dispatch(CloseLinkedAdvance(account_id=account_id,operator=cmd.operator,
+                advance_id=advance.id,source_kind="expense_direct",source_id=expense_id,effective_date=cmd.reversal_date),db)
         expense.is_reversed = True
         expense.reversed_at = datetime.now()
 
         pending_payments = active_payments_for_expense(db, account_id, expense_id)
-        data = {"expense_id": expense_id, "is_reversed": True}
+        data = {"expense_id": expense_id, "is_reversed": True, "reversal_voucher_id": reversal.id}
         summary = f"费用 #{expense_id} 已红冲"
         ai_hint = "费用凭证已冲红，原费用记录保留（审计可追溯）。"
-        detail = f"红冲费用: {expense.category} {expense.amount_l1}"
         if cmd.cash_handling is not None:
             if pending_payments:
                 raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
                                     data={"details": "仍有关联付款未冲销，费用与付款均未删除"})
             data["reversed_payment_ids"] = reversed_ids
             if reversed_ids:
-                detail += f"；一并冲销付款 {reversed_ids}"
                 summary += f"，一并冲销 {len(reversed_ids)} 笔付款"
         if pending_payments:
             pending_total = sum(
@@ -467,7 +519,6 @@ class ReverseExpenseHandler(CommandHandler):
                 f"处理入口：{item['ui_entry']}，或助手 {item['mcp_tool']}）"
                 for item in pending_payments
             )
-            pending_ids = "、".join(f"#{item['id']}" for item in pending_payments)
             data.update({
                 "pending_payments": pending_payments,
                 "pending_funds": f"{pending_total:.2f}",
@@ -487,10 +538,6 @@ class ReverseExpenseHandler(CommandHandler):
                 "若为录错，请调用 reverse_payment 冲红对应付款；"
                 "若已实际退款，请按实际退款事实登记，不要静默保留。"
             )
-            detail += f"（已付款 {pending_total:.2f} 元仍需处理：付款 {pending_ids}）"
-
-        log_op(db, account_id, "reverse", EntityType.EXPENSE.value, expense_id,
-             detail, operator=cmd.operator)
 
         return OperationResult(
             operation=OperationType.UPDATE,
@@ -505,26 +552,35 @@ class ReverseExpenseHandler(CommandHandler):
 class DeleteExpense(Command):
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     expense_id: Optional[int] = None
+    contract = CommandContract(
+        impact=READONLY_MUTATION_IMPACT,
+        validation=(ValidationCheck("preserve_posted_expense", lambda cmd, db: _reject_expense_delete(cmd, db)),),
+        audit=lambda cmd, db, result: (),
+    )
 
 
 @register(DeleteExpense)
 class DeleteExpenseHandler(CommandHandler):
     def handle(self, cmd: DeleteExpense, db: Any) -> Any:
-        account_id = cmd.account_id
-        expense_id = cmd.expense_id
+        return _reject_expense_delete(cmd, db)
 
-        expense = db.query(Expense).filter(
-            Expense.id == expense_id,
-            Expense.account_id == account_id,
-        ).first()
-        if not expense:
-            raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={"expense_id": expense_id})
 
-        raise BusinessError(
-            code=ErrorCode.READONLY_DATA,
-            data={"details": "费用单和冲红历史不能物理删除。录错请冲红后重新登记。"},
-            ai_instruction="STOP_RETRYING. 保留费用记录与附件。",
-        )
+def _reject_expense_delete(cmd, db):
+    account_id = cmd.account_id
+    expense_id = cmd.expense_id
+
+    expense = db.query(Expense).filter(
+        Expense.id == expense_id,
+        Expense.account_id == account_id,
+    ).first()
+    if not expense:
+        raise BusinessError(code=ErrorCode.EXPENSE_NOT_FOUND, data={"expense_id": expense_id})
+
+    raise BusinessError(
+        code=ErrorCode.READONLY_DATA,
+        data={"details": "费用单和冲红历史不能物理删除。录错请冲红后重新登记。"},
+        ai_instruction="STOP_RETRYING. 保留费用记录与附件。",
+    )
 
 
 # ═══════════════════════════════════════════════════════════
@@ -535,6 +591,15 @@ AI_PAYMENT_FUNDING_CHECK = (
     "前次结果不明或改口时，先在当前账本查原付款、核销对象、冲红状态与对应银行流水，"
     "核对真实付款凭据；不要按同额猜测、自动重试或换键重录。"
 )
+
+
+def _audit_create_payment(cmd, db, result):
+    payment = db.get(Payment, result["entity_id"])
+    linked = get_linked_advance(db, cmd.account_id, payment.id)
+    note = f"创建付款: {cmd.data.payment_type} {cmd.data.amount}"
+    if linked:
+        note += f"（垫付人 {linked.advancer_name}，垫付明细 {linked.advance_no}）"
+    return (AuditRecord("create", EntityType.PAYMENT.value, payment.id, note),)
 
 
 @dataclass
@@ -548,18 +613,14 @@ class CreatePayment(Command):
     business_date_field = "data.payment_date"
 
     contract = CommandContract(
-        validation_waiver=(
-            "付款校验（代扣税只限工资、缴税必须带税种属期且与申报快照一致、"
-            "个人垫付必须显式垫付人）全部集中在 prepare_payment；它同时供 handler 与"
-            "MCP dry_run 使用，避免同一批查询跑两遍。"),
+        validation=(ValidationCheck("付款原始资金、核销对象、日期与税/工资/分摊事实", lambda cmd, db:
+            prepare_payment(db, cmd.account_id, cmd.data, verify_ai_funding=cmd.operator == "ai" and cmd.verify_ai_funding)),),
         idempotency=IdempotencyDecl(
             key=lambda cmd, db: _payment_idempotency_key(cmd.data),
             source="显式 idempotency_key（或别名 client_request_id_l1）优先；未给时按"
                    "付款类型、核销对象、业务日期、金额、代扣税、付款方式、垫付人、"
                    "银行账户、税种属期与费用分摊派生内容指纹"),
-        audit_waiver=(
-            "本批只立契约与幂等；付款的 log_op 与垫付明细日志仍在 handler 内，"
-            "文案迁移随审计一族另批进行。"),
+        audit=_audit_create_payment, impact=PAYMENT_IMPACT,
     )
 
     def replay_if_already_applied(self, db: Any) -> Any:
@@ -824,8 +885,8 @@ def _duplicate_receipt_result(receipt: Receipt, data: ReceiptCreate):
 @reads(SurchargeDeclaration.urban_construction_tax_l1)
 @reads(SurchargeDeclaration.education_surcharge_l1)
 @reads(SurchargeDeclaration.local_education_surcharge_l1)
-def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
-    """按税种/属期解析申报快照，返回派生借方行；远程不可用则报可读错误。"""
+def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> tuple[int, list]:
+    """同一次读回实际申报版本ID及派生借方行，不按属期重新猜来源。"""
     from crud.finance.tax_declarations import declared_amount_for, tax_paid_amount
 
     tax_type = data.tax_type
@@ -865,7 +926,7 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
     # 少缴留申报侧（差异块展示差额），多缴落 222105 借方由借方余额视角标
     # 性质待核；申报快照数值原样保留，不冲平、不改历史数。
     if tax_type == "income_tax":
-        return derive_tax_debit_lines("income_tax", amount)
+        return snapshot_id, derive_tax_debit_lines("income_tax", amount)
 
     declared = declared.quantize(Q2, rounding=ROUND_HALF_UP)
     paid_net = max(paid, Decimal("0"))
@@ -883,13 +944,14 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
 
     if tax_type == "vat":
         from policy.entity_profile import load_profile
-        vat = db.query(VATDeclaration).filter(
+        vat = db.query(VATDeclaration).filter(active_version(VATDeclaration),
             VATDeclaration.account_id == account_id,
             VATDeclaration.period == tax_period,
         ).first()
         vat_type = vat.taxpayer_type if vat else load_profile(db, account_id).vat_type
         if vat_type == "general":
-            ledger_id = get_or_create_ledger_id(db, account_id)
+            from finance_integration import get_existing_ledger_id
+            ledger_id = get_existing_ledger_id(db, account_id)
             transfer = db.query(AccountMove).filter(
                 AccountMove.ledger_id == ledger_id,
                 AccountMove.source_type == EntityType.VAT_TRANSFER_OUT.value,
@@ -901,10 +963,10 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
                     code=ErrorCode.VAT_TRANSFER_OUT_MISSING,
                     data={"period": tax_period},
                 )
-        return derive_tax_debit_lines("vat", remaining, vat_type=vat_type)
+        return snapshot_id, derive_tax_debit_lines("vat", remaining, vat_type=vat_type)
 
     if tax_type == "surcharge":
-        row = db.query(SurchargeDeclaration).filter(
+        row = db.query(SurchargeDeclaration).filter(active_version(SurchargeDeclaration),
             SurchargeDeclaration.account_id == account_id,
             SurchargeDeclaration.period == tax_period,
         ).one()
@@ -920,7 +982,7 @@ def _resolve_tax_payment(db: Any, account_id: int, data: PaymentCreate) -> list:
                 code=ErrorCode.TAX_DECLARATION_SPLIT_MISMATCH,
                 data={"declared": declared},
             )
-        return debit_lines
+        return snapshot_id, debit_lines
 
     raise BusinessError(
         code=ErrorCode.TAX_PAYMENT_UNSUPPORTED,
@@ -1047,9 +1109,9 @@ def prepare_payment(db: Any, account_id: int, data: PaymentCreate, *, verify_ai_
                 data={"details": f"缴税的 related_entity_type 必须是 "
                                   f"{EntityType.TAX_PAYABLE.value}，收到 {data.related_entity_type}"},
             )
-        debit_lines = _resolve_tax_payment(db, account_id, data)
+        tax_declaration_id, debit_lines = _resolve_tax_payment(db, account_id, data)
     else:
-        debit_lines = None
+        tax_declaration_id, debit_lines = None, None
 
     if data.payment_type == EntityType.EXPENSE.value and data.related_entity_type != EntityType.EXPENSE.value:
         raise BusinessError(
@@ -1200,7 +1262,52 @@ def prepare_payment(db: Any, account_id: int, data: PaymentCreate, *, verify_ai_
         "advancer_name": advancer_name,
         "bank_account_id": bank_account_id,
         "verified_bank": verified_bank,
+        "tax_declaration_id": tax_declaration_id,
     }
+
+
+def payment_journal_facts(db, account_id, data, prepared, payment_id=None):
+    """Canonical prepared journal inputs, shared by execution and impact planning."""
+    expense = prepared["expense"]
+    purchase_order = prepared["purchase_order"]
+    allocation_plan = prepared["allocation_plan"]
+    debit_lines = prepared["debit_lines"]
+    bank_account_id = prepared["bank_account_id"]
+    if allocation_plan:
+        # 每条分摊一条 2202 借方行，各自挂费用往来键，逐条定向核销。
+        debit_lines = [
+            {"account_code": ACCOUNTS_PAYABLE, "amount": allocation_amount,
+             "partner_id": allocation_expense.id, "partner_type": EntityType.EXPENSE.value}
+            for allocation_expense, allocation_amount in allocation_plan
+        ]
+    debit_code = resolve_payment_debit_account(
+        data.payment_type, has_allocations=bool(allocation_plan),
+        expense=expense, purchase_order=purchase_order,
+    )
+
+    partner_id = None if data.payment_type == "tax" else data.related_entity_id
+    partner_type = "supplier"
+    if debit_code == OTHER_PAYABLES:
+        partner_id, partner_type = None, "advancer"
+    elif debit_code == ACCOUNTS_PAYABLE and data.related_entity_type in (EntityType.PURCHASE_ORDER.value, EntityType.EXPENSE.value, EntityType.FIXED_ASSET.value):
+        from crud.business_settlement import payable_partner
+        # 往来类型与应付贷方行保持一致：费用是 expense+费用ID，采购是 supplier。
+        partner_id, partner_type = payable_partner(db, account_id, data.related_entity_type, data.related_entity_id)
+    journal_source = {
+        "amount": to_decimal(data.amount),
+        "withholding_tax_amount": to_decimal(data.withholding_tax_amount),
+        "date": data.payment_date.strftime("%Y-%m-%d"),
+        "debit_account_code": debit_code,
+        "debit_lines": debit_lines,
+        "partner_id": partner_id,
+        "partner_type": partner_type,
+        "payment_method": data.payment_method,
+        "bank_account_id": bank_account_id,
+        # BR-REV: 补 source_model/source_id，使 reverse_journal("payment", payment.id) 能定位原凭证
+        "source_model": EntityType.PAYMENT.value,
+        "source_id": payment_id,
+    }
+    return journal_source, debit_lines, debit_code
 
 
 @register(CreatePayment)
@@ -1234,7 +1341,6 @@ class CreatePaymentHandler(CommandHandler):
         expense = prepared["expense"]
         purchase_order = prepared["purchase_order"]
         allocation_plan = prepared["allocation_plan"]
-        debit_lines = prepared["debit_lines"]
         private_advance = prepared["private_advance"]
         advancer_name = prepared["advancer_name"]
         bank_account_id = prepared["bank_account_id"]
@@ -1253,6 +1359,7 @@ class CreatePaymentHandler(CommandHandler):
             payment_date_l1=data.payment_date,
             tax_type=data.tax_type if data.payment_type == "tax" else None,
             tax_period=data.tax_period if data.payment_type == "tax" else None,
+            tax_declaration_id=prepared["tax_declaration_id"],
             bank_account_id=bank_account_id,
             description=data.description,
             idempotency_key=idempotency_key,
@@ -1292,40 +1399,7 @@ class CreatePaymentHandler(CommandHandler):
         if purchase_order and data.payment_type == "purchase":
             recalculate_payment_status(db, account_id, EntityType.PURCHASE_ORDER.value, purchase_order.id)
 
-        if allocation_plan:
-            # 每条分摊一条 2202 借方行，各自挂费用往来键，逐条定向核销。
-            debit_lines = [
-                {"account_code": ACCOUNTS_PAYABLE, "amount": allocation_amount,
-                 "partner_id": allocation_expense.id, "partner_type": EntityType.EXPENSE.value}
-                for allocation_expense, allocation_amount in allocation_plan
-            ]
-        debit_code = resolve_payment_debit_account(
-            data.payment_type, has_allocations=bool(allocation_plan),
-            expense=expense, purchase_order=purchase_order,
-        )
-
-        partner_id = None if data.payment_type == "tax" else data.related_entity_id
-        partner_type = "supplier"
-        if debit_code == OTHER_PAYABLES:
-            partner_id, partner_type = None, "advancer"
-        elif debit_code == ACCOUNTS_PAYABLE and data.related_entity_type in (EntityType.PURCHASE_ORDER.value, EntityType.EXPENSE.value, EntityType.FIXED_ASSET.value):
-            from crud.business_settlement import payable_partner
-            # 往来类型与应付贷方行保持一致：费用是 expense+费用ID，采购是 supplier。
-            partner_id, partner_type = payable_partner(db, account_id, data.related_entity_type, data.related_entity_id)
-        journal_source = {
-            "amount": to_decimal(data.amount),
-            "withholding_tax_amount": to_decimal(data.withholding_tax_amount),
-            "date": data.payment_date.strftime("%Y-%m-%d"),
-            "debit_account_code": debit_code,
-            "debit_lines": debit_lines,
-            "partner_id": partner_id,
-            "partner_type": partner_type,
-            "payment_method": data.payment_method,
-            "bank_account_id": bank_account_id,
-            # BR-REV: 补 source_model/source_id，使 reverse_journal("payment", payment.id) 能定位原凭证
-            "source_model": EntityType.PAYMENT.value,
-            "source_id": payment.id,
-        }
+        journal_source, debit_lines, debit_code = payment_journal_facts(db, account_id, data, prepared, payment.id)
 
         linked_advance = None
         if private_advance:
@@ -1345,11 +1419,6 @@ class CreatePaymentHandler(CommandHandler):
         post_journal(db, account_id, EntityType.PAYMENT.value, journal_source)
 
         db.flush()
-        log_note = f"创建付款: {data.payment_type} {data.amount}"
-        if linked_advance:
-            log_note += f"（垫付人 {linked_advance.advancer_name}，垫付明细 {linked_advance.advance_no}）"
-        log_op(db, account_id, "create", EntityType.PAYMENT.value, payment.id,
-             log_note, operator=cmd.operator)
         db.refresh(payment)
 
         changes = {}
@@ -1427,8 +1496,23 @@ def _payment_reverse_date(cmd, db):
     )
 
 
+def _audit_cash_reverse(cmd, db, result):
+    kind = EntityType.PAYMENT.value if isinstance(cmd, ReversePayment) else EntityType.RECEIPT.value
+    model = Payment if kind == EntityType.PAYMENT.value else Receipt
+    identity = cmd.payment_id if kind == EntityType.PAYMENT.value else cmd.receipt_id
+    reversal = db.get(model, result["reversal_id"])
+    return (AuditRecord("reverse", kind, identity, f"红冲原收付款: {reversal.amount_l1}"),)
+
+
 @dataclass
 class ReversePayment(Command):
+    contract = CommandContract(validation=(ValidationCheck("原付款正向及原资金凭证唯一", validate_cash_reverse),),
+        idempotency=IdempotencyDecl(key="payment_id", source="正向原付款+唯一反向实际资金凭证"),
+        audit=_audit_cash_reverse, impact=CASH_REVERSE_IMPACT)
+
+    def replay_if_already_applied(self, db):
+        return replay_cash_reverse(self, db)
+
     business_date_field = _payment_reverse_date
     period_closed_action = "红冲付款"
     payment_id: Optional[int] = None
@@ -1443,8 +1527,6 @@ class ReversePaymentHandler(CommandHandler):
         reversal = reverse_single_payment(db, account_id, payment_id)
         if not reversal:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "付款记录", "order_id": payment_id})
-        log_op(db, account_id, "reverse", EntityType.PAYMENT.value, payment_id,
-             f"红冲付款: {reversal.amount_l1}", operator=cmd.operator)
         return {"status": "reversed", "reversal_id": reversal.id}
 
 
@@ -1506,6 +1588,25 @@ def replay_receipt_calendar(db, account_id: int, data: ReceiptCreate, normalized
     return None
 
 
+def _validate_receipt_source(cmd, db):
+    prepare_receipt(db, cmd.account_id, cmd.data)
+
+
+def _audit_receipt_source(cmd, db, result):
+    from services.receivable_status import snapshot as receipt_status_snapshot
+    detail = f"创建收款: {cmd.data.receipt_type} {cmd.data.amount}"
+    sale = prepare_receipt(db, cmd.account_id, cmd.data)
+    if sale is not None:
+        current = receipt_status_snapshot(db, cmd.account_id, sale.id)
+        if current and current.get("needs_review"):
+            detail += (f"（销售单 #{current['order_id']} 存在退货但退货金额无法核对，"
+                       f"累计已收 {current['received']}，收款状态待核）")
+        elif current:
+            detail += (f"（销售单 #{current['order_id']} 累计已收 {current['received']}，"
+                       f"剩余应收 {current['remaining']}）")
+    return (AuditRecord("create", EntityType.RECEIPT.value, result["entity_id"], detail),)
+
+
 @dataclass
 class CreateReceipt(Command):
     data: Optional[ReceiptCreate] = None
@@ -1516,16 +1617,13 @@ class CreateReceipt(Command):
     business_date_field = "data.receipt_date"
 
     contract = CommandContract(
-        validation_waiver=(
-            "收款校验集中在 prepare_receipt，正式执行与 MCP dry_run 共用；"
-            "已取消销售单的拒绝依赖同一份已加载对象。"),
+        validation=(ValidationCheck("canonical_receipt_source", _validate_receipt_source),),
+        impact=RECEIPT_IMPACT,
         idempotency=IdempotencyDecl(
             key=lambda cmd, db: _receipt_idempotency_key(cmd.data),
             source="显式 idempotency_key 优先；未给时按收款类型、核销对象、收款日期、"
                    "金额、收款方式与银行账户派生内容指纹"),
-        audit_waiver=(
-            "本批只立契约与幂等；收款的 log_op 仍在 handler 内，"
-            "文案迁移随审计一族另批进行。"),
+        audit=_audit_receipt_source,
     )
 
     def replay_if_already_applied(self, db: Any) -> Any:
@@ -1671,20 +1769,6 @@ class CreateReceiptHandler(CommandHandler):
         post_journal(db, account_id, EntityType.RECEIPT.value, journal_source)
 
         db.flush()
-        receipt_log_note = f"创建收款: {data.receipt_type} {data.amount}"
-        if receipt_snapshot:
-            if receipt_snapshot.get("needs_review"):
-                receipt_log_note += (
-                    f"（销售单 #{receipt_snapshot['order_id']} 存在退货但退货金额无法核对，"
-                    f"累计已收 {receipt_snapshot['received']}，收款状态待核）"
-                )
-            else:
-                receipt_log_note += (
-                    f"（销售单 #{receipt_snapshot['order_id']} 累计已收 {receipt_snapshot['received']}，"
-                    f"剩余应收 {receipt_snapshot['remaining']}）"
-                )
-        log_op(db, account_id, "create", EntityType.RECEIPT.value, receipt.id,
-             receipt_log_note, operator=cmd.operator)
         db.refresh(receipt)
 
         ai_hint = "收款已完成，银行余额已增加。"
@@ -1728,6 +1812,13 @@ def _receipt_reverse_date(cmd, db):
 
 @dataclass
 class ReverseReceipt(Command):
+    contract = CommandContract(validation=(ValidationCheck("原收款正向及原资金凭证唯一", validate_cash_reverse),),
+        idempotency=IdempotencyDecl(key="receipt_id", source="正向原收款+唯一反向实际资金凭证"),
+        audit=_audit_cash_reverse, impact=CASH_REVERSE_IMPACT)
+
+    def replay_if_already_applied(self, db):
+        return replay_cash_reverse(self, db)
+
     business_date_field = _receipt_reverse_date
     period_closed_action = "红冲收款"
     receipt_id: Optional[int] = None
@@ -1742,6 +1833,4 @@ class ReverseReceiptHandler(CommandHandler):
         reversal = reverse_single_receipt(db, account_id, receipt_id)
         if not reversal:
             raise BusinessError(code=ErrorCode.ORDER_NOT_FOUND, data={"order_type": "收款记录", "order_id": receipt_id})
-        log_op(db, account_id, "reverse", EntityType.RECEIPT.value, receipt_id,
-             f"红冲收款: {reversal.amount_l1}", operator=cmd.operator)
         return {"status": "reversed", "reversal_id": reversal.id}

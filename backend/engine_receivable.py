@@ -76,7 +76,7 @@ class ReceivableEngine:
             return {}
 
         rows = self.db.query(
-            AccountMove.id, AccountMove.source_type, AccountMove.source_id,
+            AccountMove.id, AccountMove.source_type, AccountMove.source_id, AccountMove.ledger_id, AccountMove.move_type,
         ).filter(AccountMove.id.in_(ids)).all()
 
         receipt_ids = {row.source_id for row in rows
@@ -130,21 +130,33 @@ class ReceivableEngine:
         自动核销另按关联单据资格过滤（见 _candidate_allowed）。
         """
         # A 类（§2.9）：分录行只有借/贷一方，debit_l2 的 NULL 会计上就是 0（该行在贷方）
-        is_debit = zero_if_absent(line.debit_l2) > 0
+        return self.candidate_lines_for_identity(
+            ledger_id=move.ledger_id, partner_id=line.partner_id, partner_type=line.partner_type,
+            account_type=account_type, is_debit=zero_if_absent(line.debit_l2) > 0,
+            exclude_line_id=line.id, exclude_move_id=move.id,
+        )
+
+    def candidate_lines_for_identity(self, *, ledger_id, partner_id, partner_type,
+                                     account_type, is_debit, exclude_line_id=None, exclude_move_id=None):
+        """Same actual pre-write/execute candidate query, no synthetic ORM move needed."""
         query = self.db.query(AccountMoveLine, AccountMove.date_l1).join(
             AccountMove, AccountMove.id == AccountMoveLine.move_id,
         ).join(
             LedgerAccount, LedgerAccount.id == AccountMoveLine.ledger_account_id,
         ).filter(
-            AccountMoveLine.id != line.id,
-            AccountMoveLine.move_id != move.id,
-            AccountMoveLine.partner_id == line.partner_id,
-            AccountMoveLine.partner_type == line.partner_type,
+            AccountMoveLine.partner_id == partner_id,
+            AccountMoveLine.partner_type == partner_type,
             LedgerAccount.account_type == account_type,
+            LedgerAccount.ledger_id == ledger_id,
             AccountMoveLine.reconciled == False,
             AccountMoveLine.amount_residual_l2 > 0,
-            AccountMove.ledger_id == move.ledger_id,
+            AccountMove.ledger_id == ledger_id,
+            AccountMove.state == "posted",
         )
+        if exclude_line_id is not None:
+            query = query.filter(AccountMoveLine.id != exclude_line_id)
+        if exclude_move_id is not None:
+            query = query.filter(AccountMoveLine.move_id != exclude_move_id)
         if is_debit:
             query = query.filter(AccountMoveLine.credit_l2 > 0)
         else:
@@ -164,7 +176,7 @@ class ReceivableEngine:
             return {}
 
         rows = self.db.query(
-            AccountMove.id, AccountMove.source_type, AccountMove.source_id,
+            AccountMove.id, AccountMove.source_type, AccountMove.source_id, AccountMove.ledger_id,
         ).filter(AccountMove.id.in_(ids)).all()
 
         receipt_ids = {row.source_id for row in rows
@@ -217,11 +229,52 @@ class ReceivableEngine:
                 keys[row.id] = {(EntityType.SALE_ORDER.value, row.source_id)}
             elif row.source_type == EntityType.PURCHASE_ORDER.value:
                 keys[row.id] = {(EntityType.PURCHASE_ORDER.value, row.source_id)}
+            elif row.source_type in (EntityType.SALE_RETURN.value, EntityType.PURCHASE_RETURN.value):
+                # A return subtracts the actual original order, never a
+                # different FIFO document of the same customer/supplier.
+                from models import SaleOrder,PurchaseOrder
+                from models_finance import SaleReturn,PurchaseReturn
+                from finance_integration import get_existing_ledger_id
+                sale = row.source_type == EntityType.SALE_RETURN.value
+                model,original_model = (SaleReturn,SaleOrder) if sale else (PurchaseReturn,PurchaseOrder)
+                ret = self.db.query(model).filter_by(id=row.source_id,ledger_id=row.ledger_id).one_or_none()
+                original = self.db.get(original_model,ret.original_order_id) if ret and ret.original_order_id else None
+                if original is not None and get_existing_ledger_id(self.db,original.account_id)==row.ledger_id:
+                    keys[row.id] = {((EntityType.SALE_ORDER if sale else EntityType.PURCHASE_ORDER).value,original.id)}
+                else:
+                    # Unknown legacy return authority is not an unapplied amount.
+                    keys[row.id] = set()
             elif row.source_type == EntityType.EXPENSE.value:
                 keys[row.id] = {(EntityType.EXPENSE.value, row.source_id)}
             elif row.source_type in (EntityType.FIXED_ASSET.value,
                                       EntityType.FIXED_ASSET_PURCHASE.value):
                 keys[row.id] = {(EntityType.FIXED_ASSET.value, row.source_id)}
+            elif row.source_type == EntityType.PURCHASE_INVOICE_SUPPLEMENT.value or (
+                 row.source_type==EntityType.INVOICE.value and row.move_type in (EntityType.SALE_RETURN.value,EntityType.PURCHASE_RETURN.value)):
+                from models import Invoice,SaleOrder,PurchaseOrder
+                from finance_integration import get_existing_ledger_id
+                invoice=self.db.get(Invoice,row.source_id)
+                source=invoice
+                if invoice is not None and row.source_type==EntityType.INVOICE.value:
+                    source=self.db.get(Invoice,invoice.related_original_invoice_id) if invoice.is_red_invoice and invoice.related_original_invoice_id else None
+                    if source is None or source.account_id!=invoice.account_id or source.is_red_invoice:source=None
+                kind=(EntityType.SALE_ORDER.value if row.move_type==EntityType.SALE_RETURN.value else EntityType.PURCHASE_ORDER.value)
+                model=SaleOrder if kind==EntityType.SALE_ORDER.value else PurchaseOrder
+                original=self.db.get(model,source.related_order_id) if source and source.related_order_type==kind and source.related_order_id else None
+                keys[row.id]=({(kind,original.id)} if invoice and source and original and original.account_id==invoice.account_id
+                              and get_existing_ledger_id(self.db,invoice.account_id)==row.ledger_id else set())
+            elif row.source_type == EntityType.PERSONAL_ADVANCE.value:
+                # The actual original payable, not another balance of the same partner.
+                from models import PersonalAdvance, Expense, PurchaseOrder, FixedAsset
+                from finance_integration import get_existing_ledger_id
+                advance = self.db.get(PersonalAdvance, row.source_id)
+                source_models = {EntityType.EXPENSE.value: Expense, EntityType.PURCHASE_ORDER.value: PurchaseOrder,
+                                 EntityType.FIXED_ASSET.value: FixedAsset}
+                model = source_models.get(advance.settled_entity_type) if advance is not None else None
+                source = self.db.get(model, advance.settled_entity_id) if model and advance.settled_entity_id else None
+                keys[row.id] = ({(advance.settled_entity_type, source.id)}
+                    if source is not None and source.account_id == advance.account_id
+                    and get_existing_ledger_id(self.db, advance.account_id) == row.ledger_id else set())
             elif row.source_type == EntityType.RECEIPT.value:
                 keys[row.id] = receipt_keys.get(row.source_id, set())
             elif row.source_type == EntityType.PAYMENT.value:
@@ -239,7 +292,9 @@ class ReceivableEngine:
         False：收付款只能被其关联单据消费，其他凭证不得抢占。
         """
         keys = link_key_sets.get(candidate.move_id) or set()
-        if only_linked_target:
+        if candidate.move.source_type in (EntityType.SALE_RETURN.value,EntityType.PURCHASE_RETURN.value):
+            return bool(keys & new_keys)
+        if only_linked_target or candidate.move.source_type == EntityType.PERSONAL_ADVANCE.value:
             return bool(keys & new_keys)
         if not keys or (keys & new_keys):
             return True
@@ -259,6 +314,12 @@ class ReceivableEngine:
         explicit_ids = {int(move_id) for move_id in (priority_move_ids or [])}
         explicit_ids.discard(move.id)
         new_keys = self.linked_key_sets_for_moves({move.id}).get(move.id) or set()
+        is_return = (move.source_type in (EntityType.SALE_RETURN.value,EntityType.PURCHASE_RETURN.value,EntityType.PURCHASE_INVOICE_SUPPLEMENT.value)
+                     or (move.source_type==EntityType.INVOICE.value and move.move_type in (EntityType.SALE_RETURN.value,EntityType.PURCHASE_RETURN.value)))
+        if is_return and not new_keys:
+            from errors import BusinessError,ErrorCode
+            raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={
+                "field":"original_order_id","field_label":"退货同账实际原单核销来源"})
 
         applied = 0
         for line in move.line_ids:
@@ -282,8 +343,12 @@ class ReceivableEngine:
             # 不再 FIFO 改冲其他单据；其他单据也不得抢占已关联收付款。
             only_linked_target = (
                 bool(new_keys)
-                and move.source_type in (EntityType.RECEIPT.value,
-                                          EntityType.PAYMENT.value))
+                and (move.source_type in (EntityType.RECEIPT.value, EntityType.PAYMENT.value,
+                                          EntityType.SALE_RETURN.value, EntityType.PURCHASE_RETURN.value)
+                     or (move.is_reversal and move.source_type in
+                         (EntityType.SALE_ORDER.value, EntityType.PURCHASE_ORDER.value))))
+            if move.source_type == EntityType.PERSONAL_ADVANCE.value or is_return:
+                only_linked_target = True
             rows = [
                 row for row in rows
                 if self._candidate_allowed(

@@ -3,22 +3,18 @@
 上传只生成收件草稿，不直接创建正式发票；入账统一由 PostInvoiceIntake 派发创建发票命令。
 """
 
-import hashlib
-import os
 import mimetypes
-import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from account_dep import get_account_id, get_operator
 from commands.base import dispatch
 from routers._commands import write_transaction
 from commands.intake_commands import (
-    CreateInvoiceIntake,
+    register_uploaded_original,
     DeleteInvoiceIntake,
     ExtractInvoiceIntake,
     PostInvoiceIntake,
@@ -27,21 +23,16 @@ from commands.intake_commands import (
 )
 import crud.intake as intake_crud
 from database import get_db
-from enums import INTAKE_UPLOAD_SUFFIXES, IntakeSource
 from errors import BusinessError, ErrorCode
 from models import InvoiceIntake
 from schemas.intake import (IntakeDraftUpdate, IntakeList, IntakeNotesUpdate, IntakeOut,
                             IntakePostRequest)
-from workspace import get_pdfs_dir
+from services.attachments import IntakeUpload, MAX_PDF, read_intake_original
 from commands.intake_business_commands import SaveIntakeBusinessFacts, PreviewIntakeBusiness, ExecuteIntakeBusiness
 from crud.intake_business import business_out, read_business
 from schemas.intake_business import SaveFactsInput, BusinessOut, ExecuteBusinessInput
 
 router = APIRouter()
-
-PDF_DIR = get_pdfs_dir()
-os.makedirs(PDF_DIR, exist_ok=True)
-
 
 def _intake_out(intake: InvoiceIntake, duplicate: bool = False) -> IntakeOut:
     """ORM → 输出模型，并附上文件是否重复的提示"""
@@ -58,52 +49,14 @@ async def upload_intake(
     operator: str = Depends(get_operator),
 ):
     """上传PDF或图片原件，逐份保存候选和人工补录入口。"""
-    suffix = os.path.splitext(file.filename or '')[1].lower()
-    if suffix not in INTAKE_UPLOAD_SUFFIXES:
-        raise BusinessError(code=ErrorCode.INTAKE_UNSUPPORTED_FORMAT, data={'filename': file.filename})
-
-    content = await file.read()
-    digest = hashlib.sha256(content).hexdigest()
-
-    existing = intake_crud.find_by_file_sha(db, account_id, digest)
-    if existing:
-        return _intake_out(existing, duplicate=True)
-
-    safe_name = os.path.basename(file.filename)
-    stored_name = f"intake_{account_id}_{uuid.uuid4().hex}{suffix}"
-    file_path = os.path.join(PDF_DIR, stored_name)
-    with open(file_path, "wb") as buffer:
-        buffer.write(content)
-
+    original = IntakeUpload(file.filename, await file.read(MAX_PDF + 1))
     try:
         with write_transaction(db):
-            intake = dispatch(
-                CreateInvoiceIntake(
-                    account_id=account_id,
-                    operator=operator,
-                    source=IntakeSource.UPLOAD,
-                    file_path=file_path,
-                    original_filename=safe_name,
-                    file_sha256=digest,
-                changes={}),
-                db,
-            )
-            dispatch(ExtractInvoiceIntake(account_id=account_id, operator=operator, intake_id=intake.id), db)
-    except IntegrityError:
-        # 并发上传同一文件时由唯一约束兜底，返回已存在记录
-        db.rollback()
-        if os.path.exists(file_path):
-            os.remove(file_path)
-        existing = intake_crud.find_by_file_sha(db, account_id, digest)
-        if existing:
-            return _intake_out(existing, duplicate=True)
-        raise
+            intake, duplicate = register_uploaded_original(db, account_id, operator, original)
     except Exception:
-        if os.path.exists(file_path):
-            os.remove(file_path)
+        original.discard_uncommitted()
         raise
-
-    return _intake_out(intake)
+    return _intake_out(intake, duplicate)
 
 
 @router.get("", response_model=IntakeList)
@@ -227,19 +180,13 @@ def delete_intake(
     intake_id: int, db: Session = Depends(get_db),
     account_id: int = Depends(get_account_id), operator: str = Depends(get_operator),
 ):
-    """删除未入账的资料收件草稿；原件文件仅在确认位于本账本收件目录内时移除。"""
+    """取消未入账的资料收件草稿，保留原件文件用于核对与恢复。"""
     result = dispatch(
         DeleteInvoiceIntake(account_id=account_id, operator=operator, intake_id=intake_id),
         db,
     )
-    file_path = result.pop('file_path', None)
+    # 取消草稿不销毁原件，尤其不能按旧绝对路径猜测文件归属。
     file_removed = False
-    if file_path:
-        directory = os.path.abspath(PDF_DIR)
-        candidate = os.path.abspath(file_path)
-        if candidate.startswith(directory + os.sep) and os.path.exists(candidate):
-            os.remove(candidate)
-            file_removed = True
     return {'intake_id': result['intake_id'], 'removed_facts': result['removed_facts'],
             'original_file_removed': file_removed}
 
@@ -252,10 +199,17 @@ def get_intake_file(
 ):
     """返回收件原件，供入账前核对"""
     intake = intake_crud.get_intake(db, account_id, intake_id)
-    if not intake or not intake.file_path or not os.path.exists(intake.file_path):
+    if not intake:
         raise BusinessError(code=ErrorCode.INTAKE_NOT_FOUND, data={"intake_id": intake_id})
-    return FileResponse(intake.file_path, media_type=mimetypes.guess_type(intake.file_path)[0] or 'application/octet-stream',
-                        filename=intake.original_filename or os.path.basename(intake.file_path))
+    try:
+        original = read_intake_original(db, intake)
+    except BusinessError as error:
+        if error.code != ErrorCode.ORDER_NOT_FOUND:
+            raise
+        raise BusinessError(code=ErrorCode.INTAKE_NOT_FOUND, data={"intake_id": intake_id}) from error
+    return FileResponse(original, media_type=mimetypes.guess_type(original)[0] or 'application/octet-stream',
+                        filename=intake.original_filename or original.name,
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.get('/{intake_id}/business', response_model=BusinessOut)

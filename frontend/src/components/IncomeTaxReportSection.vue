@@ -82,6 +82,11 @@
         </div>
       </div>
 
+      <el-radio-group v-model="declarationKind" class="it-declaration-period">
+        <el-radio-button value="quarter">本季度实际申报</el-radio-button>
+        <el-radio-button value="annual">该年度实际申报</el-radio-button>
+      </el-radio-group>
+      <IncomeTaxDeclarationPanel :key="declarationPeriod" :period="declarationPeriod" />
       <div class="it-note">本页为所选季度的账面简化估算，未做纳税调整，不能直接作为累计预缴申报数。累计数据请在办税引导或利润表核对。</div>
     </div>
 
@@ -95,7 +100,7 @@
 </template>
 
 <script setup>
-import { computed, watch } from 'vue'
+import { computed, watch,ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { validGuidePeriod } from '../utils/taxGuideContext'
 import invoicesApi, { fromIncomeTaxReport } from '../api/invoices'
@@ -107,6 +112,7 @@ import { DecodeError } from '../composables/readResource'
 import { handleError } from '../utils/errorHandler'
 import { currentYear, currentQuarter } from '../utils/date'
 import FilterBar from './FilterBar.vue'
+import IncomeTaxDeclarationPanel from './IncomeTaxDeclarationPanel.vue'
 import { useAccountStore } from '../stores/account'
 
 const accountStore = useAccountStore()
@@ -137,6 +143,8 @@ const reportResource = httpReadResource({
   label: '所得税报表',
 })
 const r = computed(() => (reportResource.status.value === 'success' ? reportResource.data.value : null))
+const declarationKind=ref('quarter')
+const declarationPeriod=computed(()=>r.value?(declarationKind.value==='annual'?String(r.value.queryYear):r.value.queryYear+'-Q'+r.value.queryQuarter):'')
 const loading = computed(() => reportResource.status.value === 'loading')
 
 const resetFilters = () => {

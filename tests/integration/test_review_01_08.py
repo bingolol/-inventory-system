@@ -1,5 +1,6 @@
 """01—08公开入口的跨任务衔接回归，全部使用隔离虚构数据。"""
 from decimal import Decimal
+from test_support.ledger_binding import discovered_test_selection
 import pytest
 
 from helpers import add_order_action, get_account_id, order_lines
@@ -90,7 +91,7 @@ def test_assistant_surcharge_preview_can_read_existing_vat_declaration(client):
     assert declared.status_code == 200, declared.text
     from mcp_server import tools
     identity = tools.get_connection_context({})['identity']
-    tools.set_current_account({'account_id': get_account_id(), 'instance_id': identity['instance_id']})
+    tools.set_current_account(discovered_test_selection(tools, {'account_id': get_account_id(), 'instance_id': identity['instance_id']}))
     result = tools.declare_surcharge({
         'period': '2026-Q3',
         'urban_construction_tax_l1': 0.07,

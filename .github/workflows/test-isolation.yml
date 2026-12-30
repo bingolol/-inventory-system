@@ -15,7 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  isolation:
+  # 启动器本身调用 Node / Playwright；保留完整跨端依赖。
+  bootstrap_isolation:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -48,54 +49,216 @@ jobs:
         run: python -m unittest discover -s tests/launcher -v
       - name: 验证测试引导及网页写保护
         run: python -m pytest tests/isolation/test_bootstrap_probe.py tests/unit/test_ai_gateway.py tests/transaction/test_security_middleware.py -q --maxfail=1
-      - name: 验证网页连接与请求目标
-        working-directory: frontend
-        run: npm test -- tests/unit/instanceConnection.test.js tests/unit/readAllPages.test.js
+
+  # 原本最耗时的提取、单据、凭证和报表集成单独运行。
+  intake_reports:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: |
+            backend/requirements.txt
+            tests/requirements-isolation.txt
+      - name: 安装后端测试依赖
+        run: python -m pip install -r tests/requirements-isolation.txt
       - name: 验证提取、业务确认及既有凭证模板兼容
         run: python -m pytest tests/integration/test_intake_extraction.py tests/integration/test_intake_inbox.py tests/integration/test_intake_business.py tests/integration/test_engine_journal.py tests/integration/test_tax_check.py tests/integration/test_report_details.py tests/integration/test_report_template.py tests/integration/test_report_versions.py tests/integration/test_report_evidence.py -q --maxfail=1
+
+  # 库存、资产、业务审计及 MCP 写入回归。
+  accounting_audit:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: |
+            backend/requirements.txt
+            tests/requirements-isolation.txt
+      - name: 安装后端测试依赖
+        run: python -m pip install -r tests/requirements-isolation.txt
       - name: 验证审查修正的库存真相源及缺失税额
         run: python -m pytest tests/unit/test_inventory_classification_truth.py tests/unit/test_asset_tax_input.py -q --maxfail=1
       - name: 验证旧资产显式税额及冲红金额
         run: python -m pytest tests/integration/test_review_asset_tax.py tests/integration/test_review_01_08.py -q --maxfail=1
+      - name: 验证审计修正的收款、库存回滚和日期
+        run: python -m pytest tests/integration/test_audit_business_correctness.py tests/integration/test_mcp_ai_receipt_scope.py tests/integration/test_mcp_ai_payment_funding.py -q --maxfail=1
+
+  # 逐笔收/付款、跨期凭证与历史月结的正反案例独立跑完整。
+  settlement_history:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: |
+            backend/requirements.txt
+            tests/requirements-isolation.txt
+      - name: 安装后端测试依赖
+        run: python -m pip install -r tests/requirements-isolation.txt
+      - name: 验证收付款凭证往来对象、核销与历史月结
+        run: python -m pytest tests/integration/test_cash_voucher_counterparty.py tests/integration/test_settlement_identity.py -q --maxfail=1
+
+  # 真实待办与完整虚构产品验收，不依赖其它 job 中的账库。
+  business_todos:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: |
+            backend/requirements.txt
+            tests/requirements-isolation.txt
+      - name: 安装后端测试依赖
+        run: python -m pip install -r tests/requirements-isolation.txt
+      - name: 验证真实业务待办和完整虚构案例
+        run: python -m pytest tests/integration/test_business_todos.py tests/integration/test_product_acceptance.py -q --maxfail=1
+
+  # 前端单测不需要 Python，也不需要浏览器。
+  frontend_unit:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - name: 安装前端测试依赖
+        working-directory: frontend
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci
+      - name: 验证网页连接与请求目标
+        working-directory: frontend
+        run: npm test -- tests/unit/instanceConnection.test.js tests/unit/readAllPages.test.js
+      - name: 验证待办失败、切账本与跨事项确认
+        working-directory: frontend
+        run: npm test -- tests/unit/DashboardTodo.test.js
+
+  # 原来的九个 E2E spec 保持同一自建隔离服务、串行单 worker，保留失败现场。
+  browser_e2e:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: |
+            backend/requirements.txt
+            tests/requirements-isolation.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - name: 安装后端测试依赖
+        run: python -m pip install -r tests/requirements-isolation.txt
+      - name: 安装前端测试依赖
+        working-directory: frontend
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci
+      - name: 安装测试浏览器
+        working-directory: frontend
+        run: npx playwright install chromium
       - name: 验证批量资料提取网页流程
         shell: pwsh
+        run: python scripts/run_isolated_browser_tests.py intake-extraction.spec.js intake.spec.js intake-business.spec.js tax-check.spec.js report-template.spec.js report-versions.spec.js report-evidence.spec.js business-todos.spec.js audit-business-correctness.spec.js
+      - name: 收集网页测试失败现场
+        if: ${{ failure() || cancelled() }}
+        shell: pwsh
         run: |
-          # python 非零退出不能让脚本中断，否则下面的现场拷贝不会执行
-          $PSNativeCommandUseErrorActionPreference = $false
-          python scripts/run_isolated_browser_tests.py intake-extraction.spec.js intake.spec.js intake-business.spec.js tax-check.spec.js report-template.spec.js report-versions.spec.js report-evidence.spec.js business-todos.spec.js audit-business-correctness.spec.js
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            # 隔离工作区建在 %TEMP%，随 runner 销毁；失败时先拷进工作区再交给上传步骤
-            $dest = Join-Path $env:GITHUB_WORKSPACE 'e2e-artifacts'
-            Get-ChildItem -Path $env:TEMP -Directory -Filter 'inventory-test-*' -ErrorAction SilentlyContinue | ForEach-Object {
-              $target = Join-Path $dest $_.Name
-              $results = Join-Path $_.FullName 'playwright-results'
-              if (Test-Path $results) {
-                New-Item -ItemType Directory -Force -Path $target | Out-Null
-                Copy-Item -Recurse -Force $results $target
-              }
-              $log = Join-Path $_.FullName 'backend-process.log'
-              if (Test-Path $log) {
-                New-Item -ItemType Directory -Force -Path $target | Out-Null
-                Copy-Item -Force $log $target
-              }
+          # 隔离工作区建在 %TEMP%，随 runner 销毁；失败/取消时尽力保存截图、trace 和服务日志。
+          $dest = Join-Path $env:GITHUB_WORKSPACE 'e2e-artifacts'
+          Get-ChildItem -Path $env:TEMP -Directory -Filter 'inventory-test-*' -ErrorAction SilentlyContinue | ForEach-Object {
+            $target = Join-Path $dest $_.Name
+            $results = Join-Path $_.FullName 'playwright-results'
+            if (Test-Path $results) {
+              New-Item -ItemType Directory -Force -Path $target | Out-Null
+              Copy-Item -Recurse -Force $results $target
+            }
+            $log = Join-Path $_.FullName 'backend-process.log'
+            if (Test-Path $log) {
+              New-Item -ItemType Directory -Force -Path $target | Out-Null
+              Copy-Item -Force $log $target
             }
           }
-          exit $code
       - name: 保留网页测试失败现场
-        if: failure()
+        if: ${{ failure() || cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: playwright-failure-${{ github.run_attempt }}
           path: e2e-artifacts/**
           if-no-files-found: ignore
           retention-days: 7
-      - name: 验证审计修正的收款、库存回滚和日期
-        run: python -m pytest tests/integration/test_audit_business_correctness.py tests/integration/test_mcp_ai_receipt_scope.py tests/integration/test_mcp_ai_payment_funding.py -q --maxfail=1
-      - name: 验证收付款凭证往来对象、核销与历史月结
-        run: python -m pytest tests/integration/test_cash_voucher_counterparty.py tests/integration/test_settlement_identity.py -q --maxfail=1
-      - name: 验证真实业务待办和完整虚构案例
-        run: python -m pytest tests/integration/test_business_todos.py tests/integration/test_product_acceptance.py -q --maxfail=1
-      - name: 验证待办失败、切账本与跨事项确认
-        working-directory: frontend
-        run: npm test -- tests/unit/DashboardTodo.test.js
+
+  # 原 workflow 的必需检查名称仍为 isolation；新增分组不能漏接 needs。
+  # 无论任一分组失败、跳过还是取消，聚合门都不能因默认跳过而变绿。
+  isolation:
+    name: isolation
+    if: ${{ always() }}
+    needs:
+      - bootstrap_isolation
+      - intake_reports
+      - accounting_audit
+      - settlement_history
+      - business_todos
+      - frontend_unit
+      - browser_e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 确认全部隔离测试分组通过
+        env:
+          GROUP_RESULTS: ${{ toJSON(needs) }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          expected = {
+              "bootstrap_isolation",
+              "intake_reports",
+              "accounting_audit",
+              "settlement_history",
+              "business_todos",
+              "frontend_unit",
+              "browser_e2e",
+          }
+          actual = json.loads(os.environ["GROUP_RESULTS"])
+          for job in sorted(expected | actual.keys()):
+              print(f"{job}: {actual.get(job, {}).get('result', 'missing')}")
+          if set(actual) != expected or any(
+              actual[job].get("result") != "success" for job in expected
+          ):
+              raise SystemExit("隔离测试分组未全部成功，不能通过合并门禁")
+          PY

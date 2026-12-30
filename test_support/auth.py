@@ -79,12 +79,16 @@ def ensure_test_admin(db=None, account_id=None, username=TEST_ADMIN_USERNAME,
 
 def issue_test_token(db, user):
     """给用户写一条真实 UserToken 并返回 access token 原文。"""
+    from instance_identity import get_restore_epoch
+    from ledger_identity import new_ledger_uid
     from routers.auth import ACCESS_TOKEN_TTL, REFRESH_TOKEN_TTL, _make_token_pair
 
     access_raw, access_hash, refresh_raw, refresh_hash = _make_token_pair()
     now = datetime.now()
     db.add(models.UserToken(
         user_id=user.id,
+        session_uid=new_ledger_uid(),
+        restore_epoch=get_restore_epoch(),
         access_token_hash=access_hash,
         refresh_token_hash=refresh_hash,
         access_expires_at=now + ACCESS_TOKEN_TTL,
@@ -144,3 +148,19 @@ def _ensure_membership(db, user, account_id):
         db.add(models.UserAccount(user_id=user.id, account_id=account_id,
                                   granted_by="system:test-fixture"))
         _commit(db)
+
+
+def login_test_mcp_host(client, instance_id: str) -> dict:
+    """仅独占合成测试进程，通过真实HTTP登录给同一MCP宿主提供实际凭据。"""
+    import os
+    from workspace import get_test_run_id
+
+    if not get_test_run_id():
+        raise RuntimeError("仅隔离测试工作区可签入合成MCP宿主")
+    response = client.post("/api/auth/login", json={"username": TEST_ADMIN_USERNAME,
+        "password": TEST_ADMIN_PASSWORD}, headers={"X-Instance-ID": instance_id, "X-Operator": "user"})
+    if response.status_code != 200:
+        raise AssertionError(f"隔离MCP宿主登录失败（HTTP {response.status_code}）")
+    access = response.json()["access_token"]
+    os.environ["INVENTORY_MCP_ACCESS_TOKEN"] = access
+    return {"Authorization": "Bearer " + access}

@@ -114,7 +114,18 @@
             <div class="fgh"><span class="fgt" style="background:var(--warning-light);color:var(--warning);">处置信息</span></div>
             <div class="fgb">
               <div class="ff"><span class="fl" style="min-width:80px;">处置日期</span><el-date-picker v-model="disposeForm.disposal_date" type="date" value-format="YYYY-MM-DD" style="width:100%;" /></div>
-              <div class="ff"><span class="fl" style="min-width:80px;">处置价格</span><el-input-number v-model="disposeForm.disposal_price" :min="0" :precision="2" style="width:100%;" controls-position="right" /></div>
+              <div class="ff"><span class="fl" style="min-width:80px;">实际到账金额</span><el-input-number v-model="disposeForm.disposal_price" :min="0" :precision="2" style="width:100%;" controls-position="right" /></div>
+              <template v-if="Number(disposeForm.disposal_price)>0">
+                <div class="ff"><span class="fl">实际到账银行</span>
+                  <el-select v-model="disposeForm.bank_account_id" :loading="disposeBanksLoading" placeholder="明确选择本次实际到账银行" :disabled="disposingBusy || !disposeBanksVerified" style="width:100%">
+                    <el-option v-for="bank in disposeBanks" :key="bank.id" :value="bank.id" :label="bank.bank_name+'（尾号 '+String(bank.account_number||'').slice(-4)+'）'"/>
+                  </el-select>
+                </div>
+                <el-alert v-if="!disposeBanksVerified&&!disposeBanksLoading" title="无法核实本账套银行账户，暂不能提交正价处置。" type="warning" :closable="false"/>
+                <el-alert v-if="disposeBanksVerified&&!disposeBanks.length" title="没有可用的本账套银行账户，先核实实际到账，不得虚构银行。" type="warning" :closable="false"/>
+                <el-checkbox v-model="disposeForm.received_confirmed" :disabled="disposingBusy">确认已实际到账，且本次到账尚未登记或导入为银行流水</el-checkbox>
+                <p>尚未到账、或已导入待认领的款项不得通过这里再过账；请先核对原单及实际回款。</p>
+              </template>
             </div>
           </div>
         </el-form>
@@ -123,10 +134,10 @@
         <div class="asset-dispose-effect">
           <p><strong>确认处置：</strong>更新资产状态并生成处置凭证。</p>
           <p>请核对实际处置日期和价格。没有发生，请取消。</p>
-          <p>此处不选择银行账户，不能核对某个账户是否到账。</p>
+          <p>零价报废不生成银行收款；正价处置仅处理尚未登记的真实到账，不适用预计售价或待收款。不能借通用凭证冲红代替原资产操作。</p>
         </div>
-        <el-button @click="disposeDialogVisible=false">取消</el-button>
-        <el-button type="warning" @click="confirmDispose">确认处置</el-button>
+        <el-button :disabled="disposingBusy" @click="disposeDialogVisible=false">取消</el-button>
+        <el-button type="warning" :disabled="!disposeReady" :loading="disposingBusy" @click="confirmDispose">确认处置</el-button>
       </template>
     </el-dialog>
   </div>
@@ -134,11 +145,14 @@
 
 <script setup>
 import FlowGuidance from './FlowGuidance.vue'
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import fixedAssetsApi from '../api/fixedAssets'
+import bankAccountsApi from '../api/bankAccounts'
+import bankTransactionsApi from '../api/bankTransactions'
+import financeApi from '../api/finance'
 import { formatMoney } from '../utils/format'
 import AccountingTip from './AccountingTip.vue'
 import FilterBar from './FilterBar.vue'
@@ -148,6 +162,7 @@ import { httpReadResource } from '../composables/readAdapters'
 import { decodePage } from '../composables/readResource'
 import { useEnumsStore } from '../stores/enums'
 import { useAccountStore } from '../stores/account'
+import { useAuthStore } from '../stores/auth'
 import { handleError } from '../api/index'
 import { today, currentMonth } from '../utils/date'
 
@@ -171,7 +186,23 @@ const depreciatePeriod = ref(routePeriod || currentMonth())
 const depreciating = ref(false)
 const disposeDialogVisible = ref(false)
 const disposingAsset = ref(null)
-const disposeForm = ref({ disposal_price: 0, disposal_date: today() })
+const disposeForm = ref({ disposal_price: null, disposal_date: '',bank_account_id:null,received_confirmed:false })
+const disposeBanks=ref([]),disposeBanksVerified=ref(false),disposeBanksLoading=ref(false),disposingBusy=ref(false)
+const disposeAuth=useAuthStore()
+let disposeAlive=true,disposeScope=null
+onUnmounted(()=>{disposeAlive=false})
+const disposeKey=()=>JSON.stringify([accountStore.currentAccountId,accountStore.currentLedgerUid,accountStore.currentLedgerRevision,accountStore.currentLedgerGrant,
+  accountStore.selectionRevision,accountStore.instanceId,disposeAuth.sessionRevision])
+const sameDispose=scope=>disposeAlive&&scope===disposeScope&&scope?.key===disposeKey()
+const disposeReady=computed(()=>{
+  const f=disposeForm.value, p=Number(f.disposal_price)
+  return disposeDialogVisible.value&&sameDispose(disposeScope)&&accountStore.currentLedgerWritable&&disposingAsset.value&&Boolean(f.disposal_date)
+    &&f.disposal_price!==null&&f.disposal_price!==''&&Number.isFinite(p)&&p>=0&&!disposingBusy.value
+    &&(p===0||(disposeBanksVerified.value&&disposeBanks.value.some(row=>row.id===f.bank_account_id)&&f.received_confirmed))
+})
+watch(()=>[disposeForm.value.disposal_price,disposeForm.value.bank_account_id,disposeForm.value.disposal_date],()=>{disposeForm.value.received_confirmed=false})
+watch(disposeKey,()=>{disposeDialogVisible.value=false;disposeBanks.value=[];disposeBanksVerified.value=false})
+
 
 // 固定资产列表：读取走取数资源，失败与空严格分开
 const listParams = () => (statusFilter.value ? { status: statusFilter.value } : {})
@@ -302,21 +333,78 @@ async function handleSave() {
   }
 }
 
-function showDispose(row) {
-  disposingAsset.value = row
-  disposeForm.value = { disposal_price: 0, disposal_date: today() }
-  disposeDialogVisible.value = true
+async function showDispose(row){
+  if(!accountStore.currentLedgerWritable)return
+  const scope={key:disposeKey(),binding:{_boundAccountId:accountStore.currentAccountId,_boundLedgerUid:accountStore.currentLedgerUid,
+    _boundLedgerRevision:accountStore.currentLedgerRevision,_boundLedgerGrant:accountStore.currentLedgerGrant,_boundInstanceId:accountStore.instanceId,_boundAuthSession:disposeAuth.sessionRevision}}
+  disposeScope=scope;disposingAsset.value={...row}
+  disposeForm.value={disposal_price:null,disposal_date:'',bank_account_id:null,received_confirmed:false}
+  disposeDialogVisible.value=true;disposeBanks.value=[];disposeBanksVerified.value=false;disposeBanksLoading.value=true
+  try{
+    const raw=await bankAccountsApi.getBankAccounts(scope.binding)
+    if(!sameDispose(scope))return
+    const page=decodePage(raw,{label:'处置到账银行'})
+    if(page.items.length!==page.total)throw new Error('银行账户列表未完整核实')
+    disposeBanks.value=page.items;disposeBanksVerified.value=true
+  }catch{/* 正价因缺少真实银行停在待核，零价报废不依赖银行 */}
+  finally{if(sameDispose(scope))disposeBanksLoading.value=false}
 }
 
-async function confirmDispose() {
-  try {
-    await fixedAssetsApi.disposeFixedAsset(disposingAsset.value.id, disposeForm.value.disposal_price, disposeForm.value.disposal_date)
-    ElMessage.success('资产已处置')
-    disposeDialogVisible.value = false
-    loadData()
-  } catch (e) {
-    handleError(e, { defaultMsg: '处置固定资产失败，请检查该资产是否已处置' })
+async function readPages(scope,read){
+  const seen=new Set(),rows=[]
+  let total=null
+  for(let page=1;page<=100;page++){
+    if(!sameDispose(scope))throw new Error('账本已切换')
+    const actual=decodePage(await read({page,page_size:1000}),{label:'处置原单读回'})
+    if(!sameDispose(scope)||!Number.isInteger(actual.total)||actual.total<0||(total!==null&&total!==actual.total))throw new Error('读回过程发生变化')
+    total=actual.total
+    for(const row of actual.items){if(!row.id||seen.has(row.id))throw new Error('列表来源不稳定');seen.add(row.id);rows.push(row)}
+    if(rows.length===total)return rows
+    if(!actual.items.length||rows.length>total)break
   }
+  throw new Error('未完整读回原单')
+}
+async function confirmDispose(){
+  const scope=disposeScope
+  if(!disposeReady.value||!sameDispose(scope))return
+  const form={...disposeForm.value},id=disposingAsset.value.id,amount=Number(form.disposal_price)
+  disposingBusy.value=true
+  try{
+    const receipt=await fixedAssetsApi.disposeFixedAsset(id,amount,form.disposal_date,amount>0?form.bank_account_id:null,scope.binding)
+    if(!sameDispose(scope))return
+    disposeDialogVisible.value=false
+    const assets=await readPages(scope,params=>fixedAssetsApi.getFixedAssets({...params,status:'报废'},scope.binding))
+    const asset=assets.find(row=>row.id===id&&String(row.account_id)===String(scope.binding._boundAccountId))
+    let valid=Boolean(asset)&&receipt?.asset_id===id&&Number.isInteger(receipt?.voucher_id)&&receipt.voucher_id>0
+      &&(amount===0?receipt.bank_transaction_id===null:Number.isInteger(receipt.bank_transaction_id)&&receipt.bank_transaction_id>0)
+    // The product receipt supplies the exact original voucher and bank row. No old
+    // message-only response, date or amount can be substituted for these identities.
+    if(valid){
+      const voucher=await financeApi.getJournalMove(receipt.voucher_id,scope.binding)
+      if(!sameDispose(scope))return
+      valid=voucher?.id===receipt.voucher_id&&voucher.source_model==='fixed_asset_disposal'&&voucher.source_id===id
+        &&voucher.state==='posted'&&voucher.is_reversal!==true&&String(voucher.date).slice(0,10)===form.disposal_date
+    }
+    if(amount>0){
+      const rows=await readPages(scope,params=>bankTransactionsApi.getBankTransactions(form.bank_account_id,params,scope.binding))
+      const matches=rows.filter(row=>String(row.account_id)===String(scope.binding._boundAccountId)&&row.related_entity_type==='fixed_asset_disposal'
+        &&row.related_entity_id===id&&row.bank_account_id===form.bank_account_id&&row.transaction_type==='inflow'
+        &&row.is_reversed===false)
+      valid=valid&&matches.length===1&&matches[0].id===receipt.bank_transaction_id&&matches[0].source_authority?.voucher_id===receipt.voucher_id&&Math.round(Number(matches[0].amount)*100)===Math.round(amount*100)
+        &&String(matches[0].transaction_date).slice(0,10)===form.disposal_date
+    }
+    if(!sameDispose(scope))return
+    await loadData()
+    if(!sameDispose(scope))return
+    if(valid)ElMessage.success(amount>0?'已核实资产处置状态与本次银行流水':'已核实资产零价报废状态')
+    else ElMessage.warning('处置提交已返回，实际资产/银行原单仍待核对，不要重复登记。')
+  }catch(e){
+    if(sameDispose(scope)){
+      disposeDialogVisible.value=false
+      handleError(e,{defaultMsg:'处置结果尚未核实，请重新读取资产、银行原单，勿重复登记'})
+      await loadData()
+    }
+  }finally{if(disposeAlive)disposingBusy.value=false}
 }
 
 async function handleDepreciate(row) {

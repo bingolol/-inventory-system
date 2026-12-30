@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import contextvars
+from contextlib import nullcontext
 import json
 import time
 import uuid
@@ -209,6 +210,9 @@ _DETAIL_TARGETS = {
     "DeletePersonalTransaction": ("tx_id", "PersonalTransaction",
                                   ("category", "amount_l1", "date_l1", "description")),
     "DeleteBankAccount": ("bank_account_id", "BankAccount", ("bank_name",)),
+    "ConvertTaxPaymentRegistration": ("registration_id", "TaxPaymentRegistration",
+        ("tax_type", "tax_period", "amount_l1", "tax_office_query_date_l1",
+         "personal_payment_date_l1", "payer_name_l1", "declaration_id")),
     "DeleteInvoiceIntake": ("intake_id", "InvoiceIntake",
                             ("invoice_no", "counterparty_name", "original_filename")),
 }
@@ -223,6 +227,10 @@ _TEXT_LABELS = {
     ("payment_type", "salary"): "工资",
     ("payment_type", "tax"): "缴税",
     ("receipt_type", "sale"): "销售收款",
+    ("tax_type", "vat"): "增值税",
+    ("tax_type", "surcharge"): "附加税",
+    ("tax_type", "income_tax"): "企业所得税",
+    ("tax_type", "iit"): "个人所得税",
 }
 _DESCRIPTION_LIMIT = 30
 
@@ -231,27 +239,37 @@ def _cell(column: str, value: Any) -> str:
     if column in _MONEY_COLUMNS:
         return f"{value:,.2f} 元"
     if "date" in column and hasattr(value, "date"):
-        return value.date().isoformat()
+        value = value.date()
     text = _TEXT_LABELS.get((column, str(value)), str(value))
-    return text if len(text) <= _DESCRIPTION_LIMIT else text[:_DESCRIPTION_LIMIT] + "…"
+    text = text if len(text) <= _DESCRIPTION_LIMIT else text[:_DESCRIPTION_LIMIT] + "…"
+    labels = {"tax_office_query_date_l1": "税局缴款日 ", "personal_payment_date_l1": "实际个人付款日 ",
+              "declaration_id": "原申报版本 #"}
+    return labels.get(column, "") + text
 
 
-def target_detail(db: Any, cmd: Any) -> str:
-    """被操作对象的名称、金额、日期；对象在当前账本查不到时返回空串。"""
-    target = _DETAIL_TARGETS.get(type(cmd).__name__)
-    if target is None:
-        return ""
-    id_field, model_name, columns = target
+def _target(db, cmd):
+    source = _DETAIL_TARGETS.get(type(cmd).__name__)
+    if source is None:
+        return None, ()
+    id_field, model_name, columns = source
     for type_field, options in _TYPE_MODELS.items():
         if model_name == "{" + type_field + "}":
             model_name = options.get(str(getattr(cmd, type_field, "")), "")
     import models
-
-    model = getattr(models, model_name, None)
+    if model_name == "TaxPaymentRegistration":
+        from models_finance import TaxPaymentRegistration
+        model = TaxPaymentRegistration
+    else:
+        model = getattr(models, model_name, None)
     row_id = getattr(cmd, id_field, None)
     if model is None or row_id is None:
-        return ""
-    row = db.query(model).filter(model.id == row_id, model.account_id == cmd.account_id).first()
+        return None, ()
+    return db.query(model).filter(model.id == row_id, model.account_id == cmd.account_id).first(), columns
+
+
+def target_detail(db: Any, cmd: Any) -> str:
+    """被操作对象的名称、金额、日期；对象在当前账本查不到时返回空串。"""
+    row, columns = _target(db, cmd)
     if row is None:
         return ""
     return "，".join(
@@ -260,6 +278,33 @@ def target_detail(db: Any, cmd: Any) -> str:
         for value in (getattr(row, column, None),)
         if value not in (None, "")
     )
+
+
+def confirmation_target_stamp(db, cmd) -> str | None:
+    """高风险批准绑定原登记或原结算事实；不回传证据正文。"""
+    if type(cmd).__name__ in {"ApplyReceiptReconciliation", "RevertReceiptReconciliation"}:
+        from commands.receivable_reconciliation_commands import actual_confirmation_stamp
+        return actual_confirmation_stamp(db, cmd)
+    if type(cmd).__name__ == "ReopenPeriod" or (type(cmd).__name__=="MonthEndClose" and cmd.force):
+        from hashlib import sha256
+        from services.accounting_periods import prepare_reopen_targets
+        ledger,row,moves=prepare_reopen_targets(db,cmd.account_id,cmd.period,include_monthly_exemption=type(cmd).__name__=="ReopenPeriod")
+        actual={"ledger_id":ledger.id,"period":cmd.period,"period_id":row.id if row else None,
+                "period_state":row.state if row else None,"cost_closed":row.cost_closed if row else None,
+                "profit_closed":row.profit_closed if row else None,
+                "source_vouchers":sorted((m.id,m.date_l1.isoformat(),m.source_type,m.source_id) for m in moves)}
+        return sha256(json.dumps(actual,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    if type(cmd).__name__ != "ConvertTaxPaymentRegistration":
+        return None
+    from hashlib import sha256
+
+    row, columns = _target(db, cmd)
+    if row is None:
+        return None
+    fields = (*columns, "source_evidence", "declared_source_evidence", "verification_status",
+              "date_relation_note", "status")
+    facts = {name: _plain(getattr(row, name, None)) for name in fields}
+    return sha256(json.dumps(facts, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def pending_summary(cmd: Any, db: Any, declaration: ConfirmationDecl) -> str:
@@ -295,6 +340,9 @@ class PendingCommand:
     account_id: Optional[int] = None
     operator: str = ""
     approved_at: float = 0.0
+    approver_user_id: int | None = None
+    approver_session_uid: str | None = None
+    approver_membership_generation: str | None = None
 
     @property
     def approved(self) -> bool:
@@ -358,6 +406,78 @@ def _plain(value: Any) -> Any:
     raise TypeError(f"待确认参数里有无法序列化的值：{type(value).__name__}")
 
 
+def _card_session_is_live(connection, *, account_id, epoch, user_id, session_uid, generation,
+                          kind="browser", workspace_id=None) -> bool:
+    from datetime import datetime
+    from ledger_authority import _membership_generation_sql, valid_membership_generation
+    from ledger_identity import valid_ledger_uid
+
+    if type(user_id) is not int or not valid_ledger_uid(session_uid) or not valid_membership_generation(generation):
+        return False
+    if kind == "mcp_device":
+        from ledger_authority import active_mcp_device_principal
+        live = active_mcp_device_principal(lambda sql, args: connection.exec_driver_sql(sql, args).fetchone(),
+            workspace_id=workspace_id, restore_epoch=epoch, now=datetime.now().isoformat(sep=" "), pairing_id=session_uid)
+        return (live is not None and live[0] == user_id and live[7] == account_id
+                and live[4] == generation and live[5] == "read_write")
+    if kind != "browser":
+        return False
+    return connection.exec_driver_sql(
+        "SELECT 1 FROM user_tokens t JOIN users u ON u.id=t.user_id "
+        "WHERE t.session_uid=? AND t.restore_epoch=? AND t.user_id=? "
+        "AND t.access_expires_at>? AND u.is_active=1 AND u.must_change_password=0 "
+        "AND " + _membership_generation_sql("?") + "=?",
+        (session_uid, epoch, user_id, datetime.now().isoformat(sep=" "), account_id, generation),
+    ).first() is not None
+
+
+def scoped_card_is_live(connection, record: PendingCommand, scope, *, requestor_only=False) -> bool:
+    """在同一授权连接核对发起者、批准者、账套代际与恢复批次。"""
+    if (record is None or record.account_id != scope.account_id
+            or record.payload.get("_ledger_uid") != scope.ledger_uid
+            or record.payload.get("_restore_epoch") != scope.restore_epoch
+            or record.payload.get("_lifecycle_revision") != scope.lifecycle_revision):
+        return False
+    user_id = record.payload.get("_requestor_user_id")
+    session_uid = record.payload.get("_requestor_session_uid")
+    if requestor_only and (user_id, session_uid) != (scope.authenticated_user_id, scope.session_uid):
+        return False
+    kind = record.payload.get("_requestor_session_kind", "browser")
+    generation = record.payload.get("_requestor_membership_generation")
+    if requestor_only and (kind, generation) != (scope.session_kind, scope.membership_generation):
+        return False
+    if not _card_session_is_live(connection, account_id=scope.account_id,
+            epoch=scope.restore_epoch, user_id=user_id, session_uid=session_uid, generation=generation,
+            kind=kind, workspace_id=scope.workspace_id):
+        return False
+    return not record.approved or _card_session_is_live(connection, account_id=scope.account_id,
+        epoch=scope.restore_epoch, user_id=record.approver_user_id, session_uid=record.approver_session_uid,
+        generation=record.approver_membership_generation)
+
+
+def require_live_approval(connection, record: PendingCommand) -> None:
+    """消费之前在实际连接核验当前账套授权、原发起者与批准者。"""
+    from errors import BusinessError, ErrorCode
+    from ledger_authority import authorize_ledger_on_connection, current_ledger_authority
+
+    caller = current_ledger_authority()
+    if caller is None or not record.approved:
+        raise BusinessError(code=ErrorCode.CONFIRMATION_CARD_MISMATCH)
+    scope = authorize_ledger_on_connection(
+        lambda sql, parameters: connection.exec_driver_sql(sql, parameters).fetchone(),
+        account_id=caller.account_id, authority=caller, write=True)
+    if not scoped_card_is_live(connection, record, scope, requestor_only=True):
+        raise BusinessError(code=ErrorCode.CONFIRMATION_CARD_MISMATCH)
+
+
+def _object_payload(raw) -> dict:
+    try:
+        value = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 class PendingCommandStore:
     """待确认命令的存储：与 HTTP 确认闸共用同一张表，用 kind 区分形状。
 
@@ -376,35 +496,17 @@ class PendingCommandStore:
         self._table_db: Optional[str] = None
 
     def _ensure_table(self) -> None:
-        from middleware.confirm_middleware import _bypass_write_guard
-        from sqlalchemy import text
+        # 表由启动前迁移建立；任何查询入口均不能隐式修改库结构。
+        from sqlalchemy import inspect
+        from errors import BusinessError, ErrorCode
 
-        db_key = self._current_db_key()
-        if self._table_db == db_key:
+        if self._table_db == self._current_db_key():
             return
-        with _bypass_write_guard(), self._engine_connect() as conn:
-            conn.execute(text(
-                "CREATE TABLE IF NOT EXISTS " + self.TABLE + " ("
-                "  token VARCHAR(32) PRIMARY KEY,"
-                "  command_name VARCHAR(120) NOT NULL,"
-                "  summary VARCHAR(500) NOT NULL DEFAULT '',"
-                "  payload TEXT,"
-                "  account_id INTEGER,"
-                "  operator VARCHAR(100),"
-                "  created_at REAL NOT NULL,"
-                "  approved_at REAL NOT NULL DEFAULT 0"
-                ")"
-            ))
-            # 老库已有该表时上面的 IF NOT EXISTS 是空操作，列不会补上；
-            # 按列存在性补一次，避免「升级后写 approved_at 报 no such column」。
-            columns = {row[1] for row in conn.execute(
-                text("PRAGMA table_info(" + self.TABLE + ")")).fetchall()}
-            if "approved_at" not in columns:
-                conn.execute(text(
-                    "ALTER TABLE " + self.TABLE +
-                    " ADD COLUMN approved_at REAL NOT NULL DEFAULT 0"))
-            conn.commit()
-        self._table_db = db_key
+        with self._engine_connect() as conn:
+            inspector = inspect(conn)
+            if not inspector.has_table(self.TABLE):
+                raise BusinessError(code=ErrorCode.INTERNAL_ERROR, message="待确认存储尚未通过迁移验证")
+        self._table_db = self._current_db_key()
 
     @staticmethod
     def _current_db_key() -> str:
@@ -482,19 +584,36 @@ class PendingCommandStore:
             conn.execute(text("BEGIN IMMEDIATE"))
             now = time.time()
             rows = conn.execute(text(
-                "SELECT token, summary, payload, created_at, approved_at, operator FROM " + self.TABLE
+                "SELECT token, summary, payload, created_at, approved_at, operator, "
+                "approver_user_id, approver_session_uid, approver_membership_generation FROM " + self.TABLE
                 + " WHERE command_name = :name AND account_id = :account_id AND created_at >= :cutoff"
+                " AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$._ledger_uid') END = :ledger_uid"
+                " AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$._restore_epoch') END = :epoch"
+                " AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$._lifecycle_revision') END = :revision"
                 " ORDER BY (approved_at > 0) DESC, created_at ASC, token ASC"
             ), {"name": candidate.command_name, "account_id": candidate.account_id,
-                "cutoff": now - TOKEN_TTL}).fetchall()
+                "ledger_uid": candidate.payload.get("_ledger_uid"), "cutoff": now - TOKEN_TTL,
+                "epoch": candidate.payload.get("_restore_epoch"),
+                "revision": candidate.payload.get("_lifecycle_revision")}).fetchall()
 
             exact = []
             conflicts = set()
-            for token, summary, raw, created, approved, operator in rows:
+            for token, summary, raw, created, approved, operator, approver_id, approver_session, approver_generation in rows:
                 try:
                     snapshot = json.loads(raw) if raw else None
                 except (TypeError, ValueError):
                     snapshot = None
+                from ledger_authority import current_ledger_authority
+                caller = current_ledger_authority()
+                if caller is None or not isinstance(snapshot, dict) or not _card_session_is_live(
+                    conn, account_id=candidate.account_id, epoch=caller.restore_epoch,
+                    user_id=snapshot.get("_requestor_user_id"), session_uid=snapshot.get("_requestor_session_uid"),
+                    generation=snapshot.get("_requestor_membership_generation"),
+                    kind=snapshot.get("_requestor_session_kind", "browser"), workspace_id=caller.workspace_id
+                ) or (approved and not _card_session_is_live(conn, account_id=candidate.account_id,
+                    epoch=caller.restore_epoch, user_id=approver_id, session_uid=approver_session,
+                    generation=approver_generation)):
+                    continue
                 stored_key = self._scoped_key(snapshot)
                 if stored_key is None:
                     conflicts.add("unknown")
@@ -507,7 +626,9 @@ class PendingCommandStore:
                 exact.append(PendingCommand(token=token, command_name=candidate.command_name,
                                             summary=summary, payload=snapshot, created_at=created,
                                             account_id=candidate.account_id, operator=operator or "",
-                                            approved_at=approved or 0.0))
+                                            approved_at=approved or 0.0, approver_user_id=approver_id,
+                                            approver_session_uid=approver_session,
+                                            approver_membership_generation=approver_generation))
 
             matched = next((item for item in exact if item.token == presented_token), None)
             if presented_token is not None and matched is None:
@@ -524,6 +645,7 @@ class PendingCommandStore:
                 raise BusinessError(code=ErrorCode.CONFIRMATION_SUMMARY_CHANGED, data={"state": state})
 
             if matched is not None and matched.approved:
+                require_live_approval(conn, matched)
                 result = conn.execute(text(
                     "DELETE FROM " + self.TABLE + " WHERE token = :token AND command_name = :name"
                     " AND account_id = :account_id AND operator = :operator AND created_at = :created"
@@ -546,6 +668,22 @@ class PendingCommandStore:
             conn.commit()
             return candidate
 
+    def approve_verified(self, db, token: str, scope) -> bool:
+        from sqlalchemy import text
+        result = db.execute(text(
+            "UPDATE " + self.TABLE + " SET approved_at=:now,approver_user_id=:user,approver_session_uid=:session,"
+            "approver_membership_generation=:generation "
+            "WHERE token=:token AND account_id=:account AND approved_at<=0 AND created_at>=:cutoff "
+            "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$._ledger_uid') END=:uid "
+            "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$._restore_epoch') END=:epoch "
+            "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$._lifecycle_revision') END=:revision "
+            "AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$._requestor_session_uid') END IS NOT NULL"
+        ), {"now": time.time(), "cutoff": time.time() - TOKEN_TTL, "token": token,
+            "account": scope.account_id, "uid": scope.ledger_uid, "epoch": scope.restore_epoch,
+            "user": scope.authenticated_user_id, "session": scope.session_uid,
+            "generation": scope.membership_generation, "revision": scope.lifecycle_revision})
+        return result.rowcount == 1
+
     def approve(self, token: str) -> bool:
         """标记「用户已在前端点过确认」；返回是否命中一条未过期的待确认记录。
 
@@ -564,30 +702,31 @@ class PendingCommandStore:
             conn.commit()
             return result.rowcount > 0
 
-    def get(self, token: str) -> Optional[PendingCommand]:
+    def get(self, token: str, *, connection=None) -> Optional[PendingCommand]:
         from sqlalchemy import text
 
-        self._ensure_table()
-        with self._engine_connect() as conn:
+        if connection is None:
+            self._ensure_table()
+        with (self._engine_connect() if connection is None else nullcontext(connection)) as conn:
             row = conn.execute(text(
                 "SELECT command_name, summary, payload, account_id, operator, "
-                "       created_at, approved_at "
+                "       created_at, approved_at, approver_user_id, approver_session_uid, approver_membership_generation "
                 "FROM " + self.TABLE + " WHERE token = :t"
             ), {"t": token}).fetchone()
         if row is None:
             return None
         if time.time() - row[5] > TOKEN_TTL:
-            self.remove(token)
             return None
         return PendingCommand(
             token=token,
             command_name=row[0],
             summary=row[1],
-            payload=json.loads(row[2]) if row[2] else {},
+            payload=_object_payload(row[2]),
             created_at=row[5],
             account_id=row[3],
             operator=row[4] or "",
             approved_at=row[6] or 0.0,
+            approver_user_id=row[7], approver_session_uid=row[8], approver_membership_generation=row[9],
         )
 
     def remove(self, token: str) -> None:
@@ -612,36 +751,39 @@ class PendingCommandStore:
             ), {"now": time.time(), "ttl": TOKEN_TTL})
             conn.commit()
 
-    def list_pending(self) -> list[dict]:
+    def list_pending(self, *, connection=None, scope=None, requestor_only=False) -> list[dict]:
         from sqlalchemy import text
 
-        self._ensure_table()
-        self.purge_expired()
+        if connection is None:
+            self._ensure_table()
         now = time.time()
-        with self._engine_connect() as conn:
+        with (self._engine_connect() if connection is None else nullcontext(connection)) as conn:
             rows = conn.execute(text(
-                "SELECT token, command_name, summary, account_id, operator, "
-                "       created_at, approved_at "
-                "FROM " + self.TABLE + " ORDER BY created_at DESC"
-            )).fetchall()
-        return [
-            {
-                "token": row[0],
-                # 与 HTTP 形状的清单字段对齐：前端对话框只认 confirm_token，
-                # 两种形状都给出同名字段，前端不必按形状分叉取键。
-                "confirm_token": row[0],
-                "kind": "command",
-                "command_name": row[1],
-                "summary": row[2],
-                "account_id": row[3],
-                "operator": row[4],
-                "created_at": row[5],
-                "expires_at": row[5] + TOKEN_TTL,
-                "approved": bool(row[6]),
-            }
-            for row in rows
-            if now - row[5] <= TOKEN_TTL
-        ]
+                "SELECT token, command_name, summary, account_id, operator, created_at, "
+                "approved_at, payload, approver_user_id, approver_session_uid, approver_membership_generation "
+                "FROM " + self.TABLE + " WHERE created_at>=:cutoff "
+                "AND (:aid IS NULL OR (account_id=:aid AND "
+                "CASE WHEN json_valid(payload) THEN json_extract(payload, '$._ledger_uid') END=:uid AND "
+                "CASE WHEN json_valid(payload) THEN json_extract(payload, '$._restore_epoch') END=:epoch AND "
+                "CASE WHEN json_valid(payload) THEN json_extract(payload, '$._lifecycle_revision') END=:revision)) "
+                "ORDER BY created_at DESC"
+            ), {"cutoff": now - TOKEN_TTL, "aid": scope.account_id if scope else None,
+                "uid": scope.ledger_uid if scope else None, "epoch": scope.restore_epoch if scope else None,
+                "revision": scope.lifecycle_revision if scope else None}).fetchall()
+            result = []
+            for token, name, summary, aid, operator, created, approved, raw, approver_id, approver_session, approver_generation in rows:
+                instance = PendingCommand(token=token, command_name=name, summary=summary, account_id=aid,
+                    operator=operator or "", created_at=created, approved_at=approved or 0,
+                    payload=_object_payload(raw), approver_user_id=approver_id, approver_session_uid=approver_session,
+                    approver_membership_generation=approver_generation)
+                if scope is not None and not scoped_card_is_live(
+                        conn, instance, scope, requestor_only=requestor_only):
+                    continue
+                result.append({"token": token, "confirm_token": token, "kind": "command",
+                    "command_name": name, "summary": summary, "account_id": aid, "operator": operator,
+                    "created_at": created, "expires_at": created + TOKEN_TTL, "approved": bool(approved),
+                    "ledger_uid": instance.payload.get("_ledger_uid")})
+            return result
 
 
 pending_command_store = PendingCommandStore()

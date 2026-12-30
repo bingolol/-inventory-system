@@ -179,6 +179,8 @@ class InvoiceItemCreate(BaseModel):
 
 
 class InvoiceCreate(InvoiceBase):
+    partner_id: Optional[int] = Field(None,gt=0)
+    business_date: Optional[date] = None
     # 创建发票时金额可正可负；红字发票由用户独立录入，也走此 schema
     amount_without_tax: Decimal = Field(..., max_digits=12, decimal_places=2)
     tax_amount: Decimal = Field(..., max_digits=12, decimal_places=2)
@@ -360,7 +362,8 @@ class InvoiceQuickCreate(BaseModel):
         description="进项发票必填：link_existing=关联已有采购单, auto_create=自动生成采购单")
     payment_method: Optional[str] = Field(None, pattern=PAYMENT_METHOD_PATTERN,
         description="进项发票自动生成采购单的付款方式：company=公司采购(贷2202), private_advance=个人垫付(贷2241)。默认 company")
-    business_date: Optional[date] = Field(None, description="实际采购日期；个人垫付采购必须明确提供")
+    business_date: Optional[date] = Field(None, description="明确实际购销业务日期")
+    partner_id: Optional[int] = Field(None,gt=0,description="自动建单真实同账客户/供应商ID")
     advancer_name: Optional[str] = Field(None, max_length=100, description="实际垫付人；个人垫付采购必填")
     advance_date: Optional[date] = Field(None, description="个人实际垫付日期；个人垫付采购必填")
     purpose: Optional[str] = Field(None,

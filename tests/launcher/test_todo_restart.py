@@ -20,7 +20,7 @@ headers = {'X-Instance-ID': identity['instance_id'], 'X-Operator': 'user'}
         first = '''
 import database
 from tests.factories import ensure_default_account
-from test_support.auth import ensure_test_admin, test_auth_headers
+from test_support.auth import ensure_test_admin, login_test_mcp_host
 database.set_maintenance_mode(True)
 database.Base.metadata.create_all(database.get_engine())
 try:
@@ -30,8 +30,9 @@ try:
     db.close()
 finally:
     database.set_maintenance_mode(False)
-headers['X-Account-ID'] = '1'
-headers.update(test_auth_headers())
+headers.update(login_test_mcp_host(client, identity['instance_id']))
+book = tools.get_connection_context({})['accounts'][0]
+headers.update({'X-Account-ID': str(book['id']), 'X-Ledger-UID': book['ledger_uid']})
 assert client.post('/api/intakes/upload', files={'file': ('虚构重启.pdf', b'%PDF-fictional-todo-restart', 'application/pdf')}, headers=headers).status_code == 200
 task = client.get('/api/business-todos?as_of=2026-10-24', headers=headers).json()['items'][0]
 result = client.post('/api/business-todos/decision', json={'key': task['key'], 'as_of': '2026-10-24',
@@ -39,20 +40,18 @@ result = client.post('/api/business-todos/decision', json={'key': task['key'], '
 assert result.status_code == 200, result.text
 '''
         second = '''
-from test_support.auth import test_auth_headers
+from test_support.auth import login_test_mcp_host
+# 第二个独立进程必须以原合成身份真实重新登录，再从工作区重新选账。
+headers.update(login_test_mcp_host(client, identity['instance_id']))
 context = tools.get_connection_context({})
-aid = context['accounts'][0]['id']
-headers['X-Account-ID'] = str(aid)
-headers.update(test_auth_headers())
-tools.set_current_account({'account_id': aid, 'instance_id': identity['instance_id']})
+book = context['accounts'][0]
+aid = book['id']
+headers.update({'X-Account-ID': str(aid), 'X-Ledger-UID': book['ledger_uid']})
+tools.set_current_account({'account_id': aid, 'instance_id': identity['instance_id'], 'ledger_uid': book['ledger_uid']})
 web = client.get('/api/business-todos?as_of=2026-10-24', headers=headers).json()
 assert tools.TOOL_HANDLERS['get_business_todos']({'as_of': '2026-10-24'}) == web
 assert web['items'][0]['status'] == 'deferred'
 assert web['items'][0]['decision']['reason'] == '虚构用户决定重启后仍保留'
-# 重启后登录仍然可用：用第一个进程建的测试管理员口令重新签发令牌
-login = client.post('/api/auth/login', json={'username': 'test-admin', 'password': 'test-admin-pass-1'}, headers=headers)
-assert login.status_code == 200, login.text
-headers['Authorization'] = 'Bearer ' + login.json()['access_token']
 assert tools.TOOL_HANDLERS['list_journal_entries']({})['entries'] == []
 '''
         with OwnedTestWorkspace() as runtime:

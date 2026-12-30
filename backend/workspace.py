@@ -80,9 +80,14 @@ def get_internal_dir() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def workspace_db_path(root) -> str:
+    """已选择的工作区内唯一业务库路径。离线副本验证亦复用此名称。"""
+    return os.path.join(root, 'inventory.db')
+
+
 def get_db_path() -> str:
     """数据库文件路径"""
-    return os.path.join(get_workspace_root(), 'inventory.db')
+    return workspace_db_path(get_workspace_root())
 
 
 def get_uploads_dir() -> str:
@@ -172,7 +177,20 @@ def ensure_workspace():
         template_db = get_db_template_path()
         if os.path.exists(template_db):
             import shutil
-            shutil.copy2(template_db, db_path)
+            from uuid import uuid4
+            from workspace_seal import (
+                finalize_offline_activation, prepare_offline_activation, seal_offline_copy,
+            )
+
+            root = Path(get_workspace_root()).resolve()
+            stage = root / (".first-install-" + uuid4().hex + ".sqlite3")
+            # 文件不存在且来自安装包空模板，才是首启。已有库从不在启动中补封印。
+            plan = prepare_offline_activation(
+                root, expected_current_epoch=None, source_epoch=None, initialize=True)
+            shutil.copy2(template_db, stage)
+            seal_offline_copy(root, stage, plan)
+            os.replace(stage, db_path)
+            finalize_offline_activation(root, plan)
             logger.info(f"数据库已从模板创建: {db_path}")
         else:
             # 没有模板不能静默跳过：后面的结构比对会在空库上报缺表，

@@ -10,6 +10,8 @@ OrderIntake 的「必须由发票驱动」防线不动：本命令显式传 allo
 与发票路径互斥；直接 CreateOrder / POST /api/purchases 仍被拒。
 """
 
+import hashlib
+import json
 import logging
 from utils.dataclass_compat import dataclass
 from decimal import Decimal
@@ -18,7 +20,7 @@ from typing import Any, List, Optional
 import models
 from commands import idempotency
 from commands.base import Command, CommandHandler, register
-from commands.contract import CommandContract, IdempotencyDecl
+from commands.contract import AuditRecord, CommandContract, IdempotencyDecl,ValidationCheck
 from crud.base import log_op
 from crud.products import get_product
 from domain.purchase_purpose import resolve_inventory_account_code
@@ -28,9 +30,14 @@ from uow import commit_audit_side_record
 from lineage import reads
 from operation_result import EntityType, OperationResult, OperationType
 from schemas.order import NoInvoicePurchaseCreate
+from services.no_invoice_receipt_status import (
+    REQUEST_KINDS, REQUEST_OPERATION, current_order_state, make_original_receipt,
+    original_request_history, read_original_receipt,
+)
 from utils.price import line_amount_from
 
 from ._lifecycle import OrderLifecycle
+from ._impact import NO_INVOICE_PURCHASE_IMPACT
 
 
 logger = logging.getLogger("inventory")
@@ -102,7 +109,51 @@ def _build_items(db: Any, account_id: int, rows) -> List[dict]:
     return items
 
 
-def _order_payload(order: models.PurchaseOrder, *, replay: bool) -> dict:
+def _purchase_fingerprint(data: NoInvoicePurchaseCreate) -> str:
+    facts = {
+        "supplier_id": data.supplier_id, "business_date": data.business_date.isoformat(),
+        "payment_status": data.payment_status, "payment_method": data.payment_method,
+        "purpose": data.purpose, "notes": data.notes,
+        "evidence": (data.evidence or "").strip() or None,
+        "items": sorted((row.product_id, row.quantity, format(row.unit_price.normalize(), "f"))
+                        for row in data.items),
+    }
+    if data.payment_method==PaymentMethod.PRIVATE_ADVANCE:
+        facts["advancer_name"]=(data.advancer_name or "").strip() or None
+        facts["advance_date"]=data.advance_date.isoformat() if data.advance_date else None
+    return hashlib.sha256(json.dumps(facts, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode()).hexdigest()
+
+
+def _record_original_request(cmd, _db, result):
+    if result["data"]["idempotent_replay"]:
+        return ()
+    kind = EntityType.PURCHASE_ORDER.value
+    return (AuditRecord(
+        operation=REQUEST_OPERATION, entity_type=kind, entity_id=result["entity_id"],
+        detail="记录无票采购原请求摘要及成功回执",
+        business_source={"model": kind, "kind": REQUEST_KINDS[kind],
+                         "fingerprint": _purchase_fingerprint(cmd.data),
+                         "original_receipt": result["data"]["original_receipt"]},
+    ),)
+
+
+def _order_payload(db, order: models.PurchaseOrder, *, replay: bool) -> dict:
+    kind = EntityType.PURCHASE_ORDER.value
+    original = read_original_receipt(db, order, kind) if replay else make_original_receipt(order, kind)
+    advance_state=None
+    if order.payment_method==PaymentMethod.PRIVATE_ADVANCE:
+        rows=db.query(models.PersonalAdvance).filter_by(account_id=order.account_id,settled_entity_type=kind,settled_entity_id=order.id).all()
+        if len(rows)!=1:
+            raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"personal_advance","field_label":"原实际个人垫付明细（旧缺证待核）"})
+        pa=rows[0];amount=pa.amount_l2 if pa.amount_l2 is not None else pa.amount_l1
+        advance_state={"advance_id":pa.id,"advancer_name":pa.advancer_name,"advance_date":pa.advance_date_l1.date().isoformat(),
+                         "amount":format(amount,"f"),"repayment_status":pa.repayment_status,"is_reversed":bool(pa.is_reversed)}
+        if not replay:
+            original["personal_advance"]={k:advance_state[k] for k in ("advance_id","advancer_name","advance_date","amount")}
+        elif original is None or original.get("personal_advance")!={k:advance_state[k] for k in ("advance_id","advancer_name","advance_date","amount")}:
+            raise BusinessError(ErrorCode.TRUTH_SOURCE_FIELD_MISSING,data={"field":"original_personal_advance_receipt",
+                "field_label":"原个人垫付首次成功回执，旧缺证仅待核不重录"})
     return {
         "purchase_id": order.id,
         "order_no": order.order_no,
@@ -114,6 +165,8 @@ def _order_payload(order: models.PurchaseOrder, *, replay: bool) -> dict:
         "total_price": order.total_price_l1,
         "tax_amount": order.tax_amount_l1,
         "idempotent_replay": replay,
+        "original_receipt": original,
+        "current": {**current_order_state(db, order, kind),"personal_advance":advance_state},
     }
 
 
@@ -139,6 +192,26 @@ def _require_separate_company_payment(data: NoInvoicePurchaseCreate) -> None:
         )
 
 
+def validate_no_invoice_purchase(cmd,db):
+    from policy.business_date import as_business_date,require_business_date_reached
+    data=cmd.data
+    _normalize_idempotency_key(data.idempotency_key)
+    _require_separate_company_payment(data)
+    _require_supplier(db,cmd.account_id,data.supplier_id)
+    purpose=resolve_inventory_account_code(data.purpose)
+    items=_build_items(db,cmd.account_id,data.items)
+    OrderLifecycle._purchase_intake.validate_lines(db,cmd.account_id,items,purpose)
+    if data.payment_method==PaymentMethod.PRIVATE_ADVANCE:
+        if not (data.advancer_name or "").strip() or data.advance_date is None or data.payment_status!=PaymentStatus.PAID:
+            raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"实际个人全额垫付须明确垫付人、实际垫付日且供应商已付清；公司欠垫付人另由明细偿还，不猜姓名或日期"})
+        if as_business_date(data.advance_date)<as_business_date(data.business_date):
+            raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"实际垫付日不能早于采购日；预付款须走其正式事实"})
+        require_business_date_reached(data.business_date);require_business_date_reached(data.advance_date)
+    elif data.advancer_name is not None or data.advance_date is not None:
+        raise BusinessError(ErrorCode.VALIDATION_ERROR,data={"details":"公司采购挂应付不能同时声明未关联的个人垫付事实"})
+    return purpose,items
+
+
 @dataclass(kw_only=True)
 class CreateNoInvoicePurchase(Command):
     business_date_field = "data.business_date"
@@ -146,15 +219,14 @@ class CreateNoInvoicePurchase(Command):
     data: NoInvoicePurchaseCreate = None
 
     contract = CommandContract(
-        validation_waiver=(
-            "无票采购校验（供应商存在、商品实物且在册、数量为正、用途与付款方式合法）"
-            "在 handler 里依赖已加载的供应商与商品，且在写库前一次完成。"),
+        validation=(ValidationCheck("真实供应商、商品、用途、日期和实际个人垫付事实",validate_no_invoice_purchase),),
         idempotency=IdempotencyDecl(
             key="data.idempotency_key",
             source="无票采购输入契约的 idempotency_key（必填）：同账本同键命中已有"
                    "采购单即重放，不重复入库与过账"),
-        audit_waiver=(
-            "本批只立契约与幂等；采购单日志与幂等命中的留痕仍在 handler 与重放装配里。"),
+        audit=_record_original_request,
+        replay_audit=lambda cmd, db, result: _audit_replay(cmd, db, result),
+        impact=NO_INVOICE_PURCHASE_IMPACT,
     )
 
     def preview_existing(self, db: Any):
@@ -162,7 +234,7 @@ class CreateNoInvoicePurchase(Command):
         key = _normalize_idempotency_key(self.data.idempotency_key)
         order = _matching_order(db, self, key)
         if order is not None:
-            return _order_payload(order, replay=True)
+            return _order_payload(db, order, replay=True)
         _require_separate_company_payment(self.data)
         return None
 
@@ -177,32 +249,33 @@ class CreateNoInvoicePurchase(Command):
 
 
 def _matching_order(db: Any, cmd, key: str):
-    """只比对已保存的采购事实；现付款状态会随付款变化，不能当作原始状态。"""
+    """比对不可变首次事实；旧记录缺摘要或内容不同时只拒绝重发，不猜。"""
     order = _find_existing(db, cmd.account_id, key)
     if order is None:
         return None
     data = cmd.data
-    saved = sorted((line.product_id, line.quantity_l1, line.unit_price_l1) for line in order.items)
-    requested = sorted((line.product_id, line.quantity, line.unit_price) for line in data.items)
-    if (order.source_type != OrderSourceKind.NO_INVOICE
-            or order.supplier_id != data.supplier_id
-            or order.purchase_date_l1.date() != data.business_date
-            or order.inventory_account_code_l3 != resolve_inventory_account_code(data.purpose)
-            or order.payment_method != data.payment_method
-            or (order.evidence or "").strip() != (data.evidence or "").strip()
-            or (order.notes or "") != data.notes
-            or saved != requested):
-        raise BusinessError(
-            code=ErrorCode.DUPLICATE_ENTRY,
-            data={"purchase_order_id": order.id,
-                  "details": f"与原采购单 #{order.id} 的记录不一致。本次未修改，也未新增。"
-                             "请核对原采购单的业务事实和数量、单价。"},
-            ai_instruction=(
-                "STOP_RETRYING. 用 get_purchase_order 查看本账本原单，核对供应商、日期、用途、"
-                "商品、数量及单价。改口不是另一单，不要换键重录，也不要说已更正。"
-            ),
-        )
-    return order
+    history = original_request_history(db, cmd.account_id, EntityType.PURCHASE_ORDER.value, order.id)
+    if history is not None:
+        if (order.source_type == OrderSourceKind.NO_INVOICE
+                and history.get("fingerprint") == _purchase_fingerprint(data)):
+            return order
+        raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY, data={
+            "purchase_order_id": order.id,
+            "details": "同一幂等键的原采购事实不同或无法核对；本次未新增，请核对原单"},
+                            ai_instruction="STOP_RETRYING. 用 get_purchase_order 核对原单；改口不是另一单，不要换键重录。")
+    # 没有首次原请求摘要的旧单，不用现已可变的事实倒推出旧请求，不授权重发。
+    raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY, data={
+        "purchase_order_id": order.id,
+        "details": "旧采购单缺原请求历史，不能证明为同一请求；请核对原单，不得另录"},
+                        ai_instruction="STOP_RETRYING. 请核对明确的旧原单；不要为同一笔业务换键重录。")
+
+
+def _audit_replay(cmd, db, result):
+    return (AuditRecord(
+        operation="create", entity_type=EntityType.PURCHASE_ORDER.value, entity_id=result["entity_id"],
+        detail=(f"无票采购幂等命中（键 {idempotency.normalize_key(cmd.data.idempotency_key)}）：返回原单 "
+                f"{result['data']['order_no']}，未新增订单/库存/凭证"),
+    ),)
 
 
 def _idempotent_replay(db: Any, cmd, idempotency_key: str):
@@ -210,20 +283,14 @@ def _idempotent_replay(db: Any, cmd, idempotency_key: str):
     existing = _matching_order(db, cmd, idempotency_key)
     if existing is None:
         return None
-    log_op(
-        db, cmd.account_id, "create", EntityType.PURCHASE_ORDER.value, existing.id,
-        f"无票采购幂等命中（键 {idempotency_key}）：返回原采购单 {existing.order_no}，"
-        "未新增订单/库存/凭证",
-        operator=cmd.operator,
-    )
     return OperationResult(
         operation=OperationType.CREATE,
         entity_type=EntityType.PURCHASE_ORDER,
         entity_id=existing.id,
         summary=f"无票采购单 {existing.order_no} 已存在（幂等键命中），沿用首次结果",
         ai_hint=("检测到相同 idempotency_key 的无票采购单；本次为重复提交，"
-                 "只回原单当前状态，不表示更正或付款成功；未新增订单、库存或凭证。"),
-        data=_order_payload(existing, replay=True),
+                 "原成功回执与当前原单状态分别展示，缺证先核对；未新增订单、库存或凭证。"),
+        data=_order_payload(db, existing, replay=True),
         changes={"idempotent_replay": True}, success=True).to_dict()
 
 
@@ -238,13 +305,7 @@ class CreateNoInvoicePurchaseHandler(CommandHandler):
         replay = _idempotent_replay(db, cmd, idempotency_key)
         if replay is not None:
             return replay
-        _require_separate_company_payment(data)
-
-        _require_supplier(db, cmd.account_id, data.supplier_id)
-        # 用途是用户确认的业务事实：materials→1403 原材料，resale→1405 库存商品；
-        # 不认识的用途由 resolve 直接拒绝，不默认按任何科目记账。
-        inventory_account_code = resolve_inventory_account_code(data.purpose)
-        items = _build_items(db, cmd.account_id, data.items)
+        inventory_account_code,items=validate_no_invoice_purchase(cmd,db)
 
         evidence = (data.evidence or "").strip() or None
         order = OrderLifecycle.create_purchase_order(
@@ -253,7 +314,7 @@ class CreateNoInvoicePurchaseHandler(CommandHandler):
             supplier_id=data.supplier_id,
             notes=data.notes,
             payment_method=data.payment_method,
-            payment_status=data.payment_status,
+            payment_status=PaymentStatus.UNPAID,
             inventory_account_code=inventory_account_code,
             # 无票：没有可抵扣的进项税凭证，抵扣状态是明确的事实 False，不是未知。
             input_tax_deducted=False,
@@ -263,6 +324,16 @@ class CreateNoInvoicePurchaseHandler(CommandHandler):
             idempotency_key=idempotency_key,
         )
 
+        if data.payment_method==PaymentMethod.PRIVATE_ADVANCE:
+            from commands.base import dispatch
+            from commands.personal_advance_commands import CreatePersonalAdvance
+            from schemas.personal_advance import PersonalAdvanceCreate
+            dispatch(CreatePersonalAdvance(account_id=cmd.account_id,operator=cmd.operator,
+                data=PersonalAdvanceCreate(purchase_order_id=order.id,advancer_name=data.advancer_name,
+                    advance_date=data.advance_date,amount=order.total_price_l1,debit_account_code=order.inventory_account_code_l3,
+                    description=f"无票实际采购 {order.order_no} 个人垫付")),db)
+            db.flush()
+
         return OperationResult(
             operation=OperationType.CREATE,
             entity_type=EntityType.PURCHASE_ORDER,
@@ -271,7 +342,7 @@ class CreateNoInvoicePurchaseHandler(CommandHandler):
                      f"{len(items)} 行，合计 {order.total_price_l1}"),
             ai_hint=("无票采购按实际成交金额计入存货成本，不生成发票、不产生进项税；"
                      "成本凭证为 借存货科目 / 贷应付账款或个人垫付。"),
-            data=_order_payload(order, replay=False),
+            data=_order_payload(db, order, replay=False),
             changes={"total_price": f"+{order.total_price_l1}"}, success=True).to_dict()
 
 

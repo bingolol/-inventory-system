@@ -3,6 +3,7 @@
 import sqlite3
 
 import pytest
+from test_support.ledger_binding import discovered_test_selection
 from test_support.http_client import IsolatedTestClient as TestClient
 from database import set_maintenance_mode
 
@@ -96,14 +97,14 @@ class TestGatewayIntegration:
                 assert db.query(Product).filter_by(account_id=account_id, sku=sku).count() == 0
 
             monkeypatch.setattr(account_context, "_current_account_id", 0)
-            # 事务层已绑定独立数据库；MCP 发现侧使用同一测试会话工厂。
-            monkeypatch.setattr(account_context, "SessionLocal", SessionLocal)
+            monkeypatch.setattr(account_context, "_current_ledger_uid", None)
+            # MCP 与 HTTP 都使用事务夹具已绑定的独立 database.SessionLocal。
             context = tools.get_connection_context({})
             assert any(row["id"] == account_id for row in context["accounts"])
             identity = context["identity"]
-            selected = tools.set_current_account({
+            selected = tools.set_current_account(discovered_test_selection(tools, {
                 "account_id": account_id, "instance_id": identity["instance_id"],
-            })
+            }))
             assert selected["ok"] is True
             assert tools.add_product({**product, "category": "测试"})["ok"] is True
 

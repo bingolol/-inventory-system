@@ -27,6 +27,7 @@ _REASON_LABELS = {
     "missing_effective_date": "缺少生效日",
     "unconfirmed": "未确认",
     "before_baseline": "早于基线",
+    "conflicting_effective_date": "同一有效日存在多个未取代身份记录",
 }
 
 
@@ -162,6 +163,61 @@ def ensure_effective_date_not_future(effective: date, *, field_label: str,
         )
 
 
+def latest_declared_period_end(db: Session, account_id: int) -> Optional[date]:
+    """既有不可静默改口径的申报快照，取该账套实际申报属期末日。"""
+    from models_finance import IncomeTaxDeclaration, VATDeclaration
+    latest = None
+    for column in (VATDeclaration.period_end, IncomeTaxDeclaration.period_end):
+        row = db.query(column).filter_by(account_id=account_id).order_by(column.desc()).first()
+        if row and row[0] and (latest is None or row[0] > latest):
+            latest = row[0]
+    return latest
+
+
+def require_unsealed_identity_effective_date(db: Session, account_id: int, effective: date) -> None:
+    """网页、助手、身份更正/确认共用：不得在已报或已结事实之前改身份。
+
+    保留原 switch 已申报期限制，不重设税务计算规则。已关月份则统一调用
+    is_period_closed，而非另抄状态=closed 或从损益金额猜。调用方正式写入
+    必须在同一写事务内重新核实；本函数只读，也可以供校验预检使用。
+    """
+    latest = latest_declared_period_end(db, account_id)
+    if latest is not None and effective <= latest:
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": (f"生效日期 {effective.isoformat()} 不晚于已申报属期末日 {latest.isoformat()}："
+                        "改到这里会让已申报期间的纳税人身份按新口径重算，已申报税额与重算结果会对不上。"
+                        "请把生效日改到该属期之后；如果历史申报本身错了，走更正申报。"),
+            "field": "effective_date", "effective_date": effective.isoformat(),
+            "latest_declared_period_end": latest.isoformat(),
+        }, ai_instruction="STOP_RETRYING. 生效日期必须晚于已申报属期末日；历史申报错了须走更正申报，不能靠改身份日期改历史。")
+    from models_finance import AccountMove, AccountPeriod
+    from operation_result import EntityType
+    from services.accounting_periods import get_ledger, is_period_closed, period_label
+    ledger = get_ledger(db, account_id)
+    if ledger is None:
+        return
+    candidates = {row[0] for row in db.query(AccountPeriod.date_end).filter(
+        AccountPeriod.ledger_id == ledger.id, AccountPeriod.date_end >= effective).all() if row[0] is not None}
+    candidates.update(row[0] for row in db.query(AccountMove.date_l1).filter(
+        AccountMove.ledger_id == ledger.id, AccountMove.date_l1 >= effective,
+        AccountMove.source_type == EntityType.PERIOD_CLOSE.value,
+        AccountMove.is_reversal.is_(False), AccountMove.state == "posted").all() if row[0] is not None)
+    for day in sorted(candidates):
+        if is_period_closed(db, account_id, day):
+            raise BusinessError(code=ErrorCode.PERIOD_CLOSED, data={
+                "period": period_label(day), "action": "更改纳税人历史身份", "business_date": effective.isoformat(),
+            })
+
+
+def _require_unique_effective_day(db: Session, account_id: int, effective: date, *, excluding=None):
+    query = _active_rows(db, account_id).filter(models.TaxpayerTypeHistory.effective_date == effective)
+    if excluding is not None:
+        query = query.filter(models.TaxpayerTypeHistory.id != excluding)
+    if query.first() is not None:
+        raise BusinessError(code=ErrorCode.DUPLICATE_ENTRY, data={
+            "details": f"{effective.isoformat()} 已有另一条有效纳税人身份记录；请核实原记录，不按编号覆盖"})
+
+
 @reads(models.TaxpayerTypeHistory.taxpayer_type_l3)
 def resolve_identity_record(db: Session, account, ref_date) -> dict:
     """按业务日期解析身份；记录缺生效日、未确认、早于基线或缺失时拒绝猜测。"""
@@ -176,7 +232,11 @@ def resolve_identity_record(db: Session, account, ref_date) -> dict:
     candidates = [row for row in rows if row.effective_date <= ref]
     if not candidates:
         raise _identity_error(account.id, ref, "before_baseline")
-    row = max(candidates, key=lambda item: (item.effective_date, item.id))
+    latest = max(item.effective_date for item in candidates)
+    effective_rows = [item for item in candidates if item.effective_date == latest]
+    if len(effective_rows) != 1:
+        raise _identity_error(account.id, ref, "conflicting_effective_date")
+    row = effective_rows[0]
     if row.confirmation_status != _CONFIRMED:
         raise _identity_error(account.id, ref, "unconfirmed")
     return _identity_payload(row)
@@ -267,21 +327,33 @@ def record_initial_history(db: Session, account, taxpayer_type: Optional[str] = 
     return row
 
 
+def validate_identity_change(db: Session, account, new_type: str, effective_date=None, basis=None) -> bool:
+    """Pure shared validation for a proposed identity change; no source is fabricated."""
+    _validate_identity_type(new_type)
+    if effective_date is None or not isinstance(basis, str) or not basis.strip():
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR, data={
+            "details": "记录纳税人身份变更必须提供生效日期和真实明确的用户/主管机关依据",
+            "field": "basis" if not isinstance(basis, str) or not basis.strip() else "effective_date"})
+    effective = _as_date(effective_date)
+    ensure_effective_date_not_future(effective, field_label="生效日期", action="登记身份变更")
+    if new_type == account.taxpayer_type_l3:
+        return False
+    require_unsealed_identity_effective_date(db, account.id, effective)
+    _require_unique_effective_day(db, account.id, effective)
+    return True
+
+
 @writes(models.TaxpayerTypeHistory.taxpayer_type_l3)
 @writes(models.Account.taxpayer_type_l3)
 def record_type_change(db: Session, account, new_type: str, *,
                        effective_date=None, basis: Optional[str] = None):
     """记录身份变更：必须带生效日和依据，不合并同月，不原地改已确认记录。"""
-    _validate_identity_type(new_type)
-    if new_type == account.taxpayer_type_l3:
+    from uow import begin_immediate
+    begin_immediate(db)
+    db.refresh(account)
+    if not validate_identity_change(db, account, new_type, effective_date, basis):
         return None
-    if effective_date is None or not (basis or "").strip():
-        raise BusinessError(
-            code=ErrorCode.VALIDATION_ERROR,
-            data={"details": "记录纳税人身份变更必须提供生效日期和依据"},
-        )
     effective = _as_date(effective_date)
-    ensure_effective_date_not_future(effective, field_label="生效日期", action="登记身份变更")
     if not _active_rows(db, account.id).first():
         if not account.taxpayer_type_l3:
             raise BusinessError(
@@ -296,13 +368,6 @@ def record_type_change(db: Session, account, new_type: str, *,
             confirmation_status=_UNCONFIRMED, is_initial=True,
         ))
         db.flush()
-    if _active_rows(db, account.id).filter(
-            models.TaxpayerTypeHistory.effective_date == effective).first():
-        raise BusinessError(
-            code=ErrorCode.DUPLICATE_ENTRY,
-            data={"details": (
-                f"{effective.isoformat()} 已有纳税人身份记录；如需更正请使用更正记录")},
-        )
     row = _identity_row(account.id, new_type, effective, basis=basis,
                         confirmation_status=_CONFIRMED, is_initial=False,
                         confirmed_at=datetime.now())
@@ -314,13 +379,8 @@ def record_type_change(db: Session, account, new_type: str, *,
     return row
 
 
-@writes(models.TaxpayerTypeHistory.taxpayer_type_l3)
-@writes(models.Account.taxpayer_type_l3)
-def correct_identity_record(db: Session, record_id: int, *,
-                            account_id: Optional[int] = None,
-                            effective_date=None, taxpayer_type: Optional[str] = None,
-                            basis: Optional[str] = None):
-    """新增更正记录并让旧记录指向它；旧记录的其他字段保持不变。"""
+def prepare_identity_correction(db,record_id,*,account_id,effective_date,taxpayer_type,basis):
+    """Read-only scope and sealed-history validation shared by both actual commands."""
     query = db.query(models.TaxpayerTypeHistory).filter(
         models.TaxpayerTypeHistory.id == record_id)
     if account_id is not None:
@@ -340,6 +400,24 @@ def correct_identity_record(db: Session, record_id: int, *,
         )
     effective = _as_date(effective_date)
     ensure_effective_date_not_future(effective, field_label="更正生效日期", action="更正")
+    # Moving an existing boundary away from a sealed period changes the old
+    # period just as much as moving a new boundary into it.
+    affected_from = min(record.effective_date, effective) if record.effective_date is not None else effective
+    require_unsealed_identity_effective_date(db, record.account_id, affected_from)
+    _require_unique_effective_day(db, record.account_id, effective, excluding=record.id)
+    return record,effective
+
+
+@writes(models.TaxpayerTypeHistory.taxpayer_type_l3)
+@writes(models.Account.taxpayer_type_l3)
+def correct_identity_record(db: Session, record_id: int, *,
+                            account_id: Optional[int] = None,
+                            effective_date=None, taxpayer_type: Optional[str] = None,
+                            basis: Optional[str] = None):
+    """Append exact correction; old identity facts unchanged."""
+    from uow import begin_immediate
+    begin_immediate(db)
+    record,effective=prepare_identity_correction(db,record_id,account_id=account_id,effective_date=effective_date,taxpayer_type=taxpayer_type,basis=basis)
     correction = _identity_row(
         record.account_id, taxpayer_type, effective, basis=basis,
         confirmation_status=_CONFIRMED, is_initial=bool(record.is_initial),
@@ -382,42 +460,31 @@ def list_identity_records(db: Session, account_id: int) -> list[dict]:
     } for row in rows]
 
 
-@writes(models.Account.taxpayer_type_l3)
-def confirm_identity_record(db: Session, record_id: int, *, account_id: int):
-    """确认未确认的身份记录；确认后按今天重算账本当前类型。
-
-    已被更正或已确认的记录不能再次确认；缺生效日的旧记录需先更正补全。
-    """
-    record = db.query(models.TaxpayerTypeHistory).filter(
-        models.TaxpayerTypeHistory.id == record_id,
-        models.TaxpayerTypeHistory.account_id == account_id,
-    ).first()
+def prepare_identity_confirmation(db,record_id,*,account_id,basis):
+    record=_history_rows(db,account_id).filter_by(id=record_id).one_or_none()
     if record is None:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": f"身份记录不存在：编号 {record_id}"})
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':f'身份记录不存在：编号 {record_id}'})
     if record.superseded_by_id is not None:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "该身份记录已被更正，请确认最新记录"})
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'该身份记录已被更正，请确认最新记录'})
     if record.confirmation_status == _CONFIRMED:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "该身份记录已确认，无需重复确认"})
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'该身份记录已确认，无需重复确认'})
     if record.effective_date is None:
-        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,
-                            data={"details": "该身份记录缺少生效日期，请先用更正记录补全"})
-    record.confirmation_status = _CONFIRMED
-    record.confirmed_at = datetime.now()
-    db.flush()
-    account = db.query(models.Account).filter(
-        models.Account.id == record.account_id).first()
-    if account is not None:
-        try:
-            current = resolve_identity_record(db, account, date.today())
-            account.taxpayer_type_l3 = current["taxpayer_type_l3"]
-            db.flush()
-        except BusinessError:
-            pass
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'该身份记录缺少生效日期，请先用更正记录补全'})
+    if not isinstance(basis,str) or not basis.strip():
+        raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'确认身份必须提供实际核实的真实依据，不以原历史推断代替证据。'})
+    prepare_identity_correction(db,record.id,account_id=account_id,effective_date=record.effective_date,
+                                taxpayer_type=record.taxpayer_type_l3,basis=basis)
     return record
 
+
+@writes(models.Account.taxpayer_type_l3)
+def confirm_identity_record(db: Session, record_id: int, *, account_id: int,basis: Optional[str]=None):
+    """Append a newly verified identity version; the inferred original remains as observed."""
+    from uow import begin_immediate
+    begin_immediate(db)
+    original=prepare_identity_confirmation(db,record_id,account_id=account_id,basis=basis)
+    return correct_identity_record(db,record_id,account_id=account_id,effective_date=original.effective_date,
+                                   taxpayer_type=original.taxpayer_type_l3,basis=basis.strip())
 
 def identity_segments(db: Session, account, start_date, end_date) -> list[IdentitySegment]:
     """把区间切成左闭右开的身份段；不明边界拒绝猜测。

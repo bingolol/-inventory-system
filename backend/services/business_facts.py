@@ -241,9 +241,8 @@ def list_business_facts(db, account_id, as_of):
         raise BusinessError(code=ErrorCode.FACT_QUERY_FAILED)
 
 
-def record_fact(db, account_id, operator, *, subject_type, subject_id, fact_kind, value,
-                source_type, source_detail, confirmed=True):
-    """写入或更正人工记录；同一事实只保留一个当前记录。"""
+def validate_fact_input(db, account_id, *, subject_type, subject_id, fact_kind, value, source_type, source_detail):
+    """唯一人工事实输入校验，返回实际对象与已校验的字面值、依据。"""
     if subject_type not in SUBJECT_TYPES or fact_kind not in FACT_KINDS:
         raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '对象类型或事实类型不在允许范围'})
     expected_subject = FACT_SUBJECT_TYPES[fact_kind]
@@ -260,11 +259,24 @@ def record_fact(db, account_id, operator, *, subject_type, subject_id, fact_kind
     source_detail = (source_detail or '').strip()
     if not source_detail:
         raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '人工记录必须写明来源和依据'})
-    subject, name = _subject(db, account_id, subject_type, subject_id)
+    subject, _ = _subject(db, account_id, subject_type, subject_id)
     if subject is None:
         raise BusinessError(code=ErrorCode.FACT_INPUT_INVALID, data={'details': '对象不属于当前账本或不存在'})
-    row = db.query(BusinessFactRecord).filter_by(account_id=account_id, subject_type=subject_type,
-                                                 subject_id=subject_id, fact_kind=fact_kind).first()
+    return subject, value, source_detail
+
+
+def recorded_fact(db, account_id, subject_type, subject_id, fact_kind):
+    """同一本账、同一真实对象、同一事实类型的持久当前记录。"""
+    return db.query(BusinessFactRecord).filter_by(account_id=account_id, subject_type=subject_type,
+                                                 subject_id=subject_id, fact_kind=fact_kind).one_or_none()
+
+
+def record_fact(db, account_id, operator, *, subject_type, subject_id, fact_kind, value,
+                source_type, source_detail, confirmed=True):
+    """写入或更正人工记录；同一事实只保留一个当前记录。"""
+    _, value, source_detail = validate_fact_input(db, account_id, subject_type=subject_type, subject_id=subject_id,
+                                   fact_kind=fact_kind, value=value, source_type=source_type, source_detail=source_detail)
+    row = recorded_fact(db, account_id, subject_type, subject_id, fact_kind)
     if row is None:
         row = BusinessFactRecord(account_id=account_id, subject_type=subject_type, subject_id=subject_id,
                                  fact_kind=fact_kind, value=value, source_type=source_type,
@@ -293,7 +305,5 @@ def recorded_value(db, account_id, subject_type, subject_id, fact_kind):
 
     与 record_fact 同一唯一约束键（账本+对象+事实类型），读侧不另写第二套查询口径。
     """
-    row = db.query(BusinessFactRecord).filter_by(
-        account_id=account_id, subject_type=subject_type,
-        subject_id=subject_id, fact_kind=fact_kind).first()
+    row = recorded_fact(db, account_id, subject_type, subject_id, fact_kind)
     return row.value if row is not None else None

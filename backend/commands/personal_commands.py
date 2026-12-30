@@ -16,6 +16,7 @@ from lineage import writes
 
 from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
 from .contract import AuditRecord, CommandContract, ValidationCheck
+from .impact_personal import PERSONAL_AUXILIARY_IMPACT
 
 PERSONAL_TRANSACTION = "personal"
 """OperationLog 的实体类型：个人流水不是业务单据，与 image_utils 的业务类型
@@ -89,7 +90,7 @@ def _require_category_in_direction(cmd, db) -> None:
 
 @dataclass
 class CreatePersonalTransaction(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = NO_BUSINESS_DATE  # 独立个人辅助流水真实日期由AUXILIARY影响合同核验；不改公司会计期间
     type: str = ""                # "income" or "expense"
     amount: float = 0.0
     category: str = ""
@@ -98,6 +99,7 @@ class CreatePersonalTransaction(Command):
     date: str = ""                # YYYY-MM-DD（BR-21必填，禁止 datetime.now() 回退）
 
     contract = CommandContract(
+        impact=PERSONAL_AUXILIARY_IMPACT,
         validation=(
             ValidationCheck("business_date_required", _require_date),
             ValidationCheck("category_in_direction", _require_category_in_direction),
@@ -144,7 +146,7 @@ class CreatePersonalTransactionHandler(CommandHandler):
 
 @dataclass
 class UpdatePersonalTransaction(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = NO_BUSINESS_DATE  # 独立个人辅助流水真实日期由AUXILIARY影响合同核验；不改公司会计期间
     tx_id: int = 0
     type: Optional[str] = None
     amount: Optional[float] = None
@@ -154,6 +156,7 @@ class UpdatePersonalTransaction(Command):
     date: Optional[str] = None      # YYYY-MM-DD
 
     contract = CommandContract(
+        impact=PERSONAL_AUXILIARY_IMPACT,
         validation=(
             ValidationCheck("target_exists", _require_active_transaction),
             ValidationCheck("category_in_direction", _require_category_in_direction),
@@ -214,10 +217,11 @@ class UpdatePersonalTransactionHandler(CommandHandler):
 
 @dataclass
 class DeletePersonalTransaction(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = NO_BUSINESS_DATE  # 独立个人辅助流水真实日期由AUXILIARY影响合同核验；不改公司会计期间
     tx_id: int = 0
 
     contract = CommandContract(
+        impact=PERSONAL_AUXILIARY_IMPACT,
         validation=(
             ValidationCheck("target_exists", _require_active_transaction),
         ),

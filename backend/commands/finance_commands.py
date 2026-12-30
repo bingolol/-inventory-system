@@ -11,12 +11,18 @@ from typing import Any, Optional
 
 import models
 
-from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, dispatch, register
+from commands.contract import AuditRecord, CommandContract, ValidationCheck
+from commands.impact_bank import BANK_REVERSE_IMPACT
+from commands.impact_readonly import READONLY_MUTATION_IMPACT
+from commands.impact_journal_repair import JOURNAL_REPAIR_IMPACT, original_repair_source
+from commands.impact_opening_binding import OPENING_BANK_BIND_IMPACT
+from commands.impact_opening_create import (OPENING_CREATE_IMPACT, OPENING_REVERSE_IMPACT, opening_inputs, opening_dates, opening_lines, opening_exact_prior, old_opening_source)
 from crud.base import log_op
 import errors
 from errors import BusinessError, ErrorCode
 from enums import derive_flow_category, flow_business_kind_for_counter_account
-from lineage import writes
+from lineage import reads, writes
 from utils import Q2, to_decimal
 from utils.price import ROUND_HALF_UP
 from account_codes import (
@@ -24,10 +30,22 @@ from account_codes import (
     ASSET_DISPOSAL_GAINS, FIXED_ASSETS, INVENTORY_GOODS, LONG_TERM_LOANS,
     MAIN_BUSINESS_INCOME, SELLING_EXPENSES, SHORT_TERM_LOANS,
 )
-from crud.finance.opening_balances import opening_ledger_entries
 from operation_result import EntityType
 from services.manual_cash_policy import require_manual_cash_writes_enabled
-from models import BankAccount, CashFlowTransaction, OpeningBalance
+from commands.contract import IdempotencyDecl
+from commands.confirmation import ConfirmationDecl
+from models import BankAccount, CashFlowTransaction, OpeningBalance, OpeningBalanceBankAllocation
+
+
+def _validate_manual_cash_disabled(cmd, db):
+    require_manual_cash_writes_enabled()
+
+
+_MANUAL_CASH_DISABLED_CONTRACT = CommandContract(
+    validation=(ValidationCheck("manual_cash_disabled", _validate_manual_cash_disabled),),
+    audit=lambda cmd,db,result: (),  # no successful manual cash mutation exists
+    impact=READONLY_MUTATION_IMPACT,
+)
 
 
 # ═══════════════════════════════════════════════════════════
@@ -37,7 +55,7 @@ from models import BankAccount, CashFlowTransaction, OpeningBalance
 @dataclass
 class CreateOpeningBalance(Command):
     # 期初凭证记在 date 当天：补期初（含 force 确认遮蔽原期初）不得写入已月结月份
-    business_date_field = "date"
+    business_date_field = opening_dates
     period_closed_action = "补记期初余额"
     date: str = ""                          # YYYY-MM-DD
     cash_balance: Any = None                # Decimal
@@ -56,11 +74,21 @@ class CreateOpeningBalance(Command):
     force: bool = False                     # 用户已确认冲红旧期初重建，或确认期初晚于业务仍挂账
     # 期初存货明细：[{product_id, quantity, unit_cost}]；给了明细就与 inventory_value 配对
     items: Any = None
+    bank_items: Any = None
+    contract=CommandContract(validation=(ValidationCheck("actual_opening_sources",opening_inputs),),
+        idempotency=IdempotencyDecl(lambda cmd,db:(cmd.date,cmd.items,cmd.bank_items,tuple(getattr(cmd,k) for k in ("cash_balance","bank_balance","accounts_receivable","inventory_value","fixed_assets_original","accumulated_depreciation","intangible_assets_original","accumulated_amortization","accounts_payable","tax_payable","long_term_borrowings","paid_in_capital","retained_earnings"))),"完整生效期初日期、各项实际原始数额及逐项来源一致"),
+        audit=lambda cmd,db,result:(AuditRecord("create",EntityType.OPENING_BALANCE.value,result.id,getattr(result,"_opening_audit_summary",f"创建期初余额: {cmd.date}")),),
+        impact=OPENING_CREATE_IMPACT)
+
+    def replay_if_already_applied(self,db):
+        if to_decimal(self.cash_balance):return None
+        return opening_exact_prior(self,db)
 
 
 @register(CreateOpeningBalance)
 class CreateOpeningBalanceHandler(CommandHandler):
     @writes(BankAccount.balance_l4)
+    @writes(OpeningBalanceBankAllocation.amount_l1)
     @writes(OpeningBalance.date_l1)
     @writes(OpeningBalance.cash_balance_l1)
     @writes(OpeningBalance.bank_balance_l1)
@@ -146,6 +174,11 @@ class CreateOpeningBalanceHandler(CommandHandler):
         # 2.5 期初存货明细：校验并与 inventory_value 配对（命令与更正预览共用同一入口）
         from services.opening_balance_rebuild import resolve_opening_items
         item_plan = resolve_opening_items(db, cmd.account_id, cmd.items, cmd.inventory_value)
+        from services.opening_bank_allocations import resolve_bank_items, persist_allocations
+        bank_plan = resolve_bank_items(db, cmd.account_id, cmd.bank_balance, cmd.bank_items,
+                                       allow_unique=True, allow_pending=True)
+        new_bank_allocations = {f.bank_account_id: f.amount for f in bank_plan}
+        new_bank_pending = to_decimal(cmd.bank_balance) - sum(new_bank_allocations.values(), Decimal("0.00"))
         if not cmd.items and to_decimal(cmd.inventory_value) > 0:
             # 只有总额没有明细：明细库存仍是空的，采购/销售做不了，届时一定有人
             # 想去用盘盈补——那是把业主自有存货记成白得的货。这里留下日志便于追。
@@ -161,6 +194,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
         #     供重建后复核与失败回滚使用（与更正预览共用 collect_rebuild_state）。
         rebuild_mode = bool(active_openings)
         old_bank_sum = Decimal("0")
+        old_bank_allocations = {}
         old_inventory_sum = Decimal("0")
         pre_ledger_nets: dict[str, Decimal] = {}
         pre_stock: dict[int, tuple[Decimal, Decimal]] = {}
@@ -188,6 +222,7 @@ class CreateOpeningBalanceHandler(CommandHandler):
                     },
                 )
             old_bank_sum = state["old_bank_sum"]
+            old_bank_allocations = state["old_bank_allocations"]
             old_inventory_sum = state["old_inventory_sum"]
             bank_accounts = state["bank_accounts"]
             pre_bank_balances = state["pre_bank_balances"]
@@ -198,40 +233,15 @@ class CreateOpeningBalanceHandler(CommandHandler):
             pre_stock = state["pre_stock"]
 
         # 3. 重建旧期初：冲红旧期初凭证与逐商品库存流水，冲回银行缓存；旧记录保留为历史
-        reversal_move_ids: dict[int, int] = {}
         if rebuild_mode:
-            from finance_integration import reverse_journal
-            from services.opening_balance_rebuild import reverse_opening_stock_moves
             for old in active_openings:
-                reversed_move = reverse_journal(
-                    db, cmd.account_id, EntityType.OPENING_BALANCE.value, old.id,
-                    reversal_date=old.date_l1,
-                )
-                if reversed_move is None:
-                    raise BusinessError(
-                        code=ErrorCode.OPENING_BALANCE_REBUILD_CHECK_FAILED,
-                        data={
-                            "details": f"旧期初 #{old.id} 冲红凭证生成失败",
-                            "mismatches": [{
-                                "kind": "ledger", "opening_id": old.id,
-                                "message": f"旧期初 #{old.id} 冲红凭证生成失败",
-                            }],
-                        },
-                    )
-                reversal_move_ids[old.id] = reversed_move.id
-                reverse_opening_stock_moves(db, cmd.account_id, old, operator=cmd.operator)
-                if old_bank_sum > 0 and bank_accounts:
-                    main_bank = bank_accounts[0]
-                    main_bank.balance_l4 = (
-                        to_decimal(main_bank.balance_l4) - to_decimal(old.bank_balance_l1)
-                    ).quantize(Q2, rounding=ROUND_HALF_UP)
-                old.is_reversed = True
-                db.flush()
+                dispatch(ReverseOpeningSource(account_id=cmd.account_id,operator=cmd.operator,opening_id=old.id),db)
 
         # 4. 创建 ORM 对象
         opening_balance = models.OpeningBalance(
             account_id=cmd.account_id,
             date_l1=ob_date,
+            bank_allocation_status=("allocated" if bank_plan else ("pending" if cmd.bank_balance > 0 else "not_applicable")),
             cash_balance_l1=cmd.cash_balance,
             bank_balance_l1=cmd.bank_balance,
             accounts_receivable_l1=cmd.accounts_receivable,
@@ -249,15 +259,11 @@ class CreateOpeningBalanceHandler(CommandHandler):
         db.add(opening_balance)
         db.flush()
 
+        # 分户事实与原始单据一起保存，先于凭证锁定；后续绑定必须单独通过一次性保护。
+        persist_allocations(db, opening_balance, bank_plan)
+
         # 4. 过账到总账：方向由金额正负号决定（负数未分配利润记借方 4104）
-        lines = [
-            {
-                "account_code": entry["account_code"],
-                "debit": entry["amount"] if entry["side"] == "debit" else Decimal("0"),
-                "credit": entry["amount"] if entry["side"] == "credit" else Decimal("0"),
-            }
-            for entry in opening_ledger_entries(cmd)
-        ]
+        lines = opening_lines(cmd)
         from finance_integration import post_journal
         post_journal(db, cmd.account_id, EntityType.OPENING_BALANCE.value, {
             "lines": lines,
@@ -286,23 +292,14 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 )
 
         # 5. 同步 BankAccount.balance 与 1002 科目余额
-        #    防止期初余额进总账但 BankAccount.balance 未更新导致后续付款/收款校验出错
-        #    若账本下有多个 BankAccount，按"第一个"作为主账户累计（与日常付款/收款用 BankAccount 一致）
-        bank_balance_val = to_decimal(cmd.bank_balance)
-        if bank_balance_val > 0:
-            bank_account = db.query(models.BankAccount).filter(
-                models.BankAccount.account_id == cmd.account_id,
-            ).order_by(models.BankAccount.id.asc()).first()
-            if bank_account:
-                bank_account.balance_l4 = (to_decimal(bank_account.balance_l4) + bank_balance_val).quantize(Q2, rounding=ROUND_HALF_UP)
-            else:
-                # 没有银行账户时记录日志（不影响期初余额过账本身）
-                import logging
-                logging.getLogger("inventory").warning(
-                    "[OpeningBalance] 账本 %s 期初银行余额 %s 但无关联 BankAccount，"
-                    "请后续手动创建 BankAccount 后通过启动同步对齐",
-                    cmd.account_id, bank_balance_val,
-                )
+        # 仅实际逐户来源分配改变子账；无银行的明确待分配总额不自动猜账户。
+        for allocation in bank_plan:
+            bank_account = db.query(models.BankAccount).filter_by(
+                account_id=cmd.account_id, id=allocation.bank_account_id,
+            ).one()
+            bank_account.balance_l4 = (
+                to_decimal(bank_account.balance_l4) + allocation.amount
+            ).quantize(Q2, rounding=ROUND_HALF_UP)
 
         # 6. 重建后复核：总账、逐户银行、逐商品库存任一不一致都拒绝落库（事务回滚）
         if rebuild_mode:
@@ -316,16 +313,14 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 old_inventory_sum, new_inventory,
             )
             if bank_accounts:
-                expected_first = (
-                    pre_bank_balances[bank_accounts[0].id] - old_bank_sum + new_bank
-                ).quantize(Q2, rounding=ROUND_HALF_UP)
                 for account_row in bank_accounts:
                     actual_balance = to_decimal(account_row.balance_l4).quantize(
                         Q2, rounding=ROUND_HALF_UP)
                     expected_balance = (
-                        expected_first if account_row.id == bank_accounts[0].id
-                        else pre_bank_balances[account_row.id]
-                    )
+                        pre_bank_balances[account_row.id]
+                        - old_bank_allocations.get(account_row.id, Decimal("0.00"))
+                        + new_bank_allocations.get(account_row.id, Decimal("0.00"))
+                    ).quantize(Q2, rounding=ROUND_HALF_UP)
                     if actual_balance != expected_balance:
                         mismatches.append({
                             "kind": "bank",
@@ -339,12 +334,12 @@ class CreateOpeningBalanceHandler(CommandHandler):
                         Q2, rounding=ROUND_HALF_UP) for account_row in bank_accounts),
                     Decimal("0"),
                 ).quantize(Q2, rounding=ROUND_HALF_UP)
-                if bank_total != ledger_1002:
+                if bank_total + new_bank_pending != ledger_1002:
                     mismatches.append({
                         "kind": "bank",
                         "message": (
                             f"逐户银行核对不一致：重建后银行账户余额合计 {bank_total} "
-                            f"与总账 {BANK_DEPOSITS} 净额 {ledger_1002} 不一致"),
+                            f"+ 有据待分配期初 {new_bank_pending} 与总账 {BANK_DEPOSITS} 净额 {ledger_1002} 不一致"),
                     })
             if mismatches:
                 raise BusinessError(
@@ -368,13 +363,6 @@ class CreateOpeningBalanceHandler(CommandHandler):
                     f"#{old.id} {old.date_l1}（银行 {old.bank_balance_l1} → "
                     f"{opening_balance.bank_balance_l1}，存货 {old.inventory_value_l1} → "
                     f"{opening_balance.inventory_value_l1}）")
-                log_op(
-                    db, cmd.account_id, "reverse", EntityType.OPENING_BALANCE.value, old.id,
-                    f"更正期初：冲红旧期初 #{old.id}（{old.date_l1}）：原凭证冲红为凭证 "
-                    f"#{reversal_move_ids.get(old.id)}；原银行期初 {old.bank_balance_l1}、"
-                    f"原存货期初 {old.inventory_value_l1} 已冲回，由新期初 #{opening_balance.id} 替换",
-                    operator=cmd.operator,
-                )
             old_total_assets = opening_total_assets(active_openings)
             new_total_assets = opening_total_assets([opening_balance])
             summary += (
@@ -384,18 +372,130 @@ class CreateOpeningBalanceHandler(CommandHandler):
                 + "；核对总账、逐户银行、逐商品库存通过；影响期间期末余额复核通过）")
         elif business_moves:
             summary += f"（确认账套 {business_moves} 张已过账业务凭证仍按原口径挂账）"
-        log_op(db, cmd.account_id, "create", EntityType.OPENING_BALANCE.value, opening_balance.id,
-             summary, operator=cmd.operator)
+        opening_balance._opening_audit_summary=summary
         db.flush()
         return opening_balance
+
+
+@dataclass
+class ReverseOpeningSource(Command):
+    business_date_field = lambda cmd,db: old_opening_source(cmd,db)[0].date_l1
+    period_closed_action="冲红实际旧期初"
+    opening_id:int=0
+    contract=CommandContract(validation=(ValidationCheck("actual_old_opening",old_opening_source),),
+        audit=lambda cmd,db,result:(AuditRecord("reverse",EntityType.OPENING_BALANCE.value,cmd.opening_id,
+            f"更正期初：冲红旧期初 #{cmd.opening_id}（{result['date']}），原凭证冲红为凭证 #{result['voucher_id']}；原银行与存货来源按实际冲回"),),impact=OPENING_REVERSE_IMPACT)
+
+
+@register(ReverseOpeningSource)
+class ReverseOpeningSourceHandler(CommandHandler):
+    def handle(self,cmd,db):
+        from domain.pre_commit_scope import IMPACT_FRAME_KEY
+        from finance_integration import reverse_journal, require_reversal_move
+        from services.opening_balance_rebuild import reverse_opening_stock_moves
+        frame=db.info.get(IMPACT_FRAME_KEY)
+        if frame is None or type(frame.cmd) is not ReverseOpeningSource or frame.parent is None or type(frame.parent.cmd) is not CreateOpeningBalance:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"旧期初冲红必须隶属正式更正父命令"})
+        old,original,_stock,allocations=old_opening_source(cmd,db)
+        mirror=require_reversal_move(reverse_journal(db,cmd.account_id,EntityType.OPENING_BALANCE.value,old.id,reversal_date=old.date_l1),"原期初",old.id)
+        if mirror.reversed_entry_id!=original.id:
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,data={"details":"旧期初实际反向凭证不对应原件"})
+        reverse_opening_stock_moves(db,cmd.account_id,old,operator=cmd.operator)
+        for allocation in allocations:
+            bank=db.query(models.BankAccount).filter_by(account_id=cmd.account_id,id=allocation.bank_account_id).one()
+            bank.balance_l4=(to_decimal(bank.balance_l4)-allocation.amount_l1).quantize(Q2,rounding=ROUND_HALF_UP)
+        old.is_reversed=True
+        db.flush()
+        return {"opening_id":old.id,"voucher_id":mirror.id,"date":old.date_l1.isoformat()}
 
 
 # ═══════════════════════════════════════════════════════════
 # 3. CreateCashFlowTransaction — 创建现金流水
 # ═══════════════════════════════════════════════════════════
 
+def _opening_binding_date(cmd, db):
+    from services.opening_bank_allocations import load_opening
+    return load_opening(db, cmd.account_id, cmd.opening_id).date_l1
+
+
+def _validate_opening_binding(cmd, db):
+    from services.opening_bank_allocations import validate_binding
+    _opening, plan = validate_binding(db, cmd.account_id, cmd.opening_id, cmd.bank_items)
+    cmd.allocation_summary = "、".join(f"银行 #{f.bank_account_id} {f.amount}元" for f in plan)
+
+
+def _audit_opening_binding(cmd, db, result):
+    from commands.contract import AuditRecord
+    return (AuditRecord(
+        "bind_bank_allocations", EntityType.OPENING_BALANCE.value, cmd.opening_id,
+        f"明确绑定期初银行分配：{cmd.allocation_summary}；没有再次过账",
+        business_source={"opening_balance_id": cmd.opening_id, "bank_items": result["bank_items"]},
+    ),)
+
+
+@dataclass
+class BindOpeningBankAllocations(Command):
+    """明确分配已登记、未绑定银行期初；不重复登记总账凭证。"""
+    business_date_field = _opening_binding_date
+    period_closed_action = "绑定期初银行分配"
+    opening_id: int = 0
+    bank_items: Any = None
+
+    contract = CommandContract(
+        validation=(ValidationCheck("有效待分配原期初、实际逐户金额及期间和后续业务", _validate_opening_binding),),
+        idempotency=IdempotencyDecl(
+            key="opening_id", source="原有效期初ID同账唯一；同一分户事实返回原分配ID，变化走期初更正",
+        ),
+        audit=_audit_opening_binding, impact=OPENING_BANK_BIND_IMPACT,
+        confirmation=ConfirmationDecl(summary="绑定期初 #{opening_id} 的实际银行分配：{allocation_summary}"),
+    )
+
+    def replay_if_already_applied(self, db):
+        from services.opening_bank_allocations import binding_replay
+        return binding_replay(db, self.account_id, self.opening_id, self.bank_items)
+
+
+@reads(BankAccount.balance_l4)
+def preview_opening_bank_binding(db, account_id, opening_id, bank_items):
+    """MCP只读预演与正式绑定共用原单、原凭证、影响日期、实际余额核验。"""
+    from services.opening_bank_allocations import (
+        binding_replay, validate_binding, require_zero_unallocated_banks,
+    )
+    replay = binding_replay(db, account_id, opening_id, bank_items)
+    if replay is not None:
+        return replay
+    opening, plan = validate_binding(db, account_id, opening_id, bank_items)
+    banks = db.query(BankAccount).filter_by(account_id=account_id).all()
+    require_zero_unallocated_banks([(bank.id, bank.balance_l4) for bank in banks])
+    return {
+        "opening_id": opening.id, "bank_items": [
+            {"bank_account_id": f.bank_account_id, "amount": str(f.amount)} for f in plan
+        ], "bank_allocation_status": "pending", "idempotent_replay": False,
+    }
+
+
+@register(BindOpeningBankAllocations)
+class BindOpeningBankAllocationsHandler(CommandHandler):
+    @writes(BankAccount.balance_l4)
+    @writes(OpeningBalanceBankAllocation.amount_l1)
+    def handle(self, cmd, db):
+        from services.opening_bank_allocations import (
+            validate_binding, require_zero_unallocated_banks, persist_allocations,
+            read_allocations, binding_result,
+        )
+        opening, plan = validate_binding(db, cmd.account_id, cmd.opening_id, cmd.bank_items)
+        banks = {bank.id: bank for bank in db.query(BankAccount).filter_by(account_id=cmd.account_id)}
+        require_zero_unallocated_banks([(b.id, b.balance_l4) for b in banks.values()])
+        persist_allocations(db, opening, plan)
+        for f in plan:
+            banks[f.bank_account_id].balance_l4 = f.amount
+        db.flush()
+        return binding_result(opening, read_allocations(db, opening))
+
+
 @dataclass(kw_only=True)
 class CreateCashFlowTransaction(Command):
+    contract = _MANUAL_CASH_DISABLED_CONTRACT
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     type: str = ""                          # inflow / outflow
     amount: Any = None                      # Decimal
@@ -469,6 +569,7 @@ class CreateCashFlowTransactionHandler(CommandHandler):
 
 @dataclass
 class UpdateCashFlowTransaction(Command):
+    contract = _MANUAL_CASH_DISABLED_CONTRACT
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     transaction_id: int = 0
     type: Optional[str] = None
@@ -558,6 +659,7 @@ class UpdateCashFlowTransactionHandler(CommandHandler):
 
 @dataclass
 class DeleteCashFlowTransaction(Command):
+    contract = _MANUAL_CASH_DISABLED_CONTRACT
     business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
     transaction_id: int = 0
 
@@ -628,6 +730,9 @@ class ReverseJournal(Command):
     - 默认 reversal_date=None（用原凭证日期，见设计决策 D-8；业务日期不得用当前日期兜底的一般原则见 BR-21）
     - force=True 时跳过幂等防御（用于重建场景）
     """
+    contract=CommandContract(validation=(ValidationCheck("verified_original_bank_repair",original_repair_source),),
+         audit=lambda cmd,db,result: (AuditRecord("reverse",cmd.source_type,cmd.source_id,f"补冲已完整资金镜像的原凭证 → move#{result['reversal_move_id']}"),),
+         impact=JOURNAL_REPAIR_IMPACT)
     source_type: str
     source_id: int
     reversal_date: Optional[str] = None    # YYYY-MM-DD，默认用原凭证日期
@@ -641,6 +746,18 @@ class ReverseJournalHandler(CommandHandler):
         # 入口闸与命令层其余停用入口同层，放在碰数据库之前
         if cmd.source_type == EntityType.CASH_FLOW.value:
             require_manual_cash_writes_enabled()
+        # A disposal changes asset state, funding and depreciation together. The
+        # generic voucher mirror must never undo only the GL leg of that source.
+        if cmd.source_type in (EntityType.FIXED_ASSET_DISPOSAL.value,
+                                EntityType.INTANGIBLE_ASSET_DISPOSAL.value):
+            raise BusinessError(code=ErrorCode.RULE_VIOLATION, data={
+                "details": "资产处置必须以原业务完整更正；通用凭证冲红不会恢复资产及资金，现禁止单独冲红",
+                "source_type": cmd.source_type,
+                "source_id": cmd.source_id,
+            })
+        from services.tax_voucher_source import TAX_VOUCHER_SOURCES
+        if cmd.source_type in TAX_VOUCHER_SOURCES:
+            raise BusinessError(code=ErrorCode.RULE_VIOLATION, data={"details": "税申报凭证须由明确的原申报版本、原凭证与正式更正流程处理，不能通用红冲。"})
         from finance_integration import reverse_journal
         from datetime import datetime as _dt
 
@@ -654,20 +771,16 @@ class ReverseJournalHandler(CommandHandler):
                     data={"details": f"reversal_date 格式错误: {cmd.reversal_date}，应为 YYYY-MM-DD"},
                 )
 
+        _source,_table,original,actual_day=original_repair_source(cmd,db)
+        if reversal_date is not None and reversal_date!=actual_day:
+            raise BusinessError(code=ErrorCode.JOURNAL_REVERSAL_INVALID,data={"details":"实际红冲日与原件不一致"})
+
         move = reverse_journal(
             db, cmd.account_id, cmd.source_type, cmd.source_id,
             reversal_date=reversal_date, force=cmd.force,
         )
-        if not move:
-            return {
-                "message": "无原凭证可冲红（可能已冲红或不存在）",
-                "source_model": cmd.source_type,
-                "source_id": cmd.source_id,
-            }
-
-        log_op(db, cmd.account_id, "reverse", cmd.source_type, cmd.source_id,
-               f"冲红凭证: {cmd.source_type}#{cmd.source_id} → move#{move.id}",
-               operator=cmd.operator)
+        if not move or move.reversed_entry_id!=original.id:
+            raise BusinessError(code=ErrorCode.JOURNAL_REVERSAL_INVALID,data={"details":"未生成准确原凭证补冲"})
 
         return {
             "message": "凭证冲红成功",
@@ -681,9 +794,45 @@ class ReverseJournalHandler(CommandHandler):
 # 7. ReverseBankTransaction — 银行流水冲红命令
 # ═══════════════════════════════════════════════════════════
 
+def _reverse_bank_transaction_date(cmd, db):
+    from services.bank_source import get_bank_transaction, original_bank_move
+
+    tx = get_bank_transaction(db, cmd.account_id, cmd.bank_transaction_id)
+    if tx is None or tx.is_reversed:
+        return None  # already completed reversal can be read again
+    move = original_bank_move(db, tx)
+    return tx.transaction_date_l1, move.date_l1 if move is not None else None
+
+
+def _validate_bank_reverse(cmd, db):
+    from services.bank_source import get_bank_transaction, require_bank_source_status, reject_linked
+    tx = get_bank_transaction(db, cmd.account_id, cmd.bank_transaction_id, lock=True)
+    if tx is None:
+        raise BusinessError(code=ErrorCode.CASH_FLOW_NOT_FOUND,
+                            data={"transaction_id": cmd.bank_transaction_id})
+    authority = require_bank_source_status(db, tx, {"unclaimed", "bank_entry", "reversed"})
+    if authority["status"] == "reversed" and (
+        tx.source_type is not None or not tx.is_reversed or any(
+            ref["entity_type"] != EntityType.BANK_ENTRY.value for ref in authority["source_refs"]
+        )
+    ):
+        reject_linked(tx)
+    return tx, authority
+
+
+def _audit_bank_reverse(cmd, db, result):
+    if result.get("is_reversed") is True:
+        return ()  # exact existing mirror replay writes no new operation
+    tx = db.query(models.BankTransaction).filter_by(
+        account_id=cmd.account_id, id=cmd.bank_transaction_id).one()
+    return (AuditRecord("reverse", "bank_transaction", tx.id,
+                        f"冲红银行流水: {tx.transaction_type} {tx.amount_l1}"),)
+
+
 @dataclass
 class ReverseBankTransaction(Command):
-    business_date_field = NO_BUSINESS_DATE  # 有业务日期但闸门覆盖待专项评估，本票只收编既有防线不扩拦截面
+    business_date_field = _reverse_bank_transaction_date
+    period_closed_action = "红冲银行流水"
     """银行流水冲红命令
 
     包装 reversal_ops.reverse_bank_transaction 为统一 Command 入口。
@@ -692,6 +841,10 @@ class ReverseBankTransaction(Command):
     同时反向 BankTransaction 流水，原记录保留留审计。
     """
     bank_transaction_id: int = 0
+    contract = CommandContract(
+        validation=(ValidationCheck("canonical_bank_reverse_source", _validate_bank_reverse),),
+        audit=_audit_bank_reverse, impact=BANK_REVERSE_IMPACT,
+    )
 
 
 @register(ReverseBankTransaction)
@@ -699,17 +852,8 @@ class ReverseBankTransactionHandler(CommandHandler):
     def handle(self, cmd: ReverseBankTransaction, db: Any) -> Any:
         from commands.reversal_ops import reverse_bank_transaction
 
-        tx = db.query(models.BankTransaction).filter(
-            models.BankTransaction.id == cmd.bank_transaction_id,
-            models.BankTransaction.account_id == cmd.account_id,
-        ).first()
-        if not tx:
-            raise BusinessError(
-                code=ErrorCode.CASH_FLOW_NOT_FOUND,
-                data={"transaction_id": cmd.bank_transaction_id},
-            )
-
-        if getattr(tx, "is_reversed", False):
+        _, authority = _validate_bank_reverse(cmd, db)
+        if authority["status"] == "reversed":
             # 幂等：重复冲红不报错、不再生成第二条镜像流水
             return {
                 "message": "银行流水已冲红，未重复生成冲销流水",
@@ -719,14 +863,8 @@ class ReverseBankTransactionHandler(CommandHandler):
 
         result = reverse_bank_transaction(db, cmd.account_id, cmd.bank_transaction_id)
         if not result:
-            return {
-                "message": "无原凭证可冲红（可能已冲红或非银行手续费凭证）",
-                "bank_transaction_id": cmd.bank_transaction_id,
-            }
-
-        log_op(db, cmd.account_id, "reverse", "bank_transaction", cmd.bank_transaction_id,
-               f"冲红银行流水: {tx.transaction_type} {tx.amount_l1}",
-               operator=cmd.operator)
+            raise BusinessError(code=ErrorCode.DATA_INTEGRITY_ERROR,
+                                data={"details": "未取得实际资金冲红镜像，本次不确认成功"})
 
         return {
             "message": "银行流水冲红成功",
@@ -746,6 +884,7 @@ class ReverseCashFlowTransaction(Command):
     展示层（routers/cash_flows）只 dispatch，凭证冲红原语不得在路由层直调——
     命令层才是校验、幂等与审计的落点。
     """
+    contract = _MANUAL_CASH_DISABLED_CONTRACT
     transaction_id: int = 0
 
 

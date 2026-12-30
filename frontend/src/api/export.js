@@ -1,4 +1,5 @@
 import api, { baseURL } from './index'
+import {createLedgerScope} from '../utils/ledgerScope'
 
 export const getExportUrl = (type, format = 'excel', params = {}) => {
   const query = new URLSearchParams({ format, ...params }).toString()
@@ -9,10 +10,13 @@ export const getExportUrl = (type, format = 'excel', params = {}) => {
  * 通用导出下载（blob → 文件）
  */
 export const downloadBlob = (blob, fallbackName, format, disposition) => {
+  if(!(blob instanceof Blob)||!blob.size||/json|html/i.test(blob.type))throw new Error('下载文件尚未核实为合法导出内容')
   let filename = fallbackName
   if (disposition) {
     const match = disposition.match(/filename\*=UTF-8''(.+)/i)
     if (match) filename = decodeURIComponent(match[1])
+    // Do not use a path from a response as a browser download path.
+    if(!filename||/[\\/\x00-\x1f]/.test(filename))filename=fallbackName
   }
   let mime = 'application/octet-stream'
   if (format === 'csv') {
@@ -29,24 +33,30 @@ export const downloadBlob = (blob, fallbackName, format, disposition) => {
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)
-  window.URL.revokeObjectURL(url)
+  setTimeout(()=>window.URL.revokeObjectURL(url),1000)
 }
 
-export const exportFile = async (type, format = 'excel', params = {}) => {
+export const exportFile = async (type, format = 'excel', params = {},binding) => {
+  const authority=createLedgerScope(),scope=binding||authority.capture()
+  if(!scope.verified||!authority.same(scope))return false
   const res = await api.get(`/export/${type}`, {
-    params: { format, ...params },
+    ...scope.api,params: { format, ...params },
     responseType: 'blob'
   })
+  if(!authority.same(scope))return false
   const disposition = res.headers['content-disposition']
   downloadBlob(res.data, `${type}.${format === 'csv' ? 'csv' : 'xlsx'}`, format, disposition)
   return true
 }
 
-export const exportProductsBatch = async (productIds, format = 'excel') => {
+export const exportProductsBatch = async (productIds, format = 'excel',binding) => {
+  const authority=createLedgerScope(),scope=binding||authority.capture()
+  if(!scope.verified||!authority.same(scope))return false
   const res = await api.get('/export/products-batch', {
-    params: { product_ids: productIds.join(','), format },
+    ...scope.api,params: { product_ids: productIds.join(','), format },
     responseType: 'blob'
   })
+  if(!authority.same(scope))return false
   const ext = format === 'csv' ? 'csv' : 'xlsx'
   downloadBlob(res.data, `库存商品导出_${productIds.length}条.${ext}`, format, null)
   return true
@@ -61,11 +71,11 @@ const reportForm = (reportType, date, template, fingerprint) => {
   return form
 }
 
-export const previewCWBBTemplate = (reportType, date, template) => api.post('/export/cwbb-xqykjzz/preview', reportForm(reportType, date, template))
+export const previewCWBBTemplate = (reportType, date, template,scope) => api.post('/export/cwbb-xqykjzz/preview', reportForm(reportType, date, template),scope)
 
-export const exportCWBBXQYKJZZ = async (reportType, date, template, fingerprint) => {
+export const exportCWBBXQYKJZZ = async (reportType, date, template, fingerprint,scope) => {
   try {
-    return await api.post('/export/cwbb-xqykjzz', reportForm(reportType, date, template, fingerprint), { responseType: 'blob' })
+    return await api.post('/export/cwbb-xqykjzz', reportForm(reportType, date, template, fingerprint), { ...scope,responseType: 'blob' })
   } catch (error) {
     if (error.response?.data instanceof Blob) {
       try { error.response.data = JSON.parse(await error.response.data.text()) } catch { /* 保留统一错误处理器的默认提示 */ }

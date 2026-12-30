@@ -44,6 +44,9 @@ from account_codes import (
     TAXES_PAYABLE,
 )
 from domain.ledger_sign import signed_by_side
+from domain.settlement_source import (CONFIRMED, JournalSource, assess_reversal_origin,
+                                      assess_settlement_source, owned_document, strict_document_ref)
+from services.bank_independent_evidence import bank_book_evidence
 from crud.finance._snapshot import LedgerSnapshot
 from crud.finance.cash_flow_classifier import (
     classify_confirmed_bank_transaction,
@@ -65,7 +68,6 @@ from models_finance import (
     AccountMove,
     AccountMoveLine,
     AccountPartialReconcile,
-    Ledger,
     LedgerAccount,
     PurchaseReturn,
     SaleReturn,
@@ -254,8 +256,10 @@ class _Context:
         self.account_id = account_id
         # 单次核对的内部对象级结果：差异项之外，相等分支也要留下相符证明
         self.object_results: list = []
+        self.purchase_return_amount_coverage:dict[int,str]={}
         self._customer_cache: dict = {}
-        self.ledger = db.query(Ledger).filter(Ledger.code == self.account.code).first()
+        from finance_integration import get_existing_ledger
+        self.ledger = get_existing_ledger(db, account_id)
         self.ledger_id = self.ledger.id if self.ledger else None
         self.ledger_view = _ledger_view(self.account)
 
@@ -482,12 +486,13 @@ class _Context:
         source_refs: Optional[list] = None,
         reason: Optional[str] = None,
         scope: Optional[str] = None,
+        balance_scope: Optional[str] = None,
     ) -> None:
         """记录一个对象的本次核对结果（身份 + 截止日与范围 + 结论与来源）。"""
         source_document = source_document or {}
         source_kind = source_document.get("kind")
         source_id = source_document.get("id")
-        self.object_results.append({
+        row = {
             "key": _object_key(section, category, source_kind, source_id, key_suffix),
             "account_id": self.account_id,
             "ledger_id": self.ledger_id,
@@ -504,7 +509,10 @@ class _Context:
             "evidence_identity": evidence_identity,
             "source_refs": list(source_refs or []),
             "reason": reason,
-        })
+        }
+        if balance_scope is not None:
+            row["balance_scope"] = balance_scope
+        self.object_results.append(row)
 
     @staticmethod
     def _query_dated(query, column, cutoff_dt):
@@ -888,7 +896,7 @@ def _build_orders(ctx: _Context) -> dict:
                     "return_allocation_missing", "sale_return_cost",
                     "return_voucher_amount", "return_exceeds_order",
                     "return_exceeds_order_amount", "purchase_return_quantity",
-                    "purchase_return_cost",
+                    "purchase_return_cost", "return_voucher_partner",
                 ] if has_ledger else [
                     "purchase_quantity", "sale_quantity", "sale_return_quantity",
                     "return_allocation_missing", "sale_return_cost",
@@ -1053,6 +1061,18 @@ def _check_sale_returns(ctx: _Context, items: list, skipped: list) -> None:
             )
             if voucher_item is not None:
                 items.append(voucher_item)
+            effective=ctx.effective_originals(EntityType.SALE_RETURN.value,ret.id)
+            source_order=sale_return_orders.get(ret.original_order_id)
+            valid=(source_order is not None and source_order.account_id==ctx.account_id
+                   and _iso_date(source_order.sale_date_l1)<=doc['date'] and len(effective)==1
+                   and (ret.move_id is None or effective[0].id==ret.move_id))
+            outcome=(EVIDENCE_DIFFERENCE if voucher_item is not None else
+                     EVIDENCE_MATCHED if valid and actual_value==expected_amount else EVIDENCE_UNCOVERED)
+            ctx.record_object_result(section=SECTION_ORDERS,category='return_voucher_amount',source_document=doc,
+                outcome=outcome,expected=expected_amount,actual=actual_value,source_refs=_source_ref_dicts([
+                    (EntityType.SALE_RETURN.value,ret.id),(EntityType.SALE_ORDER.value,ret.original_order_id)]),
+                reason='实际原销售退货单的金额和生效应收贷方逐笔核对；未证明原来源时不销案',
+                scope='销售退货同账原单、实际退货单价税合计与其有效应收贷方凭证分别取数')
 
         # 累计退货不超过原单行：逐行累计，分批不互相抵消
         order = sale_return_orders.get(ret.original_order_id)
@@ -1109,6 +1129,190 @@ def _check_sale_returns(ctx: _Context, items: list, skipped: list) -> None:
                     ))
 
 
+def _purchase_return_expected_scope(ctx: _Context, ret, order_map: dict):
+    """Independent expected liability scope from the linked external order, not its GL amount."""
+    order=order_map.get(ret.original_order_id)
+    order_day=_iso_date(order.purchase_date_l1) if order is not None else None
+    ret_day=_iso_date(ret.return_date_l1)
+    if (order is None or order.account_id!=ctx.account_id or order_day is None
+            or ret_day is None or order_day>ret_day):
+        return None,None
+    if order.payment_method==PaymentMethod.COMPANY:
+        return ACCOUNTS_PAYABLE,order
+    if order.payment_method==PaymentMethod.PRIVATE_ADVANCE:
+        return OTHER_PAYABLES,order
+    return None,order
+
+
+def _purchase_return_voucher_check(ctx: _Context, ret, allocations, order_map, doc, entry, items, skipped):
+    """Return source identity is shared; independent return facts and actual GL are compared separately."""
+    code,order=_purchase_return_expected_scope(ctx,ret,order_map)
+    expected=to_decimal(ret.total_with_tax_l1)
+    key=(EntityType.PURCHASE_RETURN.value,ret.id)
+    sources=[key,(EntityType.PURCHASE_ORDER.value,ret.original_order_id)]
+    moves=ctx.effective_originals(*key)
+    original_moves=ctx.originals_by_source.get(key,[])
+    related=ctx.voucher_views(original_moves)
+    basis_scope='按实际退货日的同账原采购确认责任科目与往来；退货单价税合计及本次分摊，与生效分录分别取数，不按不同原单或科目总额相抵'
+    authority=None
+    reason=None
+    if order is not None and code is not None:
+        from services.purchase_return_source import resolve_original_purchase_accounts
+        try:
+            authority=resolve_original_purchase_accounts(ctx.db,ctx.account_id,order.id,
+                as_of=date.fromisoformat(_iso_date(ret.return_date_l1)))[:3]
+            if authority[0]!=code:
+                reason='原采购已过账责任科目与原业务付款方式不一致'
+                authority=None
+        except BusinessError as exc:
+            if exc.code!=ErrorCode.TRUTH_SOURCE_FIELD_MISSING:
+                raise
+            reason=exc.data.get('details','原采购权威账务来源未核实')
+    else:
+        reason='缺少明确同账原采购及实际付款方式，不能用2202或2241默认填补'
+
+    # Existing independent document value is compared to the proper liability
+    # side, even when the originating voucher cannot be fully verified. Such a
+    # numerical equality is never a positive historical clearance result.
+    if code is not None:
+        actual=ctx.effective_settlement(*key,code,'debit')
+    elif original_moves:
+        # An unknown payable type cannot be declared matched by adding both
+        # possible accounts; if even their actual sum differs, keep that known
+        # amount difference visible, otherwise mark only uncovered.
+        actual=(ctx.effective_settlement(*key,ACCOUNTS_PAYABLE,'debit') or _ZERO)+(ctx.effective_settlement(*key,OTHER_PAYABLES,'debit') or _ZERO)
+    else:
+        actual=None
+    common=dict(section=SECTION_ORDERS,category='return_voucher_amount',category_label='退货单生效凭证金额',
+        root_cause='purchase_return_voucher_mismatch',root_cause_label='采购退货事实与原责任科目的生效分录不一致',
+        ledger=ctx.ledger_view,earliest_date=doc['date'],source_document=doc,related_transactions=[],
+        related_vouchers=related,handling_entry=entry)
+    item=_difference_item(kind='money',expected=expected,actual=actual,higher_is_overstated=True,
+        basis=f"退货单 {ret.return_no} 价税合计 {_format_money(expected)} 元，与{'科目'+code if code else '两种候选责任科目的已知借方合计（未确定归属）'}比较",**common)
+    if item is not None:items.append(item)
+    conflict=item is not None
+    other_amount=None
+    if code is not None:
+        other=OTHER_PAYABLES if code==ACCOUNTS_PAYABLE else ACCOUNTS_PAYABLE
+        other_lines=ctx.effective_settlement_lines(*key,other,'debit')
+        other_amount=sum((abs(to_decimal(line.debit_l2)) for line in other_lines),_ZERO) if moves else None
+        if other_amount:
+            conflict=True
+            items.append(_independent_item(**common,key_suffix='unexpected_liability',
+                expected_value='0.00',actual_value=_format_money(other_amount),difference_amount=_format_money(other_amount),
+                direction=None,basis=f"原责任科目为{code}，另有不应出现的{other}退货借方；不同科目不可相抵。"))
+    ctx.record_object_result(section=SECTION_ORDERS,category='return_voucher_amount',source_document=doc,
+        key_suffix='unexpected_liability',outcome=(EVIDENCE_DIFFERENCE if other_amount else
+            EVIDENCE_MATCHED if authority is not None and other_amount==_ZERO else EVIDENCE_UNCOVERED),
+        expected=_ZERO if code is not None else None,actual=other_amount,
+        source_refs=_source_ref_dicts(sources),reason='只核实际原责任之外的借方，不借另一科目抵消',scope=basis_scope+'；非原责任科目应为零')
+
+    # The immutable allocation rows are independent of the observed stock/GL
+    # entries. Their gross total must agree with the return's own L1 amount;
+    # this does not certify the allocator's original arithmetic.
+    allocation_complete=bool(allocations) and all(a.order_id==ret.original_order_id
+        and a.order_type==EntityType.PURCHASE_ORDER.value and _iso_date(a.return_date)==doc['date'] for a in allocations)
+    gross=None
+    allocated=None
+    if allocation_complete:
+        gross=sum((to_decimal(a.current_cost)+to_decimal(a.current_tax) for a in allocations),_ZERO)
+        allocated=_difference_item(kind='money',expected=expected,actual=gross,higher_is_overstated=True,
+            key_suffix='allocation_gross',basis='退货单价税合计对本次有效独立分摊 current_cost + current_tax；不使用执行凭证金额作为应有数。',**common)
+        if allocated is not None:
+            items.append(allocated);conflict=True
+    else:
+        reason=reason or '退货单缺少完整同原单、同实际日期的分摊事实'
+    ctx.record_object_result(section=SECTION_ORDERS,category='return_voucher_amount',source_document=doc,
+        key_suffix='allocation_gross',outcome=(EVIDENCE_DIFFERENCE if allocated is not None else
+            EVIDENCE_MATCHED if gross==expected else EVIDENCE_UNCOVERED),expected=expected,actual=gross,
+        source_refs=_source_ref_dicts(sources),reason='只比较明确本次分摊与退货单真实合计，不使用执行凭证金额',scope=basis_scope+'；分摊价税合计')
+    link_conflict=False
+    if len(moves)!=1 or (ret.move_id is not None and moves and moves[0].id!=ret.move_id):
+        if ret.move_id is not None and moves and (len(moves)!=1 or moves[0].id!=ret.move_id):
+            conflict=True;link_conflict=True
+            items.append(_independent_item(**common,key_suffix='voucher_source_link',
+                expected_value=f'原退货单凭证 #{ret.move_id}',actual_value='、'.join(f'凭证 #{m.id}' for m in moves),
+                difference_amount=None,direction=None,basis='退货单明确凭证ID必须对应同一退货来源，不以相等金额替换原凭证。'))
+        reason=reason or '退货单缺少唯一、有效且明确关联的实际凭证依据'
+    ctx.record_object_result(section=SECTION_ORDERS,category='return_voucher_amount',source_document=doc,
+        key_suffix='voucher_source_link',outcome=(EVIDENCE_DIFFERENCE if link_conflict else
+            EVIDENCE_MATCHED if ret.move_id is not None and len(moves)==1 and moves[0].id==ret.move_id else EVIDENCE_UNCOVERED),
+        expected=f'凭证 #{ret.move_id}' if ret.move_id is not None else None,
+        actual='、'.join(f'凭证 #{move.id}' for move in moves) if moves else None,
+        source_refs=_source_ref_dicts(sources),reason='明确原凭证ID与真实生效来源相符才核清',scope=basis_scope+'；明确原凭证引用')
+
+    # Distinguish an amount/role proof from a counterparty-identity proof.
+    # Older legitimate advances may only carry a text name/partner type;
+    # absence of a stable ID is uncovered, not an invented conflict or a new
+    # mandatory approval requirement for a numerically verified return.
+    partner_reason=None
+    partner_conflict=False
+    expected_party=actual_party=None
+    supplier_conflict=order is not None and order.supplier_id is not None and ret.supplier_id!=order.supplier_id
+    if supplier_conflict:
+        partner_conflict=True
+        items.append(_independent_item(section=SECTION_ORDERS,category='return_voucher_partner',
+            category_label='采购退货原往来对象',root_cause='purchase_return_original_supplier_mismatch',
+            root_cause_label='退货单明确供应商与其原采购单不一致',ledger=ctx.ledger_view,earliest_date=doc['date'],
+            source_document=doc,related_transactions=[],related_vouchers=related,
+            expected_value=_partner_label('supplier',order.supplier_id),actual_value=_partner_label('supplier',ret.supplier_id),
+            difference_amount=None,direction=None,basis='按实际同账原采购的供应商ID核对退货单，不按名称相近或金额相等替换。',handling_entry=entry,
+            key_suffix='original_supplier'))
+    ctx.record_object_result(section=SECTION_ORDERS,category='return_voucher_partner',source_document=doc,
+        key_suffix='original_supplier',outcome=(EVIDENCE_DIFFERENCE if supplier_conflict else
+            EVIDENCE_MATCHED if order is not None and order.supplier_id is not None and ret.supplier_id==order.supplier_id else EVIDENCE_UNCOVERED),
+        expected=_partner_label('supplier',order.supplier_id) if order is not None and order.supplier_id is not None else None,
+        actual=_partner_label('supplier',ret.supplier_id) if ret.supplier_id is not None else None,
+        source_refs=_source_ref_dicts(sources),reason='明确原采购供应商编号与实际退货单记录相符才核清',
+        scope=basis_scope+'；原采购单供应商')
+    if authority is not None:
+        _,partner_id,partner_type=authority
+        party=(partner_type,partner_id)
+        lines=ctx.effective_settlement_lines(*key,code,'debit')
+        wrong=[line for line in lines if line.partner_type!=partner_type or
+                   (partner_id not in (None,0) and line.partner_id!=partner_id)]
+        misplaced=sum((abs(to_decimal(line.debit_l2)) for line in wrong),_ZERO)
+        expected_party=_partner_label(*party)
+        actual_party='、'.join(sorted({_partner_label(line.partner_type,line.partner_id) for line in lines})) if lines else None
+        if wrong:
+            partner_conflict=True
+            items.append(_independent_item(section=SECTION_ORDERS,category='return_voucher_partner',
+                category_label='采购退货原往来对象',root_cause='purchase_return_voucher_partner_mismatch',
+                root_cause_label='实际退货责任往来不是原采购凭证的明确往来',
+                ledger=ctx.ledger_view,earliest_date=doc['date'],source_document=doc,related_transactions=[],related_vouchers=related,
+                expected_value=expected_party,actual_value=actual_party,
+                difference_amount=_format_money(misplaced),direction=None,basis='采用退货实际日同账原凭证的真实责任科目与往来对象，逐行与退货生效分录比较。',
+                handling_entry=entry))
+        if partner_id not in (None,0):
+            sources.append(party)
+        else:
+            partner_reason='原采购责任往来仅有类型、无真实对象编号；不能凭名称作权威核清'
+        if not lines or actual!=expected:
+            partner_reason=partner_reason or '实际责任科目金额或分录未全部相符，不代替往来核对'
+    else:
+        partner_reason='实际退货日的原采购责任往来未核实'
+    if reason and not conflict:
+        skipped.append({'object':f'采购退货单 {ret.return_no} 生效凭证来源','reason':reason,
+            # Raw scope absent is essential. An otherwise proven amount with
+            # a legacy provenance gap does not become a new amount mismatch.
+            **({'kind':SKIP_KIND_KEY_FACT_MISSING} if code is None else {}),
+            'categories':['return_voucher_amount'],'source_ids':[ret.id]})
+    if partner_reason and not partner_conflict:
+        skipped.append({'object':f'采购退货单 {ret.return_no} 往来身份','reason':partner_reason,
+                        'categories':['return_voucher_partner'],'source_ids':[ret.id]})
+    outcome=EVIDENCE_DIFFERENCE if conflict else (EVIDENCE_MATCHED if reason is None and actual==expected else EVIDENCE_UNCOVERED)
+    ctx.purchase_return_amount_coverage[ret.id]=outcome
+    ctx.record_object_result(section=SECTION_ORDERS,category='return_voucher_amount',source_document=doc,
+        outcome=outcome,expected=expected,actual=actual,source_refs=_source_ref_dicts(sources),
+        reason='同原单责任科目、退货金额及有效凭证依据相符' if outcome==EVIDENCE_MATCHED else (reason or '退货账务金额、科目或原件未全部相符'),
+        scope=basis_scope)
+    partner_outcome=EVIDENCE_DIFFERENCE if partner_conflict else (EVIDENCE_MATCHED if partner_reason is None and outcome==EVIDENCE_MATCHED else EVIDENCE_UNCOVERED)
+    ctx.record_object_result(section=SECTION_ORDERS,category='return_voucher_partner',source_document=doc,
+        outcome=partner_outcome,expected=expected_party,actual=actual_party,source_refs=_source_ref_dicts(sources),
+        reason='同原单真实往来与实际退货分录一致' if partner_outcome==EVIDENCE_MATCHED else (partner_reason or '原退货往来或金额依据存在差异'),
+        scope=basis_scope)
+
+
 def _check_purchase_returns(ctx: _Context, items: list, skipped: list) -> None:
     purchase_reverse = f"{EntityType.PURCHASE_ORDER.value}_reversal"
     original_qty = defaultdict(lambda: _ZERO)
@@ -1116,6 +1320,7 @@ def _check_purchase_returns(ctx: _Context, items: list, skipped: list) -> None:
         for row in rows:
             original_qty[(order_id, row.product_id)] += to_decimal(row.quantity_l1)
     returned_qty = defaultdict(lambda: _ZERO)
+    order_map={order.id:order for order in ctx.purchase_orders}
     for ret in ctx.purchase_returns:
         if ret.status != "posted":
             skipped.append({"object": f"采购退货单 {ret.return_no}", "reason": "退货单未过账，不计入有效退货"})
@@ -1205,29 +1410,7 @@ def _check_purchase_returns(ctx: _Context, items: list, skipped: list) -> None:
                 items.append(cost_item)
 
         if ctx.ledger_id is not None:
-            expected_amount = to_decimal(ret.total_with_tax_l1)
-            actual_value = ctx.effective_settlement(
-                EntityType.PURCHASE_RETURN.value, ret.id, ACCOUNTS_PAYABLE, "debit")
-            voucher_item = _difference_item(
-                kind="money", expected=expected_amount,
-                actual=actual_value,
-                higher_is_overstated=True,
-                section=SECTION_ORDERS,
-                category="return_voucher_amount",
-                category_label="退货单生效凭证金额",
-                root_cause="purchase_return_voucher_mismatch",
-                root_cause_label="按采购退货单价税合计推导的生效凭证金额，与应付借方分录不一致",
-                ledger=ctx.ledger_view,
-                earliest_date=_iso_date(ret.return_date_l1),
-                source_document=doc,
-                related_transactions=[],
-                related_vouchers=ctx.voucher_views(ctx.originals_by_source.get(
-                    (EntityType.PURCHASE_RETURN.value, ret.id), [])),
-                basis=f"依据采购退货单 {ret.return_no} 价税合计 {_format_money(expected_amount)} 元，与应付借方分录比较",
-                handling_entry=entry,
-            )
-            if voucher_item is not None:
-                items.append(voucher_item)
+            _purchase_return_voucher_check(ctx,ret,allocations,order_map,doc,entry,items,skipped)
 
         for allocation in allocations:
             key = (ret.original_order_id, allocation.product_id)
@@ -2427,22 +2610,76 @@ def _build_funds(ctx: _Context) -> dict:
             if flow_item is not None:
                 items.append(flow_item)
 
-    # ── 银行账户余额：逐户（期初 + 流水） ──
-    opening_bank_total = sum(
-        (to_decimal(ob.bank_balance_l1) for ob in ctx.opening_balances), _ZERO)
-    opening_cash_total = sum(
-        (to_decimal(ob.cash_balance_l1) for ob in ctx.opening_balances), _ZERO)
-    primary_bank_id = ctx.bank_accounts[0].id if ctx.bank_accounts else None
-    tx_net_by_account = defaultdict(lambda: _ZERO)
-    for tx in ctx.bank_transactions:
-        amount = to_decimal(tx.amount_l1)
-        signed = amount if tx.transaction_type == TransactionType.INFLOW else -amount
-        tx_net_by_account[tx.bank_account_id] += signed
+    # ── 银行分户账载、独立应有数与全账1002分开；缓存并非外部独立凭据 ──
+    bank_book = bank_book_evidence(ctx)
+    for fee in bank_book.get("fee_source_comparisons",()):
+        identity=fee.get("item_id")
+        if type(identity) is not int or identity<=0:continue
+        doc={"kind":EntityType.BANK_FEE_ENTRY.value,"kind_label":"银行原件补记费用/利息","id":identity,
+             "no":f"银行调节原项 #{identity}","date":fee.get("date"),"found":True,"route":"/bank-reconcile",
+             "route_label":"银行原件及调节表","name":None,"status":None,"status_label":None,"lines":[]}
+        scope="同一明确银行原件行的实际L1发生额，分别比较原次银行资金流水及有来源的1002实际凭证；不同原件或来源不相抵"
+        refs=_source_ref_dicts([(EntityType.BANK_FEE_ENTRY.value,identity)]+[
+            (EntityType.BANK_ENTRY.value,ident) for ident in fee.get("transaction_ids",())])
+        for label,side in (("实际银行流水","transaction"),("实际1002凭证","voucher")):
+            outcome=fee[side+"_outcome"];expected=fee.get("expected");actual=fee.get(side+"_actual")
+            if outcome==EVIDENCE_DIFFERENCE:
+                delta=_format_money(abs(_parse_money(expected)-_parse_money(actual))) if expected is not None and actual is not None else None
+                items.append(_independent_item(section=SECTION_FUNDS,category="bank_fee_source",
+                    category_label="银行原件费用/利息来源",root_cause="bank_fee_source_mismatch",
+                    root_cause_label=f"原银行原件与{label}的金额或来源关系不符",ledger=ctx.ledger_view,earliest_date=doc["date"],
+                    source_document=doc,related_transactions=[],related_vouchers=ctx.voucher_views([
+                        ctx.moves_by_id[ident] for ident in fee.get("voucher_ids",()) if ident in ctx.moves_by_id]),
+                    expected_value=expected,actual_value=actual,difference_amount=delta,direction=None,
+                    basis=fee["reason"],handling_entry=_handling("银行原件",[
+                        {"label":"查看银行原件及调节表","route":"/bank-reconcile"},{"label":"查看总账凭证","route":"/finance/books"}]),
+                    key_suffix=side))
+            ctx.record_object_result(section=SECTION_FUNDS,category="bank_fee_source",source_document=doc,key_suffix=side,
+                outcome=outcome,expected=expected,actual=actual,source_refs=refs,reason=fee["reason"],scope=scope+"；"+label)
+    book_by_bank = {row["bank_account_id"]: row for row in bank_book["accounts"]}
+    opening_cash_total = sum((to_decimal(ob.cash_balance_l1) for ob in ctx.opening_balances), _ZERO)
+    for bank in ctx.bank_accounts:
+        row = book_by_bank[bank.id]
+        movement = row["movement"]
+        doc = _bank_account_doc(bank)
+        scope = "同账银行原始资金流水/已核原件费用与实际1002非期初分录逐户独立对拍，不用余额缓存或对账单期末猜分户"
+        if movement["outcome"] == EVIDENCE_DIFFERENCE:
+            expected_value, actual_value = _parse_money(movement["expected"]), _parse_money(movement["actual"])
+            item = _independent_item(
+                expected_value=movement["expected"], actual_value=movement["actual"],
+                difference_amount=_format_money(abs(expected_value - actual_value)),
+                direction=_direction(expected_value, actual_value, higher_is_overstated=True),
+                section=SECTION_FUNDS, category="bank_account_book_movement",
+                category_label="银行分户非期初账务金额", root_cause="bank_account_book_movement_mismatch",
+                root_cause_label="独立原始银行业务净发生额与明确归属的实际1002凭证净发生额不一致",
+                ledger=ctx.ledger_view, earliest_date=None, source_document=doc,
+                related_transactions=[], related_vouchers=[], basis=scope,
+                handling_entry=_handling("银行分户账务", [{"label": "查看银行流水", "route": "/bank-accounts"},
+                                                          {"label": "查看凭证", "route": "/finance/books"}]),
+            )
+            if item is not None:
+                items.append(item)
+        ctx.record_object_result(section=SECTION_FUNDS, category="bank_account_book_movement", source_document=doc,
+                                 outcome=movement["outcome"], expected=movement["expected"], actual=movement["actual"],
+                                 evidence_identity=movement["evidence_identity"], scope=scope,
+                                 source_refs=row["source_refs"], reason="明确分户仅在本次来源完整时对拍")
+    if bank_book["unassigned_sources"]:
+        skipped.append({"object": "完整银行分户余额", "reason": "存在未分配期初或凭证/原件来源，完整银行分户余额待核；已验证净发生额和全账1002单列",
+                        "categories": [], "kind": "scope"})
+    uncovered_movements = [row["bank_account_id"] for row in bank_book["accounts"]
+                           if row["movement"]["outcome"] == EVIDENCE_UNCOVERED]
+    if uncovered_movements:
+        skipped.append({"object": "银行分户独立净发生额", "reason": "非期初来源不完整，不能确认同户净发生额",
+                        "categories": ["bank_account_book_movement"], "source_ids": uncovered_movements, "kind": "scope"})
 
     if ctx.bank_balance_snapshot is not None:
         for bank_account in ctx.bank_accounts:
-            opening_part = opening_bank_total if bank_account.id == primary_bank_id else _ZERO
-            expected_balance = opening_part + tx_net_by_account[bank_account.id]
+            expected = book_by_bank[bank_account.id]["transaction_book_expected"]
+            if expected is None:
+                skipped.append({"object": f"银行账户 #{bank_account.id} 缓存", "reason": "期初银行分户或流水事实不完整，不默认首户",
+                                "categories": ["bank_account_balance"], "source_ids": [bank_account.id], "kind": "scope"})
+                continue
+            expected_balance = _parse_money(expected)
             actual_balance = ctx.bank_balance_snapshot.get(bank_account.id)
             actual_value = to_decimal(actual_balance) if actual_balance is not None else None
             doc = _bank_account_doc(bank_account)
@@ -2458,20 +2695,17 @@ def _build_funds(ctx: _Context) -> dict:
                 category="bank_account_balance",
                 category_label="银行账户余额",
                 root_cause="bank_account_balance_mismatch",
-                root_cause_label="按主账户期初与逐笔银行流水推导的余额，与银行账户余额不一致",
+                root_cause_label="按明确期初分配与逐笔银行流水推导的缓存余额不一致",
                 ledger=ctx.ledger_view,
                 earliest_date=None,
                 source_document=doc,
                 related_transactions=[],
                 related_vouchers=[],
-                basis=(
-                    f"期初银行余额 {_format_money(opening_part)} 元 + 本账户流水净额 "
-                    f"{_format_money(tx_net_by_account[bank_account.id])} 元 = 应有余额 "
-                    f"{_format_money(expected_balance)} 元"
-                ),
+                basis=f"明确分户期初+本户银行流水净额 = {_format_money(expected_balance)} 元；仅核L4缓存一致性，非外部银行独立证据",
                 handling_entry=entry,
             )
             if bank_item is not None:
+                bank_item["evidence_identity"] = "cache_consistency"
                 items.append(bank_item)
     else:
         skipped.append({
@@ -2483,27 +2717,13 @@ def _build_funds(ctx: _Context) -> dict:
 
     # ── 总账资金：总账无分户依据，只确认汇总层级 ──
     if ctx.ledger_id is not None:
-        gl_bank = ctx.gl_balances[BANK_DEPOSITS]
-        cash_flow_net = _ZERO
-        for flow in ctx.cash_flows:
-            if flow.is_reversed:
-                continue
-            amount = to_decimal(flow.amount_l1)
-            cash_flow_net += amount if flow.type == TransactionType.INFLOW else -amount
-        # 银行对账生成的手续费/利息凭证（bank_fee_entry）来自对账单，没有系统银行流水；
-        # 它已计入总账 1002，按来源凭证净额（原凭证与冲红凭证同源）作为解释项。
-        bank_fee_net = _ZERO
-        for move in ctx.ledger_moves:
-            if move.source_type != EntityType.BANK_FEE_ENTRY.value:
-                continue
-            for line in ctx.lines_by_move.get(move.id, ()):
-                if ctx.account_codes.get(line.ledger_account_id) == BANK_DEPOSITS:
-                    bank_fee_net += signed_by_side(
-                        to_decimal(line.debit_l2), to_decimal(line.credit_l2), "net")
-        expected_gl_bank = (
-            opening_bank_total + sum(tx_net_by_account.values(), _ZERO)
-            + cash_flow_net + bank_fee_net
-        )
+        total = bank_book["total"]
+        full_bank = total["expected"] is not None and total["actual"] is not None
+        residual = not full_bank and total["known_source_residual_comparable"]
+        expected_gl_bank = _parse_money(total["expected"] if full_bank else total["known_expected_component"]) if (full_bank or residual) else None
+        gl_bank = _parse_money(total["actual"] if full_bank else total["known_actual_component"]) if (full_bank or residual) else None
+        scope = ("原始有效期初、银行资金流水、历史资金流水及已绑定原件补记手续费/利息，与全部实际1002过账金额独立比对"
+                 if full_bank else "仅核已验证银行来源；未核原件手续费/利息在预期与实际两侧单列排除，非全账1002")
         gl_bank_item = _difference_item(
             kind="money", expected=expected_gl_bank, actual=gl_bank,
             higher_is_overstated=True,
@@ -2517,20 +2737,30 @@ def _build_funds(ctx: _Context) -> dict:
             source_document=_ledger_doc(ctx.ledger_id, ctx.account),
             related_transactions=[],
             related_vouchers=[],
-            basis=(
-                "总账无银行分户明细，仅确认汇总层级：期初银行余额 "
-                f"{_format_money(opening_bank_total)} + 银行流水净额 "
-                f"{_format_money(sum(tx_net_by_account.values(), _ZERO))} + 有效现金流水净额 "
-                f"{_format_money(cash_flow_net)} + 银行手续费/利息凭证净额 "
-                f"{_format_money(bank_fee_net)} = {_format_money(expected_gl_bank)} 元"
-            ),
+            basis=scope,
             handling_entry=_handling("总账银行存款", [
                 {"label": "查看总账凭证", "route": "/finance/books"},
                 {"label": "查看银行账户", "route": "/bank-accounts"},
             ]),
-        )
+        ) if expected_gl_bank is not None else None
+        bank_balance_scope = "full_account" if full_bank else "known_bank_sources_only"
         if gl_bank_item is not None:
+            gl_bank_item["balance_scope"] = bank_balance_scope
             items.append(gl_bank_item)
+        bank_refs = ([(EntityType.OPENING_BALANCE.value, item.id) for item in ctx.opening_balances]
+                     + [(EntityType.BANK_ENTRY.value, item.id) for item in ctx.bank_transactions]
+                     + [(EntityType.CASH_FLOW.value, item.id) for item in ctx.cash_flows]
+                     + [(EntityType.BANK_FEE_ENTRY.value, fee["item_id"]) for fee in bank_book.get("fee_source_comparisons",())])
+        outcome = EVIDENCE_DIFFERENCE if gl_bank_item is not None else (
+            EVIDENCE_MATCHED if full_bank and total["outcome"]==EVIDENCE_MATCHED and expected_gl_bank == gl_bank else EVIDENCE_UNCOVERED)
+        ctx.record_object_result(section=SECTION_FUNDS, category="gl_bank_balance", source_document=_ledger_doc(ctx.ledger_id, ctx.account),
+                                 outcome=outcome, expected=expected_gl_bank, actual=gl_bank,
+                                 evidence_identity="independent" if full_bank or residual else "not_checked", scope=scope,
+                                 source_refs=_source_ref_dicts(bank_refs), balance_scope=bank_balance_scope,
+                                 reason="总账汇总独立核对，不作为分户余额证明")
+        if not full_bank:
+            skipped.append({"object": "总账银行存款核对", "reason": "原始银行来源未完整核实；已知来源差异仍保留，完整1002未核",
+                            "categories": ["gl_bank_balance"], "kind": "scope"})
 
         gl_cash = ctx.gl_balances[CASH_ON_HAND]
         expected_cash = opening_cash_total
@@ -2581,6 +2811,7 @@ def _build_funds(ctx: _Context) -> dict:
         "status": _section_status(items),
         "summary": _item_summary(items),
         "items": items,
+        "bank_book_evidence": bank_book,
         "coverage": {
             "scanned": {
                 "receipts": len(ctx.receipts),
@@ -2592,14 +2823,14 @@ def _build_funds(ctx: _Context) -> dict:
             "skipped": skipped,
             "checked_categories": [
                 "settlement_target", "settlement_voucher_partner", "receipt_voucher", "receipt_bank_flow", "payment_voucher",
-                "payment_bank_flow", "cash_flow_voucher", "bank_account_balance",
+                "payment_bank_flow", "cash_flow_voucher", "bank_account_balance", "bank_account_book_movement", "bank_fee_source",
                 "gl_bank_balance", "gl_cash_balance", "sale_order_payment_status",
                 "gl_receivable_balance", "receivable_by_customer",
                 "purchase_order_payment_status", "gl_payable_balance",
                 "payable_by_supplier",
             ],
             "note": (
-                "逐笔核对收付、冲销、资金流水与凭证；总账无分户依据时只确认汇总层级；"
+                "逐笔核对收付、冲销、资金流水与凭证；银行分户与全账1002分别核对，未分配来源显式待核；"
                 "超收挂预收、跨月未结清等正常业务不误拦。"
             ),
         },
@@ -2940,6 +3171,74 @@ def _customer_balance_skip(reason: str) -> dict:
     }
 
 
+_AGGREGATE_SOURCE_CONFLICT_CATEGORIES = frozenset({
+    "receipt_voucher", "payment_voucher", "receipt_bank_flow", "payment_bank_flow",
+    "settlement_target", "settlement_voucher_partner",
+    "sale_order_payment_status", "purchase_order_payment_status",
+    "order_voucher_amount", "order_voucher_partner", "return_voucher_amount", "return_voucher_partner",
+    "opening_voucher_line", "opening_multiple_active", "receivable_by_customer", "payable_by_supplier",
+    "cash_flow_voucher_missing", "cash_flow_voucher_mismatch", "cash_flow_unclassified",
+    "bank_account_book_movement", "bank_fee_source",
+})
+
+
+def _aggregate_source_conflicts(items: list, sources: list) -> bool:
+    """同一原单仍有独立不符时，汇总相等不得用于解除过去的差异。"""
+    refs = {SourceRef.of(kind, entity_id) for kind, entity_id in sources}
+    refs.discard(None)
+    for item in items:
+        source = item.get("source_document") or {}
+        if (item.get("category") in _AGGREGATE_SOURCE_CONFLICT_CATEGORIES
+                and item.get("status") in (ITEM_DIFFERENCE, ITEM_PENDING)
+                and SourceRef.of(source.get("kind"), source.get("id")) in refs):
+            return True
+    return False
+
+
+def _invalidate_aggregate_matches(ctx: _Context, items: list) -> None:
+    """各域逐原单、分户核对都完成后，才能给汇总相等的结果最终正证。
+
+    汇总行先于部分分户检查生成；凭证金额/往来身份也在订单与期初域产生。
+    不借两边错额相抵，或跨客商抵消，给历史相等结果解除依据。
+    """
+    for row in ctx.object_results:
+        category = row.get("category")
+        if category not in ("gl_receivable_balance", "gl_payable_balance", "gl_bank_balance") or row["outcome"] != EVIDENCE_MATCHED:
+            continue
+        sources = [(ref.get("source_type"), ref.get("source_id"))
+                   for ref in row.get("source_refs") or []]
+        party_category = {"gl_receivable_balance": "receivable_by_customer", "gl_payable_balance": "payable_by_supplier",
+                          "gl_bank_balance": "bank_account_book_movement"}[category]
+        if (_aggregate_source_conflicts(items, sources)
+                or any(item.get("category") == party_category
+                       and item.get("status") in (ITEM_DIFFERENCE, ITEM_PENDING) for item in items)):
+            row["outcome"] = EVIDENCE_UNCOVERED
+            row["reason"] = "同范围原单、凭证或分户仍不符；汇总相等不是独立核清依据"
+
+
+def _record_aggregate_balance(ctx: _Context, items: list, *, category: str,
+                              expected: Decimal, actual: Decimal, difference_item,
+                              sources: list, scope: str, balance_scope: str,
+                              source_complete: bool = True) -> None:
+    """保留精确的分项相符证据；期间总额相等不是不同原单抵消的核清依据。"""
+    if difference_item is not None:
+        difference_item["balance_scope"] = balance_scope
+        outcome, reason = "difference", "当前独立范围存在差异"
+    elif not source_complete or _aggregate_source_conflicts(items, sources):
+        outcome, reason = "uncovered", "该范围存在未核原单或有效凭证差异；不得用汇总抵消销案"
+    elif expected != actual:
+        outcome, reason = "uncovered", "汇总差异在显示容差内，未取得严格相符证据"
+    else:
+        outcome, reason = "matched", "同所属账套、同原单定义和同范围分别取数，相符"
+    ctx.record_object_result(
+        section=SECTION_FUNDS, category=category,
+        source_document=_ledger_doc(ctx.ledger_id, ctx.account),
+        outcome=outcome, expected=expected, actual=actual,
+        evidence_identity="independent", scope=scope, balance_scope=balance_scope,
+        source_refs=_source_ref_dicts(sources), reason=reason,
+    )
+
+
 def _check_receivables(ctx: _Context, items: list, skipped: list, mirrors: dict) -> None:
     orders_by_id = {o.id: o for o in ctx.sale_orders}
 
@@ -3081,15 +3380,21 @@ def _check_receivables(ctx: _Context, items: list, skipped: list, mirrors: dict)
     unknown = set()
     for move, _line in ar_lines:
         source_type = move.source_type
-        if source_type == EntityType.REVERSE_ENTRY.value and move.reversed_entry_id:
+        if source_type == EntityType.REVERSE_ENTRY.value:
             original = ctx.moves_by_id.get(move.reversed_entry_id)
-            source_type = original.source_type if original is not None else source_type
+            fact = assess_reversal_origin(
+                ctx.ledger_id, _journal_source(move),
+                _journal_source(original) if original is not None else None)
+            source_type = (fact.original_source.source_type if fact.status == CONFIRMED
+                           else "reverse_entry:unknown")
         if source_type not in known_sources:
             unknown.add(source_type)
     if unknown:
         skipped.append({
             "object": "应收账款总账核对",
             "reason": f"总账应收存在其他来源（{'、'.join(sorted(str(x) for x in unknown))}），本次只核对订单、退货与收款的明细一致性",
+            **({"kind": SKIP_KIND_KEY_FACT_MISSING}
+               if "reverse_entry:unknown" in unknown or None in unknown else {}),
             "categories": ["gl_receivable_balance"],
         })
         skipped.append(_customer_balance_skip("总账应收含其他来源，无法独立推算分客户余额"))
@@ -3130,6 +3435,17 @@ def _check_receivables(ctx: _Context, items: list, skipped: list, mirrors: dict)
     )
     if ar_item is not None:
         items.append(ar_item)
+    ar_sources = (
+        [(EntityType.OPENING_BALANCE.value, row.id) for row in ctx.opening_balances]
+        + [(EntityType.SALE_ORDER.value, row.id) for row in ctx.sale_orders]
+        + [(EntityType.SALE_RETURN.value, row.id) for row in ctx.sale_returns]
+        + [(EntityType.RECEIPT.value, row.id) for row in ctx.receipts]
+    )
+    _record_aggregate_balance(
+        ctx, items, category="gl_receivable_balance", expected=expected_ar, actual=gl_ar,
+        difference_item=ar_item, sources=ar_sources, balance_scope="full_account",
+        scope="按期初、销售单、销售退货及收款原单独立取数，与同账套总账应收科目比较",
+    )
 
     if opening_ar != 0:
         skipped.append(_customer_balance_skip("期初应收账款无客户分户依据，无法独立推算分客户余额"))
@@ -3309,10 +3625,15 @@ def _check_receivables(ctx: _Context, items: list, skipped: list, mirrors: dict)
 _AP_OTHER_SOURCE_LABELS = {
     EntityType.EXPENSE.value: "费用单",
     EntityType.FIXED_ASSET.value: "固定资产",
+    EntityType.FIXED_ASSET_PURCHASE.value: "固定资产采购",
+    "payment:fixed_asset": "固定资产付款",
     "payment:expense": "费用付款",
     "payment:salary": "工资付款",
     "payment:tax": "缴税付款",
     "payment:unknown": "付款（付款记录缺失或不在截止日范围内）",
+    "payment:purchase_unknown": "采购类付款（核销对象未核实）",
+    "reverse_entry:unknown": "冲红凭证（原凭证未核实）",
+    "purchase_return:unknown": "采购退货（原采购责任科目未核实）",
 }
 
 
@@ -3320,7 +3641,44 @@ def _ap_source_label(source: str) -> str:
     return _AP_OTHER_SOURCE_LABELS.get(source, source)
 
 
+def _ap_payment_source(payment, order_map: dict, fixed_asset_ids: set, account_id: int) -> str:
+    """采购类付款共用明确原单的归属事实，预期数仍从原订单/付款独立计算。"""
+    if payment is None:
+        return "payment:unknown"
+    if payment.payment_type != PAYMENT_TYPE_PURCHASE:
+        return f"payment:{payment.payment_type}"
+    source = owned_document(EntityType.PAYMENT.value, payment.id,
+                            payment.account_id, payment.payment_date_l1)
+    declared = strict_document_ref(payment.settled_entity_type, payment.settled_entity_id)
+    observed = None
+    if payment.settled_entity_type == EntityType.PURCHASE_ORDER.value:
+        order = order_map.get(payment.settled_entity_id)
+        if order is not None:
+            observed = owned_document(EntityType.PURCHASE_ORDER.value, order.id, order.account_id,
+                                      order.purchase_date_l1)
+    elif (payment.settled_entity_type == EntityType.FIXED_ASSET.value
+          and payment.settled_entity_id in fixed_asset_ids):
+        # 资产 ID 已在本账套独立查询确认；折旧日不能冒充真实付款日期。
+        observed = owned_document(EntityType.FIXED_ASSET.value, payment.settled_entity_id, account_id)
+    fact = assess_settlement_source(account_id, source, declared, observed)
+    if not fact.confirmed:
+        return "payment:purchase_unknown"
+    if fact.observed_target.ref.matches(EntityType.PURCHASE_ORDER):
+        return EntityType.PAYMENT.value
+    return "payment:fixed_asset"
+
+
+def _journal_source(move) -> JournalSource:
+    return JournalSource(
+        ledger_id=move.ledger_id, move_id=move.id,
+        source=strict_document_ref(move.source_type, move.source_id),
+        business_date=move.date_l1, is_reversal=bool(move.is_reversal),
+        state=move.state, reversed_entry_id=move.reversed_entry_id,
+    )
+
+
 def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) -> None:
+    order_map = {o.id: o for o in ctx.purchase_orders}
     payments_by_order = defaultdict(list)
     for payment in ctx.payments:
         if payment.settled_entity_type == EntityType.PURCHASE_ORDER.value and payment.settled_entity_id:
@@ -3396,29 +3754,58 @@ def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) ->
         })
         return
     ap_lines = ctx.ap_gl_lines()
+    asset_refs = {
+        p.settled_entity_id for p in ctx.payments
+        if p.payment_type == PAYMENT_TYPE_PURCHASE
+        and p.settled_entity_type == EntityType.FIXED_ASSET.value
+        and p.settled_entity_id
+    }
+    # 资产开始折旧日期不是付款业务日期；这里仅核实资产属于本账本，
+    # 款项/凭证是否在截止日内由 ctx 的独立日期过滤决定。
+    fixed_asset_ids = {row[0] for row in ctx.db.query(models.FixedAsset.id).filter(
+        models.FixedAsset.account_id == ctx.account_id,
+        models.FixedAsset.id.in_(asset_refs),
+    )} if asset_refs else set()
+    payment_sources = {
+        p.id: _ap_payment_source(p, order_map, fixed_asset_ids, ctx.account_id) for p in ctx.payments
+    }
+    # 正向和冲销镜像均按原采购单认定应付科目。公司挂账采购后由个人代付，
+    # 实际仍借 2202、贷 2241；已按个人垫付入账的采购清的是 2241。
+    purchase_ap_payments = [
+        p for p in ctx.payments
+        if payment_sources[p.id] == EntityType.PAYMENT.value
+        and order_map[p.settled_entity_id].payment_method != PaymentMethod.PRIVATE_ADVANCE
+    ]
     purchase_sources = {
         EntityType.PURCHASE_ORDER.value,
         EntityType.PURCHASE_RETURN.value,
         EntityType.PURCHASE_INVOICE_SUPPLEMENT.value,
         EntityType.PAYMENT.value,
         EntityType.OPENING_BALANCE.value,
-        EntityType.REVERSE_ENTRY.value,
     }
     # 按来源分项：采购、退货与采购付款来源独立核对；费用/资产等其他来源单列跳过清单（#488）。
+    return_scopes={ret.id:_purchase_return_expected_scope(ctx,ret,order_map)[0]
+                   for ret in ctx.purchase_returns if ret.status=='posted'}
+    purchase_ap_rets=[ret for ret in ctx.purchase_returns if return_scopes.get(ret.id)==ACCOUNTS_PAYABLE]
+    unknown_return_ids={identity for identity,code in return_scopes.items() if code is None}
     purchase_ap_lines = []
     other_sources = defaultdict(lambda: _ZERO)
     for move, line in ap_lines:
-        source_type = move.source_type
-        if source_type == EntityType.REVERSE_ENTRY.value and move.reversed_entry_id:
+        source_type, source_id = move.source_type, move.source_id
+        if source_type == EntityType.REVERSE_ENTRY.value:
             original = ctx.moves_by_id.get(move.reversed_entry_id)
-            source_type = original.source_type if original is not None else source_type
+            fact = assess_reversal_origin(
+                ctx.ledger_id, _journal_source(move),
+                _journal_source(original) if original is not None else None)
+            if fact.status == CONFIRMED:
+                source_type, source_id = fact.original_source.source_type, fact.original_source.source_id
+            else:
+                source_type = "reverse_entry:unknown"
         if source_type == EntityType.PAYMENT.value:
-            payment = ctx.payments_by_id.get(move.source_id)
-            if payment is None:
-                # 付款记录缺失或不在截止日范围内：来源无法确认，不并入采购来源
-                source_type = "payment:unknown"
-            elif payment.payment_type != PAYMENT_TYPE_PURCHASE:
-                source_type = f"payment:{payment.payment_type}"
+            source_type = payment_sources.get(source_id, "payment:unknown")
+        if source_type == EntityType.PURCHASE_RETURN.value and (
+                source_id not in return_scopes or source_id in unknown_return_ids):
+            source_type = "purchase_return:unknown"
         if source_type in purchase_sources:
             purchase_ap_lines.append((move, line))
         else:
@@ -3443,11 +3830,8 @@ def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) ->
          if o.status == OrderStatus.COMPLETED
          and o.payment_method != PaymentMethod.PRIVATE_ADVANCE), _ZERO)
     returns_total = sum(
-        (to_decimal(r.total_with_tax_l1) for r in ctx.purchase_returns if r.status == "posted"), _ZERO)
-    payments_total = sum(
-        (to_decimal(p.amount_l1) for p in ctx.payments
-         if p.payment_type == PAYMENT_TYPE_PURCHASE
-         and p.payment_method != PaymentMethod.PRIVATE_ADVANCE), _ZERO)
+        (to_decimal(r.total_with_tax_l1) for r in purchase_ap_rets), _ZERO)
+    payments_total = sum((to_decimal(p.amount_l1) for p in purchase_ap_payments), _ZERO)
     # 总账应付余额为贷方余额：credit - debit；只取采购来源，与应有数同口径
     gl_ap = sum(
         (signed_by_side(to_decimal(line.debit_l2), to_decimal(line.credit_l2), "credit_net")
@@ -3483,10 +3867,41 @@ def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) ->
         items.append(ap_item)
 
     unlinked_payments = [
-        p for p in ctx.payments
-        if p.payment_type == PAYMENT_TYPE_PURCHASE
-        and p.settled_entity_type not in (None, EntityType.PURCHASE_ORDER.value)
+        p for p in ctx.payments if payment_sources[p.id] == "payment:purchase_unknown"
     ]
+    unknown_sources = {"payment:unknown", "payment:purchase_unknown", "reverse_entry:unknown", "purchase_return:unknown"}
+    ap_sources = (
+        [(EntityType.OPENING_BALANCE.value, row.id) for row in ctx.opening_balances]
+        + [(EntityType.PURCHASE_ORDER.value, row.id) for row in ctx.purchase_orders
+           if row.payment_method != PaymentMethod.PRIVATE_ADVANCE]
+        + [(EntityType.PURCHASE_RETURN.value, row.id) for row in ctx.purchase_returns]
+        + [(EntityType.PAYMENT.value, row.id) for row in purchase_ap_payments]
+    )
+    # 任何已知的非采购分录仍说明全科目范围没有被独立重算。它的净额为零也
+    # 不能把采购范围相符写成全2202独立相符；采购子范围仍有独立比对和历史依据。
+    return_source_uncovered={ret.id for ret in purchase_ap_rets
+                            if ctx.purchase_return_amount_coverage.get(ret.id)!=EVIDENCE_MATCHED}
+    source_complete = not bool(unlinked_payments or unknown_return_ids or return_source_uncovered or unknown_sources.intersection(other_sources))
+    balance_scope = "purchase_sources_only" if other_sources or not source_complete else "full_account"
+    _record_aggregate_balance(
+        ctx, items, category="gl_payable_balance", expected=expected_ap, actual=gl_ap,
+        difference_item=ap_item, sources=ap_sources, balance_scope=balance_scope,
+        source_complete=source_complete,
+        scope="按期初应付、有效商品采购、采购退货及明确商品采购付款原单独立取数，与总账2202采购来源比较",
+    )
+    if return_source_uncovered:
+        skipped.append({'object':'采购退货来源独立核对','reason':'部分采购退货原责任来源或凭证依据尚未完整；已知采购范围仍独立比金额，不能作为全范围相符证据',
+                        'categories':['gl_payable_balance'],'source_ids':sorted(return_source_uncovered)})
+    if unlinked_payments or unknown_return_ids or unknown_sources.intersection(other_sources):
+        # 已确定采购来源仍按独立证据比对；无法追溯的旧来源不作为整账相符
+        # 证明，也不把此前异常因核对范围缩小而标为已更正。
+        skipped.append({
+            "object": "应付账款未核来源",
+            "reason": "存在未能核实原采购单、退货、资产或付款/冲红凭证的来源，采购范围不完整；已知采购仍独立核对",
+            "kind": SKIP_KIND_KEY_FACT_MISSING,
+            "categories": ["gl_payable_balance"],
+        })
+
     if opening_ap != 0:
         skipped.append({
             "object": "应付账款分供应商核对",
@@ -3494,29 +3909,26 @@ def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) ->
             "categories": ["payable_by_supplier"],
         })
         return
-    if unlinked_payments:
+    if unlinked_payments or unknown_return_ids or unknown_sources.intersection(other_sources):
         skipped.append({
             "object": "应付账款分供应商核对",
-            "reason": "存在未直接挂采购单的付款，分供应商口径无法独立归属，只确认总账汇总层级",
+            "reason": "存在原单或付款来源未核实的记录，分供应商口径无法独立归属，只核对已知采购汇总层级",
             "categories": ["payable_by_supplier"],
         })
         return
     expected_by_supplier = defaultdict(lambda: _ZERO)
-    order_map = {o.id: o for o in ctx.purchase_orders}
     for order in ctx.purchase_orders:
         if (order.status == OrderStatus.COMPLETED and order.supplier_id
                 and order.payment_method != PaymentMethod.PRIVATE_ADVANCE):
             expected_by_supplier[order.supplier_id] += to_decimal(order.total_price_l1)
-    for ret in ctx.purchase_returns:
-        if ret.status == "posted" and ret.supplier_id:
-            expected_by_supplier[ret.supplier_id] -= to_decimal(ret.total_with_tax_l1)
-    for payment in ctx.payments:
-        if (payment.settled_entity_type == EntityType.PURCHASE_ORDER.value
-                and payment.settled_entity_id
-                and payment.payment_method != PaymentMethod.PRIVATE_ADVANCE):
-            order = order_map.get(payment.settled_entity_id)
-            if order is not None and order.supplier_id:
-                expected_by_supplier[order.supplier_id] -= to_decimal(payment.amount_l1)
+    for ret in purchase_ap_rets:
+        original=order_map[ret.original_order_id]
+        if original.supplier_id:
+            expected_by_supplier[original.supplier_id]-=to_decimal(ret.total_with_tax_l1)
+    for payment in purchase_ap_payments:
+        order = order_map[payment.settled_entity_id]
+        if order.supplier_id:
+            expected_by_supplier[order.supplier_id] -= to_decimal(payment.amount_l1)
     actual_by_supplier = defaultdict(lambda: _ZERO)
     unassigned_ap_count = 0
     unassigned_ap_net = _ZERO
@@ -3554,15 +3966,14 @@ def _check_payables(ctx: _Context, items: list, skipped: list, mirrors: dict) ->
     for order in ctx.purchase_orders:
         if order.supplier_id:
             supplier_refs[order.supplier_id].append((EntityType.PURCHASE_ORDER.value, order.id))
-    for ret in ctx.purchase_returns:
-        if ret.supplier_id:
-            supplier_refs[ret.supplier_id].append((EntityType.PURCHASE_RETURN.value, ret.id))
-    for payment in ctx.payments:
-        if (payment.settled_entity_type == EntityType.PURCHASE_ORDER.value
-                and payment.settled_entity_id):
-            order = order_map.get(payment.settled_entity_id)
-            if order is not None and order.supplier_id:
-                supplier_refs[order.supplier_id].append((EntityType.PAYMENT.value, payment.id))
+    for ret in purchase_ap_rets:
+        original=order_map[ret.original_order_id]
+        if original.supplier_id:
+            supplier_refs[original.supplier_id].append((EntityType.PURCHASE_RETURN.value,ret.id))
+    for payment in purchase_ap_payments:
+        order = order_map[payment.settled_entity_id]
+        if order.supplier_id:
+            supplier_refs[order.supplier_id].append((EntityType.PAYMENT.value, payment.id))
     supplier_scope = "按供应商汇总有效采购单、采购退货与订单挂账付款净额，与总账应付分户余额比较"
     for supplier_id in sorted(set(supplier_ids) | account_supplier_ids):
         expected = expected_by_supplier[supplier_id] if supplier_id in expected_by_supplier else _ZERO
@@ -4740,13 +5151,10 @@ def reconcile(
     )
     orders = _build_orders(ctx)
     unallocated_ref = []
-    inventory = _build_inventory(ctx, {**orders, "_unallocated_opening_value": _ZERO})
     opening = _build_opening(ctx, unallocated_ref)
-    # 期初未分摊金额回填到库存分项的总账口径后，若总账差异结论受影响需按同一口径重算
+    # 期初事实先确认，库存比较只执行一次；否则同对象可能留下前后不同的独立结果。
     unallocated_value = unallocated_ref[0] if unallocated_ref else _ZERO
-    if unallocated_value != 0:
-        orders["_unallocated_opening_value"] = unallocated_value
-        inventory = _build_inventory(ctx, {**orders, "_unallocated_opening_value": unallocated_value})
+    inventory = _build_inventory(ctx, {**orders, "_unallocated_opening_value": unallocated_value})
     funds = _build_funds(ctx)
     cash_flow = _build_cash_flow(
         ctx, start_date=cash_flow_start, end_date=cash_flow_end)
@@ -4761,6 +5169,7 @@ def reconcile(
     for section in sections.values():
         section.pop("_unallocated_opening_value", None)
     all_items = [item for key in SECTION_KEYS for item in sections[key]["items"]]
+    _invalidate_aggregate_matches(ctx, all_items)
 
     by_direction = {DIRECTION_OVERSTATED: 0, DIRECTION_UNDERSTATED: 0}
     for item in all_items:

@@ -212,7 +212,8 @@
       <FlowGuidance title="看本次上传的原件">
         在这里核对内容不会保存票面、确认业务或入账。
       </FlowGuidance>
-      <iframe v-if="previewUrl" :src="previewUrl" title="上传的原件" class="intake-preview-frame" />
+      <iframe v-if="previewUrl && previewBlob.mimeType.value === 'application/pdf'" :src="previewUrl" title="上传的原件" class="intake-preview-frame" />
+      <el-image v-else-if="previewUrl" :src="previewUrl" fit="contain" style="max-width:100%;max-height:60vh;" alt="授权的收件原始图片" />
       <ReadFeedback v-else-if="previewTarget" :status="previewResource.status.value"
         error-text="原件没有读到。可以重试，不影响票面或入账状态。" empty-text="无法显示原件。"
         @retry="loadPreview" />
@@ -243,9 +244,15 @@ import { useAccountAwareData } from '../composables/useAccountAwareData'
 import { usePagination } from '../composables/usePagination'
 import { httpReadResource } from '../composables/readAdapters'
 import { decodePage, DecodeError, RESOURCE_SUCCESS } from '../composables/readResource'
+import { useAttachmentScope, useLedgerBoundBlob, SAFE_FILE_PREVIEW_TYPES } from '../composables/useLedgerBoundBlob'
+import {createLedgerScope} from '../utils/ledgerScope'
 import { TAX_RATE_OPTIONS } from '../constants/taxRates'
 
-const enumsStore = useEnumsStore()
+const enumsStore=useEnumsStore()
+const authority=createLedgerScope()
+let draftScope=null,noteScope=null
+const uploadBindings=new WeakMap()
+const authorized=scope=>scope?.verified&&scope.writable&&authority.same(scope)
 enumsStore.fetchEnums()
 
 const uploadingCount = ref(0)
@@ -261,20 +268,13 @@ const draftExtraction = ref(null)
 const draftHasFile = ref(false)
 const extracting = ref(false)
 
-const previewResource = httpReadResource({
-  request: () => intakeApi.fetchIntakeFile(previewTarget.value.id),
-  key: () => `${accountStore.currentAccountId}|${previewTarget.value?.id}`,
-  decode: response => {
-    const file = response?.data instanceof Blob ? response.data : response
-    if (!(file instanceof Blob)) throw new DecodeError('原件响应不是可读取的文件')
-    return file
-  },
-  label: '收件原件',
-})
-const previewVisible = ref(false)
-const previewUrl = ref('')
-const previewTarget = ref(null)
-let previewGeneration = 0
+const previewScope=useAttachmentScope()
+const previewBlob=useLedgerBoundBlob(previewScope)
+const previewResource={status:previewBlob.status}
+const previewVisible=ref(false)
+const previewUrl=previewBlob.url
+const previewTarget=ref(null)
+let previewBinding=null
 const businessRow = ref(null)
 const noteVisible = ref(false)
 const noteRow = ref(null)
@@ -317,7 +317,7 @@ const listParams = () => ({
   page_size: pagination.pageSize.value,
 })
 const listResource = httpReadResource({
-  request: () => intakeApi.listIntakes(listParams()),
+  request: scope => intakeApi.listIntakes(listParams(),scope),
   decode: (raw) => decodePage(raw, { label: '收件列表' }),
   isEmpty: (pageData) => pageData.items.length === 0,
   key: () => `${accountStore.currentAccountId}|${JSON.stringify(listParams())}`,
@@ -327,30 +327,32 @@ const list = computed(() => (listResource.status.value === 'success' ? listResou
 const loading = computed(() => listResource.status.value === 'loading')
 
 async function loadIntakes() {
-  await listResource.reload()
+  const current=await listResource.reload()
+  if(!current&&listResource.status.value!=='error')return false
   if (listResource.status.value === 'error') {
     handleError(listResource.error.value, { defaultMsg: '加载资料收件失败' })
     pagination.setTotal(0)
     return
   }
-  pagination.setTotal(listResource.data.value.total ?? 0)
+  if(listResource.status.value!=='success')return false
+  pagination.setTotal(listResource.data.value.total)
+  return true
 }
 
 // 分页状态统一走 usePagination：翻页/改页大小后自动重新加载，onSizeChange 会先重置页码
 const pagination = usePagination({ defaultPageSize: 20, onPageChange: loadIntakes })
 
-// 续办：离开页面时把筛选与页码写进 sessionStorage，回来时同一账本内恢复 status/keyword/page/pageSize。
+// 续办：离开页面时把状态与页码写进 sessionStorage，只有同一作用域恢复；不保存搜索关键词。
 // sessionStorage 是标签页内的会话级存储：不跨标签页共享、关闭标签页即丢，符合「接着上次办」而不是
 // 「永久记住我的筛选」的语义。跨账本丢弃（只认写入时的账本）；恢复的是筛选与页码，
 // 与 ?intake= 直达参数的消费（openFromQuery 抹参）互不干扰。
-const RESTORE_KEY = 'intake-list-state'
+const RESTORE_KEY = 'intake-list-state-v2'
 const accountStore = useAccountStore()
 
 onBeforeUnmount(() => {
   sessionStorage.setItem(RESTORE_KEY, JSON.stringify({
-    accountId: accountStore.currentAccountId,
+    scope:authority.key(),
     status: filters.status,
-    keyword: filters.keyword,
     page: pagination.page.value,
     pageSize: pagination.pageSize.value,
   }))
@@ -359,13 +361,14 @@ onBeforeUnmount(() => {
 function restoreListState() {
   let saved = null
   try { saved = JSON.parse(sessionStorage.getItem(RESTORE_KEY) || 'null') } catch { saved = null }
-  if (!saved || String(saved.accountId) !== String(accountStore.currentAccountId)) return
+  if (!saved || saved.scope!==authority.key()) return
   filters.status = saved.status || ''
-  filters.keyword = saved.keyword || ''
+  filters.keyword=''
   pagination.page.value = saved.page || 1
   pagination.pageSize.value = saved.pageSize || 20
 }
 
+watch(authority.key,()=>{draftScope=null;noteScope=null;businessRow.value=null;draftVisible.value=false;noteVisible.value=false;draftExtraction.value=null;uploadResults.value=[];filters.keyword='';filters.status='';pagination.page.value=1;pagination.setTotal(0)},{flush:'sync'})
 useAccountAwareData(() => {
   businessRow.value = null
   draftVisible.value = false
@@ -389,8 +392,8 @@ const route = useRoute()
 const router = useRouter()
 
 async function openFromQuery() {
-  const id = Number(route.query.intake)
-  if (!id) return
+  const id=Number(route.query.intake)
+  if(!id||listResource.status.value!==RESOURCE_SUCCESS)return
   const row = list.value.find(item => item.id === id)
   if (!row) {
     ElMessage.warning('该资料不在当前列表，可能已处理或已删除；请按状态筛选后核对。')
@@ -436,23 +439,30 @@ function beforeUpload(file) {
     uploadResults.value.push({ uid: file.uid, name: file.name, message: '未上传：支持PDF或图片原件' })
     ElMessage.warning('支持PDF及PNG、JPG、WEBP图片原件')
   }
-  return supported
+  const scope=authority.capture()
+  if(supported&&authorized(scope))uploadBindings.set(file,scope)
+  return supported&&authorized(scope)
 }
 
 async function uploadFile(request) {
+  const scope=uploadBindings.get(request.file)
+  if(!authorized(scope))return
+  uploadBindings.delete(request.file)
   uploadingCount.value += 1
   const item = reactive({ uid: request.file.uid, name: request.file.name, message: '正在处理' })
   uploadResults.value.push(item)
   try {
     const data = new FormData()
     data.append('file', request.file)
-    const result = await intakeApi.uploadIntake(data)
+    const result = await intakeApi.uploadIntake(data,scope.api)
+    if(!authorized(scope))return
     item.message = (result.duplicate ? '已有资料，' : '已保存原件，') + extractionText(result.extraction)
     pagination.resetPage()
     await loadIntakes()
-    request.onSuccess?.(result)
+    if(authorized(scope))request.onSuccess?.(result)
   } catch (error) {
-    item.message = '上传失败，其他资料继续处理；可单独重试此文件'
+    if(!authorized(scope))return
+    item.message = '上传结果待核，请先查原件是否已保存，避免重复上传'
     handleError(error, { defaultMsg: '上传原件失败' })
     request.onError?.(error)
   } finally {
@@ -461,6 +471,9 @@ async function uploadFile(request) {
 }
 
 function openDraft(row) {
+  const scope=authority.capture()
+  if(!authorized(scope))return
+  draftScope=scope
   draftRowId.value = row.id
   draftExtraction.value = row.extraction
   draftHasFile.value = Boolean(row.file_path)
@@ -481,6 +494,9 @@ function openDraft(row) {
 }
 
 function openNote(row) {
+  const scope=authority.capture()
+  if(!authorized(scope))return
+  noteScope=scope
   noteRow.value = row
   noteForm.notes = row.notes || ''
   noteForm.reason = ''
@@ -488,6 +504,8 @@ function openNote(row) {
 }
 
 async function submitNote() {
+  const scope=noteScope,id=noteRow.value?.id
+  if(!authorized(scope)||savingNote.value||!id)return
   const reason = noteForm.reason.trim()
   if (!reason) {
     ElMessage.warning('请填写更正原因')
@@ -495,23 +513,26 @@ async function submitNote() {
   }
   savingNote.value = true
   try {
-    await intakeApi.updateIntakeNotes(noteRow.value.id, { notes: noteForm.notes, reason })
-    ElMessage.success('备注已更正并记录审计')
+    await intakeApi.updateIntakeNotes(id,{notes:noteForm.notes,reason},scope.api)
+    if(!authorized(scope))return
+    ElMessage.info('备注更正请求已返回，请核对原件实际备注与审计记录')
     noteVisible.value = false
     await loadIntakes()
   } catch (error) {
-    handleError(error, { defaultMsg: '更正备注失败' })
+    if(authorized(scope))handleError(error, { defaultMsg: '更正结果待核，请重新读取原件' })
   } finally {
     savingNote.value = false
   }
 }
 
 async function removeIntake(row) {
+  const scope=authority.capture()
+  if(!authorized(scope))return
   try {
     await ElMessageBox.confirm(
       [
         `资料：${row.original_filename || '未命名原件'}`,
-        '删除后，原件、提取候选和已保存的草稿都会移除。',
+        '移除此条待处理收件和草稿；原始文件保留，不删除已入账记录。',
         '只可删除未入账、未关联的资料。不确定就保留。',
       ].join('\n'),
       '删除未入账资料',
@@ -521,11 +542,13 @@ async function removeIntake(row) {
     return
   }
   try {
-    await intakeApi.deleteIntake(row.id)
-    ElMessage.success('已删除未入账资料')
+    if(!authorized(scope))return
+    await intakeApi.deleteIntake(row.id,scope.api)
+    if(!authorized(scope))return
+    ElMessage.info('移除请求已返回，请重新核对资料列表。')
     await loadIntakes()
   } catch (error) {
-    handleError(error, { defaultMsg: '删除失败，已入账或已关联的资料不能删除' })
+    if(authorized(scope))handleError(error,{defaultMsg:'移除结果待核；关联或已入账资料不能移除'})
   }
 }
 
@@ -539,14 +562,17 @@ function applyCandidates(fields) {
 }
 
 async function reextract() {
+  const scope=draftScope,id=draftRowId.value
+  if(!authorized(scope)||!id||extracting.value)return
   extracting.value = true
   try {
-    const result = await intakeApi.extractIntake(draftRowId.value)
+    const result = await intakeApi.extractIntake(id,scope.api)
+    if(!authorized(scope)||id!==draftRowId.value)return
     draftExtraction.value = result.extraction
     ElMessage.info('候选已更新，表单中已填写的内容保持不变')
     await loadIntakes()
   } catch (error) {
-    handleError(error, { defaultMsg: '重新提取失败，仍可手动填写' })
+    if(authorized(scope))handleError(error, { defaultMsg: '重新提取失败，仍可手动填写' })
   } finally { extracting.value = false }
 }
 
@@ -555,9 +581,11 @@ function optionalNumber(value) {
 }
 
 async function saveDraft() {
+  const scope=draftScope,id=draftRowId.value
+  if(!authorized(scope)||!id||saving.value)return
   saving.value = true
   try {
-    const result = await intakeApi.updateIntake(draftRowId.value, {
+    const result = await intakeApi.updateIntake(id, {
       invoice_no: draftForm.invoice_no || null,
       direction: draftForm.direction || null,
       invoice_type: draftForm.invoice_type || null,
@@ -569,7 +597,8 @@ async function saveDraft() {
       amount_with_tax: optionalNumber(draftForm.amount_with_tax),
       tax_amount: optionalNumber(draftForm.tax_amount),
       notes: draftForm.notes || '',
-    })
+    },scope.api)
+    if(!authorized(scope)||id!==draftRowId.value)return
     draftVisible.value = false
     if (result.status === 'linked') {
       ElMessage.info(`票号已存在，已关联到发票 #${result.invoice_id}`)
@@ -580,36 +609,35 @@ async function saveDraft() {
     }
     await loadIntakes()
   } catch (error) {
-    handleError(error, { defaultMsg: '保存票面信息失败' })
+    if(authorized(scope))handleError(error,{defaultMsg:'保存票面结果待核，请重读原件'})
   } finally {
     saving.value = false
   }
 }
 
 function clearPreview() {
-  previewGeneration += 1
-  previewResource.invalidate()
-  previewTarget.value = null
-  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
-  previewUrl.value = ''
+  previewBlob.clear()
+  previewBinding=null
+  previewTarget.value=null
 }
 onBeforeUnmount(clearPreview)
+watch(previewScope.key,()=>{previewVisible.value=false;clearPreview()},{flush:'sync'})
 
-async function loadPreview() {
-  if (!previewTarget.value) return
-  const generation = ++previewGeneration
-  await previewResource.reload()
-  if (generation !== previewGeneration || previewResource.status.value !== RESOURCE_SUCCESS) return
-  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
-  previewUrl.value = URL.createObjectURL(previewResource.data.value)
+async function loadPreview(){
+  const id=previewTarget.value?.id,current=previewBinding
+  if(!previewVisible.value || !previewScope.same(current) || !Number.isSafeInteger(id) || id<=0)return
+  return previewBlob.load(scope=>intakeApi.fetchIntakeFile(id,scope),SAFE_FILE_PREVIEW_TYPES,current)
 }
-
-function previewFile(row) {
+function previewFile(row){
+  const current=previewScope.capture()
+  if(!current || !Number.isSafeInteger(row.id) || row.id<=0)return
   clearPreview()
-  previewTarget.value = row
-  previewVisible.value = true
+  previewBinding=current
+  previewTarget.value=row
+  previewVisible.value=true
   return loadPreview()
 }
+watch(previewVisible,visible=>{if(!visible)clearPreview()},{flush:'sync'})
 </script>
 
 <style scoped>

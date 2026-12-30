@@ -10,7 +10,7 @@ agent 通过 URI 读取系统数据, 用于讲解、对账、自检。
 from datetime import date
 from urllib.parse import urlparse, parse_qs
 
-from database import SessionLocal
+from .tool_dispatcher import authorized_read_session
 from errors import BusinessError, ErrorCode
 from policy.vat_facts import (
     load_vat_facts,
@@ -90,10 +90,12 @@ def _read_vat_policy(query: dict) -> dict:
         "small_scale_syndicated_rate": str(facts.small_scale_syndicated_rate),
         "small_scale_reduced_rate": str(facts.small_scale_reduced_rate),
         "small_scale_quarterly_exemption": str(facts.small_scale_quarterly_exemption),
+        "small_scale_monthly_exemption": str(facts.small_scale_monthly_exemption),
         "general_default_rate": str(facts.general_default_rate),
         "legal_rates": legal_rates,
         "note": (
-            describe_small_scale_vat_policy(ref_date) + "。"
+            describe_small_scale_vat_policy(ref_date) + "；"
+            + describe_small_scale_vat_policy(ref_date, "monthly") + "。"
             "小规模普票/未开票交易与专票按被选择的交易/金额处理："
             "2023—2025年按当期有效政策（2023年第1号、2023年第19号）；"
             "2022年及以前按所属期版本（未自动支持，需人工确认）；"
@@ -105,10 +107,9 @@ def _read_vat_policy(query: dict) -> dict:
 def _read_vat_applicable(query: dict) -> dict:
     """增值税政策适用判断 (结合当前账本实际数据)。
 
-    返回当前季度累计销售额、是否免征、适用税率、剩余免征额度。
+    返回实际核定属期的销售额、是否免征、适用税率、剩余免征额度。
     agent 回答"我这个月能不能免征""该开几个点"时用。
     """
-    from .account_context import require_account_id
     from decimal import Decimal
     from models_finance import VATDeclaration
     import models
@@ -119,9 +120,7 @@ def _read_vat_applicable(query: dict) -> dict:
             "增值税政策适用判断必须提供所属期参数 period，格式为 2026-Q2（季度）或 2026-06（月份）。"
         )
 
-    account_id = require_account_id()
-    db = SessionLocal()
-    try:
+    with authorized_read_session() as (db, account_id):
         acc = db.query(models.Account).filter(models.Account.id == account_id).first()
         if not acc:
             raise ValueError(f"当前账本不存在（编号 {account_id}）。")
@@ -140,6 +139,44 @@ def _read_vat_applicable(query: dict) -> dict:
         profile = load_profile(db, account_id, ref_date=ref_date)
         taxpayer_type = profile.vat_type
         surcharge_halved_l3 = bool(profile.surcharge_halved_l3)
+
+        from enums import VatFilingCycle
+        from policy.taxpayer_context import vat_filing_cycle_for_type
+        cycle = vat_filing_cycle_for_type(acc, taxpayer_type)
+        if taxpayer_type == "small_scale" and cycle == VatFilingCycle.MONTHLY:
+            # 月报纳税人只能逐月判定免税。取本期实际发票/无票销售，不能把没有
+            # 申报快照当作零销售；季度查询必须换成具体月份。
+            from services.vat_periods import resolve_vat_period, require_cycle_evidence
+            from commands.tax_declaration_commands import compute_vat_declaration_facts
+            resolved = resolve_vat_period(db, account_id, period, taxpayer_type=taxpayer_type)
+            require_cycle_evidence(db, account_id, resolved["period_start"], resolved["end_at"].date())
+            result = compute_vat_declaration_facts(db, account_id, period, resolved)["vat_result"]
+            facts = load_vat_facts(ref_date)
+            policy = resolve_small_scale_vat_policy(ref_date)
+            revenue = result.total_revenue_l1
+            threshold = result.threshold_amount
+            return {
+                "period": period, "filing_cycle": cycle, "taxpayer_type": taxpayer_type,
+                "surcharge_halved_l3": surcharge_halved_l3,
+                "filing_period_revenue": float(revenue),
+                "filing_period_vat_payable": float(result.tax_payable),
+                "quarterly_revenue": None, "quarterly_vat_payable": None,
+                "exempt_threshold": float(threshold),
+                "is_at_or_above_threshold": result.is_at_or_above_threshold,
+                "ordinary_exempt": result.ordinary_exempt,
+                "is_vat_exempt": result.ordinary_exempt,
+                "remaining_exemption": float(max(threshold - revenue, Decimal("0")))
+                                      if result.ordinary_exempt else 0,
+                "applicable_rate": str(policy.reduced_rate),
+                "special_invoice_rates": [str(policy.reduced_rate), str(policy.standard_rate)],
+                "policy_period": facts.small_scale_policy_period,
+                "threshold_inclusive": facts.small_scale_threshold_inclusive,
+                "threshold_rule_text": policy.threshold_rule_text(cycle),
+                "legal_basis": facts.small_scale_legal_basis,
+                "official_urls": list(facts.small_scale_official_urls),
+                "policy_note": result.reduction_item + "；按本月发票/无票交易测算，不是实际已申报凭据。",
+                "declaration_periods_in_quarter": [period],
+            }
 
         if is_quarterly:
             q_periods = [period]
@@ -204,13 +241,10 @@ def _read_vat_applicable(query: dict) -> dict:
             ),
             "declaration_periods_in_quarter": q_periods,
         }
-    finally:
-        db.close()
 
 
 def _read_balance_sheet(query: dict) -> dict:
     """资产负债表 (默认带 trace 追溯链)，与报表页共用统一读取入口。"""
-    from .account_context import require_account_id
     from commands.reconciliation_summary import build_reconciliation_summary
     from services.report_statements import read_balance_sheet
 
@@ -219,10 +253,7 @@ def _read_balance_sheet(query: dict) -> dict:
         raise ValueError("资产负债表必须提供日期参数 date，格式为 YYYY-MM-DD，例如 2026-06-30。")
     _parse_date(date_str, "资产负债表日期参数 date")
 
-    account_id = require_account_id()
-
-    db = SessionLocal()
-    try:
+    with authorized_read_session() as (db, account_id):
         result = read_balance_sheet(
             db, account_id, date_str, trace=True, source_mode=EntityType.INVOICE.value)
         return {
@@ -232,13 +263,10 @@ def _read_balance_sheet(query: dict) -> dict:
             # 与报表页、月结预览同一份核对结果（四行分项，只读）
             "checks": build_reconciliation_summary(db, account_id, as_of_date=date_str),
         }
-    finally:
-        db.close()
 
 
 def _read_income_statement(query: dict) -> dict:
     """利润表 (默认带 trace 追溯链)，与报表页共用统一读取入口。"""
-    from .account_context import require_account_id
     from services.report_statements import read_income_statement
 
     start_str = query.get("start", [None])[0]
@@ -250,10 +278,7 @@ def _read_income_statement(query: dict) -> dict:
     _parse_date(start_str, "利润表开始日期参数 start")
     _parse_date(end_str, "利润表结束日期参数 end")
 
-    account_id = require_account_id()
-
-    db = SessionLocal()
-    try:
+    with authorized_read_session() as (db, account_id):
         result = read_income_statement(db, account_id, start_str, end_str, trace=True)
         return {
             "start_date": start_str,
@@ -261,28 +286,14 @@ def _read_income_statement(query: dict) -> dict:
             "account_id": account_id,
             "income_statement": result,
         }
-    finally:
-        db.close()
 
 
 def _read_ledger_accounts() -> dict:
     """会计科目表 (含 is_leaf 标志, 用于录入校验)。"""
-    from .account_context import require_account_id
 
-    account_id = require_account_id()
-    db = SessionLocal()
-    try:
-        # 找到当前账本对应的 ledger (通过 Account.code 关联 Ledger.code)
-        import models
-        account = db.query(models.Account).filter(
-            models.Account.id == account_id
-        ).first()
-        if not account:
-            raise ValueError(f"当前账本不存在（编号 {account_id}）。")
-
-        ledger = db.query(models_finance.Ledger).filter(
-            models_finance.Ledger.code == account.code
-        ).first()
+    with authorized_read_session() as (db, account_id):
+        from finance_integration import get_existing_ledger
+        ledger = get_existing_ledger(db, account_id)
         if not ledger:
             return {"account_id": account_id, "accounts": []}
 
@@ -305,8 +316,6 @@ def _read_ledger_accounts() -> dict:
                 for la in items
             ],
         }
-    finally:
-        db.close()
 
 
 # Resource 清单 (供 server.py 注册)
@@ -316,7 +325,7 @@ RESOURCE_TEMPLATES = [
         "name": "增值税政策快照",
         "description": (
             "返回指定日期有效的增值税政策 (税率、起征点、边界是否含本数、法规文号与官方链接)。"
-            "用于讲解增值税适用政策、判断小规模季度起征点。"
+            "用于讲解增值税适用政策、判断小规模核定月/季起征点。"
             "ref_date 必填 (YYYY-MM-DD 所属期参考日)：政策按所属期分档，不传将被拒绝，"
             "系统不会用当前日期代替历史属期。"
         ),
@@ -326,8 +335,8 @@ RESOURCE_TEMPLATES = [
         "uriTemplate": "accounting://policy/vat/applicable?period={period}",
         "name": "增值税政策适用判断",
         "description": (
-            "返回指定期间的增值税政策适用判断: 当前季度累计销售额、是否达到起征点、"
-            "普票是否免征、适用税率、剩余免征额度。agent 回答'我这个季度能不能免征'时用。"
+            "返回指定期间的增值税政策适用判断: 按核定属期的销售额、是否达到起征点、"
+            "普票是否免征、适用税率、剩余免征额度。agent 回答'我这个月或季度能不能免征'时用。"
             "period 格式: 小规模 YYYY-QQ (如 2026-Q2) / 一般纳税人 YYYY-MM (如 2026-06)。"
         ),
         "mimeType": "application/json",

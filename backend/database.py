@@ -4,6 +4,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker, Session, DeclarativeBase
 from sqlalchemy.sql.dml import Update, Delete, Insert
 from errors import BusinessError, ErrorCode
+from ledger_identity import current_ledger_write_binding
 import signed_ledger_view
 import workspace
 
@@ -75,7 +76,101 @@ def _guard_execute(conn, clauseelement, multiparams, params, execution_options):
 SQLITE_BUSY_TIMEOUT_SECONDS = 30
 
 
-def _make_engine(db_url: str):
+_LEDGER_WRITE_CHECK = "ledger_write_check"
+_WITH_DML = re.compile(r"\b(?:insert|update|delete|replace)\b", re.IGNORECASE)
+
+
+def _is_scoped_dml(statement, context):
+    sql = statement.lstrip()
+    method = sql.split(maxsplit=1)[0].lower() if sql else ""
+    return (context.isinsert or context.isupdate or context.isdelete
+            or method in _DML_KEYWORDS or (method == "with" and _WITH_DML.search(sql)))
+
+
+def _guard_impact_connection(conn, _cursor, statement, _parameters, context, _executemany):
+    if _is_scoped_dml(statement, context):
+        from uow import reject_foreign_impact_connection
+        reject_foreign_impact_connection(conn)
+
+
+def _observe_executed_dml(conn, cursor, statement, _parameters, context, executemany):
+    if not _is_scoped_dml(statement, context):
+        return
+    from domain.pre_commit_scope import note_executed_dml
+    operation = ("insert" if context.isinsert else "update" if context.isupdate else
+                 "delete" if context.isdelete else None)
+    typed = getattr(getattr(context, "compiled", None), "statement", None)
+    table = getattr(getattr(typed, "table", None), "name", None)
+    note_executed_dml(conn, table=table, operation=operation, rowcount=cursor.rowcount,
+                      executemany=executemany, context=context)
+
+
+def _guard_ledger_write(conn, cursor, statement, _parameters, context, _executemany):
+    """实际写入连接取锁后核验账本，避免在入口预检通过后被并发删除。"""
+    binding = current_ledger_write_binding()
+    if binding is None or _maintenance_mode:
+        return
+    if not _is_scoped_dml(statement, context):
+        return
+
+    from ledger_authority import authorize_ledger_on_connection, current_ledger_authority
+    authority = current_ledger_authority()
+    root_transaction = conn.get_transaction()
+    checked = conn.info.get(_LEDGER_WRITE_CHECK)
+    if cursor.connection.in_transaction:
+        if checked == (root_transaction, binding, authority):
+            return
+    else:
+        # SQLite 默认 SELECT 不拿事务锁。先取得写锁，校验和业务 DML 再共用它。
+        # 如命令已经持锁（含 SAVEPOINT），保留其事务所有权，不另开或提交。
+        cursor.execute("BEGIN IMMEDIATE")
+
+    account_id, ledger_uid = binding
+    if authority is not None:
+        if authority.ledger_uid != ledger_uid:
+            raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
+        authorize_ledger_on_connection(lambda sql, params: cursor.execute(sql, params).fetchone(),
+                                       account_id=account_id, authority=authority, write=True)
+    else:
+        from instance_identity import get_runtime_identity
+        if get_runtime_identity().get("restore_epoch"):
+            raise BusinessError(code=ErrorCode.AUTH_REQUIRED)
+        row = cursor.execute("SELECT ledger_uid,lifecycle_state FROM accounts WHERE id=?", (account_id,)).fetchone()
+        if row is None or row[0] != ledger_uid:
+            raise BusinessError(code=ErrorCode.LEDGER_IDENTITY_MISMATCH)
+        if row[1] != "active":
+            raise BusinessError(code=ErrorCode.LEDGER_READ_ONLY)
+    conn.info[_LEDGER_WRITE_CHECK] = (root_transaction, binding, authority)
+
+
+def _guard_ledger_read(conn, cursor, statement, _parameters, context, _executemany):
+    """业务读取和表单查询在实际取数连接先查真实授权，不能用另一个会话的预检替代。"""
+    from ledger_authority import authorize_ledger_on_connection, current_ledger_authority
+    authority = current_ledger_authority()
+    if authority is None:
+        return
+    words = statement.lstrip().split(maxsplit=1)
+    if not words:
+        return
+    method = words[0].lower()
+    if method not in {"select", "with"} or context.isinsert or context.isupdate or context.isdelete:
+        return
+    if method == "with" and _WITH_DML.search(statement):
+        return
+    root = conn.get_transaction()
+    if authority.read_only and not cursor.connection.in_transaction:
+        # 真只读事务；不取 SQLite 写锁。授权与实际业务行来自同一快照。
+        cursor.execute("BEGIN")
+    cache = "ledger_checked_read"
+    if cursor.connection.in_transaction and conn.info.get(cache) == (root, authority):
+        return
+    authorize_ledger_on_connection(lambda sql, params: cursor.execute(sql, params).fetchone(),
+                                   account_id=authority.account_id, authority=authority, write=False)
+    if cursor.connection.in_transaction:
+        conn.info[cache] = (root, authority)
+
+
+def _make_engine(db_url: str, *, runtime_authority=None):
     e = create_engine(db_url, connect_args={
         "check_same_thread": False,
         "timeout": SQLITE_BUSY_TIMEOUT_SECONDS,
@@ -84,8 +179,14 @@ def _make_engine(db_url: str):
     def _protect_replacement(connection, _record):
         # 冲突替换隐含 DELETE，必须同样触发所有历史保护。
         connection.execute("PRAGMA recursive_triggers=ON")
+        from workspace_seal import bind_sqlite_writer
+        bind_sqlite_writer(connection, e.url.database, runtime_authority)
 
     event.listen(e, 'before_execute', _guard_execute)
+    event.listen(e, 'before_cursor_execute', _guard_impact_connection)
+    event.listen(e, 'before_cursor_execute', _guard_ledger_read)
+    event.listen(e, 'before_cursor_execute', _guard_ledger_write)
+    event.listen(e, 'after_cursor_execute', _observe_executed_dml)
     return e
 
 
@@ -99,6 +200,19 @@ def _enable_wal(engine):
 
 
 _engine = _make_engine(DATABASE_URL)
+_runtime_authority_configured = False
+
+
+def configure_runtime_authority(authority) -> None:
+    """仅在服务启动前接入已选工作区租约，不能把现有池迁给另一个工作区。"""
+    global _engine, _runtime_authority_configured
+    if authority.allow_for(_engine.url.database) is None:
+        raise RuntimeError("恢复批次租约不属于当前数据库。")
+    url = str(_engine.url)
+    _engine.dispose()
+    _engine = _make_engine(url, runtime_authority=authority)
+    SessionLocal.configure(bind=_engine)
+    _runtime_authority_configured = True
 
 
 def get_db_url() -> str:
@@ -165,6 +279,7 @@ def _import_model_modules():
     import models  # noqa: F401  导入即向 Base.metadata 注册表定义
     import models_finance  # noqa: F401
     import models_bank  # noqa: F401
+    import models_attachments  # noqa: F401
     import models_knowledge  # noqa: F401
 
 
@@ -175,9 +290,9 @@ def run_schema_migrations(engine):
     全部数据迁移之后才装。
     """
     from migrations import (
-        auto_migrate, bank_flow_classification, idempotency_alias, idempotency_keys,
+        auto_migrate, bank_flow_classification, formal_identity_indexes, idempotency_alias, idempotency_keys,
         immutable_triggers,
-        invoice_line_tax, invoice_red_backfill, invoice_red_lines,
+        invoice_line_tax, invoice_red_backfill, invoice_red_lines, ledger_identity,
         knowledge_rules_v2, payment_idempotency, pending_confirms,
         repayment_allocations, repayment_unallocated, return_sources, user_accounts,
         uq_bank_reference_opening,
@@ -194,6 +309,8 @@ def run_schema_migrations(engine):
         invoice_red_lines.run(engine, Base)
         uq_invoice_blue_product.run(engine, Base)
         return_sources.run(engine, Base)
+        ledger_identity.run(engine)
+        formal_identity_indexes.ensure_additive_references(engine, Base.metadata)
         auto_migrate.run(engine, Base)
         uq_products_sku.run(engine, Base)
         uq_partner_tax_id.run(engine, Base)
@@ -216,6 +333,7 @@ def run_schema_migrations(engine):
         immutable_triggers.run(engine)
         pending_confirms.run(engine)
         bank_flow_classification.run(engine)
+        formal_identity_indexes.run(engine, Base.metadata)
     finally:
         set_maintenance_mode(False)
 
@@ -247,6 +365,15 @@ def verify_schema_matches_models(engine):
         installed = dict(connection.execute(text(
             "SELECT name, sql FROM sqlite_master WHERE type='trigger'"
         )).all())
+        from ledger_identity import general_ledger_ownership_problems, schema_problems as ledger_identity_problems
+        if not problems:
+            problems.extend(ledger_identity_problems(connection))
+            problems.extend(general_ledger_ownership_problems(connection))
+            from migrations.pending_confirms import schema_problems as pending_confirmation_problems
+            problems.extend(pending_confirmation_problems(connection))
+            from migrations import formal_identity_indexes, tax_declaration_versions
+            problems.extend(formal_identity_indexes.schema_problems(connection, Base.metadata))
+            problems.extend(tax_declaration_versions.schema_problems(connection))
         for name, definition in declared_triggers():
             if installed.get(name) != definition:
                 problems.append(f"单据写保护缺失或过期 {name}")
@@ -267,10 +394,14 @@ def verify_schema_matches_models(engine):
 
 
 def init_db():
-    _enable_wal(_engine)
     _import_model_modules()
-    if workspace.is_frozen():
+    if workspace.is_frozen() or _runtime_authority_configured:
         verify_schema_matches_models(_engine)
+        _enable_wal(_engine)
     else:
+        _enable_wal(_engine)
         run_schema_migrations(_engine)
+    # One shared process-wide snapshot listener registration, including MCP.
+    from utils.audit import register_listeners
+    register_listeners()
 

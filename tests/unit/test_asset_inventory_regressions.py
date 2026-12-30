@@ -9,7 +9,7 @@ import pytest
 from datetime import datetime, date
 from decimal import Decimal
 
-from models import Account, Product, PurchaseOrder, Inventory, StockMove, FixedAsset
+from models import Account, Product, PurchaseOrder, Inventory, StockMove, FixedAsset, BankAccount, BankTransaction
 from models_finance import Ledger, LedgerAccount, AccountMove
 from tests.factories import ensure_identity_baseline
 from engine_inventory import InventoryEngine
@@ -39,7 +39,7 @@ def small_scale_account(db):
 @pytest.fixture
 def ledger(db, small_scale_account):
     l = Ledger(id=1, name="小规模账本", type="company", code="ss-test",
-               taxpayer_type_l3="small_scale")
+               taxpayer_type_l3="small_scale", account_uid=small_scale_account.ledger_uid)
     db.add(l)
     db.commit()
     return l
@@ -135,12 +135,22 @@ class TestFix7DisposalDateRequired:
 
     def test_disposal_with_explicit_date(self, db, asset):
         """传入 disposal_date 应正常处置"""
+        bank = BankAccount(account_id=1, bank_name="合成处置银行", account_number="SYNTH-DATE", balance_l4=Decimal("0"))
+        db.add(bank)
+        db.flush()
         eng = FixedAssetEngine(db, account_id=1)
         eng.record_disposal(
             asset.id,
             disposal_price=Decimal("50000"),
             disposal_date=date(2026, 6, 15),
+            bank_account_id=bank.id,
         )
+        assert bank.balance_l4 == Decimal("50000")
+        tx = db.query(BankTransaction).filter_by(account_id=1, source_type="fixed_asset_disposal",
+                                                 source_id=asset.id).one()
+        assert tx.amount_l1 == Decimal("50000")
+        db.refresh(tx)
+        assert tx.transaction_date_l1.date() == date(2026, 6, 15)
         db.flush()
 
         # 验证资产状态

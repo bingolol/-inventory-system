@@ -7,38 +7,23 @@
 """
 
 from datetime import date, datetime
-from typing import Any, Optional
+from schemas.account import AccountUpdate
+from typing import Any
 
 import models
-from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from commands.base import NO_BUSINESS_DATE, Command, CommandHandler, register, dispatch
 from commands.contract import AuditRecord, CommandContract, ValidationCheck
+from commands.confirmation import ConfirmationDecl
+from commands.impact_taxpayer_identity import ACCOUNT_TAX_PROFILE_IMPACT,TAXPAYER_IDENTITY_IMPACT
 from enums import ACCOUNT_SETUP_TAXPAYER_TYPES
 from errors import BusinessError, ErrorCode
-from services.taxpayer_history import record_type_change, recorded_taxpayer_type
+from services.taxpayer_history import record_type_change, recorded_taxpayer_type, validate_identity_change
 from utils.dataclass_compat import dataclass
 
 # 操作日志的实体类型：身份不是业务单据，用独立取值与单据类日志区分开
 LOG_ENTITY_TYPE = "taxpayer_identity"
 
 _TYPE_LABELS = {"small_scale": "小规模纳税人", "general": "一般纳税人"}
-
-
-def _latest_declared_period_end(db: Any, account_id: int) -> Optional[date]:
-    """本账本已固化申报的最晚属期末日（增值税 + 企业所得税取较晚者）。
-
-    申报快照是「提交即固化」的：行存在就代表该属期已按当时的身份口径申报过。
-    """
-    from models_finance import IncomeTaxDeclaration, VATDeclaration
-
-    latest: Optional[date] = None
-    for column in (VATDeclaration.period_end, IncomeTaxDeclaration.period_end):
-        row = (db.query(column)
-               .filter_by(account_id=account_id)
-               .order_by(column.desc())
-               .first())
-        if row and row[0] and (latest is None or row[0] > latest):
-            latest = row[0]
-    return latest
 
 
 def _parse_effective_date(raw: Any) -> date:
@@ -104,29 +89,15 @@ def _require_account_exists(cmd: "SwitchTaxpayerType", db: Any) -> None:
 
 
 def _require_not_before_declared_periods(cmd: "SwitchTaxpayerType", db: Any) -> None:
-    """已申报期间的身份口径已按当时身份固化，生效日不能落在其末端之前。"""
-    effective = _parse_effective_date(cmd.effective_date)
-    latest_declared_end = _latest_declared_period_end(db, cmd.account_id)
-    if latest_declared_end is None or effective > latest_declared_end:
-        return
-    raise BusinessError(
-        code=ErrorCode.VALIDATION_ERROR,
-        data={
-            "details": (
-                f"生效日期 {effective.isoformat()} 不晚于已申报属期末日 "
-                f"{latest_declared_end.isoformat()}：改到这里会让已申报期间的"
-                "纳税人身份按新口径重算，已申报税额与重算结果会对不上。"
-                "请把生效日改到该属期之后；如果历史申报本身错了，走更正申报。"
-            ),
-            "field": "effective_date",
-            "effective_date": effective.isoformat(),
-            "latest_declared_period_end": latest_declared_end.isoformat(),
-        },
-        ai_instruction=(
-            "STOP_RETRYING. 生效日期必须晚于已申报属期末日；"
-            "历史申报错了要更正申报，不能靠改身份生效日把口径挪过去。"
-        ),
-    )
+    """Use the same historical guard as the real web account and correction paths."""
+    account = db.query(models.Account).filter_by(id=cmd.account_id).first()
+    if account is not None:
+        validate_identity_change(db, account, cmd.taxpayer_type, _parse_effective_date(cmd.effective_date), cmd.basis)
+
+
+def _require_identity_admin(cmd,db):
+    from ledger_authority import require_account_admin
+    return require_account_admin(db,account_id=cmd.account_id,check_write_intent=True)
 
 
 @dataclass
@@ -137,7 +108,10 @@ class SwitchTaxpayerType(Command):
     basis: str = ""
 
     contract = CommandContract(
+        impact=TAXPAYER_IDENTITY_IMPACT,
+        confirmation=ConfirmationDecl(summary="纳税人身份切换为 {taxpayer_type}，自 {effective_date} 起生效；依据：{basis}"),
         validation=(
+            ValidationCheck("actual_tax_identity_admin",_require_identity_admin),
             ValidationCheck("taxpayer_type_legal", _require_legal_type),
             ValidationCheck("effective_date_day_level", _require_effective_date),
             ValidationCheck("account_exists", _require_account_exists),
@@ -150,6 +124,7 @@ class SwitchTaxpayerType(Command):
                 entity_type=LOG_ENTITY_TYPE,
                 entity_id=cmd.account_id,
                 detail=result["audit_detail"],
+                business_source={"history_id":result["history_id"],"effective_date":result["effective_date"]},
             ),
         ),
     )
@@ -163,8 +138,7 @@ class SwitchTaxpayerTypeHandler(CommandHandler):
             models.Account.id == cmd.account_id).one()
 
         old_type = recorded_taxpayer_type(account)
-        basis = (cmd.basis or "").strip() or (
-            f"切换纳税人类型（生效日期 {effective.isoformat()}，操作人 {cmd.operator}）")
+        basis = cmd.basis.strip()  # shared validation requires actual user-supplied evidence
         row = record_type_change(
             db, account, cmd.taxpayer_type,
             effective_date=effective,
@@ -180,3 +154,95 @@ class SwitchTaxpayerTypeHandler(CommandHandler):
         return {"old_type": old_type, "new_type": cmd.taxpayer_type,
                 "effective_date": effective.isoformat(), "changed": True,
                 "history_id": row.id, "audit_detail": detail}
+
+
+def _validate_profile(cmd,db):
+    from services.accounts import prepare_account_profile
+    return prepare_account_profile(db,cmd.account_id,**cmd.data.model_dump())
+
+
+def _profile_audit(cmd,db,result):
+    if not result['profile_changes']:return ()
+    return (AuditRecord('update','account',cmd.account_id,'更新当前账套设置（不倒填历史）',business_source=result['profile_changes']),)
+
+
+@dataclass(kw_only=True)
+class UpdateAccountTaxProfile(Command):
+    business_date_field=NO_BUSINESS_DATE  # 仅当前政策/资料；实际身份生效由子命令验证
+    data: AccountUpdate
+    contract=CommandContract(validation=(ValidationCheck('actual_tax_identity_admin',_require_identity_admin),
+                    ValidationCheck('profile_source_and_unsealed_policy',_validate_profile)),audit=_profile_audit,impact=ACCOUNT_TAX_PROFILE_IMPACT)
+
+
+@register(UpdateAccountTaxProfile)
+class UpdateAccountTaxProfileHandler(CommandHandler):
+    def handle(self,cmd,db):
+        from services.accounts import profile_actual_changes,apply_profile_configuration
+        account,_=_validate_profile(cmd,db)
+        changes=profile_actual_changes(account,cmd.data)
+        def safe(value):
+            from decimal import Decimal
+            return str(value) if isinstance(value,Decimal) else value
+        audit_values={key:{'before':safe(getattr(account,key)),'after':safe(value)} for key,value in changes.items()}
+        apply_profile_configuration(db,account,changes)
+        switched=None
+        if cmd.data.taxpayer_type is not None and cmd.data.taxpayer_type!=account.taxpayer_type_l3:
+            switched=dispatch(SwitchTaxpayerType(account_id=cmd.account_id,operator=cmd.operator,taxpayer_type=cmd.data.taxpayer_type,
+                    effective_date=cmd.data.effective_date.isoformat(),basis=cmd.data.basis),db)
+        return {'account_id':account.id,'profile_changes':audit_values,'identity':switched}
+
+
+def _validate_confirm(cmd,db):
+    from services.taxpayer_history import prepare_identity_confirmation
+    return prepare_identity_confirmation(db,cmd.record_id,account_id=cmd.account_id,basis=cmd.basis)
+
+
+def _validate_correction(cmd,db):
+    from services.taxpayer_history import prepare_identity_correction
+    return prepare_identity_correction(db,cmd.record_id,account_id=cmd.account_id,effective_date=cmd.effective_date,taxpayer_type=cmd.taxpayer_type,basis=cmd.basis)
+
+
+def _history_audit(cmd,db,result):
+    identity=result.get('record_id',result.get('correction_id'))
+    return (AuditRecord('update','taxpayer_identity_history',identity,f'追加真实依据身份版本：{cmd.record_id} → {identity}',
+                        business_source={'original_record_id':cmd.record_id,'new_record_id':identity,'effective_date':result.get('effective_date')}),)
+
+
+@dataclass(kw_only=True)
+class ConfirmTaxpayerIdentity(Command):
+    business_date_field=NO_BUSINESS_DATE  # 真实身份生效/封存走原记录历史校验
+    record_id:int
+    basis:str
+    contract=CommandContract(validation=(ValidationCheck('actual_tax_identity_admin',_require_identity_admin),
+        ValidationCheck('actual_original_evidence_and_effective_date',_validate_confirm)),audit=_history_audit,impact=TAXPAYER_IDENTITY_IMPACT)
+
+
+@register(ConfirmTaxpayerIdentity)
+class ConfirmTaxpayerIdentityHandler(CommandHandler):
+    def handle(self,cmd,db):
+        from services.taxpayer_history import confirm_identity_record
+        row=confirm_identity_record(db,cmd.record_id,account_id=cmd.account_id,basis=cmd.basis)
+        account=db.get(models.Account,cmd.account_id)
+        return {'record_id':row.id,'superseded_record_id':cmd.record_id,'account_id':row.account_id,'taxpayer_type':row.taxpayer_type_l3,
+                'effective_date':row.effective_date.isoformat(),'basis':row.basis,'confirmation_status':row.confirmation_status,
+                'confirmed_at':row.confirmed_at.isoformat(),'account_taxpayer_type':account.taxpayer_type_l3}
+
+
+@dataclass(kw_only=True)
+class CorrectTaxpayerIdentity(Command):
+    business_date_field=NO_BUSINESS_DATE  # 检查旧和新身份生效实际影响，非任意凭证日期
+    record_id:int
+    effective_date:date
+    taxpayer_type:str
+    basis:str
+    contract=CommandContract(validation=(ValidationCheck('actual_tax_identity_admin',_require_identity_admin),
+        ValidationCheck('same_original_and_new_unsealed_dates',_validate_correction)),audit=_history_audit,impact=TAXPAYER_IDENTITY_IMPACT)
+
+
+@register(CorrectTaxpayerIdentity)
+class CorrectTaxpayerIdentityHandler(CommandHandler):
+    def handle(self,cmd,db):
+        from services.taxpayer_history import correct_identity_record
+        row=correct_identity_record(db,cmd.record_id,account_id=cmd.account_id,effective_date=cmd.effective_date,taxpayer_type=cmd.taxpayer_type,basis=cmd.basis.strip())
+        return {'correction_id':row.id,'superseded_record_id':cmd.record_id,'account_id':row.account_id,'taxpayer_type':row.taxpayer_type_l3,
+                'effective_date':row.effective_date.isoformat(),'basis':row.basis,'confirmation_status':row.confirmation_status}

@@ -31,7 +31,6 @@ from source_ref import SourceRef
 from models_finance import (
     AccountMove,
     AccountMoveLine,
-    Ledger,
     LedgerAccount,
     PurchaseReturn,
     SaleReturn,
@@ -280,7 +279,7 @@ def _resolution_evidence(
             "source_kind": source_document.get("kind"),
             "source_id": source_document.get("id"),
         },
-        "evidence_identity": "independent",
+        "evidence_identity": "verified_path",
         "conclusion": conclusion,
         "basis": kind,
         "source_refs": _source_refs(item),
@@ -296,7 +295,40 @@ _EVIDENCE_UNREVIEWED_REASONS = {
 }
 
 
-def _evaluate_object_evidence(item: dict, result: dict, month_end: str) -> tuple:
+def _same_evidence_identity(row: dict, item: dict, account_id: int,
+                           ledger_id: Optional[int]) -> bool:
+    source = item.get("source_document") or {}
+    return (
+        ledger_id is not None
+        and type(row.get("account_id")) is int and row["account_id"] == account_id
+        and type(row.get("ledger_id")) is int and row["ledger_id"] == ledger_id
+        and row.get("section") == item.get("section")
+        and row.get("category") == item.get("category")
+        and row.get("source_kind") == source.get("kind")
+        and str(row.get("source_id")) == str(source.get("id"))
+        and (row.get("key_suffix") or "") == (item.get("key_suffix") or "")
+    )
+
+
+def _comparison_scope(item: dict, result: dict, as_of: str,
+                      account_id: int, ledger_id: Optional[int]) -> Optional[str]:
+    """只从本次真实同对象独立结果取得原比较范围；缺失不猜一个新范围。"""
+    rows = [row for row in (result.get("object_results") or [])
+            if row.get("key") == item.get("key")]
+    if not rows or any(
+            not _same_evidence_identity(row, item, account_id, ledger_id)
+            or row.get("as_of") != as_of
+            or row.get("evidence_identity") != "independent"
+            or row.get("outcome") != "difference"
+            or not isinstance(row.get("scope"), str) or not row["scope"].strip()
+            for row in rows):
+        return None
+    scopes = {(row["scope"], row.get("expected"), row.get("actual")) for row in rows}
+    return rows[0]["scope"] if len(scopes) == 1 else None
+
+
+def _evaluate_object_evidence(item: dict, result: dict, month_end: str,
+                              account_id: int, ledger_id: Optional[int]) -> tuple:
     """判断本次核对是否为旧项提供同对象、同截止日、独立且完整的相符证据。
 
     空结果、缺对象、同源自证、范围缺失、身份不符或结论冲突都不能解除旧错。
@@ -313,33 +345,22 @@ def _evaluate_object_evidence(item: dict, result: dict, month_end: str) -> tuple
             "本次核对未提供该对象的相符证据，未复核",
             None,
         )
+    if not all(_same_evidence_identity(row, item, account_id, ledger_id) for row in rows):
+        return (UNREVIEWED_KIND_CONFLICT, "本次核对证据的账套、总账或对象身份与旧项不一致，未复核", None)
+    if any(not isinstance(row.get("scope"), str) or not row["scope"].strip()
+           for row in rows):
+        return (UNREVIEWED_KIND_NO_EVIDENCE, "本次核对证据缺适用范围，未复核", None)
     conclusions = {
-        (row.get("outcome"), row.get("expected"), row.get("actual"))
+        (row.get("outcome"), row.get("expected"), row.get("actual"),
+         row.get("scope"), row.get("evidence_identity"), row.get("as_of"))
         for row in rows
     }
     if len(conclusions) > 1:
-        return (
-            UNREVIEWED_KIND_CONFLICT,
-            "同一对象本次核对存在多条相互矛盾的结论，未复核",
-            None,
-        )
+        return (UNREVIEWED_KIND_CONFLICT, "同一对象本次核对存在多条相互矛盾的结论，未复核", None)
     row = rows[0]
-    source_document = item.get("source_document") or {}
-    identity_ok = (
-        row.get("account_id") is not None
-        and row.get("ledger_id") is not None
-        and row.get("section") == item.get("section")
-        and row.get("category") == item.get("category")
-        and row.get("source_kind") == source_document.get("kind")
-        and str(row.get("source_id")) == str(source_document.get("id"))
-        and (row.get("key_suffix") or "") == (item.get("key_suffix") or "")
-    )
-    if not identity_ok:
-        return (
-            UNREVIEWED_KIND_CONFLICT,
-            "本次核对证据的对象身份与旧项不一致，未复核",
-            None,
-        )
+    previous_scope = item.get("comparison_scope")
+    if previous_scope is not None and row.get("scope") != previous_scope:
+        return (UNREVIEWED_KIND_UNCOVERED, "本次核对范围与旧差异的范围不相同，未复核", None)
     if row.get("as_of") != month_end:
         return (
             UNREVIEWED_KIND_NO_EVIDENCE,
@@ -360,6 +381,12 @@ def _evaluate_object_evidence(item: dict, result: dict, month_end: str) -> tuple
         )
     outcome = row.get("outcome")
     if outcome == EVIDENCE_OUTCOME_MATCHED:
+        if previous_scope is None:
+            return (
+                UNREVIEWED_KIND_NO_EVIDENCE,
+                "首次异常没有独立比较范围证明，不能把本期相符冒充原范围已核清",
+                None,
+            )
         if row.get("expected") is None or row.get("actual") is None:
             return (
                 UNREVIEWED_KIND_NO_EVIDENCE,
@@ -396,7 +423,9 @@ def _resolution_evidence_from_object(item: dict, matched: dict, month_key: str) 
             "source_kind": source_document.get("kind"),
             "source_id": source_document.get("id"),
         },
-        "evidence_identity": matched.get("evidence_identity") or "independent",
+        "evidence_identity": matched["evidence_identity"],
+        "account_id": matched["account_id"],
+        "ledger_id": matched["ledger_id"],
         "expected": matched.get("expected"),
         "actual": matched.get("actual"),
         "conclusion": matched.get("reason") or "同对象独立核对相符",
@@ -407,20 +436,27 @@ def _resolution_evidence_from_object(item: dict, matched: dict, month_key: str) 
 
 def _matched_balance_evidence(
     result: dict, category: str, month_end: Optional[str],
+    account_id: Optional[int] = None, ledger_id: Optional[int] = None,
 ) -> Optional[dict]:
-    rows = [
-        row for row in (result.get("object_results") or [])
-        if row.get("category") == category
-        and row.get("outcome") == EVIDENCE_OUTCOME_MATCHED
-        and row.get("evidence_identity") == "independent"
-        and (row.get("scope") or "").strip()
-        and row.get("expected") is not None
-        and row.get("actual") is not None
-        and str(row.get("expected")) == str(row.get("actual"))
-    ]
-    if month_end is not None:
-        rows = [row for row in rows if row.get("as_of") == month_end]
-    return rows[0] if rows else None
+    rows = [row for row in (result.get("object_results") or [])
+            if row.get("category") == category
+            and (month_end is None or row.get("as_of") == month_end)]
+    if account_id is not None and any(
+            type(row.get("account_id")) is not int or row["account_id"] != account_id
+            or type(row.get("ledger_id")) is not int or row["ledger_id"] != ledger_id
+            for row in rows):
+        return None
+    if not rows or any(
+            row.get("outcome") != EVIDENCE_OUTCOME_MATCHED
+            or row.get("evidence_identity") != "independent"
+            or not isinstance(row.get("scope"), str) or not row["scope"].strip()
+            or row.get("expected") is None or row.get("actual") is None
+            or str(row["expected"]) != str(row["actual"])
+            for row in rows):
+        return None
+    conclusions = {(str(row["expected"]), str(row["actual"]), row["scope"],
+                    row.get("balance_scope")) for row in rows}
+    return rows[0] if len(conclusions) == 1 else None
 
 
 def _first_anomaly_date(item: dict) -> Optional[str]:
@@ -459,6 +495,11 @@ def _balance_row(
     checked = bool(
         expected_opening_info["checked"] and expected_closing_info["checked"]
     )
+    opening_identity = expected_opening_info.get("evidence_identity") or "not_checked"
+    closing_identity = expected_closing_info.get("evidence_identity") or "not_checked"
+    combined_identity = (opening_identity if opening_identity == closing_identity else "mixed")
+    if not checked:
+        combined_identity = "not_checked"
     row = {
         "key": group["key"],
         "label": group["label"],
@@ -479,10 +520,13 @@ def _balance_row(
         "difference_direction_label": None,
         "checked": checked,
         "check_skipped_reason": None,
-        "evidence_identity": (
-            expected_closing_info.get("evidence_identity")
-            or ("independent" if checked else "not_checked")
-        ),
+        "scope_gap": bool(expected_opening_info.get("scope_gap") or expected_closing_info.get("scope_gap")),
+        "evidence_identity": combined_identity,
+        "evidence_by_measure": {
+            "opening": opening_identity,
+            "closing": closing_identity,
+            "movement": combined_identity,
+        },
         "continuity": {
             "previous_closing": _fmt_money(previous_closing),
             "opening_equals_previous_closing": (
@@ -544,6 +588,7 @@ def _skipped_reason(result: dict, object_name: str) -> Optional[str]:
 
 def _expected_balances(
     result: dict, gl_closing: dict, *, month_end: Optional[str] = None,
+    account_id: Optional[int] = None, ledger_id: Optional[int] = None,
 ) -> dict:
     """从独立核对结果取各科目组的应有期末；核对被跳过时标未核，不补零。
 
@@ -559,13 +604,35 @@ def _expected_balances(
     for group in BALANCE_GROUPS:
         category = group["category"]
         item = items_by_category.get(category)
+        if category in ("gl_payable_balance", "gl_bank_balance"):
+            partial_scope = "purchase_sources_only" if category == "gl_payable_balance" else "known_bank_sources_only"
+            scope_reason = ("当前独立核对的是采购来源，不覆盖费用、资产或其他来源；全2202待核，保留采购子范围差异"
+                            if category == "gl_payable_balance" else "仅核已验证银行来源，原件费用或其他来源不完整；全1002待核，保留已核范围差异")
+            scope_rows = [
+                row for row in (result.get("object_results") or [])
+                if row.get("category") == category
+                and (account_id is None or (row.get("account_id") == account_id
+                                           and row.get("ledger_id") == ledger_id))
+                and (month_end is None or row.get("as_of") == month_end)
+            ]
+            if ((item is not None and item.get("balance_scope") == partial_scope)
+                    or any(row.get("balance_scope") == partial_scope for row in scope_rows)):
+                expected[group["key"]] = {
+                    "checked": False, "expected": None,
+                    "reason": scope_reason,
+                    "evidence_identity": "not_checked",
+                    "scope_gap": True,
+                }
+                continue
         if item is not None:
             expected_value = item.get("expected_value")
-            if expected_value is None:
+            identity = item.get("evidence_identity")
+            if expected_value is None or identity != "independent":
                 expected[group["key"]] = {
                     "checked": False,
                     "expected": None,
-                    "reason": "差异项缺少应有值，无法比较",
+                    "reason": ("差异项缺少应有值，无法比较" if expected_value is None
+                               else "差异项缺独立证据，不确认为全科目独立应有值"),
                     "evidence_identity": "not_checked",
                 }
             else:
@@ -573,7 +640,7 @@ def _expected_balances(
                     "checked": True,
                     "expected": to_decimal(expected_value),
                     "reason": None,
-                    "evidence_identity": item.get("evidence_identity") or "independent",
+                    "evidence_identity": identity,
                 }
             continue
         reason = _skipped_reason(result, group["skip_object"])
@@ -586,7 +653,7 @@ def _expected_balances(
             }
             continue
         if is_object_evidence_category(category):
-            matched = _matched_balance_evidence(result, category, month_end)
+            matched = _matched_balance_evidence(result, category, month_end, account_id, ledger_id)
             if matched is None:
                 expected[group["key"]] = {
                     "checked": False,
@@ -599,7 +666,7 @@ def _expected_balances(
                     "checked": True,
                     "expected": to_decimal(matched["expected"]),
                     "reason": None,
-                    "evidence_identity": matched.get("evidence_identity") or "independent",
+                    "evidence_identity": matched["evidence_identity"],
                 }
             continue
         expected[group["key"]] = {
@@ -616,7 +683,8 @@ def _account_ledger(db: Session, account_id: int) -> tuple:
         models.Account.id == account_id).first()
     if account is None:
         raise BusinessError(code=ErrorCode.ACCOUNT_NOT_FOUND)
-    ledger = db.query(Ledger).filter(Ledger.code == account.code).first()
+    from finance_integration import get_existing_ledger
+    ledger = get_existing_ledger(db, account.id)
     return account, ledger
 
 
@@ -937,11 +1005,13 @@ def replay_history(
                 baseline_result = reconcile(db, account_id, as_of=baseline_day)
                 prev_expected = _expected_balances(
                     baseline_result, baseline_gl,
-                    month_end=baseline_day.isoformat(),
+                    month_end=baseline_day.isoformat(), account_id=account_id, ledger_id=ledger_id,
                 )
                 prev_items_by_key = {
-                    item["key"]: item for item in baseline_result["items"]
-                    if item["status"] == ITEM_DIFFERENCE
+                    item["key"]: {
+                        **item, "comparison_scope": _comparison_scope(
+                            item, baseline_result, baseline_day.isoformat(), account_id, ledger_id)}
+                    for item in baseline_result["items"] if item["status"] == ITEM_DIFFERENCE
                 }
                 prev_closing = baseline_gl
         month_key = _month_key(year, month)
@@ -984,7 +1054,7 @@ def replay_history(
             category = previous_item.get("category")
             if is_object_evidence_category(category):
                 kind, evidence_reason, matched = _evaluate_object_evidence(
-                    previous_item, result, month_end_text)
+                    previous_item, result, month_end_text, account_id, ledger_id)
                 if matched is None:
                     unreviewed_reasons[key] = (kind, evidence_reason)
                     continue
@@ -1050,6 +1120,9 @@ def replay_history(
             if previous_item is not None:
                 previous_amount = previous_item.get("difference_amount")
             entry = dict(item)
+            entry["comparison_scope"] = (
+                previous_item.get("comparison_scope") if previous_item is not None
+                else _comparison_scope(item, result, month_end_text, account_id, ledger_id))
             entry["lifecycle"] = lifecycle
             entry["lifecycle_label"] = LIFECYCLE_LABELS[lifecycle]
             entry["round"] = round_no
@@ -1142,7 +1215,8 @@ def replay_history(
             for group in BALANCE_GROUPS
         }
         expected_close = _expected_balances(
-            result, gl_closing, month_end=month_end_text)
+            result, gl_closing, month_end=month_end_text,
+            account_id=account_id, ledger_id=ledger_id)
         balance_rows = [
             _balance_row(
                 group,
@@ -1158,9 +1232,10 @@ def replay_history(
         )
         active_count = len(month_active_items)
         pending_count = len(month_pending_items)
+        scope_gaps = sum(1 for row in balance_rows if row["scope_gap"])
         if active_count > 0 or balance_differences > 0:
             month_status = STATUS_DIFFERENCES
-        elif pending_count > 0:
+        elif pending_count > 0 or scope_gaps > 0:
             month_status = STATUS_NEEDS_REVIEW
         else:
             month_status = STATUS_PASSED
@@ -1179,6 +1254,7 @@ def replay_history(
                 "unreviewed": len(unreviewed_reasons),
                 "active_differences": active_count,
                 "balance_differences": balance_differences,
+                "balance_scope_gaps": scope_gaps,
                 "pending": pending_count,
             },
             "balances": balance_rows,
@@ -1265,6 +1341,8 @@ def replay_history(
             1 for record in output_records
             if record["summary"]["pending"] > 0
         ),
+        "months_with_balance_scope_gaps": sum(
+            1 for record in output_records if record["summary"]["balance_scope_gaps"] > 0),
         "new": sum(record["summary"]["new"] for record in output_records),
         "carried_over": sum(
             record["summary"]["carried_over"] for record in output_records),
@@ -1316,8 +1394,10 @@ def replay_history(
                 "每月期初承接上月末，期末 = 期初 + 发生额；"
                 "总账实际数对比独立依据推导的应有数，期初与发生额差异同样列出；"
                 "期初承接与期末加总校验同源，标 self_evident，不计入独立验证；"
-                "解除旧错只认同对象独立相符证据或已登记既有核对路径的本次执行声明，"
-                "空结果、同源自证、范围不全与冲突证据都保留为未复核。"
+                "已接入逐对象证据的类别（含采购范围应付、应收）须同账套、同总账、同范围、同截止日独立相符才解除。"
+                "尚未接入的旧核对路径只标 verified_path，不作为独立相符证据；"
+                "空结果、同源自证、范围不全与冲突证据在逐对象范围保留未复核。"
+                "全2202其他来源未覆盖时单列待核，不拿采购子范围估算冒充全科目。 "
             ),
         },
         "ai_instruction": (

@@ -167,17 +167,19 @@ def test_switch_taxpayer_type_requires_day_level_effective_date(arguments, expec
         ("effective_period" if "effective_period" in arguments else "effective_date")
 
 
-def test_switch_taxpayer_type_dry_run_echoes_effective_date():
-    """预演只回显日级生效日，不碰数据库：未选账本也能跑通，且不带写库结果键。"""
-    from mcp_server import tools
-
+def test_switch_taxpayer_type_dry_run_echoes_effective_date(monkeypatch):
+    """未选账本仅参数预演，明确未核历史，不带写库结果键。"""
+    from mcp_server import tools, account_context
+    monkeypatch.setattr(account_context, "_current_account_id", 0)
     result = tools.switch_taxpayer_type({
-        "taxpayer_type": "general", "effective_date": "2026-06-17", "dry_run": True,
+        "taxpayer_type": "general", "effective_date": "2026-06-17", "basis": "合成身份通知", "dry_run": True,
     })
     assert result["dry_run"] is True
     assert result["operation"] == "switch_taxpayer_type"
     assert result["effective_date"] == "2026-06-17"
     assert result["taxpayer_type"] == "general"
+    assert result["basis"] == "合成身份通知"
+    assert result["history_checked"] is False
     assert "effective_period" not in result
     # 写库分支才会返回的键，预演必须没有（少了这行，预演退化成真写入不会被发现）
     assert "result" not in result
@@ -191,8 +193,9 @@ def test_switch_taxpayer_type_schema_requires_effective_date():
     template = next(item for item in tools.TOOL_TEMPLATES
                     if item["name"] == "switch_taxpayer_type")
     schema = template["inputSchema"]
-    assert sorted(schema["required"]) == ["effective_date", "taxpayer_type"]
-    assert set(schema["properties"]) == {"taxpayer_type", "effective_date", "dry_run"}
+    assert sorted(schema["required"]) == ["basis", "effective_date", "taxpayer_type"]
+    assert set(schema["properties"]) == {"taxpayer_type", "effective_date", "basis", "dry_run"}
+    assert "不得由助手虚构" in schema["properties"]["basis"]["description"]
     assert "必须具体到日" in schema["properties"]["effective_date"]["description"]
     assert "不接受仅月份" in template["description"]
 

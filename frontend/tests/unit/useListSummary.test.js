@@ -7,12 +7,13 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import {fixtureLedger} from './ledgerScopeFixture'
 import { useList } from '../../src/composables/useList'
 import InvoiceList from '../../src/components/invoices/InvoiceList.vue'
 
 beforeEach(() => {
   // 列表取数按「账本 + 筛选 + 分页」作废旧一代请求，构造资源需要 active pinia
-  setActivePinia(createPinia())
+  localStorage.clear();fixtureLedger()
 })
 
 const PAGE_ROWS = [

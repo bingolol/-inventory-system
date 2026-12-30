@@ -8,15 +8,15 @@ from decimal import Decimal
 from utils.price import ROUND_HALF_UP
 from typing import Any, Optional
 
-from .base import NO_BUSINESS_DATE, Command, CommandHandler, register
+from .base import NO_BUSINESS_DATE, Command, CommandHandler, register, dispatch
 from .confirmation import ConfirmationDecl
-from .contract import AuditRecord, CommandContract, ValidationCheck
-from crud.base import log_op
+from .contract import AuditRecord, CommandContract, ValidationCheck, IdempotencyDecl
 from engine_period_close import PeriodCloseEngine
-from engine_tax import TaxAccrualEngine
 from engine_tax_check import TaxCheckEngine
 from errors import BusinessError, ErrorCode
 from uow import begin_immediate
+from commands.impact_period_control import MONTH_END_IMPACT,PERIOD_CONTROL_IMPACT,MONTH_PHASE_IMPACT,PERIOD_VOUCHER_IMPACT
+from commands.impact_asset_depreciation import INTANGIBLE_AMORTIZATION_IMPACT
 
 logger = logging.getLogger("inventory")
 
@@ -47,6 +47,7 @@ def read_bank_reconciliation_status(db: Any, account_id: int, period: str) -> di
     import models
     import models_bank
     from enums import BankReconciliationState
+    from commands.bank_reconcile import assert_reconciliation_source_current
 
     bank_accounts = db.query(models.BankAccount).filter(
         models.BankAccount.account_id == account_id,
@@ -63,6 +64,13 @@ def read_bank_reconciliation_status(db: Any, account_id: int, period: str) -> di
             models_bank.BankReconciliation.period == period,
         ).first()
         confirmed = bool(rec) and rec.status == "confirmed"
+        evidence_reason = None
+        if confirmed:
+            try:
+                assert_reconciliation_source_current(db, rec)
+            except BusinessError as exc:
+                confirmed = False
+                evidence_reason = exc.data.get("reason_code", "bank_statement_or_book_source_unverified")
         if rec is not None:
             started_count += 1
         if rec is not None and not confirmed:
@@ -73,6 +81,7 @@ def read_bank_reconciliation_status(db: Any, account_id: int, period: str) -> di
             "account_number": ba.account_number,
             "status": rec.status if rec else None,
             "confirmed": confirmed,
+            "evidence_reason": evidence_reason,
             # 未建调节表 = 未对账（状态词与 confirmed 分开，前端不靠 status is None 猜）
             "state": (BankReconciliationState.CONFIRMED if confirmed
                       else BankReconciliationState.UNCONFIRMED if rec is not None
@@ -82,7 +91,7 @@ def read_bank_reconciliation_status(db: Any, account_id: int, period: str) -> di
             blockers.append({
                 "code": ErrorCode.VALIDATION_ERROR.value,
                 "message": f"银行对账未完成: {ba.bank_name}({ba.account_number}) "
-                           f"调节表状态为 {rec.status}，请先完成银行对账并确认",
+                           f"调节表或来源尚未核实（{evidence_reason or rec.status}），请先完成银行对账并确认",
                 "source": BANK_RECONCILIATION_SOURCE,
             })
 
@@ -235,16 +244,14 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
     from utils import _d, Q2
     from utils.period import parse_period
     import models
-    from models_finance import Ledger
     from account_codes import MAIN_BUSINESS_COST, PRODUCTION_COST
     from enums import ProjectStatus
 
     _, close_dt = parse_period(period)
 
     # ── 判据 1：4001 期末借方余额（余额为 0 → 无未结转留存，直接不提示）──
-    ledger = db.query(Ledger).join(
-        models.Account, Ledger.code == models.Account.code
-    ).filter(models.Account.id == account_id).first()
+    from finance_integration import get_existing_ledger
+    ledger = get_existing_ledger(db, account_id)
     # ledger 缺失时 list_subaccount_balances 返回空列表；无总账即无归集凭证，
     # 月结本身会在后续步骤拒绝（"总账未初始化"），此处不提示也不猜测。
     balances = PeriodCloseEngine(db).list_subaccount_balances(
@@ -332,117 +339,327 @@ def collect_unclosed_project_costs(db: Any, account_id: int, period: str) -> Opt
     }
 
 
+def _validate_period(cmd,db):
+    from utils.period import validate_period
+    validate_period(cmd.period)
+
+
+def _history_admin(cmd,db):
+    from ledger_authority import require_account_admin
+    return require_account_admin(db,account_id=cmd.account_id,check_write_intent=True)
+
+
+def _validate_month_end(cmd,db):
+    _validate_period(cmd,db)
+    if cmd.force:
+        _history_admin(cmd,db)
+        if (not isinstance(cmd.expected_close_move_ids,list) or
+            any(type(i) is not int or i<=0 for i in cmd.expected_close_move_ids) or
+            len(cmd.expected_close_move_ids)!=len(set(cmd.expected_close_move_ids)) or
+            (cmd.expected_period_id is not None and (type(cmd.expected_period_id) is not int or cmd.expected_period_id<=0))):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':'强制重算原期间/原券ID需明确严格整数，不猜'})
+        from services.accounting_periods import force_review
+        review=force_review(db,cmd.account_id,cmd.period)
+        if (not review['can_force'] or not cmd.reason or not cmd.reason.strip() or cmd.expected_close_move_ids is None
+                or sorted(cmd.expected_close_move_ids)!=sorted(review['original_move_ids'])
+                or cmd.expected_period_id!=review['account_period_id']):
+            raise BusinessError(code=ErrorCode.VALIDATION_ERROR,data={'details':review.get('reason') or
+                '强制重算须由用户明确原因及当前实际期间与全部原结转ID','force_review':review})
+    assert_bank_reconciliation_ready(db,cmd.account_id,cmd.period)
+    unclosed=collect_unclosed_project_costs(db,cmd.account_id,cmd.period)
+    if unclosed and cmd.require_confirm:
+        raise BusinessError(code=ErrorCode.MONTH_END_CONFIRM_REQUIRED,data={
+            'user_message':"月结前置提示——"+"；".join(unclosed["warnings"])+
+              f"。月结 {cmd.period} 不会自动结转项目成本，请用户确认后继续。",
+            'require_confirm':True,'period':cmd.period,'unclosed_projects':unclosed})
+    from engine_income_tax import IncomeTaxEngine,assert_income_tax_postable
+    assert_income_tax_postable(IncomeTaxEngine(db).calculate(cmd.account_id,cmd.period),cmd.period)
+    assert_month_end_releasable(db,cmd.account_id,cmd.period,stage='pre_check')
+    cmd._month_unclosed=unclosed
+
+
+def _month_audit(cmd,db,result):
+    return (AuditRecord('close','month_end',cmd.account_id,
+        f"月结 {cmd.period}：本期实际关闭；{'明确强制重算' if cmd.force else '正常月结'}；"+'；'.join(result.get('lines',[])),
+        business_source={'period':cmd.period,'account_period_id':result['account_period_id'],'force':cmd.force,
+                         'reason':cmd.reason if cmd.force else None,'original_move_ids':cmd.expected_close_move_ids if cmd.force else []}),)
+
+
+def _month_read_prior(cmd,db):
+    if cmd.force:return None
+    from services.accounting_periods import get_ledger,get_period_row,is_period_closed
+    from commands.month_end_preview import read_closed_state
+    from utils.period import period_end_date
+    if not is_period_closed(db,cmd.account_id,period_end_date(cmd.period)):return None
+    ledger=get_ledger(db,cmd.account_id)
+    row=get_period_row(db,ledger.id,cmd.period) if ledger else None
+    return {'status':'ok','idempotent_replay':True,'period':cmd.period,'account_period_id':row.id if row else None,
+        'closed_state':read_closed_state(db,cmd.account_id,cmd.period),'period_close':{'status':'skipped','period':cmd.period,
+        'msg':'本期原状态已关闭，本次未重复计提或结转'},'lines':['本期已月结；此次仅查询原关闭状态。'],
+        'depreciation_count':0,'amortization_count':0,'curr_vat':None,'cumulative_profit':None,
+        'target_income_tax':None,'posted_income_tax':None,'income_tax_unconfirmed':None,'income_tax_note':None,
+        'unclosed_projects':None,'tax_check':{'all_passed':None,'checks':[],'warnings':['本次只是原关闭状态回读，未重跑税务核对']}}
+
+
 @dataclass(kw_only=True)
 class MonthEndClose(Command):
-    business_date_field = NO_BUSINESS_DATE  # 月结状态操作自身，闸门判据就是它维护的状态
-    """月结命令。
+    """Normal close or explicitly approved exact force recalculation."""
+    business_date_field=NO_BUSINESS_DATE  # control parent; all actual dates belong to formal children
+    period:str=''
+    force:bool=False
+    require_confirm:bool=False
+    reason:str=''
+    expected_period_id:Optional[int]=None
+    expected_close_move_ids:Optional[list[int]]=None
+    @property
+    def action_summary(self):
+        if not self.force:return f'正常月结 {self.period}；已关时仅回读'
+        return (f'强制重算 {self.period}；当前原期间ID={self.expected_period_id}；'
+                f'真实原结转={self.expected_close_move_ids}；原因：{self.reason}')
+    contract=CommandContract(validation=(ValidationCheck('actual_month_end_preconditions_and_force_original',_validate_month_end),),
+        idempotency=IdempotencyDecl('period','同真实账套同所属期普通月结原关闭状态只读；force显式新周期，原券列表变化不重放'),
+        audit=_month_audit,confirmation=ConfirmationDecl(summary='{action_summary}'),impact=MONTH_END_IMPACT)
+    def replay_if_already_applied(self,db):
+        return _month_read_prior(self,db)
 
-    所得税正规更正路径（fixture 已核实的机制，见
-    tests/integration/test_income_tax_correction_flow.py）：小微资格经
-    「期间资格资料维护」录入并核实后，按属期升序对每个受影响属期重跑本命令
-    （force=True, require_confirm=False）。计提引擎按「重算目标 − 已计提净额
-    （缴款 payment 来源不计入，#295）」的差额自动生成冲回/补提凭证，
-    source_id 带「目标:差额:同向次数」后缀幂等：同一状态重复执行不叠加调整，
-    差额变化时出新键入账、累计收敛到目标；force 同时冲红旧
-    period_close/year_close 凭证后重做（12 月含 4103→4104 年结），原始凭证
-    保留，审计可回查。跨年更正必须从最早受影响属期开始按时间顺序逐期重跑
-    （后续属期的已计提净额依赖前期更正结果）；补结历史属期仍记属期日期，
-    不走 6901（is_prior_year=False）。历史申报/实缴/垫付/银行流水是外部
-    事实，本命令不读取也不改写。资格待核时重跑被资格闸门拦截且无凭证副作用。
-    """
-    period: str = ""                   # YYYY-MM
-    force: bool = False                # 强制重跑 period_close(冲红旧凭证后重做)
-    require_confirm: bool       # #168：存在未结转项目时阻断在"需确认"步；确认后传 False 重跑
+
+def _state_audit(cmd,db,result):
+    name=type(cmd).__name__
+    operation={'EnsureOpenPeriod':'open','CloseOpenPeriod':'close','ReopenPeriodForRecalculation':'reopen'}[name]
+    return (AuditRecord(operation,'accounting_period',result['account_period_id'],
+        f'正式期间状态 {cmd.period}：{operation}',business_source={'period':cmd.period,
+            'reason':getattr(cmd,'reason',None),'reversed_vouchers':result.get('reversed_vouchers',[])}),)
+
+
+def _state_contract():
+    return CommandContract(validation=(ValidationCheck('actual_selected_period',_validate_period),),audit=_state_audit,impact=PERIOD_CONTROL_IMPACT)
+
+
+@dataclass(kw_only=True)
+class EnsureOpenPeriod(Command):
+    business_date_field=NO_BUSINESS_DATE  # actual initial/open state only inside normal parent
+    period:str
+    contract=_state_contract()
+
+
+@dataclass(kw_only=True)
+class CloseOpenPeriod(Command):
+    business_date_field=NO_BUSINESS_DATE  # exact last state transition, no journal
+    period:str
+    contract=_state_contract()
+
+
+@dataclass(kw_only=True)
+class ReopenPeriodForRecalculation(Command):
+    business_date_field=NO_BUSINESS_DATE  # internal approved original-period control
+    period:str
+    reason:str
+    expected_move_ids:list[int]
+    contract=_state_contract()
+
+
+@register(EnsureOpenPeriod)
+class EnsureOpenPeriodHandler(CommandHandler):
+    def handle(self,cmd,db):
+        from services.accounting_periods import ensure_open_period,get_ledger
+        row=ensure_open_period(db,get_ledger(db,cmd.account_id).id,cmd.period)
+        return {'account_period_id':row.id,'period':cmd.period,'closed':False}
+
+
+@register(CloseOpenPeriod)
+class CloseOpenPeriodHandler(CommandHandler):
+    def handle(self,cmd,db):
+        from services.accounting_periods import mark_period_closed,get_ledger
+        row=mark_period_closed(db,get_ledger(db,cmd.account_id).id,cmd.period)
+        return {'account_period_id':row.id,'period':cmd.period,'closed':True}
+
+
+def _execute_reopen(cmd,db,*,monthly):
+    from services.accounting_periods import reopen_period
+    def reverse_one(original,row):
+        result=dispatch(ReverseMonthEndVoucher(account_id=cmd.account_id,operator=cmd.operator,
+            period=cmd.period,original_move_id=original.id),db)
+        return result['voucher_id']
+    result=reopen_period(db,cmd.account_id,cmd.period,include_monthly_exemption=monthly,
+        expected_move_ids=list(cmd._period_control['targets']),reverse_one=reverse_one)
+    result['reason']=cmd.reason.strip()
+    return result
+
+
+@register(ReopenPeriodForRecalculation)
+class ReopenPeriodForRecalculationHandler(CommandHandler):
+    def handle(self,cmd,db):
+        return _execute_reopen(cmd,db,monthly=False)
+
+
+def _phase_contract():
+    return CommandContract(validation=(ValidationCheck('actual_same_period_phase',_validate_period),),audit=lambda cmd,db,result:(),impact=MONTH_PHASE_IMPACT)
+
+
+@dataclass(kw_only=True)
+class MonthVATPhase(Command):
+    business_date_field=NO_BUSINESS_DATE  # phase plan only; each posting has actual child date
+    period:str
+    contract=_phase_contract()
+
+
+@dataclass(kw_only=True)
+class MonthIncomeTaxPhase(MonthVATPhase):
+    pass
+
+
+@dataclass(kw_only=True)
+class MonthProfitPhase(MonthVATPhase):
+    pass
+
+
+@dataclass(kw_only=True)
+class MonthYearPhase(MonthVATPhase):
+    pass
+
+
+def _voucher_audit(cmd,db,result):
+    original=result.get('original_id')
+    return (AuditRecord('reverse' if original else 'create','period_voucher',result['voucher_id'],
+        f'正式月结派生凭证 {cmd.period}；{type(cmd).__name__}',business_source={'period':cmd.period,
+            'account_period_id':result['account_period_id'],'original_move_id':original}),)
+
+
+def _post_contract():
+    return CommandContract(validation=(ValidationCheck('actual_same_period_original_posting',_validate_period),),
+        audit=_voucher_audit,impact=PERIOD_VOUCHER_IMPACT)
+
+
+@dataclass(kw_only=True)
+class PostMonthVATExemption(Command):
+    business_date_field=NO_BUSINESS_DATE  # internal child actual date in PERIOD_VOUCHER_IMPACT only; central entry gate
+    period:str
+    contract=_post_contract()
+
+
+@dataclass(kw_only=True)
+class PostMonthVATTransfer(PostMonthVATExemption):
+    pass
+
+
+@dataclass(kw_only=True)
+class PostMonthIncomeTax(PostMonthVATExemption):
+    pass
+
+
+@dataclass(kw_only=True)
+class PostMonthProfitClose(PostMonthVATExemption):
+    pass
+
+
+@dataclass(kw_only=True)
+class PostMonthYearClose(PostMonthVATExemption):
+    pass
+
+
+@dataclass(kw_only=True)
+class ReverseMonthEndVoucher(PostMonthVATExemption):
+    original_move_id:int
+
+
+@register(PostMonthVATExemption)
+@register(PostMonthVATTransfer)
+@register(PostMonthIncomeTax)
+@register(PostMonthProfitClose)
+@register(PostMonthYearClose)
+@register(ReverseMonthEndVoucher)
+class PeriodVoucherHandler(CommandHandler):
+    def handle(self,cmd,db):
+        from finance_integration import post_journal,reverse_journal
+        from services.period_voucher_source import invalid
+        data=cmd._period_effect;original=data['original_id']
+        if original is not None:
+            move=reverse_journal(db,cmd.account_id,data['source_type'],data['source']['source_id'],
+                reversal_date=data['source']['date'],force=True,account_period_id=data['period_id'],exact_original_move_id=original)
+        else:
+            move=post_journal(db,cmd.account_id,data['source_type'],data['source'],force=data['force'])
+        if move is None:raise invalid('正式期间子命令没有真实凭证，整笔回滚')
+        return {'voucher_id':move.id,'account_period_id':data['period_id'],'original_id':original}
+
+
+@register(MonthVATPhase)
+@register(MonthIncomeTaxPhase)
+@register(MonthProfitPhase)
+@register(MonthYearPhase)
+class MonthPhaseHandler(CommandHandler):
+    def handle(self,cmd,db):
+        children={cls.__name__:cls for cls in (PostMonthVATExemption,PostMonthVATTransfer,
+            PostMonthIncomeTax,PostMonthProfitClose,PostMonthYearClose)}
+        voucher_ids=[]
+        for name in cmd._phase_effects:
+            result=dispatch(children[name](account_id=cmd.account_id,operator=cmd.operator,period=cmd.period),db)
+            voucher_ids.append(result['voucher_id'])
+        return {**{key:val for key,val in cmd._phase_data.items() if key!='effects'},
+                'account_period_id':cmd._phase_period_id,'voucher_ids':voucher_ids}
+
+
+@dataclass(kw_only=True)
+class AmortizeIntangibleAsset(Command):
+    business_date_field=NO_BUSINESS_DATE  # internal actual-date child, central period gate
+    period:str
+    asset_id:int
+    contract=CommandContract(validation=(ValidationCheck('actual_amortization_period',_validate_period),),
+        impact=INTANGIBLE_AMORTIZATION_IMPACT,audit=lambda cmd,db,result:() if result.get('replayed') or result['depreciation_id'] is None else (
+            AuditRecord('create','depreciation',result['depreciation_id'],f'无形资产#{cmd.asset_id} 摊销 {cmd.period} 金额{result["amount"]}'),))
+
+
+@register(AmortizeIntangibleAsset)
+class AmortizeIntangibleAssetHandler(CommandHandler):
+    def handle(self,cmd,db):
+        from engine_intangible_asset import IntangibleAssetEngine
+        engine=IntangibleAssetEngine(db,cmd.account_id)
+        _asset,previous,_amount=engine.prepare_depreciation(cmd.asset_id,cmd.period)
+        row=engine.record_amortization(cmd.asset_id,cmd.period)
+        if row is None:return {'depreciation_id':None,'message':'无需摊销'}
+        return {'depreciation_id':row.id,'amount':str(row.amount_l2),'replayed':previous is not None}
 
 
 @register(MonthEndClose)
 class MonthEndCloseHandler(CommandHandler):
-    def handle(self, cmd: MonthEndClose, db: Any) -> Any:
-        # 月结本身不经过业务日期检查。先排队再读取期间与凭证，避免并发重复计提或取号。
-        begin_immediate(db)
-        # ── 前置: 有调节表且未确认 → 拒绝（与只读预检共用 read_bank_reconciliation_status）──
-        # 本属期还没有调节表的账户不拦：执行规则允许先月结后补对账，
-        # 但"未开始对账"不得在展示层冒充"已对账"。
-        assert_bank_reconciliation_ready(db, cmd.account_id, cmd.period)
-
-        # ── 前置: #168 未结转项目提示（只提示不自动结转）──
-        # 存在尚未结转到 6401 的项目归集成本时，月结被阻断在"需确认"这一步，
-        # 提示项挂在既有确认通道 MONTH_END_CONFIRM_REQUIRED(409, USER_CONFIRM) 上；
-        # 用户确认后重传 require_confirm=False，月结照常完成且不做任何自动结转。
-        unclosed = collect_unclosed_project_costs(db, cmd.account_id, cmd.period)
-        if unclosed and cmd.require_confirm:
-            raise BusinessError(
-                code=ErrorCode.MONTH_END_CONFIRM_REQUIRED,
-                data={
-                    "user_message": "月结前置提示——" + "；".join(unclosed["warnings"])
-                                    + f"。月结 {cmd.period} 不会自动结转项目成本，"
-                                      "请用户明确确认后重传 require_confirm=False 继续月结。",
-                    "require_confirm": True,
-                    "period": cmd.period,
-                    "unclosed_projects": unclosed,
-                },
-            )
-
-        from finance_orchestrator import FinanceOrchestrator
-        orch = FinanceOrchestrator(db, cmd.account_id)
-
-        # ── 前置: 小微资格待核闸门（P0-1，先于折旧/摊销/计提/结转）──
-        # 折旧影响利润→影响所得税测算，资格待核且测算差额非零时必须在产生任何
-        # 凭证（含折旧/摊销）之前失败；TaxAccrualEngine.execute 内还有第二道同
-        # 闸门兜底（同一事务，后面的 raise 同样整体回滚）。
-        from engine_income_tax import IncomeTaxEngine, assert_income_tax_postable
-        assert_income_tax_postable(
-            IncomeTaxEngine(db).calculate(cmd.account_id, cmd.period), cmd.period)
-
-        # ── 前置: 月结放行核对（与预览共用同一判断，重新读取当前数据）──
-        # 不信任旧预览：预览之后新增的错账、重复入账、对象错配、无法解释差异、
-        # 关键事实缺失或读取失败都在这里重新核对并拦下，写明原因。
-        assert_month_end_releasable(db, cmd.account_id, cmd.period, stage="pre_check")
-
-        # ── 折旧/摊销计提（影响利润 → 影响所得税）──
-        depreciations = orch.batch_depreciate(cmd.period)
-        amortizations = orch.batch_amortize(cmd.period)
-
-        engine = TaxAccrualEngine(db)
-        # 月结凭证的记账日就是属期期末；即使次年才补结，也属于该会计年度，不能走 6901。
-        # 纳税人身份一律由引擎按属期身份段解析，调用方不再传 taxpayer_type（#88 死参数清理）。
-        result = engine.execute(cmd.account_id, cmd.period, is_prior_year=False)
-
-        result["depreciation_count"] = len(depreciations)
-        result["amortization_count"] = len(amortizations)
-        # #168：确认后的月结结果同样携带提示项，前端/助手按既有 warnings 字符串清单消费
-        result["unclosed_projects"] = unclosed
-
-        # ── 损益结转（月结最后一步，在税务计提之后）──
-        # 将收入/费用科目余额结转到 4103（本年利润），12月额外年结 4103→4104
-        # force=True 时冲红旧 period_close/year_close 凭证后重做(用于补录附加税后重算)
-        close_result = orch.close_period(cmd.period, force=cmd.force)
-        result["period_close"] = close_result
-
-        # ── 提交前复核：完成计提、结转后重新读取本次变动，失败整体回滚 ──
-        # 与预览、执行前置共用同一放行核对；此处失败由 dispatch 事务回滚，
-        # 折旧/摊销/计提/结转/期间关闭状态与操作日志全部不落库。
-        assert_month_end_releasable(db, cmd.account_id, cmd.period, stage="pre_commit")
-
-        # 执行响应与预览共用同一份月结状态读数（无损益月份也会关闭期间）
+    def handle(self,cmd,db):
         from commands.month_end_preview import read_closed_state
-        result["closed_state"] = read_closed_state(db, cmd.account_id, cmd.period)
-
-        # ── 月结后自动税务核对（必须在日志 flush 前执行）──
-        check_engine = TaxCheckEngine(db, cmd.account_id)
-        check_result = check_engine.execute(cmd.period)
-        result["tax_check"] = {
-            "all_passed": check_result["all_passed"],
-            "checks": check_result["checks"],
-            "warnings": check_result["warnings"],
-        }
-
-        log_op(db, cmd.account_id, "close", "month_end", cmd.account_id,
-             f"月结 {cmd.period}: {result.get('status')} — {'; '.join(result.get('lines', [])) or result.get('msg', '')}",
-             operator=cmd.operator)
-        db.flush()
-
-        return result
+        from commands.fixed_asset_commands import DepreciateFixedAsset
+        from services.accounting_periods import get_ledger,get_period_row
+        from services.period_voucher_source import invalid
+        from engine_income_tax import IncomeTaxEngine,assert_income_tax_postable
+        common={'account_id':cmd.account_id,'operator':cmd.operator,'period':cmd.period}
+        if cmd.force:
+            dispatch(ReopenPeriodForRecalculation(**common,reason=cmd.reason,expected_move_ids=list(cmd._month_force_ids)),db)
+        else:
+            row=get_period_row(db,get_ledger(db,cmd.account_id).id,cmd.period)
+            if row is None or row.state!='open':dispatch(EnsureOpenPeriod(**common),db)
+        # Parent prevalidation already verified actual open scope/qualification.
+        # After authorized exact reopen, verify those same actual facts again.
+        if cmd.force:
+            assert_income_tax_postable(IncomeTaxEngine(db).calculate(cmd.account_id,cmd.period),cmd.period)
+        fixed,intang=cmd._month_asset_targets
+        depreciations=0;amortizations=0
+        for asset_id in fixed:
+            actual=dispatch(DepreciateFixedAsset(**common,asset_id=asset_id),db)
+            if actual['depreciation_id'] is not None:depreciations+=1
+        for asset_id in intang:
+            actual=dispatch(AmortizeIntangibleAsset(**common,asset_id=asset_id),db)
+            if actual['depreciation_id'] is not None:amortizations+=1
+        vat=dispatch(MonthVATPhase(**common),db)
+        income=dispatch(MonthIncomeTaxPhase(**common),db)
+        profit=dispatch(MonthProfitPhase(**common),db)
+        year=dispatch(MonthYearPhase(**common),db) if cmd.period.endswith('-12') else None
+        closed=dispatch(CloseOpenPeriod(**common),db)
+        assert_month_end_releasable(db,cmd.account_id,cmd.period,stage='pre_commit')
+        closed_state=read_closed_state(db,cmd.account_id,cmd.period)
+        if not closed_state['closed']:raise invalid('实际期间尚未关闭，整笔回滚')
+        check_result=TaxCheckEngine(db,cmd.account_id).execute(cmd.period)
+        return {'status':'ok','period':cmd.period,'is_prior_year':False,'curr_vat':float(vat['curr_vat']),
+            **{key:value for key,value in income.items() if key not in ('lines','voucher_ids','account_period_id')},
+            'lines':vat['lines']+income['lines'],'depreciation_count':depreciations,'amortization_count':amortizations,
+            'unclosed_projects':getattr(cmd,'_month_unclosed',None),'account_period_id':closed['account_period_id'],
+            'period_close':{'status':'ok','period':cmd.period,**{k:v for k,v in profit.items() if k!='account_period_id'},'year_close':year},
+            'closed_state':closed_state,'tax_check':{'all_passed':check_result['all_passed'],'checks':check_result['checks'],'warnings':check_result['warnings']}}
 
 
 # ═══════════════════════════════════════════════════════════
@@ -496,19 +713,18 @@ class ReopenPeriod(Command):
 
     contract = CommandContract(
         validation=(
+            ValidationCheck("actual_history_admin",_history_admin),
             ValidationCheck("period_format", _require_reopen_period),
             ValidationCheck("reason_required", _require_reopen_reason),
         ),
         audit=_reopen_audit,
         confirmation=ConfirmationDecl(summary="反月结 {period}（原因：{reason}）"),
+        impact=PERIOD_CONTROL_IMPACT,
     )
 
 
 @register(ReopenPeriod)
 class ReopenPeriodHandler(CommandHandler):
     def handle(self, cmd: ReopenPeriod, db: Any) -> Any:
-        from services.accounting_periods import reopen_period
         begin_immediate(db)
-        result = reopen_period(db, cmd.account_id, cmd.period)
-        result["reason"] = cmd.reason.strip()
-        return result
+        return _execute_reopen(cmd,db,monthly=True)

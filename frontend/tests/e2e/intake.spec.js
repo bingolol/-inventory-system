@@ -57,7 +57,7 @@ test('上传原件、补全票面并与助手共享事实后预演入账', async
   const token = await page.evaluate(() => localStorage.getItem('auth_access_token'))
   const headers = {
     'X-Instance-ID': runtime.identity.instance_id,
-    'X-Account-ID': String(runtime.account_id),
+    'X-Account-ID': String(runtime.account_id), 'X-Ledger-UID': runtime.ledger_uid,
     'X-Operator': 'user',
     Authorization: `Bearer ${token}`,
   }

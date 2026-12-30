@@ -1,42 +1,27 @@
-"""界面上下文：前端把「用户此刻在看什么」写到后端，MCP 读它。
-
-为什么要有这个东西
-------------------
-AI 要少思考、直接动工，就得知道用户此刻在看哪个月、哪个页面。否则每次都要问
-「你说的这月是几月」「你说的是哪张报表」——这正是「让 AI 少思考」要消灭的往返。
-
-数据流
-------
-前端：路由切换 / 期间选择变化 → POST /api/ui-context 写入（每个实例一行，后写覆盖）
-MCP ：AI 调 get_ui_context 工具读取 → 直接知道账本、页面、期间
-
-边界
-----
-- 这是「提示」不是「真相源」：页面与期间只影响 AI 的默认值，不参与任何账务计算。
-  写错、过期、缺失都不该让业务报错，读不到就返回空。
-- 按实例隔离：一个实例一行，与 instance_identity 同一把尺子。
-- 不做历史：只有「此刻」有意义，覆盖写。
-"""
-
+"""私有界面提示：本人本次有效登录，确切账套仍可访问，才可用于问答。"""
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
-TABLE = "ui_context"
+from errors import BusinessError, ErrorCode
+from ledger_authority import AuthorizedLedger, AuthorizedWorkspace, read_ledger_from_verified_workspace
+from models import UserViewContext
+
+
+TTL_SECONDS = 1800
 
 
 @dataclass
 class UiContext:
-    """前端此刻的状态快照。字段都可空：前端没在某个页面时就是空。"""
+    """不返回会话令牌或工作区内部标识。"""
 
-    instance_id: str
-    account_id: Optional[int] = None
-    route: str = ""
-    page_title: str = ""
-    period: str = ""
-    updated_at: float = 0.0
+    account_id: int
+    route: str
+    page_title: str
+    period: str
+    updated_at: float
 
     def to_dict(self) -> dict:
         return {
@@ -48,70 +33,70 @@ class UiContext:
         }
 
 
-def _ensure_table() -> None:
-    from middleware.confirm_middleware import _bypass_write_guard
-    from sqlalchemy import text
-
-    with _bypass_write_guard(), _connect() as conn:
-        conn.execute(text(
-            "CREATE TABLE IF NOT EXISTS " + TABLE + " ("
-            "  instance_id VARCHAR(120) PRIMARY KEY,"
-            "  account_id INTEGER,"
-            "  route VARCHAR(300) NOT NULL DEFAULT '',"
-            "  page_title VARCHAR(200) NOT NULL DEFAULT '',"
-            "  period VARCHAR(20) NOT NULL DEFAULT '',"
-            "  updated_at REAL NOT NULL"
-            ")"
-        ))
-        conn.commit()
+def _public(row: UserViewContext) -> UiContext:
+    return UiContext(row.viewed_account_id, row.route, row.page_title, row.period, row.updated_at)
 
 
-def _connect():
-    from database import _engine
-    return _engine.connect()
+def save(db, scope: AuthorizedLedger, *, route: str, page_title: str, period: str) -> UiContext:
+    """在真实选账写事务内替换本次登录的提示，不影响任何业务原单。"""
+    row = db.get(UserViewContext, scope.session_uid)
+    if row is None:
+        row = UserViewContext(session_uid=scope.session_uid)
+        db.add(row)
+    row.authenticated_user_id = scope.authenticated_user_id
+    row.workspace_id = scope.workspace_id
+    row.restore_epoch = scope.restore_epoch
+    row.viewed_account_id = scope.account_id
+    row.ledger_uid = scope.ledger_uid
+    row.lifecycle_revision = scope.lifecycle_revision
+    row.membership_generation = scope.membership_generation
+    row.route = route
+    row.page_title = page_title
+    row.period = period
+    row.updated_at = time.time()
+    db.flush()
+    return _public(row)
 
 
-def save(instance_id: str, *, account_id: Optional[int], route: str,
-         page_title: str, period: str) -> UiContext:
-    """写入（覆盖）本实例的界面上下文。"""
-    from middleware.confirm_middleware import _bypass_write_guard
-    from sqlalchemy import text
-
-    if not instance_id:
-        raise ValueError("instance_id 不能为空：界面上下文按实例隔离")
-
-    now = time.time()
-    _ensure_table()
-    with _bypass_write_guard(), _connect() as conn:
-        conn.execute(text("DELETE FROM " + TABLE + " WHERE instance_id = :i"),
-                     {"i": instance_id})
-        conn.execute(text(
-            "INSERT INTO " + TABLE + " "
-            "(instance_id, account_id, route, page_title, period, updated_at) "
-            "VALUES (:i, :a, :r, :t, :p, :u)"
-        ), {"i": instance_id, "a": account_id, "r": route or "",
-            "t": page_title or "", "p": period or "", "u": now})
-        conn.commit()
-    return UiContext(instance_id=instance_id, account_id=account_id, route=route or "",
-                     page_title=page_title or "", period=period or "", updated_at=now)
+def _owned_row(db, scope, *, session_uid):
+    return db.query(UserViewContext).filter_by(
+        session_uid=session_uid, authenticated_user_id=scope.authenticated_user_id,
+        workspace_id=scope.workspace_id, restore_epoch=scope.restore_epoch,
+    ).filter(UserViewContext.updated_at >= time.time() - TTL_SECONDS).one_or_none()
 
 
-def load(instance_id: str) -> Optional[UiContext]:
-    """读本实例的界面上下文；没有就返回 None（不是错误）。"""
-    from sqlalchemy import text
+def _matches_granted_book(row, scope):
+    return (row.viewed_account_id, row.ledger_uid, row.lifecycle_revision, row.membership_generation) == (
+        scope.account_id, scope.ledger_uid, scope.lifecycle_revision, scope.membership_generation)
 
-    if not instance_id:
+
+def load_paired(db, grant: AuthorizedLedger) -> Optional[UiContext]:
+    """仅显示真实母登录在设备获准的同一本账内的私人最近页。"""
+    if getattr(grant, "session_kind", None) != "mcp_device" or not grant.parent_session_uid:
         return None
-    _ensure_table()
-    with _connect() as conn:
-        row = conn.execute(text(
-            "SELECT account_id, route, page_title, period, updated_at "
-            "FROM " + TABLE + " WHERE instance_id = :i"
-        ), {"i": instance_id}).fetchone()
+    row = _owned_row(db, grant, session_uid=grant.parent_session_uid)
+    return _public(row) if row is not None and _matches_granted_book(row, grant) else None
+
+
+def load(db, scope: AuthorizedLedger | AuthorizedWorkspace) -> Optional[UiContext]:
+    """只读本人现会话快照；权限过期或页面未报告时返回未知，绝不借用别人。"""
+    row = _owned_row(db, scope, session_uid=scope.session_uid)
     if row is None:
         return None
-    return UiContext(instance_id=instance_id, account_id=row[0], route=row[1],
-                     page_title=row[2], period=row[3], updated_at=row[4])
+    if isinstance(scope, AuthorizedLedger):
+        if not _matches_granted_book(row, scope):
+            return None
+    else:
+        try:
+            current = read_ledger_from_verified_workspace(db, scope, account_id=row.viewed_account_id,
+                ledger_uid=row.ledger_uid, lifecycle_revision=row.lifecycle_revision)
+            if not _matches_granted_book(row, current):
+                return None
+        except BusinessError as error:
+            if error.code in (ErrorCode.ACCOUNT_ACCESS_DENIED, ErrorCode.LEDGER_IDENTITY_MISMATCH):
+                return None
+            raise
+    return _public(row)
 
 
 def describe(context: Optional[UiContext]) -> dict:

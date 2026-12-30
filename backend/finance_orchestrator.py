@@ -103,9 +103,20 @@ class FinanceOrchestrator:
                 )
         return self.finance.reverse_purchase(order.id, force=force)
 
-    def batch_depreciate(self, period: str) -> List[models.FixedAssetDepreciation]:
-        """批量计提固定资产折旧"""
-        return self.fixed_asset.batch_depreciate(period)
+    def batch_depreciate(self, period: str, *, operator: str) -> List[models.FixedAssetDepreciation]:
+        """批量只编排同一正式资产子命令；每笔拥有独立实际源影响框。"""
+        from commands.base import dispatch
+        from commands.fixed_asset_commands import DepreciateFixedAsset
+        from commands.impact_asset_depreciation import batch_targets
+        rows = []
+        for asset_id in batch_targets(self.db, self.account_id, period):
+            result = dispatch(DepreciateFixedAsset(account_id=self.account_id, operator=operator,
+                asset_id=asset_id, period=period), self.db)
+            if result["depreciation_id"] is not None:
+                rows.append(self.db.query(models.FixedAssetDepreciation).filter_by(
+                    id=result["depreciation_id"], account_id=self.account_id, asset_id=asset_id,
+                    period=period).one())
+        return rows
 
     def batch_amortize(self, period: str) -> List[models.IntangibleAssetAmortization]:
         """批量计提无形资产摊销"""

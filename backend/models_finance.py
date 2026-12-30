@@ -21,6 +21,7 @@ class Ledger(Base):
     name          = Column(String(100), nullable=False)
     type          = Column(String(20), nullable=False)       # company / personal
     code          = Column(String(50), unique=True)
+    account_uid   = Column(String(32), ForeignKey("accounts.ledger_uid"), nullable=True)
     taxpayer_type_l3 = Column(String(20), info={"source":"policy"}, comment="[L3-政策] 纳税人类型 small_scale / general")
     created_at    = Column(DateTime, default=datetime.now)
 
@@ -94,6 +95,8 @@ class AccountMove(Base):
     source_type     = Column(String(30), comment="来源单据类型（EntityType 成员值）；查询接口与 MCP 仍用 source_model 字段名；"
                                                  "30 位装不下 tax_income_prior_year_close_reversal（36 位），SQLite 不强制长度，宽度定案见 #211")
     source_id       = Column(Integer, comment="来源单据ID（与 source_type 成对）")
+    tax_declaration_id = Column(Integer, nullable=True, comment="源类型明确的税申报版本ID；原period_hash不等于版本ID，旧NULL待核")
+    account_period_id = Column(Integer, ForeignKey("account_periods.id"), nullable=True, index=True, comment="会计月结派生凭证的真实期间PK；旧NULL不猜")
     purchase_order_ref = Column(Integer, comment="补账凭证的采购单引用（#331）：purchase_invoice_supplement 凭证落采购单 ID，"
                                                  "供 (source_type, purchase_order_ref) 部分唯一索引把「一单一补账」"
                                                  "拦到 DB 层；其他凭证与冲红凭证为 NULL 不受约束")
@@ -117,6 +120,8 @@ class AccountMove(Base):
     __table_args__ = (
         Index("ix_move_date", "date_l1"),
         Index("ix_move_source", "source_type", "source_id"),
+        Index("uq_account_moves_tax_declaration_effect", "ledger_id", "source_type", "tax_declaration_id", "is_reversal",
+              unique=True, sqlite_where=text("tax_declaration_id IS NOT NULL")),
         # 一单一补账的 DB 层兜底（#331）：同一采购单至多一张正向补账凭证。
         # 只填 purchase_order_ref 的凭证受约束；冲红凭证（reverse_journal 自建 source，
         # 不带该键）恒为 NULL，天然不受限——「一经补账不再补」的口径由应用层守卫维持。
@@ -259,6 +264,13 @@ class SaleReturn(Base):
     refund_status     = Column(String(20), default='pending')
     receipt_id        = Column(Integer)
     move_id           = Column(Integer, ForeignKey("account_moves.id"))
+    idempotency_key = Column(String(128), nullable=True, comment="真实用户原次退货尝试；旧NULL不猜")
+    request_fingerprint = Column(String(64), nullable=True, comment="该原次退货输入不可变事实摘要")
+    __table_args__ = (
+        Index("uq_sale_returns_request", "ledger_id", "idempotency_key", unique=True,
+              sqlite_where=text("idempotency_key IS NOT NULL")),
+    )
+
 
     items             = relationship("SaleReturnItem", back_populates="return_order")
 
@@ -300,6 +312,13 @@ class PurchaseReturn(Base):
     refund_status     = Column(String(20), default='pending')
     payment_id        = Column(Integer)
     move_id           = Column(Integer, ForeignKey("account_moves.id"))
+    idempotency_key = Column(String(128), nullable=True, comment="真实用户原次退货尝试；旧NULL不猜")
+    request_fingerprint = Column(String(64), nullable=True, comment="该原次退货输入不可变事实摘要")
+    __table_args__ = (
+        Index("uq_purchase_returns_request", "ledger_id", "idempotency_key", unique=True,
+              sqlite_where=text("idempotency_key IS NOT NULL")),
+    )
+
 
 
 class BadDebt(Base):
@@ -405,8 +424,16 @@ class VATDeclaration(Base):
     snapshot_at         = Column(DateTime, default=datetime.now)
     created_at          = Column(DateTime, default=datetime.now)
 
+    # Historical facts remain immutable. Legacy records retain their known content,
+    # with no invented previous version or correction basis.
+    is_current = Column(Boolean, nullable=False, default=True, server_default=text("1"))
+    supersedes_id = Column(Integer, ForeignKey("vat_declarations.id"), nullable=True)
+    revision_reason = Column(Text, nullable=True)
+    revision_request_digest = Column(String(64), nullable=True)
+
     __table_args__ = (
-        UniqueConstraint("account_id", "period", name="uq_vat_declaration_period"),
+        UniqueConstraint("supersedes_id", name="uq_vat_declaration_period_previous"),
+        Index("uq_vat_declaration_period_active", "account_id", "period", unique=True, sqlite_where=text("is_current = 1")),
     )
 
 
@@ -502,8 +529,16 @@ class SurchargeDeclaration(Base):
     status                    = Column(String(20), default="posted")
     created_at                = Column(DateTime, default=datetime.now)
 
+    # Historical facts remain immutable. Legacy records retain their known content,
+    # with no invented previous version or correction basis.
+    is_current = Column(Boolean, nullable=False, default=True, server_default=text("1"))
+    supersedes_id = Column(Integer, ForeignKey("surcharge_declarations.id"), nullable=True)
+    revision_reason = Column(Text, nullable=True)
+    revision_request_digest = Column(String(64), nullable=True)
+
     __table_args__ = (
-        UniqueConstraint("account_id", "period", name="uq_surcharge_declaration_period"),
+        UniqueConstraint("supersedes_id", name="uq_surcharge_declaration_period_previous"),
+        Index("uq_surcharge_declaration_period_active", "account_id", "period", unique=True, sqlite_where=text("is_current = 1")),
     )
 
 
@@ -568,8 +603,16 @@ class IncomeTaxDeclaration(Base):
     snapshot_at                     = Column(DateTime, default=datetime.now)
     created_at                      = Column(DateTime, default=datetime.now)
 
+    # Historical facts remain immutable. Legacy records retain their known content,
+    # with no invented previous version or correction basis.
+    is_current = Column(Boolean, nullable=False, default=True, server_default=text("1"))
+    supersedes_id = Column(Integer, ForeignKey("income_tax_declarations.id"), nullable=True)
+    revision_reason = Column(Text, nullable=True)
+    revision_request_digest = Column(String(64), nullable=True)
+
     __table_args__ = (
-        UniqueConstraint("account_id", "period", name="uq_income_tax_declaration_period"),
+        UniqueConstraint("supersedes_id", name="uq_income_tax_declaration_period_previous"),
+        Index("uq_income_tax_declaration_period_active", "account_id", "period", unique=True, sqlite_where=text("is_current = 1")),
     )
 
 
@@ -589,6 +632,7 @@ class TaxPaymentRegistration(Base):
                                          comment="缴款税种: vat/surcharge/income_tax/iit")
     tax_period                  = Column(String(10), nullable=False,
                                          comment="缴款属期: YYYY-MM / YYYY-Qn / YYYY(所得税年度)")
+    declaration_id = Column(Integer, nullable=True, comment="明确的原税种申报版本；旧NULL待核，不按金额或期间猜")
     amount_l1                   = Column(Numeric(12, 2), nullable=False,
                                          comment="[L1-外部] 实缴金额", info={"source":"external"})
     declared_amount_l1          = Column(Numeric(14, 2), nullable=True,
@@ -610,6 +654,7 @@ class TaxPaymentRegistration(Base):
                                          comment="待核字段名清单（字段级待核）；空=整行 verified；写入端必赋值，不设列默认值")
     verification_status         = Column(String(20), nullable=False,
                                          comment="证据核实状态：verified=unverified_fields 空 / pending=非空；由清单派生，不独立维护")
+    registration_request_digest = Column(String(64), nullable=True, comment="原请求摘要；旧NULL未知、补录不改变初次请求")
     idempotency_key             = Column(String(120), nullable=True,
                                          comment="业务幂等键；同账本唯一，重复提交返回原登记")
     status                      = Column(String(20), nullable=False,
